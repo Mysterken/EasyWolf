@@ -162,7 +162,7 @@ fn play(row: i32) -> Played {
     let mut showing = false;
     let mut ticks = None;
     for tick in 1..=TICK_LIMIT {
-        let signal = interpreter.resume(ControlInput::NONE, &mut world);
+        let signal = interpreter.resume(&ControlInput::NONE, &mut world);
         showing |= !world.pictures.restorable().is_empty();
         if signal == Some(InterpreterSignal::Completed) {
             ticks = Some(tick);

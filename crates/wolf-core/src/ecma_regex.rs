@@ -14,8 +14,16 @@
 //!
 //! What the crate lacks (backreferences, lookahead) makes the pattern invalid:
 //! it finds nothing.
+//!
+//! A compiled pattern is kept ([`with_compiled`], [`with_whole_match`]): a script loop runs
+//! the same command 112 or 122 with the same pattern every pass, and compiling it is far
+//! dearer than matching. An invalid pattern is kept as such. The cache holds at most
+//! [`REGEX_CACHE_CAPACITY`] patterns of each kind and starts over when full.
+
+use std::cell::RefCell;
 
 use regex::{Captures, Regex};
+use rustc_hash::FxHashMap;
 
 /// Game.exe's cap on the capture groups [`extract`] appends.
 const MAX_EXTRACTED_GROUPS: usize = 100;
@@ -83,10 +91,62 @@ fn escape(next: char, in_class: bool) -> String {
     }
 }
 
-/// The compiled `pattern`; `None` for an invalid one (`std::regex` throws
-/// there).
-pub(crate) fn compile(pattern: &str) -> Option<Regex> {
-    Regex::new(&translate(pattern)).ok()
+/// How many compiled patterns of each kind the cache keeps before it starts over.
+pub(crate) const REGEX_CACHE_CAPACITY: usize = 64;
+
+/// Compiled patterns by their source text; `None` for an invalid one.
+type PatternCache = FxHashMap<Box<str>, Option<Regex>>;
+
+thread_local! {
+    /// The ECMAScript patterns of command 122, as [`translate`] reads them.
+    static ECMA_PATTERNS: RefCell<PatternCache> = RefCell::new(PatternCache::default());
+    /// The whole-text patterns of command 112's regex comparison.
+    static WHOLE_PATTERNS: RefCell<PatternCache> = RefCell::new(PatternCache::default());
+}
+
+/// Runs `f` on `pattern` compiled by `compile` from `cache`, compiling it on the first use.
+fn with_cached<R>(
+    cache: &'static std::thread::LocalKey<RefCell<PatternCache>>,
+    pattern: &str,
+    compile: impl FnOnce(&str) -> Option<Regex>,
+    f: impl FnOnce(Option<&Regex>) -> R,
+) -> R {
+    cache.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.contains_key(pattern) {
+            if cache.len() >= REGEX_CACHE_CAPACITY {
+                cache.clear();
+            }
+            cache.insert(pattern.into(), compile(pattern));
+        }
+        f(cache.get(pattern).and_then(Option::as_ref))
+    })
+}
+
+/// Runs `f` on the compiled ECMAScript `pattern`; `None` for an invalid one (`std::regex`
+/// throws there).
+pub(crate) fn with_compiled<R>(pattern: &str, f: impl FnOnce(Option<&Regex>) -> R) -> R {
+    with_cached(
+        &ECMA_PATTERNS,
+        pattern,
+        |pattern| Regex::new(&translate(pattern)).ok(),
+        f,
+    )
+}
+
+/// Runs `f` on `pattern` (read by the `regex` crate as it is) anchored to match a whole text;
+/// `None` when the pattern is invalid. It is checked alone first: wrapping an unbalanced
+/// pattern (`a)|(b`) could make it valid.
+pub(crate) fn with_whole_match<R>(pattern: &str, f: impl FnOnce(Option<&Regex>) -> R) -> R {
+    with_cached(
+        &WHOLE_PATTERNS,
+        pattern,
+        |pattern| {
+            Regex::new(pattern).ok()?;
+            Regex::new(&format!(r"\A(?:{pattern})\z")).ok()
+        },
+        f,
+    )
 }
 
 /// Regex Extract: the capture groups of every match of `pattern` in `text`,
@@ -98,9 +158,13 @@ pub(crate) fn compile(pattern: &str) -> Option<Regex> {
 /// An empty match moves the search on by a character: Game.exe searches
 /// again from where it ended and would not stop on a pattern without groups.
 pub(crate) fn extract(text: &str, pattern: &str) -> String {
-    let Some(regex) = compile(pattern) else {
-        return String::new();
-    };
+    with_compiled(pattern, |regex| {
+        regex.map_or_else(String::new, |regex| extract_with(regex, text))
+    })
+}
+
+/// [`extract`] with the pattern compiled.
+fn extract_with(regex: &Regex, text: &str) -> String {
     let mut lines = 0;
     let mut result = String::new();
     let mut from = 0;
@@ -143,22 +207,28 @@ pub(crate) fn extract_one(text: &str, pattern: &str) -> String {
     if pattern.is_empty() {
         return String::new();
     }
-    compile(pattern)
-        .and_then(|regex| {
-            regex
-                .captures(text)
-                .and_then(|found| found.get(1).map(|group| group.as_str().to_owned()))
-        })
-        .unwrap_or_default()
+    with_compiled(pattern, |regex| {
+        regex
+            .and_then(|regex| regex.captures(text))
+            .and_then(|found| found.get(1).map(|group| group.as_str().to_owned()))
+            .unwrap_or_default()
+    })
 }
 
 /// Regex Replace: every match of `pattern` in `text` replaced by
 /// `replacement`, read as an ECMAScript format string ([`format_match`]).
 /// An invalid pattern leaves `text` as it is.
 pub(crate) fn replace_all(text: &str, pattern: &str, replacement: &str) -> String {
-    let Some(regex) = compile(pattern) else {
-        return text.to_owned();
-    };
+    with_compiled(pattern, |regex| {
+        regex.map_or_else(
+            || text.to_owned(),
+            |regex| replace_all_with(regex, text, replacement),
+        )
+    })
+}
+
+/// [`replace_all`] with the pattern compiled.
+fn replace_all_with(regex: &Regex, text: &str, replacement: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
     for found in regex.captures_iter(text) {
@@ -236,6 +306,39 @@ fn format_match(out: &mut String, format: &str, found: &Captures<'_>, text: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cached(cache: &'static std::thread::LocalKey<RefCell<PatternCache>>) -> usize {
+        cache.with(|cache| cache.borrow().len())
+    }
+
+    #[test]
+    fn compiled_patterns_are_kept_and_answer_as_when_compiled_afresh() {
+        // Each test runs on its own thread: the caches start empty.
+        for _ in 0..3 {
+            assert_eq!(extract("a1b22", r"(\d+)"), "1\n22");
+            assert_eq!(extract_one("a1b22", r"b(\d)"), "2");
+            assert_eq!(replace_all("a1b22", r"\d", "#"), "a#b##");
+            // Invalid patterns stay invalid.
+            assert_eq!(extract("a1", r"(\d"), "");
+            assert_eq!(replace_all("a1", r"(\d", "#"), "a1");
+        }
+        assert_eq!(cached(&ECMA_PATTERNS), 4);
+        for _ in 0..3 {
+            assert!(with_whole_match("W.*", |re| re.is_some_and(|re| re.is_match("Wolf"))));
+            assert!(!with_whole_match("ol", |re| re.is_some_and(|re| re.is_match("Wolf"))));
+            assert!(with_whole_match("a)|(b", |re| re.is_none()));
+        }
+        assert_eq!(cached(&WHOLE_PATTERNS), 3);
+    }
+
+    #[test]
+    fn the_pattern_cache_is_bounded() {
+        for n in 0..REGEX_CACHE_CAPACITY * 3 {
+            let pattern = format!("x{n}");
+            assert_eq!(replace_all(&pattern, &pattern, "y"), "y");
+            assert!(cached(&ECMA_PATTERNS) <= REGEX_CACHE_CAPACITY);
+        }
+    }
 
     #[test]
     fn extract_takes_the_groups_of_one_match() {

@@ -54,7 +54,7 @@ fn opcodes_variables_and_transfers_are_logged_under_their_targets() {
             command(130, &[-1, 2, 4, 6, 0, 0, 0]),
         ],
     );
-    interpreter.resume(ControlInput::NONE, &mut world);
+    interpreter.resume(&ControlInput::NONE, &mut world);
 
     let lines = CAPTURE.0.lock().expect("log lock").clone();
     let of = |target: &str| -> Vec<&str> {

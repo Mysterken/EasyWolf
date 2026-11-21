@@ -8,7 +8,7 @@ fn idle_interpreter_does_nothing() {
     let mut interpreter = EventInterpreter::new();
     let mut vars = EventWorld::default();
     assert!(!interpreter.is_running());
-    assert_eq!(interpreter.resume(ControlInput::CONFIRM, &mut vars), None);
+    assert_eq!(interpreter.resume(&ControlInput::CONFIRM, &mut vars), None);
     assert_eq!(
         (interpreter.message(), interpreter.event_id()),
         (None, None)
@@ -22,7 +22,7 @@ fn extracts_transfer_arguments() {
     let (mut interpreter, mut vars) = run(&[command(130, &[-1, 7, 27, 3, 32]), message("after")]);
     vars.transition.frames = 2;
     assert_eq!(
-        interpreter.resume(NONE, &mut vars),
+        interpreter.resume(&NONE, &mut vars),
         Some(InterpreterSignal::MapTransfer {
             target: TRANSFER_TARGET_HERO,
             map_id: 3,
@@ -37,10 +37,10 @@ fn extracts_transfer_arguments() {
     assert!(interpreter.is_running());
     // The first run holds the event; the second does not.
     vars.screen_transition.tick();
-    assert_eq!(interpreter.resume(NONE, &mut vars), None);
+    assert_eq!(interpreter.resume(&NONE, &mut vars), None);
     vars.screen_transition.tick();
     vars.screen_transition.tick();
-    assert_eq!(interpreter.resume(NONE, &mut vars), shown("after"));
+    assert_eq!(interpreter.resume(&NONE, &mut vars), shown("after"));
 }
 
 #[test]
@@ -62,19 +62,19 @@ fn transfers_set_the_facing_and_wait_for_a_drawing_transition() {
         _ => None,
     };
     assert_eq!(
-        direction(interpreter.resume(NONE, &mut vars)),
+        direction(interpreter.resume(&NONE, &mut vars)),
         Some(Some(8))
     );
     assert!(vars.screen_transition.is_running());
     assert!(!vars.screen_transition.holds_events(&vars.transition));
     // The next hero transfer waits for the transition to end.
-    assert_eq!(interpreter.resume(NONE, &mut vars), None);
+    assert_eq!(interpreter.resume(&NONE, &mut vars), None);
     vars.screen_transition.tick();
-    assert_eq!(interpreter.resume(NONE, &mut vars), None);
+    assert_eq!(interpreter.resume(&NONE, &mut vars), None);
     vars.screen_transition.tick();
     assert!(!vars.screen_transition.is_running());
-    assert_eq!(direction(interpreter.resume(NONE, &mut vars)), Some(None));
-    assert_eq!(direction(interpreter.resume(NONE, &mut vars)), Some(None));
+    assert_eq!(direction(interpreter.resume(&NONE, &mut vars)), Some(None));
+    assert_eq!(direction(interpreter.resume(&NONE, &mut vars)), Some(None));
     assert!(!vars.screen_transition.is_running(), "mode 0: none");
 }
 
@@ -84,7 +84,7 @@ fn skips_malformed_transfers() {
     let negative_map = command(130, &[-1, 7, 27, -5, 0]);
     let (mut interpreter, mut vars) = run(&[short, negative_map, command(130, &[-1, 1, 2, 4])]);
     assert_eq!(
-        interpreter.resume(NONE, &mut vars),
+        interpreter.resume(&NONE, &mut vars),
         Some(InterpreterSignal::MapTransfer {
             target: -1,
             map_id: 4,
@@ -95,7 +95,7 @@ fn skips_malformed_transfers() {
         })
     );
     assert_eq!(interpreter.take_unsupported().len(), 2);
-    let done = interpreter.resume(NONE, &mut vars);
+    let done = interpreter.resume(&NONE, &mut vars);
     assert_eq!(done, Some(InterpreterSignal::Completed));
 }
 
@@ -104,7 +104,7 @@ fn transfers_resolve_their_place_in_half_tiles() {
     // x, y and the map are resolved; flags bit 0
     // keeps half tiles, else they are doubled; map -1 is this map.
     let mut world = EventWorld::default();
-    world.databases.system = Some(wolf_core::test_support::test_system_database());
+    world.databases.system = Some(wolf_core::test_support::test_system_database().into());
     world.map_info.map_id = 5;
     world.variables.set_int(SCOPE, 2_000_000, 8);
     world.variables.set_int(SCOPE, 2_000_001, -2);
@@ -134,7 +134,7 @@ fn transfers_resolve_their_place_in_half_tiles() {
     ];
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &commands);
-    let mut resume = || place(interpreter.resume(NONE, &mut world));
+    let mut resume = || place(interpreter.resume(&NONE, &mut world));
     assert_eq!(resume(), Some((-1, 5, 16, 6)));
     assert_eq!(resume(), Some((-1, 2, 7, 8)), "half tiles");
     assert_eq!(resume(), Some((-1, 8, 6, 18)), "row 1 of type 7");
@@ -145,9 +145,9 @@ fn transfers_resolve_their_place_in_half_tiles() {
     assert!(interpreter.take_unsupported().is_empty());
     // A row the list does not have skips the command.
     let mut world = EventWorld::default();
-    world.databases.system = Some(wolf_core::test_support::test_system_database());
+    world.databases.system = Some(wolf_core::test_support::test_system_database().into());
     let (mut interpreter, _) = run(&[command(130, &[-10001, 7, 0, 0, 0])]);
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     assert_eq!(interpreter.take_unsupported().len(), 1);
 }
 
@@ -160,7 +160,7 @@ fn event_transfers(
     world.variables.set_int(scope, 2_000_000, 13);
     let mut interpreter = EventInterpreter::new();
     interpreter.start(scope, commands);
-    let signal = interpreter.resume(NONE, &mut world);
+    let signal = interpreter.resume(&NONE, &mut world);
     let skipped = interpreter.take_unsupported().len();
     (world.event_transfers, signal, skipped)
 }
@@ -271,7 +271,7 @@ fn the_click_move_splits_the_next_cell_from_a_route_string() {
 #[test]
 fn start_replaces_the_running_event() {
     let (mut interpreter, mut vars) = run(&[message("one")]);
-    interpreter.resume(NONE, &mut vars);
+    interpreter.resume(&NONE, &mut vars);
     let other = EventScope {
         event_id: 2,
         ..SCOPE
@@ -281,7 +281,7 @@ fn start_replaces_the_running_event() {
         (interpreter.event_id(), interpreter.message()),
         (Some(2), None)
     );
-    assert_eq!(interpreter.resume(NONE, &mut vars), shown("two"));
+    assert_eq!(interpreter.resume(&NONE, &mut vars), shown("two"));
 }
 
 #[test]
@@ -312,7 +312,7 @@ fn party_commands_set_the_sprites() {
     interpreter.start(SCOPE, &commands);
     // Game.exe returns 1: all of them run in one turn.
     assert_eq!(
-        interpreter.resume(NONE, &mut world),
+        interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::Completed)
     );
     assert_eq!(world.party.leader(), "CharaChip/Special_Wolfarl.png");
@@ -328,7 +328,7 @@ fn party_operation_2_asks_the_hero_to_warp_the_followers() {
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &[command(270, &[0x24])]);
     assert_eq!(
-        interpreter.resume(NONE, &mut world),
+        interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::Completed)
     );
     assert_eq!(interpreter.take_unsupported(), []);
@@ -352,7 +352,7 @@ fn party_operations_3_4_9_and_10_ask_the_hero_to_switch_synchro_and_following() 
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &commands);
     assert_eq!(
-        interpreter.resume(NONE, &mut world),
+        interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::Completed)
     );
     assert_eq!(interpreter.take_unsupported(), []);
@@ -404,7 +404,7 @@ fn party_remove_replace_and_remove_by_sprite() {
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &commands);
     assert_eq!(
-        interpreter.resume(NONE, &mut world),
+        interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::Completed)
     );
     assert_eq!(interpreter.take_unsupported(), []);
@@ -413,7 +413,7 @@ fn party_remove_replace_and_remove_by_sprite() {
     // A position outside 1..=6 is passed over.
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &[command(270, &[0, 7])]);
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     assert_eq!(interpreter.take_unsupported().len(), 1);
 }
 
@@ -423,7 +423,7 @@ fn transition_commands_keep_the_settings_and_run_on() {
     // Game.exe stores them and returns 1.
     let commands = [command(160, &[-1, 0x0001_000A]), message("after")];
     let (mut interpreter, mut world) = run(&commands);
-    assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("after"));
     let expected = Transition {
         image: None,
         frames: 10,
@@ -448,7 +448,7 @@ fn transition_commands_keep_the_settings_and_run_on() {
     // One argument is not a form Game.exe writes.
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &[command(160, &[-1])]);
-    interpreter.resume(NONE, &mut EventWorld::default());
+    interpreter.resume(&NONE, &mut EventWorld::default());
     assert_eq!(interpreter.take_unsupported().len(), 1);
 }
 
@@ -469,7 +469,7 @@ fn move_routes_name_their_character_and_run_on() {
     let mut world = EventWorld::default();
     // Game.exe returns 1: all of them run in one turn.
     assert_eq!(
-        interpreter.resume(NONE, &mut world),
+        interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::Completed)
     );
     let targets: Vec<_> = world.move_routes.iter().map(|m| m.target).collect();
@@ -491,12 +491,12 @@ fn move_routes_name_their_character_and_run_on() {
     };
     interpreter.start(trigger, &[move_route(-1, 0x02, &[])]);
     let mut world = EventWorld::default();
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     assert_eq!(world.move_routes, []);
     // A 201 without its route is skipped.
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &[command(201, &[-2])]);
-    interpreter.resume(NONE, &mut EventWorld::default());
+    interpreter.resume(&NONE, &mut EventWorld::default());
     assert_eq!(interpreter.take_unsupported().len(), 1);
 }
 
@@ -505,19 +505,19 @@ fn move_routes_with_wait_hold_the_event_until_they_end() {
     // The route is given and the next command's check holds the event.
     let commands = [move_route(3, 0x04, &[(19, &[])]), message("after")];
     let (mut interpreter, mut world) = run(&commands);
-    assert_eq!(interpreter.resume(NONE, &mut world), None);
+    assert_eq!(interpreter.resume(&NONE, &mut world), None);
     assert_eq!(world.move_routes.len(), 1);
-    assert_eq!(interpreter.resume(NONE, &mut world), None, "not applied");
+    assert_eq!(interpreter.resume(&NONE, &mut world), None, "not applied");
     // The runner applied it and the route runs.
     world.move_routes.clear();
     world.routes_running = vec![RouteTarget::Event(3)];
-    assert_eq!(interpreter.resume(NONE, &mut world), None, "running");
+    assert_eq!(interpreter.resume(&NONE, &mut world), None, "running");
     world.routes_running = vec![RouteTarget::Hero];
-    assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("after"));
     // Without the flag the event goes on in the same turn.
     let commands = [move_route(3, 0x02, &[(19, &[])]), message("after")];
     let (mut interpreter, mut world) = run(&commands);
-    assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("after"));
 }
 
 #[test]
@@ -531,21 +531,21 @@ fn wait_for_move_routes_holds_the_event_until_none_runs() {
     let (mut interpreter, mut world) = run(&commands);
     // 201 and 202 run in one turn; 202's flag holds the event at the
     // next command's check.
-    assert_eq!(interpreter.resume(NONE, &mut world), None);
+    assert_eq!(interpreter.resume(&NONE, &mut world), None);
     assert_eq!(world.move_routes.len(), 1, "201 ran");
-    assert_eq!(interpreter.resume(NONE, &mut world), None, "not applied");
+    assert_eq!(interpreter.resume(&NONE, &mut world), None, "not applied");
     // Applied: any character's forced route holds it, not only the
     // one given by this event.
     world.move_routes.clear();
     world.routes_running = vec![RouteTarget::Hero];
-    assert_eq!(interpreter.resume(NONE, &mut world), None, "running");
+    assert_eq!(interpreter.resume(&NONE, &mut world), None, "running");
     world.routes_running = vec![RouteTarget::Event(9)];
-    assert_eq!(interpreter.resume(NONE, &mut world), None, "another one");
+    assert_eq!(interpreter.resume(&NONE, &mut world), None, "another one");
     world.routes_running.clear();
-    assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("after"));
     // With no route at all the event goes on in the same turn.
     let (mut interpreter, mut world) = run(&[command(202, &[]), message("after")]);
-    assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("after"));
     assert_eq!(interpreter.take_unsupported(), []);
 }
 
@@ -610,7 +610,7 @@ fn pictures_show_move_and_erase() {
             "",
         )],
     );
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     let moved = world.pictures.get(7).unwrap();
     assert_eq!((moved.target().x, moved.target().y), (10, 20));
     assert_eq!(moved.anchor, Anchor::Center, "moves keep the anchor");
@@ -881,7 +881,7 @@ fn erase_event_targets_and_frames() {
             add(0, 1),
         ],
     );
-    assert_eq!(interpreter.resume(NONE, &mut world), None);
+    assert_eq!(interpreter.resume(&NONE, &mut world), None);
     assert_eq!(
         world.erase_requests,
         [EraseRequest {
@@ -891,11 +891,11 @@ fn erase_event_targets_and_frames() {
         }]
     );
     // A negative resolved target names no event.
-    assert_eq!(interpreter.resume(NONE, &mut world), None);
+    assert_eq!(interpreter.resume(&NONE, &mut world), None);
     assert_eq!(world.erase_requests.len(), 1);
     // -1 is the running event, which ends there.
     assert_eq!(
-        interpreter.resume(NONE, &mut world),
+        interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::Completed)
     );
     assert_eq!(
@@ -945,16 +945,16 @@ fn scroll_screen_with_wait_holds_the_event_until_it_stops() {
         command(121, &[2_000_000, 1, 0, 0]),
     ];
     let (mut interpreter, mut world) = run(&commands);
-    assert_eq!(interpreter.resume(NONE, &mut world), None);
+    assert_eq!(interpreter.resume(&NONE, &mut world), None);
     assert!(world.screen_scroll.is_moving());
     for _ in 0..2 {
         world.screen_scroll.tick();
-        assert_eq!(interpreter.resume(NONE, &mut world), None, "still moving");
+        assert_eq!(interpreter.resume(&NONE, &mut world), None, "still moving");
     }
     assert_eq!(v(&world, 0), 0);
     world.screen_scroll.tick();
     assert_eq!(
-        interpreter.resume(NONE, &mut world),
+        interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::Completed)
     );
     assert_eq!((v(&world, 0), world.screen_scroll.offset()), (1, (0, 3)));
@@ -978,7 +978,7 @@ fn scroll_screen_locks_unlocks_and_returns_to_the_hero() {
     ];
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &commands);
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     assert!(world.screen_scroll.is_locked());
     assert_eq!(world.screen_scroll.offset(), (0, 8));
     let unlock = [command(OPCODE_SCROLL_SCREEN, &[3, 0, 0])];
@@ -1104,7 +1104,7 @@ fn overwrite_map_chips_is_visible_to_command_124_in_the_same_tick() {
     world.variables.set_int(SCOPE, 2_000_090, 16);
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &commands);
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     let values: Vec<i32> = (0..16)
         .map(|i| world.variables.get_int(SCOPE, 2_000_000 + i))
         .collect();

@@ -307,8 +307,8 @@ fn run(options: &Options) -> Result<(), String> {
         let globals = &host.events.world.variables.globals;
         let mut changed: Vec<_> = globals
             .iter()
-            .filter(|&(n, value)| before.get(n).copied().unwrap_or(0) != *value)
-            .map(|(&n, &value)| (n, before.get(&n).copied().unwrap_or(0), value))
+            .filter(|&(n, value)| before.get(&n).copied().unwrap_or(0) != *value)
+            .map(|(n, &value)| (n, before.get(&n).copied().unwrap_or(0), value))
             .collect();
         changed.sort_unstable();
         for (n, from, to) in changed {
@@ -360,7 +360,7 @@ fn run(options: &Options) -> Result<(), String> {
         .start(scope, &[command(SAVE_MODE_SAVE, slot)]);
     host.events
         .interpreter
-        .resume(ControlInput::NONE, &mut host.events.world);
+        .resume(&ControlInput::NONE, &mut host.events.world);
     if stamp() == before {
         return Err("the engine did not write the slot".to_owned());
     }
@@ -433,7 +433,7 @@ fn erase_pictures(host: &mut EngineHost, scope: EventScope, ids: &[i32]) -> Resu
         host.events.interpreter.start(scope, &[erase]);
         host.events
             .interpreter
-            .resume(ControlInput::NONE, &mut host.events.world);
+            .resume(&ControlInput::NONE, &mut host.events.world);
         if host.events.world.pictures.get(id).is_some() {
             return Err(format!("--erase-picture {id}: the picture stayed"));
         }

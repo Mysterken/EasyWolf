@@ -590,7 +590,7 @@ impl SystemField {
 pub(crate) fn write_system_fields(
     name: &str,
     bytes: &mut [u8],
-    held: &std::collections::HashMap<u32, i32>,
+    held: &crate::var_table::VarTable<i32>,
 ) {
     for &(n, run, at, field) in &SYSTEM_FIELDS {
         if run == name

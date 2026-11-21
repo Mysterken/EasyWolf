@@ -897,7 +897,7 @@ fn synthesize(
     );
     host.events
         .interpreter
-        .resume(ControlInput::NONE, &mut host.events.world);
+        .resume(&ControlInput::NONE, &mut host.events.world);
     match host.events.world.saves.last_write() {
         Some((SaveWrite::NativeRebuilt, _)) | Some((SaveWrite::Native, _)) => {}
         Some((SaveWrite::Snapshot(why), _)) => {

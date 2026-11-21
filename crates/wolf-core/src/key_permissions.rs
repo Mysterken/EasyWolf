@@ -147,7 +147,7 @@ impl KeyMask {
     /// 4-dir wait code ([`crate::input::WaitCodes::four`]) dropped when its
     /// key is disabled: the choice window checks the permission of the
     /// direction the code reads.
-    pub fn filter_control(&self, control: ControlInput) -> ControlInput {
+    pub fn filter_control(&self, control: &ControlInput) -> ControlInput {
         let mut wait = control.wait;
         wait.four = wait.four.filter(|&direction| self.allows(direction));
         ControlInput {
@@ -155,7 +155,7 @@ impl KeyMask {
             pressed: self.filter(control.pressed),
             previous: self.filter(control.previous),
             wait,
-            ..control
+            ..*control
         }
     }
 

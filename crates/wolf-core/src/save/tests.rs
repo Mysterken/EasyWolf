@@ -1,6 +1,7 @@
 //! Unit tests of the `save` module.
 
 use super::*;
+use crate::var_table::VarTable;
 use pretty_assertions::assert_eq;
 use wolf_parsers::save_cipher::NATIVE_HEADER_LEN;
 
@@ -502,7 +503,8 @@ fn the_self_variables_of_other_maps_are_restored_by_map_and_event() {
         &[&twelve],
     ]);
     let (variables, _) = native.parse_variables().unwrap();
-    let mut wanted: HashMap<(u32, u32), [i32; SELF_VARIABLE_COUNT]> = HashMap::new();
+    let mut wanted: rustc_hash::FxHashMap<(u32, u32), [i32; SELF_VARIABLE_COUNT]> =
+        rustc_hash::FxHashMap::default();
     wanted.insert((1, 0), [0, 0, 0, 0, 0, 0, 11, 0, 0, 0]);
     wanted.insert((2, 0), [166, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     wanted.insert((2, 2), [13, 10, 50, 0, 0, 0, 0, 0, 0, 0]);
@@ -655,11 +657,11 @@ fn variable_store_decodes_banks_strings_and_common_selves() {
     let (variables, commons) = native.parse_variables().unwrap();
     assert_eq!(
         variables.globals,
-        HashMap::from([(0, 5), (1, 6), (100_000, 7), (900_000, 8)])
+        VarTable::from([(0, 5), (1, 6), (100_000, 7), (900_000, 8)])
     );
     assert_eq!(
         variables.strings,
-        HashMap::from([(0, "ab".to_owned()), (1, String::new())])
+        VarTable::from([(0, "ab".to_owned()), (1, String::new())])
     );
     assert_eq!(commons.int(0, 0), 9);
     assert_eq!(commons.get(0).unwrap().string(5), "hi");
@@ -1057,8 +1059,8 @@ fn command_222_writes_system_variables_into_a_v3_save() {
     assert_eq!(after_variables.globals, before_variables.globals);
     assert_eq!(after_variables.strings, before_variables.strings);
     for (n, value) in &before_variables.system {
-        if ![100, 101, 102, 15].contains(n) {
-            assert_eq!(after_variables.system.get(n), Some(value), "{n}");
+        if ![100, 101, 102, 15].contains(&n) {
+            assert_eq!(after_variables.system.get(&n), Some(value), "{n}");
         }
     }
     let mut stream = after.native_stream().unwrap();

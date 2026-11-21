@@ -181,10 +181,13 @@ fn host_with_fog_list(size: (u32, u32)) -> EngineHost {
         row("Fog/dust.png", 20, -30, 0),
         row("Fog/gone.png", 1, 1, 0),
     ];
-    host.events.world.databases.system = Some(WolfDatabase {
-        is_utf8: true,
-        types,
-    });
+    host.events.world.databases.system = Some(
+        WolfDatabase {
+            is_utf8: true,
+            types,
+        }
+        .into(),
+    );
     host
 }
 

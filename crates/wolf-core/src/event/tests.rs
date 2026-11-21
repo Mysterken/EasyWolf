@@ -660,7 +660,7 @@ fn stationary_events_tick_without_building_the_obstacle_tables() {
     // The hero's own step builds its tables; the 150 events' must not.
     runner.scratch = TickScratch::default();
     for _ in 0..10 {
-        runner.update_map_events(&mut player, &events, &world, ControlInput::default());
+        runner.update_map_events(&mut player, &events, &world, &ControlInput::default());
     }
     assert_eq!(runner.scratch.occupants.capacity(), 0);
     assert_eq!(runner.scratch.tiles.capacity(), 0);
@@ -1463,7 +1463,7 @@ fn a_hero_set_graphic_route_command_sets_the_party_leader() {
     ];
     let events = [visible(test_event(3, 4, 5, TRIGGER_ACTION_KEY, commands))];
     let mut runner = EventRunner::new();
-    runner.world.databases.system = Some(crate::test_support::test_system_database());
+    runner.world.databases.system = Some(crate::test_support::test_system_database().into());
     runner.world.party.insert(1, "CharaChip/Old.png");
     runner.reset_actors(&events);
     let mut player = Player::new(4, 4);
@@ -1656,7 +1656,7 @@ fn a_follower_route_with_command_44_sets_follower_sprite() {
     ];
     let events = [visible(test_event(3, 4, 5, TRIGGER_ACTION_KEY, commands))];
     let mut runner = EventRunner::new();
-    runner.world.databases.system = Some(crate::test_support::test_system_database());
+    runner.world.databases.system = Some(crate::test_support::test_system_database().into());
     runner.reset_actors(&events);
     let mut player = Player::new(4, 4);
     assert_eq!(
@@ -2252,7 +2252,7 @@ fn held_choice_cursors_repeat_by_the_key_repeat_and_the_frame_step() {
     for (frame_step, ticks, moves) in [(1, 27, 4), (2, 15, 5)] {
         let mut runner = EventRunner::new();
         runner.world.frame_step = frame_step;
-        runner.world.databases.system = Some(crate::test_support::test_system_database());
+        runner.world.databases.system = Some(crate::test_support::test_system_database().into());
         runner.world.variables.system.insert(18, 1);
         let mut player = Player::new(4, 4);
         talk(&mut runner, &mut player, &events, &world);
@@ -5313,7 +5313,7 @@ fn command_201_runs_its_route_settings_before_the_next_command_changes_a_variabl
         visible(test_event(1, 1, 1, 0, Vec::new())),
     ];
     let mut runner = EventRunner::new();
-    runner.world.databases.system = Some(crate::test_support::test_system_database());
+    runner.world.databases.system = Some(crate::test_support::test_system_database().into());
     runner.reset_actors(&events);
     let mut player = Player::new(4, 4);
     assert_eq!(
@@ -5350,7 +5350,7 @@ fn command_201_reads_a_variable_after_a_wait_when_the_wait_is_over() {
         visible(test_event(1, 1, 1, 0, Vec::new())),
     ];
     let mut runner = EventRunner::new();
-    runner.world.databases.system = Some(crate::test_support::test_system_database());
+    runner.world.databases.system = Some(crate::test_support::test_system_database().into());
     runner.reset_actors(&events);
     let mut player = Player::new(4, 4);
     assert_eq!(

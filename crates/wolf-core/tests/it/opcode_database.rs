@@ -427,9 +427,9 @@ fn database_sound_rows_play_at_full_without_settings_byte_39() {
         ..command(140, &[0x0100_0020, 0, 2, 0, 0, 0])
     };
     let (mut interpreter, mut world) = run(&[row]);
-    world.databases.system = Some(wolf_core::test_support::test_system_database());
+    world.databases.system = Some(wolf_core::test_support::test_system_database().into());
     assert!(!world.zero_volume_is_full);
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     let sounds = interpreter.take_sounds();
     assert_eq!(sounds.len(), 1);
     assert_eq!(
@@ -1133,7 +1133,7 @@ fn command_250_resolves_a_common_self_string_operand_by_name() {
         let mut interpreter = EventInterpreter::new();
         interpreter.start_common(SCOPE, events.get(9).unwrap());
         assert_eq!(
-            interpreter.resume(NONE, &mut world),
+            interpreter.resume(&NONE, &mut world),
             Some(InterpreterSignal::Completed)
         );
         v(&world, 0)
@@ -1193,7 +1193,7 @@ fn command_255_expands_value_codes_in_a_literal_type_name() {
     let mut interpreter = EventInterpreter::new();
     interpreter.start_common(SCOPE, events.get(9).unwrap());
     assert_eq!(
-        interpreter.resume(NONE, &mut world),
+        interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::Completed)
     );
     assert_eq!(v(&world, 5), 31);

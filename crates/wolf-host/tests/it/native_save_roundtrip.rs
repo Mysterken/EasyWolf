@@ -103,7 +103,7 @@ fn session(magic: u16, saves: Option<Rc<MemorySaves>>) -> (EngineHost, Rc<Memory
     let mut files = MemoryFiles::new();
     files.insert("MapData/Map001.mps", map_file(10, 8, &[map_event()]));
     let (mut host, own_saves) = support::native_host_with(files, magic, |game| {
-        game.databases.variable = Some(cdb());
+        game.databases.variable = Some(cdb().into());
         game.databases.variable_rows = vec![1];
     });
     // The map on screen is the file's, so command 242 has cells to edit.

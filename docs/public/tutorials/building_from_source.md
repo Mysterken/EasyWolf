@@ -166,7 +166,7 @@ just build
 
 ### Optimized Standalone Desktop Runner (Release)
 
-Compile the production desktop player binary with Link-Time Optimization (LTO) and size optimizations:
+Compile the production desktop player binary with Link-Time Optimization (LTO). The release profile optimizes for size (`opt-level = "z"`) except in the hot crates, which build with `opt-level = 3`: the engine (`wolf-core`, `wolf-parsers`, `wolf-render`, `wolf-host`) and the audio, MIDI, image and deflate decoders (see `[profile.release.package.*]` in the root `Cargo.toml`). The Slint UI and the packer stay size-optimized.
 
 ```bash
 cargo build --release -p wolf-desktop

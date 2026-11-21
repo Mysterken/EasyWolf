@@ -68,7 +68,7 @@ pub fn messages(interpreter: &mut EventInterpreter, vars: &mut EventWorld) -> Ve
     let mut shown = Vec::new();
     let mut input = NONE;
     for _ in 0..1_000 {
-        match interpreter.resume(input, vars) {
+        match interpreter.resume(&input, vars) {
             Some(InterpreterSignal::ShowMessage(text)) => shown.push(text),
             Some(InterpreterSignal::Completed) | None => return shown,
             Some(other) => panic!("unexpected {other:?}"),
@@ -126,7 +126,7 @@ pub fn frame_cost_of(commands: &[EventCommand]) -> (u32, u64) {
     let (mut interpreter, mut world) = run(commands);
     world.strings = StringServices::new(Rc::new(host));
     world.variables.set_string(3_000_000, "abc");
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     (world.variables.frame_commands, interpreter.executed())
 }
 
@@ -162,7 +162,7 @@ pub fn run_to_end(commands: &[EventCommand], mut world: EventWorld) -> EventWorl
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, commands);
     for _ in 0..1_000 {
-        if interpreter.resume(NONE, &mut world) == Some(InterpreterSignal::Completed) {
+        if interpreter.resume(&NONE, &mut world) == Some(InterpreterSignal::Completed) {
             return world;
         }
     }
@@ -255,7 +255,7 @@ pub fn read_info_on(map: MapInfo, commands: &[EventCommand], n: i32) -> (Vec<i32
     world.variables.set_int(SCOPE, 2_000_090, 12);
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, commands);
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     let values = (0..n)
         .map(|i| world.variables.get_int(SCOPE, 2_000_000 + i))
         .collect();
@@ -278,7 +278,7 @@ pub fn screen_info_map() -> MapInfo {
 pub fn skipped_running(world: &mut EventWorld, commands: &[EventCommand]) -> Vec<(u32, usize)> {
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, commands);
-    while interpreter.resume(NONE, world) != Some(InterpreterSignal::Completed) {}
+    while interpreter.resume(&NONE, world) != Some(InterpreterSignal::Completed) {}
     interpreter
         .take_unsupported()
         .iter()

@@ -9,7 +9,7 @@ fn screen_tone_commands_change_the_tone_and_run_on() {
     // Game.exe returns 1 on every path: the event goes on.
     let commands = [command(151, &[0x0028_1E1E, 15]), message("after")];
     let (mut interpreter, mut world) = run(&commands);
-    assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("after"));
     for _ in 0..17 {
         world.screen_tone.tick();
     }
@@ -28,7 +28,7 @@ fn screen_tone_commands_change_the_tone_and_run_on() {
     // the tone, and runs on too.
     let commands = [command(151, &[0x0196_C896, 20]), message("after")];
     let (mut interpreter, mut world) = run(&commands);
-    assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("after"));
     assert!(interpreter.take_unsupported().is_empty());
     let mut flashed = ScreenTone::default();
     flashed.flash([150, 200, 150], 20);
@@ -125,7 +125,7 @@ fn a_file_picture_from_a_string_variable_expands_its_codes_too() {
     let show = picture(&[4112, 7, 0, 1, 1, 1, 255, 0, 0, 100, 0, 3_000_000], "");
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &[show]);
-    while interpreter.resume(NONE, &mut world) != Some(InterpreterSignal::Completed) {}
+    while interpreter.resume(&NONE, &mut world) != Some(InterpreterSignal::Completed) {}
     assert_eq!(
         world.pictures.get(7).expect("picture").source,
         PictureSource::File("Picture/Face_4.png".to_owned())
@@ -299,7 +299,7 @@ fn a_delayed_erase_fires_on_the_frame_the_same_length_wait_resumes() {
         ],
     );
     for frame in 0..=60 {
-        interpreter.resume(NONE, &mut world);
+        interpreter.resume(&NONE, &mut world);
         assert!(
             world.pictures.get(1).is_some(),
             "frame {frame}: shown until the end-of-frame tick"
@@ -434,7 +434,7 @@ fn info_reads_pictures() {
     ];
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &commands);
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     let v = |n| world.variables.get_int(SCOPE, 2_000_000 + n);
     assert_eq!((v(0), v(1), v(2), v(3)), (24, 12, 1, 40));
     assert_eq!(v(4), 50 / 24);
@@ -626,7 +626,7 @@ fn effects_shift_and_tint_pictures_in_a_range() {
     ];
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &commands);
-    while interpreter.resume(NONE, &mut world) != Some(InterpreterSignal::Completed) {}
+    while interpreter.resume(&NONE, &mut world) != Some(InterpreterSignal::Completed) {}
     let picture = |id| world.pictures.get(id).unwrap();
     assert_eq!(picture(21).effects.offset(), (140, 36));
     assert_eq!(picture(22).effects.offset(), (0, 0));
@@ -835,7 +835,7 @@ fn command_290_target_3_is_supported() {
     ];
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &commands);
-    while interpreter.resume(NONE, &mut world) != Some(InterpreterSignal::Completed) {}
+    while interpreter.resume(&NONE, &mut world) != Some(InterpreterSignal::Completed) {}
     let effects = &world.pictures.get(4).unwrap().effects;
     assert_eq!((effects.offset(), effects.tint()), ((0, 0), [0; 3]));
     assert_eq!(interpreter.take_unsupported(), []);
@@ -865,7 +865,7 @@ fn picture_z_order_is_set_by_effect_28_and_read_by_field_23() {
     ];
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &commands);
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     let z = |id| world.pictures.get(id).map(|p| p.z_order);
     assert_eq!((z(10), z(11), z(12)), (Some(1), Some(-2), Some(-2)));
     assert_eq!((v(&world, 10), v(&world, 11), v(&world, 13)), (1, -2, -1));

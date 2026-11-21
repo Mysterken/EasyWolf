@@ -692,14 +692,14 @@ impl Bot {
         // A dedicated interpreter: the host's own may be parked on an active game event.
         let mut probe = EventInterpreter::new();
         probe.start(scope, &[slot_command(0)]);
-        probe.resume(ControlInput::NONE, &mut self.host.events.world);
+        probe.resume(&ControlInput::NONE, &mut self.host.events.world);
         // A transition, scroll or route hold makes `resume` return at once: tick until it clears.
         for _ in 0..PROBE_SAVE_MAX_TICKS {
             if self.host.events.world.saves.last_write().is_some() {
                 break;
             }
             self.host.step();
-            probe.resume(ControlInput::NONE, &mut self.host.events.world);
+            probe.resume(&ControlInput::NONE, &mut self.host.events.world);
         }
         match self.host.events.world.saves.last_write() {
             Some((SaveWrite::Native | SaveWrite::NativeRebuilt, _)) => {
@@ -726,7 +726,7 @@ impl Bot {
         };
         let mut probe = EventInterpreter::new();
         probe.start(scope, &[slot_command(1)]);
-        probe.resume(ControlInput::NONE, &mut self.host.events.world);
+        probe.resume(&ControlInput::NONE, &mut self.host.events.world);
         for _ in 0..PROBE_LOAD_TICKS {
             self.host.step();
         }

@@ -40,6 +40,11 @@ impl KeyboardKeys {
         }
     }
 
+    /// The four 64-key words of the mask: bit `n` of word `w` is key `w × 64 + n`.
+    pub const fn words(&self) -> [u64; 4] {
+        self.0
+    }
+
     /// The keys held in `self` or in `other`.
     pub fn union(&self, other: &Self) -> Self {
         let mut words = self.0;
@@ -169,6 +174,10 @@ pub fn dik_code(code: &str) -> Option<u8> {
 /// system strings 1..=3 show a binding: letters and digits as themselves,
 /// `"SPACE"`, `"ESC"`, `"Enter"`, `"LShift"`, and so on. `""` for a code that
 /// names no key.
+#[allow(
+    clippy::too_many_lines,
+    reason = "a flat one-arm-per-key lookup table; splitting it would only scatter the table"
+)]
 pub fn dik_name(dik: u8) -> &'static str {
     match dik {
         0x01 => "ESC",
@@ -846,8 +855,22 @@ impl HeldFrames {
         for (frames, mode) in self.directions.iter_mut().zip(DirectionKeys::COUNTED) {
             count(frames, mode.is_held(codes, keys));
         }
-        for (frames, code) in self.keys.iter_mut().zip(0..=u8::MAX) {
-            count(frames, keys.keys.is_held(code));
+        // 64 keys per word of the held mask: a word with no key held clears its 64 counters in
+        // one fill (they read 0 on the first frame a key is not held), without testing each bit.
+        for (counters, word) in self
+            .keys
+            .as_chunks_mut::<64>()
+            .0
+            .iter_mut()
+            .zip(keys.keys.words())
+        {
+            if word == 0 {
+                counters.fill(0);
+            } else {
+                for (frames, bit) in counters.iter_mut().zip(0_u32..) {
+                    count(frames, word.checked_shr(bit).is_some_and(|w| w & 1 != 0));
+                }
+            }
         }
         for (index, frames) in self.pad_buttons.iter_mut().enumerate() {
             count(frames, keys.pad_buttons & (1 << index) != 0);
@@ -904,6 +927,36 @@ mod tests {
             self.before = *keys;
             self.frames.update(keys, &self.state.codes());
         }
+    }
+
+    #[test]
+    fn held_frames_count_every_key_word_and_reset_released_words() {
+        let mut frames = HeldFrames::NONE;
+        let codes = DirectionCodes::from_rest(&InputSnapshot::NONE);
+        let mut keys = InputSnapshot::NONE;
+        // One key at each end of every 64-key word.
+        let held = [0x00, 0x3F, 0x40, 0x7F, 0x80, 0xBF, 0xC0, 0xFF];
+        for code in held {
+            keys.keys.set(code, true);
+        }
+        for _ in 0..3 {
+            frames.update(&keys, &codes);
+        }
+        for code in 0..=u8::MAX {
+            let expected = if held.contains(&code) { 3 } else { 0 };
+            assert_eq!(frames.key(code), expected, "key {code:#04x}");
+        }
+        // Words 1 and 3 let go entirely, words 0 and 2 keep one key each.
+        for code in [0x3F, 0x40, 0x7F, 0xBF, 0xC0, 0xFF] {
+            keys.keys.set(code, false);
+        }
+        frames.update(&keys, &codes);
+        for code in 0..=u8::MAX {
+            let expected = if matches!(code, 0x00 | 0x80) { 4 } else { 0 };
+            assert_eq!(frames.key(code), expected, "key {code:#04x}");
+        }
+        frames.update(&InputSnapshot::NONE, &codes);
+        assert_eq!(frames, HeldFrames::NONE);
     }
 
     #[test]

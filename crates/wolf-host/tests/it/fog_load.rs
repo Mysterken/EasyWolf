@@ -95,7 +95,7 @@ fn session(saves: Option<Rc<MemorySaves>>) -> (EngineHost, Rc<MemorySaves>) {
     let mut files = MemoryFiles::new();
     files.insert("Fog/dust.png", dust_png());
     let (mut host, own_saves) = support::native_host_as(files, FOG_LAYOUT);
-    host.events.world.databases.system = Some(fog_database());
+    host.events.world.databases.system = Some(fog_database().into());
     let saves = saves.unwrap_or(own_saves);
     host.set_save_files(saves.clone());
     (host, saves)

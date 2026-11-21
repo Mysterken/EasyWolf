@@ -1131,7 +1131,7 @@ impl<'a> Checker<'a> {
             _ => return,
         };
         if let Some(problem) = cell_problem(
-            database.as_ref(),
+            database.as_deref(),
             db_name == "ChangeableDB",
             cell.type_index as usize,
             cell.data_index as usize,
@@ -1869,7 +1869,7 @@ fn audit(label: &str, data_dir: &std::path::Path) -> Result<StaticAuditReport, S
         .map_err(|error| format!("CommonEvent.dat: {error}"))?;
 
     // Every map is read first: transfers are checked against all of them.
-    let entries = list_maps(&files, &index, databases.system.as_ref());
+    let entries = list_maps(&files, &index, databases.system.as_deref());
     let mut maps = Vec::new();
     let mut unreadable = Vec::new();
     for entry in entries {

@@ -232,8 +232,8 @@ pub(super) fn restore_save(
     // the host's again.
     let running = std::mem::take(&mut vars.system);
     let mut system = running.clone();
-    system.extend(loaded.system.iter().map(|(&n, &value)| (n, value)));
-    for (&n, &value) in &running {
+    system.extend(loaded.system.iter().map(|(n, &value)| (n, value)));
+    for (n, &value) in running.iter() {
         if is_read_only_system(n) {
             system.insert(n, value);
         }

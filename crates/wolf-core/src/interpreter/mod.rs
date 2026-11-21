@@ -27,10 +27,10 @@
 //! skipped command is reported once per place it occurs
 //! ([`EventInterpreter::take_unsupported`]).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use regex::Regex;
 use wolf_parsers::{EventCommand, WolfEncoding};
 
 use crate::actor::{MoveRoute, ROUTE_WAIT, RouteTarget};
@@ -43,6 +43,7 @@ use crate::character_effect::{
     CharacterChange, CharacterChangeRequest, CharacterEffect, CharacterEffectRequest,
 };
 use crate::choice_hit::{ChoiceHitLayout, ChoiceHitSettings};
+use crate::command_list::CommandList;
 use crate::common_event::{CommonEventDef, CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
 use crate::compat::CompatProfile;
 use crate::contact::HalfPoint;
@@ -468,7 +469,7 @@ impl ControlInput {
     /// This tick with its presses taken: none pressed, nothing for a wait
     /// to read, and no mouse press or release edge (the mouse is as held in
     /// the previous tick too).
-    pub const fn without_presses(self) -> Self {
+    pub const fn without_presses(&self) -> Self {
         Self {
             pressed: InputSnapshot::NONE,
             wait: WaitCodes::NONE,
@@ -476,19 +477,19 @@ impl ControlInput {
                 mouse: self.held.mouse,
                 ..self.previous
             },
-            ..self
+            ..*self
         }
     }
 
     /// This tick without a mouse press or release edge (the mouse is as held
     /// in the previous tick too); `pressed` and `wait` stay intact.
-    pub const fn without_mouse_presses(self) -> Self {
+    pub const fn without_mouse_presses(&self) -> Self {
         Self {
             previous: InputSnapshot {
                 mouse: self.held.mouse,
                 ..self.previous
             },
-            ..self
+            ..*self
         }
     }
 
@@ -1271,7 +1272,7 @@ impl RunningEvent {
     /// message above it and jumps to the branch picked. True if answered.
     fn answer_choice(
         &mut self,
-        input: ControlInput,
+        input: &ControlInput,
         window: &ChoiceWindow<'_>,
         sounds: &mut Vec<SoundEffect>,
     ) -> bool {
@@ -1287,11 +1288,18 @@ impl RunningEvent {
         let Some(prompt) = &mut self.choice else {
             return false;
         };
-        let input = window.keys.map_or(input, |keys| keys.filter_control(input));
+        let filtered;
+        let input = match window.keys {
+            Some(keys) => {
+                filtered = keys.filter_control(input);
+                &filtered
+            }
+            None => input,
+        };
         let mouse = window
             .mouse
             .as_ref()
-            .map(|rules| rules.frame(prompt.options.len(), &input));
+            .map(|rules| rules.frame(prompt.options.len(), input));
         let mut played = Vec::new();
         let target = answer_choice(prompt, input, mouse, &mut played);
         sounds.extend(played.into_iter().filter_map(|n| window.sound(n)));
@@ -1441,7 +1449,7 @@ struct TextWait {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Frame {
-    commands: Arc<Vec<EventCommand>>,
+    commands: Arc<CommandList>,
     /// Next command to run.
     pc: usize,
     /// Open loops, innermost last.
@@ -1459,7 +1467,7 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(commands: Arc<Vec<EventCommand>>, common_event: Option<u32>) -> Self {
+    fn new(commands: Arc<CommandList>, common_event: Option<u32>) -> Self {
         Self {
             commands,
             pc: 0,
@@ -1632,7 +1640,7 @@ impl EventInterpreter {
     /// for key input, and plays the sounds of its system variables
     /// 17..=19 (`answer_choice`); the message window reads every
     /// key.
-    pub fn answer_prompt(&mut self, input: ControlInput, world: &EventWorld) -> bool {
+    pub fn answer_prompt(&mut self, input: &ControlInput, world: &EventWorld) -> bool {
         let Some(event) = self.running.as_mut() else {
             return false;
         };
@@ -1692,12 +1700,12 @@ impl EventInterpreter {
     /// change while it runs), replacing any running event. Nothing runs until
     /// [`Self::resume`].
     pub fn start(&mut self, scope: EventScope, commands: &[EventCommand]) {
-        self.start_shared(scope, Arc::new(commands.to_vec()));
+        self.start_shared(scope, Arc::new(CommandList::from(commands)));
     }
 
     /// [`Self::start`] with a command list the caller already holds, which a page that starts
     /// again every tick shares instead of copying.
-    pub fn start_shared(&mut self, scope: EventScope, commands: Arc<Vec<EventCommand>>) {
+    pub fn start_shared(&mut self, scope: EventScope, commands: Arc<CommandList>) {
         self.run_frame(scope, Frame::new(commands, None));
     }
 
@@ -1745,7 +1753,7 @@ impl EventInterpreter {
     /// [`crate::EventRunner`] does) and calls again, until the result is
     /// [`RouteResume::Done`]; the call that goes on reads the input the stopped call had left
     /// instead of its own.
-    pub fn resume_to_route(&mut self, input: ControlInput, world: &mut EventWorld) -> RouteResume {
+    pub fn resume_to_route(&mut self, input: &ControlInput, world: &mut EventWorld) -> RouteResume {
         self.yield_routes = true;
         let signal = self.resume(input, world);
         self.yield_routes = false;
@@ -1771,11 +1779,15 @@ impl EventInterpreter {
     )]
     pub fn resume(
         &mut self,
-        input: ControlInput,
+        input: &ControlInput,
         world: &mut EventWorld,
     ) -> Option<InterpreterSignal> {
-        // The call a route start ended goes on with the input it had spent.
-        let mut input = self.carried_input.take().unwrap_or(input);
+        // The call a route start ended goes on with the input it had spent. The caller's input is
+        // borrowed: it is copied only when a press is spent (or carried) in this call.
+        let mut input: Cow<'_, ControlInput> = self
+            .carried_input
+            .take()
+            .map_or(Cow::Borrowed(input), Cow::Owned);
         let event = self.running.as_mut()?;
         // The consumed key is forgotten once it is let go.
         if event
@@ -1855,16 +1867,16 @@ impl EventInterpreter {
                 databases,
                 typewriter_gate: false,
             };
-            if !event.answer_choice(input, &window, &mut self.sounds) {
+            if !event.answer_choice(&input, &window, &mut self.sounds) {
                 return None;
             }
-            input = input.without_presses();
+            input = Cow::Owned(input.without_presses());
         } else if event.message.is_some() {
             if !input.confirm() {
                 return None;
             }
             dismissed = event.message.take();
-            input = input.without_presses();
+            input = Cow::Owned(input.without_presses());
         } else if let Some(key) = event.key_wait {
             // the wait reads the keys at the event's turn, and
             // the turn ends there, answered or not.
@@ -2754,7 +2766,7 @@ impl EventInterpreter {
                 report(&mut self.unsupported, &mut self.reported, command, location);
             }
             if self.route_yielded {
-                self.carried_input = Some(input);
+                self.carried_input = Some(input.into_owned());
                 return None;
             }
         }

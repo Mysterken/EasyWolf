@@ -111,7 +111,7 @@ pub(super) fn called_name(command: &EventCommand, caller: &Scope<'_>) -> Option<
 /// is not modelled.
 pub(super) fn answer_choice(
     prompt: &mut ChoicePrompt,
-    input: ControlInput,
+    input: &ControlInput,
     mouse: Option<MouseFrame>,
     sounds: &mut Vec<u32>,
 ) -> Option<CaseTarget> {

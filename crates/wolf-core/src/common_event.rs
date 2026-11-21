@@ -4,8 +4,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use wolf_parsers::{CommonEvent, CommonEventTrigger, EventCommand};
+use wolf_parsers::{CommonEvent, CommonEventTrigger};
 
+use crate::command_list::CommandList;
 use crate::variables::{
     COMMON_SELF_COUNT, CommonSelves, Comparison, EventScope, VarRef, VariableStore,
 };
@@ -63,7 +64,7 @@ pub struct CommonEventDef {
     /// The common event's name; empty for an unnamed one.
     pub name: String,
     /// Shared so a call does not copy the list.
-    pub commands: Arc<Vec<EventCommand>>,
+    pub commands: Arc<CommandList>,
     /// Values of `C[0..5]` for numeric arguments the caller leaves out.
     pub default_numbers: [i32; MAX_NUMBER_ARGS],
     /// The common self variable returned to the caller, if any.
@@ -125,7 +126,7 @@ impl From<&CommonEvent> for CommonEventDef {
         Self {
             id: event.id,
             name: event.name.as_str().to_owned(),
-            commands: Arc::new(event.commands.clone()),
+            commands: Arc::new(CommandList::from(event.commands.clone())),
             default_numbers,
             return_index,
             trigger: event.trigger_type().into(),

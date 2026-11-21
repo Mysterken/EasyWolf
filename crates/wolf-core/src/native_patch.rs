@@ -710,11 +710,11 @@ fn unwritten_numbers(base: &[Vec<i32>], variables: &VariableStore) -> Vec<Unwrit
     let mut lost: Vec<_> = variables
         .globals
         .iter()
-        .filter(|&(&n, &value)| {
+        .filter(|&(n, &value)| {
             let (bank, index) = (index_of(n / BANK_SIZE), index_of(n % BANK_SIZE));
             value != 0 && base.get(bank).is_none_or(|values| index >= values.len())
         })
-        .map(|(&number, _)| UnwrittenNumber {
+        .map(|(number, _)| UnwrittenNumber {
             number,
             bank_length: base.get(index_of(number / BANK_SIZE)).map(Vec::len),
         })
@@ -746,7 +746,7 @@ fn strings(base: &[RawText], variables: &VariableStore, text: Text) -> Vec<RawTe
         .strings
         .iter()
         .filter(|(_, value)| !value.is_empty())
-        .map(|(&n, _)| entries_to_hold(n))
+        .map(|(n, _)| entries_to_hold(n))
         .fold(base.len(), usize::max);
     (0..count)
         .map(|n| {
