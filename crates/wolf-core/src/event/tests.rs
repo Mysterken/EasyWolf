@@ -750,6 +750,7 @@ fn diagonals_slide_past_a_solid_event() {
     };
     let mut runner = EventRunner::new();
     runner.character_settings.directions = 8;
+    runner.character_settings.diagonal_sprites = true;
     let mut player = Player::new(4, 4);
     runner.tick(&mut player, &up_right, &events, &world);
     assert_eq!((player.target_x, player.target_y), (4, 3));

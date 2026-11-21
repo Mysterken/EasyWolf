@@ -1324,3 +1324,61 @@ fn a_player_with_walk_animation_off_walks_on_its_neutral_column() {
 fn a_new_player_animates_its_walk() {
     assert!(Player::new(0, 0).walk_animation);
 }
+
+#[test]
+fn four_direction_sheets_never_face_a_diagonal() {
+    // (diagonal, facing before, facing after): the horizontal part when the hero faces its
+    // opposite, else the vertical part.
+    use Direction::{Down, DownLeft, DownRight, Left, Right, Up, UpLeft, UpRight};
+    let cases = [
+        (DownLeft, Right, Left),
+        (DownLeft, Down, Down),
+        (DownLeft, Left, Down),
+        (DownLeft, Up, Down),
+        (DownRight, Left, Right),
+        (DownRight, Up, Down),
+        (DownRight, Right, Down),
+        (UpLeft, Right, Left),
+        (UpLeft, Down, Up),
+        (UpLeft, Left, Up),
+        (UpRight, Left, Right),
+        (UpRight, Up, Up),
+        (UpRight, Right, Up),
+    ];
+    for (diagonal, before, after) in cases {
+        let mut player = Player::new(5, 5);
+        player.diagonal_sprites = false;
+        player.facing = before;
+        ticks(&mut player, hold(diagonal), 1, &open_grid());
+        assert!(player.is_moving);
+        assert_eq!(player.facing, after, "{diagonal:?} from {before:?}");
+    }
+}
+
+#[test]
+fn four_direction_sheets_face_a_cardinal_while_sliding_along_a_wall() {
+    let world = Grid {
+        width: 9,
+        height: 9,
+        walls: vec![(2, 1), (2, 2)],
+    };
+    let mut player = Player::new(1, 1);
+    player.diagonal_sprites = false;
+    player.facing = Direction::Left;
+    // DownRight into the wall slides down; facing Left (opposite of Right) turns to Right.
+    ticks(&mut player, hold(Direction::DownRight), 1, &world);
+    assert_eq!(
+        (player.is_moving, player.target_x, player.target_y),
+        (true, 1, 2)
+    );
+    assert_eq!(player.facing, Direction::Right);
+}
+
+#[test]
+fn eight_direction_sheets_keep_the_diagonal_facing() {
+    let mut player = Player::new(5, 5);
+    assert!(player.diagonal_sprites);
+    player.facing = Direction::Left;
+    ticks(&mut player, hold(Direction::DownRight), 1, &open_grid());
+    assert_eq!(player.facing, Direction::DownRight);
+}

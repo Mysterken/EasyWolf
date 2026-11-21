@@ -2572,6 +2572,8 @@ impl EventRunner {
             player.accumulator = 0.0;
         }
         player.walk_animation = on;
+        // The sheet kind decides how a diagonal step faces ([`Player::diagonal_sprites`]).
+        player.diagonal_sprites = self.character_settings.diagonal_sprites;
     }
 
     /// Shows the player's fields to the character variables
