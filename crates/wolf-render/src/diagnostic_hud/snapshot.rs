@@ -294,25 +294,12 @@ impl DiagnosticHud {
                         .rows
                         .push(HudRow::of_line(&plain(LABEL, section.title)));
                     let across = if section.grid { across } else { 1 };
-                    snapshot
-                        .rows
-                        .extend(section.entries.chunks(across).map(|chunk| {
-                            HudRow {
-                                indent: 2,
-                                panel: HudPanel::None,
-                                cells: chunk
-                                    .iter()
-                                    .map(|entry| {
-                                        let width = if section.grid { VARIABLE_CELL } else { 0 };
-                                        HudCell::new(
-                                            HudTone::Value,
-                                            entry.as_str(),
-                                            u32::try_from(width).unwrap_or(0),
-                                        )
-                                    })
-                                    .collect(),
-                            }
-                        }));
+                    snapshot.rows.extend(
+                        section
+                            .entries
+                            .chunks(across)
+                            .map(|chunk| variable_row(chunk, section.grid)),
+                    );
                 }
             }
             HudTab::Events => {
@@ -427,4 +414,24 @@ pub(super) fn variables_text(view: &HudView<'_>) -> String {
         }
     }
     text
+}
+
+/// One row of a variable section: `chunk` side by side, in cells of the grid's width when
+/// the section is a grid.
+fn variable_row(chunk: &[String], grid: bool) -> HudRow {
+    let width = if grid { VARIABLE_CELL } else { 0 };
+    HudRow {
+        indent: 2,
+        panel: HudPanel::None,
+        cells: chunk
+            .iter()
+            .map(|entry| {
+                HudCell::new(
+                    HudTone::Value,
+                    entry.as_str(),
+                    u32::try_from(width).unwrap_or(0),
+                )
+            })
+            .collect(),
+    }
 }

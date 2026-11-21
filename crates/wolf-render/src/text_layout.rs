@@ -375,88 +375,27 @@ pub fn layout_with_images_scaled(
     let mut extents = vec![LineExtent::default(); text.lines.len()];
     // Pen positions, the line and the alignment of each character and image, before
     // alignment.
-    let mut placed = Vec::new();
-    let mut placed_images = Vec::new();
-    let mut placed_rubies = Vec::new();
-    let mut image_spans = Vec::new();
-    let mut image_span = 0;
+    let mut out = Placements::default();
     for (index, (line, extent)) in text.lines.iter().zip(&mut extents).enumerate() {
         if index > 0 {
-            let height = if pen.line_height == 0 {
-                pen.font
-            } else {
-                pen.line_height
-            };
-            let spacing = match pen.line_spacing {
-                Some(units) => fonts.line_spacing_override_px(units, scale),
-                None => {
-                    fonts.line_spacing_px(fonts.message_line_spacing(DEFAULT_LINE_SPACING), scale)
-                }
-            };
-            pen.x = 0;
-            pen.y = pen.y.saturating_add(height).saturating_add(spacing);
-            pen.line_height = pen.font;
+            next_line(fonts, &mut pen);
         }
         for span in &line.spans {
             match span {
                 TextSpan::Text(text) => {
                     for c in text.chars() {
-                        let glyph = place_glyph(fonts, &mut pen, c);
-                        placed.push((index, pen.align, glyph));
-                        pen.x = pen.x.saturating_add(glyph_advance(fonts, &pen, glyph));
-                        pen.record(extent);
+                        place_char(fonts, &mut pen, extent, &mut out, (index, c));
                     }
                 }
                 TextSpan::Ruby { base, ruby } => {
-                    let start = pen.x;
-                    let mut base_width = 0i32;
-                    for c in base.chars() {
-                        let glyph = place_glyph(fonts, &mut pen, c);
-                        placed.push((index, pen.align, glyph));
-                        let advance = glyph_advance(fonts, &pen, glyph);
-                        pen.x = pen.x.saturating_add(advance);
-                        base_width = base_width.saturating_add(advance);
-                        pen.record(extent);
-                    }
-                    pen.line_height = pen.line_height.max(pen.font);
-                    let base_cell =
-                        fonts.cell_height(pen.slot, base.chars().next().unwrap_or(' '), pen.font);
-                    let base_top = pen.y.saturating_add(pen.line_height - base_cell);
-                    let size = if pen.ruby_size > 0 {
-                        pen.ruby_size
-                    } else {
-                        (pen.font / 2).max(1)
-                    };
-                    // Measured without the letter spacing.
-                    let mut ruby_width = 0i32;
-                    let offsets: Vec<i32> = ruby
-                        .chars()
-                        .map(|c| {
-                            let at = ruby_width;
-                            ruby_width =
-                                ruby_width.saturating_add(fonts.advance(pen.slot, c, size));
-                            at
-                        })
-                        .collect();
-                    let ruby_cell =
-                        fonts.cell_height(pen.slot, ruby.chars().next().unwrap_or(' '), size);
-                    placed_rubies.push((
-                        (index, pen.align),
-                        PlacedRuby {
-                            text: ruby.clone(),
-                            x: start.saturating_add(base_width.saturating_sub(ruby_width) / 2),
-                            y: base_top.saturating_sub(ruby_cell),
-                            size,
-                            font: pen.slot,
-                            offsets,
-                            color: pen.ruby_color,
-                            after_glyphs: placed.len(),
-                        },
-                    ));
-                    pen.x = pen
-                        .x
-                        .saturating_add(ruby_width.saturating_sub(base_width).max(0));
-                    pen.record(extent);
+                    place_ruby(
+                        fonts,
+                        &mut pen,
+                        extent,
+                        &mut out,
+                        index,
+                        (base.as_str(), ruby.as_str()),
+                    );
                 }
                 TextSpan::Code(code) => apply(fonts, *code, &mut pen, extent),
                 &TextSpan::Format(FormatCode::Font(n)) => pen.slot = font_slot(n),
@@ -468,35 +407,153 @@ pub fn layout_with_images_scaled(
                 TextSpan::Format(code) => apply_format(fonts, code, &mut pen),
                 TextSpan::Control(_) => {}
                 TextSpan::Image(image) => {
-                    image_span += 1;
-                    let Some(size) = image_size(image) else {
-                        continue;
-                    };
-                    image_spans.push(image_span - 1);
-                    let (width, height) = (
-                        scaled(size.0, pen.icon_size).saturating_mul(scale),
-                        scaled(size.1, pen.icon_size).saturating_mul(scale),
-                    );
-                    pen.line_height = pen.line_height.max(height);
-                    placed_images.push((
-                        (index, pen.align),
-                        PlacedImage {
-                            image: image.clone(),
-                            x: pen.x,
-                            y: pen.y.saturating_add(pen.line_height - height),
-                            width: u32::try_from(width).unwrap_or(0),
-                            height: u32::try_from(height).unwrap_or(0),
-                        },
-                    ));
-                    pen.x = pen
-                        .x
-                        .saturating_add(width)
-                        .saturating_sub(pen.letter_spacing);
-                    pen.record(extent);
+                    out.image_span += 1;
+                    if let Some(size) = image_size(image) {
+                        out.image_spans.push(out.image_span - 1);
+                        place_image(&mut pen, extent, &mut out, (index, image), size);
+                    }
                 }
             }
         }
     }
+    finish_layout(&extents, out)
+}
+
+/// What a layout has placed so far, before alignment: the glyphs, images and rubies with
+/// their line and alignment, and the image spans that had a size.
+#[derive(Default)]
+struct Placements {
+    glyphs: Vec<(usize, Align, PlacedGlyph)>,
+    images: Vec<((usize, Align), PlacedImage)>,
+    rubies: Vec<((usize, Align), PlacedRuby)>,
+    image_spans: Vec<usize>,
+    image_span: usize,
+}
+
+/// The pen goes to the start of the next line: down by the line's height (the font's when
+/// nothing set one) and the line spacing.
+fn next_line(fonts: &FontEngine, pen: &mut Pen) {
+    let height = if pen.line_height == 0 {
+        pen.font
+    } else {
+        pen.line_height
+    };
+    let spacing = match pen.line_spacing {
+        Some(units) => fonts.line_spacing_override_px(units, pen.scale),
+        None => fonts.line_spacing_px(fonts.message_line_spacing(DEFAULT_LINE_SPACING), pen.scale),
+    };
+    pen.x = 0;
+    pen.y = pen.y.saturating_add(height).saturating_add(spacing);
+    pen.line_height = pen.font;
+}
+
+/// Places character `c` of line `index` at the pen, which then advances.
+fn place_char(
+    fonts: &FontEngine,
+    pen: &mut Pen,
+    extent: &mut LineExtent,
+    out: &mut Placements,
+    (index, c): (usize, char),
+) {
+    let glyph = place_glyph(fonts, pen, c);
+    out.glyphs.push((index, pen.align, glyph));
+    pen.x = pen.x.saturating_add(glyph_advance(fonts, pen, glyph));
+    pen.record(extent);
+}
+
+/// Places a ruby: its base's characters, then the ruby text centered over them, half the
+/// font size unless set; the pen advances past the wider of the two.
+fn place_ruby(
+    fonts: &FontEngine,
+    pen: &mut Pen,
+    extent: &mut LineExtent,
+    out: &mut Placements,
+    index: usize,
+    (base, ruby): (&str, &str),
+) {
+    let start = pen.x;
+    let mut base_width = 0i32;
+    for c in base.chars() {
+        let glyph = place_glyph(fonts, pen, c);
+        out.glyphs.push((index, pen.align, glyph));
+        let advance = glyph_advance(fonts, pen, glyph);
+        pen.x = pen.x.saturating_add(advance);
+        base_width = base_width.saturating_add(advance);
+        pen.record(extent);
+    }
+    pen.line_height = pen.line_height.max(pen.font);
+    let base_cell = fonts.cell_height(pen.slot, base.chars().next().unwrap_or(' '), pen.font);
+    let base_top = pen.y.saturating_add(pen.line_height - base_cell);
+    let size = if pen.ruby_size > 0 {
+        pen.ruby_size
+    } else {
+        (pen.font / 2).max(1)
+    };
+    // Measured without the letter spacing.
+    let mut ruby_width = 0i32;
+    let offsets: Vec<i32> = ruby
+        .chars()
+        .map(|c| {
+            let at = ruby_width;
+            ruby_width = ruby_width.saturating_add(fonts.advance(pen.slot, c, size));
+            at
+        })
+        .collect();
+    let ruby_cell = fonts.cell_height(pen.slot, ruby.chars().next().unwrap_or(' '), size);
+    out.rubies.push((
+        (index, pen.align),
+        PlacedRuby {
+            text: ruby.to_owned(),
+            x: start.saturating_add(base_width.saturating_sub(ruby_width) / 2),
+            y: base_top.saturating_sub(ruby_cell),
+            size,
+            font: pen.slot,
+            offsets,
+            color: pen.ruby_color,
+            after_glyphs: out.glyphs.len(),
+        },
+    ));
+    pen.x = pen
+        .x
+        .saturating_add(ruby_width.saturating_sub(base_width).max(0));
+    pen.record(extent);
+}
+
+/// Places an icon or image of file size `size` at the pen, scaled by the icon size, on the
+/// line's bottom; the pen advances by its width less the letter spacing.
+fn place_image(
+    pen: &mut Pen,
+    extent: &mut LineExtent,
+    out: &mut Placements,
+    (index, image): (usize, &InlineImage),
+    size: (u32, u32),
+) {
+    let scale = pen.scale;
+    let (width, height) = (
+        scaled(size.0, pen.icon_size).saturating_mul(scale),
+        scaled(size.1, pen.icon_size).saturating_mul(scale),
+    );
+    pen.line_height = pen.line_height.max(height);
+    out.images.push((
+        (index, pen.align),
+        PlacedImage {
+            image: image.clone(),
+            x: pen.x,
+            y: pen.y.saturating_add(pen.line_height - height),
+            width: u32::try_from(width).unwrap_or(0),
+            height: u32::try_from(height).unwrap_or(0),
+        },
+    ));
+    pen.x = pen
+        .x
+        .saturating_add(width)
+        .saturating_sub(pen.letter_spacing);
+    pen.record(extent);
+}
+
+/// The layout of what was placed: what stands on a line is shifted within the widest, by
+/// the alignment it was placed under.
+fn finish_layout(extents: &[LineExtent], out: Placements) -> TextLayout {
     let width = extents.iter().map(|e| e.width).max().unwrap_or(0).max(0);
     let height = extents
         .iter()
@@ -504,7 +561,6 @@ pub fn layout_with_images_scaled(
         .max()
         .unwrap_or(0)
         .max(0);
-    // What stands on a line is shifted within the widest, by the alignment it was placed under.
     let shift = |index: usize, align: Align| {
         let free = width.saturating_sub(extents[index].width);
         match align {
@@ -513,21 +569,24 @@ pub fn layout_with_images_scaled(
             Align::Right => free,
         }
     };
-    let glyphs = placed
+    let glyphs = out
+        .glyphs
         .into_iter()
         .map(|(index, align, glyph)| PlacedGlyph {
             x: glyph.x.saturating_add(shift(index, align)),
             ..glyph
         })
         .collect();
-    let images = placed_images
+    let images = out
+        .images
         .into_iter()
         .map(|((index, align), image)| PlacedImage {
             x: image.x.saturating_add(shift(index, align)),
             ..image
         })
         .collect();
-    let rubies = placed_rubies
+    let rubies = out
+        .rubies
         .into_iter()
         .map(|((index, align), ruby)| PlacedRuby {
             x: ruby.x.saturating_add(shift(index, align)),
@@ -540,7 +599,7 @@ pub fn layout_with_images_scaled(
         rubies,
         width: u32::try_from(width).unwrap_or(0),
         height: u32::try_from(height).unwrap_or(0),
-        image_spans,
+        image_spans: out.image_spans,
     }
 }
 

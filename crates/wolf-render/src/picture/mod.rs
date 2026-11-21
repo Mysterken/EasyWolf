@@ -381,162 +381,229 @@ fn draw_picture_filtered(
     (scroll, origin, scale): ((i32, i32), (i32, i32), u32),
     caches: Caches<'_>,
 ) {
-    let (bilinear, cache) = (caches.bilinear, caches.bilinear_cache);
     let scale = scale.max(1);
-    let factor = to_i32(scale);
-    let grow = |(px, py): (i32, i32)| (px.saturating_mul(factor), py.saturating_mul(factor));
-    let look = &picture.effect_look();
+    let look = picture.effect_look();
     let opacity = u8::try_from(look.opacity.clamp(0, 255)).unwrap_or(u8::MAX);
     if opacity == 0 {
         return;
     }
-    let paint = Paint {
-        opacity,
-        color: look.color,
-        tint: picture.effects.tint(),
-        blend: picture.blend,
+    let mut placed = Placed {
+        picture,
+        look: &look,
+        paint: Paint {
+            opacity,
+            color: look.color,
+            tint: picture.effects.tint(),
+            blend: picture.blend,
+        },
+        scroll,
+        origin,
+        scale,
+        frame_at: (0, 0),
+        at: (0, 0),
     };
-    // From picture coordinates to the frame: the screen placement the mouse hover test shares
-    // ([`Picture::to_screen`]), then where the game's frame starts on the surface drawn on.
-    let to_frame = |point: (i32, i32)| {
-        let (px, py) = picture.to_screen(point, scroll);
-        (px.saturating_add(origin.0), py.saturating_add(origin.1))
-    };
-    let (x, y) = to_frame((look.x, look.y));
+    placed.frame_at = placed.to_frame((look.x, look.y));
     // Where the picture is on the surface drawn on.
-    let (at_x, at_y) = grow((x, y));
-    // A negative percentage mirrors the picture on that axis and sizes it by its magnitude.
-    let zoom = |size: u32, percent: i32| {
-        let scaled = i64::from(size) * i64::from(percent.unsigned_abs()) / 100;
-        u32::try_from(scaled).unwrap_or(0).saturating_mul(scale)
-    };
+    placed.at = placed.grow(placed.frame_at);
     match &picture.source {
         PictureSource::File(file) => {
-            let Some(texture) = textures.get(file) else {
-                return;
-            };
-            let cell = pattern_cell(texture, picture.divisions, picture.shown_pattern());
-            if let Some(corners) = look.free_transform {
-                draw_quad(
-                    dest,
-                    texture,
-                    cell,
-                    corners.map(|c| grow(to_frame(c))),
-                    paint,
-                );
-                return;
+            if let Some(texture) = textures.get(file) {
+                draw_file_picture(dest, &placed, (file, texture), caches);
             }
-            let (w, h) = (
-                zoom(cell.width, look.zoom_width),
-                zoom(cell.height, look.zoom_height),
-            );
-            if look.angle % FULL_TURN != 0 {
-                let zoom = (look.zoom_width, look.zoom_height);
-                let percent =
-                    |percent: i32| f64::from(percent.unsigned_abs()) * 0.01 * f64::from(scale);
-                let turn = Rotation {
-                    pivot: grow(rotation_pivot(
-                        picture.anchor,
-                        (x, y),
-                        (cell.width, cell.height),
-                        zoom,
-                    )),
-                    scale: (percent(zoom.0), percent(zoom.1)),
-                    flip: (zoom.0 < 0, zoom.1 < 0),
-                    angle: look.angle,
-                };
-                draw_rotated(dest, texture, cell, turn, paint);
-                return;
-            }
-            // A negative zoom mirrors the picture about its anchor point: the box stands on the
-            // other side of the point, as Game.exe's signed size does.
-            let flip = (look.zoom_width < 0, look.zoom_height < 0);
-            let (dx, dy) = picture
-                .anchor
-                .mirrored_top_left_offset(to_i32(w), to_i32(h), flip);
-            if misses_frame(dest, (at_x + dx, at_y + dy), (w, h)) {
-                return;
-            }
-            let at = (at_x + dx, at_y + dy);
-            if bilinear && (w, h) != (cell.width, cell.height) && w > 0 && h > 0 {
-                // Sample the cell at the box's visible pixels, then composite them through the same
-                // paint (opacity, tint, blend), so the filter never changes how it is composited.
-                // A stretch that stays the same from frame to frame is mixed once and drawn 1:1.
-                if let Some(cache) = cache
-                    && let Ok(mut cache) = cache.try_borrow_mut()
-                    && let Some(stretched) = cache.get(file, texture, cell, (w, h), flip)
-                {
-                    let whole = Rect::new(0, 0, w, h);
-                    draw_scaled_flipped(dest, stretched, whole, at, (w, h), paint, (false, false));
-                    return;
-                }
-                draw_scaled_bilinear(dest, texture, cell, at, (w, h), paint, flip);
-                return;
-            }
-            draw_scaled_flipped(dest, texture, cell, at, (w, h), paint, flip);
         }
         PictureSource::Window {
             file,
             width,
             height,
-        } => {
-            let size = (
-                zoom(u32::try_from(*width).unwrap_or(0), look.zoom_width),
-                zoom(u32::try_from(*height).unwrap_or(0), look.zoom_height),
-            );
-            let (dx, dy) = picture
-                .anchor
-                .top_left_offset(to_i32(size.0), to_i32(size.1));
-            let (left, top) = (at_x + dx, at_y + dy);
-            if let Some(shape) = shape(file) {
-                draw_shape(dest, shape, (left, top), size, (paint, scale));
-            } else if let Some(texture) = textures.get(file)
-                && !misses_frame(dest, (left, top), size)
-            {
-                draw_window(dest, texture, (left, top), size, (paint, scale));
-            }
-        }
+        } => draw_window_picture(dest, &placed, file, (*width, *height), textures),
         PictureSource::Text(text) => {
-            let mode = if scale > 1 && fonts.font_mode() == FontMode::Retro {
-                TextMode::Logical(scale)
-            } else {
-                TextMode::Surface(scale)
-            };
-            // The kept entry, or one built for this draw alone when there is no cache (or it is
-            // in use): the pixels are the same either way.
-            let mut kept;
-            let mut built;
-            let entry: &mut TextEntry = match caches
-                .text
-                .and_then(|(cache, id)| Some((cache.try_borrow_mut().ok()?, id)))
-            {
-                Some((cache, id)) => {
-                    kept = cache;
-                    kept.entry(id, text, mode, fonts, images)
-                }
-                None => {
-                    built = TextEntry::build(text, mode, fonts, images);
-                    &mut built
-                }
-            };
-            if let TextMode::Logical(scale) = mode {
-                draw_logical_text(
-                    dest,
-                    (fonts, images, entry),
-                    (picture, look),
-                    (x, y),
-                    (paint, scale),
-                );
-            } else {
-                draw_surface_text(
-                    dest,
-                    (fonts, images, entry),
-                    (picture, look),
-                    (at_x, at_y),
-                    paint,
-                );
-            }
+            draw_text_picture(dest, &placed, text, (fonts, images), caches)
         }
+    }
+}
+
+/// A picture placed for one draw: its look and paint, the scroll and the frame's origin it is
+/// placed with, the surface scale, and its anchor point on the frame (`frame_at`) and on the
+/// surface (`at`).
+struct Placed<'p> {
+    picture: &'p Picture,
+    look: &'p PictureLook,
+    paint: Paint,
+    scroll: (i32, i32),
+    origin: (i32, i32),
+    scale: u32,
+    frame_at: (i32, i32),
+    at: (i32, i32),
+}
+
+impl Placed<'_> {
+    /// A frame point on the surface drawn on.
+    fn grow(&self, (px, py): (i32, i32)) -> (i32, i32) {
+        let factor = to_i32(self.scale);
+        (px.saturating_mul(factor), py.saturating_mul(factor))
+    }
+
+    /// From picture coordinates to the frame: the screen placement the mouse hover test shares
+    /// ([`Picture::to_screen`]), then where the game's frame starts on the surface drawn on.
+    fn to_frame(&self, point: (i32, i32)) -> (i32, i32) {
+        let (px, py) = self.picture.to_screen(point, self.scroll);
+        (
+            px.saturating_add(self.origin.0),
+            py.saturating_add(self.origin.1),
+        )
+    }
+
+    /// `size` zoomed by `percent` on the surface. A negative percentage mirrors the picture on
+    /// that axis and sizes it by its magnitude.
+    fn zoom(&self, size: u32, percent: i32) -> u32 {
+        let scaled = i64::from(size) * i64::from(percent.unsigned_abs()) / 100;
+        u32::try_from(scaled)
+            .unwrap_or(0)
+            .saturating_mul(self.scale)
+    }
+}
+
+/// Draws a file picture: its free transform, its rotation, or its (possibly mirrored)
+/// stretch, bilinear when asked.
+fn draw_file_picture(
+    dest: &mut FrameBuffer,
+    placed: &Placed<'_>,
+    (file, texture): (&str, &Texture),
+    caches: Caches<'_>,
+) {
+    let (picture, look, paint, scale) = (placed.picture, placed.look, placed.paint, placed.scale);
+    let cell = pattern_cell(texture, picture.divisions, picture.shown_pattern());
+    if let Some(corners) = look.free_transform {
+        let corners = corners.map(|c| placed.grow(placed.to_frame(c)));
+        draw_quad(dest, texture, cell, corners, paint);
+        return;
+    }
+    let (w, h) = (
+        placed.zoom(cell.width, look.zoom_width),
+        placed.zoom(cell.height, look.zoom_height),
+    );
+    if look.angle % FULL_TURN != 0 {
+        let zoom = (look.zoom_width, look.zoom_height);
+        let percent = |percent: i32| f64::from(percent.unsigned_abs()) * 0.01 * f64::from(scale);
+        let turn = Rotation {
+            pivot: placed.grow(rotation_pivot(
+                picture.anchor,
+                placed.frame_at,
+                (cell.width, cell.height),
+                zoom,
+            )),
+            scale: (percent(zoom.0), percent(zoom.1)),
+            flip: (zoom.0 < 0, zoom.1 < 0),
+            angle: look.angle,
+        };
+        draw_rotated(dest, texture, cell, turn, paint);
+        return;
+    }
+    // A negative zoom mirrors the picture about its anchor point: the box stands on the
+    // other side of the point, as Game.exe's signed size does.
+    let flip = (look.zoom_width < 0, look.zoom_height < 0);
+    let (dx, dy) = picture
+        .anchor
+        .mirrored_top_left_offset(to_i32(w), to_i32(h), flip);
+    let at = (placed.at.0 + dx, placed.at.1 + dy);
+    if misses_frame(dest, at, (w, h)) {
+        return;
+    }
+    if caches.bilinear && (w, h) != (cell.width, cell.height) && w > 0 && h > 0 {
+        // Sample the cell at the box's visible pixels, then composite them through the same
+        // paint (opacity, tint, blend), so the filter never changes how it is composited.
+        // A stretch that stays the same from frame to frame is mixed once and drawn 1:1.
+        if let Some(cache) = caches.bilinear_cache
+            && let Ok(mut cache) = cache.try_borrow_mut()
+            && let Some(stretched) = cache.get(file, texture, cell, (w, h), flip)
+        {
+            let whole = Rect::new(0, 0, w, h);
+            draw_scaled_flipped(dest, stretched, whole, at, (w, h), paint, (false, false));
+            return;
+        }
+        draw_scaled_bilinear(dest, texture, cell, at, (w, h), paint, flip);
+        return;
+    }
+    draw_scaled_flipped(dest, texture, cell, at, (w, h), paint, flip);
+}
+
+/// Draws a window picture of `width` × `height` from `file`: a built-in shape, or a window
+/// skin texture.
+fn draw_window_picture(
+    dest: &mut FrameBuffer,
+    placed: &Placed<'_>,
+    file: &str,
+    (width, height): (i32, i32),
+    textures: &HashMap<String, Texture>,
+) {
+    let (look, paint, scale) = (placed.look, placed.paint, placed.scale);
+    let size = (
+        placed.zoom(u32::try_from(width).unwrap_or(0), look.zoom_width),
+        placed.zoom(u32::try_from(height).unwrap_or(0), look.zoom_height),
+    );
+    let (dx, dy) = placed
+        .picture
+        .anchor
+        .top_left_offset(to_i32(size.0), to_i32(size.1));
+    let (left, top) = (placed.at.0 + dx, placed.at.1 + dy);
+    if let Some(shape) = shape(file) {
+        draw_shape(dest, shape, (left, top), size, (paint, scale));
+    } else if let Some(texture) = textures.get(file)
+        && !misses_frame(dest, (left, top), size)
+    {
+        draw_window(dest, texture, (left, top), size, (paint, scale));
+    }
+}
+
+/// Draws a text picture: laid out at the logical size and grown (retro fonts on a scaled
+/// surface), or laid out at the surface's size.
+fn draw_text_picture(
+    dest: &mut FrameBuffer,
+    placed: &Placed<'_>,
+    text: &ExpandedText,
+    (fonts, images): (&FontEngine, &InlineImages),
+    caches: Caches<'_>,
+) {
+    let scale = placed.scale;
+    let mode = if scale > 1 && fonts.font_mode() == FontMode::Retro {
+        TextMode::Logical(scale)
+    } else {
+        TextMode::Surface(scale)
+    };
+    // The kept entry, or one built for this draw alone when there is no cache (or it is
+    // in use): the pixels are the same either way.
+    let mut kept;
+    let mut built;
+    let entry: &mut TextEntry = match caches
+        .text
+        .and_then(|(cache, id)| Some((cache.try_borrow_mut().ok()?, id)))
+    {
+        Some((cache, id)) => {
+            kept = cache;
+            kept.entry(id, text, mode, fonts, images)
+        }
+        None => {
+            built = TextEntry::build(text, mode, fonts, images);
+            &mut built
+        }
+    };
+    let (picture, look) = (placed.picture, placed.look);
+    if let TextMode::Logical(scale) = mode {
+        draw_logical_text(
+            dest,
+            (fonts, images, entry),
+            (picture, look),
+            placed.frame_at,
+            (placed.paint, scale),
+        );
+    } else {
+        draw_surface_text(
+            dest,
+            (fonts, images, entry),
+            (picture, look),
+            placed.at,
+            placed.paint,
+        );
     }
 }
 

@@ -230,26 +230,8 @@ impl FrameBuffer {
                 [(0, width), (0, 0)]
             };
             let first_line = y * scale * out_w;
-            for (from, to) in spans {
-                if scale == 1 {
-                    if to > from {
-                        dest.pixels[first_line + from..first_line + to]
-                            .copy_from_slice(&row[from..to]);
-                    }
-                    continue;
-                }
-                for (x, &pixel) in row.iter().enumerate().take(to).skip(from) {
-                    let start = first_line + x * scale;
-                    dest.pixels[start..start + scale].fill(pixel);
-                }
-                if to > from {
-                    let (start, end) = (from * scale, to * scale);
-                    for line in 1..scale {
-                        let at = first_line + line * out_w;
-                        dest.pixels
-                            .copy_within(first_line + start..first_line + end, at + start);
-                    }
-                }
+            for span in spans {
+                upscale_span(&mut dest.pixels, row, span, (first_line, out_w), scale);
             }
         }
     }
@@ -326,6 +308,34 @@ impl FrameBuffer {
     fn pixel_mut(&mut self, x: i32, y: i32) -> Option<&mut Color> {
         let index = self.index(u32::try_from(x).ok()?, u32::try_from(y).ok()?)?;
         self.pixels.get_mut(index)
+    }
+}
+
+/// Enlarges columns `from..to` of the source `row` by `scale` into `pixels`, whose first
+/// line of the row's block starts at `first_line` and whose lines are `out_w` long.
+fn upscale_span(
+    pixels: &mut [Color],
+    row: &[Color],
+    (from, to): (usize, usize),
+    (first_line, out_w): (usize, usize),
+    scale: usize,
+) {
+    if scale == 1 {
+        if to > from {
+            pixels[first_line + from..first_line + to].copy_from_slice(&row[from..to]);
+        }
+        return;
+    }
+    for (x, &pixel) in row.iter().enumerate().take(to).skip(from) {
+        let start = first_line + x * scale;
+        pixels[start..start + scale].fill(pixel);
+    }
+    if to > from {
+        let (start, end) = (from * scale, to * scale);
+        for line in 1..scale {
+            let at = first_line + line * out_w;
+            pixels.copy_within(first_line + start..first_line + end, at + start);
+        }
     }
 }
 
