@@ -326,10 +326,17 @@ impl DesktopAudio {
                 None
             }
         };
-        Self {
+        let mut audio = Self {
             output,
             ..Self::silent(data_dir).with_soundfont(Some(soundfont))
+        };
+        // MIDI is synthesized at the device's rate, so the mixer does not resample it.
+        if let Some(Backend::LowLatency(stream)) =
+            audio.output.as_ref().map(|output| &output.backend)
+        {
+            audio.library.set_midi_rate(stream.rate);
         }
+        audio
     }
 
     /// A handle on what the output stream reports of its timing and health, for the developer

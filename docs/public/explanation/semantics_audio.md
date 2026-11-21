@@ -52,7 +52,7 @@ MIDI tracks are rendered in real time through SoundFonts (`.sf2`):
   4. **System SoundFonts:** On Linux/Unix platforms, standard soundbanks (`/usr/share/sounds/sf2/FluidR3_GM.sf2`, `/usr/share/sounds/sf2/default-GM.sf2`, `/usr/share/soundfonts/default.sf2`).
   5. **Embedded Fallback:** Built-in compact General MIDI soundbank (`microGM`, ~2.6 MB).
   *(On Android, the engine prioritizes the player's folder selection in Settings before checking `EASYWOLF_SOUNDFONT` and APK assets).*
-- **Synthesizer Engine:** Uses `rustysynth` configured with standard 44.1 kHz stereo settings (`SynthesizerSettings::new(44_100)`).
+- **Synthesizer Engine:** Uses `rustysynth` in stereo at the rate the output mixes at: the device's native rate of the low-latency stream (48 kHz on most phones and many PCs, from the `AAudio` stream on Android and the `cpal` default config on desktop), so neither the mixer nor the system (Android's AudioFlinger) resamples the music. Where the rate is not known (`rodio`'s default stream, the browser) it renders at 44.1 kHz (`MIDI_SAMPLE_RATE`).
 - **On-Demand Lazy Loading:** The SoundFont loader (`SoundFontLoader`) is completely untouched and consumes zero heap or synthesis memory at startup. Reading, parsing, and synthesizer voice allocation occur on-demand only when the first playable `.mid` / `.midi` track is requested. Titles using exclusively digital audio (WAV/OGG/MP3) incur zero SoundFont memory overhead.
 - **RPG Maker / WOLF Loop Markers:** MIDI sequences carrying loop controller markers (CC 111 / RPG Maker loop type) restart seamlessly from the marker when reaching the sequence end, without reallocating synthesizer voice state.
 

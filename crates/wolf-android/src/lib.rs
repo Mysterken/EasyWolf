@@ -73,6 +73,7 @@ mod fixtures;
 
 #[cfg(target_os = "android")]
 mod aaudio_raw;
+pub mod adpf;
 #[cfg(feature = "all-files")]
 pub mod all_files;
 pub mod app;

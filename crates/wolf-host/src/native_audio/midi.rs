@@ -21,8 +21,11 @@ use rustysynth::{MidiFile, MidiFileSequencer, SoundFont, Synthesizer, Synthesize
 
 use crate::block_ring::{BlockProducer, BlockRing, Starved};
 
-/// Output rate of the synthesizer, in Hz.
+/// The synthesizer's output rate, in Hz, where the output's own rate is not known
+/// ([`MidiSource::at_rate`] renders at another).
 pub const MIDI_SAMPLE_RATE: u32 = SYNTH_SAMPLE_RATE as u32;
+/// The lowest and highest rates the synthesizer renders at (`rustysynth` accepts 16 to 192 kHz).
+const SYNTH_RATES: std::ops::RangeInclusive<u32> = 16_000..=192_000;
 /// The synthesizer renders stereo.
 pub const MIDI_CHANNELS: u16 = 2;
 /// Environment variable naming the SoundFont to use, ahead of every other location.
@@ -210,6 +213,7 @@ const RING_BLOCKS: usize = 3;
 /// Renders a MIDI file through a SoundFont, one block at a time, on the ring's thread: the
 /// synthesizer is built there too, so neither it nor a block costs the audio callback anything.
 struct SynthBlocks {
+    rate: u32,
     midi: Arc<MidiFile>,
     soundfont: Arc<SoundFont>,
     looping: bool,
@@ -221,7 +225,8 @@ struct SynthBlocks {
 impl BlockProducer for SynthBlocks {
     fn render(&mut self, block: &mut Vec<f32>) -> bool {
         if self.sequencer.is_none() {
-            let settings = SynthesizerSettings::new(SYNTH_SAMPLE_RATE);
+            let rate = i32::try_from(self.rate).unwrap_or(SYNTH_SAMPLE_RATE);
+            let settings = SynthesizerSettings::new(rate);
             match Synthesizer::new(&self.soundfont, &settings) {
                 Ok(synthesizer) => {
                     let mut sequencer = MidiFileSequencer::new(synthesizer);
@@ -252,13 +257,15 @@ impl BlockProducer for SynthBlocks {
     }
 }
 
-/// A MIDI file rendered as interleaved stereo `f32` samples at [`MIDI_SAMPLE_RATE`]. Silent while
+/// A MIDI file rendered as interleaved stereo `f32` samples at [`MIDI_SAMPLE_RATE`], or at the
+/// output's own rate ([`Self::at_rate`]), so the mixer does not resample it. Silent while
 /// the SoundFont loads; ends at once when it failed to load, and at the end of the track unless
 /// looping.
 ///
 /// The blocks are rendered ahead by a thread of their own ([`BlockRing`]), so the audio callback,
 /// however small, only copies samples out.
 pub struct MidiSource {
+    rate: u32,
     midi: Arc<MidiFile>,
     soundfont: SoundFontSlot,
     looping: bool,
@@ -288,6 +295,7 @@ impl MidiSource {
         starved: Starved,
     ) -> Self {
         Self {
+            rate: MIDI_SAMPLE_RATE,
             midi,
             soundfont,
             looping,
@@ -295,6 +303,18 @@ impl MidiSource {
             ring: None,
             finished: false,
         }
+    }
+
+    /// The source rendering at `rate` Hz, the rate of the mixer it plays into (a phone's 48 kHz):
+    /// the synthesizer renders the device's samples, and nothing between it and the speaker
+    /// resamples them. A rate the synthesizer does not take keeps [`MIDI_SAMPLE_RATE`]. Before
+    /// the first sample only.
+    #[must_use]
+    pub fn at_rate(mut self, rate: u32) -> Self {
+        if SYNTH_RATES.contains(&rate) && self.ring.is_none() {
+            self.rate = rate;
+        }
+        self
     }
 
     /// Starts rendering once the SoundFont is there. `false` when the source ended instead;
@@ -309,6 +329,7 @@ impl MidiSource {
             Some(Some(soundfont)) => Arc::clone(soundfont),
         };
         let producer = SynthBlocks {
+            rate: self.rate,
             midi: Arc::clone(&self.midi),
             soundfont,
             looping: self.looping,
@@ -357,7 +378,7 @@ impl Source for MidiSource {
     }
 
     fn sample_rate(&self) -> u32 {
-        MIDI_SAMPLE_RATE
+        self.rate
     }
 
     fn total_duration(&self) -> Option<Duration> {
@@ -520,6 +541,29 @@ mod tests {
         let samples: Vec<f32> = source.take(44_100 * 2 * 2).collect();
         assert_eq!(samples.len(), 44_100 * 2 * 2);
         assert_eq!(peak(samples.into_iter()), 0.0);
+    }
+
+    #[test]
+    fn a_source_renders_at_the_output_rate_it_is_given() {
+        let at = |rate| {
+            MidiSource::new(parse(&one_note_midi()), SoundFontSlot::default(), false)
+                .at_rate(rate)
+                .sample_rate()
+        };
+        assert_eq!(at(48_000), 48_000);
+        assert_eq!(at(96_000), 96_000);
+        // A rate the synthesizer does not take keeps the default.
+        assert_eq!(at(8_000), MIDI_SAMPLE_RATE);
+        assert_eq!(at(0), MIDI_SAMPLE_RATE);
+        let Some(slot) = loaded_slot() else {
+            return;
+        };
+        // The one note lasts half a second and a release: as many samples per second as the rate.
+        let source = MidiSource::offline(parse(&one_note_midi()), slot, false).at_rate(48_000);
+        let samples: Vec<f32> = source.collect();
+        assert!(samples.len() >= 48_000, "{} samples", samples.len());
+        assert!(samples.len() < 48_000 * 2, "{} samples", samples.len());
+        assert!(peak(samples.into_iter()) > 0.01);
     }
 
     #[test]
