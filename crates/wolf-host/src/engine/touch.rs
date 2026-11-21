@@ -112,9 +112,19 @@ impl EngineHost {
     /// choice window open. A read in a parallel event never counts, so the
     /// map where the hero walks is not a script screen.
     ///
+    /// A game that also reads the mouse (command 124, now or within
+    /// `MOUSE_OWNERSHIP_TICKS` of the last read) has its own click handling:
+    /// it is not a script screen then, so a tap is not turned into a Confirm
+    /// that would override the clicks of its buttons (the same rule as the tap
+    /// walk of `Self::update_tap_to_walk`).
+    ///
     /// An `EASYWolf` host rule, not Game.exe's behaviour.
     pub fn script_ui_active(&self) -> bool {
-        self.touch_navigation && self.text_entry.is_none() && waits_for_basic_keys(&self.events)
+        self.touch_navigation
+            && self.text_entry.is_none()
+            && !self.events.world.mouse_polled
+            && self.mouse_hold == 0
+            && waits_for_basic_keys(&self.events)
     }
 
     /// A tap at `at` on a script screen. An `EASYWolf` host rule, not Game.exe's behaviour.

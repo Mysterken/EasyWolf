@@ -15,8 +15,11 @@
 //! - each line's width is the furthest the pen reached on it, recorded
 //!   after each character, after `\ax` and `\mx`, and before `\ay` and
 //!   `\my`, so `\ax` past the text widens its line;
-//! - a line is aligned within the widest line: shifted by
-//!   `(widest - width) × align / 2`, align 0 left, 1 center, 2 right;
+//! - what stands on a line is aligned within the widest line: shifted by
+//!   `(widest - width) × align / 2`, align 0 left, 1 center, 2 right, the alignment being
+//!   the one in force where it was placed (`<L>`, `<C>` and `<R>` change it at their place
+//!   in the text and it carries over line breaks, so in `Juice<R>` followed by a line
+//!   `-100G` only the second line is right-aligned);
 //! - a character sits on the bottom of its line: smaller fonts are moved
 //!   down by `line height - font size`;
 //! - an icon (`\i[n]`) or image (`\img[path]`) goes
@@ -252,6 +255,10 @@ struct Pen {
     /// the base's.
     ruby_size: i32,
     style: GlyphStyle,
+    /// The alignment in force: `<L>`, `<C>` and `<R>` change it where they stand in the
+    /// spans, and it carries over line breaks. What is placed takes the alignment it is
+    /// placed under.
+    align: Align,
 }
 
 impl Pen {
@@ -304,9 +311,10 @@ pub fn layout_with_images_scaled(
         ruby_color: DEFAULT_RUBY_COLOR,
         ruby_size: text.ruby_size.saturating_mul(scale),
         style: GlyphStyle::initial(fonts),
+        align: Align::Left,
     };
     let mut extents = vec![LineExtent::default(); text.lines.len()];
-    // Pen positions and the line of each character and image, before
+    // Pen positions, the line and the alignment of each character and image, before
     // alignment.
     let mut placed = Vec::new();
     let mut placed_images = Vec::new();
@@ -335,7 +343,7 @@ pub fn layout_with_images_scaled(
                 TextSpan::Text(text) => {
                     for c in text.chars() {
                         let glyph = place_glyph(fonts, &mut pen, c);
-                        placed.push((index, glyph));
+                        placed.push((index, pen.align, glyph));
                         pen.x = pen.x.saturating_add(glyph_advance(fonts, &pen, glyph));
                         pen.record(extent);
                     }
@@ -345,7 +353,7 @@ pub fn layout_with_images_scaled(
                     let mut base_width = 0i32;
                     for c in base.chars() {
                         let glyph = place_glyph(fonts, &mut pen, c);
-                        placed.push((index, glyph));
+                        placed.push((index, pen.align, glyph));
                         let advance = glyph_advance(fonts, &pen, glyph);
                         pen.x = pen.x.saturating_add(advance);
                         base_width = base_width.saturating_add(advance);
@@ -374,7 +382,7 @@ pub fn layout_with_images_scaled(
                     let ruby_cell =
                         fonts.cell_height(pen.slot, ruby.chars().next().unwrap_or(' '), size);
                     placed_rubies.push((
-                        index,
+                        (index, pen.align),
                         PlacedRuby {
                             text: ruby.clone(),
                             x: start.saturating_add(base_width.saturating_sub(ruby_width) / 2),
@@ -397,6 +405,7 @@ pub fn layout_with_images_scaled(
                 &TextSpan::Format(FormatCode::RubyFontSize(size)) => {
                     pen.ruby_size = size.saturating_mul(scale);
                 }
+                &TextSpan::Format(FormatCode::Align(align)) => pen.align = align,
                 TextSpan::Format(code) => apply_format(fonts, code, &mut pen),
                 TextSpan::Control(_) => {}
                 TextSpan::Image(image) => {
@@ -411,7 +420,7 @@ pub fn layout_with_images_scaled(
                     );
                     pen.line_height = pen.line_height.max(height);
                     placed_images.push((
-                        index,
+                        (index, pen.align),
                         PlacedImage {
                             image: image.clone(),
                             x: pen.x,
@@ -436,10 +445,10 @@ pub fn layout_with_images_scaled(
         .max()
         .unwrap_or(0)
         .max(0);
-    // Each line is shifted within the widest.
-    let shift = |index: usize| {
+    // What stands on a line is shifted within the widest, by the alignment it was placed under.
+    let shift = |index: usize, align: Align| {
         let free = width.saturating_sub(extents[index].width);
-        match text.lines[index].align {
+        match align {
             Align::Left => 0,
             Align::Center => free / 2,
             Align::Right => free,
@@ -447,22 +456,22 @@ pub fn layout_with_images_scaled(
     };
     let glyphs = placed
         .into_iter()
-        .map(|(index, glyph)| PlacedGlyph {
-            x: glyph.x.saturating_add(shift(index)),
+        .map(|(index, align, glyph)| PlacedGlyph {
+            x: glyph.x.saturating_add(shift(index, align)),
             ..glyph
         })
         .collect();
     let images = placed_images
         .into_iter()
-        .map(|(index, image)| PlacedImage {
-            x: image.x.saturating_add(shift(index)),
+        .map(|((index, align), image)| PlacedImage {
+            x: image.x.saturating_add(shift(index, align)),
             ..image
         })
         .collect();
     let rubies = placed_rubies
         .into_iter()
-        .map(|(index, ruby)| PlacedRuby {
-            x: ruby.x.saturating_add(shift(index)),
+        .map(|((index, align), ruby)| PlacedRuby {
+            x: ruby.x.saturating_add(shift(index, align)),
             ..ruby
         })
         .collect();
@@ -723,6 +732,66 @@ mod tests {
         let text = laid_out("abcd\\ax[0]x\n<R>y");
         assert_eq!(text.width, 32);
         assert_eq!(positions(&text)[4..], [('x', 0, 0), ('y', 24, 10)]);
+    }
+
+    #[test]
+    fn an_alignment_tag_at_the_end_of_a_line_leaves_that_line_alone() {
+        // "Juice<R>" then "-100G": the tag applies to the text after it, so the narrow
+        // first line stays at the left of the wide second one.
+        let text = laid_out("Hi<R>\nabcd");
+        assert_eq!(text.width, 32);
+        assert_eq!(
+            positions(&text),
+            [
+                ('H', 0, 0),
+                ('i', 8, 0),
+                ('a', 0, 10),
+                ('b', 8, 10),
+                ('c', 16, 10),
+                ('d', 24, 10)
+            ]
+        );
+        // Right-aligned lines after the tag are shifted within the widest, the tag
+        // carrying over line breaks.
+        let text = laid_out("abcd\nHi<R>\n-1\ng");
+        let lines: Vec<(char, i32, i32)> = positions(&text);
+        assert_eq!(lines[4..6], [('H', 0, 10), ('i', 8, 10)]);
+        assert_eq!(lines[6..], [('-', 16, 20), ('1', 24, 20), ('g', 24, 30)]);
+    }
+
+    #[test]
+    fn an_alignment_tag_inside_a_line_splits_its_text() {
+        // "ab" left, "c" right, within a line 24 wide in a text 32 wide.
+        let text = laid_out("ab<R>c\nwxyz");
+        assert_eq!(
+            positions(&text)[..3],
+            [('a', 0, 0), ('b', 8, 0), ('c', 24, 0)]
+        );
+        // Center, then back to the left: "ab" left, "c" centered by 16 / 2... of 32 free.
+        let text = laid_out("ab<C>c<L>d\nlongerli");
+        assert_eq!(text.width, 64);
+        assert_eq!(
+            positions(&text)[..4],
+            [('a', 0, 0), ('b', 8, 0), ('c', 16 + 16, 0), ('d', 24, 0)]
+        );
+        // A tag at the start of a line still aligns the whole line.
+        let text = laid_out("<C>ab\nabcd");
+        assert_eq!(positions(&text)[..2], [('a', 8, 0), ('b', 16, 0)]);
+    }
+
+    #[test]
+    fn images_and_rubies_take_the_alignment_in_force_where_they_stand() {
+        // Icons are 12 wide: "a" and the first icon at the left, the second right-aligned.
+        let text = with_icons("a\\i[2]<R>\\i[2]\nabcdefgh");
+        assert_eq!(text.width, 64);
+        let xs: Vec<i32> = text.images.iter().map(|i| i.x).collect();
+        assert_eq!(xs, [8, 20 + 64 - 32]);
+        let text = laid_out("\\r[a,b]<R>\\r[c,d]\nabcd");
+        let xs: Vec<i32> = text.rubies.iter().map(|r| r.x).collect();
+        // The bitmap font draws the size-4 ruby at the built-in 8 px glyph size, as wide
+        // as its 8 px base, so there is no centering offset: the first ruby sits at 0;
+        // the second, over a base at 8, is moved by the 16 free pixels of its line.
+        assert_eq!(xs, [0, 8 + 16]);
     }
 
     #[test]
