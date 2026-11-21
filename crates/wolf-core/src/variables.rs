@@ -557,6 +557,9 @@ impl VariableStore {
                 // the font thickness stays in 1..=10.
                 let value = if n == SYSTEM_FONT_THICKNESS {
                     value.clamp(1, 10)
+                } else if n == SYSTEM_KEY_REPEAT_FIRST || n == SYSTEM_KEY_REPEAT_NEXT {
+                    // the key repeat's waits stay at 1 or more (Game.exe key repeat clamp).
+                    value.max(1)
                 } else {
                     value
                 };
@@ -949,6 +952,20 @@ impl Comparison {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    /// The key repeat's waits stay at 1 or more (Game.exe key repeat clamp).
+    #[test]
+    fn the_key_repeat_waits_are_clamped_to_one_or_more() {
+        let mut vars = VariableStore::new();
+        let scope = EventScope {
+            map_id: 0,
+            event_id: 0,
+        };
+        for (n, written, read) in [(15, 0, 1), (16, -5, 1), (15, 24, 24), (16, 7, 7)] {
+            assert!(vars.set_int(scope, 9_000_000 + n, written));
+            assert_eq!(vars.system_var(n as u32), read, "variable {n}");
+        }
+    }
 
     #[test]
     fn a_map_events_character_fields_read_from_the_mirror_the_runner_keeps() {
