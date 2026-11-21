@@ -389,64 +389,128 @@ impl Texture {
     pub fn blit_rect_stretched(
         &self,
         dest: &mut FrameBuffer,
-        (x1, y1, x2, y2): (i32, i32, i32, i32),
+        rect: (i32, i32, i32, i32),
         src: Rect,
         opacity: u8,
     ) {
-        if opacity == 0 || x2 <= x1 || y2 <= y1 || src.width == 0 || src.height == 0 {
-            return;
+        blit_stretched(dest, self.view(), rect, src, opacity);
+    }
+}
+
+/// [`Texture::blit_rect_stretched`] over any pixels: the `src` region of `view` stretched, nearest
+/// pixel, over `(x1, y1)..(x2, y2)` of `dest`, every pixel's alpha scaled by `opacity / 255`.
+///
+/// The source column of destination column `x` is `src.x + (x - x1) * src.width / (x2 - x1)`.
+/// It is stepped along the row as an exact integer quotient and remainder instead of divided
+/// for every pixel, so the inner loop is a load, a test and a store.
+pub(crate) fn blit_stretched(
+    dest: &mut FrameBuffer,
+    view: PixelView<'_>,
+    (x1, y1, x2, y2): (i32, i32, i32, i32),
+    src: Rect,
+    opacity: u8,
+) {
+    if opacity == 0 || x2 <= x1 || y2 <= y1 || src.width == 0 || src.height == 0 {
+        return;
+    }
+    let (w, h) = (i64::from(x2) - i64::from(x1), i64::from(y2) - i64::from(y1));
+    let visible_x = i64::from(x1).max(0)..i64::from(x2).min(i64::from(dest.width));
+    let visible_y = i64::from(y1).max(0)..i64::from(y2).min(i64::from(dest.height));
+    let dst_stride = dest.width as usize;
+    let src_stride = view.width as usize;
+    let (Ok(first_x), Ok(last_x)) = (
+        usize::try_from(visible_x.start),
+        usize::try_from(visible_x.end),
+    ) else {
+        return;
+    };
+    if first_x >= last_x {
+        return;
+    }
+    let columns = ColumnStep::new(visible_x.start - i64::from(x1), src.width, w);
+    for dy in visible_y {
+        let sy = (dy - i64::from(y1)) * i64::from(src.height) / h;
+        let sy = src.y + u32::try_from(sy).unwrap_or(0);
+        if sy >= view.height {
+            continue;
         }
-        let (w, h) = (i64::from(x2) - i64::from(x1), i64::from(y2) - i64::from(y1));
-        let visible_x = i64::from(x1).max(0)..i64::from(x2).min(i64::from(dest.width));
-        let visible_y = i64::from(y1).max(0)..i64::from(y2).min(i64::from(dest.height));
-        let dst_stride = dest.width as usize;
-        let src_stride = self.width as usize;
-        let (Ok(first_x), Ok(last_x)) = (
-            usize::try_from(visible_x.start),
-            usize::try_from(visible_x.end),
-        ) else {
-            return;
+        let (Some(s0), Ok(dy)) = ((sy as usize).checked_mul(src_stride), usize::try_from(dy))
+        else {
+            continue;
         };
-        if first_x >= last_x {
-            return;
+        let Some(src_row) = view.pixels.get(s0..s0 + src_stride) else {
+            continue;
+        };
+        let Some(dst_row) = dest
+            .pixels
+            .get_mut(dy * dst_stride + first_x..dy * dst_stride + last_x)
+        else {
+            continue;
+        };
+        stretch_row(src_row, src.x as usize, dst_row, columns, opacity);
+    }
+}
+
+/// The source columns of a stretched row: `(offset + i) * src / dest` for `i = 0, 1, ...`, as a
+/// quotient and a remainder that advance by `src / dest` and `src % dest` each pixel.
+#[derive(Debug, Clone, Copy)]
+struct ColumnStep {
+    quotient: u64,
+    remainder: u64,
+    whole: u64,
+    fraction: u64,
+    dest: u64,
+}
+
+impl ColumnStep {
+    /// The step for a row `dest` pixels wide showing `src` source pixels, starting `offset`
+    /// pixels into it (`0 <= offset`).
+    fn new(offset: i64, src: u32, dest: i64) -> Self {
+        let dest = u64::try_from(dest).unwrap_or(1).max(1);
+        let src = u64::from(src);
+        let start = u64::try_from(offset).unwrap_or(0).saturating_mul(src);
+        Self {
+            quotient: start / dest,
+            remainder: start % dest,
+            whole: src / dest,
+            fraction: src % dest,
+            dest,
         }
-        for dy in visible_y {
-            let sy = (dy - i64::from(y1)) * i64::from(src.height) / h;
-            let sy = src.y + u32::try_from(sy).unwrap_or(0);
-            if sy >= self.height {
-                continue;
-            }
-            let (Some(s0), Ok(dy)) = ((sy as usize).checked_mul(src_stride), usize::try_from(dy))
-            else {
-                continue;
-            };
-            let Some(src_row) = self.pixels.get(s0..s0 + src_stride) else {
-                continue;
-            };
-            let Some(dst_row) = dest
-                .pixels
-                .get_mut(dy * dst_stride + first_x..dy * dst_stride + last_x)
-            else {
-                continue;
-            };
-            for (dx, dst_px) in (first_x..last_x).zip(dst_row.iter_mut()) {
-                let sx = (dx as i64 - i64::from(x1)) * i64::from(src.width) / w;
-                let sx = src.x as usize + usize::try_from(sx).unwrap_or(0);
-                // Outside the texture is transparent.
-                let Some(&src_px) = src_row.get(sx) else {
-                    continue;
-                };
-                if src_px.a == 0 {
-                    continue;
-                }
-                let color = with_opacity(src_px, opacity);
-                match color.a {
-                    0 => {}
-                    u8::MAX => *dst_px = color,
-                    _ => *dst_px = color.blend_over(*dst_px),
-                }
-            }
+    }
+
+    /// The column of this pixel, and the step moved on to the next.
+    #[inline(always)]
+    fn next(&mut self) -> u64 {
+        let column = self.quotient;
+        self.quotient += self.whole;
+        self.remainder += self.fraction;
+        if self.remainder >= self.dest {
+            self.remainder -= self.dest;
+            self.quotient += 1;
         }
+        column
+    }
+}
+
+/// One row of [`blit_stretched`]: each pixel of `dst` takes the source pixel of its column
+/// (`first` plus the step's column) over it; a column outside `src_row` is transparent.
+#[inline]
+fn stretch_row(
+    src_row: &[Color],
+    first: usize,
+    dst: &mut [Color],
+    mut columns: ColumnStep,
+    opacity: u8,
+) {
+    for dst_px in dst {
+        let column = usize::try_from(columns.next()).unwrap_or(usize::MAX);
+        let Some(&src_px) = src_row.get(first.saturating_add(column)) else {
+            continue;
+        };
+        if src_px.a == 0 {
+            continue;
+        }
+        blit_pixel(with_opacity(src_px, opacity), dst_px);
     }
 }
 
@@ -922,6 +986,94 @@ fn clip_axis(pos: i32, len: u32, limit: u32) -> Option<(u32, u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The nearest-pixel stretch as it was defined: a division for every pixel.
+    #[allow(clippy::cast_possible_truncation, reason = "small test coordinates")]
+    fn stretched_by_division(
+        dest: &mut FrameBuffer,
+        texture: &Texture,
+        (x1, y1, x2, y2): (i32, i32, i32, i32),
+        src: Rect,
+        opacity: u8,
+    ) {
+        if opacity == 0 || x2 <= x1 || y2 <= y1 || src.width == 0 || src.height == 0 {
+            return;
+        }
+        let (w, h) = (i64::from(x2 - x1), i64::from(y2 - y1));
+        for dy in i64::from(y1).max(0)..i64::from(y2).min(i64::from(dest.height)) {
+            let sy =
+                src.y + u32::try_from((dy - i64::from(y1)) * i64::from(src.height) / h).unwrap();
+            for dx in i64::from(x1).max(0)..i64::from(x2).min(i64::from(dest.width)) {
+                let sx =
+                    src.x + u32::try_from((dx - i64::from(x1)) * i64::from(src.width) / w).unwrap();
+                if sx >= texture.width || sy >= texture.height {
+                    continue;
+                }
+                let at = dy as usize * dest.width as usize + dx as usize;
+                blit_pixel(
+                    with_opacity(texture.get_pixel(sx, sy), opacity),
+                    &mut dest.pixels[at],
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "test patterns wrap into bytes"
+    )]
+    fn the_stepped_stretch_equals_the_division_for_every_size_clip_and_opacity() {
+        let pixels: Vec<Color> = (0..23u32 * 17)
+            .map(|i| {
+                Color::rgba(
+                    (i * 7) as u8,
+                    (i * 13) as u8,
+                    (i * 29) as u8,
+                    [0, 90, 255, 200][i as usize % 4],
+                )
+            })
+            .collect();
+        let texture = Texture::from_rgba(23, 17, pixels).unwrap();
+        let backdrop: Vec<Color> = (0..40u32 * 30)
+            .map(|i| {
+                Color::rgba(
+                    i as u8,
+                    (i / 3) as u8,
+                    9,
+                    if i % 5 == 0 { 120 } else { 255 },
+                )
+            })
+            .collect();
+        let sources = [
+            Rect::new(0, 0, 23, 17),
+            Rect::new(3, 2, 11, 9),
+            Rect::new(20, 0, 8, 17),
+        ];
+        let rects = [
+            (0, 0, 40, 30),
+            (-7, -5, 13, 9),
+            (5, 3, 6, 4),
+            (31, 22, 77, 61),
+            (-50, 4, 3, 29),
+            (2, 2, 25, 19),
+        ];
+        for src in sources {
+            for rect in rects {
+                for opacity in [255u8, 128, 1] {
+                    let mut stepped = FrameBuffer::new(40, 30);
+                    stepped.pixels.clone_from(&backdrop);
+                    let mut divided = stepped.clone();
+                    texture.blit_rect_stretched(&mut stepped, rect, src, opacity);
+                    stretched_by_division(&mut divided, &texture, rect, src, opacity);
+                    assert!(
+                        stepped.pixels == divided.pixels,
+                        "{src:?} {rect:?} {opacity}"
+                    );
+                }
+            }
+        }
+    }
     use image::ImageEncoder;
     use image::codecs::jpeg::JpegEncoder;
     use image::codecs::png::PngEncoder;

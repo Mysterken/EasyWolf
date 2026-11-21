@@ -17,7 +17,7 @@ use crate::camera::Camera2D;
 use crate::color::Color;
 use crate::framebuffer::FrameBuffer;
 use crate::scratch;
-use crate::texture::{PixelView, Rect, Texture, blit_bilinear, mix_bilinear};
+use crate::texture::{PixelView, Rect, Texture, blit_bilinear, blit_stretched, mix_bilinear};
 
 /// Zoom percentage at which the map is drawn as it is.
 const ACTUAL_SIZE: i64 = 100;
@@ -186,29 +186,25 @@ impl ZoomedDraw {
     /// Draws all of `image`, a character already drawn at its own size, with its top-left corner
     /// at the camera-relative `(x, y)`, scaled as a character ([`Self::sprite_rect`]).
     ///
-    /// Under a bilinear zoom the image is resampled straight from its pixels; the nearest-pixel
-    /// stretch goes through a texture of them.
+    /// The image is stretched straight from its pixels, nearest or bilinear: no texture of it is
+    /// made.
     pub(crate) fn blit_buffer(&self, dest: &mut FrameBuffer, image: &FrameBuffer, at: (i32, i32)) {
         let rect = self.sprite_rect(at, (image.width, image.height));
         let src = Rect::new(0, 0, image.width, image.height);
-        if self.bilinear {
-            let (x1, y1, x2, y2) = rect;
-            let (Ok(width), Ok(height)) = (u32::try_from(x2 - x1), u32::try_from(y2 - y1)) else {
-                return;
-            };
-            let view = PixelView {
-                pixels: &image.pixels,
-                width: image.width,
-                height: image.height,
-            };
-            blit_bilinear(dest, view, src, (x1, y1), (width, height), u8::MAX);
+        let view = PixelView {
+            pixels: &image.pixels,
+            width: image.width,
+            height: image.height,
+        };
+        if !self.bilinear {
+            blit_stretched(dest, view, rect, src, u8::MAX);
             return;
         }
-        let Ok(texture) = Texture::from_rgba(image.width, image.height, image.pixels.clone())
-        else {
+        let (x1, y1, x2, y2) = rect;
+        let (Ok(width), Ok(height)) = (u32::try_from(x2 - x1), u32::try_from(y2 - y1)) else {
             return;
         };
-        self.blit(dest, &texture, src, rect, u8::MAX);
+        blit_bilinear(dest, view, src, (x1, y1), (width, height), u8::MAX);
     }
 }
 

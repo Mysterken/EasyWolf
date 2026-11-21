@@ -6,6 +6,7 @@ use super::*;
 impl DesktopApp {
     /// The window asked for a frame.
     pub(super) fn on_redraw(&mut self) {
+        self.poll_pads();
         // Frame-locked ticks run first, so the frame shows their result.
         let locked = self.vsync.as_mut().map(|steps| {
             let due = steps.next_due();
@@ -18,6 +19,24 @@ impl DesktopApp {
         self.sync_extend_aspect();
         let rendered = self.draw_frame();
         self.present_frame(rendered, locked.is_some());
+    }
+
+    /// Reads the gamepads for this frame's ticks. Start opens and closes the settings, as `F2`
+    /// does; while they are open, a button that went down steers them as its arrow, Enter or
+    /// Escape key would.
+    fn poll_pads(&mut self) {
+        let swap = self.session.settings().pad_confirm_cancel_swap;
+        let poll = self.pads.poll(swap);
+        let was_open = self.session.is_open();
+        if poll.toggle_settings && self.host.text_entry.is_none() {
+            self.session.toggle();
+            self.settings_touched(was_open);
+        } else if let Some(nav) = poll.nav
+            && was_open
+        {
+            self.session.nav(nav);
+            self.settings_touched(was_open);
+        }
     }
 
     /// Draws the game's frame; `None` when it was not drawn. The settings stand the game

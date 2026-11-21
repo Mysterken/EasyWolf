@@ -73,6 +73,7 @@ pub mod fonts;
 pub mod game_controls;
 pub mod game_metadata;
 pub mod game_source;
+pub mod gamepad;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod import;
 #[cfg(not(target_arch = "wasm32"))]

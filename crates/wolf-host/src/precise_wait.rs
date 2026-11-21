@@ -67,11 +67,101 @@ pub fn spin_until(clock: &impl WaitClock, deadline: Instant) -> u32 {
     relaxed
 }
 
+/// The longest margin [`AdaptiveMargin`] widens to: a quarter of a 60 Hz tick.
+pub const ADAPTIVE_MARGIN_MAX: Duration = Duration::from_millis(4);
+
+/// A spin margin that learns how late this machine's timer wakes: each wake-up from a sleep is
+/// compared with the instant it was asked for, and the margin covers twice the recent lateness
+/// (a moving average over about eight wake-ups), so a timer that oversleeps by 2 ms is woken
+/// 4 ms early and the last stretch spun. It never goes under the margin asked for nor over
+/// [`ADAPTIVE_MARGIN_MAX`], and a margin of zero (no spinning asked for) stays zero.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AdaptiveMargin {
+    /// The average lateness, in microseconds.
+    late_us: u64,
+    /// The wake-up asked for by the last sleep, until the next call reads it.
+    asked: Option<Instant>,
+}
+
+impl AdaptiveMargin {
+    /// Notes that the loop goes to sleep until `until`.
+    pub fn sleeping_until(&mut self, until: Instant) {
+        self.asked = Some(until);
+    }
+
+    /// Notes that the loop woke at `now`: past the instant asked for, the delay counts towards
+    /// the average. A wake-up before it (an input event) teaches nothing.
+    pub fn woke(&mut self, now: Instant) {
+        let Some(asked) = self.asked.take() else {
+            return;
+        };
+        if let Some(late) = now.checked_duration_since(asked) {
+            let late_us = u64::try_from(late.as_micros()).unwrap_or(u64::MAX);
+            self.late_us = (self.late_us.saturating_mul(7).saturating_add(late_us)) / 8;
+        }
+    }
+
+    /// The margin to spin for `base`, the one asked for.
+    pub fn margin(&self, base: Duration) -> Duration {
+        if base.is_zero() {
+            return base;
+        }
+        let learned = Duration::from_micros(self.late_us.saturating_mul(2));
+        learned.max(base).min(ADAPTIVE_MARGIN_MAX.max(base))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use std::cell::Cell;
+
+    #[test]
+    fn the_margin_learns_how_late_the_timer_wakes() {
+        let base = Duration::from_millis(1);
+        let start = Instant::now();
+        let mut margin = AdaptiveMargin::default();
+        assert_eq!(margin.margin(base), base, "nothing learned yet");
+        // A timer that wakes 3 ms late, again and again.
+        for n in 0..40u32 {
+            let asked = start + Duration::from_millis(u64::from(n) * 16);
+            margin.sleeping_until(asked);
+            margin.woke(asked + Duration::from_millis(3));
+        }
+        assert_eq!(
+            margin.margin(base),
+            ADAPTIVE_MARGIN_MAX,
+            "twice 3 ms, capped at 4 ms"
+        );
+        // Early wake-ups (input events) teach nothing; a punctual timer brings it back down.
+        margin.sleeping_until(start);
+        margin.woke(start - Duration::from_millis(1));
+        for n in 0..60u32 {
+            let asked = start + Duration::from_millis(u64::from(n) * 16);
+            margin.sleeping_until(asked);
+            margin.woke(asked + Duration::from_micros(100));
+        }
+        assert!(
+            margin.margin(base) < Duration::from_micros(1_300),
+            "{:?}",
+            margin.margin(base)
+        );
+        assert!(margin.margin(base) >= base);
+    }
+
+    #[test]
+    fn no_spin_asked_for_stays_no_spin() {
+        let mut margin = AdaptiveMargin::default();
+        let asked = Instant::now();
+        margin.sleeping_until(asked);
+        margin.woke(asked + Duration::from_millis(10));
+        assert_eq!(margin.margin(Duration::ZERO), Duration::ZERO);
+        // A wake-up nobody asked for teaches nothing either.
+        let before = margin;
+        margin.woke(asked + Duration::from_secs(1));
+        assert_eq!(margin, before);
+    }
 
     /// A clock that moves only when it relaxes.
     struct FakeClock {

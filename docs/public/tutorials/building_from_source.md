@@ -50,6 +50,9 @@ rustup target add wasm32-unknown-unknown
     <p><strong>Ubuntu / Debian / SteamOS:</strong></p>
     <pre><code class="language-bash">sudo apt-get update
 sudo apt-get install -y libasound2-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config python3 python3-yaml</code></pre>
+    <p><strong>Physical gamepads (optional):</strong> on Linux the desktop player reads gamepads through <code>gilrs</code> (evdev) only when built with <code>--features linux-gamepad</code>, which links the udev library and needs its development package (<code>libudev-dev</code>, <code>systemd-devel</code> on Fedora, <code>systemd-libs</code> on Arch). Windows and macOS builds always read gamepads and need nothing extra.</p>
+    <pre><code class="language-bash">sudo apt-get install -y libudev-dev
+cargo build --release -p wolf-desktop --features linux-gamepad</code></pre>
     <p><strong>Fedora / RHEL:</strong></p>
     <pre><code class="language-bash">sudo dnf install -y alsa-lib-devel libxkbcommon-x11-devel fontconfig-devel pkgconf-pkg-config python3 python3-pyyaml</code></pre>
     <p><strong>Arch Linux / Manjaro:</strong></p>
@@ -57,7 +60,8 @@ sudo apt-get install -y libasound2-dev libxkbcommon-x11-dev libfontconfig1-dev p
     <blockquote>
       <strong>Tip (High-Speed Linker):</strong> On Linux, installing <code>mold</code> and <code>clang</code> drastically speeds up iterative compile and link times (5–10×):
       <pre><code class="language-bash">sudo apt-get install -y mold clang
-export RUSTFLAGS="-C linker=clang -C link-arg=-fuse-ld=mold"</code></pre>
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C linker=clang -C link-arg=-fuse-ld=mold"</code></pre>
+      Use the per-target variable rather than <code>RUSTFLAGS</code>: <code>RUSTFLAGS</code> replaces every per-target flag, including the WebAssembly SIMD (<code>+simd128</code>) flag the <code>justfile</code> and <code>crates/wolf-web/build.sh</code> give the web build.
     </blockquote>
   </div>
   <div class="tab-content" data-tab="windows">

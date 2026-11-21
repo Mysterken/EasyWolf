@@ -68,7 +68,7 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
 | `--frame-latency N` | `EASYWOLF_FRAME_LATENCY` | `1`, `2`, `3` | `2` | Swapchain frame queue depth (desired maximum frame latency). |
 | `--tick-source SOURCE` | `EASYWOLF_TICK_SOURCE` | `timer`, `vsync` | `timer` | Fixed 60 Hz monotonic clock (`timer`) vs refresh-locked presentation (`vsync`). |
 | `--timer MODE` | `EASYWOLF_TIMER` | `default`, `precise` | `default` | Standard OS timer vs 1 ms precision timer with spin wait. |
-| `--spin-ms N` | `EASYWOLF_SPIN_MS` | `0..16` | `0` (`1` with `--timer precise`) | Lead time in milliseconds before tick deadline to busy-spin. |
+| `--spin-ms N` | `EASYWOLF_SPIN_MS` | `0..16` | `0` (`1` with `--timer precise`) | Lead time in milliseconds before tick deadline to busy-spin. When it is above 0, the margin widens to twice the lateness the timer was seen to wake with (a moving average over about 8 wake-ups), up to 4 ms. |
 | `--scale-filter FILTER` | `EASYWOLF_SCALE_FILTER` | `nearest`, `linear` | `nearest` | Frame sampling algorithm when upscaling into the window. |
 | `--integer-scale SWITCH`| `EASYWOLF_INTEGER_SCALE` | `on`, `off` | `off` | Lock display scaling to integer multiples (1x, 2x, 3x) with letterboxing. |
 | `--pacing-log FILE` | `EASYWOLF_PACING_LOG` | Path to CSV | `none` | Log per-frame presentation latency and delta timing metrics. |
