@@ -132,6 +132,7 @@ impl Held {
         Self::StickRight,
     ];
 
+    // lint-complexity: allow(reason = "flat table: one arm per key and gamepad code")
     fn of(key: &Key) -> Option<Self> {
         match key {
             Key::Named(NamedKey::ArrowUp) => Some(Self::Up),

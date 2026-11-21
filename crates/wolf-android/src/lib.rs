@@ -44,6 +44,27 @@
 //! granted (`all_files`, logged) and keeps the restricted library root either way.
 
 #![cfg_attr(not(test), deny(missing_docs))]
+// Complexity gates. A flat table that
+// cannot be split takes `#[allow(clippy::lint, reason = "...")]` on the function itself.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::cognitive_complexity,
+        clippy::too_many_lines,
+        clippy::excessive_nesting,
+        clippy::large_types_passed_by_value,
+        clippy::large_stack_arrays
+    )
+)]
+// Test code is outside the complexity gates, as it is outside the strict lints: the loops of a
+// test over its cases read better nested than split into helpers.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::excessive_nesting,
+        reason = "test code is outside the complexity gates"
+    )
+)]
 
 // The frozen reference-game data the tests read (`tools/freeze_fixtures.py`).
 #[cfg(test)]
@@ -86,7 +107,7 @@ pub use wolf_host::{importer, library, picker, saves_jobs};
 #[cfg(target_os = "android")]
 mod entry {
     use std::error::Error;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::rc::Rc;
 
     use winit::event_loop::EventLoop;
@@ -168,18 +189,7 @@ mod entry {
     pub fn run(app: AndroidApp, registry: ContainerRegistry) -> Result<(), Box<dyn Error>> {
         let external = app.external_data_path();
         let internal = app.internal_data_path();
-        // The creator's key is looked up in the app's own files folder, which needs no permission.
-        let key_file = game_passphrase_file(external.as_deref(), internal.as_deref());
-        if let Some(key) = key_file.as_deref().and_then(read_game_passphrase) {
-            registry.set_game_passphrase(Some(key));
-        }
-        // Extra archive parameters the player left beside it; absent or invalid, start-up goes on.
-        if let Some(config) = keys_file(external.as_deref(), internal.as_deref())
-            .as_deref()
-            .and_then(read_archive_keys)
-        {
-            registry.merge_archive_keys(config);
-        }
+        let key_file = load_keys(&registry, external.as_deref(), internal.as_deref());
         let registry = Rc::new(registry);
         #[cfg(feature = "all-files")]
         log::info!("All files access: {:?}", crate::all_files::query(&app));
@@ -280,12 +290,46 @@ mod entry {
         if let Some(picker) = picker {
             mobile.set_picker(picker);
         }
-        // The player's settings are kept for the library and for a packaged game alike; the
-        // library's settings screen and the storage question belong to the library alone.
-        if let (Some(file), Some(folder)) = (
-            settings_file(internal.as_deref()),
-            soundfonts_dir(external.as_deref(), internal.as_deref()),
-        ) {
+        configure_mobile(&mut mobile, &app, external.as_deref(), internal.as_deref());
+        let event_loop = EventLoop::builder().with_android_app(app).build()?;
+        event_loop.run_app(&mut mobile)?;
+        Ok(())
+    }
+
+    /// The creator's key, looked up in the app's own files folder (which needs no
+    /// permission), and the extra archive parameters the player left beside it (absent or
+    /// invalid, start-up goes on), into `registry`. Returns the key file's path.
+    fn load_keys(
+        registry: &ContainerRegistry,
+        external: Option<&Path>,
+        internal: Option<&Path>,
+    ) -> Option<PathBuf> {
+        let key_file = game_passphrase_file(external, internal);
+        if let Some(key) = key_file.as_deref().and_then(read_game_passphrase) {
+            registry.set_game_passphrase(Some(key));
+        }
+        if let Some(config) = keys_file(external, internal)
+            .as_deref()
+            .and_then(read_archive_keys)
+        {
+            registry.merge_archive_keys(config);
+        }
+        key_file
+    }
+
+    /// The app around the player: the player's settings (kept for the library and for a
+    /// packaged game alike; the library's settings screen, the storage question and the
+    /// update check belong to the library alone), the system bars, the haptics, the device's
+    /// own face (Roboto) for the overlay and the library screen, and the early font scan.
+    fn configure_mobile(
+        mobile: &mut MobileApp,
+        app: &AndroidApp,
+        external: Option<&Path>,
+        internal: Option<&Path>,
+    ) {
+        if let (Some(file), Some(folder)) =
+            (settings_file(internal), soundfonts_dir(external, internal))
+        {
             mobile.set_settings(file, folder);
             if mobile.is_launcher() {
                 // The storage build asks once whether the games may live in the shared folder.
@@ -300,7 +344,6 @@ mod entry {
         mobile.set_system_ui(move || crate::system_ui::apply(&bars));
         let buzzer = app.clone();
         mobile.set_haptics(move || crate::haptics::tick(&buzzer));
-        // The device's own face (Roboto) for the overlay and the library screen.
         mobile.set_ui_font(wolf_host::FontLibrary::system_ui_font());
         if mobile.is_launcher() {
             // Indexing the device's fonts takes seconds on a phone: it runs while the library is
@@ -313,9 +356,6 @@ mod entry {
                 log::warn!("the font scan could not start early: {e}");
             }
         }
-        let event_loop = EventLoop::builder().with_android_app(app).build()?;
-        event_loop.run_app(&mut mobile)?;
-        Ok(())
     }
 }
 

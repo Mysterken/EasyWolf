@@ -600,85 +600,15 @@ pub fn parse_command_line(
     args: impl IntoIterator<Item = OsString>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<CommandLine, String> {
-    let mut game = None;
-    let mut help = false;
-    let mut boot = BootFlags::default();
-    let mut pack = false;
-    let mut pack_game: Option<PathBuf> = None;
-    let mut given: Vec<(&'static Flag, String)> = Vec::new();
-    let mut args = args.into_iter().skip(1).peekable();
-    while let Some(arg) = args.next() {
-        let text = arg.to_string_lossy();
-        if text == "--help" || text == "-h" {
-            help = true;
-        } else if text == "--pack" {
-            pack = true;
-            // The game may follow: `--pack GAME`.
-            if let Some(next) = args.next_if(|next| !next.to_string_lossy().starts_with('-')) {
-                pack_game = Some(PathBuf::from(next));
-            }
-        } else if let Some(value) = text.strip_prefix("--pack=") {
-            pack = true;
-            pack_game = Some(PathBuf::from(value));
-        } else if text == TEST_OF_MAIN {
-            boot.test_play = true;
-        } else if text == USE_DEBUG_WINDOW {
-            boot.debug_window = true;
-        } else if let Some(slot) = [BASIC, BASIC2, DATA_FOLDER]
-            .into_iter()
-            .find(|name| text == *name)
-        {
-            let value = args
-                .next()
-                .ok_or_else(|| format!("{slot} needs a folder name"))?
-                .to_string_lossy()
-                .into_owned();
-            let value = value.trim_matches('"').to_owned();
-            if value.is_empty() {
-                return Err(format!("{slot} needs a folder name"));
-            }
-            match slot {
-                BASIC => boot.basic = Some(value),
-                BASIC2 => boot.basic2 = Some(value),
-                _ => boot.data_folder = Some(value),
-            }
-        } else if text.starts_with("--") {
-            let (name, inline) = match text.split_once('=') {
-                Some((name, value)) => (name, Some(value.to_owned())),
-                None => (&*text, None),
-            };
-            let flag = FLAGS
-                .iter()
-                .find(|flag| flag.name == name)
-                .ok_or_else(|| format!("unknown option {name} (see --help)"))?;
-            let value = match inline {
-                Some(value) => value,
-                None => args
-                    .next()
-                    .ok_or_else(|| format!("{} needs a value: {}", flag.name, flag.value))?
-                    .to_string_lossy()
-                    .into_owned(),
-            };
-            given.push((flag, value));
-        } else if game.is_none() {
-            game = Some(PathBuf::from(&arg));
-        } else {
-            return Err(format!("unexpected argument {text}"));
-        }
-    }
-    // The last occurrence of a flag, else its variable when that is not blank.
-    let lookup = |flag: &'static Flag| -> Given {
-        given
-            .iter()
-            .rev()
-            .find(|(candidate, _)| candidate.name == flag.name)
-            .map(|(_, value)| (flag.name, value.clone()))
-            .or_else(|| {
-                env(flag.env)
-                    .filter(|value| !value.trim().is_empty())
-                    .map(|value| (flag.env, value))
-            })
-    };
+    let Scanned {
+        mut game,
+        help,
+        boot,
+        pack,
+        pack_game,
+        given,
+    } = scan_args(args)?;
+    let lookup = Lookup { given: &given, env };
     if !pack
         && let Some((flag, _)) = given
             .iter()
@@ -687,51 +617,186 @@ pub fn parse_command_line(
         return Err(format!("{} only means something with --pack", flag.name));
     }
     let pack = if pack {
-        let targets = match lookup(&TARGETS) {
-            Some((source, text)) => {
-                Some(parse_targets(&text).map_err(|error| format!("{source}: {error}"))?)
-            }
-            None => None,
-        };
-        Some(PackCommand {
-            game: pack_game.or_else(|| game.take()),
-            targets,
-            out: lookup(&OUT).map(|(_, path)| PathBuf::from(path)),
-            compress: choice(lookup(&COMPRESS))?.unwrap_or_default(),
-            arch: choice(lookup(&ARCH))?.unwrap_or_default(),
-            template_dir: lookup(&TEMPLATE_DIR).map(|(_, path)| PathBuf::from(path)),
-            release_tag: lookup(&RELEASE_TAG).map(|(_, tag)| tag.trim().to_owned()),
-            android_key: lookup(&ANDROID_KEY).map(|(_, path)| PathBuf::from(path)),
-        })
+        Some(pack_command(&lookup, pack_game.or_else(|| game.take()))?)
     } else {
         None
     };
+    Ok(CommandLine {
+        game,
+        game_passphrase: lookup.get(&GAME_PASSPHRASE).map(|(_, key)| key),
+        keys_file: lookup.get(&KEYS_FILE).map(|(_, path)| PathBuf::from(path)),
+        help,
+        pacing: pacing_options(&lookup)?,
+        boot,
+        pack,
+    })
+}
+
+/// What the arguments say before the flags are read: the game, `--help`, the boot flags,
+/// `--pack` and its game, and the other flags with their values, in order.
+struct Scanned {
+    game: Option<PathBuf>,
+    help: bool,
+    boot: BootFlags,
+    pack: bool,
+    pack_game: Option<PathBuf>,
+    given: Vec<(&'static Flag, String)>,
+}
+
+/// Scans `args` (the program name first).
+fn scan_args(args: impl IntoIterator<Item = OsString>) -> Result<Scanned, String> {
+    let mut scanned = Scanned {
+        game: None,
+        help: false,
+        boot: BootFlags::default(),
+        pack: false,
+        pack_game: None,
+        given: Vec::new(),
+    };
+    let mut args = args.into_iter().skip(1).peekable();
+    while let Some(arg) = args.next() {
+        let text = arg.to_string_lossy();
+        if text == "--help" || text == "-h" {
+            scanned.help = true;
+        } else if text == "--pack" {
+            scanned.pack = true;
+            // The game may follow: `--pack GAME`.
+            if let Some(next) = args.next_if(|next| !next.to_string_lossy().starts_with('-')) {
+                scanned.pack_game = Some(PathBuf::from(next));
+            }
+        } else if let Some(value) = text.strip_prefix("--pack=") {
+            scanned.pack = true;
+            scanned.pack_game = Some(PathBuf::from(value));
+        } else if text == TEST_OF_MAIN {
+            scanned.boot.test_play = true;
+        } else if text == USE_DEBUG_WINDOW {
+            scanned.boot.debug_window = true;
+        } else if let Some(slot) = [BASIC, BASIC2, DATA_FOLDER]
+            .into_iter()
+            .find(|name| text == *name)
+        {
+            let value = folder_value(slot, args.next())?;
+            match slot {
+                BASIC => scanned.boot.basic = Some(value),
+                BASIC2 => scanned.boot.basic2 = Some(value),
+                _ => scanned.boot.data_folder = Some(value),
+            }
+        } else if text.starts_with("--") {
+            scanned.given.push(flag_value(&text, &mut args)?);
+        } else if scanned.game.is_none() {
+            scanned.game = Some(PathBuf::from(&arg));
+        } else {
+            return Err(format!("unexpected argument {text}"));
+        }
+    }
+    Ok(scanned)
+}
+
+/// The folder name after the boot flag `slot`, its quotes trimmed; an error when it is
+/// missing or empty.
+fn folder_value(slot: &str, next: Option<OsString>) -> Result<String, String> {
+    let value = next
+        .ok_or_else(|| format!("{slot} needs a folder name"))?
+        .to_string_lossy()
+        .into_owned();
+    let value = value.trim_matches('"').to_owned();
+    if value.is_empty() {
+        return Err(format!("{slot} needs a folder name"));
+    }
+    Ok(value)
+}
+
+/// The flag `text` names (`--name=value` or `--name value`) and its value.
+fn flag_value(
+    text: &str,
+    args: &mut impl Iterator<Item = OsString>,
+) -> Result<(&'static Flag, String), String> {
+    let (name, inline) = match text.split_once('=') {
+        Some((name, value)) => (name, Some(value.to_owned())),
+        None => (text, None),
+    };
+    let flag = FLAGS
+        .iter()
+        .find(|flag| flag.name == name)
+        .ok_or_else(|| format!("unknown option {name} (see --help)"))?;
+    let value = match inline {
+        Some(value) => value,
+        None => args
+            .next()
+            .ok_or_else(|| format!("{} needs a value: {}", flag.name, flag.value))?
+            .to_string_lossy()
+            .into_owned(),
+    };
+    Ok((flag, value))
+}
+
+/// Where a flag's value comes from: the last occurrence of the flag, else its variable when
+/// that is not blank.
+struct Lookup<'a> {
+    given: &'a [(&'static Flag, String)],
+    env: &'a dyn Fn(&str) -> Option<String>,
+}
+
+impl Lookup<'_> {
+    fn get(&self, flag: &'static Flag) -> Given {
+        self.given
+            .iter()
+            .rev()
+            .find(|(candidate, _)| candidate.name == flag.name)
+            .map(|(_, value)| (flag.name, value.clone()))
+            .or_else(|| {
+                (self.env)(flag.env)
+                    .filter(|value| !value.trim().is_empty())
+                    .map(|value| (flag.env, value))
+            })
+    }
+}
+
+/// The `--pack` command of `game`, from the pack flags.
+fn pack_command(lookup: &Lookup<'_>, game: Option<PathBuf>) -> Result<PackCommand, String> {
+    let targets = match lookup.get(&TARGETS) {
+        Some((source, text)) => {
+            Some(parse_targets(&text).map_err(|error| format!("{source}: {error}"))?)
+        }
+        None => None,
+    };
+    Ok(PackCommand {
+        game,
+        targets,
+        out: lookup.get(&OUT).map(|(_, path)| PathBuf::from(path)),
+        compress: choice(lookup.get(&COMPRESS))?.unwrap_or_default(),
+        arch: choice(lookup.get(&ARCH))?.unwrap_or_default(),
+        template_dir: lookup
+            .get(&TEMPLATE_DIR)
+            .map(|(_, path)| PathBuf::from(path)),
+        release_tag: lookup
+            .get(&RELEASE_TAG)
+            .map(|(_, tag)| tag.trim().to_owned()),
+        android_key: lookup
+            .get(&ANDROID_KEY)
+            .map(|(_, path)| PathBuf::from(path)),
+    })
+}
+
+/// The presentation and pacing options, each from its flag or the default.
+fn pacing_options(lookup: &Lookup<'_>) -> Result<PacingOptions, String> {
     let defaults = PacingOptions::default();
-    let pacing = PacingOptions {
-        renderer: choice(lookup(&RENDERER))?.unwrap_or(defaults.renderer),
-        present_mode: choice(lookup(&PRESENT_MODE))?.unwrap_or(defaults.present_mode),
-        frame_latency: number(lookup(&FRAME_LATENCY), 1..=3, "1, 2 or 3")?
+    Ok(PacingOptions {
+        renderer: choice(lookup.get(&RENDERER))?.unwrap_or(defaults.renderer),
+        present_mode: choice(lookup.get(&PRESENT_MODE))?.unwrap_or(defaults.present_mode),
+        frame_latency: number(lookup.get(&FRAME_LATENCY), 1..=3, "1, 2 or 3")?
             .unwrap_or(defaults.frame_latency),
-        tick_source: choice(lookup(&TICK_SOURCE))?.unwrap_or(defaults.tick_source),
-        timer: choice(lookup(&TIMER))?.unwrap_or(defaults.timer),
+        tick_source: choice(lookup.get(&TICK_SOURCE))?.unwrap_or(defaults.tick_source),
+        timer: choice(lookup.get(&TIMER))?.unwrap_or(defaults.timer),
         spin_ms: number(
-            lookup(&SPIN_MS),
+            lookup.get(&SPIN_MS),
             0..=MAX_SPIN_MS,
             &format!("a whole number of ms, 0 to {MAX_SPIN_MS}"),
         )?,
-        scale_filter: choice(lookup(&SCALE_FILTER))?.unwrap_or(defaults.scale_filter),
-        integer_scale: choice::<OnOff>(lookup(&INTEGER_SCALE))?
+        scale_filter: choice(lookup.get(&SCALE_FILTER))?.unwrap_or(defaults.scale_filter),
+        integer_scale: choice::<OnOff>(lookup.get(&INTEGER_SCALE))?
             .map_or(defaults.integer_scale, |switch| switch == OnOff::On),
-        pacing_log: lookup(&PACING_LOG).map(|(_, path)| PathBuf::from(path)),
-    };
-    Ok(CommandLine {
-        game,
-        game_passphrase: lookup(&GAME_PASSPHRASE).map(|(_, key)| key),
-        keys_file: lookup(&KEYS_FILE).map(|(_, path)| PathBuf::from(path)),
-        help,
-        pacing,
-        boot,
-        pack,
+        pacing_log: lookup.get(&PACING_LOG).map(|(_, path)| PathBuf::from(path)),
     })
 }
 

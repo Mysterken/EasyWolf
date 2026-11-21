@@ -257,17 +257,7 @@ impl StringHost for WebFolder {
     /// persisted in the store and the fetched `Data` folder's, without `.`
     /// and `..`. `None` when nothing is inside it.
     fn list_folder(&self, folder: &str) -> Option<Vec<String>> {
-        let dir = if folder.trim_matches(['/', '\\', '.']).is_empty() {
-            String::new()
-        } else {
-            let path = folder_path(folder)?;
-            // `Data` is matched ignoring case, as reads do.
-            match path.split_once('/') {
-                Some((top, rest)) if top.eq_ignore_ascii_case("Data") => format!("Data/{rest}"),
-                None if path.eq_ignore_ascii_case("Data") => "Data".to_owned(),
-                _ => path,
-            }
-        };
+        let dir = listed_dir(folder)?;
         let prefix = if dir.is_empty() {
             String::new()
         } else {
@@ -293,14 +283,7 @@ impl StringHost for WebFolder {
             );
         }
         if let Some(data) = &self.data {
-            match dir.split_once('/') {
-                _ if dir.is_empty() => names.push("Data".to_owned()),
-                None if dir.eq_ignore_ascii_case("Data") => names.extend(data_names(&**data, "")),
-                Some((top, rest)) if top.eq_ignore_ascii_case("Data") => {
-                    names.extend(data_names(&**data, rest));
-                }
-                _ => {}
-            }
+            names.extend(data_entries(&**data, &dir));
         }
         names.retain(|name| !name.is_empty() && name != "." && name != "..");
         names.sort();
@@ -327,6 +310,32 @@ fn data_names(data: &dyn GameFiles, dir: &str) -> Vec<String> {
         .into_iter()
         .filter_map(|path| path.rsplit('/').next().map(str::to_owned))
         .collect()
+}
+
+/// The folder a listing of `folder` reads: the root (empty) for a name of only slashes and
+/// dots, else its path with `Data` matched ignoring case, as reads do. `None` for a name
+/// that is no path.
+fn listed_dir(folder: &str) -> Option<String> {
+    if folder.trim_matches(['/', '\\', '.']).is_empty() {
+        return Some(String::new());
+    }
+    let path = folder_path(folder)?;
+    Some(match path.split_once('/') {
+        Some((top, rest)) if top.eq_ignore_ascii_case("Data") => format!("Data/{rest}"),
+        None if path.eq_ignore_ascii_case("Data") => "Data".to_owned(),
+        _ => path,
+    })
+}
+
+/// What the fetched `Data` folder adds to the listing of `dir`: the `Data` folder itself at
+/// the root, the entries of the folder inside it otherwise.
+fn data_entries(data: &dyn GameFiles, dir: &str) -> Vec<String> {
+    match dir.split_once('/') {
+        _ if dir.is_empty() => vec!["Data".to_owned()],
+        None if dir.eq_ignore_ascii_case("Data") => data_names(data, ""),
+        Some((top, rest)) if top.eq_ignore_ascii_case("Data") => data_names(data, rest),
+        _ => Vec::new(),
+    }
 }
 
 #[cfg(test)]

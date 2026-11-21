@@ -32,6 +32,11 @@ pub(super) fn is_project_link(url: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
+/// What the launcher says where there is no system picker to add games with.
+const ADD_GAMES: &str = "Adding games is not possible here.";
+/// What the launcher says where there is no system picker to add patches with.
+const ADD_PATCHES: &str = "Adding patches is not possible here.";
+
 impl MobileApp {
     /// The app that opens on the games of `library`; picking one starts it,
     /// and it returns to the list from the game's title.
@@ -219,120 +224,117 @@ impl MobileApp {
             if self.refuse_while_busy(event) {
                 continue;
             }
-            let Mode::Launcher(scene) = &mut self.mode else {
+            if !matches!(self.mode, Mode::Launcher(_)) {
                 return;
-            };
-            match event {
-                LauncherEvent::Launch(index) => self.start_game(index),
-                LauncherEvent::OpenDetails(index) => self.show_controls_for(index),
-                LauncherEvent::PickFolder | LauncherEvent::PickFile => {
-                    if let Some(picker) = &self.picker {
-                        if event == LauncherEvent::PickFolder {
-                            picker.pick_folder();
-                        } else {
-                            picker.pick_file();
-                        }
-                        self.awaiting_pick = Some(PickPurpose::Game);
-                    } else {
-                        scene.set_message(Some("Adding games is not possible here.".to_owned()));
-                    }
-                }
-                LauncherEvent::CancelImport => {
-                    if let Some(job) = &self.import {
-                        job.cancel();
-                    }
-                    if let Some(job) = &self.patch_job {
-                        job.cancel();
-                    }
-                    if let Some(job) = &self.soundfont_job {
-                        job.cancel();
-                    }
-                    if let Some(job) = &self.saves_plan {
-                        job.cancel();
-                    }
-                    if let Some(job) = &self.saves_import {
-                        job.cancel();
-                    }
-                    if let Some(job) = &self.saves_export {
-                        job.cancel();
-                    }
-                }
-                LauncherEvent::Remove(index) => self.remove_game(index),
-                LauncherEvent::InstallGame(index) => self.install_game(index),
-                LauncherEvent::ExtractGame(index) => self.extract_game(index),
-                LauncherEvent::DuplicateCancel
-                | LauncherEvent::DuplicateKeepBoth
-                | LauncherEvent::DuplicateReplace => self.answer_duplicate(event),
-                LauncherEvent::KeepArchive => self.pending_archive_cleanup = None,
-                LauncherEvent::DeleteArchive => self.delete_archive(),
-                LauncherEvent::OpenSettings => self.open_settings(),
-                LauncherEvent::OpenGameSettings(index) => self.open_game_settings(index),
-                LauncherEvent::AllowSharedFolder => self.allow_shared_folder(),
-                LauncherEvent::SkipSharedFolder => self.remember_shared_folder_asked(),
-                LauncherEvent::ChooseSoundFont => {
-                    if let Some(picker) = &self.picker {
-                        picker.pick_soundfont();
-                        self.awaiting_pick = Some(PickPurpose::SoundFont);
-                    } else {
-                        scene.set_message(Some(
-                            "Choosing a SoundFont is not possible here.".to_owned(),
-                        ));
-                    }
-                }
-                LauncherEvent::UseBuiltinSoundFont => self.use_builtin_soundfont(),
-                LauncherEvent::OpenPatches(index) => self.open_patches(index),
-                LauncherEvent::AddPatchFolder | LauncherEvent::AddPatchFile => {
-                    if let Some(picker) = &self.picker {
-                        if event == LauncherEvent::AddPatchFolder {
-                            picker.pick_folder();
-                        } else {
-                            picker.pick_file();
-                        }
-                        self.awaiting_pick = Some(PickPurpose::Patch);
-                    } else {
-                        scene.set_message(Some("Adding patches is not possible here.".to_owned()));
-                    }
-                }
-                LauncherEvent::TogglePatch(at) => self.change_patch(at, PatchChange::Toggle),
-                LauncherEvent::MovePatchUp(at) => self.change_patch(at, PatchChange::Move(true)),
-                LauncherEvent::MovePatchDown(at) => {
-                    self.change_patch(at, PatchChange::Move(false));
-                }
-                LauncherEvent::RemovePatch(at) => self.change_patch(at, PatchChange::Remove),
-                LauncherEvent::ResetPatches => self.reset_patches(),
-                LauncherEvent::OpenSaves(index) => self.open_saves(index),
-                LauncherEvent::ExportSaves => self.ask_saves_export(),
-                LauncherEvent::ImportSavesFolder | LauncherEvent::ImportSavesFile => {
-                    let folder = event == LauncherEvent::ImportSavesFolder;
-                    self.ask_saves_import(folder);
-                }
-                LauncherEvent::ConfirmSavesImport => self.start_saves_import(),
-                LauncherEvent::DeclineSavesImport => self.saves_pending = None,
-                LauncherEvent::UndoSaves => self.undo_saves(),
-                LauncherEvent::ToggleFavorite(at) => self.toggle_favorite(at),
-                LauncherEvent::ChangeIcon => {
-                    if let Some(picker) = &self.picker {
-                        picker.pick_image();
-                        self.awaiting_pick = Some(PickPurpose::Icon);
-                    } else {
-                        scene.set_message(Some(
-                            "Choosing an image is not possible here.".to_owned(),
-                        ));
-                    }
-                }
-                LauncherEvent::SaveDetails(at) => self.save_details(at),
-                LauncherEvent::ChangeSharedFolder => {
-                    if let Some(picker) = &self.picker {
-                        picker.pick_folder();
-                        self.awaiting_pick = Some(PickPurpose::GamesFolder);
-                    } else {
-                        scene.set_message(Some(
-                            "Choosing a folder is not possible here.".to_owned(),
-                        ));
-                    }
-                }
-                LauncherEvent::UseDefaultGamesFolder => self.use_games_dir(None),
             }
+            self.run_launcher_event(event);
+        }
+    }
+
+    /// Carries out one choice of the launcher.
+    // lint-complexity: allow(reason = "flat dispatch: one arm per launcher event")
+    fn run_launcher_event(&mut self, event: LauncherEvent) {
+        match event {
+            LauncherEvent::Launch(index) => self.start_game(index),
+            LauncherEvent::OpenDetails(index) => self.show_controls_for(index),
+            LauncherEvent::PickFolder => {
+                self.pick(PickPurpose::Game, |picker| picker.pick_folder(), ADD_GAMES)
+            }
+            LauncherEvent::PickFile => {
+                self.pick(PickPurpose::Game, |picker| picker.pick_file(), ADD_GAMES)
+            }
+            LauncherEvent::CancelImport => self.cancel_jobs(),
+            LauncherEvent::Remove(index) => self.remove_game(index),
+            LauncherEvent::InstallGame(index) => self.install_game(index),
+            LauncherEvent::ExtractGame(index) => self.extract_game(index),
+            LauncherEvent::DuplicateCancel
+            | LauncherEvent::DuplicateKeepBoth
+            | LauncherEvent::DuplicateReplace => self.answer_duplicate(event),
+            LauncherEvent::KeepArchive => self.pending_archive_cleanup = None,
+            LauncherEvent::DeleteArchive => self.delete_archive(),
+            LauncherEvent::OpenSettings => self.open_settings(),
+            LauncherEvent::OpenGameSettings(index) => self.open_game_settings(index),
+            LauncherEvent::AllowSharedFolder => self.allow_shared_folder(),
+            LauncherEvent::SkipSharedFolder => self.remember_shared_folder_asked(),
+            LauncherEvent::ChooseSoundFont => self.pick(
+                PickPurpose::SoundFont,
+                |picker| picker.pick_soundfont(),
+                "Choosing a SoundFont is not possible here.",
+            ),
+            LauncherEvent::UseBuiltinSoundFont => self.use_builtin_soundfont(),
+            LauncherEvent::OpenPatches(index) => self.open_patches(index),
+            LauncherEvent::AddPatchFolder => {
+                self.pick(
+                    PickPurpose::Patch,
+                    |picker| picker.pick_folder(),
+                    ADD_PATCHES,
+                );
+            }
+            LauncherEvent::AddPatchFile => {
+                self.pick(PickPurpose::Patch, |picker| picker.pick_file(), ADD_PATCHES);
+            }
+            LauncherEvent::TogglePatch(at) => self.change_patch(at, PatchChange::Toggle),
+            LauncherEvent::MovePatchUp(at) => self.change_patch(at, PatchChange::Move(true)),
+            LauncherEvent::MovePatchDown(at) => {
+                self.change_patch(at, PatchChange::Move(false));
+            }
+            LauncherEvent::RemovePatch(at) => self.change_patch(at, PatchChange::Remove),
+            LauncherEvent::ResetPatches => self.reset_patches(),
+            LauncherEvent::OpenSaves(index) => self.open_saves(index),
+            LauncherEvent::ExportSaves => self.ask_saves_export(),
+            LauncherEvent::ImportSavesFolder | LauncherEvent::ImportSavesFile => {
+                let folder = event == LauncherEvent::ImportSavesFolder;
+                self.ask_saves_import(folder);
+            }
+            LauncherEvent::ConfirmSavesImport => self.start_saves_import(),
+            LauncherEvent::DeclineSavesImport => self.saves_pending = None,
+            LauncherEvent::UndoSaves => self.undo_saves(),
+            LauncherEvent::ToggleFavorite(at) => self.toggle_favorite(at),
+            LauncherEvent::ChangeIcon => self.pick(
+                PickPurpose::Icon,
+                |picker| picker.pick_image(),
+                "Choosing an image is not possible here.",
+            ),
+            LauncherEvent::SaveDetails(at) => self.save_details(at),
+            LauncherEvent::ChangeSharedFolder => self.pick(
+                PickPurpose::GamesFolder,
+                |picker| picker.pick_folder(),
+                "Choosing a folder is not possible here.",
+            ),
+            LauncherEvent::UseDefaultGamesFolder => self.use_games_dir(None),
+        }
+    }
+
+    /// Opens the system picker with `open` for `purpose`; where there is none, the launcher
+    /// says `refusal`.
+    fn pick(&mut self, purpose: PickPurpose, open: impl FnOnce(&dyn Picker), refusal: &str) {
+        if let Some(picker) = &self.picker {
+            open(picker.as_ref());
+            self.awaiting_pick = Some(purpose);
+        } else if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_message(Some(refusal.to_owned()));
+        }
+    }
+
+    /// Cancels every job running: the game, patch and SoundFont imports and the saves jobs.
+    fn cancel_jobs(&self) {
+        if let Some(job) = &self.import {
+            job.cancel();
+        }
+        if let Some(job) = &self.patch_job {
+            job.cancel();
+        }
+        if let Some(job) = &self.soundfont_job {
+            job.cancel();
+        }
+        if let Some(job) = &self.saves_plan {
+            job.cancel();
+        }
+        if let Some(job) = &self.saves_import {
+            job.cancel();
+        }
+        if let Some(job) = &self.saves_export {
+            job.cancel();
         }
     }
 

@@ -26,6 +26,27 @@
 //! presenters, the audio output, the input mapping and the launcher shelf around it.
 
 #![deny(missing_docs)]
+// Complexity gates. A flat table that
+// cannot be split takes `#[allow(clippy::lint, reason = "...")]` on the function itself.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::cognitive_complexity,
+        clippy::too_many_lines,
+        clippy::excessive_nesting,
+        clippy::large_types_passed_by_value,
+        clippy::large_stack_arrays
+    )
+)]
+// Test code is outside the complexity gates, as it is outside the strict lints: the loops of a
+// test over its cases read better nested than split into helpers.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::excessive_nesting,
+        reason = "test code is outside the complexity gates"
+    )
+)]
 
 // The frozen reference-game data the tests read (`tools/freeze_fixtures.py`).
 #[cfg(test)]
@@ -244,32 +265,8 @@ pub fn run(
         print!("{}", options::help_text());
         return Ok(());
     }
-    // `--pack GAME --targets ...` builds at once and ends; `--pack` without them opens the shelf
-    // on its Export sheet.
-    let pack_ui = match command.pack {
-        Some(options::PackCommand {
-            game: Some(game),
-            targets: Some(targets),
-            out,
-            compress,
-            arch,
-            template_dir,
-            release_tag,
-            android_key,
-        }) => {
-            let request = pack_request(
-                game,
-                targets,
-                out,
-                compress,
-                arch,
-                template_dir,
-                release_tag,
-                android_key,
-            )?;
-            return Ok(pack::run_cli(&request, template_cache())?);
-        }
-        other => other,
+    let Some(pack_ui) = run_pack_cli(command.pack)? else {
+        return Ok(());
     };
     let registry = match command.game_passphrase {
         Some(key) => registry.with_game_passphrase(wolf_host::parse_game_passphrase(&key)?),
@@ -281,40 +278,8 @@ pub fn run(
         command.game.as_deref(),
     )?;
     let registry = std::rc::Rc::new(registry);
-    // With no game named and none to be found, the console shelf is shown and the player chooses
-    // one: its path is then the argument. The shelf and the game share one event loop.
-    let mut shelf_loop = None;
-    let argument = match command.game {
-        None if pack_ui.is_some() || needs_shelf(&registry) => {
-            let mut event_loop = event_loop()?;
-            let root = shelf::library_root(
-                std::env::current_exe()
-                    .ok()
-                    .as_deref()
-                    .and_then(std::path::Path::parent),
-                launch::data_home().as_deref(),
-            );
-            let Some(root) = root else {
-                return Err(MISSING_GAME_DATA.into());
-            };
-            // The settings the player edits on the shelf are the file the game then reads.
-            let store = wolf_host::preferences::SettingsStore::new(
-                wolf_host::preferences::default_settings_path(),
-            );
-            match shelf::run(
-                &mut event_loop,
-                shelf::disk_library(root, std::rc::Rc::clone(&registry)),
-                store,
-                pack_ui,
-            )? {
-                shelf::Choice::Game(path) => {
-                    shelf_loop = Some(event_loop);
-                    Some(path)
-                }
-                shelf::Choice::Quit => return Ok(()),
-            }
-        }
-        argument => argument,
+    let Some((argument, shelf_loop)) = choose_game(command.game, pack_ui, &registry)? else {
+        return Ok(());
     };
     let game = load_game_with(
         argument.as_deref(),
@@ -335,39 +300,11 @@ pub fn run(
     }
     // `Test_Of_Main`: the game starts as the editor's test play does.
     loaded.system_info.test_play |= command.boot.test_play;
-
-    println!("Booting EasyWolf Desktop...");
-    match (&archive, &data_dir) {
-        (Some(_), _) => println!(
-            "  Archive:     {}",
-            argument
-                .as_deref()
-                .map_or_else(String::new, |path| path.display().to_string())
-        ),
-        (None, Some(dir)) => println!("  Data:        {}", dir.display()),
-        (None, None) => println!("  Data:        none found"),
-    }
-    if !loaded.synthetic.is_empty() {
-        println!("  Synthetic:   {}", loaded.synthetic.join(", "));
-    }
-    println!("  Title:       {}", loaded.title);
-    println!(
-        "  Resolution:  {}x{}",
-        loaded.resolution_width, loaded.resolution_height
-    );
-    println!("  Target FPS:  {}", loaded.fps);
-    println!(
-        "  Map size:    {}x{} (layers: {})",
-        loaded.map.width, loaded.map.height, loaded.map.layer_count
-    );
-    println!(
-        "  Events:      {} ({} character sheets loaded)",
-        loaded.map.events.len(),
-        loaded.event_textures.len()
-    );
-    println!(
-        "  Spawn point: ({}, {})",
-        loaded.player_start.0, loaded.player_start.1
+    print_boot_summary(
+        &loaded,
+        archive.is_some(),
+        data_dir.as_deref(),
+        argument.as_deref(),
     );
 
     diagnostics::set_game_folder(data_dir.clone());
@@ -382,46 +319,8 @@ pub fn run(
     if command.boot.opens_debug_window() {
         host.hud_key(wolf_render::HudKey::Engine);
     }
-    match &archive {
-        Some(archive) => {
-            if let Some(dir) = &archive.save_dir {
-                println!("  Saves:       {}", dir.display());
-                host.set_game_folder(std::rc::Rc::new(wolf_host::DiskGameFolder::with_data(
-                    dir,
-                    host.files.clone(),
-                )));
-            } else {
-                println!("  Saves:       none (no writable folder; the game runs unsaved)");
-            }
-            host.add_game_fonts(archive.fonts.iter().cloned());
-            host.use_system_fonts();
-        }
-        None => engine::load_fonts(&mut host, data_dir.as_deref()),
-    }
-    println!("  Fonts:       {}", fonts_summary(&host));
-    // A new run rolls new numbers; tests keep the default seed.
-    let seed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos());
-    #[allow(clippy::cast_possible_truncation)]
-    let seed = seed as u64;
-    host.events
-        .world
-        .set_random(wolf_core::SeededRandom::new(seed));
-    // The game's own movement unit (half tiles in the Sample Game),
-    // unless the debug override asks for whole tiles.
-    let whole_tiles = std::env::var_os(engine::WHOLE_TILE_STEP_VAR).is_some_and(|v| v == "1");
-    let half_tiles = engine::configure_step_unit(&mut host, whole_tiles);
-    if whole_tiles {
-        println!(
-            "  Movement:    whole tiles ({}=1)",
-            engine::WHOLE_TILE_STEP_VAR
-        );
-    } else if half_tiles {
-        println!("  Movement:    the game's unit (half tiles)");
-    } else {
-        println!("  Movement:    the game's unit (whole tiles)");
-    }
+    attach_saves_and_fonts(&mut host, archive.as_ref(), data_dir.as_deref());
+    configure_play(&mut host);
     let store =
         wolf_host::preferences::SettingsStore::new(wolf_host::preferences::default_settings_path());
     println!("  Settings:    {}", store.path().display());
@@ -430,23 +329,7 @@ pub fn run(
     session.set_show_key_hints(true);
     // The overlay's text is drawn in the OS's own UI face, the 8 x 8 font where there is none.
     session.set_font(wolf_host::FontLibrary::system_ui_font());
-    let audio = DesktopAudio::new(data_dir);
-    let audio = match audio_files {
-        Some(files) => audio.with_files(files),
-        None => audio,
-    };
-    println!(
-        "  Audio:       {}",
-        if audio.has_output() {
-            "default output device"
-        } else {
-            "none (silent)"
-        }
-    );
-    match audio.soundfont_source() {
-        Some(source) => println!("  SoundFont:   {source}"),
-        None => println!("  SoundFont:   none (MIDI music skipped)"),
-    }
+    let audio = desktop_audio(data_dir, audio_files);
     let audio_probe = audio.probe();
     host.set_audio(session.wrap_audio(Box::new(audio)));
     println!("  Pacing:      {}", command.pacing.summary());
@@ -472,6 +355,202 @@ pub fn run(
         None => event_loop()?.run_app(&mut app)?,
     }
     Ok(())
+}
+
+/// `--pack GAME --targets ...` builds at once and ends (`None`); `--pack` without them opens
+/// the shelf on its Export sheet (the command is returned for it).
+fn run_pack_cli(
+    pack: Option<options::PackCommand>,
+) -> Result<Option<Option<options::PackCommand>>, Box<dyn std::error::Error>> {
+    match pack {
+        Some(options::PackCommand {
+            game: Some(game),
+            targets: Some(targets),
+            out,
+            compress,
+            arch,
+            template_dir,
+            release_tag,
+            android_key,
+        }) => {
+            let request = pack_request(
+                game,
+                targets,
+                out,
+                compress,
+                arch,
+                template_dir,
+                release_tag,
+                android_key,
+            )?;
+            pack::run_cli(&request, template_cache())?;
+            Ok(None)
+        }
+        other => Ok(Some(other)),
+    }
+}
+
+/// The game to boot (its path, `None` for the one to be found) and the event loop of the
+/// shelf it was chosen on, if any.
+type ChosenGame = (Option<PathBuf>, Option<EventLoop<()>>);
+
+/// The game to boot and the event loop of the shelf it was chosen on. With no game named
+/// and none to be found, the console shelf is shown and the player chooses one: its path is
+/// then the argument. The shelf and the game share one event loop. `None` when the player
+/// quits the shelf.
+fn choose_game(
+    game: Option<PathBuf>,
+    pack_ui: Option<options::PackCommand>,
+    registry: &std::rc::Rc<ContainerRegistry>,
+) -> Result<Option<ChosenGame>, Box<dyn std::error::Error>> {
+    match game {
+        None if pack_ui.is_some() || needs_shelf(registry) => {
+            let mut event_loop = event_loop()?;
+            let root = shelf::library_root(
+                std::env::current_exe()
+                    .ok()
+                    .as_deref()
+                    .and_then(std::path::Path::parent),
+                launch::data_home().as_deref(),
+            );
+            let Some(root) = root else {
+                return Err(MISSING_GAME_DATA.into());
+            };
+            // The settings the player edits on the shelf are the file the game then reads.
+            let store = wolf_host::preferences::SettingsStore::new(
+                wolf_host::preferences::default_settings_path(),
+            );
+            match shelf::run(
+                &mut event_loop,
+                shelf::disk_library(root, std::rc::Rc::clone(registry)),
+                store,
+                pack_ui,
+            )? {
+                shelf::Choice::Game(path) => Ok(Some((Some(path), Some(event_loop)))),
+                shelf::Choice::Quit => Ok(None),
+            }
+        }
+        argument => Ok(Some((argument, None))),
+    }
+}
+
+/// The boot log's summary of the game: where it comes from, what is synthetic, its title,
+/// resolution, frame rate, map and spawn point.
+fn print_boot_summary(
+    loaded: &wolf_host::LoadedGame,
+    from_archive: bool,
+    data_dir: Option<&std::path::Path>,
+    argument: Option<&std::path::Path>,
+) {
+    println!("Booting EasyWolf Desktop...");
+    match (from_archive, data_dir) {
+        (true, _) => println!(
+            "  Archive:     {}",
+            argument.map_or_else(String::new, |path| path.display().to_string())
+        ),
+        (false, Some(dir)) => println!("  Data:        {}", dir.display()),
+        (false, None) => println!("  Data:        none found"),
+    }
+    if !loaded.synthetic.is_empty() {
+        println!("  Synthetic:   {}", loaded.synthetic.join(", "));
+    }
+    println!("  Title:       {}", loaded.title);
+    println!(
+        "  Resolution:  {}x{}",
+        loaded.resolution_width, loaded.resolution_height
+    );
+    println!("  Target FPS:  {}", loaded.fps);
+    println!(
+        "  Map size:    {}x{} (layers: {})",
+        loaded.map.width, loaded.map.height, loaded.map.layer_count
+    );
+    println!(
+        "  Events:      {} ({} character sheets loaded)",
+        loaded.map.events.len(),
+        loaded.event_textures.len()
+    );
+    println!(
+        "  Spawn point: ({}, {})",
+        loaded.player_start.0, loaded.player_start.1
+    );
+}
+
+/// The saves folder and the fonts: an archive's saves folder (when it has a writable one)
+/// and fonts with the system's, or the fonts of the data directory.
+fn attach_saves_and_fonts(
+    host: &mut wolf_host::EngineHost,
+    archive: Option<&Archive>,
+    data_dir: Option<&std::path::Path>,
+) {
+    match archive {
+        Some(archive) => {
+            if let Some(dir) = &archive.save_dir {
+                println!("  Saves:       {}", dir.display());
+                host.set_game_folder(std::rc::Rc::new(wolf_host::DiskGameFolder::with_data(
+                    dir,
+                    host.files.clone(),
+                )));
+            } else {
+                println!("  Saves:       none (no writable folder; the game runs unsaved)");
+            }
+            host.add_game_fonts(archive.fonts.iter().cloned());
+            host.use_system_fonts();
+        }
+        None => engine::load_fonts(host, data_dir),
+    }
+    println!("  Fonts:       {}", fonts_summary(host));
+}
+
+/// A new run rolls new numbers (tests keep the default seed), and the hero moves by the
+/// game's own unit (half tiles in the Sample Game), unless the debug override asks for whole
+/// tiles.
+fn configure_play(host: &mut wolf_host::EngineHost) {
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    #[allow(clippy::cast_possible_truncation)]
+    let seed = seed as u64;
+    host.events
+        .world
+        .set_random(wolf_core::SeededRandom::new(seed));
+    let whole_tiles = std::env::var_os(engine::WHOLE_TILE_STEP_VAR).is_some_and(|v| v == "1");
+    let half_tiles = engine::configure_step_unit(host, whole_tiles);
+    if whole_tiles {
+        println!(
+            "  Movement:    whole tiles ({}=1)",
+            engine::WHOLE_TILE_STEP_VAR
+        );
+    } else if half_tiles {
+        println!("  Movement:    the game's unit (half tiles)");
+    } else {
+        println!("  Movement:    the game's unit (whole tiles)");
+    }
+}
+
+/// The desktop's audio: the default output device, the sounds of `audio_files` when they are
+/// not all loose files of `data_dir`, and the SoundFont found.
+fn desktop_audio(
+    data_dir: Option<PathBuf>,
+    audio_files: Option<std::rc::Rc<dyn wolf_host::GameFiles>>,
+) -> DesktopAudio {
+    let audio = DesktopAudio::new(data_dir);
+    let audio = match audio_files {
+        Some(files) => audio.with_files(files),
+        None => audio,
+    };
+    println!(
+        "  Audio:       {}",
+        if audio.has_output() {
+            "default output device"
+        } else {
+            "none (silent)"
+        }
+    );
+    match audio.soundfont_source() {
+        Some(source) => println!("  SoundFont:   {source}"),
+        None => println!("  SoundFont:   none (MIDI music skipped)"),
+    }
+    audio
 }
 
 /// The folder the release templates are cached in, when the system has one.

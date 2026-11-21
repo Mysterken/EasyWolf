@@ -358,20 +358,7 @@ impl MobileApp {
             }
         }
         if matches!(self.mode, Mode::Launcher(_)) {
-            // A finger on the screen takes the keyboard's and the controller's hints down.
-            if let (TouchPhase::Started, Mode::Launcher(scene)) = (phase, &mut self.mode) {
-                scene.set_input_hint_mode(InputHintMode::Touch);
-            }
-            // The settings modal covers the library while it is open; its fingers are its own.
-            if (self.session.is_open() || self.modal_fingers.contains(&id))
-                && self.settings_touch(id, phase, x, y)
-            {
-                return;
-            }
-            if let Mode::Launcher(scene) = &mut self.mode {
-                scene.on_touch(id, phase, x, y);
-            }
-            self.run_launcher_events();
+            self.launcher_touch(id, phase, x, y);
             return;
         }
         if self.host.text_entry.is_some() {
@@ -396,30 +383,7 @@ impl MobileApp {
             return;
         }
         match phase {
-            TouchPhase::Started => {
-                self.feed_pointer_scale();
-                // The tracker takes the finger first: under the dynamic joystick a finger in the
-                // directional half holds the joystick, which no drawn control says before it lands.
-                self.tracker.press(id, x, y);
-                // Only a finger that lands on the game drives the mouse; one
-                // that lands on a control of the gamepad holds that control.
-                if self
-                    .tracker
-                    .control_of(id)
-                    .is_none_or(|control| control == TouchControl::GameArea)
-                {
-                    let at = self.map_point(x, y);
-                    self.pointer.touch_start(id, at);
-                    // Touching a choice row highlights it at once.
-                    self.host.assist_drag(&mut self.pointer);
-                    self.game_fingers.insert(id);
-                }
-                // Three fingers are the HUD gesture, not a click: the one that
-                // already drove the mouse lets go.
-                if self.tracker.is_hud_gesture() {
-                    self.pointer.release_all();
-                }
-            }
+            TouchPhase::Started => self.game_finger_down(id, x, y),
             TouchPhase::Moved => {
                 self.feed_pointer_scale();
                 let at = self.map_point(x, y);
@@ -430,26 +394,72 @@ impl MobileApp {
                 self.tracker.moved(id, x, y);
             }
             TouchPhase::Ended | TouchPhase::Cancelled => {
-                if phase == TouchPhase::Cancelled {
-                    self.pointer.touch_cancel(id);
-                } else {
-                    self.pointer.touch_end(id);
-                }
-                // The drag is over: the selection stays where the finger left it.
-                self.host.assist_drag(&mut self.pointer);
-                self.tracker.release(id);
-                self.game_fingers.remove(&id);
-                // Three fingers tapped together: the developer HUD's next tab.
-                if self.tracker.take_hud_tap() {
-                    self.host.hud.cycle();
-                    self.pointer.release_all();
-                }
-                // A tap while a message is shown or on a choice row, or two
-                // fingers, for a game whose windows ignore the mouse.
-                if let Some(tap) = self.pointer.take_tap() {
-                    self.host.assist_tap(tap);
-                }
+                self.game_finger_up(id, phase == TouchPhase::Cancelled);
             }
+        }
+    }
+
+    /// A touch on the library: a finger on the screen takes the keyboard's and the
+    /// controller's hints down; the settings modal covers the library while it is open (its
+    /// fingers are its own); the rest is the library's.
+    fn launcher_touch(&mut self, id: u64, phase: TouchPhase, x: f64, y: f64) {
+        if let (TouchPhase::Started, Mode::Launcher(scene)) = (phase, &mut self.mode) {
+            scene.set_input_hint_mode(InputHintMode::Touch);
+        }
+        if (self.session.is_open() || self.modal_fingers.contains(&id))
+            && self.settings_touch(id, phase, x, y)
+        {
+            return;
+        }
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.on_touch(id, phase, x, y);
+        }
+        self.run_launcher_events();
+    }
+
+    /// A finger lands on the game. The tracker takes it first: under the dynamic joystick a
+    /// finger in the directional half holds the joystick, which no drawn control says before
+    /// it lands. Only a finger that lands on the game drives the mouse; one that lands on a
+    /// control of the gamepad holds that control. Three fingers are the HUD gesture, not a
+    /// click: the one that already drove the mouse lets go.
+    fn game_finger_down(&mut self, id: u64, x: f64, y: f64) {
+        self.feed_pointer_scale();
+        self.tracker.press(id, x, y);
+        if self
+            .tracker
+            .control_of(id)
+            .is_none_or(|control| control == TouchControl::GameArea)
+        {
+            let at = self.map_point(x, y);
+            self.pointer.touch_start(id, at);
+            // Touching a choice row highlights it at once.
+            self.host.assist_drag(&mut self.pointer);
+            self.game_fingers.insert(id);
+        }
+        if self.tracker.is_hud_gesture() {
+            self.pointer.release_all();
+        }
+    }
+
+    /// A finger lifts from the game (or the system took it over: `cancelled`). The drag is
+    /// over: the selection stays where the finger left it. Three fingers tapped together
+    /// are the developer HUD's next tab. A tap while a message is shown or on a choice row,
+    /// or two fingers, answers for a game whose windows ignore the mouse.
+    fn game_finger_up(&mut self, id: u64, cancelled: bool) {
+        if cancelled {
+            self.pointer.touch_cancel(id);
+        } else {
+            self.pointer.touch_end(id);
+        }
+        self.host.assist_drag(&mut self.pointer);
+        self.tracker.release(id);
+        self.game_fingers.remove(&id);
+        if self.tracker.take_hud_tap() {
+            self.host.hud.cycle();
+            self.pointer.release_all();
+        }
+        if let Some(tap) = self.pointer.take_tap() {
+            self.host.assist_tap(tap);
         }
     }
 
@@ -572,32 +582,42 @@ impl MobileApp {
         if !typing || !state.is_pressed() {
             self.hardware_keys.key(logical, state);
         }
-        if let Some(entry) = &self.host.text_entry {
-            if !state.is_pressed() {
-                return;
+        if typing {
+            if state.is_pressed() {
+                self.entry_key_press(logical, text, repeat);
             }
-            if matches!(logical, Key::Named(NamedKey::BrowserBack)) {
-                if !repeat {
-                    let key = if entry.is_cancellable() {
-                        EntryKey::Cancel
-                    } else {
-                        EntryKey::Submit
-                    };
-                    self.host.text_entry_key(key);
-                }
-            } else if let Some(key) = entry_key(logical, text, repeat) {
+        } else if back && state.is_pressed() && !repeat {
+            self.game_back();
+        }
+    }
+
+    /// A key pressed while the input box is open: Back cancels it (or submits one that cannot
+    /// be cancelled), the other keys type.
+    fn entry_key_press(&mut self, logical: &Key, text: Option<&str>, repeat: bool) {
+        let Some(entry) = &self.host.text_entry else {
+            return;
+        };
+        if matches!(logical, Key::Named(NamedKey::BrowserBack)) {
+            if !repeat {
+                let key = if entry.is_cancellable() {
+                    EntryKey::Cancel
+                } else {
+                    EntryKey::Submit
+                };
                 self.host.text_entry_key(key);
             }
-        } else if back {
-            // Back on the game's title menu leaves the game for the library.
-            if state.is_pressed() && !repeat && self.library.is_some() && self.title.at_title() {
-                self.show_library();
-                return;
-            }
-            // Any other game: Back opens the game's settings, where Back again closes them.
-            if state.is_pressed() && !repeat {
-                self.open_game_drawer();
-            }
+        } else if let Some(key) = entry_key(logical, text, repeat) {
+            self.host.text_entry_key(key);
+        }
+    }
+
+    /// Back pressed in the game: on the game's title menu it leaves the game for the library;
+    /// in any other game it opens the game's settings, where Back again closes them.
+    fn game_back(&mut self) {
+        if self.library.is_some() && self.title.at_title() {
+            self.show_library();
+        } else {
+            self.open_game_drawer();
         }
     }
 
@@ -674,47 +694,73 @@ impl MobileApp {
         }
         let swapped = self.hardware_keys.confirm_cancel_swapped();
         let key = launcher_key(logical, swapped);
+        if !self.launcher_text_key((key, logical), text, typing, repeat) {
+            self.launcher_nav_key(key, repeat);
+        }
+    }
+
+    /// The keys of the library that come before its navigation: B and Escape close the
+    /// search row (with its keyboard), Back closes a sheet or leaves the bare list, and the
+    /// search field takes Backspace and the typed text. `true` when the key was taken.
+    fn launcher_text_key(
+        &mut self,
+        (key, logical): (Option<LauncherKey>, &Key),
+        text: Option<&str>,
+        typing: bool,
+        repeat: bool,
+    ) -> bool {
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return true;
+        };
+        if typing && key == Some(LauncherKey::Cancel) {
+            if !repeat {
+                scene.cancel();
+            }
+            return true;
+        }
+        if matches!(logical, Key::Named(NamedKey::BrowserBack)) && !repeat {
+            if scene.back() {
+                self.run_launcher_events();
+            } else {
+                self.exit_requested = true;
+            }
+            return true;
+        }
+        if !typing {
+            return false;
+        }
+        if matches!(logical, Key::Named(NamedKey::Backspace)) {
+            scene.backspace();
+        } else if let Some(text) = text.filter(|text| text.chars().all(|c| !c.is_control())) {
+            scene.type_text(text);
+        }
+        true
+    }
+
+    /// A navigation key of the library: the focus follows a held arrow; the other buttons
+    /// act once.
+    fn launcher_nav_key(&mut self, key: Option<LauncherKey>, repeat: bool) {
         let Mode::Launcher(scene) = &mut self.mode else {
             return;
         };
-        match (key, logical) {
-            // B and Escape close the search row, with its keyboard.
-            (Some(LauncherKey::Cancel), _) if typing => {
-                if !repeat {
-                    scene.cancel();
-                }
-            }
-            (_, Key::Named(NamedKey::BrowserBack)) if !repeat => {
-                if scene.back() {
-                    self.run_launcher_events();
-                } else {
-                    self.exit_requested = true;
-                }
-            }
-            (_, Key::Named(NamedKey::Backspace)) if typing => scene.backspace(),
-            _ if typing => {
-                if let Some(text) = text.filter(|text| text.chars().all(|c| !c.is_control())) {
-                    scene.type_text(text);
-                }
-            }
-            // The focus follows a held arrow; the other buttons act once.
-            (Some(LauncherKey::Focus(dx, dy)), _) => scene.move_focus(dx, dy),
-            (Some(_), _) if repeat => {}
-            (Some(LauncherKey::Confirm), _) => {
+        match key {
+            Some(LauncherKey::Focus(dx, dy)) => scene.move_focus(dx, dy),
+            Some(_) if repeat => {}
+            Some(LauncherKey::Confirm) => {
                 scene.press_primary();
                 self.run_launcher_events();
             }
-            (Some(LauncherKey::Cancel), _) => {
+            Some(LauncherKey::Cancel) => {
                 scene.cancel();
                 self.run_launcher_events();
             }
-            (Some(LauncherKey::Search), _) => scene.toggle_search(),
-            (Some(LauncherKey::Details), _) => {
+            Some(LauncherKey::Search) => scene.toggle_search(),
+            Some(LauncherKey::Details) => {
                 scene.open_focused_actions();
             }
-            (Some(LauncherKey::Layout), _) => scene.toggle_layout(),
-            (Some(LauncherKey::Sort(forward)), _) => scene.step_sort(forward),
-            _ => {}
+            Some(LauncherKey::Layout) => scene.toggle_layout(),
+            Some(LauncherKey::Sort(forward)) => scene.step_sort(forward),
+            None => {}
         }
     }
 

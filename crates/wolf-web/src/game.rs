@@ -127,6 +127,86 @@ pub fn stored_archive_size(url: &str) -> Option<f64> {
     streaming::stored_archive_size(url).map(|size| size as f64)
 }
 
+/// The boot line of the console: the game's title, resolution, frame rate, map and what is
+/// synthetic.
+fn log_boot(loaded: &wolf_host::LoadedGame) {
+    log(&format!(
+        "EasyWolf: {} ({}x{}, {} fps), map {}x{}, {} events{}",
+        loaded.title,
+        loaded.resolution_width,
+        loaded.resolution_height,
+        loaded.fps,
+        loaded.map.width,
+        loaded.map.height,
+        loaded.map.events.len(),
+        if loaded.synthetic.is_empty() {
+            String::new()
+        } else {
+            format!("; synthetic: {}", loaded.synthetic.join(", "))
+        }
+    ));
+}
+
+/// The game's folder for event files and saves, kept per game under its `title` in the
+/// page's localStorage (in memory until the page closes when there is none).
+fn web_folder(files: Option<Rc<dyn GameFiles>>, title: &str) -> WebFolder {
+    let folder = WebFolder::new(files, title);
+    match LocalStorage::open() {
+        Some(storage) => folder.with_store(Box::new(storage)),
+        None => {
+            audio::warn("no localStorage; saves last until the page closes");
+            folder
+        }
+    }
+}
+
+/// The player's settings session, read from `storage`: the key hints on (a keyboard may be
+/// behind the page), the page's color scheme for the "System" theme, and the desktop layout
+/// for a page whose main pointer is a mouse (a desktop's screen is not a phone's however
+/// many pixels it has; a touch screen keeps the guess from the window).
+fn web_settings(window: &web_sys::Window, storage: Option<&LocalStorage>) -> SettingsSession {
+    let mut session = SettingsSession::new(load_settings(
+        storage.map(|storage| storage as &dyn SaveStore),
+    ));
+    session.set_show_key_hints(true);
+    session.set_system_light(
+        web_sys::window()
+            .and_then(|window| window.match_media("(prefers-color-scheme: light)").ok())
+            .flatten()
+            .map(|query| query.matches()),
+    );
+    let touch_first = window
+        .match_media("(pointer: coarse)")
+        .ok()
+        .flatten()
+        .is_some_and(|query| query.matches());
+    if !touch_first {
+        wolf_host::slint_overlay::set_ui_preset(wolf_host::slint_overlay::UiPreset::Desktop);
+    }
+    session
+}
+
+/// The browser's host settings: text input in the page, the tap assist (only a finger makes
+/// a tap, so a mouse never reaches it), touch navigation of script screens, probe taps (a
+/// tap selects the item under the finger and a second tap confirms; a drag moves the
+/// selection with the finger; on in the browser, not persisted yet), then the player's
+/// choices over them, the high-resolution interface, a new random seed (`Date.now()` is
+/// whole milliseconds) and the whole-tile override.
+fn configure_web_host(host: &mut EngineHost, session: &mut SettingsSession, whole_tile_step: bool) {
+    host.interactive_text_input = true;
+    host.tap_assist = true;
+    host.touch_navigation = true;
+    host.probe_taps = true;
+    session.sync_host(host, false);
+    host.use_high_res_ui();
+    #[allow(clippy::cast_possible_truncation)]
+    let seed = js_sys::Date::now() as u64;
+    host.events.world.set_random(SeededRandom::new(seed));
+    if whole_tile_step {
+        host.events.step_unit = StepUnit::Whole;
+    }
+}
+
 #[wasm_bindgen]
 impl WebGame {
     #[wasm_bindgen(constructor)]
@@ -340,21 +420,7 @@ impl WebGame {
         if let Some(refusal) = loaded.refusal {
             return Err(JsValue::from_str(&refusal.to_string()));
         }
-        log(&format!(
-            "EasyWolf: {} ({}x{}, {} fps), map {}x{}, {} events{}",
-            loaded.title,
-            loaded.resolution_width,
-            loaded.resolution_height,
-            loaded.fps,
-            loaded.map.width,
-            loaded.map.height,
-            loaded.map.events.len(),
-            if loaded.synthetic.is_empty() {
-                String::new()
-            } else {
-                format!("; synthetic: {}", loaded.synthetic.join(", "))
-            }
-        ));
+        log_boot(&loaded);
         document.set_title(&loaded.title);
         wolf_host::crash_report::set_game(Some(loaded.title.clone()));
         let fps = loaded.fps;
@@ -364,15 +430,7 @@ impl WebGame {
         host.set_clock(Rc::new(WebClock));
         host.set_warning_sink(Box::new(audio::warn));
         host.add_game_fonts(fonts);
-        let folder = WebFolder::new(files.clone(), &loaded_title);
-        let folder = match LocalStorage::open() {
-            Some(storage) => folder.with_store(Box::new(storage)),
-            None => {
-                audio::warn("no localStorage; saves last until the page closes");
-                folder
-            }
-        };
-        host.set_game_folder(Rc::new(folder));
+        host.set_game_folder(Rc::new(web_folder(files.clone(), &loaded_title)));
         let web_audio = WebAudio::new(files);
         if dropped {
             // The page's drop handler is the last gesture; the context made
@@ -381,47 +439,9 @@ impl WebGame {
         }
         // The player's settings: the volumes sit in front of the audio, the rest follow below.
         let storage = LocalStorage::open();
-        let mut session = SettingsSession::new(load_settings(
-            storage.as_ref().map(|storage| storage as &dyn SaveStore),
-        ));
-        // A keyboard may be behind the page: the header of the modal hints at its Back key.
-        session.set_show_key_hints(true);
-        // The page's color scheme, for a player whose theme mode is "System".
-        session.set_system_light(
-            web_sys::window()
-                .and_then(|window| window.match_media("(prefers-color-scheme: light)").ok())
-                .flatten()
-                .map(|query| query.matches()),
-        );
-        // A page whose main pointer is a mouse sits on a desktop's screen, which is not a phone's
-        // however many pixels it has; a touch screen keeps the guess from the window.
-        let touch_first = window
-            .match_media("(pointer: coarse)")
-            .ok()
-            .flatten()
-            .is_some_and(|query| query.matches());
-        if !touch_first {
-            wolf_host::slint_overlay::set_ui_preset(wolf_host::slint_overlay::UiPreset::Desktop);
-        }
+        let mut session = web_settings(&window, storage.as_ref());
         host.set_audio(session.wrap_audio(Box::new(web_audio.clone())));
-        host.interactive_text_input = true;
-        // Only a finger makes a tap, so a mouse never reaches the assist.
-        host.tap_assist = true;
-        // Swipes and taps on a script screen waiting for the basic keys.
-        host.touch_navigation = true;
-        // A tap selects the item under the finger and a second tap confirms; a drag moves the
-        // selection with the finger. On in the browser; not persisted yet (P4 will).
-        host.probe_taps = true;
-        // The player's choices of tap switches and the like replace the defaults above.
-        session.sync_host(&mut host, false);
-        host.use_high_res_ui();
-        // A new run rolls new numbers; Date.now() is whole milliseconds.
-        #[allow(clippy::cast_possible_truncation)]
-        let seed = js_sys::Date::now() as u64;
-        host.events.world.set_random(SeededRandom::new(seed));
-        if self.whole_tile_step {
-            host.events.step_unit = StepUnit::Whole;
-        }
+        configure_web_host(&mut host, &mut session, self.whole_tile_step);
         host.set_window_active(document.has_focus().unwrap_or(true));
         host.render();
 
