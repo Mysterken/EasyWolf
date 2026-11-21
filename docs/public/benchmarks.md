@@ -11,6 +11,7 @@ EasyWolf provides an empirical, reproducible performance evaluation comparing th
     <li><a href="#comparative-benchmark-summary">Comparative Benchmark Summary</a></li>
     <li><a href="#deep-dive--memory-stability--leaks">Deep Dive: Memory Stability &amp; Leaks</a></li>
     <li><a href="#deep-dive--save-file-parsing">Deep Dive: Save File Parsing</a></li>
+    <li><a href="#headless-frame-benchmark-just-bench">Headless Frame Benchmark (<code>just bench</code>)</a></li>
     <li><a href="#reproducing-benchmarks-on-windows">Reproducing Benchmarks on Windows</a></li>
     <li><a href="#next-steps--related-documentation">Next Steps &amp; Related Documentation</a></li>
   </ul>
@@ -121,6 +122,27 @@ Legacy save files contain deeply nested variable snapshot blocks and dynamic str
 EasyWolf decouples save parsing into a stateless, zero-allocation binary pipeline built on `wolf-parsers` and `binrw`, bulk-ingesting slices into contiguous vector structures in under **0.16 seconds** even on complex stress saves.
 
 For deserialization throughput tables and atomic two-phase disk staging, see [Save File Parsing Throughput](explanation/bench_saves.md).
+
+---
+
+## Headless Frame Benchmark (`just bench`)
+
+`just bench` runs a game without a window on any platform the host builds for. It renders after every tick, and prints the latency percentiles of each frame phase the engine measures, from `EngineHost::phase_times`:
+
+```bash
+just bench path/to/Data 600 --press-every 30   # GAME, TICKS, then --warmup N / --press-every N
+RAYON_NUM_THREADS=1 just bench path/to/Data    # the same run on one worker thread
+```
+
+| Row | What it measures |
+| :--- | :--- |
+| `vm` | The ticks of the frame: event VM, database reads, movement and collision, and the loads the ticks asked for |
+| `scene_prep` | Cameras, the characters collected with their ground, and the scene assembled for the rasterizer |
+| `render` | The world (map, characters in depth order, panorama, fog), the pictures, the flash and the transition |
+| `ui` | The message, choice and input windows (a front end also adds the overlays it composes) |
+| `frame` | One `step` and one `render`, measured outside the engine |
+
+Each row prints P50, P95, P99, P99.9 (the "1% low" of a frame-time chart) and the worst frame, in microseconds. The run is deterministic: no clock drives the game, and `--press-every N` presses confirm for one tick in every `N`. The last line reads and decodes every picture of `Picture/` and `CharaChip/` at once on Rayon's threads, `.wolf` decryption and decompression included. For the `.wolf`-packed v3.31 encryption sample (83 pictures) on a 16-thread machine, the sweep took 21 ms on one thread and 4 ms on sixteen.
 
 ---
 

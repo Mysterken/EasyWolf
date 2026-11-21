@@ -15,6 +15,7 @@ fn view<'a>(runner: &'a EventRunner, player: &'a Player) -> HudView<'a> {
             probe_us: None,
             pacing: None,
             memory: None,
+            phases: None,
         },
         audio: AudioStatus::default(),
         textures: None,
@@ -491,6 +492,37 @@ fn the_engine_and_picture_tabs_show_the_memory_line_when_the_host_measures_it() 
         assert_eq!(memory.len(), 1, "{lines:?}");
         assert_eq!(memory[0].trim_end(), expected);
     }
+}
+
+#[test]
+fn the_engine_tab_breaks_the_frame_into_phases_when_the_host_measures_them() {
+    let runner = EventRunner::new();
+    let player = Player::new(0, 0);
+    let mut shown = view(&runner, &player);
+    let is_phases = |lines: &[String]| lines.iter().any(|l| l.starts_with("Phases:"));
+    assert!(!is_phases(&texts(&engine_lines(&shown))));
+    let phases = PhaseTimes {
+        vm_us: 120,
+        scene_prep_us: 15,
+        render_us: 640,
+        ui_us: 80,
+    };
+    assert_eq!(phases.total_us(), 855);
+    shown.perf.phases = Some(phases);
+    let lines = texts(&engine_lines(&shown));
+    let found: Vec<&String> = lines.iter().filter(|l| l.starts_with("Phases:")).collect();
+    assert_eq!(found.len(), 1, "{lines:?}");
+    assert_eq!(
+        found[0].trim_end(),
+        "Phases: VM 120us | Prep 15us | Render 640us | UI 80us"
+    );
+    // The Slint panel's engine cards carry it too.
+    let snapshot = DiagnosticHud::snapshot_of(HudTab::Engine, 0, &shown, false);
+    let cells = format!("{:?}", snapshot.rows);
+    assert!(
+        cells.contains("Phases") && cells.contains("640us"),
+        "{cells}"
+    );
 }
 
 #[test]

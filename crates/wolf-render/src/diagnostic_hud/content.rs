@@ -81,6 +81,9 @@ fn performance_lines(view: &HudView<'_>) -> Vec<Line> {
         ("draw:", format!("{}us", perf.draw_us)),
         ("Ticks:", perf.ticks.to_string()),
     ])];
+    if let Some(phases) = perf.phases {
+        performance.push(phases.line());
+    }
     if let Some(pacing) = perf.pacing {
         performance.push(pacing.line());
     }

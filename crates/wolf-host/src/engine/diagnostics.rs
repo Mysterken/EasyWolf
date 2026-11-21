@@ -108,6 +108,33 @@ impl EngineHost {
         self.perf.draw_us = duration_us(spent);
     }
 
+    /// Ends the phases of a frame: the render took `render_us` in all (`None` without a clock,
+    /// which publishes nothing), its scene preparation and windows counted apart; the ticks
+    /// counted since the last render are the frame's simulation, and start again from zero.
+    pub(super) fn publish_phases(&mut self, render_us: Option<u64>) {
+        let work = std::mem::take(&mut self.phase_work);
+        self.perf.phases = render_us.map(|total| PhaseTimes {
+            render_us: total
+                .saturating_sub(work.scene_prep_us)
+                .saturating_sub(work.ui_us),
+            ..work
+        });
+    }
+
+    /// Adds `spent`, what the front end took to compose its overlays over the last frame (the
+    /// settings, the HUD), to the frame's UI phase.
+    pub fn record_ui_overlay(&mut self, spent: Duration) {
+        if let Some(phases) = &mut self.perf.phases {
+            phases.ui_us = phases.ui_us.saturating_add(duration_us(spent));
+        }
+    }
+
+    /// Where the last frame's time went, phase by phase; `None` before the first render, and
+    /// where the engine has no clock (the browser).
+    pub fn phase_times(&self) -> Option<PhaseTimes> {
+        self.perf.phases
+    }
+
     /// The figures the window-resolution HUD prints ([`wolf_render::overlay::render_hud`]): the
     /// rate the host measures, the time of a tick and of a draw, and with `with_heap` the
     /// resident memory where the platform reports it (reading it costs a system call).
