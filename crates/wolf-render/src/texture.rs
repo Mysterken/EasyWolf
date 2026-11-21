@@ -3,6 +3,7 @@
 use crate::color::Color;
 use crate::error::RenderError;
 use crate::framebuffer::FrameBuffer;
+use crate::scratch;
 use crate::tone::tone_lut;
 
 /// A rectangle in texture pixel space.
@@ -181,6 +182,15 @@ impl Texture {
                 .unwrap_or(Color::TRANSPARENT)
         } else {
             Color::TRANSPARENT
+        }
+    }
+
+    /// The texture's pixels as a [`PixelView`].
+    pub(crate) fn view(&self) -> PixelView<'_> {
+        PixelView {
+            pixels: &self.pixels,
+            width: self.width,
+            height: self.height,
         }
     }
 
@@ -453,43 +463,122 @@ impl Texture {
             .map(|x| BilinearTap::new(if flip.0 { w - 1 - x } else { x }, w, src.width))
             .collect();
         let mut pixels = Vec::with_capacity(w as usize * h as usize);
-        let inside = u64::from(src.x) + u64::from(src.width) <= u64::from(self.width)
-            && u64::from(src.y) + u64::from(src.height) <= u64::from(self.height);
+        let view = self.view();
         for y in 0..h {
             let row = BilinearTap::new(if flip.1 { h - 1 - y } else { y }, h, src.height);
-            if inside {
-                // Both source rows are sliced once; a tap's column indexes them directly.
-                let stride = self.width as usize;
-                let row_at = |tap_y: u32| {
-                    let start = (src.y + tap_y) as usize * stride + src.x as usize;
-                    &self.pixels[start..start + src.width as usize]
-                };
-                let (top, bottom) = (row_at(row.first), row_at(row.second));
-                pixels.extend(columns.iter().map(|column| {
-                    let (a, b) = (column.first as usize, column.second as usize);
-                    mix_bilinear(
-                        [top[a], top[b], bottom[a], bottom[b]],
-                        (column.weight, row.weight),
-                    )
-                }));
-                continue;
-            }
-            for column in &columns {
-                let at = |tap_x: u32, tap_y: u32| self.get_pixel(src.x + tap_x, src.y + tap_y);
-                pixels.push(mix_bilinear(
-                    [
-                        at(column.first, row.first),
-                        at(column.second, row.first),
-                        at(column.first, row.second),
-                        at(column.second, row.second),
-                    ],
-                    (column.weight, row.weight),
-                ));
-            }
+            view.push_bilinear_row(src, &columns, row, &mut pixels);
         }
         // `pixels` holds exactly `w * h` colors, so building cannot fail.
         Texture::from_rgba(w, h, pixels).unwrap_or_default()
     }
+}
+
+/// Row-major pixels of a `width` x `height` image, read as [`Texture::get_pixel`] reads them
+/// (transparent outside the image).
+#[derive(Clone, Copy)]
+pub(crate) struct PixelView<'a> {
+    pub(crate) pixels: &'a [Color],
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+impl PixelView<'_> {
+    /// The pixel at `(x, y)`, transparent outside the image.
+    fn get(&self, x: u32, y: u32) -> Color {
+        if x < self.width && y < self.height {
+            let index = y as usize * self.width as usize + x as usize;
+            self.pixels
+                .get(index)
+                .copied()
+                .unwrap_or(Color::TRANSPARENT)
+        } else {
+            Color::TRANSPARENT
+        }
+    }
+
+    /// Appends one row of a bilinear resample of the `src` region to `out`: the destination
+    /// row whose source rows and weight are `row`, one color per tap of `columns`.
+    fn push_bilinear_row(
+        &self,
+        src: Rect,
+        columns: &[BilinearTap],
+        row: BilinearTap,
+        out: &mut Vec<Color>,
+    ) {
+        let inside = u64::from(src.x) + u64::from(src.width) <= u64::from(self.width)
+            && u64::from(src.y) + u64::from(src.height) <= u64::from(self.height);
+        if inside {
+            // Both source rows are sliced once; a tap's column indexes them directly.
+            let stride = self.width as usize;
+            let row_at = |tap_y: u32| {
+                let start = (src.y + tap_y) as usize * stride + src.x as usize;
+                &self.pixels[start..start + src.width as usize]
+            };
+            let (top, bottom) = (row_at(row.first), row_at(row.second));
+            out.extend(columns.iter().map(|column| {
+                let (a, b) = (column.first as usize, column.second as usize);
+                mix_bilinear(
+                    [top[a], top[b], bottom[a], bottom[b]],
+                    (column.weight, row.weight),
+                )
+            }));
+            return;
+        }
+        for column in columns {
+            let at = |tap_x: u32, tap_y: u32| self.get(src.x + tap_x, src.y + tap_y);
+            out.push(mix_bilinear(
+                [
+                    at(column.first, row.first),
+                    at(column.second, row.first),
+                    at(column.first, row.second),
+                    at(column.second, row.second),
+                ],
+                (column.weight, row.weight),
+            ));
+        }
+    }
+}
+
+/// Draws the `src` region of `image` resampled bilinearly to `size`, its top-left corner at
+/// `(x, y)` of `dest`, its alpha scaled by `opacity / 255`: the pixels
+/// [`Texture::resampled_bilinear`] followed by [`Texture::blit_rect_with_opacity`] draw, row by
+/// row into reused scratch buffers instead of through a new texture.
+pub(crate) fn blit_bilinear(
+    dest: &mut FrameBuffer,
+    image: PixelView<'_>,
+    src: Rect,
+    (x, y): (i32, i32),
+    (w, h): (u32, u32),
+    opacity: u8,
+) {
+    if opacity == 0 || w == 0 || h == 0 || src.width == 0 || src.height == 0 {
+        return;
+    }
+    let (Some((skip_x, start_x, copy_w)), Some((skip_y, start_y, copy_h))) =
+        (clip_axis(x, w, dest.width), clip_axis(y, h, dest.height))
+    else {
+        return;
+    };
+    let dst_stride = dest.width as usize;
+    scratch::with_vec(&scratch::BILINEAR_TAPS, |columns| {
+        columns.extend((skip_x..skip_x + copy_w).map(|cx| BilinearTap::new(cx, w, src.width)));
+        scratch::with_vec(&scratch::COLORS, |row_px| {
+            for r in 0..copy_h {
+                let row = BilinearTap::new(skip_y + r, h, src.height);
+                row_px.clear();
+                image.push_bilinear_row(src, columns, row, row_px);
+                let d0 = (start_y + r) as usize * dst_stride + start_x as usize;
+                let Some(dst) = dest.pixels.get_mut(d0..d0 + copy_w as usize) else {
+                    continue;
+                };
+                if opacity == u8::MAX {
+                    blit_row_untoned(row_px, dst);
+                } else {
+                    blit_row_toned(row_px, dst, None, opacity);
+                }
+            }
+        });
+    });
 }
 
 /// The two source pixels an axis of a bilinear resample blends for one destination pixel, and the
@@ -1563,6 +1652,66 @@ mod tests {
                     let scanned = (y..(y + height).min(6))
                         .all(|row| (x..(x + width).min(8)).all(|col| t.get_pixel(col, row).a == 0));
                     assert_eq!(t.is_rect_transparent(rect), scanned, "{rect:?}");
+                }
+            }
+        }
+    }
+
+    /// A `width` x `height` texture of every alpha class (clear, opaque, translucent), its
+    /// colors from a small linear congruential sequence seeded with `seed`.
+    fn mixed_texture(width: u32, height: u32, seed: u32) -> Texture {
+        let mut state = seed;
+        let mut next = || {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            u8::try_from((state >> 16) & 0xFF).unwrap()
+        };
+        let pixels = (0..width * height)
+            .map(|_| {
+                let a = match next() % 4 {
+                    0 => 0,
+                    1 => 255,
+                    _ => next(),
+                };
+                Color::rgba(next(), next(), next(), a)
+            })
+            .collect();
+        Texture::from_rgba(width, height, pixels).unwrap()
+    }
+
+    #[test]
+    fn the_direct_bilinear_blit_draws_what_the_resampled_texture_does() {
+        let texture = mixed_texture(9, 7, 7);
+        let sources = [
+            Rect::new(0, 0, 9, 7),
+            Rect::new(2, 1, 5, 4),
+            Rect::new(6, 5, 6, 6),
+        ];
+        let sizes = [(9, 7), (4, 3), (13, 17), (1, 1)];
+        let places = [(0, 0), (-5, -3), (10, 8), (3, -10), (14, 2)];
+        for src in sources {
+            for size in sizes {
+                for at in places {
+                    for opacity in [255, 128, 1] {
+                        let backdrop = Color::rgb(40, 80, 120);
+                        let mut expected = FrameBuffer::new(16, 12);
+                        expected.clear(backdrop);
+                        texture
+                            .resampled_bilinear(src, size, (false, false))
+                            .blit_rect_with_opacity(
+                                &mut expected,
+                                at.0,
+                                at.1,
+                                Rect::new(0, 0, size.0, size.1),
+                                opacity,
+                            );
+                        let mut direct = FrameBuffer::new(16, 12);
+                        direct.clear(backdrop);
+                        blit_bilinear(&mut direct, texture.view(), src, at, size, opacity);
+                        assert_eq!(
+                            direct.pixels, expected.pixels,
+                            "{src:?} to {size:?} at {at:?}, opacity {opacity}"
+                        );
+                    }
                 }
             }
         }
