@@ -31,6 +31,6 @@ Follow the strict layered pipeline; never leak platform/OS APIs into lower crate
   ```sh
   EASYWOLF_FIXTURES=/nonexistent just check
   ```
-  This runs `cargo fmt --check`, strict `clippy`, `RUSTDOCFLAGS="-D warnings" cargo doc`, `lint_boundaries.py`, `lint-extra` (`ruff`, `typos`, `shellcheck`, `actionlint`, `zizmor`), workspace tests, all 23 Python tool test suites, and `wasm32-unknown-unknown` checks.
+  This runs `cargo fmt --check`, strict `clippy`, `RUSTDOCFLAGS="-D warnings" cargo doc`, `lint_boundaries.py`, `lint_complexity.py`, `lint-extra` (`ruff`, `typos`, `shellcheck`, `actionlint`, `zizmor`), workspace tests, all 24 Python tool test suites, and `wasm32-unknown-unknown` checks.
 - For documentation updates, also verify `python3 tools/build_docs.py --fast`.
 - Write commit messages using Conventional Commits (for example, `fix(core): handle empty choice branch`).

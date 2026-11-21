@@ -108,19 +108,21 @@ Decoders parse on-disk structures into typed Rust values. They use `binrw` for f
 
 `wolf-core` is the platform-agnostic engine core. It has no audio I/O, windowing or filesystem access, and it never reads a clock: the host calls it to advance the simulation one tick (one game-logic update, at the game's frame rate) at a time.
 
-- **Save layouts** (`StateLayout::from_magic` in `save.rs`): `Version200` covers the WOLF 2.x builds; `Version224`, `Version300` and `Version300Utf8` are 3.x layouts (`Version224` is the Sample Game build). `wolf-parsers` only decodes the container.
+- **Save layouts** (`StateLayout::from_magic` in `save/native_state.rs`): `Version200` covers the WOLF 2.x builds; `Version224`, `Version300` and `Version300Utf8` are 3.x layouts (`Version224` is the Sample Game build). `wolf-parsers` only decodes the container.
 
 ### Command Dispatch
 
 An event is a script of numbered commands attached to a map tile or called as a common event. The interpreter (the "Event VM") executes them one tick at a time.
 
-The host drives `wolf-core` through `EventRunner` (`crates/wolf-core/src/event.rs`), which owns the `EventInterpreter` and `EventWorld` and holds the trigger logic (autorun, parallel events, action-key and touch triggers). Commands are decoded `EventCommand` lists executed by a single dispatch `match` in `crates/wolf-core/src/interpreter/mod.rs`. The `OPCODE_*` constants in that file name the recognised commands; any other command is skipped and recorded, and the host reads the list with `EventRunner::take_unsupported`. `EventInterpreter` runs the commands and `EventWorld` holds the shared world state they read and write.
+The host drives `wolf-core` through `EventRunner` (`crates/wolf-core/src/event/`), which owns the `EventInterpreter` and `EventWorld` and holds the trigger logic (autorun, parallel events, action-key and touch triggers). Commands are decoded `EventCommand` lists executed by a single dispatch `match` in `EventInterpreter::resume` (`crates/wolf-core/src/interpreter/dispatch.rs`). The `OPCODE_*` constants in `interpreter/mod.rs` name the recognised commands; any other command is skipped and recorded, and the host reads the list with `EventRunner::take_unsupported`. `EventInterpreter` runs the commands and `EventWorld` holds the shared world state they read and write.
 
 Command codes in parentheses below are WOLF's event command numbers and are examples; the `OPCODE_*` constants are the complete list. Not every command has a helper module; the rest are handled inline in `mod.rs`. Helper modules under `crates/wolf-core/src/interpreter/`:
 
 - `scope.rs`: operand resolution (`Scope`). `VarRef` and `EventScope` live in `crates/wolf-core/src/variables.rs`.
 - `opcodes_control.rs`: loops, labels, cases, common-event and map-event calls, and string conditions.
-- `opcodes_variable.rs`: variable operations (121), string operations (122), key-input helpers (123) and command 124 (reads other values, including system information, into a variable).
+- `opcodes_numeric.rs`: variable operations (121) and the number helpers the other handlers share.
+- `opcodes_string.rs`: string operations (122) and the text input window.
+- `opcodes_info.rs`: command 124 (reads other values, including system information, into a variable).
 - `opcodes_database.rs`: database cells (250), CSV import and export (251), dynamic rows (252), queries (255) and temporary database row/column operations (257).
 - `opcodes_display.rs`: message and choice windows, screen tone and flash, map zoom and scrolling, and condition evaluation (`evaluate_condition`).
 - `opcodes_picture.rs`: picture commands (150).
@@ -129,7 +131,7 @@ Command codes in parentheses below are WOLF's event command numbers and are exam
 
 ### Variable Storage & Arithmetic Invariants
 
-- **32-bit storage, 64-bit arithmetic:** Variables are stored as `i32`. Command 121 (variable operation) computes in 64 bits and clamps the `+ - *` results to ±2,000,000,000 (`VARIABLE_LIMIT` in `opcodes_variable.rs`); `/` and `%` use the same saturating path but cannot overflow. A per-operation `CLAMP` flag narrows the limit to ±999,999 (`VARIABLE_CLAMP_LIMIT`).
+- **32-bit storage, 64-bit arithmetic:** Variables are stored as `i32`. Command 121 (variable operation) computes in 64 bits and clamps the `+ - *` results to ±2,000,000,000 (`VARIABLE_LIMIT` in `opcodes_numeric.rs`); `/` and `%` use the same saturating path but cannot overflow. A per-operation `CLAMP` flag narrows the limit to ±999,999 (`VARIABLE_CLAMP_LIMIT`).
 - **MINSTD 16807 PRNG:** Random values for command 121 and the route commands share one linear congruential generator, `X(n+1) = (X(n) * 16807) mod 2147483647`, which steps again whenever the state exceeds `2,000,000,000` (`random.rs`). The algorithm and re-step rule follow `Game.exe`'s event generator for the UTF-8 3.x game. EasyWolf is deterministic for a given seed; hosts seed it from the clock, and tests fix it.
 
 ### Movement Physics & Wall Sliding
@@ -160,14 +162,14 @@ Paths below are in `crates/wolf-host/src/`.
   - `archive_window.rs` caches decoded windows for solid 7z and RAR archives.
 - **MIDI synthesis thread (native):** `rustysynth` SoundFont synthesis runs on a dedicated thread and feeds the audio callback through a block ring (`BlockRing`, `block_ring.rs`). The ring holds 3 blocks of 512 frames, which buffers about 35 ms at 44.1 kHz (`native_audio/midi.rs`). `wolf-web` synthesizes MIDI with `rustysynth` in its own audio module (`crates/wolf-web/src/audio.rs`).
 - **Stream reopen supervisor** (`reopen.rs`): shared retry logic that reopens an audio stream after a route change or device removal (headphones, Bluetooth, USB), with growing retry delays. It is used by the AAudio stream (`wolf-android` re-exports it and adds the AAudio error-code mapping) and by the cpal stream (`crates/wolf-desktop/src/cpal_out.rs`).
-- **Slint launcher** (`slint_launcher.rs`, `ui/launcher/`): a Slint-based library launcher (covers and icons, save backups).
-- **Settings modal** (`ui/settings/`, `slint_overlay.rs`, `settings_overlay.rs`, `settings_session.rs`): the in-game settings overlay.
+- **Slint launcher** (`slint_launcher/`, `ui/launcher/`): a Slint-based library launcher (covers and icons, save backups).
+- **Settings modal** (`ui/settings/`, `slint_overlay.rs`, `settings_overlay/`, `settings_session.rs`): the in-game settings overlay.
 
 ## Frontends
 
 Platform-specific behavior (windowing, input, audio output, presentation) lives in the frontends. `wolf-host` provides the VFS and `EngineHost` to all three. The tick scheduler and native audio (cpal, AAudio, the MIDI thread) are shared by the desktop and Android frontends; `wolf-web` has its own tick scheduler and audio module. Paths below are in each crate's `src/` unless noted.
 
-- **`wolf-desktop`:** winit window, wgpu surface with softbuffer fallback. `lib.rs` (`run`), `app.rs`, `wgpu_presenter.rs` and `cpal_out.rs`; `main.rs` is a thin binary shim.
+- **`wolf-desktop`:** winit window, wgpu surface with softbuffer fallback. `lib.rs` (`run`), `app/` (the window events in `input.rs`, the frame in `redraw.rs`), `wgpu_presenter.rs` and `cpal_out.rs`; `main.rs` is a thin binary shim.
 - **`wolf-android`:** NativeActivity, touch tracking, AAudio output, wgpu with softbuffer fallback. `lib.rs` (entry), `presenter.rs` and `gpu.rs`, `aaudio_raw.rs` and `out_stream.rs`, `input.rs`.
 - **`wolf-web`:** WebAssembly/WebGL2, HTTP Range streaming of remote ZIP archives, offline PWA, and a 2D canvas overlay. `lib.rs`, `presenter.rs`, `streaming.rs`, `overlay.rs`; the PWA files `sw.js` and `manifest.webmanifest` are in the crate root.
 

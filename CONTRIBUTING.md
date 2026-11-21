@@ -45,15 +45,20 @@ and why in the body when the change is not self-explanatory; run
 `just setup-commit-template` to enable [`.gitmessage`](.gitmessage).
 
 `just check` also runs `just lint-boundaries` (no gameplay logic in a front end,
-no disassembly addresses anywhere) and `just lint-extra` (ruff on the Python
+no disassembly addresses anywhere), `just lint-complexity` (no source file over 1,200
+production lines, no function over a cognitive or cyclomatic complexity of 25; a flat
+one-arm-per-case table opts out with `// lint-complexity: allow(reason = "...")`) and
+`just lint-extra` (ruff on the Python
 tools, typos, shellcheck, actionlint and zizmor on the workflows; they run
 through `uvx`, so [uv](https://docs.astral.sh/uv/) is the only thing to install).
 `just deny` checks the dependency licenses and advisories against `deny.toml`
 (`cargo install cargo-deny --locked`). The stricter clippy lints (no `unwrap`, unchecked
 index, plain arithmetic on data or `as` cast) are `deny` in the library code of `wolf-core`
 and `wolf-parsers`; a site that is sound by construction takes a local
-`#[allow(clippy::<lint>, reason = "...")]`. `just lint-strict` reports them, plus the
-platform calls the two crates must not make. `just secrets` scans the history with
+`#[allow(clippy::<lint>, reason = "...")]`. Every crate denies the complexity lints
+(`cognitive_complexity`, `too_many_lines`, `excessive_nesting`, `large_types_passed_by_value`,
+`large_stack_arrays`; thresholds in `clippy.toml`) outside its test code. `just lint-strict`
+reports them all, plus the platform calls the two core crates must not make. `just secrets` scans the history with
 [gitleaks](https://github.com/gitleaks/gitleaks).
 
 ### Continuous integration

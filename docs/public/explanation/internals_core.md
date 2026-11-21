@@ -134,7 +134,9 @@ Command execution lives in `crates/wolf-core/src/interpreter/mod.rs`. The VM eva
 - **Input by Reference:** The tick's `ControlInput` (the held, pressed and previous buttons plus the 256 key hold counters) is passed by reference to the interpreters and parallel runners; a run copies it only when it spends a press (a message or choice answer).
 - **Specialized Opcode Modules:**
   - `opcodes_control.rs`: Loops, breaks, subroutine jumps, and string condition trees.
-  - `opcodes_variable.rs`: 64-bit arithmetic operations (121), string manipulation (122), and key-input buffers (123).
+  - `opcodes_numeric.rs`: 64-bit arithmetic operations (121) and the shared number helpers.
+  - `opcodes_string.rs`: string manipulation (122) and the text input window.
+  - `opcodes_info.rs`: the information queries of command 124 (system fields, the mouse).
   - `opcodes_database.rs`: Multi-dimensional database queries (250), CSV parsing (251), dynamic rows (252), and temporary database row/column operations (257).
 - **Kept Lookups:** Work whose answer depends only on data that rarely changes is kept between commands, and each kept answer is the one the plain lookup gives:
   - Compiled regular expressions of Commands 112 and 122 (64 patterns per kind and thread; an invalid pattern stays invalid).
@@ -240,7 +242,7 @@ Movement and pathing in `player.rs` and `collision.rs` follow strict half-tile g
 
 ## Multi-Era Save Serialization
 
-Save states serialize all mutable simulation records into binary streams (`save.rs`). The format evolves across four distinct eras detected via magic headers:
+Save states serialize all mutable simulation records into binary streams (`save/`). The format evolves across four distinct eras detected via magic headers:
 
 - `Version200` (WOLF 2.00–2.10 Classic)
 - `Version224` (WOLF 2.24 Mid-Era)

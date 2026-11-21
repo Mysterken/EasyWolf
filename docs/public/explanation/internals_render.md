@@ -146,7 +146,7 @@ Steady frames reuse their working buffers instead of allocating them again:
 
 ## Dialog & Window Skin System
 
-Dialogue and UI presentation are managed in `dialog.rs`:
+Dialogue and UI presentation are managed in `dialog/` (`message_box.rs`, `wrap.rs`, `choice_box.rs`, `key_input_box.rs`):
 - **9-Slice Window Skins:** Stretches custom WOLF RPG window skins (`WindowSkin`) with corner preservation, stretched border edges (`DrawExtendGraph` equivalent), and background translucency.
 - **Choice Menus:** Interactive choice boxes (`render_choices_colored`) with cursor pulse animations (`CursorPulse`). Options without a `\c` code draw in row 0 of the game's "Text Colors" (white when it has none).
 - **Continue Indicator:** Prompts player confirmation via animated vertical frame cycling when `Text_Pause.png` is provided (5 ticks per frame), or renders a clean 5×3 downward indicator triangle fallback.
@@ -162,7 +162,7 @@ Visual screen state changes are evaluated in `transition.rs` and `tone.rs`:
 
 ## Diagnostic HUD & Developer Telemetry
 
-An embedded telemetry HUD (`diagnostic_hud.rs`) renders in-engine developer overlays:
+An embedded telemetry HUD (`diagnostic_hud/`) renders in-engine developer overlays:
 - **Telemetry Pages:** Toggleable via function keys or mouse/touch tabs: Engine Status (<kbd>F1</kbd>, <kbd>F3</kbd>, or <kbd>F8</kbd>), Pictures (<kbd>F7</kbd>), and Variables (<kbd>F9</kbd>). Audio and Events tabs are navigated via mouse/touch or <kbd>Tab</kbd> / <kbd>Shift+Tab</kbd> cycling.
 - **Live Memory & Cache Metrics:** Displays active picture count, texture cache size in MiB, font glyph cache utilization, audio voice occupancy, and simulation frame time.
 
