@@ -132,8 +132,9 @@ EasyWolf maps standard keyboard controls, physical gamepads, and hotkeys automat
 
 ### In-Game Settings Modal (<kbd>F2</kbd>)
 Press <kbd>F2</kbd> (or <kbd>Start</kbd> on gamepad) to open the interactive settings overlay:
-- **Display Options:** Toggle integer pixel scaling, aspect ratio stretching, texture filtering (`nearest` vs `linear`), and theme mode.
-- **Audio Sliders:** Independent volume controls for Master, BGM, and Sound Effects (0–100%), and SoundFont bank selection.
+- **Controls:** Rebind the primary keyboard Confirm, Cancel, and Sub keys (synchronized with in-game `SysVar[52..=54]`), and configure virtual pad layout.
+- **Display Options:** Toggle integer pixel scaling, aspect ratio stretching, texture filtering (`nearest` vs `linear`, synchronized with `SysVar[140]`), and theme mode.
+- **Audio Sliders:** Independent volume controls for Master, BGM, and Sound Effects (0–100%, with BGM/SE synchronized bidirectionally with in-game `SysVar[100..=102]`), and SoundFont bank selection.
 - **Gamepad Calibration:** Switch between Xbox layout (<kbd>A</kbd> confirms, <kbd>B</kbd> cancels) and Nintendo layout (<kbd>B</kbd> confirms, <kbd>A</kbd> cancels).
 
 ---
