@@ -10,6 +10,7 @@ use wolf_parsers::{WolfMap, WolfTileSet};
 use crate::camera::{Camera2D, ceil_to_i32, floor_to_i32};
 use crate::framebuffer::FrameBuffer;
 use crate::texture::{Rect, Texture};
+use crate::zoom::ZoomedDraw;
 
 /// Base tileset images are 8 tiles wide.
 pub const BASE_TILESET_COLUMNS: u32 = 8;
@@ -208,6 +209,21 @@ pub fn render_layer_rows(
     filter: StarFilter,
     only_rows: Option<Range<u32>>,
 ) {
+    render_layer_rows_zoomed(dest, camera, view, layer_index, filter, only_rows, None);
+}
+
+/// [`render_layer_rows`] under a map zoom out drawn directly: the tiles of the unzoomed view the
+/// zoomed screen shows ([`ZoomedDraw::culling_camera`]) are drawn, each quarter between its
+/// zoomed edges. `None` draws the map as it is.
+pub(crate) fn render_layer_rows_zoomed(
+    dest: &mut FrameBuffer,
+    camera: &Camera2D,
+    view: &TileMapView<'_>,
+    layer_index: usize,
+    filter: StarFilter,
+    only_rows: Option<Range<u32>>,
+    zoom: Option<&ZoomedDraw>,
+) {
     let (map, tile_size) = (view.map, view.tile_size);
     if layer_index >= map.layer_count as usize || tile_size == 0 {
         return;
@@ -238,7 +254,13 @@ pub fn render_layer_rows(
         && matches!(filter, StarFilter::NonStarOnly | StarFilter::GroundPass)
         && !view.texture.is_rect_transparent(ground_source);
 
-    let (cols, rows) = visible_tiles(camera, tile_size, map.width, map.height);
+    let culling = zoom.map(|zoom| zoom.culling_camera(camera));
+    let (cols, rows) = visible_tiles(
+        culling.as_ref().unwrap_or(camera),
+        tile_size,
+        map.width,
+        map.height,
+    );
     for row in rows {
         if only_rows.as_ref().is_some_and(|only| !only.contains(&row)) {
             continue;
@@ -286,24 +308,76 @@ pub fn render_layer_rows(
                             view.autotile_frame,
                         )
                     {
-                        view.texture
-                            .blit_rect(dest, screen_x, screen_y, ground_source);
+                        blit_tile(
+                            dest,
+                            view.texture,
+                            ground_source,
+                            (screen_x, screen_y),
+                            zoom,
+                        );
                     }
-                    render_autotile(
-                        dest,
-                        texture,
-                        raw,
-                        screen_x,
-                        screen_y,
-                        tile_size,
-                        view.autotile_frame,
-                    );
+                    match zoom {
+                        Some(zoom) => render_autotile_zoomed(
+                            dest,
+                            texture,
+                            raw,
+                            (screen_x, screen_y),
+                            (tile_size, view.autotile_frame),
+                            zoom,
+                        ),
+                        None => render_autotile(
+                            dest,
+                            texture,
+                            raw,
+                            screen_x,
+                            screen_y,
+                            tile_size,
+                            view.autotile_frame,
+                        ),
+                    }
                 }
             } else {
                 let source = tile_source_rect(raw, tile_size);
-                view.texture.blit_rect(dest, screen_x, screen_y, source);
+                blit_tile(dest, view.texture, source, (screen_x, screen_y), zoom);
             }
         }
+    }
+}
+
+/// Draws the `src` region of `texture` with its top-left corner at the camera-relative `at`: as it
+/// is, or between its zoomed edges under a map zoom out.
+fn blit_tile(
+    dest: &mut FrameBuffer,
+    texture: &Texture,
+    src: Rect,
+    at: (i32, i32),
+    zoom: Option<&ZoomedDraw>,
+) {
+    match zoom {
+        Some(zoom) => zoom.blit_tile(dest, texture, src, at),
+        None => texture.blit_rect(dest, at.0, at.1, src),
+    }
+}
+
+/// [`render_autotile`] under a map zoom out: each of the four quarters is drawn between its own
+/// zoomed edges, so the quarters and the neighbouring tiles meet with no seam.
+fn render_autotile_zoomed(
+    dest: &mut FrameBuffer,
+    texture: &Texture,
+    raw: u32,
+    (screen_x, screen_y): (i32, i32),
+    (tile_size, frame_index): (u32, u32),
+    zoom: &ZoomedDraw,
+) {
+    let offset = i32::try_from(tile_size / 2).unwrap_or(i32::MAX);
+    let Some(quarters) = autotile_quarters(texture, raw, tile_size, frame_index) else {
+        return;
+    };
+    for (source, qx, qy) in quarters {
+        let dx = if qx == 0 { 0 } else { offset };
+        let dy = if qy == 0 { 0 } else { offset };
+        let at = (screen_x.saturating_add(dx), screen_y.saturating_add(dy));
+        zoom.blit_tile(dest, texture, source, at);
     }
 }
 

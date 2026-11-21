@@ -884,7 +884,11 @@ fn record_bgm_levels(
 
 /// Notes in `playing` what a background sound request does: a play puts the sound on its
 /// channel, a stop takes the channel (-1: every channel) off. Sound effects change nothing.
-fn record_playing_bgs(playing: &mut BTreeMap<i32, SavedBgs>, request: &AudioRequest) {
+fn record_playing_bgs(
+    playing: &mut BTreeMap<i32, SavedBgs>,
+    request: &AudioRequest,
+    number: Option<i32>,
+) {
     let AudioRequest::Bgs { channel, change } = request else {
         return;
     };
@@ -903,7 +907,7 @@ fn record_playing_bgs(playing: &mut BTreeMap<i32, SavedBgs>, request: &AudioRequ
                     volume: *volume,
                     pitch: *pitch,
                     pan: *pan,
-                    number: None,
+                    number,
                 },
             );
         }
@@ -2117,6 +2121,7 @@ impl EventInterpreter {
                         this_event: Some(event.scope.event_id).filter(|&id| id != NO_MAP_EVENT),
                         common_event: frame.common_event,
                         playing_bgm: *playing_bgm,
+                        playing_bgs,
                         pictures,
                         metrics: metrics.get(),
                         screen: ScreenSpace::new(map_info, map_zoom),
@@ -2328,8 +2333,12 @@ impl EventInterpreter {
                             audio_requests.push(AudioRequest::Bgm(change));
                             true
                         }
+                        Some(Sound::Background(request, number)) => {
+                            record_playing_bgs(playing_bgs, &request, number);
+                            audio_requests.push(request);
+                            true
+                        }
                         Some(Sound::Request(request)) => {
-                            record_playing_bgs(playing_bgs, &request);
                             audio_requests.push(request);
                             true
                         }

@@ -97,10 +97,13 @@ pub(super) fn sound_command(
             let stop = BgmChange::Stop { fade };
             return Some(match kind {
                 SOUND_BGM => Sound::Music(stop, None),
-                SOUND_BGS => Sound::Request(AudioRequest::Bgs {
-                    channel,
-                    change: stop,
-                }),
+                SOUND_BGS => Sound::Background(
+                    AudioRequest::Bgs {
+                        channel,
+                        change: stop,
+                    },
+                    None,
+                ),
                 SOUND_SE => Sound::Request(AudioRequest::StopSounds {
                     channel,
                     delay: u32::try_from(fade).unwrap_or(0),
@@ -149,7 +152,10 @@ pub(super) fn sound_command(
     };
     match kind {
         SOUND_BGM => Some(Sound::Music(change, number)),
-        SOUND_BGS => Some(Sound::Request(AudioRequest::Bgs { channel, change })),
+        SOUND_BGS => Some(Sound::Background(
+            AudioRequest::Bgs { channel, change },
+            number,
+        )),
         SOUND_SE => {
             let BgmChange::Play { file, .. } = change else {
                 return None;

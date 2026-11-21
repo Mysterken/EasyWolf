@@ -1268,6 +1268,84 @@ fn info_reads_the_playing_bgm_number() {
     assert_eq!(read(None), -1);
 }
 
+/// Command 124 mode 3 `field` run in `world`.
+fn read_system_info(field: i32, world: EventWorld) -> i32 {
+    let world = run_to_end(&[command(124, &[2_000_000, 0x3000, field])], world);
+    world.variables.get_int(SCOPE, 2_000_000)
+}
+
+#[test]
+fn info_reads_the_map_zoom() {
+    let read = |field, zoom: wolf_core::screen::MapZoom| {
+        read_system_info(
+            field,
+            EventWorld {
+                map_zoom: zoom,
+                ..EventWorld::default()
+            },
+        )
+    };
+    let default = wolf_core::screen::MapZoom::default();
+    assert_eq!([31, 32, 33].map(|field| read(field, default)), [100, 0, 0]);
+    // Center (160, 120) at 200 %.
+    let zoomed =
+        wolf_core::screen::MapZoom::from_raw_words([0, 0, 0, 0, 200, 200, 0, 0, 160, 120, 200]);
+    assert_eq!(
+        [31, 32, 33].map(|field| read(field, zoomed)),
+        [200, 160, 120]
+    );
+}
+
+#[test]
+fn info_reads_the_music_lengths_and_the_bgs_row() {
+    let world = || EventWorld {
+        databases: wolf_core::Databases {
+            system: Some(wolf_core::test_support::test_system_database_with_bgs(
+                &[],
+                &[("BGS/Rain.ogg", 100, 100)],
+            )),
+            ..Default::default()
+        },
+        ..EventWorld::default()
+    };
+    // Nothing plays.
+    assert_eq!(
+        [2, 5, 6].map(|field| read_system_info(field, world())),
+        [-1, -1, -1]
+    );
+    // BGS row 0 on channel 0 (kind 1, source 0).
+    let bgs = run_to_end(&[command(140, &[0x010])], world());
+    assert_eq!(read_system_info(2, bgs.clone()), 0);
+    assert!(read_system_info(6, bgs.clone()) > 0);
+    assert_eq!(read_system_info(5, bgs), -1);
+    // A BGS by file name has no row but still reads as playing.
+    let named = EventCommand {
+        str_args: vec![WolfString::new("BGS/Wind.ogg")],
+        ..command(140, &[0x0200_0010])
+    };
+    let bgs = run_to_end(&[named], world());
+    assert_eq!(read_system_info(2, bgs.clone()), -1);
+    assert!(read_system_info(6, bgs) > 0);
+    // BGM by file name: field 1 is -1, field 5 positive.
+    let named = EventCommand {
+        str_args: vec![WolfString::new("BGM/Town.ogg")],
+        ..command(140, &[0x0200_0000])
+    };
+    let bgm = run_to_end(&[named], world());
+    assert_eq!(read_system_info(1, bgm.clone()), -1);
+    assert!(read_system_info(5, bgm.clone()) > 0);
+    assert_eq!(read_system_info(6, bgm), -1);
+    // A BGS stop on channel 0 reads -1 again.
+    let stopped = run_to_end(
+        &[command(140, &[0x010]), command(140, &[0x00FF_FF10])],
+        world(),
+    );
+    assert_eq!(
+        [2, 6].map(|field| read_system_info(field, stopped.clone())),
+        [-1, -1]
+    );
+}
+
 #[test]
 fn command_125_keeps_the_click_move_flags() {
     let mut world = EventWorld::default();

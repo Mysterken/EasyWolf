@@ -9,10 +9,15 @@ use wolf_core::{CharacterEffects, Follower, Player, event_sheet_column};
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 
 use crate::camera::Camera2D;
+use crate::color::Color;
 use crate::framebuffer::FrameBuffer;
-use crate::sprite::{SheetFacing, SheetLayout, anchor_offset, draw_sheet_frame, sheet_frame_rect};
+use crate::sprite::{
+    SheetFacing, SheetLayout, anchor_offset, draw_sheet_frame, draw_sheet_frame_at,
+    sheet_frame_placement, sheet_frame_rect,
+};
 use crate::texture::{Rect, Texture};
 use crate::tilemap::tile_source_rect;
+use crate::zoom::{Rect4, ZoomedDraw};
 
 /// What an entity looks like.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -582,15 +587,25 @@ fn draw_shadow(
     entity: &RenderEntity<'_>,
     tile_size: u32,
 ) {
+    if let Some((sheet, cell, rect)) = shadow_placement(camera, entity, tile_size) {
+        sheet.blit_rect_stretched(dest, rect, cell, shadow_opacity(entity));
+    }
+}
+
+/// `entity`'s shadow, if it casts one: the shadow sheet, its cell at the character's frame and
+/// the screen rectangle it is stretched over ([`draw_shadow`]).
+fn shadow_placement<'a>(
+    camera: &Camera2D,
+    entity: &RenderEntity<'a>,
+    tile_size: u32,
+) -> Option<(&'a Texture, Rect, Rect4)> {
     let (Some(shadow), EntityGraphic::Sheet { column, facing, .. }) =
         (entity.shadow, entity.graphic)
     else {
-        return;
+        return None;
     };
     let sheet = shadow.texture;
-    let Some(cell) = entity.cell(sheet, column, facing) else {
-        return;
-    };
+    let cell = entity.cell(sheet, column, facing)?;
     let half_width = i32::try_from(cell.width / 2).unwrap_or(i32::MAX);
     let height = i32::try_from(cell.height).unwrap_or(i32::MAX);
     let h = shadow.height.max(0);
@@ -605,7 +620,7 @@ fn draw_shadow(
         x + half_width - side,
         y - bottom,
     );
-    sheet.blit_rect_stretched(dest, rect, cell, shadow_opacity(entity));
+    Some((sheet, cell, rect))
 }
 
 /// A grounded character on a square (□) tile casts a shadow at this
@@ -620,6 +635,48 @@ fn shadow_opacity(entity: &RenderEntity<'_>) -> u8 {
         entity.opacity / BUSH_SHADOW_DIVISOR
     } else {
         entity.opacity
+    }
+}
+
+/// [`draw_entity`] under a map zoom out ([`ZoomedDraw`]): the shadow and the graphic each move
+/// by `p + trunc((p - center) * (zoom - 100) / 100)` and scale by `zoom / 100`. The graphic is
+/// drawn at its own size first (its opacity, tint and half-opacity feet on a square tile as
+/// usual), then scaled onto `dest`.
+pub(crate) fn draw_entity_zoomed(
+    dest: &mut FrameBuffer,
+    camera: &Camera2D,
+    entity: &RenderEntity<'_>,
+    tileset: &Texture,
+    tile_size: u32,
+    zoom: &ZoomedDraw,
+) {
+    if let Some((sheet, cell, rect)) = shadow_placement(camera, entity, tile_size) {
+        let size = (
+            u32::try_from(rect.2 - rect.0).unwrap_or(0),
+            u32::try_from(rect.3 - rect.1).unwrap_or(0),
+        );
+        let rect = zoom.sprite_rect((rect.0, rect.1), size);
+        zoom.blit(dest, sheet, cell, rect, shadow_opacity(entity));
+    }
+    match entity.graphic {
+        EntityGraphic::Sheet { .. } => {
+            let Some((texture, frame, at)) = sheet_frame_placement(camera, entity, tile_size)
+            else {
+                return;
+            };
+            let mut image = FrameBuffer::new(frame.width, frame.height);
+            image.clear(Color::TRANSPARENT);
+            draw_sheet_frame_at(&mut image, texture, frame, (0, 0), entity, tile_size);
+            zoom.blit_buffer(dest, &image, at);
+        }
+        EntityGraphic::Tile(tile_id) => {
+            let at = camera.world_to_screen(entity.world_x, entity.world_y - entity.lift);
+            let mut image = FrameBuffer::new(tile_size, tile_size);
+            image.clear(Color::TRANSPARENT);
+            let source = tile_source_rect(tile_id, tile_size);
+            tileset.blit_rect_toned(&mut image, 0, 0, source, entity.opacity, entity.tint);
+            zoom.blit_buffer(dest, &image, at);
+        }
     }
 }
 

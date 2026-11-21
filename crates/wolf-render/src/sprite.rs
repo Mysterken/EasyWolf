@@ -336,6 +336,31 @@ pub fn draw_player(
     );
 }
 
+/// A character-sheet entity's frame: the sheet, the frame's cell of it, and the screen position of
+/// its top-left corner (bottom-center anchored to the entity's tile, [`RenderEntity::lift`]
+/// pixels up). `None` for a tile graphic or a sheet with no such cell.
+pub(crate) fn sheet_frame_placement<'a>(
+    camera: &Camera2D,
+    entity: &RenderEntity<'a>,
+    tile_size: u32,
+) -> Option<(&'a Texture, Rect, (i32, i32))> {
+    let EntityGraphic::Sheet {
+        texture,
+        column,
+        facing,
+    } = entity.graphic
+    else {
+        return None;
+    };
+    let frame = entity.cell(texture, column, facing)?;
+    let (offset_x, offset_y) = anchor_offset(tile_size, frame.width, frame.height);
+    let at = camera.world_to_screen(
+        entity.world_x + offset_x,
+        entity.world_y + offset_y - entity.lift,
+    );
+    Some((texture, frame, at))
+}
+
 /// Draws a character-sheet entity's frame, bottom-center anchored to the tile
 /// at the entity's position, at the entity's opacity.
 pub(crate) fn draw_sheet_frame(
@@ -344,22 +369,22 @@ pub(crate) fn draw_sheet_frame(
     entity: &RenderEntity<'_>,
     tile_size: u32,
 ) {
-    let EntityGraphic::Sheet {
-        texture,
-        column,
-        facing,
-    } = entity.graphic
-    else {
-        return;
-    };
-    let Some(frame) = entity.cell(texture, column, facing) else {
-        return;
-    };
-    let (offset_x, offset_y) = anchor_offset(tile_size, frame.width, frame.height);
-    let (screen_x, screen_y) = camera.world_to_screen(
-        entity.world_x + offset_x,
-        entity.world_y + offset_y - entity.lift,
-    );
+    if let Some((texture, frame, at)) = sheet_frame_placement(camera, entity, tile_size) {
+        draw_sheet_frame_at(dest, texture, frame, at, entity, tile_size);
+    }
+}
+
+/// Draws `frame` of the sheet `texture` with its top-left corner at the screen position `at`, as
+/// the entity's frame ([`draw_sheet_frame`]): its opacity, tint, and the half-opacity feet on a
+/// square tile.
+pub(crate) fn draw_sheet_frame_at(
+    dest: &mut FrameBuffer,
+    texture: &Texture,
+    frame: Rect,
+    (screen_x, screen_y): (i32, i32),
+    entity: &RenderEntity<'_>,
+    tile_size: u32,
+) {
     // On a square (□) tile, with no height off the ground, the feet are half a
     // tile deep in the terrain: the bottom `tile_size / 2` rows of the
     // frame are drawn at half opacity (alpha 128), the rest as usual.
