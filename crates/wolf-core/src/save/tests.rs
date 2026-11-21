@@ -950,3 +950,48 @@ fn a_map_without_its_grid_in_the_file_is_still_written_as_a_native_save() {
     );
     assert!(NativeSave::parse(&memory.file("Save/SaveData02.sav").unwrap()).is_ok());
 }
+
+/// The key repeat's waits (system variables 15 and 16) sit in the `0x7D` system record at bytes 133
+/// and 137; an event reads them back from the save (command 221), not as 0.
+#[test]
+fn a_0x7d_save_reads_back_the_key_repeat_waits_through_command_221() {
+    use crate::native_stream::{SystemPart, V200_SYSTEM_RUN};
+    let memory = MemorySaves::new();
+    let saves = Saves::new(Rc::new(memory.clone())).with_native_magic(Some(0x7D));
+    let data = SaveData {
+        camera: Some((0, 0)),
+        tiles: MapTiles::from_rows((2, 2, 3), &[0; 12]),
+        tileset: Some(MapTileset {
+            chip: "MapChip/Base.png".to_owned(),
+            autotile_chips: vec![String::new(); 15],
+            passability: vec![0],
+        }),
+        ..saved()
+    };
+    assert_eq!(
+        saves.write_save(1, DEFAULT_SAVE_PATH, &data),
+        SaveWrite::NativeRebuilt
+    );
+    let file = "Save/SaveData01.sav";
+    let native = NativeSave::parse(&memory.file(file).unwrap()).unwrap();
+    let mut stream = native.native_stream().unwrap();
+    let mut patched = false;
+    for part in &mut stream.system.parts {
+        if let SystemPart::Raw(raw) = part
+            && raw.name == V200_SYSTEM_RUN
+        {
+            raw.bytes[133..137].copy_from_slice(&24i32.to_le_bytes());
+            raw.bytes[137..141].copy_from_slice(&7i32.to_le_bytes());
+            patched = true;
+        }
+    }
+    assert!(patched);
+    let rebuilt = NativeSave::new(native.header.clone(), stream.write(), native.keys);
+    assert!(memory.write(file, &rebuilt.to_bytes()));
+
+    let reread = NativeSave::parse(&memory.file(file).unwrap()).unwrap();
+    assert_eq!(reread.get_int(9_000_015), Some(24));
+    assert_eq!(reread.get_int(9_000_016), Some(7));
+    assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, 9_000_015), 24);
+    assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, 9_000_016), 7);
+}

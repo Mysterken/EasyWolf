@@ -1368,8 +1368,10 @@ impl NativeSave {
 
     /// Number variable `var` (`V[n]`, raw `2000000 + n`) or CDB cell
     /// (`1100000000 + type * 1000000 + row * 100 + field`), if the save holds
-    /// it, or the play time (system variable 29, in seconds). User and system
-    /// database cells and the other system variables are not saved.
+    /// it, the play time (system variable 29, in seconds), or a system variable
+    /// the state stream's system block holds (the window, key repeat and fog
+    /// variables). User and system database cells and the other system
+    /// variables are not saved.
     pub fn get_int(&self, var: i32) -> Option<i32> {
         match VarRef::decode(var) {
             VarRef::Cdb(cell) => return self.memo_tail().ok()?.cdb_int(cell),
@@ -1380,6 +1382,15 @@ impl NativeSave {
                         .play_seconds
                         .map(|seconds| seconds.max(0))
                 });
+            }
+            VarRef::System(n) => {
+                return self
+                    .native_stream()
+                    .ok()?
+                    .system
+                    .system_variables()
+                    .into_iter()
+                    .find_map(|(k, value)| (k == n).then_some(value));
             }
             _ => {}
         }

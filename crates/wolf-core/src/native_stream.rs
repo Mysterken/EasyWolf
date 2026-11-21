@@ -23,7 +23,9 @@ use wolf_parsers::text::{WolfEncoding, WolfString, encode_shift_jis};
 use crate::native_fresh_templates::{V200_SYSTEM, V224_SYSTEM, V300_SYSTEM, V300_UTF8_SYSTEM};
 use crate::save::{BgmLevels, StateError, StateLayout};
 use crate::screen::MapZoom;
-use crate::system_info::SYSTEM_FOLLOWER_SPACING;
+use crate::system_info::{
+    SYSTEM_FOLLOWER_SPACING, SYSTEM_KEY_REPEAT_FIRST, SYSTEM_KEY_REPEAT_NEXT,
+};
 
 /// The hero's character id in the state stream.
 const HERO_ID: i32 = -2;
@@ -506,6 +508,12 @@ pub(crate) const V200_FOG_VARIABLES: [u32; 5] = [61, 62, 63, 64, 65];
 pub(crate) const V200_WINDOW_AT: usize = 30;
 /// The system variables of those four words, in order.
 pub(crate) const V200_WINDOW_VARIABLES: [u32; 4] = [1, 2, 3, 4];
+/// Where the key repeat's first wait sits in that record: an `i32` at byte 133, system
+/// variable 15.
+pub(crate) const V200_KEY_REPEAT_FIRST_AT: usize = 133;
+/// Where the key repeat's next wait sits in that record: an `i32` at byte 137, system
+/// variable 16.
+pub(crate) const V200_KEY_REPEAT_NEXT_AT: usize = 137;
 /// What a `0x7D` picture holds after its text.
 const V200_PICTURE_RUN: &str = "0x7D picture, after the text";
 
@@ -892,6 +900,17 @@ impl SystemBlock {
                 SYSTEM_FOLLOWER_SPACING,
                 i32::from(i16::from_le_bytes(*word)),
             ));
+        }
+        // The key repeat's waits of a `0x7D` record (variables 15 and 16).
+        if let Some(bytes) = run(V200_SYSTEM_RUN) {
+            for (n, at) in [
+                (SYSTEM_KEY_REPEAT_FIRST, V200_KEY_REPEAT_FIRST_AT),
+                (SYSTEM_KEY_REPEAT_NEXT, V200_KEY_REPEAT_NEXT_AT),
+            ] {
+                if let Some(word) = bytes.get(at..).and_then(|b| b.first_chunk()) {
+                    variables.push((n, i32::from_le_bytes(*word)));
+                }
+            }
         }
         // The window positions of a `0x7D` record.
         if let Some(words) = run(V200_SYSTEM_RUN)
@@ -3230,6 +3249,38 @@ mod tests {
             .map(|(n, _)| n)
             .collect();
         assert!(short.iter().all(|n| *n < 61), "{short:?}");
+    }
+
+    /// The `0x7D` record holds the key repeat's waits as `i32` at bytes 133 and 137.
+    #[test]
+    fn the_v200_system_record_gives_the_key_repeat_waits_at_bytes_133_and_137() {
+        let block = |len: usize| {
+            let mut bytes = vec![0u8; len];
+            bytes[133..137].copy_from_slice(&24i32.to_le_bytes());
+            bytes[137..141].copy_from_slice(&(-7i32).to_le_bytes());
+            SystemBlock {
+                parts: vec![SystemPart::Raw(Raw {
+                    name: V200_SYSTEM_RUN,
+                    bytes,
+                    text: false,
+                })],
+            }
+        };
+        let values: std::collections::BTreeMap<u32, i32> =
+            block(338).system_variables().into_iter().collect();
+        assert_eq!(values.get(&15), Some(&24));
+        assert_eq!(values.get(&16), Some(&-7));
+        // A record that ends inside the second word gives only the first.
+        let values: std::collections::BTreeMap<u32, i32> =
+            block(141).system_variables().into_iter().collect();
+        assert_eq!((values.get(&15), values.get(&16)), (Some(&24), Some(&-7)));
+        let mut short = block(141);
+        if let SystemPart::Raw(raw) = &mut short.parts[0] {
+            raw.bytes.truncate(139);
+        }
+        let values: std::collections::BTreeMap<u32, i32> =
+            short.system_variables().into_iter().collect();
+        assert_eq!((values.get(&15), values.get(&16)), (Some(&24), None));
     }
 
     #[test]
