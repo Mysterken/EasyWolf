@@ -54,6 +54,15 @@
         clippy::print_stderr
     )
 )]
+// Test code is outside the complexity gates, as it is outside the strict lints: the loops of a
+// test over its cases read better nested than split into helpers.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::excessive_nesting,
+        reason = "test code is outside the complexity gates"
+    )
+)]
 
 mod bounded;
 mod byte_source;

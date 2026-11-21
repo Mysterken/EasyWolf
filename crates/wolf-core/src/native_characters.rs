@@ -218,34 +218,8 @@ impl CharacterBuild<'_> {
         // added: those runs stay empty, as in a stream read from a save.
         let v200 = self.layout == StateLayout::Version200;
         let text = |s: &str| RawText::from_text(s, self.encoding);
-        // The values a page gives, or the ones of a character with none.
-        let (move_type, route_flags, options, settings, opacity, pattern, start) = match page {
-            Some(p) => (
-                p.move_type,
-                p.route_flags,
-                live.options,
-                [
-                    live.animation_frequency,
-                    live.move_speed,
-                    live.move_frequency,
-                ],
-                live.opacity,
-                i16::from(live.pattern),
-                (i32::from(p.direction) << 16) | i32::from(p.frame),
-            ),
-            None => {
-                notes.without_page.push(saved.id);
-                (
-                    0,
-                    no_page::ROUTE_FLAGS,
-                    no_page::OPTIONS,
-                    [DEFAULT_SETTING; 3],
-                    u8::MAX,
-                    no_page::PATTERN,
-                    no_page::START,
-                )
-            }
-        };
+        let (move_type, route_flags, options, settings, opacity, pattern, start) =
+            page_values(page, live, saved.id, notes);
         let a4 = a4(saved.id, move_type, live, base, notes);
 
         let mut c0_ba = Vec::new();
@@ -340,6 +314,44 @@ impl CharacterBuild<'_> {
             } else {
                 raw(names::FLAG_D8, Vec::new())
             },
+        }
+    }
+}
+
+/// The values a page gives, or the ones of a character with none (noted in `notes`):
+/// move type, route flags, options, the three settings, opacity, pattern and the start
+/// word (direction and frame).
+fn page_values(
+    page: Option<&PageRecord>,
+    live: &LiveEvent,
+    id: i32,
+    notes: &mut BuildNotes,
+) -> (u8, u8, u8, [u8; 3], u8, i16, i32) {
+    match page {
+        Some(p) => (
+            p.move_type,
+            p.route_flags,
+            live.options,
+            [
+                live.animation_frequency,
+                live.move_speed,
+                live.move_frequency,
+            ],
+            live.opacity,
+            i16::from(live.pattern),
+            (i32::from(p.direction) << 16) | i32::from(p.frame),
+        ),
+        None => {
+            notes.without_page.push(id);
+            (
+                0,
+                no_page::ROUTE_FLAGS,
+                no_page::OPTIONS,
+                [DEFAULT_SETTING; 3],
+                u8::MAX,
+                no_page::PATTERN,
+                no_page::START,
+            )
         }
     }
 }

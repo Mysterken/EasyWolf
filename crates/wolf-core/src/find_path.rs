@@ -522,6 +522,10 @@ impl KeptGrid {
 
 thread_local! {
     /// The static grids built last, most recent first.
+    #[allow(
+        clippy::missing_const_for_thread_local,
+        reason = "a false positive on the Android target: the initializer is `const` already"
+    )]
     static KEPT: RefCell<Vec<KeptGrid>> = const { RefCell::new(Vec::new()) };
 }
 
