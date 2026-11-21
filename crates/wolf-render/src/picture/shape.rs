@@ -514,11 +514,3 @@ pub(super) fn fill_rect(
         prepared.fill_row(color, &mut dest.pixels[row * width + x0..row * width + x1]);
     }
 }
-
-pub(super) fn with_opacity(color: Color, opacity: u8) -> Color {
-    let alpha = (u32::from(color.a) * u32::from(opacity) + 127) / 255;
-    Color {
-        a: u8::try_from(alpha).unwrap_or(u8::MAX),
-        ..color
-    }
-}

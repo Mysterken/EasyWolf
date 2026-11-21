@@ -267,10 +267,7 @@ impl FrameBuffer {
 
     /// Pixels as `[r, g, b, a]` bytes, for GPU texture upload.
     pub fn to_rgba_bytes(&self) -> Vec<u8> {
-        self.pixels
-            .iter()
-            .flat_map(|c| [c.r, c.g, c.b, c.a])
-            .collect()
+        bytemuck::cast_slice(&self.pixels).to_vec()
     }
 
     fn index(&self, x: u32, y: u32) -> Option<usize> {

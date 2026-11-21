@@ -39,15 +39,15 @@ use wolf_core::{ChoiceHitLayout, ChoiceHitSettings};
 use wolf_parsers::{MovementRoute, RouteCommand, WolfMap, WolfTileSet};
 use wolf_render::debug_overlay;
 use wolf_render::{
-    AudioLevels, AudioStatus, AudioTelemetry, Camera2D, ChoiceFade, ChoiceLayout, ChoiceLook,
-    ChoicePlacement, Color, ContinueIconPlacement, ContinueIconState, ContinueLook, CursorLook,
-    CursorPulse, DiagnosticHud, EntryColors, FONT_SLOTS, Fog, FontEngine, FrameBuffer, HudView,
-    InlineImages, MessageOrigin, OverlayCanvas, Panorama, PerfStats, PictureLayer, PictureOrder,
-    PictureSlot, PictureStack, Preedit, RenderEntity, Scene, SceneInsets, Shadow, SheetLayout,
-    StreamProgress, TapRing, Texture, TileMapView, WindowSkin, WindowStyle, apply_rule_transition,
-    apply_screen_flash, apply_screen_tone, apply_transition, choice_image_widths,
-    event_entities_indexed, message_window_rect, render_choices_with_images, render_key_input_at,
-    render_message, render_scene_stacked, render_scene_with,
+    AudioLevels, AudioStatus, AudioTelemetry, BilinearCache, Camera2D, ChoiceFade, ChoiceLayout,
+    ChoiceLook, ChoicePlacement, Color, ContinueIconPlacement, ContinueIconState, ContinueLook,
+    CursorLook, CursorPulse, DiagnosticHud, EntryColors, FONT_SLOTS, Fog, FontEngine, FrameBuffer,
+    HudView, InlineImages, MessageOrigin, OverlayCanvas, Panorama, PerfStats, PictureLayer,
+    PictureOrder, PictureSlot, PictureStack, Preedit, RenderEntity, Scene, SceneInsets, Shadow,
+    SheetLayout, StreamProgress, TapRing, Texture, TileMapView, WindowSkin, WindowStyle,
+    apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition,
+    choice_image_widths, event_entities_indexed, message_window_rect, render_choices_with_images,
+    render_key_input_at, render_message, render_scene_stacked, render_scene_with,
 };
 
 use crate::assets::{
@@ -626,6 +626,10 @@ pub struct EngineHost {
     pub mixer: AudioMixer,
     /// Images of the pictures shown so far, by file name.
     pub picture_textures: HashMap<String, Texture>,
+    /// The bilinear-stretched cells of pictures that keep their size, drawn from instead of mixed
+    /// again every frame. Holds nothing for a file whose [`Self::picture_textures`] entry was
+    /// replaced or dropped.
+    pub(super) bilinear_cache: RefCell<BilinearCache>,
     /// How many bytes of [`Self::picture_textures`] are kept, and which are dropped first.
     picture_budget: PictureBudget,
     /// Picture files that failed to load, so they are tried once.
@@ -980,6 +984,7 @@ impl EngineHost {
             audio: Box::new(NullAudio),
             mixer: AudioMixer::new(),
             picture_textures: HashMap::new(),
+            bilinear_cache: RefCell::new(BilinearCache::default()),
             picture_budget: PictureBudget::default(),
             missing_pictures: HashSet::new(),
             videos: Videos::default(),

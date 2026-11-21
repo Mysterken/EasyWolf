@@ -470,6 +470,7 @@ impl EngineHost {
             scale,
             order: self.picture_order,
             bilinear: self.picture_bilinear,
+            bilinear_cache: Some(&self.bilinear_cache),
         }
         .draw(shown, PictureSlot::AfterWindows);
     }
@@ -645,6 +646,7 @@ impl EngineHost {
             scale,
             order: self.picture_order,
             bilinear: self.picture_bilinear,
+            bilinear_cache: Some(&self.bilinear_cache),
         };
         let zoom = &self.events.world.map_zoom;
         let nominal = (self.framebuffer.width, self.framebuffer.height);

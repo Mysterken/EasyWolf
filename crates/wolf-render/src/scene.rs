@@ -272,6 +272,10 @@ pub fn render_scene_stacked(
     for (draw, slot) in passes {
         match (zoom, layer.as_mut()) {
             (Some((center, percent)), Some(layer)) => {
+                if pass_draws_nothing(slot, scene) {
+                    (stack.pictures)(framebuffer, slot);
+                    continue;
+                }
                 layer.clear(Color::TRANSPARENT);
                 draw(layer, camera, scene);
                 // A pass that drew nothing (no panorama, no character) has nothing to zoom.
@@ -291,6 +295,22 @@ pub fn render_scene_stacked(
         (stack.pictures)(framebuffer, slot);
     }
     draw_fog(framebuffer, scene);
+}
+
+/// Whether the scene pass that precedes `slot` of [`render_scene_stacked`] has statically nothing
+/// to draw (no panorama, no tile, no character, no star or triangle tile), so a zoomed frame
+/// can skip clearing, drawing, scanning and zooming its layer.
+fn pass_draws_nothing(slot: PictureSlot, scene: &Scene<'_>) -> bool {
+    let no_tiles = scene.tilemap.map.tiles.is_empty();
+    match slot {
+        PictureSlot::AbovePanorama => scene.panorama.is_none(),
+        PictureSlot::AboveBaseTiles => no_tiles,
+        PictureSlot::AboveCharacters => {
+            scene.entities.is_empty() && (no_tiles || !scene.tilemap.tileset.has_triangle_tiles())
+        }
+        PictureSlot::AboveStars => no_tiles || !scene.tilemap.tileset.has_star_tiles(),
+        _ => false,
+    }
 }
 
 /// The panorama alone, over whatever is under it.

@@ -94,8 +94,8 @@ pub use overlay::{
 };
 pub use panorama::{Panorama, render_panorama};
 pub use picture::{
-    InlineImages, PictureLayer, PictureOrder, PictureSlot, render_pictures, render_pictures_scaled,
-    text_size,
+    BilinearCache, InlineImages, PictureLayer, PictureOrder, PictureSlot, render_pictures,
+    render_pictures_scaled, text_size,
 };
 pub use scene::{
     PictureStack, Scene, SceneInsets, render_scene, render_scene_stacked, render_scene_with,
