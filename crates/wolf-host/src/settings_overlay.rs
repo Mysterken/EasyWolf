@@ -230,6 +230,9 @@ impl SettingsTab {
                 Setting::LeftHanded,
                 Setting::Haptics,
                 Setting::DpadStyle,
+                Setting::KeyConfirm,
+                Setting::KeyCancel,
+                Setting::KeySub,
             ],
             Self::Touch => &[
                 Setting::TapAssist,
@@ -322,6 +325,12 @@ pub(crate) enum Setting {
     PadScale,
     LeftHanded,
     Haptics,
+    /// The keyboard key bound to Confirm (system variable 52).
+    KeyConfirm,
+    /// The keyboard key bound to Cancel (system variable 53).
+    KeyCancel,
+    /// The keyboard key bound to Sub (system variable 54).
+    KeySub,
     TapAssist,
     TapToWalk,
     TapToInteract,
@@ -425,6 +434,31 @@ fn cycle_soundfont(
     }
 }
 
+/// The keys a Confirm / Cancel / Sub row cycles through, as `100 + DIK_*` codes: Z, X, C, A, S,
+/// D, Q, W, E, R, F, V, Space, Enter, Left Shift, Left Ctrl and Esc.
+const KEY_CHOICES: [u32; 17] = [
+    144, 145, 146, 130, 131, 132, 116, 117, 118, 119, 133, 147, 157, 128, 142, 129, 101,
+];
+
+/// The name of the key bound as `code` (`100 + DIK_*`); `""` for a code naming no key.
+fn key_name(code: u32) -> &'static str {
+    u8::try_from(code.saturating_sub(100)).map_or("", wolf_core::dik_name)
+}
+
+/// The key after (or before) `current` in [`KEY_CHOICES`], wrapping around. A binding the list
+/// does not hold (a game rebound it) goes to the first key forward and the last one back.
+fn cycle_key_choice(current: u32, forward: bool) -> u32 {
+    let last = KEY_CHOICES.len().saturating_sub(1);
+    let next = match (KEY_CHOICES.iter().position(|key| *key == current), forward) {
+        (Some(at), true) if at >= last => 0,
+        (Some(at), true) => at.saturating_add(1),
+        (Some(0), false) | (None, false) => last,
+        (Some(at), false) => at.saturating_sub(1),
+        (None, true) => 0,
+    };
+    KEY_CHOICES.get(next).copied().unwrap_or(current)
+}
+
 /// `text` cut to `CHOICE_CHARS` glyphs, with `..` where it was cut.
 fn fit_choice(text: &str) -> String {
     if text.chars().count() <= CHOICE_CHARS {
@@ -456,6 +490,9 @@ impl Setting {
             | Self::TextureFilter
             | Self::DiagnosticHud
             | Self::HudCorner
+            | Self::KeyConfirm
+            | Self::KeyCancel
+            | Self::KeySub
             | Self::SoundFont => Kind::Choice,
             Self::PadOpacity
             | Self::PadScale
@@ -477,6 +514,9 @@ impl Setting {
             Self::PadScale => "Pad Size",
             Self::LeftHanded => "Left-Handed",
             Self::Haptics => "Haptics",
+            Self::KeyConfirm => "Confirm Key",
+            Self::KeyCancel => "Cancel Key",
+            Self::KeySub => "Sub Key",
             Self::TapAssist => "Tap Assist",
             Self::TapToWalk => "Tap to Walk",
             Self::TapToInteract => "Tap to Interact",
@@ -711,8 +751,35 @@ impl Setting {
             Self::SoundFont => {
                 settings.soundfont = cycle_soundfont(&settings.soundfont, soundfonts, forward);
             }
+            Self::KeyConfirm | Self::KeyCancel | Self::KeySub => {
+                self.cycle_key(settings, forward);
+            }
             _ => {}
         }
+    }
+
+    /// Binds the next (or previous) of [`KEY_CHOICES`] to this key row. A key one of the other two
+    /// rows holds is swapped: that row takes this row's previous key, so the three stay distinct.
+    fn cycle_key(self, settings: &mut PlayerSettings, forward: bool) {
+        let [confirm, cancel, sub] = [settings.key_confirm, settings.key_cancel, settings.key_sub];
+        let mut slots = [confirm, cancel, sub];
+        let own = match self {
+            Self::KeyConfirm => 0,
+            Self::KeyCancel => 1,
+            _ => 2,
+        };
+        let Some(previous) = slots.get(own).copied() else {
+            return;
+        };
+        let next = cycle_key_choice(previous, forward);
+        for (index, slot) in slots.iter_mut().enumerate() {
+            if index == own {
+                *slot = next;
+            } else if *slot == next {
+                *slot = previous;
+            }
+        }
+        [settings.key_confirm, settings.key_cancel, settings.key_sub] = slots;
     }
 
     /// Puts this setting back to its value in `defaults`.
@@ -724,6 +791,9 @@ impl Setting {
             Self::PadScale => settings.pad_scale = defaults.pad_scale,
             Self::LeftHanded => settings.left_handed = defaults.left_handed,
             Self::Haptics => settings.haptics = defaults.haptics,
+            Self::KeyConfirm => settings.key_confirm = defaults.key_confirm,
+            Self::KeyCancel => settings.key_cancel = defaults.key_cancel,
+            Self::KeySub => settings.key_sub = defaults.key_sub,
             Self::TapAssist => settings.tap_assist = defaults.tap_assist,
             Self::TapToWalk => settings.tap_to_walk = defaults.tap_to_walk,
             Self::TapToInteract => settings.tap_to_interact = defaults.tap_to_interact,
@@ -792,6 +862,9 @@ impl Setting {
                 SoundFontChoice::Builtin => "Built-in",
                 SoundFontChoice::File(name) => return fit_choice(name),
             },
+            Self::KeyConfirm => key_name(settings.key_confirm),
+            Self::KeyCancel => key_name(settings.key_cancel),
+            Self::KeySub => key_name(settings.key_sub),
             _ => "",
         };
         text.to_owned()

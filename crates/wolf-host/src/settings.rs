@@ -45,6 +45,10 @@ pub(crate) const UI_SCALE: (f32, f32, f32) = (0.75, 1.50, 1.00);
 const LONG_PRESS_MS: (u32, u32, u32) = (200, 2000, 500);
 /// A volume in percent: its lowest, highest and default value.
 const VOLUME: (u32, u32, u32) = (0, 100, 100);
+/// The keyboard binding codes (`100 + DIK_*`), as system variables 52..=54 hold them.
+const KEY_CODE: std::ops::RangeInclusive<u32> = 100..=355;
+/// What Confirm, Cancel and Sub are bound to until the player changes them: Z, X and C.
+const DEFAULT_KEYS: (u32, u32, u32) = (144, 145, 146);
 /// The fast-forward multiplier: its lowest, highest and default value.
 const FAST_FORWARD: (u32, u32, u32) = (2, 10, 3);
 /// The fast-forward multiplier's range, and the long-press time's, for the code that applies them.
@@ -309,6 +313,13 @@ pub struct PlayerSettings {
     /// The controller's buttons in the Nintendo layout: the right-hand button (B) confirms and the
     /// bottom one (A) cancels. Off is the Xbox layout, A confirms and B cancels.
     pub pad_confirm_cancel_swap: bool,
+    /// The keyboard key bound to Confirm, as system variable 52 holds it (`100 + DIK_*`,
+    /// `100..=355`), default `144` (Z).
+    pub key_confirm: u32,
+    /// The keyboard key bound to Cancel (system variable 53), default `145` (X).
+    pub key_cancel: u32,
+    /// The keyboard key bound to Sub (system variable 54), default `146` (C).
+    pub key_sub: u32,
 
     // Touch and interaction.
     /// Assisted tap-to-confirm and choice selection, with the mouse's click, drag and hover as
@@ -405,6 +416,9 @@ impl Default for PlayerSettings {
             left_handed: false,
             haptics: true,
             pad_confirm_cancel_swap: false,
+            key_confirm: DEFAULT_KEYS.0,
+            key_cancel: DEFAULT_KEYS.1,
+            key_sub: DEFAULT_KEYS.2,
             tap_assist: true,
             tap_to_walk: true,
             tap_to_interact: true,
@@ -534,6 +548,9 @@ impl PlayerSettings {
                     settings.pad_confirm_cancel_swap =
                         parse_flag(value, defaults.pad_confirm_cancel_swap);
                 }
+                "key_confirm" => settings.key_confirm = parse_key(value, defaults.key_confirm),
+                "key_cancel" => settings.key_cancel = parse_key(value, defaults.key_cancel),
+                "key_sub" => settings.key_sub = parse_key(value, defaults.key_sub),
                 "tap_assist" => settings.tap_assist = parse_flag(value, defaults.tap_assist),
                 "tap_to_walk" => settings.tap_to_walk = parse_flag(value, defaults.tap_to_walk),
                 "tap_to_interact" => {
@@ -650,6 +667,9 @@ impl PlayerSettings {
              left_handed={}\n\
              haptics={}\n\
              pad_confirm_cancel_swap={}\n\
+             key_confirm={}\n\
+             key_cancel={}\n\
+             key_sub={}\n\
              tap_assist={}\n\
              tap_to_walk={}\n\
              tap_to_interact={}\n\
@@ -680,6 +700,9 @@ impl PlayerSettings {
             u8::from(self.left_handed),
             u8::from(self.haptics),
             u8::from(self.pad_confirm_cancel_swap),
+            valid_key(self.key_confirm, DEFAULT_KEYS.0),
+            valid_key(self.key_cancel, DEFAULT_KEYS.1),
+            valid_key(self.key_sub, DEFAULT_KEYS.2),
             u8::from(self.tap_assist),
             u8::from(self.tap_to_walk),
             u8::from(self.tap_to_interact),
@@ -868,6 +891,23 @@ fn parse_count(value: &str, (low, high, default): (u32, u32, u32)) -> u32 {
         }
         Err(_) => default,
     }
+}
+
+/// `code` when it is a keyboard binding (`100..=355`), else `default`.
+fn valid_key(code: u32, default: u32) -> u32 {
+    if KEY_CODE.contains(&code) {
+        code
+    } else {
+        default
+    }
+}
+
+/// `value` as a keyboard binding; `default` for text that is not a number or is out of range.
+fn parse_key(value: &str, default: u32) -> u32 {
+    value
+        .trim()
+        .parse()
+        .map_or(default, |code| valid_key(code, default))
 }
 
 /// `value` as an on / off switch (`1`, `true`, `on`, `yes` or `0`, `false`, `off`, `no`); `default`

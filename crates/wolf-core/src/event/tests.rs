@@ -3370,6 +3370,69 @@ fn command_125_basic_key_flags_answer_a_cancel_wait_on_the_next_tick() {
     );
 }
 
+/// Ticks a bare runner once with `keys` held and gives the buttons it saw.
+fn buttons_seen_holding(runner: &mut EventRunner, keys: &[u8]) -> (bool, bool, bool) {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut input = held(None, false);
+    for &key in keys {
+        input.keys.set(key, true);
+    }
+    runner.tick(&mut Player::new(4, 4), &input, &[], &world);
+    let seen = runner.keys.previous;
+    (seen.action, seen.cancel, seen.sub)
+}
+
+const DIK_Z: u8 = 0x2C;
+const DIK_X: u8 = 0x2D;
+const DIK_C: u8 = 0x2E;
+const DIK_A: u8 = 0x1E;
+
+#[test]
+fn the_default_key_config_reads_z_x_c_as_confirm_cancel_sub() {
+    // A bare runner has no `SystemInfo::apply`: 52..=54 read as Z, X, C.
+    let mut runner = runner_with(&[]);
+    assert_eq!(
+        buttons_seen_holding(&mut runner, &[DIK_Z]),
+        (true, false, false)
+    );
+    assert_eq!(
+        buttons_seen_holding(&mut runner, &[DIK_X]),
+        (false, true, false)
+    );
+    assert_eq!(
+        buttons_seen_holding(&mut runner, &[DIK_C]),
+        (false, false, true)
+    );
+    assert_eq!(
+        buttons_seen_holding(&mut runner, &[DIK_A]),
+        (false, false, false)
+    );
+}
+
+#[test]
+fn rebinding_the_key_config_moves_confirm_cancel_sub() {
+    let mut runner = runner_with(&[]);
+    // Confirm on A (100 + DIK_A): A confirms, and Z no longer does.
+    runner
+        .world
+        .variables
+        .set_int(trigger_scope(1), 9_000_052, 100 + i32::from(DIK_A));
+    assert_eq!(
+        buttons_seen_holding(&mut runner, &[DIK_A]),
+        (true, false, false)
+    );
+    // Z was swapped over to Cancel's slot is not the case: Z is free, X still cancels.
+    assert_eq!(
+        buttons_seen_holding(&mut runner, &[DIK_Z]),
+        (false, false, false)
+    );
+    assert_eq!(
+        buttons_seen_holding(&mut runner, &[DIK_X]),
+        (false, true, false)
+    );
+}
+
 #[test]
 fn command_125_basic_key_flags_map_to_the_buttons_and_last_one_tick() {
     let mut runner = runner_with(&[]);

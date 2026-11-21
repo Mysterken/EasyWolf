@@ -44,8 +44,9 @@ use crate::random::SharedRandom;
 use crate::save::SavedEvent;
 use crate::screen::{CameraSpace, follow_camera_zoomed};
 use crate::system_info::{
-    NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR, SYSTEM_FOLLOWER_SPACING, SYSTEM_MESSAGE_SHOWING,
-    SYSTEM_MOUSE_X, SYSTEM_MOUSE_Y, SYSTEM_SCREEN_HEIGHT, SYSTEM_SCREEN_WIDTH,
+    DEFAULT_KEY_CONFIG_KEYBOARD, NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR, SYSTEM_FOLLOWER_SPACING,
+    SYSTEM_KEY_CONFIG_KEYBOARD_CODES, SYSTEM_MESSAGE_SHOWING, SYSTEM_MOUSE_X, SYSTEM_MOUSE_Y,
+    SYSTEM_SCREEN_HEIGHT, SYSTEM_SCREEN_WIDTH,
 };
 use crate::variables::{
     CommonSelves, Comparison, EventScope, HeroFields, HeroWrite, SYSTEM_HERO_MOVING, VarRef,
@@ -1507,10 +1508,23 @@ impl EventRunner {
         // (Game.exe's `Input::update` ORs them into the held state).
         let simulated = std::mem::take(&mut self.world.simulated_basic_keys);
         let held = |mask: u8| simulated & mask != 0;
+        // The rebindable Confirm / Cancel / Sub keys (system variables 52..=54, `100 + DIK_*`).
+        let bound = |slot: u32, default: i32| {
+            let code = self
+                .world
+                .variables
+                .system
+                .get(&slot)
+                .copied()
+                .unwrap_or(default);
+            SYSTEM_KEY_CONFIG_KEYBOARD_CODES.contains(&code)
+                && u8::try_from(code.saturating_sub(100)).is_ok_and(|dik| input.keys.is_held(dik))
+        };
+        let [confirm_key, cancel_key, sub_key] = DEFAULT_KEY_CONFIG_KEYBOARD;
         let injected = InputSnapshot {
-            action: input.action || held(0x01),
-            cancel: input.cancel || held(0x02),
-            sub: input.sub || held(0x04),
+            action: input.action || held(0x01) || bound(52, confirm_key),
+            cancel: input.cancel || held(0x02) || bound(53, cancel_key),
+            sub: input.sub || held(0x04) || bound(54, sub_key),
             down: input.down || held(0x10),
             left: input.left || held(0x20),
             right: input.right || held(0x40),

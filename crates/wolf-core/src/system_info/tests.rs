@@ -585,6 +585,20 @@ fn apply_sets_the_tile_size_mode_and_the_master_volumes() {
 }
 
 #[test]
+fn apply_starts_the_key_config_and_the_scaling_mode() {
+    let mut vars = VariableStore::new();
+    SystemInfo::default().apply(&mut vars);
+    let read = |n: i32| vars.get_int(SCOPE, 9_000_000 + n);
+    assert_eq!(
+        [read(52), read(53), read(54), read(55), read(56), read(57)],
+        [144, 145, 146, 301, 302, 303]
+    );
+    assert_eq!(read(140), 0);
+    assert_eq!(vars.system_string(1), "Z");
+    assert_eq!(vars.system_string(4), "PAD1");
+}
+
+#[test]
 fn font_thickness_defaults_to_5() {
     //
     let info = SystemInfo::default();

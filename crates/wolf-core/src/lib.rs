@@ -143,7 +143,7 @@ pub use fog::{
     fog_row,
 };
 pub use follower::Follower;
-pub use input::{InputSnapshot, KeyboardKeys, MouseState, dik_code};
+pub use input::{InputSnapshot, KeyboardKeys, MouseState, dik_code, dik_name};
 pub use interpreter::{
     ChoiceCancel, ChoiceColor, ChoiceImage, ChoicePrompt, ControlInput, EventInterpreter,
     EventWorld, InterpreterSignal, UnsupportedCommand,
