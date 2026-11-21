@@ -1,0 +1,78 @@
+//! A redraw: the frame-locked ticks, the game's frame (held while the settings freeze
+//! it), the overlay, the present and the pacing figures.
+
+use super::*;
+
+impl DesktopApp {
+    /// The window asked for a frame.
+    pub(super) fn on_redraw(&mut self) {
+        // Frame-locked ticks run first, so the frame shows their result.
+        let locked = self.vsync.as_mut().map(|steps| {
+            let due = steps.next_due();
+            (due, steps.frame(Instant::now()))
+        });
+        if let Some((due, ticks)) = locked {
+            self.run_ticks(ticks, due.unwrap_or_else(Instant::now));
+        }
+        self.ensure_first_tick();
+        self.sync_extend_aspect();
+        let rendered = self.draw_frame();
+        self.present_frame(rendered, locked.is_some());
+    }
+
+    /// Draws the game's frame; `None` when it was not drawn. The settings stand the game
+    /// still: the frame shown is the one it froze on, drawn once, not again at every frame
+    /// of a drag on the modal.
+    fn draw_frame(&mut self) -> Option<Duration> {
+        let frozen = self.session.freezes_game();
+        let draw = !frozen || self.frozen_at != Some(self.host.frame_generation());
+        let mut rendered = None;
+        if draw {
+            let began = Instant::now();
+            self.host.render();
+            let elapsed = began.elapsed();
+            self.host.record_draw(elapsed);
+            rendered = Some(elapsed);
+        }
+        self.frozen_at = frozen.then(|| self.host.frame_generation());
+        rendered
+    }
+
+    /// Composes the overlay and presents the frame; `rendered` is the time the game's frame
+    /// took to draw this redraw, when it was drawn, and `locked` whether the ticks follow
+    /// the display.
+    fn present_frame(&mut self, rendered: Option<Duration>, locked: bool) {
+        let Some(presenter) = &mut self.presenter else {
+            return;
+        };
+        presenter.set_look(ScaleLook::of(&self.options, self.session.settings()));
+        presenter.set_vsync(self.session.settings().vsync_mode);
+        let size = presenter.window().inner_size();
+        let detailed = self.session.settings().hud_mode == HudMode::Detailed;
+        self.host.set_audio_telemetry(
+            self.audio_probe
+                .as_ref()
+                .map(crate::audio::AudioProbe::telemetry),
+        );
+        let stats = self.host.overlay_stats(detailed);
+        self.session
+            .compose_with_host(size.width, size.height, &stats, Some(&self.host));
+        let timing = presenter.present(&self.host, self.session.layer());
+        if timing.shown {
+            if let Some(rendered) = rendered {
+                self.pacing.note_render(rendered);
+            }
+            let figures =
+                self.pacing
+                    .frame_presented(Instant::now(), timing, self.host.hud.is_open());
+            if let Some(figures) = figures {
+                self.host.set_pacing(Some(figures));
+            }
+        }
+        // The present waits for the display, which paces the next frame; a
+        // minimized window has nothing to wait for and restarts on a resize.
+        if locked && size.width > 0 && size.height > 0 {
+            presenter.window().request_redraw();
+        }
+    }
+}
