@@ -318,3 +318,330 @@ pub(super) enum Sound {
     /// row below -1.
     Nothing,
 }
+
+/// Command 250: `[type, data, field, flags, value]`, with names in
+/// `str_args[1..4]`. Decoded from the Sample Game's 3,000-odd database
+/// operations against the databases that hold each named type:
+///
+/// - bits 8..12: the database ([`DbKind`]: 0 variable, 1 system, 2 user);
+/// - bits 12..16: `1` reads the cell into reference `value` (applying the
+///   [`assign`] operator to it), `0` writes `value` to the cell (applying the
+///   operator to the cell);
+/// - bits 4..8: the [`assign`] operator ("between 0 and the maximum
+///   quantity" is `6` with 0, then `7` with the maximum);
+/// - bits 0..4: `0` numbers, `1` the same through "Use Variable[X]" (a write's
+///   `value` is first read as a variable number, `X`, and the cell takes what
+///   variable `X` holds), or `2` writing the literal `str_args[0]` to a
+///   string cell (`=` or `+=`);
+/// - bits 16, 17, 18: type, data, field given by name (else by index; the
+///   indices resolve as references).
+///
+/// Other forms are skipped (false).
+pub(super) fn apply_database_operation(
+    command: &EventCommand,
+    scope: &mut Scope<'_>,
+    compat: CompatProfile,
+) -> bool {
+    let args = &command.int_args;
+    let (Some(&flags), Some(kind)) = (
+        args.get(3),
+        args.get(3)
+            .and_then(|flags| DbKind::from_code((flags >> 8) & 0x0F)),
+    ) else {
+        return false;
+    };
+    if flags >> 19 != 0 {
+        return false;
+    }
+    // Each address slot: the literal name when its flag is set, else a string
+    // variable operand names it (index 0), else the operand is an index.
+    let slot = |mask: i32, int_slot: usize, str_slot: usize| -> (Option<String>, i32) {
+        if flags & mask != 0 {
+            let literal = command
+                .str_args
+                .get(str_slot)
+                .map(|s| s.as_str().to_owned());
+            let index = args.get(int_slot).map_or(-1, |&raw| scope.get_int(raw));
+            return (literal, index);
+        }
+        match args.get(int_slot) {
+            Some(&raw) => match scope.get_string(raw) {
+                Some(text) => (Some(text), 0),
+                None => (None, scope.get_int(raw)),
+            },
+            None => (None, -1),
+        }
+    };
+    let (type_name, type_index) = slot(1 << 16, 0, 1);
+    // Command 255 expands value codes in a literal type name (`\cself[9]`).
+    let type_name = if command.command_type == OPCODE_DB_QUERY
+        && flags & (1 << 16) != 0
+        && let Some(name) = type_name.as_deref()
+        && name.contains('\\')
+    {
+        Some(expand_values(name, |name, arg| scope.value(name, arg)))
+    } else {
+        type_name
+    };
+    let (data_name, data_index) = slot(1 << 17, 1, 2);
+    let (field_name, field_index) = slot(1 << 18, 2, 3);
+    let address = DbAddress {
+        type_name: type_name.as_deref(),
+        type_index,
+        data_name: data_name.as_deref(),
+        data_index,
+        field_name: field_name.as_deref(),
+        field_index,
+    };
+    let op = (flags >> 4) & 0x0F;
+    let mode = (flags >> 12) & 0x0F;
+    // Kind 3 with a type no database has: the types the game makes up.
+    if (flags >> 8) & 0x0F == DYNAMIC_KIND
+        && let Some(name) = address.type_name
+        && !scope.dbs.variable_has_type(name)
+    {
+        return apply_dynamic_operation(command, scope, name, &address, (op, mode, flags & 0x0F));
+    }
+    if mode == 0 && [args.get(1), args.get(2)].contains(&Some(&DB_RESET)) {
+        return reset_database(&address, kind, scope.dbs);
+    }
+    match (mode, flags & 0x0F) {
+        // Read the cell into `value`; with the low nibble 1 ("Use Variable[X]")
+        // `value` is the variable whose value names the one that takes the read.
+        (1, low) => {
+            return read_database_cell(command, scope, kind, &address, (op, low), compat);
+        }
+        // Write `value` (a number, or a string reference) to the cell; with the low nibble 1
+        // ("Use Variable[X]") `value` names the variable whose value names the one written.
+        (0, low @ (0 | 1)) => {
+            let Some(&raw) = args.get(4) else {
+                return false;
+            };
+            let raw = if low == 1 { scope.get_int(raw) } else { raw };
+            let cell = match scope.dbs.get(kind, &address) {
+                Some(DbCell::Int(cell)) => assign(op, cell, scope.get_int(raw)).map(DbCell::Int),
+                Some(DbCell::Str(cell)) => scope.get_string(raw).and_then(|text| {
+                    let text = expand_values(&text, |name, arg| scope.value(name, arg));
+                    string_op(op, cell, &text)
+                }),
+                None => None,
+            };
+            if let Some(cell) = cell {
+                scope.dbs.set(kind, &address, cell);
+            }
+        }
+        // Write the literal string.
+        (0, 2) => {
+            let text = command.str_args.first().map_or("", |s| s.as_str());
+            let text = expand_values(text, |name, arg| scope.value(name, arg));
+            if let Some(DbCell::Str(cell)) = scope.dbs.get(kind, &address)
+                && let Some(cell) = string_op(op, cell, &text)
+            {
+                scope.dbs.set(kind, &address, cell);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// The read of command 250 (`mode` 1): the cell into reference `value`.
+/// False when the command has no `value`.
+pub(super) fn read_database_cell(
+    command: &EventCommand,
+    scope: &mut Scope<'_>,
+    kind: DbKind,
+    address: &DbAddress<'_>,
+    (op, low): (i32, i32),
+    compat: CompatProfile,
+) -> bool {
+    let args = &command.int_args;
+    let Some(&dest) = args.get(4) else {
+        return false;
+    };
+    let dest = if low == 1 {
+        let reference = scope.get_int(dest);
+        if reference < FIRST_REFERENCE {
+            reference.saturating_add(NORMAL_VARIABLE_BASE)
+        } else {
+            reference
+        }
+    } else {
+        dest
+    };
+    if let Some(mut read) = scope.dbs.name_read(kind, address) {
+        // Ver 3.40+: a by-name `-3` read that finds nothing gives -1 to a number.
+        let by_name = match (
+            address.data_index == DB_FIELD_NAME_DATA && address.data_name.is_none(),
+            address.field_index == DB_FIELD_NAME_DATA && address.field_name.is_none(),
+        ) {
+            (true, true) => address.type_name.is_some(),
+            (false, true) => address.data_name.is_some(),
+            (true, false) => address.field_name.is_some(),
+            (false, false) => false,
+        };
+        if matches!(read, NameRead::Missing) && compat.missing_name_reads_minus_one && by_name {
+            read = NameRead::Index(-1);
+        }
+        if store_name_read(scope, dest, op, read) {
+            return true;
+        }
+    }
+    match scope.dbs.get(kind, address) {
+        Some(DbCell::Int(cell)) => {
+            if let Some(result) = assign(op, scope.get_int(dest), cell) {
+                scope.set_int(dest, result);
+            }
+        }
+        Some(DbCell::Str(cell)) => match op {
+            0 => {
+                // A number takes the index of the field whose name a
+                // read of data `-3` gives (Game.exe, command 250).
+                let field = (address.data_index == DB_FIELD_NAME_DATA
+                    && address.data_name.is_none()
+                    && address.field_name.is_none())
+                .then_some(address.field_index)
+                .filter(|field| *field >= 0);
+                if !scope.set_string(dest, &cell)
+                    && let Some(field) = field
+                {
+                    scope.set_int(dest, field);
+                }
+            }
+            1 => {
+                let mut current = scope.get_string(dest).unwrap_or_default();
+                current.push_str(&cell);
+                scope.set_string(dest, &current);
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+    true
+}
+
+/// Command 250's read of a `-3` name ([`Databases::name_read`]) into
+/// `dest`: an index goes to a number variable through the [`assign`] operator
+/// `op` (a string variable takes none); a name goes to a string variable
+/// through `=` (`0`) or `+=` (`1`). False when a name is read into a number
+/// variable, which the caller then serves from the cell as it always did.
+pub(super) fn store_name_read(scope: &mut Scope<'_>, dest: i32, op: i32, read: NameRead) -> bool {
+    let current = scope.get_string(dest);
+    match read {
+        NameRead::Missing => {}
+        NameRead::Index(index) => {
+            if current.is_none()
+                && let Some(result) = assign(op, scope.get_int(dest), index)
+            {
+                scope.set_int(dest, result);
+            }
+        }
+        NameRead::Name(name) => {
+            let Some(current) = current else {
+                return false;
+            };
+            match op {
+                0 => scope.set_string(dest, &name),
+                1 => scope.set_string(dest, &(current + &name)),
+                _ => false,
+            };
+        }
+    }
+    true
+}
+
+/// The database kind code (flags bits 8..12) of the types a game makes up
+/// ([`crate::database::DynamicTypes`]) when no database has the named type.
+pub(super) const DYNAMIC_KIND: i32 = 3;
+
+/// Command 250 or 255 on a type of [`crate::database::DynamicTypes`]:
+/// the tuple is the operator (bits 4..8), the mode (bit 12, `1` reads) and the
+/// low nibble (`1` writes through "Use Variable[X]", `2` writes the literal `str_args[0]`). A write makes the cell,
+/// an operator reading a missing cell as 0 (or empty); a read of a cell
+/// never written gives a number 0 (a string destination is left); data `-2` drops the type and field
+/// `-2` empties the row.
+pub(super) fn apply_dynamic_operation(
+    command: &EventCommand,
+    scope: &mut Scope<'_>,
+    name: &str,
+    address: &DbAddress<'_>,
+    (op, mode, low): (i32, i32, i32),
+) -> bool {
+    let (row, field) = (address.data_index, address.field_index);
+    if mode == 0 && row == DB_RESET {
+        scope.dbs.dynamic.reset_type(name);
+        return true;
+    }
+    if mode == 0 && field == DB_RESET {
+        scope.dbs.dynamic.reset_row(name, row);
+        return true;
+    }
+    let current = scope.dbs.dynamic.get(name, row, field);
+    match (mode, low) {
+        (1, _) => {
+            let Some(&dest) = command.int_args.get(4) else {
+                return false;
+            };
+            match current {
+                Some(DbCell::Int(cell)) => {
+                    if let Some(result) = assign(op, scope.get_int(dest), cell) {
+                        scope.set_int(dest, result);
+                    }
+                }
+                Some(DbCell::Str(cell)) => {
+                    let text = match op {
+                        1 => scope.get_string(dest).unwrap_or_default() + &cell,
+                        _ => cell,
+                    };
+                    scope.set_string(dest, &text);
+                }
+                // A missing cell reads as 0 into a number.
+                None if scope.get_string(dest).is_none() => {
+                    if let Some(result) = assign(op, scope.get_int(dest), 0) {
+                        scope.set_int(dest, result);
+                    }
+                }
+                None => {}
+            }
+        }
+        (0, low @ (0 | 1)) => {
+            let Some(&raw) = command.int_args.get(4) else {
+                return false;
+            };
+            let raw = if low == 1 { scope.get_int(raw) } else { raw };
+            let cell = match scope.get_string(raw) {
+                Some(text) => {
+                    let text = expand_values(&text, |name, arg| scope.value(name, arg));
+                    let old = match current {
+                        Some(DbCell::Str(old)) => old,
+                        _ => String::new(),
+                    };
+                    string_op(op, old, &text)
+                }
+                None => {
+                    let old = match current {
+                        Some(DbCell::Int(old)) => old,
+                        _ => 0,
+                    };
+                    assign(op, old, scope.get_int(raw)).map(DbCell::Int)
+                }
+            };
+            if let Some(cell) = cell {
+                scope.dbs.dynamic.set(name, row, field, cell);
+            }
+        }
+        (0, 2) => {
+            let text = command.str_args.first().map_or("", |s| s.as_str());
+            let text = expand_values(text, |name, arg| scope.value(name, arg));
+            let old = match current {
+                Some(DbCell::Str(old)) => old,
+                _ => String::new(),
+            };
+            if let Some(cell) = string_op(op, old, &text) {
+                scope.dbs.dynamic.set(name, row, field, cell);
+            }
+        }
+        _ => return false,
+    }
+    true
+}

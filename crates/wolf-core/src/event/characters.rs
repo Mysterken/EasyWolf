@@ -1,0 +1,221 @@
+//! Character state changes: settings and body writes, the hero's animation and
+//! variables, the mouse variables and the character effects.
+
+use super::*;
+
+impl EventRunner {
+    /// The hero, or the map event with the target's ID if it is on the
+    /// map.
+    pub(super) fn character_mut(
+        &mut self,
+        target: RouteTarget,
+        events: &[WolfMapEvent],
+    ) -> Option<&mut EventActor> {
+        match target {
+            RouteTarget::Hero => Some(&mut self.hero),
+            RouteTarget::Event(id) => events
+                .iter()
+                .position(|event| event.id == id)
+                .and_then(|index| self.actors.get_mut(index)),
+            RouteTarget::Follower(k) => self.follower_actors.get_mut(k),
+        }
+    }
+
+    /// Applies the settings command 290 changed on characters,
+    /// on the hero or a map event on the map (others take none): pixel
+    /// movement tested in half tiles against the map and the other
+    /// characters (as Game.exe with one-unit steps, whatever
+    /// [`Self::step_unit`]), the others at once. Not modelled: a mover's own
+    /// pass-through, which the engine's steps do not model either.
+    pub(super) fn apply_character_changes(
+        &mut self,
+        player: &mut Player,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+    ) {
+        self.apply_hero_writes(player);
+        // A graphic written to a character variable (command 122) changes the image like
+        // command 290's graphic change.
+        for (target, name) in self.world.variables.take_graphic_writes() {
+            self.world.character_changes.push(CharacterChangeRequest {
+                target,
+                change: CharacterChange::Graphic(name),
+            });
+        }
+        for request in std::mem::take(&mut self.world.character_changes) {
+            if let RouteTarget::Follower(k) = request.target {
+                // A graphic is the party slot's sprite (as with route
+                // command 44).
+                if let CharacterChange::Graphic(name) = &request.change {
+                    if let Ok(position) = i32::try_from(k.saturating_add(2)) {
+                        self.world.party.set(position, name);
+                    }
+                    continue;
+                }
+                // Route settings and the facing; the rest of command 290 is
+                // not modelled on followers.
+                if let Some(actor) = self.follower_actors.get_mut(k) {
+                    change_settings(actor, &request.change);
+                }
+                if let (CharacterChange::Facing(facing), Some(follower)) =
+                    (&request.change, player.followers.get_mut(k))
+                {
+                    follower.facing = *facing;
+                }
+                continue;
+            }
+            let index = match request.target {
+                RouteTarget::Hero => None,
+                RouteTarget::Follower(_) => continue,
+                RouteTarget::Event(id) => match events.iter().position(|event| event.id == id) {
+                    Some(index) if index < self.actors.len() => Some(index),
+                    _ => continue,
+                },
+            };
+            if let CharacterChange::PixelMove { x, y } = request.change {
+                self.pixel_move(index, x, y, player, events, map);
+                continue;
+            }
+            match index {
+                None => {
+                    // The hero is party slot 0, so its sheet is the leader's
+                    // (as with route command 44).
+                    if let CharacterChange::Graphic(name) = &request.change {
+                        self.world.party.set(1, name);
+                        continue;
+                    }
+                    change_settings(&mut self.hero, &request.change);
+                    change_body(player, &request.change);
+                    self.sync_hero_animation(player);
+                }
+                Some(index) => {
+                    let Some(actor) = self.actors.get_mut(index) else {
+                        continue;
+                    };
+                    change_settings(actor, &request.change);
+                    change_body(&mut actor.body, &request.change);
+                }
+            }
+        }
+        self.sync_hero_variables(player);
+    }
+
+    /// Keeps the player's walk cycle switch ([`Player::walk_animation`]) equal to the hero's
+    /// "Walk Animation" option (route commands 34 and 35, command 290): turned off, a cycle under
+    /// way goes back to the neutral pattern at once.
+    pub(super) fn sync_hero_animation(&self, player: &mut Player) {
+        let on = self.hero.has_option(page_options::WALK_ANIMATION);
+        if player.walk_animation && !on {
+            player.cycle_index = 0;
+            player.accumulator = 0.0;
+        }
+        player.walk_animation = on;
+        // The sheet kind decides how a diagonal step faces ([`Player::diagonal_sprites`]).
+        player.diagonal_sprites = self.character_settings.diagonal_sprites;
+    }
+
+    /// Shows the player's fields to the character variables
+    /// (`9180000..=9180009`).
+    pub(super) fn sync_hero_variables(&mut self, player: &Player) {
+        // The position fields read the target the hero is stepping or sliding to, as Game.exe
+        // moves the position when a step starts; the drawn position follows it.
+        let drawn = player.position();
+        let target = Self::hero_position(player);
+        self.world.variables.hero = HeroFields {
+            tile: (
+                target.x.div_euclid(UNITS_PER_TILE),
+                target.y.div_euclid(UNITS_PER_TILE),
+            ),
+            position: (target.x, target.y),
+            height: self.hero.height,
+            drawn_position: (drawn.x, drawn.y),
+            facing: i32::from(numpad_digit(player.facing)),
+            pixel: player.pixel,
+            shadow: 0,
+        };
+        self.world
+            .variables
+            .system
+            .insert(SYSTEM_HERO_MOVING, i32::from(player.is_moving));
+    }
+
+    /// Shows the pointer to system variables 71 / 72, "Mouse X / Y".
+    pub(super) fn sync_mouse_variables(&mut self, input: &InputSnapshot) {
+        let system = &mut self.world.variables.system;
+        system.insert(SYSTEM_MOUSE_X, input.mouse.x);
+        system.insert(SYSTEM_MOUSE_Y, input.mouse.y);
+        self.world.variables.add_mouse_wheel(input.mouse.wheel);
+    }
+
+    /// Applies the writes events made to the hero's character variables:
+    /// the facing, the height, the pixel offset set as it is (not moved to,
+    /// as command 290's pixel movement does), and the position, which the
+    /// hero slides to ([`Player::slide_to`]) once every write is read.
+    pub(super) fn apply_hero_writes(&mut self, player: &mut Player) {
+        let mut slide_target: Option<HalfPoint> = None;
+        for write in self.world.variables.take_hero_writes() {
+            match write {
+                HeroWrite::Facing(facing) => player.facing = facing,
+                HeroWrite::PixelX(x) => player.pixel.0 = x,
+                HeroWrite::PixelY(y) => player.pixel.1 = y,
+                HeroWrite::HalfX(x) => {
+                    slide_target
+                        .get_or_insert_with(|| Self::hero_position(player))
+                        .x = x;
+                }
+                HeroWrite::HalfY(y) => {
+                    slide_target
+                        .get_or_insert_with(|| Self::hero_position(player))
+                        .y = y;
+                }
+                HeroWrite::Height(height) => self.hero.height = height,
+            }
+        }
+        if let Some(to) = slide_target {
+            player.slide_to(to);
+        }
+    }
+
+    /// Starts the flashes and shakes command 290 gave characters;
+    /// Game.exe sets them at once, and nothing steps them in between. A map
+    /// event that is not on the map takes none.
+    pub(super) fn apply_character_effects(&mut self, events: &[WolfMapEvent]) {
+        for request in std::mem::take(&mut self.world.character_effects) {
+            if let Some(actor) = self.character_mut(request.target, events) {
+                actor.effects.apply(request.effect);
+            }
+        }
+    }
+}
+
+/// The route settings of a command 290 change (types 10..=16 and 50).
+pub(super) fn change_settings(actor: &mut EventActor, change: &CharacterChange) {
+    match change {
+        CharacterChange::Graphic(name) => actor.sprite = Some(name.clone()),
+        CharacterChange::Option { option, on } => {
+            if *on {
+                actor.options |= *option;
+            } else {
+                actor.options &= !*option;
+            }
+        }
+        CharacterChange::MoveSpeed(speed) => actor.move_speed = *speed,
+        CharacterChange::MoveFrequency(frequency) => actor.move_frequency = *frequency,
+        CharacterChange::Opacity(opacity) => actor.opacity = *opacity,
+        _ => {}
+    }
+}
+
+/// The body's part of a command 290 change (types 8 and 9) and of the
+/// party operation "Warp All Followers to Leader".
+pub(super) fn change_body(body: &mut Player, change: &CharacterChange) {
+    match change {
+        CharacterChange::WalkingPose(on) => body.walking_pose = *on,
+        CharacterChange::Facing(facing) => body.facing = *facing,
+        CharacterChange::MoveSpeed(speed) => body.move_speed = *speed,
+        CharacterChange::WarpFollowers => body.warp_followers_to_leader(),
+        CharacterChange::PartySynchro(on) => body.synchro = *on,
+        CharacterChange::PartyFollowing(on) => body.following = *on,
+        _ => {}
+    }
+}

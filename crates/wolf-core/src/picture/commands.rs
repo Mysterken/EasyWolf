@@ -1,0 +1,333 @@
+//! Applying the picture commands (command 150): show, move, erase and the other
+//! actions, and the move interpolation helpers.
+
+use super::*;
+
+impl Pictures {
+    /// Runs `command` now, or queues it for its delay, without image
+    /// sizes ([`Pictures::apply_measured`]).
+    pub fn apply(&mut self, command: PictureCommand) {
+        self.apply_measured(command, None);
+    }
+
+    /// Runs `command` now, or queues it for its delay. `metrics` sizes the
+    /// box a picture starts a free transform from.
+    #[allow(clippy::too_many_lines)]
+    pub fn apply_measured(
+        &mut self,
+        command: PictureCommand,
+        metrics: Option<&dyn PictureMetrics>,
+    ) {
+        if command.delay > 0 && command.action != PictureAction::ResetDelay {
+            if matches!(command.action, PictureAction::Show { .. }) {
+                let (lo, hi) = (
+                    command.ids.0.min(command.ids.1),
+                    command.ids.0.max(command.ids.1),
+                );
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "an `i32` widened to `i64` plus the constant 100,000 cannot overflow"
+                )]
+                let shown_hi = (i64::from(lo) + MAX_SHOW_RANGE - 1).min(i64::from(hi));
+                for id in lo..=i32::try_from(shown_hi).unwrap_or(hi) {
+                    if !self.shown.contains_key(&id) {
+                        let inherited = self.erased_in_tick.get(&id).copied();
+                        self.pending_effects
+                            .entry(id)
+                            .or_insert_with(|| inherited.unwrap_or((PictureEffects::default(), 0)));
+                    }
+                }
+            }
+            self.pending.push((command.delay, command));
+            return;
+        }
+        let (lo, hi) = (
+            command.ids.0.min(command.ids.1),
+            command.ids.0.max(command.ids.1),
+        );
+        match command.action {
+            PictureAction::Show { source, change } => {
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "an `i32` widened to `i64` plus the constant 100,000 cannot overflow"
+                )]
+                let shown_hi = (i64::from(lo) + MAX_SHOW_RANGE - 1).min(i64::from(hi));
+                for id in lo..=i32::try_from(shown_hi).unwrap_or(hi) {
+                    self.show(id, source.clone(), &change, metrics);
+                }
+            }
+            PictureAction::Move(change) => {
+                let (camera, legacy) = (self.camera, self.legacy_move);
+                for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
+                    // A legacy (v2.x) Move has no header link bit, and the move
+                    // function of 3.3x games ignores it: the change is applied
+                    // as given and the picture keeps its link.
+                    if legacy || change.preserve_link {
+                        move_picture(picture, &change, metrics);
+                    } else {
+                        let linked = change.linked_for(picture.link_to_scroll, camera);
+                        move_picture(picture, &linked, metrics);
+                        picture.link_to_scroll = change.link_to_scroll;
+                    }
+                }
+            }
+            PictureAction::Erase { duration } => {
+                if duration == 0 {
+                    let keep = self.keep_erased_effects;
+                    let erased = &mut self.erased_in_tick;
+                    self.shown.retain(|id, picture| {
+                        let erase = (lo..=hi).contains(id);
+                        if erase && keep {
+                            erased.insert(*id, (picture.effects, picture.z_order));
+                        }
+                        !erase
+                    });
+                } else {
+                    for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
+                        let to = PictureLook {
+                            opacity: 0,
+                            ..picture.target()
+                        };
+                        picture.transition(to, duration);
+                        picture.erasing = true;
+                    }
+                }
+            }
+            PictureAction::Effect(effect) => {
+                for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
+                    match effect {
+                        PictureEffect::ZOrder(z_order) => picture.z_order = z_order,
+                        _ => picture.effects.apply(effect),
+                    }
+                }
+                for (effects, z_order) in self.pending_effects.range_mut(lo..=hi).map(|(_, e)| e) {
+                    match effect {
+                        PictureEffect::ZOrder(z) => *z_order = z,
+                        _ => effects.apply(effect),
+                    }
+                }
+                if self.keep_erased_effects {
+                    for (effects, z_order) in self.erased_in_tick.range_mut(lo..=hi).map(|(_, e)| e)
+                    {
+                        match effect {
+                            PictureEffect::ZOrder(z) => *z_order = z,
+                            _ => effects.apply(effect),
+                        }
+                    }
+                }
+            }
+            PictureAction::ResetDelay => {
+                // Only the IDs inside `lo..=hi` lose their pending commands;
+                // a queued range that overlaps keeps its outside parts.
+                let queued = std::mem::take(&mut self.pending);
+                for (delay, pending) in queued {
+                    let (a, b) = (
+                        pending.ids.0.min(pending.ids.1),
+                        pending.ids.0.max(pending.ids.1),
+                    );
+                    if b < lo || a > hi {
+                        self.pending.push((delay, pending));
+                        continue;
+                    }
+                    if a < lo {
+                        let mut below = pending.clone();
+                        below.ids = (a, lo.saturating_sub(1));
+                        self.pending.push((delay, below));
+                    }
+                    if b > hi {
+                        let mut above = pending;
+                        above.ids = (hi.saturating_add(1), b);
+                        self.pending.push((delay, above));
+                    }
+                }
+                let queued = &self.pending;
+                self.pending_effects.retain(|id, _| {
+                    queued.iter().any(|(_, command)| {
+                        matches!(command.action, PictureAction::Show { .. })
+                            && (command.ids.0.min(command.ids.1)..=command.ids.0.max(command.ids.1))
+                                .contains(id)
+                    })
+                });
+            }
+        }
+    }
+
+    /// Shows picture `id`. A picture already shown under that ID changes
+    /// from its current look; a new one fades in from transparent over the
+    /// change's duration (provisional, not confirmed), its free transform
+    /// corners in place at once (Game.exe sets both ends).
+    ///
+    /// Over a picture shown before, a free transform starts from the old
+    /// picture's box or corners; a show without one ends it
+    /// ([`Picture::end_free_transform`]).
+    pub(super) fn show(
+        &mut self,
+        id: i32,
+        source: PictureSource,
+        change: &PictureChange,
+        metrics: Option<&dyn PictureMetrics>,
+    ) {
+        if let PictureSource::File(name) = &source
+            && matches!(name.as_str(), "<SCREENSHOT>" | "<MAP_SCREENSHOT>")
+            && !self.screenshot_requests.contains(name)
+        {
+            self.screenshot_requests.push(name.clone());
+        }
+        // The link conversion of the setter, against
+        // the linked state of the picture shown under this ID, if any.
+        let was_linked = self.shown.get(&id).is_some_and(|p| p.link_to_scroll);
+        let shifted = change.linked_for(was_linked, self.camera);
+        let change = &shifted;
+        // A picture fading out (command 150 erase with a duration) is brought back by a new show
+        // as a new picture would appear, not left to finish its erase: a save screen that fades
+        // its pictures out, saves, and shows them again a few frames later, inside the fade. It
+        // keeps its effects, drawing order and age, as a show over a shown picture does.
+        let waiting = self.pending_effects.remove(&id);
+        let revived = self
+            .shown
+            .get(&id)
+            .filter(|picture| picture.erasing)
+            .map(|picture| (picture.effects, picture.z_order, picture.shown_at));
+        if revived.is_some() {
+            self.shown.remove(&id);
+        }
+        let mut picture = match self.shown.remove(&id) {
+            Some(mut picture) => {
+                if change.free_transform.is_none() {
+                    picture.end_free_transform();
+                } else if picture.look.free_transform.is_none() {
+                    picture.look.free_transform = Some(picture.box_corners(metrics));
+                }
+                picture.source = source.clone();
+                move_picture(&mut picture, change, metrics);
+                picture
+            }
+            None => {
+                let (effects, z_order) = revived.map_or_else(
+                    || {
+                        let erased = self.erased_in_tick.remove(&id);
+                        waiting.or(erased).unwrap_or((PictureEffects::default(), 0))
+                    },
+                    |(effects, z_order, _)| (effects, z_order),
+                );
+                let mut full =
+                    change.apply_to(&PictureLook::default(), change.free_transform.is_none());
+                full.free_transform = change.free_transform;
+                let mut picture = Picture {
+                    source: source.clone(),
+                    anchor: change.anchor.unwrap_or_default(),
+                    blend: change.blend.unwrap_or_default(),
+                    divisions: (1, 1),
+                    pattern: change.pattern.unwrap_or(1),
+                    link_to_scroll: false,
+                    look: PictureLook { opacity: 0, ..full },
+                    effects,
+                    z_order,
+                    duration: 0,
+                    motion: None,
+                    erasing: false,
+                    typing: None,
+                    shown_at: revived.map_or(self.next_shown, |(_, _, at)| at),
+                };
+                if revived.is_none() {
+                    self.next_shown = self.next_shown.saturating_add(1);
+                }
+                picture.transition(full, change.duration);
+                picture
+            }
+        };
+        picture.typing = self.typing_for(&source);
+        picture.source = source;
+        picture.link_to_scroll = change.link_to_scroll;
+        if let Some(divisions) = change.divisions {
+            picture.divisions = divisions;
+        }
+        self.shown.insert(id, picture);
+    }
+}
+
+/// Applies a move's settings: anchor, blend and pattern at once, the look
+/// over the duration.
+///
+/// Free transform: the corners start from the current
+/// ones, or from the picture's box ([`Picture::box_corners`]) when it was
+/// not free-transformed; relative corners are added to the current ones.
+/// A move without corners keeps a free transform, its corners going on to
+/// the same target over the new duration.
+pub(super) fn move_picture(
+    picture: &mut Picture,
+    change: &PictureChange,
+    metrics: Option<&dyn PictureMetrics>,
+) {
+    // A picture fading out (command 150 erase) is not brought back by a
+    // move: only a new show does.
+    if picture.erasing {
+        return;
+    }
+    let corners = change
+        .free_transform
+        .filter(|_| picture.takes_free_transform());
+    let start = corners.map(|_| {
+        let start = picture
+            .look
+            .free_transform
+            .unwrap_or_else(|| picture.box_corners(metrics));
+        picture.look.free_transform = Some(start);
+        start
+    });
+    if let Some(anchor) = change.anchor {
+        picture.anchor = anchor;
+    }
+    if let Some(blend) = change.blend {
+        picture.blend = blend;
+    }
+    if let Some(pattern) = change.pattern {
+        picture.pattern = pattern;
+    }
+    let mut to = change.apply_to(&picture.target(), corners.is_none());
+    if let (Some(corners), Some(start)) = (corners, start) {
+        to.free_transform = Some(if change.relative {
+            map_corners(start, corners, |start, shift| {
+                (
+                    start.0.saturating_add(shift.0),
+                    start.1.saturating_add(shift.1),
+                )
+            })
+        } else {
+            corners
+        });
+    }
+    picture.transition(to, change.duration);
+}
+
+/// The middle of `corners`: each coordinate's sum over 4, truncated toward
+/// zero (Game.exe's `(sum + (sum >> 31 & 3)) >> 2`).
+pub(super) fn corner_middle(corners: Corners) -> (i32, i32) {
+    let middle = |pick: fn(&(i32, i32)) -> i32| {
+        let sum: i64 = corners.iter().map(|c| i64::from(pick(c))).sum();
+        i32::try_from(sum / 4).unwrap_or(0)
+    };
+    (middle(|c| c.0), middle(|c| c.1))
+}
+
+/// `value` truncated toward zero, saturating at `i32`'s bounds (NaN is 0),
+/// as Game.exe's `cvttsd2si` casts.
+pub(super) fn trunc_to_i32(value: f64) -> i32 {
+    // `as` from a float truncates and saturates, which is the intent.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a float-to-int `as` saturates and maps NaN to 0, which is the `cvttsd2si` behavior mirrored here"
+    )]
+    let truncated = value as i32;
+    truncated
+}
+
+/// `value * percent / 100` in `i64`, saturated to `i32`'s bounds.
+pub(super) fn percent_of(value: i32, percent: i32) -> i32 {
+    let product = i64::from(value)
+        .saturating_mul(i64::from(percent))
+        .checked_div(i64::from(FULL_PERCENT))
+        .unwrap_or(0);
+    i32::try_from(product).unwrap_or(if product < 0 { i32::MIN } else { i32::MAX })
+}

@@ -1,0 +1,180 @@
+//! The native `Save*.dat` container: its base, the read memo, and building, parsing and
+//! writing a `NativeSave`.
+
+use super::*;
+
+impl PartialEq for NativeBase {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for NativeBase {}
+
+/// The decoded views of a [`NativeSave`]'s state that its readers share. A clone starts empty and
+/// two saves compare equal whatever they hold: it is a cache, not content.
+#[derive(Default)]
+pub(super) struct ReadMemo {
+    pub(super) layout: OnceLock<Result<VariableLayout, SaveError>>,
+    pub(super) tail: OnceLock<Result<NativeTail, StateError>>,
+    pub(super) play_seconds: OnceLock<Option<i32>>,
+}
+
+impl Clone for ReadMemo {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl fmt::Debug for ReadMemo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ReadMemo")
+    }
+}
+
+impl PartialEq for ReadMemo {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for ReadMemo {}
+
+impl NativeSave {
+    /// A save holding `state` (the records after the header record). The
+    /// variable store is located on first use.
+    pub fn new(header: SaveHeaderRecord, state: Vec<u8>, keys: [u8; 3]) -> Self {
+        Self {
+            header,
+            state,
+            keys,
+            container: NativeContainer::V2,
+            encoding: WolfEncoding::ShiftJis,
+            variable_offset: OnceLock::new(),
+            memo: ReadMemo::default(),
+        }
+    }
+
+    /// The save of a game that has never been saved, to patch
+    /// ([`NativeStream::fresh`]): titled `title` and of `layout`'s build,
+    /// in the v3 container every decoded build writes. `custom_banks` are
+    /// the game's declared bank capacities, if it gave any.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::UnsupportedVersion`] for a layout without a native
+    /// stream.
+    pub fn fresh_base(
+        layout: StateLayout,
+        title: &str,
+        encoding: WolfEncoding,
+        custom_banks: Option<&[usize]>,
+    ) -> Result<Self, StateError> {
+        let stream = NativeStream::fresh(layout, encoding, custom_banks)?;
+        let header = SaveHeaderRecord {
+            title_raw: RawText::from_text(title, encoding).0,
+            version_magic: layout.version_magic(),
+        };
+        Ok(Self::new(header, stream.write(), [0; 3]).with_container(layout.default_container()))
+    }
+
+    /// The same save, its header record stamped with `magic`: the build's
+    /// own version magic, where it differs from the one its layout is
+    /// written under ([`StateLayout::version_magic`]).
+    pub fn with_version_magic(mut self, magic: u16) -> Self {
+        self.header.version_magic = magic;
+        self
+    }
+
+    /// The same save grown to hold `count` global strings, the new ones
+    /// empty; `None` when it already does or its stream does not read.
+    pub(super) fn with_strings(&self, count: usize) -> Option<Self> {
+        if count == 0 || self.variable_layout().ok()?.strings.len() >= count {
+            return None;
+        }
+        let mut stream = self.native_stream().ok()?;
+        let empty = RawText::from_text("", self.encoding);
+        stream.variables.strings.resize(count, empty);
+        Some(
+            Self::new(self.header.clone(), stream.write(), self.keys)
+                .with_container(self.container)
+                .with_encoding(self.encoding),
+        )
+    }
+
+    /// The same save, written back as `container`.
+    pub fn with_container(mut self, container: NativeContainer) -> Self {
+        self.container = container;
+        self
+    }
+
+    /// The same save, its strings read and written as `encoding`.
+    pub fn with_encoding(mut self, encoding: WolfEncoding) -> Self {
+        self.encoding = encoding;
+        self
+    }
+
+    /// The plaintext after the header record.
+    pub fn state(&self) -> &[u8] {
+        &self.state
+    }
+
+    /// Opens `bytes` as a v2 or v3 save: decrypts it, checks the checksum and
+    /// the delimiter, and reads the header record. An engine save is not one.
+    pub fn parse(bytes: &[u8]) -> Result<Self, SaveCipherError> {
+        if bytes.starts_with(MAGIC) {
+            return Err(SaveCipherError::InvalidDelimiter {
+                found: bytes.first().copied(),
+            });
+        }
+        let v3 = bytes.get(6) == Some(&V3_FLAG);
+        let payload = if v3 {
+            NativeSaveCipher::decrypt_v3(bytes)?
+        } else {
+            NativeSaveCipher::decrypt_v2(bytes)?
+        };
+        let (header, used) = SaveHeaderRecord::parse(&payload)?;
+        let state = payload
+            .get(used..)
+            .ok_or(SaveCipherError::Truncated)?
+            .to_vec();
+        // The decrypt above accepted a 20-byte header, so these bytes exist.
+        let [b0, b1, _, b3, _, b5, _, _, _, b9, _, b11, _, _, b14, ..] = *bytes else {
+            return Err(SaveCipherError::TooShort { len: bytes.len() });
+        };
+        Ok(if v3 {
+            Self::new(header, state, [b0, b1, b5]).with_container(NativeContainer::V3 {
+                salt: b9,
+                byte11: b11,
+                byte14: b14,
+            })
+        } else {
+            Self::new(header, state, [b0, b3, b9])
+        })
+    }
+
+    /// The file: header record and state, encrypted with [`Self::keys`] in
+    /// [`Self::container`].
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut payload = vec![RECORD_DELIMITER];
+        payload.extend_from_slice(
+            &u16::try_from(self.header.title_raw.len())
+                .unwrap_or(u16::MAX)
+                .to_le_bytes(),
+        );
+        payload.extend_from_slice(&self.header.title_raw);
+        payload.extend_from_slice(&self.header.version_magic.to_le_bytes());
+        payload.extend_from_slice(&self.state);
+        match self.container {
+            NativeContainer::V2 => NativeSaveCipher::encrypt_v2(&payload, self.keys),
+            NativeContainer::V3 {
+                salt,
+                byte11,
+                byte14,
+            } => NativeSaveCipher::encrypt_v3(&payload, self.keys, salt, byte11, byte14),
+        }
+    }
+}
+
+/// Header byte 6 of a v3 container.
+pub(super) const V3_FLAG: u8 = 0x55;
