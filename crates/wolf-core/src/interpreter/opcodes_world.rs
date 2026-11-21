@@ -409,3 +409,115 @@ pub(super) fn transfer_transition(command: &EventCommand) -> Option<bool> {
         _ => None,
     }
 }
+
+/// Command 130's arguments: target, x, y, map ID, flags. Checked on the
+/// Sample Game's hero transfers, each of which lands next to the destination
+/// map's way back (for example `[-1, 12, 24, 2, 16]` into `SampleMapB`, whose
+/// "Transfer to A" sits at (11, 26)). `int_args[5]`, when present, is the
+/// facing (resolved, kept when it is not 1..=9 or is 5).
+///
+/// Game.exe's handler:
+/// - target `-1` is the hero; `-10001` the hero, to the row `int_args[1]`
+///   (resolved) of `SysDataBase` type 7, whose fields 0, 1 and 2 are the
+///   map ID, x and y, each resolved as a reference, the coordinates in
+///   tiles; `-2` the running map event; any other
+///   value is resolved: `-2` then is the hero on the current map, at
+///   or below `-1000` no one (the command does nothing), and from 0 up a
+///   map event ID (a request for the runner; the map argument is ignored);
+/// - x, y and the map ID are resolved; a map ID of `-1` is the current map;
+/// - x and y are doubled into half tiles unless flags bit 0 says they are
+///   half tiles already (`2 - (flags & 1)`).
+///
+/// `None` for a missing argument, map or position-list cell, which skips
+/// the command.
+pub(super) fn transfer_signal(
+    command: &EventCommand,
+    scope: &Scope<'_>,
+    databases: &Databases,
+    current_map: u32,
+) -> Option<Transfer> {
+    let [raw_target, raw_x, raw_y, raw_map, ..] = command.int_args[..] else {
+        return None;
+    };
+    let flags = command.int_args.get(4).copied().unwrap_or(0);
+    let direction = command
+        .int_args
+        .get(5)
+        .and_then(|&raw| u8::try_from(scope.get_int(raw)).ok())
+        .filter(|&d| (1..=9).contains(&d) && d != 5);
+    let half = |raw: i32, unit: i32| scope.get_int(raw).wrapping_mul(unit);
+    let unit = if flags & TRANSFER_HALF_TILES != 0 {
+        1
+    } else {
+        2
+    };
+    let map = |raw: i32| match scope.get_int(raw) {
+        TRANSFER_CURRENT_MAP => Some(current_map),
+        id => u32::try_from(id).ok(),
+    };
+    // A map event moves on the map shown: the map argument is ignored.
+    let event_move = |event_id: u32| {
+        Some(Transfer::Event(EventTransferRequest {
+            event_id,
+            x: half(raw_x, unit),
+            y: half(raw_y, unit),
+        }))
+    };
+    let (target, map_id, x, y) = match raw_target {
+        TRANSFER_TARGET_POSITION_LIST => {
+            let row = scope.get_int(raw_x);
+            let field = |field_index| {
+                let address = DbAddress {
+                    type_name: None,
+                    type_index: POSITION_LIST_TYPE,
+                    data_name: None,
+                    data_index: row,
+                    field_name: None,
+                    field_index,
+                };
+                match databases.get(DbKind::System, &address)? {
+                    DbCell::Int(value) => Some(scope.get_int(value)),
+                    DbCell::Str(_) => None,
+                }
+            };
+            let map_id = u32::try_from(field(0)?).ok()?;
+            let (x, y) = (field(1)?.wrapping_mul(2), field(2)?.wrapping_mul(2));
+            (TRANSFER_TARGET_HERO, map_id, x, y)
+        }
+        TRANSFER_TARGET_HERO => (
+            TRANSFER_TARGET_HERO,
+            map(raw_map)?,
+            half(raw_x, unit),
+            half(raw_y, unit),
+        ),
+        TRANSFER_TARGET_THIS_EVENT => {
+            return match scope.event.event_id {
+                NO_MAP_EVENT => Some(Transfer::Nobody),
+                running => event_move(running),
+            };
+        }
+        _ => match scope.get_int(raw_target) {
+            TRANSFER_RESOLVED_HERO => (
+                TRANSFER_TARGET_HERO,
+                current_map,
+                half(raw_x, unit),
+                half(raw_y, unit),
+            ),
+            target if target <= TRANSFER_NO_TARGET => return Some(Transfer::Nobody),
+            target => {
+                return match u32::try_from(target) {
+                    Ok(event_id) => event_move(event_id),
+                    Err(_) => Some(Transfer::Nobody),
+                };
+            }
+        },
+    };
+    Some(Transfer::Move(InterpreterSignal::MapTransfer {
+        target,
+        map_id,
+        x,
+        y,
+        flags,
+        direction,
+    }))
+}

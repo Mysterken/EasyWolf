@@ -1,0 +1,428 @@
+//! The runner's map state: erase and transfer requests, the actors of a map, the
+//! restore after a load, the map information refresh, the tile passability and the camera.
+
+use super::*;
+
+impl EventRunner {
+    /// Applies the erases command 173 asked for (Game.exe writes the event
+    /// at once; nothing reads it before these are applied): a map event of
+    /// the current map starts fading ([`EventActor::erase`]). A request for
+    /// the running event's own map that is no longer shown is dropped. From
+    /// Ver 3.692 ([`CompatProfile::erase_halts_move_route`]) the erase also stops the
+    /// event's forced route.
+    pub(super) fn apply_erase_requests(&mut self, events: &[WolfMapEvent]) {
+        for request in std::mem::take(&mut self.world.erase_requests) {
+            if request.map_id.is_some_and(|map| map != self.map_id) {
+                continue;
+            }
+            if let Some(index) = events.iter().position(|event| event.id == request.event_id)
+                && let Some(actor) = self.actors.get_mut(index)
+            {
+                actor.erase(request.frames);
+                if self.compat.erase_halts_move_route {
+                    actor.cancel_forced_route();
+                }
+            }
+        }
+    }
+
+    /// Applies the moves command 130 asked for: the body of a map event of
+    /// the current map goes to the half-tile position at once, at rest
+    /// ([`EventActor::move_to`]); the event keeps its page's half-tile shift.
+    /// A request naming no event of the map, or a position outside
+    /// `0..=MAX_EVENT_TRANSFER_UNITS` on either axis, is dropped.
+    pub(super) fn apply_event_transfers(&mut self, events: &[WolfMapEvent]) {
+        for request in std::mem::take(&mut self.world.event_transfers) {
+            let in_range = |value: i32| (0..=MAX_EVENT_TRANSFER_UNITS).contains(&value);
+            if !in_range(request.x) || !in_range(request.y) {
+                continue;
+            }
+            if let Some(index) = events.iter().position(|event| event.id == request.event_id)
+                && let Some(actor) = self.actors.get_mut(index)
+            {
+                actor.move_to(HalfPoint {
+                    x: request.x,
+                    y: request.y,
+                });
+            }
+        }
+    }
+
+    /// Places one actor per event of a newly loaded map at its map position,
+    /// showing its active page, and stops the previous map's parallel
+    /// events.
+    pub fn reset_actors(&mut self, events: &[WolfMapEvent]) {
+        self.world.map_event_names = events
+            .iter()
+            .map(|event| (event.id, event.name.as_str().to_owned()))
+            .collect();
+        self.place_actors(events);
+        self.marks = vec![false; events.len()];
+        self.parallel_events.clear();
+        self.sync_actors(events);
+    }
+
+    /// The one map update a transfer to the map already loaded runs:
+    /// the events show the page their conditions ask
+    /// for. Nothing else is reloaded: erased events stay erased, parallel
+    /// events keep running.
+    pub fn update_map(&mut self, events: &[WolfMapEvent]) {
+        self.sync_actors(events);
+    }
+
+    /// One actor per event at its map position, half a tile up / left as
+    /// the page its conditions ask. The actors still held are the previous
+    /// map's (or the same map's, when the count changed): an erase over
+    /// there has no say here, so the page comes from the conditions alone
+    /// ([`Self::shown_page_index`] is for the actors of the map shown).
+    pub(super) fn place_actors(&mut self, events: &[WolfMapEvent]) {
+        self.pages = MapEventPages::of_events(events);
+        let map_id = self.map_id;
+        let variables = &self.world.variables;
+        let (speed_table, tile_size) = (self.event_speed_table, self.tile_size);
+        let pattern_count = self.character_settings.pattern_count;
+        self.actors = events
+            .iter()
+            .map(|event| {
+                let mut actor = EventActor::new(event);
+                actor.body.speed_table = speed_table;
+                actor.body.pattern_count = pattern_count;
+                actor.body.tile_size = tile_size;
+                let page = active_page_index(event, variables, map_id)
+                    .and_then(|index| event.pages.get(index));
+                actor.place(page);
+                actor
+            })
+            .collect();
+    }
+
+    /// Gives each actor its event's active page (pages switch with
+    /// variables); a new page restarts the actor's route and settings.
+    pub(super) fn sync_actors(&mut self, events: &[WolfMapEvent]) {
+        if self.actors.len() != events.len() {
+            self.place_actors(events);
+        }
+        if self.marks.len() != events.len() {
+            self.marks = vec![false; events.len()];
+        }
+        let (speed_table, tile_size) = (self.event_speed_table, self.tile_size);
+        let pattern_count = self.character_settings.pattern_count;
+        for (i, event) in events.iter().enumerate() {
+            let index = self.shown_page_index_at(i, event);
+            if let Some(actor) = self.actors.get_mut(i) {
+                actor.body.speed_table = speed_table;
+                actor.body.pattern_count = pattern_count;
+                actor.body.tile_size = tile_size;
+                actor.show_page(index, index.and_then(|i| event.pages.get(i)));
+            }
+        }
+    }
+
+    /// Puts the map events back where a Game.exe save had them, by event ID
+    /// (the hero's and unknown IDs are passed over): position, facing and, when
+    /// it is not the page's own, the sheet drawn; an event saved erased
+    /// stays erased ([`EventActor::restore_erased`]). Run once the map is loaded
+    /// and its actors are placed ([`Self::reset_actors`]).
+    pub fn restore_events(&mut self, saved: &[SavedEvent], events: &[WolfMapEvent]) {
+        for saved in saved {
+            let Ok(id) = u32::try_from(saved.id) else {
+                continue;
+            };
+            let Some((index, event)) = events.iter().enumerate().find(|(_, event)| event.id == id)
+            else {
+                continue;
+            };
+            let Some(actor) = self.actors.get_mut(index) else {
+                continue;
+            };
+            let page_graphic =
+                actor
+                    .page
+                    .and_then(|page| event.pages.get(page))
+                    .map_or("", |page| {
+                        if page.graphic_tile_id >= 0 {
+                            ""
+                        } else {
+                            page.graphic_name.as_str()
+                        }
+                    });
+            let sprite = (!saved.graphic.is_empty() && saved.graphic != page_graphic)
+                .then(|| saved.graphic.clone());
+            actor.restore(
+                HalfPoint {
+                    x: saved.position.0,
+                    y: saved.position.1,
+                },
+                Direction::from_numpad(saved.direction),
+                sprite,
+            );
+            if let Some(speed) = saved.move_speed {
+                actor.move_speed = speed;
+            }
+            if let Some(index) = saved.route_index {
+                actor.restore_route_index(index);
+            }
+            if saved.erased {
+                actor.restore_erased();
+            }
+        }
+    }
+
+    /// Where event `index` (`event`) stands: its actor's tile, else its map
+    /// position.
+    pub fn event_position(&self, index: usize, event: &WolfMapEvent) -> (i32, i32) {
+        self.actors.get(index).map_or((event.x, event.y), |actor| {
+            (actor.body.tile_x, actor.body.tile_y)
+        })
+    }
+
+    /// The map and its characters as command 124 reads them: the
+    /// hero and each map event at Game.exe's position (the tile being
+    /// stepped to during a step), with the page each event shows.
+    ///
+    /// Provisional: Game.exe brings the event's shown page up to date when
+    /// field 12 reads it; the snapshot holds the page of
+    /// this tick's sync, so a condition changed earlier in the same tick is
+    /// not seen.
+    ///
+    /// Refills [`EventWorld::map_info`] in place: its lists keep their allocation from one
+    /// tick to the next.
+    ///
+    /// `grid` is [`Self::map_grid`]'s for `collision`: a tick checks it once, as neither the
+    /// map nor the tileset `collision` borrows can change while the tick runs.
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn refresh_map_info(
+        &mut self,
+        player: &Player,
+        events: &[WolfMapEvent],
+        collision: &MapCollision<'_>,
+        grid: Arc<MapGrid>,
+    ) {
+        let size = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+        let tile_size = self.tile_size;
+        // Before the snapshot is borrowed: the camera's writes may read it.
+        let camera = self.camera_origin(player, collision);
+        let screen = self.screen_size();
+        let hero_position = Self::hero_position(player);
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::as_conversions,
+            reason = "a tile size is a few dozen pixels, exact in f32"
+        )]
+        let tile_px = tile_size as f32;
+        let info = &mut self.world.map_info;
+        info.hero = CharacterInfo {
+            position: hero_position,
+            quarter_pixel: quarter_pixels(player.render_position(tile_px)),
+            direction: numpad_digit(player.facing),
+            event: None,
+            lift: self.hero.lift(tile_size),
+            pattern: i32::try_from(player.animation_column()).unwrap_or(1),
+            moving: player.is_moving,
+            move_speed: self.hero.move_speed,
+            shadow: 0,
+            tile_tag: i32::from(collision.tile_tag(hero_position.x, hero_position.y)),
+            solid: false,
+        };
+        info.followers.clear();
+        info.followers
+            .extend(player.followers.iter().map(|follower| FollowerPlace {
+                position: if follower.is_moving {
+                    follower.target_position()
+                } else {
+                    follower.position()
+                },
+                direction: numpad_digit(follower.facing),
+            }));
+        let characters = self.actors.len().min(events.len());
+        info.graphics.resize_with(characters, String::new);
+        for ((graphic, actor), event) in info.graphics.iter_mut().zip(&self.actors).zip(events) {
+            let name = actor.sprite.as_deref().unwrap_or_else(|| {
+                actor
+                    .page
+                    .and_then(|i| event.pages.get(i))
+                    .map_or("", |page| {
+                        if page.graphic_tile_id >= 0 {
+                            ""
+                        } else {
+                            page.graphic_name.as_str()
+                        }
+                    })
+            });
+            graphic.clear();
+            graphic.push_str(name);
+        }
+        info.events.clear();
+        info.events
+            .extend(self.actors.iter().zip(events).map(|(actor, event)| {
+                event_character_info(actor, event, collision, tile_size, tile_px)
+            }));
+        info.looks.clear();
+        info.looks.extend(self.actors.iter().map(|actor| LiveEvent {
+            page: actor.page,
+            options: actor.options,
+            animation_frequency: actor.animation_frequency,
+            move_speed: actor.move_speed,
+            move_frequency: actor.move_frequency,
+            opacity: actor.opacity,
+            pattern: actor.pattern,
+            height: actor.height,
+            erased: actor.is_erased(),
+            route_index: Some(actor.route_index()),
+        }));
+        info.map_id = self.map_id;
+        info.size = (size(collision.map.width), size(collision.map.height));
+        info.pages.clone_from(&self.pages);
+        info.tile_size = tile_size;
+        info.camera = camera;
+        info.screen = screen;
+        info.grid = grid;
+        // Overwrites made earlier in this tick (by the map events) are not in
+        // the host's map yet: they stay visible to the commands that follow.
+        replay_overwrites(&mut info.grid, &self.world.map_chip_overwrites);
+        info.hero_full_hitbox = self.hero_full_hitbox;
+        info.map_loop = self.map_loop;
+        info.compat = self.compat;
+        // The events' own character variables (`9190000 + f`, `9100000 + 10 * e + f`) read the
+        // same positions: a common event measuring its caller's distance to the hero needs them.
+        let fields = &mut self.world.variables.event_fields;
+        fields.clear();
+        fields.extend(self.actors.iter().zip(events).map(|(actor, event)| {
+            let position = actor.position();
+            let fields = HeroFields {
+                tile: (
+                    position.x.div_euclid(UNITS_PER_TILE),
+                    position.y.div_euclid(UNITS_PER_TILE),
+                ),
+                position: (position.x, position.y),
+                height: actor.height,
+                drawn_position: (position.x, position.y),
+                facing: i32::from(numpad_digit(actor.body.facing)),
+                pixel: (0, 0),
+                shadow: actor
+                    .page
+                    .and_then(|i| event.pages.get(i))
+                    .map_or(0, |p| i32::from(p.shadow_graphic)),
+            };
+            (event.id, fields)
+        }));
+    }
+
+    /// Starts the passability flags of command 240 from `collision`'s tileset
+    /// when the runner holds none for it (the host rebases them whenever it
+    /// loads a tileset), and gives the command the game's version.
+    pub(super) fn sync_tile_passability(&mut self, collision: &MapCollision<'_>) {
+        let flags = &collision.tileset.passability_flags;
+        let passability = &mut self.world.tile_passability;
+        passability.set_compat(self.compat);
+        if passability.needs_rebase(flags.len()) {
+            passability.rebase(flags, collision.tileset.auto_tile_files.len());
+        }
+    }
+
+    /// The tileset of `collision` with the passability flags command 240 left,
+    /// when they are not the ones it holds: what the rest of the tick has to
+    /// collide with, since the host copies them into its tileset only after
+    /// the tick.
+    pub(super) fn live_tileset(&self, collision: &MapCollision<'_>) -> Option<WolfTileSet> {
+        let live = self.world.tile_passability.live();
+        if live.len() != collision.tileset.passability_flags.len()
+            || live == collision.tileset.passability_flags.as_slice()
+        {
+            return None;
+        }
+        let mut tileset = collision.tileset.clone();
+        tileset.passability_flags.copy_from_slice(live);
+        Some(tileset)
+    }
+
+    /// The tiles of `collision`'s map, kept while its size and tile IDs stay
+    /// the same (a map edit or a new map rebuilds them).
+    pub(super) fn map_grid(&mut self, collision: &MapCollision<'_>) -> Arc<MapGrid> {
+        let map = collision.map;
+        let size = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+        if self.grid.size != (size(map.width), size(map.height))
+            || usize::try_from(map.layer_count) != Ok(self.grid.layers)
+            || self.grid.tiles != map.tiles
+            || !collision.is_tileset_of(&self.grid)
+        {
+            self.grid = Arc::new(collision.grid());
+        }
+        Arc::clone(&self.grid)
+    }
+
+    /// The visible screen's size in pixels (system variables 116 / 117, the
+    /// default while a game has set none).
+    pub(super) fn screen_size(&self) -> (i32, i32) {
+        let system = |n: u32, default: i32| match self.world.variables.system_var(n) {
+            value if value > 0 => value,
+            _ => default,
+        };
+        (
+            system(SYSTEM_SCREEN_WIDTH, DEFAULT_SCREEN.0),
+            system(SYSTEM_SCREEN_HEIGHT, DEFAULT_SCREEN.1),
+        )
+    }
+
+    /// The camera's top-left corner on the map, in pixels: the screen
+    /// centered on the hero, kept on the map, and shifted by the scroll of
+    /// command 281 (pinned where a lock found it).
+    pub(super) fn camera_origin(
+        &mut self,
+        player: &Player,
+        collision: &MapCollision<'_>,
+    ) -> (i32, i32) {
+        let tile = self.tile_size;
+        self.apply_camera_writes();
+        let screen = self.screen_size();
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::as_conversions,
+            reason = "a tile size is a few dozen pixels, exact in f32"
+        )]
+        let tile_px = tile as f32;
+        let (x, y) = player.render_position(tile_px);
+        let map = |n: u32| i32::try_from(n).unwrap_or(i32::MAX).saturating_mul(tile);
+        let map_size = (map(collision.map.width), map(collision.map.height));
+        let followed = follow_camera_zoomed(
+            (x + tile_px / 2.0, y + tile_px / 2.0),
+            screen,
+            map_size,
+            self.world.map_zoom.center(),
+            self.world.map_zoom.percent(),
+        );
+        let placed = self.world.screen_scroll.has_placed();
+        let scrolled = self.world.screen_scroll.camera(followed);
+        // A position the camera variables wrote was clamped when written (its own limits).
+        let (clamped_x, clamped_y) = crate::screen::clamp_scrolled_camera(
+            scrolled,
+            screen,
+            map_size,
+            self.map_loop,
+            (0.0, 0.0),
+        );
+        let x = if placed.0 { scrolled.0 } else { clamped_x };
+        let y = if placed.1 { scrolled.1 } else { clamped_y };
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::as_conversions,
+            reason = "a float to int `as` saturates, which is the intended clamp of an absurd camera position"
+        )]
+        let camera = (x as i32, y as i32);
+        self.world.variables.camera = camera;
+        self.world.variables.camera_space = CameraSpace {
+            map: map_size,
+            screen,
+            tile,
+        };
+        camera
+    }
+
+    /// Hands the camera positions events wrote to system variables 104 / 105
+    /// (clamped when written) to the screen scroll.
+    pub(super) fn apply_camera_writes(&mut self) {
+        for write in self.world.variables.take_camera_writes() {
+            self.world.screen_scroll.place_camera(write);
+        }
+    }
+}

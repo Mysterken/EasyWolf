@@ -1,0 +1,858 @@
+//! The decoded state stream of a Game.exe save as a typed, lossless tree.
+//!
+//! [`NativeStream::parse`] reads the whole stream in the layout the header
+//! record's version magic picks ([`StateLayout`]); [`NativeStream::write`]
+//! gives the same bytes back. A field the spec names is typed. Every other
+//! field is kept as the bytes the stream holds ([`Raw`]), at its place and
+//! named by its object offset (`+0x...`), so a later decode replaces one
+//! `Raw` by typed fields without touching the rest. The stream carries no
+//! tags, so one description of its order serves both ways: the parse below
+//! is the only walker of the layouts, and `native_state` / `native_tail` of
+//! [`crate::save::NativeSave`] are projections of it.
+//!
+//! Strings are kept as stored ([`RawText`]: the bytes of the game's text
+//! encoding, the terminator among them), so a round trip needs no encoding
+//! and loses nothing.
+
+use wolf_parsers::database::{
+    DATABASE_STRING_INDICATOR, DATABASE_TYPE_SEPARATOR, DbRawDataRow, DbTypeDat, FIELD_STRING_BASE,
+    MAX_FIELDS, MAX_ROWS,
+};
+use wolf_parsers::text::{WolfEncoding, WolfString, encode_shift_jis};
+
+use crate::native_fresh_templates::{V200_SYSTEM, V224_SYSTEM, V300_SYSTEM, V300_UTF8_SYSTEM};
+use crate::save::{BgmLevels, SYSTEM_PLAY_TIME, StateError, StateLayout};
+use crate::screen::MapZoom;
+use crate::system_info::{
+    SYSTEM_FOLLOWER_SPACING, SYSTEM_KEY_REPEAT_FIRST, SYSTEM_KEY_REPEAT_NEXT,
+};
+
+mod reader;
+pub(crate) use self::reader::*;
+mod codec;
+use self::codec::*;
+mod system;
+pub use self::system::*;
+mod character;
+mod picture;
+mod v200;
+
+/// The hero's character id in the state stream.
+const HERO_ID: i32 = -2;
+
+/// The first follower's id; the next ones count down from it.
+const FOLLOWER_FIRST_ID: i32 = -3;
+
+/// The byte between the picture section and the changeable database.
+const TAIL_MARKER: u8 = 0x6f;
+
+/// The count a character writes before its integer maps (§C row 26).
+const CHARACTER_INT_MAPS: i32 = 4;
+
+/// How many followers follow the hero.
+const FRESH_FOLLOWERS: i32 = 5;
+
+/// The number a fresh stream's variable block starts with (the random draw's
+/// result in every save of a game at its first frame).
+const FRESH_TOKEN: i32 = 0x2eea_2b64;
+
+/// The length of the vector of a fresh hero block, all zeros.
+const FRESH_VECTOR_128: u32 = 100;
+
+/// The auto-tile chip names of a map record.
+const AUTOTILE_CHIPS: usize = 31;
+
+/// The byte after the closing zero of every Game.exe save.
+const CONTAINER_TRAILER: u8 = 0x19;
+
+/// The trailing flag of a character in the `0x9E` and `0xA0` layouts: set,
+/// and none of the uninitialized memory a saved game's flag block holds in
+/// the words after it.
+const FRESH_FLAG_BLOCK: [u8; 33] = [
+    1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+    0,
+];
+
+/// The names of the runs of a character, shared by the reader and the
+/// builder of [`crate::native_characters`].
+pub(crate) mod names {
+    pub const C0_BA: &str = "+0xc0 +0xba";
+    pub const GETTERS: &str = "virtual getters vtbl[+8] vtbl[+4]";
+    pub const TILE: &str = "+0x44";
+    pub const OPACITY: &str = "+0x48 +0x4a";
+    pub const PATTERN: &str = "+0x4e +0x56 +0x57";
+    pub const ROUTE_7C: &str = "+0x7c route";
+    pub const ROUTE_90: &str = "+0x90 route";
+    pub const COUNTERS: &str = "+0x5c +0x5e +0x62 +0x60 +0xa4 +0xa6 +0xaa +0xab +0xac";
+    pub const VECTOR_C4: &str = "+0xc4 vector";
+    pub const A8_WORDS: &str = "+0xa8 +0xa9 +0x100 +0x104 +0x108 +0x10c +0xb0 +0x134 +0x140 +0x13c";
+    pub const STRINGS_08: &str = "+0x08 string table";
+    pub const W144_50: &str = "+0x144 +0x150 +0x158 +0x15c +0x148 +0x50";
+    pub const MAPS_1A4: &str = "+0x1a4 four integer maps";
+    pub const W78: &str = "+0x78";
+    pub const INTERPRETER: &str = "page and interpreter words";
+    pub const W11C: &str = "+0x11c first word";
+    pub const FLAG_D8: &str = "trailing flag +0xd8 … +0xf4";
+
+    // The runs of a `0x7D` character, whose object has other offsets.
+    pub const MF_C4_BE: &str = "+0xc4 +0xbe";
+    pub const MF_W24: &str = "+0x24";
+    pub const MF_W44_46: &str = "+0x44 +0x46";
+    pub const MF_W4A_50_51: &str = "+0x4a +0x50 +0x51";
+    pub const MF_COUNTERS: &str = "+0x56 +0x58 +0x5c +0x5a +0xa8 +0xaa +0xae +0xaf +0xb0";
+    pub const MF_VECTOR_C8: &str = "+0xc8 vector";
+    pub const MF_TAIL: &str = "+0xac +0xad +0x108 … +0x114 +0xb4";
+}
+
+/// The layer count of a `0x7D` map record, which stores the width and the
+/// height only.
+const V200_LAYERS: u32 = 3;
+
+/// The auto-tile chip names of a `0x7D` map record (15 from
+/// version `0x73` on, 7 before).
+const V200_AUTOTILES: usize = 15;
+
+/// The bytes of a `0x7D` picture after its text, the same for
+/// every picture we have.
+const V200_PICTURE_REST: usize = 275;
+/// Where the `0x7D` record's two flag bytes and its transform byte lie in the run after the text.
+const V200_FLAGS_AT: usize = 144;
+/// Where its eight free-transform corner words (4 X, then 4 Y) lie there.
+const V200_CORNERS_AT: usize = 147;
+
+/// A run of the stream no field of the spec names (yet): its bytes as stored,
+/// counts and lengths of the run included, and the object offsets that name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Raw {
+    /// The object offsets (`+0x...`) or the place that name the run.
+    pub name: &'static str,
+    /// The run's bytes as stored.
+    pub bytes: Vec<u8>,
+    /// Whether the run holds game text, which reports must not show.
+    pub text: bool,
+}
+
+/// A string as the stream stores it: the bytes of the game's text encoding,
+/// the terminator among them. The length prefix (`u16` or `i32`) belongs to
+/// the field, not to the text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RawText(pub Vec<u8>);
+
+impl RawText {
+    /// `text` in `encoding`, with the terminator.
+    pub fn from_text(text: &str, encoding: WolfEncoding) -> Self {
+        let mut bytes = match encoding {
+            WolfEncoding::ShiftJis => encode_shift_jis(text),
+            WolfEncoding::Utf8 => text.as_bytes().to_vec(),
+        };
+        bytes.push(0);
+        Self(bytes)
+    }
+
+    /// The text up to the first terminator.
+    pub fn text(&self, encoding: WolfEncoding) -> String {
+        let text = self.0.split(|&b| b == 0).next().unwrap_or_default();
+        WolfString::decode(text, encoding).0
+    }
+}
+
+/// A run of the stream a report may show: its name, whether it is game text
+/// and its bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Piece {
+    /// The offsets or place that name the run.
+    pub name: &'static str,
+    /// Whether the run holds game text.
+    pub text: bool,
+    /// The run's bytes as stored.
+    pub bytes: Vec<u8>,
+}
+
+/// What an entry of the header maps is keyed by: the first map by a `u32`,
+/// the second by a name alone, with no key before it (write path).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeaderKey {
+    /// A map keyed by a `u32`.
+    Key(u32),
+    /// A map keyed by a name alone.
+    Name(RawText),
+}
+
+/// One entry of the two maps of vectors that open the stream (§A).
+/// Empty in every save we have, so the byte order is verified by
+/// the code only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeaderEntry {
+    /// What the entry is keyed by.
+    pub key: HeaderKey,
+    /// `u16` groups of `u16` n, n words.
+    pub groups: Vec<Vec<i32>>,
+}
+
+/// §A: the map keyed by a number and the map keyed by a name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HeaderMaps {
+    /// The entries of the map keyed by a number.
+    pub by_key: Vec<HeaderEntry>,
+    /// The entries of the map keyed by a name.
+    pub by_name: Vec<HeaderEntry>,
+}
+
+/// A character object (§C): a map event, the hero or a follower.
+/// The fields after the first three rows are named by their object offset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Character {
+    /// A map event's ID, `-2` for the hero, `-3..=-7` for the followers.
+    pub id: i32,
+    /// The position in half tiles.
+    pub half_tile: (i32, i32),
+    /// (`i32`), (`u8`).
+    pub raw_c0_ba: Raw,
+    /// The two virtual getter results; empty in the `0x9B` layout.
+    pub raw_getters: Raw,
+    /// The tile of the character's graphic; -1 when it has none.
+    pub raw_44: Raw,
+    /// The graphic file name (`CharaChip/…png`), `u16` length.
+    pub graphic: RawText,
+    /// The opacity, then one more word.
+    pub raw_48_4a: Raw,
+    /// The facing, numpad 1..9.
+    pub direction: i16,
+    /// The pattern word and two flags, one of them set while a forced route runs.
+    pub raw_4e_56_57: Raw,
+    /// Move route A, with its command count and commands.
+    pub route_7c: Raw,
+    /// Move route B.
+    pub route_90: Raw,
+    /// The movement counters, among them the move speed and the forced route's
+    /// next command.
+    pub raw_counters: Raw,
+    /// The vector, with its count.
+    pub raw_c4: Raw,
+    /// Kept as read; the meaning is not known.
+    pub raw_a8_words: Raw,
+    /// The string table, with its `i16` count.
+    pub strings_08: Raw,
+    /// Later words of the record, among them the screen mask flag.
+    pub raw_144_50: Raw,
+    /// The four integer maps (…), with their leading `4`.
+    pub maps_1a4: Raw,
+    /// Kept as read; the meaning is not known.
+    pub raw_78: Raw,
+    /// The kind (in the `0x9B` layout); 1 adds the six
+    /// words of [`Self::raw_interpreter`].
+    pub kind: i32,
+    /// The owning event's page and interpreter position; empty unless
+    /// [`Self::kind`] is 1.
+    pub raw_interpreter: Raw,
+    /// The first word of the vector.
+    pub raw_11c: Raw,
+    /// The trailing flag and, when set, the words after it; empty in the `0x9B`
+    /// layout.
+    pub raw_flag_d8: Raw,
+}
+
+/// What follows a map event in the later builds: a flag, and with it the
+/// event's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventTail {
+    /// The flag byte that precedes the name.
+    pub flag: u8,
+    /// `u16` length and bytes; empty when [`Self::flag`] is 0.
+    pub name: RawText,
+}
+
+/// A map event and its tail (`None` in the `0x9B` layout).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapEvent {
+    /// The character object of the event.
+    pub character: Character,
+    /// The tail, `None` in layouts without one.
+    pub tail: Option<EventTail>,
+}
+
+/// The map record (§B).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapRecord {
+    /// The map's ID.
+    pub id: i32,
+    /// The screen scroll in quarter pixels.
+    pub camera: (i32, i32),
+    /// Width, height and layer count.
+    pub size: (u32, u32, u32),
+    /// Layer, then x, then y; `100000` is empty. Empty when
+    /// [`Self::tiles_from_map_file`].
+    pub tiles: Vec<i32>,
+    /// The stream holds one `-1` word and no tiles, which tells the reader to take the tiles from
+    /// the map file. Game.exe never writes it.
+    pub tiles_from_map_file: bool,
+    /// The tileset base chip name.
+    pub tileset_chip: RawText,
+    /// The 31 auto-tile chip names.
+    pub autotile_chips: Vec<RawText>,
+    /// The tile tag table.
+    pub tag_table: Vec<i32>,
+    /// The map's events, in stream order.
+    pub events: Vec<MapEvent>,
+    /// The 11 `i32`.
+    pub raw_1eb0: Raw,
+    /// The vector, with its count.
+    pub raw_1e98: Raw,
+}
+
+/// Where the route instruction pointer sits in [`Character::raw_counters`], which starts: after the four words.
+pub const ROUTE_INDEX_AT: usize = 8;
+
+/// Where the move speed sits in [`Character::raw_counters`]: the second of its first four
+/// words, after the move type.
+pub const MOVE_SPEED_AT: usize = 2;
+
+/// The 11 words and the vector that close the map record of a `0x7D` stream.
+const V200_WORDS_RUN: &str = "+0x8ec … +0x914";
+const V200_VECTOR_RUN: &str = "+0x8cc vector";
+
+/// The system record of a `0x7D` stream, which is kept whole.
+pub(crate) const V200_SYSTEM_RUN: &str = "0x7D system record (+0x8a8 … +0xb04)";
+/// Where the play time sits in that record: the `u32`, after the two bytes. Whole seconds, system variable 29 (the shown "H:MM" is the game's
+/// common event dividing it).
+pub(crate) const V200_PLAY_SECONDS_AT: usize = 2;
+/// Where the fog sits in that record: five `i32` from byte 110, read from
+/// real saves as system variables 61 (number), 62 and 63 (speeds), 64 (blend) and 65 (opacity).
+/// The loader that assigns them was not read.
+pub(crate) const V200_FOG_AT: usize = 110;
+/// The system variables of those five words, in order.
+pub(crate) const V200_FOG_VARIABLES: [u32; 5] = [61, 62, 63, 64, 65];
+/// Where the message and choice window positions sit in that record: four `i32` from byte 30
+/// (the stream leaves out the padding after the two bytes),
+/// system variables 1 and 2 "Message Window X / Y" and 3 and 4 "Choice Window X / Y". Owner saves
+/// of a reference game hold the game's own values (10, 432, 310 and 360); a game that places its
+/// windows by a common event (one sets Y once, in its opening) is restored with them.
+pub(crate) const V200_WINDOW_AT: usize = 30;
+/// The system variables of those four words, in order.
+pub(crate) const V200_WINDOW_VARIABLES: [u32; 4] = [1, 2, 3, 4];
+/// Where the key repeat's first wait sits in that record: an `i32` at byte 133, system
+/// variable 15.
+pub(crate) const V200_KEY_REPEAT_FIRST_AT: usize = 133;
+/// Where the key repeat's next wait sits in that record: an `i32` at byte 137, system
+/// variable 16.
+pub(crate) const V200_KEY_REPEAT_NEXT_AT: usize = 137;
+/// What a `0x7D` picture holds after its text.
+const V200_PICTURE_RUN: &str = "0x7D picture, after the text";
+
+/// The run of the system block that holds the music levels.
+pub(crate) const BGM_LEVELS_RUN: &str = "+0xa58 +0xa5c +0xa60 +0xd90";
+/// The run of the system block that holds the active background sound channels: the count, then
+/// (channel, number) pairs.
+const BGS_NUMBERS_RUN: &str = "+0x8e4 records (key, value)";
+/// The run that holds them again: the count, then (channel, text, four words) records.
+const BGS_SOUNDS_RUN: &str = "+0x8e4 records (key, str16, 4 words)";
+/// The run holding the message window words (§D).
+const WINDOW_WORDS_RUN: &str = "+0x0 +0x938 +0x8f0 … +0x910";
+/// The run holding the font size word (§D).
+const FONT_WORDS_RUN: &str = "+0x93c … +0x95c";
+/// The run holding the key repeat, message speed and choice words (§D).
+const MESSAGE_WORDS_RUN: &str =
+    "+0x970 +0x960 +0x964 +0x968 +0x972 +0x974 +0x980 +0x982 +0x988 +0x98c +0x990 +0x994";
+
+/// The run holding the three master volume words (system variables 100
+/// to 102).
+const MASTER_VOLUMES_RUN: &str = "+0xa34 +0xa38 +0xa3c";
+
+/// The system block (§D).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemBlock {
+    /// The runs of the block, in stream order.
+    pub parts: Vec<SystemPart>,
+}
+
+/// The variable block (§E).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VariableBlock {
+    /// The per-save number (a random draw).
+    pub token: i32,
+    /// Self variables of map events: map id, then event id, then the values of
+    /// self variables 0, 1, 2, … (`u8` count each).
+    pub map_selves: Vec<Vec<Vec<i32>>>,
+    /// The global number banks (`V[100000 * bank + i]`).
+    pub banks: Vec<Vec<i32>>,
+    /// The global strings.
+    pub strings: Vec<RawText>,
+    /// The common events' self numbers (`u8` count each).
+    pub common_ints: Vec<Vec<i32>>,
+    /// The common events' self strings (`u8` count each).
+    pub common_strings: Vec<Vec<RawText>>,
+    /// The `(i32 key, u8 value)` table at the end; not decoded.
+    pub keyed: Vec<(i32, u8)>,
+}
+
+/// The hero block (§F).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeroBlock {
+    /// The hero's character object.
+    pub hero: Character,
+    /// Ids `-3`, `-4`, ….
+    pub followers: Vec<Character>,
+    /// Kept as read; the meaning is not known.
+    pub raw_251_bc: Raw,
+    /// The vector, with its count.
+    pub raw_128: Raw,
+    /// The pair lists, with their count.
+    pub raw_188_194: Raw,
+}
+
+/// A picture (the record of "Picture record"; offsets are the Sample build's).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    /// The picture's number.
+    pub id: i32,
+    /// The record's flags, which also mark a picture that is being erased.
+    pub raw_310_311_300: Raw,
+    /// A text picture (the nonzero byte as stored).
+    pub is_text: u8,
+    /// A window picture.
+    pub is_window: u8,
+    /// The file name, or the text: `u16` length, `i32` in the `0xA0` layout.
+    pub text: RawText,
+    /// X, Y target, then X, Y start.
+    pub position: [i32; 4],
+    /// Width and height of a window picture.
+    pub window_size: (i32, i32),
+    /// The animation pattern.
+    pub pattern: i32,
+    /// The current opacity.
+    pub opacity: i32,
+    /// The opacity the fade started from.
+    pub opacity_start: i32,
+    /// The blend mode's code.
+    pub word_1f8: i32,
+    /// `-1` for a picture that is not moving.
+    pub frames_remaining: i32,
+    /// Frames the whole move takes.
+    pub duration: i32,
+    /// Width, height target, then start.
+    pub zoom: [i32; 4],
+    /// The current angle.
+    pub angle: i32,
+    /// The angle a rotation started from.
+    pub angle_start: i32,
+    /// The color pair and the effect state of command 290.
+    pub raw_240_effects: Raw,
+    /// Kept as read; the meaning is not known.
+    pub raw_2fe_2ff: Raw,
+    /// The free transform flag.
+    pub transform: u8,
+    /// X ×4, Y ×4 target, then X ×4, Y ×4 start.
+    pub corners: [i32; 16],
+    /// The 50 effect and shape words.
+    pub raw_effects_50: Raw,
+    /// The vector of vectors, with its count.
+    pub raw_4e0: Raw,
+    /// Kept as read; the meaning is not known.
+    pub raw_52c_548: Raw,
+    /// Drawing order: pictures are drawn by ascending order, then number.
+    pub z_order: i32,
+    /// Kept as read; the meaning is not known.
+    pub raw_564: Raw,
+    /// The trailing flag and its 13 words; empty in the `0x9B` layout.
+    pub raw_flag_37c: Raw,
+    /// The `0x7D` layout's record after its text, as stored. The decoded fields
+    /// (position to corners) are written over it; the rest stays as read.
+    /// Empty in the other layouts.
+    pub raw_7d_rest: Raw,
+}
+
+/// A record of the record list: empty in every save we have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListEntry {
+    /// The record's name.
+    pub name: RawText,
+    /// Three words stored with the record.
+    pub words: [i32; 3],
+}
+
+/// A row of the changeable database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CdbRow {
+    /// The integer cells of the row.
+    pub ints: Vec<i32>,
+    /// The string cells of the row.
+    pub strings: Vec<RawText>,
+}
+
+/// A type of the changeable database, in the layout of a `CDataBase.dat` type
+/// ("Stage D findings").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CdbType {
+    /// The word that stands where the type's name source is read in a database type.
+    pub unknown1: u32,
+    /// The string that follows the field count when [`Self::unknown1`] is
+    /// [`DATABASE_STRING_INDICATOR`]; not seen in a save.
+    pub unknown2: Option<RawText>,
+    /// `< 2000`: integer slot `info - 1000`; `>= 2000`: string slot `info - 2000`.
+    pub index_infos: Vec<u32>,
+    /// The type's rows.
+    pub rows: Vec<CdbRow>,
+}
+
+/// The whole decoded state stream (`NativeSave::state`), section by section in
+/// the order of "Top level".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeStream {
+    /// The layout the stream was read in.
+    pub layout: StateLayout,
+    /// The two maps of vectors that open the stream.
+    pub header_maps: HeaderMaps,
+    /// The map record.
+    pub map: MapRecord,
+    /// The system block.
+    pub system: SystemBlock,
+    /// The variable block.
+    pub variables: VariableBlock,
+    /// The hero block (hero and followers).
+    pub hero_block: HeroBlock,
+    /// The pictures, in slot order.
+    pub pictures: Vec<Picture>,
+    /// The record list.
+    pub list: Vec<ListEntry>,
+    /// One record per CDB type; the marker `0x6f` before and the zero byte
+    /// after it are constants.
+    pub cdb: Vec<CdbType>,
+    /// The bytes after the closing zero: the container's `0x19` in every save
+    /// we have.
+    pub trailer: Vec<u8>,
+}
+
+impl NativeStream {
+    /// The stream of a game that has never been saved, for a base to patch: the system block of the
+    /// build at its first frame, a sentinel map (id `-1`, which no game map
+    /// shares, so the first patch rebuilds the map), the hero and the five
+    /// followers at rest, zeroed variable banks, and no pictures or database
+    /// types. `encoding` is the game's text encoding, the one every string
+    /// of the stream is in.
+    ///
+    /// `custom_banks` are the capacities the game's system database declares
+    /// for the ten variable banks (its types 14 to 23); when it gives at least
+    /// ten, the first ten size the banks (a bank holds at least one number),
+    /// else the build's own sizes stand.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::Malformed`] if a template of the layout does not read as
+    /// the record it stands for.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one linear construction of a new save's blocks, mostly the per-layout tables and the literal fields of each block"
+    )]
+    pub fn fresh(
+        layout: StateLayout,
+        encoding: WolfEncoding,
+        custom_banks: Option<&[usize]>,
+    ) -> Result<Self, StateError> {
+        let (system, mut banks, words_1eb0) = match layout {
+            StateLayout::Version200 => (
+                V200_SYSTEM,
+                vec![49, 4, 1, 1, 1, 1, 1, 1, 2, 49],
+                [0, 0, 0, 0, 100, 100, 0, 0, 0, 0, 100],
+            ),
+            StateLayout::Version300Utf8 => (
+                V300_UTF8_SYSTEM,
+                vec![999, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+                [0, 0, 0, 0, 100, 100, 0, 0, 0, 0, 100],
+            ),
+            StateLayout::Version224 => (
+                V224_SYSTEM,
+                vec![18, 4, 5, 4, 1, 1, 1, 1, 1, 10],
+                [160, 160, 120, 120, 100, 100, 10, 0, 160, 120, 100],
+            ),
+            StateLayout::Version300 => (
+                V300_SYSTEM,
+                vec![18, 4, 5, 4, 1, 1, 1, 1, 1, 10],
+                [160, 160, 120, 120, 100, 100, 10, 0, 160, 120, 100],
+            ),
+        };
+        if let Some(declared) = custom_banks.and_then(|banks| banks.first_chunk::<10>()) {
+            banks = declared.iter().map(|&n| n.max(1)).collect();
+        }
+        let v200 = layout == StateLayout::Version200;
+        let mut reader = StateReader::new(system, layout);
+        let system = if v200 {
+            reader.v200_system()?
+        } else {
+            reader.system_block()?
+        };
+        if !reader.rest.is_empty() {
+            return Err(StateError::Malformed);
+        }
+        let empty = || RawText::from_text("", encoding);
+        let fresh_raw = |name, bytes: Vec<u8>| Raw {
+            name,
+            bytes,
+            text: false,
+        };
+        let map = MapRecord {
+            id: -1,
+            camera: (0, 0),
+            size: (0, 0, if v200 { V200_LAYERS } else { 0 }),
+            tiles: Vec::new(),
+            tiles_from_map_file: false,
+            tileset_chip: empty(),
+            autotile_chips: vec![empty(); if v200 { V200_AUTOTILES } else { AUTOTILE_CHIPS }],
+            tag_table: Vec::new(),
+            events: Vec::new(),
+            raw_1eb0: fresh_raw(
+                if v200 {
+                    V200_WORDS_RUN
+                } else {
+                    "+0x1eb0 … +0x1ed8"
+                },
+                words_1eb0
+                    .iter()
+                    .flat_map(|w: &i32| w.to_le_bytes())
+                    .collect(),
+            ),
+            raw_1e98: fresh_raw(
+                if v200 {
+                    V200_VECTOR_RUN
+                } else {
+                    "+0x1e98 vector"
+                },
+                vec![0; 4],
+            ),
+        };
+        let flag_block = if layout.has_extended_characters() {
+            FRESH_FLAG_BLOCK.to_vec()
+        } else {
+            Vec::new()
+        };
+        let character = |id, pattern| {
+            if v200 {
+                Character::fresh_v200(id, encoding, pattern)
+            } else {
+                Character::fresh(id, layout, encoding, pattern, &flag_block)
+            }
+        };
+        let hero = character(HERO_ID, [1, 0, 0, 0]);
+        let followers = (0..FRESH_FOLLOWERS)
+            .map(|n| character(FOLLOWER_FIRST_ID.saturating_sub(n), [1, 0, 0, 1]))
+            .collect();
+        let hero_block = HeroBlock {
+            hero,
+            followers,
+            raw_251_bc: fresh_raw("+0x251 +0xbc", vec![0; 2]),
+            raw_128: fresh_raw(
+                "+0x128 vector",
+                FRESH_VECTOR_128
+                    .to_le_bytes()
+                    .into_iter()
+                    .chain((0..FRESH_VECTOR_128).flat_map(|_| [0u8; 4]))
+                    .collect(),
+            ),
+            // The `0x7D` party has no pair lists.
+            raw_188_194: fresh_raw(
+                "+0x188 +0x194 pairs",
+                if v200 { Vec::new() } else { vec![0; 4] },
+            ),
+        };
+        Ok(Self {
+            layout,
+            header_maps: HeaderMaps::default(),
+            map,
+            system,
+            variables: VariableBlock {
+                token: FRESH_TOKEN,
+                map_selves: Vec::new(),
+                banks: banks.into_iter().map(|n| vec![0; n]).collect(),
+                strings: Vec::new(),
+                common_ints: Vec::new(),
+                common_strings: Vec::new(),
+                keyed: Vec::new(),
+            },
+            hero_block,
+            pictures: Vec::new(),
+            list: Vec::new(),
+            cdb: Vec::new(),
+            trailer: vec![CONTAINER_TRAILER],
+        })
+    }
+
+    /// Reads `state` as a stream of `layout`: the whole of it, to the closing
+    /// zero byte.
+    pub fn parse(state: &[u8], layout: StateLayout) -> Result<Self, StateError> {
+        let mut reader = StateReader::new(state, layout);
+        let head = reader.head()?;
+        reader.finish(head)
+    }
+
+    /// The stream as bytes: the bytes [`Self::parse`] read, when nothing was
+    /// changed.
+    pub fn write(&self) -> Vec<u8> {
+        let mut w = StreamWriter::new(false);
+        self.write_to(&mut w);
+        w.out
+    }
+
+    /// The stream of the `0x7D` layout: seven records in a row,
+    /// without the header maps and the record list of the later layouts.
+    ///
+    /// 1. the map, its events inside it;
+    /// 2. the system block;
+    /// 3. the variable store, which ends with the common strings;
+    /// 4. the party: the hero, the followers, two bytes and the
+    ///    vector of 100 words;
+    /// 5. the pictures;
+    /// 6. the changeable database, behind the marker `0x6f`;
+    /// 7. the audio loop channel: one zero byte.
+    ///
+    /// The closing `0x19` of the container is the trailer.
+    fn write_0x7d(&self, w: &mut StreamWriter) {
+        self.map.write_0x7d(w);
+        self.system.write(w);
+        self.variables.write(w, self.layout);
+        self.hero_block.hero.write_0x7d(w);
+        w.count(self.hero_block.followers.len());
+        for follower in &self.hero_block.followers {
+            follower.write_0x7d(w);
+        }
+        w.raw(&self.hero_block.raw_251_bc);
+        w.raw(&self.hero_block.raw_128);
+        w.i16(i16::try_from(self.pictures.len()).unwrap_or(i16::MAX));
+        for picture in &self.pictures {
+            picture.write(w, self.layout);
+        }
+        w.u8(TAIL_MARKER);
+        w.count(self.cdb.len());
+        for ty in &self.cdb {
+            ty.write(w);
+        }
+        w.u8(0);
+        w.bytes(&self.trailer);
+    }
+
+    fn write_to(&self, w: &mut StreamWriter) {
+        if self.layout == StateLayout::Version200 {
+            return self.write_0x7d(w);
+        }
+        self.header_maps.write(w);
+        self.map.write(w);
+        self.system.write(w);
+        self.variables.write(w, self.layout);
+        self.hero_block.hero.write(w);
+        w.count(self.hero_block.followers.len());
+        for follower in &self.hero_block.followers {
+            follower.write(w);
+        }
+        w.raw(&self.hero_block.raw_251_bc);
+        w.raw(&self.hero_block.raw_128);
+        w.raw(&self.hero_block.raw_188_194);
+        w.i16(i16::try_from(self.pictures.len()).unwrap_or(i16::MAX));
+        for picture in &self.pictures {
+            picture.write(w, self.layout);
+        }
+        w.count(self.list.len());
+        for entry in &self.list {
+            w.text32(&entry.name);
+            w.words(&entry.words);
+        }
+        w.u8(TAIL_MARKER);
+        w.count(self.cdb.len());
+        for ty in &self.cdb {
+            ty.write(w);
+        }
+        w.u8(0);
+        w.bytes(&self.trailer);
+    }
+}
+
+impl NativeStream {
+    /// The names of the fields in which `other` differs from this stream,
+    /// for a report: a section's field, or a character's run named by its
+    /// object offsets. Never the bytes themselves, which may be game text.
+    pub fn differences(&self, other: &Self) -> Vec<String> {
+        let (a, b) = (self, other);
+        let mut out = Vec::new();
+        let mut field = |name: &str, same: bool| {
+            if !same {
+                out.push(name.to_owned());
+            }
+        };
+        field("layout", a.layout == b.layout);
+        field("header maps", a.header_maps == b.header_maps);
+        field("map id", a.map.id == b.map.id);
+        field("camera", a.map.camera == b.map.camera);
+        field("map size", a.map.size == b.map.size);
+        field(
+            "tiles",
+            a.map.tiles == b.map.tiles && a.map.tiles_from_map_file == b.map.tiles_from_map_file,
+        );
+        field("tileset chip", a.map.tileset_chip == b.map.tileset_chip);
+        field(
+            "auto-tile chips",
+            a.map.autotile_chips == b.map.autotile_chips,
+        );
+        field("tag table", a.map.tag_table == b.map.tag_table);
+        field("map record +0x1eb0", a.map.raw_1eb0 == b.map.raw_1eb0);
+        field("map record +0x1e98", a.map.raw_1e98 == b.map.raw_1e98);
+        let (x, y) = (&a.variables, &b.variables);
+        field("variables: token", x.token == y.token);
+        field(
+            "variables: self variables of maps",
+            x.map_selves == y.map_selves,
+        );
+        field("variables: banks", x.banks == y.banks);
+        field("variables: strings", x.strings == y.strings);
+        field(
+            "variables: common event numbers",
+            x.common_ints == y.common_ints,
+        );
+        field(
+            "variables: common event strings",
+            x.common_strings == y.common_strings,
+        );
+        field("variables: keyed table", x.keyed == y.keyed);
+        field("pictures", a.pictures == b.pictures);
+        field("list", a.list == b.list);
+        field("trailer", a.trailer == b.trailer);
+        field("cdb", a.cdb == b.cdb);
+        field(
+            "followers",
+            a.hero_block.followers == b.hero_block.followers,
+        );
+        field(
+            "hero block rest",
+            a.hero_block.raw_251_bc == b.hero_block.raw_251_bc
+                && a.hero_block.raw_128 == b.hero_block.raw_128
+                && a.hero_block.raw_188_194 == b.hero_block.raw_188_194,
+        );
+        if a.map.events.len() == b.map.events.len() {
+            for (x, y) in a.map.events.iter().zip(&b.map.events) {
+                let what = format!("event {}", x.character.id);
+                piece_differences(
+                    &what,
+                    &x.character.pieces(),
+                    &y.character.pieces(),
+                    &mut out,
+                );
+                if x.tail != y.tail {
+                    out.push(format!("{what}: tail"));
+                }
+            }
+        } else {
+            out.push("event count".into());
+        }
+        piece_differences(
+            "hero",
+            &a.hero_block.hero.pieces(),
+            &b.hero_block.hero.pieces(),
+            &mut out,
+        );
+        for (x, y) in a.hero_block.followers.iter().zip(&b.hero_block.followers) {
+            let what = format!("follower {}", x.id);
+            piece_differences(&what, &x.pieces(), &y.pieces(), &mut out);
+        }
+        piece_differences("system", &a.system.pieces(), &b.system.pieces(), &mut out);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests;

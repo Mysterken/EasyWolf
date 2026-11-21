@@ -1,0 +1,516 @@
+//! The picture records and the common-database type records of the stream, with the
+//! color word conversions.
+
+use super::*;
+
+impl CdbType {
+    /// The type as the database parser decodes it, its strings read in
+    /// `encoding`.
+    pub fn decode(&self, encoding: WolfEncoding) -> DbTypeDat {
+        DbTypeDat {
+            name_source: self.unknown1,
+            fields_size: u32::try_from(self.index_infos.len()).unwrap_or(u32::MAX),
+            index_infos: self.index_infos.clone(),
+            rows: self
+                .rows
+                .iter()
+                .map(|row| DbRawDataRow {
+                    int_values: row.ints.clone(),
+                    string_values: row
+                        .strings
+                        .iter()
+                        .map(|s| WolfString::decode(&s.0, encoding))
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The word of `raw_effects_50`. Game.exe fills it with the
+/// 0-based bytecode command line of the event that showed the picture, the
+/// last word of its debug caller tuple (map, map event, common event, line); the draw order ignores it, which
+/// sorts by `(z_order, id)` only.
+///
+/// The engine does not record the caller, so it keeps the picture's rank
+/// among the pictures shown here, which is all a load needs to restore the
+/// relative order the pictures were shown in.
+pub(super) const SHOW_ORDER_WORD: usize = 17;
+
+impl Picture {
+    /// The anchor code (in the `0x7D` layout): the `i16`
+    /// at bytes `2..4` of [`Self::raw_310_311_300`]; `0` if the run is short.
+    pub fn anchor_code(&self) -> i16 {
+        match self.raw_310_311_300.bytes.get(2..4) {
+            Some(&[lo, hi]) => i16::from_le_bytes([lo, hi]),
+            _ => 0,
+        }
+    }
+
+    /// Sets the anchor code, leaving the other bytes of the run as stored.
+    pub fn set_anchor_code(&mut self, code: i16) {
+        if let Some(slot) = self.raw_310_311_300.bytes.get_mut(2..4) {
+            slot.copy_from_slice(&code.to_le_bytes());
+        }
+    }
+
+    /// Whether the picture is drawn in map coordinates ("link to scroll"): the first byte of
+    /// [`Self::raw_2fe_2ff`] (in the `0x7D` layout). `false` if the run is
+    /// short.
+    pub fn link_to_scroll(&self) -> bool {
+        self.raw_2fe_2ff.bytes.first().copied().unwrap_or(0) != 0
+    }
+
+    /// Sets [`Self::link_to_scroll`], leaving the second byte of the run as stored. A run
+    /// shorter than two bytes is first padded with zeros.
+    pub fn set_link_to_scroll(&mut self, linked: bool) {
+        let bytes = &mut self.raw_2fe_2ff.bytes;
+        if bytes.len() < 2 {
+            bytes.resize(2, 0);
+        }
+        if let Some(flag) = bytes.first_mut() {
+            *flag = u8::from(linked);
+        }
+    }
+
+    /// A picture of the `0x7D` layout: what is decoded of it, and the rest of
+    /// the record as it was stored.
+    pub(super) fn v200(
+        id: i32,
+        raw_310_311_300: Raw,
+        [is_text, is_window]: [u8; 2],
+        text: RawText,
+        raw_7d_rest: Raw,
+    ) -> Self {
+        let none = |name| Raw {
+            name,
+            bytes: Vec::new(),
+            text: false,
+        };
+        let word = |at: usize| {
+            raw_7d_rest
+                .bytes
+                .get(at..at.saturating_add(4))
+                .and_then(|b| <[u8; 4]>::try_from(b).ok())
+                .map_or(0, i32::from_le_bytes)
+        };
+        let (x, y) = (word(0), word(4));
+        let (zoom_w, zoom_h) = (word(36), word(40));
+        let mut corners = [0; 16];
+        for (i, corner) in corners.iter_mut().take(8).enumerate() {
+            *corner = word(V200_CORNERS_AT.saturating_add(i.saturating_mul(4)));
+        }
+        let (head, tail) = corners.split_at_mut(8);
+        tail.copy_from_slice(head);
+        let raw_2fe_2ff = Raw {
+            name: "+0x2fe +0x2ff",
+            bytes: raw_7d_rest
+                .bytes
+                .get(V200_FLAGS_AT..V200_FLAGS_AT.saturating_add(2))
+                .map(<[u8]>::to_vec)
+                .unwrap_or_default(),
+            text: false,
+        };
+        let transform = raw_7d_rest
+            .bytes
+            .get(V200_FLAGS_AT.saturating_add(2))
+            .copied()
+            .unwrap_or(0);
+        Self {
+            id,
+            raw_310_311_300,
+            is_text,
+            is_window,
+            text,
+            position: [x, y, x, y],
+            window_size: (word(8), word(12)),
+            pattern: word(16),
+            opacity: word(20),
+            opacity_start: word(20),
+            word_1f8: word(24),
+            frames_remaining: word(28),
+            duration: word(32),
+            zoom: [zoom_w, zoom_h, zoom_w, zoom_h],
+            angle: word(44),
+            angle_start: word(44),
+            raw_240_effects: none("+0x240 … +0x254, colors, command 290 state"),
+            raw_2fe_2ff,
+            transform,
+            corners,
+            raw_effects_50: none("+0x3f8 … +0x4d4 effect and shape words"),
+            raw_4e0: none("+0x4e0 vector of vectors"),
+            raw_52c_548: none("+0x52c +0x530 +0x538 +0x53c +0x540 +0x544 +0x548"),
+            z_order: 0,
+            raw_564: none("+0x564"),
+            raw_flag_37c: none("trailing flag +0x37c …"),
+            raw_7d_rest,
+        }
+    }
+
+    /// The word, which this engine stores as the rank the picture
+    /// was shown at among the pictures of the save (0 for the first shown);
+    /// Game.exe's own value is a caller line number, debug metadata only (see
+    /// `SHOW_ORDER_WORD`). `None` when the effect run is short.
+    pub fn show_order(&self) -> Option<i32> {
+        let at = SHOW_ORDER_WORD * 4;
+        let word = self.raw_effects_50.bytes.get(at..at + 4)?;
+        Some(i32::from_le_bytes(word.try_into().ok()?))
+    }
+
+    /// Sets [`Self::show_order`]; nothing changes when the effect run is
+    /// short.
+    pub fn set_show_order(&mut self, order: i32) {
+        let at = SHOW_ORDER_WORD * 4;
+        if let Some(word) = self.raw_effects_50.bytes.get_mut(at..at + 4) {
+            word.copy_from_slice(&order.to_le_bytes());
+        }
+    }
+
+    /// The six color words `[r, g, b]` start then target: `raw_240_effects[0..24]`, or
+    /// `raw_7d_rest[48..72]` in the `0x7D` layout (which keeps no `raw_240_effects`).
+    pub(super) fn color_words(&self) -> Option<&[u8]> {
+        if self.raw_240_effects.bytes.is_empty() {
+            self.raw_7d_rest
+                .bytes
+                .get(V200_COLOR_AT..V200_COLOR_AT.saturating_add(COLOR_BYTES))
+        } else {
+            self.raw_240_effects.bytes.get(..COLOR_BYTES)
+        }
+    }
+
+    /// Mutable [`Self::color_words`].
+    pub(super) fn color_words_mut(&mut self) -> Option<&mut [u8]> {
+        if self.raw_240_effects.bytes.is_empty() {
+            self.raw_7d_rest
+                .bytes
+                .get_mut(V200_COLOR_AT..V200_COLOR_AT.saturating_add(COLOR_BYTES))
+        } else {
+            self.raw_240_effects.bytes.get_mut(..COLOR_BYTES)
+        }
+    }
+
+    /// The picture's tint as Red, Green and Blue percentages (`0..=200`, untinted is 100),
+    /// read from the target half of the stored color pair: `trunc(stored / 2.55 + 0.5 + 100)`.
+    /// An absent or short run reads as untinted.
+    pub fn rgb_color(&self) -> [i32; 3] {
+        let mut color = [UNTINTED_PERCENT; 3];
+        if let Some(words) = self.color_words() {
+            let (chunks, _) = words.as_chunks::<4>();
+            for (percent, word) in color.iter_mut().zip(chunks.iter().skip(3)) {
+                *percent = stored_to_percent(i32::from_le_bytes(*word));
+            }
+        }
+        color
+    }
+
+    /// Sets [`Self::rgb_color`]: both the start and the target half of the stored pair are
+    /// written, as an idle picture holds them. Nothing changes when the run is absent.
+    pub fn set_rgb_color(&mut self, color: [i32; 3]) {
+        if let Some(words) = self.color_words_mut() {
+            let stored = color.map(percent_to_stored);
+            let (chunks, _) = words.as_chunks_mut::<4>();
+            for (slot, value) in chunks.iter_mut().zip(stored.into_iter().cycle()) {
+                slot.copy_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
+
+    /// The `0x7D` record's bytes after the text: the stored run with the decoded fields
+    /// written over it, the rest as it was stored.
+    pub(super) fn v200_rest(&self) -> Raw {
+        let mut rest = self.raw_7d_rest.clone();
+        let mut put = |at: usize, value: i32| {
+            if let Some(slot) = rest.bytes.get_mut(at..at.saturating_add(4)) {
+                slot.copy_from_slice(&value.to_le_bytes());
+            }
+        };
+        put(0, self.position[0]);
+        put(4, self.position[1]);
+        put(8, self.window_size.0);
+        put(12, self.window_size.1);
+        put(16, self.pattern);
+        put(20, self.opacity);
+        put(24, self.word_1f8);
+        put(28, self.frames_remaining);
+        put(32, self.duration);
+        put(36, self.zoom[0]);
+        put(40, self.zoom[1]);
+        put(44, self.angle);
+        for (i, &corner) in self.corners.iter().take(8).enumerate() {
+            put(V200_CORNERS_AT.saturating_add(i.saturating_mul(4)), corner);
+        }
+        if let Some(slot) = rest
+            .bytes
+            .get_mut(V200_FLAGS_AT..V200_FLAGS_AT.saturating_add(2))
+            && self.raw_2fe_2ff.bytes.len() == 2
+        {
+            slot.copy_from_slice(&self.raw_2fe_2ff.bytes);
+        }
+        if let Some(slot) = rest.bytes.get_mut(V200_FLAGS_AT.saturating_add(2)) {
+            *slot = self.transform;
+        }
+        rest
+    }
+
+    /// The picture as the stream stores it in `layout`.
+    pub fn record(&self, layout: StateLayout) -> Vec<u8> {
+        let mut w = StreamWriter::new(false);
+        self.write(&mut w, layout);
+        w.out
+    }
+
+    /// The picture a stream record of `layout` holds; the record must be
+    /// the whole of `bytes`.
+    pub fn from_record(bytes: &[u8], layout: StateLayout) -> Result<Self, StateError> {
+        let mut reader = StateReader::new(bytes, layout);
+        let picture = reader.picture()?;
+        if reader.rest.is_empty() {
+            Ok(picture)
+        } else {
+            Err(StateError::Malformed)
+        }
+    }
+
+    pub(super) fn write(&self, w: &mut StreamWriter, layout: StateLayout) {
+        w.i32(self.id);
+        w.raw(&self.raw_310_311_300);
+        w.u8(self.is_text);
+        w.u8(self.is_window);
+        if layout == StateLayout::Version200 {
+            w.text16(&self.text);
+            w.raw(&self.v200_rest());
+            return;
+        }
+        if layout == StateLayout::Version300 {
+            w.text32(&self.text);
+        } else {
+            w.text16(&self.text);
+        }
+        w.words(&self.position);
+        w.i32(self.window_size.0);
+        w.i32(self.window_size.1);
+        w.i32(self.pattern);
+        w.i32(self.opacity);
+        w.i32(self.opacity_start);
+        w.i32(self.word_1f8);
+        w.i32(self.frames_remaining);
+        w.i32(self.duration);
+        w.words(&self.zoom);
+        w.i32(self.angle);
+        w.i32(self.angle_start);
+        w.raw(&self.raw_240_effects);
+        w.raw(&self.raw_2fe_2ff);
+        w.u8(self.transform);
+        w.words(&self.corners);
+        w.raw(&self.raw_effects_50);
+        w.raw(&self.raw_4e0);
+        w.raw(&self.raw_52c_548);
+        w.i32(self.z_order);
+        w.raw(&self.raw_564);
+        w.raw(&self.raw_flag_37c);
+    }
+}
+
+impl CdbType {
+    pub(super) fn write(&self, w: &mut StreamWriter) {
+        w.bytes(&DATABASE_TYPE_SEPARATOR);
+        w.u32(self.unknown1);
+        w.count(self.index_infos.len());
+        if let Some(unknown2) = &self.unknown2 {
+            w.text32(unknown2);
+        }
+        for &info in &self.index_infos {
+            w.u32(info);
+        }
+        w.count(self.rows.len());
+        for row in &self.rows {
+            w.words(&row.ints);
+            for string in &row.strings {
+                w.text32(string);
+            }
+        }
+    }
+}
+
+/// Game.exe's factor from a channel percent step to the `-255..=255` stored scale.
+pub(super) const COLOR_SCALE: f64 = 2.55;
+
+/// A channel percent without tint.
+pub(super) const UNTINTED_PERCENT: i32 = 100;
+
+/// The six color words (start then target, `[r, g, b]` each) in bytes.
+pub(super) const COLOR_BYTES: usize = 24;
+
+/// Where the color words start in the `0x7D` record after the text.
+pub(super) const V200_COLOR_AT: usize = 48;
+
+/// The percent `stored` stands for: `trunc(stored / 2.55 + 0.5 + 100)`.
+pub(super) fn stored_to_percent(stored: i32) -> i32 {
+    let percent = f64::from(stored) / COLOR_SCALE + 100.5;
+    // `as` from a float truncates and saturates, which is the intent.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a float-to-int `as` saturates and maps NaN to 0, which is the `cvttsd2si` truncation"
+    )]
+    let truncated = percent.trunc() as i32;
+    truncated
+}
+
+/// The stored word of an idle picture's `percent`: `round((percent - 100) × 2.55)`.
+pub(super) fn percent_to_stored(percent: i32) -> i32 {
+    let steps = f64::from(percent.saturating_sub(UNTINTED_PERCENT));
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a float-to-int `as` saturates and maps NaN to 0; the value is rounded already"
+    )]
+    let stored = (steps * COLOR_SCALE).round() as i32;
+    stored
+}
+
+impl<'a> StateReader<'a> {
+    /// A picture record, as each build writes it.
+    pub(super) fn picture(&mut self) -> Result<Picture, StateError> {
+        let id = self.i32()?;
+        let raw_310_311_300 = self.raw("+0x310 +0x311 +0x300", 2 + 2)?;
+        let is_text = self.u8()?;
+        let is_window = self.u8()?;
+        if self.layout == StateLayout::Version200 {
+            let text = self.text16()?;
+            let rest = self.raw(V200_PICTURE_RUN, V200_PICTURE_REST)?;
+            return Ok(Picture::v200(
+                id,
+                raw_310_311_300,
+                [is_text, is_window],
+                text,
+                rest,
+            ));
+        }
+        let text = if self.layout == StateLayout::Version300 {
+            self.text32()?
+        } else {
+            self.text16()?
+        };
+        let position = self.words()?;
+        let [
+            window_w,
+            window_h,
+            pattern,
+            opacity,
+            opacity_start,
+            word_1f8,
+            frames_remaining,
+            duration,
+        ] = self.words()?;
+        let zoom = self.words()?;
+        let [angle, angle_start] = self.words()?;
+        let raw_240_effects = self.raw(
+            "+0x240 … +0x254, colors, command 290 state",
+            4 * (6 + 10 + 8),
+        )?;
+        let raw_2fe_2ff = self.raw("+0x2fe +0x2ff", 2)?;
+        let transform = self.u8()?;
+        let corners = self.words()?;
+        let raw_effects_50 = self.raw("+0x3f8 … +0x4d4 effect and shape words", 4 * 50)?;
+        let raw_4e0 = self.capture("+0x4e0 vector of vectors", false, |r| {
+            for _ in 0..r.count()? {
+                r.skip_vec32()?;
+            }
+            Ok(())
+        })?;
+        let raw_52c_548 = self.raw("+0x52c +0x530 +0x538 +0x53c +0x540 +0x544 +0x548", 4 * 7)?;
+        let z_order = self.i32()?;
+        let raw_564 = self.raw("+0x564", 4)?;
+        let raw_flag_37c = if self.layout == StateLayout::Version300Utf8 {
+            self.raw("trailing flag +0x37c …", 0)?
+        } else {
+            self.capture("trailing flag +0x37c …", false, |r| {
+                if r.u8()? != 0 {
+                    r.skip_words(13)?;
+                }
+                Ok(())
+            })?
+        };
+        Ok(Picture {
+            id,
+            raw_310_311_300,
+            is_text,
+            is_window,
+            text,
+            position,
+            window_size: (window_w, window_h),
+            pattern,
+            opacity,
+            opacity_start,
+            word_1f8,
+            frames_remaining,
+            duration,
+            zoom,
+            angle,
+            angle_start,
+            raw_240_effects,
+            raw_2fe_2ff,
+            transform,
+            corners,
+            raw_effects_50,
+            raw_4e0,
+            raw_52c_548,
+            z_order,
+            raw_564,
+            raw_flag_37c,
+            raw_7d_rest: self.raw(V200_PICTURE_RUN, 0)?,
+        })
+    }
+
+    /// A type of the changeable database, in the layout of a `CDataBase.dat`
+    /// type. Counts are bounded as the database parser bounds them.
+    pub(super) fn cdb_type(&mut self) -> Result<CdbType, StateError> {
+        if self.take(4)? != DATABASE_TYPE_SEPARATOR {
+            return Err(StateError::Malformed);
+        }
+        let unknown1 = self.u32()?;
+        let fields = self.count()?;
+        if fields > MAX_FIELDS {
+            return Err(StateError::Malformed);
+        }
+        let unknown2 = if unknown1 == DATABASE_STRING_INDICATOR {
+            Some(self.text32()?)
+        } else {
+            None
+        };
+        let index_infos: Vec<u32> = self
+            .words_vec(fields)?
+            .into_iter()
+            .map(i32::cast_unsigned)
+            .collect();
+        let int_count = index_infos
+            .iter()
+            .filter(|&&info| info < FIELD_STRING_BASE)
+            .count();
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "`int_count` counts a subset of `index_infos`, so it is at most its length"
+        )]
+        let string_count = index_infos.len() - int_count;
+        let row_count = self.count()?;
+        if row_count > MAX_ROWS {
+            return Err(StateError::Malformed);
+        }
+        let mut rows = Vec::new();
+        for _ in 0..row_count {
+            let ints = self.words_vec(int_count)?;
+            let mut strings = Vec::new();
+            for _ in 0..string_count {
+                strings.push(self.text32()?);
+            }
+            rows.push(CdbRow { ints, strings });
+        }
+        Ok(CdbType {
+            unknown1,
+            unknown2,
+            index_infos,
+            rows,
+        })
+    }
+}
