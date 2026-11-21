@@ -100,6 +100,11 @@ required-features = ["mem-stats"]
 name = "generate_save_goldens"
 test = true
 
+# The headless frame benchmark (`just bench`): phase percentiles and a parallel picture sweep.
+[[example]]
+name = "bench"
+test = true
+
 [[example]]
 name = "golden_compare"
 test = true

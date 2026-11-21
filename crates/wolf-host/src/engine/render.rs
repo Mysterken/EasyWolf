@@ -408,6 +408,15 @@ impl EngineHost {
     /// [`Self::presentation`], and the pictures from 100,000; last, the
     /// frozen frame of a running transition, over all of it.
     pub fn render(&mut self) {
+        let watch = Stopwatch::start();
+        self.phase_work.scene_prep_us = 0;
+        self.phase_work.ui_us = 0;
+        self.render_frame();
+        self.publish_phases(watch.elapsed_us());
+    }
+
+    /// The frame of [`Self::render`].
+    fn render_frame(&mut self) {
         self.sync_text_variables();
         if self.boot_veil {
             // A load on the first tick restores a scene the player never saw, and the game
@@ -420,7 +429,9 @@ impl EngineHost {
             return;
         }
         if self.render_scene() {
+            let windows = Stopwatch::start();
             self.render_windows();
+            self.phase_work.ui_us = windows.elapsed_us().unwrap_or(0);
             self.render_late_pictures();
             // Every picture of the frame is drawn: the text pictures it did not draw are let go.
             self.text_cache.get_mut().end_frame();
@@ -528,6 +539,7 @@ impl EngineHost {
     /// Draws the map, its characters and the pictures inside the scene, toned, into the game's
     /// frame (or the wide scene of "Extend Map"). Returns the shaken camera and the wide one.
     fn draw_world(&mut self) -> (Camera2D, Option<Camera2D>) {
+        let prep = Stopwatch::start();
         let (shaken, extended_camera) = self.scene_cameras();
         // Last frame's list, emptied, for its allocation.
         let mut entities = recycle(std::mem::take(&mut self.entity_scratch));
@@ -602,6 +614,7 @@ impl EngineHost {
         };
         let zoom = &self.events.world.map_zoom;
         let nominal = (self.framebuffer.width, self.framebuffer.height);
+        let prep_us = prep.elapsed_us().unwrap_or(0);
         draw_scene_frame(
             (&mut self.framebuffer, &mut self.extended_scene),
             &scene,
@@ -618,6 +631,7 @@ impl EngineHost {
             },
         );
         self.entity_scratch = recycle(entities);
+        self.phase_work.scene_prep_us = self.phase_work.scene_prep_us.saturating_add(prep_us);
         (shaken, extended_camera)
     }
 

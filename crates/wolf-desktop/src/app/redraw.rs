@@ -55,8 +55,10 @@ impl DesktopApp {
                 .map(crate::audio::AudioProbe::telemetry),
         );
         let stats = self.host.overlay_stats(detailed);
+        let composed = Instant::now();
         self.session
             .compose_with_host(size.width, size.height, &stats, Some(&self.host));
+        self.host.record_ui_overlay(composed.elapsed());
         let timing = presenter.present(&self.host, self.session.layer());
         if timing.shown {
             if let Some(rendered) = rendered {

@@ -423,6 +423,16 @@ audit-corpus DIR=".targets/woditor_games" *EXTRA:
 test-eras:
     cargo run -p wolf-host --example check_eras
 
+# Plays a game without a window (GAME, default EASYWOLF_DATA_DIR, else the blank project), a render
+# after every tick, and prints the P50/P95/P99/P99.9 latencies of each frame phase the engine
+# measures (VM, scene prep, render, UI) and of the whole frame, then reads and decodes every picture
+# at once on the worker threads. RAYON_NUM_THREADS=1 gives the single-thread figure. EXTRA:
+# --warmup N, --press-every N (press confirm one tick in N).
+[group('audit')]
+[doc('Headless frame benchmark: P50/P95/P99/P99.9 per phase and a parallel picture sweep')]
+bench GAME=game TICKS="600" *EXTRA:
+    {{slot}}cargo run -p wolf-host --release --example bench -- "{{GAME}}" --ticks {{TICKS}} {{EXTRA}}
+
 # Plays 300 ticks (title, menu, first map) of each reference game under .targets/ in a process of its
 # own and checks the heap peak and VmHWM against hard ceilings; a game that is not there is skipped.
 # Exits 1 when one is over. `mem_report` shows where a game's bytes go.

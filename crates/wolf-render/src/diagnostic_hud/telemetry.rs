@@ -21,6 +21,50 @@ pub struct PerfStats {
     pub pacing: Option<PacingHud>,
     /// What the process and the host's caches hold, for hosts that measure it.
     pub memory: Option<MemoryStats>,
+    /// Where the last frame's time went, phase by phase; `None` where the host has no clock.
+    pub phases: Option<PhaseTimes>,
+}
+
+/// Where the last frame's time went, phase by phase, in microseconds, as the engine measures it
+/// around its own work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PhaseTimes {
+    /// The simulation: the ticks of the last step (the event VM, database reads, movement and
+    /// collision, the loads the ticks asked for).
+    pub vm_us: u64,
+    /// The scene's preparation: the cameras, the characters collected with their ground, and the
+    /// scene assembled for the rasterizer.
+    pub scene_prep_us: u64,
+    /// The drawing of the world (map, characters in depth order, panorama, fog) and of the
+    /// pictures, the flash and the transition.
+    pub render_us: u64,
+    /// The message, choice and input windows, and the overlays the front end composes over the
+    /// frame (the settings, the HUD).
+    pub ui_us: u64,
+}
+
+impl PhaseTimes {
+    /// The four phases together.
+    pub fn total_us(self) -> u64 {
+        self.vm_us
+            .saturating_add(self.scene_prep_us)
+            .saturating_add(self.render_us)
+            .saturating_add(self.ui_us)
+    }
+
+    /// `Phases: VM 120us | Prep 15us | Render 640us | UI 80us`.
+    pub(super) fn line(self) -> Line {
+        vec![
+            Span::new(LABEL, "Phases: VM "),
+            Span::new(VALUE, format!("{}us", self.vm_us)),
+            Span::new(LABEL, " | Prep "),
+            Span::new(VALUE, format!("{}us", self.scene_prep_us)),
+            Span::new(LABEL, " | Render "),
+            Span::new(VALUE, format!("{}us", self.render_us)),
+            Span::new(LABEL, " | UI "),
+            Span::new(VALUE, format!("{}us", self.ui_us)),
+        ]
+    }
 }
 
 /// The figures of the overlay's memory line, read by the host when it builds the view.

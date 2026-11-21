@@ -265,6 +265,7 @@ The **Engine** tab is the primary performance, pacing, and host health monitor. 
 | **VM Tick Duration** | `tick: Xus` | `< 2,000 µs` | Monotonic time spent executing bytecode opcodes, physics collisions, and actor moves. |
 | **Rasterize Duration** | `draw: Xus` | `< 1,500 µs` | Time submitting scene-graph primitives and rasterizing tilemaps/sprites to framebuffer. |
 | **Simulation Ticks** | `Ticks: X` | Monotonic counter | Cumulative 60 Hz simulation updates executed since engine boot. |
+| **Frame Phases** | `Phases: VM / Prep / Render / UI` | Sum `< 16,600 µs` | The last frame split by phase, in microseconds: the ticks since the previous frame (VM), scene preparation (cameras, characters, scene assembly), world and picture rendering, and the windows plus the overlays the front end composes (UI). Shown where the engine has a clock (not in the browser). `just bench` prints their percentiles. |
 | **Swapchain Jitter** | `present p95` | `< 16.7 ms` | 95th-percentile swapchain latency with counters for `late > 1ms`, `late > 4ms`, and `double` catch-ups. |
 | **Process Memory** | `Mem: RSS / HWM` | Variable (MB) | Resident Set Size (real mapped RAM) vs High-Water Mark peak lifetime usage. |
 | **GPU Texture Cache** | `Textures: M/Budget` | `≤ 384.0 MB` | Decoded RGBA texture atlas memory; evictions trigger when exceeding LRU budget. |

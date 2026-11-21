@@ -502,8 +502,10 @@ impl ApplicationHandler for MobileApp {
                         self.host.set_pacing(Some(self.pacing.hud()));
                         self.host.set_audio_telemetry(self.audio.telemetry());
                         let stats = self.host.overlay_stats(detailed);
+                        let composing = Instant::now();
                         self.session
                             .compose_with_host(width, height, &stats, Some(&self.host));
+                        self.host.record_ui_overlay(composing.elapsed());
                         let presenting = Instant::now();
                         presenter.present(&self.host, &self.tracker, self.session.layer());
                         let present = presenting.elapsed();

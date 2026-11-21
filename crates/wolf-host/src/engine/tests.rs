@@ -1201,6 +1201,31 @@ fn the_scene_dependencies_are_those_of_the_map_on_screen() {
 }
 
 #[test]
+fn a_render_publishes_the_frame_phases_and_the_ticks_before_it() {
+    let mut host = host_with_a_parallel_event();
+    assert_eq!(host.phase_times(), None, "nothing measured before a render");
+    host.record_ui_overlay(Duration::from_micros(5));
+    assert_eq!(host.phase_times(), None, "no frame to add the overlay to");
+    let began = std::time::Instant::now();
+    for _ in 0..3 {
+        host.step();
+    }
+    host.render();
+    let outside = duration_us(began.elapsed());
+    let phases = host.phase_times().expect("the host build has a clock");
+    assert!(
+        phases.total_us() <= outside,
+        "{phases:?} within {outside}us"
+    );
+    // The overlay a front end composes is the frame's UI too.
+    host.record_ui_overlay(Duration::from_micros(250));
+    assert_eq!(host.phase_times().unwrap().ui_us, phases.ui_us + 250);
+    // The next frame counts its own ticks: none ran since.
+    host.render();
+    assert_eq!(host.phase_times().unwrap().vm_us, 0);
+}
+
+#[test]
 fn entering_a_scene_reads_its_pictures_and_sounds_ahead() {
     use wolf_parsers::{EventCommand, WolfString};
     let mut files = MemoryFiles::new();

@@ -44,12 +44,13 @@ use wolf_render::{
     AudioLevels, AudioStatus, AudioTelemetry, BilinearCache, Camera2D, ChoiceFade, ChoiceLayout,
     ChoiceLook, ChoicePlacement, Color, ContinueIconPlacement, ContinueIconState, ContinueLook,
     CursorLook, CursorPulse, DiagnosticHud, EntryColors, FONT_SLOTS, Fog, FontEngine, FrameBuffer,
-    HudView, InlineImages, MessageOrigin, OverlayCanvas, Panorama, PerfStats, PictureLayer,
-    PictureOrder, PictureSlot, PictureStack, Preedit, RenderEntity, Scene, SceneInsets, Shadow,
-    SheetLayout, StreamProgress, TapRing, TextPictureCache, Texture, TileMapView, WindowSkin,
-    WindowStyle, apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition,
-    choice_image_widths, event_entities_into, message_window_rect, render_choices_with_images,
-    render_key_input_at, render_message, render_scene_stacked, render_scene_with,
+    HudView, InlineImages, MessageOrigin, OverlayCanvas, Panorama, PerfStats, PhaseTimes,
+    PictureLayer, PictureOrder, PictureSlot, PictureStack, Preedit, RenderEntity, Scene,
+    SceneInsets, Shadow, SheetLayout, StreamProgress, TapRing, TextPictureCache, Texture,
+    TileMapView, WindowSkin, WindowStyle, apply_rule_transition, apply_screen_flash,
+    apply_screen_tone, apply_transition, choice_image_widths, event_entities_into,
+    message_window_rect, render_choices_with_images, render_key_input_at, render_message,
+    render_scene_stacked, render_scene_with,
 };
 
 use crate::assets::{
@@ -753,6 +754,9 @@ pub struct EngineHost {
     /// What the overlay shows of the timing, set by [`Self::record_ticks`]
     /// and [`Self::record_draw`].
     perf: PerfStats,
+    /// The phases of the frame being made: the ticks since the last render, then the render's
+    /// own; published to [`Self::perf`] when the render ends.
+    phase_work: PhaseTimes,
     /// How far a streamed game's background download has got, for the
     /// overlay ([`Self::set_stream_progress`]).
     stream: Option<StreamProgress>,
@@ -1088,6 +1092,7 @@ impl EngineHost {
             audio_levels: None,
             soundfont_name: None,
             perf: PerfStats::default(),
+            phase_work: PhaseTimes::default(),
             stream: None,
             perf_window: None,
             frame_generation: next_generation_base(),
@@ -1213,6 +1218,15 @@ impl EngineHost {
         if self.halt_on_protected_data() {
             return;
         }
+        let watch = Stopwatch::start();
+        self.step_ticks();
+        if let Some(spent) = watch.elapsed_us() {
+            self.phase_work.vm_us = self.phase_work.vm_us.saturating_add(spent);
+        }
+    }
+
+    /// The ticks of [`Self::step`].
+    fn step_ticks(&mut self) {
         // For a crash report: the map the player is on.
         wolf_core::crash_context::set_active_map(self.events.map_id);
         self.tick_once();
