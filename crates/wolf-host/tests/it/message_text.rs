@@ -3,7 +3,7 @@
 //! A game that loads its fonts draws its message. A sample that is not installed, or a host without
 //! the game's fonts, is skipped.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use wolf_core::message::display_lines_with;
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
@@ -15,7 +15,7 @@ const SAMPLES: [&str; 2] = ["sample_ja", "sample_en"];
 fn ink_in_lower_rows(sample: &str) -> Option<usize> {
     let data_dir = crate::fixtures::path(&format!("{sample}/Data"))?;
     let files = open_dir_files(&data_dir);
-    let mut host = EngineHost::new(AssetLoader::load_from(Some(Rc::clone(&files))));
+    let mut host = EngineHost::new(AssetLoader::load_from(Some(Arc::clone(&files))));
     host.use_system_fonts();
     host.use_high_res_ui();
     if host.fonts.borrow().loaded_slots().is_empty() {

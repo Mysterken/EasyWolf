@@ -49,6 +49,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wolf_core::find_path::run_find_path;
@@ -539,7 +540,7 @@ impl Rng {
 struct Bot {
     options: Options,
     host: EngineHost,
-    files: Rc<dyn GameFiles>,
+    files: Arc<dyn GameFiles>,
     title: String,
     ticks: u64,
     visits: Vec<MapVisit>,
@@ -583,7 +584,7 @@ struct Bot {
 impl Bot {
     fn new(options: Options) -> Self {
         let files = open_dir_files(&options.data_dir);
-        let loaded = AssetLoader::load_from(Some(Rc::clone(&files)));
+        let loaded = AssetLoader::load_from(Some(Arc::clone(&files)));
         let title = loaded.title.clone();
         let mut host = EngineHost::new(loaded);
         host.use_system_fonts();

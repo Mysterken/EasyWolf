@@ -91,6 +91,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use wolf_core::InputSnapshot;
@@ -246,7 +247,7 @@ fn font_probe(host: &EngineHost) {
 }
 
 /// The files of the game and the font files found beside its `Data` folder.
-type Opened = (Rc<dyn GameFiles>, Vec<Vec<u8>>);
+type Opened = (Arc<dyn GameFiles>, Vec<Vec<u8>>);
 
 fn open_files(
     source: &Source,
@@ -365,7 +366,7 @@ fn run(options: &Options) -> Result<(), String> {
             files.held_bytes()
         }
     };
-    let loaded = AssetLoader::load_from(Some(Rc::clone(&files)));
+    let loaded = AssetLoader::load_from(Some(Arc::clone(&files)));
     run.mark("AssetLoader::load_from");
     let title = loaded.title.clone();
     let mut host = EngineHost::new(loaded);

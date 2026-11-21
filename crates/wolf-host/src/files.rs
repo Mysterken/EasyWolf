@@ -1,13 +1,10 @@
 //! The game's `Data` folder as the engine reads it: a virtual file system,
 //! so hosts without a disk (the browser) serve the same files from memory.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use wolf_parsers::ByteSource;
 #[cfg(not(target_arch = "wasm32"))]
@@ -23,7 +20,12 @@ use crate::refusal::{Refusal, has_wolfx_by_listing, is_wrapped_non_font};
 /// Read-only access to a WOLF `Data` folder. Paths are relative to it and
 /// `/`-separated (`MapData/SampleMapA.mps`); callers normalize the `\` of
 /// WOLF paths first ([`data_path`]).
-pub trait GameFiles: fmt::Debug {
+///
+/// The files are `Send + Sync` and shared as an `Arc<dyn GameFiles>`: a batch of textures or
+/// sounds is read (an archive entry decrypted and unpacked) and decoded on worker threads at
+/// once, each read going through `&self`. A layer that remembers what it found (a folder's
+/// spellings, the files an event wrote) keeps that behind a lock.
+pub trait GameFiles: fmt::Debug + Send + Sync {
     /// The bytes of the file at `path`; `None` when there is none.
     fn read(&self, path: &str) -> Option<Vec<u8>>;
 
@@ -48,7 +50,7 @@ pub trait GameFiles: fmt::Debug {
     /// The file at `path` as a source of bytes read by range, for a file too big to hold
     /// (a `.wolf` archive of a game); `None` when the layer cannot offer one, and the file
     /// is then read whole by [`Self::read`]. A layer on disk offers one without reading the file.
-    fn open_source(&self, _path: &str) -> Option<Rc<dyn ByteSource>> {
+    fn open_source(&self, _path: &str) -> Option<Arc<dyn ByteSource>> {
         None
     }
 
@@ -199,7 +201,7 @@ fn data_rest(file: &str) -> Option<String> {
 #[derive(Debug, Clone)]
 pub struct DiskGameFolder {
     root: PathBuf,
-    data: Option<Rc<dyn GameFiles>>,
+    data: Option<Arc<dyn GameFiles>>,
 }
 
 /// Equal when both read the same root and the same files.
@@ -208,7 +210,7 @@ impl PartialEq for DiskGameFolder {
     fn eq(&self, other: &Self) -> bool {
         self.root == other.root
             && match (&self.data, &other.data) {
-                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                 (None, None) => true,
                 _ => false,
             }
@@ -227,7 +229,7 @@ impl DiskGameFolder {
 
     /// The folder at `root` whose `Data/...` files, when not on disk, come
     /// from `data`.
-    pub fn with_data(root: impl Into<PathBuf>, data: Option<Rc<dyn GameFiles>>) -> Self {
+    pub fn with_data(root: impl Into<PathBuf>, data: Option<Arc<dyn GameFiles>>) -> Self {
         Self {
             root: root.into(),
             data,
@@ -314,15 +316,15 @@ impl wolf_core::StringHost for DiskGameFolder {
 /// game's files. For hosts without a disk and for headless runs.
 #[derive(Debug, Default)]
 pub struct MemoryGameFolder {
-    written: RefCell<HashMap<String, Vec<u8>>>,
-    data: Option<Rc<dyn GameFiles>>,
+    written: RwLock<HashMap<String, Vec<u8>>>,
+    data: Option<Arc<dyn GameFiles>>,
 }
 
 impl MemoryGameFolder {
     /// An empty folder whose `Data/...` files come from `data`.
-    pub fn new(data: Option<Rc<dyn GameFiles>>) -> Self {
+    pub fn new(data: Option<Arc<dyn GameFiles>>) -> Self {
         Self {
-            written: RefCell::default(),
+            written: RwLock::default(),
             data,
         }
     }
@@ -336,7 +338,8 @@ impl MemoryGameFolder {
             format!("{dir}/")
         };
         self.written
-            .borrow()
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
             .keys()
             .filter_map(|path| path.strip_prefix(&prefix))
             .filter_map(|rest| rest.split('/').next())
@@ -348,7 +351,8 @@ impl MemoryGameFolder {
 impl wolf_core::SaveFiles for MemoryGameFolder {
     fn read(&self, file: &str) -> Option<Vec<u8>> {
         self.written
-            .borrow()
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
             .get(&safe_relative_path(file)?)
             .cloned()
     }
@@ -360,7 +364,10 @@ impl wolf_core::SaveFiles for MemoryGameFolder {
         let Some(path) = safe_relative_path(file).filter(|path| !path.is_empty()) else {
             return false;
         };
-        self.written.borrow_mut().insert(path, bytes.to_vec());
+        self.written
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(path, bytes.to_vec());
         true
     }
 
@@ -368,7 +375,7 @@ impl wolf_core::SaveFiles for MemoryGameFolder {
         let Some(dir) = safe_relative_path(dir) else {
             return Vec::new();
         };
-        let written = self.written.borrow();
+        let written = self.written.read().unwrap_or_else(PoisonError::into_inner);
         let mut files: Vec<_> = written
             .keys()
             .filter(|path| {
@@ -548,14 +555,14 @@ pub const BASIC_DATA: &str = "BasicData";
 /// itself when none does, so a game falls back to `BasicData` as Game.exe
 /// does. The game keeps asking for `BasicData/...`; the answers come from the
 /// chosen folder, and its listing names its entries as `BasicData/...`.
-pub fn use_basic_folder(files: Rc<dyn GameFiles>, candidates: &[&str]) -> Rc<dyn GameFiles> {
+pub fn use_basic_folder(files: Arc<dyn GameFiles>, candidates: &[&str]) -> Arc<dyn GameFiles> {
     let chosen = candidates
         .iter()
         .copied()
         .filter(|name| !name.eq_ignore_ascii_case(BASIC_DATA))
         .find(|name| !files.list(&data_path(name)).is_empty());
     match chosen {
-        Some(folder) => Rc::new(BasicFolderFiles {
+        Some(folder) => Arc::new(BasicFolderFiles {
             inner: files,
             folder: data_path(folder).trim_matches('/').to_owned(),
         }),
@@ -567,7 +574,7 @@ pub fn use_basic_folder(files: Rc<dyn GameFiles>, candidates: &[&str]) -> Rc<dyn
 /// files ([`use_basic_folder`]).
 #[derive(Debug)]
 struct BasicFolderFiles {
-    inner: Rc<dyn GameFiles>,
+    inner: Arc<dyn GameFiles>,
     folder: String,
 }
 
@@ -627,7 +634,7 @@ impl GameFiles for BasicFolderFiles {
         )
     }
 
-    fn open_source(&self, path: &str) -> Option<Rc<dyn ByteSource>> {
+    fn open_source(&self, path: &str) -> Option<Arc<dyn ByteSource>> {
         self.inner.open_source(&self.remap(path))
     }
 
@@ -641,7 +648,7 @@ impl GameFiles for BasicFolderFiles {
 /// loose file shadows the same file packed in an archive.
 #[derive(Debug, Default, Clone)]
 pub struct FallbackFiles {
-    layers: Vec<Rc<dyn GameFiles>>,
+    layers: Vec<Arc<dyn GameFiles>>,
     refusal: Option<Refusal>,
 }
 
@@ -652,7 +659,7 @@ impl FallbackFiles {
     }
 
     /// Adds `layer` below the layers already pushed.
-    pub fn push(&mut self, layer: Rc<dyn GameFiles>) {
+    pub fn push(&mut self, layer: Arc<dyn GameFiles>) {
         self.layers.push(layer);
     }
 
@@ -669,13 +676,13 @@ impl FallbackFiles {
         let name = path.to_string_lossy();
         // The archive stays on disk: its table is read now, a file's bytes when it is used.
         match FileSource::open(path) {
-            Ok(source) => self.mounted(&name, registry.mount_source(&name, Rc::new(source))),
+            Ok(source) => self.mounted(&name, registry.mount_source(&name, Arc::new(source))),
             Err(error) => eprintln!("skipped archive {}: {error}", path.display()),
         }
     }
 
     /// Notes what mounting a container did, warning of what could not be read.
-    fn mounted(&mut self, name: &str, mounted: Result<Rc<dyn GameFiles>, ContainerError>) {
+    fn mounted(&mut self, name: &str, mounted: Result<Arc<dyn GameFiles>, ContainerError>) {
         match mounted {
             Ok(layer) => self.push(layer),
             Err(ContainerError::Refused(refusal)) => {
@@ -723,7 +730,7 @@ impl GameFiles for FallbackFiles {
 /// Whether a layer of `layers` has a protected name ([`GameFiles::has_protected_name`]): each
 /// layer is asked on its own, and only one that cannot say is walked by its listings, so that a
 /// layer that knows its names is never listed folder by folder and file by file.
-fn layers_have_protected_name(layers: &[Rc<dyn GameFiles>]) -> bool {
+fn layers_have_protected_name(layers: &[Arc<dyn GameFiles>]) -> bool {
     layers.iter().any(|layer| {
         layer
             .has_protected_name()
@@ -748,23 +755,28 @@ fn layers_have_protected_name(layers: &[Rc<dyn GameFiles>]) -> bool {
 /// so a game with no layer holding a file reads that file as before.
 #[derive(Debug)]
 pub struct LayeredFiles {
-    layers: Vec<Rc<dyn GameFiles>>,
+    layers: Vec<Arc<dyn GameFiles>>,
     /// Per layer: the lower-case path of an entry its listings showed and the path as that layer
     /// spells it.
-    spellings: RefCell<Vec<HashMap<String, String>>>,
+    spellings: Mutex<Vec<HashMap<String, String>>>,
 }
 
 impl LayeredFiles {
     /// The layers, topmost first.
-    pub fn new(layers: Vec<Rc<dyn GameFiles>>) -> Self {
-        let spellings = RefCell::new(vec![HashMap::new(); layers.len()]);
+    pub fn new(layers: Vec<Arc<dyn GameFiles>>) -> Self {
+        let spellings = Mutex::new(vec![HashMap::new(); layers.len()]);
         Self { layers, spellings }
     }
 
     /// How layer `at` spells the path whose lower case is `lower`, when a listing of it showed
     /// that spelling.
     fn spelling(&self, at: usize, lower: &str) -> Option<String> {
-        self.spellings.borrow().get(at)?.get(lower).cloned()
+        self.spellings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(at)?
+            .get(lower)
+            .cloned()
     }
 }
 
@@ -806,7 +818,10 @@ impl GameFiles for LayeredFiles {
         let dir = dir.trim_end_matches('/');
         let mut seen: HashSet<String> = HashSet::new();
         let mut entries: Vec<String> = Vec::new();
-        let mut spellings = self.spellings.borrow_mut();
+        let mut spellings = self
+            .spellings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         for (at, layer) in self.layers.iter().enumerate() {
             let own_dir = spellings[at]
                 .get(&dir.to_lowercase())
@@ -850,16 +865,16 @@ pub(crate) const ARCHIVE_EXTENSION: &str = ".wolf";
 pub fn open_memory_files_with(
     memory: MemoryFiles,
     registry: &ContainerRegistry,
-) -> Rc<dyn GameFiles> {
-    open_shared_memory_files_with(Rc::new(memory), registry)
+) -> Arc<dyn GameFiles> {
+    open_shared_memory_files_with(Arc::new(memory), registry)
 }
 
 /// [`open_memory_files_with`] for files that stay shared, so that the same
 /// files can be opened again when the registry's game passphrase changes.
 pub fn open_shared_memory_files_with(
-    memory: Rc<MemoryFiles>,
+    memory: Arc<MemoryFiles>,
     registry: &ContainerRegistry,
-) -> Rc<dyn GameFiles> {
+) -> Arc<dyn GameFiles> {
     let archives: Vec<String> = memory
         .files
         .keys()
@@ -873,7 +888,7 @@ pub fn open_shared_memory_files_with(
 }
 
 /// [`open_memory_files_with`] for the built-in containers.
-pub fn open_memory_files(memory: MemoryFiles) -> Rc<dyn GameFiles> {
+pub fn open_memory_files(memory: MemoryFiles) -> Arc<dyn GameFiles> {
     open_memory_files_with(memory, &ContainerRegistry::builtin())
 }
 
@@ -882,9 +897,9 @@ pub fn open_memory_files(memory: MemoryFiles) -> Rc<dyn GameFiles> {
 /// files that are listed but not held in a map, such as the APK's assets.
 /// `files` itself when it has none.
 pub fn mount_archives_with(
-    files: Rc<dyn GameFiles>,
+    files: Arc<dyn GameFiles>,
     registry: &ContainerRegistry,
-) -> Rc<dyn GameFiles> {
+) -> Arc<dyn GameFiles> {
     let archives: Vec<String> = files
         .list("")
         .into_iter()
@@ -897,16 +912,16 @@ pub fn mount_archives_with(
 }
 
 /// [`mount_archives_with`] for the built-in containers.
-pub fn mount_archives(files: Rc<dyn GameFiles>) -> Rc<dyn GameFiles> {
+pub fn mount_archives(files: Arc<dyn GameFiles>) -> Arc<dyn GameFiles> {
     mount_archives_with(files, &ContainerRegistry::builtin())
 }
 
 /// `base` with the containers at `paths` of it mounted below.
 pub(crate) fn layer_archives(
-    base: Rc<dyn GameFiles>,
+    base: Arc<dyn GameFiles>,
     paths: &[String],
     registry: &ContainerRegistry,
-) -> Rc<dyn GameFiles> {
+) -> Arc<dyn GameFiles> {
     let mut files = FallbackFiles::new();
     files.push(base.clone());
     for path in paths {
@@ -920,7 +935,7 @@ pub(crate) fn layer_archives(
         };
         files.mounted(path, registry.mount(path, bytes));
     }
-    Rc::new(files)
+    Arc::new(files)
 }
 
 /// A `Data` directory on disk.
@@ -1141,7 +1156,7 @@ impl GameFiles for DirFiles {
 
     /// The open file, found as [`DirFiles::read`] finds it; a path that steps out of the folder
     /// is not offered.
-    fn open_source(&self, path: &str) -> Option<Rc<dyn ByteSource>> {
+    fn open_source(&self, path: &str) -> Option<Arc<dyn ByteSource>> {
         let path = path.trim_start_matches('/');
         let inside = !path
             .split('/')
@@ -1150,7 +1165,7 @@ impl GameFiles for DirFiles {
             .then(|| FileSource::open(&self.root.join(path)).ok())
             .flatten();
         let source = exact.or_else(|| FileSource::open(&self.resolve(path)?).ok())?;
-        Some(Rc::new(source))
+        Some(Arc::new(source))
     }
 
     /// Sorted, so the choice among them is deterministic (`read_dir` order
@@ -1219,7 +1234,7 @@ impl GameFiles for DirFiles {
 /// name, so `SE.wolf` is `SE/…`. A container that cannot be read is skipped
 /// with a warning.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn open_dir_files_with(data_dir: &Path, registry: &ContainerRegistry) -> Rc<dyn GameFiles> {
+pub fn open_dir_files_with(data_dir: &Path, registry: &ContainerRegistry) -> Arc<dyn GameFiles> {
     DirLayers::open(data_dir, registry).files(registry)
 }
 
@@ -1257,8 +1272,8 @@ enum DirContainer {
 }
 
 /// The containers of a `Data` folder with their tables read: what mounting the folder
-/// ([`open_dir_files_with`]) needs besides the loose files, as plain data. It holds no `Rc`, so
-/// the tables can be read on a worker thread and mounted ([`Self::files`]) on the thread that
+/// ([`open_dir_files_with`]) needs besides the loose files, as plain data. It needs no
+/// [`ContainerRegistry`], so the tables can be read on a worker thread and mounted ([`Self::files`]) on the thread that
 /// plays without reading them again; a mount opens each archive file again, which reads nothing.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct DirLayers {
@@ -1310,15 +1325,15 @@ impl DirLayers {
 
     /// The files of the folder: the loose files first, then each container read as a folder.
     /// `registry` opens the containers that are not `.wolf` archives.
-    pub(crate) fn files(&self, registry: &ContainerRegistry) -> Rc<dyn GameFiles> {
+    pub(crate) fn files(&self, registry: &ContainerRegistry) -> Arc<dyn GameFiles> {
         let mut files = FallbackFiles::new();
-        files.push(Rc::new(DirFiles::new(&self.data_dir)));
+        files.push(Arc::new(DirFiles::new(&self.data_dir)));
         for container in &self.containers {
             match container {
                 DirContainer::Wolf { path, archive } => match FileSource::open(path) {
-                    Ok(source) => files.push(Rc::new(WolfArchiveFiles::from_source(
+                    Ok(source) => files.push(Arc::new(WolfArchiveFiles::from_source(
                         archive.clone(),
-                        Rc::new(source),
+                        Arc::new(source),
                         prefix_of_container(&path.to_string_lossy()),
                     ))),
                     Err(error) => eprintln!("skipped archive {}: {error}", path.display()),
@@ -1327,13 +1342,13 @@ impl DirLayers {
                 DirContainer::Refused(refusal) => files.refuse(*refusal),
             }
         }
-        Rc::new(files)
+        Arc::new(files)
     }
 }
 
 /// [`open_dir_files_with`] for the built-in containers.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn open_dir_files(data_dir: &Path) -> Rc<dyn GameFiles> {
+pub fn open_dir_files(data_dir: &Path) -> Arc<dyn GameFiles> {
     open_dir_files_with(data_dir, &ContainerRegistry::builtin())
 }
 
@@ -1361,7 +1376,7 @@ fn push_dir_archives(
 pub fn open_archive_files_with(
     archive: &Path,
     registry: &ContainerRegistry,
-) -> Option<Rc<dyn GameFiles>> {
+) -> Option<Arc<dyn GameFiles>> {
     // A container named `Data.<ext>` mounts as the root, so the file is
     // handed over under that name whatever it is called.
     let root_name = archive.extension().map_or_else(
@@ -1370,7 +1385,7 @@ pub fn open_archive_files_with(
     );
     let mounted = FileSource::open(archive)
         .map_err(|error| ContainerError::Unreadable(error.to_string()))
-        .and_then(|source| registry.mount_source(&root_name, Rc::new(source)));
+        .and_then(|source| registry.mount_source(&root_name, Arc::new(source)));
     let root = match mounted {
         Ok(files) => files,
         Err(ContainerError::Refused(refusal)) => {
@@ -1378,7 +1393,7 @@ pub fn open_archive_files_with(
             eprintln!("refused archive {}: {refusal}", archive.display());
             let mut refused = FallbackFiles::new();
             refused.refuse(refusal);
-            return Some(Rc::new(refused));
+            return Some(Arc::new(refused));
         }
         Err(error) => {
             eprintln!("cannot read archive {}: {error}", archive.display());
@@ -1405,12 +1420,12 @@ pub fn open_archive_files_with(
         |path| path.file_name() != archive.file_name(),
         registry,
     );
-    Some(Rc::new(files))
+    Some(Arc::new(files))
 }
 
 /// [`open_archive_files_with`] for the built-in containers.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn open_archive_files(archive: &Path) -> Option<Rc<dyn GameFiles>> {
+pub fn open_archive_files(archive: &Path) -> Option<Arc<dyn GameFiles>> {
     open_archive_files_with(archive, &ContainerRegistry::builtin())
 }
 

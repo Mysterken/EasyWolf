@@ -6,7 +6,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -246,7 +245,7 @@ struct DesktopFiles {
     data_dir: Option<PathBuf>,
     /// The game's files when they are not on disk (a sideloaded archive);
     /// they are then read from here, and `data_dir` only places the SoundFont.
-    files: Option<Rc<dyn GameFiles>>,
+    files: Option<Arc<dyn GameFiles>>,
     /// Unplayable files not yet taken by [`AudioEngine::take_errors`].
     errors: RefCell<Vec<String>>,
 }
@@ -361,7 +360,7 @@ impl DesktopAudio {
 
     /// Reads the sounds from `files` instead of the disk, for a game held in
     /// memory.
-    pub fn with_files(mut self, files: Rc<dyn GameFiles>) -> Self {
+    pub fn with_files(mut self, files: Arc<dyn GameFiles>) -> Self {
         self.library.files.files = Some(files);
         self
     }

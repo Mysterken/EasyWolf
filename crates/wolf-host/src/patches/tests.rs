@@ -698,11 +698,11 @@ fn three(store: &PatchStore) {
     }
 }
 
-fn base() -> Rc<dyn GameFiles> {
+fn base() -> Arc<dyn GameFiles> {
     let mut base = crate::files::MemoryFiles::new();
     base.insert("MapData/Town.mps", b"base".to_vec());
     base.insert("MapData/Base.mps", b"base only".to_vec());
-    Rc::new(base)
+    Arc::new(base)
 }
 
 fn snapshot(files: &dyn GameFiles) -> Vec<(String, Option<Vec<u8>>)> {
@@ -809,7 +809,7 @@ fn a_game_with_no_patch_on_gets_its_own_files_back() {
     let store = temp.store();
     let plain = base();
     let same = store.with_patches("game", plain.clone());
-    assert!(Rc::ptr_eq(&plain, &same));
+    assert!(Arc::ptr_eq(&plain, &same));
 }
 
 #[test]
@@ -874,7 +874,7 @@ fn a_corrupt_list_next_to_patches_reads_as_no_patches() {
     .unwrap();
     assert!(store.list("game").is_empty());
     let plain = base();
-    assert!(Rc::ptr_eq(
+    assert!(Arc::ptr_eq(
         &plain,
         &store.with_patches("game", plain.clone())
     ));

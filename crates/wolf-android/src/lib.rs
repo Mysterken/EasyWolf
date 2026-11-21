@@ -133,7 +133,7 @@ mod entry {
     /// private storage.
     fn single_game(
         app: &AndroidApp,
-        files: std::rc::Rc<dyn wolf_host::GameFiles>,
+        files: std::sync::Arc<dyn wolf_host::GameFiles>,
         data_dir: Option<&Path>,
         key_file: Option<&Path>,
     ) -> Result<MobileApp, String> {

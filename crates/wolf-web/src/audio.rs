@@ -376,7 +376,7 @@ fn ramp(param: &AudioParam, value: f32, now: f64) {
 struct Inner {
     /// `None` when the browser has no Web Audio: every call is a no-op.
     context: Option<AudioContext>,
-    files: Option<Rc<dyn GameFiles>>,
+    files: Option<Arc<dyn GameFiles>>,
     /// Decoded files by name as asked; `None` for those that failed (tried
     /// once).
     buffers: RefCell<HashMap<String, Option<AudioBuffer>>>,
@@ -404,7 +404,7 @@ impl WebAudio {
     /// [`Self::resume`]) over the `Data` folder `files`; without Web Audio,
     /// warns and stays silent. MIDI waits for [`Self::set_soundfont`] or
     /// [`Self::soundfont_missing`].
-    pub fn new(files: Option<Rc<dyn GameFiles>>) -> Self {
+    pub fn new(files: Option<Arc<dyn GameFiles>>) -> Self {
         let context = AudioContext::new()
             .map_err(|error| warn(&format!("no Web Audio ({error:?}); running silent")))
             .ok();

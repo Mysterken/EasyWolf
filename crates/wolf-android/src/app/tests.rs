@@ -1727,7 +1727,10 @@ impl GameLibrary for ControlsLibrary {
         Some(wolf_host::game_controls::ControlsCache::new(&self.cache))
     }
 
-    fn scan_files(&self, _game: &wolf_host::sideload::GameDescriptor) -> Option<Rc<dyn GameFiles>> {
+    fn scan_files(
+        &self,
+        _game: &wolf_host::sideload::GameDescriptor,
+    ) -> Option<Arc<dyn GameFiles>> {
         self.scans_asked.set(self.scans_asked.get() + 1);
         self.data
             .as_ref()

@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::files::{DirFiles, GameFiles, LayeredFiles};
 use crate::import::{
@@ -555,17 +555,17 @@ impl PatchStore {
     /// `base`, the files of game `slug`, with its patches that are on laid over them, the top
     /// one first. With none on it is `base` itself, so that a game with its patches off reads
     /// as it always did.
-    pub fn with_patches(&self, slug: &str, base: Rc<dyn GameFiles>) -> Rc<dyn GameFiles> {
-        let mut layers: Vec<Rc<dyn GameFiles>> = self
+    pub fn with_patches(&self, slug: &str, base: Arc<dyn GameFiles>) -> Arc<dyn GameFiles> {
+        let mut layers: Vec<Arc<dyn GameFiles>> = self
             .enabled_layers(slug)
             .iter()
-            .map(|dir| Rc::new(DirFiles::new(dir)) as Rc<dyn GameFiles>)
+            .map(|dir| Arc::new(DirFiles::new(dir)) as Arc<dyn GameFiles>)
             .collect();
         if layers.is_empty() {
             return base;
         }
         layers.push(base);
-        Rc::new(LayeredFiles::new(layers))
+        Arc::new(LayeredFiles::new(layers))
     }
 
     /// Reads game `slug`'s list, changes it with `change`, and writes it back.

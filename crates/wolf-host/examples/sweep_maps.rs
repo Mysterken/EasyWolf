@@ -132,12 +132,12 @@ struct Options {
     all_pages: bool,
 }
 
-/// What the sweep reads of the game, once per thread (it holds `Rc`s).
+/// What the sweep reads of the game, once per thread.
 struct Game {
     index: FileIndex,
     tilesets: Option<WolfTileSetData>,
     loaded: wolf_host::LoadedGame,
-    files: std::rc::Rc<dyn GameFiles>,
+    files: std::sync::Arc<dyn GameFiles>,
     /// The map and tile a new game starts on.
     start: Option<(u32, (i32, i32))>,
 }
@@ -952,7 +952,7 @@ mod tests {
             index: FileIndex::from_paths([]),
             tilesets: None,
             loaded: AssetLoader::load_from(None),
-            files: std::rc::Rc::new(wolf_host::MemoryFiles::default()),
+            files: std::sync::Arc::new(wolf_host::MemoryFiles::default()),
             start,
         };
         assert!(is_cold_entry(&game(Some((1, (0, 0)))), 2, 20, 15));

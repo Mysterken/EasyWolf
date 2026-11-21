@@ -3,7 +3,7 @@
 //! Each sample is loaded through the same path the desktop and explorer hosts use, then simulated
 //! for a few ticks with no input. A sample that is not installed is skipped.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 
@@ -16,7 +16,7 @@ fn smoke(sample: &str) {
     };
 
     let files = open_dir_files(&data_dir);
-    let loaded = AssetLoader::load_from(Some(Rc::clone(&files)));
+    let loaded = AssetLoader::load_from(Some(Arc::clone(&files)));
     let mut host = EngineHost::new(loaded);
     for _ in 0..SMOKE_TICKS {
         host.step();

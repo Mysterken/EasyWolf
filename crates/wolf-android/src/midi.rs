@@ -13,7 +13,6 @@
 
 use std::ffi::CStr;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use wolf_host::native_audio::{SoundFontCandidate, SoundFontInput, SoundFontLoader};
@@ -37,7 +36,7 @@ pub enum SoundFontSource {
     /// A file on the device's storage.
     File(PathBuf),
     /// A file of the game's own files (the APK's assets).
-    Bundled(Rc<dyn GameFiles>, &'static str),
+    Bundled(Arc<dyn GameFiles>, &'static str),
     /// The app's own SoundFont, an asset of the APK read through the NDK's asset manager.
     App(AppAsset),
 }
@@ -85,7 +84,7 @@ impl PartialEq for SoundFontSource {
         match (self, other) {
             (Self::File(a), Self::File(b)) => a == b,
             (Self::Bundled(files, a), Self::Bundled(other_files, b)) => {
-                Rc::ptr_eq(files, other_files) && a == b
+                Arc::ptr_eq(files, other_files) && a == b
             }
             (Self::App(a), Self::App(b)) => a == b,
             _ => false,
@@ -157,7 +156,7 @@ impl SoundFontPlan {
     /// [`extra_dirs`](Self::extra_dirs), else the app's.
     pub fn find(
         &self,
-        files: Option<&Rc<dyn GameFiles>>,
+        files: Option<&Arc<dyn GameFiles>>,
         data_dir: Option<&Path>,
     ) -> Option<SoundFontSource> {
         first_soundfont(
@@ -185,7 +184,7 @@ pub fn chosen_soundfont_path(settings: &Settings, soundfonts_dir: &Path) -> Opti
 fn first_soundfont(
     chosen: Option<PathBuf>,
     env: Option<PathBuf>,
-    files: Option<&Rc<dyn GameFiles>>,
+    files: Option<&Arc<dyn GameFiles>>,
     data_dir: Option<&Path>,
     extra_dirs: &[PathBuf],
     app: Option<&AppAsset>,
@@ -238,14 +237,14 @@ fn soundfont_in(dir: &Path) -> Option<PathBuf> {
 
 /// The SoundFont the game's own files carry. Listing the folder finds it
 /// without reading it.
-fn bundled_soundfont(files: &Rc<dyn GameFiles>) -> Option<SoundFontSource> {
+fn bundled_soundfont(files: &Arc<dyn GameFiles>) -> Option<SoundFontSource> {
     BUNDLED_SOUNDFONTS.into_iter().find_map(|name| {
         let dir = name.rsplit_once('/').map_or("", |(dir, _)| dir);
         files
             .list(dir)
             .iter()
             .any(|entry| entry == name)
-            .then(|| SoundFontSource::Bundled(Rc::clone(files), name))
+            .then(|| SoundFontSource::Bundled(Arc::clone(files), name))
     })
 }
 
@@ -286,12 +285,12 @@ pub(crate) mod tests {
         dir
     }
 
-    fn bundled(paths: &[&str]) -> Rc<dyn GameFiles> {
+    fn bundled(paths: &[&str]) -> Arc<dyn GameFiles> {
         let mut files = MemoryFiles::new();
         for path in paths {
             files.insert(path, b"sf2".to_vec());
         }
-        Rc::new(files)
+        Arc::new(files)
     }
 
     /// The assets of an APK, as the NDK serves them: the root folder lists the names in it.
@@ -306,8 +305,8 @@ pub(crate) mod tests {
                 .map(|(_, bytes)| bytes.clone())
         }
 
-        fn open_source(&self, name: &CStr) -> Option<Rc<dyn wolf_parsers::ByteSource>> {
-            Some(Rc::new(self.read_asset(name)?))
+        fn open_source(&self, name: &CStr) -> Option<Arc<dyn wolf_parsers::ByteSource>> {
+            Some(Arc::new(self.read_asset(name)?))
         }
 
         fn list_assets(&self, dir: &CStr) -> Vec<CString> {
@@ -554,7 +553,7 @@ pub(crate) mod tests {
         };
         let mut files = MemoryFiles::new();
         files.insert("soundfont.sf2", std::fs::read(path).unwrap());
-        let loader = soundfont_loader(&SoundFontSource::Bundled(Rc::new(files), "soundfont.sf2"));
+        let loader = soundfont_loader(&SoundFontSource::Bundled(Arc::new(files), "soundfont.sf2"));
         let slot = loader.slot();
         wait_for(&slot);
         assert!(!loader.failed());

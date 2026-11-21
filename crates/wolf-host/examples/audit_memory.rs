@@ -22,6 +22,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use wolf_core::InputSnapshot;
 use wolf_host::mem_budget::{
@@ -64,7 +65,7 @@ fn input_at(tick: u32, on_map: bool) -> InputSnapshot {
 fn play(data_dir: &Path) -> Measurement {
     let registry = ContainerRegistry::builtin();
     let files = wolf_host::open_dir_files_with(data_dir, &registry);
-    let loaded = AssetLoader::load_from(Some(Rc::clone(&files)));
+    let loaded = AssetLoader::load_from(Some(Arc::clone(&files)));
     let mut host = EngineHost::new(loaded);
     host.set_clock(Rc::new(wolf_host::InstantClock::new()));
     host.use_system_fonts();

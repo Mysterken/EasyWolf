@@ -26,7 +26,7 @@ fn host_with_fog() -> EngineHost {
     let mut files = MemoryFiles::new();
     files.insert("Fog/sky.png", RED_PNG.to_vec());
     let mut game = AssetLoader::load_from(None);
-    game.files = Some(Rc::new(files));
+    game.files = Some(Arc::new(files));
     EngineHost::new(game)
 }
 
@@ -37,7 +37,7 @@ fn the_game_halts_when_it_reads_protected_data_that_is_not_a_font() {
     files.insert("Fog/locked.png", b"WOLFX\x00\x01\x02".to_vec());
     files.insert("Fonts/locked.ttf", b"WOLFX\x00\x01\x02".to_vec());
     let mut game = AssetLoader::load_from(None);
-    game.files = Some(Rc::new(files));
+    game.files = Some(Arc::new(files));
     let mut host = EngineHost::new(game);
     let reader = host.files.clone().unwrap();
 
@@ -145,7 +145,7 @@ fn host_with_fog_list(size: (u32, u32)) -> EngineHost {
     let mut files = MemoryFiles::new();
     files.insert("Fog/dust.png", fog_png(size.0, size.1));
     let mut game = AssetLoader::load_from(None);
-    game.files = Some(Rc::new(files));
+    game.files = Some(Arc::new(files));
     let mut host = EngineHost::new(game);
     let field = |name: &str, value_index| DbFieldSchema {
         name: WolfString::new(name),
@@ -1200,9 +1200,51 @@ fn the_scene_dependencies_are_those_of_the_map_on_screen() {
     );
 }
 
+#[test]
+fn entering_a_scene_reads_its_pictures_and_sounds_ahead() {
+    use wolf_parsers::{EventCommand, WolfString};
+    let mut files = MemoryFiles::new();
+    files.insert("Picture/Fog.png", RED_PNG.to_vec());
+    files.insert("SE/Hit.ogg", vec![1, 2, 3]);
+    let mut game = AssetLoader::load_from(None);
+    game.files = Some(Arc::new(files));
+    let mut host = EngineHost::new(game);
+    let named = |command_type, header: i32, text: &str| EventCommand {
+        command_type,
+        int_args: vec![header, 1],
+        branch_depth: 0,
+        str_args: vec![WolfString::new(text)],
+        route: None,
+    };
+    host.map.events = host_with_a_parallel_event().map.events;
+    let commands = &mut host.map.events[0].pages[0].commands;
+    commands.push(named(150, 0x0000, "Picture/Fog.png"));
+    commands.push(named(140, 0x0200_0020, "SE/Hit.ogg"));
+    host.prefetch_scene();
+    let warm = host
+        .warm_files
+        .clone()
+        .expect("a host with files reads ahead");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !(warm.is_warm("Picture/Fog.png") && warm.is_warm("SE/Hit.ogg")) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "nothing was read ahead"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    // The engine's own read finds the same bytes, through the guard.
+    let read = host.files.as_ref().unwrap().read("SE/Hit.ogg");
+    assert_eq!(read, Some(vec![1, 2, 3]));
+    assert!(
+        !warm.is_warm("SE/Hit.ogg"),
+        "the warm bytes were handed over"
+    );
+}
+
 /// A host on a streamed game whose archive holds map 7 (`Map007.mps`,
 /// a blank map), not fetched yet; the `Rc` is the way to fetch it.
-fn streamed_host() -> (EngineHost, Rc<crate::streaming::StreamingVfs>, Vec<u8>) {
+fn streamed_host() -> (EngineHost, Arc<crate::streaming::StreamingVfs>, Vec<u8>) {
     use crate::sideload::{read_zip_directory, test_support::zip};
     let blank = std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1217,7 +1259,7 @@ fn streamed_host() -> (EngineHost, Rc<crate::streaming::StreamingVfs>, Vec<u8>) 
         read_zip_directory(&archive).unwrap(),
         archive.len() as u64,
     );
-    let vfs = Rc::new(crate::streaming::StreamingVfs::new(Some(index)));
+    let vfs = Arc::new(crate::streaming::StreamingVfs::new(Some(index)));
     let mut game = AssetLoader::load_from(None);
     game.files = Some(vfs.clone());
     (EngineHost::new(game), vfs, blank)
@@ -1391,7 +1433,7 @@ fn returning_to_the_title_restarts_the_game_state() {
 #[test]
 fn warnings_reach_the_installed_sink() {
     let mut game = AssetLoader::load_from(None);
-    game.files = Some(Rc::new(MemoryFiles::new()));
+    game.files = Some(Arc::new(MemoryFiles::new()));
     let mut host = EngineHost::new(game);
     let warnings = Rc::new(RefCell::new(Vec::new()));
     let sink = warnings.clone();
@@ -1624,7 +1666,7 @@ fn host_with_sheets(sheets: &[&str]) -> (EngineHost, Rc<RefCell<Vec<String>>>) {
         files.insert(sheet, sheet_png(96, 128));
     }
     let mut host = host_with_a_parallel_event();
-    host.files = Some(Rc::new(files));
+    host.files = Some(Arc::new(files));
     let warnings = Rc::new(RefCell::new(Vec::new()));
     let sink = warnings.clone();
     host.set_warning_sink(Box::new(move |message| {
@@ -1690,7 +1732,7 @@ fn transfers_read_maps_from_the_files() {
     .unwrap();
     files.insert("MapData/Map007.mps", blank);
     let mut game = AssetLoader::load_from(None);
-    game.files = Some(Rc::new(files));
+    game.files = Some(Arc::new(files));
     let mut host = EngineHost::new(game);
     assert_eq!(host.transfer(7, 3, 4), Ok(()));
     assert_eq!((host.player.tile_x, host.player.tile_y), (3, 4));
@@ -1710,7 +1752,7 @@ fn host_with_blank_map_007() -> EngineHost {
     .unwrap();
     files.insert("MapData/Map007.mps", blank);
     let mut game = AssetLoader::load_from(None);
-    game.files = Some(Rc::new(files));
+    game.files = Some(Arc::new(files));
     EngineHost::new(game)
 }
 
@@ -1786,7 +1828,7 @@ fn fonts_of_the_data_folder_fill_the_slots_game_dat_names() {
     files.insert("Custom.ttf", synthetic_font("Custom Sans"));
     files.insert("Bold.otf", synthetic_font("Custom Bold"));
     let mut game = AssetLoader::load_from(None);
-    game.files = Some(Rc::new(files));
+    game.files = Some(Arc::new(files));
     game.fonts = GameFonts {
         base_size: 20,
         names: ["Custom Sans", "Custom Bold", "Not Installed", ""].map(str::to_owned),
@@ -3564,7 +3606,7 @@ fn host_waiting_for(
     paths: &[&str],
 ) -> (
     EngineHost,
-    Rc<crate::streaming::StreamingVfs>,
+    Arc<crate::streaming::StreamingVfs>,
     Rc<RefCell<Vec<String>>>,
 ) {
     use crate::sideload::{read_zip_directory, test_support::zip};
@@ -3579,7 +3621,7 @@ fn host_waiting_for(
         read_zip_directory(&archive).unwrap(),
         archive.len() as u64,
     );
-    let vfs = Rc::new(crate::streaming::StreamingVfs::new(Some(index)));
+    let vfs = Arc::new(crate::streaming::StreamingVfs::new(Some(index)));
     let mut game = AssetLoader::load_from(None);
     game.files = Some(vfs.clone());
     let mut host = EngineHost::new(game);

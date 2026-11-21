@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use wolf_parsers::{ArchiveKeyConfig, ByteSource, WolfArchive, WolfArchiveError};
 
@@ -74,7 +74,7 @@ pub trait ContainerProvider {
     /// # Errors
     ///
     /// The container cannot be read.
-    fn mount(&self, name: &str, bytes: Vec<u8>) -> Result<Rc<dyn GameFiles>, ContainerError>;
+    fn mount(&self, name: &str, bytes: Vec<u8>) -> Result<Arc<dyn GameFiles>, ContainerError>;
 
     /// [`Self::mount`] with the game passphrase the player gave, if any. A format
     /// without keys ignores it.
@@ -87,7 +87,7 @@ pub trait ContainerProvider {
         name: &str,
         bytes: Vec<u8>,
         _key: Option<&[u8]>,
-    ) -> Result<Rc<dyn GameFiles>, ContainerError> {
+    ) -> Result<Arc<dyn GameFiles>, ContainerError> {
         self.mount(name, bytes)
     }
 
@@ -103,7 +103,7 @@ pub trait ContainerProvider {
         bytes: Vec<u8>,
         key: Option<&[u8]>,
         _config: &ArchiveKeyConfig,
-    ) -> Result<Rc<dyn GameFiles>, ContainerError> {
+    ) -> Result<Arc<dyn GameFiles>, ContainerError> {
         self.mount_keyed(name, bytes, key)
     }
 
@@ -118,9 +118,9 @@ pub trait ContainerProvider {
     fn mount_source(
         &self,
         name: &str,
-        src: Rc<dyn ByteSource>,
+        src: Arc<dyn ByteSource>,
         key: Option<&[u8]>,
-    ) -> Result<Rc<dyn GameFiles>, ContainerError> {
+    ) -> Result<Arc<dyn GameFiles>, ContainerError> {
         let bytes =
             read_whole(&*src).map_err(|error| ContainerError::Unreadable(error.to_string()))?;
         self.mount_keyed(name, bytes, key)
@@ -136,10 +136,10 @@ pub trait ContainerProvider {
     fn mount_source_configured(
         &self,
         name: &str,
-        src: Rc<dyn ByteSource>,
+        src: Arc<dyn ByteSource>,
         key: Option<&[u8]>,
         config: &ArchiveKeyConfig,
-    ) -> Result<Rc<dyn GameFiles>, ContainerError> {
+    ) -> Result<Arc<dyn GameFiles>, ContainerError> {
         let bytes =
             read_whole(&*src).map_err(|error| ContainerError::Unreadable(error.to_string()))?;
         self.mount_configured(name, bytes, key, config)
@@ -154,7 +154,7 @@ pub trait ContainerProvider {
 }
 
 /// The settings of a [`ContainerRegistry`] of the built-in formats, which can move to another thread
-/// (the registry itself holds `Rc`-based providers and cannot): [`ContainerRegistry::seed`] takes
+/// (the registry itself, its settings in `RefCell`s and its providers boxed, cannot): [`ContainerRegistry::seed`] takes
 /// them and [`Self::registry`] builds a registry from them.
 #[derive(Debug, Clone)]
 pub struct RegistrySeed {
@@ -289,7 +289,7 @@ impl ContainerRegistry {
     /// # Errors
     ///
     /// No provider claims it, or the provider cannot read it.
-    pub fn mount(&self, name: &str, bytes: Vec<u8>) -> Result<Rc<dyn GameFiles>, ContainerError> {
+    pub fn mount(&self, name: &str, bytes: Vec<u8>) -> Result<Arc<dyn GameFiles>, ContainerError> {
         let head = &bytes[..bytes.len().min(HEAD_LEN)];
         let provider = self
             .provider_for(name, head)
@@ -314,8 +314,8 @@ impl ContainerRegistry {
     pub fn mount_source(
         &self,
         name: &str,
-        src: Rc<dyn ByteSource>,
-    ) -> Result<Rc<dyn GameFiles>, ContainerError> {
+        src: Arc<dyn ByteSource>,
+    ) -> Result<Arc<dyn GameFiles>, ContainerError> {
         let mut head = [0u8; HEAD_LEN];
         let have = usize::try_from(src.len()).map_or(HEAD_LEN, |len| len.min(HEAD_LEN));
         src.read_at(0, &mut head[..have])
@@ -414,7 +414,7 @@ impl ContainerProvider for WolfArchiveProvider {
         is_archive_name(name)
     }
 
-    fn mount(&self, name: &str, bytes: Vec<u8>) -> Result<Rc<dyn GameFiles>, ContainerError> {
+    fn mount(&self, name: &str, bytes: Vec<u8>) -> Result<Arc<dyn GameFiles>, ContainerError> {
         self.mount_keyed(name, bytes, None)
     }
 
@@ -423,7 +423,7 @@ impl ContainerProvider for WolfArchiveProvider {
         name: &str,
         bytes: Vec<u8>,
         key: Option<&[u8]>,
-    ) -> Result<Rc<dyn GameFiles>, ContainerError> {
+    ) -> Result<Arc<dyn GameFiles>, ContainerError> {
         self.mount_configured(name, bytes, key, &ArchiveKeyConfig::platform_default())
     }
 
@@ -433,11 +433,11 @@ impl ContainerProvider for WolfArchiveProvider {
         bytes: Vec<u8>,
         key: Option<&[u8]>,
         config: &ArchiveKeyConfig,
-    ) -> Result<Rc<dyn GameFiles>, ContainerError> {
+    ) -> Result<Arc<dyn GameFiles>, ContainerError> {
         let archive = WolfArchive::open_with_config(&bytes, key, config)?;
-        Ok(Rc::new(WolfArchiveFiles::new(
+        Ok(Arc::new(WolfArchiveFiles::new(
             archive,
-            Rc::new(bytes),
+            Arc::new(bytes),
             prefix_of_container(name),
         )))
     }
@@ -447,21 +447,21 @@ impl ContainerProvider for WolfArchiveProvider {
     fn mount_source(
         &self,
         name: &str,
-        src: Rc<dyn ByteSource>,
+        src: Arc<dyn ByteSource>,
         key: Option<&[u8]>,
-    ) -> Result<Rc<dyn GameFiles>, ContainerError> {
+    ) -> Result<Arc<dyn GameFiles>, ContainerError> {
         self.mount_source_configured(name, src, key, &ArchiveKeyConfig::platform_default())
     }
 
     fn mount_source_configured(
         &self,
         name: &str,
-        src: Rc<dyn ByteSource>,
+        src: Arc<dyn ByteSource>,
         key: Option<&[u8]>,
         config: &ArchiveKeyConfig,
-    ) -> Result<Rc<dyn GameFiles>, ContainerError> {
+    ) -> Result<Arc<dyn GameFiles>, ContainerError> {
         let archive = WolfArchive::open_source_with_config(&*src, key, config)?;
-        Ok(Rc::new(WolfArchiveFiles::from_source(
+        Ok(Arc::new(WolfArchiveFiles::from_source(
             archive,
             src,
             prefix_of_container(name),
@@ -485,11 +485,11 @@ impl ContainerProvider for ZipProvider {
                 .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("zip"))
     }
 
-    fn mount(&self, _name: &str, bytes: Vec<u8>) -> Result<Rc<dyn GameFiles>, ContainerError> {
+    fn mount(&self, _name: &str, bytes: Vec<u8>) -> Result<Arc<dyn GameFiles>, ContainerError> {
         let loaded = crate::sideload::load_zip(&bytes)
             .map_err(|error| ContainerError::Unreadable(error.to_string()))?;
         let files: MemoryFiles = loaded.files;
-        Ok(Rc::new(files))
+        Ok(Arc::new(files))
     }
 
     fn mounts_inside_games(&self) -> bool {
@@ -512,11 +512,11 @@ impl ContainerProvider for SevenZProvider {
             || ArchiveKind::from_name(name) == Some(ArchiveKind::SevenZ)
     }
 
-    fn mount(&self, _name: &str, bytes: Vec<u8>) -> Result<Rc<dyn GameFiles>, ContainerError> {
+    fn mount(&self, _name: &str, bytes: Vec<u8>) -> Result<Arc<dyn GameFiles>, ContainerError> {
         let loaded = crate::sideload::load_7z(bytes)
             .map_err(|error| ContainerError::Unreadable(error.to_string()))?;
         let files: MemoryFiles = loaded.files;
-        Ok(Rc::new(files))
+        Ok(Arc::new(files))
     }
 
     fn mounts_inside_games(&self) -> bool {
@@ -539,11 +539,11 @@ impl ContainerProvider for RarProvider {
             || ArchiveKind::from_name(name) == Some(ArchiveKind::Rar)
     }
 
-    fn mount(&self, _name: &str, bytes: Vec<u8>) -> Result<Rc<dyn GameFiles>, ContainerError> {
+    fn mount(&self, _name: &str, bytes: Vec<u8>) -> Result<Arc<dyn GameFiles>, ContainerError> {
         let loaded = crate::sideload::load_rar(bytes)
             .map_err(|error| ContainerError::Unreadable(error.to_string()))?;
         let files: MemoryFiles = loaded.files;
-        Ok(Rc::new(files))
+        Ok(Arc::new(files))
     }
 
     fn mounts_inside_games(&self) -> bool {
@@ -557,18 +557,18 @@ impl ContainerProvider for RarProvider {
 #[derive(Clone)]
 pub struct WolfArchiveFiles {
     archive: WolfArchive,
-    source: Rc<dyn ByteSource>,
+    source: Arc<dyn ByteSource>,
     mount_prefix: Option<String>,
     /// The archive's entry names in ASCII lower case, so that a path the archive does not hold is
     /// told without a scan of its table ([`WolfArchive`] finds an entry by a linear scan).
-    names: Rc<HashSet<String>>,
+    names: Arc<HashSet<String>>,
     /// Whether an entry is a per-file protected (`.wolfx`) file that does not wrap a font.
     protected_entry: bool,
 }
 
 impl WolfArchiveFiles {
     /// `data` is the archive file `archive` was opened from, held in memory.
-    pub fn new(archive: WolfArchive, data: Rc<Vec<u8>>, mount_prefix: Option<String>) -> Self {
+    pub fn new(archive: WolfArchive, data: Arc<Vec<u8>>, mount_prefix: Option<String>) -> Self {
         Self::from_source(archive, data, mount_prefix)
     }
 
@@ -577,7 +577,7 @@ impl WolfArchiveFiles {
     /// opened) is a file that is not there.
     pub fn from_source(
         archive: WolfArchive,
-        source: Rc<dyn ByteSource>,
+        source: Arc<dyn ByteSource>,
         mount_prefix: Option<String>,
     ) -> Self {
         let mut names = HashSet::new();
@@ -590,7 +590,7 @@ impl WolfArchiveFiles {
             archive,
             source,
             mount_prefix: mount_prefix.map(|prefix| prefix.trim_matches('/').to_owned()),
-            names: Rc::new(names),
+            names: Arc::new(names),
             protected_entry,
         }
     }
@@ -810,7 +810,7 @@ mod tests {
 
     /// The archive `Data.wolf`-style: entries as the editor writes them, framed with a
     /// placeholder password the registry is given.
-    fn mounted_v3(name: &str, files: &[(&str, &[u8])]) -> Rc<dyn GameFiles> {
+    fn mounted_v3(name: &str, files: &[(&str, &[u8])]) -> Arc<dyn GameFiles> {
         use crate::archive_fixtures::{V3_PLACEHOLDER_PASSWORD, v3_archive};
         let registry =
             ContainerRegistry::builtin().with_game_passphrase(V3_PLACEHOLDER_PASSWORD.to_vec());
@@ -928,7 +928,7 @@ mod tests {
         ];
         for (name, bytes) in archives {
             let whole = registry.mount(name, bytes.clone()).unwrap();
-            let ranged = registry.mount_source(name, Rc::new(bytes)).unwrap();
+            let ranged = registry.mount_source(name, Arc::new(bytes)).unwrap();
             for mounted in [whole, ranged] {
                 assert_eq!(
                     mounted.read("BasicData/Game.dat"),
@@ -1032,7 +1032,7 @@ mod tests {
         let files = registry.mount("Data.stub", bytes.clone()).unwrap();
         assert_eq!(files.read("Step.ogg"), Some(b"OggS".to_vec()));
         let ranged = registry
-            .mount_source("Data.stub", Rc::new(bytes.clone()))
+            .mount_source("Data.stub", Arc::new(bytes.clone()))
             .unwrap();
         assert_eq!(ranged.read("Step.ogg"), Some(b"OggS".to_vec()));
 
@@ -1079,7 +1079,7 @@ mod tests {
         let bytes = zip(&[(b"Game/Data/BasicData/Game.dat", b"zipped", true)]);
         let registry = ContainerRegistry::builtin();
         let files = registry
-            .mount_source("Game.zip", Rc::new(bytes.clone()))
+            .mount_source("Game.zip", Arc::new(bytes.clone()))
             .unwrap();
         let whole = registry.mount("Game.zip", bytes).unwrap();
         assert_eq!(files.list(""), whole.list(""));
@@ -1101,7 +1101,7 @@ mod tests {
             fn claims(&self, name: &str, _head: &[u8]) -> bool {
                 name.ends_with(".spy")
             }
-            fn mount(&self, _: &str, _: Vec<u8>) -> Result<Rc<dyn GameFiles>, ContainerError> {
+            fn mount(&self, _: &str, _: Vec<u8>) -> Result<Arc<dyn GameFiles>, ContainerError> {
                 unreachable!("the key is passed on")
             }
             fn mount_keyed(
@@ -1109,18 +1109,18 @@ mod tests {
                 name: &str,
                 bytes: Vec<u8>,
                 key: Option<&[u8]>,
-            ) -> Result<Rc<dyn GameFiles>, ContainerError> {
+            ) -> Result<Arc<dyn GameFiles>, ContainerError> {
                 let mut files = MemoryFiles::new();
                 files.insert(&format!("{name}.bytes"), bytes);
                 files.insert("key", key.unwrap_or(b"none").to_vec());
-                Ok(Rc::new(files))
+                Ok(Arc::new(files))
             }
         }
         let registry = ContainerRegistry::builtin()
             .with(Box::new(Spy))
             .with_game_passphrase(b"k".to_vec());
         let files = registry
-            .mount_source("a.spy", Rc::new(b"payload".to_vec()))
+            .mount_source("a.spy", Arc::new(b"payload".to_vec()))
             .unwrap();
         assert_eq!(files.read("a.spy.bytes"), Some(b"payload".to_vec()));
         assert_eq!(files.read("key"), Some(b"k".to_vec()));
@@ -1138,11 +1138,11 @@ mod tests {
             name.ends_with(".pak")
         }
 
-        fn mount(&self, name: &str, bytes: Vec<u8>) -> Result<Rc<dyn GameFiles>, ContainerError> {
+        fn mount(&self, name: &str, bytes: Vec<u8>) -> Result<Arc<dyn GameFiles>, ContainerError> {
             let mut files = MemoryFiles::new();
             let folder = prefix_of_container(name).map_or_else(String::new, |p| format!("{p}/"));
             files.insert(&format!("{folder}pak.txt"), bytes);
-            Ok(Rc::new(files))
+            Ok(Arc::new(files))
         }
     }
 

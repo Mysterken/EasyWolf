@@ -8,7 +8,7 @@
 //! [`ControlsCache`] so a game is scanned once.
 
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use wolf_core::{KeyRequirements, scan_key_requirements};
 use wolf_parsers::{WolfCommonEventData, WolfMap};
@@ -29,7 +29,7 @@ enum Job {
 
 /// A scan of one game, done a few files at a time.
 pub struct ControlsScanner {
-    files: Rc<dyn GameFiles>,
+    files: Arc<dyn GameFiles>,
     /// Still to read; the next is the last.
     pending: Vec<Job>,
     found: KeyRequirements,
@@ -49,7 +49,7 @@ impl std::fmt::Debug for ControlsScanner {
 
 impl ControlsScanner {
     /// A scan of the game whose files are `files`: its common events and every map.
-    pub fn new(files: Rc<dyn GameFiles>) -> Self {
+    pub fn new(files: Arc<dyn GameFiles>) -> Self {
         // In reading order: the common events first (the likeliest to hold the game's key reads),
         // then the maps by name.
         let mut order = vec![Job::CommonEvents];
@@ -245,7 +245,7 @@ mod tests {
 
     #[test]
     fn a_game_with_no_files_to_read_has_unknown_controls() {
-        let files: Rc<dyn GameFiles> = Rc::new(MemoryFiles::new());
+        let files: Arc<dyn GameFiles> = Arc::new(MemoryFiles::new());
         let mut scanner = ControlsScanner::new(files);
         assert_eq!(scanner.step(10), None);
         assert_eq!(scanner.finished(), None);

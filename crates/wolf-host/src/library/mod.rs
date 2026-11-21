@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use wolf_core::AudioEngine;
 
@@ -63,7 +64,7 @@ impl AudioHandle for NoAudioHandle {
 /// What a platform is asked to make the sound of a game with.
 pub struct AudioRequest<'a> {
     /// The game's files, which hold its sounds; `None` for a game that has none.
-    pub files: Option<Rc<dyn GameFiles>>,
+    pub files: Option<Arc<dyn GameFiles>>,
     /// The game's `Data` folder on disk, if that is where its files are.
     pub data_dir: Option<&'a Path>,
     /// Folders to look for a SoundFont in, besides the game's own ([`LibraryLocation::soundfont_dirs`]).
@@ -169,7 +170,7 @@ pub trait GameLibrary {
         &mut self,
         _game: &GameDescriptor,
         _prepared: PreparedStart,
-    ) -> Result<(Session, Option<Rc<dyn GameFiles>>), String> {
+    ) -> Result<(Session, Option<Arc<dyn GameFiles>>), String> {
         Err("This game cannot be started in the background.".to_owned())
     }
 
@@ -225,7 +226,7 @@ pub trait GameLibrary {
 
     /// The files of `game` for the scan of the controls it reads, without the patches; `None`
     /// when the library cannot open them (the game is then not scanned).
-    fn scan_files(&self, _game: &GameDescriptor) -> Option<Rc<dyn GameFiles>> {
+    fn scan_files(&self, _game: &GameDescriptor) -> Option<Arc<dyn GameFiles>> {
         None
     }
 
@@ -468,7 +469,7 @@ fn unextracted_archives(dirs: &[PathBuf], games: &[GameDescriptor]) -> Vec<GameD
 /// What [`start_session`] starts a game from.
 pub struct SessionSetup<'a> {
     /// The game's files; `None` starts the synthetic game.
-    pub files: Option<Rc<dyn GameFiles>>,
+    pub files: Option<Arc<dyn GameFiles>>,
     /// The sideloaded `Data` folder, if that is where the files are.
     pub data_dir: Option<&'a Path>,
     /// The font files shipped beside the `Data` folder.
@@ -631,7 +632,7 @@ impl DiskLibrary {
     /// `files`, the files of `game`, with the patches of the game that are on laid over them:
     /// `files` itself when there are none. Read when the game starts, so a change made later
     /// shows at the next start.
-    fn patched(&self, game: &GameDescriptor, files: Rc<dyn GameFiles>) -> Rc<dyn GameFiles> {
+    fn patched(&self, game: &GameDescriptor, files: Arc<dyn GameFiles>) -> Arc<dyn GameFiles> {
         match &self.patches {
             Some(store) => store.with_patches(&game.slug, files),
             None => files,
@@ -751,7 +752,7 @@ impl GameLibrary for DiskLibrary {
         ))
     }
 
-    fn scan_files(&self, game: &GameDescriptor) -> Option<Rc<dyn GameFiles>> {
+    fn scan_files(&self, game: &GameDescriptor) -> Option<Arc<dyn GameFiles>> {
         if game.is_archive {
             return open_zip_game(&game.source_path, &self.registry)
                 .ok()
@@ -794,7 +795,7 @@ impl GameLibrary for DiskLibrary {
         &mut self,
         game: &GameDescriptor,
         prepared: PreparedStart,
-    ) -> Result<(Session, Option<Rc<dyn GameFiles>>), String> {
+    ) -> Result<(Session, Option<Arc<dyn GameFiles>>), String> {
         self.finish_prepared(game, prepared)
     }
 

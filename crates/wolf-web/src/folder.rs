@@ -10,7 +10,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use wolf_core::{SaveFiles, SpeechRequest, StringHost};
 use wolf_host::GameFiles;
@@ -113,7 +113,7 @@ impl SaveStore for LocalStorage {
 /// The folder's files written so far, over the read-only `Data` folder.
 #[derive(Debug, Default)]
 pub struct WebFolder {
-    data: Option<Rc<dyn GameFiles>>,
+    data: Option<Arc<dyn GameFiles>>,
     /// Written files, and those read back from [`Self::store`].
     written: RefCell<HashMap<String, Vec<u8>>>,
     /// Keeps written files across page loads; `None`: memory only.
@@ -125,7 +125,7 @@ pub struct WebFolder {
 impl WebFolder {
     /// The folder of the game titled `title`, whose writes last until the
     /// page closes.
-    pub fn new(data: Option<Rc<dyn GameFiles>>, title: &str) -> Self {
+    pub fn new(data: Option<Arc<dyn GameFiles>>, title: &str) -> Self {
         Self {
             data,
             written: RefCell::default(),
@@ -348,7 +348,7 @@ mod tests {
     /// every write.
     #[derive(Debug, Clone, Default)]
     struct MemoryStore {
-        values: Rc<RefCell<HashMap<String, String>>>,
+        values: std::rc::Rc<RefCell<HashMap<String, String>>>,
         full: bool,
     }
 
@@ -509,7 +509,7 @@ mod tests {
     fn folder() -> WebFolder {
         let mut data = MemoryFiles::new();
         data.insert("Text/Intro.txt", b"hello".to_vec());
-        WebFolder::new(Some(Rc::new(data)), "Sample Game")
+        WebFolder::new(Some(Arc::new(data)), "Sample Game")
     }
 
     #[test]
@@ -553,7 +553,7 @@ mod tests {
         data.insert("Text/Intro.txt", b"hello".to_vec());
         data.insert("Text/Sub/Deep.txt", b"deep".to_vec());
         data.insert("Map.dat", b"m".to_vec());
-        let folder = WebFolder::new(Some(Rc::new(data)), "");
+        let folder = WebFolder::new(Some(Arc::new(data)), "");
         assert!(SaveFiles::write(&folder, r"Save\SaveData02.sav", b"b"));
         assert!(SaveFiles::write(&folder, "Save/SaveData01.sav", b"a"));
         assert!(folder.write_file("Data/Text/Log.txt", b"x"));

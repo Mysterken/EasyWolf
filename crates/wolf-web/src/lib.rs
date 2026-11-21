@@ -77,6 +77,7 @@ pub mod streaming;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use wasm_bindgen::prelude::*;

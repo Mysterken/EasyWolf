@@ -131,6 +131,7 @@ pub mod update_check;
 pub mod video;
 pub mod vorbis_comments;
 pub mod vsync_steps;
+mod warm_files;
 #[cfg(feature = "winit-keys")]
 pub mod winit_keys;
 #[cfg(not(target_arch = "wasm32"))]
@@ -199,6 +200,7 @@ pub use slint_overlay::{
 };
 pub use text_entry::{Composition, EntryKey, TextEntry};
 pub use timestep::{FixedTimestep, MAX_CATCH_UP_TICKS};
+pub use warm_files::{WARM_BYTES_MAX, WARM_FILE_MAX, WarmFiles};
 pub use wolf_parsers::{ArchiveKeyConfig, KeyConfigError};
 
 /// Indexes the host's fonts ([`FontLibrary::system`]) if that was not done yet. The index is

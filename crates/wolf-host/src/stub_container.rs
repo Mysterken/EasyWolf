@@ -5,7 +5,7 @@
 //! front ends are tested without bytes of any real archive format. Behind the `test-support`
 //! feature for the front ends' tests.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::containers::{
     ContainerError, ContainerProvider, ContainerRegistry, prefix_of_container,
@@ -85,7 +85,7 @@ impl ContainerProvider for StubProvider {
                 .is_some_and(|tail| tail.eq_ignore_ascii_case(EXTENSION))
     }
 
-    fn mount(&self, name: &str, bytes: Vec<u8>) -> Result<Rc<dyn GameFiles>, ContainerError> {
+    fn mount(&self, name: &str, bytes: Vec<u8>) -> Result<Arc<dyn GameFiles>, ContainerError> {
         self.mount_keyed(name, bytes, None)
     }
 
@@ -94,7 +94,7 @@ impl ContainerProvider for StubProvider {
         name: &str,
         bytes: Vec<u8>,
         key: Option<&[u8]>,
-    ) -> Result<Rc<dyn GameFiles>, ContainerError> {
+    ) -> Result<Arc<dyn GameFiles>, ContainerError> {
         let rest = bytes.strip_prefix(MAGIC).ok_or_else(Self::unreadable)?;
         let (locked, mut rest) = rest.split_first().ok_or_else(Self::unreadable)?;
         if *locked == 1 {
@@ -115,7 +115,7 @@ impl ContainerProvider for StubProvider {
             let content = take_chunk(&mut rest).ok_or_else(Self::unreadable)?;
             files.insert(&format!("{folder}{file}"), content.to_vec());
         }
-        Ok(Rc::new(files))
+        Ok(Arc::new(files))
     }
 }
 

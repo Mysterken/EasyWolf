@@ -18,7 +18,6 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::File;
 use std::path::Path;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::containers::ContainerRegistry;
@@ -78,7 +77,7 @@ impl GameFiles for ZipFiles {
 pub struct ZipGame {
     /// The files below the data root, with each `.wolf` archive among them that `registry` claims
     /// mounted below the loose files.
-    pub files: Rc<dyn GameFiles>,
+    pub files: Arc<dyn GameFiles>,
     /// The font files beside the game's `Data` folder.
     pub fonts: Vec<Vec<u8>>,
     /// The game's icon: an `icon.png`, else the one inside `Game.exe` as an `.ico` stream.
@@ -102,9 +101,9 @@ pub fn open_zip_game(path: &Path, registry: &ContainerRegistry) -> Result<ZipGam
 }
 
 /// The directory of the ZIP file at `path` and the fonts it holds, without mounting the `.wolf`
-/// archives inside it: what [`open_zip_game`] reads from the file. [`ZipFiles`] holds no `Rc`,
-/// so it can be made on a worker thread and finished with [`layer_zip`] on the thread that
-/// plays.
+/// archives inside it: what [`open_zip_game`] reads from the file. It needs no
+/// [`ContainerRegistry`], so it can be made on a worker thread and finished with [`layer_zip`]
+/// on the thread that plays.
 ///
 /// # Errors
 ///
@@ -116,13 +115,13 @@ pub fn open_zip_parts(path: &Path) -> Result<(ZipFiles, Vec<Vec<u8>>), SideloadE
 
 /// The files of `zip` with each `.wolf` archive among them that `registry` claims mounted below
 /// the loose files.
-pub fn layer_zip(zip: ZipFiles, registry: &ContainerRegistry) -> Rc<dyn GameFiles> {
+pub fn layer_zip(zip: ZipFiles, registry: &ContainerRegistry) -> Arc<dyn GameFiles> {
     let archives: Vec<String> = zip
         .paths()
         .filter(|path| registry.is_container_name(path))
         .map(str::to_owned)
         .collect();
-    let zip: Rc<dyn GameFiles> = Rc::new(zip);
+    let zip: Arc<dyn GameFiles> = Arc::new(zip);
     if archives.is_empty() {
         zip
     } else {
@@ -416,7 +415,7 @@ mod tests {
         let mut patch = MemoryFiles::new();
         patch.insert("MapData/a.mps", b"patched".to_vec());
         patch.insert("MapData/new.mps", b"added".to_vec());
-        let layered = LayeredFiles::new(vec![Rc::new(patch), game.files]);
+        let layered = LayeredFiles::new(vec![Arc::new(patch), game.files]);
         assert_eq!(
             layered.read("MapData/a.mps").as_deref(),
             Some(&b"patched"[..])

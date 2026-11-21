@@ -66,6 +66,7 @@ use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use wolf_core::interpreter::{
     ControlInput, OPCODE_CHOICES, OPCODE_MESSAGE, OPCODE_SAVE_LOAD, OPCODE_TRANSFER,
@@ -1125,7 +1126,7 @@ fn map_stem(files: &dyn GameFiles, id: u32) -> Result<String, String> {
 fn run(options: &Options) -> Result<Tally, String> {
     let paths = resolve(options, Path::new(TARGETS_DIR))?;
     let files = open_dir_files_with(&paths.data, &ContainerRegistry::builtin());
-    let loaded = AssetLoader::load_from(Some(Rc::clone(&files)));
+    let loaded = AssetLoader::load_from(Some(Arc::clone(&files)));
     let ids = match options.map {
         Some(id) => vec![id],
         None => map_ids(&loaded)?
@@ -1424,7 +1425,7 @@ mod tests {
             return;
         };
         let files = open_dir_files(&data);
-        let loaded = AssetLoader::load_from(Some(Rc::clone(&files)));
+        let loaded = AssetLoader::load_from(Some(Arc::clone(&files)));
         let mut scanner = boot(&loaded);
         for id in map_ids(&loaded).unwrap().into_iter().filter(|&id| id != 0) {
             if map_stem(&*files, id).is_err() || scanner.transfer(id, 0, 0).is_err() {
@@ -1491,7 +1492,7 @@ mod tests {
             return;
         };
         let files = open_dir_files(&data);
-        let loaded = AssetLoader::load_from(Some(Rc::clone(&files)));
+        let loaded = AssetLoader::load_from(Some(Arc::clone(&files)));
         let mut scanner = boot(&loaded);
         let mut made = Vec::new();
         for id in map_ids(&loaded).unwrap().into_iter().filter(|&id| id != 0) {
@@ -2001,7 +2002,7 @@ mod tests {
             return;
         };
         let files = open_dir_files(&data);
-        let loaded = AssetLoader::load_from(Some(Rc::clone(&files)));
+        let loaded = AssetLoader::load_from(Some(Arc::clone(&files)));
         let ids = map_ids(&loaded).unwrap();
         assert!(ids.len() > 1);
         let mut scanner = boot(&loaded);

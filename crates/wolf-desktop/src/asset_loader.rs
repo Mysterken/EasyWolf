@@ -10,7 +10,7 @@
 //! loose `BasicData/` or `MapData/` at all; `Data.wolf` is then the root.
 
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use wolf_host::{ContainerRegistry, GameFiles};
 
@@ -130,10 +130,10 @@ pub fn mounts_archives(data_dir: &Path, registry: &ContainerRegistry) -> bool {
 /// `data_dir` is mounted as the root; beside `Data.wolf` the sibling `*.wolf`
 /// archives are mounted too (`SE.wolf` as `SE/…`), while any other archive
 /// stands alone. One that cannot be read serves nothing.
-pub fn open_files(data_dir: &Path, registry: &ContainerRegistry) -> Rc<dyn GameFiles> {
+pub fn open_files(data_dir: &Path, registry: &ContainerRegistry) -> Arc<dyn GameFiles> {
     if data_dir.is_file() {
         return wolf_host::open_archive_files_with(data_dir, registry)
-            .unwrap_or_else(|| Rc::new(wolf_host::MemoryFiles::default()));
+            .unwrap_or_else(|| Arc::new(wolf_host::MemoryFiles::default()));
     }
     wolf_host::open_dir_files_with(data_dir, registry)
 }
@@ -147,7 +147,7 @@ mod tests {
         super::load_from(data_dir, &ContainerRegistry::builtin())
     }
 
-    fn open_files(data_dir: &Path) -> Rc<dyn GameFiles> {
+    fn open_files(data_dir: &Path) -> Arc<dyn GameFiles> {
         super::open_files(data_dir, &ContainerRegistry::builtin())
     }
 
