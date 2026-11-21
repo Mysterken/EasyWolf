@@ -291,7 +291,7 @@ pub(super) fn find_label(
 fn jump_plan(commands: &[EventCommand], at: usize, target: usize) -> JumpPlan {
     let label = target.saturating_sub(1);
     let around = |opener: usize, end: usize, at: usize| opener < at && at < end;
-    let mut pops = 0;
+    let mut pops: usize = 0;
     let mut pushes = Vec::new();
     for (opener, command) in commands.iter().enumerate().take(at.max(label)) {
         let remaining = match command.command_type {
@@ -307,7 +307,7 @@ fn jump_plan(commands: &[EventCommand], at: usize, target: usize) -> JumpPlan {
             continue;
         }
         if around_jump {
-            pops += 1;
+            pops = pops.saturating_add(1);
         } else {
             pushes.push(OpenLoop {
                 opener,

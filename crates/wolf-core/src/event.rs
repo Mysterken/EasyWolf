@@ -774,6 +774,7 @@ impl EventRunner {
     ///
     /// Refills [`EventWorld::map_info`] in place: its lists keep their allocation from one
     /// tick to the next.
+    #[allow(clippy::too_many_lines)]
     fn refresh_map_info(
         &mut self,
         player: &Player,
