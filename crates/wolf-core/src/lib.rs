@@ -174,8 +174,8 @@ pub use string_command::{
 };
 pub use system_info::{GAME_EXE_VERSION, SYSTEM_WINDOW_ACTIVE, SystemInfo};
 pub use text_codes::{
-    Align, DialogControl, ExpandedText, InlineImage, LayoutCode, MAX_ICON_ID, TextLine, TextSpan,
-    icon_file,
+    Align, DialogControl, ExpandedText, ImageCrop, InlineImage, LayoutCode, MAX_ICON_ID, TextLine,
+    TextSpan, icon_file,
 };
 pub use tile_passability::TilePassability;
 pub use trace::{

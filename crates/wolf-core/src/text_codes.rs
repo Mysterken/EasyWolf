@@ -219,19 +219,134 @@ pub enum InlineImage {
     /// `\i[n]` / `\iS[n]`: icon `n`, `BasicData/icon<n>.png` (`n` at least 3
     /// digits, `"icon%03d.png"`).
     Icon(u32),
-    /// `\img[path]` / `\imgS[path]`: the image `path` under `Data`.
-    /// Game.exe also reads cut and division tags in
-    /// the path (`"<CUT/X"`, `"<DIV/X"`), not confirmed: a path
-    /// with them names no file here.
+    /// `\img[path]` / `\imgS[path]`: the image `path` under `Data`, as
+    /// written: it may start with a `<DIV/X..>` or `<CUT/X..>` tag
+    /// ([`ImageCrop`]), which [`InlineImage::file`] strips and
+    /// [`InlineImage::crop`] reads.
     File(String),
 }
 
+/// The part of an image an `\img` tag selects (`<DIV/X<cols>/Y<rows>/<pattern>>`
+/// or `<CUT/X<x0>-<x1>/Y<y0>-<y1>>` before the path).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageCrop {
+    /// `<DIV/X<cols>/Y<rows>/<pattern>>`: the image is a grid of `cols` by
+    /// `rows` equal cells (each at least 1), and `pattern` (1-based, at least
+    /// 1) numbers them row by row.
+    Div {
+        /// Cells per row.
+        cols: u32,
+        /// Rows of cells.
+        rows: u32,
+        /// The cell shown, from 1.
+        pattern: u32,
+    },
+    /// `<CUT/X<x0>-<x1>/Y<y0>-<y1>>`: the rectangle `x0..x1` by `y0..y1`.
+    Cut {
+        /// Left edge.
+        x0: i32,
+        /// Right edge (excluded).
+        x1: i32,
+        /// Top edge.
+        y0: i32,
+        /// Bottom edge (excluded).
+        y1: i32,
+    },
+}
+
+impl ImageCrop {
+    /// The `(x, y, width, height)` of the selection in a `width` by `height`
+    /// image: a cell of a division, or the cut clamped to the image. `None`
+    /// when it is empty or outside the image.
+    pub fn rect(self, width: u32, height: u32) -> Option<(u32, u32, u32, u32)> {
+        let (x, y, w, h) = match self {
+            Self::Div {
+                cols,
+                rows,
+                pattern,
+            } => {
+                let (cols, rows) = (cols.max(1), rows.max(1));
+                let cell = pattern.max(1) - 1;
+                let (column, row) = (cell % cols, cell / cols);
+                if row >= rows {
+                    return None;
+                }
+                let (w, h) = (width / cols, height / rows);
+                (column.checked_mul(w)?, row.checked_mul(h)?, w, h)
+            }
+            Self::Cut { x0, x1, y0, y1 } => {
+                let clamp = |v: i32, max: u32| u32::try_from(v.max(0)).map_or(0, |v| v.min(max));
+                let (left, right) = (clamp(x0, width), clamp(x1, width));
+                let (top, bottom) = (clamp(y0, height), clamp(y1, height));
+                (
+                    left,
+                    top,
+                    right.saturating_sub(left),
+                    bottom.saturating_sub(top),
+                )
+            }
+        };
+        let inside = x.checked_add(w)? <= width && y.checked_add(h)? <= height;
+        (w > 0 && h > 0 && inside).then_some((x, y, w, h))
+    }
+
+    /// Splits the tag off the start of `path`: the selection and the rest of
+    /// the path. A path without a well-formed tag is returned as it is.
+    pub fn split(path: &str) -> (Option<Self>, &str) {
+        let Some((tag, rest)) = path
+            .strip_prefix('<')
+            .and_then(|inner| inner.split_once('>'))
+        else {
+            return (None, path);
+        };
+        let number = |text: &str| text.trim().parse::<i32>().ok();
+        let mut parts = tag.split('/');
+        let crop = match parts.next() {
+            Some("DIV") => (|| {
+                let cols = number(parts.next()?.strip_prefix('X')?)?;
+                let rows = number(parts.next()?.strip_prefix('Y')?)?;
+                let pattern = parts.next().map_or(Some(1), number)?;
+                let natural = |v: i32| u32::try_from(v).unwrap_or(0).max(1);
+                Some(Self::Div {
+                    cols: natural(cols),
+                    rows: natural(rows),
+                    pattern: natural(pattern),
+                })
+            })(),
+            Some("CUT") => (|| {
+                let (x0, x1) = parts.next()?.strip_prefix('X')?.split_once('-')?;
+                let (y0, y1) = parts.next()?.strip_prefix('Y')?.split_once('-')?;
+                Some(Self::Cut {
+                    x0: number(x0)?,
+                    x1: number(x1)?,
+                    y0: number(y0)?,
+                    y1: number(y1)?,
+                })
+            })(),
+            _ => None,
+        };
+        match crop {
+            Some(crop) => (Some(crop), rest),
+            None => (None, path),
+        }
+    }
+}
+
 impl InlineImage {
-    /// The image's file, relative to `Data`.
+    /// The image's file, relative to `Data`, without the tag of an `\img` path.
     pub fn file(&self) -> String {
         match self {
             Self::Icon(id) => icon_file(*id),
-            Self::File(path) => path.clone(),
+            Self::File(path) => ImageCrop::split(path).1.to_owned(),
+        }
+    }
+
+    /// The part of the file an `\img` path's tag selects; `None` for the
+    /// whole image (an icon, or a path without a tag).
+    pub fn crop(&self) -> Option<ImageCrop> {
+        match self {
+            Self::Icon(_) => None,
+            Self::File(path) => ImageCrop::split(path).0,
         }
     }
 }
@@ -1561,6 +1676,75 @@ mod tests {
             InlineImage::File("Picture/x.png".into()).file(),
             "Picture/x.png"
         );
+    }
+
+    #[test]
+    fn image_tags_select_a_cell_or_a_cut_and_leave_the_file() {
+        let file = |path: &str| InlineImage::File(path.to_owned());
+        let div = file("<DIV/X3/Y8/2>CharaChip/cc021Smithy1.png");
+        assert_eq!(div.file(), "CharaChip/cc021Smithy1.png");
+        assert_eq!(
+            div.crop(),
+            Some(ImageCrop::Div {
+                cols: 3,
+                rows: 8,
+                pattern: 2
+            })
+        );
+        let cut = file("<CUT/X8-40/Y16-48>Picture/x.png");
+        assert_eq!(cut.file(), "Picture/x.png");
+        assert_eq!(
+            cut.crop(),
+            Some(ImageCrop::Cut {
+                x0: 8,
+                x1: 40,
+                y0: 16,
+                y1: 48
+            })
+        );
+        // No tag, an unknown or a malformed one: the path as written.
+        for path in [
+            "Picture/x.png",
+            "<FOO/X1>a.png",
+            "<DIV/X3>a.png",
+            "<CUT/X1-2>a",
+        ] {
+            assert_eq!(file(path).file(), path);
+            assert_eq!(file(path).crop(), None);
+        }
+        assert_eq!(InlineImage::Icon(3).crop(), None);
+        // The tag survives the expansion of the text.
+        let line = &expand("\\img[<DIV/X3/Y8/2>a.png]", values).lines[0];
+        assert_eq!(line.spans, [TextSpan::Image(file("<DIV/X3/Y8/2>a.png"))]);
+    }
+
+    #[test]
+    fn a_division_numbers_its_cells_row_by_row_from_one() {
+        let div = |cols, rows, pattern| ImageCrop::Div {
+            cols,
+            rows,
+            pattern,
+        };
+        // 3 by 8 cells of a 96 by 256 image: 32 by 32.
+        assert_eq!(div(3, 8, 1).rect(96, 256), Some((0, 0, 32, 32)));
+        assert_eq!(div(3, 8, 2).rect(96, 256), Some((32, 0, 32, 32)));
+        assert_eq!(div(3, 8, 4).rect(96, 256), Some((0, 32, 32, 32)));
+        assert_eq!(div(3, 8, 24).rect(96, 256), Some((64, 224, 32, 32)));
+        // Past the last cell, or a cell of no pixel: nothing.
+        assert_eq!(div(3, 8, 25).rect(96, 256), None);
+        assert_eq!(div(3, 8, 1).rect(2, 256), None);
+        // Counts below 1 are 1 (a parsed tag already holds that).
+        assert_eq!(div(0, 0, 0).rect(10, 20), Some((0, 0, 10, 20)));
+    }
+
+    #[test]
+    fn a_cut_is_clamped_to_the_image() {
+        let cut = |x0, x1, y0, y1| ImageCrop::Cut { x0, x1, y0, y1 };
+        assert_eq!(cut(8, 40, 16, 48).rect(64, 64), Some((8, 16, 32, 32)));
+        assert_eq!(cut(-5, 100, 0, 10).rect(64, 64), Some((0, 0, 64, 10)));
+        assert_eq!(cut(70, 90, 0, 10).rect(64, 64), None);
+        assert_eq!(cut(10, 10, 0, 10).rect(64, 64), None);
+        assert_eq!(cut(40, 8, 0, 10).rect(64, 64), None);
     }
 
     #[test]

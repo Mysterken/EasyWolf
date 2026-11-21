@@ -3107,6 +3107,27 @@ fn navigation_does_nothing_with_the_option_off() {
 }
 
 #[test]
+fn a_game_that_polls_the_mouse_keeps_its_clicks_from_the_script_screen_assist() {
+    // A game that reads the basic keys and the mouse has its own buttons: a tap
+    // must not become a Confirm over their clicks.
+    let mut host = script_screen();
+    host.tap_assist = true;
+    host.events.world.mouse_polled = true;
+    assert!(!host.script_ui_active());
+    assert!(!host.assist_tap(Tap::One((100, 100))));
+    assert_eq!(host.assist_pulse, (false, false));
+    // The hold outlasts the last read...
+    host.events.world.mouse_polled = false;
+    host.mouse_hold = MOUSE_OWNERSHIP_TICKS;
+    assert!(!host.script_ui_active());
+    assert!(!host.assist_tap(Tap::One((100, 100))));
+    // ...and once it is over the screen is a script screen again.
+    host.mouse_hold = 0;
+    assert!(host.script_ui_active());
+    assert!(host.assist_tap(Tap::One((100, 100))));
+}
+
+#[test]
 fn navigation_does_nothing_outside_a_script_screen() {
     // The map: no main event, only a parallel event polling the keys.
     let mut host = EngineHost::new(AssetLoader::load_from(None));

@@ -1212,8 +1212,28 @@ pub fn load_text_colors(databases: &Databases) -> Vec<Color> {
 /// digits), or of an inline image, its path under `Data`
 /// `None` when it does not load, and Game.exe then draws
 /// nothing.
+///
+/// An `\img` path with a `<DIV/..>` or `<CUT/..>` tag loads the file after it
+/// and keeps the cell or the rectangle the tag selects (`None` when that
+/// is empty or outside the image).
 pub fn load_inline_image(data: &dyn GameFiles, image: &InlineImage) -> Option<Texture> {
-    load_picture_texture(data, &image.file())
+    let texture = load_picture_texture(data, &image.file())?;
+    let Some(crop) = image.crop() else {
+        return Some(texture);
+    };
+    let (x, y, width, height) = crop.rect(texture.width, texture.height)?;
+    let columns = x as usize..(x + width) as usize;
+    let mut pixels = Vec::with_capacity(width as usize * height as usize);
+    for row in y..y + height {
+        let start = row as usize * texture.width as usize;
+        pixels.extend_from_slice(
+            texture
+                .pixels
+                .get(start..start + texture.width as usize)?
+                .get(columns.clone())?,
+        );
+    }
+    Texture::from_rgba(width, height, pixels).ok()
 }
 
 /// Where a new game starts: the map ID and tile of the system database's
@@ -1626,6 +1646,48 @@ mod tests {
             )
             .unwrap();
         bytes
+    }
+
+    /// A 6 by 4 PNG whose pixel `(x, y)` is `(x, y, 0, 255)`.
+    fn coordinate_png() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        image::RgbaImage::from_fn(6, 4, |x, y| {
+            image::Rgba([u8::try_from(x).unwrap(), u8::try_from(y).unwrap(), 0, 255])
+        })
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn an_inline_image_tag_crops_the_loaded_file() {
+        let mut files = MemoryFiles::new();
+        files.insert("CharaChip/sheet.png", coordinate_png());
+        let load = |path: &str| load_inline_image(&files, &InlineImage::File(path.to_owned()));
+        let corner = |texture: &Texture| (texture.width, texture.height, texture.pixels[0]);
+
+        let whole = load("CharaChip/sheet.png").unwrap();
+        assert_eq!((whole.width, whole.height), (6, 4));
+        // 3 columns by 2 rows of 2 by 2 pixels: cell 2 is the middle of the top row,
+        // cell 4 the first of the second row.
+        let second = load("<DIV/X3/Y2/2>CharaChip/sheet.png").unwrap();
+        assert_eq!(corner(&second), (2, 2, Color::rgb(2, 0, 0)));
+        let fourth = load("<DIV/X3/Y2/4>CharaChip/sheet.png").unwrap();
+        assert_eq!(corner(&fourth), (2, 2, Color::rgb(0, 2, 0)));
+        assert_eq!(fourth.pixels[3], Color::rgb(1, 3, 0));
+        // Past the last cell: nothing.
+        assert!(load("<DIV/X3/Y2/7>CharaChip/sheet.png").is_none());
+        // A cut, clamped to the image.
+        let cut = load("<CUT/X1-4/Y1-3>CharaChip/sheet.png").unwrap();
+        assert_eq!(corner(&cut), (3, 2, Color::rgb(1, 1, 0)));
+        let clamped = load("<CUT/X4-99/Y0-99>CharaChip/sheet.png").unwrap();
+        assert_eq!(corner(&clamped), (2, 4, Color::rgb(4, 0, 0)));
+        assert!(load("<CUT/X8-9/Y0-2>CharaChip/sheet.png").is_none());
+        // The file the tag names must exist.
+        assert!(load("<DIV/X3/Y2/2>CharaChip/none.png").is_none());
     }
 
     #[test]
