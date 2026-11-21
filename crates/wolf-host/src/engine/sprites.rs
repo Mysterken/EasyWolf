@@ -233,6 +233,7 @@ impl EngineHost {
             if !self.picture_textures.contains_key(file.as_str())
                 && let Ok(blank) = Texture::from_rgba(1, 1, vec![Color::TRANSPARENT])
             {
+                self.bilinear_cache.get_mut().invalidate(file);
                 self.picture_textures.insert(file.clone(), blank);
             }
         }
@@ -255,6 +256,7 @@ impl EngineHost {
         for (file, texture) in load_textures(files, requests) {
             match texture {
                 Some(texture) => {
+                    self.bilinear_cache.get_mut().invalidate(&file);
                     self.picture_textures.insert(file, texture);
                 }
                 // One still downloading is asked for again next frame.
@@ -271,6 +273,15 @@ impl EngineHost {
         }
         self.picture_budget
             .enforce(&mut self.picture_textures, &shown);
+        self.drop_stale_stretches();
+    }
+
+    /// Forgets the cached stretches of the pictures the texture budget just dropped.
+    fn drop_stale_stretches(&mut self) {
+        let textures = &self.picture_textures;
+        self.bilinear_cache
+            .get_mut()
+            .retain_files(|file| textures.contains_key(file));
     }
 
     /// Binds the framebuffer to the pictures that show a screenshot
@@ -287,6 +298,7 @@ impl EngineHost {
         let requested = self.events.world.pictures.take_screenshot_requests();
         for name in SCREENSHOT_PICTURES {
             if !shown(self, name) {
+                self.bilinear_cache.get_mut().invalidate(name);
                 self.picture_textures.remove(name);
             } else if (!self.picture_textures.contains_key(name)
                 || requested.iter().any(|r| r == name))
@@ -296,6 +308,7 @@ impl EngineHost {
                     self.framebuffer.pixels.clone(),
                 )
             {
+                self.bilinear_cache.get_mut().invalidate(name);
                 self.picture_textures.insert(name.to_owned(), texture);
             }
         }
@@ -336,6 +349,10 @@ impl EngineHost {
         let dropped = self
             .picture_budget
             .trim(&mut self.picture_textures, &shown, level);
+        self.drop_stale_stretches();
+        if level != MemoryPressureLevel::Moderate {
+            self.bilinear_cache.get_mut().clear();
+        }
         if level != MemoryPressureLevel::Moderate {
             self.fonts.borrow().trim_glyph_caches();
         }

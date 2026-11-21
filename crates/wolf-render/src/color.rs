@@ -54,6 +54,7 @@ impl Color {
     /// Composites `self` over `bg` (source-over), in rounded integer arithmetic:
     /// `a_out = a_src + a_bg * (255 - a_src) / 255` and
     /// `c_out = (c_src * a_src + c_bg * a_bg * (255 - a_src) / 255) / a_out`.
+    #[inline(always)]
     pub fn blend_over(self, bg: Self) -> Self {
         match self.a {
             255 => return self,

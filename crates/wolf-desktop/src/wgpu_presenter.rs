@@ -362,13 +362,6 @@ fn frame_texture_format(target: wgpu::TextureFormat) -> wgpu::TextureFormat {
     }
 }
 
-/// Packs `frame` as RGBA bytes into `out`, replacing its contents.
-fn fill_rgba_bytes(frame: &FrameBuffer, out: &mut Vec<u8>) {
-    out.clear();
-    out.reserve(frame.pixels.len() * 4);
-    out.extend(frame.pixels.iter().flat_map(|c| [c.r, c.g, c.b, c.a]));
-}
-
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct DisplayUniforms {
@@ -389,10 +382,12 @@ struct DisplayPass {
     texture_size: (u32, u32),
     texture_format: wgpu::TextureFormat,
     look: ScaleLook,
-    rgba: Vec<u8>,
     /// The frame generation and size the texture holds, when the engine numbered it: the same
     /// frame offered again (a 120 Hz display of a still scene) is not converted and uploaded again.
     uploaded: Option<(u64, (u32, u32))>,
+    /// How many times a frame was written to the texture, for the tests.
+    #[cfg(test)]
+    upload_count: u64,
 }
 
 impl DisplayPass {
@@ -484,8 +479,9 @@ impl DisplayPass {
             texture_size,
             texture_format,
             look,
-            rgba: Vec::new(),
             uploaded: None,
+            #[cfg(test)]
+            upload_count: 0,
         }
     }
 
@@ -612,7 +608,7 @@ impl DisplayPass {
         }
         let stamp = generation.map(|generation| (generation, size));
         if stamp.is_none() || stamp != self.uploaded {
-            fill_rgba_bytes(frame, &mut self.rgba);
+            // `Color` is four RGBA bytes, so the frame's pixels are uploaded as they lie.
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &self.texture,
@@ -620,7 +616,7 @@ impl DisplayPass {
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
                 },
-                &self.rgba,
+                bytemuck::cast_slice(&frame.pixels[..texels]),
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(4 * size.0),
@@ -633,6 +629,10 @@ impl DisplayPass {
                 },
             );
             self.uploaded = stamp;
+            #[cfg(test)]
+            {
+                self.upload_count += 1;
+            }
         }
         let uniforms = DisplayUniforms {
             display_rect: placement_for(viewport, size, self.look),
@@ -1133,8 +1133,7 @@ mod tests {
     fn rgba_bytes_follow_pixel_order() {
         let mut frame = FrameBuffer::new(2, 1);
         frame.pixels = vec![Color::rgba(1, 2, 3, 4), Color::rgba(5, 6, 7, 8)];
-        let mut bytes = vec![9; 3];
-        fill_rgba_bytes(&frame, &mut bytes);
+        let bytes: &[u8] = bytemuck::cast_slice(&frame.pixels);
         assert_eq!(bytes, [1, 2, 3, 4, 5, 6, 7, 8]);
     }
 
@@ -1630,22 +1629,21 @@ mod tests {
         let mut frame = FrameBuffer::new(2, 2);
         frame.pixels.fill(Color::rgb(0x11, 0x22, 0x33));
         assert!(display.prepare_generation(&device, &queue, &frame, Some(7), (64, 32)));
-        let first = display.rgba.clone();
+        assert_eq!(display.upload_count, 1);
         assert_eq!(display.uploaded, Some((7, (2, 2))));
 
         // The same generation with other pixels: the texture is kept, nothing is converted.
         frame.pixels.fill(Color::rgb(0x44, 0x55, 0x66));
         assert!(display.prepare_generation(&device, &queue, &frame, Some(7), (64, 32)));
-        assert_eq!(display.rgba, first);
+        assert_eq!(display.upload_count, 1);
 
         // A new generation uploads, and so does a frame the engine did not number.
         assert!(display.prepare_generation(&device, &queue, &frame, Some(8), (64, 32)));
-        assert_ne!(display.rgba, first);
+        assert_eq!(display.upload_count, 2);
         assert_eq!(display.uploaded, Some((8, (2, 2))));
-        let second = display.rgba.clone();
         frame.pixels.fill(Color::rgb(0x77, 0x88, 0x99));
         assert!(display.prepare(&device, &queue, &frame, (64, 32)));
-        assert_ne!(display.rgba, second);
+        assert_eq!(display.upload_count, 3);
         assert_eq!(display.uploaded, None);
     }
 }

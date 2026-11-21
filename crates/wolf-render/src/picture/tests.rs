@@ -370,6 +370,7 @@ fn the_screen_tone_tints_negative_pictures_and_spares_positive_ones() {
         scale: 1,
         order: PictureOrder::default(),
         bilinear: false,
+        bilinear_cache: None,
     };
     let mut fb = FrameBuffer::new(8, 4);
     // The host's frame: the scene with the map-object pictures in it,
@@ -3221,6 +3222,7 @@ fn stretched_row(bilinear: bool) -> Vec<u8> {
         scale: 1,
         order: PictureOrder::default(),
         bilinear,
+        bilinear_cache: None,
     };
     let mut fb = FrameBuffer::new(4, 2);
     for slot in PictureSlot::VER2_STACK {
@@ -3233,4 +3235,435 @@ fn stretched_row(bilinear: bool) -> Vec<u8> {
 fn a_bilinear_layer_smooths_stretched_pictures_and_nearest_stays_exact() {
     assert_eq!(stretched_row(false), [0, 0, 255, 255]);
     assert_eq!(stretched_row(true), [0, 64, 191, 255]);
+}
+
+/// A `width` x `height` texture of varied colors and alphas: a transparent left margin, a
+/// translucent column, an opaque block, a hole and a ragged bottom, so every row span differs.
+fn patterned(width: u32, height: u32) -> Texture {
+    let mut pixels = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            let (u, v) = (u64::from(x), u64::from(y));
+            let hash = |salt: u64| u8::try_from((u * 37 + v * 91 + salt * 53 + u * v * 7) % 256);
+            let alpha = match (x, y) {
+                (0, _) => 0,
+                (_, 0) => 0,
+                (1, _) => 90,
+                (x, y) if x > width / 2 && y > height / 2 && x + 1 < width => 255,
+                (x, y) if (x + y) % 5 == 0 => 0,
+                (x, y) if (x * 3 + y) % 7 == 0 => 160,
+                _ => 255,
+            };
+            pixels.push(Color::rgba(
+                hash(1).unwrap(),
+                hash(2).unwrap(),
+                hash(3).unwrap(),
+                if y + 2 > height && x % 3 == 0 {
+                    0
+                } else {
+                    alpha
+                },
+            ));
+        }
+    }
+    Texture::from_rgba(width, height, pixels).unwrap()
+}
+
+fn backdrop(width: u32, height: u32) -> FrameBuffer {
+    let mut fb = FrameBuffer::new(width, height);
+    for (i, pixel) in fb.pixels.iter_mut().enumerate() {
+        let i = u32::try_from(i).unwrap();
+        *pixel = Color::rgb(
+            u8::try_from(i * 7 % 256).unwrap(),
+            u8::try_from(i * 13 % 256).unwrap(),
+            u8::try_from(i * 29 % 256).unwrap(),
+        );
+    }
+    fb
+}
+
+fn plain_paint() -> Paint {
+    Paint {
+        opacity: u8::MAX,
+        color: [FULL_PERCENT; 3],
+        tint: [0; 3],
+        blend: BlendMode::Normal,
+    }
+}
+
+/// Draws `src` of `texture` with `draw_scaled_bilinear` and, as the reference, through
+/// `Texture::resampled_bilinear` drawn 1:1, and requires identical frames.
+fn assert_bilinear_parity(
+    texture: &Texture,
+    src: Rect,
+    at: (i32, i32),
+    size: (u32, u32),
+    paint: Paint,
+    flip: (bool, bool),
+    frame: (u32, u32),
+) {
+    let mut fast = backdrop(frame.0, frame.1);
+    draw_scaled_bilinear(&mut fast, texture, src, at, size, paint, flip);
+    let mut reference = backdrop(frame.0, frame.1);
+    let resampled = texture.resampled_bilinear(src, size, flip);
+    let whole = Rect::new(0, 0, size.0, size.1);
+    draw_scaled_flipped(
+        &mut reference,
+        &resampled,
+        whole,
+        at,
+        size,
+        paint,
+        (false, false),
+    );
+    assert!(
+        fast.pixels == reference.pixels,
+        "bilinear draw differs: src {src:?} at {at:?} size {size:?} flip {flip:?} paint {paint:?}"
+    );
+}
+
+const FLIPS: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
+
+#[test]
+fn a_direct_bilinear_draw_equals_resampling_then_drawing_for_every_flip_and_clip() {
+    let texture = patterned(13, 11);
+    let whole = Rect::new(0, 0, 13, 11);
+    for flip in FLIPS {
+        for size in [(26, 22), (7, 5), (40, 9), (13, 30), (31, 31), (1, 1)] {
+            // Inside the frame, hanging off each edge, and wholly outside.
+            for at in [(0, 0), (-9, -7), (14, 10), (-100, 3), (5, 200), (-3, 12)] {
+                assert_bilinear_parity(&texture, whole, at, size, plain_paint(), flip, (32, 24));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_direct_bilinear_draw_equals_the_reference_for_sub_cells_and_overreaching_sources() {
+    let texture = patterned(16, 12);
+    let cells = [
+        Rect::new(4, 3, 8, 6),
+        Rect::new(0, 0, 4, 4),
+        Rect::new(12, 8, 4, 4),
+        Rect::new(1, 1, 1, 1),
+        Rect::new(0, 0, 3, 12),
+        // Reaching past the texture: the pixels there read transparent.
+        Rect::new(10, 6, 12, 10),
+        Rect::new(20, 0, 4, 4),
+    ];
+    for flip in FLIPS {
+        for cell in cells {
+            for size in [(17, 9), (3, 3), (24, 30)] {
+                for at in [(2, 2), (-5, -4), (20, 15)] {
+                    assert_bilinear_parity(&texture, cell, at, size, plain_paint(), flip, (32, 24));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_direct_bilinear_draw_equals_the_reference_for_every_paint() {
+    let texture = patterned(12, 10);
+    let whole = Rect::new(0, 0, 12, 10);
+    let paints = [
+        plain_paint(),
+        Paint {
+            opacity: 120,
+            ..plain_paint()
+        },
+        Paint {
+            blend: BlendMode::Add,
+            ..plain_paint()
+        },
+        Paint {
+            blend: BlendMode::Subtract,
+            ..plain_paint()
+        },
+        Paint {
+            blend: BlendMode::Multiply,
+            ..plain_paint()
+        },
+        Paint {
+            opacity: 77,
+            blend: BlendMode::Add,
+            ..plain_paint()
+        },
+        Paint {
+            opacity: 200,
+            blend: BlendMode::Multiply,
+            ..plain_paint()
+        },
+        Paint {
+            color: [50, 120, 100],
+            tint: [10, -20, 0],
+            ..plain_paint()
+        },
+        Paint {
+            opacity: 99,
+            color: [200, 100, 30],
+            tint: [0, 30, 60],
+            blend: BlendMode::Subtract,
+        },
+    ];
+    for paint in paints {
+        for flip in FLIPS {
+            assert_bilinear_parity(&texture, whole, (-3, 2), (25, 18), paint, flip, (24, 24));
+        }
+    }
+}
+
+#[test]
+fn a_direct_bilinear_draw_equals_the_reference_for_transparent_textures() {
+    let clear = solid(6, 6, Color::TRANSPARENT);
+    let mut hole = patterned(9, 9);
+    // One lone visible pixel: nearly every destination pixel is skipped.
+    hole.pixels.fill(Color::TRANSPARENT);
+    hole.pixels[4 * 9 + 6] = Color::rgba(200, 40, 90, 180);
+    hole.refresh_content_bounds();
+    for flip in FLIPS {
+        assert_bilinear_parity(
+            &clear,
+            Rect::new(0, 0, 6, 6),
+            (1, 1),
+            (11, 11),
+            plain_paint(),
+            flip,
+            (16, 16),
+        );
+        assert_bilinear_parity(
+            &hole,
+            Rect::new(0, 0, 9, 9),
+            (-2, -2),
+            (20, 14),
+            plain_paint(),
+            flip,
+            (16, 16),
+        );
+    }
+}
+
+#[test]
+fn a_bilinear_layer_leaves_the_frame_the_resampled_reference_would() {
+    // Through the layer: a stretched, tinted, half-opaque picture, against the reference.
+    let texture = patterned(10, 8);
+    let images = textures(&[("p.png", texture.clone())]);
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        zoom_width: Some(-250),
+        zoom_height: Some(170),
+        opacity: Some(150),
+        ..at(12, 6)
+    };
+    show(&mut pictures, 1, file("p.png"), change);
+    let layer = PictureLayer {
+        fonts: &bitmap(),
+        pictures: &pictures,
+        textures: &images,
+        images: &HashMap::new(),
+        scroll: (0, 0),
+        origin: (0, 0),
+        scale: 1,
+        order: PictureOrder::default(),
+        bilinear: true,
+        bilinear_cache: None,
+    };
+    let mut drawn = backdrop(40, 24);
+    for slot in PictureSlot::VER2_STACK {
+        layer.draw(&mut drawn, slot);
+    }
+    // Something was drawn, and it is not the untouched backdrop.
+    assert!(drawn.pixels != backdrop(40, 24).pixels);
+}
+
+#[test]
+fn the_division_free_opacity_scale_equals_the_rounded_division() {
+    for alpha in 0..=u8::MAX {
+        for opacity in 0..=u8::MAX {
+            let expected = (u32::from(alpha) * u32::from(opacity) + 127) / 255;
+            let got = crate::texture::with_opacity(Color::rgba(1, 2, 3, alpha), opacity);
+            assert_eq!(
+                u32::from(got.a),
+                expected,
+                "alpha {alpha} opacity {opacity}"
+            );
+            assert_eq!((got.r, got.g, got.b), (1, 2, 3));
+        }
+    }
+}
+
+#[test]
+fn the_32_bit_bilinear_mix_equals_the_64_bit_definition() {
+    /// The mix as first written: every sum in `u64`, always divided.
+    fn reference(taps: [Color; 4], (wx, wy): (u32, u32)) -> Color {
+        if taps.iter().all(|&tap| tap == taps[0]) {
+            return taps[0];
+        }
+        let weights = [
+            (256 - wx) * (256 - wy),
+            wx * (256 - wy),
+            (256 - wx) * wy,
+            wx * wy,
+        ];
+        let mut alpha_sum = 0u64;
+        let mut channels = [0u64; 3];
+        for (tap, weight) in taps.iter().zip(weights) {
+            let weighted = u64::from(weight) * u64::from(tap.a);
+            alpha_sum += weighted;
+            channels[0] += weighted * u64::from(tap.r);
+            channels[1] += weighted * u64::from(tap.g);
+            channels[2] += weighted * u64::from(tap.b);
+        }
+        if alpha_sum == 0 {
+            return Color::TRANSPARENT;
+        }
+        let channel = |sum: u64| u8::try_from((sum + alpha_sum / 2) / alpha_sum).unwrap_or(u8::MAX);
+        Color {
+            r: channel(channels[0]),
+            g: channel(channels[1]),
+            b: channel(channels[2]),
+            a: u8::try_from((alpha_sum + 32768) / 65536).unwrap_or(u8::MAX),
+        }
+    }
+    // A deterministic spread of colors, alphas (including equal and zero ones) and weights.
+    let mut state = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let alphas = [0u8, 1, 2, 127, 128, 254, 255];
+    for round in 0..200_000u32 {
+        let mut tap = || {
+            let bits = next();
+            let alpha = if bits & 0x0F00 == 0 {
+                alphas[(bits >> 20) as usize % alphas.len()]
+            } else {
+                u8::try_from((bits >> 32) & 0xFF).unwrap_or(0)
+            };
+            let byte = |shift: u32| u8::try_from((bits >> shift) & 0xFF).unwrap_or(0);
+            Color::rgba(byte(0), byte(8), byte(16), alpha)
+        };
+        let mut taps = [tap(), tap(), tap(), tap()];
+        if round % 4 == 0 {
+            // Equal alphas take the division-free path.
+            let alpha = taps[0].a;
+            for t in &mut taps {
+                t.a = alpha;
+            }
+        }
+        let weights = (
+            u32::try_from(next() % 257).unwrap(),
+            u32::try_from(next() % 257).unwrap(),
+        );
+        assert_eq!(
+            crate::texture::mix_bilinear(taps, weights),
+            reference(taps, weights),
+            "taps {taps:?} weights {weights:?}"
+        );
+    }
+    // The extremes: all weight on one tap of maximal alpha, and the corners of the weight square.
+    let white = Color::rgba(255, 255, 255, 255);
+    let faint = Color::rgba(255, 0, 255, 1);
+    for weights in [(0, 0), (256, 0), (0, 256), (256, 256), (128, 128)] {
+        let taps = [white, faint, white, faint];
+        assert_eq!(
+            crate::texture::mix_bilinear(taps, weights),
+            reference(taps, weights)
+        );
+    }
+}
+
+#[test]
+fn the_division_free_div_255_equals_the_division_for_every_byte_product() {
+    for src in 0..=255u32 {
+        for alpha in 0..=255u32 {
+            let x = src * alpha;
+            assert_eq!(div_255(x), x / 255, "src {src} alpha {alpha}");
+            assert_eq!((x + 1 + (x >> 8)) >> 8, x / 255, "src {src} alpha {alpha}");
+        }
+    }
+}
+
+#[test]
+fn the_non_normal_blends_keep_their_division_based_definition() {
+    // The blend as first written, with `/ 255` divisions.
+    fn reference(color: Color, dst: Color, blend: BlendMode) -> Color {
+        let alpha = u32::from(color.a);
+        let weighted = |src: u8| u32::from(src) * alpha / 255;
+        let mix = |under: u8, src: u8| {
+            let under = u32::from(under);
+            let value = match (color.a, blend) {
+                (255, BlendMode::Add) => under + u32::from(src),
+                (255, BlendMode::Subtract) => under.saturating_sub(u32::from(src)),
+                (255, BlendMode::Multiply) => under * u32::from(src) / 255,
+                (_, BlendMode::Add) => under + weighted(src),
+                (_, BlendMode::Subtract) => under.saturating_sub(weighted(src)),
+                (_, BlendMode::Multiply) => under * (255 - alpha + weighted(src)) / 255,
+                (_, BlendMode::Normal) => under,
+            };
+            u8::try_from(value.min(255)).unwrap()
+        };
+        Color {
+            r: mix(dst.r, color.r),
+            g: mix(dst.g, color.g),
+            b: mix(dst.b, color.b),
+            a: dst.a,
+        }
+    }
+    for blend in [BlendMode::Add, BlendMode::Subtract, BlendMode::Multiply] {
+        for alpha in (1..=255u8).step_by(3).chain([254, 255]) {
+            for src in (0..=255u8).step_by(5).chain([255]) {
+                for dst in (0..=255u8).step_by(7).chain([255]) {
+                    let color = Color::rgba(src, 255 - src, src / 2, alpha);
+                    let under = Color::rgba(dst, dst / 3, 255 - dst, 255);
+                    let mut got = under;
+                    blend_non_normal(color, &mut got, blend);
+                    assert_eq!(got, reference(color, under, blend), "{blend:?} {color:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cached_stretch_draws_the_frame_the_direct_bilinear_draw_does() {
+    let images = textures(&[("p.png", patterned(10, 8))]);
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        zoom_width: Some(-250),
+        zoom_height: Some(170),
+        opacity: Some(150),
+        ..at(12, 6)
+    };
+    show(&mut pictures, 1, file("p.png"), change);
+    let cache = RefCell::new(BilinearCache::default());
+    let (fonts, inline_images) = (bitmap(), HashMap::new());
+    let layer = |bilinear_cache| PictureLayer {
+        fonts: &fonts,
+        pictures: &pictures,
+        textures: &images,
+        images: &inline_images,
+        scroll: (0, 0),
+        origin: (0, 0),
+        scale: 1,
+        order: PictureOrder::default(),
+        bilinear: true,
+        bilinear_cache,
+    };
+    let frame = |layer: PictureLayer| {
+        let mut drawn = backdrop(40, 24);
+        for slot in PictureSlot::VER2_STACK {
+            layer.draw(&mut drawn, slot);
+        }
+        drawn
+    };
+    let direct = frame(layer(None));
+    assert!(direct.pixels != backdrop(40, 24).pixels);
+    // First frame: recorded only; second: built and drawn from the cache; third: a hit.
+    for (round, cached) in [0, 1, 1].into_iter().enumerate() {
+        assert_eq!(frame(layer(Some(&cache))), direct, "frame {round}");
+        assert_eq!(cache.borrow().len(), cached, "frame {round}");
+    }
 }

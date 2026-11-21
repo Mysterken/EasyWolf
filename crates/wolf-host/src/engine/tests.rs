@@ -4834,3 +4834,46 @@ fn a_five_pattern_hero_is_drawn_on_the_neutral_column_2() {
     host.render();
     assert_eq!(host.framebuffer.pixels, neutral);
 }
+
+/// Asks the host's bilinear cache twice for `file` stretched to 40 x 30, so it caches it.
+fn cache_a_stretch(host: &mut EngineHost, file: &str) {
+    let texture = host.picture_textures[file].clone();
+    let cell = wolf_render::Rect::new(0, 0, texture.width, texture.height);
+    let cache = host.bilinear_cache.get_mut();
+    for _ in 0..2 {
+        cache.get(file, &texture, cell, (40, 30), (false, false));
+    }
+}
+
+#[test]
+fn the_bilinear_cache_forgets_a_picture_whose_texture_is_replaced_or_dropped() {
+    let mut host = host_with_pictures();
+    show_picture(&mut host, 1, "Picture/A.png");
+    show_picture(&mut host, 2, "Picture/B.png");
+    host.step();
+    cache_a_stretch(&mut host, "Picture/A.png");
+    cache_a_stretch(&mut host, "Picture/B.png");
+    assert_eq!(host.bilinear_cache.borrow().len(), 2);
+    // A stays while its texture does: a step changes nothing.
+    host.step();
+    assert_eq!(host.bilinear_cache.borrow().len(), 2);
+    // The budget drops A once nothing shows it, and its stretch with it.
+    erase_picture(&mut host, 1);
+    host.set_texture_budget(Some(1));
+    host.step();
+    assert_eq!(kept_pictures(&host), ["Picture/B.png"]);
+    assert_eq!(host.bilinear_cache.borrow().len(), 1);
+    // A screenshot recaptured is a new texture under the same name.
+    host.framebuffer.pixels.fill(Color::rgb(10, 20, 30));
+    show_picture(&mut host, 3, "<SCREENSHOT>");
+    host.step();
+    cache_a_stretch(&mut host, "<SCREENSHOT>");
+    assert_eq!(host.bilinear_cache.borrow().len(), 2);
+    show_picture(&mut host, 3, "<SCREENSHOT>");
+    host.step();
+    assert_eq!(host.bilinear_cache.borrow().len(), 1, "recaptured");
+    // Memory pressure empties it, shown pictures included.
+    host.trim_memory(MemoryPressureLevel::Critical);
+    assert!(host.bilinear_cache.borrow().is_empty());
+    assert_eq!(host.bilinear_cache.borrow().bytes(), 0);
+}

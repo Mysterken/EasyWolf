@@ -129,16 +129,60 @@ fn zoom_layer_bilinear(dest: &mut FrameBuffer, center: (i32, i32), percent: i64,
     let columns: Vec<_> = (0..width)
         .map(|x| zoom_taps(x, cx, width, percent))
         .collect();
+    let rows: Vec<_> = (0..height)
+        .map(|y| zoom_taps(y, cy, height, percent))
+        .collect();
+    // A layer of one color mixes to itself wherever the zoom stays on the layer, so it is only
+    // filled (no copy of the layer is made), and left alone when the zoom shows nothing past it
+    // or `outside` is that color too.
+    if let Some(&first) = dest.pixels.first()
+        && dest.pixels.iter().all(|&pixel| pixel == first)
+    {
+        let on_layer = columns.iter().all(Option::is_some) && rows.iter().all(Option::is_some);
+        if first == outside || on_layer {
+            return;
+        }
+        for (dest_row, row) in dest.pixels.chunks_exact_mut(width).zip(&rows) {
+            for (pixel, column) in dest_row.iter_mut().zip(&columns) {
+                *pixel = if row.is_some() && column.is_some() {
+                    first
+                } else {
+                    outside
+                };
+            }
+        }
+        return;
+    }
     let source = dest.clone();
-    for y in 0..height {
-        let row = zoom_taps(y, cy, height, percent);
-        for (x, column) in columns.iter().enumerate() {
-            dest.pixels[y * width + x] = match (row, column) {
-                (Some((y0, y1, wy)), &Some((x0, x1, wx))) => {
-                    let at = |sx: usize, sy: usize| source.pixels[sy * width + sx];
-                    mix_bilinear([at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1)], (wx, wy))
+    for (dest_row, row) in dest.pixels.chunks_exact_mut(width).zip(&rows) {
+        let Some((y0, y1, wy)) = *row else {
+            dest_row.fill(outside);
+            continue;
+        };
+        let (row0, row1) = (
+            &source.pixels[y0 * width..(y0 + 1) * width],
+            &source.pixels[y1 * width..(y1 + 1) * width],
+        );
+        for (pixel, column) in dest_row.iter_mut().zip(&columns) {
+            *pixel = match *column {
+                Some((x0, x1, wx)) => {
+                    let (t00, t10, t01, t11) = (row0[x0], row0[x1], row1[x0], row1[x1]);
+                    let packed = t00.to_u32_rgba();
+                    // The cases `mix_bilinear` opens with, answered without building its
+                    // tap array: four equal taps (most of a flat layer) and four transparent
+                    // ones (whatever color they carry) that mix to `TRANSPARENT`.
+                    if packed == t10.to_u32_rgba()
+                        && packed == t01.to_u32_rgba()
+                        && packed == t11.to_u32_rgba()
+                    {
+                        t00
+                    } else if (t00.a | t10.a | t01.a | t11.a) == 0 {
+                        Color::TRANSPARENT
+                    } else {
+                        mix_bilinear([t00, t10, t01, t11], (wx, wy))
+                    }
                 }
-                _ => outside,
+                None => outside,
             };
         }
     }
@@ -246,5 +290,77 @@ mod tests {
         let mut fb = grid();
         zoom_layer_filtered(&mut fb, (0, 0), 50, Color::BLACK, true);
         assert_eq!(fb.get_pixel(3, 3), Some(Color::BLACK));
+    }
+
+    /// The bilinear zoom as the plain per-pixel definition: every pixel mixes its four taps.
+    fn bilinear_reference(
+        source: &FrameBuffer,
+        center: (i32, i32),
+        percent: i64,
+        outside: Color,
+    ) -> FrameBuffer {
+        let (width, height) = (source.width as usize, source.height as usize);
+        let mut out = source.clone();
+        for y in 0..height {
+            for x in 0..width {
+                let taps = zoom_taps(y, i64::from(center.1), height, percent).zip(zoom_taps(
+                    x,
+                    i64::from(center.0),
+                    width,
+                    percent,
+                ));
+                out.pixels[y * width + x] = match taps {
+                    Some(((y0, y1, wy), (x0, x1, wx))) => {
+                        let at = |sx: usize, sy: usize| source.pixels[sy * width + sx];
+                        mix_bilinear([at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1)], (wx, wy))
+                    }
+                    None => outside,
+                };
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_bilinear_zoom_of_one_color_equals_the_per_pixel_definition() {
+        let paint = Color::rgba(200, 40, 90, 255);
+        for color in [paint, Color::TRANSPARENT, Color::BLACK] {
+            for (center, percent) in [((3, 2), 50), ((0, 0), 150), ((9, 9), 200), ((-4, 20), 70)] {
+                for outside in [Color::BLACK, Color::TRANSPARENT, paint] {
+                    let mut layer = FrameBuffer::new(8, 6);
+                    layer.pixels.fill(color);
+                    let want = bilinear_reference(&layer, center, percent, outside);
+                    zoom_layer_filtered(
+                        &mut layer,
+                        center,
+                        i32::try_from(percent).unwrap(),
+                        outside,
+                        true,
+                    );
+                    assert!(
+                        layer.pixels == want.pixels,
+                        "{color:?} {center:?} {percent} {outside:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_bilinear_zoom_of_a_varied_layer_equals_the_per_pixel_definition() {
+        for (center, percent) in [((3, 2), 50), ((0, 0), 150), ((7, 5), 300), ((-4, 20), 70)] {
+            let mut layer = grid();
+            layer.pixels[5] = Color::rgba(9, 9, 9, 0);
+            layer.pixels[6] = Color::rgba(90, 20, 200, 77);
+            let want = bilinear_reference(&layer, center, percent, Color::TRANSPARENT);
+            zoom_layer_filtered(
+                &mut layer,
+                center,
+                i32::try_from(percent).unwrap(),
+                Color::TRANSPARENT,
+                true,
+            );
+            assert!(layer.pixels == want.pixels, "{center:?} {percent}");
+        }
     }
 }

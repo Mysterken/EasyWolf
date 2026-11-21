@@ -23,6 +23,7 @@
 //! picture's own color (except on shapes), and text zoom. A file whose
 //! image is not loaded is skipped.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use wolf_core::picture::{
@@ -39,6 +40,7 @@ use crate::text_layout::{TextLayout, layout_with_images, layout_with_images_scal
 use crate::texture::{Rect, Texture};
 
 mod blit;
+mod cache;
 mod shape;
 #[cfg(test)]
 mod tests;
@@ -46,6 +48,7 @@ mod text;
 mod window;
 
 use blit::*;
+pub use cache::{BilinearCache, DEFAULT_BUDGET, DEFAULT_MAX_ENTRY};
 use shape::*;
 pub use shape::{SQUARE, Shape, TriangleDirection, shape};
 use text::*;
@@ -218,6 +221,7 @@ pub fn render_pictures_scaled(
         scale,
         order: PictureOrder::AfterScene,
         bilinear: false,
+        bilinear_cache: None,
     };
     for slot in PictureSlot::VER2_STACK {
         layer.draw(dest, slot);
@@ -249,6 +253,10 @@ pub struct PictureLayer<'a> {
     /// Whether stretched file pictures are filtered bilinearly (the game's picture draw mode,
     /// `DX_DRAWMODE_BILINEAR`) instead of nearest pixel.
     pub bilinear: bool,
+    /// The stretched cells of bilinear pictures that keep their size, drawn from instead of
+    /// mixed again each frame; the owner of `textures` invalidates a file's entries when its
+    /// texture changes. `None` mixes every stretch directly (the pixels are the same).
+    pub bilinear_cache: Option<&'a RefCell<BilinearCache>>,
 }
 
 impl PictureLayer<'_> {
@@ -291,7 +299,7 @@ impl PictureLayer<'_> {
             (self.fonts, self.images, self.textures),
             picture,
             (self.scroll, self.origin, self.scale),
-            self.bilinear,
+            (self.bilinear, self.bilinear_cache),
         );
     }
 }
@@ -325,7 +333,7 @@ pub fn draw_picture_scaled(
         (fonts, images, textures),
         picture,
         (scroll, origin, scale),
-        false,
+        (false, None),
     );
 }
 
@@ -337,7 +345,7 @@ fn draw_picture_filtered(
     (fonts, images, textures): (&FontEngine, &InlineImages, &HashMap<String, Texture>),
     picture: &Picture,
     (scroll, origin, scale): ((i32, i32), (i32, i32), u32),
-    bilinear: bool,
+    (bilinear, cache): (bool, Option<&RefCell<BilinearCache>>),
 ) {
     let scale = scale.max(1);
     let factor = to_i32(scale);
@@ -416,11 +424,18 @@ fn draw_picture_filtered(
             }
             let at = (at_x + dx, at_y + dy);
             if bilinear && (w, h) != (cell.width, cell.height) && w > 0 && h > 0 {
-                // Resample the cell to the box once, then draw it 1:1 through the same paint
-                // (opacity, tint, blend), so the filter never changes how it is composited.
-                let resampled = texture.resampled_bilinear(cell, (w, h), flip);
-                let whole = Rect::new(0, 0, w, h);
-                draw_scaled_flipped(dest, &resampled, whole, at, (w, h), paint, (false, false));
+                // Sample the cell at the box's visible pixels, then composite them through the same
+                // paint (opacity, tint, blend), so the filter never changes how it is composited.
+                // A stretch that stays the same from frame to frame is mixed once and drawn 1:1.
+                if let Some(cache) = cache
+                    && let Ok(mut cache) = cache.try_borrow_mut()
+                    && let Some(stretched) = cache.get(file, texture, cell, (w, h), flip)
+                {
+                    let whole = Rect::new(0, 0, w, h);
+                    draw_scaled_flipped(dest, stretched, whole, at, (w, h), paint, (false, false));
+                    return;
+                }
+                draw_scaled_bilinear(dest, texture, cell, at, (w, h), paint, flip);
                 return;
             }
             draw_scaled_flipped(dest, texture, cell, at, (w, h), paint, flip);

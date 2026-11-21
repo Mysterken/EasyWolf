@@ -293,8 +293,43 @@ impl Texture {
 
     /// Whether every pixel of `rect` (clipped to the texture) is fully transparent.
     pub fn is_rect_transparent(&self, rect: Rect) -> bool {
-        self.rect_rows(rect)
-            .all(|row| row.iter().all(|pixel| pixel.a == 0))
+        let Some(bounds) = self.content_bounds else {
+            return true;
+        };
+        let (rx1, ry1) = (
+            u64::from(rect.x) + u64::from(rect.width),
+            u64::from(rect.y) + u64::from(rect.height),
+        );
+        let (bx1, by1) = (
+            u64::from(bounds.x) + u64::from(bounds.width),
+            u64::from(bounds.y) + u64::from(bounds.height),
+        );
+        if u64::from(rect.x) >= bx1
+            || rx1 <= u64::from(bounds.x)
+            || u64::from(rect.y) >= by1
+            || ry1 <= u64::from(bounds.y)
+        {
+            return true;
+        }
+        if self.row_bounds.len() != self.height as usize {
+            return self
+                .rect_rows(rect)
+                .all(|row| row.iter().all(|pixel| pixel.a == 0));
+        }
+        let x_end = u32::try_from(rx1.min(u64::from(self.width))).unwrap_or(self.width);
+        let y_end = u32::try_from(ry1.min(u64::from(self.height))).unwrap_or(self.height);
+        let stride = self.width as usize;
+        (rect.y..y_end).all(|y| {
+            let (first, last) = self.row_span(y as usize);
+            let (lo, hi) = (first.max(rect.x), last.min(x_end));
+            if lo >= hi {
+                return true;
+            }
+            let start = y as usize * stride;
+            self.pixels
+                .get(start + lo as usize..start + hi as usize)
+                .is_none_or(|row| row.iter().all(|pixel| pixel.a == 0))
+        })
     }
 
     /// Whether `rect` lies inside the texture, is not empty, and holds only fully opaque pixels.
@@ -402,8 +437,27 @@ impl Texture {
             .map(|x| BilinearTap::new(if flip.0 { w - 1 - x } else { x }, w, src.width))
             .collect();
         let mut pixels = Vec::with_capacity(w as usize * h as usize);
+        let inside = u64::from(src.x) + u64::from(src.width) <= u64::from(self.width)
+            && u64::from(src.y) + u64::from(src.height) <= u64::from(self.height);
         for y in 0..h {
             let row = BilinearTap::new(if flip.1 { h - 1 - y } else { y }, h, src.height);
+            if inside {
+                // Both source rows are sliced once; a tap's column indexes them directly.
+                let stride = self.width as usize;
+                let row_at = |tap_y: u32| {
+                    let start = (src.y + tap_y) as usize * stride + src.x as usize;
+                    &self.pixels[start..start + src.width as usize]
+                };
+                let (top, bottom) = (row_at(row.first), row_at(row.second));
+                pixels.extend(columns.iter().map(|column| {
+                    let (a, b) = (column.first as usize, column.second as usize);
+                    mix_bilinear(
+                        [top[a], top[b], bottom[a], bottom[b]],
+                        (column.weight, row.weight),
+                    )
+                }));
+                continue;
+            }
             for column in &columns {
                 let at = |tap_x: u32, tap_y: u32| self.get_pixel(src.x + tap_x, src.y + tap_y);
                 pixels.push(mix_bilinear(
@@ -425,16 +479,17 @@ impl Texture {
 /// The two source pixels an axis of a bilinear resample blends for one destination pixel, and the
 /// weight (`0..=256`) of the second.
 #[derive(Debug, Clone, Copy)]
-struct BilinearTap {
-    first: u32,
-    second: u32,
-    weight: u32,
+pub(crate) struct BilinearTap {
+    pub(crate) first: u32,
+    pub(crate) second: u32,
+    pub(crate) weight: u32,
 }
 
 impl BilinearTap {
     /// The taps of destination pixel `index` of `dest` pixels over `src` source pixels: its center
     /// maps to `(index + 0.5) * src / dest - 0.5` in source space, clamped to the source edges.
-    fn new(index: u32, dest: u32, src: u32) -> Self {
+    #[inline]
+    pub(crate) fn new(index: u32, dest: u32, src: u32) -> Self {
         let dest = i64::from(dest);
         let numerator = (2 * i64::from(index) + 1) * i64::from(src) - dest;
         let denominator = 2 * dest;
@@ -452,46 +507,80 @@ impl BilinearTap {
 
 /// The blend of four taps (top-left, top-right, bottom-left, bottom-right) at the weights `(x, y)`
 /// (`0..=256`). Colors are weighted by their alpha, so fully transparent taps contribute none.
+///
+/// The weights sum to `65536`, so with equal alphas `a` cancels out of every channel and no
+/// division is needed; otherwise all sums fit `u32` (at most `4_269_834_240` with the rounding).
+#[inline(always)]
 pub(crate) fn mix_bilinear(taps: [Color; 4], (wx, wy): (u32, u32)) -> Color {
-    if taps.iter().all(|&tap| tap == taps[0]) {
-        return taps[0];
+    let [t0, t1, t2, t3] = taps;
+    let packed = t0.to_u32_rgba();
+    if packed == t1.to_u32_rgba() && packed == t2.to_u32_rgba() && packed == t3.to_u32_rgba() {
+        return t0;
     }
-    let weights = [
-        (256 - wx) * (256 - wy),
-        wx * (256 - wy),
-        (256 - wx) * wy,
-        wx * wy,
-    ];
-    let mut alpha_sum = 0u64;
-    let mut channels = [0u64; 3];
-    for (tap, weight) in taps.iter().zip(weights) {
-        let weighted = u64::from(weight) * u64::from(tap.a);
-        alpha_sum += weighted;
-        channels[0] += weighted * u64::from(tap.r);
-        channels[1] += weighted * u64::from(tap.g);
-        channels[2] += weighted * u64::from(tap.b);
-    }
-    if alpha_sum == 0 {
+    if (t0.a | t1.a | t2.a | t3.a) == 0 {
         return Color::TRANSPARENT;
     }
-    let channel = |sum: u64| u8::try_from((sum + alpha_sum / 2) / alpha_sum).unwrap_or(u8::MAX);
+    let w0 = (256 - wx) * (256 - wy);
+    let w1 = wx * (256 - wy);
+    let w2 = (256 - wx) * wy;
+    let w3 = wx * wy;
+    if t0.a == t1.a && t0.a == t2.a && t0.a == t3.a {
+        // Red and blue share one `u64` (blue in the high half): each half's sum stays below
+        // `2^32`, so one multiply per tap weights both and one shift rounds both.
+        let rb = |c: Color| u64::from(c.r) | (u64::from(c.b) << 32);
+        let rb_sum = u64::from(w0) * rb(t0)
+            + u64::from(w1) * rb(t1)
+            + u64::from(w2) * rb(t2)
+            + u64::from(w3) * rb(t3);
+        let rb_mixed = (rb_sum + 0x0000_8000_0000_8000) >> 16;
+        let g_sum = w0 * u32::from(t0.g)
+            + w1 * u32::from(t1.g)
+            + w2 * u32::from(t2.g)
+            + w3 * u32::from(t3.g);
+        return Color {
+            r: (rb_mixed & 0xFF) as u8,
+            g: u8::try_from((g_sum + 32768) >> 16).unwrap_or(u8::MAX),
+            b: ((rb_mixed >> 32) & 0xFF) as u8,
+            a: t0.a,
+        };
+    }
+    let a0 = w0 * u32::from(t0.a);
+    let a1 = w1 * u32::from(t1.a);
+    let a2 = w2 * u32::from(t2.a);
+    let a3 = w3 * u32::from(t3.a);
+    let alpha_sum = a0 + a1 + a2 + a3;
+    if alpha_sum == 0 {
+        // Every visible tap has weight zero.
+        return Color::TRANSPARENT;
+    }
+    let channel = |c0: u8, c1: u8, c2: u8, c3: u8| {
+        let sum = a0 * u32::from(c0) + a1 * u32::from(c1) + a2 * u32::from(c2) + a3 * u32::from(c3);
+        u8::try_from((sum + alpha_sum / 2) / alpha_sum).unwrap_or(u8::MAX)
+    };
     Color {
-        r: channel(channels[0]),
-        g: channel(channels[1]),
-        b: channel(channels[2]),
-        a: u8::try_from((alpha_sum + 32768) / 65536).unwrap_or(u8::MAX),
+        r: channel(t0.r, t1.r, t2.r, t3.r),
+        g: channel(t0.g, t1.g, t2.g, t3.g),
+        b: channel(t0.b, t1.b, t2.b, t3.b),
+        a: u8::try_from((alpha_sum + 32768) >> 16).unwrap_or(u8::MAX),
     }
 }
 
 /// `color` with its alpha scaled by `opacity / 255`, rounded.
-#[inline]
-fn with_opacity(color: Color, opacity: u8) -> Color {
-    if opacity == u8::MAX {
+#[inline(always)]
+pub(crate) fn with_opacity(color: Color, opacity: u8) -> Color {
+    if opacity == u8::MAX || color.a == 0 {
         return color;
     }
-    let alpha = (u32::from(color.a) * u32::from(opacity) + 127) / 255;
+    if color.a == u8::MAX {
+        return Color {
+            a: opacity,
+            ..color
+        };
+    }
+    // `(a * opacity + 127) / 255` for every pair of bytes, without the division.
+    let t = u32::from(color.a) * u32::from(opacity) + 128;
     Color {
-        a: u8::try_from(alpha).unwrap_or(u8::MAX),
+        a: u8::try_from((t + (t >> 8)) >> 8).unwrap_or(u8::MAX),
         ..color
     }
 }
@@ -1402,5 +1491,25 @@ mod tests {
         let texture = Texture::from_rgba(3, 1, pixels).unwrap();
         let cell = texture.resampled_bilinear(Rect::new(1, 0, 1, 1), (3, 3), (false, false));
         assert!(cell.pixels.iter().all(|&p| p == Color::rgb(0, 255, 0)));
+    }
+
+    #[test]
+    fn rect_transparency_through_the_row_spans_matches_a_pixel_scan() {
+        // Visible pixels only in a ragged middle: empty rows and transparent margins around.
+        let mut pixels = vec![Color::TRANSPARENT; 8 * 6];
+        pixels[2 * 8 + 3] = Color::rgba(9, 9, 9, 40);
+        pixels[2 * 8 + 5] = Color::rgb(1, 2, 3);
+        pixels[4 * 8 + 6] = Color::rgba(7, 7, 7, 1);
+        let t = Texture::from_rgba(8, 6, pixels).unwrap();
+        for x in 0..10 {
+            for y in 0..8 {
+                for (width, height) in [(1, 1), (2, 3), (4, 1), (12, 12), (0, 3)] {
+                    let rect = Rect::new(x, y, width, height);
+                    let scanned = (y..(y + height).min(6))
+                        .all(|row| (x..(x + width).min(8)).all(|col| t.get_pixel(col, row).a == 0));
+                    assert_eq!(t.is_rect_transparent(rect), scanned, "{rect:?}");
+                }
+            }
+        }
     }
 }

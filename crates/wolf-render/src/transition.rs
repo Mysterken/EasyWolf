@@ -73,26 +73,46 @@ pub fn apply_rule_transition(
     alpha: u8,
 ) {
     let border = 255 - alpha;
-    let width = dest.width.min(frozen.width);
+    let shared_width = dest.width.min(frozen.width);
+    let width = shared_width as usize;
     let height = dest.height.min(frozen.height);
-    if rule.width == 0 || rule.height == 0 {
+    // Border 255 covers nothing.
+    if alpha == 0 || width == 0 || height == 0 || rule.width == 0 || rule.height == 0 {
         return;
     }
+    // The coverage of every rule value, and the rule column of every frame column, worked out
+    // once: neither depends on the row.
+    let mut coverage_lut = [0u8; 256];
+    for (value, coverage) in (0..=u8::MAX).zip(coverage_lut.iter_mut()) {
+        *coverage = rule_coverage(border, value);
+    }
+    let rule_xs: Vec<usize> = (0..shared_width)
+        .map(|x| scaled(x, shared_width, rule.width) as usize)
+        .collect();
+    let (dest_stride, frozen_stride, rule_stride) = (
+        dest.width as usize,
+        frozen.width as usize,
+        rule.width as usize,
+    );
     for y in 0..height {
-        let rule_y = scaled(y, height, rule.height);
-        for x in 0..width {
-            let rule_x = scaled(x, width, rule.width);
-            let value = rule_value(rule.get_pixel(rule_x, rule_y));
-            let coverage = u32::from(rule_coverage(border, value));
+        let rule_y = scaled(y, height, rule.height) as usize;
+        let row = y as usize;
+        let (Some(rule_row), Some(frozen_row), Some(dest_row)) = (
+            rule.pixels
+                .get(rule_y * rule_stride..(rule_y + 1) * rule_stride),
+            frozen
+                .pixels
+                .get(row * frozen_stride..row * frozen_stride + width),
+            dest.pixels
+                .get_mut(row * dest_stride..row * dest_stride + width),
+        ) else {
+            continue;
+        };
+        for ((pixel, &src), &rule_x) in dest_row.iter_mut().zip(frozen_row).zip(&rule_xs) {
+            let coverage = u32::from(coverage_lut[usize::from(rule_value(rule_row[rule_x]))]);
             if coverage == 0 {
                 continue;
             }
-            let (Some(pixel), Some(&src)) = (
-                dest.pixels.get_mut((y * dest.width + x) as usize),
-                frozen.pixels.get((y * frozen.width + x) as usize),
-            ) else {
-                continue;
-            };
             let mix = |dst: u8, src: u8| {
                 let value = div_255(u32::from(src) * coverage + u32::from(dst) * (255 - coverage));
                 u8::try_from(value).unwrap_or(u8::MAX)

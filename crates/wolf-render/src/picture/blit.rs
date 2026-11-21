@@ -1,6 +1,7 @@
 //! Texture blitting: scaled, flipped, rotated and free-transform copies, and the [`Paint`] they apply.
 
 use super::*;
+use crate::texture::{BilinearTap, mix_bilinear, with_opacity};
 
 /// Angles (tenths of a degree) that are whole turns take Game.exe's
 /// axis-aligned path (the angle is not moving and
@@ -92,6 +93,162 @@ pub(super) fn draw_scaled_flipped(
         for (dp, &sx) in dst_row.iter_mut().zip(&columns) {
             prepared.blend_pixel(texture.get_pixel(sx, sy), dp);
         }
+    }
+}
+
+/// [`draw_scaled_flipped`] with `DxLib`'s bilinear filter: the `src` region is sampled at the
+/// destination pixels directly, the same result as drawing `Texture::resampled_bilinear`
+/// 1:1 through `paint`, but only the frame-visible pixels are mixed and the transparent margins
+/// of the texture are skipped, so no temporary texture is built.
+pub(super) fn draw_scaled_bilinear(
+    dest: &mut FrameBuffer,
+    texture: &Texture,
+    src: Rect,
+    (x, y): (i32, i32),
+    size: (u32, u32),
+    paint: Paint,
+    flip: (bool, bool),
+) {
+    let (w, h) = size;
+    if w == 0 || h == 0 || src.width == 0 || src.height == 0 || paint.opacity == 0 {
+        return;
+    }
+    if size == (src.width, src.height) {
+        draw_scaled_flipped(dest, texture, src, (x, y), size, paint, flip);
+        return;
+    }
+    let inside_texture = u64::from(src.x) + u64::from(src.width) <= u64::from(texture.width)
+        && u64::from(src.y) + u64::from(src.height) <= u64::from(texture.height);
+    let prepared = PreparedPaint::from_paint(paint);
+    if inside_texture {
+        draw_scaled_bilinear_clipped(dest, texture, src, (x, y), size, prepared, flip);
+        return;
+    }
+    // A `src` reaching past the texture reads transparent pixels there: sampled per pixel.
+    let Some(((x0, x1), (y0, y1))) = clip_rect((x, y), size, (dest.width, dest.height)) else {
+        return;
+    };
+    let columns = bilinear_columns(x0..x1, x, size.0, src.width, flip.0);
+    let dest_width = dest.width as usize;
+    for dy in y0..y1 {
+        let row_tap = bilinear_row(dy, y, size.1, src.height, flip.1);
+        let dy = usize::try_from(dy).unwrap_or(0);
+        let dest_row = &mut dest.pixels[dy * dest_width + x0..dy * dest_width + x1];
+        for (column, dp) in columns.iter().zip(dest_row) {
+            let at = |tap_x: u32, tap_y: u32| texture.get_pixel(src.x + tap_x, src.y + tap_y);
+            let mixed = mix_bilinear(
+                [
+                    at(column.first, row_tap.first),
+                    at(column.second, row_tap.first),
+                    at(column.first, row_tap.second),
+                    at(column.second, row_tap.second),
+                ],
+                (column.weight, row_tap.weight),
+            );
+            prepared.blend_pixel(mixed, dp);
+        }
+    }
+}
+
+/// The horizontal taps of the destination columns `visible` of a box starting at column `origin`
+/// and `width` wide over `src_width` source columns, mirrored under `flip`.
+fn bilinear_columns(
+    visible: std::ops::Range<usize>,
+    origin: i32,
+    width: u32,
+    src_width: u32,
+    flip: bool,
+) -> Vec<BilinearTap> {
+    visible
+        .map(|dx| {
+            let col = u32::try_from(i64::try_from(dx).unwrap_or(0) - i64::from(origin))
+                .unwrap_or(0)
+                .min(width - 1);
+            BilinearTap::new(if flip { width - 1 - col } else { col }, width, src_width)
+        })
+        .collect()
+}
+
+/// The vertical taps of destination row `dy` of a box starting at row `origin` and `height` high
+/// over `src_height` source rows, mirrored under `flip`.
+fn bilinear_row(dy: i64, origin: i32, height: u32, src_height: u32, flip: bool) -> BilinearTap {
+    let row = u32::try_from(dy - i64::from(origin))
+        .unwrap_or(0)
+        .min(height - 1);
+    BilinearTap::new(
+        if flip { height - 1 - row } else { row },
+        height,
+        src_height,
+    )
+}
+
+/// [`draw_scaled_bilinear`] when `src` lies inside `texture`. Per destination row the two source
+/// rows are sliced, and only the destination columns whose taps can reach a visible pixel of
+/// them (by the rows' spans) are mixed: a tap outside the spans is transparent.
+fn draw_scaled_bilinear_clipped(
+    dest: &mut FrameBuffer,
+    texture: &Texture,
+    src: Rect,
+    (x, y): (i32, i32),
+    (w, h): (u32, u32),
+    prepared: PreparedPaint,
+    (flip_x, flip_y): (bool, bool),
+) {
+    if texture.content_bounds().is_none() {
+        return;
+    }
+    let Some(((x0, x1), (y0, y1))) = clip_rect((x, y), (w, h), (dest.width, dest.height)) else {
+        return;
+    };
+    let columns = bilinear_columns(x0..x1, x, w, src.width, flip_x);
+    let dest_width = dest.width as usize;
+    let texture_width = texture.width as usize;
+    let (src_x, src_end) = (src.x, src.x + src.width);
+    for dy in y0..y1 {
+        let row_tap = bilinear_row(dy, y, h, src.height, flip_y);
+        let (sy0, sy1) = (
+            (src.y + row_tap.first) as usize,
+            (src.y + row_tap.second) as usize,
+        );
+        let ((first0, last0), (first1, last1)) = (texture.row_span(sy0), texture.row_span(sy1));
+        let (first, last) = match (first0 < last0, first1 < last1) {
+            (false, false) => continue,
+            (true, false) => (first0, last0),
+            (false, true) => (first1, last1),
+            (true, true) => (first0.min(first1), last0.max(last1)),
+        };
+        let (first, last) = (first.max(src_x), last.min(src_end));
+        if first >= last {
+            continue;
+        }
+        let (local_first, local_last) = (first - src_x, last - src_x);
+        let (lo, hi) = if flip_x {
+            (
+                columns.partition_point(|tap| tap.first >= local_last),
+                columns.partition_point(|tap| tap.second >= local_first),
+            )
+        } else {
+            (
+                columns.partition_point(|tap| tap.second < local_first),
+                columns.partition_point(|tap| tap.first < local_last),
+            )
+        };
+        if lo >= hi {
+            continue;
+        }
+        let slice_of = |sy: usize| {
+            let start = sy * texture_width + src_x as usize;
+            &texture.pixels[start..start + src.width as usize]
+        };
+        let dy = usize::try_from(dy).unwrap_or(0);
+        let dest_row = &mut dest.pixels[dy * dest_width + x0 + lo..dy * dest_width + x0 + hi];
+        prepared.blend_bilinear_row(
+            slice_of(sy0),
+            slice_of(sy1),
+            row_tap.weight,
+            &columns[lo..hi],
+            dest_row,
+        );
     }
 }
 
@@ -688,7 +845,7 @@ impl PreparedPaint {
         self.blend_pixel(color, dp);
     }
 
-    #[inline]
+    #[inline(always)]
     fn apply_tint(self, color: Color) -> Color {
         if self.untinted {
             return color;
@@ -704,7 +861,7 @@ impl PreparedPaint {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(super) fn prepare_color(self, src: Color) -> Color {
         let tinted = self.apply_tint(src);
         if self.opacity == u8::MAX {
@@ -855,6 +1012,77 @@ impl PreparedPaint {
         );
     }
 
+    /// Blends one row of a bilinear stretch: each of `columns` mixes its two taps of `row0` with
+    /// those of `row1` at the vertical weight `wy`, over the matching pixel of `dst`. Pixels whose
+    /// taps are all transparent are skipped without mixing.
+    pub(super) fn blend_bilinear_row(
+        self,
+        row0: &[Color],
+        row1: &[Color],
+        wy: u32,
+        columns: &[BilinearTap],
+        dst: &mut [Color],
+    ) {
+        #[inline]
+        fn each(
+            (row0, row1, wy): (&[Color], &[Color], u32),
+            columns: &[BilinearTap],
+            dst: &mut [Color],
+            mut put: impl FnMut(Color, &mut Color),
+        ) {
+            for (column, dp) in columns.iter().zip(dst.iter_mut()) {
+                let (a, b) = (column.first as usize, column.second as usize);
+                let (t00, t10, t01, t11) = (row0[a], row0[b], row1[a], row1[b]);
+                if (t00.a | t10.a | t01.a | t11.a) == 0 {
+                    continue;
+                }
+                let mixed = mix_bilinear([t00, t10, t01, t11], (column.weight, wy));
+                if mixed.a != 0 {
+                    put(mixed, dp);
+                }
+            }
+        }
+        if self.blend == BlendMode::Normal && self.untinted && self.opacity == u8::MAX {
+            // Opaque taps mix to an opaque color, so those pixels skip the alpha tests.
+            for (column, dp) in columns.iter().zip(dst.iter_mut()) {
+                let (a, b) = (column.first as usize, column.second as usize);
+                let (t00, t10, t01, t11) = (row0[a], row0[b], row1[a], row1[b]);
+                if (t00.a & t10.a & t01.a & t11.a) == u8::MAX {
+                    *dp = mix_bilinear([t00, t10, t01, t11], (column.weight, wy));
+                    continue;
+                }
+                if (t00.a | t10.a | t01.a | t11.a) == 0 {
+                    continue;
+                }
+                let mixed = mix_bilinear([t00, t10, t01, t11], (column.weight, wy));
+                match mixed.a {
+                    0 => {}
+                    u8::MAX => *dp = mixed,
+                    _ => *dp = mixed.blend_over(*dp),
+                }
+            }
+            return;
+        }
+        let rows = (row0, row1, wy);
+        // The blend mode is dispatched outside the pixel loop, as in `apply_indexed`.
+        match self.blend {
+            BlendMode::Normal => each(rows, columns, dst, |sp, dp| {
+                let color = self.prepare_color(sp);
+                if color.a != 0 {
+                    *dp = color.blend_over(*dp);
+                }
+            }),
+            mode @ (BlendMode::Add | BlendMode::Subtract | BlendMode::Multiply) => {
+                each(rows, columns, dst, |sp, dp| {
+                    let color = self.prepare_color(sp);
+                    if color.a != 0 {
+                        blend_non_normal(color, dp, mode);
+                    }
+                });
+            }
+        }
+    }
+
     #[inline]
     fn apply_indexed<'a>(self, pixels: impl Iterator<Item = (&'a mut Color, Color)>) {
         // Dispatch blend mode outside the pixel loop so LLVM generates a tight single-mode loop.
@@ -963,7 +1191,14 @@ fn blend_opaque_saturating_row<const ADD: bool>(src: &[Color], dst: &mut [Color]
     }
 }
 
-#[inline]
+/// `x / 255` for `x <= 65535` (every product of two bytes), as the exact shift-multiply
+/// `(x + 1 + (x >> 8)) >> 8` (exhaustively tested against the division).
+#[inline(always)]
+pub(super) fn div_255(x: u32) -> u32 {
+    (x + 1 + (x >> 8)) >> 8
+}
+
+#[inline(always)]
 pub(super) fn blend_non_normal(color: Color, dst: &mut Color, blend: BlendMode) {
     if color.a == u8::MAX {
         match blend {
@@ -979,7 +1214,7 @@ pub(super) fn blend_non_normal(color: Color, dst: &mut Color, blend: BlendMode) 
             }
             BlendMode::Multiply => {
                 let mul = |d: u8, s: u8| {
-                    u8::try_from(u32::from(d) * u32::from(s) / 255).unwrap_or(u8::MAX)
+                    u8::try_from(div_255(u32::from(d) * u32::from(s))).unwrap_or(u8::MAX)
                 };
                 dst.r = mul(dst.r, color.r);
                 dst.g = mul(dst.g, color.g);
@@ -990,14 +1225,14 @@ pub(super) fn blend_non_normal(color: Color, dst: &mut Color, blend: BlendMode) 
         return;
     }
     let alpha = u32::from(color.a);
-    let weighted = |src: u8| u32::from(src) * alpha / 255;
+    let weighted = |src: u8| div_255(u32::from(src) * alpha);
     let mix = |under: u8, src: u8| {
         let under = u32::from(under);
         let value = match blend {
             BlendMode::Add => under + weighted(src),
             BlendMode::Subtract => under.saturating_sub(weighted(src)),
             // Toward `dst * src / 255` by the pixel's alpha.
-            BlendMode::Multiply => under * (255 - alpha + weighted(src)) / 255,
+            BlendMode::Multiply => div_255(under * (255 - alpha + weighted(src))),
             BlendMode::Normal => under,
         };
         u8::try_from(value.min(255)).unwrap_or(u8::MAX)
