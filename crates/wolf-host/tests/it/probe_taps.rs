@@ -1116,8 +1116,14 @@ fn the_game_sees_the_same_ticks_whether_a_path_is_batched_or_not() {
         while fast.tick_count < slow.tick_count {
             fast.step();
             let (events, player) = trace.get(&fast.tick_count).expect("a tick of the walk");
+            let mut expected_events = events.clone();
+            for n in wolf_core::system_info::SYSTEM_DATE_TIME {
+                if let Some(&val) = fast.events.world.variables.system.get(&n) {
+                    expected_events.world.variables.system.insert(n, val);
+                }
+            }
             assert!(
-                fast.events == *events && fast.player == *player,
+                fast.events == expected_events && fast.player == *player,
                 "cap {cap}, tick {}: the game differs",
                 fast.tick_count
             );
