@@ -12,144 +12,139 @@ impl Pictures {
 
     /// Runs `command` now, or queues it for its delay. `metrics` sizes the
     /// box a picture starts a free transform from.
-    #[allow(clippy::too_many_lines)]
     pub fn apply_measured(
         &mut self,
         command: PictureCommand,
         metrics: Option<&dyn PictureMetrics>,
     ) {
         if command.delay > 0 && command.action != PictureAction::ResetDelay {
-            if matches!(command.action, PictureAction::Show { .. }) {
-                let (lo, hi) = (
-                    command.ids.0.min(command.ids.1),
-                    command.ids.0.max(command.ids.1),
-                );
-                #[allow(
-                    clippy::arithmetic_side_effects,
-                    reason = "an `i32` widened to `i64` plus the constant 100,000 cannot overflow"
-                )]
-                let shown_hi = (i64::from(lo) + MAX_SHOW_RANGE - 1).min(i64::from(hi));
-                for id in lo..=i32::try_from(shown_hi).unwrap_or(hi) {
-                    if !self.shown.contains_key(&id) {
-                        let inherited = self.erased_in_tick.get(&id).copied();
-                        self.pending_effects
-                            .entry(id)
-                            .or_insert_with(|| inherited.unwrap_or((PictureEffects::default(), 0)));
-                    }
-                }
-            }
-            self.pending.push((command.delay, command));
+            self.queue_delayed(command);
             return;
         }
-        let (lo, hi) = (
-            command.ids.0.min(command.ids.1),
-            command.ids.0.max(command.ids.1),
-        );
+        let (lo, hi) = id_range(command.ids);
         match command.action {
             PictureAction::Show { source, change } => {
-                #[allow(
-                    clippy::arithmetic_side_effects,
-                    reason = "an `i32` widened to `i64` plus the constant 100,000 cannot overflow"
-                )]
-                let shown_hi = (i64::from(lo) + MAX_SHOW_RANGE - 1).min(i64::from(hi));
-                for id in lo..=i32::try_from(shown_hi).unwrap_or(hi) {
+                for id in show_range(lo, hi) {
                     self.show(id, source.clone(), &change, metrics);
                 }
             }
-            PictureAction::Move(change) => {
-                let (camera, legacy) = (self.camera, self.legacy_move);
-                for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
-                    // A legacy (v2.x) Move has no header link bit, and the move
-                    // function of 3.3x games ignores it: the change is applied
-                    // as given and the picture keeps its link.
-                    if legacy || change.preserve_link {
-                        move_picture(picture, &change, metrics);
-                    } else {
-                        let linked = change.linked_for(picture.link_to_scroll, camera);
-                        move_picture(picture, &linked, metrics);
-                        picture.link_to_scroll = change.link_to_scroll;
-                    }
+            PictureAction::Move(change) => self.move_range(lo, hi, &change, metrics),
+            PictureAction::Erase { duration } => self.erase_range(lo, hi, duration),
+            PictureAction::Effect(effect) => self.apply_effect_range(lo, hi, effect),
+            PictureAction::ResetDelay => self.reset_delay_range(lo, hi),
+        }
+    }
+
+    /// Queues `command` for its delay. A delayed Show already holds the effects later
+    /// commands give its pictures (or those of a picture erased this tick).
+    fn queue_delayed(&mut self, command: PictureCommand) {
+        if matches!(command.action, PictureAction::Show { .. }) {
+            let (lo, hi) = id_range(command.ids);
+            for id in show_range(lo, hi) {
+                if !self.shown.contains_key(&id) {
+                    let inherited = self.erased_in_tick.get(&id).copied();
+                    self.pending_effects
+                        .entry(id)
+                        .or_insert_with(|| inherited.unwrap_or((PictureEffects::default(), 0)));
                 }
-            }
-            PictureAction::Erase { duration } => {
-                if duration == 0 {
-                    let keep = self.keep_erased_effects;
-                    let erased = &mut self.erased_in_tick;
-                    self.shown.retain(|id, picture| {
-                        let erase = (lo..=hi).contains(id);
-                        if erase && keep {
-                            erased.insert(*id, (picture.effects, picture.z_order));
-                        }
-                        !erase
-                    });
-                } else {
-                    for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
-                        let to = PictureLook {
-                            opacity: 0,
-                            ..picture.target()
-                        };
-                        picture.transition(to, duration);
-                        picture.erasing = true;
-                    }
-                }
-            }
-            PictureAction::Effect(effect) => {
-                for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
-                    match effect {
-                        PictureEffect::ZOrder(z_order) => picture.z_order = z_order,
-                        _ => picture.effects.apply(effect),
-                    }
-                }
-                for (effects, z_order) in self.pending_effects.range_mut(lo..=hi).map(|(_, e)| e) {
-                    match effect {
-                        PictureEffect::ZOrder(z) => *z_order = z,
-                        _ => effects.apply(effect),
-                    }
-                }
-                if self.keep_erased_effects {
-                    for (effects, z_order) in self.erased_in_tick.range_mut(lo..=hi).map(|(_, e)| e)
-                    {
-                        match effect {
-                            PictureEffect::ZOrder(z) => *z_order = z,
-                            _ => effects.apply(effect),
-                        }
-                    }
-                }
-            }
-            PictureAction::ResetDelay => {
-                // Only the IDs inside `lo..=hi` lose their pending commands;
-                // a queued range that overlaps keeps its outside parts.
-                let queued = std::mem::take(&mut self.pending);
-                for (delay, pending) in queued {
-                    let (a, b) = (
-                        pending.ids.0.min(pending.ids.1),
-                        pending.ids.0.max(pending.ids.1),
-                    );
-                    if b < lo || a > hi {
-                        self.pending.push((delay, pending));
-                        continue;
-                    }
-                    if a < lo {
-                        let mut below = pending.clone();
-                        below.ids = (a, lo.saturating_sub(1));
-                        self.pending.push((delay, below));
-                    }
-                    if b > hi {
-                        let mut above = pending;
-                        above.ids = (hi.saturating_add(1), b);
-                        self.pending.push((delay, above));
-                    }
-                }
-                let queued = &self.pending;
-                self.pending_effects.retain(|id, _| {
-                    queued.iter().any(|(_, command)| {
-                        matches!(command.action, PictureAction::Show { .. })
-                            && (command.ids.0.min(command.ids.1)..=command.ids.0.max(command.ids.1))
-                                .contains(id)
-                    })
-                });
             }
         }
+        self.pending.push((command.delay, command));
+    }
+
+    /// Moves the shown pictures of `lo..=hi`.
+    fn move_range(
+        &mut self,
+        lo: i32,
+        hi: i32,
+        change: &PictureChange,
+        metrics: Option<&dyn PictureMetrics>,
+    ) {
+        let (camera, legacy) = (self.camera, self.legacy_move);
+        for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
+            // A legacy (v2.x) Move has no header link bit, and the move
+            // function of 3.3x games ignores it: the change is applied
+            // as given and the picture keeps its link.
+            if legacy || change.preserve_link {
+                move_picture(picture, change, metrics);
+            } else {
+                let linked = change.linked_for(picture.link_to_scroll, camera);
+                move_picture(picture, &linked, metrics);
+                picture.link_to_scroll = change.link_to_scroll;
+            }
+        }
+    }
+
+    /// Erases the pictures of `lo..=hi`: at once, keeping their effects for a Show this
+    /// tick when asked, or fading out over `duration` frames.
+    fn erase_range(&mut self, lo: i32, hi: i32, duration: u32) {
+        if duration == 0 {
+            let keep = self.keep_erased_effects;
+            let erased = &mut self.erased_in_tick;
+            self.shown.retain(|id, picture| {
+                let erase = (lo..=hi).contains(id);
+                if erase && keep {
+                    erased.insert(*id, (picture.effects, picture.z_order));
+                }
+                !erase
+            });
+            return;
+        }
+        for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
+            let to = PictureLook {
+                opacity: 0,
+                ..picture.target()
+            };
+            picture.transition(to, duration);
+            picture.erasing = true;
+        }
+    }
+
+    /// Gives `effect` to the pictures of `lo..=hi`: those shown, those a delayed Show
+    /// waits for, and those erased this tick when their effects are kept.
+    fn apply_effect_range(&mut self, lo: i32, hi: i32, effect: PictureEffect) {
+        for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
+            apply_effect_to(&mut picture.effects, &mut picture.z_order, effect);
+        }
+        for (effects, z_order) in self.pending_effects.range_mut(lo..=hi).map(|(_, e)| e) {
+            apply_effect_to(effects, z_order, effect);
+        }
+        if self.keep_erased_effects {
+            for (effects, z_order) in self.erased_in_tick.range_mut(lo..=hi).map(|(_, e)| e) {
+                apply_effect_to(effects, z_order, effect);
+            }
+        }
+    }
+
+    /// Drops the pending commands of `lo..=hi`. Only the IDs inside the range lose their
+    /// pending commands; a queued range that overlaps keeps its outside parts.
+    fn reset_delay_range(&mut self, lo: i32, hi: i32) {
+        let queued = std::mem::take(&mut self.pending);
+        for (delay, pending) in queued {
+            let (a, b) = id_range(pending.ids);
+            if b < lo || a > hi {
+                self.pending.push((delay, pending));
+                continue;
+            }
+            if a < lo {
+                let mut below = pending.clone();
+                below.ids = (a, lo.saturating_sub(1));
+                self.pending.push((delay, below));
+            }
+            if b > hi {
+                let mut above = pending;
+                above.ids = (hi.saturating_add(1), b);
+                self.pending.push((delay, above));
+            }
+        }
+        let queued = &self.pending;
+        self.pending_effects.retain(|id, _| {
+            queued.iter().any(|(_, command)| {
+                matches!(command.action, PictureAction::Show { .. })
+                    && (command.ids.0.min(command.ids.1)..=command.ids.0.max(command.ids.1))
+                        .contains(id)
+            })
+        });
     }
 
     /// Shows picture `id`. A picture already shown under that ID changes
@@ -243,6 +238,30 @@ impl Pictures {
             picture.divisions = divisions;
         }
         self.shown.insert(id, picture);
+    }
+}
+
+/// The IDs `ids` names, low first.
+fn id_range(ids: (i32, i32)) -> (i32, i32) {
+    (ids.0.min(ids.1), ids.0.max(ids.1))
+}
+
+/// The IDs a Show of `lo..=hi` shows: at most [`MAX_SHOW_RANGE`] from `lo`.
+fn show_range(lo: i32, hi: i32) -> std::ops::RangeInclusive<i32> {
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "an `i32` widened to `i64` plus the constant 100,000 cannot overflow"
+    )]
+    let shown_hi = (i64::from(lo) + MAX_SHOW_RANGE - 1).min(i64::from(hi));
+    lo..=i32::try_from(shown_hi).unwrap_or(hi)
+}
+
+/// `effect` on one picture's effects and Z order: a Z order change sets the order, the
+/// others change the effects.
+fn apply_effect_to(effects: &mut PictureEffects, z_order: &mut i32, effect: PictureEffect) {
+    match effect {
+        PictureEffect::ZOrder(z) => *z_order = z,
+        _ => effects.apply(effect),
     }
 }
 

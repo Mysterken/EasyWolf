@@ -676,10 +676,6 @@ impl UnitTiles<'_> {
     /// gives it no edge to test, and its movers split a diagonal into
     /// cardinal tests instead ([`MapCollision::is_unit_step_open`]).
     /// `loops` are the axes that wrap ([`Self::in_bounds`]).
-    #[allow(
-        clippy::arithmetic_side_effects,
-        reason = "dir / 2 is within +-2^30 so subtracting 1 cannot overflow; the two `layer` decrements below are guarded by `layer >= 1` and `layer == 0` before them"
-    )]
     pub fn tiles_open(
         &self,
         x: i32,
@@ -692,84 +688,134 @@ impl UnitTiles<'_> {
         if matches!(dir, 1 | 3 | 7 | 9) || !self.in_bounds(x, y, full_hitbox, loops) {
             return false;
         }
-        let row = y.wrapping_add(1);
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "dir / 2 is within +-2^30 so subtracting 1 cannot overflow"
+        )]
         let shift = dir / 2 - 1;
         let dir_bit = if (0..4).contains(&shift) {
             1u32 << shift
         } else {
             0
         };
-        let x_odd = x % 2 == 1;
-        let x_even = x & 1 == 0;
-        let layers = self.layers;
-        for column in 0..2 {
-            let cx = x.wrapping_add(column);
-            let Some(mut layer) = layers.checked_sub(1) else {
-                continue;
-            };
-            loop {
-                let mut slot = self.tile_slot(cx, row, layer);
-                while slot == Some(0) && layer >= 1 {
-                    layer -= 1;
-                    slot = self.tile_slot(cx, row, layer);
-                }
-                let Some(flags) = slot
-                    .and_then(|slot| usize::try_from(slot).ok())
-                    .and_then(|slot| self.flags.get(slot))
-                else {
-                    return false;
-                };
-                if flags & QUARTER_TILE != 0 {
-                    if units == 2 && flags & ALL_BLOCKED != 0 {
-                        return false;
-                    }
-                    let quarter = match (cx % 2 == 1, row % 2 == 1) {
-                        (false, true) => LEFT_BLOCKED,
-                        (false, false) => UP_BLOCKED,
-                        (true, false) => RIGHT_BLOCKED,
-                        (true, true) => DOWN_BLOCKED,
-                    };
-                    if flags & quarter != 0 {
-                        return false;
-                    }
-                } else {
-                    let edge = match (dir, column) {
-                        (6, 0) => flags & RIGHT_BLOCKED != 0 && x_odd,
-                        (4, 1) => flags & LEFT_BLOCKED != 0 && x_odd,
-                        _ => false,
-                    };
-                    if edge {
-                        return false;
-                    }
-                    let blocked = if flags & dir_bit == 0 || units != 1 {
-                        units == 2
-                            && match dir {
-                                2 => flags & DOWN_BLOCKED != 0,
-                                8 => flags & UP_BLOCKED != 0,
-                                4 => flags & LEFT_BLOCKED != 0,
-                                6 => flags & RIGHT_BLOCKED != 0,
-                                _ => false,
-                            }
-                    } else {
-                        match dir {
-                            6 => column == 0 && flags & RIGHT_BLOCKED != 0 && x_even,
-                            4 => column == 0 && flags & LEFT_BLOCKED != 0 && x_even,
-                            2 => y & 1 == 0 && flags & DOWN_BLOCKED != 0,
-                            8 => y % 2 == 1 && flags & UP_BLOCKED != 0,
-                            _ => false,
-                        }
-                    };
-                    if blocked || flags & ALL_BLOCKED == ALL_BLOCKED {
-                        return false;
-                    }
-                }
-                if flags & MATCH_LAYER_BELOW == 0 || layer == 0 {
-                    break;
-                }
+        let step = FootStep {
+            x,
+            y,
+            dir,
+            units,
+            dir_bit,
+        };
+        let row = y.wrapping_add(1);
+        (0..2).all(|column| self.column_open(&step, column, row))
+    }
+
+    /// Whether half column `column` (0 or 1) of the feet, half row `row`, lets `step`
+    /// through: from the top layer down (empty slot 0 skipped), the first tile without
+    /// "match layer below" decides ([`Self::tiles_open`]).
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "the two `layer` decrements are guarded by `layer >= 1` and `layer == 0` before them"
+    )]
+    fn column_open(&self, step: &FootStep, column: i32, row: i32) -> bool {
+        let cx = step.x.wrapping_add(column);
+        let Some(mut layer) = self.layers.checked_sub(1) else {
+            return true;
+        };
+        loop {
+            let mut slot = self.tile_slot(cx, row, layer);
+            while slot == Some(0) && layer >= 1 {
                 layer -= 1;
+                slot = self.tile_slot(cx, row, layer);
             }
+            let Some(flags) = slot
+                .and_then(|slot| usize::try_from(slot).ok())
+                .and_then(|slot| self.flags.get(slot))
+            else {
+                return false;
+            };
+            let refused = if flags & QUARTER_TILE != 0 {
+                quarter_refuses(flags, step.units, cx, row)
+            } else {
+                edge_refuses(flags, step, column)
+            };
+            if refused {
+                return false;
+            }
+            if flags & MATCH_LAYER_BELOW == 0 || layer == 0 {
+                return true;
+            }
+            layer -= 1;
         }
-        true
+    }
+}
+
+/// A step [`MapCollision::tiles_open`] tests: the character's half position, the numpad
+/// direction, the length in half tiles, and the direction's edge bit (0 for none).
+struct FootStep {
+    x: i32,
+    y: i32,
+    dir: i32,
+    units: i32,
+    dir_bit: u32,
+}
+
+/// A quarter tile (`0x20`) refuses with `units == 2` and any of its four low bits, else
+/// when the quarter the half position `(cx, row)` falls in is set.
+fn quarter_refuses(flags: u32, units: i32, cx: i32, row: i32) -> bool {
+    if units == 2 && flags & ALL_BLOCKED != 0 {
+        return true;
+    }
+    let quarter = match (cx % 2 == 1, row % 2 == 1) {
+        (false, true) => LEFT_BLOCKED,
+        (false, false) => UP_BLOCKED,
+        (true, false) => RIGHT_BLOCKED,
+        (true, true) => DOWN_BLOCKED,
+    };
+    flags & quarter != 0
+}
+
+/// Another tile refuses when fully blocked (`0xF`), and for a step that crosses one of its
+/// edges when that edge is blocked: with `units == 2` always; with `units == 1` only where
+/// the half position lies on the tile's edge.
+fn edge_refuses(flags: u32, step: &FootStep, column: i32) -> bool {
+    let x_odd = step.x % 2 == 1;
+    let edge = match (step.dir, column) {
+        (6, 0) => flags & RIGHT_BLOCKED != 0 && x_odd,
+        (4, 1) => flags & LEFT_BLOCKED != 0 && x_odd,
+        _ => false,
+    };
+    if edge {
+        return true;
+    }
+    let blocked = if flags & step.dir_bit == 0 || step.units != 1 {
+        step.units == 2 && edge_blocked(flags, step.dir)
+    } else {
+        half_edge_blocked(flags, step, column)
+    };
+    blocked || flags & ALL_BLOCKED == ALL_BLOCKED
+}
+
+/// Whether the edge of the tile `flags` toward numpad direction `dir` is blocked.
+fn edge_blocked(flags: u32, dir: i32) -> bool {
+    match dir {
+        2 => flags & DOWN_BLOCKED != 0,
+        8 => flags & UP_BLOCKED != 0,
+        4 => flags & LEFT_BLOCKED != 0,
+        6 => flags & RIGHT_BLOCKED != 0,
+        _ => false,
+    }
+}
+
+/// A one-unit step's blocked edge, where the half position lies on the tile's edge
+/// (left / right: by `x`'s parity and the column; down: even `y`; up: odd `y`).
+fn half_edge_blocked(flags: u32, step: &FootStep, column: i32) -> bool {
+    let x_even = step.x & 1 == 0;
+    match step.dir {
+        6 => column == 0 && flags & RIGHT_BLOCKED != 0 && x_even,
+        4 => column == 0 && flags & LEFT_BLOCKED != 0 && x_even,
+        2 => step.y & 1 == 0 && flags & DOWN_BLOCKED != 0,
+        8 => step.y % 2 == 1 && flags & UP_BLOCKED != 0,
+        _ => false,
     }
 }
 

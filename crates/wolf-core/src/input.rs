@@ -70,6 +70,7 @@ impl KeyboardKeys {
 /// code for. Codes are the US layout's: the JIS keys `DirectInput` renames
 /// on a Japanese layout (`DIK_CIRCUMFLEX`, `DIK_AT`, `DIK_COLON`) keep
 /// their US positions' codes.
+// lint-complexity: allow(reason = "flat table: one arm per DOM key code")
 pub fn dik_code(code: &str) -> Option<u8> {
     const LETTERS: &[u8; 26] = &[
         0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32, 0x31, 0x18,
@@ -174,6 +175,7 @@ pub fn dik_code(code: &str) -> Option<u8> {
 /// system strings 1..=3 show a binding: letters and digits as themselves,
 /// `"SPACE"`, `"ESC"`, `"Enter"`, `"LShift"`, and so on. `""` for a code that
 /// names no key.
+// lint-complexity: allow(reason = "flat table: one arm per DirectInput key name")
 #[allow(
     clippy::too_many_lines,
     reason = "a flat one-arm-per-key lookup table; splitting it would only scatter the table"

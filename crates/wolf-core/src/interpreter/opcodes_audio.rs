@@ -40,10 +40,6 @@ pub(super) const SOUND_ROW_NONE: i32 = 0xFFFF;
 ///   reading 100 and a volume of 0 reading 100 under settings byte 39
 ///   (confirmed for the BGM list, applied to the BGS
 ///   and SE lists alike, provisional).
-#[allow(
-    clippy::too_many_lines,
-    reason = "one linear decode of command 150 that mirrors Game.exe (source, stop rows, list lookup, request); splitting it would pass the closures and eight locals as arguments"
-)]
 pub(super) fn sound_command(
     command: &EventCommand,
     scope: &Scope<'_>,
@@ -54,38 +50,13 @@ pub(super) fn sound_command(
     let header = *args.first()?;
     let (action, kind, source) = (header & 0x0F, (header >> 4) & 0x0F, (header >> 24) & 0x0F);
     let arg = |i: usize| args.get(i).map_or(0, |&raw| scope.get_int(raw));
-    let full_if_zero = |percent: i32, rule: bool| if percent == 0 && rule { 100 } else { percent };
     let channel = match kind {
         SOUND_BGS => arg(8),
         SOUND_SE => arg(6),
         _ => 0,
     };
-    let (file, volume, pitch, number, spec_loop) = match source {
-        2 => {
-            let raw = command.str_args.first().map_or("", |s| s.as_str());
-            let expanded = expand_values(raw, |name, arg| scope.value(name, arg));
-            // the file's own lines replace the
-            // command's settings, after the 0 → 100 rules. A string it
-            // refuses registers as -1, which plays as row -1: a stop.
-            match parse_audio_spec(&expanded) {
-                Some(spec) => {
-                    let volume = full_if_zero(arg(4), zero_volume_is_full);
-                    let pitch = full_if_zero(arg(5), true);
-                    (
-                        Some(spec.file),
-                        spec.volume.unwrap_or(volume),
-                        spec.pitch.unwrap_or(pitch),
-                        None,
-                        spec.loop_start,
-                    )
-                }
-                None => (None, 0, 0, Some(-1), None),
-            }
-        }
-        0 => (None, 0, 0, Some((header >> 8) & 0xFFFF), None),
-        1 => (None, 0, 0, Some(arg(2)), None),
-        _ => (None, 0, 0, Some(-1), None),
-    };
+    let (file, volume, pitch, number, spec_loop) =
+        sound_source(command, scope, source, zero_volume_is_full);
     if action != SOUND_PLAY {
         return Some(Sound::Nothing);
     }
@@ -93,30 +64,10 @@ pub(super) fn sound_command(
     let (fade, start, pan) = (arg(1), arg(3), arg(7));
     let (file, volume, pitch) = match (file, number) {
         (Some(file), _) => (file, volume, pitch),
-        (None, Some(-1)) => {
-            let stop = BgmChange::Stop { fade };
-            return Some(match kind {
-                SOUND_BGM => Sound::Music(stop, None),
-                SOUND_BGS => Sound::Background(
-                    AudioRequest::Bgs {
-                        channel,
-                        change: stop,
-                    },
-                    None,
-                ),
-                SOUND_SE => Sound::Request(AudioRequest::StopSounds {
-                    channel,
-                    delay: u32::try_from(fade).unwrap_or(0),
-                }),
-                _ => Sound::Nothing,
-            });
-        }
+        (None, Some(-1)) => return Some(stop_sound(kind, channel, fade)),
         (None, Some(n)) if n < -1 => {
             return Some(if kind == SOUND_SE {
-                Sound::Request(AudioRequest::StopSounds {
-                    channel,
-                    delay: u32::try_from(fade).unwrap_or(0),
-                })
+                stop_sounds(channel, fade)
             } else {
                 Sound::Nothing
             });
@@ -168,6 +119,70 @@ pub(super) fn sound_command(
         }
         _ => Some(Sound::Nothing),
     }
+}
+/// What command 150 plays, from its source (header bits 24..28): `(file, volume, pitch,
+/// list row, loop start)`. Source 2 is a file string (expanded; its own lines replace the
+/// command's settings, after the 0 → 100 rules, and a string it refuses registers as -1,
+/// which plays as row -1: a stop); 0 the row in the header; 1 the row in `int_args[2]`.
+fn sound_source(
+    command: &EventCommand,
+    scope: &Scope<'_>,
+    source: i32,
+    zero_volume_is_full: bool,
+) -> (Option<String>, i32, i32, Option<i32>, Option<i32>) {
+    let args = &command.int_args;
+    let header = args.first().copied().unwrap_or(0);
+    let arg = |i: usize| args.get(i).map_or(0, |&raw| scope.get_int(raw));
+    let full_if_zero = |percent: i32, rule: bool| if percent == 0 && rule { 100 } else { percent };
+    match source {
+        2 => {
+            let raw = command.str_args.first().map_or("", |s| s.as_str());
+            let expanded = expand_values(raw, |name, arg| scope.value(name, arg));
+            match parse_audio_spec(&expanded) {
+                Some(spec) => {
+                    let volume = full_if_zero(arg(4), zero_volume_is_full);
+                    let pitch = full_if_zero(arg(5), true);
+                    (
+                        Some(spec.file),
+                        spec.volume.unwrap_or(volume),
+                        spec.pitch.unwrap_or(pitch),
+                        None,
+                        spec.loop_start,
+                    )
+                }
+                None => (None, 0, 0, Some(-1), None),
+            }
+        }
+        0 => (None, 0, 0, Some((header >> 8) & 0xFFFF), None),
+        1 => (None, 0, 0, Some(arg(2)), None),
+        _ => (None, 0, 0, Some(-1), None),
+    }
+}
+
+/// Row -1 of a play: a stop of the music, the background sound of `channel`, or the sound
+/// effects of `channel` after `fade` frames.
+fn stop_sound(kind: i32, channel: i32, fade: i32) -> Sound {
+    let stop = BgmChange::Stop { fade };
+    match kind {
+        SOUND_BGM => Sound::Music(stop, None),
+        SOUND_BGS => Sound::Background(
+            AudioRequest::Bgs {
+                channel,
+                change: stop,
+            },
+            None,
+        ),
+        SOUND_SE => stop_sounds(channel, fade),
+        _ => Sound::Nothing,
+    }
+}
+
+/// A stop of the sound effects of `channel` after `fade` frames.
+fn stop_sounds(channel: i32, fade: i32) -> Sound {
+    Sound::Request(AudioRequest::StopSounds {
+        channel,
+        delay: u32::try_from(fade).unwrap_or(0),
+    })
 }
 /// Command 151 header bit: "(Flash)".
 pub(super) const SCREEN_TONE_FLASH: i32 = 0x0100_0000;

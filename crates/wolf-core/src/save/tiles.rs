@@ -107,15 +107,14 @@ impl MapTiles {
         };
         // Stream order is layer, column, row; the map's is layer, row, column.
         let mut tiles = vec![NO_TILE; self.ids.len()];
-        // A grid with no cell holds no id (and `chunks_exact` takes no zero size).
-        if layer_len > 0 {
-            for (layer, ids) in self.ids.chunks_exact(layer_len).enumerate() {
-                for (x, column) in ids.chunks_exact(h).enumerate() {
-                    for (y, &id) in column.iter().enumerate() {
-                        let slot = cell_index(layer, y, x, h, w).and_then(|at| tiles.get_mut(at));
-                        if let Some(slot) = slot {
-                            *slot = u32::try_from(id).unwrap_or_else(|_| kept(layer, x, y));
-                        }
+        // A grid with no cell holds no id: `ids` is empty then, and `chunks_exact` takes no
+        // zero size.
+        for (layer, ids) in self.ids.chunks_exact(layer_len.max(1)).enumerate() {
+            for (x, column) in ids.chunks_exact(h).enumerate() {
+                for (y, &id) in column.iter().enumerate() {
+                    let slot = cell_index(layer, y, x, h, w).and_then(|at| tiles.get_mut(at));
+                    if let Some(slot) = slot {
+                        *slot = u32::try_from(id).unwrap_or_else(|_| kept(layer, x, y));
                     }
                 }
             }

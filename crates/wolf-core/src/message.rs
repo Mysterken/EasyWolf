@@ -479,7 +479,11 @@ impl ShownMessage {
         // `\>` shows what follows at once, `\<` goes back to the typewriter;
         // each draw starts without it.
         let mut instant = false;
-        for (index, &piece) in self.pieces.iter().enumerate() {
+        // By index: a marker's sounds and controls change the typewriter as it goes.
+        for index in 0..self.pieces.len() {
+            let Some(&piece) = self.pieces.get(index) else {
+                break;
+            };
             // A `\.` holds what follows it, and so
             // does a `\!`.
             let held = |at: Option<usize>| at.is_some_and(|at| index > at);
@@ -527,35 +531,39 @@ impl ShownMessage {
                         instant = on;
                     }
                     reveal.images = reveal.images.saturating_add(usize::from(image));
-                    if let Some(index) = sound
-                        && let Some(played) = self.played.get_mut(index)
-                        && !std::mem::replace(played, true)
-                        && let Some(Some(effect)) = self.sounds.get(index)
-                    {
-                        self.playing.push(effect.clone());
-                    }
-                    match control {
-                        Some(DialogControl::WaitFrames(frames))
-                            if self.waited_at.is_none_or(|at| index > at) =>
-                        {
-                            self.wait = i32::try_from(frames).unwrap_or(i32::MAX);
-                            self.waited_at = Some(index);
-                        }
-                        Some(DialogControl::WaitConfirm)
-                            if self.confirmed_at.is_none_or(|at| index > at) =>
-                        {
-                            self.confirm = true;
-                            self.confirmed_at = Some(index);
-                        }
-                        Some(DialogControl::InstantDismiss) => self.dismiss = true,
-                        _ => {}
-                    }
+                    self.reach_marker(index, sound, control);
                 }
             }
         }
         self.compensated = compensated;
         self.reveal = reveal;
         reached
+    }
+
+    /// The draw reaches the marker at piece `index`: its sound plays once, and its control
+    /// (a `\.` wait, a `\!` confirm, a `\^` dismiss) runs the first time it is reached.
+    fn reach_marker(&mut self, index: usize, sound: Option<usize>, control: Option<DialogControl>) {
+        if let Some(sound) = sound
+            && let Some(played) = self.played.get_mut(sound)
+            && !std::mem::replace(played, true)
+            && let Some(Some(effect)) = self.sounds.get(sound)
+        {
+            self.playing.push(effect.clone());
+        }
+        match control {
+            Some(DialogControl::WaitFrames(frames))
+                if self.waited_at.is_none_or(|at| index > at) =>
+            {
+                self.wait = i32::try_from(frames).unwrap_or(i32::MAX);
+                self.waited_at = Some(index);
+            }
+            Some(DialogControl::WaitConfirm) if self.confirmed_at.is_none_or(|at| index > at) => {
+                self.confirm = true;
+                self.confirmed_at = Some(index);
+            }
+            Some(DialogControl::InstantDismiss) => self.dismiss = true,
+            _ => {}
+        }
     }
 
     /// Everything is shown: the position and the bytes the last draw added

@@ -64,6 +64,10 @@ pub(super) fn run_special(
     Some(answer)
 }
 
+/// What Game.exe reads from a command 122 source "variable named by" when the
+/// variable it lands on is not a string one.
+pub(super) const STRING_SOURCE_ERROR: &str = "<<\"ERROR\">>";
+
 /// Command 122, `[dest, flags, ..]`. The low nibble of `flags` picks the source:
 ///
 /// - `0`: the literal `str_args[0]` (empty without one), its value codes
@@ -111,14 +115,6 @@ pub(super) fn run_special(
 /// engine does not know, and the `\` markers Game.exe puts in place before
 /// searching. Source 3 (keyboard input) is
 /// [`open_text_input`]'s.
-/// What Game.exe reads from a command 122 source "variable named by" when the
-/// variable it lands on is not a string one.
-pub(super) const STRING_SOURCE_ERROR: &str = "<<\"ERROR\">>";
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "one flat sequence that mirrors Game.exe's command 122 handler: read the source, read the destination, then a match with one short arm per operation"
-)]
 pub(super) fn apply_string_operation(
     command: &EventCommand,
     scope: &mut Scope<'_>,
@@ -129,7 +125,41 @@ pub(super) fn apply_string_operation(
         return false;
     };
     let operation = flags & STRING_OPERATION;
-    if !matches!(
+    if !is_string_operation(operation) {
+        return false;
+    }
+    let dest = if flags & STRING_INDIRECT_DEST != 0 {
+        variable_named_by(scope, dest)
+    } else {
+        dest
+    };
+    // The source, and the string variable it came from (for the cuts).
+    let Some(source) = string_source(command, scope, flags) else {
+        return false;
+    };
+    // `+=`, Save to File, Remove All, Replace and the cuts by a string read
+    // the destination first; the result is appended to it.
+    let current = if reads_destination(operation) {
+        match scope.get_string(dest) {
+            Some(text) => text,
+            None => return false,
+        }
+    } else {
+        String::new()
+    };
+    match string_value(command, scope, sources, operation, source, current) {
+        StringValue::Store(value) => {
+            store_string_result(scope, dest, &value);
+            true
+        }
+        StringValue::Done => true,
+        StringValue::Skip => false,
+    }
+}
+
+/// Whether `operation` (flags bits 8..20) is a command 122 operation the engine runs.
+fn is_string_operation(operation: i32) -> bool {
+    matches!(
         operation,
         STRING_ASSIGN
             | STRING_APPEND
@@ -151,33 +181,51 @@ pub(super) fn apply_string_operation(
             | STRING_REGEX_EXTRACT_ONE
             | STRING_STRIP_MARKERS
             | STRING_CUT_SOURCE_UP_TO
-    ) {
-        return false;
-    }
-    let dest = if flags & STRING_INDIRECT_DEST != 0 {
-        variable_named_by(scope, dest)
-    } else {
-        dest
-    };
-    let literal = |scope: &Scope<'_>, slot: usize| {
-        let raw = command.str_args.get(slot).map_or("", |s| s.as_str());
-        encode_markers(raw, |name, arg| scope.value(name, arg))
-    };
-    // The source, and the string variable it came from (for the cuts).
+    )
+}
+
+/// Whether `operation` reads the destination's text first.
+fn reads_destination(operation: i32) -> bool {
+    matches!(
+        operation,
+        STRING_APPEND
+            | STRING_SAVE_FILE
+            | STRING_REMOVE_ALL
+            | STRING_REPLACE
+            | STRING_CUT_UP_TO
+            | STRING_CUT_AFTER
+            | STRING_REGEX_REPLACE
+            | STRING_REGEX_EXTRACT_ALL
+            | STRING_REGEX_EXTRACT_ONE
+    )
+}
+
+/// `str_args[slot]` with its value codes expanded and its text codes compiled.
+fn literal_arg(command: &EventCommand, scope: &Scope<'_>, slot: usize) -> String {
+    let raw = command.str_args.get(slot).map_or("", |s| s.as_str());
+    encode_markers(raw, |name, arg| scope.value(name, arg))
+}
+
+/// The text of a command 122 source (flags bits 0..4) and the string variable it came
+/// from (for the cuts); `None` when the source is missing, which skips the command.
+fn string_source(
+    command: &EventCommand,
+    scope: &Scope<'_>,
+    flags: i32,
+) -> Option<(String, Option<i32>)> {
+    let operation = flags & STRING_OPERATION;
     let regex_form = matches!(
         operation,
         STRING_REGEX_REPLACE | STRING_REGEX_EXTRACT_ALL | STRING_REGEX_EXTRACT_ONE
     );
-    let (source, origin) = match flags & 0x0F {
+    let raw = || command.str_args.first().map_or("", |s| s.as_str());
+    Some(match flags & 0x0F {
         // The regex forms read their pattern through the expander that only
         // takes the values inside `<<..>>`, so `\d` reaches the regex.
-        0 if regex_form => {
-            let raw = command.str_args.first().map_or("", |s| s.as_str());
-            (
-                expand_regex_values(raw, |name, arg| scope.value(name, arg)),
-                None,
-            )
-        }
+        0 if regex_form => (
+            expand_regex_values(raw(), |name, arg| scope.value(name, arg)),
+            None,
+        ),
         // A file name or a special command is read as written, value codes
         // expanded and no text code compiled.
         0 if matches!(
@@ -189,23 +237,18 @@ pub(super) fn apply_string_operation(
                 | STRING_LOAD_DECRYPT
         ) =>
         {
-            let raw = command.str_args.first().map_or("", |s| s.as_str());
-            (expand_values(raw, |name, arg| scope.value(name, arg)), None)
+            (
+                expand_values(raw(), |name, arg| scope.value(name, arg)),
+                None,
+            )
         }
-        0 => (literal(scope, 0), None),
+        0 => (literal_arg(command, scope, 0), None),
         1 => {
-            let Some(&src) = command.int_args.get(2) else {
-                return false;
-            };
-            match scope.get_string(src) {
-                Some(text) => (text, Some(src)),
-                None => return false,
-            }
+            let src = *command.int_args.get(2)?;
+            (scope.get_string(src)?, Some(src))
         }
         2 => {
-            let Some(&src) = command.int_args.get(2) else {
-                return false;
-            };
+            let src = *command.int_args.get(2)?;
             let src = match scope.get_string(src) {
                 Some(_) => src,
                 None => variable_named_by(scope, src),
@@ -217,30 +260,30 @@ pub(super) fn apply_string_operation(
                 None => (STRING_SOURCE_ERROR.to_string(), None),
             }
         }
-        _ => return false,
-    };
-    // `+=`, Save to File, Remove All, Replace and the cuts by a string read
-    // the destination first; the result is appended to it.
-    let reads_dest = matches!(
-        operation,
-        STRING_APPEND
-            | STRING_SAVE_FILE
-            | STRING_REMOVE_ALL
-            | STRING_REPLACE
-            | STRING_CUT_UP_TO
-            | STRING_CUT_AFTER
-            | STRING_REGEX_REPLACE
-            | STRING_REGEX_EXTRACT_ALL
-            | STRING_REGEX_EXTRACT_ONE
-    );
-    let current = if reads_dest {
-        match scope.get_string(dest) {
-            Some(text) => text,
-            None => return false,
-        }
-    } else {
-        String::new()
-    };
+        _ => return None,
+    })
+}
+
+/// What a command 122 operation leaves.
+enum StringValue {
+    /// The text the destination takes.
+    Store(String),
+    /// The operation ran and stores nothing (Save to File).
+    Done,
+    /// The operation is not modelled: the command is skipped.
+    Skip,
+}
+
+/// The value command 122's `operation` gives from `source` (and the string variable it
+/// came from) and the destination's `current` text.
+fn string_value(
+    command: &EventCommand,
+    scope: &mut Scope<'_>,
+    sources: &StringSources<'_>,
+    operation: i32,
+    (source, origin): (String, Option<i32>),
+    current: String,
+) -> StringValue {
     // The fourth number: a file's encoding.
     let encoding = command.int_args.get(3).copied().unwrap_or(0);
     let expanded =
@@ -250,38 +293,17 @@ pub(super) fn apply_string_operation(
             let answer = if source.starts_with("<<") {
                 match run_special(scope, sources, &source) {
                     Some(answer) => answer,
-                    None => return false,
+                    None => return StringValue::Skip,
                 }
             } else {
                 format!("<<Error>> Missing \"<<\"\n{source}")
             };
             current + &expanded(scope, &answer)
         }
-        STRING_LOAD_FILE => {
-            if source.starts_with("<<") {
-                // A name starting `<<` is a special command, as for `0x40200`.
-                let Some(answer) = run_special(scope, sources, &source) else {
-                    return false;
-                };
-                current + &expanded(scope, &answer)
-            } else if source.is_empty() {
-                // An empty name answers `<NoFile>` (Game.exe 3.730 and up
-                // test the name before opening it, with no version gate in
-                // the handler; before 3.730 it was a "path too long" error).
-                STRING_NO_FILE.to_owned()
-            } else {
-                match sources.host.read_file(&source) {
-                    Some(bytes) => {
-                        // Windows line breaks come in as line feeds (see the doc).
-                        let text = decode_file(&bytes, encoding).replace("\r\n", "\n");
-                        current + &expanded(scope, &text)
-                    }
-                    // A file the host does not have answers `<NoFile>`, as an
-                    // empty name does.
-                    None => STRING_NO_FILE.to_owned(),
-                }
-            }
-        }
+        STRING_LOAD_FILE => match load_file(scope, sources, &source, current, encoding) {
+            Some(value) => value,
+            None => return StringValue::Skip,
+        },
         STRING_LIST_FOLDER => {
             let folder = source.trim_end_matches(['/', '\\']);
             let names = (!folder.is_empty())
@@ -299,7 +321,7 @@ pub(super) fn apply_string_operation(
                     .host
                     .write_file(&source, &encode_file(&current, encoding));
             }
-            return true;
+            return StringValue::Done;
         }
         // The destination's text searched for the pattern; the answer, its
         // value codes expanded, replaces the destination.
@@ -315,7 +337,7 @@ pub(super) fn apply_string_operation(
             )
         }
         _ => {
-            let replacement = literal(scope, 1);
+            let replacement = literal_arg(command, scope, 1);
             let (value, rest) = string_result(operation, current, source, &replacement);
             if let (Some(rest), Some(origin)) = (rest, origin) {
                 scope.set_string(origin, &rest);
@@ -323,8 +345,39 @@ pub(super) fn apply_string_operation(
             value
         }
     };
-    store_string_result(scope, dest, &value);
-    true
+    StringValue::Store(value)
+}
+
+/// Load from File `0x200`: a name starting `<<` is a special command, as for `0x40200`;
+/// an empty name, or a file the host does not have, answers `<NoFile>`; a file's text
+/// (Windows line breaks read as line feeds) is appended to `current`. `None` for a special
+/// command the engine does not know.
+fn load_file(
+    scope: &mut Scope<'_>,
+    sources: &StringSources<'_>,
+    source: &str,
+    current: String,
+    encoding: i32,
+) -> Option<String> {
+    let expanded =
+        |scope: &Scope<'_>, text: &str| encode_markers(text, |name, arg| scope.value(name, arg));
+    if source.starts_with("<<") {
+        let answer = run_special(scope, sources, source)?;
+        return Some(current + &expanded(scope, &answer));
+    }
+    if source.is_empty() {
+        // An empty name answers `<NoFile>` (Game.exe 3.730 and up test the name before
+        // opening it, with no version gate in the handler; before 3.730 it was a "path
+        // too long" error).
+        return Some(STRING_NO_FILE.to_owned());
+    }
+    Some(match sources.host.read_file(source) {
+        Some(bytes) => {
+            let text = decode_file(&bytes, encoding).replace("\r\n", "\n");
+            current + &expanded(scope, &text)
+        }
+        None => STRING_NO_FILE.to_owned(),
+    })
 }
 
 /// Command 122's store: `value` into the string `dest`

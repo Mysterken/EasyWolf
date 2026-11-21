@@ -179,6 +179,7 @@ pub fn picture_info(
 }
 
 /// [`picture_info`] with the camera and the edge rule field 8 hit-tests with (`view`).
+// lint-complexity: allow(reason = "flat table: one arm per command 124 picture field")
 pub fn picture_info_with(
     id: i32,
     picture: Option<&Picture>,

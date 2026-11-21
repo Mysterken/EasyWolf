@@ -204,6 +204,7 @@ pub(super) fn info_value(
 }
 
 /// Command 124 source 3, the system fields (see [`info_value`]).
+// lint-complexity: allow(reason = "flat table: one arm per command 124 system field")
 pub(super) fn system_info(field: i32, scope: &Scope<'_>, sources: &InfoSources<'_>) -> Option<i32> {
     let map = sources.map;
     let or_none = |id: Option<u32>| id.map_or(Some(-1), |id| i32::try_from(id).ok());

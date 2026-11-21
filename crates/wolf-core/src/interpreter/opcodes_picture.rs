@@ -355,105 +355,150 @@ pub(super) fn picture_command(
 ) -> Option<PictureCommand> {
     let args = &command.int_args;
     let header = *args.first()?;
-    let arg = |i: usize| args.get(i).map(|&raw| scope.get_int(raw));
-    let keep = |i: usize| arg(i).filter(|&value| value != SAME);
-    let ticks = |i: usize| keep(i).map_or(0, |t| u32::try_from(t).unwrap_or(0));
-    let id = arg(1)?;
+    let a = PictureArgs { args, scope };
+    let id = a.arg(1)?;
     let range = header & PICTURE_RANGE != 0;
-    let last = |i: usize| if range { keep(i).unwrap_or(id) } else { id };
+    let last = |i: usize| if range { a.keep(i).unwrap_or(id) } else { id };
     let (ids, delay, action) = match header & 0x0F {
         op @ (0 | 1) => {
-            let show_type = (header >> 4) & 0x0F;
-            let file_type = op == 0 && matches!(show_type, 0 | 1);
-            let free_transform = if header & PICTURE_FREE_TRANSFORM != 0 && (op == 1 || file_type) {
-                let corner = |x: usize, y: usize| Some((arg(x)?, arg(y)?));
-                Some([
-                    corner(7, 8)?,
-                    corner(19, 20)?,
-                    corner(21, 22)?,
-                    corner(23, 24)?,
-                ])
-            } else {
-                None
-            };
-            let zoom = keep(9).filter(|_| free_transform.is_none());
-            let (zoom_width, zoom_height) = match (header >> 20) & 0x0F {
-                _ if free_transform.is_some() => (None, None),
-                ZOOM_SAME => (None, None),
-                ZOOM_SEPARATE => (zoom, keep(18)),
-                _ => (zoom, zoom),
-            };
-            let percent = |i: usize| keep(i).unwrap_or(crate::picture::FULL_PERCENT);
-            // Without color flags the color is white again: only `COLOR_SAME` keeps the picture's.
-            // A flag byte of 0 is the legacy packed `0x00RRGGBB` (Game.exe passes the word through).
-            let color = match args.get(12) {
-                Some(&raw) if raw & COLORS_GIVEN != 0 => {
-                    Some([percent(15), percent(16), percent(17)])
-                }
-                Some(&raw) if raw & COLOR_SAME != 0 => None,
-                Some(&raw) => Some([16, 8, 0].map(|shift| ((raw >> shift) & 0xFF).clamp(0, 200))),
-                None => Some([crate::picture::FULL_PERCENT; 3]),
-            };
-            let size = |i: usize| keep(i).map(|n| u32::try_from(n.max(1)).unwrap_or(1));
-            let change = PictureChange {
-                anchor: (op == 0)
-                    .then(|| Anchor::from_code((header >> 12) & 0x0F))
-                    .map(|anchor| anchor.ok_or(()))
-                    .transpose()
-                    .ok()?,
-                blend: BlendMode::from_code((header >> 8) & 0x0F),
-                divisions: file_type.then(|| size(3).zip(size(4))).flatten(),
-                pattern: keep(5),
-                opacity: keep(6),
-                x: keep(7),
-                y: keep(8),
-                relative: header & PICTURE_RELATIVE != 0,
-                zoom_width,
-                zoom_height,
-                angle: keep(10).filter(|_| free_transform.is_none()),
-                color,
-                free_transform,
-                link_to_scroll: header & PICTURE_LINK_TO_SCROLL != 0,
-                preserve_link: op == 1 && compat.picture_move_preserves_link,
-                duration: ticks(2),
-            };
+            let change = picture_change(&a, header, op, compat)?;
             let action = if op == 1 {
                 PictureAction::Move(change)
             } else {
-                let raw = command.str_args.first().map_or("", |s| s.as_str());
-                // A name read from a string variable is a template: its
-                // codes, nested ones included, expand when the picture is
-                // shown (the UTF-8 3.x game's name tag frame).
-                let named = || {
-                    let name = scope.get_string(*args.get(11)?)?;
-                    Some(scope.expanded(&name).plain())
-                };
-                let window = |file: String| PictureSource::Window {
-                    file: picture_file(file),
-                    width: keep(3).unwrap_or(0),
-                    height: keep(4).unwrap_or(0),
-                };
-                let source = match show_type {
-                    0 => PictureSource::File(picture_file(scope.expanded(raw).plain())),
-                    1 => PictureSource::File(picture_file(named()?)),
-                    2 => PictureSource::Text(scope.expanded(raw)),
-                    3 => window(scope.expanded(raw).plain()),
-                    4 => window(named()?),
-                    _ => return None,
-                };
+                let source = picture_source(command, &a, (header >> 4) & 0x0F)?;
                 PictureAction::Show { source, change }
             };
-            ((id, last(14)), ticks(13), action)
+            ((id, last(14)), a.ticks(13), action)
         }
         2 => (
             (id, last(5)),
-            ticks(3),
-            PictureAction::Erase { duration: ticks(2) },
+            a.ticks(3),
+            PictureAction::Erase {
+                duration: a.ticks(2),
+            },
         ),
         3 => ((id, last(2)), 0, PictureAction::ResetDelay),
         _ => return None,
     };
     Some(PictureCommand { ids, delay, action })
+}
+
+/// The arguments of a command 150, each read as a reference.
+struct PictureArgs<'a, 's> {
+    args: &'a [i32],
+    scope: &'a Scope<'s>,
+}
+
+impl PictureArgs<'_, '_> {
+    /// Argument `i`, resolved.
+    fn arg(&self, i: usize) -> Option<i32> {
+        self.args.get(i).map(|&raw| self.scope.get_int(raw))
+    }
+
+    /// Argument `i`, `None` when it is [`SAME`] (keep the current value).
+    fn keep(&self, i: usize) -> Option<i32> {
+        self.arg(i).filter(|&value| value != SAME)
+    }
+
+    /// Argument `i` as a frame count, 0 when kept or negative.
+    fn ticks(&self, i: usize) -> u32 {
+        self.keep(i).map_or(0, |t| u32::try_from(t).unwrap_or(0))
+    }
+}
+
+/// The change a show (`op` 0) or move (`op` 1) gives its pictures; `None` when an anchor
+/// code or a free transform corner is missing, which skips the command.
+fn picture_change(
+    a: &PictureArgs<'_, '_>,
+    header: i32,
+    op: i32,
+    compat: CompatProfile,
+) -> Option<PictureChange> {
+    let file_type = op == 0 && matches!((header >> 4) & 0x0F, 0 | 1);
+    let free_transform = if header & PICTURE_FREE_TRANSFORM != 0 && (op == 1 || file_type) {
+        let corner = |x: usize, y: usize| Some((a.arg(x)?, a.arg(y)?));
+        Some([
+            corner(7, 8)?,
+            corner(19, 20)?,
+            corner(21, 22)?,
+            corner(23, 24)?,
+        ])
+    } else {
+        None
+    };
+    let zoom = a.keep(9).filter(|_| free_transform.is_none());
+    let (zoom_width, zoom_height) = match (header >> 20) & 0x0F {
+        _ if free_transform.is_some() => (None, None),
+        ZOOM_SAME => (None, None),
+        ZOOM_SEPARATE => (zoom, a.keep(18)),
+        _ => (zoom, zoom),
+    };
+    let size = |i: usize| a.keep(i).map(|n| u32::try_from(n.max(1)).unwrap_or(1));
+    Some(PictureChange {
+        anchor: (op == 0)
+            .then(|| Anchor::from_code((header >> 12) & 0x0F))
+            .map(|anchor| anchor.ok_or(()))
+            .transpose()
+            .ok()?,
+        blend: BlendMode::from_code((header >> 8) & 0x0F),
+        divisions: file_type.then(|| size(3).zip(size(4))).flatten(),
+        pattern: a.keep(5),
+        opacity: a.keep(6),
+        x: a.keep(7),
+        y: a.keep(8),
+        relative: header & PICTURE_RELATIVE != 0,
+        zoom_width,
+        zoom_height,
+        angle: a.keep(10).filter(|_| free_transform.is_none()),
+        color: picture_color(a),
+        free_transform,
+        link_to_scroll: header & PICTURE_LINK_TO_SCROLL != 0,
+        preserve_link: op == 1 && compat.picture_move_preserves_link,
+        duration: a.ticks(2),
+    })
+}
+
+/// The color percents of a show or move. Without color flags the color is white again:
+/// only `COLOR_SAME` keeps the picture's. A flag byte of 0 is the legacy packed
+/// `0x00RRGGBB` (Game.exe passes the word through).
+fn picture_color(a: &PictureArgs<'_, '_>) -> Option<[i32; 3]> {
+    let percent = |i: usize| a.keep(i).unwrap_or(crate::picture::FULL_PERCENT);
+    match a.args.get(12) {
+        Some(&raw) if raw & COLORS_GIVEN != 0 => Some([percent(15), percent(16), percent(17)]),
+        Some(&raw) if raw & COLOR_SAME != 0 => None,
+        Some(&raw) => Some([16, 8, 0].map(|shift| ((raw >> shift) & 0xFF).clamp(0, 200))),
+        None => Some([crate::picture::FULL_PERCENT; 3]),
+    }
+}
+
+/// What a show of `show_type` shows: a file named in `str_args[0]` (0) or by the string
+/// variable `int_args[11]` (1), a text (2), or a window from either name (3, 4).
+fn picture_source(
+    command: &EventCommand,
+    a: &PictureArgs<'_, '_>,
+    show_type: i32,
+) -> Option<PictureSource> {
+    let scope = a.scope;
+    let raw = command.str_args.first().map_or("", |s| s.as_str());
+    // A name read from a string variable is a template: its codes, nested ones included,
+    // expand when the picture is shown (the UTF-8 3.x game's name tag frame).
+    let named = || {
+        let name = scope.get_string(*a.args.get(11)?)?;
+        Some(scope.expanded(&name).plain())
+    };
+    let window = |file: String| PictureSource::Window {
+        file: picture_file(file),
+        width: a.keep(3).unwrap_or(0),
+        height: a.keep(4).unwrap_or(0),
+    };
+    Some(match show_type {
+        0 => PictureSource::File(picture_file(scope.expanded(raw).plain())),
+        1 => PictureSource::File(picture_file(named()?)),
+        2 => PictureSource::Text(scope.expanded(raw)),
+        3 => window(scope.expanded(raw).plain()),
+        4 => window(named()?),
+        _ => return None,
+    })
 }
 /// The reference of system variable 0, which `9_000_000 + n` addresses.
 pub(super) const SYSTEM_VARIABLE_REF: i32 = 9_000_000;

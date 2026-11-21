@@ -296,10 +296,6 @@ pub(super) fn init_wolf_crypt_v35(
 /// The salting pass of the `other` key table. `mod_factor` bounds the
 /// substitution round picked for each byte: 7 rounds in crypt version
 /// `0x14B`, 16 in `0x15E`, which has two more rounds to pick from.
-#[allow(
-    clippy::arithmetic_side_effects,
-    reason = "`i` is below 3, `j` below 256 and every other operand a u8 or u16 widened, so no sum or product nears its type's maximum; `mod_factor` is the constant 7 or 16, never zero"
-)]
 pub(super) fn salt_key_rows(key: &mut [u8; 768], salt: &[u8; 128], s3: u8, mod_factor: u16) {
     for (i, row) in (0u8..).zip(key.as_chunks_mut::<256>().0.iter_mut()) {
         let mut t = s3;
@@ -310,37 +306,72 @@ pub(super) fn salt_key_rows(key: &mut [u8; 768], salt: &[u8; 128], s3: u8, mod_f
             .cycle()
             .zip(salt.iter().cycle().skip(usize::from(i)));
         for (j, (k, (&cur_s, &cur_s2))) in (0u32..).zip(row.iter_mut().zip(salt_pairs)) {
-            let cur_k = *k;
-            let s_x_k = cur_s ^ cur_k;
-            let round = low_byte(u32::from(
-                (u16::from(cur_s2) | (u16::from(cur_s) << 8)) % mod_factor,
-            ));
-            let mut new_k = s_x_k;
-            let mut skip = false;
-            match round {
-                1 if cur_s2.is_multiple_of(0xB) => new_k = cur_k,
-                2 if cur_s.is_multiple_of(0x1D) => new_k = !s_x_k,
-                3 if (u32::from(round) + j).is_multiple_of(0x25) => new_k = cur_s2 ^ s_x_k,
-                4 if (u32::from(cur_s) + u32::from(cur_s2)).is_multiple_of(97) => {
-                    new_k = cur_s.wrapping_add(s_x_k)
-                }
-                5 if (j * u32::from(round)).is_multiple_of(0x7B) => new_k = s_x_k ^ t,
-                6 if cur_s == 0xFF && cur_s2 == 0 => {
-                    new_k = 0;
-                    skip = true;
-                }
-                7 if (u32::from(round) + j).is_multiple_of(0x33) => new_k ^= cur_s,
-                8 if cur_s.is_multiple_of(0x1D) => new_k ^= cur_s,
-                _ => {}
-            }
-            if (j + u32::from(i)) % (u32::from(cur_s % 5) + 1) == 0 {
-                new_k ^= t;
-            } else if skip {
-                new_k = !s_x_k;
-            }
-            *k = new_k;
+            let byte = SaltByte {
+                key: *k,
+                salt: cur_s,
+                salt2: cur_s2,
+                row: i,
+                column: j,
+                t,
+            };
+            *k = salted_byte(byte, mod_factor);
             t = t.wrapping_add(i);
         }
+    }
+}
+
+/// One byte of the salting pass ([`salt_key_rows`]): the key byte, its two salt bytes,
+/// its row and column, and the running counter `t`.
+#[derive(Clone, Copy)]
+struct SaltByte {
+    key: u8,
+    salt: u8,
+    salt2: u8,
+    row: u8,
+    column: u32,
+    t: u8,
+}
+
+/// The salted key byte: the substitution of the round the salt picks, then `t` mixed in
+/// on the columns the salt's residue selects (or the skip of round 6 undone).
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "`row` is below 3, `column` below 256 and the salt a u8 widened; `mod_factor` is the constant 7 or 16, never zero"
+)]
+fn salted_byte(b: SaltByte, mod_factor: u16) -> u8 {
+    let s_x_k = b.salt ^ b.key;
+    let round = low_byte(u32::from(
+        (u16::from(b.salt2) | (u16::from(b.salt) << 8)) % mod_factor,
+    ));
+    let (mut new_k, skip) = round_substitution(b, round, s_x_k);
+    if (b.column + u32::from(b.row)).is_multiple_of(u32::from(b.salt % 5) + 1) {
+        new_k ^= b.t;
+    } else if skip {
+        new_k = !s_x_k;
+    }
+    new_k
+}
+
+/// The substitution of `round` on one byte, when its condition holds (else the key byte
+/// XOR the salt, `s_x_k`), and whether it is round 6's skip.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "`column` is below 256 and `round` below 16, so no sum or product nears u32::MAX"
+)]
+fn round_substitution(b: SaltByte, round: u8, s_x_k: u8) -> (u8, bool) {
+    let (cur_k, cur_s, cur_s2, j) = (b.key, b.salt, b.salt2, b.column);
+    match round {
+        1 if cur_s2.is_multiple_of(0xB) => (cur_k, false),
+        2 if cur_s.is_multiple_of(0x1D) => (!s_x_k, false),
+        3 if (u32::from(round) + j).is_multiple_of(0x25) => (cur_s2 ^ s_x_k, false),
+        4 if (u32::from(cur_s) + u32::from(cur_s2)).is_multiple_of(97) => {
+            (cur_s.wrapping_add(s_x_k), false)
+        }
+        5 if (j * u32::from(round)).is_multiple_of(0x7B) => (s_x_k ^ b.t, false),
+        6 if cur_s == 0xFF && cur_s2 == 0 => (0, true),
+        7 if (u32::from(round) + j).is_multiple_of(0x33) => (s_x_k ^ cur_s, false),
+        8 if cur_s.is_multiple_of(0x1D) => (s_x_k ^ cur_s, false),
+        _ => (s_x_k, false),
     }
 }
 

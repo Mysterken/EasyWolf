@@ -104,79 +104,74 @@ impl EventActor {
     ) -> Option<bool> {
         let at = self.position();
         let (width, height) = (context.map.map.width, context.map.map.height);
-        let extent = |tiles: u32| i32::try_from(tiles).unwrap_or(i32::MAX).wrapping_mul(2);
-        let difference = |here: i32, goal: i32, looping: bool, tiles: u32| {
-            let delta = here.wrapping_sub(goal);
-            let mut best = delta;
-            if looping {
-                let size = extent(tiles);
-                let candidates = [
-                    here.wrapping_sub(size).wrapping_sub(goal),
-                    here.wrapping_add(size).wrapping_sub(goal),
-                ];
-                for candidate in candidates {
-                    if candidate.unsigned_abs() < best.unsigned_abs() {
-                        best = candidate;
-                    }
-                }
-            }
-            best
-        };
-        let dx = difference(at.x, goal.0, context.map_loop.0, width);
-        let dy = difference(at.y, goal.1, context.map_loop.1, height);
+        let dx = wrapped_difference(at.x, goal.0, context.map_loop.0, width);
+        let dy = wrapped_difference(at.y, goal.1, context.map_loop.1, height);
         if dx == 0 && dy == 0 {
             return None;
         }
         Some(match context.settings.directions {
-            8 => {
-                let direction = match (dx.signum(), dy.signum()) {
-                    (-1, 1) => Direction::UpRight,
-                    (-1, -1) => Direction::DownRight,
-                    (1, 1) => Direction::UpLeft,
-                    (1, -1) => Direction::DownLeft,
-                    (-1, _) => Direction::Right,
-                    (1, _) => Direction::Left,
-                    (_, -1) => Direction::Down,
-                    _ => Direction::Up,
-                };
-                match direction.components() {
-                    Some((side, vertical)) => {
-                        self.step_diagonal(direction, side, vertical, context)
-                    }
-                    None => self.try_step(direction, true, context),
-                }
-            }
-            4 => {
-                // The longer axis first, a tie by the roll's parity; the
-                // other axis when that step cannot be made.
-                let (mut along_x, mut along_y) = (dx.unsigned_abs(), dy.unsigned_abs());
-                if along_x == along_y {
-                    if host.random() & 1 == 0 {
-                        along_x = along_x.saturating_add(1);
-                    } else {
-                        along_y = along_y.saturating_add(1);
-                    }
-                }
-                let horizontal = if dx < 1 {
-                    Direction::Right
-                } else {
-                    Direction::Left
-                };
-                let vertical = if dy < 1 {
-                    Direction::Down
-                } else {
-                    Direction::Up
-                };
-                let (first, second, second_off) = if along_x <= along_y {
-                    (vertical, horizontal, dx != 0)
-                } else {
-                    (horizontal, vertical, dy != 0)
-                };
-                self.try_step(first, true, context)
-                    || (second_off && self.try_step(second, true, context))
-            }
+            8 => self.approach_eight(dx, dy, context),
+            4 => self.approach_four(dx, dy, context, host),
             _ => false,
         })
+    }
+
+    /// An eight-direction approach step for the difference `(dx, dy)` (here less goal).
+    fn approach_eight<C: CollisionWorld>(
+        &mut self,
+        dx: i32,
+        dy: i32,
+        context: &RouteContext<'_, C>,
+    ) -> bool {
+        let direction = match (dx.signum(), dy.signum()) {
+            (-1, 1) => Direction::UpRight,
+            (-1, -1) => Direction::DownRight,
+            (1, 1) => Direction::UpLeft,
+            (1, -1) => Direction::DownLeft,
+            (-1, _) => Direction::Right,
+            (1, _) => Direction::Left,
+            (_, -1) => Direction::Down,
+            _ => Direction::Up,
+        };
+        match direction.components() {
+            Some((side, vertical)) => self.step_diagonal(direction, side, vertical, context),
+            None => self.try_step(direction, true, context),
+        }
+    }
+
+    /// A four-direction approach step for the difference `(dx, dy)`: the longer axis first,
+    /// a tie by the roll's parity; the other axis when that step cannot be made.
+    fn approach_four<C: CollisionWorld>(
+        &mut self,
+        dx: i32,
+        dy: i32,
+        context: &RouteContext<'_, C>,
+        host: &mut impl RouteHost,
+    ) -> bool {
+        let (mut along_x, mut along_y) = (dx.unsigned_abs(), dy.unsigned_abs());
+        if along_x == along_y {
+            if host.random() & 1 == 0 {
+                along_x = along_x.saturating_add(1);
+            } else {
+                along_y = along_y.saturating_add(1);
+            }
+        }
+        let horizontal = if dx < 1 {
+            Direction::Right
+        } else {
+            Direction::Left
+        };
+        let vertical = if dy < 1 {
+            Direction::Down
+        } else {
+            Direction::Up
+        };
+        let (first, second, second_off) = if along_x <= along_y {
+            (vertical, horizontal, dx != 0)
+        } else {
+            (horizontal, vertical, dy != 0)
+        };
+        self.try_step(first, true, context) || (second_off && self.try_step(second, true, context))
     }
 
     /// A diagonal step of the approach
@@ -246,4 +241,25 @@ pub(super) fn tile_units((x, y): (i32, i32)) -> (i32, i32) {
         x.wrapping_mul(UNITS_PER_TILE),
         y.wrapping_mul(UNITS_PER_TILE),
     )
+}
+
+/// `here - goal` along one axis, in position units; on a looping axis of `tiles` tiles the
+/// shortest of the three ways (straight, or across either edge).
+fn wrapped_difference(here: i32, goal: i32, looping: bool, tiles: u32) -> i32 {
+    let delta = here.wrapping_sub(goal);
+    if !looping {
+        return delta;
+    }
+    let size = i32::try_from(tiles).unwrap_or(i32::MAX).wrapping_mul(2);
+    let candidates = [
+        here.wrapping_sub(size).wrapping_sub(goal),
+        here.wrapping_add(size).wrapping_sub(goal),
+    ];
+    let mut best = delta;
+    for candidate in candidates {
+        if candidate.unsigned_abs() < best.unsigned_abs() {
+            best = candidate;
+        }
+    }
+    best
 }

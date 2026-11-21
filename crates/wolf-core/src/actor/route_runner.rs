@@ -60,6 +60,7 @@ impl EventActor {
     }
 
     /// Runs `command`.
+    // lint-complexity: allow(reason = "flat dispatch: one arm per move route command")
     #[allow(
         clippy::too_many_lines,
         reason = "a flat match over the route command table, one short arm per command, mirroring Game.exe's dispatch"

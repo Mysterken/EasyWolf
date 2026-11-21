@@ -204,10 +204,6 @@ pub struct CharacterBuild<'a> {
 impl CharacterBuild<'_> {
     /// The character of map event `saved` of `record`: the page `live` picks,
     /// the engine's values over it.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one linear sequence that fills the byte blocks of a single character record in the order of its layout, each block reading the same page-or-none locals"
-    )]
     pub fn map_event(
         &self,
         record: &EventRecord,
@@ -277,86 +273,15 @@ impl CharacterBuild<'_> {
         };
         pattern_bytes.extend([0, b51]);
 
-        let mut route = Vec::new();
-        route.extend(settings);
-        route.extend([move_type, options, route_flags]);
         let commands = page.map_or(&[][..], |p| &p.route);
-        route.extend(
-            i32::try_from(commands.len())
-                .unwrap_or(i32::MAX)
-                .to_le_bytes(),
-        );
-        for command in commands {
-            route.push(command.id);
-            route.push(u8::try_from(command.args.len()).unwrap_or(u8::MAX));
-            for arg in &command.args {
-                route.extend(arg.to_le_bytes());
-            }
-            // The string argument of a route command: a NUL, as the map
-            // file's terminator (`01 00`).
-            route.extend([1, 0]);
-        }
+        let route = route_bytes(settings, [move_type, options, route_flags], commands);
 
         let mut idle = IDLE_ROUTE_HEADER.to_vec();
         idle.extend(0i32.to_le_bytes());
 
-        let [speed, frequency, animation] = if page.is_some() {
-            [settings[1], settings[2], settings[0]].map(i16::from)
-        } else {
-            let [_, speed, frequency, animation] = no_page::COUNTERS;
-            [speed, frequency, animation]
-        };
-        let mut counters = Vec::new();
-        counters.extend(i16::from(move_type).to_le_bytes());
-        counters.extend(speed.to_le_bytes());
-        counters.extend(frequency.to_le_bytes());
-        counters.extend(animation.to_le_bytes());
-        counters.extend(a4.to_le_bytes());
-        counters.extend([0; 2]);
-        if v200 {
-            //fixed direction (bit 2), above characters (bit 4), zero; the
-            // pass-through bit went to its field.
-            let fixed_direction = if page.is_some() {
-                (options >> 2) & 1
-            } else {
-                0
-            };
-            let above_characters = if page.is_some() {
-                (options >> 4) & 1
-            } else {
-                0
-            };
-            counters.extend([fixed_direction, above_characters, 0]);
-        } else {
-            // option bits 2 (fixed direction, seen in three
-            // events), 3 and 4 (pass-through, above characters: no event of the
-            // corpus has them).
-            counters.extend((2..=4).map(|bit| (options >> bit) & 1));
-        }
-
-        let flags = if v200 {
-            //walk animation (bit 1), idle animation (bit 0).
-            if page.is_some() {
-                [(options >> 1) & 1, options & 1]
-            } else {
-                [1, 0]
-            }
-        } else if page.is_some() {
-            [options & 1, (options >> 1) & 1]
-        } else {
-            no_page::A8_FLAGS
-        };
-        let mut a8 = flags.to_vec();
-        if v200 {
-            //… (16 zero bytes), (2)
-            a8.extend([0u8; 16]);
-            a8.extend(2i32.to_le_bytes());
-        } else {
-            // The record's next fields
-            for word in [0i32, 0, 0, 0, 1, 0, 0, 0] {
-                a8.extend(word.to_le_bytes());
-            }
-        }
+        let shown = page.is_some();
+        let counters = counter_bytes(shown, v200, move_type, settings, options, a4);
+        let a8 = a8_bytes(shown, v200, options);
 
         let mut w144 = Vec::new();
         w144.extend(0i32.to_le_bytes());
@@ -370,20 +295,7 @@ impl CharacterBuild<'_> {
 
         // The per-character string table: one string, the sheet, under key
         // 0 while a page is shown.
-        let mut strings = Vec::new();
-        if page.is_some() {
-            let sheet = text(&saved.graphic);
-            strings.extend(1i16.to_le_bytes());
-            strings.extend(0u32.to_le_bytes());
-            strings.extend(
-                u16::try_from(sheet.0.len())
-                    .unwrap_or(u16::MAX)
-                    .to_le_bytes(),
-            );
-            strings.extend(&sheet.0);
-        } else {
-            strings.extend(0i16.to_le_bytes());
-        }
+        let strings = string_table(page.map(|_| text(&saved.graphic)));
 
         Character {
             id: saved.id,
@@ -430,6 +342,115 @@ impl CharacterBuild<'_> {
             },
         }
     }
+}
+
+/// The route block: the three settings, the move type, options and route flags,
+/// then the commands (id, argument count, arguments, and the string argument's `01 00`).
+fn route_bytes(settings: [u8; 3], kinds: [u8; 3], commands: &[RouteCommand]) -> Vec<u8> {
+    let mut route = Vec::new();
+    route.extend(settings);
+    route.extend(kinds);
+    route.extend(
+        i32::try_from(commands.len())
+            .unwrap_or(i32::MAX)
+            .to_le_bytes(),
+    );
+    for command in commands {
+        route.push(command.id);
+        route.push(u8::try_from(command.args.len()).unwrap_or(u8::MAX));
+        for arg in &command.args {
+            route.extend(arg.to_le_bytes());
+        }
+        // The string argument of a route command: a NUL, as the map
+        // file's terminator (`01 00`).
+        route.extend([1, 0]);
+    }
+    route
+}
+
+/// The counters block: move type, speed, frequency and animation counters, and
+/// the option bytes of the layout (`shown`: a page is shown).
+fn counter_bytes(
+    shown: bool,
+    v200: bool,
+    move_type: u8,
+    settings: [u8; 3],
+    options: u8,
+    a4: i16,
+) -> Vec<u8> {
+    let [speed, frequency, animation] = if shown {
+        [settings[1], settings[2], settings[0]].map(i16::from)
+    } else {
+        let [_, speed, frequency, animation] = no_page::COUNTERS;
+        [speed, frequency, animation]
+    };
+    let mut counters = Vec::new();
+    counters.extend(i16::from(move_type).to_le_bytes());
+    counters.extend(speed.to_le_bytes());
+    counters.extend(frequency.to_le_bytes());
+    counters.extend(animation.to_le_bytes());
+    counters.extend(a4.to_le_bytes());
+    counters.extend([0; 2]);
+    if v200 {
+        //fixed direction (bit 2), above characters (bit 4), zero; the
+        // pass-through bit went to its field.
+        let fixed_direction = if shown { (options >> 2) & 1 } else { 0 };
+        let above_characters = if shown { (options >> 4) & 1 } else { 0 };
+        counters.extend([fixed_direction, above_characters, 0]);
+    } else {
+        // option bits 2 (fixed direction, seen in three
+        // events), 3 and 4 (pass-through, above characters: no event of the
+        // corpus has them).
+        counters.extend((2..=4).map(|bit| (options >> bit) & 1));
+    }
+    counters
+}
+
+/// The words: the walk and idle animation flags, then the layout's zero words.
+fn a8_bytes(shown: bool, v200: bool, options: u8) -> Vec<u8> {
+    let flags = if v200 {
+        //walk animation (bit 1), idle animation (bit 0).
+        if shown {
+            [(options >> 1) & 1, options & 1]
+        } else {
+            [1, 0]
+        }
+    } else if shown {
+        [options & 1, (options >> 1) & 1]
+    } else {
+        no_page::A8_FLAGS
+    };
+    let mut a8 = flags.to_vec();
+    if v200 {
+        //… (16 zero bytes), (2)
+        a8.extend([0u8; 16]);
+        a8.extend(2i32.to_le_bytes());
+    } else {
+        // The record's next fields
+        for word in [0i32, 0, 0, 0, 1, 0, 0, 0] {
+            a8.extend(word.to_le_bytes());
+        }
+    }
+    a8
+}
+
+/// The per-character string table: the sheet under key 0 while a page is shown, else
+/// no string.
+fn string_table(sheet: Option<RawText>) -> Vec<u8> {
+    let mut strings = Vec::new();
+    let Some(sheet) = sheet else {
+        strings.extend(0i16.to_le_bytes());
+        return strings;
+    };
+    strings.extend(1i16.to_le_bytes());
+    strings.extend(0u32.to_le_bytes());
+    strings.extend(
+        u16::try_from(sheet.0.len())
+            .unwrap_or(u16::MAX)
+            .to_le_bytes(),
+    );
+    strings.extend(&sheet.0);
+    strings
 }
 
 /// 0 unless the page moves along its custom route, then the pointer
