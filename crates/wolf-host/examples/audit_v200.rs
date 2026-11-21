@@ -17,7 +17,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use wolf_core::picture::PictureSource;
 use wolf_core::{Direction, EventScope, InputSnapshot, RecordingAudio};
@@ -250,7 +250,7 @@ impl Audit {
     fn new(options: Options) -> Self {
         let audio = RecordingAudio::new();
         let files = open_dir_files(&options.data_dir);
-        let mut host = EngineHost::new(AssetLoader::load_from(Some(Rc::clone(&files))));
+        let mut host = EngineHost::new(AssetLoader::load_from(Some(Arc::clone(&files))));
         host.set_audio(Box::new(audio.clone()));
         host.use_system_fonts();
         host.use_high_res_ui();

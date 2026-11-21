@@ -55,11 +55,11 @@ fn a_refused_archive_is_noted_and_the_rest_of_the_game_still_reads() {
     assert_eq!(files.read("BGM/Song.ogg"), Some(b"OggS".to_vec()));
 }
 
-fn version_files() -> Rc<dyn GameFiles> {
+fn version_files() -> Arc<dyn GameFiles> {
     let mut memory = MemoryFiles::new();
     memory.insert("BGM/Version.txt", b"07569\r\n".to_vec());
     memory.insert("Items/Version.txt", b"07606\r\n".to_vec());
-    Rc::new(memory)
+    Arc::new(memory)
 }
 
 #[test]
@@ -171,8 +171,8 @@ fn the_basic_folder_flags_swap_basic_data_for_the_first_folder_that_exists() {
     memory.insert("BasicD2/Game.dat", b"patched".to_vec());
     memory.insert("Other/Game.dat", b"other".to_vec());
     memory.insert("MapData/a.mps", b"map".to_vec());
-    let files: Rc<dyn GameFiles> = Rc::new(memory);
-    let read = |files: &Rc<dyn GameFiles>, path: &str| files.read(path);
+    let files: Arc<dyn GameFiles> = Arc::new(memory);
+    let read = |files: &Arc<dyn GameFiles>, path: &str| files.read(path);
 
     // `-basic` names a folder that exists: BasicData reads from it.
     let swapped = use_basic_folder(files.clone(), &["BasicD2", "Other", "BasicData"]);
@@ -421,10 +421,10 @@ fn memory(paths: &[&str]) -> MemoryFiles {
 #[test]
 fn fallback_reads_the_first_layer_that_has_the_file() {
     let mut files = FallbackFiles::new();
-    files.push(Rc::new(memory(&["Loose/a.txt"])));
+    files.push(Arc::new(memory(&["Loose/a.txt"])));
     let mut shadow = memory(&["Loose/b.txt"]);
     shadow.insert("Loose/a.txt", b"shadowed".to_vec());
-    files.push(Rc::new(shadow));
+    files.push(Arc::new(shadow));
     assert_eq!(files.read("Loose/a.txt"), Some(b"Loose/a.txt".to_vec()));
     assert_eq!(files.read("Loose/b.txt"), Some(b"Loose/b.txt".to_vec()));
     assert_eq!(files.read("Loose/c.txt"), None);
@@ -434,8 +434,8 @@ fn fallback_reads_the_first_layer_that_has_the_file() {
 #[test]
 fn fallback_lists_merge_sorted_without_duplicates() {
     let mut files = FallbackFiles::new();
-    files.push(Rc::new(memory(&["SE/b.ogg", "SE/a.ogg", "Font.ttf"])));
-    files.push(Rc::new(memory(&["SE/c.ogg", "SE/a.ogg", "MapData/A.mps"])));
+    files.push(Arc::new(memory(&["SE/b.ogg", "SE/a.ogg", "Font.ttf"])));
+    files.push(Arc::new(memory(&["SE/c.ogg", "SE/a.ogg", "MapData/A.mps"])));
     assert_eq!(files.list("SE"), ["SE/a.ogg", "SE/b.ogg", "SE/c.ogg"]);
     assert_eq!(files.list(""), ["Font.ttf", "MapData", "SE"]);
     assert!(files.list("Picture").is_empty());
@@ -642,14 +642,14 @@ fn directory_archives_mount_below_the_loose_files() {
 
 #[test]
 fn root_archives_mount_below_any_files() {
-    let plain: Rc<dyn GameFiles> = Rc::new(memory(&["BasicData/Game.dat"]));
+    let plain: Arc<dyn GameFiles> = Arc::new(memory(&["BasicData/Game.dat"]));
     let same = mount_archives(plain);
     assert_eq!(same.list(""), ["BasicData"]);
     let (archive, registry) = se_container();
     let mut loose = memory(&["Sub/Nested.wolf"]);
     loose.insert("SE.stub", archive);
     loose.insert("Broken.wolf", b"not an archive".to_vec());
-    let files = mount_archives_with(Rc::new(loose), &registry);
+    let files = mount_archives_with(Arc::new(loose), &registry);
     assert!(files.read(SOUND).unwrap().starts_with(b"OggS"));
     assert_eq!(files.read("Broken/anything.ogg"), None);
 }
@@ -691,7 +691,7 @@ fn base_game() -> MemoryFiles {
     base
 }
 
-fn layered(layers: Vec<Rc<dyn GameFiles>>) -> LayeredFiles {
+fn layered(layers: Vec<Arc<dyn GameFiles>>) -> LayeredFiles {
     LayeredFiles::new(layers)
 }
 
@@ -701,7 +701,10 @@ fn a_layer_whose_names_differ_by_case_replaces_the_file_and_adds_no_duplicate() 
     patch.write("basicdata/commonevent.DAT", b"patched common");
     patch.write("mapdata/TOWN.mps", b"patched town");
     patch.write("mapdata/New.mps", b"new map");
-    let files = layered(vec![Rc::new(DirFiles::new(&patch.0)), Rc::new(base_game())]);
+    let files = layered(vec![
+        Arc::new(DirFiles::new(&patch.0)),
+        Arc::new(base_game()),
+    ]);
     assert_eq!(
         files.read("BasicData/CommonEvent.dat"),
         Some(b"patched common".to_vec())
@@ -733,7 +736,10 @@ fn a_layer_whose_names_differ_by_case_replaces_the_file_and_adds_no_duplicate() 
 fn the_listing_of_a_folder_in_the_spelling_of_the_top_layer_still_shows_the_lower_layers() {
     let patch = Scratch::new("dirs");
     patch.write("mapdata/New.mps", b"new map");
-    let files = layered(vec![Rc::new(DirFiles::new(&patch.0)), Rc::new(base_game())]);
+    let files = layered(vec![
+        Arc::new(DirFiles::new(&patch.0)),
+        Arc::new(base_game()),
+    ]);
     // The root lists `mapdata` (the patch) once, not beside `MapData` (the base)...
     let root = files.list("");
     assert_eq!(root, ["BasicData", "mapdata"]);
@@ -757,11 +763,11 @@ fn the_higher_of_two_layers_wins_and_reordering_flips_it() {
     low.write("MapData/Town.mps", b"low");
     low.write("MapData/OnlyLow.mps", b"only low");
     high.write("mapdata/town.mps", b"high");
-    let dirs = |first: &Scratch, second: &Scratch| -> Vec<Rc<dyn GameFiles>> {
+    let dirs = |first: &Scratch, second: &Scratch| -> Vec<Arc<dyn GameFiles>> {
         vec![
-            Rc::new(DirFiles::new(&first.0)),
-            Rc::new(DirFiles::new(&second.0)),
-            Rc::new(base_game()),
+            Arc::new(DirFiles::new(&first.0)),
+            Arc::new(DirFiles::new(&second.0)),
+            Arc::new(base_game()),
         ]
     };
     let files = layered(dirs(&high, &low));
@@ -793,8 +799,8 @@ fn the_higher_of_two_layers_wins_and_reordering_flips_it() {
 #[test]
 fn a_layer_with_nothing_in_it_serves_the_base_as_the_base_does() {
     let empty = Scratch::new("empty");
-    let base = Rc::new(base_game());
-    let files = layered(vec![Rc::new(DirFiles::new(&empty.0)), base.clone()]);
+    let base = Arc::new(base_game());
+    let files = layered(vec![Arc::new(DirFiles::new(&empty.0)), base.clone()]);
     for dir in ["", "BasicData", "MapData", "Nowhere"] {
         assert_eq!(files.list(dir), base.list(dir), "{dir:?}");
     }
@@ -809,7 +815,7 @@ fn a_layer_with_nothing_in_it_serves_the_base_as_the_base_does() {
     }
     // Before any listing showed a spelling, a base that matches exactly is asked what it was
     // asked without the layer.
-    let fresh = layered(vec![Rc::new(DirFiles::new(&empty.0)), base.clone()]);
+    let fresh = layered(vec![Arc::new(DirFiles::new(&empty.0)), base.clone()]);
     assert_eq!(
         fresh.read("mapdata/town.mps"),
         base.read("mapdata/town.mps")
@@ -834,7 +840,7 @@ fn pending_files_and_refusals_come_from_the_layers() {
             Some(Refusal::NeedsKey)
         }
     }
-    let files = layered(vec![Rc::new(MemoryFiles::new()), Rc::new(Refusing)]);
+    let files = layered(vec![Arc::new(MemoryFiles::new()), Arc::new(Refusing)]);
     assert!(files.is_pending("Later.png"));
     assert!(!files.is_pending("Now.png"));
     assert_eq!(files.refusal(), Some(Refusal::NeedsKey));
@@ -846,7 +852,7 @@ fn pending_files_and_refusals_come_from_the_layers() {
 struct Probe {
     inner: MemoryFiles,
     knows_names: bool,
-    lists: std::cell::Cell<usize>,
+    lists: std::sync::atomic::AtomicUsize,
 }
 
 impl Probe {
@@ -854,7 +860,7 @@ impl Probe {
         Self {
             inner: memory(paths),
             knows_names,
-            lists: std::cell::Cell::new(0),
+            lists: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
@@ -865,7 +871,8 @@ impl GameFiles for Probe {
     }
 
     fn list(&self, dir: &str) -> Vec<String> {
-        self.lists.set(self.lists.get() + 1);
+        self.lists
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.inner.list(dir)
     }
 
@@ -894,34 +901,41 @@ fn a_layer_that_knows_its_names_is_not_listed_and_one_that_cannot_is_walked() {
     let walked_clean = || Probe::new(&["Pic/a.png", "Pic/Hero/b.png"], false);
     let walked_protected = || Probe::new(&["Pic/Hero/Deep/c.png.wolfx"], false);
 
-    let (known, walked) = (Rc::new(clean()), Rc::new(walked_clean()));
+    let (known, walked) = (Arc::new(clean()), Arc::new(walked_clean()));
     let mut fallback = FallbackFiles::new();
     fallback.push(known.clone());
     fallback.push(walked.clone());
     assert_eq!(fallback.has_protected_name(), Some(false));
-    assert_eq!(known.lists.get(), 0, "it answered by its names");
-    assert!(walked.lists.get() > 1, "the other was walked");
+    assert_eq!(
+        known.lists.load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "it answered by its names"
+    );
+    assert!(
+        walked.lists.load(std::sync::atomic::Ordering::Relaxed) > 1,
+        "the other was walked"
+    );
 
     // A protected name in a layer that is walked, or in one that knows its names.
     let mut fallback = FallbackFiles::new();
-    fallback.push(Rc::new(clean()));
-    fallback.push(Rc::new(walked_protected()));
+    fallback.push(Arc::new(clean()));
+    fallback.push(Arc::new(walked_protected()));
     assert_eq!(fallback.has_protected_name(), Some(true));
     assert_eq!(
         crate::refusal::refusal_of(&fallback),
         Some(Refusal::Protected)
     );
     let mut fallback = FallbackFiles::new();
-    fallback.push(Rc::new(Probe::new(&["Pic/c.png.wolfx"], true)));
-    fallback.push(Rc::new(walked_clean()));
+    fallback.push(Arc::new(Probe::new(&["Pic/c.png.wolfx"], true)));
+    fallback.push(Arc::new(walked_clean()));
     assert_eq!(fallback.has_protected_name(), Some(true));
 
     // The layers of a patched game answer the same way.
-    let (known, walked) = (Rc::new(clean()), Rc::new(walked_protected()));
+    let (known, walked) = (Arc::new(clean()), Arc::new(walked_protected()));
     let layered = LayeredFiles::new(vec![known.clone(), walked.clone()]);
     assert_eq!(layered.has_protected_name(), Some(true));
-    assert_eq!(known.lists.get(), 0);
-    let layered = LayeredFiles::new(vec![Rc::new(clean()), Rc::new(walked_clean())]);
+    assert_eq!(known.lists.load(std::sync::atomic::Ordering::Relaxed), 0);
+    let layered = LayeredFiles::new(vec![Arc::new(clean()), Arc::new(walked_clean())]);
     assert_eq!(layered.has_protected_name(), Some(false));
     assert_eq!(FallbackFiles::new().has_protected_name(), Some(false));
 }
@@ -930,14 +944,14 @@ fn a_layer_that_knows_its_names_is_not_listed_and_one_that_cannot_is_walked() {
 fn the_folder_swapped_for_basic_data_is_checked_by_name_or_by_its_listing() {
     let paths = ["BasicData/old.png.wolfx", "BasicData-basic/Game.dat"];
     // Files that know their names are checked in every folder, the hidden one too.
-    let known: Rc<dyn GameFiles> = Rc::new(Probe::new(&paths, true));
+    let known: Arc<dyn GameFiles> = Arc::new(Probe::new(&paths, true));
     let swapped = use_basic_folder(known, &["BasicData-basic"]);
     assert_eq!(swapped.has_protected_name(), Some(true));
     // Files that do not are walked as the swapped files list them: the hidden folder is not seen.
-    let walked: Rc<dyn GameFiles> = Rc::new(Probe::new(&paths, false));
+    let walked: Arc<dyn GameFiles> = Arc::new(Probe::new(&paths, false));
     let swapped = use_basic_folder(walked, &["BasicData-basic"]);
     assert_eq!(swapped.has_protected_name(), Some(false));
-    let walked: Rc<dyn GameFiles> = Rc::new(Probe::new(
+    let walked: Arc<dyn GameFiles> = Arc::new(Probe::new(
         &["BasicData-basic/x.png.wolfx", "BasicData/Game.dat"],
         false,
     ));

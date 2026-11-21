@@ -110,46 +110,83 @@ fn used_audio_file(command: &EventCommand) -> Option<String> {
     is_spelled_out(&file).then_some(file)
 }
 
+/// The dependencies found so far, each once.
+struct Scan {
+    maps: Distinct<u32>,
+    sheets: Distinct<String>,
+    pictures: Distinct<String>,
+    audio: Distinct<String>,
+}
+
+impl Scan {
+    fn new() -> Self {
+        Self {
+            maps: Distinct::new(),
+            sheets: Distinct::new(),
+            pictures: Distinct::new(),
+            audio: Distinct::new(),
+        }
+    }
+
+    fn command(&mut self, command: &EventCommand) {
+        match command.command_type {
+            OPCODE_TRANSFER => {
+                if let Some(id) = transfer_destination(command) {
+                    self.maps.push(id);
+                }
+            }
+            OPCODE_PICTURE => {
+                if let Some(file) = shown_picture(command) {
+                    self.pictures.push(file.to_owned());
+                }
+            }
+            OPCODE_SOUND => {
+                if let Some(file) = used_audio_file(command) {
+                    self.audio.push(file);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn finish(self) -> SceneDependencies {
+        SceneDependencies {
+            transfer_map_ids: self.maps.values,
+            character_sheets: self.sheets.values,
+            pictures: self.pictures.values,
+            audio_files: self.audio.values,
+        }
+    }
+}
+
 /// Statically scans a map's events and bytecode to extract all asset
 /// dependencies.
 pub fn extract_scene_dependencies(map: &WolfMap) -> SceneDependencies {
-    let mut maps = Distinct::new();
-    let mut sheets = Distinct::new();
-    let mut pictures = Distinct::new();
-    let mut audio = Distinct::new();
+    let mut scan = Scan::new();
     for page in map.events.iter().flat_map(|event| &event.pages) {
         let sheet = page.graphic_name.as_str();
         // A page with a base tile id draws that tile, not the sheet.
         if page.graphic_tile_id < 0 && !sheet.is_empty() {
-            sheets.push(sheet.to_owned());
+            scan.sheets.push(sheet.to_owned());
         }
         for command in &page.commands {
-            match command.command_type {
-                OPCODE_TRANSFER => {
-                    if let Some(id) = transfer_destination(command) {
-                        maps.push(id);
-                    }
-                }
-                OPCODE_PICTURE => {
-                    if let Some(file) = shown_picture(command) {
-                        pictures.push(file.to_owned());
-                    }
-                }
-                OPCODE_SOUND => {
-                    if let Some(file) = used_audio_file(command) {
-                        audio.push(file);
-                    }
-                }
-                _ => {}
-            }
+            scan.command(command);
         }
     }
-    SceneDependencies {
-        transfer_map_ids: maps.values,
-        character_sheets: sheets.values,
-        pictures: pictures.values,
-        audio_files: audio.values,
+    scan.finish()
+}
+
+/// The files one command list refers to (an event page about to run, a common event), found as
+/// [`extract_scene_dependencies`] finds those of a map's pages; no character sheet, which is a
+/// page's and not a command's.
+pub fn extract_command_dependencies<'a>(
+    commands: impl IntoIterator<Item = &'a EventCommand>,
+) -> SceneDependencies {
+    let mut scan = Scan::new();
+    for command in commands {
+        scan.command(command);
     }
+    scan.finish()
 }
 
 #[cfg(test)]
@@ -164,6 +201,23 @@ mod tests {
             str_args: vec![WolfString::new(text)],
             ..command(opcode, int_args)
         }
+    }
+
+    #[test]
+    fn a_command_list_is_scanned_as_a_page_of_a_map_is() {
+        let commands = vec![
+            with_str(150, &[0x0000, 1], "Picture/Fog.png"),
+            with_str(140, &[0x0200_0010, 20], "BGS/rain.ogg"),
+            with_str(150, &[0x0000, 2], "Picture/Fog.png"),
+            with_str(150, &[0x0000, 6], "Picture/\\cself[7].png"),
+        ];
+        let listed = extract_command_dependencies(&commands);
+        assert_eq!(
+            listed,
+            extract_scene_dependencies(&map_of(commands.clone()))
+        );
+        assert_eq!(listed.pictures, ["Picture/Fog.png"]);
+        assert_eq!(listed.audio_files, ["BGS/rain.ogg"]);
     }
 
     fn map_of(commands: Vec<EventCommand>) -> wolf_parsers::WolfMap {

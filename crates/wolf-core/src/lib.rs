@@ -183,7 +183,9 @@ pub use save::{
     NativeSkip, NativeTail, SaveData, SaveEntropy, SaveFileInfo, SaveFiles, SaveWrite, SavedBgs,
     SavedEvent, Saves,
 };
-pub use scene_manifest::{SceneDependencies, extract_scene_dependencies};
+pub use scene_manifest::{
+    SceneDependencies, extract_command_dependencies, extract_scene_dependencies,
+};
 pub use string_command::{
     SpeechRequest, StringHost, StringServices, TextInput, TextInputAnswer, TextInputRequest,
 };

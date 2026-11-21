@@ -64,6 +64,7 @@ EasyWolf provides flexible stream reading across desktop, Android, and web targe
 
 - **In-Memory Reading:** Mounts pre-loaded memory buffers directly, ideal for small games and desktop environments.
 - **Random-Access Range Reading:** Uses the `ByteSource` trait to query byte ranges on demand. In web environments, this drives `StreamingVfs`, fetching only requested byte ranges over HTTP without downloading an entire package upfront.
+- **Thread-Safe Sources:** `ByteSource` is `Send + Sync` and is read through `&self`, so several threads can read entries of one archive at the same time. A source with a single read position serializes its own reads; a positional file reader needs no lock.
 
 ---
 

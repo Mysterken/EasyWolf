@@ -989,7 +989,7 @@ fn started_in_background(
     library: &mut DiskLibrary,
     game: &GameDescriptor,
     needs_scan_files: bool,
-) -> Result<(Session, Option<Rc<dyn GameFiles>>), String> {
+) -> Result<(Session, Option<Arc<dyn GameFiles>>), String> {
     let mut job = library
         .prepare_start(game, needs_scan_files)
         .expect("a disk library starts in the background")

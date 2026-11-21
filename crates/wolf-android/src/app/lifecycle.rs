@@ -176,7 +176,7 @@ impl MobileApp {
         &mut self,
         slug: &str,
         known: Option<wolf_core::KeyRequirements>,
-        files: Option<Rc<dyn GameFiles>>,
+        files: Option<Arc<dyn GameFiles>>,
     ) {
         self.controls_scan = None;
         match known {

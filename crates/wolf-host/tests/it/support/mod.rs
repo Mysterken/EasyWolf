@@ -5,6 +5,7 @@
 pub mod map_file;
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use wolf_core::collision::{BLANK_AUTOTILE_ID, NO_TILE};
 use wolf_core::event::{TRIGGER_AUTORUN, TRIGGER_PARALLEL};
@@ -148,7 +149,7 @@ pub fn native_host_with(
 ) -> (EngineHost, Rc<MemorySaves>) {
     let mut game = AssetLoader::load_from(None);
     customize(&mut game);
-    game.files = Some(Rc::new(files));
+    game.files = Some(Arc::new(files));
     game.map_id = Some(START_MAP);
     game.system_info.native_save_magic = Some(magic);
     // The v2 line saves 15 auto-tile chips, the later builds 31.

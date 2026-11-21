@@ -3,7 +3,7 @@ use crate::sideload::read_zip_entry_slice;
 use crate::sideload::test_support::zip;
 use crate::sideload::{ZipEntry, locate_zip_directory, read_zip_directory};
 use pretty_assertions::assert_eq;
-use std::rc::Rc;
+use std::sync::Arc;
 
 fn archive() -> Vec<u8> {
     zip(&[
@@ -358,7 +358,7 @@ fn packaged_archives_are_fetched_first_and_read_in_memory() {
         "the containers first, then the core files"
     );
 
-    let vfs = Rc::new(StreamingVfs::new(Some(index.clone())));
+    let vfs = Arc::new(StreamingVfs::new(Some(index.clone())));
     // Before the archives are fetched nothing of them reads.
     assert_eq!(vfs.read("BasicData/Game.dat"), None);
     assert_eq!(vfs.read("MapData/Town.mps"), None);
@@ -450,7 +450,7 @@ fn a_maps_visual_set_loads_its_tileset_sheets_and_pictures() {
     };
     let archive = whole_game_archive(&data);
     let index = index_of(&archive);
-    let vfs = Rc::new(StreamingVfs::new(Some(index.clone())));
+    let vfs = Arc::new(StreamingVfs::new(Some(index.clone())));
     hydrate_from(
         &archive,
         &vfs,
@@ -490,7 +490,7 @@ fn the_boot_set_leaves_no_synthetic_graphics() {
     };
     let archive = whole_game_archive(&data);
     let index = index_of(&archive);
-    let vfs = Rc::new(StreamingVfs::new(Some(index.clone())));
+    let vfs = Arc::new(StreamingVfs::new(Some(index.clone())));
 
     // The three stages the browser fetches before the game starts.
     hydrate_from(
@@ -507,7 +507,7 @@ fn the_boot_set_leaves_no_synthetic_graphics() {
     // This Game.dat names no hero sheet, so the engine loads none.
     assert!(game.player_texture.is_none());
     // Its graphics are those of the game with every file fetched.
-    let whole = Rc::new(StreamingVfs::new(Some(index.clone())));
+    let whole = Arc::new(StreamingVfs::new(Some(index.clone())));
     let everything: Vec<String> = index.paths().map(str::to_owned).collect();
     hydrate_from(&archive, &whole, &everything);
     let whole = crate::AssetLoader::load_from(Some(whole));

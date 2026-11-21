@@ -644,6 +644,24 @@ impl EngineHost {
         wolf_core::extract_scene_dependencies(&self.map)
     }
 
+    /// Starts reading ahead, on worker threads, the pictures and sounds the pages of the map on
+    /// screen name ([`Self::current_scene_dependencies`]). An archive entry is decrypted and
+    /// unpacked there, so the command that shows or plays it finds its bytes ready. Nothing the
+    /// game does depends on it: a file not read ahead yet is read when it is asked for, with the
+    /// same bytes.
+    pub fn prefetch_scene(&self) {
+        let Some(warm) = &self.warm_files else {
+            return;
+        };
+        let deps = self.current_scene_dependencies();
+        warm.warm(
+            deps.pictures
+                .iter()
+                .chain(&deps.audio_files)
+                .map(String::as_str),
+        );
+    }
+
     /// Moves the player to tile `(x, y)` on map `map_id`, loading the map
     /// with its tileset and images from [`Self::files`]. On error nothing
     /// changes.
@@ -772,6 +790,7 @@ impl EngineHost {
         self.change_panorama(map_id);
         self.player.warp_to(at);
         self.recenter_camera();
+        self.prefetch_scene();
         Ok(())
     }
 

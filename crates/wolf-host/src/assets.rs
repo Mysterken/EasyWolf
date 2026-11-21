@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use wolf_core::{CommonEvents, Databases, InlineImage, SystemInfo, map_panorama};
 use wolf_parsers::tileset::passability::{ALL_BLOCKED, STAR_ABOVE};
@@ -130,11 +130,11 @@ impl GameFonts {
 
 /// Everything the engine needs to run, real or synthetic.
 ///
-/// `F` is what [`Self::files`] holds: the game's files, which are `Rc`-based and stay on the
-/// thread that made them, or `()` for a game that was detached from them
-/// ([`LoadedGame::detach_files`]) and, holding nothing `Rc`-based, can move to another thread.
+/// `F` is what [`Self::files`] holds: the game's files (`Send + Sync`, shared by reference
+/// count), or `()` for a game that was detached from them ([`LoadedGame::detach_files`]), handed
+/// to another thread as plain data and given files there again ([`LoadedGame::attach_files`]).
 #[derive(Debug, Clone)]
-pub struct LoadedGame<F = Rc<dyn GameFiles>> {
+pub struct LoadedGame<F = Arc<dyn GameFiles>> {
     /// The title the window shows.
     pub title: String,
     /// `Game.dat`'s main title and additional title as the file holds them (`strings[0]`,
@@ -250,16 +250,16 @@ impl<F> LoadedGame<F> {
 }
 
 impl LoadedGame {
-    /// The game without its files, and the files: what stays on the thread that made them, while
-    /// the game, which holds nothing `Rc`-based any more, moves to another.
-    pub fn detach_files(self) -> (LoadedGame<()>, Option<Rc<dyn GameFiles>>) {
+    /// The game without its files, and the files: the game, plain data, moves to another thread
+    /// that mounts the files again ([`LoadedGame::attach_files`]).
+    pub fn detach_files(self) -> (LoadedGame<()>, Option<Arc<dyn GameFiles>>) {
         self.with_files(None)
     }
 }
 
 impl LoadedGame<()> {
     /// The game with `files` to read from again ([`LoadedGame::detach_files`]).
-    pub fn attach_files(self, files: Option<Rc<dyn GameFiles>>) -> LoadedGame {
+    pub fn attach_files(self, files: Option<Arc<dyn GameFiles>>) -> LoadedGame {
         self.with_files(files).0
     }
 }
@@ -283,7 +283,7 @@ pub struct AssetLoader;
 impl AssetLoader {
     /// Loads from the `Data` folder `files`; `None` yields a fully
     /// synthetic game.
-    pub fn load_from(files: Option<Rc<dyn GameFiles>>) -> LoadedGame {
+    pub fn load_from(files: Option<Arc<dyn GameFiles>>) -> LoadedGame {
         // The data files are read to be checked for protection and to be parsed: once.
         let memo = files.as_deref().map(ProtectTargetMemo::new);
         let data = memo.as_ref().map(|memo| memo as &dyn GameFiles);
@@ -701,44 +701,31 @@ fn decode_image(bytes: &[u8]) -> Option<Texture> {
 /// order: the first candidate that reads and decodes wins, as with
 /// [`first_parsed`].
 ///
-/// Reading runs first, on the calling thread, because [`GameFiles`] need not
-/// be `Sync`; only the first readable candidate of each request is read.
-/// Decoding the bytes then runs on all cores on native targets and in
-/// sequence on `wasm32`. A request whose first readable candidate does not
-/// decode (rare) tries its later candidates afterwards, on the calling
-/// thread.
+/// Each request is read and decoded on a worker thread, all requests at once on native targets
+/// (in sequence on `wasm32`): reading an archive entry (its decryption and decompression) and
+/// decoding the image both scale across the cores. Only the first readable candidate of a
+/// request is decoded; one whose first readable candidate does not decode (rare) tries its later
+/// candidates afterwards, on the same worker.
 pub(crate) fn load_textures<K: Send>(
     data: &dyn GameFiles,
     requests: Vec<(K, Vec<String>)>,
 ) -> Vec<(K, Option<Texture>)> {
-    let read: Vec<_> = requests
-        .into_iter()
-        .map(|(key, paths)| {
-            let first = paths
-                .iter()
-                .enumerate()
-                .find_map(|(index, path)| Some((index, data.read(path)?)));
-            (key, paths, first)
-        })
-        .collect();
-    let decoded = map_concurrently(read, |(key, paths, first)| {
-        let first = first.map(|(index, bytes)| (index, decode_image(&bytes)));
-        (key, paths, first)
-    });
-    decoded
-        .into_iter()
-        .map(|(key, paths, first)| {
-            let texture = match first {
-                None => None,
-                Some((_, Some(texture))) => Some(texture),
-                Some((tried, None)) => paths
-                    .iter()
-                    .skip(tried + 1)
-                    .find_map(|path| data.read(path).and_then(|bytes| decode_image(&bytes))),
-            };
-            (key, texture)
-        })
-        .collect()
+    map_concurrently(requests, |(key, paths)| (key, load_texture(data, &paths)))
+}
+
+/// The first of `paths` that reads and decodes: the first readable one is decoded, and only when
+/// it does not decode are the later ones tried.
+fn load_texture(data: &dyn GameFiles, paths: &[String]) -> Option<Texture> {
+    let (tried, bytes) = paths
+        .iter()
+        .enumerate()
+        .find_map(|(index, path)| Some((index, data.read(path)?)))?;
+    decode_image(&bytes).or_else(|| {
+        paths
+            .iter()
+            .skip(tried + 1)
+            .find_map(|path| data.read(path).and_then(|bytes| decode_image(&bytes)))
+    })
 }
 
 /// `f` over `items`, in order: on every core on native targets, in sequence
@@ -1340,12 +1327,17 @@ mod tests {
     #[derive(Debug)]
     struct ReadCounts {
         inner: MemoryFiles,
-        reads: std::cell::RefCell<HashMap<String, usize>>,
+        reads: std::sync::Mutex<HashMap<String, usize>>,
     }
 
     impl GameFiles for ReadCounts {
         fn read(&self, path: &str) -> Option<Vec<u8>> {
-            *self.reads.borrow_mut().entry(path.to_owned()).or_default() += 1;
+            *self
+                .reads
+                .lock()
+                .unwrap()
+                .entry(path.to_owned())
+                .or_default() += 1;
             self.inner.read(path)
         }
 
@@ -1356,14 +1348,14 @@ mod tests {
 
     #[test]
     fn the_system_database_is_read_once_to_load_a_game() {
-        let counted = Rc::new(ReadCounts {
+        let counted = Arc::new(ReadCounts {
             inner: fixture_in_memory(),
             reads: Default::default(),
         });
-        let files: Rc<dyn GameFiles> = counted.clone();
+        let files: Arc<dyn GameFiles> = counted.clone();
         let loaded = AssetLoader::load_from(Some(files));
         assert!(loaded.refusal.is_none());
-        let reads = counted.reads.borrow();
+        let reads = counted.reads.lock().unwrap();
         // The blank project's database is `SysDatabase`; the Sample Game's spelling is tried
         // first and is not there. Either way each file is asked for once.
         for file in [
@@ -1379,7 +1371,7 @@ mod tests {
     #[test]
     fn the_standalone_system_database_loaders_agree_with_a_whole_load() {
         let files = fixture_in_memory();
-        let loaded = AssetLoader::load_from(Some(Rc::new(files.clone())));
+        let loaded = AssetLoader::load_from(Some(Arc::new(files.clone())));
         let start = load_start_position(&files);
         if let Some((id, at)) = start {
             assert_eq!(loaded.player_start, at);
@@ -1497,12 +1489,12 @@ mod tests {
         };
         let mut files = MemoryFiles::new();
         files.insert("BasicData/Game.dat", flagged);
-        let game = AssetLoader::load_from(Some(Rc::new(files)));
+        let game = AssetLoader::load_from(Some(Arc::new(files)));
         assert_eq!(game.refusal, Some(Refusal::Protected));
 
         let game = AssetLoader::load_from(None);
         assert_eq!(game.refusal, None);
-        let game = AssetLoader::load_from(Some(Rc::new(MemoryFiles::new())));
+        let game = AssetLoader::load_from(Some(Arc::new(MemoryFiles::new())));
         assert_eq!(game.refusal, None);
     }
 
@@ -1519,7 +1511,7 @@ mod tests {
     fn a_title_left_to_the_suffix_field_is_the_game_title() {
         let files = files_with_game_dat("", "箱庭ドールメーカー");
         assert_eq!(game_title(&files).as_deref(), Some("箱庭ドールメーカー"));
-        let game = AssetLoader::load_from(Some(Rc::new(files)));
+        let game = AssetLoader::load_from(Some(Arc::new(files)));
         assert_eq!(game.title, "箱庭ドールメーカー");
     }
 
@@ -1527,7 +1519,7 @@ mod tests {
     fn the_base_title_wins_over_the_suffix_field() {
         let files = files_with_game_dat("Base", "Suffix");
         assert_eq!(game_title(&files).as_deref(), Some("Base"));
-        assert_eq!(AssetLoader::load_from(Some(Rc::new(files))).title, "Base");
+        assert_eq!(AssetLoader::load_from(Some(Arc::new(files))).title, "Base");
     }
 
     #[test]
@@ -1535,7 +1527,7 @@ mod tests {
         for plus in ["", "  \t "] {
             let files = files_with_game_dat("", plus);
             assert_eq!(game_title(&files), None);
-            let game = AssetLoader::load_from(Some(Rc::new(files)));
+            let game = AssetLoader::load_from(Some(Arc::new(files)));
             assert_eq!(game.title, EMPTY_GAME_TITLE);
             assert_eq!(game.title, "WOLF RPG Editor");
         }
@@ -1543,7 +1535,7 @@ mod tests {
 
     #[test]
     fn only_a_missing_game_dat_gets_the_synthetic_title() {
-        let game = AssetLoader::load_from(Some(Rc::new(MemoryFiles::new())));
+        let game = AssetLoader::load_from(Some(Arc::new(MemoryFiles::new())));
         assert_eq!(game.title, DEFAULT_TITLE);
         assert_eq!(DEFAULT_TITLE, "EasyWolf - Vertical Slice");
     }
@@ -1579,7 +1571,7 @@ mod tests {
     fn loads_the_fixture_project_from_memory() {
         let files = fixture_in_memory();
         assert!(files.read("BasicData/Game.dat").is_some());
-        let game = AssetLoader::load_from(Some(Rc::new(files.clone())));
+        let game = AssetLoader::load_from(Some(Arc::new(files.clone())));
         assert_eq!(
             (game.resolution_width, game.resolution_height, game.fps),
             (320, 240, 60)
@@ -1617,7 +1609,7 @@ mod tests {
         let mut files = fixture_in_memory();
         // An unrelated image must not stand in for the missing base image.
         files.insert("MapChip/Other.png", tiny_png());
-        let game = AssetLoader::load_from(Some(Rc::new(files)));
+        let game = AssetLoader::load_from(Some(Arc::new(files)));
         assert_eq!(game.tileset.base_tileset_file.as_str(), "");
         assert_eq!(game.base_texture, Texture::default());
         assert_eq!((game.base_texture.width, game.base_texture.height), (0, 0));
@@ -1639,7 +1631,7 @@ mod tests {
         let mut files = MemoryFiles::new();
         files.insert("MapData/Zeta.mps", b"not a map".to_vec());
         files.insert("MapData/Other.mps", blank);
-        let game = AssetLoader::load_from(Some(Rc::new(files)));
+        let game = AssetLoader::load_from(Some(Arc::new(files)));
         assert_eq!((game.map.width, game.map.height), (20, 15));
         assert!(!game.synthetic.contains(&"map"));
     }

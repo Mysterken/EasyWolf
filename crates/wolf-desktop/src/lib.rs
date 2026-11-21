@@ -107,14 +107,14 @@ struct Game {
     /// The tree the assets of a data directory holding `.wolf` archives were
     /// loaded from, shared with the audio so the sounds inside the archives
     /// play; `None` when the directory has only loose files.
-    disk_archives: Option<std::rc::Rc<dyn wolf_host::GameFiles>>,
+    disk_archives: Option<std::sync::Arc<dyn wolf_host::GameFiles>>,
 }
 
 impl Game {
     /// The files the audio reads its sounds from, when they are not all loose
     /// files of `data_dir`: the opened archive, or the loose files and
     /// `.wolf` archives of the data directory as one tree.
-    fn audio_files(&self) -> Option<std::rc::Rc<dyn wolf_host::GameFiles>> {
+    fn audio_files(&self) -> Option<std::sync::Arc<dyn wolf_host::GameFiles>> {
         match &self.archive {
             Some(archive) => Some(archive.files.clone()),
             None => self.disk_archives.clone(),
@@ -123,7 +123,7 @@ impl Game {
 }
 
 struct Archive {
-    files: std::rc::Rc<dyn wolf_host::GameFiles>,
+    files: std::sync::Arc<dyn wolf_host::GameFiles>,
     save_dir: Option<PathBuf>,
     fonts: Vec<Vec<u8>>,
 }
@@ -531,7 +531,7 @@ fn configure_play(host: &mut wolf_host::EngineHost) {
 /// not all loose files of `data_dir`, and the SoundFont found.
 fn desktop_audio(
     data_dir: Option<PathBuf>,
-    audio_files: Option<std::rc::Rc<dyn wolf_host::GameFiles>>,
+    audio_files: Option<std::sync::Arc<dyn wolf_host::GameFiles>>,
 ) -> DesktopAudio {
     let audio = DesktopAudio::new(data_dir);
     let audio = match audio_files {

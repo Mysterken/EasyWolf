@@ -8,7 +8,7 @@
 //!
 //! The same boot on the real split-archive games runs in the private corpus tests.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use pretty_assertions::assert_eq;
 use wolf_core::interpreter::{OPCODE_KEY_PERMISSIONS, OPCODE_TRANSFER, TRANSFER_TARGET_HERO};
@@ -76,7 +76,7 @@ impl ContainerProvider for Pack {
         name.to_ascii_lowercase().ends_with(".pack")
     }
 
-    fn mount(&self, name: &str, bytes: Vec<u8>) -> Result<Rc<dyn GameFiles>, ContainerError> {
+    fn mount(&self, name: &str, bytes: Vec<u8>) -> Result<Arc<dyn GameFiles>, ContainerError> {
         let unreadable = || ContainerError::Unreadable(format!("{name}: not a pack"));
         // `Data.pack` is the `Data` folder itself; any other mounts as the folder of its name.
         let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
@@ -98,7 +98,7 @@ impl ContainerProvider for Pack {
                 .ok_or_else(unreadable)?;
             files.insert(&format!("{prefix}{file}"), data.to_vec());
         }
-        Ok(Rc::new(files))
+        Ok(Arc::new(files))
     }
 }
 

@@ -4,8 +4,7 @@
 use std::ffi::{CStr, CString};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub use wolf_host::DirFiles;
 use wolf_host::GameFiles;
@@ -218,13 +217,15 @@ pub fn find_sideloaded_data(external_files: Option<&Path>) -> Option<PathBuf> {
 /// The assets of an APK as the NDK's asset manager serves them: a name is a UTF-8 C string,
 /// whatever the characters in it, and a folder lists the files directly inside it. A trait so
 /// that [`AssetFiles`] runs, off a device, over a fake.
-pub trait AssetSource {
+///
+/// A source is `Send + Sync`: the files are shared between threads that read and decode at once.
+pub trait AssetSource: Send + Sync {
     /// The bytes of the asset `name`; `None` when there is none.
     fn read_asset(&self, name: &CStr) -> Option<Vec<u8>>;
 
     /// The asset `name` as a source read by byte range, without holding its bytes (an archive
     /// too big to buffer); `None` when there is no such asset.
-    fn open_source(&self, name: &CStr) -> Option<Rc<dyn ByteSource>>;
+    fn open_source(&self, name: &CStr) -> Option<Arc<dyn ByteSource>>;
 
     /// The names of the files directly inside the asset folder `dir` (no sub-folders, in no
     /// particular order); empty when there is none.
@@ -235,9 +236,10 @@ pub trait AssetSource {
 /// reads into the caller's buffer, so the asset is never mapped or buffered whole and
 /// [`ByteSource::resident_bytes`] is 0.
 ///
-/// The reader keeps one position, so reads go one at a time behind a lock. On Android the reader
-/// is the NDK's `Asset` (`AAsset_seek64` and `AAsset_read`); a stored (uncompressed) asset seeks
-/// for free, a compressed one is inflated up to the offset, so archives belong in the APK stored.
+/// The reader keeps one position, so reads go one at a time behind a lock. On Android this is the
+/// fallback for an asset the APK compresses: the NDK's `Asset` (`AAsset_seek64` and `AAsset_read`)
+/// inflates it up to the offset, so archives belong in the APK stored. A stored asset is read by
+/// position from the APK's own file instead, with no lock ([`wolf_host::FileSource::from_range`]).
 pub struct AssetByteSource<R> {
     reader: Mutex<R>,
     /// The length when the asset was opened.
@@ -262,7 +264,7 @@ impl<R> std::fmt::Debug for AssetByteSource<R> {
     }
 }
 
-impl<R: Read + Seek> ByteSource for AssetByteSource<R> {
+impl<R: Read + Seek + Send> ByteSource for AssetByteSource<R> {
     fn len(&self) -> u64 {
         self.len
     }
@@ -293,14 +295,52 @@ impl AssetSource for ndk::asset::AssetManager {
         Some(bytes)
     }
 
-    fn open_source(&self, name: &CStr) -> Option<Rc<dyn ByteSource>> {
+    /// A stored asset as a window of the APK's file, read by position from any thread without a
+    /// lock; a compressed one through the asset itself, one read at a time.
+    fn open_source(&self, name: &CStr) -> Option<Arc<dyn ByteSource>> {
         let asset = self.open(name)?;
         let len = asset.length() as u64;
-        Some(Rc::new(AssetByteSource::new(asset, len)))
+        if let Ok(opened) = asset.open_file_descriptor() {
+            let window = wolf_host::FileSource::from_range(
+                std::fs::File::from(opened.fd),
+                opened.offset as u64,
+                opened.size as u64,
+            );
+            if let Ok(window) = window {
+                return Some(Arc::new(window));
+            }
+        }
+        Some(Arc::new(AssetByteSource::new(LockedAsset(asset), len)))
     }
 
     fn list_assets(&self, dir: &CStr) -> Vec<CString> {
         self.open_dir(dir).into_iter().flatten().collect()
+    }
+}
+
+/// An NDK `Asset` that may move to the thread that reads it. The NDK's asset handle is not safe
+/// to use from two threads at once, and the `ndk` crate therefore leaves it `!Send`; it is safe
+/// to use from any one thread at a time, which the lock of [`AssetByteSource`] guarantees.
+#[cfg(target_os = "android")]
+struct LockedAsset(ndk::asset::Asset);
+
+// SAFETY: `AAsset` holds no thread-local state; the NDK only forbids concurrent use of one handle.
+// The value lives inside the `Mutex` of an `AssetByteSource`, which serializes every use.
+#[cfg(target_os = "android")]
+#[allow(unsafe_code)]
+unsafe impl Send for LockedAsset {}
+
+#[cfg(target_os = "android")]
+impl Read for LockedAsset {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+#[cfg(target_os = "android")]
+impl Seek for LockedAsset {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.0.seek(to)
     }
 }
 
@@ -350,8 +390,8 @@ impl<S: AssetSource + 'static> AssetFiles<S> {
 
     /// The assets with each `.wolf` archive among them mounted below the
     /// loose files ([`wolf_host::mount_archives_with`]).
-    pub fn mounted(self, registry: &wolf_host::ContainerRegistry) -> Rc<dyn GameFiles> {
-        wolf_host::mount_archives_with(Rc::new(self), registry)
+    pub fn mounted(self, registry: &wolf_host::ContainerRegistry) -> Arc<dyn GameFiles> {
+        wolf_host::mount_archives_with(Arc::new(self), registry)
     }
 
     /// The files in the asset folder `asset_dir`, named as inside `dir`.
@@ -413,7 +453,7 @@ impl<S: AssetSource + 'static> GameFiles for AssetFiles<S> {
 
     /// The asset as a source read by range, found as [`Self::read`] finds it: a `.wolf` archive
     /// of the APK is then mounted without being buffered whole.
-    fn open_source(&self, path: &str) -> Option<Rc<dyn ByteSource>> {
+    fn open_source(&self, path: &str) -> Option<Arc<dyn ByteSource>> {
         let open = |asset_path: &str| {
             let name = CString::new(asset_path).ok()?;
             self.source.open_source(&name)
@@ -789,12 +829,12 @@ mod tests {
                 .map(|(_, bytes)| bytes.to_vec())
         }
 
-        fn open_source(&self, name: &CStr) -> Option<Rc<dyn ByteSource>> {
+        fn open_source(&self, name: &CStr) -> Option<Arc<dyn ByteSource>> {
             let name = name.to_bytes();
             let (_, bytes) = self.0.iter().find(|(path, _)| path.as_bytes() == name)?;
             let bytes = bytes.to_vec();
             let len = bytes.len() as u64;
-            Some(Rc::new(AssetByteSource::new(
+            Some(Arc::new(AssetByteSource::new(
                 std::io::Cursor::new(bytes),
                 len,
             )))
@@ -919,21 +959,23 @@ mod tests {
     /// Assets that remember which names were read whole and which were opened as sources.
     struct Recording {
         inner: FakeAssets,
-        read_whole: std::cell::RefCell<Vec<String>>,
-        opened: std::cell::RefCell<Vec<String>>,
+        read_whole: Mutex<Vec<String>>,
+        opened: Mutex<Vec<String>>,
     }
 
-    impl AssetSource for Rc<Recording> {
+    impl AssetSource for Arc<Recording> {
         fn read_asset(&self, name: &CStr) -> Option<Vec<u8>> {
             self.read_whole
-                .borrow_mut()
+                .lock()
+                .unwrap()
                 .push(name.to_string_lossy().into_owned());
             self.inner.read_asset(name)
         }
 
-        fn open_source(&self, name: &CStr) -> Option<Rc<dyn ByteSource>> {
+        fn open_source(&self, name: &CStr) -> Option<Arc<dyn ByteSource>> {
             self.opened
-                .borrow_mut()
+                .lock()
+                .unwrap()
                 .push(name.to_string_lossy().into_owned());
             self.inner.open_source(name)
         }
@@ -945,7 +987,7 @@ mod tests {
 
     #[test]
     fn a_wolf_archive_in_the_assets_is_mounted_from_a_source_not_read_whole() {
-        let recording = Rc::new(Recording {
+        let recording = Arc::new(Recording {
             inner: FakeAssets(vec![
                 ("Data/BasicData/Game.dat", b"game"),
                 ("Data/SE.wolf", ARCHIVE),
@@ -957,15 +999,16 @@ mod tests {
         let registry = wolf_host::ContainerRegistry::builtin();
         // The bytes are no archive: what matters is how they were fetched.
         let _mounted = files.mounted(&registry);
-        assert_eq!(*recording.opened.borrow(), ["Data/SE.wolf"]);
+        assert_eq!(*recording.opened.lock().unwrap(), ["Data/SE.wolf"]);
         assert!(
             !recording
                 .read_whole
-                .borrow()
+                .lock()
+                .unwrap()
                 .iter()
                 .any(|name| name.ends_with(".wolf")),
             "the archive was buffered whole: {:?}",
-            recording.read_whole.borrow()
+            recording.read_whole.lock().unwrap()
         );
     }
 }

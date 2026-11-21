@@ -25,12 +25,12 @@ pub struct WebGame {
     pub(super) files: MemoryFiles,
     /// The game of [`Self::load_zip`] or [`Self::load_entries`], its `.wolf`
     /// archives mounted; it replaces `files`.
-    pub(super) dropped: Option<Rc<dyn GameFiles>>,
+    pub(super) dropped: Option<Arc<dyn GameFiles>>,
     /// The files in `dropped`.
     pub(super) dropped_count: usize,
     /// The files of a dropped game, kept to open its archives again when the
     /// player gives the game passphrase of one ([`Self::set_game_passphrase`]).
-    pub(super) dropped_base: Option<Rc<MemoryFiles>>,
+    pub(super) dropped_base: Option<Arc<MemoryFiles>>,
     /// Fonts beside the dropped game's `Data` folder.
     pub(super) fonts: Vec<Vec<u8>>,
     pub(super) icon: Option<Vec<u8>>,
@@ -91,7 +91,7 @@ pub async fn stream_game_with(
     // So that the next visit can open the cache of this size without asking
     // the server for it.
     streaming::store_archive_size(&remote.url, size);
-    let vfs = Rc::new(StreamingVfs::new(Some((*index).clone())));
+    let vfs = Arc::new(StreamingVfs::new(Some((*index).clone())));
     streaming::hydrate_tier1_boot(&remote, &index, &vfs, &registry).await?;
     let fonts = streaming::boot_font_paths(&index)
         .iter()
@@ -99,7 +99,7 @@ pub async fn stream_game_with(
         .collect();
     // A game packaged in `.wolf` archives has them fetched whole above; they
     // are read in memory, below the loose entries still to come.
-    let files: Rc<dyn GameFiles> = wolf_host::mount_archives_with(vfs.clone(), &registry);
+    let files: Arc<dyn GameFiles> = wolf_host::mount_archives_with(vfs.clone(), &registry);
     Ok(WebGame {
         fonts,
         dropped_count: index.paths().count(),
@@ -149,7 +149,7 @@ fn log_boot(loaded: &wolf_host::LoadedGame) {
 
 /// The game's folder for event files and saves, kept per game under its `title` in the
 /// page's localStorage (in memory until the page closes when there is none).
-fn web_folder(files: Option<Rc<dyn GameFiles>>, title: &str) -> WebFolder {
+fn web_folder(files: Option<Arc<dyn GameFiles>>, title: &str) -> WebFolder {
     let folder = WebFolder::new(files, title);
     match LocalStorage::open() {
         Some(storage) => folder.with_store(Box::new(storage)),
@@ -524,7 +524,7 @@ impl WebGame {
     /// The dropped game, else the files the page added, with each `.wolf`
     /// archive among them mounted ([`wolf_host::open_memory_files`]); `None`
     /// without files.
-    pub(super) fn game_files(&mut self) -> Option<Rc<dyn GameFiles>> {
+    pub(super) fn game_files(&mut self) -> Option<Arc<dyn GameFiles>> {
         if let Some(dropped) = self.dropped.take() {
             return Some(dropped);
         }
@@ -557,7 +557,7 @@ impl WebGame {
     pub(super) fn take_dropped(&mut self, loaded: Sideloaded) -> u32 {
         let Sideloaded { files, fonts, icon } = loaded;
         self.dropped_count = files.len();
-        let base = Rc::new(files);
+        let base = Arc::new(files);
         let mounted = wolf_host::open_shared_memory_files_with(base.clone(), &self.registry);
         self.title = game_title_of(mounted.as_ref());
         self.dropped = Some(mounted);

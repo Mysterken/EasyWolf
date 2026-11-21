@@ -5,7 +5,6 @@
 //! reads by position. Memory implements it, so the byte-slice APIs stay.
 
 use std::io;
-use std::rc::Rc;
 use std::sync::Arc;
 
 /// A fixed-length run of bytes read by position.
@@ -13,7 +12,11 @@ use std::sync::Arc;
 /// A source is read through `&self`, so one open file can serve every read of
 /// an archive. A read that the source cannot serve in full is an error: a
 /// short read never hands back fewer bytes than asked for.
-pub trait ByteSource {
+///
+/// A source is `Send + Sync`: it is shared as an `Arc<dyn ByteSource>`, and several threads may
+/// read it at once (the entries of an archive read and decoded in parallel). A source with a
+/// single read position serializes its own reads; one that reads by position needs no lock.
+pub trait ByteSource: Send + Sync {
     /// The length of the source in bytes, as of when it was opened.
     fn len(&self) -> u64;
 
@@ -104,20 +107,6 @@ impl<T: ByteSource + ?Sized> ByteSource for Box<T> {
     }
 }
 
-impl<T: ByteSource + ?Sized> ByteSource for Rc<T> {
-    fn len(&self) -> u64 {
-        (**self).len()
-    }
-
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
-        (**self).read_at(offset, buf)
-    }
-
-    fn resident_bytes(&self) -> usize {
-        (**self).resident_bytes()
-    }
-}
-
 impl<T: ByteSource + ?Sized> ByteSource for Arc<T> {
     fn len(&self) -> u64 {
         (**self).len()
@@ -159,7 +148,7 @@ mod tests {
         let data: Vec<u8> = Vec::with_capacity(64);
         assert_eq!(ByteSource::resident_bytes(&data), 64);
         assert_eq!(ByteSource::resident_bytes(&[1u8, 2, 3][..]), 3);
-        let shared: Rc<dyn ByteSource> = Rc::new(data);
+        let shared: Arc<dyn ByteSource> = Arc::new(data);
         assert_eq!(shared.resident_bytes(), 64);
     }
 
@@ -167,7 +156,7 @@ mod tests {
     fn pointers_to_a_source_are_sources() {
         let data = vec![1u8, 2, 3];
         let slice: &[u8] = &data;
-        let shared: Rc<dyn ByteSource> = Rc::new(data.clone());
+        let shared: Arc<dyn ByteSource> = Arc::new(data.clone());
         let boxed: Box<dyn ByteSource> = Box::new(data.clone());
         let sources: [&dyn ByteSource; 3] = [&slice, &shared, &boxed];
         for source in sources {
@@ -175,5 +164,22 @@ mod tests {
             source.read_at(1, &mut buf).unwrap();
             assert_eq!((source.len(), buf), (3, [2, 3]));
         }
+    }
+
+    #[test]
+    fn a_shared_source_is_read_from_several_threads_at_once() {
+        let data: Vec<u8> = (0..=255).cycle().take(4096).collect();
+        let shared: Arc<dyn ByteSource> = Arc::new(data.clone());
+        std::thread::scope(|scope| {
+            for start in [0usize, 1000, 2000, 3000] {
+                let shared = Arc::clone(&shared);
+                let expected = &data[start..start + 1000];
+                scope.spawn(move || {
+                    let mut buf = vec![0u8; 1000];
+                    shared.read_at(start as u64, &mut buf).unwrap();
+                    assert_eq!(buf, expected);
+                });
+            }
+        });
     }
 }

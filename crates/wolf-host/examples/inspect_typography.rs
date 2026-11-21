@@ -20,6 +20,7 @@ use std::cell::RefCell;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 // Only `save_png` of the PNG helpers is used here.
 #[allow(dead_code)]
@@ -618,7 +619,7 @@ impl Env {
     /// The game as it boots (`TitleMap`, before the first tick), with the
     /// host's fonts, the high-resolution windows and the recorders.
     fn boot(&self) -> EngineHost {
-        let files: Rc<dyn GameFiles> = Rc::new(DirFiles(self.data_dir.clone()));
+        let files: Arc<dyn GameFiles> = Arc::new(DirFiles(self.data_dir.clone()));
         let mut host = EngineHost::new(AssetLoader::load_from(Some(files)));
         host.set_audio(Box::new(self.audio.clone()));
         host.set_game_folder(Rc::clone(&self.speech));

@@ -7,6 +7,7 @@ use js_sys::{Array, Promise, Reflect, Uint8Array};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 
@@ -1036,7 +1037,7 @@ pub struct StreamingSource {
     /// The archive's entry index.
     pub index: Rc<StreamingIndex>,
     /// The virtual file system reading through the index.
-    pub vfs: Rc<StreamingVfs>,
+    pub vfs: Arc<StreamingVfs>,
     /// The files that failed to be fetched when the engine asked for them.
     pub backoff: Rc<RefCell<FetchBackoff>>,
     /// The fetches the player waits for, which the saturator yields to.

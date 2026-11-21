@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use rodio::source::ChannelVolume;
 use rodio::{Sink, Source};
@@ -126,7 +127,7 @@ pub struct AndroidAudio {
 /// The game's files, as the sound library reads them: a sound named by the game is `Data/<name>`,
 /// else its file name in the `fallback` folder.
 struct AndroidFiles {
-    files: Option<Rc<dyn GameFiles>>,
+    files: Option<Arc<dyn GameFiles>>,
 }
 
 impl SoundFiles for AndroidFiles {
@@ -148,7 +149,7 @@ impl AndroidAudio {
     /// game, which has no audio). MIDI music uses `soundfont`
     /// ([`crate::midi::SoundFontPlan::find`] finds it), loaded when the first
     /// MIDI track plays.
-    pub fn new(files: Option<Rc<dyn GameFiles>>, soundfont: Option<SoundFontSource>) -> Self {
+    pub fn new(files: Option<Arc<dyn GameFiles>>, soundfont: Option<SoundFontSource>) -> Self {
         let output = match out_stream::open() {
             Ok(stream) => {
                 log::info!("audio output: {:?}", stream.opened);
@@ -169,7 +170,7 @@ impl AndroidAudio {
 
     /// Resolves and decodes files but never opens a device; MIDI is skipped
     /// until [`AndroidAudio::with_soundfont`] names a SoundFont.
-    pub fn silent(files: Option<Rc<dyn GameFiles>>) -> Self {
+    pub fn silent(files: Option<Arc<dyn GameFiles>>) -> Self {
         Self {
             library: SoundLibrary::new(AndroidFiles { files }),
             output: None,
@@ -379,8 +380,8 @@ mod tests {
         crate::fixtures::path("sample_en/Data")
     }
 
-    fn sample_files() -> Option<Rc<dyn GameFiles>> {
-        Some(Rc::new(DirFiles::new(&sample_data()?)))
+    fn sample_files() -> Option<Arc<dyn GameFiles>> {
+        Some(Arc::new(DirFiles::new(&sample_data()?)))
     }
 
     fn sound(file: &str) -> SoundEffect {
@@ -391,12 +392,12 @@ mod tests {
         BgmTrack::from_percents(file.to_owned(), 100, 100)
     }
 
-    fn memory(files: &[(&str, &[u8])]) -> Rc<dyn GameFiles> {
+    fn memory(files: &[(&str, &[u8])]) -> Arc<dyn GameFiles> {
         let mut memory = MemoryFiles::new();
         for (path, bytes) in files {
             memory.insert(path, bytes.to_vec());
         }
-        Rc::new(memory)
+        Arc::new(memory)
     }
 
     #[test]
@@ -546,7 +547,7 @@ mod tests {
             memory_files.insert(&format!("SE/{n}.ogg"), vec![0]);
             memory_files.insert(&format!("BGM/{n}.ogg"), vec![0]);
         }
-        let audio = AndroidAudio::silent(Some(Rc::new(memory_files)));
+        let audio = AndroidAudio::silent(Some(Arc::new(memory_files)));
         for n in 0..BGM_CACHE_LIMIT {
             audio.library.bytes(&format!("BGM/{n}.ogg"), "BGM").unwrap();
         }
@@ -566,7 +567,7 @@ mod tests {
         for n in 0..=BGM_CACHE_LIMIT {
             memory_files.insert(&format!("BGM/{n}.ogg"), vec![0]);
         }
-        let audio = AndroidAudio::silent(Some(Rc::new(memory_files)));
+        let audio = AndroidAudio::silent(Some(Arc::new(memory_files)));
         let first = audio.library.bytes("BGM/0.ogg", "BGM").unwrap();
         assert!(Arc::ptr_eq(
             &first,
@@ -608,12 +609,13 @@ mod tests {
     #[derive(Debug)]
     struct CountingFiles {
         files: MemoryFiles,
-        reads: std::cell::Cell<usize>,
+        reads: std::sync::atomic::AtomicUsize,
     }
 
     impl GameFiles for CountingFiles {
         fn read(&self, path: &str) -> Option<Vec<u8>> {
-            self.reads.set(self.reads.get() + 1);
+            self.reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.files.read(path)
         }
 
@@ -644,9 +646,9 @@ mod tests {
     fn sounds_decode_once_and_keep_their_format() {
         let mut files = MemoryFiles::new();
         files.insert("SE/Beep.wav", wav(2, 22_050, &[0, 16_384, -16_384, 32_767]));
-        let files = Rc::new(CountingFiles {
+        let files = Arc::new(CountingFiles {
             files,
-            reads: std::cell::Cell::new(0),
+            reads: std::sync::atomic::AtomicUsize::new(0),
         });
         let audio = AndroidAudio::silent(Some(files.clone()));
 
@@ -655,10 +657,14 @@ mod tests {
         assert_eq!(first.samples.len(), 4);
         assert!((first.samples[1] - 0.5).abs() < 1e-3);
 
-        let reads = files.reads.get();
+        let reads = files.reads.load(std::sync::atomic::Ordering::Relaxed);
         assert!(reads > 0);
         let second = audio.decode("SE/Beep.wav", "SE").expect("cache hit");
-        assert_eq!(files.reads.get(), reads, "a hit reads nothing");
+        assert_eq!(
+            files.reads.load(std::sync::atomic::Ordering::Relaxed),
+            reads,
+            "a hit reads nothing"
+        );
         assert!(Arc::ptr_eq(&first.samples, &second.samples));
         // Found by file name in the fallback folder, it is the same entry.
         let third = audio.decode("Beep.wav", "SE").expect("cache hit");
@@ -672,7 +678,7 @@ mod tests {
         for n in 0..=SOUND_CACHE_LIMIT {
             files.insert(&format!("SE/{n}.wav"), wav(1, 8_000, &[0, 1]));
         }
-        let audio = AndroidAudio::silent(Some(Rc::new(files)));
+        let audio = AndroidAudio::silent(Some(Arc::new(files)));
         for n in 0..SOUND_CACHE_LIMIT {
             audio.decode(&format!("SE/{n}.wav"), "SE").unwrap();
         }

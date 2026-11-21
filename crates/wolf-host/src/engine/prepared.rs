@@ -115,7 +115,7 @@ impl EngineHost {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     use super::*;
     use crate::assets::AssetLoader;
@@ -168,7 +168,7 @@ mod tests {
 
     #[test]
     fn preparing_with_the_fonts_at_once_settles_on_what_step_by_step_does() {
-        let files: Rc<dyn crate::GameFiles> = Rc::new(fixture());
+        let files: Arc<dyn crate::GameFiles> = Arc::new(fixture());
         let loaded = AssetLoader::load_from(Some(files));
         // Bytes that are no font add none; a wrapped one is passed over.
         let extra = || vec![b"not a font".to_vec(), b"WOLFX\x00\x01\x02\x03".to_vec()];

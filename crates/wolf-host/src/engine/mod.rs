@@ -7,6 +7,7 @@ use std::fmt;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use wolf_core::actor::{ROUTE_SKIP, route};
@@ -343,7 +344,7 @@ enum FollowUp {
 type ImageSizes = Rc<RefCell<HashMap<String, Option<(u32, u32)>>>>;
 
 struct FileMetrics {
-    files: Option<Rc<dyn GameFiles>>,
+    files: Option<Arc<dyn GameFiles>>,
     fonts: Rc<RefCell<FontEngine>>,
     /// Shared with [`EngineHost::image_dimensions`], which records the pictures it loads.
     image_sizes: ImageSizes,
@@ -617,7 +618,7 @@ pub struct EngineHost {
     pub events: EventRunner,
     /// The `Data` folder maps and images are loaded from as the game runs;
     /// `None` for a synthetic game.
-    pub files: Option<Rc<dyn GameFiles>>,
+    pub files: Option<Arc<dyn GameFiles>>,
     /// A hero transfer waiting for its map to be fetched.
     pending_transfer: Option<PendingTransfer>,
     /// What to do once the pending transfer is carried out or given up on.
@@ -713,7 +714,10 @@ pub struct EngineHost {
     /// and the shell tells the player the refusal.
     pub halted_by: Option<Refusal>,
     /// The guard on the game's files, to learn whether a read met protected data.
-    protection_guard: Option<Rc<ProtectionGuard>>,
+    protection_guard: Option<Arc<ProtectionGuard>>,
+    /// The read-ahead cache below the guard: the files a map refers to are read on worker threads
+    /// when it is entered ([`Self::prefetch_scene`]).
+    warm_files: Option<Arc<crate::WarmFiles>>,
     /// How many times the game has gone back to its title (command 174), so
     /// that a shell can tell a restart from a game still running.
     pub title_returns: u32,
@@ -960,13 +964,17 @@ impl EngineHost {
     fn build(loaded: LoadedGame, prep: EnginePrep) -> Self {
         let player = Player::new(loaded.player_start.0, loaded.player_start.1);
         let boot_player_texture = loaded.player_texture.clone();
-        // Everything the game reads at run time goes through the guard.
-        let protection_guard = loaded
+        // Everything the game reads at run time goes through the guard, and below it through
+        // the read-ahead cache (the guard checks warm bytes as it checks any).
+        let warm_files = loaded
             .files
-            .map(|files| Rc::new(ProtectionGuard::new(files)));
-        let files: Option<Rc<dyn GameFiles>> = protection_guard
+            .map(|files| Arc::new(crate::WarmFiles::new(files)));
+        let protection_guard = warm_files
             .clone()
-            .map(|guard| -> Rc<dyn GameFiles> { guard });
+            .map(|warm| Arc::new(ProtectionGuard::new(warm)));
+        let files: Option<Arc<dyn GameFiles>> = protection_guard
+            .clone()
+            .map(|guard| -> Arc<dyn GameFiles> { guard });
         let mut host = Self {
             player,
             map: loaded.map,
@@ -1011,6 +1019,7 @@ impl EngineHost {
                 runner
             },
             protection_guard,
+            warm_files,
             files,
             pending_transfer: None,
             pending_follow_up: None,
@@ -1188,6 +1197,7 @@ impl EngineHost {
             self.change_panorama(map_id);
         }
         self.update_camera();
+        self.prefetch_scene();
     }
 
     /// Advances the simulation by one tick: autotile animation clock, map

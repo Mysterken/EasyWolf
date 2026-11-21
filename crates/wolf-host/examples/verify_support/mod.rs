@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use wolf_host::GameFiles;
 use wolf_host::files::{data_path, join};
@@ -211,7 +211,7 @@ pub struct MapEntry {
 /// map settings (a file named there, else `MapData/Map<ID>.mps`), then the
 /// `.mps` files of `MapData` that neither names.
 pub fn list_maps(
-    files: &Rc<dyn GameFiles>,
+    files: &Arc<dyn GameFiles>,
     index: &FileIndex,
     system: Option<&WolfDatabase>,
 ) -> Vec<MapEntry> {

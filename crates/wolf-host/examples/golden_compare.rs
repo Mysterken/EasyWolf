@@ -116,6 +116,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use wolf_core::{InputSnapshot, MemorySaves, RecordingAudio, SaveData, SaveFiles, VariableStore};
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
@@ -2444,7 +2445,7 @@ fn characters_at(host: &EngineHost) -> Vec<Character> {
 fn boot(data_dir: &Path) -> EngineHost {
     let audio = RecordingAudio::new();
     let files = open_dir_files(data_dir);
-    let mut host = EngineHost::new(AssetLoader::load_from(Some(Rc::clone(&files))));
+    let mut host = EngineHost::new(AssetLoader::load_from(Some(Arc::clone(&files))));
     host.set_audio(Box::new(audio));
     host.use_system_fonts();
     host.use_high_res_ui();

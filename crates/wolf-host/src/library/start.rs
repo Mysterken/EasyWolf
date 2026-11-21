@@ -4,14 +4,14 @@
 //! skin, the fonts and the shadows), and [`PreparedStart`], what it hands over, is finished into a
 //! [`Session`] on the thread that plays.
 //!
-//! The file layers and the engine are `Rc`-based and stay on the thread that plays: the worker
-//! opens its own copy of the files to read from, and hands over plain data (the decoded game,
+//! The engine and the container registry are `Rc`- and `RefCell`-based and stay on the thread
+//! that plays: the worker opens its own copy of the files to read from, and hands over plain data (the decoded game,
 //! [`EnginePrep`], and for a `.zip` the opened directory, for a folder the tables of its `.wolf`
 //! archives). The playing thread mounts the files again over those (a folder, the archive files
 //! opened once more), which reads no asset and no archive table a second time.
 
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use super::{DiskLibrary, Session, equip_host, font_files_in, refusal_message, seed_random};
@@ -50,7 +50,7 @@ enum StartSource {
 }
 
 /// A game read on a worker thread and waiting to be put together on the thread that plays
-/// ([`GameLibrary::finish_start`](super::GameLibrary::finish_start)). It holds no `Rc`.
+/// ([`GameLibrary::finish_start`](super::GameLibrary::finish_start)). It is plain data, `Send`.
 pub struct PreparedStart {
     source: StartSource,
     loaded: LoadedGame<()>,
@@ -197,8 +197,8 @@ fn prepare(request: StartRequest) -> Result<PreparedStart, String> {
 fn patched_with(
     store: Option<&PatchStore>,
     slug: &str,
-    files: Rc<dyn GameFiles>,
-) -> Rc<dyn GameFiles> {
+    files: Arc<dyn GameFiles>,
+) -> Arc<dyn GameFiles> {
     match store {
         Some(store) => store.with_patches(slug, files),
         None => files,
@@ -231,7 +231,7 @@ impl DiskLibrary {
         &self,
         game: &GameDescriptor,
         prepared: PreparedStart,
-    ) -> Result<(Session, Option<Rc<dyn GameFiles>>), String> {
+    ) -> Result<(Session, Option<Arc<dyn GameFiles>>), String> {
         let PreparedStart {
             source,
             loaded,
@@ -245,9 +245,9 @@ impl DiskLibrary {
                 Some(layers.data_dir().to_path_buf()),
             ),
         };
-        let scan_files = needs_scan_files.then(|| Rc::clone(&files));
+        let scan_files = needs_scan_files.then(|| Arc::clone(&files));
         let files = self.patched(game, files);
-        let loaded = loaded.attach_files(Some(Rc::clone(&files)));
+        let loaded = loaded.attach_files(Some(Arc::clone(&files)));
         let fps = loaded.fps;
         let audio = self.platform.audio(super::AudioRequest {
             files: Some(files),

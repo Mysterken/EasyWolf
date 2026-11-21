@@ -836,7 +836,7 @@ fn map_paths(files: &dyn GameFiles) -> Vec<String> {
 
 /// Calls `work(&state, index)` for every index in `0..count` on up to `jobs` threads and
 /// returns the results in index order. Each thread builds its own `state` with `init`, so the
-/// state (an `Rc` of game files, say) never crosses threads.
+/// state (an engine host, say) never crosses threads.
 fn for_each_index<S, R: Send>(
     count: usize,
     jobs: usize,

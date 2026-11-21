@@ -6,10 +6,10 @@
 //! The refusal is recognised from the outcome of the plain reading, never by
 //! decoding what is locked.
 
-use std::cell::Cell;
 use std::collections::HashSet;
 use std::fmt;
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use wolf_parsers::protection::{
     PROTECTED_MESSAGE, WolfxKind, dat_is_protected, is_wolfx, is_wolfx_font_name, wolfx_kind,
@@ -110,7 +110,7 @@ fn is_protect_target(name: &str) -> bool {
 #[derive(Debug)]
 pub(crate) struct ProtectTargetMemo<'a> {
     inner: &'a dyn GameFiles,
-    reads: std::cell::RefCell<std::collections::HashMap<String, Option<Rc<Vec<u8>>>>>,
+    reads: std::sync::Mutex<std::collections::HashMap<String, Option<Arc<Vec<u8>>>>>,
 }
 
 impl<'a> ProtectTargetMemo<'a> {
@@ -118,7 +118,7 @@ impl<'a> ProtectTargetMemo<'a> {
     pub(crate) fn new(inner: &'a dyn GameFiles) -> Self {
         Self {
             inner,
-            reads: std::cell::RefCell::default(),
+            reads: std::sync::Mutex::default(),
         }
     }
 }
@@ -128,12 +128,15 @@ impl GameFiles for ProtectTargetMemo<'_> {
         if !is_protect_target(path.rsplit('/').next().unwrap_or(path)) {
             return self.inner.read(path);
         }
-        let memo = self.reads.borrow().get(path).cloned();
-        let bytes = memo.unwrap_or_else(|| {
-            let bytes = self.inner.read(path).map(Rc::new);
+        let reads = || {
             self.reads
-                .borrow_mut()
-                .insert(path.to_owned(), bytes.clone());
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let memo = reads().get(path).cloned();
+        let bytes = memo.unwrap_or_else(|| {
+            let bytes = self.inner.read(path).map(Arc::new);
+            reads().insert(path.to_owned(), bytes.clone());
             bytes
         });
         bytes.map(|bytes| bytes.as_ref().clone())
@@ -155,7 +158,7 @@ impl GameFiles for ProtectTargetMemo<'_> {
         self.inner.has_protected_name()
     }
 
-    fn open_source(&self, path: &str) -> Option<Rc<dyn wolf_parsers::ByteSource>> {
+    fn open_source(&self, path: &str) -> Option<Arc<dyn wolf_parsers::ByteSource>> {
         self.inner.open_source(path)
     }
 
@@ -256,22 +259,22 @@ fn has_protected_dat(files: &dyn GameFiles) -> bool {
 /// checked when they were opened.
 #[derive(Debug)]
 pub struct ProtectionGuard {
-    inner: Rc<dyn GameFiles>,
-    tripped: Cell<bool>,
+    inner: Arc<dyn GameFiles>,
+    tripped: AtomicBool,
 }
 
 impl ProtectionGuard {
     /// Creates a guard over `inner` that has not tripped.
-    pub fn new(inner: Rc<dyn GameFiles>) -> Self {
+    pub fn new(inner: Arc<dyn GameFiles>) -> Self {
         Self {
             inner,
-            tripped: Cell::new(false),
+            tripped: AtomicBool::new(false),
         }
     }
 
     /// Whether a read met protected data.
     pub fn tripped(&self) -> bool {
-        self.tripped.get()
+        self.tripped.load(Ordering::Relaxed)
     }
 }
 
@@ -279,7 +282,7 @@ impl GameFiles for ProtectionGuard {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
         let bytes = self.inner.read(path)?;
         if is_protected_payload(path.rsplit(['/', '\\']).next().unwrap_or(path), &bytes) {
-            self.tripped.set(true);
+            self.tripped.store(true, Ordering::Relaxed);
             return None;
         }
         Some(bytes)
@@ -294,8 +297,7 @@ impl GameFiles for ProtectionGuard {
     }
 
     fn refusal(&self) -> Option<Refusal> {
-        self.tripped
-            .get()
+        self.tripped()
             .then_some(Refusal::Protected)
             .or_else(|| self.inner.refusal())
     }
@@ -304,7 +306,7 @@ impl GameFiles for ProtectionGuard {
         self.inner.has_protected_name()
     }
 
-    fn open_source(&self, path: &str) -> Option<Rc<dyn wolf_parsers::ByteSource>> {
+    fn open_source(&self, path: &str) -> Option<Arc<dyn wolf_parsers::ByteSource>> {
         self.inner.open_source(path)
     }
 
@@ -482,7 +484,7 @@ mod tests {
         inner.insert("Pic/a.png", b"\x89PNG".to_vec());
         inner.insert("Pic/b.png", b"WOLFX\x00\x01\x02".to_vec());
         inner.insert("Fonts/c.ttf", b"WOLFX\x00\x01\x02".to_vec());
-        let guard = ProtectionGuard::new(Rc::new(inner));
+        let guard = ProtectionGuard::new(Arc::new(inner));
 
         assert_eq!(guard.read("Pic/a.png"), Some(b"\x89PNG".to_vec()));
         assert_eq!(guard.read("Missing.png"), None);
@@ -592,7 +594,7 @@ mod tests {
     /// Lists a fresh set of folders under every folder, forever.
     #[derive(Debug, Default)]
     struct EndlessFiles {
-        calls: std::cell::Cell<usize>,
+        calls: std::sync::atomic::AtomicUsize,
     }
 
     impl GameFiles for EndlessFiles {
@@ -601,8 +603,9 @@ mod tests {
         }
 
         fn list(&self, _dir: &str) -> Vec<String> {
-            let call = self.calls.get();
-            self.calls.set(call + 1);
+            let call = self
+                .calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             (0..20).map(|index| format!("{call}_{index}")).collect()
         }
     }
@@ -611,7 +614,8 @@ mod tests {
     fn the_walk_for_protected_files_is_bounded() {
         let files = EndlessFiles::default();
         assert_eq!(refusal_of(&files), None);
-        assert!(files.calls.get() <= WOLFX_WALK_MAX_FOLDERS + 1);
-        assert!(files.calls.get() > 1_000, "it did walk");
+        let calls = files.calls.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(calls <= WOLFX_WALK_MAX_FOLDERS + 1);
+        assert!(calls > 1_000, "it did walk");
     }
 }

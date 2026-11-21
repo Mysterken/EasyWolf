@@ -6,7 +6,7 @@
 //! when shown again). The frames must be pixel for pixel the same, tick by tick, and the bounded
 //! run must really have dropped pictures. A sample that is not installed is skipped.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use wolf_core::InputSnapshot;
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
@@ -18,7 +18,7 @@ const TICKS: u32 = 240;
 /// The frames of `TICKS` ticks of the game in `data`, and the pictures dropped on the way.
 fn run(data: &std::path::Path, budget: Option<usize>) -> (Vec<FrameBuffer>, u64) {
     let files = open_dir_files(data);
-    let mut host = EngineHost::new(AssetLoader::load_from(Some(Rc::clone(&files))));
+    let mut host = EngineHost::new(AssetLoader::load_from(Some(Arc::clone(&files))));
     host.set_texture_budget(budget);
     let mut frames = Vec::new();
     for tick in 0..TICKS {
