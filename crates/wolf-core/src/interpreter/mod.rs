@@ -78,8 +78,9 @@ use crate::system_info::{
     SYSTEM_ALLOW_MOUSE_ON_WINDOWS, SYSTEM_CHOICE_CANCEL_SE, SYSTEM_CHOICE_CONFIRM_SE,
     SYSTEM_CHOICE_CURSOR_SE, SYSTEM_FACE_GRAPHIC_INDEX, SYSTEM_INITIAL_CHOICE,
     SYSTEM_MESSAGE_SHOWING, SYSTEM_MESSAGE_SPEED, SYSTEM_MESSAGE_WAIT, SYSTEM_MOUSE_X,
-    SYSTEM_MOUSE_Y, SYSTEM_RUBY_FONT_SIZE, SYSTEM_SCREEN_HEIGHT, SYSTEM_SCREEN_WIDTH,
-    SYSTEM_STRING_CHOICE_COUNT, SYSTEM_STRING_FIRST_CHOICE, SYSTEM_TILE_SIZE, is_read_only_system,
+    SYSTEM_MOUSE_Y, SYSTEM_PICTURE_TEXT_SPEED, SYSTEM_RUBY_FONT_SIZE, SYSTEM_SCREEN_HEIGHT,
+    SYSTEM_SCREEN_WIDTH, SYSTEM_STRING_CHOICE_COUNT, SYSTEM_STRING_FIRST_CHOICE, SYSTEM_TILE_SIZE,
+    is_read_only_system,
 };
 use crate::text_codes::{
     Align, ExpandedText, FormatCode, InlineImage, TextSpan, encode_markers, expand,
@@ -2135,6 +2136,13 @@ impl EventInterpreter {
                 }
                 OPCODE_PICTURE => match picture_command(command, &scope, map_info.compat) {
                     Some(picture) => {
+                        // A text picture takes system variable 11 as it is shown.
+                        pictures.set_text_typewriter(Typewriter {
+                            speed: scope.vars.system_var(SYSTEM_PICTURE_TEXT_SPEED),
+                            encoding: *text_encoding,
+                            frame_step: (*frame_step).max(1),
+                            open_delay: 0,
+                        });
                         pictures.apply_measured(picture, metrics.get());
                         true
                     }

@@ -2025,3 +2025,86 @@ fn reset_delay_drops_the_effects_waiting_for_a_cancelled_show() {
     }
     assert_eq!(pictures.get(6).unwrap().effects.offset(), (7, 3));
 }
+
+fn show_text(id: i32, raw: &str) -> PictureCommand {
+    PictureCommand {
+        ids: (id, id),
+        delay: 0,
+        action: PictureAction::Show {
+            source: PictureSource::Text(crate::text_codes::expand(raw, |_, _| None)),
+            change: PictureChange::default(),
+        },
+    }
+}
+
+/// A typewriter at `speed` characters a second, 60 frames a second.
+fn typing_at(speed: i32) -> crate::message::Typewriter {
+    crate::message::Typewriter {
+        speed,
+        ..crate::message::Typewriter::default()
+    }
+}
+
+fn typed_chars(pictures: &Pictures, id: i32) -> Option<usize> {
+    pictures.get(id)?.text_reveal().map(|reveal| reveal.chars)
+}
+
+#[test]
+fn a_text_picture_types_at_the_speed_it_was_shown_with() {
+    let mut pictures = Pictures::default();
+    // 30 characters a second is one byte per frame.
+    pictures.set_text_typewriter(typing_at(30));
+    pictures.apply(show_text(1, "ABC"));
+    assert_eq!(typed_chars(&pictures, 1), Some(0));
+    assert_eq!(info(&pictures, 1, picture_field::STRING_DONE), Some(0));
+    pictures.tick();
+    assert_eq!(typed_chars(&pictures, 1), Some(1));
+    // The speed was captured at the show: a later change leaves it typing.
+    pictures.set_text_typewriter(typing_at(999_999));
+    pictures.tick();
+    assert_eq!(typed_chars(&pictures, 1), Some(2));
+    assert_eq!(info(&pictures, 1, picture_field::STRING_DONE), Some(0));
+    pictures.tick();
+    assert_eq!(typed_chars(&pictures, 1), Some(3));
+    assert_eq!(info(&pictures, 1, picture_field::STRING_DONE), Some(1));
+    // A picture shown at the boot speed is all there at once.
+    pictures.set_text_typewriter(typing_at(1_000_000));
+    pictures.apply(show_text(2, "ABC"));
+    assert_eq!(typed_chars(&pictures, 2), None);
+    assert_eq!(info(&pictures, 2, picture_field::STRING_DONE), Some(1));
+}
+
+#[test]
+fn a_delayed_text_picture_takes_the_speed_when_its_delay_ends() {
+    let mut pictures = Pictures::default();
+    pictures.set_text_typewriter(typing_at(30));
+    let mut delayed = show_text(1, "ABC");
+    delayed.delay = 1;
+    pictures.apply(delayed);
+    pictures.set_text_typewriter(typing_at(60));
+    pictures.tick();
+    assert!(pictures.get(1).is_none(), "still waiting");
+    pictures.tick();
+    // Shown at the tick the delay ended, and typed from its first frame.
+    assert_eq!(typed_chars(&pictures, 1), Some(2));
+}
+
+#[test]
+fn a_text_picture_pauses_for_its_dot_and_types_instantly_after_a_forward_code() {
+    let mut pictures = Pictures::default();
+    pictures.set_text_typewriter(typing_at(30));
+    pictures.apply(show_text(1, "A\\.BC"));
+    pictures.tick();
+    assert_eq!(typed_chars(&pictures, 1), Some(1));
+    // `\.` waits 16 frames before the rest types.
+    for _ in 0..16 {
+        pictures.tick();
+        assert_eq!(typed_chars(&pictures, 1), Some(1));
+    }
+    pictures.tick();
+    assert_eq!(typed_chars(&pictures, 1), Some(2));
+    pictures.apply(show_text(2, "\\>ABC"));
+    pictures.tick();
+    assert_eq!(typed_chars(&pictures, 2), Some(3));
+    assert_eq!(info(&pictures, 2, picture_field::STRING_DONE), Some(1));
+}

@@ -375,7 +375,12 @@ impl ShownMessage {
         substitute: impl Fn(&str, &str) -> Option<String>,
         typewriter: Typewriter,
     ) -> Self {
-        let lines = expand(body, substitute);
+        Self::from_expanded(expand(body, substitute), typewriter)
+    }
+
+    /// Like [`Self::from_body`] for text already expanded, such as a text picture's: nothing
+    /// shows before its first frame.
+    pub fn from_expanded(lines: ExpandedText, typewriter: Typewriter) -> Self {
         let (pieces, sounds) = pieces(&lines, typewriter.encoding);
         let size = pieces.iter().map(|piece| u64::from(piece.bytes())).sum();
         let mut message = Self {

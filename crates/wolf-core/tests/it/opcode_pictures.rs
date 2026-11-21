@@ -167,14 +167,82 @@ fn a_shown_picture_is_white_unless_the_color_is_given_or_kept() {
     assert_eq!(color(&world), ([100; 3], [100; 3]));
     let world = world_after(&[picture(&blue, "Hi"), picture(&white, "Hi")]);
     assert_eq!(color(&world).1, [100; 3]);
+    // A flag byte of 0 without `COLORS_GIVEN` is a packed `0x00RRGGBB`, here black.
     let zero_flag = [
         32, 12_040, 0, 1, 1, 1, 255, 0, 0, 100, 0, 0, 0, 0, 0, 60, 60, 100,
     ];
     let world = world_after(&[picture(&blue, "Hi"), picture(&zero_flag, "Hi")]);
-    assert_eq!(color(&world).1, [100; 3]);
+    assert_eq!(color(&world).1, [0; 3]);
     // COLOR_SAME keeps what the picture had.
     let world = world_after(&[picture(&blue, "Hi"), picture(&same, "Hi")]);
     assert_eq!(color(&world).1, [60, 60, 100]);
+}
+
+#[test]
+fn a_legacy_packed_rgb_color_in_the_flags_word_sets_the_picture_color() {
+    let show = |flags: i32, given: [i32; 3]| {
+        let [r, g, b] = given;
+        [
+            32, 12_040, 0, 1, 1, 1, 255, 0, 0, 100, 0, 0, flags, 0, 0, r, g, b,
+        ]
+    };
+    let color = |world: &EventWorld| world.pictures.get(12_040).unwrap().target().color;
+    let blue = show(0x0200_0000, [60, 60, 100]);
+    // `0x00RRGGBB` unpacks to percent channels (a legacy options menu's toggle highlights).
+    let world = world_after(&[picture(&show(0x0032_3232, [7, 7, 7]), "Hi")]);
+    assert_eq!(color(&world), [50, 50, 50]);
+    let world = world_after(&[picture(&show(0x0050_5050, [7, 7, 7]), "Hi")]);
+    assert_eq!(color(&world), [80, 80, 80]);
+    // Each channel is its own byte, and above 200 clamps to 200.
+    let world = world_after(&[picture(&show(0x0064_FF0A, [7, 7, 7]), "Hi")]);
+    assert_eq!(color(&world), [100, 200, 10]);
+    // `COLOR_SAME` keeps the picture's color, `COLORS_GIVEN` reads `[15..=17]`.
+    let world = world_after(&[
+        picture(&blue, "Hi"),
+        picture(&show(0x0100_0000, [7, 7, 7]), "Hi"),
+    ]);
+    assert_eq!(color(&world), [60, 60, 100]);
+    let world = world_after(&[picture(&show(0x0200_0000, [20, 30, 40]), "Hi")]);
+    assert_eq!(color(&world), [20, 30, 40]);
+    // Fewer than 13 arguments: white again.
+    let short = [32, 12_040, 0, 1, 1, 1, 255, 0, 0, 100, 0];
+    let world = world_after(&[picture(&blue, "Hi"), picture(&short, "Hi")]);
+    assert_eq!(color(&world), [100; 3]);
+}
+
+#[test]
+fn a_text_picture_types_at_system_variable_11_as_it_is_shown() {
+    use wolf_core::system_info::{DEFAULT_PICTURE_TEXT_SPEED, SYSTEM_PICTURE_TEXT_SPEED};
+    let chars = |world: &EventWorld, id| {
+        world
+            .pictures
+            .get(id)
+            .expect("picture")
+            .text_reveal()
+            .map(|reveal| reveal.chars)
+    };
+    let text = |id| picture(&[32, id, 0, 1, 1, 1, 255, 0, 0, 100, 0], "ABC");
+    // Boot value: every text is shown at once.
+    let mut world = EventWorld::default();
+    assert_eq!(DEFAULT_PICTURE_TEXT_SPEED, 1_000_000);
+    assert_eq!(
+        world.variables.system_var(SYSTEM_PICTURE_TEXT_SPEED),
+        1_000_000
+    );
+    world = run_to_end(&[text(1)], world);
+    assert_eq!(chars(&world, 1), None);
+    // 30 characters a second: one a frame, from the speed the picture was shown with.
+    world.variables.system.insert(SYSTEM_PICTURE_TEXT_SPEED, 30);
+    let mut world = run_to_end(&[text(2)], world);
+    assert_eq!(chars(&world, 2), Some(0));
+    world
+        .variables
+        .system
+        .insert(SYSTEM_PICTURE_TEXT_SPEED, 999_999);
+    world.pictures.tick();
+    assert_eq!(chars(&world, 2), Some(1));
+    world.pictures.tick();
+    assert_eq!(chars(&world, 2), Some(2));
 }
 
 #[test]

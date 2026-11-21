@@ -471,8 +471,10 @@ fn draw_picture_filtered(
             );
         }
         PictureSource::Text(text) => {
+            // Only what the picture's typewriter has typed shows; the box is the whole text's.
             let laid_out =
-                layout_with_images_scaled(fonts, text, |image| image_size(images, image), scale);
+                layout_with_images_scaled(fonts, text, |image| image_size(images, image), scale)
+                    .revealed(picture.text_reveal());
             let (w, h) = (laid_out.width, laid_out.height);
             // The box is laid out at the surface's size already: the zoom
             // is a plain percentage of it.

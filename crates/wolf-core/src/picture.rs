@@ -13,7 +13,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
 
+use crate::message::{Reveal, ShownMessage, Typewriter};
 use crate::picture_effect::{PictureEffect, PictureEffects};
+use crate::system_info::DEFAULT_PICTURE_TEXT_SPEED;
 use crate::text_codes::ExpandedText;
 
 /// Argument value meaning "keep the current value" ("Same" in the editor).
@@ -294,6 +296,15 @@ pub fn offset_corners(corners: Corners, (dx, dy): (i32, i32)) -> Corners {
     corners.map(|(x, y)| (x.saturating_add(dx), y.saturating_add(dy)))
 }
 
+/// A text picture's typewriter: the message window's, run at the speed the picture captured
+/// when it was shown (system variable 11, [`Pictures::set_text_typewriter`]).
+///
+/// Its position is a finite `f64` that never reaches NaN, so equality is reflexive.
+#[derive(Debug, Clone, PartialEq)]
+struct TextTyping(Box<ShownMessage>);
+
+impl Eq for TextTyping {}
+
 /// A picture on screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picture {
@@ -328,6 +339,9 @@ pub struct Picture {
     motion: Option<Motion>,
     /// Removed when its motion ends.
     erasing: bool,
+    /// The typewriter of a text picture shown at a speed below the boot one; `None` once
+    /// nothing is held back (every other picture, and a text shown at the boot speed).
+    typing: Option<TextTyping>,
     /// When the picture was created, counted in the pictures shown: a show
     /// over a shown picture keeps it. A loaded picture has the order its
     /// save gives.
@@ -469,10 +483,28 @@ impl Picture {
         self.effects.pattern().unwrap_or(self.pattern)
     }
 
-    /// Advances the motion and the effects one tick; true when an erase
+    /// What the typewriter of a text picture has shown so far, or `None` when the picture is
+    /// not typing: every other picture, and a text shown at the boot speed
+    /// ([`DEFAULT_PICTURE_TEXT_SPEED`]), whose glyphs all show at once.
+    pub fn text_reveal(&self) -> Option<Reveal> {
+        self.typing.as_ref().map(|typing| typing.0.reveal())
+    }
+
+    /// Whether a text picture has typed all its text: always for one that does not type.
+    fn text_done(&self) -> bool {
+        self.typing
+            .as_ref()
+            .is_none_or(|typing| typing.0.is_complete())
+    }
+
+    /// Advances the motion, the effects and the typewriter one tick; true when an erase
     /// finished.
     fn tick(&mut self, step: u32) -> bool {
         self.effects.tick();
+        if let Some(typing) = &mut self.typing {
+            // A picture has no key to answer a `\!`: it holds the text.
+            typing.0.update(false);
+        }
         let Some(motion) = &mut self.motion else {
             return self.erasing;
         };
@@ -653,6 +685,9 @@ pub struct Pictures {
     /// Whether command 124's mouse hover counts the right and bottom edges
     /// ([`Self::set_hover_includes_far_edges`]).
     hover_includes_far_edges: bool,
+    /// The typewriter a text picture takes when it is shown
+    /// ([`Self::set_text_typewriter`]); `None` is the boot speed, everything at once.
+    text_typewriter: Option<Typewriter>,
 }
 
 /// A picture as a loaded Game.exe save puts it back: the settled state, at
@@ -711,6 +746,32 @@ impl Pictures {
         Self::default()
     }
 
+    /// Sets the typewriter the text pictures shown from now on take: system variable 11
+    /// ([`crate::system_info::SYSTEM_PICTURE_TEXT_SPEED`]) as `speed`, the game's text
+    /// `encoding` and the `frame_step`. A text picture keeps the one it was shown with
+    /// (a delayed show takes it when the delay ends). `speed` at or above
+    /// [`DEFAULT_PICTURE_TEXT_SPEED`] shows the whole text at once.
+    pub fn set_text_typewriter(&mut self, typewriter: Typewriter) {
+        self.text_typewriter = Some(Typewriter {
+            open_delay: 0,
+            ..typewriter
+        });
+    }
+
+    /// The typewriter of a text picture shown now, or `None` when its text shows at once.
+    fn typing_for(&self, source: &PictureSource) -> Option<TextTyping> {
+        let PictureSource::Text(lines) = source else {
+            return None;
+        };
+        let typewriter = self
+            .text_typewriter
+            .filter(|typewriter| typewriter.speed < DEFAULT_PICTURE_TEXT_SPEED)?;
+        Some(TextTyping(Box::new(ShownMessage::from_expanded(
+            lines.clone(),
+            typewriter,
+        ))))
+    }
+
     /// Makes `pictures` the whole table, as a load does: Game.exe's picture
     /// list is the save's, so the pictures shown before, and the commands still
     /// waiting for their delay, are gone. A restored picture is idle: no
@@ -739,6 +800,7 @@ impl Pictures {
                     duration: 0,
                     motion: None,
                     erasing: false,
+                    typing: None,
                     shown_at,
                 },
             );
@@ -1136,6 +1198,7 @@ impl Pictures {
                     duration: 0,
                     motion: None,
                     erasing: false,
+                    typing: None,
                     shown_at: revived.map_or(self.next_shown, |(_, _, at)| at),
                 };
                 if revived.is_none() {
@@ -1145,6 +1208,7 @@ impl Pictures {
                 picture
             }
         };
+        picture.typing = self.typing_for(&source);
         picture.source = source;
         picture.link_to_scroll = change.link_to_scroll;
         if let Some(divisions) = change.divisions {
@@ -1430,8 +1494,8 @@ pub mod picture_field {
 ///
 /// A size the host cannot measure (no [`PictureMetrics`], or an image that
 /// does not load) reads 0, and a string picture's "String Display Done?"
-/// reads 1 (gradual display is not modelled, the text is all there): none of
-/// these end the command.
+/// reads 1 once its typewriter has shown all the text ([`Picture::text_reveal`]), else 0:
+/// none of these end the command.
 ///
 /// - 8, "Mouse Pointer Hover?": 1 when `mouse` (system variables 71 / 72)
 ///   lies on the picture as drawn ([`Picture::is_under`], with the default
@@ -1488,7 +1552,7 @@ pub fn picture_info_with(
         SCALE => look.zoom_height,
         IN_USE => 1,
         STRING_DONE => match picture.source {
-            PictureSource::Text(_) => 1,
+            PictureSource::Text(_) => i32::from(picture.text_done()),
             PictureSource::File(_) | PictureSource::Window { .. } => -1,
         },
         VIDEO_POSITION | VIDEO_DURATION => {

@@ -207,6 +207,21 @@ impl TextLayout {
         }
     }
 
+    /// This layout cut to what `reveal` shows ([`Self::shown`], [`Self::shown_rubies`]); `None`
+    /// keeps all of it. The size stays the whole text's, so the box does not move while the
+    /// text is typed.
+    pub fn revealed(&self, reveal: Option<Reveal>) -> Self {
+        let (glyphs, images) = self.shown(reveal);
+        Self {
+            glyphs: glyphs.to_vec(),
+            images: images.to_vec(),
+            rubies: self.shown_rubies(reveal).to_vec(),
+            width: self.width,
+            height: self.height,
+            image_spans: self.image_spans.get(..images.len()).unwrap_or(&[]).to_vec(),
+        }
+    }
+
     /// The rubies a message's typewriter shows (`None`: all of them): those
     /// whose base is all shown.
     pub fn shown_rubies(&self, reveal: Option<Reveal>) -> &[PlacedRuby] {
