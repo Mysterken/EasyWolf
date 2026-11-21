@@ -73,6 +73,7 @@ Audio rendering executes asynchronously from the main game simulation thread:
 In standard WOLF RPG Editor behavior, projects often leave background music volume integers initialized to 0 in authoring dialogs:
 - **Command 140 (BGM Playback):** Evaluates `Game.dat` settings byte 39 (`zero_volume_is_full = 39`). For legacy projects (v2.0x–v2.30) or projects where byte 39 is enabled, a volume parameter of `0%` is treated as unconfigured and automatically defaults to `100%` full volume. If a modern project explicitly clears byte 39, volume 0% remains silent (gain 0.0).
 - **System Variable 95 (`SYSTEM_BGM_VOLUME`):** When recorded into system variables (`record_bgm_levels`), volume 0 is unconditionally reflected as 100 via `bgm_volume_percent`.
+- **System Variables 100–102 (`SYSTEM_MASTER_VOLUMES`):** Master BGM (`100`), BGS (`101`), and SE (`102`) volume multipliers (default `100%`) scale active and newly started playback via `VolumeHandle` and synchronize bidirectionally with the <kbd>F2</kbd> Settings modal.
 - **Database Sound Lists (SysDB 1):** Sound entries in system database lists unconditionally default volumes $\le 0$ to 100.
 
 ### DxLib Non-Linear Volume Curve
