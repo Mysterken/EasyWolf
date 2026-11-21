@@ -63,44 +63,18 @@ pub(super) struct EngineSections {
 }
 
 pub(super) fn engine_sections(view: &HudView<'_>) -> EngineSections {
-    let runner = view.runner;
-    let player = view.player;
+    EngineSections {
+        performance: performance_lines(view),
+        world: world_lines(view),
+        interpreters: interpreter_lines(view),
+        diagnostics: diagnostic_lines(view),
+    }
+}
+
+/// The frame rate, under it the pacing and the memory for a host that measures them, and
+/// the audio's load.
+fn performance_lines(view: &HudView<'_>) -> Vec<Line> {
     let perf = view.perf;
-    let info = &runner.world.map_info;
-    let tile = runner.tile_size.max(1);
-    let half = player.position();
-    let pixel = (
-        half.x
-            .saturating_mul(tile / 2)
-            .saturating_add(player.pixel.0),
-        half.y
-            .saturating_mul(tile / 2)
-            .saturating_add(player.pixel.1),
-    );
-    let main = if runner.interpreter.is_running() {
-        let scope = runner.interpreter.scope().map(|s| s.event_id);
-        let common = runner
-            .interpreter
-            .call_stack()
-            .last()
-            .and_then(|(common, _)| *common);
-        match (common, scope) {
-            (Some(common), _) => format!("Busy (common event {common})"),
-            (None, Some(event)) => format!("Busy (map event {event})"),
-            (None, None) => "Busy".to_owned(),
-        }
-    } else {
-        "Idle".to_owned()
-    };
-    let ids = |ids: Vec<u32>| {
-        if ids.is_empty() {
-            "0 active".to_owned()
-        } else {
-            let list: Vec<String> = ids.iter().map(u32::to_string).collect();
-            format!("{} active ({})", ids.len(), list.join(", "))
-        }
-    };
-    // The frame rate, under it the pacing and the memory for a host that measures them.
     let mut performance = vec![pairs(&[
         ("FPS:", format!("{:.1}", perf.fps)),
         ("tick:", format!("{}us", perf.tick_us)),
@@ -116,6 +90,24 @@ pub(super) fn engine_sections(view: &HudView<'_>) -> EngineSections {
     if let Some(telemetry) = view.audio.telemetry {
         performance.push(telemetry.performance_line());
     }
+    performance
+}
+
+/// The map, the hero (tile, half tile, pixel, facing, motion, no-clip) and the stream.
+fn world_lines(view: &HudView<'_>) -> Vec<Line> {
+    let runner = view.runner;
+    let player = view.player;
+    let info = &runner.world.map_info;
+    let tile = runner.tile_size.max(1);
+    let half = player.position();
+    let pixel = (
+        half.x
+            .saturating_mul(tile / 2)
+            .saturating_add(player.pixel.0),
+        half.y
+            .saturating_mul(tile / 2)
+            .saturating_add(player.pixel.1),
+    );
     let mut world = vec![
         pairs(&[
             ("Map:", format!("ID {}", runner.map_id)),
@@ -150,7 +142,36 @@ pub(super) fn engine_sections(view: &HudView<'_>) -> EngineSections {
     if let Some(stream) = stream_line(view.stream) {
         world.push(stream);
     }
-    let interpreters = vec![
+    world
+}
+
+/// The main interpreter, the parallel events running and the commands executed.
+fn interpreter_lines(view: &HudView<'_>) -> Vec<Line> {
+    let runner = view.runner;
+    let main = if runner.interpreter.is_running() {
+        let scope = runner.interpreter.scope().map(|s| s.event_id);
+        let common = runner
+            .interpreter
+            .call_stack()
+            .last()
+            .and_then(|(common, _)| *common);
+        match (common, scope) {
+            (Some(common), _) => format!("Busy (common event {common})"),
+            (None, Some(event)) => format!("Busy (map event {event})"),
+            (None, None) => "Busy".to_owned(),
+        }
+    } else {
+        "Idle".to_owned()
+    };
+    let ids = |ids: Vec<u32>| {
+        if ids.is_empty() {
+            "0 active".to_owned()
+        } else {
+            let list: Vec<String> = ids.iter().map(u32::to_string).collect();
+            format!("{} active ({})", ids.len(), list.join(", "))
+        }
+    };
+    vec![
         pairs(&[("  Main:", main)]),
         pairs(&[(
             "  Parallel Common Events:",
@@ -169,7 +190,11 @@ pub(super) fn engine_sections(view: &HudView<'_>) -> EngineSections {
                 runner.interpreter.executed()
             ),
         )]),
-    ];
+    ]
+}
+
+/// The fault counts, then the recent faults and warnings.
+fn diagnostic_lines(view: &HudView<'_>) -> Vec<Line> {
     let mut diagnostics = vec![fault_header(view.fault_count, view.warning_count)];
     diagnostics.extend(
         view.recent_faults
@@ -181,12 +206,7 @@ pub(super) fn engine_sections(view: &HudView<'_>) -> EngineSections {
             .iter()
             .map(|warn| vec![Span::new(CAUTION, format!("  {warn}"))]),
     );
-    EngineSections {
-        performance,
-        world,
-        interpreters,
-        diagnostics,
-    }
+    diagnostics
 }
 
 /// Tab 1: performance, map, hero and interpreters.

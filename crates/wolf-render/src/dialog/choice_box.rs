@@ -268,57 +268,7 @@ impl ChoiceLayout {
             .collect();
         let height = (shown * pitch).saturating_sub(spacing);
         let (w, h) = (to_i32(width), to_i32(height));
-        let size = |text: i32, margin: i32| {
-            u32::try_from(text.saturating_add(margin.saturating_mul(2))).unwrap_or(0)
-        };
-        let (window, text) = match placement.legacy_tile {
-            Some(tile) => {
-                // the window is the text and the
-                // frame, placed by its own width and height.
-                let (full_w, full_h) = (
-                    w.saturating_add(to_i32(legacy_frame)),
-                    h.saturating_add(to_i32(legacy_frame)),
-                );
-                let left = match placement.x {
-                    -1 => placement.center.0,
-                    x => x,
-                }
-                .wrapping_sub(full_w / 2);
-                // Game.exe resolves a Sys 4 of -1 when it is written: to the
-                // window's top, 170 over the draw scale, not to a center.
-                let top = match placement.y {
-                    -1 => placement.center.1,
-                    y => y,
-                };
-                let inset = legacy_tenths(tile, 4)
-                    .saturating_add(2)
-                    .saturating_mul(to_i32(scale.max(1)));
-                (
-                    (left, top, size(full_w, 0), size(full_h, 0)),
-                    (left.wrapping_add(inset), top.wrapping_add(inset)),
-                )
-            }
-            None => {
-                let left = match placement.x {
-                    -1 => placement.center.0,
-                    x => x,
-                }
-                .wrapping_sub(w / 2);
-                let top = match placement.y {
-                    -1 => placement.center.1.wrapping_sub(h / 2),
-                    y => y,
-                };
-                (
-                    (
-                        left.wrapping_sub(margin_x),
-                        top,
-                        size(w, margin_x),
-                        size(h, margin_y),
-                    ),
-                    (left, top.wrapping_add(margin_y)),
-                )
-            }
-        };
+        let (window, text) = choice_window_place(&placement, (w, h), legacy_frame, scale);
         let frame = match placement.legacy_tile {
             Some(tile) => legacy_frame_rect(window, tile, scale),
             None => window,
@@ -465,6 +415,69 @@ impl ChoiceLayout {
                 u32::try_from(bottom.saturating_sub(top)).unwrap_or(0),
             ),
         )
+    }
+}
+
+/// Where a choice window of text size `(w, h)` goes, and its text: `(window, text origin)`.
+/// A window sized below 2.30 (`legacy_tile`) is the text and the frame, placed by its own
+/// width and height; a window with margins is the text and the margins.
+fn choice_window_place(
+    placement: &ChoicePlacement,
+    (w, h): (i32, i32),
+    legacy_frame: u32,
+    scale: u32,
+) -> ((i32, i32, u32, u32), (i32, i32)) {
+    let (margin_x, margin_y) = placement.margin;
+    let size = |text: i32, margin: i32| {
+        u32::try_from(text.saturating_add(margin.saturating_mul(2))).unwrap_or(0)
+    };
+    match placement.legacy_tile {
+        Some(tile) => {
+            // the window is the text and the
+            // frame, placed by its own width and height.
+            let (full_w, full_h) = (
+                w.saturating_add(to_i32(legacy_frame)),
+                h.saturating_add(to_i32(legacy_frame)),
+            );
+            let left = match placement.x {
+                -1 => placement.center.0,
+                x => x,
+            }
+            .wrapping_sub(full_w / 2);
+            // Game.exe resolves a Sys 4 of -1 when it is written: to the
+            // window's top, 170 over the draw scale, not to a center.
+            let top = match placement.y {
+                -1 => placement.center.1,
+                y => y,
+            };
+            let inset = legacy_tenths(tile, 4)
+                .saturating_add(2)
+                .saturating_mul(to_i32(scale.max(1)));
+            (
+                (left, top, size(full_w, 0), size(full_h, 0)),
+                (left.wrapping_add(inset), top.wrapping_add(inset)),
+            )
+        }
+        None => {
+            let left = match placement.x {
+                -1 => placement.center.0,
+                x => x,
+            }
+            .wrapping_sub(w / 2);
+            let top = match placement.y {
+                -1 => placement.center.1.wrapping_sub(h / 2),
+                y => y,
+            };
+            (
+                (
+                    left.wrapping_sub(margin_x),
+                    top,
+                    size(w, margin_x),
+                    size(h, margin_y),
+                ),
+                (left, top.wrapping_add(margin_y)),
+            )
+        }
     }
 }
 

@@ -22,8 +22,8 @@ The renderer outputs into a platform-agnostic [`FrameBuffer`](src/framebuffer.rs
 | [`sprite`](src/sprite.rs), [`entity`](src/entity.rs) | Character sprite sheets, depth sorting & shadows | `draw_player`, `RenderEntity`, `depth_sorted` |
 | [`picture`](src/picture/mod.rs) | Affine transforms, rotation, alpha, blend modes | `PictureLayer`, `PictureOrder`, `render_pictures`, `BilinearCache` (stretched cells of unchanged bilinear pictures), `TextPictureCache` (text pictures laid out and drawn in earlier frames) |
 | [`font_engine`](src/font_engine.rs) | High-precision TrueType / OpenType rasterization | `FontEngine`, `PictureText`, `FONT_SLOTS` |
-| [`dialog`](src/dialog.rs), [`text_layout`](src/text_layout.rs) | Message windows, skin frames, choices, cursor pulse | `render_dialog`, `WindowSkin`, `wrap_text` |
-| [`diagnostic_hud`](src/diagnostic_hud.rs) | Real-time performance & telemetry overlay (`F1`/`F3`) | `DiagnosticHud`, `PerfStats`, `MemoryStats` |
+| [`dialog`](src/dialog/mod.rs), [`text_layout`](src/text_layout.rs) | Message windows, skin frames, choices, cursor pulse | `render_dialog`, `WindowSkin`, `wrap_text` |
+| [`diagnostic_hud`](src/diagnostic_hud/mod.rs) | Real-time performance & telemetry overlay (`F1`/`F3`) | `DiagnosticHud`, `PerfStats`, `MemoryStats` |
 | [`camera`](src/camera.rs) | 2D camera viewport, fractional panning, shake | `Camera2D` |
 | [`transition`](src/transition.rs), [`tone`](src/tone.rs) | Screen wipes, fades, flashes, and mask transitions | `apply_transition`, `apply_screen_tone` |
 

@@ -1149,49 +1149,36 @@ impl PreparedPaint {
                     }
                 }
             }
-            BlendMode::Normal => {
-                for (dp, sp) in pixels {
-                    if sp.a == 0 {
-                        continue;
-                    }
-                    let color = self.prepare_color(sp);
-                    if color.a != 0 {
-                        *dp = color.blend_over(*dp);
-                    }
-                }
+            BlendMode::Normal => self.each_prepared(pixels, |color, dp| {
+                *dp = color.blend_over(*dp);
+            }),
+            BlendMode::Add => self.each_prepared(pixels, |color, dp| {
+                blend_non_normal(color, dp, BlendMode::Add);
+            }),
+            BlendMode::Subtract => self.each_prepared(pixels, |color, dp| {
+                blend_non_normal(color, dp, BlendMode::Subtract);
+            }),
+            BlendMode::Multiply => self.each_prepared(pixels, |color, dp| {
+                blend_non_normal(color, dp, BlendMode::Multiply);
+            }),
+        }
+    }
+
+    /// Runs `blend` on every visible pixel of `pixels` once its color is prepared (opacity,
+    /// tint), skipping the transparent ones. Each call site gets its own monomorphic loop.
+    #[inline]
+    fn each_prepared<'a>(
+        self,
+        pixels: impl Iterator<Item = (&'a mut Color, Color)>,
+        blend: impl Fn(Color, &mut Color),
+    ) {
+        for (dp, sp) in pixels {
+            if sp.a == 0 {
+                continue;
             }
-            BlendMode::Add => {
-                for (dp, sp) in pixels {
-                    if sp.a == 0 {
-                        continue;
-                    }
-                    let color = self.prepare_color(sp);
-                    if color.a != 0 {
-                        blend_non_normal(color, dp, BlendMode::Add);
-                    }
-                }
-            }
-            BlendMode::Subtract => {
-                for (dp, sp) in pixels {
-                    if sp.a == 0 {
-                        continue;
-                    }
-                    let color = self.prepare_color(sp);
-                    if color.a != 0 {
-                        blend_non_normal(color, dp, BlendMode::Subtract);
-                    }
-                }
-            }
-            BlendMode::Multiply => {
-                for (dp, sp) in pixels {
-                    if sp.a == 0 {
-                        continue;
-                    }
-                    let color = self.prepare_color(sp);
-                    if color.a != 0 {
-                        blend_non_normal(color, dp, BlendMode::Multiply);
-                    }
-                }
+            let color = self.prepare_color(sp);
+            if color.a != 0 {
+                blend(color, dp);
             }
         }
     }

@@ -237,15 +237,7 @@ pub(crate) fn render_layer_rows_zoomed(
 
     // Nothing to draw: an omitted grid has no tiles on any layer, and a set without star or
     // triangle tiles has no tile for those passes.
-    let tileset = view.tileset;
-    let nothing = match filter {
-        _ if map.tiles.is_empty() => true,
-        StarFilter::StarChipsOnly => !tileset.has_star_tiles(),
-        StarFilter::TriangleChipsOnly => !tileset.has_triangle_tiles(),
-        StarFilter::StarOnly => !tileset.has_star_tiles() && !tileset.has_triangle_tiles(),
-        _ => false,
-    };
-    if nothing {
+    if pass_draws_nothing(view, filter) {
         return;
     }
     // Base tile 0 shows through the autotiles of the ground layer, unless it is transparent.
@@ -272,19 +264,7 @@ pub(crate) fn render_layer_rows_zoomed(
                 continue;
             }
             let slot = MapCollision::tile_slot(raw);
-            let above = view.tileset.is_drawn_above_characters(slot);
-            let accepted = match filter {
-                StarFilter::NonStarOnly => !above,
-                StarFilter::StarOnly => above,
-                StarFilter::GroundPass => !above && !stopped_below(view, layer_index, cell),
-                StarFilter::AfterGroundPass => {
-                    (above || stopped_below(view, layer_index, cell))
-                        && !view.tileset.is_triangle_above(slot)
-                }
-                StarFilter::StarChipsOnly => view.tileset.is_star_above(slot),
-                StarFilter::TriangleChipsOnly => view.tileset.is_triangle_above(slot),
-            };
-            if !accepted {
+            if !pass_accepts(view, filter, (layer_index, cell), slot) {
                 continue;
             }
 
@@ -292,55 +272,93 @@ pub(crate) fn render_layer_rows_zoomed(
             let world_y = row as f32 * tile_size as f32;
             let (screen_x, screen_y) = camera.world_to_screen(world_x, world_y);
             if raw >= AUTOTILE_ID_BASE {
-                // Autotile slots are 1-based; their images are 0-based.
-                let texture = slot
-                    .checked_sub(1)
-                    .and_then(|index| view.autotile_textures.get(index))
-                    .and_then(Option::as_ref);
-                if let Some(texture) = texture {
-                    // On the ground, base tile 0 shows through the
-                    // autotile's transparent pixels.
-                    if need_ground_under_autotile
-                        && !autotile_covers_tile_opaquely(
-                            texture,
-                            raw,
-                            tile_size,
-                            view.autotile_frame,
-                        )
-                    {
-                        blit_tile(
-                            dest,
-                            view.texture,
-                            ground_source,
-                            (screen_x, screen_y),
-                            zoom,
-                        );
-                    }
-                    match zoom {
-                        Some(zoom) => render_autotile_zoomed(
-                            dest,
-                            texture,
-                            raw,
-                            (screen_x, screen_y),
-                            (tile_size, view.autotile_frame),
-                            zoom,
-                        ),
-                        None => render_autotile(
-                            dest,
-                            texture,
-                            raw,
-                            screen_x,
-                            screen_y,
-                            tile_size,
-                            view.autotile_frame,
-                        ),
-                    }
-                }
+                let ground = need_ground_under_autotile.then_some(ground_source);
+                draw_autotile_cell(dest, view, (raw, slot), (screen_x, screen_y), ground, zoom);
             } else {
                 let source = tile_source_rect(raw, tile_size);
                 blit_tile(dest, view.texture, source, (screen_x, screen_y), zoom);
             }
         }
+    }
+}
+
+/// Whether a pass with `filter` has nothing to draw: an omitted grid has no tiles on any
+/// layer, and a set without star or triangle tiles has no tile for those passes.
+fn pass_draws_nothing(view: &TileMapView<'_>, filter: StarFilter) -> bool {
+    let tileset = view.tileset;
+    match filter {
+        _ if view.map.tiles.is_empty() => true,
+        StarFilter::StarChipsOnly => !tileset.has_star_tiles(),
+        StarFilter::TriangleChipsOnly => !tileset.has_triangle_tiles(),
+        StarFilter::StarOnly => !tileset.has_star_tiles() && !tileset.has_triangle_tiles(),
+        _ => false,
+    }
+}
+
+/// Whether the pass with `filter` draws the tile of chip `slot` at `cell` of layer
+/// `layer_index`.
+fn pass_accepts(
+    view: &TileMapView<'_>,
+    filter: StarFilter,
+    (layer_index, cell): (usize, usize),
+    slot: usize,
+) -> bool {
+    let above = view.tileset.is_drawn_above_characters(slot);
+    match filter {
+        StarFilter::NonStarOnly => !above,
+        StarFilter::StarOnly => above,
+        StarFilter::GroundPass => !above && !stopped_below(view, layer_index, cell),
+        StarFilter::AfterGroundPass => {
+            (above || stopped_below(view, layer_index, cell))
+                && !view.tileset.is_triangle_above(slot)
+        }
+        StarFilter::StarChipsOnly => view.tileset.is_star_above(slot),
+        StarFilter::TriangleChipsOnly => view.tileset.is_triangle_above(slot),
+    }
+}
+
+/// Draws the autotile `raw` (chip `slot`) at the camera-relative `screen`; on the ground
+/// (`ground`, the base tile's source), base tile 0 shows through its transparent pixels.
+fn draw_autotile_cell(
+    dest: &mut FrameBuffer,
+    view: &TileMapView<'_>,
+    (raw, slot): (u32, usize),
+    screen: (i32, i32),
+    ground: Option<Rect>,
+    zoom: Option<&ZoomedDraw>,
+) {
+    let tile_size = view.tile_size;
+    // Autotile slots are 1-based; their images are 0-based.
+    let Some(texture) = slot
+        .checked_sub(1)
+        .and_then(|index| view.autotile_textures.get(index))
+        .and_then(Option::as_ref)
+    else {
+        return;
+    };
+    if let Some(ground_source) = ground
+        && !autotile_covers_tile_opaquely(texture, raw, tile_size, view.autotile_frame)
+    {
+        blit_tile(dest, view.texture, ground_source, screen, zoom);
+    }
+    match zoom {
+        Some(zoom) => render_autotile_zoomed(
+            dest,
+            texture,
+            raw,
+            screen,
+            (tile_size, view.autotile_frame),
+            zoom,
+        ),
+        None => render_autotile(
+            dest,
+            texture,
+            raw,
+            screen.0,
+            screen.1,
+            tile_size,
+            view.autotile_frame,
+        ),
     }
 }
 

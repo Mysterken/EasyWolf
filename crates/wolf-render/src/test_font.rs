@@ -203,6 +203,30 @@ fn assemble_font(
 ) -> Vec<u8> {
     let be16 = |v: u16| v.to_be_bytes().to_vec();
     let glyph_count = u16::try_from(glyphs.len() + 1).unwrap();
+    let mut maxp = vec![0, 0, 0x50, 0];
+    maxp.extend(be16(glyph_count));
+    let mut hmtx = vec![0; 4]; // .notdef: advance 0
+    for glyph in glyphs {
+        hmtx.extend(be16(glyph.advance));
+        hmtx.extend(be16(100));
+    }
+    let mut tables = vec![
+        (*b"cmap", cmap_table(glyphs)),
+        (*b"head", head_table()),
+        (*b"hhea", hhea_table(ascent, glyph_count)),
+        (*b"hmtx", hmtx),
+        (*b"maxp", maxp),
+        (*b"name", name_table(name)),
+    ];
+    tables.extend(outlines);
+    tables.extend(extra);
+    tables.sort_by_key(|(tag, _)| *tag);
+    sfnt(version, &tables)
+}
+
+/// The `head` table: long `loca` offsets, 1000 units per em.
+fn head_table() -> Vec<u8> {
+    let be16 = |v: u16| v.to_be_bytes().to_vec();
     let mut head = vec![0, 1, 0, 0, 0, 1, 0, 0]; // version, revision
     head.extend([0; 4]); // checksum adjustment
     head.extend(0x5F0F_3CF5u32.to_be_bytes());
@@ -216,25 +240,25 @@ fn assemble_font(
     head.extend(be16(2)); // font direction hint
     head.extend(be16(1)); // long loca
     head.extend(be16(0)); // glyph data format
+    head
+}
 
+/// The `hhea` table of a font of `glyph_count` glyphs rising `ascent` units.
+fn hhea_table(ascent: i16, glyph_count: u16) -> Vec<u8> {
     let mut hhea = vec![0, 1, 0, 0];
     for v in [ascent, ascent - 1000, 0, 1000, 0, 0, 1000, 1, 0, 0] {
         hhea.extend(v.to_be_bytes());
     }
     hhea.extend([0; 8]); // reserved
-    hhea.extend(be16(0)); // metric data format
-    hhea.extend(be16(glyph_count)); // metrics for every glyph
+    hhea.extend(0u16.to_be_bytes()); // metric data format
+    hhea.extend(glyph_count.to_be_bytes()); // metrics for every glyph
+    hhea
+}
 
-    let mut maxp = vec![0, 0, 0x50, 0];
-    maxp.extend(be16(glyph_count));
-    let mut hmtx = vec![0; 4]; // .notdef: advance 0
-    for glyph in glyphs {
-        hmtx.extend(be16(glyph.advance));
-        hmtx.extend(be16(100));
-    }
-
-    // cmap: one format 12 group per character, as a Windows Unicode table.
-    // Groups must be sorted by character.
+/// The `cmap` table: one format 12 group per character, as a Windows Unicode table.
+/// Groups must be sorted by character.
+fn cmap_table(glyphs: &[TestGlyph]) -> Vec<u8> {
+    let be16 = |v: u16| v.to_be_bytes().to_vec();
     let mut sorted: Vec<_> = (1u32..).zip(glyphs).collect();
     sorted.sort_by_key(|(_, glyph)| glyph.c);
     let mut groups = Vec::new();
@@ -255,9 +279,13 @@ fn assemble_font(
     cmap.extend(0u32.to_be_bytes()); // language
     cmap.extend(group_count.to_be_bytes());
     cmap.extend(groups);
+    cmap
+}
 
-    // name: the family (ID 1), full name (4) and PostScript name (6), all
-    // the one UTF-16BE string.
+/// The `name` table: the family (ID 1), full name (4) and PostScript name (6), all the
+/// one UTF-16BE string.
+fn name_table(name: &str) -> Vec<u8> {
+    let be16 = |v: u16| v.to_be_bytes().to_vec();
     let utf16: Vec<u8> = name.encode_utf16().flat_map(u16::to_be_bytes).collect();
     let mut name_table = Vec::new();
     name_table.extend(be16(0));
@@ -276,18 +304,13 @@ fn assemble_font(
         }
     }
     name_table.extend(utf16);
+    name_table
+}
 
-    let mut tables = vec![
-        (*b"cmap", cmap),
-        (*b"head", head),
-        (*b"hhea", hhea),
-        (*b"hmtx", hmtx),
-        (*b"maxp", maxp),
-        (*b"name", name_table),
-    ];
-    tables.extend(outlines);
-    tables.extend(extra);
-    tables.sort_by_key(|(tag, _)| *tag);
+/// The sfnt of `version` holding `tables` (sorted by tag): the table directory, then each
+/// table padded to four bytes.
+fn sfnt(version: [u8; 4], tables: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
+    let be16 = |v: u16| v.to_be_bytes().to_vec();
     let count = u16::try_from(tables.len()).unwrap();
     let mut font = version.to_vec();
     font.extend(be16(count));
@@ -297,14 +320,14 @@ fn assemble_font(
     font.extend(be16(u16::try_from(entry_selector).unwrap()));
     font.extend(be16(count * 16 - u16::try_from(search_range).unwrap())); // range shift
     let mut offset = u32::from(12 + 16 * count);
-    for (tag, data) in &tables {
+    for (tag, data) in tables {
         font.extend(tag);
         font.extend(0u32.to_be_bytes()); // checksum, unchecked
         font.extend(offset.to_be_bytes());
         font.extend(u32::try_from(data.len()).unwrap().to_be_bytes());
         offset += u32::try_from(data.len().next_multiple_of(4)).unwrap();
     }
-    for (_, data) in &tables {
+    for (_, data) in tables {
         font.extend(data);
         while !font.len().is_multiple_of(4) {
             font.push(0);
