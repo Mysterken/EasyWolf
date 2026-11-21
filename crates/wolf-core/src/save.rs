@@ -1411,9 +1411,13 @@ impl NativeSave {
         Some(self.string_at(at.saturating_add(4), len))
     }
 
-    /// Overwrites the four bytes of number variable `var`; false, changing
+    /// Overwrites the four bytes of number variable `var`, or the system variable the state stream's
+    /// system block holds (`S[n]` of the audio, window and key repeat words and the like); false, changing
     /// nothing, when the save does not hold it.
     pub fn set_int(&mut self, var: i32, value: i32) -> bool {
+        if let VarRef::System(n) = VarRef::decode(var) {
+            return self.set_system_int(n, value);
+        }
         let Some(at) = self.int_offset(var) else {
             return false;
         };
@@ -1426,6 +1430,20 @@ impl NativeSave {
             return false;
         };
         *slot = value.to_le_bytes();
+        true
+    }
+
+    /// Writes system variable `n` into the state stream's system block and puts the stream
+    /// back; false, changing nothing, when the block does not hold `n`.
+    fn set_system_int(&mut self, n: u32, value: i32) -> bool {
+        let Ok(mut stream) = self.native_stream() else {
+            return false;
+        };
+        if !stream.system.set_system_variable(n, value) {
+            return false;
+        }
+        self.memo = ReadMemo::default();
+        self.state = stream.write();
         true
     }
 
