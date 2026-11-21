@@ -1,3 +1,18 @@
 # Proper names that doc comments may write without backticks; ".." keeps
 # clippy's defaults.
 doc-valid-idents = ["SoundFont", ".."]
+
+# Complexity and value-passing thresholds. The lints that read them are
+# `deny` in every crate's lib.rs / main.rs outside test code: `cognitive_complexity`,
+# `too_many_lines`, `excessive_nesting`, `large_types_passed_by_value`, `large_stack_arrays`;
+# `too_many_arguments` is in clippy's default set. tools/lint_complexity.py adds the file-size and
+# McCabe gates clippy lacks.
+cognitive-complexity-threshold = 25
+too-many-lines-threshold = 100
+too-many-arguments-threshold = 7
+# Six levels for now; the target is 4, reached in steps (5, then 4).
+excessive-nesting-threshold = 6
+# `large_types_passed_by_value` reads `pass-by-value-size-limit` (clippy has no
+# `large-type-threshold` key): a type of 256 bytes or more is passed by reference.
+pass-by-value-size-limit = 256
+array-size-threshold = 16384

@@ -7,8 +7,8 @@
 #   test-matrix     cargo test --workspace on Linux (Windows and macOS: cross-platform.yml, weekly)
 #   wasm-check      the core, host and web crates for wasm32-unknown-unknown
 #   android-check   the Android front end for aarch64-linux-android
-#   boundary-lint   tools/lint_boundaries.py, and the Python tool tests (the Kaitai schema tests
-#                   among them)
+#   boundary-lint   tools/lint_boundaries.py, tools/lint_complexity.py, and the Python tool tests
+#                   (the Kaitai schema tests among them)
 #   hygiene         `just lint-extra`: ruff (the Python tools), typos, shellcheck, actionlint and
 #                   zizmor (the workflows)
 #   deny            cargo-deny: licenses, advisories, bans and sources (deny.toml)
@@ -328,6 +328,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: python3 tools/lint_boundaries.py
+      - run: python3 tools/lint_complexity.py
       - name: Python tool tests
         run: |
           python3 -m pip install --quiet pyyaml
