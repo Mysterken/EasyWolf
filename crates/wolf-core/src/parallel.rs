@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::audio::SoundEffect;
+use crate::command_list::CommandList;
 use crate::common_event::{CommonEventDef, Trigger};
 use crate::interpreter::{
     ControlInput, EventInterpreter, EventWorld, InterpreterSignal, MAX_COMMANDS_PER_RESUME,
@@ -52,7 +53,7 @@ pub type RouteStarter<'a> = &'a mut dyn FnMut(&mut EventWorld);
 /// one call the run goes on without, as a loop of 201s must still end the tick.
 fn resume_run(
     run: &mut EventInterpreter,
-    input: ControlInput,
+    input: &ControlInput,
     world: &mut EventWorld,
     starter: Option<RouteStarter<'_>>,
 ) -> Option<InterpreterSignal> {
@@ -109,7 +110,7 @@ impl ParallelCommonEvents {
     /// prompts are ([`Self::choosing`], [`crate::EventRunner::shown_choices`]).
     pub fn tick(
         &mut self,
-        input: ControlInput,
+        input: &ControlInput,
         world: &mut EventWorld,
         map_id: u32,
     ) -> Option<InterpreterSignal> {
@@ -119,7 +120,7 @@ impl ParallelCommonEvents {
     /// [`Self::tick`], with `starter` starting the routes of command 201 as the command runs.
     pub fn tick_routes(
         &mut self,
-        input: ControlInput,
+        input: &ControlInput,
         world: &mut EventWorld,
         map_id: u32,
         mut starter: Option<RouteStarter<'_>>,
@@ -157,8 +158,10 @@ impl ParallelCommonEvents {
             }
             // A run with an open message resumes without presses (its window takes the
             // answer after the hero's input); a sibling still sees the press edge.
+            let spent;
             let run_input = if has_message_prompt(run) {
-                input.without_presses()
+                spent = input.without_presses();
+                &spent
             } else {
                 input
             };
@@ -200,7 +203,7 @@ impl ParallelCommonEvents {
 
     /// Answers the open prompts of the parallel common events with `input`
     /// ([`EventInterpreter::answer_prompt`]). True if one was answered.
-    pub fn answer_prompt(&mut self, input: ControlInput, world: &EventWorld) -> bool {
+    pub fn answer_prompt(&mut self, input: &ControlInput, world: &EventWorld) -> bool {
         let mut answered = false;
         for run in self.runs.values_mut().filter(|run| has_message_prompt(run)) {
             answered |= run.answer_prompt(input, world);
@@ -291,7 +294,7 @@ pub struct ParallelMapEvents {
     runs: BTreeMap<u32, (usize, EventInterpreter)>,
     /// The command list each run starts again with, one copy per event: a page that ends starts
     /// again on the next tick, and shares this list instead of copying the page's.
-    commands: BTreeMap<u32, Arc<Vec<EventCommand>>>,
+    commands: BTreeMap<u32, Arc<CommandList>>,
 }
 
 impl ParallelMapEvents {
@@ -319,7 +322,7 @@ impl ParallelMapEvents {
     pub fn tick(
         &mut self,
         pages: &[ParallelPage<'_>],
-        input: ControlInput,
+        input: &ControlInput,
         world: &mut EventWorld,
         map_id: u32,
     ) -> Option<InterpreterSignal> {
@@ -351,7 +354,7 @@ impl ParallelMapEvents {
     pub fn run_page(
         &mut self,
         page: &ParallelPage<'_>,
-        input: ControlInput,
+        input: &ControlInput,
         world: &mut EventWorld,
         map_id: u32,
     ) -> Option<InterpreterSignal> {
@@ -363,7 +366,7 @@ impl ParallelMapEvents {
     pub fn run_page_routes(
         &mut self,
         page: &ParallelPage<'_>,
-        input: ControlInput,
+        input: &ControlInput,
         world: &mut EventWorld,
         map_id: u32,
         starter: Option<RouteStarter<'_>>,
@@ -381,16 +384,18 @@ impl ParallelMapEvents {
             let shared = self
                 .commands
                 .entry(page.event_id)
-                .or_insert_with(|| Arc::new(page.commands.to_vec()));
-            if shared.as_slice() != page.commands {
-                *shared = Arc::new(page.commands.to_vec());
+                .or_insert_with(|| Arc::new(CommandList::from(page.commands)));
+            if shared.commands() != page.commands {
+                *shared = Arc::new(CommandList::from(page.commands));
             }
             run.start_shared(scope, Arc::clone(shared));
         }
         // A run with an open message resumes without presses (its window takes the answer
         // after the hero's input); a sibling still sees the press edge.
+        let spent;
         let input = if has_message_prompt(run) {
-            input.without_presses()
+            spent = input.without_presses();
+            &spent
         } else {
             input
         };
@@ -419,7 +424,7 @@ impl ParallelMapEvents {
 
     /// Answers the open prompts of the parallel pages with `input`
     /// ([`EventInterpreter::answer_prompt`]). True if one was answered.
-    pub fn answer_prompt(&mut self, input: ControlInput, world: &EventWorld) -> bool {
+    pub fn answer_prompt(&mut self, input: &ControlInput, world: &EventWorld) -> bool {
         let mut answered = false;
         for (_, run) in self
             .runs
@@ -510,7 +515,7 @@ mod tests {
 
     fn run_ticks(parallel: &mut ParallelCommonEvents, world: &mut EventWorld, ticks: u32) {
         for _ in 0..ticks {
-            parallel.tick(ControlInput::NONE, world, MAP);
+            parallel.tick(&ControlInput::NONE, world, MAP);
         }
     }
 
@@ -539,7 +544,7 @@ mod tests {
         );
         let mut world = world_with(&[init]);
         let mut parallel = ParallelCommonEvents::new();
-        parallel.tick(ControlInput::NONE, &mut world, MAP);
+        parallel.tick(&ControlInput::NONE, &mut world, MAP);
         assert_eq!(v(&world, 0), 1, "initialized on the first tick");
         run_ticks(&mut parallel, &mut world, 600);
         assert_eq!(v(&world, 0), 1, "C[99] kept between passes");
@@ -567,7 +572,7 @@ mod tests {
         // Pass 1 on tick 1, waits ticks 2-3, ends on tick 4; pass 2 on tick 5.
         let counts: Vec<i32> = (0..9)
             .map(|_| {
-                parallel.tick(ControlInput::NONE, &mut world, MAP);
+                parallel.tick(&ControlInput::NONE, &mut world, MAP);
                 v(&world, 0)
             })
             .collect();
@@ -605,7 +610,7 @@ mod tests {
         let mut caller = EventInterpreter::new();
         caller.start(trigger_scope(MAP), &[command(210, &[500_039, 1, 1])]);
         assert_eq!(
-            caller.resume(ControlInput::NONE, &mut world),
+            caller.resume(&ControlInput::NONE, &mut world),
             Some(InterpreterSignal::Completed)
         );
         assert_eq!(v(&world, 0), 0, "the call only switches it on");
@@ -681,7 +686,7 @@ mod tests {
         let scope = trigger_scope(MAP);
         world.variables.set_int(scope, 2_000_003, 1);
         let mut parallel = ParallelCommonEvents::new();
-        parallel.tick(ControlInput::NONE, &mut world, MAP);
+        parallel.tick(&ControlInput::NONE, &mut world, MAP);
         assert_eq!(v(&world, 0), 1);
         assert!(parallel.is_running(215), "waiting a frame");
         world.variables.set_int(scope, 2_000_003, 0);
@@ -690,7 +695,7 @@ mod tests {
         assert_eq!((v(&world, 0), v(&world, 1)), (1, 0), "no command ran");
         // It starts over, from its first command, when the condition holds.
         world.variables.set_int(scope, 2_000_003, 1);
-        parallel.tick(ControlInput::NONE, &mut world, MAP);
+        parallel.tick(&ControlInput::NONE, &mut world, MAP);
         assert_eq!(v(&world, 0), 2);
     }
 
@@ -731,7 +736,7 @@ mod tests {
         );
         world.saves = crate::save::Saves::new(std::rc::Rc::new(memory));
         let mut parallel = ParallelCommonEvents::new();
-        let signal = parallel.tick(ControlInput::NONE, &mut world, MAP);
+        let signal = parallel.tick(&ControlInput::NONE, &mut world, MAP);
         assert!(matches!(signal, Some(InterpreterSignal::GameLoaded { .. })));
         assert_eq!(v(&world, 0), 0, "the load ended its event");
         assert_eq!(v(&world, 1), 0, "the later event did not run");

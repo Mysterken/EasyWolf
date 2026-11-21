@@ -10,7 +10,7 @@ fn operate(initial: i32, a: i32, b: i32, flags: i32) -> i32 {
     vars.variables.set_int(SCOPE, 2_000_001, 6);
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &[command(121, &[1_100_000, a, b, flags])]);
-    interpreter.resume(NONE, &mut vars);
+    interpreter.resume(&NONE, &mut vars);
     vars.variables.get_int(SCOPE, 1_100_000)
 }
 
@@ -182,7 +182,7 @@ fn undecoded_variable_operations_change_nothing() {
     let odd = command(121, &[1_100_000, 5, 0, 0x10000]);
     let negative = command(121, &[1_100_000, 5, 0, 0x10000, -1]);
     interpreter.start(SCOPE, &[odd, negative, command(121, &[1_600_000, 5, 0, 0])]);
-    interpreter.resume(NONE, &mut vars);
+    interpreter.resume(&NONE, &mut vars);
     // Only the frame's command count moved (one per command and one
     // for the list end).
     assert_eq!(vars.variables.frame_commands, 5);
@@ -199,7 +199,7 @@ fn string_operations_assign_literals() {
         ..command(122, &[3_000_000, 0, 0])
     };
     let (mut interpreter, mut vars) = run(&[set]);
-    interpreter.resume(NONE, &mut vars);
+    interpreter.resume(&NONE, &mut vars);
     assert_eq!(vars.variables.string(0), "Eat here (Learn a skill)");
     let clear = EventCommand {
         str_args: text(""),
@@ -210,7 +210,7 @@ fn string_operations_assign_literals() {
         ..command(122, &[3_000_000, 256])
     };
     interpreter.start(SCOPE, &[clear, append("x"), append("y")]);
-    interpreter.resume(NONE, &mut vars);
+    interpreter.resume(&NONE, &mut vars);
     assert_eq!(vars.variables.string(0), "xy");
 }
 
@@ -227,7 +227,7 @@ fn sys_s_text_code_expands_system_strings_with_the_default_key_names() {
         ..command(122, &[3_000_000, 0, 0])
     };
     let (mut interpreter, mut vars) = run(&[set]);
-    interpreter.resume(NONE, &mut vars);
+    interpreter.resume(&NONE, &mut vars);
     assert_eq!(vars.variables.string(0), "A:SPACE B:ESC C:S D:");
     // A stored binding wins over the default.
     vars.variables.set_system_string(1, "Enter".to_owned());
@@ -236,7 +236,7 @@ fn sys_s_text_code_expands_system_strings_with_the_default_key_names() {
         ..command(122, &[3_000_000, 0, 0])
     };
     interpreter.start(SCOPE, &[set]);
-    interpreter.resume(NONE, &mut vars);
+    interpreter.resume(&NONE, &mut vars);
     assert_eq!(vars.variables.string(0), "Enter");
 }
 
@@ -248,7 +248,7 @@ fn a_source_two_that_names_no_string_variable_writes_the_error_text() {
     world.variables.set_int(SCOPE, 1_600_023, 100);
     world.variables.set_string(3_000_000, "old");
     assert_eq!(
-        interpreter.resume(NONE, &mut world),
+        interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::Completed)
     );
     assert_eq!(world.variables.string(0), "<<\"ERROR\">>");
@@ -263,9 +263,9 @@ fn system_string_68_mirrors_the_input_box_while_it_runs() {
     world.variables.set_string(3_000_000, "Ed");
     world.text_input.set_typed("ignored: no input open");
     assert_eq!(world.text_input.typed(), "");
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     assert_eq!(world.text_input.typed(), "Ed", "the initial text (0x2000)");
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     let sys68 = |world: &EventWorld| {
         world
             .variables
@@ -274,12 +274,12 @@ fn system_string_68_mirrors_the_input_box_while_it_runs() {
     };
     assert_eq!(sys68(&world), "Ed");
     world.text_input.set_typed("Edy");
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     assert_eq!(sys68(&world), "Edy");
     world
         .text_input
         .answer(TextInputAnswer::Entered("Edy".to_owned()));
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     assert_eq!(world.variables.string(0), "Edy");
     assert_eq!(sys68(&world), "Edy");
 }
@@ -308,7 +308,7 @@ fn special_commands_answer_into_strings_and_numbers() {
         vec![],
     )]);
     world.map_event_names = vec![(19, "Taiga".to_owned())];
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     assert_eq!(world.variables.string(0), "126");
     assert_eq!(world.variables.get_int(SCOPE, 2_000_000), 126, "atoi");
     assert_eq!(world.variables.string(1), "19");
@@ -383,7 +383,7 @@ fn find_path_dir_answers_through_command_122() {
         ask(3_000_003, "<<XY_FIND_PATH_DIR8/SX=0/SY=0/EX=1/EY=1>>"),
     ]);
     world.map_info = find_path_map();
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     // No mover: the NPC is ignored and the way is straight.
     assert_eq!(world.variables.string(0), "6");
     // The hero walks around the NPC on (3, 1) and still arrives.
@@ -431,7 +431,7 @@ fn find_path_dir_stores_its_path_in_the_xy_array_it_names() {
         ),
     ]);
     world.map_info = find_path_map();
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     // The answers are the usual ones.
     assert_eq!(world.variables.string(0), "1,1/2,1/3,1/END");
     assert_eq!(world.variables.string(1), "66/END");
@@ -472,7 +472,7 @@ fn folder_listings_join_the_names_and_flag_missing_folders() {
     for dest in 0..6 {
         world.variables.set_string(3_000_000 + dest, "stale");
     }
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     assert_eq!(world.variables.string(0), "a.sav\nb.sav");
     assert_eq!(world.variables.string(1), "a.sav\nb.sav");
     assert_eq!(world.variables.string(2), "");
@@ -483,7 +483,7 @@ fn folder_listings_join_the_names_and_flag_missing_folders() {
 
     // Without a host nothing can be listed.
     let (mut interpreter, mut world) = run(&commands[..1]);
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     assert_eq!(world.variables.string(0), "<<ERROR>>");
 }
 
@@ -593,7 +593,7 @@ fn string_operations_copy_string_variables() {
     let call = command(210, &[500_182, 0x10, 3_000_002]);
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &[call]);
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     let cself = world.common_selves.get(182).unwrap();
     assert_eq!(cself.string(9), "Wolfarl attacks");
     assert_eq!(cself.string(8), "BGM/Battle.mid!");
@@ -1039,7 +1039,7 @@ fn key_polls_read_held_keys() {
     ] {
         interpreter.start(SCOPE, &poll);
         assert_eq!(
-            interpreter.resume(input, &mut world),
+            interpreter.resume(&input, &mut world),
             Some(InterpreterSignal::Completed),
             "a poll never waits"
         );
@@ -1062,7 +1062,7 @@ fn key_waits_block_until_a_masked_key_is_pressed() {
     let mut interpreter = EventInterpreter::new();
     let call = command(210, &[500_030, 0x0100_0000, 2_000_000]);
     interpreter.start(SCOPE, &[call, message("after")]);
-    assert_eq!(interpreter.resume(NONE, &mut world), None);
+    assert_eq!(interpreter.resume(&NONE, &mut world), None);
     assert!(interpreter.is_waiting_for_key());
     // Held from before, other keys, and keys outside the mask: no.
     let still = [
@@ -1071,22 +1071,22 @@ fn key_waits_block_until_a_masked_key_is_pressed() {
         ControlInput::press(keys(|k| k.sub = true)),
     ];
     for input in still {
-        assert_eq!(interpreter.resume(input, &mut world), None, "{input:?}");
+        assert_eq!(interpreter.resume(&input, &mut world), None, "{input:?}");
     }
     // The press answers it and the turn ends there; the
     // event goes on next frame.
     let cancel = ControlInput::press(keys(|k| k.cancel = true));
-    assert_eq!(interpreter.resume(cancel, &mut world), None);
+    assert_eq!(interpreter.resume(&cancel, &mut world), None);
     assert!(!interpreter.is_waiting_for_key());
-    assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("after"));
     assert_eq!(world.variables.get_int(SCOPE, 2_000_000), 11);
     // Pressed on the command's own frame, the key answers at once, and
     // the turn ends all the same.
     let (mut interpreter, mut world) = run(&[command(123, &[2_000_001, 176]), message("after")]);
-    assert_eq!(interpreter.resume(cancel, &mut world), None);
+    assert_eq!(interpreter.resume(&cancel, &mut world), None);
     assert!(!interpreter.is_waiting_for_key());
     assert_eq!(world.variables.get_int(SCOPE, 2_000_001), 11);
-    assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("after"));
 }
 
 #[test]
@@ -1099,15 +1099,15 @@ fn a_press_is_spent_once() {
         message("after"),
     ];
     let (mut interpreter, mut world) = run(&commands);
-    assert_eq!(interpreter.resume(NONE, &mut world), shown("Pausing"));
-    assert_eq!(interpreter.resume(ControlInput::CONFIRM, &mut world), None);
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("Pausing"));
+    assert_eq!(interpreter.resume(&ControlInput::CONFIRM, &mut world), None);
     assert!(interpreter.is_waiting_for_key());
     let held_confirm = held(keys(|k| k.action = true));
-    assert_eq!(interpreter.resume(held_confirm, &mut world), None);
+    assert_eq!(interpreter.resume(&held_confirm, &mut world), None);
     assert!(interpreter.is_waiting_for_key());
-    assert_eq!(interpreter.resume(ControlInput::CONFIRM, &mut world), None);
+    assert_eq!(interpreter.resume(&ControlInput::CONFIRM, &mut world), None);
     assert_eq!(world.variables.get_int(SCOPE, 2_000_001), 10);
-    assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("after"));
 }
 
 /// Confirm held on a tick where system variable 59 makes it repeat.
@@ -1128,21 +1128,21 @@ fn key_wait_held_key_does_not_skip_subsequent_wait() {
         message("after"),
     ];
     let (mut interpreter, mut world) = run(&commands);
-    assert_eq!(interpreter.resume(NONE, &mut world), None);
-    assert_eq!(interpreter.resume(ControlInput::CONFIRM, &mut world), None);
+    assert_eq!(interpreter.resume(&NONE, &mut world), None);
+    assert_eq!(interpreter.resume(&ControlInput::CONFIRM, &mut world), None);
     assert_eq!(world.variables.get_int(SCOPE, 2_000_001), 10);
     for _ in 0..4 {
-        assert_eq!(interpreter.resume(repeating_confirm(), &mut world), None);
+        assert_eq!(interpreter.resume(&repeating_confirm(), &mut world), None);
         assert!(interpreter.is_waiting_for_key());
         assert_eq!(world.variables.get_int(SCOPE, 2_000_002), 0);
     }
     // Let go, and the next press answers the second wait.
-    assert_eq!(interpreter.resume(NONE, &mut world), None);
+    assert_eq!(interpreter.resume(&NONE, &mut world), None);
     assert!(interpreter.is_waiting_for_key());
-    assert_eq!(interpreter.resume(ControlInput::CONFIRM, &mut world), None);
+    assert_eq!(interpreter.resume(&ControlInput::CONFIRM, &mut world), None);
     assert!(!interpreter.is_waiting_for_key());
     assert_eq!(world.variables.get_int(SCOPE, 2_000_002), 10);
-    assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("after"));
 }
 
 #[test]
@@ -1155,9 +1155,9 @@ fn key_wait_held_key_does_not_answer_a_wait_that_starts_later() {
         command(123, &[2_000_002, 176]),
     ];
     let (mut interpreter, mut world) = run(&commands);
-    assert_eq!(interpreter.resume(NONE, &mut world), None);
-    assert_eq!(interpreter.resume(ControlInput::CONFIRM, &mut world), None);
-    assert_eq!(interpreter.resume(repeating_confirm(), &mut world), None);
+    assert_eq!(interpreter.resume(&NONE, &mut world), None);
+    assert_eq!(interpreter.resume(&ControlInput::CONFIRM, &mut world), None);
+    assert_eq!(interpreter.resume(&repeating_confirm(), &mut world), None);
     assert_eq!(world.variables.get_int(SCOPE, 2_000_003), 1);
     assert!(interpreter.is_waiting_for_key());
     let mut both = held(keys(|k| {
@@ -1166,7 +1166,7 @@ fn key_wait_held_key_does_not_answer_a_wait_that_starts_later() {
     }));
     both.wait.confirm = true;
     both.pressed.cancel = true;
-    assert_eq!(interpreter.resume(both, &mut world), None);
+    assert_eq!(interpreter.resume(&both, &mut world), None);
     assert!(!interpreter.is_waiting_for_key());
     assert_eq!(world.variables.get_int(SCOPE, 2_000_002), 11);
 }
@@ -1178,12 +1178,12 @@ fn key_wait_consumes_press_edge() {
     let poll_pressed = command(123, &[2_000_002, 0x2_0010]);
     let commands = [command(123, &[2_000_001, 176]), poll_pressed];
     let (mut interpreter, mut world) = run(&commands);
-    assert_eq!(interpreter.resume(NONE, &mut world), None);
-    assert_eq!(interpreter.resume(ControlInput::CONFIRM, &mut world), None);
+    assert_eq!(interpreter.resume(&NONE, &mut world), None);
+    assert_eq!(interpreter.resume(&ControlInput::CONFIRM, &mut world), None);
     assert_eq!(world.variables.get_int(SCOPE, 2_000_001), 10);
     assert_eq!(world.variables.get_int(SCOPE, 2_000_002), 0);
     assert_eq!(
-        interpreter.resume(held(keys(|k| k.action = true)), &mut world),
+        interpreter.resume(&held(keys(|k| k.action = true)), &mut world),
         Some(InterpreterSignal::Completed)
     );
     assert_eq!(world.variables.get_int(SCOPE, 2_000_002), 0);
@@ -1202,7 +1202,7 @@ fn a_wait_on_one_named_keyboard_key_answers_every_pass_while_it_is_held() {
     let (mut interpreter, mut world) = run(&commands);
     let held_a = held(keys(|k| k.keys.set(0x1E, true)));
     for _ in 0..4 {
-        interpreter.resume(held_a, &mut world);
+        interpreter.resume(&held_a, &mut world);
     }
     for dest in [2_000_001, 2_000_002, 2_000_003] {
         assert_eq!(world.variables.get_int(SCOPE, dest), 130, "{dest}");
@@ -1235,7 +1235,7 @@ fn events_and_random_references_draw_from_one_generator() {
                 command(121, &[2_000_002, 0, 999_999, 0x6000]),
             ],
         );
-        interpreter.resume(NONE, &mut world);
+        interpreter.resume(&NONE, &mut world);
         let at = |n| world.variables.get_int(SCOPE, 2_000_000 + n);
         (at(0), at(1), at(2), world.variables.get_int(SCOPE, SEED))
     };
@@ -1266,7 +1266,7 @@ fn events_and_random_references_draw_from_one_generator() {
             command(121, &[2_000_000, 0, 999_999, 0x6000]),
         ],
     );
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     let mut expected = SeededRandom::new(0);
     expected.set_seed(77);
     assert_eq!(
@@ -1286,7 +1286,7 @@ fn random_operations_roll_inside_the_range() {
         world.variables.set_int(SCOPE, 2_000_000, 1_000);
         let mut interpreter = EventInterpreter::new();
         interpreter.start(SCOPE, &[command(121, &[2_000_000, a, b, flags])]);
-        interpreter.resume(NONE, &mut world);
+        interpreter.resume(&NONE, &mut world);
         world.variables.get_int(SCOPE, 2_000_000)
     };
     let groups: Vec<i32> = (0..300).map(|seed| roll(1, 3, 0x6000, seed)).collect();
@@ -1477,7 +1477,7 @@ fn info_converts_a_screen_point_to_a_tile_with_the_wide_sub_mode_field() {
     ];
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &commands);
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     let values: Vec<i32> = (0..6)
         .map(|i| world.variables.get_int(SCOPE, 2_000_000 + i))
         .collect();
@@ -1501,7 +1501,7 @@ fn info_converts_a_tile_to_its_screen_centre() {
     ];
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &commands);
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     let values: Vec<i32> = (0..4)
         .map(|i| world.variables.get_int(SCOPE, 2_000_000 + i))
         .collect();
@@ -1526,7 +1526,7 @@ fn info_conversions_follow_the_map_zoom() {
     ];
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &commands);
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     let values: Vec<i32> = (0..4)
         .map(|i| world.variables.get_int(SCOPE, 2_000_000 + i))
         .collect();
@@ -1614,7 +1614,7 @@ fn info_reads_the_caller_and_common_event() {
     let scope = wolf_core::parallel::trigger_scope(3);
     let mut interpreter = EventInterpreter::new();
     interpreter.start(scope, &body);
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     let v = |n| world.variables.get_int(scope, 2_000_000 + n);
     assert_eq!((v(0), v(1), v(2)), (-1, -1, -1));
 }
@@ -1749,7 +1749,7 @@ fn load_file_of_a_missing_file_stores_no_file() {
     ]);
     world.strings = StringServices::new(Rc::new(host));
     world.variables.set_string(3_000_000, "stale");
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     assert_eq!(world.variables.string(0), "<NoFile>");
     assert_eq!(world.variables.string(1), "a\u{1}\u{2}\u{f}b");
 }

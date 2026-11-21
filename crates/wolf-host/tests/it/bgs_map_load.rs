@@ -91,7 +91,7 @@ fn session(magic: u16, saves: Option<Rc<MemorySaves>>) -> (EngineHost, Rc<Memory
         files.insert(&format!("MapData/Map{id:03}.mps"), map_file(10, 8, &[]));
     }
     let (mut host, own_saves) = support::native_host_as(files, magic);
-    host.events.world.databases.system = Some(system_database());
+    host.events.world.databases.system = Some(system_database().into());
     host.set_audio(Box::new(RecordingAudio::new()));
     let saves = saves.unwrap_or(own_saves);
     host.set_save_files(saves.clone());
@@ -240,12 +240,8 @@ fn database_with_columns(rows: &[(i32, i32)]) -> WolfDatabase {
 fn a_transfer_resets_passability_and_applies_the_maps_music_columns() {
     let (mut host, _) = session(support::NATIVE_MAGIC, None);
     // Map IDs 0 (unused), START, SILENT, KEEPING: (BGM, BGS) columns.
-    host.events.world.databases.system = Some(database_with_columns(&[
-        (-2, -2),
-        (-2, -2),
-        (-1, -1),
-        (-2, -2),
-    ]));
+    host.events.world.databases.system =
+        Some(database_with_columns(&[(-2, -2), (-2, -2), (-1, -1), (-2, -2)]).into());
     support::fire(&mut host, &[play_bgm(HUM, 70), play(HUM, 60, 0)]);
     support::run(&mut host, 30);
     let baseline = host.tileset.passability_flags.clone();

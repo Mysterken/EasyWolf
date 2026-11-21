@@ -45,9 +45,66 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-# The software rasteriser is the per-frame hot loop: it keeps full vectorization, unrolling and
-# inlining while the rest of the workspace stays size-optimized.
+# The per-frame and per-byte hot loops keep full vectorization, unrolling and inlining: the software
+# rasteriser, the event VM and collision (wolf-core), the archive and format decoders (wolf-parsers),
+# the host (video decoding, audio mixing), the MIDI synthesizer and the audio, image and deflate
+# decoders. Everything else, the Slint UI (wolf-ui, slint) and the packer above all, stays
+# size-optimized.
 [profile.release.package.wolf-render]
+opt-level = 3
+
+[profile.release.package.wolf-core]
+opt-level = 3
+
+[profile.release.package.wolf-parsers]
+opt-level = 3
+
+[profile.release.package.wolf-host]
+opt-level = 3
+
+[profile.release.package.rustysynth]
+opt-level = 3
+
+[profile.release.package.miniz_oxide]
+opt-level = 3
+
+[profile.release.package.image]
+opt-level = 3
+
+[profile.release.package.png]
+opt-level = 3
+
+[profile.release.package.fdeflate]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package.lz4_flex]
+opt-level = 3
+
+[profile.release.package.symphonia]
+opt-level = 3
+
+[profile.release.package.symphonia-core]
+opt-level = 3
+
+[profile.release.package.symphonia-bundle-mp3]
+opt-level = 3
+
+[profile.release.package.symphonia-codec-vorbis]
+opt-level = 3
+
+[profile.release.package.symphonia-codec-pcm]
+opt-level = 3
+
+[profile.release.package.symphonia-format-ogg]
+opt-level = 3
+
+[profile.release.package.symphonia-format-riff]
+opt-level = 3
+
+[profile.release.package.ogg]
 opt-level = 3
 
 # The verification tools (`just audit-corpus`, `just audit-mem`) are optimized for speed and keep

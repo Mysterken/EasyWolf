@@ -57,6 +57,7 @@ use crate::picture::{
 use crate::save_pictures;
 use crate::screen::{MapZoom, ScreenTone};
 use crate::text_codes::expand;
+use crate::var_table::VarTable;
 use crate::variables::{
     COMMON_SELF_COUNT, COMMON_SELF_STRINGS, CommonSelves, DbRef, EventScope, SELF_VARIABLE_COUNT,
     VarRef, VariableStore,
@@ -1340,7 +1341,9 @@ impl NativeSave {
     pub fn parse_variables(&self) -> Result<(VariableStore, CommonSelves), SaveError> {
         let layout = self.variable_layout()?;
         let mut variables = VariableStore::new();
-        variables.self_vars.clone_from(&layout.map_selves);
+        variables
+            .self_vars
+            .extend(layout.map_selves.iter().map(|(&key, &vars)| (key, vars)));
         for (b, &(start, len)) in (0u32..).zip(&layout.banks) {
             // `walk_variables` keeps every bank within `BANK_SIZE`.
             for i in 0..u32::try_from(len).unwrap_or(BANK_SIZE) {
@@ -2609,21 +2612,21 @@ impl Writer {
         self.0.extend_from_slice(text.as_bytes());
     }
 
-    fn ints(&mut self, map: &HashMap<u32, i32>) {
+    fn ints(&mut self, map: &VarTable<i32>) {
         let mut entries: Vec<_> = map.iter().collect();
         entries.sort_unstable();
         self.count(entries.len());
-        for (&key, &value) in entries {
+        for (key, &value) in entries {
             self.u32(key);
             self.i32(value);
         }
     }
 
-    fn strings(&mut self, map: &HashMap<u32, String>) {
+    fn strings(&mut self, map: &VarTable<String>) {
         let mut entries: Vec<_> = map.iter().collect();
         entries.sort_unstable();
         self.count(entries.len());
-        for (&key, value) in entries {
+        for (key, value) in entries {
             self.u32(key);
             self.string(value);
         }
@@ -2702,13 +2705,13 @@ impl Reader<'_> {
         String::from_utf8(self.take(len)?.to_vec()).ok()
     }
 
-    fn ints(&mut self) -> Option<HashMap<u32, i32>> {
+    fn ints(&mut self) -> Option<VarTable<i32>> {
         (0..self.u32()?)
             .map(|_| Some((self.u32()?, self.i32()?)))
             .collect()
     }
 
-    fn strings(&mut self) -> Option<HashMap<u32, String>> {
+    fn strings(&mut self) -> Option<VarTable<String>> {
         (0..self.u32()?)
             .map(|_| Some((self.u32()?, self.string()?)))
             .collect()

@@ -355,7 +355,7 @@ fn run_vector(
     let mut input = ControlInput::NONE;
     while run.ticks < ticks {
         run.ticks += 1;
-        let signal = interpreter.resume(input, world);
+        let signal = interpreter.resume(&input, world);
         run.max_depth = run.max_depth.max(interpreter.call_depth());
         let before = std::mem::replace(&mut run.commands, interpreter.executed());
         // The interpreter cuts a turn at this many commands: the event spins.
@@ -711,7 +711,7 @@ mod tests {
         CommonEventDef {
             id,
             name: format!("event {id}"),
-            commands: Arc::new(commands),
+            commands: Arc::new(commands.into()),
             default_numbers: [0; MAX_NUMBER_ARGS],
             return_index: None,
             trigger: Trigger::CallOnly,
@@ -849,7 +849,7 @@ mod tests {
                 arg_num_count: 0,
                 arg_str_count: 0,
                 name: wolf_parsers::WolfString::new("recurse"),
-                commands: raw.commands.as_ref().clone(),
+                commands: raw.commands.to_vec(),
                 description: wolf_parsers::WolfString::default(),
                 memo: wolf_parsers::WolfString::default(),
                 arg_names: Vec::new(),

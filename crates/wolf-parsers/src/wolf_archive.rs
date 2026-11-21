@@ -57,6 +57,8 @@ use thiserror::Error;
 use crate::byte_source::ByteSource;
 use crate::protection;
 
+#[cfg(test)]
+mod codec_tests;
 #[cfg(feature = "default-framing")]
 mod framing_defaults;
 mod key_config;
@@ -965,41 +967,68 @@ impl<'a> LsbBitReader<'a> {
         }
         Ok(bit)
     }
+
+    /// The next [`HUFFMAN_TABLE_BITS`] bits, the first read in bit 0, without reading them;
+    /// `None` when fewer than two bytes are left (the caller reads bit by bit there).
+    fn peek_table_bits(&self) -> Option<u16> {
+        let low = *self.data.get(self.byte_idx)?;
+        let high = *self.data.get(self.byte_idx.checked_add(1)?)?;
+        let window = u16::from_le_bytes([low, high]);
+        Some(window.checked_shr(u32::from(self.bit_idx))? & HUFFMAN_TABLE_MASK)
+    }
+
+    /// Moves past `count` bits (at most [`HUFFMAN_TABLE_BITS`], all of them there).
+    fn skip(&mut self, count: u8) {
+        let bits = self.bit_idx.saturating_add(count);
+        self.byte_idx = self.byte_idx.saturating_add(usize::from(bits >> 3));
+        self.bit_idx = bits & 7;
+    }
 }
 
 const HUFFMAN_LEAVES: usize = 256;
 const HUFFMAN_NODES: usize = 511;
 const HUFFMAN_ROOT: usize = HUFFMAN_NODES - 1;
 
-#[derive(Clone, Copy)]
-struct HuffmanNode {
-    weight: u64,
-    parent: Option<usize>,
-    child: [usize; 2],
+/// The 511-node tree, one array per field (5,110 bytes): a weight sums at most 256 weights
+/// below 2^16 (under 2^25), and a node index is below 511.
+struct HuffmanTree {
+    weight: [u32; HUFFMAN_NODES],
+    /// [`NO_PARENT`] until the node is merged.
+    parent: [u16; HUFFMAN_NODES],
+    /// The children of a merged node (0 takes the first); `[0, 0]` for a leaf.
+    child: [[u16; 2]; HUFFMAN_NODES],
 }
 
+/// A node not merged yet.
+const NO_PARENT: u16 = u16::MAX;
+
+/// Payload bits the first-level decode table reads at once.
+const HUFFMAN_TABLE_BITS: u8 = 9;
+const HUFFMAN_TABLE_MASK: u16 = (1 << HUFFMAN_TABLE_BITS) - 1;
+const HUFFMAN_TABLE_LEN: usize = 1 << HUFFMAN_TABLE_BITS;
+
 /// Builds the 511-node tree. Ties go to the lower node index.
-fn build_huffman_tree(weights: &[u16; HUFFMAN_LEAVES]) -> [HuffmanNode; HUFFMAN_NODES] {
-    let blank = HuffmanNode {
-        weight: 0,
-        parent: None,
-        child: [0, 0],
+fn build_huffman_tree(weights: &[u16; HUFFMAN_LEAVES]) -> HuffmanTree {
+    let mut tree = HuffmanTree {
+        weight: [0; HUFFMAN_NODES],
+        parent: [NO_PARENT; HUFFMAN_NODES],
+        child: [[0, 0]; HUFFMAN_NODES],
     };
-    let mut nodes = [blank; HUFFMAN_NODES];
-    for (node, &weight) in nodes.iter_mut().zip(weights) {
-        node.weight = u64::from(weight);
+    for (node, &weight) in tree.weight.iter_mut().zip(weights) {
+        *node = u32::from(weight);
     }
-    for node_num in HUFFMAN_LEAVES..HUFFMAN_NODES {
+    for (node_num, id) in (HUFFMAN_LEAVES..HUFFMAN_NODES).zip(256_u16..) {
         // The two lightest nodes still without a parent, as (index, weight).
-        let mut min1: Option<(usize, u64)> = None;
-        let mut min2: Option<(usize, u64)> = None;
-        let free = nodes
+        let mut min1: Option<(u16, u32)> = None;
+        let mut min2: Option<(u16, u32)> = None;
+        let free = tree
+            .weight
             .iter()
-            .enumerate()
+            .zip(&tree.parent)
+            .zip(0_u16..)
             .take(node_num)
-            .filter(|(_, node)| node.parent.is_none());
-        for (idx, node) in free {
-            let weight = node.weight;
+            .filter(|&((_, &parent), _)| parent == NO_PARENT);
+        for ((&weight, _), idx) in free {
             if min1.is_none_or(|(_, w)| w > weight) {
                 min2 = min1;
                 min1 = Some((idx, weight));
@@ -1011,19 +1040,52 @@ fn build_huffman_tree(weights: &[u16; HUFFMAN_LEAVES]) -> [HuffmanNode; HUFFMAN_
         let (Some((a, weight_a)), Some((b, weight_b))) = (min1, min2) else {
             break;
         };
-        if let Some(node) = nodes.get_mut(node_num) {
-            // At most 256 weights below 2^16 sum to far less than 2^64.
-            node.weight = weight_a.saturating_add(weight_b);
-            node.child = [a, b];
+        if let (Some(weight), Some(child)) =
+            (tree.weight.get_mut(node_num), tree.child.get_mut(node_num))
+        {
+            // At most 256 weights below 2^16 sum to far less than 2^32.
+            *weight = weight_a.saturating_add(weight_b);
+            *child = [a, b];
         }
         for child in [a, b] {
-            if let Some(node) = nodes.get_mut(child) {
-                node.parent = Some(node_num);
+            if let Some(parent) = tree.parent.get_mut(usize::from(child)) {
+                *parent = id;
             }
         }
     }
-    nodes
+    tree
 }
+
+/// What the first [`HUFFMAN_TABLE_BITS`] payload bits of a symbol lead to.
+#[derive(Clone, Copy)]
+struct TableEntry {
+    /// The leaf (the byte) reached, or the inner node the walk goes on from.
+    node: u16,
+    /// The bits the walk took to get there.
+    bits: u8,
+}
+
+/// The tree walk of every [`HUFFMAN_TABLE_BITS`]-bit pattern (the first bit read in bit 0):
+/// the leaf it ends on and the bits that took, or the node it stands on after all of them.
+fn huffman_table(tree: &HuffmanTree) -> Result<[TableEntry; HUFFMAN_TABLE_LEN], WolfArchiveError> {
+    let mut table = [TableEntry { node: 0, bits: 0 }; HUFFMAN_TABLE_LEN];
+    for (entry, pattern) in table.iter_mut().zip(0_u16..) {
+        let mut node = u16::try_from(HUFFMAN_ROOT).unwrap_or(u16::MAX);
+        let mut bits = 0;
+        while bits < HUFFMAN_TABLE_BITS && usize::from(node) >= HUFFMAN_LEAVES {
+            let [zero, one] = *tree.child.get(usize::from(node)).ok_or(HUFFMAN_TREE)?;
+            let bit = pattern.checked_shr(u32::from(bits)).unwrap_or(0) & 1;
+            node = if bit == 1 { one } else { zero };
+            bits = bits.saturating_add(1);
+        }
+        *entry = TableEntry { node, bits };
+    }
+    Ok(table)
+}
+
+/// A tree walk that left the table.
+const HUFFMAN_TREE: WolfArchiveError =
+    WolfArchiveError::InvalidHuffmanStream("tree walk left the table");
 
 /// Decodes one Huffman stream (MSB header with sizes and weights, then an
 /// LSB-first payload).
@@ -1064,30 +1126,39 @@ fn huffman_decode(src: &[u8]) -> Result<Vec<u8>, WolfArchiveError> {
             "declared size exceeds the payload",
         ))?;
 
-    let nodes = build_huffman_tree(&weights);
+    let tree = build_huffman_tree(&weights);
+    let table = huffman_table(&tree)?;
     let mut bits = LsbBitReader::new(payload);
     let mut out = Vec::new();
     reserve(&mut out, orig_size, "Huffman output")?;
     for _ in 0..orig_size {
-        out.push(decode_symbol(&nodes, &mut bits)?);
+        out.push(decode_symbol(&tree, &table, &mut bits)?);
     }
     Ok(out)
 }
 
 /// Walks the tree from the root to a leaf, one payload bit per step (0 takes
-/// the first child, 1 the second); the leaf is the decoded byte.
+/// the first child, 1 the second); the leaf is the decoded byte. The first
+/// [`HUFFMAN_TABLE_BITS`] steps are looked up at once in `table` while the payload has two
+/// bytes left; the walk, and where a short payload fails, are the bit-by-bit walk's.
 fn decode_symbol(
-    nodes: &[HuffmanNode; HUFFMAN_NODES],
+    tree: &HuffmanTree,
+    table: &[TableEntry; HUFFMAN_TABLE_LEN],
     bits: &mut LsbBitReader,
 ) -> Result<u8, WolfArchiveError> {
-    const TREE: WolfArchiveError =
-        WolfArchiveError::InvalidHuffmanStream("tree walk left the table");
-    let mut node = HUFFMAN_ROOT;
+    let mut node = match bits.peek_table_bits() {
+        Some(pattern) => {
+            let entry = table.get(usize::from(pattern)).ok_or(HUFFMAN_TREE)?;
+            bits.skip(entry.bits);
+            usize::from(entry.node)
+        }
+        None => HUFFMAN_ROOT,
+    };
     while node >= HUFFMAN_LEAVES {
-        let [zero, one] = nodes.get(node).ok_or(TREE)?.child;
-        node = if bits.read_bit()? { one } else { zero };
+        let [zero, one] = *tree.child.get(node).ok_or(HUFFMAN_TREE)?;
+        node = usize::from(if bits.read_bit()? { one } else { zero });
     }
-    u8::try_from(node).map_err(|_| TREE)
+    u8::try_from(node).map_err(|_| HUFFMAN_TREE)
 }
 
 /// Makes room for `additional` bytes in `out`; memory that is not there is
@@ -1184,10 +1255,19 @@ fn lz_decode(src: &[u8]) -> Result<Vec<u8>, WolfArchiveError> {
             ));
         }
         // The copy may overlap what it writes: each byte is read once it
-        // exists, `distance` bytes behind the end.
-        for at in from..from.saturating_add(length) {
-            let copied = *out.get(at).ok_or(WolfArchiveError::InvalidBackreference)?;
-            out.push(copied);
+        // exists, `distance` bytes behind the end. It goes in runs of at most
+        // `distance` bytes, each already written when its run starts.
+        let mut at = from;
+        let mut left = length;
+        while left > 0 {
+            let run = left.min(distance);
+            let to = at.saturating_add(run);
+            if to > out.len() {
+                return Err(WolfArchiveError::InvalidBackreference);
+            }
+            out.extend_from_within(at..to);
+            at = to;
+            left = left.saturating_sub(run);
         }
     }
     if out.len() != dest_size {

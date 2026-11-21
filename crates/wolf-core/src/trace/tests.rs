@@ -90,7 +90,7 @@ fn run(commands: &[EventCommand], page: usize, world: &mut EventWorld) {
     interpreter.set_trace_page(page);
     interpreter.start(SCOPE, commands);
     for _ in 0..1_000 {
-        if interpreter.resume(ControlInput::NONE, world) == Some(InterpreterSignal::Completed) {
+        if interpreter.resume(&ControlInput::NONE, world) == Some(InterpreterSignal::Completed) {
             return;
         }
     }

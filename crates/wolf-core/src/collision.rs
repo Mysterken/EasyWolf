@@ -564,6 +564,7 @@ impl<'a> MapCollision<'a> {
 /// twin on the map object read it. It borrows the tiles and the
 /// passability flags, so both a [`MapCollision`] and a [`MapGrid`] snapshot
 /// can answer the half-tile tests.
+#[derive(Debug, Clone, Copy)]
 pub struct UnitTiles<'a> {
     /// Width and height in tiles.
     pub size: (i32, i32),

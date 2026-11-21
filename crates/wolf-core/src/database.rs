@@ -1,6 +1,8 @@
 //! The three game databases at runtime, read and written by command 250.
 
 use crate::audio::{MAP_SETTINGS_TYPE, system_cell};
+pub use crate::database_index::LoadedDatabase;
+use crate::database_index::{INDEXED_MIN_LEN, NameList, walk};
 use crate::interpreter::parse_leading_int;
 use crate::xy_array::XyArrayStore;
 use wolf_parsers::database::{FIELD_INT_BASE, FIELD_STRING_BASE};
@@ -61,7 +63,7 @@ const SYSTEM_SOUND_LISTS: std::ops::RangeInclusive<usize> = 1..=3;
 const SYSTEM_SOUND_LIST_RESERVED_ROWS: usize = 10;
 
 /// Which database a command addresses: bits 8..12 of 250's flags.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DbKind {
     /// `CDataBase`, the variable database (code 0, and code 3 the
     /// "changeable database" flag of the extended database commands).
@@ -163,11 +165,11 @@ const FIRST_BANK_TYPE: usize = 14;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Databases {
     /// The user database (`DataBase`).
-    pub user: Option<WolfDatabase>,
+    pub user: Option<LoadedDatabase>,
     /// The variable database (`CDataBase`).
-    pub variable: Option<WolfDatabase>,
+    pub variable: Option<LoadedDatabase>,
     /// The system database (`SysDataBase`).
-    pub system: Option<WolfDatabase>,
+    pub system: Option<LoadedDatabase>,
     /// Rows of each variable database type as loaded, which a type reset
     /// restores.
     pub variable_rows: Vec<usize>,
@@ -388,9 +390,9 @@ impl Databases {
             .flat_map(|db| db.types.iter().map(|t| t.data.len()))
             .collect();
         Self {
-            user,
-            variable,
-            system,
+            user: user.map(LoadedDatabase::from),
+            variable: variable.map(LoadedDatabase::from),
+            system: system.map(LoadedDatabase::from),
             variable_rows,
             xy_arrays: XyArrayStore::default(),
             dynamic: DynamicTypes::default(),
@@ -509,6 +511,10 @@ impl Databases {
     }
 
     fn database(&self, kind: DbKind) -> Option<&WolfDatabase> {
+        self.loaded(kind).map(|db| &**db)
+    }
+
+    fn loaded(&self, kind: DbKind) -> Option<&LoadedDatabase> {
         match kind {
             DbKind::Variable => self.variable.as_ref(),
             DbKind::System => self.system.as_ref(),
@@ -516,12 +522,55 @@ impl Databases {
         }
     }
 
+    /// `kind`'s database to change; the borrow restamps it, so its names are looked up afresh.
     fn database_mut(&mut self, kind: DbKind) -> Option<&mut WolfDatabase> {
+        self.loaded_mut(kind).map(|db| &mut **db)
+    }
+
+    fn loaded_mut(&mut self, kind: DbKind) -> Option<&mut LoadedDatabase> {
         match kind {
             DbKind::Variable => self.variable.as_mut(),
             DbKind::System => self.system.as_mut(),
             DbKind::User => self.user.as_mut(),
         }
+    }
+
+    /// The stamps of the user, variable and system databases (0 for one not loaded): what a
+    /// kept name lookup was answered under.
+    fn stamps(&self) -> [u64; 3] {
+        [&self.user, &self.variable, &self.system].map(|db| db.as_ref().map_or(0, |db| db.stamp()))
+    }
+
+    /// The first type of `kind` named `name`, as a walk of the type names finds it.
+    fn find_type(&self, kind: DbKind, name: Option<&str>) -> Option<usize> {
+        let name = name?;
+        let db = self.loaded(kind)?;
+        if db.types.len() < INDEXED_MIN_LEN {
+            return walk(name, db.types.iter().map(|t| &t.name));
+        }
+        db.names().find(self.stamps(), NameList::Types, name, || {
+            db.types.iter().map(|t| t.name.as_str())
+        })
+    }
+
+    /// The first field of type `type_index` (`db_type`) of `kind` named `name`, as a walk of
+    /// the field names finds it.
+    fn find_field(
+        &self,
+        kind: DbKind,
+        type_index: usize,
+        db_type: &DbType,
+        name: Option<&str>,
+    ) -> Option<usize> {
+        let name = name?;
+        if db_type.fields.len() < INDEXED_MIN_LEN {
+            return walk(name, db_type.fields.iter().map(|f| &f.name));
+        }
+        let db = self.loaded(kind)?;
+        db.names()
+            .find(self.stamps(), NameList::Fields(type_index), name, || {
+                db_type.fields.iter().map(|f| f.name.as_str())
+            })
     }
 
     /// The number of types in `kind` (0 without the database).
@@ -551,7 +600,8 @@ impl Databases {
     fn locate(&self, kind: DbKind, address: &DbAddress<'_>) -> Option<(usize, usize, usize)> {
         let database = self.database(kind)?;
         let index = |raw: i32| usize::try_from(raw).ok();
-        let type_index = find_name(address.type_name, database.types.iter().map(|t| &t.name))
+        let type_index = self
+            .find_type(kind, address.type_name)
             .or_else(|| index(address.type_index))?;
         let db_type = database.types.get(type_index)?;
         let (data_index, field_index) = self.locate_cell(kind, type_index, db_type, address)?;
@@ -571,7 +621,8 @@ impl Databases {
         let data_index = self
             .find_row(kind, type_index, address.data_name)
             .or_else(|| index(address.data_index))?;
-        let field_index = find_name(address.field_name, db_type.fields.iter().map(|f| &f.name))
+        let field_index = self
+            .find_field(kind, type_index, db_type, address.field_name)
             .or_else(|| index(address.field_index))?;
         let row_limit = match kind {
             DbKind::Variable => VARIABLE_DB_MAX_ROWS.max(db_type.data.len()),
@@ -600,7 +651,8 @@ impl Databases {
     pub fn get(&self, kind: DbKind, address: &DbAddress<'_>) -> Option<DbCell> {
         let database = self.database(kind)?;
         let index = |raw: i32| usize::try_from(raw).ok();
-        let type_index = find_name(address.type_name, database.types.iter().map(|t| &t.name))
+        let type_index = self
+            .find_type(kind, address.type_name)
             .or_else(|| index(address.type_index))?;
         let db_type = database.types.get(type_index)?;
         let count = |n: usize| Some(DbCell::Int(i32::try_from(n).unwrap_or(i32::MAX)));
@@ -763,8 +815,8 @@ impl Databases {
     /// The index of `address`'s type in `kind`: its name when given and
     /// found, else its index.
     pub fn type_index(&self, kind: DbKind, address: &DbAddress<'_>) -> Option<usize> {
-        let database = self.database(kind)?;
-        find_name(address.type_name, database.types.iter().map(|t| &t.name))
+        self.database(kind)?;
+        self.find_type(kind, address.type_name)
             .or_else(|| usize::try_from(address.type_index).ok())
     }
 
@@ -786,7 +838,7 @@ impl Databases {
         name: Option<&str>,
     ) -> Option<usize> {
         let db_type = self.database(kind)?.types.get(type_index)?;
-        find_name(name, db_type.fields.iter().map(|f| &f.name))
+        self.find_field(kind, type_index, db_type, name)
     }
 
     /// Command 250's read with `-3` (`DB_NAME`) in the data or the field,
@@ -851,10 +903,21 @@ impl Databases {
     /// [`Self::resolved_row_name`]) is `name`. Game.exe builds its name-to-row
     /// map from the same getter after a database load; this reads the names as
     /// they are now.
+    ///
+    /// A long type's names are kept by name ([`crate::database_index`]), the first row of each
+    /// name answering, until a database changes.
     fn find_row(&self, kind: DbKind, type_index: usize, name: Option<&str>) -> Option<usize> {
         let name = name?;
-        let rows = self.database(kind)?.types.get(type_index)?.data.len();
-        (0..rows).find(|&row| self.resolved_row_name(kind, type_index, row, 0) == name)
+        let db = self.loaded(kind)?;
+        let rows = db.types.get(type_index)?.data.len();
+        let resolved = move |row| self.resolved_row_name(kind, type_index, row, 0);
+        if rows < INDEXED_MIN_LEN {
+            return (0..rows).find(|&row| resolved(row) == name);
+        }
+        db.names()
+            .find(self.stamps(), NameList::Rows(type_index), name, || {
+                (0..rows).map(resolved)
+            })
     }
 
     /// Command 250's "reset type" (data `-2`): type `type_index` of
@@ -1039,26 +1102,40 @@ impl Databases {
         let Some((t, d, f)) = self.locate(kind, address) else {
             return false;
         };
-        let Some(db_type) = self.database_mut(kind).and_then(|db| db.types.get_mut(t)) else {
+        // A value write leaves the names alone, so the database keeps its stamp (and its name
+        // lookups) unless the write adds rows or changes a first string, which a type whose
+        // names are its first strings reads (name source 1, also through a borrow).
+        let Some(db) = self.loaded_mut(kind) else {
+            return false;
+        };
+        let Some(db_type) = db.untracked_mut().types.get_mut(t) else {
             return false;
         };
         let Some(value_index) = db_type.fields.get(f).map(|field| field.value_index) else {
             return false;
         };
+        let rows = db_type.data.len();
         let Some(row) = row_mut(&mut db_type.data, &db_type.fields, d) else {
             return false;
         };
-        match (value_index, cell) {
-            (DbValueIndex::Int(slot), DbCell::Int(value)) => {
-                row.int_values.get_mut(slot).map(|v| *v = value).is_some()
-            }
-            (DbValueIndex::String(slot), DbCell::Str(value)) => row
-                .string_values
-                .get_mut(slot)
-                .map(|v| *v = WolfString::new(value))
-                .is_some(),
-            _ => false,
+        let (written, renames) = match (value_index, cell) {
+            (DbValueIndex::Int(slot), DbCell::Int(value)) => (
+                row.int_values.get_mut(slot).map(|v| *v = value).is_some(),
+                false,
+            ),
+            (DbValueIndex::String(slot), DbCell::Str(value)) => (
+                row.string_values
+                    .get_mut(slot)
+                    .map(|v| *v = WolfString::new(value))
+                    .is_some(),
+                slot == 0,
+            ),
+            _ => (false, false),
+        };
+        if renames || db_type.data.len() != rows {
+            db.touch();
         }
+        written
     }
 }
 
@@ -1088,14 +1165,6 @@ fn reset_entry(fields: &[wolf_parsers::DbFieldSchema], row: &mut DbDataEntry) {
 }
 
 /// Position of `name` (when given) among `names`.
-fn find_name<'a>(
-    name: Option<&str>,
-    mut names: impl Iterator<Item = &'a WolfString>,
-) -> Option<usize> {
-    let name = name?;
-    names.position(|candidate| candidate.as_str() == name)
-}
-
 /// `name` with each `\d[X]` replaced by the decimal `index + X` (the
 /// editor's "content number + X": in row 12, `\d[4]` reads 16). `X` is read
 /// like `atoi`. A macro without its `]` and an escaped backslash's `d[`
@@ -1214,10 +1283,13 @@ mod tests {
             .map(|&looping| row(vec![-1, -1, looping], &["MapData/x.mps"]))
             .collect();
         Databases {
-            system: Some(WolfDatabase {
-                is_utf8: true,
-                types: vec![db_type("Map Settings", fields, rows)],
-            }),
+            system: Some(
+                WolfDatabase {
+                    is_utf8: true,
+                    types: vec![db_type("Map Settings", fields, rows)],
+                }
+                .into(),
+            ),
             ..Databases::default()
         }
     }
@@ -1577,6 +1649,104 @@ mod tests {
 
     fn row_name(dbs: &Databases, kind: DbKind, type_index: usize, row: usize) -> Option<String> {
         dbs.data_name(kind, type_index, row)
+    }
+
+    /// Long enough for the name lookups to be indexed: `sources` types of
+    /// [`INDEXED_MIN_LEN`] + 8 rows, row `r` of type `i` named `s{i}r{r}` with first
+    /// string `v{i}r{r}`; rows 10 and 20 of every type repeat row 5's names.
+    fn long_database(sources: &[u32]) -> WolfDatabase {
+        let mut database = named_database(sources);
+        for (i, ty) in database.types.iter_mut().enumerate() {
+            ty.data = (0..INDEXED_MIN_LEN + 8)
+                .map(|r| {
+                    let r = if r == 10 || r == 20 { 5 } else { r };
+                    let mut entry = crate::test_support::row(vec![], &[&format!("v{i}r{r}")]);
+                    entry.name = WolfString::new(format!("s{i}r{r}"));
+                    entry
+                })
+                .collect();
+        }
+        database
+    }
+
+    fn row_by_name(dbs: &Databases, kind: DbKind, type_index: i32, name: &str) -> Option<usize> {
+        dbs.data_index(
+            kind,
+            &DbAddress {
+                type_name: None,
+                type_index,
+                data_name: Some(name),
+                data_index: -1,
+                field_name: None,
+                field_index: 0,
+            },
+        )
+    }
+
+    #[test]
+    fn indexed_row_names_answer_the_first_match_as_the_walk_does() {
+        let dbs = Databases::new(Some(long_database(&[0, 1])), None, None);
+        for (ty, prefix) in [(0, "s0"), (1, "v1")] {
+            for r in 0..INDEXED_MIN_LEN + 8 {
+                let expected = (r != 10 && r != 20).then_some(r);
+                let found = row_by_name(&dbs, DbKind::User, ty, &format!("{prefix}r{r}"));
+                assert_eq!(found, expected, "type {ty} row {r}");
+            }
+            // Rows 10 and 20 repeat row 5's name: the first, row 5, answers.
+            assert_eq!(
+                row_by_name(&dbs, DbKind::User, ty, &format!("{prefix}r5")),
+                Some(5)
+            );
+        }
+        // An unknown name falls back to the data index (-1: none).
+        assert_eq!(row_by_name(&dbs, DbKind::User, 0, "nobody"), None);
+    }
+
+    #[test]
+    fn indexed_row_names_follow_every_change_to_the_names() {
+        let mut dbs = Databases::new(Some(long_database(&[0, 1])), None, None);
+        assert_eq!(row_by_name(&dbs, DbKind::User, 0, "s0r7"), Some(7));
+        // A rename through the databases.
+        assert!(dbs.set_data_name(DbKind::User, 0, 30, "s0r7"));
+        assert!(dbs.set_data_name(DbKind::User, 0, 7, "renamed"));
+        assert_eq!(row_by_name(&dbs, DbKind::User, 0, "s0r7"), Some(30));
+        assert_eq!(row_by_name(&dbs, DbKind::User, 0, "renamed"), Some(7));
+        // A rename reaching into the fields.
+        dbs.user.as_mut().expect("db").types[0].data[3].name = WolfString::new("direct");
+        assert_eq!(row_by_name(&dbs, DbKind::User, 0, "direct"), Some(3));
+        // Name source 1: a write of the first string renames, through `set` too.
+        let first_string = DbAddress {
+            type_name: None,
+            type_index: 1,
+            data_name: None,
+            data_index: 12,
+            field_name: None,
+            field_index: 0,
+        };
+        assert_eq!(row_by_name(&dbs, DbKind::User, 1, "v1r12"), Some(12));
+        assert!(dbs.set(DbKind::User, &first_string, DbCell::Str("written".into())));
+        assert_eq!(row_by_name(&dbs, DbKind::User, 1, "written"), Some(12));
+        assert_eq!(row_by_name(&dbs, DbKind::User, 1, "v1r12"), None);
+        // Rows inserted before shift the answers.
+        assert!(dbs.insert_rows(DbKind::User, 0, 0, 2));
+        assert_eq!(row_by_name(&dbs, DbKind::User, 0, "direct"), Some(5));
+        // A whole new database.
+        dbs.user = Some(long_database(&[0]).into());
+        assert_eq!(row_by_name(&dbs, DbKind::User, 0, "s0r3"), Some(3));
+    }
+
+    #[test]
+    fn indexed_borrowed_row_names_follow_the_database_they_borrow_from() {
+        // User type 0 takes its row names from system type 0 (10000 + 0).
+        let mut dbs = Databases::new(
+            Some(long_database(&[10_000])),
+            None,
+            Some(long_database(&[0])),
+        );
+        assert_eq!(row_by_name(&dbs, DbKind::User, 0, "s0r9"), Some(9));
+        dbs.system.as_mut().expect("system").types[0].data[9].name = WolfString::new("moved");
+        assert_eq!(row_by_name(&dbs, DbKind::User, 0, "moved"), Some(9));
+        assert_eq!(row_by_name(&dbs, DbKind::User, 0, "s0r9"), None);
     }
 
     #[test]

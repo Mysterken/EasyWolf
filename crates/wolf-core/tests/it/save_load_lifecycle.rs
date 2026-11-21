@@ -17,7 +17,7 @@ fn load_file_of_a_special_command_runs_it() {
         load(3_000_001, "<<NOT_A_COMMAND>>x"),
     ]);
     world.variables.set_string(1, "stale");
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     assert_eq!(world.variables.string(0), "999");
     assert_eq!(world.variables.string(1), "");
     assert!(interpreter.take_unsupported().is_empty());
@@ -40,7 +40,7 @@ fn files_load_into_and_save_from_string_variables() {
     world.variables.set_string(3_000_000, "line \\v[3]");
     world.variables.set_string(3_000_002, "kept");
     world.variables.set_int(SCOPE, 2_000_003, 7);
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     let stored = files.0.borrow();
     assert_eq!(
         stored.get("Save/note.txt").map(Vec::as_slice),
@@ -74,7 +74,7 @@ fn load_file_reads_windows_line_breaks_as_line_feeds() {
         .insert("Data/page.txt".to_owned(), b"a\r\n\r\nb\rc\n".to_vec());
     let (mut interpreter, mut world) = run(&[load]);
     world.strings = StringServices::new(files);
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     assert_eq!(world.variables.string(1), "a\n\nb\rc\n");
 }
 
@@ -89,7 +89,7 @@ fn load_file_into_original(file: &str, version: i32) -> String {
     world.strings = StringServices::new(Rc::new(MemoryFolders::default()));
     world.variables.set_string(3_000_000, "original");
     world.variables.set_int(SCOPE, 9_000_114, version);
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     assert!(interpreter.take_unsupported().is_empty());
     world.variables.string(0).to_owned()
 }
@@ -136,7 +136,7 @@ fn decrypting_loads_replace_the_destination_or_answer_no_file() {
     world.strings = StringServices::new(Rc::new(host));
     world.variables.set_string(3_000_000, "old");
     world.variables.set_string(3_000_001, "old");
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     assert_eq!(world.variables.string(0), "hello");
     assert_eq!(world.variables.string(1), "<NoFile>");
     assert!(interpreter.take_unsupported().is_empty());
@@ -168,7 +168,7 @@ fn party_operations_5_to_8_make_transparent_opaque_save_and_load() {
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &commands);
     assert_eq!(
-        interpreter.resume(NONE, &mut world),
+        interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::Completed)
     );
     assert_eq!(interpreter.take_unsupported(), []);
@@ -211,7 +211,7 @@ fn save_reads_of_missing_files_store_zero() {
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &last_used_slot());
     assert_eq!(
-        interpreter.resume(NONE, &mut world),
+        interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::Completed),
         "221 does not end the turn"
     );
@@ -246,7 +246,7 @@ fn a_loaded_save_purges_the_call_stack_and_the_reservations() {
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &[command(210, &[500_001, 0]), add(2, 1)]);
     assert!(matches!(
-        interpreter.resume(NONE, &mut world),
+        interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::GameLoaded { .. })
     ));
     assert!(!interpreter.is_running(), "no frame is left to resume");
@@ -272,7 +272,7 @@ fn saves_written_read_back_and_loaded() {
         saves: Saves::new(Rc::new(memory.clone())),
         ..EventWorld::default()
     };
-    world.databases.system = Some(wolf_core::test_support::test_system_database());
+    world.databases.system = Some(wolf_core::test_support::test_system_database().into());
     world.map_info.map_id = 2;
     world.map_info.hero.position = wolf_core::contact::HalfPoint::of_tile(3, 4);
     world.map_info.hero.direction = 6;
@@ -328,7 +328,7 @@ fn saves_written_read_back_and_loaded() {
         ],
     );
     assert_eq!(
-        interpreter.resume(NONE, &mut world),
+        interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::GameLoaded {
             map_id: 2,
             x: 3,
@@ -369,7 +369,7 @@ fn saves_written_read_back_and_loaded() {
     // A missing save loads nothing; the event goes on in the same turn.
     let (mut interpreter, mut world) = run(&[command(220, &[1, 5]), add(1, 1)]);
     assert_eq!(
-        interpreter.resume(NONE, &mut world),
+        interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::Completed)
     );
     assert_eq!(v(&world, 1), 1);
@@ -403,7 +403,7 @@ fn save_data_read_check_tells_a_save_from_none() {
     wolf_core::save::SaveFiles::write(&memory, "Save/SaveData02.sav", &stale.to_bytes());
     let (mut interpreter, mut world) = run(&[command(220, &[1, 2])]);
     world.saves = Saves::new(Rc::new(memory));
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     assert_eq!(v(&world, 0), 5, "loaded");
     assert_eq!(world.variables.get_int(SCOPE, 9_000_024), 1);
 }
@@ -424,13 +424,13 @@ fn parallel_events_cannot_load() {
     interpreter.start(SCOPE, &[command(220, &[1, 1]), add(1, 1)]);
     // The handler still returns 1: the event goes on.
     assert_eq!(
-        interpreter.resume(NONE, &mut world),
+        interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::Completed)
     );
     assert_eq!(interpreter.take_unsupported().len(), 1, "an error window");
     // Replay (mode 2) is not modelled.
     let (mut interpreter, mut world) = run(&[command(220, &[2, 1])]);
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     assert_eq!(interpreter.take_unsupported().len(), 1);
 }
 
@@ -451,7 +451,7 @@ fn parallel_common_events_can_load() {
     let mut interpreter = EventInterpreter::parallel_common();
     interpreter.start(SCOPE, &[command(220, &[1, 1]), add(1, 1)]);
     assert!(matches!(
-        interpreter.resume(NONE, &mut world),
+        interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::GameLoaded { .. })
     ));
     assert!(interpreter.take_unsupported().is_empty());
@@ -552,7 +552,7 @@ fn loading_a_native_save_signals_its_hero_and_map() {
         saves: Saves::new(Rc::new(memory)).with_encoding(WolfEncoding::Utf8),
         ..EventWorld::default()
     };
-    world.databases.system = Some(wolf_core::test_support::test_system_database());
+    world.databases.system = Some(wolf_core::test_support::test_system_database().into());
     let mut interpreter = EventInterpreter::new();
     interpreter.start(
         SCOPE,
@@ -565,7 +565,7 @@ fn loading_a_native_save_signals_its_hero_and_map() {
         direction,
         hero_opacity,
         ..
-    }) = interpreter.resume(NONE, &mut world)
+    }) = interpreter.resume(&NONE, &mut world)
     else {
         panic!("the native save did not load");
     };
@@ -619,13 +619,13 @@ fn load_native(mut world: EventWorld, bytes: &[u8]) -> EventWorld {
     let memory = wolf_core::save::MemorySaves::new();
     wolf_core::save::SaveFiles::write(&memory, "Save/Slot.sav", bytes);
     world.saves = Saves::new(Rc::new(memory)).with_encoding(WolfEncoding::Utf8);
-    world.databases.system = Some(wolf_core::test_support::test_system_database());
+    world.databases.system = Some(wolf_core::test_support::test_system_database().into());
     let mut interpreter = EventInterpreter::new();
     interpreter.start(
         SCOPE,
         &[save_name("Save/Slot.sav"), command(220, &[1, 3_000_005])],
     );
-    let signal = interpreter.resume(NONE, &mut world);
+    let signal = interpreter.resume(&NONE, &mut world);
     assert!(matches!(signal, Some(InterpreterSignal::GameLoaded { .. })));
     world
 }
@@ -711,12 +711,12 @@ fn a_loaded_save_whose_schema_differs_leaves_the_cdb_alone() {
     let mut fewer = cdb.clone();
     fewer.types.pop();
     let world = load_native(world_before_load(fewer.clone()), &bytes);
-    assert_eq!(world.databases.variable, Some(fewer));
+    assert_eq!(world.databases.variable.as_deref(), Some(&fewer));
     // Another field count in one type.
     let mut narrower = cdb.clone();
     narrower.types[3].fields.pop();
     let world = load_native(world_before_load(narrower.clone()), &bytes);
-    assert_eq!(world.databases.variable, Some(narrower));
+    assert_eq!(world.databases.variable.as_deref(), Some(&narrower));
     // The pictures are the save's all the same.
     assert!(world.pictures.is_empty());
 }
@@ -861,7 +861,7 @@ fn the_background_sounds_playing_are_saved_and_come_back_on_a_load() {
         &[save_name("Save/Slot.sav"), command(220, &[1, 3_000_005])],
     );
     assert!(matches!(
-        interpreter.resume(NONE, &mut world),
+        interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::GameLoaded { .. })
     ));
     assert_eq!(
@@ -895,10 +895,13 @@ fn the_background_sounds_playing_are_saved_and_come_back_on_a_load() {
 fn a_map_load_stops_the_other_channels_and_sets_channel_0() {
     use wolf_core::audio::MAP_BGS_FADE;
     let databases = |maps: &[(i32, &str)]| wolf_core::Databases {
-        system: Some(wolf_core::test_support::test_system_database_with_bgs(
-            maps,
-            &[("BGS/rain.ogg", 80, 100)],
-        )),
+        system: Some(
+            wolf_core::test_support::test_system_database_with_bgs(
+                maps,
+                &[("BGS/rain.ogg", 80, 100)],
+            )
+            .into(),
+        ),
         ..wolf_core::Databases::default()
     };
     let play = |file: &str, volume| AudioRequest::Bgs {

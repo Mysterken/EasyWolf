@@ -117,21 +117,29 @@ flowchart TD
 Command execution lives in `crates/wolf-core/src/interpreter/mod.rs`. The VM evaluates decoded `EventCommand` streams via pattern-matched opcode dispatch:
 
 - **Runaway Loop Protection:** The engine clamps single-slice execution to `MAX_COMMANDS_PER_RESUME = 100_000` commands per call, with a cumulative frame guard of `FRAME_COMMAND_LIMIT = 5_000_000` bytecode commands per tick. This prevents infinite loops (`While 1 == 1`) from hanging the host application thread.
-- **Hierarchical Call Stack:** When an event calls a common event via Opcode 210, the VM pushes a new `Frame` (`RunningEvent.frames`):
+- **Hierarchical Call Stack:** When an event calls a common event or a map event's page via Opcode 210, the VM pushes a new `Frame` (`RunningEvent.frames`):
   ```rust
   struct Frame {
-      commands: Rc<Vec<EventCommand>>,
+      commands: Arc<CommandList>,
       pc: usize,
       loops: Vec<OpenLoop>,
       returns: Option<(usize, i32)>,
       common_event: Option<u32>,
+      outer_event_id: Option<u32>,
+      jumps: JumpCache,
   }
   ```
-  Common self variables are stored on `EventWorld.common_selves`, while each stack frame tracks its own open loop blocks (`OpenLoop`) and return PC offset.
+  Common self variables are stored on `EventWorld.common_selves`, while each stack frame tracks its own open loop blocks (`OpenLoop`) and return PC offset. A frame shares its command list with the common event or page it runs (`CommonEventDef::commands`, `PageRecord::commands`): a call copies no commands.
+- **Indexed Control Flow (`CommandList`):** A command list is immutable once loaded. The first time a frame of the list branches, `CommandList::block_end` indexes, for every command, the next command at the same or a shallower `branch_depth`, once for every frame that shares the list. Block skips (`499`), loop ends (`498`) and a branch's case markers (`401`, `402`, `420`, `421`) are then found by stepping from marker to marker in constant time per step, without reading the case bodies. The answers are those of the linear walk they replace: a malformed depth sequence resolves the same way.
+- **Input by Reference:** The tick's `ControlInput` (the held, pressed and previous buttons plus the 256 key hold counters) is passed by reference to the interpreters and parallel runners; a run copies it only when it spends a press (a message or choice answer).
 - **Specialized Opcode Modules:**
   - `opcodes_control.rs`: Loops, breaks, subroutine jumps, and string condition trees.
   - `opcodes_variable.rs`: 64-bit arithmetic operations (121), string manipulation (122), and key-input buffers (123).
   - `opcodes_database.rs`: Multi-dimensional database queries (250), CSV parsing (251), dynamic rows (252), and temporary database row/column operations (257).
+- **Kept Lookups:** Work whose answer depends only on data that rarely changes is kept between commands, and each kept answer is the one the plain lookup gives:
+  - Compiled regular expressions of Commands 112 and 122 (64 patterns per kind and thread; an invalid pattern stays invalid).
+  - Database names: each loaded database (`LoadedDatabase`) takes a new stamp whenever it is borrowed mutably. Name lookups of types, fields and rows (32 entries or more) are indexed under the stamps of all three databases, since a row name can be borrowed from another type or database. The first index of a name wins, as in the walk.
+  - The path search's static edge grid (`FIND_PATH_DIR`, Auto Move) is kept for the last two map states. Its key, the tiles, the passability flags and the loop flags, is compared by value, so an edited map builds a new grid. A query that opens a blocked destination works on a copy.
   - `opcodes_display.rs`: Message layout, choice menus, screen tones, and map zooming.
   - `opcodes_picture.rs`: Picture allocation, transformation, and 4-corner quad pinning.
   - `opcodes_audio.rs`: Sound effect playback, BGM track changes, and volume fading.
@@ -140,7 +148,9 @@ Command execution lives in `crates/wolf-core/src/interpreter/mod.rs`. The VM eva
 
 ## Variable Registers & Scope Resolution
 
-WOLF RPG Editor abstracts all data storage through numeric references. `wolf-core` resolves variable references via `VarRef` and `EventScope`:
+WOLF RPG Editor abstracts all data storage through numeric references. `wolf-core` resolves variable references via `VarRef` and `EventScope`.
+
+The normal, string and system variable tables, the per-event character fields and the common self variable sets are `VarTable`s: a slot per index below 10,000 in a vector, and a hash map above. An index is either unset or holds a value, as with a map, so a written 0 is still an entry and two tables are equal when they hold the same entries. The map event self variables, keyed by `(map, event)`, use an `FxHashMap`.
 
 ### Register Bank Addressing
 

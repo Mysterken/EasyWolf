@@ -107,7 +107,7 @@ fn database_field_kinds() {
     // The test database: type 1 "Items" has the string field 0 and the
     // number field 1.
     let databases = Databases {
-        user: Some(test_database()),
+        user: Some(test_database().into()),
         ..Databases::default()
     };
     let common = CommonEvents::default();
@@ -459,15 +459,15 @@ fn game_title_and_database_type_counts() {
     assert_eq!(Fixture::default().ask("<<GET_TITLE_PLUS>>"), "");
     // The test database has 2 types.
     assert_eq!(fixture.ask("<<GET_TYPENUM_UDB>>"), "0");
-    fixture.databases.user = Some(test_database());
+    fixture.databases.user = Some(test_database().into());
     let types = fixture.databases.type_count(DbKind::User).to_string();
     assert_eq!(fixture.ask("<<GET_TYPENUM_UDB>>"), types);
     assert_ne!(types, "0");
     assert_eq!(fixture.ask("<<GET_TYPENUM_CDB>>"), "0");
     assert_eq!(fixture.ask("<<GET_TYPENUM_SDB>>"), "0");
-    fixture.databases.system = Some(test_database());
+    fixture.databases.system = Some(test_database().into());
     assert_eq!(fixture.ask("<<GET_TYPENUM_SDB>>"), types);
-    fixture.databases.variable = Some(test_database());
+    fixture.databases.variable = Some(test_database().into());
     assert_eq!(fixture.ask("<<GET_TYPENUM_CDB>>"), types);
 }
 

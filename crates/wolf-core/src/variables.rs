@@ -26,8 +26,10 @@
 //! reads them as 0, as it does database cells. Other
 //! ranges (spare variables, event info) are not supported: they read as 0 and cannot be written.
 
+use rustc_hash::FxHashMap;
 use std::cell::Cell;
-use std::collections::HashMap;
+
+use crate::var_table::VarTable;
 use std::rc::Rc;
 
 use crate::actor::RouteTarget;
@@ -452,24 +454,24 @@ fn key_config_group(
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VariableStore {
     /// Normal variables `V[n]`.
-    pub globals: HashMap<u32, i32>,
+    pub globals: VarTable<i32>,
     /// String variables `S[n]`.
-    pub strings: HashMap<u32, String>,
+    pub strings: VarTable<String>,
     /// System variables.
-    pub system: HashMap<u32, i32>,
+    pub system: VarTable<i32>,
     /// System strings, set by the host; events read them and write only the
     /// title bar override (60) and the message prefix and suffix (26, 27)
     /// ([`Self::set_string`]).
-    pub system_strings: HashMap<u32, String>,
+    pub system_strings: VarTable<String>,
     /// Self variables, keyed by `(map_id, event_id)`.
-    pub self_vars: HashMap<(u32, u32), [i32; SELF_VARIABLE_COUNT]>,
+    pub self_vars: FxHashMap<(u32, u32), [i32; SELF_VARIABLE_COUNT]>,
     /// The hero as the character variables read it; not saved, the runner
     /// refreshes it every tick.
     pub hero: HeroFields,
     /// The map events as the character variables read them (`9_100_000 + 10 * e + f`
     /// and `9_190_000 + f`), keyed by event ID; not saved, the runner refreshes
     /// them every tick. An event not in the map reads 0.
-    pub event_fields: HashMap<u32, HeroFields>,
+    pub event_fields: VarTable<HeroFields>,
     /// Writes to the hero's character variables, oldest first, taken by the
     /// runner.
     hero_writes: Vec<HeroWrite>,
@@ -969,7 +971,7 @@ impl CommonSelf {
 /// call therefore shares its caller's set.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommonSelves {
-    by_event: HashMap<u32, Rc<CommonSelf>>,
+    by_event: VarTable<Rc<CommonSelf>>,
 }
 
 impl CommonSelves {
@@ -980,7 +982,7 @@ impl CommonSelves {
 
     /// Common event `id`'s variables, created (all 0 and `""`) on first use.
     pub fn get_mut(&mut self, id: u32) -> &mut CommonSelf {
-        Rc::make_mut(self.by_event.entry(id).or_default())
+        Rc::make_mut(self.by_event.get_or_insert_with(id, Rc::default))
     }
 
     /// `C[n]` of common event `id` as a number.
@@ -990,9 +992,7 @@ impl CommonSelves {
 
     /// Every common event's set ever written, in no particular order.
     pub fn iter(&self) -> impl Iterator<Item = (u32, &CommonSelf)> {
-        self.by_event
-            .iter()
-            .map(|(&id, cself)| (id, cself.as_ref()))
+        self.by_event.iter().map(|(id, cself)| (id, cself.as_ref()))
     }
 }
 

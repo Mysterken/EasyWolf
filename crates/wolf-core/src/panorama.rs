@@ -125,10 +125,13 @@ mod tests {
             panoramas,
         );
         Databases {
-            system: Some(WolfDatabase {
-                is_utf8: true,
-                types,
-            }),
+            system: Some(
+                WolfDatabase {
+                    is_utf8: true,
+                    types,
+                }
+                .into(),
+            ),
             ..Databases::default()
         }
     }

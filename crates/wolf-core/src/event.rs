@@ -775,19 +775,22 @@ impl EventRunner {
     ///
     /// Refills [`EventWorld::map_info`] in place: its lists keep their allocation from one
     /// tick to the next.
+    ///
+    /// `grid` is [`Self::map_grid`]'s for `collision`: a tick checks it once, as neither the
+    /// map nor the tileset `collision` borrows can change while the tick runs.
     #[allow(clippy::too_many_lines)]
     fn refresh_map_info(
         &mut self,
         player: &Player,
         events: &[WolfMapEvent],
         collision: &MapCollision<'_>,
+        grid: Arc<MapGrid>,
     ) {
         let size = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
         let tile_size = self.tile_size;
         // Before the snapshot is borrowed: the camera's writes may read it.
         let camera = self.camera_origin(player, collision);
         let screen = self.screen_size();
-        let grid = self.map_grid(collision);
         let hero_position = Self::hero_position(player);
         #[allow(
             clippy::cast_precision_loss,
@@ -1330,7 +1333,7 @@ impl EventRunner {
         player: &mut Player,
         events: &[WolfMapEvent],
         map: &MapCollision<'_>,
-        control: ControlInput,
+        control: &ControlInput,
     ) -> Option<InterpreterSignal> {
         let mut shown = std::mem::take(&mut self.scratch.parallel);
         shown.clear();
@@ -1392,7 +1395,7 @@ impl EventRunner {
     fn run_parallel_page(
         &mut self,
         page: &ParallelPage<'_>,
-        control: ControlInput,
+        control: &ControlInput,
         player: &mut Player,
         events: &[WolfMapEvent],
         map: &MapCollision<'_>,
@@ -1551,7 +1554,8 @@ impl EventRunner {
         self.sync_hero_variables(player);
         self.sync_mouse_variables(input);
         self.apply_step_units(player);
-        self.refresh_map_info(player, events, collision);
+        let grid = self.map_grid(collision);
+        self.refresh_map_info(player, events, collision, Arc::clone(&grid));
         self.world.pictures.set_camera(self.world.variables.camera);
         self.world
             .pictures
@@ -1589,21 +1593,23 @@ impl EventRunner {
         self.world.screen_shake.tick();
         self.world.map_zoom.tick();
         self.world.screen_scroll.tick();
-        let map_parallel = self.update_map_events(player, events, collision, read_control);
-        let steering = self.hero_direction(control);
+        let map_parallel = self.update_map_events(player, events, collision, &read_control);
+        let steering = self.hero_direction(&control);
         self.move_hero(player, steering, events, collision);
         // The main event and the parallel events read the hero as this tick's movement left it.
         self.sync_hero_variables(player);
-        self.refresh_map_info(player, events, collision);
+        self.refresh_map_info(player, events, collision, grid);
         let mut running = std::mem::take(&mut self.world.routes_running);
         self.routes_running_into(events, &mut running);
         self.world.routes_running = running;
         // An open message or choice window takes its answer after the
         // hero's input, not here.
+        let spent;
         let main_control = if prompt_open {
-            control.without_presses()
+            spent = control.without_presses();
+            &spent
         } else {
-            control
+            &control
         };
         self.apply_close_message();
         let signal = self.run_main_event(main_control, player, events, collision);
@@ -1634,7 +1640,7 @@ impl EventRunner {
             let map_id = self.map_id;
             let mut parallel = std::mem::take(&mut self.parallel);
             let signal = self.with_route_starter(player, events, collision, |world, starter| {
-                parallel.tick_routes(read_control, world, map_id, Some(starter))
+                parallel.tick_routes(&read_control, world, map_id, Some(starter))
             });
             self.parallel = parallel;
             signal
@@ -1662,18 +1668,18 @@ impl EventRunner {
         // still waiting (left over at the frame limit, or marked by a
         // parallel event) holds the hero too.
         let busy = self.main_event_pending(events) || self.parallel_message().is_some();
-        self.steer_hero(player, busy, control, events, collision);
+        self.steer_hero(player, busy, &control, events, collision);
         // The choice and message windows close on
         // the press after the hero's input: the closing press never reaches
         // the action-key check, and the event goes on next tick.
         if prompt_open {
-            self.interpreter.answer_prompt(control, &self.world);
+            self.interpreter.answer_prompt(&control, &self.world);
         }
         if map_prompt {
-            self.parallel_events.answer_prompt(control, &self.world);
+            self.parallel_events.answer_prompt(&control, &self.world);
         }
         if common_prompt {
-            self.parallel.answer_prompt(control, &self.world);
+            self.parallel.answer_prompt(&control, &self.world);
         }
         let mut running = std::mem::take(&mut self.world.routes_running);
         self.routes_running_into(events, &mut running);
@@ -1839,7 +1845,7 @@ impl EventRunner {
     /// commands of the main event ([`Self::frame_command_limit`]).
     fn run_main_event(
         &mut self,
-        control: ControlInput,
+        control: &ControlInput,
         player: &mut Player,
         events: &[WolfMapEvent],
         map: &MapCollision<'_>,
@@ -1883,7 +1889,7 @@ impl EventRunner {
     /// hero first ([`EventActor::turn_on_start`]).
     fn start_next(
         &mut self,
-        control: ControlInput,
+        control: &ControlInput,
         player: &mut Player,
         events: &[WolfMapEvent],
         map: &MapCollision<'_>,
@@ -1944,7 +1950,7 @@ impl EventRunner {
     /// ([`Self::start_routes_now`]) and the call goes on.
     fn resume_main_event(
         &mut self,
-        control: ControlInput,
+        control: &ControlInput,
         player: &mut Player,
         events: &[WolfMapEvent],
         map: &MapCollision<'_>,
@@ -2101,7 +2107,7 @@ impl EventRunner {
 
     /// The direction `control` walks the hero in by the settled code of settings byte 2's mode,
     /// with the directions command 126 disabled for movement taken out.
-    fn hero_direction(&self, control: ControlInput) -> Option<Direction> {
+    fn hero_direction(&self, control: &ControlInput) -> Option<Direction> {
         let movement = self.world.key_permissions.movement;
         control
             .directions
@@ -2125,7 +2131,7 @@ impl EventRunner {
         &mut self,
         player: &mut Player,
         busy: bool,
-        control: ControlInput,
+        control: &ControlInput,
         events: &[WolfMapEvent],
         map: &MapCollision<'_>,
     ) {
@@ -2999,7 +3005,7 @@ impl EventRunner {
     /// starts again each time it ends, and the player stays put.
     fn start_autorun(
         &mut self,
-        control: ControlInput,
+        control: &ControlInput,
         player: &mut Player,
         events: &[WolfMapEvent],
         map: &MapCollision<'_>,
@@ -3032,7 +3038,7 @@ impl EventRunner {
     fn start(
         &mut self,
         event: &WolfMapEvent,
-        control: ControlInput,
+        control: &ControlInput,
         player: &mut Player,
         events: &[WolfMapEvent],
         map: &MapCollision<'_>,

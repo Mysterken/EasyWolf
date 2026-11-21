@@ -779,7 +779,7 @@ fn main() -> ExitCode {
     let started = Instant::now();
     let game = Game::open(&target.data_dir);
     let databases = load_databases(game.files.as_ref());
-    let maps: Vec<_> = list_maps(&game.files, &game.index, databases.system.as_ref())
+    let maps: Vec<_> = list_maps(&game.files, &game.index, databases.system.as_deref())
         .into_iter()
         .filter_map(|entry| Some((entry.id?, entry.path)))
         .take(options.max_maps)

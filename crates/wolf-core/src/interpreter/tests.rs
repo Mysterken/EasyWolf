@@ -33,7 +33,7 @@ fn run_to_end(commands: &[EventCommand], mut world: EventWorld) -> EventWorld {
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, commands);
     for _ in 0..1_000 {
-        if interpreter.resume(NONE, &mut world) == Some(InterpreterSignal::Completed) {
+        if interpreter.resume(&NONE, &mut world) == Some(InterpreterSignal::Completed) {
             return world;
         }
     }
@@ -184,7 +184,7 @@ fn a_hero_position_write_shows_to_the_character_info_after_it() {
     ];
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &commands);
-    interpreter.resume(ControlInput::press(InputSnapshot::NONE), &mut world);
+    interpreter.resume(&ControlInput::press(InputSnapshot::NONE), &mut world);
     let read = |n| world.variables.get_int(SCOPE, 2_000_000 + n);
     assert_eq!((read(0), read(1)), (12, 11), "the hero's tile");
     assert_eq!(read(2), 1, "moving toward the written tile");
@@ -214,7 +214,7 @@ fn info_reads_the_mouse() {
             mouse,
             ..InputSnapshot::NONE
         });
-        interpreter.resume(input, &mut world);
+        interpreter.resume(&input, &mut world);
         let values: Vec<i32> = (0..10)
             .map(|i| world.variables.get_int(SCOPE, 2_000_000 + i))
             .collect();
@@ -284,7 +284,7 @@ fn info_reads_a_click_as_2_and_a_hold_as_1() {
         let mut world = EventWorld::default();
         let mut interpreter = EventInterpreter::new();
         interpreter.start(SCOPE, &commands);
-        interpreter.resume(ControlInput::between(&at(now), &at(before)), &mut world);
+        interpreter.resume(&ControlInput::between(&at(now), &at(before)), &mut world);
         world.variables.get_int(SCOPE, 2_000_000)
     };
     assert_eq!(read(down, up), 2, "the press");
@@ -500,7 +500,7 @@ fn map_effects_of_another_type_than_the_zoom_are_accepted_and_change_nothing() {
 fn skipped_running(world: &mut EventWorld, commands: &[EventCommand]) -> Vec<(u32, usize)> {
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, commands);
-    while interpreter.resume(NONE, world) != Some(InterpreterSignal::Completed) {}
+    while interpreter.resume(&NONE, world) != Some(InterpreterSignal::Completed) {}
     interpreter
         .take_unsupported()
         .iter()
@@ -1058,7 +1058,7 @@ fn jumping_list() -> Vec<EventCommand> {
 }
 
 /// The loops a frame at `at` is inside, outermost first, as the interpreter had pushed them.
-fn loops_around(commands: &[EventCommand], at: usize) -> Vec<OpenLoop> {
+fn loops_around(commands: &CommandList, at: usize) -> Vec<OpenLoop> {
     commands
         .iter()
         .enumerate()
@@ -1080,7 +1080,7 @@ fn loops_around(commands: &[EventCommand], at: usize) -> Vec<OpenLoop> {
 
 #[test]
 fn a_cached_jump_does_what_the_scan_of_the_list_does() {
-    let commands = Arc::new(jumping_list());
+    let commands = Arc::new(CommandList::from(jumping_list()));
     let mut world = EventWorld::default();
     let mut selves = CommonSelves::default();
     for at in (0..commands.len()).filter(|&at| commands[at].command_type == OPCODE_JUMP_TO_LABEL) {
@@ -1120,7 +1120,7 @@ fn a_cached_jump_does_what_the_scan_of_the_list_does() {
 
 #[test]
 fn jumps_among_plain_labels_are_resolved_once() {
-    let commands = Arc::new(jumping_list());
+    let commands = Arc::new(CommandList::from(jumping_list()));
     let mut world = EventWorld::default();
     let mut selves = CommonSelves::default();
     let scope = Scope {
@@ -1152,11 +1152,11 @@ fn jumps_among_plain_labels_are_resolved_once() {
 
 #[test]
 fn a_label_name_with_a_value_code_is_resolved_on_every_jump() {
-    let commands = Arc::new(vec![
+    let commands = Arc::new(CommandList::from(vec![
         named(212, 0, "Spot 1"),
         named(212, 0, "Spot 2"),
         named(213, 0, "Spot \\v[1]"),
-    ]);
+    ]));
     let mut world = EventWorld::default();
     let mut selves = CommonSelves::default();
     let mut frame = Frame::new(Arc::clone(&commands), None);
@@ -1184,11 +1184,11 @@ fn a_label_name_with_a_value_code_is_resolved_on_every_jump() {
 fn a_dynamic_label_anywhere_in_the_list_keeps_every_jump_uncached() {
     // The jump "1" is plain text, but the label before the plain "1" is "\v[1]": it is the first
     // of that name while V[1] is 1, and not otherwise.
-    let commands = Arc::new(vec![
+    let commands = Arc::new(CommandList::from(vec![
         named(212, 0, "\\v[1]"),
         named(212, 0, "1"),
         named(213, 0, "1"),
-    ]);
+    ]));
     let mut world = EventWorld::default();
     let mut selves = CommonSelves::default();
     let mut frame = Frame::new(Arc::clone(&commands), None);

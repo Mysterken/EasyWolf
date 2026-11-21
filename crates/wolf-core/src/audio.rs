@@ -879,7 +879,7 @@ mod tests {
 
     fn databases() -> Databases {
         Databases {
-            system: Some(test_system_database()),
+            system: Some(test_system_database().into()),
             ..Databases::default()
         }
     }
@@ -973,17 +973,20 @@ mod tests {
     fn bgs_databases() -> Databases {
         use crate::test_support::test_system_database_with_bgs;
         Databases {
-            system: Some(test_system_database_with_bgs(
-                &[
-                    (-2, ""),
-                    (-1, ""),
-                    (1, ""),
-                    (-3, "SE/[SE]ka.ogg\r\n70\r\n90"),
-                    (-3, ""),
-                    (7, ""),
-                ],
-                &[("BGS/Rain.ogg", 80, 100), ("BGS/Wind.ogg", 0, 0)],
-            )),
+            system: Some(
+                test_system_database_with_bgs(
+                    &[
+                        (-2, ""),
+                        (-1, ""),
+                        (1, ""),
+                        (-3, "SE/[SE]ka.ogg\r\n70\r\n90"),
+                        (-3, ""),
+                        (7, ""),
+                    ],
+                    &[("BGS/Rain.ogg", 80, 100), ("BGS/Wind.ogg", 0, 0)],
+                )
+                .into(),
+            ),
             ..Databases::default()
         }
     }

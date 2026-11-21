@@ -361,10 +361,13 @@ mod tests {
             .collect();
         types[PANORAMA_IMAGE_TYPE] = db_type("Fog", fields, data);
         Databases {
-            system: Some(WolfDatabase {
-                is_utf8: true,
-                types,
-            }),
+            system: Some(
+                WolfDatabase {
+                    is_utf8: true,
+                    types,
+                }
+                .into(),
+            ),
             ..Databases::default()
         }
     }

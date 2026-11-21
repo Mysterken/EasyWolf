@@ -2032,7 +2032,7 @@ fn run_oracle(
     let engine = &engine;
     let mut numbers: Vec<_> = native.globals.iter().collect();
     numbers.sort_unstable();
-    for (&n, &value) in numbers {
+    for (n, &value) in numbers {
         result.numbers += 1;
         result.native_nonzero += usize::from(value != 0);
         let ours = engine.globals.get(&n).copied().unwrap_or(0);
@@ -2044,7 +2044,7 @@ fn run_oracle(
     }
     let mut strings: Vec<_> = native.strings.iter().collect();
     strings.sort_unstable();
-    for (&n, value) in strings {
+    for (n, value) in strings {
         result.strings += 1;
         let ours = engine.strings.get(&n).map_or("", String::as_str);
         if ours != value {

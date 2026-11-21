@@ -186,7 +186,7 @@ fn check_engine_fields(run: &Run, other: u32) {
     assert_eq!(variables.globals.get(&3), Some(&42), "V[3]");
     for (n, value) in &engine.globals {
         if *value != 0 {
-            assert_eq!(variables.globals.get(n), Some(value), "V[{n}]");
+            assert_eq!(variables.globals.get(&n), Some(value), "V[{n}]");
         }
     }
     assert_eq!(variables.strings, {

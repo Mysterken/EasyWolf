@@ -175,7 +175,7 @@ pub(super) fn map_event_call(
     caller: &Scope<'_>,
     map: &MapInfo,
     this_event: Option<u32>,
-) -> Option<Option<(u32, Arc<Vec<EventCommand>>)>> {
+) -> Option<Option<(u32, Arc<CommandList>)>> {
     let args = &command.int_args;
     let target = caller.get_int(*args.first()?);
     if target >= COMMON_EVENT_BASE {
@@ -190,7 +190,7 @@ pub(super) fn map_event_call(
         .and_then(|id| map.pages.event(id).map(|record| (id, record)))
         .zip(usize::try_from(page).ok())
         .and_then(|((id, record), page)| record.pages.get(page).map(|page| (id, page)))
-        .map(|(id, page)| (id, Arc::new(page.commands.to_vec())))
+        .map(|(id, page)| (id, Arc::clone(&page.commands)))
         .filter(|(_, commands)| !commands.is_empty());
     Some(commands)
 }
@@ -288,7 +288,7 @@ pub(super) fn find_label(
 /// entered this way starts afresh, forever for a 170 (count 2,000,000,000)
 /// and on its last pass for a 179 (count 0, ended by its `498`), whatever
 /// count it had when a jump left it.
-fn jump_plan(commands: &[EventCommand], at: usize, target: usize) -> JumpPlan {
+fn jump_plan(commands: &CommandList, at: usize, target: usize) -> JumpPlan {
     let label = target.saturating_sub(1);
     let around = |opener: usize, end: usize, at: usize| opener < at && at < end;
     let mut pops: usize = 0;
@@ -475,24 +475,15 @@ pub(super) fn close_loop(frame: &mut Frame, at: usize) {
 }
 /// Index of the `498` closing the loop opened at `opener`: the first
 /// command after it back at the opener's depth.
-pub(super) fn loop_end(commands: &[EventCommand], opener: usize) -> Option<usize> {
+pub(super) fn loop_end(commands: &CommandList, opener: usize) -> Option<usize> {
     let depth = commands.get(opener)?.branch_depth;
-    let (index, command) = commands
-        .iter()
-        .enumerate()
-        .skip(opener.saturating_add(1))
-        .find(|(_, c)| c.branch_depth <= depth)?;
+    let index = commands.block_end(opener);
+    let command = commands.get(index)?;
     (command.branch_depth == depth && command.command_type == OPCODE_LOOP_END).then_some(index)
 }
 /// The first command after the block opened at `opener` (its body is deeper).
-pub(super) fn skip_block(commands: &[EventCommand], opener: usize) -> usize {
-    let depth = commands.get(opener).map_or(0, |c| c.branch_depth);
-    commands
-        .iter()
-        .enumerate()
-        .skip(opener.saturating_add(1))
-        .find(|(_, c)| c.branch_depth <= depth)
-        .map_or(commands.len(), |(index, _)| index)
+pub(super) fn skip_block(commands: &CommandList, opener: usize) -> usize {
+    commands.block_end(opener)
 }
 /// The prompt for command 102: `int_args[0]` holds the choice count (low
 /// nibble) and the cancel rule (high nibble); `str_args` the choice texts.
@@ -669,27 +660,27 @@ pub(super) const STRING_REGEX_MATCH: i32 = 6;
 /// not hold either. Classes such as `\d` and `\w` follow Unicode here; what
 /// `regex_traits<wchar_t>` puts in them is not confirmed.
 pub(super) fn regex_matches(text: &str, pattern: &str) -> bool {
-    // Checked alone first: wrapping an unbalanced pattern (`a)|(b`) could
+    // Checked alone first (in the cache): wrapping an unbalanced pattern (`a)|(b`) could
     // make it valid.
-    if Regex::new(pattern).is_err() {
-        return false;
-    }
-    Regex::new(&format!(r"\A(?:{pattern})\z")).is_ok_and(|whole| whole.is_match(text))
+    crate::ecma_regex::with_whole_match(pattern, |whole| {
+        whole.is_some_and(|whole| whole.is_match(text))
+    })
 }
 /// Where a branch opened at `opener` continues for `target`: just past the
 /// matching case marker, else past the branch's `499` end.
+///
+/// The walk steps from marker to marker of the branch ([`CommandList::block_end`]): the case
+/// bodies between them, deeper, are passed over without being read.
 pub(super) fn jump_to_case(
-    commands: &[EventCommand],
+    commands: &CommandList,
     opener: usize,
     target: Option<CaseTarget>,
 ) -> usize {
     let depth = commands.get(opener).map_or(0, |c| c.branch_depth);
-    for (index, command) in commands.iter().enumerate().skip(opener.saturating_add(1)) {
+    let mut index = commands.block_end(opener);
+    while let Some(command) = commands.get(index) {
         if command.branch_depth < depth {
             return index;
-        }
-        if command.branch_depth > depth {
-            continue;
         }
         let matches = match (command.command_type, target) {
             (OPCODE_CASE, Some(CaseTarget::Case(n))) => command.int_args.first() == Some(&n),
@@ -704,6 +695,7 @@ pub(super) fn jump_to_case(
         if matches {
             return index.saturating_add(1);
         }
+        index = commands.block_end(index);
     }
     commands.len()
 }

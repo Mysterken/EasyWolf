@@ -677,6 +677,69 @@ fn a_path_is_found_over_real_tiles_and_over_a_saved_grid() {
 }
 
 #[test]
+fn a_kept_path_grid_answers_as_a_fresh_one_through_map_edits() {
+    use crate::find_path::{PathTiles, run_find_path};
+    /// The same tiles without a key: the grid is built for every search.
+    struct Fresh<'a>(UnitTiles<'a>);
+    impl PathTiles for Fresh<'_> {
+        fn size(&self) -> (i32, i32) {
+            self.0.size
+        }
+        fn tile_open(
+            &self,
+            x: i32,
+            y: i32,
+            dir: i32,
+            units: i32,
+            hb: bool,
+            l: (bool, bool),
+        ) -> bool {
+            self.0.tiles_open(x, y, dir, units, hb, l)
+        }
+    }
+    let mut ground = [FLOOR; 15];
+    ground[2] = WALL;
+    ground[10 + 2] = WALL;
+    let mut map = map(5, 3, &[&ground]);
+    let mut tileset = tileset(&[(WALL, ALL_BLOCKED)]);
+    assign_autotile_files(&mut tileset, AUTOTILE_COUNT_V210);
+    let commands = [
+        "<<FIND_PATH_DIR4/v2/NO_LOOP/SX=0/SY=0/EX=4/EY=0/POS>>",
+        "<<FIND_PATH_DIR8/NO_LOOP/SX=0/SY=0/EX=2/EY=0/POS>>",
+        "<<FIND_PATH_DIR4/LOOP_XY/SX=0/SY=0/EX=4/EY=2/POS>>",
+        "<<FIND_PATH_DIR4/v2/NO_LOOP/SX=0/SY=0/EX=4/EY=0/POS>>",
+    ];
+    // The gap at (2, 1) open, closed in place, open again.
+    for gap in [FLOOR, WALL, FLOOR] {
+        map.tiles[5 + 2] = gap;
+        let world = MapCollision::new(&map, &tileset);
+        for command in commands {
+            let kept = run_find_path(
+                command,
+                Some(&world.unit_tiles()),
+                &[],
+                None,
+                (false, false),
+            );
+            let fresh = Fresh(world.unit_tiles());
+            let fresh = run_find_path(command, Some(&fresh), &[], None, (false, false));
+            assert_eq!(kept, fresh, "{command}, gap {gap}");
+        }
+    }
+    // The blocked destination (2, 0) opened by the second command stays out of the kept grid.
+    let world = MapCollision::new(&map, &tileset);
+    let through_gap = run_find_path(
+        commands[0],
+        Some(&world.unit_tiles()),
+        &[],
+        None,
+        (false, false),
+    );
+    assert!(through_gap.contains("2,1"), "{through_gap}");
+    assert!(!through_gap.contains("2,0"), "{through_gap}");
+}
+
+#[test]
 fn quarter_tiles_block_by_quarter() {
     // Tile (2, 1) blocks its lower right quarter only (`0x20 | 1`).
     const QUARTERED: u32 = 6;

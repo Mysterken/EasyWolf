@@ -251,7 +251,7 @@ fn breaks_leave_the_innermost_loop() {
 fn endless_loops_yield_to_the_host() {
     let spin = [command(170, &[]), at(1, add(0, 1)), command(498, &[])];
     let (mut interpreter, mut world) = run(&spin);
-    assert_eq!(interpreter.resume(NONE, &mut world), None);
+    assert_eq!(interpreter.resume(&NONE, &mut world), None);
     assert!(interpreter.is_running());
     // 100,000 commands per resume: the body's add and the loop end.
     let after_one = v(&world, 0);
@@ -259,7 +259,7 @@ fn endless_loops_yield_to_the_host() {
         after_one,
         i32::try_from(MAX_COMMANDS_PER_RESUME / 2).unwrap()
     );
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     assert_eq!(v(&world, 0), 2 * after_one);
 }
 
@@ -267,13 +267,13 @@ fn endless_loops_yield_to_the_host() {
 fn waits_pause_for_ticks() {
     let (mut interpreter, mut world) = run(&[command(180, &[3]), message("done")]);
     for tick in 0..3 {
-        assert_eq!(interpreter.resume(NONE, &mut world), None, "tick {tick}");
+        assert_eq!(interpreter.resume(&NONE, &mut world), None, "tick {tick}");
     }
-    assert_eq!(interpreter.resume(NONE, &mut world), shown("done"));
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("done"));
     // A wait of 0 sets no count: Game.exe goes on to the next command in
     // the same frame.
     let (mut interpreter, mut world) = run(&[command(180, &[0]), message("now")]);
-    assert_eq!(interpreter.resume(NONE, &mut world), shown("now"));
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("now"));
 }
 
 #[test]
@@ -288,7 +288,7 @@ fn a_loop_with_a_wait_of_0_runs_on_until_the_budget() {
         command(498, &[]),
     ];
     let (mut interpreter, mut world) = run(&body);
-    assert_eq!(interpreter.resume(NONE, &mut world), None);
+    assert_eq!(interpreter.resume(&NONE, &mut world), None);
     assert!(interpreter.is_running());
     // The body's add, wait and loop end: three commands a pass.
     let after_one = v(&world, 0);
@@ -297,7 +297,7 @@ fn a_loop_with_a_wait_of_0_runs_on_until_the_budget() {
         i32::try_from(MAX_COMMANDS_PER_RESUME / 3).unwrap()
     );
     // The next resume carries on from where the budget stopped it.
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     assert!(v(&world, 0) > after_one + after_one / 2);
 }
 
@@ -309,16 +309,16 @@ fn waits_count_down_by_the_frame_step() {
         let (mut interpreter, mut world) = run(&[command(180, &[frames]), message("done")]);
         world.frame_step = 2;
         for tick in 0..2 {
-            assert_eq!(interpreter.resume(NONE, &mut world), None, "tick {tick}");
+            assert_eq!(interpreter.resume(&NONE, &mut world), None, "tick {tick}");
         }
-        assert_eq!(interpreter.resume(NONE, &mut world), shown("done"));
+        assert_eq!(interpreter.resume(&NONE, &mut world), shown("done"));
     }
     // At 15 (a step of 4), a wait of 5 holds 2.
     let (mut interpreter, mut world) = run(&[command(180, &[5]), message("done")]);
     world.frame_step = 4;
-    assert_eq!(interpreter.resume(NONE, &mut world), None);
-    assert_eq!(interpreter.resume(NONE, &mut world), None);
-    assert_eq!(interpreter.resume(NONE, &mut world), shown("done"));
+    assert_eq!(interpreter.resume(&NONE, &mut world), None);
+    assert_eq!(interpreter.resume(&NONE, &mut world), None);
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("done"));
 }
 
 #[test]
@@ -327,7 +327,7 @@ fn command_175_ends_the_game_and_the_event() {
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &[command(OPCODE_END_GAME, &[]), add(1, 100)]);
     assert_eq!(
-        interpreter.resume(NONE, &mut world),
+        interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::ExitGame)
     );
     assert!(!interpreter.is_running());
@@ -456,7 +456,7 @@ fn recursion_stops_at_the_call_depth_limit() {
     let mut done = None;
     for _ in 0..10 {
         depth = depth.max(interpreter.call_depth());
-        done = interpreter.resume(NONE, &mut world);
+        done = interpreter.resume(&NONE, &mut world);
         if done.is_some() {
             break;
         }
@@ -472,7 +472,7 @@ fn pro_thumbnail_and_skip_marker_opcodes_are_silent_no_ops() {
         let commands = [command(opcode, &[]), command(121, &[2_000_001, 7, 0, 0])];
         let (mut interpreter, mut world) = run(&commands);
         assert_eq!(
-            interpreter.resume(NONE, &mut world),
+            interpreter.resume(&NONE, &mut world),
             Some(InterpreterSignal::Completed),
             "opcode {opcode}"
         );
@@ -493,7 +493,7 @@ fn editor_debug_commands_are_silent_no_ops() {
     let commands = [command(106, &[]), command(107, &[])];
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &commands);
-    while interpreter.resume(NONE, &mut world) != Some(InterpreterSignal::Completed) {}
+    while interpreter.resume(&NONE, &mut world) != Some(InterpreterSignal::Completed) {}
     assert!(interpreter.take_unsupported().is_empty());
     assert_eq!((OPCODE_DEBUG_TEXT, OPCODE_CLEAR_DEBUG_TEXT), (106, 107));
 }
@@ -550,7 +550,7 @@ fn call_depth_limit_does_not_report_unsupported_opcode() {
     let (mut interpreter, mut world) = run(&[command(210, &[500_005, 0])]);
     world.common_events = wolf_core::common_event::CommonEvents::new(&[recurse]);
     for _ in 0..10 {
-        if interpreter.resume(NONE, &mut world).is_some() {
+        if interpreter.resume(&NONE, &mut world).is_some() {
             break;
         }
     }
@@ -577,7 +577,7 @@ fn unsupported_commands_are_reported_once_per_place() {
     ];
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &commands);
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     let skipped: Vec<(u32, Option<u32>, usize)> = interpreter
         .take_unsupported()
         .into_iter()
@@ -585,7 +585,7 @@ fn unsupported_commands_are_reported_once_per_place() {
         .collect();
     assert_eq!(skipped, [(222, Some(5), 0), (999, None, 2), (150, None, 3)]);
     interpreter.start(SCOPE, &commands);
-    interpreter.resume(NONE, &mut world);
+    interpreter.resume(&NONE, &mut world);
     assert!(
         interpreter.take_unsupported().is_empty(),
         "already reported"
@@ -622,11 +622,11 @@ fn jumps_go_to_the_named_label() {
         message("done"),
     ];
     let (mut interpreter, mut world) = run(&commands);
-    assert_eq!(interpreter.resume(NONE, &mut world), shown("done"));
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("done"));
     assert_eq!(world.variables.get_int(SCOPE, 2_000_000), 3);
     // A missing label is a silent no-op: nothing is reported.
     let (mut interpreter, mut world) = run(&[label(213, "nowhere"), message("on")]);
-    assert_eq!(interpreter.resume(NONE, &mut world), shown("on"));
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("on"));
     assert!(interpreter.take_unsupported().is_empty());
 }
 
@@ -659,12 +659,12 @@ fn jumps_back_into_a_loop_enter_it_again() {
     // Game.exe pops the loop on the way out and pushes it on
     // the way back: a 170 loops on, and the shop lists every row.
     let (mut interpreter, mut world) = run(&subroutine_loop(command(170, &[])));
-    assert_eq!(interpreter.resume(NONE, &mut world), shown("done"));
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("done"));
     assert_eq!([v(&world, 0), v(&world, 1), v(&world, 2)], [3, 2, 2]);
     // A 179 entered by a jump has count 0: its `498` ends it, whatever
     // passes it had left.
     let (mut interpreter, mut world) = run(&subroutine_loop(command(179, &[5])));
-    assert_eq!(interpreter.resume(NONE, &mut world), shown("done"));
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("done"));
     assert_eq!([v(&world, 0), v(&world, 1), v(&world, 2)], [1, 1, 1]);
     // Jumps within one loop leave it alone.
     let commands = [
@@ -677,14 +677,14 @@ fn jumps_back_into_a_loop_enter_it_again() {
         message("done"),
     ];
     let (mut interpreter, mut world) = run(&commands);
-    assert_eq!(interpreter.resume(NONE, &mut world), shown("done"));
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("done"));
     assert_eq!([v(&world, 0), v(&world, 1)], [0, 2]);
 }
 
 #[test]
 fn missing_labels_are_skipped() {
     let (mut interpreter, mut world) = run(&[label(213, "nowhere"), message("on")]);
-    assert_eq!(interpreter.resume(NONE, &mut world), shown("on"));
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("on"));
     assert!(interpreter.take_unsupported().is_empty());
 }
 
@@ -705,7 +705,7 @@ fn erasing_itself_without_a_map_event_holds_the_command() {
     };
     interpreter.start_common(scope, events.get(4).unwrap());
     for _ in 0..3 {
-        assert_eq!(interpreter.resume(NONE, &mut world), None);
+        assert_eq!(interpreter.resume(&NONE, &mut world), None);
     }
     assert!(interpreter.is_running());
     assert!(world.erase_requests.is_empty());
@@ -747,7 +747,7 @@ fn return_to_title_ends_the_event_and_signals_the_host() {
     ];
     let (mut interpreter, mut world) = run(&commands[1..]);
     assert_eq!(
-        interpreter.resume(NONE, &mut world),
+        interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::ReturnToTitle)
     );
     assert!(!interpreter.is_running());
@@ -799,7 +799,7 @@ fn callable_map(commands: &[Vec<EventCommand>; 2]) -> MapInfo {
         route_flags: 0,
         shadow_graphic: 0,
         route: Vec::new(),
-        commands: std::sync::Arc::new(commands.clone()),
+        commands: std::sync::Arc::new(commands.clone().into()),
     };
     let record = |id, commands: &Vec<EventCommand>| EventRecord {
         id,

@@ -266,12 +266,19 @@ impl ImageCrop {
                 pattern,
             } => {
                 let (cols, rows) = (cols.max(1), rows.max(1));
-                let cell = pattern.max(1) - 1;
-                let (column, row) = (cell % cols, cell / cols);
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "`pattern.max(1) >= 1` cannot underflow, and `cols`/`rows` are \
+                              clamped to at least 1, so the divisions and remainders never \
+                              divide by zero"
+                )]
+                let ((column, row), (w, h)) = {
+                    let cell = pattern.max(1) - 1;
+                    ((cell % cols, cell / cols), (width / cols, height / rows))
+                };
                 if row >= rows {
                     return None;
                 }
-                let (w, h) = (width / cols, height / rows);
                 (column.checked_mul(w)?, row.checked_mul(h)?, w, h)
             }
             Self::Cut { x0, x1, y0, y1 } => {

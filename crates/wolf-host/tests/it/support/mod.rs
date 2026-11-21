@@ -207,7 +207,7 @@ pub fn fire(host: &mut EngineHost, commands: &[EventCommand]) {
     host.events.interpreter.start(scope, commands);
     host.events
         .interpreter
-        .resume(ControlInput::NONE, &mut host.events.world);
+        .resume(&ControlInput::NONE, &mut host.events.world);
 }
 
 /// The game's own save command (`220 [0, slot]`).

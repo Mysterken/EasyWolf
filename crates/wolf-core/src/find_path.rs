@@ -16,7 +16,10 @@
 //! command's, or the map's when it names none) and `<<XY_FIND_PATH_DIR`. Each
 //! logs a warning instead of failing silently.
 
-use crate::collision::UnitTiles;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use crate::collision::{PassabilityFlags, UnitTiles};
 use crate::compat::CompatProfile;
 use crate::interpreter::parse_leading_int;
 use crate::map_info::MapInfo;
@@ -62,11 +65,22 @@ pub trait PathTiles {
         full_hitbox: bool,
         loops: (bool, bool),
     ) -> bool;
+
+    /// Everything [`Self::tile_open`] reads, when the tiles are a map's ([`UnitTiles`]): two
+    /// queries on equal keys build the same static grid, so the search keeps the last ones
+    /// built. `None` (the default) builds the grid afresh every time.
+    fn tiles_key(&self) -> Option<UnitTiles<'_>> {
+        None
+    }
 }
 
 impl PathTiles for UnitTiles<'_> {
     fn size(&self) -> (i32, i32) {
         self.size
+    }
+
+    fn tiles_key(&self) -> Option<UnitTiles<'_>> {
+        Some(*self)
     }
 
     fn tile_open(
@@ -408,7 +422,7 @@ pub(crate) fn solve(
         return Answer::NoPath;
     }
     let loops = query.loops;
-    let mut grid = StaticGrid::build(tiles, loops);
+    let mut grid = static_grid(tiles, loops);
 
     // v2 tests the destination before wrapping; the other mode after, and
     // opens it when refused (spec 7.3).
@@ -427,7 +441,8 @@ pub(crate) fn solve(
         wrap_into(query.goal.1, height),
     );
     if !query.v2 && blocked_destination(goal.0, goal.1) {
-        grid.open_destination(goal);
+        // The kept grid is shared: the opened one is a copy.
+        Rc::make_mut(&mut grid).open_destination(goal);
     }
 
     let obstacles = (mover >= LOWEST_TABLE_MOVER)
@@ -457,9 +472,96 @@ pub(crate) fn solve(
     Answer::Path(outcome.path)
 }
 
+/// How many static grids a thread keeps: a map's, and one for the other loop setting or the
+/// map before a transfer.
+const KEPT_GRIDS: usize = 2;
+
+/// A static grid built for tiles and loop flags, and a copy of what it was built from.
+struct KeptGrid {
+    size: (i32, i32),
+    layers: usize,
+    tiles: Vec<u32>,
+    flags: KeptFlags,
+    loops: (bool, bool),
+    grid: Rc<StaticGrid>,
+}
+
+/// [`PassabilityFlags`], owned.
+#[derive(PartialEq, Eq)]
+enum KeptFlags {
+    Unsigned(Vec<u32>),
+    Signed(Vec<i32>),
+}
+
+impl KeptFlags {
+    fn of(flags: PassabilityFlags<'_>) -> Self {
+        match flags {
+            PassabilityFlags::Unsigned(flags) => Self::Unsigned(flags.to_vec()),
+            PassabilityFlags::Signed(flags) => Self::Signed(flags.to_vec()),
+        }
+    }
+
+    fn holds(&self, flags: PassabilityFlags<'_>) -> bool {
+        match (self, flags) {
+            (Self::Unsigned(kept), PassabilityFlags::Unsigned(flags)) => kept == flags,
+            (Self::Signed(kept), PassabilityFlags::Signed(flags)) => kept == flags,
+            _ => false,
+        }
+    }
+}
+
+impl KeptGrid {
+    fn holds(&self, key: &UnitTiles<'_>, loops: (bool, bool)) -> bool {
+        self.loops == loops
+            && self.size == key.size
+            && self.layers == key.layers
+            && self.tiles == key.tiles
+            && self.flags.holds(key.flags)
+    }
+}
+
+thread_local! {
+    /// The static grids built last, most recent first.
+    static KEPT: RefCell<Vec<KeptGrid>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The static grid of `tiles` with `loops`: built once for each map state and kept, since
+/// building it runs the half-tile test eight times per tile and a game searches the same
+/// map again and again. The key is compared by value, so a map edit or a changed passability
+/// builds anew.
+fn static_grid(tiles: &dyn PathTiles, loops: (bool, bool)) -> Rc<StaticGrid> {
+    let Some(key) = tiles.tiles_key() else {
+        return Rc::new(StaticGrid::build(tiles, loops));
+    };
+    KEPT.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if let Some(at) = kept.iter().position(|grid| grid.holds(&key, loops)) {
+            let hit = kept.remove(at);
+            let grid = Rc::clone(&hit.grid);
+            kept.insert(0, hit);
+            return grid;
+        }
+        let grid = Rc::new(StaticGrid::build(tiles, loops));
+        kept.truncate(KEPT_GRIDS.saturating_sub(1));
+        kept.insert(
+            0,
+            KeptGrid {
+                size: key.size,
+                layers: key.layers,
+                tiles: key.tiles.to_vec(),
+                flags: KeptFlags::of(key.flags),
+                loops,
+                grid: Rc::clone(&grid),
+            },
+        );
+        grid
+    })
+}
+
 /// The edge-mask grid, one byte per tile, column-major (spec 7.4): bit `i` of
 /// the 8-direction order (up, up-right, right, down-right, down, down-left,
 /// left, up-left) says the tile may be left toward it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct StaticGrid {
     masks: Vec<u8>,
     size: (i32, i32),
@@ -794,13 +896,30 @@ impl Search<'_> {
         }
     }
 
-    /// forward search, at most `limit` pops.
+    /// forward search, at most `limit` pops. Its tables are the thread's, kept from one
+    /// search to the next ([`SearchTables`]).
     fn run(&self, start: (i32, i32), goal: (i32, i32), limit: i64) -> Outcome {
+        let mut tables = SEARCH_TABLES.with(|tables| std::mem::take(&mut *tables.borrow_mut()));
+        let outcome = self.run_with(&mut tables, start, goal, limit);
+        SEARCH_TABLES.with(|kept| *kept.borrow_mut() = tables);
+        outcome
+    }
+
+    fn run_with(
+        &self,
+        tables: &mut SearchTables,
+        start: (i32, i32),
+        goal: (i32, i32),
+        limit: i64,
+    ) -> Outcome {
         let (width, height) = self.size;
         let nodes = node_index(width, 0, height);
-        let mut g = vec![UNREACHED; nodes];
-        let mut parent = vec![NO_PARENT; nodes];
-        let mut open = Heap::default();
+        let SearchTables { g, parent, open } = tables;
+        g.clear();
+        g.resize(nodes, UNREACHED);
+        parent.clear();
+        parent.resize(nodes, NO_PARENT);
+        open.items.clear();
         let goal_index = node_index(goal.0, goal.1, height);
         let start_index = node_index(start.0, start.1, height);
         let Some(start_cost) = g.get_mut(start_index) else {
@@ -874,7 +993,7 @@ impl Search<'_> {
             }
         }
         let path = if found {
-            self.walk_back(&parent, goal_index)
+            self.walk_back(parent, goal_index)
         } else {
             Vec::new()
         };
@@ -935,6 +1054,19 @@ impl Search<'_> {
         path.reverse();
         path
     }
+}
+
+/// The search's cost and parent tables and its open list, which every search clears and
+/// fills: kept per thread so that a search allocates nothing once a map's size was seen.
+#[derive(Debug, Default)]
+struct SearchTables {
+    g: Vec<i64>,
+    parent: Vec<usize>,
+    open: Heap,
+}
+
+thread_local! {
+    static SEARCH_TABLES: RefCell<SearchTables> = RefCell::new(SearchTables::default());
 }
 
 /// An open-list record (`{x, y, key}`).

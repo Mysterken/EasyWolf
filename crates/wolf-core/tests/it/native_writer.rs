@@ -445,7 +445,10 @@ fn check_each_change(slot: &Slot) {
         Change {
             what: "the play time",
             apply: |data| {
-                *data.variables.system.entry(SYSTEM_PLAY_TIME).or_default() += 5;
+                *data
+                    .variables
+                    .system
+                    .get_or_insert_with(SYSTEM_PLAY_TIME, i32::default) += 5;
             },
             fields: &["system: +0x8d0", "system: +0xa00"],
             // The frames read as the seconds the engine holds.
