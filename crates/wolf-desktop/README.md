@@ -14,7 +14,7 @@
 ## Key Features
 
 * 🎮 **Direct Game & Archive Execution:** Launch directly from an uncompressed game directory or `.zip`, `.7z`, or `.rar` archive directly from the archive without copying files out first.
-* 🖥️ **Dual Presentation Backends:** `--renderer auto` selects hardware `wgpu` (Vulkan, DirectX 12, Metal) and falls back to CPU `softbuffer` when needed.
+* 🖥️ **Dual Presentation Backends:** `--renderer auto` selects hardware `wgpu` (Vulkan, DirectX 12, Metal) and falls back to CPU `softbuffer` when needed. On `wgpu` the frames are drawn by the hardware scene rasterizer (`wolf_render::gpu::GpuRenderer`) and copied into the display texture in VRAM; the CPU rasterizer draws the frames it cannot draw exactly.
 * 📚 **Console Game Shelf:** Launch `wolf-desktop` with no arguments to enter the interactive game library browser with box art cards and settings.
 * 📊 **In-Game Diagnostics & Settings:**
   * **F1 / F3:** Performance & telemetry HUD overlay (frame time, UPS, active events, memory stats).
