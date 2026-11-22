@@ -539,43 +539,17 @@ impl NativeStream {
     ///
     /// [`StateError::Malformed`] if a template of the layout does not read as
     /// the record it stands for.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one linear construction of a new save's blocks, mostly the per-layout tables and the literal fields of each block"
-    )]
     pub fn fresh(
         layout: StateLayout,
         encoding: WolfEncoding,
         custom_banks: Option<&[usize]>,
     ) -> Result<Self, StateError> {
-        let (system, mut banks, words_1eb0) = match layout {
-            StateLayout::Version200 => (
-                V200_SYSTEM,
-                vec![49, 4, 1, 1, 1, 1, 1, 1, 2, 49],
-                [0, 0, 0, 0, 100, 100, 0, 0, 0, 0, 100],
-            ),
-            StateLayout::Version300Utf8 => (
-                V300_UTF8_SYSTEM,
-                vec![999, 1, 1, 1, 1, 1, 1, 1, 1, 1],
-                [0, 0, 0, 0, 100, 100, 0, 0, 0, 0, 100],
-            ),
-            StateLayout::Version224 => (
-                V224_SYSTEM,
-                vec![18, 4, 5, 4, 1, 1, 1, 1, 1, 10],
-                [160, 160, 120, 120, 100, 100, 10, 0, 160, 120, 100],
-            ),
-            StateLayout::Version300 => (
-                V300_SYSTEM,
-                vec![18, 4, 5, 4, 1, 1, 1, 1, 1, 10],
-                [160, 160, 120, 120, 100, 100, 10, 0, 160, 120, 100],
-            ),
-        };
+        let (system, mut banks, words_1eb0) = fresh_tables(layout);
         if let Some(declared) = custom_banks.and_then(|banks| banks.first_chunk::<10>()) {
             banks = declared.iter().map(|&n| n.max(1)).collect();
         }
-        let v200 = layout == StateLayout::Version200;
         let mut reader = StateReader::new(system, layout);
-        let system = if v200 {
+        let system = if layout == StateLayout::Version200 {
             reader.v200_system()?
         } else {
             reader.system_block()?
@@ -583,80 +557,10 @@ impl NativeStream {
         if !reader.rest.is_empty() {
             return Err(StateError::Malformed);
         }
-        let empty = || RawText::from_text("", encoding);
-        let fresh_raw = |name, bytes: Vec<u8>| Raw {
-            name,
-            bytes,
-            text: false,
-        };
-        let map = MapRecord {
-            id: -1,
-            camera: (0, 0),
-            size: (0, 0, if v200 { V200_LAYERS } else { 0 }),
-            tiles: Vec::new(),
-            tiles_from_map_file: false,
-            tileset_chip: empty(),
-            autotile_chips: vec![empty(); if v200 { V200_AUTOTILES } else { AUTOTILE_CHIPS }],
-            tag_table: Vec::new(),
-            events: Vec::new(),
-            raw_1eb0: fresh_raw(
-                if v200 {
-                    V200_WORDS_RUN
-                } else {
-                    "+0x1eb0 … +0x1ed8"
-                },
-                words_1eb0
-                    .iter()
-                    .flat_map(|w: &i32| w.to_le_bytes())
-                    .collect(),
-            ),
-            raw_1e98: fresh_raw(
-                if v200 {
-                    V200_VECTOR_RUN
-                } else {
-                    "+0x1e98 vector"
-                },
-                vec![0; 4],
-            ),
-        };
-        let flag_block = if layout.has_extended_characters() {
-            FRESH_FLAG_BLOCK.to_vec()
-        } else {
-            Vec::new()
-        };
-        let character = |id, pattern| {
-            if v200 {
-                Character::fresh_v200(id, encoding, pattern)
-            } else {
-                Character::fresh(id, layout, encoding, pattern, &flag_block)
-            }
-        };
-        let hero = character(HERO_ID, [1, 0, 0, 0]);
-        let followers = (0..FRESH_FOLLOWERS)
-            .map(|n| character(FOLLOWER_FIRST_ID.saturating_sub(n), [1, 0, 0, 1]))
-            .collect();
-        let hero_block = HeroBlock {
-            hero,
-            followers,
-            raw_251_bc: fresh_raw("+0x251 +0xbc", vec![0; 2]),
-            raw_128: fresh_raw(
-                "+0x128 vector",
-                FRESH_VECTOR_128
-                    .to_le_bytes()
-                    .into_iter()
-                    .chain((0..FRESH_VECTOR_128).flat_map(|_| [0u8; 4]))
-                    .collect(),
-            ),
-            // The `0x7D` party has no pair lists.
-            raw_188_194: fresh_raw(
-                "+0x188 +0x194 pairs",
-                if v200 { Vec::new() } else { vec![0; 4] },
-            ),
-        };
         Ok(Self {
             layout,
             header_maps: HeaderMaps::default(),
-            map,
+            map: fresh_map(layout, encoding, words_1eb0),
             system,
             variables: VariableBlock {
                 token: FRESH_TOKEN,
@@ -667,7 +571,7 @@ impl NativeStream {
                 common_strings: Vec::new(),
                 keyed: Vec::new(),
             },
-            hero_block,
+            hero_block: fresh_hero_block(layout, encoding),
             pictures: Vec::new(),
             list: Vec::new(),
             cdb: Vec::new(),
@@ -851,6 +755,115 @@ impl NativeStream {
         }
         piece_differences("system", &a.system.pieces(), &b.system.pieces(), &mut out);
         out
+    }
+}
+
+/// The tables of a fresh stream of `layout`: its system block template, the sizes of its ten
+/// variable banks, and the words of its run.
+fn fresh_tables(layout: StateLayout) -> (&'static [u8], Vec<usize>, [i32; 11]) {
+    match layout {
+        StateLayout::Version200 => (
+            V200_SYSTEM,
+            vec![49, 4, 1, 1, 1, 1, 1, 1, 2, 49],
+            [0, 0, 0, 0, 100, 100, 0, 0, 0, 0, 100],
+        ),
+        StateLayout::Version300Utf8 => (
+            V300_UTF8_SYSTEM,
+            vec![999, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+            [0, 0, 0, 0, 100, 100, 0, 0, 0, 0, 100],
+        ),
+        StateLayout::Version224 => (
+            V224_SYSTEM,
+            vec![18, 4, 5, 4, 1, 1, 1, 1, 1, 10],
+            [160, 160, 120, 120, 100, 100, 10, 0, 160, 120, 100],
+        ),
+        StateLayout::Version300 => (
+            V300_SYSTEM,
+            vec![18, 4, 5, 4, 1, 1, 1, 1, 1, 10],
+            [160, 160, 120, 120, 100, 100, 10, 0, 160, 120, 100],
+        ),
+    }
+}
+
+/// A raw run of a fresh stream: `bytes`, not text.
+fn fresh_raw(name: &'static str, bytes: Vec<u8>) -> Raw {
+    Raw {
+        name,
+        bytes,
+        text: false,
+    }
+}
+
+/// The sentinel map of a fresh stream (id `-1`, which no game map shares, so the first patch
+/// rebuilds the map), with the run `words_1eb0`.
+fn fresh_map(layout: StateLayout, encoding: WolfEncoding, words_1eb0: [i32; 11]) -> MapRecord {
+    let v200 = layout == StateLayout::Version200;
+    let empty = || RawText::from_text("", encoding);
+    MapRecord {
+        id: -1,
+        camera: (0, 0),
+        size: (0, 0, if v200 { V200_LAYERS } else { 0 }),
+        tiles: Vec::new(),
+        tiles_from_map_file: false,
+        tileset_chip: empty(),
+        autotile_chips: vec![empty(); if v200 { V200_AUTOTILES } else { AUTOTILE_CHIPS }],
+        tag_table: Vec::new(),
+        events: Vec::new(),
+        raw_1eb0: fresh_raw(
+            if v200 {
+                V200_WORDS_RUN
+            } else {
+                "+0x1eb0 … +0x1ed8"
+            },
+            words_1eb0.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        ),
+        raw_1e98: fresh_raw(
+            if v200 {
+                V200_VECTOR_RUN
+            } else {
+                "+0x1e98 vector"
+            },
+            vec![0; 4],
+        ),
+    }
+}
+
+/// The hero and the five followers of a fresh stream, at rest.
+fn fresh_hero_block(layout: StateLayout, encoding: WolfEncoding) -> HeroBlock {
+    let v200 = layout == StateLayout::Version200;
+    let flag_block = if layout.has_extended_characters() {
+        FRESH_FLAG_BLOCK.to_vec()
+    } else {
+        Vec::new()
+    };
+    let character = |id, pattern| {
+        if v200 {
+            Character::fresh_v200(id, encoding, pattern)
+        } else {
+            Character::fresh(id, layout, encoding, pattern, &flag_block)
+        }
+    };
+    let hero = character(HERO_ID, [1, 0, 0, 0]);
+    let followers = (0..FRESH_FOLLOWERS)
+        .map(|n| character(FOLLOWER_FIRST_ID.saturating_sub(n), [1, 0, 0, 1]))
+        .collect();
+    HeroBlock {
+        hero,
+        followers,
+        raw_251_bc: fresh_raw("+0x251 +0xbc", vec![0; 2]),
+        raw_128: fresh_raw(
+            "+0x128 vector",
+            FRESH_VECTOR_128
+                .to_le_bytes()
+                .into_iter()
+                .chain((0..FRESH_VECTOR_128).flat_map(|_| [0u8; 4]))
+                .collect(),
+        ),
+        // The `0x7D` party has no pair lists.
+        raw_188_194: fresh_raw(
+            "+0x188 +0x194 pairs",
+            if v200 { Vec::new() } else { vec![0; 4] },
+        ),
     }
 }
 
