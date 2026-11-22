@@ -70,6 +70,10 @@ impl MobileApp {
         let frame_for = (self.screen, self.session.settings().extend_map);
         let draw = !frozen || self.frozen_frame_for != Some(frame_for);
         if draw {
+            // The frames are drawn with the scene renderer of the presenter's GPU, if it has one.
+            if let Some(presenter) = self.presenter.as_mut() {
+                presenter.sync_scene_renderer(&mut self.host);
+            }
             let began = Instant::now();
             self.host.render();
             let spent = began.elapsed();

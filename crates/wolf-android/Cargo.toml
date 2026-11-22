@@ -33,7 +33,7 @@ wolf-core = { path = "../wolf-core" }
 wolf-parsers = { path = "../wolf-parsers" }
 # `gpu`: the wgpu scene renderer, built with the presenter's own wgpu.
 wolf-render = { path = "../wolf-render", features = ["gpu"] }
-wolf-host = { path = "../wolf-host", default-features = false, features = ["archive-zip", "native-audio", "winit-keys"] }
+wolf-host = { path = "../wolf-host", default-features = false, features = ["archive-zip", "gpu", "native-audio", "winit-keys"] }
 # The device's UI face the library screen draws its text with (`wolf_host::FontLibrary::system_ui_font`).
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 softbuffer = "0.4.8"

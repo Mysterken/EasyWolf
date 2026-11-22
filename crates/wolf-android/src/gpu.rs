@@ -42,6 +42,7 @@ use winit::dpi::PhysicalSize;
 use winit::window::Window;
 use wolf_host::{FilterMode, LayerRect, OverlayLayer, PortraitPosition, ScaleMode, VsyncMode};
 use wolf_render::FrameBuffer;
+use wolf_render::gpu::GpuRenderer;
 
 use crate::gpu_layout::{
     FrameUniforms, HudState, PixelRect, hud_regions, pack_frame, pick_surface_format,
@@ -913,6 +914,9 @@ pub struct GpuPresenter {
     /// The generation of the frame the game texture holds ([`EngineHost::frame_generation`]) and
     /// its size, when the texture holds one that can be shown again as it is.
     uploaded: Option<(u64, (u32, u32))>,
+    /// The game texture holds a frame the scene renderer drew (red, green, blue), not one the CPU
+    /// packed (blue, green, red).
+    game_rgb: bool,
     /// The frame, packed for upload; kept to be reused.
     bytes: Vec<u8>,
     /// The launcher's pixels, as the scene draws them; empty outside the launcher.
@@ -1045,6 +1049,7 @@ impl GpuPresenter {
             game: None,
             launcher: None,
             uploaded: None,
+            game_rgb: false,
             bytes: Vec::new(),
             launcher_pixels: Vec::new(),
             lost_frames: 0,
@@ -1154,6 +1159,67 @@ impl GpuPresenter {
                 .picture(&self.device, &mut self.game, "game frame", size);
             write_texture(&self.queue, &picture.texture, size, 4, &self.bytes);
             self.uploaded = generation.map(|generation| (generation, size));
+            self.game_rgb = false;
+        }
+        let screen = (self.config.width, self.config.height);
+        self.hud
+            .update(&self.device, &self.queue, HudState::of(tracker), screen);
+        self.layer
+            .update(&self.device, &self.queue, Some(layer), screen);
+        self.draw(Shown::Game, size)
+    }
+
+    /// The hardware scene rasterizer on this presenter's own device: a host
+    /// drawing its frames with it is presented by [`Self::present_scene`], a copy in VRAM.
+    pub fn scene_renderer(&self) -> GpuRenderer {
+        GpuRenderer::new(&self.device, &self.queue)
+    }
+
+    /// [`Self::present_game`] for a frame the scene renderer drew (`frame`, its output, of the
+    /// host's frame `generation`): copied into the game texture GPU to GPU, without packing or
+    /// uploading a frame, then scaled, filtered and overlaid as a CPU frame is.
+    pub fn present_scene(
+        &mut self,
+        (frame, generation): (&wgpu::Texture, u64),
+        tracker: &TouchTracker,
+        layer: &OverlayLayer,
+    ) -> Outcome {
+        let size = (frame.width(), frame.height());
+        if !self.configured || size.0 == 0 || size.1 == 0 {
+            return Outcome::Skipped;
+        }
+        if self.launcher.is_some() {
+            self.launcher = None;
+            self.launcher_pixels = Vec::new();
+        }
+        if self.pass.set_filter(&self.device, self.filter_mode) {
+            self.game = None;
+            self.launcher = None;
+            self.uploaded = None;
+        }
+        let current = Some((generation, size)) == self.uploaded && self.game.is_some();
+        if !current {
+            let picture = self
+                .pass
+                .picture(&self.device, &mut self.game, "game frame", size);
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("scene frame copy"),
+                });
+            // The same format (`Rgba8Unorm`): the bytes as the scene renderer wrote them.
+            encoder.copy_texture_to_texture(
+                frame.as_image_copy(),
+                picture.texture.as_image_copy(),
+                wgpu::Extent3d {
+                    width: size.0,
+                    height: size.1,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.queue.submit([encoder.finish()]);
+            self.uploaded = Some((generation, size));
+            self.game_rgb = true;
         }
         let screen = (self.config.width, self.config.height);
         self.hud
@@ -1206,7 +1272,10 @@ impl GpuPresenter {
                 FilterMode::Nearest,
             ),
         };
-        let uniforms = FrameUniforms::new(source, target, scale, portrait).with_filter(filter);
+        let rgb = shown == Shown::Game && self.game_rgb;
+        let uniforms = FrameUniforms::new(source, target, scale, portrait)
+            .with_filter(filter)
+            .with_rgb(rgb);
         self.queue
             .write_buffer(&self.pass.uniforms, 0, bytemuck::bytes_of(&uniforms));
         let output = match self.surface.get_current_texture() {
