@@ -434,8 +434,8 @@ impl DisplayPass {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("display pipeline layout"),
-            bind_group_layouts: &[&layout],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("display pipeline"),
@@ -455,7 +455,7 @@ impl DisplayPass {
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
         let sampler = Self::create_sampler(device, look.filter);
@@ -494,7 +494,7 @@ impl DisplayPass {
             address_mode_w: wgpu::AddressMode::ClampToEdge,
             mag_filter: filter,
             min_filter: filter,
-            mipmap_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         })
     }
@@ -648,6 +648,7 @@ impl DisplayPass {
             label: Some("display pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
+                depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -657,6 +658,7 @@ impl DisplayPass {
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
@@ -716,10 +718,12 @@ impl WgpuPresenter {
         settings: PresenterSettings,
         backends: wgpu::Backends,
     ) -> Result<Self, WgpuInitError> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends,
-            ..Default::default()
-        });
+        // The display handle lets the GL backend open its EGL display on the window's own
+        // connection (Wayland or X11); Vulkan, Metal and DX12 ignore it.
+        let mut descriptor =
+            wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()));
+        descriptor.backends = backends;
+        let instance = wgpu::Instance::new(descriptor);
         let surface = instance
             .create_surface(window.clone())
             .map_err(|e| init_error("create surface", e))?;
@@ -727,20 +731,18 @@ impl WgpuPresenter {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
             compatible_surface: Some(&surface),
+            apply_limit_buckets: false,
         }))
-        .ok_or_else(|| init_error("request adapter", "no compatible adapter"))?;
-        let (device, queue) = block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("wolf-desktop"),
-                required_features: wgpu::Features::empty(),
-                // Downlevel limits run everywhere; the texture size limit is
-                // raised to what the adapter has so 4K surfaces configure.
-                required_limits:
-                    wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
-                memory_hints: wgpu::MemoryHints::default(),
-            },
-            None,
-        ))
+        .map_err(|e| init_error("request adapter", e))?;
+        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("wolf-desktop"),
+            required_features: wgpu::Features::empty(),
+            // Downlevel limits run everywhere; the texture size limit is
+            // raised to what the adapter has so 4K surfaces configure.
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            memory_hints: wgpu::MemoryHints::default(),
+            ..Default::default()
+        }))
         .map_err(|e| init_error("request device", e))?;
 
         let capabilities = surface.get_capabilities(&adapter);
@@ -766,6 +768,8 @@ impl WgpuPresenter {
             desired_maximum_frame_latency: settings.frame_latency,
             alpha_mode,
             view_formats: vec![],
+            // sRGB as before: the frame's bytes are sRGB already, no wide-gamut or HDR output.
+            color_space: wgpu::SurfaceColorSpace::Auto,
         };
         surface.configure(&device, &config);
         let display = DisplayPass::new(&device, format, frame_size, settings.look);
@@ -851,7 +855,9 @@ impl WgpuPresenter {
             self.config.height = height;
             // The work still using the old swapchain ends first: WSLg's Wayland compositor
             // drops the socket when a surface is reconfigured under frames in flight.
-            self.device.poll(wgpu::Maintain::Wait);
+            if let Err(e) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+                eprintln!("Waiting for the GPU before a resize failed: {e}");
+            }
             self.surface.configure(&self.device, &self.config);
             return true;
         }
@@ -883,10 +889,13 @@ impl WgpuPresenter {
         }
         let acquiring = Instant::now();
         let output = match self.surface.get_current_texture() {
-            Ok(output) => output,
+            // A suboptimal frame still matches the configuration well enough to draw; the next
+            // resize event reconfigures it.
+            wgpu::CurrentSurfaceTexture::Success(output)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(output) => output,
             // The swapchain no longer matches the window: rebuild it and let
             // the next frame draw.
-            Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.pending_resize = None;
                 let size = self.size;
                 // At the configured size already: the surface itself is stale, rebuild it anyway.
@@ -895,9 +904,11 @@ impl WgpuPresenter {
                 }
                 return none;
             }
-            Err(wgpu::SurfaceError::Timeout) => return none,
-            Err(e) => {
-                eprintln!("Failed to acquire surface texture: {e}");
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                return none;
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                eprintln!("Failed to acquire surface texture: validation error");
                 return none;
             }
         };
@@ -919,7 +930,7 @@ impl WgpuPresenter {
         // Lets winit request a frame callback, so RedrawRequested follows the
         // compositor's pace (see SoftbufferPresenter::present).
         self.window.pre_present_notify();
-        output.present();
+        self.queue.present(output);
         PresentTiming {
             shown: true,
             acquire,
@@ -1149,8 +1160,9 @@ mod tests {
                     force_fallback_adapter,
                     ..Default::default()
                 }))
+                .ok()
             })?;
-        block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None)).ok()
+        block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
     }
 
     const TARGET_WIDTH: u32 = 64; // 256 bytes a row, as texture readback requires
@@ -1239,12 +1251,18 @@ mod tests {
             .map_async(wgpu::MapMode::Read, move |result| {
                 sender.send(result).expect("test receiver is alive");
             });
-        device.poll(wgpu::Maintain::Wait);
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("the GPU finishes the test frame");
         receiver
             .recv()
             .expect("map callback ran")
             .expect("readback buffer maps");
-        readback.slice(..).get_mapped_range().to_vec()
+        readback
+            .slice(..)
+            .get_mapped_range()
+            .expect("the mapped range is readable")
+            .to_vec()
     }
 
     fn pixel(bytes: &[u8], x: u32, y: u32) -> [u8; 4] {

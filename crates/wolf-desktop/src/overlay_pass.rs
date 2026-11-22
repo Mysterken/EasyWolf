@@ -56,8 +56,8 @@ impl OverlayPass {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("overlay pipeline layout"),
-            bind_group_layouts: &[&layout],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("overlay pipeline"),
@@ -81,7 +81,7 @@ impl OverlayPass {
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
         let format = if target.is_srgb() {
@@ -207,6 +207,7 @@ impl OverlayPass {
             label: Some("overlay pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
+                depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Load,
@@ -216,6 +217,7 @@ impl OverlayPass {
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
@@ -242,8 +244,9 @@ mod tests {
                     force_fallback_adapter,
                     ..Default::default()
                 }))
+                .ok()
             })?;
-        block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None)).ok()
+        block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
     }
 
     const WIDTH: u32 = 64;
@@ -285,6 +288,7 @@ mod tests {
             label: Some("test clear"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &view,
+                depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(back),
@@ -294,6 +298,7 @@ mod tests {
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         }));
         pass.draw(&mut encoder, &view);
         encoder.copy_texture_to_buffer(
@@ -324,12 +329,18 @@ mod tests {
             .map_async(wgpu::MapMode::Read, move |result| {
                 sender.send(result).expect("test receiver is alive");
             });
-        device.poll(wgpu::Maintain::Wait);
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("the GPU finishes the test frame");
         receiver
             .recv()
             .expect("map callback ran")
             .expect("readback buffer maps");
-        readback.slice(..).get_mapped_range().to_vec()
+        readback
+            .slice(..)
+            .get_mapped_range()
+            .expect("the mapped range is readable")
+            .to_vec()
     }
 
     fn pixel(bytes: &[u8], x: u32, y: u32) -> [u8; 4] {

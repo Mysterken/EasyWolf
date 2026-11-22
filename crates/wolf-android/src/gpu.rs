@@ -261,8 +261,8 @@ fn quad_pipeline(
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(label),
-        bind_group_layouts: &[layout],
-        push_constant_ranges: &[],
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -286,7 +286,7 @@ fn quad_pipeline(
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
-        multiview: None,
+        multiview_mask: None,
         cache: None,
     })
 }
@@ -404,7 +404,7 @@ fn picture_sampler(device: &wgpu::Device, filter: FilterMode) -> wgpu::Sampler {
         address_mode_w: wgpu::AddressMode::ClampToEdge,
         mag_filter: mode,
         min_filter: mode,
-        mipmap_filter: wgpu::FilterMode::Nearest,
+        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
         ..Default::default()
     })
 }
@@ -861,6 +861,7 @@ fn record_present(
         label: Some("present pass"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view,
+            depth_slice: None,
             resolve_target: None,
             ops: wgpu::Operations {
                 load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -870,6 +871,7 @@ fn record_present(
         depth_stencil_attachment: None,
         timestamp_writes: None,
         occlusion_query_set: None,
+        multiview_mask: None,
     });
     if let Some(picture) = picture {
         render.set_pipeline(&pass.pipeline);
@@ -962,10 +964,11 @@ impl GpuPresenter {
     }
 
     fn with_backends(window: &Arc<Window>, backends: wgpu::Backends) -> Result<Self, GpuInitError> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends,
-            ..Default::default()
-        });
+        // The display handle lets the OpenGL ES backend open its EGL display; Vulkan ignores it.
+        let mut descriptor =
+            wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()));
+        descriptor.backends = backends;
+        let instance = wgpu::Instance::new(descriptor);
         let surface = instance
             .create_surface(window.clone())
             .map_err(|e| init_error("create surface", e))?;
@@ -973,26 +976,24 @@ impl GpuPresenter {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
             compatible_surface: Some(&surface),
+            apply_limit_buckets: false,
         }))
-        .ok_or_else(|| init_error("request adapter", "no compatible adapter"))?;
+        .map_err(|e| init_error("request adapter", e))?;
         let info = adapter.get_info();
-        let (device, queue) = block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("wolf-android"),
-                required_features: wgpu::Features::empty(),
-                // Downlevel limits run everywhere; the texture size limit is
-                // raised to what the adapter has so the foldable's 2344 pixels
-                // fit (the downlevel limit is 2048).
-                required_limits:
-                    wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
-                memory_hints: wgpu::MemoryHints::default(),
-            },
-            None,
-        ))
+        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("wolf-android"),
+            required_features: wgpu::Features::empty(),
+            // Downlevel limits run everywhere; the texture size limit is
+            // raised to what the adapter has so the foldable's 2344 pixels
+            // fit (the downlevel limit is 2048).
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            memory_hints: wgpu::MemoryHints::default(),
+            ..Default::default()
+        }))
         .map_err(|e| init_error("request device", e))?;
         // The default handler panics, which would end the app; a rejected
         // frame is logged and the next one tried.
-        device.on_uncaptured_error(Box::new(|e| log::error!("GPU error: {e}")));
+        device.on_uncaptured_error(std::sync::Arc::new(|e| log::error!("GPU error: {e}")));
 
         let capabilities = surface.get_capabilities(&adapter);
         let format = pick_surface_format(&capabilities.formats).ok_or_else(|| {
@@ -1025,6 +1026,8 @@ impl GpuPresenter {
             desired_maximum_frame_latency: 2,
             alpha_mode,
             view_formats: vec![],
+            // sRGB as before: the frame's bytes are sRGB already, no wide-gamut or HDR output.
+            color_space: wgpu::SurfaceColorSpace::Auto,
         };
         let pass = PicturePass::new(&device, format);
         let hud = HudOverlay::new(&device, format);
@@ -1207,8 +1210,21 @@ impl GpuPresenter {
         self.queue
             .write_buffer(&self.pass.uniforms, 0, bytemuck::bytes_of(&uniforms));
         let output = match self.surface.get_current_texture() {
-            Ok(output) => output,
-            Err(e) => return self.surface_error(e),
+            // A suboptimal frame still matches the configuration well enough to draw.
+            wgpu::CurrentSurfaceTexture::Success(output)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(output) => output,
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                return self.surface_error(SurfaceFault::Stale("outdated"));
+            }
+            wgpu::CurrentSurfaceTexture::Lost => {
+                return self.surface_error(SurfaceFault::Stale("lost"));
+            }
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                return Outcome::Skipped;
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                return self.surface_error(SurfaceFault::Failed("validation error"));
+            }
         };
         self.lost_frames = 0;
         self.failed_frames = 0;
@@ -1236,7 +1252,7 @@ impl GpuPresenter {
         self.queue.submit([encoder.finish()]);
         // Lets winit pace `RedrawRequested` by the compositor, as the CPU path does.
         self.window.pre_present_notify();
-        output.present();
+        self.queue.present(output);
         Outcome::Presented
     }
 
@@ -1246,9 +1262,9 @@ impl GpuPresenter {
     /// [`LOST_FRAMES_BEFORE_REBUILD`] frames the surface belongs to a window
     /// that is gone. Other failures are tried [`FAILED_FRAMES_BEFORE_CPU`]
     /// times before the GPU is given up.
-    fn surface_error(&mut self, error: wgpu::SurfaceError) -> Outcome {
-        match error {
-            wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost => {
+    fn surface_error(&mut self, fault: SurfaceFault) -> Outcome {
+        match fault {
+            SurfaceFault::Stale(error) => {
                 self.lost_frames += 1;
                 if self.lost_frames >= LOST_FRAMES_BEFORE_REBUILD {
                     log::error!(
@@ -1262,8 +1278,7 @@ impl GpuPresenter {
                 }
                 Outcome::Skipped
             }
-            wgpu::SurfaceError::Timeout => Outcome::Skipped,
-            wgpu::SurfaceError::OutOfMemory | wgpu::SurfaceError::Other => {
+            SurfaceFault::Failed(error) => {
                 self.failed_frames += 1;
                 if self.failed_frames == 1 {
                     log::error!("GPU surface failed: {error}");
@@ -1275,6 +1290,15 @@ impl GpuPresenter {
             }
         }
     }
+}
+
+/// Why a frame could not be acquired (`wgpu::CurrentSurfaceTexture` without its texture).
+#[derive(Clone, Copy, Debug)]
+enum SurfaceFault {
+    /// The swapchain no longer matches the window (outdated or lost): configure it again.
+    Stale(&'static str),
+    /// Anything else: counted towards giving the GPU up.
+    Failed(&'static str),
 }
 
 #[cfg(test)]

@@ -37,7 +37,7 @@ winit = { version = "0.30.13", default-features = false, features = [
 softbuffer = "0.4.8"
 # GPU presentation (Vulkan, Metal, DX12): uploads the frame as a texture and
 # scales it with a fullscreen pass. Desktop only; the core crates never see it.
-wgpu = "24"
+wgpu = "30.0.2"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 # Audio output; Ogg Vorbis only (the Sample Game's sound effects). On Linux
 # this needs the ALSA development package (libasound2-dev) and pkg-config.
