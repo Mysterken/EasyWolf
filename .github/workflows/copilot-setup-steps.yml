@@ -46,7 +46,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libasound2-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config mold clang
+            libasound2-dev libudev-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config mold clang
 
       - name: Install mdBook
         run: |

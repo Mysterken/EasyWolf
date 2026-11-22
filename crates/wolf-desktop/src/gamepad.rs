@@ -1,9 +1,13 @@
 //! Physical gamepads on the desktop, read through `gilrs`: `Windows.Gaming.Input` (`XInput` pads
 //! included) on Windows, `IOKit` on macOS, and evdev on Linux when the `linux-gamepad` feature is
-//! on (it links the udev library). Every pad is mapped to the W3C standard layout and read as the
-//! web player reads one ([`wolf_host::gamepad::standard_snapshot`]); the keys of all connected
-//! pads are held together. Without a backend, or when the system refuses one, no pad is read and
-//! the keyboard plays alone.
+//! on (the default; it links the udev library). Every pad is mapped to the W3C standard layout and
+//! read as the web player reads one ([`wolf_host::gamepad::standard_snapshot`]); the keys of all
+//! connected pads are held together. Without a backend, or when the system refuses one, no pad is
+//! read and the keyboard plays alone.
+//!
+//! The pads that can rumble give the haptic ticks the Android vibrator gives
+//! ([`wolf_host::EngineHost::take_haptics`], while the player's haptics setting is on) as a short
+//! pulse of both motors ([`Pads::rumble`]); a pad without force feedback does nothing.
 
 use wolf_core::InputSnapshot;
 
@@ -13,13 +17,22 @@ use wolf_core::InputSnapshot;
     all(target_os = "linux", feature = "linux-gamepad")
 ))]
 mod pads {
-    use gilrs::{Axis, Button, Gilrs};
+    use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Repeat, Replay, Ticks};
+    use gilrs::{Axis, Button, GamepadId, Gilrs};
     use wolf_core::InputSnapshot;
     use wolf_host::gamepad::{self, PAD_BUTTONS};
+
+    /// How long a haptic tick rumbles. gilrs runs its force feedback in 50 ms ticks, so the pulse
+    /// lasts one of them.
+    const PULSE_MS: u32 = 25;
+    /// The strength of both motors during a pulse (of `u16::MAX`): a light tick, not a shake.
+    const PULSE_MAGNITUDE: u16 = 0x6000;
 
     /// The connected gamepads.
     pub struct Pads {
         gilrs: Option<Gilrs>,
+        /// The pulse of the pads that can rumble, with those pads (made again when they change).
+        pulse: Option<(Vec<GamepadId>, Effect)>,
     }
 
     impl Pads {
@@ -28,7 +41,36 @@ mod pads {
             let gilrs = Gilrs::new()
                 .map_err(|error| log::warn!("gamepads unavailable: {error}"))
                 .ok();
-            Self { gilrs }
+            Self { gilrs, pulse: None }
+        }
+
+        /// Rumbles every connected pad that has force feedback once, shortly; nothing when none
+        /// has it or the system refuses the effect.
+        pub fn rumble(&mut self) {
+            let Some(gilrs) = &mut self.gilrs else {
+                return;
+            };
+            let rumbling: Vec<GamepadId> = gilrs
+                .gamepads()
+                .filter(|(_, pad)| pad.is_ff_supported())
+                .map(|(id, _)| id)
+                .collect();
+            if rumbling.is_empty() {
+                self.pulse = None;
+                return;
+            }
+            if self
+                .pulse
+                .as_ref()
+                .is_none_or(|(pads, _)| *pads != rumbling)
+            {
+                self.pulse = pulse(gilrs, &rumbling).map(|effect| (rumbling, effect));
+            }
+            if let Some((_, effect)) = &self.pulse
+                && let Err(error) = effect.play()
+            {
+                log::debug!("gamepad rumble refused: {error}");
+            }
         }
 
         /// The game keys the connected pads hold now.
@@ -43,6 +85,31 @@ mod pads {
                 .map(|(_, pad)| held_by(&pad))
                 .fold(InputSnapshot::default(), gamepad::either)
         }
+    }
+
+    /// One pulse of both motors on `pads`, played once per `play`.
+    fn pulse(gilrs: &mut Gilrs, pads: &[GamepadId]) -> Option<Effect> {
+        let scheduling = Replay {
+            play_for: Ticks::from_ms(PULSE_MS),
+            ..Replay::default()
+        };
+        let motor = |kind| BaseEffect {
+            kind,
+            scheduling,
+            envelope: gilrs::ff::Envelope::default(),
+        };
+        EffectBuilder::new()
+            .add_effect(motor(BaseEffectType::Strong {
+                magnitude: PULSE_MAGNITUDE,
+            }))
+            .add_effect(motor(BaseEffectType::Weak {
+                magnitude: PULSE_MAGNITUDE,
+            }))
+            .gamepads(pads)
+            .repeat(Repeat::For(scheduling.play_for))
+            .finish(gilrs)
+            .map_err(|error| log::debug!("gamepad rumble unavailable: {error}"))
+            .ok()
     }
 
     /// The game keys `pad` holds, its buttons placed in the standard layout.
@@ -121,6 +188,13 @@ mod pads {
         pub fn poll(&mut self) -> InputSnapshot {
             InputSnapshot::default()
         }
+
+        /// Nothing to rumble.
+        #[allow(
+            clippy::unused_self,
+            reason = "the same call as the build that reads pads"
+        )]
+        pub fn rumble(&mut self) {}
     }
 }
 
@@ -166,6 +240,14 @@ impl PadState {
         poll
     }
 
+    /// Gives the frame's haptic `ticks` ([`wolf_host::EngineHost::take_haptics`]) to the pads
+    /// that rumble, as one pulse, while the player's haptics setting (`enabled`) is on.
+    pub fn haptics(&mut self, ticks: u32, enabled: bool) {
+        if wants_rumble(ticks, enabled) {
+            self.pads.rumble();
+        }
+    }
+
     /// The game keys the pads held at the last poll, Start left out.
     pub fn held(&self) -> InputSnapshot {
         InputSnapshot {
@@ -173,6 +255,12 @@ impl PadState {
             ..self.held
         }
     }
+}
+
+/// Whether a frame's haptic `ticks` rumble the pads: some happened and the setting is on. A frame
+/// with several ticks rumbles once, as the Android vibrator buzzes once.
+fn wants_rumble(ticks: u32, enabled: bool) -> bool {
+    ticks > 0 && enabled
 }
 
 /// `held` in the button layout the player chose: with `swap`, Confirm and Cancel trade places.
@@ -205,6 +293,16 @@ mod tests {
         assert!(arranged(a, true).cancel && !arranged(a, true).action);
         // The numbered buttons command 123 reads are the pad's own.
         assert_eq!(arranged(a, true).pad_buttons, a.pad_buttons);
+    }
+
+    #[test]
+    fn haptic_ticks_rumble_once_and_only_with_the_setting_on() {
+        assert!(wants_rumble(1, true));
+        assert!(wants_rumble(3, true));
+        assert!(!wants_rumble(0, true));
+        assert!(!wants_rumble(2, false));
+        // A pad state with no pad that rumbles takes the ticks without failing.
+        PadState::new().haptics(2, true);
     }
 
     #[test]

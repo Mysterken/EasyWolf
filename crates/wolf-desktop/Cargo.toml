@@ -6,15 +6,17 @@ rust-version.workspace = true
 publish = false
 
 [features]
-default = ["archive-7z", "archive-rar"]
+default = ["archive-7z", "archive-rar", "linux-gamepad"]
 # Archive formats and the sample game, passed to `wolf-host`. A standalone game package builds with
-# `--no-default-features` (plus `entry` on Android) and keeps only ZIP.
+# `--no-default-features` (plus `entry` on Android) and keeps only ZIP; on Linux it adds
+# `--features linux-gamepad` back to keep the gamepads.
 archive-7z = ["wolf-host/archive-7z"]
 archive-rar = ["wolf-host/archive-rar"]
 bundled-sample = ["wolf-host/bundled-sample"]
-# Physical gamepads on Linux (gilrs over evdev). It links the udev library, so building it needs
-# the udev development package (libudev-dev on Debian and Ubuntu). Windows (Windows.Gaming.Input)
-# and macOS (IOKit) read gamepads with no such package, always.
+# Physical gamepads and their rumble on Linux (gilrs over evdev), on by default. It links the udev
+# library, so building it needs the udev development package (libudev-dev on Debian and Ubuntu,
+# systemd-devel on Fedora, systemd-libs on Arch); `--no-default-features` builds without it.
+# Windows (Windows.Gaming.Input) and macOS (IOKit) read gamepads with no such package, always.
 linux-gamepad = ["dep:gilrs"]
 
 [dependencies]

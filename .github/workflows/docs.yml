@@ -159,7 +159,7 @@ jobs:
         if: steps.cache-api.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config
 
       - name: Build rustdoc API reference
         if: steps.cache-api.outputs.cache-hit != 'true'
@@ -244,7 +244,7 @@ jobs:
         if: steps.plan.outputs.generate == 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config
 
       - name: Install cargo-llvm-cov
         if: steps.plan.outputs.generate == 'true'

@@ -308,7 +308,8 @@ pub struct PlayerSettings {
     pub pad_scale: f32,
     /// The D-pad and the action cluster swap sides.
     pub left_handed: bool,
-    /// Vibration feedback on the buttons and on drags.
+    /// Vibration feedback on the buttons and on drags: the Android vibrator, a desktop gamepad's
+    /// rumble.
     pub haptics: bool,
     /// The controller's buttons in the Nintendo layout: the right-hand button (B) confirms and the
     /// bottom one (A) cancels. Off is the Xbox layout, A confirms and B cancels.

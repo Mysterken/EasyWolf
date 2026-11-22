@@ -39,6 +39,7 @@ RUN apt-get update \
         curl \
         git \
         libasound2-dev \
+        libudev-dev \
         libxkbcommon-x11-dev \
         openjdk-21-jdk \
         pkg-config \

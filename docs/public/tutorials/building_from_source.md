@@ -46,17 +46,15 @@ rustup target add wasm32-unknown-unknown
     <button class="tab-btn" data-tab="android">🤖 Android</button>
   </div>
   <div class="tab-content active" data-tab="linux">
-    <p>Hardware rasterization and audio playback require development headers for <strong>ALSA</strong> (audio), <strong>XKB</strong> (keyboard mapping), and <strong>Fontconfig</strong> (system font resolution):</p>
+    <p>Hardware rasterization and audio playback require development headers for <strong>ALSA</strong> (audio), <strong>udev</strong> (gamepads), <strong>XKB</strong> (keyboard mapping), and <strong>Fontconfig</strong> (system font resolution):</p>
     <p><strong>Ubuntu / Debian / SteamOS:</strong></p>
     <pre><code class="language-bash">sudo apt-get update
-sudo apt-get install -y libasound2-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config python3 python3-yaml</code></pre>
-    <p><strong>Physical gamepads (optional):</strong> on Linux the desktop player reads gamepads through <code>gilrs</code> (evdev) only when built with <code>--features linux-gamepad</code>, which links the udev library and needs its development package (<code>libudev-dev</code>, <code>systemd-devel</code> on Fedora, <code>systemd-libs</code> on Arch). Windows and macOS builds always read gamepads and need nothing extra.</p>
-    <pre><code class="language-bash">sudo apt-get install -y libudev-dev
-cargo build --release -p wolf-desktop --features linux-gamepad</code></pre>
+sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config python3 python3-yaml</code></pre>
+    <p><strong>Physical gamepads:</strong> on Linux the desktop player reads gamepads, and rumbles the ones with force feedback, through <code>gilrs</code> (evdev). The <code>linux-gamepad</code> feature is on by default and links the udev library, hence <code>libudev-dev</code> above (<code>systemd-devel</code> on Fedora, <code>systemd-libs</code> on Arch). A build without that package turns it off: <code>cargo build --release -p wolf-desktop --no-default-features --features archive-7z,archive-rar</code>. Windows and macOS builds always read gamepads, with no extra package.</p>
     <p><strong>Fedora / RHEL:</strong></p>
-    <pre><code class="language-bash">sudo dnf install -y alsa-lib-devel libxkbcommon-x11-devel fontconfig-devel pkgconf-pkg-config python3 python3-pyyaml</code></pre>
+    <pre><code class="language-bash">sudo dnf install -y alsa-lib-devel systemd-devel libxkbcommon-x11-devel fontconfig-devel pkgconf-pkg-config python3 python3-pyyaml</code></pre>
     <p><strong>Arch Linux / Manjaro:</strong></p>
-    <pre><code class="language-bash">sudo pacman -S --needed alsa-lib libxkbcommon fontconfig pkgconf python python-pyyaml</code></pre>
+    <pre><code class="language-bash">sudo pacman -S --needed alsa-lib systemd-libs libxkbcommon fontconfig pkgconf python python-pyyaml</code></pre>
     <blockquote>
       <strong>Tip (High-Speed Linker):</strong> On Linux, installing <code>mold</code> and <code>clang</code> drastically speeds up iterative compile and link times (5–10×):
       <pre><code class="language-bash">sudo apt-get install -y mold clang
