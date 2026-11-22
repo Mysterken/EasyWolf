@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rodio::dynamic_mixer::DynamicMixerController;
+use rodio::mixer::Mixer;
 use rodio::source::ChannelVolume;
-use rodio::{OutputStream, OutputStreamHandle, PlayError, Sink, Source};
+use rodio::{ChannelCount, DeviceSinkBuilder, MixerDeviceSink, Player, SampleRate, Source};
 use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
 use wolf_host::native_audio::{SoundFiles, SoundLibrary};
 use wolf_host::{GameFiles, resolve_ignoring_case};
@@ -44,80 +44,61 @@ enum Backend {
     /// A stream opened here with a small fixed buffer and kept alive by a supervisor
     /// ([`cpal_out::open`]): a device that goes away and comes back gets its sound back.
     LowLatency(cpal_out::LowLatency),
-    /// rodio's default stream, with the device's own buffer size.
+    /// rodio's default stream, with the buffer rodio picks.
     Default {
-        _stream: OutputStream,
-        handle: OutputStreamHandle,
+        _stream: MixerDeviceSink,
+        mixer: Mixer,
     },
 }
 
 impl Backend {
     /// Opens the low-latency stream on the default device, else rodio's
     /// default one.
-    fn open() -> Result<Self, rodio::StreamError> {
+    fn open() -> Result<Self, rodio::DeviceSinkError> {
         if let Some(stream) = cpal_out::open() {
             return Ok(Self::LowLatency(stream));
         }
-        let (stream, handle) = OutputStream::try_default()?;
+        let mut stream = DeviceSinkBuilder::open_default_sink()?;
+        // rodio writes a line to standard error when its stream is dropped.
+        stream.log_on_drop(false);
+        let mixer = stream.mixer().clone();
         Ok(Self::Default {
             _stream: stream,
-            handle,
+            mixer,
         })
+    }
+
+    /// The mixer sounds join; a sound wanted while the low-latency stream's
+    /// device is away asks for a new stream at once.
+    fn mixer(&self) -> &Mixer {
+        match self {
+            Self::LowLatency(stream) => {
+                stream.link.wake_if_down();
+                &stream.mixer
+            }
+            Self::Default { mixer, .. } => mixer,
+        }
     }
 
     /// `source` playing on the device without a sink: sound effects, which
     /// need only be stopped.
-    ///
-    /// # Errors
-    ///
-    /// The device is gone ([`PlayError::NoDevice`]).
-    fn play_direct<S>(&self, source: S) -> Result<SoundHandle, PlayError>
+    fn play_direct<S>(&self, source: S) -> SoundHandle
     where
-        S: Source<Item = f32> + Send + 'static,
+        S: Source + Send + 'static,
     {
-        match self {
-            Self::LowLatency(stream) => {
-                // A sound wanted while the device is away asks for a new stream at once.
-                stream.link.wake_if_down();
-                Ok(play_direct_on_mixer(&stream.mixer, source))
-            }
-            Self::Default { handle, .. } => {
-                let state = Arc::new(SoundState::default());
-                handle.play_raw(Tracked {
-                    inner: source,
-                    state: Arc::clone(&state),
-                })?;
-                Ok(SoundHandle(state))
-            }
-        }
+        play_direct_on_mixer(self.mixer(), source)
     }
 
-    /// A new sink playing `source` on the device.
+    /// A new player playing `source` on the device.
     ///
-    /// The source is queued before the sink joins the mixer: a sink that
-    /// joins empty first plays rodio's keep-alive silence (512 samples, about
-    /// 10 ms) before the sound, in the silence's own format, as
-    /// [`Sink::try_new`] then `append` does.
-    ///
-    /// # Errors
-    ///
-    /// The device is gone ([`PlayError::NoDevice`]).
-    fn play<S>(&self, source: S) -> Result<Sink, PlayError>
+    /// The source is queued before the player joins the mixer: a player that
+    /// joins empty first plays rodio's keep-alive silence before the sound, in
+    /// the silence's own format, as [`Player::connect_new`] then `append` does.
+    fn play<S>(&self, source: S) -> Player
     where
-        S: Source<Item = f32> + Send + 'static,
+        S: Source + Send + 'static,
     {
-        match self {
-            Self::LowLatency(stream) => {
-                stream.link.wake_if_down();
-                Ok(play_on_mixer(&stream.mixer, source))
-            }
-            Self::Default { handle, .. } => {
-                let (sink, queue) = Sink::new_idle();
-                sink.append(source);
-                handle.play_raw(queue)?;
-                Ok(sink)
-            }
-        }
+        play_on_mixer(self.mixer(), source)
     }
 }
 
@@ -152,7 +133,7 @@ struct Tracked<S> {
     state: Arc<SoundState>,
 }
 
-impl<S: Source<Item = f32>> Iterator for Tracked<S> {
+impl<S: Source> Iterator for Tracked<S> {
     type Item = f32;
 
     #[inline]
@@ -168,16 +149,16 @@ impl<S: Source<Item = f32>> Iterator for Tracked<S> {
     }
 }
 
-impl<S: Source<Item = f32>> Source for Tracked<S> {
-    fn current_frame_len(&self) -> Option<usize> {
-        self.inner.current_frame_len()
+impl<S: Source> Source for Tracked<S> {
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
     }
 
-    fn channels(&self) -> u16 {
+    fn channels(&self) -> ChannelCount {
         self.inner.channels()
     }
 
-    fn sample_rate(&self) -> u32 {
+    fn sample_rate(&self) -> SampleRate {
         self.inner.sample_rate()
     }
 
@@ -195,9 +176,9 @@ impl<S> Drop for Tracked<S> {
 /// `source` playing on `mixer`, joined with the format it has from its first
 /// sample: no sink, so no queue to start up, no silence ahead of the sound
 /// and nothing to build but one shared flag pair.
-fn play_direct_on_mixer<S>(mixer: &DynamicMixerController<f32>, source: S) -> SoundHandle
+fn play_direct_on_mixer<S>(mixer: &Mixer, source: S) -> SoundHandle
 where
-    S: Source<Item = f32> + Send + 'static,
+    S: Source + Send + 'static,
 {
     let state = Arc::new(SoundState::default());
     mixer.add(Tracked {
@@ -207,12 +188,12 @@ where
     SoundHandle(state)
 }
 
-/// A new sink playing `source` on `mixer`, queued before it joins.
-fn play_on_mixer<S>(mixer: &DynamicMixerController<f32>, source: S) -> Sink
+/// A new player playing `source` on `mixer`, queued before it joins.
+fn play_on_mixer<S>(mixer: &Mixer, source: S) -> Player
 where
-    S: Source<Item = f32> + Send + 'static,
+    S: Source + Send + 'static,
 {
-    let (sink, queue) = Sink::new_idle();
+    let (sink, queue) = Player::new();
     sink.append(source);
     mixer.add(queue);
     sink
@@ -221,9 +202,9 @@ where
 /// An open output device.
 struct Output {
     backend: Backend,
-    bgm: RefCell<Option<Sink>>,
+    bgm: RefCell<Option<Player>>,
     /// One looping sink per BGS channel.
-    bgs: RefCell<HashMap<i32, Sink>>,
+    bgs: RefCell<HashMap<i32, Player>>,
     /// Sound effects still playing, with their channel, so a stop can
     /// reach them.
     sounds: RefCell<Vec<(i32, SoundHandle)>>,
@@ -397,13 +378,9 @@ impl DesktopAudio {
     }
 
     /// A sink playing `bgm` looped on `output`, or `None` (reported).
-    fn music_sink(&self, output: &Output, bgm: &BgmTrack) -> Option<Sink> {
+    fn music_sink(&self, output: &Output, bgm: &BgmTrack) -> Option<Player> {
         let source = self.library.bgm_source(bgm)?;
-        output
-            .backend
-            .play(source)
-            .map_err(|error| self.library.report(&bgm.file, &error.to_string()))
-            .ok()
+        Some(output.backend.play(source))
     }
 }
 
@@ -435,14 +412,10 @@ impl AudioEngine for DesktopAudio {
             .amplify(sound.volume)
             .speed(sound.pitch);
         let panned = ChannelVolume::new(source, vec![left, right]);
-        match output.backend.play_direct(panned) {
-            Ok(handle) => {
-                let mut sounds = output.sounds.borrow_mut();
-                sounds.retain(|(_, sound)| sound.is_playing());
-                sounds.push((sound.channel, handle));
-            }
-            Err(error) => self.library.report(&sound.file, &error.to_string()),
-        }
+        let handle = output.backend.play_direct(panned);
+        let mut sounds = output.sounds.borrow_mut();
+        sounds.retain(|(_, sound)| sound.is_playing());
+        sounds.push((sound.channel, handle));
     }
 
     fn play_bgm(&self, bgm: &BgmTrack) {
@@ -523,7 +496,12 @@ pub(crate) mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use rodio::Decoder;
-    use rodio::dynamic_mixer::mixer;
+    use wolf_host::native_audio::{channel_count, sample_rate};
+
+    /// A mixer of `channels` at `rate` Hz, as `rodio` 0.20's `dynamic_mixer::mixer` took them.
+    fn mixer(channels: u16, rate: u32) -> (Mixer, rodio::mixer::MixerSource) {
+        rodio::mixer::mixer(channel_count(channels), sample_rate(rate))
+    }
     use std::io::Cursor;
     use wolf_host::native_audio::{
         BGM_CACHE_LIMIT, MidiSource, NO_SOUNDFONT, SOUND_CACHE_LIMIT, SoundBytes, TaggedLoop,
@@ -684,7 +662,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_direct_sound_plays_from_its_first_sample_and_reports_its_end() {
-        let (controller, mut stream) = mixer::<f32>(2, 44_100);
+        let (controller, mut stream) = mixer(2, 44_100);
         let sound = stereo(&[0.5, -0.5, 0.25, -0.25]);
         let handle = play_direct_on_mixer(&controller, PcmSource::new(&sound));
         assert!(handle.is_playing());
@@ -698,7 +676,7 @@ pub(crate) mod tests {
 
     #[test]
     fn direct_sounds_mix_and_stop_on_request() {
-        let (controller, mut stream) = mixer::<f32>(2, 44_100);
+        let (controller, mut stream) = mixer(2, 44_100);
         let long = stereo(&[0.25; 400]);
         let first = play_direct_on_mixer(&controller, PcmSource::new(&long));
         let second = play_direct_on_mixer(&controller, PcmSource::new(&long));
@@ -717,7 +695,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_dropped_mixer_ends_its_sounds() {
-        let (controller, stream) = mixer::<f32>(2, 44_100);
+        let (controller, stream) = mixer(2, 44_100);
         let handle = play_direct_on_mixer(&controller, PcmSource::new(&stereo(&[0.5; 8])));
         drop(stream);
         drop(controller);
@@ -726,7 +704,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_sink_queued_before_it_joins_has_no_leading_silence() {
-        let (controller, mut stream) = mixer::<f32>(2, 44_100);
+        let (controller, mut stream) = mixer(2, 44_100);
         let sink = play_on_mixer(&controller, PcmSource::new(&stereo(&[0.5; 4000])));
         let played: Vec<f32> = stream.by_ref().take(8).collect();
         assert!(played.iter().all(|sample| *sample != 0.0), "{played:?}");
@@ -741,7 +719,10 @@ pub(crate) mod tests {
             samples: Arc::from(vec![0.5, -0.5, 0.25, -0.25]),
         };
         let source = PcmSource::new(&sound);
-        assert_eq!((source.channels(), source.sample_rate()), (2, 22_050));
+        assert_eq!(
+            (source.channels().get(), source.sample_rate().get()),
+            (2, 22_050)
+        );
         assert_eq!(
             source.total_duration(),
             Some(std::time::Duration::from_secs_f64(2.0 / 22_050.0))
@@ -862,7 +843,10 @@ pub(crate) mod tests {
             .library
             .bgm_source(&track("A.mid"))
             .expect("MIDI source");
-        assert_eq!((source.channels(), source.sample_rate()), (2, 44_100));
+        assert_eq!(
+            (source.channels().get(), source.sample_rate().get()),
+            (2, 44_100)
+        );
         // Bad SMF data is reported. Checked through the parser: once the
         // missing SoundFont has failed to load, MIDI tracks skip parsing.
         assert!(audio.library.parse_midi("BGM/Bad.mid").is_none());
@@ -1076,7 +1060,10 @@ pub(crate) mod tests {
     fn music_with_loop_tags_loops_between_them() {
         let file: SoundBytes = silent_mp3("LOOPSTART=100", 40).into();
         let mut tagged = TaggedLoop::new(&file).expect("tagged loop");
-        assert_eq!((tagged.channels(), tagged.sample_rate()), (2, 44_100));
+        assert_eq!(
+            (tagged.channels().get(), tagged.sample_rate().get()),
+            (2, 44_100)
+        );
         assert_eq!(tagged.total_duration(), None, "endless");
         // Well past the 40 frames of the file: the loop wraps.
         let played = 40 * 1152 * 2 * 3;

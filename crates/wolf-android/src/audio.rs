@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use rodio::source::ChannelVolume;
-use rodio::{Sink, Source};
+use rodio::{Player, Source};
 use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
 use wolf_host::GameFiles;
 use wolf_host::files::{data_path, join};
@@ -28,18 +28,18 @@ use crate::out_stream;
 /// The sinks playing now.
 #[derive(Default)]
 struct Playing {
-    bgm: RefCell<Option<Sink>>,
+    bgm: RefCell<Option<Player>>,
     /// One looping sink per BGS channel.
-    bgs: RefCell<HashMap<i32, Sink>>,
+    bgs: RefCell<HashMap<i32, Player>>,
     /// Sound effects still playing, with their channel, so a stop can reach
     /// them.
-    sounds: RefCell<Vec<(i32, Sink)>>,
+    sounds: RefCell<Vec<(i32, Player)>>,
 }
 
 impl Playing {
     /// Pauses every sink, or lets them go on from where they stopped.
     fn set_paused(&self, paused: bool) {
-        let set = |sink: &Sink| if paused { sink.pause() } else { sink.play() };
+        let set = |sink: &Player| if paused { sink.pause() } else { sink.play() };
         self.bgm.borrow().iter().for_each(set);
         self.bgs.borrow().values().for_each(set);
         self.sounds.borrow().iter().for_each(|(_, sink)| set(sink));
@@ -238,16 +238,10 @@ impl AndroidAudio {
     }
 
     /// A sink playing `bgm` looped on `output`, or `None` (reported).
-    fn music_sink(&self, output: &Output, bgm: &BgmTrack) -> Option<Sink> {
+    fn music_sink(&self, output: &Output, bgm: &BgmTrack) -> Option<Player> {
         let source = self.library.bgm_source(bgm)?;
         // The source is queued before the mixer can poll the sink: see `Mixing::sink_with`.
-        match output.stream.mixing.sink_with(source) {
-            Ok(sink) => Some(sink),
-            Err(error) => {
-                self.library.report(&bgm.file, &error.to_string());
-                None
-            }
-        }
+        Some(output.stream.mixing.sink_with(source))
     }
 }
 
@@ -287,14 +281,10 @@ impl AudioEngine for AndroidAudio {
             .amplify(sound.volume)
             .speed(sound.pitch);
         let panned = ChannelVolume::new(source, vec![left, right]);
-        match output.stream.mixing.sink_with(panned) {
-            Ok(sink) => {
-                let mut sounds = output.playing.sounds.borrow_mut();
-                sounds.retain(|(_, sink)| !sink.empty());
-                sounds.push((sound.channel, sink));
-            }
-            Err(error) => self.library.report(&sound.file, &error.to_string()),
-        }
+        let sink = output.stream.mixing.sink_with(panned);
+        let mut sounds = output.playing.sounds.borrow_mut();
+        sounds.retain(|(_, sink)| !sink.empty());
+        sounds.push((sound.channel, sink));
     }
 
     fn play_bgm(&self, bgm: &BgmTrack) {
@@ -515,7 +505,10 @@ mod tests {
         let audio = AndroidAudio::silent(Some(files)).with_soundfont(Some(missing.clone()));
         assert_eq!(audio.soundfont_source(), Some(&missing));
         let source = audio.bgm_source(&track("A.mid")).expect("MIDI source");
-        assert_eq!((source.channels(), source.sample_rate()), (2, 44_100));
+        assert_eq!(
+            (source.channels().get(), source.sample_rate().get()),
+            (2, 44_100)
+        );
         // Bad SMF data is reported, checked through the parser: once the
         // missing SoundFont has failed to load, MIDI tracks skip parsing.
         assert!(audio.library.parse_midi("BGM/Bad.mid").is_none());
@@ -640,7 +633,10 @@ mod tests {
             samples: Arc::from(vec![0.5, -0.5, 0.25, -0.25]),
         };
         let source = PcmSource::new(&sound);
-        assert_eq!((source.channels(), source.sample_rate()), (2, 22_050));
+        assert_eq!(
+            (source.channels().get(), source.sample_rate().get()),
+            (2, 22_050)
+        );
         assert_eq!(
             source.total_duration(),
             Some(std::time::Duration::from_secs_f64(2.0 / 22_050.0))
@@ -747,7 +743,10 @@ mod tests {
     fn music_with_loop_tags_loops_between_them() {
         let file: SoundBytes = silent_mp3("LOOPSTART=100", 40).into();
         let mut tagged = TaggedLoop::new(&file).expect("tagged loop");
-        assert_eq!((tagged.channels(), tagged.sample_rate()), (2, 44_100));
+        assert_eq!(
+            (tagged.channels().get(), tagged.sample_rate().get()),
+            (2, 44_100)
+        );
         assert_eq!(tagged.total_duration(), None, "endless");
         // Well past the 40 frames of the file: the loop wraps.
         let played = 40 * 1152 * 2 * 3;
@@ -805,9 +804,9 @@ mod tests {
 
     #[test]
     fn pausing_stops_every_sink_and_resuming_restarts_them() {
-        let (sink, _queue) = Sink::new_idle();
-        let (loop_sink, _loop_queue) = Sink::new_idle();
-        let (sound_sink, _sound_queue) = Sink::new_idle();
+        let (sink, _queue) = Player::new();
+        let (loop_sink, _loop_queue) = Player::new();
+        let (sound_sink, _sound_queue) = Player::new();
         let playing = Playing::default();
         *playing.bgm.borrow_mut() = Some(sink);
         playing.bgs.borrow_mut().insert(1, loop_sink);

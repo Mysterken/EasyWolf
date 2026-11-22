@@ -5,7 +5,7 @@ use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
 
-use rodio::{Decoder, Source};
+use rodio::{ChannelCount, Decoder, SampleRate, Source};
 use wolf_core::audio_loop::{LoopedSamples, loop_region, loop_tags};
 
 /// Sound effects kept in memory (decoded); the cache is emptied when it grows past this.
@@ -69,17 +69,17 @@ impl Iterator for PcmSource {
 }
 
 impl Source for PcmSource {
-    /// The format never changes, so the frame lasts until the sound ends.
-    fn current_frame_len(&self) -> Option<usize> {
+    /// The format never changes, so the span lasts until the sound ends.
+    fn current_span_len(&self) -> Option<usize> {
         None
     }
 
-    fn channels(&self) -> u16 {
-        self.channels
+    fn channels(&self) -> ChannelCount {
+        channel_count(self.channels)
     }
 
-    fn sample_rate(&self) -> u32 {
-        self.sample_rate
+    fn sample_rate(&self) -> SampleRate {
+        sample_rate(self.sample_rate)
     }
 
     fn total_duration(&self) -> Option<std::time::Duration> {
@@ -111,16 +111,16 @@ impl Iterator for TaggedLoop {
 }
 
 impl Source for TaggedLoop {
-    fn current_frame_len(&self) -> Option<usize> {
+    fn current_span_len(&self) -> Option<usize> {
         None
     }
 
-    fn channels(&self) -> u16 {
-        self.channels
+    fn channels(&self) -> ChannelCount {
+        channel_count(self.channels)
     }
 
-    fn sample_rate(&self) -> u32 {
-        self.sample_rate
+    fn sample_rate(&self) -> SampleRate {
+        sample_rate(self.sample_rate)
     }
 
     /// It never ends.
@@ -137,8 +137,8 @@ impl TaggedLoop {
     pub fn new(bytes: &SoundBytes) -> Option<Self> {
         let tags = loop_tags(bytes)?;
         let decoder = Decoder::new(Cursor::new(Arc::clone(bytes))).ok()?;
-        let (channels, sample_rate) = (decoder.channels(), decoder.sample_rate());
-        let samples: Arc<[f32]> = decoder.convert_samples().collect::<Vec<f32>>().into();
+        let (channels, sample_rate) = (decoder.channels().get(), decoder.sample_rate().get());
+        let samples: Arc<[f32]> = decoder.collect::<Vec<f32>>().into();
         let frames = samples.len() / usize::from(channels.max(1));
         let region = loop_region(&tags, sample_rate, frames)?;
         Some(Self {
@@ -147,6 +147,16 @@ impl TaggedLoop {
             sample_rate,
         })
     }
+}
+
+/// `channels` as `rodio` counts them: at least one.
+pub fn channel_count(channels: u16) -> ChannelCount {
+    ChannelCount::new(channels).unwrap_or(ChannelCount::MIN)
+}
+
+/// `rate` Hz as `rodio` gives a rate: at least 1 Hz.
+pub fn sample_rate(rate: u32) -> SampleRate {
+    SampleRate::new(rate).unwrap_or(SampleRate::MIN)
 }
 
 /// Whether `file` names a Standard MIDI File, by its extension.

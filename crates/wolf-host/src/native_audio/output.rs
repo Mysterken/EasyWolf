@@ -1,9 +1,9 @@
 //! The audio output the sinks of a front end's audio engine play into.
 //!
-//! `rodio`'s own stream (`OutputStream::try_default`, over `cpal`) asks the device for nothing: on
-//! Android that is a deep-buffer track, 100 ms and more behind the game. `cpal` 0.15's Oboe backend
-//! cannot ask for anything else (its fixed buffer size sets the buffer capacity only, and the
-//! performance mode is never set), so on Android the stream is opened with `AAudio` directly (the
+//! `rodio`'s own stream (`DeviceSinkBuilder::open_default_sink`, over `cpal`) asks the device for
+//! no performance mode: on Android that is a deep-buffer track, 100 ms and more behind the game.
+//! `cpal`'s `AAudio` backend sets the low-latency mode only when built with its `realtime` feature,
+//! so on Android the stream is opened with `AAudio` directly (the
 //! NDK's `ndk::audio`), for low latency, and fed from a `rodio` mixer exactly as `rodio` feeds its
 //! own. If that stream does
 //! not open, the default one plays instead. If it is lost later (the device changed), it is
@@ -17,10 +17,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
-use rodio::dynamic_mixer::{DynamicMixer, DynamicMixerController};
+use rodio::mixer::{Mixer, MixerSource};
 use rodio::queue::SourcesQueueOutput;
 use rodio::source::SeekError;
-use rodio::{OutputStream, OutputStreamHandle, PlayError, Sink, Source};
+use rodio::{ChannelCount, DeviceSinkBuilder, Player, SampleRate, Source};
 use wolf_render::AudioTelemetry;
 
 use crate::reopen::Event;
@@ -37,43 +37,36 @@ pub enum Opened {
 /// Where sinks play: a mixer feeding the device.
 #[derive(Clone)]
 pub enum Mixing {
-    /// `rodio`'s own stream.
-    Default(OutputStreamHandle),
+    /// The mixer of `rodio`'s own stream.
+    Default(Mixer),
     /// A mixer the low-latency stream pulls from.
-    Direct(Arc<DynamicMixerController<f32>>),
+    Direct(Mixer),
     /// A mixer the low-latency stream pulls from, whose stream is kept alive by a supervisor: a
     /// sound wanted while the stream is down asks for a new one at once.
     Supervised {
         /// The mixer the stream pulls from.
-        mixer: Arc<DynamicMixerController<f32>>,
+        mixer: Mixer,
         /// The link to the supervisor of the stream.
         link: StreamLink,
     },
 }
 
 impl Mixing {
-    /// A new sink playing into this output.
-    ///
-    /// # Errors
-    ///
-    /// The output is gone.
-    pub fn sink(&self) -> Result<Sink, PlayError> {
+    /// A new player playing into this output. A mixer takes whatever is added to it: a stream that
+    /// is gone plays nothing, and a supervised one is asked for again.
+    pub fn sink(&self) -> Player {
+        let (sink, queue) = idle_sink();
+        self.add(queue);
+        sink
+    }
+
+    /// Adds `source` to the mixer of this output.
+    fn add(&self, source: impl Source + Send + 'static) {
         match self {
-            Self::Default(handle) => {
-                let (sink, queue) = idle_sink();
-                handle.play_raw(queue)?;
-                Ok(sink)
-            }
-            Self::Direct(mixer) => {
-                let (sink, queue) = idle_sink();
-                mixer.add(queue);
-                Ok(sink)
-            }
+            Self::Default(mixer) | Self::Direct(mixer) => mixer.add(source),
             Self::Supervised { mixer, link } => {
                 link.wake_if_down();
-                let (sink, queue) = idle_sink();
-                mixer.add(queue);
-                Ok(sink)
+                mixer.add(source);
             }
         }
     }
@@ -84,37 +77,26 @@ impl Mixing {
     /// mixer runs on the audio callback, and a queue it polls in between has nothing to play, so
     /// the queue fills the gap with 50 ms of silence before the sound. Here the sound is in the
     /// queue when the mixer first asks.
-    ///
-    /// # Errors
-    ///
-    /// The output is gone.
-    pub fn sink_with<S>(&self, source: S) -> Result<Sink, PlayError>
+    pub fn sink_with<S>(&self, source: S) -> Player
     where
-        S: Source<Item = f32> + Send + 'static,
+        S: Source + Send + 'static,
     {
         let (sink, queue) = idle_sink();
         sink.append(source);
-        match self {
-            Self::Default(handle) => handle.play_raw(queue)?,
-            Self::Direct(mixer) => mixer.add(queue),
-            Self::Supervised { mixer, link } => {
-                link.wake_if_down();
-                mixer.add(queue);
-            }
-        }
-        Ok(sink)
+        self.add(queue);
+        sink
     }
 }
 
-/// [`Sink::new_idle`], and the queue to hand to a mixer, which plays the first sound of the sink in
+/// [`Player::new`], and the queue to hand to a mixer, which plays the first sound of the player in
 /// the format of that sound.
 ///
 /// A mixer reads the format of what it is given (channels, rate, length of the first span) when it
-/// is added. `rodio` 0.20's queue starts out holding an empty mono 48 kHz source, so a fresh
-/// queue reports that format and a span of 512 samples; the sound appended after that is then read
-/// as 512 mono samples, the first 256 frames of a stereo sound played at twice their speed.
-pub fn idle_sink() -> (Sink, impl Source<Item = f32> + Send + use<>) {
-    let (sink, queue) = Sink::new_idle();
+/// is added. `rodio`'s queue reports a format of its own while it is empty, so the sound appended
+/// after that would be read in the wrong one for the span it announced (in `rodio` 0.20, 512 mono
+/// samples at 48 kHz: the first 256 frames of a stereo sound played at twice their speed).
+pub fn idle_sink() -> (Player, impl Source + Send + use<>) {
+    let (sink, queue) = Player::new();
     (sink, FirstSpan::new(queue))
 }
 
@@ -138,14 +120,14 @@ struct FirstSpan {
 }
 
 struct FirstSpanState {
-    queue: SourcesQueueOutput<f32>,
+    queue: SourcesQueueOutput,
     announced: Announced,
     /// The sample read to move the queue onto its first source.
     pending: Option<f32>,
 }
 
 impl FirstSpan {
-    fn new(queue: SourcesQueueOutput<f32>) -> Self {
+    fn new(queue: SourcesQueueOutput) -> Self {
         Self {
             state: RefCell::new(FirstSpanState {
                 queue,
@@ -182,7 +164,7 @@ impl Iterator for FirstSpan {
 }
 
 impl Source for FirstSpan {
-    fn current_frame_len(&self) -> Option<usize> {
+    fn current_span_len(&self) -> Option<usize> {
         let mut state = self.state.borrow_mut();
         match state.announced {
             Announced::Nothing => {
@@ -193,8 +175,8 @@ impl Source for FirstSpan {
             Announced::Settled => {}
         }
         let pending = usize::from(state.pending.is_some());
-        let channels = usize::from(state.queue.channels().max(1));
-        state.queue.current_frame_len().map(|left| {
+        let channels = usize::from(state.queue.channels().get());
+        state.queue.current_span_len().map(|left| {
             // The queue counts the samples left, or a flat 512 when the source cannot say. Either
             // way the span is whole frames, so that no span starts in the middle of one.
             let span = left + pending;
@@ -202,11 +184,11 @@ impl Source for FirstSpan {
         })
     }
 
-    fn channels(&self) -> u16 {
+    fn channels(&self) -> ChannelCount {
         self.state.borrow().queue.channels()
     }
 
-    fn sample_rate(&self) -> u32 {
+    fn sample_rate(&self) -> SampleRate {
         self.state.borrow().queue.sample_rate()
     }
 
@@ -293,18 +275,21 @@ pub fn open(low_latency: impl FnOnce() -> Result<Output, String>) -> Result<Outp
     Ok(output)
 }
 
-/// `rodio`'s own stream, with the device's own buffer.
+/// `rodio`'s own stream on the default device, with the buffer `rodio` picks.
 ///
 /// # Errors
 ///
 /// There is no output device.
 pub fn open_default() -> Result<Output, String> {
-    let (stream, handle) = OutputStream::try_default().map_err(|error| error.to_string())?;
+    let mut sink = DeviceSinkBuilder::open_default_sink().map_err(|error| error.to_string())?;
+    // `rodio` writes a line to standard error when its stream is dropped; the host logs its own.
+    sink.log_on_drop(false);
+    let mixer = sink.mixer().clone();
     Ok(Output::new(
-        Mixing::Default(handle),
+        Mixing::Default(mixer),
         Opened::Default,
         None,
-        Box::new(stream),
+        Box::new(sink),
     ))
 }
 
@@ -348,8 +333,8 @@ pub const MIN_BUFFER_FRAMES: i32 = 192;
 /// the feed then resamples what the mixer plays to it, linearly, so the pitch and speed of every
 /// sound playing hold.
 pub struct MixerFeed {
-    mixer: Option<DynamicMixer<f32>>,
-    arriving: Receiver<DynamicMixer<f32>>,
+    mixer: Option<MixerSource>,
+    arriving: Receiver<MixerSource>,
     /// The rate the mixer plays at, once it is here.
     mixer_rate: u32,
     /// The rate of the stream being fed; 0 until it is known (no resampling).
@@ -365,7 +350,7 @@ pub struct MixerFeed {
 
 impl MixerFeed {
     /// The feed, and where its mixer is sent.
-    pub fn new() -> (Self, Sender<DynamicMixer<f32>>) {
+    pub fn new() -> (Self, Sender<MixerSource>) {
         let (sender, arriving) = channel();
         let feed = Self {
             mixer: None,
@@ -405,13 +390,13 @@ impl MixerFeed {
         if self.mixer.is_none()
             && let Ok(mixer) = self.arriving.try_recv()
         {
-            self.mixer_rate = mixer.sample_rate();
+            self.mixer_rate = mixer.sample_rate().get();
             self.mixer = Some(mixer);
             self.refresh_step();
         }
     }
 
-    fn frame_of(mixer: &mut DynamicMixer<f32>) -> (f32, f32) {
+    fn frame_of(mixer: &mut MixerSource) -> (f32, f32) {
         let left = mixer.next().unwrap_or(0.0);
         let right = mixer.next().unwrap_or(0.0);
         (left, right)
@@ -419,7 +404,7 @@ impl MixerFeed {
 
     /// The next frame of the stream, resampled from the mixer's at `step` mixer frames each.
     fn resampled_frame(
-        mixer: &mut DynamicMixer<f32>,
+        mixer: &mut MixerSource,
         state: &mut (f64, (f32, f32), (f32, f32), bool),
         step: f64,
     ) -> (f32, f32) {
@@ -735,17 +720,17 @@ impl StreamLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::native_audio::sources::{channel_count, sample_rate};
     use crate::native_audio::{DecodedSound, PcmSource};
     use pretty_assertions::assert_eq;
-    use rodio::dynamic_mixer;
     use std::cell::Cell;
 
     const RATE: u32 = 48_000;
 
     /// A feed with its mixer already there, and the controller sounds are added to.
-    fn feed() -> (MixerFeed, Arc<DynamicMixerController<f32>>) {
+    fn feed() -> (MixerFeed, Mixer) {
         let (mut feed, mixer_in) = MixerFeed::new();
-        let (controller, mixer) = dynamic_mixer::mixer::<f32>(2, RATE);
+        let (controller, mixer) = rodio::mixer::mixer(channel_count(2), sample_rate(RATE));
         mixer_in.send(mixer).unwrap();
         feed.fill_frames(&mut []);
         (feed, controller)
@@ -823,7 +808,7 @@ mod tests {
         let mut samples = vec![9.0; 64];
         feed.fill_interleaved(&mut samples);
         assert!(samples.iter().all(|s| *s == 0.0));
-        let (controller, mixer) = dynamic_mixer::mixer::<f32>(2, RATE);
+        let (controller, mixer) = rodio::mixer::mixer(channel_count(2), sample_rate(RATE));
         mixer_in.send(mixer).unwrap();
         controller.add(source_of(&ramp(4)));
         let mut samples = vec![9.0; 8];
@@ -838,7 +823,7 @@ mod tests {
     fn until_the_mixer_arrives_the_callback_plays_silence_then_the_mixer() {
         let (mut feed, mixer_in) = MixerFeed::new();
         assert!(pull(&mut feed, 64, 128).iter().all(|f| *f == (0.0, 0.0)));
-        let (controller, mixer) = dynamic_mixer::mixer::<f32>(2, RATE);
+        let (controller, mixer) = rodio::mixer::mixer(channel_count(2), sample_rate(RATE));
         mixer_in.send(mixer).unwrap();
         controller.add(source_of(&ramp(10)));
         assert_eq!(pull(&mut feed, 5, 10), ramp(10));
@@ -848,11 +833,11 @@ mod tests {
     fn a_sink_of_the_direct_mixer_plays_and_a_second_one_mixes_with_it() {
         let (mut feed, controller) = feed();
         let mixing = Mixing::Direct(controller);
-        let first = mixing.sink().unwrap();
+        let first = mixing.sink();
         first.append(steady(20_000, 0.25));
         let played = pull(&mut feed, 240, 2_000);
         assert!(played.iter().all(|f| *f == (0.25, 0.25)));
-        let second = mixing.sink().unwrap();
+        let second = mixing.sink();
         second.append(steady(20_000, 0.125));
         // Whatever the second sink's start, it ends up added to the first one.
         let both = pull(&mut feed, 240, 4_000);
@@ -877,16 +862,16 @@ mod tests {
     }
 
     impl rodio::Source for Endless {
-        fn current_frame_len(&self) -> Option<usize> {
+        fn current_span_len(&self) -> Option<usize> {
             None
         }
 
-        fn channels(&self) -> u16 {
-            2
+        fn channels(&self) -> ChannelCount {
+            channel_count(2)
         }
 
-        fn sample_rate(&self) -> u32 {
-            self.rate
+        fn sample_rate(&self) -> SampleRate {
+            sample_rate(self.rate)
         }
 
         fn total_duration(&self) -> Option<std::time::Duration> {
@@ -905,10 +890,10 @@ mod tests {
     /// `frames` of what `source` sounds like through a fresh sink of the direct mixer.
     fn through_sink<S>(source: S, frames: usize) -> Vec<(f32, f32)>
     where
-        S: rodio::Source<Item = f32> + Send + 'static,
+        S: rodio::Source + Send + 'static,
     {
         let (mut feed, controller) = feed();
-        let sink = Mixing::Direct(controller).sink().unwrap();
+        let sink = Mixing::Direct(controller).sink();
         sink.append(source);
         pull(&mut feed, 240, frames)
     }
@@ -917,7 +902,7 @@ mod tests {
     /// reference a sink must match.
     fn through_mixer<S>(source: S, frames: usize) -> Vec<(f32, f32)>
     where
-        S: rodio::Source<Item = f32> + Send + 'static,
+        S: rodio::Source + Send + 'static,
     {
         let (mut feed, controller) = feed();
         controller.add(source);
@@ -955,12 +940,12 @@ mod tests {
     fn a_sound_is_converted_from_its_first_frame_by_a_mixer_of_another_rate() {
         // A converting mixer reads from the queue while the sink is being added.
         let play = |through_sink: bool| {
-            let (controller, mixer) = dynamic_mixer::mixer::<f32>(2, 44_100);
+            let (controller, mixer) = rodio::mixer::mixer(channel_count(2), sample_rate(44_100));
             let (mut feed, mixer_in) = MixerFeed::new();
             mixer_in.send(mixer).unwrap();
             let sound = source_of(&ramp(1_000));
             if through_sink {
-                let sink = Mixing::Direct(controller).sink().unwrap();
+                let sink = Mixing::Direct(controller).sink();
                 sink.append(sound);
                 sink.detach();
             } else {
@@ -985,7 +970,7 @@ mod tests {
     #[test]
     fn a_paused_sink_of_the_direct_mixer_is_silent_and_plays_on_when_resumed() {
         let (mut feed, controller) = feed();
-        let sink = Mixing::Direct(controller).sink().unwrap();
+        let sink = Mixing::Direct(controller).sink();
         sink.append(steady(100_000, 0.5));
         assert!(pull(&mut feed, 240, 1_000).iter().all(|f| *f == (0.5, 0.5)));
         sink.pause();
@@ -998,7 +983,7 @@ mod tests {
     }
 
     /// The callbacks of two streams, one after the other, over the one feed.
-    fn swapped_callbacks() -> (SharedFeed, SharedFeed, Arc<DynamicMixerController<f32>>) {
+    fn swapped_callbacks() -> (SharedFeed, SharedFeed, Mixer) {
         let (feed, controller) = feed();
         let first = SharedFeed::new(feed);
         (first.clone(), first, controller)
@@ -1028,9 +1013,9 @@ mod tests {
     fn a_sink_paused_when_the_stream_changed_stays_paused_and_one_that_played_still_plays() {
         let (old, new, controller) = swapped_callbacks();
         let mixing = Mixing::Direct(controller);
-        let paused = mixing.sink().unwrap();
+        let paused = mixing.sink();
         paused.append(steady(100_000, 0.5));
-        let playing = mixing.sink().unwrap();
+        let playing = mixing.sink();
         playing.append(steady(100_000, 0.25));
         // Let the pause take effect before the device goes.
         pull_shared(&old, 2_000);
@@ -1137,7 +1122,7 @@ mod tests {
         feed.set_stream_rate(44_100);
         assert_eq!(feed.mixer_rate(), None);
         assert!(pull(&mut feed, 64, 128).iter().all(|f| *f == (0.0, 0.0)));
-        let (controller, mixer) = dynamic_mixer::mixer::<f32>(2, RATE);
+        let (controller, mixer) = rodio::mixer::mixer(channel_count(2), sample_rate(RATE));
         mixer_in.send(mixer).unwrap();
         controller.add(source_of(&ramp(2_000)));
         let played = pull(&mut feed, 64, 100);
@@ -1152,7 +1137,7 @@ mod tests {
             let (mut feed, controller) = feed();
             let direct = Mixing::Direct(controller);
             assert!(!mixing || matches!(direct, Mixing::Direct(_)));
-            let sink = direct.sink_with(source_of(&ramp(1_000))).unwrap();
+            let sink = direct.sink_with(source_of(&ramp(1_000)));
             // The mixer polls at once, on the audio thread: the first frame is the sound's.
             assert_eq!(pull(&mut feed, 1, 1), vec![(0.001, -0.001)]);
             let rest = pull(&mut feed, 240, 999);
@@ -1162,7 +1147,7 @@ mod tests {
         // The order of `sink` then `append` leaves the mixer a moment in which the queue is
         // empty, and the queue fills it with silence: that is what `sink_with` closes.
         let (mut feed, controller) = feed();
-        let late = Mixing::Direct(controller).sink().unwrap();
+        let late = Mixing::Direct(controller).sink();
         let polled = pull(&mut feed, 240, 240);
         assert!(polled.iter().all(|f| *f == (0.0, 0.0)));
         late.append(source_of(&ramp(1_000)));
@@ -1175,9 +1160,7 @@ mod tests {
     fn sink_with_plays_whatever_sink_then_append_plays() {
         let frames = ramp(2_000);
         let (mut played_feed, controller) = feed();
-        let sink = Mixing::Direct(controller)
-            .sink_with(source_of(&frames))
-            .unwrap();
+        let sink = Mixing::Direct(controller).sink_with(source_of(&frames));
         let played = pull(&mut played_feed, 240, 2_000);
         assert_eq!(played, frames);
         sink.detach();
@@ -1185,9 +1168,7 @@ mod tests {
         let mono: Vec<f32> = (1..=1_000).map(|n| n as f32 / 1000.0).collect();
         let through_with = {
             let (mut played_feed, controller) = feed();
-            let _sink = Mixing::Direct(controller)
-                .sink_with(pcm(1, 22_050, mono.clone()))
-                .unwrap();
+            let _sink = Mixing::Direct(controller).sink_with(pcm(1, 22_050, mono.clone()));
             pull(&mut played_feed, 240, 1_500)
         };
         assert_eq!(through_with, through_sink(pcm(1, 22_050, mono), 1_500));
