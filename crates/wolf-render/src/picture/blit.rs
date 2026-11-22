@@ -1,6 +1,7 @@
 //! Texture blitting: scaled, flipped, rotated and free-transform copies, and the [`Paint`] they apply.
 
 use super::*;
+use crate::color::OPAQUE_RUN;
 use crate::scratch;
 use crate::texture::{BilinearTap, mix_bilinear, with_opacity};
 
@@ -974,9 +975,7 @@ impl PreparedPaint {
         }
         // Dispatch the blend mode outside the pixel loop so each mode gets a tight loop.
         match self.blend {
-            BlendMode::Normal => self.blend_chunked(src, dst, |color, dp| {
-                *dp = color.blend_over(*dp);
-            }),
+            BlendMode::Normal => self.blend_normal_row(src, dst),
             BlendMode::Add => self.blend_chunked(src, dst, |color, dp| {
                 blend_non_normal(color, dp, BlendMode::Add);
             }),
@@ -986,6 +985,56 @@ impl PreparedPaint {
             BlendMode::Multiply => self.blend_chunked(src, dst, |color, dp| {
                 blend_non_normal(color, dp, BlendMode::Multiply);
             }),
+        }
+    }
+
+    /// [`Self::blend_pixel`] over a `Normal` 1:1 row. Over runs of `OPAQUE_RUN` opaque
+    /// destination pixels (a scene's frame, nearly always) each pixel is prepared and composited
+    /// by [`Color::blend_over_opaque`] without a branch, which the compiler vectorizes; a run
+    /// whose source is fully transparent is skipped, and any other run is blended pixel by pixel.
+    #[inline]
+    fn blend_normal_row(self, src: &[Color], dst: &mut [Color]) {
+        let (src_runs, src_tail) = src.as_chunks::<OPAQUE_RUN>();
+        let (dst_runs, dst_tail) = dst.as_chunks_mut::<OPAQUE_RUN>();
+        for (s, d) in src_runs.iter().zip(dst_runs) {
+            self.blend_normal_run(s, d);
+        }
+        for (&sp, dp) in src_tail.iter().zip(dst_tail) {
+            self.blend_pixel(sp, dp);
+        }
+    }
+
+    /// One run of [`Self::blend_normal_row`].
+    #[inline(always)]
+    fn blend_normal_run(self, src: &[Color; OPAQUE_RUN], dst: &mut [Color; OPAQUE_RUN]) {
+        if src.iter().all(|pixel| pixel.a == 0) {
+            return;
+        }
+        if dst.iter().all(|pixel| pixel.a == u8::MAX) {
+            for (&sp, dp) in src.iter().zip(dst.iter_mut()) {
+                *dp = self.prepare_color(sp).blend_over_opaque(*dp);
+            }
+        } else {
+            for (&sp, dp) in src.iter().zip(dst.iter_mut()) {
+                self.blend_pixel(sp, dp);
+            }
+        }
+    }
+
+    /// [`Self::blend_normal_row`] for source pixels that come one at a time (a stretched row): they
+    /// are gathered a run at a time, so the stretch costs no more than a copy per pixel on top.
+    #[inline]
+    fn blend_normal_gathered(self, mut source: impl Iterator<Item = Color>, dst: &mut [Color]) {
+        let (dst_runs, dst_tail) = dst.as_chunks_mut::<OPAQUE_RUN>();
+        for d in dst_runs {
+            let mut s = [Color::TRANSPARENT; OPAQUE_RUN];
+            for (slot, color) in s.iter_mut().zip(&mut source) {
+                *slot = color;
+            }
+            self.blend_normal_run(&s, d);
+        }
+        for (dp, sp) in dst_tail.iter_mut().zip(source) {
+            self.blend_pixel(sp, dp);
         }
     }
 
@@ -1054,13 +1103,18 @@ impl PreparedPaint {
     }
 
     /// Blends a 2x-horizontally-scaled row slice (`source_row` at `src_x + (first_col + i) / 2`).
-    fn blend_doubled_row(
+    pub(super) fn blend_doubled_row(
         self,
         source_row: &[Color],
         src_x: usize,
         first_col: usize,
         dst: &mut [Color],
     ) {
+        if self.blend == BlendMode::Normal {
+            let colors = (0..dst.len()).map(|i| source_row[src_x + (first_col + i) / 2]);
+            self.blend_normal_gathered(colors, dst);
+            return;
+        }
         self.apply_indexed(
             dst.iter_mut()
                 .enumerate()
@@ -1069,12 +1123,16 @@ impl PreparedPaint {
     }
 
     /// Blends an arbitrary-scale row slice using precomputed source column indices.
-    fn blend_indexed_row(
+    pub(super) fn blend_indexed_row(
         self,
         source_row: &[Color],
         columns: impl Iterator<Item = usize>,
         dst: &mut [Color],
     ) {
+        if self.blend == BlendMode::Normal {
+            self.blend_normal_gathered(columns.map(|sx| source_row[sx]), dst);
+            return;
+        }
         self.apply_indexed(
             dst.iter_mut()
                 .zip(columns)

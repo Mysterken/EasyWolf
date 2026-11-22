@@ -97,6 +97,26 @@ impl Color {
         }
     }
 
+    /// `self` over the opaque `bg`, branch-free: exactly [`Self::blend_over`] when `bg.a == 255`,
+    /// for every source alpha (`0` leaves `bg`, `255` gives `self`, as the shift-multiply of
+    /// [`Self::blend_over`]'s opaque-background channel rounds `255 * c + 127` back to `c`).
+    /// `bg` must be opaque: the result is wrong over a translucent one.
+    #[inline(always)]
+    pub(crate) fn blend_over_opaque(self, bg: Self) -> Self {
+        let src_a = u32::from(self.a);
+        let inv_a = 255 - src_a;
+        let channel = |src: u8, dst: u8| {
+            let t = u32::from(src) * src_a + u32::from(dst) * inv_a + 128;
+            to_u8((t + (t >> 8)) >> 8)
+        };
+        Self {
+            r: channel(self.r, bg.r),
+            g: channel(self.g, bg.g),
+            b: channel(self.b, bg.b),
+            a: 255,
+        }
+    }
+
     /// Composites `self` over every pixel of `row`, exactly as [`Self::blend_over`] does for
     /// each: a screenful of one translucent color (a fade's square, a shadow) blends in
     /// this one pass instead of a call per pixel.
@@ -198,7 +218,7 @@ impl Color {
 
 /// How many pixels [`Color::blend_over_row`] checks for opacity at once: a few vector registers'
 /// worth, so the check costs little against the blend it lets run unbranched.
-const OPAQUE_RUN: usize = 16;
+pub(crate) const OPAQUE_RUN: usize = 16;
 
 fn to_u8(value: u32) -> u8 {
     u8::try_from(value).unwrap_or(u8::MAX)

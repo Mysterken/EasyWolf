@@ -650,7 +650,21 @@ fn draw_window_picture(
     (width, height): (i32, i32),
     textures: &HashMap<String, Texture>,
 ) {
-    let (look, paint, scale) = (placed.look, placed.paint, placed.scale);
+    let (paint, scale) = (placed.paint, placed.scale);
+    let ((left, top), size) = window_box(placed, (width, height));
+    if let Some(shape) = shape(file) {
+        draw_shape(dest, shape, (left, top), size, (paint, scale));
+    } else if let Some(texture) = textures.get(file)
+        && !misses_frame((dest.width, dest.height), (left, top), size)
+    {
+        draw_window(dest, texture, (left, top), size, (paint, scale));
+    }
+}
+
+/// Where a window picture of `width` × `height` lies on the surface: the top-left of its box and
+/// its size, zoomed by the picture's look and anchored at its placement.
+fn window_box(placed: &Placed<'_>, (width, height): (i32, i32)) -> ((i32, i32), (u32, u32)) {
+    let look = placed.look;
     let size = (
         placed.zoom(u32::try_from(width).unwrap_or(0), look.zoom_width),
         placed.zoom(u32::try_from(height).unwrap_or(0), look.zoom_height),
@@ -659,14 +673,7 @@ fn draw_window_picture(
         .picture
         .anchor
         .top_left_offset(to_i32(size.0), to_i32(size.1));
-    let (left, top) = (placed.at.0 + dx, placed.at.1 + dy);
-    if let Some(shape) = shape(file) {
-        draw_shape(dest, shape, (left, top), size, (paint, scale));
-    } else if let Some(texture) = textures.get(file)
-        && !misses_frame((dest.width, dest.height), (left, top), size)
-    {
-        draw_window(dest, texture, (left, top), size, (paint, scale));
-    }
+    ((placed.at.0 + dx, placed.at.1 + dy), size)
 }
 
 /// Draws a text picture: laid out at the logical size and grown (retro fonts on a scaled
