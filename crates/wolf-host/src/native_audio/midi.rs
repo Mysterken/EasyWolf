@@ -369,16 +369,16 @@ impl Iterator for MidiSource {
 }
 
 impl Source for MidiSource {
-    fn current_frame_len(&self) -> Option<usize> {
+    fn current_span_len(&self) -> Option<usize> {
         None
     }
 
-    fn channels(&self) -> u16 {
-        MIDI_CHANNELS
+    fn channels(&self) -> rodio::ChannelCount {
+        super::sources::channel_count(MIDI_CHANNELS)
     }
 
-    fn sample_rate(&self) -> u32 {
-        self.rate
+    fn sample_rate(&self) -> rodio::SampleRate {
+        super::sources::sample_rate(self.rate)
     }
 
     fn total_duration(&self) -> Option<Duration> {
@@ -535,8 +535,8 @@ mod tests {
     #[test]
     fn reports_stereo_at_44_1_khz_and_plays_silence_while_loading() {
         let source = MidiSource::new(parse(&one_note_midi()), SoundFontSlot::default(), false);
-        assert_eq!(source.channels(), 2);
-        assert_eq!(source.sample_rate(), 44_100);
+        assert_eq!(source.channels().get(), 2);
+        assert_eq!(source.sample_rate().get(), 44_100);
         assert_eq!(source.total_duration(), None);
         let samples: Vec<f32> = source.take(44_100 * 2 * 2).collect();
         assert_eq!(samples.len(), 44_100 * 2 * 2);
@@ -549,6 +549,7 @@ mod tests {
             MidiSource::new(parse(&one_note_midi()), SoundFontSlot::default(), false)
                 .at_rate(rate)
                 .sample_rate()
+                .get()
         };
         assert_eq!(at(48_000), 48_000);
         assert_eq!(at(96_000), 96_000);

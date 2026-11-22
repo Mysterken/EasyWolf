@@ -17,5 +17,5 @@ pub use midi::{
 };
 pub use sources::{
     BGM_CACHE_LIMIT, BgmSource, DecodedSound, PcmSource, SOUND_CACHE_LIMIT, SoundBytes, TaggedLoop,
-    is_midi, pan_gains,
+    channel_count, is_midi, pan_gains, sample_rate,
 };

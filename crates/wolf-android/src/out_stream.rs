@@ -1,11 +1,11 @@
 //! The audio output the sinks of [`crate::audio`] play into.
 //!
-//! `rodio`'s own stream (`OutputStream::try_default`, over `cpal`) asks the device for nothing: on
-//! Android that is a deep-buffer track, 100 ms and more behind the game. `cpal` 0.15's Oboe backend
-//! cannot ask for anything else (its fixed buffer size sets the buffer capacity only, and the
-//! performance mode is never set), so on Android the stream is opened with `AAudio` directly (the
-//! NDK's `ndk::audio`), for low latency, and fed from a `rodio` mixer exactly as `rodio` feeds its
-//! own. If that stream does not open, the default one plays instead. If it is lost later (the
+//! `rodio`'s own stream (`DeviceSinkBuilder::open_default_sink`, over `cpal`) asks the device for
+//! no performance mode: on Android that is a deep-buffer track, 100 ms and more behind the game.
+//! `cpal`'s `AAudio` backend sets the low-latency mode only when built with its `realtime` feature,
+//! and offers neither the MMAP path nor the device's burst size, so on Android the stream is opened
+//! with `AAudio` directly (the NDK's `ndk::audio`), for low latency, and fed from a `rodio` mixer
+//! exactly as `rodio` feeds its own. If that stream does not open, the default one plays instead. If it is lost later (the
 //! device changed), it is opened again with the same mixer: see [`crate::reopen`]. The mixer, the
 //! feed and the telemetry are shared with the other front ends ([`wolf_host::native_audio::output`]).
 
@@ -44,7 +44,8 @@ mod aaudio_out {
     use crate::aaudio_raw::{self, Stream, StreamRef};
     use crate::reopen::{Backoff, Event, Reopening, rate_note, supervise};
 
-    use rodio::dynamic_mixer::{self, DynamicMixerController};
+    use rodio::mixer::{Mixer, MixerSource, mixer};
+    use wolf_host::native_audio::{channel_count, sample_rate};
 
     /// Callbacks between two readings of the stream's counters and timestamps: the readings are
     /// system calls, and a callback is 2 to 10 ms.
@@ -151,14 +152,14 @@ mod aaudio_out {
     /// mixer.
     fn open_first(
         feed: &SharedFeed,
-        mixer_in: &Sender<rodio::dynamic_mixer::DynamicMixer<f32>>,
+        mixer_in: &Sender<MixerSource>,
         events: &Sender<Event>,
         telemetry: &Arc<SharedAudioTelemetry>,
-    ) -> Result<(Stream, Arc<DynamicMixerController<f32>>, u32), String> {
+    ) -> Result<(Stream, Mixer, u32), String> {
         let mut stream = open_stream(feed, events, telemetry, 0)?;
         let rate = stream.view().sample_rate();
         let rate = u32::try_from(rate).map_err(|_| format!("sample rate {rate}"))?;
-        let (controller, mixer) = dynamic_mixer::mixer::<f32>(2, rate);
+        let (controller, mixer) = mixer(channel_count(2), sample_rate(rate));
         // The stream is started after the mixer was sent: the callback finds it at once.
         mixer_in
             .send(mixer)

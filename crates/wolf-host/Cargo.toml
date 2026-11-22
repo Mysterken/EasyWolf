@@ -29,7 +29,7 @@ mem-stats = ["wolf-render/mem-stats"]
 
 [dependencies]
 winit = { version = "0.30.13", default-features = false, optional = true }
-rodio = { version = "0.20", default-features = false, features = ["vorbis", "wav", "symphonia-mp3"], optional = true }
+rodio = { version = "0.23", default-features = false, features = ["playback", "lewton", "hound", "symphonia-mp3"], optional = true }
 rustysynth = { version = "1.3.8", optional = true }
 wolf-core = { path = "../wolf-core" }
 wolf-parsers = { path = "../wolf-parsers" }

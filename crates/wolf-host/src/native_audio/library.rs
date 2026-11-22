@@ -114,8 +114,8 @@ impl<F: SoundFiles> SoundLibrary<F> {
         let decoder = Decoder::new(Cursor::new(bytes))
             .map_err(|error| self.report(relative, &error.to_string()))
             .ok()?;
-        let (channels, sample_rate) = (decoder.channels(), decoder.sample_rate());
-        let samples: Vec<f32> = decoder.convert_samples().collect();
+        let (channels, sample_rate) = (decoder.channels().get(), decoder.sample_rate().get());
+        let samples: Vec<f32> = decoder.collect();
         let sound = DecodedSound {
             channels,
             sample_rate,
@@ -143,7 +143,7 @@ impl<F: SoundFiles> SoundLibrary<F> {
             {
                 Some(tagged) => Box::new(tagged),
                 None => match Decoder::new_looped(Cursor::new(bytes)) {
-                    Ok(looped) => Box::new(looped.convert_samples()),
+                    Ok(looped) => Box::new(looped),
                     Err(error) => {
                         self.report(&bgm.file, &error.to_string());
                         return None;

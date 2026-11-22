@@ -12,8 +12,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use rodio::dynamic_mixer::{DynamicMixerController, mixer};
+use rodio::mixer::{Mixer, mixer};
 use wolf_host::native_audio::output::{MixerFeed, SharedAudioTelemetry, SharedFeed, StreamLink};
+use wolf_host::native_audio::{channel_count, sample_rate as rodio_rate};
 use wolf_host::reopen::{Backoff, Event, Reopening, StreamError, rate_note, supervise};
 
 /// The buffer sizes, in frames, tried for the output stream, in order: about 21 ms at 48 kHz, the
@@ -30,7 +31,7 @@ const STEREO: u16 = 2;
 /// A low-latency output: the mixer sinks play into, and what outlives its supervisor.
 pub struct LowLatency {
     /// Where sounds are added.
-    pub mixer: Arc<DynamicMixerController<f32>>,
+    pub mixer: Mixer,
     /// The stream's figures, and the way to ask for a new one.
     pub link: StreamLink,
     /// The rate the mixer runs at: the device's default rate, which MIDI is synthesized at.
@@ -39,13 +40,22 @@ pub struct LowLatency {
     _keep: Reopening,
 }
 
-/// The error the stream's own callback reported, as far as reopening goes. Only a device that is
-/// gone ends the stream: any other error is an underrun or a hiccup the stream goes on past.
-fn lost_error(error: &cpal::StreamError) -> Option<StreamError> {
-    match error {
-        cpal::StreamError::DeviceNotAvailable => Some(StreamError::Disconnected),
+/// The error the stream's own callback reported, as far as reopening goes. A device that is gone,
+/// or a stream `cpal` says must be built again, ends the stream: any other error is an underrun or
+/// a hiccup the stream goes on past.
+fn lost_error(error: &cpal::Error) -> Option<StreamError> {
+    match error.kind() {
+        cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated => {
+            Some(StreamError::Disconnected)
+        }
         _ => None,
     }
+}
+
+/// Whether the stream's callback reported a hiccup in the sound (an underrun or a backend error),
+/// not the stream following the default device to a new route, which plays on.
+fn is_hiccup(error: &cpal::Error) -> bool {
+    error.kind() != cpal::ErrorKind::DeviceChanged
 }
 
 /// The buffer size `value`, the content of [`BUFFER_VARIABLE`], asks for.
@@ -119,7 +129,7 @@ fn build(
         let on_error = {
             let events = events.clone();
             let telemetry = Arc::clone(telemetry);
-            move |error: cpal::StreamError| {
+            move |error: cpal::Error| {
                 log::warn!("audio stream {generation}: {error}");
                 match lost_error(&error) {
                     Some(lost) => {
@@ -130,15 +140,16 @@ fn build(
                             error: lost,
                         });
                     }
-                    None => telemetry.note_xrun(),
+                    None if is_hiccup(&error) => telemetry.note_xrun(),
+                    None => {}
                 }
             }
         };
-        match build_stream(&device, &config, supported.sample_format(), feed, on_error) {
+        match build_stream(&device, config, supported.sample_format(), feed, on_error) {
             Ok(stream) => {
                 return Ok(Built {
                     stream,
-                    sample_rate: sample_rate.0,
+                    sample_rate,
                     buffer_frames: frames,
                 });
             }
@@ -155,25 +166,25 @@ fn build(
 /// format (the common ones; another is refused).
 fn build_stream(
     device: &cpal::Device,
-    config: &cpal::StreamConfig,
+    config: cpal::StreamConfig,
     format: cpal::SampleFormat,
     feed: &SharedFeed,
-    on_error: impl FnMut(cpal::StreamError) + Send + 'static,
-) -> Result<cpal::Stream, cpal::BuildStreamError> {
+    on_error: impl FnMut(cpal::Error) + Send + 'static,
+) -> Result<cpal::Stream, cpal::Error> {
     match format {
         cpal::SampleFormat::F32 => stream_of::<f32>(device, config, feed, on_error),
         cpal::SampleFormat::I16 => stream_of::<i16>(device, config, feed, on_error),
         cpal::SampleFormat::U16 => stream_of::<u16>(device, config, feed, on_error),
-        _ => Err(cpal::BuildStreamError::StreamConfigNotSupported),
+        _ => Err(cpal::Error::new(cpal::ErrorKind::UnsupportedConfig)),
     }
 }
 
 fn stream_of<T>(
     device: &cpal::Device,
-    config: &cpal::StreamConfig,
+    config: cpal::StreamConfig,
     feed: &SharedFeed,
-    on_error: impl FnMut(cpal::StreamError) + Send + 'static,
-) -> Result<cpal::Stream, cpal::BuildStreamError>
+    on_error: impl FnMut(cpal::Error) + Send + 'static,
+) -> Result<cpal::Stream, cpal::Error>
 where
     T: cpal::SizedSample + cpal::FromSample<f32>,
 {
@@ -237,7 +248,7 @@ pub fn open() -> Option<LowLatency> {
             let telemetry = thread_telemetry;
             let first = build(&feed, &thread_events, &telemetry, 0).and_then(|built| {
                 let rate = built.sample_rate;
-                let (controller, source) = mixer::<f32>(STEREO, rate);
+                let (controller, source) = mixer(channel_count(STEREO), rodio_rate(rate));
                 // Sent before the stream starts: the callback finds the mixer at once.
                 mixer_in
                     .send(source)
@@ -289,20 +300,23 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     #[test]
-    fn only_a_device_that_is_gone_ends_a_stream() {
-        assert_eq!(
-            lost_error(&cpal::StreamError::DeviceNotAvailable),
-            Some(StreamError::Disconnected)
-        );
-        assert!(
-            lost_error(&cpal::StreamError::DeviceNotAvailable).is_some_and(StreamError::reopens)
-        );
-        let hiccup = cpal::StreamError::BackendSpecific {
-            err: cpal::BackendSpecificError {
-                description: "xrun".to_owned(),
-            },
-        };
+    fn only_a_device_that_is_gone_or_a_stream_to_rebuild_ends_a_stream() {
+        let error = cpal::Error::new;
+        for kind in [
+            cpal::ErrorKind::DeviceNotAvailable,
+            cpal::ErrorKind::StreamInvalidated,
+        ] {
+            assert_eq!(lost_error(&error(kind)), Some(StreamError::Disconnected));
+            assert!(lost_error(&error(kind)).is_some_and(StreamError::reopens));
+        }
+        let hiccup = cpal::Error::with_message(cpal::ErrorKind::Other, "xrun");
         assert_eq!(lost_error(&hiccup), None);
+        assert_eq!(lost_error(&error(cpal::ErrorKind::Xrun)), None);
+        assert!(is_hiccup(&hiccup) && is_hiccup(&error(cpal::ErrorKind::Xrun)));
+        // A stream that followed the default device to a new route plays on, unharmed.
+        let rerouted = error(cpal::ErrorKind::DeviceChanged);
+        assert_eq!(lost_error(&rerouted), None);
+        assert!(!is_hiccup(&rerouted));
     }
 
     #[test]
