@@ -426,11 +426,9 @@ fn draw_star_tiles(
     }
 }
 
-/// The characters in depth order with the triangle tiles between them: the
-/// tiles of a row come after the characters whose foot row is that row or
-/// above it, and before the ones whose foot row is below it. Under a direct map zoom out the
-/// characters and rows of the whole unzoomed view the zoomed screen shows take part, and each
-/// character is drawn at its zoomed position and size.
+/// The characters in depth order with the triangle tiles between them ([`characters_and_triangles`]).
+/// Under a direct map zoom out the characters and rows of the whole unzoomed view the zoomed
+/// screen shows take part, and each character is drawn at its zoomed position and size.
 fn draw_characters_and_triangles(
     framebuffer: &mut FrameBuffer,
     camera: &Camera2D,
@@ -440,39 +438,73 @@ fn draw_characters_and_triangles(
     let view = &scene.tilemap;
     let tile_size = view.tile_size;
     let culling = zoom.map(|zoom| zoom.culling_camera(camera));
-    let culling_camera = culling.as_ref().unwrap_or(camera);
-    let (_, rows) = visible_tiles(culling_camera, tile_size, view.map.width, view.map.height);
-    // A set with no triangle tile has none to draw between the characters.
-    let layers = if view.tileset.has_triangle_tiles() {
-        view.map.layer_count as usize
-    } else {
-        0
-    };
-    // The visible rows from `drawn` on have no triangle drawn yet.
-    let mut drawn = rows.start;
-    let mut triangles_to = |framebuffer: &mut FrameBuffer, end: u32| {
-        let end = end.clamp(drawn, rows.end);
-        if end > drawn {
-            for layer in 0..layers {
+    let frame = (framebuffer.width, framebuffer.height);
+    characters_and_triangles(camera, scene, culling.as_ref(), frame, |step| match step {
+        CharacterStep::TriangleRows(rows) => {
+            for layer in 0..view.map.layer_count as usize {
                 render_layer_rows_zoomed(
                     framebuffer,
                     camera,
                     view,
                     layer,
                     StarFilter::TriangleChipsOnly,
-                    Some(drawn..end),
+                    Some(rows.clone()),
                     zoom,
                 );
+            }
+        }
+        CharacterStep::Entity(entity) => match zoom {
+            Some(zoom) => {
+                draw_entity_zoomed(framebuffer, camera, entity, view.texture, tile_size, zoom);
+            }
+            None => draw_entity(framebuffer, camera, entity, view.texture, tile_size),
+        },
+    });
+}
+
+/// One step of [`characters_and_triangles`].
+pub(crate) enum CharacterStep<'e, 'a> {
+    /// The triangle (▲) tiles of these map rows, on every layer.
+    TriangleRows(std::ops::Range<u32>),
+    /// One character.
+    Entity(&'e RenderEntity<'a>),
+}
+
+/// Hands `step` the characters in depth order with the triangle tiles between them: the tiles
+/// of a row come after the characters whose foot row is that row or above it, and before the
+/// ones whose foot row is below it. `culling` is the camera that culls the rows and characters
+/// when it is not the drawing camera (a direct map zoom out); `frame` the drawn surface's size.
+/// The one walk the CPU rasterizer and the GPU batcher share.
+pub(crate) fn characters_and_triangles<'e>(
+    camera: &Camera2D,
+    scene: &Scene<'e>,
+    culling: Option<&Camera2D>,
+    frame: (u32, u32),
+    mut step: impl FnMut(CharacterStep<'_, 'e>),
+) {
+    let view = &scene.tilemap;
+    let tile_size = view.tile_size;
+    let culling_camera = culling.unwrap_or(camera);
+    let (_, rows) = visible_tiles(culling_camera, tile_size, view.map.width, view.map.height);
+    // A set with no triangle tile has none to draw between the characters.
+    let triangles = view.tileset.has_triangle_tiles() && view.map.layer_count > 0;
+    // The visible rows from `drawn` on have no triangle drawn yet.
+    let mut drawn = rows.start;
+    let mut triangles_to = |step: &mut dyn FnMut(CharacterStep<'_, 'e>), end: u32| {
+        let end = end.clamp(drawn, rows.end);
+        if end > drawn {
+            if triangles {
+                step(CharacterStep::TriangleRows(drawn..end));
             }
             drawn = end;
         }
     };
-    let view_size = match zoom {
+    let view_size = match culling {
         Some(_) => (
             culling_camera.viewport_width,
             culling_camera.viewport_height,
         ),
-        None => (framebuffer.width, framebuffer.height),
+        None => frame,
     };
     let visible = visible_entities(scene.entities, culling_camera, view_size, tile_size);
     for entity in crate::entity::sort_by_depth(visible, tile_size) {
@@ -481,15 +513,10 @@ fn draw_characters_and_triangles(
         // made of ▲ tiles is seen on the table).
         let foot_row = entity.foot_row(tile_size);
         let behind = u32::try_from(foot_row + i32::from(entity.above_characters)).unwrap_or(0);
-        triangles_to(framebuffer, behind);
-        match zoom {
-            Some(zoom) => {
-                draw_entity_zoomed(framebuffer, camera, entity, view.texture, tile_size, zoom);
-            }
-            None => draw_entity(framebuffer, camera, entity, view.texture, tile_size),
-        }
+        triangles_to(&mut step, behind);
+        step(CharacterStep::Entity(entity));
     }
-    triangles_to(framebuffer, rows.end);
+    triangles_to(&mut step, rows.end);
 }
 
 /// Whether every pixel of `layer` is transparent.

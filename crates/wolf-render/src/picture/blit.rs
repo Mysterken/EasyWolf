@@ -585,20 +585,13 @@ pub(super) fn draw_rotated(
     };
     let prepared = PreparedPaint::from_paint(paint);
     let (sin, cos) = (f64::from(angle) * RADIANS_PER_TENTH).sin_cos();
-    let (w, h) = (f64::from(src.width), f64::from(src.height));
     let origin = (f64::from(src.width / 2), f64::from(src.height / 2));
     let (px, py) = (f64::from(pivot.0), f64::from(pivot.1));
-    // The four corners on the frame: `x' = x + dx cos - dy sin`,
-    // `y' = y + dx sin + dy cos` with `dx`, `dy` the scaled offsets.
-    // A mirrored axis reverses the offset's sign, which is a negative factor.
     let (signed_x, signed_y) = (
         if flip_x { -scale_x } else { scale_x },
         if flip_y { -scale_y } else { scale_y },
     );
-    let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].map(|(u, v)| {
-        let (dx, dy) = ((u - origin.0) * signed_x, (v - origin.1) * signed_y);
-        (px + dx * cos - dy * sin, py + dx * sin + dy * cos)
-    });
+    let corners = rotated_corners(src, rotation);
     let span = |pick: fn(&(f64, f64)) -> f64, limit: u32| {
         let low = corners.iter().map(pick).fold(f64::INFINITY, f64::min);
         let high = corners.iter().map(pick).fold(f64::NEG_INFINITY, f64::max);
@@ -654,6 +647,31 @@ pub(super) fn draw_rotated(
             }
         }
     }
+}
+
+/// The frame corners (top-left, top-right, bottom-left, bottom-right) `src` turned by `rotation`
+/// lands on ([`draw_rotated`]): `x' = x + dx cos - dy sin`, `y' = y + dx sin + dy cos` with `dx`,
+/// `dy` the scaled offsets from the image's middle pixel. A mirrored axis reverses the offset's
+/// sign, which is a negative factor.
+pub(super) fn rotated_corners(src: Rect, rotation: Rotation) -> [(f64, f64); 4] {
+    let Rotation {
+        pivot,
+        scale: (scale_x, scale_y),
+        flip: (flip_x, flip_y),
+        angle,
+    } = rotation;
+    let (sin, cos) = (f64::from(angle) * RADIANS_PER_TENTH).sin_cos();
+    let (w, h) = (f64::from(src.width), f64::from(src.height));
+    let origin = (f64::from(src.width / 2), f64::from(src.height / 2));
+    let (px, py) = (f64::from(pivot.0), f64::from(pivot.1));
+    let (signed_x, signed_y) = (
+        if flip_x { -scale_x } else { scale_x },
+        if flip_y { -scale_y } else { scale_y },
+    );
+    [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].map(|(u, v)| {
+        let (dx, dy) = ((u - origin.0) * signed_x, (v - origin.1) * signed_y);
+        (px + dx * cos - dy * sin, py + dx * sin + dy * cos)
+    })
 }
 
 /// The columns of `columns` where `value + col * slope` may lie in `low..high`

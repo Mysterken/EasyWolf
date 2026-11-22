@@ -2630,7 +2630,7 @@ fn scroll_linked_pictures_follow_the_camera() {
 #[test]
 fn a_box_misses_the_frame_only_when_it_shares_no_pixel() {
     let fb = FrameBuffer::new(10, 8);
-    let misses = |at, size| misses_frame(&fb, at, size);
+    let misses = |at, size| misses_frame((fb.width, fb.height), at, size);
     // Inside, and touching the frame by one pixel on each side.
     assert!(!misses((0, 0), (10, 8)));
     assert!(!misses((9, 7), (5, 5)));

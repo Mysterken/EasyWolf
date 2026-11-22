@@ -62,6 +62,22 @@ pub fn render_panorama(
     accum_y: f32,
     scroll_flag: i32,
 ) {
+    let full = Rect::new(0, 0, texture.width, texture.height);
+    let view = (dest.width, dest.height);
+    let scroll = ((camera_x, camera_y), (accum_x, accum_y), scroll_flag);
+    panorama_tiles(view, texture, scroll, |x, y| {
+        texture.blit_rect(dest, x, y, full);
+    });
+}
+
+/// The top-left corner of every copy of `texture` [`render_panorama`] draws over a `view`, scrolled
+/// by `(camera, accum, scroll_flag)`: shared by the CPU rasterizer and the GPU batcher.
+pub(crate) fn panorama_tiles(
+    view: (u32, u32),
+    texture: &Texture,
+    ((camera_x, camera_y), (accum_x, accum_y), scroll_flag): ((f32, f32), (f32, f32), i32),
+    draw: impl FnMut(i32, i32),
+) {
     if texture.width == 0 || texture.height == 0 {
         return;
     }
@@ -70,14 +86,13 @@ pub fn render_panorama(
     let (tex_w, tex_h) = (texture.width as f32, texture.height as f32);
     let start_x = (-(base_x + accum_x)).rem_euclid(tex_w) - tex_w;
     let start_y = (-(base_y + accum_y)).rem_euclid(tex_h) - tex_h;
-    let full = Rect::new(0, 0, texture.width, texture.height);
     // Each tile sits a whole texture from the last, so rounding the first
     // one's corner places them all.
     for_each_tile(
-        (dest.width, dest.height),
+        view,
         (texture.width, texture.height),
         (round_to_i32(start_x), round_to_i32(start_y)),
-        |x, y| texture.blit_rect(dest, x, y, full),
+        draw,
     );
 }
 

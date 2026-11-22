@@ -381,20 +381,33 @@ pub(crate) fn draw_sheet_frame_at(
     dest: &mut FrameBuffer,
     texture: &Texture,
     frame: Rect,
-    (screen_x, screen_y): (i32, i32),
+    at: (i32, i32),
     entity: &RenderEntity<'_>,
     tile_size: u32,
 ) {
-    // On a square (□) tile, with no height off the ground, the feet are half a
-    // tile deep in the terrain: the bottom `tile_size / 2` rows of the
-    // frame are drawn at half opacity (alpha 128), the rest as usual.
+    sheet_frame_blits(frame, at, entity, tile_size, |src, (x, y), opacity| {
+        texture.blit_rect_toned(dest, x, y, src, opacity, entity.tint);
+    });
+}
+
+/// The 1:1 blits [`draw_sheet_frame_at`] draws `frame` with, as `(src, at, opacity)` (the
+/// entity's tint applies to each). On a square (□) tile, with no height off the ground, the feet
+/// are half a tile deep in the terrain: the bottom `tile_size / 2` rows of the frame are drawn at
+/// half opacity (alpha 128), the rest as usual.
+pub(crate) fn sheet_frame_blits(
+    frame: Rect,
+    (screen_x, screen_y): (i32, i32),
+    entity: &RenderEntity<'_>,
+    tile_size: u32,
+    mut emit: impl FnMut(Rect, (i32, i32), u8),
+) {
     let submerged = if entity.bush && entity.lift <= 0.0 {
         (tile_size / 2).min(frame.height)
     } else {
         0
     };
     if submerged == 0 {
-        texture.blit_rect_toned(dest, screen_x, screen_y, frame, entity.opacity, entity.tint);
+        emit(frame, (screen_x, screen_y), entity.opacity);
         return;
     }
     let upper_height = frame.height - submerged;
@@ -403,9 +416,9 @@ pub(crate) fn draw_sheet_frame_at(
     let lower_opacity = u8::try_from(u16::from(entity.opacity) * BUSH_ALPHA / 255).unwrap_or(0);
     let lower_y = screen_y.saturating_add(i32::try_from(upper_height).unwrap_or(i32::MAX));
     if upper_height > 0 {
-        texture.blit_rect_toned(dest, screen_x, screen_y, upper, entity.opacity, entity.tint);
+        emit(upper, (screen_x, screen_y), entity.opacity);
     }
-    texture.blit_rect_toned(dest, screen_x, lower_y, lower, lower_opacity, entity.tint);
+    emit(lower, (screen_x, lower_y), lower_opacity);
 }
 
 /// The alpha of a character's submerged feet on a square tile.

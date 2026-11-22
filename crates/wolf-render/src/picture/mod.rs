@@ -268,7 +268,7 @@ pub struct PictureLayer<'a> {
     pub text_cache: Option<&'a RefCell<TextPictureCache>>,
 }
 
-impl PictureLayer<'_> {
+impl<'a> PictureLayer<'a> {
     /// This layer drawn on a surface where the game's frame starts at `origin`.
     #[must_use]
     pub fn with_origin(mut self, origin: (i32, i32)) -> Self {
@@ -280,6 +280,11 @@ impl PictureLayer<'_> {
     /// `(z_order, id)` as [`render_pictures_scaled`] does (the order inside
     /// a Game.exe bucket is its source vector's).
     pub fn draw(&self, dest: &mut FrameBuffer, slot: PictureSlot) {
+        self.for_each_in_order(slot, |id, picture| self.draw_one(dest, id, picture));
+    }
+
+    /// Hands `each` the pictures of `slot` in drawing order: by ascending `(z_order, id)`.
+    fn for_each_in_order(&self, slot: PictureSlot, mut each: impl FnMut(i32, &'a Picture)) {
         let Some(bounds) = self.order.id_range(slot) else {
             return;
         };
@@ -291,7 +296,7 @@ impl PictureLayer<'_> {
         if slot_pictures.all(|(_, picture)| picture.z_order == z_order) {
             // One Z-order: the IDs' ascending order is the drawing order.
             for (id, picture) in self.pictures.range(bounds) {
-                self.draw_one(dest, id, picture);
+                each(id, picture);
             }
             return;
         }
@@ -305,7 +310,7 @@ impl PictureLayer<'_> {
             ordered.sort_unstable();
             for &(_, id) in ordered.iter() {
                 if let Some(picture) = self.pictures.get(id) {
-                    self.draw_one(dest, id, picture);
+                    each(id, picture);
                 }
             }
         });
@@ -387,24 +392,7 @@ fn draw_picture_filtered(
     if opacity == 0 {
         return;
     }
-    let mut placed = Placed {
-        picture,
-        look: &look,
-        paint: Paint {
-            opacity,
-            color: look.color,
-            tint: picture.effects.tint(),
-            blend: picture.blend,
-        },
-        scroll,
-        origin,
-        scale,
-        frame_at: (0, 0),
-        at: (0, 0),
-    };
-    placed.frame_at = placed.to_frame((look.x, look.y));
-    // Where the picture is on the surface drawn on.
-    placed.at = placed.grow(placed.frame_at);
+    let placed = Placed::new(picture, &look, opacity, (scroll, origin, scale));
     match &picture.source {
         PictureSource::File(file) => {
             if let Some(texture) = textures.get(file) {
@@ -436,7 +424,36 @@ struct Placed<'p> {
     at: (i32, i32),
 }
 
-impl Placed<'_> {
+impl<'p> Placed<'p> {
+    /// `picture` with its `look` (and its `opacity`, clamped from it), placed with `scroll` on a
+    /// surface `scale` times the frame whose top-left is at `origin`.
+    fn new(
+        picture: &'p Picture,
+        look: &'p PictureLook,
+        opacity: u8,
+        (scroll, origin, scale): ((i32, i32), (i32, i32), u32),
+    ) -> Self {
+        let mut placed = Placed {
+            picture,
+            look,
+            paint: Paint {
+                opacity,
+                color: look.color,
+                tint: picture.effects.tint(),
+                blend: picture.blend,
+            },
+            scroll,
+            origin,
+            scale,
+            frame_at: (0, 0),
+            at: (0, 0),
+        };
+        placed.frame_at = placed.to_frame((look.x, look.y));
+        // Where the picture is on the surface drawn on.
+        placed.at = placed.grow(placed.frame_at);
+        placed
+    }
+
     /// A frame point on the surface drawn on.
     fn grow(&self, (px, py): (i32, i32)) -> (i32, i32) {
         let factor = to_i32(self.scale);
@@ -471,12 +488,75 @@ fn draw_file_picture(
     (file, texture): (&str, &Texture),
     caches: Caches<'_>,
 ) {
-    let (picture, look, paint, scale) = (placed.picture, placed.look, placed.paint, placed.scale);
+    let paint = placed.paint;
+    let frame = (dest.width, dest.height);
+    match file_picture_shape(placed, texture, frame, caches.bilinear) {
+        None => {}
+        Some(FileShape::Quad { cell, corners }) => draw_quad(dest, texture, cell, corners, paint),
+        Some(FileShape::Rotated { cell, turn }) => draw_rotated(dest, texture, cell, turn, paint),
+        Some(FileShape::Stretched {
+            cell,
+            at,
+            size,
+            flip,
+            bilinear: true,
+        }) => {
+            // Sample the cell at the box's visible pixels, then composite them through the same
+            // paint (opacity, tint, blend), so the filter never changes how it is composited.
+            // A stretch that stays the same from frame to frame is mixed once and drawn 1:1.
+            if let Some(cache) = caches.bilinear_cache
+                && let Ok(mut cache) = cache.try_borrow_mut()
+                && let Some(stretched) = cache.get(file, texture, cell, size, flip)
+            {
+                let whole = Rect::new(0, 0, size.0, size.1);
+                draw_scaled_flipped(dest, stretched, whole, at, size, paint, (false, false));
+                return;
+            }
+            draw_scaled_bilinear(dest, texture, cell, at, size, paint, flip);
+        }
+        Some(FileShape::Stretched {
+            cell,
+            at,
+            size,
+            flip,
+            bilinear: false,
+        }) => draw_scaled_flipped(dest, texture, cell, at, size, paint, flip),
+    }
+}
+
+/// How a file picture lands on a `frame`-sized surface ([`file_picture_shape`]): the decision
+/// the CPU rasterizer and the GPU batcher share.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum FileShape {
+    /// Free transform: `cell` mapped onto `corners` (`DrawModiGraphF`, [`draw_quad`]).
+    Quad { cell: Rect, corners: Corners },
+    /// Rotation: `cell` turned by `turn` (`DrawRotaGraph3`, [`draw_rotated`]).
+    Rotated { cell: Rect, turn: Rotation },
+    /// Stretch: `cell` over the `size` box at `at`, mirrored on the axes `flip` names, bilinear
+    /// when `bilinear` ([`draw_scaled_flipped`], [`draw_scaled_bilinear`]).
+    Stretched {
+        cell: Rect,
+        at: (i32, i32),
+        size: (u32, u32),
+        flip: (bool, bool),
+        bilinear: bool,
+    },
+}
+
+/// The [`FileShape`] of a placed file picture of `texture`, `None` when it misses the `frame`
+/// (a stretched box off the surface or empty). `bilinear` is [`PictureLayer::bilinear`]: only a
+/// stretch that changes the cell's size is filtered.
+fn file_picture_shape(
+    placed: &Placed<'_>,
+    texture: &Texture,
+    frame: (u32, u32),
+    bilinear: bool,
+) -> Option<FileShape> {
+    let (picture, look, scale) = (placed.picture, placed.look, placed.scale);
     let cell = pattern_cell(texture, picture.divisions, picture.shown_pattern());
     if let Some(corners) = look.free_transform {
         let corners = corners.map(|c| placed.grow(placed.to_frame(c)));
-        draw_quad(dest, texture, cell, corners, paint);
-        return;
+        return Some(FileShape::Quad { cell, corners });
     }
     let (w, h) = (
         placed.zoom(cell.width, look.zoom_width),
@@ -496,8 +576,7 @@ fn draw_file_picture(
             flip: (zoom.0 < 0, zoom.1 < 0),
             angle: look.angle,
         };
-        draw_rotated(dest, texture, cell, turn, paint);
-        return;
+        return Some(FileShape::Rotated { cell, turn });
     }
     // A negative zoom mirrors the picture about its anchor point: the box stands on the
     // other side of the point, as Game.exe's signed size does.
@@ -506,25 +585,16 @@ fn draw_file_picture(
         .anchor
         .mirrored_top_left_offset(to_i32(w), to_i32(h), flip);
     let at = (placed.at.0 + dx, placed.at.1 + dy);
-    if misses_frame(dest, at, (w, h)) {
-        return;
+    if misses_frame(frame, at, (w, h)) {
+        return None;
     }
-    if caches.bilinear && (w, h) != (cell.width, cell.height) && w > 0 && h > 0 {
-        // Sample the cell at the box's visible pixels, then composite them through the same
-        // paint (opacity, tint, blend), so the filter never changes how it is composited.
-        // A stretch that stays the same from frame to frame is mixed once and drawn 1:1.
-        if let Some(cache) = caches.bilinear_cache
-            && let Ok(mut cache) = cache.try_borrow_mut()
-            && let Some(stretched) = cache.get(file, texture, cell, (w, h), flip)
-        {
-            let whole = Rect::new(0, 0, w, h);
-            draw_scaled_flipped(dest, stretched, whole, at, (w, h), paint, (false, false));
-            return;
-        }
-        draw_scaled_bilinear(dest, texture, cell, at, (w, h), paint, flip);
-        return;
-    }
-    draw_scaled_flipped(dest, texture, cell, at, (w, h), paint, flip);
+    Some(FileShape::Stretched {
+        cell,
+        at,
+        size: (w, h),
+        flip,
+        bilinear: bilinear && (w, h) != (cell.width, cell.height),
+    })
 }
 
 /// Draws a window picture of `width` × `height` from `file`: a built-in shape, or a window
@@ -549,7 +619,7 @@ fn draw_window_picture(
     if let Some(shape) = shape(file) {
         draw_shape(dest, shape, (left, top), size, (paint, scale));
     } else if let Some(texture) = textures.get(file)
-        && !misses_frame(dest, (left, top), size)
+        && !misses_frame((dest.width, dest.height), (left, top), size)
     {
         draw_window(dest, texture, (left, top), size, (paint, scale));
     }
@@ -683,14 +753,14 @@ fn draw_surface_text(
 /// pictures that stay inside their box: file images and windows, not shapes
 /// (a wide line leaves its corners) or text (a glyph's border, shadow and
 /// ruby leave its layout box).
-fn misses_frame(dest: &FrameBuffer, (x, y): (i32, i32), (w, h): (u32, u32)) -> bool {
+fn misses_frame((width, height): (u32, u32), (x, y): (i32, i32), (w, h): (u32, u32)) -> bool {
     let (x, y) = (i64::from(x), i64::from(y));
     w == 0
         || h == 0
         || x + i64::from(w) <= 0
         || y + i64::from(h) <= 0
-        || x >= i64::from(dest.width)
-        || y >= i64::from(dest.height)
+        || x >= i64::from(width)
+        || y >= i64::from(height)
 }
 
 fn to_i32(value: u32) -> i32 {
