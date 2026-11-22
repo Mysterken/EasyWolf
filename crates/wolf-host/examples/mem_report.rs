@@ -51,8 +51,9 @@
 //!
 //! Measured, in the order of size:
 //!
-//! 1. **Parsed fonts, 90 % of the fixed cost.** `fontdue` outlines every glyph of a face when it
-//!    loads it and keeps the lot: one `NotoSansCJK-Regular.ttc` face (31 MiB file, 65 535 glyphs)
+//! 1. **Parsed fonts, 90 % of the fixed cost** (measured with `fontdue`, which the engine no longer
+//!    uses). `fontdue` outlined every glyph of a face when it
+//!    loaded it and kept the lot: one `NotoSansCJK-Regular.ttc` face (31 MiB file, 65 535 glyphs)
 //!    keeps **330 MiB**, `Meiryo` 104 MiB for 9 MiB, `Arial` 13 MiB for 1 MiB. The engine parses a
 //!    face for every slot that resolves to it, so `v300_utf8`'s four font names (three of which
 //!    the phone resolves to Noto) hold 1000 MiB, a v2.x Wolf game's three `Meiryo` slots 316 MiB, and a
@@ -81,9 +82,9 @@
 //! The avoidable part: all of the duplicate font parses (a face parsed once serves every slot),
 //! the zip's resident copy (entries can be inflated when read), and everything past a byte budget
 //! in the picture caches. The 330 MiB of one parsed CJK face (every glyph outlined at load) is
-//! avoided by building a face from the glyphs drawn (`wolf_render`'s `lazy_face`): the face is
-//! then the file's 31 MiB plus the outlines of a few thousand glyphs. `--probe-font` reports the
-//! builds (how many, how long, the longest) next to the raster digest.
+//! gone since faces are read in place by `skrifa` (`wolf_render::FontFace`): a face is its file's
+//! 31 MiB and a character map, and a glyph is outlined only when it is drawn. `--probe-font`
+//! reports the heap the drawn glyphs take next to the raster digest.
 //!
 //! Not measured here: audio (the MIDI SoundFont and decoded music live in `wolf-android`), the GPU
 //! and the process's idle cost; the phone's own peak is the number to compare.
@@ -335,10 +336,9 @@ fn probe_font_file(path: &std::path::Path) -> Result<(), String> {
         );
         let memory = engine.memory();
         println!(
-            "    face builds: {} in {:.2} s, the longest {:.1} ms",
-            memory.face_builds,
-            memory.face_build_total.as_secs_f64(),
-            memory.face_build_worst.as_secs_f64() * 1000.0
+            "    faces hold {} for {} fonts",
+            mib(memory.face_bytes),
+            memory.fonts
         );
     }
     println!("  peak heap {}", mib(ALLOCATOR.peak()));

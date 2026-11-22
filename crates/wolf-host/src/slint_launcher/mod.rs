@@ -523,7 +523,7 @@ const MAX_ART_WIDTH: u32 = 4096;
 /// `text` rasterized on one line in `color`, as a Slint image.
 pub(crate) fn text_art(
     text: &str,
-    font: Option<&fontdue::Font>,
+    font: Option<&wolf_render::FontFace>,
     cells: u32,
     color: Color,
 ) -> Image {
@@ -615,7 +615,7 @@ pub struct SlintLauncher {
     /// When the notice shown goes by itself, on the clock of [`slint_platform::now`]; `None` for
     /// no message and for an error, which stays until it is dismissed.
     notice_expires_at: Option<Duration>,
-    font: Option<Arc<fontdue::Font>>,
+    font: Option<Arc<wolf_render::FontFace>>,
     /// The last frame, premultiplied; empty until the first [`Self::resize`].
     buffer: Vec<PremultipliedRgbaColor>,
     size: (u32, u32),
@@ -762,7 +762,7 @@ impl SlintLauncher {
 
     /// Draws text in `font`, a face of the device, when it must be rasterized here; `None` is the
     /// built-in 8x8 font.
-    pub fn set_font(&mut self, font: Option<Arc<fontdue::Font>>) {
+    pub fn set_font(&mut self, font: Option<Arc<wolf_render::FontFace>>) {
         self.font = font;
         self.rebuild_texts();
     }

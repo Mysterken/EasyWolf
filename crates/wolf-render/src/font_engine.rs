@@ -1,5 +1,6 @@
 //! Font slots, glyph metrics and text drawing: TrueType / OpenType fonts
-//! rasterized by `fontdue` into 8-bit coverage masks, with the built-in
+//! outlined by `skrifa` and filled by `zeno` into 8-bit coverage masks
+//! ([`crate::font_face`]), with the built-in
 //! bitmap font ([`crate::font`]) for what no loaded font covers.
 //!
 //! `Game.dat` names four fonts: the primary one and three sub-fonts that
@@ -19,15 +20,14 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use fontdue::{Font, Metrics};
 use wolf_core::system_info::{DEFAULT_LINE_SPACING_UNITS, FontMode, LineSpacing};
 
 use crate::bitmap_strike::BitmapStrikes;
 use crate::color::Color;
 use crate::error::RenderError;
 use crate::font::{draw_char_scaled, glyph_scale};
+use crate::font_face::{FontFace, GlyphBitmap, Hinting};
 use crate::framebuffer::FrameBuffer;
-use crate::lazy_face::LazyFace;
 use crate::text_layout::GlyphStyle;
 use crate::typography_constants::STEM_DILATION_LOOKUP;
 
@@ -79,13 +79,13 @@ struct Raster {
 }
 
 impl Raster {
-    fn new(metrics: Metrics, coverage: Vec<u8>) -> Self {
+    fn new(glyph: GlyphBitmap) -> Self {
         Self {
-            xmin: metrics.xmin,
-            ymin: metrics.ymin,
-            width: metrics.width,
-            height: metrics.height,
-            coverage,
+            xmin: glyph.xmin,
+            ymin: glyph.ymin,
+            width: glyph.width,
+            height: glyph.height,
+            coverage: glyph.coverage,
         }
     }
 
@@ -356,7 +356,7 @@ impl FontSource {
 /// The four fonts of a game and the text drawn with them.
 pub struct FontEngine {
     /// The slots, then the fallback font and the symbol fallback font.
-    fonts: [Option<Arc<LazyFace>>; TOTAL_SLOTS],
+    fonts: [Option<Arc<FontFace>>; TOTAL_SLOTS],
     /// What each loaded slot's font was parsed from, so that a face that serves several slots is
     /// parsed once and a slot assigned the same face again keeps what it has.
     sources: [Option<FontSource>; TOTAL_SLOTS],
@@ -395,6 +395,8 @@ pub struct FontEngine {
     /// [`Self::set_message_spacing`].
     message_spacing: i32,
     strike_cache: RefCell<HashMap<GlyphKey, Option<Arc<StrikeRaster>>>>,
+    /// Whether outlines are hinted before they are filled ([`Self::set_hinting`]).
+    hinting: Hinting,
 }
 
 /// How picture text, drawn on the logical layer one bit per pixel, picks its
@@ -476,14 +478,8 @@ pub struct FontMemory {
     pub strike_glyph_bytes: usize,
     /// The `EBLC`/`EBDT` table bytes the fonts keep.
     pub strike_table_bytes: usize,
-    /// The builds of the fonts' faces: how many, all together and the longest one.
-    pub face_builds: u32,
     /// The font files and character maps the faces keep.
     pub face_bytes: usize,
-    /// Total time spent building the fonts' faces.
-    pub face_build_total: std::time::Duration,
-    /// Duration of the slowest single face build.
-    pub face_build_worst: std::time::Duration,
 }
 
 impl fmt::Debug for FontEngine {
@@ -524,6 +520,7 @@ impl FontEngine {
             line_spacing: LineSpacing::default(),
             message_spacing: DEFAULT_LINE_SPACING_UNITS,
             strike_cache: RefCell::new(HashMap::new()),
+            hinting: Hinting::None,
         }
     }
 
@@ -620,7 +617,7 @@ impl FontEngine {
         let (face, strikes) = match shared {
             Some(shared) => shared,
             None => (
-                Arc::new(LazyFace::open(bytes, index).map_err(|e| RenderError::Font(e.0))?),
+                Arc::new(FontFace::from_bytes(bytes, index).map_err(|e| RenderError::Font(e.0))?),
                 BitmapStrikes::parse(bytes, index).map(Arc::new),
             ),
         };
@@ -653,19 +650,13 @@ impl FontEngine {
     pub fn memory(&self) -> FontMemory {
         let cache = self.cache.borrow();
         let strikes = self.strike_cache.borrow();
-        let mut stats = crate::lazy_face::BuildStats::default();
-        let mut seen_faces: Vec<*const LazyFace> = Vec::new();
+        let mut seen_faces: Vec<*const FontFace> = Vec::new();
         for face in self.fonts.iter().flatten() {
             if !seen_faces.contains(&Arc::as_ptr(face)) {
                 seen_faces.push(Arc::as_ptr(face));
-                let one = face.build_stats();
-                stats.builds += one.builds;
-                stats.total += one.total;
-                stats.worst = stats.worst.max(one.worst);
             }
         }
         FontMemory {
-            face_builds: stats.builds,
             face_bytes: seen_faces
                 .iter()
                 .filter_map(|&at| {
@@ -676,10 +667,8 @@ impl FontEngine {
                 })
                 .map(|face| face.held_bytes())
                 .sum(),
-            face_build_total: stats.total,
-            face_build_worst: stats.worst,
             fonts: {
-                let mut seen: Vec<*const LazyFace> = Vec::new();
+                let mut seen: Vec<*const FontFace> = Vec::new();
                 self.fonts
                     .iter()
                     .flatten()
@@ -714,6 +703,23 @@ impl FontEngine {
                     .map(|strikes| strikes.table_bytes())
                     .sum()
             },
+        }
+    }
+
+    /// Whether glyph outlines are hinted before they are filled: [`Hinting::None`] unless set. The
+    /// stem dilation of the font thickness ([`STEM_DILATION_LOOKUP`]) was fitted to unhinted
+    /// outlines against Game.exe's captures, so hinted text is for comparing against those
+    /// captures (the typography inspector's `--hinted`), not yet for play.
+    pub fn hinting(&self) -> Hinting {
+        self.hinting
+    }
+
+    /// Sets [`Self::hinting`]; the glyphs drawn so far are drawn again.
+    pub fn set_hinting(&mut self, hinting: Hinting) {
+        if self.hinting != hinting {
+            self.hinting = hinting;
+            self.cache.borrow_mut().clear();
+            self.touch();
         }
     }
 
@@ -863,7 +869,7 @@ impl FontEngine {
     fn strike_raster(
         &self,
         used: usize,
-        face: &LazyFace,
+        face: &FontFace,
         c: char,
         size: i32,
     ) -> Option<Arc<StrikeRaster>> {
@@ -1055,17 +1061,11 @@ impl FontEngine {
 
     /// The font that draws `c` for `slot`: that slot's if it has the glyph,
     /// else the first loaded font that does, the fallbacks last.
-    fn face(&self, slot: usize, c: char) -> Option<(usize, &LazyFace)> {
+    fn face(&self, slot: usize, c: char) -> Option<(usize, &FontFace)> {
         std::iter::once(slot)
             .chain(0..TOTAL_SLOTS)
             .filter_map(|s| Some((s, self.fonts.get(s)?.as_deref()?)))
-            .find(|(_, face)| face.glyph_index(c) != 0)
-    }
-
-    /// [`Self::face`] with its glyph of `c` built, to measure or draw it.
-    fn face_with_font(&self, slot: usize, c: char) -> Option<(usize, &LazyFace, Arc<Font>)> {
-        let (used, face) = self.face(slot, c)?;
-        Some((used, face, face.font_for(c)?))
+            .find(|(_, face)| face.has_glyph(c))
     }
 
     /// The supersample factor `N` of the default font type: 8 for the 8x8 antialiased types `0x22` / `0x23` of smooth
@@ -1086,8 +1086,8 @@ impl FontEngine {
     /// 4) or `.6875` (`N` = 8) rounds down. `N` is the
     /// factor of the default font type, [`FontEngine::supersample`].
     pub fn advance(&self, slot: usize, c: char, size: i32) -> i32 {
-        match self.face_with_font(slot, c) {
-            Some((used, face, font)) => {
+        match self.face(slot, c) {
+            Some((used, face)) => {
                 if let (Some(strike), PictureText::Strike { extra, .. }) = (
                     self.strike_raster(used, face, c, size),
                     self.picture_text.get(),
@@ -1097,7 +1097,7 @@ impl FontEngine {
                 let n = self.supersample();
                 // The linked face is scaled before its advance is measured.
                 let em = self.em_px(used, size) * px(n);
-                (round_px(font.metrics(c, em).advance_width) + n / 4) / n
+                (round_px(face.advance_width(c, em)) + n / 4) / n
             }
             None => bitmap_advance(size),
         }
@@ -1105,7 +1105,7 @@ impl FontEngine {
 
     /// The pixels per em face `used` is measured and drawn at for a font
     /// `size`: the size, but for a face GDI sizes by a cell shorter than its
-    /// em ([`LazyFace::gdi_em`]), asked for at `N` times the size as `DxLib`
+    /// em ([`FontFace::gdi_em`]), asked for at `N` times the size as `DxLib`
     /// does; a linked face is also scaled ([`GDI_LINK_SCALE`]).
     fn em_px(&self, used: usize, size: i32) -> f32 {
         let n = px(self.supersample());
@@ -1233,7 +1233,7 @@ impl FontEngine {
         (grow, smooth, place): (u8, bool, Place),
         color: Color,
     ) {
-        let Some((used, face, font)) = self.face_with_font(slot, c) else {
+        let Some((used, face)) = self.face(slot, c) else {
             let (x, y) = (
                 x.saturating_mul(place.block).saturating_add(place.shift),
                 y.saturating_mul(place.block).saturating_add(place.shift),
@@ -1267,7 +1267,7 @@ impl FontEngine {
             paint_raster(dest, raster, (left, top), (grow, color, 1), place);
             return;
         }
-        let raster = self.raster(used, &font, c, size, grow);
+        let raster = self.raster(used, face, c, size, grow);
         let left = x.saturating_add(raster.xmin);
         // The baseline is the requested font's, so a fallback's glyphs sit on
         // the line of the text around them.
@@ -1323,13 +1323,13 @@ impl FontEngine {
 
     /// `c` rasterized at `size` by font `used` and grown by `grow` pixels,
     /// kept for the next frame.
-    fn raster(&self, used: usize, font: &Font, c: char, size: i32, grow: u8) -> Arc<Raster> {
+    fn raster(&self, used: usize, face: &FontFace, c: char, size: i32, grow: u8) -> Arc<Raster> {
         self.cache
             .borrow_mut()
             .get_or_insert_with((used, c, size, grow), || {
                 // A linked face is drawn as large as it is measured ([`GDI_LINK_SCALE`]).
-                let (metrics, coverage) = font.rasterize(c, self.em_px(used, size));
-                let mut plain = Raster::new(metrics, coverage);
+                let glyph = face.rasterize_with(c, self.em_px(used, size), self.hinting);
+                let mut plain = Raster::new(glyph);
                 let dilation = self.thickness_dilation();
                 if dilation > 0.0 && plain.width > 0 && plain.height > 0 {
                     plain = plain.thickened(dilation);
@@ -1431,12 +1431,10 @@ fn paint_smooth(
 
 /// The baseline's distance below the top of a cell of `size`: the font's
 /// ascent, scaled so ascent and descent together span the cell.
-fn ascent(face: &LazyFace, size: i32) -> i32 {
+fn ascent(face: &FontFace, size: i32) -> i32 {
     let size_px = px(size);
     match face.line_ascent_descent(size_px) {
-        Some((ascent, descent)) if ascent > descent => {
-            round_px(ascent * size_px / (ascent - descent))
-        }
+        (ascent, descent) if ascent > descent => round_px(ascent * size_px / (ascent - descent)),
         _ => round_px(size_px * 0.8),
     }
 }

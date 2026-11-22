@@ -609,12 +609,8 @@ fn hud_scales_with_the_window() {
     assert_eq!(large.x, small.x * 2);
 }
 
-fn test_face() -> fontdue::Font {
-    fontdue::Font::from_bytes(
-        crate::test_font::synthetic_font("Test Sans"),
-        fontdue::FontSettings::default(),
-    )
-    .unwrap()
+fn test_face() -> FontFace {
+    FontFace::from_vec(crate::test_font::synthetic_font("Test Sans"), 0).unwrap()
 }
 
 fn painted(pixels: &[Color], w: u32) -> Vec<(u32, u32)> {

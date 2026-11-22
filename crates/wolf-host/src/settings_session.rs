@@ -143,7 +143,7 @@ pub struct SettingsSession {
     soundfonts: Vec<String>,
     layer: OverlayLayer,
     /// The face the overlay's text is drawn with; `None` is the built-in 8 x 8 font.
-    font: Option<Arc<fontdue::Font>>,
+    font: Option<Arc<wolf_render::FontFace>>,
     volume: Option<VolumeHandle>,
     /// Counts the edits, so [`Self::sync_host`] knows when to apply.
     revision: u64,
@@ -429,7 +429,7 @@ impl SettingsSession {
     /// Draws the overlay's text (the modal, the HUD, the developer panel's chrome) with
     /// `font`, a face of the device; `None` returns to the built-in 8 x 8 font. The next
     /// [`Self::compose`] redraws the whole overlay in it.
-    pub fn set_font(&mut self, font: Option<Arc<fontdue::Font>>) {
+    pub fn set_font(&mut self, font: Option<Arc<wolf_render::FontFace>>) {
         if let Some(hud) = &mut self.hud {
             hud.set_font(font.clone());
         }
@@ -439,7 +439,7 @@ impl SettingsSession {
     }
 
     /// The face the overlay's text is drawn with.
-    pub fn font(&self) -> Option<&Arc<fontdue::Font>> {
+    pub fn font(&self) -> Option<&Arc<wolf_render::FontFace>> {
         self.font.as_ref()
     }
 

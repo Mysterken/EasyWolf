@@ -119,7 +119,6 @@ jobs:
               - 'deny.toml'
               - 'rust-toolchain.toml'
               - '.github/workflows/ci.yml'
-              - 'third_party/**'
             core:
               - 'crates/wolf-parsers/**'
               - 'crates/wolf-core/**'
@@ -141,7 +140,6 @@ jobs:
               - 'deny.toml'
               - 'rust-toolchain.toml'
               - '.github/workflows/ci.yml'
-              - 'third_party/**'
               - 'crates/**'
 
   lint:

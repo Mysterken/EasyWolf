@@ -1,0 +1,513 @@
+//! One face of a TrueType / OpenType font file: its character map, line metrics and advances read
+//! from the file's tables in place, and its glyphs outlined and filled into 8-bit coverage when they
+//! are drawn.
+//!
+//! The tables are read by `skrifa` (Google Fonts' Fontations; `read-fonts` is its table layer,
+//! [`skrifa::raw`]), which parses nothing ahead of time: a face of Android's Noto Sans CJK holds its
+//! file and a character map, and a glyph costs only its own outline when it is first drawn. The
+//! outlines (TrueType `glyf`, `CFF` and the variable `CFF2` at its default instance) are filled by
+//! `zeno` with the nonzero rule, at their exact sub-pixel position on the pixel grid, as the
+//! `fontdue` rasterizer this face replaced did: a bitmap's left column is `floor(xmin)` and its
+//! bottom row `floor(ymin)` of the scaled outline, and the coverage is the area of the pixel inside
+//! it.
+//!
+//! The metrics are those `ttf-parser` gave `fontdue`, so the text laid out is the same:
+//!
+//! * the character map is every subtable of `cmap` (formats 0, 4, 6, 10, 12 and 13), a later
+//!   subtable's entry replacing an earlier one's for the same character;
+//! * the line ascent and descent are `OS/2`'s typographic ones when its `USE_TYPO_METRICS` flag is
+//!   set, else `hhea`'s, else (`hhea` zero) `OS/2`'s typographic, else its `usWin` ones;
+//! * an advance is `hmtx`'s, scaled to the size without hinting.
+//!
+//! Outlines are drawn without hinting unless asked ([`Hinting::Embedded`]): the stem dilation of
+//! the font thickness ([`crate::typography_constants::STEM_DILATION_LOOKUP`]) was fitted to
+//! unhinted outlines against Game.exe's captures, so hinting the outlines needs that table fitted
+//! again.
+
+use std::num::NonZeroU16;
+use std::sync::{Mutex, PoisonError};
+
+use skrifa::instance::{LocationRef, Size};
+use skrifa::outline::{DrawSettings, HintingInstance, HintingOptions, OutlinePen};
+use skrifa::raw::tables::cmap::Cmap;
+use skrifa::raw::tables::name::Name;
+use skrifa::raw::tables::os2::{Os2, SelectionFlags};
+use skrifa::raw::{FontRef, TableProvider};
+use skrifa::{GlyphId, MetadataProvider};
+use zeno::{Command, Mask, Vector};
+
+/// How many sizes of hinted outlines a face keeps the hinting state of.
+const HINTED_SIZES: usize = 8;
+
+/// Why a face could not be opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FaceError(pub String);
+
+impl std::fmt::Display for FaceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for FaceError {}
+
+/// Whether a glyph's outline is fitted to the pixel grid before it is filled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Hinting {
+    /// The outline scaled to the size and nothing else (the default).
+    #[default]
+    None,
+    /// The hints the font carries: the TrueType bytecode of a `glyf` font, the stem hints of a
+    /// `CFF` one, run for anti-aliased output.
+    Embedded,
+}
+
+/// A glyph filled into coverage, placed against the pen and the baseline.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GlyphBitmap {
+    /// The bitmap's left column, in pixels right of the pen.
+    pub xmin: i32,
+    /// The bitmap's bottom row, in pixels above the baseline (negative below it).
+    pub ymin: i32,
+    /// Columns of `coverage`.
+    pub width: usize,
+    /// Rows of `coverage`.
+    pub height: usize,
+    /// How far the glyph moves the pen, in pixels.
+    pub advance_width: f32,
+    /// `width` x `height` coverage, `0..=255`, top row first.
+    pub coverage: Vec<u8>,
+}
+
+/// One face of a font file. Cheap to share behind an `Arc`: drawing takes `&self`.
+pub struct FontFace {
+    bytes: Vec<u8>,
+    index: u32,
+    name: Option<String>,
+    /// The horizontal line metrics in font units, and the font's units per em.
+    ascender: i16,
+    descender: i16,
+    units_per_em: f32,
+    /// `OS/2` `usWinAscent + usWinDescent`: the cell GDI sizes the font by.
+    win_extent: Option<u32>,
+    /// The character map of every `cmap` subtable, by character.
+    glyphs: Vec<(char, NonZeroU16)>,
+    /// The hinting state of the last sizes drawn hinted, by pixels per em.
+    hinters: Mutex<Vec<(u32, HintingInstance)>>,
+}
+
+impl std::fmt::Debug for FontFace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FontFace")
+            .field("name", &self.name)
+            .field("index", &self.index)
+            .field("glyphs", &self.glyphs.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl FontFace {
+    /// The face `index` of the font file `bytes` (0 for a file of one face, the face's place in a
+    /// `.ttc` / `.otc` collection otherwise).
+    pub fn from_bytes(bytes: &[u8], index: u32) -> Result<Self, FaceError> {
+        Self::from_vec(bytes.to_vec(), index)
+    }
+
+    /// [`Self::from_bytes`] keeping `bytes` without a copy.
+    pub fn from_vec(bytes: Vec<u8>, index: u32) -> Result<Self, FaceError> {
+        let font = FontRef::from_index(&bytes, index).map_err(|e| FaceError(e.to_string()))?;
+        let units_per_em = font
+            .head()
+            .map_err(|e| FaceError(e.to_string()))?
+            .units_per_em();
+        let glyph_count = font
+            .maxp()
+            .map_err(|e| FaceError(e.to_string()))?
+            .num_glyphs();
+        let glyphs = character_map(&font, glyph_count)?;
+        let os2 = font.os2().ok();
+        let (ascender, descender) = line_metrics(&font, os2.as_ref());
+        let win_extent = os2.as_ref().and_then(|os2| {
+            let extent = u32::from(os2.us_win_ascent()) + u32::from(os2.us_win_descent());
+            (extent > 0).then_some(extent)
+        });
+        let name = font.name().ok().and_then(|name| full_name(&name));
+        Ok(Self {
+            index,
+            name,
+            ascender,
+            descender,
+            units_per_em: f32::from(units_per_em.max(1)),
+            win_extent,
+            glyphs,
+            hinters: Mutex::new(Vec::new()),
+            bytes,
+        })
+    }
+
+    /// The face read from its bytes: a table directory, nothing parsed beyond it.
+    fn font(&self) -> Option<FontRef<'_>> {
+        FontRef::from_index(&self.bytes, self.index).ok()
+    }
+
+    /// The name the face gives itself (name ID 4, its first Unicode record).
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// The face's place in its file.
+    pub fn index(&self) -> u32 {
+        self.index
+    }
+
+    /// The bytes of the font file the face reads.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// The ascent (positive) and descent (negative) of the face's horizontal lines scaled to `px`
+    /// pixels per em.
+    pub fn line_ascent_descent(&self, px: f32) -> (f32, f32) {
+        let scale = px / self.units_per_em;
+        (
+            f32::from(self.ascender) * scale,
+            f32::from(self.descender) * scale,
+        )
+    }
+
+    /// The pixels per em GDI gives this face when the game asks for a cell
+    /// `height` pixels tall (a positive `lfHeight`): the cell is the face's
+    /// `usWinAscent + usWinDescent`, so a face whose cell is shorter than its
+    /// em (the sum below the units per em) is drawn larger than `height`
+    /// (`round(height * upem / sum)`). Game.exe then measures the face's
+    /// internal leading and, only when it is positive, asks again for a
+    /// height that restores the em to the size asked: a face with none is
+    /// left as GDI sized it, and one with a taller cell is drawn at `height`.
+    pub fn gdi_em(&self, height: f32) -> f32 {
+        match self.win_extent {
+            // `extent` is at most 2 * 65535: exact in an `f32`.
+            #[allow(clippy::cast_precision_loss)]
+            Some(extent) if (extent as f32) < self.units_per_em => {
+                (height * self.units_per_em / extent as f32).round()
+            }
+            _ => height,
+        }
+    }
+
+    /// The glyph index of `c` in the face, 0 if it has none.
+    pub fn glyph_index(&self, c: char) -> u16 {
+        self.glyphs
+            .binary_search_by_key(&c, |&(c, _)| c)
+            .map_or(0, |at| self.glyphs[at].1.get())
+    }
+
+    /// Whether the face has a glyph of its own for `c`.
+    pub fn has_glyph(&self, c: char) -> bool {
+        self.glyph_index(c) != 0
+    }
+
+    /// How far `c` moves the pen at `px` pixels per em, unhinted: the glyph's `hmtx` advance
+    /// times `px / units per em`, in `f32` (`skrifa`'s scaled advance is a 16.16 fixed-point
+    /// product, up to 1/80 pixel away at the 128 pixels per em text is measured at). The advance
+    /// of glyph 0 for a character the face lacks.
+    pub fn advance_width(&self, c: char, px: f32) -> f32 {
+        let Some(font) = self.font() else {
+            return 0.0;
+        };
+        let units = font
+            .glyph_metrics(Size::unscaled(), LocationRef::default())
+            .advance_width(GlyphId::new(u32::from(self.glyph_index(c))))
+            .unwrap_or(0.0);
+        units * (px / self.units_per_em)
+    }
+
+    /// The bytes the face holds: the file, the character map and the hinting state.
+    pub fn held_bytes(&self) -> usize {
+        self.bytes.capacity() + self.glyphs.capacity() * size_of::<(char, NonZeroU16)>()
+    }
+
+    /// `c` outlined at `px` pixels per em and filled, unhinted. A character the face lacks is drawn
+    /// as glyph 0.
+    pub fn rasterize(&self, c: char, px: f32) -> GlyphBitmap {
+        self.rasterize_with(c, px, Hinting::None)
+    }
+
+    /// [`Self::rasterize`] with the outline hinted as `hinting` asks. A face without hints, or
+    /// whose hints fail to run, is drawn unhinted.
+    pub fn rasterize_with(&self, c: char, px: f32, hinting: Hinting) -> GlyphBitmap {
+        let advance_width = self.advance_width(c, px);
+        let mut bitmap = GlyphBitmap {
+            advance_width,
+            ..GlyphBitmap::default()
+        };
+        if px <= 0.0 || !px.is_finite() {
+            return bitmap;
+        }
+        let Some(font) = self.font() else {
+            return bitmap;
+        };
+        let outlines = font.outline_glyphs();
+        let Some(glyph) = outlines.get(GlyphId::new(u32::from(self.glyph_index(c)))) else {
+            return bitmap;
+        };
+        let mut pen = ZenoPen::default();
+        let drawn = match hinting {
+            Hinting::Embedded => self.with_hinter(&outlines, px, |instance| {
+                glyph
+                    .draw(DrawSettings::hinted(instance, false), &mut pen)
+                    .is_ok()
+            }),
+            Hinting::None => None,
+        };
+        if drawn != Some(true) {
+            pen.path.clear();
+            let size = DrawSettings::unhinted(Size::new(px), LocationRef::default());
+            if glyph.draw(size, &mut pen).is_err() {
+                return bitmap;
+            }
+        }
+        if pen.path.is_empty() {
+            return bitmap;
+        }
+        let (coverage, placement) = Mask::new(&pen.path[..]).render();
+        bitmap.xmin = placement.left;
+        // The path is drawn y-down: its bottom row is `top + height` rows below the baseline.
+        bitmap.ymin = placement
+            .top
+            .saturating_add(i32::try_from(placement.height).unwrap_or(i32::MAX))
+            .saturating_neg();
+        bitmap.width = usize::try_from(placement.width).unwrap_or(0);
+        bitmap.height = usize::try_from(placement.height).unwrap_or(0);
+        bitmap.coverage = coverage;
+        bitmap
+    }
+
+    /// Runs `draw` with the hinting state of `px` pixels per em, made (and kept, the oldest
+    /// dropped) when no state of that size is kept. `None` when the font's hints fail to set up.
+    fn with_hinter<R>(
+        &self,
+        outlines: &skrifa::outline::OutlineGlyphCollection<'_>,
+        px: f32,
+        draw: impl FnOnce(&HintingInstance) -> R,
+    ) -> Option<R> {
+        let key = px.to_bits();
+        // The kept states are only a cache: one left by a panicking draw is still whole.
+        let mut hinters = self.hinters.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = hinters.iter().position(|(size, _)| *size == key) {
+            return Some(draw(&hinters[at].1));
+        }
+        let options = HintingOptions::default();
+        let instance =
+            HintingInstance::new(outlines, Size::new(px), LocationRef::default(), options).ok()?;
+        if hinters.len() >= HINTED_SIZES {
+            hinters.remove(0);
+        }
+        hinters.push((key, instance));
+        hinters.last().map(|(_, instance)| draw(instance))
+    }
+}
+
+/// The character map of every subtable of the face's `cmap`, sorted by character, a later
+/// subtable's entry replacing an earlier one's. A face whose map names a glyph past its last is
+/// refused.
+fn character_map(
+    font: &FontRef<'_>,
+    glyph_count: u16,
+) -> Result<Vec<(char, NonZeroU16)>, FaceError> {
+    let mut glyphs: Vec<(char, NonZeroU16)> = Vec::new();
+    if let Ok(cmap) = font.cmap() {
+        collect_subtables(&cmap, &mut glyphs);
+    }
+    // A stable sort keeps the subtables' order within a character: the last entry wins.
+    glyphs.sort_by_key(|&(c, _)| c);
+    let mut unique: Vec<(char, NonZeroU16)> = Vec::with_capacity(glyphs.len());
+    for entry in glyphs {
+        match unique.last_mut() {
+            Some(last) if last.0 == entry.0 => *last = entry,
+            _ => unique.push(entry),
+        }
+    }
+    if unique.iter().any(|(_, glyph)| glyph.get() >= glyph_count) {
+        return Err(FaceError(
+            "Attempted to map a codepoint out of bounds.".to_owned(),
+        ));
+    }
+    Ok(unique)
+}
+
+fn collect_subtables(cmap: &Cmap<'_>, glyphs: &mut Vec<(char, NonZeroU16)>) {
+    let data = cmap.offset_data();
+    for record in cmap.encoding_records() {
+        let Ok(subtable) = record.subtable(data) else {
+            continue;
+        };
+        for (codepoint, glyph) in subtable.iter() {
+            if let (Some(c), Ok(glyph)) = (char::from_u32(codepoint), u16::try_from(glyph.to_u32()))
+                && let Some(glyph) = NonZeroU16::new(glyph)
+            {
+                glyphs.push((c, glyph));
+            }
+        }
+    }
+}
+
+/// The face's ascender and descender in font units (see the module documentation).
+fn line_metrics(font: &FontRef<'_>, os2: Option<&Os2<'_>>) -> (i16, i16) {
+    if let Some(os2) = os2
+        && os2.version() >= 4
+        && os2
+            .fs_selection()
+            .contains(SelectionFlags::USE_TYPO_METRICS)
+    {
+        return (os2.s_typo_ascender(), os2.s_typo_descender());
+    }
+    let (mut ascender, mut descender) = font.hhea().map_or((0, 0), |hhea| {
+        (hhea.ascender().to_i16(), hhea.descender().to_i16())
+    });
+    if let Some(os2) = os2 {
+        if ascender == 0 {
+            ascender = match os2.s_typo_ascender() {
+                0 => i16::try_from(os2.us_win_ascent()).unwrap_or(i16::MAX),
+                typo => typo,
+            };
+        }
+        if descender == 0 {
+            descender = match os2.s_typo_descender() {
+                // `usWinDescent` is a positive distance below the baseline.
+                0 => i16::try_from(os2.us_win_descent()).map_or(i16::MIN, |d| -d),
+                typo => typo,
+            };
+        }
+    }
+    (ascender, descender)
+}
+
+/// The first full name (name ID 4) in a Unicode encoding: platform 0, or Windows' symbol or BMP
+/// encodings (UTF-16BE).
+fn full_name(name: &Name<'_>) -> Option<String> {
+    let data = name.string_data();
+    name.name_record()
+        .iter()
+        .find(|record| {
+            record.name_id().to_u16() == 4
+                && match record.platform_id() {
+                    0 => true,
+                    3 => matches!(record.encoding_id(), 0 | 1),
+                    _ => false,
+                }
+        })
+        .map(|record| {
+            // An offset16 widened: it fits any `usize`.
+            let start = usize::try_from(record.string_offset().to_u32()).unwrap_or(usize::MAX);
+            let bytes = data
+                .as_bytes()
+                .get(start..start.saturating_add(usize::from(record.length())))
+                .unwrap_or_default();
+            char::decode_utf16(
+                bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&pair| u16::from_be_bytes(pair)),
+            )
+            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect()
+        })
+}
+
+/// How far a flattened curve may stray from the true one, in pixels. `zeno` flattens curves to
+/// within a quarter (quadratic) or half (cubic) of a pixel, which shaves visible coverage off the
+/// rounds of a glyph at dialogue sizes; the pen flattens them itself, finer than the 1/64-pixel
+/// grid the outline's points sit on, and hands `zeno` only lines, whose coverage it computes
+/// exactly.
+const FLATNESS: f32 = 1.0 / 64.0;
+
+/// The most lines one curve is cut into.
+const MAX_CURVE_LINES: f32 = 256.0;
+
+/// Collects an outline as a `zeno` path of lines, y-down (the outline is y-up).
+#[derive(Default)]
+struct ZenoPen {
+    path: Vec<Command>,
+    /// Where the pen is, y-down.
+    at: Vector,
+}
+
+impl ZenoPen {
+    fn line(&mut self, to: Vector) {
+        self.path.push(Command::LineTo(to));
+        self.at = to;
+    }
+
+    /// How many lines a curve whose largest second difference is `bend` is cut into, for an error
+    /// of at most [`FLATNESS`]: a curve cut into `n` equal steps of its parameter strays at most
+    /// `bend / (8 n²)` from its chords (`bend` is `|p0 - 2 p1 + p2|` times 2 for a quadratic, 6
+    /// for a cubic).
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn lines_for(bend: f32) -> u32 {
+        // In 1.0..=MAX_CURVE_LINES after the clamp: the cast neither truncates nor wraps.
+        (bend / (8.0 * FLATNESS))
+            .sqrt()
+            .ceil()
+            .clamp(1.0, MAX_CURVE_LINES) as u32
+    }
+}
+
+/// `p` with its y flipped (the outline is y-up, the mask y-down).
+fn down(x: f32, y: f32) -> Vector {
+    Vector::new(x, -y)
+}
+
+/// The largest coordinate of `v`, by magnitude.
+fn largest(v: Vector) -> f32 {
+    v.x.abs().max(v.y.abs())
+}
+
+impl OutlinePen for ZenoPen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.at = down(x, y);
+        self.path.push(Command::MoveTo(self.at));
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.line(down(x, y));
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        let (p0, p1, p2) = (self.at, down(cx0, cy0), down(x, y));
+        let n = Self::lines_for(2.0 * largest(p0 - p1 * 2.0 + p2));
+        for step in 1..n {
+            // `step` and `n` are at most 256: exact in an `f32`.
+            let t = step as f32 / n as f32;
+            let u = 1.0 - t;
+            self.line(p0 * (u * u) + p1 * (2.0 * u * t) + p2 * (t * t));
+        }
+        self.line(p2);
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        let (p0, p1, p2, p3) = (self.at, down(cx0, cy0), down(cx1, cy1), down(x, y));
+        let bend = largest(p0 - p1 * 2.0 + p2).max(largest(p1 - p2 * 2.0 + p3));
+        let n = Self::lines_for(6.0 * bend);
+        for step in 1..n {
+            let t = step as f32 / n as f32;
+            let u = 1.0 - t;
+            self.line(
+                p0 * (u * u * u)
+                    + p1 * (3.0 * u * u * t)
+                    + p2 * (3.0 * u * t * t)
+                    + p3 * (t * t * t),
+            );
+        }
+        self.line(p3);
+    }
+
+    fn close(&mut self) {
+        self.path.push(Command::Close);
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -15,11 +15,12 @@ mem-stats = []
 [dependencies]
 wolf-core = { path = "../wolf-core" }
 wolf-parsers = { path = "../wolf-parsers" }
-# Pure-Rust TrueType/OpenType rasterizer (no FreeType), builds for wasm32.
-fontdue = "0.9"
-# fontdue builds ttf-parser without variable fonts; enabling the feature here
-# (unified by Cargo) lets it outline the CFF2 glyphs of Android's NotoSansCJK.
-ttf-parser = { version = "0.25", features = ["variable-fonts"] }
+# Google Fonts' Fontations: skrifa reads the font tables in place (no copy, no eager outlines;
+# read-fonts is its table layer, used through `skrifa::raw`) and draws glyph outlines (TrueType,
+# CFF and CFF2, with the optional TrueType hinter); zeno fills them into 8-bit coverage. Pure Rust,
+# builds for wasm32.
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
+zeno = "0.3.3"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "ico"] }
 thiserror = "2.0"
 # `Color` is plain old data: a pixel buffer is viewed as bytes without copying.

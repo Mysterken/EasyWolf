@@ -47,8 +47,6 @@ sevenz-rust2 = { version = "0.25", default-features = false, features = ["bzip2"
 rars = { version = "0.13", default-features = false, optional = true }
 # Diagnostics for the front ends' log streams; the host never installs a logger.
 log = { version = "0.4", features = ["std"] }
-# The UI's own face (`FontLibrary::system_ui_font`) is a rasterizer font, the one wolf-render draws with.
-fontdue = "0.9"
 # The overlay layer's pixels are handed to a GPU upload as bytes, uncopied.
 bytemuck = "1.25.2"
 # Font family lookup in game-folder and host fonts; pure Rust.

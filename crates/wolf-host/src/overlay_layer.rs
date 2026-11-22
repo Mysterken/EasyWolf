@@ -122,7 +122,7 @@ impl OverlayLayer {
         width: u32,
         height: u32,
         regions: &[HudBounds],
-        font: Option<&fontdue::Font>,
+        font: Option<&wolf_render::FontFace>,
         draw: impl FnOnce(&mut OverlayCanvas<'_>),
     ) {
         self.update_inner(
@@ -357,11 +357,9 @@ mod tests {
 
     #[test]
     fn update_with_a_face_hands_it_to_the_canvas() {
-        let face = fontdue::Font::from_bytes(
-            wolf_render::test_font::synthetic_font("Face"),
-            fontdue::FontSettings::default(),
-        )
-        .unwrap();
+        let face =
+            wolf_render::FontFace::from_vec(wolf_render::test_font::synthetic_font("Face"), 0)
+                .unwrap();
         let region = bounds(0, 0, 32, 16);
         let mut layer = OverlayLayer::new();
         layer.update_with_font(32, 16, &[region], Some(&face), |canvas| {

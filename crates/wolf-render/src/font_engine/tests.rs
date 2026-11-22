@@ -210,17 +210,12 @@ fn loading_a_slots_own_face_again_keeps_its_font_and_glyphs() {
     assert_eq!(fonts.font_name(0), Some("Other Sans"));
 }
 
-fn built(fonts: &FontEngine, place: usize) -> usize {
-    fonts.fonts[place].as_ref().unwrap().built_chars()
-}
-
 #[test]
-fn a_face_is_not_built_until_a_glyph_is_drawn() {
+fn what_a_face_covers_is_answered_from_its_tables() {
     let mut fonts = FontEngine::new();
     fonts
         .load_font_bytes(0, &synthetic_font("Test Sans"))
         .unwrap();
-    // Everything that asks what the face has, and its name, answers from the tables.
     assert!(fonts.covers('m') && fonts.covers('あ') && !fonts.covers('漢'));
     assert_eq!(fonts.uncovered_chars("mあ漢漢✔"), ['漢', '✔']);
     assert_eq!(fonts.drawing_font(0, 'm'), Some((0, "Test Sans")));
@@ -228,60 +223,25 @@ fn a_face_is_not_built_until_a_glyph_is_drawn() {
     assert_eq!(fonts.drawing_font(0, '漢'), None);
     assert_eq!(fonts.font_name(0), Some("Test Sans"));
     assert_eq!(fonts.cell_height(0, 'm', 24), 24);
-    assert_eq!(built(&fonts, 0), 0, "nothing was measured or drawn");
-    // A glyph that is measured or drawn builds the face.
     assert_eq!(fonts.advance(0, 'm', 24), 19);
-    assert!(built(&fonts, 0) > 0);
 }
 
 #[test]
-fn a_fallback_face_is_never_built_while_the_fonts_before_it_cover_the_text() {
-    let latin = [TEST_GLYPHS[1], TEST_GLYPHS[3]];
-    let mut fonts = FontEngine::new();
-    fonts
-        .load_font_bytes(0, &synthetic_font_with("Latin", &latin, 800))
-        .unwrap();
-    fonts
-        .load_fallback_bytes(&synthetic_font("Kana"), 0)
-        .unwrap();
-    fonts
-        .load_symbol_fallback_bytes(&synthetic_font_with("Symbols", &[TEST_GLYPHS[2]], 800), 0)
-        .unwrap();
-    assert!(fonts.covers('あ'), "the fallback is asked, not built");
-    let mut frame = FrameBuffer::new(64, 64);
-    fonts.draw_text(&mut frame, (0, 0), "imim", 16, Color::WHITE);
-    assert!(built(&fonts, 0) > 0);
-    assert_eq!(built(&fonts, FALLBACK), 0);
-    assert_eq!(built(&fonts, SYMBOL_FALLBACK), 0);
-    // The first glyph only the fallback has builds it, and not the face after it.
-    fonts.draw_text(&mut frame, (0, 0), "あ", 16, Color::WHITE);
-    assert!(built(&fonts, FALLBACK) > 0);
-    assert_eq!(built(&fonts, SYMBOL_FALLBACK), 0);
-}
-
-#[test]
-fn the_baseline_of_a_lazy_face_is_the_eager_fonts() {
+fn the_baseline_spans_the_cell_by_the_faces_ascent_and_descent() {
+    // Ascent 730 and descent 270 of an em of 1000: the baseline is 73% down the cell.
     let bytes = synthetic_font_with("Test Sans", &TEST_GLYPHS, 730);
-    let reference = Font::from_bytes(&bytes[..], fontdue::FontSettings::default()).unwrap();
     let mut fonts = FontEngine::new();
     fonts.load_font_bytes(0, &bytes).unwrap();
     let face = fonts.fonts[0].as_ref().unwrap();
     for size in 6..=64 {
-        let size_px = px(size);
-        let expected = match reference.horizontal_line_metrics(size_px) {
-            Some(line) if line.ascent > line.descent => {
-                round_px(line.ascent * size_px / (line.ascent - line.descent))
-            }
-            _ => round_px(size_px * 0.8),
-        };
-        assert_eq!(ascent(face, size), expected, "size {size}");
+        assert_eq!(ascent(face, size), round_px(0.73 * px(size)), "size {size}");
     }
 }
 
 #[test]
 fn glyphs_outlined_on_first_use_draw_the_same_in_any_order() {
-    // The font outlines a glyph when it is first drawn: two engines that meet the glyphs in
-    // opposite orders, and a third that has drawn them all before, agree on every pixel.
+    // A glyph is outlined when it is first drawn and then kept: two engines that meet the glyphs
+    // in opposite orders, and a third that has drawn them all before, agree on every pixel.
     let bytes = synthetic_font("Test Sans");
     let load = || {
         let mut fonts = FontEngine::new();

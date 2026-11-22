@@ -179,12 +179,7 @@ fn ogg_file(frames: &[Vec<u8>], granules: &[u64]) -> Vec<u8> {
         let mut writer = PacketWriter::new(&mut out);
         let serial = 7;
         writer
-            .write_packet(
-                info_packet(0),
-                serial,
-                PacketWriteEndInfo::EndPage,
-                0,
-            )
+            .write_packet(info_packet(0), serial, PacketWriteEndInfo::EndPage, 0)
             .unwrap();
         writer
             .write_packet(
@@ -195,12 +190,7 @@ fn ogg_file(frames: &[Vec<u8>], granules: &[u64]) -> Vec<u8> {
             )
             .unwrap();
         writer
-            .write_packet(
-                setup_packet(),
-                serial,
-                PacketWriteEndInfo::EndPage,
-                0,
-            )
+            .write_packet(setup_packet(), serial, PacketWriteEndInfo::EndPage, 0)
             .unwrap();
         for (index, frame) in frames.iter().enumerate() {
             let end = if index + 1 == frames.len() {

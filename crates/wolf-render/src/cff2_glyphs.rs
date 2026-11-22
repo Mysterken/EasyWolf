@@ -1,7 +1,9 @@
 //! Regression tests for CFF2 glyph outlines (the phone's `Noto Sans CJK JP`
-//! is a CFF2 font): `ttf-parser` 0.25.1 never closes the last contour of a
-//! CFF2 glyph, and `fontdue` fills an unclosed contour's whole box. The fix
-//! is the patched copy in `third_party/ttf-parser` (see its `PATCHES.md`).
+//! is a CFF2 font). The `ttf-parser` 0.25.1 that `fontdue` read fonts with
+//! never closed the last contour of a CFF2 glyph, and `fontdue` filled an
+//! unclosed contour's whole box, so the engine carried a patched copy of it;
+//! `skrifa` closes every contour itself. The curves of a glyph are filled to
+//! within a fraction of a pixel of their area.
 
 use crate::color::Color;
 use crate::font_engine::FontEngine;
@@ -81,22 +83,55 @@ fn an_l_from_a_cff2_font_is_not_a_solid_box() {
     assert!(!lit(right - 1, top + 1), "the box above the foot is empty");
 }
 
-/// The patch for `ttf-parser` must not be dropped silently: either the
-/// workspace builds the patched path crate, or the registry crate is a
-/// release newer than 0.25.1 (which the test above then has to accept).
+/// A circle of radius `r` units around `(cx, cy)` from four `rrcurveto`s, counter-clockwise from
+/// its rightmost point (the control points a quarter arc's cubic takes, `0.5523 r` along the
+/// tangents).
+fn circle_charstring(cx: i16, cy: i16, r: i16) -> Vec<u8> {
+    let k = i16::try_from((i32::from(r) * 5523 + 5000) / 10000).unwrap();
+    let (a, b) = (r - k, k);
+    let mut out = Vec::new();
+    for v in [cx + r, cy] {
+        out.extend(operand(v));
+    }
+    out.push(21); // rmoveto
+    let curves = [
+        [0, b, -a, a, -b, 0],
+        [-b, 0, -a, -a, 0, -b],
+        [0, -b, a, -a, b, 0],
+        [b, 0, a, a, 0, b],
+    ];
+    for v in curves.into_iter().flatten() {
+        out.extend(operand(v));
+    }
+    out.push(8); // rrcurveto
+    out
+}
+
 #[test]
-fn the_patched_ttf_parser_is_resolved_until_upstream_releases_the_fix() {
-    let lock = include_str!("../../../Cargo.lock");
-    let package = lock
-        .split("[[package]]")
-        .find(|p| p.contains("name = \"ttf-parser\"") && p.contains("version = \"0.25."))
-        .expect("the lock file lists ttf-parser 0.25");
-    let patched = !package.contains("source = ");
-    let newer =
-        !package.contains("version = \"0.25.0\"") && !package.contains("version = \"0.25.1\"");
+fn a_cff2_circle_is_filled_to_its_area() {
+    let glyphs = [TestGlyph {
+        c: 'O',
+        advance: 1000,
+        bottom: 0,
+    }];
+    let font = synthetic_cff2_font(
+        "Test CFF2",
+        &glyphs,
+        &[Vec::new(), circle_charstring(500, 400, 300)],
+    );
+    let face = crate::font_face::FontFace::from_vec(font, 0).unwrap();
+    // 300 units of an em of 1000 at 20 pixels per em: a radius of 6 pixels.
+    let glyph = face.rasterize('O', 20.0);
+    let ink: f64 = glyph.coverage.iter().map(|&a| f64::from(a) / 255.0).sum();
+    let area = std::f64::consts::PI * 36.0;
+    // Curves flattened to within a quarter or half of a pixel (`zeno`'s own tolerance) lose
+    // over a pixel of the area to the chords; the pen's flattening loses a hundredth of that.
     assert!(
-        patched || newer,
-        "ttf-parser 0.25.1 from crates.io has no CFF2 close; keep [patch.crates-io] \
-         pointing at third_party/ttf-parser (see its PATCHES.md)"
+        (ink - area).abs() < 0.3,
+        "{ink:.3} pixels of ink for {area:.3}"
+    );
+    assert_eq!(
+        (glyph.xmin, glyph.ymin, glyph.width, glyph.height),
+        (4, 2, 12, 12)
     );
 }
