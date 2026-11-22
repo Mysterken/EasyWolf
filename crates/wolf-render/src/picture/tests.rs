@@ -4279,3 +4279,151 @@ mod gpu_bakes {
         }
     }
 }
+
+/// A texture of noise whose first rows are transparent, so the row spans are exercised too.
+fn noise_texture(width: u32, height: u32, seed: u32) -> Texture {
+    let mut pixels = crate::parallel::noise_frame(width, height, seed).pixels;
+    for pixel in pixels.iter_mut().take(width as usize * 3) {
+        pixel.a = 0;
+    }
+    Texture::from_rgba(width, height, pixels).unwrap()
+}
+
+/// The paints the parallel passes are compared under: a tinted normal blit and an additive one.
+fn parity_paints() -> [Paint; 2] {
+    let base = Paint {
+        opacity: 200,
+        color: [100, 80, 120],
+        tint: [10, 0, 5],
+        blend: BlendMode::Normal,
+    };
+    [
+        base,
+        Paint {
+            blend: BlendMode::Add,
+            ..base
+        },
+    ]
+}
+
+/// Draws with `draw` into a noise frame under both splits and returns the two frames.
+fn both_splits(
+    seed: u32,
+    draw: impl Fn(&mut FrameBuffer, Option<crate::parallel::Split>),
+) -> [FrameBuffer; 2] {
+    use crate::parallel::{LARGE, Split, noise_frame};
+    [Split::Sequential, Split::Parallel].map(|split| {
+        let mut frame = noise_frame(LARGE.0, LARGE.1, seed);
+        draw(&mut frame, Some(split));
+        frame
+    })
+}
+
+#[test]
+fn a_parallel_bilinear_stretch_matches_the_sequential_one() {
+    let texture = noise_texture(64, 48, 3);
+    let src = Rect::new(0, 0, 64, 48);
+    for paint in parity_paints() {
+        let prepared = blit::PreparedPaint::from_paint(paint);
+        for origin in [(0, 0), (-37, -21), (50, 30), (-300, 10)] {
+            for flips in [(false, false), (true, false), (false, true), (true, true)] {
+                for size in [(500, 300), (130, 100), (40, 30)] {
+                    let [sequential, parallel] = both_splits(7, |frame, force| {
+                        blit::draw_scaled_bilinear_clipped(
+                            frame,
+                            &texture,
+                            src,
+                            origin,
+                            size,
+                            prepared,
+                            (flips.0, flips.1, force),
+                        );
+                    });
+                    assert!(
+                        sequential == parallel,
+                        "{paint:?} {origin:?} {flips:?} {size:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_parallel_stretched_blit_matches_the_sequential_one() {
+    let texture = noise_texture(64, 48, 5);
+    let src = Rect::new(2, 1, 60, 44);
+    for paint in parity_paints() {
+        let prepared = blit::PreparedPaint::from_paint(paint);
+        for origin in [(0, 0), (-37, -21), (50, 30)] {
+            for flips in [(false, false), (true, false), (false, true), (true, true)] {
+                // Stretched, doubled and shrunk boxes.
+                for size in [(500, 300), (120, 88), (30, 20)] {
+                    let [sequential, parallel] = both_splits(11, |frame, force| {
+                        blit::draw_scaled_clipped(
+                            frame,
+                            &texture,
+                            src,
+                            origin,
+                            size,
+                            prepared,
+                            (flips.0, flips.1, force),
+                        );
+                    });
+                    assert!(
+                        sequential == parallel,
+                        "{paint:?} {origin:?} {flips:?} {size:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_parallel_unscaled_and_single_texel_blit_matches_the_sequential_one() {
+    let texture = noise_texture(300, 260, 9);
+    let cases = [
+        (Rect::new(0, 0, 300, 260), (300, 260)),
+        (Rect::new(10, 5, 200, 150), (200, 150)),
+        (Rect::new(4, 4, 1, 1), (350, 280)),
+    ];
+    for paint in parity_paints() {
+        let prepared = blit::PreparedPaint::from_paint(paint);
+        for (src, size) in cases {
+            for origin in [(0, 0), (-37, -21), (60, 30)] {
+                let [sequential, parallel] = both_splits(13, |frame, force| {
+                    blit::draw_scaled_clipped(
+                        frame,
+                        &texture,
+                        src,
+                        origin,
+                        size,
+                        prepared,
+                        (false, false, force),
+                    );
+                });
+                assert!(sequential == parallel, "{paint:?} {src:?} {origin:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_parallel_draw_changes_the_frame() {
+    // Guards the comparisons above against two untouched frames.
+    let texture = noise_texture(64, 48, 3);
+    let prepared = blit::PreparedPaint::from_paint(parity_paints()[1]);
+    let [_, drawn] = both_splits(7, |frame, force| {
+        blit::draw_scaled_clipped(
+            frame,
+            &texture,
+            Rect::new(0, 0, 64, 48),
+            (0, 0),
+            (500, 300),
+            prepared,
+            (false, false, force),
+        );
+    });
+    assert!(drawn != crate::parallel::noise_frame(419, 263, 7));
+}
