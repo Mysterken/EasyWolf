@@ -1,0 +1,543 @@
+//! `GpuRenderer`: executes a [`DrawList`] with `wgpu` 30 into an offscreen `Rgba8Unorm` target.
+
+mod effects;
+mod headless;
+mod pipelines;
+mod textures;
+
+use std::collections::HashMap;
+
+use crate::color::Color;
+use crate::framebuffer::FrameBuffer;
+use crate::gpu::atlas::AtlasConfig;
+use crate::gpu::draw_list::{
+    Binding, CaptureSlot, Command, DrawList, Effect, Quad, ResolvedQuad, Source, Step, instance,
+    plan,
+};
+use crate::gpu::layout::{EFFECT_PARAMS_STRIDE, EffectParams, Globals, QuadInstance};
+
+pub use headless::{block_on, headless_device};
+pub use pipelines::TARGET_FORMAT;
+
+use effects::RuleSource;
+use pipelines::Pipelines;
+use textures::{AtlasTextures, Resident, Surface};
+
+/// The GPU scene renderer: atlases in VRAM, pipelines, and a pair of offscreen targets the
+/// effects ping-pong between.
+pub struct GpuRenderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pipelines: Pipelines,
+    colors: AtlasTextures,
+    masks: AtlasTextures,
+    globals: wgpu::Buffer,
+    globals_group: wgpu::BindGroup,
+    instances: wgpu::Buffer,
+    params: wgpu::Buffer,
+    targets: Vec<Surface>,
+    current: usize,
+    captures: HashMap<CaptureSlot, Surface>,
+    texture_groups: HashMap<(Option<Binding>, Option<Binding>), wgpu::BindGroup>,
+    groups_generation: (u64, u64),
+    blank_color: Surface,
+    blank_mask: Surface,
+}
+
+impl std::fmt::Debug for GpuRenderer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GpuRenderer")
+            .field("color_atlas", &self.colors.atlas)
+            .field("mask_atlas", &self.masks.atlas)
+            .field("captures", &self.captures.len())
+            .finish_non_exhaustive()
+    }
+}
+
+const TARGET_USAGE: wgpu::TextureUsages = wgpu::TextureUsages::RENDER_ATTACHMENT
+    .union(wgpu::TextureUsages::TEXTURE_BINDING)
+    .union(wgpu::TextureUsages::COPY_SRC)
+    .union(wgpu::TextureUsages::COPY_DST);
+
+impl GpuRenderer {
+    /// A renderer on `device`, with the default atlas sizes (2048-pixel pages).
+    #[must_use]
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let mask_config = AtlasConfig {
+            max_pages: 4,
+            ..AtlasConfig::default()
+        };
+        Self::with_atlases(device, queue, AtlasConfig::default(), mask_config)
+    }
+
+    /// A renderer whose color (RGBA) and mask (single-channel) atlases use `colors` and `masks`.
+    /// The page size is capped to the device's largest texture.
+    #[must_use]
+    pub fn with_atlases(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        colors: AtlasConfig,
+        masks: AtlasConfig,
+    ) -> Self {
+        let limit = device.limits().max_texture_dimension_2d;
+        let cap = |config: AtlasConfig| AtlasConfig {
+            page_size: config.page_size.min(limit),
+            ..config
+        };
+        let pipelines = Pipelines::new(device);
+        let globals = buffer(device, "gpu globals", wgpu::BufferUsages::UNIFORM, 16);
+        let globals_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("gpu globals"),
+            layout: &pipelines.globals_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: globals.as_entire_binding(),
+            }],
+        });
+        let sampled = wgpu::TextureUsages::TEXTURE_BINDING;
+        Self {
+            colors: AtlasTextures::new("gpu colors", TARGET_FORMAT, 4, cap(colors)),
+            masks: AtlasTextures::new("gpu masks", wgpu::TextureFormat::R8Unorm, 1, cap(masks)),
+            instances: buffer(device, "gpu instances", wgpu::BufferUsages::VERTEX, 4096),
+            params: buffer(
+                device,
+                "gpu effect params",
+                wgpu::BufferUsages::UNIFORM,
+                1024,
+            ),
+            blank_color: Surface::new(device, "gpu blank", TARGET_FORMAT, (1, 1), sampled),
+            blank_mask: Surface::new(
+                device,
+                "gpu blank mask",
+                wgpu::TextureFormat::R8Unorm,
+                (1, 1),
+                sampled,
+            ),
+            device: device.clone(),
+            queue: queue.clone(),
+            pipelines,
+            globals,
+            globals_group,
+            targets: Vec::new(),
+            current: 0,
+            captures: HashMap::new(),
+            texture_groups: HashMap::new(),
+            groups_generation: (0, 0),
+        }
+    }
+
+    /// Textures resident in the color and mask atlases.
+    #[must_use]
+    pub fn resident(&self) -> (usize, usize) {
+        (self.colors.atlas.len(), self.masks.atlas.len())
+    }
+
+    /// Draws `list` into a `size` target and submits the work. The frame stays in VRAM
+    /// ([`Self::output`]) until the next call.
+    pub fn render(&mut self, list: &DrawList<'_>, size: (u32, u32)) {
+        let size = (size.0.max(1), size.1.max(1));
+        self.ensure_targets(size);
+        self.colors.atlas.begin_frame();
+        self.masks.atlas.begin_frame();
+        let rules = self.resolve_rules(list);
+        let (steps, quads) = plan(list.commands(), |quad| self.resolve_quad(list, quad));
+        self.refresh_texture_groups();
+        self.prepare_groups(&steps);
+        self.upload_frame(size, &quads, list, &rules);
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("gpu frame"),
+            });
+        self.encode(&mut encoder, list, (&steps, &rules));
+        self.queue.submit([encoder.finish()]);
+    }
+
+    /// The last rendered frame (premultiplied alpha, [`TARGET_FORMAT`]).
+    #[must_use]
+    pub fn output(&self) -> Option<&wgpu::Texture> {
+        self.targets
+            .get(self.current)
+            .map(|surface| &surface.texture)
+    }
+
+    /// Reads the last rendered frame back to the CPU, straight alpha like the CPU rasterizer's
+    /// [`FrameBuffer`]. Blocks until the GPU is done; meant for tests and screenshots.
+    #[must_use]
+    pub fn read_back(&self) -> Option<FrameBuffer> {
+        let target = self.targets.get(self.current)?;
+        headless::read_texture(&self.device, &self.queue, &target.texture)
+    }
+
+    fn ensure_targets(&mut self, size: (u32, u32)) {
+        if self
+            .targets
+            .first()
+            .is_some_and(|target| target.size() == size)
+        {
+            return;
+        }
+        self.targets = (0..2)
+            .map(|i| {
+                let label = format!("gpu target {i}");
+                Surface::new(&self.device, &label, TARGET_FORMAT, size, TARGET_USAGE)
+            })
+            .collect();
+        self.current = 0;
+    }
+
+    fn resolve_rules(&mut self, list: &DrawList<'_>) -> HashMap<usize, RuleSource> {
+        let gpu = (&self.device, &self.queue);
+        let mut rules = HashMap::new();
+        for (index, command) in list.commands().iter().enumerate() {
+            let Command::Effect(Effect::RuleTransition { rule, .. }) = command else {
+                continue;
+            };
+            let Some(entry) = list.texture_entry(*rule) else {
+                continue;
+            };
+            let Source::Mask { size, bytes } = entry.source else {
+                log::warn!("a rule transition needs a mask texture");
+                continue;
+            };
+            if let Some(resident) = self.masks.resolve(gpu, entry.key, bytes, size) {
+                rules.insert(index, RuleSource { resident, size });
+            }
+        }
+        rules
+    }
+
+    fn resolve_quad(&mut self, list: &DrawList<'_>, quad: &Quad) -> Option<ResolvedQuad> {
+        let entry = list.texture_entry(quad.texture)?;
+        let gpu = (&self.device, &self.queue);
+        let size = entry.source.size();
+        let (resident, mask) = match entry.source {
+            Source::Rgba { pixels, .. } => {
+                let bytes: &[u8] = bytemuck::cast_slice(pixels);
+                (self.colors.resolve(gpu, entry.key, bytes, size)?, false)
+            }
+            Source::Mask { bytes, .. } => (self.masks.resolve(gpu, entry.key, bytes, size)?, true),
+        };
+        let Resident { binding, origin } = resident;
+        let page = match binding {
+            Binding::Page(page) => page,
+            Binding::Standalone(_) => 0,
+        };
+        Some(ResolvedQuad {
+            color: (!mask).then_some(binding),
+            mask: mask.then_some(binding),
+            instance: instance(quad, (origin, size), page, mask),
+            blend: quad.paint.blend,
+        })
+    }
+
+    fn refresh_texture_groups(&mut self) {
+        let generation = (self.colors.generation, self.masks.generation);
+        if generation != self.groups_generation {
+            self.texture_groups.clear();
+            self.groups_generation = generation;
+        }
+    }
+
+    fn upload_frame(
+        &mut self,
+        size: (u32, u32),
+        quads: &[QuadInstance],
+        list: &DrawList<'_>,
+        rules: &HashMap<usize, RuleSource>,
+    ) {
+        let globals = Globals {
+            target: [size.0 as f32, size.1 as f32, 0.0, 0.0],
+        };
+        self.queue
+            .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        let instance_bytes: &[u8] = bytemuck::cast_slice(quads);
+        grow(
+            &self.device,
+            &mut self.instances,
+            instance_bytes.len() as u64,
+        );
+        if !instance_bytes.is_empty() {
+            self.queue.write_buffer(&self.instances, 0, instance_bytes);
+        }
+        let params: Vec<EffectParams> = list
+            .commands()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, command)| match command {
+                Command::Effect(effect) => Some(effects::params(effect, rules.get(&index))),
+                Command::Quad(_) => None,
+            })
+            .collect();
+        let stride = usize::try_from(EFFECT_PARAMS_STRIDE).unwrap_or(256);
+        let mut bytes = vec![0; params.len() * stride];
+        for (slot, param) in bytes.chunks_exact_mut(stride).zip(&params) {
+            slot[..size_of::<EffectParams>()].copy_from_slice(bytemuck::bytes_of(param));
+        }
+        grow(&self.device, &mut self.params, bytes.len() as u64);
+        if !bytes.is_empty() {
+            self.queue.write_buffer(&self.params, 0, &bytes);
+        }
+    }
+
+    fn encode(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        list: &DrawList<'_>,
+        (steps, rules): (&[Step], &HashMap<usize, RuleSource>),
+    ) {
+        self.current = 0;
+        let mut clear = Some(list.clear_color());
+        let mut effect_slot = 0;
+        let mut at = 0;
+        while at < steps.len() {
+            if let Step::Effect(index) = steps[at] {
+                self.clear_if_pending(encoder, &mut clear);
+                if let Some(Command::Effect(effect)) = list.commands().get(index) {
+                    let offset = effect_slot * EFFECT_PARAMS_STRIDE;
+                    self.run_effect(encoder, effect, (offset, rules.get(&index)));
+                }
+                effect_slot += 1;
+                at += 1;
+                continue;
+            }
+            let end = steps[at..]
+                .iter()
+                .position(|step| matches!(step, Step::Effect(_)))
+                .map_or(steps.len(), |run| at + run);
+            self.draw_pass(encoder, &steps[at..end], clear.take());
+            at = end;
+        }
+        self.clear_if_pending(encoder, &mut clear);
+    }
+
+    fn clear_if_pending(&self, encoder: &mut wgpu::CommandEncoder, clear: &mut Option<Color>) {
+        if let Some(color) = clear.take() {
+            self.draw_pass(encoder, &[], Some(color));
+        }
+    }
+
+    /// One render pass on the current target drawing the draw steps `steps`, cleared to `clear`
+    /// first when given.
+    fn draw_pass(&self, encoder: &mut wgpu::CommandEncoder, steps: &[Step], clear: Option<Color>) {
+        let Some(target) = self.targets.get(self.current) else {
+            return;
+        };
+        let load = clear.map_or(wgpu::LoadOp::Load, |c| {
+            let channel = |v: u8| f64::from(v) / 255.0;
+            let alpha = channel(c.a);
+            // Premultiplied, like everything the target holds.
+            wgpu::LoadOp::Clear(wgpu::Color {
+                r: channel(c.r) * alpha,
+                g: channel(c.g) * alpha,
+                b: channel(c.b) * alpha,
+                a: alpha,
+            })
+        });
+        let mut pass = begin_pass(encoder, &target.view, load, "gpu quads");
+        pass.set_bind_group(0, &self.globals_group, &[]);
+        pass.set_vertex_buffer(0, self.instances.slice(..));
+        for step in steps {
+            let Step::Draw {
+                color,
+                mask,
+                blend,
+                instances,
+            } = step
+            else {
+                continue;
+            };
+            let Some(group) = self.texture_groups.get(&(*color, *mask)) else {
+                continue;
+            };
+            pass.set_pipeline(self.pipelines.quads(*blend));
+            pass.set_bind_group(1, group, &[]);
+            pass.draw(0..6, instances.clone());
+        }
+    }
+
+    /// Builds the texture bind groups the plan's draw steps need (before encoding, which only
+    /// borrows them).
+    fn prepare_groups(&mut self, steps: &[Step]) {
+        for step in steps {
+            let Step::Draw { color, mask, .. } = step else {
+                continue;
+            };
+            let key = (*color, *mask);
+            if self.texture_groups.contains_key(&key) {
+                continue;
+            }
+            let color_view = color
+                .and_then(|binding| self.colors.view(binding))
+                .unwrap_or(&self.blank_color.view);
+            let mask_view = mask
+                .and_then(|binding| self.masks.view(binding))
+                .unwrap_or(&self.blank_mask.view);
+            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("gpu quad textures"),
+                layout: &self.pipelines.textures_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(color_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(mask_view),
+                    },
+                ],
+            });
+            self.texture_groups.insert(key, group);
+        }
+    }
+
+    fn run_effect(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        effect: &Effect,
+        (offset, rule): (u64, Option<&RuleSource>),
+    ) {
+        if let Effect::Capture(slot) = *effect {
+            self.capture(encoder, slot);
+            return;
+        }
+        let frozen = match *effect {
+            Effect::Transition { frozen, .. } | Effect::RuleTransition { frozen, .. } => {
+                let Some(capture) = self.captures.get(&frozen) else {
+                    log::warn!("transition from capture {frozen:?}, which holds no frame");
+                    return;
+                };
+                &capture.view
+            }
+            _ => &self.blank_color.view,
+        };
+        if matches!(effect, Effect::RuleTransition { .. }) && rule.is_none() {
+            return;
+        }
+        let mask = rule
+            .and_then(|rule| self.masks.view(rule.resident.binding))
+            .unwrap_or(&self.blank_mask.view);
+        let source = &self.targets[self.current].view;
+        let next = 1 - self.current;
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("gpu effect"),
+            layout: &self.pipelines.effect_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &self.params,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(size_of::<EffectParams>() as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(frozen),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(mask),
+                },
+            ],
+        });
+        let pipeline = effects::pipeline(&self.pipelines.effects, effect);
+        {
+            let load = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+            let mut pass = begin_pass(encoder, &self.targets[next].view, load, "gpu effect");
+            pass.set_pipeline(pipeline);
+            let dynamic = u32::try_from(offset).unwrap_or(0);
+            pass.set_bind_group(0, &group, &[dynamic]);
+            pass.draw(0..3, 0..1);
+        }
+        self.current = next;
+    }
+
+    fn capture(&mut self, encoder: &mut wgpu::CommandEncoder, slot: CaptureSlot) {
+        let target = &self.targets[self.current];
+        let size = target.size();
+        let stale = self
+            .captures
+            .get(&slot)
+            .is_none_or(|capture| capture.size() != size);
+        if stale {
+            let label = format!("gpu capture {}", slot.0);
+            let capture = Surface::new(&self.device, &label, TARGET_FORMAT, size, TARGET_USAGE);
+            self.captures.insert(slot, capture);
+        }
+        let Some(capture) = self.captures.get(&slot) else {
+            return;
+        };
+        encoder.copy_texture_to_texture(
+            target.texture.as_image_copy(),
+            capture.texture.as_image_copy(),
+            wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+}
+
+fn begin_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    load: wgpu::LoadOp<wgpu::Color>,
+    label: &str,
+) -> wgpu::RenderPass<'e> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
+fn buffer(
+    device: &wgpu::Device,
+    label: &str,
+    usage: wgpu::BufferUsages,
+    size: u64,
+) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size,
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+/// Replaces `buffer` with a larger one (the next power of two) when `needed` bytes do not fit.
+fn grow(device: &wgpu::Device, buffer: &mut wgpu::Buffer, needed: u64) {
+    if needed <= buffer.size() {
+        return;
+    }
+    let size = needed.next_power_of_two();
+    *buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("gpu grown buffer"),
+        size,
+        usage: buffer.usage(),
+        mapped_at_creation: false,
+    });
+}
+
+#[cfg(test)]
+pub(crate) mod tests;
+
+#[cfg(test)]
+mod scene_tests;
