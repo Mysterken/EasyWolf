@@ -84,6 +84,10 @@ Original WOLF RPG Editor dialogue windows are calibrated for fixed Japanese char
    ```bash
    cargo run -p wolf-host --example inspect_typography -- "The ancient chest unlocks with a heavy click!" 12
    ```
+   The same example renders the four typography calibration cards that `tools/calibrate_typography.py` compares against native captures; `--hinted` draws them with the fonts' TrueType hints run, which the engine itself leaves off (the stem dilation was fitted to unhinted outlines):
+   ```bash
+   cargo run -p wolf-host --example inspect_typography -- --render-calibration-card A card_a.png --font msgothic.ttc --hinted
+   ```
 
 ## Fontconfig Diagnostic Commands
 

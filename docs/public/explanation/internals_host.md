@@ -8,7 +8,7 @@ Technical breakdown of the `wolf-host` crate: Virtual File System (VFS), audio p
     <li><a href="#crate-responsibilities">Crate Responsibilities</a></li>
     <li><a href="#virtual-filesystem--vfs--archive-mounting">Virtual Filesystem (VFS) & Archive Mounting</a></li>
     <li><a href="#audio-synthesis-and-sample-tag-looping">Audio Synthesis and Sample Tag Looping</a></li>
-    <li><a href="#pure-rust-font-discovery-and-typography--fontdb--fontdue">Pure-Rust Font Discovery and Typography (fontdb & fontdue)</a></li>
+    <li><a href="#pure-rust-font-discovery-and-typography-fontdb--skrifa">Pure-Rust Font Discovery and Typography (fontdb & skrifa)</a></li>
     <li><a href="#declarative-ui--slint--overlaylayer">Declarative UI (Slint & OverlayLayer)</a></li>
     <li><a href="#game-library--save-manager--patch-store">Game Library, Save Manager & Patch Store</a></li>
     <li><a href="#simulation-schedulers--fixedtimestep--vsyncsteps">Simulation Schedulers (FixedTimestep & VsyncSteps)</a></li>
@@ -118,10 +118,10 @@ The host audio subsystem (`native_audio/`) prioritizes clickless, low-latency pl
 - **BlockRing MIDI Pipeline:** MIDI synthesis (`rustysynth`) runs on a dedicated worker thread, rendering 512-frame blocks into a bounded, recycling channel (`BlockRing`). The audio device callback drains buffers via non-blocking `try_recv()`, completely isolating real-time audio output from simulation load or synthesis spikes.
 - **SoundFont Loader Abstraction:** `wolf-host` provides the `SoundFontLoader` trait to load General MIDI banks, while embedding of the default 128-instrument soundbank (`microGM.sf2`) is handled by the platform frontends (`wolf-desktop`, `wolf-web`).
 
-## Pure-Rust Font Discovery and Typography (fontdb & fontdue)
+## Pure-Rust Font Discovery and Typography (fontdb & skrifa)
 
 EasyWolf enforces a strict zero-C-dependency architecture for text layout:
-- **Zero C Dependencies (No FreeType / No HarfBuzz):** Font parsing and rasterization rely entirely on pure-Rust `fontdb` and `fontdue`.
+- **Zero C Dependencies (No FreeType / No HarfBuzz):** Font discovery relies on pure-Rust `fontdb`; faces are read in place by `skrifa` (the Fontations stack, `read-fonts` tables) and their outlines filled by `zeno` (`wolf_render::FontFace`), including the UI face of the launcher and overlays.
 - **Windows GDI Parity:** `Game.dat` defines 4 font family slots (Primary + 3 sub-fonts). System Variable 125 (`lfWeight = Thick * 100`) sets the primary font weight (default `500` / Medium-Semibold). EasyWolf emulates GDI face matching: selecting Semibold for Segoe UI, Regular for Meiryo, and parsing sub-font weights directly from family strings (`Black` → 900, `Bold` → 700, `Semibold` → 600).
 - **VFS Font Scanning:** Automatically indexes `*.ttf`, `*.otf`, and `*.ttc` files across game root, `fonts/`, `Font/`, `System/`, `Data/Font/`, and `Data/fonts/` to depth 4, giving bundled or modded fonts top priority over OS fonts. Frontends with slow system font trees (such as Android) can pre-warm the process-wide system index via `wolf_host::warm_system_fonts()` on a background thread at launcher startup.
 - **Multi-Platform Fallback Chains:**

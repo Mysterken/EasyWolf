@@ -22,7 +22,7 @@ EasyWolf maintains rigorous unidirectional dependencies and strict isolation bou
 |:---|:---|:---|:---|
 | `wolf-parsers` | Stateless Binary Decoding | `binrw`, `byteorder`, `flate2`, `encoding_rs` | No OS I/O, no filesystem calls, no global state, no windowing. |
 | `wolf-core` | Simulation VM & World State | `wolf-parsers`, `regex`, `rustc-hash`, `log` | No OS windowing, no GPU/display drivers, no direct disk writes, no audio hardware access. |
-| `wolf-render` | Software Rasterizer & Compositor | `wolf-core`, `wolf-parsers`, `fontdue`, `ttf-parser`, `image`, `bytemuck` | No GPU API bindings (`wgpu`, `gl`), no windowing (`winit`), no OS filesystem APIs. |
+| `wolf-render` | Software Rasterizer & Compositor | `wolf-core`, `wolf-parsers`, `skrifa`, `zeno`, `image`, `bytemuck` | No GPU API bindings (`wgpu`, `gl`), no windowing (`winit`), no OS filesystem APIs. |
 | `wolf-host` | Platform Abstraction Bridge | `wolf-core`, `wolf-parsers`, `wolf-render`, `winit`, `rodio`, `rustysynth`, `sevenz-rust2`, `rars` | No game-specific logic; encapsulates all VFS mounts, audio callbacks, and surface blit formatting. |
 | Frontends | Native Presentation Shells | `wolf-host` | Zero simulation logic; handles only OS window lifecycle, touch events, and display canvas presentation. |
 

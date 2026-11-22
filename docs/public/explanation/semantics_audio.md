@@ -17,8 +17,8 @@ Detailed mechanics of background music looping, sample-accurate loop tags, Sound
 ## Audio Decoding Pipeline
 
 EasyWolf handles digital audio through platform-specialized pure-Rust pipelines:
-- **Native Platforms (Desktop, Android AAudio):** Driven by `rodio::Decoder` and `cpal`. Ogg Vorbis is decoded via `lewton`, linear PCM WAV via `hound`, and MP3 via `symphonia` (`symphonia-mp3`).
-- **Web Platform (WASM):** Direct streaming via `symphonia` (with native `mp3`, `ogg`, `vorbis`, `wav`, and `pcm` features enabled), decoding audio streams directly from virtual archive slices into WebAudio `AudioBuffer` and `AudioContext` nodes.
+- **Native Platforms (Desktop, Android AAudio):** Driven by `rodio::Decoder` (rodio 0.23) and `cpal` (0.18). Ogg Vorbis is decoded via `lewton`, linear PCM WAV via `hound`, and MP3 via `symphonia` (`symphonia-mp3`, the 0.5 line rodio requires): the crates name rodio's `lewton` and `hound` features, since its default `vorbis` and `wav` features would switch to Symphonia's decoders.
+- **Web Platform (WASM):** Direct streaming via `symphonia` 0.6 (with native `mp3`, `ogg`, `vorbis`, `wav`, and `pcm` features enabled; gapless, so a Vorbis stream ends at its last granule position and MP3 encoder delay and padding are trimmed), decoding audio streams directly from virtual archive slices into WebAudio `AudioBuffer` and `AudioContext` nodes.
 - **MIDI Synthesizer:** Standard MIDI Files (`.mid`) are synthesized in real-time through SoundFont (`.sf2`) banks via [`rustysynth`](https://crates.io/crates/rustysynth).
 
 ## Seamless Sample Looping and Metadata Tags

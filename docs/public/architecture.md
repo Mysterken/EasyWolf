@@ -102,7 +102,7 @@ Execution proceeds deterministically from static binary decoding to hardware pre
 3. **Scene Compositing (`wolf-render`):**
    - Renders multi-layer tilemaps with dynamic layer counts, autotile animations, and star/triangle pass separation.
    - Composites pictures across a 7-slot priority stack with rotation, color tone offsets, and alpha transparency.
-   - Outlines text glyphs with pixel-accurate GDI-proportional metrics via `fontdue` and `ttf-parser`.
+   - Outlines text glyphs with pixel-accurate GDI-proportional metrics via `skrifa` (Google Fonts' Fontations, `read-fonts` tables) and fills them with `zeno`.
 4. **Host Integration (`wolf-host`):**
    - Coordinates file input via virtual filesystem (VFS) abstractions, with HTTP range streaming for remote archives.
    - Synthesizes MIDI background music using `rustysynth` on a dedicated worker thread (`BlockRing`), buffering audio blocks safely ahead of the audio callback.
