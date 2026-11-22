@@ -72,67 +72,76 @@ fn on_main_thread(app: &android_activity::AndroidApp) -> jni::errors::Result<()>
     use jni::objects::JObject;
 
     // SAFETY: `vm_as_ptr` is the process's `JavaVM`, valid for the process's life.
-    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }?;
-    let mut env = vm.attach_current_thread()?;
-    // SAFETY: `activity_as_ptr` is a global reference the glue owns, valid while `app` is; a
-    // `JObject` does not free what it wraps.
-    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
-    let result = env.with_local_frame(32, |env| set_full_screen(env, &activity));
-    if result.is_err() {
-        // A pending Java exception would abort the next JNI call.
-        let _ = env.exception_clear();
-    }
-    result
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    // The closure runs in a JNI frame of its own, and a Java exception it leaves is cleared and
+    // becomes the error.
+    vm.attach_current_thread(|env| {
+        // SAFETY: `activity_as_ptr` is a global reference the glue owns, valid while `app` is and
+        // on every thread; a `JObject` does not free what it wraps, and this one does not outlive
+        // the frame.
+        let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+        set_full_screen(env, &activity)
+    })
 }
 
 #[cfg(target_os = "android")]
 fn set_full_screen(
-    env: &mut jni::JNIEnv,
+    env: &mut jni::Env,
     activity: &jni::objects::JObject,
 ) -> jni::errors::Result<()> {
     use jni::objects::JValue;
+    use jni::{jni_sig, jni_str};
 
     let sdk = env
-        .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?
+        .get_static_field(
+            jni_str!("android/os/Build$VERSION"),
+            jni_str!("SDK_INT"),
+            jni_sig!("I"),
+        )?
         .i()?;
     let plan = Plan::for_sdk(sdk);
     let window = env
-        .call_method(activity, "getWindow", "()Landroid/view/Window;", &[])?
+        .call_method(
+            activity,
+            jni_str!("getWindow"),
+            jni_sig!("()Landroid/view/Window;"),
+            &[],
+        )?
         .l()?;
     if plan.cutout {
         let params = env
             .call_method(
                 &window,
-                "getAttributes",
-                "()Landroid/view/WindowManager$LayoutParams;",
+                jni_str!("getAttributes"),
+                jni_sig!("()Landroid/view/WindowManager$LayoutParams;"),
                 &[],
             )?
             .l()?;
         env.set_field(
             &params,
-            "layoutInDisplayCutoutMode",
-            "I",
+            jni_str!("layoutInDisplayCutoutMode"),
+            jni_sig!("I"),
             JValue::Int(CUTOUT_SHORT_EDGES),
         )?;
         env.call_method(
             &window,
-            "setAttributes",
-            "(Landroid/view/WindowManager$LayoutParams;)V",
+            jni_str!("setAttributes"),
+            jni_sig!("(Landroid/view/WindowManager$LayoutParams;)V"),
             &[JValue::Object(&params)],
         )?;
     }
     if plan.insets_controller {
         env.call_method(
             &window,
-            "setDecorFitsSystemWindows",
-            "(Z)V",
-            &[JValue::Bool(0)],
+            jni_str!("setDecorFitsSystemWindows"),
+            jni_sig!("(Z)V"),
+            &[JValue::Bool(false)],
         )?;
         let controller = env
             .call_method(
                 &window,
-                "getInsetsController",
-                "()Landroid/view/WindowInsetsController;",
+                jni_str!("getInsetsController"),
+                jni_sig!("()Landroid/view/WindowInsetsController;"),
                 &[],
             )?
             .l()?;
@@ -141,23 +150,38 @@ fn set_full_screen(
             return Ok(());
         }
         let bars = env
-            .call_static_method("android/view/WindowInsets$Type", "systemBars", "()I", &[])?
+            .call_static_method(
+                jni_str!("android/view/WindowInsets$Type"),
+                jni_str!("systemBars"),
+                jni_sig!("()I"),
+                &[],
+            )?
             .i()?;
         env.call_method(
             &controller,
-            "setSystemBarsBehavior",
-            "(I)V",
+            jni_str!("setSystemBarsBehavior"),
+            jni_sig!("(I)V"),
             &[JValue::Int(BEHAVIOR_TRANSIENT_BY_SWIPE)],
         )?;
-        env.call_method(&controller, "hide", "(I)V", &[JValue::Int(bars)])?;
+        env.call_method(
+            &controller,
+            jni_str!("hide"),
+            jni_sig!("(I)V"),
+            &[JValue::Int(bars)],
+        )?;
     } else {
         let decor = env
-            .call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?
+            .call_method(
+                &window,
+                jni_str!("getDecorView"),
+                jni_sig!("()Landroid/view/View;"),
+                &[],
+            )?
             .l()?;
         env.call_method(
             &decor,
-            "setSystemUiVisibility",
-            "(I)V",
+            jni_str!("setSystemUiVisibility"),
+            jni_sig!("(I)V"),
             &[JValue::Int(legacy_visibility())],
         )?;
     }

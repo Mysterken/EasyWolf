@@ -14,8 +14,10 @@ use std::os::fd::FromRawFd;
 use std::path::Path;
 
 use android_activity::AndroidApp;
-use jni::objects::{GlobalRef, JObject, JString, JValue};
-use jni::{JNIEnv, JavaVM};
+use jni::objects::{JObject, JString, JValue};
+use jni::refs::Global;
+use jni::strings::JNIStr;
+use jni::{Env, JavaVM, jni_sig, jni_str};
 use wolf_host::import::GameSource;
 
 use crate::picker::{Documents, Picked, Picker, source_for};
@@ -23,7 +25,7 @@ use crate::picker::{Documents, Picked, Picker, source_for};
 /// The activity's picker methods, reached through JNI.
 pub struct JniPicker {
     vm: JavaVM,
-    activity: GlobalRef,
+    activity: Global<JObject<'static>>,
 }
 
 impl JniPicker {
@@ -35,49 +37,44 @@ impl JniPicker {
     #[allow(unsafe_code)] // JNI hands out raw pointers; the two conversions below are the only unsafe.
     pub fn new(app: &AndroidApp) -> jni::errors::Result<Self> {
         // SAFETY: `vm_as_ptr` is the process's `JavaVM`, valid for the process's life.
-        let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }?;
-        let activity = {
-            let env = vm.attach_current_thread()?;
-            // SAFETY: `activity_as_ptr` is a global reference the glue owns, valid while `app` is;
-            // a `JObject` does not free what it wraps, and the new global reference outlives it.
-            let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
-            env.new_global_ref(&activity)?
-        };
+        let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+        let activity = vm.attach_current_thread(|env| {
+            // SAFETY: `activity_as_ptr` is a global reference the glue owns, valid while `app` is
+            // and on every thread; a `JObject` does not free what it wraps, and the new global
+            // reference outlives it.
+            let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+            env.new_global_ref(&activity)
+        })?;
         Ok(Self { vm, activity })
     }
 
-    /// Runs `call` on the activity with the current thread attached to the JVM. A Java exception
-    /// is cleared (a pending one would abort the next JNI call) and becomes the error.
+    /// Runs `call` on the activity with the current thread attached to the JVM (for good: a thread
+    /// that calls once calls again), in a JNI frame of its own. A Java exception is cleared (a
+    /// pending one would abort the next JNI call) and becomes the error.
     fn call<R>(
         &self,
-        call: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<R>,
+        call: impl FnOnce(&mut Env, &JObject) -> jni::errors::Result<R>,
     ) -> Result<R, String> {
-        let mut env = self
-            .vm
-            .attach_current_thread()
-            .map_err(|error| error.to_string())?;
-        let result = env.with_local_frame(32, |env| call(env, self.activity.as_obj()));
-        result.map_err(|error| {
-            let _ = env.exception_clear();
-            error.to_string()
-        })
+        self.vm
+            .attach_current_thread(|env| call(env, &self.activity))
+            .map_err(|error: jni::errors::Error| error.to_string())
     }
 
     /// A string result; `None` for a Java null.
-    fn string_result(env: &mut JNIEnv, value: JObject) -> jni::errors::Result<Option<String>> {
+    fn string_result(env: &mut Env, value: JObject) -> jni::errors::Result<Option<String>> {
         if value.is_null() {
             return Ok(None);
         }
-        let text: String = env.get_string(&JString::from(value))?.into();
-        Ok(Some(text))
+        let text = env.cast_local::<JString>(value)?;
+        Ok(Some(text.try_to_string(env)?))
     }
 
     /// The answer the activity's method `method` (`takePicked`, `takeCreated`) holds, once.
-    fn take_answer(&self, method: &str) -> Option<Picked> {
+    fn take_answer(&self, method: &JNIStr) -> Option<Picked> {
         let line = self
             .call(|env, activity| {
                 let answer = env
-                    .call_method(activity, method, "()Ljava/lang/String;", &[])?
+                    .call_method(activity, method, jni_sig!("()Ljava/lang/String;"), &[])?
                     .l()?;
                 Self::string_result(env, answer)
             })
@@ -101,7 +98,7 @@ impl JniPicker {
 impl Picker for JniPicker {
     fn pick_folder(&self) {
         if let Err(error) = self.call(|env, activity| {
-            env.call_method(activity, "pickFolder", "()V", &[])?;
+            env.call_method(activity, jni_str!("pickFolder"), jni_sig!("()V"), &[])?;
             Ok(())
         }) {
             log::error!("the folder picker did not start: {error}");
@@ -110,7 +107,7 @@ impl Picker for JniPicker {
 
     fn pick_file(&self) {
         if let Err(error) = self.call(|env, activity| {
-            env.call_method(activity, "pickFile", "()V", &[])?;
+            env.call_method(activity, jni_str!("pickFile"), jni_sig!("()V"), &[])?;
             Ok(())
         }) {
             log::error!("the file picker did not start: {error}");
@@ -119,7 +116,7 @@ impl Picker for JniPicker {
 
     fn pick_soundfont(&self) {
         if let Err(error) = self.call(|env, activity| {
-            env.call_method(activity, "pickSoundFont", "()V", &[])?;
+            env.call_method(activity, jni_str!("pickSoundFont"), jni_sig!("()V"), &[])?;
             Ok(())
         }) {
             log::error!("the SoundFont picker did not start: {error}");
@@ -128,7 +125,7 @@ impl Picker for JniPicker {
 
     fn pick_image(&self) {
         if let Err(error) = self.call(|env, activity| {
-            env.call_method(activity, "pickImage", "()V", &[])?;
+            env.call_method(activity, jni_str!("pickImage"), jni_sig!("()V"), &[])?;
             Ok(())
         }) {
             log::error!("the image picker did not start: {error}");
@@ -142,7 +139,7 @@ impl Picker for JniPicker {
     fn can_fetch_release(&self) -> bool {
         // The default build holds no network permission: it opens links but never asks GitHub.
         self.call(|env, activity| {
-            env.call_method(activity, "canFetchRelease", "()Z", &[])?
+            env.call_method(activity, jni_str!("canFetchRelease"), jni_sig!("()Z"), &[])?
                 .z()
         })
         .unwrap_or(false)
@@ -153,8 +150,8 @@ impl Picker for JniPicker {
             let url = env.new_string(url)?;
             env.call_method(
                 activity,
-                "openUrl",
-                "(Ljava/lang/String;)V",
+                jni_str!("openUrl"),
+                jni_sig!("(Ljava/lang/String;)V"),
                 &[JValue::Object(&url)],
             )?;
             Ok(())
@@ -169,8 +166,8 @@ impl Picker for JniPicker {
             let text = env.new_string(text)?;
             env.call_method(
                 activity,
-                "shareText",
-                "(Ljava/lang/String;Ljava/lang/String;)V",
+                jni_str!("shareText"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
                 &[JValue::Object(&subject), JValue::Object(&text)],
             )?;
             Ok(())
@@ -186,8 +183,8 @@ impl Picker for JniPicker {
             let answer = env
                 .call_method(
                     activity,
-                    "fetchLatestRelease",
-                    "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                    jni_str!("fetchLatestRelease"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
                     &[JValue::Object(&address), JValue::Object(&agent)],
                 )?
                 .l()?;
@@ -211,15 +208,15 @@ impl Picker for JniPicker {
             let (title, status) = (env.new_string(title)?, env.new_string(status)?);
             env.call_method(
                 activity,
-                "showJobNotification",
-                "(ILjava/lang/String;Ljava/lang/String;IIZ)V",
+                jni_str!("showJobNotification"),
+                jni_sig!("(ILjava/lang/String;Ljava/lang/String;IIZ)V"),
                 &[
                     JValue::Int(clamp(id)),
                     JValue::Object(&title),
                     JValue::Object(&status),
                     JValue::Int(clamp(progress)),
                     JValue::Int(clamp(max)),
-                    JValue::Bool(u8::from(ongoing)),
+                    JValue::Bool(ongoing),
                 ],
             )?;
             Ok(())
@@ -232,8 +229,8 @@ impl Picker for JniPicker {
         if let Err(error) = self.call(|env, activity| {
             env.call_method(
                 activity,
-                "cancelJobNotification",
-                "(I)V",
+                jni_str!("cancelJobNotification"),
+                jni_sig!("(I)V"),
                 &[JValue::Int(i32::try_from(id).unwrap_or(i32::MAX))],
             )?;
             Ok(())
@@ -244,7 +241,7 @@ impl Picker for JniPicker {
 
     fn acquire_wake_lock(&self) {
         if let Err(error) = self.call(|env, activity| {
-            env.call_method(activity, "acquireWakeLock", "()V", &[])?;
+            env.call_method(activity, jni_str!("acquireWakeLock"), jni_sig!("()V"), &[])?;
             Ok(())
         }) {
             log::warn!("the wake lock was not acquired: {error}");
@@ -253,7 +250,7 @@ impl Picker for JniPicker {
 
     fn release_wake_lock(&self) {
         if let Err(error) = self.call(|env, activity| {
-            env.call_method(activity, "releaseWakeLock", "()V", &[])?;
+            env.call_method(activity, jni_str!("releaseWakeLock"), jni_sig!("()V"), &[])?;
             Ok(())
         }) {
             log::warn!("the wake lock was not released: {error}");
@@ -262,7 +259,12 @@ impl Picker for JniPicker {
 
     fn ensure_notification_permission(&self) {
         if let Err(error) = self.call(|env, activity| {
-            env.call_method(activity, "ensureNotificationPermission", "()V", &[])?;
+            env.call_method(
+                activity,
+                jni_str!("ensureNotificationPermission"),
+                jni_sig!("()V"),
+                &[],
+            )?;
             Ok(())
         }) {
             log::warn!("the notification permission was not asked: {error}");
@@ -270,7 +272,7 @@ impl Picker for JniPicker {
     }
 
     fn take_picked(&self) -> Option<Picked> {
-        self.take_answer("takePicked")
+        self.take_answer(jni_str!("takePicked"))
     }
 
     fn create_zip(&self, suggested_name: &str) {
@@ -278,8 +280,8 @@ impl Picker for JniPicker {
             let name = env.new_string(suggested_name)?;
             env.call_method(
                 activity,
-                "createZip",
-                "(Ljava/lang/String;)V",
+                jni_str!("createZip"),
+                jni_sig!("(Ljava/lang/String;)V"),
                 &[JValue::Object(&name)],
             )?;
             Ok(())
@@ -289,7 +291,7 @@ impl Picker for JniPicker {
     }
 
     fn take_created(&self) -> Option<Picked> {
-        self.take_answer("takeCreated")
+        self.take_answer(jni_str!("takeCreated"))
     }
 
     fn open_output_document(&self, uri: &str) -> io::Result<File> {
@@ -297,8 +299,8 @@ impl Picker for JniPicker {
             let uri = env.new_string(uri)?;
             env.call_method(
                 activity,
-                "openOutputDocument",
-                "(Ljava/lang/String;)I",
+                jni_str!("openOutputDocument"),
+                jni_sig!("(Ljava/lang/String;)I"),
                 &[JValue::Object(&uri)],
             )?
             .i()
@@ -307,8 +309,13 @@ impl Picker for JniPicker {
 
     fn utc_offset_seconds(&self, unix: i64) -> i32 {
         self.call(|env, activity| {
-            env.call_method(activity, "utcOffsetSeconds", "(J)I", &[JValue::Long(unix)])?
-                .i()
+            env.call_method(
+                activity,
+                jni_str!("utcOffsetSeconds"),
+                jni_sig!("(J)I"),
+                &[JValue::Long(unix)],
+            )?
+            .i()
         })
         .unwrap_or(0)
     }
@@ -324,8 +331,8 @@ impl Picker for JniPicker {
                 let path = env.new_string(&path)?;
                 env.call_method(
                     activity,
-                    "freeBytes",
-                    "(Ljava/lang/String;)J",
+                    jni_str!("freeBytes"),
+                    jni_sig!("(Ljava/lang/String;)J"),
                     &[JValue::Object(&path)],
                 )?
                 .j()
@@ -338,7 +345,12 @@ impl Picker for JniPicker {
         let path = self
             .call(|env, activity| {
                 let path = env
-                    .call_method(activity, "externalStoragePath", "()Ljava/lang/String;", &[])?
+                    .call_method(
+                        activity,
+                        jni_str!("externalStoragePath"),
+                        jni_sig!("()Ljava/lang/String;"),
+                        &[],
+                    )?
                     .l()?;
                 Self::string_result(env, path)
             })
@@ -350,7 +362,12 @@ impl Picker for JniPicker {
 
     fn open_all_files_settings(&self) {
         if let Err(error) = self.call(|env, activity| {
-            env.call_method(activity, "openAllFilesSettings", "()V", &[])?;
+            env.call_method(
+                activity,
+                jni_str!("openAllFilesSettings"),
+                jni_sig!("()V"),
+                &[],
+            )?;
             Ok(())
         }) {
             log::error!("the All files access page did not open: {error}");
@@ -365,8 +382,8 @@ impl Documents for JniPicker {
             let listing = env
                 .call_method(
                     activity,
-                    "listTree",
-                    "(Ljava/lang/String;)Ljava/lang/String;",
+                    jni_str!("listTree"),
+                    jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
                     &[JValue::Object(&uri)],
                 )?
                 .l()?;
@@ -380,8 +397,8 @@ impl Documents for JniPicker {
             let (tree, id) = (env.new_string(tree_uri)?, env.new_string(id)?);
             env.call_method(
                 activity,
-                "openTreeDocument",
-                "(Ljava/lang/String;Ljava/lang/String;)I",
+                jni_str!("openTreeDocument"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;)I"),
                 &[JValue::Object(&tree), JValue::Object(&id)],
             )?
             .i()
@@ -396,8 +413,8 @@ impl Documents for JniPicker {
             let uri = env.new_string(uri)?;
             env.call_method(
                 activity,
-                "openDocument",
-                "(Ljava/lang/String;)I",
+                jni_str!("openDocument"),
+                jni_sig!("(Ljava/lang/String;)I"),
                 &[JValue::Object(&uri)],
             )?
             .i()
