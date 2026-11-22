@@ -28,10 +28,19 @@ Technical breakdown of the `wolf-render` crate: pure CPU software rasterizer, 7-
 
 ## Pure-Rust CPU Rasterization Architecture
 
-`wolf-render` is deliberately designed as a **100% pure-Rust CPU software rasterizer**:
-- **Zero OS / GPU Driver Dependencies:** The crate contains no `wgpu`, DirectX, Vulkan, or OpenGL bindings. It compiles unconditionally to any target (`wasm32-unknown-unknown`, Android NDK, or headless Linux/Windows).
+`wolf-render` is built around a **pure-Rust CPU software rasterizer**, which stays the reference (the oracle) for every other way of drawing a frame:
+- **Zero OS / GPU Driver Dependencies by default:** without features the crate contains no `wgpu`, DirectX, Vulkan, or OpenGL bindings. It compiles to any target (`wasm32-unknown-unknown`, Android NDK, or headless Linux/Windows).
 - **Contiguous RGBA Framebuffer:** All drawing operations rasterize directly into `FrameBuffer`, wrapping a contiguous linear vector of 32-bit `Color` pixels (`pub pixels: Vec<Color>`).
-- **Decoupled GPU Presentation:** Presentation to screen surfaces (via `wgpu` texture upload or `softbuffer` blitting) is completely decoupled from `wolf-render` and handled by the outer frontend crates (`wolf-desktop`, `wolf-web`, `wolf-android`).
+- **Decoupled GPU Presentation:** Presentation to screen surfaces (via `wgpu` texture upload or `softbuffer` blitting) is handled by the outer frontend crates (`wolf-desktop`, `wolf-web`, `wolf-android`); `wolf-render` never opens a window or a surface.
+
+## Hardware Scene Rasterizer (`gpu` module)
+
+The `gpu` module draws the same scenes with the GPU. It is split in two:
+
+- **Always built (GPU-agnostic):** `gpu::DrawList` holds a frame as textured quads and full-screen effects in WOLF RPG's painter order, with the textures they read (keyed by `gpu::TextureKey` so each is uploaded to VRAM once). `gpu::scene::SceneQuads` fills it from the CPU renderer's own scene pieces (tile layers, characters, the stacked Ver 2 picture slots, panorama, fog, file pictures), through the very walks the CPU draws with, so both draw the same things in the same order. `gpu::atlas` packs textures into 2048 x 2048 pages with `etagere` (images of at least 1024 x 768 get a standalone texture), an RGBA atlas for tiles, sprites and pictures and a single-channel atlas for glyph and rule masks. The WGSL shaders live in `gpu::shaders` and are validated with `naga` by the unit tests.
+- **`gpu` feature:** `gpu::GpuRenderer` executes a `DrawList` with `wgpu` 30 into an offscreen `Rgba8Unorm` target (premultiplied alpha): one instanced draw call per run of quads sharing a blend and a texture page, the Command 150 blend modes as blend states, and the screen tone, flash, transitions (from frames captured in VRAM), rule wipes and map zoom as full-screen passes. `wolf-desktop` and `wolf-android` enable the feature; the presenters do not draw through it yet.
+
+The shaders read texels with `textureLoad` and compute in integers on the `0..=255` scale with the CPU's formulas (stretch quotients, bilinear taps and weights, brightness up to 510, opacity rounding, the effects' mixes). The offscreen parity tests render the same scenes on both and require axis-aligned quads within 2/255 per channel and the effects bit-exact; rotated and free-transform pictures interpolate their texel coordinates in `f32`, so a pixel exactly on a texel edge may differ (at most 0.5 % of the frame in the tests). Text and window pictures, message windows and zoomed scenes are not translated yet: they stay on the CPU.
 
 ## Multi-Layer Tilemaps and Software Autotiles
 

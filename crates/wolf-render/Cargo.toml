@@ -11,6 +11,10 @@ test-support = []
 # Byte accounting of the glyph caches and bitmap strike tables (`FontEngine::memory`), for the
 # host's memory report; off in release builds.
 mem-stats = []
+# The wgpu 30 scene renderer (`gpu::GpuRenderer`): pipelines, atlas pages in VRAM, the offscreen
+# target and its readback. Off by default, so the headless tools, the host and the web build keep
+# only the GPU-agnostic half of `gpu` (layouts, atlas packing, draw lists, WGSL sources).
+gpu = ["dep:wgpu", "dep:log"]
 
 [dependencies]
 wolf-core = { path = "../wolf-core" }
@@ -25,9 +29,15 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 thiserror = "2.0"
 # `Color` is plain old data: a pixel buffer is viewed as bytes without copying.
 bytemuck = { version = "1.25.2", features = ["derive", "extern_crate_alloc"] }
+# Shelf bin-packing of the GPU texture and glyph/mask atlas pages (Mozilla WebRender's).
+etagere = "0.3"
+wgpu = { version = "30.0.2", optional = true }
+log = { version = "0.4", optional = true }
 
 [dev-dependencies]
 pretty_assertions = "1.4"
+# Parses and validates the WGSL shaders without a GPU (the version wgpu 30 builds on).
+naga = { version = "30.0.2", features = ["wgsl-in"] }
 
 [lints]
 workspace = true

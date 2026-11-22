@@ -1,0 +1,122 @@
+//! A picture layer as GPU quads: the same order, placement and shape decisions as
+//! the CPU draw ([`PictureLayer::draw`], [`file_picture_shape`]), so a file picture lands where
+//! the CPU puts it, with the same cell, transform, filter and paint.
+
+use wolf_core::picture::{Picture, PictureSource};
+
+use super::blit::rotated_corners;
+use super::{FileShape, PictureLayer, PictureSlot, Placed, file_picture_shape};
+use crate::gpu::{DrawList, Filter, Paint, Quad, Shape, TextureKey};
+use crate::texture::Texture;
+
+impl<'a> PictureLayer<'a> {
+    /// Appends the pictures of `slot` to `list` as quads, in drawing order, for a `frame`-sized
+    /// target. `keys` names each file picture's texture for the atlas (by file name and load
+    /// generation, or [`TextureKey::of_texture`]).
+    ///
+    /// File pictures become quads: stretched and mirrored ones exact axis quads (bilinear when
+    /// [`Self::bilinear`] is set and the stretch changes the cell's size), rotated and
+    /// free-transform ones affine quads. Text and window pictures are not translated yet: their
+    /// IDs are returned, in drawing order, for the host to draw on the CPU (a layer texture).
+    pub fn gpu_quads(
+        &self,
+        list: &mut DrawList<'a>,
+        slot: PictureSlot,
+        frame: (u32, u32),
+        keys: &mut dyn FnMut(&str, &Texture) -> TextureKey,
+    ) -> Vec<i32> {
+        let mut left = Vec::new();
+        self.for_each_in_order(slot, |id, picture| {
+            if !self.file_quad(list, picture, frame, keys) {
+                left.push(id);
+            }
+        });
+        left
+    }
+
+    /// Appends `picture`'s quad when it is a file picture; `false` for a text or window picture.
+    fn file_quad(
+        &self,
+        list: &mut DrawList<'a>,
+        picture: &'a Picture,
+        frame: (u32, u32),
+        keys: &mut dyn FnMut(&str, &Texture) -> TextureKey,
+    ) -> bool {
+        let PictureSource::File(file) = &picture.source else {
+            return false;
+        };
+        let look = picture.effect_look();
+        let opacity = u8::try_from(look.opacity.clamp(0, 255)).unwrap_or(u8::MAX);
+        let Some(texture) = self.textures.get(file) else {
+            return true;
+        };
+        if opacity == 0 {
+            return true;
+        }
+        let placement = (self.scroll, self.origin, self.scale.max(1));
+        let placed = Placed::new(picture, &look, opacity, placement);
+        let Some(shape) = file_picture_shape(&placed, texture, frame, self.bilinear) else {
+            return true;
+        };
+        let texref = list.texture(keys(file, texture), texture);
+        let paint = Paint::picture(look.color, picture.effects.tint(), opacity, picture.blend);
+        let (cell, shape, filter) = match shape {
+            FileShape::Quad { cell, corners } => {
+                let corners = corners.map(|(x, y)| (x as f32, y as f32));
+                let affine = Shape::Affine {
+                    corners,
+                    clip: false,
+                };
+                (cell, affine, Filter::Nearest)
+            }
+            FileShape::Rotated { cell, turn } => {
+                let (sx, sy) = turn.scale;
+                if sx <= 0.0 || sy <= 0.0 {
+                    return true;
+                }
+                let corners = rotated_corners(cell, turn).map(to_f32);
+                (
+                    cell,
+                    Shape::Affine {
+                        corners,
+                        clip: true,
+                    },
+                    Filter::Nearest,
+                )
+            }
+            FileShape::Stretched {
+                cell,
+                at,
+                size,
+                flip,
+                bilinear,
+            } => {
+                let filter = if bilinear {
+                    Filter::Bilinear
+                } else {
+                    Filter::Nearest
+                };
+                (cell, Shape::Axis { at, size, flip }, filter)
+            }
+        };
+        list.push(Quad {
+            texture: texref,
+            cell,
+            shape,
+            filter,
+            paint,
+            mask_color: [0; 3],
+        });
+        true
+    }
+}
+
+/// A frame point the CPU computes in `f64`, as the vertex data's `f32` (frame coordinates are
+/// small, so only sub-pixel digits far below a texel are lost).
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "frame coordinates fit f32; the lost digits are far below a pixel"
+)]
+fn to_f32((x, y): (f64, f64)) -> (f32, f32) {
+    (x as f32, y as f32)
+}

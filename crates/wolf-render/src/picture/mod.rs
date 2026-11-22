@@ -42,6 +42,7 @@ use crate::texture::{Rect, Texture};
 
 mod blit;
 mod cache;
+mod gpu_quads;
 mod shape;
 #[cfg(test)]
 mod tests;

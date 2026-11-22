@@ -15,6 +15,9 @@
 //! - The map frame: [`scene`] ([`Scene`], [`render_scene`]) composites [`panorama`], [`tilemap`],
 //!   [`entity`] and [`sprite`] characters, [`fog`], and [`picture`] layers.
 //! - Screen effects: [`tone`], [`transition`] and [`zoom`].
+//! - Hardware rendering: [`gpu`] turns the same scene pieces into batched GPU
+//!   quads and full-screen effects; its `wgpu` renderer is behind the `gpu` feature, and the CPU
+//!   rasterizer stays the oracle it is tested against.
 //! - Text and windows: [`font_engine`] ([`FontEngine`]), [`bitmap_strike`], [`text_layout`]
 //!   ([`TextLayout`]) and [`dialog`] (message and choice windows).
 //! - Diagnostics: [`diagnostic_hud`] ([`DiagnosticHud`]), [`overlay`] and [`debug_overlay`], and
@@ -61,6 +64,7 @@ pub mod font;
 pub mod font_engine;
 pub mod font_face;
 pub mod framebuffer;
+pub mod gpu;
 pub mod overlay;
 pub mod panorama;
 pub mod picture;
