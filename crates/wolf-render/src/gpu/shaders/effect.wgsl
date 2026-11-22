@@ -161,7 +161,11 @@ fn mix_bilinear(t0: vec4<u32>, t1: vec4<u32>, t2: vec4<u32>, t3: vec4<u32>, w: v
 @fragment
 fn fs_zoom(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let at = pixel(position);
-    let size = vec2<i32>(textureDimensions(source));
+    // The scene's size when it fills only the top-left of the target (`c.yz`), else the target's.
+    var size = vec2<i32>(textureDimensions(source));
+    if params.c.y > 0 && params.c.z > 0 {
+        size = params.c.yz;
+    }
     let center = params.a.xy;
     let percent = max(params.a.z, 1);
     let outside = vec4<u32>(params.b);
@@ -181,12 +185,43 @@ fn fs_zoom(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     if column.w < 0 || row.w < 0 {
         return store(outside);
     }
+    // A layer (`c.x` set) holds premultiplied colors: its taps are mixed straight, as the CPU
+    // mixes its straight-alpha layer, and the mix premultiplied again.
+    let layer = params.c.x != 0;
     let mixed = mix_bilinear(
-        load(source, vec2<i32>(column.x, row.x)),
-        load(source, vec2<i32>(column.y, row.x)),
-        load(source, vec2<i32>(column.x, row.y)),
-        load(source, vec2<i32>(column.y, row.y)),
+        straight(load(source, vec2<i32>(column.x, row.x)), layer),
+        straight(load(source, vec2<i32>(column.y, row.x)), layer),
+        straight(load(source, vec2<i32>(column.x, row.y)), layer),
+        straight(load(source, vec2<i32>(column.y, row.y)), layer),
         vec2<u32>(u32(column.z), u32(row.z)),
     );
+    if layer {
+        return store(premultiplied(mixed));
+    }
     return store(mixed);
+}
+
+// A premultiplied color made straight (Color::unpremultiplied) when `layer`, else as it is.
+fn straight(color: vec4<u32>, layer: bool) -> vec4<u32> {
+    if !layer || color.a == 255u {
+        return color;
+    }
+    if color.a == 0u {
+        return vec4<u32>(0u);
+    }
+    let rgb = min((color.rgb * 255u + vec3<u32>(color.a / 2u)) / vec3<u32>(color.a), vec3<u32>(255u));
+    return vec4<u32>(rgb, color.a);
+}
+
+// A straight color premultiplied (Color::premultiplied).
+fn premultiplied(color: vec4<u32>) -> vec4<u32> {
+    return vec4<u32>((color.rgb * color.a + vec3<u32>(127u)) / vec3<u32>(255u), color.a);
+}
+
+// FrameBuffer::upscale_into: pixel (x, y) of the target is pixel (x / a.x, y / a.x) of the source,
+// passed through untouched.
+@fragment
+fn fs_upscale(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let factor = max(params.a.x, 1);
+    return textureLoad(source, pixel(position) / vec2<i32>(factor), 0);
 }

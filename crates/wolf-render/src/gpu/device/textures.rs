@@ -44,6 +44,12 @@ impl Surface {
     pub(super) fn size(&self) -> (u32, u32) {
         (self.texture.width(), self.texture.height())
     }
+
+    /// Bytes the texture holds at `bytes_per_pixel`.
+    pub(super) fn bytes(&self, bytes_per_pixel: u32) -> u64 {
+        let (width, height) = self.size();
+        u64::from(width) * u64::from(height) * u64::from(bytes_per_pixel)
+    }
 }
 
 /// One atlas in VRAM.
@@ -56,6 +62,10 @@ pub(super) struct AtlasTextures {
     standalone: Vec<Option<Surface>>,
     /// Bumped whenever a standalone texture is replaced, so cached bind groups are rebuilt.
     pub(super) generation: u64,
+    /// Textures uploaded since the renderer last reset the count (once per frame).
+    pub(super) uploads: u32,
+    /// Bytes those uploads wrote.
+    pub(super) upload_bytes: u64,
 }
 
 /// Where a resolved texture is: what to bind and its top-left there.
@@ -80,6 +90,8 @@ impl AtlasTextures {
             pages: Vec::new(),
             standalone: Vec::new(),
             generation: 0,
+            uploads: 0,
+            upload_bytes: 0,
         }
     }
 
@@ -126,6 +138,8 @@ impl AtlasTextures {
         if placed.fresh {
             let target = target?;
             write(queue, target, origin, size, (bytes, self.bytes_per_pixel));
+            self.uploads = self.uploads.saturating_add(1);
+            self.upload_bytes = self.upload_bytes.saturating_add(needed);
         }
         Some(Resident { binding, origin })
     }
@@ -140,6 +154,40 @@ impl AtlasTextures {
                 .and_then(Option::as_ref)
                 .map(|s| &s.view),
         }
+    }
+
+    /// Forgets the textures the last frame did not draw and gives their VRAM back: the empty
+    /// trailing pages and the free standalone textures. Returns how many textures went.
+    pub(super) fn trim(&mut self) -> usize {
+        let evicted = self.atlas.evict_unused();
+        let pages = self.atlas.page_count() as usize;
+        let mut changed = self.pages.len() > pages;
+        self.pages.truncate(pages);
+        for (slot, surface) in self.standalone.iter_mut().enumerate() {
+            if surface.is_some() && !self.atlas.standalone_in_use(slot) {
+                *surface = None;
+                changed = true;
+            }
+        }
+        if changed || evicted > 0 {
+            self.generation += 1;
+        }
+        evicted
+    }
+
+    /// Bytes of VRAM the pages and standalone textures hold.
+    pub(super) fn vram_bytes(&self) -> u64 {
+        self.pages
+            .iter()
+            .chain(self.standalone.iter().flatten())
+            .map(|surface| surface.bytes(self.bytes_per_pixel))
+            .sum()
+    }
+
+    /// Standalone textures allocated.
+    pub(super) fn standalone_count(&self) -> u32 {
+        let count = self.standalone.iter().flatten().count();
+        u32::try_from(count).unwrap_or(u32::MAX)
     }
 
     fn usage() -> wgpu::TextureUsages {

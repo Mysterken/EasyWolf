@@ -27,7 +27,7 @@ use crate::test_support::{bitmap_fonts, test_map, test_tileset};
 use crate::texture::Texture;
 
 const TILE: u32 = 16;
-const FRAME: (u32, u32) = (160, 128);
+pub(super) const FRAME: (u32, u32) = (160, 128);
 const CLEAR: Color = Color::rgb(12, 34, 56);
 
 fn tileset() -> wolf_parsers::WolfTileSet {
@@ -61,7 +61,7 @@ fn entity<'a>(sheet: &'a Texture, (x, y): (f32, f32)) -> RenderEntity<'a> {
     }
 }
 
-struct Assets {
+pub(super) struct Assets {
     tiles: Texture,
     autotiles: Vec<Option<Texture>>,
     sheet: Texture,
@@ -72,7 +72,7 @@ struct Assets {
     tileset: wolf_parsers::WolfTileSet,
 }
 
-fn assets() -> Assets {
+pub(super) fn assets() -> Assets {
     let ground: Vec<u32> = (0..10 * 8)
         .map(|i| [0, 1, 3, 2 * AUTOTILE_ID_BASE + 1234][i % 4])
         .collect();
@@ -104,7 +104,7 @@ fn assets() -> Assets {
     }
 }
 
-fn entities(assets: &Assets) -> Vec<RenderEntity<'_>> {
+pub(super) fn entities(assets: &Assets) -> Vec<RenderEntity<'_>> {
     let mut walker = entity(&assets.sheet, (2.0, 3.0));
     walker.shadow = Some(Shadow {
         texture: &assets.shadow,
@@ -122,7 +122,7 @@ fn entities(assets: &Assets) -> Vec<RenderEntity<'_>> {
     vec![walker, bushed, tinted, tile]
 }
 
-fn scene<'a>(assets: &'a Assets, entities: &'a [RenderEntity<'a>]) -> Scene<'a> {
+pub(super) fn scene<'a>(assets: &'a Assets, entities: &'a [RenderEntity<'a>]) -> Scene<'a> {
     Scene {
         tilemap: crate::tilemap::TileMapView {
             map: &assets.map,
@@ -147,7 +147,7 @@ fn scene<'a>(assets: &'a Assets, entities: &'a [RenderEntity<'a>]) -> Scene<'a> 
     }
 }
 
-fn camera() -> Camera2D {
+pub(super) fn camera() -> Camera2D {
     let mut camera = Camera2D::new(FRAME.0, FRAME.1);
     camera.x = 9.0;
     camera.y = -5.0;

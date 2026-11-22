@@ -26,6 +26,7 @@ mod key;
 pub mod layout;
 pub mod scene;
 pub mod shaders;
+mod stats;
 
 #[cfg(feature = "gpu")]
 mod device;
@@ -36,4 +37,5 @@ pub use device::{GpuRenderer, TARGET_FORMAT, block_on, headless_device};
 pub use draw_list::{
     CaptureSlot, Command, DrawList, Effect, Filter, Paint, Quad, Shape, Source, TexRef, rule_mask,
 };
-pub use key::TextureKey;
+pub use key::{KeyCache, TextureKey};
+pub use stats::{CpuFallback, GpuFrameStats, GpuHud};

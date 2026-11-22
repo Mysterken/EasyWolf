@@ -23,6 +23,50 @@ pub struct PerfStats {
     pub memory: Option<MemoryStats>,
     /// Where the last frame's time went, phase by phase; `None` where the host has no clock.
     pub phases: Option<PhaseTimes>,
+    /// What the hardware scene rasterizer drew; `None` while frames are drawn on the CPU only.
+    pub gpu: Option<crate::gpu::GpuHud>,
+}
+
+/// `GPU: 12 calls 840 quads 2 fx | up 1 (4K) | pages 1+0 std 1 res 42 | VRAM 18.2M | 900/3`,
+/// or, for a frame the CPU drew instead, `GPU: CPU fallback (map zoom) | 900/3`.
+pub(super) fn gpu_line(hud: crate::gpu::GpuHud) -> Line {
+    let frames = format!("{}/{}", hud.gpu_frames, hud.cpu_frames);
+    if let Some(fallback) = hud.fallback {
+        return vec![
+            Span::new(LABEL, "GPU: "),
+            Span::new(CAUTION, format!("CPU fallback ({})", fallback.label())),
+            Span::new(LABEL, " | GPU/CPU frames "),
+            Span::new(VALUE, frames),
+        ];
+    }
+    let stats = hud.stats;
+    #[allow(clippy::cast_precision_loss)]
+    let vram_mib = stats.vram_bytes as f64 / (1024.0 * 1024.0);
+    let upload_kib = stats.upload_bytes.div_ceil(1024);
+    vec![
+        Span::new(LABEL, "GPU: "),
+        Span::new(
+            VALUE,
+            format!(
+                "{} calls {} quads {} fx",
+                stats.draw_calls, stats.instances, stats.effects
+            ),
+        ),
+        Span::new(LABEL, " | up "),
+        Span::new(VALUE, format!("{} ({upload_kib}K)", stats.uploads)),
+        Span::new(LABEL, " | pages "),
+        Span::new(
+            VALUE,
+            format!(
+                "{}+{} std {} res {}",
+                stats.color_pages, stats.mask_pages, stats.standalone, stats.resident
+            ),
+        ),
+        Span::new(LABEL, " | VRAM "),
+        Span::new(VALUE, format!("{vram_mib:.1}M")),
+        Span::new(LABEL, " | GPU/CPU frames "),
+        Span::new(VALUE, frames),
+    ]
 }
 
 /// Where the last frame's time went, phase by phase, in microseconds, as the engine measures it

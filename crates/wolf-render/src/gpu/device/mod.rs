@@ -1,5 +1,6 @@
 //! `GpuRenderer`: executes a [`DrawList`] with `wgpu` 30 into an offscreen `Rgba8Unorm` target.
 
+mod captures;
 mod effects;
 mod headless;
 mod pipelines;
@@ -15,6 +16,7 @@ use crate::gpu::draw_list::{
     plan,
 };
 use crate::gpu::layout::{EFFECT_PARAMS_STRIDE, EffectParams, Globals, QuadInstance};
+use crate::gpu::stats::GpuFrameStats;
 
 pub use headless::{block_on, headless_device};
 pub use pipelines::TARGET_FORMAT;
@@ -42,6 +44,12 @@ pub struct GpuRenderer {
     groups_generation: (u64, u64),
     blank_color: Surface,
     blank_mask: Surface,
+    stats: GpuFrameStats,
+    budget: Option<u64>,
+    /// The transparent layer [`Effect::BeginLayer`] draws into, the size of the targets.
+    layer: Option<Surface>,
+    /// Whether the quads draw into [`Self::layer`] (between a layer's start and composite).
+    in_layer: bool,
 }
 
 impl std::fmt::Debug for GpuRenderer {
@@ -123,6 +131,10 @@ impl GpuRenderer {
             captures: HashMap::new(),
             texture_groups: HashMap::new(),
             groups_generation: (0, 0),
+            stats: GpuFrameStats::default(),
+            budget: None,
+            layer: None,
+            in_layer: false,
         }
     }
 
@@ -151,6 +163,13 @@ impl GpuRenderer {
             });
         self.encode(&mut encoder, list, (&steps, &rules));
         self.queue.submit([encoder.finish()]);
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let draws = steps
+            .iter()
+            .filter(|step| matches!(step, Step::Draw { .. }))
+            .count();
+        let effects = steps.len() - draws;
+        self.finish_stats((count(draws), count(quads.len()), count(effects)));
     }
 
     /// The last rendered frame (premultiplied alpha, [`TARGET_FORMAT`]).
@@ -265,7 +284,11 @@ impl GpuRenderer {
             .iter()
             .enumerate()
             .filter_map(|(index, command)| match command {
-                Command::Effect(effect) => Some(effects::params(effect, rules.get(&index))),
+                Command::Effect(effect) => Some(effects::params(
+                    effect,
+                    rules.get(&index),
+                    list.scene_size(),
+                )),
                 Command::Quad(_) => None,
             })
             .collect();
@@ -287,6 +310,7 @@ impl GpuRenderer {
         (steps, rules): (&[Step], &HashMap<usize, RuleSource>),
     ) {
         self.current = 0;
+        self.in_layer = false;
         let mut clear = Some(list.clear_color());
         let mut effect_slot = 0;
         let mut at = 0;
@@ -320,7 +344,12 @@ impl GpuRenderer {
     /// One render pass on the current target drawing the draw steps `steps`, cleared to `clear`
     /// first when given.
     fn draw_pass(&self, encoder: &mut wgpu::CommandEncoder, steps: &[Step], clear: Option<Color>) {
-        let Some(target) = self.targets.get(self.current) else {
+        let target = if self.in_layer {
+            self.layer.as_ref()
+        } else {
+            self.targets.get(self.current)
+        };
+        let Some(target) = target else {
             return;
         };
         let load = clear.map_or(wgpu::LoadOp::Load, |c| {
@@ -397,9 +426,14 @@ impl GpuRenderer {
         effect: &Effect,
         (offset, rule): (u64, Option<&RuleSource>),
     ) {
-        if let Effect::Capture(slot) = *effect {
-            self.capture(encoder, slot);
-            return;
+        match *effect {
+            Effect::Capture(slot) => return self.capture(encoder, slot),
+            Effect::BeginLayer => return self.begin_layer(encoder),
+            Effect::CompositeLayer { .. } => return self.composite_layer(encoder, offset),
+            _ => {}
+        }
+        if self.in_layer {
+            log::warn!("{effect:?} inside a layer runs on the frame");
         }
         let frozen = match *effect {
             Effect::Transition { frozen, .. } | Effect::RuleTransition { frozen, .. } => {
@@ -419,7 +453,56 @@ impl GpuRenderer {
             .unwrap_or(&self.blank_mask.view);
         let source = &self.targets[self.current].view;
         let next = 1 - self.current;
-        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = self.effect_group(source, frozen, mask);
+        let pipeline = effects::pipeline(&self.pipelines.effects, effect);
+        {
+            let load = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+            let mut pass = begin_pass(encoder, &self.targets[next].view, load, "gpu effect");
+            pass.set_pipeline(pipeline);
+            let dynamic = u32::try_from(offset).unwrap_or(0);
+            pass.set_bind_group(0, &group, &[dynamic]);
+            pass.draw(0..3, 0..1);
+        }
+        self.current = next;
+    }
+
+    /// Clears the layer (made anew at the targets' size when needed) and draws into it.
+    fn begin_layer(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let size = self.targets[self.current].size();
+        if self.layer.as_ref().is_none_or(|layer| layer.size() != size) {
+            let layer = Surface::new(&self.device, "gpu layer", TARGET_FORMAT, size, TARGET_USAGE);
+            self.layer = Some(layer);
+        }
+        if let Some(layer) = &self.layer {
+            let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+            drop(begin_pass(encoder, &layer.view, clear, "gpu layer clear"));
+        }
+        self.in_layer = true;
+    }
+
+    /// Zooms the layer and composites it over the frame, which the quads draw into again.
+    fn composite_layer(&mut self, encoder: &mut wgpu::CommandEncoder, offset: u64) {
+        self.in_layer = false;
+        let Some(layer) = &self.layer else {
+            return;
+        };
+        let group = self.effect_group(&layer.view, &self.blank_color.view, &self.blank_mask.view);
+        let target = &self.targets[self.current].view;
+        let mut pass = begin_pass(encoder, target, wgpu::LoadOp::Load, "gpu layer composite");
+        pass.set_pipeline(&self.pipelines.effects.zoom_over);
+        let dynamic = u32::try_from(offset).unwrap_or(0);
+        pass.set_bind_group(0, &group, &[dynamic]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// The bind group of an effect reading `source`, `frozen` and `mask`.
+    fn effect_group(
+        &self,
+        source: &wgpu::TextureView,
+        frozen: &wgpu::TextureView,
+        mask: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("gpu effect"),
             layout: &self.pipelines.effect_layout,
             entries: &[
@@ -444,32 +527,15 @@ impl GpuRenderer {
                     resource: wgpu::BindingResource::TextureView(mask),
                 },
             ],
-        });
-        let pipeline = effects::pipeline(&self.pipelines.effects, effect);
-        {
-            let load = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
-            let mut pass = begin_pass(encoder, &self.targets[next].view, load, "gpu effect");
-            pass.set_pipeline(pipeline);
-            let dynamic = u32::try_from(offset).unwrap_or(0);
-            pass.set_bind_group(0, &group, &[dynamic]);
-            pass.draw(0..3, 0..1);
-        }
-        self.current = next;
+        })
     }
 
     fn capture(&mut self, encoder: &mut wgpu::CommandEncoder, slot: CaptureSlot) {
-        let target = &self.targets[self.current];
-        let size = target.size();
-        let stale = self
-            .captures
-            .get(&slot)
-            .is_none_or(|capture| capture.size() != size);
-        if stale {
-            let label = format!("gpu capture {}", slot.0);
-            let capture = Surface::new(&self.device, &label, TARGET_FORMAT, size, TARGET_USAGE);
-            self.captures.insert(slot, capture);
-        }
-        let Some(capture) = self.captures.get(&slot) else {
+        let size = self.targets[self.current].size();
+        self.capture_surface(slot, size);
+        let (Some(target), Some(capture)) =
+            (self.targets.get(self.current), self.captures.get(&slot))
+        else {
             return;
         };
         encoder.copy_texture_to_texture(
@@ -541,3 +607,6 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 mod scene_tests;
+
+#[cfg(test)]
+mod frame_tests;

@@ -678,6 +678,49 @@ pub(super) fn fit_width(fonts: &FontEngine, text: &str, width: u32, size: i32) -
         .collect()
 }
 
+/// The cursor alone of [`render_choices_with_images`]' window, drawn as that function draws it
+/// (the skin's cursor image, its frame, opacity and blend) and nothing else; nothing without a
+/// cursor image (the highlight is plain source-over) or when the cursor is hidden. The GPU
+/// frames draw an additive cursor apart from the rest of the window, whose source-over layer
+/// cannot carry it.
+pub fn render_choice_cursor(
+    dest: &mut FrameBuffer,
+    (options, images): (&[String], &[Vec<ChoiceImage>]),
+    cursor: usize,
+    placement: ChoicePlacement,
+    style: WindowStyle<'_>,
+    look: ChoiceLook,
+) {
+    let Some(image) = style.skin.cursor.as_ref().filter(|_| look.cursor_shown) else {
+        return;
+    };
+    let widths = choice_image_widths(images, style);
+    let Some(layout) = ChoiceLayout::scaled_with_images(
+        style.fonts,
+        (dest.width, dest.height),
+        options,
+        &widths,
+        cursor,
+        placement,
+        style.scale,
+    ) else {
+        return;
+    };
+    let Some(row) = cursor
+        .checked_sub(layout.first)
+        .filter(|&row| row < layout.rows.len())
+    else {
+        return;
+    };
+    draw_cursor(
+        dest,
+        image,
+        style.skin.cursor_frames,
+        layout.cursor_box(row),
+        (look.cursor, style.scale),
+    );
+}
+
 /// Draws frame `look.frame` of the cursor `image` (`frames` frames
 /// stacked) as a window over `row_box`.
 pub(super) fn draw_cursor(

@@ -209,6 +209,32 @@ impl ShelfAtlas {
         }
     }
 
+    /// Forgets every texture the current frame did not draw, then the empty pages past the last
+    /// page still holding one: memory pressure, or a VRAM budget exceeded. Returns how many
+    /// textures went.
+    pub fn evict_unused(&mut self) -> usize {
+        let frame = self.frame;
+        let stale: Vec<TextureKey> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.last_used < frame)
+            .map(|(&key, _)| key)
+            .collect();
+        for &key in &stale {
+            self.remove(key);
+        }
+        while self.pages.last().is_some_and(AtlasAllocator::is_empty) {
+            self.pages.pop();
+        }
+        stale.len()
+    }
+
+    /// Whether standalone slot `slot` holds a texture.
+    #[must_use]
+    pub fn standalone_in_use(&self, slot: usize) -> bool {
+        self.standalone.get(slot).is_some_and(Option::is_some)
+    }
+
     fn is_standalone(&self, (width, height): (u32, u32)) -> bool {
         let (min_w, min_h) = self.config.standalone_min;
         let page = self.config.page_size;
@@ -361,6 +387,25 @@ mod tests {
             }
         }
         assert!(boxes.iter().all(|&(_, x, y)| x + 20 <= 64 && y + 12 <= 64));
+    }
+
+    #[test]
+    fn evicting_unused_textures_keeps_the_frames_own_and_drops_empty_pages() {
+        let mut atlas = small();
+        atlas.begin_frame();
+        atlas.place(TextureKey(1), (16, 16)).unwrap();
+        atlas.place(TextureKey(2), (16, 16)).unwrap();
+        atlas.place(TextureKey(3), (48, 48)).unwrap();
+        atlas.begin_frame();
+        atlas.place(TextureKey(2), (16, 16)).unwrap();
+        assert_eq!(atlas.evict_unused(), 2);
+        assert_eq!(atlas.len(), 1);
+        assert_eq!(atlas.page_count(), 1, "key 2 still holds the page");
+        assert!(!atlas.standalone_in_use(0));
+        atlas.begin_frame();
+        assert_eq!(atlas.evict_unused(), 1);
+        assert!(atlas.is_empty());
+        assert_eq!(atlas.page_count(), 0);
     }
 
     #[test]

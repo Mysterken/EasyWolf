@@ -35,7 +35,7 @@ impl<'a> PictureLayer<'a> {
     }
 
     /// Appends `picture`'s quad when it is a file picture; `false` for a text or window picture.
-    fn file_quad(
+    pub(super) fn file_quad(
         &self,
         list: &mut DrawList<'a>,
         picture: &'a Picture,

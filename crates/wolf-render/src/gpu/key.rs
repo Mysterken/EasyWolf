@@ -1,6 +1,8 @@
 //! [`TextureKey`]: what the GPU atlases know a texture by, so a texture is uploaded to VRAM once
 //! and reused by every later frame that draws it.
 
+use std::collections::HashMap;
+
 use crate::texture::Texture;
 
 /// The identity of a texture's pixels. Two textures with the same key must hold the same pixels:
@@ -57,6 +59,115 @@ impl TextureKey {
     }
 }
 
+/// How many pixels [`KeyCache`] reads to confirm that a texture it keyed before still holds the
+/// same pixels. A texture of at most this many pixels is read whole every frame.
+const CHECK_SAMPLES: usize = 4096;
+
+/// How many frames a texture no frame drew stays in a [`KeyCache`].
+const KEY_CACHE_FRAMES: u64 = 600;
+
+/// The content keys of a host's long-lived textures (tilesets, character sheets, pictures),
+/// computed once: [`TextureKey::of_texture`] reads every pixel, too much to repeat each frame
+/// for a tileset. A texture is found again by its address and its pixel buffer's, and
+/// confirmed by its size and a sample of its pixels (every pixel of a small texture), so a
+/// texture dropped and another allocated in its place is keyed anew.
+#[derive(Debug, Default)]
+pub struct KeyCache {
+    entries: HashMap<usize, CachedKey>,
+    frame: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CachedKey {
+    pixels: usize,
+    size: (u32, u32),
+    sample: u64,
+    key: TextureKey,
+    used: u64,
+}
+
+impl KeyCache {
+    /// An empty cache.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The content key of `texture`.
+    pub fn key(&mut self, texture: &Texture) -> TextureKey {
+        let address = std::ptr::from_ref(texture) as usize;
+        let pixels = texture.pixels.as_ptr() as usize;
+        let size = (texture.width, texture.height);
+        let sample = sample(texture);
+        let frame = self.frame;
+        if let Some(cached) = self.entries.get_mut(&address)
+            && cached.pixels == pixels
+            && cached.size == size
+            && cached.sample == sample
+        {
+            cached.used = frame;
+            return cached.key;
+        }
+        let key = TextureKey::of_texture(texture);
+        self.entries.insert(
+            address,
+            CachedKey {
+                pixels,
+                size,
+                sample,
+                key,
+                used: frame,
+            },
+        );
+        key
+    }
+
+    /// Ends a frame: the textures no frame keyed for a while are forgotten.
+    pub fn end_frame(&mut self) {
+        self.frame += 1;
+        let frame = self.frame;
+        self.entries
+            .retain(|_, cached| frame.saturating_sub(cached.used) < KEY_CACHE_FRAMES);
+    }
+
+    /// Textures keyed.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether no texture is keyed.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// A hash of `texture`'s size and of [`CHECK_SAMPLES`] of its pixels spread over it (all of them
+/// for a small texture).
+fn sample(texture: &Texture) -> u64 {
+    let pixels = &texture.pixels;
+    let mut hash = Fnv::new();
+    hash.write_u64(u64::from(texture.width) << 32 | u64::from(texture.height));
+    let word = |color: &crate::color::Color| u64::from(color.to_u32_rgba());
+    if pixels.len() <= CHECK_SAMPLES {
+        for pair in pixels.chunks(2) {
+            let high = pair.get(1).map_or(0, word);
+            hash.write_u64(word(&pair[0]) | high << 32);
+        }
+    } else {
+        // A stride coprime with most image widths, so the samples do not line up in columns.
+        let stride = pixels.len() / CHECK_SAMPLES;
+        for index in (0..CHECK_SAMPLES).map(|i| i * stride + (i % 7)) {
+            if let Some(color) = pixels.get(index) {
+                hash.write_u64(word(color));
+            }
+        }
+        hash.write_u64(pixels.last().map_or(0, word));
+    }
+    hash.0
+}
+
 /// FNV-1a over 64-bit words: plenty to tell a frame's textures apart, and dependency-free.
 struct Fnv(u64);
 
@@ -104,5 +215,31 @@ mod tests {
         assert_eq!(TextureKey::stable(0x7F, u32::MAX, u32::MAX).0 & CONTENT, 0);
         assert_ne!(TextureKey::stable(1, 2, 3), TextureKey::stable(1, 2, 4));
         assert_ne!(TextureKey::stable(1, 2, 3), TextureKey::stable(2, 2, 3));
+    }
+
+    #[test]
+    fn the_key_cache_keys_by_content_and_notices_a_changed_texture() {
+        let mut cache = KeyCache::new();
+        let mut texture =
+            Texture::from_rgba(2, 1, vec![Color::rgb(1, 2, 3), Color::WHITE]).unwrap();
+        let first = cache.key(&texture);
+        assert_eq!(first, TextureKey::of_texture(&texture));
+        assert_eq!(cache.key(&texture), first);
+        texture.pixels[1] = Color::BLACK;
+        let changed = cache.key(&texture);
+        assert_ne!(changed, first);
+        assert_eq!(changed, TextureKey::of_texture(&texture));
+        assert_eq!(cache.len(), 1);
+    }
+
+    #[test]
+    fn the_key_cache_samples_large_textures_and_forgets_idle_ones() {
+        let mut cache = KeyCache::new();
+        let big = Texture::from_rgba(128, 64, vec![Color::rgb(9, 9, 9); 128 * 64]).unwrap();
+        assert_eq!(cache.key(&big), TextureKey::of_texture(&big));
+        for _ in 0..KEY_CACHE_FRAMES {
+            cache.end_frame();
+        }
+        assert!(cache.is_empty());
     }
 }

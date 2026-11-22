@@ -1,0 +1,435 @@
+//! Offscreen parity tests of the frame pieces a host assembles: the UI
+//! scale's upscale, capture slots loaded from and read back to the CPU, VRAM trimming and the
+//! frame's figures, the legacy picture order, and text and window pictures drawn on the CPU
+//! (baked) between file pictures. They run on any adapter, a software one included, and skip
+//! without one.
+
+use std::collections::HashMap;
+
+use wolf_core::picture::{
+    BlendMode, PictureAction, PictureChange, PictureCommand, PictureSource, Pictures,
+};
+use wolf_core::text_codes::expand;
+
+use super::tests::{assert_close, patterned, renderer};
+use super::*;
+use crate::gpu::draw_list::Paint;
+use crate::gpu::key::TextureKey;
+use crate::gpu::scene::SceneQuads;
+use crate::gpu::stats::CpuFallback;
+use crate::picture::{InlineImages, PictureBakes, PictureLayer, PictureOrder, PictureSlot};
+use crate::test_support::bitmap_fonts;
+use crate::texture::{Rect, Texture};
+
+const FRAME: (u32, u32) = (120, 90);
+const CLEAR: Color = Color::rgb(30, 60, 90);
+
+fn rendered(gpu: &mut GpuRenderer, list: &DrawList<'_>, size: (u32, u32)) -> FrameBuffer {
+    gpu.render(list, size);
+    gpu.read_back().expect("a frame")
+}
+
+#[test]
+fn the_ui_scale_upscale_matches_the_cpu_exactly() {
+    let Some(mut gpu) = renderer() else { return };
+    let texture = patterned(30, 20, 5);
+    let whole = Rect::new(0, 0, 30, 20);
+    let mut list = DrawList::new(CLEAR);
+    let texref = list.texture_by_content(&texture);
+    list.blit(texref, whole, (7, 9), Paint::PLAIN);
+    let nominal = rendered(&mut gpu, &list, FRAME);
+    let mut enlarged = FrameBuffer::default();
+    nominal.upscale_into(3, &mut enlarged);
+    list.effect(Effect::Upscale(3));
+    let size = (FRAME.0 * 3, FRAME.1 * 3);
+    assert_close(&rendered(&mut gpu, &list, size), &enlarged, 0);
+}
+
+#[test]
+fn a_frame_loaded_into_a_capture_reads_back_and_shows_through_a_transition() {
+    let Some(mut gpu) = renderer() else { return };
+    let mut frozen = FrameBuffer::new(FRAME.0, FRAME.1);
+    frozen.clear(Color::rgb(200, 10, 40));
+    patterned(16, 16, 9).blit_rect(&mut frozen, 50, 30, Rect::new(0, 0, 16, 16));
+    let slot = CaptureSlot(3);
+    gpu.load_capture(slot, &frozen);
+    assert!(gpu.has_capture(slot));
+    assert_close(&gpu.read_capture(slot).unwrap(), &frozen, 0);
+    // At full strength the transition shows the frozen frame as it is.
+    let mut list = DrawList::new(CLEAR);
+    list.effect(Effect::Transition {
+        frozen: slot,
+        alpha: 255,
+    });
+    assert_close(&rendered(&mut gpu, &list, FRAME), &frozen, 0);
+    gpu.drop_capture(slot);
+    assert!(!gpu.has_capture(slot));
+}
+
+#[test]
+fn the_frame_figures_count_draws_uploads_and_vram() {
+    let Some(mut gpu) = renderer() else { return };
+    let (a, b) = (patterned(8, 8, 1), patterned(8, 8, 2));
+    let whole = Rect::new(0, 0, 8, 8);
+    let mut list = DrawList::new(CLEAR);
+    let first = list.texture_by_content(&a);
+    let second = list.texture_by_content(&b);
+    list.blit(first, whole, (0, 0), Paint::PLAIN);
+    list.blit(second, whole, (10, 0), Paint::PLAIN);
+    list.effect(Effect::Tone([10, 0, -10]));
+    list.blit(first, whole, (20, 0), Paint::with_opacity(100));
+    gpu.render(&list, FRAME);
+    let stats = gpu.stats();
+    assert_eq!((stats.instances, stats.effects), (3, 1));
+    assert_eq!(
+        stats.draw_calls, 2,
+        "the tone splits the frame in two passes"
+    );
+    assert_eq!((stats.uploads, stats.upload_bytes), (2, 2 * 8 * 8 * 4));
+    assert_eq!((stats.color_pages, stats.resident), (1, 2));
+    assert!(stats.vram_bytes >= 2048 * 2048 * 4);
+    gpu.render(&list, FRAME);
+    assert_eq!(
+        gpu.stats().uploads,
+        0,
+        "resident textures are not uploaded again"
+    );
+}
+
+#[test]
+fn trimming_and_the_budget_give_back_what_the_last_frame_did_not_draw() {
+    let Some(mut gpu) = renderer() else { return };
+    let (a, b) = (patterned(8, 8, 1), patterned(8, 8, 2));
+    fn frame_of(texture: &Texture) -> DrawList<'_> {
+        let mut list = DrawList::new(CLEAR);
+        let texref = list.texture_by_content(texture);
+        list.blit(texref, Rect::new(0, 0, 8, 8), (0, 0), Paint::PLAIN);
+        list
+    }
+    gpu.render(&frame_of(&a), FRAME);
+    gpu.render(&frame_of(&b), FRAME);
+    assert_eq!(gpu.resident(), (2, 0));
+    assert_eq!(gpu.trim(), 1);
+    assert_eq!(gpu.resident(), (1, 0));
+    // A budget below one page evicts after every frame what that frame did not draw.
+    gpu.set_budget(Some(1));
+    gpu.render(&frame_of(&a), FRAME);
+    assert_eq!(gpu.resident(), (1, 0));
+    assert_eq!(gpu.budget(), Some(1));
+}
+
+fn show(pictures: &mut Pictures, id: i32, source: PictureSource, change: PictureChange) {
+    pictures.apply(PictureCommand {
+        ids: (id, id),
+        delay: 0,
+        action: PictureAction::Show { source, change },
+    });
+}
+
+fn at(x: i32, y: i32) -> PictureChange {
+    PictureChange {
+        x: Some(x),
+        y: Some(y),
+        ..PictureChange::default()
+    }
+}
+
+fn file(name: &str) -> PictureSource {
+    PictureSource::File(name.to_owned())
+}
+
+fn text(raw: &str) -> PictureSource {
+    PictureSource::Text(expand(raw, |_, _| None))
+}
+
+/// File, text and window pictures interleaved over the scene slots and the screen.
+fn mixed_pictures() -> Pictures {
+    let mut pictures = Pictures::default();
+    show(&mut pictures, 1, file("a"), at(4, 4));
+    show(&mut pictures, 2, text("Hello"), at(10, 12));
+    let window = PictureSource::Window {
+        file: "skin".to_owned(),
+        width: 50,
+        height: 30,
+    };
+    let faded = PictureChange {
+        opacity: Some(170),
+        ..at(30, 40)
+    };
+    show(&mut pictures, 3, window, faded);
+    show(&mut pictures, 4, file("a"), at(40, 44));
+    let tinted_text = PictureChange {
+        opacity: Some(200),
+        color: Some([150, 80, 100]),
+        ..at(36, 50)
+    };
+    show(&mut pictures, 5, text("Wolf"), tinted_text);
+    show(&mut pictures, -3, text("map"), at(2, 70));
+    show(&mut pictures, 100_002, text("late"), at(70, 4));
+    pictures
+}
+
+fn picture_textures() -> HashMap<String, Texture> {
+    HashMap::from([
+        ("a".to_owned(), patterned(20, 16, 21)),
+        ("skin".to_owned(), patterned(24, 24, 7)),
+    ])
+}
+
+/// `pictures` drawn by the CPU and by the GPU (text and window pictures baked) over a
+/// patterned background, slot by slot: (gpu, cpu, bakes).
+fn draw_both_baked(
+    gpu: &mut GpuRenderer,
+    pictures: &Pictures,
+    bakes: &mut PictureBakes,
+) -> (FrameBuffer, FrameBuffer) {
+    let fonts = bitmap_fonts();
+    let textures = picture_textures();
+    let images = InlineImages::new();
+    let background = patterned(FRAME.0, FRAME.1, 3);
+    let layer = PictureLayer {
+        fonts: &fonts,
+        pictures,
+        textures: &textures,
+        images: &images,
+        scroll: (0, 0),
+        origin: (0, 0),
+        scale: 1,
+        order: PictureOrder::Legacy,
+        bilinear: false,
+        bilinear_cache: None,
+        text_cache: None,
+    };
+    let slots = [
+        PictureSlot::BehindGround,
+        PictureSlot::OverGround,
+        PictureSlot::AfterScene,
+        PictureSlot::AfterWindows,
+    ];
+    let whole = Rect::new(0, 0, FRAME.0, FRAME.1);
+    let mut cpu = FrameBuffer::new(FRAME.0, FRAME.1);
+    cpu.clear(CLEAR);
+    background.blit_rect(&mut cpu, 0, 0, whole);
+    for slot in slots {
+        layer.draw(&mut cpu, slot);
+        bakes
+            .prepare(&layer, slot, FRAME, 0)
+            .expect("normal blends");
+    }
+    let mut list = DrawList::new(CLEAR);
+    let texref = list.texture_by_content(&background);
+    list.blit(texref, whole, (0, 0), Paint::PLAIN);
+    let mut keys = |_: &str, texture: &Texture| TextureKey::of_texture(texture);
+    for slot in slots {
+        layer.gpu_quads_baked(&mut list, slot, FRAME, &mut keys, bakes);
+    }
+    (rendered(gpu, &list, FRAME), cpu)
+}
+
+#[test]
+fn baked_text_and_window_pictures_match_the_cpu_in_order() {
+    let Some(mut gpu) = renderer() else { return };
+    let mut bakes = PictureBakes::new();
+    let pictures = mixed_pictures();
+    let (on_gpu, on_cpu) = draw_both_baked(&mut gpu, &pictures, &mut bakes);
+    // Source-over is associative: the layer drawn apart lands within the rounding of two blends.
+    assert_close(&on_gpu, &on_cpu, 3);
+    let draws = bakes.draws();
+    assert_eq!(draws, 5, "four text pictures and the window");
+    // Unchanged pictures are not drawn again.
+    let (again, _) = draw_both_baked(&mut gpu, &pictures, &mut bakes);
+    assert_eq!(bakes.draws(), draws);
+    assert_close(&again, &on_cpu, 3);
+    for _ in 0..200 {
+        bakes.end_frame();
+    }
+    assert!(bakes.is_empty(), "idle bakes are let go");
+}
+
+#[test]
+fn a_text_picture_blended_other_than_normally_is_left_to_the_cpu() {
+    let fonts = bitmap_fonts();
+    let textures = picture_textures();
+    let images = InlineImages::new();
+    let mut pictures = Pictures::default();
+    let added = PictureChange {
+        blend: Some(BlendMode::Add),
+        ..at(0, 0)
+    };
+    show(&mut pictures, 1, text("Add"), added);
+    let layer = PictureLayer {
+        fonts: &fonts,
+        pictures: &pictures,
+        textures: &textures,
+        images: &images,
+        scroll: (0, 0),
+        origin: (0, 0),
+        scale: 1,
+        order: PictureOrder::Legacy,
+        bilinear: false,
+        bilinear_cache: None,
+        text_cache: None,
+    };
+    let mut bakes = PictureBakes::new();
+    assert_eq!(
+        bakes.prepare(&layer, PictureSlot::AfterScene, FRAME, 0),
+        Err(CpuFallback::PictureBlend)
+    );
+}
+
+#[test]
+fn a_legacy_scene_with_its_inset_pictures_matches_the_cpu() {
+    use crate::scene::{SceneInsets, render_scene_with};
+    let Some(mut gpu) = renderer() else { return };
+    let assets = super::scene_tests::assets();
+    let entities = super::scene_tests::entities(&assets);
+    let scene = super::scene_tests::scene(&assets, &entities);
+    let frame = super::scene_tests::FRAME;
+    let camera = super::scene_tests::camera();
+    let fonts = bitmap_fonts();
+    let textures = picture_textures();
+    let images = InlineImages::new();
+    let mut pictures = Pictures::default();
+    show(&mut pictures, -5, file("a"), at(12, 20));
+    show(&mut pictures, -100_004, file("a"), at(60, 30));
+    let layer = PictureLayer {
+        fonts: &fonts,
+        pictures: &pictures,
+        textures: &textures,
+        images: &images,
+        scroll: (0, 0),
+        origin: (0, 0),
+        scale: 1,
+        order: PictureOrder::Legacy,
+        bilinear: false,
+        bilinear_cache: None,
+        text_cache: None,
+    };
+    let mut cpu = FrameBuffer::new(frame.0, frame.1);
+    let mut behind = |dest: &mut FrameBuffer| layer.draw(dest, PictureSlot::BehindGround);
+    let mut over = |dest: &mut FrameBuffer| layer.draw(dest, PictureSlot::OverGround);
+    let mut insets = SceneInsets {
+        behind_ground: &mut behind,
+        over_ground: &mut over,
+        zoom: None,
+        bilinear_zoom: false,
+    };
+    let clear = Color::rgb(12, 34, 56);
+    render_scene_with(&mut cpu, &camera, &scene, clear, &mut insets);
+    let mut list = DrawList::new(clear);
+    let mut keys = TextureKey::of_texture;
+    SceneQuads::new(&mut list, &mut keys).legacy(&camera, &scene, frame, &mut |quads, slot| {
+        assert!(quads.pictures(&layer, slot, frame).is_empty());
+    });
+    assert_close(&rendered(&mut gpu, &list, frame), &cpu, 2);
+}
+
+/// The scene of the scene tests with pictures between its passes, zoomed in by `percent` around
+/// a point off center, in both picture orders, drawn by the CPU and the GPU: (gpu, cpu) pairs.
+fn zoomed_scenes(
+    gpu: &mut GpuRenderer,
+    percent: i32,
+    bilinear: bool,
+) -> Vec<(FrameBuffer, FrameBuffer)> {
+    use crate::gpu::scene::LayerZoom;
+    use crate::scene::{PictureStack, SceneInsets, render_scene_stacked, render_scene_with};
+    let assets = super::scene_tests::assets();
+    let entities = super::scene_tests::entities(&assets);
+    let scene = super::scene_tests::scene(&assets, &entities);
+    let frame = super::scene_tests::FRAME;
+    let camera = super::scene_tests::camera();
+    let clear = Color::rgb(12, 34, 56);
+    let fonts = bitmap_fonts();
+    let textures = picture_textures();
+    let images = InlineImages::new();
+    let mut pictures = Pictures::default();
+    for (id, x) in [
+        (-5, 12),
+        (-100_004, 60),
+        (7, 30),
+        (100_007, 80),
+        (200_007, 50),
+    ] {
+        show(&mut pictures, id, file("a"), at(x, 20));
+    }
+    let zoom = ((70, 50), percent);
+    let mut drawn = Vec::new();
+    for order in [PictureOrder::AfterScene, PictureOrder::Legacy] {
+        let layer = PictureLayer {
+            fonts: &fonts,
+            pictures: &pictures,
+            textures: &textures,
+            images: &images,
+            scroll: (0, 0),
+            origin: (0, 0),
+            scale: 1,
+            order,
+            bilinear: false,
+            bilinear_cache: None,
+            text_cache: None,
+        };
+        let mut cpu = FrameBuffer::new(frame.0, frame.1);
+        if order == PictureOrder::AfterScene {
+            let mut draw = |dest: &mut FrameBuffer, slot: PictureSlot| layer.draw(dest, slot);
+            let mut stack = PictureStack {
+                pictures: &mut draw,
+                zoom: Some(zoom),
+                bilinear_zoom: bilinear,
+            };
+            render_scene_stacked(&mut cpu, &camera, &scene, clear, &mut stack);
+        } else {
+            let mut behind = |dest: &mut FrameBuffer| layer.draw(dest, PictureSlot::BehindGround);
+            let mut over = |dest: &mut FrameBuffer| layer.draw(dest, PictureSlot::OverGround);
+            let mut insets = SceneInsets {
+                behind_ground: &mut behind,
+                over_ground: &mut over,
+                zoom: Some(zoom),
+                bilinear_zoom: bilinear,
+            };
+            render_scene_with(&mut cpu, &camera, &scene, clear, &mut insets);
+        }
+        let mut list = DrawList::new(clear);
+        let mut keys = TextureKey::of_texture;
+        let mut quads = SceneQuads::new(&mut list, &mut keys)
+            .zoomed_in(LayerZoom::zoom_in(Some(zoom), bilinear));
+        if order == PictureOrder::AfterScene {
+            quads.stacked(&camera, &scene, frame, &mut |quads, slot| {
+                assert!(quads.pictures(&layer, slot, frame).is_empty());
+            });
+        } else {
+            quads.legacy(&camera, &scene, frame, &mut |quads, slot| {
+                assert!(quads.pictures(&layer, slot, frame).is_empty());
+            });
+        }
+        drawn.push((rendered(gpu, &list, frame), cpu));
+    }
+    drawn
+}
+
+#[test]
+fn a_zoomed_in_scene_matches_the_cpu_in_both_orders() {
+    let Some(mut gpu) = renderer() else { return };
+    for (percent, bilinear) in [(150, false), (200, false), (130, true), (175, true)] {
+        for (on_gpu, on_cpu) in zoomed_scenes(&mut gpu, percent, bilinear) {
+            // Nearest zooms copy texels; the bilinear ones mix a premultiplied layer straight
+            // again, a rounding step the CPU's straight layer does not take.
+            assert_close(&on_gpu, &on_cpu, if bilinear { 3 } else { 2 });
+        }
+    }
+}
+
+#[test]
+fn no_layer_zoom_without_a_zoom_in() {
+    use crate::gpu::scene::LayerZoom;
+    assert_eq!(LayerZoom::zoom_in(None, false), None);
+    assert_eq!(LayerZoom::zoom_in(Some(((0, 0), 100)), false), None);
+    assert_eq!(LayerZoom::zoom_in(Some(((0, 0), 60)), true), None);
+    assert_eq!(
+        LayerZoom::zoom_in(Some(((5, 6), 150)), true),
+        Some(LayerZoom {
+            center: (5, 6),
+            percent: 150,
+            bilinear: true
+        })
+    );
+}
