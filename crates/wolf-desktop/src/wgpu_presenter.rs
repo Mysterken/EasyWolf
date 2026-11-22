@@ -17,6 +17,7 @@ use wolf_host::{
     VsyncMode,
 };
 use wolf_render::FrameBuffer;
+use wolf_render::gpu::GpuRenderer;
 
 use crate::options::{PacingOptions, PresentModeChoice, TickSource};
 use crate::overlay_pass::OverlayPass;
@@ -594,18 +595,7 @@ impl DisplayPass {
         if texels == 0 || frame.pixels.len() < texels {
             return false;
         }
-        if size != self.texture_size {
-            self.texture = Self::create_texture(device, size, self.texture_format);
-            self.bind_group = Self::create_bind_group(
-                device,
-                &self.layout,
-                &self.uniforms,
-                &self.texture,
-                &self.sampler,
-            );
-            self.texture_size = size;
-            self.uploaded = None;
-        }
+        self.fit_texture(device, size);
         let stamp = generation.map(|generation| (generation, size));
         if stamp.is_none() || stamp != self.uploaded {
             // `Color` is four RGBA bytes, so the frame's pixels are uploaded as they lie.
@@ -634,12 +624,67 @@ impl DisplayPass {
                 self.upload_count += 1;
             }
         }
+        self.place(queue, size, viewport);
+        true
+    }
+
+    /// [`Self::prepare_generation`] for a frame the scene renderer drew in VRAM (`frame`, the
+    /// renderer's output): `encoder` copies it into the frame texture, GPU to GPU, with no frame
+    /// on the CPU and no upload. The same `generation` already copied is not copied again.
+    fn prepare_gpu(
+        &mut self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        encoder: &mut wgpu::CommandEncoder,
+        (frame, generation): (&wgpu::Texture, u64),
+        viewport: (u32, u32),
+    ) -> bool {
+        let size = (frame.width(), frame.height());
+        if size.0 == 0 || size.1 == 0 {
+            return false;
+        }
+        self.fit_texture(device, size);
+        let stamp = Some((generation, size));
+        if stamp != self.uploaded {
+            // Same texel bytes: the frame texture differs at most by its sRGB view.
+            encoder.copy_texture_to_texture(
+                frame.as_image_copy(),
+                self.texture.as_image_copy(),
+                wgpu::Extent3d {
+                    width: size.0,
+                    height: size.1,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.uploaded = stamp;
+        }
+        self.place(queue, size, viewport);
+        true
+    }
+
+    /// Makes the frame texture `size` pixels (and its bind group) when it is not.
+    fn fit_texture(&mut self, device: &wgpu::Device, size: (u32, u32)) {
+        if size == self.texture_size {
+            return;
+        }
+        self.texture = Self::create_texture(device, size, self.texture_format);
+        self.bind_group = Self::create_bind_group(
+            device,
+            &self.layout,
+            &self.uniforms,
+            &self.texture,
+            &self.sampler,
+        );
+        self.texture_size = size;
+        self.uploaded = None;
+    }
+
+    /// Places a `size` frame in a `viewport` sized target, sampled as the look says.
+    fn place(&self, queue: &wgpu::Queue, size: (u32, u32), viewport: (u32, u32)) {
         let uniforms = DisplayUniforms {
             display_rect: placement_for(viewport, size, self.look),
             sampling: [self.look.shader_code(), 0, 0, 0],
         };
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
-        true
     }
 
     /// Clears `target` to black and draws the scaled frame over it.
@@ -796,6 +841,13 @@ impl WgpuPresenter {
         &self.window
     }
 
+    /// The hardware scene rasterizer on this presenter's own device: a host
+    /// drawing its frames with it ([`EngineHost::attach_gpu_renderer`]) is presented by a copy in
+    /// VRAM, without a frame rasterized and uploaded by the CPU.
+    pub fn scene_renderer(&self) -> GpuRenderer {
+        GpuRenderer::new(&self.device, &self.queue)
+    }
+
     /// The present mode the swapchain was configured with.
     pub fn present_mode(&self) -> wgpu::PresentMode {
         self.config.present_mode
@@ -864,8 +916,8 @@ impl WgpuPresenter {
         false
     }
 
-    /// Uploads `host`'s frame and scales it into the window, then blends the overlay `layer`
-    /// over it. Skipped while minimized. Reports whether a frame was presented and how long the two
+    /// Uploads `host`'s frame (or copies it in VRAM when the scene renderer drew it) and scales
+    /// it into the window, then blends the overlay `layer` over it. Skipped while minimized. Reports whether a frame was presented and how long the two
     /// calls that can wait for the display took: acquiring the frame to draw
     /// into, and submitting and presenting it.
     pub fn present(&mut self, host: &EngineHost, layer: &OverlayLayer) -> PresentTiming {
@@ -876,15 +928,31 @@ impl WgpuPresenter {
         if let Some(size) = self.pending_resize.take() {
             self.apply_size(size);
         }
-        if !self.display.prepare_generation(
-            &self.device,
-            &self.queue,
-            // The frame shown, not the game's own: with "Extend Map" it is the wider map, and
-            // the softbuffer presenter and the pointer mapping already go by it.
-            host.shown_frame(),
-            Some(host.frame_generation()),
-            (self.config.width, self.config.height),
-        ) {
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("display encoder"),
+            });
+        let viewport = (self.config.width, self.config.height);
+        let prepared = match host.gpu_frame().and_then(GpuRenderer::output) {
+            // The scene renderer drew the frame in VRAM: copied, not uploaded.
+            Some(frame) => self.display.prepare_gpu(
+                (&self.device, &self.queue),
+                &mut encoder,
+                (frame, host.frame_generation()),
+                viewport,
+            ),
+            None => self.display.prepare_generation(
+                &self.device,
+                &self.queue,
+                // The frame shown, not the game's own: with "Extend Map" it is the wider map, and
+                // the softbuffer presenter and the pointer mapping already go by it.
+                host.shown_frame(),
+                Some(host.frame_generation()),
+                viewport,
+            ),
+        };
+        if !prepared {
             return none;
         }
         let acquiring = Instant::now();
@@ -902,13 +970,17 @@ impl WgpuPresenter {
                 if !self.apply_size(size) {
                     self.surface.configure(&self.device, &self.config);
                 }
+                self.queue.submit([encoder.finish()]);
                 return none;
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                // The frame copy the stamp records still runs, without a present.
+                self.queue.submit([encoder.finish()]);
                 return none;
             }
             wgpu::CurrentSurfaceTexture::Validation => {
                 eprintln!("Failed to acquire surface texture: validation error");
+                self.queue.submit([encoder.finish()]);
                 return none;
             }
         };
@@ -917,11 +989,6 @@ impl WgpuPresenter {
         let view = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("display encoder"),
-            });
         self.display.draw(&mut encoder, &view);
         if self.overlay.prepare(&self.device, &self.queue, layer) {
             self.overlay.draw(&mut encoder, &view);
@@ -1197,6 +1264,20 @@ mod tests {
         frame: &FrameBuffer,
         format: TextureFormat,
     ) -> Vec<u8> {
+        render_prepared(device, queue, display, format, |display, _| {
+            display.prepare(device, queue, frame, (TARGET_WIDTH, TARGET_HEIGHT))
+        })
+    }
+
+    /// Draws `display` into a test target of `format` once `prepare` (given the frame's encoder)
+    /// has prepared it, and reads the target back.
+    fn render_prepared(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        display: &mut DisplayPass,
+        format: TextureFormat,
+        prepare: impl FnOnce(&mut DisplayPass, &mut wgpu::CommandEncoder) -> bool,
+    ) -> Vec<u8> {
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("test target"),
             size: wgpu::Extent3d {
@@ -1217,9 +1298,8 @@ mod tests {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        assert!(display.prepare(device, queue, frame, (TARGET_WIDTH, TARGET_HEIGHT)));
-
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        assert!(prepare(display, &mut encoder));
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
         display.draw(&mut encoder, &view);
         encoder.copy_texture_to_buffer(
@@ -1303,6 +1383,44 @@ mod tests {
         assert_eq!(pixel(&bytes, 16, 16), [0, 0, 255, 255]);
         assert_eq!(pixel(&bytes, 31, 31), [0, 0, 255, 255]);
         pixel(&bytes, 40, 24)
+    }
+
+    /// The quad drawn by the scene renderer on `device` and presented through its VRAM copy.
+    fn gpu_quad_layout(format: TextureFormat) -> Option<Vec<u8>> {
+        use wolf_render::gpu::{DrawList, Paint};
+        use wolf_render::texture::{Rect, Texture};
+        let (device, queue) = headless_device()?;
+        let quad = quad();
+        let texture = Texture::from_rgba(2, 2, quad.pixels.clone()).unwrap();
+        let mut renderer = GpuRenderer::new(&device, &queue);
+        let mut list = DrawList::new(Color::BLACK);
+        let texref = list.texture_by_content(&texture);
+        list.blit(texref, Rect::new(0, 0, 2, 2), (0, 0), Paint::PLAIN);
+        renderer.render(&list, (2, 2));
+        let output = renderer.output()?;
+        let mut display = DisplayPass::new(&device, format, (2, 2), ScaleLook::default());
+        let bytes = render_prepared(&device, &queue, &mut display, format, |display, encoder| {
+            let viewport = (TARGET_WIDTH, TARGET_HEIGHT);
+            display.prepare_gpu((&device, &queue), encoder, (output, 1), viewport)
+        });
+        assert_eq!(display.uploaded, Some((1, (2, 2))), "copied, stamped");
+        Some(bytes)
+    }
+
+    #[test]
+    fn a_frame_the_scene_renderer_drew_is_presented_by_a_copy_in_vram() {
+        for format in [TextureFormat::Rgba8Unorm, TextureFormat::Rgba8UnormSrgb] {
+            let Some(bytes) = gpu_quad_layout(format) else {
+                eprintln!("no GPU adapter; skipping the scene renderer copy test");
+                return;
+            };
+            assert_eq!(pixel(&bytes, 0, 0), [0, 0, 0, 255], "{format:?} letterbox");
+            assert_eq!(pixel(&bytes, 16, 0), [255, 0, 0, 255], "{format:?}");
+            assert_eq!(pixel(&bytes, 32, 0), [0, 255, 0, 255], "{format:?}");
+            assert_eq!(pixel(&bytes, 16, 16), [0, 0, 255, 255], "{format:?}");
+            // The bytes pass through whatever the target's encoding.
+            assert_eq!(pixel(&bytes, 40, 24), [128, 128, 128, 255], "{format:?}");
+        }
     }
 
     #[test]

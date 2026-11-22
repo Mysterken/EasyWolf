@@ -24,7 +24,7 @@ wolf-packer = { path = "../wolf-packer" }
 wolf-parsers = { path = "../wolf-parsers" }
 # `gpu`: the wgpu scene renderer, built with the presenter's own wgpu.
 wolf-render = { path = "../wolf-render", features = ["gpu"] }
-wolf-host = { path = "../wolf-host", default-features = false, features = ["archive-zip", "native-audio", "winit-keys"] }
+wolf-host = { path = "../wolf-host", default-features = false, features = ["archive-zip", "gpu", "native-audio", "winit-keys"] }
 # Linux needs at least one windowing backend; with default features off, winit
 # refuses to build without x11 or wayland. These are winit's defaults minus
 # wayland-csd-adwaita (client-side decorations), whose subsurfaces are the

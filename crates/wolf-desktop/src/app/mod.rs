@@ -203,6 +203,14 @@ impl PresenterBackend {
         }
     }
 
+    /// The hardware scene rasterizer on this backend's GPU, for the host to draw its frames with; `None` on the CPU path, which keeps the software rasterizer.
+    fn scene_renderer(&self) -> Option<wolf_render::gpu::GpuRenderer> {
+        match self {
+            Self::Wgpu(presenter) => Some(presenter.scene_renderer()),
+            Self::Softbuffer(_) => None,
+        }
+    }
+
     /// What the presenter is, for the pacing facts.
     fn describe(&self) -> Vec<(&'static str, String)> {
         match self {
@@ -727,6 +735,15 @@ impl ApplicationHandler for DesktopApp {
                     println!("    {label}: {value}");
                 }
                 self.pacing.set_facts(facts);
+                // The wgpu presenter draws the frames with the scene renderer on its device; the
+                // softbuffer one keeps the CPU rasterizer.
+                match presenter.scene_renderer() {
+                    Some(renderer) => {
+                        println!("  Scene: wgpu (hardware scene rasterizer, CPU fallback)");
+                        self.host.attach_gpu_renderer(renderer);
+                    }
+                    None => drop(self.host.detach_gpu_renderer()),
+                }
                 presenter.window().request_redraw();
                 let theme = presenter.window().theme();
                 self.presenter = Some(presenter);
