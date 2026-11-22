@@ -155,16 +155,6 @@ impl FontFace {
         self.name.as_deref()
     }
 
-    /// The face's place in its file.
-    pub fn index(&self) -> u32 {
-        self.index
-    }
-
-    /// The bytes of the font file the face reads.
-    pub fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-
     /// The ascent (positive) and descent (negative) of the face's horizontal lines scaled to `px`
     /// pixels per em.
     pub fn line_ascent_descent(&self, px: f32) -> (f32, f32) {
@@ -221,7 +211,8 @@ impl FontFace {
         units * (px / self.units_per_em)
     }
 
-    /// The bytes the face holds: the file, the character map and the hinting state.
+    /// The bytes the face holds: the file and the character map (the hinting state of the sizes
+    /// drawn hinted is not counted).
     pub fn held_bytes(&self) -> usize {
         self.bytes.capacity() + self.glyphs.capacity() * size_of::<(char, NonZeroU16)>()
     }
