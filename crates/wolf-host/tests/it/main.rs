@@ -12,6 +12,8 @@ mod erased_after_load;
 mod fixtures;
 mod fog_load;
 mod game_over_continue;
+#[cfg(feature = "gpu")]
+mod gpu_frames;
 mod load_camera;
 mod message_bar_after_early_confirm;
 mod message_text;

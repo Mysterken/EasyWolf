@@ -26,6 +26,10 @@ test-support = ["archive-7z", "archive-rar", "sevenz-rust2/compress", "rars/writ
 # Byte accounting of what the host keeps (`EngineHost::memory_report`, `mem_stats`) and the
 # `mem_report` example; off in release builds.
 mem-stats = ["wolf-render/mem-stats"]
+# The hardware scene rasterizer: `EngineHost::attach_gpu_renderer` draws the frames
+# with `wolf_render::gpu::GpuRenderer`. The native front ends enable it; the browser front end and
+# the headless tools draw every frame on the CPU.
+gpu = ["wolf-render/gpu"]
 
 [dependencies]
 winit = { version = "0.30.13", default-features = false, optional = true }

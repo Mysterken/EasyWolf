@@ -43,6 +43,7 @@
 | `native-audio` | No | Native audio backend powered by `rodio` and `rustysynth`. |
 | `winit-keys` | No | Keyboard scancode mapping for `winit` desktop windowing. |
 | `mem-stats` | No | Detailed memory accounting and cache footprint telemetry. |
+| `gpu` | No | Draws the frames with the hardware scene rasterizer (`EngineHost::attach_gpu_renderer`, `wolf_render::gpu::GpuRenderer`); the native front ends enable it. Without a renderer, or for a frame it cannot draw exactly, the CPU rasterizer draws. |
 
 > **Web builds (`wasm32`):** Compile with `--no-default-features --features archive-zip` to produce lean WASM binaries without native I/O or multi-threading crates.
 

@@ -190,6 +190,7 @@ impl EngineHost {
             perf: PerfStats {
                 ticks: self.tick_count,
                 memory: Some(memory),
+                gpu: self.gpu_hud(),
                 ..self.perf
             },
             audio: AudioStatus {

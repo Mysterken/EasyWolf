@@ -610,6 +610,19 @@ impl EngineHost {
     /// Command 130 copies the frame shown at its start, and mode 2's second
     /// run the cleared screen.
     pub(super) fn capture_frozen_frame(&mut self) {
+        let capture = self.events.world.screen_transition.take_capture();
+        let screen = &self.events.world.screen_transition;
+        if capture.is_none() {
+            if !screen.frozen && !screen.is_running() {
+                self.frozen_frame = None;
+                return;
+            }
+            if self.frozen_frame.is_some() {
+                return;
+            }
+        }
+        // The frame last drawn, read back when the GPU drew it.
+        self.sync_cpu_frame();
         // The frame shown, at its resolution; before the first
         // render the presentation is not drawn yet.
         if self.ui_scale > 1 && self.presentation.width == 0 {
@@ -620,20 +633,12 @@ impl EngineHost {
         } else {
             &self.framebuffer
         };
-        let screen = &mut self.events.world.screen_transition;
-        match screen.take_capture() {
-            Some(ScreenCapture::Shown) => self.frozen_frame = Some(shown.clone()),
-            Some(ScreenCapture::Cleared) => {
-                let mut cleared = shown.clone();
-                cleared.clear(self.clear_color);
-                self.frozen_frame = Some(cleared);
-            }
-            None if !screen.frozen && !screen.is_running() => self.frozen_frame = None,
-            None if self.frozen_frame.is_none() => {
-                self.frozen_frame = Some(shown.clone());
-            }
-            None => {}
+        let mut frozen = shown.clone();
+        if capture == Some(ScreenCapture::Cleared) {
+            frozen.clear(self.clear_color);
         }
+        self.frozen_frame = Some(frozen);
+        self.frozen_epoch = self.frozen_epoch.wrapping_add(1);
     }
 
     /// The files the map on screen refers to: where it transfers to and
