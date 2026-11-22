@@ -22,7 +22,7 @@ targets = [
 version = 2
 yanked = "deny"
 # An unmaintained crate is only reported when a workspace crate depends on it directly: the
-# transitive ones (paste, pin-utils, ttf-parser 0.20) belong to Slint, wgpu, winit and fontdb and
+# transitive ones (paste, pin-utils) belong to Slint and wgpu and
 # are not ours to replace; a new one shows up with the next `cargo update`.
 unmaintained = "workspace"
 ignore = []
@@ -71,11 +71,11 @@ exceptions = [
     { crate = "symphonia-bundle-mp3", allow = ["MPL-2.0"] },
     { crate = "symphonia-codec-pcm", allow = ["MPL-2.0"] },
     { crate = "symphonia-codec-vorbis", allow = ["MPL-2.0"] },
+    { crate = "symphonia-common", allow = ["MPL-2.0"] },
     { crate = "symphonia-core", allow = ["MPL-2.0"] },
     { crate = "symphonia-format-ogg", allow = ["MPL-2.0"] },
     { crate = "symphonia-format-riff", allow = ["MPL-2.0"] },
     { crate = "symphonia-metadata", allow = ["MPL-2.0"] },
-    { crate = "symphonia-utils-xiph", allow = ["MPL-2.0"] },
 ]
 
 [bans]
