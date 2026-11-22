@@ -52,7 +52,7 @@ mod text_cache;
 mod window;
 
 use blit::*;
-pub use cache::{BilinearCache, DEFAULT_BUDGET, DEFAULT_MAX_ENTRY};
+pub use cache::{BUILD_AFTER_REQUESTS, BilinearCache, DEFAULT_BUDGET, DEFAULT_MAX_ENTRY};
 pub use gpu_bake::{CroppedLayer, PictureBakes, additive_remainder};
 use shape::*;
 pub use shape::{SQUARE, Shape, TriangleDirection, shape};

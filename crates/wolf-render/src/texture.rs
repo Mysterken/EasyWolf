@@ -3,6 +3,7 @@
 use crate::color::Color;
 use crate::error::RenderError;
 use crate::framebuffer::FrameBuffer;
+use crate::parallel::{Split, row_strips};
 use crate::scratch;
 use crate::tone::tone_lut;
 
@@ -518,7 +519,24 @@ impl Texture {
     /// The `src` region resampled to `size` with bilinear filtering (`DxLib`'s
     /// `DX_DRAWMODE_BILINEAR`), mirrored on the axes `flip` names. Sampling is clamped to `src`
     /// and alpha-weighted, so a transparent neighbour does not bleed its color into an edge.
+    ///
+    /// A large result is mixed in strips of rows on rayon's threads (on the calling thread on
+    /// wasm32 and for a small one): each row is mixed from its own taps only, so the strips make
+    /// the very pixels one pass does.
     pub fn resampled_bilinear(&self, src: Rect, size: (u32, u32), flip: (bool, bool)) -> Texture {
+        let (w, h) = size;
+        let pixels = (w as usize).saturating_mul(h as usize);
+        self.resampled_bilinear_split(src, size, flip, Split::for_pixels(pixels))
+    }
+
+    /// [`Self::resampled_bilinear`] with the rows split as `split` says.
+    pub(crate) fn resampled_bilinear_split(
+        &self,
+        src: Rect,
+        size: (u32, u32),
+        flip: (bool, bool),
+        split: Split,
+    ) -> Texture {
         let (w, h) = size;
         if w == 0 || h == 0 || src.width == 0 || src.height == 0 {
             return Texture::default();
@@ -526,12 +544,15 @@ impl Texture {
         let columns: Vec<BilinearTap> = (0..w)
             .map(|x| BilinearTap::new(if flip.0 { w - 1 - x } else { x }, w, src.width))
             .collect();
-        let mut pixels = Vec::with_capacity(w as usize * h as usize);
+        let mut pixels = vec![Color::TRANSPARENT; w as usize * h as usize];
         let view = self.view();
-        for y in 0..h {
-            let row = BilinearTap::new(if flip.1 { h - 1 - y } else { y }, h, src.height);
-            view.push_bilinear_row(src, &columns, row, &mut pixels);
-        }
+        row_strips(split, &mut pixels, w as usize, |first_row, strip| {
+            for (offset, out) in strip.chunks_exact_mut(w as usize).enumerate() {
+                let y = u32::try_from(first_row + offset).unwrap_or(u32::MAX);
+                let row = BilinearTap::new(if flip.1 { h - 1 - y } else { y }, h, src.height);
+                view.write_bilinear_row(src, &columns, row, out);
+            }
+        });
         // `pixels` holds exactly `w * h` colors, so building cannot fail.
         Texture::from_rgba(w, h, pixels).unwrap_or_default()
     }
@@ -569,6 +590,21 @@ impl PixelView<'_> {
         row: BilinearTap,
         out: &mut Vec<Color>,
     ) {
+        let start = out.len();
+        out.resize(start + columns.len(), Color::TRANSPARENT);
+        self.write_bilinear_row(src, columns, row, &mut out[start..]);
+    }
+
+    /// Writes one row of a bilinear resample of the `src` region into `out`: the destination
+    /// row whose source rows and weight are `row`, one color per tap of `columns` (`out` holds
+    /// as many).
+    fn write_bilinear_row(
+        &self,
+        src: Rect,
+        columns: &[BilinearTap],
+        row: BilinearTap,
+        out: &mut [Color],
+    ) {
         let inside = u64::from(src.x) + u64::from(src.width) <= u64::from(self.width)
             && u64::from(src.y) + u64::from(src.height) <= u64::from(self.height);
         if inside {
@@ -579,18 +615,18 @@ impl PixelView<'_> {
                 &self.pixels[start..start + src.width as usize]
             };
             let (top, bottom) = (row_at(row.first), row_at(row.second));
-            out.extend(columns.iter().map(|column| {
+            for (out, column) in out.iter_mut().zip(columns) {
                 let (a, b) = (column.first as usize, column.second as usize);
-                mix_bilinear(
+                *out = mix_bilinear(
                     [top[a], top[b], bottom[a], bottom[b]],
                     (column.weight, row.weight),
-                )
-            }));
+                );
+            }
             return;
         }
-        for column in columns {
+        for (out, column) in out.iter_mut().zip(columns) {
             let at = |tap_x: u32, tap_y: u32| self.get(src.x + tap_x, src.y + tap_y);
-            out.push(mix_bilinear(
+            *out = mix_bilinear(
                 [
                     at(column.first, row.first),
                     at(column.second, row.first),
@@ -598,7 +634,7 @@ impl PixelView<'_> {
                     at(column.second, row.second),
                 ],
                 (column.weight, row.weight),
-            ));
+            );
         }
     }
 }
@@ -1828,6 +1864,26 @@ mod tests {
             })
             .collect();
         Texture::from_rgba(width, height, pixels).unwrap()
+    }
+
+    #[test]
+    fn a_resample_in_strips_of_rows_makes_the_pixels_of_one_pass() {
+        let texture = mixed_texture(37, 29, 11);
+        // A large target (parallel by its size), an odd one, a cell inside, and one reaching
+        // past the texture's edge (transparent there).
+        for (src, size) in [
+            (Rect::new(0, 0, 37, 29), (301, 223)),
+            (Rect::new(3, 2, 20, 17), (257, 251)),
+            (Rect::new(30, 20, 12, 14), (263, 247)),
+            (Rect::new(0, 0, 37, 29), (5, 3)),
+        ] {
+            for flip in [(false, false), (true, false), (false, true), (true, true)] {
+                let one = texture.resampled_bilinear_split(src, size, flip, Split::Sequential);
+                let strips = texture.resampled_bilinear_split(src, size, flip, Split::Parallel);
+                assert!(one == strips, "{src:?} {size:?} {flip:?}");
+                assert!(one == texture.resampled_bilinear(src, size, flip));
+            }
+        }
     }
 
     #[test]

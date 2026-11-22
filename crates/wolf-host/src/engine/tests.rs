@@ -5003,12 +5003,12 @@ fn a_five_pattern_hero_is_drawn_on_the_neutral_column_2() {
     assert_eq!(host.framebuffer.pixels, neutral);
 }
 
-/// Asks the host's bilinear cache twice for `file` stretched to 40 x 30, so it caches it.
+/// Asks the host's bilinear cache often enough for `file` stretched to 40 x 30 to cache it.
 fn cache_a_stretch(host: &mut EngineHost, file: &str) {
     let texture = host.picture_textures[file].clone();
     let cell = wolf_render::Rect::new(0, 0, texture.width, texture.height);
     let cache = host.bilinear_cache.get_mut();
-    for _ in 0..2 {
+    for _ in 0..wolf_render::BUILD_AFTER_REQUESTS {
         cache.get(file, &texture, cell, (40, 30), (false, false));
     }
 }
