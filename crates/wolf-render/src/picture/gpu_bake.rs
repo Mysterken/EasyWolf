@@ -10,17 +10,20 @@
 //! Compositing a layer drawn apart is exact up to rounding for normal (source-over) blending,
 //! which is associative: drawing a picture's strokes over a transparent layer and that layer
 //! over the frame gives what drawing the strokes over the frame does. An additive, subtractive
-//! or multiplying text or window picture is not; [`PictureBakes::prepare`] refuses it and the
-//! host draws that frame on the CPU.
+//! or multiplying text or window picture is baked in two layers, each composited normally: the
+//! draws its blend applies to (the whole picture, but for an unturned, unstretched text picture
+//! only its icons and images) and the others (that picture's glyphs and rubies, drawn normally
+//! whatever the blend). The GPU draws the first with the picture's blend, as the CPU blends that
+//! image once, then the second over it, in the CPU's order.
 
 use std::collections::HashMap;
 
 use wolf_core::picture::{BlendMode, Picture, PictureSource};
 
-use super::{PictureLayer, PictureSlot};
+use super::{PictureLayer, PicturePart, PictureSlot};
 use crate::color::Color;
 use crate::framebuffer::FrameBuffer;
-use crate::gpu::{CpuFallback, DrawList, Paint, TextureKey};
+use crate::gpu::{DrawList, Paint, TextureKey};
 use crate::texture::{Rect, Texture};
 
 /// How many frames a baked picture no frame drew is kept.
@@ -153,6 +156,9 @@ struct BakeSource {
 #[derive(Debug)]
 struct Bake {
     source: BakeSource,
+    /// What the picture's blend applies to, drawn with it (none for a normal picture).
+    blended: Option<(CroppedLayer, BlendMode)>,
+    /// The rest (all of a normal picture), composited normally.
     drawn: Option<CroppedLayer>,
     used: u64,
 }
@@ -178,25 +184,16 @@ impl PictureBakes {
     /// `frame`-sized surface. `epoch` is the host's count of changes to what the pictures are
     /// drawn with besides themselves (fonts, inline images, window skins): a new epoch draws
     /// every picture again.
-    ///
-    /// # Errors
-    /// [`CpuFallback::PictureBlend`] when one of them blends other than normally: a layer drawn
-    /// apart cannot reproduce it, and the host draws the frame on the CPU.
     pub fn prepare(
         &mut self,
         layer: &PictureLayer<'_>,
         slot: PictureSlot,
         frame: (u32, u32),
         epoch: u64,
-    ) -> Result<(), CpuFallback> {
-        let mut refused = None;
+    ) {
         let scale = layer.scale.max(1);
         layer.for_each_in_order(slot, |id, picture| {
-            if matches!(picture.source, PictureSource::File(_)) || refused.is_some() {
-                return;
-            }
-            if picture.blend != BlendMode::Normal {
-                refused = Some(CpuFallback::PictureBlend);
+            if matches!(picture.source, PictureSource::File(_)) {
                 return;
             }
             let bake_id = BakeId { id, scale };
@@ -214,26 +211,54 @@ impl PictureBakes {
                 bake.used = frame_number;
                 return;
             }
-            let previous = self.entries.remove(&bake_id).and_then(|bake| bake.drawn);
-            self.scratch.reset(frame.0, frame.1, Color::TRANSPARENT);
-            layer.draw_one(&mut self.scratch, id, picture);
-            self.drawn += 1;
-            let drawn = CroppedLayer::crop(&self.scratch, previous);
+            let previous = self.entries.remove(&bake_id);
+            let (blended, drawn) = self.bake(layer, (id, picture), frame, previous);
             self.entries.insert(
                 bake_id,
                 Bake {
                     source,
+                    blended,
                     drawn,
                     used: frame_number,
                 },
             );
         });
-        refused.map_or(Ok(()), Err)
     }
 
-    /// The bake of picture `id` drawn at `scale`, if it drew anything.
-    fn get(&self, id: i32, scale: u32) -> Option<&CroppedLayer> {
-        self.entries.get(&BakeId { id, scale })?.drawn.as_ref()
+    /// Draws picture `id` on the CPU into its layers ([`Bake::blended`], [`Bake::drawn`]),
+    /// reusing those of `previous` that drew the same pixels.
+    fn bake(
+        &mut self,
+        layer: &PictureLayer<'_>,
+        (id, picture): (i32, &Picture),
+        frame: (u32, u32),
+        previous: Option<Bake>,
+    ) -> (Option<(CroppedLayer, BlendMode)>, Option<CroppedLayer>) {
+        let (previous_blended, previous_drawn) =
+            previous.map_or((None, None), |bake| (bake.blended, bake.drawn));
+        let mut draw = |part, previous| {
+            self.scratch.reset(frame.0, frame.1, Color::TRANSPARENT);
+            layer.draw_part(&mut self.scratch, id, picture, part);
+            self.drawn += 1;
+            CroppedLayer::crop(&self.scratch, previous)
+        };
+        let blended = if picture.blend == BlendMode::Normal {
+            None
+        } else {
+            let previous = previous_blended.map(|(layer, _)| layer);
+            draw(PicturePart::Blended, previous).map(|layer| (layer, picture.blend))
+        };
+        let part = if picture.blend == BlendMode::Normal {
+            PicturePart::All
+        } else {
+            PicturePart::Unblended
+        };
+        (blended, draw(part, previous_drawn))
+    }
+
+    /// The bake of picture `id` drawn at `scale`.
+    fn get(&self, id: i32, scale: u32) -> Option<&Bake> {
+        self.entries.get(&BakeId { id, scale })
     }
 
     /// Ends a frame: the pictures no frame drew for a while are let go.
@@ -283,10 +308,21 @@ impl<'a> PictureLayer<'a> {
     ) {
         let scale = self.scale.max(1);
         self.for_each_in_order(slot, |id, picture| {
-            if !self.file_quad(list, picture, frame, keys)
-                && let Some(baked) = bakes.get(id, scale)
-            {
-                baked.draw(list);
+            if self.file_quad(list, picture, frame, keys) {
+                return;
+            }
+            let Some(bake) = bakes.get(id, scale) else {
+                return;
+            };
+            if let Some((blended, blend)) = &bake.blended {
+                let paint = Paint {
+                    blend: *blend,
+                    ..Paint::PLAIN
+                };
+                blended.draw_with(list, paint);
+            }
+            if let Some(drawn) = &bake.drawn {
+                drawn.draw(list);
             }
         });
     }

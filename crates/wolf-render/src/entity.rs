@@ -664,7 +664,7 @@ pub(crate) fn entity_blits<'a>(
 /// ([`BUSH_SHADOW_DIVISOR`]); a lifted one casts it as usual.
 ///
 /// Not modelled: the character's blend mode.
-fn shadow_placement<'a>(
+pub(crate) fn shadow_placement<'a>(
     camera: &Camera2D,
     entity: &RenderEntity<'a>,
     tile_size: u32,
@@ -700,7 +700,7 @@ const BUSH_SHADOW_DIVISOR: u8 = 3;
 /// The opacity `entity`'s shadow is drawn at: the entity's own, cut to a
 /// third on a bush tile when the entity is on the ground (the condition that
 /// makes its feet half see-through, [`RenderEntity::bush`]).
-fn shadow_opacity(entity: &RenderEntity<'_>) -> u8 {
+pub(crate) fn shadow_opacity(entity: &RenderEntity<'_>) -> u8 {
     if entity.bush && entity.lift <= 0.0 {
         entity.opacity / BUSH_SHADOW_DIVISOR
     } else {

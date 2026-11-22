@@ -159,6 +159,10 @@ pub enum Filter {
     Nearest,
     /// Alpha-weighted bilinear taps clamped to the cell (`DxLib`'s `DX_DRAWMODE_BILINEAR`).
     Bilinear,
+    /// [`Self::Bilinear`] of the cell already painted: each tap brightened and its alpha scaled
+    /// before the mix, as the CPU stretches an image it drew with the paint (a character under a
+    /// map zoom-out). Above 255 brightness clamps, so the order matters.
+    BilinearToned,
 }
 
 /// One textured quad.
@@ -176,6 +180,20 @@ pub struct Quad {
     pub paint: Paint,
     /// For a mask texture: the color its coverage paints.
     pub mask_color: [u8; 3],
+    /// The cell's bottom rows drawn at another opacity, if any.
+    pub band: Option<RowBand>,
+}
+
+/// The rows of a quad's cell from `from_row` (cell-local) on, drawn at `opacity` instead of the
+/// paint's: a character's half see-through feet on a square tile. Each texel is painted as it is
+/// read (as with [`Filter::BilinearToned`]), so a stretch of the cell mixes the two opacities as
+/// the CPU's image of the character holds them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowBand {
+    /// The band's first cell row.
+    pub from_row: u32,
+    /// Its opacity.
+    pub opacity: u8,
 }
 
 /// A frame captured in VRAM by [`Effect::Capture`] (a transition's frozen frame, `<SCREENSHOT>`).
@@ -246,6 +264,16 @@ pub enum Effect {
     /// (`FrameBuffer::upscale_into`): the scene drawn at the game's resolution becomes the
     /// presentation the windows are drawn on at a larger UI scale.
     Upscale(u32),
+    /// Copies the frame captured in `slot` into the target with its top-left at `at` (negative:
+    /// the part of the capture from `-at` on at the target's corner), replacing what the target
+    /// holds there (`FrameBuffer::copy_from`): "Extend Map" puts the game's frame into the middle
+    /// of the wide scene, and cuts the game's frame from it. Nothing when the slot holds no frame.
+    Paste {
+        /// The capture copied.
+        slot: CaptureSlot,
+        /// Where its top-left lands on the target.
+        at: (i32, i32),
+    },
 }
 
 /// One step of a [`DrawList`].
@@ -398,6 +426,7 @@ impl<'a> DrawList<'a> {
             filter: Filter::Nearest,
             paint,
             mask_color: [0; 3],
+            band: None,
         });
     }
 
@@ -536,8 +565,11 @@ pub fn instance(
         Shape::Axis { at, size, flip } => {
             bits |= if flip.0 { flag::FLIP_X } else { 0 };
             bits |= if flip.1 { flag::FLIP_Y } else { 0 };
-            if quad.filter == Filter::Bilinear && size != (quad.cell.width, quad.cell.height) {
+            if quad.filter != Filter::Nearest && size != (quad.cell.width, quad.cell.height) {
                 bits |= flag::BILINEAR;
+            }
+            if quad.filter == Filter::BilinearToned || quad.band.is_some() {
+                bits |= flag::PRE_TONE;
             }
             let dim = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
             ([0.0; 4], [0.0; 4], [at.0, at.1, dim(size.0), dim(size.1)])
@@ -552,6 +584,10 @@ pub fn instance(
         bits |= flag::MASK;
     }
     let [r, g, b] = quad.mask_color;
+    let band = quad.band.map_or(0, |band| {
+        bits |= flag::BANDED;
+        band.from_row.min(0x00FF_FFFF) << 8 | u32::from(band.opacity)
+    });
     let paint = quad.paint;
     QuadInstance {
         corners_top,
@@ -569,7 +605,7 @@ pub fn instance(
             bits,
             layer,
             u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b),
-            0,
+            band,
         ],
     }
 }
@@ -593,6 +629,7 @@ mod tests {
                 ..Paint::PLAIN
             },
             mask_color: [0; 3],
+            band: None,
         }
     }
 

@@ -57,6 +57,11 @@ impl ZoomedDraw {
         })
     }
 
+    /// Whether images are sampled bilinearly instead of nearest.
+    pub(crate) const fn bilinear(&self) -> bool {
+        self.bilinear
+    }
+
     /// A camera-relative tile edge `p` on the axis whose center is `center`, zoomed:
     /// `p + (p - center) * (zoom - 100) / 100` in double precision, truncated. Every tile
     /// quarter places its edges with this, so the quarters that share an edge share the

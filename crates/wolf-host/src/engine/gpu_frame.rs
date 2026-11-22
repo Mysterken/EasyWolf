@@ -7,7 +7,8 @@
 //!
 //! - the map scene in its picture order (Ver 2's seven layers or the legacy insets), drawn by the
 //!   translators that share the CPU rasterizer's walks (each map pass in a zoomed layer under a
-//!   zoom-in), then the screen tone;
+//!   zoom-in, the map's pieces stretched to their zoomed places under a zoom-out), then the
+//!   screen tone;
 //! - the tap's pulse and the developer overlays, drawn on the CPU into a layer;
 //! - the UI scale's enlargement, after a capture of the scene (what `<SCREENSHOT>` reads);
 //! - the screen pictures, the flash, the windows (drawn on the CPU into a layer), the pictures
@@ -16,23 +17,27 @@
 //! Text and window pictures, the windows and the overlays are drawn by the CPU rasterizer itself
 //! into transparent layers that are drawn again only when they change ([`PictureBakes`],
 //! [`CroppedLayer`]): their pixels are the oracle's, composited by source-over, which is
-//! associative. A map zoom-in is drawn by layers, as the CPU does ([`LayerZoom`]). A frame the
-//! GPU path cannot draw exactly ([`CpuFallback`]: a map zoomed out, "Extend Map", a text or
-//! window picture blended other than normally) is drawn on the CPU as before.
+//! associative; a text or window picture blended other than normally is baked as what its blend
+//! applies to, drawn with the blend, and the rest. A map zoom-in is drawn by layers, as the CPU
+//! does ([`LayerZoom`]).
+//!
+//! "Extend Map" takes three lists: the wide scene (its pictures inside, toned, the overlays),
+//! captured; the game's frame cut from its middle with the screen pictures, the windows and the
+//! transition over it, captured; and the frame shown, the wide scene (enlarged by the UI scale)
+//! with the game's frame pasted into its middle, as the CPU composes it.
 //!
 //! The CPU frame buffers are not drawn while the GPU draws: what reads them during a tick (the
 //! frozen frame of a transition, a `<SCREENSHOT>` picture) reads the GPU's last frame back first
 //! ([`EngineHost::sync_cpu_frame`]).
 
 use wolf_render::gpu::Paint;
-use wolf_render::gpu::scene::{LayerZoom, SceneQuads};
+use wolf_render::gpu::scene::SceneQuads;
 use wolf_render::gpu::{
-    CaptureSlot, CpuFallback, DrawList, Effect, GpuHud, GpuRenderer, KeyCache, TextureKey,
-    rule_mask,
+    CaptureSlot, DrawList, Effect, GpuHud, GpuRenderer, KeyCache, TextureKey, rule_mask,
 };
 use wolf_render::{CroppedLayer, PictureBakes, additive_remainder};
 
-use super::render::{WindowsPass, recycle};
+use super::render::{WindowsPass, extended_inset, recycle};
 use super::*;
 
 /// The capture slot holding a transition's frozen frame.
@@ -40,6 +45,12 @@ const FROZEN_SLOT: CaptureSlot = CaptureSlot(0);
 /// The capture slot holding the scene before the UI scale's enlargement: what
 /// [`EngineHost::framebuffer`] holds after a CPU frame.
 const SCENE_SLOT: CaptureSlot = CaptureSlot(1);
+/// The capture slot holding "Extend Map"'s game frame, its pictures and windows drawn: what
+/// [`EngineHost::presentation`] holds after a CPU frame.
+const INNER_SLOT: CaptureSlot = CaptureSlot(2);
+/// The capture slot holding "Extend Map"'s wide scene: what [`EngineHost::extended_scene`]
+/// holds after a CPU frame at a UI scale above 1.
+const WIDE_SLOT: CaptureSlot = CaptureSlot(3);
 
 /// The picture slots inside the scene under Ver 2's picture order.
 const VER2_SCENE_SLOTS: [PictureSlot; 5] = [
@@ -51,6 +62,11 @@ const VER2_SCENE_SLOTS: [PictureSlot; 5] = [
 ];
 /// The picture slots inside the scene under the legacy picture order.
 const LEGACY_SCENE_SLOTS: [PictureSlot; 2] = [PictureSlot::BehindGround, PictureSlot::OverGround];
+
+/// The sizes of a frame: the game's frame, the frame shown, and the UI scale between them.
+type FrameSizes = ((u32, u32), (u32, u32), u32);
+/// "Extend Map"'s wide camera, and where the game's frame starts in its scene.
+type WideScene = (Camera2D, (i32, i32));
 
 /// A transition rule image as a mask texture.
 #[derive(Debug)]
@@ -91,6 +107,9 @@ pub(super) struct GpuFrames {
     shows_gpu_frame: bool,
     /// The CPU frame buffers do not hold the last frame yet.
     cpu_stale: bool,
+    /// Where the last frame's game frame starts in "Extend Map"'s wide scene; `None` when it had
+    /// no wide scene.
+    extended: Option<(i32, i32)>,
     hud: GpuHud,
 }
 
@@ -130,8 +149,7 @@ impl EngineHost {
             .filter(|_| self.gpu.shows_gpu_frame)
     }
 
-    /// What the GPU drew last, or why the CPU drew the frame instead: the GPU line of the
-    /// diagnostic HUD. `None` without a renderer.
+    /// What the GPU drew last: the GPU line of the diagnostic HUD. `None` without a renderer.
     pub fn gpu_hud(&self) -> Option<GpuHud> {
         self.gpu.renderer.as_ref().map(|_| self.gpu.hud)
     }
@@ -140,24 +158,65 @@ impl EngineHost {
     /// frame when the GPU drew it, by reading it back (a stall: for the rare frames a host needs
     /// on the CPU, a screenshot or a frozen screen). Does nothing after a CPU frame.
     pub fn sync_cpu_frame(&mut self) {
-        if !(self.gpu.shows_gpu_frame && self.gpu.cpu_stale) {
+        if !(self.gpu.shows_gpu_frame && self.gpu.cpu_stale) || self.gpu.renderer.is_none() {
             return;
         }
-        let Some(renderer) = self.gpu.renderer.as_ref() else {
-            return;
-        };
         let nominal = (self.framebuffer.width, self.framebuffer.height);
-        if self.ui_scale > 1 {
-            if let Some(shown) = renderer.read_back() {
+        let shown = self.gpu.renderer.as_ref().and_then(GpuRenderer::read_back);
+        if self.gpu.extended.is_some() {
+            self.sync_extended_frame(shown, nominal);
+        } else if self.ui_scale > 1 {
+            if let Some(shown) = shown {
                 self.presentation = shown;
             }
-            if let Some(scene) = renderer.read_capture(SCENE_SLOT) {
-                self.framebuffer = top_left(&scene, nominal);
-            }
-        } else if let Some(shown) = renderer.read_back() {
+            self.sync_scene_capture(nominal);
+        } else if let Some(shown) = shown {
             self.framebuffer = top_left(&shown, nominal);
         }
         self.gpu.cpu_stale = false;
+    }
+
+    /// [`Self::framebuffer`] from the capture of the scene before the UI scale's enlargement.
+    fn sync_scene_capture(&mut self, nominal: (u32, u32)) {
+        let scene = self
+            .gpu
+            .renderer
+            .as_ref()
+            .and_then(|r| r.read_capture(SCENE_SLOT));
+        if let Some(scene) = scene {
+            self.framebuffer = top_left(&scene, nominal);
+        }
+    }
+
+    /// The CPU buffers of an "Extend Map" frame: the frame shown, the game's frame and, at a UI
+    /// scale above 1, the wide scene and the scene before the enlargement.
+    fn sync_extended_frame(&mut self, shown: Option<FrameBuffer>, nominal: (u32, u32)) {
+        let Some(renderer) = self.gpu.renderer.as_ref() else {
+            return;
+        };
+        let (inner, wide) = (
+            renderer.read_capture(INNER_SLOT),
+            renderer.read_capture(WIDE_SLOT),
+        );
+        if self.ui_scale > 1 {
+            if let Some(shown) = shown {
+                self.extended_output = shown;
+            }
+            if let Some(inner) = inner {
+                self.presentation = inner;
+            }
+            if wide.is_some() {
+                self.extended_scene = wide;
+            }
+            self.sync_scene_capture(nominal);
+        } else {
+            if shown.is_some() {
+                self.extended_scene = shown;
+            }
+            if let Some(inner) = inner {
+                self.framebuffer = top_left(&inner, nominal);
+            }
+        }
     }
 
     /// Gives the renderer's VRAM back under memory pressure: the textures the last frame did not
@@ -169,6 +228,8 @@ impl EngineHost {
         renderer.trim();
         if level != MemoryPressureLevel::Moderate {
             renderer.drop_capture(SCENE_SLOT);
+            renderer.drop_capture(INNER_SLOT);
+            renderer.drop_capture(WIDE_SLOT);
             self.gpu.bakes.clear();
             self.gpu.rules.clear();
             self.gpu.scratch = FrameBuffer::default();
@@ -182,57 +243,21 @@ impl EngineHost {
         }
     }
 
-    /// [`Self::render`] on the GPU; `false` when there is no renderer or the frame is one the
-    /// GPU path does not draw exactly (the CPU draws it then).
+    /// [`Self::render`] on the GPU; `false` when there is no renderer (the CPU draws the frame
+    /// then).
     pub(super) fn render_on_gpu(&mut self) -> bool {
         let Some(mut renderer) = self.gpu.renderer.take() else {
             return false;
         };
-        let outcome = match self.gpu_fallback() {
-            Some(reason) => Err(reason),
-            None => {
-                self.draw_gpu_frame(&mut renderer);
-                Ok(renderer.stats())
-            }
-        };
+        self.draw_gpu_frame(&mut renderer);
+        let stats = renderer.stats();
         self.gpu.renderer = Some(renderer);
         let hud = &mut self.gpu.hud;
-        match outcome {
-            Ok(stats) => {
-                hud.stats = stats;
-                hud.fallback = None;
-                hud.gpu_frames += 1;
-                self.gpu.shows_gpu_frame = true;
-                self.gpu.cpu_stale = true;
-                true
-            }
-            Err(reason) => {
-                hud.fallback = Some(reason);
-                hud.cpu_frames += 1;
-                self.gpu.shows_gpu_frame = false;
-                self.gpu.cpu_stale = false;
-                false
-            }
-        }
-    }
-
-    /// Why the CPU must draw this frame, if it must.
-    fn gpu_fallback(&self) -> Option<CpuFallback> {
-        let world = &self.events.world;
-        let zoom = &world.map_zoom;
-        // A zoom-in is drawn by layers ([`LayerZoom`]); a zoom-out draws the map straight at its
-        // zoomed positions, which only the CPU does.
-        if !zoom.is_neutral() && zoom.percent() < 100 {
-            return Some(CpuFallback::Zoom);
-        }
-        if self.scene_cameras().1.is_some() {
-            return Some(CpuFallback::ExtendedMap);
-        }
-        let blended = world.pictures.iter().any(|(_, picture)| {
-            !matches!(picture.source, PictureSource::File(_))
-                && picture.blend != wolf_core::picture::BlendMode::Normal
-        });
-        blended.then_some(CpuFallback::PictureBlend)
+        hud.stats = stats;
+        hud.gpu_frames += 1;
+        self.gpu.shows_gpu_frame = true;
+        self.gpu.cpu_stale = true;
+        true
     }
 
     fn frame_kind(&self) -> FrameKind {
@@ -258,10 +283,12 @@ impl EngineHost {
         if scale > 1 && (self.presentation.width, self.presentation.height) != shown {
             self.presentation.reset(shown.0, shown.1, self.clear_color);
         }
-        self.extended_scene = None;
+        self.gpu.extended = None;
+        let wide = self.extended_scene.take();
         self.prepare_transition(renderer);
         let kind = self.frame_kind();
         if kind == FrameKind::Scene {
+            self.extended_scene = wide;
             self.draw_gpu_scene(renderer, (nominal, shown, scale));
         } else {
             let mut list = DrawList::new(self.clear_color);
@@ -311,48 +338,81 @@ impl EngineHost {
     }
 
     /// The scene frame: the layers drawn on the CPU first (only those that changed), then the
-    /// draw list.
-    fn draw_gpu_scene(&mut self, renderer: &mut GpuRenderer, sizes: ((u32, u32), (u32, u32), u32)) {
+    /// draw lists.
+    fn draw_gpu_scene(&mut self, renderer: &mut GpuRenderer, sizes: FrameSizes) {
         let (nominal, shown, scale) = sizes;
         let prep = Stopwatch::start();
         self.set_font_variables();
-        let (shaken, _) = self.scene_cameras();
+        let (shaken, wide) = self.scene_cameras();
+        let extended = wide.map(|wide| {
+            let inset = extended_inset(&wide, nominal);
+            (wide, inset)
+        });
+        self.size_extended_buffers(extended.as_ref().map(|(wide, _)| wide), scale);
+        self.gpu.extended = extended.as_ref().map(|&(_, inset)| inset);
+        // The scene is drawn at the wide scene's size, its pictures placed from the inset.
+        let (camera, scene_frame, origin) = match &extended {
+            Some((wide, inset)) => (wide, (wide.viewport_width, wide.viewport_height), *inset),
+            None => (&shaken, nominal, (0, 0)),
+        };
         let scene_slots: &[PictureSlot] = if self.picture_order == PictureOrder::AfterScene {
             &VER2_SCENE_SLOTS
         } else {
             &LEGACY_SCENE_SLOTS
         };
-        self.bake_pictures(scene_slots, 1, nominal);
-        self.bake_pictures(&[PictureSlot::AfterScene], scale, shown);
-        self.bake_overlays(&shaken, nominal);
+        self.bake_pictures(scene_slots, (1, origin), scene_frame);
+        self.bake_pictures(&[PictureSlot::AfterScene], (scale, (0, 0)), shown);
+        self.bake_overlays(camera, scene_frame);
         let windows = Stopwatch::start();
         self.bake_windows(shown);
         self.phase_work.ui_us = windows.elapsed_us().unwrap_or(0);
-        self.bake_pictures(&[PictureSlot::AfterWindows], scale, shown);
+        self.bake_pictures(&[PictureSlot::AfterWindows], (scale, (0, 0)), shown);
         let prep_us = prep.elapsed_us().unwrap_or(0);
         self.phase_work.scene_prep_us = self
             .phase_work
             .scene_prep_us
             .saturating_add(prep_us.saturating_sub(self.phase_work.ui_us));
-        self.draw_scene_list(renderer, &shaken, sizes);
+        self.draw_scene_list(renderer, (&shaken, extended.as_ref()), sizes);
         // Every picture of the frame is drawn: the text pictures it did not draw are let go.
         self.text_cache.get_mut().end_frame();
         self.gpu.bakes.end_frame();
     }
 
+    /// Gives the CPU buffers of "Extend Map" the sizes of the frame shown (the front ends lay the
+    /// frame out by them): the wide scene, and its enlargement at a UI scale above 1; none
+    /// without a wide scene.
+    fn size_extended_buffers(&mut self, wide: Option<&Camera2D>, scale: u32) {
+        let Some(wide) = wide else {
+            self.extended_scene = None;
+            return;
+        };
+        let size = (wide.viewport_width, wide.viewport_height);
+        let scene = self.extended_scene.get_or_insert_with(FrameBuffer::default);
+        if (scene.width, scene.height) != size {
+            scene.reset(size.0, size.1, self.clear_color);
+        }
+        let output = (size.0 * scale, size.1 * scale);
+        if scale > 1 && (self.extended_output.width, self.extended_output.height) != output {
+            self.extended_output
+                .reset(output.0, output.1, self.clear_color);
+        }
+    }
+
     /// Draws the text and window pictures of `slots` that changed, on a `frame`-sized surface
-    /// `scale` times the game's frame.
-    fn bake_pictures(&mut self, slots: &[PictureSlot], scale: u32, frame: (u32, u32)) {
+    /// `scale` times the game's frame whose top-left is at `origin`.
+    fn bake_pictures(
+        &mut self,
+        slots: &[PictureSlot],
+        (scale, origin): (u32, (i32, i32)),
+        frame: (u32, u32),
+    ) {
         let mut bakes = std::mem::take(&mut self.gpu.bakes);
         let font_engine = Rc::clone(&self.fonts);
         let fonts = font_engine.borrow();
         let epoch = self.bake_epoch(&fonts);
-        let layer = self.picture_layer(&fonts, scale);
+        let layer = self.picture_layer(&fonts, scale).with_origin(origin);
         for &slot in slots {
-            // `gpu_fallback` refused the blends a layer cannot reproduce before the frame began.
-            if let Err(reason) = bakes.prepare(&layer, slot, frame, epoch) {
-                log::warn!("GPU frame: a picture of {slot:?} needs the CPU ({reason:?})");
-            }
+            bakes.prepare(&layer, slot, frame, epoch);
         }
         drop(fonts);
         self.gpu.bakes = bakes;
@@ -375,20 +435,21 @@ impl EngineHost {
         })
     }
 
-    /// The tap's pulse and the developer overlays over the map, drawn on the CPU into a layer.
-    fn bake_overlays(&mut self, shaken: &Camera2D, nominal: (u32, u32)) {
+    /// The tap's pulse and the developer overlays over the map seen by `camera`, drawn on the CPU
+    /// into a `frame`-sized layer.
+    fn bake_overlays(&mut self, camera: &Camera2D, frame: (u32, u32)) {
         if self.tap_ring.is_none() && !self.show_collision && !self.show_event_ids {
             self.gpu.overlays = None;
             return;
         }
         let mut layer = std::mem::take(&mut self.gpu.scratch);
-        layer.reset(nominal.0, nominal.1, Color::TRANSPARENT);
+        layer.reset(frame.0, frame.1, Color::TRANSPARENT);
         if let Some(ring) = &self.tap_ring {
             let zoom = &self.events.world.map_zoom;
-            ring.draw(&mut layer, shaken, (zoom.center(), zoom.percent()));
+            ring.draw(&mut layer, camera, (zoom.center(), zoom.percent()));
         }
         if self.show_collision || self.show_event_ids {
-            self.draw_debug_overlays(&mut layer, shaken);
+            self.draw_debug_overlays(&mut layer, camera);
         }
         self.gpu.overlays = CroppedLayer::crop(&layer, self.gpu.overlays.take());
         self.gpu.scratch = layer;
@@ -442,12 +503,12 @@ impl EngineHost {
         self.draw_windows_on(layer, pass)
     }
 
-    /// Builds the scene frame's draw list and renders it.
+    /// Builds the scene frame's draw lists and renders them.
     fn draw_scene_list(
         &mut self,
         renderer: &mut GpuRenderer,
-        shaken: &Camera2D,
-        (nominal, shown, scale): ((u32, u32), (u32, u32), u32),
+        (shaken, extended): (&Camera2D, Option<&WideScene>),
+        sizes: FrameSizes,
     ) {
         let mut keys = std::mem::take(&mut self.gpu.keys);
         let scratch = std::mem::take(&mut self.entity_scratch);
@@ -457,15 +518,13 @@ impl EngineHost {
         let mut entities = recycle(scratch);
         this.collect_world_entities(&mut entities);
         let scene = this.world_scene(&entities);
-        let mut list = DrawList::new(this.clear_color);
-        if scale > 1 {
-            // The scene fills the target's top-left until the UI scale enlarges it.
-            list.set_scene_size(nominal);
+        let parts = (&*fonts, &scene);
+        match extended {
+            Some(extended) => {
+                this.render_extended(renderer, &mut keys, parts, (shaken, extended), sizes);
+            }
+            None => this.render_scene_frame(renderer, &mut keys, parts, shaken, sizes),
         }
-        this.push_scene(&mut list, &mut keys, (&fonts, shaken, &scene), nominal);
-        this.push_screen(&mut list, &mut keys, &fonts, (shown, scale));
-        renderer.render(&list, shown);
-        drop(list);
         let entities = recycle(entities);
         drop(fonts);
         self.entity_scratch = entities;
@@ -473,26 +532,103 @@ impl EngineHost {
         self.gpu.keys = keys;
     }
 
-    /// The map scene with its pictures, the screen tone, and the overlays over the map.
+    /// The frame as one list: the scene, then what is drawn over it.
+    fn render_scene_frame<'a>(
+        &'a self,
+        renderer: &mut GpuRenderer,
+        keys: &mut KeyCache,
+        (fonts, scene): (&'a FontEngine, &Scene<'a>),
+        shaken: &Camera2D,
+        (nominal, shown, scale): FrameSizes,
+    ) {
+        let mut list = DrawList::new(self.clear_color);
+        if scale > 1 {
+            // The scene fills the target's top-left until the UI scale enlarges it.
+            list.set_scene_size(nominal);
+        }
+        self.push_scene(&mut list, keys, (fonts, shaken, scene), (nominal, (0, 0)));
+        self.push_screen(&mut list, keys, fonts, (shown, scale));
+        renderer.render(&list, shown);
+    }
+
+    /// An "Extend Map" frame in three lists: the wide scene ([`WIDE_SLOT`]); the game's frame cut
+    /// from its middle with what is drawn over it ([`INNER_SLOT`]); the wide scene, enlarged by
+    /// the UI scale, with the game's frame in its middle (the CPU's
+    /// `composite_extended_output`).
+    fn render_extended<'a>(
+        &'a self,
+        renderer: &mut GpuRenderer,
+        keys: &mut KeyCache,
+        (fonts, scene): (&'a FontEngine, &Scene<'a>),
+        (shaken, (wide, inset)): (&Camera2D, &WideScene),
+        (nominal, shown, scale): FrameSizes,
+    ) {
+        let wide_size = (wide.viewport_width, wide.viewport_height);
+        // The panorama and the fog, which a frame anchors to its own corner, are moved so the
+        // middle shows what the game's own frame does.
+        let scene = Scene {
+            panorama: scene
+                .panorama
+                .map(|panorama| panorama.for_wider_view(shaken, wide, *inset)),
+            fog: scene.fog.map(|fog| fog.inset_by(*inset)),
+            ..*scene
+        };
+        let mut list = DrawList::new(self.clear_color);
+        self.push_scene(&mut list, keys, (fonts, wide, &scene), (wide_size, *inset));
+        list.effect(Effect::Capture(WIDE_SLOT));
+        renderer.render(&list, wide_size);
+        let mut list = DrawList::new(self.clear_color);
+        if scale > 1 {
+            list.set_scene_size(nominal);
+        }
+        let cut = (inset.0.saturating_neg(), inset.1.saturating_neg());
+        list.effect(Effect::Paste {
+            slot: WIDE_SLOT,
+            at: cut,
+        });
+        self.push_screen(&mut list, keys, fonts, (shown, scale));
+        list.effect(Effect::Capture(INNER_SLOT));
+        renderer.render(&list, shown);
+        let mut list = DrawList::new(self.clear_color);
+        list.effect(Effect::Paste {
+            slot: WIDE_SLOT,
+            at: (0, 0),
+        });
+        if scale > 1 {
+            list.set_scene_size(wide_size);
+            list.effect(Effect::Upscale(scale));
+        }
+        // The margin is a whole number of scene pixels, so the game's frame meets it exactly.
+        let factor = i32::try_from(scale).unwrap_or(1);
+        list.effect(Effect::Paste {
+            slot: INNER_SLOT,
+            at: (inset.0 * factor, inset.1 * factor),
+        });
+        renderer.render(&list, (wide_size.0 * scale, wide_size.1 * scale));
+    }
+
+    /// The map scene seen by `camera` with its pictures (placed from `origin`), the screen tone,
+    /// and the overlays over the map, on a `frame`-sized scene.
     fn push_scene<'a>(
         &'a self,
         list: &mut DrawList<'a>,
         keys: &mut KeyCache,
-        (fonts, shaken, scene): (&'a FontEngine, &Camera2D, &Scene<'a>),
-        frame: (u32, u32),
+        (fonts, camera, scene): (&'a FontEngine, &Camera2D, &Scene<'a>),
+        (frame, origin): ((u32, u32), (i32, i32)),
     ) {
-        let layer = self.picture_layer(fonts, 1);
+        let layer = self.picture_layer(fonts, 1).with_origin(origin);
         let bakes = &self.gpu.bakes;
         let mut texture_keys = |texture: &Texture| keys.key(texture);
         let zoom = &self.events.world.map_zoom;
-        let zoom = LayerZoom::zoom_in(Some((zoom.center(), zoom.percent())), self.picture_bilinear);
-        let mut quads = SceneQuads::new(list, &mut texture_keys).zoomed_in(zoom);
+        let zoom = Some((zoom.center(), zoom.percent()));
+        let mut quads =
+            SceneQuads::new(list, &mut texture_keys).map_zoom(zoom, self.picture_bilinear, frame);
         if self.picture_order == PictureOrder::AfterScene {
-            quads.stacked(shaken, scene, frame, &mut |quads, slot| {
+            quads.stacked(camera, scene, frame, &mut |quads, slot| {
                 quads.baked_pictures(&layer, slot, frame, bakes);
             });
         } else {
-            quads.legacy(shaken, scene, frame, &mut |quads, slot| {
+            quads.legacy(camera, scene, frame, &mut |quads, slot| {
                 quads.baked_pictures(&layer, slot, frame, bakes);
             });
         }

@@ -152,6 +152,7 @@ fn mask_quads_paint_their_color_by_coverage() {
         filter: Filter::Nearest,
         paint: Paint::PLAIN,
         mask_color: color,
+        band: None,
     });
     assert_close(&rendered(&mut gpu, &list, SIZE), &cpu, 1);
 }

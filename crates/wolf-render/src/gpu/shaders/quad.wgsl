@@ -25,6 +25,8 @@ const FLIP_X: u32 = 4u;
 const FLIP_Y: u32 = 8u;
 const BILINEAR: u32 = 16u;
 const MASK: u32 = 32u;
+const PRE_TONE: u32 = 64u;
+const BANDED: u32 = 128u;
 
 struct VertexIn {
     @builtin(vertex_index) vertex: u32,
@@ -184,17 +186,40 @@ fn axis_texel(input: VertexOut) -> vec4<u32> {
     let cell = vec2<i32>(input.cell.zw);
     if (input.flags.x & BILINEAR) == 0u {
         // Column `i` reads `i * cell / size`, the CPU stretch's exact quotient.
-        return fetch(input, vec2<u32>(index * cell / size));
+        return tap(input, index * cell / size);
     }
     let tx = bilinear_tap(index.x, size.x, cell.x);
     let ty = bilinear_tap(index.y, size.y, cell.y);
     return mix_bilinear(
-        fetch(input, vec2<u32>(vec2<i32>(tx.x, ty.x))),
-        fetch(input, vec2<u32>(vec2<i32>(tx.y, ty.x))),
-        fetch(input, vec2<u32>(vec2<i32>(tx.x, ty.y))),
-        fetch(input, vec2<u32>(vec2<i32>(tx.y, ty.y))),
+        tap(input, vec2<i32>(tx.x, ty.x)),
+        tap(input, vec2<i32>(tx.y, ty.x)),
+        tap(input, vec2<i32>(tx.x, ty.y)),
+        tap(input, vec2<i32>(tx.y, ty.y)),
         vec2<u32>(vec2<i32>(tx.z, ty.z)),
     );
+}
+
+// The texel at cell-local `local` of an axis quad: painted as it is read under PRE_TONE, at the
+// band's opacity in the band's rows.
+fn tap(input: VertexOut, local: vec2<i32>) -> vec4<u32> {
+    let texel = fetch(input, vec2<u32>(local));
+    if (input.flags.x & PRE_TONE) == 0u {
+        return texel;
+    }
+    var paint = input.paint;
+    if (input.flags.x & BANDED) != 0u && u32(local.y) >= (input.flags.w >> 8u) {
+        paint.a = input.flags.w & 255u;
+    }
+    return painted(texel, paint);
+}
+
+// The texel brightened and its alpha scaled by `paint` (transparent stays transparent).
+fn painted(texel: vec4<u32>, paint: vec4<u32>) -> vec4<u32> {
+    if texel.a == 0u {
+        return vec4<u32>(0u);
+    }
+    let rgb = min(texel.rgb * paint.rgb / vec3<u32>(255u), vec3<u32>(255u));
+    return vec4<u32>(rgb, with_opacity(texel.a, paint.a));
 }
 
 fn affine_texel(input: VertexOut) -> vec4<u32> {
@@ -232,11 +257,10 @@ fn prepared(input: VertexOut) -> vec4<u32> {
     } else {
         texel = axis_texel(input);
     }
-    if texel.a == 0u {
-        return vec4<u32>(0u);
+    if (input.flags.x & PRE_TONE) != 0u {
+        return texel;
     }
-    let rgb = min(texel.rgb * input.paint.rgb / vec3<u32>(255u), vec3<u32>(255u));
-    return vec4<u32>(rgb, with_opacity(texel.a, input.paint.a));
+    return painted(texel, input.paint);
 }
 
 // Source-over, premultiplied: blend state (One, OneMinusSrcAlpha) on color and alpha.

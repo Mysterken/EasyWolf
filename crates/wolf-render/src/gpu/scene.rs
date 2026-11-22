@@ -9,22 +9,25 @@ use std::ops::Range;
 use wolf_core::fog::FogBlend;
 use wolf_core::picture::BlendMode;
 
-use super::draw_list::{DrawList, Effect, Paint, TexRef};
+use super::draw_list::{DrawList, Effect, Filter, Paint, Quad, RowBand, Shape, TexRef};
 use super::key::TextureKey;
 use crate::camera::Camera2D;
 use crate::color::Color;
 use crate::entity::{EntityBlit, RenderEntity, entity_blits, sort_by_depth, visible_entities};
 use crate::fog::{Fog, fog_tiles};
-use crate::panorama::{Panorama, panorama_tiles};
+use crate::panorama::{Panorama, panorama_tiles, panorama_tiles_zoomed};
 use crate::picture::{PictureBakes, PictureLayer, PictureSlot};
 use crate::scene::{CharacterStep, Scene, characters_and_triangles};
 use crate::texture::{Rect, Texture};
 use crate::tilemap::{LayerPass, StarFilter, TileMapView, walk_layer};
+use crate::zoom::{Rect4, ZoomedDraw};
+
+mod zoom_out;
 
 /// A map zoom-in (above 100 %) as the CPU scene draws it: each map pass drawn into a layer of its
 /// own, zoomed, and composited, with the pictures between the passes and the fog unzoomed. A
-/// zoom-out (below 100 %) draws the map straight at its zoomed positions on the CPU instead, and
-/// has no `LayerZoom`.
+/// zoom-out (below 100 %) draws the map straight at its zoomed positions instead
+/// ([`SceneQuads::map_zoom`]), and has no `LayerZoom`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LayerZoom {
     /// Screen point kept in place.
@@ -57,6 +60,8 @@ pub struct SceneQuads<'l, 'a> {
     keys: &'l mut dyn FnMut(&Texture) -> TextureKey,
     by_address: HashMap<usize, TexRef>,
     zoom_in: Option<LayerZoom>,
+    /// A map zoom-out: the panorama, the tiles and the characters drawn at their zoomed places.
+    zoom_out: Option<ZoomedDraw>,
 }
 
 impl std::fmt::Debug for SceneQuads<'_, '_> {
@@ -79,6 +84,7 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
             keys,
             by_address: HashMap::new(),
             zoom_in: None,
+            zoom_out: None,
         }
     }
 
@@ -87,6 +93,25 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
     #[must_use]
     pub fn zoomed_in(mut self, zoom: Option<LayerZoom>) -> Self {
         self.zoom_in = zoom;
+        self.zoom_out = None;
+        self
+    }
+
+    /// This translator drawing [`Self::stacked`] and [`Self::legacy`] under the map zoom `zoom`
+    /// (`(center, percent)`; none or 100 % unzoomed) on a `frame`-sized target, sampling
+    /// `bilinear`ly or nearest, as the CPU scene does: a zoom-in by layers ([`LayerZoom`]), a
+    /// zoom-out with the panorama, the tiles, the shadows and the characters each stretched to
+    /// its zoomed place, over the part of the map the zoomed screen shows. The pictures between
+    /// the passes, the clear color and the fog are never zoomed.
+    #[must_use]
+    pub fn map_zoom(
+        mut self,
+        zoom: Option<((i32, i32), i32)>,
+        bilinear: bool,
+        frame: (u32, u32),
+    ) -> Self {
+        self.zoom_in = LayerZoom::zoom_in(zoom, bilinear);
+        self.zoom_out = ZoomedDraw::new(zoom, bilinear, frame);
         self
     }
 
@@ -138,6 +163,52 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         self.list.blit(texref, src, at, paint);
     }
 
+    /// The `src` region of `texture` stretched over the screen rectangle `rect`, nearest or
+    /// `bilinear`: a map piece under a zoom-out (`ZoomedDraw::blit`).
+    fn stretch_to(
+        &mut self,
+        (texture, src): (&'a Texture, Rect),
+        rect: Rect4,
+        paint: Paint,
+        bilinear: bool,
+    ) {
+        let filter = if bilinear {
+            Filter::Bilinear
+        } else {
+            Filter::Nearest
+        };
+        self.stretch_filtered((texture, src), rect, paint, (filter, None));
+    }
+
+    /// [`Self::stretch_to`] sampled as `filter` says, its cell's rows from `band` on at the
+    /// band's opacity.
+    fn stretch_filtered(
+        &mut self,
+        (texture, src): (&'a Texture, Rect),
+        rect: Rect4,
+        paint: Paint,
+        (filter, band): (Filter, Option<RowBand>),
+    ) {
+        let (x1, y1, x2, y2) = rect;
+        let (Ok(width), Ok(height)) = (u32::try_from(x2 - x1), u32::try_from(y2 - y1)) else {
+            return;
+        };
+        let texture = self.texref(texture);
+        self.list.push(Quad {
+            texture,
+            cell: src,
+            shape: Shape::Axis {
+                at: (x1, y1),
+                size: (width, height),
+                flip: (false, false),
+            },
+            filter,
+            paint,
+            mask_color: [0; 3],
+            band,
+        });
+    }
+
     /// The tiles of `layer` that pass `filter` ([`crate::tilemap::render_layer`]).
     pub fn tile_layer(
         &mut self,
@@ -158,14 +229,21 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         filter: StarFilter,
         only_rows: Option<Range<u32>>,
     ) {
+        let zoom = self.zoom_out;
+        let culling = zoom.map(|zoom| zoom.culling_camera(camera));
         let pass = LayerPass {
             layer_index: layer,
             filter,
             only_rows,
-            culling: None,
+            culling: culling.as_ref(),
         };
-        walk_layer(camera, view, &pass, |tile| {
-            self.blit(tile.texture, tile.src, tile.at, Paint::PLAIN);
+        walk_layer(camera, view, &pass, |tile| match &zoom {
+            Some(zoom) => {
+                let rect = zoom.tile_rect(tile.at, (tile.src.width, tile.src.height));
+                let image = (tile.texture, tile.src);
+                self.stretch_to(image, rect, Paint::PLAIN, zoom.bilinear());
+            }
+            None => self.blit(tile.texture, tile.src, tile.at, Paint::PLAIN),
         });
     }
 
@@ -177,6 +255,10 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         tileset: &'a Texture,
         tile_size: u32,
     ) {
+        if let Some(zoom) = self.zoom_out {
+            self.entity_zoomed(camera, entity, (tileset, tile_size), &zoom);
+            return;
+        }
         entity_blits(camera, entity, tileset, tile_size, |blit| match blit {
             EntityBlit::Toned {
                 texture,
@@ -221,6 +303,12 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         let texture = panorama.texture;
         let full = Rect::new(0, 0, texture.width, texture.height);
         let scroll = ((camera.x, camera.y), panorama.accum, panorama.scroll_flag);
+        if let Some(zoom) = self.zoom_out {
+            panorama_tiles_zoomed(texture, scroll, &zoom, |rect| {
+                self.stretch_to((texture, full), rect, Paint::PLAIN, zoom.bilinear());
+            });
+            return;
+        }
         panorama_tiles(frame, texture, scroll, |x, y| {
             self.blit(texture, full, (x, y), Paint::PLAIN);
         });
@@ -302,7 +390,8 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
     }
 
     /// [`crate::scene::render_scene_with`] (Game.exe's legacy picture order) after its clear,
-    /// unzoomed or under a zoom-in ([`Self::zoomed_in`]): the panorama, the inset [`PictureSlot::BehindGround`], tile pass 0 (every
+    /// unzoomed or under a map zoom ([`Self::map_zoom`]): the panorama, the inset
+    /// [`PictureSlot::BehindGround`], tile pass 0 (every
     /// layer per cell up to its first star or triangle tile), the inset
     /// [`PictureSlot::OverGround`], the characters with the triangle tiles between them, what
     /// pass 0 left of every layer, the fog. `insets` appends the pictures of each inset slot
@@ -348,7 +437,8 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
     ) {
         let view = &scene.tilemap;
         let layers = view.map.layer_count as usize;
-        characters_and_triangles(camera, scene, None, frame, |step| match step {
+        let culling = self.zoom_out.map(|zoom| zoom.culling_camera(camera));
+        characters_and_triangles(camera, scene, culling.as_ref(), frame, |step| match step {
             CharacterStep::TriangleRows(rows) => {
                 for layer in 0..layers {
                     let filter = StarFilter::TriangleChipsOnly;
@@ -361,10 +451,9 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         });
     }
 
-    /// [`crate::scene::render_scene_stacked`] after its clear, unzoomed or under a zoom-in
-    /// ([`Self::zoomed_in`]): `pictures` appends the pictures of each [`PictureSlot`] between the
-    /// passes (usually through [`Self::pictures`]). A zoom-out is not translated (the host draws
-    /// it on the CPU).
+    /// [`crate::scene::render_scene_stacked`] after its clear, unzoomed or under a map zoom
+    /// ([`Self::map_zoom`]): `pictures` appends the pictures of each [`PictureSlot`] between the
+    /// passes (usually through [`Self::pictures`]).
     pub fn stacked(
         &mut self,
         camera: &Camera2D,

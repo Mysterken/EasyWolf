@@ -27,18 +27,9 @@ pub struct PerfStats {
     pub gpu: Option<crate::gpu::GpuHud>,
 }
 
-/// `GPU: 12 calls 840 quads 2 fx | up 1 (4K) | pages 1+0 std 1 res 42 | VRAM 18.2M | 900/3`,
-/// or, for a frame the CPU drew instead, `GPU: CPU fallback (map zoom) | 900/3`.
+/// `GPU: 12 calls 840 quads 2 fx | up 1 (4K) | pages 1+0 std 1 res 42 | VRAM 18.2M | frames 900`.
 pub(super) fn gpu_line(hud: crate::gpu::GpuHud) -> Line {
-    let frames = format!("{}/{}", hud.gpu_frames, hud.cpu_frames);
-    if let Some(fallback) = hud.fallback {
-        return vec![
-            Span::new(LABEL, "GPU: "),
-            Span::new(CAUTION, format!("CPU fallback ({})", fallback.label())),
-            Span::new(LABEL, " | GPU/CPU frames "),
-            Span::new(VALUE, frames),
-        ];
-    }
+    let frames = hud.gpu_frames.to_string();
     let stats = hud.stats;
     #[allow(clippy::cast_precision_loss)]
     let vram_mib = stats.vram_bytes as f64 / (1024.0 * 1024.0);
@@ -64,7 +55,7 @@ pub(super) fn gpu_line(hud: crate::gpu::GpuHud) -> Line {
         ),
         Span::new(LABEL, " | VRAM "),
         Span::new(VALUE, format!("{vram_mib:.1}M")),
-        Span::new(LABEL, " | GPU/CPU frames "),
+        Span::new(LABEL, " | frames "),
         Span::new(VALUE, frames),
     ]
 }
