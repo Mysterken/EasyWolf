@@ -99,7 +99,7 @@ For virtual machines, legacy integrated graphics, or environments without Vulkan
 ```bash
 ./wolf-desktop --renderer software path/to/MyGame/
 ```
-This bypasses GPU driver initialization entirely, maintaining rock-solid 60 FPS presentation while reducing working set memory to 87–112 MiB. Every frame is then drawn by the CPU rasterizer; with the default `wgpu` presenter every frame is drawn on the GPU (a zoomed map and "Extend Map" included), which the `F3` HUD's `GPU:` line reports.
+`--renderer auto` already takes this path when the only Vulkan/GL adapter is a software one such as `llvmpipe`. From a checkout, `just desktop path/to/MyGame --renderer software` forwards the extra flags to `wolf-desktop`. This bypasses GPU driver initialization entirely, maintaining rock-solid 60 FPS presentation while reducing working set memory to 87–112 MiB. Every frame is then drawn by the CPU rasterizer; with the default `wgpu` presenter every frame is drawn on the GPU (a zoomed map and "Extend Map" included), which the `F3` HUD's `GPU:` line reports.
 
 > [!TIP]
 > For the complete reference of all command-line switches, environment variables, presentation modes (`--present-mode`), and timing flags, consult the [CLI Packaging & Runtime Reference](../reference/cli_tools.md#wolf-desktop-runtime-flags--environment-variables).
