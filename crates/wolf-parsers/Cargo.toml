@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 binrw = "0.15"
 encoding_rs = "0.8"
-lz4_flex = "0.14"
+lz4_flex = "0.14.2"
 thiserror = "2.0"
 
 [features]

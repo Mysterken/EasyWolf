@@ -6,11 +6,11 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-slint = { version = "1.18", default-features = false, features = ["std", "compat-1-18", "renderer-software"] }
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-18", "renderer-software"] }
 
 # The Material 3 style is chosen in `build.rs`, not by a `slint` feature.
 [build-dependencies]
-slint-build = "1.18"
+slint-build = "1.19"
 
 [lints]
 workspace = true

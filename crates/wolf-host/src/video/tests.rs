@@ -180,7 +180,7 @@ fn ogg_file(frames: &[Vec<u8>], granules: &[u64]) -> Vec<u8> {
         let serial = 7;
         writer
             .write_packet(
-                info_packet(0).into(),
+                info_packet(0),
                 serial,
                 PacketWriteEndInfo::EndPage,
                 0,
@@ -188,7 +188,7 @@ fn ogg_file(frames: &[Vec<u8>], granules: &[u64]) -> Vec<u8> {
             .unwrap();
         writer
             .write_packet(
-                comment_packet().into(),
+                comment_packet(),
                 serial,
                 PacketWriteEndInfo::NormalPacket,
                 0,
@@ -196,7 +196,7 @@ fn ogg_file(frames: &[Vec<u8>], granules: &[u64]) -> Vec<u8> {
             .unwrap();
         writer
             .write_packet(
-                setup_packet().into(),
+                setup_packet(),
                 serial,
                 PacketWriteEndInfo::EndPage,
                 0,
@@ -209,7 +209,7 @@ fn ogg_file(frames: &[Vec<u8>], granules: &[u64]) -> Vec<u8> {
                 PacketWriteEndInfo::EndPage
             };
             writer
-                .write_packet(frame.clone().into(), serial, end, granules[index])
+                .write_packet(frame.clone(), serial, end, granules[index])
                 .unwrap();
         }
     }
