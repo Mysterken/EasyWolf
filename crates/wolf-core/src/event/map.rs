@@ -190,7 +190,6 @@ impl EventRunner {
     ///
     /// `grid` is [`Self::map_grid`]'s for `collision`: a tick checks it once, as neither the
     /// map nor the tileset `collision` borrows can change while the tick runs.
-    #[allow(clippy::too_many_lines)]
     pub(super) fn refresh_map_info(
         &mut self,
         player: &Player,
@@ -234,6 +233,33 @@ impl EventRunner {
                 },
                 direction: numpad_digit(follower.facing),
             }));
+        self.refresh_event_lists(events, collision, (tile_size, tile_px));
+        let info = &mut self.world.map_info;
+        info.map_id = self.map_id;
+        info.size = (size(collision.map.width), size(collision.map.height));
+        info.pages.clone_from(&self.pages);
+        info.tile_size = tile_size;
+        info.camera = camera;
+        info.screen = screen;
+        info.grid = grid;
+        // Overwrites made earlier in this tick (by the map events) are not in
+        // the host's map yet: they stay visible to the commands that follow.
+        replay_overwrites(&mut info.grid, &self.world.map_chip_overwrites);
+        info.hero_full_hitbox = self.hero_full_hitbox;
+        info.map_loop = self.map_loop;
+        info.compat = self.compat;
+        self.refresh_event_fields(events);
+    }
+
+    /// The map events' graphics, characters and looks in [`EventWorld::map_info`], refilled in
+    /// place.
+    fn refresh_event_lists(
+        &mut self,
+        events: &[WolfMapEvent],
+        collision: &MapCollision<'_>,
+        (tile_size, tile_px): (i32, f32),
+    ) {
+        let info = &mut self.world.map_info;
         let characters = self.actors.len().min(events.len());
         info.graphics.resize_with(characters, String::new);
         for ((graphic, actor), event) in info.graphics.iter_mut().zip(&self.actors).zip(events) {
@@ -270,21 +296,12 @@ impl EventRunner {
             erased: actor.is_erased(),
             route_index: Some(actor.route_index()),
         }));
-        info.map_id = self.map_id;
-        info.size = (size(collision.map.width), size(collision.map.height));
-        info.pages.clone_from(&self.pages);
-        info.tile_size = tile_size;
-        info.camera = camera;
-        info.screen = screen;
-        info.grid = grid;
-        // Overwrites made earlier in this tick (by the map events) are not in
-        // the host's map yet: they stay visible to the commands that follow.
-        replay_overwrites(&mut info.grid, &self.world.map_chip_overwrites);
-        info.hero_full_hitbox = self.hero_full_hitbox;
-        info.map_loop = self.map_loop;
-        info.compat = self.compat;
-        // The events' own character variables (`9190000 + f`, `9100000 + 10 * e + f`) read the
-        // same positions: a common event measuring its caller's distance to the hero needs them.
+    }
+
+    /// The events' own character variables (`9190000 + f`, `9100000 + 10 * e + f`): they read
+    /// the same positions as [`EventWorld::map_info`]; a common event measuring its caller's
+    /// distance to the hero needs them.
+    fn refresh_event_fields(&mut self, events: &[WolfMapEvent]) {
         let fields = &mut self.world.variables.event_fields;
         fields.clear();
         fields.extend(self.actors.iter().zip(events).map(|(actor, event)| {

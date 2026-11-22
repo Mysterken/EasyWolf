@@ -1,0 +1,136 @@
+//! Flow control: the wait (180), calls (210, 300) and the abort, the jumps to labels, the loops,
+//! the ends of branch bodies, the commands that do nothing, and the unsupported ones.
+
+use super::*;
+
+/// A flow-control command's step.
+pub(super) fn step_flow_control(
+    cx: &mut Cmd<'_>,
+    event: &mut RunningEvent,
+    world: &mut EventWorld,
+) -> Step {
+    let command = cx.command;
+    let supported = match command.command_type {
+        OPCODE_WAIT => {
+            split_world!(world, cx => scope);
+            let ticks = command
+                .int_args
+                .first()
+                .map_or(0, |&raw| scope.get_int(raw));
+            // Game.exe sets the count and returns 1; the next
+            // command's check counts it down.
+            if let Ok(ticks) = u32::try_from(ticks) {
+                event.wait = ticks;
+            }
+            // A `Wait 0` sets no count, so the next command's check does
+            // not yield and execution goes on in the same frame (Game.exe
+            // yields only when the count is above 0).
+            true
+        }
+        OPCODE_CALL | OPCODE_CALL_BY_NAME => call(cx, event, world),
+        OPCODE_BLANK
+        | OPCODE_COMMENT
+        | OPCODE_LEGACY_COMMENT
+        | OPCODE_DEBUG_TEXT
+        | OPCODE_CLEAR_DEBUG_TEXT
+        | OPCODE_BRANCH_END
+        | OPCODE_LABEL
+        | OPCODE_CHECKPOINT
+        | OPCODE_PRO_INIT
+        | OPCODE_PRO_SAVE_THUMBNAIL
+        | OPCODE_PRO_SKIP_MARKER => true,
+        _ => jump(cx, event, world),
+    };
+    Step::Ran(supported)
+}
+
+/// The calls: past the call stack's depth or to a name no common event has, nothing (understood,
+/// not unsupported); a map event's page or a common event, a new frame.
+fn call(cx: &Cmd<'_>, event: &mut RunningEvent, world: &mut EventWorld) -> bool {
+    let command = cx.command;
+    split_world!(world, cx => scope, common_events, map_info);
+    if cx.depth >= MAX_CALL_DEPTH {
+        // Past the call stack's depth no frame is pushed; the
+        // command is understood, not an unsupported one.
+        return true;
+    }
+    if command.command_type == OPCODE_CALL_BY_NAME {
+        if !named_event_exists(command, &scope, common_events) {
+            // a name that matches no common event is
+            // passed over without an error.
+            return true;
+        }
+    } else if let Some(page) = map_event_call(
+        command,
+        &scope,
+        map_info,
+        Some(event.scope.event_id).filter(|&id| id != NO_MAP_EVENT),
+    ) {
+        // A page of a map event: its commands run as a subroutine
+        // in the caller's scope. An event or page the map does
+        // not have is passed over without an error.
+        // Its `This Event` is the callee, and so is that of any
+        // common event it calls, until the frame returns.
+        if let Some((callee, commands)) = page {
+            let mut called = Frame::new(commands, None);
+            called.outer_event_id = Some(event.scope.event_id);
+            event.scope.event_id = callee;
+            event.frames.push(called);
+        }
+        return true;
+    }
+    let call = call_frame(command, &scope, cx.common_event, common_events);
+    let found = call.is_some();
+    event
+        .frames
+        .extend(call.map(|call| call.enter(scope.common_selves)));
+    found
+}
+
+/// The abort, the jumps to labels, the loops and the ends of branch bodies; `false` for a command
+/// no step knows.
+fn jump(cx: &Cmd<'_>, event: &mut RunningEvent, world: &mut EventWorld) -> bool {
+    let (command, at) = (cx.command, cx.at);
+    split_world!(world, cx => scope);
+    let Some(frame) = event.frames.last_mut() else {
+        return false;
+    };
+    match command.command_type {
+        OPCODE_ABORT => frame.pc = cx.commands.len(),
+        OPCODE_JUMP_TO_LABEL => run_jump(frame, at, command, &scope),
+        OPCODE_LOOP => open_loop(frame, at, None),
+        OPCODE_LOOP_COUNT => {
+            let count = command
+                .int_args
+                .first()
+                .map_or(0, |&raw| scope.get_int(raw));
+            open_loop(frame, at, Some(count));
+        }
+        OPCODE_LOOP_BREAK => {
+            if let Some(open) = frame.loops.pop() {
+                frame.pc = open.end.saturating_add(1);
+            }
+        }
+        OPCODE_LOOP_END => close_loop(frame, at),
+        OPCODE_LOOP_CONTINUE => continue_loop(frame, at),
+        OPCODE_CASE | OPCODE_CASE_402 | OPCODE_ELSE | OPCODE_CANCEL => {
+            // The end of the case body that ran: skip the others.
+            frame.pc = jump_to_case(cx.commands, at, None);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// The loop continue at `at`: the loops that ended before it are left, and the innermost open one
+/// goes on (leaving past its end on its last pass).
+fn continue_loop(frame: &mut Frame, at: usize) {
+    while frame.loops.last().is_some_and(|open| open.end < at) {
+        frame.loops.pop();
+    }
+    if let Some(end) = frame.loops.last().map(|open| open.end) {
+        // Leaves past the end on the last pass.
+        frame.pc = end.saturating_add(1);
+        close_loop(frame, end);
+    }
+}
