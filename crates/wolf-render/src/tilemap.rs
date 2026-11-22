@@ -224,7 +224,46 @@ pub(crate) fn render_layer_rows_zoomed(
     only_rows: Option<Range<u32>>,
     zoom: Option<&ZoomedDraw>,
 ) {
-    let (map, tile_size) = (view.map, view.tile_size);
+    let culling = zoom.map(|zoom| zoom.culling_camera(camera));
+    let pass = LayerPass {
+        layer_index,
+        filter,
+        only_rows,
+        culling: culling.as_ref(),
+    };
+    walk_layer(camera, view, &pass, |blit| {
+        blit_tile(dest, blit.texture, blit.src, blit.at, zoom);
+    });
+}
+
+/// One tile drawn by a layer pass: the `src` region of `texture` with its top-left at the
+/// camera-relative `at` (a base tile, base tile 0 under an autotile, or an autotile quarter).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TileBlit<'a> {
+    pub(crate) texture: &'a Texture,
+    pub(crate) src: Rect,
+    pub(crate) at: (i32, i32),
+}
+
+/// Which tiles of a layer a pass draws: the layer, its star filter, the map rows (all the visible
+/// ones for `None`), and the camera that culls them when it is not the drawing camera (a map
+/// zoom out drawn directly).
+pub(crate) struct LayerPass<'c> {
+    pub(crate) layer_index: usize,
+    pub(crate) filter: StarFilter,
+    pub(crate) only_rows: Option<Range<u32>>,
+    pub(crate) culling: Option<&'c Camera2D>,
+}
+
+/// Hands `emit` the tiles of `pass`, in drawing order: the one tile walk the CPU rasterizer and
+/// the GPU batcher share, so both draw the same tiles in the same order.
+pub(crate) fn walk_layer<'a>(
+    camera: &Camera2D,
+    view: &TileMapView<'a>,
+    pass: &LayerPass<'_>,
+    mut emit: impl FnMut(TileBlit<'a>),
+) {
+    let (map, tile_size, layer_index) = (view.map, view.tile_size, pass.layer_index);
     if layer_index >= map.layer_count as usize || tile_size == 0 {
         return;
     }
@@ -237,24 +276,30 @@ pub(crate) fn render_layer_rows_zoomed(
 
     // Nothing to draw: an omitted grid has no tiles on any layer, and a set without star or
     // triangle tiles has no tile for those passes.
-    if pass_draws_nothing(view, filter) {
+    if pass_draws_nothing(view, pass.filter) {
         return;
     }
     // Base tile 0 shows through the autotiles of the ground layer, unless it is transparent.
     let ground_source = tile_source_rect(0, tile_size);
     let need_ground_under_autotile = layer_index == 0
-        && matches!(filter, StarFilter::NonStarOnly | StarFilter::GroundPass)
+        && matches!(
+            pass.filter,
+            StarFilter::NonStarOnly | StarFilter::GroundPass
+        )
         && !view.texture.is_rect_transparent(ground_source);
 
-    let culling = zoom.map(|zoom| zoom.culling_camera(camera));
     let (cols, rows) = visible_tiles(
-        culling.as_ref().unwrap_or(camera),
+        pass.culling.unwrap_or(camera),
         tile_size,
         map.width,
         map.height,
     );
     for row in rows {
-        if only_rows.as_ref().is_some_and(|only| !only.contains(&row)) {
+        if pass
+            .only_rows
+            .as_ref()
+            .is_some_and(|only| !only.contains(&row))
+        {
             continue;
         }
         for col in cols.clone() {
@@ -264,19 +309,23 @@ pub(crate) fn render_layer_rows_zoomed(
                 continue;
             }
             let slot = MapCollision::tile_slot(raw);
-            if !pass_accepts(view, filter, (layer_index, cell), slot) {
+            if !pass_accepts(view, pass.filter, (layer_index, cell), slot) {
                 continue;
             }
 
             let world_x = col as f32 * tile_size as f32;
             let world_y = row as f32 * tile_size as f32;
-            let (screen_x, screen_y) = camera.world_to_screen(world_x, world_y);
+            let screen = camera.world_to_screen(world_x, world_y);
             if raw >= AUTOTILE_ID_BASE {
                 let ground = need_ground_under_autotile.then_some(ground_source);
-                draw_autotile_cell(dest, view, (raw, slot), (screen_x, screen_y), ground, zoom);
+                autotile_cell_blits(view, (raw, slot), screen, ground, &mut emit);
             } else {
-                let source = tile_source_rect(raw, tile_size);
-                blit_tile(dest, view.texture, source, (screen_x, screen_y), zoom);
+                let src = tile_source_rect(raw, tile_size);
+                emit(TileBlit {
+                    texture: view.texture,
+                    src,
+                    at: screen,
+                });
             }
         }
     }
@@ -317,15 +366,15 @@ fn pass_accepts(
     }
 }
 
-/// Draws the autotile `raw` (chip `slot`) at the camera-relative `screen`; on the ground
-/// (`ground`, the base tile's source), base tile 0 shows through its transparent pixels.
-fn draw_autotile_cell(
-    dest: &mut FrameBuffer,
-    view: &TileMapView<'_>,
+/// The tiles of the autotile `raw` (chip `slot`) at the camera-relative `screen`: on the ground
+/// (`ground`, the base tile's source), base tile 0 where it shows through its transparent pixels,
+/// then its four quarters ([`render_autotile`]'s).
+fn autotile_cell_blits<'a>(
+    view: &TileMapView<'a>,
     (raw, slot): (u32, usize),
     screen: (i32, i32),
     ground: Option<Rect>,
-    zoom: Option<&ZoomedDraw>,
+    emit: &mut impl FnMut(TileBlit<'a>),
 ) {
     let tile_size = view.tile_size;
     // Autotile slots are 1-based; their images are 0-based.
@@ -339,26 +388,24 @@ fn draw_autotile_cell(
     if let Some(ground_source) = ground
         && !autotile_covers_tile_opaquely(texture, raw, tile_size, view.autotile_frame)
     {
-        blit_tile(dest, view.texture, ground_source, screen, zoom);
+        emit(TileBlit {
+            texture: view.texture,
+            src: ground_source,
+            at: screen,
+        });
     }
-    match zoom {
-        Some(zoom) => render_autotile_zoomed(
-            dest,
+    let offset = i32::try_from(tile_size / 2).unwrap_or(i32::MAX);
+    let Some(quarters) = autotile_quarters(texture, raw, tile_size, view.autotile_frame) else {
+        return;
+    };
+    for (src, qx, qy) in quarters {
+        let dx = if qx == 0 { 0 } else { offset };
+        let dy = if qy == 0 { 0 } else { offset };
+        emit(TileBlit {
             texture,
-            raw,
-            screen,
-            (tile_size, view.autotile_frame),
-            zoom,
-        ),
-        None => render_autotile(
-            dest,
-            texture,
-            raw,
-            screen.0,
-            screen.1,
-            tile_size,
-            view.autotile_frame,
-        ),
+            src,
+            at: (screen.0.saturating_add(dx), screen.1.saturating_add(dy)),
+        });
     }
 }
 
@@ -374,28 +421,6 @@ fn blit_tile(
     match zoom {
         Some(zoom) => zoom.blit_tile(dest, texture, src, at),
         None => texture.blit_rect(dest, at.0, at.1, src),
-    }
-}
-
-/// [`render_autotile`] under a map zoom out: each of the four quarters is drawn between its own
-/// zoomed edges, so the quarters and the neighbouring tiles meet with no seam.
-fn render_autotile_zoomed(
-    dest: &mut FrameBuffer,
-    texture: &Texture,
-    raw: u32,
-    (screen_x, screen_y): (i32, i32),
-    (tile_size, frame_index): (u32, u32),
-    zoom: &ZoomedDraw,
-) {
-    let offset = i32::try_from(tile_size / 2).unwrap_or(i32::MAX);
-    let Some(quarters) = autotile_quarters(texture, raw, tile_size, frame_index) else {
-        return;
-    };
-    for (source, qx, qy) in quarters {
-        let dx = if qx == 0 { 0 } else { offset };
-        let dy = if qy == 0 { 0 } else { offset };
-        let at = (screen_x.saturating_add(dx), screen_y.saturating_add(dy));
-        zoom.blit_tile(dest, texture, source, at);
     }
 }
 

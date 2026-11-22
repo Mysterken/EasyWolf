@@ -37,6 +37,14 @@ impl Fog<'_> {
 /// Tiles the fog's image over `dest`, shifted by `fog.shift`, wrapping at
 /// the image's size, each pixel blended with `fog.blend` and `fog.alpha`.
 pub fn render_fog(dest: &mut FrameBuffer, fog: &Fog<'_>) {
+    fog_tiles((dest.width, dest.height), fog, |x, y| {
+        blend_tile(dest, fog.texture, (x, y), fog.blend, fog.alpha);
+    });
+}
+
+/// The top-left corner of every copy of the fog's image [`render_fog`] blends over a `view`:
+/// shared by the CPU rasterizer and the GPU batcher.
+pub(crate) fn fog_tiles(view: (u32, u32), fog: &Fog<'_>, draw: impl FnMut(i32, i32)) {
     let texture = fog.texture;
     if texture.width == 0 || texture.height == 0 || fog.alpha == 0 {
         return;
@@ -46,13 +54,13 @@ pub fn render_fog(dest: &mut FrameBuffer, fog: &Fog<'_>) {
         shift.rem_euclid(size) - size
     };
     for_each_tile(
-        (dest.width, dest.height),
+        view,
         (texture.width, texture.height),
         (
             wrap(fog.shift.0, texture.width),
             wrap(fog.shift.1, texture.height),
         ),
-        |x, y| blend_tile(dest, texture, (x, y), fog.blend, fog.alpha),
+        draw,
     );
 }
 

@@ -199,7 +199,7 @@ pub(super) fn draw_shape(
     if matches!(
         shape,
         Shape::Square { .. } | Shape::GradientX(..) | Shape::GradientY(..)
-    ) && misses_frame(dest, (x, y), size)
+    ) && misses_frame((dest.width, dest.height), (x, y), size)
     {
         return;
     }

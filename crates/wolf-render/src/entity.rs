@@ -12,7 +12,7 @@ use crate::camera::Camera2D;
 use crate::color::Color;
 use crate::framebuffer::FrameBuffer;
 use crate::sprite::{
-    SheetFacing, SheetLayout, anchor_offset, draw_sheet_frame, draw_sheet_frame_at,
+    SheetFacing, SheetLayout, anchor_offset, draw_sheet_frame_at, sheet_frame_blits,
     sheet_frame_placement, sheet_frame_rect,
 };
 use crate::texture::{Rect, Texture};
@@ -567,51 +567,103 @@ pub fn draw_entity(
     tileset: &Texture,
     tile_size: u32,
 ) {
-    draw_shadow(dest, camera, entity, tile_size);
+    entity_blits(camera, entity, tileset, tile_size, |blit| match blit {
+        EntityBlit::Toned {
+            texture,
+            src,
+            at,
+            opacity,
+            tint,
+        } => texture.blit_rect_toned(dest, at.0, at.1, src, opacity, tint),
+        EntityBlit::Stretched {
+            texture,
+            src,
+            rect,
+            opacity,
+        } => texture.blit_rect_stretched(dest, rect, src, opacity),
+    });
+}
+
+/// One draw of an entity ([`entity_blits`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum EntityBlit<'a> {
+    /// `src` of `texture` 1:1 with its top-left at `at`, at `opacity` with the tone `tint`
+    /// ([`Texture::blit_rect_toned`]).
+    Toned {
+        texture: &'a Texture,
+        src: Rect,
+        at: (i32, i32),
+        opacity: u8,
+        tint: [i32; 3],
+    },
+    /// `src` of `texture` stretched (nearest) over the screen rectangle `rect` at `opacity`
+    /// ([`Texture::blit_rect_stretched`]).
+    Stretched {
+        texture: &'a Texture,
+        src: Rect,
+        rect: Rect4,
+        opacity: u8,
+    },
+}
+
+/// Hands `emit` the draws of [`draw_entity`] in order: the shadow ([`shadow_placement`]), then the
+/// graphic. The one entity walk the CPU rasterizer and the GPU batcher share.
+pub(crate) fn entity_blits<'a>(
+    camera: &Camera2D,
+    entity: &RenderEntity<'a>,
+    tileset: &'a Texture,
+    tile_size: u32,
+    mut emit: impl FnMut(EntityBlit<'a>),
+) {
+    if let Some((texture, src, rect)) = shadow_placement(camera, entity, tile_size) {
+        emit(EntityBlit::Stretched {
+            texture,
+            src,
+            rect,
+            opacity: shadow_opacity(entity),
+        });
+    }
+    let tint = entity.tint;
     match entity.graphic {
-        EntityGraphic::Sheet { .. } => draw_sheet_frame(dest, camera, entity, tile_size),
+        EntityGraphic::Sheet { .. } => {
+            let Some((texture, frame, at)) = sheet_frame_placement(camera, entity, tile_size)
+            else {
+                return;
+            };
+            sheet_frame_blits(frame, at, entity, tile_size, |src, at, opacity| {
+                emit(EntityBlit::Toned {
+                    texture,
+                    src,
+                    at,
+                    opacity,
+                    tint,
+                });
+            });
+        }
         EntityGraphic::Tile(tile_id) => {
-            let (screen_x, screen_y) =
-                camera.world_to_screen(entity.world_x, entity.world_y - entity.lift);
-            let source = tile_source_rect(tile_id, tile_size);
-            tileset.blit_rect_toned(
-                dest,
-                screen_x,
-                screen_y,
-                source,
-                entity.opacity,
-                entity.tint,
-            );
+            let at = camera.world_to_screen(entity.world_x, entity.world_y - entity.lift);
+            emit(EntityBlit::Toned {
+                texture: tileset,
+                src: tile_source_rect(tile_id, tile_size),
+                at,
+                opacity: entity.opacity,
+                tint,
+            });
         }
     }
 }
 
-/// Draws `entity`'s shadow, if it casts one: the shadow sheet's cell at the character's frame, cut into the
-/// character sheet's columns; half its width `hw` and its height `ch`,
-/// centered under the feet (the tile's bottom middle,
-/// no jump arc, no height). A height `h` off the ground shrinks
-/// it: `min(4 hw / 5, h / 4)` off each side, `min(ch, h / 8)` off the top
-/// and `min(hw / 2, h / 8)` off the bottom. Drawn with the character's
-/// opacity.
+/// `entity`'s shadow, if it casts one: the shadow sheet, its cell at the character's frame and
+/// the screen rectangle it is stretched over. The cell is cut into the character sheet's columns;
+/// half its width `hw` and its height `ch`, centered under the feet (the tile's bottom middle, no
+/// jump arc, no height). A height `h` off the ground shrinks it: `min(4 hw / 5, h / 4)` off each
+/// side, `min(ch, h / 8)` off the top and `min(hw / 2, h / 8)` off the bottom. Drawn with the
+/// character's opacity ([`shadow_opacity`]).
 ///
-/// On a square (□, "bush") tile a grounded character's shadow is drawn at a
-/// third of that opacity ([`BUSH_SHADOW_DIVISOR`]); a lifted one casts it as
-/// usual.
+/// On a square (□, "bush") tile a grounded character's shadow is drawn at a third of that opacity
+/// ([`BUSH_SHADOW_DIVISOR`]); a lifted one casts it as usual.
 ///
 /// Not modelled: the character's blend mode.
-fn draw_shadow(
-    dest: &mut FrameBuffer,
-    camera: &Camera2D,
-    entity: &RenderEntity<'_>,
-    tile_size: u32,
-) {
-    if let Some((sheet, cell, rect)) = shadow_placement(camera, entity, tile_size) {
-        sheet.blit_rect_stretched(dest, rect, cell, shadow_opacity(entity));
-    }
-}
-
-/// `entity`'s shadow, if it casts one: the shadow sheet, its cell at the character's frame and
-/// the screen rectangle it is stretched over ([`draw_shadow`]).
 fn shadow_placement<'a>(
     camera: &Camera2D,
     entity: &RenderEntity<'a>,
