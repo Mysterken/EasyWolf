@@ -19,7 +19,7 @@ use wolf_host::{
 use wolf_render::FrameBuffer;
 use wolf_render::gpu::GpuRenderer;
 
-use crate::options::{PacingOptions, PresentModeChoice, TickSource};
+use crate::options::{PacingOptions, PresentModeChoice, RendererChoice, TickSource};
 use crate::overlay_pass::OverlayPass;
 use crate::pacing_session::PresentTiming;
 
@@ -232,6 +232,10 @@ pub struct PresenterSettings {
     /// sleep and the frame times judder. False when ticks count presented frames, which needs the
     /// presentation to wait for the display.
     pub prefer_mailbox: bool,
+    /// Whether a software adapter (`llvmpipe`, `lavapipe`: `wgpu::DeviceType::Cpu`) may be used.
+    /// False under `--renderer auto`, where such an adapter is slower than the `softbuffer`
+    /// rasterizer it would shadow; true under an explicit `--renderer wgpu`.
+    pub allow_cpu_adapter: bool,
 }
 
 impl From<&PacingOptions> for PresenterSettings {
@@ -250,8 +254,21 @@ impl From<&PacingOptions> for PresenterSettings {
                 stretch: false,
             },
             prefer_mailbox: options.tick_source == TickSource::Timer,
+            allow_cpu_adapter: options.renderer == RendererChoice::Wgpu,
         }
     }
+}
+
+/// Refuses a software adapter unless `allow_cpu` is set, so `--renderer auto` falls back to
+/// `softbuffer` instead of rasterizing on the CPU through the GPU path.
+fn check_adapter(info: &wgpu::AdapterInfo, allow_cpu: bool) -> Result<(), WgpuInitError> {
+    if !allow_cpu && info.device_type == wgpu::DeviceType::Cpu {
+        return Err(WgpuInitError(format!(
+            "software adapter {} skipped under --renderer auto",
+            info.name
+        )));
+    }
+    Ok(())
 }
 
 /// Whether presenting in `mode` waits for the display: the modes that queue
@@ -779,6 +796,7 @@ impl WgpuPresenter {
             apply_limit_buckets: false,
         }))
         .map_err(|e| init_error("request adapter", e))?;
+        check_adapter(&adapter.get_info(), settings.allow_cpu_adapter)?;
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("wolf-desktop"),
             required_features: wgpu::Features::empty(),
@@ -1047,7 +1065,55 @@ impl WgpuPresenter {
 
 #[cfg(test)]
 mod tests {
-    use super::clamp_extent;
+    use super::{PresenterSettings, check_adapter, clamp_extent};
+    use crate::options::{PacingOptions, RendererChoice};
+
+    fn adapter(device_type: wgpu::DeviceType, name: &str) -> wgpu::AdapterInfo {
+        let mut info = wgpu::AdapterInfo::new(device_type, wgpu::Backend::Vulkan);
+        info.name = name.to_owned();
+        info
+    }
+
+    #[test]
+    fn a_software_adapter_is_refused_unless_it_is_allowed() {
+        let cpu = adapter(wgpu::DeviceType::Cpu, "llvmpipe");
+        let error = check_adapter(&cpu, false).expect_err("auto skips a CPU adapter");
+        assert_eq!(
+            error.to_string(),
+            "software adapter llvmpipe skipped under --renderer auto"
+        );
+        assert!(check_adapter(&cpu, true).is_ok());
+        for gpu in [
+            wgpu::DeviceType::IntegratedGpu,
+            wgpu::DeviceType::DiscreteGpu,
+            wgpu::DeviceType::VirtualGpu,
+            wgpu::DeviceType::Other,
+        ] {
+            assert!(
+                check_adapter(&adapter(gpu, "gpu"), false).is_ok(),
+                "{gpu:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_an_explicit_wgpu_renderer_allows_a_software_adapter() {
+        for (renderer, allowed) in [
+            (RendererChoice::Auto, false),
+            (RendererChoice::Wgpu, true),
+            (RendererChoice::Software, false),
+        ] {
+            let options = PacingOptions {
+                renderer,
+                ..PacingOptions::default()
+            };
+            assert_eq!(
+                PresenterSettings::from(&options).allow_cpu_adapter,
+                allowed,
+                "{renderer:?}"
+            );
+        }
+    }
 
     #[test]
     fn clamp_extent_limits_each_side_and_never_empties() {

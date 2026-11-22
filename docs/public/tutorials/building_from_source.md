@@ -184,6 +184,8 @@ To compile and immediately launch a game using the release build:
 just desktop /path/to/game
 ```
 
+Any further words go to `wolf-desktop` as flags, for example `just desktop /path/to/game --renderer software`; `just desktop-dev` does the same for the debug build.
+
 > [!TIP]
 > If you launch `wolf-desktop` without specifying a game path, it will automatically open the interactive file picker allowing you to browse for a game directory or `.zip` archive. If you don't have a game handy, verify the runtime against synthetic engine fixtures using `just test-fixtures`.
 

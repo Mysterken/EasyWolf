@@ -237,14 +237,14 @@ wasm-check:
 # blank test project.
 [group('desktop')]
 [doc('Play a game in the desktop window (release build)')]
-desktop GAME=game:
-    cargo run -p wolf-desktop --release -- {{ if GAME == "" { "" } else { quote(GAME) } }}
+desktop GAME=game *EXTRA:
+    cargo run -p wolf-desktop --release -- {{ if GAME == "" { "" } else { quote(GAME) } }} {{ EXTRA }}
 
 # GAME as for `desktop`. Compiles faster, runs slower.
 [group('desktop')]
 [doc('Play a game in the desktop window (debug build)')]
-desktop-dev GAME=game:
-    cargo run -p wolf-desktop -- {{ if GAME == "" { "" } else { quote(GAME) } }}
+desktop-dev GAME=game *EXTRA:
+    cargo run -p wolf-desktop -- {{ if GAME == "" { "" } else { quote(GAME) } }} {{ EXTRA }}
 
 [group('desktop')]
 [doc('Build the workspace (debug)')]
