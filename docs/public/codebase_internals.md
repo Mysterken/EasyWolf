@@ -147,7 +147,7 @@ Paths below are in `crates/wolf-render/src/`.
 - **Software framebuffer:** The rasterizer runs on the CPU and writes RGBA pixels into a framebuffer, which is the render output. `wolf-host`'s scaler converts it to `0x00RRGGBB` for presentation through softbuffer, the CPU fallback to wgpu on desktop and Android.
 - **Picture layers:** In games using the Ver 2 picture behavior (a per-game setting; `PictureSlot::VER2_STACK`), pictures composite across 7 layers chosen by picture ID range; older games use a legacy order (`picture/mod.rs`). See [Engine Execution Semantics](engine_semantics.md) for picture order.
 - **Tone:** The scene and map layer is tinted per channel with integer math, clamped to 0..=255 (`tone.rs`). The first five picture layers sit inside the scene and are tinted; the last two (`AfterScene`, `AfterWindows`) are screen-space and are not.
-- **Typography:** Glyph advances are rounded to integers to follow the original runtime's text layout (`font_engine.rs`). `lazy_face.rs` builds a `fontdue` face from the glyph blocks actually used, because a full CJK face costs 330 to 482 MiB (figures in `lazy_face.rs`).
+- **Typography:** Glyph advances are rounded to integers to follow the original runtime's text layout (`font_engine.rs`). `font_face.rs` reads a face's tables in place with `skrifa` and outlines a glyph only when it is first drawn (filled by `zeno`), so a CJK face costs its file and a character map, not the 330 to 482 MiB an eagerly outlined one did.
 
 ## `wolf-host`: Platform Abstraction Layer
 

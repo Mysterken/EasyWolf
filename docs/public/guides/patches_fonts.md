@@ -150,4 +150,4 @@ WOLF RPG data files and string tables store text according to the engine version
 - Typewriter character progression in message windows (`System Variable 9`) calculates byte lengths dynamically according to the active encoding so pauses and voice blips trigger on true character boundaries.
 
 > [!NOTE]
-> For the internal architectural design of `FontLibrary`, GDI parity emulation, and `fontdue` rasterization, see the [wolf-host Architecture Deep Dive](../explanation/internals_host.md#pure-rust-font-discovery-and-typography-fontdb--fontdue).
+> For the internal architectural design of `FontLibrary`, GDI parity emulation, and `skrifa` / `zeno` rasterization, see the [wolf-host Architecture Deep Dive](../explanation/internals_host.md#pure-rust-font-discovery-and-typography-fontdb--skrifa).
