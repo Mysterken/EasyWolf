@@ -26,6 +26,8 @@ pub const FS_TRANSITION: &str = "fs_transition";
 pub const FS_RULE: &str = "fs_rule";
 /// [`EFFECT`]'s map zoom.
 pub const FS_ZOOM: &str = "fs_zoom";
+/// [`EFFECT`]'s whole-factor nearest enlargement (the UI scale).
+pub const FS_UPSCALE: &str = "fs_upscale";
 
 #[cfg(test)]
 mod tests {
@@ -87,7 +89,14 @@ mod tests {
     fn the_effect_shader_validates_with_its_entry_points() {
         let (module, _) = validated(EFFECT);
         let entries = entry_points(&module);
-        for name in [FS_TONE, FS_FLASH, FS_TRANSITION, FS_RULE, FS_ZOOM] {
+        for name in [
+            FS_TONE,
+            FS_FLASH,
+            FS_TRANSITION,
+            FS_RULE,
+            FS_ZOOM,
+            FS_UPSCALE,
+        ] {
             assert!(
                 entries.contains(&(name, naga::ShaderStage::Fragment)),
                 "{name} missing: {entries:?}"

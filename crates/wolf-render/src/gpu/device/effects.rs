@@ -17,8 +17,17 @@ fn signed(value: u32) -> i32 {
 }
 
 /// The [`EffectParams`] `effect.wgsl` reads for `effect`.
-pub(super) fn params(effect: &Effect, rule: Option<&RuleSource>) -> EffectParams {
+pub(super) fn params(
+    effect: &Effect,
+    rule: Option<&RuleSource>,
+    scene: Option<(u32, u32)>,
+) -> EffectParams {
     let mut params = EffectParams::default();
+    // The zooms measure the scene when it fills only part of the target (`c.yz`, 0: the target).
+    if let Some((width, height)) = scene {
+        params.c[1] = signed(width);
+        params.c[2] = signed(height);
+    }
     match *effect {
         Effect::Tone(offsets) => {
             let factor = |offset: i32| offset.saturating_add(255).max(0);
@@ -64,21 +73,34 @@ pub(super) fn params(effect: &Effect, rule: Option<&RuleSource>) -> EffectParams
                 i32::from(outside.a),
             ];
         }
-        Effect::Capture(_) => {}
+        Effect::CompositeLayer {
+            center,
+            percent,
+            bilinear,
+        } => {
+            params.a = [center.0, center.1, percent.max(1), i32::from(bilinear)];
+            // Transparent past the edge; the layer holds premultiplied colors.
+            params.c[0] = 1;
+        }
+        Effect::Upscale(factor) => params.a[0] = signed(factor.max(1)),
+        Effect::Capture(_) | Effect::BeginLayer => {}
     }
     params
 }
 
-/// The pipeline drawing `effect` (a capture is a copy and draws nothing; it gets the tone's).
+/// The pipeline drawing `effect` (a capture is a copy and a layer's start a clear: they draw
+/// nothing and get the tone's).
 pub(super) const fn pipeline<'p>(
     pipelines: &'p EffectPipelines,
     effect: &Effect,
 ) -> &'p wgpu::RenderPipeline {
     match effect {
-        Effect::Tone(_) | Effect::Capture(_) => &pipelines.tone,
+        Effect::Tone(_) | Effect::Capture(_) | Effect::BeginLayer => &pipelines.tone,
         Effect::Flash { .. } => &pipelines.flash,
         Effect::Transition { .. } => &pipelines.transition,
         Effect::RuleTransition { .. } => &pipelines.rule,
         Effect::Zoom { .. } => &pipelines.zoom,
+        Effect::CompositeLayer { .. } => &pipelines.zoom_over,
+        Effect::Upscale(_) => &pipelines.upscale,
     }
 }

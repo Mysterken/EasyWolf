@@ -228,6 +228,24 @@ pub enum Effect {
         /// Bilinear sampling (`SystemInfo::picture_bilinear`).
         bilinear: bool,
     },
+    /// Starts a layer: the quads that follow draw into a transparent layer the size of the target
+    /// instead of the frame, until [`Self::CompositeLayer`]. No other effect runs in between.
+    BeginLayer,
+    /// Zooms the layer [`Self::BeginLayer`] started by `percent / 100` around `center`,
+    /// transparent past its edge (`zoom_layer_filtered`), and composites it over the frame
+    /// (source-over): one pass of the CPU scene's per-pass map zoom-in.
+    CompositeLayer {
+        /// Screen point kept in place.
+        center: (i32, i32),
+        /// Zoom percentage (below 1 is 1).
+        percent: i32,
+        /// Bilinear sampling (`SystemInfo::picture_bilinear`).
+        bilinear: bool,
+    },
+    /// Enlarges what the target's top-left `1 / factor` holds by a whole `factor`, nearest
+    /// (`FrameBuffer::upscale_into`): the scene drawn at the game's resolution becomes the
+    /// presentation the windows are drawn on at a larger UI scale.
+    Upscale(u32),
 }
 
 /// One step of a [`DrawList`].
@@ -246,6 +264,7 @@ pub struct DrawList<'a> {
     textures: Vec<TextureEntry<'a>>,
     by_key: HashMap<TextureKey, TexRef>,
     commands: Vec<Command>,
+    scene_size: Option<(u32, u32)>,
 }
 
 impl<'a> DrawList<'a> {
@@ -257,7 +276,21 @@ impl<'a> DrawList<'a> {
             textures: Vec::new(),
             by_key: HashMap::new(),
             commands: Vec::new(),
+            scene_size: None,
         }
+    }
+
+    /// Sets the size of the scene the map zoom effects ([`Effect::Zoom`],
+    /// [`Effect::CompositeLayer`]) measure, when the scene fills only the top-left of the target
+    /// (it is enlarged by [`Effect::Upscale`] afterwards); by default they measure the target.
+    pub fn set_scene_size(&mut self, size: (u32, u32)) {
+        self.scene_size = Some(size);
+    }
+
+    /// The size [`Self::set_scene_size`] set.
+    #[must_use]
+    pub const fn scene_size(&self) -> Option<(u32, u32)> {
+        self.scene_size
     }
 
     /// The clear color.

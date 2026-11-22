@@ -99,8 +99,9 @@ pub use dialog::{
     ChoiceFade, ChoiceLayout, ChoiceLook, ChoicePlacement, ContinueIconPlacement,
     ContinueIconState, ContinueLook, CursorLook, CursorPulse, DialogLayout, EntryColors,
     MessageOrigin, Preedit, WindowSkin, WindowStyle, choice_image_widths, continue_icon_position,
-    message_window_rect, render_choices, render_choices_colored, render_choices_with_images,
-    render_dialog, render_key_input_at, render_message, render_text_entry, wrap_text,
+    message_window_rect, render_choice_cursor, render_choices, render_choices_colored,
+    render_choices_with_images, render_dialog, render_key_input_at, render_message,
+    render_text_entry, wrap_text,
 };
 pub use entity::{
     EntityGraphic, RenderEntity, Shadow, depth_sorted, event_entities, event_entities_indexed,
@@ -122,8 +123,9 @@ pub use overlay::{
 };
 pub use panorama::{Panorama, render_panorama};
 pub use picture::{
-    BilinearCache, InlineImages, PictureLayer, PictureOrder, PictureSlot, TextPictureCache,
-    render_pictures, render_pictures_scaled, text_size,
+    BilinearCache, CroppedLayer, InlineImages, PictureBakes, PictureLayer, PictureOrder,
+    PictureSlot, TextPictureCache, additive_remainder, render_pictures, render_pictures_scaled,
+    text_size,
 };
 pub use scene::{
     PictureStack, Scene, SceneInsets, render_scene, render_scene_stacked, render_scene_with,

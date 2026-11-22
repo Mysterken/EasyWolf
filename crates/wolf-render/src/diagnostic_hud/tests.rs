@@ -16,6 +16,7 @@ fn view<'a>(runner: &'a EventRunner, player: &'a Player) -> HudView<'a> {
             pacing: None,
             memory: None,
             phases: None,
+            gpu: None,
         },
         audio: AudioStatus::default(),
         textures: None,
@@ -522,6 +523,55 @@ fn the_engine_tab_breaks_the_frame_into_phases_when_the_host_measures_them() {
     assert!(
         cells.contains("Phases") && cells.contains("640us"),
         "{cells}"
+    );
+}
+
+#[test]
+fn the_engine_tab_shows_the_gpu_frame_or_why_the_cpu_drew_it() {
+    use crate::gpu::{CpuFallback, GpuFrameStats, GpuHud};
+    let runner = EventRunner::new();
+    let player = Player::new(0, 0);
+    let mut shown = view(&runner, &player);
+    let gpu_lines = |shown: &HudView<'_>| -> Vec<String> {
+        texts(&engine_lines(shown))
+            .into_iter()
+            .filter(|l| l.starts_with("GPU:"))
+            .map(|l| l.trim_end().to_owned())
+            .collect()
+    };
+    assert!(
+        gpu_lines(&shown).is_empty(),
+        "no line without a GPU renderer"
+    );
+    shown.perf.gpu = Some(GpuHud {
+        stats: GpuFrameStats {
+            draw_calls: 12,
+            instances: 840,
+            effects: 2,
+            uploads: 1,
+            upload_bytes: 4000,
+            color_pages: 1,
+            mask_pages: 0,
+            standalone: 1,
+            resident: 42,
+            vram_bytes: 18 * 1024 * 1024,
+        },
+        fallback: None,
+        gpu_frames: 900,
+        cpu_frames: 3,
+    });
+    assert_eq!(
+        gpu_lines(&shown),
+        [
+            "GPU: 12 calls 840 quads 2 fx | up 1 (4K) | pages 1+0 std 1 res 42 | VRAM 18.0M | GPU/CPU frames 900/3"
+        ]
+    );
+    if let Some(gpu) = shown.perf.gpu.as_mut() {
+        gpu.fallback = Some(CpuFallback::Zoom);
+    }
+    assert_eq!(
+        gpu_lines(&shown),
+        ["GPU: CPU fallback (map zoom) | GPU/CPU frames 900/3"]
     );
 }
 

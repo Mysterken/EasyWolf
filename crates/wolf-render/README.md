@@ -26,7 +26,8 @@ The renderer outputs into a platform-agnostic [`FrameBuffer`](src/framebuffer.rs
 | [`diagnostic_hud`](src/diagnostic_hud/mod.rs) | Real-time performance & telemetry overlay (`F1`/`F3`) | `DiagnosticHud`, `PerfStats`, `MemoryStats` |
 | [`camera`](src/camera.rs) | 2D camera viewport, fractional panning, shake | `Camera2D` |
 | [`transition`](src/transition.rs), [`tone`](src/tone.rs) | Screen wipes, fades, flashes, and mask transitions | `apply_transition`, `apply_screen_tone` |
-| [`gpu`](src/gpu/mod.rs) | Hardware scene rasterizer: `etagere` atlases, quad batching, WGSL shaders; `wgpu` 30 renderer with the `gpu` feature | `DrawList`, `SceneQuads`, `TextureKey`, `GpuRenderer` (`gpu` feature) |
+| [`gpu`](src/gpu/mod.rs) | Hardware scene rasterizer: `etagere` atlases, quad batching, WGSL shaders, frame figures; `wgpu` 30 renderer with the `gpu` feature | `DrawList`, `SceneQuads`, `LayerZoom`, `TextureKey`, `KeyCache`, `GpuFrameStats`, `GpuRenderer` (`gpu` feature) |
+| [`picture::gpu_bake`](src/picture/gpu_bake.rs) | Text and window pictures and other CPU-drawn layers for the GPU frames, composited by source-over | `PictureBakes`, `CroppedLayer`, `additive_remainder` |
 
 ---
 

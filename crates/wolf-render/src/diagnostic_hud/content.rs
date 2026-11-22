@@ -84,6 +84,9 @@ fn performance_lines(view: &HudView<'_>) -> Vec<Line> {
     if let Some(phases) = perf.phases {
         performance.push(phases.line());
     }
+    if let Some(gpu) = perf.gpu {
+        performance.push(gpu_line(gpu));
+    }
     if let Some(pacing) = perf.pacing {
         performance.push(pacing.line());
     }

@@ -42,6 +42,7 @@ use crate::texture::{Rect, Texture};
 
 mod blit;
 mod cache;
+mod gpu_bake;
 mod gpu_quads;
 mod shape;
 #[cfg(test)]
@@ -52,6 +53,7 @@ mod window;
 
 use blit::*;
 pub use cache::{BilinearCache, DEFAULT_BUDGET, DEFAULT_MAX_ENTRY};
+pub use gpu_bake::{CroppedLayer, PictureBakes, additive_remainder};
 use shape::*;
 pub use shape::{SQUARE, Shape, TriangleDirection, shape};
 use text::*;
