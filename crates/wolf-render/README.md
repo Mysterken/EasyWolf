@@ -37,6 +37,7 @@ The renderer outputs into a platform-agnostic [`FrameBuffer`](src/framebuffer.rs
 2. **Deterministic Typography:** Font rendering accounts for glyph advances, shadow offsets, and CJK line wrapping cleanly.
 3. **Bounded Memory Cache:** The font engine enforces cache budgets, avoiding unbounded heap growth.
 4. **Zero GPU Dependencies by Default:** The software rasterizer runs anywhere, including headless CI servers and WebAssembly targets; `wgpu` is only built with the `gpu` feature, and its tests skip on a machine with no adapter (a software one such as lavapipe counts).
+5. **Byte-Identical Parallel Passes:** The full-screen passes (UI scale enlargement, screen tone and flash, map zoom) run in row strips on all cores (`rayon`) from 64,000 pixels on, writing exactly the bytes of the sequential pass; `wasm32` runs them in sequence.
 
 ---
 

@@ -31,6 +31,7 @@ Technical breakdown of the `wolf-render` crate: pure CPU software rasterizer, 7-
 `wolf-render` is built around a **pure-Rust CPU software rasterizer**, which stays the reference (the oracle) for every other way of drawing a frame:
 - **Zero OS / GPU Driver Dependencies by default:** without features the crate contains no `wgpu`, DirectX, Vulkan, or OpenGL bindings. It compiles to any target (`wasm32-unknown-unknown`, Android NDK, or headless Linux/Windows).
 - **Contiguous RGBA Framebuffer:** All drawing operations rasterize directly into `FrameBuffer`, wrapping a contiguous linear vector of 32-bit `Color` pixels (`pub pixels: Vec<Color>`).
+- **Parallel full-screen passes:** on a frame of at least 64,000 pixels, the passes that touch every pixel (the UI scale's enlargement `FrameBuffer::upscale_into`, the screen tone and flash, the map zoom `zoom_layer_filtered`, nearest and bilinear) work on strips of whole rows on all cores with `rayon`. Each row is written from its own inputs only, so the output is byte-identical to the sequential pass, which smaller frames and `wasm32` (no threads, no `rayon`) keep.
 - **Decoupled GPU Presentation:** Presentation to screen surfaces (via `wgpu` texture upload or `softbuffer` blitting) is handled by the outer frontend crates (`wolf-desktop`, `wolf-web`, `wolf-android`); `wolf-render` never opens a window or a surface.
 
 ## Hardware Scene Rasterizer (`gpu` module)

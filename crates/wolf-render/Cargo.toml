@@ -34,6 +34,11 @@ etagere = "0.3"
 wgpu = { version = "30.0.2", optional = true }
 log = { version = "0.4", optional = true }
 
+# The full-screen software passes (the UI scale's enlargement, the screen tone, the map zoom) run
+# in row strips on all cores; wasm32 has no threads and runs them in sequence.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon = "1.12"
+
 [dev-dependencies]
 pretty_assertions = "1.4"
 # Parses and validates the WGSL shaders without a GPU (the version wgpu 30 builds on).

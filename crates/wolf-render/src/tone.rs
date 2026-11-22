@@ -14,19 +14,27 @@
 
 use crate::color::Color;
 use crate::framebuffer::FrameBuffer;
+use crate::parallel::{Split, row_strips};
 
 /// Applies `offsets` (red, green, blue, `0` unchanged) to every pixel of
-/// `dest`.
+/// `dest`, in parallel strips on a large frame.
 pub fn apply_screen_tone(dest: &mut FrameBuffer, offsets: [i32; 3]) {
+    tone_in(Split::for_pixels(dest.pixels.len()), dest, offsets);
+}
+
+/// [`apply_screen_tone`] split as `split` says.
+fn tone_in(split: Split, dest: &mut FrameBuffer, offsets: [i32; 3]) {
     if offsets == [0; 3] {
         return;
     }
     let [r_lut, g_lut, b_lut] = tone_lut(offsets);
-    for pixel in &mut dest.pixels {
-        pixel.r = r_lut[usize::from(pixel.r)];
-        pixel.g = g_lut[usize::from(pixel.g)];
-        pixel.b = b_lut[usize::from(pixel.b)];
-    }
+    row_strips(split, &mut dest.pixels, 1, |_, pixels| {
+        for pixel in pixels {
+            pixel.r = r_lut[usize::from(pixel.r)];
+            pixel.g = g_lut[usize::from(pixel.g)];
+            pixel.b = b_lut[usize::from(pixel.b)];
+        }
+    });
 }
 
 /// The output byte of each input byte `0..=255` for the red, green and blue channels under tone
@@ -43,8 +51,14 @@ pub(crate) fn tone_lut(offsets: [i32; 3]) -> [[u8; 256]; 3] {
     lut
 }
 
-/// Blends `color` over every pixel of `dest` at `alpha` (255 opaque).
+/// Blends `color` over every pixel of `dest` at `alpha` (255 opaque), in parallel strips on a
+/// large frame.
 pub fn apply_screen_flash(dest: &mut FrameBuffer, color: [u8; 3], alpha: u8) {
+    flash_in(Split::for_pixels(dest.pixels.len()), dest, color, alpha);
+}
+
+/// [`apply_screen_flash`] split as `split` says.
+fn flash_in(split: Split, dest: &mut FrameBuffer, color: [u8; 3], alpha: u8) {
     if alpha == 0 {
         return;
     }
@@ -54,14 +68,16 @@ pub fn apply_screen_flash(dest: &mut FrameBuffer, color: [u8; 3], alpha: u8) {
         u8::try_from(value).unwrap_or(u8::MAX)
     };
     let [r, g, b] = color;
-    for pixel in &mut dest.pixels {
-        *pixel = Color {
-            r: mix(pixel.r, r),
-            g: mix(pixel.g, g),
-            b: mix(pixel.b, b),
-            a: pixel.a,
-        };
-    }
+    row_strips(split, &mut dest.pixels, 1, |_, pixels| {
+        for pixel in pixels {
+            *pixel = Color {
+                r: mix(pixel.r, r),
+                g: mix(pixel.g, g),
+                b: mix(pixel.b, b),
+                a: pixel.a,
+            };
+        }
+    });
 }
 
 #[cfg(test)]
@@ -113,5 +129,24 @@ mod tests {
         assert_eq!(fb.get_pixel(1, 0), Some(Color::rgb(242, 242, 242)));
         apply_screen_flash(&mut fb, [10, 20, 30], 255);
         assert_eq!(fb.get_pixel(0, 0), Some(Color::rgb(10, 20, 30)));
+    }
+
+    #[test]
+    fn the_parallel_tone_and_flash_match_the_sequential_ones_byte_for_byte() {
+        use crate::parallel::{LARGE, noise_frame};
+        let frame = noise_frame(LARGE.0, LARGE.1, 7);
+        let (mut sequential, mut parallel) = (frame.clone(), frame.clone());
+        tone_in(Split::Sequential, &mut sequential, [-178, 40, 255]);
+        tone_in(Split::Parallel, &mut parallel, [-178, 40, 255]);
+        assert!(sequential == parallel, "tone");
+        assert!(sequential != frame, "the tone changed the frame");
+        flash_in(Split::Sequential, &mut sequential, [10, 200, 90], 131);
+        flash_in(Split::Parallel, &mut parallel, [10, 200, 90], 131);
+        assert!(sequential == parallel, "flash");
+        // The public calls take the parallel path on a frame this large.
+        let mut public = frame;
+        apply_screen_tone(&mut public, [-178, 40, 255]);
+        apply_screen_flash(&mut public, [10, 200, 90], 131);
+        assert!(public == parallel, "public");
     }
 }

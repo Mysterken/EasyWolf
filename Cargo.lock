@@ -6356,6 +6356,7 @@ dependencies = [
  "log",
  "naga",
  "pretty_assertions",
+ "rayon",
  "skrifa 0.50.0",
  "thiserror 2.0.21",
  "wgpu",
