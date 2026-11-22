@@ -2,12 +2,34 @@
 //! the CPU draw ([`PictureLayer::draw`], [`file_picture_shape`]), so a file picture lands where
 //! the CPU puts it, with the same cell, transform, filter and paint.
 
+use std::sync::LazyLock;
+
 use wolf_core::picture::{Picture, PictureSource};
 
 use super::blit::rotated_corners;
-use super::{FileShape, PictureLayer, PictureSlot, Placed, file_picture_shape};
+use super::shape::{Shape as WindowShape, shape as shape_of};
+use super::{
+    FileShape, PictureLayer, PictureSlot, Placed, file_picture_shape, misses_frame, window_box,
+};
+use crate::color::Color;
 use crate::gpu::{DrawList, Filter, Paint, Quad, Shape, TextureKey};
-use crate::texture::Texture;
+use crate::texture::{Rect, Texture};
+
+/// The one white texel a filled `<SQUARE>` window is a quad of, and its key.
+static WHITE_TEXEL: LazyLock<(Texture, TextureKey)> = LazyLock::new(|| {
+    let texture = Texture::from_rgba(1, 1, vec![Color::WHITE]).unwrap_or_default();
+    let key = TextureKey::of_texture(&texture);
+    (texture, key)
+});
+
+/// Whether `picture` is a window of a filled `<SQUARE>`: a white rectangle the window's size.
+pub(super) fn is_filled_square(picture: &Picture) -> bool {
+    matches!(
+        &picture.source,
+        PictureSource::Window { file, .. }
+            if shape_of(file) == Some(WindowShape::Square { filled: true })
+    )
+}
 
 impl<'a> PictureLayer<'a> {
     /// Appends the pictures of `slot` to `list` as quads, in drawing order, for a `frame`-sized
@@ -32,6 +54,50 @@ impl<'a> PictureLayer<'a> {
             }
         });
         left
+    }
+
+    /// Appends `picture`'s quad when it is a window of a filled `<SQUARE>` (`false` for any other
+    /// picture): the white texel stretched over the window's box with the picture's paint, as
+    /// the CPU fills that box with the paint's color. Nothing to draw is still `true`.
+    pub(super) fn square_quad(
+        &self,
+        list: &mut DrawList<'a>,
+        picture: &'a Picture,
+        frame: (u32, u32),
+    ) -> bool {
+        let PictureSource::Window { width, height, .. } = &picture.source else {
+            return false;
+        };
+        if !is_filled_square(picture) {
+            return false;
+        }
+        let look = picture.effect_look();
+        let opacity = u8::try_from(look.opacity.clamp(0, 255)).unwrap_or(u8::MAX);
+        if opacity == 0 {
+            return true;
+        }
+        let placement = (self.scroll, self.origin, self.scale.max(1));
+        let placed = Placed::new(picture, &look, opacity, placement);
+        let (at, size) = window_box(&placed, (*width, *height));
+        if misses_frame(frame, at, size) {
+            return true;
+        }
+        let (texel, key) = &*WHITE_TEXEL;
+        let texref = list.texture(*key, texel);
+        list.push(Quad {
+            texture: texref,
+            cell: Rect::new(0, 0, 1, 1),
+            shape: Shape::Axis {
+                at,
+                size,
+                flip: (false, false),
+            },
+            filter: Filter::Nearest,
+            paint: Paint::picture(look.color, picture.effects.tint(), opacity, picture.blend),
+            mask_color: [0; 3],
+            band: None,
+        });
+        true
     }
 
     /// Appends `picture`'s quad when it is a file picture; `false` for a text or window picture.

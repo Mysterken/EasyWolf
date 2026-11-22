@@ -15,11 +15,19 @@
 //! only its icons and images) and the others (that picture's glyphs and rubies, drawn normally
 //! whatever the blend). The GPU draws the first with the picture's blend, as the CPU blends that
 //! image once, then the second over it, in the CPU's order.
+//!
+//! A bake is a translation of the picture's pixels, so it outlives a change of where the picture
+//! lands: a screen-anchored picture does not follow the map's scroll, and an unzoomed map-anchored
+//! one only moves by it. Such a bake is drawn again shifted by the change, as long as the CPU's
+//! draw did not clip it at the frame's edge (a clipped bake lacks the pixels that scrolling
+//! would bring in, so it is drawn again). Filled `<SQUARE>` windows are not baked: they are one
+//! GPU quad of a white texel ([`PictureLayer::gpu_quads_baked`]).
 
 use std::collections::HashMap;
 
 use wolf_core::picture::{BlendMode, Picture, PictureSource};
 
+use super::gpu_quads::is_filled_square;
 use super::{PictureLayer, PicturePart, PictureSlot};
 use crate::color::Color;
 use crate::framebuffer::FrameBuffer;
@@ -75,9 +83,29 @@ impl CroppedLayer {
     /// [`Self::draw`] with `paint` (an [`additive_remainder`] is drawn with
     /// [`BlendMode::Add`]).
     pub fn draw_with<'a>(&'a self, list: &mut DrawList<'a>, paint: Paint) {
+        self.draw_shifted(list, paint, (0, 0));
+    }
+
+    /// [`Self::draw_with`] `shift` pixels from its place.
+    pub fn draw_shifted<'a>(&'a self, list: &mut DrawList<'a>, paint: Paint, shift: (i32, i32)) {
         let texref = list.texture(self.key, &self.texture);
         let whole = Rect::new(0, 0, self.texture.width, self.texture.height);
-        list.blit(texref, whole, self.at, paint);
+        let at = (
+            self.at.0.saturating_add(shift.0),
+            self.at.1.saturating_add(shift.1),
+        );
+        list.blit(texref, whole, at, paint);
+    }
+
+    /// Whether the layer reaches the edge of a `frame`-sized surface it was cropped from, so the
+    /// draw may have been clipped there.
+    fn reaches_edge(&self, frame: (u32, u32)) -> bool {
+        let right = i64::from(self.at.0) + i64::from(self.texture.width);
+        let bottom = i64::from(self.at.1) + i64::from(self.texture.height);
+        self.at.0 <= 0
+            || self.at.1 <= 0
+            || right >= i64::from(frame.0)
+            || bottom >= i64::from(frame.1)
     }
 }
 
@@ -107,26 +135,28 @@ pub fn additive_remainder(added: &FrameBuffer, covered: &FrameBuffer) -> FrameBu
 }
 
 /// The smallest box `(left, top, width, height)` holding every pixel of `layer` with alpha.
+///
+/// One pass without allocation: the first row from the top with alpha, the first from the bottom,
+/// then only the pixels of the rows between them that could widen the box (those left of the
+/// leftmost and right of the rightmost found so far).
 fn opaque_bounds(layer: &FrameBuffer) -> Option<(u32, u32, u32, u32)> {
     let width = layer.width as usize;
     if width == 0 {
         return None;
     }
-    let rows: Vec<(usize, &[Color])> = layer
-        .pixels
-        .chunks_exact(width)
-        .enumerate()
-        .filter(|(_, row)| row.iter().any(|pixel| pixel.a != 0))
-        .collect();
-    let (&(top, _), &(bottom, _)) = (rows.first()?, rows.last()?);
-    let left = rows
-        .iter()
-        .filter_map(|(_, row)| row.iter().position(|pixel| pixel.a != 0))
-        .min()?;
-    let right = rows
-        .iter()
-        .filter_map(|(_, row)| row.iter().rposition(|pixel| pixel.a != 0))
-        .max()?;
+    let seen = |pixel: &Color| pixel.a != 0;
+    let rows = || layer.pixels.chunks_exact(width);
+    let top = rows().position(|row| row.iter().any(seen))?;
+    let bottom = rows().rposition(|row| row.iter().any(seen))?;
+    let (mut left, mut right) = (width, 0);
+    for row in rows().skip(top).take(bottom - top + 1) {
+        if let Some(first) = row[..left].iter().position(seen) {
+            left = first;
+        }
+        if let Some(last) = row[right..].iter().rposition(seen) {
+            right += last;
+        }
+    }
     let fit = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
     Some((
         fit(left),
@@ -153,6 +183,47 @@ struct BakeSource {
     epoch: u64,
 }
 
+impl BakeSource {
+    /// Whether a bake drawn from `self` (clipped at the frame's edge or not) still serves
+    /// `now`: the same picture, frame and epoch, placed by the same scroll and origin or, when
+    /// the pixels only move by the change, drawn again shifted ([`Self::shift_to`]).
+    ///
+    /// A screen-anchored picture does not follow the scroll; a map-anchored one moves by it
+    /// unless the picture is zoomed (its zoom spreads the placement from a centre, which is not
+    /// a translation); the origin always moves the picture. A clipped draw lacks the pixels
+    /// the move would bring into the frame.
+    fn serves(&self, now: &Self, clipped: bool) -> bool {
+        if self.picture != now.picture || self.frame != now.frame || self.epoch != now.epoch {
+            return false;
+        }
+        let scrolled = self.picture.link_to_scroll && self.scroll != now.scroll;
+        let moved = scrolled || self.origin != now.origin;
+        let translates = !(scrolled && self.picture.effects.zoom().is_some());
+        !moved || (translates && !clipped)
+    }
+
+    /// Where the pixels of a bake drawn from `self` lie, relative to where it drew them, with
+    /// the picture placed by `scroll` and `origin` on a surface `scale` times the frame.
+    fn shift_to(&self, scroll: (i32, i32), origin: (i32, i32), scale: u32) -> (i32, i32) {
+        let factor = to_i32(scale);
+        let axis = |(then_scroll, now_scroll): (i32, i32),
+                    (then_origin, now_origin): (i32, i32)| {
+            let scrolled = if self.picture.link_to_scroll {
+                then_scroll.saturating_sub(now_scroll)
+            } else {
+                0
+            };
+            scrolled
+                .saturating_add(now_origin.saturating_sub(then_origin))
+                .saturating_mul(factor)
+        };
+        (
+            axis((self.scroll.0, scroll.0), (self.origin.0, origin.0)),
+            axis((self.scroll.1, scroll.1), (self.origin.1, origin.1)),
+        )
+    }
+}
+
 #[derive(Debug)]
 struct Bake {
     source: BakeSource,
@@ -160,6 +231,9 @@ struct Bake {
     blended: Option<(CroppedLayer, BlendMode)>,
     /// The rest (all of a normal picture), composited normally.
     drawn: Option<CroppedLayer>,
+    /// Whether the draw may have been clipped by the frame (it reaches the frame's edge, or drew
+    /// nothing, so that where the picture lies is unknown).
+    clipped: bool,
     used: u64,
 }
 
@@ -196,6 +270,10 @@ impl PictureBakes {
             if matches!(picture.source, PictureSource::File(_)) {
                 return;
             }
+            // A filled `<SQUARE>` is a quad of a white texel, not a layer.
+            if is_filled_square(picture) {
+                return;
+            }
             let bake_id = BakeId { id, scale };
             let source = BakeSource {
                 picture: picture.clone(),
@@ -206,19 +284,24 @@ impl PictureBakes {
             };
             let frame_number = self.frame;
             if let Some(bake) = self.entries.get_mut(&bake_id)
-                && bake.source == source
+                && bake.source.serves(&source, bake.clipped)
             {
                 bake.used = frame_number;
                 return;
             }
             let previous = self.entries.remove(&bake_id);
             let (blended, drawn) = self.bake(layer, (id, picture), frame, previous);
+            let reaches_edge = |layer: &CroppedLayer| layer.reaches_edge(frame);
+            let clipped = (blended.is_none() && drawn.is_none())
+                || blended.iter().any(|(layer, _)| reaches_edge(layer))
+                || drawn.iter().any(reaches_edge);
             self.entries.insert(
                 bake_id,
                 Bake {
                     source,
                     blended,
                     drawn,
+                    clipped,
                     used: frame_number,
                 },
             );
@@ -308,21 +391,23 @@ impl<'a> PictureLayer<'a> {
     ) {
         let scale = self.scale.max(1);
         self.for_each_in_order(slot, |id, picture| {
-            if self.file_quad(list, picture, frame, keys) {
+            if self.file_quad(list, picture, frame, keys) || self.square_quad(list, picture, frame)
+            {
                 return;
             }
             let Some(bake) = bakes.get(id, scale) else {
                 return;
             };
+            let shift = bake.source.shift_to(self.scroll, self.origin, scale);
             if let Some((blended, blend)) = &bake.blended {
                 let paint = Paint {
                     blend: *blend,
                     ..Paint::PLAIN
                 };
-                blended.draw_with(list, paint);
+                blended.draw_shifted(list, paint, shift);
             }
             if let Some(drawn) = &bake.drawn {
-                drawn.draw(list);
+                drawn.draw_shifted(list, Paint::PLAIN, shift);
             }
         });
     }

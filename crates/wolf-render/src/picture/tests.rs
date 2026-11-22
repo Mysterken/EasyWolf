@@ -2961,6 +2961,84 @@ fn unscaled_rows_match_per_pixel_blends() {
     }
 }
 
+/// A source row of `len` pixels whose runs of 16 are fully transparent, fully opaque, mixed and
+/// translucent in turn, with colors that differ pixel to pixel.
+fn run_source(len: u8) -> Vec<Color> {
+    (0..len)
+        .map(|i| {
+            let alpha = match (i / 16) % 4 {
+                0 => 0,
+                1 => 255,
+                2 => [255, 0, 255, 77][usize::from(i % 4)],
+                _ => i.wrapping_mul(53) | 1,
+            };
+            Color::rgba(i.wrapping_mul(11), 255 - i, i.wrapping_mul(29), alpha)
+        })
+        .collect()
+}
+
+/// Backdrop rows of `len` pixels: opaque, opaque but for one translucent pixel in the middle (it
+/// breaks the run holding it), and translucent throughout.
+fn run_backdrops(len: u8) -> Vec<Vec<Color>> {
+    let opaque: Vec<Color> = (0..len)
+        .map(|i| Color::rgba(i.wrapping_mul(7), i.wrapping_mul(3) ^ 90, 255 - i, 255))
+        .collect();
+    let mut holed = opaque.clone();
+    holed[usize::from(len) / 2].a = 140;
+    let translucent = opaque.iter().map(|c| Color { a: 100, ..*c }).collect();
+    vec![opaque, holed, translucent]
+}
+
+#[test]
+fn opaque_runs_of_unscaled_rows_match_per_pixel_blends() {
+    let source = run_source(70);
+    for backdrop in run_backdrops(70) {
+        for paint in every_paint() {
+            let prepared = PreparedPaint::from_paint(paint);
+            for len in 0..=source.len() {
+                let mut fast = backdrop.clone();
+                prepared.blend_unscaled_row(&source[..len], &mut fast[..len]);
+                let mut slow = backdrop.clone();
+                for (sp, dp) in source[..len].iter().zip(&mut slow[..len]) {
+                    prepared.blend_pixel(*sp, dp);
+                }
+                assert_eq!(fast, slow, "{paint:?} length {len}");
+            }
+        }
+    }
+}
+
+#[test]
+fn opaque_runs_of_stretched_rows_match_per_pixel_blends() {
+    let source = run_source(70);
+    for backdrop in run_backdrops(70) {
+        for paint in every_paint() {
+            let prepared = PreparedPaint::from_paint(paint);
+            for len in [0, 1, 15, 16, 17, 33, 64, 70] {
+                // Columns that repeat and skip, as a stretch's do.
+                let column = |i: usize| (i * 3 + 1) % 70;
+                let mut fast = backdrop.clone();
+                prepared.blend_indexed_row(&source, (0..len).map(column), &mut fast[..len]);
+                let mut slow = backdrop.clone();
+                for (i, dp) in slow[..len].iter_mut().enumerate() {
+                    prepared.blend_pixel(source[column(i)], dp);
+                }
+                assert_eq!(fast, slow, "{paint:?} indexed, length {len}");
+
+                // A 2x horizontal stretch from the second source column on, the first
+                // destination column being odd.
+                let mut fast = backdrop.clone();
+                prepared.blend_doubled_row(&source, 1, 1, &mut fast[..len]);
+                let mut slow = backdrop.clone();
+                for (i, dp) in slow[..len].iter_mut().enumerate() {
+                    prepared.blend_pixel(source[1 + i.div_ceil(2)], dp);
+                }
+                assert_eq!(fast, slow, "{paint:?} doubled, length {len}");
+            }
+        }
+    }
+}
+
 /// `draw_rotated` as it was before the scanline clipping: every pixel of the
 /// bounding box maps back with two divisions.
 fn draw_rotated_reference(
@@ -3902,5 +3980,302 @@ fn mixed_z_orders_draw_by_z_order_then_id_without_a_list() {
             Some(Color::RED),
             "picture 2 is under picture 1"
         );
+    }
+}
+
+mod gpu_bakes {
+    use super::*;
+    use crate::gpu::{Command, DrawList, Quad, Shape as GpuShape, TextureKey};
+    use pretty_assertions::assert_eq;
+
+    const FRAME: (u32, u32) = (120, 90);
+
+    /// What a layer borrows besides its pictures.
+    struct Scene {
+        fonts: FontEngine,
+        textures: HashMap<String, Texture>,
+        images: InlineImages,
+    }
+
+    impl Scene {
+        fn new() -> Self {
+            Self {
+                fonts: bitmap(),
+                textures: HashMap::new(),
+                images: InlineImages::new(),
+            }
+        }
+
+        fn layer<'a>(
+            &'a self,
+            pictures: &'a Pictures,
+            scroll: (i32, i32),
+            origin: (i32, i32),
+        ) -> PictureLayer<'a> {
+            PictureLayer {
+                fonts: &self.fonts,
+                pictures,
+                textures: &self.textures,
+                images: &self.images,
+                scroll,
+                origin,
+                scale: 1,
+                order: PictureOrder::default(),
+                bilinear: false,
+                bilinear_cache: None,
+                text_cache: None,
+            }
+        }
+    }
+
+    fn text_at(x: i32, y: i32, link_to_scroll: bool, zoom: Option<i32>) -> Pictures {
+        let mut pictures = Pictures::new();
+        let change = PictureChange {
+            link_to_scroll,
+            ..at(x, y)
+        };
+        let source = PictureSource::Text(expand("Wolf", |_, _| None));
+        show(&mut pictures, 1, source, change);
+        if let Some(percent) = zoom {
+            // A command 290 zoom about a screen point, applied at once.
+            let zoom = PictureEffect::Zoom {
+                x: 60,
+                y: 45,
+                percent,
+                duration: 0,
+            };
+            effect(&mut pictures, 1, zoom);
+        }
+        pictures
+    }
+
+    /// The quads the bakes of `pictures` give for a layer placed by `scroll` and `origin`, after
+    /// `prepare`: the axis boxes' top-left corners.
+    fn baked_places(
+        bakes: &mut PictureBakes,
+        pictures: &Pictures,
+        scroll: (i32, i32),
+        origin: (i32, i32),
+    ) -> Vec<(i32, i32)> {
+        let scene = Scene::new();
+        let layer = scene.layer(pictures, scroll, origin);
+        let slot = PictureOrder::default().slot_of(1);
+        bakes.prepare(&layer, slot, FRAME, 0);
+        let mut list = DrawList::new(Color::BLACK);
+        let mut keys = |_: &str, texture: &Texture| TextureKey::of_texture(texture);
+        layer.gpu_quads_baked(&mut list, slot, FRAME, &mut keys, bakes);
+        list.commands()
+            .iter()
+            .filter_map(|command| match command {
+                Command::Quad(Quad {
+                    shape: GpuShape::Axis { at, .. },
+                    ..
+                }) => Some(*at),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// What a bake drawn afresh puts where.
+    fn fresh_places(
+        pictures: &Pictures,
+        scroll: (i32, i32),
+        origin: (i32, i32),
+    ) -> Vec<(i32, i32)> {
+        baked_places(&mut PictureBakes::new(), pictures, scroll, origin)
+    }
+
+    #[test]
+    fn an_unlinked_bake_follows_the_origin_but_not_the_scroll() {
+        let pictures = text_at(20, 20, false, None);
+        let mut bakes = PictureBakes::new();
+        let first = baked_places(&mut bakes, &pictures, (0, 0), (0, 0));
+        assert_eq!((first.len(), bakes.draws()), (1, 1));
+        let scrolled = baked_places(&mut bakes, &pictures, (7, 3), (0, 0));
+        assert_eq!((scrolled, bakes.draws()), (first.clone(), 1));
+        let moved = baked_places(&mut bakes, &pictures, (7, 3), (5, 2));
+        assert_eq!(bakes.draws(), 1, "the origin only translates the bake");
+        assert_eq!(moved, [(first[0].0 + 5, first[0].1 + 2)]);
+        assert_eq!(moved, fresh_places(&pictures, (7, 3), (5, 2)));
+    }
+
+    #[test]
+    fn a_scroll_linked_bake_is_shifted_by_the_scroll() {
+        let pictures = text_at(30, 25, true, None);
+        let mut bakes = PictureBakes::new();
+        baked_places(&mut bakes, &pictures, (10, 10), (0, 0));
+        let shifted = baked_places(&mut bakes, &pictures, (4, 13), (2, -1));
+        assert_eq!(bakes.draws(), 1, "a translation is not drawn again");
+        assert_eq!(shifted, fresh_places(&pictures, (4, 13), (2, -1)));
+        // And back: the shifts compose from the bake's own state, not from the last frame.
+        let back = baked_places(&mut bakes, &pictures, (10, 10), (0, 0));
+        assert_eq!(bakes.draws(), 1);
+        assert_eq!(back, fresh_places(&pictures, (10, 10), (0, 0)));
+    }
+
+    #[test]
+    fn a_zoomed_scroll_linked_bake_is_drawn_again_when_the_scroll_changes() {
+        let pictures = text_at(55, 40, true, Some(200));
+        let mut bakes = PictureBakes::new();
+        baked_places(&mut bakes, &pictures, (0, 0), (0, 0));
+        // The origin still translates a zoomed picture; the scroll does not.
+        baked_places(&mut bakes, &pictures, (0, 0), (3, 3));
+        assert_eq!(bakes.draws(), 1);
+        let scrolled = baked_places(&mut bakes, &pictures, (6, 0), (3, 3));
+        assert_eq!(bakes.draws(), 2, "a zoom spreads from a centre");
+        assert_eq!(scrolled, fresh_places(&pictures, (6, 0), (3, 3)));
+    }
+
+    #[test]
+    fn a_bake_clipped_at_the_frame_is_drawn_again_when_it_moves() {
+        // Cut by the left edge: the pixels a move to the right would reveal were not drawn.
+        let clipped = text_at(-6, 20, false, None);
+        let mut bakes = PictureBakes::new();
+        baked_places(&mut bakes, &clipped, (0, 0), (0, 0));
+        // Unmoved, the clipped bake still serves.
+        baked_places(&mut bakes, &clipped, (0, 0), (0, 0));
+        assert_eq!(bakes.draws(), 1);
+        let moved = baked_places(&mut bakes, &clipped, (0, 0), (4, 0));
+        assert_eq!(bakes.draws(), 2);
+        assert_eq!(moved, fresh_places(&clipped, (0, 0), (4, 0)));
+        // The same picture wholly inside the frame is only shifted.
+        let inside = text_at(20, 20, false, None);
+        let mut bakes = PictureBakes::new();
+        baked_places(&mut bakes, &inside, (0, 0), (0, 0));
+        baked_places(&mut bakes, &inside, (0, 0), (4, 0));
+        assert_eq!(bakes.draws(), 1);
+    }
+
+    #[test]
+    fn a_changed_picture_frame_or_epoch_is_drawn_again() {
+        let scene = Scene::new();
+        let pictures = text_at(20, 20, false, None);
+        let layer = scene.layer(&pictures, (0, 0), (0, 0));
+        let slot = PictureOrder::default().slot_of(1);
+        let mut bakes = PictureBakes::new();
+        bakes.prepare(&layer, slot, FRAME, 0);
+        bakes.prepare(&layer, slot, FRAME, 0);
+        assert_eq!(bakes.draws(), 1);
+        bakes.prepare(&layer, slot, FRAME, 1);
+        assert_eq!(bakes.draws(), 2, "a new epoch");
+        bakes.prepare(&layer, slot, (FRAME.0 + 1, FRAME.1), 1);
+        assert_eq!(bakes.draws(), 3, "a new frame size");
+    }
+
+    /// The one quad `square_quad` gives for picture 1 of `pictures`, if any.
+    fn square_quad_of(pictures: &Pictures, frame: (u32, u32)) -> Option<Quad> {
+        let scene = Scene::new();
+        let layer = scene.layer(pictures, (0, 0), (0, 0));
+        let mut list = DrawList::new(Color::BLACK);
+        assert!(layer.square_quad(&mut list, pictures.get(1).unwrap(), frame));
+        list.commands().iter().find_map(|command| match command {
+            Command::Quad(quad) => Some(*quad),
+            Command::Effect(_) => None,
+        })
+    }
+
+    fn square(width: i32, height: i32, change: PictureChange) -> Pictures {
+        let mut pictures = Pictures::new();
+        let source = PictureSource::Window {
+            file: SQUARE.to_owned(),
+            width,
+            height,
+        };
+        show(&mut pictures, 1, source, change);
+        pictures
+    }
+
+    /// Picture 1 of `pictures` drawn by the CPU alone on a transparent frame, cropped.
+    fn cpu_square(pictures: &Pictures, frame: (u32, u32)) -> Option<crate::picture::CroppedLayer> {
+        let scene = Scene::new();
+        let layer = scene.layer(pictures, (0, 0), (0, 0));
+        let mut fb = FrameBuffer::new(frame.0, frame.1);
+        fb.clear(Color::TRANSPARENT);
+        layer.draw(&mut fb, PictureOrder::default().slot_of(1));
+        crate::picture::CroppedLayer::crop(&fb, None)
+    }
+
+    #[test]
+    fn a_filled_square_quad_covers_the_pixels_the_cpu_fills() {
+        let faded = PictureChange {
+            opacity: Some(200),
+            ..at(12, 9)
+        };
+        let anchored = PictureChange {
+            anchor: Some(Anchor::BottomRight),
+            ..at(60, 40)
+        };
+        let tinted = PictureChange {
+            color: Some([50, 100, 100]),
+            ..at(3, 4)
+        };
+        for change in [at(12, 9), faded, anchored, tinted] {
+            let pictures = square(10, 6, change.clone());
+            let quad = square_quad_of(&pictures, FRAME).expect("a quad");
+            let cpu = cpu_square(&pictures, FRAME).expect("pixels");
+            let GpuShape::Axis { at, size, flip } = quad.shape else {
+                panic!("an axis quad");
+            };
+            assert_eq!(flip, (false, false));
+            assert_eq!(at, cpu.at, "{change:?}");
+            assert_eq!(size, (cpu.texture.width, cpu.texture.height), "{change:?}");
+            assert_eq!(size, (10, 6));
+            // The CPU's alpha is the picture's opacity, as the quad's paint.
+            let opacity = change.opacity.unwrap_or(255);
+            assert!(cpu.texture.pixels.iter().all(|p| i32::from(p.a) == opacity));
+            assert_eq!(i32::from(quad.paint.opacity), opacity);
+        }
+    }
+
+    #[test]
+    fn a_filled_square_quad_is_the_whole_box_where_the_cpu_clips_it() {
+        let pictures = square(30, 20, at(-10, -5));
+        let quad = square_quad_of(&pictures, (16, 12)).expect("a quad");
+        let cpu = cpu_square(&pictures, (16, 12)).expect("pixels");
+        let GpuShape::Axis { at, size, .. } = quad.shape else {
+            panic!("an axis quad");
+        };
+        assert_eq!((at, size), ((-10, -5), (30, 20)));
+        // What the CPU kept is the box cut to the frame.
+        assert_eq!(
+            (cpu.at, cpu.texture.width, cpu.texture.height),
+            ((0, 0), 16, 12)
+        );
+    }
+
+    #[test]
+    fn a_square_off_the_frame_or_transparent_has_no_quad_and_others_are_refused() {
+        let off = square(10, 6, at(500, 9));
+        assert!(square_quad_of(&off, FRAME).is_none());
+        assert!(cpu_square(&off, FRAME).is_none());
+        let clear = PictureChange {
+            opacity: Some(0),
+            ..at(12, 9)
+        };
+        let invisible = square(10, 6, clear);
+        assert!(square_quad_of(&invisible, FRAME).is_none());
+        assert!(cpu_square(&invisible, FRAME).is_none());
+        // A frame, a gradient and text are not filled squares: `square_quad` leaves them.
+        let scene = Scene::new();
+        for source in [
+            PictureSource::Window {
+                file: "<SQUARE>FRAME".to_owned(),
+                width: 10,
+                height: 6,
+            },
+            PictureSource::Window {
+                file: "<GRADX-999-000>".to_owned(),
+                width: 10,
+                height: 6,
+            },
+            PictureSource::Text(expand("Wolf", |_, _| None)),
+        ] {
+            let mut pictures = Pictures::new();
+            show(&mut pictures, 1, source, at(12, 9));
+            let layer = scene.layer(&pictures, (0, 0), (0, 0));
+            let mut list = DrawList::new(Color::BLACK);
+            assert!(!layer.square_quad(&mut list, pictures.get(1).unwrap(), FRAME));
+            assert!(list.commands().is_empty());
+        }
     }
 }
