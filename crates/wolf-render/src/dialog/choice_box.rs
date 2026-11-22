@@ -514,6 +514,36 @@ pub fn render_choices_colored(
 
 /// The size an inline `image` is drawn at in a choice row: its own, times the screen's scale
 /// (`None` while it is not loaded).
+/// Draws `image` of a choice row at the pen, its bottom on the row's text bottom (`row_y` plus
+/// the text `size`), and moves the pen past it; nothing for an image the window does not have.
+fn draw_row_image(
+    dest: &mut FrameBuffer,
+    pen: &mut i32,
+    image: &ChoiceImage,
+    style: WindowStyle<'_>,
+    (row_y, size): (i32, i32),
+) {
+    let (Some((width, height)), Some(texture)) = (
+        choice_image_size(style, image),
+        style.images.get(&image.image),
+    ) else {
+        return;
+    };
+    let top = row_y.saturating_add(size).saturating_sub(height);
+    texture.blit_rect_stretched(
+        dest,
+        (
+            *pen,
+            top,
+            pen.saturating_add(width),
+            top.saturating_add(height),
+        ),
+        Rect::new(0, 0, texture.width, texture.height),
+        u8::MAX,
+    );
+    *pen = pen.saturating_add(width);
+}
+
 pub(super) fn choice_image_size(style: WindowStyle<'_>, image: &ChoiceImage) -> Option<(i32, i32)> {
     let (width, height) = image_size(style.images, &image.image)?;
     let scale = to_i32(style.scale.max(1));
@@ -604,25 +634,7 @@ pub fn render_choices_with_images(
             let mut draw_images_before = |dest: &mut FrameBuffer, pen: &mut i32, at: usize| {
                 while let Some(image) = row_images.get(next_image).filter(|i| i.at <= at) {
                     next_image += 1;
-                    let (Some((width, height)), Some(texture)) = (
-                        choice_image_size(style, image),
-                        style.images.get(&image.image),
-                    ) else {
-                        continue;
-                    };
-                    let top = row_y.saturating_add(size).saturating_sub(height);
-                    texture.blit_rect_stretched(
-                        dest,
-                        (
-                            *pen,
-                            top,
-                            pen.saturating_add(width),
-                            top.saturating_add(height),
-                        ),
-                        Rect::new(0, 0, texture.width, texture.height),
-                        u8::MAX,
-                    );
-                    *pen = pen.saturating_add(width);
+                    draw_row_image(dest, pen, image, style, (row_y, size));
                 }
             };
             for (at, c) in line.chars().enumerate() {

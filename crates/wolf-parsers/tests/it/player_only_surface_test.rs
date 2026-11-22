@@ -766,15 +766,17 @@ fn the_keys_file_examples_hold_placeholder_bytes_only() {
             if language != "toml" {
                 continue;
             }
-            for (offset, line) in lines.iter().enumerate() {
-                for quoted in quoted_strings(line) {
-                    let Some(bytes) = hex_bytes(quoted) else {
-                        continue;
-                    };
-                    examples += 1;
-                    if !is_placeholder(&bytes) {
-                        offenders.push(format!("{}:{}", path.display(), first_line + offset));
-                    }
+            // The quoted byte strings of the block, with their line.
+            let byte_strings = lines.iter().enumerate().flat_map(|(offset, line)| {
+                quoted_strings(line)
+                    .into_iter()
+                    .filter_map(hex_bytes)
+                    .map(move |bytes| (offset, bytes))
+            });
+            for (offset, bytes) in byte_strings {
+                examples += 1;
+                if !is_placeholder(&bytes) {
+                    offenders.push(format!("{}:{}", path.display(), first_line + offset));
                 }
             }
         }

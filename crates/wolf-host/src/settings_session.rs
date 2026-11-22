@@ -1130,6 +1130,44 @@ impl SettingsSession {
         self.compose_with_host(width, height, stats, None)
     }
 
+    /// Draws the Slint UI's new frame into the layer, when it has one or the layer is not its
+    /// own: only the drawer, when a drawer in place is all that changes.
+    fn compose_slint(&mut self, width: u32, height: u32) {
+        let Some(slint) = &mut self.slint else {
+            return;
+        };
+        slint.resize(width, height);
+        if slint.is_animating() {
+            slint.advance(ANIMATION_STEP);
+        }
+        slint.refresh();
+        let same_layer = self.layer_is_slint && self.layer.size() == (width, height);
+        if slint.has_fresh_frame() || !same_layer {
+            // A drawer in place changes only inside itself: the dimmed backdrop beside it is
+            // what the last whole frame left, so the rest of the window is neither copied nor
+            // uploaded. A drawer that moves, or has just been laid out, is copied whole.
+            let drawer = slint
+                .drawer_bounds()
+                .filter(|bounds| !slint.drawer_is_moving() && self.drawer_drawn == Some(*bounds));
+            if let (Some(bounds), true) = (drawer, same_layer) {
+                self.layer
+                    .update_slice_within(width, height, bounds, |pixels| {
+                        slint.copy_region_to_layer(pixels, bounds)
+                    });
+            } else {
+                let full = HudBounds {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                };
+                self.layer
+                    .update_slice(width, height, &[full], |pixels| slint.copy_to_layer(pixels));
+                self.drawer_drawn = slint.drawer_bounds().filter(|_| !slint.drawer_is_moving());
+            }
+        }
+    }
+
     /// Like [`Self::compose`], with the `host` whose developer diagnostic panel is drawn when it
     /// is open and the modal is not; the panel then takes the whole window, in place of the HUD
     /// badge.
@@ -1141,37 +1179,8 @@ impl SettingsSession {
         host: Option<&EngineHost>,
     ) -> &OverlayLayer {
         self.sync_slint();
-        if let Some(slint) = &mut self.slint {
-            slint.resize(width, height);
-            if slint.is_animating() {
-                slint.advance(ANIMATION_STEP);
-            }
-            slint.refresh();
-            let same_layer = self.layer_is_slint && self.layer.size() == (width, height);
-            if slint.has_fresh_frame() || !same_layer {
-                // A drawer in place changes only inside itself: the dimmed backdrop beside it is
-                // what the last whole frame left, so the rest of the window is neither copied nor
-                // uploaded. A drawer that moves, or has just been laid out, is copied whole.
-                let drawer = slint.drawer_bounds().filter(|bounds| {
-                    !slint.drawer_is_moving() && self.drawer_drawn == Some(*bounds)
-                });
-                if let (Some(bounds), true) = (drawer, same_layer) {
-                    self.layer
-                        .update_slice_within(width, height, bounds, |pixels| {
-                            slint.copy_region_to_layer(pixels, bounds);
-                        });
-                } else {
-                    let full = HudBounds {
-                        x: 0,
-                        y: 0,
-                        width,
-                        height,
-                    };
-                    self.layer
-                        .update_slice(width, height, &[full], |pixels| slint.copy_to_layer(pixels));
-                    self.drawer_drawn = slint.drawer_bounds().filter(|_| !slint.drawer_is_moving());
-                }
-            }
+        if self.slint.is_some() {
+            self.compose_slint(width, height);
             self.layer_is_slint = self.layer.size() == (width, height);
             self.hud_drawn = None;
             return &self.layer;

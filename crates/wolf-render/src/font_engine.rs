@@ -833,35 +833,47 @@ impl FontEngine {
     pub fn draw_enlarged(&self, dest: &mut FrameBuffer, glyphs: &[DeferredGlyph], scale: u32) {
         let block = i32::try_from(scale.max(1)).unwrap_or(1);
         let distance = self.shadow_distance();
+        self.on_logical_layer(|| {
+            for pass in 0..3 {
+                for glyph in glyphs {
+                    self.draw_enlarged_pass(dest, glyph, pass, (block, distance));
+                }
+            }
+        });
+    }
+
+    /// Pass `pass` of [`Self::draw_enlarged`] for `glyph`: its shadow (0), its border (1) or its
+    /// face (2); nothing when it has no shadow or border.
+    fn draw_enlarged_pass(
+        &self,
+        dest: &mut FrameBuffer,
+        glyph: &DeferredGlyph,
+        pass: u8,
+        (block, distance): (i32, i32),
+    ) {
         let alpha = |color: Color, paint: &GlyphPaint| Color {
             a: u8::try_from((u32::from(color.a) * u32::from(paint.color.a) + 127) / 255)
                 .unwrap_or(u8::MAX),
             ..color
         };
-        self.on_logical_layer(|| {
-            for pass in 0..3 {
-                for glyph in glyphs {
-                    let (slot, c, size) = (glyph.slot, glyph.c, glyph.size);
-                    let paint = &glyph.paint;
-                    let (width, color, shift) = match (pass, paint.shadow, paint.border) {
-                        (0, Some(color), _) => (0, alpha(color, paint), distance),
-                        (1, _, Some((width, color))) if width > 0 => {
-                            (width.min(MAX_BORDER_WIDTH), alpha(color, paint), 0)
-                        }
-                        (2, ..) => (0, paint.color, 0),
-                        _ => continue,
-                    };
-                    let place = Place { block, shift };
-                    self.draw_pass(
-                        dest,
-                        glyph.at,
-                        (slot, c, size),
-                        (width, paint.smooth, place),
-                        color,
-                    );
-                }
+        let (slot, c, size) = (glyph.slot, glyph.c, glyph.size);
+        let paint = &glyph.paint;
+        let (width, color, shift) = match (pass, paint.shadow, paint.border) {
+            (0, Some(color), _) => (0, alpha(color, paint), distance),
+            (1, _, Some((width, color))) if width > 0 => {
+                (width.min(MAX_BORDER_WIDTH), alpha(color, paint), 0)
             }
-        });
+            (2, ..) => (0, paint.color, 0),
+            _ => return,
+        };
+        let place = Place { block, shift };
+        self.draw_pass(
+            dest,
+            glyph.at,
+            (slot, c, size),
+            (width, paint.smooth, place),
+            color,
+        );
     }
 
     /// The strike glyph for `c` at `size` when the logical layer asks for

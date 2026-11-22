@@ -611,19 +611,19 @@ impl Judge {
                 (index % self.columns) * block,
                 (index / self.columns) * block,
             );
-            for y in by..(by + block).min(self.height) {
-                for x in bx..(bx + block).min(width) {
-                    let i = y * width + x;
-                    if self.volatile[i] {
-                        continue;
-                    }
-                    let (a, b) = (&raw_e[i * 4..i * 4 + 3], &raw_n[i * 4..i * 4 + 3]);
-                    misses += usize::from(
-                        (i32::from(a[0]) - i32::from(b[0])).abs() > tolerance
-                            || (i32::from(a[1]) - i32::from(b[1])).abs() > tolerance
-                            || (i32::from(a[2]) - i32::from(b[2])).abs() > tolerance,
-                    );
+            let columns = bx..(bx + block).min(width);
+            let pixels = (by..(by + block).min(self.height))
+                .flat_map(|y| columns.clone().map(move |x| y * width + x));
+            for i in pixels {
+                if self.volatile[i] {
+                    continue;
                 }
+                let (a, b) = (&raw_e[i * 4..i * 4 + 3], &raw_n[i * 4..i * 4 + 3]);
+                misses += usize::from(
+                    (i32::from(a[0]) - i32::from(b[0])).abs() > tolerance
+                        || (i32::from(a[1]) - i32::from(b[1])).abs() > tolerance
+                        || (i32::from(a[2]) - i32::from(b[2])).abs() > tolerance,
+                );
             }
             if misses >= limit {
                 return None;
@@ -954,13 +954,14 @@ pub fn worst_tile(mask: &image::RgbaImage) -> Option<WorstTile> {
     for y in (0..height).step_by(WORST_TILE_SIZE as usize) {
         for x in (0..width).step_by(WORST_TILE_SIZE as usize) {
             let (mut judged, mut misses) = (0u32, 0u32);
-            for ty in y..(y + WORST_TILE_SIZE).min(height) {
-                for tx in x..(x + WORST_TILE_SIZE).min(width) {
-                    let pixel = mask.get_pixel(tx, ty).0;
-                    if pixel != VOLATILE_COLOR {
-                        judged += 1;
-                        misses += u32::from(pixel == MISS_COLOR);
-                    }
+            let columns = x..(x + WORST_TILE_SIZE).min(width);
+            let cells = (y..(y + WORST_TILE_SIZE).min(height))
+                .flat_map(|ty| columns.clone().map(move |tx| (tx, ty)));
+            for (tx, ty) in cells {
+                let pixel = mask.get_pixel(tx, ty).0;
+                if pixel != VOLATILE_COLOR {
+                    judged += 1;
+                    misses += u32::from(pixel == MISS_COLOR);
                 }
             }
             if judged == 0 {

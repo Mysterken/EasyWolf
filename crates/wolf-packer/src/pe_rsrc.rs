@@ -160,17 +160,7 @@ impl<'a> PeImage<'a> {
         let mut out = Vec::new();
         for (ty, ty_target) in walker.entries(0)? {
             for (name, name_target) in walker.subdirectory(ty_target)? {
-                for (lang, lang_target) in walker.subdirectory(name_target)? {
-                    if lang_target & SUBDIRECTORY != 0 {
-                        return Err(PackError::Unsupported(
-                            "resource tree deeper than three levels".into(),
-                        ));
-                    }
-                    out.push(walker.leaf(ty.clone(), name.clone(), lang, lang_target)?);
-                    if out.len() > MAX_RESOURCES {
-                        return Err(PackError::malformed(WHAT, "too many resources"));
-                    }
-                }
+                walker.push_languages((&ty, &name), name_target, &mut out)?;
             }
         }
         Ok(out)
@@ -218,6 +208,29 @@ impl Walker<'_, '_> {
             ));
         }
         self.entries(target & !SUBDIRECTORY)
+    }
+
+    /// Pushes onto `out` the resources of every language under the name directory `target` of
+    /// the type and name `(ty, name)`: a third level of directories is refused, and so is a tree
+    /// of more than [`MAX_RESOURCES`] resources.
+    fn push_languages(
+        &self,
+        (ty, name): (&Key, &Key),
+        target: u32,
+        out: &mut Vec<Resource>,
+    ) -> Result<()> {
+        for (lang, lang_target) in self.subdirectory(target)? {
+            if lang_target & SUBDIRECTORY != 0 {
+                return Err(PackError::Unsupported(
+                    "resource tree deeper than three levels".into(),
+                ));
+            }
+            out.push(self.leaf(ty.clone(), name.clone(), lang, lang_target)?);
+            if out.len() > MAX_RESOURCES {
+                return Err(PackError::malformed(WHAT, "too many resources"));
+            }
+        }
+        Ok(())
     }
 
     fn leaf(&self, ty: Key, name: Key, lang: Key, target: u32) -> Result<Resource> {

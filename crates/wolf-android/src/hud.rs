@@ -292,17 +292,7 @@ impl Canvas<'_> {
                 let (fx, fy) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
                 let d = segments
                     .iter()
-                    .map(|&(from, to)| {
-                        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-                        let length_sq = dx * dx + dy * dy;
-                        let (sx, sy) = (fx - from.0, fy - from.1);
-                        let t = if length_sq <= f64::EPSILON {
-                            0.0
-                        } else {
-                            ((sx * dx + sy * dy) / length_sq).clamp(0.0, 1.0)
-                        };
-                        (sx - t * dx).hypot(sy - t * dy)
-                    })
+                    .map(|&(from, to)| segment_distance((fx, fy), from, to))
                     .fold(f64::INFINITY, f64::min);
                 self.paint(x, y, rgba, width / 2.0 + 0.5 - d);
             }
@@ -674,6 +664,19 @@ fn draw_button(canvas: &mut Canvas, circle: Circle, glyph: Option<Glyph>, held: 
         let width = (radius * 0.12).max(1.5);
         canvas.glyph((circle.x, circle.y), glyph, radius * 0.9, width, ink);
     }
+}
+
+/// The distance from `point` to the segment from `from` to `to`.
+fn segment_distance(point: (f64, f64), from: (f64, f64), to: (f64, f64)) -> f64 {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let length_sq = dx * dx + dy * dy;
+    let (sx, sy) = (point.0 - from.0, point.1 - from.1);
+    let t = if length_sq <= f64::EPSILON {
+        0.0
+    } else {
+        ((sx * dx + sy * dy) / length_sq).clamp(0.0, 1.0)
+    };
+    (sx - t * dx).hypot(sy - t * dy)
 }
 
 #[cfg(test)]

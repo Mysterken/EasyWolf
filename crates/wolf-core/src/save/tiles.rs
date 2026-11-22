@@ -63,14 +63,13 @@ impl MapTiles {
             return None;
         }
         let mut ids = Vec::with_capacity(tiles.len());
-        // A grid with no cell has no layer to walk (and `chunks_exact` takes no zero size).
-        if layer_len > 0 {
-            for layer in tiles.chunks_exact(layer_len) {
-                // Column by column, each column read down the rows.
-                for x in 0..w {
-                    for row in layer.chunks_exact(w) {
-                        ids.push(i32::try_from(*row.get(x)?).ok()?);
-                    }
+        // A grid with no cell has no tile, so no layer to walk (and `chunks_exact` takes no zero
+        // size).
+        for layer in tiles.chunks_exact(layer_len.max(1)) {
+            // Column by column, each column read down the rows.
+            for x in 0..w {
+                for row in layer.chunks_exact(w) {
+                    ids.push(i32::try_from(*row.get(x)?).ok()?);
                 }
             }
         }
@@ -109,14 +108,22 @@ impl MapTiles {
         let mut tiles = vec![NO_TILE; self.ids.len()];
         // A grid with no cell holds no id: `ids` is empty then, and `chunks_exact` takes no
         // zero size.
-        for (layer, ids) in self.ids.chunks_exact(layer_len.max(1)).enumerate() {
-            for (x, column) in ids.chunks_exact(h).enumerate() {
-                for (y, &id) in column.iter().enumerate() {
-                    let slot = cell_index(layer, y, x, h, w).and_then(|at| tiles.get_mut(at));
-                    if let Some(slot) = slot {
-                        *slot = u32::try_from(id).unwrap_or_else(|_| kept(layer, x, y));
-                    }
-                }
+        let columns = self
+            .ids
+            .chunks_exact(layer_len.max(1))
+            .enumerate()
+            .flat_map(|(layer, ids)| {
+                ids.chunks_exact(h)
+                    .enumerate()
+                    .map(move |(x, column)| (layer, x, column))
+            });
+        for (layer, x, column) in columns {
+            for (y, &id) in column.iter().enumerate() {
+                let Some(slot) = cell_index(layer, y, x, h, w).and_then(|at| tiles.get_mut(at))
+                else {
+                    continue;
+                };
+                *slot = u32::try_from(id).unwrap_or_else(|_| kept(layer, x, y));
             }
         }
         map.width = self.size.0;

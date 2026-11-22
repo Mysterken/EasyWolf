@@ -756,9 +756,10 @@ impl ObstacleTable {
             }
             let claim = entity.id.wrapping_add(10);
             for (x, y) in footprint(entity) {
-                if let Some(slot) = self.slot_mut(x, y, width) {
-                    *slot = if *slot == 0 { claim } else { CONTESTED };
-                }
+                let Some(slot) = self.slot_mut(x, y, width) else {
+                    continue;
+                };
+                *slot = if *slot == 0 { claim } else { CONTESTED };
             }
         }
     }

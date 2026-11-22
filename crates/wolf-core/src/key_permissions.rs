@@ -232,16 +232,8 @@ impl KeyPermissions {
                         let Some(&code) = int_args.get(1) else {
                             return false;
                         };
-                        if code == ALL_KEYS {
-                            mask.dik = [enabled; DIK_COUNT];
-                        } else {
-                            let dik = usize::try_from(resolve(code).saturating_sub(KEY_CODE_BASE))
-                                .unwrap_or(0)
-                                .min(DIK_COUNT - 1);
-                            if let Some(key) = mask.dik.get_mut(dik) {
-                                *key = enabled;
-                            }
-                        }
+                        let key = (code != ALL_KEYS).then(|| resolve(code));
+                        set_keys(&mut mask.dik, key, enabled);
                     }
                     1 => mask.mouse = enabled,
                     2 => mask.pad = enabled,
@@ -256,6 +248,21 @@ impl KeyPermissions {
             }
             _ => false,
         }
+    }
+}
+
+/// Enables or disables the key code `key` (`100 + DIK`, resolved) of `dik`, or every key for
+/// `None` (the "all keys" code). A code past the table names its last key.
+fn set_keys(dik: &mut [bool; DIK_COUNT], key: Option<i32>, enabled: bool) {
+    let Some(code) = key else {
+        *dik = [enabled; DIK_COUNT];
+        return;
+    };
+    let index = usize::try_from(code.saturating_sub(KEY_CODE_BASE))
+        .unwrap_or(0)
+        .min(DIK_COUNT - 1);
+    if let Some(key) = dik.get_mut(index) {
+        *key = enabled;
     }
 }
 

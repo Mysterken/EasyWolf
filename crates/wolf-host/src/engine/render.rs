@@ -799,22 +799,20 @@ impl EngineHost {
             );
             let columns = left.div_euclid(tile_px)..=left.saturating_add(width).div_euclid(tile_px);
             let rows = top.div_euclid(tile_px)..=top.saturating_add(height).div_euclid(tile_px);
-            for ty in rows {
-                for tx in columns.clone() {
-                    let blocked = !world.on_map(tx, ty)
-                        || !world.can_land(tx, ty)
-                        || solid.contains(&(tx, ty));
-                    if blocked {
-                        let (x, y) = at(tx, ty);
-                        debug_overlay::tint_tile(
-                            frame,
-                            x,
-                            y,
-                            tile,
-                            debug_overlay::BLOCKED_FILL,
-                            debug_overlay::BLOCKED_BORDER,
-                        );
-                    }
+            let cells = rows.flat_map(|ty| columns.clone().map(move |tx| (tx, ty)));
+            for (tx, ty) in cells {
+                let blocked =
+                    !world.on_map(tx, ty) || !world.can_land(tx, ty) || solid.contains(&(tx, ty));
+                if blocked {
+                    let (x, y) = at(tx, ty);
+                    debug_overlay::tint_tile(
+                        frame,
+                        x,
+                        y,
+                        tile,
+                        debug_overlay::BLOCKED_FILL,
+                        debug_overlay::BLOCKED_BORDER,
+                    );
                 }
             }
         }

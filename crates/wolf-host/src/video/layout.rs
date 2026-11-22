@@ -143,15 +143,16 @@ impl Layout {
         let (hs, vs) = (info.chroma_halved_x(), info.chroma_halved_y());
         let (mbw, mbh) = (info.mb_width, info.mb_height);
         let chroma_step = (if hs { 1 } else { 2 }, if vs { 1 } else { 2 });
-        for sby in 0..mbh.div_ceil(2) {
-            for sbx in 0..mbw.div_ceil(2) {
-                for (ox, oy) in MB_ORDER {
-                    let (mx, my) = (sbx * 2 + ox, sby * 2 + oy);
-                    if mx < mbw && my < mbh {
-                        let mb = self.macroblock((mx, my), chroma_step);
-                        self.claim(&mb);
-                        self.macroblocks.push(mb);
-                    }
+        // Superblock by superblock (rows of them), each of its macroblocks in coding order.
+        let superblocks =
+            (0..mbh.div_ceil(2)).flat_map(|sby| (0..mbw.div_ceil(2)).map(move |sbx| (sbx, sby)));
+        for (sbx, sby) in superblocks {
+            for (ox, oy) in MB_ORDER {
+                let (mx, my) = (sbx * 2 + ox, sby * 2 + oy);
+                if mx < mbw && my < mbh {
+                    let mb = self.macroblock((mx, my), chroma_step);
+                    self.claim(&mb);
+                    self.macroblocks.push(mb);
                 }
             }
         }

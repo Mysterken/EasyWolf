@@ -2838,15 +2838,7 @@ impl Collector {
                 if let Ok((score, _)) =
                     score_with(&window.searched.images[index], &native_frame, &volatile)
                 {
-                    let image = &window.searched.images[index];
-                    let ink = image
-                        .enumerate_pixels()
-                        .filter(|(_, y, p)| {
-                            *y >= image.height() * 340 / 480
-                                && *y < image.height() * 445 / 480
-                                && p.0[..3].iter().min().is_some_and(|&m| m > 200)
-                        })
-                        .count();
+                    let ink = message_band_ink(&window.searched.images[index]);
                     println!(
                         "  window score {} {name}: ink {ink} ticks {}..{} similarity {:.2} exact {:.2} misses {}",
                         self.native_root.display(),
@@ -3246,35 +3238,7 @@ fn replay(
                     print_font_state(&host, name);
                 }
                 if list_pictures {
-                    println!("  pictures at {name}:");
-                    for (id, picture) in host.events.world.pictures.iter() {
-                        let source = match &picture.source {
-                            wolf_core::picture::PictureSource::File(file) => file.clone(),
-                            wolf_core::picture::PictureSource::Text(text) => {
-                                format!("text {:?}", text.plain())
-                            }
-                            wolf_core::picture::PictureSource::Window {
-                                file,
-                                width,
-                                height,
-                            } => {
-                                format!("window {file} {width}x{height}")
-                            }
-                        };
-                        println!(
-                            "    {id}: {source} anchor {:?} blend {:?} z {} divisions {:?} pattern {} (shown {}) {:?}",
-                            picture.anchor,
-                            picture.blend,
-                            picture.z_order,
-                            picture.divisions,
-                            picture.pattern,
-                            picture.shown_pattern(),
-                            picture.look
-                        );
-                        if let wolf_core::picture::PictureSource::Text(text) = &picture.source {
-                            print_text_picture(&host, text);
-                        }
-                    }
+                    print_pictures(&host, name);
                 }
                 if list_pictures {
                     let hero = &host.events.hero;
@@ -3610,13 +3574,7 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
                 if options.masks {
                     outcome.cluster_lines = diff_clusters(&mask);
                     if !masks.is_empty() {
-                        outcome.masked = Some(
-                            mask.enumerate_pixels()
-                                .filter(|&(x, y, p)| {
-                                    p.0 == golden_support::MISS_COLOR && is_masked(masks, x, y)
-                                })
-                                .count(),
-                        );
+                        outcome.masked = Some(masked_misses(&mask, masks));
                     }
                 }
                 outcome.result = Ok(score);
@@ -4070,6 +4028,58 @@ fn emit_plans(options: &Options) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+/// Lists the pictures `host` shows at the point `name`, with the text of the text pictures.
+fn print_pictures(host: &EngineHost, name: &str) {
+    println!("  pictures at {name}:");
+    for (id, picture) in host.events.world.pictures.iter() {
+        let source = match &picture.source {
+            wolf_core::picture::PictureSource::File(file) => file.clone(),
+            wolf_core::picture::PictureSource::Text(text) => {
+                format!("text {:?}", text.plain())
+            }
+            wolf_core::picture::PictureSource::Window {
+                file,
+                width,
+                height,
+            } => {
+                format!("window {file} {width}x{height}")
+            }
+        };
+        println!(
+            "    {id}: {source} anchor {:?} blend {:?} z {} divisions {:?} pattern {} (shown {}) {:?}",
+            picture.anchor,
+            picture.blend,
+            picture.z_order,
+            picture.divisions,
+            picture.pattern,
+            picture.shown_pattern(),
+            picture.look
+        );
+        if let wolf_core::picture::PictureSource::Text(text) = &picture.source {
+            print_text_picture(host, text);
+        }
+    }
+}
+
+/// The pixels of `image` in the message window's band (rows 340 to 445 of a 480-row frame) that
+/// are bright in every channel: the window's text ink.
+fn message_band_ink(image: &image::RgbaImage) -> usize {
+    let (top, bottom) = (image.height() * 340 / 480, image.height() * 445 / 480);
+    image
+        .enumerate_pixels()
+        .filter(|(_, y, p)| {
+            (top..bottom).contains(y) && p.0[..3].iter().min().is_some_and(|&m| m > 200)
+        })
+        .count()
+}
+
+/// The pixels of the diff `mask` that miss inside the volatile `masks`.
+fn masked_misses(mask: &image::RgbaImage, masks: &[Region]) -> usize {
+    mask.enumerate_pixels()
+        .filter(|&(x, y, p)| p.0 == golden_support::MISS_COLOR && is_masked(masks, x, y))
+        .count()
 }
 
 /// `--pictures`: a text picture's codes in order, and the face, size, border and shadow the layout
