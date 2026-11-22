@@ -411,7 +411,9 @@ impl EngineHost {
         let watch = Stopwatch::start();
         self.phase_work.scene_prep_us = 0;
         self.phase_work.ui_us = 0;
-        self.render_frame();
+        if !self.render_on_gpu() {
+            self.render_frame();
+        }
         self.publish_phases(watch.elapsed_us());
     }
 
@@ -541,10 +543,50 @@ impl EngineHost {
     fn draw_world(&mut self) -> (Camera2D, Option<Camera2D>) {
         let prep = Stopwatch::start();
         let (shaken, extended_camera) = self.scene_cameras();
+        self.set_font_variables();
+        let nominal = (self.framebuffer.width, self.framebuffer.height);
+        // Moved out while the scene borrows `self`, and back once it is drawn.
+        let mut framebuffer = std::mem::take(&mut self.framebuffer);
+        let mut extended = self.extended_scene.take();
         // Last frame's list, emptied, for its allocation.
         let mut entities = recycle(std::mem::take(&mut self.entity_scratch));
+        // Not borrowed from `self`'s font cell for longer than the drawing.
+        let font_engine = Rc::clone(&self.fonts);
+        let fonts = font_engine.borrow();
+        self.collect_world_entities(&mut entities);
+        let scene = self.world_scene(&entities);
+        let inside = self.picture_layer(&fonts, 1);
+        let zoom = &self.events.world.map_zoom;
+        let prep_us = prep.elapsed_us().unwrap_or(0);
+        draw_scene_frame(
+            (&mut framebuffer, &mut extended),
+            &scene,
+            inside,
+            &SceneFrame {
+                shaken: &shaken,
+                wide: extended_camera.as_ref(),
+                nominal,
+                clear_color: self.clear_color,
+                tone: self.events.world.screen_tone.offsets(),
+                order: self.picture_order,
+                zoom: (zoom.center(), zoom.percent()),
+                bilinear: self.picture_bilinear,
+            },
+        );
+        drop(fonts);
+        let entities = recycle(entities);
+        self.framebuffer = framebuffer;
+        self.extended_scene = extended;
+        self.entity_scratch = entities;
+        self.phase_work.scene_prep_us = self.phase_work.scene_prep_us.saturating_add(prep_us);
+        (shaken, extended_camera)
+    }
+
+    /// The characters of the map scene, in no particular order: the events by their active
+    /// page, the hero and the followers, with their shadows.
+    pub(super) fn collect_world_entities<'a>(&'a self, entities: &mut Vec<RenderEntity<'a>>) {
         collect_characters(
-            &mut entities,
+            entities,
             &CharacterSprites {
                 map: &self.map,
                 tileset: &self.tileset,
@@ -562,8 +604,13 @@ impl EngineHost {
                 tile_size: self.tile_size,
             },
         );
+    }
+
+    /// The map scene with `entities` ([`Self::collect_world_entities`]): the tile map, the
+    /// panorama and the fog as they are now.
+    pub(super) fn world_scene<'a>(&'a self, entities: &'a [RenderEntity<'a>]) -> Scene<'a> {
         let (fog_blend, fog_alpha_value) = self.fog_blend();
-        let scene = Scene {
+        Scene {
             tilemap: TileMapView {
                 map: &self.map,
                 tileset: &self.tileset,
@@ -572,7 +619,7 @@ impl EngineHost {
                 autotile_frame: self.autotile_frame,
                 tile_size: self.tile_size,
             },
-            entities: &entities,
+            entities,
             panorama: self
                 .panorama_texture
                 .as_ref()
@@ -592,53 +639,35 @@ impl EngineHost {
                     blend: fog_blend,
                     alpha: fog_alpha_value,
                 }),
-        };
-        self.set_font_variables();
-        // Not borrowed from `self`, which the drawing needs.
-        let font_engine = Rc::clone(&self.fonts);
-        let fonts = font_engine.borrow();
-        let scroll = self.picture_scroll();
-        // Field by field, not through `&self`: the frames are written while it is held.
-        let inside = PictureLayer {
-            fonts: &fonts,
+        }
+    }
+
+    /// The pictures as drawn on a surface `scale` times the game's frame, with the frame at its
+    /// top-left: the layer every draw of the frame's pictures goes through.
+    pub(super) fn picture_layer<'a>(
+        &'a self,
+        fonts: &'a FontEngine,
+        scale: u32,
+    ) -> PictureLayer<'a> {
+        PictureLayer {
+            fonts,
             pictures: &self.events.world.pictures,
             textures: &self.picture_textures,
             images: &self.inline_images,
-            scroll,
+            scroll: self.picture_scroll(),
             origin: (0, 0),
-            scale: 1,
+            scale,
             order: self.picture_order,
             bilinear: self.picture_bilinear,
             bilinear_cache: Some(&self.bilinear_cache),
             text_cache: Some(&self.text_cache),
-        };
-        let zoom = &self.events.world.map_zoom;
-        let nominal = (self.framebuffer.width, self.framebuffer.height);
-        let prep_us = prep.elapsed_us().unwrap_or(0);
-        draw_scene_frame(
-            (&mut self.framebuffer, &mut self.extended_scene),
-            &scene,
-            inside,
-            &SceneFrame {
-                shaken: &shaken,
-                wide: extended_camera.as_ref(),
-                nominal,
-                clear_color: self.clear_color,
-                tone: self.events.world.screen_tone.offsets(),
-                order: self.picture_order,
-                zoom: (zoom.center(), zoom.percent()),
-                bilinear: self.picture_bilinear,
-            },
-        );
-        self.entity_scratch = recycle(entities);
-        self.phase_work.scene_prep_us = self.phase_work.scene_prep_us.saturating_add(prep_us);
-        (shaken, extended_camera)
+        }
     }
 
     /// The cameras the scene is drawn with: the camera moved by the screen shake (which moves
     /// the map and its characters), and the wide camera of "Extend Map" around it (none while
     /// the map is zoomed).
-    fn scene_cameras(&self) -> (Camera2D, Option<Camera2D>) {
+    pub(super) fn scene_cameras(&self) -> (Camera2D, Option<Camera2D>) {
         let zoom = &self.events.world.map_zoom;
         let nominal = (self.framebuffer.width, self.framebuffer.height);
         let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX);
@@ -661,7 +690,7 @@ impl EngineHost {
     }
 
     /// The text shadow and the font thickness the fonts read from their system variables.
-    fn set_font_variables(&self) {
+    pub(super) fn set_font_variables(&self) {
         self.fonts
             .borrow_mut()
             .set_shadow_variable(self.system_var(SYSTEM_TEXT_SHADOW));
@@ -835,6 +864,18 @@ impl EngineHost {
     /// The message and choice windows and the input box, over the frame
     /// shown.
     pub(super) fn render_windows(&mut self) {
+        let target = std::mem::take(self.shown_frame_mut());
+        let target = self.draw_windows_on(target, WindowsPass::All);
+        *self.shown_frame_mut() = target;
+    }
+
+    /// Draws the message and choice windows and the input box over `target`, a frame of the
+    /// size shown, as `pass` says, and returns it.
+    pub(super) fn draw_windows_on(
+        &mut self,
+        mut target: FrameBuffer,
+        pass: WindowsPass,
+    ) -> FrameBuffer {
         // Retro text (`Game.dat` font mode 2) is laid out and drawn at the
         // logical size and the frame is enlarged afterwards: the
         // windows are drawn on the logical frame and only what they change
@@ -842,7 +883,6 @@ impl EngineHost {
         let retro = self.ui_scale > 1 && self.fonts.borrow().font_mode() == FontMode::Retro;
         let enlargement = self.ui_scale;
         let scale = if retro { 1 } else { enlargement };
-        let mut target = std::mem::replace(self.shown_frame_mut(), FrameBuffer::new(0, 0));
         // The logical frame and its copy are last frame's, for their allocations.
         let (mut logical, mut before) = std::mem::take(&mut self.retro_frames);
         let presentation = retro.then(|| {
@@ -861,7 +901,7 @@ impl EngineHost {
         let base_size = u32::try_from(self.system_var(SYSTEM_BASE_FONT_SIZE)).unwrap_or(0);
         font_engine.borrow_mut().set_base_size(base_size);
         let fonts = font_engine.borrow();
-        let look = self.choice_look();
+        let look = pass.choice_look(self.choice_look());
         let placement = self.choice_placement().scaled(scale);
         let mut continue_look = self.continue_look();
         continue_look.placement = continue_look.placement.scaled(scale);
@@ -874,8 +914,9 @@ impl EngineHost {
             scale,
         };
         let key_input = self.key_input_view();
+        let others = matches!(pass, WindowsPass::All | WindowsPass::NoCursor);
         let draw = |target: &mut FrameBuffer| {
-            if let Some((entry, at, colors)) = &key_input {
+            if let Some((entry, at, colors)) = key_input.as_ref().filter(|_| others) {
                 let composition = entry.composition();
                 let blink = (self.tick_count / TICKS_PER_INDICATOR_BLINK).is_multiple_of(2);
                 render_key_input_at(
@@ -893,7 +934,7 @@ impl EngineHost {
                     scale,
                 );
             }
-            if let Some(message) = message {
+            if let Some(message) = message.filter(|_| others) {
                 // The continue icon shows while the message is alone: from a `\!` or from when all is
                 // shown, until it closes; without Text_Pause
                 // the engine's triangle blinks instead.
@@ -909,15 +950,24 @@ impl EngineHost {
                     style,
                 );
             }
-            if let Some(prompt) = choices {
-                render_choices_with_images(
+            match choices {
+                Some(prompt) if pass == WindowsPass::CursorOnly => render_choice_cursor(
+                    target,
+                    (&prompt.options, &prompt.images),
+                    prompt.cursor,
+                    placement,
+                    style,
+                    look,
+                ),
+                Some(prompt) => render_choices_with_images(
                     target,
                     (&prompt.options, &prompt.colors, &prompt.images),
                     prompt.cursor,
                     placement,
                     style,
                     look,
-                );
+                ),
+                None => {}
             }
         };
         let glyphs = if retro {
@@ -935,7 +985,43 @@ impl EngineHost {
         drop(fonts);
         self.retro_frames = kept;
         self.deferred_glyphs = glyphs;
-        *self.shown_frame_mut() = target;
+        target
+    }
+}
+
+/// What a draw of the windows ([`EngineHost::draw_windows_on`]) draws: all of them, or the parts
+/// the GPU frames draw apart around an additive choice cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(feature = "gpu"),
+    expect(dead_code, reason = "only the GPU frames draw the windows apart")
+)]
+pub(super) enum WindowsPass {
+    /// Every window, as the CPU frame draws them.
+    All,
+    /// Every window, the choice cursor left out.
+    NoCursor,
+    /// The choice cursor alone.
+    CursorOnly,
+    /// The choices' text alone: neither their window, nor the cursor, nor the other windows.
+    ChoiceRows,
+}
+
+impl WindowsPass {
+    /// The choice window's look for this pass.
+    fn choice_look(self, look: ChoiceLook) -> ChoiceLook {
+        match self {
+            Self::All | Self::CursorOnly => look,
+            Self::NoCursor => ChoiceLook {
+                cursor_shown: false,
+                ..look
+            },
+            Self::ChoiceRows => ChoiceLook {
+                cursor_shown: false,
+                opacity: 0,
+                ..look
+            },
+        }
     }
 }
 
@@ -1214,4 +1300,28 @@ pub(super) fn draw_extended_scene(
 pub(super) fn recycle<T, U>(mut items: Vec<T>) -> Vec<U> {
     items.clear();
     items.into_iter().filter_map(|_| None).collect()
+}
+
+/// The host without the `gpu` feature: every frame is drawn on the CPU.
+#[cfg(not(feature = "gpu"))]
+impl EngineHost {
+    /// Always `false`: there is no GPU renderer to draw with.
+    pub(super) fn render_on_gpu(&mut self) -> bool {
+        false
+    }
+
+    /// Makes the CPU frame buffers hold the last frame when a GPU renderer drew it; without the
+    /// `gpu` feature every frame is drawn there already.
+    pub fn sync_cpu_frame(&mut self) {}
+
+    /// Nothing to give back without a GPU renderer.
+    pub(super) fn trim_gpu(&mut self, _level: MemoryPressureLevel) {}
+
+    /// Nothing to cap without a GPU renderer.
+    pub(super) fn set_gpu_budget(&mut self, _bytes: Option<usize>) {}
+
+    /// What the GPU drew last: `None`, there is no GPU renderer without the `gpu` feature.
+    pub fn gpu_hud(&self) -> Option<wolf_render::gpu::GpuHud> {
+        None
+    }
 }

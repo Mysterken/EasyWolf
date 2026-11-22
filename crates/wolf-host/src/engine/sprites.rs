@@ -305,16 +305,19 @@ impl EngineHost {
             if !shown(self, name) {
                 self.bilinear_cache.get_mut().invalidate(name);
                 self.picture_textures.remove(name);
-            } else if (!self.picture_textures.contains_key(name)
-                || requested.iter().any(|r| r == name))
-                && let Ok(texture) = Texture::from_rgba(
+            } else if !self.picture_textures.contains_key(name)
+                || requested.iter().any(|r| r == name)
+            {
+                // The frame last drawn, read back when the GPU drew it.
+                self.sync_cpu_frame();
+                if let Ok(texture) = Texture::from_rgba(
                     self.framebuffer.width,
                     self.framebuffer.height,
                     self.framebuffer.pixels.clone(),
-                )
-            {
-                self.bilinear_cache.get_mut().invalidate(name);
-                self.picture_textures.insert(name.to_owned(), texture);
+                ) {
+                    self.bilinear_cache.get_mut().invalidate(name);
+                    self.picture_textures.insert(name.to_owned(), texture);
+                }
             }
         }
     }
@@ -326,6 +329,7 @@ impl EngineHost {
     /// What is drawn does not depend on the budget.
     pub fn set_texture_budget(&mut self, bytes: Option<usize>) {
         self.picture_budget.set_limit(bytes);
+        self.set_gpu_budget(bytes);
     }
 
     /// The budget of decoded pictures ([`Self::set_texture_budget`]).
@@ -362,6 +366,7 @@ impl EngineHost {
             self.fonts.borrow().trim_glyph_caches();
             self.text_cache.get_mut().clear();
         }
+        self.trim_gpu(level);
         dropped
     }
 

@@ -49,8 +49,8 @@ use wolf_render::{
     SceneInsets, Shadow, SheetLayout, StreamProgress, TapRing, TextPictureCache, Texture,
     TileMapView, WindowSkin, WindowStyle, apply_rule_transition, apply_screen_flash,
     apply_screen_tone, apply_transition, choice_image_widths, event_entities_into,
-    message_window_rect, render_choices_with_images, render_key_input_at, render_message,
-    render_scene_stacked, render_scene_with,
+    message_window_rect, render_choice_cursor, render_choices_with_images, render_key_input_at,
+    render_message, render_scene_stacked, render_scene_with,
 };
 
 use crate::assets::{
@@ -73,6 +73,8 @@ use videos::{VideoMeta, Videos, is_ogv_file, probe_video};
 
 mod diagnostics;
 mod gameplay;
+#[cfg(feature = "gpu")]
+mod gpu_frame;
 mod hotkeys;
 #[cfg(feature = "mem-stats")]
 mod mem_report;
@@ -696,6 +698,11 @@ pub struct EngineHost {
     /// The frame shown when command 161 froze the screen: shown
     /// while frozen, then laid over the scene while command 162 fades it.
     frozen_frame: Option<FrameBuffer>,
+    /// Counts the frames [`Self::frozen_frame`] took, so the GPU path loads each into VRAM once.
+    frozen_epoch: u64,
+    /// The hardware scene rasterizer's renderer and what its frames keep.
+    #[cfg(feature = "gpu")]
+    gpu: gpu_frame::GpuFrames,
     /// Rule images of command 160 by file, `None` for files that failed to
     /// load (tried once; the transition is then a crossfade).
     transition_images: HashMap<String, Option<Texture>>,
@@ -1071,6 +1078,9 @@ impl EngineHost {
             title_returns: 0,
             game_step_unit: loaded.system_info.step_unit(),
             frozen_frame: None,
+            frozen_epoch: 0,
+            #[cfg(feature = "gpu")]
+            gpu: gpu_frame::GpuFrames::default(),
             transition_images: HashMap::new(),
             fonts: Rc::new(RefCell::new(prep.fonts)),
             ui_scale: 1,
