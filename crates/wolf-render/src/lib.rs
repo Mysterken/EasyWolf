@@ -67,6 +67,7 @@ pub mod framebuffer;
 pub mod gpu;
 pub mod overlay;
 pub mod panorama;
+mod parallel;
 pub mod picture;
 pub mod scene;
 mod scratch;

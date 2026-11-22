@@ -1,6 +1,7 @@
 //! Platform-agnostic software RGBA surface.
 
 use crate::color::Color;
+use crate::parallel::{Split, row_strips};
 
 /// A `width` x `height` row-major pixel surface. Writes outside it are clipped.
 #[derive(Debug, PartialEq, Eq)]
@@ -159,8 +160,15 @@ impl FrameBuffer {
     }
 
     /// Writes this buffer to `dest` enlarged `factor` times (nearest
-    /// neighbor), resizing `dest` to fit and reusing its allocation.
+    /// neighbor), resizing `dest` to fit and reusing its allocation. A large
+    /// enlargement is written in parallel strips of rows.
     pub fn upscale_into(&self, factor: u32, dest: &mut FrameBuffer) {
+        let pixels = (self.pixels.len()).saturating_mul((factor.max(1) as usize).pow(2));
+        self.upscale_in(Split::for_pixels(pixels), factor, dest);
+    }
+
+    /// [`Self::upscale_into`] split as `split` says.
+    fn upscale_in(&self, split: Split, factor: u32, dest: &mut FrameBuffer) {
         let factor = factor.max(1);
         let scale = factor as usize;
         let (width, height) = (self.width as usize, self.height as usize);
@@ -173,17 +181,31 @@ impl FrameBuffer {
             dest.pixels.extend_from_slice(&self.pixels[..count]);
             return;
         }
-        dest.pixels.reserve(width * height * scale * scale);
-        for row in self.pixels.chunks_exact(width.max(1)).take(height) {
-            let start = dest.pixels.len();
-            for &pixel in row {
-                dest.pixels.extend(std::iter::repeat_n(pixel, scale));
-            }
-            let end = dest.pixels.len();
-            for _ in 1..scale {
-                dest.pixels.extend_from_within(start..end);
-            }
-        }
+        // The whole source rows there are, each written as a block of `scale` lines.
+        let rows = (self.pixels.len() / width.max(1)).min(height);
+        let out_w = width * scale;
+        dest.pixels.resize(rows * scale * out_w, Color::TRANSPARENT);
+        let source = &self.pixels;
+        row_strips(
+            split,
+            &mut dest.pixels,
+            out_w * scale,
+            |first_row, blocks| {
+                for (offset, block) in blocks.chunks_exact_mut(out_w * scale).enumerate() {
+                    let start = (first_row + offset) * width;
+                    let Some(row) = source.get(start..start + width) else {
+                        continue;
+                    };
+                    let (head, rest) = block.split_at_mut(out_w);
+                    for (out, &pixel) in head.chunks_exact_mut(scale).zip(row) {
+                        out.fill(pixel);
+                    }
+                    for line in rest.chunks_exact_mut(out_w) {
+                        line.copy_from_slice(head);
+                    }
+                }
+            },
+        );
     }
 
     /// [`Self::upscale_into`] for the margins around a centered `inner` window of this buffer
@@ -467,6 +489,26 @@ mod tests {
         assert_eq!((fb.width, fb.height, fb.pixels.len()), (4, 3, 12));
         assert!(fb.pixels.iter().all(|&p| p == Color::BLACK));
         assert_eq!(FrameBuffer::new(0, 5).pixels.len(), 0);
+    }
+
+    #[test]
+    fn the_parallel_upscale_matches_the_sequential_one_byte_for_byte() {
+        use crate::parallel::{LARGE, noise_frame};
+        let frame = noise_frame(LARGE.0, LARGE.1, 3);
+        for factor in [1, 2, 3] {
+            let (mut sequential, mut parallel) = (FrameBuffer::default(), FrameBuffer::new(5, 5));
+            frame.upscale_in(Split::Sequential, factor, &mut sequential);
+            frame.upscale_in(Split::Parallel, factor, &mut parallel);
+            assert!(sequential == parallel, "factor {factor}");
+            let mut public = FrameBuffer::default();
+            frame.upscale_into(factor, &mut public);
+            assert!(public == sequential, "factor {factor}");
+            let (x, y) = (LARGE.0 - 1, LARGE.1 - 1);
+            assert_eq!(
+                parallel.get_pixel(x * factor + factor - 1, y * factor + factor - 1),
+                frame.get_pixel(x, y)
+            );
+        }
     }
 
     #[test]

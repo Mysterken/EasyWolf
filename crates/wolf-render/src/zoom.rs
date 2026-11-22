@@ -16,6 +16,7 @@
 use crate::camera::Camera2D;
 use crate::color::Color;
 use crate::framebuffer::FrameBuffer;
+use crate::parallel::{Split, row_strips};
 use crate::scratch;
 use crate::texture::{PixelView, Rect, Texture, blit_bilinear, blit_stretched, mix_bilinear};
 
@@ -227,10 +228,24 @@ pub fn zoom_layer(dest: &mut FrameBuffer, center: (i32, i32), percent: i32, outs
 /// [`zoom_layer`] sampling bilinearly (alpha-weighted, clamped to the layer) when `bilinear` is
 /// set, as a game with the bilinear draw mode (`SystemInfo::picture_bilinear`) is drawn; the
 /// nearest-pixel path is untouched when it is not.
+///
+/// A large layer is zoomed in parallel strips of rows.
 pub fn zoom_layer_filtered(
     dest: &mut FrameBuffer,
     center: (i32, i32),
     percent: i32,
+    outside: Color,
+    bilinear: bool,
+) {
+    let split = Split::for_pixels(dest.pixels.len());
+    zoom_layer_in(split, dest, (center, percent), outside, bilinear);
+}
+
+/// [`zoom_layer_filtered`] split as `split` says.
+fn zoom_layer_in(
+    split: Split,
+    dest: &mut FrameBuffer,
+    (center, percent): ((i32, i32), i32),
     outside: Color,
     bilinear: bool,
 ) {
@@ -239,7 +254,7 @@ pub fn zoom_layer_filtered(
         return;
     }
     if bilinear {
-        zoom_layer_bilinear(dest, center, percent, outside);
+        zoom_layer_bilinear(split, dest, (center, percent), outside);
         return;
     }
     let (width, height) = (dest.width as usize, dest.height as usize);
@@ -269,33 +284,44 @@ pub fn zoom_layer_filtered(
         {
             return;
         }
+        let columns = &*columns;
         scratch::with_copy(dest, |dest, source| {
-            // Rows that show the same source row are copied from the one before, not worked
-            // out again.
-            let mut previous: Option<Option<usize>> = None;
-            for y in 0..height {
-                let source_y = unzoom(y, cy, height);
-                let row = y * width..(y + 1) * width;
-                if y > 0 && previous == Some(source_y) {
-                    dest.pixels
-                        .copy_within((y - 1) * width..row.start, row.start);
-                    continue;
-                }
-                previous = Some(source_y);
-                let source_row =
-                    source_y.and_then(|sy| source.pixels.get(sy * width..(sy + 1) * width));
-                let Some(dest_row) = dest.pixels.get_mut(row) else {
-                    continue;
-                };
-                for (pixel, column) in dest_row.iter_mut().zip(columns.iter()) {
-                    *pixel = source_row
-                        .zip(*column)
-                        .and_then(|(source_row, sx)| source_row.get(sx).copied())
-                        .unwrap_or(outside);
-                }
-            }
+            row_strips(split, &mut dest.pixels, width, |first_row, strip| {
+                let source_y = |y: usize| unzoom(first_row + y, cy, height);
+                zoom_nearest_strip(strip, source, &source_y, (columns, outside));
+            });
         });
     });
+}
+
+/// The rows of `strip` (rows of `source`'s width) of a nearest zoom of `source`: row `y` of the
+/// strip shows source row `source_y(y)` (`None` past the layer) through the source column of each
+/// destination column. A row showing the same source row as the one before it is copied from it,
+/// not worked out again.
+fn zoom_nearest_strip(
+    strip: &mut [Color],
+    source: &FrameBuffer,
+    source_y: &dyn Fn(usize) -> Option<usize>,
+    (columns, outside): (&[Option<usize>], Color),
+) {
+    let width = source.width as usize;
+    let mut previous: Option<Option<usize>> = None;
+    for y in 0..strip.len() / width.max(1) {
+        let shown_y = source_y(y);
+        let row = y * width..(y + 1) * width;
+        if y > 0 && previous == Some(shown_y) {
+            strip.copy_within((y - 1) * width..row.start, row.start);
+            continue;
+        }
+        previous = Some(shown_y);
+        let shown = shown_y.and_then(|sy| source.pixels.get(sy * width..(sy + 1) * width));
+        for (pixel, column) in strip[row].iter_mut().zip(columns) {
+            *pixel = shown
+                .zip(*column)
+                .and_then(|(source_row, sx)| source_row.get(sx).copied())
+                .unwrap_or(outside);
+        }
+    }
 }
 
 /// The two source indices and the weight (`0..=256`) of the second that destination pixel `d`
@@ -323,7 +349,12 @@ fn zoom_taps(d: usize, c: i64, len: usize, percent: i64) -> Option<(usize, usize
 pub(crate) type ZoomTap = Option<(usize, usize, u32)>;
 
 /// [`zoom_layer`] with bilinear sampling.
-fn zoom_layer_bilinear(dest: &mut FrameBuffer, center: (i32, i32), percent: i64, outside: Color) {
+fn zoom_layer_bilinear(
+    split: Split,
+    dest: &mut FrameBuffer,
+    (center, percent): ((i32, i32), i64),
+    outside: Color,
+) {
     let (width, height) = (dest.width as usize, dest.height as usize);
     if width == 0 || height == 0 {
         return;
@@ -333,13 +364,14 @@ fn zoom_layer_bilinear(dest: &mut FrameBuffer, center: (i32, i32), percent: i64,
         scratch::with_vec(&scratch::ZOOM_TAPS, |rows| {
             columns.extend((0..width).map(|x| zoom_taps(x, cx, width, percent)));
             rows.extend((0..height).map(|y| zoom_taps(y, cy, height, percent)));
-            zoom_bilinear_with_taps(dest, (columns, rows), outside);
+            zoom_bilinear_with_taps(split, dest, (columns, rows), outside);
         });
     });
 }
 
 /// [`zoom_layer_bilinear`] with the taps of every destination column and row worked out.
 fn zoom_bilinear_with_taps(
+    split: Split,
     dest: &mut FrameBuffer,
     (columns, rows): (&[ZoomTap], &[ZoomTap]),
     outside: Color,
@@ -367,19 +399,36 @@ fn zoom_bilinear_with_taps(
         return;
     }
     scratch::with_copy(dest, |dest, source| {
-        mix_zoomed_rows(dest, source, (columns, rows), outside);
+        mix_zoomed_rows(split, dest, source, (columns, rows), outside);
     });
 }
 
-/// The rows of a bilinear zoom of `source` written into `dest` (the same size).
+/// The rows of a bilinear zoom of `source` written into `dest` (the same size), split as `split`
+/// says.
 fn mix_zoomed_rows(
+    split: Split,
     dest: &mut FrameBuffer,
+    source: &FrameBuffer,
+    taps: (&[ZoomTap], &[ZoomTap]),
+    outside: Color,
+) {
+    let width = dest.width as usize;
+    row_strips(split, &mut dest.pixels, width, |first_row, strip| {
+        mix_zoomed_strip(strip, first_row, source, taps, outside);
+    });
+}
+
+/// The rows of `strip`, from row `first_row` of the layer on, of [`mix_zoomed_rows`].
+fn mix_zoomed_strip(
+    strip: &mut [Color],
+    first_row: usize,
     source: &FrameBuffer,
     (columns, rows): (&[ZoomTap], &[ZoomTap]),
     outside: Color,
 ) {
-    let width = dest.width as usize;
-    for (dest_row, row) in dest.pixels.chunks_exact_mut(width).zip(rows) {
+    let width = source.width as usize;
+    let rows = rows.get(first_row..).unwrap_or_default();
+    for (dest_row, row) in strip.chunks_exact_mut(width.max(1)).zip(rows) {
         let Some((y0, y1, wy)) = *row else {
             dest_row.fill(outside);
             continue;
@@ -390,26 +439,24 @@ fn mix_zoomed_rows(
         );
         for (pixel, column) in dest_row.iter_mut().zip(columns) {
             *pixel = match *column {
-                Some((x0, x1, wx)) => {
-                    let (t00, t10, t01, t11) = (row0[x0], row0[x1], row1[x0], row1[x1]);
-                    let packed = t00.to_u32_rgba();
-                    // The cases `mix_bilinear` opens with, answered without building its
-                    // tap array: four equal taps (most of a flat layer) and four transparent
-                    // ones (whatever color they carry) that mix to `TRANSPARENT`.
-                    if packed == t10.to_u32_rgba()
-                        && packed == t01.to_u32_rgba()
-                        && packed == t11.to_u32_rgba()
-                    {
-                        t00
-                    } else if (t00.a | t10.a | t01.a | t11.a) == 0 {
-                        Color::TRANSPARENT
-                    } else {
-                        mix_bilinear([t00, t10, t01, t11], (wx, wy))
-                    }
-                }
+                Some((x0, x1, wx)) => mix_taps([row0[x0], row0[x1], row1[x0], row1[x1]], (wx, wy)),
                 None => outside,
             };
         }
+    }
+}
+
+/// [`mix_bilinear`] of four taps, with the cases it opens with answered without building its tap
+/// array: four equal taps (most of a flat layer) and four transparent ones (whatever color they
+/// carry) that mix to `TRANSPARENT`.
+fn mix_taps([t00, t10, t01, t11]: [Color; 4], weights: (u32, u32)) -> Color {
+    let packed = t00.to_u32_rgba();
+    if packed == t10.to_u32_rgba() && packed == t01.to_u32_rgba() && packed == t11.to_u32_rgba() {
+        t00
+    } else if (t00.a | t10.a | t01.a | t11.a) == 0 {
+        Color::TRANSPARENT
+    } else {
+        mix_bilinear([t00, t10, t01, t11], weights)
     }
 }
 
@@ -660,5 +707,42 @@ mod tests {
         assert_eq!(zoom.point(50, 100), 62);
         // A 24 x 32 character at (133, 50) is 18 x 24.
         assert_eq!(zoom.sprite_rect((133, 50), (24, 32)), (125, 62, 143, 86));
+    }
+
+    #[test]
+    fn the_parallel_zooms_match_the_sequential_ones_byte_for_byte() {
+        use crate::parallel::{LARGE, noise_frame};
+        let frame = noise_frame(LARGE.0, LARGE.1, 11);
+        for (percent, center, bilinear) in [
+            (50, (200, 130), false),
+            (150, (10, 250), false),
+            (73, (419, 0), true),
+            (250, (200, 130), true),
+        ] {
+            let (mut sequential, mut parallel) = (frame.clone(), frame.clone());
+            let outside = Color::rgb(1, 2, 3);
+            zoom_layer_in(
+                Split::Sequential,
+                &mut sequential,
+                (center, percent),
+                outside,
+                bilinear,
+            );
+            zoom_layer_in(
+                Split::Parallel,
+                &mut parallel,
+                (center, percent),
+                outside,
+                bilinear,
+            );
+            assert!(
+                sequential == parallel,
+                "{percent} % at {center:?}, bilinear {bilinear}"
+            );
+            assert!(sequential != frame, "the zoom changed the layer");
+            let mut public = frame.clone();
+            zoom_layer_filtered(&mut public, center, percent, outside, bilinear);
+            assert!(public == parallel, "{percent} % public");
+        }
     }
 }
