@@ -38,29 +38,29 @@ fn on_main_thread(app: &android_activity::AndroidApp) -> jni::errors::Result<()>
     use jni::objects::JObject;
 
     // SAFETY: `vm_as_ptr` is the process's `JavaVM`, valid for the process's life.
-    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }?;
-    let mut env = vm.attach_current_thread()?;
-    // SAFETY: `activity_as_ptr` is a global reference the glue owns, valid while `app` is; a
-    // `JObject` does not free what it wraps.
-    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
-    let result = env.with_local_frame(16, |env| buzz(env, &activity));
-    if result.is_err() {
-        // A pending Java exception would abort the next JNI call.
-        let _ = env.exception_clear();
-    }
-    result
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    // The closure runs in a JNI frame of its own, and a Java exception it leaves is cleared and
+    // becomes the error.
+    vm.attach_current_thread(|env| {
+        // SAFETY: `activity_as_ptr` is a global reference the glue owns, valid while `app` is and
+        // on every thread; a `JObject` does not free what it wraps, and this one does not outlive
+        // the frame.
+        let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+        buzz(env, &activity)
+    })
 }
 
 #[cfg(target_os = "android")]
-fn buzz(env: &mut jni::JNIEnv, activity: &jni::objects::JObject) -> jni::errors::Result<()> {
+fn buzz(env: &mut jni::Env, activity: &jni::objects::JObject) -> jni::errors::Result<()> {
     use jni::objects::{JObject, JValue};
+    use jni::{jni_sig, jni_str};
 
     let name = env.new_string("vibrator")?;
     let service = env
         .call_method(
             activity,
-            "getSystemService",
-            "(Ljava/lang/String;)Ljava/lang/Object;",
+            jni_str!("getSystemService"),
+            jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
             &[JValue::Object(&name)],
         )?
         .l()?;
@@ -71,9 +71,9 @@ fn buzz(env: &mut jni::JNIEnv, activity: &jni::objects::JObject) -> jni::errors:
     // API 26 and up (`min_sdk_version`): a one-shot effect of the default strength.
     let effect = env
         .call_static_method(
-            "android/os/VibrationEffect",
-            "createOneShot",
-            "(JI)Landroid/os/VibrationEffect;",
+            jni_str!("android/os/VibrationEffect"),
+            jni_str!("createOneShot"),
+            jni_sig!("(JI)Landroid/os/VibrationEffect;"),
             &[
                 JValue::Long(TICK_MILLISECONDS),
                 JValue::Int(DEFAULT_AMPLITUDE),
@@ -83,8 +83,8 @@ fn buzz(env: &mut jni::JNIEnv, activity: &jni::objects::JObject) -> jni::errors:
     let effect: JObject = effect;
     env.call_method(
         &service,
-        "vibrate",
-        "(Landroid/os/VibrationEffect;)V",
+        jni_str!("vibrate"),
+        jni_sig!("(Landroid/os/VibrationEffect;)V"),
         &[JValue::Object(&effect)],
     )?;
     Ok(())

@@ -57,7 +57,7 @@ ndk = { version = "0.9", default-features = false }
 ndk-sys = { version = "0.6", default-features = false, features = ["audio"] }
 # Calls into the activity's Java `Window` to hide the system bars (`system_ui`).
 # Already in the build through rodio's audio backend.
-jni = "0.21"
+jni = "0.22"
 # Routes `log` to logcat, where an Android app's output goes.
 android_logger = "0.15"
 # Looks up `ANativeWindow_setFrameRate` (Android 11) when the app runs, so older systems still load it

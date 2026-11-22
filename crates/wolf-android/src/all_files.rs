@@ -90,41 +90,46 @@ impl crate::location::AccessProvider for SystemAccess {
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)] // JNI hands out a raw pointer; the one cast below is the only unsafe.
 fn read_sdk_int(app: &android_activity::AndroidApp) -> jni::errors::Result<i32> {
-    use jni::JavaVM;
+    use jni::{JavaVM, jni_sig, jni_str};
 
     // SAFETY: `vm_as_ptr` is the process's `JavaVM`, valid for the process's life.
-    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }?;
-    let mut env = vm.attach_current_thread()?;
-    let result = env
-        .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")
-        .and_then(|value| value.i());
-    if result.is_err() {
-        // A pending Java exception would abort the next JNI call.
-        let _ = env.exception_clear();
-    }
-    result
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    // A Java exception the closure leaves is cleared and becomes the error.
+    vm.attach_current_thread(|env| {
+        env.get_static_field(
+            jni_str!("android/os/Build$VERSION"),
+            jni_str!("SDK_INT"),
+            jni_sig!("I"),
+        )?
+        .i()
+    })
 }
 
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)] // JNI hands out a raw pointer; the one cast below is the only unsafe.
 fn ask_system(app: &android_activity::AndroidApp) -> jni::errors::Result<AllFilesAccess> {
-    use jni::JavaVM;
+    use jni::{JavaVM, jni_sig, jni_str};
 
     // SAFETY: `vm_as_ptr` is the process's `JavaVM`, valid for the process's life.
-    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }?;
-    let mut env = vm.attach_current_thread()?;
-    let result = env.with_local_frame(8, |env| -> jni::errors::Result<AllFilesAccess> {
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    // The closure runs in a JNI frame of its own, and a Java exception it leaves is cleared and
+    // becomes the error.
+    vm.attach_current_thread(|env| -> jni::errors::Result<AllFilesAccess> {
         let sdk_int = env
-            .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?
+            .get_static_field(
+                jni_str!("android/os/Build$VERSION"),
+                jni_str!("SDK_INT"),
+                jni_sig!("I"),
+            )?
             .i()?;
         // `isExternalStorageManager` is static and needs no `Context`.
         let mut failure = None;
         let access = access_for_sdk(sdk_int, || {
             match env
                 .call_static_method(
-                    "android/os/Environment",
-                    "isExternalStorageManager",
-                    "()Z",
+                    jni_str!("android/os/Environment"),
+                    jni_str!("isExternalStorageManager"),
+                    jni_sig!("()Z"),
                     &[],
                 )
                 .and_then(|value| value.z())
@@ -137,12 +142,7 @@ fn ask_system(app: &android_activity::AndroidApp) -> jni::errors::Result<AllFile
             }
         });
         failure.map_or(Ok(access), Err)
-    });
-    if result.is_err() {
-        // A pending Java exception would abort the next JNI call.
-        let _ = env.exception_clear();
-    }
-    result
+    })
 }
 
 #[cfg(test)]
