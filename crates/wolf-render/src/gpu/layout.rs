@@ -29,6 +29,14 @@ pub mod flag {
     /// The texel's alpha comes from the single-channel mask atlas and its color from
     /// [`super::QuadInstance::flags`]`[2]` (`0xRRGGBB`): a glyph or a mask.
     pub const MASK: u32 = 1 << 5;
+    /// With [`BILINEAR`]: each tap is brightened and its alpha scaled by the paint before the
+    /// taps are mixed, and the mix is not painted again (a character drawn at its own size, then
+    /// stretched, under a map zoom-out).
+    pub const PRE_TONE: u32 = 1 << 6;
+    /// With [`PRE_TONE`]: cell rows from [`super::QuadInstance::flags`]`[3] >> 8` on are painted
+    /// at the opacity in its low byte instead of the paint's (a character's feet on a square
+    /// tile).
+    pub const BANDED: u32 = 1 << 7;
 }
 
 /// One quad as the vertex shader reads it (an instance of six vertices, two triangles: top-left /

@@ -106,6 +106,7 @@ impl<'a> PictureLayer<'a> {
             filter,
             paint,
             mask_color: [0; 3],
+            band: None,
         });
         true
     }

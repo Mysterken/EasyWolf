@@ -4,16 +4,17 @@
 //! (any adapter, a software one included; skipped without one). Each frame of the GPU host,
 //! read back, must match the CPU host's within the rounding of the blend unit and of layers
 //! composited by source-over: the map and its characters, file pictures stretched and turned,
-//! text and window pictures, the message window, the UI scale's enlargement, a transition, and a
-//! map zoomed in (a map zoomed out the GPU host leaves to the CPU). Universal: no Game.exe behaviour is confirmed
-//! or changed here; the CPU rasterizer is the oracle.
+//! text and window pictures (blended normally, additively, subtractively or multiplying), the
+//! message window, the UI scale's enlargement, a transition, a map zoomed in and out, and
+//! "Extend Map". Universal: no Game.exe behaviour is confirmed or changed here; the CPU rasterizer
+//! is the oracle.
 
-use wolf_core::picture::{PictureAction, PictureChange, PictureCommand, PictureSource};
+use wolf_core::picture::{BlendMode, PictureAction, PictureChange, PictureCommand, PictureSource};
 use wolf_core::text_codes::expand;
 use wolf_host::{AssetLoader, EngineHost, MemoryFiles, open_memory_files};
 use wolf_parsers::EventCommand;
 use wolf_render::FrameBuffer;
-use wolf_render::gpu::{CpuFallback, GpuRenderer, headless_device};
+use wolf_render::gpu::{GpuRenderer, headless_device};
 
 use crate::support::{command, command_with_strings};
 
@@ -164,7 +165,7 @@ fn pixels_off(gpu: &FrameBuffer, cpu: &FrameBuffer, tolerance: u8) -> (usize, u8
 /// picture's f32 coordinates may pick differently (at most 0.5 % of the frame).
 fn assert_matches(cpu: &EngineHost, gpu: &EngineHost, what: &str) {
     let on_gpu = gpu_frame(gpu);
-    let on_cpu = cpu.presentation();
+    let on_cpu = cpu.shown_frame();
     let (off, worst) = pixels_off(&on_gpu, on_cpu, 3);
     let total = on_cpu.pixels.len();
     assert!(
@@ -196,7 +197,6 @@ fn scene_with_pictures_and_a_message(high_res_ui: bool) {
     assert!(gpu.events.shown_message().is_some(), "the message shows");
     assert_matches(&cpu, &gpu, "the message window over the scene");
     let hud = gpu.gpu_hud().expect("a renderer");
-    assert_eq!(hud.fallback, None);
     assert!(hud.stats.instances > 0 && hud.gpu_frames >= 31);
     // Zoomed in (with the UI scale, the zoom measures the scene, not the enlarged target).
     for host in [&mut cpu, &mut gpu] {
@@ -254,7 +254,7 @@ fn a_screenshot_picture_and_a_transition_read_the_gpu_frame() {
 }
 
 #[test]
-fn a_zoomed_in_map_matches_the_cpu_and_a_zoomed_out_one_is_drawn_by_it() {
+fn a_map_zoomed_in_and_out_matches_the_cpu() {
     let Some((mut cpu, mut gpu)) = hosts(false) else {
         return;
     };
@@ -264,28 +264,121 @@ fn a_zoomed_in_map_matches_the_cpu_and_a_zoomed_out_one_is_drawn_by_it() {
     }
     step_both(&mut cpu, &mut gpu);
     assert_matches(&cpu, &gpu, "a map zoomed in");
-    for host in [&mut cpu, &mut gpu] {
-        host.events.world.map_zoom.change(160, 120, 60, 0);
+    for percent in [60, 35] {
+        for host in [&mut cpu, &mut gpu] {
+            host.events.world.map_zoom.change(160, 120, percent, 0);
+        }
+        step_both(&mut cpu, &mut gpu);
+        assert_matches(&cpu, &gpu, &format!("a map zoomed out to {percent} %"));
     }
-    step_both(&mut cpu, &mut gpu);
-    assert!(
-        gpu.gpu_frame().is_none(),
-        "the CPU drew the zoomed-out frame"
-    );
-    assert_eq!(gpu.gpu_hud().unwrap().fallback, Some(CpuFallback::Zoom));
-    assert!(
-        cpu.presentation() == gpu.presentation(),
-        "the oracle's own frame"
-    );
     for host in [&mut cpu, &mut gpu] {
         host.events.world.map_zoom.change(160, 120, 100, 0);
     }
     step_both(&mut cpu, &mut gpu);
-    assert!(
-        gpu.gpu_frame().is_some(),
-        "back on the GPU once the zoom ends"
-    );
     assert_matches(&cpu, &gpu, "after the zoom");
+}
+
+/// Text and window pictures added, subtracted and multiplied, over the scene and the screen.
+fn show_blended_pictures(host: &mut EngineHost) {
+    let blended = |blend, x, y| PictureChange {
+        blend: Some(blend),
+        ..at(x, y)
+    };
+    show(
+        host,
+        3,
+        text("Added text"),
+        blended(BlendMode::Add, 20, 120),
+    );
+    let window = PictureSource::Window {
+        file: "Picture/Skin.png".to_owned(),
+        width: 90,
+        height: 40,
+    };
+    show(host, 4, window, blended(BlendMode::Subtract, 150, 60));
+    let stretched = PictureChange {
+        zoom_width: Some(200),
+        ..blended(BlendMode::Multiply, 40, 160)
+    };
+    show(host, 6, text("Multiplied"), stretched);
+    show(
+        host,
+        -8,
+        text("in the scene"),
+        blended(BlendMode::Add, 60, 40),
+    );
+    show(
+        host,
+        100_002,
+        text("late"),
+        blended(BlendMode::Subtract, 250, 10),
+    );
+}
+
+#[test]
+fn blended_text_and_window_pictures_match_the_cpu() {
+    let Some((mut cpu, mut gpu)) = hosts(false) else {
+        return;
+    };
+    for host in [&mut cpu, &mut gpu] {
+        show_pictures(host);
+        show_blended_pictures(host);
+    }
+    step_both(&mut cpu, &mut gpu);
+    assert_matches(&cpu, &gpu, "text and window pictures blended");
+}
+
+fn extended_map(high_res_ui: bool) {
+    let Some((mut cpu, mut gpu)) = hosts(high_res_ui) else {
+        return;
+    };
+    for host in [&mut cpu, &mut gpu] {
+        show_pictures(host);
+        host.set_extend_aspect(Some(16.0 / 9.0));
+    }
+    step_both(&mut cpu, &mut gpu);
+    let scene = cpu.scene_size();
+    assert!(scene.0 > cpu.resolution().0, "the map is extended");
+    assert_eq!(gpu.scene_size(), scene);
+    assert_eq!(
+        (gpu.shown_frame().width, gpu.shown_frame().height),
+        (cpu.shown_frame().width, cpu.shown_frame().height)
+    );
+    assert_matches(&cpu, &gpu, "the extended map and its pictures");
+    for host in [&mut cpu, &mut gpu] {
+        crate::support::start(host, &[message("Wide.")]);
+    }
+    for _ in 0..30 {
+        step_both(&mut cpu, &mut gpu);
+    }
+    assert_matches(&cpu, &gpu, "the message window over the extended map");
+    // What a host reads on the CPU: the frames shown and the game's own.
+    gpu.sync_cpu_frame();
+    assert!(
+        gpu.shown_frame() == &gpu_frame(&gpu),
+        "the frame shown, read back"
+    );
+    let (off, worst) = pixels_off(gpu.presentation(), cpu.presentation(), 3);
+    assert!(
+        off * 200 <= cpu.presentation().pixels.len(),
+        "{off} off (worst {worst})"
+    );
+    // A tall screen extends the map above and below.
+    for host in [&mut cpu, &mut gpu] {
+        host.set_extend_aspect(Some(3.0 / 4.0));
+    }
+    step_both(&mut cpu, &mut gpu);
+    assert_matches(&cpu, &gpu, "a tall extended map");
+}
+
+#[test]
+fn an_extended_map_matches_the_cpu() {
+    extended_map(false);
+}
+
+#[test]
+fn an_extended_map_at_the_ui_scale_matches_the_cpu() {
+    extended_map(true);
 }
 
 /// The official sample's title and first map, on both hosts, tick by tick (Tier 2, pinned
@@ -319,14 +412,8 @@ fn the_ja_sample_draws_the_same_frames_on_the_gpu() {
             };
         }
         step_both(&mut cpu, &mut gpu);
-        if gpu.gpu_frame().is_some() {
-            assert_matches(&cpu, &gpu, &format!("sample_ja tick {tick}"));
-            compared += 1;
-        } else {
-            assert!(cpu.presentation() == gpu.presentation(), "tick {tick}");
-            let fallback = gpu.gpu_hud().and_then(|hud| hud.fallback);
-            eprintln!("sample_ja tick {tick}: drawn by the CPU ({fallback:?})");
-        }
+        assert_matches(&cpu, &gpu, &format!("sample_ja tick {tick}"));
+        compared += 1;
     }
     assert!(compared > 0, "the GPU drew no frame");
 }

@@ -4,7 +4,7 @@
 use crate::camera::{Camera2D, round_to_i32};
 use crate::framebuffer::FrameBuffer;
 use crate::texture::{Rect, Texture};
-use crate::zoom::ZoomedDraw;
+use crate::zoom::{Rect4, ZoomedDraw};
 
 /// The panorama a frame is drawn over: its image, auto-scroll accumulator
 /// (pixels) and camera coupling.
@@ -108,10 +108,25 @@ pub(crate) fn render_panorama_zoomed(
     scroll_flag: i32,
     zoom: &ZoomedDraw,
 ) {
+    let full = Rect::new(0, 0, texture.width, texture.height);
+    let scroll = (camera, accum, scroll_flag);
+    panorama_tiles_zoomed(texture, scroll, zoom, |rect| {
+        zoom.blit(dest, texture, full, rect, u8::MAX);
+    });
+}
+
+/// The screen rectangle of every copy of `texture` [`render_panorama_zoomed`] draws, scrolled by
+/// `(camera, accum, scroll_flag)` under `zoom`: shared by the CPU rasterizer and the GPU batcher.
+pub(crate) fn panorama_tiles_zoomed(
+    texture: &Texture,
+    ((camera_x, camera_y), accum, scroll_flag): ((f32, f32), (f32, f32), i32),
+    zoom: &ZoomedDraw,
+    mut draw: impl FnMut(Rect4),
+) {
     if texture.width == 0 || texture.height == 0 {
         return;
     }
-    let (base_x, base_y) = scroll_base(scroll_flag, camera.0, camera.1);
+    let (base_x, base_y) = scroll_base(scroll_flag, camera_x, camera_y);
     let (tex_w, tex_h) = (texture.width as f32, texture.height as f32);
     // The corner of a copy of the lattice, in the unzoomed view.
     let origin_x = round_to_i32((-(base_x + accum.0)).rem_euclid(tex_w) - tex_w);
@@ -123,14 +138,12 @@ pub(crate) fn render_panorama_zoomed(
     let first = |origin: i32, low: i32, step: i32| {
         origin + (low - origin).div_euclid(step).saturating_mul(step)
     };
-    let full = Rect::new(0, 0, texture.width, texture.height);
     let size = (texture.width, texture.height);
     let mut y = first(origin_y, top, step_y);
     while y < bottom {
         let mut x = first(origin_x, left, step_x);
         while x < right {
-            let rect = zoom.tile_rect((x, y), size);
-            zoom.blit(dest, texture, full, rect, u8::MAX);
+            draw(zoom.tile_rect((x, y), size));
             x = x.saturating_add(step_x);
         }
         y = y.saturating_add(step_y);

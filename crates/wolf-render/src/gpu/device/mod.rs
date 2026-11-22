@@ -428,6 +428,7 @@ impl GpuRenderer {
     ) {
         match *effect {
             Effect::Capture(slot) => return self.capture(encoder, slot),
+            Effect::Paste { slot, at } => return self.paste(encoder, slot, at),
             Effect::BeginLayer => return self.begin_layer(encoder),
             Effect::CompositeLayer { .. } => return self.composite_layer(encoder, offset),
             _ => {}
@@ -530,6 +531,43 @@ impl GpuRenderer {
         })
     }
 
+    /// [`Effect::Paste`]: the part of capture `slot` that lands on the target from `at` on,
+    /// copied.
+    fn paste(&mut self, encoder: &mut wgpu::CommandEncoder, slot: CaptureSlot, at: (i32, i32)) {
+        let (Some(target), Some(capture)) =
+            (self.targets.get(self.current), self.captures.get(&slot))
+        else {
+            log::warn!("paste from capture {slot:?}, which holds no frame");
+            return;
+        };
+        let Some(copy) = paste_region(capture.size(), target.size(), at) else {
+            return;
+        };
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                origin: wgpu::Origin3d {
+                    x: copy.from.0,
+                    y: copy.from.1,
+                    z: 0,
+                },
+                ..capture.texture.as_image_copy()
+            },
+            wgpu::TexelCopyTextureInfo {
+                origin: wgpu::Origin3d {
+                    x: copy.to.0,
+                    y: copy.to.1,
+                    z: 0,
+                },
+                ..target.texture.as_image_copy()
+            },
+            wgpu::Extent3d {
+                width: copy.size.0,
+                height: copy.size.1,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
     fn capture(&mut self, encoder: &mut wgpu::CommandEncoder, slot: CaptureSlot) {
         let size = self.targets[self.current].size();
         self.capture_surface(slot, size);
@@ -548,6 +586,33 @@ impl GpuRenderer {
             },
         );
     }
+}
+
+/// The copy of an [`Effect::Paste`]: from the source's `from`, to the target's `to`, `size`
+/// texels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PasteRegion {
+    from: (u32, u32),
+    to: (u32, u32),
+    size: (u32, u32),
+}
+
+/// The part of a `source`-sized capture placed with its top-left at `at` that lies on a
+/// `target`-sized frame; `None` when none does.
+fn paste_region(source: (u32, u32), target: (u32, u32), at: (i32, i32)) -> Option<PasteRegion> {
+    let axis = |source: u32, target: u32, at: i32| -> Option<(u32, u32, u32)> {
+        let from = at.min(0).unsigned_abs();
+        let to = u32::try_from(at.max(0)).ok()?;
+        let size = source.checked_sub(from)?.min(target.checked_sub(to)?);
+        (size > 0).then_some((from, to, size))
+    };
+    let (from_x, to_x, width) = axis(source.0, target.0, at.0)?;
+    let (from_y, to_y, height) = axis(source.1, target.1, at.1)?;
+    Some(PasteRegion {
+        from: (from_x, from_y),
+        to: (to_x, to_y),
+        size: (width, height),
+    })
 }
 
 fn begin_pass<'e>(

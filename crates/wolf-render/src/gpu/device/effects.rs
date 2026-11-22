@@ -83,19 +83,21 @@ pub(super) fn params(
             params.c[0] = 1;
         }
         Effect::Upscale(factor) => params.a[0] = signed(factor.max(1)),
-        Effect::Capture(_) | Effect::BeginLayer => {}
+        Effect::Capture(_) | Effect::BeginLayer | Effect::Paste { .. } => {}
     }
     params
 }
 
-/// The pipeline drawing `effect` (a capture is a copy and a layer's start a clear: they draw
-/// nothing and get the tone's).
+/// The pipeline drawing `effect` (a capture and a paste are copies and a layer's start a clear:
+/// they draw nothing and get the tone's).
 pub(super) const fn pipeline<'p>(
     pipelines: &'p EffectPipelines,
     effect: &Effect,
 ) -> &'p wgpu::RenderPipeline {
     match effect {
-        Effect::Tone(_) | Effect::Capture(_) | Effect::BeginLayer => &pipelines.tone,
+        Effect::Tone(_) | Effect::Capture(_) | Effect::BeginLayer | Effect::Paste { .. } => {
+            &pipelines.tone
+        }
         Effect::Flash { .. } => &pipelines.flash,
         Effect::Transition { .. } => &pipelines.transition,
         Effect::RuleTransition { .. } => &pipelines.rule,

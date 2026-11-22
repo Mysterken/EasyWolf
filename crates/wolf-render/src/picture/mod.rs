@@ -320,6 +320,11 @@ impl<'a> PictureLayer<'a> {
     }
 
     fn draw_one(&self, dest: &mut FrameBuffer, id: i32, picture: &Picture) {
+        self.draw_part(dest, id, picture, PicturePart::All);
+    }
+
+    /// The draws of `picture` that `part` names.
+    fn draw_part(&self, dest: &mut FrameBuffer, id: i32, picture: &Picture, part: PicturePart) {
         draw_picture_filtered(
             dest,
             (self.fonts, self.images, self.textures),
@@ -329,6 +334,7 @@ impl<'a> PictureLayer<'a> {
                 bilinear: self.bilinear,
                 bilinear_cache: self.bilinear_cache,
                 text: self.text_cache.map(|cache| (cache, id)),
+                part,
             },
         );
     }
@@ -367,6 +373,30 @@ pub fn draw_picture_scaled(
     );
 }
 
+/// Which draws of a picture are made: all of them, or, for a text or window picture with a blend
+/// other than normal baked for the GPU in two layers ([`PictureBakes`]), only those the blend
+/// applies to or only the others, each composited normally.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum PicturePart {
+    /// Every draw, with the picture's blend.
+    #[default]
+    All,
+    /// The draws the picture's blend applies to (all of a window picture, or of a turned,
+    /// stretched or logical-layer text picture; the icons and images of another text picture),
+    /// composited normally.
+    Blended,
+    /// The others (the glyphs and rubies of an unturned, unstretched text picture), composited
+    /// normally.
+    Unblended,
+}
+
+impl PicturePart {
+    /// Whether the draws the picture's blend applies to are made.
+    fn blended(self) -> bool {
+        self != Self::Unblended
+    }
+}
+
 /// What a picture is drawn with besides itself: the filter of stretched file pictures and the
 /// caches of earlier frames.
 #[derive(Clone, Copy, Default)]
@@ -377,6 +407,8 @@ struct Caches<'a> {
     bilinear_cache: Option<&'a RefCell<BilinearCache>>,
     /// [`PictureLayer::text_cache`] and the picture's ID in it.
     text: Option<(&'a RefCell<TextPictureCache>, i32)>,
+    /// The draws made.
+    part: PicturePart,
 }
 
 /// [`draw_picture_scaled`] with `bilinear` choosing the filter of stretched file pictures:
@@ -395,10 +427,15 @@ fn draw_picture_filtered(
     if opacity == 0 {
         return;
     }
-    let placed = Placed::new(picture, &look, opacity, (scroll, origin, scale));
+    let mut placed = Placed::new(picture, &look, opacity, (scroll, origin, scale));
+    if caches.part != PicturePart::All {
+        placed.paint.blend = BlendMode::Normal;
+    }
     match &picture.source {
         PictureSource::File(file) => {
-            if let Some(texture) = textures.get(file) {
+            if let Some(texture) = textures.get(file)
+                && caches.part.blended()
+            {
                 draw_file_picture(dest, &placed, (file, texture), caches);
             }
         }
@@ -406,7 +443,11 @@ fn draw_picture_filtered(
             file,
             width,
             height,
-        } => draw_window_picture(dest, &placed, file, (*width, *height), textures),
+        } => {
+            if caches.part.blended() {
+                draw_window_picture(dest, &placed, file, (*width, *height), textures);
+            }
+        }
         PictureSource::Text(text) => {
             draw_text_picture(dest, &placed, text, (fonts, images), caches)
         }
@@ -662,6 +703,9 @@ fn draw_text_picture(
     };
     let (picture, look) = (placed.picture, placed.look);
     if let TextMode::Logical(scale) = mode {
+        if !caches.part.blended() {
+            return;
+        }
         draw_logical_text(
             dest,
             (fonts, images, entry),
@@ -675,7 +719,7 @@ fn draw_text_picture(
             (fonts, images, entry),
             (picture, look),
             placed.at,
-            placed.paint,
+            (placed.paint, caches.part),
         );
     }
 }
@@ -687,7 +731,7 @@ fn draw_surface_text(
     (fonts, images, entry): (&FontEngine, &InlineImages, &mut TextEntry),
     (picture, look): (&Picture, &PictureLook),
     (at_x, at_y): (i32, i32),
-    paint: Paint,
+    (paint, drawn): (Paint, PicturePart),
 ) {
     // Only what the picture's typewriter has typed shows; the box is the whole text's.
     let reveal = picture.text_reveal();
@@ -707,7 +751,9 @@ fn draw_surface_text(
         // texture's middle pixel is the box's, so the pivot holds.
         let (texture, _) = entry.padded_texture(reveal, fonts, images);
         let whole = Rect::new(0, 0, texture.width, texture.height);
-        draw_rotated(dest, texture, whole, turn, paint);
+        if drawn.blended() {
+            draw_rotated(dest, texture, whole, turn, paint);
+        }
         return;
     }
     if zoomed != (FULL_PERCENT, FULL_PERCENT) {
@@ -716,7 +762,7 @@ fn draw_surface_text(
             u32::try_from(scaled).unwrap_or(0)
         };
         let size = (part(w, zoomed.0), part(h, zoomed.1));
-        if size.0 > 0 && size.1 > 0 && w > 0 && h > 0 {
+        if size.0 > 0 && size.1 > 0 && w > 0 && h > 0 && drawn.blended() {
             let (dx, dy) = picture
                 .anchor
                 .top_left_offset(to_i32(size.0), to_i32(size.1));
@@ -747,8 +793,17 @@ fn draw_surface_text(
         fonts,
         images,
         (at_x + dx, at_y + dy),
-        (paint, TextPass::Whole),
+        (paint, text_pass(drawn)),
     );
+}
+
+/// The pass of [`draw_text_box`] that draws `part` of an unturned, unstretched text picture.
+fn text_pass(part: PicturePart) -> TextPass {
+    match part {
+        PicturePart::All => TextPass::Whole,
+        PicturePart::Blended => TextPass::Images,
+        PicturePart::Unblended => TextPass::Glyphs,
+    }
 }
 
 /// Whether a `size` box with its top-left at `at` shares no pixel with

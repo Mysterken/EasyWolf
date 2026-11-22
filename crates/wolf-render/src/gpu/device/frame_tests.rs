@@ -9,14 +9,13 @@ use std::collections::HashMap;
 use wolf_core::picture::{
     BlendMode, PictureAction, PictureChange, PictureCommand, PictureSource, Pictures,
 };
-use wolf_core::text_codes::expand;
+use wolf_core::text_codes::{InlineImage, expand};
 
 use super::tests::{assert_close, patterned, renderer};
 use super::*;
 use crate::gpu::draw_list::Paint;
 use crate::gpu::key::TextureKey;
 use crate::gpu::scene::SceneQuads;
-use crate::gpu::stats::CpuFallback;
 use crate::picture::{InlineImages, PictureBakes, PictureLayer, PictureOrder, PictureSlot};
 use crate::test_support::bitmap_fonts;
 use crate::texture::{Rect, Texture};
@@ -64,6 +63,59 @@ fn a_frame_loaded_into_a_capture_reads_back_and_shows_through_a_transition() {
     assert_close(&rendered(&mut gpu, &list, FRAME), &frozen, 0);
     gpu.drop_capture(slot);
     assert!(!gpu.has_capture(slot));
+}
+
+#[test]
+fn a_paste_lands_the_capture_where_the_cpu_copy_does() {
+    let Some(mut gpu) = renderer() else { return };
+    let mut inner = FrameBuffer::new(40, 30);
+    inner.clear(Color::rgb(200, 10, 40));
+    patterned(16, 16, 9).blit_rect(&mut inner, 10, 6, Rect::new(0, 0, 16, 16));
+    let slot = CaptureSlot(4);
+    gpu.load_capture(slot, &inner);
+    for at in [(25, 17), (-12, -5), (100, 3)] {
+        let mut list = DrawList::new(CLEAR);
+        let background = patterned(FRAME.0, FRAME.1, 2);
+        let texref = list.texture_by_content(&background);
+        list.blit(
+            texref,
+            Rect::new(0, 0, FRAME.0, FRAME.1),
+            (0, 0),
+            Paint::PLAIN,
+        );
+        list.effect(Effect::Paste { slot, at });
+        let mut cpu = FrameBuffer::new(FRAME.0, FRAME.1);
+        cpu.clear(CLEAR);
+        background.blit_rect(&mut cpu, 0, 0, Rect::new(0, 0, FRAME.0, FRAME.1));
+        cpu.copy_from(&inner, at.0, at.1);
+        // The pasted texels are copied; the background's translucent ones round within 2.
+        assert_close(&rendered(&mut gpu, &list, FRAME), &cpu, 2);
+    }
+}
+
+#[test]
+fn a_paste_copies_only_what_lands_on_the_target() {
+    let region = |at| super::paste_region((40, 30), (120, 90), at);
+    let full = super::PasteRegion {
+        from: (0, 0),
+        to: (25, 17),
+        size: (40, 30),
+    };
+    assert_eq!(region((25, 17)), Some(full));
+    let cut = super::PasteRegion {
+        from: (12, 5),
+        to: (0, 0),
+        size: (28, 25),
+    };
+    assert_eq!(region((-12, -5)), Some(cut));
+    let edge = super::PasteRegion {
+        from: (0, 0),
+        to: (100, 80),
+        size: (20, 10),
+    };
+    assert_eq!(region((100, 80)), Some(edge));
+    assert_eq!(region((120, 0)), None);
+    assert_eq!(region((-40, 0)), None);
 }
 
 #[test]
@@ -182,16 +234,16 @@ fn draw_both_baked(
     gpu: &mut GpuRenderer,
     pictures: &Pictures,
     bakes: &mut PictureBakes,
+    images: &InlineImages,
 ) -> (FrameBuffer, FrameBuffer) {
     let fonts = bitmap_fonts();
     let textures = picture_textures();
-    let images = InlineImages::new();
     let background = patterned(FRAME.0, FRAME.1, 3);
     let layer = PictureLayer {
         fonts: &fonts,
         pictures,
         textures: &textures,
-        images: &images,
+        images,
         scroll: (0, 0),
         origin: (0, 0),
         scale: 1,
@@ -212,9 +264,7 @@ fn draw_both_baked(
     background.blit_rect(&mut cpu, 0, 0, whole);
     for slot in slots {
         layer.draw(&mut cpu, slot);
-        bakes
-            .prepare(&layer, slot, FRAME, 0)
-            .expect("normal blends");
+        bakes.prepare(&layer, slot, FRAME, 0);
     }
     let mut list = DrawList::new(CLEAR);
     let texref = list.texture_by_content(&background);
@@ -231,13 +281,14 @@ fn baked_text_and_window_pictures_match_the_cpu_in_order() {
     let Some(mut gpu) = renderer() else { return };
     let mut bakes = PictureBakes::new();
     let pictures = mixed_pictures();
-    let (on_gpu, on_cpu) = draw_both_baked(&mut gpu, &pictures, &mut bakes);
+    let images = InlineImages::new();
+    let (on_gpu, on_cpu) = draw_both_baked(&mut gpu, &pictures, &mut bakes, &images);
     // Source-over is associative: the layer drawn apart lands within the rounding of two blends.
     assert_close(&on_gpu, &on_cpu, 3);
     let draws = bakes.draws();
     assert_eq!(draws, 5, "four text pictures and the window");
     // Unchanged pictures are not drawn again.
-    let (again, _) = draw_both_baked(&mut gpu, &pictures, &mut bakes);
+    let (again, _) = draw_both_baked(&mut gpu, &pictures, &mut bakes, &images);
     assert_eq!(bakes.draws(), draws);
     assert_close(&again, &on_cpu, 3);
     for _ in 0..200 {
@@ -246,35 +297,72 @@ fn baked_text_and_window_pictures_match_the_cpu_in_order() {
     assert!(bakes.is_empty(), "idle bakes are let go");
 }
 
-#[test]
-fn a_text_picture_blended_other_than_normally_is_left_to_the_cpu() {
-    let fonts = bitmap_fonts();
-    let textures = picture_textures();
-    let images = InlineImages::new();
+/// Text and window pictures added, subtracted and multiplied: plain text (the CPU composites its
+/// glyphs normally and blends its icon), stretched and turned text and a window (the CPU blends
+/// each as one image).
+fn blended_pictures() -> Pictures {
     let mut pictures = Pictures::default();
-    let added = PictureChange {
-        blend: Some(BlendMode::Add),
-        ..at(0, 0)
+    let blended = |blend, x, y| PictureChange {
+        blend: Some(blend),
+        ..at(x, y)
     };
-    show(&mut pictures, 1, text("Add"), added);
-    let layer = PictureLayer {
-        fonts: &fonts,
-        pictures: &pictures,
-        textures: &textures,
-        images: &images,
-        scroll: (0, 0),
-        origin: (0, 0),
-        scale: 1,
-        order: PictureOrder::Legacy,
-        bilinear: false,
-        bilinear_cache: None,
-        text_cache: None,
-    };
-    let mut bakes = PictureBakes::new();
-    assert_eq!(
-        bakes.prepare(&layer, PictureSlot::AfterScene, FRAME, 0),
-        Err(CpuFallback::PictureBlend)
+    show(
+        &mut pictures,
+        1,
+        text("Add\\i[1]x"),
+        blended(BlendMode::Add, 4, 4),
     );
+    let faded = PictureChange {
+        opacity: Some(180),
+        ..blended(BlendMode::Subtract, 40, 10)
+    };
+    show(&mut pictures, 2, text("Sub\\i[1]"), faded);
+    let stretched = PictureChange {
+        zoom_width: Some(150),
+        zoom_height: Some(150),
+        ..blended(BlendMode::Multiply, 10, 40)
+    };
+    show(&mut pictures, 3, text("Mul"), stretched);
+    let turned = PictureChange {
+        angle: Some(30),
+        ..blended(BlendMode::Add, 60, 50)
+    };
+    show(&mut pictures, 4, text("Turn"), turned);
+    let window = PictureSource::Window {
+        file: "skin".to_owned(),
+        width: 40,
+        height: 24,
+    };
+    show(
+        &mut pictures,
+        5,
+        window,
+        blended(BlendMode::Subtract, 70, 60),
+    );
+    show(&mut pictures, 6, text("Over"), at(30, 30));
+    pictures
+}
+
+#[test]
+fn blended_text_and_window_pictures_match_the_cpu() {
+    let Some(mut gpu) = renderer() else { return };
+    let images = InlineImages::from([(InlineImage::Icon(1), patterned(8, 8, 13))]);
+    let mut bakes = PictureBakes::new();
+    let pictures = blended_pictures();
+    let (on_gpu, on_cpu) = draw_both_baked(&mut gpu, &pictures, &mut bakes, &images);
+    let background = patterned(FRAME.0, FRAME.1, 3);
+    assert!(
+        on_cpu
+            .pixels
+            .iter()
+            .zip(&background.pixels)
+            .any(|(a, b)| a != b),
+        "the pictures drew"
+    );
+    assert_close(&on_gpu, &on_cpu, 3);
+    // Each blended picture is drawn twice (what its blend applies to, and the rest), the
+    // normal one once.
+    assert_eq!(bakes.draws(), 5 * 2 + 1);
 }
 
 #[test]
@@ -331,7 +419,6 @@ fn zoomed_scenes(
     percent: i32,
     bilinear: bool,
 ) -> Vec<(FrameBuffer, FrameBuffer)> {
-    use crate::gpu::scene::LayerZoom;
     use crate::scene::{PictureStack, SceneInsets, render_scene_stacked, render_scene_with};
     let assets = super::scene_tests::assets();
     let entities = super::scene_tests::entities(&assets);
@@ -390,8 +477,7 @@ fn zoomed_scenes(
         }
         let mut list = DrawList::new(clear);
         let mut keys = TextureKey::of_texture;
-        let mut quads = SceneQuads::new(&mut list, &mut keys)
-            .zoomed_in(LayerZoom::zoom_in(Some(zoom), bilinear));
+        let mut quads = SceneQuads::new(&mut list, &mut keys).map_zoom(Some(zoom), bilinear, frame);
         if order == PictureOrder::AfterScene {
             quads.stacked(&camera, &scene, frame, &mut |quads, slot| {
                 assert!(quads.pictures(&layer, slot, frame).is_empty());
@@ -413,6 +499,24 @@ fn a_zoomed_in_scene_matches_the_cpu_in_both_orders() {
         for (on_gpu, on_cpu) in zoomed_scenes(&mut gpu, percent, bilinear) {
             // Nearest zooms copy texels; the bilinear ones mix a premultiplied layer straight
             // again, a rounding step the CPU's straight layer does not take.
+            assert_close(&on_gpu, &on_cpu, if bilinear { 3 } else { 2 });
+        }
+    }
+}
+
+#[test]
+fn a_zoomed_out_scene_matches_the_cpu_in_both_orders() {
+    let Some(mut gpu) = renderer() else { return };
+    // The panorama, the tiles, a shadow, a tinted and a lifted character, a tile character and
+    // one with its feet half see-through on a square tile, each stretched to its zoomed place.
+    for (percent, bilinear) in [
+        (50, false),
+        (75, false),
+        (33, false),
+        (60, true),
+        (85, true),
+    ] {
+        for (on_gpu, on_cpu) in zoomed_scenes(&mut gpu, percent, bilinear) {
             assert_close(&on_gpu, &on_cpu, if bilinear { 3 } else { 2 });
         }
     }
