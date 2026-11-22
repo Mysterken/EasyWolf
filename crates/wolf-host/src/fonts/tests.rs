@@ -1032,7 +1032,7 @@ fn the_ui_font_is_the_first_candidate_that_builds() {
     std::fs::write(&good, synthetic_font("Roboto")).unwrap();
     let font = load_ui_font(&[absent.as_path(), junk.as_path(), good.as_path()])
         .expect("the third candidate builds");
-    assert!(font.lookup_glyph_index('m') != 0);
+    assert!(font.has_glyph('m'));
     assert!(load_ui_font(&[absent.as_path(), junk.as_path()]).is_none());
     assert!(load_ui_font(&[]).is_none());
     std::fs::remove_dir_all(&dir).unwrap();

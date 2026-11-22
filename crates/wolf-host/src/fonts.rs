@@ -201,16 +201,16 @@ const UI_FONT_FILES: &[&str] = &[
     "/usr/share/fonts/noto/NotoSans-Regular.ttf",
 ];
 
-/// The largest font file [`FontLibrary::system_ui_font`] builds. `fontdue` outlines every glyph of
-/// a face when it opens it (330 MiB for Android's Noto Sans CJK), which is a price the UI's
-/// handful of strings does not warrant; a larger file is passed over for the next candidate, and
-/// the built-in 8 x 8 font draws what no face covers.
+/// The largest font file [`FontLibrary::system_ui_font`] opens. A face keeps its whole file in
+/// memory (31 MiB for Android's Noto Sans CJK), which is a price the UI's handful of strings does
+/// not warrant; a larger file is passed over for the next candidate, and the built-in 8 x 8 font
+/// draws what no face covers.
 #[cfg(not(target_arch = "wasm32"))]
 const UI_FONT_MAX_BYTES: u64 = 8 << 20;
 
 /// The first of `candidates` that is a font of at most [`UI_FONT_MAX_BYTES`] and parses.
 #[cfg(not(target_arch = "wasm32"))]
-fn load_ui_font(candidates: &[&Path]) -> Option<Arc<fontdue::Font>> {
+fn load_ui_font(candidates: &[&Path]) -> Option<Arc<wolf_render::FontFace>> {
     candidates.iter().find_map(|path| {
         let size = std::fs::metadata(path).ok()?.len();
         if size > UI_FONT_MAX_BYTES {
@@ -225,9 +225,7 @@ fn load_ui_font(candidates: &[&Path]) -> Option<Arc<fontdue::Font>> {
             log::info!("{}: a wrapped font is not read", path.display());
             return None;
         }
-        fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default())
-            .ok()
-            .map(Arc::new)
+        wolf_render::FontFace::from_vec(bytes, 0).ok().map(Arc::new)
     })
 }
 
@@ -390,8 +388,8 @@ impl FontLibrary {
     /// none, and the UI then draws with the built-in 8 x 8 font alone. Read once per process and
     /// shared afterwards.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn system_ui_font() -> Option<Arc<fontdue::Font>> {
-        static UI_FONT: OnceLock<Option<Arc<fontdue::Font>>> = OnceLock::new();
+    pub fn system_ui_font() -> Option<Arc<wolf_render::FontFace>> {
+        static UI_FONT: OnceLock<Option<Arc<wolf_render::FontFace>>> = OnceLock::new();
         UI_FONT
             .get_or_init(|| {
                 let candidates: Vec<&Path> = UI_FONT_FILES.iter().map(Path::new).collect();

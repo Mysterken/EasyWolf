@@ -20,7 +20,7 @@ fn host() -> EngineHost {
 }
 
 /// A face with a glyph for every printable ASCII character.
-fn ascii_face() -> Arc<fontdue::Font> {
+fn ascii_face() -> Arc<wolf_render::FontFace> {
     use wolf_render::test_font::{TestGlyph, synthetic_font_with};
     let glyphs: Vec<TestGlyph> = (' '..='~')
         .map(|c| TestGlyph {
@@ -30,7 +30,7 @@ fn ascii_face() -> Arc<fontdue::Font> {
         })
         .collect();
     let bytes = synthetic_font_with("Ascii", &glyphs, 800);
-    Arc::new(fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).unwrap())
+    Arc::new(wolf_render::FontFace::from_vec(bytes, 0).unwrap())
 }
 
 /// The window of a pointer test, and a layer drawn once so the Slint modal has its size.

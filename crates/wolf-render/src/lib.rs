@@ -59,8 +59,8 @@ pub mod error;
 pub mod fog;
 pub mod font;
 pub mod font_engine;
+pub mod font_face;
 pub mod framebuffer;
-mod lazy_face;
 pub mod overlay;
 pub mod panorama;
 pub mod picture;
@@ -110,6 +110,7 @@ pub use font_engine::FontMemory;
 pub use font_engine::{
     DEFAULT_BASE_FONT_SIZE, DEFAULT_THRESHOLD, FONT_SLOTS, FontEngine, PictureText,
 };
+pub use font_face::{FaceError, FontFace, GlyphBitmap, Hinting};
 pub use framebuffer::FrameBuffer;
 pub use overlay::{
     FacePaint, HudBounds, HudCorner, HudMode, HudStats, OverlayCanvas, VectorIcon, face_advance,

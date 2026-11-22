@@ -5431,11 +5431,8 @@ mod settings_wiring {
     fn the_ui_font_reaches_the_overlay_and_comes_off_again() {
         let (mut app, _kept) = app_with(None);
         let face = Arc::new(
-            fontdue::Font::from_bytes(
-                wolf_render::test_font::synthetic_font("Test Sans"),
-                fontdue::FontSettings::default(),
-            )
-            .unwrap(),
+            wolf_render::FontFace::from_vec(wolf_render::test_font::synthetic_font("Test Sans"), 0)
+                .unwrap(),
         );
         assert!(app.session.font().is_none());
         app.set_ui_font(Some(face));

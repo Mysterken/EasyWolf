@@ -9,6 +9,7 @@ use std::f64::consts::PI;
 
 use crate::color::Color;
 use crate::font::{self, GLYPH_SIZE};
+use crate::font_face::FontFace;
 use crate::framebuffer::FrameBuffer;
 
 /// How much the diagnostic HUD shows.
@@ -104,7 +105,7 @@ pub struct OverlayCanvas<'a> {
     /// Row-major, `width * height` pixels. A shorter slice only clips the bottom rows.
     pub pixels: &'a mut [Color],
     /// The TrueType face [`Self::draw_text`] draws with; `None` draws the built-in 8x8 font only.
-    pub font: Option<&'a fontdue::Font>,
+    pub font: Option<&'a FontFace>,
 }
 
 impl<'a> OverlayCanvas<'a> {
@@ -131,7 +132,7 @@ impl<'a> OverlayCanvas<'a> {
     /// The canvas drawing its text with `font` (smooth glyphs at the window's resolution); a
     /// character the face has no glyph for, or `None`, is drawn by the built-in 8x8 font.
     #[must_use]
-    pub fn with_font(mut self, font: Option<&'a fontdue::Font>) -> Self {
+    pub fn with_font(mut self, font: Option<&'a FontFace>) -> Self {
         self.font = font;
         self
     }
@@ -511,8 +512,8 @@ fn cell_px(scale: u32) -> f32 {
 }
 
 /// Whether `font` has its own glyph for `c`.
-fn has_glyph(font: &fontdue::Font, c: char) -> bool {
-    font.lookup_glyph_index(c) != 0
+fn has_glyph(font: &FontFace, c: char) -> bool {
+    font.has_glyph(c)
 }
 
 /// One mark of text laid out in a face by [`face_text`].
@@ -539,16 +540,16 @@ pub enum FacePaint {
 
 /// How far `c` moves the pen at UI scale `scale` in `font`: the face's advance, or the built-in
 /// font's 8-pixel cell for a character the face lacks.
-pub fn face_advance(font: &fontdue::Font, c: char, scale: u32) -> f32 {
+pub fn face_advance(font: &FontFace, c: char, scale: u32) -> f32 {
     if has_glyph(font, c) {
-        font.metrics(c, face_px(scale)).advance_width
+        font.advance_width(c, face_px(scale))
     } else {
         cell_px(scale)
     }
 }
 
 /// The width of `text` laid out by [`face_text`] at UI scale `scale`, in pixels.
-pub fn face_text_width(font: &fontdue::Font, text: &str, scale: u32) -> f32 {
+pub fn face_text_width(font: &FontFace, text: &str, scale: u32) -> f32 {
     text.chars().map(|c| face_advance(font, c, scale)).sum()
 }
 
@@ -557,7 +558,7 @@ pub fn face_text_width(font: &fontdue::Font, text: &str, scale: u32) -> f32 {
 /// 12 pixels per unit of scale, so a capital is as tall as the built-in font's, and its ascent
 /// and descent are centered on the cell. Returns the pen's total advance.
 pub fn face_text(
-    font: &fontdue::Font,
+    font: &FontFace,
     text: &str,
     x: i32,
     y: i32,
@@ -574,14 +575,14 @@ pub fn face_text(
             pen += cell;
             continue;
         }
-        let (metrics, coverage) = font.rasterize(c, px);
+        let metrics = font.rasterize(c, px);
         if metrics.width > 0 {
             let glyph_left = left.saturating_add(metrics.xmin);
             // `ymin` is the bitmap's bottom edge above the baseline.
             let bottom = to_i32(baseline).saturating_sub(metrics.ymin);
             let height = i32::try_from(metrics.height).unwrap_or(i32::MAX);
             let glyph_top = y.saturating_add(bottom.saturating_sub(height));
-            for (row, line) in coverage.chunks(metrics.width).enumerate() {
+            for (row, line) in metrics.coverage.chunks(metrics.width).enumerate() {
                 let row_y = glyph_top.saturating_add(i32::try_from(row).unwrap_or(i32::MAX));
                 for (col, &alpha) in line.iter().enumerate() {
                     if alpha != 0 {
@@ -602,13 +603,11 @@ pub fn face_text(
 }
 
 /// Distance from the top of a `cell`-tall line to the baseline that centers the face's ascent
-/// and descent in it; the cell's bottom for a face without line metrics.
-fn baseline_in_cell(font: &fontdue::Font, px: f32, cell: f32) -> f32 {
-    match font.horizontal_line_metrics(px) {
-        // `descent` is negative.
-        Some(line) => cell / 2.0 + (line.ascent + line.descent) / 2.0,
-        None => cell,
-    }
+/// and descent in it.
+fn baseline_in_cell(font: &FontFace, px: f32, cell: f32) -> f32 {
+    // `descent` is negative.
+    let (ascent, descent) = font.line_ascent_descent(px);
+    cell / 2.0 + (ascent + descent) / 2.0
 }
 
 /// `value` rounded to the nearest `i32`, saturating.

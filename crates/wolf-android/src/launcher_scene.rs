@@ -306,7 +306,7 @@ impl LauncherScene {
 
     /// Draws the screen's text that Slint cannot (the titles of Japanese games) with `font`, a
     /// face of the device; `None` is the 8x8 bitmap font.
-    pub fn set_font(&mut self, font: Option<Arc<fontdue::Font>>) {
+    pub fn set_font(&mut self, font: Option<Arc<wolf_render::FontFace>>) {
         self.screen.set_font(font);
         self.dirty = true;
     }

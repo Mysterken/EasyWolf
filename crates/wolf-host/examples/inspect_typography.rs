@@ -4,7 +4,7 @@
 //! cargo run -p wolf-host --example inspect_typography -- "<text>" [size]
 //! cargo run -p wolf-host --example inspect_typography -- --audit-game [data_dir]
 //! cargo run -p wolf-host --example inspect_typography -- \
-//!     --render-calibration-card <A|B|C|D> [output.png] [--font font.ttf]
+//!     --render-calibration-card <A|B|C|D> [output.png] [--font font.ttf] [--hinted]
 //! ```
 //!
 //! Mode A lays one text out as the Sample Game's message window does at
@@ -14,7 +14,9 @@
 //! walkthrough, scene-graph invariants, audio and speech assets) and exits
 //! with 1 if any check fails. Mode C renders one of the four typography
 //! calibration cards ("Rosetta Stone" cards, see [`Card`]) offscreen to a PNG
-//! (stdout when `output.png` is `-` or left out) for `tools/calibrate_typography.py`.
+//! (stdout when `output.png` is `-` or left out) for `tools/calibrate_typography.py`;
+//! `--hinted` draws it with the fonts' TrueType hints run (`wolf_render::Hinting::Embedded`),
+//! which the engine leaves off until the stem dilation is fitted to hinted outlines.
 
 use std::cell::RefCell;
 use std::io::{IsTerminal, Write};
@@ -71,7 +73,7 @@ fn main() {
     match args.first().map(String::as_str) {
         None | Some("-h" | "--help") => {
             eprintln!(
-                "usage: inspect_typography \"<text>\" [size]\n       inspect_typography --audit-game [data_dir]\n       inspect_typography --render-calibration-card <A|B|C|D> [output.png|-] [--font font.ttf]"
+                "usage: inspect_typography \"<text>\" [size]\n       inspect_typography --audit-game [data_dir]\n       inspect_typography --render-calibration-card <A|B|C|D> [output.png|-] [--font font.ttf] [--hinted]"
             );
             std::process::exit(2);
         }
@@ -327,10 +329,12 @@ struct CardArgs {
     output: Option<PathBuf>,
     /// The primary font, else the host's fonts as the Sample Game's slots name them.
     font: Option<PathBuf>,
+    /// Whether the outlines are hinted (`--hinted`).
+    hinted: bool,
 }
 
 /// Parses what follows `--render-calibration-card`: the card, then an optional output path
-/// (`-` is standard output) and `--font <path>`, in either order.
+/// (`-` is standard output), `--font <path>` and `--hinted`, in any order.
 fn parse_card_args(args: &[String]) -> Result<CardArgs, String> {
     let mut rest = args.iter();
     let id = rest
@@ -338,9 +342,11 @@ fn parse_card_args(args: &[String]) -> Result<CardArgs, String> {
         .ok_or("--render-calibration-card needs a card: A, B, C or D")?;
     let card =
         Card::parse(id).ok_or_else(|| format!("no calibration card {id:?}: use A, B, C or D"))?;
-    let (mut output, mut font) = (None, None);
+    let (mut output, mut font, mut hinted) = (None, None, false);
     while let Some(arg) = rest.next() {
-        if arg == "--font" {
+        if arg == "--hinted" {
+            hinted = true;
+        } else if arg == "--font" {
             let path = rest.next().ok_or("--font needs a path")?;
             if font.replace(PathBuf::from(path)).is_some() {
                 return Err("--font given twice".to_owned());
@@ -355,12 +361,18 @@ fn parse_card_args(args: &[String]) -> Result<CardArgs, String> {
         card,
         output: output.filter(|o| o != "-").map(PathBuf::from),
         font,
+        hinted,
     })
 }
 
 /// `--render-calibration-card`: renders the card and writes it as a PNG.
 fn calibration_card_command(args: &[String]) -> Result<(), String> {
-    let CardArgs { card, output, font } = parse_card_args(args)?;
+    let CardArgs {
+        card,
+        output,
+        font,
+        hinted,
+    } = parse_card_args(args)?;
     if output.is_none() && std::io::stdout().is_terminal() {
         return Err("refusing to write a PNG to a terminal: give an output path".to_owned());
     }
@@ -370,6 +382,9 @@ fn calibration_card_command(args: &[String]) -> Result<(), String> {
         fonts
             .load_font_bytes(0, &bytes)
             .map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    if hinted {
+        fonts.set_hinting(wolf_render::Hinting::Embedded);
     }
     if fonts.loaded_slots().is_empty() {
         eprintln!("warning: no vector font loaded: the 8x8 bitmap font draws the card");
@@ -1360,8 +1375,10 @@ mod card_tests {
                 card: Card::B,
                 output: Some(PathBuf::from("out.png")),
                 font: Some(PathBuf::from("f.ttf")),
+                hinted: false,
             }
         );
+        assert!(parse_card_args(&args(&["A", "--hinted"])).unwrap().hinted);
         let parsed = parse_card_args(&args(&["d", "--font", "f.ttf", "out.png"])).unwrap();
         assert_eq!(
             (parsed.card, parsed.output),

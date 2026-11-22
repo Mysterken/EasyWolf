@@ -122,7 +122,7 @@ pub struct SlintHud {
     pinned_model: Rc<VecModel<HudRowData>>,
     rows_model: Rc<VecModel<HudRowData>>,
     /// The face that draws the text Slint has no glyphs for when the game's fonts are not at hand.
-    font: Option<Arc<fontdue::Font>>,
+    font: Option<Arc<wolf_render::FontFace>>,
     /// The game's fonts: they carry the Japanese fallback the game itself reads with, so the
     /// panel can show the file names and strings the game has.
     engine_fonts: Option<Rc<RefCell<FontEngine>>>,
@@ -226,7 +226,7 @@ impl SlintHud {
 
     /// Draws the text Slint has no glyphs for (Japanese file names, strings of the game) with
     /// `font`, a face of the device; `None` is the built-in 8 x 8 font. The rows are made again.
-    pub fn set_font(&mut self, font: Option<Arc<fontdue::Font>>) {
+    pub fn set_font(&mut self, font: Option<Arc<wolf_render::FontFace>>) {
         self.font = font;
         self.rows_changed();
     }
@@ -594,7 +594,7 @@ fn pixels(value: f32) -> u32 {
 /// What draws a cell Slint has no glyphs for: the game's fonts or a face of the device, and the
 /// window's scale.
 struct Art<'a> {
-    font: Option<&'a fontdue::Font>,
+    font: Option<&'a wolf_render::FontFace>,
     engine: Option<&'a FontEngine>,
     scale: f32,
 }

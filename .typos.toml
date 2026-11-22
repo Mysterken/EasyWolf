@@ -12,7 +12,6 @@ extend-exclude = [
     "parity_manifest.json",
     "visual_parity_atlas.html",
     "docs/public/book/",
-    "third_party/",
     ".targets/",
     "assets/",
     "dist/",

@@ -245,7 +245,7 @@ pub struct MobileApp {
     /// game frame reports its work against the 60 Hz frame.
     adpf: crate::adpf::Adpf,
     /// The device's UI face the overlay and the library screen draw their text with.
-    ui_font: Option<Arc<fontdue::Font>>,
+    ui_font: Option<Arc<wolf_render::FontFace>>,
     /// Where each finger on the screen last was: a touch that jumps to the corner of the unit
     /// square from elsewhere is the left stick of a controller ([`stick_event`]).
     touch_positions: HashMap<u64, (f64, f64)>,
@@ -365,7 +365,7 @@ impl MobileApp {
     /// Draws the app's own text (the settings modal, the HUD, the library screen) with `font`, a
     /// face of the device ([`wolf_host::FontLibrary::system_ui_font`]); `None`, or a character the
     /// face lacks, is the built-in 8x8 font.
-    pub fn set_ui_font(&mut self, font: Option<Arc<fontdue::Font>>) {
+    pub fn set_ui_font(&mut self, font: Option<Arc<wolf_render::FontFace>>) {
         self.session.set_font(font.clone());
         if let Mode::Launcher(scene) = &mut self.mode {
             scene.set_font(font.clone());

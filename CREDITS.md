@@ -20,7 +20,7 @@ license; see its project page for the terms.
 | Graphics and windowing | [wgpu](https://wgpu.rs), [winit](https://github.com/rust-windowing/winit), [softbuffer](https://github.com/rust-windowing/softbuffer) |
 | Audio | [rodio](https://github.com/RustAudio/rodio), [cpal](https://github.com/RustAudio/cpal), [symphonia](https://github.com/pdeljanov/Symphonia), [rustysynth](https://github.com/sinshu/rustysynth) |
 | File formats and text | [binrw](https://binrw.rs), [encoding_rs](https://github.com/hsivonen/encoding_rs), [lz4_flex](https://github.com/PSeitz/lz4_flex), [miniz_oxide](https://github.com/Frommi/miniz_oxide) |
-| Fonts | [fontdue](https://github.com/mooman219/fontdue), [ttf-parser](https://github.com/harfbuzz/ttf-parser) (a patched copy is in `third_party/ttf-parser`) |
+| Fonts | [skrifa and read-fonts](https://github.com/googlefonts/fontations) (Fontations), [zeno](https://github.com/dfrg/zeno), [fontdb](https://github.com/RazrFalcon/fontdb) |
 | Clipboard | [arboard](https://github.com/1Password/arboard) |
 | Memory and byte handling | [bytemuck](https://github.com/Lokathor/bytemuck) |
 | Android | [ndk](https://github.com/rust-mobile/ndk) |

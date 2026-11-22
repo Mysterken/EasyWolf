@@ -527,9 +527,23 @@ fn load_archive_tells_the_formats_apart_by_their_signatures() {
 #[test]
 fn a_cut_7z_or_rar_is_an_error_not_a_panic() {
     for (kind, bytes) in packed_games() {
+        let whole = load_archive(&bytes).unwrap();
         for len in (0..bytes.len()).step_by(37).chain([bytes.len() - 1]) {
-            let loaded = load_archive(&bytes[..len]);
-            assert!(loaded.is_err(), "{kind} cut at {len}");
+            match load_archive(&bytes[..len]) {
+                Err(_) => {}
+                // `rars` 0.13 reads a RAR 4 archive whose end-of-archive block is cut: every entry
+                // before it is whole and checked, so the game is the whole archive's, never part
+                // of it.
+                Ok(loaded) => {
+                    assert!(kind.starts_with("rar4"), "{kind} cut at {len} loaded");
+                    assert_eq!(files_of(&loaded), files_of(&whole), "{kind} cut at {len}");
+                    assert_eq!(
+                        loaded.files.read("CommonEvent.dat"),
+                        whole.files.read("CommonEvent.dat"),
+                        "{kind} cut at {len}"
+                    );
+                }
+            }
         }
     }
 }
