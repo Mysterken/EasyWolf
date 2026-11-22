@@ -158,11 +158,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
-      # rodio links ALSA; fontconfig is required by yeslogic-fontconfig-sys; the windowing libraries are loaded at run time.
+      # rodio links ALSA, gilrs (gamepads) links udev; fontconfig is required by yeslogic-fontconfig-sys; the windowing libraries are loaded at run time.
       - name: Install system libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # The same command as `just doc-check`: a broken intra-doc link fails the build.
@@ -190,7 +190,7 @@ jobs:
       - name: Install system libraries and mold linker
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config mold clang
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config mold clang
           echo "RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       # The tests that need the reference games (.targets/) skip when they are absent.
       # Exclude wolf-android (tested in android-check) and wolf-web (checked in wasm-check).
@@ -241,7 +241,7 @@ jobs:
       - name: Install system libraries and mold linker
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config mold clang
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config mold clang
       # oboe-sys compiles C++: it needs the NDK's clang, which the runner image carries.
       - name: Point the C toolchain at the NDK
         run: |

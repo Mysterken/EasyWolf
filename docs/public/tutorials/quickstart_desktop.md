@@ -119,7 +119,7 @@ EasyWolf maps standard keyboard controls, physical gamepads, and hotkeys automat
 | **Cancel / Menu** | <kbd>X</kbd> | <kbd>Esc</kbd> / <kbd>Backspace</kbd> | <kbd>B</kbd> Button (East) |
 | **Sub Key (Dash / Turn)** | <kbd>C</kbd> | <kbd>Shift</kbd> | <kbd>X</kbd> Button (West) |
 
-Physical gamepads are read through `gilrs` on Windows and macOS, and on Linux in a build with `--features linux-gamepad` (see [Building from Source](building_from_source.md)). Every pad is mapped to the standard layout, as in the web player: <kbd>L1</kbd> and <kbd>L2</kbd> are Sub too, the left stick moves past 30% of its travel, and the face and shoulder buttons are command 123's pad buttons 1 to 12. <kbd>Start</kbd> opens and closes the settings, where the D-pad, <kbd>A</kbd> and <kbd>B</kbd> steer. With the Nintendo layout (**Gamepad Calibration** below) <kbd>B</kbd> confirms and <kbd>A</kbd> cancels.
+Physical gamepads are read through `gilrs` on Windows, macOS and Linux (the default `linux-gamepad` feature, which needs `libudev-dev` to build; see [Building from Source](building_from_source.md)). A pad with force feedback rumbles briefly where the Android build vibrates (a swipe press, a choice a drag moved to, a tap that moved the cursor) while **Haptics** is on in the settings. Every pad is mapped to the standard layout, as in the web player: <kbd>L1</kbd> and <kbd>L2</kbd> are Sub too, the left stick moves past 30% of its travel, and the face and shoulder buttons are command 123's pad buttons 1 to 12. <kbd>Start</kbd> opens and closes the settings, where the D-pad, <kbd>A</kbd> and <kbd>B</kbd> steer. With the Nintendo layout (**Gamepad Calibration** below) <kbd>B</kbd> confirms and <kbd>A</kbd> cancels.
 
 ### In-Game Calibration Hotkeys
 

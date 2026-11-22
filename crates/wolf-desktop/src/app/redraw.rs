@@ -19,6 +19,8 @@ impl DesktopApp {
         self.sync_extend_aspect();
         let rendered = self.draw_frame();
         self.present_frame(rendered, locked.is_some());
+        let ticks = self.host.take_haptics();
+        self.pads.haptics(ticks, self.session.settings().haptics);
     }
 
     /// Reads the gamepads for this frame's ticks. Start opens and closes the settings, as `F2`
