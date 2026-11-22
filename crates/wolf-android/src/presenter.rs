@@ -19,6 +19,8 @@ use wolf_host::{
     EngineHost, FilterMode, OverlayLayer, PortraitPosition, ScaleMode, VsyncMode, composite_onto,
 };
 
+use wolf_render::gpu::GpuRenderer;
+
 use crate::gpu::{GpuPresenter, Outcome, set_display_frame_rate};
 use crate::hud::draw_hud;
 use crate::input::TouchTracker;
@@ -143,6 +145,9 @@ pub(crate) struct Presenter {
     /// The refresh rate the system was last asked for on this window; `None` until the first
     /// request, which a new window always gets.
     frame_rate: Option<f32>,
+    /// The backend changed since the host was last given its scene renderer
+    /// ([`Self::sync_scene_renderer`]): a frame the host drew with the old one is not shown.
+    scene_stale: bool,
 }
 
 impl Presenter {
@@ -159,6 +164,7 @@ impl Presenter {
             filter_mode: FilterMode::default(),
             vsync_mode: VsyncMode::default(),
             frame_rate: None,
+            scene_stale: true,
         };
         presenter.resize(presenter.window.inner_size());
         Ok(presenter)
@@ -250,8 +256,22 @@ impl Presenter {
         }
     }
 
+    /// Gives `host` the scene renderer of the GPU backend (the frames are drawn on
+    /// the GPU and presented by a copy in VRAM), or takes it back on the CPU path, when the backend
+    /// changed since the last call. Called before each frame is drawn.
+    pub(crate) fn sync_scene_renderer(&mut self, host: &mut EngineHost) {
+        if !std::mem::take(&mut self.scene_stale) {
+            return;
+        }
+        match &self.backend {
+            Backend::Gpu(gpu) => host.attach_gpu_renderer(gpu.scene_renderer()),
+            Backend::Soft(_) | Backend::Empty => drop(host.detach_gpu_renderer()),
+        }
+    }
+
     /// Gives the GPU up for the CPU path, for the rest of this window's life.
     fn use_cpu(&mut self) {
+        self.scene_stale = true;
         self.backend = Backend::Empty;
         match SoftPresenter::new(&self.window) {
             Ok(soft) => {
@@ -268,6 +288,7 @@ impl Presenter {
     /// window, or give up after [`MAX_GPU_REBUILDS`].
     fn rebuild_gpu(&mut self) {
         // The old surface must go before another is bound to the window.
+        self.scene_stale = true;
         self.backend = Backend::Empty;
         self.gpu_rebuilds += 1;
         if self.gpu_rebuilds <= MAX_GPU_REBUILDS
@@ -311,13 +332,22 @@ impl Presenter {
         tracker: &TouchTracker,
         layer: &OverlayLayer,
     ) {
+        let scene = host.gpu_frame().and_then(GpuRenderer::output);
+        if scene.is_some() && self.scene_stale {
+            // Drawn on the device the backend had before it changed: the next frame is drawn
+            // with the new one.
+            return;
+        }
         let outcome = match &mut self.backend {
-            Backend::Gpu(gpu) => gpu.present_game(
-                host.shown_frame(),
-                Some(host.frame_generation()),
-                tracker,
-                layer,
-            ),
+            Backend::Gpu(gpu) => match scene {
+                Some(frame) => gpu.present_scene((frame, host.frame_generation()), tracker, layer),
+                None => gpu.present_game(
+                    host.shown_frame(),
+                    Some(host.frame_generation()),
+                    tracker,
+                    layer,
+                ),
+            },
             Backend::Soft(soft) => {
                 let (scale, portrait, filter) =
                     (self.scale_mode, self.portrait_position, self.filter_mode);

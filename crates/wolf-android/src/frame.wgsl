@@ -14,8 +14,10 @@ struct FrameUniforms {
     // 0: the texel the CPU blit copies. 1: the texture sampled with the sampler (bilinear).
     // 2: sharp bilinear. 3: CRT. 4: LCD grid.
     sampling: u32,
+    // 0: the texture holds blue, green, red (the CPU frame's packing); 1: red, green, blue (a
+    // frame the scene renderer drew, copied in VRAM).
+    channels: u32,
     // Pad the struct to the 16-byte multiple a struct holding a vec4 has.
-    pad0: u32,
     pad1: u32,
     pad2: u32,
 };
@@ -50,11 +52,19 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
 }
 
 // The texel the CPU blit copies to a viewport pixel, as whole numbers.
+// A texel's color whatever order its texture holds the channels in.
+fn texel_rgb(c: vec4<f32>) -> vec3<f32> {
+    if (u.channels == 1u) {
+        return c.rgb;
+    }
+    return vec3<f32>(c.b, c.g, c.r);
+}
+
 fn nearest_texel(local: vec2<u32>) -> vec3<f32> {
     let last = u.source - vec2<u32>(1u, 1u);
     let texel = min(local * u.source / u.viewport.zw, last);
     let c = textureLoad(pixels, texel, 0);
-    return vec3<f32>(c.b, c.g, c.r);
+    return texel_rgb(c);
 }
 
 // How many screen pixels a texel covers (at least one): the width of the band over which a
@@ -87,17 +97,17 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = (vec2<f32>(local) + vec2<f32>(0.5, 0.5)) / vec2<f32>(u.viewport.zw);
     if (u.sampling == 1u) {
         let s = textureSampleLevel(pixels, smp, uv, 0.0);
-        return vec4<f32>(s.b, s.g, s.r, 1.0);
+        return vec4<f32>(texel_rgb(s), 1.0);
     }
     if (u.sampling == 2u) {
         let s = textureSampleLevel(pixels, smp, sharp_uv(uv), 0.0);
-        return vec4<f32>(s.b, s.g, s.r, 1.0);
+        return vec4<f32>(texel_rgb(s), 1.0);
     }
     if (u.sampling == 3u) {
         // An arcade monitor: phosphor read with sharp texels, a scanline through the middle of
         // each source row, the red, green and blue columns of the shadow mask, and a vignette.
         let s = textureSampleLevel(pixels, smp, sharp_uv(uv), 0.0);
-        var color = vec3<f32>(s.b, s.g, s.r);
+        var color = texel_rgb(s);
         let rows = uv.y * f32(u.source.y) - 0.5;
         let scan = 0.78 + 0.22 * cos(6.2831853 * rows);
         // The effect fades in with the size of a texel, where a scanline is wider than a pixel.

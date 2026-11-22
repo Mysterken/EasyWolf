@@ -46,9 +46,18 @@ pub struct FrameUniforms {
     /// only ([`FILTER_SHARP_BILINEAR`]), 3 draws the arcade monitor ([`FILTER_CRT`]) and 4 the
     /// handheld's LCD grid ([`FILTER_LCD`]).
     pub filter: u32,
+    /// How the frame texture's bytes are ordered: [`CHANNELS_BGR`] for a frame the CPU drew
+    /// ([`pack_frame`]'s softbuffer words), [`CHANNELS_RGB`] for one the scene renderer drew and
+    /// the presenter copied in VRAM.
+    pub channels: u32,
     /// Fills the struct to the 16-byte multiple WGSL gives a struct holding a `vec4`.
-    pub padding: [u32; 3],
+    pub padding: [u32; 2],
 }
+
+/// [`FrameUniforms::channels`] of a frame packed by [`pack_frame`]: blue, green, red.
+pub const CHANNELS_BGR: u32 = 0;
+/// [`FrameUniforms::channels`] of a frame the scene renderer drew: red, green, blue.
+pub const CHANNELS_RGB: u32 = 1;
 
 /// [`FrameUniforms::filter`] of [`FilterMode::Nearest`].
 pub const FILTER_NEAREST: u32 = 0;
@@ -76,8 +85,17 @@ impl FrameUniforms {
             source: [source.0, source.1],
             target: [target.0, target.1],
             filter: FILTER_NEAREST,
-            padding: [0; 3],
+            channels: CHANNELS_BGR,
+            padding: [0; 2],
         }
+    }
+
+    /// The same placement read from a texture holding red, green, blue when `rgb` (a frame the
+    /// scene renderer drew), else blue, green, red.
+    #[must_use]
+    pub const fn with_rgb(mut self, rgb: bool) -> Self {
+        self.channels = if rgb { CHANNELS_RGB } else { CHANNELS_BGR };
+        self
     }
 
     /// The same placement with the frame sampled by `filter`.
@@ -571,6 +589,27 @@ mod tests {
             nearest
         );
         assert_eq!(linear.with_filter(FilterMode::Nearest), nearest);
+    }
+
+    #[test]
+    fn a_frame_the_scene_renderer_drew_is_read_red_first() {
+        let cpu = FrameUniforms::new(
+            (640, 480),
+            (1920, 1080),
+            ScaleMode::default(),
+            PortraitPosition::default(),
+        );
+        assert_eq!(cpu.channels, CHANNELS_BGR, "pack_frame's blue, green, red");
+        let gpu = cpu.with_rgb(true);
+        assert_eq!(gpu.channels, CHANNELS_RGB);
+        assert_eq!(
+            FrameUniforms {
+                channels: CHANNELS_BGR,
+                ..gpu
+            },
+            cpu
+        );
+        assert_eq!(gpu.with_rgb(false), cpu);
     }
 
     #[test]
