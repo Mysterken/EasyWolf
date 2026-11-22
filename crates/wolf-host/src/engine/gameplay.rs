@@ -160,21 +160,26 @@ impl EngineHost {
         let world = MapCollision::new(&self.map, &self.tileset);
         let solid = self.events.solid_event_tiles(events);
         let mut stands: Vec<((i32, i32), Direction)> = Vec::new();
+        // Whether the hero standing at `stand` and facing `facing` reaches a holder.
+        let reaches = |stand: (i32, i32), facing| {
+            let mut hero = self.player.clone();
+            hero.warp_to(HalfPoint::of_tile(stand.0, stand.1));
+            hero.facing = facing;
+            let reached = self.events.action_targets(events, &world, &hero);
+            holders.iter().any(|index| reached.contains(index))
+        };
         for dy in -TAP_INTERACT_RADIUS..=TAP_INTERACT_RADIUS {
             for dx in -(TAP_INTERACT_RADIUS - dy.abs())..=(TAP_INTERACT_RADIUS - dy.abs()) {
                 let stand = (tile.0 + dx, tile.1 + dy);
                 if !world.can_land(stand.0, stand.1) || solid.contains(&stand) {
                     continue;
                 }
-                for facing in TAP_INTERACT_FACINGS {
-                    let mut hero = self.player.clone();
-                    hero.warp_to(HalfPoint::of_tile(stand.0, stand.1));
-                    hero.facing = facing;
-                    let reached = self.events.action_targets(events, &world, &hero);
-                    if holders.iter().any(|index| reached.contains(index)) {
-                        stands.push((stand, facing));
-                    }
-                }
+                let facings = TAP_INTERACT_FACINGS.into_iter();
+                stands.extend(
+                    facings
+                        .filter(|&facing| reaches(stand, facing))
+                        .map(|f| (stand, f)),
+                );
             }
         }
         let hero = (self.player.tile_x, self.player.tile_y);

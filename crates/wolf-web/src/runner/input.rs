@@ -77,23 +77,28 @@ impl Runner {
                 true
             }
             "pointermove" if self.panel_pointers.contains_key(&id) => {
-                if let Some((anchor_x, anchor_y)) = self.panel_pointers.get(&id).copied() {
-                    // The drag that went further moves the panel: down scrolls, sideways pans.
-                    let (dx, dy) = (x - anchor_x, y - anchor_y);
-                    if dx.abs() > dy.abs() {
-                        if self.host.hud_pan(dx, self.session.hud_max_pan()) {
-                            self.panel_pointers.insert(id, (x, anchor_y));
-                            self.overlay_dirty = true;
-                        }
-                    } else if self.host.hud_drag(dy) {
-                        self.panel_pointers.insert(id, (anchor_x, y));
-                        self.overlay_dirty = true;
-                    }
+                if let Some(anchor) = self.panel_pointers.get(&id).copied() {
+                    self.drag_panel(id, (x, y), anchor);
                 }
                 true
             }
             "pointerup" | "pointercancel" if self.panel_pointers.remove(&id).is_some() => true,
             _ => false,
+        }
+    }
+
+    /// A panel pointer `id` moved to `(x, y)` from where it last moved the panel (`anchor`):
+    /// the drag that went further moves the panel, down scrolls and sideways pans.
+    fn drag_panel(&mut self, id: u64, (x, y): (i32, i32), (anchor_x, anchor_y): (i32, i32)) {
+        let (dx, dy) = (x - anchor_x, y - anchor_y);
+        if dx.abs() > dy.abs() {
+            if self.host.hud_pan(dx, self.session.hud_max_pan()) {
+                self.panel_pointers.insert(id, (x, anchor_y));
+                self.overlay_dirty = true;
+            }
+        } else if self.host.hud_drag(dy) {
+            self.panel_pointers.insert(id, (anchor_x, y));
+            self.overlay_dirty = true;
         }
     }
 

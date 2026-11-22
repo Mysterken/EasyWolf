@@ -1569,14 +1569,20 @@ impl Bot {
             }
         }
         if self.ticks.is_multiple_of(PICTURE_TEXT_PERIOD) {
-            for (id, picture) in events.world.pictures.iter() {
-                if let PictureSource::Text(text) = &picture.source
-                    && picture.look.opacity > 0
-                {
-                    let plain = text.plain();
-                    if unseen(&self.checked_texts, &plain) {
-                        fresh.push((format!("text picture {id}"), plain));
-                    }
+            let shown_texts =
+                events
+                    .world
+                    .pictures
+                    .iter()
+                    .filter_map(|(id, picture)| match &picture.source {
+                        PictureSource::Text(text) if picture.look.opacity > 0 => {
+                            Some((id, text.plain()))
+                        }
+                        _ => None,
+                    });
+            for (id, plain) in shown_texts {
+                if unseen(&self.checked_texts, &plain) {
+                    fresh.push((format!("text picture {id}"), plain));
                 }
             }
         }

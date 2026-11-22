@@ -538,16 +538,7 @@ impl SystemBlock {
                 continue;
             };
             match raw.name {
-                V200_SYSTEM_RUN => {
-                    let channel = channels.iter().find(|c| c.channel == 0);
-                    if let Some(bgs) = V200Music::find_bgs(&raw.bytes) {
-                        let file = channel.map_or_else(|| RawText(vec![0]), |c| c.file.clone());
-                        let levels = channel.map(|c| (c.volume, c.pitch));
-                        if let Some(bytes) = bgs.rewritten(&raw.bytes, &file, levels) {
-                            raw.bytes = bytes;
-                        }
-                    }
-                }
+                V200_SYSTEM_RUN => set_v200_bgs(raw, channels),
                 BGS_NUMBERS_RUN => raw.bytes = write_bgs_numbers(channels),
                 BGS_SOUNDS_RUN => raw.bytes = write_bgs_sounds(channels),
                 _ => {}
@@ -811,4 +802,18 @@ fn write_v200_system_variable(bytes: &mut [u8], n: u32, value: i32) -> bool {
         return SystemField::I16.write(bytes, at, value);
     }
     false
+}
+
+/// Channel 0 of `channels` into the BGS of a `0x7D` system run (its levels stay as they were when
+/// it holds no sound); nothing when the run holds no BGS.
+fn set_v200_bgs(raw: &mut Raw, channels: &[BgsChannelState]) {
+    let channel = channels.iter().find(|c| c.channel == 0);
+    let Some(bgs) = V200Music::find_bgs(&raw.bytes) else {
+        return;
+    };
+    let file = channel.map_or_else(|| RawText(vec![0]), |c| c.file.clone());
+    let levels = channel.map(|c| (c.volume, c.pitch));
+    if let Some(bytes) = bgs.rewritten(&raw.bytes, &file, levels) {
+        raw.bytes = bytes;
+    }
 }

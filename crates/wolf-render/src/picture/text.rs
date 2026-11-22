@@ -239,11 +239,7 @@ pub(super) fn logical_blocks(
                     continue;
                 }
                 let (left, top) = (px * scale + offset, py * scale + offset);
-                for dy in 0..scale {
-                    for dx in 0..scale {
-                        canvas.blend_pixel(to_i32(left + dx), to_i32(top + dy), color);
-                    }
-                }
+                blend_square(&mut canvas, (left, top), scale, color);
             }
         }
     }
@@ -269,6 +265,15 @@ pub(super) fn text_texture(
     };
     draw_text_box(&mut canvas, laid_out, fonts, images, (0, 0), (paint, pass));
     Texture::from_rgba(canvas.width, canvas.height, canvas.pixels).unwrap_or_default()
+}
+
+/// Blends `color` over the `size` x `size` square of `canvas` whose top-left is `(left, top)`.
+fn blend_square(canvas: &mut FrameBuffer, (left, top): (u32, u32), size: u32, color: Color) {
+    for dy in 0..size {
+        for dx in 0..size {
+            canvas.blend_pixel(to_i32(left + dx), to_i32(top + dy), color);
+        }
+    }
 }
 
 /// How far a stroke of `laid_out` can reach past its layout box on any side:

@@ -140,13 +140,11 @@ impl SoundFontLoader {
             let notice = self.notice;
             // Whoever runs first (the thread, else this call) takes the candidates.
             let candidates = Arc::new(Mutex::new(Some(candidates)));
-            let load = {
-                let (target, candidates) = (Arc::clone(&slot), Arc::clone(&candidates));
-                move || {
-                    let candidates = candidates.lock().ok().and_then(|mut found| found.take());
-                    if let Some(candidates) = candidates {
-                        fill_slot(&target, candidates, notice);
-                    }
+            let (target, shared) = (Arc::clone(&slot), Arc::clone(&candidates));
+            let load = move || {
+                let candidates = shared.lock().ok().and_then(|mut found| found.take());
+                if let Some(candidates) = candidates {
+                    fill_slot(&target, candidates, notice);
                 }
             };
             if let Err(error) = std::thread::Builder::new()

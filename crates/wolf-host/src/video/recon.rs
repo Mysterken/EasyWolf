@@ -252,24 +252,23 @@ impl Decoder {
         for plane in &self.layout.planes {
             let mut last_dc = [0i32; 3];
             let (bw, bh) = (plane.bw as usize, plane.bh as usize);
-            for by in 0..bh {
-                for bx in 0..bw {
-                    let bi = plane.raster[by * bw + bx] as usize;
-                    if !self.bcoded[bi] {
-                        continue;
-                    }
-                    let rfi = refs[bi];
-                    let coded = (self.bcoded.as_slice(), refs.as_slice());
-                    let (available, neighbour_dc) =
-                        neighbour_dcs(plane, coded, &self.coeffs, (bx, by), rfi);
-                    let predicted =
-                        predict_dc(available, neighbour_dc).unwrap_or(last_dc[usize::from(rfi)]);
-                    let dc =
-                        i32::try_from(wrap16(i64::from(self.coeffs[bi][0]) + i64::from(predicted)))
-                            .unwrap_or(0);
-                    self.coeffs[bi][0] = i16::try_from(dc).unwrap_or(0);
-                    last_dc[usize::from(rfi)] = dc;
+            let blocks = (0..bh).flat_map(|by| (0..bw).map(move |bx| (bx, by)));
+            for (bx, by) in blocks {
+                let bi = plane.raster[by * bw + bx] as usize;
+                if !self.bcoded[bi] {
+                    continue;
                 }
+                let rfi = refs[bi];
+                let coded = (self.bcoded.as_slice(), refs.as_slice());
+                let (available, neighbour_dc) =
+                    neighbour_dcs(plane, coded, &self.coeffs, (bx, by), rfi);
+                let predicted =
+                    predict_dc(available, neighbour_dc).unwrap_or(last_dc[usize::from(rfi)]);
+                let dc =
+                    i32::try_from(wrap16(i64::from(self.coeffs[bi][0]) + i64::from(predicted)))
+                        .unwrap_or(0);
+                self.coeffs[bi][0] = i16::try_from(dc).unwrap_or(0);
+                last_dc[usize::from(rfi)] = dc;
             }
         }
     }
@@ -371,15 +370,14 @@ impl Decoder {
             let (bw, bh, width) = (layout.bw as usize, layout.bh as usize, layout.width);
             let pixels = &mut self.rec[plane];
             let coded = |bx: usize, by: usize| self.bcoded[layout.raster[by * bw + bx] as usize];
-            for by in 0..bh {
-                for bx in 0..bw {
-                    if coded(bx, by) {
-                        let open = (
-                            bx + 1 < bw && !coded(bx + 1, by),
-                            by + 1 < bh && !coded(bx, by + 1),
-                        );
-                        filter_block(pixels, width, (bx, by), open, limit);
-                    }
+            let blocks = (0..bh).flat_map(|by| (0..bw).map(move |bx| (bx, by)));
+            for (bx, by) in blocks {
+                if coded(bx, by) {
+                    let open = (
+                        bx + 1 < bw && !coded(bx + 1, by),
+                        by + 1 < bh && !coded(bx, by + 1),
+                    );
+                    filter_block(pixels, width, (bx, by), open, limit);
                 }
             }
         }

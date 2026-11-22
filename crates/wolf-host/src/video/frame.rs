@@ -283,22 +283,17 @@ impl Decoder {
             let mode = self.modes[mbi];
             let mv = match mode {
                 MODE_INTER_MV_FOUR => {
-                    let mut luma = [(0, 0); 4];
-                    let mut last_coded = (0, 0);
-                    for (k, &bi) in mb.luma.iter().enumerate() {
-                        if self.bcoded[bi as usize] {
-                            luma[k] = read(reader)?;
-                            last_coded = luma[k];
-                        }
-                        self.mvs[bi as usize] = luma[k];
+                    let (luma, last_coded) = read_four(&mb.luma, &self.bcoded, || read(reader))?;
+                    for (&bi, &mv) in mb.luma.iter().zip(&luma) {
+                        self.mvs[bi as usize] = mv;
                     }
                     last2 = last1;
                     last1 = last_coded;
-                    for plane in 0..2 {
-                        for k in 0..mb.chroma_count {
-                            self.mvs[mb.chroma[plane][k] as usize] =
-                                chroma_vector(pixel_format, &luma, k);
-                        }
+                    let chroma =
+                        (0..2).flat_map(|plane| (0..mb.chroma_count).map(move |k| (plane, k)));
+                    for (plane, k) in chroma {
+                        self.mvs[mb.chroma[plane][k] as usize] =
+                            chroma_vector(pixel_format, &luma, k);
                     }
                     continue;
                 }
@@ -562,4 +557,26 @@ fn chroma_vector(pixel_format: u32, luma: &[(i32, i32); 4], k: usize) -> (i32, i
         }
         _ => luma[k],
     }
+}
+
+/// The four luma vectors of a four-vector macroblock whose blocks are `blocks`: a coded block
+/// reads its own with `read`, an uncoded one keeps `(0, 0)`. Returns them and the last coded one.
+#[allow(
+    clippy::type_complexity,
+    reason = "the four vectors and the last coded one, as the caller unpacks them"
+)]
+fn read_four(
+    blocks: &[u32; 4],
+    bcoded: &[bool],
+    mut read: impl FnMut() -> Result<(i32, i32), VideoError>,
+) -> Result<([(i32, i32); 4], (i32, i32)), VideoError> {
+    let mut luma = [(0, 0); 4];
+    let mut last_coded = (0, 0);
+    for (vector, &bi) in luma.iter_mut().zip(blocks) {
+        if bcoded[bi as usize] {
+            *vector = read()?;
+            last_coded = *vector;
+        }
+    }
+    Ok((luma, last_coded))
 }

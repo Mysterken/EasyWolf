@@ -430,12 +430,11 @@ impl<'a> OverlayCanvas<'a> {
                     VectorIcon::ChevronRight => sd_chevron(lx, ly, half * 0.65, stroke, false),
                     VectorIcon::Volume => sd_volume(lx, ly, half * 0.85, stroke),
                 };
+                // No coverage is no alpha.
                 let coverage = (0.5 - dist).clamp(0.0, 1.0);
-                if coverage > 0.0 {
-                    let a = to_u8((f64::from(color.a) * coverage).round());
-                    if a > 0 {
-                        self.blend_pixel(px, py, Color { a, ..color });
-                    }
+                let a = to_u8((f64::from(color.a) * coverage).round());
+                if a > 0 {
+                    self.blend_pixel(px, py, Color { a, ..color });
                 }
             }
         }
@@ -582,24 +581,32 @@ pub fn face_text(
             let bottom = to_i32(baseline).saturating_sub(metrics.ymin);
             let height = i32::try_from(metrics.height).unwrap_or(i32::MAX);
             let glyph_top = y.saturating_add(bottom.saturating_sub(height));
-            for (row, line) in metrics.coverage.chunks(metrics.width).enumerate() {
-                let row_y = glyph_top.saturating_add(i32::try_from(row).unwrap_or(i32::MAX));
-                for (col, &alpha) in line.iter().enumerate() {
-                    if alpha != 0 {
-                        let col_x =
-                            glyph_left.saturating_add(i32::try_from(col).unwrap_or(i32::MAX));
-                        paint(FacePaint::Coverage {
-                            x: col_x,
-                            y: row_y,
-                            alpha,
-                        });
-                    }
-                }
-            }
+            paint_coverage(&metrics, (glyph_left, glyph_top), &mut paint);
         }
         pen += metrics.advance_width;
     }
     pen - x as f32
+}
+
+/// Hands `paint` every covered pixel of `glyph`, its bitmap's top-left at `(left, top)`.
+fn paint_coverage(
+    glyph: &crate::font_face::GlyphBitmap,
+    (left, top): (i32, i32),
+    paint: &mut impl FnMut(FacePaint),
+) {
+    for (row, line) in glyph.coverage.chunks(glyph.width).enumerate() {
+        let row_y = top.saturating_add(i32::try_from(row).unwrap_or(i32::MAX));
+        for (col, &alpha) in line.iter().enumerate() {
+            if alpha != 0 {
+                let col_x = left.saturating_add(i32::try_from(col).unwrap_or(i32::MAX));
+                paint(FacePaint::Coverage {
+                    x: col_x,
+                    y: row_y,
+                    alpha,
+                });
+            }
+        }
+    }
 }
 
 /// Distance from the top of a `cell`-tall line to the baseline that centers the face's ascent

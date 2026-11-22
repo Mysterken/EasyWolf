@@ -267,13 +267,9 @@ impl EventRunner {
                 actor
                     .page
                     .and_then(|i| event.pages.get(i))
-                    .map_or("", |page| {
-                        if page.graphic_tile_id >= 0 {
-                            ""
-                        } else {
-                            page.graphic_name.as_str()
-                        }
-                    })
+                    // A tile graphic has no file name.
+                    .filter(|page| page.graphic_tile_id < 0)
+                    .map_or("", |page| page.graphic_name.as_str())
             });
             graphic.clear();
             graphic.push_str(name);

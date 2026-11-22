@@ -524,26 +524,21 @@ pub fn expand(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> Expand
         let mut spans = Vec::new();
         let mut line_align = None;
         for span in parse_line(line) {
-            match span {
-                TextSpan::Text(text) => {
-                    for piece in split_alignment_tags(&text) {
-                        match piece {
-                            Err(tag) => {
-                                line_align.get_or_insert(tag);
-                                align = tag;
-                                spans.push(TextSpan::Format(FormatCode::Align(tag)));
-                            }
-                            Ok(text) => push_text(&mut spans, text),
-                        }
-                    }
-                }
-                TextSpan::Format(FormatCode::Align(tag)) => {
+            let TextSpan::Text(text) = span else {
+                match span {
                     // An alignment tag compiled to a marker.
-                    line_align.get_or_insert(tag);
-                    align = tag;
-                    spans.push(TextSpan::Format(FormatCode::Align(tag)));
+                    TextSpan::Format(FormatCode::Align(tag)) => {
+                        align_from(tag, &mut spans, (&mut line_align, &mut align));
+                    }
+                    code => spans.push(code),
                 }
-                code => spans.push(code),
+                continue;
+            };
+            for piece in split_alignment_tags(&text) {
+                match piece {
+                    Err(tag) => align_from(tag, &mut spans, (&mut line_align, &mut align)),
+                    Ok(text) => push_text(&mut spans, text),
+                }
             }
         }
         let text = spans
@@ -574,6 +569,18 @@ fn normalize_line_breaks(text: &str) -> String {
 }
 
 /// Appends `text` to the spans, joining it to a text span before it.
+/// An alignment tag in a line: the line's alignment (its first tag), the alignment from here on,
+/// and its marker among the spans.
+fn align_from(
+    tag: Align,
+    spans: &mut Vec<TextSpan>,
+    (line_align, align): (&mut Option<Align>, &mut Align),
+) {
+    line_align.get_or_insert(tag);
+    *align = tag;
+    spans.push(TextSpan::Format(FormatCode::Align(tag)));
+}
+
 fn push_text(spans: &mut Vec<TextSpan>, text: &str) {
     if text.is_empty() {
         return;

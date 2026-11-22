@@ -562,6 +562,13 @@ fn game_title(game: &Game) -> String {
         .unwrap_or_else(|| game.name.clone())
 }
 
+/// Keeps `report` as the result of game `at` (none: a game not in the list).
+fn store_report(results: &Mutex<Vec<Option<GameReport>>>, at: Option<usize>, report: GameReport) {
+    if let (Ok(mut results), Some(at)) = (results.lock(), at) {
+        results[at] = Some(report);
+    }
+}
+
 /// All three stages on `game`.
 fn audit_game(settings: &Settings, game: &Game) -> GameReport {
     let started = Instant::now();
@@ -932,11 +939,8 @@ fn main() -> ExitCode {
                             .first()
                             .map_or_else(String::new, |why| format!(" - {why}"))
                     );
-                    if let Ok(mut results) = results.lock()
-                        && let Some(at) = games.iter().position(|g| g.folder == game.folder)
-                    {
-                        results[at] = Some(report);
-                    }
+                    let at = games.iter().position(|g| g.folder == game.folder);
+                    store_report(&results, at, report);
                 }
             });
         }

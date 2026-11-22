@@ -304,11 +304,16 @@ impl FrameBuffer {
                     continue;
                 }
                 let (left, top) = (x as i32 * factor, y as i32 * factor);
-                for dy in 0..factor {
-                    for dx in 0..factor {
-                        self.set_pixel(left + dx, top + dy, now);
-                    }
-                }
+                self.fill_square((left, top), factor, now);
+            }
+        }
+    }
+
+    /// Sets the `size` x `size` square whose top-left is `(left, top)` to `color` (clipped).
+    fn fill_square(&mut self, (left, top): (i32, i32), size: i32, color: Color) {
+        for dy in 0..size {
+            for dx in 0..size {
+                self.set_pixel(left + dx, top + dy, color);
             }
         }
     }
