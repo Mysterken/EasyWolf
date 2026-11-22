@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::color::OPAQUE_RUN;
+use crate::parallel::{Split, row_strips};
 use crate::scratch;
 use crate::texture::{BilinearTap, mix_bilinear, with_opacity};
 
@@ -62,7 +63,15 @@ pub(super) fn draw_scaled_flipped(
     let inside_texture = u64::from(src.x) + u64::from(src.width) <= u64::from(texture.width)
         && u64::from(src.y) + u64::from(src.height) <= u64::from(texture.height);
     if inside_texture {
-        draw_scaled_clipped(dest, texture, src, (x, y), size, prepared, flip);
+        draw_scaled_clipped(
+            dest,
+            texture,
+            src,
+            (x, y),
+            size,
+            prepared,
+            (flip.0, flip.1, None),
+        );
         return;
     }
     let Some(((x0, x1), (y0, y1))) = clip_rect((x, y), (w, h), (dest.width, dest.height)) else {
@@ -123,7 +132,15 @@ pub(super) fn draw_scaled_bilinear(
         && u64::from(src.y) + u64::from(src.height) <= u64::from(texture.height);
     let prepared = PreparedPaint::from_paint(paint);
     if inside_texture {
-        draw_scaled_bilinear_clipped(dest, texture, src, (x, y), size, prepared, flip);
+        draw_scaled_bilinear_clipped(
+            dest,
+            texture,
+            src,
+            (x, y),
+            size,
+            prepared,
+            (flip.0, flip.1, None),
+        );
         return;
     }
     // A `src` reaching past the texture reads transparent pixels there: sampled per pixel.
@@ -188,14 +205,14 @@ fn bilinear_row(dy: i64, origin: i32, height: u32, src_height: u32, flip: bool) 
 /// [`draw_scaled_bilinear`] when `src` lies inside `texture`. Per destination row the two source
 /// rows are sliced, and only the destination columns whose taps can reach a visible pixel of
 /// them (by the rows' spans) are mixed: a tap outside the spans is transparent.
-fn draw_scaled_bilinear_clipped(
+pub(super) fn draw_scaled_bilinear_clipped(
     dest: &mut FrameBuffer,
     texture: &Texture,
     src: Rect,
     (x, y): (i32, i32),
     (w, h): (u32, u32),
     prepared: PreparedPaint,
-    (flip_x, flip_y): (bool, bool),
+    (flip_x, flip_y, force): (bool, bool, Option<Split>),
 ) {
     if texture.content_bounds().is_none() {
         return;
@@ -212,7 +229,7 @@ fn draw_scaled_bilinear_clipped(
             (x0, (y, h), y0..y1),
             columns,
             prepared,
-            (flip_x, flip_y),
+            (flip_x, flip_y, visible_split(force, (x0, x1), (y0, y1))),
         );
     });
 }
@@ -226,28 +243,26 @@ fn blend_bilinear_rows(
     (x0, (y, h), rows): (usize, (i32, u32), std::ops::Range<i64>),
     columns: &[BilinearTap],
     prepared: PreparedPaint,
-    (flip_x, flip_y): (bool, bool),
+    (flip_x, flip_y, split): (bool, bool, Split),
 ) {
-    let (y0, y1) = (rows.start, rows.end);
-    let dest_width = dest.width as usize;
     let texture_width = texture.width as usize;
     let (src_x, src_end) = (src.x, src.x + src.width);
-    for dy in y0..y1 {
-        let row_tap = bilinear_row(dy, y, h, src.height, flip_y);
+    for_each_dest_row(dest, rows, split, |dy, dest_full| {
+        let row_tap = bilinear_row(dy as i64, y, h, src.height, flip_y);
         let (sy0, sy1) = (
             (src.y + row_tap.first) as usize,
             (src.y + row_tap.second) as usize,
         );
         let ((first0, last0), (first1, last1)) = (texture.row_span(sy0), texture.row_span(sy1));
         let (first, last) = match (first0 < last0, first1 < last1) {
-            (false, false) => continue,
+            (false, false) => return,
             (true, false) => (first0, last0),
             (false, true) => (first1, last1),
             (true, true) => (first0.min(first1), last0.max(last1)),
         };
         let (first, last) = (first.max(src_x), last.min(src_end));
         if first >= last {
-            continue;
+            return;
         }
         let (local_first, local_last) = (first - src_x, last - src_x);
         let (lo, hi) = if flip_x {
@@ -262,22 +277,52 @@ fn blend_bilinear_rows(
             )
         };
         if lo >= hi {
-            continue;
+            return;
         }
         let slice_of = |sy: usize| {
             let start = sy * texture_width + src_x as usize;
             &texture.pixels[start..start + src.width as usize]
         };
-        let dy = usize::try_from(dy).unwrap_or(0);
-        let dest_row = &mut dest.pixels[dy * dest_width + x0 + lo..dy * dest_width + x0 + hi];
         prepared.blend_bilinear_row(
             slice_of(sy0),
             slice_of(sy1),
             row_tap.weight,
             &columns[lo..hi],
-            dest_row,
+            &mut dest_full[x0 + lo..x0 + hi],
         );
-    }
+    });
+}
+
+/// Calls `body(dy, row)` with the whole destination row `row` of every row `dy` in `rows`, in
+/// strips of rows on rayon's threads as `split` says. Each row is written from its own inputs only,
+/// so the strips produce the bytes the sequential pass does.
+fn for_each_dest_row(
+    dest: &mut FrameBuffer,
+    rows: std::ops::Range<i64>,
+    split: Split,
+    body: impl Fn(usize, &mut [Color]) + Sync + Send,
+) {
+    let width = dest.width as usize;
+    let (first, end) = (
+        usize::try_from(rows.start).unwrap_or(0),
+        usize::try_from(rows.end).unwrap_or(0),
+    );
+    row_strips(split, &mut dest.pixels, width, |first_row, strip| {
+        for (offset, row) in strip.chunks_exact_mut(width).enumerate() {
+            let dy = first_row + offset;
+            if (first..end).contains(&dy) {
+                body(dy, row);
+            }
+        }
+    });
+}
+
+/// The split of a pass over the visible box `(x0, x1)` x `(y0, y1)`, unless `force` names one.
+fn visible_split(force: Option<Split>, (x0, x1): (usize, usize), (y0, y1): (i64, i64)) -> Split {
+    force.unwrap_or_else(|| {
+        let rows = usize::try_from(y1 - y0).unwrap_or(0);
+        Split::for_pixels((x1 - x0).saturating_mul(rows))
+    })
 }
 
 /// Clips `(origin, extent)` to `0..limit`, returning inclusive-exclusive `usize` bounds when non-empty.
@@ -308,55 +353,49 @@ pub(super) fn clip_rect(
 /// [`draw_scaled_flipped`] when `src` lies inside `texture`: the destination rows and columns the
 /// frame clips are never visited, and each row operates on contiguous slices without per-pixel
 /// bounds checks or runtime divisions for tinting/1:1 blits.
-fn draw_scaled_clipped(
+pub(super) fn draw_scaled_clipped(
     dest: &mut FrameBuffer,
     texture: &Texture,
     src: Rect,
     (x, y): (i32, i32),
     (w, h): (u32, u32),
     prepared: PreparedPaint,
-    (flip_x, flip_y): (bool, bool),
+    (flip_x, flip_y, force): (bool, bool, Option<Split>),
 ) {
     let Some(((x0, x1), (y0, y1))) = clip_rect((x, y), (w, h), (dest.width, dest.height)) else {
         return;
     };
-    let dest_width = dest.width as usize;
+    let split = visible_split(force, (x0, x1), (y0, y1));
     let texture_width = texture.width as usize;
     let first_col = usize::try_from(i64::try_from(x0).unwrap_or(0) - i64::from(x)).unwrap_or(0);
     let unscaled_unflipped = (w, h) == (src.width, src.height) && !flip_x && !flip_y;
     if unscaled_unflipped {
         let len = x1 - x0;
         let sx0 = src.x as usize + first_col;
-        for dy in y0..y1 {
-            let sy = src.y as usize + usize::try_from(dy - i64::from(y)).unwrap_or(0);
+        for_each_dest_row(dest, y0..y1, split, |dy, dest_full| {
+            let sy = src.y as usize + usize::try_from(dy as i64 - i64::from(y)).unwrap_or(0);
             // Only the span of the row that holds visible pixels is blended: transparent
             // pixels leave `dest` alone in every blend mode.
             let (first, last) = texture.row_span(sy);
             let lo = sx0.max(first as usize);
             let hi = (sx0 + len).min(last as usize);
             if lo >= hi {
-                continue;
+                return;
             }
             let s0 = sy * texture_width + lo;
             let src_slice = &texture.pixels[s0..s0 + (hi - lo)];
-            let dy = usize::try_from(dy).unwrap_or(0);
-            let d0 = dy * dest_width + x0 + (lo - sx0);
-            let dst_slice = &mut dest.pixels[d0..d0 + (hi - lo)];
-            prepared.blend_unscaled_row(src_slice, dst_slice);
-        }
+            let d0 = x0 + (lo - sx0);
+            prepared.blend_unscaled_row(src_slice, &mut dest_full[d0..d0 + (hi - lo)]);
+        });
         return;
     }
     if src.width == 1 && src.height == 1 {
         // A single texel stretched over the box (a flat dark overlay): the same color on every
         // pixel whatever the flips, so it is prepared once and filled row by row.
         let texel = texture.pixels[src.y as usize * texture_width + src.x as usize];
-        for dy in y0..y1 {
-            let dy = usize::try_from(dy).unwrap_or(0);
-            prepared.fill_row(
-                texel,
-                &mut dest.pixels[dy * dest_width + x0..dy * dest_width + x1],
-            );
-        }
+        for_each_dest_row(dest, y0..y1, split, |_, dest_full| {
+            prepared.fill_row(texel, &mut dest_full[x0..x1]);
+        });
         return;
     }
     let doubled = !flip_x
@@ -375,7 +414,7 @@ fn draw_scaled_clipped(
             ((x0, first_col), (y, h), y0..y1),
             columns,
             prepared,
-            (flip_x, flip_y, doubled),
+            (flip_x, flip_y, doubled, split),
         );
     });
 }
@@ -389,13 +428,11 @@ fn blend_scaled_rows(
     ((x0, first_col), (y, h), rows): ((usize, usize), (i32, u32), std::ops::Range<i64>),
     columns: &[usize],
     prepared: PreparedPaint,
-    (flip_x, flip_y, doubled): (bool, bool, bool),
+    (flip_x, flip_y, doubled, split): (bool, bool, bool, Split),
 ) {
-    let dest_width = dest.width as usize;
     let texture_width = texture.width as usize;
-    let (y0, y1) = (rows.start, rows.end);
-    for dy in y0..y1 {
-        let row = u64::try_from(dy - i64::from(y)).unwrap_or(0);
+    for_each_dest_row(dest, rows, split, |dy, dest_full| {
+        let row = u64::try_from(dy as i64 - i64::from(y)).unwrap_or(0);
         let row = if flip_y {
             u64::from(h).saturating_sub(1).saturating_sub(row)
         } else {
@@ -408,7 +445,7 @@ fn blend_scaled_rows(
         // leave `dest` alone in every blend mode.
         let (first, last) = texture.row_span(sy);
         if first >= last {
-            continue;
+            return;
         }
         let (first, last) = (first as usize, last as usize);
         let (lo, hi) = if flip_x {
@@ -423,17 +460,16 @@ fn blend_scaled_rows(
             )
         };
         if lo >= hi {
-            continue;
+            return;
         }
         let source_row = &texture.pixels[sy * texture_width..(sy + 1) * texture_width];
-        let dy = usize::try_from(dy).unwrap_or(0);
-        let dest_row = &mut dest.pixels[dy * dest_width + x0 + lo..dy * dest_width + x0 + hi];
+        let dest_row = &mut dest_full[x0 + lo..x0 + hi];
         if doubled {
             prepared.blend_doubled_row(source_row, src.x as usize, first_col + lo, dest_row);
         } else {
             prepared.blend_indexed_row(source_row, columns[lo..hi].iter().copied(), dest_row);
         }
-    }
+    });
 }
 
 /// The source columns a scaled row of a destination of width `w` reads, nearest pixel:
