@@ -3743,9 +3743,11 @@ fn a_cached_stretch_draws_the_frame_the_direct_bilinear_draw_does() {
     };
     let direct = frame(layer(None));
     assert!(direct.pixels != backdrop(40, 24).pixels);
-    // First frame: recorded only; second: built and drawn from the cache; third: a hit.
-    for (round, cached) in [0, 1, 1].into_iter().enumerate() {
+    // The early frames only count the stretch and draw it directly; the frame that makes
+    // `BUILD_AFTER_REQUESTS` builds it and draws it from the cache, and the later ones hit.
+    for round in 0..BUILD_AFTER_REQUESTS + 2 {
         assert_eq!(frame(layer(Some(&cache))), direct, "frame {round}");
+        let cached = usize::from(round + 1 >= BUILD_AFTER_REQUESTS);
         assert_eq!(cache.borrow().len(), cached, "frame {round}");
     }
 }
