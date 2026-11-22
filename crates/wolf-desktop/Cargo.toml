@@ -28,17 +28,17 @@ wolf-host = { path = "../wolf-host", default-features = false, features = ["arch
 # refuses to build without x11 or wayland. These are winit's defaults minus
 # wayland-csd-adwaita (client-side decorations), whose subsurfaces are the
 # suspected trigger of a WSLg Weston crash. Only Unix targets are affected.
-winit = { version = "0.30", default-features = false, features = [
+winit = { version = "0.30.13", default-features = false, features = [
     "rwh_06",
     "x11",
     "wayland",
     "wayland-dlopen",
 ] }
-softbuffer = "0.4"
+softbuffer = "0.4.8"
 # GPU presentation (Vulkan, Metal, DX12): uploads the frame as a texture and
 # scales it with a fullscreen pass. Desktop only; the core crates never see it.
 wgpu = "24"
-bytemuck = { version = "1.19", features = ["derive"] }
+bytemuck = { version = "1.25.2", features = ["derive"] }
 # Audio output; Ogg Vorbis only (the Sample Game's sound effects). On Linux
 # this needs the ALSA development package (libasound2-dev) and pkg-config.
 rodio = { version = "0.20", default-features = false, features = ["vorbis", "wav", "symphonia-mp3"] }
@@ -47,11 +47,11 @@ rodio = { version = "0.20", default-features = false, features = ["vorbis", "wav
 # milliseconds.
 cpal = "0.15"
 # MIDI background music through a SoundFont; pure Rust, no dependencies.
-rustysynth = "1.3"
-sha2 = "0.10"
+rustysynth = "1.3.8"
+sha2 = "0.11"
 # Decodes the window icon (a PNG, an ICO, or the one embedded in Game.exe) and
 # encodes test PNGs.
-image = { version = "0.25", default-features = false, features = ["png", "ico"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "ico"] }
 
 # Downloads the release templates `--pack` repacks (HTTPS) and checks them against SHA256SUMS.txt.
 # The TLS provider is rustls on `ring`, and the trust roots are the operating system's

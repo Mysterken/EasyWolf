@@ -966,15 +966,17 @@ export component Section inherits VerticalLayout {
     in property <string> title;
     spacing: 6px;
     padding-bottom: 14px;
-    Text {
-        text: root.title;
-        color: Pal.muted;
-        font-size: 11px;
-        font-weight: 700;
-        letter-spacing: 1px;
-        overflow: elide;
-        // A little inside the card's rounded corner.
-        x: 4px;
+    // A little inside the card's rounded corner.
+    HorizontalLayout {
+        padding-left: 4px;
+        Text {
+            text: root.title;
+            color: Pal.muted;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 1px;
+            overflow: elide;
+        }
     }
     SurfaceCard {
         @children

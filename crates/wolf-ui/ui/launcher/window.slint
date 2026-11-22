@@ -9,6 +9,9 @@ import { GameItem, Label, OptionItem, Pal, PatchItem, Spot } from "../palette.sl
 import { Btn, CountPill, Dot, Hint, IconButton, LabelView, LayoutSwitch, SearchField, SurfaceCard } from "../widgets.slint";
 
 export component LauncherWindow inherits Window {
+    // The Material style asks for Roboto, which no build machine is sure to have: the compiler
+    // embeds its fallback sans-serif either way, and an empty family says so without a warning.
+    default-font-family: "";
     // ----- what the host shows -----
     in property <[GameItem]> games: [];
     // How many games the library holds, whatever the search shows.

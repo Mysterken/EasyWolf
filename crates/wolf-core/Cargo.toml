@@ -19,7 +19,7 @@ test-support = []
 [dev-dependencies]
 wolf-core = { path = ".", features = ["test-support"] }
 pretty_assertions = "1.4"
-rayon = "1.10"
+rayon = "1.12"
 
 # The save viewer's own tests run with the workspace's.
 [[example]]
