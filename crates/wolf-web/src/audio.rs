@@ -22,13 +22,12 @@ use std::sync::Arc;
 use rustysynth::{
     MidiFile, MidiFileLoopType, MidiFileSequencer, SoundFont, Synthesizer, SynthesizerSettings,
 };
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::DecoderOptions;
+use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 use symphonia::default::{get_codecs, get_probe};
 use wasm_bindgen::JsValue;
 use web_sys::{
@@ -113,6 +112,43 @@ pub fn decode_wav(bytes: &[u8]) -> Result<Pcm, String> {
     decode_symphonia(bytes, "wav")
 }
 
+/// Makes the sizes a WAVE file's headers give fit the file. Symphonia ends the file where its RIFF
+/// header says, and refuses a `data` chunk longer than the rest of the file; tools that stream a
+/// WAVE write 0 or `FFFFFFFF` in both, and a file cut short keeps the sizes of the whole one, but
+/// the rest of the file is the sound all the same.
+fn fit_wav_sizes(file: &mut [u8]) {
+    let size_at = |file: &[u8], at: usize| -> Option<usize> {
+        let bytes = file.get(at..at + 4)?.try_into().ok()?;
+        usize::try_from(u32::from_le_bytes(bytes)).ok()
+    };
+    let set_size = |file: &mut [u8], at: usize, size: usize| {
+        let size = u32::try_from(size).unwrap_or(u32::MAX);
+        if let Some(field) = file.get_mut(at..at + 4) {
+            field.copy_from_slice(&size.to_le_bytes());
+        }
+    };
+    if file.len() < 12 {
+        return;
+    }
+    set_size(file, 4, file.len() - 8);
+    // The chunks after `WAVE`, each an id, a size and the body (padded to an even length).
+    let mut at = 12;
+    while let Some(size) = size_at(file, at + 4) {
+        let body = at + 8;
+        let rest = file.len().saturating_sub(body);
+        if file.get(at..at + 4) == Some(b"data") {
+            if size > rest {
+                set_size(file, at + 4, rest);
+            }
+            return;
+        }
+        if size > rest {
+            return;
+        }
+        at = body + size + size % 2;
+    }
+}
+
 /// `bytes` decoded whole by Symphonia: probed as a file with the extension `extension`, then every
 /// packet of its first audio track decoded to `f32` and split into one vector per channel. A packet
 /// that does not decode is skipped; the end of the data, a read that fails or a stream that changes
@@ -124,38 +160,41 @@ fn decode_symphonia(bytes: &[u8], extension: &str) -> Result<Pcm, String> {
     let mut hint = Hint::new();
     hint.with_extension(extension);
     let mut owned = bytes.to_vec();
-    if extension == "wav" && owned.len() >= 12 {
-        // Symphonia ends the file where its RIFF header says; tools that stream a WAVE write 0 or
-        // `FFFFFFFF` there, and the rest of the file is the sound all the same.
-        let riff_size = u32::try_from(owned.len() - 8).unwrap_or(u32::MAX);
-        owned[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    if extension == "wav" {
+        fit_wav_sizes(&mut owned);
     }
     let source = MediaSourceStream::new(Box::new(Cursor::new(owned)), Default::default());
-    // Gapless: the encoder delay and padding of an MP3 or Vorbis file are trimmed, so a looped track
-    // does not click at its seam.
-    let format_options = FormatOptions {
-        enable_gapless: true,
-        ..Default::default()
-    };
-    let probed = get_probe()
-        .format(&hint, source, &format_options, &MetadataOptions::default())
+    let mut format = get_probe()
+        .probe(
+            &hint,
+            source,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
         .map_err(|e| format!("unsupported audio container: {e}"))?;
-    let mut format = probed.format;
     let track = format
-        .default_track()
+        .default_track(TrackType::Audio)
         .or_else(|| format.tracks().first())
         .ok_or("no audio track")?;
     let track_id = track.id;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|params| params.audio())
+        .ok_or("no audio track")?;
+    // Gapless: the encoder delay and padding of an MP3 or Vorbis file are trimmed, so a looped track
+    // does not click at its seam.
     let mut decoder = get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
+        .make_audio_decoder(params, &AudioDecoderOptions::default().gapless(true))
         .map_err(|e| format!("cannot decode the audio: {e}"))?;
 
     let mut rate_and_channels = None;
     let mut channels: Vec<Vec<f32>> = Vec::new();
-    let mut scratch: Option<SampleBuffer<f32>> = None;
-    // The end of the data is an error like any other the demuxer gives; what was decoded stays.
-    while let Ok(packet) = format.next_packet() {
-        if packet.track_id() != track_id {
+    // One plane per channel, overwritten by each packet and reused.
+    let mut planes: Vec<Vec<f32>> = Vec::new();
+    // The end of the data, and any error the demuxer gives, end the sound; what was decoded stays.
+    while let Ok(Some(packet)) = format.next_packet() {
+        if packet.track_id != track_id {
             continue;
         }
         let decoded = match decoder.decode(&packet) {
@@ -164,26 +203,18 @@ fn decode_symphonia(bytes: &[u8], extension: &str) -> Result<Pcm, String> {
             Err(SymphoniaError::DecodeError(_) | SymphoniaError::IoError(_)) => continue,
             Err(_) => break,
         };
-        let spec = *decoded.spec();
-        let count = spec.channels.count();
+        let spec = decoded.spec();
+        let (count, packet_rate) = (spec.channels().count(), spec.rate());
         let (rate, expected) = *rate_and_channels.get_or_insert_with(|| {
             channels = vec![Vec::new(); count];
-            (spec.rate, count)
+            (packet_rate, count)
         });
-        if spec.rate != rate || count != expected || count == 0 {
+        if packet_rate != rate || count != expected || count == 0 {
             break;
         }
-        // Packets can differ in size (Vorbis blocks); the buffer is regrown for a longer one.
-        let capacity = decoded.capacity() as u64;
-        let buffer = match &mut scratch {
-            Some(buffer) if buffer.capacity() >= decoded.capacity() * count => buffer,
-            slot => slot.insert(SampleBuffer::new(capacity, spec)),
-        };
-        // Planar: one run of `frames` samples per channel, in channel order.
-        buffer.copy_planar_ref(decoded);
-        let samples = buffer.samples();
-        let frames = samples.len() / count;
-        for (channel, plane) in channels.iter_mut().zip(samples.chunks_exact(frames.max(1))) {
+        // Planar: one plane of the packet's frames per channel, in channel order.
+        decoded.copy_to_vecs_planar(&mut planes);
+        for (channel, plane) in channels.iter_mut().zip(&planes) {
             channel.extend_from_slice(plane);
         }
     }
@@ -1043,6 +1074,16 @@ mod tests {
     }
 
     #[test]
+    fn a_streamed_wav_whose_sizes_are_unknown_plays_to_its_end() {
+        let mut bytes = wav(1, 1, 44_100, 16, &pcm16(&[1, 2, 3]));
+        // A streaming writer leaves the RIFF and `data` sizes at `FFFFFFFF`.
+        bytes[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        let data = bytes.windows(4).position(|tag| tag == b"data").unwrap();
+        bytes[data + 4..data + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(decode_wav(&bytes).unwrap().frames(), 3);
+    }
+
+    #[test]
     fn a_wav_cut_short_keeps_its_whole_frames() {
         let mut bytes = wav(1, 2, 44_100, 16, &pcm16(&[1, 2, 3, 4]));
         bytes.truncate(bytes.len() - 3);
@@ -1097,6 +1138,10 @@ mod tests {
         let Some(dir) = sample_data() else {
             return;
         };
+        // A Vorbis stream ends at its last page's granule position: `SE_Cursor.ogg` of the English
+        // sample (3.691) is 702 samples at 22 050 Hz, though its packets decode to 1408.
+        let cursor = std::fs::read(dir.join("SystemFile/SE_Cursor.ogg")).unwrap();
+        assert_eq!(decode_ogg(&cursor).unwrap().frames(), 702);
         for file in [
             "SE/System_Get2_wolf.ogg",
             "SE/Effect_Bomb1_panop.ogg",
@@ -1107,7 +1152,7 @@ mod tests {
             let pcm = decode_ogg(&bytes).unwrap_or_else(|error| panic!("{file}: {error}"));
             assert!(pcm.sample_rate > 0, "{file}");
             assert!(matches!(pcm.channels.len(), 1 | 2), "{file}");
-            assert!(pcm.frames() > 1000, "{file}");
+            assert!(pcm.frames() > 500, "{file}");
             assert!(
                 pcm.channels.iter().all(|c| c.len() == pcm.frames()),
                 "{file}: channels of one length"
