@@ -158,6 +158,8 @@ pub mod picture_field {
 /// - 8, "Mouse Pointer Hover?": 1 when `mouse` (system variables 71 / 72)
 ///   lies on the picture as drawn ([`Picture::is_under`], with the default
 ///   [`HoverView`]: no camera, far edges out), else 0.
+/// - 0, 1 and 13..=20 of a picture linked to the scroll: the camera of the [`HoverView`] comes
+///   off (none for [`picture_info`]); corners a picture has none of keep reading -1.
 ///
 /// - 24, the anchor as `10 * column + row` ([`Anchor::origin_code`]);
 /// - 25 and 26, the cell grid's columns and rows (1 for a window picture);
@@ -199,7 +201,7 @@ pub fn picture_info_with(
     };
     let look = &picture.look;
     let (x, y) = look.free_transform.map_or((look.x, look.y), corner_middle);
-    Some(match field {
+    let value = match field {
         X => x,
         Y => y,
         WIDTH => measured(picture, metrics).0,
@@ -264,6 +266,25 @@ pub fn picture_info_with(
         }),
         MIN_DELAY | MAX_DELAY => -1,
         _ => return None,
+    };
+    // A picture linked to the scroll reads relative to the screen: the camera comes off its
+    // position and, when it has them, its free transform corners (13..=20 alternate X, Y).
+    // Without a free transform the corners read -1 as they are.
+    let scrolled = picture.link_to_scroll;
+    let corner = (TOP_LEFT_X..=BOTTOM_RIGHT_Y).contains(&field) && look.free_transform.is_some();
+    let (camera_x, camera_y) = view.camera;
+    Some(match field {
+        X if scrolled => value.saturating_sub(camera_x),
+        Y if scrolled => value.saturating_sub(camera_y),
+        _ if scrolled && corner => {
+            let camera = if field.saturating_sub(TOP_LEFT_X) % 2 == 0 {
+                camera_x
+            } else {
+                camera_y
+            };
+            value.saturating_sub(camera)
+        }
+        _ => value,
     })
 }
 

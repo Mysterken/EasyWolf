@@ -69,6 +69,12 @@ pub const DEFAULT_KEY_CONFIG_KEYBOARD: [i32; 3] = [144, 145, 146];
 pub const DEFAULT_KEY_CONFIG_PAD: [i32; 3] = [301, 302, 303];
 /// 140: the window scaling mode, 0 for sharp (nearest) and 1 for smooth.
 pub const SYSTEM_WINDOW_SCALING: u32 = 140;
+/// 122, "Map & Event Zoom Smooth": a zoomed map is drawn bilinear when 1,
+/// nearest (the boot value 0). Writes clamp to `0..=1`.
+pub const SYSTEM_MAP_ZOOM_SMOOTH: u32 = 122;
+/// 123, "Next Picture Crisp": a picture shown while it is 1 is always scaled
+/// nearest, whatever the picture filter setting. Writes clamp to `0..=1`.
+pub const SYSTEM_NEXT_PICTURE_NEAREST: u32 = 123;
 
 /// System variable 125 "Font Thickness (1-10)": the
 /// `Thick` every text window hands `DxLib`, which Windows sees as a font

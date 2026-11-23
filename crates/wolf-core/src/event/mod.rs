@@ -46,11 +46,12 @@ use crate::screen::{CameraSpace, ScrollSpace, follow_camera_zoomed};
 use crate::system_info::{
     DEFAULT_KEY_CONFIG_KEYBOARD, NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR, SYSTEM_FOLLOWER_SPACING,
     SYSTEM_KEY_CONFIG_KEYBOARD_CODES, SYSTEM_MESSAGE_SHOWING, SYSTEM_MOUSE_X, SYSTEM_MOUSE_Y,
-    SYSTEM_PICTURE_TEXT_SPEED, SYSTEM_SCREEN_HEIGHT, SYSTEM_SCREEN_WIDTH,
+    SYSTEM_NEXT_PICTURE_NEAREST, SYSTEM_PICTURE_TEXT_SPEED, SYSTEM_SCREEN_HEIGHT,
+    SYSTEM_SCREEN_WIDTH,
 };
 use crate::variables::{
-    CommonSelves, Comparison, EventScope, HeroFields, HeroWrite, SYSTEM_HERO_MOVING, VarRef,
-    VariableStore,
+    CommonSelves, Comparison, EventCharWrite, EventFieldWrite, EventScope, HeroFields, HeroWrite,
+    SYSTEM_HERO_MOVING, VarRef, VariableStore,
 };
 
 mod main_event;
@@ -193,7 +194,7 @@ fn event_character_info(
         },
         moving: actor.body.is_moving,
         move_speed: actor.move_speed,
-        shadow: page.map_or(0, |p| shadow_number(p.shadow_graphic)),
+        shadow: page.map_or(0, |_| shadow_number(actor.shadow)),
         tile_tag: i32::from(collision.tile_tag(position.x, position.y)),
         solid: page.is_some_and(|p| actor.is_solid(p)) && !actor.is_erased(),
     }

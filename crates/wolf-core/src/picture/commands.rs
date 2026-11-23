@@ -79,15 +79,12 @@ impl Pictures {
     /// tick when asked, or fading out over `duration` frames.
     fn erase_range(&mut self, lo: i32, hi: i32, duration: u32) {
         if duration == 0 {
-            let keep = self.keep_erased_effects;
-            let erased = &mut self.erased_in_tick;
-            self.shown.retain(|id, picture| {
-                let erase = (lo..=hi).contains(id);
-                if erase && keep {
-                    erased.insert(*id, (picture.effects, picture.z_order));
+            let ids: Vec<i32> = self.shown.range(lo..=hi).map(|(&id, _)| id).collect();
+            for id in ids {
+                if let Some(picture) = self.shown.remove(&id) {
+                    self.empty_slot(id, picture);
                 }
-                !erase
-            });
+            }
             return;
         }
         for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
@@ -97,6 +94,22 @@ impl Pictures {
             };
             picture.transition(to, duration);
             picture.erasing = true;
+        }
+    }
+
+    /// Empties slot `id` of `picture`, a 0-frame Erase: its effects and drawing order wait for a
+    /// Show of the same frame when the era keeps them, and its last state stays readable for
+    /// command 124 when the era keeps that.
+    fn empty_slot(&mut self, id: i32, mut picture: Picture) {
+        if self.keep_erased_effects {
+            self.erased_in_tick
+                .insert(id, (picture.effects, picture.z_order));
+        } else {
+            picture.effects = PictureEffects::default();
+            picture.z_order = 0;
+        }
+        if self.keep_erased_slots {
+            self.erased_slots.insert(id, picture);
         }
     }
 
@@ -170,6 +183,7 @@ impl Pictures {
         }
         // The link conversion of the setter, against
         // the linked state of the picture shown under this ID, if any.
+        self.erased_slots.remove(&id);
         let was_linked = self.shown.get(&id).is_some_and(|p| p.link_to_scroll);
         let shifted = change.linked_for(was_linked, self.camera);
         let change = &shifted;
@@ -215,6 +229,7 @@ impl Pictures {
                     divisions: (1, 1),
                     pattern: change.pattern.unwrap_or(1),
                     link_to_scroll: false,
+                    nearest_scaling: false,
                     look: PictureLook { opacity: 0, ..full },
                     effects,
                     z_order,
@@ -234,6 +249,7 @@ impl Pictures {
         picture.typing = self.typing_for(&source);
         picture.source = source;
         picture.link_to_scroll = change.link_to_scroll;
+        picture.nearest_scaling = self.next_picture_nearest;
         if let Some(divisions) = change.divisions {
             picture.divisions = divisions;
         }
@@ -303,7 +319,14 @@ pub(super) fn move_picture(
     if let Some(pattern) = change.pattern {
         picture.pattern = pattern;
     }
-    let mut to = change.apply_to(&picture.target(), corners.is_none());
+    // An interrupted move starts from where the picture is now, and a relative position adds to
+    // that, not to the destination it never reached. What the change leaves out still ends where
+    // the interrupted move was taking it.
+    let mut base = picture.target();
+    if change.relative {
+        (base.x, base.y) = (picture.look.x, picture.look.y);
+    }
+    let mut to = change.apply_to(&base, corners.is_none());
     if let (Some(corners), Some(start)) = (corners, start) {
         to.free_transform = Some(if change.relative {
             map_corners(start, corners, |start, shift| {

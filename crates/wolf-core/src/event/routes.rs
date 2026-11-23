@@ -17,6 +17,10 @@ impl EventRunner {
         let live_map = live_tileset
             .as_ref()
             .map(|tileset| MapCollision::new(map.map, tileset));
+        // A command 130 the event ran before the 201 puts the character where the route starts.
+        self.apply_event_transfers(player, events);
+        // So does a write to a map event's character variables (its position slide, facing).
+        self.apply_event_writes(events);
         self.start_move_routes(player, events, live_map.as_ref().unwrap_or(map));
         let mut running = std::mem::take(&mut self.world.routes_running);
         self.routes_running_into(events, &mut running);

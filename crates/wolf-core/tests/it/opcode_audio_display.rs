@@ -4,6 +4,7 @@ use crate::common::*;
 use pretty_assertions::assert_eq;
 use wolf_core::InlineImage;
 use wolf_core::system_info::SYSTEM_STRING_FIRST_CHOICE;
+use wolf_parsers::WolfString;
 
 #[test]
 fn messages_block_until_confirm() {
@@ -191,6 +192,32 @@ fn messages_substitute_variables() {
     assert_eq!(
         messages_with(&[text], vars),
         ["Wolfarl is at Level 12. V3=-5, 0"]
+    );
+}
+
+#[test]
+fn database_value_codes_take_one_two_or_three_parts() {
+    // `\udb[A:B:C]` reads a cell; `[A:B]` is the name of row B of type A and `[A]` the name of
+    // type A (Game.exe 3.691 value-code reader), the same for `\cdb` and `\sdb`.
+    let named = |type_index: usize, row: usize, name: &str| {
+        let mut database = test_database();
+        database.types[type_index].data[row].name = WolfString::new(name);
+        database
+    };
+    let vars = EventWorld {
+        databases: wolf_core::database::Databases::new(
+            Some(named(1, 1, "Herb")),
+            Some(named(0, 1, "Gold")),
+            Some(named(1, 0, "Sysrow")),
+        ),
+        ..EventWorld::default()
+    };
+    let text = message(
+        "[\\udb[1:1:0]|\\udb[1:1]|\\udb[1]|\\cdb[0:1]|\\cdb[0]|\\sdb[1:0]|\\sdb[0]|\\udb[9:9]|\\udb[9]]",
+    );
+    assert_eq!(
+        messages_with(&[text], vars),
+        ["[Herb|Herb|Items|Gold|Owned Items|Sysrow|Owned Items|\\udb[9:9]|\\udb[9]]"]
     );
 }
 

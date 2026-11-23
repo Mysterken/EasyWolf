@@ -37,7 +37,8 @@ impl<'a> PictureLayer<'a> {
     /// generation, or [`TextureKey::of_texture`]).
     ///
     /// File pictures become quads: stretched and mirrored ones exact axis quads (bilinear when
-    /// [`Self::bilinear`] is set and the stretch changes the cell's size), rotated and
+    /// [`Self::bilinear`] is set, the picture is not [`Picture::nearest_scaling`] and the stretch
+    /// changes the cell's size), rotated and
     /// free-transform ones affine quads. Text and window pictures are not translated yet: their
     /// IDs are returned, in drawing order, for the host to draw on the CPU (a layer texture).
     pub fn gpu_quads(
@@ -121,7 +122,12 @@ impl<'a> PictureLayer<'a> {
         }
         let placement = (self.scroll, self.origin, self.scale.max(1));
         let placed = Placed::new(picture, &look, opacity, placement);
-        let Some(shape) = file_picture_shape(&placed, texture, frame, self.bilinear) else {
+        let Some(shape) = file_picture_shape(
+            &placed,
+            texture,
+            frame,
+            self.bilinear && !picture.nearest_scaling,
+        ) else {
             return true;
         };
         let texref = list.texture(keys(file, texture), texture);

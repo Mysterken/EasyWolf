@@ -578,6 +578,19 @@ impl Databases {
         self.database(kind).map_or(0, |db| db.types.len())
     }
 
+    /// The name of type `type_index` in `kind` (the 1-part `\udb[A]` value code); `None` for a
+    /// type that is not there.
+    pub fn type_name(&self, kind: DbKind, type_index: usize) -> Option<String> {
+        Some(
+            self.database(kind)?
+                .types
+                .get(type_index)?
+                .name
+                .as_str()
+                .to_owned(),
+        )
+    }
+
     /// The number of fields of type `type_index` in `kind`.
     pub fn field_count(&self, kind: DbKind, type_index: usize) -> Option<usize> {
         Some(self.database(kind)?.types.get(type_index)?.fields.len())

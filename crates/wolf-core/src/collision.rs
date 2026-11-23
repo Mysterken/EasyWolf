@@ -129,11 +129,23 @@ pub(crate) fn tile_tag(tag_numbers: &[u8], raw: u32) -> u8 {
         .unwrap_or(0)
 }
 
+/// The passability slots of a tile stack from the top layer down, or slot 0 alone when every layer
+/// is empty: Game.exe's slot lookup answers 0 for the blank and default autotile ids
+/// (100000, 104444) and the layer loop ends on layer 0 with that slot, so a cell with no tile
+/// takes slot 0's flags (the border of a map filled with them is as solid as slot 0 says).
+pub(crate) fn stack_slots_or_slot_zero(
+    slots: impl Iterator<Item = usize>,
+) -> impl Iterator<Item = usize> {
+    let mut slots = slots.peekable();
+    let empty = slots.peek().is_none();
+    slots.chain(empty.then_some(0))
+}
+
 /// Whether a cell is open on all four edges, given the passability slots of
 /// its non-empty tiles from the top layer down: each tile's own blocking
 /// flags are checked first, and only an unblocked tile that matches the layer
-/// below hands the decision to the next tile down. A cell with no tiles is
-/// open. A slot `flags` does not define blocks.
+/// below hands the decision to the next tile down. A cell with no tiles takes
+/// slot 0's flags ([`stack_slots_or_slot_zero`]). A slot `flags` does not define blocks.
 pub(crate) fn stack_fully_passable(
     slots: impl Iterator<Item = usize>,
     flags: PassabilityFlags<'_>,
@@ -215,10 +227,11 @@ impl<'a> MapCollision<'a> {
         let Some(cell) = self.cell_index(x, y) else {
             return false;
         };
-        for slot in (0..self.layers())
-            .rev()
-            .filter_map(|layer| self.slot_at(cell, layer))
-        {
+        for slot in stack_slots_or_slot_zero(
+            (0..self.layers())
+                .rev()
+                .filter_map(|layer| self.slot_at(cell, layer)),
+        ) {
             if !self.slot_open(slot, edge) {
                 return false;
             }
@@ -361,9 +374,11 @@ impl<'a> MapCollision<'a> {
             return false;
         };
         stack_fully_passable(
-            (0..self.layers())
-                .rev()
-                .filter_map(|layer| self.slot_at(cell, layer)),
+            stack_slots_or_slot_zero(
+                (0..self.layers())
+                    .rev()
+                    .filter_map(|layer| self.slot_at(cell, layer)),
+            ),
             PassabilityFlags::Unsigned(&self.tileset.passability_flags),
         )
     }
@@ -523,10 +538,11 @@ impl<'a> MapCollision<'a> {
         let Some(cell) = self.cell_index(x, y) else {
             return false;
         };
-        for slot in (0..self.layers())
-            .rev()
-            .filter_map(|layer| self.slot_at(cell, layer))
-        {
+        for slot in stack_slots_or_slot_zero(
+            (0..self.layers())
+                .rev()
+                .filter_map(|layer| self.slot_at(cell, layer)),
+        ) {
             if !Direction::CARDINAL
                 .iter()
                 .any(|&edge| self.slot_open(slot, edge))

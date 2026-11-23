@@ -259,7 +259,8 @@ pub struct PictureLayer<'a> {
     /// The order pictures are drawn in.
     pub order: PictureOrder,
     /// Whether stretched file pictures are filtered bilinearly (the game's picture draw mode,
-    /// `DX_DRAWMODE_BILINEAR`) instead of nearest pixel.
+    /// `DX_DRAWMODE_BILINEAR`) instead of nearest pixel. A picture shown while system variable
+    /// 123 was 1 ([`Picture::nearest_scaling`]) stays nearest pixel whatever this says.
     pub bilinear: bool,
     /// The stretched cells of bilinear pictures that keep their size, drawn from instead of
     /// mixed again each frame; the owner of `textures` invalidates a file's entries when its
@@ -331,7 +332,7 @@ impl<'a> PictureLayer<'a> {
             picture,
             (self.scroll, self.origin, self.scale),
             Caches {
-                bilinear: self.bilinear,
+                bilinear: self.bilinear && !picture.nearest_scaling,
                 bilinear_cache: self.bilinear_cache,
                 text: self.text_cache.map(|cache| (cache, id)),
                 part,
@@ -401,7 +402,8 @@ impl PicturePart {
 /// caches of earlier frames.
 #[derive(Clone, Copy, Default)]
 struct Caches<'a> {
-    /// Whether stretched file pictures are filtered bilinearly ([`PictureLayer::bilinear`]).
+    /// Whether this picture's stretched file cells are filtered bilinearly
+    /// ([`PictureLayer::bilinear`], off for a [`Picture::nearest_scaling`] picture).
     bilinear: bool,
     /// [`PictureLayer::bilinear_cache`].
     bilinear_cache: Option<&'a RefCell<BilinearCache>>,

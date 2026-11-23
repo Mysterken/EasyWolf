@@ -59,6 +59,10 @@ pub struct Picture {
     /// Drawn in map coordinates (scrolls with the map) instead of screen
     /// coordinates.
     pub link_to_scroll: bool,
+    /// Scaled nearest-neighbour whatever the picture filter setting: system
+    /// variable 123 was 1 when the picture was shown (Game.exe);
+    /// a move keeps it. Not part of a save here: a restored picture is false.
+    pub nearest_scaling: bool,
     /// How it looks this tick.
     pub look: PictureLook,
     /// Command 290 effects: offset and tint drawn over the look.
@@ -416,6 +420,14 @@ pub struct Pictures {
     /// The `(effects, z_order)` of the pictures a 0-frame Erase removed during
     /// the current tick, while `keep_erased_effects` is set.
     erased_in_tick: BTreeMap<i32, (PictureEffects, i32)>,
+    /// Whether a 0-frame Erase leaves the slot's last state for command 124 to read
+    /// ([`Self::set_keep_erased_slots`]); off (the default) is the latest behaviour, the slot reads
+    /// -1.
+    keep_erased_slots: bool,
+    /// The pictures a 0-frame Erase emptied while `keep_erased_slots` is set, as they were:
+    /// frozen, never drawn, ticked, moved or saved, and not "in use". Only command 124 reads
+    /// them ([`Self::info`]); a Show of the ID, or a load, takes the slot over.
+    erased_slots: BTreeMap<i32, Picture>,
     /// The `(effects, z_order)` command 290 gave an ID whose delayed Show has
     /// not run yet: Game.exe allocates the slot when the Show is queued, so
     /// the effects wait there and the picture takes them when the Show runs.
@@ -426,6 +438,9 @@ pub struct Pictures {
     /// The typewriter a text picture takes when it is shown
     /// ([`Self::set_text_typewriter`]); `None` is the boot speed, everything at once.
     text_typewriter: Option<Typewriter>,
+    /// Whether a picture shown now is scaled nearest
+    /// ([`Self::set_next_picture_nearest`], system variable 123).
+    next_picture_nearest: bool,
 }
 
 /// A picture as a loaded Game.exe save puts it back: the settled state, at
@@ -496,6 +511,13 @@ impl Pictures {
         });
     }
 
+    /// Sets whether the pictures shown from now on are scaled nearest whatever the picture
+    /// filter setting: system variable 123 ([`crate::system_info::SYSTEM_NEXT_PICTURE_NEAREST`])
+    /// was not 0. A shown picture keeps what it was shown with.
+    pub const fn set_next_picture_nearest(&mut self, nearest: bool) {
+        self.next_picture_nearest = nearest;
+    }
+
     /// The typewriter of a text picture shown now, or `None` when its text shows at once.
     fn typing_for(&self, source: &PictureSource) -> Option<TextTyping> {
         let PictureSource::Text(lines) = source else {
@@ -518,6 +540,7 @@ impl Pictures {
         self.shown.clear();
         self.pending.clear();
         self.erased_in_tick.clear();
+        self.erased_slots.clear();
         self.pending_effects.clear();
         self.next_shown = 0;
         for restored in pictures {
@@ -532,6 +555,7 @@ impl Pictures {
                     divisions: restored.traits.divisions,
                     pattern: restored.pattern,
                     link_to_scroll: restored.traits.link_to_scroll,
+                    nearest_scaling: false,
                     look: restored.look,
                     effects: PictureEffects::default(),
                     z_order: restored.z_order,
@@ -604,6 +628,19 @@ impl Pictures {
         }
     }
 
+    /// Sets whether a 0-frame Erase leaves the slot's last geometry for command 124 to read
+    /// (`adjusted_version` below
+    /// [`crate::compat::CompatProfile::erased_picture_reads_minus_one`]): the erased picture stays
+    /// out of every list, draw and save, but its position, zoom, angle, opacity and the like read
+    /// as they were (less the camera when it was linked to the scroll), while "in use" and mouse
+    /// hover read 0. Off, every field of an erased slot reads -1.
+    pub fn set_keep_erased_slots(&mut self, keep: bool) {
+        self.keep_erased_slots = keep;
+        if !keep {
+            self.erased_slots.clear();
+        }
+    }
+
     /// Sets whether command 124's mouse hover counts a picture's right and bottom edges as on it
     /// (`Game.dat` version below
     /// [`crate::compat::PICTURE_HOVER_EXCLUSIVE_VERSION`]; see
@@ -631,7 +668,7 @@ impl Pictures {
         metrics: Option<&dyn PictureMetrics>,
         mouse: (i32, i32),
     ) -> Option<i32> {
-        use picture_field::{BOTTOM_RIGHT_Y, MAX_DELAY, MIN_DELAY, TOP_LEFT_X, X, Y};
+        use picture_field::{IN_USE, MAX_DELAY, MIN_DELAY, MOUSE_HOVER};
         let picture = self.get(id);
         if picture.is_some() && matches!(field, MIN_DELAY | MAX_DELAY) {
             // The pending commands that name this picture, with their delay still to run.
@@ -655,25 +692,18 @@ impl Pictures {
             camera: self.camera,
             inclusive_far_edges: self.hover_includes_far_edges,
         };
-        let value = picture_info_with(id, picture, field, metrics, mouse, view)?;
-        let linked = picture.is_some_and(|p| p.link_to_scroll);
-        let corner = (TOP_LEFT_X..=BOTTOM_RIGHT_Y).contains(&field)
-            && picture.is_some_and(|p| p.look.free_transform.is_some());
-        let (camera_x, camera_y) = self.camera;
-        Some(match field {
-            X if linked => value.saturating_sub(camera_x),
-            Y if linked => value.saturating_sub(camera_y),
-            _ if linked && corner => {
-                // Corner fields alternate X, Y from field 13.
-                let camera = if field.saturating_sub(TOP_LEFT_X) % 2 == 0 {
-                    camera_x
-                } else {
-                    camera_y
-                };
-                value.saturating_sub(camera)
-            }
-            _ => value,
-        })
+        // An emptied slot still answers the fields that read the picture itself; it is never in
+        // use (0, as ever) nor under the mouse (0, where an empty slot reads -1), and has no
+        // pending delay.
+        let retained = picture
+            .is_none()
+            .then(|| self.erased_slots.get(&id))
+            .flatten();
+        if retained.is_some() && field == MOUSE_HOVER {
+            return Some(0);
+        }
+        let retained = retained.filter(|_| !matches!(field, IN_USE | MIN_DELAY | MAX_DELAY));
+        picture_info_with(id, picture.or(retained), field, metrics, mouse, view)
     }
 
     /// Returns the picture shown under `id`, if any.

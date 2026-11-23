@@ -32,6 +32,10 @@ pub const PICTURE_HOVER_EXCLUSIVE_VERSION: i32 = 364;
 /// writes `-1` to a number variable ([`CompatProfile::missing_name_reads_minus_one`]).
 pub const MISSING_NAME_READ_VERSION: i32 = 340;
 
+/// The adjusted version (Ver 3.40) from which command 124 reads `-1` from a picture slot a
+/// 0-frame Erase emptied ([`CompatProfile::erased_picture_reads_minus_one`]).
+pub const ERASED_PICTURE_READS_MINUS_ONE_VERSION: i32 = 340;
+
 /// Which historical `Game.exe` behaviours a game's data expects.
 ///
 /// Most fields are `true` for the newer behaviour; the three that name a legacy quirk
@@ -79,6 +83,10 @@ pub struct CompatProfile {
     /// Command 250's read of a `-3` (`DB_NAME`) index by a name no row, field or type has writes
     /// `-1` to a number variable ([`MISSING_NAME_READ_VERSION`]); below it the variable is left.
     pub missing_name_reads_minus_one: bool,
+    /// Command 124 reads `-1` from a picture slot a 0-frame Erase emptied
+    /// ([`ERASED_PICTURE_READS_MINUS_ONE_VERSION`]); below it the slot keeps its last geometry and
+    /// the read returns it (the "in use" and mouse hover fields still read 0).
+    pub erased_picture_reads_minus_one: bool,
 }
 
 impl CompatProfile {
@@ -102,6 +110,8 @@ impl CompatProfile {
             basic_keys_follow_key_input: legacy_choice_window,
             message_showing_is_sampled: legacy_choice_window,
             missing_name_reads_minus_one: adjusted_version >= MISSING_NAME_READ_VERSION,
+            erased_picture_reads_minus_one: adjusted_version
+                >= ERASED_PICTURE_READS_MINUS_ONE_VERSION,
         }
     }
 

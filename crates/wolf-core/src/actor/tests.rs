@@ -2450,6 +2450,41 @@ fn a_page_that_changes_the_shift_carries_a_moved_events_body_with_it() {
         );
     }
 }
+
+#[test]
+fn a_shown_page_brings_its_shadow_and_a_page_less_event_has_none() {
+    let (event, mut actor) = walker(2, 2, Vec::new(), 0);
+    let mut shadowed = event.pages[0].clone();
+    shadowed.shadow_graphic = 3;
+    let mut other = event.pages[0].clone();
+    other.shadow_graphic = 255;
+    actor.show_page(Some(1), Some(&shadowed));
+    assert_eq!(actor.shadow, 3);
+    // A character variable write changes the byte until another page shows.
+    actor.shadow = 9;
+    actor.show_page(Some(1), Some(&shadowed));
+    assert_eq!(actor.shadow, 9, "the same page changes nothing");
+    actor.show_page(Some(2), Some(&other));
+    assert_eq!(actor.shadow, 255);
+    actor.show_page(None, None);
+    assert_eq!(actor.shadow, 0);
+}
+
+#[test]
+fn sliding_an_event_reports_the_target_position_whatever_the_page_shift() {
+    let (event, mut actor) = walker(2, 2, Vec::new(), 0);
+    let mut shifted = event.pages[0].clone();
+    shifted.flags |= page_options::HALF_TILE_UP | page_options::HALF_TILE_LEFT;
+    for page in [&event.pages[0], &shifted] {
+        actor.show_page(None, None);
+        actor.show_page(Some(1), Some(page));
+        actor.moved = false;
+        let to = HalfPoint { x: 13, y: 9 };
+        actor.slide_to(to);
+        assert_eq!(actor.position(), to);
+        assert!(actor.moved, "a later page keeps the position");
+    }
+}
 #[test]
 fn the_facing_saved_on_start_comes_back_unless_forgotten() {
     let hero = HalfPoint::of_tile(4, 2);
@@ -2818,6 +2853,32 @@ fn a_page_tile_id_hides_the_tileset_image_name_from_sprite_name() {
         actor.sprite_name(&event.pages[0]),
         "MapChip/Base_Tileset.png"
     );
+}
+
+#[test]
+fn an_event_given_a_sprite_at_runtime_becomes_solid() {
+    // A page with no graphic in the map is not solid; route command 44 gives it a live sheet,
+    // which the occupancy checks already count, so it blocks the way unless pass-through is on.
+    let (mut event, mut actor) = walker(1, 1, vec![cmd(44, &[2])], 0);
+    event.pages[0].graphic_name = wolf_parsers::WolfString::new("");
+    event.pages[0].graphic_tile_id = -1;
+    actor.show_page(Some(0), event.pages.first());
+    assert!(!actor.is_solid(&event.pages[0]), "no graphic yet");
+    let mut host = TestHost::default();
+    let (m, t) = floor();
+    let tiles = MapCollision::new(&m, &t);
+    let context = context(&tiles, (8, 8));
+    actor.tick(&event.pages[0], &context, &mut host, true);
+    assert_eq!(actor.sprite_name(&event.pages[0]), "CharaChip/New.png");
+    assert!(actor.is_solid(&event.pages[0]), "the live sheet blocks");
+    actor.options |= page_options::PASS_THROUGH;
+    assert!(!actor.is_solid(&event.pages[0]), "pass-through on");
+
+    // The reverse: a page whose sheet a route blanked has no graphic left to block with.
+    let (event, mut actor) = walker(1, 1, Vec::new(), 0);
+    assert!(actor.is_solid(&event.pages[0]));
+    actor.sprite = Some(String::new());
+    assert!(!actor.is_solid(&event.pages[0]));
 }
 
 #[test]

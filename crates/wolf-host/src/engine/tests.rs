@@ -2741,6 +2741,66 @@ fn a_game_that_never_reads_the_mouse_leaves_the_tap_walk_alone() {
     assert!(host_taps(&mut host));
 }
 
+/// The tile the tap ring shows after a press at `(x, y)` of the logical screen.
+fn tapped_tile(host: &mut EngineHost, x: i32, y: i32) -> Option<(i32, i32)> {
+    host.input.mouse.x = x;
+    host.input.mouse.y = y;
+    host.input.mouse.left = true;
+    host.step();
+    let ring = host.tap_ring.take();
+    host.cancel_tap_to_walk();
+    host.input.mouse.left = false;
+    host.step();
+    let size = i32::try_from(host.tile_size).unwrap();
+    ring.map(|ring| {
+        let (cx, cy) = ring.center();
+        (cx.div_euclid(size), cy.div_euclid(size))
+    })
+}
+
+#[test]
+fn a_tap_walk_inverts_the_map_zoom_before_adding_the_camera() {
+    // Map zoom (command 281) scales the map about a center on the screen, so a point of the screen
+    // lies on the map at `center + (point - center) * 100 / percent`. At 200 % about (200, 150) the
+    // press at (300, 250) is on the map pixel (250, 200) of the screen's own frame.
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    run(&mut host, 30);
+    #[allow(clippy::cast_possible_truncation)]
+    let camera = (host.camera.x as i32, host.camera.y as i32);
+    let size = i32::try_from(host.tile_size).unwrap();
+    let tile_at = |x: i32, y: i32| {
+        (
+            (x + camera.0).div_euclid(size),
+            (y + camera.1).div_euclid(size),
+        )
+    };
+    assert_eq!(
+        tapped_tile(&mut host, 300, 250),
+        Some(tile_at(300, 250)),
+        "no zoom: the press is the screen pixel"
+    );
+    host.events.world.map_zoom = wolf_core::screen::MapZoom::from_raw_words([
+        200, 200, 150, 150, 200, 200, 0, 0, 200, 150, 200,
+    ]);
+    assert_eq!(host.events.world.map_zoom.percent(), 200);
+    run(&mut host, 1);
+    #[allow(clippy::cast_possible_truncation)]
+    let camera = (host.camera.x as i32, host.camera.y as i32);
+    let tile_at = |x: i32, y: i32| {
+        (
+            (x + camera.0).div_euclid(size),
+            (y + camera.1).div_euclid(size),
+        )
+    };
+    assert_eq!(
+        tapped_tile(&mut host, 300, 250),
+        Some(tile_at(250, 200)),
+        "200 % about (200, 150): half the distance from the center"
+    );
+    // The center itself stays where it is.
+    assert_eq!(tapped_tile(&mut host, 200, 150), Some(tile_at(200, 150)));
+}
+
 #[test]
 fn the_tap_walk_steps_aside_while_a_game_reads_the_mouse_and_returns_after_the_hold() {
     let mut host = mouse_reading_game();
@@ -3485,6 +3545,105 @@ fn the_map_zoom_does_not_scale_pictures() {
         assert_ne!(shown.get_pixel(9, 5), white, "{order:?} {id}: not enlarged");
         assert_ne!(shown.get_pixel(5, 9), white, "{order:?} {id}: not enlarged");
     }
+}
+
+/// The distinct colors of the presentation frame.
+fn distinct_colors(host: &EngineHost) -> std::collections::HashSet<[u8; 4]> {
+    let shown = host.presentation();
+    (0..shown.height)
+        .flat_map(|y| (0..shown.width).map(move |x| (x, y)))
+        .filter_map(|(x, y)| shown.get_pixel(x, y))
+        .map(|c| [c.r, c.g, c.b, c.a])
+        .collect()
+}
+
+#[test]
+fn system_variable_122_picks_the_map_zoom_filter() {
+    // A hero sheet whose frames are black on the left and white on the right, zoomed 300 %
+    // over a red clear color: nearest adds no color beyond the unzoomed scene's palette,
+    // bilinear adds blends at the edges.
+    let sheet = |_: ()| {
+        let pixels = (0..96 * 128)
+            .map(|i| {
+                if i % 32 < 16 {
+                    Color::BLACK
+                } else {
+                    Color::WHITE
+                }
+            })
+            .collect();
+        Texture::from_rgba(96, 128, pixels).unwrap()
+    };
+    let colors = |smooth: i32, percent: i32| {
+        let mut host = host_with_a_parallel_event();
+        host.clear_color = Color::RED;
+        host.player_texture = Some(sheet(()));
+        host.events
+            .world
+            .variables
+            .system
+            .insert(SYSTEM_MAP_ZOOM_SMOOTH, smooth);
+        host.events.world.map_zoom.change(160, 120, percent, 0);
+        host.step();
+        host.render();
+        distinct_colors(&host)
+    };
+    let baseline = colors(0, 100);
+    let nearest = colors(0, 300);
+    assert!(nearest.contains(&[0, 0, 0, 255]), "the hero is drawn");
+    assert!(
+        nearest.is_subset(&baseline),
+        "nearest blends nothing: {nearest:?} vs {baseline:?}"
+    );
+    assert!(
+        colors(1, 300).len() > nearest.len(),
+        "bilinear blends the hero's edges"
+    );
+}
+
+#[test]
+fn system_variable_123_marks_only_the_pictures_shown_while_it_is_set() {
+    use wolf_core::picture::{PictureAction, PictureCommand, PictureSource};
+    use wolf_core::system_info::SYSTEM_NEXT_PICTURE_NEAREST;
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    let show = |host: &mut EngineHost, id: i32, flag: i32| {
+        host.events
+            .world
+            .variables
+            .system
+            .insert(SYSTEM_NEXT_PICTURE_NEAREST, flag);
+        // The `Show` picture command (150) reads the variable as the interpreter does.
+        host.events.world.pictures.set_next_picture_nearest(
+            host.events
+                .world
+                .variables
+                .system_var(SYSTEM_NEXT_PICTURE_NEAREST)
+                != 0,
+        );
+        host.events.world.pictures.apply(PictureCommand {
+            ids: (id, id),
+            delay: 0,
+            action: PictureAction::Show {
+                source: PictureSource::Window {
+                    file: "<SQUARE>".to_owned(),
+                    width: 4,
+                    height: 4,
+                },
+                change: Default::default(),
+            },
+        });
+    };
+    let nearest =
+        |host: &EngineHost, id: i32| host.events.world.pictures.get(id).unwrap().nearest_scaling;
+    show(&mut host, 1, 0);
+    show(&mut host, 2, 1);
+    assert_eq!((nearest(&host, 1), nearest(&host, 2)), (false, true));
+    show(&mut host, 3, 0);
+    assert_eq!(
+        (nearest(&host, 1), nearest(&host, 2), nearest(&host, 3)),
+        (false, true, false),
+        "a later show neither changes shown pictures nor keeps the flag"
+    );
 }
 
 #[test]

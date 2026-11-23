@@ -3282,9 +3282,16 @@ fn scaled_draws_of_a_ragged_texture_equal_the_per_pixel_mapping() {
 /// A 2 x 1 black and white picture at 200 % on a 4 x 2 frame, drawn through a layer with the
 /// given filter, as its red channel row.
 fn stretched_row(bilinear: bool) -> Vec<u8> {
+    stretched_layer(bilinear, false).0
+}
+
+/// [`stretched_row`] with the picture shown while the next-picture-nearest setting was
+/// `nearest`, plus the filters of the quads the same layer emits for the GPU.
+fn stretched_layer(bilinear: bool, nearest: bool) -> (Vec<u8>, Vec<crate::gpu::Filter>) {
     let pixels = vec![Color::rgb(0, 0, 0), Color::rgb(255, 255, 255)];
     let images = textures(&[("bw.png", Texture::from_rgba(2, 1, pixels).unwrap())]);
     let mut pictures = Pictures::new();
+    pictures.set_next_picture_nearest(nearest);
     let change = PictureChange {
         zoom_width: Some(200),
         zoom_height: Some(200),
@@ -3305,16 +3312,41 @@ fn stretched_row(bilinear: bool) -> Vec<u8> {
         text_cache: None,
     };
     let mut fb = FrameBuffer::new(4, 2);
+    let mut list = crate::gpu::DrawList::new(Color::BLACK);
+    let mut keys = |_: &str, texture: &Texture| crate::gpu::TextureKey::of_texture(texture);
     for slot in PictureSlot::VER2_STACK {
         layer.draw(&mut fb, slot);
+        layer.gpu_quads(&mut list, slot, (4, 2), &mut keys);
     }
-    (0..4).map(|x| fb.get_pixel(x, 0).unwrap().r).collect()
+    let row = (0..4).map(|x| fb.get_pixel(x, 0).unwrap().r).collect();
+    let filters = list
+        .commands()
+        .iter()
+        .filter_map(|command| match command {
+            crate::gpu::Command::Quad(quad) => Some(quad.filter),
+            _ => None,
+        })
+        .collect();
+    (row, filters)
 }
 
 #[test]
 fn a_bilinear_layer_smooths_stretched_pictures_and_nearest_stays_exact() {
     assert_eq!(stretched_row(false), [0, 0, 255, 255]);
     assert_eq!(stretched_row(true), [0, 64, 191, 255]);
+}
+
+#[test]
+fn a_nearest_scaling_picture_stays_nearest_on_a_bilinear_layer() {
+    use crate::gpu::Filter;
+    let (row, filters) = stretched_layer(true, true);
+    assert_eq!(row, [0, 0, 255, 255]);
+    assert_eq!(filters, [Filter::Nearest]);
+    assert_eq!((row, filters), stretched_layer(false, false));
+    // Without the flag the same layer smooths, on the CPU and in the quad.
+    let (row, filters) = stretched_layer(true, false);
+    assert_eq!(row, [0, 64, 191, 255]);
+    assert_eq!(filters, [Filter::Bilinear]);
 }
 
 /// A `width` x `height` texture of varied colors and alphas: a transparent left margin, a
