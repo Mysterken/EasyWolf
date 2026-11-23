@@ -286,3 +286,63 @@ fn a_key_simulated_by_command_125_is_read_by_command_123_next_tick() {
     assert_eq!(skipped, []);
     assert!(!world.simulated_keys.is_held(DIK_Z));
 }
+
+#[test]
+fn the_runner_sums_the_anomalies_of_its_three_interpreters_and_drains_them() {
+    use wolf_core::parallel::ParallelPage;
+    use wolf_core::test_support::triggered_common_event;
+    // 0x23: a parallel common event that runs every tick, whatever its condition.
+    const ALWAYS: u8 = 0x23;
+    let missing = |out: i32| command(124, &[out, 0x1000, 999, 0]);
+
+    // A parallel common event: two reads of a map event that is not there.
+    let common = triggered_common_event(
+        1,
+        ALWAYS,
+        0,
+        0,
+        vec![missing(2_000_000), missing(2_000_001), command(180, &[1])],
+    );
+    let mut world = info_world();
+    world.metrics = Metrics::new(Rc::new(TestMetrics));
+    world.common_events = CommonEvents::new(&[common]);
+
+    // A parallel map event page: a picture wholly off the screen, hovered.
+    let page_commands = [
+        picture(&[0x20, 7, 0, 0, 0, 1, 255, -900, -900], "x"),
+        command(124, &[2_000_002, 0x4000, 7, 8]),
+        command(180, &[1]),
+    ];
+    let page = ParallelPage {
+        event_id: 5,
+        page: 0,
+        commands: &page_commands,
+    };
+
+    let mut runner = EventRunner::new();
+    // The main interpreter: one read of a map event that is not there.
+    runner.interpreter.start(SCOPE, &[missing(2_000_003)]);
+    runner.interpreter.resume(&NONE, &mut world);
+    runner.parallel.tick(&NONE, &mut world, SCOPE.map_id);
+    runner
+        .parallel_events
+        .tick(&[page], &NONE, &mut world, SCOPE.map_id);
+
+    let anomalies = runner.take_anomalies();
+    assert_eq!(
+        anomalies.get(BehaviorAnomaly::UnresolvedTarget),
+        3,
+        "{:?}",
+        anomalies.iter().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        anomalies.get(BehaviorAnomaly::OffscreenInteractivePicture),
+        1
+    );
+    assert_eq!(anomalies.total(), 4, "the sum over the three interpreters");
+    assert_eq!(
+        runner.take_anomalies().total(),
+        0,
+        "drained by the first call"
+    );
+}

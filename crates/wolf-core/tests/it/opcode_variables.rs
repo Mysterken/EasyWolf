@@ -251,7 +251,47 @@ fn a_source_two_that_names_no_string_variable_writes_the_error_text() {
         interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::Completed)
     );
-    assert_eq!(world.variables.string(0), "<<\"ERROR\">>");
+    assert_eq!(world.variables.string(0), "<<ERROR>>");
+}
+
+#[test]
+fn a_source_one_on_a_number_variable_writes_the_error_text_and_runs() {
+    // `[S0, 1, 1600023]` where 1600023 holds a number: the command is not skipped.
+    let (mut interpreter, mut world) = run(&[command(122, &[3_000_000, 1, 1_600_023])]);
+    world.variables.set_int(SCOPE, 1_600_023, 100);
+    world.variables.set_string(3_000_000, "old");
+    assert_eq!(
+        interpreter.resume(&NONE, &mut world),
+        Some(InterpreterSignal::Completed)
+    );
+    assert_eq!(world.variables.string(0), "<<ERROR>>");
+    assert!(interpreter.take_unsupported().is_empty());
+}
+
+#[test]
+fn a_destination_reading_operation_on_a_number_variable_runs_on_the_error_text() {
+    // `+=` (0x100) and Replace (0x900) read the destination first; a number variable reads
+    // as the error text, and what comes of it is stored by `atoi` (0).
+    for flags in [0x100, 0x900] {
+        let mut set = command(122, &[1_600_023, flags]);
+        set.str_args = vec![WolfString::new("5")];
+        let (mut interpreter, mut world) = run(&[set]);
+        world.variables.set_int(SCOPE, 1_600_023, 7);
+        assert_eq!(
+            interpreter.resume(&NONE, &mut world),
+            Some(InterpreterSignal::Completed),
+            "flags {flags:#x}"
+        );
+        assert!(
+            interpreter.take_unsupported().is_empty(),
+            "flags {flags:#x} must not skip"
+        );
+        assert_eq!(
+            world.variables.get_int(SCOPE, 1_600_023),
+            0,
+            "flags {flags:#x}"
+        );
+    }
 }
 
 #[test]
@@ -579,7 +619,7 @@ fn string_operations_copy_string_variables() {
         command(122, &[1_600_009, 1, 1_600_005]),
         command(122, &[1_600_008, 1, 9_900_033]),
         command(122, &[1_600_008, 0x101, 3_000_000]),
-        // A number is not read as a string: skipped.
+        // A number is not read as a string: it reads as the error text.
         command(122, &[1_600_007, 1, 2_000_000]),
     ];
     let mut world = world_with(vec![test_common_event(182, "msg", 0, 1, None, body)]);
@@ -597,8 +637,8 @@ fn string_operations_copy_string_variables() {
     let cself = world.common_selves.get(182).unwrap();
     assert_eq!(cself.string(9), "Wolfarl attacks");
     assert_eq!(cself.string(8), "BGM/Battle.mid!");
-    assert_eq!(cself.string(7), "");
-    assert_eq!(interpreter.take_unsupported().len(), 1);
+    assert_eq!(cself.string(7), "<<ERROR>>");
+    assert!(interpreter.take_unsupported().is_empty());
     // Remove All (CE 188 lines 236 / 237), again after each removal.
     let strip = |part: &str| EventCommand {
         str_args: vec![WolfString::new(part)],

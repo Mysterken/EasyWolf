@@ -66,7 +66,7 @@ pub(super) fn run_special(
 
 /// What Game.exe reads from a command 122 source "variable named by" when the
 /// variable it lands on is not a string one.
-pub(super) const STRING_SOURCE_ERROR: &str = "<<\"ERROR\">>";
+pub(super) const STRING_SOURCE_ERROR: &str = "<<ERROR>>";
 
 /// Command 122, `[dest, flags, ..]`. The low nibble of `flags` picks the source:
 ///
@@ -140,10 +140,10 @@ pub(super) fn apply_string_operation(
     // `+=`, Save to File, Remove All, Replace and the cuts by a string read
     // the destination first; the result is appended to it.
     let current = if reads_destination(operation) {
-        match scope.get_string(dest) {
-            Some(text) => text,
-            None => return false,
-        }
+        // A destination that is not a string variable reads as the error text.
+        scope
+            .get_string(dest)
+            .unwrap_or_else(|| STRING_SOURCE_ERROR.to_string())
     } else {
         String::new()
     };
@@ -242,10 +242,18 @@ fn string_source(
                 None,
             )
         }
-        0 => (literal_arg(command, scope, 0), None),
+        // A literal also reads its line breaks as `\n` (`\r\n` -> `\n`, a lone
+        // `\r` dropped), as the expander does.
+        0 => (
+            text_codes::normalize_line_breaks(&literal_arg(command, scope, 0)),
+            None,
+        ),
         1 => {
             let src = *command.int_args.get(2)?;
-            (scope.get_string(src)?, Some(src))
+            match scope.get_string(src) {
+                Some(text) => (text, Some(src)),
+                None => (STRING_SOURCE_ERROR.to_string(), None),
+            }
         }
         2 => {
             let src = *command.int_args.get(2)?;

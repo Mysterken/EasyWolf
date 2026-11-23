@@ -564,7 +564,7 @@ pub fn expand(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> Expand
 }
 
 /// `text` with `\r\n` read as `\n` and any other `\r` removed.
-fn normalize_line_breaks(text: &str) -> String {
+pub fn normalize_line_breaks(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "")
 }
 

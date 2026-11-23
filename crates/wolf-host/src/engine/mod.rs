@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use wolf_core::AnomalyCounters;
 use wolf_core::actor::{ROUTE_SKIP, route};
 use wolf_core::event::UNKNOWN_MAP_ID;
 use wolf_core::follower::FOLLOWER_COUNT;
@@ -688,6 +689,8 @@ pub struct EngineHost {
     /// Every command events skipped, in the order first met; each is also
     /// warned of once.
     pub skipped: Vec<UnsupportedCommand>,
+    /// The behavior anomalies counted since the last [`Self::take_anomalies`].
+    anomalies: AnomalyCounters,
     /// Every defect met so far, in the order recorded
     /// ([`Self::record_fault`]).
     pub faults: Vec<EngineFault>,
@@ -1067,6 +1070,7 @@ impl EngineHost {
             inline_images: InlineImages::new(),
             missing_images: HashSet::new(),
             skipped: Vec::new(),
+            anomalies: AnomalyCounters::default(),
             faults: Vec::new(),
             error_log_path: None,
             warn: Box::new(warn_to_stderr),
@@ -1373,6 +1377,8 @@ impl EngineHost {
             self.record_fault(FaultCategory::SkippedOpcode, message);
             self.skipped.push(command);
         }
+        let anomalies = self.events.take_anomalies();
+        self.anomalies.merge(&anomalies);
         for message in self.audio.take_errors() {
             self.record_fault(FaultCategory::MissingAudio, message);
         }

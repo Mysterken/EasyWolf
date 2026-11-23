@@ -30,7 +30,7 @@
 //! skips an opcode, meets an engine fault or fails a sweep; `--strict-static`
 //! also fails it on static errors.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -206,6 +206,8 @@ struct SweepSummary {
     panics: usize,
     operation_guards: usize,
     skipped_opcodes: usize,
+    /// Behavior anomalies by kind (informational: they fail nothing).
+    anomalies: BTreeMap<String, u64>,
     /// Issues of every other kind.
     other_faults: usize,
 }
@@ -217,6 +219,8 @@ struct ExploreSummary {
     choices_answered: usize,
     fps: f64,
     skipped_opcodes: usize,
+    /// Behavior anomalies by kind (informational: they fail nothing).
+    anomalies: BTreeMap<String, u64>,
     unique_faults: usize,
     backtracks: usize,
     /// The tool crashed (a panic or a signal).
@@ -282,6 +286,43 @@ impl GameReport {
         });
         sweep + explore
     }
+
+    /// The behavior anomalies of the sweep and the exploration, by kind.
+    fn anomalies(&self) -> BTreeMap<String, u64> {
+        let mut all = BTreeMap::new();
+        let stages = self
+            .sweep
+            .iter()
+            .map(|s| &s.anomalies)
+            .chain(self.explore.iter().map(|e| &e.anomalies));
+        for stage in stages {
+            for (name, count) in stage {
+                let slot: &mut u64 = all.entry(name.clone()).or_insert(0);
+                *slot = slot.saturating_add(*count);
+            }
+        }
+        all
+    }
+}
+
+/// `Kind=n, Kind=n` for a printed line.
+fn format_anomalies(map: &BTreeMap<String, u64>) -> String {
+    map.iter()
+        .map(|(name, count)| format!("{name}={count}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The behavior anomalies of every game with any, one line each; empty when none.
+fn render_anomalies(reports: &[GameReport]) -> String {
+    reports
+        .iter()
+        .filter_map(|report| {
+            let anomalies = report.anomalies();
+            (!anomalies.is_empty())
+                .then(|| format!("  {}: {}\n", report.title, format_anomalies(&anomalies)))
+        })
+        .collect()
 }
 
 fn number(value: &Value, key: &str) -> u64 {
@@ -290,6 +331,20 @@ fn number(value: &Value, key: &str) -> u64 {
 
 fn count(value: &Value, key: &str) -> usize {
     usize::try_from(number(value, key)).unwrap_or(usize::MAX)
+}
+
+/// The `anomalies` object of a tool's report: kind name to count.
+fn anomalies_of(report: &Value) -> BTreeMap<String, u64> {
+    report
+        .get("anomalies")
+        .and_then(Value::as_object)
+        .map(|object| {
+            object
+                .iter()
+                .filter_map(|(name, count)| Some((name.clone(), count.as_u64()?)))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The summary of `audit_game_static`'s report.
@@ -327,6 +382,7 @@ fn summarize_sweep(report: &Value) -> SweepSummary {
     let mut summary = SweepSummary {
         maps_swept: count(report, "maps_swept"),
         maps_failed: count(report, "maps_failed"),
+        anomalies: anomalies_of(report),
         ..SweepSummary::default()
     };
     let results = report
@@ -357,6 +413,7 @@ fn summarize_explore(report: &Value) -> ExploreSummary {
         choices_answered: count(report, "choices_answered"),
         fps: report.get("fps").and_then(Value::as_f64).unwrap_or(0.0),
         skipped_opcodes: count(report, "skipped_opcodes"),
+        anomalies: anomalies_of(report),
         unique_faults: count(report, "unique_faults"),
         backtracks: count(report, "backtracks"),
         crashed: false,
@@ -760,6 +817,22 @@ fn render_markdown(reports: &[GameReport]) -> String {
             report.status.label(),
         );
     }
+    let anomalies: Vec<(&GameReport, BTreeMap<String, u64>)> = reports
+        .iter()
+        .map(|report| (report, report.anomalies()))
+        .filter(|(_, anomalies)| !anomalies.is_empty())
+        .collect();
+    if !anomalies.is_empty() {
+        out.push_str("\n## Behavior anomalies\n\n");
+        for (report, counts) in &anomalies {
+            let _ = writeln!(
+                out,
+                "- **{}**: {}",
+                escape_cell(&report.title),
+                format_anomalies(counts)
+            );
+        }
+    }
     let notable: Vec<&GameReport> = reports
         .iter()
         .filter(|report| !report.reasons.is_empty() || !report.warnings.is_empty())
@@ -954,6 +1027,10 @@ fn main() -> ExitCode {
     let _ = std::fs::remove_dir_all(&work);
 
     println!("\n{}", render_table(&reports));
+    let anomalies = render_anomalies(&reports);
+    if !anomalies.is_empty() {
+        println!("\nbehavior anomalies (informational):\n{anomalies}");
+    }
     let failed = reports.iter().filter(|r| r.status == Status::Fail).count();
     let skipped = reports.iter().filter(|r| r.status == Status::Skip).count();
     println!(

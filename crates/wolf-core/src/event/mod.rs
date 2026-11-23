@@ -27,7 +27,7 @@ use crate::input::{
     DirectionRepeat, DirectionState, HeldFrames, InputSnapshot, RepeatSettings, WaitCodes,
 };
 use crate::interpreter::{
-    ChoicePrompt, ControlInput, EventInterpreter, EventWorld, InterpreterSignal,
+    AnomalyCounters, ChoicePrompt, ControlInput, EventInterpreter, EventWorld, InterpreterSignal,
     MAX_COMMANDS_PER_RESUME, RouteResume, UnsupportedCommand,
 };
 use crate::key_input::BasicKeyReads;
@@ -539,6 +539,15 @@ impl EventRunner {
         skipped.extend(self.parallel_events.take_unsupported());
         skipped.extend(self.parallel.take_unsupported());
         skipped
+    }
+
+    /// The behavior anomalies counted since the last call, summed over the main
+    /// event and the parallel map and common events.
+    pub fn take_anomalies(&mut self) -> AnomalyCounters {
+        let mut all = self.interpreter.take_anomalies();
+        all.merge(&self.parallel_events.take_anomalies());
+        all.merge(&self.parallel.take_anomalies());
+        all
     }
 
     /// The page `event` currently shows, if any.

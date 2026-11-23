@@ -881,9 +881,11 @@ fn write_picture(
     out.angle = look.angle;
     out.angle_start = look.angle;
     out.set_rgb_color(look.color);
-    // The `0x7D` `Picture::Show` tests `frames_remaining > 0`: idle is 0 there.
+    // The `0x7D` `Picture::Show` tests `frames_remaining > 0`: any value up to 0 is idle
+    // there. A saved idle picture holds -1 (the template's 0 for one the base lacks), which
+    // stays; only a picture that was counting down is put at rest, at 0.
     out.frames_remaining = if layout == StateLayout::Version200 {
-        0
+        template.frames_remaining.min(0)
     } else {
         IDLE_FRAMES
     };
@@ -1425,6 +1427,25 @@ mod tests {
         let reread = NativeStream::parse(&stream.write(), layout).unwrap();
         assert_eq!(reread.pictures.len(), 1);
         assert_eq!(reread.pictures[0].transform, 0);
+    }
+
+    /// A loaded `0x7D` picture written again is the base's record: an idle picture holds
+    /// -1 in `frames_remaining` (`raw_7d_rest[28..32]`), which the writer used to turn
+    /// into 0. One that was counting down is put at rest, at 0.
+    #[test]
+    fn an_idle_0x7d_picture_written_again_keeps_its_frames_remaining() {
+        use crate::save::NativePicture;
+        let encoding = WolfEncoding::ShiftJis;
+        let layout = StateLayout::Version200;
+        let mut base = owner_template(layout).unwrap();
+        base.frames_remaining = IDLE_FRAMES;
+        let restored = NativePicture::from_stream(&base, encoding).restored();
+        let written = write_picture(&restored, &base, layout, Text(encoding));
+        assert_eq!(written, base);
+        assert_eq!(written.record(layout), base.record(layout));
+        base.frames_remaining = 12;
+        let moving = write_picture(&restored, &base, layout, Text(encoding));
+        assert_eq!(moving.frames_remaining, 0);
     }
 
     /// Blend and anchor survive a patch and a reread in every picture layout
