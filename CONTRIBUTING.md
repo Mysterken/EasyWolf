@@ -86,7 +86,7 @@ The tests form a pyramid, and the tier of a test decides what data it may read:
 | :--- | :--- | :--- | :--- |
 | 1. Game-agnostic | Data the test builds in memory, and the synthetic projects under `crates/wolf-parsers/tests/fixtures/` | `just check` (and every pull request) | none; it passes with `EASYWOLF_FIXTURES=/nonexistent` |
 | 2. Official samples | The two official sample games, frozen read-only in `.targets/fixtures/sample_ja` (WOLF RPG Editor 3.736, Japanese) and `sample_en` (3.691, English) | `just setup-samples && just test-samples` | none once the samples are installed; without them these tests skip and count as passed under `just check` |
-| 3. Private corpus | Commercial and community games, the editor's encryption packs, saves a real `Game.exe` wrote | `just test-corpus-suite`, from the private `the private notes` repository | none; a missing fixture fails |
+| 3. Private corpus | Commercial and community games, the editor's encryption packs, saves a real `Game.exe` wrote | `just test-corpus-suite`, from a separate private corpus repository | none; a missing fixture fails |
 
 `just check` is Tier 1 and runs out of the box on a clean checkout: it reads no game and downloads
 nothing. `just setup-samples` downloads each official archive once from its pinned release URL (the
