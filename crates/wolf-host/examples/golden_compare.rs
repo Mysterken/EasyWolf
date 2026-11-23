@@ -19,7 +19,10 @@
 //!
 //! Without `--target` all four reference games run. A target whose `.targets/`
 //! folder, goldens or script is missing is skipped, so the recipe passes on a
-//! checkout without the games. Exits 1 if a checkpoint cannot be compared (no golden frame, frames
+//! checkout without the games. A script `<name>.toml` is looked up in
+//! `tools/golden_capture/scripts/` (the `sample*.toml` ones and `typography_calibration.toml`), then in
+//! the private scripts folder beside the checkout (the other games' scripts), or the folder
+//! `EASYWOLF_PRIVATE_SCRIPTS_DIR` names. Exits 1 if a checkpoint cannot be compared (no golden frame, frames
 //! of different sizes), the state oracle finds a mismatch, `--against` finds a regression, or
 //! with `--strict` any checkpoint fails.
 //!
@@ -136,7 +139,35 @@ use golden_support::{
 };
 
 const TARGETS_DIR: &str = ".targets";
+/// The capture scripts shipped in this repository (`sample*.toml`, `typography_calibration.toml`).
 const SCRIPTS_DIR: &str = "tools/golden_capture/scripts";
+/// Where the scripts of the other reference games live, beside this checkout (looked up after [`SCRIPTS_DIR`]).
+const PRIVATE_SCRIPTS_DIR: &str = "golden_scripts";
+/// Names another folder to look in instead of [`PRIVATE_SCRIPTS_DIR`].
+const PRIVATE_SCRIPTS_ENV: &str = "EASYWOLF_PRIVATE_SCRIPTS_DIR";
+
+/// The folders a script is looked up in, in order: the public one, then the private one
+/// (`EASYWOLF_PRIVATE_SCRIPTS_DIR` when set and not empty, else [`PRIVATE_SCRIPTS_DIR`]).
+fn script_dirs() -> Vec<PathBuf> {
+    let private = std::env::var_os(PRIVATE_SCRIPTS_ENV)
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(|| PathBuf::from(PRIVATE_SCRIPTS_DIR), PathBuf::from);
+    vec![PathBuf::from(SCRIPTS_DIR), private]
+}
+
+/// The first `<name>.toml` that exists in `dirs`; when none does, the path in the first folder, so an error
+/// names the public location.
+fn find_script(dirs: &[PathBuf], name: &str) -> PathBuf {
+    let file = format!("{name}.toml");
+    dirs.iter()
+        .map(|dir| dir.join(&file))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| {
+            dirs.first()
+                .map_or_else(|| PathBuf::from(&file), |dir| dir.join(&file))
+        })
+}
+
 /// Reference games: the alias and the `.targets/` folder.
 const TARGETS: [(&str, &str); 4] = [
     ("sample", "wolf_game"),
@@ -1295,11 +1326,11 @@ fn saved_facing_key(save: &SaveGolden) -> Step<&'static str> {
 
 /// The script a catalog checkpoint takes its timing from: the game's `<alias>_load.toml`, else its `<alias>.toml`,
 /// else the defaults.
-fn save_golden_base(save: &SaveGolden, scripts: &Path) -> Step<Script> {
+fn save_golden_base(save: &SaveGolden, scripts: &[PathBuf]) -> Step<Script> {
     game_alias(&save.folder)
         .into_iter()
         .flat_map(|alias| [format!("{alias}_load"), alias.to_owned()])
-        .map(|name| scripts.join(format!("{name}.toml")))
+        .map(|name| find_script(scripts, &name))
         .find_map(|path| {
             let text = std::fs::read_to_string(&path).ok()?;
             Some(parse_script(&text).map_err(|why| format!("{}: {why}", path.display())))
@@ -1351,7 +1382,7 @@ fn save_action_ops(save: &SaveGolden, action: SaveAction, hold: u32) -> Step<Vec
 /// suffix asks for ([`SaveAction`]), one checkpoint.
 /// The timing keys (`native_ups`, grab times, key release latency), the first wait and the tap hold are
 /// the game's own: those of its `<alias>_load.toml`, else of its `<alias>.toml`, else the defaults.
-fn save_golden_script(save: &SaveGolden, scripts: &Path) -> Step<Script> {
+fn save_golden_script(save: &SaveGolden, scripts: &[PathBuf]) -> Step<Script> {
     let base = save_golden_base(save, scripts)?;
     let boot = base.steps.iter().find_map(|op| match op {
         Op::Wait(ms) => Some(*ms),
@@ -1506,7 +1537,7 @@ fn action_plan(
 /// The plan the native capture plays for a catalog checkpoint. The load is awaited in the frames, not slept:
 /// the title, the slot list and the map load each have their own wait; the keys, their hold and the action of the
 /// checkpoint's name are those of [`save_golden_script`], the replay of the same checkpoint.
-fn save_golden_plan(save: &SaveGolden, scripts: &Path) -> Step<Vec<PlanStep>> {
+fn save_golden_plan(save: &SaveGolden, scripts: &[PathBuf]) -> Step<Vec<PlanStep>> {
     let base = save_golden_base(save, scripts)?;
     let hold = save_golden_hold(&base);
     let action = SaveAction::of(&save.name);
@@ -1542,7 +1573,7 @@ fn save_golden_plan(save: &SaveGolden, scripts: &Path) -> Step<Vec<PlanStep>> {
 
 /// The plan of `save` as one line of JSON: `{"target", "checkpoint", "steps"}`, the file the native capture
 /// reads (`--rust-plan`). `target` is the game's alias (`sample`, `v300_utf8`), else its folder.
-fn save_golden_plan_json(save: &SaveGolden, scripts: &Path) -> Step<String> {
+fn save_golden_plan_json(save: &SaveGolden, scripts: &[PathBuf]) -> Step<String> {
     let steps: Vec<String> = save_golden_plan(save, scripts)?
         .iter()
         .map(PlanStep::json)
@@ -3366,10 +3397,19 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
     let (script, script_label) = match (&options.script, &save) {
         (Some(path), _) => (None, path.clone()),
         (None, Some(save)) => (
-            Some(save_golden_script(save, Path::new(SCRIPTS_DIR))?),
+            Some(save_golden_script(save, &script_dirs())?),
             save.dir.clone(),
         ),
-        (None, None) => (None, Path::new(SCRIPTS_DIR).join(format!("{alias}.toml"))),
+        (None, None) => {
+            let path = find_script(&script_dirs(), alias);
+            if !path.is_file() {
+                return Ok(TargetRun::Skipped(format!(
+                    "{} not found (private scripts: {PRIVATE_SCRIPTS_DIR} or ${PRIVATE_SCRIPTS_ENV})",
+                    path.display()
+                )));
+            }
+            (None, path)
+        }
     };
     let script = match script {
         Some(script) => script,
@@ -3979,7 +4019,7 @@ fn print_plans(options: &Options) -> ExitCode {
         let mut path = options
             .script
             .clone()
-            .unwrap_or_else(|| Path::new(SCRIPTS_DIR).join(format!("{alias}.toml")));
+            .unwrap_or_else(|| find_script(&script_dirs(), alias));
         let save = match target_folder(alias) {
             Some(_) => Ok(None),
             None => find_save_golden(Path::new(TARGETS_DIR), alias),
@@ -3988,7 +4028,7 @@ fn print_plans(options: &Options) -> ExitCode {
             (Err(why), _) => Err(why),
             (Ok(Some(save)), None) => {
                 path = save.dir.clone();
-                save_golden_script(&save, Path::new(SCRIPTS_DIR))
+                save_golden_script(&save, &script_dirs())
             }
             _ => std::fs::read_to_string(&path)
                 .map_err(|error| error.to_string())
@@ -4017,7 +4057,7 @@ fn emit_plans(options: &Options) -> ExitCode {
     for alias in &options.targets {
         let plan = find_save_golden(Path::new(TARGETS_DIR), alias).and_then(|found| {
             let save = found.ok_or_else(|| "not a checkpoint of any catalog".to_owned())?;
-            save_golden_plan_json(&save, Path::new(SCRIPTS_DIR))
+            save_golden_plan_json(&save, &script_dirs())
         });
         match plan {
             Ok(json) => println!("{json}"),
@@ -4875,9 +4915,7 @@ mod tests {
 
     #[test]
     fn a_checkpoint_script_takes_the_load_path_with_its_games_timing() {
-        let scripts = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join(SCRIPTS_DIR);
+        let scripts = scripts_dir();
         let save = |folder: &str| SaveGolden {
             name: "a_static".to_owned(),
             folder: folder.to_owned(),
@@ -4899,24 +4937,73 @@ mod tests {
         assert_eq!((sample.seed_save, sample.goldens_dir), (None, None));
         // The timing keys are the game's: sample_load's 45 updates per second, the UTF-8 3.x game's key release latency
         // and its longer wait for the title.
-        let sample_load =
-            parse_script(&std::fs::read_to_string(scripts.join("sample_load.toml")).unwrap())
-                .unwrap();
+        let sample_load = shipped_script("sample_load");
         assert_eq!(sample.ups_milli, sample_load.ups_milli);
-        let v300_utf8 = save_golden_script(&save("v300_utf8"), &scripts).unwrap();
-        assert_eq!(v300_utf8.release_latency_ticks, 0);
-        assert_eq!(v300_utf8.steps[0], Op::Wait(9000));
+        // Its script is not shipped here (it lives in the private scripts folder): checked when found.
+        if read_script("v300_utf8_load").is_some() {
+            let v300_utf8 = save_golden_script(&save("v300_utf8"), &scripts).unwrap();
+            assert_eq!(v300_utf8.release_latency_ticks, 0);
+            assert_eq!(v300_utf8.steps[0], Op::Wait(9000));
+        }
         // A folder no script knows runs on the defaults.
         let other = save_golden_script(&save("unscripted"), &scripts).unwrap();
         assert_eq!(other.steps[0], Op::Wait(SAVE_GOLDEN_BOOT_MS));
         assert_eq!(other.ups_milli, 60_000);
     }
 
-    /// The scripts folder of the checkout, which every game's timing keys come from.
-    fn scripts_dir() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join(SCRIPTS_DIR)
+    /// The folders of the capture scripts, which every game's timing keys come from: the checkout's own, then the
+    /// local one (`EASYWOLF_PRIVATE_SCRIPTS_DIR`, else a local folder), which may be absent.
+    fn scripts_dir() -> Vec<PathBuf> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let private = std::env::var_os(PRIVATE_SCRIPTS_ENV)
+            .filter(|dir| !dir.is_empty())
+            .map_or_else(|| root.join(PRIVATE_SCRIPTS_DIR), PathBuf::from);
+        vec![root.join(SCRIPTS_DIR), private]
+    }
+
+    /// The script `name` if one of the folders holds it: the private scripts are not in a public checkout, and
+    /// the tests that read them check what they can and skip the rest.
+    fn read_script(name: &str) -> Option<Script> {
+        let text = std::fs::read_to_string(find_script(&scripts_dir(), name)).ok()?;
+        Some(parse_script(&text).unwrap())
+    }
+
+    /// A script this repository ships (`sample*.toml`).
+    fn shipped_script(name: &str) -> Script {
+        read_script(name).unwrap_or_else(|| panic!("{name}.toml is shipped in {SCRIPTS_DIR}"))
+    }
+
+    #[test]
+    fn a_script_is_looked_up_in_the_public_folder_then_the_private_one() {
+        let scratch = Scratch::new("script_lookup");
+        let (public, private) = (scratch.0.join("public"), scratch.0.join("private"));
+        std::fs::create_dir_all(&public).unwrap();
+        std::fs::create_dir_all(&private).unwrap();
+        std::fs::write(public.join("both.toml"), "# public").unwrap();
+        std::fs::write(private.join("both.toml"), "# private").unwrap();
+        std::fs::write(private.join("only_private.toml"), "").unwrap();
+        let dirs = [public.clone(), private.clone()];
+        assert_eq!(find_script(&dirs, "both"), public.join("both.toml"));
+        assert_eq!(
+            find_script(&dirs, "only_private"),
+            private.join("only_private.toml")
+        );
+        // A script found nowhere is named in the first (public) folder.
+        assert_eq!(find_script(&dirs, "absent"), public.join("absent.toml"));
+        assert_eq!(find_script(&[], "absent"), PathBuf::from("absent.toml"));
+        // A catalog game takes its timing from the private script when only that one exists.
+        let save = catalog_save("v300_utf8", "a_static");
+        std::fs::write(
+            private.join("v300_utf8_load.toml"),
+            "tap_hold_ms = 77\n[[step]]\nwait_ms = 1234\n[[step]]\ntap = \"z\"\n",
+        )
+        .unwrap();
+        let script = save_golden_script(&save, &dirs).unwrap();
+        assert_eq!(script.steps[0], Op::Wait(1234));
+        assert_eq!(script.steps[1], Op::Tap("z".to_owned(), 77));
+        // Without it the defaults apply.
+        let none = save_golden_script(&save, &[public]).unwrap();
+        assert_eq!(none.steps[0], Op::Wait(SAVE_GOLDEN_BOOT_MS));
     }
 
     fn catalog_save(folder: &str, name: &str) -> SaveGolden {
@@ -5162,9 +5249,7 @@ mod tests {
 
     #[test]
     fn a_talk_or_menu_checkpoint_presses_its_key_and_waits_before_the_checkpoint() {
-        let scripts = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join(SCRIPTS_DIR);
+        let scripts = scripts_dir();
         let script = |name: &str| {
             let save = SaveGolden {
                 name: name.to_owned(),
@@ -5229,11 +5314,11 @@ mod tests {
             // The same four checkpoints up to the transfer, then one after each of five `z` presses and a `down`.
             ("v300_utf8_load_z", 10),
         ] {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../..")
-                .join(SCRIPTS_DIR)
-                .join(format!("{alias}.toml"));
-            let script = script_of(&std::fs::read_to_string(&path).unwrap());
+            // Only the sample's scripts are shipped; the others are read from the private folder when it is there.
+            let Some(script) = read_script(alias) else {
+                assert_ne!(alias, "sample_load", "sample_load.toml is shipped");
+                continue;
+            };
             assert_eq!(script.seed_save.as_deref(), Some("load_seed"), "{alias}");
             // The `z` script keeps its goldens apart from v300_utf8_load's.
             let goldens = if alias == "v300_utf8_load_z" {
@@ -5254,14 +5339,12 @@ mod tests {
     #[test]
     fn the_engine_seed_scripts_are_the_load_scripts_from_another_seed() {
         for alias in ["sample_load", "v3_load", "v300_utf8_load"] {
-            let read = |name: &str| {
-                let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../..")
-                    .join(SCRIPTS_DIR)
-                    .join(format!("{name}.toml"));
-                script_of(&std::fs::read_to_string(&path).unwrap())
+            let (Some(base), Some(engine)) =
+                (read_script(alias), read_script(&format!("{alias}_eng")))
+            else {
+                assert_ne!(alias, "sample_load", "sample_load.toml is shipped");
+                continue;
             };
-            let (base, engine) = (read(alias), read(&format!("{alias}_eng")));
             assert_eq!(engine.seed_save.as_deref(), Some("seeds_engine"), "{alias}");
             assert_eq!(
                 engine.goldens_dir.as_deref(),
@@ -5280,15 +5363,13 @@ mod tests {
 
     #[test]
     fn the_transfer_seed_scripts_land_on_another_map_from_their_own_seed() {
-        let read = |name: &str| {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../..")
-                .join(SCRIPTS_DIR)
-                .join(format!("{name}.toml"));
-            script_of(&std::fs::read_to_string(&path).unwrap())
-        };
         for alias in ["sample_load", "v3_load", "v300_utf8_load"] {
-            let (base, xfer) = (read(alias), read(&format!("{alias}_xfer")));
+            let (Some(base), Some(xfer)) =
+                (read_script(alias), read_script(&format!("{alias}_xfer")))
+            else {
+                assert_ne!(alias, "sample_load", "sample_load.toml is shipped");
+                continue;
+            };
             assert_eq!(xfer.seed_save.as_deref(), Some("seeds_xfer"), "{alias}");
             assert_eq!(
                 xfer.goldens_dir.as_deref(),
