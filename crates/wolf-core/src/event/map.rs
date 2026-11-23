@@ -445,6 +445,9 @@ impl EventRunner {
             self.world.map_zoom.center(),
             self.world.map_zoom.percent(),
         );
+        self.world
+            .screen_scroll
+            .set_space(scroll_space(followed, screen, map_size, self.map_loop));
         let placed = self.world.screen_scroll.has_placed();
         let scrolled = self.world.screen_scroll.camera(followed);
         // A position the camera variables wrote was clamped when written (its own limits).
@@ -478,5 +481,27 @@ impl EventRunner {
         for write in self.world.variables.take_camera_writes() {
             self.world.screen_scroll.place_camera(write);
         }
+    }
+}
+
+/// What the screen scroll is bounded by: the map and nominal view in pixels, the axes that wrap,
+/// and the hero-following camera it shifts from (rounded to the pixel).
+fn scroll_space(
+    followed: (f32, f32),
+    view: (i32, i32),
+    map: (i32, i32),
+    loops: (bool, bool),
+) -> ScrollSpace {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a float to int `as` saturates, which is the intended rounding of the camera"
+    )]
+    let followed = (followed.0.round() as i32, followed.1.round() as i32);
+    ScrollSpace {
+        view,
+        map,
+        loops,
+        followed,
     }
 }

@@ -10,11 +10,8 @@ pub(super) fn step_flow_control(
     world: &mut EventWorld,
 ) -> Step {
     let command = cx.command;
-    // The Pro skip marker inside a common event of the Main Event interpreter ends that whole
-    // call stack (`GamePro.exe` sets its main-abort flag and the Main Event tick unwinds every
-    // frame), so a skip-recovery autorun common event starts at once. Elsewhere it does nothing.
-    if command.command_type == OPCODE_PRO_SKIP_MARKER && !cx.parallel && cx.common_event.is_some() {
-        return Step::Ended(InterpreterSignal::Completed);
+    if command.command_type == OPCODE_PRO_SKIP_MARKER {
+        return pro_skip_marker(cx, event, world);
     }
     let supported = match command.command_type {
         OPCODE_WAIT => {
@@ -49,6 +46,24 @@ pub(super) fn step_flow_control(
         _ => jump(cx, event, world),
     };
     Step::Ran(supported)
+}
+
+/// The Pro skip marker (1002) sets `GamePro.exe`'s main-abort flag while the Main Event
+/// interpreter has a common event in its call stack; the Main Event tick then unwinds every
+/// frame, so a skip-recovery autorun common event starts at once. The Main Event's own marker
+/// ends its call stack here; a parallel interpreter's marker (a parallel common event) only
+/// raises the flag and goes on. With no common event to unwind it does nothing.
+fn pro_skip_marker(cx: &Cmd<'_>, event: &RunningEvent, world: &mut EventWorld) -> Step {
+    if cx.parallel {
+        world.abort_main_event |= world.main_event_in_common;
+    } else if event
+        .frames
+        .iter()
+        .any(|frame| frame.common_event.is_some())
+    {
+        return Step::Ended(InterpreterSignal::Completed);
+    }
+    Step::Ran(true)
 }
 
 /// The calls: past the call stack's depth or to a name no common event has, nothing (understood,

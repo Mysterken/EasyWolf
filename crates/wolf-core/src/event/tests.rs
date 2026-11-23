@@ -3801,6 +3801,31 @@ fn the_screen_scroll_is_clamped_to_the_map() {
     assert_eq!(camera_after((false, false), (0, -80), (20, 15)).1, -80);
 }
 
+/// The scroll keeps its own offset on the map too (not only the camera it is drawn at), so a
+/// return to the hero after a scroll far past the edge does not first walk back over the excess.
+#[test]
+fn the_screen_scroll_offset_is_bounded_by_the_map_once_the_runner_knows_it() {
+    use crate::screen::SCROLL_INSTANT;
+    let tiles = vec![0; 20 * 17];
+    let mut runner = runner_with(&[]);
+    runner.tile_size = 16;
+    runner.world.variables.system.insert(116, 320);
+    runner.world.variables.system.insert(117, 240);
+    let (small, tileset) = (map(20, 17, &[&tiles]), tileset(&[]));
+    let world = MapCollision::new(&small, &tileset);
+    let mut player = Player::new(10, 8);
+    let none = held(None, false);
+    runner.tick(&mut player, &none, &[], &world);
+    // The camera sits at y = 16 of 32 spare pixels: shifts live in [-16, 16].
+    runner
+        .world
+        .screen_scroll
+        .scroll_by(0, -800, SCROLL_INSTANT);
+    assert_eq!(runner.world.screen_scroll.offset(), (0, -16));
+    runner.world.screen_scroll.scroll_by(0, 800, SCROLL_INSTANT);
+    assert_eq!(runner.world.screen_scroll.offset(), (0, 16));
+}
+
 #[test]
 fn a_locked_camera_follows_the_camera_variables_a_loop_writes() {
     let (mut runner, big, tileset) = big_map_runner();
@@ -4902,6 +4927,76 @@ fn a_follower_is_transferred_and_read_back_on_the_current_map() {
     assert_ne!(v(0), -1, "not the missing character");
 }
 
+/// Runs `commands` as an autorun event 11 on the floor map and returns the value of variable
+/// `2_000_000 + n` for each `n` after `ticks` ticks.
+fn run_reads(commands: Vec<EventCommand>, ticks: usize, count: u32) -> Vec<i32> {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let events = [
+        visible(test_event(10, 1, 1, 0, Vec::new())),
+        visible(test_event(11, 2, 2, TRIGGER_AUTORUN, commands)),
+    ];
+    let mut runner = runner_with(&[]);
+    runner.reset_actors(&events);
+    let mut player = Player::new(4, 4);
+    for _ in 0..ticks {
+        runner.tick(&mut player, &held(None, false), &events, &world);
+    }
+    let scope = trigger_scope(runner.map_id);
+    (0..count)
+        .map(|n| {
+            runner
+                .world
+                .variables
+                .get_int(scope, 2_000_000 + i32::try_from(n).unwrap())
+        })
+        .collect()
+}
+
+/// `124` reads of `fields` of `character` into variables from `first`.
+fn character_reads(character: i32, fields: &[i32], first: i32) -> Vec<EventCommand> {
+    (first..)
+        .zip(fields)
+        .map(|(dest, &field)| command(124, &[2_000_000 + dest, 0x1000, character, field]))
+        .collect()
+}
+
+#[test]
+fn a_follower_transfer_is_read_by_the_next_command_in_the_same_script() {
+    // Command 130 then 124 with no wait between (a battle script moving a party member and
+    // reading her screen position): the reads match those taken a frame later.
+    let fields = [0, 1, 6, 7];
+    let mut commands = vec![command(130, &[-4, 8, 7, 99, 0])];
+    commands.extend(character_reads(-4, &fields, 0));
+    commands.push(command(180, &[1]));
+    commands.extend(character_reads(-4, &fields, 4));
+    // Held here, so the autorun page does not start over and read the new state again.
+    commands.push(command(180, &[600]));
+    let reads = run_reads(commands, 4, 8);
+    assert_eq!(reads[..2], [8, 7], "the new tile at once");
+    assert_eq!(reads[..4], reads[4..], "as the next frame reads it");
+}
+
+#[test]
+fn a_map_event_transfer_is_read_by_the_next_command_in_the_same_script() {
+    let fields = [0, 1, 6, 7];
+    let mut commands = vec![command(130, &[10, 9, 6, 0, 1])];
+    commands.extend(character_reads(10, &fields, 0));
+    // The event's own character variables, `9100000 + 10 * event + field`.
+    commands.push(command(121, &[2_000_004, 9_100_100, 0, 0]));
+    commands.push(command(121, &[2_000_005, 9_100_102, 0, 0]));
+    commands.push(command(121, &[2_000_006, 9_100_103, 0, 0]));
+    commands.push(command(180, &[1]));
+    commands.extend(character_reads(10, &fields, 7));
+    // Held here, so the autorun page does not start over and read the new state again.
+    commands.push(command(180, &[600]));
+    let reads = run_reads(commands, 4, 11);
+    // Half tile (9, 6) is on tile (4, 3).
+    assert_eq!(reads[..2], [4, 3], "the new tile at once");
+    assert_eq!(reads[4..7], [4, 9, 6], "the event variables follow");
+    assert_eq!(reads[..4], reads[7..], "as the next frame reads it");
+}
+
 #[test]
 fn a_follower_transfer_out_of_range_is_ignored() {
     let (map, tileset) = floor();
@@ -5559,4 +5654,118 @@ fn a_hero_with_walk_animation_off_walks_a_route_on_its_neutral_column() {
 #[test]
 fn a_hero_walks_a_route_through_its_walk_cycle_by_default() {
     assert!(walk_columns(&[], 3).iter().any(|&column| column != 2));
+}
+
+// ---- Pro skip marker (1002) -------------------------------------------------
+
+/// Common events for the skip marker tests, their ID the list index: 0 waits (the Main Event's
+/// call), 1 is a parallel one that runs `1002` once, 2 is the autorun skip-recovery one.
+fn skip_marker_runner() -> EventRunner {
+    let waiter = test_common_event(0, "Waiter", 0, 0, None, vec![command(180, &[600])]);
+    // Runs while V[9] == 0: the marker, then V[8] = 1 (starts the recovery), V[9] = 1.
+    let skipper = triggered_common_event(
+        1,
+        0x23,
+        2_000_009,
+        0,
+        vec![
+            command(1002, &[]),
+            command(121, &[2_000_008, 1, 0, 0]),
+            command(121, &[2_000_009, 1, 0, 0]),
+        ],
+    );
+    // Autorun while V[8] == 1: V[7] = 1, V[8] = 0.
+    let recovery = triggered_common_event(
+        2,
+        0x21,
+        2_000_008,
+        1,
+        vec![
+            command(121, &[2_000_007, 1, 0, 0]),
+            command(121, &[2_000_008, 0, 0, 0]),
+        ],
+    );
+    runner_with(&[waiter, skipper, recovery])
+}
+
+#[test]
+fn a_parallel_skip_marker_unwinds_the_main_events_common_event() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut runner = skip_marker_runner();
+    let mut player = Player::new(4, 4);
+    let waiter = Arc::clone(runner.world.common_events.get(0).unwrap());
+    runner.interpreter.start_common(trigger_scope(1), &waiter);
+    let idle = held(None, false);
+
+    runner.tick(&mut player, &idle, &[], &world);
+    // The parallel common event went on past the marker, and the Main Event still waits.
+    assert_eq!((v(&runner, 8), v(&runner, 9)), (1, 1));
+    assert_eq!(runner.interpreter.root_common_event(), Some(0));
+    assert_eq!(v(&runner, 7), 0, "the recovery waits for the unwind");
+
+    // The next Main Event step unwinds the call, so the autorun recovery runs at once.
+    runner.tick(&mut player, &idle, &[], &world);
+    assert_eq!(v(&runner, 7), 1, "the recovery common event ran");
+    assert_ne!(runner.interpreter.root_common_event(), Some(0));
+    assert!(!runner.world.abort_main_event);
+}
+
+#[test]
+fn a_parallel_skip_marker_does_nothing_without_a_main_common_event() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let idle = held(None, false);
+    // Idle Main Event, then one running a map event's page only.
+    for map_event in [false, true] {
+        let mut runner = skip_marker_runner();
+        let events = [visible(test_event(
+            3,
+            4,
+            5,
+            TRIGGER_AUTORUN,
+            vec![command(180, &[600])],
+        ))];
+        let mut player = Player::new(4, 4);
+        if map_event {
+            runner.reset_actors(&events);
+        }
+        let events: &[WolfMapEvent] = if map_event { &events } else { &[] };
+        for _ in 0..3 {
+            runner.tick(&mut player, &idle, events, &world);
+        }
+        assert_eq!(v(&runner, 9), 1, "the parallel event ran: {map_event}");
+        assert!(!runner.world.abort_main_event, "no unwind: {map_event}");
+        // The map event's page is still the Main Event (idle: the autorun recovery ran).
+        assert_eq!(runner.interpreter.event_id(), map_event.then_some(3));
+    }
+}
+
+#[test]
+fn the_main_events_own_skip_marker_ends_its_common_event_call() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let own = test_common_event(
+        0,
+        "Own",
+        0,
+        0,
+        None,
+        vec![
+            command(121, &[2_000_003, 1, 0, 0]),
+            command(1002, &[]),
+            command(121, &[2_000_004, 1, 0, 0]),
+        ],
+    );
+    let mut runner = runner_with(&[own]);
+    let mut player = Player::new(4, 4);
+    let event = Arc::clone(runner.world.common_events.get(0).unwrap());
+    runner.interpreter.start_common(trigger_scope(1), &event);
+    runner.tick(&mut player, &held(None, false), &[], &world);
+    assert_eq!(
+        (v(&runner, 3), v(&runner, 4)),
+        (1, 0),
+        "ended at the marker"
+    );
+    assert!(!runner.interpreter.is_running());
 }

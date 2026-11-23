@@ -326,6 +326,44 @@ pub enum CharacterLookup<'a> {
 }
 
 impl MapInfo {
+    /// Puts party follower `follower` at rest on half tile `at` at once, as command 130 does
+    /// before the runner places the real follower, so a command 124 on the next command reads
+    /// the new place. `false` when the map information has no such follower.
+    pub fn place_follower(&mut self, follower: usize, at: HalfPoint) -> bool {
+        let (quarter, tag) = self.rest_values(at);
+        let Some(character) = self.follower_characters.get_mut(follower) else {
+            return false;
+        };
+        rest_character(character, at, quarter, tag);
+        if let Some(place) = self.followers.get_mut(follower) {
+            place.position = at;
+        }
+        true
+    }
+
+    /// Puts map event `event_id` at rest on half tile `at` at once, as command 130 does before
+    /// the runner places the real actor. `false` when the map information has no such event.
+    pub fn place_event(&mut self, event_id: u32, at: HalfPoint) -> bool {
+        let (quarter, tag) = self.rest_values(at);
+        let Some(character) = self
+            .events
+            .iter_mut()
+            .find(|e| e.event.is_some_and(|event| event.id == event_id))
+        else {
+            return false;
+        };
+        rest_character(character, at, quarter, tag);
+        true
+    }
+
+    /// The drawn position in quarter pixels and the terrain tag of the tile holding half tile
+    /// `at`, for a character standing still there.
+    fn rest_values(&self, at: HalfPoint) -> ((i32, i32), i32) {
+        let quarter = |half: i32| half.wrapping_mul(self.tile_size).wrapping_mul(2);
+        let tag = self.terrain_tag(at.x.div_euclid(2), at.y.div_euclid(2));
+        ((quarter(at.x), quarter(at.y)), tag)
+    }
+
     /// The terrain tag of tile `(x, y)` (the highest layer with one), 0 for
     /// none and off the map.
     pub fn terrain_tag(&self, x: i32, y: i32) -> i32 {
@@ -546,6 +584,19 @@ fn wrap(value: i32, size: i32) -> Option<i32> {
 /// Page index `index` counted from 1.
 fn page_number(index: usize) -> i32 {
     i32::try_from(index).map_or(i32::MAX, |i| i.saturating_add(1))
+}
+
+/// Sets `character` at rest on `at`, drawn at `quarter` (quarter pixels) over a tile tagged `tag`.
+const fn rest_character(
+    character: &mut CharacterInfo,
+    at: HalfPoint,
+    quarter: (i32, i32),
+    tag: i32,
+) {
+    character.position = at;
+    character.quarter_pixel = quarter;
+    character.moving = false;
+    character.tile_tag = tag;
 }
 
 #[cfg(test)]

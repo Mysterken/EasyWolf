@@ -1227,10 +1227,15 @@ fn plain_moves_keep_free_transform_and_plain_shows_end_it() {
             ..PictureChange::default()
         },
     ));
+    // The absolute X moves the corners' middle (20) to 500; Y stays.
     let picture = pictures.get(1).unwrap();
-    assert_eq!(picture.look.free_transform, Some(QUAD));
+    assert_eq!(
+        picture.look.free_transform,
+        Some([(480, 0), (520, 0), (480, 30), (520, 30)])
+    );
     assert_eq!(picture.look.opacity, 100);
-    assert_eq!(info(&pictures, 1, picture_field::X), Some(20));
+    assert_eq!(info(&pictures, 1, picture_field::X), Some(500));
+    assert_eq!(info(&pictures, 1, picture_field::Y), Some(15));
     // A show without corners: the position becomes their middle.
     pictures.apply(PictureCommand {
         ids: (1, 1),
@@ -1242,8 +1247,123 @@ fn plain_moves_keep_free_transform_and_plain_shows_end_it() {
     });
     let picture = pictures.get(1).unwrap();
     assert_eq!(picture.look.free_transform, None);
-    assert_eq!((picture.look.x, picture.look.y), (20, 15));
+    assert_eq!((picture.look.x, picture.look.y), (500, 15));
     assert_eq!(corner_fields(&pictures, 1), [Some(-1); 8]);
+}
+
+/// A picture shown free-transformed over `QUAD`, then moved by `change`.
+fn plain_moved_free_picture(change: PictureChange) -> Pictures {
+    let mut pictures = Pictures::new();
+    pictures.apply(PictureCommand {
+        ids: (1, 1),
+        delay: 0,
+        action: PictureAction::Show {
+            source: file("Picture/A.png"),
+            change: free(QUAD, 0),
+        },
+    });
+    pictures.apply(moved(1, change));
+    pictures
+}
+
+#[test]
+fn a_relative_plain_move_shifts_every_corner() {
+    let mut pictures = plain_moved_free_picture(PictureChange {
+        x: Some(-12),
+        y: Some(7),
+        relative: true,
+        duration: 4,
+        ..PictureChange::default()
+    });
+    let shifted = [(-12, 7), (28, 7), (-12, 37), (28, 37)];
+    assert_eq!(
+        pictures.get(1).unwrap().target().free_transform,
+        Some(shifted)
+    );
+    // It eases from where the corners are: one tick of four moves a quarter of the way.
+    pictures.tick();
+    assert_eq!(
+        pictures.get(1).unwrap().look.free_transform,
+        Some([(-3, 2), (37, 2), (-3, 32), (37, 32)])
+    );
+    for _ in 0..3 {
+        pictures.tick();
+    }
+    assert_eq!(pictures.get(1).unwrap().look.free_transform, Some(shifted));
+}
+
+#[test]
+fn an_absolute_plain_move_puts_the_corners_middle_on_the_position() {
+    let pictures = plain_moved_free_picture(PictureChange {
+        x: Some(100),
+        y: Some(-5),
+        ..PictureChange::default()
+    });
+    // The middle (20, 15) goes to (100, -5): a shift of (80, -20).
+    assert_eq!(
+        pictures.get(1).unwrap().look.free_transform,
+        Some([(80, -20), (120, -20), (80, 10), (120, 10)])
+    );
+}
+
+#[test]
+fn an_absolute_plain_move_keeps_an_axis_it_leaves_unchanged() {
+    let pictures = plain_moved_free_picture(PictureChange {
+        y: Some(115),
+        ..PictureChange::default()
+    });
+    assert_eq!(
+        pictures.get(1).unwrap().look.free_transform,
+        Some([(0, 100), (40, 100), (0, 130), (40, 130)])
+    );
+}
+
+#[test]
+fn a_looping_relative_track_keeps_scrolling_its_corners() {
+    let mut pictures = plain_moved_free_picture(PictureChange::default());
+    for _ in 0..3 {
+        pictures.apply(moved(
+            1,
+            PictureChange {
+                x: Some(-10),
+                relative: true,
+                duration: 2,
+                ..PictureChange::default()
+            },
+        ));
+        pictures.tick();
+        pictures.tick();
+    }
+    assert_eq!(
+        pictures.get(1).unwrap().look.free_transform,
+        Some([(-30, 0), (10, 0), (-30, 30), (10, 30)])
+    );
+}
+
+#[test]
+fn a_plain_move_truncates_the_corners_middle_toward_zero() {
+    let mut pictures = Pictures::new();
+    pictures.apply(PictureCommand {
+        ids: (1, 1),
+        delay: 0,
+        action: PictureAction::Show {
+            source: file("Picture/A.png"),
+            change: free([(-3, -3), (0, 0), (0, 0), (0, 0)], 0),
+        },
+    });
+    // The sum -3 over 4 truncates to 0, not -1: the shift is the position itself.
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            x: Some(10),
+            y: Some(10),
+            ..PictureChange::default()
+        },
+    ));
+    assert_eq!(
+        pictures.get(1).unwrap().look.free_transform,
+        Some([(7, 7), (10, 10), (10, 10), (10, 10)])
+    );
 }
 
 #[test]

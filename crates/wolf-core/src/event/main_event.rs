@@ -140,6 +140,18 @@ impl EventRunner {
         self.interpreter.resume(control, &mut self.world)
     }
 
+    /// Unwinds the Main Event's whole call stack when a parallel interpreter's Pro skip marker
+    /// (1002) asked for it ([`EventWorld::abort_main_event`]): the interpreter goes idle, so
+    /// the next start (a skip-recovery autorun common event) runs at once.
+    pub(super) fn apply_main_event_abort(&mut self, events: &[WolfMapEvent]) {
+        if !std::mem::take(&mut self.world.abort_main_event) {
+            return;
+        }
+        let scope = self.interpreter.scope();
+        self.interpreter.purge();
+        self.end_main_event(scope, events);
+    }
+
     /// The marks command 211 asked for: each named map event that shows a
     /// page (a page's command list always holds Game.exe's end marker) and
     /// is not being erased is marked to start.
