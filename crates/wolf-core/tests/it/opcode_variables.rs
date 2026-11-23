@@ -1405,14 +1405,14 @@ fn info_reads_map_coordinates() {
             read(7, 3, 9, 9),   // off the map
             read(8, 8, 1, 1),   // layer 1 tag
             read(9, 9, 1, 1),   // layer 2 tag
-            read(10, 10, 1, 1), // no third layer: skipped
+            read(10, 10, 1, 1), // no third layer: 0
             read(11, 2, 2, 1),  // tile only: wall
             read(12, 2, 3, 0),  // tile only: open under a solid event
             read(13, 4, 1, 1),  // top chip: layer 1's
             read(14, 4, 0, 0),  // top chip: layer 0's
             read(15, 5, 1, 1),  // layer 1 chip
             read(16, 6, 1, 1),  // layer 2 chip
-            read(17, 7, 1, 1),  // no third layer: skipped
+            read(17, 7, 1, 1),  // no third layer: 0
             read(18, 4, 9, 9),  // off the map: the sibling reads' 0
             read(19, 6, -1, 0),
             read(20, 9, 9, 9),
@@ -1424,7 +1424,10 @@ fn info_reads_map_coordinates() {
         [3, 0, 12, -1, 0, 1, 1, 1, 2, 3, 0, 1, 0, 23, 116, 121, 23]
     );
     assert_eq!(values[18..], [0, 0, 0]);
-    assert_eq!(skipped, [10, 17]);
+    // Game.exe pre-initializes the value to 0: a missing layer still runs the assignment.
+    assert_eq!(values[10], 0);
+    assert_eq!(values[17], 0);
+    assert_eq!(skipped, [] as [usize; 0]);
 }
 
 #[test]
@@ -1535,14 +1538,15 @@ fn info_conversions_follow_the_map_zoom() {
 }
 
 #[test]
-fn info_still_skips_a_sub_mode_the_engine_cannot_read() {
-    // Sub-mode 0x1f is outside 0..=30 + 150..=162's modelled set.
+fn info_stores_0_for_a_sub_mode_the_engine_cannot_read() {
+    // Sub-mode 0x1f is outside 0..=30 + 150..=162's modelled set: Game.exe pre-initializes the
+    // value to 0 and runs the assignment (`v3.691`).
     let (values, skipped) = read_info_on(
         screen_info_map(),
         &[command(124, &[2_000_000, 0x2000 | (0x1f << 16), 1, 1])],
         1,
     );
-    assert_eq!((values[0], skipped), (0, vec![0]));
+    assert_eq!((values[0], skipped), (0, vec![]));
 }
 
 #[test]

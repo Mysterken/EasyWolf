@@ -383,9 +383,34 @@ impl Picture {
             return in_triangle(mouse, [top_left, top_right, bottom_right])
                 || in_triangle(mouse, [top_left, bottom_right, bottom_left]);
         }
-        let Some((width, height)) = metrics.and_then(|metrics| self.base_size(metrics)) else {
+        let Some((first_x, first_y, second_x, second_y)) =
+            self.anchored_box(&look, metrics, view.camera)
+        else {
             return false;
         };
+        let within = |point: i32, a: i64, b: i64| {
+            let point = i64::from(point);
+            let (low, high) = (a.min(b), a.max(b));
+            point >= low
+                && if view.inclusive_far_edges {
+                    point <= high
+                } else {
+                    point < high
+                }
+        };
+        within(mouse.0, first_x, second_x) && within(mouse.1, first_y, second_y)
+    }
+
+    /// The corners `(x0, y0, x1, y1)` of the picture's anchored box on the game's screen for
+    /// `look`: the cell scaled by the zoom (signs kept) and placed by [`Self::to_screen`]; `None`
+    /// when the host cannot measure the picture. The corners are not sorted.
+    fn anchored_box(
+        &self,
+        look: &PictureLook,
+        metrics: Option<&dyn PictureMetrics>,
+        camera: (i32, i32),
+    ) -> Option<(i64, i64, i64, i64)> {
+        let (width, height) = self.base_size(metrics?)?;
         #[allow(
             clippy::arithmetic_side_effects,
             reason = "two `i32`s widened to `i64` multiply below 2^62, and `FULL_PERCENT` is a non-zero constant"
@@ -401,7 +426,7 @@ impl Picture {
             scale(height, look.zoom_height),
         );
         let (dx, dy) = self.anchor.top_left_offset(width, height);
-        let (x, y) = self.to_screen((look.x, look.y), view.camera);
+        let (x, y) = self.to_screen((look.x, look.y), camera);
         let (first_x, first_y) = (
             i64::from(x).saturating_add(i64::from(dx)),
             i64::from(y).saturating_add(i64::from(dy)),
@@ -410,17 +435,39 @@ impl Picture {
             first_x.saturating_add(i64::from(width)),
             first_y.saturating_add(i64::from(height)),
         );
-        let within = |point: i32, a: i64, b: i64| {
-            let point = i64::from(point);
-            let (low, high) = (a.min(b), a.max(b));
-            point >= low
-                && if view.inclusive_far_edges {
-                    point <= high
-                } else {
-                    point < high
-                }
+        Some((first_x, first_y, second_x, second_y))
+    }
+
+    /// Whether the picture is visible (opacity above 0) but its box lies wholly outside the
+    /// `screen` (width, height): a button command 124 can read the mouse over of that nobody
+    /// can see or reach. A free-transformed picture is judged by the bounding box of its corners.
+    pub fn is_offscreen(
+        &self,
+        screen: (i32, i32),
+        metrics: Option<&dyn PictureMetrics>,
+        camera: (i32, i32),
+    ) -> bool {
+        let look = self.effect_look();
+        if look.opacity <= 0 {
+            return false;
+        }
+        let (low_x, low_y, high_x, high_y) = if let Some(corners) = look.free_transform {
+            let points = corners.map(|corner| self.to_screen(corner, camera));
+            let xs = points.map(|(x, _)| i64::from(x));
+            let ys = points.map(|(_, y)| i64::from(y));
+            (
+                xs.into_iter().min().unwrap_or(0),
+                ys.into_iter().min().unwrap_or(0),
+                xs.into_iter().max().unwrap_or(0),
+                ys.into_iter().max().unwrap_or(0),
+            )
+        } else {
+            let Some((x0, y0, x1, y1)) = self.anchored_box(&look, metrics, camera) else {
+                return false;
+            };
+            (x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1))
         };
-        within(mouse.0, first_x, second_x) && within(mouse.1, first_y, second_y)
+        high_x < 0 || high_y < 0 || low_x >= i64::from(screen.0) || low_y >= i64::from(screen.1)
     }
 
     /// The size Game.exe keeps for a file or text picture: one cell of the

@@ -544,10 +544,11 @@ static WARNINGS: WarningLog = WarningLog(std::sync::Mutex::new(Vec::new()));
 
 #[test]
 fn a_skipped_command_logs_a_warning() {
-    // The command 124 form CE 40 used to lose without a trace.
+    // A command 124 without its header (Game.exe reads two arguments); the forms with an
+    // unknown sub-mode used to be skipped too, but now store 0 like Game.exe.
     log::set_logger(&WARNINGS).ok();
     log::set_max_level(log::LevelFilter::Warn);
-    let unknown = command(124, &[2_000_000, 0x2000 | (0x1f << 16), 77_001, 77_002]);
+    let unknown = command(124, &[77_001]);
     let (_, skipped) = read_info_on(screen_info_map(), &[unknown], 1);
     assert_eq!(skipped, [0]);
     let lines = WARNINGS.0.lock().expect("log lock").clone();

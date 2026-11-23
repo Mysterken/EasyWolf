@@ -42,6 +42,7 @@ pub(super) fn step_flow_control(
         | OPCODE_BRANCH_END
         | OPCODE_LABEL
         | OPCODE_CHECKPOINT
+        | OPCODE_AUDIO_LEGACY_DIALOG
         | OPCODE_PRO_INIT
         | OPCODE_PRO_SAVE_THUMBNAIL
         | OPCODE_PRO_SKIP_MARKER => true,

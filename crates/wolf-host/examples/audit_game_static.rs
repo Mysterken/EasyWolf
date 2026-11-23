@@ -7,11 +7,13 @@
 //!
 //! ```text
 //! cargo run -p wolf-host --example audit_game_static -- [--target sample|v200|v3|v3735|v300_utf8|v224|...]
-//!     [--data-dir DIR] [--strict] [--verbose] [--json FILE]
+//!     [--data-dir DIR] [--strict] [--verbose] [--interactions] [--json FILE]
 //! ```
 //!
 //! Exits with 1 when an error is found (or a warning, under `--strict`).
-//! `--verbose` also lists the informational findings. Line numbers are
+//! `--verbose` also lists the informational findings. `--interactions` also mines
+//! which opcode follows which (`(A, B)` pairs of adjacent commands) and the
+//! smallest and largest `int_args` / `str_args` counts per `(opcode, header)`. Line numbers are
 //! the 0-based index in the command list, as the engine's own logs give
 //! them.
 
@@ -22,12 +24,13 @@ use std::time::Instant;
 
 use wolf_core::audio::{BGM_LIST_TYPE, SE_LIST_TYPE, list_entry, map_music, parse_audio_spec};
 use wolf_core::interpreter::{
-    OPCODE_ABORT, OPCODE_BLANK, OPCODE_BRANCH_END, OPCODE_CALL, OPCODE_CALL_BY_NAME, OPCODE_CANCEL,
-    OPCODE_CASE, OPCODE_CASE_402, OPCODE_CHANGE_TILE_PASSABILITY, OPCODE_CHANGE_TILESET,
-    OPCODE_CHECKPOINT, OPCODE_CHOICES, OPCODE_CLEAR_DEBUG_TEXT, OPCODE_CLICK_MOVE, OPCODE_COMMENT,
-    OPCODE_CONDITION, OPCODE_DATABASE, OPCODE_DB_DYNAMIC_ROW, OPCODE_DB_FILE_IO, OPCODE_DB_QUERY,
-    OPCODE_DB_TEMP_EDIT, OPCODE_DEBUG_TEXT, OPCODE_EFFECT, OPCODE_ELSE, OPCODE_END_GAME,
-    OPCODE_ERASE_EVENT, OPCODE_EVENTS_MOVE_OFF, OPCODE_EVENTS_MOVE_ON, OPCODE_EXECUTE_TRANSITION,
+    OPCODE_ABORT, OPCODE_AUDIO_LEGACY_DIALOG, OPCODE_BLANK, OPCODE_BRANCH_END, OPCODE_CALL,
+    OPCODE_CALL_BY_NAME, OPCODE_CANCEL, OPCODE_CASE, OPCODE_CASE_402,
+    OPCODE_CHANGE_TILE_PASSABILITY, OPCODE_CHANGE_TILESET, OPCODE_CHECKPOINT, OPCODE_CHOICES,
+    OPCODE_CLEAR_DEBUG_TEXT, OPCODE_CLICK_MOVE, OPCODE_COMMENT, OPCODE_CONDITION, OPCODE_DATABASE,
+    OPCODE_DB_DYNAMIC_ROW, OPCODE_DB_FILE_IO, OPCODE_DB_QUERY, OPCODE_DB_TEMP_EDIT,
+    OPCODE_DEBUG_TEXT, OPCODE_EFFECT, OPCODE_ELSE, OPCODE_END_GAME, OPCODE_ERASE_EVENT,
+    OPCODE_EVENTS_MOVE_OFF, OPCODE_EVENTS_MOVE_ON, OPCODE_EXECUTE_TRANSITION,
     OPCODE_FORCE_CLOSE_CHOICE, OPCODE_FORCE_CLOSE_MESSAGE, OPCODE_JUMP_TO_LABEL, OPCODE_KEY_INPUT,
     OPCODE_KEY_PERMISSIONS, OPCODE_LABEL, OPCODE_LEGACY_COMMENT, OPCODE_LOOP, OPCODE_LOOP_BREAK,
     OPCODE_LOOP_CONTINUE, OPCODE_LOOP_COUNT, OPCODE_LOOP_END, OPCODE_MESSAGE, OPCODE_MOVE_ROUTE,
@@ -58,7 +61,7 @@ use verify_support::{
 };
 
 const USAGE: &str = "usage: audit_game_static [--target sample|v200|v3|v3735|v300_utf8|v224|...] \
-                     [--data-dir DIR] [--strict] [--verbose] [--json FILE]";
+                     [--data-dir DIR] [--strict] [--verbose] [--interactions] [--json FILE]";
 
 /// The most groups of equal findings the text report lists.
 const MAX_GROUPS_PRINTED: usize = 60;
@@ -116,6 +119,7 @@ fn is_known_opcode(opcode: u32) -> bool {
             | OPCODE_SOUND
             | OPCODE_PICTURE
             | OPCODE_SCREEN_TONE
+            | OPCODE_AUDIO_LEGACY_DIALOG
             | OPCODE_TRANSITION
             | OPCODE_PREPARE_TRANSITION
             | OPCODE_EXECUTE_TRANSITION
@@ -275,6 +279,90 @@ pub struct StaticAuditReport {
     pub total_assets_checked: usize,
     pub findings: Vec<Finding>,
     pub duration_ms: u64,
+    /// Mined under `--interactions`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interactions: Option<Interactions>,
+}
+
+/// What `--interactions` mines across the corpus.
+#[derive(Debug, Default, serde::Serialize)]
+pub struct Interactions {
+    /// How often command `B` directly follows command `A` in one list, as
+    /// `"A,B"` keys.
+    pub pairs: BTreeMap<String, usize>,
+    /// The fewest and most arguments each `(opcode, header)` came with.
+    pub arities: BTreeMap<String, ArityRange>,
+}
+
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct ArityRange {
+    pub count: usize,
+    pub min_int_args: usize,
+    pub max_int_args: usize,
+    pub min_str_args: usize,
+    pub max_str_args: usize,
+}
+
+impl Interactions {
+    /// The header of a command: the flags word, which is the second argument
+    /// of the variable commands (121..=124) and the first of the others.
+    fn header(command: &EventCommand) -> Option<i32> {
+        let slot = usize::from((121..=124).contains(&command.command_type));
+        command.int_args.get(slot).copied()
+    }
+
+    fn observe_list(&mut self, commands: &[EventCommand]) {
+        for pair in commands.windows(2) {
+            let key = format!("{},{}", pair[0].command_type, pair[1].command_type);
+            *self.pairs.entry(key).or_insert(0) += 1;
+        }
+        for command in commands {
+            let key = match Self::header(command) {
+                Some(header) => format!("{}:{header:#x}", command.command_type),
+                None => format!("{}:-", command.command_type),
+            };
+            let (ints, strs) = (command.int_args.len(), command.str_args.len());
+            self.arities
+                .entry(key)
+                .and_modify(|range| {
+                    range.count += 1;
+                    range.min_int_args = range.min_int_args.min(ints);
+                    range.max_int_args = range.max_int_args.max(ints);
+                    range.min_str_args = range.min_str_args.min(strs);
+                    range.max_str_args = range.max_str_args.max(strs);
+                })
+                .or_insert(ArityRange {
+                    count: 1,
+                    min_int_args: ints,
+                    max_int_args: ints,
+                    min_str_args: strs,
+                    max_str_args: strs,
+                });
+        }
+    }
+
+    fn print(&self) {
+        let mut pairs: Vec<_> = self.pairs.iter().collect();
+        pairs.sort_by_key(|&(key, count)| (std::cmp::Reverse(*count), key.clone()));
+        println!(
+            "-- {} opcode pairs (A,B: count), most common first --",
+            pairs.len()
+        );
+        for (key, count) in pairs.iter().take(MAX_GROUPS_PRINTED) {
+            println!("  {key}: {count}");
+        }
+        println!("-- int/str argument counts per opcode:header --");
+        for (key, range) in &self.arities {
+            println!(
+                "  {key}: x{} int {}..={} str {}..={}",
+                range.count,
+                range.min_int_args,
+                range.max_int_args,
+                range.min_str_args,
+                range.max_str_args
+            );
+        }
+    }
 }
 
 impl StaticAuditReport {
@@ -377,6 +465,8 @@ struct Checker<'a> {
     assets: usize,
     /// What the common self variables hold at the command being checked.
     constants: ConstScope,
+    /// Mined while checking, under `--interactions`.
+    interactions: Option<Interactions>,
 }
 
 /// The common self variables (`CSelf[k]`) a command list has set to a literal
@@ -611,8 +701,6 @@ const STRING_OPERATIONS: [i32; 20] = [
 const STRING_SOURCE_KEYBOARD: i32 = 3;
 /// Command 123's flag bits the decoder reads (`key_input::KNOWN_FLAGS`).
 const KEY_INPUT_KNOWN_FLAGS: i32 = 0xF_1FFF;
-/// Command 124's header bits Game.exe reads (`info_flags::KNOWN`).
-const INFO_KNOWN_FLAGS: i32 = 0x00FF_FF31 | 0x40;
 /// Command 124's last assignment operator (angle, sin, cos and sqrt are 9..=12).
 const INFO_LAST_ASSIGN: i32 = 12;
 /// Command 124's map-position sub-modes that read a tile.
@@ -639,6 +727,19 @@ impl Issues {
     /// A form the interpreter accepts without modelling it.
     fn accepted(&mut self, message: String) {
         self.0.push((Severity::Info, message));
+    }
+
+    /// Whether `args` is shorter than `needed`, which Game.exe reads as zeroes and goes on
+    /// (an informational finding, not a skip).
+    fn short(&mut self, what: &str, args: &[i32], needed: usize) -> bool {
+        let short = args.len() < needed;
+        if short {
+            self.accepted(format!(
+                "{what} has {} arguments, {needed} are read (the rest count as 0)",
+                args.len()
+            ));
+        }
+        short
     }
 
     /// Whether `args` is shorter than `needed`, which the interpreter skips.
@@ -669,9 +770,34 @@ fn submode_issues(command: &EventCommand) -> Vec<(Severity, String)> {
         OPCODE_PICTURE => picture_issues(args, &mut issues),
         OPCODE_DATABASE => database_issues(args, &mut issues),
         OPCODE_EFFECT => effect_issues(args, &mut issues),
+        OPCODE_SCROLL_SCREEN => scroll_issues(args, &mut issues),
+        OPCODE_SCREEN_TONE => {
+            // Every header runs; the colour comes from the header or from the arguments.
+            if args.is_empty() {
+                issues.skipped("screen tone has no header");
+            }
+        }
         _ => {}
     }
     issues.0
+}
+
+/// Command 281, `[header, x, y]`: only the scroll operation (0) reads `x` and `y`; return,
+/// lock and unlock (1..=3) need the header alone.
+fn scroll_issues(args: &[i32], issues: &mut Issues) {
+    let Some(&header) = args.first() else {
+        issues.skipped("scroll has no header");
+        return;
+    };
+    match header & 0x0F {
+        0 => {
+            issues.lacks("scroll", args, 3);
+        }
+        1..=3 => {}
+        other => issues.skipped(format!(
+            "scroll operation {other} is none of scroll, return, lock and unlock"
+        )),
+    }
 }
 
 /// Command 122, `[dest, flags, ..]`.
@@ -750,13 +876,9 @@ fn info_issues(args: &[i32], issues: &mut Issues) {
     if issues.lacks("information read", args, 2) {
         return;
     }
+    // Game.exe ignores the header bits it does not read, and a missing field
+    // argument reads as 0 with the assignment still run: neither is a skip.
     let header = args[1];
-    if header & !INFO_KNOWN_FLAGS != 0 {
-        issues.skipped(format!(
-            "information header {header:#x} carries bits the interpreter does not read"
-        ));
-        return;
-    }
     let source = (header >> 12) & 0x0F;
     // Game.exe's handler writes nothing for the other sources.
     if !(1..=4).contains(&source) {
@@ -773,13 +895,13 @@ fn info_issues(args: &[i32], issues: &mut Issues) {
     // variable is not a field number and is left to run time.
     match source {
         1 => {
-            issues.lacks("character read", args, 4);
+            issues.short("character read", args, 4);
         }
         3 => {
-            issues.lacks("system information read", args, 3);
+            issues.short("system information read", args, 3);
         }
         2 => {
-            if issues.lacks("map coordinate read", args, 4) {
+            if issues.short("map coordinate read", args, 4) {
                 return;
             }
             let sub_mode = (header & 0x00FF_0000) >> 16;
@@ -790,7 +912,7 @@ fn info_issues(args: &[i32], issues: &mut Issues) {
             }
         }
         _ => {
-            if issues.lacks("picture read", args, 4) {
+            if issues.short("picture read", args, 4) {
                 return;
             }
             let field = args[3];
@@ -917,6 +1039,7 @@ impl<'a> Checker<'a> {
             commands: 0,
             assets: 0,
             constants: ConstScope::default(),
+            interactions: None,
         }
     }
 
@@ -972,6 +1095,9 @@ impl<'a> Checker<'a> {
         locate: &dyn Fn(usize) -> SourceLocation,
     ) {
         self.commands += commands.len();
+        if let Some(interactions) = &mut self.interactions {
+            interactions.observe_list(commands);
+        }
         self.constants.clear();
         for (index, command) in commands.iter().enumerate() {
             self.check_command(command, place, &|| locate(index));
@@ -1847,7 +1973,11 @@ fn check_sound_lists(checker: &mut Checker<'_>) {
     }
 }
 
-fn audit(label: &str, data_dir: &std::path::Path) -> Result<StaticAuditReport, String> {
+fn audit(
+    label: &str,
+    data_dir: &std::path::Path,
+    mine_interactions: bool,
+) -> Result<StaticAuditReport, String> {
     let started = Instant::now();
     let files = open_dir_files(data_dir);
     let index = FileIndex::build(files.as_ref());
@@ -1900,6 +2030,9 @@ fn audit(label: &str, data_dir: &std::path::Path) -> Result<StaticAuditReport, S
         map_sizes,
     };
     let mut checker = Checker::new(&resources);
+    if mine_interactions {
+        checker.interactions = Some(Interactions::default());
+    }
     for (path, error) in unreadable {
         checker.push(
             Severity::Error,
@@ -2018,6 +2151,7 @@ fn audit(label: &str, data_dir: &std::path::Path) -> Result<StaticAuditReport, S
     report.total_commands = checker.commands;
     report.total_assets_checked = checker.assets;
     report.findings = checker.findings;
+    report.interactions = checker.interactions;
     report.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok(report)
 }
@@ -2027,7 +2161,7 @@ fn main() -> ExitCode {
     let parsed = Args::parse(
         &args,
         &["--target", "--data-dir", "--json"],
-        &["--strict", "--verbose"],
+        &["--strict", "--verbose", "--interactions"],
         USAGE,
     );
     let target = parsed.and_then(|parsed| resolve_target(&parsed, USAGE).map(|t| (parsed, t)));
@@ -2038,7 +2172,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let report = match audit(&target.label, &target.data_dir) {
+    let report = match audit(&target.label, &target.data_dir, args.has("--interactions")) {
         Ok(report) => report,
         Err(why) => {
             eprintln!("{why}");
@@ -2046,6 +2180,9 @@ fn main() -> ExitCode {
         }
     };
     report.print(args.has("--verbose"));
+    if let Some(interactions) = &report.interactions {
+        interactions.print();
+    }
     if let Some(file) = args.value("--json")
         && let Err(why) = write_json(&PathBuf::from(file), &report)
     {
@@ -2250,6 +2387,8 @@ mod tests {
             vec![2_000_001, 0x3000, 0],
             vec![2_000_001, 0x2000, 3, 4],
             vec![2_000_001, 0x98_2000, 3, 4],
+            // Header bits Game.exe does not read are ignored.
+            vec![2_000_001, 0x100_3000, 0],
             vec![2_000_001, 0x4000, 1, 23],
             vec![2_000_001, 0x4000, 1, 24],
             vec![2_000_001, 0x4000, 1, 30],
@@ -2257,13 +2396,12 @@ mod tests {
         ] {
             assert!(run(&[], &[command(124, &args)]).is_empty(), "{args:?}");
         }
-        // Map sub-mode 0x40, picture field 36 and -1, an unread header bit
-        // and an assignment operator past the thirteen.
+        // Map sub-mode 0x40, picture field 36 and -1, and an assignment
+        // operator past the thirteen.
         for args in [
             vec![2_000_001, 0x40_2000, 3, 4],
             vec![2_000_001, 0x4000, 1, 36],
             vec![2_000_001, 0x4000, 1, -1],
-            vec![2_000_001, 0x100_3000, 0],
             vec![2_000_001, 0x0D00 | 0x3000, 0],
         ] {
             let found = run(&[], &[command(124, &args)]);
@@ -2272,6 +2410,36 @@ mod tests {
         // A field that is a variable reference is left to run time.
         let dynamic = command(124, &[2_000_001, 0x4000, 1, 2_000_005]);
         assert!(run(&[], &[dynamic]).is_empty());
+    }
+
+    #[test]
+    fn relaxed_commands_only_need_what_they_read() {
+        // 281: return, lock and unlock need the header alone; a scroll needs x and y.
+        for header in [1, 2, 3] {
+            assert!(run(&[], &[command(281, &[header])]).is_empty());
+        }
+        assert_eq!(categories(&run(&[], &[command(281, &[0])])), [UNMODELED]);
+        assert_eq!(categories(&run(&[], &[command(281, &[4])])), [UNMODELED]);
+        // 151 and 141 are known; 256 has no dispatch arm.
+        assert!(run(&[], &[command(151, &[0x0064_6464])]).is_empty());
+        assert!(run(&[], &[command(141, &[])]).is_empty());
+    }
+
+    #[test]
+    fn interactions_count_pairs_and_argument_ranges() {
+        let mut mined = Interactions::default();
+        mined.observe_list(&[
+            command(121, &[1, 2]),
+            command(124, &[1, 0x4000]),
+            command(124, &[1, 0x4000, 7]),
+        ]);
+        assert_eq!(mined.pairs["121,124"], 1);
+        assert_eq!(mined.pairs["124,124"], 1);
+        let range = mined.arities["124:0x4000"];
+        assert_eq!(
+            (range.count, range.min_int_args, range.max_int_args),
+            (2, 2, 3)
+        );
     }
 
     #[test]

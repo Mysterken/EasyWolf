@@ -79,6 +79,7 @@ struct Cmd<'c> {
     sounds: &'c mut Vec<SoundEffect>,
     executed: &'c mut u64,
     unsupported: &'c mut Vec<UnsupportedCommand>,
+    anomalies: &'c mut AnomalyCounters,
     reported: &'c mut HashSet<(Option<u32>, Option<EventScope>, usize)>,
     route_yielded: &'c mut bool,
     parallel: bool,
@@ -92,10 +93,14 @@ impl Cmd<'_> {
         (self.common_event, self.event_scope, self.at)
     }
 
-    /// Records the command as unsupported at its place.
+    /// Records the command as unsupported at its place; one that carried arguments also counts a
+    /// [`BehaviorAnomaly::SilentGuardDrop`] (every time it runs, not once per place).
     fn report(&mut self) {
         let location = self.location();
         report(self.unsupported, self.reported, self.command, location);
+        if !self.command.int_args.is_empty() || !self.command.str_args.is_empty() {
+            self.anomalies.record(BehaviorAnomaly::SilentGuardDrop);
+        }
     }
 }
 
@@ -139,6 +144,8 @@ impl EventInterpreter {
         if !answer_waits(event, &mut input, world, waits, &mut dismissed) {
             return None;
         }
+        // Backward jumps this call made without yielding, for [`BehaviorAnomaly::TightPollingLoop`].
+        let mut backward_jumps = 0_u32;
         for run in 0..MAX_COMMANDS_PER_RESUME {
             // The checks run again before each command (Game.exe loops
             // back to them): a 201 or 202 wait, a 162 with "(Wait)" or a
@@ -182,6 +189,7 @@ impl EventInterpreter {
                 sounds: &mut self.sounds,
                 executed: &mut self.executed,
                 unsupported: &mut self.unsupported,
+                anomalies: &mut self.anomalies,
                 reported: &mut self.reported,
                 route_yielded: &mut self.route_yielded,
                 parallel: self.parallel,
@@ -201,6 +209,12 @@ impl EventInterpreter {
                 Step::Loaded(signal) => {
                     self.purge();
                     return Some(signal);
+                }
+            }
+            if event.frames.len() == depth && event.frames.last().is_some_and(|f| f.pc <= at) {
+                backward_jumps = backward_jumps.saturating_add(1);
+                if backward_jumps == TIGHT_POLLING_JUMPS.saturating_add(1) {
+                    self.anomalies.record(BehaviorAnomaly::TightPollingLoop);
                 }
             }
             if self.route_yielded {

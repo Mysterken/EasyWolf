@@ -54,13 +54,25 @@ fn variables_and_db(cx: &mut Cmd<'_>, world: &mut EventWorld) -> bool {
             sync_hero_info(map_info, scope.vars);
             done
         }
-        OPCODE_DATABASE => {
-            let done = apply_database_operation(command, &mut scope, map_info.compat);
-            sync_hero_info(map_info, scope.vars);
+        OPCODE_DATABASE | OPCODE_DB_QUERY => {
+            let mut miss = false;
+            let done = apply_database_operation(command, &mut scope, map_info.compat, &mut miss);
+            if command.command_type == OPCODE_DATABASE {
+                sync_hero_info(map_info, scope.vars);
+            }
+            if miss {
+                cx.anomalies.record(BehaviorAnomaly::DatabaseLookupMiss);
+            }
             done
         }
-        OPCODE_DB_QUERY => apply_database_operation(command, &mut scope, map_info.compat),
-        OPCODE_DB_DYNAMIC_ROW => apply_dynamic_rows(command, &mut scope),
+        OPCODE_DB_DYNAMIC_ROW => {
+            let done = apply_dynamic_rows(command, &mut scope);
+            // With its five arguments, a command that did nothing found no such type.
+            if !done && command.int_args.len() >= 5 {
+                cx.anomalies.record(BehaviorAnomaly::DatabaseLookupMiss);
+            }
+            done
+        }
         OPCODE_DB_FILE_IO => apply_database_file_io(command, &mut scope, strings),
         OPCODE_DB_TEMP_EDIT => apply_temp_db_edit(command, &mut scope),
         OPCODE_NETWORK => {
@@ -94,7 +106,7 @@ fn string_operation(cx: &mut Cmd<'_>, event: &RunningEvent, world: &mut EventWor
 }
 
 /// Command 124: an information read (the map, the events, the pictures, the sound, the mouse).
-fn info_operation(cx: &Cmd<'_>, event: &RunningEvent, world: &mut EventWorld) -> bool {
+fn info_operation(cx: &mut Cmd<'_>, event: &RunningEvent, world: &mut EventWorld) -> bool {
     let command = cx.command;
     split_world!(
         world, cx => scope,
@@ -111,9 +123,12 @@ fn info_operation(cx: &Cmd<'_>, event: &RunningEvent, world: &mut EventWorld) ->
         screen: ScreenSpace::new(map_info, map_zoom),
         mouse: cx.input.held.mouse,
         mouse_before: cx.input.previous.mouse,
+        anomalies: Cell::default(),
     };
     *mouse_polled |= reads_mouse_info(command);
     let done = apply_info_operation(command, &mut scope, &sources);
+    let anomalies = sources.anomalies.get();
     sync_hero_info(map_info, scope.vars);
+    cx.anomalies.merge(&anomalies);
     done
 }

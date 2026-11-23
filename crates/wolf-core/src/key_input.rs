@@ -82,6 +82,10 @@ const NO_KEY_RESULT: i32 = 2_000_000_000;
 
 /// Keyboard keys are `100 +` their `DirectInput` code.
 const KEYBOARD_CODE_BASE: i32 = 100;
+/// The `DirectInput` code of key code `code` (`100..=355`), if it is one.
+pub fn keyboard_dik(code: i32) -> Option<u8> {
+    u8::try_from(code.wrapping_sub(KEYBOARD_CODE_BASE)).ok()
+}
 /// The keys a keyboard read of any key passes over:
 /// Escape, Backspace, Enter, the Shifts, Space, Caps Lock and Kana.
 const KEYBOARD_SKIPPED: [u8; 8] = [0x01, 0x0E, 0x1C, 0x2A, 0x36, 0x39, 0x3A, 0x70];

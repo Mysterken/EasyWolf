@@ -784,7 +784,11 @@ impl Player {
     /// Restarts the walk cycle at its neutral pose, as on coming to rest;
     /// not while [`Self::walking_pose`] keeps it going.
     pub fn reset_animation(&mut self) {
-        for follower in self.followers.iter_mut().filter(|f| !f.is_moving) {
+        for follower in self
+            .followers
+            .iter_mut()
+            .filter(|f| !f.is_moving && !f.walking_pose)
+        {
             follower.reset_animation();
         }
         if self.walking_pose {
@@ -802,6 +806,9 @@ impl Player {
 
     /// [`Self::tick_walking_pose`] counting `frame_step` animation ticks.
     pub fn tick_walking_pose_by(&mut self, frame_step: u32) {
+        for follower in &mut self.followers {
+            follower.tick_walking_pose_by(frame_step);
+        }
         if self.walking_pose && !self.is_moving {
             self.advance_animation(frame_step);
         }

@@ -24,10 +24,22 @@ pub(super) struct InfoSources<'a> {
     /// The pointer as the frame before held it, for the click that began
     /// this frame ([`mouse_button_state`]).
     pub(super) mouse_before: MouseState,
+    /// The behavior anomalies the read noticed ([`BehaviorAnomaly`]).
+    pub(super) anomalies: Cell<AnomalyCounters>,
+}
+
+impl InfoSources<'_> {
+    /// Counts one `anomaly` of the read in progress.
+    fn note(&self, anomaly: BehaviorAnomaly) {
+        let mut counters = self.anomalies.get();
+        counters.record(anomaly);
+        self.anomalies.set(counters);
+    }
 }
 
 /// Command 124 header bits other than the source (bits 12..16) and the
-/// assignment (bits 8..12).
+/// assignment (bits 8..12). Game.exe's handler reads no others and has no check on them (games
+/// set `0x40` on map ID / size and character reads), so any other bit is ignored.
 pub(super) mod info_flags {
     /// Limit the result to ±999,999.
     pub const CLAMP: i32 = 0x01;
@@ -38,13 +50,6 @@ pub(super) mod info_flags {
     /// What the map coordinate source reads, bits 16..24: Game.exe's handler
     /// reads `(header >> 16) & 0xFF`, valid 0..=30 and 150..=162
     pub const SUB_MODE_MASK: i32 = 0x00FF_0000;
-    /// Set by games' reads of the map ID and size (`0x3040`) and of
-    /// characters (`124 [1600012, 12352, 26]`); Game.exe's handler has no
-    /// check on the header's other bits and sources 1..3 never read it, so
-    /// it is accepted everywhere.
-    pub const UNTRACED_BIT_40: i32 = 0x40;
-    /// Every bit Game.exe reads.
-    pub const KNOWN: i32 = 0x00FF_FF31 | UNTRACED_BIT_40;
 }
 
 /// An indirect 124 destination below the references names `V[n]`.
@@ -57,8 +62,11 @@ pub(super) const NORMAL_VARIABLE_BASE: i32 = 2_000_000;
 /// the reference to write (a value below 1,000,000 is `V[n]`). CE 63 halves
 /// a picture's size with `/=` (header `0x4400`).
 ///
-/// Sources other than 1..4 write nothing. Skipped (false):
-/// other header bits, and what [`info_value`] does not answer.
+/// Sources other than 1..4 write nothing. Game.exe pre-initializes the value to `0`
+/// (`v3.691`) and ignores header bits it does not read, so a source 1..=4 whose
+/// sub-field [`info_value`] does not answer (out of range, or state the core does not keep)
+/// still runs the assignment with `0`; the command counts as run (`true`). Skipped (false): a
+/// command without its two arguments, and an assignment operator that is not one of the nine.
 pub(super) fn apply_info_operation(
     command: &EventCommand,
     scope: &mut Scope<'_>,
@@ -68,16 +76,16 @@ pub(super) fn apply_info_operation(
         return false;
     };
     let source = (header >> 12) & 0x0F;
-    if header & !info_flags::KNOWN != 0 {
-        return false;
-    }
     // Sources 0 and 5..15 leave the handler without a write.
     if !(1..=4).contains(&source) {
         return true;
     }
-    let Some(value) = info_value(header, rest, scope, sources) else {
-        return false;
-    };
+    let value = info_value(header, rest, scope, sources).unwrap_or_else(|| {
+        // Game.exe stores 0 for a sub-field it has no value for; here it may also be state the
+        // core does not keep, so it is counted.
+        sources.note(BehaviorAnomaly::SilentGuardDrop);
+        0
+    });
     let target = if header & info_flags::DEST_INDIRECT != 0 {
         let reference = scope.get_int(dest);
         if reference < FIRST_REFERENCE {
@@ -141,9 +149,15 @@ pub(super) fn info_value(
             let id = scope.get_int(scope.get_int(character));
             match map.character(id, sources.this_event) {
                 CharacterLookup::Found(found) => map.character_field(found, field),
-                CharacterLookup::Missing => Some(-1),
+                CharacterLookup::Missing => {
+                    sources.note(BehaviorAnomaly::UnresolvedTarget);
+                    Some(-1)
+                }
                 // The followers are not kept on the map: they read as absent.
-                CharacterLookup::Follower => Some(-1),
+                CharacterLookup::Follower => {
+                    sources.note(BehaviorAnomaly::UnresolvedTarget);
+                    Some(-1)
+                }
             }
         }
         (3, &[field, ..]) => system_info(field, scope, sources),
@@ -193,12 +207,29 @@ pub(super) fn info_value(
                 _ => None,
             }
         }
-        (4, &[id, field, ..]) => sources.pictures.info(
-            scope.get_int(id),
-            field,
-            sources.metrics,
-            (scope.get_int(MOUSE_X_REF), scope.get_int(MOUSE_Y_REF)),
-        ),
+        (4, &[id, field, ..]) => {
+            let id = scope.get_int(id);
+            if field == MOUSE_OVER_FIELD {
+                let screen = (
+                    scope.get_int(SCREEN_WIDTH_REF),
+                    scope.get_int(SCREEN_HEIGHT_REF),
+                );
+                let camera = sources.screen.camera;
+                if sources
+                    .pictures
+                    .get(id)
+                    .is_some_and(|picture| picture.is_offscreen(screen, sources.metrics, camera))
+                {
+                    sources.note(BehaviorAnomaly::OffscreenInteractivePicture);
+                }
+            }
+            sources.pictures.info(
+                id,
+                field,
+                sources.metrics,
+                (scope.get_int(MOUSE_X_REF), scope.get_int(MOUSE_Y_REF)),
+            )
+        }
         _ => None,
     }
 }
@@ -276,6 +307,9 @@ pub(super) fn system_info(field: i32, scope: &Scope<'_>, sources: &InfoSources<'
         _ => Some(0),
     }
 }
+
+/// Command 124 source 4 field 8: whether the mouse is over the picture.
+const MOUSE_OVER_FIELD: i32 = 8;
 
 /// The variable holding the screen width.
 pub(super) const SCREEN_WIDTH_REF: i32 = SYSTEM_VARIABLE_REF + SYSTEM_SCREEN_WIDTH.cast_signed();

@@ -15,6 +15,12 @@ macro_rules! live_collision {
     };
 }
 
+/// The `DirectInput` codes of the arrow keys, which steer the hero as the direction buttons.
+const DIK_UP: u8 = 0xC8;
+const DIK_LEFT: u8 = 0xCB;
+const DIK_RIGHT: u8 = 0xCD;
+const DIK_DOWN: u8 = 0xD0;
+
 /// The keys of a tick and the prompts open as it began.
 struct TickKeys {
     /// What the hero, the windows and the main event read.
@@ -113,11 +119,15 @@ impl EventRunner {
     }
 
     /// `input` with the basic keys command 125 simulated last tick held for this one, then
-    /// cleared (Game.exe's `Input::update` ORs them into the held state), and the rebindable
+    /// cleared (Game.exe's `Input::update` ORs them into the held state), the keyboard keys it
+    /// simulated by code (`flags >> 28 == 1`, whose arrow keys also steer), and the rebindable
     /// Confirm / Cancel / Sub keys (system variables 52..=54, `100 + DIK_*`).
     fn with_simulated_keys(&mut self, input: &InputSnapshot) -> InputSnapshot {
         let simulated = std::mem::take(&mut self.world.simulated_basic_keys);
+        let simulated_keys = std::mem::take(&mut self.world.simulated_keys);
+        let keys = input.keys.union(&simulated_keys);
         let held = |mask: u8| simulated & mask != 0;
+        let arrow = |dik: u8| simulated_keys.is_held(dik);
         let bound = |slot: u32, default: i32| {
             let code = self
                 .world
@@ -127,17 +137,18 @@ impl EventRunner {
                 .copied()
                 .unwrap_or(default);
             SYSTEM_KEY_CONFIG_KEYBOARD_CODES.contains(&code)
-                && u8::try_from(code.saturating_sub(100)).is_ok_and(|dik| input.keys.is_held(dik))
+                && u8::try_from(code.saturating_sub(100)).is_ok_and(|dik| keys.is_held(dik))
         };
         let [confirm_key, cancel_key, sub_key] = DEFAULT_KEY_CONFIG_KEYBOARD;
         InputSnapshot {
             action: input.action || held(0x01) || bound(52, confirm_key),
             cancel: input.cancel || held(0x02) || bound(53, cancel_key),
             sub: input.sub || held(0x04) || bound(54, sub_key),
-            down: input.down || held(0x10),
-            left: input.left || held(0x20),
-            right: input.right || held(0x40),
-            up: input.up || held(0x80),
+            down: input.down || held(0x10) || arrow(DIK_DOWN),
+            left: input.left || held(0x20) || arrow(DIK_LEFT),
+            right: input.right || held(0x40) || arrow(DIK_RIGHT),
+            up: input.up || held(0x80) || arrow(DIK_UP),
+            keys,
             ..*input
         }
     }

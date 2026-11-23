@@ -20,6 +20,7 @@ mod opcode_audio_display;
 mod opcode_branches;
 mod opcode_database;
 mod opcode_pictures;
+mod opcode_torture;
 mod opcode_variables;
 mod opcode_world;
 mod sample_text_codes;
