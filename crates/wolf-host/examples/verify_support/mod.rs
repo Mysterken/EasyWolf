@@ -4,10 +4,11 @@
 //! maps a game holds.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use wolf_core::AnomalyCounters;
 use wolf_host::GameFiles;
 use wolf_host::files::{data_path, join};
 use wolf_parsers::{MapTree, WolfDatabase};
@@ -31,6 +32,30 @@ const TARGETS: [(&str, &str); 10] = [
 /// row that holds the map's file name (`assets.rs` reads the same cells).
 const MAP_SETTINGS_TYPE: usize = 0;
 const MAP_FILENAME_SLOT: usize = 0;
+
+/// The kinds `counters` counted at least once, by name, for a report.
+pub fn anomaly_map(counters: &AnomalyCounters) -> BTreeMap<String, u64> {
+    counters
+        .iter()
+        .map(|(anomaly, count)| (anomaly.to_string(), count))
+        .collect()
+}
+
+/// Adds `more` into `total`.
+pub fn merge_anomaly_maps(total: &mut BTreeMap<String, u64>, more: &BTreeMap<String, u64>) {
+    for (name, count) in more {
+        let slot = total.entry(name.clone()).or_insert(0);
+        *slot = slot.saturating_add(*count);
+    }
+}
+
+/// `Kind=n, Kind=n` for a printed line.
+pub fn format_anomalies(map: &BTreeMap<String, u64>) -> String {
+    map.iter()
+        .map(|(name, count)| format!("{name}={count}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 /// The command line: `--flag value` pairs and bare `--flag` switches.
 pub struct Args {

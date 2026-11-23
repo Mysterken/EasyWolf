@@ -19,8 +19,8 @@ use crate::audio::SoundEffect;
 use crate::command_list::CommandList;
 use crate::common_event::{CommonEventDef, Trigger};
 use crate::interpreter::{
-    ControlInput, EventInterpreter, EventWorld, InterpreterSignal, MAX_COMMANDS_PER_RESUME,
-    RouteResume, UnsupportedCommand,
+    AnomalyCounters, ControlInput, EventInterpreter, EventWorld, InterpreterSignal,
+    MAX_COMMANDS_PER_RESUME, RouteResume, UnsupportedCommand,
 };
 use crate::message::ShownMessage;
 use crate::variables::EventScope;
@@ -262,6 +262,15 @@ impl ParallelCommonEvents {
             .flat_map(EventInterpreter::take_unsupported)
             .collect()
     }
+
+    /// The behavior anomalies counted since the last call, summed over the runs.
+    pub fn take_anomalies(&mut self) -> AnomalyCounters {
+        let mut all = AnomalyCounters::default();
+        for run in self.runs.values_mut() {
+            all.merge(&run.take_anomalies());
+        }
+        all
+    }
 }
 
 /// A map event page with the "Parallel Process" trigger (`trigger_type`
@@ -480,6 +489,15 @@ impl ParallelMapEvents {
             .values_mut()
             .flat_map(|(_, run)| run.take_unsupported())
             .collect()
+    }
+
+    /// The behavior anomalies counted since the last call, summed over the runs.
+    pub fn take_anomalies(&mut self) -> AnomalyCounters {
+        let mut all = AnomalyCounters::default();
+        for (_, run) in self.runs.values_mut() {
+            all.merge(&run.take_anomalies());
+        }
+        all
     }
 }
 

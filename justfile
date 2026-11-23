@@ -114,7 +114,7 @@ deny:
 lint-extra:
     uvx ruff@0.17.5 check .
     uvx typos@1.52.2 --format brief
-    uvx --from shellcheck-py==0.11.0.1 shellcheck -S warning tools/cargo-slot.sh tools/test_samples.sh tools/test_tier1.sh .githooks/pre-commit .githooks/commit-msg
+    uvx --from shellcheck-py==0.11.0.1 shellcheck -S warning tools/*.sh .githooks/pre-commit .githooks/commit-msg
     uvx --with shellcheck-py==0.11.0.1 --from actionlint-py==1.7.12.25 actionlint
     uvx zizmor@1.32.0 --no-progress --min-severity medium --config .github/zizmor.yml .github
 

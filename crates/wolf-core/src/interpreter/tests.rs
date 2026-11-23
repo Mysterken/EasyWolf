@@ -365,12 +365,20 @@ fn string_op_from_s2(flags: i32, strs: &[&str]) -> EventCommand {
 }
 
 #[test]
+fn string_assign_literal_reads_crlf_as_line_feed() {
+    // Command 122 source 0 runs the literal through the expander, which reads
+    // `\r\n` as `\n` (confirmed on v3.691).
+    let world = run_to_end(&[string_op(0, &["alpha\r\nbeta"])], EventWorld::default());
+    assert_eq!(world.variables.string(1), "alpha\nbeta");
+}
+
+#[test]
 fn remove_special_characters_keeps_text_ruby_bases_and_line_breaks() {
-    // Colors, icons, alignment tags and the ruby's reading go; the ruby's base, `\r\n`
-    // and the text stay.
+    // Colors, icons, alignment tags and the ruby's reading go; the ruby's base and
+    // the text stay. The literal source reads `\r\n` as `\n` first.
     let source = "\\c[2]Red\\c[0] \\i[5]<C>mid<R>\\r[base,reading]!\r\nnext";
     let world = run_to_end(&[string_op(0x40000, &[source])], EventWorld::default());
-    assert_eq!(world.variables.string(1), "Red midbase!\r\nnext");
+    assert_eq!(world.variables.string(1), "Red midbase!\nnext");
     // A literal backslash comes out as the compiled escaped-backslash marker.
     let world = run_to_end(
         &[string_op(0x40000, &["a\\\\self[0]"])],

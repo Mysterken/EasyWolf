@@ -50,8 +50,8 @@ use wolf_parsers::{WolfMap, WolfTileSetData};
 #[path = "verify_support/mod.rs"]
 mod verify_support;
 use verify_support::{
-    Args, FileIndex, install_panic_capture, list_maps, map_chip_paths, resolve_target, take_panic,
-    write_json,
+    Args, FileIndex, anomaly_map, format_anomalies, install_panic_capture, list_maps,
+    map_chip_paths, merge_anomaly_maps, resolve_target, take_panic, write_json,
 };
 
 const USAGE: &str = "usage: sweep_maps [--target sample|v200|v3|v3735|v300_utf8|v224|...] \
@@ -109,6 +109,8 @@ struct MapResult {
     page_overrides: usize,
     /// Event commands those runs executed.
     override_operations: u64,
+    /// Behavior anomalies the events counted, by kind (default state and page overrides).
+    anomalies: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Default, serde::Serialize)]
@@ -121,6 +123,8 @@ struct SweepReport {
     all_pages: bool,
     total_operations: u64,
     duration_ms: u64,
+    /// Behavior anomalies over every map, by kind.
+    anomalies: BTreeMap<String, u64>,
     results: Vec<MapResult>,
 }
 
@@ -423,6 +427,7 @@ fn sweep_page_overrides(game: &Game, map_id: u32, result: &mut MapResult) {
         }
         result.page_overrides += 1;
         result.override_operations += sub.operations;
+        merge_anomaly_maps(&mut result.anomalies, &sub.anomalies);
         let label = format!(
             "[pages {}/{}: {}]",
             number + 1,
@@ -519,6 +524,7 @@ fn run_map(game: &Game, map_id: u32, ticks: u32, overrides: &[Assignment], resul
     }
     host.render();
 
+    result.anomalies = anomaly_map(&host.take_anomalies());
     result.operations = host.events.interpreter.executed();
     if result.operations > OPERATION_LIMIT {
         let message = format!(
@@ -657,6 +663,9 @@ fn print_result(result: &MapResult) {
     }
     for note in &result.notes {
         println!("        note: {note}");
+    }
+    if !result.anomalies.is_empty() {
+        println!("        anomalies: {}", format_anomalies(&result.anomalies));
     }
 }
 
@@ -807,6 +816,7 @@ fn main() -> ExitCode {
         report.maps_swept += 1;
         report.total_operations += result.operations + result.override_operations;
         report.maps_failed += usize::from(!result.issues.is_empty());
+        merge_anomaly_maps(&mut report.anomalies, &result.anomalies);
         report.results.push(result);
     }
     if report.maps_failed > 0 && !options.continue_on_error {
@@ -817,6 +827,12 @@ fn main() -> ExitCode {
         "{} maps swept, {} failed, {} commands run, {} ms",
         report.maps_swept, report.maps_failed, report.total_operations, report.duration_ms
     );
+    if !report.anomalies.is_empty() {
+        println!(
+            "behavior anomalies: {}",
+            format_anomalies(&report.anomalies)
+        );
+    }
     if let Some(file) = args.value("--json")
         && let Err(why) = write_json(&PathBuf::from(file), &report)
     {

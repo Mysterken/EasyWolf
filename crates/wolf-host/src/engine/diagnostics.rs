@@ -3,6 +3,11 @@
 use super::*;
 
 impl EngineHost {
+    /// The behavior anomalies the events counted since the last call, cleared.
+    pub fn take_anomalies(&mut self) -> AnomalyCounters {
+        std::mem::take(&mut self.anomalies)
+    }
+
     /// `command` with where it is: the common event's name, or the map
     /// event.
     pub fn describe(&self, command: &UnsupportedCommand) -> String {

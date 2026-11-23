@@ -473,6 +473,8 @@ struct ExploreReport {
     choices_answered: usize,
     texts_checked: usize,
     skipped_opcodes: usize,
+    /// Behavior anomalies the events counted, by kind.
+    anomalies: std::collections::BTreeMap<String, u64>,
     missing_assets: usize,
     glyph_warnings: Vec<String>,
     /// Faults recorded, counting repeats.
@@ -543,6 +545,8 @@ struct Bot {
     files: Arc<dyn GameFiles>,
     title: String,
     ticks: u64,
+    /// Behavior anomalies the events counted over the run, by kind.
+    anomalies: std::collections::BTreeMap<String, u64>,
     visits: Vec<MapVisit>,
     states: HashMap<u32, MapState>,
     transitions: Vec<Transition>,
@@ -603,6 +607,7 @@ impl Bot {
             files,
             title,
             ticks: 0,
+            anomalies: std::collections::BTreeMap::new(),
             visits: Vec::new(),
             states: HashMap::new(),
             transitions: Vec::new(),
@@ -1389,6 +1394,8 @@ impl Bot {
         }
         self.host.step();
         self.ticks += 1;
+        let counted = verify_support::anomaly_map(&self.host.take_anomalies());
+        verify_support::merge_anomaly_maps(&mut self.anomalies, &counted);
 
         let busy = self.host.events.is_busy();
         if busy && !self.was_busy {
@@ -1709,6 +1716,7 @@ impl Bot {
             choices_answered: self.choices_answered,
             texts_checked: self.texts_checked,
             skipped_opcodes: self.host.skipped.len(),
+            anomalies: self.anomalies.clone(),
             missing_assets: self.host.missing_pictures().len()
                 + self.host.missing_images().len()
                 + self.host.missing_sprites().len(),
@@ -1795,6 +1803,12 @@ impl Bot {
         }
         println!("[INVARIANTS]");
         println!("  * Skipped opcodes: {}", self.host.skipped.len());
+        if !self.anomalies.is_empty() {
+            println!(
+                "  * Behavior anomalies: {}",
+                verify_support::format_anomalies(&self.anomalies)
+            );
+        }
         println!(
             "  * Missing assets: {}",
             self.host.missing_pictures().len()
