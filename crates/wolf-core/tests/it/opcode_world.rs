@@ -199,6 +199,41 @@ fn whole_tile_transfers_of_a_map_event_are_doubled() {
 }
 
 #[test]
+fn transfers_of_a_follower_become_requests_and_do_not_wait() {
+    // Targets `-3..=-7` are the party followers: the map argument is ignored and the hero
+    // does not move. Whole tiles are doubled.
+    let mut world = EventWorld::default();
+    let mut interpreter = EventInterpreter::new();
+    interpreter.start(
+        SCOPE,
+        &[
+            command(130, &[-4, 6, 8, 99, 0]),
+            command(130, &[-7, 3, 5, -1, 1]),
+            command(130, &[-8, 3, 5, -1, 1]),
+            message("after"),
+        ],
+    );
+    let signal = interpreter.resume(&NONE, &mut world);
+    assert_eq!(signal, shown("after"));
+    assert_eq!(
+        world.follower_transfers,
+        [
+            FollowerTransferRequest {
+                follower: 1,
+                x: 12,
+                y: 16
+            },
+            FollowerTransferRequest {
+                follower: 4,
+                x: 3,
+                y: 5
+            }
+        ]
+    );
+    assert!(world.event_transfers.is_empty());
+}
+
+#[test]
 fn a_transfer_of_minus_two_moves_the_running_event() {
     let (requests, _, _) = event_transfers(&[command(130, &[-2, 3, 5, -1, 1])], SCOPE);
     assert_eq!(

@@ -4859,6 +4859,69 @@ fn out_of_range_or_unknown_map_event_transfers_are_ignored() {
 }
 
 #[test]
+fn a_follower_is_transferred_and_read_back_on_the_current_map() {
+    // Command 130 on `-4` (party slot 2, follower index 1) with a map ID of another map warps
+    // the follower on the current map and leaves the hero; command 124 then reads her tile
+    // and facing, as `Game.exe`'s five follower structs exist with or without a sprite.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let read = |dest: i32, field: i32| command(124, &[2_000_000 + dest, 0x1000, -4, field]);
+    let events = [visible(test_event(
+        11,
+        2,
+        2,
+        TRIGGER_AUTORUN,
+        vec![
+            command(130, &[-4, 8, 7, 99, 0]),
+            command(180, &[1]),
+            read(0, 0),
+            read(1, 1),
+            read(2, 5),
+            command(123, &[0]),
+        ],
+    ))];
+    let mut runner = runner_with(&[]);
+    runner.reset_actors(&events);
+    let mut player = Player::new(4, 4);
+    let facing = player.followers[1].facing;
+    for _ in 0..6 {
+        runner.tick(&mut player, &held(None, false), &events, &world);
+    }
+    assert_eq!((player.tile_x, player.tile_y), (4, 4), "the hero stays");
+    let follower = &player.followers[1];
+    assert_eq!((follower.tile_x, follower.tile_y), (8, 7));
+    assert_eq!(follower.facing, facing, "the facing is kept");
+    let scope = trigger_scope(runner.map_id);
+    let v = |n: u32| {
+        runner
+            .world
+            .variables
+            .get_int(scope, 2_000_000 + i32::try_from(n).unwrap())
+    };
+    assert_eq!((v(0), v(1)), (8, 7));
+    assert_ne!(v(0), -1, "not the missing character");
+}
+
+#[test]
+fn a_follower_transfer_out_of_range_is_ignored() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let events = [visible(test_event(
+        11,
+        2,
+        2,
+        TRIGGER_AUTORUN,
+        vec![command(130, &[-3, -4, 8, 0, 1]), command(123, &[0])],
+    ))];
+    let mut runner = runner_with(&[]);
+    runner.reset_actors(&events);
+    let mut player = Player::new(4, 4);
+    let before = player.followers[0].clone();
+    runner.tick(&mut player, &held(None, false), &events, &world);
+    assert_eq!(player.followers[0], before);
+}
+
+#[test]
 fn a_half_tile_event_is_restored_to_its_saved_position() {
     let mut events = [test_event(3, 1, 1, TRIGGER_AUTORUN, Vec::new())];
     events[0].pages[0].flags |= page_options::HALF_TILE_UP | page_options::HALF_TILE_LEFT;

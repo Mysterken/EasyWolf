@@ -62,6 +62,17 @@ pub struct EventTransferRequest {
     pub y: i32,
 }
 
+/// A party follower command 130 moves (`target` `-7..=-3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FollowerTransferRequest {
+    /// The follower's index, `0..=4` for the targets `-3..=-7`.
+    pub follower: usize,
+    /// The destination in half tiles. Out of range values are the runner's to refuse.
+    pub x: i32,
+    /// The destination's Y position in half tiles.
+    pub y: i32,
+}
+
 /// System string 33, "`RO` Playing BGM File".
 pub const SYSTEM_STRING_PLAYING_BGM: u32 = 33;
 

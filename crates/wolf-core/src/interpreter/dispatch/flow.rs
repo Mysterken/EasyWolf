@@ -10,6 +10,12 @@ pub(super) fn step_flow_control(
     world: &mut EventWorld,
 ) -> Step {
     let command = cx.command;
+    // The Pro skip marker inside a common event of the Main Event interpreter ends that whole
+    // call stack (`GamePro.exe` sets its main-abort flag and the Main Event tick unwinds every
+    // frame), so a skip-recovery autorun common event starts at once. Elsewhere it does nothing.
+    if command.command_type == OPCODE_PRO_SKIP_MARKER && !cx.parallel && cx.common_event.is_some() {
+        return Step::Ended(InterpreterSignal::Completed);
+    }
     let supported = match command.command_type {
         OPCODE_WAIT => {
             split_world!(world, cx => scope);

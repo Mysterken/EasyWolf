@@ -570,7 +570,8 @@ impl EngineHost {
                 tone: self.events.world.screen_tone.offsets(),
                 order: self.picture_order,
                 zoom: (zoom.center(), zoom.percent()),
-                bilinear: self.picture_bilinear,
+                // Map/scene zoom is always nearest: `settings_bytes[18]` is for pictures only.
+                bilinear: false,
             },
         );
         drop(fonts);

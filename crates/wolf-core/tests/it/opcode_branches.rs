@@ -486,6 +486,29 @@ fn pro_thumbnail_and_skip_marker_opcodes_are_silent_no_ops() {
 }
 
 #[test]
+fn the_pro_skip_marker_in_a_common_event_ends_the_whole_call_stack() {
+    // CE 5 adds 1, runs the marker and would add 10; the map event would add 1 to V1 after the
+    // call. `GamePro.exe` unwinds the Main Event's call stack, so neither add runs.
+    let skipped = test_common_event(
+        5,
+        "Skip",
+        0,
+        0,
+        None,
+        vec![add(0, 1), command(OPCODE_PRO_SKIP_MARKER, &[]), add(0, 10)],
+    );
+    let (mut interpreter, mut world) = run(&[command(210, &[500_005, 0]), add(1, 1)]);
+    world.common_events = wolf_core::common_event::CommonEvents::new(&[skipped]);
+    assert_eq!(
+        interpreter.resume(&NONE, &mut world),
+        Some(InterpreterSignal::Completed)
+    );
+    assert_eq!((v(&world, 0), v(&world, 1)), (1, 0));
+    assert!(!interpreter.is_running());
+    assert!(interpreter.take_unsupported().is_empty());
+}
+
+#[test]
 fn editor_debug_commands_are_silent_no_ops() {
     // CE 112 "Create Equipment List" runs 107 at line 11:
     // Game.exe's two handlers only set a flag and report success.
@@ -573,7 +596,9 @@ fn unsupported_commands_are_reported_once_per_place() {
         command(210, &[500_005, 0]),
         command(210, &[500_005, 0]),
         command(999, &[1, 2]),
-        command(150, &[0x0400_0000, 1]),
+        // A show with an anchor code past 6 is skipped (a free transform missing its corner
+        // arguments is a plain move instead).
+        command(150, &[0x7000, 1]),
     ];
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &commands);

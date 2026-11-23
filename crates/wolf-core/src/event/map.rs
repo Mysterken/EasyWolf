@@ -28,10 +28,28 @@ impl EventRunner {
 
     /// Applies the moves command 130 asked for: the body of a map event of
     /// the current map goes to the half-tile position at once, at rest
-    /// ([`EventActor::move_to`]); the event keeps its page's half-tile shift.
+    /// ([`EventActor::move_to`]); the event keeps its page's half-tile shift. A party
+    /// follower asked for the same way is placed at rest facing as before
+    /// ([`crate::Follower::warp_to`]).
     /// A request naming no event of the map, or a position outside
     /// `0..=MAX_EVENT_TRANSFER_UNITS` on either axis, is dropped.
-    pub(super) fn apply_event_transfers(&mut self, events: &[WolfMapEvent]) {
+    pub(super) fn apply_event_transfers(&mut self, player: &mut Player, events: &[WolfMapEvent]) {
+        for request in std::mem::take(&mut self.world.follower_transfers) {
+            let in_range = |value: i32| (0..=MAX_EVENT_TRANSFER_UNITS).contains(&value);
+            if let Some(follower) = player.followers.get_mut(request.follower)
+                && in_range(request.x)
+                && in_range(request.y)
+            {
+                let facing = follower.facing;
+                follower.warp_to(
+                    HalfPoint {
+                        x: request.x,
+                        y: request.y,
+                    },
+                    facing,
+                );
+            }
+        }
         for request in std::mem::take(&mut self.world.event_transfers) {
             let in_range = |value: i32| (0..=MAX_EVENT_TRANSFER_UNITS).contains(&value);
             if !in_range(request.x) || !in_range(request.y) {
@@ -232,6 +250,29 @@ impl EventRunner {
                     follower.position()
                 },
                 direction: numpad_digit(follower.facing),
+            }));
+        info.follower_characters.clear();
+        let move_speed = self.hero.move_speed;
+        info.follower_characters
+            .extend(player.followers.iter().map(|follower| {
+                let position = if follower.is_moving {
+                    follower.target_position()
+                } else {
+                    follower.position()
+                };
+                CharacterInfo {
+                    position,
+                    quarter_pixel: quarter_pixels(follower.render_position(tile_px)),
+                    direction: numpad_digit(follower.facing),
+                    event: None,
+                    lift: 0,
+                    pattern: i32::try_from(follower.animation_column()).unwrap_or(1),
+                    moving: follower.is_moving,
+                    move_speed,
+                    shadow: 0,
+                    tile_tag: i32::from(collision.tile_tag(position.x, position.y)),
+                    solid: false,
+                }
             }));
         self.refresh_event_lists(events, collision, (tile_size, tile_px));
         let info = &mut self.world.map_info;

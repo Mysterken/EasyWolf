@@ -11,7 +11,7 @@ use crate::panorama::{Panorama, render_panorama, render_panorama_zoomed};
 use crate::picture::PictureSlot;
 use crate::scratch;
 use crate::tilemap::{StarFilter, TileMapView, render_layer_rows_zoomed, visible_tiles};
-use crate::zoom::{ZoomedDraw, zoom_layer_filtered};
+use crate::zoom::{ZoomedDraw, zoom_layer_filtered, zoom_stays_on_layer};
 
 /// Everything drawn in one frame.
 #[derive(Debug, Clone, Copy)]
@@ -292,7 +292,10 @@ pub fn render_scene_stacked(
         .zoom
         .filter(|&(_, percent)| percent != 100 && direct.is_none());
     framebuffer.clear(clear_color);
-    if let Some((center, percent)) = zoom {
+    if let Some((center, percent)) = zoom
+        && !(scene_draws_nothing(scene)
+            && zoom_keeps_clear_frame(clear_color, screen, (center, percent), stack.bilinear_zoom))
+    {
         zoom_layer_filtered(
             framebuffer,
             center,
@@ -338,6 +341,31 @@ pub fn render_scene_stacked(
         }
     });
     draw_fog(framebuffer, scene);
+}
+
+/// Whether no pass of [`render_scene_stacked`] has anything to draw: no panorama, no tile and no
+/// character (an empty map such as a title screen's), so the frame holds the clear color alone.
+fn scene_draws_nothing(scene: &Scene<'_>) -> bool {
+    [
+        PictureSlot::AbovePanorama,
+        PictureSlot::AboveBaseTiles,
+        PictureSlot::AboveCharacters,
+        PictureSlot::AboveStars,
+    ]
+    .into_iter()
+    .all(|slot| pass_draws_nothing(slot, scene))
+}
+
+/// Whether zooming the frame of `clear_color` alone (`zoom` is `(center, percent)`) leaves it as
+/// it is: the zoom shows only the layer, or what it shows past it ([`Color::BLACK`]) is the clear
+/// color too.
+fn zoom_keeps_clear_frame(
+    clear_color: Color,
+    screen: (u32, u32),
+    (center, percent): ((i32, i32), i32),
+    bilinear: bool,
+) -> bool {
+    clear_color == Color::BLACK || zoom_stays_on_layer(screen, center, percent, bilinear)
 }
 
 /// Whether the scene pass that precedes `slot` of [`render_scene_stacked`] has statically nothing
@@ -1696,6 +1724,55 @@ mod tests {
                 fb.pixels.iter().all(|&pixel| pixel == Color::GREEN),
                 "{order:?}"
             );
+        }
+    }
+
+    #[test]
+    fn an_empty_map_zoomed_stays_the_clear_color_and_shows_black_only_past_the_layer() {
+        // A title screen's map: no tile, no panorama, no character. The frame is the clear color
+        // alone, so a zoom that stays on the layer leaves it, and one that shows past the layer's
+        // edge still paints the black there (the pass is skipped only when it changes nothing).
+        let map = test_map(0, 0, &[]);
+        let tileset = test_tileset();
+        let tiles = solid_tiles_texture(TILE);
+        let scene = Scene {
+            tilemap: TileMapView {
+                map: &map,
+                tileset: &tileset,
+                texture: &tiles,
+                autotile_textures: &[],
+                autotile_frame: 0,
+                tile_size: TILE,
+            },
+            entities: &[],
+            panorama: None,
+            fog: None,
+        };
+        let camera = Camera2D::new(8, 8);
+        for bilinear_zoom in [false, true] {
+            for (zoom, void) in [
+                (((4, 4), 200), false),
+                (((0, 0), 300), false),
+                (((-100, -100), 200), true),
+            ] {
+                let mut fb = FrameBuffer::new(8, 8);
+                render_scene_stacked(
+                    &mut fb,
+                    &camera,
+                    &scene,
+                    CLEAR,
+                    &mut PictureStack {
+                        pictures: &mut |_, _| {},
+                        zoom: Some(zoom),
+                        bilinear_zoom,
+                    },
+                );
+                let expected = if void { Color::BLACK } else { CLEAR };
+                assert!(
+                    fb.pixels.iter().all(|&pixel| pixel == expected),
+                    "{zoom:?} bilinear {bilinear_zoom}"
+                );
+            }
         }
     }
 }

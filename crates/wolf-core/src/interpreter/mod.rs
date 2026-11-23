@@ -344,7 +344,8 @@ pub const OPCODE_CASE_402: u32 = 402;
 pub const OPCODE_PRO_INIT: u32 = 1001;
 /// Command 1000: the Pro Editor's save thumbnail snapshot (a no-op here).
 pub const OPCODE_PRO_SAVE_THUMBNAIL: u32 = 1000;
-/// Command 1002: the Pro Editor's event skip marker (a no-op here).
+/// Command 1002: the Pro Editor's event skip marker. Inside a common event of the Main Event
+/// interpreter it ends the interpreter's whole call stack; anywhere else it is a no-op.
 pub const OPCODE_PRO_SKIP_MARKER: u32 = 1002;
 /// An empty line (every command list ends with one).
 pub const OPCODE_BLANK: u32 = 0;
@@ -602,6 +603,9 @@ pub struct EventWorld {
     /// Moves command 130 gave map events, oldest first, applied by the
     /// [`crate::EventRunner`] before anything reads the events' positions.
     pub event_transfers: Vec<EventTransferRequest>,
+    /// Moves command 130 gave party followers (targets `-3..=-7`), oldest first, applied by
+    /// the [`crate::EventRunner`] with the events' moves.
+    pub follower_transfers: Vec<FollowerTransferRequest>,
     /// Flashes and shakes command 290 gave characters, oldest first,
     /// applied by the [`crate::EventRunner`] before anything steps them.
     pub character_effects: Vec<CharacterEffectRequest>,

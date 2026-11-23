@@ -76,6 +76,8 @@ pub mod character_id {
     pub const HERO: i32 = -2;
     /// The followers, `-3` the first.
     pub const FOLLOWERS: core::ops::RangeInclusive<i32> = -7..=-3;
+    /// The first follower's ID; follower `k` is `FIRST_FOLLOWER - k`.
+    pub const FIRST_FOLLOWER: i32 = -3;
 }
 
 /// A map event's settings as command 124 reads them.
@@ -276,6 +278,9 @@ pub struct MapInfo {
     pub hero: CharacterInfo,
     /// The party's followers, slots 1..=5, for a save of the map.
     pub followers: Vec<FollowerPlace>,
+    /// The party's followers as command 124 reads them (character IDs `-3..=-7`, in slot
+    /// order): they exist with or without a sprite. Empty when the host keeps none.
+    pub follower_characters: Vec<CharacterInfo>,
     /// The map events, in map order.
     pub events: Vec<CharacterInfo>,
     /// The character sheet each map event shows (its page's, or the one a
@@ -316,7 +321,7 @@ pub enum CharacterLookup<'a> {
     Found(&'a CharacterInfo),
     /// No such character: the command reads -1.
     Missing,
-    /// A follower, which the core does not keep on the map.
+    /// A follower the core holds no character for ([`MapInfo::follower_characters`] is empty).
     Follower,
 }
 
@@ -398,7 +403,12 @@ impl MapInfo {
         let event_id = match id {
             character_id::HERO => return CharacterLookup::Found(&self.hero),
             character_id::THIS_EVENT => this_event,
-            _ if character_id::FOLLOWERS.contains(&id) => return CharacterLookup::Follower,
+            _ if character_id::FOLLOWERS.contains(&id) => {
+                return usize::try_from(character_id::FIRST_FOLLOWER.saturating_sub(id))
+                    .ok()
+                    .and_then(|slot| self.follower_characters.get(slot))
+                    .map_or(CharacterLookup::Follower, CharacterLookup::Found);
+            }
             _ => u32::try_from(id).ok(),
         };
         event_id

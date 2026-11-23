@@ -267,13 +267,7 @@ fn zoom_layer_in(
         return;
     }
     let (cx, cy) = (i64::from(center.0), i64::from(center.1));
-    // The source pixel shown at `d`: the inverse of `s + (s - c)(z - 100)
-    // / 100`, i.e. `c + (d - c) × 100 / z`, floored; `None` off the layer.
-    let unzoom = |d: usize, c: i64, len: usize| -> Option<usize> {
-        let d = i64::try_from(d).ok()?;
-        let s = c + ((d - c) * ACTUAL_SIZE).div_euclid(percent);
-        usize::try_from(s).ok().filter(|&s| s < len)
-    };
+    let unzoom = |d: usize, c: i64, len: usize| unzoom_nearest(d, c, len, percent);
     // The source column of every destination column, worked out once: the same for every row.
     scratch::with_vec(&scratch::ZOOM_COLUMNS, |columns| {
         columns.extend((0..width).map(|x| unzoom(x, cx, width)));
@@ -297,6 +291,40 @@ fn zoom_layer_in(
             });
         });
     });
+}
+
+/// The source pixel a nearest zoom of `percent` around `c` shows at destination pixel `d` of a
+/// layer `len` pixels long: the inverse of `s + (s - c)(z - 100) / 100`, i.e.
+/// `c + (d - c) × 100 / z`, floored; `None` off the layer.
+fn unzoom_nearest(d: usize, c: i64, len: usize, percent: i64) -> Option<usize> {
+    let d = i64::try_from(d).ok()?;
+    let s = c + ((d - c) * ACTUAL_SIZE).div_euclid(percent);
+    usize::try_from(s).ok().filter(|&s| s < len)
+}
+
+/// Whether a zoom of `percent` around `center` shows only pixels of a `screen`-sized layer, never
+/// the `outside` past its edge: a layer of one color then looks the same zoomed (nearest or
+/// `bilinear`). Both samplings move monotonically with the pixel, so the layer's first and last
+/// pixel on each axis decide it.
+pub(crate) fn zoom_stays_on_layer(
+    screen: (u32, u32),
+    center: (i32, i32),
+    percent: i32,
+    bilinear: bool,
+) -> bool {
+    let percent = i64::from(percent.max(1));
+    let axis = |len: u32, c: i32| {
+        let (len, c) = (len as usize, i64::from(c));
+        let shows = |d: usize| {
+            if bilinear {
+                zoom_taps(d, c, len, percent).is_some()
+            } else {
+                unzoom_nearest(d, c, len, percent).is_some()
+            }
+        };
+        len == 0 || (shows(0) && shows(len - 1))
+    };
+    axis(screen.0, center.0) && axis(screen.1, center.1)
 }
 
 /// The rows of `strip` (rows of `source`'s width) of a nearest zoom of `source`: row `y` of the
@@ -748,6 +776,37 @@ mod tests {
             let mut public = frame.clone();
             zoom_layer_filtered(&mut public, center, percent, outside, bilinear);
             assert!(public == parallel, "{percent} % public");
+        }
+    }
+
+    #[test]
+    fn a_zoom_in_around_a_point_on_the_layer_stays_on_it_and_one_around_a_far_point_does_not() {
+        for bilinear in [false, true] {
+            for (center, percent, on_layer) in [
+                ((4, 4), 200, true),
+                ((0, 0), 300, true),
+                ((7, 7), 150, true),
+                ((4, 4), 100, true),
+                // Zoomed out, the layer's own edge shows.
+                ((4, 4), 50, false),
+                ((-100, -100), 200, false),
+                ((300, 4), 200, false),
+            ] {
+                assert_eq!(
+                    zoom_stays_on_layer((8, 8), center, percent, bilinear),
+                    on_layer,
+                    "{center:?} {percent} bilinear {bilinear}"
+                );
+                // The helper names exactly the zooms that leave a layer of one color alone.
+                let mut fb = FrameBuffer::new(8, 8);
+                fb.clear(Color::rgb(9, 9, 9));
+                zoom_layer_filtered(&mut fb, center, percent, Color::BLACK, bilinear);
+                let unchanged = fb.pixels.iter().all(|&pixel| pixel == Color::rgb(9, 9, 9));
+                assert_eq!(
+                    unchanged, on_layer,
+                    "{center:?} {percent} bilinear {bilinear}"
+                );
+            }
         }
     }
 }

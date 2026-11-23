@@ -342,24 +342,25 @@ impl Picture {
     }
 
     /// A point of the picture's coordinates (its position, a free-transform corner) on the
-    /// game's screen: moved by the effect offset (shift, shake, relative position), less the
-    /// camera `scroll` when the picture is linked to the map scroll, then spread from the zoom
-    /// effect's centre (a point of the game's screen).
+    /// game's screen: less the camera `scroll` when the picture is linked to the map scroll,
+    /// spread from the zoom effect's centre (a point of the game's screen), and only then moved
+    /// by the effect offset (shift, shake, relative position), which the zoom does not scale
+    /// (`WolfPicture::Draw` adds `effects.offset()` after the spread; v3.691 only).
     pub fn to_screen(&self, (px, py): (i32, i32), scroll: (i32, i32)) -> (i32, i32) {
-        let (shift_x, shift_y) = self.effects.offset();
-        let (px, py) = (px.saturating_add(shift_x), py.saturating_add(shift_y));
         let (px, py) = if self.link_to_scroll {
             (px.saturating_sub(scroll.0), py.saturating_sub(scroll.1))
         } else {
             (px, py)
         };
-        match self.effects.zoom() {
+        let (px, py) = match self.effects.zoom() {
             Some(zoom) => (
                 spread(px, zoom.centre.0, zoom.percent),
                 spread(py, zoom.centre.1, zoom.percent),
             ),
             None => (px, py),
-        }
+        };
+        let (shift_x, shift_y) = self.effects.offset();
+        (px.saturating_add(shift_x), py.saturating_add(shift_y))
     }
 
     /// Whether the screen point `mouse` is on the picture, in the screen coordinates it is
