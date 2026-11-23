@@ -273,7 +273,7 @@ impl EventRunner {
         collision: &MapCollision<'_>,
     ) {
         self.apply_erase_requests(events);
-        self.apply_event_transfers(events);
+        self.apply_event_transfers(player, events);
         self.apply_character_effects(events);
         self.apply_character_changes(player, events, collision);
     }

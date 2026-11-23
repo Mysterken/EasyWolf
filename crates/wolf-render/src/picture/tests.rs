@@ -4429,3 +4429,120 @@ fn a_parallel_draw_changes_the_frame() {
     });
     assert!(drawn != crate::parallel::noise_frame(419, 263, 7));
 }
+
+#[test]
+fn a_bilinear_draw_at_the_cells_own_size_is_the_nearest_copy() {
+    // 1:1 resamples nothing: odd-sized cells (a sprite centred on a half pixel) stay crisp, and
+    // the bilinear path costs no more than the plain copy, for every flip, paint and clip.
+    let texture = patterned(13, 11);
+    let tinted = Paint {
+        opacity: 180,
+        color: [60, 100, 140],
+        tint: [10, 0, 0],
+        blend: BlendMode::Add,
+    };
+    for src in [
+        Rect::new(0, 0, 13, 11),
+        Rect::new(3, 2, 7, 5),
+        Rect::new(1, 1, 1, 1),
+        // Reaching past the texture: transparent there.
+        Rect::new(9, 7, 7, 7),
+    ] {
+        let size = (src.width, src.height);
+        for flip in FLIPS {
+            for paint in [plain_paint(), tinted] {
+                for at in [(0, 0), (-4, -3), (20, 14), (5, 200)] {
+                    let mut bilinear = backdrop(32, 24);
+                    draw_scaled_bilinear(&mut bilinear, &texture, src, at, size, paint, flip);
+                    let mut nearest = backdrop(32, 24);
+                    draw_scaled_flipped(&mut nearest, &texture, src, at, size, paint, flip);
+                    assert!(
+                        bilinear.pixels == nearest.pixels,
+                        "src {src:?} at {at:?} flip {flip:?} paint {paint:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// `draw_quad` as it was drawn before it went in strips: every pixel of the corners' box tested
+/// against both triangles in turn.
+fn quad_reference(
+    dest: &mut FrameBuffer,
+    texture: &Texture,
+    src: Rect,
+    corners: Corners,
+    paint: Paint,
+) {
+    let prepared = PreparedPaint::from_paint(paint);
+    let [tl, tr, bl, br] = corners.map(|(x, y)| (f64::from(x), f64::from(y)));
+    let (w, h) = (f64::from(src.width), f64::from(src.height));
+    let triangles = [
+        [(tl, (0.0, 0.0)), (tr, (w, 0.0)), (br, (w, h))],
+        [(tl, (0.0, 0.0)), (br, (w, h)), (bl, (0.0, h))],
+    ];
+    for row in 0..i32::try_from(dest.height).unwrap() {
+        for col in 0..i32::try_from(dest.width).unwrap() {
+            let p = (f64::from(col) + 0.5, f64::from(row) + 0.5);
+            let Some((u, v)) = triangles.iter().find_map(|&t| texture_point(t, p)) else {
+                continue;
+            };
+            let pick = |value: f64, size: u32| {
+                u32::try_from(trunc_to_i32(value))
+                    .unwrap_or(0)
+                    .min(size - 1)
+            };
+            let texel = texture.get_pixel(src.x + pick(u, src.width), src.y + pick(v, src.height));
+            let index =
+                usize::try_from(row).unwrap() * dest.width as usize + usize::try_from(col).unwrap();
+            prepared.blend_pixel(texel, &mut dest.pixels[index]);
+        }
+    }
+}
+
+#[test]
+fn a_free_transform_quad_draws_the_pixels_of_the_per_pixel_walk_in_strips_and_small_frames() {
+    let texture = patterned(16, 12);
+    let whole = Rect::new(0, 0, 16, 12);
+    // The last frame is large enough (over 64,000 px) to be drawn in parallel strips.
+    for frame in [(32, 24), (400, 240)] {
+        let (fw, fh) = (
+            i32::try_from(frame.0).unwrap(),
+            i32::try_from(frame.1).unwrap(),
+        );
+        for corners in [
+            // Axis-aligned, filling the frame.
+            [(0, 0), (fw, 0), (0, fh), (fw, fh)],
+            // Skewed, rotated, hanging off the edges, mirrored and degenerate.
+            [(3, 2), (fw - 4, 5), (6, fh - 3), (fw - 2, fh - 6)],
+            [
+                (fw / 2, -5),
+                (fw + 9, fh / 2),
+                (-9, fh / 2),
+                (fw / 2, fh + 7),
+            ],
+            [(fw, fh), (0, fh), (fw, 0), (0, 0)],
+            [(-6, -6), (fw / 3, 1), (2, fh / 3), (fw / 4, fh / 4)],
+            [(5, 5), (5, 5), (5, 5), (5, 5)],
+            [(2, 3), (fw - 3, 3), (2, 3), (fw - 3, 3)],
+        ] {
+            for paint in [
+                plain_paint(),
+                Paint {
+                    opacity: 128,
+                    ..plain_paint()
+                },
+            ] {
+                let mut fast = backdrop(frame.0, frame.1);
+                draw_quad(&mut fast, &texture, whole, corners, paint);
+                let mut reference = backdrop(frame.0, frame.1);
+                quad_reference(&mut reference, &texture, whole, corners, paint);
+                assert!(
+                    fast.pixels == reference.pixels,
+                    "frame {frame:?} corners {corners:?} paint {paint:?}"
+                );
+            }
+        }
+    }
+}

@@ -29,7 +29,15 @@ pub(super) fn step_world_and_events(
 /// Command 130: the hero's transfer to another place (the turn ends), or a map event's move.
 fn transfer(cx: &Cmd<'_>, event: &mut RunningEvent, world: &mut EventWorld) -> Step {
     let command = cx.command;
-    split_world!(world, cx => scope, map_info, screen_transition, transition, event_transfers);
+    split_world!(
+        world,
+        cx => scope,
+        map_info,
+        screen_transition,
+        transition,
+        event_transfers,
+        follower_transfers
+    );
     match transfer_signal(command, &scope, scope.databases(), map_info.map_id) {
         // a hero transfer runs again next frame
         // while a transition draws.
@@ -71,6 +79,10 @@ fn transfer(cx: &Cmd<'_>, event: &mut RunningEvent, world: &mut EventWorld) -> S
         // runs at once.
         Some(Transfer::Event(request)) => {
             event_transfers.push(request);
+            Step::Ran(true)
+        }
+        Some(Transfer::Follower(request)) => {
+            follower_transfers.push(request);
             Step::Ran(true)
         }
         Some(Transfer::Nobody) => Step::Ran(true),

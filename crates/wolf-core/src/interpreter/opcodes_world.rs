@@ -394,6 +394,8 @@ pub(super) enum Transfer {
     Move(InterpreterSignal),
     /// A map event moves on the current map, with no wait.
     Event(EventTransferRequest),
+    /// A party follower moves on the current map, with no wait.
+    Follower(FollowerTransferRequest),
     /// The target names no one: nothing happens and the event goes on.
     Nobody,
 }
@@ -421,7 +423,9 @@ pub(super) fn transfer_transition(command: &EventCommand) -> Option<bool> {
 ///   (resolved) of `SysDataBase` type 7, whose fields 0, 1 and 2 are the
 ///   map ID, x and y, each resolved as a reference, the coordinates in
 ///   tiles; `-2` the running map event; any other
-///   value is resolved: `-2` then is the hero on the current map, at
+///   value is resolved: `-2` then is the hero on the current map, `-3..=-7`
+///   a party follower of the current map (a request for the runner; the map
+///   argument is ignored, sprite or not), at
 ///   or below `-1000` no one (the command does nothing), and from 0 up a
 ///   map event ID (a request for the runner; the map argument is ignored);
 /// - x, y and the map ID are resolved; a map ID of `-1` is the current map;
@@ -503,6 +507,15 @@ pub(super) fn transfer_signal(
                 half(raw_x, unit),
                 half(raw_y, unit),
             ),
+            // The five follower structs always exist, sprite or not: they move on the current
+            // map (the map argument is ignored) and the hero stays.
+            target @ -7..=-3 => {
+                return Some(Transfer::Follower(FollowerTransferRequest {
+                    follower: usize::try_from((-3_i32).saturating_sub(target)).ok()?,
+                    x: half(raw_x, unit),
+                    y: half(raw_y, unit),
+                }));
+            }
             target if target <= TRANSFER_NO_TARGET => return Some(Transfer::Nobody),
             target => {
                 return match u32::try_from(target) {

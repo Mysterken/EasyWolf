@@ -1686,6 +1686,36 @@ fn hover_follows_a_zoom_effect_about_its_screen_centre() {
 }
 
 #[test]
+fn a_zoom_spreads_the_position_before_the_shift_is_added() {
+    let mut pictures = box_picture(100, 50, PictureChange::default());
+    effect_on_1(
+        &mut pictures,
+        PictureEffect::Zoom {
+            x: 0,
+            y: 0,
+            percent: 200,
+            duration: 0,
+        },
+    );
+    effect_on_1(
+        &mut pictures,
+        PictureEffect::Shift {
+            x: 0,
+            y: 40,
+            duration: 0,
+        },
+    );
+    let picture = pictures.get(1).unwrap();
+    // (100, 50) spreads to (200, 100); the shift of 40 is not doubled to 80.
+    assert_eq!(picture.to_screen((100, 50), (0, 0)), (200, 140));
+    // The box doubles: x 200..328, y 140..204.
+    assert_eq!(hovering(&pictures, (200, 140)), Some(1));
+    assert_eq!(hovering(&pictures, (327, 203)), Some(1));
+    assert_eq!(hovering(&pictures, (200, 139)), Some(0));
+    assert_eq!(hovering(&pictures, (200, 204)), Some(0));
+}
+
+#[test]
 fn hover_of_a_picture_linked_to_the_scroll_follows_the_camera() {
     let mut pictures = Pictures::new();
     pictures.set_camera((0, 0));

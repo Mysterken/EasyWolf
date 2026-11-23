@@ -407,7 +407,8 @@ impl PictureArgs<'_, '_> {
 }
 
 /// The change a show (`op` 0) or move (`op` 1) gives its pictures; `None` when an anchor
-/// code or a free transform corner is missing, which skips the command.
+/// code is invalid, which skips the command. A free transform with a missing corner arg
+/// (fewer than 25 `int_args`) degrades to a plain move.
 fn picture_change(
     a: &PictureArgs<'_, '_>,
     header: i32,
@@ -417,12 +418,15 @@ fn picture_change(
     let file_type = op == 0 && matches!((header >> 4) & 0x0F, 0 | 1);
     let free_transform = if header & PICTURE_FREE_TRANSFORM != 0 && (op == 1 || file_type) {
         let corner = |x: usize, y: usize| Some((a.arg(x)?, a.arg(y)?));
-        Some([
-            corner(7, 8)?,
-            corner(19, 20)?,
-            corner(21, 22)?,
-            corner(23, 24)?,
-        ])
+        // A command that carries the flag without corner args `19..=24` is a plain move.
+        (|| {
+            Some([
+                corner(7, 8)?,
+                corner(19, 20)?,
+                corner(21, 22)?,
+                corner(23, 24)?,
+            ])
+        })()
     } else {
         None
     };

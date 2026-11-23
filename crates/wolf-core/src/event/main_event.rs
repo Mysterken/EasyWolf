@@ -70,7 +70,7 @@ impl EventRunner {
         map: &MapCollision<'_>,
     ) -> Option<Option<InterpreterSignal>> {
         self.apply_erase_requests(events);
-        self.apply_event_transfers(events);
+        self.apply_event_transfers(player, events);
         self.apply_character_effects(events);
         self.apply_start_requests(events);
         if let Some(id) = self.world.reserved_common_event.take() {

@@ -789,47 +789,80 @@ pub(super) fn draw_quad(
     };
     let rows = span(|corner| corner.1, dest.height);
     let columns = span(|corner| corner.0, dest.width);
-    let dest_width = dest.width as usize;
-    for row in rows {
-        let py = f64::from(row) + 0.5;
-        let Ok(uy) = usize::try_from(row) else {
-            continue;
-        };
-        let Some(dst_row) = dest.pixels.get_mut(uy * dest_width..(uy + 1) * dest_width) else {
-            continue;
-        };
-        for col in columns.clone() {
-            let px = f64::from(col) + 0.5;
-            let Some((u, v)) = triangles
-                .iter()
-                .find_map(|&triangle| texture_point(triangle, (px, py)))
-            else {
-                continue;
+    let covered = usize::try_from(columns.end.saturating_sub(columns.start)).unwrap_or(0)
+        * usize::try_from(rows.end.saturating_sub(rows.start)).unwrap_or(0);
+    // Every row reads its own pixels only, so strips of rows on rayon's threads draw the bytes
+    // the sequential walk does.
+    for_each_dest_row(
+        dest,
+        i64::from(rows.start)..i64::from(rows.end),
+        Split::for_pixels(covered),
+        |row, dst_row| {
+            let py = f64::from(u32::try_from(row).unwrap_or(0)) + 0.5;
+            let Some((first, end)) = quad_row_columns(&triangles, py, &columns) else {
+                return;
             };
-            let clamp = |value: f64, size: u32| {
-                u32::try_from(trunc_to_i32(value))
-                    .unwrap_or(0)
-                    .min(size - 1)
-            };
-            let texel =
-                texture.get_pixel(src.x + clamp(u, src.width), src.y + clamp(v, src.height));
-            if let Ok(ux) = usize::try_from(col)
-                && let Some(dp) = dst_row.get_mut(ux)
-            {
-                prepared.blend_pixel(texel, dp);
+            for col in first..end {
+                let px = f64::from(col) + 0.5;
+                let Some((u, v)) = triangles
+                    .iter()
+                    .find_map(|&triangle| texture_point(triangle, (px, py)))
+                else {
+                    continue;
+                };
+                let clamp = |value: f64, size: u32| {
+                    u32::try_from(trunc_to_i32(value))
+                        .unwrap_or(0)
+                        .min(size - 1)
+                };
+                let texel =
+                    texture.get_pixel(src.x + clamp(u, src.width), src.y + clamp(v, src.height));
+                if let Ok(ux) = usize::try_from(col)
+                    && let Some(dp) = dst_row.get_mut(ux)
+                {
+                    prepared.blend_pixel(texel, dp);
+                }
+            }
+        },
+    );
+}
+
+/// The columns (`first..end`, inside `columns`) of the row through height `py` that the two
+/// `triangles` of a quad can reach, or `None` when neither crosses it: each triangle's extent on
+/// the row (where its edges cross `py`) widened by a pixel each side, so every pixel
+/// [`texture_point`] accepts is inside and pixels outside never reach its tests.
+fn quad_row_columns(
+    triangles: &[Triangle; 2],
+    py: f64,
+    columns: &std::ops::Range<i32>,
+) -> Option<(i32, i32)> {
+    let mut reach: Option<(f64, f64)> = None;
+    for triangle in triangles {
+        for edge in 0..3 {
+            let ((ax, ay), (bx, by)) = (triangle[edge].0, triangle[(edge + 1) % 3].0);
+            // Corners are whole pixels and `py` is a pixel's middle, so it never meets a corner.
+            if (ay < py) != (by < py) {
+                let x = ax + (py - ay) * (bx - ax) / (by - ay);
+                reach = Some(reach.map_or((x, x), |(low, high)| (low.min(x), high.max(x))));
             }
         }
     }
+    let (low, high) = reach?;
+    let first = columns
+        .start
+        .max(trunc_to_i32(low.floor()).saturating_sub(1));
+    let end = columns.end.min(trunc_to_i32(high.ceil()).saturating_add(2));
+    (first < end).then_some((first, end))
 }
+
+/// A triangle of a free-transform quad: three (frame corner, texture corner) pairs.
+type Triangle = [((f64, f64), (f64, f64)); 3];
 
 /// Where frame point `p` falls in the texture through `triangle` (frame
 /// corner, texture corner): its barycentric weights applied to the texture
 /// corners, or `None` outside the triangle (edges included) or for a flat
 /// one.
-pub(super) fn texture_point(
-    triangle: [((f64, f64), (f64, f64)); 3],
-    p: (f64, f64),
-) -> Option<(f64, f64)> {
+pub(super) fn texture_point(triangle: Triangle, p: (f64, f64)) -> Option<(f64, f64)> {
     // Slack for points on an edge, against rounding.
     const EDGE: f64 = 1e-9;
     let [(a, ta), (b, tb), (c, tc)] = triangle;

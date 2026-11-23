@@ -594,6 +594,50 @@ fn free_transform_pictures_take_their_corners_and_read_them_back() {
 }
 
 #[test]
+fn free_transform_move_without_corner_args_is_a_plain_move() {
+    let mut world = EventWorld {
+        metrics: Metrics::new(Rc::new(TestMetrics)),
+        ..EventWorld::default()
+    };
+    world.pictures.apply(wolf_core::picture::PictureCommand {
+        ids: (3, 3),
+        delay: 0,
+        action: wolf_core::picture::PictureAction::Show {
+            source: PictureSource::File("Picture/A.png".to_owned()),
+            change: PictureChange {
+                x: Some(10),
+                y: Some(20),
+                ..PictureChange::default()
+            },
+        },
+    });
+    // Header bit 26 with only 13 `int_args`: corners `19..=24` are missing.
+    let short = [
+        0x0400_0001,
+        3,
+        0,
+        SAME,
+        SAME,
+        SAME,
+        SAME,
+        50,
+        60,
+        SAME,
+        SAME,
+        0,
+        0,
+    ];
+    let world = run_to_end(&[picture(&short, "")], world);
+    let moved = world.pictures.get(3).unwrap();
+    assert_eq!(
+        (moved.look.x, moved.look.y),
+        (50, 60),
+        "the move still runs"
+    );
+    assert_eq!(moved.look.free_transform, None);
+}
+
+#[test]
 fn effects_shift_and_tint_pictures_in_a_range() {
     let mut world = EventWorld::default();
     for id in [21, 22] {
