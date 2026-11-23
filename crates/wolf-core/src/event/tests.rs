@@ -802,6 +802,73 @@ fn hero_route(ids: &[u8]) -> wolf_parsers::MovementRoute {
 }
 
 #[test]
+fn a_settings_only_route_during_a_keyboard_walk_waits_for_arrival_and_keeps_the_walk_cycle() {
+    // A parallel dash common event gives the hero `ChangeMoveSpeed` (route command 29) while
+    // the keys walk it. With no forced route running, the route is installed like any other:
+    // mid-step it waits for the arrival frame (see
+    // `a_route_pending_mid_step_ends_in_the_arrival_frames_move_half`), applies the speed
+    // there, and the keys drive the hero again. The walk cycle is never reset.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut runner = EventRunner::new();
+    let mut player = Player::new(4, 4);
+    let right = held(Some(Direction::Right), false);
+    hold_for(&mut runner, &mut player, right, &[], &world, 3);
+    assert!(player.is_moving, "walking by the keys");
+    assert!(!runner.hero.has_forced_route());
+    let speed = player.move_speed.wrapping_add(1);
+    let mut route = hero_route(&[]);
+    route.commands = vec![wolf_parsers::RouteCommand {
+        id: 29,
+        args: vec![i32::from(speed)],
+    }];
+    route.flags = 0;
+    let request = MoveRoute {
+        target: RouteTarget::Hero,
+        route,
+        common_event: None,
+    };
+    runner.step_hero(&mut player, &[], &world, Some(request));
+    assert!(
+        runner.hero.has_forced_route(),
+        "mid-step the route waits for the arrival"
+    );
+    // Step through the arrival: the route runs there, applies the speed and is gone.
+    let mut applied = false;
+    let mut previous = (player.accumulator, player.cycle_index);
+    let mut advanced = false;
+    for _ in 0..60 {
+        runner.tick(&mut player, &right, &[], &world);
+        if !runner.hero.has_forced_route() {
+            applied = true;
+        }
+        let now = (player.accumulator, player.cycle_index);
+        advanced |= now != previous;
+        previous = now;
+        if applied {
+            break;
+        }
+    }
+    assert!(applied, "the route ran at the arrival");
+    assert_eq!(player.move_speed, speed, "the speed applied");
+    assert!(advanced, "the walk cycle kept advancing up to the arrival");
+    // The keys still drive the hero afterwards, and the cycle keeps running.
+    let x = player.tile_x;
+    let mut cycle = Vec::new();
+    for _ in 0..60 {
+        runner.tick(&mut player, &right, &[], &world);
+        cycle.push((player.accumulator, player.cycle_index));
+    }
+    assert!(player.tile_x > x, "the walk goes on");
+    assert!(!runner.hero.has_forced_route());
+    assert!(
+        cycle.windows(2).any(|w| w[0] != w[1]),
+        "the walk cycle keeps advancing"
+    );
+    assert_eq!(player.move_speed, speed, "the speed stays");
+}
+
+#[test]
 fn a_refused_hero_route_step_bumps_only_when_the_host_asks() {
     // The hero's route steps up into the NPC's tile. The route marks nothing by itself (the
     // key path does); the host's bump entry marks the touch event the refused step ran into.
@@ -3069,6 +3136,79 @@ fn an_events_character_field_5_reads_its_active_pages_shadow_graphic() {
     }
     assert!(!runner.is_busy());
     assert_eq!((v(&runner, 5), v(&runner, 6)), (255, 255));
+}
+
+#[test]
+fn character_variable_writes_set_a_map_events_fields_and_slide_it() {
+    // Fields 0..=8 of `9190000 + f` (the running event) and `9100000 + 10 * e + f` (event
+    // `e`): the tile and half-tile columns / rows slide the event, the others are set as they
+    // are, and a read right after the write sees the value.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut runner = runner_with(&[]);
+    let events = [
+        visible(test_event(
+            3,
+            4,
+            5,
+            TRIGGER_ACTION_KEY,
+            vec![
+                command(121, &[9_190_000, 6, 0, 0]),
+                command(121, &[9_190_004, 4, 0, 0]),
+                command(121, &[9_190_005, 0x1FF, 0, 0]),
+                command(121, &[9_190_006, 6, 0, 0]),
+                command(121, &[9_190_007, -3, 0, 0]),
+                command(121, &[9_190_008, 2, 0, 0]),
+                command(121, &[2_000_005, 9_190_004, 0, 0]),
+                // Event 7: half-tile row 9 (field 3), shadow 2, facing 8 (up).
+                command(121, &[9_100_073, 9, 0, 0]),
+                command(121, &[9_100_075, 2, 0, 0]),
+                command(121, &[9_100_076, 8, 0, 0]),
+                // Event 99 is not on the map: nothing happens.
+                command(121, &[9_100_990, 3, 0, 0]),
+            ],
+        )),
+        visible(test_event(7, 1, 1, TRIGGER_ACTION_KEY, Vec::new())),
+    ];
+    let mut player = Player::new(4, 4);
+    let (none, confirm) = (held(None, false), held(None, true));
+    runner.tick(&mut player, &confirm, &events, &world);
+    for _ in 0..40 {
+        runner.tick(&mut player, &none, &events, &world);
+    }
+    assert!(!runner.is_busy());
+    assert_eq!(v(&runner, 5), 4, "read back at once");
+    let (own, other) = (&runner.actors[0], &runner.actors[1]);
+    assert_eq!(
+        own.position(),
+        HalfPoint { x: 12, y: 10 },
+        "tile column 6, row kept"
+    );
+    assert!(!own.body.is_moving, "the slide ended");
+    assert_eq!(
+        (own.height, own.shadow, own.body.facing, own.body.pixel),
+        (4, 0xFF, Direction::Right, (-3, 2))
+    );
+    assert_eq!(
+        other.position(),
+        HalfPoint { x: 2, y: 9 },
+        "half-tile row 9, column kept"
+    );
+    assert_eq!((other.shadow, other.body.facing), (2, Direction::Up));
+    // The mirror the reads use follows the actors.
+    let mirror = &runner.world.variables.event_fields;
+    assert_eq!(mirror[&3].position, (12, 10));
+    assert_eq!(mirror[&3].tile, (6, 5));
+    assert_eq!(
+        (
+            mirror[&3].height,
+            mirror[&3].shadow,
+            mirror[&3].facing,
+            mirror[&3].pixel
+        ),
+        (4, 255, 6, (-3, 2))
+    );
+    assert_eq!((mirror[&7].shadow, mirror[&7].facing), (2, 8));
 }
 
 #[test]
@@ -5768,4 +5908,40 @@ fn the_main_events_own_skip_marker_ends_its_common_event_call() {
         "ended at the marker"
     );
     assert!(!runner.interpreter.is_running());
+}
+
+#[test]
+fn a_rearmed_option_off_route_keeps_the_keyboard_walk_cycle_going() {
+    // A parallel event re-arms `Set Sprite, Idle Animation Off, Animation Frequency` on the hero
+    // every frame while a key is held. Game.exe's neutral reset for a character without Idle
+    // Animation is the standing update's, so the walk's accumulator keeps counting across the
+    // arrivals (every 8 ticks here) and the cycle advances once it passes the threshold.
+    // Confirmed on v3.691 (`IdleOptionReset`); universal.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let route = move_route(-2, ROUTE_SKIP, &[(44, &[1]), (33, &[]), (31, &[2])]);
+    let events = [test_event(2, 0, 0, TRIGGER_PARALLEL, vec![route])];
+    let mut runner = EventRunner::new();
+    runner.reset_actors(&events);
+    let mut player = Player::new(1, 4);
+    let right = held(Some(Direction::Right), false);
+    let mut peak = 0.0_f64;
+    let mut previous = 0.0_f64;
+    let mut cycled = false;
+    for _ in 0..30 {
+        runner.tick(&mut player, &right, &events, &world);
+        if player.cycle_index > 0 {
+            cycled = true;
+        }
+        if player.cycle_index == 0 && !cycled {
+            assert!(
+                player.accumulator >= previous,
+                "the accumulator started over at an arrival: {previous} -> {}",
+                player.accumulator
+            );
+        }
+        previous = player.accumulator;
+        peak = peak.max(player.accumulator);
+    }
+    assert!(cycled, "the walk cycle never advanced (peak {peak})");
 }

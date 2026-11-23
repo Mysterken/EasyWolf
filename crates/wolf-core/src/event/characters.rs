@@ -1,6 +1,8 @@
 //! Character state changes: settings and body writes, the hero's animation and
 //! variables, the mouse variables and the character effects.
 
+use std::collections::BTreeMap;
+
 use super::*;
 
 impl EventRunner {
@@ -34,6 +36,7 @@ impl EventRunner {
         map: &MapCollision<'_>,
     ) {
         self.apply_hero_writes(player);
+        self.apply_event_writes(events);
         // A graphic written to a character variable (command 122) changes the image like
         // command 290's graphic change.
         for (target, name) in self.world.variables.take_graphic_writes() {
@@ -191,6 +194,43 @@ impl EventRunner {
         }
         if let Some(to) = slide_target {
             player.slide_to(to);
+        }
+    }
+
+    /// Applies the writes events made to map events' character variables:
+    /// the facing, height, shadow byte and pixel offset as they are, and the
+    /// position, which each event slides to ([`EventActor::slide_to`]) once
+    /// every write is read; an axis not written keeps the event's position. An
+    /// event that is not on the map takes none.
+    pub(super) fn apply_event_writes(&mut self, events: &[WolfMapEvent]) {
+        let mut slides: BTreeMap<usize, HalfPoint> = BTreeMap::new();
+        for EventCharWrite { event_id, write } in self.world.variables.take_event_writes() {
+            let Some(index) = events.iter().position(|event| event.id == event_id) else {
+                continue;
+            };
+            let Some(actor) = self.actors.get_mut(index) else {
+                continue;
+            };
+            match write {
+                EventFieldWrite::HalfX(x) => {
+                    slides.entry(index).or_insert_with(|| actor.position()).x = x;
+                }
+                EventFieldWrite::HalfY(y) => {
+                    slides.entry(index).or_insert_with(|| actor.position()).y = y;
+                }
+                EventFieldWrite::Height(height) => actor.height = height,
+                EventFieldWrite::Shadow(shadow) => actor.shadow = shadow,
+                EventFieldWrite::Facing(facing) => actor.body.facing = facing,
+                EventFieldWrite::PixelX(x) => actor.body.pixel.0 = x,
+                EventFieldWrite::PixelY(y) => actor.body.pixel.1 = y,
+            }
+        }
+        for (index, to) in slides {
+            if let Some(actor) = self.actors.get_mut(index)
+                && actor.position() != to
+            {
+                actor.slide_to(to);
+            }
         }
     }
 

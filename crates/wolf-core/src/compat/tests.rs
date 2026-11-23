@@ -45,6 +45,7 @@ fn the_default_profile_is_the_latest_with_no_legacy_workaround() {
     assert!(latest.erase_halts_move_route);
     assert!(latest.erase_resets_effects);
     assert!(latest.picture_move_preserves_link);
+    assert!(latest.erased_picture_reads_minus_one);
     assert!(latest.find_path_defaults_to_map_loop);
     assert!(latest.choice_margins_enabled);
     assert!(latest.choice_reads_key_input);
@@ -104,6 +105,8 @@ fn every_gate_flips_exactly_at_its_threshold() {
     assert!(at(330).erase_resets_effects);
     assert!(!at(329).picture_move_preserves_link);
     assert!(at(330).picture_move_preserves_link);
+    assert!(!at(339).erased_picture_reads_minus_one);
+    assert!(at(340).erased_picture_reads_minus_one);
     assert!(!at(362).choice_reads_key_input);
     assert!(at(363).choice_reads_key_input);
     assert!(!at(368).erase_halts_move_route);

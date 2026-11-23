@@ -308,9 +308,28 @@ impl EngineHost {
         #[allow(clippy::cast_possible_truncation)]
         let camera = (self.camera.x as i32, self.camera.y as i32);
         let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX).max(1);
-        let world_x = input.mouse.x.saturating_add(camera.0);
-        let world_y = input.mouse.y.saturating_add(camera.1);
+        let (mouse_x, mouse_y) = self.unzoomed_screen_point(input.mouse.x, input.mouse.y);
+        let world_x = mouse_x.saturating_add(camera.0);
+        let world_y = mouse_y.saturating_add(camera.1);
         self.start_tap_to_walk((world_x.div_euclid(tile_size), world_y.div_euclid(tile_size)));
+    }
+
+    /// A point of the logical screen as it lies on the map before the map zoom scales it about its
+    /// center (map zoom, commands 281 / 124): `center + (point - center) * 100 / percent`. The
+    /// point itself at the neutral 100 %. An `EASYWolf` host rule, as the tap walk itself.
+    pub(crate) fn unzoomed_screen_point(&self, x: i32, y: i32) -> (i32, i32) {
+        let zoom = &self.events.world.map_zoom;
+        let percent = i64::from(zoom.percent());
+        if zoom.is_neutral() || percent <= 0 {
+            return (x, y);
+        }
+        let (center_x, center_y) = zoom.center();
+        let unzoom = |point: i32, center: i32| {
+            let offset = i64::from(point).saturating_sub(i64::from(center));
+            let unzoomed = i64::from(center) + offset.saturating_mul(100).div_euclid(percent);
+            i32::try_from(unzoomed).unwrap_or(if unzoomed < 0 { i32::MIN } else { i32::MAX })
+        };
+        (unzoom(x, center_x), unzoom(y, center_y))
     }
 
     /// The tap walk under way: a key ends it; otherwise, the step the walk tried last is the

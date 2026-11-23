@@ -238,13 +238,19 @@ fn unpainted_autotile_cells_fall_through() {
     // On the ground layer it is a real, blocking tile.
     let m = map(2, 1, &[&[FLOOR, DEFAULT_AUTOTILE_ID]]);
     assert!(!passable(&m));
-    // The blank chip is empty everywhere, ground included.
+    // The blank chip is empty everywhere, ground included: a cell of nothing else takes slot 0's
+    // flags (here ALL_BLOCKED), as Game.exe's slot lookup answers 0 for it.
     let m = map(
         2,
         1,
         &[&[FLOOR, BLANK_AUTOTILE_ID], &[0, BLANK_AUTOTILE_ID]],
     );
+    assert!(!passable(&m));
+    t.passability_flags[0] = 0;
+    let passable = |m: &WolfMap| MapCollision::new(m, &t).is_passable(0, 0, Direction::Right);
     assert!(passable(&m));
+    t.passability_flags[0] = ALL_BLOCKED;
+    let passable = |m: &WolfMap| MapCollision::new(m, &t).is_passable(0, 0, Direction::Right);
     // So does every other quarter pattern of autotile 1 above the ground.
     let m = map(2, 1, &[&[FLOOR, FLOOR], &[0, AUTOTILE_ID_BASE + 4422]]);
     assert!(passable(&m));
@@ -253,6 +259,50 @@ fn unpainted_autotile_cells_fall_through() {
     let passable = |m: &WolfMap| MapCollision::new(m, &t).is_passable(0, 0, Direction::Right);
     let m = map(2, 1, &[&[FLOOR, FLOOR], &[0, 2 * AUTOTILE_ID_BASE + 4444]]);
     assert!(!passable(&m));
+}
+
+#[test]
+fn all_empty_stack_takes_slot_zero_flags() {
+    // The border of a map painted with blank (100000) and default (104444) chips: every layer is
+    // empty, Game.exe's lookup answers slot 0, and slot 0's flags decide (a Wolf game map's border).
+    let mut t = test_tileset();
+    assign_autotile_files(&mut t, 2);
+    t.passability_flags[0] = 0x0F;
+    let m = map(
+        2,
+        1,
+        &[
+            &[FLOOR, BLANK_AUTOTILE_ID],
+            &[0, BLANK_AUTOTILE_ID],
+            &[0, DEFAULT_AUTOTILE_ID],
+        ],
+    );
+    let all_empty = map(
+        2,
+        1,
+        &[
+            &[BLANK_AUTOTILE_ID, BLANK_AUTOTILE_ID],
+            &[BLANK_AUTOTILE_ID, BLANK_AUTOTILE_ID],
+            &[DEFAULT_AUTOTILE_ID, DEFAULT_AUTOTILE_ID],
+        ],
+    );
+    let c = MapCollision::new(&m, &t);
+    assert!(
+        !c.is_passable(0, 0, Direction::Right),
+        "step into the border"
+    );
+    assert!(!c.can_land(1, 0), "landing on the border");
+    assert!(!c.is_fully_passable(1, 0));
+    let c = MapCollision::new(&all_empty, &t);
+    assert!(!c.is_passable(0, 0, Direction::Right));
+    assert!(!c.is_passable(1, 0, Direction::Left));
+    assert!(!c.is_fully_passable(0, 0));
+    // Slot 0 open: the same cells are open.
+    t.passability_flags[0] = 0;
+    let c = MapCollision::new(&all_empty, &t);
+    assert!(c.is_passable(0, 0, Direction::Right));
+    assert!(c.can_land(1, 0));
+    assert!(c.is_fully_passable(0, 0));
 }
 
 #[test]

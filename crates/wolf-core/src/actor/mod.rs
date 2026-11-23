@@ -443,6 +443,9 @@ pub struct EventActor {
     /// Height off the ground (route command 58): drawn as a
     /// [`Self::lift`], and shrinking the shadow.
     pub height: i32,
+    /// The shadow graphic byte (`0..=255`, 255 none): the active page's, or
+    /// the one a character variable write (field 5) set; 0 without a page.
+    pub shadow: u8,
     /// Position units per step (see `DEFAULT_STEP_UNITS`).
     pub step_units: i32,
     /// Step units explicitly set by route commands 48 / 49, so a
@@ -554,6 +557,7 @@ impl EventActor {
             opacity: OPAQUE,
             pattern: 1,
             height: 0,
+            shadow: 0,
             step_units: DEFAULT_STEP_UNITS,
             route_step_units: None,
             sprite: None,

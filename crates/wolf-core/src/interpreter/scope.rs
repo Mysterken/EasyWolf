@@ -365,7 +365,8 @@ impl Scope<'_> {
     }
 
     /// The value of text code `\name[arg]`: `v`, `s`, `sys`, `self`,
-    /// `cself`, a database cell `udb` / `cdb` / `sdb` `[type:data:field]`, or
+    /// `cself`, a database cell `udb` / `cdb` / `sdb` `[type:data:field]` (`[type:data]` is the row's name,
+    /// `[type]` the type's), or
     /// an XY array cell (`xy`, `xyN`). `None` for other codes and malformed
     /// arguments.
     pub(super) fn value(&self, name: &str, arg: &str) -> Option<String> {
@@ -376,11 +377,16 @@ impl Scope<'_> {
             "sdb" => Some(DbKind::System),
             _ => None,
         } {
-            let mut parts = arg.split(':').map(number);
-            let (Some(Some(t)), Some(Some(d)), Some(Some(f)), None) =
-                (parts.next(), parts.next(), parts.next(), parts.next())
-            else {
-                return None;
+            let parts: Vec<i32> = arg.split(':').map(number).collect::<Option<Vec<i32>>>()?;
+            // Game.exe's value-code reader takes one, two or three parts: `[A]` is the name of type
+            // A, `[A:B]` the name of row B of type A, `[A:B:C]` the cell (A, B, C).
+            let index = |n: i32| usize::try_from(n).ok();
+            let &[t, d, f] = parts.as_slice() else {
+                return match *parts.as_slice() {
+                    [t] => self.dbs.type_name(kind, index(t)?),
+                    [t, d] => self.dbs.data_name(kind, index(t)?, index(d)?),
+                    _ => None,
+                };
             };
             let address = DbAddress {
                 type_name: None,

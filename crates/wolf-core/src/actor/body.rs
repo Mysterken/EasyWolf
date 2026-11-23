@@ -26,6 +26,7 @@ impl EventActor {
         self.plan = None;
         if let Some(page) = page {
             self.refresh_shift(page);
+            self.shadow = page.shadow_graphic;
             let facing = Direction::from_numpad(page.direction).unwrap_or(Direction::Down);
             if facing != self.body.facing {
                 self.body.facing = facing;
@@ -41,6 +42,8 @@ impl EventActor {
             self.step_units = DEFAULT_STEP_UNITS;
             self.route_step_units = None;
             self.sprite = None;
+        } else {
+            self.shadow = 0;
         }
     }
 
@@ -80,6 +83,7 @@ impl EventActor {
     pub fn place(&mut self, page: Option<&WolfEventPage>) {
         let at = contact::placed(0, 0, page);
         self.shift = (at.x.wrapping_neg(), at.y.wrapping_neg());
+        self.shadow = page.map_or(0, |p| p.shadow_graphic);
     }
 
     /// Takes the shift of `page`, a page shown after the load. An event
@@ -166,6 +170,19 @@ impl EventActor {
         self.moved = true;
     }
 
+    /// Slides the event to `to` (half tiles, as [`Self::position`] reports
+    /// it, so the page's half-tile shift is added back), as a write to its
+    /// position character variables does: the drawn position moves toward the
+    /// new target at the move speed ([`Player::slide_to`]). The event counts as
+    /// moved, so a later page keeps the position.
+    pub fn slide_to(&mut self, to: HalfPoint) {
+        self.body.slide_to(HalfPoint {
+            x: to.x.saturating_add(self.shift.0),
+            y: to.y.saturating_add(self.shift.1),
+        });
+        self.moved = true;
+    }
+
     /// The index of the page route command to run next.
     pub fn route_index(&self) -> usize {
         self.route_index
@@ -248,10 +265,17 @@ impl EventActor {
         self.attempt.take()
     }
 
+    /// Whether the actor shows a graphic for `page`: a tile chip or a sheet
+    /// (the page's, or route command 44's).
+    pub fn shows_graphic(&self, page: &WolfEventPage) -> bool {
+        page.graphic_tile_id >= 0 || !self.sprite_name(page).is_empty()
+    }
+
     /// Whether the player and other events cannot walk through the actor
-    /// shown as `page`: it shows a graphic and is not pass-through.
+    /// shown as `page`: it shows a graphic (a tile chip, or a sheet the page
+    /// or route command 44 names) and is not pass-through.
     pub fn is_solid(&self, page: &WolfEventPage) -> bool {
-        page.has_graphic() && !self.has_option(page_options::PASS_THROUGH)
+        self.shows_graphic(page) && !self.has_option(page_options::PASS_THROUGH)
     }
 
     /// Tiles the actor occupies: its tile, and its target while stepping.

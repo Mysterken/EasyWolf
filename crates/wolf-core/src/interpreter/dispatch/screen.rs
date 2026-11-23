@@ -61,6 +61,10 @@ fn screen_state(cx: &Cmd<'_>, world: &mut EventWorld) -> bool {
                     frame_step: (*frame_step).max(1),
                     open_delay: 0,
                 });
+                // A picture shown while system variable 123 is 1 is scaled nearest.
+                pictures.set_next_picture_nearest(
+                    scope.vars.system_var(SYSTEM_NEXT_PICTURE_NEAREST) != 0,
+                );
                 pictures.apply_measured(picture, metrics.get());
                 true
             }

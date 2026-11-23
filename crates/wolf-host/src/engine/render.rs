@@ -557,6 +557,7 @@ impl EngineHost {
         let scene = self.world_scene(&entities);
         let inside = self.picture_layer(&fonts, 1);
         let zoom = &self.events.world.map_zoom;
+        let map_zoom_bilinear = self.system_var(SYSTEM_MAP_ZOOM_SMOOTH) == 1;
         let prep_us = prep.elapsed_us().unwrap_or(0);
         draw_scene_frame(
             (&mut framebuffer, &mut extended),
@@ -570,8 +571,9 @@ impl EngineHost {
                 tone: self.events.world.screen_tone.offsets(),
                 order: self.picture_order,
                 zoom: (zoom.center(), zoom.percent()),
-                // Map/scene zoom is always nearest: `settings_bytes[18]` is for pictures only.
-                bilinear: false,
+                // The map zoom filter is system variable 122 (0 nearest, 1 bilinear);
+                // `settings_bytes[18]` is for pictures only.
+                bilinear: map_zoom_bilinear,
             },
         );
         drop(fonts);

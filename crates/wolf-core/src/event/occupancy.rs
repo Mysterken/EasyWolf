@@ -203,7 +203,7 @@ impl EventRunner {
     /// Whether `actor` shows a graphic for `page`: a tile chip or a sheet
     /// (the page's, or route command 44's).
     pub(super) fn shows_graphic(actor: &EventActor, page: &WolfEventPage) -> bool {
-        page.graphic_tile_id >= 0 || !actor.sprite_name(page).is_empty()
+        actor.shows_graphic(page)
     }
 
     /// Event `index` as the trigger checks see it, when its active page's

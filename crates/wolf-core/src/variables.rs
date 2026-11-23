@@ -14,9 +14,9 @@
 //! | `3_000_000 + n` | string variable `S[n]` (type 4) |
 //! | `9_000_000 + n` | system variable `n` (type 6, row 2 "Message Window Y" is `9000002`) |
 //! | `1_000_000_000 + r`, `1_100_000_000 + r`, `1_300_000_000 + r`, `r` below `100_000_000` | a cell of the user, variable or system database: type `r / 1_000_000`, data `r % 1_000_000 / 100`, field `r % 100` ([`DbRef`]; `Scope` resolves them against the databases) |
-//! | `9_100_000 + 10 * e + f`, `e` in `0..8_000` | field `f` of map event `e` (read from [`VariableStore::event_fields`]; writes are ignored) |
+//! | `9_100_000 + 10 * e + f`, `e` in `0..8_000` | field `f` of map event `e` (read from [`VariableStore::event_fields`]; writes queue an [`EventCharWrite`]) |
 //! | `9_180_000 + 10 * c + f` | field `f` of character `c` (0 the hero, 1..=5 the followers), see [`HeroFields`] |
-//! | `9_190_000 + f` | field `f` of the running map event, read from [`VariableStore::event_fields`] (writes are ignored) |
+//! | `9_190_000 + f` | field `f` of the running map event, read from [`VariableStore::event_fields`] (writes queue an [`EventCharWrite`]) |
 //! | `15_000_000 + 100 * y + n`, `n` in `0..100` | common self variable `C[n]` of common event `y` (`5..10` hold strings) |
 //! | `8_000_000 + x`, `x` in `0..1_000_000` | a random number in `0..=x` per read; read-only |
 //! | `9_900_000 + n` | system string `n` (`Editor.Lang.SystemString.txt`; CE 188 copies `9900033` "`RO` Playing BGM File"; `40..49` the option texts of the last choice window) |
@@ -36,6 +36,7 @@ use crate::actor::RouteTarget;
 use crate::database::DbKind;
 use crate::direction::Direction;
 use crate::input::dik_name;
+use crate::parallel::NO_MAP_EVENT;
 use crate::random::{RandomSource, SharedRandom};
 use crate::screen::{CameraSpace, CameraWrite};
 
@@ -50,8 +51,9 @@ use crate::system_info::{
     SYSTEM_CHOICE_CONFIRM_SE, SYSTEM_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR_SE,
     SYSTEM_FOLLOWER_SPACING, SYSTEM_FONT_THICKNESS, SYSTEM_KEY_CONFIG_KEYBOARD,
     SYSTEM_KEY_CONFIG_KEYBOARD_CODES, SYSTEM_KEY_CONFIG_PAD, SYSTEM_KEY_CONFIG_PAD_CODES,
-    SYSTEM_KEY_REPEAT_FIRST, SYSTEM_KEY_REPEAT_NEXT, SYSTEM_MASTER_VOLUMES, SYSTEM_MESSAGE_SPEED,
-    SYSTEM_MOUSE_WHEEL, SYSTEM_PICTURE_TEXT_SPEED, SYSTEM_STRING_TITLE_BAR, SYSTEM_TOUCH_TO_MOUSE,
+    SYSTEM_KEY_REPEAT_FIRST, SYSTEM_KEY_REPEAT_NEXT, SYSTEM_MAP_ZOOM_SMOOTH, SYSTEM_MASTER_VOLUMES,
+    SYSTEM_MESSAGE_SPEED, SYSTEM_MOUSE_WHEEL, SYSTEM_NEXT_PICTURE_NEAREST,
+    SYSTEM_PICTURE_TEXT_SPEED, SYSTEM_STRING_TITLE_BAR, SYSTEM_TOUCH_TO_MOUSE,
     SYSTEM_WINDOW_SCALING, is_read_only_system,
 };
 
@@ -388,6 +390,62 @@ pub enum HeroWrite {
     Height(i32),
 }
 
+/// A character variable write for a map event, applied by the
+/// [`crate::EventRunner`] to its actor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventFieldWrite {
+    /// Sets the target position's half-tile column; the event slides there.
+    HalfX(i32),
+    /// Sets the target position's half-tile row; the event slides there.
+    HalfY(i32),
+    /// Sets the event's height off the ground.
+    Height(i32),
+    /// Sets the shadow graphic byte.
+    Shadow(u8),
+    /// Sets the event's facing.
+    Facing(Direction),
+    /// Sets the pixel offset right of the event's position.
+    PixelX(i32),
+    /// Sets the pixel offset below the event's position.
+    PixelY(i32),
+}
+
+/// A write to a map event's character variable, queued for the runner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventCharWrite {
+    /// The map event's ID.
+    pub event_id: u32,
+    /// What was written.
+    pub write: EventFieldWrite,
+}
+
+impl HeroFields {
+    /// Shows `write`, made through field `field` with `value`, in these
+    /// fields (a tile field keeps the value written, not its half-tile
+    /// quotient).
+    fn apply_write(&mut self, write: EventFieldWrite, field: usize, value: i32) {
+        match write {
+            EventFieldWrite::HalfX(x) => {
+                self.position.0 = x;
+                self.tile.0 = if field == 0 { value } else { x.div_euclid(2) };
+            }
+            EventFieldWrite::HalfY(y) => {
+                self.position.1 = y;
+                self.tile.1 = if field == 1 { value } else { y.div_euclid(2) };
+            }
+            EventFieldWrite::Height(height) => self.height = height,
+            EventFieldWrite::Shadow(shadow) => self.shadow = i32::from(shadow),
+            #[allow(
+                clippy::as_conversions,
+                reason = "`Direction` is `repr(u8)` with the numpad values as discriminants"
+            )]
+            EventFieldWrite::Facing(facing) => self.facing = i32::from(facing as u8),
+            EventFieldWrite::PixelX(x) => self.pixel.0 = x,
+            EventFieldWrite::PixelY(y) => self.pixel.1 = y,
+        }
+    }
+}
+
 /// System variable 35, "Hero Moving? (1=YES)": 1 while the hero's drawn
 /// position differs from its target position.
 pub const SYSTEM_HERO_MOVING: u32 = 35;
@@ -475,6 +533,12 @@ pub struct VariableStore {
     /// Writes to the hero's character variables, oldest first, taken by the
     /// runner.
     hero_writes: Vec<HeroWrite>,
+    /// Writes to the map events' character variables, oldest first, taken by
+    /// the runner.
+    event_writes: Vec<EventCharWrite>,
+    /// Whether the game's character sheets have diagonal poses, set by the
+    /// runner: without them a map event cannot face a diagonal.
+    pub diagonal_sprites: bool,
     /// Graphic file names events wrote to a character's field 9 (`9100009 + 10 * e`,
     /// `9180009`, `9190009`; command 122), oldest first, taken by the runner.
     graphic_writes: Vec<(RouteTarget, String)>,
@@ -599,7 +663,10 @@ impl VariableStore {
                 } else if SYSTEM_MASTER_VOLUMES.contains(&n) {
                     // the master volumes stay at 0 or more.
                     value.max(0)
-                } else if n == SYSTEM_WINDOW_SCALING {
+                } else if n == SYSTEM_WINDOW_SCALING
+                    || n == SYSTEM_MAP_ZOOM_SMOOTH
+                    || n == SYSTEM_NEXT_PICTURE_NEAREST
+                {
                     value.clamp(0, 1)
                 } else if let Some((slots, codes, defaults)) = key_config_group(n) {
                     self.set_key_config(n, slots, &codes, defaults, value);
@@ -615,14 +682,19 @@ impl VariableStore {
             VarRef::Character { character, field } => {
                 return self.set_character_field(character, field, value);
             }
+            VarRef::MapEventCharacter { event_id, field } => {
+                return self.set_event_character_field(event_id, field, value);
+            }
+            VarRef::ThisEventCharacter { field } => {
+                return scope.event_id != NO_MAP_EVENT
+                    && self.set_event_character_field(scope.event_id, field, value);
+            }
             VarRef::Literal(_)
             | VarRef::Random(_)
             | VarRef::String(_)
             | VarRef::SystemString(_)
             | VarRef::CommonSelf(_)
             | VarRef::OtherCommonSelf { .. }
-            | VarRef::MapEventCharacter { .. }
-            | VarRef::ThisEventCharacter { .. }
             | VarRef::Udb(_)
             | VarRef::Cdb(_)
             | VarRef::Sdb(_)
@@ -681,6 +753,45 @@ impl VariableStore {
         self.event_fields
             .get(&event_id)
             .map_or(0, |fields| Self::fields_value(fields, field))
+    }
+
+    /// Writes field `field` (`0..=8`) of map event `event_id`: the mirror
+    /// ([`Self::event_fields`]) changes at once, so reads later in the tick see
+    /// the value, and the write is queued for the runner
+    /// ([`Self::take_event_writes`]). The facing clamps to `1..=9`, and 5 (and
+    /// the diagonals without diagonal sheets, [`Self::diagonal_sprites`]) turn
+    /// the event down. False for the other fields.
+    fn set_event_character_field(&mut self, event_id: u32, field: usize, value: i32) -> bool {
+        let write = match field {
+            0 => EventFieldWrite::HalfX(value.saturating_mul(2)),
+            1 => EventFieldWrite::HalfY(value.saturating_mul(2)),
+            2 => EventFieldWrite::HalfX(value),
+            3 => EventFieldWrite::HalfY(value),
+            4 => EventFieldWrite::Height(value),
+            5 => EventFieldWrite::Shadow(u8::try_from(value.rem_euclid(256)).unwrap_or(0)),
+            6 => {
+                let key = u8::try_from(value.clamp(1, 9)).unwrap_or(2);
+                let key = if key == 5 || (!self.diagonal_sprites && key & 1 != 0) {
+                    2
+                } else {
+                    key
+                };
+                EventFieldWrite::Facing(Direction::from_numpad(key).unwrap_or(Direction::Down))
+            }
+            7 => EventFieldWrite::PixelX(value),
+            8 => EventFieldWrite::PixelY(value),
+            _ => return false,
+        };
+        if let Some(fields) = self.event_fields.get_mut(&event_id) {
+            fields.apply_write(write, field, value);
+        }
+        self.event_writes.push(EventCharWrite { event_id, write });
+        true
+    }
+
+    /// The event writes made since the last call, oldest first.
+    pub fn take_event_writes(&mut self) -> Vec<EventCharWrite> {
+        std::mem::take(&mut self.event_writes)
     }
 
     /// The character fields 0..=8 of `fields` (9 reads 0).
@@ -1112,8 +1223,137 @@ mod tests {
         };
         assert_eq!(vars.get_int(other, 9_190_000), 0);
         assert_eq!(vars.get_int(scope, 9_100_000 + 10), 0);
-        // They are not written through the variables.
-        assert!(!vars.set_int(scope, 9_190_000, 1));
+    }
+
+    /// A store holding map event 12, and the scope of that event running.
+    fn store_with_event_12() -> (VariableStore, EventScope) {
+        let mut vars = VariableStore::new();
+        vars.event_fields.insert(12, HeroFields::default());
+        let scope = EventScope {
+            map_id: 29,
+            event_id: 12,
+        };
+        (vars, scope)
+    }
+
+    #[test]
+    fn writes_to_a_map_events_character_fields_queue_and_show_in_the_mirror() {
+        let (mut vars, scope) = store_with_event_12();
+        // Tile fields (0, 1) write half tiles twice the value, half-tile fields (2, 3) as given.
+        assert!(vars.set_int(scope, 9_100_000 + 120, 5));
+        assert!(vars.set_int(scope, 9_100_000 + 121, -3));
+        assert!(vars.set_int(scope, 9_100_000 + 122, 11));
+        assert!(vars.set_int(scope, 9_100_000 + 123, 13));
+        assert!(vars.set_int(scope, 9_100_000 + 124, 9));
+        assert!(vars.set_int(scope, 9_100_000 + 125, 0x1_2A));
+        assert!(vars.set_int(scope, 9_100_000 + 127, -4));
+        assert!(vars.set_int(scope, 9_100_000 + 128, 6));
+        let queued = vars
+            .take_event_writes()
+            .into_iter()
+            .map(|w| (w.event_id, w.write))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            queued,
+            [
+                (12, EventFieldWrite::HalfX(10)),
+                (12, EventFieldWrite::HalfY(-6)),
+                (12, EventFieldWrite::HalfX(11)),
+                (12, EventFieldWrite::HalfY(13)),
+                (12, EventFieldWrite::Height(9)),
+                (12, EventFieldWrite::Shadow(0x2A)),
+                (12, EventFieldWrite::PixelX(-4)),
+                (12, EventFieldWrite::PixelY(6)),
+            ]
+        );
+        assert!(vars.take_event_writes().is_empty());
+        // Reads later in the same tick see the values: the mirror follows the last write.
+        assert_eq!(vars.get_int(scope, 9_190_002), 11);
+        assert_eq!(vars.get_int(scope, 9_190_003), 13);
+        assert_eq!(vars.get_int(scope, 9_190_004), 9);
+        assert_eq!(vars.get_int(scope, 9_190_005), 0x2A);
+        assert_eq!(vars.get_int(scope, 9_190_007), -4);
+        assert_eq!(vars.get_int(scope, 9_190_008), 6);
+        // A tile field keeps the value written, a half-tile field reads its quotient.
+        assert_eq!(vars.get_int(scope, 9_190_001), 13_i32.div_euclid(2));
+    }
+
+    #[test]
+    fn the_running_events_own_fields_write_only_inside_a_map_event() {
+        let (mut vars, scope) = store_with_event_12();
+        assert!(vars.set_int(scope, 9_190_004, 7));
+        assert_eq!(
+            vars.take_event_writes()
+                .into_iter()
+                .map(|w| (w.event_id, w.write))
+                .collect::<Vec<_>>(),
+            [(12, EventFieldWrite::Height(7))]
+        );
+        // A common event run from no map event writes nothing.
+        let none = EventScope {
+            event_id: crate::parallel::NO_MAP_EVENT,
+            ..scope
+        };
+        assert!(!vars.set_int(none, 9_190_004, 7));
+        assert!(vars.take_event_writes().is_empty());
+    }
+
+    #[test]
+    fn a_facing_written_to_a_map_event_clamps_and_drops_diagonals_without_diagonal_sheets() {
+        let (mut vars, scope) = store_with_event_12();
+        let facing_after = |vars: &mut VariableStore, value: i32| {
+            assert!(vars.set_int(scope, 9_190_006, value));
+            match vars.take_event_writes().as_slice() {
+                [
+                    EventCharWrite {
+                        write: EventFieldWrite::Facing(facing),
+                        ..
+                    },
+                ] => *facing,
+                other => panic!("one facing write expected, got {other:?}"),
+            }
+        };
+        let numpad = |key| Direction::from_numpad(key).unwrap();
+        vars.diagonal_sprites = false;
+        // 5 and the diagonals turn down; 0 and below clamp to 1 (a diagonal), above 9 to 9.
+        for (value, key) in [
+            (4, 4),
+            (6, 6),
+            (8, 8),
+            (2, 2),
+            (5, 2),
+            (7, 2),
+            (3, 2),
+            (0, 2),
+            (99, 2),
+        ] {
+            assert_eq!(facing_after(&mut vars, value), numpad(key), "value {value}");
+        }
+        vars.diagonal_sprites = true;
+        for (value, key) in [
+            (7, 7),
+            (1, 1),
+            (9, 9),
+            (3, 3),
+            (5, 2),
+            (0, 1),
+            (-8, 1),
+            (99, 9),
+        ] {
+            assert_eq!(facing_after(&mut vars, value), numpad(key), "value {value}");
+        }
+    }
+
+    #[test]
+    fn the_zoom_filter_and_next_picture_variables_clamp_to_zero_or_one() {
+        let (mut vars, scope) = store_with_event_12();
+        for n in [SYSTEM_MAP_ZOOM_SMOOTH, SYSTEM_NEXT_PICTURE_NEAREST] {
+            assert_eq!(vars.system_var(n), 0, "boot value of {n}");
+            for (written, read) in [(1, 1), (5, 1), (-3, 0), (0, 0)] {
+                assert!(vars.set_int(scope, 9_000_000 + i32::try_from(n).unwrap(), written));
+                assert_eq!(vars.system_var(n), read, "variable {n} written {written}");
+            }
+        }
     }
 
     #[test]
@@ -1352,11 +1592,22 @@ mod tests {
     #[test]
     fn other_event_character_variables_read_zero_and_refuse_writes() {
         let mut vars = VariableStore::new();
-        for raw in [9_100_156, 9_190_006, 15_021_805, 15_025_103] {
+        for raw in [15_021_805, 15_025_103] {
             assert_eq!(vars.get_int(SCOPE, raw), 0);
             assert!(!vars.set_int(SCOPE, raw, 7));
             assert_eq!(vars.get_int(SCOPE, raw), 0);
         }
+    }
+
+    #[test]
+    fn a_character_write_to_an_event_the_mirror_lacks_reads_zero_and_queues_for_the_runner() {
+        // The runner drops what no map event takes; the store only reads 0 meanwhile.
+        let mut vars = VariableStore::new();
+        for raw in [9_100_156, 9_190_006] {
+            assert!(vars.set_int(SCOPE, raw, 7));
+            assert_eq!(vars.get_int(SCOPE, raw), 0);
+        }
+        assert_eq!(vars.take_event_writes().len(), 2);
     }
 
     #[test]

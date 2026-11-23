@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::collision::{
     AUTOTILE_ID_BASE, MapCollision, NO_TILE, PassabilityFlags, UnitTiles, is_empty_tile,
-    stack_fully_passable, tile_tag,
+    stack_fully_passable, stack_slots_or_slot_zero, tile_tag,
 };
 use crate::compat::CompatProfile;
 use crate::contact::HalfPoint;
@@ -221,10 +221,10 @@ impl MapGrid {
             .unwrap_or(0);
         *self.tags.get_mut(cell)? = tag;
         if let Some(tileset) = &self.tileset {
-            let slots = (0..self.layers).rev().filter_map(|layer| {
+            let slots = stack_slots_or_slot_zero((0..self.layers).rev().filter_map(|layer| {
                 let raw = *self.tiles.get(at(layer)?)?;
                 (!is_empty_tile(raw, layer)).then(|| MapCollision::tile_slot(raw))
-            });
+            }));
             let open = stack_fully_passable(slots, PassabilityFlags::Signed(&tileset.passability));
             *self.passable.get_mut(cell)? = open;
         }

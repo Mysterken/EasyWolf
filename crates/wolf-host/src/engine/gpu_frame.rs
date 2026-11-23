@@ -621,8 +621,11 @@ impl EngineHost {
         let mut texture_keys = |texture: &Texture| keys.key(texture);
         let zoom = &self.events.world.map_zoom;
         let zoom = Some((zoom.center(), zoom.percent()));
-        // Map/scene zoom is always nearest: `settings_bytes[18]` is for pictures only.
-        let mut quads = SceneQuads::new(list, &mut texture_keys).map_zoom(zoom, false, frame);
+        // The map zoom filter is system variable 122 (0 nearest, 1 bilinear);
+        // `settings_bytes[18]` is for pictures only.
+        let map_zoom_bilinear = self.system_var(SYSTEM_MAP_ZOOM_SMOOTH) == 1;
+        let mut quads =
+            SceneQuads::new(list, &mut texture_keys).map_zoom(zoom, map_zoom_bilinear, frame);
         if self.picture_order == PictureOrder::AfterScene {
             quads.stacked(camera, scene, frame, &mut |quads, slot| {
                 quads.baked_pictures(&layer, slot, frame, bakes);

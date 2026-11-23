@@ -213,10 +213,10 @@ impl EventActor {
                 if index.is_multiple_of(2) {
                     self.options |= option;
                 } else {
+                    // Only the bit goes: Game.exe's neutral reset for a character without
+                    // "Idle Animation" is the standing update's (`update_body`), so a walk under way
+                    // keeps its cycle when a route re-arms Option Off on every step.
                     self.options &= !option;
-                    if option == page_options::IDLE_ANIMATION {
-                        self.reset_idle_animation();
-                    }
                 }
                 Outcome::Next
             }

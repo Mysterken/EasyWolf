@@ -163,18 +163,25 @@ impl EventRunner {
         collision: &MapCollision<'_>,
     ) -> Arc<MapGrid> {
         self.sync_actors(events);
+        self.world.variables.diagonal_sprites = self.character_settings.diagonal_sprites;
         self.sync_hero_variables(player);
         self.sync_mouse_variables(input);
         self.apply_step_units(player);
         let grid = self.map_grid(collision);
         self.refresh_map_info(player, events, collision, Arc::clone(&grid));
         self.world.pictures.set_camera(self.world.variables.camera);
+        self.world.pictures.set_next_picture_nearest(
+            self.world.variables.system_var(SYSTEM_NEXT_PICTURE_NEAREST) != 0,
+        );
         self.world
             .pictures
             .set_keep_erased_effects(!self.compat.erase_resets_effects);
         self.world
             .pictures
             .set_hover_includes_far_edges(!self.compat.picture_hover_excludes_far_edges);
+        self.world
+            .pictures
+            .set_keep_erased_slots(!self.compat.erased_picture_reads_minus_one);
         grid
     }
 

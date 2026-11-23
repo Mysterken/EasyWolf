@@ -396,8 +396,8 @@ fn moves_interpolate_over_their_ticks() {
     }
     assert_eq!(xs, [(10, 205), (20, 155), (30, 105), (40, 55), (40, 55)]);
     assert!(!pictures.get(1).unwrap().is_moving());
-    // Relative moves add to the position; a later move starts from the
-    // target of an unfinished one.
+    // Relative moves add to the position; a move over an unfinished one starts from where the
+    // picture is now and adds to that, not to the destination it never reached.
     let step = PictureChange {
         x: Some(-5),
         y: Some(5),
@@ -406,9 +406,90 @@ fn moves_interpolate_over_their_ticks() {
         ..PictureChange::default()
     };
     pictures.apply(moved(1, step.clone()));
+    pictures.tick();
+    pictures.tick();
+    let (now_x, now_y) = at(&pictures, 1);
+    assert_eq!((now_x, now_y), (39, 101), "two of ten frames in");
     pictures.apply(moved(1, step));
-    assert_eq!(pictures.get(1).unwrap().target().x, 30);
-    assert_eq!(pictures.get(1).unwrap().target().y, 110);
+    let target = pictures.get(1).unwrap().target();
+    assert_eq!((target.x, target.y), (now_x - 5, now_y + 5));
+    assert_eq!((target.x, target.y), (34, 106));
+    // Back to back, no frame between, the picture has not moved: the second one starts there.
+    let mut pictures = Pictures::new();
+    pictures.apply(show(1, 10, 100));
+    let step = PictureChange {
+        x: Some(15),
+        y: Some(5),
+        relative: true,
+        duration: 10,
+        ..PictureChange::default()
+    };
+    pictures.apply(moved(1, step.clone()));
+    pictures.apply(moved(1, step));
+    let target = pictures.get(1).unwrap().target();
+    assert_eq!((target.x, target.y), (25, 105));
+}
+
+#[test]
+fn overlapping_relative_moves_never_compound_past_their_target() {
+    // A gravity loop: every 2 frames, Move(dur = 5, rel = (0, ground - current y)).
+    let ground = 460;
+    let mut pictures = Pictures::new();
+    pictures.apply(show(300, 50, 400));
+    for frame in 0..40 {
+        if frame % 2 == 0 {
+            let (_, y) = at(&pictures, 300);
+            pictures.apply(moved(
+                300,
+                PictureChange {
+                    x: Some(0),
+                    y: Some(ground - y),
+                    relative: true,
+                    duration: 5,
+                    ..PictureChange::default()
+                },
+            ));
+            assert!(
+                pictures.get(300).unwrap().target().y <= ground,
+                "frame {frame}: {:?}",
+                pictures.get(300).unwrap().target()
+            );
+        }
+        pictures.tick();
+        assert!(at(&pictures, 300).1 <= ground, "frame {frame}");
+    }
+    // With the loop stopped, the last move runs out on the ground.
+    for _ in 0..5 {
+        pictures.tick();
+    }
+    assert_eq!(at(&pictures, 300), (50, ground));
+}
+
+#[test]
+fn an_interrupted_move_keeps_the_destinations_it_does_not_change() {
+    // A fade to 55 interrupted by a move of the position alone still ends at 55.
+    let mut pictures = Pictures::new();
+    pictures.apply(show(1, 0, 0));
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            opacity: Some(55),
+            duration: 10,
+            ..PictureChange::default()
+        },
+    ));
+    pictures.tick();
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            x: Some(7),
+            y: Some(0),
+            relative: true,
+            duration: 4,
+            ..PictureChange::default()
+        },
+    ));
+    assert_eq!(pictures.get(1).unwrap().target().opacity, 55);
 }
 
 #[test]
@@ -2257,4 +2338,266 @@ fn a_text_picture_pauses_for_its_dot_and_types_instantly_after_a_forward_code() 
     pictures.tick();
     assert_eq!(typed_chars(&pictures, 2), Some(3));
     assert_eq!(info(&pictures, 2, picture_field::STRING_DONE), Some(1));
+}
+
+/// `pictures.info` of `field` of picture 1 from a camera, as command 124 reads it.
+fn read_from(pictures: &mut Pictures, camera: (i32, i32), field: i32) -> Option<i32> {
+    pictures.set_camera(camera);
+    pictures.info(1, field, None, (0, 0))
+}
+
+#[test]
+fn command_124_takes_the_camera_off_a_linked_free_transform_picture() {
+    let mut pictures = Pictures::new();
+    pictures.apply(show_with(
+        1,
+        PictureChange {
+            free_transform: Some(QUAD),
+            link_to_scroll: true,
+            ..PictureChange::default()
+        },
+    ));
+    // The stored corners are the same whatever the camera: only the read moves with it.
+    let at_origin = (0..=31)
+        .map(|field| read_from(&mut pictures, (0, 0), field))
+        .collect::<Vec<_>>();
+    let from = (30, 7);
+    for field in [
+        picture_field::X,
+        picture_field::Y,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+    ] {
+        // X and the corner fields 13, 15, ... are columns, Y and 14, 16, ... rows.
+        let camera = if field == picture_field::X || (field >= 13 && field % 2 == 1) {
+            from.0
+        } else {
+            from.1
+        };
+        let index = usize::try_from(field).unwrap();
+        assert_eq!(
+            read_from(&mut pictures, from, field),
+            at_origin[index].map(|value| value - camera),
+            "field {field}"
+        );
+    }
+    // The fields that are not a position stay as they are.
+    for field in [
+        picture_field::OPACITY,
+        picture_field::PATTERN,
+        picture_field::SCROLL_LINK,
+    ] {
+        let index = usize::try_from(field).unwrap();
+        assert_eq!(read_from(&mut pictures, from, field), at_origin[index]);
+    }
+}
+
+#[test]
+fn command_124_leaves_an_unlinked_free_transform_picture_unsubtracted() {
+    let mut pictures = Pictures::new();
+    pictures.apply(show_with(1, free(QUAD, 0)));
+    for field in [picture_field::X, picture_field::Y, 13, 14, 19, 20] {
+        let here = read_from(&mut pictures, (0, 0), field);
+        assert_eq!(
+            read_from(&mut pictures, (30, 7), field),
+            here,
+            "field {field}"
+        );
+    }
+    // The middle of the corners, and the corners as stored.
+    assert_eq!(
+        read_from(&mut pictures, (30, 7), picture_field::X),
+        Some(20)
+    );
+    assert_eq!(
+        read_from(&mut pictures, (30, 7), picture_field::Y),
+        Some(15)
+    );
+    assert_eq!(read_from(&mut pictures, (30, 7), 19), Some(40));
+}
+
+#[test]
+fn command_124_keeps_the_missing_corners_of_a_linked_picture_at_minus_one() {
+    let mut pictures = Pictures::new();
+    pictures.apply(show_with(1, linked(20, 5)));
+    for field in 13..=20 {
+        assert_eq!(
+            read_from(&mut pictures, (30, 7), field),
+            Some(-1),
+            "field {field}"
+        );
+    }
+    // The position is still the screen one.
+    assert_eq!(read_from(&mut pictures, (0, 0), picture_field::X), Some(20));
+    assert_eq!(
+        read_from(&mut pictures, (30, 7), picture_field::X),
+        Some(-10)
+    );
+}
+
+#[test]
+fn picture_info_with_takes_the_view_camera_off_a_linked_picture_once() {
+    let pictures = shown_with(linked(20, 5));
+    let picture = pictures.get(1);
+    let view = HoverView {
+        camera: (6, 2),
+        inclusive_far_edges: false,
+    };
+    let with = |field, view| picture_info_with(1, picture, field, None, (0, 0), view);
+    assert_eq!(with(picture_field::X, view), Some(14));
+    assert_eq!(with(picture_field::Y, view), Some(3));
+    // The plain read has no camera, and the queue's read applies the view's once.
+    assert_eq!(
+        picture_info(1, picture, picture_field::X, None, (0, 0)),
+        Some(20)
+    );
+    let mut queue = pictures.clone();
+    queue.set_camera((6, 2));
+    assert_eq!(queue.info(1, picture_field::X, None, (0, 0)), Some(14));
+    // An unlinked picture is not shifted by the view.
+    let free_standing = shown_with(PictureChange {
+        x: Some(20),
+        y: Some(5),
+        ..PictureChange::default()
+    });
+    assert_eq!(
+        picture_info_with(
+            1,
+            free_standing.get(1),
+            picture_field::X,
+            None,
+            (0, 0),
+            view
+        ),
+        Some(20)
+    );
+}
+
+fn show_from(id: i32, source: PictureSource) -> PictureCommand {
+    PictureCommand {
+        ids: (id, id),
+        delay: 0,
+        action: PictureAction::Show {
+            source,
+            change: PictureChange::default(),
+        },
+    }
+}
+
+fn nearest(pictures: &Pictures, id: i32) -> bool {
+    pictures.get(id).unwrap().nearest_scaling
+}
+
+#[test]
+fn a_picture_shown_while_next_picture_nearest_is_set_keeps_the_scaling_it_was_shown_with() {
+    let window = PictureSource::Window {
+        file: "SystemFile/WindowBase.png".to_owned(),
+        width: 40,
+        height: 30,
+    };
+    let mut pictures = Pictures::new();
+    pictures.apply(show(1, 0, 0));
+    assert!(!nearest(&pictures, 1), "off at boot");
+    pictures.set_next_picture_nearest(true);
+    pictures.apply(show(2, 0, 0));
+    pictures.apply(show_from(3, window));
+    pictures.apply(show_text(4, "ABC"));
+    for id in [2, 3, 4] {
+        assert!(nearest(&pictures, id), "picture {id}");
+    }
+    // The variable changing later does not touch what is shown, a move keeps it, and a
+    // picture shown after it takes the new value.
+    pictures.set_next_picture_nearest(false);
+    pictures.apply(moved(2, PictureChange::default()));
+    pictures.apply(show(5, 0, 0));
+    assert_eq!(
+        [1, 2, 3, 4, 5].map(|id| nearest(&pictures, id)),
+        [false, true, true, true, false]
+    );
+}
+
+/// Picture 300 shown linked at screen `(30, 40)` under the camera `(100, 200)`, then erased in 0
+/// frames; `retain` is the era that keeps the slot's state for command 124.
+fn erased_slot(retain: bool) -> Pictures {
+    let mut pictures = Pictures::new();
+    pictures.set_keep_erased_slots(retain);
+    pictures.set_camera((100, 200));
+    pictures.apply(show_with(300, linked(30, 40)));
+    pictures.tick();
+    pictures.apply(erase_now(300, 300));
+    pictures
+}
+
+#[test]
+fn an_erased_slot_reads_its_last_state_below_the_version_gate() {
+    use picture_field::{IN_USE, MOUSE_HOVER, OPACITY, X, Y};
+    let pictures = erased_slot(true);
+    assert!(pictures.get(300).is_none());
+    assert_eq!(pictures.len(), 0);
+    assert_eq!(pictures.iter().count(), 0);
+    assert!(pictures.restorable().is_empty());
+    let read = |field| pictures.info(300, field, None, (0, 0));
+    // Linked to the scroll: stored (130, 240), read less the camera.
+    assert_eq!(read(X), Some(30));
+    assert_eq!(read(Y), Some(40));
+    assert_eq!(read(OPACITY), Some(255));
+    assert_eq!(read(IN_USE), Some(0));
+    assert_eq!(read(MOUSE_HOVER), Some(0));
+    // A slot never erased is still -1.
+    assert_eq!(pictures.info(301, X, None, (0, 0)), Some(-1));
+}
+
+#[test]
+fn an_erased_slot_reads_minus_one_from_the_version_gate() {
+    use picture_field::{IN_USE, MOUSE_HOVER, X, Y};
+    let pictures = erased_slot(false);
+    let read = |field| pictures.info(300, field, None, (0, 0));
+    assert_eq!(read(X), Some(-1));
+    assert_eq!(read(Y), Some(-1));
+    assert_eq!(read(IN_USE), Some(0));
+    assert_eq!(read(MOUSE_HOVER), Some(-1));
+}
+
+#[test]
+fn a_retained_erased_slot_is_frozen_and_a_show_takes_it_over() {
+    use picture_field::{IN_USE, X};
+    let mut pictures = erased_slot(true);
+    // Neither a move, an effect, another erase nor ticks reach it.
+    pictures.apply(moved(
+        300,
+        PictureChange {
+            x: Some(500),
+            duration: 0,
+            ..PictureChange::default()
+        },
+    ));
+    pictures.apply(effect_cmd(300, PictureEffect::ZOrder(9)));
+    pictures.apply(erase((300, 300), 0));
+    pictures.reset_effects();
+    for _ in 0..3 {
+        pictures.tick();
+    }
+    assert_eq!(pictures.info(300, X, None, (0, 0)), Some(30));
+    assert!(pictures.get(300).is_none());
+    // A Show brings the picture back and the slot is its own again.
+    pictures.apply(show(300, 7, 8));
+    assert_eq!(pictures.info(300, IN_USE, None, (0, 0)), Some(1));
+    assert_eq!(pictures.get(300).map(|p| p.z_order), Some(0));
+    pictures.apply(erase((300, 300), 0));
+    pictures.set_keep_erased_slots(false);
+    assert_eq!(pictures.info(300, X, None, (0, 0)), Some(-1));
+}
+
+#[test]
+fn a_load_clears_the_retained_erased_slots() {
+    use picture_field::X;
+    let mut pictures = erased_slot(true);
+    pictures.replace(Vec::new());
+    assert_eq!(pictures.info(300, X, None, (0, 0)), Some(-1));
 }
