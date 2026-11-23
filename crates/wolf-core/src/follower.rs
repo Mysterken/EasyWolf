@@ -57,6 +57,9 @@ pub struct Follower {
     /// A forced route (command 201) moves the follower: the hero's
     /// steps do not lead it and the route advances its steps.
     pub routed: bool,
+    /// Command 290 type 8, "Walking Pose" (CE 39 sets it on `-3`): the walk cycle keeps
+    /// animating at rest, as the hero's [`crate::Player::walking_pose`].
+    pub walking_pose: bool,
 }
 
 impl Follower {
@@ -79,6 +82,7 @@ impl Follower {
             animation_frequency: 2,
             pattern_count: DEFAULT_PATTERN_COUNT,
             routed: false,
+            walking_pose: false,
         }
     }
 
@@ -224,6 +228,14 @@ impl Follower {
         }
     }
 
+    /// One tick of [`Self::walking_pose`] at rest: the walk cycle goes on counting `frame_step`
+    /// (a step under way animates itself).
+    pub fn tick_walking_pose_by(&mut self, frame_step: u32) {
+        if self.walking_pose && !self.is_moving {
+            self.advance_animation(frame_step);
+        }
+    }
+
     /// Restarts the walk cycle at its neutral pose.
     pub fn reset_animation(&mut self) {
         self.cycle_index = 0;
@@ -233,7 +245,7 @@ impl Follower {
     /// Sprite sheet column to draw (3 patterns: 0 left foot, 1 neutral,
     /// 2 right foot; 5 patterns: the ping-pong around the neutral column 2).
     pub fn animation_column(&self) -> usize {
-        if self.is_moving {
+        if self.is_moving || self.walking_pose {
             if self.pattern_count == WIDE_PATTERN_COUNT {
                 return idle_pattern(self.pattern_count, 2, self.cycle_index);
             }

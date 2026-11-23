@@ -46,18 +46,21 @@ pub(super) const LITERAL_LIMIT: i32 = 1_000_000;
 /// unlock), bits 4..8 the speed (8 is instant), bit 8 "(Wait)", bit 9 pixels
 /// instead of tiles. `Some(true)` if the event should wait for the scroll,
 /// `None` for the operations not decoded.
+///
+/// Game.exe switches on the operation first (`v3.691`): only the scroll reads
+/// `int_args[1..=2]` (a scroll without them is not decoded); return, lock and unlock need just
+/// the header.
 pub(super) fn scroll_screen(
     command: &EventCommand,
     scope: &Scope<'_>,
     scroll: &mut ScreenScroll,
 ) -> Option<bool> {
-    let &[header, x, y, ..] = command.int_args.as_slice() else {
-        return None;
-    };
+    let header = *command.int_args.first()?;
     let speed = (header >> 4) & 0x0F;
     let wait = header & SCROLL_WAIT_FLAG != 0;
     match header & 0x0F {
         0 => {
+            let (&x, &y) = (command.int_args.get(1)?, command.int_args.get(2)?);
             let (x, y) = (scope.get_int(x), scope.get_int(y));
             let unit = if header & SCROLL_PIXELS_FLAG != 0 {
                 1
@@ -212,27 +215,27 @@ pub(super) fn evaluate_condition(command: &EventCommand, scope: &Scope<'_>) -> O
     }
     Some(CaseTarget::Else)
 }
-/// Command 151, confirmed in Game.exe:
+/// Command 151, confirmed in Game.exe (`v3.691`):
 /// `(flash, percent, frames)`, for [`ScreenTone::flash`] when `flash`, else
-/// [`ScreenTone::change`]; `None` for the forms not decoded.
+/// [`ScreenTone::change`]; `None` when there is no header.
 ///
-/// `[colors, frames]`: bytes 0, 1, 2 of `colors` are red, green, blue in
-/// percent (Sample Game Dungeon event 3 dims to `0x281E1E`, red 30, green
-/// 30, blue 40, then back to `0x646464`). With three more arguments,
-/// `[header, frames, red, green, blue]`, the colors are references. The
-/// frames resolve as a reference. Bit 24 of the header makes it a flash
-/// (the healing events' `0x0196C896`); both forms read the same way.
+/// With five or more arguments, `[header, frames, red, green, blue, ..]`, the colors are
+/// references (any padded argument past the fifth is ignored). With fewer, `[colors, frames]`:
+/// bytes 0, 1, 2 of `colors` are red, green, blue in percent (Sample Game Dungeon event 3 dims
+/// to `0x281E1E`, red 30, green 30, blue 40, then back to `0x646464`). The frames resolve as a
+/// reference, `0` when absent (a header-only command reads the packed colors with no fade).
+/// Bit 24 of the header makes it a flash (the healing events' `0x0196C896`); both forms read
+/// the same way.
 pub(super) fn screen_tone_command(
     command: &EventCommand,
     scope: &Scope<'_>,
 ) -> Option<(bool, [i32; 3], i32)> {
     let args = &command.int_args;
     let header = *args.first()?;
-    let frames = scope.get_int(*args.get(1)?);
+    let frames = args.get(1).map_or(0, |&raw| scope.get_int(raw));
     let percent = match args[..] {
-        [_, _] => [0, 8, 16].map(|shift| (header >> shift) & 0xFF),
-        [_, _, red, green, blue] => [red, green, blue].map(|raw| scope.get_int(raw)),
-        _ => return None,
+        [_, _, red, green, blue, ..] => [red, green, blue].map(|raw| scope.get_int(raw)),
+        _ => [0, 8, 16].map(|shift| (header >> shift) & 0xFF),
     };
     Some((header & SCREEN_TONE_FLASH != 0, percent, frames))
 }

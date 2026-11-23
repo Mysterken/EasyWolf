@@ -52,9 +52,10 @@ impl EventRunner {
         self.sync_hero_variables(player);
     }
 
-    /// A command 290 change on follower `k`: a graphic is the party slot's sprite (as with
-    /// route command 44); otherwise the route settings and the facing (the rest of command
-    /// 290 is not modelled on followers).
+    /// A command 290 change on follower `k` (target `-3..=-7`; the follower characters are
+    /// allocated for good, whatever the party holds): a graphic is the party slot's sprite (as
+    /// with route command 44); otherwise the route settings (move speed and frequency, options,
+    /// opacity), the facing and the walking pose. Pixel movement is not modelled on followers.
     fn change_follower(&mut self, player: &mut Player, k: usize, change: &CharacterChange) {
         if let CharacterChange::Graphic(name) = change {
             if let Ok(position) = i32::try_from(k.saturating_add(2)) {
@@ -65,14 +66,20 @@ impl EventRunner {
         if let Some(actor) = self.follower_actors.get_mut(k) {
             change_settings(actor, change);
         }
-        if let (CharacterChange::Facing(facing), Some(follower)) =
-            (change, player.followers.get_mut(k))
-        {
-            follower.facing = *facing;
+        match (change, player.followers.get_mut(k)) {
+            (CharacterChange::Facing(facing), Some(follower)) => follower.facing = *facing,
+            (CharacterChange::WalkingPose(on), Some(follower)) => {
+                follower.walking_pose = *on;
+                if !on && !follower.is_moving {
+                    follower.reset_animation();
+                }
+            }
+            _ => {}
         }
     }
 
-    /// A command 290 change on the hero or a map event on the map (others take none).
+    /// A command 290 change on the hero or a map event on the map (others take none); the
+    /// followers' go to [`Self::change_follower`].
     fn change_character(
         &mut self,
         request: &CharacterChangeRequest,
@@ -82,6 +89,7 @@ impl EventRunner {
     ) {
         let index = match request.target {
             RouteTarget::Hero => None,
+            // Handled by `change_follower` before this is called.
             RouteTarget::Follower(_) => return,
             RouteTarget::Event(id) => match events.iter().position(|event| event.id == id) {
                 Some(index) if index < self.actors.len() => Some(index),

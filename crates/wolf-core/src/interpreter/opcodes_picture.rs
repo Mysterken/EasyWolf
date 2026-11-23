@@ -156,8 +156,6 @@ pub(super) fn effect_command(
 }
 /// Header bits 0..4 of command 290: a character.
 pub(super) const EFFECT_TARGET_CHARACTER: i32 = 1;
-/// Character IDs `-7..=-3` name the followers, which are not simulated.
-pub(super) const FOLLOWERS: std::ops::RangeInclusive<i32> = -7..=-3;
 /// What a command 290 does to a character.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CharacterCommand {
@@ -166,8 +164,8 @@ pub(super) enum CharacterCommand {
 }
 /// Command 290 on a character, resolved in `scope` for the event running
 /// as `running`: the character and what happens to it, `Some(None)` when
-/// nothing does (an ID naming no character, a follower, which the engine
-/// does not simulate, or a facing out of range); `None` for other targets
+/// nothing does (an ID naming no character, or a facing out of range; the followers
+/// `-3..=-7` are characters like any other, `v3.691`); `None` for other targets
 /// and the types not decoded. Confirmed in Game.exe (see
 /// [`crate::character_effect`]): reached from the handler when header bits
 /// 0..4 are `1`.
@@ -269,9 +267,6 @@ pub(super) fn character_effect_command(
         }
         _ => CharacterCommand::Change(CharacterChange::NoOp),
     };
-    if FOLLOWERS.contains(&character) {
-        return Some(None);
-    }
     Some(route_target(character, running).map(|target| (target, effect)))
 }
 /// What a command 280 does.

@@ -121,10 +121,15 @@ fn key_input(cx: &Cmd<'_>, event: &mut RunningEvent, world: &mut EventWorld) -> 
 
 /// The click-move command: Game.exe dispatches on the top nibble of the first argument: 0 sets
 /// the click-move flags, 1 simulates a key press (the second argument is the key code, 128 being
-/// Enter) and leaves the flags alone.
+/// Enter) and leaves the flags alone. The simulated key is any key code `100..=355`:
+/// the next tick holds it in the keyboard for every reader, not only Enter for a
+/// keyboard text input.
 fn click_move(cx: &Cmd<'_>, world: &mut EventWorld) -> bool {
     let command = cx.command;
-    split_world!(world, cx => scope, click_move, simulated_basic_keys, simulated_enter, text_input);
+    split_world!(
+        world, cx => scope, click_move, simulated_basic_keys, simulated_keys,
+        simulated_enter, text_input,
+    );
     let Some(flags) = command.int_args.first().copied() else {
         return false;
     };
@@ -137,6 +142,9 @@ fn click_move(cx: &Cmd<'_>, world: &mut EventWorld) -> bool {
         1 => {
             let key = command.int_args.get(1).map(|&k| scope.get_int(k));
             *simulated_enter |= key == Some(KEY_CODE_ENTER) && text_input.request().is_some();
+            if let Some(dik) = key.and_then(key_input::keyboard_dik) {
+                simulated_keys.set(dik, true);
+            }
         }
         _ => {}
     }

@@ -28,6 +28,7 @@
 //! ([`EventInterpreter::take_unsupported`]).
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
@@ -50,7 +51,7 @@ use crate::contact::HalfPoint;
 use crate::database::{Databases, DbAddress, DbCell, DbKind, DynamicEdit, NameRead};
 use crate::direction::Direction;
 use crate::input::{
-    DirectionCodes, DirectionState, HeldFrames, InputSnapshot, MouseState, WaitCodes,
+    DirectionCodes, DirectionState, HeldFrames, InputSnapshot, KeyboardKeys, MouseState, WaitCodes,
 };
 use crate::key_input::{self, BasicKeyRead, BasicKeyReads, KeyInput};
 use crate::key_permissions::{KeyMask, KeyPermissions};
@@ -100,8 +101,10 @@ use wolf_parsers::map::page_options;
 
 mod running;
 use self::running::*;
+mod anomaly;
 mod dispatch;
 mod world;
+pub use self::anomaly::*;
 pub use self::world::*;
 
 /// Command 101: show a message, then wait for confirm.
@@ -187,6 +190,14 @@ pub const OPCODE_KEY_INPUT: u32 = 123;
 pub const OPCODE_VARIABLE_PLUS: u32 = 124;
 /// Command 151: change the screen's color tone.
 pub const OPCODE_SCREEN_TONE: u32 = 151;
+/// Command 141: the obsolete audio command. `Game.exe` (`v3.691`) shows an
+/// "unsupported command" dialog and goes on, so here it is a no-op.
+pub const OPCODE_AUDIO_LEGACY_DIALOG: u32 = 141;
+/// Command 256: the v3.x temporary database file save / load (`v3.691`: with `0x10000`
+/// set it reads `str_args[0..4]` and checks the `<S>` suffix, then hands off to the database loader).
+/// Not modelled: the handler's file effects are unconfirmed, so it stays an unsupported command
+/// (reported, nothing changes); `audit_game_static` counts how many a corpus game carries.
+pub const OPCODE_DB_TEMP_FILE_IO: u32 = 256;
 /// Command 270: party sprites.
 pub const OPCODE_PARTY: u32 = 270;
 /// Command 160: set how later screen transitions are drawn.
@@ -668,6 +679,11 @@ pub struct EventWorld {
     /// 6 Right, 7 Up). The next tick ORs them into the held keys, then
     /// clears them ([`crate::event::EventRunner::tick`]).
     pub simulated_basic_keys: u8,
+    /// Keyboard keys command 125 simulated with its `flags >> 28 == 1` form (any key code
+    /// `100..=355`, `100 +` the `DirectInput` code). The next tick ORs them into the held
+    /// keyboard, then clears them, so key waits (123), messages, choices, keyboard input and the
+    /// hero's movement see them as a physical press ([`crate::event::EventRunner::tick`]).
+    pub simulated_keys: KeyboardKeys,
     /// The tileset ID command 241 last asked for, which the host loads for
     /// the map shown and clears.
     pub tileset_request: Option<u32>,
@@ -907,6 +923,8 @@ pub struct EventInterpreter {
     sounds: Vec<SoundEffect>,
     /// Skipped commands not yet taken by the host, oldest first.
     unsupported: Vec<UnsupportedCommand>,
+    /// The behavior anomalies counted since the host last took them.
+    anomalies: AnomalyCounters,
     /// Where skipped commands were reported: `(common event, map event,
     /// index)`, so each place is reported once.
     reported: HashSet<(Option<u32>, Option<EventScope>, usize)>,
@@ -1063,6 +1081,16 @@ impl EventInterpreter {
     /// (a common event's command, or a map event page's) is reported once.
     pub fn take_unsupported(&mut self) -> Vec<UnsupportedCommand> {
         std::mem::take(&mut self.unsupported)
+    }
+
+    /// The behavior anomalies counted since the last call ([`BehaviorAnomaly`]), cleared.
+    pub fn take_anomalies(&mut self) -> AnomalyCounters {
+        std::mem::take(&mut self.anomalies)
+    }
+
+    /// The behavior anomalies counted since the last [`Self::take_anomalies`].
+    pub fn anomalies(&self) -> &AnomalyCounters {
+        &self.anomalies
     }
 
     /// Closes the message on screen without an answer (command 105, run by

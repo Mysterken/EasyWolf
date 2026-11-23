@@ -769,6 +769,7 @@ fn character_changes_read_their_arguments_as_game_exe_does() {
         [
             (RouteTarget::Hero, PixelMove { x: -3, y: 7 }),
             (RouteTarget::Hero, WalkingPose(true)),
+            (RouteTarget::Follower(0), WalkingPose(true)),
             (RouteTarget::Event(4), Facing(Direction::Left)),
             (
                 RouteTarget::Hero,
@@ -826,7 +827,7 @@ fn character_effect_commands_name_their_characters() {
         command(290, &[17, 0, 7, 0, 0, 3, 2]),
         // Below -7 names nobody: nothing happens.
         command(290, &[1, 5, -8, 0, 0, 0, 0]),
-        // The followers are not simulated: nothing happens.
+        // The followers are characters like the others (`v3.691`).
         command(290, &[1, 5, -3, 0, 0, 0, 0]),
         // The UTF-8 3.x game map 151 event 4: Blink A (type 2) and Blink B (type 3,
         // interval 0 = off) on the hero; the colour from V[4] too.
@@ -870,6 +871,13 @@ fn character_effect_commands_name_their_characters() {
                     y: 3,
                     times: 2,
                     half_period: 0,
+                },
+            },
+            CharacterEffectRequest {
+                target: RouteTarget::Follower(0),
+                effect: CharacterEffect::Flash {
+                    color: [0; 3],
+                    frames: 5,
                 },
             },
             CharacterEffectRequest {

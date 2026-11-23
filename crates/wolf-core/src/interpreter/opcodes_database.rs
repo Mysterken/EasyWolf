@@ -352,10 +352,14 @@ pub(super) enum Sound {
 ///   indices resolve as references).
 ///
 /// Other forms are skipped (false).
+///
+/// `miss` is set when the type, row or field the command names is not in the database and the
+/// command took its fallback ([`BehaviorAnomaly::DatabaseLookupMiss`]).
 pub(super) fn apply_database_operation(
     command: &EventCommand,
     scope: &mut Scope<'_>,
     compat: CompatProfile,
+    miss: &mut bool,
 ) -> bool {
     let args = &command.int_args;
     let (Some(&flags), Some(kind)) = (
@@ -408,7 +412,7 @@ pub(super) fn apply_database_operation(
         // Read the cell into `value`; with the low nibble 1 ("Use Variable[X]")
         // `value` is the variable whose value names the one that takes the read.
         (1, low) => {
-            return read_database_cell(command, scope, kind, &address, (op, low), compat);
+            return read_database_cell(command, scope, kind, &address, (op, low), (compat, miss));
         }
         // Write `value` (a number, or a string reference) to the cell; with the low nibble 1
         // ("Use Variable[X]") `value` names the variable whose value names the one written.
@@ -417,7 +421,7 @@ pub(super) fn apply_database_operation(
                 return false;
             };
             let raw = if low == 1 { scope.get_int(raw) } else { raw };
-            write_database_cell(scope, kind, &address, op, raw);
+            *miss |= !write_database_cell(scope, kind, &address, op, raw);
         }
         // Write the literal string.
         (0, 2) => {
@@ -464,14 +468,17 @@ fn address_slot(
 
 /// Command 250's write of reference `raw` into the cell at `address` through operator
 /// `op`: a number cell takes the number, a string cell the string (value codes expanded).
+/// False when the cell is not there.
 fn write_database_cell(
     scope: &mut Scope<'_>,
     kind: DbKind,
     address: &DbAddress<'_>,
     op: i32,
     raw: i32,
-) {
-    let cell = match scope.dbs.get(kind, address) {
+) -> bool {
+    let found = scope.dbs.get(kind, address);
+    let present = found.is_some();
+    let cell = match found {
         Some(DbCell::Int(cell)) => assign(op, cell, scope.get_int(raw)).map(DbCell::Int),
         Some(DbCell::Str(cell)) => scope.get_string(raw).and_then(|text| {
             let text = expand_values(&text, |name, arg| scope.value(name, arg));
@@ -482,6 +489,7 @@ fn write_database_cell(
     if let Some(cell) = cell {
         scope.dbs.set(kind, address, cell);
     }
+    present
 }
 
 /// The read of command 250 (`mode` 1): the cell into reference `value`.
@@ -492,7 +500,7 @@ pub(super) fn read_database_cell(
     kind: DbKind,
     address: &DbAddress<'_>,
     (op, low): (i32, i32),
-    compat: CompatProfile,
+    (compat, miss): (CompatProfile, &mut bool),
 ) -> bool {
     let args = &command.int_args;
     let Some(&dest) = args.get(4) else {
@@ -510,11 +518,11 @@ pub(super) fn read_database_cell(
     };
     if let Some(mut read) = scope.dbs.name_read(kind, address) {
         // Ver 3.40+: a by-name `-3` read that finds nothing gives -1 to a number.
-        if matches!(read, NameRead::Missing)
-            && compat.missing_name_reads_minus_one
-            && reads_by_name(address)
-        {
-            read = NameRead::Index(-1);
+        if matches!(read, NameRead::Missing) {
+            *miss = true;
+            if compat.missing_name_reads_minus_one && reads_by_name(address) {
+                read = NameRead::Index(-1);
+            }
         }
         if store_name_read(scope, dest, op, read) {
             return true;
@@ -527,7 +535,7 @@ pub(super) fn read_database_cell(
             }
         }
         Some(DbCell::Str(cell)) => read_string_cell(scope, address, dest, op, &cell),
-        _ => {}
+        None => *miss = true,
     }
     true
 }
