@@ -78,15 +78,61 @@ fn transfer(cx: &Cmd<'_>, event: &mut RunningEvent, world: &mut EventWorld) -> S
         // the runner places its actor, and the next command
         // runs at once.
         Some(Transfer::Event(request)) => {
+            place_event_now(map_info, scope.vars, &request);
             event_transfers.push(request);
             Step::Ran(true)
         }
         Some(Transfer::Follower(request)) => {
+            place_follower_now(map_info, &request);
             follower_transfers.push(request);
             Step::Ran(true)
         }
         Some(Transfer::Nobody) => Step::Ran(true),
         None => Step::Ran(false),
+    }
+}
+
+/// Whether both half-tile coordinates are ones the runner accepts for a map event's or
+/// follower's move.
+fn transfer_in_range(x: i32, y: i32) -> bool {
+    let range = 0..=crate::event::MAX_EVENT_TRANSFER_UNITS;
+    range.contains(&x) && range.contains(&y)
+}
+
+/// Game.exe writes a follower's new place at once: the map information (and so command 124)
+/// shows it on the next command, before the runner applies the queued request.
+fn place_follower_now(map_info: &mut MapInfo, request: &FollowerTransferRequest) {
+    if transfer_in_range(request.x, request.y) {
+        let at = HalfPoint {
+            x: request.x,
+            y: request.y,
+        };
+        map_info.place_follower(request.follower, at);
+    }
+}
+
+/// Game.exe writes a map event's new place at once: the map information and the event's
+/// character variables show it on the next command, before the runner applies the queued
+/// request.
+fn place_event_now(
+    map_info: &mut MapInfo,
+    variables: &mut VariableStore,
+    request: &EventTransferRequest,
+) {
+    if !transfer_in_range(request.x, request.y) {
+        return;
+    }
+    let at = HalfPoint {
+        x: request.x,
+        y: request.y,
+    };
+    if !map_info.place_event(request.event_id, at) {
+        return;
+    }
+    if let Some(fields) = variables.event_fields.get_mut(&request.event_id) {
+        fields.tile = (at.x.div_euclid(2), at.y.div_euclid(2));
+        fields.position = (at.x, at.y);
+        fields.drawn_position = (at.x, at.y);
     }
 }
 

@@ -614,6 +614,14 @@ pub struct EventWorld {
     /// Moves command 130 gave map events, oldest first, applied by the
     /// [`crate::EventRunner`] before anything reads the events' positions.
     pub event_transfers: Vec<EventTransferRequest>,
+    /// Whether the Main Event interpreter has a common event anywhere in its call stack,
+    /// published by the [`crate::EventRunner`] so a parallel interpreter's Pro skip marker
+    /// (1002) knows whether there is a call to unwind.
+    pub main_event_in_common: bool,
+    /// Set by a parallel interpreter's Pro skip marker (1002) while the Main Event runs a
+    /// common event; the [`crate::EventRunner`] unwinds the Main Event at its next step, so a
+    /// skip-recovery autorun common event starts at once.
+    pub abort_main_event: bool,
     /// Moves command 130 gave party followers (targets `-3..=-7`), oldest first, applied by
     /// the [`crate::EventRunner`] with the events' moves.
     pub follower_transfers: Vec<FollowerTransferRequest>,
@@ -1004,6 +1012,13 @@ impl EventInterpreter {
     /// Returns whether a command list is being run.
     pub fn is_running(&self) -> bool {
         self.running.is_some()
+    }
+
+    /// Returns whether the run has a common event in its call stack (any frame).
+    pub fn in_common_event(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|event| event.frames.iter().any(|f| f.common_event.is_some()))
     }
 
     /// Commands run since the interpreter was made, each list end counted

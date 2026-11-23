@@ -271,8 +271,8 @@ fn apply_effect_to(effects: &mut PictureEffects, z_order: &mut i32, effect: Pict
 /// Free transform: the corners start from the current
 /// ones, or from the picture's box ([`Picture::box_corners`]) when it was
 /// not free-transformed; relative corners are added to the current ones.
-/// A move without corners keeps a free transform, its corners going on to
-/// the same target over the new duration.
+/// A move without corners keeps a free transform and shifts its corners
+/// ([`shifted_corners`]) from where they are over the new duration.
 pub(super) fn move_picture(
     picture: &mut Picture,
     change: &PictureChange,
@@ -316,7 +316,28 @@ pub(super) fn move_picture(
             corners
         });
     }
+    if corners.is_none()
+        && let Some(current) = picture.look.free_transform
+    {
+        to.free_transform = Some(shifted_corners(current, change));
+    }
     picture.transition(to, change.duration);
+}
+
+/// The corners a plain move gives a free transform picture at `current`: all four shifted by the
+/// move's position, which is added when relative, and otherwise puts their middle
+/// ([`corner_middle`]) on it. An axis the move leaves unchanged does not shift.
+fn shifted_corners(current: Corners, change: &PictureChange) -> Corners {
+    let (middle_x, middle_y) = if change.relative {
+        (0, 0)
+    } else {
+        corner_middle(current)
+    };
+    let shift = (
+        change.x.map_or(0, |x| x.saturating_sub(middle_x)),
+        change.y.map_or(0, |y| y.saturating_sub(middle_y)),
+    );
+    offset_corners(current, shift)
 }
 
 /// The middle of `corners`: each coordinate's sum over 4, truncated toward

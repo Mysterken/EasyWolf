@@ -234,6 +234,7 @@ impl EventRunner {
             &keys.control
         };
         self.apply_close_message();
+        self.apply_main_event_abort(events);
         self.run_main_event(main_control, player, events, collision)
     }
 

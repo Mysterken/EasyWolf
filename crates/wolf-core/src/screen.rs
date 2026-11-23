@@ -497,15 +497,32 @@ struct ScrollMotion {
     done: i32,
 }
 
+/// The map and view a [`ScreenScroll`] keeps the camera inside (command 281 works on the
+/// map-bounded camera, `[0, map - view]` on each axis that does not wrap and whose map is
+/// bigger than the view). The default bounds nothing, as before the runner knows the map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ScrollSpace {
+    /// The nominal view's size in pixels.
+    pub view: (i32, i32),
+    /// The map's size in pixels.
+    pub map: (i32, i32),
+    /// Whether the map wraps on each axis (`loops`), which leaves the axis unbounded.
+    pub loops: (bool, bool),
+    /// The hero-following camera's corner in pixels, the base of an unlocked scroll.
+    pub followed: (i32, i32),
+}
+
 /// The screen scroll of command 281, the camera's
 /// shift from the hero (or from where a lock pinned it), in pixels.
 ///
 /// Speeds 0..=7 scroll `2^(speed - 1)` pixels a frame (half a pixel at 0)
 /// along the longer axis; 8 is instant. A lock pins the camera where it
-/// stands until an unlock or a return to the hero.
+/// stands until an unlock or a return to the hero. The shift never takes the
+/// camera past the map's edges on an axis that does not wrap ([`ScrollSpace`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ScreenScroll {
     offset: (i32, i32),
+    space: ScrollSpace,
     locked: bool,
     /// The camera at the time of the lock, to the pixel (set when first
     /// read).
@@ -531,6 +548,11 @@ impl ScreenScroll {
     /// event.
     pub fn is_moving(&self) -> bool {
         self.motion.is_some()
+    }
+
+    /// Tells the scroll the map, the view and the followed camera it is bounded by.
+    pub fn set_space(&mut self, space: ScrollSpace) {
+        self.space = space;
     }
 
     /// Where the scroll ends: its target, or the offset when still.
@@ -560,8 +582,42 @@ impl ScreenScroll {
         self.locked = false;
     }
 
+    /// The camera corner the offset is added to: where a lock pinned it (the followed one before
+    /// the first read), else the hero-following camera.
+    fn base(&self) -> (i32, i32) {
+        if self.locked {
+            self.anchor.unwrap_or(self.space.followed)
+        } else {
+            self.space.followed
+        }
+    }
+
+    /// `offset` kept so the camera stays in `[0, map - view]` on every axis that does not wrap
+    /// and whose map is bigger than the view.
+    fn bounded(&self, offset: (i32, i32)) -> (i32, i32) {
+        let space = &self.space;
+        let base = self.base();
+        let axis = |value: i32, base: i32, view: i32, map: i32, wraps: bool| {
+            if wraps || map <= view {
+                return value;
+            }
+            let low = i64::from(base).saturating_neg();
+            let high = i64::from(map)
+                .saturating_sub(i64::from(view))
+                .saturating_sub(i64::from(base))
+                .max(low);
+            i32::try_from(i64::from(value).clamp(low, high)).unwrap_or(value)
+        };
+        (
+            axis(offset.0, base.0, space.view.0, space.map.0, space.loops.0),
+            axis(offset.1, base.1, space.view.1, space.map.1, space.loops.1),
+        )
+    }
+
     fn move_to(&mut self, to: (i32, i32), speed: i32) {
-        let from = self.offset;
+        let to = self.bounded(to);
+        let from = self.bounded(self.offset);
+        self.offset = from;
         let distance = i64::from(to.0.wrapping_sub(from.0).unsigned_abs())
             .max(i64::from(to.1.wrapping_sub(from.1).unsigned_abs()));
         if speed >= SCROLL_INSTANT || distance == 0 {
@@ -592,7 +648,7 @@ impl ScreenScroll {
         };
         motion.done = motion.done.saturating_add(1);
         if motion.done >= motion.frames {
-            self.offset = motion.to;
+            self.offset = self.bounded(motion.to);
             self.motion = None;
             return;
         }
@@ -607,10 +663,10 @@ impl ScreenScroll {
             )
             .unwrap_or(to)
         };
-        self.offset = (
+        self.offset = self.bounded((
             at(motion.from.0, motion.to.0),
             at(motion.from.1, motion.to.1),
-        );
+        ));
         self.motion = Some(motion);
     }
 
@@ -938,6 +994,76 @@ mod tests {
                 scroll.offset()
             })
             .collect()
+    }
+
+    /// A 3600x1200 map under a 1280x960 view, the camera following a hero at y = 240.
+    fn wide_map_space() -> ScrollSpace {
+        ScrollSpace {
+            view: (1280, 960),
+            map: (3600, 1200),
+            loops: (false, false),
+            followed: (1000, 240),
+        }
+    }
+
+    #[test]
+    fn a_scroll_past_the_map_edge_stops_at_the_edge() {
+        let mut scroll = ScreenScroll::default();
+        scroll.set_space(wide_map_space());
+        scroll.scroll_by(0, -800, SCROLL_INSTANT);
+        // Valid offsets on Y are [-240, 0]: the camera sits at 240 and the map has 240 spare.
+        assert_eq!(scroll.offset(), (0, -240));
+        scroll.scroll_by(0, 5000, SCROLL_INSTANT);
+        assert_eq!(scroll.offset(), (0, 0));
+    }
+
+    #[test]
+    fn a_timed_scroll_past_the_edge_returns_without_the_lost_frames() {
+        let mut scroll = ScreenScroll::default();
+        scroll.set_space(wide_map_space());
+        scroll.scroll_by(0, -800, 7);
+        // 240 px at 64 px a frame: 4 frames, not the 13 an unclamped 800 px takes.
+        assert_eq!(scrolled(4, &mut scroll).last(), Some(&(0, -240)));
+        assert!(!scroll.is_moving());
+        scroll.return_to_hero(7);
+        assert_eq!(scrolled(4, &mut scroll).last(), Some(&(0, 0)));
+        assert!(!scroll.is_moving());
+    }
+
+    #[test]
+    fn a_locked_scroll_is_bounded_from_where_the_lock_pinned_the_camera() {
+        let mut scroll = ScreenScroll::default();
+        scroll.set_space(wide_map_space());
+        scroll.lock();
+        scroll.camera((1000.0, 240.0));
+        scroll.set_space(ScrollSpace {
+            followed: (2000, 600),
+            ..wide_map_space()
+        });
+        scroll.scroll_by(-5000, 5000, SCROLL_INSTANT);
+        // The anchor (1000, 240) bounds the shift, not the hero-following camera.
+        assert_eq!(scroll.offset(), (-1000, 0));
+        scroll.scroll_by(9000, 0, SCROLL_INSTANT);
+        assert_eq!(scroll.offset(), (3600 - 1280 - 1000, 0));
+    }
+
+    #[test]
+    fn a_wrapping_axis_or_a_map_within_the_view_is_not_bounded() {
+        let mut scroll = ScreenScroll::default();
+        scroll.set_space(ScrollSpace {
+            loops: (true, false),
+            map: (3600, 900),
+            ..wide_map_space()
+        });
+        scroll.scroll_by(-9000, -9000, SCROLL_INSTANT);
+        assert_eq!(scroll.offset(), (-9000, -9000));
+    }
+
+    #[test]
+    fn a_scroll_without_a_known_map_is_not_bounded() {
+        let mut scroll = ScreenScroll::default();
+        scroll.scroll_by(-800, 800, SCROLL_INSTANT);
+        assert_eq!(scroll.offset(), (-800, 800));
     }
 
     #[test]

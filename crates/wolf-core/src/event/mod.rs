@@ -42,7 +42,7 @@ use crate::parallel::{
 use crate::player::{DEFAULT_SPEED_TABLE, Player};
 use crate::random::SharedRandom;
 use crate::save::SavedEvent;
-use crate::screen::{CameraSpace, follow_camera_zoomed};
+use crate::screen::{CameraSpace, ScrollSpace, follow_camera_zoomed};
 use crate::system_info::{
     DEFAULT_KEY_CONFIG_KEYBOARD, NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR, SYSTEM_FOLLOWER_SPACING,
     SYSTEM_KEY_CONFIG_KEYBOARD_CODES, SYSTEM_MESSAGE_SHOWING, SYSTEM_MOUSE_X, SYSTEM_MOUSE_Y,
@@ -97,7 +97,7 @@ pub const SYSTEM_EVENT_ACTIVE: i32 = 9_000_013;
     clippy::as_conversions,
     reason = "a const initializer cannot call `From`, and `i16::MAX` widens losslessly to `i32`"
 )]
-const MAX_EVENT_TRANSFER_UNITS: i32 = i16::MAX as i32;
+pub(crate) const MAX_EVENT_TRANSFER_UNITS: i32 = i16::MAX as i32;
 
 /// Low nibble of a page condition operator: the condition is in use.
 const CONDITION_ENABLED_MASK: u8 = 0x0F;
@@ -609,6 +609,7 @@ impl EventRunner {
     /// mid-subroutine, and a parallel event's run is not part of it.
     pub fn purge_execution_state(&mut self) {
         self.interpreter.purge();
+        self.world.abort_main_event = false;
         self.parallel.purge();
         self.parallel_events.clear();
         self.marks.fill(false);
@@ -697,6 +698,7 @@ impl EventRunner {
         self.world
             .variables
             .set_int(scope, SYSTEM_EVENT_ACTIVE, active);
+        self.world.main_event_in_common = self.interpreter.in_common_event();
     }
 
     fn update_message_showing(&mut self) {
