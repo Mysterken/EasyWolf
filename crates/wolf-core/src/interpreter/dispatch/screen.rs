@@ -65,7 +65,13 @@ fn screen_state(cx: &Cmd<'_>, world: &mut EventWorld) -> bool {
                 pictures.set_next_picture_nearest(
                     scope.vars.system_var(SYSTEM_NEXT_PICTURE_NEAREST) != 0,
                 );
-                pictures.apply_measured(picture, metrics.get());
+                let metrics = metrics.get();
+                if let Some(metrics) = metrics {
+                    metrics.set_base_font_size(
+                        u32::try_from(scope.vars.system_var(SYSTEM_BASE_FONT_SIZE)).unwrap_or(0),
+                    );
+                }
+                pictures.apply_measured(picture, metrics);
                 true
             }
             None => false,

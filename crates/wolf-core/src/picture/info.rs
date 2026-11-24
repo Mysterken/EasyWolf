@@ -17,6 +17,8 @@ pub trait PictureMetrics {
     fn video_timing(&self, _id: i32, _file: &str) -> Option<(i32, i32)> {
         None
     }
+    /// Synchronizes the host's base font size (`SYSTEM_BASE_FONT_SIZE`) before measuring text.
+    fn set_base_font_size(&self, _size: u32) {}
 }
 
 /// The host's [`PictureMetrics`], if it installed one. It measures and

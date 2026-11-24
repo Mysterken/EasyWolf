@@ -1,7 +1,7 @@
 //! Platform-independent game runner: simulation tick and frame rendering,
 //! over a [`GameFiles`] `Data` folder.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::Write as _;
@@ -350,6 +350,9 @@ type ImageSizes = Rc<RefCell<HashMap<String, Option<(u32, u32)>>>>;
 struct FileMetrics {
     files: Option<Arc<dyn GameFiles>>,
     fonts: Rc<RefCell<FontEngine>>,
+    /// System variable 8, kept current by the host ([`EngineHost::sync_metrics_base_font_size`])
+    /// so text pictures measure at the size the renderer draws them, even headless.
+    base_font_size: Rc<Cell<u32>>,
     /// Shared with [`EngineHost::image_dimensions`], which records the pictures it loads.
     image_sizes: ImageSizes,
     inline_sizes: RefCell<HashMap<InlineImage, Option<(u32, u32)>>>,
@@ -389,6 +392,10 @@ impl FileMetrics {
 }
 
 impl PictureMetrics for FileMetrics {
+    fn set_base_font_size(&self, size: u32) {
+        self.base_font_size.set(size);
+    }
+
     fn image_size(&self, file: &str) -> Option<(u32, u32)> {
         if is_ogv_file(file) {
             return self.video_meta(file).map(|meta| meta.size);
@@ -405,7 +412,8 @@ impl PictureMetrics for FileMetrics {
     }
 
     fn text_size(&self, text: &ExpandedText) -> (u32, u32) {
-        let fonts = self.fonts.borrow();
+        let mut fonts = self.fonts.borrow_mut();
+        fonts.set_base_size(self.base_font_size.get());
         wolf_render::picture::text_size(&fonts, text, |image| self.inline_size(image))
     }
 
@@ -647,6 +655,8 @@ pub struct EngineHost {
     /// picture metrics (command 124 and the mouse hit test): a loaded picture's size is known
     /// without reading its file again.
     image_dimensions: ImageSizes,
+    /// System variable 8 as last synced for the picture metrics.
+    metrics_base_font_size: Rc<Cell<u32>>,
     /// The list of the characters drawn, empty between frames, kept for its allocation
     /// ([`recycle`]).
     entity_scratch: Vec<RenderEntity<'static>>,
@@ -1043,6 +1053,7 @@ impl EngineHost {
             bilinear_cache: RefCell::new(BilinearCache::default()),
             text_cache: RefCell::new(TextPictureCache::new()),
             image_dimensions: Rc::new(RefCell::new(HashMap::new())),
+            metrics_base_font_size: Rc::new(Cell::new(0)),
             entity_scratch: Vec::new(),
             retro_frames: (FrameBuffer::default(), FrameBuffer::default()),
             deferred_glyphs: Vec::new(),
@@ -1160,6 +1171,7 @@ impl EngineHost {
         boot.system_info.apply(&mut self.events.world.variables);
         boot.system_info
             .apply_window_defaults(&mut self.events.world.variables);
+        self.sync_metrics_base_font_size();
         self.sync_date_time();
         self.events.hero_full_hitbox = boot.system_info.hero_full_hitbox;
         self.events.set_system_compat(&boot.system_info);
@@ -1200,6 +1212,7 @@ impl EngineHost {
         self.events.world.metrics = Metrics::new(Rc::new(FileMetrics {
             files: self.files.clone(),
             fonts: Rc::clone(&self.fonts),
+            base_font_size: Rc::clone(&self.metrics_base_font_size),
             image_sizes: Rc::clone(&self.image_dimensions),
             inline_sizes: RefCell::new(HashMap::new()),
             video_metas: RefCell::new(HashMap::new()),
@@ -1324,6 +1337,12 @@ impl EngineHost {
         }
     }
 
+    /// Copies system variable 8 to the picture metrics, which measure text at that size.
+    fn sync_metrics_base_font_size(&self) {
+        let size = u32::try_from(self.system_var(SYSTEM_BASE_FONT_SIZE)).unwrap_or(0);
+        self.metrics_base_font_size.set(size);
+    }
+
     /// One tick of the simulation, the same function whether it is the only one of a
     /// [`Self::step`] or one of a batch of a fast replay: every part of the host the game can
     /// observe runs in it (the text variables, transfers, the audio requests, the fonts and
@@ -1347,9 +1366,11 @@ impl EngineHost {
         self.events.set_walk_key(self.tap_walk_step_key());
         self.events.world.choice_hit = self.choice_hit_layout();
         let world = MapCollision::new(&self.map, &self.tileset);
+        self.sync_metrics_base_font_size();
         let signal = self
             .events
             .tick(&mut self.player, &input, &self.map.events, &world);
+        self.sync_metrics_base_font_size();
         self.sync_tile_passability();
         // A load on the first tick is a game restoring its settings (or a suspended game) before
         // its title.
@@ -1359,6 +1380,7 @@ impl EngineHost {
         self.update_boot_veil(boot_load, transferred);
         if let Some(signal) = signal {
             self.handle_signal(signal);
+            self.sync_metrics_base_font_size();
         }
         self.advance_probe_replay(swipe.is_some());
         self.advance_touch_map();
