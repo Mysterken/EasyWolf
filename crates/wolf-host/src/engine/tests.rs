@@ -3322,6 +3322,96 @@ fn windows_start_their_text_at_system_variable_8() {
 }
 
 #[test]
+fn text_picture_metrics_follow_system_variable_8_without_rendering() {
+    // Headless runs step but never render: the picture metrics must still
+    // measure at system variable 8, not at `Game.dat`'s base font size.
+    use wolf_core::text_codes::{Align, ExpandedText, TextLine};
+    let mut game = AssetLoader::load_from(None);
+    game.fonts.base_size = 20;
+    let mut host = EngineHost::new(game);
+    host.step();
+    let text = ExpandedText {
+        lines: vec![TextLine::plain("Hello", Align::Left)],
+        ruby_size: 0,
+    };
+    let metrics = host.events.world.metrics.get().expect("metrics installed");
+    let _ = metrics.text_size(&text);
+    assert_eq!(host.fonts.borrow().base_size(), 12);
+    host.events
+        .world
+        .variables
+        .system
+        .insert(SYSTEM_BASE_FONT_SIZE, 22);
+    host.step();
+    let metrics = host.events.world.metrics.get().expect("metrics installed");
+    let _ = metrics.text_size(&text);
+    assert_eq!(host.fonts.borrow().base_size(), 22);
+}
+
+#[test]
+fn text_picture_measures_at_system_variable_8_written_in_the_same_tick() {
+    // One event writes system variable 8 (121), shows a text picture (150)
+    // and reads its width and height (124) in a single tick: the metrics
+    // must follow the value just written, not the one the tick began with.
+    fn command(command_type: u32, int_args: Vec<i32>, text: &str) -> EventCommand {
+        EventCommand {
+            command_type,
+            int_args,
+            branch_depth: 0,
+            str_args: if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![WolfString::new(text)]
+            },
+            route: None,
+        }
+    }
+    let scope = wolf_core::EventScope {
+        map_id: 1,
+        event_id: wolf_core::NO_MAP_EVENT,
+    };
+    let show_and_measure = || {
+        vec![
+            command(150, vec![0x20, 1], "Hello World"),
+            command(124, vec![2_000_000, 0x4000, 1, 2], ""),
+            command(124, vec![2_000_001, 0x4000, 1, 3], ""),
+        ]
+    };
+    let size_of = |host: &EngineHost| {
+        let get = |n| host.events.world.variables.get_int(scope, 2_000_000 + n);
+        (get(0), get(1))
+    };
+    let new_host = || {
+        let mut game = AssetLoader::load_from(None);
+        game.fonts.base_size = 20;
+        EngineHost::new(game)
+    };
+
+    // The reference at the default size (12) and at 30, set before the tick.
+    let mut small = new_host();
+    small.events.interpreter.start(scope, &show_and_measure());
+    small.step();
+    let mut large = new_host();
+    large
+        .events
+        .world
+        .variables
+        .system
+        .insert(SYSTEM_BASE_FONT_SIZE, 30);
+    large.events.interpreter.start(scope, &show_and_measure());
+    large.step();
+    assert_ne!(size_of(&small), size_of(&large), "the sizes must differ");
+
+    // Written in the same tick, ahead of the show and the reads.
+    let mut same_tick = new_host();
+    let mut commands = vec![command(121, vec![9_000_008, 30, 0, 0x04], "")];
+    commands.extend(show_and_measure());
+    same_tick.events.interpreter.start(scope, &commands);
+    same_tick.step();
+    assert_eq!(size_of(&same_tick), size_of(&large));
+}
+
+#[test]
 fn set_font_replaces_a_slot_and_warns_about_bad_bytes() {
     use wolf_render::test_font::synthetic_font;
     let mut host = EngineHost::new(AssetLoader::load_from(None));
