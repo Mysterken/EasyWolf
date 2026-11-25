@@ -111,7 +111,7 @@ The project header (`Game.dat`) specifies **four font family slots**:
 
 | Slot | Role | Default Weight / Resolution | Behavior when Unspecified or Missing |
 | :--- | :--- | :--- | :--- |
-| **Slot 0** | **Primary Font** | Weight `500` (Medium/Semibold) from System Variable 125 (`lfWeight = Thick * 100`) | A name that is no family is drawn in `MS Gothic` where the host has it; an unnamed primary font, or a host without MS Gothic, falls back to system Japanese sans-serifs (`Meiryo`, `Yu Gothic`, `MS Gothic`), then Linux/Android sans-serifs |
+| **Slot 0** | **Primary Font** | Weight `500` (Medium/Semibold) from System Variable 125 (`lfWeight = Thick * 100`) | A name that is no family probes `Yu Gothic UI` then `MS Gothic` where the host has them; an unnamed primary font, or a host without MS Gothic, falls back to system Japanese sans-serifs (`Meiryo`, `Yu Gothic`, `MS Gothic`), then Linux/Android sans-serifs |
 | **Slot 1** | **Sub-Font 1** | Derived from family name (e.g. `Black` → 900, `Bold` → 700, `Semibold` → 600) | If empty or missing, falls back to **Slot 0 (Primary Font)** |
 | **Slot 2** | **Sub-Font 2** | Derived from family name | If empty or missing, falls back to **Slot 0 (Primary Font)** |
 | **Slot 3** | **Sub-Font 3** | Derived from family name | If empty or missing, falls back to **Slot 0 (Primary Font)** |
