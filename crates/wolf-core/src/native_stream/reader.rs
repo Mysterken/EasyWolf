@@ -20,6 +20,9 @@ pub(crate) struct StreamHead {
 pub(crate) struct StateReader<'a> {
     pub(super) rest: &'a [u8],
     pub(super) layout: StateLayout,
+    /// Whether the stream is a `0x80` one (v2.20 to v2.24z), whose `0x7D`-layout
+    /// system record can end in [`V200_LATE_SYSTEM_TAIL`].
+    pub(super) v200_late: bool,
 }
 
 impl<'a> StateReader<'a> {
@@ -27,7 +30,15 @@ impl<'a> StateReader<'a> {
         Self {
             rest: state,
             layout,
+            v200_late: false,
         }
+    }
+
+    /// The same reader, told whether the stream carries the version magic `0x80`
+    /// ([`V200_LATE_SYSTEM_TAIL`]).
+    pub(crate) fn with_v200_late(mut self, late: bool) -> Self {
+        self.v200_late = late;
+        self
     }
 
     pub(super) fn take(&mut self, n: usize) -> Result<&'a [u8], StateError> {

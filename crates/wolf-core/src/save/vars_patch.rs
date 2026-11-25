@@ -58,6 +58,17 @@ impl VariableLayout {
     pub(super) fn is_populated(&self) -> bool {
         !self.banks.is_empty() && self.commons.iter().count() >= MIN_STORE_COMMONS
     }
+
+    /// Whether each of the first [`V2_BANK_COUNT`] banks holds at least one
+    /// number: no store seen (the Sample Game's, the v2 game's, the torture
+    /// sweeps') has an empty one among its first ten, while bytes of the
+    /// records before the store that read as one do.
+    pub(super) fn fixed_banks_hold_numbers(&self) -> bool {
+        self.banks
+            .iter()
+            .take(to_usize(V2_BANK_COUNT))
+            .all(|&(_, len)| len > 0)
+    }
 }
 
 impl NativeSave {
@@ -285,15 +296,28 @@ impl NativeSave {
         }
         let mut heads = (0..self.state.len()).filter(|&start| self.has_variable_head(start));
         let first_head = heads.next();
-        first_head
-            .into_iter()
-            .chain(heads)
-            .find(populated)
-            .ok_or(if first_head.is_some() {
-                SaveError::Truncated
-            } else {
-                SaveError::NoVariableRecord
-            })
+        // Records 1 and 2 hold runs of counts that read as a store too (an
+        // empty bank among its ten), so a store whose ten banks all hold a
+        // number is taken over an earlier one that does not; with none, the
+        // first that reads is kept.
+        let mut first_populated = None;
+        for start in first_head.into_iter().chain(heads) {
+            let Some(layout) = self
+                .walk_variables(start)
+                .filter(VariableLayout::is_populated)
+            else {
+                continue;
+            };
+            if layout.fixed_banks_hold_numbers() {
+                return Ok(start);
+            }
+            first_populated.get_or_insert(start);
+        }
+        first_populated.ok_or(if first_head.is_some() {
+            SaveError::Truncated
+        } else {
+            SaveError::NoVariableRecord
+        })
     }
 
     /// Where the state stream's walk puts the variable store's first

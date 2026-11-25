@@ -90,8 +90,17 @@ impl<'a> StateReader<'a> {
     /// The fields of the system record of a `0x7D` stream: fixed fields, a
     /// vector of strings and one of words, then fields and `u16`-length
     /// strings.
+    ///
+    /// Under the version magic `0x80` the record ends in the eight bytes of
+    /// [`V200_LATE_SYSTEM_TAIL`] before the variable block's token. They are
+    /// taken only when present, so a `0x80` stream the engine wrote (the
+    /// 338-byte template, whose token follows at once) reads too.
     pub(super) fn v200_system_walk(&mut self) -> Result<(), StateError> {
-        self.v200_system_scan().map(drop)
+        self.v200_system_scan().map(drop)?;
+        if self.v200_late && self.rest.starts_with(&V200_LATE_SYSTEM_TAIL) {
+            self.skip(V200_LATE_SYSTEM_TAIL.len())?;
+        }
+        Ok(())
     }
 
     /// Walks the record as [`Self::v200_system_walk`] does and returns how many bytes follow

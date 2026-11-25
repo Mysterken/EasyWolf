@@ -1680,3 +1680,31 @@ fn a_native_save_load_carries_its_cdb_and_pictures() {
         SaveData::from_bytes(&SaveData::default().to_bytes(), WolfEncoding::ShiftJis).unwrap();
     assert_eq!((engine.cdb, engine.pictures), (None, None));
 }
+
+/// A `0x80` save of a fresh `0x7D`-layout stream with the eight bytes a v2.24z system record ends
+/// in, and where the variable store's first sub-block then starts (after the token).
+fn late_v200_save(magic: u16) -> (NativeSave, usize) {
+    let bytes = NativeStream::fresh(StateLayout::Version200, WolfEncoding::ShiftJis, None)
+        .unwrap()
+        .write();
+    let token = 0x2eea_2b64_i32.to_le_bytes();
+    let at = bytes.windows(4).position(|word| word == token).unwrap();
+    let mut state = bytes;
+    state.splice(at..at, [5, 0, 0, 0, 0, 0, 0, 0]);
+    let header = SaveHeaderRecord {
+        title_raw: b"T\0".to_vec(),
+        version_magic: magic,
+    };
+    (NativeSave::new(header, state, [1, 2, 3]), at + 8 + 4)
+}
+
+#[test]
+fn a_0x80_save_frames_its_variable_store_past_the_system_tail() {
+    let (save, store_at) = late_v200_save(0x80);
+    assert_eq!(save.framed_variable_record(), Some(store_at));
+    assert!(save.native_stream().is_ok());
+    assert!(save.native_state().is_ok());
+    // The same bytes under 0x7D read the tail as the token: no framed store.
+    let (v7d, _) = late_v200_save(0x7D);
+    assert_eq!(v7d.framed_variable_record(), None);
+}
