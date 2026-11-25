@@ -14,7 +14,6 @@ EasyWolf provides dedicated Python CLI orchestration tools in `tools/` for build
     <li><a href="#tools-docker_pack-py">tools/docker_pack.py</a></li>
     <li><a href="#tools-build_docs-py">tools/build_docs.py</a></li>
     <li><a href="#tools-serve_docs-py">tools/serve_docs.py</a></li>
-    <li><a href="#tools-calibrate_typography-py">tools/calibrate_typography.py</a></li>
     <li><a href="#exit-codes">Exit Codes</a></li>
   </ul>
 </details>
@@ -262,24 +261,6 @@ python3 tools/serve_docs.py [--port <PORT>]
 | Flag | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `--port <PORT>` | Integer | `8080` | Local TCP port to bind. |
-
-## `tools/calibrate_typography.py`
-
-Calibrates text rasterization parameters (padding, line advance, glyph advance, thickness dilation) against authentic `Game.exe` Rosetta Stone calibration cards.
-
-### Usage
-```bash
-python3 tools/calibrate_typography.py --native-dir <DIR> --font <FILE.ttf> [OPTIONS]
-```
-
-### Options
-| Flag | Type | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `--native-dir <DIR>` | Path | *Required* | Directory containing authentic `native_card_<A-D>.png` captures. |
-| `--font <FILE>` | Path | Required (or `--engine-dir`) | Font file to render engine calibration cards. |
-| `--engine-dir <DIR>` | Path | `<native-dir>/engine` | Folder of pre-rendered `engine_card_<A-D>.png` images. |
-| `--emit-rust <FILE>` | Path | None | Write calibrated constants directly into `crates/wolf-render/src/typography_constants.rs`. |
-| `--require-ssim` | Flag | `false` | Return exit code 1 if core SSIM falls below target `0.985`. |
 
 ## Exit Codes
 
