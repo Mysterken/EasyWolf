@@ -108,6 +108,12 @@ pub(crate) mod names {
 /// height only.
 const V200_LAYERS: u32 = 3;
 
+/// The eight bytes a `0x80` stream's system record ends with (two little-endian words,
+/// `5` and `0`), right before the variable block's token. A `0x7D` record ends at the
+/// token. Seen in every one of 266 v2.24z torture saves; the field is not confirmed in
+/// `Game.exe`.
+const V200_LATE_SYSTEM_TAIL: [u8; 8] = [5, 0, 0, 0, 0, 0, 0, 0];
+
 /// The auto-tile chip names of a `0x7D` map record (15 from
 /// version `0x73` on, 7 before).
 const V200_AUTOTILES: usize = 15;
@@ -582,7 +588,17 @@ impl NativeStream {
     /// Reads `state` as a stream of `layout`: the whole of it, to the closing
     /// zero byte.
     pub fn parse(state: &[u8], layout: StateLayout) -> Result<Self, StateError> {
-        let mut reader = StateReader::new(state, layout);
+        Self::parse_build(state, layout, false)
+    }
+
+    /// [`Self::parse`] of a stream whose header magic is `0x80` when `v200_late`
+    /// (its system record can carry [`V200_LATE_SYSTEM_TAIL`]).
+    pub(crate) fn parse_build(
+        state: &[u8],
+        layout: StateLayout,
+        v200_late: bool,
+    ) -> Result<Self, StateError> {
+        let mut reader = StateReader::new(state, layout).with_v200_late(v200_late);
         let head = reader.head()?;
         reader.finish(head)
     }

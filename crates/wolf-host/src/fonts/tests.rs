@@ -824,6 +824,15 @@ fn proportional_ui_japanese_fonts_are_preferred_as_fallbacks() {
 
 /// A font of `family` whose only glyph is `✔`.
 fn checkmark_font(family: &str) -> Vec<u8> {
+    let glyphs = ['✔', '✨'].map(|c| TestGlyph {
+        c,
+        advance: 1000,
+        bottom: 0,
+    });
+    synthetic_font_with(family, &glyphs, 800)
+}
+
+fn checkmark_only_font(family: &str) -> Vec<u8> {
     let glyph = TestGlyph {
         c: '✔',
         advance: 1000,
@@ -917,6 +926,23 @@ fn no_symbol_font_is_loaded_when_a_font_already_has_the_checkmark() {
 }
 
 #[test]
+fn a_symbol_font_is_still_loaded_when_the_font_lacks_the_sparkle() {
+    let mut system = FontLibrary::new();
+    system.add_font_data(checkmark_font("Segoe UI Symbol"));
+    let mut game = FontLibrary::new();
+    game.add_font_data(checkmark_only_font("Own"));
+    let mut engine = FontEngine::new();
+    let assigned = assign_fonts(
+        &mut engine,
+        &names(["Own", "", "", ""]),
+        &game,
+        Some(&system),
+    );
+    assert_eq!(symbol_assignments(&assigned), vec!["Segoe UI Symbol"]);
+    assert!(engine.covers('✨'));
+}
+
+#[test]
 fn windows_font_folders_are_probed_on_unix_hosts() {
     // WSL mounts the C: drive at /mnt/c, MSYS-style layouts at /c.
     assert_eq!(
@@ -926,58 +952,41 @@ fn windows_font_folders_are_probed_on_unix_hosts() {
 }
 
 #[test]
-fn the_primary_font_is_loaded_in_the_semibold_weight() {
-    // SysVar 125 = 5 reaches GDI as `lfWeight` 500, which picks
-    // `seguisb.ttf` for Segoe UI.
-    let system = FontLibrary::system();
-    let (Some(regular), Some(semibold)) = (
-        system.find("Segoe UI"),
-        system.find_with_weight("Segoe UI", DEFAULT_UI_FONT_WEIGHT),
-    ) else {
-        return; // no Windows fonts on this host
-    };
-    if regular.bytes == semibold.bytes {
-        return; // the host has no Semibold face
-    }
-    let line = "make any sound. I'm sorry if you didn't hear anything.";
-    let width = |face: &FontFace| {
-        let mut engine = FontEngine::new();
-        engine.load_font_face(0, &face.bytes, face.index).unwrap();
-        engine.text_width(0, line, 24)
-    };
-    let mut engine = FontEngine::new();
-    assign_fonts(
-        &mut engine,
-        &names(["Segoe UI", "", "", ""]),
-        &FontLibrary::new(),
-        Some(&system),
-    );
-    assert_eq!(engine.text_width(0, line, 24), width(&semibold));
-    assert_ne!(width(&semibold), width(&regular));
-}
-
-#[test]
 fn the_primary_weight_is_what_gdi_matches_for_lf_weight_500() {
     // SysVar 125 = 5 is `lfWeight` 500: 100 from both Segoe UI's Regular and
-    // Semibold (the heavier wins the tie), but 100 from Meiryo's Regular and 200
+    // Semibold (the lighter wins the tie), 100 from Meiryo's Regular and 200
     // from its Bold.
     let system = FontLibrary::system();
     let same = |a: &FontFace, b: &FontFace| (&a.bytes, a.index) == (&b.bytes, b.index);
-    if let (Some(regular), Some(weighted)) = (
-        system.find("Meiryo"),
-        system.find_with_weight("Meiryo", DEFAULT_UI_FONT_WEIGHT),
-    ) {
-        assert!(same(&regular, &weighted), "Meiryo stays Regular");
+    for family in ["Meiryo", "Segoe UI"] {
+        if let (Some(regular), Some(weighted)) = (
+            system.find(family),
+            system.find_with_weight(family, DEFAULT_UI_FONT_WEIGHT),
+        ) {
+            assert!(same(&regular, &weighted), "{family} stays Regular");
+        }
     }
-    if let (Some(regular), Some(weighted)) = (
-        system.find("Segoe UI"),
-        system.find_with_weight("Segoe UI", DEFAULT_UI_FONT_WEIGHT),
-    ) && system
-        .find_with_weight("Segoe UI", fontdb::Weight::SEMIBOLD)
-        .is_some_and(|semibold| !same(&regular, &semibold))
-    {
-        assert!(!same(&regular, &weighted), "Segoe UI takes Semibold");
-    }
+}
+
+#[test]
+fn an_unadorned_family_prefers_regular_over_semibold_on_a_tie() {
+    let segoe = weighted_library(&[("Segoe UI", &[400, 600, 700])]);
+    let face = find_slot_face(0, "Segoe UI", &[&segoe]).unwrap();
+    assert_eq!(face.weight, 400);
+    let face = segoe
+        .find_with_weight("Segoe UI", DEFAULT_UI_FONT_WEIGHT)
+        .unwrap();
+    assert_eq!(face.weight, 400);
+}
+
+#[test]
+fn an_unknown_family_probes_yu_gothic_ui_before_ms_gothic() {
+    let both = library(&["MS Gothic", "Yu Gothic UI"]);
+    let face = find_slot_face(1, "No Such Family", &[&both]).unwrap();
+    assert_eq!(face.family, "Yu Gothic UI");
+    let only_ms = library(&["MS Gothic"]);
+    let face = find_slot_face(1, "No Such Family", &[&only_ms]).unwrap();
+    assert_eq!(face.family, "MS Gothic");
 }
 
 #[test]

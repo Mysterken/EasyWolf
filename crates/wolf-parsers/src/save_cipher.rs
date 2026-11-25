@@ -25,7 +25,11 @@ pub const RECORD_DELIMITER: u8 = 0x19;
 /// Header byte 6 of a v3 container.
 const V3_FLAG: u8 = 0x55;
 
-/// Header byte 8 of the v3 container whose payload is one LZ4 block.
+/// Header byte 8 of the earlier v3.3x container: same LZ4 + MT19937 XOR payload
+/// and 16-bit checksum as [`V3_LZ4_MODE`], without the 20-byte span swap.
+const V3_LZ4_MODE_NO_SWAP: u8 = 0x02;
+
+/// Header byte 8 of the v3 container whose payload is one LZ4 block (with span swap).
 const V3_LZ4_MODE: u8 = 0x03;
 
 /// The most an LZ4 block can expand, per compressed byte.
@@ -281,7 +285,7 @@ impl NativeSaveCipher {
     }
 
     /// The plaintext payload of the v3 save `data`: flag `0x55`
-    /// and mode 3. The two spans are swapped back and `data[20..]` is masked
+    /// and mode 3 (or the earlier mode 2, which has no span swap). The two spans are swapped back (mode 3 only) and `data[20..]` is masked
     /// with the keystream table, which leaves the decompressed size,
     /// the compressed size (little-endian `u32`s) and an LZ4 block. The
     /// expanded payload must match the 16-bit checksum and start with the
@@ -305,11 +309,13 @@ impl NativeSaveCipher {
             .and_then(|header| header.try_into().ok())
             .ok_or(SaveCipherError::TooShort { len: data.len() })?;
         let (flag, mode) = (header[6], header[8]);
-        if flag != V3_FLAG || mode != V3_LZ4_MODE {
+        if flag != V3_FLAG || !matches!(mode, V3_LZ4_MODE_NO_SWAP | V3_LZ4_MODE) {
             return Err(SaveCipherError::UnsupportedFormat { flag, mode });
         }
         let mut data = data.to_vec();
-        v3_swap(&mut data);
+        if mode == V3_LZ4_MODE {
+            v3_swap(&mut data);
+        }
         v3_xor(&mut data, [header[0], header[1], header[5]]);
         let body = data
             .get(NATIVE_HEADER_LEN..)
@@ -637,6 +643,38 @@ mod tests {
         }
         // Salts 3, 4 and 5 reach the three arms of the checksum (`salt % 3`: 0, 1, 2).
     }
+    #[test]
+    fn decrypt_v3_accepts_mode_0x02_without_span_swap() {
+        // Long enough that a span swap would change the file (second span ends at byte 139).
+        let payload = with_tail(record(b"a", 0x91), 300);
+        let mut header = [0u8; NATIVE_HEADER_LEN];
+        header[0] = 0x71;
+        header[1] = 0x22;
+        header[5] = 0xd9;
+        header[6] = V3_FLAG;
+        header[8] = V3_LZ4_MODE_NO_SWAP;
+        header[9] = 0x54;
+        header[11] = 7;
+        header[14] = 13;
+        [header[4], header[7]] = NativeSaveCipher::v3_checksum(header[9], &payload).to_be_bytes();
+        let compressed = lz4_flex::block::compress(&payload);
+        let mut out = Vec::from(header);
+        out.extend_from_slice(&u32::try_from(payload.len()).expect("small").to_le_bytes());
+        out.extend_from_slice(
+            &u32::try_from(compressed.len())
+                .expect("small")
+                .to_le_bytes(),
+        );
+        out.extend_from_slice(&compressed);
+        v3_xor(&mut out, [header[0], header[1], header[5]]);
+        // Mode 2 never swaps spans: the XOR-only file decrypts.
+        assert_eq!(NativeSaveCipher::decrypt_v3(&out), Ok(payload.clone()));
+        // The same bytes under mode 3 are read with the swap, so they must not decrypt.
+        let mut as_mode_3 = out;
+        as_mode_3[8] = V3_LZ4_MODE;
+        assert!(NativeSaveCipher::decrypt_v3(&as_mode_3).is_err());
+    }
+
     #[test]
     fn the_fuzz_seeds_on_disk_are_the_generated_ones() {
         // A format change that alters a seed: regenerate (see `regenerate_the_fuzz_seeds`).

@@ -34,10 +34,9 @@ use crate::files::GameFiles;
 
 /// The weight of the primary font: system variable 125 defaults to 5, which
 /// `DxLib` passes to GDI as `lfWeight` 500 (`Thick * 100`).
-/// GDI takes the face of the family closest to it, the heavier on a tie: the
-/// Semibold face of a family that has one (`seguisb.ttf`, 600 and 400 are both
-/// 100 away), the Regular face of a family with only Regular and Bold
-/// (Meiryo, 400 against 700). The Japanese fallbacks stay Regular: GDI
+/// GDI takes the face of the family closest to it, the lighter on a tie: the
+/// Regular face of Segoe UI (`segoeui.ttf` 400 and `seguisb.ttf` 600 are both
+/// 100 away) and of a family with only Regular and Bold (Meiryo, 400 against 700). The Japanese fallbacks stay Regular: GDI
 /// font linking of Segoe UI points to `YuGothR.ttc` and `meiryo.ttc`, whose
 /// Regular faces are narrower than Yu Gothic UI Semibold.
 pub const DEFAULT_UI_FONT_WEIGHT: fontdb::Weight = fontdb::Weight(500);
@@ -45,6 +44,9 @@ pub const DEFAULT_UI_FONT_WEIGHT: fontdb::Weight = fontdb::Weight(500);
 /// The family Windows' font mapper picks for a face name it has no family of (8 pixels per
 /// Latin character at size 16): what a slot naming an unknown family draws in.
 const UNKNOWN_FAMILY_FACE: &str = "MS Gothic";
+
+/// Probe order for an unknown family: `Yu Gothic UI`, then [`UNKNOWN_FAMILY_FACE`].
+const UNKNOWN_FAMILY_PROBES: [&str; 2] = ["Yu Gothic UI", UNKNOWN_FAMILY_FACE];
 
 /// Families tried for the primary font when the game's is nowhere, the
 /// ones that also draw Japanese first (provisional: what Game.exe shows
@@ -479,9 +481,9 @@ impl FontLibrary {
                         face.style != fontdb::Style::Normal,
                         face.stretch != fontdb::Stretch::Normal,
                         face.weight.0.abs_diff(weight.0),
-                        // A tie goes to the heavier face, as GDI's matcher does (Segoe UI at
-                        // 500: Regular and Semibold are both 100 away, Semibold is drawn).
-                        std::cmp::Reverse(face.weight.0),
+                        // A tie goes to the lighter face: Game.exe's unadorned Segoe UI draws
+                        // Regular (400, 44 px), not Semibold (600, 45 px), at lfWeight 500.
+                        face.weight.0,
                     )
                 })?;
         let name = face.families.first().map(|(name, _)| name.clone())?;
@@ -735,7 +737,7 @@ fn find_slot_face_weighted(
             // family: Windows draws such a slot in MS Gothic). Only a named slot: what an
             // unnamed primary font draws in is not confirmed.
             (!name.is_empty())
-                .then(|| find(UNKNOWN_FAMILY_FACE, weight))
+                .then(|| unknown_family_stand_in(weight, &find))
                 .flatten()
         })
         .or_else(|| {
@@ -743,6 +745,17 @@ fn find_slot_face_weighted(
                 .iter()
                 .find_map(|family| find(family, weight))
         })
+}
+
+/// The stand-in for a family name the host does not know: the Japanese-locale UI probe
+/// (`Yu Gothic UI`, as `v3.346_ja` does) before the font mapper's `MS Gothic`.
+fn unknown_family_stand_in(
+    weight: fontdb::Weight,
+    find: &impl Fn(&str, fontdb::Weight) -> Option<FontFace>,
+) -> Option<FontFace> {
+    UNKNOWN_FAMILY_PROBES
+        .iter()
+        .find_map(|family| find(family, weight))
 }
 
 /// The family of a name that ends in an instance number ("Noto Naskh Arabic Regular 2"), a style
@@ -845,7 +858,7 @@ pub fn assign_fonts(
             family: face.family,
         });
     }
-    if !engine.covers('✔')
+    if (!engine.covers('✔') || !engine.covers('✨'))
         && let Some(face) = SYMBOL_FALLBACKS
             .iter()
             .find_map(|family| find_weighted(family, fontdb::Weight::NORMAL))

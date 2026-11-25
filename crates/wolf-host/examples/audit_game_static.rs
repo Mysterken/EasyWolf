@@ -7,13 +7,17 @@
 //!
 //! ```text
 //! cargo run -p wolf-host --example audit_game_static -- [--target sample|v200|v3|v3735|v300_utf8|v224|...]
-//!     [--data-dir DIR] [--strict] [--verbose] [--interactions] [--json FILE]
+//!     [--data-dir DIR] [--strict] [--verbose] [--interactions] [--corpus-profile] [--json FILE]
 //! ```
 //!
 //! Exits with 1 when an error is found (or a warning, under `--strict`).
 //! `--verbose` also lists the informational findings. `--interactions` also mines
 //! which opcode follows which (`(A, B)` pairs of adjacent commands) and the
-//! smallest and largest `int_args` / `str_args` counts per `(opcode, header)`. Line numbers are
+//! smallest and largest `int_args` / `str_args` counts per `(opcode, header)`.
+//! `--corpus-profile` also mines anonymized distributions over every scanned list: the
+//! `"A,B,C"` opcode triples, the observed `"opcode:header:int_len:str_len"` schemas and the
+//! sub-mode histograms of commands 121, 122, 124, 150, 250 and 290 (counts only, never text or
+//! names); with `--json FILE` they are written under `"corpus_profile"`. Line numbers are
 //! the 0-based index in the command list, as the engine's own logs give
 //! them.
 
@@ -61,7 +65,8 @@ use verify_support::{
 };
 
 const USAGE: &str = "usage: audit_game_static [--target sample|v200|v3|v3735|v300_utf8|v224|...] \
-                     [--data-dir DIR] [--strict] [--verbose] [--interactions] [--json FILE]";
+                     [--data-dir DIR] [--strict] [--verbose] [--interactions] [--corpus-profile] \
+                     [--json FILE]";
 
 /// The most groups of equal findings the text report lists.
 const MAX_GROUPS_PRINTED: usize = 60;
@@ -282,6 +287,80 @@ pub struct StaticAuditReport {
     /// Mined under `--interactions`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interactions: Option<Interactions>,
+    /// Mined under `--corpus-profile`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub corpus_profile: Option<CorpusProfile>,
+}
+
+/// What `--corpus-profile` mines across the corpus: anonymized counts only.
+#[derive(Debug, Default, serde::Serialize)]
+pub struct CorpusProfile {
+    /// How often commands `A`, `B`, `C` are adjacent in one list, as `"A,B,C"` keys.
+    pub triples: BTreeMap<String, u64>,
+    /// How often each `"{opcode}:{header_hex}:{int_len}:{str_len}"` schema was seen.
+    pub schemas: BTreeMap<String, u64>,
+    /// Per opcode (`"121"`, `"122"`, `"124"`, `"150"`, `"250"`, `"290"`), how often each
+    /// flag or sub-mode value was seen.
+    pub submodes: BTreeMap<String, BTreeMap<String, u64>>,
+}
+
+impl CorpusProfile {
+    /// The sub-mode key of `command`, if it is one of the commands profiled and has the
+    /// argument: 121 `int_args[3]`, 122 `int_args[1] & 0x40F0F`, 124 `"{header:#x}:{field}"`,
+    /// 150 `int_args[0] & 0x0F00_00FF`, 250 `int_args[3]`, 290 `int_args[0]`.
+    fn submode(command: &EventCommand) -> Option<String> {
+        let args = &command.int_args;
+        match command.command_type {
+            121 | 250 => args.get(3).map(|flags| format!("{flags:#x}")),
+            122 => args.get(1).map(|flags| format!("{:#x}", flags & 0x40F0F)),
+            124 => Some(format!("{:#x}:{}", args.get(1)?, args.get(3)?)),
+            150 => args
+                .first()
+                .map(|flags| format!("{:#x}", flags & 0x0F00_00FF)),
+            290 => args.first().map(|flags| format!("{flags:#x}")),
+            _ => None,
+        }
+    }
+
+    fn observe_list(&mut self, commands: &[EventCommand]) {
+        for triple in commands.windows(3) {
+            let key = format!(
+                "{},{},{}",
+                triple[0].command_type, triple[1].command_type, triple[2].command_type
+            );
+            *self.triples.entry(key).or_insert(0) += 1;
+        }
+        for command in commands {
+            let header = match Interactions::header(command) {
+                Some(header) => format!("{header:#x}"),
+                None => "-".to_owned(),
+            };
+            let key = format!(
+                "{}:{header}:{}:{}",
+                command.command_type,
+                command.int_args.len(),
+                command.str_args.len()
+            );
+            *self.schemas.entry(key).or_insert(0) += 1;
+            if let Some(mode) = Self::submode(command) {
+                *self
+                    .submodes
+                    .entry(command.command_type.to_string())
+                    .or_default()
+                    .entry(mode)
+                    .or_insert(0) += 1;
+            }
+        }
+    }
+
+    fn print(&self) {
+        let submodes: usize = self.submodes.values().map(BTreeMap::len).sum();
+        println!(
+            "-- corpus profile: {} opcode triples, {} schemas, {submodes} sub-mode values --",
+            self.triples.len(),
+            self.schemas.len()
+        );
+    }
 }
 
 /// What `--interactions` mines across the corpus.
@@ -467,6 +546,8 @@ struct Checker<'a> {
     constants: ConstScope,
     /// Mined while checking, under `--interactions`.
     interactions: Option<Interactions>,
+    /// Mined while checking, under `--corpus-profile`.
+    corpus_profile: Option<CorpusProfile>,
 }
 
 /// The common self variables (`CSelf[k]`) a command list has set to a literal
@@ -1040,6 +1121,7 @@ impl<'a> Checker<'a> {
             assets: 0,
             constants: ConstScope::default(),
             interactions: None,
+            corpus_profile: None,
         }
     }
 
@@ -1097,6 +1179,9 @@ impl<'a> Checker<'a> {
         self.commands += commands.len();
         if let Some(interactions) = &mut self.interactions {
             interactions.observe_list(commands);
+        }
+        if let Some(profile) = &mut self.corpus_profile {
+            profile.observe_list(commands);
         }
         self.constants.clear();
         for (index, command) in commands.iter().enumerate() {
@@ -1977,6 +2062,7 @@ fn audit(
     label: &str,
     data_dir: &std::path::Path,
     mine_interactions: bool,
+    mine_corpus_profile: bool,
 ) -> Result<StaticAuditReport, String> {
     let started = Instant::now();
     let files = open_dir_files(data_dir);
@@ -2032,6 +2118,9 @@ fn audit(
     let mut checker = Checker::new(&resources);
     if mine_interactions {
         checker.interactions = Some(Interactions::default());
+    }
+    if mine_corpus_profile {
+        checker.corpus_profile = Some(CorpusProfile::default());
     }
     for (path, error) in unreadable {
         checker.push(
@@ -2152,6 +2241,7 @@ fn audit(
     report.total_assets_checked = checker.assets;
     report.findings = checker.findings;
     report.interactions = checker.interactions;
+    report.corpus_profile = checker.corpus_profile;
     report.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok(report)
 }
@@ -2161,7 +2251,12 @@ fn main() -> ExitCode {
     let parsed = Args::parse(
         &args,
         &["--target", "--data-dir", "--json"],
-        &["--strict", "--verbose", "--interactions"],
+        &[
+            "--strict",
+            "--verbose",
+            "--interactions",
+            "--corpus-profile",
+        ],
         USAGE,
     );
     let target = parsed.and_then(|parsed| resolve_target(&parsed, USAGE).map(|t| (parsed, t)));
@@ -2172,7 +2267,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let report = match audit(&target.label, &target.data_dir, args.has("--interactions")) {
+    let report = match audit(
+        &target.label,
+        &target.data_dir,
+        args.has("--interactions"),
+        args.has("--corpus-profile"),
+    ) {
         Ok(report) => report,
         Err(why) => {
             eprintln!("{why}");
@@ -2182,6 +2282,9 @@ fn main() -> ExitCode {
     report.print(args.has("--verbose"));
     if let Some(interactions) = &report.interactions {
         interactions.print();
+    }
+    if let Some(profile) = &report.corpus_profile {
+        profile.print();
     }
     if let Some(file) = args.value("--json")
         && let Err(why) = write_json(&PathBuf::from(file), &report)
@@ -2440,6 +2543,74 @@ mod tests {
             (range.count, range.min_int_args, range.max_int_args),
             (2, 2, 3)
         );
+    }
+
+    #[test]
+    fn corpus_profile_counts_triples_schemas_and_submodes() {
+        let mut profile = CorpusProfile::default();
+        profile.observe_list(&[
+            command(121, &[1, 2, 0, 0x100]),
+            command(121, &[1, 2, 0, 0x100]),
+            command(121, &[1, 2, 0, 0x100]),
+            command(122, &[3, 0x40F0F | 0x10, 0, 0]),
+            with_text(command(150, &[0x1234_5678, 1]), "t"),
+            command(124, &[1, 0x4000, 0, 7]),
+            command(250, &[0, 0, 0, 0x1200]),
+            command(290, &[0x60, 10]),
+        ]);
+        // Three 121s in a row make one window of three.
+        assert_eq!(profile.triples["121,121,121"], 1);
+        assert_eq!(profile.triples["121,121,122"], 1);
+        assert_eq!(profile.triples["121,122,150"], 1);
+        assert_eq!(profile.triples.len(), 6);
+        // The header of 121..=124 is the second argument, of the others the first.
+        assert_eq!(profile.schemas["121:0x2:4:0"], 3);
+        assert_eq!(profile.schemas["150:0x12345678:2:1"], 1);
+        assert_eq!(profile.schemas["290:0x60:2:0"], 1);
+        assert_eq!(profile.submodes["121"]["0x100"], 3);
+        assert_eq!(profile.submodes["122"]["0x40f0f"], 1);
+        assert_eq!(profile.submodes["124"]["0x4000:7"], 1);
+        assert_eq!(profile.submodes["150"]["0x2000078"], 1);
+        assert_eq!(profile.submodes["250"]["0x1200"], 1);
+        assert_eq!(profile.submodes["290"]["0x60"], 1);
+    }
+
+    #[test]
+    fn corpus_profile_skips_submodes_the_command_lacks_arguments_for() {
+        let mut profile = CorpusProfile::default();
+        profile.observe_list(&[
+            command(121, &[1]),
+            command(124, &[1, 0x4000]),
+            command(150, &[]),
+            command(101, &[0]),
+        ]);
+        assert!(profile.submodes.is_empty());
+        // Every command still has a schema, and a command with no header has "-".
+        assert_eq!(profile.schemas["150:-:0:0"], 1);
+        assert_eq!(profile.schemas["101:0x0:1:0"], 1);
+        // Fewer than three commands make no triple.
+        let mut short = CorpusProfile::default();
+        short.observe_list(&[command(101, &[]), command(101, &[])]);
+        assert!(short.triples.is_empty());
+    }
+
+    #[test]
+    fn corpus_profile_is_emitted_in_json_only_when_mined() {
+        let mut profile = CorpusProfile::default();
+        profile.observe_list(&vec![command(121, &[1, 2, 0, 0x100]); 3]);
+        let report = StaticAuditReport {
+            corpus_profile: Some(profile),
+            ..StaticAuditReport::default()
+        };
+        let json = serde_json::to_value(&report).unwrap();
+        let mined = &json["corpus_profile"];
+        assert_eq!(mined["triples"]["121,121,121"], 1);
+        assert_eq!(mined["schemas"]["121:0x2:4:0"], 3);
+        assert_eq!(mined["submodes"]["121"]["0x100"], 3);
+        assert!(json.get("interactions").is_none());
+        // Without the flag the report keeps its schema.
+        let plain = serde_json::to_value(StaticAuditReport::default()).unwrap();
+        assert!(plain.get("corpus_profile").is_none());
     }
 
     #[test]

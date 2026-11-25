@@ -276,7 +276,13 @@ impl NativeSave {
     /// back.
     pub fn native_stream(&self) -> Result<NativeStream, StateError> {
         let (layout, _) = self.state_reader()?;
-        NativeStream::parse(&self.state, layout)
+        NativeStream::parse_build(&self.state, layout, self.is_v200_late())
+    }
+
+    /// Whether the header's version magic is `0x80` (v2.20 to v2.24z), whose system
+    /// record can end in eight more bytes than the `0x7D` one.
+    fn is_v200_late(&self) -> bool {
+        self.header.version_magic == V200_LATE_MAGIC
     }
 
     /// The screen tone the system block holds: 32 bytes in the
@@ -308,7 +314,8 @@ impl NativeSave {
     pub(super) fn state_reader(&self) -> Result<(StateLayout, StateReader<'_>), StateError> {
         let magic = self.header.version_magic;
         let layout = StateLayout::from_magic(magic).ok_or(StateError::UnsupportedVersion(magic))?;
-        Ok((layout, StateReader::new(&self.state, layout)))
+        let reader = StateReader::new(&self.state, layout).with_v200_late(self.is_v200_late());
+        Ok((layout, reader))
     }
 }
 

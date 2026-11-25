@@ -651,6 +651,46 @@ fn a_scanned_store_needs_more_than_one_common_event() {
     assert_eq!(one.variable_record(), Err(SaveError::Truncated));
 }
 
+/// `store` after `before`, as the state of a save whose layout is not decoded (version magic
+/// `0x91`), so that only the scan can find the store; and where the store's sub-blocks start.
+fn scanned_after(before: &NativeSave, store: &NativeSave) -> (NativeSave, usize) {
+    let mut state = before.state().to_vec();
+    let at = state.len() + 10 + VARIABLE_SALT_LEN;
+    state.extend_from_slice(store.state());
+    let header = SaveHeaderRecord {
+        title_raw: b"T\0".to_vec(),
+        version_magic: 0x91,
+    };
+    (NativeSave::new(header, state, store.keys), at)
+}
+
+#[test]
+fn the_scan_takes_a_store_of_whole_banks_over_an_earlier_one_with_an_empty_bank() {
+    // Records 1 and 2 of a real save read as a store whose banks include empty ones (the sweeps'
+    // `[8, 4, 14, 0, 6, 0, 6, 512, 528, 15]`); the real store follows it.
+    let empty_banks: [&[i32]; 10] = [&[1], &[1], &[1], &[], &[1], &[], &[1], &[1], &[1], &[1]];
+    let false_store = native_with_banks(&empty_banks);
+    let real_store = native_with_banks(&[&[1][..]; 10]);
+    let (save, real_at) = scanned_after(&false_store, &real_store);
+    assert_eq!(
+        save.state_reader().map(drop),
+        Err(StateError::UnsupportedVersion(0x91))
+    );
+    assert_eq!(save.framed_variable_record(), None);
+    assert_eq!(save.variable_record(), Ok(real_at));
+    assert_eq!(save.variable_layout().unwrap().banks.len(), 10);
+}
+
+#[test]
+fn the_scan_keeps_the_first_store_when_every_candidate_has_an_empty_bank() {
+    let empty_banks: [&[i32]; 10] = [&[1], &[1], &[], &[1], &[1], &[1], &[1], &[1], &[1], &[1]];
+    let first = native_with_banks(&empty_banks);
+    let second = native_with_banks(&empty_banks);
+    let (save, _) = scanned_after(&first, &second);
+    // A game whose store really has an empty bank still opens, at the first match.
+    assert_eq!(save.variable_record(), Ok(14));
+}
+
 #[test]
 fn variable_store_decodes_banks_strings_and_common_selves() {
     let native = synthetic_native();

@@ -635,3 +635,52 @@ fn a_fresh_stream_takes_the_bank_capacities_the_game_declares() {
         [999, 1, 1, 1, 1, 1, 1, 1, 1, 1]
     );
 }
+
+/// A fresh `0x7D`-layout stream and where its variable block's token starts, which is where a
+/// `0x80` stream's system record gets its eight extra bytes.
+fn v200_stream_and_token_at() -> (Vec<u8>, usize) {
+    let bytes = NativeStream::fresh(StateLayout::Version200, WolfEncoding::ShiftJis, None)
+        .unwrap()
+        .write();
+    let token = FRESH_TOKEN.to_le_bytes();
+    let at = bytes.windows(4).position(|word| word == token).unwrap();
+    (bytes, at)
+}
+
+#[test]
+fn a_0x80_system_record_takes_its_eight_byte_tail() {
+    let (plain, at) = v200_stream_and_token_at();
+    let mut late = plain.clone();
+    late.splice(at..at, V200_LATE_SYSTEM_TAIL);
+    // Under the magic 0x80 the tail belongs to the system record, and the stream round-trips.
+    let stream = NativeStream::parse_build(&late, StateLayout::Version200, true).unwrap();
+    assert_eq!(stream.write(), late);
+    assert_eq!(
+        stream.variables.token, FRESH_TOKEN,
+        "the token follows the tail"
+    );
+    // Without the magic the same bytes read the tail as the token and the stream does not hold.
+    assert!(NativeStream::parse_build(&late, StateLayout::Version200, false).is_err());
+    // A `0x80` stream the engine wrote has no tail, and still reads.
+    let engine = NativeStream::parse_build(&plain, StateLayout::Version200, true).unwrap();
+    assert_eq!(engine.write(), plain);
+}
+
+#[test]
+fn the_late_tail_is_not_taken_by_the_other_v2_magics() {
+    let (plain, at) = v200_stream_and_token_at();
+    let mut late = plain;
+    late.splice(at..at, V200_LATE_SYSTEM_TAIL);
+    let mut reader = StateReader::new(&late, StateLayout::Version200);
+    reader.v200_map().unwrap();
+    reader.v200_system().unwrap();
+    let to_token = late.len() - reader.rest.len();
+    assert_eq!(to_token, at, "a 0x7D reader stops before the tail");
+    let mut reader = StateReader::new(&late, StateLayout::Version200).with_v200_late(true);
+    reader.v200_map().unwrap();
+    reader.v200_system().unwrap();
+    assert_eq!(
+        late.len() - reader.rest.len(),
+        at + V200_LATE_SYSTEM_TAIL.len()
+    );
+}
