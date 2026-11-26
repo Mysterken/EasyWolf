@@ -215,6 +215,16 @@ impl TraceHandle {
         self.0.is_some()
     }
 
+    /// Whether `self` and `other` report to the same sink (both off counts as not shared). A
+    /// host that attached a sink can tell whether it is still the one in place before it
+    /// detaches it.
+    pub fn shares(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => std::ptr::addr_eq(Rc::as_ptr(a), Rc::as_ptr(b)),
+            _ => false,
+        }
+    }
+
     /// Reports `command` to the sink.
     pub fn command(&self, command: &CommandTrace<'_>) {
         if let Some(sink) = &self.0 {

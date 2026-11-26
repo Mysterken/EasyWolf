@@ -184,6 +184,7 @@ impl EngineHost {
         };
         let recent_faults = newest(&faults);
         let recent_warnings = newest(&warnings);
+        let recent_trace = self.recent_trace();
         let view = HudView {
             runner: &self.events,
             player: &self.player,
@@ -207,7 +208,41 @@ impl EngineHost {
             recent_faults: &recent_faults,
             warning_count: warnings.len(),
             recent_warnings: &recent_warnings,
+            system: Some(&self.start.system_info),
+            recent_trace: &recent_trace,
         };
         f(&view)
+    }
+
+    /// Attaches the developer trace ring to the event world, or takes it off. Turning it on
+    /// leaves a sink someone else attached in place (the ring then stays empty); turning it off
+    /// detaches only the ring itself. Calling it again with the same switch re-attaches the ring
+    /// if the world lost it, and is otherwise a no-op.
+    pub fn set_trace_ring_enabled(&mut self, enabled: bool) {
+        let trace = &mut self.events.world.trace;
+        if enabled {
+            let tick = self.tick_count;
+            let (_, handle) = self.trace_ring.get_or_insert_with(|| {
+                let mut sink = TraceRingSink::new();
+                sink.set_tick(tick);
+                let ring = Rc::new(RefCell::new(sink));
+                let handle = wolf_core::TraceHandle::new(ring.clone());
+                (ring, handle)
+            });
+            if !trace.is_on() {
+                *trace = handle.clone();
+            }
+        } else if let Some((_, handle)) = self.trace_ring.take()
+            && trace.shares(&handle)
+        {
+            *trace = wolf_core::TraceHandle::off();
+        }
+    }
+
+    /// The trace ring's lines, oldest first; empty while it is off.
+    pub fn recent_trace(&self) -> Vec<String> {
+        self.trace_ring
+            .as_ref()
+            .map_or_else(Vec::new, |(ring, _)| ring.borrow().lines())
     }
 }

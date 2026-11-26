@@ -151,7 +151,7 @@ pub use containers::{
 };
 pub use engine::{
     EngineHost, EnginePrep, MemoryPressureLevel, PendingTransfer, REPLAY_TICKS_PER_STEP,
-    TapInteraction, TransferError, WarningSink,
+    TRACE_RING_CAPACITY, TapInteraction, TraceRingSink, TransferError, WarningSink,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use file_source::FileSource;

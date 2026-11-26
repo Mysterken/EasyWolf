@@ -892,6 +892,8 @@ impl SettingsSession {
             self.pull_system_variables(host);
         }
         host.events.world.no_clip = self.no_clip() || held_no_clip;
+        // The report's recent trace: kept only while the developer options are unlocked.
+        host.set_trace_ring_enabled(self.settings.developer_options);
         if std::mem::take(&mut self.diagnostic_pending) && host.hud.tab() != HudTab::Engine {
             host.hud.toggle(HudTab::Engine);
         }

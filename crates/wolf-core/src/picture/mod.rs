@@ -112,6 +112,12 @@ impl Picture {
         self.motion.is_some()
     }
 
+    /// The frames left of the move, fade or erase under way; `None` when none is.
+    pub fn motion_remaining(&self) -> Option<u32> {
+        self.motion
+            .map(|motion| motion.duration.saturating_sub(motion.elapsed))
+    }
+
     /// Only file pictures take a free transform: Game.exe's text and
     /// window shows never test header bit 26 (the show type switch
     /// sends them past it), and a free-transform move

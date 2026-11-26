@@ -376,5 +376,14 @@ Engine logging directives configure fine-grained subsystem trace logs:
 - `wolf_var`: Logs variable mutations (`V[3] += 5`).
 - `wolf_xfer`: Logs map transfer requests.
 
+### Bug report (`Report` chip) sections
+Besides one section per tab, `## Warnings` and `## Faults`, the report carries:
+- `## Compat & Call Stack`: `adjusted_version`, `game_exe_version`, `footer_byte`, screen size, `Sys[8]`, the full `CompatProfile`, every frame of the main interpreter (`#0 MapEv 4 ip=12`, `#1 CE 30 ip=3`) and the running parallel common / map events.
+- `## Picture Details`: per shown picture its blend mode, scroll link, nearest scaling, angle, color, free-transform corners, frames left of a move, and the active command 290 effects.
+- Variables: besides `V`, `Sys` and `S`, every non-zero map-event `Self[0..10]` and every set `C[0..100]` (numbers and strings) of each running common event.
+- `## Recent Trace (n)`: while Developer Mode is on, the last 200 commands (`t=… cmd ev= p= ce= ip= op= args=`) and variable writes (`t=… var common[5] 0 -> 9`).
+
+On desktop, with Developer Mode on, <kbd>F6</kbd> pauses the simulation (`[PAUSED]` in the title) and <kbd>.</kbd> steps exactly one tick per press while paused.
+
 ### 4. Crash Context Telemetry
 In the event of an unexpected error or panic, an atomic lock-free ring buffer (`crash_context::last_position`) records the final executed bytecode location (map ID, event ID, line, opcode, depth, total commands executed) and dumps a forensic report to `crash.log`.

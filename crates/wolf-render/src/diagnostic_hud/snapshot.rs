@@ -355,6 +355,19 @@ impl DiagnosticHud {
             text.push_str(&format!("## {}\n", tab.name()));
             text.push_str(&tab_text(tab, view));
             text.push('\n');
+            match tab {
+                HudTab::Engine => {
+                    text.push_str("## Compat & Call Stack\n");
+                    text.push_str(&super::report::compat_text(view));
+                    text.push('\n');
+                }
+                HudTab::Pictures => {
+                    text.push_str("## Picture Details\n");
+                    text.push_str(&super::report::picture_details_text(view));
+                    text.push('\n');
+                }
+                _ => {}
+            }
         }
         if view.warning_count > 0 || !view.recent_warnings.is_empty() {
             text.push_str(&format!("## Warnings ({})\n", view.warning_count));
@@ -368,6 +381,13 @@ impl DiagnosticHud {
             text.push_str(fault);
             text.push('\n');
         }
+        if !view.recent_trace.is_empty() {
+            text.push_str(&format!("## Recent Trace ({})\n", view.recent_trace.len()));
+            for line in view.recent_trace {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
         text
     }
 }
@@ -380,15 +400,25 @@ pub(super) fn tab_text(tab: HudTab, view: &HudView<'_>) -> String {
     }
 }
 
-/// Every `V`, `Sys`, `S` and `C` variable that is not zero or empty, one per line, whole.
+/// Every `V`, `Sys`, `S`, map-event `Self` and running common event `C` variable that is not
+/// zero or empty, one per line, whole.
 pub(super) fn variables_text(view: &HudView<'_>) -> String {
     let runner = view.runner;
+    let mut text = String::from("Variables that are set (V[n], Sys[n], S[n], Self[n], C[n])\n");
+    text.push_str(&global_variables_text(runner));
+    text.push_str(&super::report::map_self_text(runner));
+    text.push_str(&super::report::common_self_text(runner));
+    text
+}
+
+/// The `V[n]`, `Sys[n]` and `S[n]` lines of [`variables_text`].
+fn global_variables_text(runner: &EventRunner) -> String {
     let variables = &runner.world.variables;
     let scope = EventScope {
         map_id: runner.map_id,
         event_id: 0,
     };
-    let mut text = String::from("Variables that are set (V[n], Sys[n], S[n], C[n])\n");
+    let mut text = String::new();
     for (name, base) in [("V", 2_000_000), ("Sys", 9_000_000)] {
         for n in 0..VARIABLE_PAGES * NUMBERS_PER_PAGE {
             let raw = i32::try_from(n).map_or(i32::MAX, |n| base + n);
@@ -403,14 +433,6 @@ pub(super) fn variables_text(view: &HudView<'_>) -> String {
         if !value.is_empty() {
             let flat = value.replace('\n', "\\n");
             text.push_str(&format!("S[{n}]=\"{flat}\"\n"));
-        }
-    }
-    if let Some(id) = inspected_common_event(runner) {
-        for n in 0..10usize {
-            let value = runner.world.common_selves.int(id, n);
-            if value != 0 {
-                text.push_str(&format!("C[{n}]={value} (common event {id})\n"));
-            }
         }
     }
     text

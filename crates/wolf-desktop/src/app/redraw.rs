@@ -45,7 +45,9 @@ impl DesktopApp {
     /// still: the frame shown is the one it froze on, drawn once, not again at every frame
     /// of a drag on the modal.
     fn draw_frame(&mut self) -> Option<Duration> {
-        let frozen = self.session.freezes_game();
+        // The developer pause stands the game still too: a frame step changes the frame
+        // generation, which draws the stepped frame once.
+        let frozen = self.session.freezes_game() || self.debug_paused;
         let draw = !frozen || self.frozen_at != Some(self.host.frame_generation());
         let mut rendered = None;
         if draw {

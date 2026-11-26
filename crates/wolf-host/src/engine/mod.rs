@@ -86,6 +86,8 @@ mod sprites;
 #[cfg(test)]
 mod tests;
 mod touch;
+mod trace_ring;
+pub use trace_ring::{TRACE_RING_CAPACITY, TraceRingSink};
 #[cfg(not(target_arch = "wasm32"))]
 mod video_worker;
 mod videos;
@@ -704,6 +706,9 @@ pub struct EngineHost {
     /// Every defect met so far, in the order recorded
     /// ([`Self::record_fault`]).
     pub faults: Vec<EngineFault>,
+    /// The developer trace ring and the handle it was attached with
+    /// ([`Self::set_trace_ring_enabled`]); `None` while off.
+    trace_ring: Option<(Rc<RefCell<TraceRingSink>>, wolf_core::TraceHandle)>,
     /// When set, each fault is also appended to this file as a line of text.
     pub error_log_path: Option<PathBuf>,
     /// Receives the warnings; stderr until [`Self::set_warning_sink`].
@@ -1083,6 +1088,7 @@ impl EngineHost {
             skipped: Vec::new(),
             anomalies: AnomalyCounters::default(),
             faults: Vec::new(),
+            trace_ring: None,
             error_log_path: None,
             warn: Box::new(warn_to_stderr),
             text_input_answer: None,
@@ -1360,6 +1366,9 @@ impl EngineHost {
             return;
         }
         let replaying = self.probe_replay.is_some() && self.replay_ticks_per_step > 1;
+        if let Some((ring, _)) = &self.trace_ring {
+            ring.borrow_mut().set_tick(self.tick_count);
+        }
         self.advance_clocks();
         let (input, swipe) = self.tick_input();
         self.update_tap_to_walk(&input);

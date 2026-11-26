@@ -124,6 +124,8 @@ In debug builds and when Developer Mode is enabled (<kbd>F2</kbd> Settings → S
 | **<kbd>F2</kbd>** | **Settings Modal** | Interactive in-game settings (resolution, SoundFont, controls). |
 | **<kbd>F4</kbd>** | **Window Scale** | Toggles window scale (1x → 2x → 3x → 1x). |
 | **<kbd>F5</kbd> / <kbd>`</kbd>** | **Fast-Forward** | Accelerates simulation loop while held (requires Developer Mode). |
+| **<kbd>F6</kbd>** | **Debug Pause** | Pauses / resumes the simulation; the title shows `[PAUSED]` (requires Developer Mode). |
+| **<kbd>.</kbd>** | **Frame Step** | While paused, runs exactly one tick per press; hold to step on (requires Developer Mode). |
 | **<kbd>F11</kbd>** | **Fullscreen** | Toggles borderless fullscreen display. |
 | **<kbd>F12</kbd>** | **Soft Reset** | Returns instantly to game title screen. |
 

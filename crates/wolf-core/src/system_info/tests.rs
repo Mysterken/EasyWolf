@@ -203,6 +203,8 @@ fn reads_the_sample_games_values() {
             // Ten settings bytes: a build whose saves are not decoded.
             // 10 settings bytes: no longer than v2.24's, so a v2 game.
             native_save_magic: Some(0x7D),
+            // The parsed footer, kept as read.
+            footer_byte: sample_game().footer_byte,
             font_mode: FontMode::Smooth,
             frame_step: 1,
         }
