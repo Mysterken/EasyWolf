@@ -107,6 +107,11 @@ test = true
 name = "bench"
 test = true
 
+# The headless reproducer's option parsing and bug bundle replay run with the workspace's tests.
+[[example]]
+name = "replay_state"
+test = true
+
 [[example]]
 name = "golden_compare"
 test = true

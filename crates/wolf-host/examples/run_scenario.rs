@@ -19,10 +19,12 @@
 //!   `action`, `cancel`, `run`, `sub`) or a DOM `KeyboardEvent.code` (`ArrowUp`, `KeyZ`, ...),
 //!   which sets the `DirectInput` key of command 123's keyboard device; the arrows, `Enter` /
 //!   `Space` (action), `Escape` (cancel) and `ShiftLeft` / `ShiftRight` (run) also press the
-//!   logical button.
+//!   logical button. `dik:0xNN` holds the `DirectInput` key `NN` alone (no logical button) and
+//!   `pad:N` gamepad button `N` (1 to 16), as the bug bundles' `recent_input.jsonl` writes them.
 //! - `mouse.jsonl` (optional): `{"tick": N, "x": .., "y": .., "left": .., "right": .., "middle":
 //!   .., "wheel": .., "inside": ..}`; the pointer state holds from tick `N` until the next line
-//!   (the wheel counts for tick `N` only).
+//!   (the wheel counts for tick `N` only). Optional `dx` / `dy` give the movement of tick `N`;
+//!   without them it is the distance from the previous line.
 //!
 //! The game is read from `--data`, else the scenario's `data_dir` / `game_dir`. A packaged game
 //! (`Data.wolf`) is mounted in memory like the player does; nothing is extracted. Saves go to an
@@ -44,9 +46,13 @@ use wolf_core::trace::{
     WaitTrace,
 };
 use wolf_core::variables::EventScope;
-use wolf_core::{InputSnapshot, MemorySaves, SaveFiles, dik_code};
+use wolf_core::{MemorySaves, SaveFiles};
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 use wolf_parsers::EventCommand;
+
+#[path = "scenario_input/mod.rs"]
+mod scenario_input;
+use scenario_input::{InputEvent, MouseEvent, build_inputs, parse_jsonl};
 
 /// The slot the start save is loaded from.
 const SLOT: i32 = 1;
@@ -144,131 +150,6 @@ fn parse_string(value: &str) -> Option<String> {
         return inner.strip_suffix('"').map(str::to_owned);
     }
     (!value.is_empty() && !value.contains('"')).then(|| value.to_owned())
-}
-
-/// One line of `input.jsonl`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-struct InputEvent {
-    tick: u64,
-    #[serde(default)]
-    down: Vec<String>,
-    #[serde(default)]
-    up: Vec<String>,
-}
-
-/// One line of `mouse.jsonl`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-struct MouseEvent {
-    tick: u64,
-    #[serde(default)]
-    x: i32,
-    #[serde(default)]
-    y: i32,
-    #[serde(default)]
-    left: bool,
-    #[serde(default)]
-    right: bool,
-    #[serde(default)]
-    middle: bool,
-    #[serde(default)]
-    wheel: i32,
-    #[serde(default = "inside_default")]
-    inside: bool,
-}
-
-const fn inside_default() -> bool {
-    true
-}
-
-/// The non-blank lines of a JSONL file, each parsed as `T`, in file order.
-fn parse_jsonl<T: serde::de::DeserializeOwned>(text: &str, file: &str) -> Result<Vec<T>, String> {
-    let mut out = Vec::new();
-    for (number, line) in text.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let item = serde_json::from_str(line)
-            .map_err(|why| format!("{file}:{}: {why}", number.saturating_add(1)))?;
-        out.push(item);
-    }
-    Ok(out)
-}
-
-/// Holds or releases `name` (a logical button or a DOM key code) in `input`.
-fn apply_key(input: &mut InputSnapshot, name: &str, held: bool) -> Result<(), String> {
-    let logical = match name {
-        "up" | "ArrowUp" => Some(&mut input.up),
-        "down" | "ArrowDown" => Some(&mut input.down),
-        "left" | "ArrowLeft" => Some(&mut input.left),
-        "right" | "ArrowRight" => Some(&mut input.right),
-        "action" | "Enter" | "Space" => Some(&mut input.action),
-        "cancel" | "Escape" => Some(&mut input.cancel),
-        "run" | "ShiftLeft" | "ShiftRight" => Some(&mut input.run),
-        "sub" => Some(&mut input.sub),
-        _ => None,
-    };
-    let is_logical = logical.is_some();
-    if let Some(flag) = logical {
-        *flag = held;
-    }
-    match dik_code(name) {
-        Some(code) => input.keys.set(code, held),
-        None if is_logical => {}
-        None => return Err(format!("unknown key {name:?}")),
-    }
-    Ok(())
-}
-
-/// The input of every tick `0..ticks`: the keys and the pointer as the two scripts leave them.
-fn build_inputs(
-    ticks: u64,
-    keys: &[InputEvent],
-    mouse: &[MouseEvent],
-) -> Result<Vec<InputSnapshot>, String> {
-    let mut inputs = Vec::new();
-    let mut held = InputSnapshot::default();
-    let mut pointer = (0, 0);
-    let mut key_events = keys.iter().peekable();
-    let mut mouse_events = mouse.iter().peekable();
-    for tick in 0..ticks {
-        while let Some(event) = key_events.next_if(|event| event.tick <= tick) {
-            // The releases of a line come first, so a key in both lists ends up held.
-            for key in &event.up {
-                apply_key(&mut held, key, false)?;
-            }
-            for key in &event.down {
-                apply_key(&mut held, key, true)?;
-            }
-        }
-        let mut snapshot = held;
-        while let Some(event) = mouse_events.next_if(|event| event.tick <= tick) {
-            let mouse = &mut snapshot.mouse;
-            mouse.dx = event.x.saturating_sub(pointer.0);
-            mouse.dy = event.y.saturating_sub(pointer.1);
-            pointer = (event.x, event.y);
-            mouse.x = event.x;
-            mouse.y = event.y;
-            mouse.left = event.left;
-            mouse.right = event.right;
-            mouse.middle = event.middle;
-            mouse.inside = event.inside;
-            // The wheel and the movement count for the line's own tick only.
-            mouse.wheel = if event.tick == tick { event.wheel } else { 0 };
-            held.mouse = *mouse;
-            held.mouse.wheel = 0;
-            held.mouse.dx = 0;
-            held.mouse.dy = 0;
-        }
-        if mouse_events.peek().is_none() && snapshot.mouse == InputSnapshot::default().mouse {
-            // No pointer script, or none reached yet: the pointer stays out of the window.
-        }
-        // Carry the pointer between lines.
-        if snapshot.mouse == InputSnapshot::default().mouse {
-            snapshot.mouse = held.mouse;
-        }
-        inputs.push(snapshot);
-    }
-    Ok(inputs)
 }
 
 // ---------------------------------------------------------------------------
@@ -695,6 +576,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wolf_core::dik_code;
     use wolf_core::trace::{TraceIndex, TraceSpace};
 
     fn args(list: &[&str]) -> Vec<String> {

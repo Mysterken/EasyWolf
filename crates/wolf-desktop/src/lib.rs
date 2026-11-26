@@ -351,6 +351,8 @@ pub fn run(
         Preferences { session, store },
     );
     app.set_audio_probe(audio_probe);
+    // `--load-state` and `--paused`, once the host has its saves, fonts and audio.
+    app.apply_debug_launch(&command.debug)?;
     match shelf_loop {
         Some(mut event_loop) => event_loop.run_app_on_demand(&mut app)?,
         None => event_loop()?.run_app(&mut app)?,

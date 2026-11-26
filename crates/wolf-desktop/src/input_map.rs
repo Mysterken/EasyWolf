@@ -85,6 +85,28 @@ pub fn is_frame_step_key(code: KeyCode) -> bool {
     code == KeyCode::Period
 }
 
+/// A developer savestate or bug bundle key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DebugToolKey {
+    /// `Shift+F6`: saves the game as a savestate (`quicksave.ewstate`).
+    QuickSave,
+    /// `Shift+F7`: loads that savestate back.
+    QuickLoad,
+    /// `F10`: saves a bug bundle (`.ewbug.zip`).
+    BugBundle,
+}
+
+/// The developer savestate or bundle key `code` is with Shift held (`shift`) or not. `F6` and
+/// `F7` without Shift stay the pause and the Pictures tab.
+pub fn debug_tool_key(code: KeyCode, shift: bool) -> Option<DebugToolKey> {
+    match (code, shift) {
+        (KeyCode::F6, true) => Some(DebugToolKey::QuickSave),
+        (KeyCode::F7, true) => Some(DebugToolKey::QuickLoad),
+        (KeyCode::F10, _) => Some(DebugToolKey::BugBundle),
+        _ => None,
+    }
+}
+
 /// Whether `code` is a Ctrl key, which held walks through walls (no-clip).
 pub fn is_no_clip_key(code: KeyCode) -> bool {
     matches!(code, KeyCode::ControlLeft | KeyCode::ControlRight)
@@ -236,6 +258,31 @@ mod tests {
         assert_eq!(system_key(KeyCode::F6), None, "F6 is no system key");
         assert!(is_fast_forward_key(KeyCode::Backquote));
         assert!(!is_fast_forward_key(KeyCode::F4));
+    }
+
+    #[test]
+    fn shift_turns_f6_and_f7_into_the_savestate_keys_and_f10_is_the_bundle() {
+        assert_eq!(
+            debug_tool_key(KeyCode::F6, true),
+            Some(DebugToolKey::QuickSave)
+        );
+        assert_eq!(
+            debug_tool_key(KeyCode::F7, true),
+            Some(DebugToolKey::QuickLoad)
+        );
+        assert_eq!(debug_tool_key(KeyCode::F6, false), None, "F6 is the pause");
+        assert_eq!(debug_tool_key(KeyCode::F7, false), None, "F7 is a tab");
+        assert_eq!(
+            debug_tool_key(KeyCode::F10, false),
+            Some(DebugToolKey::BugBundle)
+        );
+        assert_eq!(
+            debug_tool_key(KeyCode::F10, true),
+            Some(DebugToolKey::BugBundle)
+        );
+        assert_eq!(debug_tool_key(KeyCode::F8, true), None);
+        assert_eq!(hud_key(KeyCode::F10), None, "F10 is no panel key");
+        assert_eq!(system_key(KeyCode::F10), None, "F10 is no system key");
     }
 
     #[test]

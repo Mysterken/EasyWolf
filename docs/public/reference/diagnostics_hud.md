@@ -37,6 +37,10 @@ The Diagnostics HUD is compiled into all build profiles (both debug and release)
 | <kbd>Esc</kbd> / Close `[X]` | **Dismiss** | **Dismiss** | Closes the Diagnostics HUD. |
 | <kbd>F2</kbd> | **Settings Modal** | **Settings Modal** | Opens the in-game Settings Modal (HUD mode and developer overlay toggles). |
 | <kbd>F12</kbd> | **Return to Title** | **Return to Title** | Soft reset to title screen (`SYSTEM_RESET_HISTORY = 1`). Not a HUD key. |
+| <kbd>F6</kbd> / <kbd>.</kbd> | **Pause / Frame Step** | *(Unbound)* | Developer Mode: pauses the simulation (`[PAUSED]` in the title); <kbd>.</kbd> runs one tick per press while paused. |
+| <kbd>Shift</kbd>+<kbd>F6</kbd> | **Quick Save State** | *(Unbound)* | Developer Mode: writes `quicksave.ewstate` beside the logs; the title flashes `[STATE SAVED]`. Does not pause. |
+| <kbd>Shift</kbd>+<kbd>F7</kbd> | **Quick Load State** | *(Unbound)* | Developer Mode: restores `quicksave.ewstate` (`[STATE LOADED]`, or `[STATE LOAD FAILED]` when it is missing or from another game). Does not open the Pictures tab. |
+| <kbd>F10</kbd> | **Bug Bundle** | *(Unbound)* | Developer Mode: saves `easywolf-bug-<game>-<YYYYMMDD-HHMMSS>.ewbug.zip` beside the logs and copies its path to the clipboard (`[BUG BUNDLE SAVED]`). |
 
 ### Mobile & Touchscreen Gestures
 
@@ -384,6 +388,48 @@ Besides one section per tab, `## Warnings` and `## Faults`, the report carries:
 - `## Recent Trace (n)`: while Developer Mode is on, the last 200 commands (`t=… cmd ev= p= ce= ip= op= args=`) and variable writes (`t=… var common[5] 0 -> 9`).
 
 On desktop, with Developer Mode on, <kbd>F6</kbd> pauses the simulation (`[PAUSED]` in the title) and <kbd>.</kbd> steps exactly one tick per press while paused.
+
+The panel's title row has three chips: `Copy` (the open tab), `Report` (the whole report) and `Bundle`. On desktop `Bundle` saves a bug bundle as <kbd>F10</kbd> does and shows `Saved` (or `Failed`); the browser saves no bundle, so there it copies the report.
+
+### Savestates, the "time machine" and bug bundles (desktop)
+
+While Developer Mode is on, the host records the input of the last 600 ticks (about 10 s) and, every 180 ticks, a savestate of the game before the tick runs, keeping the two newest. Both are dropped when Developer Mode is turned off, on a return to the title and when a savestate is restored. <kbd>Shift</kbd>+<kbd>F6</kbd> and <kbd>Shift</kbd>+<kbd>F7</kbd> save and load `quicksave.ewstate` (see [`.ewstate`](../formats.md#engine-savestate-format-ewstate)).
+
+<kbd>F10</kbd> (or the `Bundle` chip) writes a `.ewbug.zip` into the same folder as `easywolf-hud-report.txt` and `easywolf.log` (the game's folder, else the executable's, the working directory or the temporary folder, the first that can be written):
+
+| File | Contents |
+| :--- | :--- |
+| `manifest.json` | `schema_version` (1), `engine_version`, `timestamp_utc`, `game_title`, `adjusted_version`, `footer_byte`, `screen_size`, `tick`, `pre_state_tick`, `map_id`, `hero_tile`, `input_tick_base`, `input_complete`, `replay_ticks` and `host_switches` (pointer and tap settings, no-clip). |
+| `state.ewstate` | The savestate of the frame the bundle was taken on. |
+| `pre_state.ewstate` | The older rolling savestate (3 to 6 s earlier; the newer one when only one was taken). Absent without Developer Mode's recording. |
+| `screenshot.png` | The game's logical frame, without the HUD or settings overlay. |
+| `report.txt` | The `Report` chip's text. |
+| `recent_input.jsonl` | Key changes from `input_tick_base` on, in `run_scenario`'s `input.jsonl` format; tick 0 is `input_tick_base` and its line presses every key held then. Keys are the logical buttons, `dik:0xNN` (a DirectInput key alone) and `pad:N` (gamepad button 1 to 16). |
+| `recent_mouse.jsonl` | The pointer in `mouse.jsonl` format, ticks counted the same way, with explicit `dx` / `dy`. |
+
+`input_tick_base` is `pre_state_tick` when there is a pre-state, so the pre-state plus the two scripts replay the last seconds before the bug tick for tick.
+
+### Starting from a state: `--load-state` and `--paused`
+
+`wolf-desktop --load-state PATH GAME` (`EASYWOLF_LOAD_STATE`) restores a `.ewstate` file, or a bundle's `state.ewstate`, as the game starts. `--paused` (`EASYWOLF_PAUSED=1`) starts in the developer pause on the first frame (or the loaded one). Either unlocks the developer keys for the session without Developer Mode.
+
+### Headless reproducer: `replay_state`
+
+```text
+cargo run -p wolf-host --example replay_state -- <game_dir> <state.ewstate|bug.ewbug.zip> [OPTIONS]
+```
+
+| Option | Effect |
+| :--- | :--- |
+| `--pre` | With a bundle: restore `pre_state.ewstate` and replay `recent_input.jsonl` / `recent_mouse.jsonl` up to the bundle's tick, then print whether the tick, map and hero tile match the bundle's state. |
+| `--ticks N` | Ticks to run after the restore (default 0, or `replay_ticks` with `--pre`). |
+| `--input FILE` / `--mouse FILE` | `input.jsonl` / `mouse.jsonl` scripts for those ticks (tick 0 is the restored one); they replace the bundle's. |
+| `--screenshot OUT.png` | The final logical frame. |
+| `--report` | Prints the diagnostic report. |
+| `--trace OUT.jsonl` | One JSON line per command run (`"kind": "cmd"`) and variable written (`"kind": "var"`), stamped with the tick. |
+| `--unchecked` | Restores a state taken in another game. |
+
+The host takes the bundle's `host_switches`; saves go to memory, and the play time does not advance (no clock), as in `run_scenario`.
 
 ### 4. Crash Context Telemetry
 In the event of an unexpected error or panic, an atomic lock-free ring buffer (`crash_context::last_position`) records the final executed bytecode location (map ID, event ID, line, opcode, depth, total commands executed) and dumps a forensic report to `crash.log`.

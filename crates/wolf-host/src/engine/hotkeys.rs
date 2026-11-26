@@ -9,6 +9,7 @@ impl EngineHost {
     /// those `Game.dat` gave.
     pub fn return_to_title(&mut self) {
         self.title_returns = self.title_returns.wrapping_add(1);
+        self.reset_developer_recording();
         self.cancel_tap_to_walk();
         self.tap_ring = None;
         self.event_was_running = false;

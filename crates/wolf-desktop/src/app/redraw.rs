@@ -16,6 +16,7 @@ impl DesktopApp {
             self.run_ticks(ticks, due.unwrap_or_else(Instant::now));
         }
         self.ensure_first_tick();
+        self.expire_title_flash();
         self.sync_extend_aspect();
         let rendered = self.draw_frame();
         self.present_frame(rendered, locked.is_some());

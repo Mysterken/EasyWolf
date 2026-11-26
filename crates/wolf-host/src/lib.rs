@@ -150,9 +150,12 @@ pub use containers::{
     ContainerError, ContainerProvider, ContainerRegistry, RegistrySeed, WolfArchiveFiles,
 };
 pub use engine::{
-    COMPRESSED_STATE_MAGIC, EngineHost, EnginePrep, MemoryPressureLevel, PendingTransfer,
-    REPLAY_TICKS_PER_STEP, StateRestoreError, StateRestoreReport, TRACE_RING_CAPACITY,
-    TapInteraction, TraceRingSink, TransferError, WarningSink,
+    BUG_BUNDLE_SCHEMA_VERSION, BUNDLE_INPUT, BUNDLE_MANIFEST, BUNDLE_MOUSE, BUNDLE_PRE_STATE,
+    BUNDLE_REPORT, BUNDLE_SCREENSHOT, BUNDLE_STATE, BundleExtract, COMPRESSED_STATE_MAGIC,
+    EngineHost, EnginePrep, INPUT_RING_CAPACITY, InputRing, MemoryPressureLevel,
+    PRE_STATE_INTERVAL_TICKS, PendingTransfer, REPLAY_TICKS_PER_STEP, StateRestoreError,
+    StateRestoreReport, TRACE_RING_CAPACITY, TapInteraction, TraceRingSink, TransferError,
+    WarningSink, extract_state_from_bundle, is_bug_bundle,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use file_source::FileSource;

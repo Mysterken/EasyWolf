@@ -39,6 +39,7 @@ use wolf_host::preferences::SettingsStore;
 use wolf_host::scaler::{blit_framebuffer_integer, from_surface_pixel, to_surface_pixel};
 use wolf_host::winit_keys::entry_key;
 
+mod debug_tools;
 mod input;
 mod redraw;
 
@@ -348,6 +349,15 @@ pub struct DesktopApp {
     debug_paused: bool,
     /// The single ticks the frame-step key (`.`) asked for while paused, not yet run.
     pending_frame_steps: u32,
+    /// A Shift key is held: `F6` and `F7` are then the savestate keys.
+    shift_held: bool,
+    /// The command line asked for a debugging session (`--load-state`, `--paused`): the
+    /// developer keys work without Developer Mode.
+    launch_debug: bool,
+    /// The note the window title shows after the game's title ("[STATE SAVED]"), and until when.
+    title_flash: Option<(&'static str, Instant)>,
+    /// Where the savestates and bug bundles are written and read.
+    debug_io: debug_tools::DebugIo,
     /// The left button went down on the modal and has not come up: moves drag its sliders.
     modal_mouse: bool,
     /// The fingers whose touch began on the modal.
@@ -435,6 +445,10 @@ impl DesktopApp {
             fast_forward_held: false,
             debug_paused: false,
             pending_frame_steps: 0,
+            shift_held: false,
+            launch_debug: false,
+            title_flash: None,
+            debug_io: debug_tools::DebugIo::DISK,
             modal_mouse: false,
             modal_touches: Vec::new(),
             panel_mouse: None,
@@ -461,7 +475,9 @@ impl DesktopApp {
             self.fast_forward_held = event.state.is_pressed();
             return false;
         }
-        if self.debug_key(code, event.state.is_pressed(), event.repeat) {
+        if self.debug_tool_input(code, event.state.is_pressed(), event.repeat)
+            || self.debug_key(code, event.state.is_pressed(), event.repeat)
+        {
             return true;
         }
         let Some(key) = hud_key(code) else {
@@ -486,7 +502,7 @@ impl DesktopApp {
     /// the pause once per press; `.` asks for one more tick while paused, and its typematic
     /// repeat steps on while held. The panel open, `.` is left alone.
     fn debug_key(&mut self, code: KeyCode, pressed: bool, repeat: bool) -> bool {
-        if !self.session.settings().developer_options {
+        if !self.debug_keys_unlocked() {
             return false;
         }
         if is_debug_pause_key(code) {
@@ -647,6 +663,10 @@ impl DesktopApp {
         if self.debug_paused {
             wanted.push_str(" [PAUSED]");
         }
+        if let Some((note, _)) = self.title_flash {
+            wanted.push(' ');
+            wanted.push_str(note);
+        }
         if wanted != self.title_shown
             && let Some(presenter) = &self.presenter
         {
@@ -700,12 +720,23 @@ impl DesktopApp {
         }
     }
 
-    /// The Developer HUD's Copy and Report chips: the clipboard, or a file beside the logs. The
-    /// chip then shows the outcome. True when a request was served.
+    /// The Developer HUD's Copy and Report chips: the clipboard, or a file beside the logs; the
+    /// Bundle chip saves a bug bundle as `F10` does. The chip then shows the outcome. True when
+    /// a request was served.
     fn drain_hud_copy(&mut self) -> bool {
         let Some(clip) = self.session.take_hud_copy() else {
             return false;
         };
+        if clip.copy == wolf_host::slint_hud::HudCopy::Bundle {
+            let note = if self.save_bug_bundle().is_ok() {
+                "Saved"
+            } else {
+                "Failed"
+            };
+            self.session.set_hud_copy_status(clip.copy, note);
+            self.request_redraw();
+            return true;
+        }
         let outcome = (self.copy_sink)(
             &clip.text,
             clip.copy == wolf_host::slint_hud::HudCopy::Report,
@@ -810,6 +841,9 @@ impl ApplicationHandler for DesktopApp {
                 self.request_redraw();
             }
             WindowEvent::KeyboardInput { event, .. } => self.on_keyboard(&event),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.shift_held = modifiers.state().shift_key();
+            }
             WindowEvent::Ime(Ime::Commit(text)) => self.host.text_entry_key(EntryKey::Text(text)),
             // What the input method is composing shows in the box, underlined, until it commits.
             WindowEvent::Ime(Ime::Preedit(text, selected)) => {
@@ -862,6 +896,7 @@ impl ApplicationHandler for DesktopApp {
             event_loop.exit();
             return;
         }
+        self.expire_title_flash();
         // A switch still sliding on the open modal asks for frames.
         if self.session.is_animating()
             && let Some(presenter) = &self.presenter
@@ -921,7 +956,10 @@ impl DesktopApp {
     /// `Update()` and not the bare initial map (a one-frame flash of Map 0 before the title).
     fn ensure_first_tick(&mut self) {
         if !self.has_stepped {
+            // `--paused` stops on the first frame drawn, which is after that tick.
+            let paused = std::mem::take(&mut self.debug_paused);
             self.run_ticks(1, Instant::now());
+            self.debug_paused = paused;
         }
     }
 
@@ -1106,8 +1144,8 @@ mod tests {
     use wolf_core::RecordingAudio;
     use wolf_host::{AssetLoader, PlayerSettings, SettingsTab};
 
-    struct Rig {
-        app: DesktopApp,
+    pub(super) struct Rig {
+        pub(super) app: DesktopApp,
         audio: RecordingAudio,
         path: PathBuf,
     }
@@ -1118,7 +1156,7 @@ mod tests {
         }
     }
 
-    fn rig_with(tag: &str, settings: PlayerSettings) -> Rig {
+    pub(super) fn rig_with(tag: &str, settings: PlayerSettings) -> Rig {
         let dir = std::env::temp_dir().join(format!(
             "easywolf-app-{tag}-{}-{:?}",
             std::process::id(),
@@ -1143,10 +1181,17 @@ mod tests {
             },
             Preferences { session, store },
         );
+        let mut app = app;
+        // A test writes no savestate or bundle to disk; the tool tests put memory in its place.
+        app.debug_io = debug_tools::DebugIo {
+            write: |_, _| Err("tests write no files".to_owned()),
+            read: |_| Err("tests read no files".to_owned()),
+            clip: |_| Ok(()),
+        };
         Rig { app, audio, path }
     }
 
-    fn rig(tag: &str) -> Rig {
+    pub(super) fn rig(tag: &str) -> Rig {
         rig_with(tag, PlayerSettings::default())
     }
 
@@ -1614,12 +1659,17 @@ mod tests {
         while x > w as f32 / 2.0 {
             app.host.hud.handle_click(x as i32, y as i32, w, h);
             app.session.sync_host(&mut app.host, false);
-            if app.session.take_hud_copy().is_some() {
+            // The Bundle chip saves a file rather than copying: look past it.
+            if app
+                .session
+                .take_hud_copy()
+                .is_some_and(|clip| clip.copy != wolf_host::slint_hud::HudCopy::Bundle)
+            {
                 break;
             }
             x -= 3.0;
         }
-        assert!(x > w as f32 / 2.0, "a chip was found");
+        assert!(x > w as f32 / 2.0, "a copy chip was found");
         app.host.hud.handle_click(x as i32, y as i32, w, h);
         app.run_ticks(1, Instant::now());
         assert_eq!(DELIVERED.with(|log| log.borrow().len()), 1);

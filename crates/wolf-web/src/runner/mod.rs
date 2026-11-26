@@ -226,12 +226,16 @@ impl Runner {
     /// then the gamepad's look on the page.
     pub(super) fn apply_settings(&mut self) {
         self.session.sync_host(&mut self.host, self.no_clip_held);
-        // The developer panel's Copy and Report chips.
+        // The developer panel's Copy, Report and Bundle chips; the browser saves no bundle, so
+        // Bundle copies the report.
         if let Some(clip) = self.session.take_hud_copy() {
             let note = diagnostics::copy_text(
                 &self.document,
                 &clip.text,
-                clip.copy == wolf_host::slint_hud::HudCopy::Report,
+                matches!(
+                    clip.copy,
+                    wolf_host::slint_hud::HudCopy::Report | wolf_host::slint_hud::HudCopy::Bundle
+                ),
             );
             self.session.set_hud_copy_status(clip.copy, note);
         }

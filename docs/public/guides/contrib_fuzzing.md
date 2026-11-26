@@ -126,6 +126,9 @@ In debug builds and when Developer Mode is enabled (<kbd>F2</kbd> Settings → S
 | **<kbd>F5</kbd> / <kbd>`</kbd>** | **Fast-Forward** | Accelerates simulation loop while held (requires Developer Mode). |
 | **<kbd>F6</kbd>** | **Debug Pause** | Pauses / resumes the simulation; the title shows `[PAUSED]` (requires Developer Mode). |
 | **<kbd>.</kbd>** | **Frame Step** | While paused, runs exactly one tick per press; hold to step on (requires Developer Mode). |
+| **<kbd>Shift</kbd>+<kbd>F6</kbd>** | **Quick Save State** | Writes `quicksave.ewstate` beside the logs; the title flashes `[STATE SAVED]` (requires Developer Mode). |
+| **<kbd>Shift</kbd>+<kbd>F7</kbd>** | **Quick Load State** | Restores `quicksave.ewstate`; the title flashes `[STATE LOADED]` (requires Developer Mode). |
+| **<kbd>F10</kbd>** | **Bug Bundle** | Saves a `.ewbug.zip` (state, 3–6 s pre-state, recent input, screenshot, report) beside the logs and copies its path (requires Developer Mode). Replay it headless with `cargo run -p wolf-host --example replay_state -- <game_dir> <bundle> --pre`. |
 | **<kbd>F11</kbd>** | **Fullscreen** | Toggles borderless fullscreen display. |
 | **<kbd>F12</kbd>** | **Soft Reset** | Returns instantly to game title screen. |
 

@@ -158,7 +158,7 @@ export component DiagnosticPanel inherits Rectangle {
     in property <int> speed: 1;
     // What the last copy did, a word for the Copy chip ("Copied"); empty while none is to show.
     in property <string> copy-note;
-    // Which chip it is for: 0 Copy, 1 Report.
+    // Which chip it is for: 0 Copy, 1 Report, 2 Bundle.
     in property <int> copy-which;
     // Where the card stands in the window, for a test or a front end that aims a pointer at it.
     out property <length> card-x: card.x;
@@ -171,7 +171,7 @@ export component DiagnosticPanel inherits Rectangle {
     callback next-page();
     callback tool-clicked(int);
     callback speed-step(int);
-    // 0 copies the open tab, 1 a whole bug report.
+    // 0 copies the open tab, 1 a whole bug report, 2 saves a bug bundle (.ewbug.zip).
     callback copy-clicked(int);
     property <[string]> tab-names: ["Engine", "Pictures", "Variables", "Audio", "Events"];
 
@@ -223,6 +223,13 @@ export component DiagnosticPanel inherits Rectangle {
                     on: root.copy-which == 1 && root.copy-note != "";
                     clicked => {
                         root.copy-clicked(1);
+                    }
+                }
+                Chip {
+                    text: root.copy-which == 2 && root.copy-note != "" ? root.copy-note : "Bundle";
+                    on: root.copy-which == 2 && root.copy-note != "";
+                    clicked => {
+                        root.copy-clicked(2);
                     }
                 }
                 Chip {

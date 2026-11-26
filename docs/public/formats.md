@@ -37,6 +37,7 @@ WOLF RPG Editor stores project metadata, database records, tile properties, and 
 | `Save*.sav` | Saved game states (encrypted variable store & state) | 20-byte native cipher header |
 | `.wolf` | Package container (`DXArchive` v3, v6 or v8) | `b"DX\x03\x00"`, `b"DX\x06\x00"`, or `b"DX\x08\x00"` |
 | `.ewstate` | EasyWolf's own savestate: the whole running engine, mid-tick | `b"EWSTZ\0\x01\0"` (deflated) or `b"EWSTATE\0"` |
+| `.ewbug.zip` | EasyWolf bug bundle: two savestates, the input between them, a screenshot and the report | ZIP (`b"PK\x03\x04"`) |
 
 </div>
 
@@ -107,6 +108,17 @@ A state taken in another game (the titles differ) is refused unless it is restor
   reader skips tags it does not know.
 - **Interpreter frames** are stored as their source (a common event ID, or a map, event and page)
   and their place in it, not as commands: a restore binds them to the game's data again.
+
+### Bug bundles (`.ewbug.zip`)
+
+A bug bundle (`EngineHost::build_bug_bundle`; <kbd>F10</kbd> on desktop with Developer Mode on) is
+a plain ZIP archive: `manifest.json` (schema version 1: game, `Game.dat` version, ticks, map, hero
+tile, replay base), `state.ewstate` (the moment it was taken), `pre_state.ewstate` (a rolling state
+3 to 6 seconds earlier), `screenshot.png`, `report.txt`, and `recent_input.jsonl` /
+`recent_mouse.jsonl` (the input from the pre-state's tick on, in the headless tools' script
+format, tick 0 being the pre-state's). `wolf_host::extract_state_from_bundle` opens either a bundle
+or a `.ewstate` file; `wolf-desktop --load-state` and the `replay_state` example take both. See
+[Diagnostics HUD & Telemetry](reference/diagnostics_hud.md#savestates-the-time-machine-and-bug-bundles-desktop).
 
 Detailed field-level specifications are available in the subsections:
 - [Format Overview & Container Architecture](reference/formats_overview.md)
