@@ -523,16 +523,17 @@ pub(super) fn string_result(
         }
         STRING_REMOVE_ALL => (remove_all(current, &source), None),
         STRING_REPLACE => (replace_all(current, &source, replacement), None),
-        STRING_CUT_UP_TO => match current.find(&source) {
+        // An empty needle is never found, unlike `str::find("")` which matches at 0.
+        STRING_CUT_UP_TO => match find_needle(&current, &source) {
             Some(at) => (current[..at].to_owned(), None),
             None => (STRING_NOT_FOUND.to_owned(), None),
         },
-        STRING_CUT_AFTER => match current.find(&source) {
+        STRING_CUT_AFTER => match find_needle(&current, &source) {
             Some(at) => (current[at.saturating_add(source.len())..].to_owned(), None),
             None => (STRING_NOT_FOUND.to_owned(), None),
         },
         STRING_STRIP_MARKERS => (text_codes::strip_markers(&source), None),
-        STRING_CUT_SOURCE_UP_TO => match source.find(replacement) {
+        STRING_CUT_SOURCE_UP_TO => match find_needle(&source, replacement) {
             Some(at) => (
                 source[..at].to_owned(),
                 Some(source[at.saturating_add(replacement.len())..].to_owned()),
@@ -540,6 +541,16 @@ pub(super) fn string_result(
             None => (STRING_NOT_FOUND.to_owned(), None),
         },
         _ => (current + &source, None),
+    }
+}
+
+/// The byte offset of the first `needle` in `text`, where an empty needle is never found,
+/// as the cut operations of Command 122 treat it.
+fn find_needle(text: &str, needle: &str) -> Option<usize> {
+    if needle.is_empty() {
+        None
+    } else {
+        text.find(needle)
     }
 }
 
