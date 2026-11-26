@@ -63,6 +63,10 @@ pub enum HudCopy {
     Tab,
     /// The engine, pictures, audio, events, variables, faults and the newest log lines.
     Report,
+    /// A bug bundle (`.ewbug.zip`): the front end saves the savestates, the recent input, a
+    /// screenshot and the report ([`crate::EngineHost::build_bug_bundle`]). A front end that
+    /// cannot save one copies the report instead.
+    Bundle,
 }
 
 /// What the quick tools show.
@@ -186,10 +190,10 @@ impl SlintHud {
         {
             let events = Rc::clone(&events);
             ui.on_copy_clicked(move |which| {
-                let copy = if which == 1 {
-                    HudCopy::Report
-                } else {
-                    HudCopy::Tab
+                let copy = match which {
+                    1 => HudCopy::Report,
+                    2 => HudCopy::Bundle,
+                    _ => HudCopy::Tab,
                 };
                 events.borrow_mut().push(HudEvent::Copy(copy));
             });
@@ -251,6 +255,7 @@ impl SlintHud {
         let which = match which {
             HudCopy::Tab => 0,
             HudCopy::Report => 1,
+            HudCopy::Bundle => 2,
         };
         if self.ui.get_copy_note().as_str() != note || self.ui.get_copy_which() != which {
             self.ui.set_copy_which(which);
@@ -1016,10 +1021,11 @@ mod tests {
             seen,
             [
                 HudEvent::Close,
+                HudEvent::Copy(HudCopy::Bundle),
                 HudEvent::Copy(HudCopy::Report),
                 HudEvent::Copy(HudCopy::Tab)
             ],
-            "Close, Report and Copy from the right"
+            "Close, Bundle, Report and Copy from the right"
         );
     }
 

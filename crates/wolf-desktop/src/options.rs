@@ -16,6 +16,8 @@
 //! | `--pacing-log FILE`           | `EASYWOLF_PACING_LOG`     | none         |
 //! | `--game-passphrase HEX`           | `EASYWOLF_GAME_PASSPHRASE`    | none         |
 //! | `--keys-file PATH`            | `EASYWOLF_KEYS_FILE`      | none         |
+//! | `--load-state PATH`           | `EASYWOLF_LOAD_STATE`     | none         |
+//! | `--paused`                    | `EASYWOLF_PAUSED` (`1`)   | off          |
 //!
 //! `--pack [GAME]` switches the program to packaging a game for other platforms (see
 //! [`PackCommand`]); its own flags (`--targets`, `--out`, `--compress`, `--arch`,
@@ -348,6 +350,32 @@ impl BootFlags {
     }
 }
 
+/// The developer's launch options ([`crate::app::DesktopApp::apply_debug_launch`]): a savestate
+/// to start from and the developer pause. Either unlocks the developer keys for the session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DebugLaunch {
+    /// `--load-state PATH`: a `.ewstate` savestate, or a `.ewbug.zip` bug bundle's
+    /// `state.ewstate`, restored as the game starts.
+    pub load_state: Option<PathBuf>,
+    /// `--paused`: the game starts in the developer pause, on its first frame (or the loaded
+    /// one).
+    pub paused: bool,
+}
+
+/// The environment variable that starts the game paused, as `--paused`: `1`, `true`, `on` or
+/// `yes`.
+pub const PAUSED_ENV: &str = "EASYWOLF_PAUSED";
+/// The switch that starts the game paused.
+const PAUSED: &str = "--paused";
+
+/// Whether the environment value `value` switches something on.
+fn is_on(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "on" | "yes"
+    )
+}
+
 /// The base data folder of a game that names no other.
 pub const BASIC_DATA_FOLDER: &str = "BasicData";
 
@@ -368,6 +396,8 @@ pub struct CommandLine {
     pub boot: BootFlags,
     /// `--pack`: package a game instead of playing one.
     pub pack: Option<PackCommand>,
+    /// `--load-state` and `--paused`.
+    pub debug: DebugLaunch,
 }
 
 /// Game.exe's launch arguments, as `01control` spells them.
@@ -401,6 +431,14 @@ const KEYS_FILE: Flag = Flag {
     help: "A keys.toml file that adds archive parameters to the built-in ones. The file must exist \
            and be valid. Without it, a keys.toml beside the executable, in the game's folder or in \
            the user's configuration folder is read when present.",
+};
+const LOAD_STATE: Flag = Flag {
+    name: "--load-state",
+    env: "EASYWOLF_LOAD_STATE",
+    value: "PATH",
+    help: "Start from a savestate: a .ewstate file (Shift+F6 writes quicksave.ewstate) or a \
+           .ewbug.zip bug bundle (F10), whose state.ewstate is restored as the game starts. \
+           Unlocks the developer keys for the session.",
 };
 const PACING_LOG: Flag = Flag {
     name: "--pacing-log",
@@ -540,6 +578,7 @@ const PACK_FLAGS: &[&Flag] = &[
 const FLAGS: &[&Flag] = &[
     &GAME_PASSPHRASE,
     &KEYS_FILE,
+    &LOAD_STATE,
     &PACING_LOG,
     &RENDERER,
     &PRESENT_MODE,
@@ -603,6 +642,7 @@ pub fn parse_command_line(
     let Scanned {
         mut game,
         help,
+        paused,
         boot,
         pack,
         pack_game,
@@ -629,6 +669,10 @@ pub fn parse_command_line(
         pacing: pacing_options(&lookup)?,
         boot,
         pack,
+        debug: DebugLaunch {
+            load_state: lookup.get(&LOAD_STATE).map(|(_, path)| PathBuf::from(path)),
+            paused: paused || env(PAUSED_ENV).is_some_and(|value| is_on(&value)),
+        },
     })
 }
 
@@ -637,6 +681,7 @@ pub fn parse_command_line(
 struct Scanned {
     game: Option<PathBuf>,
     help: bool,
+    paused: bool,
     boot: BootFlags,
     pack: bool,
     pack_game: Option<PathBuf>,
@@ -648,6 +693,7 @@ fn scan_args(args: impl IntoIterator<Item = OsString>) -> Result<Scanned, String
     let mut scanned = Scanned {
         game: None,
         help: false,
+        paused: false,
         boot: BootFlags::default(),
         pack: false,
         pack_game: None,
@@ -658,6 +704,8 @@ fn scan_args(args: impl IntoIterator<Item = OsString>) -> Result<Scanned, String
         let text = arg.to_string_lossy();
         if text == "--help" || text == "-h" {
             scanned.help = true;
+        } else if text == PAUSED {
+            scanned.paused = true;
         } else if text == "--pack" {
             scanned.pack = true;
             // The game may follow: `--pack GAME`.
@@ -846,6 +894,14 @@ pub fn help_text() -> String {
     text.push_str(
         "  --pack [GAME]\n        Package GAME (a game folder, or a .zip, .7z or .rar archive of one) for other\n        platforms; see --targets.\n",
     );
+    let _ = writeln!(text, "  {PAUSED}");
+    text.push_str(&wrap(
+        "Start in the developer pause ([PAUSED]) on the first frame, or the one --load-state \
+         restored: F6 resumes and . runs one tick. Unlocks the developer keys for the session.",
+        84,
+        "        ",
+    ));
+    let _ = writeln!(text, "        Environment: {PAUSED_ENV}=1");
     text.push_str("  -h, --help\n        Print this text and exit.\n");
     text.push_str(
         "\nGame.exe's launch arguments, as a game's shortcut passes them:\n\
@@ -902,6 +958,51 @@ mod tests {
         assert_eq!(options.scale_filter, ScaleFilter::Nearest);
         assert!(!options.integer_scale);
         assert_eq!(options.pacing_log, None);
+    }
+
+    #[test]
+    fn load_state_and_paused_start_a_debugging_session() {
+        assert_eq!(parse(&["Game"]).unwrap().debug, DebugLaunch::default());
+        let command = parse(&["--load-state", "bug.ewbug.zip", "--paused", "Game"]).unwrap();
+        assert_eq!(command.game, Some(PathBuf::from("Game")));
+        assert_eq!(
+            command.debug,
+            DebugLaunch {
+                load_state: Some(PathBuf::from("bug.ewbug.zip")),
+                paused: true,
+            }
+        );
+        let from_env = parse_with(
+            &["Game"],
+            &[
+                ("EASYWOLF_LOAD_STATE", "quicksave.ewstate"),
+                (PAUSED_ENV, "1"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            from_env.debug.load_state,
+            Some(PathBuf::from("quicksave.ewstate"))
+        );
+        assert!(from_env.debug.paused);
+        assert!(!parse_with(&[], &[(PAUSED_ENV, "0")]).unwrap().debug.paused);
+        assert!(
+            parse_with(&[], &[(PAUSED_ENV, " Yes ")])
+                .unwrap()
+                .debug
+                .paused
+        );
+        // The flag beats the variable.
+        let flag = parse_with(
+            &["--load-state=a.ewstate"],
+            &[("EASYWOLF_LOAD_STATE", "b.ewstate")],
+        )
+        .unwrap();
+        assert_eq!(flag.debug.load_state, Some(PathBuf::from("a.ewstate")));
+        assert!(parse(&["--load-state"]).is_err(), "the path is missing");
+        let help = help_text();
+        assert!(help.contains("--load-state PATH") && help.contains("EASYWOLF_LOAD_STATE"));
+        assert!(help.contains("--paused") && help.contains("EASYWOLF_PAUSED=1"));
     }
 
     #[test]

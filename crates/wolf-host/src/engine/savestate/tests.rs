@@ -52,7 +52,7 @@ fn parallel_page(commands: Vec<EventCommand>) -> WolfEventPage {
 
 /// A synthetic game with a parallel map event and a parallel common event that roll the
 /// random generator and wait, and a picture on a long move.
-fn busy_game() -> EngineHost {
+pub(crate) fn busy_game() -> EngineHost {
     let mut host = EngineHost::new(AssetLoader::load_from(None));
     host.map.events = vec![WolfMapEvent {
         id: 7,
@@ -114,7 +114,7 @@ fn input_at(host: &mut EngineHost, t: u32) {
     host.input.down = !(t / 24).is_multiple_of(2);
 }
 
-fn run(host: &mut EngineHost, ticks: std::ops::Range<u32>) {
+pub(crate) fn run(host: &mut EngineHost, ticks: std::ops::Range<u32>) {
     for t in ticks {
         input_at(host, t);
         host.step();
@@ -123,7 +123,7 @@ fn run(host: &mut EngineHost, ticks: std::ops::Range<u32>) {
 
 /// What two runs are compared on: the state without the wall clock (system variables 77 to
 /// 82 read the date), and the frame drawn.
-fn fingerprint(host: &mut EngineHost) -> (Vec<u8>, Vec<Color>) {
+pub(crate) fn fingerprint(host: &mut EngineHost) -> (Vec<u8>, Vec<Color>) {
     for n in SYSTEM_DATE_TIME {
         host.events.world.variables.system.insert(n, 0);
     }

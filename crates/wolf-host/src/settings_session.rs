@@ -894,6 +894,7 @@ impl SettingsSession {
         host.events.world.no_clip = self.no_clip() || held_no_clip;
         // The report's recent trace: kept only while the developer options are unlocked.
         host.set_trace_ring_enabled(self.settings.developer_options);
+        host.set_developer_recording_enabled(self.settings.developer_options);
         if std::mem::take(&mut self.diagnostic_pending) && host.hud.tab() != HudTab::Engine {
             host.hud.toggle(HudTab::Engine);
         }
@@ -1021,7 +1022,8 @@ impl SettingsSession {
                 HudEvent::PagePrevious => host.hud.page_previous(),
                 HudEvent::PageNext => host.hud.page_next(),
                 HudEvent::Copy(copy) => {
-                    if let Some(text) = host.hud_copy_text(copy == HudCopy::Report) {
+                    let report = matches!(copy, HudCopy::Report | HudCopy::Bundle);
+                    if let Some(text) = host.hud_copy_text(report) {
                         self.hud_clip = Some(HudClip { copy, text });
                     }
                 }

@@ -82,6 +82,47 @@ pub fn write_first(folders: &[PathBuf], name: &str, text: &str) -> Result<PathBu
     Err(last)
 }
 
+/// Writes `bytes` as `name` in the first folder of the logs ([`current_folders`]) that takes
+/// it: the developer's savestates and bug bundles.
+///
+/// # Errors
+///
+/// No folder could be written; the message names the last failure.
+pub fn save_debug_file(name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let mut last = String::from("no folder to write to");
+    for folder in current_folders() {
+        let path = folder.join(name);
+        match std::fs::write(&path, bytes) {
+            Ok(()) => return Ok(path),
+            Err(error) => last = format!("{}: {error}", folder.display()),
+        }
+    }
+    Err(last)
+}
+
+/// Reads `name` from the first folder of the logs that has it.
+///
+/// # Errors
+///
+/// No folder has the file, or it cannot be read.
+pub fn read_debug_file(name: &str) -> Result<Vec<u8>, String> {
+    let path = current_folders()
+        .into_iter()
+        .map(|folder| folder.join(name))
+        .find(|path| path.is_file())
+        .ok_or_else(|| format!("no {name} beside the logs"))?;
+    std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Puts `text` on the system clipboard.
+///
+/// # Errors
+///
+/// There is no clipboard, or it refused the text.
+pub fn clip_text(text: &str) -> Result<(), String> {
+    set_clipboard_text(text)
+}
+
 /// The folders to hide in the log as `~`.
 fn home_dirs() -> Vec<String> {
     ["HOME", "USERPROFILE"]

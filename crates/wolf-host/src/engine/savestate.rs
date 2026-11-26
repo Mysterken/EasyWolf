@@ -152,6 +152,15 @@ fn inflate_state(bytes: &[u8]) -> Result<Cow<'_, [u8]>, StateRestoreError> {
     Ok(Cow::Owned(inflated))
 }
 
+/// The uncompressed state `raw` deflated behind [`COMPRESSED_STATE_MAGIC`], as
+/// [`EngineHost::capture_state_bytes`] writes it.
+pub(super) fn deflate_state(raw: &[u8]) -> Vec<u8> {
+    let mut out = COMPRESSED_STATE_MAGIC.to_vec();
+    out.extend_from_slice(&u64::try_from(raw.len()).unwrap_or(u64::MAX).to_le_bytes());
+    out.extend_from_slice(&miniz_oxide::deflate::compress_to_vec_zlib(raw, 6));
+    out
+}
+
 /// The commands of the page `page_index` of event `event_id` among `events`.
 fn page_commands(
     events: &[WolfMapEvent],
@@ -168,11 +177,7 @@ impl EngineHost {
     /// taken between two ticks, and [`Self::restore_state_bytes`] puts the game back so that
     /// the same input gives the same ticks.
     pub fn capture_state_bytes(&self) -> Vec<u8> {
-        let raw = self.capture_state_raw();
-        let mut out = COMPRESSED_STATE_MAGIC.to_vec();
-        out.extend_from_slice(&u64::try_from(raw.len()).unwrap_or(u64::MAX).to_le_bytes());
-        out.extend_from_slice(&miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6));
-        out
+        deflate_state(&self.capture_state_raw())
     }
 
     /// [`Self::capture_state_bytes`] before it is deflated (an `EWSTATE` state).
@@ -288,6 +293,8 @@ impl EngineHost {
         self.commit_state_map(map, map_reloaded, &host.passability);
         self.commit_host_state(&host, mixer);
         self.rehydrate_after_restore();
+        // The recorded input and pre-states lead up to another moment of the game.
+        self.reset_developer_recording();
         Ok(StateRestoreReport {
             meta: file.meta.clone(),
             map_reloaded,
@@ -454,4 +461,4 @@ fn read_host_section<T>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

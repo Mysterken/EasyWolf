@@ -1239,6 +1239,11 @@ fn the_copy_chip_hands_the_open_tab_to_the_front_end_and_the_report_chip_all_of_
     for heading in ["## Engine", "## Variables", "## Faults", "## Recent log"] {
         assert!(report.text.contains(heading), "{heading}: {}", report.text);
     }
+    // The Bundle chip hands over the report too: the front end saves it in the bundle (or, with
+    // no bundle to save, copies it).
+    let bundle =
+        press_copy_chip(&mut session, &mut host, HudCopy::Bundle).expect("the Bundle chip");
+    assert!(bundle.text.starts_with("EASYWolf "), "{}", bundle.text);
     // Each press is handed over once.
     assert_eq!(session.take_hud_copy(), None);
 }

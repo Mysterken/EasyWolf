@@ -72,11 +72,13 @@ use crate::texture_cache::PictureBudget;
 use crate::touch_map::{DragMode, ScreenSignature, TouchMap};
 use videos::{VideoMeta, Videos, is_ogv_file, probe_video};
 
+mod bug_bundle;
 mod diagnostics;
 mod gameplay;
 #[cfg(feature = "gpu")]
 mod gpu_frame;
 mod hotkeys;
+mod input_ring;
 #[cfg(feature = "mem-stats")]
 mod mem_report;
 mod prepared;
@@ -93,6 +95,12 @@ pub use trace_ring::{TRACE_RING_CAPACITY, TraceRingSink};
 mod video_worker;
 mod videos;
 
+pub use bug_bundle::{
+    BUG_BUNDLE_SCHEMA_VERSION, BUNDLE_INPUT, BUNDLE_MANIFEST, BUNDLE_MOUSE, BUNDLE_PRE_STATE,
+    BUNDLE_REPORT, BUNDLE_SCREENSHOT, BUNDLE_STATE, BundleExtract, PRE_STATE_INTERVAL_TICKS,
+    extract_state_from_bundle, is_bug_bundle,
+};
+pub use input_ring::{INPUT_RING_CAPACITY, InputRing};
 pub use prepared::EnginePrep;
 pub use savestate::{COMPRESSED_STATE_MAGIC, StateRestoreError, StateRestoreReport};
 
@@ -711,6 +719,9 @@ pub struct EngineHost {
     /// The developer trace ring and the handle it was attached with
     /// ([`Self::set_trace_ring_enabled`]); `None` while off.
     trace_ring: Option<(Rc<RefCell<TraceRingSink>>, wolf_core::TraceHandle)>,
+    /// Developer Mode's input ring and rolling pre-states
+    /// ([`Self::set_developer_recording_enabled`]); `None` while off.
+    developer_recording: Option<Box<bug_bundle::DeveloperRecording>>,
     /// When set, each fault is also appended to this file as a line of text.
     pub error_log_path: Option<PathBuf>,
     /// Receives the warnings; stderr until [`Self::set_warning_sink`].
@@ -1091,6 +1102,7 @@ impl EngineHost {
             anomalies: AnomalyCounters::default(),
             faults: Vec::new(),
             trace_ring: None,
+            developer_recording: None,
             error_log_path: None,
             warn: Box::new(warn_to_stderr),
             text_input_answer: None,
@@ -1371,6 +1383,7 @@ impl EngineHost {
         if let Some((ring, _)) = &self.trace_ring {
             ring.borrow_mut().set_tick(self.tick_count);
         }
+        self.record_developer_tick();
         self.advance_clocks();
         let (input, swipe) = self.tick_input();
         self.update_tap_to_walk(&input);
