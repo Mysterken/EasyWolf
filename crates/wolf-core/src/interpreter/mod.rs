@@ -105,7 +105,9 @@ mod anomaly;
 mod dispatch;
 mod world;
 pub use self::anomaly::*;
+pub use self::running::FrameSource;
 pub use self::world::*;
+mod persist;
 
 /// Command 101: show a message, then wait for confirm.
 pub const OPCODE_MESSAGE: u32 = 101;
@@ -1200,7 +1202,24 @@ impl EventInterpreter {
     /// [`Self::start`] with a command list the caller already holds, which a page that starts
     /// again every tick shares instead of copying.
     pub fn start_shared(&mut self, scope: EventScope, commands: Arc<CommandList>) {
-        self.run_frame(scope, Frame::new(commands, None));
+        self.run_frame(scope, Frame::new(commands, FrameSource::Synthetic));
+    }
+
+    /// [`Self::start_shared`] with page `page_index` of the map event `scope` names, the page
+    /// `commands` were read from: a savestate names the frame by its page
+    /// ([`FrameSource::MapEvent`]).
+    pub fn start_map_page(
+        &mut self,
+        scope: EventScope,
+        commands: Arc<CommandList>,
+        page_index: usize,
+    ) {
+        let source = FrameSource::MapEvent {
+            map_id: scope.map_id,
+            event_id: scope.event_id,
+            page_index,
+        };
+        self.run_frame(scope, Frame::new(commands, source));
     }
 
     /// Starts common event `event` as the root of a new run (an autorun or
@@ -1208,7 +1227,10 @@ impl EventInterpreter {
     /// self variables as they are: no arguments are passed. `scope` names the
     /// map event whose self variables `1100000 + n` refer to.
     pub fn start_common(&mut self, scope: EventScope, event: &CommonEventDef) {
-        let frame = Frame::new(Arc::clone(&event.commands), Some(event.id));
+        let frame = Frame::new(
+            Arc::clone(&event.commands),
+            FrameSource::CommonEvent(event.id),
+        );
         self.trace_page = 0;
         self.run_frame(scope, frame);
     }

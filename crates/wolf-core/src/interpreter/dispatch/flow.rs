@@ -93,8 +93,13 @@ fn call(cx: &Cmd<'_>, event: &mut RunningEvent, world: &mut EventWorld) -> bool 
         // not have is passed over without an error.
         // Its `This Event` is the callee, and so is that of any
         // common event it calls, until the frame returns.
-        if let Some((callee, commands)) = page {
-            let mut called = Frame::new(commands, None);
+        if let Some((callee, page_index, commands)) = page {
+            let source = FrameSource::MapEvent {
+                map_id: map_info.map_id,
+                event_id: callee,
+                page_index,
+            };
+            let mut called = Frame::new(commands, source);
             called.outer_event_id = Some(event.scope.event_id);
             event.scope.event_id = callee;
             event.frames.push(called);

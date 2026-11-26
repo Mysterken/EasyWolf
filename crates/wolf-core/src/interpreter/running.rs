@@ -253,8 +253,40 @@ pub(super) struct TextWait {
     pub(super) stored: String,
 }
 
+/// Where the commands of an interpreter frame come from, so a savestate can name them instead of
+/// copying them ([`crate::savestate`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameSource {
+    /// Common event `id`'s commands.
+    CommonEvent(u32),
+    /// The commands of page `page_index` of event `event_id` on map `map_id`.
+    MapEvent {
+        /// The map whose event it is.
+        map_id: u32,
+        /// The event's ID.
+        event_id: u32,
+        /// The page's index among the event's pages.
+        page_index: usize,
+    },
+    /// A command list built by the caller, not read from the game's data (tests and tools that
+    /// start raw command lists); a restore asks its resolver for it like any other.
+    Synthetic,
+}
+
+impl FrameSource {
+    /// The common event the frame runs, whose common self variables it uses.
+    pub const fn common_event(self) -> Option<u32> {
+        match self {
+            Self::CommonEvent(id) => Some(id),
+            Self::MapEvent { .. } | Self::Synthetic => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Frame {
+    /// Where [`Self::commands`] come from.
+    pub(super) source: FrameSource,
     pub(super) commands: Arc<CommandList>,
     /// Next command to run.
     pub(super) pc: usize,
@@ -273,13 +305,14 @@ pub(super) struct Frame {
 }
 
 impl Frame {
-    pub(super) fn new(commands: Arc<CommandList>, common_event: Option<u32>) -> Self {
+    pub(super) fn new(commands: Arc<CommandList>, source: FrameSource) -> Self {
         Self {
+            source,
             commands,
             pc: 0,
             loops: Vec::new(),
             returns: None,
-            common_event,
+            common_event: source.common_event(),
             outer_event_id: None,
             jumps: JumpCache::default(),
         }

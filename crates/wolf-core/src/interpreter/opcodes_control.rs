@@ -168,14 +168,14 @@ pub(super) fn named_event_exists(
 /// `None` when the target is not a map event (a common event, or an ID
 /// below -1, which are [`call_frame`]'s). `Some(None)` when the event, or
 /// its page, is not on the map: Game.exe's routine leaves with status 1,
-/// so the command is understood and does nothing. `Some(Some((id, commands)))`
-/// when there is a page of event `id` to run.
+/// so the command is understood and does nothing. `Some(Some((id, page, commands)))`
+/// when there is a page `page` of event `id` to run.
 pub(super) fn map_event_call(
     command: &EventCommand,
     caller: &Scope<'_>,
     map: &MapInfo,
     this_event: Option<u32>,
-) -> Option<Option<(u32, Arc<CommandList>)>> {
+) -> Option<Option<(u32, usize, Arc<CommandList>)>> {
     let args = &command.int_args;
     let target = caller.get_int(*args.first()?);
     if target >= COMMON_EVENT_BASE {
@@ -189,9 +189,9 @@ pub(super) fn map_event_call(
     let commands = id
         .and_then(|id| map.pages.event(id).map(|record| (id, record)))
         .zip(usize::try_from(page).ok())
-        .and_then(|((id, record), page)| record.pages.get(page).map(|page| (id, page)))
-        .map(|(id, page)| (id, Arc::clone(&page.commands)))
-        .filter(|(_, commands)| !commands.is_empty());
+        .and_then(|((id, record), index)| record.pages.get(index).map(|page| (id, index, page)))
+        .map(|(id, index, page)| (id, index, Arc::clone(&page.commands)))
+        .filter(|(_, _, commands)| !commands.is_empty());
     Some(commands)
 }
 #[allow(
@@ -251,7 +251,10 @@ pub(super) fn call_frame(
     let destination = (header & CALL_RETURN_FLAG != 0)
         .then(|| values.get(numbers + strings).copied())
         .flatten();
-    let mut frame = Frame::new(Arc::clone(&callee.commands), Some(callee.id));
+    let mut frame = Frame::new(
+        Arc::clone(&callee.commands),
+        FrameSource::CommonEvent(callee.id),
+    );
     frame.returns = callee.return_index.zip(destination);
     Some(Call {
         frame,

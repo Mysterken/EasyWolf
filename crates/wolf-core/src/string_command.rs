@@ -909,5 +909,11 @@ pub fn may_save_to(path: &str) -> bool {
     !(in_basic_data && (upper.contains(".DAT") || upper.contains(".PROJECT")))
 }
 
+crate::savestate::codec::persist_struct!(TextInput {
+    request,
+    answer,
+    typed
+});
+
 #[cfg(test)]
 mod tests;

@@ -72,6 +72,12 @@ impl SeededRandom {
         self.state
     }
 
+    /// The generator at exactly `state`, as [`Self::state`] read it (a savestate's restore);
+    /// 0, which the generator never reaches, gives [`Self::DEFAULT_SEED`].
+    pub const fn at_state(state: u32) -> Self {
+        Self::at(state)
+    }
+
     const fn at(state: u32) -> Self {
         Self {
             state: if state == 0 {

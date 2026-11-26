@@ -442,6 +442,25 @@ fn truncate(value: f64) -> i32 {
     value
 }
 
+crate::savestate::codec::persist_struct!(CharacterEffects {
+    flash_color,
+    flash_remaining,
+    flash_total,
+    shake_amplitude,
+    shake_times,
+    shake_half_period,
+    shake_counter,
+    shake_offset,
+    blink_color,
+    blink_interval,
+    blink_phase,
+    blink_auto_flash,
+    opacity_to,
+    opacity_from,
+    opacity_remaining,
+    opacity_total
+});
+
 #[cfg(test)]
 mod tests {
     use super::*;

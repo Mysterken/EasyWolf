@@ -1175,7 +1175,7 @@ fn a_cached_jump_does_what_the_scan_of_the_list_does() {
             frame.loops = loops_around(&commands, at);
         };
         // The way the jump was resolved before the cache: a scan of the list every time.
-        let mut expected = Frame::new(Arc::clone(&commands), None);
+        let mut expected = Frame::new(Arc::clone(&commands), FrameSource::Synthetic);
         start(&mut expected);
         let scope = Scope {
             vars: &mut world.variables,
@@ -1190,7 +1190,7 @@ fn a_cached_jump_does_what_the_scan_of_the_list_does() {
             jump_to_label(&mut expected, at, target);
         }
         // The first run fills the cache, the second reads it.
-        let mut frame = Frame::new(Arc::clone(&commands), None);
+        let mut frame = Frame::new(Arc::clone(&commands), FrameSource::Synthetic);
         for run in 0..3 {
             start(&mut frame);
             run_jump(&mut frame, at, &commands[at], &scope);
@@ -1218,7 +1218,7 @@ fn jumps_among_plain_labels_are_resolved_once() {
         party: &mut world.party,
         trace: None,
     };
-    let mut frame = Frame::new(Arc::clone(&commands), None);
+    let mut frame = Frame::new(Arc::clone(&commands), FrameSource::Synthetic);
     run_jump(&mut frame, 14, &commands[14], &scope);
     // The first label named "after" (the command after it), not the second.
     assert_eq!(frame.pc, 10);
@@ -1245,7 +1245,7 @@ fn a_label_name_with_a_value_code_is_resolved_on_every_jump() {
     ]));
     let mut world = EventWorld::default();
     let mut selves = CommonSelves::default();
-    let mut frame = Frame::new(Arc::clone(&commands), None);
+    let mut frame = Frame::new(Arc::clone(&commands), FrameSource::Synthetic);
     for (value, target) in [(1, 1), (2, 2), (1, 1), (7, 1)] {
         world.variables.globals.insert(1, value);
         let scope = Scope {
@@ -1277,7 +1277,7 @@ fn a_dynamic_label_anywhere_in_the_list_keeps_every_jump_uncached() {
     ]));
     let mut world = EventWorld::default();
     let mut selves = CommonSelves::default();
-    let mut frame = Frame::new(Arc::clone(&commands), None);
+    let mut frame = Frame::new(Arc::clone(&commands), FrameSource::Synthetic);
     // The command after the label that is found.
     for (value, target) in [(1, 1), (2, 2), (1, 1)] {
         world.variables.globals.insert(1, value);

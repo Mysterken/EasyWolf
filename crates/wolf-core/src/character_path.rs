@@ -378,6 +378,12 @@ fn tile_of((x, y): (i32, i32)) -> (i32, i32) {
     (x.div_euclid(2), y.div_euclid(2))
 }
 
+crate::savestate::codec::persist_struct!(Plan {
+    options,
+    goal,
+    waypoints
+});
+
 #[cfg(test)]
 mod tests {
     use super::*;

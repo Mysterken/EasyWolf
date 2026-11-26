@@ -1250,6 +1250,8 @@ fn row_mut<'a>(
     data.get_mut(index)
 }
 
+crate::savestate::codec::persist_struct!(DynamicTypes { types });
+
 #[cfg(test)]
 mod tests {
     use super::*;

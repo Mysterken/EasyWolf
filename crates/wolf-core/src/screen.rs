@@ -982,6 +982,49 @@ fn low16(value: i32) -> i16 {
     i16::from_le_bytes([low, high])
 }
 
+crate::savestate::codec::persist_struct!(ScreenTone {
+    current,
+    target,
+    start,
+    remaining,
+    total,
+    flash_color,
+    flash_remaining,
+    flash_total
+});
+crate::savestate::codec::persist_struct!(MapZoom {
+    current,
+    from,
+    to,
+    remaining,
+    total
+});
+crate::savestate::codec::persist_struct!(ShakeAxis {
+    amplitude,
+    speed,
+    remaining,
+    offset,
+    direction
+});
+crate::savestate::codec::persist_struct!(ScreenShake {
+    horizontal,
+    vertical
+});
+crate::savestate::codec::persist_struct!(ScrollMotion {
+    from,
+    to,
+    frames,
+    done
+});
+crate::savestate::codec::persist_struct!(ScreenScroll {
+    offset,
+    space,
+    locked,
+    anchor,
+    motion,
+    placed
+});
+
 #[cfg(test)]
 mod tests {
     use super::*;

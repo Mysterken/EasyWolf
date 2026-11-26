@@ -1,0 +1,147 @@
+// crates/wolf-core/src/event/persist.rs
+//! The runner's part of a savestate ([`crate::savestate`]): its sections, in the order
+//! [`crate::savestate::tags`] lists them.
+
+use super::*;
+use crate::savestate::codec::{Persist, Reader, Writer, persist_struct};
+use crate::savestate::world as world_state;
+use crate::savestate::{FrameResolver, StateError, StateFile, read_section, tags};
+
+persist_struct!(KeyTracker {
+    previous,
+    held_frames,
+    directions,
+    repeat
+});
+
+impl EventRunner {
+    /// Writes the core's sections: the runner's state, its world's and `player`'s.
+    pub(crate) fn save_state_sections(&self, player: &Player, w: &mut Writer) {
+        // Kept, not saved: the host's settings (set from `Game.dat` at boot), and what the map's
+        // data rebuilds (the loop flags, the grid, the pages) or a tick refills (the scratch).
+        let Self {
+            interpreter,
+            world,
+            map_id,
+            actors,
+            parallel,
+            parallel_events,
+            hero,
+            follower_actors,
+            hero_full_hitbox: _,
+            character_settings: _,
+            step_unit: _,
+            frame_command_limit: _,
+            tile_size: _,
+            event_speed_table: _,
+            map_loop: _,
+            compat: _,
+            marks,
+            keys,
+            read_keys,
+            walk_key,
+            route_sounds,
+            grid: _,
+            pages: _,
+            scratch: _,
+        } = self;
+        w.section(tags::VARIABLES, |w| world_state::save_variables(world, w));
+        w.section(tags::DATABASES, |w| {
+            world_state::save_databases(&world.databases, w);
+        });
+        w.section(tags::CHARACTERS, |w| {
+            map_id.save(w);
+            player.save(w);
+            actors.save(w);
+            hero.save(w);
+            follower_actors.save(w);
+            marks.save(w);
+            route_sounds.save(w);
+            world_state::save_characters(world, w);
+        });
+        w.section(tags::INTERPRETERS, |w| {
+            interpreter.save(w);
+            parallel.save(w);
+            parallel_events.save(w);
+            world_state::save_queues(world, w);
+        });
+        w.section(tags::VISUALS, |w| world_state::save_visuals(world, w));
+        w.section(tags::AUDIO_INPUT, |w| {
+            keys.save(w);
+            read_keys.save(w);
+            walk_key.save(w);
+            world_state::save_audio_input(world, w);
+        });
+    }
+
+    /// Reads the core's sections of `file` into the runner and `player`; `events` are the
+    /// events of the state's map.
+    pub(crate) fn load_state_sections(
+        &mut self,
+        file: &StateFile<'_>,
+        player: &mut Player,
+        events: &[WolfMapEvent],
+        resolver: &mut dyn FrameResolver,
+    ) -> Result<(), StateError> {
+        read_section(file.required(tags::VARIABLES)?, None, |r| {
+            world_state::load_variables(&mut self.world, r)
+        })?;
+        read_section(file.required(tags::DATABASES)?, None, |r| {
+            world_state::load_databases(&mut self.world.databases, r)
+        })?;
+        read_section(file.required(tags::CHARACTERS)?, None, |r| {
+            self.load_characters(player, r)
+        })?;
+        read_section(file.required(tags::INTERPRETERS)?, Some(resolver), |r| {
+            self.load_interpreters(r)
+        })?;
+        read_section(file.required(tags::VISUALS)?, None, |r| {
+            world_state::load_visuals(&mut self.world, r)
+        })?;
+        read_section(file.required(tags::AUDIO_INPUT)?, None, |r| {
+            self.load_audio_input(r)
+        })?;
+        if self.actors.len() != events.len() {
+            return Err(StateError::Corrupt(
+                "the map's events differ from the state's",
+            ));
+        }
+        self.pages = MapEventPages::of_events(events);
+        self.world.map_event_names = events
+            .iter()
+            .map(|event| (event.id, event.name.as_str().to_owned()))
+            .collect();
+        self.refresh_map_loop();
+        Ok(())
+    }
+
+    fn load_characters(
+        &mut self,
+        player: &mut Player,
+        r: &mut Reader<'_>,
+    ) -> Result<(), StateError> {
+        self.map_id = r.load()?;
+        *player = r.load()?;
+        self.actors = r.load()?;
+        self.hero = r.load()?;
+        self.follower_actors = r.load()?;
+        self.marks = r.load()?;
+        self.route_sounds = r.load()?;
+        world_state::load_characters(&mut self.world, r)
+    }
+
+    fn load_interpreters(&mut self, r: &mut Reader<'_>) -> Result<(), StateError> {
+        self.interpreter = r.load()?;
+        self.parallel = r.load()?;
+        self.parallel_events = r.load()?;
+        self.parallel_events.rebind_shared_commands();
+        world_state::load_queues(&mut self.world, r)
+    }
+
+    fn load_audio_input(&mut self, r: &mut Reader<'_>) -> Result<(), StateError> {
+        self.keys = r.load()?;
+        self.read_keys = r.load()?;
+        self.walk_key = r.load()?;
+        world_state::load_audio_input(&mut self.world, r)
+    }
+}

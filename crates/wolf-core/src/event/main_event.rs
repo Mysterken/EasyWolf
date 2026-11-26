@@ -235,14 +235,21 @@ impl EventRunner {
         events: &[WolfMapEvent],
         map: &MapCollision<'_>,
     ) -> Option<InterpreterSignal> {
-        let commands = self
-            .active_page(event)
-            .map_or(&[][..], |page| &page.commands);
         let scope = EventScope {
             map_id: self.map_id,
             event_id: event.id,
         };
-        self.interpreter.start(scope, commands);
+        let page = self
+            .shown_page_index(event)
+            .and_then(|index| Some((index, event.pages.get(index)?)));
+        match page {
+            Some((index, page)) => self.interpreter.start_map_page(
+                scope,
+                Arc::new(CommandList::from(page.commands.as_slice())),
+                index,
+            ),
+            None => self.interpreter.start(scope, &[]),
+        }
         self.resume_main_event(control, player, events, map)
     }
 }

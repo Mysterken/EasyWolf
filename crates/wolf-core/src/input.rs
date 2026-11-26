@@ -911,6 +911,22 @@ impl Default for HeldFrames {
     }
 }
 
+crate::savestate::codec::persist_tuple!(KeyboardKeys(words));
+crate::savestate::codec::persist_struct!(HeldFrames {
+    confirm,
+    cancel,
+    sub,
+    directions,
+    keys,
+    pad_buttons
+});
+crate::savestate::codec::persist_struct!(DirectionState {
+    vertical,
+    horizontal,
+    four
+});
+crate::savestate::codec::persist_tuple!(DirectionRepeat(frames));
+
 #[cfg(test)]
 mod tests {
     use super::*;
