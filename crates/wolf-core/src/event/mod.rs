@@ -421,7 +421,7 @@ impl Default for EventRunner {
             parallel: ParallelCommonEvents::new(),
             parallel_events: ParallelMapEvents::new(),
             hero: EventActor::hero(),
-            follower_actors: std::array::from_fn(|_| EventActor::hero()),
+            follower_actors: std::array::from_fn(|_| EventActor::follower()),
             hero_full_hitbox: false,
             character_settings: CharacterSettings::default(),
             step_unit: StepUnit::Whole,
@@ -688,7 +688,7 @@ impl EventRunner {
         self.parallel_events = ParallelMapEvents::new();
         self.hero = EventActor::hero();
         self.sync_hero_pattern();
-        self.follower_actors = std::array::from_fn(|_| EventActor::hero());
+        self.follower_actors = std::array::from_fn(|_| EventActor::follower());
         self.actors.clear();
         self.marks.clear();
         self.keys = KeyTracker::NONE;

@@ -1536,6 +1536,44 @@ fn a_blocked_diagonal_slides_vertically_unless_that_was_the_last_step() {
     assert_eq!(call.target(), (2, 5));
 }
 
+/// `actor` at `(2, 6)` after starting a forced `Move up-left` route with
+/// the diagonal `(1, 5)` and the tile above `(2, 5)` walled, so only the
+/// left axis `(1, 6)` is open.
+fn after_blocked_up_left(mut actor: EventActor) -> EventActor {
+    let (m, t) = walled(&[(1, 5), (2, 5)]);
+    let tiles = MapCollision::new(&m, &t);
+    let mut context = context(&tiles, (8, 8));
+    context.settings.directions = 8;
+    actor.body.warp(2, 6);
+    let up_left = cmd(route::MOVE_FIRST + 6, &[]);
+    actor.start_forced_route(
+        forced(ROUTE_SKIP, vec![up_left]),
+        None,
+        &context,
+        &mut DetachedHost,
+    );
+    actor
+}
+
+#[test]
+fn the_hero_slides_along_an_open_axis_on_a_blocked_diagonal_move() {
+    let hero = after_blocked_up_left(EventActor::hero());
+    assert!(hero.diagonal_slide);
+    assert_eq!(
+        (hero.body.target_x, hero.body.target_y),
+        (1, 6),
+        "slid left"
+    );
+}
+
+#[test]
+fn a_map_event_does_not_slide_on_a_blocked_diagonal_move() {
+    let event = test_event(0, 2, 6, 0, Vec::new());
+    let actor = after_blocked_up_left(EventActor::new(&event));
+    assert!(!actor.diagonal_slide);
+    assert_eq!((actor.body.target_x, actor.body.target_y), (2, 6), "stays");
+}
+
 #[test]
 fn steps_record_the_last_direction() {
     let call = approach((2, 6), (3, 7), 8, ROUTE_SKIP, &[]);
