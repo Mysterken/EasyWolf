@@ -288,6 +288,69 @@ pub(super) fn flagged_operand(
     }
     (value >= FIRST_REFERENCE).then(|| operand(scope, value))
 }
+
+/// Range count of a variable operation: 0 without the range flag, else the
+/// first extra argument, `None` when it is out of range.
+fn variable_range_count(flags: i32, extra: &[i32]) -> Option<i32> {
+    if flags & VARIABLE_RANGE_FLAG == 0 {
+        return Some(0);
+    }
+    extra
+        .first()
+        .copied()
+        .filter(|n| (0..MAX_VARIABLE_RANGE).contains(n))
+}
+
+/// Decoded operators of one variable operation.
+struct VariableOps {
+    combine_op: i32,
+    assign_op: i32,
+    combine_known: bool,
+}
+
+impl VariableOps {
+    /// Real-number result; `xorps`: a combine past the table is 0.0.
+    fn real_result(
+        &self,
+        a: i32,
+        b: i32,
+        current: i32,
+        random: &mut dyn RandomSource,
+        compat: CompatProfile,
+    ) -> Option<i32> {
+        let value = if self.combine_known {
+            combine_real(self.combine_op, a, b, random)
+        } else {
+            Some(0.0)
+        };
+        value.and_then(|value| match self.assign_op {
+            ASSIGN_ANGLE if compat.real_angle_adds_full_turn => Some(angle_of_full_turn(a, b)),
+            ASSIGN_ANGLE => Some(angle_of(a, b)),
+            _ => assign_real(self.assign_op, current, value),
+        })
+    }
+
+    /// Integer result; past the table Game.exe reads an uninitialized slot,
+    /// `a` stands in for it.
+    fn int_result(
+        &self,
+        a: i32,
+        b: i32,
+        current: i32,
+        random: &mut dyn RandomSource,
+    ) -> Option<i32> {
+        let value = if self.combine_known {
+            combine(self.combine_op, a, b, random)
+        } else {
+            Some(a)
+        };
+        value.and_then(|value| match self.assign_op {
+            ASSIGN_ANGLE => Some(angle_of(a, b)),
+            _ => assign_variable(self.assign_op, current, value),
+        })
+    }
+}
+
 /// Command 121: `[dest, a, b, flags]`, confirmed in Game.exe and
 /// matched against the comments next to the Sample Game's 4,148 variable
 /// operations. Bits 12..16 of `flags` combine `a` and `b` ([`combine`]);
@@ -348,13 +411,8 @@ pub(super) fn apply_variable_operation(
     };
     // The editor pads the arguments with trailing zeroes; Game.exe reads the
     // count only when the range flag is set, and ignores the rest.
-    let count = if flags & VARIABLE_RANGE_FLAG != 0 {
-        match extra.first().copied() {
-            Some(n) if (0..MAX_VARIABLE_RANGE).contains(&n) => n,
-            _ => return false,
-        }
-    } else {
-        0
+    let Some(count) = variable_range_count(flags, extra) else {
+        return false;
     };
     if flags & !(0xFF00 | VARIABLE_RANGE_FLAG | KNOWN) != 0 {
         return false;
@@ -382,29 +440,15 @@ pub(super) fn apply_variable_operation(
             return false;
         };
         let current = scope.get_int(target);
+        let ops = VariableOps {
+            combine_op,
+            assign_op,
+            combine_known,
+        };
         let result = if has(REAL) {
-            // `xorps`: a combine past the table is 0.0.
-            let value = if combine_known {
-                combine_real(combine_op, a, b, random)
-            } else {
-                Some(0.0)
-            };
-            value.and_then(|value| match assign_op {
-                ASSIGN_ANGLE if compat.real_angle_adds_full_turn => Some(angle_of_full_turn(a, b)),
-                ASSIGN_ANGLE => Some(angle_of(a, b)),
-                _ => assign_real(assign_op, current, value),
-            })
+            ops.real_result(a, b, current, random, compat)
         } else {
-            // Past the table Game.exe reads an uninitialized slot; `a` stands in for it.
-            let value = if combine_known {
-                combine(combine_op, a, b, random)
-            } else {
-                Some(a)
-            };
-            value.and_then(|value| match assign_op {
-                ASSIGN_ANGLE => Some(angle_of(a, b)),
-                _ => assign_variable(assign_op, current, value),
-            })
+            ops.int_result(a, b, current, random)
         };
         if assign_op == ASSIGN_SQRT && !compat.variable_bit_operators_and_sqrt {
             // Past the assignment table before Ver 3.50: nothing is written.

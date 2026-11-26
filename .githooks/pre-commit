@@ -45,10 +45,17 @@ if [ -n "$FOUND_BAD_FILES" ]; then
     exit 1
 fi
 
-# 3. Fast architectural boundary linting (< 0.05s)
+# 3. Fast architectural boundary & complexity linting
 if [ -f "tools/lint_boundaries.py" ]; then
     if ! python3 tools/lint_boundaries.py; then
         echo "ERROR [pre-commit hook]: tools/lint_boundaries.py failed! Fix architectural boundary errors before committing." >&2
+        exit 1
+    fi
+fi
+
+if [ -f "tools/lint_complexity.py" ] && git diff --cached --name-only --diff-filter=ACM | grep -q '\.rs$'; then
+    if ! python3 tools/lint_complexity.py; then
+        echo "ERROR [pre-commit hook]: tools/lint_complexity.py failed! Refactor or split complex functions before committing." >&2
         exit 1
     fi
 fi
