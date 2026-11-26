@@ -405,14 +405,7 @@ impl EventRunner {
     /// The visible screen's size in pixels (system variables 116 / 117, the
     /// default while a game has set none).
     pub(super) fn screen_size(&self) -> (i32, i32) {
-        let system = |n: u32, default: i32| match self.world.variables.system_var(n) {
-            value if value > 0 => value,
-            _ => default,
-        };
-        (
-            system(SYSTEM_SCREEN_WIDTH, DEFAULT_SCREEN.0),
-            system(SYSTEM_SCREEN_HEIGHT, DEFAULT_SCREEN.1),
-        )
+        self.world.variables.screen_size()
     }
 
     /// The camera's top-left corner on the map, in pixels: the screen

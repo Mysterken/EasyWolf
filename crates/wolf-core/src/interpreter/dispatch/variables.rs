@@ -48,6 +48,12 @@ pub(super) fn step_variables_and_db(
 fn variables_and_db(cx: &mut Cmd<'_>, world: &mut EventWorld) -> bool {
     let command = cx.command;
     split_world!(world, cx => scope, map_info, strings, character_changes);
+    // Commands 255 and 257 (`TempDB`) came with Ver 3.50: older data's are unknown commands.
+    if matches!(command.command_type, OPCODE_DB_QUERY | OPCODE_DB_TEMP_EDIT)
+        && !map_info.compat.string_cut_regex_and_temp_db_enabled
+    {
+        return false;
+    }
     match command.command_type {
         OPCODE_VARIABLE => {
             let done = apply_variable_operation(command, &mut scope, cx.random, map_info.compat);
@@ -101,6 +107,10 @@ fn string_operation(cx: &mut Cmd<'_>, event: &RunningEvent, world: &mut EventWor
         this_event: Some(event.scope.event_id).filter(|&id| id != NO_MAP_EVENT),
         pictures,
     };
+    // An operation the data's era does not know changes nothing.
+    if !string_operation_in_era(command, map_info.compat) {
+        return false;
+    }
     charge_commands(cx.executed, scope.vars, string_operation_cost(command));
     apply_string_operation(command, &mut scope, &sources)
 }

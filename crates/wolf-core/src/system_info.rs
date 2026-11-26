@@ -998,17 +998,28 @@ impl SystemInfo {
         u8::try_from(ticks.max(1)).unwrap_or(u8::MAX)
     }
 
+    /// What system variable 116 or 117 reads for the screen side `side`: the side, or 0 for
+    /// data older than Ver 2.22 ([`CompatProfile::screen_size_sysvars_enabled`]).
+    const fn screen_sysvar(&self, side: i32) -> i32 {
+        if self.compat.screen_size_sysvars_enabled {
+            side
+        } else {
+            0
+        }
+    }
+
     /// Writes the values into `vars`' system variables 111..=119 (113 is
-    /// unused and reads 0), 155, 156, 158 and 159, then 84, the master
-    /// volumes 100..=102, the key config 52..=57 and the scaling mode 140.
+    /// unused and reads 0; 116 / 117 read 0 before Ver 2.22 while
+    /// [`VariableStore::screen`] keeps the real size), 155, 156, 158 and 159, then 84, the
+    /// master volumes 100..=102, the key config 52..=57 and the scaling mode 140.
     pub fn apply(&self, vars: &mut VariableStore) {
         let values = [
             (SYSTEM_WINDOW_ACTIVE, i32::from(self.window_active)),
             (112, i32::from(self.test_play)),
             (114, self.sys_114()),
             (115, self.game_exe_version),
-            (SYSTEM_SCREEN_WIDTH, self.screen_width),
-            (SYSTEM_SCREEN_HEIGHT, self.screen_height),
+            (SYSTEM_SCREEN_WIDTH, self.screen_sysvar(self.screen_width)),
+            (SYSTEM_SCREEN_HEIGHT, self.screen_sysvar(self.screen_height)),
             (SYSTEM_TILE_SIZE, self.tile_size),
             (119, self.resolution_multiplier),
             (
@@ -1022,6 +1033,7 @@ impl SystemInfo {
         for (n, value) in values {
             vars.system.insert(n, value);
         }
+        vars.screen = Some((self.screen_width, self.screen_height));
         let mode = match self.tile_size {
             16 => 0,
             32 => 1,

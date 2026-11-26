@@ -127,6 +127,47 @@ fn every_gate_flips_exactly_at_its_threshold() {
     assert!(at(350).string_condition_extended_operators);
     assert!(!at(372).real_angle_adds_full_turn);
     assert!(at(373).real_angle_adds_full_turn);
+    assert!(!at(221).screen_size_sysvars_enabled);
+    assert!(at(222).screen_size_sysvars_enabled);
+    assert!(!at(349).string_cut_regex_and_temp_db_enabled);
+    assert!(at(350).string_cut_regex_and_temp_db_enabled);
+    assert!(!at(366).regex_extract_one_enabled);
+    assert!(at(367).regex_extract_one_enabled);
+}
+
+#[test]
+fn the_picture_info_table_grows_with_each_era() {
+    let max = |version| {
+        CompatProfile::from_adjusted_version(version, V230_GAME_DAT_FOOTER).picture_info_max_field
+    };
+    assert_eq!((max(210), max(224), max(225)), (20, 20, 20));
+    assert_eq!((max(226), max(299)), (22, 22));
+    assert_eq!((max(300), max(346), max(349)), (24, 24, 24));
+    assert_eq!((max(350), max(369)), (35, 35));
+    assert_eq!(CompatProfile::latest().picture_info_max_field, 35);
+}
+
+#[test]
+fn screen_size_variables_read_0_before_ver_2_22_but_the_engine_keeps_the_screen() {
+    use crate::system_info::{SYSTEM_SCREEN_HEIGHT, SYSTEM_SCREEN_WIDTH};
+    use crate::variables::VariableStore;
+    let read = |version: i32| {
+        let info = SystemInfo {
+            screen_width: 640,
+            screen_height: 480,
+            compat: CompatProfile::from_adjusted_version(version, V230_GAME_DAT_FOOTER),
+            ..SystemInfo::default()
+        };
+        let mut vars = VariableStore::new();
+        info.apply(&mut vars);
+        (
+            vars.system_var(SYSTEM_SCREEN_WIDTH),
+            vars.system_var(SYSTEM_SCREEN_HEIGHT),
+            vars.screen_size(),
+        )
+    };
+    assert_eq!(read(210), (0, 0, (640, 480)));
+    assert_eq!(read(222), (640, 480, (640, 480)));
 }
 
 #[test]

@@ -29,7 +29,14 @@ impl Pictures {
                 }
             }
             PictureAction::Move(change) => self.move_range(lo, hi, &change, metrics),
-            PictureAction::Erase { duration } => self.erase_range(lo, hi, duration),
+            // Game.exe's erase tests `start <= id && id <= end` as given: a descending range
+            // erases nothing.
+            PictureAction::Erase { duration } => {
+                let (start, end) = command.ids;
+                if start <= end {
+                    self.erase_range(start, end, duration);
+                }
+            }
             PictureAction::Effect(effect) => self.apply_effect_range(lo, hi, effect),
             PictureAction::ResetDelay => self.reset_delay_range(lo, hi),
         }
@@ -237,6 +244,7 @@ impl Pictures {
                     motion: None,
                     erasing: false,
                     typing: None,
+                    ticked_since_show: false,
                     shown_at: revived.map_or(self.next_shown, |(_, _, at)| at),
                 };
                 if revived.is_none() {
@@ -247,6 +255,7 @@ impl Pictures {
             }
         };
         picture.typing = self.typing_for(&source);
+        picture.ticked_since_show = false;
         picture.source = source;
         picture.link_to_scroll = change.link_to_scroll;
         picture.nearest_scaling = self.next_picture_nearest;

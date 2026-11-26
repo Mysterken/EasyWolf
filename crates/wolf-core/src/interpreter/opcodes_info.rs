@@ -153,7 +153,9 @@ pub(super) fn info_value(
                     sources.note(BehaviorAnomaly::UnresolvedTarget);
                     Some(-1)
                 }
-                // The followers are not kept on the map: they read as absent.
+                // Field 10 reads the character's own ID, a follower's -3..=-7 included.
+                CharacterLookup::Follower if field == CHARACTER_ID_FIELD => Some(id),
+                // The followers are not kept on the map: their other fields read as absent.
                 CharacterLookup::Follower => {
                     sources.note(BehaviorAnomaly::UnresolvedTarget);
                     Some(-1)
@@ -210,10 +212,7 @@ pub(super) fn info_value(
         (4, &[id, field, ..]) => {
             let id = scope.get_int(id);
             if field == MOUSE_OVER_FIELD {
-                let screen = (
-                    scope.get_int(SCREEN_WIDTH_REF),
-                    scope.get_int(SCREEN_HEIGHT_REF),
-                );
+                let screen = scope.vars.known_screen_size();
                 let camera = sources.screen.camera;
                 if sources
                     .pictures
@@ -295,11 +294,11 @@ pub(super) fn system_info(field: i32, scope: &Scope<'_>, sources: &InfoSources<'
         system_field::MOUSE_EVENT => Some(event_under_mouse(sources)),
         system_field::MOUSE_X => Some(mouse_in_screen(
             sources.mouse.x,
-            scope.get_int(SCREEN_WIDTH_REF),
+            scope.vars.known_screen_size().0,
         )),
         system_field::MOUSE_Y => Some(mouse_in_screen(
             sources.mouse.y,
-            scope.get_int(SCREEN_HEIGHT_REF),
+            scope.vars.known_screen_size().1,
         )),
         system_field::MOUSE_INSIDE => Some(i32::from(sources.mouse.inside)),
         // The other cases of the table (0..=35) and the
@@ -308,14 +307,11 @@ pub(super) fn system_info(field: i32, scope: &Scope<'_>, sources: &InfoSources<'
     }
 }
 
+/// Command 124 source 1 field 10: the character's ID.
+const CHARACTER_ID_FIELD: i32 = 10;
+
 /// Command 124 source 4 field 8: whether the mouse is over the picture.
 const MOUSE_OVER_FIELD: i32 = 8;
-
-/// The variable holding the screen width.
-pub(super) const SCREEN_WIDTH_REF: i32 = SYSTEM_VARIABLE_REF + SYSTEM_SCREEN_WIDTH.cast_signed();
-
-/// The variable holding the screen height.
-pub(super) const SCREEN_HEIGHT_REF: i32 = SYSTEM_VARIABLE_REF + SYSTEM_SCREEN_HEIGHT.cast_signed();
 
 /// The variable holding the mouse's X position.
 pub(super) const MOUSE_X_REF: i32 = SYSTEM_VARIABLE_REF + SYSTEM_MOUSE_X.cast_signed();

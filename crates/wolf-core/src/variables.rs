@@ -507,6 +507,9 @@ fn key_config_group(
     }
 }
 
+/// The screen of a game whose screen size was never set ([`VariableStore::screen_size`]).
+pub const DEFAULT_SCREEN: (i32, i32) = (320, 240);
+
 /// Every variable table. Unset entries read as 0 (numbers) or `""`
 /// (strings), but for two system variables ([`VariableStore::system_var`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -553,6 +556,11 @@ pub struct VariableStore {
     /// The map and screen the camera variables clamp and wrap by, set by the
     /// runner.
     pub camera_space: CameraSpace,
+    /// The game's screen in pixels as the engine uses it, set by
+    /// [`crate::SystemInfo::apply`] whatever system variables 116 / 117 read (0 before Ver
+    /// 2.22, [`crate::compat::CompatProfile::screen_size_sysvars_enabled`]); `None` falls back
+    /// to them ([`Self::screen_size`]).
+    pub screen: Option<(i32, i32)>,
     /// Writes to variables 104 / 105, oldest first, taken by the runner.
     camera_writes: Vec<CameraWrite>,
     /// The game's one generator: the random references (`8_000_000 + x`)
@@ -569,6 +577,28 @@ impl VariableStore {
     /// Creates a store with every variable at its boot default.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The visible screen's size in pixels: [`Self::known_screen_size`], each side that is not
+    /// positive taken from [`DEFAULT_SCREEN`].
+    pub fn screen_size(&self) -> (i32, i32) {
+        let (width, height) = self.known_screen_size();
+        (
+            if width > 0 { width } else { DEFAULT_SCREEN.0 },
+            if height > 0 { height } else { DEFAULT_SCREEN.1 },
+        )
+    }
+
+    /// The screen's size in pixels as set: [`Self::screen`] when both sides are positive, else
+    /// system variables 116 / 117 as they read (0 when never set).
+    pub fn known_screen_size(&self) -> (i32, i32) {
+        if let Some(size) = self.screen.filter(|&(w, h)| w > 0 && h > 0) {
+            return size;
+        }
+        (
+            self.system_var(crate::system_info::SYSTEM_SCREEN_WIDTH),
+            self.system_var(crate::system_info::SYSTEM_SCREEN_HEIGHT),
+        )
     }
 
     /// The game's generator. Clone it with [`SharedRandom::share`] to roll

@@ -82,6 +82,10 @@ Instead of checking raw `adjusted_version` integers inside event, picture, pathf
 | `variable_bit_operators_and_sqrt` | `adjusted_version >= 350` | Command `121` supports combine operators `7..=9` (`\|`, `^`, `<<`) and assignment `12` (`sqrt`); below `350`, `assign 12` leaves `dest` unchanged and `REAL` combines past `6` evaluate to `0.0`. |
 | `string_condition_extended_operators` | `adjusted_version >= 350` | Command `112` supports operators `4..=6` (`!contains`, `ends_with`, `regex`); below `350`, they evaluate `false`. |
 | `real_angle_adds_full_turn` | `adjusted_version >= 373` | Command `121` `REAL` (`0x02`) mode `assign 9` (`atan2`) truncates `θ + 3600` before `% 3600`; below `373` (and in integer mode across all eras), it computes `(3600 - trunc(-θ)) % 3600`. |
+| `screen_size_sysvars_enabled` | `adjusted_version >= 222` | System variables `116` / `117` read the screen's width and height; below `222`, they read `0` (while internal layout/hover continues using the real screen size). |
+| `string_cut_regex_and_temp_db_enabled` | `adjusted_version >= 350` | Command `122` supports `0x40300` (*Cut Source Up To*), `0x40400` (*Regex Replace*), and `0x40500` (*Regex Extract*), and commands `255` / `257` (*TempDB*) execute; below `350`, they are no-ops. |
+| `regex_extract_one_enabled` | `adjusted_version >= 367` | Command `122` supports `0x40600` (*Regex Extract (Single Entry)*); below `367`, it leaves the destination unchanged. |
+| `picture_info_max_field` | `20` (`< 226`), `22` (`< 300`), `24` (`< 350`), `35` (`>= 350`) | Highest command `124` picture info field answered (`0..=max_field`); fields above it (up to `35`) read `-1`. |
 | `find_path_defaults_to_map_loop` | `adjusted_version >= 373` | `FIND_PATH_DIR` follows the map's wrap-around setting when no explicit loop key is given. |
 | `shift_v2_tile_passability_slots` | `adjusted_version < 230` | Command `240` shifts variable tile slots `>= 16` past the expanded autotile block. |
 | `choice_margins_enabled` | `adjusted_version >= 230 && footer != 0xC2` | Choice window applies margins (`SysVar 26` / `27`) instead of legacy tile sizing. |

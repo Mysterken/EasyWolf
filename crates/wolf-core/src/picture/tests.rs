@@ -640,9 +640,13 @@ fn ranges_and_delays() {
     for id in [10, 11, 12, 20] {
         pictures.apply(show(id, id, 0));
     }
+    // Game.exe's erase does not swap a descending range: it erases nothing.
     pictures.apply(erase((12, 10), 0));
     let ids: Vec<i32> = pictures.iter().map(|(id, _)| id).collect();
-    assert_eq!(ids, [20], "ranges include both ends, in either order");
+    assert_eq!(ids, [10, 11, 12, 20], "a descending erase range is empty");
+    pictures.apply(erase((10, 12), 0));
+    let ids: Vec<i32> = pictures.iter().map(|(id, _)| id).collect();
+    assert_eq!(ids, [20], "ranges include both ends");
     // A delayed erase waits its ticks; reset delay cancels it.
     let mut delayed = erase((20, 20), 0);
     delayed.delay = 2;
@@ -1060,10 +1064,16 @@ fn info_sizes_cells_and_text_unscaled_and_windows_by_their_target_zoom() {
     assert_eq!(size(2), (Some(0), Some(0)), "image not measured");
     // Two lines, the widest 4 characters.
     assert_eq!(size(3), (Some(32), Some(16)));
-    // "String Display Done?": -1 unless a string picture, whose
-    // gradual display is not modelled: always done.
-    let done = |id| info(&pictures, id, picture_field::STRING_DONE);
-    assert_eq!((done(1), done(3), done(4)), (Some(-1), Some(1), Some(-1)));
+    // "String Display Done?": -1 unless a string picture, which is not done on the frame of
+    // its show (nothing typed before the first tick).
+    let done = |pictures: &Pictures, id| info(pictures, id, picture_field::STRING_DONE);
+    assert_eq!(
+        (done(&pictures, 1), done(&pictures, 3), done(&pictures, 4)),
+        (Some(-1), Some(0), Some(-1))
+    );
+    let mut ticked = pictures.clone();
+    ticked.tick();
+    assert_eq!(done(&ticked, 3), Some(1));
     // 120 x 200 % and 33 x 50 %, truncated.
     assert_eq!(size(4), (Some(240), Some(16)));
     // No host to measure with: 0, not an unanswered read.
@@ -2298,11 +2308,83 @@ fn a_text_picture_types_at_the_speed_it_was_shown_with() {
     pictures.tick();
     assert_eq!(typed_chars(&pictures, 1), Some(3));
     assert_eq!(info(&pictures, 1, picture_field::STRING_DONE), Some(1));
-    // A picture shown at the boot speed is all there at once.
+    // A picture shown at the boot speed is all there at once, but reads done only from the
+    // first tick after its show.
     pictures.set_text_typewriter(typing_at(1_000_000));
     pictures.apply(show_text(2, "ABC"));
     assert_eq!(typed_chars(&pictures, 2), None);
+    assert_eq!(info(&pictures, 2, picture_field::STRING_DONE), Some(0));
+    pictures.tick();
     assert_eq!(info(&pictures, 2, picture_field::STRING_DONE), Some(1));
+}
+
+#[test]
+fn an_instant_text_picture_reads_not_done_on_the_frame_of_its_show() {
+    let mut pictures = Pictures::default();
+    // The boot speed (system variable 11 at 1,000,000): no typewriter at all.
+    pictures.apply(show_text(1, "ABC"));
+    assert_eq!(info(&pictures, 1, picture_field::STRING_DONE), Some(0));
+    pictures.tick();
+    assert_eq!(info(&pictures, 1, picture_field::STRING_DONE), Some(1));
+    // A show over the shown picture starts again from 0.
+    pictures.apply(show_text(1, "DEF"));
+    assert_eq!(info(&pictures, 1, picture_field::STRING_DONE), Some(0));
+    pictures.tick();
+    assert_eq!(info(&pictures, 1, picture_field::STRING_DONE), Some(1));
+}
+
+#[test]
+fn a_descending_erase_range_erases_nothing() {
+    let mut pictures = Pictures::default();
+    for id in [-6, 1, 2] {
+        pictures.apply(show_text(id, "A"));
+    }
+    let erase = |ids, duration| PictureCommand {
+        ids,
+        delay: 0,
+        action: PictureAction::Erase { duration },
+    };
+    pictures.apply(erase((2, -6), 0));
+    pictures.apply(erase((2, -6), 10));
+    pictures.tick();
+    assert!(pictures.get(1).is_some(), "start > end is not swapped");
+    assert_eq!(
+        info(&pictures, 1, picture_field::REMAINING_FRAMES),
+        Some(0),
+        "no fade"
+    );
+    pictures.apply(erase((-6, 2), 0));
+    assert!(pictures.get(-6).is_none() && pictures.get(1).is_none() && pictures.get(2).is_none());
+}
+
+#[test]
+fn an_older_era_reads_minus_one_past_its_last_picture_field() {
+    use picture_field::{MAX_DELAY, ORIGIN, VIDEO_DURATION, Z_ORDER};
+    let mut pictures = Pictures::default();
+    pictures.apply(show_text(1, "A"));
+    let read = |pictures: &Pictures, field| pictures.info(1, field, Some(&FixedMetrics), (0, 0));
+    // The latest era answers up to 35.
+    assert_eq!(read(&pictures, MAX_DELAY), Some(-1));
+    assert_eq!(read(&pictures, Z_ORDER), Some(0));
+    // Below 3.50: up to 24.
+    pictures.set_info_max_field(crate::compat::CompatProfile::v330().picture_info_max_field);
+    let origin = pictures.get(1).map(|p| p.anchor.origin_code());
+    assert_eq!(read(&pictures, ORIGIN), origin);
+    assert_eq!(read(&pictures, 25), Some(-1));
+    // Below 3.00: up to 22.
+    pictures.set_info_max_field(22);
+    assert_eq!(read(&pictures, VIDEO_DURATION), Some(0));
+    assert_eq!(read(&pictures, Z_ORDER), Some(-1));
+    // Below 2.26: up to 20.
+    pictures.set_info_max_field(crate::compat::CompatProfile::v224().picture_info_max_field);
+    assert_eq!(read(&pictures, 20), Some(-1), "no free transform");
+    assert_eq!(read(&pictures, VIDEO_DURATION), Some(-1));
+    assert_eq!(read(&pictures, picture_field::IN_USE), Some(1));
+    // Past 35 stays unanswered in every era.
+    assert_eq!(read(&pictures, 36), None);
+    // The latest again.
+    pictures.set_info_max_field(35);
+    assert_eq!(read(&pictures, Z_ORDER), Some(0));
 }
 
 #[test]

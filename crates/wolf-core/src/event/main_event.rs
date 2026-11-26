@@ -130,6 +130,9 @@ impl EventRunner {
         events: &[WolfMapEvent],
         map: &MapCollision<'_>,
     ) -> Option<InterpreterSignal> {
+        // Game.exe reports system variable 13 as 1 as soon as the main event runs: an event just
+        // started (an autorun's first frame included) already reads 1 from its first command.
+        self.publish_event_active(trigger_scope(self.map_id));
         // A loop of 201s must still end the tick: past the limit the rest queues as before.
         for _ in 0..MAX_COMMANDS_PER_RESUME {
             match self.interpreter.resume_to_route(control, &mut self.world) {

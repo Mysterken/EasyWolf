@@ -181,6 +181,9 @@ impl EventRunner {
             .set_hover_includes_far_edges(!self.compat.picture_hover_excludes_far_edges);
         self.world
             .pictures
+            .set_info_max_field(self.compat.picture_info_max_field);
+        self.world
+            .pictures
             .set_keep_erased_slots(!self.compat.erased_picture_reads_minus_one);
         grid
     }
