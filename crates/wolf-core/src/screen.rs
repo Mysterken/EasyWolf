@@ -228,19 +228,19 @@ impl Default for MapZoom {
 }
 
 impl MapZoom {
-    /// The state as the 11 `i32` of the map record: from x, to x, from y,
-    /// to y, from zoom, to zoom, total frames, frames left, then the
-    /// center x, center y and zoom shown. A neutral zoom is `[0, 0, 0, 0, 100, 100, 0, 0, 0, 0,
-    /// 100]`.
+    /// The state as the 11 `i32` of the map record, as Game.exe's zoom
+    /// setter writes them: to x, from x, to y, from y, to zoom, from zoom (each target at the
+    /// lower address), total frames, frames left, then the center x,
+    /// center y and zoom shown. A neutral zoom is `[0, 0, 0, 0, 100, 100, 0, 0, 0, 0, 100]`.
     pub fn to_raw_words(&self) -> [i32; 11] {
         let (from, to, now) = (self.from, self.to, self.current);
         [
-            from[0],
             to[0],
-            from[1],
+            from[0],
             to[1],
-            from[2],
+            from[1],
             to[2],
+            from[2],
             self.total,
             self.remaining,
             now[0],
@@ -252,12 +252,12 @@ impl MapZoom {
     /// The state the 11 words of [`Self::to_raw_words`] hold.
     pub fn from_raw_words(words: [i32; 11]) -> Self {
         let [
-            from_x,
             to_x,
-            from_y,
+            from_x,
             to_y,
-            from_zoom,
+            from_y,
             to_zoom,
+            from_zoom,
             total,
             remaining,
             x,
@@ -1375,7 +1375,7 @@ mod tests {
 
     #[test]
     fn zoom_words_follow_the_map_record_layout_and_round_trip() {
-        // `[from_x, to_x, from_y, to_y, from_zoom, to_zoom, total, remaining, x, y, zoom]`.
+        // `[to_x, from_x, to_y, from_y, to_zoom, from_zoom, total, remaining, x, y, zoom]`.
         assert_eq!(
             MapZoom::default().to_raw_words(),
             [0, 0, 0, 0, 100, 100, 0, 0, 0, 0, 100]
@@ -1389,7 +1389,7 @@ mod tests {
         zoom.tick();
         assert_eq!(
             zoom.to_raw_words(),
-            [160, 160, 120, 120, 100, 200, 10, 9, 160, 120, 110]
+            [160, 160, 120, 120, 200, 100, 10, 9, 160, 120, 110]
         );
         assert_eq!(MapZoom::from_raw_words(zoom.to_raw_words()), zoom);
         // A restored change goes on from where it stood.

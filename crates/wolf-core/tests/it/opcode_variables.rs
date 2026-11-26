@@ -5,7 +5,13 @@ use pretty_assertions::assert_eq;
 
 /// Runs one 121 command on `dest` = `initial` and returns `dest`.
 fn operate(initial: i32, a: i32, b: i32, flags: i32) -> i32 {
+    operate_at(wolf_core::CompatProfile::latest(), initial, a, b, flags)
+}
+
+/// [`operate`] for data of the era `compat`.
+fn operate_at(compat: wolf_core::CompatProfile, initial: i32, a: i32, b: i32, flags: i32) -> i32 {
     let mut vars = EventWorld::default();
+    vars.map_info.compat = compat;
     vars.variables.set_int(SCOPE, 1_100_000, initial);
     vars.variables.set_int(SCOPE, 2_000_001, 6);
     let mut interpreter = EventInterpreter::new();
@@ -57,13 +63,15 @@ fn variable_operators_cover_bits_and_division_by_zero() {
 
 #[test]
 fn variable_assignments_9_to_12_are_the_angle_functions() {
-    // 9: the angle of (dest, operand) in tenths of a degree, 0..3600.
-    assert_eq!(operate(1, 0, 0, 0x900), 0, "east");
-    assert_eq!(operate(0, 1, 0, 0x900), 900, "operand 1 above dest 0");
-    assert_eq!(operate(-1, 0, 0, 0x900), 1800, "west");
-    assert_eq!(operate(-1, -1, 0, 0x900), 2250, "(-1, -1)");
-    assert_eq!(operate(0, 0, 0, 0x900), 0, "the origin");
-    assert_eq!(operate(7, -1, 0, 0x900), 3519, "(7, -1)");
+    // 9: the angle of the raw operands (a, b) in tenths of a degree,
+    // 0..3600, whatever the combine operator and the destination.
+    assert_eq!(operate(99, 1, 0, 0x900), 0, "east");
+    assert_eq!(operate(99, 0, 1, 0x900), 900, "north");
+    assert_eq!(operate(99, -1, 0, 0x900), 1800, "west");
+    assert_eq!(operate(99, -1, -1, 0x900), 2250, "(-1, -1)");
+    assert_eq!(operate(99, 0, 0, 0x900), 0, "the origin");
+    assert_eq!(operate(99, 7, -1, 0x900), 3519, "(7, -1)");
+    assert_eq!(operate(99, 7, -1, 0x2900), 3519, "the product is dropped");
     // 10 / 11: sine and cosine of the operand, times 1,000, truncated.
     assert_eq!(operate(5, 0, 0, 0xA00), 0);
     assert_eq!(operate(5, 900, 0, 0xA00), 1000);
@@ -79,7 +87,7 @@ fn variable_assignments_9_to_12_are_the_angle_functions() {
     assert_eq!(operate(5, -4, 0, 0xC00), 0);
     // After the operands combine: sqrt(3 + 1).
     assert_eq!(operate(5, 3, 1, 0xC00), 2000);
-    // Real-number calculation takes the value truncated.
+    // Real numbers: the sine of 900 tenths.
     assert_eq!(operate(5, 900, 0, 0xA02), 1000);
     // Operator 15 (and above) of the second operation is the editor's
     // "none": the value is the first operand. Angle (9) then takes the
@@ -93,9 +101,9 @@ fn variable_assignments_9_to_12_are_the_angle_functions() {
     assert_eq!(operate(7, 42, 99, 0xF000), 42, "no second operation");
     assert_eq!(operate(7, 42, 99, 0xA000), 42, "any operator above 9");
     assert_eq!(operate(5, 4, 0, 0xC02), 2000);
-    // The other unary codes with the editor's "none" combine operator
-    // (`0xF`) take the first operand alone, and the destination is not
-    // an input either: Abs, sin, cos and the square root.
+    // The other unary codes with combine operator 15 (Game.exe reads an
+    // uninitialized slot in integers, which the editor never writes) take
+    // the first operand alone here: Abs, sin, cos and the square root.
     assert_eq!(operate(5, -7, 99, 0xF800), 7, "abs");
     assert_eq!(operate(5, 900, 99, 0xFA00), 1000, "sin 90 degrees");
     assert_eq!(operate(5, 0, 99, 0xFB00), 1000, "cos 0");
@@ -127,6 +135,91 @@ fn variable_flags_clamp_compute_real_numbers_and_read_literals() {
     assert_eq!(operate(0, 2_000_001, 0, 0x004), 2_000_001);
     assert_eq!(operate(0, 2, 2_000_001, 0x2000), 12);
     assert_eq!(operate(0, 2, 1_000_000, 0x2008), 2_000_000);
+}
+
+#[test]
+fn real_angle_adds_the_full_turn_before_truncating_from_ver_3_73() {
+    let at = |version| wolf_core::CompatProfile::from_adjusted_version(version, 0xC4);
+    // `atan2(-1, 300)` is -1.9 tenths: integers (every era) and real
+    // numbers before 3.73 give `3600 - trunc(1.9)`, real numbers from 3.73
+    // `trunc(3598.09)`.
+    assert_eq!(operate_at(at(373), 0, 300, -1, 0xF900), 3599, "integer");
+    assert_eq!(operate_at(at(372), 0, 300, -1, 0xF902), 3599, "real, 3.72");
+    assert_eq!(operate_at(at(373), 0, 300, -1, 0xF902), 3598, "real, 3.73");
+    // Just short of -1800 tenths.
+    let (a, b) = (-1_500_000_000, -1);
+    assert_eq!(operate_at(at(369), 0, a, b, 0xF902), 1801, "real, 3.69");
+    assert_eq!(operate_at(at(373), 0, a, b, 0xF902), 1800, "real, 3.73");
+    assert_eq!(operate_at(at(373), 0, a, b, 0xF900), 1801, "integer, 3.73");
+    // Positive angles agree in both formulas.
+    assert_eq!(operate_at(at(373), 0, 0, 1, 0x0902), 900);
+    assert_eq!(operate_at(at(372), 0, 0, 1, 0x0902), 900);
+}
+
+#[test]
+fn real_assignments_cover_the_whole_table() {
+    // 5: the integer remainder by the truncated value (not a float `%`).
+    assert_eq!(
+        operate(17, 5, 2, 0x3502),
+        1,
+        "17 % trunc(2.5), not 17 % 2.5"
+    );
+    assert_eq!(operate(17, 1, 2, 0x3502), 0, "17 % trunc(0.5): by 1");
+    // 6 / 7: at least / at most, compared in doubles.
+    assert_eq!(operate(2, 5, 2, 0x3602), 2, "max(2, 2.5) keeps 2");
+    assert_eq!(operate(2, 7, 2, 0x3602), 3, "max(2, 3.5) is 3");
+    assert_eq!(operate(3, 7, 2, 0x3702), 3, "min(3, 3.5) keeps 3");
+    assert_eq!(operate(3, 5, 2, 0x3702), 2, "min(3, 2.5) is 2");
+    assert_eq!(operate(3, -5, 2, 0x3702), -2, "min(3, -2.5) is -2");
+    // 8: the absolute value of the truncated value.
+    assert_eq!(operate(0, -7, 2, 0x3802), 3, "abs(-3.5)");
+    assert_eq!(operate(0, 7, 2, 0x3802), 3, "abs(3.5)");
+    // 10 / 11: on the value itself, not truncated first.
+    assert_eq!(operate(0, 1801, 2, 0x3A02), 999, "sin 90.05 degrees");
+    assert_eq!(operate(0, 1801, 2, 0x3A00), 1000, "integer: sin 90 degrees");
+    assert_eq!(operate(0, 1, 2, 0x3B02), 999, "cos 0.05 degrees");
+    assert_eq!(operate(0, 1, 2, 0x3B00), 1000, "integer: cos 0");
+    // 12: the square root of the value times 1,000; 0 below 0.
+    assert_eq!(operate(0, 9, 4, 0x3C02), 1500, "sqrt(2.25)");
+    assert_eq!(operate(0, -9, 4, 0x3C02), 0);
+}
+
+#[test]
+fn combine_operators_past_the_table_are_zero_in_real_numbers() {
+    // Combine 15 with an assignment other than the angle: Game.exe clears
+    // the real value (`xorps`); in integers we keep operand `a`.
+    assert_eq!(operate(5, 42, 99, 0xF002), 0, "real = 0.0");
+    assert_eq!(operate(5, 42, 99, 0xF102), 5, "real += 0.0");
+    assert_eq!(operate(5, 42, 99, 0xF000), 42, "integer");
+}
+
+#[test]
+fn ver_3_50_gates_the_bit_operators_and_the_square_root() {
+    let (v349, v350) = (
+        wolf_core::CompatProfile::from_adjusted_version(349, 0xC4),
+        wolf_core::CompatProfile::from_adjusted_version(350, 0xC4),
+    );
+    // Or, xor and shift (7..=9) came with 3.50; before it they are past
+    // the table: operand `a` in integers, 0.0 in real numbers.
+    for (op, value) in [(0x7000, 14), (0x8000, 6), (0x9000, 12 << 10)] {
+        assert_eq!(operate_at(v350, 0, 12, 10, op), value, "{op:#x} at 3.50");
+        assert_eq!(operate_at(v349, 0, 12, 10, op), 12, "{op:#x} before 3.50");
+        assert_eq!(operate_at(v349, 5, 12, 10, op | 0x02), 0, "{op:#x} real");
+    }
+    // Random (6) is still in the old table.
+    assert_eq!(operate_at(v349, 0, 4, 4, 0x6000), 4);
+    // The square root (12) came with 3.50; before it the destination is
+    // left as it is, and the command still runs.
+    assert_eq!(operate_at(v350, 5, 4, 0, 0xC00), 2000);
+    assert_eq!(operate_at(v349, 5, 4, 0, 0xC00), 5);
+    assert_eq!(operate_at(v349, 5, 4, 0, 0xC02), 5, "real");
+    assert_eq!(
+        operate_at(v349, 5_000_000, 4, 0, 0xC01),
+        5_000_000,
+        "not clamped"
+    );
+    // The angle reads the raw operands before 3.50 too.
+    assert_eq!(operate_at(v349, 5, 0, 1, 0xF900), 900);
 }
 
 #[test]
@@ -814,8 +907,32 @@ fn string_conditions_compare_with_each_operator() {
     assert!(test(3, "Wolf") && !test(3, "RPG"));
     assert!(test(4, "Editor") && !test(4, "RPG"));
     assert!(test(5, "RPG") && !test(5, "Wolf"));
-    // An empty literal is in every string (`find("")` is 0).
-    assert!(test(2, "") && test(3, "") && test(5, "") && !test(4, ""));
+    // Game.exe's search finds no empty needle (`find("")` is `npos`):
+    // contains, starts with and ends with fail, does not contain holds.
+    assert!(!test(2, "") && !test(3, "") && !test(5, "") && test(4, ""));
+    assert!(!test(0, "") && test(1, ""));
+}
+
+#[test]
+fn string_operators_4_to_6_never_hold_before_ver_3_50() {
+    // Ver 3.50 added "does not contain", "ends with" and the regular
+    // expression; before it they are past the table: false, and the
+    // branch takes its else case.
+    let test = |version: i32, op: i32, literal: &str| {
+        let branch = string_branch(0x11, &[(op << 28) | 3_000_000], &[literal]);
+        let mut world = with_s0("Wolf RPG");
+        world.map_info.compat = wolf_core::CompatProfile::from_adjusted_version(version, 0xC4);
+        messages_with(&branch, world)
+    };
+    for (op, literal) in [(4, "Editor"), (5, "RPG"), (6, "W.*")] {
+        assert_eq!(test(350, op, literal), ["yes"], "op {op} at 3.50");
+        assert_eq!(test(349, op, literal), ["no"], "op {op} before 3.50");
+    }
+    // An empty needle does not make operator 4 hold before 3.50 either.
+    assert_eq!(test(349, 4, ""), ["no"]);
+    assert_eq!(test(350, 4, ""), ["yes"]);
+    // Operators 0..=3 are the same in both eras.
+    assert_eq!(test(349, 3, "Wolf"), ["yes"]);
 }
 
 #[test]

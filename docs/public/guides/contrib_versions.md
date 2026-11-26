@@ -79,6 +79,9 @@ Instead of checking raw `adjusted_version` integers inside event, picture, pathf
 | `picture_move_preserves_link` | `adjusted_version >= 330` | Picture `Move` (`150`) preserves `link_to_scroll` and ignores bit `25`. |
 | `missing_name_reads_minus_one` | `adjusted_version >= 340` | Command `250` `-3` by-name reads write `-1` to numeric destinations when the target name is missing. |
 | `erased_picture_reads_minus_one` | `adjusted_version >= 340` | Command `124` Picture reads of a 0-frame-erased slot return `-1` (`IN_USE` always returns `0`); below `340`, retained erased slot fields remain readable. |
+| `variable_bit_operators_and_sqrt` | `adjusted_version >= 350` | Command `121` supports combine operators `7..=9` (`\|`, `^`, `<<`) and assignment `12` (`sqrt`); below `350`, `assign 12` leaves `dest` unchanged and `REAL` combines past `6` evaluate to `0.0`. |
+| `string_condition_extended_operators` | `adjusted_version >= 350` | Command `112` supports operators `4..=6` (`!contains`, `ends_with`, `regex`); below `350`, they evaluate `false`. |
+| `real_angle_adds_full_turn` | `adjusted_version >= 373` | Command `121` `REAL` (`0x02`) mode `assign 9` (`atan2`) truncates `θ + 3600` before `% 3600`; below `373` (and in integer mode across all eras), it computes `(3600 - trunc(-θ)) % 3600`. |
 | `find_path_defaults_to_map_loop` | `adjusted_version >= 373` | `FIND_PATH_DIR` follows the map's wrap-around setting when no explicit loop key is given. |
 | `shift_v2_tile_passability_slots` | `adjusted_version < 230` | Command `240` shifts variable tile slots `>= 16` past the expanded autotile block. |
 | `choice_margins_enabled` | `adjusted_version >= 230 && footer != 0xC2` | Choice window applies margins (`SysVar 26` / `27`) instead of legacy tile sizing. |

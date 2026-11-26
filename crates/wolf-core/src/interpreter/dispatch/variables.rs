@@ -13,11 +13,11 @@ pub(super) fn step_variables_and_db(
     let (command, at) = (cx.command, cx.at);
     match command.command_type {
         OPCODE_CONDITION | OPCODE_STRING_CONDITION => {
-            split_world!(world, cx => scope);
+            split_world!(world, cx => scope, map_info);
             let (target, known) = if command.command_type == OPCODE_CONDITION {
                 (evaluate_condition(command, &scope), true)
             } else {
-                let target = evaluate_string_condition(command, &scope);
+                let target = evaluate_string_condition(command, &scope, map_info.compat);
                 (target.flatten(), target.is_some())
             };
             if let Some(frame) = event.frames.last_mut() {
@@ -50,7 +50,7 @@ fn variables_and_db(cx: &mut Cmd<'_>, world: &mut EventWorld) -> bool {
     split_world!(world, cx => scope, map_info, strings, character_changes);
     match command.command_type {
         OPCODE_VARIABLE => {
-            let done = apply_variable_operation(command, &mut scope, cx.random);
+            let done = apply_variable_operation(command, &mut scope, cx.random, map_info.compat);
             sync_hero_info(map_info, scope.vars);
             done
         }
