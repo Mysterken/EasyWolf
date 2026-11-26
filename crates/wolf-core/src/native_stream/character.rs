@@ -224,7 +224,8 @@ impl MapRecord {
             *word = i32::from_le_bytes(*chunk);
         }
         let zoom = MapZoom::from_raw_words(words);
-        (words[5] >= 1 && words[10] >= 1).then_some(zoom)
+        // Words 4 and 10: the target zoom and the zoom shown.
+        (words[4] >= 1 && words[10] >= 1).then_some(zoom)
     }
 
     /// Puts `zoom` in the 11 words.

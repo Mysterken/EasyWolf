@@ -589,6 +589,10 @@ pub(super) fn choice_prompt(
 /// side is used as it is. The first condition that holds picks case
 /// `i + 1`; with none, the else case if flagged.
 ///
+/// Operators 4..=6 came with Ver 3.50
+/// ([`CompatProfile::string_condition_extended_operators`]): before it they
+/// are past Game.exe's table and never hold.
+///
 /// `None` (skipped) when a side does not name a string (how Game.exe reads
 /// a number as a string is not confirmed) or for an operator above 6.
 #[allow(
@@ -598,6 +602,7 @@ pub(super) fn choice_prompt(
 pub(super) fn evaluate_string_condition(
     command: &EventCommand,
     scope: &Scope<'_>,
+    compat: CompatProfile,
 ) -> Option<Option<CaseTarget>> {
     let args = &command.int_args;
     let header = args.first().copied()?;
@@ -616,7 +621,11 @@ pub(super) fn evaluate_string_condition(
         };
         let op = (descriptor >> 28) & 0x0F;
         let value = |name: &str, arg: &str| scope.value(name, arg);
-        let holds = if op == STRING_REGEX_MATCH {
+        let holds = if (STRING_FIRST_350_OPERATOR..=STRING_REGEX_MATCH).contains(&op)
+            && !compat.string_condition_extended_operators
+        {
+            false
+        } else if op == STRING_REGEX_MATCH {
             regex_matches(&left, &expand_regex_values(&right, value))
         } else {
             string_holds(op, &left, &encode_markers(&right, value))?
@@ -631,19 +640,24 @@ pub(super) fn evaluate_string_condition(
 /// String operator `op` of command 112 (jump table): `0`
 /// equal, `1` not equal, `2` `left` contains `right`, `3` starts with it, `4`
 /// does not contain it, `5` ends with it. Game.exe compares bytes (`find`
-/// on the Shift-JIS strings); this compares the decoded text. `None` for 6
-/// ([`regex_matches`]) and above.
+/// on the Shift-JIS strings); this compares the decoded text. Its search
+/// finds nothing for an empty `right` (it returns `npos` at once), so an
+/// empty `right` is not contained, started or ended with: `2`, `3` and `5`
+/// are false and `4` true. `None` for 6 ([`regex_matches`]) and above.
 pub(super) fn string_holds(op: i32, left: &str, right: &str) -> Option<bool> {
+    let searchable = !right.is_empty();
     Some(match op {
         0 => left == right,
         1 => left != right,
-        2 => left.contains(right),
-        3 => left.starts_with(right),
-        4 => !left.contains(right),
-        5 => left.ends_with(right),
+        2 => searchable && left.contains(right),
+        3 => searchable && left.starts_with(right),
+        4 => !searchable || !left.contains(right),
+        5 => searchable && left.ends_with(right),
         _ => return None,
     })
 }
+/// The first string operator of command 112 that Ver 3.50 added (does not contain).
+const STRING_FIRST_350_OPERATOR: i32 = 4;
 /// Operator 6 of command 112: the regular expression match.
 pub(super) const STRING_REGEX_MATCH: i32 = 6;
 /// Command 112's operator 6: whether all of `text` matches

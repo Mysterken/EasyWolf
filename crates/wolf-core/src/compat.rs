@@ -36,6 +36,17 @@ pub const MISSING_NAME_READ_VERSION: i32 = 340;
 /// 0-frame Erase emptied ([`CompatProfile::erased_picture_reads_minus_one`]).
 pub const ERASED_PICTURE_READS_MINUS_ONE_VERSION: i32 = 340;
 
+/// The adjusted version (Ver 3.50) from which command 121 knows the combine operators 7..=9
+/// (or, xor, shift) and assignment 12 (square root)
+/// ([`CompatProfile::variable_bit_operators_and_sqrt`]), and command 112 the string operators
+/// 4..=6 ([`CompatProfile::string_condition_extended_operators`]).
+pub const VER_350_OPERATORS_VERSION: i32 = 350;
+
+/// The adjusted version (Ver 3.73) from which command 121's real-number angle (assignment 9)
+/// truncates `θ + 3600` ([`CompatProfile::real_angle_adds_full_turn`]). Confirmed on 3.736; 3.691
+/// still has the integer formula, so the gate sits with [`FIND_PATH_LOOP_VERSION`].
+pub const REAL_ANGLE_FULL_TURN_VERSION: i32 = FIND_PATH_LOOP_VERSION;
+
 /// Which historical `Game.exe` behaviours a game's data expects.
 ///
 /// Most fields are `true` for the newer behaviour; the three that name a legacy quirk
@@ -87,6 +98,17 @@ pub struct CompatProfile {
     /// ([`ERASED_PICTURE_READS_MINUS_ONE_VERSION`]); below it the slot keeps its last geometry and
     /// the read returns it (the "in use" and mouse hover fields still read 0).
     pub erased_picture_reads_minus_one: bool,
+    /// Command 121 knows the combine operators 7..=9 (or, xor, shift) and assignment 12 (square
+    /// root) ([`VER_350_OPERATORS_VERSION`]). Below it a combine of 7..=9 is past the table (as
+    /// 15 is) and an assignment of 12 leaves the destination as it is.
+    pub variable_bit_operators_and_sqrt: bool,
+    /// Command 112 knows the string operators 4..=6 (does not contain, ends with, regular
+    /// expression) ([`VER_350_OPERATORS_VERSION`]); below it they never hold.
+    pub string_condition_extended_operators: bool,
+    /// Command 121's real-number angle (assignment 9) is `trunc(θ + 3600) % 3600` for `θ` the
+    /// angle in tenths of a degree ([`REAL_ANGLE_FULL_TURN_VERSION`]); below it, and for integers
+    /// in every era, it is `(3600 - trunc(-θ)) % 3600`, one tenth higher for most negative `θ`.
+    pub real_angle_adds_full_turn: bool,
 }
 
 impl CompatProfile {
@@ -112,6 +134,9 @@ impl CompatProfile {
             missing_name_reads_minus_one: adjusted_version >= MISSING_NAME_READ_VERSION,
             erased_picture_reads_minus_one: adjusted_version
                 >= ERASED_PICTURE_READS_MINUS_ONE_VERSION,
+            variable_bit_operators_and_sqrt: adjusted_version >= VER_350_OPERATORS_VERSION,
+            string_condition_extended_operators: adjusted_version >= VER_350_OPERATORS_VERSION,
+            real_angle_adds_full_turn: adjusted_version >= REAL_ANGLE_FULL_TURN_VERSION,
         }
     }
 

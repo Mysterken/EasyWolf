@@ -12,6 +12,13 @@ use super::*;
 pub(super) fn angle_of(x: i32, y: i32) -> i32 {
     (3600 - truncate(f64::from(y).atan2(f64::from(x)) / -ANGLE_PI * 1800.0)).rem_euclid(3600)
 }
+/// [`angle_of`] as command 121's real-number angle computes it from Ver 3.73
+/// ([`CompatProfile::real_angle_adds_full_turn`]): `trunc(t + 3600) % 3600` for
+/// `t = atan2(y, x) / π * 1800`, in `0..3600`. Truncating after the full turn is added drops a
+/// negative angle one tenth lower than [`angle_of`] does: `(300, -1)` is 3598, not 3599.
+pub(super) fn angle_of_full_turn(x: i32, y: i32) -> i32 {
+    truncate(f64::from(y).atan2(f64::from(x)) / ANGLE_PI * 1800.0 + 3600.0).rem_euclid(3600)
+}
 /// The angle functions of assignment codes 9..12 (Game.exe, jump
 /// tables), on the destination `current` and the
 /// operand `value`; `None` for other codes. Angles are in tenths of a
@@ -76,6 +83,14 @@ mod variable_flags {
     /// Every low-byte flag Game.exe reads.
     pub const KNOWN: i32 = 0x7F;
 }
+/// The last combine operator of command 121's table (shift); Ver 3.50 added 7..=9.
+const LAST_COMBINE_OPERATOR: i32 = 9;
+/// The last combine operator before Ver 3.50 (random).
+const LAST_COMBINE_OPERATOR_BEFORE_350: i32 = 6;
+/// Command 121's assignment code 9: the angle of the point `(a, b)`.
+const ASSIGN_ANGLE: i32 = 9;
+/// Command 121's assignment code 12: the square root (Ver 3.50).
+const ASSIGN_SQRT: i32 = 12;
 /// Integer results of 121 saturate to `±LIMIT` (Game.exe computes in 64
 /// bits and clamps every `+ - *`).
 pub(super) const VARIABLE_LIMIT: i64 = 2_000_000_000;
@@ -126,7 +141,8 @@ pub(super) fn combine(op: i32, a: i32, b: i32, random: &mut dyn RandomSource) ->
         8 => a ^ b,
         9 => shift(a, b),
         // Game.exe's table ends at 9: a larger operator (the editor writes 15
-        // for "no second operation") bypasses it and the value is `a`.
+        // for "no second operation") bypasses it; Game.exe then reads an
+        // uninitialized slot in integers, and `a` stands in for it.
         _ => a,
     })
 }
@@ -180,13 +196,27 @@ pub(super) fn assign_variable(op: i32, current: i32, value: i32) -> Option<i32> 
         _ => return angle_function(op, current, value),
     })
 }
-/// [`assign_variable`] in real numbers, truncated toward 0: `= += -= *= /= %=`
-/// (a `*=` by a factor that saturates multiplies by 1, a `/=` or `%=` by 0
-/// divides by 1, as Game.exe does); the angle functions 9..=12 take the value
-/// truncated, as their integer reads do (not confirmed for real numbers).
-/// `None` for the other codes (not decoded).
+/// [`assign_variable`] in real numbers (Game.exe's real-number assignment table), the value
+/// `value` a double, every result truncated toward 0 and saturated:
+///
+/// - `0..=4` `= += -= *= /=` in doubles (a `*=` by a factor that saturates multiplies by 1, a
+///   `/=` by 0 divides by 1);
+/// - `5` the integer remainder `current % trunc(value)` (`idiv`, a divisor of 0 acts as 1);
+/// - `6` / `7` at least / at most, compared in doubles: `trunc(value)` when it wins, else
+///   `current`;
+/// - `8` the absolute value: `trunc(value)`, negated for a negative `value`;
+/// - `10` / `11` the sine / cosine of the angle `value` (not truncated first), times 1,000;
+/// - `12` the square root of `value` times 1,000, 0 below 0.
+///
+/// `None` for the other codes. The angle (9) reads the raw operands instead of `value`
+/// ([`apply_variable_operation`]).
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "`wrapping_rem` panics only on a zero divisor, which `nonzero` rules out"
+)]
 pub(super) fn assign_real(op: i32, current: i32, value: f64) -> Option<i32> {
     let current_real = f64::from(current);
+    let radians = value * ANGLE_PI / 1800.0;
     Some(match op {
         0 => truncate(value),
         1 => truncate(current_real + value),
@@ -201,8 +231,17 @@ pub(super) fn assign_real(op: i32, current: i32, value: f64) -> Option<i32> {
         }
         4 => truncate(current_real / if value == 0.0 { 1.0 } else { value }),
         // The remainder keeps the dividend's sign; a divisor of 0 acts as 1.
-        5 => truncate(current_real % if value == 0.0 { 1.0 } else { value }),
-        9..=12 => return angle_function(op, current, truncate(value)),
+        5 => current.wrapping_rem(nonzero(truncate(value))),
+        6 if value > current_real => truncate(value),
+        7 if current_real > value => truncate(value),
+        6 | 7 => current,
+        // `truncate` saturates to ±2,000,000,000, so the negation fits.
+        8 if value < 0.0 => truncate(value).wrapping_neg(),
+        8 => truncate(value),
+        10 => truncate(radians.sin() * 1000.0),
+        11 => truncate(radians.cos() * 1000.0),
+        12 if value < 0.0 => 0,
+        12 => truncate(value.sqrt() * 1000.0),
         _ => return None,
     })
 }
@@ -278,17 +317,28 @@ pub(super) fn flagged_operand(
 /// Game.exe also keeps a precompiled fast path for plain operations that
 /// wraps instead of saturating; which commands take it is not confirmed.
 ///
-/// A combine operator above 9 is the editor's "no second operation" (it
-/// writes 15 for the unary assignments 8..12): the value is operand A, and
-/// Angle (9) then reads A and B as X and Y.
+/// The angle (assignment 9) always reads the raw operands as X = `a` and Y =
+/// `b`, whatever the combine operator (the editor writes 15, "no second
+/// operation", for it); the combine stage still runs first, so a random
+/// operator draws its roll. In real numbers it is [`angle_of_full_turn`]
+/// from Ver 3.73 ([`CompatProfile::real_angle_adds_full_turn`]), else
+/// [`angle_of`].
+///
+/// The combine table ends at 9 (at 6 before Ver 3.50,
+/// [`CompatProfile::variable_bit_operators_and_sqrt`]); for an operator past
+/// it Game.exe skips the stage. In real numbers the value is then 0.0 (the
+/// register is cleared); in integers Game.exe reads an uninitialized stack
+/// slot (undefined behaviour the editor never emits but for the angle), and
+/// we use operand `a`. Before Ver 3.50 the square root (12) is past the
+/// assignment table: the destination is left as it is.
 ///
 /// Skipped (false): bit 7 and bits above 16, the other-event `dest` form,
-/// real-number `%=` and the rest (the angle assignments 9..12 take the
-/// truncated value), and indirect references below 1,000,000.
+/// the assignment codes 13..=15, and indirect references below 1,000,000.
 pub(super) fn apply_variable_operation(
     command: &EventCommand,
     scope: &mut Scope<'_>,
     random: &mut dyn RandomSource,
+    compat: CompatProfile,
 ) -> bool {
     use variable_flags::{
         A_INDIRECT, A_LITERAL, B_INDIRECT, B_LITERAL, CLAMP, DEST_INDIRECT, KNOWN, REAL,
@@ -311,6 +361,12 @@ pub(super) fn apply_variable_operation(
     }
     let has = |flag: i32| flags & flag != 0;
     let (combine_op, assign_op) = ((flags >> 12) & 0x0F, (flags >> 8) & 0x0F);
+    let combine_known = combine_op
+        <= if compat.variable_bit_operators_and_sqrt {
+            LAST_COMBINE_OPERATOR
+        } else {
+            LAST_COMBINE_OPERATOR_BEFORE_350
+        };
     for offset in 0..=count {
         let mut target = dest.saturating_add(offset);
         if has(DEST_INDIRECT) {
@@ -326,17 +382,34 @@ pub(super) fn apply_variable_operation(
             return false;
         };
         let current = scope.get_int(target);
-        let result = if assign_op == 9 && combine_op > 9 {
-            // Angle with no second operation: `a` and `b` are X and Y, and
-            // the destination only receives the angle.
-            Some(angle_of(a, b))
-        } else if has(REAL) {
-            combine_real(combine_op, a, b, random)
-                .and_then(|value| assign_real(assign_op, current, value))
+        let result = if has(REAL) {
+            // `xorps`: a combine past the table is 0.0.
+            let value = if combine_known {
+                combine_real(combine_op, a, b, random)
+            } else {
+                Some(0.0)
+            };
+            value.and_then(|value| match assign_op {
+                ASSIGN_ANGLE if compat.real_angle_adds_full_turn => Some(angle_of_full_turn(a, b)),
+                ASSIGN_ANGLE => Some(angle_of(a, b)),
+                _ => assign_real(assign_op, current, value),
+            })
         } else {
-            combine(combine_op, a, b, random)
-                .and_then(|value| assign_variable(assign_op, current, value))
+            // Past the table Game.exe reads an uninitialized slot; `a` stands in for it.
+            let value = if combine_known {
+                combine(combine_op, a, b, random)
+            } else {
+                Some(a)
+            };
+            value.and_then(|value| match assign_op {
+                ASSIGN_ANGLE => Some(angle_of(a, b)),
+                _ => assign_variable(assign_op, current, value),
+            })
         };
+        if assign_op == ASSIGN_SQRT && !compat.variable_bit_operators_and_sqrt {
+            // Past the assignment table before Ver 3.50: nothing is written.
+            continue;
+        }
         let Some(mut result) = result else {
             return false;
         };

@@ -49,6 +49,9 @@ fn the_default_profile_is_the_latest_with_no_legacy_workaround() {
     assert!(latest.find_path_defaults_to_map_loop);
     assert!(latest.choice_margins_enabled);
     assert!(latest.choice_reads_key_input);
+    assert!(latest.variable_bit_operators_and_sqrt);
+    assert!(latest.string_condition_extended_operators);
+    assert!(latest.real_angle_adds_full_turn);
     assert!(!latest.shift_v2_tile_passability_slots);
     assert!(!latest.basic_keys_follow_key_input);
     assert!(!latest.message_showing_is_sampled);
@@ -92,6 +95,11 @@ fn the_v3_presets_open_the_gates_in_order() {
     assert!(v369.choice_reads_key_input);
     assert!(v369.erase_halts_move_route);
     assert!(!v369.find_path_defaults_to_map_loop);
+    assert!(v369.variable_bit_operators_and_sqrt);
+    assert!(v369.string_condition_extended_operators);
+    assert!(!v369.real_angle_adds_full_turn);
+    assert!(!v330.variable_bit_operators_and_sqrt);
+    assert!(!v330.string_condition_extended_operators);
 }
 
 #[test]
@@ -113,6 +121,12 @@ fn every_gate_flips_exactly_at_its_threshold() {
     assert!(at(369).erase_halts_move_route);
     assert!(!at(372).find_path_defaults_to_map_loop);
     assert!(at(373).find_path_defaults_to_map_loop);
+    assert!(!at(349).variable_bit_operators_and_sqrt);
+    assert!(at(350).variable_bit_operators_and_sqrt);
+    assert!(!at(349).string_condition_extended_operators);
+    assert!(at(350).string_condition_extended_operators);
+    assert!(!at(372).real_angle_adds_full_turn);
+    assert!(at(373).real_angle_adds_full_turn);
 }
 
 #[test]
