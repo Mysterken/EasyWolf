@@ -74,6 +74,17 @@ pub fn is_fast_forward_key(code: KeyCode) -> bool {
     matches!(code, KeyCode::F5 | KeyCode::Backquote)
 }
 
+/// Whether `code` is the developer pause key (`F6`), which stops the game's ticks and starts
+/// them again while the developer options are unlocked.
+pub fn is_debug_pause_key(code: KeyCode) -> bool {
+    code == KeyCode::F6
+}
+
+/// Whether `code` is the developer frame-step key (`.`), which runs one tick while paused.
+pub fn is_frame_step_key(code: KeyCode) -> bool {
+    code == KeyCode::Period
+}
+
 /// Whether `code` is a Ctrl key, which held walks through walls (no-clip).
 pub fn is_no_clip_key(code: KeyCode) -> bool {
     matches!(code, KeyCode::ControlLeft | KeyCode::ControlRight)
@@ -217,6 +228,12 @@ mod tests {
         assert!(is_no_clip_key(KeyCode::ControlRight));
         assert!(!is_no_clip_key(KeyCode::ShiftLeft));
         assert!(is_fast_forward_key(KeyCode::F5));
+        assert!(is_debug_pause_key(KeyCode::F6));
+        assert!(!is_debug_pause_key(KeyCode::F5));
+        assert!(is_frame_step_key(KeyCode::Period));
+        assert!(!is_frame_step_key(KeyCode::Comma));
+        assert_eq!(hud_key(KeyCode::F6), None, "F6 is no panel key");
+        assert_eq!(system_key(KeyCode::F6), None, "F6 is no system key");
         assert!(is_fast_forward_key(KeyCode::Backquote));
         assert!(!is_fast_forward_key(KeyCode::F4));
     }

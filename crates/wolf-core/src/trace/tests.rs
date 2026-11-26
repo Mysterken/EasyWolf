@@ -360,3 +360,14 @@ fn a_tick_carries_the_hero_the_events_and_the_wait() {
         }
     );
 }
+
+#[test]
+fn a_handle_shares_only_the_sink_it_was_cloned_from() {
+    let sink: Rc<RefCell<dyn TraceSink>> = Rc::new(RefCell::new(NoopTraceSink));
+    let handle = TraceHandle::new(sink.clone());
+    let other = TraceHandle::new(Rc::new(RefCell::new(NoopTraceSink)));
+    assert!(handle.shares(&handle.clone()));
+    assert!(handle.shares(&TraceHandle::new(sink)));
+    assert!(!handle.shares(&other));
+    assert!(!TraceHandle::off().shares(&TraceHandle::off()));
+}

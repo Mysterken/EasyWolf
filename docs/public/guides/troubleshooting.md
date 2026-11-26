@@ -232,7 +232,8 @@ When diagnosing any runtime issue, press the function hotkeys in `wolf-desktop` 
 - <kbd>F7</kbd>: Opens the **Pictures** tab (active picture slots, coordinates, opacity, and blend modes).
 - <kbd>F9</kbd>: Opens the **Variables** tab (inspect live system and user variables).
 - <kbd>Tab</kbd>: Cycles through Engine → Pictures → Variables → Audio → Events.
-- The **Copy** chip in the panel's header puts the open tab on the clipboard as plain text (the Variables tab copies every variable that is set, not just the page on screen). The **Report** chip copies one block for a bug report: version and platform, all tabs, the engine's recent faults and the last lines of the log, with your home folder hidden. Where the clipboard cannot be used the text is saved as `easywolf-hud.txt` or `easywolf-hud-report.txt` beside the log files (a download in the browser; the share sheet on Android).
+- <kbd>F6</kbd> / <kbd>.</kbd> *(Developer Mode)*: Pauses / resumes simulation (`[PAUSED]` in the window title) and steps exactly one frame per press while paused.
+- The **Copy** chip in the panel's header puts the open tab on the clipboard as plain text (the Variables tab copies every non-zero variable — `V`, `Sys`, `S`, map-event `Self[0..10]`, and active Common Event `C[0..100]` — not just the page on screen). The **Report** chip copies one block for a bug report: version and platform, compatibility profile and full call stack, all tabs, extended picture details, recent faults, the last 200 VM commands/variable writes (when Developer Mode is enabled), and the last lines of the log, with your home folder hidden. Where the clipboard cannot be used the text is saved as `easywolf-hud.txt` or `easywolf-hud-report.txt` beside the log files (a download in the browser; the share sheet on Android).
 - Enable verbose logging on the terminal:
   ```bash
   EASYWOLF_LOG=vm,var,xfer cargo run -p wolf-desktop -- path/to/game

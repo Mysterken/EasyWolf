@@ -371,4 +371,10 @@ pub struct HudView<'a> {
     pub warning_count: usize,
     /// The newest warnings, one line each, oldest first.
     pub recent_warnings: &'a [String],
+    /// The game's `Game.dat` facts (version, era marker) the report names; `None` when the host
+    /// has none.
+    pub system: Option<&'a wolf_core::SystemInfo>,
+    /// The newest recorded commands and variable writes, oldest first; empty while no recorder
+    /// is attached.
+    pub recent_trace: &'a [String],
 }

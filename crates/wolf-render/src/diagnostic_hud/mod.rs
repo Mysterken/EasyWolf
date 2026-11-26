@@ -27,6 +27,7 @@ mod content;
 use self::content::*;
 mod snapshot;
 pub use self::snapshot::*;
+mod report;
 
 /// The dimming shroud over the game behind the card.
 const BACKDROP: Color = Color::rgba(0, 0, 0, 140);

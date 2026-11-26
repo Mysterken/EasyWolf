@@ -24,7 +24,8 @@ use wolf_host::{
 use wolf_render::{HudKey, PacingHud};
 
 use crate::input_map::{
-    InputMap, SystemKey, hud_key, is_fast_forward_key, is_no_clip_key, system_key,
+    InputMap, SystemKey, hud_key, is_debug_pause_key, is_fast_forward_key, is_frame_step_key,
+    is_no_clip_key, system_key,
 };
 use crate::options::{PacingOptions, RendererChoice};
 use crate::pacing_session::{PacingSession, PresentTiming};
@@ -343,6 +344,10 @@ pub struct DesktopApp {
     no_clip_held: bool,
     /// A developer fast-forward key (`F5`, backquote) is held.
     fast_forward_held: bool,
+    /// The developer pause (`F6`): no tick runs but the ones [`Self::pending_frame_steps`] asks.
+    debug_paused: bool,
+    /// The single ticks the frame-step key (`.`) asked for while paused, not yet run.
+    pending_frame_steps: u32,
     /// The left button went down on the modal and has not come up: moves drag its sliders.
     modal_mouse: bool,
     /// The fingers whose touch began on the modal.
@@ -428,6 +433,8 @@ impl DesktopApp {
             store,
             no_clip_held: false,
             fast_forward_held: false,
+            debug_paused: false,
+            pending_frame_steps: 0,
             modal_mouse: false,
             modal_touches: Vec::new(),
             panel_mouse: None,
@@ -454,6 +461,9 @@ impl DesktopApp {
             self.fast_forward_held = event.state.is_pressed();
             return false;
         }
+        if self.debug_key(code, event.state.is_pressed(), event.repeat) {
+            return true;
+        }
         let Some(key) = hud_key(code) else {
             return false;
         };
@@ -469,6 +479,35 @@ impl DesktopApp {
             return key != HudKey::Close || self.host.hud.is_open();
         }
         self.host.hud_key(key)
+    }
+
+    /// The developer pause (`F6`) and frame-step (`.`) keys, while the developer options are
+    /// unlocked; true when the key was one of them, so the game must not see it. `F6` toggles
+    /// the pause once per press; `.` asks for one more tick while paused, and its typematic
+    /// repeat steps on while held. The panel open, `.` is left alone.
+    fn debug_key(&mut self, code: KeyCode, pressed: bool, repeat: bool) -> bool {
+        if !self.session.settings().developer_options {
+            return false;
+        }
+        if is_debug_pause_key(code) {
+            if pressed && !repeat {
+                self.debug_paused = !self.debug_paused;
+                if !self.debug_paused {
+                    self.pending_frame_steps = 0;
+                }
+                self.update_title();
+                self.request_redraw();
+            }
+            return true;
+        }
+        if is_frame_step_key(code) && self.debug_paused && !self.host.hud.is_open() {
+            if pressed {
+                self.pending_frame_steps = self.pending_frame_steps.saturating_add(1);
+                self.request_redraw();
+            }
+            return true;
+        }
+        false
     }
 
     /// Applies a player's function key: `F11` maximizes the game screen (a
@@ -604,7 +643,10 @@ impl DesktopApp {
     /// Puts the title the game has set (system string 60) on the window, else the game's own,
     /// when it differs from the one shown.
     fn update_title(&mut self) {
-        let wanted = self.host.title_bar().unwrap_or_else(|| self.title.clone());
+        let mut wanted = self.host.title_bar().unwrap_or_else(|| self.title.clone());
+        if self.debug_paused {
+            wanted.push_str(" [PAUSED]");
+        }
         if wanted != self.title_shown
             && let Some(presenter) = &self.presenter
         {
@@ -883,6 +925,19 @@ impl DesktopApp {
         }
     }
 
+    /// Whether the developer pause holds this frame's ticks back: paused with no frame step
+    /// asked for. A step asked for is taken here, so the frame runs it.
+    fn holds_debug_pause(&mut self) -> bool {
+        if !self.debug_paused {
+            return false;
+        }
+        if self.pending_frame_steps == 0 {
+            return true;
+        }
+        self.pending_frame_steps -= 1;
+        false
+    }
+
     /// Simulates `ticks` ticks with the input the window has seen so far; the first
     /// was scheduled for `first_due`.
     fn run_ticks(&mut self, ticks: u32, first_due: Instant) {
@@ -893,7 +948,7 @@ impl DesktopApp {
         }
         // The F1 panel holds the game still too (a cutscene video must not run out behind it), but
         // still serves its own presses, which is how a backdrop press closes it.
-        if self.host.hud.is_open() {
+        if self.host.hud.is_open() || self.holds_debug_pause() {
             self.session.sync_host(&mut self.host, self.no_clip_held);
             self.drain_hud_copy();
             return;
@@ -914,8 +969,13 @@ impl DesktopApp {
         self.host.input = wolf_host::gamepad::either(keys, self.pads.held());
         self.has_stepped = true;
         let began = Instant::now();
-        // The developer fast-forward runs several ticks for each one that is due.
-        let simulated = ticks.saturating_mul(self.session.tick_multiplier(self.fast_forward_held));
+        // The developer fast-forward runs several ticks for each one that is due; a frame step
+        // of the developer pause runs exactly one.
+        let simulated = if self.debug_paused {
+            1
+        } else {
+            ticks.saturating_mul(self.session.tick_multiplier(self.fast_forward_held))
+        };
         for _ in 0..simulated {
             self.host.step();
         }
@@ -1372,6 +1432,65 @@ mod tests {
         locked.app.fast_forward_held = true;
         locked.app.run_ticks(3, Instant::now());
         assert_eq!(locked.app.host.tick_count, 3, "developer options locked");
+    }
+
+    #[test]
+    fn f6_pauses_the_ticks_and_the_period_steps_exactly_one_while_paused() {
+        let mut unlocked = rig_with(
+            "debug-pause",
+            PlayerSettings {
+                developer_options: true,
+                fast_forward_speed: 4,
+                ..PlayerSettings::default()
+            },
+        );
+        let app = &mut unlocked.app;
+        app.run_ticks(1, Instant::now());
+        assert_eq!(app.host.tick_count, 1);
+        assert!(app.debug_key(KeyCode::F6, true, false), "F6 is taken");
+        assert!(
+            app.debug_key(KeyCode::F6, true, true),
+            "a repeat is taken but ignored"
+        );
+        assert!(app.debug_paused);
+        app.run_ticks(3, Instant::now());
+        assert_eq!(app.host.tick_count, 1, "paused: no tick");
+        assert!(app.debug_key(KeyCode::Period, true, false));
+        app.fast_forward_held = true;
+        app.run_ticks(3, Instant::now());
+        assert_eq!(
+            app.host.tick_count, 2,
+            "one step is one tick, fast-forward or not"
+        );
+        app.run_ticks(3, Instant::now());
+        assert_eq!(app.host.tick_count, 2, "the step was used up");
+        app.fast_forward_held = false;
+        // Held, the key's typematic repeat steps on.
+        assert!(app.debug_key(KeyCode::Period, true, true));
+        assert!(app.debug_key(KeyCode::Period, true, true));
+        app.run_ticks(1, Instant::now());
+        app.run_ticks(1, Instant::now());
+        app.run_ticks(1, Instant::now());
+        assert_eq!(app.host.tick_count, 4);
+        assert!(app.debug_key(KeyCode::Period, true, false));
+        assert!(app.debug_key(KeyCode::F6, true, false), "F6 resumes");
+        assert!(!app.debug_paused);
+        assert_eq!(
+            app.pending_frame_steps, 0,
+            "a resume drops the steps not taken"
+        );
+        assert!(
+            !app.debug_key(KeyCode::Period, true, false),
+            "unpaused, . is the game's"
+        );
+        app.run_ticks(2, Instant::now());
+        assert_eq!(app.host.tick_count, 6);
+        let mut locked = rig("debug-pause-locked");
+        assert!(
+            !locked.app.debug_key(KeyCode::F6, true, false),
+            "developer options locked"
+        );
+        assert!(!locked.app.debug_paused);
     }
 
     #[test]

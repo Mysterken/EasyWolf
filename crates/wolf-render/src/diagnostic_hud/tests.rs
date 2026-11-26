@@ -25,6 +25,8 @@ fn view<'a>(runner: &'a EventRunner, player: &'a Player) -> HudView<'a> {
         recent_faults: &[],
         warning_count: 0,
         recent_warnings: &[],
+        system: None,
+        recent_trace: &[],
     }
 }
 
@@ -1309,4 +1311,59 @@ fn the_report_lists_warnings_when_there_are_any() {
 fn a_wide_character_takes_two_columns_of_the_panel() {
     assert_eq!(display_columns("ab"), 2);
     assert_eq!(display_columns("\u{65e5}\u{672c}a"), 5);
+}
+
+#[test]
+fn the_report_adds_compat_picture_details_self_variables_and_the_trace() {
+    let mut runner = EventRunner::new();
+    show(&mut runner, 3, PictureSource::File("a.png".to_owned()));
+    runner.world.pictures.apply(PictureCommand {
+        ids: (3, 3),
+        delay: 0,
+        action: PictureAction::Effect(PictureEffect::Flash {
+            color: [200, 100, 100],
+            duration: 30,
+        }),
+    });
+    let event = crate::test_support::test_event(4, 3, 5, Vec::new());
+    runner
+        .actors
+        .push(wolf_core::actor::EventActor::new(&event));
+    let scope = EventScope {
+        map_id: runner.map_id,
+        event_id: 4,
+    };
+    assert!(runner.world.variables.set_int(scope, 1_100_002, 17));
+    let cself = runner.world.common_selves.get_mut(9);
+    cself.set_int(42, 5);
+    cself.set_string(6, "hi");
+    let player = Player::new(0, 0);
+    let info = wolf_core::SystemInfo {
+        footer_byte: 0xC4,
+        ..wolf_core::SystemInfo::default()
+    };
+    let trace = ["t=1 cmd ev=4 p=0 ce=- ip=0 op=121 args=[]".to_owned()];
+    let mut report_view = view(&runner, &player);
+    report_view.system = Some(&info);
+    report_view.recent_trace = &trace;
+    let report = DiagnosticHud::report_text(&report_view);
+    for needle in [
+        "## Compat & Call Stack\n",
+        "footer_byte=0xC4",
+        "CompatProfile: ",
+        "Main call stack (0 frames):",
+        "## Picture Details\n",
+        "P3 z=",
+        "blend=normal",
+        "effects=[tint=",
+        "Self[2]=17 (map event 4)",
+        "## Recent Trace (1)\nt=1 cmd ev=4 p=0 ce=- ip=0 op=121 args=[]\n",
+    ] {
+        assert!(report.contains(needle), "{needle} missing: {report}");
+    }
+    let selves = super::report::common_selves_of(&runner, &[9]);
+    assert_eq!(
+        selves,
+        "C[6]=\"hi\" (common event 9)\nC[42]=5 (common event 9)\n"
+    );
 }

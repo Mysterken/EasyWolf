@@ -5294,3 +5294,29 @@ fn the_bilinear_cache_forgets_a_picture_whose_texture_is_replaced_or_dropped() {
     assert!(host.bilinear_cache.borrow().is_empty());
     assert_eq!(host.bilinear_cache.borrow().bytes(), 0);
 }
+
+#[test]
+fn the_trace_ring_records_while_on_and_leaves_a_foreign_sink_alone() {
+    let mut host = quiet_host();
+    host.set_trace_ring_enabled(true);
+    assert!(host.events.world.trace.is_on());
+    host.events.world.trace.command(&wolf_core::CommandTrace {
+        event: 1,
+        page: 0,
+        common_event: None,
+        code: 121,
+        ip: 0,
+        args: &[],
+    });
+    assert_eq!(host.recent_trace().len(), 1);
+    host.set_trace_ring_enabled(false);
+    assert!(!host.events.world.trace.is_on());
+    assert!(host.recent_trace().is_empty());
+    // A sink a tool attached stays attached through both switches.
+    let foreign = wolf_core::TraceHandle::new(Rc::new(RefCell::new(wolf_core::NoopTraceSink)));
+    host.events.world.trace = foreign.clone();
+    host.set_trace_ring_enabled(true);
+    assert!(host.events.world.trace.shares(&foreign));
+    host.set_trace_ring_enabled(false);
+    assert!(host.events.world.trace.shares(&foreign));
+}
