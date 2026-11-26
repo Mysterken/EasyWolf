@@ -504,6 +504,12 @@ pub struct EventActor {
     /// Flash and shake (command 290 on a character), stepped by
     /// the [`crate::EventRunner`] after the character moves.
     pub effects: CharacterEffects,
+    /// A blocked diagonal move command (route commands 4..=7) slides along
+    /// one axis, as the approach's diagonal does ([`Self::step_diagonal`]):
+    /// Game.exe's flag (`v2.00`), which only the hero's
+    /// constructor sets. A property of the slot, not saved in a state: the
+    /// [`crate::EventRunner`] gives it back to the hero on load.
+    pub(crate) diagonal_slide: bool,
 }
 
 /// A map event being erased (command 173): Game.exe's countdown, total and starting opacity, and the
@@ -536,6 +542,16 @@ impl EventActor {
             options: 0,
             animation_frequency: 3,
             move_frequency: 3,
+            ..Self::follower()
+        }
+    }
+
+    /// A party follower's settings: the hero's ([`Self::hero`]) without its
+    /// diagonal slide, which Game.exe's hero constructor alone sets (the
+    /// followers' own flag is not confirmed).
+    pub fn follower() -> Self {
+        Self {
+            diagonal_slide: false,
             ..Self::hero()
         }
     }
@@ -544,7 +560,9 @@ impl EventActor {
     /// [`crate::EventRunner`] swaps the player in as the body while one
     /// runs. Game.exe's character constructor gives it "Walk Animation" on, "Idle Animation"
     /// off and animation frequency 2; move speed 3 (the hero's 8-tick walk) and move
-    /// frequency 0 (every frame) are provisional, not confirmed.
+    /// frequency 0 (every frame) are provisional, not confirmed. It also sets the
+    /// diagonal slide (`diagonal_slide`), so the hero's
+    /// blocked diagonal move commands slide.
     pub fn hero() -> Self {
         Self {
             event_id: None,
@@ -579,6 +597,7 @@ impl EventActor {
             saved_facing: None,
             erase: None,
             effects: CharacterEffects::default(),
+            diagonal_slide: true,
         }
     }
 
@@ -952,6 +971,8 @@ crate::savestate::codec::persist_struct!(EventActor {
     saved_facing,
     erase,
     effects
+} skip {
+    diagonal_slide
 });
 
 #[cfg(test)]

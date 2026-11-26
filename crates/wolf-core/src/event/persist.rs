@@ -124,6 +124,8 @@ impl EventRunner {
         *player = r.load()?;
         self.actors = r.load()?;
         self.hero = r.load()?;
+        // The slot's diagonal slide is not saved: only the hero has it.
+        self.hero.diagonal_slide = true;
         self.follower_actors = r.load()?;
         self.marks = r.load()?;
         self.route_sounds = r.load()?;

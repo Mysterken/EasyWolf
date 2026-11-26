@@ -5,14 +5,23 @@ use super::*;
 
 impl EventActor {
     /// A one-tile move command: turns and steps. Done when the step started,
-    /// or when it cannot and "Skip" is on; otherwise it is retried.
+    /// or when it cannot and "Skip" is on; otherwise it is retried. A
+    /// diagonal one by a character with [`Self::diagonal_slide`] (the hero)
+    /// slides along an open axis when the diagonal is blocked
+    /// ([`Self::step_diagonal`], spec 2c); a map event's does not.
     pub(super) fn step<C: CollisionWorld>(
         &mut self,
         direction: Direction,
         flags: u8,
         context: &RouteContext<'_, C>,
     ) -> bool {
-        self.try_step(direction, true, context) || flags & ROUTE_SKIP != 0
+        let started = match direction.components() {
+            Some((side, vertical)) if self.diagonal_slide => {
+                self.step_diagonal(direction, side, vertical, context)
+            }
+            _ => self.try_step(direction, true, context),
+        };
+        started || flags & ROUTE_SKIP != 0
     }
 
     /// A step toward `direction` (Game.exe's step functions): with
