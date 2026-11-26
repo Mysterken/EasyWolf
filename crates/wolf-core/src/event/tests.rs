@@ -3687,6 +3687,29 @@ fn parallel_common_events_run_beside_the_main_event() {
 }
 
 #[test]
+fn an_autorun_event_reads_event_active_from_its_first_frame() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    // Copies "Event Active?" into V[5] on its first command.
+    let events = [test_event(
+        3,
+        4,
+        5,
+        TRIGGER_AUTORUN,
+        vec![command(121, &[2_000_005, SYSTEM_EVENT_ACTIVE, 0, 0])],
+    )];
+    let mut runner = EventRunner::new();
+    runner.reset_actors(&events);
+    runner
+        .world
+        .variables
+        .set_int(trigger_scope(1), 2_000_005, -1);
+    let mut player = Player::new(4, 4);
+    runner.tick(&mut player, &held(None, false), &events, &world);
+    assert_eq!(v(&runner, 5), 1, "frame 1 of the autorun");
+}
+
+#[test]
 fn a_parallel_key_wait_skipped_while_an_event_runs_does_not_reopen_the_menu() {
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);

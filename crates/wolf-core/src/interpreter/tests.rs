@@ -3,6 +3,7 @@
 use super::*;
 use crate::audio::BgmChange;
 use crate::screen::{MapZoom, ScreenTone};
+use crate::system_info::{SYSTEM_SCREEN_HEIGHT, SYSTEM_SCREEN_WIDTH};
 use crate::test_support::command;
 use pretty_assertions::assert_eq;
 use std::rc::Rc;
@@ -353,6 +354,83 @@ fn regex_replace_changes_every_match_and_expands_the_answer() {
         world,
     );
     assert_eq!(world.variables.string(1), "x7y");
+}
+
+/// A world whose data is of the adjusted version `version`.
+fn world_at(version: i32) -> EventWorld {
+    let mut world = EventWorld::default();
+    world.map_info.compat = CompatProfile::from_adjusted_version(version, 0xC4);
+    world
+}
+
+#[test]
+fn the_ver_3_50_string_operations_change_nothing_in_older_data() {
+    // Cut Source Up To, Regex Replace and Regex Extract came with Ver 3.50, Regex Extract
+    // (Single Entry) with Ver 3.671: before, the destination keeps its text.
+    let run = |version: i32, flags: i32, strs: &[&str]| {
+        let world = run_to_end(
+            &[string_op(0, &["a1b2"]), string_op(flags, strs)],
+            world_at(version),
+        );
+        world.variables.string(1).to_owned()
+    };
+    for (flags, strs) in [
+        (0x40400, &[r"(\d)", "#"][..]),
+        (0x40500, &[r"(\d)"][..]),
+        (0x40600, &[r"(\d)"][..]),
+    ] {
+        assert_eq!(run(349, flags, strs), "a1b2", "{flags:#x} before 3.50");
+        assert_ne!(run(373, flags, strs), "a1b2", "{flags:#x} latest");
+    }
+    assert_eq!(
+        run(366, 0x40600, &[r"(\d)"]),
+        "a1b2",
+        "single entry before 3.671"
+    );
+    assert_eq!(run(367, 0x40600, &[r"(\d)"]), "1");
+    assert_eq!(run(366, 0x40500, &[r"(\d)"]), "1\n2");
+    // Cut Source Up To from S[2].
+    let cut = |version: i32| {
+        let mut world = world_at(version);
+        world.variables.set_string(3_000_002, "k=v");
+        let world = run_to_end(&[string_op_from_s2(0x40300, &["", "="])], world);
+        (
+            world.variables.string(1).to_owned(),
+            world.variables.string(2).to_owned(),
+        )
+    };
+    assert_eq!(cut(349), (String::new(), "k=v".to_owned()));
+    assert_ne!(cut(350), cut(349));
+}
+
+#[test]
+fn a_follower_reads_its_own_id_from_character_field_10() {
+    // Game.exe reads for every resolved character: -3..=-7 for the
+    // followers, which the core keeps no other field of.
+    let commands: Vec<EventCommand> = (-7..=-3)
+        .enumerate()
+        .map(|(n, id)| {
+            let dest = 2_000_000 + i32::try_from(n).unwrap_or(0);
+            command(124, &[dest, 0x1000, id, 10])
+        })
+        .chain([command(124, &[2_000_010, 0x1000, -3, 0])])
+        .collect();
+    let world = run_to_end(&commands, EventWorld::default());
+    let read = |n| world.variables.get_int(SCOPE, 2_000_000 + n);
+    assert_eq!(
+        [read(0), read(1), read(2), read(3), read(4)],
+        [-7, -6, -5, -4, -3]
+    );
+    assert_eq!(read(10), -1, "the other fields still read absent");
+}
+
+#[test]
+fn temp_db_commands_255_and_257_are_unknown_before_ver_3_50() {
+    for opcode in [255, 257] {
+        let mut world = world_at(349);
+        let commands = [command(opcode, &[0, 0, 0, 0, 0])];
+        assert_eq!(skipped_running(&mut world, &commands), [(opcode, 0)]);
+    }
 }
 
 /// Command 122 from the string variable `S[2]` (source 1) into `S[1]`, with `flags` and the

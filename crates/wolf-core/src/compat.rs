@@ -42,6 +42,31 @@ pub const ERASED_PICTURE_READS_MINUS_ONE_VERSION: i32 = 340;
 /// 4..=6 ([`CompatProfile::string_condition_extended_operators`]).
 pub const VER_350_OPERATORS_VERSION: i32 = 350;
 
+/// The adjusted version (Ver 2.22) from which system variables 116 / 117 read the screen's
+/// width and height ([`CompatProfile::screen_size_sysvars_enabled`]).
+pub const SCREEN_SIZE_SYSVARS_VERSION: i32 = 222;
+
+/// The adjusted version (Ver 3.671) from which command 122 knows Regex Extract (Single Entry)
+/// `0x40600` ([`CompatProfile::regex_extract_one_enabled`]).
+pub const REGEX_EXTRACT_ONE_VERSION: i32 = 367;
+
+/// The highest command 124 picture field of the latest era.
+pub const LATEST_PICTURE_INFO_MAX_FIELD: i32 = 35;
+
+/// [`CompatProfile::picture_info_max_field`] for `adjusted_version`: Ver 2.264 added fields
+/// 21..=22, Ver 3.00 23..=24 and Ver 3.50 25..=35.
+const fn picture_info_max_field(adjusted_version: i32) -> i32 {
+    if adjusted_version < 226 {
+        20
+    } else if adjusted_version < 300 {
+        22
+    } else if adjusted_version < VER_350_OPERATORS_VERSION {
+        24
+    } else {
+        LATEST_PICTURE_INFO_MAX_FIELD
+    }
+}
+
 /// The adjusted version (Ver 3.73) from which command 121's real-number angle (assignment 9)
 /// truncates `θ + 3600` ([`CompatProfile::real_angle_adds_full_turn`]). Confirmed on 3.736; 3.691
 /// still has the integer formula, so the gate sits with [`FIND_PATH_LOOP_VERSION`].
@@ -109,6 +134,20 @@ pub struct CompatProfile {
     /// angle in tenths of a degree ([`REAL_ANGLE_FULL_TURN_VERSION`]); below it, and for integers
     /// in every era, it is `(3600 - trunc(-θ)) % 3600`, one tenth higher for most negative `θ`.
     pub real_angle_adds_full_turn: bool,
+    /// System variables 116 / 117 read the screen's width and height
+    /// ([`SCREEN_SIZE_SYSVARS_VERSION`]); below it they read 0 (the engine still uses the real
+    /// screen size, [`crate::VariableStore::screen_size`]).
+    pub screen_size_sysvars_enabled: bool,
+    /// Command 122 knows Cut Source Up To `0x40300`, Regex Replace `0x40400` and Regex Extract
+    /// `0x40500`, and commands 255 and 257 (`TempDB`) run ([`VER_350_OPERATORS_VERSION`]); below
+    /// it they are unknown operations and change nothing.
+    pub string_cut_regex_and_temp_db_enabled: bool,
+    /// Command 122 knows Regex Extract (Single Entry) `0x40600`
+    /// ([`REGEX_EXTRACT_ONE_VERSION`]); below it the operation changes nothing.
+    pub regex_extract_one_enabled: bool,
+    /// The highest command 124 picture field answered: 20 below 2.26, 22 below 3.00, 24 below
+    /// 3.50, then 35. A field past it (and not past 35) reads -1.
+    pub picture_info_max_field: i32,
 }
 
 impl CompatProfile {
@@ -137,6 +176,10 @@ impl CompatProfile {
             variable_bit_operators_and_sqrt: adjusted_version >= VER_350_OPERATORS_VERSION,
             string_condition_extended_operators: adjusted_version >= VER_350_OPERATORS_VERSION,
             real_angle_adds_full_turn: adjusted_version >= REAL_ANGLE_FULL_TURN_VERSION,
+            screen_size_sysvars_enabled: adjusted_version >= SCREEN_SIZE_SYSVARS_VERSION,
+            string_cut_regex_and_temp_db_enabled: adjusted_version >= VER_350_OPERATORS_VERSION,
+            regex_extract_one_enabled: adjusted_version >= REGEX_EXTRACT_ONE_VERSION,
+            picture_info_max_field: picture_info_max_field(adjusted_version),
         }
     }
 

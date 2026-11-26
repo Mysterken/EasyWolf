@@ -157,6 +157,24 @@ pub(super) fn apply_string_operation(
     }
 }
 
+/// Whether the data's era knows `command`'s operation: Cut Source Up To `0x40300`, Regex
+/// Replace `0x40400` and Regex Extract `0x40500` came with Ver 3.50
+/// ([`CompatProfile::string_cut_regex_and_temp_db_enabled`]), Regex Extract (Single Entry)
+/// `0x40600` with Ver 3.671 ([`CompatProfile::regex_extract_one_enabled`]).
+pub(super) fn string_operation_in_era(command: &EventCommand, compat: CompatProfile) -> bool {
+    let operation = command
+        .int_args
+        .get(1)
+        .map_or(0, |flags| flags & STRING_OPERATION);
+    match operation {
+        STRING_CUT_SOURCE_UP_TO | STRING_REGEX_REPLACE | STRING_REGEX_EXTRACT_ALL => {
+            compat.string_cut_regex_and_temp_db_enabled
+        }
+        STRING_REGEX_EXTRACT_ONE => compat.regex_extract_one_enabled,
+        _ => true,
+    }
+}
+
 /// Whether `operation` (flags bits 8..20) is a command 122 operation the engine runs.
 fn is_string_operation(operation: i32) -> bool {
     matches!(

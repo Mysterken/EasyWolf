@@ -46,8 +46,7 @@ use crate::screen::{CameraSpace, ScrollSpace, follow_camera_zoomed};
 use crate::system_info::{
     DEFAULT_KEY_CONFIG_KEYBOARD, NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR, SYSTEM_FOLLOWER_SPACING,
     SYSTEM_KEY_CONFIG_KEYBOARD_CODES, SYSTEM_MESSAGE_SHOWING, SYSTEM_MOUSE_X, SYSTEM_MOUSE_Y,
-    SYSTEM_NEXT_PICTURE_NEAREST, SYSTEM_PICTURE_TEXT_SPEED, SYSTEM_SCREEN_HEIGHT,
-    SYSTEM_SCREEN_WIDTH,
+    SYSTEM_NEXT_PICTURE_NEAREST, SYSTEM_PICTURE_TEXT_SPEED,
 };
 use crate::variables::{
     CommonSelves, Comparison, EventCharWrite, EventFieldWrite, EventScope, HeroFields, HeroWrite,
@@ -697,11 +696,6 @@ impl EventRunner {
         self.world.reset_game();
     }
 
-    /// Sets system variable 12 "Message Showing?" from the open
-    /// message: Game.exe reads it live, so the parallel events
-    /// see a message from the tick it opens until the tick it closes. Only
-    /// `MessageWindow::update` writes it: a choice prompt does
-    /// not.
     /// Stores whether the main event runs as system variable 13 ([`SYSTEM_EVENT_ACTIVE`]).
     fn publish_event_active(&mut self, scope: EventScope) {
         let active = i32::from(self.interpreter.is_running());
@@ -711,6 +705,11 @@ impl EventRunner {
         self.world.main_event_in_common = self.interpreter.in_common_event();
     }
 
+    /// Sets system variable 12 "Message Showing?" from the open
+    /// message: Game.exe reads it live, so the parallel events
+    /// see a message from the tick it opens until the tick it closes. Only
+    /// `MessageWindow::update` writes it: a choice prompt does
+    /// not.
     fn update_message_showing(&mut self) {
         let showing = self.shown_message().is_some();
         self.write_message_showing(showing);
@@ -726,8 +725,6 @@ impl EventRunner {
 
 /// Pixels per tile unless the host says otherwise.
 const DEFAULT_TILE_SIZE: i32 = 16;
-/// The screen of a game whose system variables 116 / 117 were never set.
-const DEFAULT_SCREEN: (i32, i32) = (320, 240);
 
 #[cfg(test)]
 mod tests;

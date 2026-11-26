@@ -84,6 +84,9 @@ pub struct Picture {
     /// The typewriter of a text picture shown at a speed below the boot one; `None` once
     /// nothing is held back (every other picture, and a text shown at the boot speed).
     typing: Option<TextTyping>,
+    /// Whether a tick has passed since the last show: until then Game.exe's typed count is 0, so
+    /// "String Display Done?" reads 0 even for a text shown at once. A restored picture is true.
+    ticked_since_show: bool,
     /// When the picture was created, counted in the pictures shown: a show
     /// over a shown picture keeps it. A loaded picture has the order its
     /// save gives.
@@ -232,16 +235,21 @@ impl Picture {
         self.typing.as_ref().map(|typing| typing.0.reveal())
     }
 
-    /// Whether a text picture has typed all its text: always for one that does not type.
+    /// Whether a text picture has typed all its text: never before the first tick after its
+    /// show (Game.exe's typed count is still 0, even at the boot speed), then always for one
+    /// that does not type.
     fn text_done(&self) -> bool {
-        self.typing
-            .as_ref()
-            .is_none_or(|typing| typing.0.is_complete())
+        self.ticked_since_show
+            && self
+                .typing
+                .as_ref()
+                .is_none_or(|typing| typing.0.is_complete())
     }
 
     /// Advances the motion, the effects and the typewriter one tick; true when an erase
     /// finished.
     fn tick(&mut self, step: u32) -> bool {
+        self.ticked_since_show = true;
         self.effects.tick();
         if let Some(typing) = &mut self.typing {
             // A picture has no key to answer a `\!`: it holds the text.
@@ -435,6 +443,9 @@ pub struct Pictures {
     /// Whether command 124's mouse hover counts the right and bottom edges
     /// ([`Self::set_hover_includes_far_edges`]).
     hover_includes_far_edges: bool,
+    /// The highest command 124 field the data's era answers when lower than the latest's
+    /// ([`Self::set_info_max_field`]); `None` is the latest.
+    info_max_field: Option<i32>,
     /// The typewriter a text picture takes when it is shown
     /// ([`Self::set_text_typewriter`]); `None` is the boot speed, everything at once.
     text_typewriter: Option<Typewriter>,
@@ -563,6 +574,7 @@ impl Pictures {
                     motion: None,
                     erasing: false,
                     typing: None,
+                    ticked_since_show: true,
                     shown_at,
                 },
             );
@@ -649,6 +661,13 @@ impl Pictures {
         self.hover_includes_far_edges = includes;
     }
 
+    /// Sets the highest command 124 field [`Self::info`] answers
+    /// ([`crate::compat::CompatProfile::picture_info_max_field`]): a field above it, up to 35,
+    /// reads -1.
+    pub fn set_info_max_field(&mut self, max_field: i32) {
+        self.info_max_field = (max_field < picture_field::MAX_DELAY).then_some(max_field);
+    }
+
     /// Drains the screenshot sources (`<SCREENSHOT>`, `<MAP_SCREENSHOT>`) that
     /// a Show asked to capture again, even over a picture already showing
     /// them; each name appears once, in request order.
@@ -669,6 +688,13 @@ impl Pictures {
         mouse: (i32, i32),
     ) -> Option<i32> {
         use picture_field::{IN_USE, MAX_DELAY, MIN_DELAY, MOUSE_HOVER};
+        // An older era's table stops short: a field past its end reads -1.
+        if let Some(max_field) = self.info_max_field
+            && field > max_field
+            && field <= MAX_DELAY
+        {
+            return Some(-1);
+        }
         let picture = self.get(id);
         if picture.is_some() && matches!(field, MIN_DELAY | MAX_DELAY) {
             // The pending commands that name this picture, with their delay still to run.
