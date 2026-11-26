@@ -199,6 +199,15 @@ impl Default for FogLayer {
 }
 
 impl FogLayer {
+    /// The image file of the fog the layer has loaded, for a host that lost the texture (a
+    /// savestate's restore): `None` when no fog with an image is loaded.
+    pub fn loaded_image(&self, databases: &Databases) -> Option<String> {
+        if self.loaded < 0 || !self.has_image {
+            return None;
+        }
+        fog_row(databases, self.loaded).map(|spec| spec.file)
+    }
+
     /// Creates a fog layer with no fog shown.
     pub fn new() -> Self {
         Self::default()
@@ -327,6 +336,15 @@ impl FogLayer {
         self.out
     }
 }
+
+crate::savestate::codec::persist_struct!(FogLayer {
+    loaded,
+    link,
+    size,
+    has_image,
+    acc,
+    out
+});
 
 #[cfg(test)]
 mod tests {

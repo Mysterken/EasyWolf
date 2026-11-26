@@ -164,6 +164,14 @@ impl TilePassability {
     }
 }
 
+// The era gates stay the host's (set from `Game.dat` at boot).
+crate::savestate::codec::persist_in_place!(TilePassability {
+    baseline,
+    live,
+    autotile_slots,
+    changed
+} keep { compat });
+
 #[cfg(test)]
 mod tests {
     use super::*;

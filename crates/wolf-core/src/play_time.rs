@@ -65,6 +65,11 @@ pub struct PlayTime {
 }
 
 impl PlayTime {
+    /// The play time in milliseconds.
+    pub const fn play_ms(&self) -> u64 {
+        self.play_ms
+    }
+
     /// Creates a counter at zero, running.
     pub fn new() -> Self {
         Self {
@@ -181,6 +186,19 @@ impl Default for PlayTime {
         Self::new()
     }
 }
+
+// The clock reading stays the host's: a reading of another run's clock would count the time
+// between the two runs as play.
+crate::savestate::codec::persist_in_place!(PlayTime {
+    active,
+    play_ms,
+    counted_ms,
+    frames,
+    seconds,
+    fps,
+    window_ticks,
+    window_start_ms
+} keep { last_ms });
 
 #[cfg(test)]
 mod tests {

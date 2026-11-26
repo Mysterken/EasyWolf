@@ -908,5 +908,51 @@ impl EventActor {
     }
 }
 
+crate::savestate::codec::persist_struct!(ForcedRoute {
+    route,
+    index,
+    common_event
+});
+crate::savestate::codec::persist_struct!(Erase {
+    remaining,
+    total,
+    start_opacity,
+    done
+});
+crate::savestate::codec::persist_struct!(EventActor {
+    event_id,
+    body,
+    page,
+    options,
+    animation_frequency,
+    move_speed,
+    move_frequency,
+    opacity,
+    pattern,
+    height,
+    shadow,
+    step_units,
+    route_step_units,
+    sprite,
+    route_index,
+    wait,
+    idle_frames,
+    pushing,
+    jump,
+    jump_half,
+    finished,
+    forced,
+    shift,
+    moved,
+    attempt,
+    last_direction,
+    plan,
+    host_route,
+    turned_on_start,
+    saved_facing,
+    erase,
+    effects
+});
+
 #[cfg(test)]
 mod tests;

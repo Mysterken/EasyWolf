@@ -818,5 +818,104 @@ impl Pictures {
     }
 }
 
+crate::savestate::codec::persist_enum!(PictureSource {
+    0 => File(file),
+    1 => Text(text),
+    2 => Window { file, width, height },
+});
+crate::savestate::codec::persist_enum!(Anchor {
+    0 => TopLeft {},
+    1 => Center {},
+    2 => BottomLeft {},
+    3 => TopRight {},
+    4 => BottomRight {},
+    5 => TopCenter {},
+    6 => BottomCenter {},
+});
+crate::savestate::codec::persist_enum!(BlendMode {
+    0 => Normal {},
+    1 => Add {},
+    2 => Subtract {},
+    3 => Multiply {},
+});
+crate::savestate::codec::persist_struct!(PictureLook {
+    x,
+    y,
+    opacity,
+    zoom_width,
+    zoom_height,
+    angle,
+    color,
+    free_transform
+});
+crate::savestate::codec::persist_struct!(PictureChange {
+    anchor,
+    blend,
+    divisions,
+    pattern,
+    opacity,
+    x,
+    y,
+    relative,
+    zoom_width,
+    zoom_height,
+    angle,
+    color,
+    free_transform,
+    link_to_scroll,
+    preserve_link,
+    duration
+});
+crate::savestate::codec::persist_enum!(PictureAction {
+    0 => Show { source, change },
+    1 => Move(change),
+    2 => Erase { duration },
+    3 => Effect(effect),
+    4 => ResetDelay {},
+});
+crate::savestate::codec::persist_struct!(PictureCommand { ids, delay, action });
+crate::savestate::codec::persist_struct!(Motion {
+    from,
+    to,
+    elapsed,
+    duration
+});
+crate::savestate::codec::persist_tuple!(TextTyping(message));
+crate::savestate::codec::persist_struct!(Picture {
+    source,
+    anchor,
+    blend,
+    divisions,
+    pattern,
+    link_to_scroll,
+    nearest_scaling,
+    look,
+    effects,
+    z_order,
+    duration,
+    motion,
+    erasing,
+    typing,
+    ticked_since_show,
+    shown_at
+});
+crate::savestate::codec::persist_struct!(Pictures {
+    shown,
+    pending,
+    camera,
+    next_shown,
+    legacy_move,
+    screenshot_requests,
+    keep_erased_effects,
+    erased_in_tick,
+    keep_erased_slots,
+    erased_slots,
+    pending_effects,
+    hover_includes_far_edges,
+    info_max_field,
+    text_typewriter,
+    next_picture_nearest
+});
+
 #[cfg(test)]
 mod tests;

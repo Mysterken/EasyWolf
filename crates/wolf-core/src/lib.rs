@@ -116,6 +116,7 @@ pub mod player;
 pub mod random;
 pub mod save;
 mod save_pictures;
+pub mod savestate;
 pub mod scene_manifest;
 pub mod screen;
 pub mod screen_position;

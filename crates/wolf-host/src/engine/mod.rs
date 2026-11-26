@@ -82,6 +82,7 @@ mod mem_report;
 mod prepared;
 mod render;
 mod save_manager;
+mod savestate;
 mod sprites;
 #[cfg(test)]
 mod tests;
@@ -93,6 +94,7 @@ mod video_worker;
 mod videos;
 
 pub use prepared::EnginePrep;
+pub use savestate::{COMPRESSED_STATE_MAGIC, StateRestoreError, StateRestoreReport};
 
 /// Simulation ticks each autotile animation frame is shown for.
 pub const TICKS_PER_AUTOTILE_FRAME: u32 = 16;

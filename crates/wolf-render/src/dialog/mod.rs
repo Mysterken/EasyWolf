@@ -224,6 +224,16 @@ impl CursorPulse {
     pub fn frame(&self, frames: u32) -> u32 {
         (self.counter / FRAME_TICKS).min(frames.max(1) - 1)
     }
+
+    /// The pulse's phase and frame counter, as a savestate keeps them.
+    pub const fn raw(&self) -> (u32, u32) {
+        (self.phase, self.counter)
+    }
+
+    /// The pulse at a `(phase, counter)` [`Self::raw`] read.
+    pub const fn from_raw((phase, counter): (u32, u32)) -> Self {
+        Self { phase, counter }
+    }
 }
 
 /// The continue icon's animation, stepped every frame by the message
@@ -244,6 +254,16 @@ impl ContinueIconState {
     /// The frame shown, `0..frames`.
     pub fn frame(&self, frames: u32) -> u32 {
         (self.counter / FRAME_TICKS).min(frames.max(1) - 1)
+    }
+
+    /// The animation's counter, as a savestate keeps it.
+    pub const fn raw(&self) -> u32 {
+        self.counter
+    }
+
+    /// The animation at a counter [`Self::raw`] read.
+    pub const fn from_raw(counter: u32) -> Self {
+        Self { counter }
     }
 }
 
@@ -355,6 +375,20 @@ impl ChoiceFade {
     /// The window's and its text's opacity.
     pub fn opacity(&self) -> u8 {
         self.opacity
+    }
+
+    /// The opacity, the window flag and the open flag, as a savestate keeps them.
+    pub const fn raw(&self) -> (u8, bool, bool) {
+        (self.opacity, self.window, self.open)
+    }
+
+    /// The fade at an `(opacity, window, open)` [`Self::raw`] read.
+    pub const fn from_raw((opacity, window, open): (u8, bool, bool)) -> Self {
+        Self {
+            opacity,
+            window,
+            open,
+        }
     }
 
     /// Whether the cursor is drawn: without the window always, else once

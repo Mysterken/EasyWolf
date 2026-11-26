@@ -104,6 +104,8 @@ fn slot_of(position: i32) -> Option<usize> {
     (slot < PARTY_SLOTS).then_some(slot)
 }
 
+crate::savestate::codec::persist_struct!(Party { sprites, saved });
+
 #[cfg(test)]
 mod tests {
     use super::*;

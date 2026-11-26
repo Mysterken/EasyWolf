@@ -101,6 +101,8 @@ impl AnomalyCounters {
     }
 }
 
+crate::savestate::codec::persist_struct!(AnomalyCounters { counts });
+
 #[cfg(test)]
 mod tests {
     use super::*;

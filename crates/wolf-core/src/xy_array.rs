@@ -198,6 +198,9 @@ impl XyArrayStore {
     }
 }
 
+crate::savestate::codec::persist_struct!(XyArray { cells });
+crate::savestate::codec::persist_struct!(XyArrayStore { numeric, named });
+
 #[cfg(test)]
 mod tests {
     use super::*;

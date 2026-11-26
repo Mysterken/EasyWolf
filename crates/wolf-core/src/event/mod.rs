@@ -16,6 +16,7 @@ use crate::character_path::{LARGE_BUDGET, Mover as PathMover, Plan, REPLAN};
 use crate::collision::{
     CollisionWorld, MapCollision, NoClip, Occupant, UnitOccupants, WithOccupants,
 };
+use crate::command_list::CommandList;
 use crate::common_event::{CommonEventDef, Trigger};
 use crate::compat::CompatProfile;
 use crate::contact::{self, EventBody, HalfPoint, StepUnit, UNITS_PER_TILE};
@@ -62,6 +63,7 @@ mod triggers;
 use self::routes::*;
 mod characters;
 mod movement;
+mod persist;
 
 /// `trigger_type` of events started by the confirm button.
 pub const TRIGGER_ACTION_KEY: u8 = 0;

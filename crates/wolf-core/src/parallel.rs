@@ -312,6 +312,16 @@ impl ParallelMapEvents {
         Self::default()
     }
 
+    /// Shares the command lists of the runs a savestate restored again: a running run started
+    /// with its page's list, which its first frame holds.
+    pub(crate) fn rebind_shared_commands(&mut self) {
+        self.commands = self
+            .runs
+            .iter()
+            .filter_map(|(&id, (_, run))| Some((id, Arc::clone(run.root_commands()?))))
+            .collect();
+    }
+
     /// Stops every run (a new map was loaded).
     pub fn clear(&mut self) {
         self.runs.clear();
@@ -397,7 +407,7 @@ impl ParallelMapEvents {
             if shared.commands() != page.commands {
                 *shared = Arc::new(CommandList::from(page.commands));
             }
-            run.start_shared(scope, Arc::clone(shared));
+            run.start_map_page(scope, Arc::clone(shared), page.page);
         }
         // A run with an open message resumes without presses (its window takes the answer
         // after the hero's input); a sibling still sees the press edge.
@@ -500,6 +510,11 @@ impl ParallelMapEvents {
         all
     }
 }
+
+// The listed common events are a scratch list the tick refills.
+crate::savestate::codec::persist_struct!(ParallelCommonEvents { runs } skip { listed });
+// The shared command lists are a cache: a run that starts again makes its own.
+crate::savestate::codec::persist_struct!(ParallelMapEvents { runs } skip { commands });
 
 #[cfg(test)]
 mod tests {

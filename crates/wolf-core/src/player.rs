@@ -927,5 +927,39 @@ impl Player {
     }
 }
 
+crate::savestate::codec::persist_struct!(Player {
+    tile_x,
+    tile_y,
+    target_x,
+    target_y,
+    half,
+    target_half,
+    step_units,
+    full_hitbox,
+    pixel,
+    walking_pose,
+    facing,
+    is_moving,
+    step_progress,
+    step_duration,
+    move_speed,
+    speed_table,
+    tile_size,
+    followers,
+    following,
+    synchro,
+    step_history,
+    follower_spacing,
+    pushed_out,
+    arrived,
+    chained_step,
+    accumulator,
+    cycle_index,
+    animation_frequency,
+    pattern_count,
+    walk_animation,
+    diagonal_sprites
+});
+
 #[cfg(test)]
 mod tests;

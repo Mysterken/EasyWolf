@@ -249,6 +249,19 @@ impl ScreenTransition {
     }
 }
 
+crate::savestate::codec::persist_struct!(TransitionRun {
+    remaining,
+    drawn,
+    total,
+    image
+});
+crate::savestate::codec::persist_struct!(ScreenTransition {
+    frozen,
+    map_transfer_wait,
+    capture,
+    run
+});
+
 #[cfg(test)]
 mod tests {
     use super::*;

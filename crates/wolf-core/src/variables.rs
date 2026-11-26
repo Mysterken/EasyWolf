@@ -1193,6 +1193,30 @@ impl Comparison {
     }
 }
 
+crate::savestate::codec::persist_struct!(CommonSelf { ints, strings });
+crate::savestate::codec::persist_struct!(CommonSelves { by_event });
+// The random generator's state is restored apart, through the world's handle
+// (`EventWorld::set_random`), in the variables section.
+crate::savestate::codec::persist_in_place!(VariableStore {
+    globals,
+    strings,
+    system,
+    system_strings,
+    self_vars,
+    hero,
+    event_fields,
+    hero_writes,
+    event_writes,
+    diagonal_sprites,
+    graphic_writes,
+    camera,
+    frame_commands,
+    camera_space,
+    screen,
+    camera_writes,
+    mouse_wheel
+} keep { random });
+
 #[cfg(test)]
 mod tests {
     use super::*;

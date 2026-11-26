@@ -894,6 +894,86 @@ impl PictureEffects {
     }
 }
 
+crate::savestate::codec::persist_enum!(PatternMode {
+    0 => Once {},
+    1 => Loop {},
+    2 => RoundTrip {},
+});
+crate::savestate::codec::persist_enum!(PictureEffect {
+    0 => Flash { color, duration },
+    1 => AdjustColor { color, duration },
+    2 => Shift { x, y, duration },
+    3 => Shake { x, y, times, half_period },
+    4 => Blink { color, interval, auto_flash },
+    5 => AutoScale { x, y, half_period, rest },
+    6 => Zoom { x, y, percent, duration },
+    7 => AutoPattern { first, last, interval, mode },
+    8 => ZOrder(z),
+    9 => RelPos { x, y, duration },
+    10 => RelZoom { x, y, duration },
+    11 => RelAngle { angle, duration },
+    12 => RelOpacity { opacity, duration },
+    13 => ResetEffects {},
+    14 => NoOp {},
+    15 => Extended { kind, value, duration },
+});
+crate::savestate::codec::persist_struct!(Ease {
+    from,
+    to,
+    remaining,
+    duration
+});
+crate::savestate::codec::persist_struct!(Shake {
+    amplitude,
+    times,
+    half_period,
+    timer
+});
+crate::savestate::codec::persist_struct!(Blink {
+    color,
+    interval,
+    phase,
+    auto_flash
+});
+crate::savestate::codec::persist_struct!(AutoPattern {
+    first,
+    last,
+    countdown,
+    interval,
+    mode,
+    current
+});
+crate::savestate::codec::persist_struct!(AutoScale {
+    amplitude,
+    half,
+    rest,
+    counter
+});
+crate::savestate::codec::persist_struct!(Zoom {
+    centre,
+    percent,
+    from_centre,
+    from_percent,
+    duration,
+    remaining
+});
+crate::savestate::codec::persist_struct!(PictureEffects {
+    flash_color,
+    flash_remaining,
+    flash_duration,
+    color,
+    shift,
+    shake,
+    blink,
+    auto_pattern,
+    auto_scale,
+    zoom,
+    rel_pos,
+    rel_zoom,
+    rel_angle,
+    rel_opacity
+});
+
 #[cfg(test)]
 mod tests {
     use super::*;

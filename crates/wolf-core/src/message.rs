@@ -655,6 +655,33 @@ pub fn face_id(raw: &str) -> Option<i32> {
     Some(atoi(&first[1..]))
 }
 
+crate::savestate::codec::persist_enum!(Piece {
+    0 => Char { bytes, glyph },
+    1 => Marker { bytes, image, sound, control, instant },
+    2 => RubyText { bytes },
+});
+crate::savestate::codec::persist_struct!(ShownMessage {
+    text,
+    lines,
+    pieces,
+    sounds,
+    played,
+    playing,
+    size,
+    step,
+    frame_step,
+    position,
+    compensated,
+    reveal,
+    wait,
+    waited_at,
+    confirm,
+    confirmed_at,
+    dismiss,
+    icon,
+    delay
+});
+
 #[cfg(test)]
 mod tests {
     use super::*;

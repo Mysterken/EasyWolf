@@ -7,9 +7,10 @@ WOLF RPG Editor stores project metadata, database records, tile properties, and 
   <ul>
     <li><a href="#file-format-summary">File Format Summary</a></li>
     <li><a href="#common-data-structures">Common Data Structures</a></li>
-    <li><a href="#database-format--database-dat">Database Format (DataBase.dat)</a></li>
-    <li><a href="#map-format--map--mps">Map Format (Map*.mps)</a></li>
-    <li><a href="#save-file-format--save--sav">Save File Format (Save*.sav)</a></li>
+    <li><a href="#database-format-databasedat">Database Format (DataBase.dat)</a></li>
+    <li><a href="#map-format-mapmps">Map Format (Map*.mps)</a></li>
+    <li><a href="#save-file-format-savesav">Save File Format (Save*.sav)</a></li>
+    <li><a href="#engine-savestate-format-ewstate">Engine Savestate Format (.ewstate)</a></li>
     <li><a href="#declarative-schemas">Declarative Schemas</a></li>
   </ul>
 </details>
@@ -35,6 +36,7 @@ WOLF RPG Editor stores project metadata, database records, tile properties, and 
 | `Map*.mps` | Individual map tile layers, event commands, routes | `[0; 10]` + `b"WOLFM\0"` + mode `u32` + ver `u32` |
 | `Save*.sav` | Saved game states (encrypted variable store & state) | 20-byte native cipher header |
 | `.wolf` | Package container (`DXArchive` v3, v6 or v8) | `b"DX\x03\x00"`, `b"DX\x06\x00"`, or `b"DX\x08\x00"` |
+| `.ewstate` | EasyWolf's own savestate: the whole running engine, mid-tick | `b"EWSTZ\0\x01\0"` (deflated) or `b"EWSTATE\0"` |
 
 </div>
 
@@ -83,6 +85,28 @@ Save files preserve mutable game state across play sessions:
 - **Header Record (`0x19`):** Title length, title string (Shift-JIS or UTF-8), and version magic (`0x7B` through `0xA0`).
 - **State Stream Records:** Sequential records containing Map Record, System Block (play time, window settings, BGM), Variable Block (normal variable banks, map event selves, common event selves), Hero & Party records, and Picture state.
 - **Changeable Database:** Full database types (`CdbType`) serialized after tail marker `0x6F`.
+
+## Engine Savestate Format (`.ewstate`)
+
+A savestate is EasyWolf's own format, not a game save: it holds everything the next tick reads, so a
+restored game goes on bit for bit as it would have. That covers the interpreters mid-command (call
+stack, open loops, a half-typed message, an open choice, waits), every character mid-step and
+mid-route, pictures mid-move and mid-effect, the random generator's state, the databases as the
+commands left them, the key state, the music, and the host's clocks, camera and map tiles. Hosts
+write it with `EngineHost::capture_state_bytes` and read it with `EngineHost::restore_state_bytes`.
+A state taken in another game (the titles differ) is refused unless it is restored with
+`restore_state_bytes_unchecked`.
+
+- **Outer wrapper:** `b"EWSTZ\0\x01\0"`, the inflated length (`u64` LE), then a zlib stream. A raw
+  `EWSTATE` state is accepted too.
+- **Header:** `b"EWSTATE\0"`, format version `u16` (1), flags `u16`, then the length-prefixed meta
+  (game title, `Game.dat` version and footer byte, tick count, play time, map ID, hero tile). The
+  meta can be read without decoding the rest (`EngineHost::peek_state_meta`).
+- **Sections:** `tag: u16`, `len: u32`, body. The core's tags are 1 to 6 (variables and RNG,
+  databases, characters, interpreters, visuals, audio and input); host tags start at `0x100`. A
+  reader skips tags it does not know.
+- **Interpreter frames** are stored as their source (a common event ID, or a map, event and page)
+  and their place in it, not as commands: a restore binds them to the game's data again.
 
 Detailed field-level specifications are available in the subsections:
 - [Format Overview & Container Architecture](reference/formats_overview.md)

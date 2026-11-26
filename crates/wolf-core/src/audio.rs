@@ -455,6 +455,28 @@ impl AudioMixer {
         }
     }
 
+    /// Puts `engine` in line with this mixer after the mixer was replaced (a savestate's
+    /// restore): what `previous` played is stopped, with the sound effects, then this mixer's
+    /// music and background sounds start at their levels.
+    pub fn restore_playback(&self, engine: &dyn AudioEngine, previous: &Self) {
+        if previous.bgm.is_some() {
+            engine.stop_bgm();
+        }
+        for &channel in previous.bgs.keys() {
+            engine.stop_bgs(channel);
+        }
+        engine.stop_sounds(None);
+        let playing = self.bgm.iter().map(|music| (Channel::Bgm, music)).chain(
+            self.bgs
+                .iter()
+                .map(|(&channel, music)| (Channel::Bgs(channel), music)),
+        );
+        for (channel, music) in playing {
+            channel.play(engine, &music.track);
+            channel.set_level(engine, music.level);
+        }
+    }
+
     /// One frame: the sound effects whose delay is over play,
     /// the others count down; each fade takes a step.
     pub fn tick(&mut self, engine: &dyn AudioEngine) {
@@ -870,6 +892,24 @@ pub(crate) fn system_cell(
     };
     databases.get(DbKind::System, &address)
 }
+
+crate::savestate::codec::persist_struct!(Fade {
+    from,
+    to,
+    step,
+    total
+});
+crate::savestate::codec::persist_struct!(Music {
+    track,
+    level,
+    fade,
+    stopping
+});
+crate::savestate::codec::persist_enum!(Cue {
+    0 => Play(sound),
+    1 => Stop(channel),
+});
+crate::savestate::codec::persist_struct!(AudioMixer { bgm, bgs, queue });
 
 #[cfg(test)]
 mod tests {
