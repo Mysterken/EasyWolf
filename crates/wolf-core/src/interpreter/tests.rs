@@ -1296,3 +1296,27 @@ fn a_dynamic_label_anywhere_in_the_list_keeps_every_jump_uncached() {
     }
     assert_eq!(frame.jumps.0.get(&2), Some(&CachedJump::Dynamic));
 }
+
+#[test]
+fn cut_operations_treat_an_empty_needle_as_not_found() {
+    let cut = |op, current: &str, source: &str, replacement: &str| {
+        opcodes_string::string_result(op, current.to_owned(), source.to_owned(), replacement)
+    };
+    let not_found = (STRING_NOT_FOUND.to_owned(), None);
+    assert_eq!(cut(STRING_CUT_UP_TO, "abc", "", ""), not_found);
+    assert_eq!(cut(STRING_CUT_AFTER, "abc", "", ""), not_found);
+    assert_eq!(cut(STRING_CUT_SOURCE_UP_TO, "", "abc", ""), not_found);
+    // A non-empty needle still cuts.
+    assert_eq!(
+        cut(STRING_CUT_UP_TO, "abc", "b", ""),
+        ("a".to_owned(), None)
+    );
+    assert_eq!(
+        cut(STRING_CUT_AFTER, "abc", "b", ""),
+        ("c".to_owned(), None)
+    );
+    assert_eq!(
+        cut(STRING_CUT_SOURCE_UP_TO, "", "abc", "b"),
+        ("a".to_owned(), Some("c".to_owned()))
+    );
+}
