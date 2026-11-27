@@ -29,14 +29,9 @@ impl Pictures {
                 }
             }
             PictureAction::Move(change) => self.move_range(lo, hi, &change, metrics),
-            // Game.exe's erase tests `start <= id && id <= end` as given: a descending range
-            // erases nothing.
-            PictureAction::Erase { duration } => {
-                let (start, end) = command.ids;
-                if start <= end {
-                    self.erase_range(start, end, duration);
-                }
-            }
+            // Game.exe orders a range low first before every operation, Erase included: a
+            // descending range erases all of `[min, max]`.
+            PictureAction::Erase { duration } => self.erase_range(lo, hi, duration),
             PictureAction::Effect(effect) => self.apply_effect_range(lo, hi, effect),
             PictureAction::ResetDelay => self.reset_delay_range(lo, hi),
         }
