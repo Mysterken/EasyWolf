@@ -252,9 +252,13 @@ impl Picture {
         rest
     }
 
-    /// The picture as the stream stores it in `layout`.
+    /// The picture as the stream stores it in `layout`, written by the build of the layout's own
+    /// version magic ([`StateLayout::version_magic`]).
     pub fn record(&self, layout: StateLayout) -> Vec<u8> {
-        let mut w = StreamWriter::new(false);
+        let mut w = StreamWriter::new(false).with_gates(Gates {
+            layout,
+            magic: layout.version_magic(),
+        });
         self.write(&mut w, layout);
         w.out
     }
@@ -298,16 +302,18 @@ impl Picture {
         w.words(&self.zoom);
         w.i32(self.angle);
         w.i32(self.angle_start);
-        w.raw(&self.raw_240_effects);
+        w.raw_len(&self.raw_240_effects, Gates::effects_240_len);
         w.raw(&self.raw_2fe_2ff);
         w.u8(self.transform);
         w.words(&self.corners);
         w.raw(&self.raw_effects_50);
         w.raw(&self.raw_4e0);
         w.raw(&self.raw_52c_548);
-        w.i32(self.z_order);
-        w.raw(&self.raw_564);
-        w.raw(&self.raw_flag_37c);
+        if w.holds(Gates::z_order) {
+            w.i32(self.z_order);
+        }
+        w.raw_len(&self.raw_564, Gates::raw_564_len);
+        w.flag_run(&self.raw_flag_37c, Gates::flag_37c);
     }
 }
 
@@ -405,9 +411,10 @@ impl<'a> StateReader<'a> {
         ] = self.words()?;
         let zoom = self.words()?;
         let [angle, angle_start] = self.words()?;
+        let gates = self.gates();
         let raw_240_effects = self.raw(
             "+0x240 … +0x254, colors, command 290 state",
-            4 * (6 + 10 + 8),
+            gates.effects_240_len(),
         )?;
         let raw_2fe_2ff = self.raw("+0x2fe +0x2ff", 2)?;
         let transform = self.u8()?;
@@ -420,17 +427,18 @@ impl<'a> StateReader<'a> {
             Ok(())
         })?;
         let raw_52c_548 = self.raw("+0x52c +0x530 +0x538 +0x53c +0x540 +0x544 +0x548", 4 * 7)?;
-        let z_order = self.i32()?;
-        let raw_564 = self.raw("+0x564", 4)?;
-        let raw_flag_37c = if self.layout == StateLayout::Version300Utf8 {
-            self.raw("trailing flag +0x37c …", 0)?
-        } else {
+        // A build before `0x8F` stores no z order; it is kept as 0.
+        let z_order = if gates.z_order() { self.i32()? } else { 0 };
+        let raw_564 = self.raw("+0x564", gates.raw_564_len())?;
+        let raw_flag_37c = if gates.flag_37c() {
             self.capture("trailing flag +0x37c …", false, |r| {
                 if r.u8()? != 0 {
                     r.skip_words(13)?;
                 }
                 Ok(())
             })?
+        } else {
+            self.raw("trailing flag +0x37c …", 0)?
         };
         Ok(Picture {
             id,

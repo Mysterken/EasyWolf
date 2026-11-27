@@ -554,7 +554,12 @@ impl SystemBlock {
     pub(super) fn write(&self, w: &mut StreamWriter) {
         for part in &self.parts {
             match part {
-                SystemPart::Raw(raw) => w.raw(raw),
+                SystemPart::Raw(raw) => match raw.name {
+                    STRING_SETS_RUN if !w.holds(Gates::string_sets) => {}
+                    STRING_PAIRS_RUN | VECTOR_DA0_RUN if !w.holds(Gates::string_pairs) => {}
+                    GLOBAL_984_RUN => w.raw_len(raw, Gates::global_984_len),
+                    _ => w.raw(raw),
+                },
                 SystemPart::PlayTime(seconds) => w.mark("+0x8d0", false, |w| w.i32(*seconds)),
                 SystemPart::PlayFrames(frames) => w.mark("+0xa00", false, |w| w.i32(*frames)),
                 SystemPart::Bgm(bgm) => w.mark("+0xa40", true, |w| w.text16(bgm)),
@@ -596,7 +601,8 @@ impl VariableBlock {
                 w.text32(string);
             }
         }
-        if layout == StateLayout::Version200 {
+        // The `0x7D` store and the builds before `0x95` have no keyed table.
+        if layout == StateLayout::Version200 || !w.holds(Gates::keyed) {
             return;
         }
         w.count(self.keyed.len());
@@ -683,27 +689,54 @@ impl<'a> StateReader<'a> {
         raw!("+0xc7c … +0xc89", 14);
         raw!("+0xc8a permission table", 0x100);
         raw!("+0xd8a +0xd8b +0xd8c", 2 + 4);
-        walk!("+0x9bc string sets", true, |r| {
-            for _ in 0..r.count()? {
-                for _ in 0..r.count()? {
-                    r.skip_text32()?;
-                }
-            }
-            Ok(())
-        });
-        walk!("string pairs", true, |r| {
-            for _ in 0..r.count()? {
-                r.skip_text32()?;
-                r.skip_text32()?;
-            }
-            Ok(())
-        });
-        raw!("+0xd9c global +0x984", 3 * 4);
-        if self.layout == StateLayout::Version300 {
-            raw!("+0xdb0", 4);
-        }
-        walk!("+0xda0 vector", false, Self::skip_vec32);
+        self.system_block_end(&mut parts)?;
         Ok(SystemBlock { parts })
+    }
+
+    /// The runs that close the system block, which the builds before `0x99` write in part
+    /// ([`Gates`]): the string sets, the string pairs, the words, (the
+    /// `0xA0` layout) and the vector.
+    fn system_block_end(&mut self, parts: &mut Vec<SystemPart>) -> Result<(), StateError> {
+        let gates = self.gates();
+        if gates.string_sets() {
+            let raw = self.capture(STRING_SETS_RUN, true, Self::skip_string_sets)?;
+            parts.push(SystemPart::Raw(raw));
+        }
+        if gates.string_pairs() {
+            let raw = self.capture(STRING_PAIRS_RUN, true, Self::skip_string_pairs)?;
+            parts.push(SystemPart::Raw(raw));
+        }
+        let global_984 = gates.global_984_len();
+        if global_984 > 0 {
+            parts.push(SystemPart::Raw(self.raw(GLOBAL_984_RUN, global_984)?));
+        }
+        if self.layout == StateLayout::Version300 {
+            parts.push(SystemPart::Raw(self.raw("+0xdb0", 4)?));
+        }
+        if gates.string_pairs() {
+            let raw = self.capture(VECTOR_DA0_RUN, false, Self::skip_vec32)?;
+            parts.push(SystemPart::Raw(raw));
+        }
+        Ok(())
+    }
+
+    /// `i32 n` sets of `i32 m` strings (`i32` length each), passed over.
+    fn skip_string_sets(&mut self) -> Result<(), StateError> {
+        for _ in 0..self.count()? {
+            for _ in 0..self.count()? {
+                self.skip_text32()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `i32 n` pairs of strings (`i32` length each), passed over.
+    fn skip_string_pairs(&mut self) -> Result<(), StateError> {
+        for _ in 0..self.count()? {
+            self.skip_text32()?;
+            self.skip_text32()?;
+        }
+        Ok(())
     }
 
     /// The variable block.
@@ -739,8 +772,9 @@ impl<'a> StateReader<'a> {
             }
             common_strings.push(group);
         }
-        // The `0x7D` store ends with the common strings.
-        if self.layout == StateLayout::Version200 {
+        // The `0x7D` store ends with the common strings, as do the stores of the builds before
+        // `0x95`, which have no keyed table.
+        if self.layout == StateLayout::Version200 || !self.gates().keyed() {
             return Ok(VariableBlock {
                 token,
                 map_selves,

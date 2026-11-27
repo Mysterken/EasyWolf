@@ -180,15 +180,15 @@ impl Character {
         w.raw(&self.route_90);
         w.raw(&self.raw_counters);
         w.raw(&self.raw_c4);
-        w.raw(&self.raw_a8_words);
+        w.raw_len(&self.raw_a8_words, Gates::a8_words_len);
         w.raw(&self.strings_08);
-        w.raw(&self.raw_144_50);
+        w.raw_len(&self.raw_144_50, Gates::w144_50_len);
         w.raw(&self.maps_1a4);
-        w.raw(&self.raw_78);
+        w.raw_len(&self.raw_78, Gates::raw_78_len);
         w.mark("kind", false, |w| w.i32(self.kind));
         w.raw(&self.raw_interpreter);
-        w.raw(&self.raw_11c);
-        w.raw(&self.raw_flag_d8);
+        w.raw_len(&self.raw_11c, Gates::raw_11c_len);
+        w.flag_run(&self.raw_flag_d8, Gates::flag_d8);
     }
 }
 
@@ -291,12 +291,19 @@ impl MapRecord {
         }
         w.vec32(&self.tag_table);
         w.count(self.events.len());
+        // A writer with gates writes the tail its build holds (a clear flag for an event that
+        // has none) and no other; one without writes the tail held.
+        let gated_tail = w.gates.map(Gates::event_tail);
         for event in &self.events {
             event.character.write(w);
-            if let Some(tail) = &event.tail {
-                w.u8(tail.flag);
-                if tail.flag != 0 {
-                    w.text16(&tail.name);
+            match (&event.tail, gated_tail) {
+                (_, Some(false)) | (None, None) => {}
+                (None, Some(true)) => w.u8(0),
+                (Some(tail), _) => {
+                    w.u8(tail.flag);
+                    if tail.flag != 0 {
+                        w.text16(&tail.name);
+                    }
                 }
             }
         }
@@ -306,6 +313,16 @@ impl MapRecord {
 }
 
 impl<'a> StateReader<'a> {
+    /// The two keyed maps of vectors that open the stream, empty (and not read) for a build
+    /// that does not write them.
+    pub(super) fn gated_header_maps(&mut self) -> Result<HeaderMaps, StateError> {
+        if self.gates().header_maps() {
+            self.header_maps()
+        } else {
+            Ok(HeaderMaps::default())
+        }
+    }
+
     /// The two keyed maps of vectors that open the stream.
     pub(super) fn header_maps(&mut self) -> Result<HeaderMaps, StateError> {
         let mut maps = HeaderMaps::default();
@@ -368,7 +385,7 @@ impl<'a> StateReader<'a> {
         let mut events = Vec::new();
         for _ in 0..self.count()? {
             let character = self.character()?;
-            let tail = if self.layout.has_extended_characters() {
+            let tail = if self.gates().event_tail() {
                 Some(self.event_tail()?)
             } else {
                 None
@@ -407,6 +424,7 @@ impl<'a> StateReader<'a> {
     /// A character object: a map event, the hero or a follower.
     pub(super) fn character(&mut self) -> Result<Character, StateError> {
         let extended = self.layout.has_extended_characters();
+        let gates = self.gates();
         let id = self.i32()?;
         let half_tile = (self.i32()?, self.i32()?);
         let raw_c0_ba = self.raw(names::C0_BA, 4 + 1)?;
@@ -420,7 +438,7 @@ impl<'a> StateReader<'a> {
         let route_90 = self.capture(names::ROUTE_90, false, Self::move_route)?;
         let raw_counters = self.raw(names::COUNTERS, 8 + 4 + 3)?;
         let raw_c4 = self.capture(names::VECTOR_C4, false, Self::skip_vec32)?;
-        let raw_a8_words = self.raw(names::A8_WORDS, 2 + 32)?;
+        let raw_a8_words = self.raw(names::A8_WORDS, gates.a8_words_len())?;
         // The per-character string table: `i16 n` of (key, string).
         let strings_08 = self.capture(names::STRINGS_08, true, |r| {
             for _ in 0..r.i16()?.max(0) {
@@ -429,7 +447,7 @@ impl<'a> StateReader<'a> {
             }
             Ok(())
         })?;
-        let raw_144_50 = self.raw(names::W144_50, 4 + 1 + 4 + 4 + 4 + 4)?;
+        let raw_144_50 = self.raw(names::W144_50, gates.w144_50_len())?;
         // Four integer maps of (key, value).
         let maps_1a4 = self.capture(names::MAPS_1A4, false, |r| {
             if r.i32()? != CHARACTER_INT_MAPS {
@@ -440,13 +458,13 @@ impl<'a> StateReader<'a> {
             }
             Ok(())
         })?;
-        let raw_78 = self.raw(names::W78, 4)?;
+        let raw_78 = self.raw(names::W78, gates.raw_78_len())?;
         // The kind: 1 adds six words (the owning event's page and
         // interpreter position).
         let kind = self.i32()?;
         let raw_interpreter = self.raw(names::INTERPRETER, if kind == 1 { 6 * 4 } else { 0 })?;
-        let raw_11c = self.raw(names::W11C, 4)?;
-        let raw_flag_d8 = if extended {
+        let raw_11c = self.raw(names::W11C, gates.raw_11c_len())?;
+        let raw_flag_d8 = if gates.flag_d8() {
             self.capture(names::FLAG_D8, false, |r| {
                 if r.u8()? != 0 {
                     r.skip_words(8)?;

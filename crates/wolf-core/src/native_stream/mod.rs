@@ -126,6 +126,116 @@ const V200_FLAGS_AT: usize = 144;
 /// Where its eight free-transform corner words (4 X, then 4 Y) lie there.
 const V200_CORNERS_AT: usize = 147;
 
+/// The fields of the layouts after `0x7D` that the builds before the `0x9E` one (v3.05 to
+/// v3.651, version magics `0x8A..=0x9C`) write shorter or not at all: which of them a stream
+/// of `magic` holds, and how long. Read and written the same way, so a stream of any of those
+/// magics round-trips. The layout `0x7D` is not gated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Gates {
+    /// The layout the stream is read in.
+    pub(crate) layout: StateLayout,
+    /// The version magic of the header record.
+    pub(crate) magic: u16,
+}
+
+impl Gates {
+    /// The two header maps (§A), from `0x93`.
+    pub(crate) fn header_maps(self) -> bool {
+        self.magic >= 0x93
+    }
+
+    /// The tail after a map event, from `0x9C` in the layouts with extended characters.
+    pub(crate) fn event_tail(self) -> bool {
+        self.magic >= 0x9C && self.layout.has_extended_characters()
+    }
+
+    /// The system block's string sets, from `0x92`.
+    pub(crate) fn string_sets(self) -> bool {
+        self.magic >= 0x92
+    }
+
+    /// The system block's string pairs and vector, from `0x93`.
+    pub(crate) fn string_pairs(self) -> bool {
+        self.magic >= 0x93
+    }
+
+    /// The bytes of the system block's global run: none before `0x93`, one
+    /// word to `0x96`, two to `0x98`, three from `0x99`.
+    pub(crate) fn global_984_len(self) -> usize {
+        match self.magic {
+            0..=0x92 => 0,
+            0x93..=0x96 => 4,
+            0x97 | 0x98 => 2 * 4,
+            _ => 3 * 4,
+        }
+    }
+
+    /// The variable block's keyed table, from `0x95`.
+    pub(crate) fn keyed(self) -> bool {
+        self.magic >= 0x95
+    }
+
+    /// The bytes of a character's [`names::A8_WORDS`] run: two bytes and seven words before
+    /// `0x8B`, eight words from it.
+    pub(crate) fn a8_words_len(self) -> usize {
+        if self.magic >= 0x8B { 2 + 32 } else { 2 + 28 }
+    }
+
+    /// The bytes of a character's [`names::W144_50`] run: 13 before `0x8C`, 17 to `0x93`, 21
+    /// from `0x94`.
+    pub(crate) fn w144_50_len(self) -> usize {
+        match self.magic {
+            0..=0x8B => 4 + 1 + 4 + 4,
+            0x8C..=0x93 => 4 + 1 + 4 + 4 + 4,
+            _ => 4 + 1 + 4 + 4 + 4 + 4,
+        }
+    }
+
+    /// The bytes of a character's word: from `0x96`.
+    pub(crate) fn raw_78_len(self) -> usize {
+        if self.magic >= 0x96 { 4 } else { 0 }
+    }
+
+    /// The bytes of a character's word: from `0x98`.
+    pub(crate) fn raw_11c_len(self) -> usize {
+        if self.magic >= 0x98 { 4 } else { 0 }
+    }
+
+    /// A character's trailing flag, from `0x9D` in the layouts with extended characters.
+    pub(crate) fn flag_d8(self) -> bool {
+        self.magic >= 0x9D && self.layout.has_extended_characters()
+    }
+
+    /// A picture's z order word, from `0x8F`.
+    pub(crate) fn z_order(self) -> bool {
+        self.magic >= 0x8F
+    }
+
+    /// The bytes of a picture's word: from `0x91`.
+    pub(crate) fn raw_564_len(self) -> usize {
+        if self.magic >= 0x91 { 4 } else { 0 }
+    }
+
+    /// The bytes of a picture's run: 16 words before `0x9A`, 24 from it.
+    pub(crate) fn effects_240_len(self) -> usize {
+        if self.magic >= 0x9A { 4 * 24 } else { 4 * 16 }
+    }
+
+    /// A picture's trailing flag, from `0x9D` outside the `0x9B` layout.
+    pub(crate) fn flag_37c(self) -> bool {
+        self.magic >= 0x9D && self.layout != StateLayout::Version300Utf8
+    }
+}
+
+/// The system block's string sets (from version magic `0x92`).
+const STRING_SETS_RUN: &str = "+0x9bc string sets";
+/// The system block's string pairs (from `0x93`).
+const STRING_PAIRS_RUN: &str = "string pairs";
+/// The system block's words and the global (none before `0x93`).
+const GLOBAL_984_RUN: &str = "+0xd9c global +0x984";
+/// The system block's vector (from `0x93`).
+const VECTOR_DA0_RUN: &str = "+0xda0 vector";
+
 /// A run of the stream no field of the spec names (yet): its bytes as stored,
 /// counts and lengths of the run included, and the object offsets that name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -506,6 +616,9 @@ pub struct CdbType {
 pub struct NativeStream {
     /// The layout the stream was read in.
     pub layout: StateLayout,
+    /// The version magic of the save's header record, which picks the fields of the layout
+    /// the build writes ([`StateLayout::version_magic`] unless told otherwise).
+    pub version_magic: u16,
     /// The two maps of vectors that open the stream.
     pub header_maps: HeaderMaps,
     /// The map record.
@@ -565,6 +678,7 @@ impl NativeStream {
         }
         Ok(Self {
             layout,
+            version_magic: layout.version_magic(),
             header_maps: HeaderMaps::default(),
             map: fresh_map(layout, encoding, words_1eb0),
             system,
@@ -586,9 +700,35 @@ impl NativeStream {
     }
 
     /// Reads `state` as a stream of `layout`: the whole of it, to the closing
-    /// zero byte.
+    /// zero byte. The stream is taken as written by the build of the layout's
+    /// own version magic ([`StateLayout::version_magic`]).
     pub fn parse(state: &[u8], layout: StateLayout) -> Result<Self, StateError> {
         Self::parse_build(state, layout, false)
+    }
+
+    /// [`Self::parse`] of a stream whose header record holds `magic`: the fields of the layout
+    /// the build of that magic does not write are not read (v3.05 to v3.651, `0x8A..=0x9C`).
+    pub fn parse_magic(state: &[u8], layout: StateLayout, magic: u16) -> Result<Self, StateError> {
+        let mut reader = StateReader::new(state, layout).with_version_magic(magic);
+        let head = reader.head()?;
+        reader.finish(head)
+    }
+
+    /// The same stream, as the build whose header record holds `magic` writes it: the fields
+    /// that build does not write are dropped, and the runs it writes shorter are cut at their
+    /// end. Meant for a fresh stream ([`Self::fresh`]), written under the layout's own magic,
+    /// stamped with an older build's: which words of a shorter run the older build leaves out is
+    /// not confirmed, so the run keeps its first bytes. A magic of another layout, the `0x7D`
+    /// layout, or a stream that does not read back under `magic` only changes the stamp.
+    #[must_use]
+    pub fn with_version_magic(mut self, magic: u16) -> Self {
+        self.version_magic = magic;
+        if self.layout == StateLayout::Version200
+            || StateLayout::from_magic(magic) != Some(self.layout)
+        {
+            return self;
+        }
+        Self::parse_magic(&self.write(), self.layout, magic).unwrap_or(self)
     }
 
     /// [`Self::parse`] of a stream whose header magic is `0x80` when `v200_late`
@@ -606,7 +746,10 @@ impl NativeStream {
     /// The stream as bytes: the bytes [`Self::parse`] read, when nothing was
     /// changed.
     pub fn write(&self) -> Vec<u8> {
-        let mut w = StreamWriter::new(false);
+        let mut w = StreamWriter::new(false).with_gates(Gates {
+            layout: self.layout,
+            magic: self.version_magic,
+        });
         self.write_to(&mut w);
         w.out
     }
@@ -652,7 +795,9 @@ impl NativeStream {
         if self.layout == StateLayout::Version200 {
             return self.write_0x7d(w);
         }
-        self.header_maps.write(w);
+        if w.holds(Gates::header_maps) {
+            self.header_maps.write(w);
+        }
         self.map.write(w);
         self.system.write(w);
         self.variables.write(w, self.layout);

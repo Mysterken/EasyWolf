@@ -400,18 +400,18 @@ fn a_layout_is_chosen_by_the_version_magic_alone() {
     assert_eq!(StateLayout::from_magic(0xA0), Some(StateLayout::Version300));
     assert_eq!(StateLayout::from_magic(0x7D), Some(StateLayout::Version200));
     // Anything else is not decoded.
-    assert_eq!(StateLayout::from_magic(0x9C), None);
+    assert_eq!(StateLayout::from_magic(0xFE), None);
     let native = NativeSave::new(
         SaveHeaderRecord {
             title_raw: b"T\0".to_vec(),
-            version_magic: 0x9C,
+            version_magic: 0xFE,
         },
         vec![0; 64],
         [1, 2, 3],
     );
     assert_eq!(
         native.native_state(),
-        Err(StateError::UnsupportedVersion(0x9C))
+        Err(StateError::UnsupportedVersion(0xFE))
     );
 }
 
@@ -420,8 +420,17 @@ fn all_multi_era_magics_resolve_valid_layouts() {
     for (magic, layout) in [
         (0x7B, StateLayout::Version200),
         (0x7D, StateLayout::Version200),
+        (0x7F, StateLayout::Version200),
         (0x80, StateLayout::Version200),
+        (0x8A, StateLayout::Version224),
+        (0x8B, StateLayout::Version224),
+        (0x8F, StateLayout::Version224),
+        (0x90, StateLayout::Version224),
+        (0x91, StateLayout::Version224),
+        (0x92, StateLayout::Version224),
+        (0x99, StateLayout::Version224),
         (0x9B, StateLayout::Version300Utf8),
+        (0x9C, StateLayout::Version224),
         (0x9E, StateLayout::Version224),
         (0x9F, StateLayout::Version300),
         (0xA0, StateLayout::Version300),
@@ -449,6 +458,226 @@ fn all_multi_era_magics_resolve_valid_layouts() {
     let base =
         NativeSave::fresh_base(StateLayout::Version300, "T", WolfEncoding::ShiftJis, None).unwrap();
     assert_eq!(base.header.version_magic, 0xA0);
+}
+
+#[test]
+fn the_v220_and_v305_to_v3651_magics_round_trip_under_their_layouts() {
+    // v2.20 writes 0x7F (the v2 layout); v3.05 to v3.651 write 0x8A to 0x9C
+    // (the 0x9E layout, without the fields of the later builds).
+    for (magic, layout) in [
+        (0x7F, StateLayout::Version200),
+        (0x8A, StateLayout::Version224),
+        (0x8B, StateLayout::Version224),
+        (0x8F, StateLayout::Version224),
+        (0x90, StateLayout::Version224),
+        (0x91, StateLayout::Version224),
+        (0x92, StateLayout::Version224),
+        (0x99, StateLayout::Version224),
+        (0x9C, StateLayout::Version224),
+    ] {
+        assert_eq!(StateLayout::from_magic(magic), Some(layout), "{magic:#x}");
+        let base = NativeSave::fresh_base(layout, "T", WolfEncoding::ShiftJis, None)
+            .unwrap()
+            .with_version_magic(magic);
+        let reread = NativeSave::parse(&base.to_bytes()).unwrap();
+        assert_eq!(reread.header.version_magic, magic, "{magic:#x}");
+        assert_eq!(reread.state(), base.state(), "{magic:#x}");
+        let stream = reread.native_stream().unwrap();
+        assert_eq!(stream.version_magic, magic, "{magic:#x}");
+        assert_eq!(stream.write(), reread.state(), "{magic:#x}");
+        assert!(reread.native_state().is_ok(), "{magic:#x}");
+    }
+}
+
+/// A row of [`V305_TO_V3651_FIELDS`]: the version magic, then the fields in the order it gives.
+type V305Fields = (
+    u16,
+    bool,
+    bool,
+    usize,
+    usize,
+    usize,
+    usize,
+    bool,
+    bool,
+    usize,
+);
+
+/// What the v3.05 to v3.651 builds write of the `0x9E` layout, by version magic (STATUS
+/// handoff, `save_format.md` §9): whether the header maps and the keyed table are written, the
+/// lengths of a character's runs, whether the string
+/// sets and the string pairs (with the vector) are written, and the run's
+/// length.
+const V305_TO_V3651_FIELDS: [V305Fields; 8] = [
+    (0x8A, false, false, 30, 13, 0, 0, false, false, 0),
+    (0x8B, false, false, 34, 13, 0, 0, false, false, 0),
+    (0x8F, false, false, 34, 17, 0, 0, false, false, 0),
+    (0x90, false, false, 34, 17, 0, 0, false, false, 0),
+    (0x91, false, false, 34, 17, 0, 0, false, false, 0),
+    (0x92, false, false, 34, 17, 0, 0, true, false, 0),
+    (0x99, true, true, 34, 21, 4, 4, true, true, 12),
+    (0x9C, true, true, 34, 21, 4, 4, true, true, 12),
+];
+
+#[test]
+fn a_v305_to_v3651_stream_leaves_out_the_fields_of_the_later_builds() {
+    use crate::native_stream::{NativeStream, SystemPart};
+    let full = NativeStream::fresh(StateLayout::Version224, WolfEncoding::ShiftJis, None).unwrap();
+    let full_len = full.write().len();
+    let system_run = |stream: &NativeStream, name: &str| {
+        stream.system.parts.iter().find_map(|part| match part {
+            SystemPart::Raw(raw) if raw.name == name => Some(raw.bytes.len()),
+            _ => None,
+        })
+    };
+    let full_run = |name| system_run(&full, name).unwrap();
+    // The 0x9E fresh stream: empty header maps (two counts), an empty keyed table (one count),
+    // and six characters whose trailing flag block is 33 bytes.
+    let characters = 1 + full.hero_block.followers.len();
+    for (magic, maps, keyed, a8, w144, w78, w11c, sets, pairs, global) in V305_TO_V3651_FIELDS {
+        let stream = full.clone().with_version_magic(magic);
+        assert_eq!(stream.version_magic, magic, "{magic:#x}");
+        let bytes = stream.write();
+        // Read back under the magic, the stream is the same and writes the same bytes.
+        let reread = NativeStream::parse_magic(&bytes, StateLayout::Version224, magic).unwrap();
+        assert_eq!(reread, stream, "{magic:#x}");
+        assert_eq!(reread.write(), bytes, "{magic:#x}");
+        // Under the 0x9E magic's own fields it does not read.
+        assert!(
+            NativeStream::parse(&bytes, StateLayout::Version224).is_err(),
+            "{magic:#x}"
+        );
+        let hero = &stream.hero_block.hero;
+        assert_eq!(hero.raw_a8_words.bytes.len(), a8, "{magic:#x}");
+        assert_eq!(hero.raw_144_50.bytes.len(), w144, "{magic:#x}");
+        assert_eq!(hero.raw_78.bytes.len(), w78, "{magic:#x}");
+        assert_eq!(hero.raw_11c.bytes.len(), w11c, "{magic:#x}");
+        // No tested magic reaches 0x9D, the trailing flag's.
+        assert!(hero.raw_flag_d8.bytes.is_empty(), "{magic:#x}");
+        assert_eq!(
+            system_run(&stream, "+0x9bc string sets").is_some(),
+            sets,
+            "{magic:#x}"
+        );
+        assert_eq!(
+            system_run(&stream, "string pairs").is_some(),
+            pairs,
+            "{magic:#x}"
+        );
+        assert_eq!(
+            system_run(&stream, "+0xda0 vector").is_some(),
+            pairs,
+            "{magic:#x}"
+        );
+        assert_eq!(
+            system_run(&stream, "+0xd9c global +0x984").unwrap_or(0),
+            global,
+            "{magic:#x}"
+        );
+        // The bytes the build leaves out, run by run.
+        let per_character = (34 - a8) + (21 - w144) + (4 - w78) + (4 - w11c) + 33;
+        let mut dropped = characters * per_character + (12 - global);
+        if !maps {
+            dropped += 8;
+        }
+        if !keyed {
+            dropped += 4;
+        }
+        if !sets {
+            dropped += full_run("+0x9bc string sets");
+        }
+        if !pairs {
+            dropped += full_run("string pairs") + full_run("+0xda0 vector");
+        }
+        assert_eq!(bytes.len(), full_len - dropped, "{magic:#x}");
+    }
+}
+
+/// A picture with every run at its `0x9E` length, z order `z`.
+fn full_picture(z: i32) -> crate::native_stream::Picture {
+    use crate::native_stream::{Picture, Raw, RawText};
+    let raw = |name, len| Raw {
+        name,
+        bytes: vec![0; len],
+        text: false,
+    };
+    Picture {
+        id: 1,
+        raw_310_311_300: raw("+0x310 +0x311 +0x300", 4),
+        is_text: 0,
+        is_window: 0,
+        text: RawText(b"Picture/A.png\0".to_vec()),
+        position: [1, 2, 3, 4],
+        window_size: (0, 0),
+        pattern: 0,
+        opacity: 255,
+        opacity_start: 255,
+        word_1f8: 0,
+        frames_remaining: -1,
+        duration: 0,
+        zoom: [100; 4],
+        angle: 0,
+        angle_start: 0,
+        raw_240_effects: raw("+0x240 … +0x254, colors, command 290 state", 4 * 24),
+        raw_2fe_2ff: raw("+0x2fe +0x2ff", 2),
+        transform: 0,
+        corners: [0; 16],
+        raw_effects_50: raw("+0x3f8 … +0x4d4 effect and shape words", 4 * 50),
+        raw_4e0: raw("+0x4e0 vector of vectors", 4),
+        raw_52c_548: raw("+0x52c +0x530 +0x538 +0x53c +0x540 +0x544 +0x548", 4 * 7),
+        z_order: z,
+        raw_564: raw("+0x564", 4),
+        raw_flag_37c: raw("trailing flag +0x37c …", 1),
+        raw_7d_rest: raw("0x7D picture, after the text", 0),
+    }
+}
+
+#[test]
+fn a_v305_to_v3651_picture_and_event_leave_out_the_fields_of_the_later_builds() {
+    use crate::native_stream::{EventTail, MapEvent, NativeStream, RawText};
+    let mut full =
+        NativeStream::fresh(StateLayout::Version224, WolfEncoding::ShiftJis, None).unwrap();
+    let mut event = full.hero_block.hero.clone();
+    event.id = 1;
+    full.map.events = vec![MapEvent {
+        character: event,
+        tail: Some(EventTail {
+            flag: 1,
+            name: RawText(b"E\0".to_vec()),
+        }),
+    }];
+    full.pictures = vec![full_picture(5)];
+    // The full stream reads back as it is.
+    let bytes = full.write();
+    assert_eq!(
+        NativeStream::parse(&bytes, StateLayout::Version224).unwrap(),
+        full
+    );
+    // (magic, z order kept, length, length, event tail kept)
+    for (magic, z, w564, effects, tail) in [
+        (0x8A, false, 0, 64, false),
+        (0x8B, false, 0, 64, false),
+        (0x8F, true, 0, 64, false),
+        (0x90, true, 0, 64, false),
+        (0x91, true, 4, 64, false),
+        (0x92, true, 4, 64, false),
+        (0x99, true, 4, 64, false),
+        (0x9C, true, 4, 96, true),
+    ] {
+        let stream = full.clone().with_version_magic(magic);
+        let bytes = stream.write();
+        let reread = NativeStream::parse_magic(&bytes, StateLayout::Version224, magic).unwrap();
+        assert_eq!(reread, stream, "{magic:#x}");
+        assert_eq!(reread.write(), bytes, "{magic:#x}");
+        let picture = &reread.pictures[0];
+        assert_eq!(picture.z_order, if z { 5 } else { 0 }, "{magic:#x}");
+        assert_eq!(picture.raw_564.bytes.len(), w564, "{magic:#x}");
+        assert_eq!(picture.raw_240_effects.bytes.len(), effects, "{magic:#x}");
+        // The trailing flag is the 0x9D builds'.
+        assert!(picture.raw_flag_37c.bytes.is_empty(), "{magic:#x}");
+        assert_eq!(reread.map.events[0].tail.is_some(), tail, "{magic:#x}");
+        assert_eq!(reread.map.events[0].character.id, 1, "{magic:#x}");
+    }
 }
 
 #[test]
@@ -1573,10 +1802,10 @@ fn an_undecoded_build_has_no_tail() {
         StateLayout::Version224,
         &tail_bytes(StateLayout::Version224, &[], 0),
     );
-    native.header.version_magic = 0x9C;
+    native.header.version_magic = 0xFE;
     assert_eq!(
         native.native_tail(),
-        Err(StateError::UnsupportedVersion(0x9C))
+        Err(StateError::UnsupportedVersion(0xFE))
     );
 }
 
