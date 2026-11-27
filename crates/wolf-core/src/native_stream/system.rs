@@ -188,6 +188,56 @@ pub(crate) fn v200_follower_spacing_at(record: &[u8]) -> Option<usize> {
     record.len().checked_sub(rest)
 }
 
+/// Where the master volumes (system variables 100 to 102, the three `i32`)
+/// start in a `0x7D` system record: the twelve bytes before the music's text. `None` when the
+/// record does not walk.
+pub(crate) fn v200_master_volumes_at(record: &[u8]) -> Option<usize> {
+    let mut reader = StateReader::new(record, StateLayout::Version200);
+    let (rest, _) = reader.v200_system_scan().ok()?;
+    record
+        .len()
+        .checked_sub(rest)?
+        .checked_sub(4 * V200_MASTER_VOLUME_VARIABLES.len())
+}
+
+/// Appends the system variables a `0x7D` record's run holds, in this order:
+/// the fog (all five words or none), system variable 37 (the `i16`), the key repeat's waits (variables 15 and 16), the window
+/// positions, and the master volumes (variables 100 to 102).
+fn v200_system_variables(bytes: &[u8], variables: &mut Vec<(u32, i32)>) {
+    let push_words = |variables: &mut Vec<(u32, i32)>, ns: &[u32], words: &[[u8; 4]]| {
+        for (&n, word) in ns.iter().zip(words) {
+            variables.push((n, i32::from_le_bytes(*word)));
+        }
+    };
+    if let Some(words) = word_run(bytes, V200_FOG_AT, V200_FOG_VARIABLES.len()) {
+        push_words(variables, &V200_FOG_VARIABLES, words);
+    }
+    if let Some(at) = v200_follower_spacing_at(bytes)
+        && let Some(word) = bytes.get(at..).and_then(|b| b.first_chunk())
+    {
+        variables.push((
+            SYSTEM_FOLLOWER_SPACING,
+            i32::from(i16::from_le_bytes(*word)),
+        ));
+    }
+    for (n, at) in [
+        (SYSTEM_KEY_REPEAT_FIRST, V200_KEY_REPEAT_FIRST_AT),
+        (SYSTEM_KEY_REPEAT_NEXT, V200_KEY_REPEAT_NEXT_AT),
+    ] {
+        if let Some(word) = bytes.get(at..).and_then(|b| b.first_chunk()) {
+            variables.push((n, i32::from_le_bytes(*word)));
+        }
+    }
+    if let Some(words) = word_run(bytes, V200_WINDOW_AT, V200_WINDOW_VARIABLES.len()) {
+        push_words(variables, &V200_WINDOW_VARIABLES, words);
+    }
+    if let Some(words) = v200_master_volumes_at(bytes)
+        .and_then(|at| word_run(bytes, at, V200_MASTER_VOLUME_VARIABLES.len()))
+    {
+        push_words(variables, &V200_MASTER_VOLUME_VARIABLES, words);
+    }
+}
+
 /// The `count` words that start at byte `at` of `bytes`, `None` unless all of them lie inside.
 pub(crate) fn word_run(bytes: &[u8], at: usize, count: usize) -> Option<&[[u8; 4]]> {
     let end = count.checked_mul(4)?.checked_add(at)?;
@@ -345,49 +395,15 @@ impl SystemBlock {
                 Some((n, value))
             })
             .collect();
-        // The fog of a `0x7D` record: all five words or none.
-        if let Some(words) = run(V200_SYSTEM_RUN)
-            .and_then(|bytes| word_run(bytes, V200_FOG_AT, V200_FOG_VARIABLES.len()))
-        {
-            for (n, word) in V200_FOG_VARIABLES.into_iter().zip(words) {
-                variables.push((n, i32::from_le_bytes(*word)));
-            }
-        }
-        // System variable 37 of a `0x7D` record, the `i16`.
-        if let Some(bytes) = run(V200_SYSTEM_RUN)
-            && let Some(at) = v200_follower_spacing_at(bytes)
-            && let Some(word) = bytes.get(at..).and_then(|b| b.first_chunk())
-        {
-            variables.push((
-                SYSTEM_FOLLOWER_SPACING,
-                i32::from(i16::from_le_bytes(*word)),
-            ));
-        }
-        // The key repeat's waits of a `0x7D` record (variables 15 and 16).
         if let Some(bytes) = run(V200_SYSTEM_RUN) {
-            for (n, at) in [
-                (SYSTEM_KEY_REPEAT_FIRST, V200_KEY_REPEAT_FIRST_AT),
-                (SYSTEM_KEY_REPEAT_NEXT, V200_KEY_REPEAT_NEXT_AT),
-            ] {
-                if let Some(word) = bytes.get(at..).and_then(|b| b.first_chunk()) {
-                    variables.push((n, i32::from_le_bytes(*word)));
-                }
-            }
-        }
-        // The window positions of a `0x7D` record.
-        if let Some(words) = run(V200_SYSTEM_RUN)
-            .and_then(|bytes| word_run(bytes, V200_WINDOW_AT, V200_WINDOW_VARIABLES.len()))
-        {
-            for (n, word) in V200_WINDOW_VARIABLES.into_iter().zip(words) {
-                variables.push((n, i32::from_le_bytes(*word)));
-            }
+            v200_system_variables(bytes, &mut variables);
         }
         variables
     }
 
     /// Writes system variable `n` where the block holds it (the table of
-    /// [`Self::system_variables`], the play time, and the fog, window, key repeat and follower
-    /// spacing words of a `0x7D` record); false, changing nothing, when the block does not hold
+    /// [`Self::system_variables`], the play time, and the fog, window, key repeat, master volume
+    /// and follower spacing words of a `0x7D` record); false, changing nothing, when the block does not hold
     /// it. A narrow field keeps the low bits of `value`, as Game.exe's setter does.
     pub fn set_system_variable(&mut self, n: u32, value: i32) -> bool {
         if n == SYSTEM_PLAY_TIME {
@@ -811,8 +827,8 @@ impl<'a> StateReader<'a> {
 }
 
 /// Writes system variable `n` into the bytes of a `0x7D` record where the record holds it
-/// (the fog, window and key repeat words, or the 16-bit follower spacing); false when it
-/// does not.
+/// (the fog, window, key repeat and master volume words, or the 16-bit follower spacing);
+/// false when it does not.
 fn write_v200_system_variable(bytes: &mut [u8], n: u32, value: i32) -> bool {
     let at = V200_FOG_VARIABLES
         .iter()
@@ -826,6 +842,10 @@ fn write_v200_system_variable(bytes: &mut [u8], n: u32, value: i32) -> bool {
             SYSTEM_KEY_REPEAT_FIRST => Some(V200_KEY_REPEAT_FIRST_AT),
             SYSTEM_KEY_REPEAT_NEXT => Some(V200_KEY_REPEAT_NEXT_AT),
             _ => None,
+        })
+        .or_else(|| {
+            let i = V200_MASTER_VOLUME_VARIABLES.iter().position(|&k| k == n)?;
+            v200_master_volumes_at(bytes)?.checked_add(i.checked_mul(4)?)
         });
     if let Some(at) = at {
         return SystemField::I32.write(bytes, at, value);

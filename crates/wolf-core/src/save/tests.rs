@@ -1087,6 +1087,60 @@ fn a_0x7d_save_reads_back_the_key_repeat_waits_through_command_221() {
     assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, 9_000_016), 7);
 }
 
+/// The master volumes (system variables 100 to 102) of a `0x7D` save: written
+/// by the save from the variable store, read through command 221, rewritten in place by command
+/// 222 and restored with the variable store.
+#[test]
+fn a_0x7d_save_reads_and_writes_the_master_volumes() {
+    let memory = MemorySaves::new();
+    let saves = Saves::new(Rc::new(memory.clone())).with_native_magic(Some(0x7D));
+    let mut data = SaveData {
+        camera: Some((0, 0)),
+        tiles: MapTiles::from_rows((2, 2, 3), &[0; 12]),
+        tileset: Some(MapTileset {
+            chip: "MapChip/Base.png".to_owned(),
+            autotile_chips: vec![String::new(); 15],
+            passability: vec![0],
+        }),
+        ..saved()
+    };
+    for (n, value) in [(100, 80), (101, 60), (102, 40)] {
+        data.variables.system.insert(n, value);
+    }
+    assert_eq!(
+        saves.write_save(1, DEFAULT_SAVE_PATH, &data),
+        SaveWrite::NativeRebuilt
+    );
+    let file = "Save/SaveData01.sav";
+    for (n, value) in [(100, 80), (101, 60), (102, 40)] {
+        assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, 9_000_000 + n), value);
+    }
+
+    let mut native = NativeSave::parse(&memory.file(file).unwrap()).unwrap();
+    let before = native.native_stream().unwrap().write();
+    for (n, value) in [(100, 70), (101, 55), (102, 33)] {
+        assert!(native.set_int(9_000_000 + n, value), "{n}");
+    }
+    assert_eq!(
+        [9_000_100, 9_000_101, 9_000_102].map(|v| native.get_int(v)),
+        [Some(70), Some(55), Some(33)]
+    );
+    // Only the twelve bytes of the three words change.
+    let after = native.native_stream().unwrap().write();
+    assert_eq!(before.len(), after.len());
+    let changed = before.iter().zip(&after).filter(|(a, b)| a != b).count();
+    assert!((1..=12).contains(&changed), "{changed}");
+    let reread = NativeSave::parse(&native.to_bytes()).unwrap();
+    let (variables, _) = reread.parse_variables().unwrap();
+    for (n, value) in [(100, 70), (101, 55), (102, 33)] {
+        assert_eq!(variables.system.get(&n), Some(&value));
+    }
+
+    // Through command 222 on the slot as well.
+    assert!(saves.set_int(1, DEFAULT_SAVE_PATH, 9_000_101, 12));
+    assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, 9_000_101), 12);
+}
+
 /// A rebuilt `0xA0` (v3) native save in `memory` slot 1, and the `Saves` over it.
 fn rebuilt_v3_save(data: &SaveData) -> (MemorySaves, Saves) {
     let memory = MemorySaves::new();

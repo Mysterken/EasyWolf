@@ -21,8 +21,9 @@ use crate::native_picture_templates::{SAMPLE_PICTURE, V3_PICTURE, v200_picture};
 use crate::native_stream::{
     BGM_LEVELS_RUN, BgsChannelState, CdbRow, CdbType, Character, EventTail, MOVE_SPEED_AT,
     MapEvent, NativeStream, Picture, Raw, RawText, SystemPart, V200_FOG_AT, V200_FOG_VARIABLES,
-    V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN, V200_WINDOW_AT, V200_WINDOW_VARIABLES,
-    v200_follower_spacing_at, word_run_mut, write_system_fields,
+    V200_MASTER_VOLUME_VARIABLES, V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN, V200_WINDOW_AT,
+    V200_WINDOW_VARIABLES, v200_follower_spacing_at, v200_master_volumes_at, word_run_mut,
+    write_system_fields,
 };
 use crate::picture::{Anchor, BlendMode, PictureSource, RestoredPicture};
 use crate::save::{
@@ -950,7 +951,7 @@ fn patch_bgm_levels(raw: &mut Raw, data: &SaveData) {
 }
 
 /// The words of the `0x7D` record ([`V200_SYSTEM_RUN`]) that carry live state: the seconds,
-/// the fog and the window positions.
+/// the fog, the window positions and the master volumes.
 fn patch_v200_system_record(raw: &mut Raw, data: &SaveData, seconds: Option<i32>) {
     // The record holds the seconds as a `u32` at byte 2 and no frame counter; the other
     // bytes stay as the base has them.
@@ -972,6 +973,19 @@ fn patch_v200_system_record(raw: &mut Raw, data: &SaveData, seconds: Option<i32>
         let live = words
             .iter_mut()
             .zip(V200_WINDOW_VARIABLES)
+            .filter_map(|(word, n)| Some((word, data.variables.system.get(&n)?)));
+        for (word, value) in live {
+            *word = value.to_le_bytes();
+        }
+    }
+    // And the master volumes, system variables 100 to 102, right before the music's text: a
+    // variable the engine never held stays as the base has it.
+    if let Some(at) = v200_master_volumes_at(&raw.bytes)
+        && let Some(words) = word_run_mut(&mut raw.bytes, at, V200_MASTER_VOLUME_VARIABLES.len())
+    {
+        let live = words
+            .iter_mut()
+            .zip(V200_MASTER_VOLUME_VARIABLES)
             .filter_map(|(word, n)| Some((word, data.variables.system.get(&n)?)));
         for (word, value) in live {
             *word = value.to_le_bytes();
