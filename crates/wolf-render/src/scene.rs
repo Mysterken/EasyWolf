@@ -11,7 +11,9 @@ use crate::panorama::{Panorama, render_panorama, render_panorama_zoomed};
 use crate::picture::PictureSlot;
 use crate::scratch;
 use crate::tilemap::{StarFilter, TileMapView, render_layer_rows_zoomed, visible_tiles};
+use crate::tone::{SceneTone, apply_screen_tone, toned_texture};
 use crate::zoom::{ZoomedDraw, zoom_layer_filtered, zoom_stays_on_layer};
+use wolf_core::fog::FogBlend;
 
 /// Everything drawn in one frame.
 #[derive(Debug, Clone, Copy)]
@@ -197,17 +199,201 @@ pub fn render_scene_with(
     clear_color: Color,
     insets: &mut SceneInsets<'_>,
 ) {
+    let mut toning = Toning::untoned();
+    scene_with(framebuffer, camera, scene, clear_color, insets, &mut toning);
+}
+
+/// How a toned scene ([`render_scene_with_toned`], [`render_scene_stacked_toned`]) tones its map
+/// apart from the pictures drawn inside it.
+pub struct ToneSplit<'a> {
+    /// The scene's tone.
+    pub tone: SceneTone,
+    /// Whether a picture slot holds pictures ([`crate::PictureLayer::has_pictures`]).
+    pub occupied: &'a dyn Fn(PictureSlot) -> bool,
+}
+
+/// [`render_scene_with`], toned by `split`: the map takes the whole tone, the insets only
+/// [`SceneTone::pictures`].
+///
+/// While the pictures share the map's whole tone (or no inset slot holds pictures) the scene is
+/// drawn and toned once at the end. Otherwise the map drawn before the first inset slot that holds
+/// pictures is toned before that slot; each map pass after it is drawn into a layer of its own,
+/// toned and composited (source-over, as a zoomed pass is), and the fog is blended from its image
+/// toned (a multiplied fog from its own image, which the toned frame already scales). The tone the
+/// pictures share is applied to the whole scene at the end.
+pub fn render_scene_with_toned(
+    framebuffer: &mut FrameBuffer,
+    camera: &Camera2D,
+    scene: &Scene<'_>,
+    clear_color: Color,
+    insets: &mut SceneInsets<'_>,
+    split: &ToneSplit<'_>,
+) {
+    let mut toning = Toning::split(split);
+    scene_with(framebuffer, camera, scene, clear_color, insets, &mut toning);
+}
+
+/// [`render_scene_stacked`], toned by `split` as [`render_scene_with_toned`] tones its scene.
+pub fn render_scene_stacked_toned(
+    framebuffer: &mut FrameBuffer,
+    camera: &Camera2D,
+    scene: &Scene<'_>,
+    clear_color: Color,
+    stack: &mut PictureStack<'_>,
+    split: &ToneSplit<'_>,
+) {
+    let mut toning = Toning::split(split);
+    scene_stacked(framebuffer, camera, scene, clear_color, stack, &mut toning);
+}
+
+/// Where a scene stands with its tone: whether the map drawn so far is toned already.
+struct Toning<'t> {
+    /// The scene's tone.
+    tone: SceneTone,
+    /// Whether a picture slot holds pictures; `None` for an untoned scene.
+    occupied: Option<&'t dyn Fn(PictureSlot) -> bool>,
+    /// The map drawn so far took [`SceneTone::map_only`] already.
+    toned: bool,
+}
+
+impl<'t> Toning<'t> {
+    /// A scene drawn without a tone.
+    fn untoned() -> Self {
+        Self {
+            tone: SceneTone::default(),
+            occupied: None,
+            toned: false,
+        }
+    }
+
+    /// A scene toned as `split` says.
+    fn split(split: &'t ToneSplit<'t>) -> Self {
+        Self {
+            tone: split.tone,
+            occupied: Some(split.occupied),
+            toned: false,
+        }
+    }
+
+    /// Before the pictures of `slot`: the first time a slot holds pictures while the tone is
+    /// split, the map drawn so far takes the part of the tone the pictures do not.
+    fn before_pictures(&mut self, framebuffer: &mut FrameBuffer, slot: PictureSlot) {
+        if !self.toned
+            && self.tone.is_split()
+            && self.occupied.is_some_and(|occupied| occupied(slot))
+        {
+            apply_screen_tone(framebuffer, self.tone.map_only);
+            self.toned = true;
+        }
+    }
+
+    /// The tone a map pass drawn now takes on its own: none until the map is toned.
+    fn pass_tone(&self) -> Option<[i32; 3]> {
+        self.toned.then_some(self.tone.map_only)
+    }
+
+    /// After the scene: the tone left for everything drawn.
+    fn finish(&self, framebuffer: &mut FrameBuffer) {
+        let left = if self.toned {
+            self.tone.shared
+        } else {
+            self.tone.map()
+        };
+        apply_screen_tone(framebuffer, left);
+    }
+}
+
+/// Draws one map pass with `draw`: straight onto `framebuffer`, or, once the map is toned, into a
+/// transparent layer that is toned on its own and composited.
+fn toned_pass(
+    framebuffer: &mut FrameBuffer,
+    toning: &Toning<'_>,
+    draw: impl FnOnce(&mut FrameBuffer),
+) {
+    let Some(offsets) = toning.pass_tone() else {
+        return draw(framebuffer);
+    };
+    let size = (framebuffer.width, framebuffer.height);
+    scratch::with_frame(size, Color::TRANSPARENT, |layer| {
+        draw(layer);
+        if !is_blank(layer) {
+            apply_screen_tone(layer, offsets);
+            composite(framebuffer, layer);
+        }
+    });
+}
+
+/// Draws one map pass with `draw` into the cleared `layer`, tones it once the map is toned, zooms
+/// it by `((center, percent), bilinear)` and composites it onto `framebuffer`. A pass that drew
+/// nothing (no panorama, no character) has nothing to zoom.
+fn zoomed_pass(
+    framebuffer: &mut FrameBuffer,
+    layer: &mut FrameBuffer,
+    toning: &Toning<'_>,
+    ((center, percent), bilinear): (((i32, i32), i32), bool),
+    draw: impl FnOnce(&mut FrameBuffer),
+) {
+    layer.clear(Color::TRANSPARENT);
+    draw(layer);
+    if is_blank(layer) {
+        return;
+    }
+    if let Some(offsets) = toning.pass_tone() {
+        apply_screen_tone(layer, offsets);
+    }
+    zoom_layer_filtered(layer, center, percent, Color::TRANSPARENT, bilinear);
+    composite(framebuffer, layer);
+}
+
+/// The fog ([`draw_fog`]); once the map is toned, blended from its image toned, so it adds,
+/// subtracts or covers what a toned scene would. A multiplied fog scales a frame that is toned
+/// already, so its image is kept.
+fn draw_toned_fog(framebuffer: &mut FrameBuffer, scene: &Scene<'_>, toning: &Toning<'_>) {
+    let Some(fog) = &scene.fog else {
+        return;
+    };
+    match toning.pass_tone() {
+        Some(offsets) if fog.blend != FogBlend::Multiply => {
+            let texture = toned_texture(fog.texture, offsets);
+            render_fog(
+                framebuffer,
+                &Fog {
+                    texture: &texture,
+                    ..*fog
+                },
+            );
+        }
+        _ => render_fog(framebuffer, fog),
+    }
+}
+
+/// [`render_scene_with`] with `toning`.
+fn scene_with(
+    framebuffer: &mut FrameBuffer,
+    camera: &Camera2D,
+    scene: &Scene<'_>,
+    clear_color: Color,
+    insets: &mut SceneInsets<'_>,
+    toning: &mut Toning<'_>,
+) {
     let screen = (framebuffer.width, framebuffer.height);
     let direct = ZoomedDraw::new(insets.zoom, insets.bilinear_zoom, screen);
     let zoom = insets.zoom.filter(|&(_, percent)| percent != 100);
     framebuffer.clear(clear_color);
     draw_panorama(framebuffer, camera, scene, direct.as_ref());
     if direct.is_some() || zoom.is_none() {
+        toning.before_pictures(framebuffer, PictureSlot::BehindGround);
         (insets.behind_ground)(framebuffer);
-        draw_ground_pass(framebuffer, camera, scene, direct.as_ref());
+        toned_pass(framebuffer, toning, |dest| {
+            draw_ground_pass(dest, camera, scene, direct.as_ref());
+        });
+        toning.before_pictures(framebuffer, PictureSlot::OverGround);
         (insets.over_ground)(framebuffer);
-        draw_after_ground_pass(framebuffer, camera, scene, direct.as_ref());
-        draw_fog(framebuffer, scene);
+        toned_pass(framebuffer, toning, |dest| {
+            draw_after_ground_pass(dest, camera, scene, direct.as_ref());
+        });
+        draw_toned_fog(framebuffer, scene, toning);
+        toning.finish(framebuffer);
         return;
     }
     let Some((center, percent)) = zoom else {
@@ -221,6 +407,7 @@ pub fn render_scene_with(
         Color::BLACK,
         insets.bilinear_zoom,
     );
+    toning.before_pictures(framebuffer, PictureSlot::BehindGround);
     (insets.behind_ground)(framebuffer);
     let size = (framebuffer.width, framebuffer.height);
     scratch::with_frame(size, Color::TRANSPARENT, |layer| {
@@ -228,24 +415,18 @@ pub fn render_scene_with(
             .into_iter()
             .enumerate()
         {
-            layer.clear(Color::TRANSPARENT);
-            draw(layer, camera, scene, None);
-            if !is_blank(layer) {
-                zoom_layer_filtered(
-                    layer,
-                    center,
-                    percent,
-                    Color::TRANSPARENT,
-                    insets.bilinear_zoom,
-                );
-                composite(framebuffer, layer);
-            }
+            let zoom = ((center, percent), insets.bilinear_zoom);
+            zoomed_pass(framebuffer, layer, toning, zoom, |dest| {
+                draw(dest, camera, scene, None);
+            });
             if index == 0 {
+                toning.before_pictures(framebuffer, PictureSlot::OverGround);
                 (insets.over_ground)(framebuffer);
             }
         }
     });
-    draw_fog(framebuffer, scene);
+    draw_toned_fog(framebuffer, scene, toning);
+    toning.finish(framebuffer);
 }
 
 /// What the host draws between the layers of a "Picture Behavior Ver 2"
@@ -286,6 +467,19 @@ pub fn render_scene_stacked(
     clear_color: Color,
     stack: &mut PictureStack<'_>,
 ) {
+    let mut toning = Toning::untoned();
+    scene_stacked(framebuffer, camera, scene, clear_color, stack, &mut toning);
+}
+
+/// [`render_scene_stacked`] with `toning`.
+fn scene_stacked(
+    framebuffer: &mut FrameBuffer,
+    camera: &Camera2D,
+    scene: &Scene<'_>,
+    clear_color: Color,
+    stack: &mut PictureStack<'_>,
+    toning: &mut Toning<'_>,
+) {
     let screen = (framebuffer.width, framebuffer.height);
     let direct = ZoomedDraw::new(stack.zoom, stack.bilinear_zoom, screen);
     let zoom = stack
@@ -304,6 +498,7 @@ pub fn render_scene_stacked(
             stack.bilinear_zoom,
         );
     }
+    toning.before_pictures(framebuffer, PictureSlot::UnderneathAll);
     (stack.pictures)(framebuffer, PictureSlot::UnderneathAll);
     let passes: [(ScenePass, PictureSlot); 4] = [
         (draw_panorama, PictureSlot::AbovePanorama),
@@ -313,34 +508,31 @@ pub fn render_scene_stacked(
     ];
     let Some((center, percent)) = zoom else {
         for (draw, slot) in passes {
-            draw(framebuffer, camera, scene, direct.as_ref());
+            toned_pass(framebuffer, toning, |dest| {
+                draw(dest, camera, scene, direct.as_ref());
+            });
+            toning.before_pictures(framebuffer, slot);
             (stack.pictures)(framebuffer, slot);
         }
-        draw_fog(framebuffer, scene);
+        draw_toned_fog(framebuffer, scene, toning);
+        toning.finish(framebuffer);
         return;
     };
     let size = (framebuffer.width, framebuffer.height);
     scratch::with_frame(size, Color::TRANSPARENT, |layer| {
         for (draw, slot) in passes {
             if !pass_draws_nothing(slot, scene) {
-                layer.clear(Color::TRANSPARENT);
-                draw(layer, camera, scene, None);
-                // A pass that drew nothing (no panorama, no character) has nothing to zoom.
-                if !is_blank(layer) {
-                    zoom_layer_filtered(
-                        layer,
-                        center,
-                        percent,
-                        Color::TRANSPARENT,
-                        stack.bilinear_zoom,
-                    );
-                    composite(framebuffer, layer);
-                }
+                let zoom = ((center, percent), stack.bilinear_zoom);
+                zoomed_pass(framebuffer, layer, toning, zoom, |dest| {
+                    draw(dest, camera, scene, None);
+                });
             }
+            toning.before_pictures(framebuffer, slot);
             (stack.pictures)(framebuffer, slot);
         }
     });
-    draw_fog(framebuffer, scene);
+    draw_toned_fog(framebuffer, scene, toning);
+    toning.finish(framebuffer);
 }
 
 /// Whether no pass of [`render_scene_stacked`] has anything to draw: no panorama, no tile and no
@@ -1059,6 +1251,137 @@ mod tests {
             ],
             "the star tile comes after the characters' layer and before the next"
         );
+    }
+
+    /// The tone of the split-tone tests: brightens red, darkens green and blue.
+    const SPLIT_OFFSETS: [i32; 3] = [40, -60, -80];
+    /// The color of the inside (negative-ID) picture of the split-tone tests.
+    const INSIDE_PICTURE: Color = Color::rgb(128, 128, 128);
+
+    /// `color` toned by `offsets` as the screen tone tones a pixel.
+    fn toned(color: Color, offsets: [i32; 3]) -> Color {
+        let mut pixel = FrameBuffer::new(1, 1);
+        pixel.clear(color);
+        apply_screen_tone(&mut pixel, offsets);
+        pixel.get_pixel(0, 0).unwrap()
+    }
+
+    /// The 2 x 2 map of `the_picture_layers_sit_between_the_map_passes` (green ground, a blue
+    /// star tile at (0, 0)) drawn by [`render_scene_stacked_toned`] at `SPLIT_OFFSETS`, with an
+    /// inside picture of `INSIDE_PICTURE` over the top tile row in `slot`.
+    fn split_toned(
+        pictures_darken: bool,
+        slot: PictureSlot,
+        zoom: Option<((i32, i32), i32)>,
+    ) -> FrameBuffer {
+        let map = test_map(2, 2, &[&[1, 1, 1, 1], &[2, 0, 0, 0]]);
+        let tileset = test_tileset();
+        let tiles = solid_tiles_texture(TILE);
+        let scene = Scene {
+            tilemap: TileMapView {
+                map: &map,
+                tileset: &tileset,
+                texture: &tiles,
+                autotile_textures: &[],
+                autotile_frame: 0,
+                tile_size: TILE,
+            },
+            entities: &[],
+            panorama: None,
+            fog: None,
+        };
+        let camera = Camera2D::new(2 * TILE, 2 * TILE);
+        let mut fb = FrameBuffer::new(2 * TILE, 2 * TILE);
+        let mut pictures = |dest: &mut FrameBuffer, at: PictureSlot| {
+            if at != slot {
+                return;
+            }
+            let tile = i32::try_from(TILE).unwrap();
+            for (x, y) in (0..tile).flat_map(|y| (0..2 * tile).map(move |x| (x, y))) {
+                dest.set_pixel(x, y, INSIDE_PICTURE);
+            }
+        };
+        let occupied = |at: PictureSlot| at == slot;
+        render_scene_stacked_toned(
+            &mut fb,
+            &camera,
+            &scene,
+            Color::BLACK,
+            &mut PictureStack {
+                pictures: &mut pictures,
+                zoom,
+                bilinear_zoom: false,
+            },
+            &ToneSplit {
+                tone: SceneTone::new(SPLIT_OFFSETS, pictures_darken),
+                occupied: &occupied,
+            },
+        );
+        fb
+    }
+
+    #[test]
+    fn before_3_06_an_inside_picture_takes_no_screen_tone() {
+        let fb = split_toned(false, PictureSlot::AboveBaseTiles, None);
+        // The map takes the whole tone...
+        assert_eq!(
+            fb.get_pixel(1, 6),
+            Some(toned(Color::GREEN, SPLIT_OFFSETS)),
+            "ground"
+        );
+        // ...the star tile still covers the picture under it, toned...
+        assert_eq!(
+            fb.get_pixel(1, 1),
+            Some(toned(Color::BLUE, SPLIT_OFFSETS)),
+            "star over the picture"
+        );
+        // ...and the picture keeps its own colors.
+        assert_eq!(fb.get_pixel(6, 1), Some(INSIDE_PICTURE), "picture");
+    }
+
+    #[test]
+    fn from_3_06_an_inside_picture_takes_only_the_darkening() {
+        let fb = split_toned(true, PictureSlot::AboveBaseTiles, None);
+        assert_eq!(
+            fb.get_pixel(1, 6),
+            Some(toned(Color::GREEN, SPLIT_OFFSETS)),
+            "ground"
+        );
+        assert_eq!(
+            fb.get_pixel(1, 1),
+            Some(toned(Color::BLUE, SPLIT_OFFSETS)),
+            "star over the picture"
+        );
+        // Green and blue darkened (128 * 195 / 255, 128 * 175 / 255); red's brightening ignored.
+        assert_eq!(fb.get_pixel(6, 1), Some(Color::rgb(128, 97, 87)), "picture");
+        assert_eq!(
+            fb.get_pixel(6, 1),
+            Some(toned(INSIDE_PICTURE, [0, -60, -80]))
+        );
+    }
+
+    #[test]
+    fn a_zoomed_in_map_pass_after_an_inside_picture_takes_the_whole_tone() {
+        // 200 % around (0, 0): the star tile at (0, 0) fills the screen, drawn in a zoomed pass
+        // after the pictures above the panorama, which it covers.
+        for pictures_darken in [false, true] {
+            let fb = split_toned(
+                pictures_darken,
+                PictureSlot::AbovePanorama,
+                Some(((0, 0), 200)),
+            );
+            for (x, y) in [(1, 1), (7, 7)] {
+                assert_eq!(
+                    fb.get_pixel(x, y),
+                    Some(toned(Color::BLUE, SPLIT_OFFSETS)),
+                    "({x}, {y}), pictures darken: {pictures_darken}"
+                );
+            }
+        }
+        // Above the stars the picture lies over the zoomed map and keeps its own tone.
+        let fb = split_toned(false, PictureSlot::AboveStars, Some(((0, 0), 200)));
+        assert_eq!(fb.get_pixel(6, 1), Some(INSIDE_PICTURE));
+        assert_eq!(fb.get_pixel(6, 6), Some(toned(Color::BLUE, SPLIT_OFFSETS)));
     }
 
     #[test]

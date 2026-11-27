@@ -17,7 +17,7 @@ use crate::entity::{EntityBlit, RenderEntity, entity_blits, sort_by_depth, visib
 use crate::fog::{Fog, fog_tiles};
 use crate::panorama::{Panorama, panorama_tiles, panorama_tiles_zoomed};
 use crate::picture::{PictureBakes, PictureLayer, PictureSlot};
-use crate::scene::{CharacterStep, Scene, characters_and_triangles};
+use crate::scene::{CharacterStep, Scene, ToneSplit, characters_and_triangles};
 use crate::texture::{Rect, Texture};
 use crate::tilemap::{LayerPass, StarFilter, TileMapView, walk_layer};
 use crate::zoom::{Rect4, ZoomedDraw};
@@ -62,6 +62,11 @@ pub struct SceneQuads<'l, 'a> {
     zoom_in: Option<LayerZoom>,
     /// A map zoom-out: the panorama, the tiles and the characters drawn at their zoomed places.
     zoom_out: Option<ZoomedDraw>,
+    /// The scene's tone split between the map and the pictures inside it ([`Self::toned`]).
+    split: Option<&'l ToneSplit<'l>>,
+    /// The map drawn so far took [`crate::SceneTone::map_only`] already: each map quad drawn now
+    /// takes it in its paint.
+    map_toned: bool,
 }
 
 impl std::fmt::Debug for SceneQuads<'_, '_> {
@@ -85,6 +90,54 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
             by_address: HashMap::new(),
             zoom_in: None,
             zoom_out: None,
+            split: None,
+            map_toned: false,
+        }
+    }
+
+    /// This translator toning [`Self::stacked`] and [`Self::legacy`] as `split` says, as
+    /// [`crate::render_scene_with_toned`] does: while the pictures take less of the tone than the
+    /// map, the map drawn before the first inset slot that holds pictures is toned
+    /// ([`Effect::Tone`]) before that slot, and every map quad after it takes the map's part in
+    /// its paint ([`Paint::toned_by`]; a multiplied fog keeps its image). The host appends the tone
+    /// the pictures share ([`Self::finish_tone`]) after the scene.
+    #[must_use]
+    pub fn toned(mut self, split: &'l ToneSplit<'l>) -> Self {
+        self.split = Some(split);
+        self
+    }
+
+    /// Before the pictures of `slot`: the first time a slot holds pictures while the tone is
+    /// split, the map drawn so far takes the part of the tone the pictures do not.
+    fn before_pictures(&mut self, slot: PictureSlot) {
+        let Some(split) = self.split else {
+            return;
+        };
+        if !self.map_toned && split.tone.is_split() && (split.occupied)(slot) {
+            self.list.effect(Effect::Tone(split.tone.map_only));
+            self.map_toned = true;
+        }
+    }
+
+    /// The tone left for the whole scene once it is drawn ([`Self::toned`]): the tone the
+    /// pictures share when the map was toned apart, else the map's whole tone; none without
+    /// [`Self::toned`] or when it is neutral.
+    #[must_use]
+    pub fn finish_tone(&self) -> Option<[i32; 3]> {
+        let split = self.split?;
+        let left = if self.map_toned {
+            split.tone.shared
+        } else {
+            split.tone.map()
+        };
+        (left != [0; 3]).then_some(left)
+    }
+
+    /// `paint` for a map quad: toned by the map's part of the tone once the map is toned apart.
+    fn map_paint(&self, paint: Paint) -> Paint {
+        match self.split {
+            Some(split) if self.map_toned => paint.toned_by(split.tone.map_only),
+            _ => paint,
         }
     }
 
@@ -160,6 +213,7 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
 
     fn blit(&mut self, texture: &'a Texture, src: Rect, at: (i32, i32), paint: Paint) {
         let texref = self.texref(texture);
+        let paint = self.map_paint(paint);
         self.list.blit(texref, src, at, paint);
     }
 
@@ -194,6 +248,7 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
             return;
         };
         let texture = self.texref(texture);
+        let paint = self.map_paint(paint);
         self.list.push(Quad {
             texture,
             cell: src,
@@ -277,8 +332,8 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
                     return;
                 };
                 let texref = self.texref(texture);
-                self.list
-                    .stretch(texref, src, (x1, y1), (w, h), Paint::with_opacity(opacity));
+                let paint = self.map_paint(Paint::with_opacity(opacity));
+                self.list.stretch(texref, src, (x1, y1), (w, h), paint);
             }
         });
     }
@@ -329,7 +384,13 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
             },
             ..Paint::with_opacity(fog.alpha)
         };
+        // A multiplied fog scales a frame toned already, so its image is kept.
+        let toned = self.map_toned;
+        if fog.blend == FogBlend::Multiply {
+            self.map_toned = false;
+        }
         fog_tiles(frame, fog, |x, y| self.blit(texture, full, (x, y), paint));
+        self.map_toned = toned;
     }
 
     /// The pictures of `slot` ([`PictureLayer::draw`]); returns the IDs of the pictures left to
@@ -409,12 +470,14 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
             self.panorama(camera, panorama, frame);
         }
         self.zoom_frame();
+        self.before_pictures(PictureSlot::BehindGround);
         insets(self, PictureSlot::BehindGround);
         self.map_pass(|quads| {
             for layer in 0..layers {
                 quads.tile_layer(camera, view, layer, StarFilter::GroundPass);
             }
         });
+        self.before_pictures(PictureSlot::OverGround);
         insets(self, PictureSlot::OverGround);
         self.map_pass(|quads| {
             quads.characters_and_triangles(camera, scene, frame);
@@ -464,24 +527,29 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         let view = &scene.tilemap;
         let layers = view.map.layer_count as usize;
         self.zoom_frame();
+        self.before_pictures(PictureSlot::UnderneathAll);
         pictures(self, PictureSlot::UnderneathAll);
         if let Some(panorama) = &scene.panorama {
             self.map_pass(|quads| quads.panorama(camera, panorama, frame));
         }
+        self.before_pictures(PictureSlot::AbovePanorama);
         pictures(self, PictureSlot::AbovePanorama);
         self.map_pass(|quads| {
             for layer in 0..layers {
                 quads.tile_layer(camera, view, layer, StarFilter::NonStarOnly);
             }
         });
+        self.before_pictures(PictureSlot::AboveBaseTiles);
         pictures(self, PictureSlot::AboveBaseTiles);
         self.map_pass(|quads| quads.characters_and_triangles(camera, scene, frame));
+        self.before_pictures(PictureSlot::AboveCharacters);
         pictures(self, PictureSlot::AboveCharacters);
         self.map_pass(|quads| {
             for layer in 0..layers {
                 quads.tile_layer(camera, view, layer, StarFilter::StarChipsOnly);
             }
         });
+        self.before_pictures(PictureSlot::AboveStars);
         pictures(self, PictureSlot::AboveStars);
         if let Some(fog) = &scene.fog {
             self.fog(fog, frame);

@@ -568,7 +568,10 @@ impl EngineHost {
                 wide: extended_camera.as_ref(),
                 nominal,
                 clear_color: self.clear_color,
-                tone: self.events.world.screen_tone.offsets(),
+                tone: SceneTone::new(
+                    self.events.world.screen_tone.offsets(),
+                    self.events.compat.negative_picture_screen_tone,
+                ),
                 order: self.picture_order,
                 zoom: (zoom.center(), zoom.percent()),
                 // The map zoom filter is system variable 122 (0 nearest, 1 bilinear);
@@ -1164,13 +1167,14 @@ struct SceneFrame<'a> {
     wide: Option<&'a Camera2D>,
     nominal: (u32, u32),
     clear_color: Color,
-    tone: [i32; 3],
+    tone: SceneTone,
     order: PictureOrder,
     zoom: ((i32, i32), i32),
     bilinear: bool,
 }
 
-/// Draws `scene` with the pictures inside it (`inside`) and tones it. With "Extend Map"
+/// Draws `scene` with the pictures inside it (`inside`) and tones it: the map takes the whole
+/// tone, the pictures inside it only [`SceneTone::pictures`]. With "Extend Map"
 /// the wide scene is drawn once, pictures inside it included, and toned once; its middle is
 /// the game's frame. Without it the frame itself is drawn.
 fn draw_scene_frame(
@@ -1195,12 +1199,18 @@ fn draw_scene_frame(
         return;
     }
     *extended = None;
+    let occupied = |slot: PictureSlot| inside.has_pictures(slot);
+    let split = ToneSplit {
+        tone: frame.tone,
+        occupied: &occupied,
+    };
+    // The scene is toned as it is drawn; the screen-space pictures (from 0, drawn below) are not.
     if frame.order == PictureOrder::AfterScene {
         // Ver 2: the seven picture layers are drawn inside the scene,
         // at the scene's own resolution, and the zoom scales the map
-        // around them. The screen tone reaches them with the map.
+        // around them.
         let mut pictures = |dest: &mut FrameBuffer, slot: PictureSlot| inside.draw(dest, slot);
-        render_scene_stacked(
+        render_scene_stacked_toned(
             framebuffer,
             frame.shaken,
             scene,
@@ -1210,6 +1220,7 @@ fn draw_scene_frame(
                 zoom: Some(frame.zoom),
                 bilinear_zoom: frame.bilinear,
             },
+            &split,
         );
     } else {
         // The pictures inside the scene are drawn at the scene's own
@@ -1217,7 +1228,7 @@ fn draw_scene_frame(
         // scales the map around them.
         let mut behind = |dest: &mut FrameBuffer| inside.draw(dest, PictureSlot::BehindGround);
         let mut over = |dest: &mut FrameBuffer| inside.draw(dest, PictureSlot::OverGround);
-        render_scene_with(
+        render_scene_with_toned(
             framebuffer,
             frame.shaken,
             scene,
@@ -1228,11 +1239,9 @@ fn draw_scene_frame(
                 zoom: Some(frame.zoom),
                 bilinear_zoom: frame.bilinear,
             },
+            &split,
         );
     }
-    // The scene, its map-object pictures (negative IDs) included, is
-    // tinted; the screen-space pictures (from 0, drawn below) are not.
-    apply_screen_tone(framebuffer, frame.tone);
 }
 
 /// Draws the map scene past the game's frame for [`EngineHost::extended_frame`] into `slot` with
@@ -1248,7 +1257,7 @@ pub(super) fn draw_extended_scene(
     scene: &Scene<'_>,
     clear_color: Color,
     inside: &PictureLayer<'_>,
-    tone: [i32; 3],
+    tone: SceneTone,
 ) {
     let size = (wide.viewport_width, wide.viewport_height);
     let frame = slot.get_or_insert_with(|| FrameBuffer::new(0, 0));
@@ -1262,9 +1271,14 @@ pub(super) fn draw_extended_scene(
         fog: scene.fog.map(|fog| fog.inset_by(inset)),
         ..*scene
     };
+    let occupied = |slot: PictureSlot| inside.has_pictures(slot);
+    let split = ToneSplit {
+        tone,
+        occupied: &occupied,
+    };
     if inside.order == PictureOrder::AfterScene {
         let mut pictures = |dest: &mut FrameBuffer, slot: PictureSlot| inside.draw(dest, slot);
-        render_scene_stacked(
+        render_scene_stacked_toned(
             frame,
             wide,
             &scene,
@@ -1274,11 +1288,12 @@ pub(super) fn draw_extended_scene(
                 zoom: None,
                 bilinear_zoom: false,
             },
+            &split,
         );
     } else {
         let mut behind = |dest: &mut FrameBuffer| inside.draw(dest, PictureSlot::BehindGround);
         let mut over = |dest: &mut FrameBuffer| inside.draw(dest, PictureSlot::OverGround);
-        render_scene_with(
+        render_scene_with_toned(
             frame,
             wide,
             &scene,
@@ -1289,9 +1304,9 @@ pub(super) fn draw_extended_scene(
                 zoom: None,
                 bilinear_zoom: false,
             },
+            &split,
         );
     }
-    apply_screen_tone(frame, tone);
 }
 
 /// An empty list with `items`' allocation, for items of another lifetime: the list of the

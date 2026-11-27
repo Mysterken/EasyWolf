@@ -118,6 +118,18 @@ impl Paint {
             blend,
         }
     }
+
+    /// This paint under the screen tone `offsets` as well (`0` unchanged): each channel's
+    /// brightness scaled by `(offset + 255) / 255`, as `apply_screen_tone` scales a pixel.
+    #[must_use]
+    pub fn toned_by(self, offsets: [i32; 3]) -> Self {
+        let mut bright = self.bright;
+        for (channel, offset) in bright.iter_mut().zip(offsets) {
+            let factor = (i64::from(offset) + 255).max(0);
+            *channel = clamp_bright(i64::from(*channel) * factor / 255);
+        }
+        Self { bright, ..self }
+    }
 }
 
 fn clamp_bright(value: i64) -> u32 {

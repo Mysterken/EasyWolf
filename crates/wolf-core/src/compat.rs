@@ -50,6 +50,10 @@ pub const SCREEN_SIZE_SYSVARS_VERSION: i32 = 222;
 /// `0x40600` ([`CompatProfile::regex_extract_one_enabled`]).
 pub const REGEX_EXTRACT_ONE_VERSION: i32 = 367;
 
+/// The adjusted version (Ver 3.06) from which a negative-ID picture takes the darkening part of
+/// the screen's color tone ([`CompatProfile::negative_picture_screen_tone`]).
+pub const NEGATIVE_PICTURE_SCREEN_TONE_VERSION: i32 = 306;
+
 /// The highest command 124 picture field of the latest era.
 pub const LATEST_PICTURE_INFO_MAX_FIELD: i32 = 35;
 
@@ -145,6 +149,11 @@ pub struct CompatProfile {
     /// Command 122 knows Regex Extract (Single Entry) `0x40600`
     /// ([`REGEX_EXTRACT_ONE_VERSION`]); below it the operation changes nothing.
     pub regex_extract_one_enabled: bool,
+    /// A negative-ID picture, drawn inside the map scene, takes the darkening part of the
+    /// screen's color tone (`min(255 + offset, 255)` per channel, never the brightening)
+    /// ([`NEGATIVE_PICTURE_SCREEN_TONE_VERSION`]); below it the picture is drawn untinted.
+    /// A positive-ID picture never takes the tone in any era.
+    pub negative_picture_screen_tone: bool,
     /// The highest command 124 picture field answered: 20 below 2.26, 22 below 3.00, 24 below
     /// 3.50, then 35. A field past it (and not past 35) reads -1.
     pub picture_info_max_field: i32,
@@ -179,6 +188,7 @@ impl CompatProfile {
             screen_size_sysvars_enabled: adjusted_version >= SCREEN_SIZE_SYSVARS_VERSION,
             string_cut_regex_and_temp_db_enabled: adjusted_version >= VER_350_OPERATORS_VERSION,
             regex_extract_one_enabled: adjusted_version >= REGEX_EXTRACT_ONE_VERSION,
+            negative_picture_screen_tone: adjusted_version >= NEGATIVE_PICTURE_SCREEN_TONE_VERSION,
             picture_info_max_field: picture_info_max_field(adjusted_version),
         }
     }

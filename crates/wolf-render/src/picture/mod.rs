@@ -280,6 +280,14 @@ impl<'a> PictureLayer<'a> {
         self
     }
 
+    /// Whether any picture's slot is `slot` (shown or not: a picture at opacity 0 still counts).
+    #[must_use]
+    pub fn has_pictures(&self, slot: PictureSlot) -> bool {
+        self.order
+            .id_range(slot)
+            .is_some_and(|bounds| self.pictures.range(bounds).next().is_some())
+    }
+
     /// Draws the pictures whose slot is `slot` onto `dest`, by ascending
     /// `(z_order, id)` as [`render_pictures_scaled`] does (the order inside
     /// a Game.exe bucket is its source vector's).

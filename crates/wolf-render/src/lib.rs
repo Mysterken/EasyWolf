@@ -129,7 +129,8 @@ pub use picture::{
     render_pictures_scaled, text_size,
 };
 pub use scene::{
-    PictureStack, Scene, SceneInsets, render_scene, render_scene_stacked, render_scene_with,
+    PictureStack, Scene, SceneInsets, ToneSplit, render_scene, render_scene_stacked,
+    render_scene_stacked_toned, render_scene_with, render_scene_with_toned,
 };
 pub use sprite::{
     SPRITE_SHEET_COLS, SPRITE_SHEET_COLS_8DIR, SPRITE_SHEET_ROWS, SheetFacing, SheetLayout,
@@ -141,6 +142,6 @@ pub use texture::{Rect, Texture};
 pub use tilemap::{
     AUTOTILE_ROWS, BASE_TILESET_COLUMNS, StarFilter, TileMapView, render_autotile, render_layer,
 };
-pub use tone::{apply_screen_flash, apply_screen_tone};
+pub use tone::{SceneTone, apply_screen_flash, apply_screen_tone};
 pub use transition::{apply_rule_transition, apply_transition, rule_coverage};
 pub use zoom::{apply_map_zoom, zoom_layer_filtered};

@@ -77,6 +77,7 @@ Instead of checking raw `adjusted_version` integers inside event, picture, pathf
 | `erase_halts_move_route` | `adjusted_version >= 369` | Command `173` (*Erase Event*) stops any active forced move route on that event. |
 | `erase_resets_effects` | `adjusted_version >= 330` | `0`-frame picture `Erase` clears queued effects immediately instead of letting a same-frame `Show` inherit them. |
 | `picture_move_preserves_link` | `adjusted_version >= 330` | Picture `Move` (`150`) preserves `link_to_scroll` and ignores bit `25`. |
+| `negative_picture_screen_tone` | `adjusted_version >= 306` | Negative-ID pictures (`id < 0`) take the darkening part of `ScreenTone` (`min(255 + offset, 255)`); below `306`, they are untinted by `ScreenTone`. |
 | `missing_name_reads_minus_one` | `adjusted_version >= 340` | Command `250` `-3` by-name reads write `-1` to numeric destinations when the target name is missing. |
 | `erased_picture_reads_minus_one` | `adjusted_version >= 340` | Command `124` Picture reads of a 0-frame-erased slot return `-1` (`IN_USE` always returns `0`); below `340`, retained erased slot fields remain readable. |
 | `variable_bit_operators_and_sqrt` | `adjusted_version >= 350` | Command `121` supports combine operators `7..=9` (`\|`, `^`, `<<`) and assignment `12` (`sqrt`); below `350`, `assign 12` leaves `dest` unchanged and `REAL` combines past `6` evaluate to `0.0`. |

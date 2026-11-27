@@ -16,6 +16,90 @@ use crate::color::Color;
 use crate::framebuffer::FrameBuffer;
 use crate::parallel::{Split, row_strips};
 
+/// The screen tone of a map scene, split per channel between the map (the clear color, the
+/// panorama, the tiles, the characters and the fog) and the pictures drawn inside the scene
+/// (negative IDs).
+///
+/// Game.exe tones the map in full (darkening and brightening); a picture inside the scene takes
+/// only the darkening part (`min(255 + offset, 255)` per channel), and only from Ver 3.06
+/// (`CompatProfile::negative_picture_screen_tone`); below it the picture takes no tone. Per
+/// channel the pictures therefore take either the map's offset or none: [`Self::shared`] holds the
+/// channels both take, [`Self::map_only`] those only the map takes (each channel is in one of the
+/// two, or in neither when its offset is 0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SceneTone {
+    /// The offsets the map and the pictures inside the scene both take (`0` elsewhere).
+    pub shared: [i32; 3],
+    /// The offsets only the map takes (`0` elsewhere).
+    pub map_only: [i32; 3],
+}
+
+impl SceneTone {
+    /// The tone `offsets` (command 151's, red, green, blue) of a scene whose inside pictures take
+    /// its darkening channels when `pictures_darken` (Ver 3.06 and later), and no channel
+    /// otherwise.
+    #[must_use]
+    pub fn new(offsets: [i32; 3], pictures_darken: bool) -> Self {
+        let shared = offsets.map(|offset| {
+            if pictures_darken && offset < 0 {
+                offset
+            } else {
+                0
+            }
+        });
+        let mut map_only = offsets;
+        for (only, both) in map_only.iter_mut().zip(shared) {
+            if both != 0 {
+                *only = 0;
+            }
+        }
+        Self { shared, map_only }
+    }
+
+    /// The tone of the map: every channel's offset.
+    #[must_use]
+    pub fn map(&self) -> [i32; 3] {
+        let mut offsets = self.shared;
+        for (offset, only) in offsets.iter_mut().zip(self.map_only) {
+            *offset = offset.saturating_add(only);
+        }
+        offsets
+    }
+
+    /// The tone of the pictures drawn inside the scene.
+    #[must_use]
+    pub fn pictures(&self) -> [i32; 3] {
+        self.shared
+    }
+
+    /// Whether the pictures inside the scene take less of the tone than the map, so the map is
+    /// toned apart from them.
+    #[must_use]
+    pub fn is_split(&self) -> bool {
+        self.map_only != [0; 3]
+    }
+}
+
+/// `texture` with its red, green and blue toned by `offsets` ([`apply_screen_tone`]'s per-channel
+/// scale): the image a draw at `DxLib`'s draw brightness `255 + offset` puts down. Alpha and the
+/// content bounds are kept.
+pub(crate) fn toned_texture(
+    texture: &crate::texture::Texture,
+    offsets: [i32; 3],
+) -> crate::texture::Texture {
+    let mut toned = texture.clone();
+    if offsets == [0; 3] {
+        return toned;
+    }
+    let [r_lut, g_lut, b_lut] = tone_lut(offsets);
+    for pixel in &mut toned.pixels {
+        pixel.r = r_lut[usize::from(pixel.r)];
+        pixel.g = g_lut[usize::from(pixel.g)];
+        pixel.b = b_lut[usize::from(pixel.b)];
+    }
+    toned
+}
+
 /// Applies `offsets` (red, green, blue, `0` unchanged) to every pixel of
 /// `dest`, in parallel strips on a large frame.
 pub fn apply_screen_tone(dest: &mut FrameBuffer, offsets: [i32; 3]) {

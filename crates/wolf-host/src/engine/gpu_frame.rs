@@ -624,8 +624,20 @@ impl EngineHost {
         // The map zoom filter is system variable 122 (0 nearest, 1 bilinear);
         // `settings_bytes[18]` is for pictures only.
         let map_zoom_bilinear = self.system_var(SYSTEM_MAP_ZOOM_SMOOTH) == 1;
-        let mut quads =
-            SceneQuads::new(list, &mut texture_keys).map_zoom(zoom, map_zoom_bilinear, frame);
+        // The map takes the whole tone; the pictures inside the scene (negative IDs) only its
+        // darkening, and from Ver 3.06 only; the screen pictures none.
+        let tone = SceneTone::new(
+            self.events.world.screen_tone.offsets(),
+            self.events.compat.negative_picture_screen_tone,
+        );
+        let occupied = |slot: PictureSlot| layer.has_pictures(slot);
+        let split = ToneSplit {
+            tone,
+            occupied: &occupied,
+        };
+        let mut quads = SceneQuads::new(list, &mut texture_keys)
+            .map_zoom(zoom, map_zoom_bilinear, frame)
+            .toned(&split);
         if self.picture_order == PictureOrder::AfterScene {
             quads.stacked(camera, scene, frame, &mut |quads, slot| {
                 quads.baked_pictures(&layer, slot, frame, bakes);
@@ -635,10 +647,8 @@ impl EngineHost {
                 quads.baked_pictures(&layer, slot, frame, bakes);
             });
         }
-        // The scene, its map-object pictures included, is toned; the screen pictures are not.
-        let tone = self.events.world.screen_tone.offsets();
-        if tone != [0; 3] {
-            list.effect(Effect::Tone(tone));
+        if let Some(left) = quads.finish_tone() {
+            list.effect(Effect::Tone(left));
         }
         if let Some(overlays) = &self.gpu.overlays {
             overlays.draw(list);
