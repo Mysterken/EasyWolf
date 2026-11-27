@@ -165,6 +165,50 @@ fn info_map() -> MapInfo {
     }
 }
 
+/// Command 210 reads the map event's page from `int_args[1]` (of its opcode-prefixed arguments): event 7's page 0 writes
+/// `V[0] = 10`, its page 1 `V[0] = 20`.
+#[test]
+fn map_event_calls_take_the_page_from_the_second_argument() {
+    use crate::native_characters::{EventRecord, MapEventPages, PageRecord};
+    let page = |value: i32| PageRecord {
+        tile_id: -1,
+        opacity: 255,
+        render_mode: 0,
+        direction: 2,
+        frame: 1,
+        settings: [0; 3],
+        move_type: 0,
+        flags: 0,
+        route_flags: 0,
+        shadow_graphic: 0,
+        route: Vec::new(),
+        commands: Arc::new(CommandList::from(vec![command(
+            121,
+            &[2_000_000, value, 0, 0],
+        )])),
+    };
+    let map = MapInfo {
+        pages: MapEventPages(Arc::new(vec![EventRecord {
+            id: 7,
+            name: String::new(),
+            pages: vec![page(10), page(20)],
+        }])),
+        ..info_map()
+    };
+    let run = |args: &[i32]| {
+        let world = EventWorld {
+            map_info: map.clone(),
+            ..EventWorld::default()
+        };
+        v(&run_to_end(&[command(210, args)], world), 0)
+    };
+    assert_eq!(run(&[-1, 1]), 20, "this event, page 1");
+    assert_eq!(run(&[7, 1]), 20, "event 7, page 1");
+    assert_eq!(run(&[-1, 0]), 10, "this event, page 0");
+    assert_eq!(run(&[7]), 10, "page 0 when left out");
+    assert_eq!(run(&[7, 0, 1]), 10, "int_args[2] is not the page");
+}
+
 #[test]
 fn a_hero_position_write_shows_to_the_character_info_after_it() {
     // A board game writes the hero's tile through a variable and reads it
