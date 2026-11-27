@@ -555,7 +555,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--loc", action="store_true", help="also list the production LOC of each file")
     args = ap.parse_args(argv)
 
-    src_roots = sorted((ROOT / "crates").glob("*/src"))
+    # `wolf-tools` holds the offline QA/audit/diagnostic CLI binaries (formerly
+    # `crates/wolf-host/examples/`) and stays exempt like `examples/`.
+    src_roots = [
+        p for p in sorted((ROOT / "crates").glob("*/src")) if p.parent.name != "wolf-tools"
+    ]
     targets = collect([p.resolve() for p in args.paths] if args.paths else src_roots)
     if not targets:
         print("lint-complexity: no Rust sources found", file=sys.stderr)

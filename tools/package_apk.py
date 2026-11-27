@@ -744,8 +744,8 @@ def add_permission(cargo_text, name):
 
 def read_game_title(data_dir):
     """The title of the game in `data_dir`, read by the engine from its Game.dat
-    (`cargo run -p wolf-host --example game_title`) as UTF-8; None when it cannot be read."""
-    command = ["cargo", "run", "-q", "-p", "wolf-host", "--example", "game_title", "--", str(data_dir)]
+    (`cargo run -p wolf-tools --bin game_title`) as UTF-8; None when it cannot be read."""
+    command = ["cargo", "run", "-q", "-p", "wolf-tools", "--bin", "game_title", "--", str(data_dir)]
     print("+ " + " ".join(command[:7]) + " ...", flush=True)
     try:
         result = subprocess.run(command, cwd=ROOT, capture_output=True)

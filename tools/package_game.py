@@ -30,7 +30,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TARGETS_DIR = ROOT / ".targets"
 
-# Mirrors the aliases of crates/wolf-host/examples/explore_game.rs.
+# Mirrors the aliases of crates/wolf-tools/src/bin/explore_game.rs.
 TARGETS = {
     "sample": "wolf_game_v3691_en",
     "v3691": "wolf_game_v3691_en",
@@ -170,8 +170,8 @@ def smoke_check(package_dir, source_data, args):
     # 2. The packaged Data plays headlessly with nothing missing. The window
     # itself is not opened: the explorer drives the same engine and assets.
     command = [
-        "cargo", "run", "--release", "-q", "-p", "wolf-host",
-        "--example", "explore_game", "--",
+        "cargo", "run", "--release", "-q", "-p", "wolf-tools",
+        "--bin", "explore_game", "--",
         "--data-dir", package_dir / "Data",
         "--max-ticks", str(args.max_ticks),
     ]

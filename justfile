@@ -141,7 +141,7 @@ lint-strict:
             -W clippy::dbg_macro -W clippy::todo -W clippy::unimplemented \
             -W clippy::print_stdout -W clippy::print_stderr \
             $complexity
-        {{slot}}cargo clippy -p wolf-render -p wolf-host -p wolf-desktop -p wolf-web -p wolf-packer \
+        {{slot}}cargo clippy -p wolf-render -p wolf-host -p wolf-host-ui -p wolf-desktop -p wolf-web -p wolf-packer \
             -p wolf-android --lib --bins --message-format json -- $complexity
     } | python3 tools/clippy_strict_report.py
 
@@ -203,14 +203,15 @@ setup-samples *EXTRA:
 test-samples *ARGS:
     tools/test_samples.sh "$@"
 # Uses cargo-nextest when installed (cargo install cargo-nextest --locked), else plain cargo test.
+# Examples are checked by `just lint` (`cargo clippy --all-targets`) rather than built & linked here.
 [group('check')]
 [doc('Run the workspace tests in parallel (nextest)')]
 test-fast:
     @if command -v cargo-nextest >/dev/null 2>&1; then \
-        {{slot}}cargo nextest run --workspace --lib --tests --examples; \
+        {{slot}}cargo nextest run --workspace --lib --tests; \
     else \
         echo "cargo-nextest not found, running cargo test (install: cargo install cargo-nextest --locked)"; \
-        {{slot}}cargo test --workspace --lib --tests --examples; \
+        {{slot}}cargo test --workspace --lib --tests; \
     fi
 
 # The parity atlas data generator, the range server and the game zipper.
@@ -226,10 +227,10 @@ test-fixtures:
     {{slot}}cargo test -p wolf-parsers --test it fixtures_test::
 
 [group('check')]
-[doc('Check the core, host and web crates for wasm32')]
+[doc('Check the core, host, host-ui and web crates for wasm32')]
 wasm-check:
-    {{slot}}cargo check -p wolf-core -p wolf-host -p wolf-web --target wasm32-unknown-unknown
-    {{slot}}cargo clippy -p wolf-host -p wolf-web --target wasm32-unknown-unknown -- -D warnings
+    {{slot}}cargo check -p wolf-core -p wolf-host -p wolf-host-ui -p wolf-web --target wasm32-unknown-unknown
+    {{slot}}cargo clippy -p wolf-host -p wolf-host-ui -p wolf-web --target wasm32-unknown-unknown -- -D warnings
 
 # --- desktop ------------------------------------------------------------------------------------
 
@@ -378,40 +379,40 @@ package-desktop-macos GAME=game OUT="dist/desktop" COMPRESS="none":
 [group('audit')]
 [doc("Lint a game's event code and assets statically")]
 audit-static GAME=game:
-    cargo run -p wolf-host --example audit_game_static -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }}
+    cargo run -p wolf-tools --bin audit_game_static -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }}
 
 # GAME as for `audit-static`. Loads each map and runs it a few ticks: no panics, missing assets or
 # runaway event loops.
 [group('audit')]
 [doc('Run every map of a game headlessly')]
 sweep-maps GAME=game:
-    cargo run -p wolf-host --example sweep_maps -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }}
+    cargo run -p wolf-tools --bin sweep_maps -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }}
 
 # GAME as for `audit-static`. MAPS: most maps to visit. TICKS: most ticks. EXTRA: more flags, for
 # example --exits-first.
 [group('audit')]
 [doc('Explore a game headlessly with the bot')]
 explore GAME=game MAPS="5" TICKS="3000" *EXTRA:
-    cargo run -p wolf-host --example explore_game -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }} --max-maps {{MAPS}} --max-ticks {{TICKS}} {{EXTRA}}
+    cargo run -p wolf-tools --bin explore_game -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }} --max-maps {{MAPS}} --max-ticks {{TICKS}} {{EXTRA}}
 
 # GAME as for `audit-static`. Random walks, random answers and mashed keys. TICKS: most ticks.
 # EXTRA: more flags, for example --seed 7 --log-errors.
 [group('audit')]
 [doc('Fuzz a game headlessly with the bot')]
 fuzz GAME=game TICKS="5000" *EXTRA:
-    cargo run -p wolf-host --example explore_game -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }} --fuzz --max-ticks {{TICKS}} {{EXTRA}}
+    cargo run -p wolf-tools --bin explore_game -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }} --fuzz --max-ticks {{TICKS}} {{EXTRA}}
 
 # GAME as for `audit-static`. No panics and bounded call depth.
 [group('audit')]
 [doc('Fuzz every common event with boundary arguments')]
 fuzz-ce GAME=game:
-    cargo run -p wolf-host --example fuzz_common_events -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }}
+    cargo run -p wolf-tools --bin fuzz_common_events -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }}
 
 # GAME as for `audit-static`. MAP: an id or a name. For comparison with the editor's own view.
 [group('audit')]
 [doc('Render one map to a stitched PNG')]
 render-map GAME=game MAP="3" *EXTRA:
-    cargo run -p wolf-host --example render_map -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }} {{MAP}} {{EXTRA}}
+    cargo run -p wolf-tools --bin render_map -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }} {{MAP}} {{EXTRA}}
 
 # Runs static lint, map sweep and fast bot exploration across every game in .targets/woditor_games
 # (or DIR), several games at a time, and prints one table. A Pro game is skipped. Exits 1 when a game
@@ -420,14 +421,14 @@ render-map GAME=game MAP="3" *EXTRA:
 [group('audit')]
 [doc('Stress-test the entire game corpus in parallel')]
 audit-corpus DIR=".targets/woditor_games" *EXTRA:
-    cargo run -p wolf-host --profile audit --example audit_corpus -- --dir {{quote(DIR)}} {{EXTRA}}
+    cargo run -p wolf-tools --profile audit --bin audit_corpus -- --dir {{quote(DIR)}} {{EXTRA}}
 
 # Boots each editor release of .targets/woditor_versions and the Sample Games of .targets/fixtures, 120
 # ticks each, and checks they load, keep the era invariants and skip no opcode; absent folders are skipped.
 [group('audit')]
 [doc('Multi-era boot matrix over the reference builds')]
 test-eras:
-    cargo run -p wolf-host --example check_eras
+    cargo run -p wolf-tools --bin check_eras
 
 # Plays a game without a window (GAME, default EASYWOLF_DATA_DIR, else the blank project), a render
 # after every tick, and prints the P50/P95/P99/P99.9 latencies of each frame phase the engine
@@ -437,7 +438,7 @@ test-eras:
 [group('audit')]
 [doc('Headless frame benchmark: P50/P95/P99/P99.9 per phase and a parallel picture sweep')]
 bench GAME=game TICKS="600" *EXTRA:
-    {{slot}}cargo run -p wolf-host --release --example bench -- "{{GAME}}" --ticks {{TICKS}} {{EXTRA}}
+    {{slot}}cargo run -p wolf-tools --release --bin bench -- "{{GAME}}" --ticks {{TICKS}} {{EXTRA}}
 
 # Plays 300 ticks (title, menu, first map) of each reference game under .targets/ in a process of its
 # own and checks the heap peak and VmHWM against hard ceilings; a game that is not there is skipped.
@@ -445,7 +446,7 @@ bench GAME=game TICKS="600" *EXTRA:
 [group('audit')]
 [doc("Verify engine memory usage against hard ceiling budgets")]
 audit-mem:
-    cargo run -p wolf-host --profile audit --features mem-stats --example audit_memory
+    cargo run -p wolf-tools --profile audit --features mem-stats --bin audit_memory
 
 # Needs nightly and cargo-fuzz only for a real run (cargo install cargo-fuzz --locked, then
 # `cargo +nightly fuzz run fuzz_map`, from the repository root). The smoke test needs neither: it

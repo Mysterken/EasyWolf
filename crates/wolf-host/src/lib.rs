@@ -7,7 +7,8 @@
 //! memory; windows, audio devices and key events stay with each front end.
 //!
 //! Sits between `wolf-core` / `wolf-render` and the front ends (`wolf-desktop`, `wolf-web`,
-//! `wolf-android`, with the Slint screens of `wolf-ui` drawn through it).
+//! `wolf-android`). It has no UI toolkit: the Slint settings modal, HUD and launcher of `wolf-ui`
+//! are bridged onto its overlay layer by the `wolf-host-ui` crate.
 //!
 //! # Modules
 //!
@@ -16,8 +17,7 @@
 //! - Finding and importing games: [`library`], [`containers`], [`import`], [`importer`],
 //!   [`picker`], [`sideload`] and [`streaming`].
 //! - Player state: [`settings`], [`preferences`], [`saves`], [`patches`] and [`refusal`].
-//! - Overlays and screens: [`settings_overlay`], [`slint_launcher`], [`slint_overlay`],
-//!   [`slint_hud`] and [`overlay_layer`].
+//! - Overlays: [`overlay_layer`], the pixel layer the `wolf-host-ui` screens draw into.
 //! - Input and presentation: [`mod@pointer`], [`text_entry`] and [`scaler`].
 //! - Diagnostics: [`crash_report`], [`session_log`], [`log_filter`] and [`mem_budget`].
 //!
@@ -111,16 +111,9 @@ pub mod saves_jobs;
 pub mod scaler;
 pub mod session_log;
 pub mod settings;
-pub mod settings_overlay;
-pub mod settings_session;
 #[cfg(feature = "archive-7z")]
 pub mod sevenz_source;
 pub mod sideload;
-pub mod slint_hud;
-pub mod slint_launcher;
-pub mod slint_overlay;
-mod slint_platform;
-mod slint_ui;
 pub mod streaming;
 #[cfg(any(test, feature = "test-support"))]
 pub mod stub_container;
@@ -193,16 +186,7 @@ pub use refusal::{
 };
 pub use settings::{
     DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition,
-    ScaleMode, Settings, SoundFontChoice, ThemeMode, VsyncMode,
-};
-pub use settings_overlay::{SettingsNav, SettingsOverlay, SettingsOverlayState, SettingsTab};
-pub use settings_session::{HudClip, SettingsContext, SettingsSession, StorageRequest};
-pub use slint_launcher::{
-    ImportShown, InputHintMode, LauncherSortMode, LauncherSpot, LauncherUiEvent, LayoutMode,
-    PackageForm, PackageState, PatchData, SlintLauncher,
-};
-pub use slint_overlay::{
-    About, ModalSpot, PointerPhase, SettingsPresentation, SlintEvent, SlintOverlay, Storage,
+    ScaleMode, Settings, SettingsNav, SoundFontChoice, ThemeMode, VsyncMode,
 };
 pub use text_entry::{Composition, EntryKey, TextEntry};
 pub use timestep::{FixedTimestep, MAX_CATCH_UP_TICKS};

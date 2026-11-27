@@ -14,7 +14,6 @@ use crate::game_metadata::{GameMetadata, MetadataStore};
 use crate::importer::RemoveJob;
 use crate::saves::SaveStore;
 use crate::sideload::{GameDescriptor, locate_game_dir};
-use crate::slint_launcher::{DetailsForm, IconEdit};
 use crate::zip_files::{ZipGame, open_zip_game};
 use crate::{AssetLoader, ContainerRegistry, DiskGameFolder, EngineHost, GameFiles, PatchStore};
 
@@ -35,6 +34,30 @@ pub use state::LibraryState;
 
 #[cfg(test)]
 mod tests;
+
+/// What the details sheet does to the icon of the game.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum IconEdit {
+    /// Leaves it as it is.
+    #[default]
+    Keep,
+    /// Shows this image (the bytes of a PNG, JPEG or ICO file) instead.
+    Replace(Vec<u8>),
+    /// Takes the picked image away: the game's own icon again.
+    Reset,
+}
+
+/// What the details sheet holds: the title and the version label as typed (empty: the game's own
+/// are shown), and what to do to the icon.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DetailsForm {
+    /// The title as typed; empty for the game's own.
+    pub title: String,
+    /// The version label as typed; empty for the game's own.
+    pub version: String,
+    /// What to do to the icon.
+    pub icon: IconEdit,
+}
 
 /// What pauses and resumes the sound of a running game: the activity going to the background must
 /// not keep the speaker busy.

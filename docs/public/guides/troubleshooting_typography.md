@@ -82,11 +82,11 @@ Original WOLF RPG Editor dialogue windows are calibrated for fixed Japanese char
    ```
 2. **Developer Calibration CLI:** If building from source, developers can measure word advances and ink bounds via:
    ```bash
-   cargo run -p wolf-host --example inspect_typography -- "The ancient chest unlocks with a heavy click!" 12
+   cargo run -p wolf-tools --bin inspect_typography -- "The ancient chest unlocks with a heavy click!" 12
    ```
-   The same example renders the four typography calibration cards (`--hinted` draws them with the fonts' TrueType hints run, which the engine itself leaves off because stem dilation was fitted to unhinted outlines):
+   The same tool renders the four typography calibration cards (`--hinted` draws them with the fonts' TrueType hints run, which the engine itself leaves off because stem dilation was fitted to unhinted outlines):
    ```bash
-   cargo run -p wolf-host --example inspect_typography -- --render-calibration-card A card_a.png --font msgothic.ttc --hinted
+   cargo run -p wolf-tools --bin inspect_typography -- --render-calibration-card A card_a.png --font msgothic.ttc --hinted
    ```
 
 ## Fontconfig Diagnostic Commands

@@ -152,6 +152,6 @@ just doc-check
 python3 tools/build_docs.py --fast
 ```
 
-`just test-eras` runs `crates/wolf-host/examples/check_eras.rs` against any locally fetched editor releases under `.targets/woditor_versions/` and frozen samples under `.targets/fixtures/`, verifying `Game.dat` loading, `CompatProfile` / `SystemInfo` classification, boot System Variables, and 120 headless frames with zero skipped opcodes or engine faults.
+`just test-eras` runs `crates/wolf-tools/src/bin/check_eras.rs` against any locally fetched editor releases under `.targets/woditor_versions/` and frozen samples under `.targets/fixtures/`, verifying `Game.dat` loading, `CompatProfile` / `SystemInfo` classification, boot System Variables, and 120 headless frames with zero skipped opcodes or engine faults.
 
-`cargo run -p wolf-host --example check_eras -- --survey <GAMES_DIR>` boots nothing: it reads each game folder's `Game.dat` (a `.wolf` pack in memory only) and prints the footer, text mode, raw words 15 and 18, the `adjusted_version` the footer-only rule gave and the one the header-byte rule gives, plus the `CompatProfile` flags that differ. Use it to see which of your own games a change to the resolution moves.
+`cargo run -p wolf-tools --bin check_eras -- --survey <GAMES_DIR>` boots nothing: it reads each game folder's `Game.dat` (a `.wolf` pack in memory only) and prints the footer, text mode, raw words 15 and 18, the `adjusted_version` the footer-only rule gave and the one the header-byte rule gives, plus the `CompatProfile` flags that differ. Use it to see which of your own games a change to the resolution moves.

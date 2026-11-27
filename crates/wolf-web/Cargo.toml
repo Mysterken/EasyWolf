@@ -13,6 +13,7 @@ wolf-core = { path = "../wolf-core" }
 wolf-parsers = { path = "../wolf-parsers" }
 wolf-render = { path = "../wolf-render" }
 wolf-host = { path = "../wolf-host" }
+wolf-host-ui = { path = "../wolf-host-ui" }
 # Ogg Vorbis, MP3 and WAVE decoding through one pure-Rust pipeline, so it builds for wasm32 with no
 # C toolchain. The desktop and Android build decode MP3 through the same symphonia codec (rodio's
 # `symphonia-mp3` feature). `ogg` and `wav` are the containers, `vorbis` and `pcm` the codecs

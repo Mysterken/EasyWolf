@@ -1,0 +1,27 @@
+[package]
+name = "wolf-host-ui"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+wolf-core = { path = "../wolf-core" }
+wolf-render = { path = "../wolf-render" }
+wolf-host = { path = "../wolf-host" }
+# The settings modal, HUD and launcher: declarative Material 3 UI (the `wolf-ui` crate) rendered by
+# Slint's software renderer into the host's overlay pixel buffer; Slint owns no window, event loop
+# or GPU context.
+wolf-ui = { path = "../wolf-ui" }
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-18", "renderer-software"] }
+
+[dev-dependencies]
+# PNG fixtures of the launcher and overlay tests.
+png = "0.18.1"
+pretty_assertions = "1.4"
+# `test_font`, the fixed font of the HUD and settings session tests.
+wolf-render = { path = "../wolf-render", features = ["test-support"] }
+
+[lints]
+workspace = true

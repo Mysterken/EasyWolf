@@ -93,7 +93,7 @@ To verify that translated dialogue fits within the message window without overfl
 2. **Interactive Typography Sandbox:** Use the live interactive typography simulator above on this page to test escape codes, font sizes, and line-wrapping interactively in your browser.
 3. **Headless Engine CLI (for developers):** If building from source, developers can run the headless typography verifier:
    ```bash
-   cargo run -p wolf-host --example inspect_typography -- "Hero: We found 500 Gold!" 14
+   cargo run -p wolf-tools --bin inspect_typography -- "Hero: We found 500 Gold!" 14
    ```
 
 ### Formatting Tags & International Characters

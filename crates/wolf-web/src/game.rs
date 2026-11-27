@@ -181,7 +181,7 @@ fn web_settings(window: &web_sys::Window, storage: Option<&LocalStorage>) -> Set
         .flatten()
         .is_some_and(|query| query.matches());
     if !touch_first {
-        wolf_host::slint_overlay::set_ui_preset(wolf_host::slint_overlay::UiPreset::Desktop);
+        wolf_host_ui::slint_overlay::set_ui_preset(wolf_host_ui::slint_overlay::UiPreset::Desktop);
     }
     session
 }

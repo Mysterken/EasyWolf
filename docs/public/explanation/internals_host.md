@@ -130,11 +130,11 @@ EasyWolf enforces a strict zero-C-dependency architecture for text layout:
   - Metric-compatible Latin stand-ins (`SANS_ALIASES`: `Liberation Sans`, `Arial`, `Arimo`, `Noto Sans`, `Roboto`) for Windows sans-serifs (`Segoe UI`, `Arial`, `Tahoma`, `Verdana`, `Calibri`).
   - Secondary script fallbacks (`JAPANESE_FALLBACKS`, `ARABIC_FALLBACKS`, `SYMBOL_FALLBACKS`) and an embedded 8×8 bitmap font fail-safe to guarantee zero crashes on missing glyphs.
 
-## Declarative UI (Slint & OverlayLayer)
+## Declarative UI (`wolf-host-ui` & `OverlayLayer`)
 
-`wolf-host` embeds a complete declarative GUI without requiring external window handles:
+The declarative Slint bridges (`slint_launcher`, `slint_overlay`, `slint_hud`, `settings_overlay`, `settings_session`) live in `wolf-host-ui` (built on `wolf-host` and `wolf-ui`), so headless consumers (`wolf-host` tests and `wolf-tools`) do not compile `slint`:
 - **Slint Software Renderer:** UI components defined in Slint (`ui/settings/`) compile with `slint`'s `renderer-software` backend. Menus and launcher screens rasterize directly into pixel buffers.
-- **OverlayLayer Compositing:** `overlay_layer.rs` manages a 32-bit premultiplied alpha overlay surface with dirty-rectangle tracking (`LayerRect`). In-game configuration tabs, keybind remappers, and virtual touch pads blit onto the game viewport with minimal overhead.
+- **OverlayLayer Compositing:** `wolf-host`'s `overlay_layer.rs` manages a 32-bit premultiplied alpha overlay surface with dirty-rectangle tracking (`LayerRect`). In-game configuration tabs, keybind remappers, and virtual touch pads blit onto the game viewport with minimal overhead.
 
 ## Game Library, Save Manager & Patch Store
 

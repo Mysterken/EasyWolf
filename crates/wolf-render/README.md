@@ -74,5 +74,5 @@ cargo test -p wolf-render
 cargo test -p wolf-render --features gpu
 
 # Run visual and typography regression tests
-cargo run -p wolf-host --example inspect_typography -- "Sample Dialog"
+cargo run -p wolf-tools --bin inspect_typography -- "Sample Dialog"
 ```

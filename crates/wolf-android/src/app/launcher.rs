@@ -67,7 +67,7 @@ impl MobileApp {
         };
         let (links, updates) = (has(|p| p.can_open_url()), has(|p| p.can_fetch_release()));
         self.session
-            .set_about((links || updates).then(|| wolf_host::About {
+            .set_about((links || updates).then(|| wolf_host_ui::About {
                 version: wolf_host::update_check::APP_VERSION.to_owned(),
                 links,
                 updates,
@@ -179,7 +179,7 @@ impl MobileApp {
             self.export_logs();
         }
         match self.session.take_storage_request() {
-            Some(wolf_host::StorageRequest::Change) => {
+            Some(wolf_host_ui::StorageRequest::Change) => {
                 if let Some(picker) = &self.picker {
                     picker.pick_folder();
                     self.awaiting_pick = Some(PickPurpose::GamesFolder);
@@ -187,7 +187,7 @@ impl MobileApp {
                     self.say("Choosing a folder is not possible here.");
                 }
             }
-            Some(wolf_host::StorageRequest::UseDefault) => self.use_games_dir(None),
+            Some(wolf_host_ui::StorageRequest::UseDefault) => self.use_games_dir(None),
             None => {}
         }
     }
@@ -204,7 +204,7 @@ impl MobileApp {
                     .settings
                     .as_ref()
                     .and_then(|store| store.settings().shared_games_dir.clone());
-                wolf_host::Storage {
+                wolf_host_ui::Storage {
                     custom: chosen.is_some(),
                     folder: chosen.unwrap_or_else(|| "EasyWolf/Games".to_owned()),
                 }

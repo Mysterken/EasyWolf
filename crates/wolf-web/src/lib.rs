@@ -89,8 +89,8 @@ use web_sys::{
 use wolf_core::{InputSnapshot, SeededRandom, StepUnit};
 use wolf_host::{
     AssetLoader, ContainerRegistry, EngineHost, EntryKey, GameFiles, HudMode, MemoryFiles,
-    SettingsSession,
 };
+use wolf_host_ui::SettingsSession;
 
 use crate::audio::WebAudio;
 use crate::clock::TickClock;

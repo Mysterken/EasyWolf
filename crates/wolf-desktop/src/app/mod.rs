@@ -18,9 +18,10 @@ use wolf_host::pacing::DisplayFacts;
 use wolf_host::precise_wait::SystemWaitClock;
 use wolf_host::vsync_steps::VsyncSteps;
 use wolf_host::{
-    EngineHost, EntryKey, HudMode, MappedPoint, OverlayLayer, PointerInput, SettingsSession,
-    VsyncMode, composite_onto,
+    EngineHost, EntryKey, HudMode, MappedPoint, OverlayLayer, PointerInput, VsyncMode,
+    composite_onto,
 };
+use wolf_host_ui::SettingsSession;
 use wolf_render::{HudKey, PacingHud};
 
 use crate::input_map::{
@@ -727,7 +728,7 @@ impl DesktopApp {
         let Some(clip) = self.session.take_hud_copy() else {
             return false;
         };
-        if clip.copy == wolf_host::slint_hud::HudCopy::Bundle {
+        if clip.copy == wolf_host_ui::slint_hud::HudCopy::Bundle {
             let note = if self.save_bug_bundle().is_ok() {
                 "Saved"
             } else {
@@ -739,7 +740,7 @@ impl DesktopApp {
         }
         let outcome = (self.copy_sink)(
             &clip.text,
-            clip.copy == wolf_host::slint_hud::HudCopy::Report,
+            clip.copy == wolf_host_ui::slint_hud::HudCopy::Report,
         );
         self.session.set_hud_copy_status(clip.copy, outcome.note());
         if let Some(presenter) = &self.presenter {
@@ -1142,7 +1143,8 @@ mod tests {
 
     use std::path::PathBuf;
     use wolf_core::RecordingAudio;
-    use wolf_host::{AssetLoader, PlayerSettings, SettingsTab};
+    use wolf_host::{AssetLoader, PlayerSettings};
+    use wolf_host_ui::SettingsTab;
 
     pub(super) struct Rig {
         pub(super) app: DesktopApp,
@@ -1581,7 +1583,7 @@ mod tests {
         assert!(!app.host.should_exit);
         let (x, y) = app
             .session
-            .modal_spot(w, h, wolf_host::ModalSpot::Return)
+            .modal_spot(w, h, wolf_host_ui::ModalSpot::Return)
             .unwrap();
         app.cursor = Some((f64::from(x), f64::from(y)));
         assert!(app.settings_mouse(true, WINDOW));
@@ -1605,7 +1607,7 @@ mod tests {
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn press_header_chip(app: &mut DesktopApp, report: bool) -> Option<String> {
         let (w, h) = WINDOW;
-        let scale = wolf_host::slint_overlay::scale_for(w, h, 1.0);
+        let scale = wolf_host_ui::slint_overlay::scale_for(w, h, 1.0);
         let y = ((h as f32 / scale - 900.0_f32.min(h as f32 / scale - 16.0)) / 2.0 + 28.0) * scale;
         let card = (w as f32 / scale - 16.0).min(760.0);
         let mut x = ((w as f32 / scale + card) / 2.0 - 14.0 - 56.0 - 10.0) * scale;
@@ -1652,7 +1654,7 @@ mod tests {
         DELIVERED.with(|log| log.borrow_mut().clear());
         // A press kept by the panel but not yet synced (as a touch or a queued click leaves it).
         let (w, h) = WINDOW;
-        let scale = wolf_host::slint_overlay::scale_for(w, h, 1.0);
+        let scale = wolf_host_ui::slint_overlay::scale_for(w, h, 1.0);
         let y = ((h as f32 / scale - 900.0_f32.min(h as f32 / scale - 16.0)) / 2.0 + 28.0) * scale;
         let card = (w as f32 / scale - 16.0).min(760.0);
         let mut x = ((w as f32 / scale + card) / 2.0 - 14.0 - 56.0 - 10.0) * scale;
@@ -1663,7 +1665,7 @@ mod tests {
             if app
                 .session
                 .take_hud_copy()
-                .is_some_and(|clip| clip.copy != wolf_host::slint_hud::HudCopy::Bundle)
+                .is_some_and(|clip| clip.copy != wolf_host_ui::slint_hud::HudCopy::Bundle)
             {
                 break;
             }
@@ -1785,11 +1787,11 @@ mod tests {
         let (w, h) = WINDOW;
         let (left, y) = app
             .session
-            .modal_spot(w, h, wolf_host::ModalSpot::OpacityLeft)
+            .modal_spot(w, h, wolf_host_ui::ModalSpot::OpacityLeft)
             .unwrap();
         let (right, _) = app
             .session
-            .modal_spot(w, h, wolf_host::ModalSpot::OpacityRight)
+            .modal_spot(w, h, wolf_host_ui::ModalSpot::OpacityRight)
             .unwrap();
         // The button goes down on the pad opacity slider and is dragged to its far end.
         app.cursor = Some((f64::from(left), f64::from(y)));

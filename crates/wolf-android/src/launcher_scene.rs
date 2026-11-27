@@ -1,5 +1,5 @@
 //! The game library screen. What the player sees and touches is the Slint launcher of
-//! `wolf_host::SlintLauncher` (`ui/launcher/window.slint`): a grid of game cards, an action sheet per game
+//! `wolf_host_ui::SlintLauncher` (`ui/launcher/window.slint`): a grid of game cards, an action sheet per game
 //! (play, saves, patches, remove), the Add game sheet and the import's progress. This module holds
 //! the library's side of it: the games, what the library keeps (saves, patches), the last message,
 //! and the events the player's choices come out as ([`LauncherEvent`]) for the app to carry out.
@@ -16,13 +16,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use winit::event::TouchPhase;
+use wolf_host::ThemeMode;
 use wolf_host::import::Progress;
 use wolf_host::importer::{DuplicateKind, DuplicateMatch};
 use wolf_host::sideload::GameDescriptor;
-use wolf_host::slint_launcher::{DetailsForm, ImportShown, PatchData};
-use wolf_host::{
-    InputHintMode, LauncherSpot, LauncherUiEvent, PointerPhase, SlintLauncher, ThemeMode,
-};
+use wolf_host_ui::slint_launcher::{DetailsForm, ImportShown, PatchData};
+use wolf_host_ui::{InputHintMode, LauncherSpot, LauncherUiEvent, PointerPhase, SlintLauncher};
 
 /// What removing a game does, said in its confirmation.
 pub const REMOVE_NOTE: &str = "This deletes the game's files from the app. Its saves are kept: adding the game again finds them.";

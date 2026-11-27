@@ -27,7 +27,7 @@ Related pages: [Architecture](architecture.md) (high-level design), [Engine Exec
 
 ## Subsystem Architecture Map
 
-Dependency direction: `wolf-render` uses `wolf-core` and `wolf-parsers`; `wolf-host` uses all three and `wolf-ui` (the compiled Slint UI, which uses no engine crate); each frontend uses all four library crates and none uses another frontend.
+Dependency direction: `wolf-render` uses `wolf-core` and `wolf-parsers`; `wolf-host` uses all three; `wolf-host-ui` bridges `wolf-host` and `wolf-ui` (the compiled Slint UI, which uses no engine crate); each frontend uses `wolf-host`, `wolf-host-ui`, and the core library crates and none uses another frontend. Headless tools (`wolf-tools`) depend on `wolf-host` without `wolf-host-ui` or `slint`.
 
 <div id="crate-matrix-widget" class="internals-widget-container">
   <div class="internals-widget-header">
@@ -162,8 +162,7 @@ Paths below are in `crates/wolf-host/src/`.
   - `archive_window.rs` caches decoded windows for solid 7z and RAR archives.
 - **MIDI synthesis thread (native):** `rustysynth` SoundFont synthesis runs on a dedicated thread and feeds the audio callback through a block ring (`BlockRing`, `block_ring.rs`). The ring holds 3 blocks of 512 frames, which buffers about 35 ms at 44.1 kHz (`native_audio/midi.rs`). `wolf-web` synthesizes MIDI with `rustysynth` in its own audio module (`crates/wolf-web/src/audio.rs`).
 - **Stream reopen supervisor** (`reopen.rs`): shared retry logic that reopens an audio stream after a route change or device removal (headphones, Bluetooth, USB), with growing retry delays. It is used by the AAudio stream (`wolf-android` re-exports it and adds the AAudio error-code mapping) and by the cpal stream (`crates/wolf-desktop/src/cpal_out.rs`).
-- **Slint launcher** (`slint_launcher/`, `ui/launcher/`): a Slint-based library launcher (covers and icons, save backups).
-- **Settings modal** (`ui/settings/`, `slint_overlay.rs`, `settings_overlay/`, `settings_session.rs`): the in-game settings overlay.
+- **Slint launcher & UI bridges (`wolf-host-ui`):** `crates/wolf-host-ui/src/` holds the Slint-backed library launcher (`slint_launcher/`, `ui/launcher/`), in-game settings modal (`ui/settings/`, `slint_overlay.rs`, `settings_overlay/`, `settings_session.rs`), and developer HUD (`slint_hud.rs`), keeping `wolf-host` and `wolf-tools` free of `slint` and `wolf-ui`.
 
 ## Frontends
 

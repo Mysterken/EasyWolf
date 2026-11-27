@@ -890,7 +890,7 @@ pub struct EngineHost {
     /// in the Android and web front ends, which set it. Not persisted: the
     /// player settings (P4) will make it a saved setting.
     pub probe_taps: bool,
-    /// What the probes did, for the tests and the measurement example.
+    /// What the probes did, for the tests and the measurement tool.
     probe_log: ProbeLog,
     /// The key presses of a probe found, while they are being pressed.
     probe_replay: Option<ProbeReplay>,

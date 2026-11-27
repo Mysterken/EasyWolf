@@ -1,0 +1,39 @@
+[package]
+name = "wolf-tools"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Headless verification, audit and rendering tools of the EASYWolf engine"
+
+[features]
+# Byte accounting of what the host and renderer keep; needed by `mem_report` and `audit_memory`.
+mem-stats = ["wolf-host/mem-stats", "wolf-render/mem-stats"]
+
+[dependencies]
+wolf-core = { path = "../wolf-core" }
+wolf-parsers = { path = "../wolf-parsers" }
+wolf-render = { path = "../wolf-render" }
+wolf-host = { path = "../wolf-host" }
+# Frames, diffs and map exports are written as PNG; `png` writes the indexed class masks, which
+# `image` cannot.
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+png = "0.18.1"
+# The verification tools' JSON reports (`--json`).
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The parallel picture sweep of `bench` and the golden comparisons.
+rayon = "1.12"
+
+# The memory report and the memory gate (`just audit-mem`) count allocations.
+[[bin]]
+name = "mem_report"
+required-features = ["mem-stats"]
+
+[[bin]]
+name = "audit_memory"
+required-features = ["mem-stats"]
+
+[lints]
+workspace = true

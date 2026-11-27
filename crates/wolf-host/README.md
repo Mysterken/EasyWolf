@@ -4,9 +4,11 @@
 [![API](https://img.shields.io/badge/api-rustdoc-blue.svg)](https://mysterken.github.io/EasyWolf/api/wolf_host/)
 [![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fmysterken.github.io%2FEasyWolf%2Fcoverage%2Fbadge-wolf-host.json)](https://mysterken.github.io/EasyWolf/coverage/)
 
-> **Platform abstraction layer, virtual file system, audio synthesis, and UI host coordinator.**
+> **Platform abstraction layer, virtual file system, audio synthesis, and game runner.**
 
-`wolf-host` is the central coordinator of EasyWolf. It unites `wolf-parsers`, `wolf-core`, `wolf-render`, and `wolf-ui` into a unified running game instance ([`EngineHost`](src/engine/mod.rs)). It exposes clean platform abstractions for file loading, archive streaming, audio playback, display scaling, settings/launcher state, and input dispatch across Desktop, Android, and Web frontends.
+`wolf-host` is the central coordinator of EasyWolf. It unites `wolf-parsers`, `wolf-core`, and `wolf-render` into a unified running game instance ([`EngineHost`](src/engine/mod.rs)). It exposes clean platform abstractions for file loading, archive streaming, audio playback, display scaling, settings and library state, and input dispatch across Desktop, Android, and Web frontends.
+
+`wolf-host` depends on no UI toolkit: the Slint settings modal, developer HUD and launcher live in [`wolf-host-ui`](../wolf-host-ui/), which draws them into this crate's overlay layer. Headless tools (`wolf-tools`) therefore build without Slint.
 
 ---
 
@@ -27,8 +29,8 @@
 | [`video`](src/video/) | Pure-Rust Ogg Theora (`.ogv`) video decoder & 60 Hz player (with per-video background decode-ahead in [`engine/video_worker.rs`](src/engine/video_worker.rs)) | `Decoder`, `Video`, `VideoPlayer`, `Info` |
 | [`block_ring`](src/block_ring.rs) | Lock-free audio ring buffer for dedicated threads | `BlockRing` |
 | [`scaler`](src/scaler/) | Aspect ratio preservation, integer & fractional scaling | `scaler` viewport layout helpers |
-| [`preferences`](src/preferences.rs), [`settings`](src/settings.rs) | Persistent settings management (`settings.ini`) | `SettingsStore`, `PlayerSettings`, `default_settings_path` |
-| [`slint_launcher`](src/slint_launcher/mod.rs), [`slint_overlay`](src/slint_overlay.rs), [`slint_hud`](src/slint_hud.rs) | Slint UI host bridges backed by [`wolf-ui`](../wolf-ui/) | `SlintLauncher`, `SlintOverlay`, `SlintHud` |
+| [`preferences`](src/preferences.rs), [`settings`](src/settings.rs) | Persistent settings management (`settings.ini`) and the menu input of the settings modal | `SettingsStore`, `PlayerSettings`, `SettingsNav`, `default_settings_path` |
+| [`overlay_layer`](src/overlay_layer.rs) | Premultiplied pixel layer the [`wolf-host-ui`](../wolf-host-ui/) screens draw into, composited over the frame | `OverlayLayer`, `LayerRect`, `composite_onto` |
 | [`crash_report`](src/crash_report.rs), [`refusal`](src/refusal.rs), [`opt_out`](src/opt_out.rs) | Automated diagnostics & launch policy guards | `Refusal`, `refusal_of_with`, crash context capture |
 
 ---

@@ -45,7 +45,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: docs/public/book/play
-          key: web-player-v1-${{ env.BINARYEN_VERSION }}-${{ hashFiles('.github/workflows/docs.yml', 'crates/wolf-web/**', 'crates/wolf-core/**', 'crates/wolf-parsers/**', 'crates/wolf-render/**', 'crates/wolf-host/**', 'crates/wolf-ui/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'tools/format_play_portal.py') }}
+          key: web-player-v1-${{ env.BINARYEN_VERSION }}-${{ hashFiles('.github/workflows/docs.yml', 'crates/wolf-web/**', 'crates/wolf-core/**', 'crates/wolf-parsers/**', 'crates/wolf-render/**', 'crates/wolf-host/**', 'crates/wolf-host-ui/**', 'crates/wolf-ui/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'tools/format_play_portal.py') }}
 
       - name: Report Cache Status
         run: |
