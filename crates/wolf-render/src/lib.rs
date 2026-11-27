@@ -71,6 +71,7 @@ mod parallel;
 pub mod picture;
 pub mod scene;
 mod scratch;
+pub mod screen_mask;
 pub mod sprite;
 pub mod tap_ring;
 pub mod text_layout;

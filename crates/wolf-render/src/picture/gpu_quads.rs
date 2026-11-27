@@ -13,6 +13,7 @@ use super::{
 };
 use crate::color::Color;
 use crate::gpu::{DrawList, Filter, Paint, Quad, Shape, TextureKey};
+use crate::screen_mask::GpuMaskRun;
 use crate::texture::{Rect, Texture};
 
 /// The one white texel a filled `<SQUARE>` window is a quad of, and its key.
@@ -49,11 +50,14 @@ impl<'a> PictureLayer<'a> {
         keys: &mut dyn FnMut(&str, &Texture) -> TextureKey,
     ) -> Vec<i32> {
         let mut left = Vec::new();
+        let mut run = GpuMaskRun::new(self.mask);
         self.for_each_in_order(slot, |id, picture| {
+            run.before(list, picture.mask_enabled);
             if !self.file_quad(list, picture, frame, keys) {
                 left.push(id);
             }
         });
+        run.finish(list);
         left
     }
 

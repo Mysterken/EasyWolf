@@ -78,6 +78,10 @@ pub struct Picture {
     /// It is kept after the transition finishes, and is 0 for a restored picture and for a
     /// change that took no frames.
     pub duration: u32,
+    /// Clipped by the screen mask while it is active (command 290 target 3 types 1 / 2,
+    /// Game.exe). A new picture is not; a show over a shown picture, a move and
+    /// an effect reset keep it. Saved in the savestate's masks section, not with the picture.
+    pub mask_enabled: bool,
     motion: Option<Motion>,
     /// Removed when its motion ends.
     erasing: bool,
@@ -446,6 +450,10 @@ pub struct Pictures {
     /// not run yet: Game.exe allocates the slot when the Show is queued, so
     /// the effects wait there and the picture takes them when the Show runs.
     pending_effects: BTreeMap<i32, (PictureEffects, i32)>,
+    /// The IDs of `pending_effects` whose mask flag is on: a delayed Show's picture takes it.
+    pending_masks: std::collections::BTreeSet<i32>,
+    /// The IDs of `erased_in_tick` whose mask flag was on.
+    erased_masks: std::collections::BTreeSet<i32>,
     /// Whether command 124's mouse hover counts the right and bottom edges
     /// ([`Self::set_hover_includes_far_edges`]).
     hover_includes_far_edges: bool,
@@ -559,6 +567,8 @@ impl Pictures {
         self.erased_in_tick.clear();
         self.erased_slots.clear();
         self.pending_effects.clear();
+        self.pending_masks.clear();
+        self.erased_masks.clear();
         self.next_shown = 0;
         for restored in pictures {
             let shown_at = i64::from(restored.show_order);
@@ -577,6 +587,7 @@ impl Pictures {
                     effects: PictureEffects::default(),
                     z_order: restored.z_order,
                     duration: 0,
+                    mask_enabled: false,
                     motion: None,
                     erasing: false,
                     typing: None,
@@ -643,6 +654,7 @@ impl Pictures {
         self.keep_erased_effects = keep;
         if !keep {
             self.erased_in_tick.clear();
+            self.erased_masks.clear();
         }
     }
 
@@ -750,6 +762,76 @@ impl Pictures {
             picture.effects = PictureEffects::default();
         }
         self.erased_in_tick.clear();
+        self.erased_masks.clear();
+    }
+
+    /// Sets the mask flag of the pictures of `lo..=hi` (`lo <= hi`) to `on` (command 290 target
+    /// 3 types 1 / 2): those shown, those a delayed Show waits for, and those erased this tick
+    /// when their effects are kept, as an effect reaches them.
+    pub fn set_mask_range(&mut self, lo: i32, hi: i32, on: bool) {
+        for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
+            picture.mask_enabled = on;
+        }
+        let set = |ids: &mut std::collections::BTreeSet<i32>, keys: Vec<i32>| {
+            for id in keys {
+                if on {
+                    ids.insert(id);
+                } else {
+                    ids.remove(&id);
+                }
+            }
+        };
+        let pending: Vec<i32> = self
+            .pending_effects
+            .range(lo..=hi)
+            .map(|(&id, _)| id)
+            .collect();
+        set(&mut self.pending_masks, pending);
+        if self.keep_erased_effects {
+            let erased: Vec<i32> = self
+                .erased_in_tick
+                .range(lo..=hi)
+                .map(|(&id, _)| id)
+                .collect();
+            set(&mut self.erased_masks, erased);
+        }
+    }
+
+    /// Turns every picture's mask flag off (command 290 target 3 type 0).
+    pub fn reset_masks(&mut self) {
+        for picture in self.shown.values_mut() {
+            picture.mask_enabled = false;
+        }
+        self.pending_masks.clear();
+        self.erased_masks.clear();
+    }
+
+    /// The IDs whose mask flag is on: the shown pictures, then the delayed Shows' and the
+    /// erased-this-tick slots' (a savestate's masks section).
+    pub fn mask_flags(&self) -> [Vec<i32>; 3] {
+        [
+            self.shown
+                .iter()
+                .filter(|(_, picture)| picture.mask_enabled)
+                .map(|(&id, _)| id)
+                .collect(),
+            self.pending_masks.iter().copied().collect(),
+            self.erased_masks.iter().copied().collect(),
+        ]
+    }
+
+    /// Puts back what [`Self::mask_flags`] gave.
+    pub fn restore_mask_flags(&mut self, [shown, pending, erased]: [Vec<i32>; 3]) {
+        for picture in self.shown.values_mut() {
+            picture.mask_enabled = false;
+        }
+        for id in shown {
+            if let Some(picture) = self.shown.get_mut(&id) {
+                picture.mask_enabled = true;
+            }
+        }
+        self.pending_masks = pending.into_iter().collect();
+        self.erased_masks = erased.into_iter().collect();
     }
 
     /// Returns whether no picture is shown.
@@ -815,6 +897,7 @@ impl Pictures {
         }
         self.shown.retain(|_, picture| !picture.tick(step));
         self.erased_in_tick.clear();
+        self.erased_masks.clear();
     }
 }
 
@@ -898,6 +981,8 @@ crate::savestate::codec::persist_struct!(Picture {
     typing,
     ticked_since_show,
     shown_at
+} skip {
+    mask_enabled
 });
 crate::savestate::codec::persist_struct!(Pictures {
     shown,
@@ -915,6 +1000,9 @@ crate::savestate::codec::persist_struct!(Pictures {
     info_max_field,
     text_typewriter,
     next_picture_nearest
+} skip {
+    pending_masks,
+    erased_masks
 });
 
 #[cfg(test)]

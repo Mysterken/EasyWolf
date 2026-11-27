@@ -1,6 +1,7 @@
 //! Message and choice windows (101, 102, 104), screen tone and flash (151, 290), map zoom and scrolling.
 
 use super::*;
+use crate::screen_mask::MaskOp;
 
 /// Command 242: the rectangle to overwrite, or
 /// `None` when the layer is not 1..=3 or the rectangle is empty,
@@ -276,14 +277,87 @@ pub(super) fn transition_command(
 }
 /// Header bits 0..4 of command 290: the screen and all pictures.
 pub(super) const EFFECT_TARGET_SCREEN_ALL: i32 = 3;
-/// Command 290 on the screen and all pictures (handler, target 3):
-/// `None` for other targets, else whether the
-/// command resets every picture's effects. Type 0 does, clearing the effect
-/// flags of the whole picture table and the screen shaders;
-/// the other types are passed over, understood.
-pub(super) fn screen_effect_command(command: &EventCommand) -> Option<bool> {
-    let header = *command.int_args.first()?;
-    (header & 0x0F == EFFECT_TARGET_SCREEN_ALL).then_some((header >> 4) & 0xFF == 0)
+/// What command 290 target 3 does: the effect reset and the screen mask.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ScreenEffect {
+    /// Type 0: every picture's effects and mask flag cleared, the mask buffer all shown again.
+    Reset,
+    /// Types 1 / 2: the mask flag of the pictures `lo..=hi`.
+    PictureMask { lo: i32, hi: i32, on: bool },
+    /// Types 3..=6: a write to the mask buffer.
+    Mask(MaskOp),
+    /// Types 7 / 8: the mask flag of the characters `lo..=hi`.
+    CharacterMask { lo: i32, hi: i32, on: bool },
+    /// Types 9 / 10: the map's mask flag.
+    MapMask(bool),
+    /// Another type: accepted, nothing changes.
+    Ignored,
+}
+/// Lowest screen x a mask image is written at (Game.exe clamps to `0xffffd8f2`).
+const MASK_MIN_X: i32 = -9998;
+/// Command 290 on the screen and all pictures (handler, target 3, `kind = (header >> 4) & 0xFF`),
+/// resolved in `scope`; `None` for other targets. Confirmed in Game.exe `v3.691`:
+///
+/// - `0` resets every picture's effects and mask flag and the mask buffer;
+/// - `1` / `2` turn the mask flag of the pictures `minmax(int_args[2], int_args[3])` on / off;
+/// - `3` / `4` fill the mask shown / hidden;
+/// - `5` / `6` write the image `str_args[0]` (value codes expanded) at
+///   `(int_args[4], int_args[5])` (`x` at least `-9998`), centered when `int_args[6] == 1`:
+///   its dark pixels show (`5`), its bright pixels hide (`6`);
+/// - `7` / `8` turn the mask flag of the characters `minmax(int_args[2], int_args[3])` on / off;
+/// - `9` / `10` turn the map's mask flag on / off.
+///
+/// Every integer but `int_args[6]` resolves as a reference.
+pub(super) fn screen_effect_command(
+    command: &EventCommand,
+    scope: &Scope<'_>,
+) -> Option<ScreenEffect> {
+    let args = &command.int_args;
+    let header = *args.first()?;
+    if header & 0x0F != EFFECT_TARGET_SCREEN_ALL {
+        return None;
+    }
+    let value = |index: usize| args.get(index).map_or(0, |&raw| scope.get_int(raw));
+    let range = || {
+        let (a, b) = (value(2), value(3));
+        (a.min(b), a.max(b))
+    };
+    let write = |hide: bool| {
+        let raw = command.str_args.first().map_or("", |s| s.as_str());
+        ScreenEffect::Mask(MaskOp::Write {
+            file: picture_file(scope.expanded(raw).plain()),
+            x: value(4).max(MASK_MIN_X),
+            y: value(5),
+            center: args.get(6).copied().unwrap_or(0) == 1,
+            hide,
+        })
+    };
+    Some(match (header >> 4) & 0xFF {
+        0 => ScreenEffect::Reset,
+        kind @ (1 | 2) => {
+            let (lo, hi) = range();
+            ScreenEffect::PictureMask {
+                lo,
+                hi,
+                on: kind == 1,
+            }
+        }
+        3 => ScreenEffect::Mask(MaskOp::FillShow),
+        4 => ScreenEffect::Mask(MaskOp::FillHide),
+        5 => write(false),
+        6 => write(true),
+        kind @ (7 | 8) => {
+            let (lo, hi) = range();
+            ScreenEffect::CharacterMask {
+                lo,
+                hi,
+                on: kind == 7,
+            }
+        }
+        9 => ScreenEffect::MapMask(true),
+        10 => ScreenEffect::MapMask(false),
+        _ => ScreenEffect::Ignored,
+    })
 }
 /// Header bits 0..4 of command 290: the map.
 pub(super) const EFFECT_TARGET_MAP: i32 = 2;

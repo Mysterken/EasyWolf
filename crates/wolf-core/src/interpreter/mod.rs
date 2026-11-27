@@ -633,6 +633,12 @@ pub struct EventWorld {
     /// Settings command 290 changed on characters (types 7..=16), oldest
     /// first, applied by the [`crate::EventRunner`] with the map at hand.
     pub character_changes: Vec<CharacterChangeRequest>,
+    /// The screen mask (command 290 target 3): its writes, whether it is active, and the map's
+    /// mask flag ([`crate::screen_mask`]).
+    pub mask: crate::screen_mask::MaskState,
+    /// The character mask flags command 290 target 3 types 7 / 8 set, oldest first, applied by
+    /// the [`crate::EventRunner`] with the character effects.
+    pub character_masks: Vec<crate::screen_mask::CharacterMaskRequest>,
     /// The basic keys command 126 lets through, for the hero and for the
     /// choice window.
     pub key_permissions: KeyPermissions,

@@ -17,7 +17,8 @@ use crate::entity::{EntityBlit, RenderEntity, entity_blits, sort_by_depth, visib
 use crate::fog::{Fog, fog_tiles};
 use crate::panorama::{Panorama, panorama_tiles, panorama_tiles_zoomed};
 use crate::picture::{PictureBakes, PictureLayer, PictureSlot};
-use crate::scene::{CharacterStep, Scene, ToneSplit, characters_and_triangles};
+use crate::scene::{CharacterStep, Scene, ToneSplit, characters_and_triangles, scene_mask};
+use crate::screen_mask::{GpuMaskRun, ScreenMask};
 use crate::texture::{Rect, Texture};
 use crate::tilemap::{LayerPass, StarFilter, TileMapView, walk_layer};
 use crate::zoom::{Rect4, ZoomedDraw};
@@ -194,6 +195,35 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
                 bilinear: zoom.bilinear,
             });
         }
+    }
+
+    /// Runs `draw`, clipped by `mask` when `masked` ([`GpuMaskRun`], a run of one).
+    fn clipped(
+        &mut self,
+        mask: Option<&'a ScreenMask>,
+        masked: bool,
+        draw: impl FnOnce(&mut Self),
+    ) {
+        // A zoom-in's map passes draw into a layer, where no capture may run: not clipped (the
+        // host gives no mask then, on the CPU as well).
+        let mut run = GpuMaskRun::new(mask.filter(|_| self.zoom_in.is_none()));
+        run.before(self.list, masked);
+        draw(self);
+        run.finish(self.list);
+    }
+
+    /// One tile layer of `scene`, clipped by the screen mask when the map's mask flag is on.
+    fn scene_layer(
+        &mut self,
+        camera: &Camera2D,
+        scene: &Scene<'a>,
+        layer: usize,
+        filter: StarFilter,
+    ) {
+        let (mask, map_masked) = scene_mask(scene);
+        self.clipped(mask, map_masked, |quads| {
+            quads.tile_layer(camera, &scene.tilemap, layer, filter);
+        });
     }
 
     /// The list being appended to.
@@ -434,16 +464,18 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         }
         let layers = view.map.layer_count as usize;
         for layer in 0..layers {
-            self.tile_layer(camera, view, layer, StarFilter::NonStarOnly);
+            self.scene_layer(camera, scene, layer, StarFilter::NonStarOnly);
         }
-        self.entities(
-            camera,
-            scene.entities,
-            (view.texture, view.tile_size),
-            frame,
-        );
+        let (mask, _) = scene_mask(scene);
+        let visible = visible_entities(scene.entities, camera, frame, view.tile_size);
+        let mut run = GpuMaskRun::new(mask);
+        for entity in sort_by_depth(visible, view.tile_size) {
+            run.before(self.list, entity.masked);
+            self.entity(camera, entity, view.texture, view.tile_size);
+        }
+        run.finish(self.list);
         for layer in 0..layers {
-            self.tile_layer(camera, view, layer, StarFilter::StarOnly);
+            self.scene_layer(camera, scene, layer, StarFilter::StarOnly);
         }
         if let Some(fog) = &scene.fog {
             self.fog(fog, frame);
@@ -474,7 +506,7 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         insets(self, PictureSlot::BehindGround);
         self.map_pass(|quads| {
             for layer in 0..layers {
-                quads.tile_layer(camera, view, layer, StarFilter::GroundPass);
+                quads.scene_layer(camera, scene, layer, StarFilter::GroundPass);
             }
         });
         self.before_pictures(PictureSlot::OverGround);
@@ -482,7 +514,7 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         self.map_pass(|quads| {
             quads.characters_and_triangles(camera, scene, frame);
             for layer in 0..layers {
-                quads.tile_layer(camera, view, layer, StarFilter::AfterGroundPass);
+                quads.scene_layer(camera, scene, layer, StarFilter::AfterGroundPass);
             }
         });
         if let Some(fog) = &scene.fog {
@@ -501,15 +533,20 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         let view = &scene.tilemap;
         let layers = view.map.layer_count as usize;
         let culling = self.zoom_out.map(|zoom| zoom.culling_camera(camera));
+        let (mask, map_masked) = scene_mask(scene);
         characters_and_triangles(camera, scene, culling.as_ref(), frame, |step| match step {
             CharacterStep::TriangleRows(rows) => {
-                for layer in 0..layers {
-                    let filter = StarFilter::TriangleChipsOnly;
-                    self.tile_layer_rows(camera, view, layer, filter, Some(rows.clone()));
-                }
+                self.clipped(mask, map_masked, |quads| {
+                    for layer in 0..layers {
+                        let filter = StarFilter::TriangleChipsOnly;
+                        quads.tile_layer_rows(camera, view, layer, filter, Some(rows.clone()));
+                    }
+                });
             }
             CharacterStep::Entity(entity) => {
-                self.entity(camera, entity, view.texture, view.tile_size);
+                self.clipped(mask, entity.masked, |quads| {
+                    quads.entity(camera, entity, view.texture, view.tile_size);
+                });
             }
         });
     }
@@ -536,7 +573,7 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         pictures(self, PictureSlot::AbovePanorama);
         self.map_pass(|quads| {
             for layer in 0..layers {
-                quads.tile_layer(camera, view, layer, StarFilter::NonStarOnly);
+                quads.scene_layer(camera, scene, layer, StarFilter::NonStarOnly);
             }
         });
         self.before_pictures(PictureSlot::AboveBaseTiles);
@@ -546,7 +583,7 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         pictures(self, PictureSlot::AboveCharacters);
         self.map_pass(|quads| {
             for layer in 0..layers {
-                quads.tile_layer(camera, view, layer, StarFilter::StarChipsOnly);
+                quads.scene_layer(camera, scene, layer, StarFilter::StarChipsOnly);
             }
         });
         self.before_pictures(PictureSlot::AboveStars);

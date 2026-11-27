@@ -2714,3 +2714,53 @@ fn a_load_clears_the_retained_erased_slots() {
     pictures.replace(Vec::new());
     assert_eq!(pictures.info(300, X, None, (0, 0)), Some(-1));
 }
+
+#[test]
+fn mask_flag_reaches_shown_and_delayed_pictures_and_resets() {
+    let mut pictures = Pictures::new();
+    pictures.apply(show(1, 0, 0));
+    pictures.apply(show(5, 0, 0));
+    let mut delayed = show(3, 0, 0);
+    delayed.delay = 2;
+    pictures.apply(delayed);
+    // Command 290 target 3 type 1 over 1..=3: the shown 1 and the delayed 3, not 5.
+    pictures.set_mask_range(1, 3, true);
+    assert!(pictures.get(1).is_some_and(|p| p.mask_enabled));
+    assert!(pictures.get(5).is_some_and(|p| !p.mask_enabled));
+    for _ in 0..4 {
+        pictures.tick();
+    }
+    assert!(
+        pictures.get(3).is_some_and(|p| p.mask_enabled),
+        "the delayed Show takes it"
+    );
+    // A show over a shown picture keeps it; type 2 turns it off; type 0 clears all.
+    pictures.apply(show(1, 4, 4));
+    assert!(pictures.get(1).is_some_and(|p| p.mask_enabled));
+    pictures.set_mask_range(3, 3, false);
+    assert!(pictures.get(3).is_some_and(|p| !p.mask_enabled));
+    pictures.reset_masks();
+    assert!(pictures.iter().all(|(_, p)| !p.mask_enabled));
+    // A new picture under an erased ID starts unmasked.
+    pictures.set_mask_range(5, 5, true);
+    pictures.apply(erase((5, 5), 0));
+    pictures.tick();
+    pictures.apply(show(5, 0, 0));
+    assert!(pictures.get(5).is_some_and(|p| !p.mask_enabled));
+}
+
+#[test]
+fn mask_flags_round_trip_for_a_savestate() {
+    let mut pictures = Pictures::new();
+    pictures.apply(show(2, 0, 0));
+    let mut delayed = show(9, 0, 0);
+    delayed.delay = 5;
+    pictures.apply(delayed);
+    pictures.set_mask_range(0, 10, true);
+    let flags = pictures.mask_flags();
+    assert_eq!(flags, [vec![2], vec![9], vec![]]);
+    let mut other = pictures.clone();
+    other.reset_masks();
+    other.restore_mask_flags(flags);
+    assert_eq!(other, pictures);
+}

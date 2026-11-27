@@ -18,6 +18,7 @@ use wolf_core::interpreter::TRANSFER_TARGET_HERO;
 use wolf_core::map_edit::TileGrid;
 use wolf_core::picture::{Metrics, Picture, PictureMetrics, PictureSource};
 use wolf_core::play_time::{MonotonicClock, PlayTime};
+use wolf_core::screen_mask::MaskOp;
 use wolf_core::system_info::{
     FontMode, SYSTEM_ALLOW_MOUSE_ON_WINDOWS, SYSTEM_BASE_FONT_SIZE, SYSTEM_CHOICE_MARGIN_X,
     SYSTEM_CHOICE_MARGIN_Y, SYSTEM_CHOICE_SEPARATION, SYSTEM_CHOICE_WINDOW_X,
@@ -41,6 +42,7 @@ use wolf_core::{ChoiceHitLayout, ChoiceHitSettings};
 use wolf_parsers::{MovementRoute, RouteCommand, WolfMap, WolfTileSet};
 use wolf_render::debug_overlay;
 use wolf_render::font_engine::DeferredGlyph;
+use wolf_render::screen_mask::{SceneMask, ScreenMask};
 use wolf_render::{
     AudioLevels, AudioStatus, AudioTelemetry, BilinearCache, Camera2D, ChoiceFade, ChoiceLayout,
     ChoiceLook, ChoicePlacement, Color, ContinueIconPlacement, ContinueIconState, ContinueLook,
@@ -655,6 +657,12 @@ pub struct EngineHost {
     pub mixer: AudioMixer,
     /// Images of the pictures shown so far, by file name.
     pub picture_textures: HashMap<String, Texture>,
+    /// The images the screen mask's writes (command 290 target 3 types 5 / 6) read, by file
+    /// name; `None` for one not found.
+    pub(crate) mask_textures: HashMap<String, Option<Texture>>,
+    /// The screen mask rasterized from its writes at a screen size, kept while both stay the
+    /// same ([`Self::sync_screen_mask`]).
+    pub(crate) screen_mask: Option<(Vec<MaskOp>, (u32, u32), ScreenMask)>,
     /// The bilinear-stretched cells of pictures that keep their size, drawn from instead of mixed
     /// again every frame. Holds nothing for a file whose [`Self::picture_textures`] entry was
     /// replaced or dropped.
@@ -1068,6 +1076,8 @@ impl EngineHost {
             audio: Box::new(NullAudio),
             mixer: AudioMixer::new(),
             picture_textures: HashMap::new(),
+            mask_textures: HashMap::new(),
+            screen_mask: None,
             bilinear_cache: RefCell::new(BilinearCache::default()),
             text_cache: RefCell::new(TextPictureCache::new()),
             image_dimensions: Rc::new(RefCell::new(HashMap::new())),

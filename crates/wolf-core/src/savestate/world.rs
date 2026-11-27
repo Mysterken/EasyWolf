@@ -256,6 +256,9 @@ const _: fn(&EventWorld) = |world| {
         follower_transfers: _,
         character_effects: _,
         character_changes: _,
+        // Saved in the masks section ([`save_masks`]).
+        mask: _,
+        character_masks: _,
         key_permissions: _,
         close_message_request: _,
         screen_scroll: _,

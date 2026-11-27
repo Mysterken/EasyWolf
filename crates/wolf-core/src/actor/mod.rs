@@ -510,6 +510,9 @@ pub struct EventActor {
     /// constructor sets. A property of the slot, not saved in a state: the
     /// [`crate::EventRunner`] gives it back to the hero on load.
     pub(crate) diagonal_slide: bool,
+    /// Clipped by the screen mask while it is active (command 290 target 3 types 7 / 8,
+    /// Game.exe's character data). Saved in the savestate's masks section.
+    pub mask_enabled: bool,
 }
 
 /// A map event being erased (command 173): Game.exe's countdown, total and starting opacity, and the
@@ -598,6 +601,7 @@ impl EventActor {
             erase: None,
             effects: CharacterEffects::default(),
             diagonal_slide: true,
+            mask_enabled: false,
         }
     }
 
@@ -972,7 +976,8 @@ crate::savestate::codec::persist_struct!(EventActor {
     erase,
     effects
 } skip {
-    diagonal_slide
+    diagonal_slide,
+    mask_enabled
 });
 
 #[cfg(test)]
