@@ -244,8 +244,57 @@ fn a_0x7d_record_takes_its_fog_window_key_repeat_and_play_time_words() {
         assert_eq!(values.get(&n), Some(&value), "{n}");
     }
     assert_eq!(reread.system.play_seconds(), Some(99));
-    // The volumes are not in a `0x7D` record.
-    assert!(!stream.system.set_system_variable(100, 1));
+}
+
+#[test]
+fn a_0x7d_record_holds_the_master_volumes_before_the_music() {
+    let mut stream =
+        NativeStream::fresh(StateLayout::Version200, WolfEncoding::ShiftJis, None).unwrap();
+    let held = |stream: &NativeStream| -> std::collections::BTreeMap<u32, i32> {
+        stream.system.system_variables().into_iter().collect()
+    };
+    let music_before = stream.system.bgm();
+    for (n, value) in [(100, 90), (101, -5), (102, 123_456)] {
+        assert!(stream.system.set_system_variable(n, value), "{n}");
+    }
+    let before = stream.write();
+    let reread = NativeStream::parse(&before, StateLayout::Version200).unwrap();
+    let values = held(&reread);
+    assert_eq!(
+        [100, 101, 102].map(|n| values.get(&n).copied()),
+        [Some(90), Some(-5), Some(123_456)]
+    );
+    // The words sit in the twelve bytes right before the music's text, which stays as it was.
+    assert_eq!(reread.system.bgm(), music_before);
+    let SystemPart::Raw(raw) = &reread.system.parts[0] else {
+        panic!("the 0x7D system block is one raw run");
+    };
+    let at = v200_master_volumes_at(&raw.bytes).unwrap();
+    assert_eq!(at + 12, V200Music::find(&raw.bytes).unwrap().at);
+    assert_eq!(raw.bytes[at..at + 4], 90i32.to_le_bytes());
+    assert_eq!(raw.bytes[at + 8..at + 12], 123_456i32.to_le_bytes());
+    // Writing one changes only its four bytes of the stream.
+    assert!(stream.system.set_system_variable(101, 7));
+    let after = stream.write();
+    assert_eq!(before.len(), after.len());
+    let changed: Vec<usize> = (0..before.len())
+        .filter(|&i| before[i] != after[i])
+        .collect();
+    assert!(!changed.is_empty() && changed.len() <= 4, "{changed:?}");
+    assert_eq!(
+        held(&NativeStream::parse(&after, StateLayout::Version200).unwrap())[&101],
+        7
+    );
+    // A record that does not walk holds no volumes.
+    let mut broken = SystemBlock {
+        parts: vec![SystemPart::Raw(Raw {
+            name: V200_SYSTEM_RUN,
+            bytes: vec![0; 8],
+            text: false,
+        })],
+    };
+    assert!(!broken.set_system_variable(100, 1));
+    assert!(!broken.system_variables().iter().any(|&(n, _)| n >= 100));
 }
 
 #[test]

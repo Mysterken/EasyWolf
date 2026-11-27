@@ -452,6 +452,9 @@ pub(crate) const V200_KEY_REPEAT_FIRST_AT: usize = 133;
 /// Where the key repeat's next wait sits in that record: an `i32` at byte 137, system
 /// variable 16.
 pub(crate) const V200_KEY_REPEAT_NEXT_AT: usize = 137;
+/// The master volumes of that record, system variables 100 (BGM), 101 (BGS) and 102 (SE): three
+/// `i32`, right before the music's text, so at no fixed byte.
+pub(crate) const V200_MASTER_VOLUME_VARIABLES: [u32; 3] = [100, 101, 102];
 /// What a `0x7D` picture holds after its text.
 const V200_PICTURE_RUN: &str = "0x7D picture, after the text";
 
