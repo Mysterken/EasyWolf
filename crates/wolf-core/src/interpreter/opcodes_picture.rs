@@ -161,6 +161,8 @@ pub(super) const EFFECT_TARGET_CHARACTER: i32 = 1;
 pub(super) enum CharacterCommand {
     Effect(CharacterEffect),
     Change(CharacterChange),
+    /// Type 52: a picture attached to or taken off the character.
+    Attach(PictureAttach),
 }
 /// Command 290 on a character, resolved in `scope` for the event running
 /// as `running`: the character and what happens to it, `Some(None)` when
@@ -191,8 +193,11 @@ pub(super) enum CharacterCommand {
 ///   `[193, 0, -2, 0, 1, 0, 0]` (fixed direction);
 /// - `50` the character sheet, `str_args[0]` with its value codes expanded.
 ///   The UTF-8 3.x game's map 8 event 8: `[801, 0, -2, 0, 0, 0, 0]`;
+/// - `52` attaches picture `p1` (resolved) to the character in layer `p2` and
+///   with the "no map zoom" flag `p3`, both read as they are, not as references
+///   ([`crate::picture::PictureAttachments`]);
 /// - every other type is accepted and changes nothing: 5, 6, 17..=49,
-///   51, 52 (not modelled) and past 52.
+///   51 (not modelled) and past 52.
 pub(super) fn character_effect_command(
     command: &EventCommand,
     scope: &Scope<'_>,
@@ -265,6 +270,12 @@ pub(super) fn character_effect_command(
             let name = expand_values(raw, |name, arg| scope.value(name, arg));
             CharacterCommand::Change(CharacterChange::Graphic(name))
         }
+        // The picture is a reference; the layer and the flag are read as they are.
+        52 => CharacterCommand::Attach(PictureAttach {
+            picture: value(4)?,
+            op: AttachOp::from_layer(*args.get(5)?),
+            no_map_zoom: *args.get(6)? != 0,
+        }),
         _ => CharacterCommand::Change(CharacterChange::NoOp),
     };
     Some(route_target(character, running).map(|target| (target, effect)))

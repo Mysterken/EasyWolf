@@ -439,6 +439,7 @@ impl<'a> PassContext<'a> {
             autotile_textures: &self.assets.autotile_textures,
             autotile_frame,
             tile_size: self.tile_size,
+            map_loop: (false, false),
         }
     }
 

@@ -417,3 +417,50 @@ fn the_ja_sample_draws_the_same_frames_on_the_gpu() {
     }
     assert!(compared > 0, "the GPU drew no frame");
 }
+
+/// Pictures attached to the hero (command 290 type 52) in every layer: under the characters,
+/// behind and in front of the hero, and in the picture layer, two of them unscaled by the zoom.
+fn attach_pictures(host: &mut EngineHost) {
+    use wolf_core::actor::RouteTarget;
+    use wolf_core::picture::{AttachOp, PictureAttach};
+    show(host, 11, file("Picture/A.png"), at(-20, -12));
+    show(host, 12, file("Picture/B.png"), at(-8, -40));
+    show(host, 13, file("Picture/A.png"), at(4, -20));
+    show(host, 14, file("Picture/B.png"), at(10, 6));
+    show(host, -150_000, file("Picture/A.png"), at(-30, 4));
+    for (id, layer, no_map_zoom) in [
+        (11, -1, false),
+        (12, 0, false),
+        (13, 1, true),
+        (14, 2, false),
+        (-150_000, 2, true),
+    ] {
+        host.events.world.pictures.attachments_mut().apply(
+            RouteTarget::Hero,
+            PictureAttach {
+                picture: id,
+                op: AttachOp::from_layer(layer),
+                no_map_zoom,
+            },
+        );
+    }
+}
+
+#[test]
+fn pictures_attached_to_the_hero_match_the_cpu_zoomed_or_not() {
+    let Some((mut cpu, mut gpu)) = hosts(false) else {
+        return;
+    };
+    for host in [&mut cpu, &mut gpu] {
+        attach_pictures(host);
+    }
+    step_both(&mut cpu, &mut gpu);
+    assert_matches(&cpu, &gpu, "pictures attached to the hero");
+    for percent in [170, 60] {
+        for host in [&mut cpu, &mut gpu] {
+            host.events.world.map_zoom.change(140, 100, percent, 0);
+        }
+        step_both(&mut cpu, &mut gpu);
+        assert_matches(&cpu, &gpu, &format!("attached pictures at {percent} %"));
+    }
+}

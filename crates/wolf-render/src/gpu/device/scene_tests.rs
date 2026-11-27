@@ -132,6 +132,7 @@ pub(super) fn scene<'a>(assets: &'a Assets, entities: &'a [RenderEntity<'a>]) ->
             autotile_textures: &assets.autotiles,
             autotile_frame: 1,
             tile_size: TILE,
+            map_loop: (false, false),
         },
         entities,
         panorama: Some(Panorama {
@@ -146,6 +147,7 @@ pub(super) fn scene<'a>(assets: &'a Assets, entities: &'a [RenderEntity<'a>]) ->
             blend: FogBlend::Normal,
             alpha: 150,
         }),
+        character_pictures: None,
     }
 }
 
@@ -167,6 +169,61 @@ fn a_map_scene_matches_the_cpu() {
     let mut list = DrawList::new(CLEAR);
     let mut keys = TextureKey::of_texture;
     SceneQuads::new(&mut list, &mut keys).scene(&camera(), &scene, FRAME);
+    gpu.render(&list, FRAME);
+    assert_close(&gpu.read_back().unwrap(), &cpu, 2);
+}
+
+/// The scene of [`scene`] on a map that loops on `loops`, without the panorama and the fog (which
+/// do not depend on the map's edges).
+fn looping_scene<'a>(
+    assets: &'a Assets,
+    entities: &'a [RenderEntity<'a>],
+    loops: (bool, bool),
+) -> Scene<'a> {
+    let mut scene = scene(assets, entities);
+    scene.tilemap.map_loop = loops;
+    scene.panorama = None;
+    scene.fog = None;
+    scene
+}
+
+#[test]
+fn a_looping_map_scene_wraps_its_tiles_and_characters_like_the_cpu() {
+    // The 10 x 8 map is the frame's size.
+    let map_size = ((10 * TILE) as f32, (8 * TILE) as f32);
+    let assets = assets();
+    // On the CPU, a whole map left of and below the map shows the map itself.
+    let plain_entities = entities(&assets);
+    let mut plain = FrameBuffer::new(FRAME.0, FRAME.1);
+    let origin = Camera2D::new(FRAME.0, FRAME.1);
+    let unlooped = looping_scene(&assets, &plain_entities, (false, false));
+    render_scene(&mut plain, &origin, &unlooped, CLEAR);
+    let mut copy = Camera2D::new(FRAME.0, FRAME.1);
+    copy.x = -map_size.0;
+    copy.y = map_size.1;
+    let mut wrapped = entities(&assets);
+    crate::entity::wrap_into_view(&mut wrapped, &copy, map_size, (true, true));
+    let mut cpu = FrameBuffer::new(FRAME.0, FRAME.1);
+    render_scene(
+        &mut cpu,
+        &copy,
+        &looping_scene(&assets, &wrapped, (true, true)),
+        CLEAR,
+    );
+    assert_eq!(cpu, plain);
+    // Across both edges at once, the GPU draws what the CPU does.
+    let Some(mut gpu) = renderer() else { return };
+    let mut across = Camera2D::new(FRAME.0, FRAME.1);
+    across.x = -41.0;
+    across.y = 70.0;
+    let mut wrapped = entities(&assets);
+    crate::entity::wrap_into_view(&mut wrapped, &across, map_size, (true, true));
+    let scene = looping_scene(&assets, &wrapped, (true, true));
+    let mut cpu = FrameBuffer::new(FRAME.0, FRAME.1);
+    render_scene(&mut cpu, &across, &scene, CLEAR);
+    let mut list = DrawList::new(CLEAR);
+    let mut keys = TextureKey::of_texture;
+    SceneQuads::new(&mut list, &mut keys).scene(&across, &scene, FRAME);
     gpu.render(&list, FRAME);
     assert_close(&gpu.read_back().unwrap(), &cpu, 2);
 }
@@ -336,6 +393,7 @@ fn draw_both(
         bilinear_cache: None,
         text_cache: None,
         mask: None,
+        attached: None,
     };
     let mut cpu = FrameBuffer::new(FRAME.0, FRAME.1);
     cpu.clear(CLEAR);
@@ -428,6 +486,7 @@ fn a_stacked_scene_with_pictures_between_its_passes_matches_the_cpu() {
         bilinear_cache: None,
         text_cache: None,
         mask: None,
+        attached: None,
     };
     let mut cpu = FrameBuffer::new(FRAME.0, FRAME.1);
     let mut draw = |frame: &mut FrameBuffer, slot: PictureSlot| layer.draw(frame, slot);
@@ -444,4 +503,106 @@ fn a_stacked_scene_with_pictures_between_its_passes_matches_the_cpu() {
     });
     gpu.render(&list, FRAME);
     assert_close(&gpu.read_back().unwrap(), &cpu, 2);
+}
+
+/// Pictures attached to the scene's characters (command 290 type 52) in every layer: under the
+/// characters, behind and in front of one, and in the picture layer of the Ver 2 order.
+fn attached_pictures() -> Pictures {
+    use wolf_core::actor::RouteTarget;
+    use wolf_core::picture::{AttachOp, PictureAttach};
+    let mut pictures = Pictures::default();
+    show(&mut pictures, 1, "a", at(-10, -8));
+    show(&mut pictures, 2, "b", at(-4, -30));
+    show(&mut pictures, 3, "a", at(2, -12));
+    show(&mut pictures, -150_000, "b", at(6, 4));
+    show(&mut pictures, 5, "b", at(20, 20));
+    for (id, owner, layer, no_map_zoom) in [
+        (1, RouteTarget::Hero, -1, false),
+        (2, RouteTarget::Hero, 0, false),
+        (3, RouteTarget::Event(2), 1, true),
+        (-150_000, RouteTarget::Event(1), 2, false),
+        (5, RouteTarget::Event(3), 2, true),
+    ] {
+        pictures.attachments_mut().apply(
+            owner,
+            PictureAttach {
+                picture: id,
+                op: AttachOp::from_layer(layer),
+                no_map_zoom,
+            },
+        );
+    }
+    pictures
+}
+
+#[test]
+fn attached_pictures_are_drawn_with_their_characters_like_the_cpu() {
+    use wolf_core::actor::RouteTarget;
+    let Some(mut gpu) = renderer() else { return };
+    let assets = assets();
+    let entities = entities(&assets);
+    let owners = [
+        RouteTarget::Hero,
+        RouteTarget::Event(1),
+        RouteTarget::Event(2),
+        RouteTarget::Event(3),
+    ];
+    let fonts = bitmap_fonts();
+    let textures = picture_textures();
+    let images = InlineImages::new();
+    let pictures = attached_pictures();
+    for percent in [100, 200, 60] {
+        let zoom = ((70, 50), percent);
+        let placed = crate::AttachedPictures::place(
+            &pictures,
+            &entities,
+            &owners,
+            &crate::AttachView {
+                camera: &camera(),
+                tile_size: TILE,
+                zoom,
+            },
+        );
+        assert!(placed.excludes(2) && !placed.excludes(5));
+        let layer = PictureLayer {
+            fonts: &fonts,
+            pictures: &pictures,
+            textures: &textures,
+            images: &images,
+            scroll: (0, 0),
+            origin: (0, 0),
+            scale: 1,
+            order: PictureOrder::AfterScene,
+            bilinear: false,
+            bilinear_cache: None,
+            text_cache: None,
+            mask: None,
+            attached: Some(&placed),
+        };
+        let mut scene = scene(&assets, &entities);
+        scene.character_pictures = Some(layer);
+        let mut cpu = FrameBuffer::new(FRAME.0, FRAME.1);
+        let mut draw = |frame: &mut FrameBuffer, slot: PictureSlot| layer.draw(frame, slot);
+        let mut stack = PictureStack {
+            pictures: &mut draw,
+            zoom: Some(zoom),
+            bilinear_zoom: false,
+        };
+        render_scene_stacked(&mut cpu, &camera(), &scene, CLEAR, &mut stack);
+        layer.draw(&mut cpu, PictureSlot::AfterScene);
+        let mut list = DrawList::new(CLEAR);
+        let mut keys = TextureKey::of_texture;
+        let mut quads = SceneQuads::new(&mut list, &mut keys).map_zoom(Some(zoom), false, FRAME);
+        quads.stacked(&camera(), &scene, FRAME, &mut |quads, slot| {
+            assert!(quads.pictures(&layer, slot, FRAME).is_empty());
+        });
+        let mut picture_keys = |_: &str, texture: &Texture| TextureKey::of_texture(texture);
+        assert!(
+            layer
+                .gpu_quads(&mut list, PictureSlot::AfterScene, FRAME, &mut picture_keys)
+                .is_empty()
+        );
+        gpu.render(&list, FRAME);
+        assert_close(&gpu.read_back().unwrap(), &cpu, 2);
+    }
 }

@@ -505,6 +505,112 @@ impl ExpandedText {
             .collect();
         lines.join("\n")
     }
+
+    /// The text written back out as WOLF markup, every code in its place: the text a text picture
+    /// is stored with in a save, which Game.exe keeps with its codes (`\f[n]`, `\c[n]`, `\i[n]`,
+    /// `\font[n]`, `\ax[n]`, `\ay[n]`, `\space[n]`, `\img[path]`, the alignment tags, ...), so the
+    /// picture loads back with its sizes, colors and icons, not as its bare [`Self::plain`] text.
+    ///
+    /// [`expand`] with no value code resolved reads it back as this text: a backslash in the text
+    /// is written `\\`, so it is never read as a code, and a line whose alignment no tag of its own
+    /// or of a line before it gives starts with its tag.
+    pub fn to_wolf_markup(&self) -> String {
+        let mut carried = Align::Left;
+        let lines: Vec<String> = self
+            .lines
+            .iter()
+            .map(|line| {
+                let mut out = String::new();
+                let tagged = line.spans.iter().find_map(|span| match span {
+                    TextSpan::Format(FormatCode::Align(tag)) => Some(*tag),
+                    _ => None,
+                });
+                if tagged.unwrap_or(carried) != line.align {
+                    out.push_str(align_tag(line.align));
+                    carried = line.align;
+                }
+                for span in &line.spans {
+                    if let TextSpan::Format(FormatCode::Align(tag)) = span {
+                        carried = *tag;
+                    }
+                    write_span(&mut out, span);
+                }
+                out
+            })
+            .collect();
+        lines.join("\n")
+    }
+}
+
+/// The tag `<L>`, `<C>` or `<R>` of `align`.
+fn align_tag(align: Align) -> &'static str {
+    match align {
+        Align::Left => "<L>",
+        Align::Center => "<C>",
+        Align::Right => "<R>",
+    }
+}
+
+/// `text` with each backslash escaped (`\\`), so [`expand`] reads it as text.
+fn escape_text(out: &mut String, text: &str) {
+    for c in text.chars() {
+        if c == '\\' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+}
+
+/// Appends the markup of `span` ([`ExpandedText::to_wolf_markup`]).
+// lint-complexity: allow(reason = "flat table: one arm per text code written back out")
+fn write_span(out: &mut String, span: &TextSpan) {
+    use std::fmt::Write as _;
+    let mut code = |name: &str, arg: &dyn std::fmt::Display| {
+        // Writing to a `String` cannot fail.
+        let _ = write!(out, "\\{name}[{arg}]");
+    };
+    match span {
+        TextSpan::Text(text) => escape_text(out, text),
+        TextSpan::Code(layout) => match *layout {
+            LayoutCode::FontSize(n) => code("f", &n),
+            LayoutCode::LineSize(n) => code("m", &n),
+            LayoutCode::LetterSpacing(n) => code("-", &n),
+            LayoutCode::LineSpacing(n) => code("space", &n),
+            LayoutCode::PenX(n) => code("ax", &n),
+            LayoutCode::PenY(n) => code("ay", &n),
+            LayoutCode::MoveX(n) => code("mx", &n),
+            LayoutCode::MoveY(n) => code("my", &n),
+            LayoutCode::IconSize(n) => code("isize", &n),
+        },
+        TextSpan::Image(InlineImage::Icon(id)) => code("i", id),
+        TextSpan::Image(InlineImage::File(path)) => code("img", path),
+        TextSpan::Control(control) => out.push_str(match control {
+            DialogControl::WaitFrames(_) => "\\.",
+            DialogControl::WaitConfirm => "\\!",
+            DialogControl::InstantDismiss => "\\^",
+        }),
+        TextSpan::Format(format) => match format {
+            FormatCode::Color(n) => code("c", n),
+            FormatCode::RubyColor(n) => code("cR", n),
+            FormatCode::RubyFontSize(n) => code("fR", n),
+            FormatCode::FontSizeUp(n) => code("f+", n),
+            FormatCode::Font(n) => code("font", n),
+            FormatCode::Speed(n) => code("sp", n),
+            FormatCode::BorderWidth(n) => code("wE", n),
+            FormatCode::BorderColor(n) => code("cE", n),
+            FormatCode::ShadowColor(n) => code("cS", n),
+            FormatCode::LineStartX(n) => code("bx", n),
+            FormatCode::Sound(file) => code("se", file),
+            FormatCode::Border(on) => out.push_str(if *on { "\\E" } else { "\\N" }),
+            FormatCode::Instant(on) => out.push_str(if *on { "\\>" } else { "\\<" }),
+            FormatCode::AntiAlias(on) => out.push_str(if *on { "\\A+" } else { "\\A-" }),
+            FormatCode::Shadow(on) => out.push_str(if *on { "\\sh+" } else { "\\sh-" }),
+            FormatCode::Align(tag) => out.push_str(align_tag(*tag)),
+        },
+        TextSpan::Ruby { base, ruby } => {
+            let _ = write!(out, "\\r[{base},{ruby}]");
+        }
+    }
 }
 
 /// Expands `raw`: `\r\n` is read as `\n`, value codes are replaced by
@@ -1357,6 +1463,98 @@ mod tests {
             text.compiled(),
             "Pro\u{1}\u{2}\u{e}fes\u{1}\u{2}\u{f}sor\u{1}\u{2}\u{10}\nnext jinsei"
         );
+    }
+
+    #[test]
+    fn wolf_markup_writes_every_code_back_and_reads_back_the_same() {
+        let raw = "<C>\\f[12]\\m[20]\\-[1]\\space[4]\\ax[-30]\\ay[2]\\mx[3]\\my[-4]\\isize[50]\
+                   \\c[3]\\cR[13]\\fR[8]\\f+[2]\\font[1]\\sp[30]\\wE[2]\\cE[4]\\cS[5]\\bx[6]\
+                   \\se[Sound/Hit.ogg]\\E\\N\\>\\<\\A+\\A-\\sh+\\sh-HP\\\\x \\i[7]\\img[<DIV/X2/Y2/3>Pic/A.png]\
+                   \\.\\!\\^\\r[base,ruby]\n<R>right\nstill right<L>left";
+        let shown = expand(raw, |_, _| None);
+        let markup = shown.to_wolf_markup();
+        // Every code is in the markup, the backslash of the text escaped.
+        for code in [
+            "<C>",
+            "\\f[12]",
+            "\\m[20]",
+            "\\-[1]",
+            "\\space[4]",
+            "\\ax[-30]",
+            "\\ay[2]",
+            "\\mx[3]",
+            "\\my[-4]",
+            "\\isize[50]",
+            "\\c[3]",
+            "\\cR[13]",
+            "\\fR[8]",
+            "\\f+[2]",
+            "\\font[1]",
+            "\\sp[30]",
+            "\\wE[2]",
+            "\\cE[4]",
+            "\\cS[5]",
+            "\\bx[6]",
+            "\\se[Sound/Hit.ogg]",
+            "\\E",
+            "\\N",
+            "\\>",
+            "\\<",
+            "\\A+",
+            "\\A-",
+            "\\sh+",
+            "\\sh-",
+            "HP\\\\x",
+            "\\i[7]",
+            "\\img[<DIV/X2/Y2/3>Pic/A.png]",
+            "\\.",
+            "\\!",
+            "\\^",
+            "\\r[base,ruby]",
+            "<R>",
+            "<L>",
+        ] {
+            assert!(markup.contains(code), "{code} missing from {markup:?}");
+        }
+        assert_eq!(expand(&markup, |_, _| None), shown);
+        // Not the bare text it used to be.
+        assert_ne!(markup, shown.plain());
+    }
+
+    #[test]
+    fn wolf_markup_of_plain_text_is_the_text() {
+        let shown = expand("Stage 4\nline two", |_, _| None);
+        assert_eq!(shown.to_wolf_markup(), "Stage 4\nline two");
+        assert_eq!(ExpandedText::default().to_wolf_markup(), "");
+    }
+
+    #[test]
+    fn wolf_markup_tags_a_line_aligned_without_a_tag() {
+        // Lines built by hand, with no alignment tag among their spans.
+        let shown = ExpandedText {
+            lines: vec![
+                TextLine::plain("a", Align::Center),
+                TextLine::plain("b", Align::Center),
+                TextLine::plain("c", Align::Left),
+            ],
+            ruby_size: 0,
+        };
+        let markup = shown.to_wolf_markup();
+        assert_eq!(markup, "<C>a\nb\n<L>c");
+        let back = expand(&markup, |_, _| None);
+        let aligns: Vec<Align> = back.lines.iter().map(|line| line.align).collect();
+        assert_eq!(aligns, [Align::Center, Align::Center, Align::Left]);
+        assert_eq!(back.plain(), "a\nb\nc");
+    }
+
+    #[test]
+    fn wolf_markup_keeps_an_unresolved_value_code_as_text() {
+        // An unresolved `\v[3]` is text with its backslash: it is escaped, so a later load does
+        // not resolve it.
+        let shown = expand("gold \\v[3]", |_, _| None);
+        let markup = shown.to_wolf_markup();
+        assert_eq!(markup, "gold \\\\v[3]");
+        assert_eq!(expand(&markup, |_, _| Some("9".to_owned())), shown);
     }
 
     #[test]

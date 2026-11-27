@@ -119,6 +119,15 @@ fn busy_runner() -> (EventRunner, Player) {
             ..PictureChange::default()
         }),
     });
+    // Command 290 type 52: a picture on a map event and one on the hero.
+    let attach = |picture, layer, no_map_zoom| crate::picture::PictureAttach {
+        picture,
+        op: crate::picture::AttachOp::from_layer(layer),
+        no_map_zoom,
+    };
+    let attachments = world.pictures.attachments_mut();
+    attachments.apply(crate::actor::RouteTarget::Event(7), attach(1, 2, true));
+    attachments.apply(crate::actor::RouteTarget::Hero, attach(9, -1, false));
     world.screen_tone.change([50, 60, 70], 20);
     world.map_zoom.change(10, 10, 150, 30);
     world.screen_shake.start(true, 4, 4, 30);
@@ -210,6 +219,15 @@ fn a_busy_runner_round_trips() {
     .unwrap();
     assert_eq!(restored, runner);
     assert_eq!(restored_player, player);
+    // The attached pictures survive the round trip, the map event's included.
+    let attached: Vec<i32> = restored
+        .world
+        .pictures
+        .attachments()
+        .iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(attached, [1, 9]);
     assert_eq!(
         restored.world.random().state(),
         runner.world.random().state()

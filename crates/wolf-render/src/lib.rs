@@ -51,6 +51,7 @@
     )
 )]
 
+pub mod attached;
 pub mod bitmap_strike;
 pub mod camera;
 pub mod color;
@@ -90,6 +91,7 @@ pub mod test_font;
 #[cfg(test)]
 mod test_support;
 
+pub use attached::{AttachView, AttachedPictures};
 pub use camera::Camera2D;
 pub use color::Color;
 pub use diagnostic_hud::{
@@ -107,7 +109,7 @@ pub use dialog::{
 };
 pub use entity::{
     EntityGraphic, RenderEntity, Shadow, depth_sorted, event_entities, event_entities_indexed,
-    event_entities_into,
+    event_entities_into, wrap_into_view,
 };
 pub use error::RenderError;
 pub use fog::{Fog, render_fog};

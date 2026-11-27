@@ -699,12 +699,11 @@ fn character_graphic_expands_its_name_and_other_types_are_accepted() {
         graphic("CharaChip/Mask.png", -2),
         graphic("CharaChip/Npc\\v[5].png", 4),
         graphic("", -1),
-        // Types 6, 17, 49, 51, 52 and 53: accepted, nothing changes.
+        // Types 6, 17, 49, 51 and 53: accepted, nothing changes.
         command(290, &[0x61, 0, -2, 0, 0, 0, 0]),
         command(290, &[0x111, 0, -2, 0, 0, 0, 0]),
         command(290, &[0x311, 0, -2, 0, 0, 0, 0]),
         command(290, &[0x331, 0, -2, 0, 0, 0, 0]),
-        command(290, &[0x341, 0, -2, 0, 0, 0, 0]),
         command(290, &[0x351, 0, -2, 0, 0, 0, 0]),
     ];
     assert_eq!(skipped_running(&mut world, &commands), []);
@@ -728,8 +727,44 @@ fn character_graphic_expands_its_name_and_other_types_are_accepted() {
             CharacterChange::Graphic(String::new()),
         ),
     ];
-    expected.extend((0..6).map(no_op));
+    expected.extend((0..5).map(no_op));
     assert_eq!(changes, expected);
+}
+
+#[test]
+fn attach_picture_resolves_the_picture_and_reads_layer_and_flag_as_they_are() {
+    use wolf_core::picture::AttachLayer;
+    let mut world = EventWorld::default();
+    world.variables.set_int(SCOPE, 2_000_005, 7);
+    world.variables.set_int(SCOPE, 2_000_006, 1);
+    world.variables.set_int(SCOPE, 2_000_007, 0);
+    let commands = [
+        // Header 0x341: target 1 (character), type 52. The picture is a reference (7); the
+        // flag is read as it is, so a reference to a variable holding 0 still sets it.
+        command(290, &[0x341, 0, -2, 0, 2_000_005, 1, 2_000_007]),
+        // A layer that is a reference to a variable holding 1 is not a layer: nothing changes.
+        command(290, &[0x341, 0, -2, 0, 2_000_005, 2_000_006, 0]),
+        // This event, under the characters, scaled with the map zoom.
+        command(290, &[0x341, 0, -1, 0, 8, -1, 0]),
+    ];
+    assert_eq!(skipped_running(&mut world, &commands), []);
+    let attachments = world.pictures.attachments();
+    let seven = attachments.get(7).copied().expect("picture 7 attached");
+    assert_eq!(seven.owner, RouteTarget::Hero);
+    assert_eq!(seven.layer, AttachLayer::InFrontOfCharacter);
+    assert!(seven.no_map_zoom);
+    let eight = attachments.get(8).copied().expect("picture 8 attached");
+    assert_eq!(eight.owner, RouteTarget::Event(SCOPE.event_id));
+    assert_eq!(eight.layer, AttachLayer::UnderCharacters);
+    assert!(!eight.no_map_zoom);
+    assert!(world.character_changes.is_empty(), "no setting changes");
+    // `-99` takes one picture off its character, `-100` all of them.
+    let detach = [
+        command(290, &[0x341, 0, -2, 0, 7, -99, 0]),
+        command(290, &[0x341, 0, -1, 0, 0, -100, 0]),
+    ];
+    assert_eq!(skipped_running(&mut world, &detach), []);
+    assert!(world.pictures.attachments().is_empty());
 }
 
 #[test]

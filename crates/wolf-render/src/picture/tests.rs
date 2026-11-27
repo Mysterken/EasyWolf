@@ -373,6 +373,7 @@ fn the_screen_tone_tints_negative_pictures_and_spares_positive_ones() {
         bilinear_cache: None,
         text_cache: None,
         mask: None,
+        attached: None,
     };
     let mut fb = FrameBuffer::new(8, 4);
     // The host's frame: the scene with the map-object pictures in it,
@@ -3312,6 +3313,7 @@ fn stretched_layer(bilinear: bool, nearest: bool) -> (Vec<u8>, Vec<crate::gpu::F
         bilinear_cache: None,
         text_cache: None,
         mask: None,
+        attached: None,
     };
     let mut fb = FrameBuffer::new(4, 2);
     let mut list = crate::gpu::DrawList::new(Color::BLACK);
@@ -3583,6 +3585,7 @@ fn a_bilinear_layer_leaves_the_frame_the_resampled_reference_would() {
         bilinear_cache: None,
         text_cache: None,
         mask: None,
+        attached: None,
     };
     let mut drawn = backdrop(40, 24);
     for slot in PictureSlot::VER2_STACK {
@@ -3769,6 +3772,7 @@ fn a_cached_stretch_draws_the_frame_the_direct_bilinear_draw_does() {
         bilinear_cache,
         text_cache: None,
         mask: None,
+        attached: None,
     };
     let frame = |layer: PictureLayer| {
         let mut drawn = backdrop(40, 24);
@@ -3880,6 +3884,7 @@ fn text_frame(
         bilinear_cache: None,
         text_cache: cache,
         mask: None,
+        attached: None,
     };
     let mut drawn = backdrop(96 * scale, 48 * scale);
     for slot in PictureSlot::VER2_STACK {
@@ -4064,6 +4069,7 @@ mod gpu_bakes {
                 bilinear_cache: None,
                 text_cache: None,
                 mask: None,
+                attached: None,
             }
         }
     }
@@ -4623,6 +4629,7 @@ fn a_masked_picture_is_clipped_where_the_mask_hides_and_others_are_not() {
         bilinear_cache: None,
         text_cache: None,
         mask,
+        attached: None,
     };
     let red = Color::rgb(255, 0, 0);
     let draw = |mask| {

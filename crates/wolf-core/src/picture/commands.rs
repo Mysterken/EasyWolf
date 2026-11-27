@@ -87,6 +87,8 @@ impl Pictures {
             let ids: Vec<i32> = self.shown.range(lo..=hi).map(|(&id, _)| id).collect();
             for id in ids {
                 if let Some(picture) = self.shown.remove(&id) {
+                    // A 0-frame Erase takes the picture off its character at once.
+                    self.attachments.forget(id);
                     self.empty_slot(id, picture);
                 }
             }

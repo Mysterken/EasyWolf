@@ -124,6 +124,29 @@ impl<'a> RenderEntity<'a> {
         }
     }
 
+    /// A character that draws nothing but holds a place in the depth order: the anchor of the
+    /// pictures attached to a character with no graphic shown (command 290 type 52,
+    /// [`crate::AttachedPictures`]), at its world position, `lift` pixels up.
+    pub fn anchor_only(world_x: f32, world_y: f32, lift: f32) -> Self {
+        Self {
+            world_x,
+            world_y,
+            graphic: EntityGraphic::Tile(0),
+            opacity: 0,
+            tint: [0; 3],
+            lift,
+            shadow: None,
+            diagonal_sprites: false,
+            pattern_count: 3,
+            layout: SheetLayout::Normal,
+            idle: true,
+            walk_animation: false,
+            bush: false,
+            masked: false,
+            above_characters: false,
+        }
+    }
+
     /// A party follower's current frame at its interpolated position.
     pub fn follower(follower: &Follower, texture: &'a Texture, tile_size: u32) -> Self {
         let (world_x, world_y) = follower.render_position(tile_size as f32);
@@ -570,6 +593,43 @@ pub fn visible_entities<'e, 'a>(
         .collect()
 }
 
+/// Moves each of `entities` on a looping map to its copy nearest the middle of `camera`'s view, on
+/// each axis that wraps (`loops`): a character stands on every copy of a map of `map_size` pixels
+/// that wraps, and the one the view shows is the copy within half a map of the view's middle. So
+/// a character at the map's far edge is drawn, with its shadow, past the near edge when the camera
+/// looks past it (`camera < 0`, or `camera + view > map`). An axis that does not wrap, or a map
+/// with no size, leaves the positions as they are; so does a character already on the nearest copy.
+pub fn wrap_into_view(
+    entities: &mut [RenderEntity<'_>],
+    camera: &Camera2D,
+    map_size: (f32, f32),
+    loops: (bool, bool),
+) {
+    let middle = (
+        camera.x + camera.viewport_width as f32 / 2.0,
+        camera.y + camera.viewport_height as f32 / 2.0,
+    );
+    let wrap = |position: f32, middle: f32, span: f32| {
+        if !(span > 0.0 && position.is_finite() && middle.is_finite()) {
+            return position;
+        }
+        let copies = ((position - middle + span / 2.0) / span).floor();
+        if copies == 0.0 {
+            position
+        } else {
+            position - copies * span
+        }
+    };
+    for entity in entities {
+        if loops.0 {
+            entity.world_x = wrap(entity.world_x, middle.0, map_size.0);
+        }
+        if loops.1 {
+            entity.world_y = wrap(entity.world_y, middle.1, map_size.1);
+        }
+    }
+}
+
 /// Draws one entity: its shadow, then its graphic, [`RenderEntity::lift`]
 /// pixels up. Tile graphics are cut from `tileset`, the base tileset image.
 pub fn draw_entity(
@@ -627,6 +687,10 @@ pub(crate) fn entity_blits<'a>(
     tile_size: u32,
     mut emit: impl FnMut(EntityBlit<'a>),
 ) {
+    // Fully transparent with no shadow: nothing to draw (an [`RenderEntity::anchor_only`]).
+    if entity.opacity == 0 && entity.shadow.is_none() {
+        return;
+    }
     if let Some((texture, src, rect)) = shadow_placement(camera, entity, tile_size) {
         emit(EntityBlit::Stretched {
             texture,
@@ -732,6 +796,9 @@ pub(crate) fn draw_entity_zoomed(
     tile_size: u32,
     zoom: &ZoomedDraw,
 ) {
+    if entity.opacity == 0 && entity.shadow.is_none() {
+        return;
+    }
     if let Some((sheet, cell, rect)) = shadow_placement(camera, entity, tile_size) {
         let size = (
             u32::try_from(rect.2 - rect.0).unwrap_or(0),

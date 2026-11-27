@@ -68,8 +68,10 @@ impl EventRunner {
 
     /// Places one actor per event of a newly loaded map at its map position,
     /// showing its active page, and stops the previous map's parallel
-    /// events.
+    /// events. The pictures attached to the previous map's events come off them
+    /// (command 290 type 52); the party keeps theirs.
     pub fn reset_actors(&mut self, events: &[WolfMapEvent]) {
+        self.world.pictures.attachments_mut().drop_map_events();
         self.world.map_event_names = events
             .iter()
             .map(|event| (event.id, event.name.as_str().to_owned()))
@@ -409,8 +411,9 @@ impl EventRunner {
     }
 
     /// The camera's top-left corner on the map, in pixels: the screen
-    /// centered on the hero, kept on the map, and shifted by the scroll of
-    /// command 281 (pinned where a lock found it).
+    /// centered on the hero, kept on the map on each axis that does not wrap
+    /// ([`Self::map_loop`]), and shifted by the scroll of command 281 (pinned
+    /// where a lock found it).
     pub(super) fn camera_origin(
         &mut self,
         player: &Player,
@@ -434,6 +437,7 @@ impl EventRunner {
             map_size,
             self.world.map_zoom.center(),
             self.world.map_zoom.percent(),
+            self.map_loop,
         );
         self.world
             .screen_scroll

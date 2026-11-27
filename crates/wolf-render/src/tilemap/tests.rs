@@ -56,6 +56,7 @@ fn star_filter_separates_passes() {
         autotile_textures: &[],
         autotile_frame: 0,
         tile_size: 4,
+        map_loop: (false, false),
     };
     let camera = Camera2D::new(8, 4);
 
@@ -101,6 +102,7 @@ fn triangle_tiles_are_drawn_in_the_star_pass() {
         autotile_textures: &[],
         autotile_frame: 0,
         tile_size: 4,
+        map_loop: (false, false),
     };
     let camera = Camera2D::new(4, 4);
     let mut fb = FrameBuffer::new(4, 4);
@@ -124,6 +126,7 @@ fn the_passes_split_each_cell_at_its_first_star_tile() {
         autotile_textures: &[],
         autotile_frame: 0,
         tile_size: 4,
+        map_loop: (false, false),
     };
     let camera = Camera2D::new(4, 4);
     let drawn = |filter| {
@@ -266,6 +269,7 @@ fn layers_draw_autotiles_by_slot() {
         autotile_textures: &autotiles,
         autotile_frame: 1,
         tile_size: 4,
+        map_loop: (false, false),
     };
     let mut fb = FrameBuffer::new(12, 4);
     render_layer(
@@ -320,6 +324,7 @@ fn ground_autotiles_are_drawn_over_base_tile_zero() {
             autotile_textures: &autotiles,
             autotile_frame: 0,
             tile_size: 4,
+            map_loop: (false, false),
         };
         let mut fb = FrameBuffer::new(12, 4);
         render_layer(&mut fb, &camera, &view, layer, filter);
@@ -381,6 +386,7 @@ fn star_autotiles_are_drawn_in_the_star_pass() {
         autotile_textures: &autotiles,
         autotile_frame: 0,
         tile_size: 4,
+        map_loop: (false, false),
     };
     let camera = Camera2D::new(4, 4);
     let mut fb = FrameBuffer::new(4, 4);
@@ -423,6 +429,7 @@ fn unpainted_autotile_cells_are_transparent_above_the_ground() {
         autotile_textures: &autotiles,
         autotile_frame: 1,
         tile_size: 4,
+        map_loop: (false, false),
     };
     let camera = Camera2D::new(16, 4);
     let mut fb = FrameBuffer::new(16, 4);
@@ -458,6 +465,7 @@ fn skips_empty_cells_and_autotiles_without_an_image() {
         autotile_textures: &[],
         autotile_frame: 0,
         tile_size: 4,
+        map_loop: (false, false),
     };
     let mut fb = FrameBuffer::new(12, 4);
     render_layer(
@@ -479,6 +487,7 @@ fn skips_empty_cells_and_autotiles_without_an_image() {
     );
     let zero = TileMapView {
         tile_size: 0,
+        map_loop: (false, false),
         ..view
     };
     render_layer(
@@ -504,6 +513,7 @@ fn omitted_grid_draws_nothing_on_any_layer() {
         autotile_textures: &[],
         autotile_frame: 0,
         tile_size: 4,
+        map_loop: (false, false),
     };
     let camera = Camera2D::new(8, 4);
     let mut fb = FrameBuffer::new(8, 4);
@@ -527,6 +537,7 @@ fn default_autotile_on_the_ground_layer_draws_nothing() {
         autotile_textures: &autotiles,
         autotile_frame: 0,
         tile_size: 4,
+        map_loop: (false, false),
     };
     let camera = Camera2D::new(4, 4);
     for filter in [StarFilter::NonStarOnly, StarFilter::GroundPass] {
@@ -548,6 +559,7 @@ fn draws_relative_to_the_camera() {
         autotile_textures: &[],
         autotile_frame: 0,
         tile_size: 4,
+        map_loop: (false, false),
     };
     let mut camera = Camera2D::new(4, 4);
     camera.x = 2.0;
@@ -638,6 +650,7 @@ fn base_tile_zero_is_skipped_only_under_opaque_autotiles() {
                 autotile_textures: &autotiles,
                 autotile_frame: 0,
                 tile_size: tile,
+                map_loop: (false, false),
             };
             let camera = Camera2D::new(2 * tile, tile);
             let mut fb = FrameBuffer::new(2 * tile, tile);
@@ -677,6 +690,7 @@ fn a_transparent_base_tile_zero_is_never_drawn_under_autotiles() {
         autotile_textures: &autotiles,
         autotile_frame: 0,
         tile_size: 4,
+        map_loop: (false, false),
     };
     let mut fb = FrameBuffer::new(4, 4);
     render_layer(
@@ -704,6 +718,7 @@ fn passes_without_their_tiles_or_layers_draw_nothing() {
         autotile_textures: &[],
         autotile_frame: 0,
         tile_size: 4,
+        map_loop: (false, false),
     };
     let camera = Camera2D::new(8, 4);
     for filter in [
@@ -735,4 +750,78 @@ fn passes_without_their_tiles_or_layers_draw_nothing() {
     let mut ground = FrameBuffer::new(8, 4);
     render_layer(&mut ground, &camera, &view, 0, StarFilter::NonStarOnly);
     assert_eq!(ground, FrameBuffer::new(8, 4));
+}
+
+#[test]
+fn a_looping_axis_spans_past_the_map_and_the_other_is_clipped() {
+    let mut camera = Camera2D::new(64, 48);
+    camera.x = -40.0;
+    camera.y = -20.0;
+    // 3 x 100 map: x wraps, so the columns left of the map are kept; y is clipped.
+    assert_eq!(
+        visible_span(&camera, 16, (3, 100), (true, false)),
+        (-3..2, 0..2)
+    );
+    assert_eq!(
+        visible_span(&camera, 16, (3, 100), (false, true)),
+        (0..2, -2..2)
+    );
+    // Not wrapping, it is `visible_tiles`.
+    let (cols, rows) = visible_tiles(&camera, 16, 3, 100);
+    let as_i32 = |r: Range<u32>| r.start as i32..r.end as i32;
+    assert_eq!(
+        visible_span(&camera, 16, (3, 100), (false, false)),
+        (as_i32(cols), as_i32(rows))
+    );
+    // An empty map spans nothing, wrapping or not.
+    assert_eq!(
+        visible_span(&camera, 16, (0, 0), (true, true)),
+        (0..0, 0..0)
+    );
+}
+
+#[test]
+fn a_looping_map_draws_the_other_sides_tiles_past_its_edges() {
+    // 2 x 2: green, red over red, green.
+    let map = test_map(2, 2, &[&[1, 3, 3, 1]]);
+    let tileset = test_tileset();
+    let texture = solid_tiles_texture(4);
+    let draw = |loops: (bool, bool)| {
+        let view = TileMapView {
+            map: &map,
+            tileset: &tileset,
+            texture: &texture,
+            autotile_textures: &[],
+            autotile_frame: 0,
+            tile_size: 4,
+            map_loop: loops,
+        };
+        // Half a tile up and left of the map, and 4 tiles across: past every edge.
+        let mut camera = Camera2D::new(16, 16);
+        camera.x = -4.0;
+        camera.y = -4.0;
+        let mut fb = FrameBuffer::new(16, 16);
+        render_layer(&mut fb, &camera, &view, 0, StarFilter::NonStarOnly);
+        fb
+    };
+    let empty = FrameBuffer::new(1, 1).get_pixel(0, 0);
+    let both = draw((true, true));
+    // Screen (0, 0) is tile (-1, -1), map tile (1, 1): green; (4, 0) is (0, -1), map (0, 1): red.
+    assert_eq!(both.get_pixel(0, 0), Some(Color::GREEN));
+    assert_eq!(both.get_pixel(4, 0), Some(Color::RED));
+    assert_eq!(both.get_pixel(0, 4), Some(Color::RED));
+    assert_eq!(both.get_pixel(4, 4), Some(Color::GREEN));
+    // Past the far edges: (12, 12) is tile (2, 2), map (0, 0).
+    assert_eq!(both.get_pixel(12, 12), Some(Color::GREEN));
+    assert_eq!(both.get_pixel(15, 8), Some(Color::RED));
+    // Only x wraps: the row above the map stays empty, the left column wraps.
+    let x_only = draw((true, false));
+    assert_eq!(x_only.get_pixel(0, 0), empty);
+    assert_eq!(x_only.get_pixel(0, 4), Some(Color::RED));
+    assert_eq!(x_only.get_pixel(12, 4), Some(Color::GREEN));
+    // Not looping: only the map itself.
+    let plain = draw((false, false));
+    assert_eq!(plain.get_pixel(0, 0), empty);
+    assert_eq!(plain.get_pixel(4, 4), Some(Color::GREEN));
+    assert_eq!(plain.get_pixel(12, 12), empty);
 }

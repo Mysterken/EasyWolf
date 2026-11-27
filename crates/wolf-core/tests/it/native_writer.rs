@@ -1252,3 +1252,84 @@ fn the_map_zoom_round_trips_through_the_map_record_of_every_layout() {
         assert_eq!(stream.map.raw_1eb0, fresh.map.raw_1eb0, "{name}");
     }
 }
+
+/// A text picture is written with its codes (font size, color, sub-font, pen position, line
+/// spacing, icon, alignment), not as its bare text, and loads back as it was shown: a HUD keeps its
+/// small font and an icon-only picture its icon.
+#[test]
+fn a_text_picture_keeps_its_codes_through_a_native_save() {
+    use wolf_core::picture::{PictureSource, RestoredPicture};
+    use wolf_core::text_codes::expand;
+    let markup = "<R>\\f[12]\\c[3]\\font[1]HP\\ax[40]\\ay[2]\\space[4] 99\n\\i[5]";
+    let shown = expand(markup, |_, _| None);
+    let picture = |id: i32, source: PictureSource| RestoredPicture {
+        id,
+        source,
+        pattern: 0,
+        look: Default::default(),
+        z_order: 0,
+        show_order: 1,
+        traits: Default::default(),
+    };
+    for (layout, magic, encoding) in [
+        (StateLayout::Version224, 0x9E, WolfEncoding::Utf8),
+        (StateLayout::Version300, 0xA0, WolfEncoding::Utf8),
+    ] {
+        let name = format!("{layout:?} {magic:#x}");
+        let memory = MemorySaves::new();
+        let saves = Saves::new(Rc::new(memory.clone()))
+            .with_encoding(encoding)
+            .with_native_magic(Some(magic));
+        let mut data = fresh_game();
+        data.pictures = Some(vec![
+            picture(1, PictureSource::Text(shown.clone())),
+            picture(2, PictureSource::Text(expand("\\i[9]", |_, _| None))),
+        ]);
+        assert_eq!(
+            saves.write_save(1, DEFAULT_SAVE_PATH, &data),
+            SaveWrite::NativeRebuilt,
+            "{name}"
+        );
+        let bytes = memory.file(SLOT).expect("the slot was written");
+        let stream = NativeSave::parse(&bytes)
+            .unwrap()
+            .with_encoding(encoding)
+            .native_stream()
+            .unwrap();
+        let stored = |id: i32| {
+            stream
+                .pictures
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.text.text(encoding))
+        };
+        let hud = stored(1).expect("the HUD picture was written");
+        for code in [
+            "\\f[12]",
+            "\\c[3]",
+            "\\font[1]",
+            "\\ax[40]",
+            "\\ay[2]",
+            "\\space[4]",
+            "\\i[5]",
+        ] {
+            assert!(hud.contains(code), "{name}: {code} missing from {hud:?}");
+        }
+        assert_eq!(stored(2).as_deref(), Some("\\i[9]"), "{name}");
+        let loaded = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
+        let sources: Vec<_> = loaded
+            .pictures
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| (p.id, p.source))
+            .collect();
+        assert!(
+            sources.contains(&(1, PictureSource::Text(shown.clone()))),
+            "{name}: {sources:?}"
+        );
+        assert!(
+            sources.contains(&(2, PictureSource::Text(expand("\\i[9]", |_, _| None)))),
+            "{name}: {sources:?}"
+        );
+    }
+}

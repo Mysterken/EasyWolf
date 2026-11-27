@@ -510,13 +510,15 @@ impl EngineHost {
         (shaken, extended): (&Camera2D, Option<&WideScene>),
         sizes: FrameSizes,
     ) {
+        self.place_attached_pictures(shaken);
         let mut keys = std::mem::take(&mut self.gpu.keys);
         let scratch = std::mem::take(&mut self.entity_scratch);
+        let mut owners = std::mem::take(&mut self.owner_scratch);
         let font_engine = Rc::clone(&self.fonts);
         let fonts = font_engine.borrow();
         let this = &*self;
         let mut entities = recycle(scratch);
-        this.collect_world_entities(&mut entities);
+        this.collect_world_entities(&mut entities, &mut owners);
         let scene = this.world_scene(&entities);
         let parts = (&*fonts, &scene);
         match extended {
@@ -527,6 +529,8 @@ impl EngineHost {
         }
         let entities = recycle(entities);
         drop(fonts);
+        owners.clear();
+        self.owner_scratch = owners;
         self.entity_scratch = entities;
         keys.end_frame();
         self.gpu.keys = keys;
@@ -635,6 +639,11 @@ impl EngineHost {
         let split = ToneSplit {
             tone,
             occupied: &occupied,
+        };
+        // The pictures attached to the characters are drawn in the character pass with them.
+        let scene = &Scene {
+            character_pictures: Some(layer),
+            ..*scene
         };
         let mut quads = SceneQuads::new(list, &mut texture_keys)
             .map_zoom(zoom, map_zoom_bilinear, frame)

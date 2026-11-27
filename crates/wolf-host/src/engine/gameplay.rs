@@ -415,6 +415,9 @@ impl EngineHost {
                 hero_move_speed,
                 followers,
             } => {
+                // A Game.exe save holds no attached pictures: those of the game that ended in
+                // the load (the hero's too) are gone.
+                self.events.world.pictures.attachments_mut().clear();
                 if moved {
                     if let Some(tiles) = tiles {
                         tiles.apply_to(&mut self.map);
@@ -443,6 +446,10 @@ impl EngineHost {
                 if let Some(opacity) = hero_opacity {
                     self.events.hero.opacity = opacity;
                 }
+                // Game.exe overwrites the hero's effect fields (flash, shake, blink, the opacity
+                // offset of command 290 type 4) from the save: a title map that hid her with an
+                // opacity offset of -255 must not leave her invisible in the loaded game.
+                self.events.hero.effects = wolf_core::CharacterEffects::default();
                 // Likewise the move speed: a game-over event can leave the hero
                 // at speed 1, and Continue must not carry that into the loaded game.
                 if let Some(speed) = hero_move_speed {
@@ -872,7 +879,8 @@ impl EngineHost {
     /// Centers the camera on the middle of the hero's tile, clamped to the map. With "Extend Map"
     /// on (and the map not zoomed) it is the widened view that is clamped, so the map's edges stick
     /// to the screen's edges instead of the nominal view's and no void shows outside a map big
-    /// enough to fill the screen.
+    /// enough to fill the screen. An axis on which the map loops is never clamped, zoomed or not:
+    /// the camera stays centered on the hero there, and the view past the edge wraps.
     pub(super) fn follow_hero(&mut self) {
         let tile = self.tile_size as f32;
         let (x, y) = self.player.render_position(tile);
@@ -884,10 +892,11 @@ impl EngineHost {
             .filter(|_| self.events.world.map_zoom.is_neutral())
             .map(|aspect| Camera2D::extended_size(aspect, nominal.0, nominal.1));
         let zoom = &self.events.world.map_zoom;
+        let loops = self.events.map_loop;
         match extended {
             Some(extended) => self
                 .camera
-                .update_extended(target_x, target_y, map_w, map_h, extended),
+                .update_extended(target_x, target_y, map_w, map_h, extended, loops),
             // A map zoomed in keeps the part of the screen the zoom shows on the map, not the
             // whole screen (`follow_camera_zoomed`); the interpreter's camera follows it too.
             None if zoom.percent() > 100 => {
@@ -902,11 +911,12 @@ impl EngineHost {
                     (map_w as i32, map_h as i32),
                     zoom.center(),
                     zoom.percent(),
+                    loops,
                 );
                 self.camera.x = camera_x;
                 self.camera.y = camera_y;
             }
-            None => self.camera.update(target_x, target_y, map_w, map_h),
+            None => self.camera.update(target_x, target_y, map_w, map_h, loops),
         }
     }
 

@@ -22,8 +22,9 @@
 //! the step advances the phase, and the draw adds the blink's
 //! offset to the flash's. Types 7..=16 change the character's settings
 //! instead ([`CharacterChange`]); type 4 is an opacity offset
-//! ([`CharacterEffect::Opacity`]); types 5, 6, 17..=49 and 51..=52 are not emulated. The followers (`-7..=-3`) take every type in Game.exe (their
-//! slots); the engine has no followers, so nothing happens.
+//! ([`CharacterEffect::Opacity`]); type 52 attaches a picture to the character
+//! ([`crate::picture::PictureAttachments`]); types 5, 6, 17..=49 and 51 are not emulated.
+//! The followers (`-7..=-3`) take every type in Game.exe (their slots).
 
 use crate::actor::RouteTarget;
 use crate::direction::Direction;
@@ -150,7 +151,7 @@ pub enum CharacterChange {
     /// value codes expanded; an empty name clears the sheet.
     /// On the hero it is the party leader's sprite.
     Graphic(String),
-    /// The types Game.exe takes and leaves out (4..=6, 17..=49, 51, 52 and
+    /// The types Game.exe takes and leaves out (5, 6, 17..=49, 51 and
     /// anything past 52 return at once, or reach a handler the engine
     /// does not model): the command is valid and changes nothing.
     NoOp,

@@ -2764,3 +2764,50 @@ fn mask_flags_round_trip_for_a_savestate() {
     other.restore_mask_flags(flags);
     assert_eq!(other, pictures);
 }
+
+fn attach_to_hero(pictures: &mut Pictures, id: i32) {
+    pictures.attachments_mut().apply(
+        crate::actor::RouteTarget::Hero,
+        PictureAttach {
+            picture: id,
+            op: AttachOp::Attach(AttachLayer::BehindCharacter),
+            no_map_zoom: false,
+        },
+    );
+}
+
+#[test]
+fn an_instant_erase_takes_the_picture_off_its_character() {
+    let mut pictures = Pictures::new();
+    pictures.apply(show(5, 0, 0));
+    pictures.apply(show(6, 0, 0));
+    attach_to_hero(&mut pictures, 5);
+    attach_to_hero(&mut pictures, 6);
+    pictures.apply(erase((5, 5), 0));
+    assert!(pictures.attachments().get(5).is_none());
+    assert!(
+        pictures.attachments().get(6).is_some(),
+        "only the erased one"
+    );
+    // A new show of the ID is not attached.
+    pictures.apply(show(5, 0, 0));
+    assert!(pictures.attachments().get(5).is_none());
+}
+
+#[test]
+fn a_timed_erase_takes_the_picture_off_when_it_ends() {
+    let mut pictures = Pictures::new();
+    pictures.apply(show(5, 0, 0));
+    attach_to_hero(&mut pictures, 5);
+    pictures.apply(erase((5, 5), 3));
+    pictures.tick();
+    assert!(
+        pictures.attachments().get(5).is_some(),
+        "still attached while it fades out"
+    );
+    for _ in 0..3 {
+        pictures.tick();
+    }
+    assert!(pictures.get(5).is_none());
+    assert!(pictures.attachments().get(5).is_none());
+}

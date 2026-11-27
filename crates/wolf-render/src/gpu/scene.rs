@@ -305,14 +305,16 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         self.tile_layer_rows(camera, view, layer, filter, None);
     }
 
-    /// [`Self::tile_layer`] limited to the map rows `only_rows` ([`crate::tilemap::render_layer_rows`]).
+    /// [`Self::tile_layer`] limited to the map rows `only_rows` ([`crate::tilemap::render_layer_rows`]):
+    /// rows of the view, which run past the map's edge (negative, or beyond its height) on a
+    /// looping axis ([`TileMapView::map_loop`]), each the wrapped map row.
     pub fn tile_layer_rows(
         &mut self,
         camera: &Camera2D,
         view: &TileMapView<'a>,
         layer: usize,
         filter: StarFilter,
-        only_rows: Option<Range<u32>>,
+        only_rows: Option<Range<i32>>,
     ) {
         let zoom = self.zoom_out;
         let culling = zoom.map(|zoom| zoom.culling_camera(camera));
@@ -340,6 +342,10 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         tileset: &'a Texture,
         tile_size: u32,
     ) {
+        // Fully transparent with no shadow: nothing to draw (an anchor-only character).
+        if entity.opacity == 0 && entity.shadow.is_none() {
+            return;
+        }
         if let Some(zoom) = self.zoom_out {
             self.entity_zoomed(camera, entity, (tileset, tile_size), &zoom);
             return;
@@ -547,6 +553,16 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
                 self.clipped(mask, entity.masked, |quads| {
                     quads.entity(camera, entity, view.texture, view.tile_size);
                 });
+            }
+            CharacterStep::Pictures(placed) => {
+                if let Some(layer) = &scene.character_pictures {
+                    let keys = &mut *self.keys;
+                    let layer = PictureLayer {
+                        mask: layer.mask.filter(|_| self.zoom_in.is_none()),
+                        ..*layer
+                    };
+                    layer.gpu_placed(self.list, placed, frame, &mut |_, texture| keys(texture));
+                }
             }
         });
     }

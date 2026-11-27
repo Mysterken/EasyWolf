@@ -958,3 +958,46 @@ fn a_walking_player_with_walk_animation_off_draws_the_pattern_it_was_left_on() {
     let entity = RenderEntity::player(&walking, &sheet, 16).with_rest_pattern(0);
     assert_eq!(column_of(entity), 0);
 }
+
+#[test]
+fn a_looping_map_moves_characters_to_the_copy_nearest_the_view() {
+    let sheet = solid_sheet(Color::RED);
+    let at = |x: f32, y: f32| RenderEntity {
+        world_x: x,
+        world_y: y,
+        ..sheet_entity(&sheet, 0.0)
+    };
+    // A 64 x 48 map; the 32 x 32 view looks past its top-left corner, its middle at (-4, -6).
+    let mut camera = Camera2D::new(32, 32);
+    camera.x = -20.0;
+    camera.y = -22.0;
+    let positions = [(60.0, 44.0), (4.0, 4.0), (20.0, 12.0)];
+    let wrapped = |loops: (bool, bool)| {
+        let mut entities: Vec<_> = positions.iter().map(|&(x, y)| at(x, y)).collect();
+        wrap_into_view(&mut entities, &camera, (64.0, 48.0), loops);
+        entities
+            .iter()
+            .map(|e| (e.world_x, e.world_y))
+            .collect::<Vec<_>>()
+    };
+    // The far corner's character shows past the near edges; the ones within half a map of the
+    // view's middle stay where they are.
+    assert_eq!(
+        wrapped((true, true)),
+        [(-4.0, -4.0), (4.0, 4.0), (20.0, 12.0)]
+    );
+    assert_eq!(
+        wrapped((true, false)),
+        [(-4.0, 44.0), (4.0, 4.0), (20.0, 12.0)]
+    );
+    assert_eq!(wrapped((false, false)), positions);
+    // The far side of the map seen from its near side: the near character moves past the far edge.
+    camera.x = 50.0;
+    camera.y = 30.0;
+    let mut entities = [at(4.0, 4.0)];
+    wrap_into_view(&mut entities, &camera, (64.0, 48.0), (true, true));
+    assert_eq!((entities[0].world_x, entities[0].world_y), (68.0, 52.0));
+    // A map with no size moves nothing.
+    wrap_into_view(&mut entities, &camera, (0.0, 0.0), (true, true));
+    assert_eq!((entities[0].world_x, entities[0].world_y), (68.0, 52.0));
+}

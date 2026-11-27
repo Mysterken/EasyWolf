@@ -61,6 +61,27 @@ impl<'a> PictureLayer<'a> {
         left
     }
 
+    /// Appends `placed` (pictures placed at a character in the character pass,
+    /// [`crate::AttachedPictures`]) as quads in their order, clipped by the mask as
+    /// [`Self::gpu_quads`] clips. File pictures and filled `<SQUARE>` windows are drawn; other text
+    /// and window pictures are not translated here and are left out.
+    pub fn gpu_placed(
+        &self,
+        list: &mut DrawList<'a>,
+        placed: &'a [(i32, Picture)],
+        frame: (u32, u32),
+        keys: &mut dyn FnMut(&str, &Texture) -> TextureKey,
+    ) {
+        let mut run = GpuMaskRun::new(self.mask);
+        for (_, picture) in placed {
+            run.before(list, picture.mask_enabled);
+            if !self.file_quad(list, picture, frame, keys) {
+                self.square_quad(list, picture, frame);
+            }
+        }
+        run.finish(list);
+    }
+
     /// Appends `picture`'s quad when it is a window of a filled `<SQUARE>` (`false` for any other
     /// picture): the white texel stretched over the window's box with the picture's paint, as
     /// the CPU fills that box with the paint's color. Nothing to draw is still `true`.
