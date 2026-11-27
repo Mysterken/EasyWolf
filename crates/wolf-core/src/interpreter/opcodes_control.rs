@@ -162,8 +162,9 @@ pub(super) fn named_event_exists(
 }
 /// Command 210's call of a map event: the target is `int_args[0]` resolved as
 /// a reference, below 500,000 a map event ID of the map shown (`-1` the
-/// running event), and `int_args[2]` the page, 0 when left out (provisional:
-/// the page is not confirmed beyond Game.exe's reading it there).
+/// running event), and `int_args[1]` the page, resolved as a reference and
+/// 0 when left out. Game.exe's handler reads the page of its
+/// opcode-prefixed argument array, which is `int_args[1]` here.
 ///
 /// `None` when the target is not a map event (a common event, or an ID
 /// below -1, which are [`call_frame`]'s). `Some(None)` when the event, or
@@ -185,7 +186,7 @@ pub(super) fn map_event_call(
         -1 => this_event,
         _ => Some(u32::try_from(target).ok()?),
     };
-    let page = args.get(2).map_or(0, |&raw| caller.get_int(raw));
+    let page = args.get(1).map_or(0, |&raw| caller.get_int(raw));
     let commands = id
         .and_then(|id| map.pages.event(id).map(|record| (id, record)))
         .zip(usize::try_from(page).ok())
