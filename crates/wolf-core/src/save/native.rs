@@ -80,10 +80,27 @@ impl NativeSave {
 
     /// The same save, its header record stamped with `magic`: the build's
     /// own version magic, where it differs from the one its layout is
-    /// written under ([`StateLayout::version_magic`]).
-    pub fn with_version_magic(mut self, magic: u16) -> Self {
-        self.header.version_magic = magic;
-        self
+    /// written under ([`StateLayout::version_magic`]). When `magic` picks the
+    /// same layout, the state stream is written again as that build writes
+    /// it ([`NativeStream::with_version_magic`]: a v3.05 to v3.651 build
+    /// leaves out fields of the `0x9E` one); a stream that does not read
+    /// stays as it is.
+    #[must_use]
+    pub fn with_version_magic(self, magic: u16) -> Self {
+        let restream = (magic != self.header.version_magic)
+            .then(|| self.native_stream().ok())
+            .flatten()
+            .filter(|stream| StateLayout::from_magic(magic) == Some(stream.layout));
+        let (container, encoding, keys) = (self.container, self.encoding, self.keys);
+        let mut header = self.header;
+        header.version_magic = magic;
+        let state = match restream {
+            Some(stream) => stream.with_version_magic(magic).write(),
+            None => self.state,
+        };
+        Self::new(header, state, keys)
+            .with_container(container)
+            .with_encoding(encoding)
     }
 
     /// The same save grown to hold `count` global strings, the new ones
@@ -127,7 +144,9 @@ impl NativeSave {
                 found: bytes.first().copied(),
             });
         }
-        let v3 = bytes.get(6) == Some(&V3_FLAG);
+        // Flag 0x55 with mode 0 (v3.05 to v3.303) is still the v2 cipher;
+        // only a nonzero mode is the LZ4 container.
+        let v3 = bytes.get(6) == Some(&V3_FLAG) && bytes.get(8) != Some(&0);
         let payload = if v3 {
             NativeSaveCipher::decrypt_v3(bytes)?
         } else {

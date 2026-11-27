@@ -116,7 +116,8 @@ impl SaveData {
         if is_snapshot(bytes) {
             return Self::from_snapshot(bytes);
         }
-        let payload = if bytes.get(6) == Some(&V3_FLAG) {
+        // Flag 0x55 with mode 0 (v3.05 to v3.303) is still the v2 cipher.
+        let payload = if bytes.get(6) == Some(&V3_FLAG) && bytes.get(8) != Some(&0) {
             NativeSaveCipher::decrypt_v3_payload(bytes).ok()?
         } else {
             NativeSaveCipher::decrypt_v2_payload(bytes).ok()?

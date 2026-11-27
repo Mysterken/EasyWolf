@@ -23,6 +23,9 @@ pub(crate) struct StateReader<'a> {
     /// Whether the stream is a `0x80` one (v2.20 to v2.24z), whose `0x7D`-layout
     /// system record can end in [`V200_LATE_SYSTEM_TAIL`].
     pub(super) v200_late: bool,
+    /// The version magic of the save's header record, which gates the fields of the layouts
+    /// after `0x7D` ([`Gates`]).
+    pub(super) version_magic: u16,
 }
 
 impl<'a> StateReader<'a> {
@@ -31,6 +34,22 @@ impl<'a> StateReader<'a> {
             rest: state,
             layout,
             v200_late: false,
+            version_magic: layout.version_magic(),
+        }
+    }
+
+    /// The same reader, for a stream whose header record holds `magic` rather than the
+    /// layout's own version magic.
+    pub(crate) fn with_version_magic(mut self, magic: u16) -> Self {
+        self.version_magic = magic;
+        self
+    }
+
+    /// The fields the stream's build writes.
+    pub(super) fn gates(&self) -> Gates {
+        Gates {
+            layout: self.layout,
+            magic: self.version_magic,
         }
     }
 
@@ -196,7 +215,7 @@ impl<'a> StateReader<'a> {
         if self.layout == StateLayout::Version200 {
             return self.v200_head();
         }
-        let header_maps = self.header_maps()?;
+        let header_maps = self.gated_header_maps()?;
         let map = self.map_record()?;
         let system = self.system_block()?;
         let variables = self.variable_block()?;
@@ -247,7 +266,7 @@ impl<'a> StateReader<'a> {
             self.v200_map()?;
             self.v200_system()?;
         } else {
-            self.header_maps()?;
+            self.gated_header_maps()?;
             self.map_record()?;
             self.system_block()?;
         }
@@ -290,6 +309,7 @@ impl<'a> StateReader<'a> {
         }
         Ok(NativeStream {
             layout: self.layout,
+            version_magic: self.version_magic,
             header_maps: head.header_maps,
             map: head.map,
             system: head.system,

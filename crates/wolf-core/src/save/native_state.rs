@@ -16,7 +16,9 @@ pub enum StateLayout {
     /// tail after a map event, no virtual-getter pair or trailing flag in a
     /// character.
     Version300Utf8,
-    /// Version magic `0x9E` (the Sample Game build).
+    /// Version magic `0x9E` (the Sample Game build), and the v3.05 to v3.651
+    /// builds (`0x8A`, `0x8B`, `0x8F` to `0x92`, `0x99`, `0x9C`), which write
+    /// it without the fields of the later builds.
     Version224,
     /// Version magic `0xA0` (the later 3.x build): the system block holds one
     /// more `i32`.
@@ -30,16 +32,21 @@ pub(crate) const V200_MAGIC: u16 = 0x7D;
 /// under: early v2.00 and v2.20 to v2.24z.
 pub(super) const V200_EARLY_MAGIC: u16 = 0x7B;
 
+/// The v2.20 version magic, read under [`StateLayout::Version200`].
+pub(super) const V220_MAGIC: u16 = 0x7F;
+
 pub(super) const V200_LATE_MAGIC: u16 = 0x80;
 
 impl StateLayout {
     /// The layout a header record with `magic` is read with; `None` for any
-    /// other build.
+    /// other build. The v3.05 to v3.651 builds (`0x8A..=0x9C`, but `0x9B`) write
+    /// the `0x9E` layout without the fields of the later builds, which the
+    /// stream's reader and writer leave out by the magic.
     pub fn from_magic(magic: u16) -> Option<Self> {
         match magic {
-            V200_EARLY_MAGIC | V200_MAGIC | V200_LATE_MAGIC => Some(Self::Version200),
+            V200_EARLY_MAGIC | V200_MAGIC | V220_MAGIC | V200_LATE_MAGIC => Some(Self::Version200),
             0x9B => Some(Self::Version300Utf8),
-            0x9E => Some(Self::Version224),
+            0x8A | 0x8B | 0x8F | 0x90 | 0x91 | 0x92 | 0x99 | 0x9C | 0x9E => Some(Self::Version224),
             0x9F | 0xA0 => Some(Self::Version300),
             _ => None,
         }
@@ -275,8 +282,9 @@ impl NativeSave {
     /// ([`NativeStream`]): [`NativeStream::write`] gives the stream's bytes
     /// back.
     pub fn native_stream(&self) -> Result<NativeStream, StateError> {
-        let (layout, _) = self.state_reader()?;
-        NativeStream::parse_build(&self.state, layout, self.is_v200_late())
+        let (_, mut reader) = self.state_reader()?;
+        let head = reader.head()?;
+        reader.finish(head)
     }
 
     /// Whether the header's version magic is `0x80` (v2.20 to v2.24z), whose system
@@ -314,7 +322,9 @@ impl NativeSave {
     pub(super) fn state_reader(&self) -> Result<(StateLayout, StateReader<'_>), StateError> {
         let magic = self.header.version_magic;
         let layout = StateLayout::from_magic(magic).ok_or(StateError::UnsupportedVersion(magic))?;
-        let reader = StateReader::new(&self.state, layout).with_v200_late(self.is_v200_late());
+        let reader = StateReader::new(&self.state, layout)
+            .with_v200_late(self.is_v200_late())
+            .with_version_magic(magic);
         Ok((layout, reader))
     }
 }

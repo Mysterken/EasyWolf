@@ -42,6 +42,9 @@ pub(super) fn pieces(write: impl FnOnce(&mut StreamWriter)) -> Vec<Piece> {
 pub(super) struct StreamWriter {
     pub(super) out: Vec<u8>,
     pub(super) pieces: Option<Vec<(&'static str, bool, std::ops::Range<usize>)>>,
+    /// The fields of the build the stream is written for ([`Gates`]); `None` writes every field
+    /// and every run as it is held (a report's pieces).
+    pub(super) gates: Option<Gates>,
 }
 
 impl StreamWriter {
@@ -49,6 +52,46 @@ impl StreamWriter {
         Self {
             out: Vec::new(),
             pieces: recording.then(Vec::new),
+            gates: None,
+        }
+    }
+
+    /// The same writer, writing the fields of the build `gates` names.
+    pub(super) fn with_gates(mut self, gates: Gates) -> Self {
+        self.gates = Some(gates);
+        self
+    }
+
+    /// Whether the build written for holds the field `gate` tells of; always for a writer
+    /// without gates.
+    pub(super) fn holds(&self, gate: impl FnOnce(Gates) -> bool) -> bool {
+        self.gates.is_none_or(gate)
+    }
+
+    /// `raw`, cut at its end or padded with zeros to the length `len` gives for the build written
+    /// for; as held for a writer without gates.
+    pub(super) fn raw_len(&mut self, raw: &Raw, len: impl FnOnce(Gates) -> usize) {
+        let Some(gates) = self.gates else {
+            return self.raw(raw);
+        };
+        let len = len(gates);
+        if raw.bytes.len() == len {
+            return self.raw(raw);
+        }
+        let mut bytes = raw.bytes.clone();
+        bytes.resize(len, 0);
+        self.mark(raw.name, raw.text, |w| w.bytes(&bytes));
+    }
+
+    /// A trailing flag run (a flag byte, and the words it sets): left out when the build written
+    /// for has none (`gate`), and a clear flag when it has one but `raw` is empty; as held for a
+    /// writer without gates.
+    pub(super) fn flag_run(&mut self, raw: &Raw, gate: impl FnOnce(Gates) -> bool) {
+        match self.gates {
+            None => self.raw(raw),
+            Some(gates) if !gate(gates) => {}
+            Some(_) if raw.bytes.is_empty() => self.mark(raw.name, raw.text, |w| w.u8(0)),
+            Some(_) => self.raw(raw),
         }
     }
 

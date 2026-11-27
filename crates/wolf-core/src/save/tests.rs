@@ -150,6 +150,55 @@ fn native_saves_open_as_containers_and_rewrite_identically() {
 }
 
 #[test]
+fn a_flag_0x55_mode_0_save_opens_with_the_v2_cipher() {
+    // v3.05 to v3.303 write flag 0x55 with mode 0: still the 3-pass v2 cipher.
+    let built = synthetic_native();
+    let mut file = built.to_bytes();
+    assert_eq!((file[6], file[8]), (0, 0));
+    let v2_data = SaveData::from_bytes(&file, WolfEncoding::ShiftJis);
+    assert!(v2_data.is_some());
+    file[6] = V3_FLAG;
+    // The load path reads it the same as the flag-0 file.
+    assert_eq!(SaveData::from_bytes(&file, WolfEncoding::ShiftJis), v2_data);
+    let native = NativeSave::parse(&file).unwrap();
+    assert_eq!(native.container, NativeContainer::V2);
+    assert_eq!(native.keys, [file[0], file[3], file[9]]);
+    assert_eq!(native.header, built.header);
+    assert_eq!(native.state(), built.state());
+}
+
+#[test]
+fn a_v3311_mode_1_save_opens_without_the_span_swap() {
+    let container = NativeContainer::V3 {
+        salt: 0x54,
+        byte11: 7,
+        byte14: 13,
+    };
+    // Long enough that the swap moves bytes (the second span ends at byte 113).
+    let built = NativeSave::new(
+        synthetic_native().header,
+        (0..=255u8).cycle().take(400).collect(),
+        [0x71, 0x22, 0xd9],
+    )
+    .with_container(container);
+    // The mode 3 file, its spans swapped back: what v3.311 writes as mode 1.
+    let mut file = built.to_bytes();
+    assert_eq!(file[8], 3);
+    // Spans at `byte11 % 30 + 20` and `byte14 % 40 + 80`; 7 and 13 are below both moduli.
+    let (first, second) = (7 + NATIVE_HEADER_LEN, 13 + 80);
+    let (head, tail) = file.split_at_mut(second);
+    head[first..first + 20].swap_with_slice(&mut tail[..20]);
+    // Under mode 3 the unswapped file no longer opens; as mode 1 it does.
+    assert!(NativeSave::parse(&file).is_err());
+    file[8] = 1;
+    let native = NativeSave::parse(&file).unwrap();
+    assert_eq!(native.container, container);
+    assert_eq!(native.keys, built.keys);
+    assert_eq!(native.header, built.header);
+    assert_eq!(native.state(), built.state());
+}
+
+#[test]
 fn a_gameplay_save_of_the_engine_holds_its_store_after_the_state_records() {
     // The save a v2 game writes first: the map and the hero come before the variable store.
     let memory = MemorySaves::new();
@@ -652,14 +701,14 @@ fn a_scanned_store_needs_more_than_one_common_event() {
 }
 
 /// `store` after `before`, as the state of a save whose layout is not decoded (version magic
-/// `0x91`), so that only the scan can find the store; and where the store's sub-blocks start.
+/// `0xFE`), so that only the scan can find the store; and where the store's sub-blocks start.
 fn scanned_after(before: &NativeSave, store: &NativeSave) -> (NativeSave, usize) {
     let mut state = before.state().to_vec();
     let at = state.len() + 10 + VARIABLE_SALT_LEN;
     state.extend_from_slice(store.state());
     let header = SaveHeaderRecord {
         title_raw: b"T\0".to_vec(),
-        version_magic: 0x91,
+        version_magic: 0xFE,
     };
     (NativeSave::new(header, state, store.keys), at)
 }
@@ -674,7 +723,7 @@ fn the_scan_takes_a_store_of_whole_banks_over_an_earlier_one_with_an_empty_bank(
     let (save, real_at) = scanned_after(&false_store, &real_store);
     assert_eq!(
         save.state_reader().map(drop),
-        Err(StateError::UnsupportedVersion(0x91))
+        Err(StateError::UnsupportedVersion(0xFE))
     );
     assert_eq!(save.framed_variable_record(), None);
     assert_eq!(save.variable_record(), Ok(real_at));
