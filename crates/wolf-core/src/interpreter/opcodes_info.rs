@@ -147,14 +147,18 @@ pub(super) fn info_value(
     match ((header >> 12) & 0x0F, args) {
         (1, &[character, field, ..]) => {
             let id = scope.get_int(scope.get_int(character));
+            // Field 10 reads a follower's own ID (-3..=-7), whether the map
+            // keeps a character for it or not.
+            if field == CHARACTER_ID_FIELD && crate::map_info::character_id::FOLLOWERS.contains(&id)
+            {
+                return Some(id);
+            }
             match map.character(id, sources.this_event) {
                 CharacterLookup::Found(found) => map.character_field(found, field),
                 CharacterLookup::Missing => {
                     sources.note(BehaviorAnomaly::UnresolvedTarget);
                     Some(-1)
                 }
-                // Field 10 reads the character's own ID, a follower's -3..=-7 included.
-                CharacterLookup::Follower if field == CHARACTER_ID_FIELD => Some(id),
                 // The followers are not kept on the map: their other fields read as absent.
                 CharacterLookup::Follower => {
                     sources.note(BehaviorAnomaly::UnresolvedTarget);

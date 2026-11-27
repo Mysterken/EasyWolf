@@ -157,6 +157,24 @@ fn real_angle_adds_the_full_turn_before_truncating_from_ver_3_73() {
 }
 
 #[test]
+fn divide_and_modulo_replace_a_zero_divisor_before_the_angle_reads_it() {
+    let at = |version| wolf_core::CompatProfile::from_adjusted_version(version, 0xC4);
+    // Combine `/` (3) and `%` (4) turn `b == 0` into 1 in place, and the
+    // angle (9) then reads `(300, 1)`: 1.9 tenths, truncated to 1. Real
+    // numbers with literal operands (flags 0x0E), before and from 3.73.
+    for compat in [at(372), at(373)] {
+        assert_eq!(operate_at(compat, -50, 300, 0, 0x390E), 1, "real /");
+        assert_eq!(operate_at(compat, -50, 300, 0, 0x490E), 1, "real %");
+        assert_eq!(operate_at(compat, -50, 300, 0, 0x3900), 1, "integer /");
+        assert_eq!(operate_at(compat, -50, 300, 0, 0x4900), 1, "integer %");
+        // The other combines leave the divisor alone: `(300, 0)` is east.
+        assert_eq!(operate_at(compat, -50, 300, 0, 0xF900), 0, "integer, none");
+        assert_eq!(operate_at(compat, -50, 300, 0, 0xF90E), 0, "real, none");
+        assert_eq!(operate_at(compat, -50, 300, 0, 0x190E), 0, "real -");
+    }
+}
+
+#[test]
 fn real_assignments_cover_the_whole_table() {
     // 5: the integer remainder by the truncated value (not a float `%`).
     assert_eq!(
@@ -1508,6 +1526,32 @@ fn info_reads_characters() {
             -1, 0, // follower, height
         ]
     );
+    assert_eq!(skipped, [] as [usize; 0]);
+}
+
+#[test]
+fn info_reads_a_kept_followers_own_id() {
+    use wolf_core::map_info::CharacterInfo;
+    // The runner keeps the five followers on the map: field 10 reads their
+    // own ID (-3..=-7), not the absent event's; the hero and map events
+    // read as before.
+    let mut map = info_map();
+    map.follower_characters = vec![CharacterInfo::default(); 5];
+    let read = |i: i32, character, field| command(124, &[2_000_000 + i, 0x1000, character, field]);
+    let (values, skipped) = read_info_on(
+        map,
+        &[
+            read(0, -7, 10),
+            read(1, -3, 10),
+            read(2, -5, 10),
+            read(3, -2, 10),
+            read(4, 7, 10),
+            read(5, -3, 5),
+        ],
+        6,
+    );
+    // The hero's event ID is not answered: 0.
+    assert_eq!(values, [-7, -3, -5, 0, 7, 0]);
     assert_eq!(skipped, [] as [usize; 0]);
 }
 
