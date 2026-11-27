@@ -1622,7 +1622,8 @@ fn info_reads_map_coordinates() {
     );
     assert_eq!(
         values[..17],
-        [3, 0, 12, -1, 0, 1, 1, 1, 2, 3, 0, 1, 0, 23, 116, 121, 23]
+        // v3.00+ (the latest profile): base tile n reads slot n + 32.
+        [3, 0, 12, -1, 0, 1, 1, 1, 2, 3, 0, 1, 0, 39, 132, 137, 39]
     );
     assert_eq!(values[18..], [0, 0, 0]);
     // Game.exe pre-initializes the value to 0: a missing layer still runs the assignment.
@@ -1644,7 +1645,31 @@ fn info_reads_map_coordinates_in_half_tiles_through_references() {
         2,
     );
     // The second tile is off the grid: the chip reads 0.
-    assert_eq!(values, [121, 0]);
+    assert_eq!(values, [137, 0]);
+    assert_eq!(skipped, [] as [usize; 0]);
+}
+
+#[test]
+fn v2_info_reads_map_chips_past_16_autotile_slots() {
+    // A v2.x tileset has 16 autotile slots: base tile n reads slot n + 16.
+    let read = |i: i32, sub_mode: i32, x, y| {
+        command(124, &[2_000_000 + i, 0x2000 | (sub_mode << 16), x, y])
+    };
+    let map = MapInfo {
+        compat: wolf_core::CompatProfile::v224(),
+        ..gridded_info_map()
+    };
+    let (values, skipped) = read_info_on(
+        map,
+        &[
+            read(0, 4, 1, 1), // top chip: layer 1's
+            read(1, 4, 0, 0), // top chip: layer 0's
+            read(2, 5, 1, 1), // layer 1 chip
+            read(3, 6, 1, 1), // layer 2 chip
+        ],
+        4,
+    );
+    assert_eq!(values, [23, 116, 121, 23]);
     assert_eq!(skipped, [] as [usize; 0]);
 }
 

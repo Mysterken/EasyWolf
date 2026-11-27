@@ -8,10 +8,13 @@ use super::*;
 ///
 /// A chip given as a number (below 1,000,000) is an editor chip number,
 /// converted to a slot by [`literal_chip_slot`]; one given as
-/// a variable is the slot itself.
+/// a variable is the slot itself. `extended_autotiles`
+/// ([`crate::CompatProfile::extended_autotile_slots`]) picks 32 autotile slots
+/// (v3.00+) over 16.
 pub(super) fn overwrite_command(
     command: &EventCommand,
     scope: &Scope<'_>,
+    extended_autotiles: bool,
 ) -> Option<ChipOverwrite> {
     let &[layer, x, y, width, height, chip, ..] = command.int_args.as_slice() else {
         return None;
@@ -24,7 +27,7 @@ pub(super) fn overwrite_command(
         return None;
     }
     let slot = if chip < LITERAL_LIMIT {
-        literal_chip_slot(chip)
+        literal_chip_slot(chip, extended_autotiles)
     } else {
         scope.get_int(chip)
     };
@@ -34,7 +37,7 @@ pub(super) fn overwrite_command(
         y: scope.get_int(y),
         width,
         height,
-        tile: slot_tile(slot)?,
+        tile: slot_tile(slot, extended_autotiles)?,
     })
 }
 /// The layers of a map.

@@ -225,7 +225,9 @@ fn map_and_events(cx: &Cmd<'_>, world: &mut EventWorld) -> bool {
             // Applied to the snapshot at once: the commands that follow
             // in this tick read the new tiles; the host's map follows
             // at the end of the tick.
-            if let Some(overwrite) = overwrite_command(command, &scope) {
+            if let Some(overwrite) =
+                overwrite_command(command, &scope, map_info.compat.extended_autotile_slots)
+            {
                 Arc::make_mut(&mut map_info.grid).apply_overwrite(&overwrite);
                 map_chip_overwrites.push(overwrite);
             }

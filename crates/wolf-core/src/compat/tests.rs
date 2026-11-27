@@ -135,6 +135,18 @@ fn every_gate_flips_exactly_at_its_threshold() {
     assert!(at(367).regex_extract_one_enabled);
     assert!(!at(305).negative_picture_screen_tone);
     assert!(at(306).negative_picture_screen_tone);
+    assert!(!at(299).extended_autotile_slots);
+    assert!(at(300).extended_autotile_slots);
+}
+
+#[test]
+fn tilesets_have_32_autotile_slots_from_version_300() {
+    assert!(!CompatProfile::v200().extended_autotile_slots);
+    assert!(!CompatProfile::v224().extended_autotile_slots);
+    assert!(CompatProfile::v300().extended_autotile_slots);
+    assert!(CompatProfile::v369().extended_autotile_slots);
+    assert!(CompatProfile::latest().extended_autotile_slots);
+    assert!(CompatProfile::default().extended_autotile_slots);
 }
 
 #[test]

@@ -1071,6 +1071,7 @@ fn overwrite_map_chips_queues_the_rectangle_for_the_host() {
         command(OPCODE_OVERWRITE_MAP_CHIPS, &[1, 1, 1, 0, 1, 0]),
     ];
     let mut world = EventWorld::default();
+    world.map_info.compat = wolf_core::CompatProfile::v224();
     world.variables.set_int(SCOPE, 2_000_000, 17);
     world.variables.set_int(SCOPE, 2_000_001, 5);
     world.variables.set_int(SCOPE, 2_000_002, 2);
@@ -1081,6 +1082,39 @@ fn overwrite_map_chips_queues_the_rectangle_for_the_host() {
             overwrite(1, 14, 4, 1, 3, 104_444),
             overwrite(1, 14, 4, 1, 1, 69),
             overwrite(2, 5, 0, 2, 1, 1),
+        ]
+    );
+}
+
+#[test]
+fn v3_overwrite_map_chips_counts_32_autotile_slots() {
+    // From v3.00 a literal chip 77 is slot 101 (base tile 69), -34 the
+    // last autotile (slot 31), and a variable's slot 33 base tile 1.
+    let overwrite = |x, tile| ChipOverwrite {
+        layer: 0,
+        x,
+        y: 0,
+        width: 1,
+        height: 1,
+        tile,
+    };
+    let commands = [
+        command(OPCODE_OVERWRITE_MAP_CHIPS, &[1, 0, 0, 1, 1, 77]),
+        command(OPCODE_OVERWRITE_MAP_CHIPS, &[1, 1, 0, 1, 1, -34]),
+        command(OPCODE_OVERWRITE_MAP_CHIPS, &[1, 2, 0, 1, 1, 8]),
+        command(OPCODE_OVERWRITE_MAP_CHIPS, &[1, 3, 0, 1, 1, 2_000_000]),
+    ];
+    let mut world = EventWorld::default();
+    world.map_info.compat = wolf_core::CompatProfile::v300();
+    world.variables.set_int(SCOPE, 2_000_000, 33);
+    assert_eq!(skipped_running(&mut world, &commands), []);
+    assert_eq!(
+        world.map_chip_overwrites,
+        [
+            overwrite(0, 69),
+            overwrite(1, 3_204_444),
+            overwrite(2, 0),
+            overwrite(3, 1),
         ]
     );
 }
@@ -1132,7 +1166,8 @@ fn overwrite_map_chips_is_visible_to_command_124_in_the_same_tick() {
     let mut commands = Vec::new();
     // Before: the blank autotile reads slot 0 and blocks.
     commands.extend(reads(0, 1, 1));
-    // Slot 16 (V[90]) over the 2 x 1 rectangle at (1, 1), same tick.
+    // Slot 32 (V[90], base tile 0 with v3.00+'s 32 autotile slots) over
+    // the 2 x 1 rectangle at (1, 1), same tick.
     commands.push(command(
         OPCODE_OVERWRITE_MAP_CHIPS,
         &[1, 1, 1, 2, 1, 2_000_090],
@@ -1144,7 +1179,7 @@ fn overwrite_map_chips_is_visible_to_command_124_in_the_same_tick() {
         map_info: blank_map_with_open_tagged_base_tile(),
         ..EventWorld::default()
     };
-    world.variables.set_int(SCOPE, 2_000_090, 16);
+    world.variables.set_int(SCOPE, 2_000_090, 32);
     let mut interpreter = EventInterpreter::new();
     interpreter.start(SCOPE, &commands);
     interpreter.resume(&NONE, &mut world);
@@ -1156,8 +1191,8 @@ fn overwrite_map_chips_is_visible_to_command_124_in_the_same_tick() {
         [
             // The passability read is 1 for a blocked tile.
             0, 0, 0, 1, // before: blank autotile, no tag, blocked
-            16, 16, 5, 0, // (1, 1) after: base tile 0 = slot 16, tag 5, open
-            16, 16, 5, 0, // (2, 1), the rectangle's second cell
+            32, 32, 5, 0, // (1, 1) after: base tile 0 = slot 32, tag 5, open
+            32, 32, 5, 0, // (2, 1), the rectangle's second cell
             0, 0, 0, 1, // (0, 1), outside the rectangle
         ]
     );
