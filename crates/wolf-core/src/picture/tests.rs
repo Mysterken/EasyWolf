@@ -640,10 +640,13 @@ fn ranges_and_delays() {
     for id in [10, 11, 12, 20] {
         pictures.apply(show(id, id, 0));
     }
-    // Game.exe's erase does not swap a descending range: it erases nothing.
+    // Game.exe orders an erase range low first, as for every other operation.
     pictures.apply(erase((12, 10), 0));
     let ids: Vec<i32> = pictures.iter().map(|(id, _)| id).collect();
-    assert_eq!(ids, [10, 11, 12, 20], "a descending erase range is empty");
+    assert_eq!(ids, [20], "a descending range erases both ends and between");
+    for id in [10, 11, 12] {
+        pictures.apply(show(id, id, 0));
+    }
     pictures.apply(erase((10, 12), 0));
     let ids: Vec<i32> = pictures.iter().map(|(id, _)| id).collect();
     assert_eq!(ids, [20], "ranges include both ends");
@@ -2334,27 +2337,55 @@ fn an_instant_text_picture_reads_not_done_on_the_frame_of_its_show() {
 }
 
 #[test]
-fn a_descending_erase_range_erases_nothing() {
-    let mut pictures = Pictures::default();
-    for id in [-6, 1, 2] {
-        pictures.apply(show_text(id, "A"));
-    }
+fn a_descending_erase_range_erases_the_whole_inclusive_range() {
     let erase = |ids, duration| PictureCommand {
         ids,
         delay: 0,
         action: PictureAction::Erase { duration },
     };
-    pictures.apply(erase((2, -6), 0));
-    pictures.apply(erase((2, -6), 10));
-    pictures.tick();
-    assert!(pictures.get(1).is_some(), "start > end is not swapped");
-    assert_eq!(
-        info(&pictures, 1, picture_field::REMAINING_FRAMES),
-        Some(0),
-        "no fade"
-    );
-    pictures.apply(erase((-6, 2), 0));
-    assert!(pictures.get(-6).is_none() && pictures.get(1).is_none() && pictures.get(2).is_none());
+    let shown_ids = |pictures: &Pictures| pictures.iter().map(|(id, _)| id).collect::<Vec<i32>>();
+    // Game.exe (v2.29, v3.05, v3.691) orders the range low first before the erase loop.
+    for (start, end) in [(2, -6), (80_005, 80_000)] {
+        let (lo, hi) = (start.min(end), start.max(end));
+        let inside = [lo, lo + 1, hi - 1, hi];
+        let outside = [lo - 1, hi + 1];
+        let mut all: Vec<i32> = inside.iter().chain(&outside).copied().collect();
+        all.sort_unstable();
+
+        // At once.
+        let mut pictures = Pictures::default();
+        for &id in &all {
+            pictures.apply(show_text(id, "A"));
+        }
+        pictures.apply(erase((start, end), 0));
+        assert_eq!(shown_ids(&pictures), outside, "0 frames, ({start}, {end})");
+
+        // Fading out.
+        let mut pictures = Pictures::default();
+        for &id in &all {
+            pictures.apply(show_text(id, "A"));
+        }
+        pictures.apply(erase((start, end), 10));
+        pictures.tick();
+        for id in inside {
+            let remaining = info(&pictures, id, picture_field::REMAINING_FRAMES);
+            assert!(
+                remaining.is_some_and(|frames| frames > 0),
+                "picture {id} fades for ({start}, {end}): {remaining:?}"
+            );
+        }
+        for id in outside {
+            assert_eq!(
+                info(&pictures, id, picture_field::REMAINING_FRAMES),
+                Some(0),
+                "picture {id} lies outside ({start}, {end})"
+            );
+        }
+        for _ in 0..10 {
+            pictures.tick();
+        }
+        assert_eq!(shown_ids(&pictures), outside, "faded out, ({start}, {end})");
+    }
 }
 
 #[test]
