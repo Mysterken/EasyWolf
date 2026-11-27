@@ -10,41 +10,63 @@
 
 use crate::collision::{AUTOTILE_ID_BASE, NO_TILE};
 
-/// Autotile slots of a v2.0x tileset (the blank one and 15 more); an
+/// Autotile slots of a v2.x tileset (the blank one and 15 more); an
 /// internal slot from here on is a base tile (`slot - 16`).
-pub(crate) const AUTOTILE_SLOTS: i32 = 16;
+pub(crate) const V2_AUTOTILE_SLOTS: i32 = 16;
+/// Autotile slots of a v3.00+ tileset (the blank one and 31 more); an
+/// internal slot from here on is a base tile (`slot - 32`).
+pub(crate) const V3_AUTOTILE_SLOTS: i32 = 32;
 /// The cell value of an autotile with every quarter at the interior.
 const INTERIOR_PATTERN: u32 = 4444;
 
+/// The number of autotile slots before the base tiles:
+/// [`V3_AUTOTILE_SLOTS`] when `extended_autotiles`
+/// ([`crate::CompatProfile::extended_autotile_slots`]), else
+/// [`V2_AUTOTILE_SLOTS`].
+pub(crate) const fn autotile_slots(extended_autotiles: bool) -> i32 {
+    if extended_autotiles {
+        V3_AUTOTILE_SLOTS
+    } else {
+        V2_AUTOTILE_SLOTS
+    }
+}
+
 /// The internal slot a literal chip number of command 242 stands for:
-/// `0..=7` are autotiles 0..=7, `-18..=-11` autotiles
-/// 8..=15, from 8 up base tiles (slot `chip + 8`), and anything else slot 0.
+/// `0..=7` are autotiles 0..=7, from 8 up base tiles, and anything else
+/// slot 0. With 16 autotile slots (v2.x) `-18..=-11` are autotiles 8..=15
+/// and base tile chips map to `chip + 8`; with 32 (`extended_autotiles`,
+/// v3.00+) `-34..=-11` are autotiles 8..=31 and base tiles `chip + 24`.
 #[allow(
     clippy::arithmetic_side_effects,
-    reason = "`chip` is within -18..=-11 in the arm that negates it"
+    reason = "`chip` is within -34..=-11 in the arm that negates it"
 )]
-pub fn literal_chip_slot(chip: i32) -> i32 {
+pub fn literal_chip_slot(chip: i32, extended_autotiles: bool) -> i32 {
+    let autotiles = autotile_slots(extended_autotiles);
+    // The lowest negative chip (-18 or -34) stands for the last autotile slot.
+    let lowest = -2 - autotiles;
     match chip {
-        8.. => chip.saturating_add(8),
-        -18..=-11 => -chip - 3,
+        8.. => chip.saturating_add(autotiles - 8),
+        _ if (lowest..=-11).contains(&chip) => -chip - 3,
         0..=7 => chip,
         _ => 0,
     }
 }
 
 /// The map cell an internal slot writes: an autotile at its interior
-/// pattern, or a base tile. `None` for a negative slot.
+/// pattern (slot below the autotile count, 16 or 32 when
+/// `extended_autotiles`), or a base tile. `None` for a negative slot.
 #[allow(
     clippy::arithmetic_side_effects,
-    reason = "`slot` is below 16 where it is multiplied (at most 16 * 100,000 + 4444) and at \
-              least 16 where 16 is subtracted"
+    reason = "`slot` is below 32 where it is multiplied (at most 32 * 100,000 + 4444) and at \
+              least the autotile count where it is subtracted"
 )]
-pub fn slot_tile(slot: i32) -> Option<u32> {
+pub fn slot_tile(slot: i32, extended_autotiles: bool) -> Option<u32> {
     let slot = u32::try_from(slot).ok()?;
-    Some(if slot < AUTOTILE_SLOTS.unsigned_abs() {
+    let autotiles = autotile_slots(extended_autotiles).unsigned_abs();
+    Some(if slot < autotiles {
         (slot + 1) * AUTOTILE_ID_BASE + INTERIOR_PATTERN
     } else {
-        slot - AUTOTILE_SLOTS.unsigned_abs()
+        slot - autotiles
     })
 }
 
@@ -201,17 +223,34 @@ mod tests {
 
     #[test]
     fn literal_chips_map_to_internal_slots() {
-        let slots = [8, 77, 0, 7, -11, -18, -10, -19, -1].map(literal_chip_slot);
+        let slots = [8, 77, 0, 7, -11, -18, -10, -19, -1].map(|c| literal_chip_slot(c, false));
         assert_eq!(slots, [16, 85, 0, 7, 8, 15, 0, 0, 0]);
     }
 
     #[test]
+    fn v3_literal_chips_map_past_32_autotile_slots() {
+        let slots =
+            [8, 77, 0, 7, -11, -18, -19, -34, -10, -35, -1].map(|c| literal_chip_slot(c, true));
+        assert_eq!(slots, [32, 101, 0, 7, 8, 15, 16, 31, 0, 0, 0]);
+    }
+
+    #[test]
     fn slots_become_autotiles_or_base_tiles() {
-        assert_eq!(slot_tile(0), Some(104_444));
-        assert_eq!(slot_tile(15), Some(1_604_444));
-        assert_eq!(slot_tile(16), Some(0));
-        assert_eq!(slot_tile(85), Some(69));
-        assert_eq!(slot_tile(-1), None);
+        assert_eq!(slot_tile(0, false), Some(104_444));
+        assert_eq!(slot_tile(15, false), Some(1_604_444));
+        assert_eq!(slot_tile(16, false), Some(0));
+        assert_eq!(slot_tile(85, false), Some(69));
+        assert_eq!(slot_tile(-1, false), None);
+    }
+
+    #[test]
+    fn v3_slots_become_autotiles_below_32() {
+        assert_eq!(slot_tile(0, true), Some(104_444));
+        assert_eq!(slot_tile(16, true), Some(1_704_444));
+        assert_eq!(slot_tile(31, true), Some(3_204_444));
+        assert_eq!(slot_tile(32, true), Some(0));
+        assert_eq!(slot_tile(101, true), Some(69));
+        assert_eq!(slot_tile(-1, true), None);
     }
 
     #[test]

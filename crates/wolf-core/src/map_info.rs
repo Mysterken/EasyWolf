@@ -9,7 +9,7 @@ use crate::collision::{
 };
 use crate::compat::CompatProfile;
 use crate::contact::HalfPoint;
-use crate::map_edit::{AUTOTILE_SLOTS, ChipOverwrite, TileGrid};
+use crate::map_edit::{ChipOverwrite, TileGrid, autotile_slots};
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::save::MapTileset;
 
@@ -253,9 +253,11 @@ impl MapGrid {
 
 /// The editor tile slot command 124 reads for a raw map tile word (command
 /// 124's tile-slot helper): an autotile word is `word / 100000 - 1` (the blank autotile
-/// 104444 is 0, 204444 is 1), a base tile `word + 16` (tile 0 is 16, the slot
+/// 104444 is 0, 204444 is 1), a base tile `word` plus the autotile slot
+/// count (16 in v2.x, 32 when `extended_autotiles`,
+/// [`CompatProfile::extended_autotile_slots`]: tile 0 is 16 or 32, the slot
 /// command 242 writes it from); [`NO_TILE`] is no tile, 0.
-pub fn raw_tile_to_slot(raw: u32) -> i32 {
+pub fn raw_tile_to_slot(raw: u32, extended_autotiles: bool) -> i32 {
     match raw {
         NO_TILE => 0,
         AUTOTILE_ID_BASE.. => i32::try_from(raw / AUTOTILE_ID_BASE)
@@ -263,7 +265,7 @@ pub fn raw_tile_to_slot(raw: u32) -> i32 {
             .saturating_sub(1),
         _ => i32::try_from(raw)
             .unwrap_or(0)
-            .saturating_add(AUTOTILE_SLOTS),
+            .saturating_add(autotile_slots(extended_autotiles)),
     }
 }
 
@@ -430,7 +432,7 @@ impl MapInfo {
     pub fn tile_id(&self, x: i32, y: i32, layer: usize) -> Option<i32> {
         let grid = &*self.grid;
         let raw = *grid.tiles.get(grid.layer_cell(x, y, layer)?)?;
-        Some(raw_tile_to_slot(raw))
+        Some(raw_tile_to_slot(raw, self.compat.extended_autotile_slots))
     }
 
     /// The character `id` names: `-1` the map event
@@ -878,15 +880,32 @@ mod tests {
 
     #[test]
     fn the_top_chip_is_the_highest_layer_with_a_tile() {
-        let map = gridded();
+        let map = MapInfo {
+            compat: CompatProfile::v224(),
+            ..gridded()
+        };
         assert_eq!(map.top_tile_id(0, 0), Some(26), "only layer 0 has one");
         assert_eq!(map.top_tile_id(1, 1), Some(36), "layer 1 covers layer 0");
         assert_eq!(map.top_tile_id(4, 0), None, "off the map");
     }
 
     #[test]
+    fn v3_base_tiles_read_past_32_autotile_slots() {
+        let map = MapInfo {
+            compat: CompatProfile::v300(),
+            ..gridded()
+        };
+        assert_eq!(map.tile_id(0, 0, 0), Some(42), "base tile 10 is slot 42");
+        assert_eq!(map.top_tile_id(1, 1), Some(52), "layer 1 covers layer 0");
+        assert_eq!(map.tile_id(4, 0, 0), None, "off the map");
+    }
+
+    #[test]
     fn the_top_chip_skips_blank_autotiles_and_empty_cells() {
-        let mut map = gridded();
+        let mut map = MapInfo {
+            compat: CompatProfile::v224(),
+            ..gridded()
+        };
         let grid = Arc::make_mut(&mut map.grid);
         // Cell 0: a blank autotile under an empty layer 1 reads 0; cell 1:
         // base tile 0 (slot 16) under a blank autotile; cell 2: autotile 2.
@@ -901,13 +920,24 @@ mod tests {
 
     #[test]
     fn raw_tile_ids_convert_to_editor_tile_slots() {
-        assert_eq!(raw_tile_to_slot(0), 16);
-        assert_eq!(raw_tile_to_slot(1), 17);
-        assert_eq!(raw_tile_to_slot(10), 26);
-        assert_eq!(raw_tile_to_slot(104_444), 0);
-        assert_eq!(raw_tile_to_slot(204_444), 1);
-        assert_eq!(raw_tile_to_slot(1_604_444), 15);
-        assert_eq!(raw_tile_to_slot(NO_TILE), 0);
+        assert_eq!(raw_tile_to_slot(0, false), 16);
+        assert_eq!(raw_tile_to_slot(1, false), 17);
+        assert_eq!(raw_tile_to_slot(10, false), 26);
+        assert_eq!(raw_tile_to_slot(104_444, false), 0);
+        assert_eq!(raw_tile_to_slot(204_444, false), 1);
+        assert_eq!(raw_tile_to_slot(1_604_444, false), 15);
+        assert_eq!(raw_tile_to_slot(NO_TILE, false), 0);
+    }
+
+    #[test]
+    fn v3_raw_tile_ids_convert_past_32_autotile_slots() {
+        assert_eq!(raw_tile_to_slot(0, true), 32);
+        assert_eq!(raw_tile_to_slot(11, true), 43);
+        assert_eq!(raw_tile_to_slot(34, true), 66);
+        assert_eq!(raw_tile_to_slot(104_444, true), 0);
+        assert_eq!(raw_tile_to_slot(1_704_444, true), 16);
+        assert_eq!(raw_tile_to_slot(3_204_444, true), 31);
+        assert_eq!(raw_tile_to_slot(NO_TILE, true), 0);
     }
 
     #[test]
@@ -955,7 +985,10 @@ mod tests {
 
     #[test]
     fn tile_ids_are_read_per_layer() {
-        let map = gridded();
+        let map = MapInfo {
+            compat: CompatProfile::v224(),
+            ..gridded()
+        };
         assert_eq!(map.tile_id(0, 0, 0), Some(26));
         assert_eq!(map.tile_id(1, 1, 0), Some(31));
         assert_eq!(map.tile_id(1, 1, 1), Some(36));
