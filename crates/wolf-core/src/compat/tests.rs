@@ -133,6 +133,22 @@ fn every_gate_flips_exactly_at_its_threshold() {
     assert!(at(350).string_cut_regex_and_temp_db_enabled);
     assert!(!at(366).regex_extract_one_enabled);
     assert!(at(367).regex_extract_one_enabled);
+    assert!(!at(305).negative_picture_screen_tone);
+    assert!(at(306).negative_picture_screen_tone);
+}
+
+#[test]
+fn negative_pictures_take_the_screen_tone_from_version_306() {
+    assert!(!CompatProfile::v200().negative_picture_screen_tone);
+    assert!(!CompatProfile::v224().negative_picture_screen_tone);
+    assert!(
+        !CompatProfile::from_adjusted_version(229, V230_GAME_DAT_FOOTER)
+            .negative_picture_screen_tone
+    );
+    assert!(!CompatProfile::v300().negative_picture_screen_tone);
+    assert!(CompatProfile::v330().negative_picture_screen_tone);
+    assert!(CompatProfile::v369().negative_picture_screen_tone);
+    assert!(CompatProfile::latest().negative_picture_screen_tone);
 }
 
 #[test]
