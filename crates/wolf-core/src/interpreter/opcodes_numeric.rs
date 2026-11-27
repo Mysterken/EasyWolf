@@ -89,6 +89,10 @@ const LAST_COMBINE_OPERATOR: i32 = 9;
 const LAST_COMBINE_OPERATOR_BEFORE_350: i32 = 6;
 /// Command 121's assignment code 9: the angle of the point `(a, b)`.
 const ASSIGN_ANGLE: i32 = 9;
+/// Command 121's combine code 3 (`/`): a zero divisor becomes 1 in place.
+const COMBINE_DIVIDE: i32 = 3;
+/// Command 121's combine code 4 (`%`): a zero divisor becomes 1 in place.
+const COMBINE_REMAINDER: i32 = 4;
 /// Command 121's assignment code 12: the square root (Ver 3.50).
 const ASSIGN_SQRT: i32 = 12;
 /// Integer results of 121 saturate to `±LIMIT` (Game.exe computes in 64
@@ -309,6 +313,17 @@ struct VariableOps {
 }
 
 impl VariableOps {
+    /// The `b` the angle ([`ASSIGN_ANGLE`]) reads: `/` and `%` have
+    /// already turned a zero divisor into 1 in place, in integers and real
+    /// numbers alike; any other combine leaves it alone.
+    fn angle_b(&self, b: i32) -> i32 {
+        if matches!(self.combine_op, COMBINE_DIVIDE | COMBINE_REMAINDER) {
+            nonzero(b)
+        } else {
+            b
+        }
+    }
+
     /// Real-number result; `xorps`: a combine past the table is 0.0.
     fn real_result(
         &self,
@@ -324,8 +339,10 @@ impl VariableOps {
             Some(0.0)
         };
         value.and_then(|value| match self.assign_op {
-            ASSIGN_ANGLE if compat.real_angle_adds_full_turn => Some(angle_of_full_turn(a, b)),
-            ASSIGN_ANGLE => Some(angle_of(a, b)),
+            ASSIGN_ANGLE if compat.real_angle_adds_full_turn => {
+                Some(angle_of_full_turn(a, self.angle_b(b)))
+            }
+            ASSIGN_ANGLE => Some(angle_of(a, self.angle_b(b))),
             _ => assign_real(self.assign_op, current, value),
         })
     }
@@ -345,7 +362,7 @@ impl VariableOps {
             Some(a)
         };
         value.and_then(|value| match self.assign_op {
-            ASSIGN_ANGLE => Some(angle_of(a, b)),
+            ASSIGN_ANGLE => Some(angle_of(a, self.angle_b(b))),
             _ => assign_variable(self.assign_op, current, value),
         })
     }
@@ -380,10 +397,11 @@ impl VariableOps {
 /// Game.exe also keeps a precompiled fast path for plain operations that
 /// wraps instead of saturating; which commands take it is not confirmed.
 ///
-/// The angle (assignment 9) always reads the raw operands as X = `a` and Y =
-/// `b`, whatever the combine operator (the editor writes 15, "no second
-/// operation", for it); the combine stage still runs first, so a random
-/// operator draws its roll. In real numbers it is [`angle_of_full_turn`]
+/// The angle (assignment 9) reads the operands as X = `a` and Y = `b`, not
+/// the combined value (the editor writes combine 15, "no second operation",
+/// for it); the combine stage still runs first, so a random operator draws
+/// its roll, and `/` (3) and `%` (4) have already replaced a zero `b` with 1
+/// in place, in integers and real numbers alike. In real numbers it is [`angle_of_full_turn`]
 /// from Ver 3.73 ([`CompatProfile::real_angle_adds_full_turn`]), else
 /// [`angle_of`].
 ///
