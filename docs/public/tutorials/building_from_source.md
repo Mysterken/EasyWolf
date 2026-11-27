@@ -169,6 +169,9 @@ cargo build --workspace
 just build
 ```
 
+> [!NOTE]
+> **Profile & Incremental Tuning:** Workspace crates compile at `opt-level = 3` in `[profile.dev]` so `just desktop-dev` and `golden_compare` run at full speed, while `[profile.test]` overrides workspace crates to `opt-level = 1` for fast incremental test rebuilds without sacrificing test runtime. Keep `incremental = true` in your local `.cargo/config.toml` (CI sets `CARGO_INCREMENTAL=0` for `sccache` sharing, whereas locally `sccache` still caches third-party dependencies alongside incremental workspace builds).
+
 ### Optimized Standalone Desktop Runner (Release)
 
 Compile the production desktop player binary with Link-Time Optimization (LTO). The release profile optimizes for size (`opt-level = "z"`) except in the hot crates, which build with `opt-level = 3`: the engine (`wolf-core`, `wolf-parsers`, `wolf-render`, `wolf-host`) and the audio, MIDI, image and deflate decoders (see `[profile.release.package.*]` in the root `Cargo.toml`). The Slint UI and the packer stay size-optimized.
