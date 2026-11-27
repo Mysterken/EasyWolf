@@ -187,6 +187,15 @@ Command 290 with target 3 drives a screen mask: `wolf_core::screen_mask::MaskSta
 - `PictureLayer::mask` clips pictures. `Scene::mask` (a `SceneMask`) clips characters whose `RenderEntity::masked` is set, and clips the map's tile layers when the map flag is on. The host passes no scene mask under a map zoom-in, whose passes draw into separate layers.
 - Savestates hold the mask state in an optional `MASKS` section, so states written before it existed load with every flag off.
 
+## Pictures Attached to Characters (Command 290 Target 1 Type 52)
+
+Command 290 type 52 attaches a picture to the hero, a follower or a map event (`wolf_core::picture::PictureAttachments`, kept in `Pictures` and saved in `.ewstate`). An erase takes the picture off its character, a map transfer takes pictures off the map's events, and loading a Game.exe save clears them all. Each frame the host places the attached pictures at their characters (`wolf_render::AttachedPictures`). The anchor is the middle of the character's tile bottom, with the screen shake, the character shake and the map zoom applied. Each picture's own position and size are scaled by the map zoom unless its "no map zoom" flag is set.
+
+- Layers `-1`, `0` and `1` are drawn in the character pass, so they are left out of their own picture slot. Layer `-1` is drawn under every character and anchored on the ground. Layers `0` and `1` are drawn just before and just after their character's sprite, lifted with its jump.
+- Layer `2` keeps its own slot and drawing order, drawn at its character.
+
+Under a map zoom-in the character pass is drawn into a layer that is zoomed afterwards, so its pictures are placed before that zoom. On the GPU, the character pass draws file pictures and filled `<SQUARE>` windows. Other text and window pictures attached in layers `-1..=1` are not drawn on the GPU yet.
+
 ## Diagnostic HUD & Developer Telemetry
 
 An embedded telemetry HUD (`diagnostic_hud/`) renders in-engine developer overlays:

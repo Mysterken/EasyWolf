@@ -175,6 +175,9 @@ fn effect(cx: &Cmd<'_>, world: &mut EventWorld) -> bool {
         Some((target, CharacterCommand::Change(change))) => {
             character_changes.push(CharacterChangeRequest { target, change });
         }
+        Some((target, CharacterCommand::Attach(attach))) => {
+            pictures.attachments_mut().apply(target, attach);
+        }
         None => {}
     }
     true

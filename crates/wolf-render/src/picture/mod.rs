@@ -32,6 +32,7 @@ use wolf_core::picture::{
 use wolf_core::system_info::FontMode;
 use wolf_core::text_codes::{ExpandedText, InlineImage};
 
+use crate::attached::AttachedPictures;
 use crate::color::Color;
 use crate::dialog::WindowSkin;
 use crate::font_engine::{FontEngine, GlyphPaint};
@@ -232,6 +233,7 @@ pub fn render_pictures_scaled(
         bilinear_cache: None,
         text_cache: None,
         mask: None,
+        attached: None,
     };
     for slot in PictureSlot::VER2_STACK {
         layer.draw(dest, slot);
@@ -275,6 +277,23 @@ pub struct PictureLayer<'a> {
     /// The screen mask while it is active (command 290 target 3): the pictures whose
     /// [`Picture::mask_enabled`] is set are clipped by it. `None` clips nothing.
     pub mask: Option<&'a ScreenMask>,
+    /// The pictures attached to characters this frame (command 290 type 52): those drawn in the
+    /// character pass are left out of their slot, and those of the picture layer are drawn in
+    /// their slot at their character. `None` draws every picture as it is.
+    pub attached: Option<&'a AttachedPictures>,
+}
+
+impl std::fmt::Debug for PictureLayer<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PictureLayer")
+            .field("pictures", &self.pictures.len())
+            .field("scroll", &self.scroll)
+            .field("origin", &self.origin)
+            .field("scale", &self.scale)
+            .field("order", &self.order)
+            .field("attached", &self.attached.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> PictureLayer<'a> {
@@ -313,8 +332,22 @@ impl<'a> PictureLayer<'a> {
         );
     }
 
-    /// Hands `each` the pictures of `slot` in drawing order: by ascending `(z_order, id)`.
+    /// Hands `each` the pictures of `slot` in drawing order: by ascending `(z_order, id)`. A
+    /// picture attached to a character ([`Self::attached`]) is left out when the character pass
+    /// draws it, and handed placed at its character when the picture layer does.
     fn for_each_in_order(&self, slot: PictureSlot, mut each: impl FnMut(i32, &'a Picture)) {
+        match self.attached.filter(|attached| !attached.is_empty()) {
+            Some(attached) => self.for_each_listed(slot, |id, picture| {
+                if !attached.excludes(id) {
+                    each(id, attached.placed(id).unwrap_or(picture));
+                }
+            }),
+            None => self.for_each_listed(slot, each),
+        }
+    }
+
+    /// [`Self::for_each_in_order`] for the pictures as they are.
+    fn for_each_listed(&self, slot: PictureSlot, mut each: impl FnMut(i32, &'a Picture)) {
         let Some(bounds) = self.order.id_range(slot) else {
             return;
         };
@@ -344,6 +377,18 @@ impl<'a> PictureLayer<'a> {
                 }
             }
         });
+    }
+
+    /// Draws `placed` (pictures placed at a character, [`AttachedPictures`]) in their order,
+    /// clipped by the mask as [`Self::draw`] clips.
+    pub fn draw_placed(&self, dest: &mut FrameBuffer, placed: &[(i32, Picture)]) {
+        ScreenMask::clip_runs(
+            self.mask,
+            dest,
+            placed.iter(),
+            |(_, picture)| picture.mask_enabled,
+            |dest, (id, picture)| self.draw_one(dest, *id, picture),
+        );
     }
 
     fn draw_one(&self, dest: &mut FrameBuffer, id: i32, picture: &Picture) {

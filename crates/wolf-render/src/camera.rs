@@ -27,10 +27,24 @@ impl Camera2D {
 
     /// Centers the viewport on `(target_x, target_y)`, clamped so it never shows
     /// outside a map of `map_width_px` x `map_height_px`. On an axis where the map
-    /// is smaller than the viewport, the map is centered instead.
-    pub fn update(&mut self, target_x: f32, target_y: f32, map_width_px: f32, map_height_px: f32) {
-        self.x = follow_axis(target_x, self.viewport_width as f32, map_width_px);
-        self.y = follow_axis(target_y, self.viewport_height as f32, map_height_px);
+    /// is smaller than the viewport, the map is centered instead. On an axis where the map wraps
+    /// (`loops`, the map's loop setting) the viewport is centered on the target, never clamped:
+    /// the tiles and characters past the map's edge are the other side's.
+    pub fn update(
+        &mut self,
+        target_x: f32,
+        target_y: f32,
+        map_width_px: f32,
+        map_height_px: f32,
+        loops: (bool, bool),
+    ) {
+        self.x = follow_axis(target_x, self.viewport_width as f32, map_width_px, loops.0);
+        self.y = follow_axis(
+            target_y,
+            self.viewport_height as f32,
+            map_height_px,
+            loops.1,
+        );
     }
 
     /// This camera with everything drawn `(dx, dy)` pixels further right
@@ -131,7 +145,8 @@ impl Camera2D {
     /// edges stick to the screen's edges whenever the map is big enough to fill the screen (and a
     /// smaller map is centered). The nominal view this camera describes sits in the middle of the
     /// widened one, so `extended.x + margin_x == self.x` and the nominal frame and the widened
-    /// scene stay in step ([`Self::with_aspect_extension`] takes the same margin off).
+    /// scene stay in step ([`Self::with_aspect_extension`] takes the same margin off). A looping
+    /// axis (`loops`) is centered on the target, unclamped, as in [`Self::update`].
     pub fn update_extended(
         &mut self,
         target_x: f32,
@@ -139,6 +154,7 @@ impl Camera2D {
         map_width_px: f32,
         map_height_px: f32,
         extended: (u32, u32),
+        loops: (bool, bool),
     ) {
         let (extended_w, extended_h) = (
             extended.0.max(self.viewport_width),
@@ -150,8 +166,8 @@ impl Camera2D {
         );
         #[allow(clippy::cast_precision_loss)]
         let (extended_x, extended_y) = (
-            follow_axis(target_x, extended_w as f32, map_width_px),
-            follow_axis(target_y, extended_h as f32, map_height_px),
+            follow_axis(target_x, extended_w as f32, map_width_px, loops.0),
+            follow_axis(target_y, extended_h as f32, map_height_px, loops.1),
         );
         self.x = extended_x + margin_x;
         self.y = extended_y + margin_y;
@@ -180,8 +196,12 @@ fn even_up(delta: u32) -> u32 {
     delta.saturating_add(delta & 1)
 }
 
-fn follow_axis(target: f32, viewport: f32, map: f32) -> f32 {
-    if map <= viewport {
+/// One axis of [`Camera2D::update`]: centered on `target`, clamped to the map unless it `wraps`,
+/// or the map centered when it is no bigger than the viewport.
+fn follow_axis(target: f32, viewport: f32, map: f32, wraps: bool) -> f32 {
+    if wraps {
+        target - viewport / 2.0
+    } else if map <= viewport {
         -(viewport - map) / 2.0
     } else {
         (target - viewport / 2.0).clamp(0.0, map - viewport)
@@ -223,10 +243,13 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
 
+    /// A map that wraps on neither axis.
+    const NO_LOOP: (bool, bool) = (false, false);
+
     /// A 320 x 240 viewport over a 640 x 480 map.
     fn camera_at(target: (f32, f32)) -> Camera2D {
         let mut camera = Camera2D::new(320, 240);
-        camera.update(target.0, target.1, 640.0, 480.0);
+        camera.update(target.0, target.1, 640.0, 480.0, NO_LOOP);
         camera
     }
 
@@ -256,7 +279,7 @@ mod tests {
     #[test]
     fn centers_a_map_smaller_than_the_viewport() {
         let mut camera = Camera2D::new(320, 240);
-        camera.update(50.0, 50.0, 160.0, 240.0);
+        camera.update(50.0, 50.0, 160.0, 240.0, NO_LOOP);
         // Narrower: centered with a margin; equal height: flush.
         assert_eq!((camera.x, camera.y), (-80.0, 0.0));
         assert_eq!(camera.world_to_screen(0.0, 0.0), (80, 0));
@@ -265,8 +288,26 @@ mod tests {
     #[test]
     fn mixes_clamping_and_centering_per_axis() {
         let mut camera = Camera2D::new(320, 240);
-        camera.update(600.0, 50.0, 640.0, 100.0);
+        camera.update(600.0, 50.0, 640.0, 100.0, NO_LOOP);
         assert_eq!((camera.x, camera.y), (320.0, -70.0));
+    }
+
+    #[test]
+    fn a_looping_axis_centers_on_the_target_past_the_maps_edge() {
+        let mut camera = Camera2D::new(320, 240);
+        // Near the top-left corner of a 640 x 480 map: x wraps, y keeps its clamp.
+        camera.update(10.0, 20.0, 640.0, 480.0, (true, false));
+        assert_eq!((camera.x, camera.y), (-150.0, 0.0));
+        // Near the bottom-right corner, both wrapping.
+        camera.update(630.0, 470.0, 640.0, 480.0, (true, true));
+        assert_eq!((camera.x, camera.y), (470.0, 350.0));
+        // A looping map smaller than the view is not centered either: the view follows.
+        camera.update(50.0, 50.0, 160.0, 100.0, (true, true));
+        assert_eq!((camera.x, camera.y), (-110.0, -70.0));
+        // The widened view of "Extend Map" too, its nominal view in its middle.
+        let mut wide = Camera2D::new(320, 240);
+        wide.update_extended(10.0, 20.0, 1600.0, 960.0, (400, 240), (true, true));
+        assert_eq!((wide.x, wide.y), (-150.0, -100.0));
     }
 
     #[test]
@@ -348,7 +389,7 @@ mod tests {
         assert_eq!(ext, (534, 240));
         let mut camera = Camera2D::new(320, 240);
         // A 1600 x 960 map, the hero at its far left: the widened view starts at the map's edge.
-        camera.update_extended(0.0, 480.0, 1600.0, 960.0, ext);
+        camera.update_extended(0.0, 480.0, 1600.0, 960.0, ext, NO_LOOP);
         assert_eq!(
             camera.x, 107.0,
             "the nominal view sits 107 in from the left edge"
@@ -356,7 +397,7 @@ mod tests {
         let widened = camera.with_aspect_extension(20.0 / 9.0, 320, 240);
         assert_eq!(widened.x, 0.0);
         // At the far right the widened view ends exactly at the map's edge.
-        camera.update_extended(1600.0, 480.0, 1600.0, 960.0, ext);
+        camera.update_extended(1600.0, 480.0, 1600.0, 960.0, ext, NO_LOOP);
         let widened = camera.with_aspect_extension(20.0 / 9.0, 320, 240);
         assert_eq!(widened.x + 534.0, 1600.0);
         assert_eq!(
@@ -365,7 +406,7 @@ mod tests {
             "phase-locked with the nominal view"
         );
         // Vertically the extension is none, so the usual clamp holds.
-        camera.update_extended(800.0, 0.0, 1600.0, 960.0, ext);
+        camera.update_extended(800.0, 0.0, 1600.0, 960.0, ext, NO_LOOP);
         assert_eq!(camera.y, 0.0);
     }
 
@@ -374,12 +415,12 @@ mod tests {
         let ext = Camera2D::extended_size(20.0 / 9.0, 320, 240);
         let mut camera = Camera2D::new(320, 240);
         // 400 wide < 534: the map is centered in the widened view, whose left is -(534-400)/2.
-        camera.update_extended(100.0, 120.0, 400.0, 240.0, ext);
+        camera.update_extended(100.0, 120.0, 400.0, 240.0, ext, NO_LOOP);
         let widened = camera.with_aspect_extension(20.0 / 9.0, 320, 240);
         assert_eq!(widened.x, -67.0);
         // A map the size of the game's own view, on a tall screen, is centered vertically.
         let tall = Camera2D::extended_size(9.0 / 16.0, 320, 240);
-        camera.update_extended(160.0, 120.0, 320.0, 240.0, tall);
+        camera.update_extended(160.0, 120.0, 320.0, 240.0, tall, NO_LOOP);
         let widened = camera.with_aspect_extension(9.0 / 16.0, 320, 240);
         assert_eq!(widened.y, -(570.0 - 240.0) / 2.0);
     }
@@ -388,8 +429,8 @@ mod tests {
     fn an_unextended_view_follows_like_update() {
         let mut a = Camera2D::new(320, 240);
         let mut b = Camera2D::new(320, 240);
-        a.update(500.0, 400.0, 1600.0, 960.0);
-        b.update_extended(500.0, 400.0, 1600.0, 960.0, (320, 240));
+        a.update(500.0, 400.0, 1600.0, 960.0, NO_LOOP);
+        b.update_extended(500.0, 400.0, 1600.0, 960.0, (320, 240), NO_LOOP);
         assert_eq!(a, b);
     }
 

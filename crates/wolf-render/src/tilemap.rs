@@ -61,6 +61,10 @@ pub struct TileMapView<'a> {
     pub autotile_frame: u32,
     /// Edge of a tile on the drawn surface, in pixels.
     pub tile_size: u32,
+    /// Whether the map wraps horizontally and vertically (its loop setting): on a wrapping axis
+    /// the view past the map's edge shows the tiles of the other side
+    /// (`tile.rem_euclid(map size)`), not the void.
+    pub map_loop: (bool, bool),
 }
 
 /// Source rectangle of base tile `base_id` in an 8-column tileset image.
@@ -182,6 +186,54 @@ pub fn visible_tiles(
     )
 }
 
+/// The columns and rows of the tiles that intersect the camera's viewport, as positions on an
+/// endless map: clipped to the `map_width` x `map_height` tile map on an axis that does not wrap,
+/// and left as they are (negative, or past the map, a wrapped tile each) on one that does
+/// (`loops`). A wrapping axis spans at most the viewport's tiles plus one.
+pub(crate) fn visible_span(
+    camera: &Camera2D,
+    tile_size: u32,
+    (map_width, map_height): (u32, u32),
+    loops: (bool, bool),
+) -> (Range<i32>, Range<i32>) {
+    let tile = tile_size as f32;
+    let axis = |pos: f32, viewport: u32, len: u32, wraps: bool| {
+        if !wraps {
+            let first = clamp_to_u32(floor_to_i32(pos / tile)).min(len);
+            let end = clamp_to_u32(ceil_to_i32((pos + viewport as f32) / tile))
+                .min(len)
+                .max(first);
+            let to_i32 = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+            return to_i32(first)..to_i32(end);
+        }
+        if len == 0 || tile_size == 0 {
+            return 0..0;
+        }
+        let first = floor_to_i32(pos / tile);
+        let most = i32::try_from(viewport.div_ceil(tile_size))
+            .unwrap_or(i32::MAX)
+            .saturating_add(1);
+        let end =
+            ceil_to_i32((pos + viewport as f32) / tile).clamp(first, first.saturating_add(most));
+        first..end
+    };
+    (
+        axis(camera.x, camera.viewport_width, map_width, loops.0),
+        axis(camera.y, camera.viewport_height, map_height, loops.1),
+    )
+}
+
+/// `n`, a column or row of [`visible_span`], as the map's own: wrapped into `0..len` on a
+/// wrapping axis, as it is (already inside the map) on the other.
+fn wrap_index(n: i32, len: u32, wraps: bool) -> usize {
+    let index = if wraps {
+        n.rem_euclid(i32::try_from(len).unwrap_or(i32::MAX).max(1))
+    } else {
+        n
+    };
+    usize::try_from(index).unwrap_or(0)
+}
+
 /// Draws the tiles of `layer_index` that pass `filter` and intersect the viewport.
 ///
 /// Empty cells ([`is_empty_tile`]) are skipped, and so is
@@ -209,19 +261,24 @@ pub fn render_layer_rows(
     filter: StarFilter,
     only_rows: Option<Range<u32>>,
 ) {
+    let only_rows = only_rows.map(|rows| {
+        let to_i32 = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+        to_i32(rows.start)..to_i32(rows.end)
+    });
     render_layer_rows_zoomed(dest, camera, view, layer_index, filter, only_rows, None);
 }
 
 /// [`render_layer_rows`] under a map zoom out drawn directly: the tiles of the unzoomed view the
 /// zoomed screen shows ([`ZoomedDraw::culling_camera`]) are drawn, each quarter between its
-/// zoomed edges. `None` draws the map as it is.
+/// zoomed edges. `None` draws the map as it is. `only_rows` are rows of [`visible_span`] (past
+/// the map's edge on a wrapping axis).
 pub(crate) fn render_layer_rows_zoomed(
     dest: &mut FrameBuffer,
     camera: &Camera2D,
     view: &TileMapView<'_>,
     layer_index: usize,
     filter: StarFilter,
-    only_rows: Option<Range<u32>>,
+    only_rows: Option<Range<i32>>,
     zoom: Option<&ZoomedDraw>,
 ) {
     let culling = zoom.map(|zoom| zoom.culling_camera(camera));
@@ -246,12 +303,13 @@ pub(crate) struct TileBlit<'a> {
 }
 
 /// Which tiles of a layer a pass draws: the layer, its star filter, the map rows (all the visible
-/// ones for `None`), and the camera that culls them when it is not the drawing camera (a map
+/// ones for `None`; rows of [`visible_span`], past the map's edge on a wrapping axis), and the
+/// camera that culls them when it is not the drawing camera (a map
 /// zoom out drawn directly).
 pub(crate) struct LayerPass<'c> {
     pub(crate) layer_index: usize,
     pub(crate) filter: StarFilter,
-    pub(crate) only_rows: Option<Range<u32>>,
+    pub(crate) only_rows: Option<Range<i32>>,
     pub(crate) culling: Option<&'c Camera2D>,
 }
 
@@ -288,11 +346,12 @@ pub(crate) fn walk_layer<'a>(
         )
         && !view.texture.is_rect_transparent(ground_source);
 
-    let (cols, rows) = visible_tiles(
+    let loops = view.map_loop;
+    let (cols, rows) = visible_span(
         pass.culling.unwrap_or(camera),
         tile_size,
-        map.width,
-        map.height,
+        (map.width, map.height),
+        loops,
     );
     for row in rows {
         if pass
@@ -302,8 +361,11 @@ pub(crate) fn walk_layer<'a>(
         {
             continue;
         }
+        // On a wrapping axis the tile past the edge is the other side's.
+        let map_row = wrap_index(row, map.height, loops.1);
         for col in cols.clone() {
-            let cell = row as usize * map.width as usize + col as usize;
+            let map_col = wrap_index(col, map.width, loops.0);
+            let cell = map_row * map.width as usize + map_col;
             let raw = raw_tile(map, layer_index, layer_start + cell);
             if raw == DEFAULT_AUTOTILE_ID || is_empty_tile(raw, layer_index) {
                 continue;

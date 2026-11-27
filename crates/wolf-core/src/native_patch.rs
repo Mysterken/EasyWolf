@@ -832,10 +832,12 @@ fn write_picture(
             (out.is_text, out.is_window) = (1, 0);
             // The stream holds the text with its codes, which the engine has
             // already expanded: the base's text stays while it expands the
-            // same.
+            // same. Otherwise the engine's text is written back with its codes
+            // (`\f[n]`, `\c[n]`, `\i[n]`, ...), as Game.exe stores it, so it
+            // loads back with its sizes, colors and icons.
             let stored = out.text.text(text.0);
             if PictureSource::Text(expand(&stored, |_, _| None)) != picture.source {
-                out.text = RawText::from_text(&shown.plain(), text.0);
+                out.text = RawText::from_text(&shown.to_wolf_markup(), text.0);
             }
         }
     }

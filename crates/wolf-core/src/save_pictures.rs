@@ -8,8 +8,8 @@
 //! to the save (`<save>.pictures`), tied to the save's bytes by a fingerprint so that a save
 //! another program rewrote does not take them.
 //!
-//! A text picture is kept as its plain text, as the native writer keeps it: the icons and layout
-//! codes of its markup are not.
+//! A text picture is kept as its WOLF markup ([`crate::text_codes::ExpandedText::to_wolf_markup`]),
+//! as the native writer keeps it: its icons, colors and layout codes load back with it.
 
 use crate::picture::{
     Anchor, BlendMode, PictureLook, PictureSource, PictureTraits, RestoredPicture,
@@ -80,7 +80,7 @@ pub(crate) fn encode(pictures: &[RestoredPicture], save: &[u8]) -> Vec<u8> {
             }
             PictureSource::Text(shown) => {
                 w.u8(KIND_TEXT);
-                w.text(&shown.plain());
+                w.text(&shown.to_wolf_markup());
             }
             PictureSource::Window {
                 file,
@@ -264,7 +264,11 @@ mod tests {
             },
             RestoredPicture {
                 id: 50_001,
-                source: PictureSource::Text(expand("Stage 4", |_, _| None)),
+                // Its codes come back with it: the size, the color, the icon, the alignment.
+                source: PictureSource::Text(expand(
+                    "<C>\\f[12]\\c[3]Stage\\i[7] 4\\\\x",
+                    |_, _| None,
+                )),
                 pattern: 0,
                 look: PictureLook::default(),
                 z_order: 0,

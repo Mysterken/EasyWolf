@@ -571,6 +571,7 @@ impl EngineHost {
             bilinear_cache: Some(&self.bilinear_cache),
             text_cache: Some(&self.text_cache),
             mask: cached_mask(&self.screen_mask, self.events.world.mask.active),
+            attached: Some(&self.attached_pictures),
         }
         .draw(shown, PictureSlot::AfterWindows);
     }
@@ -627,6 +628,7 @@ impl EngineHost {
     fn draw_world(&mut self) -> (Camera2D, Option<Camera2D>) {
         let prep = Stopwatch::start();
         let (shaken, extended_camera) = self.scene_cameras();
+        self.place_attached_pictures(&shaken);
         self.set_font_variables();
         let nominal = (self.framebuffer.width, self.framebuffer.height);
         // Moved out while the scene borrows `self`, and back once it is drawn.
@@ -634,10 +636,11 @@ impl EngineHost {
         let mut extended = self.extended_scene.take();
         // Last frame's list, emptied, for its allocation.
         let mut entities = recycle(std::mem::take(&mut self.entity_scratch));
+        let mut owners = std::mem::take(&mut self.owner_scratch);
         // Not borrowed from `self`'s font cell for longer than the drawing.
         let font_engine = Rc::clone(&self.fonts);
         let fonts = font_engine.borrow();
-        self.collect_world_entities(&mut entities);
+        self.collect_world_entities(&mut entities, &mut owners);
         let scene = self.world_scene(&entities);
         let inside = self.picture_layer(&fonts, 1);
         let zoom = &self.events.world.map_zoom;
@@ -665,35 +668,13 @@ impl EngineHost {
         );
         drop(fonts);
         let entities = recycle(entities);
+        owners.clear();
+        self.owner_scratch = owners;
         self.framebuffer = framebuffer;
         self.extended_scene = extended;
         self.entity_scratch = entities;
         self.phase_work.scene_prep_us = self.phase_work.scene_prep_us.saturating_add(prep_us);
         (shaken, extended_camera)
-    }
-
-    /// The characters of the map scene, in no particular order: the events by their active
-    /// page, the hero and the followers, with their shadows.
-    pub(super) fn collect_world_entities<'a>(&'a self, entities: &mut Vec<RenderEntity<'a>>) {
-        collect_characters(
-            entities,
-            &CharacterSprites {
-                map: &self.map,
-                tileset: &self.tileset,
-                events: &self.events,
-                event_textures: &self.event_textures,
-                player: &self.player,
-                player_texture: self.player_texture.as_ref(),
-                leader_layout: self.leader_layout,
-                followers: (
-                    &self.follower_sprites,
-                    &self.follower_textures,
-                    &self.follower_layouts,
-                ),
-                shadow_textures: &self.shadow_textures,
-                tile_size: self.tile_size,
-            },
-        );
     }
 
     /// The map scene with `entities` ([`Self::collect_world_entities`]): the tile map, the
@@ -708,6 +689,8 @@ impl EngineHost {
                 autotile_textures: &self.autotile_textures,
                 autotile_frame: self.autotile_frame,
                 tile_size: self.tile_size,
+                // A looping map shows the other side's tiles past its edge.
+                map_loop: self.events.map_loop,
             },
             entities,
             panorama: self
@@ -730,6 +713,7 @@ impl EngineHost {
                     blend: fog_blend,
                     alpha: fog_alpha_value,
                 }),
+            character_pictures: None,
         }
     }
 
@@ -753,6 +737,7 @@ impl EngineHost {
             bilinear_cache: Some(&self.bilinear_cache),
             text_cache: Some(&self.text_cache),
             mask: cached_mask(&self.screen_mask, self.events.world.mask.active),
+            attached: Some(&self.attached_pictures),
         }
     }
 
@@ -853,6 +838,7 @@ impl EngineHost {
             bilinear_cache: Some(&self.bilinear_cache),
             text_cache: Some(&self.text_cache),
             mask: cached_mask(&self.screen_mask, self.events.world.mask.active),
+            attached: Some(&self.attached_pictures),
         };
         let shown = if scale > 1 {
             &mut self.presentation
@@ -1140,113 +1126,6 @@ pub(super) fn extended_inset(wide: &Camera2D, nominal: (u32, u32)) -> (i32, i32)
     )
 }
 
-/// The characters as the scene draws them: the map's events (their pages and sheets), the
-/// hero, the followers (their sprites, sheets and layouts) and the shadow images.
-struct CharacterSprites<'a> {
-    map: &'a WolfMap,
-    tileset: &'a WolfTileSet,
-    events: &'a EventRunner,
-    event_textures: &'a HashMap<String, Texture>,
-    player: &'a Player,
-    player_texture: Option<&'a Texture>,
-    leader_layout: SheetLayout,
-    followers: (
-        &'a [String; FOLLOWER_COUNT],
-        &'a [Option<Texture>; FOLLOWER_COUNT],
-        &'a [SheetLayout; FOLLOWER_COUNT],
-    ),
-    shadow_textures: &'a [Option<Texture>],
-    tile_size: u32,
-}
-
-/// The scene's characters: the events with a page shown, then the party. Every character
-/// takes the pattern count, and one on a square (□) tile wades: its feet draw half
-/// see-through.
-fn collect_characters<'a>(entities: &mut Vec<RenderEntity<'a>>, sprites: &CharacterSprites<'a>) {
-    let events = sprites.events;
-    let diagonal_sprites = events.character_settings.diagonal_sprites;
-    let pattern_count = u32::from(events.character_settings.pattern_count);
-    event_entities_into(
-        entities,
-        (&sprites.map.events, &events.actors),
-        |index, event| events.shown_page_index_at(index, event),
-        (sprites.event_textures, sprites.shadow_textures),
-        sprites.tile_size,
-        diagonal_sprites,
-    );
-    push_party(entities, sprites, (diagonal_sprites, pattern_count));
-    let ground = MapCollision::new(sprites.map, sprites.tileset);
-    for entity in entities.iter_mut() {
-        entity.pattern_count = pattern_count;
-        let (x, y) = entity.tile(sprites.tile_size);
-        entity.bush = ground.has_square(x, y);
-    }
-}
-
-/// Adds the party to the scene's characters. The followers are drawn while the hero is,
-/// among the other characters by depth, with the hero's shadow image. Game.exe draws them
-/// from the last slot to the first, then the hero (ids -7 to -2), so on a shared feet row
-/// each is over the one behind it in the party; the list order is that order, which the
-/// stable depth sort keeps. No graphic or no opacity: neither the hero nor its shadow. The
-/// tuple is the looks every character shares (diagonal sprites, pattern count).
-fn push_party<'a>(
-    entities: &mut Vec<RenderEntity<'a>>,
-    party: &CharacterSprites<'a>,
-    (diagonal_sprites, pattern_count): (bool, u32),
-) {
-    let hero = &party.events.hero;
-    let (sprites, textures, layouts) = party.followers;
-    // The hero's shadow is number 0 (every character's starts as one zero
-    // byte).
-    let shadow_of = |height: i32| {
-        party
-            .shadow_textures
-            .first()
-            .and_then(Option::as_ref)
-            .map(|texture| Shadow { texture, height })
-    };
-    if hero.opacity > 0 {
-        for (slot, follower) in party.player.followers.iter().enumerate().rev() {
-            if sprites[slot].is_empty() {
-                continue;
-            }
-            let Some(texture) = textures[slot].as_ref() else {
-                continue;
-            };
-            let actor = party.events.follower_actor(slot);
-            let opacity = actor.map_or(hero.opacity, |actor| actor.opacity);
-            let masked = actor.is_some_and(|actor| actor.mask_enabled);
-            if opacity == 0 {
-                continue;
-            }
-            entities.push(
-                RenderEntity::follower(follower, texture, party.tile_size)
-                    .with_opacity(opacity)
-                    .with_diagonal_sprites(diagonal_sprites)
-                    .with_pattern_count(pattern_count)
-                    .with_layout(layouts[slot])
-                    .with_masked(masked)
-                    .with_lift_and_shadow(0, shadow_of(0)),
-            );
-        }
-    }
-    // Last of the characters, so on a feet row it shares the hero is in front.
-    if let Some(texture) = party.player_texture.filter(|_| hero.opacity > 0) {
-        let tile_size = i32::try_from(party.tile_size).unwrap_or(i32::MAX);
-        entities.push(
-            RenderEntity::player(party.player, texture, party.tile_size)
-                .with_opacity(hero.opacity)
-                .with_rest_pattern(hero.pattern)
-                .with_diagonal_sprites(diagonal_sprites)
-                .with_pattern_count(pattern_count)
-                .with_layout(party.leader_layout)
-                .with_effects(&hero.effects)
-                .with_masked(hero.mask_enabled)
-                .with_lift_and_shadow(hero.lift(tile_size), shadow_of(hero.height)),
-        );
-    }
-}
-
 /// How the scene is drawn this frame: the shaken camera and the wide one of "Extend Map",
 /// the game's frame size, the clear color, the screen tone, the picture order, the map zoom
 /// and whether stretched pictures are filtered.
@@ -1287,6 +1166,11 @@ fn draw_scene_frame(
         return;
     }
     *extended = None;
+    // The pictures attached to the characters are drawn in the character pass with them.
+    let scene = &Scene {
+        character_pictures: Some(inside),
+        ..*scene
+    };
     let occupied = |slot: PictureSlot| inside.has_pictures(slot);
     let split = ToneSplit {
         tone: frame.tone,
@@ -1358,6 +1242,8 @@ pub(super) fn draw_extended_scene(
             .map(|panorama| panorama.for_wider_view(camera, wide, inset)),
         mask: scene.mask,
         fog: scene.fog.map(|fog| fog.inset_by(inset)),
+        // The character pass draws the attached pictures from the game's frame's corner.
+        character_pictures: Some(*inside),
         ..*scene
     };
     let occupied = |slot: PictureSlot| inside.has_pictures(slot);

@@ -8,13 +8,14 @@ use crate::entity::{
 use crate::fog::{Fog, render_fog};
 use crate::framebuffer::FrameBuffer;
 use crate::panorama::{Panorama, render_panorama, render_panorama_zoomed};
-use crate::picture::PictureSlot;
+use crate::picture::{PictureLayer, PictureSlot};
 use crate::scratch;
 use crate::screen_mask::{SceneMask, ScreenMask};
-use crate::tilemap::{StarFilter, TileMapView, render_layer_rows_zoomed, visible_tiles};
+use crate::tilemap::{StarFilter, TileMapView, render_layer_rows_zoomed, visible_span};
 use crate::tone::{SceneTone, apply_screen_tone, toned_texture};
 use crate::zoom::{ZoomedDraw, zoom_layer_filtered, zoom_stays_on_layer};
 use wolf_core::fog::FogBlend;
+use wolf_core::picture::Picture;
 
 /// Everything drawn in one frame.
 #[derive(Debug, Clone, Copy)]
@@ -31,6 +32,10 @@ pub struct Scene<'a> {
     pub mask: Option<SceneMask<'a>>,
     /// Drawn last, over every tile and character.
     pub fog: Option<Fog<'a>>,
+    /// The pictures attached to the characters (command 290 type 52) drawn in the character pass,
+    /// through [`PictureLayer::attached`]: those under every character first, then those behind
+    /// and in front of each character around it ([`crate::AttachedPictures`]). `None` draws none.
+    pub character_pictures: Option<PictureLayer<'a>>,
 }
 
 /// Renders a full frame: clear, the panorama, non-star tiles of every layer, the entities
@@ -698,6 +703,11 @@ fn draw_characters_and_triangles(
                 }
             });
         }
+        CharacterStep::Pictures(placed) => {
+            if let Some(layer) = &scene.character_pictures {
+                layer.draw_placed(framebuffer, placed);
+            }
+        }
         CharacterStep::Entity(entity) => {
             ScreenMask::clip_one(mask, framebuffer, entity.masked, |framebuffer| match zoom {
                 Some(zoom) => {
@@ -718,10 +728,13 @@ pub(crate) fn scene_mask<'a>(scene: &Scene<'a>) -> (Option<&'a ScreenMask>, bool
 
 /// One step of [`characters_and_triangles`].
 pub(crate) enum CharacterStep<'e, 'a> {
-    /// The triangle (▲) tiles of these map rows, on every layer.
-    TriangleRows(std::ops::Range<u32>),
+    /// The triangle (▲) tiles of these map rows, on every layer: rows of the view
+    /// ([`crate::tilemap::visible_span`]), past the map's edge on a looping axis.
+    TriangleRows(std::ops::Range<i32>),
     /// One character.
     Entity(&'e RenderEntity<'a>),
+    /// Pictures attached to the characters, placed ([`Scene::character_pictures`]).
+    Pictures(&'a [(i32, Picture)]),
 }
 
 /// Hands `step` the characters in depth order with the triangle tiles between them: the tiles
@@ -739,12 +752,17 @@ pub(crate) fn characters_and_triangles<'e>(
     let view = &scene.tilemap;
     let tile_size = view.tile_size;
     let culling_camera = culling.unwrap_or(camera);
-    let (_, rows) = visible_tiles(culling_camera, tile_size, view.map.width, view.map.height);
+    let (_, rows) = visible_span(
+        culling_camera,
+        tile_size,
+        (view.map.width, view.map.height),
+        view.map_loop,
+    );
     // A set with no triangle tile has none to draw between the characters.
     let triangles = view.tileset.has_triangle_tiles() && view.map.layer_count > 0;
     // The visible rows from `drawn` on have no triangle drawn yet.
     let mut drawn = rows.start;
-    let mut triangles_to = |step: &mut dyn FnMut(CharacterStep<'_, 'e>), end: u32| {
+    let mut triangles_to = |step: &mut dyn FnMut(CharacterStep<'_, 'e>), end: i32| {
         let end = end.clamp(drawn, rows.end);
         if end > drawn {
             if triangles {
@@ -760,15 +778,39 @@ pub(crate) fn characters_and_triangles<'e>(
         ),
         None => frame,
     };
+    let attached = scene
+        .character_pictures
+        .and_then(|layer| layer.attached)
+        .filter(|attached| !attached.is_empty());
+    let placed = |step: &mut dyn FnMut(CharacterStep<'_, 'e>), pictures: &'e [_]| {
+        if !pictures.is_empty() {
+            step(CharacterStep::Pictures(pictures));
+        }
+    };
+    if let Some(attached) = attached {
+        placed(&mut step, attached.under());
+    }
     let visible = visible_entities(scene.entities, culling_camera, view_size, tile_size);
     for entity in crate::entity::sort_by_depth(visible, tile_size) {
         // The rows above the entity's foot row are behind it. One with the "Above Characters"
         // option is drawn after the triangles of its own row too (a tray of bottles on a table
         // made of ▲ tiles is seen on the table).
         let foot_row = entity.foot_row(tile_size);
-        let behind = u32::try_from(foot_row + i32::from(entity.above_characters)).unwrap_or(0);
+        let behind = foot_row.saturating_add(i32::from(entity.above_characters));
         triangles_to(&mut step, behind);
-        step(CharacterStep::Entity(entity));
+        let index = attached.and_then(|_| {
+            scene
+                .entities
+                .iter()
+                .position(|candidate| std::ptr::eq(candidate, entity))
+        });
+        if let (Some(attached), Some(index)) = (attached, index) {
+            placed(&mut step, attached.behind(index));
+            step(CharacterStep::Entity(entity));
+            placed(&mut step, attached.front(index));
+        } else {
+            step(CharacterStep::Entity(entity));
+        }
     }
     triangles_to(&mut step, rows.end);
 }
@@ -840,11 +882,13 @@ mod tests {
                 autotile_textures: &[],
                 autotile_frame: 0,
                 tile_size: TILE,
+                map_loop: (false, false),
             },
             entities: &entities,
             panorama: None,
             mask: None,
             fog: None,
+            character_pictures: None,
         };
         let camera = Camera2D::new(2 * TILE, 2 * TILE);
         let mut fb = FrameBuffer::new(2 * TILE, 2 * TILE);
@@ -866,6 +910,55 @@ mod tests {
         assert_eq!(fb.get_pixel(7, 5), Some(Color::BLUE));
     }
 
+    #[test]
+    fn a_looping_map_shows_its_other_side_and_the_character_standing_there() {
+        // 2 x 2: green, red over red, green; the player on tile (1, 1).
+        let map = test_map(2, 2, &[&[1, 3, 3, 1]]);
+        let tileset = test_tileset();
+        let tiles = solid_tiles_texture(TILE);
+        let player = Player::new(1, 1);
+        let sheet = player_sheet();
+        // The view half a tile up and left of the map: its middle on the map's top-left corner.
+        let mut camera = Camera2D::new(2 * TILE, 2 * TILE);
+        camera.x = -(TILE as f32);
+        camera.y = -(TILE as f32);
+        let map_size = (2.0 * TILE as f32, 2.0 * TILE as f32);
+        let draw = |loops: (bool, bool)| {
+            let mut entities = [RenderEntity::player(&player, &sheet, TILE)];
+            crate::entity::wrap_into_view(&mut entities, &camera, map_size, loops);
+            let scene = Scene {
+                tilemap: TileMapView {
+                    map: &map,
+                    tileset: &tileset,
+                    texture: &tiles,
+                    autotile_textures: &[],
+                    autotile_frame: 0,
+                    tile_size: TILE,
+                    map_loop: loops,
+                },
+                entities: &entities,
+                panorama: None,
+                mask: None,
+                fog: None,
+                character_pictures: None,
+            };
+            let mut fb = FrameBuffer::new(2 * TILE, 2 * TILE);
+            render_scene(&mut fb, &camera, &scene, Color::BLACK);
+            fb
+        };
+        let looping = draw((true, true));
+        // The top-left screen tile is map tile (-1, -1), i.e. (1, 1), where the player stands.
+        assert_eq!(looping.get_pixel(1, 3), Some(PLAYER));
+        assert_eq!(looping.get_pixel(5, 1), Some(Color::RED));
+        assert_eq!(looping.get_pixel(1, 5), Some(Color::RED));
+        assert_eq!(looping.get_pixel(5, 5), Some(Color::GREEN));
+        // Without the loop that part of the view is the void, and the player is off-screen.
+        let plain = draw((false, false));
+        assert_eq!(plain.get_pixel(1, 3), Some(Color::BLACK));
+        assert_eq!(plain.get_pixel(5, 1), Some(Color::BLACK));
+        assert_eq!(plain.get_pixel(5, 5), Some(Color::GREEN));
+    }
+
     /// The ground/player/star scene of `composites_ground_player_and_overhead_star`
     /// with a fog of one pixel adding `(10, 0, 0)`.
     fn fogged(draw: impl FnOnce(&mut FrameBuffer, &Camera2D, &Scene<'_>)) -> FrameBuffer {
@@ -884,6 +977,7 @@ mod tests {
                 autotile_textures: &[],
                 autotile_frame: 0,
                 tile_size: TILE,
+                map_loop: (false, false),
             },
             entities: &entities,
             panorama: None,
@@ -894,6 +988,7 @@ mod tests {
                 blend: wolf_core::FogBlend::Add,
                 alpha: 255,
             }),
+            character_pictures: None,
         };
         let mut fb = FrameBuffer::new(2 * TILE, 2 * TILE);
         draw(&mut fb, &Camera2D::new(2 * TILE, 2 * TILE), &scene);
@@ -997,6 +1092,7 @@ mod tests {
                 autotile_textures: &[],
                 autotile_frame: 0,
                 tile_size: TILE,
+                map_loop: (false, false),
             },
             entities: &[],
             panorama: Some(Panorama {
@@ -1006,6 +1102,7 @@ mod tests {
             }),
             mask: None,
             fog: None,
+            character_pictures: None,
         };
         let mut fb = FrameBuffer::new(2 * TILE, TILE);
         render_scene(
@@ -1035,11 +1132,13 @@ mod tests {
                 autotile_textures: &[],
                 autotile_frame: 0,
                 tile_size: TILE,
+                map_loop: (false, false),
             },
             entities: &entities,
             panorama: None,
             mask: None,
             fog: None,
+            character_pictures: None,
         };
         let mut fb = FrameBuffer::new(TILE, TILE);
         fb.clear(Color::RED);
@@ -1081,11 +1180,13 @@ mod tests {
                 autotile_textures: &[],
                 autotile_frame: 0,
                 tile_size: TILE,
+                map_loop: (false, false),
             },
             entities: &entities,
             panorama: None,
             mask: None,
             fog: None,
+            character_pictures: None,
         };
         let mut fb = FrameBuffer::new(3 * TILE, 2 * TILE);
         render_scene(
@@ -1126,11 +1227,13 @@ mod tests {
                 autotile_textures: &[],
                 autotile_frame: 0,
                 tile_size: TILE,
+                map_loop: (false, false),
             },
             entities: &entities,
             panorama: None,
             mask: None,
             fog: None,
+            character_pictures: None,
         };
         let mut fb = FrameBuffer::new(2 * TILE, 2 * TILE);
         render_scene_with(
@@ -1274,11 +1377,13 @@ mod tests {
                 autotile_textures: &[],
                 autotile_frame: 0,
                 tile_size: TILE,
+                map_loop: (false, false),
             },
             entities: &[],
             panorama: None,
             mask: None,
             fog: None,
+            character_pictures: None,
         };
         let (_, seen) = stacked(&scene, (2 * TILE, 2 * TILE), None, (0, 0));
         assert_eq!(
@@ -1326,11 +1431,13 @@ mod tests {
                 autotile_textures: &[],
                 autotile_frame: 0,
                 tile_size: TILE,
+                map_loop: (false, false),
             },
             entities: &[],
             panorama: None,
             mask: None,
             fog: None,
+            character_pictures: None,
         };
         let camera = Camera2D::new(2 * TILE, 2 * TILE);
         let mut fb = FrameBuffer::new(2 * TILE, 2 * TILE);
@@ -1440,6 +1547,7 @@ mod tests {
                 autotile_textures: &[],
                 autotile_frame: 0,
                 tile_size: TILE,
+                map_loop: (false, false),
             },
             entities: &[],
             panorama: Some(Panorama {
@@ -1449,6 +1557,7 @@ mod tests {
             }),
             mask: None,
             fog: None,
+            character_pictures: None,
         };
         let (_, seen) = stacked(&scene, (TILE, TILE), None, (1, 1));
         assert_eq!(seen[0], (PictureSlot::UnderneathAll, Some(Color::BLACK)));
@@ -1481,11 +1590,13 @@ mod tests {
                 autotile_textures: &[],
                 autotile_frame: 0,
                 tile_size: TILE,
+                map_loop: (false, false),
             },
             entities: &entities,
             panorama: None,
             mask: None,
             fog: None,
+            character_pictures: None,
         };
         stacked(&scene, (TILE, 3 * TILE), None, (0, 0)).0
     }
@@ -1539,11 +1650,13 @@ mod tests {
                 autotile_textures: &[],
                 autotile_frame: 0,
                 tile_size: TILE,
+                map_loop: (false, false),
             },
             entities: &entities,
             panorama: None,
             mask: None,
             fog: None,
+            character_pictures: None,
         };
         let mut fb = FrameBuffer::new(TILE, 3 * TILE);
         render_scene_with(
@@ -1595,11 +1708,13 @@ mod tests {
                 autotile_textures: &[],
                 autotile_frame: 0,
                 tile_size: TILE,
+                map_loop: (false, false),
             },
             entities: &entities,
             panorama: None,
             mask: None,
             fog: None,
+            character_pictures: None,
         };
         let (fb, _) = stacked(&scene, (TILE, 3 * TILE), None, (0, 0));
         assert_eq!(fb.get_pixel(2, TILE + 2), Some(Color::BLUE));
@@ -1621,11 +1736,13 @@ mod tests {
                 autotile_textures: &[],
                 autotile_frame: 0,
                 tile_size: TILE,
+                map_loop: (false, false),
             },
             entities: &[],
             panorama: None,
             mask: None,
             fog: None,
+            character_pictures: None,
         };
         let camera = Camera2D::new(2 * TILE, TILE);
         let mut fb = FrameBuffer::new(2 * TILE, TILE);
@@ -1737,11 +1854,13 @@ mod tests {
                     autotile_textures: &[],
                     autotile_frame: 0,
                     tile_size: TILE,
+                    map_loop: (false, false),
                 },
                 entities: $entities,
                 panorama: $panorama,
                 mask: None,
                 fog: $fog,
+                character_pictures: None,
             }
         };
     }
@@ -2114,11 +2233,13 @@ mod tests {
                 autotile_textures: &[],
                 autotile_frame: 0,
                 tile_size: TILE,
+                map_loop: (false, false),
             },
             entities: &[],
             panorama: None,
             mask: None,
             fog: None,
+            character_pictures: None,
         };
         let camera = Camera2D::new(8, 8);
         for bilinear_zoom in [false, true] {

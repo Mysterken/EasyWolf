@@ -858,24 +858,32 @@ impl CameraSpace {
 
 /// The top-left corner of a `screen`-sized view centered on `target` (pixels
 /// on the map), kept inside a map of `map` pixels, or centered on an axis
-/// where the map is smaller than the screen.
-pub fn follow_camera(target: (f32, f32), screen: (i32, i32), map: (i32, i32)) -> (f32, f32) {
+/// where the map is smaller than the screen. An axis on which the map wraps (`loops`, the map's
+/// "loop" setting) has no edge: the view is centered on `target` whatever the map's size.
+pub fn follow_camera(
+    target: (f32, f32),
+    screen: (i32, i32),
+    map: (i32, i32),
+    loops: (bool, bool),
+) -> (f32, f32) {
     #[allow(
         clippy::cast_precision_loss,
         clippy::as_conversions,
         reason = "pixel sizes round to `f32` on purpose, as the camera math is single precision"
     )]
-    let axis = |target: f32, screen: i32, map: i32| {
+    let axis = |target: f32, screen: i32, map: i32, wraps: bool| {
         let (screen, map) = (screen as f32, map as f32);
-        if map <= screen {
+        if wraps {
+            target - screen / 2.0
+        } else if map <= screen {
             -(screen - map) / 2.0
         } else {
             (target - screen / 2.0).clamp(0.0, map - screen)
         }
     };
     (
-        axis(target.0, screen.0, map.0),
-        axis(target.1, screen.1, map.1),
+        axis(target.0, screen.0, map.0, loops.0),
+        axis(target.1, screen.1, map.1, loops.1),
     )
 }
 
@@ -887,23 +895,31 @@ pub fn follow_camera(target: (f32, f32), screen: (i32, i32), map: (i32, i32)) ->
 /// that part is centered in it. Inferred from a game whose title zooms its screen-sized map to
 /// 300 %, whose native frame shows the clearing around the hero; not confirmed in `Game.exe`. At 100 %
 /// or less it is [`follow_camera`].
+///
+/// An axis on which the map wraps (`loops`) is never clamped, zoomed or not: the view is centered
+/// on `target` (`target - screen / 2`), as Game.exe's camera centering and hero follow skip the
+/// map-edge clamp on a looping axis.
 pub fn follow_camera_zoomed(
     target: (f32, f32),
     screen: (i32, i32),
     map: (i32, i32),
     center: (i32, i32),
     percent: i32,
+    loops: (bool, bool),
 ) -> (f32, f32) {
     if percent <= 100 {
-        return follow_camera(target, screen, map);
+        return follow_camera(target, screen, map, loops);
     }
     #[allow(
         clippy::cast_precision_loss,
         clippy::as_conversions,
         reason = "pixel sizes round to `f32` on purpose, as the camera math is single precision"
     )]
-    let axis = |target: f32, screen: i32, map: i32, center: i32| {
+    let axis = |target: f32, screen: i32, map: i32, center: i32, wraps: bool| {
         let (screen, map, center) = (screen as f32, map as f32, center as f32);
+        if wraps {
+            return target - screen / 2.0;
+        }
         let zoom = percent as f32 / 100.0;
         let low = -(center - center / zoom);
         let high = map - center - (screen - center) / zoom;
@@ -921,8 +937,8 @@ pub fn follow_camera_zoomed(
         }
     };
     (
-        axis(target.0, screen.0, map.0, center.0),
-        axis(target.1, screen.1, map.1, center.1),
+        axis(target.0, screen.0, map.0, center.0, loops.0),
+        axis(target.1, screen.1, map.1, center.1, loops.1),
     )
 }
 
@@ -1029,6 +1045,9 @@ crate::savestate::codec::persist_struct!(ScreenScroll {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    /// A map that wraps on neither axis.
+    const NO_LOOP: (bool, bool) = (false, false);
 
     fn scrolled(frames: usize, scroll: &mut ScreenScroll) -> Vec<(i32, i32)> {
         (0..frames)
@@ -1323,20 +1342,20 @@ mod tests {
     fn the_followed_camera_centers_small_maps_and_clamps_big_ones() {
         // A 640 x 480 map under a 320 x 240 screen.
         assert_eq!(
-            follow_camera((100.0, 100.0), (320, 240), (640, 480)),
+            follow_camera((100.0, 100.0), (320, 240), (640, 480), NO_LOOP),
             (0.0, 0.0)
         );
         assert_eq!(
-            follow_camera((320.0, 240.0), (320, 240), (640, 480)),
+            follow_camera((320.0, 240.0), (320, 240), (640, 480), NO_LOOP),
             (160.0, 120.0)
         );
         assert_eq!(
-            follow_camera((600.0, 470.0), (320, 240), (640, 480)),
+            follow_camera((600.0, 470.0), (320, 240), (640, 480), NO_LOOP),
             (320.0, 240.0)
         );
         // A map smaller than the screen sits in the middle of it.
         assert_eq!(
-            follow_camera((50.0, 50.0), (320, 240), (200, 100)),
+            follow_camera((50.0, 50.0), (320, 240), (200, 100), NO_LOOP),
             (-60.0, -70.0)
         );
     }
@@ -1346,11 +1365,25 @@ mod tests {
         // 300 % around the screen's middle on a map as big as the screen: the part kept is the
         // middle third, so the camera follows the hero (216, 152) unclamped.
         assert_eq!(
-            follow_camera_zoomed((216.0, 152.0), (1280, 720), (1280, 720), (640, 360), 300),
+            follow_camera_zoomed(
+                (216.0, 152.0),
+                (1280, 720),
+                (1280, 720),
+                (640, 360),
+                300,
+                NO_LOOP
+            ),
             (-424.0, -208.0)
         );
         // A hero near the corner stops where the kept part meets the map's edge.
-        let (x, y) = follow_camera_zoomed((0.0, 0.0), (1280, 720), (1280, 720), (640, 360), 300);
+        let (x, y) = follow_camera_zoomed(
+            (0.0, 0.0),
+            (1280, 720),
+            (1280, 720),
+            (640, 360),
+            300,
+            NO_LOOP,
+        );
         assert!((x + 426.666_66).abs() < 0.01 && (y + 240.0).abs() < 0.01);
     }
 
@@ -1358,10 +1391,23 @@ mod tests {
     fn a_zoomed_camera_stays_within_a_map_bigger_than_the_screen() {
         // 300 % on a 1200 px tall map with a 720 px screen: the hero at the bottom would put the
         // zoomed camera past `map - screen` (480); it stops there instead.
-        let (_, y) =
-            follow_camera_zoomed((0.0, 1200.0), (1280, 720), (1280, 1200), (640, 360), 300);
+        let (_, y) = follow_camera_zoomed(
+            (0.0, 1200.0),
+            (1280, 720),
+            (1280, 1200),
+            (640, 360),
+            300,
+            NO_LOOP,
+        );
         assert_eq!(y, 480.0);
-        let (_, y) = follow_camera_zoomed((0.0, 0.0), (1280, 720), (1280, 1200), (640, 360), 300);
+        let (_, y) = follow_camera_zoomed(
+            (0.0, 0.0),
+            (1280, 720),
+            (1280, 1200),
+            (640, 360),
+            300,
+            NO_LOOP,
+        );
         assert_eq!(y, 0.0);
     }
 
@@ -1369,8 +1415,15 @@ mod tests {
     fn the_zoomed_camera_is_the_plain_one_at_actual_size_and_zoomed_out() {
         for percent in [100, 50, 1] {
             assert_eq!(
-                follow_camera_zoomed((100.0, 100.0), (320, 240), (640, 480), (160, 120), percent),
-                follow_camera((100.0, 100.0), (320, 240), (640, 480)),
+                follow_camera_zoomed(
+                    (100.0, 100.0),
+                    (320, 240),
+                    (640, 480),
+                    (160, 120),
+                    percent,
+                    NO_LOOP
+                ),
+                follow_camera((100.0, 100.0), (320, 240), (640, 480), NO_LOOP),
             );
         }
     }
@@ -1378,9 +1431,65 @@ mod tests {
     #[test]
     fn a_map_smaller_than_the_zoomed_part_is_centered_in_it() {
         // 200 % around (160, 120) keeps x 80..240: a 100 px map sits in the middle of it.
-        let (x, _) = follow_camera_zoomed((50.0, 50.0), (320, 240), (100, 100), (160, 120), 200);
+        let (x, _) = follow_camera_zoomed(
+            (50.0, 50.0),
+            (320, 240),
+            (100, 100),
+            (160, 120),
+            200,
+            NO_LOOP,
+        );
         // The kept part's left edge is camera + 80, its middle camera + 160.
         assert_eq!(x + 160.0, 50.0);
+    }
+
+    #[test]
+    fn a_looping_axis_is_centered_on_the_target_unclamped() {
+        // An 84 x 56 map of 16 px tiles (1344 x 896) on a 1280 x 720 screen at 300 %: the hero
+        // near the top-left corner. A looping axis follows the hero past the map's edge; the
+        // other keeps its `[0, map - screen]` clamp.
+        let (screen, map, center) = ((1280, 720), (1344, 896), (640, 360));
+        let hero = (8.0, 8.0);
+        assert_eq!(
+            follow_camera_zoomed(hero, screen, map, center, 300, (true, true)),
+            (-632.0, -352.0)
+        );
+        assert_eq!(
+            follow_camera_zoomed(hero, screen, map, center, 300, (true, false)),
+            (-632.0, 0.0)
+        );
+        assert_eq!(
+            follow_camera_zoomed(hero, screen, map, center, 300, (false, true)),
+            (0.0, -352.0)
+        );
+        // Past the far corner too.
+        let far = (1340.0, 890.0);
+        assert_eq!(
+            follow_camera_zoomed(far, screen, map, center, 300, (true, true)),
+            (700.0, 530.0)
+        );
+        assert_eq!(
+            follow_camera_zoomed(far, screen, map, center, 300, NO_LOOP),
+            (64.0, 176.0)
+        );
+    }
+
+    #[test]
+    fn a_looping_axis_is_centered_at_actual_size_whatever_the_maps_size() {
+        // Unzoomed: a map bigger than the screen and one smaller, both looping.
+        assert_eq!(
+            follow_camera((10.0, 470.0), (320, 240), (640, 480), (true, true)),
+            (-150.0, 350.0)
+        );
+        assert_eq!(
+            follow_camera((50.0, 50.0), (320, 240), (200, 100), (true, true)),
+            (-110.0, -70.0)
+        );
+        // A looping x with a clamped y.
+        assert_eq!(
+            follow_camera((10.0, 470.0), (320, 240), (640, 480), (true, false)),
+            (-150.0, 240.0)
+        );
     }
 
     #[test]

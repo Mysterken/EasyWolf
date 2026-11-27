@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use wolf_core::AnomalyCounters;
-use wolf_core::actor::{ROUTE_SKIP, route};
+use wolf_core::actor::{ROUTE_SKIP, RouteTarget, route};
 use wolf_core::event::UNKNOWN_MAP_ID;
 use wolf_core::follower::FOLLOWER_COUNT;
 use wolf_core::interpreter::TRANSFER_TARGET_HERO;
@@ -44,14 +44,14 @@ use wolf_render::debug_overlay;
 use wolf_render::font_engine::DeferredGlyph;
 use wolf_render::screen_mask::{SceneMask, ScreenMask};
 use wolf_render::{
-    AudioLevels, AudioStatus, AudioTelemetry, BilinearCache, Camera2D, ChoiceFade, ChoiceLayout,
-    ChoiceLook, ChoicePlacement, Color, ContinueIconPlacement, ContinueIconState, ContinueLook,
-    CursorLook, CursorPulse, DiagnosticHud, EntryColors, FONT_SLOTS, Fog, FontEngine, FrameBuffer,
-    HudView, InlineImages, MessageOrigin, OverlayCanvas, Panorama, PerfStats, PhaseTimes,
-    PictureLayer, PictureOrder, PictureSlot, PictureStack, Preedit, RenderEntity, Scene,
-    SceneInsets, SceneTone, Shadow, SheetLayout, StreamProgress, TapRing, TextPictureCache,
-    Texture, TileMapView, ToneSplit, WindowSkin, WindowStyle, apply_rule_transition,
-    apply_screen_flash, apply_transition, choice_image_widths, event_entities_into,
+    AttachView, AttachedPictures, AudioLevels, AudioStatus, AudioTelemetry, BilinearCache,
+    Camera2D, ChoiceFade, ChoiceLayout, ChoiceLook, ChoicePlacement, Color, ContinueIconPlacement,
+    ContinueIconState, ContinueLook, CursorLook, CursorPulse, DiagnosticHud, EntryColors,
+    FONT_SLOTS, Fog, FontEngine, FrameBuffer, HudView, InlineImages, MessageOrigin, OverlayCanvas,
+    Panorama, PerfStats, PhaseTimes, PictureLayer, PictureOrder, PictureSlot, PictureStack,
+    Preedit, RenderEntity, Scene, SceneInsets, SceneTone, Shadow, SheetLayout, StreamProgress,
+    TapRing, TextPictureCache, Texture, TileMapView, ToneSplit, WindowSkin, WindowStyle,
+    apply_rule_transition, apply_screen_flash, apply_transition, choice_image_widths,
     message_window_rect, render_choice_cursor, render_choices_with_images, render_key_input_at,
     render_message, render_scene_stacked_toned, render_scene_with_toned,
 };
@@ -87,6 +87,7 @@ mod prepared;
 mod render;
 mod save_manager;
 mod savestate;
+mod scene_characters;
 mod sprites;
 #[cfg(test)]
 mod tests;
@@ -680,6 +681,12 @@ pub struct EngineHost {
     /// The list of the characters drawn, empty between frames, kept for its allocation
     /// ([`recycle`]).
     entity_scratch: Vec<RenderEntity<'static>>,
+    /// The character each entity of the scene draws, beside the entities
+    /// ([`EngineHost::collect_world_entities`]); empty between frames, kept for its allocation.
+    owner_scratch: Vec<RouteTarget>,
+    /// The pictures attached to the characters (command 290 type 52) placed for the frame being
+    /// drawn ([`EngineHost::place_attached_pictures`]).
+    attached_pictures: AttachedPictures,
     /// The logical frame and its copy that retro windows are drawn on and compared with, kept
     /// between frames for their allocations.
     retro_frames: (FrameBuffer, FrameBuffer),
@@ -1083,6 +1090,8 @@ impl EngineHost {
             image_dimensions: Rc::new(RefCell::new(HashMap::new())),
             metrics_base_font_size: Rc::new(Cell::new(0)),
             entity_scratch: Vec::new(),
+            owner_scratch: Vec::new(),
+            attached_pictures: AttachedPictures::default(),
             retro_frames: (FrameBuffer::default(), FrameBuffer::default()),
             deferred_glyphs: Vec::new(),
             picture_budget: PictureBudget::default(),

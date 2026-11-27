@@ -733,6 +733,7 @@ fn a_zoomed_in_map_is_followed_by_the_part_of_the_screen_the_zoom_keeps() {
         (size(host.map.width), size(host.map.height)),
         (160, 120),
         300,
+        (false, false),
     );
     assert_eq!((host.camera.x, host.camera.y), expected);
     // Back at actual size the plain clamp is back.
@@ -742,8 +743,48 @@ fn a_zoomed_in_map_is_followed_by_the_part_of_the_screen_the_zoom_keeps() {
         (x + tile / 2.0, y + tile / 2.0),
         (320, 240),
         (size(host.map.width), size(host.map.height)),
+        (false, false),
     );
     assert_eq!((host.camera.x, host.camera.y), plain);
+}
+
+#[test]
+fn a_looping_zoomed_in_map_follows_the_hero_past_its_edge() {
+    let mut host = host_with_a_parallel_event();
+    host.events.world.map_zoom.change(160, 120, 300, 0);
+    let tile = host.tile_size as f32;
+    let (x, y) = host.player.render_position(tile);
+    let target = (x + tile / 2.0, y + tile / 2.0);
+    let size = |tiles: u32| (tiles * host.tile_size) as i32;
+    let map = (size(host.map.width), size(host.map.height));
+    for loops in [(true, true), (true, false), (false, true), (false, false)] {
+        host.events.map_loop = loops;
+        host.follow_hero();
+        let expected = wolf_core::screen::follow_camera_zoomed(
+            target,
+            (320, 240),
+            map,
+            (160, 120),
+            300,
+            loops,
+        );
+        assert_eq!((host.camera.x, host.camera.y), expected, "{loops:?}");
+        // A looping axis is centered on the hero, whatever the map's edges.
+        if loops.0 {
+            assert_eq!(host.camera.x, target.0 - 160.0, "{loops:?}");
+        }
+        if loops.1 {
+            assert_eq!(host.camera.y, target.1 - 120.0, "{loops:?}");
+        }
+    }
+    // At actual size too.
+    host.events.world.map_zoom.change(160, 120, 100, 0);
+    host.events.map_loop = (true, true);
+    host.follow_hero();
+    assert_eq!(
+        (host.camera.x, host.camera.y),
+        (target.0 - 160.0, target.1 - 120.0)
+    );
 }
 #[test]
 fn render_composes_the_extended_frame_and_the_front_end_shows_it() {
@@ -5007,6 +5048,48 @@ fn a_loaded_game_gives_the_hero_the_opacity_it_was_saved_with() {
 }
 
 #[test]
+fn a_loaded_game_clears_the_effects_a_title_map_left_on_the_hero() {
+    let (mut host, vfs, blank) = streamed_host();
+    vfs.insert("MapData/Map007.mps", blank);
+    // The title map hid the hero with command 290 type 4 (an opacity offset of -255), and
+    // flashed her.
+    host.events
+        .hero
+        .effects
+        .apply(wolf_core::CharacterEffect::Opacity {
+            offset: -255,
+            frames: 0,
+        });
+    host.events
+        .hero
+        .effects
+        .apply(wolf_core::CharacterEffect::Flash {
+            color: [100, 0, 0],
+            frames: 30,
+        });
+    host.events.hero.effects.tick();
+    assert_eq!(host.events.hero.effects.opacity_offset(), -255);
+    assert!(host.events.hero.effects.flash_tint().is_some());
+    host.transfer_waiting(
+        7,
+        HalfPoint::of_tile(3, 4),
+        FollowUp::LoadedGame {
+            events: Vec::new(),
+            tiles: None,
+            direction: 2,
+            hero_opacity: Some(u8::MAX),
+            hero_move_speed: None,
+            followers: Vec::new(),
+        },
+    );
+    assert_eq!(
+        host.events.hero.effects,
+        wolf_core::CharacterEffects::default()
+    );
+    assert_eq!(host.events.hero.effects.opacity_offset(), 0);
+}
+
+#[test]
 fn a_load_of_the_map_already_shown_gives_its_events_back_their_pages() {
     let mut host = host_with_a_parallel_event();
     let opacity = |host: &EngineHost| {
@@ -5319,4 +5402,112 @@ fn the_trace_ring_records_while_on_and_leaves_a_foreign_sink_alone() {
     assert!(host.events.world.trace.shares(&foreign));
     host.set_trace_ring_enabled(false);
     assert!(host.events.world.trace.shares(&foreign));
+}
+
+/// A host whose `Picture/red.png` is one red pixel, showing it 4 x 4 as picture 5 at `(0, 0)`
+/// with its image loaded.
+fn host_with_red_picture() -> EngineHost {
+    use wolf_core::picture::{PictureAction, PictureChange, PictureCommand, PictureSource};
+    let mut files = MemoryFiles::new();
+    files.insert("Picture/red.png", RED_PNG.to_vec());
+    let mut game = AssetLoader::load_from(None);
+    game.files = Some(Arc::new(files));
+    let mut host = EngineHost::new(game);
+    host.picture_bilinear = false;
+    host.events.world.pictures.apply(PictureCommand {
+        ids: (5, 5),
+        delay: 0,
+        action: PictureAction::Show {
+            source: PictureSource::File("Picture/red.png".to_owned()),
+            change: PictureChange {
+                x: Some(0),
+                y: Some(0),
+                zoom_width: Some(400),
+                zoom_height: Some(400),
+                ..PictureChange::default()
+            },
+        },
+    });
+    host.step();
+    host.render();
+    host
+}
+
+fn attach_to_hero(host: &mut EngineHost, layer: i32, no_map_zoom: bool) {
+    use wolf_core::actor::RouteTarget;
+    use wolf_core::picture::{AttachOp, PictureAttach};
+    host.events.world.pictures.attachments_mut().apply(
+        RouteTarget::Hero,
+        PictureAttach {
+            picture: 5,
+            op: AttachOp::from_layer(layer),
+            no_map_zoom,
+        },
+    );
+}
+
+/// The hero's screen anchor in the frame drawn: the middle of its tile's bottom edge.
+fn hero_anchor(host: &EngineHost) -> (i32, i32) {
+    let tile = host.tile_size;
+    let (x, y) = host.player.render_position(tile as f32);
+    let (camera, _) = host.scene_cameras();
+    let (x, y) = camera.world_to_screen(x, y);
+    let tile = i32::try_from(tile).unwrap();
+    (x + tile / 2, y + tile)
+}
+
+fn is_red(host: &EngineHost, (x, y): (i32, i32)) -> bool {
+    let pixel = host
+        .framebuffer
+        .get_pixel(u32::try_from(x).unwrap(), u32::try_from(y).unwrap());
+    pixel.is_some_and(|p| p.r > 200 && p.g < 50 && p.b < 50)
+}
+
+#[test]
+fn a_picture_attached_to_the_hero_is_drawn_from_its_feet() {
+    let mut host = host_with_red_picture();
+    assert!(is_red(&host, (1, 1)), "shown at its own place");
+    attach_to_hero(&mut host, 2, false);
+    host.step();
+    host.render();
+    let (x, y) = hero_anchor(&host);
+    assert!(x > 8 && y > 8, "the hero stands away from the corner");
+    assert!(!is_red(&host, (1, 1)), "no longer at its own place");
+    assert!(is_red(&host, (x + 1, y + 1)));
+    assert!(is_red(&host, (x + 3, y + 3)));
+    assert!(!is_red(&host, (x + 5, y + 5)));
+    // In front of the hero (the character pass) it is still drawn there.
+    attach_to_hero(&mut host, 1, false);
+    host.step();
+    host.render();
+    assert!(is_red(&host, (x + 1, y + 1)));
+    // Taken off the hero: back at its own place.
+    attach_to_hero(&mut host, -99, false);
+    host.step();
+    host.render();
+    assert!(is_red(&host, (1, 1)));
+    assert!(!is_red(&host, (x + 1, y + 1)));
+}
+
+#[test]
+fn a_picture_attached_to_the_hero_scales_with_the_map_zoom_unless_told_not_to() {
+    let mut host = host_with_red_picture();
+    attach_to_hero(&mut host, 2, false);
+    let (x, y) = hero_anchor(&host);
+    // Centered 10 pixels up and left of the hero's feet.
+    let (cx, cy) = (x - 10, y - 10);
+    host.events.world.map_zoom.change(cx, cy, 200, 0);
+    host.step();
+    host.render();
+    // The zoomed camera may clamp elsewhere: the anchor is read again.
+    let (x, y) = hero_anchor(&host);
+    // The anchor moves with the zoom (`a + (a - c)`) and the picture doubles: 8 x 8.
+    let (px, py) = (x + (x - cx), y + (y - cy));
+    assert!(is_red(&host, (px + 1, py + 1)));
+    assert!(is_red(&host, (px + 6, py + 6)));
+    attach_to_hero(&mut host, 2, true);
+    host.step();
+    host.render();
+    assert!(is_red(&host, (px + 1, py + 1)));
+    assert!(!is_red(&host, (px + 6, py + 6)), "4 x 4 whatever the zoom");
 }

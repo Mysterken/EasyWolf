@@ -263,6 +263,7 @@ fn draw_both_masked(
         bilinear_cache: None,
         text_cache: None,
         mask,
+        attached: None,
     };
     let slots = [
         PictureSlot::BehindGround,
@@ -405,6 +406,7 @@ fn a_legacy_scene_with_its_inset_pictures_matches_the_cpu() {
         bilinear_cache: None,
         text_cache: None,
         mask: None,
+        attached: None,
     };
     let mut cpu = FrameBuffer::new(frame.0, frame.1);
     let mut behind = |dest: &mut FrameBuffer| layer.draw(dest, PictureSlot::BehindGround);
@@ -468,6 +470,7 @@ fn zoomed_scenes(
             bilinear_cache: None,
             text_cache: None,
             mask: None,
+            attached: None,
         };
         let mut cpu = FrameBuffer::new(frame.0, frame.1);
         if order == PictureOrder::AfterScene {

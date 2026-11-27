@@ -24,6 +24,8 @@ mod commands;
 use self::commands::*;
 mod info;
 pub use self::info::*;
+mod attachment;
+pub use self::attachment::*;
 
 /// Argument value meaning "keep the current value" ("Same" in the editor).
 pub const SAME: i32 = -1_000_000;
@@ -466,6 +468,9 @@ pub struct Pictures {
     /// Whether a picture shown now is scaled nearest
     /// ([`Self::set_next_picture_nearest`], system variable 123).
     next_picture_nearest: bool,
+    /// The pictures attached to characters (command 290 type 52): an erase takes a picture off
+    /// its character.
+    attachments: PictureAttachments,
 }
 
 /// A picture as a loaded Game.exe save puts it back: the settled state, at
@@ -755,6 +760,17 @@ impl Pictures {
         self.shown.get(&id)
     }
 
+    /// The pictures attached to characters (command 290 type 52).
+    pub fn attachments(&self) -> &PictureAttachments {
+        &self.attachments
+    }
+
+    /// The pictures attached to characters, to change: command 290 type 52, a map transfer, a
+    /// load. An erase takes a picture off its character by itself.
+    pub fn attachments_mut(&mut self) -> &mut PictureAttachments {
+        &mut self.attachments
+    }
+
     /// Clears the command 290 effects of every shown picture (target 3,
     /// type 0).
     pub fn reset_effects(&mut self) {
@@ -895,7 +911,15 @@ impl Pictures {
             command.delay = 0;
             self.apply_measured(command, metrics);
         }
-        self.shown.retain(|_, picture| !picture.tick(step));
+        let attachments = &mut self.attachments;
+        self.shown.retain(|&id, picture| {
+            let erased = picture.tick(step);
+            if erased {
+                // A timed Erase that ends takes the picture off its character.
+                attachments.forget(id);
+            }
+            !erased
+        });
         self.erased_in_tick.clear();
         self.erased_masks.clear();
     }
@@ -999,7 +1023,8 @@ crate::savestate::codec::persist_struct!(Pictures {
     hover_includes_far_edges,
     info_max_field,
     text_typewriter,
-    next_picture_nearest
+    next_picture_nearest,
+    attachments
 } skip {
     pending_masks,
     erased_masks

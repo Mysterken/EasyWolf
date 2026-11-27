@@ -3964,6 +3964,33 @@ fn the_screen_scroll_is_clamped_to_the_map() {
     assert_eq!(camera_after((false, false), (0, -80), (20, 15)).1, -80);
 }
 
+/// On a looping map the runner's camera (system variables 104 / 105) follows the hero past the
+/// map's edge on each looping axis, zoomed in or not, while the other axis keeps its clamp.
+#[test]
+fn the_followed_camera_is_not_clamped_on_a_looping_axis() {
+    let camera = |loops: (bool, bool), zoom: i32| {
+        let tiles = vec![0; 40 * 30];
+        let mut runner = runner_with(&[]);
+        runner.tile_size = 16;
+        runner.map_loop = loops;
+        runner.world.variables.system.insert(116, 320);
+        runner.world.variables.system.insert(117, 240);
+        runner.world.map_zoom.change(160, 120, zoom, 0);
+        let (big, tileset) = (map(40, 30, &[&tiles]), tileset(&[]));
+        let world = MapCollision::new(&big, &tileset);
+        // The hero's tile (1, 1) is centered at (24, 24).
+        let mut player = Player::new(1, 1);
+        runner.tick(&mut player, &held(None, false), &[], &world);
+        runner.world.map_info.camera
+    };
+    for zoom in [100, 300] {
+        assert_eq!(camera((false, false), zoom), (0, 0), "zoom {zoom}");
+        assert_eq!(camera((true, true), zoom), (-136, -96), "zoom {zoom}");
+        assert_eq!(camera((true, false), zoom), (-136, 0), "zoom {zoom}");
+        assert_eq!(camera((false, true), zoom), (0, -96), "zoom {zoom}");
+    }
+}
+
 /// The scroll keeps its own offset on the map too (not only the camera it is drawn at), so a
 /// return to the hero after a scroll far past the edge does not first walk back over the excess.
 #[test]
@@ -6012,4 +6039,28 @@ fn character_mask_requests_reach_followers_hero_this_event_and_map_events() {
         "event 8 ran the command (-1)"
     );
     assert!(runner.world.character_masks.is_empty());
+}
+
+#[test]
+fn a_map_load_takes_attached_pictures_off_the_events_but_not_the_party() {
+    use crate::picture::{AttachOp, PictureAttach};
+    let mut runner = EventRunner::new();
+    let attach = |picture| PictureAttach {
+        picture,
+        op: AttachOp::from_layer(0),
+        no_map_zoom: false,
+    };
+    let attachments = runner.world.pictures.attachments_mut();
+    attachments.apply(RouteTarget::Hero, attach(1));
+    attachments.apply(RouteTarget::Follower(2), attach(2));
+    attachments.apply(RouteTarget::Event(4), attach(3));
+    runner.reset_actors(&[]);
+    let left: Vec<i32> = runner
+        .world
+        .pictures
+        .attachments()
+        .iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(left, [1, 2]);
 }
