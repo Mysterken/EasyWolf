@@ -3,13 +3,14 @@
 use crate::camera::Camera2D;
 use crate::color::Color;
 use crate::entity::{
-    RenderEntity, draw_entity, draw_entity_zoomed, render_entities, visible_entities,
+    RenderEntity, draw_entity, draw_entity_zoomed, sort_by_depth, visible_entities,
 };
 use crate::fog::{Fog, render_fog};
 use crate::framebuffer::FrameBuffer;
 use crate::panorama::{Panorama, render_panorama, render_panorama_zoomed};
 use crate::picture::PictureSlot;
 use crate::scratch;
+use crate::screen_mask::{SceneMask, ScreenMask};
 use crate::tilemap::{StarFilter, TileMapView, render_layer_rows_zoomed, visible_tiles};
 use crate::tone::{SceneTone, apply_screen_tone, toned_texture};
 use crate::zoom::{ZoomedDraw, zoom_layer_filtered, zoom_stays_on_layer};
@@ -25,6 +26,9 @@ pub struct Scene<'a> {
     pub entities: &'a [RenderEntity<'a>],
     /// Drawn over the clear color, beneath every tile.
     pub panorama: Option<Panorama<'a>>,
+    /// The screen mask while it is active (command 290 target 3), for the map when its mask
+    /// flag is on and the characters whose [`RenderEntity::masked`] is set. `None` clips nothing.
+    pub mask: Option<SceneMask<'a>>,
     /// Drawn last, over every tile and character.
     pub fog: Option<Fog<'a>>,
 }
@@ -62,15 +66,18 @@ fn draw_layer(
     filter: StarFilter,
     zoom: Option<&ZoomedDraw>,
 ) {
-    render_layer_rows_zoomed(
-        framebuffer,
-        camera,
-        &scene.tilemap,
-        layer,
-        filter,
-        None,
-        zoom,
-    );
+    let (mask, map_masked) = scene_mask(scene);
+    ScreenMask::clip_one(mask, framebuffer, map_masked, |framebuffer| {
+        render_layer_rows_zoomed(
+            framebuffer,
+            camera,
+            &scene.tilemap,
+            layer,
+            filter,
+            None,
+            zoom,
+        );
+    });
 }
 
 /// Tile layer 0, but for its star tiles.
@@ -101,12 +108,27 @@ fn draw_above_ground(
             zoom,
         );
     }
-    render_entities(
-        framebuffer,
-        camera,
+    let (mask, _) = scene_mask(scene);
+    let visible = visible_entities(
         scene.entities,
-        scene.tilemap.texture,
+        camera,
+        (framebuffer.width, framebuffer.height),
         scene.tilemap.tile_size,
+    );
+    ScreenMask::clip_runs(
+        mask,
+        framebuffer,
+        sort_by_depth(visible, scene.tilemap.tile_size),
+        |entity| entity.masked,
+        |framebuffer, entity| {
+            draw_entity(
+                framebuffer,
+                camera,
+                entity,
+                scene.tilemap.texture,
+                scene.tilemap.tile_size,
+            );
+        },
     );
     for layer in 0..layers {
         draw_layer(
@@ -659,27 +681,39 @@ fn draw_characters_and_triangles(
     let tile_size = view.tile_size;
     let culling = zoom.map(|zoom| zoom.culling_camera(camera));
     let frame = (framebuffer.width, framebuffer.height);
+    let (mask, map_masked) = scene_mask(scene);
     characters_and_triangles(camera, scene, culling.as_ref(), frame, |step| match step {
         CharacterStep::TriangleRows(rows) => {
-            for layer in 0..view.map.layer_count as usize {
-                render_layer_rows_zoomed(
-                    framebuffer,
-                    camera,
-                    view,
-                    layer,
-                    StarFilter::TriangleChipsOnly,
-                    Some(rows.clone()),
-                    zoom,
-                );
-            }
+            ScreenMask::clip_one(mask, framebuffer, map_masked, |framebuffer| {
+                for layer in 0..view.map.layer_count as usize {
+                    render_layer_rows_zoomed(
+                        framebuffer,
+                        camera,
+                        view,
+                        layer,
+                        StarFilter::TriangleChipsOnly,
+                        Some(rows.clone()),
+                        zoom,
+                    );
+                }
+            });
         }
-        CharacterStep::Entity(entity) => match zoom {
-            Some(zoom) => {
-                draw_entity_zoomed(framebuffer, camera, entity, view.texture, tile_size, zoom);
-            }
-            None => draw_entity(framebuffer, camera, entity, view.texture, tile_size),
-        },
+        CharacterStep::Entity(entity) => {
+            ScreenMask::clip_one(mask, framebuffer, entity.masked, |framebuffer| match zoom {
+                Some(zoom) => {
+                    draw_entity_zoomed(framebuffer, camera, entity, view.texture, tile_size, zoom);
+                }
+                None => draw_entity(framebuffer, camera, entity, view.texture, tile_size),
+            });
+        }
     });
+}
+
+/// The scene's mask buffer, if any, and whether the map is clipped by it.
+pub(crate) fn scene_mask<'a>(scene: &Scene<'a>) -> (Option<&'a ScreenMask>, bool) {
+    scene.mask.map_or((None, false), |scene_mask| {
+        (Some(scene_mask.mask), scene_mask.map)
+    })
 }
 
 /// One step of [`characters_and_triangles`].
@@ -809,6 +843,7 @@ mod tests {
             },
             entities: &entities,
             panorama: None,
+            mask: None,
             fog: None,
         };
         let camera = Camera2D::new(2 * TILE, 2 * TILE);
@@ -852,6 +887,7 @@ mod tests {
             },
             entities: &entities,
             panorama: None,
+            mask: None,
             fog: Some(Fog {
                 texture: &mist,
                 shift: (0, 0),
@@ -968,6 +1004,7 @@ mod tests {
                 accum: (0.0, 0.0),
                 scroll_flag: 1,
             }),
+            mask: None,
             fog: None,
         };
         let mut fb = FrameBuffer::new(2 * TILE, TILE);
@@ -1001,6 +1038,7 @@ mod tests {
             },
             entities: &entities,
             panorama: None,
+            mask: None,
             fog: None,
         };
         let mut fb = FrameBuffer::new(TILE, TILE);
@@ -1046,6 +1084,7 @@ mod tests {
             },
             entities: &entities,
             panorama: None,
+            mask: None,
             fog: None,
         };
         let mut fb = FrameBuffer::new(3 * TILE, 2 * TILE);
@@ -1090,6 +1129,7 @@ mod tests {
             },
             entities: &entities,
             panorama: None,
+            mask: None,
             fog: None,
         };
         let mut fb = FrameBuffer::new(2 * TILE, 2 * TILE);
@@ -1237,6 +1277,7 @@ mod tests {
             },
             entities: &[],
             panorama: None,
+            mask: None,
             fog: None,
         };
         let (_, seen) = stacked(&scene, (2 * TILE, 2 * TILE), None, (0, 0));
@@ -1288,6 +1329,7 @@ mod tests {
             },
             entities: &[],
             panorama: None,
+            mask: None,
             fog: None,
         };
         let camera = Camera2D::new(2 * TILE, 2 * TILE);
@@ -1405,6 +1447,7 @@ mod tests {
                 accum: (0.0, 0.0),
                 scroll_flag: 0,
             }),
+            mask: None,
             fog: None,
         };
         let (_, seen) = stacked(&scene, (TILE, TILE), None, (1, 1));
@@ -1441,6 +1484,7 @@ mod tests {
             },
             entities: &entities,
             panorama: None,
+            mask: None,
             fog: None,
         };
         stacked(&scene, (TILE, 3 * TILE), None, (0, 0)).0
@@ -1498,6 +1542,7 @@ mod tests {
             },
             entities: &entities,
             panorama: None,
+            mask: None,
             fog: None,
         };
         let mut fb = FrameBuffer::new(TILE, 3 * TILE);
@@ -1553,6 +1598,7 @@ mod tests {
             },
             entities: &entities,
             panorama: None,
+            mask: None,
             fog: None,
         };
         let (fb, _) = stacked(&scene, (TILE, 3 * TILE), None, (0, 0));
@@ -1578,6 +1624,7 @@ mod tests {
             },
             entities: &[],
             panorama: None,
+            mask: None,
             fog: None,
         };
         let camera = Camera2D::new(2 * TILE, TILE);
@@ -1693,6 +1740,7 @@ mod tests {
                 },
                 entities: $entities,
                 panorama: $panorama,
+                mask: None,
                 fog: $fog,
             }
         };
@@ -2069,6 +2117,7 @@ mod tests {
             },
             entities: &[],
             panorama: None,
+            mask: None,
             fog: None,
         };
         let camera = Camera2D::new(8, 8);

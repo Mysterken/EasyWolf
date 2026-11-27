@@ -178,6 +178,15 @@ Visual screen state changes are evaluated in `transition.rs` and `tone.rs`:
   $$C_{\text{final}} = \frac{C_{\text{src}} \times (255 + \text{offset})}{255}$$ clamped to $[0, 255]$.
 - **Screen Flashes:** Multi-tick additive screen flashes with independent decay rates.
 
+## Screen Mask (Command 290 Target 3)
+
+Command 290 with target 3 drives a screen mask: `wolf_core::screen_mask::MaskState` records the fills (types 3 / 4) and image writes (types 5 / 6) since the last reset (type 0), and the mask flags live on each `Picture` (types 1 / 2), on each `EventActor` (types 7 / 8, the hero, the followers and map events) and on the map (types 9 / 10).
+
+- `wolf_render::screen_mask::ScreenMask::rasterize` replays the writes into a screen-sized buffer, one byte per pixel (`0` shown, `0xFF` hidden). A type 5 write shows under the image's dark opaque pixels (`(r + g + b) / 3 < 128`); a type 6 write hides under its bright ones. A centered write is offset by half the image's size. The host keeps the buffer and rebuilds it only when the writes or the screen size change.
+- A flagged draw, or a run of them in painter order, is clipped like this: the target is copied before the draw, and the copy's pixels are put back wherever the mask hides. That works whatever the blend mode. On the CPU this is `ScreenMask::clip_runs`. On the GPU, `GpuMaskRun` emits `Effect::Capture` and then an `Effect::RuleTransition` with a hard border (`MASK_RULE_ALPHA`), so both paths clip the same pixels. The mask is stretched over the target the way a rule image is (so it scales with the UI scale).
+- `PictureLayer::mask` clips pictures. `Scene::mask` (a `SceneMask`) clips characters whose `RenderEntity::masked` is set, and clips the map's tile layers when the map flag is on. The host passes no scene mask under a map zoom-in, whose passes draw into separate layers.
+- Savestates hold the mask state in an optional `MASKS` section, so states written before it existed load with every flag off.
+
 ## Diagnostic HUD & Developer Telemetry
 
 An embedded telemetry HUD (`diagnostic_hud/`) renders in-engine developer overlays:

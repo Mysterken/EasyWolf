@@ -931,3 +931,84 @@ fn non_picture_updates_and_command_240_run_on() {
     assert_eq!(skipped_running(&mut world, &commands), []);
     assert_eq!(v(&world, 0), 1);
 }
+
+/// Command 290 target 3 (`header & 0x0F == 3`, type `(header >> 4) & 0xFF`): the screen mask.
+#[test]
+fn screen_mask_commands_set_pictures_mask_ops_characters_and_map() {
+    let show = |id| picture(&[0, id, 0, 1, 1, 1, 255, 0, 0, 100, 0], "A.png");
+    let mut world = EventWorld::default();
+    world.variables.set_int(SCOPE, 2_000_000, 30);
+    world.variables.set_int(SCOPE, 2_000_001, 250);
+    let mut write = command(290, &[0x53, 0, 0, 0, 2_000_000, 2_000_001, 1]);
+    write.str_args = vec![WolfString::new("Picture/Mask.png")];
+    let mut hide = command(290, &[0x63, 0, 0, 0, -20_000, 5, 0]);
+    hide.str_args = vec![WolfString::new("M2.png")];
+    let commands = [
+        show(10),
+        show(20),
+        show(30),
+        // Type 1 on `int_args[2..=3]` 30..=10, the range swapped: 10, 20 and 30.
+        command(290, &[0x13, 0, 30, 10]),
+        // Type 2 on 20 only.
+        command(290, &[0x23, 0, 20, 20]),
+        // Type 4 (fill hide), then a centered type 5 from variables, then type 6.
+        command(290, &[0x43]),
+        write,
+        hide,
+        // Type 7 on the hero and this event (`-2..=-1`), type 8 on the map events 0..=3.
+        command(290, &[0x73, 0, -1, -2]),
+        command(290, &[0x83, 0, 0, 3]),
+        // Type 9 then 10, then 9 again.
+        command(290, &[0x93]),
+        command(290, &[0xA3]),
+        command(290, &[0x93]),
+        // Unknown types are accepted.
+        command(290, &[0xF3]),
+    ];
+    assert_eq!(skipped_running(&mut world, &commands), []);
+    let masked = |world: &EventWorld, id| world.pictures.get(id).is_some_and(|p| p.mask_enabled);
+    assert!(masked(&world, 10) && !masked(&world, 20) && masked(&world, 30));
+    assert!(world.mask.active && world.mask.map_mask);
+    assert_eq!(
+        world.mask.ops,
+        [
+            screen_mask::MaskOp::FillHide,
+            screen_mask::MaskOp::Write {
+                file: "Picture/Mask.png".into(),
+                x: 30,
+                y: 250,
+                center: true,
+                hide: false,
+            },
+            screen_mask::MaskOp::Write {
+                file: "M2.png".into(),
+                x: -9998,
+                y: 5,
+                center: false,
+                hide: true,
+            },
+        ]
+    );
+    let this = i32::try_from(SCOPE.event_id).ok();
+    assert_eq!(
+        world.character_masks,
+        [
+            screen_mask::CharacterMaskRequest {
+                lo: -2,
+                hi: -1,
+                this_event: this,
+                on: true,
+            },
+            screen_mask::CharacterMaskRequest {
+                lo: 0,
+                hi: 3,
+                this_event: this,
+                on: false,
+            },
+        ]
+    );
+    // Type 0: every picture's flag off, the writes forgotten, the mask still active.
+    let world = run_to_end(&[command(290, &[0x03])], world);
+    assert!(!masked(&world, 10) && !masked(&world, 30));
+    assert!(world.mask.active && world.mask.ops.is_empty());
+}

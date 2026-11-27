@@ -43,12 +43,15 @@ impl Pictures {
         if matches!(command.action, PictureAction::Show { .. }) {
             let (lo, hi) = id_range(command.ids);
             for id in show_range(lo, hi) {
-                if !self.shown.contains_key(&id) {
-                    let inherited = self.erased_in_tick.get(&id).copied();
-                    self.pending_effects
-                        .entry(id)
-                        .or_insert_with(|| inherited.unwrap_or((PictureEffects::default(), 0)));
+                if self.shown.contains_key(&id) || self.pending_effects.contains_key(&id) {
+                    continue;
                 }
+                let inherited = self.erased_in_tick.get(&id).copied();
+                if inherited.is_some() && self.erased_masks.contains(&id) {
+                    self.pending_masks.insert(id);
+                }
+                self.pending_effects
+                    .insert(id, inherited.unwrap_or((PictureEffects::default(), 0)));
             }
         }
         self.pending.push((command.delay, command));
@@ -106,6 +109,11 @@ impl Pictures {
         if self.keep_erased_effects {
             self.erased_in_tick
                 .insert(id, (picture.effects, picture.z_order));
+            if picture.mask_enabled {
+                self.erased_masks.insert(id);
+            } else {
+                self.erased_masks.remove(&id);
+            }
         } else {
             picture.effects = PictureEffects::default();
             picture.z_order = 0;
@@ -160,6 +168,8 @@ impl Pictures {
                         .contains(id)
             })
         });
+        let waiting = &self.pending_effects;
+        self.pending_masks.retain(|id| waiting.contains_key(id));
     }
 
     /// Shows picture `id`. A picture already shown under that ID changes
@@ -194,11 +204,16 @@ impl Pictures {
         // its pictures out, saves, and shows them again a few frames later, inside the fade. It
         // keeps its effects, drawing order and age, as a show over a shown picture does.
         let waiting = self.pending_effects.remove(&id);
+        let waiting_mask = self.pending_masks.remove(&id);
         let revived = self
             .shown
             .get(&id)
             .filter(|picture| picture.erasing)
             .map(|picture| (picture.effects, picture.z_order, picture.shown_at));
+        let revived_mask = self
+            .shown
+            .get(&id)
+            .is_some_and(|picture| picture.erasing && picture.mask_enabled);
         if revived.is_some() {
             self.shown.remove(&id);
         }
@@ -214,6 +229,14 @@ impl Pictures {
                 picture
             }
             None => {
+                let erased_mask = self.erased_masks.remove(&id);
+                let mask_enabled = if revived.is_some() {
+                    revived_mask
+                } else if waiting.is_some() {
+                    waiting_mask
+                } else {
+                    erased_mask && self.erased_in_tick.contains_key(&id)
+                };
                 let (effects, z_order) = revived.map_or_else(
                     || {
                         let erased = self.erased_in_tick.remove(&id);
@@ -236,6 +259,7 @@ impl Pictures {
                     effects,
                     z_order,
                     duration: 0,
+                    mask_enabled,
                     motion: None,
                     erasing: false,
                     typing: None,

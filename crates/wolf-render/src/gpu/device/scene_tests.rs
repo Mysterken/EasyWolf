@@ -57,6 +57,7 @@ fn entity<'a>(sheet: &'a Texture, (x, y): (f32, f32)) -> RenderEntity<'a> {
         idle: true,
         walk_animation: true,
         bush: false,
+        masked: false,
         above_characters: false,
     }
 }
@@ -138,6 +139,7 @@ pub(super) fn scene<'a>(assets: &'a Assets, entities: &'a [RenderEntity<'a>]) ->
             accum: (7.0, -3.0),
             scroll_flag: 2,
         }),
+        mask: None,
         fog: Some(Fog {
             texture: &assets.fog,
             shift: (5, -9),
@@ -333,6 +335,7 @@ fn draw_both(
         bilinear,
         bilinear_cache: None,
         text_cache: None,
+        mask: None,
     };
     let mut cpu = FrameBuffer::new(FRAME.0, FRAME.1);
     cpu.clear(CLEAR);
@@ -424,6 +427,7 @@ fn a_stacked_scene_with_pictures_between_its_passes_matches_the_cpu() {
         bilinear: false,
         bilinear_cache: None,
         text_cache: None,
+        mask: None,
     };
     let mut cpu = FrameBuffer::new(FRAME.0, FRAME.1);
     let mut draw = |frame: &mut FrameBuffer, slot: PictureSlot| layer.draw(frame, slot);

@@ -409,6 +409,7 @@ impl EngineHost {
     /// frozen frame of a running transition, over all of it.
     pub fn render(&mut self) {
         let watch = Stopwatch::start();
+        self.sync_screen_mask();
         self.phase_work.scene_prep_us = 0;
         self.phase_work.ui_us = 0;
         if !self.render_on_gpu() {
@@ -461,6 +462,88 @@ impl EngineHost {
         self.frame_generation
     }
 
+    /// Brings the rasterized screen mask up to date with the mask's writes (command 290 target
+    /// 3), loading the images they read; dropped while the mask is inactive.
+    pub(super) fn sync_screen_mask(&mut self) {
+        let mask = &self.events.world.mask;
+        if !mask.active {
+            self.screen_mask = None;
+            return;
+        }
+        let size = self.resolution();
+        if self
+            .screen_mask
+            .as_ref()
+            .is_some_and(|(ops, at, _)| *ops == mask.ops && *at == size)
+        {
+            return;
+        }
+        let ops = mask.ops.clone();
+        self.load_mask_textures(&ops);
+        let textures = &self.mask_textures;
+        let image = |file: &str| textures.get(file).and_then(Option::as_ref);
+        let rasterized = ScreenMask::rasterize(size, &ops, &image);
+        // An image still downloading: rasterized again next frame (no write is empty).
+        let settled = ops.iter().all(|op| match op {
+            MaskOp::Write { file, .. } => textures.contains_key(file),
+            _ => true,
+        });
+        let key = if settled { ops } else { Vec::new() };
+        self.screen_mask = Some((key, size, rasterized));
+    }
+
+    /// Loads the images of the mask writes `ops` not loaded yet.
+    fn load_mask_textures(&mut self, ops: &[MaskOp]) {
+        let Some(files) = self.files.as_deref() else {
+            return;
+        };
+        let mut wanted = HashSet::new();
+        let requests: Vec<_> = ops
+            .iter()
+            .filter_map(|op| match op {
+                MaskOp::Write { file, .. } => Some(file.as_str()),
+                _ => None,
+            })
+            .filter(|file| !self.mask_textures.contains_key(*file) && wanted.insert(*file))
+            .map(|file| (file.to_owned(), vec![data_path(file)]))
+            .collect();
+        let mut missing = Vec::new();
+        for (file, texture) in load_textures(files, requests) {
+            if texture.is_none() {
+                if files.is_pending(&data_path(&file)) {
+                    // Still downloading: asked for again next frame.
+                    continue;
+                }
+                missing.push(file.clone());
+            }
+            self.mask_textures.insert(file, texture);
+        }
+        for file in missing {
+            self.record_fault(
+                FaultCategory::MissingPicture,
+                format!("mask image {file:?} not found"),
+            );
+        }
+    }
+
+    /// The screen mask the pictures are clipped by: `None` while it is inactive.
+    pub(super) fn picture_mask(&self) -> Option<&ScreenMask> {
+        cached_mask(&self.screen_mask, self.events.world.mask.active)
+    }
+
+    /// The screen mask the map scene is clipped by. None under a map zoom-in either: its passes
+    /// draw into layers of their own, which the mask does not reach (not confirmed).
+    pub(super) fn scene_mask(&self) -> Option<SceneMask<'_>> {
+        let zoom = &self.events.world.map_zoom;
+        if zoom.percent() > 100 {
+            return None;
+        }
+        self.picture_mask().map(|mask| SceneMask {
+            mask,
+            map: self.events.world.mask.map_mask,
+        })
+    }
+
     /// The pictures drawn after the windows ([`PictureSlot::AfterWindows`]).
     pub(super) fn render_late_pictures(&mut self) {
         // Both orders draw them, after the windows: the loading screen and
@@ -487,6 +570,7 @@ impl EngineHost {
             bilinear: self.picture_bilinear,
             bilinear_cache: Some(&self.bilinear_cache),
             text_cache: Some(&self.text_cache),
+            mask: cached_mask(&self.screen_mask, self.events.world.mask.active),
         }
         .draw(shown, PictureSlot::AfterWindows);
     }
@@ -635,6 +719,7 @@ impl EngineHost {
                     accum: self.panorama_accum,
                     scroll_flag: spec.scroll_flag,
                 }),
+            mask: self.scene_mask(),
             fog: self
                 .fog_texture
                 .as_ref()
@@ -667,6 +752,7 @@ impl EngineHost {
             bilinear: self.picture_bilinear,
             bilinear_cache: Some(&self.bilinear_cache),
             text_cache: Some(&self.text_cache),
+            mask: cached_mask(&self.screen_mask, self.events.world.mask.active),
         }
     }
 
@@ -766,6 +852,7 @@ impl EngineHost {
             bilinear: self.picture_bilinear,
             bilinear_cache: Some(&self.bilinear_cache),
             text_cache: Some(&self.text_cache),
+            mask: cached_mask(&self.screen_mask, self.events.world.mask.active),
         };
         let shown = if scale > 1 {
             &mut self.presentation
@@ -1126,10 +1213,9 @@ fn push_party<'a>(
             let Some(texture) = textures[slot].as_ref() else {
                 continue;
             };
-            let opacity = party
-                .events
-                .follower_actor(slot)
-                .map_or(hero.opacity, |actor| actor.opacity);
+            let actor = party.events.follower_actor(slot);
+            let opacity = actor.map_or(hero.opacity, |actor| actor.opacity);
+            let masked = actor.is_some_and(|actor| actor.mask_enabled);
             if opacity == 0 {
                 continue;
             }
@@ -1139,6 +1225,7 @@ fn push_party<'a>(
                     .with_diagonal_sprites(diagonal_sprites)
                     .with_pattern_count(pattern_count)
                     .with_layout(layouts[slot])
+                    .with_masked(masked)
                     .with_lift_and_shadow(0, shadow_of(0)),
             );
         }
@@ -1154,6 +1241,7 @@ fn push_party<'a>(
                 .with_pattern_count(pattern_count)
                 .with_layout(party.leader_layout)
                 .with_effects(&hero.effects)
+                .with_masked(hero.mask_enabled)
                 .with_lift_and_shadow(hero.lift(tile_size), shadow_of(hero.height)),
         );
     }
@@ -1268,6 +1356,7 @@ pub(super) fn draw_extended_scene(
         panorama: scene
             .panorama
             .map(|panorama| panorama.for_wider_view(camera, wide, inset)),
+        mask: scene.mask,
         fog: scene.fog.map(|fog| fog.inset_by(inset)),
         ..*scene
     };
@@ -1313,6 +1402,14 @@ pub(super) fn draw_extended_scene(
 /// characters drawn borrows the frame's textures, and is kept between frames emptied. (Collecting
 /// an emptied vector's iterator into a vector of a type of the same size and alignment reuses its
 /// allocation.)
+/// The rasterized mask of [`EngineHost::sync_screen_mask`] while the mask is `active`.
+fn cached_mask(
+    cached: &Option<(Vec<MaskOp>, (u32, u32), ScreenMask)>,
+    active: bool,
+) -> Option<&ScreenMask> {
+    cached.as_ref().filter(|_| active).map(|(_, _, mask)| mask)
+}
+
 pub(super) fn recycle<T, U>(mut items: Vec<T>) -> Vec<U> {
     items.clear();
     items.into_iter().filter_map(|_| None).collect()

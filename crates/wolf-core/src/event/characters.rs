@@ -243,6 +243,29 @@ impl EventRunner {
                 actor.effects.apply(request.effect);
             }
         }
+        self.apply_character_masks(events);
+    }
+
+    /// Sets the mask flags command 290 target 3 types 7 / 8 gave characters: the followers
+    /// (`-3` the first, down to `-7`), the hero (`-2`), the event that ran the command (`-1`) and
+    /// the map events by ID.
+    fn apply_character_masks(&mut self, events: &[WolfMapEvent]) {
+        for request in std::mem::take(&mut self.world.character_masks) {
+            for (k, follower) in self.follower_actors.iter_mut().enumerate() {
+                let id = i32::try_from(k).map_or(i32::MIN, |k| (-3_i32).saturating_sub(k));
+                if request.covers(id) {
+                    follower.mask_enabled = request.on;
+                }
+            }
+            if request.covers(-2) {
+                self.hero.mask_enabled = request.on;
+            }
+            for (event, actor) in events.iter().zip(self.actors.iter_mut()) {
+                if i32::try_from(event.id).is_ok_and(|id| request.covers(id)) {
+                    actor.mask_enabled = request.on;
+                }
+            }
+        }
     }
 }
 

@@ -72,6 +72,22 @@ impl EventRunner {
             walk_key.save(w);
             world_state::save_audio_input(world, w);
         });
+        w.section(tags::MASKS, |w| {
+            world.mask.save(w);
+            world.character_masks.save(w);
+            world.pictures.mask_flags().save(w);
+            hero.mask_enabled.save(w);
+            follower_actors
+                .iter()
+                .map(|actor| actor.mask_enabled)
+                .collect::<Vec<_>>()
+                .save(w);
+            actors
+                .iter()
+                .map(|actor| actor.mask_enabled)
+                .collect::<Vec<_>>()
+                .save(w);
+        });
     }
 
     /// Reads the core's sections of `file` into the runner and `player`; `events` are the
@@ -101,6 +117,12 @@ impl EventRunner {
         read_section(file.required(tags::AUDIO_INPUT)?, None, |r| {
             self.load_audio_input(r)
         })?;
+        if let Some(body) = file.section(tags::MASKS) {
+            read_section(body, None, |r| self.load_masks(r))?;
+        } else {
+            self.world.mask = crate::screen_mask::MaskState::default();
+            self.world.character_masks.clear();
+        }
         if self.actors.len() != events.len() {
             return Err(StateError::Corrupt(
                 "the map's events differ from the state's",
@@ -138,6 +160,24 @@ impl EventRunner {
         self.parallel_events = r.load()?;
         self.parallel_events.rebind_shared_commands();
         world_state::load_queues(&mut self.world, r)
+    }
+
+    /// Reads the masks section: every flag it does not name stays off.
+    fn load_masks(&mut self, r: &mut Reader<'_>) -> Result<(), StateError> {
+        self.world.mask = r.load()?;
+        self.world.character_masks = r.load()?;
+        let flags: [Vec<i32>; 3] = r.load()?;
+        self.world.pictures.restore_mask_flags(flags);
+        self.hero.mask_enabled = r.load()?;
+        let followers: Vec<bool> = r.load()?;
+        for (actor, on) in self.follower_actors.iter_mut().zip(followers) {
+            actor.mask_enabled = on;
+        }
+        let actors: Vec<bool> = r.load()?;
+        for (actor, on) in self.actors.iter_mut().zip(actors) {
+            actor.mask_enabled = on;
+        }
+        Ok(())
     }
 
     fn load_audio_input(&mut self, r: &mut Reader<'_>) -> Result<(), StateError> {

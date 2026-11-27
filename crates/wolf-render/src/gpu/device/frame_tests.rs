@@ -236,6 +236,17 @@ fn draw_both_baked(
     bakes: &mut PictureBakes,
     images: &InlineImages,
 ) -> (FrameBuffer, FrameBuffer) {
+    draw_both_masked(gpu, pictures, bakes, images, None)
+}
+
+/// [`draw_both_baked`] with the screen mask `mask` clipping the masked pictures.
+fn draw_both_masked(
+    gpu: &mut GpuRenderer,
+    pictures: &Pictures,
+    bakes: &mut PictureBakes,
+    images: &InlineImages,
+    mask: Option<&crate::screen_mask::ScreenMask>,
+) -> (FrameBuffer, FrameBuffer) {
     let fonts = bitmap_fonts();
     let textures = picture_textures();
     let background = patterned(FRAME.0, FRAME.1, 3);
@@ -251,6 +262,7 @@ fn draw_both_baked(
         bilinear: false,
         bilinear_cache: None,
         text_cache: None,
+        mask,
     };
     let slots = [
         PictureSlot::BehindGround,
@@ -392,6 +404,7 @@ fn a_legacy_scene_with_its_inset_pictures_matches_the_cpu() {
         bilinear: false,
         bilinear_cache: None,
         text_cache: None,
+        mask: None,
     };
     let mut cpu = FrameBuffer::new(frame.0, frame.1);
     let mut behind = |dest: &mut FrameBuffer| layer.draw(dest, PictureSlot::BehindGround);
@@ -454,6 +467,7 @@ fn zoomed_scenes(
             bilinear: false,
             bilinear_cache: None,
             text_cache: None,
+            mask: None,
         };
         let mut cpu = FrameBuffer::new(frame.0, frame.1);
         if order == PictureOrder::AfterScene {
@@ -536,4 +550,26 @@ fn no_layer_zoom_without_a_zoom_in() {
             bilinear: true
         })
     );
+}
+
+#[test]
+fn masked_pictures_are_clipped_alike_on_the_gpu_and_the_cpu() {
+    let Some(mut gpu) = renderer() else { return };
+    let mut bakes = PictureBakes::new();
+    let mut pictures = mixed_pictures();
+    // Every other picture masked: runs open and close between them.
+    let ids: Vec<i32> = pictures.iter().map(|(id, _)| id).collect();
+    for id in ids.iter().step_by(2) {
+        pictures.set_mask_range(*id, *id, true);
+    }
+    // Hidden: a checkerboard of 8 x 8 blocks.
+    let bytes = (0..FRAME.1)
+        .flat_map(|y| (0..FRAME.0).map(move |x| if (x / 8 + y / 8) % 2 == 0 { 0 } else { 0xFF }))
+        .collect();
+    let mask = crate::screen_mask::ScreenMask::from_bytes(FRAME, bytes);
+    let images = InlineImages::new();
+    let (on_gpu, on_cpu) = draw_both_masked(&mut gpu, &pictures, &mut bakes, &images, Some(&mask));
+    assert_close(&on_gpu, &on_cpu, 3);
+    let (unmasked, _) = draw_both_baked(&mut gpu, &pictures, &mut bakes, &images);
+    assert_ne!(unmasked.pixels, on_cpu.pixels, "the mask hides something");
 }

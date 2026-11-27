@@ -34,6 +34,7 @@ fn sheet_entity(texture: &Texture, tile_y: f32) -> RenderEntity<'_> {
         idle: true,
         walk_animation: true,
         bush: false,
+        masked: false,
         above_characters: false,
     }
 }
@@ -69,6 +70,7 @@ fn same_row_keeps_list_order() {
 fn above_characters_come_last_on_their_row_only() {
     let sheet = solid_sheet(Color::RED);
     let above = |y| RenderEntity {
+        masked: false,
         above_characters: true,
         ..sheet_entity(&sheet, y)
     };
@@ -546,6 +548,7 @@ fn sheet_at<'a>(texture: &'a Texture, shadow: &'a Texture, height: i32) -> Rende
         idle: true,
         walk_animation: true,
         bush: false,
+        masked: false,
         above_characters: false,
     }
 }

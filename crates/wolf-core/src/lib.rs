@@ -119,6 +119,7 @@ mod save_pictures;
 pub mod savestate;
 pub mod scene_manifest;
 pub mod screen;
+pub mod screen_mask;
 pub mod screen_position;
 pub mod string_command;
 pub mod system_info;

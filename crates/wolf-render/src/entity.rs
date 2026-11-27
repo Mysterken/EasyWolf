@@ -92,6 +92,9 @@ pub struct RenderEntity<'a> {
     /// ordinary events first, then the followers, the hero and, in a last
     /// loop, the events with the option.
     pub above_characters: bool,
+    /// Clipped by the screen mask while it is active (command 290 target 3 types 7 / 8,
+    /// [`EventActor::mask_enabled`]).
+    pub masked: bool,
 }
 
 impl<'a> RenderEntity<'a> {
@@ -116,6 +119,7 @@ impl<'a> RenderEntity<'a> {
             idle: player.is_idle(),
             walk_animation: player.walk_animation,
             bush: false,
+            masked: false,
             above_characters: false,
         }
     }
@@ -141,6 +145,7 @@ impl<'a> RenderEntity<'a> {
             idle: !follower.is_moving,
             walk_animation: true,
             bush: false,
+            masked: false,
             above_characters: false,
         }
     }
@@ -194,6 +199,12 @@ impl<'a> RenderEntity<'a> {
     #[must_use]
     pub fn with_layout(self, layout: SheetLayout) -> Self {
         Self { layout, ..self }
+    }
+
+    /// This entity clipped by the screen mask or not ([`Self::masked`]).
+    #[must_use]
+    pub fn with_masked(self, masked: bool) -> Self {
+        Self { masked, ..self }
     }
 
     /// This entity standing on a square tile or not ([`Self::bush`]).
@@ -342,6 +353,7 @@ impl<'a> RenderEntity<'a> {
             idle: actor.is_none_or(|actor| actor.body.is_idle()),
             walk_animation: true,
             bush: false,
+            masked: actor.is_some_and(|actor| actor.mask_enabled),
             above_characters: actor.map_or_else(
                 || page.has_option(page_options::ABOVE_CHARACTERS),
                 |actor| actor.has_option(page_options::ABOVE_CHARACTERS),

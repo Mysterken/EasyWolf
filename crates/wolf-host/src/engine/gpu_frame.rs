@@ -570,6 +570,7 @@ impl EngineHost {
             panorama: scene
                 .panorama
                 .map(|panorama| panorama.for_wider_view(shaken, wide, *inset)),
+            mask: scene.mask,
             fog: scene.fog.map(|fog| fog.inset_by(*inset)),
             ..*scene
         };

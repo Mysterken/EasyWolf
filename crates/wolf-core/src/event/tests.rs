@@ -5968,3 +5968,48 @@ fn a_rearmed_option_off_route_keeps_the_keyboard_walk_cycle_going() {
     }
     assert!(cycled, "the walk cycle never advanced (peak {peak})");
 }
+
+#[test]
+fn character_mask_requests_reach_followers_hero_this_event_and_map_events() {
+    use crate::screen_mask::CharacterMaskRequest;
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let events = [
+        visible(test_event(3, 2, 2, TRIGGER_ACTION_KEY, Vec::new())),
+        visible(test_event(8, 5, 2, TRIGGER_ACTION_KEY, Vec::new())),
+    ];
+    let mut runner = EventRunner::new();
+    let mut player = Player::new(4, 4);
+    runner.tick(&mut player, &held(None, false), &events, &world);
+    // Type 7 over -4..=-1 run by event 8 (`-1` this event), then type 7 on 3 and type 8 on 3.
+    let request = |lo, hi, on| CharacterMaskRequest {
+        lo,
+        hi,
+        this_event: Some(8),
+        on,
+    };
+    runner.world.character_masks.extend([
+        request(-4, -1, true),
+        request(3, 3, true),
+        request(3, 3, false),
+    ]);
+    runner.tick(&mut player, &held(None, false), &events, &world);
+    assert!(runner.hero.mask_enabled);
+    let followers: Vec<bool> = runner
+        .follower_actors
+        .iter()
+        .map(|a| a.mask_enabled)
+        .collect();
+    assert_eq!(followers.first(), Some(&true), "-3 is follower 0");
+    assert_eq!(followers.get(1), Some(&true), "-4 is follower 1");
+    assert!(followers.iter().skip(2).all(|&on| !on));
+    assert!(
+        !runner.actors[0].mask_enabled,
+        "event 3 turned on, then off"
+    );
+    assert!(
+        runner.actors[1].mask_enabled,
+        "event 8 ran the command (-1)"
+    );
+    assert!(runner.world.character_masks.is_empty());
+}

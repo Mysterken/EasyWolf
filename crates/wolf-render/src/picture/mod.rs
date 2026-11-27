@@ -37,6 +37,7 @@ use crate::dialog::WindowSkin;
 use crate::font_engine::{FontEngine, GlyphPaint};
 use crate::framebuffer::FrameBuffer;
 use crate::scratch;
+use crate::screen_mask::ScreenMask;
 use crate::text_layout::{TextLayout, TextView, layout_with_images, layout_with_images_scaled};
 use crate::texture::{Rect, Texture};
 
@@ -230,6 +231,7 @@ pub fn render_pictures_scaled(
         bilinear: false,
         bilinear_cache: None,
         text_cache: None,
+        mask: None,
     };
     for slot in PictureSlot::VER2_STACK {
         layer.draw(dest, slot);
@@ -270,6 +272,9 @@ pub struct PictureLayer<'a> {
     /// from while their text, fonts and images stay the same. `None` lays out and draws every
     /// text picture anew (the pixels are the same).
     pub text_cache: Option<&'a RefCell<TextPictureCache>>,
+    /// The screen mask while it is active (command 290 target 3): the pictures whose
+    /// [`Picture::mask_enabled`] is set are clipped by it. `None` clips nothing.
+    pub mask: Option<&'a ScreenMask>,
 }
 
 impl<'a> PictureLayer<'a> {
@@ -292,7 +297,20 @@ impl<'a> PictureLayer<'a> {
     /// `(z_order, id)` as [`render_pictures_scaled`] does (the order inside
     /// a Game.exe bucket is its source vector's).
     pub fn draw(&self, dest: &mut FrameBuffer, slot: PictureSlot) {
-        self.for_each_in_order(slot, |id, picture| self.draw_one(dest, id, picture));
+        if self.mask.is_none() {
+            self.for_each_in_order(slot, |id, picture| self.draw_one(dest, id, picture));
+            return;
+        }
+        // Masked pictures are clipped by the mask ([`ScreenMask::clip_runs`]).
+        let mut ordered = Vec::new();
+        self.for_each_in_order(slot, |id, picture| ordered.push((id, picture)));
+        ScreenMask::clip_runs(
+            self.mask,
+            dest,
+            ordered,
+            |(_, picture)| picture.mask_enabled,
+            |dest, (id, picture)| self.draw_one(dest, id, picture),
+        );
     }
 
     /// Hands `each` the pictures of `slot` in drawing order: by ascending `(z_order, id)`.

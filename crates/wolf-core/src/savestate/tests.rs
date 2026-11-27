@@ -287,7 +287,14 @@ fn bad_magic_versions_and_cut_states_are_errors() {
     let mut builder = StateBuilder::new(&meta());
     builder.core(&runner, &player);
     let core = builder.finish();
-    for len in 0..core.len() {
+    // The masks section is optional and last: a cut just before it is a whole state from
+    // before masks were saved, which reads with every mask flag off.
+    let masks = StateFile::parse(&core)
+        .ok()
+        .and_then(|file| file.section(tags::MASKS))
+        .map_or(0, <[u8]>::len);
+    let before_masks = core.len() - 6 - masks;
+    for len in (0..core.len()).filter(|&len| len != before_masks) {
         let cut = &core[..len];
         let result = StateFile::parse(cut).and_then(|file| {
             let mut target = EventRunner::new();

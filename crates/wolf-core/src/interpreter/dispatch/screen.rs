@@ -2,6 +2,7 @@
 //! character effects), the shake, the tone and flash, the transitions and the scroll.
 
 use super::*;
+use crate::screen_mask::CharacterMaskRequest;
 
 /// A picture or screen command's step.
 pub(super) fn step_pictures_and_effects(
@@ -123,15 +124,35 @@ fn effect(cx: &Cmd<'_>, world: &mut EventWorld) -> bool {
     let command = cx.command;
     split_world!(
         world, cx => scope,
-        pictures, frame_step, map_zoom, character_effects, character_changes,
+        pictures, frame_step, map_zoom, character_effects, character_changes, mask,
+        character_masks,
     );
     if let Some(effect) = effect_command(command, &scope, (*frame_step).max(1)) {
         pictures.apply(effect);
         return true;
     }
-    if let Some(reset) = screen_effect_command(command) {
-        if reset {
-            pictures.reset_effects();
+    if let Some(screen) = screen_effect_command(command, &scope) {
+        match screen {
+            ScreenEffect::Reset => {
+                pictures.reset_effects();
+                pictures.reset_masks();
+                mask.reset();
+            }
+            ScreenEffect::PictureMask { lo, hi, on } => pictures.set_mask_range(lo, hi, on),
+            ScreenEffect::Mask(op) => mask.push(op),
+            ScreenEffect::CharacterMask { lo, hi, on } => {
+                let this_event = Some(cx.event_scope.event_id)
+                    .filter(|&id| id != NO_MAP_EVENT)
+                    .and_then(|id| i32::try_from(id).ok());
+                character_masks.push(CharacterMaskRequest {
+                    lo,
+                    hi,
+                    this_event,
+                    on,
+                });
+            }
+            ScreenEffect::MapMask(on) => mask.map_mask = on,
+            ScreenEffect::Ignored => {}
         }
         return true;
     }

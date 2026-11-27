@@ -32,6 +32,7 @@ use super::{PictureLayer, PicturePart, PictureSlot};
 use crate::color::Color;
 use crate::framebuffer::FrameBuffer;
 use crate::gpu::{DrawList, Paint, TextureKey};
+use crate::screen_mask::GpuMaskRun;
 use crate::texture::{Rect, Texture};
 
 /// How many frames a baked picture no frame drew is kept.
@@ -390,7 +391,9 @@ impl<'a> PictureLayer<'a> {
         bakes: &'a PictureBakes,
     ) {
         let scale = self.scale.max(1);
+        let mut run = GpuMaskRun::new(self.mask);
         self.for_each_in_order(slot, |id, picture| {
+            run.before(list, picture.mask_enabled);
             if self.file_quad(list, picture, frame, keys) || self.square_quad(list, picture, frame)
             {
                 return;
@@ -410,6 +413,7 @@ impl<'a> PictureLayer<'a> {
                 drawn.draw_shifted(list, Paint::PLAIN, shift);
             }
         });
+        run.finish(list);
     }
 }
 

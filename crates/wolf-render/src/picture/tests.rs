@@ -372,6 +372,7 @@ fn the_screen_tone_tints_negative_pictures_and_spares_positive_ones() {
         bilinear: false,
         bilinear_cache: None,
         text_cache: None,
+        mask: None,
     };
     let mut fb = FrameBuffer::new(8, 4);
     // The host's frame: the scene with the map-object pictures in it,
@@ -3310,6 +3311,7 @@ fn stretched_layer(bilinear: bool, nearest: bool) -> (Vec<u8>, Vec<crate::gpu::F
         bilinear,
         bilinear_cache: None,
         text_cache: None,
+        mask: None,
     };
     let mut fb = FrameBuffer::new(4, 2);
     let mut list = crate::gpu::DrawList::new(Color::BLACK);
@@ -3580,6 +3582,7 @@ fn a_bilinear_layer_leaves_the_frame_the_resampled_reference_would() {
         bilinear: true,
         bilinear_cache: None,
         text_cache: None,
+        mask: None,
     };
     let mut drawn = backdrop(40, 24);
     for slot in PictureSlot::VER2_STACK {
@@ -3765,6 +3768,7 @@ fn a_cached_stretch_draws_the_frame_the_direct_bilinear_draw_does() {
         bilinear: true,
         bilinear_cache,
         text_cache: None,
+        mask: None,
     };
     let frame = |layer: PictureLayer| {
         let mut drawn = backdrop(40, 24);
@@ -3875,6 +3879,7 @@ fn text_frame(
         bilinear: false,
         bilinear_cache: None,
         text_cache: cache,
+        mask: None,
     };
     let mut drawn = backdrop(96 * scale, 48 * scale);
     for slot in PictureSlot::VER2_STACK {
@@ -4058,6 +4063,7 @@ mod gpu_bakes {
                 bilinear: false,
                 bilinear_cache: None,
                 text_cache: None,
+                mask: None,
             }
         }
     }
@@ -4577,4 +4583,77 @@ fn a_free_transform_quad_draws_the_pixels_of_the_per_pixel_walk_in_strips_and_sm
             }
         }
     }
+}
+
+/// Pictures 1 (masked) and 2 (not) over a black frame, with the mask hiding the right half.
+fn masked_pair() -> (
+    Pictures,
+    HashMap<String, Texture>,
+    crate::screen_mask::ScreenMask,
+) {
+    let red = Color::rgb(255, 0, 0);
+    let images = textures(&[
+        ("red.png", solid(4, 1, red)),
+        ("dot.png", solid(1, 1, Color::WHITE)),
+    ]);
+    let mut pictures = Pictures::new();
+    show(&mut pictures, 1, file("red.png"), at(0, 0));
+    show(&mut pictures, 2, file("dot.png"), at(3, 0));
+    pictures.tick();
+    pictures.set_mask_range(1, 1, true);
+    let mask = crate::screen_mask::ScreenMask::from_bytes((4, 1), vec![0, 0, 0xFF, 0xFF]);
+    (pictures, images, mask)
+}
+
+#[test]
+fn a_masked_picture_is_clipped_where_the_mask_hides_and_others_are_not() {
+    let (pictures, images, mask) = masked_pair();
+    let fonts = bitmap();
+    let empty = HashMap::new();
+    let layer = |mask| PictureLayer {
+        fonts: &fonts,
+        pictures: &pictures,
+        textures: &images,
+        images: &empty,
+        scroll: (0, 0),
+        origin: (0, 0),
+        scale: 1,
+        order: PictureOrder::default(),
+        bilinear: false,
+        bilinear_cache: None,
+        text_cache: None,
+        mask,
+    };
+    let red = Color::rgb(255, 0, 0);
+    let draw = |mask| {
+        let mut fb = FrameBuffer::new(4, 1);
+        fb.clear(Color::BLACK);
+        layer(mask).draw(&mut fb, PictureSlot::AfterScene);
+        fb.pixels
+    };
+    // Without the mask (inactive), the whole picture; with it, its right half put back to
+    // black, and the unmasked picture 2 drawn over pixel 3 all the same.
+    assert_eq!(draw(None), [red, red, red, Color::WHITE]);
+    assert_eq!(draw(Some(&mask)), [red, red, Color::BLACK, Color::WHITE]);
+    // The GPU list: a capture before the masked picture, the put-back after it, then picture 2.
+    let mut list = crate::gpu::DrawList::new(Color::BLACK);
+    let mut keys = |_: &str, texture: &Texture| crate::gpu::TextureKey::of_texture(texture);
+    layer(Some(&mask)).gpu_quads(&mut list, PictureSlot::AfterScene, (4, 1), &mut keys);
+    let steps: Vec<&str> = list
+        .commands()
+        .iter()
+        .map(|command| match command {
+            crate::gpu::Command::Quad(_) => "quad",
+            crate::gpu::Command::Effect(crate::gpu::Effect::Capture(slot)) => {
+                assert_eq!(*slot, crate::screen_mask::MASK_CAPTURE);
+                "capture"
+            }
+            crate::gpu::Command::Effect(crate::gpu::Effect::RuleTransition { alpha, .. }) => {
+                assert_eq!(*alpha, crate::screen_mask::MASK_RULE_ALPHA);
+                "restore"
+            }
+            crate::gpu::Command::Effect(_) => "other",
+        })
+        .collect();
+    assert_eq!(steps, ["capture", "quad", "restore", "quad"]);
 }
