@@ -7,7 +7,7 @@ impl EngineHost {
     /// What this host holds in memory, row by row.
     ///
     /// Rows that the types can size are exact (pixel buffers by capacity); the parsed fonts, the
-    /// databases and the map are not introspectable and show up in the `mem_report` example as
+    /// databases and the map are not introspectable and show up in the `mem_report` tool as
     /// allocator deltas instead.
     pub fn memory_report(&self) -> MemReport {
         let mut report = MemReport::default();

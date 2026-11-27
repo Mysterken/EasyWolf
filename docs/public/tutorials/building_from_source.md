@@ -140,9 +140,12 @@ The EasyWolf repository is organized as a clean-room, multi-crate Cargo workspac
 | `crates/wolf-render` | Software and hardware 2D tilemap and picture rasterizer with bit-exact blend math. |
 | `crates/wolf-host` | Platform abstraction layer: VFS, archive mounting (`.zip`, `.7z`, `.rar`, `.wolf`), audio mixing, and input mapping. |
 | `crates/wolf-ui` | The compiled Slint UI (settings modal, developer HUD, game launcher). Kept apart so the 11 MB of generated Rust is rebuilt only when a `.slint` file changes. |
+| `crates/wolf-host-ui` | Slint UI host bridges (launcher controller, settings overlay, developer HUD) separating `slint` / `wolf-ui` from headless `wolf-host` and `wolf-tools`. |
 | `crates/wolf-desktop` | Native desktop frontend (Windows, Linux, macOS) powered by `winit`, `softbuffer`, and `wgpu`. |
 | `crates/wolf-web` | WebAssembly frontend (`wasm32-unknown-unknown`) with web worker audio and Clever Streaming asset pipelining. |
 | `crates/wolf-android` | Android NativeActivity frontend (`aarch64-linux-android`) packaging direct touchscreen controls and storage permissions. |
+| `crates/wolf-packer` | Zero-toolchain repacking of a game onto released EasyWolf runtimes. |
+| `crates/wolf-tools` | Headless QA audit, fuzzer, golden comparison, typography, map export, and benchmark CLI binaries. |
 
 ### Parser Feature: `default-framing`
 

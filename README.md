@@ -124,11 +124,14 @@ crates/
 ├── wolf-parsers   # Stateless binary deserializers (.dat, .mps, .project, .sav, archives)
 ├── wolf-core      # Deterministic Event VM, 60 UPS game loop, 32-bit wrapping math, physics
 ├── wolf-render    # Software rasterizer, typography engine, picture blitter, telemetry HUD
-├── wolf-host      # Platform abstraction (VFS overlay, MIDI synthesis, settings, Slint bridge)
+├── wolf-host      # Platform abstraction (VFS overlay, MIDI synthesis, settings, library)
 ├── wolf-ui        # Compiled Slint UI components (launcher shelf, settings modal, DevHUD)
+├── wolf-host-ui   # Slint UI host bridges (launcher controller, settings overlay, DevHUD)
 ├── wolf-desktop   # Standalone native desktop player (WGPU / softbuffer fallback, winit)
 ├── wolf-web       # WebAssembly frontend, Canvas / WebGL2, HTTP Range streaming, PWA
-└── wolf-android   # Android NativeActivity frontend, Vulkan WGPU / AAudio, touch controls
+├── wolf-android   # Android NativeActivity frontend, Vulkan WGPU / AAudio, touch controls
+├── wolf-packer    # Zero-toolchain repacking of a game onto released EasyWolf runtimes
+└── wolf-tools     # Headless QA, corpus audit, golden comparison, and map-export CLI binaries
 ```
 
 | Crate | Responsibilities & Focus | Documentation & API |
@@ -136,11 +139,14 @@ crates/
 | [`wolf-parsers`](crates/wolf-parsers/) | Bounds-checked binary deserialization (`binrw`, Kaitai schemas) | [📖 Internals](https://mysterken.github.io/EasyWolf/explanation/internals_parsers.html) · [🦀 API](https://mysterken.github.io/EasyWolf/api/wolf_parsers/) |
 | [`wolf-core`](crates/wolf-core/) | Deterministic 60 UPS Event VM, wrapping 32-bit math, PRNG, physics | [📖 Internals](https://mysterken.github.io/EasyWolf/explanation/internals_core.html) · [🦀 API](https://mysterken.github.io/EasyWolf/api/wolf_core/) |
 | [`wolf-render`](crates/wolf-render/) | 2D tilemap/sprite rasterizer, typography, picture transforms, HUD | [📖 Internals](https://mysterken.github.io/EasyWolf/explanation/internals_render.html) · [🦀 API](https://mysterken.github.io/EasyWolf/api/wolf_render/) |
-| [`wolf-host`](crates/wolf-host/) | Platform traits, VFS overlay, SoundFont synthesis, Slint bridge | [📖 Internals](https://mysterken.github.io/EasyWolf/explanation/internals_host.html) · [🦀 API](https://mysterken.github.io/EasyWolf/api/wolf_host/) |
+| [`wolf-host`](crates/wolf-host/) | Platform traits, VFS overlay, SoundFont synthesis, settings, library | [📖 Internals](https://mysterken.github.io/EasyWolf/explanation/internals_host.html) · [🦀 API](https://mysterken.github.io/EasyWolf/api/wolf_host/) |
 | [`wolf-ui`](crates/wolf-ui/) | Compiled Slint UI (`LauncherWindow`, `SettingsModal`, `DeveloperHud`) | [📖 Internals](https://mysterken.github.io/EasyWolf/explanation/internals_host.html) · [🦀 API](https://mysterken.github.io/EasyWolf/api/wolf_ui/) |
+| [`wolf-host-ui`](crates/wolf-host-ui/) | Slint host bridges (launcher shelf, settings modal, developer HUD) | [📖 Internals](https://mysterken.github.io/EasyWolf/explanation/internals_host.html) · [🦀 API](https://mysterken.github.io/EasyWolf/api/wolf_host_ui/) |
 | [`wolf-desktop`](crates/wolf-desktop/) | Native desktop runtime with diagnostics & settings modal | [📖 Quickstart](https://mysterken.github.io/EasyWolf/tutorials/quickstart_desktop.html) · [🦀 API](https://mysterken.github.io/EasyWolf/api/wolf_desktop/) |
 | [`wolf-web`](crates/wolf-web/) | WebAssembly runner with drag-and-drop & byte-range streaming | [📖 Internals](https://mysterken.github.io/EasyWolf/explanation/internals_web.html) · [🦀 API](https://mysterken.github.io/EasyWolf/api/wolf_web/) |
 | [`wolf-android`](crates/wolf-android/) | Android runner with game library shelf & virtual touch controls | [📖 Quickstart](https://mysterken.github.io/EasyWolf/tutorials/quickstart_android.html) · [🦀 API](https://mysterken.github.io/EasyWolf/api/wolf_android/) |
+| [`wolf-packer`](crates/wolf-packer/) | Zero-toolchain game repacking onto released runtimes | [📖 Packaging](https://mysterken.github.io/EasyWolf/guides/packaging_desktop.html) |
+| [`wolf-tools`](crates/wolf-tools/) | Headless QA audits, fuzzers, golden/bug replay, typography, and benchmarks | [📖 CLI & Audits](https://mysterken.github.io/EasyWolf/guides/contrib_regression.html) |
 
 ### Key Developer Commands (`just`)
 

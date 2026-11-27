@@ -21,10 +21,10 @@ use winit::keyboard::{Key, NamedKey, NativeKey};
 use winit::window::{Theme, Window, WindowAttributes, WindowId};
 use wolf_core::NullAudio;
 use wolf_host::{
-    AssetLoader, EngineHost, EntryKey, FixedTimestep, GameFiles, HudMode, InputHintMode,
-    MappedPoint, MemoryPressureLevel, PlayerSettings, PointerInput, SettingsContext, SettingsNav,
-    SettingsPresentation, SettingsSession,
+    AssetLoader, EngineHost, EntryKey, FixedTimestep, GameFiles, HudMode, MappedPoint,
+    MemoryPressureLevel, PlayerSettings, PointerInput, SettingsNav,
 };
+use wolf_host_ui::{InputHintMode, SettingsContext, SettingsPresentation, SettingsSession};
 
 use crate::gpu::{LOCKED_GAME_FRAME_RATE_HZ, NO_FRAME_RATE_PREFERENCE_HZ};
 use wolf_host::perf_hint::PerformanceHint;

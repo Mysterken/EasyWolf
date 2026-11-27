@@ -121,7 +121,7 @@ impl EngineHost {
 
     /// A finger or pointer moved `dx` pixels to the right since the panel last panned; see
     /// [`DiagnosticHud::handle_pan`]. `max_pan` is how many characters the rows overflow the card
-    /// ([`crate::SettingsSession::hud_max_pan`]). True when it panned.
+    /// (`wolf_host_ui::SettingsSession::hud_max_pan`). True when it panned.
     pub fn hud_pan(&mut self, dx: i32, max_pan: u32) -> bool {
         self.hud.handle_pan(dx, max_pan)
     }

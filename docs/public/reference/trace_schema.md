@@ -2,7 +2,7 @@
 
 `wolf_core::trace` provides a zero-cost, `no_std`-friendly observer hook (`TraceSink` and `TraceHandle`) on `EventWorld`. When no sink is attached (`TraceHandle::off()`, the default), each hook is a single `Option` check with no allocations and no effect on simulation behavior.
 
-The `wolf-host` headless runner (`cargo run -p wolf-host --example run_scenario -- <scenario-dir>`) attaches a `TraceSink`, replays scripted inputs tick by tick, and emits `engine.trace.jsonl` in schema v1.
+The `wolf-tools` headless runner (`cargo run -p wolf-tools --bin run_scenario -- <scenario-dir>`) attaches a `TraceSink`, replays scripted inputs tick by tick, and emits `engine.trace.jsonl` in schema v1.
 
 ## Line Format
 

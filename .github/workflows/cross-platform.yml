@@ -60,6 +60,6 @@ jobs:
         shell: powershell
       # The tests that need the reference games (.targets/) skip when they are absent.
       # Exclude wolf-android (tested in android-check) and wolf-web (checked in wasm-check).
-      # Pass --lib --tests to skip compiling the 17 heavy examples in crates/wolf-host/examples.
+      # Pass --lib --tests to skip compiling the 21 CLI tool binaries in crates/wolf-tools.
       - name: Test core and desktop crates
         run: cargo test --workspace --exclude wolf-android --exclude wolf-web --lib --tests

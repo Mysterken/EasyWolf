@@ -234,7 +234,8 @@ impl Runner {
                 &clip.text,
                 matches!(
                     clip.copy,
-                    wolf_host::slint_hud::HudCopy::Report | wolf_host::slint_hud::HudCopy::Bundle
+                    wolf_host_ui::slint_hud::HudCopy::Report
+                        | wolf_host_ui::slint_hud::HudCopy::Bundle
                 ),
             );
             self.session.set_hud_copy_status(clip.copy, note);

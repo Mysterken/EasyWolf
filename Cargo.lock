@@ -6245,6 +6245,7 @@ dependencies = [
  "winit",
  "wolf-core",
  "wolf-host",
+ "wolf-host-ui",
  "wolf-parsers",
  "wolf-render",
 ]
@@ -6286,6 +6287,7 @@ dependencies = [
  "winit",
  "wolf-core",
  "wolf-host",
+ "wolf-host-ui",
  "wolf-packer",
  "wolf-parsers",
  "wolf-render",
@@ -6302,19 +6304,27 @@ dependencies = [
  "log",
  "miniz_oxide 0.9.1",
  "ogg 0.9.2",
- "png",
  "pretty_assertions",
  "rars",
  "rayon",
  "rodio",
  "rustysynth",
- "serde",
- "serde_json",
  "sevenz-rust2",
- "slint",
  "winit",
  "wolf-core",
  "wolf-parsers",
+ "wolf-render",
+]
+
+[[package]]
+name = "wolf-host-ui"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "pretty_assertions",
+ "slint",
+ "wolf-core",
+ "wolf-host",
  "wolf-render",
  "wolf-ui",
 ]
@@ -6366,6 +6376,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "wolf-tools"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "png",
+ "rayon",
+ "serde",
+ "serde_json",
+ "wolf-core",
+ "wolf-host",
+ "wolf-parsers",
+ "wolf-render",
+]
+
+[[package]]
 name = "wolf-ui"
 version = "0.1.0"
 dependencies = [
@@ -6387,6 +6412,7 @@ dependencies = [
  "web-sys",
  "wolf-core",
  "wolf-host",
+ "wolf-host-ui",
  "wolf-parsers",
  "wolf-render",
 ]

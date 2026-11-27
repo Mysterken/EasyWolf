@@ -198,8 +198,8 @@ def is_example(relative: str) -> bool:
 def test_region_start(relative: str, text: str) -> int | None:
     """Where the test code of a Rust file starts, as an offset into `text`: 0 for a file of
     tests, the `#[cfg(test)]` of a source file that has one, None where there is none. The
-    examples are tools that run the games on purpose and are not test code."""
-    if is_example(relative):
+    examples and `crates/wolf-tools/` are tools that run the games on purpose and are not test code."""
+    if is_example(relative) or relative.startswith("crates/wolf-tools/"):
         return None
     if is_test_path(relative):
         return 0

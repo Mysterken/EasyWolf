@@ -29,13 +29,13 @@ use wolf_host::library::{AppFolders, DiskLibrary, GameLibrary, LibraryPaths, Sil
 use wolf_host::preferences::SettingsStore;
 use wolf_host::scaler::{from_surface_pixel, to_surface_pixel};
 use wolf_host::sideload::GameDescriptor;
-use wolf_host::{
-    About, ContainerRegistry, LauncherUiEvent, PointerPhase, SettingsContext, SettingsSession,
-    SlintLauncher, composite_onto,
+use wolf_host::{ContainerRegistry, composite_onto};
+use wolf_host_ui::{
+    About, LauncherUiEvent, PointerPhase, SettingsContext, SettingsSession, SlintLauncher,
 };
 use wolf_render::overlay::HudStats;
 
-use wolf_host::{PackageForm, PackageState};
+use wolf_host_ui::{PackageForm, PackageState};
 
 use crate::options::PackCommand;
 use crate::pack::{self, PackRequest, Target, Update};
@@ -953,7 +953,7 @@ mod tests {
     use super::*;
     use crate::pack::Arch;
     use pretty_assertions::assert_eq;
-    use wolf_host::{ModalSpot, SettingsPresentation, SettingsTab};
+    use wolf_host_ui::{ModalSpot, SettingsPresentation, SettingsTab};
 
     fn scratch(name: &str) -> PathBuf {
         let dir =
@@ -1067,11 +1067,11 @@ mod tests {
         shelf
     }
 
-    fn wait_for_the_export(shelf: &mut Shelf) -> (wolf_host::PackageState, String) {
+    fn wait_for_the_export(shelf: &mut Shelf) -> (wolf_host_ui::PackageState, String) {
         for _ in 0..400 {
             shelf.poll_pack();
             let (state, text) = shelf.screen.package_status();
-            if state != wolf_host::PackageState::Running {
+            if state != wolf_host_ui::PackageState::Running {
                 return (state, text);
             }
             std::thread::sleep(Duration::from_millis(25));
@@ -1150,7 +1150,7 @@ mod tests {
             .set_package_targets(false, true, false, false, false);
         shelf.handle(LauncherUiEvent::RunPackage(0));
         let (state, text) = wait_for_the_export(&mut shelf);
-        assert_eq!(state, wolf_host::PackageState::Done, "{text}");
+        assert_eq!(state, wolf_host_ui::PackageState::Done, "{text}");
         let built: Vec<_> = std::fs::read_dir(&out).unwrap().flatten().collect();
         assert_eq!(built.len(), 1);
         assert!(built[0].path().join("Game").is_file());
@@ -1187,7 +1187,7 @@ mod tests {
             .set_package_targets(false, false, false, false, false);
         shelf.handle(LauncherUiEvent::RunPackage(0));
         let (state, text) = shelf.screen.package_status();
-        assert_eq!(state, wolf_host::PackageState::Failed);
+        assert_eq!(state, wolf_host_ui::PackageState::Failed);
         assert!(text.contains("at least one platform"), "{text}");
         assert!(shelf.pack_job.is_none());
         let _ = std::fs::remove_dir_all(root);
@@ -1214,7 +1214,7 @@ mod tests {
         shelf.handle(LauncherUiEvent::RunPackage(0));
         assert!(shelf.pack_job.is_some(), "the work is on its thread");
         let (state, text) = wait_for_the_export(&mut shelf);
-        assert_eq!(state, wolf_host::PackageState::Done, "{text}");
+        assert_eq!(state, wolf_host_ui::PackageState::Done, "{text}");
         assert!(text.contains("Linux:"), "{text}");
         assert!(shelf.pack_job.is_none());
         let built: Vec<_> = std::fs::read_dir(&out).unwrap().flatten().collect();
@@ -1239,7 +1239,7 @@ mod tests {
         shelf.handle(LauncherUiEvent::OpenPackage(0));
         shelf.handle(LauncherUiEvent::RunPackage(0));
         let (state, text) = wait_for_the_export(&mut shelf);
-        assert_eq!(state, wolf_host::PackageState::Failed);
+        assert_eq!(state, wolf_host_ui::PackageState::Failed);
         assert!(text.contains("Windows failed"), "{text}");
         let _ = std::fs::remove_dir_all(root);
     }

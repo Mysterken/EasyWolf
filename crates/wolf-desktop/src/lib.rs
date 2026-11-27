@@ -260,7 +260,7 @@ pub fn run(
     logger::init_from_env();
     // A monitor, whatever its size, is not a phone: the interface (the settings, the library and
     // the HUD) is laid out for a desktop, before the shelf or the game opens a window.
-    wolf_host::slint_overlay::set_ui_preset(wolf_host::slint_overlay::UiPreset::Desktop);
+    wolf_host_ui::slint_overlay::set_ui_preset(wolf_host_ui::slint_overlay::UiPreset::Desktop);
     let command = options::parse_command_line(args, &|name| std::env::var(name).ok())?;
     if command.help {
         print!("{}", options::help_text());
@@ -325,7 +325,7 @@ pub fn run(
     let store =
         wolf_host::preferences::SettingsStore::new(wolf_host::preferences::default_settings_path());
     println!("  Settings:    {}", store.path().display());
-    let mut session = wolf_host::SettingsSession::new(store.load());
+    let mut session = wolf_host_ui::SettingsSession::new(store.load());
     // A keyboard is behind the window: the header of the modal hints at its Back key.
     session.set_show_key_hints(true);
     // The overlay's text is drawn in the OS's own UI face, the 8 x 8 font where there is none.

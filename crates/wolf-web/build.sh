@@ -86,8 +86,8 @@ for name in sw.js manifest.webmanifest icon-192.png icon-512.png pkg game assets
         ln -sfn "$here/$name" "$dist/$name"
     fi
 done
-title=$(cargo run -q --manifest-path "$root/Cargo.toml" -p wolf-host \
-    --example game_title -- "$data" 2>/dev/null || true)
+title=$(cargo run -q --manifest-path "$root/Cargo.toml" -p wolf-tools \
+    --bin game_title -- "$data" 2>/dev/null || true)
 if [ -z "$title" ]; then
     cp "$here/index.html" "$dist/index.html"
     echo "no title in $data; wrote $dist/index.html without the game's metadata"

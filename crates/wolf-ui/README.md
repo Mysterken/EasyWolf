@@ -6,7 +6,7 @@
 
 > **Pre-compiled [Slint](https://slint.dev) UI components for EasyWolf's launcher shelf, settings modal, and developer HUD.**
 
-`wolf-ui` compiles [`ui/main.slint`](ui/main.slint) and its imported `.slint` sheets in [`build.rs`](build.rs) with the Material style and embedded resources for the software renderer. The crate holds no runtime game logic and depends on no engine crate; [`wolf-host`](../wolf-host/) consumes the generated structs via [`slint_ui.rs`](../wolf-host/src/slint_ui.rs).
+`wolf-ui` compiles [`ui/main.slint`](ui/main.slint) and its imported `.slint` sheets in [`build.rs`](build.rs) with the Material style and embedded resources for the software renderer. The crate holds no runtime game logic and depends on no engine crate; [`wolf-host-ui`](../wolf-host-ui/) consumes the generated structs via [`slint_ui.rs`](../wolf-host-ui/src/slint_ui.rs).
 
 ---
 

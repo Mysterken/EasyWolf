@@ -51,11 +51,16 @@ const KEY_CODE: std::ops::RangeInclusive<u32> = 100..=355;
 const DEFAULT_KEYS: (u32, u32, u32) = (144, 145, 146);
 /// The fast-forward multiplier: its lowest, highest and default value.
 const FAST_FORWARD: (u32, u32, u32) = (2, 10, 3);
-/// The fast-forward multiplier's range, and the long-press time's, for the code that applies them.
-pub(crate) const FAST_FORWARD_MIN: u32 = FAST_FORWARD.0;
-pub(crate) const FAST_FORWARD_MAX: u32 = FAST_FORWARD.1;
-pub(crate) const LONG_PRESS_MIN_MS: u32 = LONG_PRESS_MS.0;
-pub(crate) const LONG_PRESS_MAX_MS: u32 = LONG_PRESS_MS.1;
+// The fast-forward multiplier's range, and the long-press time's, for the code that applies them
+// (the settings session of `wolf-host-ui`).
+/// The lowest fast-forward multiplier.
+pub const FAST_FORWARD_MIN: u32 = FAST_FORWARD.0;
+/// The highest fast-forward multiplier.
+pub const FAST_FORWARD_MAX: u32 = FAST_FORWARD.1;
+/// The shortest long-press time, in milliseconds.
+pub const LONG_PRESS_MIN_MS: u32 = LONG_PRESS_MS.0;
+/// The longest long-press time, in milliseconds.
+pub const LONG_PRESS_MAX_MS: u32 = LONG_PRESS_MS.1;
 
 /// Which soundfont plays MIDI music.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -293,6 +298,29 @@ text_enum!(HudCorner {
     BottomLeft => "bottom_left",
     BottomRight => "bottom_right",
 });
+
+/// A menu input from the keyboard or a gamepad.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsNav {
+    /// Moves to the row above.
+    Up,
+    /// Moves to the row below.
+    Down,
+    /// Lowers the value of the row, or moves left.
+    Left,
+    /// Raises the value of the row, or moves right.
+    Right,
+    /// Activates the row.
+    Confirm,
+    /// Closes the modal, or leaves the editing of a row.
+    Back,
+    /// Shows the next page.
+    NextTab,
+    /// Shows the previous page.
+    PrevTab,
+    /// Puts every setting of the page back to its default.
+    ResetDefaults,
+}
 
 /// What the player has set.
 #[derive(Debug, Clone, PartialEq)]

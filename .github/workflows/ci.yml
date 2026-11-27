@@ -124,6 +124,7 @@ jobs:
               - 'crates/wolf-core/**'
               - 'crates/wolf-render/**'
               - 'crates/wolf-host/**'
+              - 'crates/wolf-host-ui/**'
               - 'crates/wolf-ui/**'
             desktop:
               - 'crates/wolf-desktop/**'
@@ -194,7 +195,7 @@ jobs:
           echo "RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       # The tests that need the reference games (.targets/) skip when they are absent.
       # Exclude wolf-android (tested in android-check) and wolf-web (checked in wasm-check).
-      # Pass --lib --tests to skip compiling the 17 heavy examples in crates/wolf-host/examples.
+      # Pass --lib --tests to skip compiling the 21 CLI tool binaries in crates/wolf-tools.
       - name: Test core and desktop crates
         run: cargo test --workspace --exclude wolf-android --exclude wolf-web --lib --tests
 
@@ -217,7 +218,7 @@ jobs:
           cache-on-failure: true
       # Check and clippy the core, host and web crates in a single pass, with WebAssembly SIMD as
       # the web player is built.
-      - run: cargo clippy -p wolf-core -p wolf-host -p wolf-web --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy -p wolf-core -p wolf-host -p wolf-host-ui -p wolf-web --target wasm32-unknown-unknown -- -D warnings
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS: -C target-feature=+simd128
 
@@ -282,7 +283,7 @@ jobs:
           test -d "${EASYWOLF_CORPUS:-$HOME/.targets}" || { echo "::error::no corpus at \$EASYWOLF_CORPUS or ~/.targets"; exit 1; }
           ln -sfn "${EASYWOLF_CORPUS:-$HOME/.targets}" .targets
       - name: Audit every game (all must pass)
-        run: cargo run -p wolf-host --profile audit --example audit_corpus -- --dir .targets/woditor_games
+        run: cargo run -p wolf-tools --profile audit --bin audit_corpus -- --dir .targets/woditor_games
 
   samples:
     name: Sample-game tests

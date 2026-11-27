@@ -4,7 +4,8 @@ use pretty_assertions::assert_eq;
 use std::cell::Cell;
 use std::rc::Rc;
 use wolf_core::{InputSnapshot, TextInputRequest};
-use wolf_host::{AssetLoader, LauncherSpot, PortraitPosition, ScaleMode, TextEntry};
+use wolf_host::{AssetLoader, PortraitPosition, ScaleMode, TextEntry};
+use wolf_host_ui::LauncherSpot;
 
 const W: u32 = 2400;
 const H: u32 = 1080;
@@ -2703,7 +2704,7 @@ fn choose_soundfont(rig: &mut Rig) {
 }
 
 /// The window pixel at the middle of `which` on the open settings modal.
-fn modal_spot(app: &mut MobileApp, which: wolf_host::ModalSpot) -> (f64, f64) {
+fn modal_spot(app: &mut MobileApp, which: wolf_host_ui::ModalSpot) -> (f64, f64) {
     let (width, height) = app.screen;
     let (x, y) = app
         .session
@@ -2712,7 +2713,7 @@ fn modal_spot(app: &mut MobileApp, which: wolf_host::ModalSpot) -> (f64, f64) {
     (f64::from(x), f64::from(y))
 }
 
-fn tap_modal(app: &mut MobileApp, which: wolf_host::ModalSpot) {
+fn tap_modal(app: &mut MobileApp, which: wolf_host_ui::ModalSpot) {
     let at = modal_spot(app, which);
     tap_at(app, at);
 }
@@ -2744,7 +2745,7 @@ fn the_library_gear_opens_the_system_settings_and_its_button_only_closes() {
     let mut rig = settings_rig(None, &home, &games);
     open_settings(&mut rig.app);
     assert_eq!(rig.app.session.context(), &SettingsContext::System);
-    tap_modal(&mut rig.app, wolf_host::ModalSpot::Return);
+    tap_modal(&mut rig.app, wolf_host_ui::ModalSpot::Return);
     assert!(!rig.app.session.is_open());
     assert!(rig.app.is_launcher());
     assert!(!rig.app.exit_requested());
@@ -2757,9 +2758,9 @@ fn game_settings_of_the_action_sheet_are_kept_for_that_game_alone() {
     open_game_settings(&mut rig.app);
     assert_eq!(rig.app.session.context(), &game_zero_context());
     assert!(!rig.app.session.settings().left_handed);
-    tap_modal(&mut rig.app, wolf_host::ModalSpot::LeftHanded);
+    tap_modal(&mut rig.app, wolf_host_ui::ModalSpot::LeftHanded);
     assert!(rig.app.session.settings().left_handed);
-    tap_modal(&mut rig.app, wolf_host::ModalSpot::Close);
+    tap_modal(&mut rig.app, wolf_host_ui::ModalSpot::Close);
     assert!(!rig.app.session.is_open());
     // Only the difference is on disk, in the game's file; the system's file was never written.
     let file = games.0.join("GameSettings/game-0.ini");
@@ -2801,12 +2802,12 @@ fn reset_to_defaults_drops_the_overrides_and_keeps_the_modal_open() {
     std::fs::write(&file, "left_handed=1\n").unwrap();
     open_game_settings(&mut rig.app);
     assert!(rig.app.session.settings().left_handed);
-    tap_modal(&mut rig.app, wolf_host::ModalSpot::Return);
+    tap_modal(&mut rig.app, wolf_host_ui::ModalSpot::Return);
     assert!(rig.app.session.is_open());
     assert!(!file.exists());
     assert!(!rig.app.session.settings().left_handed);
     assert!(!rig.app.session.has_unsaved());
-    tap_modal(&mut rig.app, wolf_host::ModalSpot::Close);
+    tap_modal(&mut rig.app, wolf_host_ui::ModalSpot::Close);
     assert!(!file.exists(), "closing writes nothing back");
 }
 
@@ -2824,9 +2825,9 @@ fn a_game_runs_with_its_overrides_and_the_library_goes_back_to_the_systems() {
     // The gear of the game edits the game's file, and its button returns to the library.
     tap_gear_of(&mut rig.app);
     assert!(rig.app.session.is_open());
-    tap_modal(&mut rig.app, wolf_host::ModalSpot::LeftHanded);
+    tap_modal(&mut rig.app, wolf_host_ui::ModalSpot::LeftHanded);
     assert!(!rig.app.session.settings().left_handed);
-    tap_modal(&mut rig.app, wolf_host::ModalSpot::Return);
+    tap_modal(&mut rig.app, wolf_host_ui::ModalSpot::Return);
     assert!(rig.app.is_launcher());
     assert!(
         !file.exists(),
@@ -2843,7 +2844,7 @@ fn every_touch_on_the_library_modal_draws_it_again() {
     let mut rig = settings_rig(None, &home, &games);
     open_settings(&mut rig.app);
     let _ = std::mem::take(&mut rig.app.overlay_dirty);
-    let (x, y) = modal_spot(&mut rig.app, wolf_host::ModalSpot::LeftHanded);
+    let (x, y) = modal_spot(&mut rig.app, wolf_host_ui::ModalSpot::LeftHanded);
     for phase in [TouchPhase::Started, TouchPhase::Moved, TouchPhase::Ended] {
         rig.app.on_touch(1, phase, x, y);
         assert!(
@@ -3321,7 +3322,7 @@ mod customization {
         tap_spot(&mut custom.app, LauncherSpot::ChangeIcon);
         assert_eq!(*picker.shown.lock().unwrap(), ["image"]);
         tick_until(&mut custom.app, |app| {
-            app.scene().unwrap().details_form().icon != wolf_host::slint_launcher::IconEdit::Keep
+            app.scene().unwrap().details_form().icon != wolf_host_ui::slint_launcher::IconEdit::Keep
         });
         tap_spot(&mut custom.app, LauncherSpot::SaveDetails);
         assert_eq!(custom.game().icon, Some(png()));
@@ -3346,7 +3347,7 @@ mod customization {
             assert!(scene.message().is_some(), "{kind:?}: the player is told");
             assert_eq!(
                 scene.details_form().icon,
-                wolf_host::slint_launcher::IconEdit::Keep
+                wolf_host_ui::slint_launcher::IconEdit::Keep
             );
         }
     }
@@ -3675,7 +3676,7 @@ mod about {
         assert_eq!(status(&app), UpdateStatus::Unknown);
         assert_eq!(picker.fetches.load(Ordering::Relaxed), 0);
         open_system(&mut app);
-        tap_modal(&mut app, wolf_host::ModalSpot::Repository);
+        tap_modal(&mut app, wolf_host_ui::ModalSpot::Repository);
         assert_eq!(picker.urls.lock().unwrap().len(), 1);
     }
 
@@ -3785,10 +3786,10 @@ mod about {
         app.on_resize(PhysicalSize::new(1280, 4800));
         tap_spot(app, LauncherSpot::Settings);
         assert!(app.session.is_open());
-        app.session.open_tab(wolf_host::SettingsTab::System);
+        app.session.open_tab(wolf_host_ui::SettingsTab::System);
         // A drawer in a tall window shows the whole tab; the centered dialog scrolls it.
         app.session
-            .set_presentation(wolf_host::SettingsPresentation::SideDrawer);
+            .set_presentation(wolf_host_ui::SettingsPresentation::SideDrawer);
         app.settings_touched(true);
     }
 
@@ -3796,16 +3797,16 @@ mod about {
     fn the_buttons_of_the_section_check_for_updates_and_open_the_repository() {
         let (mut app, picker, _home) = web_app(Some(NEWER));
         open_system(&mut app);
-        tap_modal(&mut app, wolf_host::ModalSpot::Repository);
+        tap_modal(&mut app, wolf_host_ui::ModalSpot::Repository);
         assert_eq!(
             *picker.urls.lock().unwrap(),
             ["https://github.com/mysterken/EasyWolf"]
         );
-        tap_modal(&mut app, wolf_host::ModalSpot::CheckUpdates);
+        tap_modal(&mut app, wolf_host_ui::ModalSpot::CheckUpdates);
         tick_until(&mut app, |app| {
             matches!(status(app), UpdateStatus::Available(_))
         });
-        tap_modal(&mut app, wolf_host::ModalSpot::ViewRelease);
+        tap_modal(&mut app, wolf_host_ui::ModalSpot::ViewRelease);
         assert_eq!(
             picker.urls.lock().unwrap().last().map(String::as_str),
             Some("https://github.com/mysterken/EasyWolf/releases/tag/v99.0.0"),
@@ -5300,7 +5301,8 @@ mod settings_wiring {
     use super::*;
     use crate::input::HudLayout;
     use pretty_assertions::assert_eq;
-    use wolf_host::{ModalSpot, PadLayout};
+    use wolf_host::PadLayout;
+    use wolf_host_ui::ModalSpot;
 
     /// A game-mode app whose settings file holds `text` (none: no file yet).
     fn app_with(text: Option<&str>) -> (MobileApp, Dest) {

@@ -416,7 +416,7 @@ While Developer Mode is on, the host records the input of the last 600 ticks (ab
 ### Headless reproducer: `replay_state`
 
 ```text
-cargo run -p wolf-host --example replay_state -- <game_dir> <state.ewstate|bug.ewbug.zip> [OPTIONS]
+cargo run -p wolf-tools --bin replay_state -- <game_dir> <state.ewstate|bug.ewbug.zip> [OPTIONS]
 ```
 
 | Option | Effect |

@@ -74,13 +74,13 @@ The `golden_compare` tool replays recorded input sequences against saved frame c
 
 ```bash
 # Run golden comparison against the sample game target
-cargo run -p wolf-host --example golden_compare -- --target sample
+cargo run -p wolf-tools --bin golden_compare -- --target sample
 
 # Save a baseline results file
-cargo run -p wolf-host --example golden_compare -- --target sample --json baseline.json
+cargo run -p wolf-tools --bin golden_compare -- --target sample --json baseline.json
 
 # Compare subsequent code changes against the baseline
-cargo run -p wolf-host --example golden_compare -- --target sample --against baseline.json
+cargo run -p wolf-tools --bin golden_compare -- --target sample --against baseline.json
 ```
 
 ### Golden Checkpoint Invariants:

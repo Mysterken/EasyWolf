@@ -5,11 +5,13 @@ members = [
     "crates/wolf-parsers",
     "crates/wolf-render",
     "crates/wolf-host",
+    "crates/wolf-host-ui",
     "crates/wolf-ui",
     "crates/wolf-desktop",
     "crates/wolf-web",
     "crates/wolf-android",
-    "crates/wolf-packer"
+    "crates/wolf-packer",
+    "crates/wolf-tools"
 ]
 # `fuzz` is the cargo-fuzz crate: it needs a C++ toolchain and nightly, so it builds on its own
 # (just fuzz-smoke).
@@ -126,6 +128,27 @@ debug = "line-tables-only"
 [profile.test.package."*"]
 opt-level = 1
 
+# Override the [profile.dev.package.*] opt-level = 3 settings for workspace crates during `cargo test`:
+# -O1 cuts 1-file incremental rebuilds by ~6.7x (183s -> 27s) while keeping test runtime fast (~62s),
+# leaving `cargo run` (dev profile) at -O3 for interactive desktop-dev and golden_compare.
+[profile.test.package.wolf-core]
+opt-level = 1
+
+[profile.test.package.wolf-render]
+opt-level = 1
+
+[profile.test.package.wolf-host]
+opt-level = 1
+
+[profile.test.package.wolf-host-ui]
+opt-level = 1
+
+[profile.test.package.wolf-parsers]
+opt-level = 1
+
+[profile.test.package.wolf-tools]
+opt-level = 1
+
 # MIDI synthesis runs in real time on the audio thread; unoptimized it uses
 # a third of a core per track (10 s of music in 3.1 s), so dev builds
 # optimize the synthesizer alone.
@@ -134,11 +157,16 @@ opt-level = 3
 
 # The headless golden comparison renders a frame at every tick of a native burst's window (about
 # 200 ticks per checkpoint) and scores them against the burst's frames; unoptimized one frame takes
-# 0.2-1 s and a scored window half a minute. The software rasteriser and the host that drives it
-# (which also holds the golden_compare example) are optimized in dev builds.
+# 0.2-1 s and a scored window half a minute. The software rasteriser, the host that drives it
+# and the tools crate that holds golden_compare and its scoring are optimized in dev builds.
 [profile.dev.package.wolf-render]
 opt-level = 3
 [profile.dev.package.wolf-host]
+opt-level = 3
+# The Slint bridge (settings modal, HUD, launcher) moved out of wolf-host keeps its optimization.
+[profile.dev.package.wolf-host-ui]
+opt-level = 3
+[profile.dev.package.wolf-tools]
 opt-level = 3
 # The Slint UI is its own crate so that its 11 MB of generated Rust (some 2 GB of RAM to compile)
 # is rebuilt only when a `.slint` file changes; it keeps the optimization it had inside wolf-host.
