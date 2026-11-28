@@ -301,7 +301,7 @@ class IconChoiceTest(unittest.TestCase):
 
     def test_the_executable_is_found_in_any_letter_case(self):
         self.assertIsNone(pkg.find_game_exe(self.game))
-        for name in ("game.exe", "GAME.EXE", "Game.Exe"):
+        for name in ("game.exe", "GAME.EXE", "Game.Exe", "GamePro.exe", "gamepro.exe"):
             (self.game / name).write_bytes(b"x")
             self.assertEqual(pkg.find_game_exe(self.game).name, name)
             (self.game / name).unlink()
