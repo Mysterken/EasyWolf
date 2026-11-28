@@ -282,6 +282,16 @@ class AssembleTest(GameFolder):
         )
         self.assertEqual((release / "Readme.txt").read_bytes(), b"read me")
 
+    def test_fonts_and_soundfonts_beside_the_game_are_copied(self):
+        for name in ("Custom.ttf", "SubFont.OTF", "Sound.sf2", "Wrapped.ttf.wolfx"):
+            (self.game / name).write_bytes(b"font-data")
+        release = self.assemble()
+        self.assertEqual(
+            self.names(release),
+            ["Custom.ttf", "Data", "Game.exe", "Game.ini", "Sound.sf2", "SubFont.OTF", "Wrapped.ttf.wolfx"],
+        )
+        self.assertEqual((release / "Custom.ttf").read_bytes(), b"font-data")
+
     def test_game_ini_is_not_copied_as_a_document_twice_and_is_not_changed(self):
         (self.game / "game.ini").write_bytes(b"x=1")
         release = self.assemble()

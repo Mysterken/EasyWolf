@@ -779,14 +779,14 @@ class Identity:
 
 
 def find_game_exe(game_dir):
-    """The `Game.exe` in `game_dir`, in any letter case; None without one."""
+    """The `Game.exe` or `GamePro.exe` in `game_dir`, in any letter case; None without one."""
     if game_dir is None or not game_dir.is_dir():
         return None
-    return next(
-        (path for path in sorted(game_dir.iterdir())
-         if path.is_file() and path.name.lower() == "game.exe"),
-        None,
-    )
+    for name in ("game.exe", "gamepro.exe"):
+        for path in sorted(game_dir.iterdir()):
+            if path.is_file() and path.name.lower() == name:
+                return path
+    return None
 
 
 def game_identity(name, game_dir, data_dir, read_title=read_game_title, load_icon=pe_icon.load_icon):

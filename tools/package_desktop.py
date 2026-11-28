@@ -87,6 +87,9 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # Documents copied from the game's folder, by extension.
 DOC_EXTENSIONS = {".txt", ".html", ".htm", ".md"}
+# Font and soundfont files beside the game.
+FONT_EXTENSIONS = {".ttf", ".otf", ".ttc"}
+EXTRA_ASSET_EXTENSIONS = FONT_EXTENSIONS | {".sf2"}
 # Files that look like documents but are what a test run leaves behind (Log.txt in a game
 # folder), by name without extension, lower case.
 NOT_DOCS = {"log", "logs", "debug", "crash", "error", "errors", "output", "trace"}
@@ -154,6 +157,18 @@ def is_doc(path):
     )
 
 
+def is_game_asset(path):
+    if not path.is_file():
+        return False
+    suffix = path.suffix.lower()
+    if suffix in EXTRA_ASSET_EXTENSIONS:
+        return True
+    if suffix == ".wolfx":
+        lower = path.name.lower()
+        return any(lower.endswith(ext + ".wolfx") for ext in FONT_EXTENSIONS)
+    return False
+
+
 def ignore_junk(_directory, names):
     return [name for name in names if name.lower() in JUNK_NAMES]
 
@@ -202,6 +217,10 @@ def copy_game_files(game_dir, data_dir, destination):
     for doc in sorted(game_dir.iterdir()):
         if is_doc(doc):
             shutil.copy2(doc, destination / doc.name)
+
+    for asset in sorted(game_dir.iterdir()):
+        if is_game_asset(asset):
+            shutil.copy2(asset, destination / asset.name)
 
 
 def copy_executable(exe, destination):
