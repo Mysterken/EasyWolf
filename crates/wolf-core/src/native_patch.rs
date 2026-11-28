@@ -818,6 +818,12 @@ fn write_picture(
         PictureSource::File(file) => {
             (out.is_text, out.is_window) = (0, 0);
             text.keep(&mut out.text, file);
+            // A file picture keeps its sheet divisions in the window-size slot.
+            let (across, down) = picture.traits.divisions;
+            out.window_size = (
+                i32::try_from(across.max(1)).unwrap_or(1),
+                i32::try_from(down.max(1)).unwrap_or(1),
+            );
         }
         PictureSource::Window {
             file,
@@ -1584,6 +1590,69 @@ mod tests {
             again.patch_system(&none, Text(encoding));
             let reread = NativeStream::parse(&again.write(), layout).unwrap();
             assert_eq!(reread.system.bgs_channels().len(), 0, "{layout:?}");
+        }
+    }
+
+    /// A file picture's sheet divisions go into the window-size slot and come back with its
+    /// pattern in every picture layout; a window or text picture restores undivided.
+    #[test]
+    fn the_divisions_of_a_file_picture_survive_every_layout() {
+        use crate::save::NativePicture;
+        let encoding = WolfEncoding::ShiftJis;
+        for layout in [
+            StateLayout::Version200,
+            StateLayout::Version224,
+            StateLayout::Version300Utf8,
+            StateLayout::Version300,
+        ] {
+            let shown = |id, source, divisions| RestoredPicture {
+                id,
+                source,
+                pattern: 2,
+                look: PictureLook::default(),
+                z_order: 0,
+                show_order: 0,
+                traits: PictureTraits {
+                    divisions,
+                    ..PictureTraits::default()
+                },
+            };
+            let sheet = || PictureSource::File("Picture/S.png".to_owned());
+            let window = PictureSource::Window {
+                file: "Picture/W.png".to_owned(),
+                width: 64,
+                height: 32,
+            };
+            let data = SaveData {
+                pictures: Some(vec![
+                    shown(1, sheet(), (1, 7)),
+                    shown(2, sheet(), (3, 4)),
+                    shown(3, window, (1, 1)),
+                    shown(4, PictureSource::Text(expand("day", |_, _| None)), (1, 1)),
+                ]),
+                ..SaveData::default()
+            };
+            let mut stream = NativeStream::fresh(layout, encoding, None).unwrap();
+            stream.patch_pictures(&data, Text(encoding));
+            let reread = NativeStream::parse(&stream.write(), layout).unwrap();
+            let sizes: Vec<_> = reread.pictures.iter().map(|p| p.window_size).collect();
+            assert_eq!(sizes[..3], [(1, 7), (3, 4), (64, 32)], "{layout:?}");
+            let restored: Vec<_> = reread
+                .pictures
+                .iter()
+                .map(|p| NativePicture::from_stream(p, encoding).restored())
+                .map(|p| (p.id, p.pattern, p.traits.divisions))
+                .collect();
+            assert_eq!(
+                restored,
+                [
+                    (1, 2, (1, 7)),
+                    (2, 2, (3, 4)),
+                    (3, 2, (1, 1)),
+                    (4, 2, (1, 1))
+                ],
+                "{layout:?}"
+            );
         }
     }
 
