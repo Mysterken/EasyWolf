@@ -79,6 +79,8 @@ impl EventRunner {
         self.place_actors(events);
         self.marks = vec![false; events.len()];
         self.parallel_events.clear();
+        // A route left running by the previous map takes no step on this one.
+        self.hero.cancel_forced_route();
         self.sync_actors(events);
     }
 

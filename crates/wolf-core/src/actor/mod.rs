@@ -490,7 +490,7 @@ pub struct EventActor {
     /// none between commands.
     plan: Option<Plan>,
     /// The forced route running is the host's (a tap walk, [`Self::force_host_route`]), not a
-    /// game's: a route of only settings that a game gives meanwhile does not replace it.
+    /// game's: only then does a route of only settings that a game gives not replace it.
     host_route: bool,
     /// Turned toward the hero when it started as the main event.
     turned_on_start: bool,
@@ -641,7 +641,9 @@ impl EventActor {
     /// runner's entry test (no jump under way, not between
     /// tiles). A route of Next commands without "Repeat" thus ends here and
     /// is gone before the hero's input half; mid-step, the pass is the
-    /// arrival frame's.
+    /// arrival frame's. A route of only settings replaces a game's route
+    /// like any other; during the host's walk ([`Self::force_host_route`])
+    /// its settings apply at once and the walk goes on.
     pub fn start_forced_route<C: CollisionWorld>(
         &mut self,
         route: MovementRoute,
@@ -649,8 +651,8 @@ impl EventActor {
         context: &RouteContext<'_, C>,
         host: &mut impl RouteHost,
     ) {
-        if self.forced.is_some() && is_settings_route(&route) {
-            // The running route goes on (the host's walk or an event's): the settings take effect now, whatever the character is doing.
+        if self.host_route && self.forced.is_some() && is_settings_route(&route) {
+            // The host's walk goes on: the settings take effect now, whatever the character is doing.
             let mut index = 0;
             self.follow(
                 &route.commands,
