@@ -1208,8 +1208,42 @@ impl SystemInfo {
         self.compat.message_showing_is_sampled
     }
 
-    /// Writes [`Self::window_defaults`] into `vars`.
+    /// The coordinates a write of -1 to system variables 1..=4 resolves to, in that
+    /// order: the message window's `(width / 2 / 5, height × 9.5 / 15)` when
+    /// screen-relative, else `(tile / 2, tile × 9.5)`, then [`Self::choice_center`].
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "`m` is at least 1, and the products are of two `i32` values widened to `i64`"
+    )]
+    pub fn window_position_defaults(&self) -> [i32; 4] {
+        let m = i64::from(self.resolution_multiplier.max(1));
+        let (width, height) = (
+            i64::from(self.screen_width) * m,
+            i64::from(self.screen_height) * m,
+        );
+        let tile = i64::from(self.tile_size);
+        let screen_branch = !self.windows_use_tile_branch();
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_precision_loss,
+            clippy::as_conversions,
+            reason = "the game truncates a float; a screen height times the multiplier, or a \
+                      tile size, is far below the 2^53 an f64 holds exactly"
+        )]
+        let (x, y) = if screen_branch {
+            (width / 2 / 5 / m, (height as f64 * 9.5 / 15.0) as i64 / m)
+        } else {
+            (tile / 2, (tile as f64 * 9.5) as i64)
+        };
+        let int = |value: i64| i32::try_from(value).unwrap_or(0);
+        let (choice_x, choice_y) = self.choice_center();
+        [int(x), int(y), choice_x, choice_y]
+    }
+
+    /// Writes [`Self::window_defaults`] into `vars`, and gives it the coordinates
+    /// a later write of -1 resolves to ([`Self::window_position_defaults`]).
     pub fn apply_window_defaults(&self, vars: &mut VariableStore) {
+        vars.set_window_position_defaults(self.window_position_defaults());
         for (n, value) in self.window_defaults() {
             vars.system.insert(n, value);
         }

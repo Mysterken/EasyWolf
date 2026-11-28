@@ -239,6 +239,8 @@ pub(super) fn restore_save(
         }
     }
     loaded.system = system;
+    // The save holds none: what a write of -1 resolves to stays the host's.
+    loaded.window_position_defaults = vars.window_position_defaults;
     loaded.system.insert(SYSTEM_SAVE_READ_CHECK, 1);
     loaded.system.insert(SYSTEM_CURRENT_SAVE, slot);
     *vars = loaded;

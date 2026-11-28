@@ -52,7 +52,7 @@ use crate::system_info::{
     SYSTEM_FOLLOWER_SPACING, SYSTEM_FONT_THICKNESS, SYSTEM_KEY_CONFIG_KEYBOARD,
     SYSTEM_KEY_CONFIG_KEYBOARD_CODES, SYSTEM_KEY_CONFIG_PAD, SYSTEM_KEY_CONFIG_PAD_CODES,
     SYSTEM_KEY_REPEAT_FIRST, SYSTEM_KEY_REPEAT_NEXT, SYSTEM_MAP_ZOOM_SMOOTH, SYSTEM_MASTER_VOLUMES,
-    SYSTEM_MESSAGE_SPEED, SYSTEM_MOUSE_WHEEL, SYSTEM_NEXT_PICTURE_NEAREST,
+    SYSTEM_MESSAGE_SPEED, SYSTEM_MESSAGE_WINDOW_X, SYSTEM_MOUSE_WHEEL, SYSTEM_NEXT_PICTURE_NEAREST,
     SYSTEM_PICTURE_TEXT_SPEED, SYSTEM_STRING_TITLE_BAR, SYSTEM_TOUCH_TO_MOUSE,
     SYSTEM_WINDOW_SCALING, is_read_only_system,
 };
@@ -510,6 +510,29 @@ fn key_config_group(
 /// The screen of a game whose screen size was never set ([`VariableStore::screen_size`]).
 pub const DEFAULT_SCREEN: (i32, i32) = (320, 240);
 
+/// What a write of -1 to system variables 1..=4 (the message and choice windows'
+/// positions) resolves to, in variable order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WindowPositionDefaults([i32; 4]);
+
+impl Default for WindowPositionDefaults {
+    /// Those of a screen-relative game on [`DEFAULT_SCREEN`].
+    fn default() -> Self {
+        Self([32, 152, 160, 48])
+    }
+}
+
+impl WindowPositionDefaults {
+    /// What system variable `n` holds after a write of `value`: its default
+    /// coordinate for -1 in 1..=4, else `value`.
+    fn resolve(self, n: u32, value: i32) -> i32 {
+        n.checked_sub(SYSTEM_MESSAGE_WINDOW_X)
+            .filter(|_| value == -1)
+            .and_then(|index| self.0.get(usize::try_from(index).ok()?).copied())
+            .unwrap_or(value)
+    }
+}
+
 /// Every variable table. Unset entries read as 0 (numbers) or `""`
 /// (strings), but for two system variables ([`VariableStore::system_var`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -571,12 +594,20 @@ pub struct VariableStore {
     /// The wheel notches not yet read by system variable 76; a read takes
     /// them.
     mouse_wheel: Cell<i32>,
+    /// Set by [`crate::SystemInfo::apply_window_defaults`]; the host's, not saved.
+    pub(crate) window_position_defaults: WindowPositionDefaults,
 }
 
 impl VariableStore {
     /// Creates a store with every variable at its boot default.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets what a write of -1 to system variables 1..=4 resolves to, in
+    /// variable order ([`crate::SystemInfo::window_position_defaults`]).
+    pub(crate) fn set_window_position_defaults(&mut self, defaults: [i32; 4]) {
+        self.window_position_defaults = WindowPositionDefaults(defaults);
     }
 
     /// The visible screen's size in pixels: [`Self::known_screen_size`], each side that is not
@@ -705,7 +736,8 @@ impl VariableStore {
                     // the key repeat's waits stay at 1 or more (Game.exe key repeat clamp).
                     value.max(1)
                 } else {
-                    value
+                    // the window positions never hold a written -1.
+                    self.window_position_defaults.resolve(n, value)
                 };
                 self.system.insert(n, value);
             }
@@ -1215,12 +1247,79 @@ crate::savestate::codec::persist_in_place!(VariableStore {
     screen,
     camera_writes,
     mouse_wheel
-} keep { random });
+} keep { random, window_position_defaults });
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    /// Writes -1 to system variables 1..=4 of `vars` and reads them back.
+    fn write_minus_one_to_window_positions(vars: &mut VariableStore) -> [i32; 4] {
+        let scope = EventScope {
+            map_id: 0,
+            event_id: 0,
+        };
+        [9_000_001, 9_000_002, 9_000_003, 9_000_004].map(|raw| {
+            assert!(vars.set_int(scope, raw, -1));
+            vars.get_int(scope, raw)
+        })
+    }
+
+    #[test]
+    fn writing_minus_one_to_a_window_position_resolves_it_in_the_screen_branch() {
+        let info = crate::SystemInfo {
+            screen_width: 640,
+            screen_height: 480,
+            tile_size: 32,
+            resolution_multiplier: 1,
+            legacy_windows: false,
+            short_settings: false,
+            ..crate::SystemInfo::default()
+        };
+        let mut vars = VariableStore::new();
+        info.apply_window_defaults(&mut vars);
+        assert_eq!(vars.system_var(1), -1, "boot keeps -1");
+        assert_eq!(vars.system_var(4), -1, "boot keeps -1");
+        assert_eq!(
+            write_minus_one_to_window_positions(&mut vars),
+            [64, 304, 320, 96]
+        );
+    }
+
+    #[test]
+    fn writing_minus_one_to_a_window_position_resolves_it_in_the_tile_branch() {
+        let info = crate::SystemInfo {
+            screen_width: 320,
+            screen_height: 240,
+            tile_size: 16,
+            short_settings: false,
+            ..crate::SystemInfo::default()
+        }
+        .with_legacy_windows(true);
+        let mut vars = VariableStore::new();
+        info.apply_window_defaults(&mut vars);
+        assert_eq!(
+            write_minus_one_to_window_positions(&mut vars),
+            [8, 152, 160, 85]
+        );
+        let scope = EventScope {
+            map_id: 0,
+            event_id: 0,
+        };
+        assert!(vars.set_int(scope, 9_000_004, -1));
+        let moved = vars.get_int(scope, 9_000_004) + 70;
+        assert!(vars.set_int(scope, 9_000_004, moved));
+        assert_eq!(vars.get_int(scope, 9_000_004), 155);
+    }
+
+    #[test]
+    fn a_new_store_resolves_window_positions_for_the_default_screen() {
+        assert_eq!(
+            write_minus_one_to_window_positions(&mut VariableStore::new()),
+            [32, 152, 160, 48]
+        );
+    }
 
     /// The key repeat's waits stay at 1 or more (Game.exe key repeat clamp).
     #[test]
