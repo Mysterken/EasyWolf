@@ -72,7 +72,8 @@ impl EventActor {
     /// from the offset `(dx, dy)` of the event's position less
     /// the hero's, in half tiles; none when they are the same. With eight
     /// directions: straight along the one axis that is off, else the
-    /// diagonal toward the hero. With four: along the longer axis (a tie
+    /// diagonal toward the hero, sliding along one axis when it is
+    /// blocked (`Self::step_diagonal`). With four: along the longer axis (a tie
     /// is broken by `random & 1`: 0 favours the horizontal), and if that
     /// step cannot be made, along the other axis when it is off. Each step
     /// turns first, even when it cannot be made. True when a step started.
@@ -110,7 +111,12 @@ impl EventActor {
                         (false, false) => Direction::UpLeft,
                     },
                 };
-                self.try_step(direction, true, context)
+                match direction.components() {
+                    Some((side, vertical)) => {
+                        self.step_diagonal(direction, side, vertical, context)
+                    }
+                    None => self.try_step(direction, true, context),
+                }
             }
             4 => {
                 let (mut ax, mut ay) = (dx.abs(), dy.abs());

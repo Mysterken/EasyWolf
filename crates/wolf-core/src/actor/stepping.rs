@@ -217,6 +217,10 @@ impl EventActor {
             let started = self
                 .body
                 .begin_step_to(toward(at, direction), self.step_ticks());
+            // A turn resets the timer too, but a fixed direction makes none.
+            if started {
+                self.idle_frames = 0;
+            }
             self.record_step(direction, started);
             return started;
         }
