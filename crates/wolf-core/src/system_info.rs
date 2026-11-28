@@ -46,8 +46,9 @@ pub const SYSTEM_SCREEN_WIDTH: u32 = 116;
 pub const SYSTEM_SCREEN_HEIGHT: u32 = 117;
 /// System variable 118, the tile size in pixels.
 pub const SYSTEM_TILE_SIZE: u32 = 118;
-/// 84: the tile size as a mode, 0 for 16 pixels (320 x 240), 1 for 32 (640 x
-/// 480) and 2 otherwise. Unused from version 3.
+/// 84: the screen resolution as a mode, 0 for 320 x 240, 1 for 640 x 480,
+/// 2 for 800 x 600 and -1 for any other size. The tile size has no part in
+/// it; the name is kept for API compatibility.
 pub const SYSTEM_TILE_SIZE_MODE: u32 = 84;
 /// 100..=102: the master volumes of BGM, BGS and SE, which start at 100.
 pub const SYSTEM_MASTER_VOLUMES: std::ops::RangeInclusive<u32> = 100..=102;
@@ -110,8 +111,9 @@ pub const SYSTEM_DATE_TIME: std::ops::RangeInclusive<u32> = SYSTEM_YEAR..=SYSTEM
 /// System variables events cannot write: the editor's `[RO]` entries that
 /// Game.exe's setter has no case for (variable 20 "Choice Cursor
 /// Position" maps to a case that only returns). Its switch covers
-/// `0..=150` and drops everything above, so 155..=160 are read-only too. Variable 84 ([`SYSTEM_TILE_SIZE_MODE`]) is a getter of the
-/// tile size, so a save load must not bring back another mode. The date and time (77 to 82)
+/// `0..=150` and drops everything above, so 155..=160 are read-only too.
+/// Variable 84 ([`SYSTEM_TILE_SIZE_MODE`]) is a getter of the screen
+/// resolution, so a save load must not bring back another mode. The date and time (77 to 82)
 /// are the clock's, so a save load keeps the running ones.
 pub const READ_ONLY_SYSTEM: [u32; 34] = [
     20, 24, 30, 31, 32, 39, 43, 44, 45, 46, 47, 77, 78, 79, 80, 81, 82, 84, 108, 111, 112, 114,
@@ -1039,10 +1041,11 @@ impl SystemInfo {
             vars.system.insert(n, value);
         }
         vars.screen = Some((self.screen_width, self.screen_height));
-        let mode = match self.tile_size {
-            16 => 0,
-            32 => 1,
-            _ => 2,
+        let mode = match (self.screen_width, self.screen_height) {
+            (320, 240) => 0,
+            (640, 480) => 1,
+            (800, 600) => 2,
+            _ => -1,
         };
         vars.system.insert(SYSTEM_TILE_SIZE_MODE, mode);
         for n in SYSTEM_MASTER_VOLUMES {
