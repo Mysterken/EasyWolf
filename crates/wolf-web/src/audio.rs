@@ -331,6 +331,8 @@ enum SoundFontState {
 /// A sound effect playing, so a stop can reach it.
 struct Sound {
     channel: i32,
+    /// The file as asked for.
+    file: String,
     node: AudioBufferSourceNode,
     /// Context time it ends at.
     end: f64,
@@ -825,6 +827,17 @@ impl AudioEngine for WebAudio {
         let Some(buffer) = self.buffer(context, &sound.file, "SE") else {
             return;
         };
+        // Channel 0 has one handle per file, so a replay restarts it; other
+        // channels play a copy each, which overlaps.
+        self.inner.sounds.borrow_mut().retain(|active| {
+            let restarted = sound.channel == 0
+                && active.channel == 0
+                && active.file.eq_ignore_ascii_case(&sound.file);
+            if restarted {
+                stop(&active.node);
+            }
+            !restarted
+        });
         let played = (|| -> Result<AudioBufferSourceNode, JsValue> {
             let node = context.create_buffer_source()?;
             node.set_buffer(Some(&buffer));
@@ -844,6 +857,7 @@ impl AudioEngine for WebAudio {
                 sounds.retain(|sound| sound.end > now);
                 sounds.push(Sound {
                     channel: sound.channel,
+                    file: sound.file.clone(),
                     node,
                     end,
                 });

@@ -25,15 +25,22 @@ pub use wolf_host::native_audio::{
 use crate::midi::{SoundFontSource, soundfont_loader};
 use crate::out_stream;
 
+/// A sound effect that may still be playing.
+struct ActiveSound {
+    channel: i32,
+    /// The file as asked for.
+    file: String,
+    sink: Player,
+}
+
 /// The sinks playing now.
 #[derive(Default)]
 struct Playing {
     bgm: RefCell<Option<Player>>,
     /// One looping sink per BGS channel.
     bgs: RefCell<HashMap<i32, Player>>,
-    /// Sound effects still playing, with their channel, so a stop can reach
-    /// them.
-    sounds: RefCell<Vec<(i32, Player)>>,
+    /// Sound effects still playing, so a stop can reach them.
+    sounds: RefCell<Vec<ActiveSound>>,
 }
 
 impl Playing {
@@ -42,7 +49,10 @@ impl Playing {
         let set = |sink: &Player| if paused { sink.pause() } else { sink.play() };
         self.bgm.borrow().iter().for_each(set);
         self.bgs.borrow().values().for_each(set);
-        self.sounds.borrow().iter().for_each(|(_, sink)| set(sink));
+        self.sounds
+            .borrow()
+            .iter()
+            .for_each(|sound| set(&sound.sink));
     }
 
     /// Stops every sink on every channel and forgets them.
@@ -53,8 +63,8 @@ impl Playing {
         for (_, sink) in self.bgs.borrow_mut().drain() {
             sink.stop();
         }
-        for (_, sink) in self.sounds.borrow_mut().drain(..) {
-            sink.stop();
+        for sound in self.sounds.borrow_mut().drain(..) {
+            sound.sink.stop();
         }
     }
 }
@@ -264,7 +274,7 @@ impl AudioEngine for AndroidAudio {
                 .sounds
                 .borrow()
                 .iter()
-                .filter(|(_, sink)| !sink.empty())
+                .filter(|sound| !sound.sink.empty())
                 .count()
         })
     }
@@ -281,10 +291,23 @@ impl AudioEngine for AndroidAudio {
             .amplify(sound.volume)
             .speed(sound.pitch);
         let panned = ChannelVolume::new(source, vec![left, right]);
-        let sink = output.stream.mixing.sink_with(panned);
         let mut sounds = output.playing.sounds.borrow_mut();
-        sounds.retain(|(_, sink)| !sink.empty());
-        sounds.push((sound.channel, sink));
+        // Channel 0 has one handle per file, so a replay restarts it; other
+        // channels play a copy each, which overlaps.
+        sounds.retain(|active| {
+            let restarted = sound.channel == 0
+                && active.channel == 0
+                && active.file.eq_ignore_ascii_case(&sound.file);
+            if restarted {
+                active.sink.stop();
+            }
+            !restarted && !active.sink.empty()
+        });
+        sounds.push(ActiveSound {
+            channel: sound.channel,
+            file: sound.file.clone(),
+            sink: output.stream.mixing.sink_with(panned),
+        });
     }
 
     fn play_bgm(&self, bgm: &BgmTrack) {
@@ -331,17 +354,13 @@ impl AudioEngine for AndroidAudio {
 
     fn stop_sounds(&self, channel: Option<i32>) {
         if let Some(output) = &self.output {
-            output
-                .playing
-                .sounds
-                .borrow_mut()
-                .retain(|(sound_channel, sink)| {
-                    let stop = channel.is_none_or(|channel| channel == *sound_channel);
-                    if stop {
-                        sink.stop();
-                    }
-                    !stop && !sink.empty()
-                });
+            output.playing.sounds.borrow_mut().retain(|sound| {
+                let stop = channel.is_none_or(|channel| channel == sound.channel);
+                if stop {
+                    sound.sink.stop();
+                }
+                !stop && !sound.sink.empty()
+            });
         }
     }
 
@@ -810,12 +829,16 @@ mod tests {
         let playing = Playing::default();
         *playing.bgm.borrow_mut() = Some(sink);
         playing.bgs.borrow_mut().insert(1, loop_sink);
-        playing.sounds.borrow_mut().push((0, sound_sink));
+        playing.sounds.borrow_mut().push(ActiveSound {
+            channel: 0,
+            file: "SE/blip.wav".to_owned(),
+            sink: sound_sink,
+        });
         let paused = |playing: &Playing| {
             (
                 playing.bgm.borrow().as_ref().unwrap().is_paused(),
                 playing.bgs.borrow()[&1].is_paused(),
-                playing.sounds.borrow()[0].1.is_paused(),
+                playing.sounds.borrow()[0].sink.is_paused(),
             )
         };
         assert_eq!(paused(&playing), (false, false, false));

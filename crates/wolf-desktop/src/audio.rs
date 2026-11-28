@@ -49,6 +49,9 @@ enum Backend {
         _stream: MixerDeviceSink,
         mixer: Mixer,
     },
+    /// A bare mixer the test reads the output from, with no device.
+    #[cfg(test)]
+    Offline(Mixer),
 }
 
 impl Backend {
@@ -77,6 +80,8 @@ impl Backend {
                 &stream.mixer
             }
             Self::Default { mixer, .. } => mixer,
+            #[cfg(test)]
+            Self::Offline(mixer) => mixer,
         }
     }
 
@@ -199,15 +204,22 @@ where
     sink
 }
 
+/// A sound effect that may still be playing.
+struct ActiveSound {
+    channel: i32,
+    /// The file as asked for.
+    file: String,
+    handle: SoundHandle,
+}
+
 /// An open output device.
 struct Output {
     backend: Backend,
     bgm: RefCell<Option<Player>>,
     /// One looping sink per BGS channel.
     bgs: RefCell<HashMap<i32, Player>>,
-    /// Sound effects still playing, with their channel, so a stop can
-    /// reach them.
-    sounds: RefCell<Vec<(i32, SoundHandle)>>,
+    /// Sound effects still playing, so a stop can reach them.
+    sounds: RefCell<Vec<ActiveSound>>,
 }
 
 /// Plays audio on the default output device, or nothing when there is none
@@ -329,6 +341,8 @@ impl DesktopAudio {
                 link: stream.link.clone(),
             }),
             Backend::Default { .. } => None,
+            #[cfg(test)]
+            Backend::Offline(_) => None,
         }
     }
 
@@ -395,7 +409,7 @@ impl AudioEngine for DesktopAudio {
                 .sounds
                 .borrow()
                 .iter()
-                .filter(|(_, sound)| sound.is_playing())
+                .filter(|sound| sound.handle.is_playing())
                 .count()
         })
     }
@@ -412,10 +426,23 @@ impl AudioEngine for DesktopAudio {
             .amplify(sound.volume)
             .speed(sound.pitch);
         let panned = ChannelVolume::new(source, vec![left, right]);
-        let handle = output.backend.play_direct(panned);
         let mut sounds = output.sounds.borrow_mut();
-        sounds.retain(|(_, sound)| sound.is_playing());
-        sounds.push((sound.channel, handle));
+        // Channel 0 has one handle per file, so a replay restarts it; other
+        // channels play a copy each, which overlaps.
+        sounds.retain(|active| {
+            let restarted = sound.channel == 0
+                && active.channel == 0
+                && active.file.eq_ignore_ascii_case(&sound.file);
+            if restarted {
+                active.handle.stop();
+            }
+            !restarted && active.handle.is_playing()
+        });
+        sounds.push(ActiveSound {
+            channel: sound.channel,
+            file: sound.file.clone(),
+            handle: output.backend.play_direct(panned),
+        });
     }
 
     fn play_bgm(&self, bgm: &BgmTrack) {
@@ -462,12 +489,12 @@ impl AudioEngine for DesktopAudio {
 
     fn stop_sounds(&self, channel: Option<i32>) {
         if let Some(output) = &self.output {
-            output.sounds.borrow_mut().retain(|(sound_channel, sound)| {
-                let stop = channel.is_none_or(|channel| channel == *sound_channel);
+            output.sounds.borrow_mut().retain(|sound| {
+                let stop = channel.is_none_or(|channel| channel == sound.channel);
                 if stop {
-                    sound.stop();
+                    sound.handle.stop();
                 }
-                !stop && sound.is_playing()
+                !stop && sound.handle.is_playing()
             });
         }
     }
@@ -691,6 +718,76 @@ pub(crate) mod tests {
         second.stop();
         assert_eq!(stream.next(), None);
         assert!(!second.is_playing());
+    }
+
+    /// A player on a bare mixer, with `SE/blip.wav` and `SE/chime.wav` (both
+    /// steady; each plays at a quarter of full scale), and the mixer's output.
+    fn offline_audio() -> (DesktopAudio, rodio::mixer::MixerSource) {
+        let mut memory = wolf_host::MemoryFiles::new();
+        for file in ["SE/blip.wav", "SE/chime.wav"] {
+            memory.insert(file, wav(2, 44_100, &[4096; 400]));
+        }
+        let (controller, stream) = mixer(2, 44_100);
+        let mut audio = DesktopAudio::silent(None).with_files(wolf_host::open_memory_files(memory));
+        audio.output = Some(Output {
+            backend: Backend::Offline(controller),
+            bgm: RefCell::new(None),
+            bgs: RefCell::new(HashMap::new()),
+            sounds: RefCell::new(Vec::new()),
+        });
+        (audio, stream)
+    }
+
+    fn on_channel(file: &str, channel: i32) -> SoundEffect {
+        SoundEffect {
+            channel,
+            ..sound(file)
+        }
+    }
+
+    #[test]
+    fn a_sound_replayed_on_channel_0_restarts_without_overlapping() {
+        let (audio, mut stream) = offline_audio();
+        audio.play_sound(&on_channel("SE/blip.wav", 0));
+        let once: Vec<f32> = stream.by_ref().take(8).collect();
+        assert!(once.iter().all(|&sample| sample > 0.0), "{once:?}");
+        for file in ["SE/blip.wav", "SE/BLIP.WAV"] {
+            audio.play_sound(&on_channel(file, 0));
+            assert_eq!(audio.active_sounds(), 1, "{file}");
+            let again: Vec<f32> = stream.by_ref().take(8).collect();
+            assert_eq!(again, once, "{file}");
+        }
+        // The last start plays its whole length, from the beginning.
+        assert_eq!(stream.by_ref().count(), 400 - 8);
+        assert_eq!(audio.active_sounds(), 0);
+    }
+
+    #[test]
+    fn different_sounds_on_channel_0_play_together() {
+        let (audio, mut stream) = offline_audio();
+        audio.play_sound(&on_channel("SE/blip.wav", 0));
+        audio.play_sound(&on_channel("SE/chime.wav", 0));
+        assert_eq!(audio.active_sounds(), 2);
+        let mixed: Vec<f32> = stream.by_ref().take(8).collect();
+        assert_eq!(mixed, [0.5; 8]);
+    }
+
+    #[test]
+    fn a_sound_replayed_off_channel_0_overlaps_itself() {
+        let (audio, mut stream) = offline_audio();
+        audio.play_sound(&on_channel("SE/blip.wav", 1));
+        audio.play_sound(&on_channel("SE/blip.wav", 1));
+        assert_eq!(audio.active_sounds(), 2);
+        let mixed: Vec<f32> = stream.by_ref().take(8).collect();
+        assert_eq!(mixed, [0.5; 8]);
+        // A replay on channel 0 leaves the other channel's copies alone.
+        audio.play_sound(&on_channel("SE/blip.wav", 0));
+        audio.play_sound(&on_channel("SE/blip.wav", 0));
+        assert_eq!(audio.active_sounds(), 3);
+        audio.stop_sounds(Some(1));
+        assert_eq!(audio.active_sounds(), 1);
+        audio.stop_sounds(None);
+        assert_eq!(audio.active_sounds(), 0);
     }
 
     #[test]
