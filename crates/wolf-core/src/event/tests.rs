@@ -6064,3 +6064,94 @@ fn a_map_load_takes_attached_pictures_off_the_events_but_not_the_party() {
         .collect();
     assert_eq!(left, [1, 2]);
 }
+
+#[test]
+fn a_settings_route_after_a_transfer_replaces_the_leftover_event_route() {
+    // A route given without "Wait" is still running when its event transfers the hero. The
+    // next event's settings-only route takes its place, so none of the old steps remain.
+    use crate::actor::route;
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let step: (u8, &[i32]) = (2, &[]);
+    let before = [visible(test_event(
+        1,
+        0,
+        0,
+        TRIGGER_AUTORUN,
+        vec![
+            move_route(-2, ROUTE_SKIP, &[step; 4]),
+            command(130, &[-1, 4, 12, -1, 1]),
+        ],
+    ))];
+    let after = [visible(test_event(
+        2,
+        0,
+        0,
+        TRIGGER_AUTORUN,
+        vec![
+            move_route(-2, ROUTE_SKIP, &[(route::SET_MOVE_SPEED, &[2])]),
+            message("arrived"),
+        ],
+    ))];
+    let destination = HalfPoint { x: 4, y: 12 };
+    // A runner and hero just after the host has placed them, the old route still running.
+    let transfer = || {
+        let mut runner = EventRunner::new();
+        runner.reset_actors(&before);
+        let mut player = Player::new(1, 4);
+        let idle = held(None, false);
+        let mut transferred = false;
+        for _ in 0..60 {
+            let signal = runner.tick(&mut player, &idle, &before, &world);
+            if matches!(signal, Some(InterpreterSignal::MapTransfer { .. })) {
+                // The host's part: the hero is placed.
+                player.warp_to(destination);
+                transferred = true;
+                break;
+            }
+        }
+        assert!(transferred, "the transfer never happens");
+        assert!(runner.hero.has_forced_route(), "the old route is left over");
+        (runner, player)
+    };
+    let idle = held(None, false);
+
+    // The same map: only the map update runs.
+    let (mut runner, mut player) = transfer();
+    runner.update_map(&after);
+    // The leftover route has already issued one step when the next event's route arrives; that
+    // step ends, and the route it came from is gone.
+    assert_eq!(
+        runner.tick(&mut player, &idle, &after, &world),
+        shown("arrived")
+    );
+    assert!(player.is_moving);
+    for _ in 0..100 {
+        runner.tick(&mut player, &idle, &after, &world);
+    }
+    assert!(!runner.hero.has_forced_route());
+    assert_eq!(runner.hero.move_speed, 2);
+    assert_eq!(
+        player.position(),
+        HalfPoint {
+            x: destination.x + 2,
+            ..destination
+        },
+        "no extra steps"
+    );
+
+    // Another map: loading its actors drops the route, so not one old step is taken there.
+    let (mut runner, mut player) = transfer();
+    runner.reset_actors(&after);
+    assert!(!runner.hero.has_forced_route());
+    assert_eq!(
+        runner.tick(&mut player, &idle, &after, &world),
+        shown("arrived")
+    );
+    assert!(!player.is_moving);
+    for _ in 0..100 {
+        runner.tick(&mut player, &idle, &after, &world);
+    }
+    assert_eq!(runner.hero.move_speed, 2);
+    assert_eq!(player.position(), destination, "no leftover steps");
+}
