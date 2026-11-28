@@ -277,6 +277,14 @@ pub struct MapAssets {
     pub event_textures: HashMap<String, Texture>,
 }
 
+/// `info` with the legacy window branch of `title`'s target added to what
+/// `Game.dat` selects: an unlisted game's `false` never clears a stored 0 in
+/// settings byte 35.
+fn with_target_windows(info: SystemInfo, title: &str) -> SystemInfo {
+    let legacy = info.legacy_windows || target_for(title).legacy_windows;
+    info.with_legacy_windows(legacy)
+}
+
 /// Loads the assets of a game from its files; see [`AssetLoader::load_from`].
 pub struct AssetLoader;
 
@@ -305,15 +313,15 @@ impl AssetLoader {
                 (1..=MAX_RESOLUTION).contains(&w) && (1..=MAX_RESOLUTION).contains(&h)
             })
             .unwrap_or((DEFAULT_RESOLUTION_WIDTH, DEFAULT_RESOLUTION_HEIGHT));
-        let system_info = SystemInfo {
+        let parsed_info = SystemInfo {
             screen_width: i32::try_from(resolution_width).unwrap_or(i32::MAX),
             screen_height: i32::try_from(resolution_height).unwrap_or(i32::MAX),
             ..game
                 .as_ref()
                 .map(SystemInfo::from_game_dat)
                 .unwrap_or_default()
-        }
-        .with_legacy_windows(target_for(&title).legacy_windows);
+        };
+        let system_info = with_target_windows(parsed_info, &title);
         // The tile size is Game.dat's settings byte 0: 16 in the
         // Sample Game, 32 in the v2 game.
         // A game without Game.dat keeps the synthetic game's 16.
@@ -1294,6 +1302,7 @@ mod tests {
     use super::*;
     use crate::files::MemoryFiles;
     use pretty_assertions::assert_eq;
+    use wolf_core::system_info::LineSpacing;
     use wolf_core::{CollisionWorld, Direction, MapCollision};
 
     /// The `Data` folder at `root`, read into memory as the browser host holds
@@ -1505,6 +1514,39 @@ mod tests {
             wolf_parsers::game_dat::game_dat_with_titles(title, title_plus),
         );
         files
+    }
+
+    #[test]
+    fn a_stored_zero_in_settings_byte_35_survives_an_unlisted_target() {
+        let load = |settings_len| {
+            let mut files = MemoryFiles::new();
+            // Every settings byte after the first five is 0; the title is on
+            // no target's list.
+            files.insert(
+                "BasicData/Game.dat",
+                wolf_parsers::game_dat::game_dat_with_era(settings_len, true, 0xC3),
+            );
+            AssetLoader::load_from(Some(Arc::new(files))).system_info
+        };
+        let stored = load(41);
+        assert!(!target_for("Era").legacy_windows);
+        assert!(stored.legacy_windows);
+        assert_eq!(
+            stored.line_spacing,
+            LineSpacing::GameDat {
+                tile: 16,
+                legacy: true
+            }
+        );
+        // A vector without byte 35 stores no choice.
+        assert!(!load(22).legacy_windows);
+    }
+
+    #[test]
+    fn a_listed_target_adds_the_tile_branch_to_what_game_dat_selects() {
+        let screen = SystemInfo::default();
+        assert!(!with_target_windows(screen, "Era").legacy_windows);
+        assert!(with_target_windows(screen, "迷宮郷まよろば").legacy_windows);
     }
 
     #[test]
