@@ -50,6 +50,8 @@ flowchart TD
 4. **Facing Resolution:** With 8-direction character sheets (`Game.dat` settings byte 1 = `8`), the actor retains their diagonal facing direction while sliding; with 4-direction sheets, diagonal steps resolve to a cardinal facing (`horizontal` if currently facing `horizontal.opposite()`, else `vertical`).
 5. **Diagonal Bump Reporting:** When sliding along an open wall axis, `Player::walk` reports the blocked diagonal target in `bumped`, triggering any Player Touch events positioned on the blocked obstacle even as the actor slides.
 
+**Which NPC steps slide:** with the eight-direction movement setting (`Game.dat` settings byte 2 = `8`), a map event also slides on a step toward the hero (the "toward the hero" page move type and route command 17) and on the auto-approach route commands. These steps take the vertical axis first unless the last step was vertical, then the horizontal axis, then the vertical one. Unlike item 4 above, an NPC slide turns the character to the axis it takes, unless its direction is fixed. A map event does **not** slide on an explicit diagonal route command (`4..=7`): a blocked step leaves it in place. The hero slides on those commands too.
+
 *(Verified in `Player::try_step` and unit tests in `wolf-core::player::tests`; route commands also apply avoidance heuristics)*.
 
 ## Chained-Step Cancellation

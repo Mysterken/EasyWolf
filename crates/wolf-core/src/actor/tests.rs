@@ -2796,6 +2796,92 @@ fn toward_hero_steps_turn_first_and_try_the_other_axis() {
     assert_eq!(actor.body.facing, Direction::DownRight);
 }
 
+/// The walls, the last step's direction, and the tile the step goes to.
+type SlideCase = (&'static [(i32, i32)], Option<Direction>, (i32, i32));
+
+/// The cases of an eight-direction step from `(2, 6)` toward a hero up
+/// and left of it.
+const BLOCKED_UP_LEFT: [SlideCase; 5] = [
+    // The diagonal's own tile: the vertical axis first,
+    (&[(1, 5)], None, (2, 5)),
+    // unless that was the last step.
+    (&[(1, 5)], Some(Direction::Up), (1, 6)),
+    // A wall on the left or above: the other axis.
+    (&[(1, 6)], None, (2, 5)),
+    (&[(2, 5)], None, (1, 6)),
+    // Only the vertical axis is open: taken even as the last step.
+    (&[(1, 5), (1, 6)], Some(Direction::Up), (2, 5)),
+];
+
+/// `actor` at `(2, 6)` after one tick of `page` toward a hero at
+/// `(0, 4)`, with eight directions, on a floor with `walls`.
+fn ticked_up_left(mut actor: EventActor, event: &WolfMapEvent, walls: &[(i32, i32)]) -> EventActor {
+    let (m, t) = walled(walls);
+    let tiles = MapCollision::new(&m, &t);
+    let context = RouteContext {
+        settings: EIGHT,
+        ..context(&tiles, (0, 4))
+    };
+    actor.tick(&event.pages[0], &context, &mut DetachedHost, true);
+    actor
+}
+
+#[test]
+fn eight_direction_toward_hero_pages_slide_on_a_blocked_diagonal() {
+    for (walls, last, target) in BLOCKED_UP_LEFT {
+        let (event, mut actor) = mover(2, 6, MOVE_TYPE_TOWARD_HERO, 0);
+        actor.last_direction = last;
+        let actor = ticked_up_left(actor, &event, walls);
+        assert_eq!(
+            (actor.body.target_x, actor.body.target_y),
+            target,
+            "walls {walls:?}, last {last:?}"
+        );
+        assert!(!actor.diagonal_slide, "not the hero's setting");
+    }
+}
+
+#[test]
+fn eight_direction_toward_leader_commands_slide_on_a_blocked_diagonal() {
+    for (walls, last, target) in BLOCKED_UP_LEFT {
+        let route = vec![cmd(route::MOVE_TOWARD_LEADER, &[])];
+        let (event, mut actor) = walker(2, 6, route, ROUTE_SKIP);
+        actor.last_direction = last;
+        let actor = ticked_up_left(actor, &event, walls);
+        assert_eq!(
+            (actor.body.target_x, actor.body.target_y),
+            target,
+            "walls {walls:?}, last {last:?}"
+        );
+    }
+}
+
+#[test]
+fn eight_direction_diagonal_route_commands_do_not_slide_on_a_map_event() {
+    for (walls, last, _) in BLOCKED_UP_LEFT {
+        let up_left = vec![cmd(route::MOVE_FIRST + 6, &[])];
+        let (event, mut actor) = walker(2, 6, up_left, ROUTE_SKIP);
+        actor.last_direction = last;
+        let actor = ticked_up_left(actor, &event, walls);
+        assert_eq!(
+            (actor.body.target_x, actor.body.target_y),
+            (2, 6),
+            "walls {walls:?}, last {last:?}"
+        );
+    }
+}
+
+#[test]
+fn a_fixed_direction_diagonal_toward_the_hero_resets_the_move_frequency_timer() {
+    // No turn resets the timer here: the started step has to.
+    let (event, mut actor) = mover(2, 6, MOVE_TYPE_TOWARD_HERO, 0);
+    actor.options |= page_options::FIXED_DIRECTION;
+    actor.idle_frames = 100;
+    let actor = ticked_up_left(actor, &event, &[]);
+    assert_eq!((actor.body.target_x, actor.body.target_y), (1, 5));
+    assert_eq!(actor.idle_frames, 0);
+}
+
 #[test]
 fn autonomous_movement_waits_while_the_main_event_runs() {
     let (event, mut actor) = mover(2, 2, MOVE_TYPE_RANDOM, 0);
