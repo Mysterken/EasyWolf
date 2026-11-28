@@ -308,6 +308,39 @@ fn info_reads_the_mouse() {
 }
 
 #[test]
+fn info_reads_the_map_event_count() {
+    // Source 3 field 26 counts the map's events, not the highest ID: a map
+    // holding events 0 and 23 reads 2.
+    use crate::map_info::{CharacterInfo, EventInfo};
+    let event = |id| CharacterInfo {
+        event: Some(EventInfo {
+            id,
+            page: Some(0),
+            trigger: 0,
+            range: (1, 1),
+            erased: false,
+        }),
+        ..CharacterInfo::default()
+    };
+    let count = |events: Vec<CharacterInfo>| {
+        let world = EventWorld {
+            map_info: MapInfo {
+                events,
+                ..info_map()
+            },
+            ..EventWorld::default()
+        };
+        v(
+            &run_to_end(&[command(124, &[2_000_000, 0x3000, 26])], world),
+            0,
+        )
+    };
+    assert_eq!(count(Vec::new()), 0, "no events");
+    assert_eq!(count((0..5).map(event).collect()), 5, "events 0..=4");
+    assert_eq!(count(vec![event(0), event(23)]), 2, "events 0 and 23");
+}
+
+#[test]
 fn info_reads_a_click_as_2_and_a_hold_as_1() {
     // Game.exe's fields 7..=9: 2 on the frame the button goes down, 1 while it
     // stays down, 0 up. A game that detects its clicks tests for 2.

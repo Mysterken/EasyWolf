@@ -305,6 +305,8 @@ pub(super) fn system_info(field: i32, scope: &Scope<'_>, sources: &InfoSources<'
             scope.vars.known_screen_size().1,
         )),
         system_field::MOUSE_INSIDE => Some(i32::from(sources.mouse.inside)),
+        // The length of the map's dense event list, whatever the IDs.
+        system_field::MAP_EVENT_COUNT => i32::try_from(map.events.len()).ok(),
         // The other cases of the table (0..=35) and the
         // fields past it read 0.
         _ => Some(0),
@@ -411,6 +413,8 @@ pub(super) mod system_field {
     /// The pointer's position in the game's pixels.
     pub const MOUSE_X: i32 = 20;
     pub const MOUSE_Y: i32 = 21;
+    /// How many events the current map holds (not the highest ID).
+    pub const MAP_EVENT_COUNT: i32 = 26;
     /// 1 while the pointer is over the game's window.
     pub const MOUSE_INSIDE: i32 = 29;
     /// The map zoom's percent and center.
