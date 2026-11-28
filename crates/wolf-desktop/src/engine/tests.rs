@@ -723,16 +723,17 @@ fn choice_windows_render_where_game_exe_centers_them() {
     assert_eq!(host.events.message(), Some("Well?"));
     assert!(host.events.interpreter.choices().is_some());
     // Without Game.dat the target is not a legacy one (the executable's
-    // own start is the screen branch): centered on (width /
-    // 2, height / 5) = (160, 48) with margins of 8; "Yes" / "No"
-    // are 48 x 38 in 16-pixel text, so the window is (128, 29), 64 x 54.
+    // own start is the screen branch): the boot's system variables 3 and 4
+    // are (width / 2, height / 5) = (160, 48), the text's center X and the
+    // window's top; margins of 8; "Yes" / "No" are 48 x 38 in 16-pixel
+    // text, so the window is (128, 48), 64 x 54.
     let border = wolf_render::dialog::WINDOW_OUTER;
     host.render();
     // The message window draws no frame.
     assert_ne!(host.framebuffer.get_pixel(4, 170), Some(border));
     // The first frames fade in (64, 128, 192), then 255.
     assert_ne!(
-        host.framebuffer.get_pixel(128, 29),
+        host.framebuffer.get_pixel(128, 48),
         Some(border),
         "still fading in"
     );
@@ -740,11 +741,11 @@ fn choice_windows_render_where_game_exe_centers_them() {
         host.step();
     }
     host.render();
-    assert_eq!(host.framebuffer.get_pixel(128, 29), Some(border));
-    assert_eq!(host.framebuffer.get_pixel(128, 82), Some(border));
-    assert_eq!(host.framebuffer.get_pixel(191, 82), Some(border));
-    assert_ne!(host.framebuffer.get_pixel(192, 82), Some(border));
-    assert_ne!(host.framebuffer.get_pixel(128, 83), Some(border));
+    assert_eq!(host.framebuffer.get_pixel(128, 48), Some(border));
+    assert_eq!(host.framebuffer.get_pixel(128, 101), Some(border));
+    assert_eq!(host.framebuffer.get_pixel(191, 101), Some(border));
+    assert_ne!(host.framebuffer.get_pixel(192, 101), Some(border));
+    assert_ne!(host.framebuffer.get_pixel(128, 102), Some(border));
 }
 
 /// The Sample Game's continue icon and window defaults:
@@ -764,17 +765,18 @@ fn sample_game_continue_icon_and_window_defaults() {
         .iter()
         .map(|&n| vars.system_var(n))
         .collect();
-    assert_eq!(defaults, [-1, -1, -1, -1, 160, 68, 1, 8, 8]);
+    assert_eq!(defaults, [32, 152, 160, 48, 160, 68, 1, 8, 8]);
     let at = wolf_render::continue_icon_position(
         (320, 240),
         (17, 15),
         wolf_render::ContinueIconPlacement {
-            window_y: -1,
-            x: 160,
-            y: 68,
+            window_y: vars.system_var(2),
+            x: vars.system_var(5),
+            y: vars.system_var(6),
         },
     );
-    assert_eq!(at, (152, 225));
+    // Sys 2 + Sys 6, above the lowest place the icon may take.
+    assert_eq!(at, (152, 220));
 }
 
 /// The Sample Game's windows: the choice window and cursor

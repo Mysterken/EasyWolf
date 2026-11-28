@@ -48,7 +48,7 @@ Across versions, differences fall into two layers:
 | :--- | :--- | :--- |
 | `adjusted_version` | `Game.dat` `words[15]` (System Variable `114`) | Editor compatibility target (`200`, `224`, `300`, `330`, `369`). A word of `10000` (*"Latest"*) is resolved at load from the header's text-mode byte and `words[18]`, see below. |
 | `footer_byte` | Final format marker of `Game.dat` | `0xC2`, `0xC3` or `0xC4`. It is the value the editor wrote when it last saved the file, so it follows the editor that authored the data, not the `Game.exe` that runs it. In the sample data shipped with the official editors, `v2.02a` through `v2.2961` carry `0xC2`, `v3.06` carries `0xC3`, and `v3.396` and later carry `0xC4`; a game saved with a newer editor can carry a higher value than its runtime era suggests. |
-| `settings_bytes.len()` & `is_utf8` | Settings byte vector length & text mode byte | Legacy settings defaults (such as pre-`v2.30` zero-volume behavior, line spacing fallbacks, and native save magic deduction). |
+| `settings_bytes` & `is_utf8` | Settings byte vector (`len()` and flags such as byte `35`) & text mode byte | Legacy settings defaults (such as pre-`v2.30` zero-volume behavior, tile-relative window/line-spacing/picture-order branch when byte `35 == 0` or absent, and native save magic deduction). |
 
 ### How `"Latest"` (`10_000`) Is Resolved
 

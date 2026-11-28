@@ -1254,6 +1254,11 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
 
+    /// System variables 1..=4 of `vars`.
+    fn window_positions(vars: &VariableStore) -> [i32; 4] {
+        [1, 2, 3, 4].map(|n| vars.system_var(n))
+    }
+
     /// Writes -1 to system variables 1..=4 of `vars` and reads them back.
     fn write_minus_one_to_window_positions(vars: &mut VariableStore) -> [i32; 4] {
         let scope = EventScope {
@@ -1279,8 +1284,7 @@ mod tests {
         };
         let mut vars = VariableStore::new();
         info.apply_window_defaults(&mut vars);
-        assert_eq!(vars.system_var(1), -1, "boot keeps -1");
-        assert_eq!(vars.system_var(4), -1, "boot keeps -1");
+        assert_eq!(window_positions(&vars), [64, 304, 320, 96], "at boot");
         assert_eq!(
             write_minus_one_to_window_positions(&mut vars),
             [64, 304, 320, 96]
@@ -1299,14 +1303,19 @@ mod tests {
         .with_legacy_windows(true);
         let mut vars = VariableStore::new();
         info.apply_window_defaults(&mut vars);
-        assert_eq!(
-            write_minus_one_to_window_positions(&mut vars),
-            [8, 152, 160, 85]
-        );
+        assert_eq!(window_positions(&vars), [8, 152, 160, 85], "at boot");
         let scope = EventScope {
             map_id: 0,
             event_id: 0,
         };
+        // An event moving the choice window without writing -1 first starts
+        // from the resolved default.
+        assert!(vars.set_int(scope, 9_000_004, vars.get_int(scope, 9_000_004) + 20));
+        assert_eq!(vars.get_int(scope, 9_000_004), 105);
+        assert_eq!(
+            write_minus_one_to_window_positions(&mut vars),
+            [8, 152, 160, 85]
+        );
         assert!(vars.set_int(scope, 9_000_004, -1));
         let moved = vars.get_int(scope, 9_000_004) + 70;
         assert!(vars.set_int(scope, 9_000_004, moved));

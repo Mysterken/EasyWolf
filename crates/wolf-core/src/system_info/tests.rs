@@ -385,6 +385,7 @@ fn the_legacy_flag_and_the_tile_size_come_from_the_target_and_game_dat() {
     game.words[WORD_ADJUSTED_VERSION] = 10_000;
     game.settings_bytes = spacing_settings(0x29, 16);
     game.settings_bytes[11] = 3;
+    game.settings_bytes[35] = 1;
     let info = SystemInfo::from_game_dat(&game);
     assert!(!info.legacy_windows);
     assert_eq!(
@@ -404,9 +405,6 @@ fn the_legacy_flag_and_the_tile_size_come_from_the_target_and_game_dat() {
             legacy: true
         }
     );
-    // Not settings byte 35 of the file: it is 1 in the UTF-8 3.x game's.
-    game.settings_bytes[35] = 1;
-    assert!(!SystemInfo::from_game_dat(&game).legacy_windows);
 }
 
 #[test]
@@ -515,10 +513,12 @@ fn window_defaults_follow_the_screen_in_the_sample_game() {
     assert_eq!(
         info.window_defaults(),
         [
-            (1, -1),
-            (2, -1),
-            (3, -1),
-            (4, -1),
+            // The boot's write of -1: 320 / 2 / 5, trunc(240 × 9.5 / 15), and
+            // the choice center.
+            (1, 32),
+            (2, 152),
+            (3, 160),
+            (4, 48),
             (5, 160),
             (6, 68),
             (8, 12),
@@ -535,7 +535,7 @@ fn window_defaults_follow_the_screen_in_the_sample_game() {
     assert_eq!(info.choice_center(), (160, 48));
     let mut vars = VariableStore::new();
     info.apply_window_defaults(&mut vars);
-    assert_eq!(vars.get_int(SCOPE, 9_000_002), -1);
+    assert_eq!(vars.get_int(SCOPE, 9_000_002), 152);
     assert_eq!(vars.get_int(SCOPE, 9_000_026), 8);
     assert!(vars.set_int(SCOPE, 9_000_026, 3), "events may change them");
 }
@@ -628,14 +628,69 @@ fn font_thickness_defaults_to_5() {
 }
 
 #[test]
-fn the_choice_center_is_170_in_the_legacy_branch_whatever_settings_byte_35_says() {
-    // The legacy branch loads 0xAA
-    // (170) for any other value; only 1 centers at height / 5. The cell
-    // is the target's flag, not the file's byte: the UTF-8 3.x game's byte is 1 and
-    // its cell 0.
+fn settings_byte_35_stored_as_1_takes_the_screen_branch() {
     let mut game = sample_game();
     game.settings_bytes = sample_game_settings();
     assert_eq!(game.settings_bytes[35], 1);
+    let info = SystemInfo::from_game_dat(&game);
+    assert!(!info.legacy_windows);
+    assert!(!info.windows_use_tile_branch());
+    assert_eq!(
+        info.line_spacing,
+        LineSpacing::GameDat {
+            tile: 16,
+            legacy: false
+        }
+    );
+    assert_eq!(info.choice_center(), (160, 48));
+    assert_eq!(info.window_position_defaults(), [32, 152, 160, 48]);
+}
+
+#[test]
+fn settings_byte_35_stored_as_0_takes_the_tile_branch() {
+    let mut game = sample_game();
+    game.settings_bytes = sample_game_settings();
+    game.settings_bytes[35] = 0;
+    let info = SystemInfo::from_game_dat(&game);
+    assert!(info.legacy_windows);
+    assert!(info.windows_use_tile_branch());
+    assert!(!info.short_settings);
+    assert_eq!(
+        info.line_spacing,
+        LineSpacing::GameDat {
+            tile: 16,
+            legacy: true
+        }
+    );
+    // 6 units scaled by the 16 pixel tile.
+    assert_eq!(info.line_spacing.pixels(6, 1), 3);
+    assert_eq!(info.choice_center(), (160, 85));
+    assert_eq!(info.window_position_defaults(), [8, 152, 160, 85]);
+}
+
+#[test]
+fn the_boot_resolves_the_window_positions_before_any_event_writes_them() {
+    let mut game = sample_game();
+    game.settings_bytes = sample_game_settings();
+    for (byte_35, expected) in [(0, [8, 152, 160, 85]), (1, [32, 152, 160, 48])] {
+        game.settings_bytes[35] = byte_35;
+        let mut vars = VariableStore::new();
+        SystemInfo::from_game_dat(&game).apply_window_defaults(&mut vars);
+        assert_eq!(
+            [1, 2, 3, 4].map(|n| vars.system_var(n)),
+            expected,
+            "byte 35 = {byte_35}"
+        );
+    }
+}
+
+#[test]
+fn the_choice_center_is_170_in_the_legacy_branch() {
+    // The legacy branch loads 0xAA (170) for any other value; only 1 centers
+    // at height / 5. A target can select it over a stored 1: the UTF-8 3.x
+    // game's byte is 1 and its cell 0.
+    let mut game = sample_game();
+    game.settings_bytes = sample_game_settings();
     let screen = SystemInfo::from_game_dat(&game);
     assert_eq!(screen.choice_center(), (160, 48));
     let info = screen.with_legacy_windows(true);
@@ -643,9 +698,6 @@ fn the_choice_center_is_170_in_the_legacy_branch_whatever_settings_byte_35_says(
     assert_eq!(info.window_defaults()[4..6], [(5, 160), (6, 68)]);
     // The tile branch's keyboard input text: trunc(16 × 4.7), 16 × 12.5.
     assert_eq!(info.window_defaults()[12..], [(40, 75), (41, 200)]);
-    // The file's byte 0 changes nothing.
-    game.settings_bytes[35] = 0;
-    assert_eq!(SystemInfo::from_game_dat(&game).choice_center(), (160, 48));
     // The height part is divided by the draw multiplier, not variable
     // 119: 85 logical for a game of up to 320 x 240 (drawn at 2x), 170
     // for a larger one at multiplier 1.

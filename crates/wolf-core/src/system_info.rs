@@ -199,6 +199,10 @@ const LINE_SPACING_VERSION: i32 = 300;
 /// vector (0x15 bytes) and
 /// v2.24's (0x16) lack it.
 const WINDOW_BRANCH_SETTINGS_LEN: usize = 36;
+/// `Game.dat` settings byte 35: 1 lays the windows out from the screen size. A
+/// stored 0 selects the tile branch ([`SystemInfo::legacy_windows`]): the tile
+/// relative windows, line spacing and picture order.
+const SETTING_SCREEN_RELATIVE_WINDOWS: usize = 35;
 /// `Game.dat` settings byte 14: the font mode (read by the font
 /// manager's init; the editor's "Font Type" / "Retro Mode").
 const SETTING_FONT_MODE: usize = 14;
@@ -675,10 +679,12 @@ pub struct SystemInfo {
     /// its runtime settings cell 35 selects, read by the
     /// window defaults and the choice window's placement):
     /// the defaults from the tile size, not the screen
-    /// size, and the line spacing scaled by the tile. No `Game.dat` byte
-    /// gives it (the UTF-8 3.x game's byte 35 is 1 and the cell 0); the executable's own initial
-    /// value is the screen branch. Set by the host from the
-    /// target ([`Self::with_legacy_windows`]); not a system variable.
+    /// size, and the line spacing scaled by the tile. True if `Game.dat`'s
+    /// settings byte 35 is stored as 0 ([`Self::from_game_dat`]); the host adds
+    /// the targets measured on the tile branch although their file does not say
+    /// so (the UTF-8 3.x game's byte 35 is 1 and its runtime cell 0) through
+    /// [`Self::with_legacy_windows`]. The executable's own initial value is the
+    /// screen branch. Not a system variable.
     pub legacy_windows: bool,
     /// `Game.dat`'s settings vector is shorter than
     /// `WINDOW_BRANCH_SETTINGS_LEN`: the v2 game's and v2.24's, whose
@@ -800,8 +806,9 @@ pub fn deduce_native_save_magic(
 }
 
 impl SystemInfo {
-    /// The values with the target's `legacy_windows` flag set, which the line
-    /// spacing follows.
+    /// The values with [`Self::legacy_windows`] set, which the line spacing
+    /// follows. It replaces what `Game.dat` selected: a caller adding a
+    /// target's flag passes both, joined.
     #[must_use]
     pub fn with_legacy_windows(mut self, legacy: bool) -> Self {
         self.legacy_windows = legacy;
@@ -811,7 +818,7 @@ impl SystemInfo {
 
     /// True if the window defaults and the choice center take the tile
     /// branch ([`Self::window_defaults`], [`Self::choice_center`]): the
-    /// target runs the executable's legacy branch ([`Self::legacy_windows`]),
+    /// game or its target selects the legacy branch ([`Self::legacy_windows`]),
     /// or `Game.dat`'s settings vector has no byte 35 ([`Self::short_settings`]).
     ///
     /// The second case is the behaviour kept from before the branch followed
@@ -914,6 +921,9 @@ impl SystemInfo {
         };
         let adjusted_version_readable =
             word(WORD_SAVED_EDITOR_VERSION, saved_by_default) >= SYSTEM_114_FIRST_VERSION;
+        // A settings vector that stops short of byte 35 is not a stored 0
+        // ([`Self::short_settings`]).
+        let legacy_windows = game.settings_bytes.get(SETTING_SCREEN_RELATIVE_WINDOWS) == Some(&0);
         Self {
             adjusted_version,
             adjusted_version_readable,
@@ -952,11 +962,13 @@ impl SystemInfo {
             picture_bilinear: setting(SETTING_PICTURE_DRAW_MODE).is_some_and(|b| b == 1),
             legacy_choice_window: compat.legacy_choice_window(),
             compat,
+            legacy_windows,
             short_settings: game.settings_bytes.len() < WINDOW_BRANCH_SETTINGS_LEN,
             line_spacing: LineSpacing::from_settings_for_version(
                 &game.settings_bytes,
                 adjusted_version,
-            ),
+            )
+            .with_legacy(legacy_windows),
             text_encoding: WolfEncoding::from_is_utf8(game.is_utf8),
             native_save_magic: Some(deduce_native_save_magic(
                 game.settings_bytes.len(),
@@ -1064,15 +1076,18 @@ impl SystemInfo {
     }
 
     /// The values Game.exe starts the window system variables with: its
-    /// system variable object's constructor (1..=4;
-    /// 9; 14), then the window defaults once `Game.dat` is read,
-    /// from the screen (physical size, then divided by the
+    /// system variable object's constructor (9; 14), then the window defaults
+    /// once `Game.dat` is read. The constructor leaves 1..=4 at -1, but the
+    /// boot then writes -1 to each of them, which resolves to
+    /// [`Self::window_position_defaults`] (confirmed on v2.02a to v3.736). The
+    /// rest comes from the screen (physical size, then divided by the
     /// multiplier) or the tile size (see
     /// [`Self::tile_size`]):
     ///
     /// | Variable | Screen branch | Tile branch ([`Self::windows_use_tile_branch`]) |
     /// |---|---|---|
-    /// | 1..=4 window positions | -1 | -1 |
+    /// | 1 / 2 message window | `(width / 2 / 5, trunc(height × 9.5 / 15))` | `(tile / 2, trunc(tile × 9.5))` |
+    /// | 3 / 4 choice window | [`Self::choice_center`] | [`Self::choice_center`] |
     /// | 5 continue icon X | `width / 2` | `10 × tile` |
     /// | 6 continue icon Y | `trunc(height × 4.3 / 15)` | `trunc(tile × 4.3)` |
     /// | 8 base font size | `width >= 800`: 28, `>= 640`: 22, else 12 | same |
@@ -1160,11 +1175,12 @@ impl SystemInfo {
             reason = "the 16-bit truncation is Game.exe's"
         )]
         let word = |value: i64| i32::from(value as i16);
+        let [message_x, message_y, choice_x, choice_y] = self.window_position_defaults();
         [
-            (SYSTEM_MESSAGE_WINDOW_X, -1),
-            (SYSTEM_MESSAGE_WINDOW_Y, -1),
-            (SYSTEM_CHOICE_WINDOW_X, -1),
-            (SYSTEM_CHOICE_WINDOW_Y, -1),
+            (SYSTEM_MESSAGE_WINDOW_X, message_x),
+            (SYSTEM_MESSAGE_WINDOW_Y, message_y),
+            (SYSTEM_CHOICE_WINDOW_X, choice_x),
+            (SYSTEM_CHOICE_WINDOW_Y, choice_y),
             (SYSTEM_CONTINUE_ICON_X, word(icon_x)),
             (SYSTEM_CONTINUE_ICON_Y, word(icon_y)),
             (SYSTEM_BASE_FONT_SIZE, base_font_size),
