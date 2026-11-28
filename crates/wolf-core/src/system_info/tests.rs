@@ -565,11 +565,13 @@ fn apply_sets_the_movement_direction_count_for_common_event_40() {
 
 #[test]
 fn apply_sets_the_tile_size_mode_and_the_master_volumes() {
-    // The v2 game v2.02: system variable 84 reads 0 for 16
-    // pixel tiles, 1 for 32 and 2 otherwise; its setup starts the
-    // master volumes 100..=102 (BGM, BGS, SE) at 100.
-    let applied = |tile_size: i32| {
+    // System variable 84 is the screen resolution's mode, whatever the
+    // tile size; the setup starts the master volumes 100..=102 (BGM, BGS,
+    // SE) at 100.
+    let applied = |screen_width: i32, screen_height: i32, tile_size: i32| {
         let info = SystemInfo {
+            screen_width,
+            screen_height,
             tile_size,
             ..SystemInfo::default()
         };
@@ -577,10 +579,25 @@ fn apply_sets_the_tile_size_mode_and_the_master_volumes() {
         info.apply(&mut vars);
         vars
     };
-    for (tile_size, mode) in [(16, 0), (32, 1), (40, 2)] {
-        assert_eq!(applied(tile_size).get_int(SCOPE, 9_000_084), mode);
+    for (width, height, tile_size, mode) in [
+        (320, 240, 16, 0),
+        (640, 480, 32, 1),
+        (800, 600, 40, 2),
+        (1024, 576, 32, -1),
+        // 16 pixel tiles do not make a screen 320 x 240.
+        (1024, 576, 16, -1),
+        // Nor do other tile sizes change a listed resolution's mode.
+        (320, 240, 32, 0),
+        // Both sides have to match.
+        (640, 400, 32, -1),
+    ] {
+        assert_eq!(
+            applied(width, height, tile_size).get_int(SCOPE, 9_000_084),
+            mode,
+            "{width} x {height}, tile size {tile_size}"
+        );
     }
-    let vars = applied(16);
+    let vars = applied(320, 240, 16);
     for n in 100..=102 {
         assert_eq!(vars.get_int(SCOPE, 9_000_000 + n), 100, "variable {n}");
     }
