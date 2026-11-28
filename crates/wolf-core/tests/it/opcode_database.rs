@@ -1216,3 +1216,72 @@ fn command_255_reads_a_missing_dynamic_cell_as_zero_into_a_number() {
     assert_eq!(read(0, -100_000), 0, "= overwrites with 0");
     assert_eq!(read(1, -100_000), -100_000, "+= adds 0");
 }
+
+/// The cell `Items[row][field]` of the variable database.
+fn items_cell(world: &EventWorld, row: i32, field: i32) -> Option<wolf_core::database::DbCell> {
+    let address = wolf_core::database::DbAddress {
+        type_name: None,
+        type_index: 1,
+        data_name: None,
+        data_index: row,
+        field_name: None,
+        field_index: field,
+    };
+    world
+        .databases
+        .get(wolf_core::database::DbKind::Variable, &address)
+}
+
+#[test]
+fn dest_1_100_000_000_takes_the_cell_from_arguments_4_to_6() {
+    use wolf_core::database::DbCell::Int;
+    // Items (type 1), row 1, field 1: target 1_101_000_101.
+    let world = run_to_end(
+        &[command(121, &[1_100_000_000, 55, 0, 0, 1, 1, 1])],
+        db_world(),
+    );
+    assert_eq!(items_cell(&world, 1, 1), Some(Int(55)));
+    assert_eq!(items_cell(&world, 0, 1), Some(Int(1)));
+}
+
+#[test]
+fn dest_1_100_000_000_resolves_variable_references_in_arguments_4_to_6() {
+    use wolf_core::database::DbCell::Int;
+    let mut world = db_world();
+    for (n, v) in [(1, 1), (2, 1), (3, 1)] {
+        world.variables.set_int(SCOPE, 2_000_000 + n, v);
+    }
+    let world = run_to_end(
+        &[command(
+            121,
+            &[1_100_000_000, 66, 0, 0, 2_000_001, 2_000_002, 2_000_003],
+        )],
+        world,
+    );
+    assert_eq!(items_cell(&world, 1, 1), Some(Int(66)));
+}
+
+#[test]
+fn dest_1_100_000_000_without_extra_arguments_is_the_first_cell() {
+    use wolf_core::database::DbCell::Int;
+    let first = |world: &EventWorld| {
+        let address = wolf_core::database::DbAddress {
+            type_name: None,
+            type_index: 0,
+            data_name: None,
+            data_index: 0,
+            field_name: None,
+            field_index: 0,
+        };
+        world
+            .databases
+            .get(wolf_core::database::DbKind::Variable, &address)
+    };
+    let short = run_to_end(&[command(121, &[1_100_000_000, 7, 0, 0, 1, 1])], db_world());
+    assert_eq!(first(&short), Some(Int(7)));
+    let zeros = run_to_end(
+        &[command(121, &[1_100_000_000, 9, 0, 0, 0, 0, 0])],
+        db_world(),
+    );
+    assert_eq!(first(&zeros), Some(Int(9)));
+}
