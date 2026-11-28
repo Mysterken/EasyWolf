@@ -367,7 +367,8 @@ pub struct NativePicture {
     pub is_window: bool,
     /// The image file, or the text of a text picture.
     pub text: String,
-    /// The window's width and height.
+    /// A window's width and height, or a file picture's sheet divisions
+    /// across and down.
     pub window_size: (i32, i32),
     /// The animation pattern.
     pub pattern: i32,
@@ -481,6 +482,16 @@ impl NativePicture {
         let free_transform = self
             .free_transform
             .filter(|_| matches!(source, PictureSource::File(_)));
+        // A file picture's sheet divisions share the window-size slot.
+        let divisions = if matches!(source, PictureSource::File(_)) {
+            let (across, down) = self.window_size;
+            (
+                u32::try_from(across.max(1)).unwrap_or(1),
+                u32::try_from(down.max(1)).unwrap_or(1),
+            )
+        } else {
+            PictureTraits::default().divisions
+        };
         RestoredPicture {
             id: self.id,
             source,
@@ -501,7 +512,7 @@ impl NativePicture {
                 anchor: self.anchor,
                 blend: self.blend,
                 link_to_scroll: self.link_to_scroll,
-                ..PictureTraits::default()
+                divisions,
             },
         }
     }
