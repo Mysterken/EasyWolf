@@ -238,6 +238,37 @@ fn the_baseline_spans_the_cell_by_the_faces_ascent_and_descent() {
     }
 }
 
+/// A version 0 `OS/2` table that is zero but for `usWinAscent` and `usWinDescent`.
+fn os2_with_win_metrics(win_ascent: u16, win_descent: u16) -> Vec<u8> {
+    let mut table = vec![0; 74];
+    table.extend(win_ascent.to_be_bytes());
+    table.extend(win_descent.to_be_bytes());
+    table
+}
+
+#[test]
+fn the_baseline_leaves_the_scaled_win_descent_below_it_when_os2_is_there() {
+    // `hhea` 730 / -270 on an em of 1000; a Windows cell of 900 + 300, taller than the em.
+    let plain = synthetic_font_with("Test Sans", &TEST_GLYPHS, 730);
+    let with_os2 = synthetic_font_with_tables(
+        "Test Sans",
+        &TEST_GLYPHS,
+        730,
+        vec![(*b"OS/2", os2_with_win_metrics(900, 300))],
+    );
+    let plain = FontFace::from_bytes(&plain, 0).unwrap();
+    let with_os2 = FontFace::from_bytes(&with_os2, 0).unwrap();
+    assert_eq!(plain.gdi_ascent(20), None);
+    assert_eq!(ascent(&plain, 20), 15);
+    // 20 - round(300 × 20 / 1000); scaling `hhea` over the cell would give 15.
+    assert_eq!(with_os2.gdi_ascent(20), Some(14));
+    assert_eq!(ascent(&with_os2, 20), 14);
+    for size in 6..=64 {
+        let expected = size - round_px(0.3 * px(size));
+        assert_eq!(ascent(&with_os2, size), expected, "size {size}");
+    }
+}
+
 #[test]
 fn glyphs_outlined_on_first_use_draw_the_same_in_any_order() {
     // A glyph is outlined when it is first drawn and then kept: two engines that meet the glyphs

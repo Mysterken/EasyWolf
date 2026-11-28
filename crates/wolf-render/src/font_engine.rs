@@ -1441,9 +1441,13 @@ fn paint_smooth(
     }
 }
 
-/// The baseline's distance below the top of a cell of `size`: the font's
-/// ascent, scaled so ascent and descent together span the cell.
+/// The baseline's distance below the top of a cell of `size`: GDI's
+/// ([`FontFace::gdi_ascent`]), else for a face without an `OS/2` table the
+/// font's ascent, scaled so ascent and descent together span the cell.
 fn ascent(face: &FontFace, size: i32) -> i32 {
+    if let Some(ascent) = face.gdi_ascent(size) {
+        return ascent;
+    }
     let size_px = px(size);
     match face.line_ascent_descent(size_px) {
         (ascent, descent) if ascent > descent => round_px(ascent * size_px / (ascent - descent)),

@@ -1125,6 +1125,40 @@ fn a_load_keeps_the_system_variables_the_save_does_not_hold() {
     assert_eq!(system(SYSTEM_CURRENT_SAVE), Some(3), "the slot loaded");
 }
 
+#[test]
+fn a_load_keeps_what_a_written_minus_one_resolves_to() {
+    let mut vars = VariableStore::new();
+    crate::SystemInfo {
+        screen_width: 640,
+        screen_height: 480,
+        resolution_multiplier: 1,
+        legacy_windows: false,
+        short_settings: false,
+        ..crate::SystemInfo::default()
+    }
+    .apply_window_defaults(&mut vars);
+    restore_save(
+        SaveData::default(),
+        0,
+        &mut vars,
+        &mut CommonSelves::default(),
+        &mut Party::default(),
+        &mut Databases::default(),
+        &mut Pictures::default(),
+        &mut ScreenTone::default(),
+        &mut MapZoom::default(),
+    );
+    let scope = EventScope {
+        map_id: 0,
+        event_id: 0,
+    };
+    let written = [9_000_001, 9_000_002, 9_000_003, 9_000_004].map(|raw| {
+        assert!(vars.set_int(scope, raw, -1));
+        vars.get_int(scope, raw)
+    });
+    assert_eq!(written, [64, 304, 320, 96]);
+}
+
 /// Game.exe's "Cut First Character" takes a whole marker of the compiled message text
 /// (`01 02 0f` is `\!`) as one character: the game's message window scans its text with it
 /// and stops at each pause.

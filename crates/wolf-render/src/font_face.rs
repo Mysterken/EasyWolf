@@ -90,6 +90,8 @@ pub struct FontFace {
     units_per_em: f32,
     /// `OS/2` `usWinAscent + usWinDescent`: the cell GDI sizes the font by.
     win_extent: Option<u32>,
+    /// `OS/2` `usWinDescent`, `None` without an `OS/2` table.
+    win_descent: Option<u16>,
     /// The character map of every `cmap` subtable, by character.
     glyphs: Vec<(char, NonZeroU16)>,
     /// The hinting state of the last sizes drawn hinted, by pixels per em.
@@ -131,6 +133,7 @@ impl FontFace {
             let extent = u32::from(os2.us_win_ascent()) + u32::from(os2.us_win_descent());
             (extent > 0).then_some(extent)
         });
+        let win_descent = os2.as_ref().map(Os2::us_win_descent);
         let name = font.name().ok().and_then(|name| full_name(&name));
         Ok(Self {
             index,
@@ -139,6 +142,7 @@ impl FontFace {
             descender,
             units_per_em: f32::from(units_per_em.max(1)),
             win_extent,
+            win_descent,
             glyphs,
             hinters: Mutex::new(Vec::new()),
             bytes,
@@ -163,6 +167,24 @@ impl FontFace {
             f32::from(self.ascender) * scale,
             f32::from(self.descender) * scale,
         )
+    }
+
+    /// The baseline's distance below the top of a cell of `size` as GDI places it: `size` less
+    /// `usWinDescent` scaled to a `size` pixel em and rounded. `None` without an `OS/2` table.
+    pub(crate) fn gdi_ascent(&self, size: i32) -> Option<i32> {
+        let win_desc = self.win_descent?;
+        // A text size is far below the 2^24 an `f32` holds exactly, and the scaled descent
+        // saturates in the cast.
+        #[allow(
+            clippy::as_conversions,
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation
+        )]
+        let desc_px = {
+            let desc_px = f32::from(win_desc) * (size.max(1) as f32) / self.units_per_em;
+            desc_px.round() as i32
+        };
+        Some(size.saturating_sub(desc_px))
     }
 
     /// The pixels per em GDI gives this face when the game asks for a cell
