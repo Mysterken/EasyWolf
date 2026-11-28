@@ -8,7 +8,7 @@ use wolf_core::contact;
 use wolf_core::{CharacterEffects, Follower, Player, event_sheet_column};
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 
-use crate::camera::Camera2D;
+use crate::camera::{Camera2D, ceil_to_i32, floor_to_i32};
 use crate::color::Color;
 use crate::framebuffer::FrameBuffer;
 use crate::sprite::{
@@ -398,15 +398,30 @@ impl<'a> RenderEntity<'a> {
     }
 
     /// The map row of the entity's bottom edge: its feet's tile row. A
-    /// triangle (▲) tile hides the characters whose foot row is its own or
-    /// above it (`02tileset`: the same Y coordinate or a smaller one) and
-    /// not those below. Height does not change the row. An entity half a
-    /// tile down a step has its bottom edge in the next row; that rounding
-    /// is provisional, the manual only states whole rows.
-    #[allow(clippy::cast_possible_truncation)]
+    /// triangle (▲) tile hides the characters without the "Above
+    /// Characters" option whose foot row is its own or above it
+    /// (`02tileset`: the same Y coordinate or a smaller one) and not those
+    /// below. Height does not change the row. An entity part of a tile down
+    /// a step has its bottom edge in the next row.
     pub fn foot_row(&self, tile_size: u32) -> i32 {
         let tile = tile_size.max(1) as f32;
-        (self.world_y / tile).ceil() as i32
+        ceil_to_i32(self.world_y / tile)
+    }
+
+    /// The first map row whose triangle (▲) tiles are drawn over the
+    /// entity; those of the rows above it are drawn under it. A row's tiles
+    /// come between the two kinds of character whose feet are on that row's
+    /// bottom edge: a plain one there is hidden ([`Self::foot_row`]), and
+    /// one with the "Above Characters" option is seen over them. With the
+    /// option, feet short of that edge (half a tile up) do not reach the
+    /// row yet.
+    pub(crate) fn first_triangle_row_in_front(&self, tile_size: u32) -> i32 {
+        if self.above_characters {
+            let tile = tile_size.max(1) as f32;
+            floor_to_i32(self.world_y / tile).saturating_add(1)
+        } else {
+            self.foot_row(tile_size)
+        }
     }
 
     /// World Y of the entity's feet: the bottom edge of its tile.

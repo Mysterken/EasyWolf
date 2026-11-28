@@ -482,7 +482,9 @@ type ScenePass = fn(&mut FrameBuffer, &Camera2D, &Scene<'_>, Option<&ZoomedDraw>
 ///
 /// A triangle tile is drawn after the characters whose foot row
 /// ([`RenderEntity::foot_row`]) is its own or above it, and before those
-/// below it; a star tile is drawn over every character. Zoomed out (below 100 %) every map
+/// below it, except that a character with the "Above Characters" option
+/// whose feet end on the row's bottom edge or below is drawn after it; a
+/// star tile is drawn over every character. Zoomed out (below 100 %) every map
 /// pass is drawn straight into the frame at its zoomed positions and sizes over the part of the
 /// map the zoomed screen shows (`ZoomedDraw`); zoomed in, each map pass is zoomed on its own
 /// as a finished layer. Either way the pictures are drawn between the passes and the zoom never
@@ -737,11 +739,12 @@ pub(crate) enum CharacterStep<'e, 'a> {
     Pictures(&'a [(i32, Picture)]),
 }
 
-/// Hands `step` the characters in depth order with the triangle tiles between them: the tiles
-/// of a row come after the characters whose foot row is that row or above it, and before the
-/// ones whose foot row is below it. `culling` is the camera that culls the rows and characters
-/// when it is not the drawing camera (a direct map zoom out); `frame` the drawn surface's size.
-/// The one walk the CPU rasterizer and the GPU batcher share.
+/// Hands `step` the characters in depth order with the triangle tiles between them: each
+/// character comes after the tiles of the rows above
+/// [`RenderEntity::first_triangle_row_in_front`] and before the rest. `culling` is the camera
+/// that culls the rows and characters when it is not the drawing camera (a direct map zoom
+/// out); `frame` the drawn surface's size. The one walk the CPU rasterizer and the GPU batcher
+/// share.
 pub(crate) fn characters_and_triangles<'e>(
     camera: &Camera2D,
     scene: &Scene<'e>,
@@ -792,12 +795,10 @@ pub(crate) fn characters_and_triangles<'e>(
     }
     let visible = visible_entities(scene.entities, culling_camera, view_size, tile_size);
     for entity in crate::entity::sort_by_depth(visible, tile_size) {
-        // The rows above the entity's foot row are behind it. One with the "Above Characters"
-        // option is drawn after the triangles of its own row too (a tray of bottles on a table
-        // made of ▲ tiles is seen on the table).
-        let foot_row = entity.foot_row(tile_size);
-        let behind = foot_row.saturating_add(i32::from(entity.above_characters));
-        triangles_to(&mut step, behind);
+        // The rows behind the entity. One with the "Above Characters" option is drawn after the
+        // triangles of the row its feet end on too (a tray of bottles on a table made of ▲ tiles
+        // is seen on the table).
+        triangles_to(&mut step, entity.first_triangle_row_in_front(tile_size));
         let index = attached.and_then(|_| {
             scene
                 .entities
@@ -1612,6 +1613,56 @@ mod tests {
         // A triangle on a row below the feet is still not reached.
         let beside = triangle_frame_with(0, true);
         assert_eq!(beside.get_pixel(2, TILE + 2), Some(Color::RED));
+    }
+
+    #[test]
+    fn a_half_tile_up_above_characters_entity_leaves_the_next_rows_triangle_for_later() {
+        use wolf_parsers::tileset::passability::TRIANGLE_ABOVE;
+        const ROW: u32 = 12;
+        let ground = [1; ROW as usize + 1];
+        let mut upper = [0; ROW as usize + 1];
+        upper[ROW as usize] = 3;
+        let map = test_map(1, ROW + 1, &[&ground, &upper]);
+        let mut tileset = test_tileset();
+        tileset.passability_flags[wolf_core::collision::BASE_TILE_SLOT_OFFSET + 3] = TRIANGLE_ABOVE;
+        let tiles = solid_tiles_texture(TILE);
+        let sheet = tall_sheet();
+        // An "Above Characters" entity half a tile above the ▲ row, and a plain character
+        // standing on it.
+        let mut raised = RenderEntity::player(&Player::new(0, 12), &sheet, TILE);
+        raised.world_y = 11.5 * TILE as f32;
+        raised.above_characters = true;
+        let grounded = RenderEntity::player(&Player::new(0, 12), &sheet, TILE);
+        let size = (TILE, (ROW + 1) * TILE);
+        for entities in [vec![raised, grounded], vec![raised]] {
+            let scene = Scene {
+                tilemap: TileMapView {
+                    map: &map,
+                    tileset: &tileset,
+                    texture: &tiles,
+                    autotile_textures: &[],
+                    autotile_frame: 0,
+                    tile_size: TILE,
+                    map_loop: (false, false),
+                },
+                entities: &entities,
+                panorama: None,
+                mask: None,
+                fog: None,
+                character_pictures: None,
+            };
+            let frame = stacked(&scene, size, None, (0, 0)).0;
+            // The top of the row, which both reach, and its bottom, which only the grounded
+            // character reaches.
+            for y in [ROW * TILE, ROW * TILE + TILE - 1] {
+                assert_eq!(
+                    frame.get_pixel(2, y),
+                    Some(Color::RED),
+                    "y {y}, {} entities",
+                    entities.len()
+                );
+            }
+        }
     }
 
     #[test]
