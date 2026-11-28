@@ -293,6 +293,9 @@ pub(super) fn flagged_operand(
     (value >= FIRST_REFERENCE).then(|| operand(scope, value))
 }
 
+/// Destination sentinel of command 121 for a CDB cell addressed by index.
+const DYNAMIC_CELL_DEST: i32 = 1_100_000_000;
+
 /// Range count of a variable operation: 0 without the range flag, else the
 /// first extra argument, `None` when it is out of range.
 fn variable_range_count(flags: i32, extra: &[i32]) -> Option<i32> {
@@ -443,8 +446,26 @@ pub(super) fn apply_variable_operation(
         } else {
             LAST_COMBINE_OPERATOR_BEFORE_350
         };
+    // `dest == 1_100_000_000` names a CDB cell by index: the (type, row,
+    // field) triple comes from `int_args[4..=6]` and the range offset is
+    // ignored (wrapping 32-bit arithmetic, before `DEST_INDIRECT`).
+    let dynamic_cell = (dest == DYNAMIC_CELL_DEST)
+        .then(|| command.int_args.first_chunk::<7>())
+        .flatten()
+        .map(|&[_, _, _, _, type_idx, row_idx, field_idx]| {
+            let [type_idx, row_idx, field_idx] =
+                [type_idx, row_idx, field_idx].map(|v| scope.get_int(v));
+            DYNAMIC_CELL_DEST
+                .wrapping_add(
+                    type_idx
+                        .wrapping_mul(10_000)
+                        .wrapping_add(row_idx)
+                        .wrapping_mul(100),
+                )
+                .wrapping_add(field_idx)
+        });
     for offset in 0..=count {
-        let mut target = dest.saturating_add(offset);
+        let mut target = dynamic_cell.unwrap_or_else(|| dest.saturating_add(offset));
         if has(DEST_INDIRECT) {
             target = scope.get_int(target);
             if target < FIRST_REFERENCE {
