@@ -196,9 +196,16 @@ mod tests {
         }
     }
 
+    /// An `XDG_CONFIG_HOME` the host calls absolute (the search ignores a relative one): a
+    /// Windows path needs a drive.
+    #[cfg(windows)]
+    const ABSOLUTE_CFG: &str = r"C:\cfg";
+    #[cfg(not(windows))]
+    const ABSOLUTE_CFG: &str = "/cfg";
+
     #[test]
     fn the_search_covers_the_executable_the_game_and_the_config_folder() {
-        let env = env_of(&[("XDG_CONFIG_HOME", "/cfg"), ("HOME", "/home/p")]);
+        let env = env_of(&[("XDG_CONFIG_HOME", ABSOLUTE_CFG), ("HOME", "/home/p")]);
         let found = discovery_paths(&places(
             &env,
             HostOs::Other,
@@ -207,10 +214,11 @@ mod tests {
         ));
         assert_eq!(
             found,
+            // Built with `join`, as the search builds them: on Windows the separator it adds is `\`.
             vec![
-                PathBuf::from("/opt/easywolf/keys.toml"),
-                PathBuf::from("/games/one/keys.toml"),
-                PathBuf::from("/cfg/easywolf/keys.toml"),
+                Path::new("/opt/easywolf").join("keys.toml"),
+                Path::new("/games/one").join("keys.toml"),
+                Path::new(ABSOLUTE_CFG).join("easywolf").join("keys.toml"),
             ]
         );
     }
