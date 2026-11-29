@@ -473,6 +473,7 @@ impl WebGame {
             storage,
             overlay,
             modal_pointers: HashSet::new(),
+            quick_pointers: HashSet::new(),
             modal_pad: None,
             panel_pointers: HashMap::new(),
             overlay_dirty: true,

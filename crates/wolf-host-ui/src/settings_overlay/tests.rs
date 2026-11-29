@@ -73,7 +73,7 @@ fn tab_names_rows_and_cycling() {
         .iter()
         .map(|tab| (tab.row_count(false), tab.row_count(true)))
         .collect();
-    assert_eq!(counts, [(9, 9), (6, 6), (6, 6), (4, 4), (1, 6)]);
+    assert_eq!(counts, [(9, 9), (7, 7), (6, 6), (4, 4), (1, 6)]);
 
     // The cycle wraps over the five tabs, locked or not.
     assert_eq!(SettingsTab::System.next(), SettingsTab::Controls);
@@ -620,6 +620,7 @@ fn reset_covers_every_row_of_every_tab_and_does_nothing_while_closed() {
             tap_to_interact: false,
             long_press_ms: 900,
             two_finger_cancel: false,
+            quick_bar: false,
             scale_mode: ScaleMode::Stretch,
             filter_mode: FilterMode::Linear,
             hud_mode: HudMode::Standard,
@@ -1838,4 +1839,23 @@ fn resetting_the_controls_tab_restores_the_default_keys() {
         (settings.key_confirm, settings.key_cancel, settings.key_sub),
         (144, 145, 146)
     );
+}
+
+#[test]
+fn the_touch_tab_ends_with_the_quick_actions_switch() {
+    assert_eq!(
+        SettingsTab::Touch.rows(false).last(),
+        Some(&Setting::QuickBar)
+    );
+    assert_eq!(Setting::QuickBar.label(), "Quick Actions");
+
+    // It is a switch over the setting, on by default, and a reset turns it back on.
+    let mut settings = PlayerSettings::default();
+    assert!(settings.quick_bar);
+    assert!(Setting::QuickBar.flag_value(&settings));
+    Setting::QuickBar.activate(&mut settings, &[]);
+    assert!(!settings.quick_bar);
+    assert!(!Setting::QuickBar.flag_value(&settings));
+    Setting::QuickBar.reset(&mut settings, &PlayerSettings::default());
+    assert!(settings.quick_bar);
 }

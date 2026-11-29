@@ -7,7 +7,7 @@ import { ChoiceRow, Divider, FocusFrame, MonoSwitch, Page, Row, Section, SliderT
 export component TouchTab inherits Page {
     // The row a pad or a keyboard has selected, as the overlay numbers its rows of this page
     // (Tap Assist 0, Tap to Walk 1, Tap-to-Walk Dash 2, Tap to Interact 3, Long Press 4,
-    // Two-Finger Cancel 5); -1 for none.
+    // Two-Finger Cancel 5, Quick Actions 6); -1 for none.
     in property <int> focused-row: -1;
     in-out property <float> long-press-ms;
     in property <length> row-width;
@@ -17,6 +17,8 @@ export component TouchTab inherits Page {
     in-out property <bool> tap-to-interact;
     in-out property <bool> tap-to-walk;
     in-out property <bool> two-finger-cancel;
+    // The Quick Actions edge pill (SET, FF, CTRL, SUB and the game's own keys).
+    in-out property <bool> quick-bar;
 
     out property <SliderTrack> long-press-track: { left: long-press-row.track-left, right: long-press-row.track-right, y: long-press-row.track-y, minimum: long-press-row.minimum, maximum: long-press-row.maximum };
 
@@ -101,6 +103,21 @@ export component TouchTab inherits Page {
                 label: "Two-Finger Cancel";
                 MonoSwitch {
                     checked <=> root.two-finger-cancel;
+                }
+            }
+        }
+    }
+    Section {
+        title: "QUICK ACTIONS";
+        FocusFrame {
+            focused: root.focused-row == 6;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: "Quick Actions";
+                MonoSwitch {
+                    checked <=> root.quick-bar;
                 }
             }
         }

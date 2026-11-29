@@ -385,6 +385,9 @@ pub struct PlayerSettings {
     pub two_finger_cancel: bool,
     /// When a tap walk runs. Default on a double tap.
     pub tap_dash_mode: TapDashMode,
+    /// The Quick Actions edge pill (Settings, Fast-Forward, held Ctrl and Sub, the game's own
+    /// extra keys) shows at the screen's edge. Default on.
+    pub quick_bar: bool,
 
     // Display and the HUD.
     /// How the frame is fitted to the window.
@@ -475,6 +478,7 @@ impl Default for PlayerSettings {
             long_press_ms: LONG_PRESS_MS.2,
             two_finger_cancel: true,
             tap_dash_mode: TapDashMode::default(),
+            quick_bar: true,
             scale_mode: ScaleMode::default(),
             filter_mode: FilterMode::default(),
             hud_mode: HudMode::default(),
@@ -631,6 +635,7 @@ impl PlayerSettings {
                 settings.tap_dash_mode =
                     TapDashMode::from_text(value).unwrap_or(defaults.tap_dash_mode);
             }
+            "quick_bar" => settings.quick_bar = parse_flag(value, defaults.quick_bar),
             "scale_mode" => {
                 settings.scale_mode = ScaleMode::from_text(value).unwrap_or(defaults.scale_mode);
             }
@@ -734,6 +739,7 @@ impl PlayerSettings {
              long_press_ms={}\n\
              two_finger_cancel={}\n\
              tap_dash_mode={}\n\
+             quick_bar={}\n\
              scale_mode={}\n\
              filter_mode={}\n\
              hud_mode={}\n\
@@ -768,6 +774,7 @@ impl PlayerSettings {
             self.long_press_ms.clamp(LONG_PRESS_MS.0, LONG_PRESS_MS.1),
             u8::from(self.two_finger_cancel),
             self.tap_dash_mode.as_text(),
+            u8::from(self.quick_bar),
             self.scale_mode.as_text(),
             self.filter_mode.as_text(),
             self.hud_mode.as_text(),

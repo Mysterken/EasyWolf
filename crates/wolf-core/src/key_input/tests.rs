@@ -825,3 +825,114 @@ fn the_summary_lists_the_controls_in_words() {
         "D-Pad \u{2022} Confirm \u{2022} Cancel \u{2022} Sub \u{2022} Button 4 \u{2022} Mouse"
     );
 }
+
+/// A keyboard read of the one key `dik` (`100 + dik`).
+fn keyboard_key(dik: u8) -> wolf_parsers::EventCommand {
+    command(123, &[0, 0x1100, 100 + i32::from(dik)])
+}
+
+#[test]
+fn the_named_keyboard_keys_a_game_reads_are_its_extra_keys() {
+    // Left Ctrl, A, 1, Tab, PgDn and F1 are extra keys.
+    for dik in [0x1D, 0x9D, 0x1E, 0x02, 0x0F, 0xD1, 0x3B] {
+        let found = scan(&[keyboard_key(dik)]);
+        assert!(found.keyboard && found.extra_keys.is_held(dik), "{dik:#x}");
+    }
+    // The keys the basic controls stand for are not.
+    for dik in [
+        0xC8, 0xD0, 0xCB, 0xCD, 0x2C, 0x2D, 0x2E, 0x1C, 0x39, 0x01, 0x0E, 0x2A, 0x36,
+    ] {
+        let found = scan(&[keyboard_key(dik)]);
+        assert!(found.keyboard, "{dik:#x}");
+        assert_eq!(found.extra_keys, KeyboardKeys::NONE, "{dik:#x}");
+    }
+    // A read of any key, or of a key held in a variable, names none.
+    assert_eq!(
+        scan(&[command(123, &[0, 0x0100])]).extra_keys,
+        KeyboardKeys::NONE
+    );
+    assert_eq!(
+        scan(&[command(123, &[0, 0x1100, 1_600_000])]).extra_keys,
+        KeyboardKeys::NONE
+    );
+}
+
+#[test]
+fn the_named_pad_buttons_a_game_reads_are_its_pad_mask() {
+    let pad = |code: i32| scan(&[command(123, &[0, 0x1200, code])]).pad_mask;
+    for n in 1..=15u16 {
+        assert_eq!(pad(300 + i32::from(n)), 1 << (n - 1), "button {n}");
+    }
+    // Past button 15, any button, and a button held in a variable set no bit.
+    assert_eq!(pad(316), 0);
+    assert_eq!(pad(320), 0);
+    assert_eq!(pad(1_600_000), 0);
+    assert_eq!(scan(&[command(123, &[0, 0x0200])]).pad_mask, 0);
+}
+
+#[test]
+fn the_extra_keys_and_pad_buttons_add_up() {
+    let a = scan(&[keyboard_key(0x1E), command(123, &[0, 0x1200, 305])]);
+    let b = scan(&[keyboard_key(0x1D), command(123, &[0, 0x1200, 315])]);
+    let both = a.union(b);
+    assert!(both.extra_keys.is_held(0x1E) && both.extra_keys.is_held(0x1D));
+    assert_eq!(both.pad_mask, (1 << 4) | (1 << 14));
+}
+
+#[test]
+fn the_quick_keys_put_ctrl_and_sub_first_and_stop_at_six() {
+    assert!(KeyRequirements::NONE.suggested_quick_keys().is_empty());
+    // Right Ctrl alone still offers Ctrl, once.
+    let commands = [
+        keyboard_key(0x9D),
+        keyboard_key(0x1D),
+        command(123, &[0, 0x71]),
+        keyboard_key(0x1F), // S
+        keyboard_key(0x1E), // A
+        command(123, &[0, 0x1200, 304]),
+        command(123, &[0, 0x1200, 303]), // Sub: on the pad already
+    ];
+    assert_eq!(
+        scan(&commands).suggested_quick_keys(),
+        vec![
+            QuickKey::Ctrl,
+            QuickKey::Sub,
+            QuickKey::Keyboard(0x1E),
+            QuickKey::Keyboard(0x1F),
+            QuickKey::PadButton(4),
+        ]
+    );
+    // Many keys: at most six, the same six every time.
+    let mut many: Vec<_> = (0x02..=0x0B).map(keyboard_key).collect();
+    many.push(keyboard_key(0x1D));
+    many.push(command(123, &[0, 0x1200, 310]));
+    let found = scan(&many).suggested_quick_keys();
+    assert_eq!(found.len(), MAX_QUICK_KEYS);
+    assert_eq!(found.first(), Some(&QuickKey::Ctrl));
+    assert_eq!(found.get(1), Some(&QuickKey::Keyboard(0x02)));
+    assert_eq!(scan(&many).suggested_quick_keys(), found);
+}
+
+#[test]
+fn a_quick_key_has_a_short_label_and_holds_its_key() {
+    assert_eq!(QuickKey::Ctrl.label(), "CTRL");
+    assert_eq!(QuickKey::Sub.label(), "SUB");
+    assert_eq!(QuickKey::Keyboard(0x1E).label(), "A");
+    assert_eq!(QuickKey::Keyboard(0x0F).label(), "Tab");
+    assert_eq!(QuickKey::PadButton(4).label(), "P4");
+    assert_eq!(QuickKey::PadButton(15).label(), "P15");
+
+    let held = |key: QuickKey| {
+        let mut input = InputSnapshot::default();
+        key.hold(&mut input);
+        input
+    };
+    assert!(held(QuickKey::Ctrl).keys.is_held(0x1D));
+    let sub = held(QuickKey::Sub);
+    assert!(sub.sub && sub.keys.is_held(0x2A));
+    assert!(held(QuickKey::Keyboard(0x1E)).keys.is_held(0x1E));
+    assert_eq!(held(QuickKey::PadButton(4)).pad_buttons, 1 << 3);
+    assert_eq!(held(QuickKey::PadButton(15)).pad_buttons, 1 << 14);
+    assert_eq!(held(QuickKey::PadButton(0)).pad_buttons, 0);
+    assert_eq!(held(QuickKey::PadButton(16)).pad_buttons, 0);
+}

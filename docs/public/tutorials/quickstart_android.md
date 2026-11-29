@@ -99,6 +99,7 @@ When playing without a physical controller, EasyWolf displays a responsive on-sc
 | **<kbd>Shift</kbd> (Dash)** | Bottom-right | Hold to run / sprint |
 
 - **Classic D-Pad vs. Dynamic Floating Joystick:** In Settings (<kbd>F2</kbd> or side drawer), you can choose between a static fixed D-Pad or a dynamic floating joystick that anchors wherever your left thumb touches.
+- **Quick Actions Edge Pill (`Settings → Touch → Quick Actions`):** When **Virtual Pad Layout** is **Off** (touch-only play), a small handle on the edge of the screen expands a compact strip with **SET** (Settings), **FF** (latched Fast-Forward), **CTRL** (hold to skip text in games that check <kbd>Ctrl</kbd>), **SUB** (hold <kbd>Sub</kbd> / <kbd>Shift</kbd>), and up to four extra keyboard or gamepad buttons the game was detected to read. It hides automatically while an on-screen gamepad, Settings drawer, or text input box is open.
 - **Haptic Feedback:** Touching virtual controls delivers subtle, low-latency vibration (adjustable in Settings).
 - **Auto-Hide:** When a physical gamepad or external keyboard is connected, on-screen controls hide automatically.
 

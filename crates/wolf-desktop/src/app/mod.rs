@@ -363,6 +363,13 @@ pub struct DesktopApp {
     modal_mouse: bool,
     /// The fingers whose touch began on the modal.
     modal_touches: Vec<u64>,
+    /// A finger has touched the window: the Quick Actions pill shows from then on (a keyboard has
+    /// Ctrl and Shift of its own, so a window driven by the mouse and the keys is kept clear).
+    touch_seen: bool,
+    /// The fingers whose touch began on the Quick Actions pill: it owns them until they lift.
+    quick_touches: Vec<u64>,
+    /// The left button went down on the Quick Actions pill and has not come up.
+    quick_mouse: bool,
     /// The left button went down on the diagnostic panel and has not come up: the window y the
     /// last scrolled line, and the x the rows were last panned, were measured from.
     panel_mouse: Option<(f64, f64)>,
@@ -452,6 +459,9 @@ impl DesktopApp {
             debug_io: debug_tools::DebugIo::DISK,
             modal_mouse: false,
             modal_touches: Vec::new(),
+            touch_seen: false,
+            quick_touches: Vec::new(),
+            quick_mouse: false,
             panel_mouse: None,
             panel_touch: None,
             copy_sink: crate::diagnostics::copy_text,
@@ -685,6 +695,14 @@ impl DesktopApp {
     fn release_game_input(&mut self) {
         self.input_map.release_all();
         self.pointer.release_all();
+        self.session.quick_bar_release_all();
+    }
+
+    /// Shows the Quick Actions pill once a finger has touched the window, except while the game
+    /// asks for text (the input box has the keys then). Hiding it lets go of its keys.
+    fn sync_quick_bar(&mut self) {
+        let shown = self.touch_seen && self.host.text_entry.is_none();
+        self.session.set_quick_bar_visible(shown);
     }
 
     /// What has to follow a change the player made in the modal, or its opening or closing:
@@ -1007,8 +1025,10 @@ impl DesktopApp {
             // Taps made and released since the last tick still count for this one.
             ..self.input_map.sample_and_clear()
         };
-        // A key is held while the keyboard or a gamepad holds it.
-        self.host.input = wolf_host::gamepad::either(keys, self.pads.held());
+        // A key is held while the keyboard, a gamepad or the Quick Actions pill holds it.
+        let mut input = wolf_host::gamepad::either(keys, self.pads.held());
+        self.session.add_quick_bar_input(&mut input);
+        self.host.input = input;
         self.has_stepped = true;
         let began = Instant::now();
         // The developer fast-forward runs several ticks for each one that is due; a frame step
@@ -1045,6 +1065,7 @@ impl DesktopApp {
                 self.input_map.release_all();
                 self.pointer.release_all();
             }
+            self.sync_quick_bar();
             if let Some(presenter) = &self.presenter {
                 presenter.window().set_ime_allowed(opened);
             }
@@ -1274,6 +1295,123 @@ mod tests {
     }
 
     const WINDOW: (u32, u32) = (1280, 720);
+
+    /// The window pixel in the middle of `bounds`.
+    fn middle_of(bounds: wolf_render::overlay::HudBounds) -> (f64, f64) {
+        let half = |size: u32| i32::try_from(size / 2).unwrap_or(0);
+        (
+            f64::from(bounds.x + half(bounds.width)),
+            f64::from(bounds.y + half(bounds.height)),
+        )
+    }
+
+    /// Where `button` of the open Quick Actions strip is.
+    fn quick_button(app: &DesktopApp, button: wolf_host_ui::QuickButton) -> (f64, f64) {
+        let layout = app.session.quick_bar_layout(WINDOW.0, WINDOW.1);
+        let (_, at) = layout
+            .buttons
+            .iter()
+            .find(|(shown, _)| *shown == button)
+            .unwrap_or_else(|| panic!("{button:?} is on the strip"));
+        middle_of(*at)
+    }
+
+    #[test]
+    fn the_quick_bar_shows_once_touched_and_owns_its_fingers() {
+        use wolf_core::QuickKey;
+        let mut rig = rig("quick-touch");
+        let app = &mut rig.app;
+        assert!(
+            !app.session.quick_bar_shown(),
+            "a window of the mouse and the keys stays clear"
+        );
+        app.touch_seen = true;
+        app.sync_quick_bar();
+        assert!(app.session.quick_bar_shown());
+
+        let handle = middle_of(app.session.quick_bar_layout(WINDOW.0, WINDOW.1).handle);
+        assert!(app.quick_bar_touch(1, TouchPhase::Started, handle, WINDOW));
+        assert!(app.quick_bar_touch(1, TouchPhase::Ended, handle, WINDOW));
+        assert!(app.session.quick_bar().is_expanded());
+
+        let ctrl = quick_button(app, wolf_host_ui::QuickButton::Key(QuickKey::Ctrl));
+        assert!(app.quick_bar_touch(2, TouchPhase::Started, ctrl, WINDOW));
+        // Its moves and its lift are the pill's, wherever they go.
+        assert!(app.quick_bar_touch(2, TouchPhase::Moved, (10.0, 10.0), WINDOW));
+        app.run_ticks(1, Instant::now());
+        assert!(
+            app.host
+                .input
+                .keys
+                .is_held(wolf_core::key_input::DIK_LCONTROL)
+        );
+        assert!(app.quick_bar_touch(2, TouchPhase::Ended, (10.0, 10.0), WINDOW));
+        app.run_ticks(1, Instant::now());
+        assert!(
+            !app.host
+                .input
+                .keys
+                .is_held(wolf_core::key_input::DIK_LCONTROL)
+        );
+        // A finger off the pill is the game's.
+        assert!(!app.quick_bar_touch(3, TouchPhase::Started, (10.0, 10.0), WINDOW));
+        assert!(!app.quick_bar_touch(3, TouchPhase::Ended, (10.0, 10.0), WINDOW));
+    }
+
+    #[test]
+    fn the_left_button_presses_the_quick_bar_and_set_opens_the_settings() {
+        use wolf_core::QuickKey;
+        let mut rig = rig("quick-mouse");
+        let app = &mut rig.app;
+        app.touch_seen = true;
+        app.sync_quick_bar();
+        app.cursor = Some(middle_of(
+            app.session.quick_bar_layout(WINDOW.0, WINDOW.1).handle,
+        ));
+        assert!(app.quick_bar_mouse(true, WINDOW));
+        assert!(app.quick_bar_mouse(false, WINDOW), "its release too");
+        assert!(app.session.quick_bar().is_expanded());
+
+        app.cursor = Some(quick_button(
+            app,
+            wolf_host_ui::QuickButton::Key(QuickKey::Sub),
+        ));
+        assert!(app.quick_bar_mouse(true, WINDOW));
+        app.on_focused(false);
+        assert_eq!(
+            app.session.quick_bar_input(),
+            InputSnapshot::default(),
+            "the focus lost lets go"
+        );
+        assert!(!app.quick_bar_mouse(false, WINDOW));
+
+        app.cursor = Some(quick_button(app, wolf_host_ui::QuickButton::Settings));
+        assert!(app.quick_bar_mouse(true, WINDOW));
+        assert!(app.session.is_open());
+        assert!(app.quick_bar_mouse(false, WINDOW));
+        assert!(app.session.is_open(), "the release opens nothing else");
+
+        // Off the pill, the button is not the pill's.
+        app.session.close();
+        app.cursor = Some((10.0, 10.0));
+        assert!(!app.quick_bar_mouse(true, WINDOW));
+        assert!(!app.quick_bar_mouse(false, WINDOW));
+    }
+
+    #[test]
+    fn the_input_box_hides_the_quick_bar() {
+        let mut rig = rig("quick-entry");
+        let app = &mut rig.app;
+        app.touch_seen = true;
+        app.sync_quick_bar();
+        app.host.text_entry = Some(wolf_host::TextEntry::new(&wolf_core::TextInputRequest {
+            max_chars: 8,
+            initial: None,
+            cancellable: true,
+        }));
+        app.sync_quick_bar();
+        assert!(!app.session.quick_bar_shown());
+    }
 
     #[test]
     fn f2_toggles_the_modal_and_a_held_key_does_not_flicker_it() {

@@ -9,6 +9,8 @@
 //! # Modules
 //!
 //! - [`settings_overlay`]: the in-game settings modal and its keyboard, pointer and gamepad input.
+//! - [`quick_bar`]: the Quick Actions edge pill (Settings, Fast-Forward, held Ctrl, Sub and the
+//!   game's extra keys), drawn without Slint.
 //! - [`settings_session`]: the modal's edits applied to a running [`wolf_host::EngineHost`].
 //! - [`slint_overlay`]: the Slint settings modal drawn into the overlay.
 //! - [`slint_hud`]: the developer HUD.
@@ -37,6 +39,7 @@
     )
 )]
 
+pub mod quick_bar;
 pub mod settings_overlay;
 pub mod settings_session;
 pub mod slint_hud;
@@ -45,6 +48,7 @@ pub mod slint_overlay;
 mod slint_platform;
 mod slint_ui;
 
+pub use quick_bar::{QuickBar, QuickBarLayout, QuickButton, QuickHit};
 pub use settings_overlay::{SettingsNav, SettingsOverlay, SettingsOverlayState, SettingsTab};
 pub use settings_session::{HudClip, SettingsContext, SettingsSession, StorageRequest};
 #[cfg(not(target_arch = "wasm32"))]

@@ -15,6 +15,7 @@ use wolf_core::{AudioEngine, EventScope, VariableStore};
 use wolf_render::overlay::{HudBounds, HudStats, OverlayCanvas, hud_bounds, render_hud};
 use wolf_render::{AudioLevels, HudTab};
 
+use crate::quick_bar::{QuickBar, QuickBarLayout, QuickBarStamp};
 use crate::settings_overlay::{SettingsNav, SettingsOverlay, SettingsTab};
 use crate::slint_hud::{HudCopy, HudEvent, HudTool, HudTools, MAX_SPEED, SlintHud};
 use crate::slint_overlay::{
@@ -288,6 +289,13 @@ pub struct SettingsSession {
     synced_sys_keys: Option<(i32, i32, i32)>,
     /// `SysVar[140]` (screen filter) as last synced with the engine.
     synced_sys_filter: Option<i32>,
+    /// The Quick Actions edge pill.
+    quick_bar: QuickBar,
+    /// The front end shows the pill now ([`Self::set_quick_bar_visible`]); off until it says so.
+    quick_bar_visible: bool,
+    /// What of the pill the layer holds: its stamp, and whether it is alone on the layer (`false`
+    /// when it shares the layer with the HUD). `None` when the layer does not hold it.
+    quick_bar_drawn: Option<(QuickBarStamp, bool)>,
 }
 
 /// What a copy button of the Developer HUD's panel wants on the clipboard.
@@ -350,6 +358,9 @@ impl SettingsSession {
             synced_sys_audio: None,
             synced_sys_keys: None,
             synced_sys_filter: None,
+            quick_bar: QuickBar::new(),
+            quick_bar_visible: false,
+            quick_bar_drawn: None,
         }
     }
 
@@ -1170,6 +1181,7 @@ impl SettingsSession {
         height: u32,
         stats: &HudStats,
         host: Option<&EngineHost>,
+        bar: Option<&(QuickBarLayout, QuickBarStamp)>,
     ) -> bool {
         let ui_scale = self.settings.ui_scale;
         let developer = self.settings.developer_options;
@@ -1204,15 +1216,26 @@ impl SettingsSession {
         }
         hud.refresh();
         let bounds = hud.bounds();
+        let bar_now = bar.map(|&(_, stamp)| (stamp, false));
         if hud.has_fresh_frame()
             || self.hud_drawn != Some(bounds)
             || self.layer.size() != (width, height)
+            || self.quick_bar_drawn != bar_now
         {
-            self.layer.update_slice(width, height, &[bounds], |pixels| {
+            let regions: Vec<HudBounds> = std::iter::once(bounds)
+                .chain(bar.map(|(layout, _)| layout.bounds))
+                .collect();
+            let quick_bar = &mut self.quick_bar;
+            self.layer.update_slice(width, height, &regions, |pixels| {
                 hud.copy_to_layer(pixels, width);
+                if let Some((layout, stamp)) = bar {
+                    quick_bar.blend_onto(pixels, width, layout, *stamp);
+                }
             });
         }
-        self.hud_drawn = (self.layer.size() == (width, height)).then_some(bounds);
+        let held = self.layer.size() == (width, height);
+        self.hud_drawn = held.then_some(bounds);
+        self.quick_bar_drawn = bar_now.filter(|_| held);
         self.layer_is_slint = false;
         true
     }
@@ -1277,12 +1300,16 @@ impl SettingsSession {
             self.compose_slint(width, height);
             self.layer_is_slint = self.layer.size() == (width, height);
             self.hud_drawn = None;
+            self.quick_bar_drawn = None;
             return &self.layer;
         }
         self.layer_is_slint = false;
+        let bar = self.quick_bar_region(width, height, host);
         // The Slint HUD, unless the console's panel is still the one asked for.
         let console_panel = host.is_some_and(|host| host.hud.is_open() && !host.hud.is_external());
-        if !self.overlay.is_open() && !console_panel && self.compose_hud(width, height, stats, host)
+        if !self.overlay.is_open()
+            && !console_panel
+            && self.compose_hud(width, height, stats, host, bar.as_ref())
         {
             if let (Some(host), Some(hud)) = (host, &self.hud) {
                 // Tells the host how many rows the card lists, for its scrolling.
@@ -1291,6 +1318,11 @@ impl SettingsSession {
             return &self.layer;
         }
         self.hud_drawn = None;
+        if let Some((layout, stamp)) = bar {
+            self.compose_quick_bar_alone(width, height, &layout, stamp);
+            return &self.layer;
+        }
+        self.quick_bar_drawn = None;
         let settings = &self.settings;
         let diagnostic = host.filter(|host| host.hud.is_open());
         let mut regions: Vec<HudBounds> = Vec::new();
@@ -1335,6 +1367,8 @@ impl SettingsSession {
         &self.layer
     }
 }
+
+mod quick;
 
 #[cfg(test)]
 mod tests;

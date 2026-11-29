@@ -47,6 +47,9 @@ pub(super) struct Runner {
     pub(super) overlay: OverlayCanvas,
     /// The pointers that went down on the gear or the modal: the settings own them until they lift.
     pub(super) modal_pointers: HashSet<u64>,
+    /// The pointers that went down on the Quick Actions pill: it owns them until they lift, so the
+    /// game sees neither their moves nor their lifts.
+    pub(super) quick_pointers: HashSet<u64>,
     /// What the gamepads held at the last frame the settings modal was open: the baseline a new
     /// press is told from. `None` while the modal is closed.
     pub(super) modal_pad: Option<InputSnapshot>,
@@ -160,7 +163,9 @@ impl Runner {
         // A finger resting on the canvas turns into a right click.
         self.keys.advance_pointer(self.clock.elapsed(ticks));
         self.keys.set_touch_conversion(self.host.touch_conversion());
-        self.host.input = self.keys.snapshot();
+        let mut input = self.keys.snapshot();
+        self.session.add_quick_bar_input(&mut input);
+        self.host.input = input;
         let began = now_ms();
         // The developer fast-forward runs several ticks for each one that is due.
         let simulated = ticks.saturating_mul(self.session.tick_multiplier(self.fast_forward_held));
@@ -227,6 +232,7 @@ impl Runner {
     pub(super) fn apply_settings(&mut self) {
         self.session
             .sync_host(&mut self.host, self.no_clip_chord.held());
+        self.sync_quick_bar();
         // The developer panel's Copy, Report and Bundle chips; the browser saves no bundle, so
         // Bundle copies the report.
         if let Some(clip) = self.session.take_hud_copy() {
@@ -246,6 +252,13 @@ impl Runner {
         self.presenter
             .set_display(settings.scale_mode.into(), settings.filter_mode.into());
         self.dress_pad();
+    }
+
+    /// Shows the Quick Actions pill over the game, and hides it while the game asks for text (the
+    /// input box has the screen then). Hiding it lets go of its keys.
+    pub(super) fn sync_quick_bar(&mut self) {
+        self.session
+            .set_quick_bar_visible(self.host.text_entry.is_none());
     }
 
     /// Sets the page's gamepad to the size, opacity, side and layout of the settings: custom
@@ -300,6 +313,7 @@ impl Runner {
         let open = self.session.is_open();
         if open != was_open {
             self.keys.release_all();
+            self.session.quick_bar_release_all();
             if let Some(root) = self.document.document_element() {
                 if open {
                     let _ = root.set_attribute("data-settings-open", "");
@@ -325,6 +339,7 @@ impl Runner {
     pub(super) fn shut_down(&mut self) {
         self.save_settings(false);
         self.keys.release_all();
+        self.session.quick_bar_release_all();
         self.composing = false;
         self.entry_open = false;
         if let Some(root) = self.document.document_element() {
@@ -347,8 +362,10 @@ impl Runner {
             self.session.sync_host(&mut self.host, false);
             self.modal_pointers.clear();
             self.panel_pointers.clear();
+            self.quick_pointers.clear();
             self.save_settings(false);
             self.keys.release_all();
+            self.session.quick_bar_release_all();
         }
         self.host.set_window_active(focused);
         if focused {

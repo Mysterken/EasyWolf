@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use wolf_core::{KeyRequirements, scan_key_requirements};
+use wolf_core::{KeyRequirements, KeyboardKeys, scan_key_requirements};
 use wolf_parsers::{WolfCommonEventData, WolfMap};
 
 use crate::files::GameFiles;
@@ -147,7 +147,8 @@ fn has_extension(path: &str, extension: &str) -> bool {
         .is_some_and(|(_, found)| found.eq_ignore_ascii_case(extension))
 }
 
-/// The bits a scan is kept as, in the order of [`KeyRequirements`]'s fields.
+/// The bits a scan's flags are kept as, in the order of [`KeyRequirements`]'s fields (its extra
+/// keys and pad buttons are kept beside them, see [`ControlsCache`]).
 fn encode(requirements: KeyRequirements) -> u8 {
     [
         requirements.confirm,
@@ -173,7 +174,38 @@ fn decode(bits: u8) -> KeyRequirements {
         extended_buttons: on(4),
         mouse: on(5),
         keyboard: on(6),
+        ..KeyRequirements::NONE
     }
+}
+
+/// A scan as the text after [`CACHE_TAG`]: the flag bits in decimal, the pad mask in 4 hex digits,
+/// then the four 64-key words of the extra keys in 16 hex digits each.
+fn to_line(requirements: KeyRequirements) -> String {
+    let [a, b, c, d] = requirements.extra_keys.words();
+    format!(
+        "{} {:04x} {a:016x} {b:016x} {c:016x} {d:016x}",
+        encode(requirements),
+        requirements.pad_mask
+    )
+}
+
+/// The scan [`to_line`] wrote; `None` for anything else.
+fn from_line(line: &str) -> Option<KeyRequirements> {
+    let mut fields = line.split_ascii_whitespace();
+    let bits = fields.next()?.parse::<u8>().ok()?;
+    let pad_mask = u16::from_str_radix(fields.next()?, 16).ok()?;
+    let mut words = [0u64; 4];
+    for word in &mut words {
+        *word = u64::from_str_radix(fields.next()?, 16).ok()?;
+    }
+    if fields.next().is_some() {
+        return None;
+    }
+    Some(KeyRequirements {
+        extra_keys: KeyboardKeys::from_words(words),
+        pad_mask,
+        ..decode(bits)
+    })
 }
 
 /// The controls found for each game, kept in a folder so a game is scanned once. A game that
@@ -186,8 +218,10 @@ pub struct ControlsCache {
 
 /// The extension of a game's file in the cache.
 const CACHE_EXTENSION: &str = "controls";
-/// What a cache file starts with, so a file of another kind is not taken for one.
-const CACHE_TAG: &str = "controls-v1 ";
+/// What a cache file starts with, so a file of another kind is not taken for one. Version 2 added
+/// the extra keys and pad buttons; a version 1 file reads as never scanned, so the game is scanned
+/// once more for them.
+const CACHE_TAG: &str = "controls-v2 ";
 
 impl ControlsCache {
     /// The cache in the folder `root`, which need not exist yet.
@@ -207,8 +241,7 @@ impl ControlsCache {
     /// a cache file.
     pub fn load(&self, slug: &str) -> Option<KeyRequirements> {
         let text = std::fs::read_to_string(self.file(slug)?).ok()?;
-        let bits = text.trim().strip_prefix(CACHE_TAG)?.parse::<u8>().ok()?;
-        Some(decode(bits))
+        from_line(text.trim().strip_prefix(CACHE_TAG)?)
     }
 
     /// Keeps what was found for the game `slug`.
@@ -221,7 +254,7 @@ impl ControlsCache {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a game's name")
         })?;
         std::fs::create_dir_all(&self.root)?;
-        std::fs::write(path, format!("{CACHE_TAG}{}\n", encode(requirements)))
+        std::fs::write(path, format!("{CACHE_TAG}{}\n", to_line(requirements)))
     }
 
     /// The folder the files are in.
@@ -327,6 +360,50 @@ mod tests {
         assert_eq!(cache.load("other"), None);
         assert!(cache.save("../escape", found).is_err());
         assert_eq!(cache.load("../escape"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_extra_keys_and_pad_buttons_are_kept_and_read_back() {
+        let dir = scratch("cache-v2");
+        let cache = ControlsCache::new(&dir);
+        let mut extra_keys = KeyboardKeys::NONE;
+        for dik in [0x1D, 0x1E, 0x9D, 0xD1] {
+            extra_keys.set(dik, true);
+        }
+        let found = KeyRequirements {
+            confirm: true,
+            keyboard: true,
+            extra_keys,
+            pad_mask: 0b0100_0000_0000_1000,
+            ..KeyRequirements::NONE
+        };
+        cache.save("game", found).unwrap();
+        let text = std::fs::read_to_string(dir.join("game.controls")).unwrap();
+        assert!(text.starts_with("controls-v2 "), "{text}");
+        assert_eq!(cache.load("game"), Some(found));
+        assert_eq!(
+            cache.load("game").unwrap().suggested_quick_keys(),
+            found.suggested_quick_keys()
+        );
+        // A cut or padded line is no cache.
+        std::fs::write(dir.join("short.controls"), "controls-v2 7 0008 0 0 0\n").unwrap();
+        assert_eq!(cache.load("short"), None);
+        std::fs::write(dir.join("long.controls"), "controls-v2 7 0008 0 0 0 0 0\n").unwrap();
+        assert_eq!(cache.load("long"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_version_1_file_reads_as_never_scanned_so_the_game_is_scanned_again() {
+        let dir = scratch("cache-v1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("game.controls"), "controls-v1 7\n").unwrap();
+        let cache = ControlsCache::new(&dir);
+        assert_eq!(cache.load("game"), None);
+        // The next save writes version 2 over it.
+        cache.save("game", KeyRequirements::default()).unwrap();
+        assert_eq!(cache.load("game"), Some(KeyRequirements::default()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

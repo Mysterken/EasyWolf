@@ -322,6 +322,7 @@ struct Values {
     tap_to_interact: bool,
     long_press_ms: f32,
     two_finger_cancel: bool,
+    quick_bar: bool,
     extend_map: bool,
     scale_mode: i32,
     texture_filter: i32,
@@ -487,6 +488,7 @@ impl Values {
             tap_to_interact: settings.tap_to_interact,
             long_press_ms: slider(Setting::LongPress),
             two_finger_cancel: settings.two_finger_cancel,
+            quick_bar: settings.quick_bar,
             extend_map: settings.extend_map,
             scale_mode: place(&settings.scale_mode, &SCALE_MODES),
             texture_filter: place(&settings.filter_mode, &FILTERS),
@@ -527,6 +529,7 @@ impl Values {
             tap_to_interact: ui.get_tap_to_interact(),
             long_press_ms: ui.get_long_press_ms(),
             two_finger_cancel: ui.get_two_finger_cancel(),
+            quick_bar: ui.get_quick_bar(),
             extend_map: ui.get_extend_map(),
             scale_mode: ui.get_scale_mode(),
             texture_filter: ui.get_texture_filter(),
@@ -579,6 +582,7 @@ impl Values {
         put!(tap_to_interact, set_tap_to_interact);
         put!(long_press_ms, set_long_press_ms);
         put!(two_finger_cancel, set_two_finger_cancel);
+        put!(quick_bar, set_quick_bar);
         put!(extend_map, set_extend_map);
         put!(scale_mode, set_scale_mode);
         put!(texture_filter, set_texture_filter);
@@ -646,6 +650,7 @@ impl Values {
         flag!(tap_to_interact, Setting::TapToInteract);
         slider!(long_press_ms, Setting::LongPress);
         flag!(two_finger_cancel, Setting::TwoFingerCancel);
+        flag!(quick_bar, Setting::QuickBar);
         flag!(extend_map, Setting::ExtendMap);
         choice!(scale_mode, SCALE_MODES, settings.scale_mode);
         choice!(texture_filter, FILTERS, settings.filter_mode);
