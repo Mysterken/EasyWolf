@@ -572,7 +572,7 @@ coverage *EXTRA:
 # Needs cargo-llvm-cov, cargo-nextest and the llvm-tools component, as `just coverage`.
 [group('audit')]
 [doc('Fail when the line coverage of wolf-parsers and wolf-core falls under the floor (cargo-llvm-cov)')]
-coverage-gate FLOOR="94":
+coverage-gate FLOOR="95":
     #!/usr/bin/env bash
     set -euo pipefail
     ignore='(/tests/|/tests\.rs$|_tests\.rs$|/test_support\.rs$|_fixture\.rs$|/examples/)'

@@ -431,3 +431,45 @@ fn a_state_holding_the_hero_shadow_in_system_variable_36_alone_shows_it() {
         );
     }
 }
+
+/// `value` written alone, then read back from the same bytes with nothing left over.
+fn round_trip<T: Persist + PartialEq + std::fmt::Debug>(value: &T) {
+    let mut w = Writer::new();
+    w.save(value);
+    let bytes = w.into_bytes();
+    let mut r = Reader::new(&bytes);
+    assert_eq!(&r.load::<T>().unwrap(), value);
+    r.finish().unwrap();
+}
+
+#[test]
+fn the_generic_containers_round_trip() {
+    round_trip(&1.5_f32);
+    round_trip(&f32::NEG_INFINITY);
+    round_trip(&std::collections::VecDeque::from([3_u32, 1, 2]));
+    round_trip(&[7_u8, 8, 9]);
+    round_trip(&Box::new(42_i32));
+    round_trip(&std::rc::Rc::new(5_u16));
+    round_trip(&(1_u8, -2_i32, true));
+}
+
+#[test]
+fn a_wrong_array_length_and_trailing_bytes_are_corrupt() {
+    let mut w = Writer::new();
+    w.save(&vec![1_u8, 2]);
+    let bytes = w.into_bytes();
+    assert_eq!(
+        Reader::new(&bytes).load::<[u8; 3]>(),
+        Err(StateError::Corrupt("array length"))
+    );
+    let mut r = Reader::new(&bytes);
+    r.load::<u32>().unwrap();
+    assert_eq!(
+        r.finish(),
+        Err(StateError::Corrupt("trailing bytes in a section"))
+    );
+    assert_eq!(
+        format!("{:?}", Reader::new(&bytes)),
+        "Reader { remaining: 6, resolver: false }"
+    );
+}

@@ -1240,3 +1240,66 @@ fn native_save_set_int_refuses_a_system_variable_the_stream_does_not_hold() {
     // The file's slot is untouched until the save is written back.
     assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, 2_000_000), 4);
 }
+
+/// A store that keeps nothing: every file is missing; `accepts` is what a write answers.
+struct DroppingFiles {
+    accepts: bool,
+}
+
+impl SaveFiles for DroppingFiles {
+    fn read(&self, _file: &str) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn write(&self, _file: &str, _bytes: &[u8]) -> bool {
+        self.accepts
+    }
+}
+
+#[test]
+fn the_builder_settings_read_back() {
+    let saves = Saves::new(Rc::new(MemorySaves::new()));
+    assert_eq!(saves.native_magic(), None);
+    assert_eq!(format!("{saves:?}"), "Saves(installed)");
+    assert_eq!(format!("{:?}", Saves::default()), "Saves(none)");
+    let saves = saves
+        .with_native_magic(Some(0x7D))
+        .with_encoding(WolfEncoding::Utf8);
+    assert_eq!(saves.native_magic(), Some(0x7D));
+    assert_eq!(saves.encoding(), WolfEncoding::Utf8);
+}
+
+#[test]
+fn a_write_to_a_missing_file_fails_when_the_store_does_not_keep_it() {
+    // An engine save (no Game.exe layout): the fresh save cannot be written, or is written
+    // and then cannot be read back.
+    for accepts in [false, true] {
+        let saves = Saves::new(Rc::new(DroppingFiles { accepts }));
+        assert!(
+            !saves.set_int(1, DEFAULT_SAVE_PATH, 0, 5),
+            "accepts {accepts}"
+        );
+        assert!(
+            !saves.set_string(1, DEFAULT_SAVE_PATH, 0, "x"),
+            "accepts {accepts}"
+        );
+    }
+}
+
+#[test]
+fn the_container_bytes_come_from_the_given_entropy() {
+    let written = |byte: u8| {
+        let memory = MemorySaves::new();
+        let saves = Saves::new(Rc::new(memory.clone()))
+            .with_native_magic(Some(0x7D))
+            .with_entropy(Rc::new(move || byte));
+        // A write to a missing file starts from a fresh Game.exe save, whose container
+        // draws random bytes.
+        assert!(saves.set_int(1, DEFAULT_SAVE_PATH, 2_000_000, 9));
+        memory.file("Save/SaveData01.sav").expect("written")
+    };
+    assert_eq!(written(0x11), written(0x11));
+    assert_ne!(written(0x11), written(0x22));
+    let native = NativeSave::parse(&written(0x22)).unwrap();
+    assert_eq!(native.get_int(2_000_000), Some(9));
+}
