@@ -681,7 +681,8 @@ mod tests {
         assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
         let (target, path) = &outcome.done[0];
         assert_eq!(*target, Target::Web);
-        assert!(path.starts_with(&out));
+        // The packer canonicalizes the output folder (`/private/var` on macOS, `\\?\` on Windows).
+        assert!(path.starts_with(out.canonicalize().unwrap()));
         assert!(path.join("index.html").is_file());
         assert!(path.join("game.zip").is_file());
         let index = fs::read_to_string(path.join("index.html")).unwrap();
@@ -941,7 +942,7 @@ mod tests {
         let outcome = run(&request, &source, &mut |_| {}).unwrap();
         assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
         let build = &outcome.done[0].1;
-        assert!(build.starts_with(root.join("out")));
+        assert!(build.starts_with(root.join("out").canonicalize().unwrap()));
         assert!(build.join("Game").is_file());
         assert!(build.join("Data/BasicData/Game.dat").is_file());
         assert!(build.join("Data/BasicData/note.txt").is_file());
