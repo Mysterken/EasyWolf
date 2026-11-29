@@ -560,6 +560,10 @@ pub const DEFAULT_MESSAGE_SPEED: i32 = 120;
 pub const SYSTEM_PICTURE_TEXT_SPEED: u32 = 11;
 /// System variable 11's value at boot: fast enough to show every text picture at once.
 pub const DEFAULT_PICTURE_TEXT_SPEED: i32 = 1_000_000;
+/// System variable 36, the hero's shadow graphic: the same 16-bit field as the character
+/// variable `V[9180005]`, 0 at boot. The shadow number drawn is its low byte
+/// ([`crate::NO_SHADOW`] draws none).
+pub const SYSTEM_HERO_SHADOW: u32 = 36;
 /// System variable 37 "Distance Between Members (Steps)": the hero steps between one party
 /// member and the next. Read as a 16-bit word, clamped to at least 1.
 pub const SYSTEM_FOLLOWER_SPACING: u32 = 37;

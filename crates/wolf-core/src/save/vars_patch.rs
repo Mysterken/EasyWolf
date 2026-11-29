@@ -106,6 +106,7 @@ impl NativeSave {
         // not decoded keeps the variable record only.
         if let Ok(stream) = self.native_stream() {
             variables.system.extend(stream.system.system_variables());
+            variables.sync_hero_shadow_from_system();
         }
         Ok((variables, layout.commons.clone()))
     }

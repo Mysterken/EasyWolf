@@ -33,7 +33,7 @@ use crate::var_table::VarTable;
 use std::rc::Rc;
 
 use crate::actor::RouteTarget;
-use crate::character_shadow::{CharacterShadows, low_byte};
+use crate::character_shadow::{CharacterShadows, low_byte, low_word};
 use crate::database::DbKind;
 use crate::direction::Direction;
 use crate::follower::FOLLOWER_COUNT;
@@ -51,7 +51,7 @@ use crate::system_info::{
     DEFAULT_KEY_CONFIG_PAD, DEFAULT_KEY_REPEAT_FIRST, DEFAULT_KEY_REPEAT_NEXT,
     DEFAULT_MESSAGE_SPEED, DEFAULT_PICTURE_TEXT_SPEED, NO_CHOICE_CURSOR, SYSTEM_CHOICE_CANCEL_SE,
     SYSTEM_CHOICE_CONFIRM_SE, SYSTEM_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR_SE,
-    SYSTEM_FOLLOWER_SPACING, SYSTEM_FONT_THICKNESS, SYSTEM_KEY_CONFIG_KEYBOARD,
+    SYSTEM_FOLLOWER_SPACING, SYSTEM_FONT_THICKNESS, SYSTEM_HERO_SHADOW, SYSTEM_KEY_CONFIG_KEYBOARD,
     SYSTEM_KEY_CONFIG_KEYBOARD_CODES, SYSTEM_KEY_CONFIG_PAD, SYSTEM_KEY_CONFIG_PAD_CODES,
     SYSTEM_KEY_REPEAT_FIRST, SYSTEM_KEY_REPEAT_NEXT, SYSTEM_MAP_ZOOM_SMOOTH, SYSTEM_MASTER_VOLUMES,
     SYSTEM_MESSAGE_SPEED, SYSTEM_MESSAGE_WINDOW_X, SYSTEM_MOUSE_WHEEL, SYSTEM_NEXT_PICTURE_NEAREST,
@@ -727,36 +727,17 @@ impl VariableStore {
                 self.camera_writes.push(CameraWrite::Y(y));
             }
             VarRef::System(SYSTEM_MOUSE_WHEEL) => self.mouse_wheel.set(value),
+            // The same field as the hero's character variable 5.
+            VarRef::System(SYSTEM_HERO_SHADOW) => {
+                self.set_hero_shadow(value);
+            }
             VarRef::System(SYSTEM_RANDOM_SEED) => {
                 // The bits of the written integer are the seed.
                 self.random
                     .set_seed(u32::from_ne_bytes(value.to_ne_bytes()));
             }
             VarRef::System(n) if is_read_only_system(n) => return false,
-            VarRef::System(n) => {
-                // the font thickness stays in 1..=10.
-                let value = if n == SYSTEM_FONT_THICKNESS {
-                    value.clamp(1, 10)
-                } else if SYSTEM_MASTER_VOLUMES.contains(&n) {
-                    // the master volumes stay at 0 or more.
-                    value.max(0)
-                } else if n == SYSTEM_WINDOW_SCALING
-                    || n == SYSTEM_MAP_ZOOM_SMOOTH
-                    || n == SYSTEM_NEXT_PICTURE_NEAREST
-                {
-                    value.clamp(0, 1)
-                } else if let Some((slots, codes, defaults)) = key_config_group(n) {
-                    self.set_key_config(n, slots, &codes, defaults, value);
-                    return true;
-                } else if n == SYSTEM_KEY_REPEAT_FIRST || n == SYSTEM_KEY_REPEAT_NEXT {
-                    // the key repeat's waits stay at 1 or more (Game.exe key repeat clamp).
-                    value.max(1)
-                } else {
-                    // the window positions never hold a written -1.
-                    self.window_position_defaults.resolve(n, value)
-                };
-                self.system.insert(n, value);
-            }
+            VarRef::System(n) => self.set_plain_system(n, value),
             VarRef::Character { character, field } => {
                 return self.set_character_field(character, field, value);
             }
@@ -779,6 +760,33 @@ impl VariableStore {
             | VarRef::Unsupported(_) => return false,
         }
         true
+    }
+
+    /// Stores `value` in system variable `n`, one with no side effect beyond the limits
+    /// it holds its value to. A key config variable binds its slot instead.
+    fn set_plain_system(&mut self, n: u32, value: i32) {
+        // the font thickness stays in 1..=10.
+        let value = if n == SYSTEM_FONT_THICKNESS {
+            value.clamp(1, 10)
+        } else if SYSTEM_MASTER_VOLUMES.contains(&n) {
+            // the master volumes stay at 0 or more.
+            value.max(0)
+        } else if n == SYSTEM_WINDOW_SCALING
+            || n == SYSTEM_MAP_ZOOM_SMOOTH
+            || n == SYSTEM_NEXT_PICTURE_NEAREST
+        {
+            value.clamp(0, 1)
+        } else if let Some((slots, codes, defaults)) = key_config_group(n) {
+            self.set_key_config(n, slots, &codes, defaults, value);
+            return;
+        } else if n == SYSTEM_KEY_REPEAT_FIRST || n == SYSTEM_KEY_REPEAT_NEXT {
+            // the key repeat's waits stay at 1 or more (Game.exe key repeat clamp).
+            value.max(1)
+        } else {
+            // the window positions never hold a written -1.
+            self.window_position_defaults.resolve(n, value)
+        };
+        self.system.insert(n, value);
     }
 
     /// Binds key config slot `n` (one of `slots`) to `value` when it is one of
@@ -838,12 +846,34 @@ impl VariableStore {
         self.shadows.follower(slot)
     }
 
-    /// Writes field 5 of character `character`: the hero stores the low byte of
-    /// `value`, a follower stores `value` itself. False for the other characters.
+    /// Writes the hero's shadow, as system variable 36 and character variable `9180005`
+    /// both do: system variable 36 keeps the low 16 bits, sign-extended, and the hero
+    /// shows the low byte.
+    fn set_hero_shadow(&mut self, value: i32) {
+        self.system.insert(SYSTEM_HERO_SHADOW, low_word(value));
+        self.show_hero_shadow(low_byte(value));
+    }
+
+    /// Makes the hero show shadow number `shadow`.
+    fn show_hero_shadow(&mut self, shadow: u8) {
+        self.shadows.hero = shadow;
+        self.hero.shadow = i32::from(shadow);
+    }
+
+    /// Takes the hero's shadow from system variable 36, where a loaded save put it. A
+    /// store that never held the variable keeps the shadow it shows.
+    pub fn sync_hero_shadow_from_system(&mut self) {
+        if let Some(&value) = self.system.get(&SYSTEM_HERO_SHADOW) {
+            self.show_hero_shadow(low_byte(value));
+        }
+    }
+
+    /// Writes field 5 of character `character`: the hero's goes to system variable 36 too
+    /// ([`Self::set_hero_shadow`]), a follower stores `value` itself. False for the other
+    /// characters.
     fn set_character_shadow(&mut self, character: usize, value: i32) -> bool {
         if character == 0 {
-            self.shadows.hero = low_byte(value);
-            self.hero.shadow = i32::from(self.shadows.hero);
+            self.set_hero_shadow(value);
             return true;
         }
         let stored = follower_slot(character).and_then(|slot| self.shadows.followers.get_mut(slot));
@@ -1032,6 +1062,9 @@ impl VariableStore {
             SYSTEM_FRAME_COMMANDS => return i32::try_from(self.frame_commands).unwrap_or(i32::MAX),
             SYSTEM_MOUSE_WHEEL => return self.mouse_wheel.get(),
             SYSTEM_RANDOM_SEED => return i32::from_ne_bytes(self.random.state().to_ne_bytes()),
+            SYSTEM_HERO_SHADOW => {
+                return self.system.get(&n).map_or(0, |&value| low_word(value));
+            }
             SYSTEM_TOUCH_TO_MOUSE => 1,
             SYSTEM_BGM_VOLUME | SYSTEM_BGM_PITCH => FULL_PERCENT,
             SYSTEM_MESSAGE_SPEED => DEFAULT_MESSAGE_SPEED,
@@ -2004,6 +2037,58 @@ mod tests {
         let mut none = VariableStore::new();
         none.camera = (5, 6);
         assert_eq!(none.get_int(SCOPE, 9_000_104), 5);
+    }
+
+    #[test]
+    fn system_variable_36_and_character_variable_9180005_are_one_16_bit_field() {
+        const SYS: i32 = 9_000_036;
+        const HERO: i32 = 9_180_005;
+        const FIRST_FOLLOWER: i32 = 9_180_015;
+        let scope = EventScope {
+            map_id: 0,
+            event_id: 0,
+        };
+        let mut vars = VariableStore::new();
+        let reads =
+            |vars: &VariableStore| [SYS, HERO, FIRST_FOLLOWER].map(|raw| vars.get_int(scope, raw));
+        assert_eq!(reads(&vars), [0, 0, 0], "boot");
+        // Written through, then (system variable, character variable, first follower): the
+        // variable reads the signed word, the shadow its low byte, and a follower at -1
+        // takes the hero's.
+        for (raw, value, want) in [
+            (SYS, 3, [3, 3, 3]),
+            (SYS, -2, [-2, 254, 254]),
+            (SYS, 0x1_8001, [-32767, 1, 1]),
+            (HERO, 300, [300, 44, 44]),
+            (HERO, -1, [-1, 255, 255]),
+            (HERO, 0x1_0007, [7, 7, 7]),
+            (SYS, 255, [255, 255, 255]),
+        ] {
+            assert!(vars.set_int(scope, raw, value));
+            assert_eq!(reads(&vars), want, "{raw} = {value}");
+            let shadow = u8::try_from(want[1]).unwrap();
+            assert_eq!(vars.hero_shadow(), shadow);
+            assert_eq!(vars.follower_shadow(0), shadow);
+            assert_eq!(vars.hero.shadow, want[1]);
+        }
+        assert_eq!(vars.hero_shadow(), crate::NO_SHADOW);
+        // A follower with a shadow of its own keeps it.
+        assert!(vars.set_int(scope, FIRST_FOLLOWER, 9));
+        assert!(vars.set_int(scope, SYS, 2));
+        assert_eq!(reads(&vars), [2, 2, 9]);
+    }
+
+    #[test]
+    fn the_hero_shadow_syncs_only_from_a_held_system_variable_36() {
+        let mut vars = VariableStore::new();
+        vars.shadows.hero = 4;
+        vars.sync_hero_shadow_from_system();
+        assert_eq!(vars.hero_shadow(), 4);
+        // What a loaded save puts in the table, wider than the field.
+        vars.system.insert(SYSTEM_HERO_SHADOW, 0x1_FFFE);
+        assert_eq!(vars.system_var(SYSTEM_HERO_SHADOW), -2);
+        vars.sync_hero_shadow_from_system();
+        assert_eq!((vars.hero_shadow(), vars.hero.shadow), (254, 254));
     }
 
     #[test]

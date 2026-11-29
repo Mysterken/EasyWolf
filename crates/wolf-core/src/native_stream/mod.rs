@@ -24,7 +24,7 @@ use crate::native_fresh_templates::{V200_SYSTEM, V224_SYSTEM, V300_SYSTEM, V300_
 use crate::save::{BgmLevels, SYSTEM_PLAY_TIME, StateError, StateLayout};
 use crate::screen::MapZoom;
 use crate::system_info::{
-    SYSTEM_FOLLOWER_SPACING, SYSTEM_KEY_REPEAT_FIRST, SYSTEM_KEY_REPEAT_NEXT,
+    SYSTEM_FOLLOWER_SPACING, SYSTEM_HERO_SHADOW, SYSTEM_KEY_REPEAT_FIRST, SYSTEM_KEY_REPEAT_NEXT,
 };
 
 mod reader;
@@ -446,6 +446,9 @@ pub(crate) const V200_FOG_VARIABLES: [u32; 5] = [61, 62, 63, 64, 65];
 pub(crate) const V200_WINDOW_AT: usize = 30;
 /// The system variables of those four words, in order.
 pub(crate) const V200_WINDOW_VARIABLES: [u32; 4] = [1, 2, 3, 4];
+/// Where the hero's shadow sits in that record: an `i16` at byte 131, system
+/// variable 36, right before the key repeat's waits.
+pub(crate) const V200_HERO_SHADOW_AT: usize = V200_KEY_REPEAT_FIRST_AT - 2;
 /// Where the key repeat's first wait sits in that record: an `i32` at byte 133, system
 /// variable 15.
 pub(crate) const V200_KEY_REPEAT_FIRST_AT: usize = 133;
@@ -470,7 +473,7 @@ const WINDOW_WORDS_RUN: &str = "+0x0 +0x938 +0x8f0 … +0x910";
 /// The run holding the font size word (§D).
 const FONT_WORDS_RUN: &str = "+0x93c … +0x95c";
 /// The run holding the key repeat, message speed and choice words (§D).
-const MESSAGE_WORDS_RUN: &str =
+pub(crate) const MESSAGE_WORDS_RUN: &str =
     "+0x970 +0x960 +0x964 +0x968 +0x972 +0x974 +0x980 +0x982 +0x988 +0x98c +0x990 +0x994";
 
 /// The run holding the three master volume words (system variables 100

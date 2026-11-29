@@ -396,8 +396,9 @@ fn moves_interpolate_over_their_ticks() {
     }
     assert_eq!(xs, [(10, 205), (20, 155), (30, 105), (40, 55), (40, 55)]);
     assert!(!pictures.get(1).unwrap().is_moving());
-    // Relative moves add to the position; a move over an unfinished one starts from where the
-    // picture is now and adds to that, not to the destination it never reached.
+    // Relative moves add to the position; a move over an unfinished one first steps it one
+    // frame, then adds to where that leaves the picture, not to the destination it never
+    // reached.
     let step = PictureChange {
         x: Some(-5),
         y: Some(5),
@@ -412,9 +413,9 @@ fn moves_interpolate_over_their_ticks() {
     assert_eq!((now_x, now_y), (39, 101), "two of ten frames in");
     pictures.apply(moved(1, step));
     let target = pictures.get(1).unwrap().target();
-    assert_eq!((target.x, target.y), (now_x - 5, now_y + 5));
-    assert_eq!((target.x, target.y), (34, 106));
-    // Back to back, no frame between, the picture has not moved: the second one starts there.
+    // The third frame of ten is at (38, 102).
+    assert_eq!((target.x, target.y), (33, 107));
+    // Back to back, no frame between: the second one still steps the first a frame.
     let mut pictures = Pictures::new();
     pictures.apply(show(1, 10, 100));
     let step = PictureChange {
@@ -427,16 +428,19 @@ fn moves_interpolate_over_their_ticks() {
     pictures.apply(moved(1, step.clone()));
     pictures.apply(moved(1, step));
     let target = pictures.get(1).unwrap().target();
-    assert_eq!((target.x, target.y), (25, 105));
+    assert_eq!((target.x, target.y), (27, 106));
 }
 
 #[test]
-fn overlapping_relative_moves_never_compound_past_their_target() {
-    // A gravity loop: every 2 frames, Move(dur = 5, rel = (0, ground - current y)).
+fn a_loop_of_relative_moves_leads_its_ground_by_one_step_and_settles_on_it() {
+    // A gravity loop: every 2 frames, Move(dur = 5, rel = (0, ground - current y)). The
+    // move steps the one it interrupts before it adds, so the target leads the ground by
+    // that step; the lead does not compound, and shrinks to nothing.
     let ground = 460;
     let mut pictures = Pictures::new();
     pictures.apply(show(300, 50, 400));
-    for frame in 0..40 {
+    let mut targets = Vec::new();
+    for frame in 0..16 {
         if frame % 2 == 0 {
             let (_, y) = at(&pictures, 300);
             pictures.apply(moved(
@@ -449,15 +453,11 @@ fn overlapping_relative_moves_never_compound_past_their_target() {
                     ..PictureChange::default()
                 },
             ));
-            assert!(
-                pictures.get(300).unwrap().target().y <= ground,
-                "frame {frame}: {:?}",
-                pictures.get(300).unwrap().target()
-            );
+            targets.push(pictures.get(300).unwrap().target().y);
         }
         pictures.tick();
-        assert!(at(&pictures, 300).1 <= ground, "frame {frame}");
     }
+    assert_eq!(targets, [460, 472, 467, 462, 459, 460, 460, 460]);
     // With the loop stopped, the last move runs out on the ground.
     for _ in 0..5 {
         pictures.tick();
@@ -593,7 +593,7 @@ fn timed_erase_fades_then_removes() {
     pictures.apply(show(1, 0, 0));
     pictures.apply(erase((1, 1), 2));
     pictures.tick();
-    assert_eq!(look(&pictures, 1).opacity, 128);
+    assert_eq!(look(&pictures, 1).opacity, 127);
     pictures.tick();
     assert!(pictures.get(1).is_none());
 }
@@ -611,7 +611,7 @@ fn a_move_does_not_bring_back_a_picture_that_is_fading_out() {
         },
     ));
     pictures.tick();
-    assert_eq!(look(&pictures, 1).opacity, 128, "the fade goes on");
+    assert_eq!(look(&pictures, 1).opacity, 127, "the fade goes on");
     pictures.tick();
     assert!(pictures.get(1).is_none(), "erased all the same");
 }
@@ -2885,5 +2885,92 @@ fn a_filter_reset_an_effect_reset_and_a_show_empty_the_filter_stack() {
         assert_eq!(pictures.get(1).unwrap().filters.len(), 1);
         pictures.apply(emptying.clone());
         assert!(pictures.get(1).unwrap().filters.is_empty(), "{emptying:?}");
+    }
+}
+
+/// A shown picture three frames into a ten frame move from x = 0 to x = 100.
+fn three_frames_into_a_move() -> Pictures {
+    let mut pictures = Pictures::new();
+    pictures.apply(show(1, 0, 0));
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            x: Some(100),
+            duration: 10,
+            ..PictureChange::default()
+        },
+    ));
+    for _ in 0..3 {
+        pictures.tick();
+    }
+    assert_eq!(at(&pictures, 1), (30, 0));
+    pictures
+}
+
+/// A change by `(0, 0)` over five frames: its target is where it started from.
+fn stay() -> PictureChange {
+    PictureChange {
+        x: Some(0),
+        y: Some(0),
+        relative: true,
+        duration: 5,
+        ..PictureChange::default()
+    }
+}
+
+#[test]
+fn a_show_or_a_move_over_a_motion_steps_it_exactly_once() {
+    let interrupting_show = PictureCommand {
+        ids: (1, 1),
+        delay: 0,
+        action: PictureAction::Show {
+            source: file("Picture/B.png"),
+            change: stay(),
+        },
+    };
+    for command in [interrupting_show, moved(1, stay())] {
+        for (frame_step, x) in [(1, 40), (2, 50), (0, 40)] {
+            let mut pictures = three_frames_into_a_move();
+            pictures.apply_measured_by(command.clone(), None, frame_step);
+            let picture = pictures.get(1).unwrap();
+            assert_eq!((picture.look.x, picture.target().x), (x, x), "{command:?}");
+        }
+    }
+}
+
+#[test]
+fn an_interrupt_with_one_frame_left_starts_from_the_destination() {
+    let mut pictures = three_frames_into_a_move();
+    for _ in 0..6 {
+        pictures.tick();
+    }
+    pictures.apply(moved(1, stay()));
+    let picture = pictures.get(1).unwrap();
+    assert_eq!((picture.look.x, picture.target().x), (100, 100));
+}
+
+#[test]
+fn an_erase_does_not_step_the_motion_it_interrupts() {
+    let mut pictures = three_frames_into_a_move();
+    pictures.apply(erase((1, 1), 5));
+    assert_eq!(at(&pictures, 1), (30, 0));
+}
+
+#[test]
+fn a_motion_rounds_toward_its_destination_in_both_directions() {
+    // A third of the way: 10 + (0 - 10) * 2 / 3 = 4, and 0 + (10 - 0) * 2 / 3 = 6.
+    for (from, to, x) in [(0, 10, 4), (10, 0, 6)] {
+        let mut pictures = Pictures::new();
+        pictures.apply(show(1, from, 0));
+        pictures.apply(moved(
+            1,
+            PictureChange {
+                x: Some(to),
+                duration: 3,
+                ..PictureChange::default()
+            },
+        ));
+        pictures.tick();
+        assert_eq!(at(&pictures, 1), (x, 0), "{from} to {to}");
     }
 }

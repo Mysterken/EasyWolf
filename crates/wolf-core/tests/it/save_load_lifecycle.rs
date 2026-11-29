@@ -953,3 +953,35 @@ fn a_map_load_stops_the_other_channels_and_sets_channel_0() {
         [(0, "SE/ka.ogg".to_owned())]
     );
 }
+
+// ---- system variable 36, the hero's shadow ----
+
+#[test]
+fn a_native_save_keeps_the_hero_shadow_through_both_of_its_readers() {
+    let mut saved = first_frame();
+    // Command 121 writes it as the hero's character variable 5.
+    let (_, world) = run_with(&[command(121, &[9_180_005, 6, 0, 0])]);
+    saved.variables = world.variables;
+    let bytes = engine_native_save(&saved);
+
+    let (variables, _) = wolf_core::save::NativeSave::parse(&bytes)
+        .unwrap()
+        .parse_variables()
+        .unwrap();
+    assert_eq!(variables.get_int(SCOPE, 9_000_036), 6);
+    assert_eq!(variables.get_int(SCOPE, 9_180_005), 6);
+
+    // Command 220: the running game shows another shadow before the load.
+    let mut before = EventWorld::default();
+    before.variables.set_int(SCOPE, 9_000_036, 2);
+    let world = load_native(before, &bytes);
+    assert_eq!(world.variables.get_int(SCOPE, 9_000_036), 6);
+    assert_eq!(world.variables.get_int(SCOPE, 9_180_005), 6);
+}
+
+/// `commands` run to their end in an empty world.
+fn run_with(commands: &[EventCommand]) -> (EventInterpreter, EventWorld) {
+    let (mut interpreter, mut world) = run(commands);
+    interpreter.resume(&NONE, &mut world);
+    (interpreter, world)
+}

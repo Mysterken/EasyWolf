@@ -18,7 +18,7 @@ pub enum SystemPart {
 
 /// How the getter reads a system variable out of the system block.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum SystemField {
+pub(crate) enum SystemField {
     /// A `u8` read as a signed byte (`movsx`).
     I8,
     /// A `u16` read as a signed word (`movsx`).
@@ -35,7 +35,7 @@ impl SystemField {
         clippy::as_conversions,
         reason = "the narrow fields truncate as Game.exe's setter does"
     )]
-    pub(super) fn write(self, bytes: &mut [u8], at: usize, value: i32) -> bool {
+    pub(crate) fn write(self, bytes: &mut [u8], at: usize, value: i32) -> bool {
         let (width, le): (usize, [u8; 4]) = match self {
             Self::I8 => (1, i32::from(value as i8).to_le_bytes()),
             Self::I16 => (2, i32::from(value as i16).to_le_bytes()),
@@ -73,7 +73,7 @@ pub(crate) fn write_system_fields(
 /// give the object offset, the run of §D the place in the stream.
 /// Variable 12 is a global, 13 is computed, and the rest are
 /// not in the stream.
-pub(super) const SYSTEM_FIELDS: [(u32, &str, usize, SystemField); 22] = [
+pub(super) const SYSTEM_FIELDS: [(u32, &str, usize, SystemField); 23] = [
     (0, WINDOW_WORDS_RUN, 8, SystemField::I32),
     (1, WINDOW_WORDS_RUN, 12, SystemField::I32),
     (2, WINDOW_WORDS_RUN, 16, SystemField::I32),
@@ -92,6 +92,7 @@ pub(super) const SYSTEM_FIELDS: [(u32, &str, usize, SystemField); 22] = [
     (17, WINDOW_WORDS_RUN, 28, SystemField::I32),
     (18, WINDOW_WORDS_RUN, 32, SystemField::I32),
     (19, WINDOW_WORDS_RUN, 36, SystemField::I32),
+    (SYSTEM_HERO_SHADOW, MESSAGE_WORDS_RUN, 1, SystemField::I16),
     (SYSTEM_FOLLOWER_SPACING, "+0x978", 0, SystemField::I16),
     (100, MASTER_VOLUMES_RUN, 0, SystemField::I32),
     (101, MASTER_VOLUMES_RUN, 4, SystemField::I32),
@@ -201,7 +202,8 @@ pub(crate) fn v200_master_volumes_at(record: &[u8]) -> Option<usize> {
 }
 
 /// Appends the system variables a `0x7D` record's run holds, in this order:
-/// the fog (all five words or none), system variable 37 (the `i16`), the key repeat's waits (variables 15 and 16), the window
+/// the fog (all five words or none), system variable 36 (the hero's shadow, an
+/// `i16` at byte 131), system variable 37 (the `i16`), the key repeat's waits (variables 15 and 16), the window
 /// positions, and the master volumes (variables 100 to 102).
 fn v200_system_variables(bytes: &[u8], variables: &mut Vec<(u32, i32)>) {
     let push_words = |variables: &mut Vec<(u32, i32)>, ns: &[u32], words: &[[u8; 4]]| {
@@ -211,6 +213,12 @@ fn v200_system_variables(bytes: &[u8], variables: &mut Vec<(u32, i32)>) {
     };
     if let Some(words) = word_run(bytes, V200_FOG_AT, V200_FOG_VARIABLES.len()) {
         push_words(variables, &V200_FOG_VARIABLES, words);
+    }
+    if let Some(word) = bytes
+        .get(V200_HERO_SHADOW_AT..)
+        .and_then(|b| b.first_chunk())
+    {
+        variables.push((SYSTEM_HERO_SHADOW, i32::from(i16::from_le_bytes(*word))));
     }
     if let Some(at) = v200_follower_spacing_at(bytes)
         && let Some(word) = bytes.get(at..).and_then(|b| b.first_chunk())
@@ -402,8 +410,8 @@ impl SystemBlock {
     }
 
     /// Writes system variable `n` where the block holds it (the table of
-    /// [`Self::system_variables`], the play time, and the fog, window, key repeat, master volume
-    /// and follower spacing words of a `0x7D` record); false, changing nothing, when the block does not hold
+    /// [`Self::system_variables`], the play time, and the fog, window, key repeat, master volume,
+    /// hero shadow and follower spacing words of a `0x7D` record); false, changing nothing, when the block does not hold
     /// it. A narrow field keeps the low bits of `value`, as Game.exe's setter does.
     pub fn set_system_variable(&mut self, n: u32, value: i32) -> bool {
         if n == SYSTEM_PLAY_TIME {
@@ -827,8 +835,8 @@ impl<'a> StateReader<'a> {
 }
 
 /// Writes system variable `n` into the bytes of a `0x7D` record where the record holds it
-/// (the fog, window, key repeat and master volume words, or the 16-bit follower spacing);
-/// false when it does not.
+/// (the fog, window, key repeat and master volume words, or the 16-bit hero shadow and
+/// follower spacing); false when it does not.
 fn write_v200_system_variable(bytes: &mut [u8], n: u32, value: i32) -> bool {
     let at = V200_FOG_VARIABLES
         .iter()
@@ -849,6 +857,9 @@ fn write_v200_system_variable(bytes: &mut [u8], n: u32, value: i32) -> bool {
         });
     if let Some(at) = at {
         return SystemField::I32.write(bytes, at, value);
+    }
+    if n == SYSTEM_HERO_SHADOW {
+        return SystemField::I16.write(bytes, V200_HERO_SHADOW_AT, value);
     }
     if n == SYSTEM_FOLLOWER_SPACING
         && let Some(at) = v200_follower_spacing_at(bytes)

@@ -72,7 +72,7 @@ fn screen_state(cx: &Cmd<'_>, world: &mut EventWorld) -> bool {
                         u32::try_from(scope.vars.system_var(SYSTEM_BASE_FONT_SIZE)).unwrap_or(0),
                     );
                 }
-                pictures.apply_measured(picture, metrics);
+                pictures.apply_measured_by(picture, metrics, (*frame_step).max(1));
                 true
             }
             None => false,
