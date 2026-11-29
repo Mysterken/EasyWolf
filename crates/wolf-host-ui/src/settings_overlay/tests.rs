@@ -73,7 +73,7 @@ fn tab_names_rows_and_cycling() {
         .iter()
         .map(|tab| (tab.row_count(false), tab.row_count(true)))
         .collect();
-    assert_eq!(counts, [(9, 9), (5, 5), (6, 6), (4, 4), (1, 6)]);
+    assert_eq!(counts, [(9, 9), (6, 6), (6, 6), (4, 4), (1, 6)]);
 
     // The cycle wraps over the five tabs, locked or not.
     assert_eq!(SettingsTab::System.next(), SettingsTab::Controls);
@@ -191,7 +191,7 @@ fn opacity_and_scale_clamp_without_float_drift() {
 fn long_press_and_fast_forward_clamp() {
     let mut overlay = open_on(SettingsTab::Touch);
     let mut settings = PlayerSettings::default();
-    for _ in 0..3 {
+    for _ in 0..4 {
         nav(&mut overlay, &mut settings, SettingsNav::Down);
     }
     nav(&mut overlay, &mut settings, SettingsNav::Right);
@@ -308,6 +308,30 @@ fn choices_cycle_with_wrap_around() {
     nav(&mut overlay, &mut settings, SettingsNav::Down);
     nav(&mut overlay, &mut settings, SettingsNav::Right);
     assert_eq!(settings.hud_corner, HudCorner::BottomLeft);
+}
+
+#[test]
+fn the_tap_dash_row_cycles_its_three_modes_both_ways_and_resets() {
+    let mut overlay = open_on(SettingsTab::Touch);
+    let mut settings = PlayerSettings::default();
+    // Under Tap to Walk.
+    for _ in 0..2 {
+        nav(&mut overlay, &mut settings, SettingsNav::Down);
+    }
+    assert_eq!(settings.tap_dash_mode, TapDashMode::DoubleTap);
+    assert_eq!(Setting::TapDash.choice_text(&settings), "Double-Tap");
+    for (input, mode, text) in [
+        (SettingsNav::Right, TapDashMode::AutoFar, "Auto Far"),
+        (SettingsNav::Right, TapDashMode::Off, "Off"),
+        (SettingsNav::Left, TapDashMode::AutoFar, "Auto Far"),
+        (SettingsNav::Confirm, TapDashMode::Off, "Off"),
+    ] {
+        nav(&mut overlay, &mut settings, input);
+        assert_eq!(settings.tap_dash_mode, mode, "{input:?}");
+        assert_eq!(Setting::TapDash.choice_text(&settings), text);
+    }
+    nav(&mut overlay, &mut settings, SettingsNav::ResetDefaults);
+    assert_eq!(settings.tap_dash_mode, TapDashMode::DoubleTap);
 }
 
 #[test]
@@ -592,6 +616,7 @@ fn reset_covers_every_row_of_every_tab_and_does_nothing_while_closed() {
             haptics: false,
             tap_assist: !PlayerSettings::default().tap_assist,
             tap_to_walk: false,
+            tap_dash_mode: TapDashMode::AutoFar,
             tap_to_interact: false,
             long_press_ms: 900,
             two_finger_cancel: false,

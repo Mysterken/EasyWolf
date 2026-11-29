@@ -5,7 +5,7 @@ use wolf_render::Color;
 use wolf_render::overlay::HudCorner;
 
 use crate::settings_overlay::SettingsTab;
-use wolf_host::settings::HudMode;
+use wolf_host::settings::{HudMode, TapDashMode};
 
 fn session() -> SettingsSession {
     SettingsSession::new(PlayerSettings::default())
@@ -651,6 +651,32 @@ fn the_host_follows_the_tap_switches_and_no_clip() {
     assert!(host.events.world.no_clip, "unlocked");
     session.sync_host(&mut host, false);
     assert!(session.no_clip());
+}
+
+#[test]
+fn the_host_follows_the_tap_dash_mode_as_the_pad_edits_it() {
+    let mut session = session();
+    let mut host = host();
+    host.tap_dash_mode = TapDashMode::Off;
+    session.sync_host(&mut host, false);
+    assert_eq!(host.tap_dash_mode, TapDashMode::DoubleTap, "the default");
+
+    session.replace_settings(PlayerSettings {
+        tap_dash_mode: TapDashMode::Off,
+        ..PlayerSettings::default()
+    });
+    session.sync_host(&mut host, false);
+    assert_eq!(host.tap_dash_mode, TapDashMode::Off);
+
+    // The keyboard and the pad: the third row of the Touch tab.
+    session.open();
+    session.overlay.open(SettingsTab::Touch);
+    for input in [SettingsNav::Down, SettingsNav::Down, SettingsNav::Left] {
+        session.nav(input);
+    }
+    assert_eq!(session.settings().tap_dash_mode, TapDashMode::AutoFar);
+    session.sync_host(&mut host, false);
+    assert_eq!(host.tap_dash_mode, TapDashMode::AutoFar);
 }
 
 #[test]

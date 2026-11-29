@@ -148,9 +148,11 @@ Download the standalone universal APK to your Android device:
   - **Two-finger vertical drag:** Mouse wheel (up is wheel up).
   - **Tap in a black bar:** Advance a message without covering the text.
   - **Double tap on the map:** Walk there holding <kbd>Sub</kbd>, which runs in games with their own dash on that key.
+  - **One-finger drag on the map** (on-screen gamepad off): Steer the hero with an invisible joystick.
   - **Two-finger hold (2 seconds):** Safely return to the game library.
   - **Three-finger tap:** Toggle and cycle the Diagnostics HUD (<kbd>F1</kbd>).
-- **Settings Side Drawer:** Press the hardware/gesture **Back button** or perform an **edge swipe** from the side of your screen to slide open the Settings Drawer.
+  - **Three-finger swipe down:** Open the settings.
+- **Settings Side Drawer:** Press the hardware **Back button** (or make Android's Back gesture), or swipe three fingers down, to slide open the Settings Drawer.
 - **Physical Handhelds & Gamepads:** Connect a USB-C or Bluetooth gamepad (Xbox, PlayStation, 8BitDo) or use the integrated controls on your Android handheld (Odin, Retroid). All analog sticks and buttons work with zero configuration.
 
 > [!TIP]

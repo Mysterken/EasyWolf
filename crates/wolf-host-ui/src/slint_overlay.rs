@@ -30,7 +30,7 @@ use crate::slint_platform;
 use crate::slint_ui::{Pal, SettingsModal, SliderTrack};
 use wolf_host::settings::{
     DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition,
-    ScaleMode, SoundFontChoice, ThemeMode, VsyncMode, is_plain_file_name,
+    ScaleMode, SoundFontChoice, TapDashMode, ThemeMode, VsyncMode, is_plain_file_name,
 };
 use wolf_host::update_check::UpdateStatus;
 
@@ -318,6 +318,7 @@ struct Values {
     haptics: bool,
     tap_assist: bool,
     tap_to_walk: bool,
+    tap_dash_mode: i32,
     tap_to_interact: bool,
     long_press_ms: f32,
     two_finger_cancel: bool,
@@ -412,6 +413,12 @@ const HUD_CORNERS: [HudCorner; 4] = [
     HudCorner::BottomLeft,
     HudCorner::BottomRight,
 ];
+/// In the order of the component's `tap-dash-mode` chips: Off, Double-Tap, Auto Far.
+const TAP_DASH_MODES: [TapDashMode; 3] = [
+    TapDashMode::Off,
+    TapDashMode::DoubleTap,
+    TapDashMode::AutoFar,
+];
 const PORTRAIT_POSITIONS: [PortraitPosition; 2] = [PortraitPosition::Top, PortraitPosition::Center];
 const VSYNC_MODES: [VsyncMode; 4] = [
     VsyncMode::AutoVsync,
@@ -476,6 +483,7 @@ impl Values {
             haptics: settings.haptics,
             tap_assist: settings.tap_assist,
             tap_to_walk: settings.tap_to_walk,
+            tap_dash_mode: place(&settings.tap_dash_mode, &TAP_DASH_MODES),
             tap_to_interact: settings.tap_to_interact,
             long_press_ms: slider(Setting::LongPress),
             two_finger_cancel: settings.two_finger_cancel,
@@ -515,6 +523,7 @@ impl Values {
             haptics: ui.get_haptics(),
             tap_assist: ui.get_tap_assist(),
             tap_to_walk: ui.get_tap_to_walk(),
+            tap_dash_mode: ui.get_tap_dash_mode(),
             tap_to_interact: ui.get_tap_to_interact(),
             long_press_ms: ui.get_long_press_ms(),
             two_finger_cancel: ui.get_two_finger_cancel(),
@@ -566,6 +575,7 @@ impl Values {
         put!(haptics, set_haptics);
         put!(tap_assist, set_tap_assist);
         put!(tap_to_walk, set_tap_to_walk);
+        put!(tap_dash_mode, set_tap_dash_mode);
         put!(tap_to_interact, set_tap_to_interact);
         put!(long_press_ms, set_long_press_ms);
         put!(two_finger_cancel, set_two_finger_cancel);
@@ -632,6 +642,7 @@ impl Values {
         flag!(haptics, Setting::Haptics);
         flag!(tap_assist, Setting::TapAssist);
         flag!(tap_to_walk, Setting::TapToWalk);
+        choice!(tap_dash_mode, TAP_DASH_MODES, settings.tap_dash_mode);
         flag!(tap_to_interact, Setting::TapToInteract);
         slider!(long_press_ms, Setting::LongPress);
         flag!(two_finger_cancel, Setting::TwoFingerCancel);

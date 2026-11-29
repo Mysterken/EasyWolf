@@ -2,14 +2,18 @@
 // The Touch page of the settings.
 
 import { SliderTrack } from "../palette.slint";
-import { Divider, FocusFrame, MonoSwitch, Page, Row, Section, SliderTile } from "../widgets.slint";
+import { ChoiceRow, Divider, FocusFrame, MonoSwitch, Page, Row, Section, SliderTile } from "../widgets.slint";
 
 export component TouchTab inherits Page {
     // The row a pad or a keyboard has selected, as the overlay numbers its rows of this page
-    // (Tap Assist 0, Tap to Walk 1, Tap to Interact 2, Long Press 3, Two-Finger Cancel 4); -1 for none.
+    // (Tap Assist 0, Tap to Walk 1, Tap-to-Walk Dash 2, Tap to Interact 3, Long Press 4,
+    // Two-Finger Cancel 5); -1 for none.
     in property <int> focused-row: -1;
     in-out property <float> long-press-ms;
+    in property <length> row-width;
     in-out property <bool> tap-assist;
+    // 0 Off, 1 Double-Tap, 2 Auto Far
+    in-out property <int> tap-dash-mode;
     in-out property <bool> tap-to-interact;
     in-out property <bool> tap-to-walk;
     in-out property <bool> two-finger-cancel;
@@ -49,6 +53,19 @@ export component TouchTab inherits Page {
             revealed(y, h) => {
                 root.reveal(y, h);
             }
+            ChoiceRow {
+                avail: root.row-width;
+                label: "Tap-to-Walk Dash";
+                options: ["Off", "Double-Tap", "Auto Far"];
+                current-index <=> root.tap-dash-mode;
+            }
+        }
+        Divider { }
+        FocusFrame {
+            focused: root.focused-row == 3;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
             Row {
                 label: "Tap to Interact";
                 MonoSwitch {
@@ -60,7 +77,7 @@ export component TouchTab inherits Page {
     Section {
         title: "GESTURES";
         FocusFrame {
-            focused: root.focused-row == 3;
+            focused: root.focused-row == 4;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
@@ -76,7 +93,7 @@ export component TouchTab inherits Page {
         }
         Divider { }
         FocusFrame {
-            focused: root.focused-row == 4;
+            focused: root.focused-row == 5;
             revealed(y, h) => {
                 root.reveal(y, h);
             }

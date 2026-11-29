@@ -70,6 +70,8 @@ The Web Player includes responsive controls tailored for desktop keyboards, phys
 
 The on-screen touch controls automatically appear on touch-enabled devices and hide when keyboard or physical gamepad input is detected.
 
+On a touch screen, **swipe three fingers down** the game (or the black bars around it) to open the Settings modal without a keyboard. A **two-finger vertical drag** there turns the mouse wheel. **Settings → Touch → Tap-to-Walk Dash** chooses when a tap walk holds <kbd>Sub</kbd> to run: **Off**, **Double-Tap** (the default) or **Auto Far**.
+
 ---
 
 ## Step 4: Save Persistence & Offline Play

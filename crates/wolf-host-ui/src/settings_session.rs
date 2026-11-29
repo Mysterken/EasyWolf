@@ -953,6 +953,7 @@ impl SettingsSession {
             self.applied = Some(self.revision);
             self.push_system_variables(host);
             host.tap_to_walk = self.settings.tap_to_walk;
+            host.tap_dash_mode = self.settings.tap_dash_mode;
             host.tap_interact = self.settings.tap_to_interact;
             host.tap_assist = self.settings.tap_assist;
             host.two_finger_cancel = self.settings.two_finger_cancel;

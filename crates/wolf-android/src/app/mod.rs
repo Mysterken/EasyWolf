@@ -36,7 +36,7 @@ use crate::importer::{
     DuplicateChoice, DuplicateMatch, ExistingGame, ImportJob, PatchJob, Placement, RemoveJob,
     patch_name_for, plan_for,
 };
-use crate::input::{HudLayout, PadMode, PadOptions, TouchControl, TouchTracker};
+use crate::input::{DpadDirections, HudLayout, PadMode, PadOptions, TouchControl, TouchTracker};
 use crate::launcher_scene::{LauncherEvent, LauncherScene, OptionRow, PatchRow, SavesView};
 use crate::library::{GameLibrary, Session};
 use crate::location::SharedFolderState;
@@ -207,6 +207,9 @@ pub struct MobileApp {
     title: TitleWatch,
     /// The fingers down on the game itself, not on a control.
     game_fingers: HashSet<u64>,
+    /// The finger on the game that may steer as an invisible joystick, while the gamepad is
+    /// hidden.
+    map_stick: Option<MapStick>,
     /// Ticks that two fingers have rested on the game.
     long_press_ticks: u32,
     /// Back was pressed on the library: the app ends.
@@ -337,6 +340,7 @@ impl MobileApp {
             soundfont_job: None,
             shared_state: SharedFolderState::Hidden,
             game_fingers: HashSet::new(),
+            map_stick: None,
             long_press_ticks: 0,
             exit_requested: false,
             system_ui: None,

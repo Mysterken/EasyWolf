@@ -881,6 +881,28 @@ fn a_three_finger_hud_tap_never_clicks_the_game() {
 }
 
 #[test]
+fn three_fingers_swiped_down_open_the_settings_and_never_the_hud() {
+    let mut app = rendered();
+    let fingers = [(50.0, 50.0), (200.0, 60.0), (400.0, 40.0)].map(|at| screen_of(&app, at));
+    for (id, at) in (1..).zip(fingers) {
+        app.on_touch(id, TouchPhase::Started, at.0, at.1);
+    }
+    tick(&mut app);
+    assert!(!app.session.is_open(), "three fingers resting");
+    for (id, at) in (1..).zip(fingers) {
+        app.on_touch(id, TouchPhase::Moved, at.0, at.1 + 300.0);
+    }
+    assert!(app.session.is_open());
+    assert!(app.game_fingers.is_empty() && !app.pointer.mouse().left);
+    for (id, at) in (1..).zip(fingers) {
+        app.on_touch(id, TouchPhase::Ended, at.0, at.1 + 300.0);
+        tick(&mut app);
+    }
+    assert!(app.session.is_open());
+    assert!(!app.host().hud.is_open(), "no three-finger tap");
+}
+
+#[test]
 fn the_first_finger_on_the_game_drives_the_mouse_alone() {
     let mut app = rendered();
     let first = screen_of(&app, (50.0, 50.0));
@@ -899,6 +921,144 @@ fn the_first_finger_on_the_game_drives_the_mouse_alone() {
     app.on_touch(2, TouchPhase::Moved, second.0, second.1);
     tick(&mut app);
     assert!(!app.host().input.mouse.left);
+}
+
+/// A game at rest with the on-screen gamepad as `layout` has it.
+fn at_rest_with_pad(layout: wolf_host::PadLayout) -> MobileApp {
+    let mut app = rendered();
+    app.session.adopt(PlayerSettings {
+        pad_layout: layout,
+        ..app.player_settings().clone()
+    });
+    app.apply_settings();
+    run_ticks(&mut app, 30);
+    app
+}
+
+/// Where the invisible joystick tests land their finger: on the map, away from the hero.
+fn on_the_map(app: &MobileApp) -> (f64, f64) {
+    screen_of(app, (240.0, 130.0))
+}
+
+/// The directions the next tick sees, as `(up, down, left, right)`.
+fn next_directions(app: &mut MobileApp) -> (bool, bool, bool, bool) {
+    tick(app);
+    let input = app.host().input;
+    (input.up, input.down, input.left, input.right)
+}
+
+const NO_DIRECTION: (bool, bool, bool, bool) = (false, false, false, false);
+const DOWN: (bool, bool, bool, bool) = (false, true, false, false);
+
+#[test]
+fn a_one_finger_drag_with_the_gamepad_hidden_steers_and_cancels_the_tap_walk() {
+    let mut app = at_rest_with_pad(wolf_host::PadLayout::Off);
+    let (x, y) = on_the_map(&app);
+    app.on_touch(1, TouchPhase::Started, x, y);
+    tick(&mut app);
+    assert!(app.host().is_tap_walking(), "the landing walks, as a tap");
+    app.on_touch(1, TouchPhase::Moved, x, y + 150.0);
+    assert!(!app.host().is_tap_walking(), "the drag takes over");
+    assert_eq!(next_directions(&mut app), DOWN);
+    let down = wolf_core::dik_code("ArrowDown").unwrap();
+    assert!(app.host().input.keys.is_held(down), "command 123 too");
+    // Eight ways around the place it landed, and nothing near that place.
+    for ((dx, dy), want) in [
+        ((150.0, 150.0), (false, true, false, true)),
+        ((150.0, 0.0), (false, false, false, true)),
+        ((-150.0, 0.0), (false, false, true, false)),
+        ((-150.0, -150.0), (true, false, true, false)),
+        ((0.0, -150.0), (true, false, false, false)),
+        ((10.0, -10.0), NO_DIRECTION),
+        ((0.0, 150.0), DOWN),
+    ] {
+        app.on_touch(1, TouchPhase::Moved, x + dx, y + dy);
+        assert_eq!(next_directions(&mut app), want, "{dx} {dy}");
+        assert!(!app.host().is_tap_walking(), "{dx} {dy}");
+    }
+    app.on_touch(1, TouchPhase::Ended, x, y + 150.0);
+    assert_eq!(next_directions(&mut app), NO_DIRECTION);
+    assert!(!app.host().is_tap_walking(), "the lift walks nowhere");
+}
+
+#[test]
+fn the_invisible_joystick_moves_the_hero() {
+    let mut app = at_rest_with_pad(wolf_host::PadLayout::Off);
+    let start = (app.host().player.tile_x, app.host().player.tile_y);
+    let (x, y) = on_the_map(&app);
+    app.on_touch(1, TouchPhase::Started, x, y);
+    // Flicked before any tick: no walk starts toward the place it landed.
+    app.on_touch(1, TouchPhase::Moved, x - 150.0, y);
+    run_ticks(&mut app, 30);
+    assert!(!app.host().is_tap_walking());
+    assert_eq!(app.host().player.tile_y, start.1);
+    assert!(app.host().player.tile_x < start.0);
+}
+
+#[test]
+fn a_drag_with_the_gamepad_shown_is_no_joystick() {
+    let mut app = at_rest_with_pad(wolf_host::PadLayout::Classic);
+    let (x, y) = on_the_map(&app);
+    app.on_touch(1, TouchPhase::Started, x, y);
+    tick(&mut app);
+    app.on_touch(1, TouchPhase::Moved, x, y + 150.0);
+    assert_eq!(next_directions(&mut app), NO_DIRECTION);
+    assert!(app.host().is_tap_walking(), "the tap walk goes on");
+}
+
+#[test]
+fn a_second_finger_ends_the_invisible_joystick_until_both_lift() {
+    let mut app = at_rest_with_pad(wolf_host::PadLayout::Off);
+    let (x, y) = on_the_map(&app);
+    app.on_touch(1, TouchPhase::Started, x, y);
+    app.on_touch(1, TouchPhase::Moved, x, y + 150.0);
+    assert_eq!(next_directions(&mut app), DOWN);
+    app.on_touch(2, TouchPhase::Started, x + 200.0, y);
+    assert_eq!(next_directions(&mut app), NO_DIRECTION);
+    app.on_touch(2, TouchPhase::Ended, x + 200.0, y);
+    app.on_touch(1, TouchPhase::Moved, x, y + 200.0);
+    assert_eq!(next_directions(&mut app), NO_DIRECTION);
+    app.on_touch(1, TouchPhase::Ended, x, y + 200.0);
+    app.on_touch(3, TouchPhase::Started, x, y);
+    app.on_touch(3, TouchPhase::Moved, x, y + 150.0);
+    assert_eq!(next_directions(&mut app), DOWN, "a new drag steers");
+}
+
+#[test]
+fn a_message_takes_the_drag_from_the_invisible_joystick() {
+    let mut app = at_rest_with_pad(wolf_host::PadLayout::Off);
+    let (x, y) = on_the_map(&app);
+    app.on_touch(1, TouchPhase::Started, x, y);
+    app.on_touch(1, TouchPhase::Moved, x, y + 150.0);
+    assert_eq!(next_directions(&mut app), DOWN);
+    open_message(&mut app);
+    assert_eq!(next_directions(&mut app), NO_DIRECTION);
+    // The finger that stayed down does not walk the hero off once the message is gone.
+    let enter = Key::Named(NamedKey::Enter);
+    key_down(&mut app, &enter);
+    run_ticks(&mut app, 3);
+    key_up(&mut app, &enter);
+    run_ticks(&mut app, 30);
+    assert_eq!(app.host().events.shown_message(), None);
+    app.on_touch(1, TouchPhase::Moved, x, y + 200.0);
+    assert_eq!(next_directions(&mut app), NO_DIRECTION);
+
+    // A drag that begins on a message is none either.
+    let mut app = at_rest_with_pad(wolf_host::PadLayout::Off);
+    open_message(&mut app);
+    app.on_touch(1, TouchPhase::Started, x, y);
+    app.on_touch(1, TouchPhase::Moved, x, y + 150.0);
+    assert_eq!(next_directions(&mut app), NO_DIRECTION);
+}
+
+#[test]
+fn a_game_that_reads_the_mouse_gets_no_invisible_joystick() {
+    let mut app = at_rest_with_pad(wolf_host::PadLayout::Off);
+    let (x, y) = on_the_map(&app);
+    app.host.events.world.mouse_polled = true;
+    app.on_touch(1, TouchPhase::Started, x, y);
+    app.on_touch(1, TouchPhase::Moved, x, y + 150.0);
+    assert!(!app.input().down);
 }
 
 #[test]
@@ -2074,6 +2234,34 @@ fn lifting_a_finger_restarts_the_long_press() {
     run_ticks(&mut app, 50);
     assert!(!app.is_launcher(), "the count started over");
     run_ticks(&mut app, 10);
+    assert!(app.is_launcher());
+}
+
+#[test]
+fn two_fingers_scrolling_for_two_seconds_do_not_return_to_the_library() {
+    let (mut app, _, _) = launcher(2);
+    tap_card(&mut app, 0);
+    // A frame drawn says where the game is, so that the fingers are on its screen.
+    app.host.render();
+    let (x, y) = (f64::from(W) / 2.0, f64::from(H) / 3.0);
+    let both = |app: &mut MobileApp, phase, y| {
+        app.on_touch(1, phase, x, y);
+        app.on_touch(2, phase, x + 100.0, y);
+    };
+    both(&mut app, TouchPhase::Started, y);
+    run_ticks(&mut app, 10);
+    both(&mut app, TouchPhase::Moved, y + 200.0);
+    assert!(app.pointer.mouse().wheel < 0, "dragged down: the wheel");
+    run_ticks(&mut app, 90);
+    assert!(!app.is_launcher());
+    // Back where they landed, they are still the fingers that dragged.
+    both(&mut app, TouchPhase::Moved, y);
+    run_ticks(&mut app, 90);
+    assert!(!app.is_launcher());
+    // Lifted and rested again, they ask for the library.
+    both(&mut app, TouchPhase::Ended, y);
+    both(&mut app, TouchPhase::Started, y);
+    run_ticks(&mut app, 60);
     assert!(app.is_launcher());
 }
 
