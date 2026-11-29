@@ -64,7 +64,7 @@ use crate::picture::{
     Anchor, AttachOp, BlendMode, Metrics, PictureAction, PictureAttach, PictureChange,
     PictureCommand, PictureMetrics, PictureSource, Pictures, SAME,
 };
-use crate::picture_effect::{PatternMode, PictureEffect};
+use crate::picture_effect::{PatternMode, PictureEffect, PictureFilter};
 use crate::random::{RandomSource, SeededRandom, SharedRandom};
 use crate::save::{
     BgmLevels, DEFAULT_SAVE_PATH, MapTiles, NativeBase, SYSTEM_CURRENT_SAVE,
@@ -1291,6 +1291,8 @@ impl EventInterpreter {
 /// variables set them, to the map info that character queries read: the queries after the write
 /// in the same tick see it. Without a write waiting, the runner's own view stands.
 fn sync_hero_info(map_info: &mut MapInfo, vars: &VariableStore) {
+    // A shadow write queues nothing for the runner, so the shadows are always shown.
+    map_info.show_shadows(&vars.shadows);
     if !vars.has_hero_writes() {
         return;
     }

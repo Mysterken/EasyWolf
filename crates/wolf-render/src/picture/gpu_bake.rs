@@ -174,31 +174,40 @@ struct BakeId {
     scale: u32,
 }
 
-/// What a bake was drawn from, so an unchanged picture is not drawn again.
-#[derive(Debug, Clone, PartialEq)]
-struct BakeSource {
-    picture: Picture,
+/// What a bake was drawn with besides its picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BakeSetting {
     scroll: (i32, i32),
     origin: (i32, i32),
     frame: (u32, u32),
     epoch: u64,
 }
 
+/// What a bake was drawn from, so an unchanged picture is not drawn again.
+#[derive(Debug, Clone, PartialEq)]
+struct BakeSource {
+    picture: Picture,
+    setting: BakeSetting,
+}
+
 impl BakeSource {
     /// Whether a bake drawn from `self` (clipped at the frame's edge or not) still serves
-    /// `now`: the same picture, frame and epoch, placed by the same scroll and origin or, when
+    /// `picture` drawn with `now`: the same picture, frame and epoch, placed by the same scroll and origin or, when
     /// the pixels only move by the change, drawn again shifted ([`Self::shift_to`]).
     ///
     /// A screen-anchored picture does not follow the scroll; a map-anchored one moves by it
     /// unless the picture is zoomed (its zoom spreads the placement from a centre, which is not
     /// a translation); the origin always moves the picture. A clipped draw lacks the pixels
     /// the move would bring into the frame.
-    fn serves(&self, now: &Self, clipped: bool) -> bool {
-        if self.picture != now.picture || self.frame != now.frame || self.epoch != now.epoch {
+    ///
+    /// The picture is compared in place: only a draw that bakes again copies it.
+    fn matches(&self, picture: &Picture, now: BakeSetting, clipped: bool) -> bool {
+        let then = self.setting;
+        if then.frame != now.frame || then.epoch != now.epoch || self.picture != *picture {
             return false;
         }
-        let scrolled = self.picture.link_to_scroll && self.scroll != now.scroll;
-        let moved = scrolled || self.origin != now.origin;
+        let scrolled = self.picture.link_to_scroll && then.scroll != now.scroll;
+        let moved = scrolled || then.origin != now.origin;
         let translates = !(scrolled && self.picture.effects.zoom().is_some());
         !moved || (translates && !clipped)
     }
@@ -219,8 +228,14 @@ impl BakeSource {
                 .saturating_mul(factor)
         };
         (
-            axis((self.scroll.0, scroll.0), (self.origin.0, origin.0)),
-            axis((self.scroll.1, scroll.1), (self.origin.1, origin.1)),
+            axis(
+                (self.setting.scroll.0, scroll.0),
+                (self.setting.origin.0, origin.0),
+            ),
+            axis(
+                (self.setting.scroll.1, scroll.1),
+                (self.setting.origin.1, origin.1),
+            ),
         )
     }
 }
@@ -276,8 +291,7 @@ impl PictureBakes {
                 return;
             }
             let bake_id = BakeId { id, scale };
-            let source = BakeSource {
-                picture: picture.clone(),
+            let setting = BakeSetting {
                 scroll: layer.scroll,
                 origin: layer.origin,
                 frame,
@@ -285,7 +299,7 @@ impl PictureBakes {
             };
             let frame_number = self.frame;
             if let Some(bake) = self.entries.get_mut(&bake_id)
-                && bake.source.serves(&source, bake.clipped)
+                && bake.source.matches(picture, setting, bake.clipped)
             {
                 bake.used = frame_number;
                 return;
@@ -299,7 +313,10 @@ impl PictureBakes {
             self.entries.insert(
                 bake_id,
                 Bake {
-                    source,
+                    source: BakeSource {
+                        picture: picture.clone(),
+                        setting,
+                    },
                     blended,
                     drawn,
                     clipped,

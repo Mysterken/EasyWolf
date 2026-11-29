@@ -132,7 +132,7 @@ impl EventInterpreter {
         {
             event.consumed_key = None;
         }
-        if event.is_held(&Holds::of(world)) {
+        if event.is_held(world) {
             return None;
         }
         // The generator the variables hold, for the commands that roll.
@@ -146,22 +146,22 @@ impl EventInterpreter {
         }
         // Backward jumps this call made without yielding, for [`BehaviorAnomaly::TightPollingLoop`].
         let mut backward_jumps = 0_u32;
+        // The list of the top frame, kept from one command to the next: a call or a
+        // return is what takes another reference to a list.
+        let mut running_list: Option<Arc<CommandList>> = None;
         for run in 0..MAX_COMMANDS_PER_RESUME {
             // The checks run again before each command (Game.exe loops
             // back to them): a 201 or 202 wait, a 162 with "(Wait)" or a
             // 180 holds the event as soon as it is set.
-            if run > 0 && event.is_held(&Holds::of(world)) {
+            if run > 0 && event.is_held(world) {
                 return None;
             }
             charge_commands(&mut self.executed, &mut world.variables, 1);
             let depth = event.frames.len();
             let Some(frame) = event.frames.last_mut() else {
-                if let Some(ended) = self.running.take() {
-                    self.spare_frames = ended.frames;
-                }
-                return Some(InterpreterSignal::Completed);
+                return Some(self.complete_event());
             };
-            let commands = Arc::clone(&frame.commands);
+            let commands = cached_list(&mut running_list, &frame.commands);
             let Some(command) = commands.get(frame.pc) else {
                 let EventWorld {
                     variables,
@@ -176,45 +176,58 @@ impl EventInterpreter {
             };
             let at = frame.pc;
             frame.pc = frame.pc.saturating_add(1);
-            let mut cx = Cmd {
-                command,
-                commands: &commands,
-                at,
-                depth,
-                carried: dismissed.take(),
-                common_event: frame.common_event,
-                event_scope: event.scope,
-                input: &input,
-                random: &mut random,
-                sounds: &mut self.sounds,
-                executed: &mut self.executed,
-                unsupported: &mut self.unsupported,
-                anomalies: &mut self.anomalies,
-                reported: &mut self.reported,
-                route_yielded: &mut self.route_yielded,
-                parallel: self.parallel,
-                yield_routes: self.yield_routes,
-                map_page: self.map_page,
-            };
-            note_command(&world.trace, self.trace_page, &cx);
-            match run_command(&mut cx, event, world) {
-                Step::Ran(true) => {}
-                Step::Ran(false) => cx.report(),
-                Step::Next => continue,
-                Step::Yield(signal) => return signal,
-                Step::Ended(signal) => {
-                    self.running = None;
-                    return Some(signal);
+            if does_nothing(command.command_type) && !world.trace.is_on() {
+                // A large share of a busy event's commands: run without building a
+                // [`Cmd`]. A message dismissed before one ends with it, as with any command.
+                dismissed = None;
+                note_position(
+                    self.executed,
+                    &Position {
+                        scope: event.scope,
+                        common_event: frame.common_event,
+                        at,
+                        opcode: command.command_type,
+                        depth,
+                    },
+                );
+            } else {
+                let mut cx = Cmd {
+                    command,
+                    commands,
+                    at,
+                    depth,
+                    carried: dismissed.take(),
+                    common_event: frame.common_event,
+                    event_scope: event.scope,
+                    input: &input,
+                    random: &mut random,
+                    sounds: &mut self.sounds,
+                    executed: &mut self.executed,
+                    unsupported: &mut self.unsupported,
+                    anomalies: &mut self.anomalies,
+                    reported: &mut self.reported,
+                    route_yielded: &mut self.route_yielded,
+                    parallel: self.parallel,
+                    yield_routes: self.yield_routes,
+                    map_page: self.map_page,
+                };
+                note_command(&world.trace, self.trace_page, &cx);
+                match run_command(&mut cx, event, world) {
+                    Step::Ran(true) => {}
+                    Step::Ran(false) => cx.report(),
+                    Step::Next => continue,
+                    Step::Yield(signal) => return signal,
+                    Step::Ended(signal) => {
+                        self.running = None;
+                        return Some(signal);
+                    }
+                    Step::Loaded(signal) => {
+                        self.purge();
+                        return Some(signal);
+                    }
                 }
-                Step::Loaded(signal) => {
-                    self.purge();
-                    return Some(signal);
-                }
-            }
-            if event.frames.len() == depth && event.frames.last().is_some_and(|f| f.pc <= at) {
-                backward_jumps = backward_jumps.saturating_add(1);
-                if backward_jumps == TIGHT_POLLING_JUMPS.saturating_add(1) {
-                    self.anomalies.record(BehaviorAnomaly::TightPollingLoop);
+                if event.frames.len() == depth && event.frames.last().is_some_and(|f| f.pc <= at) {
+                    record_backward_jump(&mut backward_jumps, &mut self.anomalies);
                 }
             }
             if self.route_yielded {
@@ -223,6 +236,40 @@ impl EventInterpreter {
             }
         }
         None
+    }
+
+    /// Lets go of the event whose last frame returned, keeping its frame list for the next.
+    #[inline]
+    fn complete_event(&mut self) -> InterpreterSignal {
+        if let Some(ended) = self.running.take() {
+            self.spare_frames = ended.frames;
+        }
+        InterpreterSignal::Completed
+    }
+}
+
+/// `list` through `cache`, which takes another reference only when it holds a different list.
+#[inline]
+fn cached_list<'c>(
+    cache: &'c mut Option<Arc<CommandList>>,
+    list: &Arc<CommandList>,
+) -> &'c Arc<CommandList> {
+    if cache
+        .as_ref()
+        .is_some_and(|cached| !Arc::ptr_eq(cached, list))
+    {
+        *cache = None;
+    }
+    cache.get_or_insert_with(|| Arc::clone(list))
+}
+
+/// Counts a backward jump of this call, recording [`BehaviorAnomaly::TightPollingLoop`] once
+/// when the count passes [`TIGHT_POLLING_JUMPS`].
+#[inline]
+fn record_backward_jump(jumps: &mut u32, anomalies: &mut AnomalyCounters) {
+    *jumps = jumps.saturating_add(1);
+    if *jumps == TIGHT_POLLING_JUMPS.saturating_add(1) {
+        anomalies.record(BehaviorAnomaly::TightPollingLoop);
     }
 }
 
@@ -339,17 +386,59 @@ impl From<(Option<u32>, EventScope)> for FrameAt {
     }
 }
 
-/// Records the command about to run: in the crash context, in the trace when it is on, and in the
-/// `wolf_vm` log.
-fn note_command(trace: &TraceHandle, trace_page: u32, cx: &Cmd<'_>) {
-    let (command, scope) = (cx.command, cx.event_scope);
+/// Whether command `opcode` only passes: the blank line (0), the comment (103) and the end of
+/// a branch body (499). [`flow::step_flow_control`] runs them the same way when a trace is on.
+const fn does_nothing(opcode: u32) -> bool {
+    matches!(opcode, OPCODE_BLANK | OPCODE_COMMENT | OPCODE_BRANCH_END)
+}
+
+/// Where a command about to run is.
+struct Position {
+    scope: EventScope,
+    common_event: Option<u32>,
+    at: usize,
+    opcode: u32,
+    depth: usize,
+}
+
+/// Records where the command about to run is: in the crash context and in the `wolf_vm` log.
+/// `executed` counts it.
+fn note_position(executed: u64, position: &Position) {
+    let Position {
+        scope,
+        common_event,
+        at,
+        opcode,
+        depth,
+    } = *position;
     crate::crash_context::record(
         scope.map_id,
         scope.event_id,
-        cx.common_event,
-        cx.at,
-        command.command_type,
-        cx.depth,
+        common_event,
+        at,
+        opcode,
+        depth,
+    );
+    log::trace!(
+        target: "wolf_vm",
+        "run={executed} map={} evt={} ce={common_event:?} line={at} op={opcode}",
+        scope.map_id,
+        scope.event_id,
+    );
+}
+
+/// [`note_position`] for the command of `cx`, which the trace also takes when it is on.
+fn note_command(trace: &TraceHandle, trace_page: u32, cx: &Cmd<'_>) {
+    let (command, scope) = (cx.command, cx.event_scope);
+    note_position(
+        *cx.executed,
+        &Position {
+            scope,
+            common_event: cx.common_event,
+            at: cx.at,
+            opcode: command.command_type,
+            depth: cx.depth,
+        },
     );
     if trace.is_on() {
         trace.command(&CommandTrace {
@@ -361,16 +450,6 @@ fn note_command(trace: &TraceHandle, trace_page: u32, cx: &Cmd<'_>) {
             args: &command.int_args,
         });
     }
-    log::trace!(
-        target: "wolf_vm",
-        "run={} map={} evt={} ce={:?} line={} op={}",
-        cx.executed,
-        scope.map_id,
-        scope.event_id,
-        cx.common_event,
-        cx.at,
-        command.command_type
-    );
 }
 
 /// Runs one command through the step of its domain.

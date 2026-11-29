@@ -192,7 +192,9 @@ impl DesktopApp {
         saved
     }
 
-    fn write_bug_bundle(&self) -> Result<PathBuf, String> {
+    fn write_bug_bundle(&mut self) -> Result<PathBuf, String> {
+        // The GPU draws without touching the CPU frame: the screenshot needs it read back.
+        self.host.sync_cpu_frame();
         let screenshot = frame_png(&self.host.framebuffer)?;
         let report = self.host.hud_copy_text(true).unwrap_or_default();
         let bundle = self

@@ -85,20 +85,16 @@ pub(crate) fn with<T: Reusable + 'static, R>(
 }
 
 thread_local! {
-    /// Full-frame layers and copies (zoomed passes, the source a zoom reads).
+    /// Full-frame layers (the passes of a toned scene).
     pub(crate) static FRAMES: Pool<FrameBuffer> = const { Pool::new() };
     /// Source columns of a nearest-pixel stretch.
     pub(crate) static COLUMNS: Pool<Vec<usize>> = const { Pool::new() };
-    /// Source columns of a zoom, `None` past the layer.
-    pub(crate) static ZOOM_COLUMNS: Pool<Vec<Option<usize>>> = const { Pool::new() };
     /// Pictures of a slot by `(z_order, id)`, for drawing in that order.
     pub(crate) static PICTURE_ORDER: Pool<Vec<(i32, i32)>> = const { Pool::new() };
     /// Two-tap columns of a bilinear stretch.
     pub(crate) static BILINEAR_TAPS: Pool<Vec<BilinearTap>> = const { Pool::new() };
     /// One resampled row of a bilinear blit ([`crate::texture::blit_bilinear`]).
     pub(crate) static COLORS: Pool<Vec<Color>> = const { Pool::new() };
-    /// Two-tap columns and rows of a bilinear zoom.
-    pub(crate) static ZOOM_TAPS: Pool<Vec<crate::zoom::ZoomTap>> = const { Pool::new() };
 }
 
 /// Runs `f` with a scratch frame of `width` x `height`, every pixel `color`.
@@ -110,18 +106,6 @@ pub(crate) fn with_frame<R>(
     with(&FRAMES, |frame| {
         frame.reset(width, height, color);
         f(frame)
-    })
-}
-
-/// Runs `f` with `frame` and a scratch copy of it as it was, for a pass that rewrites a frame
-/// from its own pixels.
-pub(crate) fn with_copy<R>(
-    frame: &mut FrameBuffer,
-    f: impl FnOnce(&mut FrameBuffer, &FrameBuffer) -> R,
-) -> R {
-    with(&FRAMES, |copy| {
-        copy.clone_from(frame);
-        f(frame, copy)
     })
 }
 
@@ -165,18 +149,6 @@ mod tests {
                 inner.pixels[0] = Color::TRANSPARENT;
             });
             assert!(outer.pixels.iter().all(|&p| p == Color::WHITE));
-        });
-    }
-
-    #[test]
-    fn a_copy_holds_the_source() {
-        let mut source = FrameBuffer::new(3, 2);
-        source.set_pixel(1, 1, Color::WHITE);
-        let before = source.clone();
-        with_copy(&mut source, |frame, copy| {
-            assert_eq!(*copy, before);
-            frame.clear(Color::TRANSPARENT);
-            assert_eq!(*copy, before, "the copy is not the frame");
         });
     }
 

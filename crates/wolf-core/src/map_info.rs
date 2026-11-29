@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use crate::character_shadow::{CharacterShadows, shadow_info_value};
 use crate::collision::{
     AUTOTILE_ID_BASE, MapCollision, NO_TILE, PassabilityFlags, UnitTiles, is_empty_tile,
     stack_fully_passable, stack_slots_or_slot_zero, tile_tag,
@@ -328,6 +329,15 @@ pub enum CharacterLookup<'a> {
 }
 
 impl MapInfo {
+    /// Shows `shadows` as the hero's and the followers' shadow fields, as the
+    /// character queries read them (-1 for none).
+    pub(crate) fn show_shadows(&mut self, shadows: &CharacterShadows) {
+        self.hero.shadow = shadow_info_value(shadows.hero);
+        for (slot, follower) in self.follower_characters.iter_mut().enumerate() {
+            follower.shadow = shadow_info_value(shadows.follower(slot));
+        }
+    }
+
     /// Puts party follower `follower` at rest on half tile `at` at once, as command 130 does
     /// before the runner places the real follower, so a command 124 on the next command reads
     /// the new place. `false` when the map information has no such follower.

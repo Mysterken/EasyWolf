@@ -337,6 +337,15 @@ pub(super) fn mouse_button_state(now: bool, before: bool) -> i32 {
     }
 }
 
+/// Whether command 124 `command` reads a picture (source 4): the only source that
+/// measures one, with the host's [`PictureMetrics`].
+pub(super) fn reads_picture_info(command: &EventCommand) -> bool {
+    command
+        .int_args
+        .get(1)
+        .is_some_and(|header| (header >> 12) & 0x0F == 4)
+}
+
 /// Whether command 124 `command` reads the pointer (system information
 /// fields 7..=13, 20, 21 and 29): the game then handles the mouse itself.
 pub(super) fn reads_mouse_info(command: &EventCommand) -> bool {

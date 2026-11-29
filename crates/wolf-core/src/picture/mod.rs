@@ -14,7 +14,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use crate::message::{Reveal, ShownMessage, Typewriter};
-use crate::picture_effect::{PictureEffect, PictureEffects};
+use crate::picture_effect::{PictureEffect, PictureEffects, PictureFilter};
 use crate::system_info::DEFAULT_PICTURE_TEXT_SPEED;
 use crate::text_codes::ExpandedText;
 
@@ -45,6 +45,11 @@ struct TextTyping(Box<ShownMessage>);
 
 impl Eq for TextTyping {}
 
+/// The most filters one picture stacks. An engine bound, not a confirmed limit of the
+/// original: an event that adds a filter every frame without a reset must not grow the
+/// stack, and what a renderer does for it, without end.
+pub const MAX_PICTURE_FILTERS: usize = 64;
+
 /// A picture on screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picture {
@@ -69,6 +74,11 @@ pub struct Picture {
     pub look: PictureLook,
     /// Command 290 effects: offset and tint drawn over the look.
     pub effects: PictureEffects,
+    /// The image filters of a file picture (command 290 types 21..=24 and 26), in the
+    /// order added, at most [`MAX_PICTURE_FILTERS`]; empty for every other picture. A
+    /// move keeps them; a Show, an effect reset and a filter reset empty them. Saved in
+    /// the savestate's filter section, not with the picture; a native save has none.
+    pub filters: Vec<PictureFilter>,
     /// Drawing order (command 290 type 28):
     /// pictures draw by ascending `(z_order, id)` (the comparator),
     /// so a higher value draws above. 0 for a new picture (an
@@ -122,6 +132,15 @@ impl Picture {
     pub fn motion_remaining(&self) -> Option<u32> {
         self.motion
             .map(|motion| motion.duration.saturating_sub(motion.elapsed))
+    }
+
+    /// Adds `filter` to a file picture's stack; any other picture takes none. A full
+    /// stack takes no more.
+    fn push_filter(&mut self, filter: PictureFilter) {
+        if matches!(self.source, PictureSource::File(_)) && self.filters.len() < MAX_PICTURE_FILTERS
+        {
+            self.filters.push(filter);
+        }
     }
 
     /// Only file pictures take a free transform: Game.exe's text and
@@ -262,7 +281,9 @@ impl Picture {
     /// finished.
     fn tick(&mut self, step: u32) -> bool {
         self.ticked_since_show = true;
-        self.effects.tick();
+        if let Some(pattern) = self.effects.tick() {
+            self.pattern = pattern;
+        }
         if let Some(typing) = &mut self.typing {
             // A picture has no key to answer a `\!`: it holds the text.
             typing.0.update(false);
@@ -590,6 +611,7 @@ impl Pictures {
                     nearest_scaling: false,
                     look: restored.look,
                     effects: PictureEffects::default(),
+                    filters: Vec::new(),
                     z_order: restored.z_order,
                     duration: 0,
                     mask_enabled: false,
@@ -753,6 +775,27 @@ impl Pictures {
         }
         let retained = retained.filter(|_| !matches!(field, IN_USE | MIN_DELAY | MAX_DELAY));
         picture_info_with(id, picture.or(retained), field, metrics, mouse, view)
+    }
+
+    /// The filter stacks of the shown pictures that have one, by ID, as a savestate holds
+    /// them.
+    pub(crate) fn filter_stacks(&self) -> BTreeMap<i32, Vec<PictureFilter>> {
+        self.shown
+            .iter()
+            .filter(|(_, picture)| !picture.filters.is_empty())
+            .map(|(&id, picture)| (id, picture.filters.clone()))
+            .collect()
+    }
+
+    /// Puts the stacks [`Self::filter_stacks`] gave back on the pictures shown.
+    pub(crate) fn restore_filter_stacks(&mut self, stacks: BTreeMap<i32, Vec<PictureFilter>>) {
+        for (id, filters) in stacks {
+            if let Some(picture) = self.shown.get_mut(&id) {
+                filters
+                    .into_iter()
+                    .for_each(|filter| picture.push_filter(filter));
+            }
+        }
     }
 
     /// Returns the picture shown under `id`, if any.
@@ -1006,6 +1049,7 @@ crate::savestate::codec::persist_struct!(Picture {
     ticked_since_show,
     shown_at
 } skip {
+    filters,
     mask_enabled
 });
 crate::savestate::codec::persist_struct!(Pictures {

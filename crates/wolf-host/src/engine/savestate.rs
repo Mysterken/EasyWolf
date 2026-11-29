@@ -420,6 +420,7 @@ impl EngineHost {
     /// the restored game shows.
     fn rehydrate_after_restore(&mut self) {
         *self.bilinear_cache.borrow_mut() = BilinearCache::default();
+        self.filtered_pictures.clear();
         *self.text_cache.borrow_mut() = TextPictureCache::new();
         self.frozen_frame = None;
         self.tap_ring = None;

@@ -1,4 +1,4 @@
-//! The characters of a map zoom-out on the GPU, as the CPU draws them
+//! The characters of a map zoom on the GPU, as the CPU draws them
 //! ([`crate::entity::draw_entity_zoomed`]): the shadow and the graphic each move by
 //! `p + trunc((p - center) * (zoom - 100) / 100)` and scale by `zoom / 100`.
 //!

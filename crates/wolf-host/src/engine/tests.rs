@@ -5346,6 +5346,46 @@ fn cache_a_stretch(host: &mut EngineHost, file: &str) {
 }
 
 #[test]
+fn a_filtered_picture_is_filtered_once_and_again_only_for_a_new_texture() {
+    use wolf_core::picture::{PictureAction, PictureCommand};
+    use wolf_core::picture_effect::{PictureEffect, PictureFilter};
+    let filter = |host: &mut EngineHost, id: i32| {
+        host.events.world.pictures.apply(PictureCommand {
+            ids: (id, id),
+            delay: 0,
+            action: PictureAction::Effect(PictureEffect::Filter(PictureFilter::Invert)),
+        });
+    };
+    let mut host = host_with_pictures();
+    show_picture(&mut host, 1, "Picture/A.png");
+    filter(&mut host, 1);
+    host.step();
+    host.render();
+    host.render();
+    assert_eq!(host.filtered_pictures.builds(), 1);
+    // A is red: inverted, it is cyan on the frame.
+    assert_eq!(host.shown_frame().pixels[0], Color::rgb(0, 255, 255));
+    // The budget drops A once nothing shows it, and its filtered image with it.
+    erase_picture(&mut host, 1);
+    show_picture(&mut host, 2, "Picture/B.png");
+    host.set_texture_budget(Some(1));
+    host.step();
+    assert!(host.filtered_pictures.is_empty());
+    // A screenshot recaptured is a new texture under the same name.
+    for builds in [2, 3] {
+        show_picture(&mut host, 3, "<SCREENSHOT>");
+        filter(&mut host, 3);
+        host.step();
+        host.render();
+        assert_eq!(host.filtered_pictures.builds(), builds);
+        assert_eq!(host.filtered_pictures.len(), 1);
+    }
+    // Memory pressure empties it, shown pictures included.
+    host.trim_memory(MemoryPressureLevel::Critical);
+    assert!(host.filtered_pictures.is_empty());
+}
+
+#[test]
 fn the_bilinear_cache_forgets_a_picture_whose_texture_is_replaced_or_dropped() {
     let mut host = host_with_pictures();
     show_picture(&mut host, 1, "Picture/A.png");

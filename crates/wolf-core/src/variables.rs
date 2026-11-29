@@ -33,8 +33,10 @@ use crate::var_table::VarTable;
 use std::rc::Rc;
 
 use crate::actor::RouteTarget;
+use crate::character_shadow::{CharacterShadows, low_byte};
 use crate::database::DbKind;
 use crate::direction::Direction;
+use crate::follower::FOLLOWER_COUNT;
 use crate::input::dik_name;
 use crate::parallel::NO_MAP_EVENT;
 use crate::random::{RandomSource, SharedRandom};
@@ -367,8 +369,9 @@ pub struct HeroFields {
     pub facing: i32,
     /// Field 7 and 8: the sub-tile pixel offset.
     pub pixel: (i32, i32),
-    /// Field 5: the active page's `shadow_graphic` byte (`0..=255`, raw: 255
-    /// stays 255), 0 without an active page.
+    /// Field 5: the shadow number (`0..=255`, raw: 255, no shadow, stays 255).
+    /// A map event's is its actor's (0 without an active page); the hero's mirrors
+    /// [`VariableStore::shadows`].
     pub shadow: i32,
 }
 
@@ -444,6 +447,16 @@ impl HeroFields {
             EventFieldWrite::PixelY(y) => self.pixel.1 = y,
         }
     }
+}
+
+/// The character variable field holding a character's shadow.
+const SHADOW_FIELD: usize = 5;
+
+/// The follower slot of character `character`: characters 1..=5 are slots 0..=4.
+fn follower_slot(character: usize) -> Option<usize> {
+    character
+        .checked_sub(1)
+        .filter(|&slot| slot < FOLLOWER_COUNT)
 }
 
 /// System variable 35, "Hero Moving? (1=YES)": 1 while the hero's drawn
@@ -552,6 +565,9 @@ pub struct VariableStore {
     /// The hero as the character variables read it; not saved, the runner
     /// refreshes it every tick.
     pub hero: HeroFields,
+    /// The hero's and the followers' shadows (field 5 of characters 0..=5). A write
+    /// takes effect at once; a savestate keeps them in a section of their own.
+    pub shadows: CharacterShadows,
     /// The map events as the character variables read them (`9_100_000 + 10 * e + f`
     /// and `9_190_000 + f`), keyed by event ID; not saved, the runner refreshes
     /// them every tick. An event not in the map reads 0.
@@ -797,15 +813,47 @@ impl VariableStore {
         self.system.insert(n, value);
     }
 
-    /// Field `field` of character `character`. Only the hero is kept (as
-    /// [`crate::map_info::CharacterLookup::Follower`] says, the core keeps no
-    /// follower on the map): the others read 0, as do field 5 (the shadow
-    /// pattern byte) and the unused field 9.
+    /// Field `field` of character `character`. Field 5 (the shadow) reads the
+    /// shadow number the hero or the follower shows. Of the other fields only the
+    /// hero's are kept: a follower's read 0, as does the unused field 9.
     fn character_field(&self, character: usize, field: usize) -> i32 {
-        if character != 0 {
-            return 0;
+        match (character, field) {
+            (0, SHADOW_FIELD) => i32::from(self.hero_shadow()),
+            (0, _) => Self::fields_value(&self.hero, field),
+            (_, SHADOW_FIELD) => {
+                follower_slot(character).map_or(0, |slot| i32::from(self.follower_shadow(slot)))
+            }
+            _ => 0,
         }
-        Self::fields_value(&self.hero, field)
+    }
+
+    /// The hero's shadow number ([`crate::NO_SHADOW`] draws none).
+    pub const fn hero_shadow(&self) -> u8 {
+        self.shadows.hero
+    }
+
+    /// The shadow number follower `slot` (0 is the first follower) shows, its
+    /// inherited and suppressed values resolved ([`CharacterShadows::follower`]).
+    pub fn follower_shadow(&self, slot: usize) -> u8 {
+        self.shadows.follower(slot)
+    }
+
+    /// Writes field 5 of character `character`: the hero stores the low byte of
+    /// `value`, a follower stores `value` itself. False for the other characters.
+    fn set_character_shadow(&mut self, character: usize, value: i32) -> bool {
+        if character == 0 {
+            self.shadows.hero = low_byte(value);
+            self.hero.shadow = i32::from(self.shadows.hero);
+            return true;
+        }
+        let stored = follower_slot(character).and_then(|slot| self.shadows.followers.get_mut(slot));
+        match stored {
+            Some(stored) => {
+                *stored = value;
+                true
+            }
+            None => false,
+        }
     }
 
     /// Field `field` of map event `event_id` from the mirror the runner keeps
@@ -875,9 +923,13 @@ impl VariableStore {
     /// Writes the hero's position (fields 0..=3, the tile or half-tile the
     /// hero slides to), height (field 4), facing (field 6, clamped to `1..=9`
     /// where 5 and no direction change nothing) or pixel offset (fields 7
-    /// and 8), queued for the runner. False for the other fields and
-    /// characters.
+    /// and 8), queued for the runner. Field 5 of the hero and the followers, the
+    /// shadow, changes at once and queues nothing. False for the other fields
+    /// and characters.
     fn set_character_field(&mut self, character: usize, field: usize, value: i32) -> bool {
+        if field == SHADOW_FIELD {
+            return self.set_character_shadow(character, value);
+        }
         if character != 0 {
             return false;
         }
@@ -1247,7 +1299,7 @@ crate::savestate::codec::persist_in_place!(VariableStore {
     screen,
     camera_writes,
     mouse_wheel
-} keep { random, window_position_defaults });
+} keep { random, shadows, window_position_defaults });
 
 #[cfg(test)]
 mod tests {
@@ -1773,6 +1825,25 @@ mod tests {
     }
 
     #[test]
+    fn character_field_5_writes_the_hero_and_follower_shadows() {
+        let mut vars = VariableStore::new();
+        let followers = [9_180_015, 9_180_025, 9_180_035, 9_180_045, 9_180_055];
+        let read = |vars: &VariableStore| followers.map(|raw| vars.get_int(SCOPE, raw));
+
+        assert_eq!((vars.get_int(SCOPE, 9_180_005), read(&vars)), (0, [0; 5]));
+        // Boot followers inherit, so they follow a hero write.
+        assert!(vars.set_int(SCOPE, 9_180_005, 256 + 3));
+        assert_eq!((vars.get_int(SCOPE, 9_180_005), read(&vars)), (3, [3; 5]));
+        for (raw, value) in followers.into_iter().zip([7, -2, -1, -100, 255]) {
+            assert!(vars.set_int(SCOPE, raw, value));
+        }
+        // -1 inherits, anything lower is suppressed.
+        assert_eq!(read(&vars), [7, 255, 3, 255, 255]);
+        assert!(vars.set_int(SCOPE, 9_180_005, 4));
+        assert_eq!(read(&vars), [7, 255, 4, 255, 255]);
+    }
+
+    #[test]
     fn character_variables_read_and_write_the_hero_fields() {
         // 9,180,000 + character * 10 + field.
         let mut vars = VariableStore::new();
@@ -1789,7 +1860,7 @@ mod tests {
         let fields: Vec<i32> = (0..9).map(|field| read(&vars, field)).collect();
         assert_eq!(fields, [4, 5, 9, 11, 3, 0, 8, -2, 7]);
         assert_eq!(read(&vars, 9), 0);
-        // Followers are not kept: they read 0 and take no writes.
+        // Followers keep their shadow only: the other fields read 0 and take no writes.
         assert_eq!(vars.get_int(SCOPE, 9_180_016), 0);
         assert!(!vars.set_int(SCOPE, 9_180_016, 4));
 

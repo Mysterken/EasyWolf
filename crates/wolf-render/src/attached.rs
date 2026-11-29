@@ -12,10 +12,6 @@
 //! picture is drawn at `(anchor_x + x * s, anchor_y + y * s)` with its zoom times `s`, and a free
 //! transform's corners are `corner * s + anchor`. A picture attached this way ignores its link to
 //! the map scroll.
-//!
-//! Under a map zoom-in (above 100 %) the character pass is drawn unzoomed into a layer that is
-//! zoomed afterwards, so the pictures of that pass are placed before the zoom: at the unzoomed
-//! anchor, scaled by `s / zoom`, which the layer's zoom takes to the same place and size.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -96,13 +92,7 @@ impl AttachedPictures {
             let anchor = screen_anchor(character, view, found.layer.on_ground());
             let percent = view.zoom.1;
             let scale = found.scale(percent);
-            let (anchor, factor) = if found.layer.in_character_pass() && percent > 100 {
-                // Drawn into the layer the zoom-in enlarges afterwards.
-                (anchor, scale * 100.0 / f64::from(percent))
-            } else {
-                (project(anchor, view.zoom), scale)
-            };
-            let picture = place_picture(picture, anchor, factor);
+            let picture = place_picture(picture, project(anchor, view.zoom), scale);
             match found.layer {
                 AttachLayer::UnderCharacters => placed.under.push((id, picture)),
                 AttachLayer::BehindCharacter => {

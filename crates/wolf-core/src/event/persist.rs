@@ -88,6 +88,10 @@ impl EventRunner {
                 .collect::<Vec<_>>()
                 .save(w);
         });
+        w.section(tags::SHADOWS, |w| world.variables.shadows.save(w));
+        w.section(tags::PICTURE_FILTERS, |w| {
+            world.pictures.filter_stacks().save(w);
+        });
     }
 
     /// Reads the core's sections of `file` into the runner and `player`; `events` are the
@@ -123,6 +127,7 @@ impl EventRunner {
             self.world.mask = crate::screen_mask::MaskState::default();
             self.world.character_masks.clear();
         }
+        self.load_optional_looks(file)?;
         if self.actors.len() != events.len() {
             return Err(StateError::Corrupt(
                 "the map's events differ from the state's",
@@ -134,6 +139,20 @@ impl EventRunner {
             .map(|event| (event.id, event.name.as_str().to_owned()))
             .collect();
         self.refresh_map_loop();
+        Ok(())
+    }
+
+    /// Reads the optional shadow and picture filter sections. A state without them
+    /// has the boot shadows and no filters (the loaded pictures start with none).
+    fn load_optional_looks(&mut self, file: &StateFile<'_>) -> Result<(), StateError> {
+        self.world.variables.shadows = match file.section(tags::SHADOWS) {
+            Some(body) => read_section(body, None, |r| r.load())?,
+            None => crate::CharacterShadows::default(),
+        };
+        if let Some(body) = file.section(tags::PICTURE_FILTERS) {
+            let stacks = read_section(body, None, |r| r.load())?;
+            self.world.pictures.restore_filter_stacks(stacks);
+        }
         Ok(())
     }
 

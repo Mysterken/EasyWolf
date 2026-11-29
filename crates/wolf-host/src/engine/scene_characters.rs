@@ -150,7 +150,8 @@ fn collect_characters<'a>(
 }
 
 /// Adds the party to the scene's characters. The followers are drawn while the hero is,
-/// among the other characters by depth, with the hero's shadow image. Game.exe draws them
+/// among the other characters by depth, each with its own shadow number
+/// ([`EventRunner::follower_shadow`]; at boot the hero's). Game.exe draws them
 /// from the last slot to the first, then the hero (ids -7 to -2), so on a shared feet row
 /// each is over the one behind it in the party; the list order is that order, which the
 /// stable depth sort keeps. No graphic or no opacity: neither the hero nor its shadow. The
@@ -162,14 +163,8 @@ fn push_party<'a>(
 ) {
     let hero = &party.events.hero;
     let (sprites, textures, layouts) = party.followers;
-    // The hero's shadow is number 0 (every character's starts as one zero
-    // byte).
-    let shadow_of = |height: i32| {
-        party
-            .shadow_textures
-            .first()
-            .and_then(Option::as_ref)
-            .map(|texture| Shadow { texture, height })
+    let shadow_of = |number: u8, height: i32| {
+        shadow_texture(party.shadow_textures, number).map(|texture| Shadow { texture, height })
     };
     if hero.opacity > 0 {
         for (slot, follower) in party.player.followers.iter().enumerate().rev() {
@@ -192,7 +187,7 @@ fn push_party<'a>(
                     .with_pattern_count(pattern_count)
                     .with_layout(layouts[slot])
                     .with_masked(masked)
-                    .with_lift_and_shadow(0, shadow_of(0)),
+                    .with_lift_and_shadow(0, shadow_of(party.events.follower_shadow(slot), 0)),
             );
             owners.push(RouteTarget::Follower(slot));
         }
@@ -209,7 +204,10 @@ fn push_party<'a>(
                 .with_layout(party.leader_layout)
                 .with_effects(&hero.effects)
                 .with_masked(hero.mask_enabled)
-                .with_lift_and_shadow(hero.lift(tile_size), shadow_of(hero.height)),
+                .with_lift_and_shadow(
+                    hero.lift(tile_size),
+                    shadow_of(party.events.hero_shadow(), hero.height),
+                ),
         );
         owners.push(RouteTarget::Hero);
     }

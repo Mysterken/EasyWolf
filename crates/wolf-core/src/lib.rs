@@ -19,7 +19,8 @@
 //!   their triggers), [`common_event`] and [`parallel`] (common and parallel events),
 //!   [`variables`] and [`database`] (variable references and the three databases).
 //! - Characters and the map: [`player`], [`follower`], [`actor`] (routes and per-character
-//!   state), [`direction`], [`collision`], [`contact`], [`find_path`] and [`map_edit`].
+//!   state), [`character_shadow`], [`direction`], [`collision`], [`contact`], [`find_path`] and
+//!   [`map_edit`].
 //! - Presentation state: [`picture`] and [`picture_effect`], [`message`] and [`text_codes`],
 //!   [`screen`], [`fog`], [`panorama`], [`transition`] and [`audio`].
 //! - Input: [`input`], [`key_input`] and [`key_permissions`].
@@ -79,6 +80,7 @@ pub mod audio;
 pub mod audio_loop;
 pub mod character_effect;
 mod character_path;
+pub mod character_shadow;
 pub mod choice_hit;
 pub mod collision;
 pub mod command_list;
@@ -143,6 +145,7 @@ pub use character_effect::{
     CharacterChange, CharacterChangeRequest, CharacterEffect, CharacterEffectRequest,
     CharacterEffects,
 };
+pub use character_shadow::{CharacterShadows, NO_SHADOW, effective_follower_shadow};
 pub use choice_hit::{ChoiceHitForm, ChoiceHitLayout, ChoiceHitRow, ChoiceHitSettings};
 pub use collision::{
     CollisionWorld, MapCollision, Mover, NoClip, Occupant, UnitOccupants, is_empty_tile,

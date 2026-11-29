@@ -76,6 +76,11 @@ pub mod tags {
     /// The screen mask and the mask flags of the pictures and the characters. Optional: a
     /// state without it (written before masks were modelled) has every flag off.
     pub const MASKS: u16 = 7;
+    /// The shadows of the hero and the followers. Optional: a state without it has the
+    /// boot shadows (the hero's 0, every follower taking the hero's).
+    pub const SHADOWS: u16 = 8;
+    /// The image filters of the shown pictures. Optional: a state without it has none.
+    pub const PICTURE_FILTERS: u16 = 9;
     /// The first tag a host may use for its own sections.
     pub const HOST_FIRST: u16 = 0x100;
 }

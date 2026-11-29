@@ -729,12 +729,27 @@ fn extended_picture_effect_kinds_are_accepted() {
         Some(PictureAction::Effect(PictureEffect::ResetEffects))
     );
     assert_eq!(
-        found(21),
+        found(17),
         Some(PictureAction::Effect(PictureEffect::Extended {
-            kind: 21,
+            kind: 17,
             value: 255,
             duration: 3,
         }))
+    );
+    assert_eq!(
+        found(21),
+        Some(PictureAction::Effect(PictureEffect::Filter(
+            // p1 255 wraps to -105 degrees.
+            crate::picture_effect::PictureFilter::HsbRelative {
+                hue: -105,
+                saturation: 0,
+                brightness: 0,
+            }
+        )))
+    );
+    assert_eq!(
+        found(27),
+        Some(PictureAction::Effect(PictureEffect::ResetFilters))
     );
     assert!(found(29).is_none());
 }

@@ -45,8 +45,14 @@ pub(super) const COLORS_GIVEN: i32 = 0x0200_0000;
 ///   frames. The UTF-8 3.x game's CE 400 `[224, 0, 1600002, 1600002, 255, 0, 0]`
 ///   is kind 14;
 /// - `25` resets every effect on the picture;
-/// - `15` and `16` do nothing, `17..=24`, `26` and `27` are accepted
-///   without being modelled ([`PictureEffect::Extended`]);
+/// - `21..=24` and `26` add an image filter to the file pictures of the range
+///   ([`PictureFilter`]): `21` HSB relative and `22` HSB absolute `(p1, p2,
+///   p3)`, `23` Gaussian blur of strength `p1`, `24` invert, `26` level from
+///   `p1..p2` to `p3..duration` (the duration argument is the fourth
+///   parameter); `27` empties the filter stack. Filters apply at once
+///   (after the delay);
+/// - `15` and `16` do nothing, `17..=20` are accepted without being modelled
+///   ([`PictureEffect::Extended`]);
 /// - `28` change Z-order to `p1` (Sample Game
 ///   `SampleMapA` event 20: `[448, 0, 10, 10, 1, 0, 0]`).
 ///
@@ -140,7 +146,8 @@ pub(super) fn effect_command(
             duration,
         },
         25 => PictureEffect::ResetEffects,
-        kind @ (17..=24 | 26..=27) => PictureEffect::Extended {
+        kind @ (21..=24 | 26 | 27) => filter_effect(kind, [p1, p2, p3], duration)?,
+        kind @ 17..=20 => PictureEffect::Extended {
             kind,
             value: p1,
             duration,
@@ -153,6 +160,28 @@ pub(super) fn effect_command(
         delay: ticks(7),
         action: PictureAction::Effect(effect),
     })
+}
+/// The filter types of [`effect_command`]: `21..=24` and `26` add a filter, `27` empties the
+/// stack; `None` for any other type. `duration` is type 26's fourth parameter.
+fn filter_effect(kind: i32, [p1, p2, p3]: [i32; 3], duration: u32) -> Option<PictureEffect> {
+    let filter = match kind {
+        21 => PictureFilter::HsbRelative {
+            hue: PictureFilter::relative_hue(p1),
+            saturation: p2,
+            brightness: p3,
+        },
+        22 => PictureFilter::HsbAbsolute {
+            hue: p1,
+            saturation: p2,
+            brightness: p3,
+        },
+        23 => PictureFilter::Gauss { strength: p1 },
+        24 => PictureFilter::Invert,
+        26 => PictureFilter::level(p1, p2, p3, i32::try_from(duration).unwrap_or(i32::MAX)),
+        27 => return Some(PictureEffect::ResetFilters),
+        _ => return None,
+    };
+    Some(PictureEffect::Filter(filter))
 }
 /// Header bits 0..4 of command 290: a character.
 pub(super) const EFFECT_TARGET_CHARACTER: i32 = 1;

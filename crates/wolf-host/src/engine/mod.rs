@@ -47,13 +47,14 @@ use wolf_render::{
     AttachView, AttachedPictures, AudioLevels, AudioStatus, AudioTelemetry, BilinearCache,
     Camera2D, ChoiceFade, ChoiceLayout, ChoiceLook, ChoicePlacement, Color, ContinueIconPlacement,
     ContinueIconState, ContinueLook, CursorLook, CursorPulse, DiagnosticHud, EntryColors,
-    FONT_SLOTS, Fog, FontEngine, FrameBuffer, HudView, InlineImages, MessageOrigin, OverlayCanvas,
-    Panorama, PerfStats, PhaseTimes, PictureLayer, PictureOrder, PictureSlot, PictureStack,
-    Preedit, RenderEntity, Scene, SceneInsets, SceneTone, Shadow, SheetLayout, StreamProgress,
-    TapRing, TextPictureCache, Texture, TileMapView, ToneSplit, WindowSkin, WindowStyle,
-    apply_rule_transition, apply_screen_flash, apply_transition, choice_image_widths,
-    message_window_rect, render_choice_cursor, render_choices_with_images, render_key_input_at,
-    render_message, render_scene_stacked_toned, render_scene_with_toned,
+    FONT_SLOTS, FilteredTextureCache, Fog, FontEngine, FrameBuffer, HudView, InlineImages,
+    MessageOrigin, OverlayCanvas, Panorama, PerfStats, PhaseTimes, PictureLayer, PictureOrder,
+    PictureSlot, PictureStack, Preedit, RenderEntity, Scene, SceneInsets, SceneTone, Shadow,
+    SheetLayout, StreamProgress, TapRing, TextPictureCache, Texture, TileMapView, ToneSplit,
+    WindowSkin, WindowStyle, apply_rule_transition, apply_screen_flash, apply_transition,
+    choice_image_widths, message_window_rect, render_choice_cursor, render_choices_with_images,
+    render_key_input_at, render_message, render_scene_stacked_toned, render_scene_with_toned,
+    shadow_texture,
 };
 
 use crate::assets::{
@@ -668,6 +669,9 @@ pub struct EngineHost {
     /// again every frame. Holds nothing for a file whose [`Self::picture_textures`] entry was
     /// replaced or dropped.
     pub(super) bilinear_cache: RefCell<BilinearCache>,
+    /// The images of the filtered file pictures, filled before each frame. Holds nothing for a
+    /// file whose [`Self::picture_textures`] entry was replaced or dropped.
+    pub(super) filtered_pictures: FilteredTextureCache,
     /// The text pictures laid out and drawn in earlier frames, drawn from while their text, the
     /// fonts and their icons stay the same; the entries of pictures a frame did not draw are
     /// dropped at its end.
@@ -1086,6 +1090,7 @@ impl EngineHost {
             mask_textures: HashMap::new(),
             screen_mask: None,
             bilinear_cache: RefCell::new(BilinearCache::default()),
+            filtered_pictures: FilteredTextureCache::default(),
             text_cache: RefCell::new(TextPictureCache::new()),
             image_dimensions: Rc::new(RefCell::new(HashMap::new())),
             metrics_base_font_size: Rc::new(Cell::new(0)),

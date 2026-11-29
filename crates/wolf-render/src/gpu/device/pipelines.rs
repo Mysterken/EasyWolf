@@ -16,9 +16,6 @@ pub(super) struct EffectPipelines {
     pub(super) flash: wgpu::RenderPipeline,
     pub(super) transition: wgpu::RenderPipeline,
     pub(super) rule: wgpu::RenderPipeline,
-    pub(super) zoom: wgpu::RenderPipeline,
-    /// The zoom of a layer, composited over the frame (premultiplied source-over).
-    pub(super) zoom_over: wgpu::RenderPipeline,
     pub(super) upscale: wgpu::RenderPipeline,
 }
 
@@ -246,23 +243,20 @@ impl EffectPipelines {
             immediate_size: 0,
         });
         let effect_module = module(device, "effect.wgsl", shaders::EFFECT);
-        let blended = |fragment: &str, blend: Option<wgpu::BlendState>| {
+        let effect = |fragment: &str| {
             let stage = Stage {
                 module: &effect_module,
                 fragment,
-                blend,
+                blend: None,
                 buffers: &[],
             };
             pipeline(device, &layout, fragment, &stage)
         };
-        let effect = |fragment: &str| blended(fragment, None);
         Self {
             tone: effect(shaders::FS_TONE),
             flash: effect(shaders::FS_FLASH),
             transition: effect(shaders::FS_TRANSITION),
             rule: effect(shaders::FS_RULE),
-            zoom: effect(shaders::FS_ZOOM),
-            zoom_over: blended(shaders::FS_ZOOM, Some(blend_state(BlendMode::Normal))),
             upscale: effect(shaders::FS_UPSCALE),
         }
     }
