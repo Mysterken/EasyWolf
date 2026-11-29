@@ -59,7 +59,7 @@ An authentic in-browser recreation of the Slint-based in-game Developer Diagnost
 <div class="slint-hud-backdrop" id="diagnostics-hud-simulator">
 <div class="slint-perf-pill" data-role="hud-perf-pill" style="display: none; cursor: pointer; margin-bottom: 10px;">
 <span class="slint-perf-headline" data-role="pill-fps">43.2 FPS</span>
-<span class="slint-perf-detail" data-role="pill-detail">tick: 73us  draw: 5617us  RSS 402M (Click to open Diagnostics HUD)</span>
+<span class="slint-perf-detail" data-role="pill-detail">tick: 0.1ms | draw: 5.6ms | RAM: 402MB (Click to open Diagnostics HUD)</span>
 </div>
 <div class="slint-hud-card" data-role="hud-card-body">
 <div class="slint-header-row">
@@ -266,8 +266,8 @@ The **Engine** tab is the primary performance, pacing, and host health monitor. 
 | Telemetry Metric | In-Game Token | Nominal Range | Description & Host Invariants |
 | :--- | :--- | :--- | :--- |
 | **Presentation Rate** | `FPS: X` | `58.0 - 60.0 Hz` | Display surface refresh rate. Colored green (>= 58), amber (>= 30), red (< 30). |
-| **VM Tick Duration** | `tick: Xus` | `< 2,000 µs` | Monotonic time spent executing bytecode opcodes, physics collisions, and actor moves. |
-| **Rasterize Duration** | `draw: Xus` | `< 1,500 µs` | Time submitting scene-graph primitives and rasterizing tilemaps/sprites to framebuffer. |
+| **VM Tick Duration** | `tick: Xus` (panel) / `tick: X.Xms` (pill) | `< 2,000 µs` (`< 2.0 ms`) | Rolling 500ms average time spent executing bytecode opcodes, physics collisions, and actor moves. |
+| **Rasterize Duration** | `draw: Xus` (panel) / `draw: X.Xms` (pill) | `< 1,500 µs` (`< 1.5 ms`) | Rolling 500ms average time submitting scene-graph primitives and rasterizing tilemaps/sprites to framebuffer. |
 | **Simulation Ticks** | `Ticks: X` | Monotonic counter | Cumulative 60 Hz simulation updates executed since engine boot. |
 | **Frame Phases** | `Phases: VM / Prep / Render / UI` | Sum `< 16,600 µs` | The last frame split by phase, in microseconds: the ticks since the previous frame (VM), scene preparation (cameras, characters, scene assembly), world and picture rendering, and the windows plus the overlays the front end composes (UI). Shown where the engine has a clock (not in the browser). `just bench` prints their percentiles. |
 | **Swapchain Jitter** | `present p95` | `< 16.7 ms` | 95th-percentile swapchain latency with counters for `late > 1ms`, `late > 4ms`, and `double` catch-ups. |

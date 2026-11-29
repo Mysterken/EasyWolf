@@ -361,7 +361,11 @@ export component DeveloperHud inherits Window {
     // The pill.
     in property <float> fps;
     in property <string> headline;
-    in property <string> detail;
+    in property <bool> detailed;
+    in property <string> tick;
+    in property <string> draw;
+    in property <string> audio;
+    in property <string> ram;
 
     // The panel.
     in property <int> tab;
@@ -396,7 +400,11 @@ export component DeveloperHud inherits Window {
         height: root.height;
         fps: root.fps;
         headline: root.headline;
-        detail: root.detail;
+        detailed: root.detailed;
+        tick: root.tick;
+        draw: root.draw;
+        audio: root.audio;
+        ram: root.ram;
     }
     panel := DiagnosticPanel {
         visible: root.panel-open;

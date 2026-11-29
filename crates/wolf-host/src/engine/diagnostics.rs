@@ -80,19 +80,40 @@ impl EngineHost {
 
     /// Notes that `ticks` simulation ticks took `spent` in all, `now` being
     /// any monotonic clock of the front end, for the overlay's tick time and
-    /// frame rate.
+    /// frame rate. Both are read over a window of half a second: when one has passed, the
+    /// frame rate, the mean tick and the mean draw ([`Self::record_draw`]) of the window are
+    /// published. Until the first window has published them, each tick time (draw time) shows
+    /// as it comes.
     pub fn record_ticks(&mut self, now: Duration, ticks: u32, spent: Duration) {
         if ticks == 0 {
             return;
         }
-        self.perf.tick_us = duration_us(spent) / u64::from(ticks);
-        let (start, counted) = self.perf_window.get_or_insert((now, 0));
-        *counted = counted.saturating_add(ticks);
-        let elapsed = now.saturating_sub(*start);
-        if elapsed >= PERF_WINDOW {
-            self.perf.fps = *counted as f32 / elapsed.as_secs_f32();
-            self.perf_window = Some((now, 0));
+        let window = &mut self.perf_window;
+        if !window.ticks_published {
+            self.perf.tick_us = duration_us(spent) / u64::from(ticks);
         }
+        let start = *window.start.get_or_insert(now);
+        window.ticks = window.ticks.saturating_add(ticks);
+        window.tick_us = window.tick_us.saturating_add(duration_us(spent));
+        let elapsed = now.saturating_sub(start);
+        if elapsed < PERF_WINDOW {
+            return;
+        }
+        // Tick counts over half a second are far below f32's exact range.
+        #[allow(clippy::cast_precision_loss)]
+        let fps = window.ticks as f32 / elapsed.as_secs_f32();
+        self.perf.fps = fps;
+        self.perf.tick_us = window.tick_us / u64::from(window.ticks.max(1));
+        if window.draws > 0 {
+            self.perf.draw_us = window.draw_us / u64::from(window.draws);
+            window.draws_published = true;
+        }
+        *window = PerfWindow {
+            start: Some(now),
+            ticks_published: true,
+            draws_published: window.draws_published,
+            ..PerfWindow::default()
+        };
     }
 
     /// Sets what the overlay shows of a streamed game's download; `None`
@@ -108,9 +129,16 @@ impl EngineHost {
         self.perf.pacing = pacing;
     }
 
-    /// Notes that drawing the last frame took `spent`.
+    /// Notes that drawing the last frame took `spent`. It counts toward the mean draw of the
+    /// half-second window that [`Self::record_ticks`] publishes; until a window has published
+    /// one, it shows as it is.
     pub fn record_draw(&mut self, spent: Duration) {
-        self.perf.draw_us = duration_us(spent);
+        let window = &mut self.perf_window;
+        window.draws = window.draws.saturating_add(1);
+        window.draw_us = window.draw_us.saturating_add(duration_us(spent));
+        if !window.draws_published {
+            self.perf.draw_us = duration_us(spent);
+        }
     }
 
     /// Ends the phases of a frame: the render took `render_us` in all (`None` without a clock,

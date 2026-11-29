@@ -212,6 +212,8 @@ pub struct SettingsSession {
     layer: OverlayLayer,
     /// The face the overlay's text is drawn with; `None` is the built-in 8 x 8 font.
     font: Option<Arc<wolf_render::FontFace>>,
+    /// Counts the calls of [`Self::set_font`], for the stamp of the Quick Actions pill's picture.
+    font_generation: u64,
     volume: Option<VolumeHandle>,
     /// Counts the edits, so [`Self::sync_host`] knows when to apply.
     revision: u64,
@@ -325,6 +327,7 @@ impl SettingsSession {
             soundfonts: Vec::new(),
             layer: OverlayLayer::new(),
             font: None,
+            font_generation: 0,
             volume: None,
             revision: 0,
             applied: None,
@@ -520,6 +523,7 @@ impl SettingsSession {
             hud.set_font(font.clone());
         }
         self.font = font;
+        self.font_generation = self.font_generation.wrapping_add(1);
         self.layer = OverlayLayer::new();
         self.layer_is_slint = false;
     }
@@ -1229,10 +1233,11 @@ impl SettingsSession {
                 .chain(bar.map(|(layout, _)| layout.bounds))
                 .collect();
             let quick_bar = &mut self.quick_bar;
+            let face = self.font.as_deref();
             self.layer.update_slice(width, height, &regions, |pixels| {
                 hud.copy_to_layer(pixels, width);
                 if let Some((layout, stamp)) = bar {
-                    quick_bar.blend_onto(pixels, width, layout, *stamp);
+                    quick_bar.blend_onto(pixels, width, layout, *stamp, face);
                 }
             });
         }

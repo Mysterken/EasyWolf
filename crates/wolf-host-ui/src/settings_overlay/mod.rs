@@ -261,7 +261,7 @@ impl SettingsTab {
                 Setting::ExtendMap,
                 Setting::DiagnosticHud,
                 Setting::HudCorner,
-                Setting::UiScale,
+                Setting::UiSize,
             ],
             Self::Audio => &[
                 Setting::MasterVolume,

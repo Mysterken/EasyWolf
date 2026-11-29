@@ -114,7 +114,7 @@ fn everything_changed() -> PlayerSettings {
         hud_mode: HudMode::Detailed,
         hud_corner: HudCorner::BottomLeft,
         extend_map: true,
-        ui_scale: 1.25,
+        ui_scale: UiSize::Large.scale(),
         theme_mode: ThemeMode::Light,
         portrait_position: PortraitPosition::Center,
         vsync_mode: VsyncMode::FifoRelaxed,
@@ -272,7 +272,10 @@ fn the_vsync_setting_reads_its_words_and_falls_back_on_an_unknown_one() {
 fn the_retired_target_refresh_rate_key_is_ignored_and_not_written_back() {
     let old = PlayerSettings::parse("target_fps=120\nvsync_mode=mailbox\nui_scale=1.50\n");
     assert_eq!(old.vsync_mode, VsyncMode::Mailbox);
-    assert!((old.ui_scale - 1.5).abs() < 1e-6);
+    assert!(
+        (old.ui_scale - 1.2).abs() < 1e-6,
+        "the old slider's 150% is the Large size"
+    );
     assert!(!old.to_text().contains("target_fps"));
     assert_eq!(
         PlayerSettings::parse(&old.to_text()),
@@ -1106,4 +1109,62 @@ fn the_quick_bar_is_on_by_default_and_round_trips() {
     assert!(parsed.unknown.is_empty(), "a known key");
     // A value that makes no sense keeps the one below it.
     assert!(PlayerSettings::parse("quick_bar=maybe\n").quick_bar);
+}
+
+#[test]
+fn the_ui_size_reads_its_names_and_snaps_an_old_factor_to_the_nearest_preset() {
+    let read = |value: &str| PlayerSettings::parse(&format!("ui_scale={value}\n")).ui_scale;
+    for (value, size) in [
+        ("small", UiSize::Small),
+        ("Compact", UiSize::Small),
+        ("MEDIUM", UiSize::Medium),
+        ("normal", UiSize::Medium),
+        (" large ", UiSize::Large),
+        ("0.75", UiSize::Small),
+        ("0.85", UiSize::Small),
+        ("0.92", UiSize::Small),
+        ("0.925", UiSize::Medium),
+        ("1.00", UiSize::Medium),
+        ("1.10", UiSize::Medium),
+        ("1.15", UiSize::Large),
+        ("1.20", UiSize::Large),
+        ("1.50", UiSize::Large),
+        ("9", UiSize::Large),
+    ] {
+        assert_eq!(UiSize::from_text(value), Some(size), "{value}");
+        assert!((read(value) - size.scale()).abs() < 1e-6, "{value}");
+    }
+    // Nonsense keeps the default.
+    for value in ["huge", "", "NaN", "inf"] {
+        assert_eq!(UiSize::from_text(value), None, "{value}");
+        assert!((read(value) - 1.0).abs() < 1e-6, "{value}");
+    }
+    assert_eq!(
+        UiSize::ALL.map(UiSize::scale),
+        [0.85, 1.0, 1.20],
+        "Small, Medium, Large"
+    );
+    assert_eq!(UiSize::default(), UiSize::Medium);
+    assert_eq!(UiSize::from_scale(f32::NAN), UiSize::Medium);
+}
+
+#[test]
+fn a_ui_scale_off_the_presets_is_written_as_its_nearest_preset() {
+    for (held, written) in [
+        (0.75, "0.85"),
+        (1.25, "1.20"),
+        (1.0, "1.00"),
+        (f32::NAN, "1.00"),
+    ] {
+        let settings = PlayerSettings {
+            ui_scale: held,
+            ..PlayerSettings::default()
+        };
+        assert!(
+            settings
+                .to_text()
+                .contains(&format!("ui_scale={written}\n")),
+            "{held}"
+        );
+    }
 }

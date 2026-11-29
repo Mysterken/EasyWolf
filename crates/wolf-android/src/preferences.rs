@@ -318,11 +318,11 @@ mod tests {
         let stale = store.settings().clone();
         store.toggle_favorite("a-game").unwrap();
         let mut edited = stale;
-        edited.ui_scale = 1.5;
+        edited.ui_scale = wolf_host::settings::UiSize::Large.scale();
         store.save_settings(edited).unwrap();
         let again = temp.store();
         assert!(again.settings().is_favorite("a-game"));
-        assert!((again.settings().ui_scale - 1.5).abs() < f32::EPSILON);
+        assert!((again.settings().ui_scale - 1.2).abs() < f32::EPSILON);
     }
 
     #[test]

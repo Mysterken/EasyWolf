@@ -129,6 +129,7 @@ impl SettingsSession {
             left_handed: self.settings.left_handed,
             fast_forward: self.settings.fast_forward_latch,
             revision: self.quick_bar.revision(),
+            font: self.font_generation,
         };
         Some((layout, stamp))
     }
@@ -147,9 +148,10 @@ impl SettingsSession {
             return;
         }
         let quick_bar = &mut self.quick_bar;
+        let face = self.font.as_deref();
         self.layer
             .update_slice(width, height, &[layout.bounds], |pixels| {
-                quick_bar.blend_onto(pixels, width, layout, stamp);
+                quick_bar.blend_onto(pixels, width, layout, stamp, face);
             });
         self.quick_bar_drawn = alone.filter(|_| self.layer.size() == (width, height));
     }

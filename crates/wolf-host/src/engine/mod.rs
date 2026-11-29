@@ -827,8 +827,8 @@ pub struct EngineHost {
     /// How far a streamed game's background download has got, for the
     /// overlay ([`Self::set_stream_progress`]).
     stream: Option<StreamProgress>,
-    /// Where the current frame-rate window began and the ticks run since.
-    perf_window: Option<(Duration, u32)>,
+    /// The current [`PERF_WINDOW`]: when it began, and the ticks and draws counted since.
+    perf_window: PerfWindow,
     /// Counts the frames [`Self::render`] has produced, and the changes of the shown frame: a front
     /// end that has uploaded the frame of generation `n` need not upload it again. It starts
     /// from a number of its own for each host ([`next_generation_base`]), so that a front end
@@ -973,8 +973,26 @@ pub const REPLAY_TICKS_PER_STEP: u32 = 30;
 const SWIPE_PATIENCE: u32 = 90;
 const MAP_TICK_BUDGET_US: u64 = 4_000;
 
-/// How long the ticks of a frame rate reading are counted over.
+/// How long the ticks of a frame rate reading are counted over; the tick and draw times the
+/// overlay shows are averaged over the same window.
 const PERF_WINDOW: Duration = Duration::from_millis(500);
+
+/// The figures of the [`PERF_WINDOW`] being counted: when it began, and the ticks and draws run
+/// in it with the time they took. Until a window has published an average of the ticks (of the
+/// draws), each sample is shown as it comes, so the first frames already have a reading.
+#[derive(Debug, Clone, Copy, Default)]
+struct PerfWindow {
+    /// When the window began; `None` before the first ticks.
+    start: Option<Duration>,
+    ticks: u32,
+    tick_us: u64,
+    draws: u32,
+    draw_us: u64,
+    /// A window has published its tick average.
+    ticks_published: bool,
+    /// A window has published its draw average.
+    draws_published: bool,
+}
 
 /// The number the frame generations of the next host start from: each host takes a range of its
 /// own, 2^40 frames wide, so no two hosts of a process ever share a generation.
@@ -1187,7 +1205,7 @@ impl EngineHost {
             perf: PerfStats::default(),
             phase_work: PhaseTimes::default(),
             stream: None,
-            perf_window: None,
+            perf_window: PerfWindow::default(),
             frame_generation: next_generation_base(),
             audio_telemetry: None,
             tap_to_walk: true,

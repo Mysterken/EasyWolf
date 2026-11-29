@@ -30,7 +30,7 @@ use crate::slint_platform;
 use crate::slint_ui::{Pal, SettingsModal, SliderTrack};
 use wolf_host::settings::{
     DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition,
-    ScaleMode, SoundFontChoice, TapDashMode, ThemeMode, VsyncMode, is_plain_file_name,
+    ScaleMode, SoundFontChoice, TapDashMode, ThemeMode, UiSize, VsyncMode, is_plain_file_name,
 };
 use wolf_host::update_check::UpdateStatus;
 
@@ -93,8 +93,9 @@ pub fn ui_preset() -> UiPreset {
     }
 }
 
-/// The scale factor of a `width` x `height` window with the player's `ui_scale` (`0.75..=1.50`)
-/// under the process's [`UiPreset`]: see `scale_with`.
+/// The scale factor of a `width` x `height` window with the player's `ui_scale` (the factor of a
+/// [`UiSize`]: 0.85, 1.0 or 1.20; any other factor snaps to the nearest) under the process's
+/// [`UiPreset`]: see `scale_with`.
 pub fn scale_for(width: u32, height: u32, ui_scale: f32) -> f32 {
     scale_with(ui_preset(), width, height, ui_scale)
 }
@@ -119,18 +120,11 @@ pub(crate) fn scale_with(preset: UiPreset, width: u32, height: u32, ui_scale: f3
     } else {
         (short / LOGICAL_DESKTOP_SHORT_SIDE).clamp(SMALL_WINDOW_SCALE.0, SMALL_WINDOW_SCALE.1)
     };
-    let user = if ui_scale.is_finite() {
-        ui_scale.clamp(UI_SCALE_RANGE.0, UI_SCALE_RANGE.1)
-    } else {
-        1.0
-    };
+    let user = UiSize::from_scale(ui_scale).scale();
     (base * user)
         .min(short / MIN_LOGICAL_SIDE)
         .clamp(SCALE_RANGE.0, SCALE_RANGE.1)
 }
-
-/// The lowest and highest interface size the player can ask for.
-const UI_SCALE_RANGE: (f32, f32) = (0.75, 1.50);
 
 /// The room at each end of a slider's track for its thumb, as the component keeps it.
 const SLIDER_INSET: f32 = 10.0;
@@ -153,7 +147,6 @@ pub(crate) enum SliderKind {
     PadScale,
     LongPress,
     SwipeStep,
-    UiScale,
     MasterVolume,
     BgmVolume,
     SeVolume,
@@ -161,12 +154,11 @@ pub(crate) enum SliderKind {
 }
 
 impl SliderKind {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 8] = [
         Self::PadOpacity,
         Self::PadScale,
         Self::LongPress,
         Self::SwipeStep,
-        Self::UiScale,
         Self::MasterVolume,
         Self::BgmVolume,
         Self::SeVolume,
@@ -178,7 +170,6 @@ impl SliderKind {
         match self {
             Self::PadOpacity | Self::PadScale => 0,
             Self::LongPress | Self::SwipeStep => 1,
-            Self::UiScale => 2,
             Self::MasterVolume | Self::BgmVolume | Self::SeVolume => 3,
             Self::FastForward => 4,
         }
@@ -190,7 +181,6 @@ impl SliderKind {
             Self::PadScale => ui.get_pad_scale_track(),
             Self::LongPress => ui.get_long_press_track(),
             Self::SwipeStep => ui.get_swipe_step_track(),
-            Self::UiScale => ui.get_ui_scale_track(),
             Self::MasterVolume => ui.get_master_volume_track(),
             Self::BgmVolume => ui.get_bgm_volume_track(),
             Self::SeVolume => ui.get_se_volume_track(),
@@ -204,7 +194,6 @@ impl SliderKind {
             Self::PadScale => ui.set_pad_scale(value),
             Self::LongPress => ui.set_long_press_ms(value),
             Self::SwipeStep => ui.set_swipe_step_mm(value),
-            Self::UiScale => ui.set_ui_scale(value),
             Self::MasterVolume => ui.set_master_volume(value),
             Self::BgmVolume => ui.set_bgm_volume(value),
             Self::SeVolume => ui.set_se_volume(value),
@@ -335,7 +324,7 @@ struct Values {
     texture_filter: i32,
     hud_mode: i32,
     hud_corner: i32,
-    ui_scale: f32,
+    ui_size: i32,
     theme_mode: i32,
     portrait_position: i32,
     vsync_mode: i32,
@@ -535,7 +524,7 @@ impl Values {
             texture_filter: place(&settings.filter_mode, &FILTERS),
             hud_mode: place(&settings.hud_mode, &HUD_MODES),
             hud_corner: place(&settings.hud_corner, &HUD_CORNERS),
-            ui_scale: slider(Setting::UiScale),
+            ui_size: place(&UiSize::from_scale(settings.ui_scale), &UiSize::ALL),
             theme_mode: place(&settings.theme_mode, &THEME_MODES),
             portrait_position: place(&settings.portrait_position, &PORTRAIT_POSITIONS),
             vsync_mode: place(&settings.vsync_mode, &VSYNC_MODES),
@@ -582,7 +571,7 @@ impl Values {
             texture_filter: ui.get_texture_filter(),
             hud_mode: ui.get_hud_mode(),
             hud_corner: ui.get_hud_corner(),
-            ui_scale: ui.get_ui_scale(),
+            ui_size: ui.get_ui_size(),
             theme_mode: ui.get_theme_mode(),
             portrait_position: ui.get_portrait_position(),
             vsync_mode: ui.get_vsync_mode(),
@@ -641,7 +630,7 @@ impl Values {
         put!(texture_filter, set_texture_filter);
         put!(hud_mode, set_hud_mode);
         put!(hud_corner, set_hud_corner);
-        put!(ui_scale, set_ui_scale);
+        put!(ui_size, set_ui_size);
         put!(theme_mode, set_theme_mode);
         put!(portrait_position, set_portrait_position);
         put!(vsync_mode, set_vsync_mode);
@@ -715,7 +704,11 @@ impl Values {
         choice!(texture_filter, FILTERS, settings.filter_mode);
         choice!(hud_mode, HUD_MODES, settings.hud_mode);
         choice!(hud_corner, HUD_CORNERS, settings.hud_corner);
-        slider!(ui_scale, Setting::UiScale);
+        if self.ui_size != loaded.ui_size
+            && let Some(size) = pick(self.ui_size, &UiSize::ALL)
+        {
+            settings.ui_scale = size.scale();
+        }
         choice!(theme_mode, THEME_MODES, settings.theme_mode);
         choice!(
             portrait_position,
@@ -949,11 +942,7 @@ impl SlintOverlay {
             self.show(settings, tab, focused_row);
         } else {
             self.follow_theme(settings.theme_mode);
-            // The modal does not resize under a finger that is dragging the size slider: it
-            // takes the new size when the finger comes up.
-            if self.active_slider != Some(SliderKind::UiScale) {
-                self.follow_ui_scale(settings.ui_scale);
-            }
+            self.follow_ui_scale(settings.ui_scale);
         }
         tab
     }

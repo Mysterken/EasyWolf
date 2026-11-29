@@ -47,9 +47,11 @@ pub struct HudStats {
     pub fps: f32,
     /// Duration of the last frame, in milliseconds.
     pub frame_time_ms: f32,
-    /// Event VM simulation time of the last frame, in microseconds.
+    /// Event VM simulation time of a tick, in microseconds: the host's mean over its frame-rate
+    /// window.
     pub tick_time_us: u64,
-    /// Rasterization and presentation time of the last frame, in microseconds.
+    /// Rasterization and presentation time of a frame, in microseconds: the host's mean over its
+    /// frame-rate window.
     pub draw_time_us: u64,
     /// Heap in use, where the platform can report it.
     pub heap_bytes: Option<usize>,
@@ -481,6 +483,36 @@ impl<'a> OverlayCanvas<'a> {
         to_u32(face_text_width(font, text, scale).ceil())
     }
 
+    /// Draws `c` from `face` rasterized at `px` pixels per em (any size, not only the whole
+    /// multiples [`Self::draw_text`] draws at), its pen at column `x` on the baseline row
+    /// `baseline`, its coverage scaling `color`'s alpha. Returns how far it moves the pen. A
+    /// character the face lacks is drawn as its glyph 0.
+    pub fn draw_face_glyph(
+        &mut self,
+        face: &FontFace,
+        c: char,
+        (x, baseline): (f32, f32),
+        px: f32,
+        color: Color,
+    ) -> f32 {
+        let glyph = face.rasterize(c, px);
+        let left = to_i32(x).saturating_add(glyph.xmin);
+        // `ymin` is the bitmap's bottom edge above the baseline.
+        let top = to_i32(baseline)
+            .saturating_sub(glyph.ymin)
+            .saturating_sub(i32::try_from(glyph.height).unwrap_or(i32::MAX));
+        if glyph.width > 0 {
+            paint_coverage(&glyph, (left, top), &mut |paint| {
+                if let FacePaint::Coverage { x, y, alpha } = paint {
+                    let alpha = (u32::from(color.a) * u32::from(alpha) + 127) / 255;
+                    let alpha = u8::try_from(alpha).unwrap_or(u8::MAX);
+                    self.blend_pixel(x, y, Color { a: alpha, ..color });
+                }
+            });
+        }
+        glyph.advance_width
+    }
+
     fn draw_glyph(&mut self, c: char, x: i32, y: i32, scale: u32, color: Color) {
         for (row, bits) in (0u32..).zip(font::glyph(c)) {
             for col in 0u32..GLYPH_SIZE {
@@ -874,9 +906,11 @@ fn hud_lines(mode: HudMode, stats: &HudStats) -> Vec<String> {
         HudMode::Detailed => {
             let mut lines = vec![
                 format!("FPS: {fps:.1} ({frame_ms:.1}ms)"),
+                // Padded to fixed columns: the built-in font is monospaced, so `Draw` stays put.
                 format!(
-                    "Tick: {}us | Draw: {}us",
-                    stats.tick_time_us, stats.draw_time_us
+                    "Tick: {:>7} | Draw: {:>7}",
+                    micros_as_ms(stats.tick_time_us),
+                    micros_as_ms(stats.draw_time_us)
                 ),
             ];
             if let Some(ms) = stats.audio_latency_ms {
@@ -888,6 +922,13 @@ fn hud_lines(mode: HudMode, stats: &HudStats) -> Vec<String> {
             lines
         }
     }
+}
+
+/// `us` microseconds as milliseconds rounded to a tenth (`0.1ms`, `12.3ms`): the tick and draw
+/// times of the HUDs, read against the 16.7 ms a frame has at 60 fps.
+pub fn micros_as_ms(us: u64) -> String {
+    let tenths = us.saturating_add(50) / 100;
+    format!("{}.{}ms", tenths / 10, tenths % 10)
 }
 
 fn finite_or_zero(value: f32) -> f32 {
@@ -928,7 +969,7 @@ const fn hud_template(mode: HudMode) -> &'static str {
         HudMode::Off => "",
         HudMode::Minimal => "[999.9 FPS]",
         HudMode::Standard => "[999.9 FPS | 99.9ms]",
-        HudMode::Detailed => "Tick: 99999us | Draw: 99999us",
+        HudMode::Detailed => "Tick: 999.9ms | Draw: 999.9ms",
     }
 }
 

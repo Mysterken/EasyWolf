@@ -2,14 +2,14 @@
 // The Display page of the settings: how the game is drawn and how the HUD shows. The developer
 // switches and the app's own settings are on the System page.
 
-import { SliderTrack, Spot } from "../palette.slint";
-import { ChoiceRow, Divider, FocusFrame, InfoBanner, MonoSwitch, Page, Row, Section, SliderTile } from "../widgets.slint";
+import { Spot } from "../palette.slint";
+import { ChoiceRow, Divider, FocusFrame, InfoBanner, MonoSwitch, Page, Row, Section } from "../widgets.slint";
 
 export component DisplayTab inherits Page {
     in-out property <bool> extend-map;
     // The row a pad or a keyboard has selected, as the overlay numbers its rows of this page
-    // (Scale Mode 0, Texture Filter 1, Extend Map 2, Diagnostic HUD 3, HUD Corner 4, UI Scaling
-    // Factor 5); -1 for none.
+    // (Scale Mode 0, Texture Filter 1, Extend Map 2, Diagnostic HUD 3, HUD Corner 4, UI Size 5);
+    // -1 for none.
     in property <int> focused-row: -1;
     in-out property <int> hud-corner;
     in-out property <int> hud-mode;
@@ -18,10 +18,12 @@ export component DisplayTab inherits Page {
     in-out property <int> scale-mode;
     in-out property <int> texture-filter;
     in-out property <int> theme-mode;
-    in-out property <float> ui-scale;
+    // The interface size: Small 0, Medium 1, Large 2 (85%, 100% and 120%).
+    in-out property <int> ui-size: 1;
     in-out property <int> vsync-mode;
 
-    out property <SliderTrack> ui-scale-track: { left: ui-scale-row.track-left, right: ui-scale-row.track-right, y: ui-scale-row.track-y, minimum: ui-scale-row.minimum, maximum: ui-scale-row.maximum };
+    // Where the UI Size row is, to see that a pad's ring follows it.
+    out property <length> ui-size-y: ui-size-row.absolute-position.y;
 
     // Where the Display tab's last section ends and its note begins, to see that nothing is between.
     out property <length> diagnostics-end-y: diagnostics-section.absolute-position.y + diagnostics-section.height;
@@ -101,14 +103,11 @@ export component DisplayTab inherits Page {
             revealed(y, h) => {
                 root.reveal(y, h);
             }
-            ui-scale-row := SliderTile {
-                label: "UI Scaling Factor";
-                min-label: "75%";
-                max-label: "150%";
-                value-text: Math.round(root.ui-scale * 100) + "%";
-                minimum: 0.75;
-                maximum: 1.50;
-                value <=> root.ui-scale;
+            ui-size-row := ChoiceRow {
+                avail: root.row-width;
+                label: "UI Size";
+                options: ["Small", "Medium", "Large"];
+                current-index <=> root.ui-size;
             }
         }
     }

@@ -1257,18 +1257,23 @@ fn reset_tab_puts_back_the_rows_only_the_slint_modal_shows() {
 }
 
 #[test]
-fn reset_tab_on_the_display_tab_puts_the_ui_scale_back_to_one() {
-    assert!(SettingsTab::Display.rows(false).contains(&Setting::UiScale));
+fn reset_tab_on_the_display_tab_puts_the_ui_size_back_to_medium() {
+    assert!(SettingsTab::Display.rows(false).contains(&Setting::UiSize));
+    assert_eq!(Setting::UiSize.kind(), Kind::Choice);
+    assert_eq!(Setting::UiSize.label(), "UI Size");
     let mut settings = PlayerSettings {
-        ui_scale: 1.25,
+        ui_scale: 1.2,
         ..PlayerSettings::default()
     };
+    assert_eq!(Setting::UiSize.choice_text(&settings), "Large");
     open_on(SettingsTab::Display).reset_current_tab(&mut settings);
     assert!((settings.ui_scale - 1.0).abs() < f32::EPSILON);
-    // Another tab's reset leaves the scale alone.
-    settings.ui_scale = 1.25;
+    assert_eq!(Setting::UiSize.choice_text(&settings), "Medium");
+    // Another tab's reset leaves the size alone.
+    settings.ui_scale = 0.85;
     open_on(SettingsTab::Audio).reset_current_tab(&mut settings);
-    assert!((settings.ui_scale - 1.25).abs() < f32::EPSILON);
+    assert!((settings.ui_scale - 0.85).abs() < f32::EPSILON);
+    assert_eq!(Setting::UiSize.choice_text(&settings), "Small");
 }
 
 #[test]
@@ -1967,4 +1972,34 @@ fn setting_a_key_swaps_with_the_row_that_holds_it_and_ignores_other_rows() {
         (settings.key_confirm, settings.key_cancel, settings.key_sub),
         (146, 145, 144)
     );
+}
+
+#[test]
+fn left_and_right_step_the_ui_size_through_small_medium_and_large() {
+    // Row 5 of the Display tab is UI Size.
+    assert_eq!(SettingsTab::Display.rows(false)[5], Setting::UiSize);
+    let mut settings = PlayerSettings::default();
+    let mut picks = Vec::new();
+    for _ in 0..4 {
+        Setting::UiSize.adjust(&mut settings, &[], true);
+        picks.push((settings.ui_scale, Setting::UiSize.choice_text(&settings)));
+    }
+    assert_eq!(
+        picks,
+        [
+            (1.2, "Large".to_owned()),
+            (0.85, "Small".to_owned()),
+            (1.0, "Medium".to_owned()),
+            (1.2, "Large".to_owned())
+        ],
+        "on from Medium, round to Small"
+    );
+    Setting::UiSize.adjust(&mut settings, &[], false);
+    assert_eq!(settings.ui_scale, 1.0, "back to Medium");
+    // Confirm advances it as it does any choice; a factor off the presets steps from its nearest.
+    settings.ui_scale = 0.75;
+    assert_eq!(Setting::UiSize.choice_text(&settings), "Small");
+    Setting::UiSize.activate(&mut settings, &[]);
+    assert_eq!(settings.ui_scale, 1.0);
+    assert!(Setting::UiSize.slider().is_none(), "no slider any more");
 }
