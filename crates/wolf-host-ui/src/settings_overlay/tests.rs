@@ -73,7 +73,7 @@ fn tab_names_rows_and_cycling() {
         .iter()
         .map(|tab| (tab.row_count(false), tab.row_count(true)))
         .collect();
-    assert_eq!(counts, [(9, 9), (7, 7), (6, 6), (4, 4), (1, 6)]);
+    assert_eq!(counts, [(10, 10), (7, 7), (6, 6), (4, 4), (1, 6)]);
 
     // The cycle wraps over the five tabs, locked or not.
     assert_eq!(SettingsTab::System.next(), SettingsTab::Controls);
@@ -260,9 +260,10 @@ fn choices_cycle_with_wrap_around() {
     nav(&mut overlay, &mut settings, SettingsNav::Confirm);
     assert_eq!(settings.pad_layout, PadLayout::Off);
 
-    // The control type is the Controls tab's row above the three key rows, four choices that
-    // wrap both ways.
-    for _ in 0..4 {
+    // The control type is the Controls tab's row above the three key rows and the gamepad
+    // confirm button, four choices that wrap both ways. Up from the first row wraps to the last.
+    let rows = SettingsTab::Controls.row_count(false);
+    for _ in 0..rows - controls_row(Setting::DpadStyle) {
         nav(&mut overlay, &mut settings, SettingsNav::Up);
     }
     assert_eq!(settings.dpad_style, DpadStyle::Cross4Way);
@@ -1858,4 +1859,49 @@ fn the_touch_tab_ends_with_the_quick_actions_switch() {
     assert!(!Setting::QuickBar.flag_value(&settings));
     Setting::QuickBar.reset(&mut settings, &PlayerSettings::default());
     assert!(settings.quick_bar);
+}
+
+#[test]
+fn the_controls_tab_ends_with_the_gamepad_confirm_button() {
+    assert_eq!(
+        SettingsTab::Controls.rows(false).last(),
+        Some(&Setting::GamepadConfirm)
+    );
+    assert_eq!(controls_row(Setting::GamepadConfirm), 9);
+    assert_eq!(Setting::GamepadConfirm.kind(), Kind::Choice);
+    assert_eq!(Setting::GamepadConfirm.label(), "Confirm Button");
+
+    // The pad reaches it and flips which face button confirms, either way.
+    let mut settings = PlayerSettings::default();
+    let mut overlay = open_on(SettingsTab::Controls);
+    for _ in 0..controls_row(Setting::GamepadConfirm) {
+        nav(&mut overlay, &mut settings, SettingsNav::Down);
+    }
+    assert_eq!(overlay.selected_row(), Some(9));
+    assert_eq!(Setting::GamepadConfirm.choice_text(&settings), "Bottom (A)");
+    nav(&mut overlay, &mut settings, SettingsNav::Confirm);
+    assert!(settings.pad_confirm_cancel_swap);
+    assert_eq!(Setting::GamepadConfirm.choice_text(&settings), "Right (B)");
+    nav(&mut overlay, &mut settings, SettingsNav::Left);
+    assert!(!settings.pad_confirm_cancel_swap);
+
+    // A reset of the row puts the bottom button back.
+    settings.pad_confirm_cancel_swap = true;
+    Setting::GamepadConfirm.reset(&mut settings, &PlayerSettings::default());
+    assert!(!settings.pad_confirm_cancel_swap);
+}
+
+#[test]
+fn setting_a_key_swaps_with_the_row_that_holds_it_and_ignores_other_rows() {
+    let mut settings = PlayerSettings::default();
+    Setting::KeySub.set_key(&mut settings, 144);
+    assert_eq!(
+        (settings.key_confirm, settings.key_cancel, settings.key_sub),
+        (146, 145, 144)
+    );
+    Setting::Haptics.set_key(&mut settings, 130);
+    assert_eq!(
+        (settings.key_confirm, settings.key_cancel, settings.key_sub),
+        (146, 145, 144)
+    );
 }

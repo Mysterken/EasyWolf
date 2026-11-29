@@ -134,11 +134,11 @@ Physical gamepads are read through `gilrs` on Windows, macOS and Linux (the defa
 
 ### In-Game Settings Modal (<kbd>F2</kbd>)
 Press <kbd>F2</kbd> (or <kbd>Start</kbd> on gamepad) to open the interactive settings overlay. On a touch screen, swiping three fingers down the window opens it too:
-- **Controls:** Rebind the primary keyboard Confirm, Cancel, and Sub keys (synchronized with in-game `SysVar[52..=54]`), and configure virtual pad layout.
+- **Controls:** Rebind the keyboard Confirm, Cancel, and Sub keys under **Keyboard Mapping** (synchronized with in-game `SysVar[52..=54]`; picking a key another row holds swaps the two, and a key a game bound outside the offered list stays shown), choose the gamepad **Confirm Button** under **Button Mapping**, and configure the virtual pad layout.
 - **Touch:** Tap assist, tap to walk and to interact, **Tap-to-Walk Dash** (**Off**, **Double-Tap** or **Auto Far**: whether a tap walk holds <kbd>Sub</kbd>), the long press time and the two-finger cancel. They apply to the mouse as well as to a touch screen.
 - **Display Options:** Toggle integer pixel scaling, aspect ratio stretching, texture filtering (`nearest` vs `linear`, synchronized with `SysVar[140]`), and theme mode.
 - **Audio Sliders:** Independent volume controls for Master, BGM, and Sound Effects (0–100%, with BGM/SE synchronized bidirectionally with in-game `SysVar[100..=102]`), and SoundFont bank selection.
-- **Gamepad Calibration:** Switch between Xbox layout (<kbd>A</kbd> confirms, <kbd>B</kbd> cancels) and Nintendo layout (<kbd>B</kbd> confirms, <kbd>A</kbd> cancels).
+- **Gamepad Calibration:** The Controls tab's **Confirm Button** row switches between Xbox layout (<kbd>A</kbd> confirms, <kbd>B</kbd> cancels) and Nintendo layout (<kbd>B</kbd> confirms, <kbd>A</kbd> cancels); a pad or the keyboard can select and flip it like any other row.
 
 ---
 

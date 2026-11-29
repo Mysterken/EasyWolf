@@ -51,6 +51,12 @@ export component SettingsModal inherits Window {
 
     // The face button that confirms: 0 the right one (B), 1 the bottom one (A)
     in-out property <int> gamepad-layout: 1;
+    // The keyboard keys Confirm, Cancel and Sub can be bound to, and the place among them of each
+    // binding (the host builds the list).
+    in property <[string]> key-names: ["Z", "X", "C"];
+    in-out property <int> key-confirm-index: 0;
+    in-out property <int> key-cancel-index: 1;
+    in-out property <int> key-sub-index: 2;
 
     // Display
     in-out property <bool> extend-map: false;
@@ -348,6 +354,10 @@ export component SettingsModal inherits Window {
                 dpad-style <=> root.dpad-style;
                 gamepad-layout <=> root.gamepad-layout;
                 haptics <=> root.haptics;
+                key-cancel-index <=> root.key-cancel-index;
+                key-confirm-index <=> root.key-confirm-index;
+                key-names: root.key-names;
+                key-sub-index <=> root.key-sub-index;
                 left-handed <=> root.left-handed;
                 pad-layout <=> root.pad-layout;
                 pad-opacity <=> root.pad-opacity;

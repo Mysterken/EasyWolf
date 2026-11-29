@@ -241,6 +241,7 @@ impl SettingsTab {
                 Setting::KeyConfirm,
                 Setting::KeyCancel,
                 Setting::KeySub,
+                Setting::GamepadConfirm,
             ],
             Self::Touch => &[
                 Setting::TapAssist,

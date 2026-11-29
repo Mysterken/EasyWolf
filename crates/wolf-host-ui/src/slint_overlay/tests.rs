@@ -1460,3 +1460,148 @@ fn the_dpad_style_is_shown_and_carried_back() {
     overlay.show(&settings, SettingsTab::Controls, None);
     assert_eq!(overlay.ui.get_dpad_style(), 3);
 }
+
+/// The names the key steppers offer, in order.
+fn key_names(overlay: &SlintOverlay) -> Vec<String> {
+    let names = overlay.ui.get_key_names();
+    (0..slint::Model::row_count(&names))
+        .filter_map(|row| slint::Model::row_data(&names, row))
+        .map(|name| name.to_string())
+        .collect()
+}
+
+/// The places of the Confirm, Cancel and Sub keys the steppers show.
+fn key_indices(overlay: &SlintOverlay) -> (i32, i32, i32) {
+    (
+        overlay.ui.get_key_confirm_index(),
+        overlay.ui.get_key_cancel_index(),
+        overlay.ui.get_key_sub_index(),
+    )
+}
+
+/// The place of `code` in the curated key list.
+fn choice_index(code: u32) -> i32 {
+    index(KEY_CHOICES.iter().position(|key| *key == code).unwrap())
+}
+
+#[test]
+fn the_key_steppers_show_the_three_bindings_among_the_curated_keys() {
+    let settings = PlayerSettings {
+        key_confirm: 157, // Space
+        key_cancel: 101,  // Esc
+        key_sub: 130,     // A
+        ..PlayerSettings::default()
+    };
+    let overlay = overlay(&settings);
+    let names = key_names(&overlay);
+    assert_eq!(names.len(), KEY_CHOICES.len());
+    assert_eq!(&names[..3], ["Z", "X", "C"]);
+    assert_eq!(
+        key_indices(&overlay),
+        (choice_index(157), choice_index(101), choice_index(130))
+    );
+    let shown = |at: i32| names[usize::try_from(at).unwrap()].clone();
+    let (confirm, cancel, sub) = key_indices(&overlay);
+    assert_eq!(
+        (shown(confirm), shown(cancel), shown(sub)),
+        ("SPACE".to_owned(), "ESC".to_owned(), "A".to_owned())
+    );
+}
+
+#[test]
+fn stepping_a_key_onto_another_rows_key_swaps_the_two_at_once() {
+    let mut settings = PlayerSettings::default();
+    let mut overlay = overlay(&settings);
+    // Confirm onto A, a free key: only Confirm changes.
+    overlay.ui.set_key_confirm_index(choice_index(130));
+    overlay.store(&mut settings, true);
+    assert_eq!(
+        (settings.key_confirm, settings.key_cancel, settings.key_sub),
+        (130, 145, 146)
+    );
+    // Confirm onto X, Cancel's key: Cancel takes Confirm's old A, and shows it before any settle.
+    overlay.ui.set_key_confirm_index(choice_index(145));
+    overlay.store(&mut settings, false);
+    assert_eq!(
+        (settings.key_confirm, settings.key_cancel, settings.key_sub),
+        (145, 130, 146)
+    );
+    assert_eq!(
+        key_indices(&overlay),
+        (choice_index(145), choice_index(130), choice_index(146))
+    );
+    // Nothing more changed: a store with no edit leaves the keys alone.
+    overlay.store(&mut settings, true);
+    assert_eq!(
+        (settings.key_confirm, settings.key_cancel, settings.key_sub),
+        (145, 130, 146)
+    );
+}
+
+#[test]
+fn a_key_a_game_bound_outside_the_list_shows_and_survives_other_edits() {
+    // DIK_F5 (0x3F) is no curated key.
+    let custom = 100 + 0x3F;
+    assert!(!KEY_CHOICES.contains(&custom));
+    let mut settings = PlayerSettings {
+        key_sub: custom,
+        ..PlayerSettings::default()
+    };
+    let mut overlay = overlay(&settings);
+    let names = key_names(&overlay);
+    assert_eq!(names.len(), KEY_CHOICES.len() + 1);
+    assert_eq!(names.last().map(String::as_str), Some("F5"));
+    assert_eq!(overlay.ui.get_key_sub_index(), index(KEY_CHOICES.len()));
+
+    // An edit of another setting leaves the binding as the game made it.
+    overlay.ui.set_haptics(!settings.haptics);
+    overlay.store(&mut settings, true);
+    assert_eq!(settings.key_sub, custom);
+    assert_eq!(overlay.ui.get_key_sub_index(), index(KEY_CHOICES.len()));
+
+    // A game rebinding Confirm behind the modal's back adds that key too: the extra keys follow
+    // the rows' order (Confirm, Cancel, Sub), and Sub's stepper follows its key to its new place.
+    let other = 100 + 0x40; // F6
+    settings.key_confirm = other;
+    overlay.show(&settings, SettingsTab::Controls, None);
+    let names = key_names(&overlay);
+    assert_eq!(&names[KEY_CHOICES.len()..], ["F6", "F5"]);
+    assert_eq!(
+        key_indices(&overlay),
+        (
+            index(KEY_CHOICES.len()),
+            choice_index(145),
+            index(KEY_CHOICES.len() + 1)
+        )
+    );
+    // Stepping Sub off its custom key drops it from the list once shown again.
+    overlay.ui.set_key_sub_index(choice_index(146));
+    overlay.store(&mut settings, true);
+    assert_eq!(settings.key_sub, 146);
+    assert_eq!(&key_names(&overlay)[KEY_CHOICES.len()..], ["F6"]);
+    assert_eq!(overlay.ui.get_key_confirm_index(), index(KEY_CHOICES.len()));
+}
+
+#[test]
+fn resetting_the_controls_tab_restores_z_x_c_and_the_bottom_confirm_button() {
+    let mut settings = PlayerSettings {
+        key_confirm: 130,
+        key_cancel: 131,
+        key_sub: 100 + 0x3F,
+        pad_confirm_cancel_swap: true,
+        ..PlayerSettings::default()
+    };
+    let mut overlay = overlay(&settings);
+    let mut modal = crate::settings_overlay::SettingsOverlay::new();
+    modal.open(SettingsTab::Controls);
+    modal.reset_current_tab(&mut settings);
+    assert_eq!(
+        (settings.key_confirm, settings.key_cancel, settings.key_sub),
+        (144, 145, 146)
+    );
+    assert!(!settings.pad_confirm_cancel_swap);
+    overlay.show(&settings, SettingsTab::Controls, None);
+    assert_eq!(key_indices(&overlay), (0, 1, 2));
+    assert_eq!(key_names(&overlay).len(), KEY_CHOICES.len());
+    assert_eq!(overlay.ui.get_gamepad_layout(), GAMEPAD_BOTTOM_CONFIRMS);
+}

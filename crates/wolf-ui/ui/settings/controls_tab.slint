@@ -2,16 +2,22 @@
 // The Controls page of the settings.
 
 import { SliderTrack, Spot } from "../palette.slint";
-import { ChoiceRow, Divider, FocusFrame, InfoBanner, MonoSwitch, Page, Row, Section, SliderTile } from "../widgets.slint";
+import { ChoiceRow, Divider, FocusFrame, InfoBanner, MonoSwitch, Page, Row, Section, SliderTile, Stepper } from "../widgets.slint";
 
 export component ControlsTab inherits Page {
     in-out property <int> dpad-style;
     // The row a pad or a keyboard has selected, as the overlay numbers its rows of this page
-    // (Layout 0, Pad Opacity 1, Pad Size 2, Left-Handed 3, Haptics 4, Control Type 5); -1 for none.
+    // (Layout 0, Pad Opacity 1, Pad Size 2, Left-Handed 3, Haptics 4, Control Type 5, Confirm Key 6,
+    // Cancel Key 7, Sub Key 8, Confirm Button 9); -1 for none.
     in property <int> focused-row: -1;
     // Which face button confirms: 0 the right one (B), 1 the bottom one (A).
     in-out property <int> gamepad-layout;
     in-out property <bool> haptics;
+    // The keys the three keyboard rows offer, and the place among them of the key each row binds.
+    in property <[string]> key-names;
+    in-out property <int> key-confirm-index;
+    in-out property <int> key-cancel-index;
+    in-out property <int> key-sub-index;
     in-out property <bool> left-handed;
     in-out property <int> pad-layout;
     in-out property <float> pad-opacity;
@@ -116,13 +122,72 @@ export component ControlsTab inherits Page {
         }
     }
     Section {
+        title: "KEYBOARD MAPPING";
+        FocusFrame {
+            focused: root.focused-row == 6;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: "Confirm Key";
+                Stepper {
+                    model: root.key-names;
+                    current-index <=> root.key-confirm-index;
+                    preferred-width: 150px;
+                    min-width: 130px;
+                    max-width: 170px;
+                }
+            }
+        }
+        Divider { }
+        FocusFrame {
+            focused: root.focused-row == 7;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: "Cancel Key";
+                Stepper {
+                    model: root.key-names;
+                    current-index <=> root.key-cancel-index;
+                    preferred-width: 150px;
+                    min-width: 130px;
+                    max-width: 170px;
+                }
+            }
+        }
+        Divider { }
+        FocusFrame {
+            focused: root.focused-row == 8;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: "Sub Key";
+                Stepper {
+                    model: root.key-names;
+                    current-index <=> root.key-sub-index;
+                    preferred-width: 150px;
+                    min-width: 130px;
+                    max-width: 170px;
+                }
+            }
+        }
+    }
+    Section {
         title: "BUTTON MAPPING";
-        ChoiceRow {
-            avail: root.row-width;
-            label: "Confirm Button";
-            caption: "Choose which face button confirms selections and interacts";
-            options: ["Right Button (B)", "Bottom Button (A)"];
-            current-index <=> root.gamepad-layout;
+        FocusFrame {
+            focused: root.focused-row == 9;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            ChoiceRow {
+                avail: root.row-width;
+                label: "Confirm Button";
+                caption: "Choose which face button confirms selections and interacts";
+                options: ["Right Button (B)", "Bottom Button (A)"];
+                current-index <=> root.gamepad-layout;
+            }
         }
     }
     InfoBanner {
