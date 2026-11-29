@@ -169,7 +169,7 @@ pub use interpreter::{
     ControlInput, EventInterpreter, EventWorld, InterpreterSignal, UnsupportedCommand,
 };
 pub use key_input::{
-    BasicKeyRead, BasicKeyReads, KeyDevice, KeyInput, KeyRequirements, MouseReadMode,
+    BasicKeyRead, BasicKeyReads, KeyDevice, KeyInput, KeyRequirements, MouseReadMode, QuickKey,
     scan_key_requirements,
 };
 pub use key_permissions::{KeyMask, KeyPermissions};

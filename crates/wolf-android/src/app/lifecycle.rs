@@ -183,9 +183,12 @@ impl MobileApp {
             Some(found) => {
                 self.controls_found.insert(slug.to_owned(), found);
                 self.tracker.set_mode(PadMode::of(&found));
+                self.session.set_quick_keys(found.suggested_quick_keys());
             }
             None => {
                 self.tracker.set_mode(PadMode::Classic);
+                // The pill offers only its own buttons until the scan says what the game reads.
+                self.session.set_quick_keys(Vec::new());
                 self.controls_scan = files.map(|files| ControlsScan {
                     slug: slug.to_owned(),
                     scanner: wolf_host::game_controls::ControlsScanner::new(files),
@@ -220,6 +223,7 @@ impl MobileApp {
         }
         self.controls_found.insert(scan.slug, found);
         self.tracker.set_mode(PadMode::of(&found));
+        self.session.set_quick_keys(found.suggested_quick_keys());
     }
 
     /// Tells the details sheet of game `index` what the game reads, when that is known.
@@ -262,6 +266,7 @@ impl MobileApp {
             .set_presentation(SettingsPresentation::SideDrawer);
         self.modal_fingers.clear();
         self.panel_fingers.clear();
+        self.quick_fingers.clear();
         self.host = prepared(session.host);
         self.install_settings();
         self.title = TitleWatch::of(&self.host);
@@ -271,6 +276,7 @@ impl MobileApp {
         self.pacing = PacingStats::new(PACING_FRAMES);
         self.has_stepped = false;
         self.mode = Mode::Game;
+        self.sync_quick_bar();
         self.host.set_window_active(self.presenter.is_some());
         if self.presenter.is_some() {
             self.audio.resume();
@@ -293,6 +299,7 @@ impl MobileApp {
         self.leave_game_scope();
         self.modal_fingers.clear();
         self.panel_fingers.clear();
+        self.quick_fingers.clear();
         self.release_touches();
         self.controls_scan = None;
 
@@ -313,6 +320,8 @@ impl MobileApp {
         scene.set_ui_scale(self.session.settings().ui_scale);
         scene.set_theme(self.session.settings().theme_mode, self.system_light);
         self.mode = Mode::Launcher(Box::new(scene));
+        self.sync_quick_bar();
+        self.session.set_quick_keys(Vec::new());
         // The library follows its background work (an import, a removal, a restore) at 60 Hz,
         // whatever pace the game it replaces ran at.
         self.timestep = FixedTimestep::new(LIBRARY_HZ, Instant::now());
@@ -385,6 +394,7 @@ impl MobileApp {
             self.flush_settings();
             self.modal_fingers.clear();
             self.panel_fingers.clear();
+            self.quick_fingers.clear();
             self.release_touches();
         }
         self.host.set_window_active(focused);
@@ -414,6 +424,7 @@ impl MobileApp {
         self.presenter = None;
         self.modal_fingers.clear();
         self.panel_fingers.clear();
+        self.quick_fingers.clear();
         self.release_touches();
         self.host.set_window_active(false);
         self.host.input = wolf_core::InputSnapshot::default();

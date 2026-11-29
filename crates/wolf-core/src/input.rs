@@ -45,6 +45,16 @@ impl KeyboardKeys {
         self.0
     }
 
+    /// The mask whose four 64-key words are `words`, as [`Self::words`] gives them.
+    pub const fn from_words(words: [u64; 4]) -> Self {
+        Self(words)
+    }
+
+    /// The keys held, by ascending `DirectInput` code.
+    pub fn iter(&self) -> impl Iterator<Item = u8> + '_ {
+        (0..=u8::MAX).filter(|&code| self.is_held(code))
+    }
+
     /// The keys held in `self` or in `other`.
     pub fn union(&self, other: &Self) -> Self {
         let mut words = self.0;

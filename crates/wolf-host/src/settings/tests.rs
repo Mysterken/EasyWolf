@@ -61,6 +61,7 @@ fn default_text() -> String {
          long_press_ms=500\n\
          two_finger_cancel=1\n\
          tap_dash_mode=double_tap\n\
+         quick_bar=1\n\
          scale_mode=aspect_fit\n\
          filter_mode=nearest\n\
          hud_mode=off\n\
@@ -101,6 +102,7 @@ fn everything_changed() -> PlayerSettings {
         long_press_ms: 750,
         two_finger_cancel: false,
         tap_dash_mode: TapDashMode::AutoFar,
+        quick_bar: false,
         scale_mode: ScaleMode::IntegerScale,
         filter_mode: FilterMode::CrtScanlines,
         hud_mode: HudMode::Detailed,
@@ -1050,4 +1052,26 @@ fn a_tap_dash_mode_that_makes_no_sense_keeps_the_one_below_it() {
     };
     let game = PlayerSettings::parse_override(&base, "tap_dash_mode=sprint\n");
     assert_eq!(game.tap_dash_mode, TapDashMode::Off);
+}
+
+#[test]
+fn the_quick_bar_is_on_by_default_and_round_trips() {
+    assert!(PlayerSettings::default().quick_bar);
+    for (on, text) in [(true, "1"), (false, "0")] {
+        let settings = PlayerSettings {
+            quick_bar: on,
+            ..PlayerSettings::default()
+        };
+        let written = settings.to_text();
+        assert!(
+            written.contains(&format!("\nquick_bar={text}\n")),
+            "{written}"
+        );
+        assert_eq!(PlayerSettings::parse(&written).quick_bar, on);
+    }
+    let parsed = PlayerSettings::parse("quick_bar=0\n");
+    assert!(!parsed.quick_bar);
+    assert!(parsed.unknown.is_empty(), "a known key");
+    // A value that makes no sense keeps the one below it.
+    assert!(PlayerSettings::parse("quick_bar=maybe\n").quick_bar);
 }

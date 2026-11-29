@@ -35,6 +35,8 @@ pub(crate) enum Setting {
     TapToInteract,
     LongPress,
     TwoFingerCancel,
+    /// The Quick Actions edge pill.
+    QuickBar,
     ScaleMode,
     TextureFilter,
     ExtendMap,
@@ -176,6 +178,7 @@ impl Setting {
             | Self::TapToWalk
             | Self::TapToInteract
             | Self::TwoFingerCancel
+            | Self::QuickBar
             | Self::ExtendMap
             | Self::DeveloperOptions
             | Self::NoClip
@@ -224,6 +227,7 @@ impl Setting {
             Self::TapToInteract => "Tap to Interact",
             Self::LongPress => "Long Press Duration",
             Self::TwoFingerCancel => "Two-Finger Cancel",
+            Self::QuickBar => "Quick Actions",
             Self::ScaleMode => "Scale Mode",
             Self::TextureFilter => "Texture Filter",
             Self::ExtendMap => "Extend Map",
@@ -254,6 +258,7 @@ impl Setting {
             Self::TapToWalk => &mut settings.tap_to_walk,
             Self::TapToInteract => &mut settings.tap_to_interact,
             Self::TwoFingerCancel => &mut settings.two_finger_cancel,
+            Self::QuickBar => &mut settings.quick_bar,
             Self::ExtendMap => &mut settings.extend_map,
             Self::DeveloperOptions => &mut settings.developer_options,
             Self::NoClip => &mut settings.no_clip,
@@ -273,6 +278,7 @@ impl Setting {
             Self::TapToWalk => settings.tap_to_walk,
             Self::TapToInteract => settings.tap_to_interact,
             Self::TwoFingerCancel => settings.two_finger_cancel,
+            Self::QuickBar => settings.quick_bar,
             Self::ExtendMap => settings.extend_map,
             Self::DeveloperOptions => settings.developer_options,
             Self::NoClip => settings.no_clip,
@@ -524,6 +530,7 @@ impl Setting {
             Self::TapToInteract => settings.tap_to_interact = defaults.tap_to_interact,
             Self::LongPress => settings.long_press_ms = defaults.long_press_ms,
             Self::TwoFingerCancel => settings.two_finger_cancel = defaults.two_finger_cancel,
+            Self::QuickBar => settings.quick_bar = defaults.quick_bar,
             Self::ScaleMode => settings.scale_mode = defaults.scale_mode,
             Self::TextureFilter => settings.filter_mode = defaults.filter_mode,
             Self::ExtendMap => settings.extend_map = defaults.extend_map,

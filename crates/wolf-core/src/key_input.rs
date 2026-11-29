@@ -56,7 +56,7 @@
 //! Game uses neither.
 
 use crate::direction::Direction;
-use crate::input::{DirectionCodes, HeldFrames, InputSnapshot, WaitCodes};
+use crate::input::{DirectionCodes, HeldFrames, InputSnapshot, KeyboardKeys, WaitCodes, dik_name};
 use crate::interpreter::ControlInput;
 
 /// Code stored for the confirm key.
@@ -686,6 +686,14 @@ fn pad_bit(code: i32) -> u16 {
         .unwrap_or(0)
 }
 
+/// The bit of the pad-button mask of button `n` (`1..=15`); 0 for any other number.
+fn pad_button_bit(n: u8) -> u16 {
+    n.checked_sub(1)
+        .filter(|&bit| bit < 15)
+        .and_then(|bit| 1u16.checked_shl(u32::from(bit)))
+        .unwrap_or(0)
+}
+
 /// The numpad digit a direction reads as (its discriminant, `Direction::Up` 8).
 fn numpad_code(direction: Direction) -> i32 {
     #[allow(
@@ -784,7 +792,73 @@ pub struct KeyRequirements {
     pub mouse: bool,
     /// The game reads the keyboard (device 1), a key no touch button stands for.
     pub keyboard: bool,
+    /// The keyboard keys a read of one named key spells out (`100 +` its `DirectInput` code),
+    /// less the keys the basic controls already stand for (`BASIC_STAND_INS`).
+    pub extra_keys: KeyboardKeys,
+    /// The pad buttons a read of one named button spells out: bit `n` is button `n + 1` (code
+    /// `301 + n`). A button held in a variable is unknown and sets no bit.
+    pub pad_mask: u16,
 }
+
+/// The `DirectInput` keys the basic controls stand for, which a quick key never needs: the
+/// arrows, Z / X / C, Enter, Space, Escape, Backspace and the Shifts.
+const BASIC_STAND_INS: [u8; 13] = [
+    0xC8, 0xD0, 0xCB, 0xCD, 0x2C, 0x2D, 0x2E, 0x1C, 0x39, 0x01, 0x0E, 0x2A, 0x36,
+];
+/// `DIK_LCONTROL` and `DIK_RCONTROL`.
+const CONTROL_KEYS: [u8; 2] = [0x1D, 0x9D];
+/// The most [`QuickKey`]s [`KeyRequirements::suggested_quick_keys`] gives.
+pub const MAX_QUICK_KEYS: usize = 6;
+/// The first pad button a quick key is offered for: the touch pad shows buttons 1 to 3 (or 4).
+const QUICK_PAD_FIRST: u8 = 4;
+
+/// One key a touch player can hold from the Quick Actions edge pill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum QuickKey {
+    /// The Sub key (key code 12), with Left Shift held for the keyboard device.
+    Sub,
+    /// Left Ctrl (`DIK_LCONTROL`), a game's usual message skip.
+    Ctrl,
+    /// The keyboard key of this `DirectInput` code.
+    Keyboard(u8),
+    /// Pad button `n` (`1..=15`, code `300 + n`).
+    PadButton(u8),
+}
+
+impl QuickKey {
+    /// A short label for the key's button: `"CTRL"`, `"SUB"`, the key's name (`"A"`, `"Tab"`,
+    /// `"F1"`), or `"P4"` to `"P15"` for a pad button.
+    pub fn label(self) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Sub => "SUB".into(),
+            Self::Ctrl => "CTRL".into(),
+            Self::Keyboard(dik) => match dik_name(dik) {
+                "" => format!("K{dik:02X}").into(),
+                name => name.into(),
+            },
+            Self::PadButton(n) => format!("P{n}").into(),
+        }
+    }
+
+    /// Holds this key in `input`: the Sub key and Left Shift, Left Ctrl, a keyboard key, or a
+    /// pad button (outside `1..=15` none).
+    pub fn hold(self, input: &mut InputSnapshot) {
+        match self {
+            Self::Sub => {
+                input.sub = true;
+                input.keys.set(DIK_LSHIFT, true);
+            }
+            Self::Ctrl => input.keys.set(DIK_LCONTROL, true),
+            Self::Keyboard(dik) => input.keys.set(dik, true),
+            Self::PadButton(n) => input.pad_buttons |= pad_button_bit(n),
+        }
+    }
+}
+
+/// `DIK_LCONTROL`.
+pub const DIK_LCONTROL: u8 = 0x1D;
+/// `DIK_LSHIFT`.
+pub const DIK_LSHIFT: u8 = 0x2A;
 
 impl KeyRequirements {
     /// Nothing is read yet: where a scan starts.
@@ -796,6 +870,8 @@ impl KeyRequirements {
         extended_buttons: false,
         mouse: false,
         keyboard: false,
+        extra_keys: KeyboardKeys::NONE,
+        pad_mask: 0,
     };
 
     /// Takes in command `opcode` with `int_args`; any command but 123 changes nothing.
@@ -817,11 +893,25 @@ impl KeyRequirements {
                 self.cancel |= flags & CANCEL_FLAG != 0;
                 self.sub |= flags & SUB_FLAG != 0;
             }
-            1 => self.keyboard = true,
+            1 => {
+                self.keyboard = true;
+                self.observe_keyboard_key(key);
+            }
             2 => self.observe_pad_key(key),
             // The low bits of a mouse read are its buttons and mode, not the basic keys.
             3 => self.mouse = true,
             _ => {}
+        }
+    }
+
+    /// A keyboard read of the key `key` names (`100 +` its `DirectInput` code); a key the basic
+    /// controls stand for, or one held in a variable, is no extra key.
+    fn observe_keyboard_key(&mut self, key: Option<i32>) {
+        if let Some(dik) = key
+            .and_then(keyboard_dik)
+            .filter(|dik| !BASIC_STAND_INS.contains(dik))
+        {
+            self.extra_keys.set(dik, true);
         }
     }
 
@@ -831,6 +921,9 @@ impl KeyRequirements {
         let Some(code) = key else {
             return;
         };
+        if (PAD_CODE_FIRST..PAD_CODE_FIRST + PAD_BUTTONS).contains(&code) {
+            self.pad_mask |= pad_bit(code);
+        }
         match code {
             301 => self.confirm = true,
             302 => self.cancel = true,
@@ -857,7 +950,32 @@ impl KeyRequirements {
             extended_buttons: self.extended_buttons || other.extended_buttons,
             mouse: self.mouse || other.mouse,
             keyboard: self.keyboard || other.keyboard,
+            extra_keys: self.extra_keys.union(&other.extra_keys),
+            pad_mask: self.pad_mask | other.pad_mask,
         }
+    }
+
+    /// The keys worth a button on the Quick Actions edge pill, at most [`MAX_QUICK_KEYS`], each
+    /// once and always in the same order: Ctrl when the game reads either Ctrl key, Sub when it
+    /// reads Sub, then its other named keyboard keys by `DirectInput` code and its pad buttons 4
+    /// to 15 by number.
+    pub fn suggested_quick_keys(&self) -> Vec<QuickKey> {
+        let ctrl = CONTROL_KEYS.iter().any(|&dik| self.extra_keys.is_held(dik));
+        let keys = self
+            .extra_keys
+            .iter()
+            .filter(|dik| !CONTROL_KEYS.contains(dik))
+            .map(QuickKey::Keyboard);
+        let buttons = (QUICK_PAD_FIRST..=15)
+            .filter(|&n| self.pad_mask & pad_button_bit(n) != 0)
+            .map(QuickKey::PadButton);
+        ctrl.then_some(QuickKey::Ctrl)
+            .into_iter()
+            .chain(self.sub.then_some(QuickKey::Sub))
+            .chain(keys)
+            .chain(buttons)
+            .take(MAX_QUICK_KEYS)
+            .collect()
     }
 
     /// The controls in words, as the library's details sheet lists them:

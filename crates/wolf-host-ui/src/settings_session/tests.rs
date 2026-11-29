@@ -1770,3 +1770,210 @@ fn the_games_system_variables_reach_the_settings_and_the_volume_handle() {
     assert_eq!(sys(&next, 100), 55);
     assert_eq!(sys(&next, 140), 1);
 }
+
+/// A session whose front end shows the Quick Actions pill.
+fn quick_session() -> SettingsSession {
+    let mut session = session();
+    session.set_quick_bar_visible(true);
+    session
+}
+
+/// The center of `bounds`.
+fn center_of(bounds: HudBounds) -> (i32, i32) {
+    (
+        bounds.x + i32::try_from(bounds.width / 2).unwrap(),
+        bounds.y + i32::try_from(bounds.height / 2).unwrap(),
+    )
+}
+
+/// Opens the pill's strip with a tap on its handle (finger 1).
+fn expand_quick_bar(session: &mut SettingsSession) {
+    let (x, y) = center_of(session.quick_bar_layout(WINDOW.0, WINDOW.1).handle);
+    assert!(session.quick_bar_press(1, x, y, WINDOW.0, WINDOW.1));
+    assert!(session.quick_bar_release(1));
+    assert!(session.quick_bar().is_expanded());
+}
+
+/// The center of `button` on the open strip.
+fn quick_button(session: &SettingsSession, button: crate::quick_bar::QuickButton) -> (i32, i32) {
+    let layout = session.quick_bar_layout(WINDOW.0, WINDOW.1);
+    let &(_, bounds) = layout
+        .buttons
+        .iter()
+        .find(|(held, _)| *held == button)
+        .expect("the strip has the button");
+    center_of(bounds)
+}
+
+#[test]
+fn a_hidden_quick_bar_leaves_the_layer_empty() {
+    let stats = HudStats::default();
+    // The front end has not shown it: nothing is drawn, the empty pass is still skipped.
+    let mut session = session();
+    assert!(session.settings().quick_bar);
+    assert!(
+        session
+            .compose(WINDOW.0, WINDOW.1, &stats)
+            .drawn()
+            .is_empty()
+    );
+    assert!(!session.quick_bar_press(1, 1270, 360, WINDOW.0, WINDOW.1));
+    // Shown, but the player turned it off.
+    let mut session = quick_session();
+    session.settings.quick_bar = false;
+    assert!(
+        session
+            .compose(WINDOW.0, WINDOW.1, &stats)
+            .drawn()
+            .is_empty()
+    );
+    let (x, y) = center_of(session.quick_bar_layout(WINDOW.0, WINDOW.1).handle);
+    assert!(!session.quick_bar_press(1, x, y, WINDOW.0, WINDOW.1));
+}
+
+#[test]
+fn a_shown_quick_bar_is_drawn_alone_once_and_beside_the_hud() {
+    let stats = HudStats {
+        fps: 60.0,
+        ..HudStats::default()
+    };
+    let mut session = quick_session();
+    let handle = session.quick_bar_layout(WINDOW.0, WINDOW.1).handle;
+    let layer = session.compose(WINDOW.0, WINDOW.1, &stats);
+    let [drawn] = layer.drawn() else {
+        panic!("the pill alone: {:?}", layer.drawn());
+    };
+    assert_eq!(
+        (
+            i64::from(drawn.x),
+            i64::from(drawn.y),
+            drawn.width,
+            drawn.height
+        ),
+        (
+            i64::from(handle.x),
+            i64::from(handle.y),
+            handle.width,
+            handle.height
+        )
+    );
+    let revision = layer.revision();
+    // Nothing changed: no new pixels to upload.
+    let layer = session.compose(WINDOW.0, WINDOW.1, &stats);
+    assert_eq!(layer.revision(), revision);
+
+    // With the performance pill: both on the layer.
+    session.settings.hud_mode = HudMode::Minimal;
+    assert_eq!(session.compose(WINDOW.0, WINDOW.1, &stats).drawn().len(), 2);
+    // Hidden again, and the HUD off: the layer is empty.
+    session.set_quick_bar_visible(false);
+    session.settings.hud_mode = HudMode::Off;
+    assert!(
+        session
+            .compose(WINDOW.0, WINDOW.1, &stats)
+            .drawn()
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_quick_bar_set_button_opens_the_settings() {
+    let mut session = quick_session();
+    expand_quick_bar(&mut session);
+    let (x, y) = quick_button(&session, crate::quick_bar::QuickButton::Settings);
+    assert!(session.quick_bar_press(2, x, y, WINDOW.0, WINDOW.1));
+    assert!(session.is_open());
+    assert!(
+        !session.quick_bar().is_expanded(),
+        "the strip closes behind it"
+    );
+    assert!(session.quick_bar_release(2));
+    // The pill hides under the modal and takes no press.
+    assert!(!session.quick_bar_shown());
+    assert!(!session.quick_bar_press(3, x, y, WINDOW.0, WINDOW.1));
+}
+
+#[test]
+fn the_quick_bar_ff_button_toggles_the_fast_forward_latch() {
+    let mut session = quick_session();
+    expand_quick_bar(&mut session);
+    let (x, y) = quick_button(&session, crate::quick_bar::QuickButton::FastForward);
+    assert_eq!(session.tick_multiplier(false), 1);
+    assert!(session.quick_bar_press(2, x, y, WINDOW.0, WINDOW.1));
+    assert!(session.settings().fast_forward_latch);
+    assert!(session.tick_multiplier(false) > 1);
+    assert!(session.quick_bar_release(2));
+    assert!(session.quick_bar_press(2, x, y, WINDOW.0, WINDOW.1));
+    assert!(!session.settings().fast_forward_latch);
+    assert!(!session.has_unsaved(), "the latch is never saved");
+}
+
+#[test]
+fn holding_a_quick_bar_key_is_game_input_until_it_is_let_go() {
+    use crate::quick_bar::QuickButton;
+    use wolf_core::QuickKey;
+    let mut session = quick_session();
+    session.set_quick_keys(vec![QuickKey::Ctrl, QuickKey::Keyboard(0x1E)]);
+    expand_quick_bar(&mut session);
+    assert_eq!(
+        session.quick_bar_input(),
+        wolf_core::InputSnapshot::default()
+    );
+
+    let (x, y) = quick_button(&session, QuickButton::Key(QuickKey::Ctrl));
+    assert!(session.quick_bar_press(2, x, y, WINDOW.0, WINDOW.1));
+    let (x, y) = quick_button(&session, QuickButton::Key(QuickKey::Sub));
+    assert!(session.quick_bar_press(3, x, y, WINDOW.0, WINDOW.1));
+    let (x, y) = quick_button(&session, QuickButton::Key(QuickKey::Keyboard(0x1E)));
+    assert!(session.quick_bar_press(4, x, y, WINDOW.0, WINDOW.1));
+    let input = session.quick_bar_input();
+    assert!(input.keys.is_held(0x1D), "Left Ctrl");
+    assert!(input.sub && input.keys.is_held(0x2A), "Sub");
+    assert!(input.keys.is_held(0x1E), "the game's A key");
+
+    assert!(session.quick_bar_release(2));
+    assert!(!session.quick_bar_input().keys.is_held(0x1D));
+    session.quick_bar_release_all();
+    assert_eq!(
+        session.quick_bar_input(),
+        wolf_core::InputSnapshot::default()
+    );
+    // A press off the pill is the game's.
+    assert!(!session.quick_bar_press(5, 10, 10, WINDOW.0, WINDOW.1));
+    assert!(!session.quick_bar_release(5));
+}
+
+#[test]
+fn the_quick_bar_keys_join_the_front_ends_input() {
+    use crate::quick_bar::QuickButton;
+    use wolf_core::QuickKey;
+    let mut session = quick_session();
+    session.set_quick_keys(vec![QuickKey::PadButton(5)]);
+    expand_quick_bar(&mut session);
+    let mut input = wolf_core::InputSnapshot {
+        left: true,
+        action: true,
+        pad_buttons: 0b1,
+        ..wolf_core::InputSnapshot::default()
+    };
+    input.keys.set(0x2C, true);
+    let own = input;
+    // Nothing held on the pill: the input is left as it was.
+    session.add_quick_bar_input(&mut input);
+    assert_eq!(input, own);
+
+    let (x, y) = quick_button(&session, QuickButton::Key(QuickKey::Ctrl));
+    assert!(session.quick_bar_press(2, x, y, WINDOW.0, WINDOW.1));
+    let (x, y) = quick_button(&session, QuickButton::Key(QuickKey::PadButton(5)));
+    assert!(session.quick_bar_press(3, x, y, WINDOW.0, WINDOW.1));
+    session.add_quick_bar_input(&mut input);
+    assert!(input.left && input.action, "the front end's own keys stay");
+    assert!(input.keys.is_held(0x2C) && input.keys.is_held(0x1D));
+    assert_eq!(input.pad_buttons, 0b1_0001, "pad buttons 1 and 5");
+
+    // Hidden (an input box opened): the pill holds nothing for the game any more.
+    session.set_quick_bar_visible(false);
+    let mut input = own;
+    session.add_quick_bar_input(&mut input);
+    assert_eq!(input, own);
+}

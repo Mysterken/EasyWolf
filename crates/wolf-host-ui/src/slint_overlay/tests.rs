@@ -40,6 +40,7 @@ fn what_is_shown_is_read_back_unchanged() {
         ui_scale: 0.85,
         theme_mode: ThemeMode::Light,
         portrait_position: PortraitPosition::Center,
+        quick_bar: false,
         ..PlayerSettings::default()
     };
     let mut overlay = overlay(&shown);
@@ -101,6 +102,22 @@ fn a_tap_on_a_switch_is_an_edit_and_a_second_one_undoes_it() {
     tap(&mut overlay, ModalSpot::LeftHanded);
     overlay.store(&mut settings, true);
     assert_eq!(settings, PlayerSettings::default());
+}
+
+#[test]
+fn the_quick_actions_switch_follows_the_setting_and_edits_it() {
+    let mut settings = PlayerSettings::default();
+    let mut overlay = overlay(&settings);
+    assert!(overlay.ui.get_quick_bar(), "on by default");
+
+    overlay.ui.set_quick_bar(false);
+    overlay.store(&mut settings, true);
+    assert!(!settings.quick_bar);
+
+    // A settings change made elsewhere reaches the switch.
+    settings.quick_bar = true;
+    overlay.show(&settings, SettingsTab::Touch, None);
+    assert!(overlay.ui.get_quick_bar());
 }
 
 /// Every tab at a phone's and an unfolded foldable's size, composited over the launcher's

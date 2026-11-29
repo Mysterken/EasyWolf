@@ -249,6 +249,7 @@ impl SettingsTab {
                 Setting::TapToInteract,
                 Setting::LongPress,
                 Setting::TwoFingerCancel,
+                Setting::QuickBar,
             ],
             Self::Display => &[
                 Setting::ScaleMode,

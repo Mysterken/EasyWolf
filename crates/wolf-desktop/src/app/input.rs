@@ -88,6 +88,11 @@ impl DesktopApp {
             && self.settings_mouse(pressed, size)
         {
             // The gear or the modal took the button.
+        } else if button == MouseButton::Left
+            && let Some(size) = self.window_size()
+            && self.quick_bar_mouse(pressed, size)
+        {
+            // The Quick Actions pill took the button.
         } else if self.session.is_open() {
             // The modal covers the window: no other button reaches the game.
         } else if let Some(bit) = button_bit(button) {
@@ -168,8 +173,17 @@ impl DesktopApp {
         {
             return;
         }
+        if touch.phase == TouchPhase::Started && !self.touch_seen {
+            self.touch_seen = true;
+            self.sync_quick_bar();
+        }
         if let Some(size) = self.window_size()
             && self.settings_touch(touch.id, touch.phase, location, size)
+        {
+            return;
+        }
+        if let Some(size) = self.window_size()
+            && self.quick_bar_touch(touch.id, touch.phase, location, size)
         {
             return;
         }
@@ -230,6 +244,9 @@ impl DesktopApp {
             self.pointer.release_all();
             self.modal_mouse = false;
             self.modal_touches.clear();
+            self.quick_mouse = false;
+            self.quick_touches.clear();
+            self.session.quick_bar_release_all();
             if self.session.take_save(false) {
                 self.store.save(self.session.settings());
             }
@@ -431,4 +448,78 @@ impl DesktopApp {
             _ => false,
         }
     }
+
+    /// A press (`id`, with `pressed`) at window `position` of a window of `size` on the Quick
+    /// Actions pill. True when the pill took it: the handle opens and closes the strip, SET opens
+    /// the settings, FF latches Fast-Forward, and a key's button holds its key until it lifts.
+    fn quick_bar_press(&mut self, id: u64, position: (f64, f64), size: (u32, u32)) -> bool {
+        #[allow(clippy::cast_possible_truncation)]
+        let (x, y) = (position.0.round() as i32, position.1.round() as i32);
+        let was_open = self.session.is_open();
+        if !self.session.quick_bar_press(id, x, y, size.0, size.1) {
+            return false;
+        }
+        if self.session.is_open() != was_open {
+            self.settings_touched(was_open);
+        }
+        self.request_redraw();
+        true
+    }
+
+    /// The left mouse button went down (`pressed`) or came up on a window of `size`. True when
+    /// the Quick Actions pill took it: it went down on the pill, so the game sees neither the
+    /// press nor the release.
+    pub(super) fn quick_bar_mouse(&mut self, pressed: bool, size: (u32, u32)) -> bool {
+        if !pressed {
+            if !std::mem::take(&mut self.quick_mouse) {
+                return false;
+            }
+            if self.session.quick_bar_release(QUICK_MOUSE) {
+                self.request_redraw();
+            }
+            return true;
+        }
+        let Some(position) = self.cursor else {
+            return false;
+        };
+        self.quick_mouse = self.quick_bar_press(QUICK_MOUSE, position, size);
+        self.quick_mouse
+    }
+
+    /// A touch for the Quick Actions pill, on a window of `size`: true when the pill owns this
+    /// finger (it began on the pill), so the game never sees it land, move or lift.
+    pub(super) fn quick_bar_touch(
+        &mut self,
+        id: u64,
+        phase: TouchPhase,
+        position: (f64, f64),
+        size: (u32, u32),
+    ) -> bool {
+        match phase {
+            TouchPhase::Started => {
+                // A finger of this id that never lifted (the window lost the focus) is gone.
+                self.quick_touches.retain(|touch| *touch != id);
+                if !self.quick_bar_press(id, position, size) {
+                    return false;
+                }
+                self.quick_touches.push(id);
+                true
+            }
+            TouchPhase::Moved => self.quick_touches.contains(&id),
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                if !self.quick_touches.contains(&id) {
+                    return false;
+                }
+                self.quick_touches.retain(|touch| *touch != id);
+                if self.session.quick_bar_release(id) {
+                    self.request_redraw();
+                }
+                true
+            }
+        }
+    }
 }
+
+/// The id the left mouse button holds a button of the Quick Actions pill with: no finger's (a
+/// finger's id is small).
+const QUICK_MOUSE: u64 = u64::MAX;

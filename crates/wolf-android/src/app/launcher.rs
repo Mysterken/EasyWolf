@@ -44,6 +44,7 @@ impl MobileApp {
         let games = library.scan();
         let mut app = Self::new(idle_host(), 60);
         app.mode = Mode::Launcher(Box::new(LauncherScene::new(games, 0, 0)));
+        app.sync_quick_bar();
         app.shared_state = library.shared_folder();
         app.library = Some(library);
         app.sync_patches();

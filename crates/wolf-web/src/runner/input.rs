@@ -216,6 +216,51 @@ impl Runner {
         }
     }
 
+    /// A pointer event for the Quick Actions pill: true when the pill owns this pointer (it went
+    /// down on the pill), so the game never sees it go down, move or lift. The handle opens and
+    /// closes the strip, SET opens the settings, FF latches Fast-Forward, and a key's button holds
+    /// its key until the pointer lifts.
+    pub(in super::super) fn quick_bar_pointer(&mut self, event: &PointerEvent) -> bool {
+        let id = u64::try_from(event.pointer_id()).unwrap_or_default();
+        match event.type_().as_str() {
+            "pointerdown" => {
+                // A pointer of this id that never lifted (the page lost the focus) is gone.
+                self.quick_pointers.remove(&id);
+                if event.button() != 0 {
+                    return false;
+                }
+                let client = (f64::from(event.client_x()), f64::from(event.client_y()));
+                let (x, y) = self.overlay.to_buffer(client);
+                let (width, height) = self.overlay.buffer_size();
+                let was_open = self.session.is_open();
+                if !self.session.quick_bar_press(id, x, y, width, height) {
+                    return false;
+                }
+                self.quick_pointers.insert(id);
+                let _ = self
+                    .presenter
+                    .canvas()
+                    .set_pointer_capture(event.pointer_id());
+                self.overlay_dirty = true;
+                if self.session.is_open() != was_open {
+                    self.settings_touched(was_open);
+                }
+                true
+            }
+            "pointermove" => self.quick_pointers.contains(&id),
+            "pointerup" | "pointercancel" => {
+                if !self.quick_pointers.remove(&id) {
+                    return false;
+                }
+                if self.session.quick_bar_release(id) {
+                    self.overlay_dirty = true;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Moves the page along with the input box. Opened: keys held until now
     /// are let go, the touch gamepad gives way to the box's buttons, and the
     /// hidden `<input>` takes the focus (which raises a touch screen's
@@ -229,6 +274,7 @@ impl Runner {
         self.composing = false;
         self.just_composed = false;
         self.ime_input.set_value(IME_SENTINEL);
+        self.sync_quick_bar();
         let root = self.document.document_element();
         if open {
             self.keys.release_all();
@@ -249,7 +295,10 @@ impl Runner {
     /// screen and which buttons it holds. The box and the touch gamepad are
     /// not the canvas, so they never reach here.
     pub(in super::super) fn pointer(&mut self, event: &PointerEvent) {
-        if self.panel_pointer(event) || self.settings_pointer(event) {
+        if self.panel_pointer(event)
+            || self.settings_pointer(event)
+            || self.quick_bar_pointer(event)
+        {
             return;
         }
         let rect = self.presenter.view_rect();

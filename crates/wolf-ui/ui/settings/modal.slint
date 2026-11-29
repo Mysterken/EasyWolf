@@ -47,6 +47,7 @@ export component SettingsModal inherits Window {
     in-out property <bool> tap-to-interact: true;
     in-out property <float> long-press-ms: 500;
     in-out property <bool> two-finger-cancel: true;
+    in-out property <bool> quick-bar: true;
 
     // The face button that confirms: 0 the right one (B), 1 the bottom one (A)
     in-out property <int> gamepad-layout: 1;
@@ -364,6 +365,7 @@ export component SettingsModal inherits Window {
                 tap-to-interact <=> root.tap-to-interact;
                 tap-to-walk <=> root.tap-to-walk;
                 two-finger-cancel <=> root.two-finger-cancel;
+                quick-bar <=> root.quick-bar;
             }
 
             display-tab := DisplayTab {

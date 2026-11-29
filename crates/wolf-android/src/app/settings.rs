@@ -21,6 +21,7 @@ impl MobileApp {
         }
         self.session
             .sync_host(&mut self.host, self.hardware_keys.no_clip());
+        self.sync_quick_bar();
         // The developer panel's Copy and Report chips: the share sheet, where "Copy" is one of
         // the targets.
         if let Some(clip) = self.session.take_hud_copy() {
@@ -34,6 +35,13 @@ impl MobileApp {
         self.pointer.set_long_press_ms(self.host.long_press_ms);
         self.pointer
             .set_touch_conversion(self.host.touch_conversion());
+    }
+
+    /// Shows the Quick Actions pill in a game, and hides it over the library and while the game
+    /// asks for text (the input box has the touches then). Hiding it lets go of its keys.
+    pub(super) fn sync_quick_bar(&mut self) {
+        let shown = matches!(self.mode, Mode::Game) && self.host.text_entry.is_none();
+        self.session.set_quick_bar_visible(shown);
     }
 
     /// Puts the volume settings in front of the host's audio. The new host starts from a clean

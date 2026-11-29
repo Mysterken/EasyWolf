@@ -6500,3 +6500,167 @@ mod library_ux {
         assert!(!rig.app.refuse_while_busy(LauncherEvent::ToggleFavorite(0)));
     }
 }
+
+/// The window pixel in the middle of `bounds`.
+fn middle_of(bounds: wolf_render::overlay::HudBounds) -> (f64, f64) {
+    let half = |size: u32| i32::try_from(size / 2).unwrap_or(0);
+    (
+        f64::from(bounds.x + half(bounds.width)),
+        f64::from(bounds.y + half(bounds.height)),
+    )
+}
+
+/// Where the Quick Actions pill's handle is.
+fn quick_handle(app: &MobileApp) -> (f64, f64) {
+    middle_of(app.session.quick_bar_layout(W, H).handle)
+}
+
+/// Where `button` of the open Quick Actions strip is.
+fn quick_button(app: &MobileApp, button: wolf_host_ui::QuickButton) -> (f64, f64) {
+    let layout = app.session.quick_bar_layout(W, H);
+    let (_, at) = layout
+        .buttons
+        .iter()
+        .find(|(shown, _)| *shown == button)
+        .unwrap_or_else(|| panic!("{button:?} is on the strip"));
+    middle_of(*at)
+}
+
+/// A game whose strip is open.
+fn with_quick_strip() -> MobileApp {
+    let mut app = rendered();
+    let handle = quick_handle(&app);
+    app.on_touch(40, TouchPhase::Started, handle.0, handle.1);
+    app.on_touch(40, TouchPhase::Ended, handle.0, handle.1);
+    app
+}
+
+#[test]
+fn a_tap_on_the_quick_handle_opens_the_strip_and_never_reaches_the_game() {
+    let mut app = rendered();
+    assert!(app.session.quick_bar_shown(), "a game shows the pill");
+    assert!(!app.session.quick_bar().is_expanded());
+    let handle = quick_handle(&app);
+    app.on_touch(1, TouchPhase::Started, handle.0, handle.1);
+    assert!(app.session.quick_bar().is_expanded());
+    assert!(app.game_fingers.is_empty(), "the game saw no finger land");
+    tick(&mut app);
+    assert!(!app.host().input.mouse.left, "and no click");
+    app.on_touch(1, TouchPhase::Moved, handle.0 - 300.0, handle.1);
+    app.on_touch(1, TouchPhase::Ended, handle.0 - 300.0, handle.1);
+    assert!(app.pointer.take_tap().is_none(), "nor its lift");
+    // A second tap closes it.
+    app.on_touch(2, TouchPhase::Started, handle.0, handle.1);
+    app.on_touch(2, TouchPhase::Ended, handle.0, handle.1);
+    assert!(!app.session.quick_bar().is_expanded());
+}
+
+#[test]
+fn the_quick_set_button_opens_the_settings_drawer() {
+    let mut app = with_quick_strip();
+    let set = quick_button(&app, wolf_host_ui::QuickButton::Settings);
+    app.on_touch(2, TouchPhase::Started, set.0, set.1);
+    assert!(app.session.is_open());
+    assert!(!app.session.quick_bar_shown(), "the drawer covers the pill");
+    // Its lift is the pill's still: it presses nothing on the drawer.
+    app.on_touch(2, TouchPhase::Ended, set.0, set.1);
+    assert!(app.session.is_open());
+}
+
+#[test]
+fn the_quick_ff_button_latches_fast_forward() {
+    let mut app = with_quick_strip();
+    app.session.replace_settings(PlayerSettings {
+        fast_forward_speed: 3,
+        ..PlayerSettings::default()
+    });
+    let ff = quick_button(&app, wolf_host_ui::QuickButton::FastForward);
+    app.on_touch(2, TouchPhase::Started, ff.0, ff.1);
+    app.on_touch(2, TouchPhase::Ended, ff.0, ff.1);
+    assert!(app.session.settings().fast_forward_latch);
+    let before = app.host().tick_count;
+    tick(&mut app);
+    assert_eq!(app.host().tick_count - before, 3);
+    app.on_touch(3, TouchPhase::Started, ff.0, ff.1);
+    app.on_touch(3, TouchPhase::Ended, ff.0, ff.1);
+    assert!(!app.session.settings().fast_forward_latch);
+}
+
+#[test]
+fn holding_the_quick_ctrl_and_sub_buttons_holds_their_keys_until_the_lift() {
+    use wolf_core::QuickKey;
+    let mut app = with_quick_strip();
+    let ctrl = quick_button(&app, wolf_host_ui::QuickButton::Key(QuickKey::Ctrl));
+    let sub = quick_button(&app, wolf_host_ui::QuickButton::Key(QuickKey::Sub));
+    app.on_touch(2, TouchPhase::Started, ctrl.0, ctrl.1);
+    assert!(app.input().keys.is_held(wolf_core::key_input::DIK_LCONTROL));
+    app.on_touch(3, TouchPhase::Started, sub.0, sub.1);
+    let input = app.input();
+    assert!(input.sub && input.keys.is_held(wolf_core::key_input::DIK_LSHIFT));
+    assert!(
+        input.keys.is_held(wolf_core::key_input::DIK_LCONTROL),
+        "both at once"
+    );
+    tick(&mut app);
+    assert!(app.host().input.sub, "the game reads them on its tick");
+    // A finger sliding off its button still holds it, and the game never sees it move.
+    app.on_touch(2, TouchPhase::Moved, ctrl.0 - 400.0, ctrl.1 + 100.0);
+    assert!(app.game_fingers.is_empty());
+    assert!(app.input().keys.is_held(wolf_core::key_input::DIK_LCONTROL));
+    app.on_touch(2, TouchPhase::Ended, ctrl.0 - 400.0, ctrl.1 + 100.0);
+    assert!(!app.input().keys.is_held(wolf_core::key_input::DIK_LCONTROL));
+    app.on_touch(3, TouchPhase::Cancelled, sub.0, sub.1);
+    assert_eq!(app.input(), InputSnapshot::default());
+}
+
+#[test]
+fn a_key_the_game_was_found_to_read_gets_a_quick_button() {
+    use wolf_core::QuickKey;
+    /// `DIK_A`.
+    const A: u8 = 0x1E;
+    let mut app = rendered();
+    let mut found = wolf_core::KeyRequirements::NONE;
+    found.extra_keys.set(A, true);
+    app.begin_controls("game", Some(found), None);
+    assert_eq!(app.session.quick_bar().game_keys(), [QuickKey::Keyboard(A)]);
+    let handle = quick_handle(&app);
+    app.on_touch(1, TouchPhase::Started, handle.0, handle.1);
+    app.on_touch(1, TouchPhase::Ended, handle.0, handle.1);
+    let key = quick_button(&app, wolf_host_ui::QuickButton::Key(QuickKey::Keyboard(A)));
+    app.on_touch(2, TouchPhase::Started, key.0, key.1);
+    assert!(app.input().keys.is_held(A));
+    app.on_touch(2, TouchPhase::Ended, key.0, key.1);
+    assert!(!app.input().keys.is_held(A));
+    // A game not scanned yet offers only the pill's own buttons.
+    app.begin_controls("other", None, None);
+    assert!(app.session.quick_bar().game_keys().is_empty());
+}
+
+#[test]
+fn the_pill_hides_for_the_input_box_and_lets_go_when_the_focus_goes() {
+    use wolf_core::QuickKey;
+    let mut app = with_quick_strip();
+    let ctrl = quick_button(&app, wolf_host_ui::QuickButton::Key(QuickKey::Ctrl));
+    app.on_touch(2, TouchPhase::Started, ctrl.0, ctrl.1);
+    app.on_focus(false);
+    assert!(!app.input().keys.is_held(wolf_core::key_input::DIK_LCONTROL));
+    app.on_focus(true);
+
+    // A tick that opened the input box hides the pill, and one that closed it shows it again.
+    open_input_box(&mut app, true);
+    assert_eq!(app.follow_text_entry(false), Some(true));
+    assert!(
+        !app.session.quick_bar_shown(),
+        "the input box has the touches"
+    );
+    let handle = quick_handle(&app);
+    app.on_touch(5, TouchPhase::Started, handle.0, handle.1);
+    assert!(
+        app.quick_fingers.is_empty(),
+        "the pill takes no finger meanwhile"
+    );
+    app.on_touch(5, TouchPhase::Ended, handle.0, handle.1);
+    app.host.text_entry = None;
+    assert_eq!(app.follow_text_entry(true), Some(false));
+    assert!(app.session.quick_bar_shown(), "and gives them back");
+}

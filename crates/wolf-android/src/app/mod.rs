@@ -227,6 +227,9 @@ pub struct MobileApp {
     game_scope: Option<GameScope>,
     /// The fingers that went down on the gear or the modal: the settings own them until they lift.
     modal_fingers: HashSet<u64>,
+    /// The fingers that went down on the Quick Actions pill: it owns them until they lift, so the
+    /// game sees neither their moves nor their lifts.
+    quick_fingers: HashSet<u64>,
     /// The overlay changed and the screen has to be drawn again, whether or not a tick ran.
     overlay_dirty: bool,
     /// Where the pointer (a mouse, or the last finger) last was, in window pixels: the wheel
@@ -348,6 +351,7 @@ impl MobileApp {
             session,
             game_scope: None,
             modal_fingers: HashSet::new(),
+            quick_fingers: HashSet::new(),
             overlay_dirty: false,
             pointer_at: (0.0, 0.0),
             system_light: None,

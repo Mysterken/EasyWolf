@@ -227,6 +227,43 @@ impl MobileApp {
         }
     }
 
+    /// A touch for the Quick Actions pill: true when the pill owns this finger (it landed on the
+    /// pill), so the game never sees it land, move or lift. The handle opens and closes the strip,
+    /// SET opens the settings drawer, FF latches Fast-Forward, and a key's button holds its key
+    /// ([`Self::input`]) until the finger lifts.
+    pub(super) fn quick_bar_touch(&mut self, id: u64, phase: TouchPhase, x: f64, y: f64) -> bool {
+        match phase {
+            TouchPhase::Started => {
+                // A finger of this id that never lifted (the window lost the focus) is gone.
+                self.quick_fingers.remove(&id);
+                self.sync_quick_bar();
+                let (width, height) = self.screen;
+                #[allow(clippy::cast_possible_truncation)]
+                let (px, py) = (x.round() as i32, y.round() as i32);
+                let was_open = self.session.is_open();
+                if !self.session.quick_bar_press(id, px, py, width, height) {
+                    return false;
+                }
+                self.quick_fingers.insert(id);
+                self.overlay_dirty = true;
+                if self.session.is_open() != was_open {
+                    self.settings_touched(was_open);
+                }
+                true
+            }
+            TouchPhase::Moved => self.quick_fingers.contains(&id),
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                if !self.quick_fingers.remove(&id) {
+                    return false;
+                }
+                if self.session.quick_bar_release(id) {
+                    self.overlay_dirty = true;
+                }
+                true
+            }
+        }
+    }
+
     /// A touch for the open diagnostic panel. A finger that lands while it is open is the panel's
     /// until it lifts: it scrolls the list by dragging, and a tap that stays put presses a tab,
     /// the close box or a page button when it lifts. The fingers still count toward the
@@ -360,6 +397,8 @@ impl MobileApp {
         self.game_fingers.clear();
         self.map_stick = None;
         self.long_press_ticks = 0;
+        // The pill lets go of its keys; its fingers stay its own until they lift.
+        self.session.quick_bar_release_all();
         if let Mode::Launcher(scene) = &mut self.mode {
             scene.release();
         }
@@ -412,6 +451,9 @@ impl MobileApp {
             return;
         }
         if self.settings_touch(id, phase, x, y) {
+            return;
+        }
+        if self.quick_bar_touch(id, phase, x, y) {
             return;
         }
         match phase {
@@ -939,8 +981,8 @@ impl MobileApp {
         self.host.text_entry_key(EntryKey::Submit);
     }
 
-    /// The gamepad state for the next tick: the touches (the invisible joystick's among them)
-    /// and the keys of a hardware keyboard or controller.
+    /// The gamepad state for the next tick: the touches (the invisible joystick's among them),
+    /// the keys the Quick Actions pill holds, and the keys of a hardware keyboard or controller.
     pub(super) fn input(&self) -> wolf_core::InputSnapshot {
         // The open panel is a modal: fingers on it are not the game's.
         if self.host.hud.is_open() {
@@ -953,6 +995,7 @@ impl MobileApp {
             self.pointer.mouse()
         };
         let snapshot = merge(snapshot, &self.map_stick_directions().snapshot());
+        let snapshot = merge(snapshot, &self.session.quick_bar_input());
         merge(snapshot, &self.hardware_keys.snapshot())
     }
 
@@ -965,6 +1008,8 @@ impl MobileApp {
             return None;
         }
         self.release_touches();
+        // The pill hides while the input box is open, and comes back once it closes.
+        self.sync_quick_bar();
         Some(open)
     }
 }
