@@ -92,6 +92,14 @@ pub const SYSTEM_FACE_GRAPHIC_INDEX: u32 = 0;
 /// [`crate::EventRunner`].
 pub const SYSTEM_MESSAGE_SHOWING: u32 = 12;
 
+/// System variable 66 "Background (Panorama) Number": the panorama shown,
+/// `-1` none, `n >= 0` the row of `SysDatabase` type 13
+/// ([`crate::PANORAMA_IMAGE_TYPE`]), `-3` the map's own file. A map
+/// transfer writes it and a script's write switches the panorama
+/// (`fog_layer.md` addendum, `v3.691`). Reads `-1` before anything sets it
+/// ([`crate::PANORAMA_NONE`]; assumed, the constructor's value is not confirmed).
+pub const SYSTEM_PANORAMA_NUMBER: u32 = 66;
+
 /// System variable 77: the year of the date (`tm_year + 1900`), read-only; the host keeps
 /// 77..=82 at the clock's reading.
 pub const SYSTEM_YEAR: u32 = 77;

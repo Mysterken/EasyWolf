@@ -93,9 +93,16 @@ pub fn load_from(data_dir: Option<&Path>, registry: &ContainerRegistry) -> wolf_
 /// The game folder of the data source `data_dir`, where the saves, the text files and the
 /// game's fonts live: the folder around a loose `Data` folder or around a `.wolf` archive given
 /// as the data source, and `data_dir` itself when it is the game folder that holds the
-/// archive (`Data.wolf` beside `Game.exe`, no loose `BasicData` or `MapData`).
+/// archive (`Data.wolf` beside `Game.exe`, no loose `BasicData` or `MapData`). A folder named
+/// `Data` (any case) is always the data folder, even when it holds only the split archives
+/// (`Data/BasicData.wolf`, `Data/MapData.wolf`, ...): its parent is the game folder.
 pub fn game_folder(data_dir: &Path) -> Option<&Path> {
-    let is_the_game_folder = !data_dir.is_file()
+    let named_data = data_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("data"));
+    let is_the_game_folder = !named_data
+        && !data_dir.is_file()
         && !data_dir.join("BasicData").is_dir()
         && !data_dir.join("MapData").is_dir()
         && ["Data.wolf", "BasicData.wolf", "basicdata.wolf"]
@@ -302,6 +309,16 @@ mod tests {
             super::game_folder(&loose),
             Some(root.join("Game").as_path())
         );
+        // A `Data` folder holding only the split archives (no loose `BasicData` or `MapData`)
+        // is the data folder too, whatever its case: the game folder is its parent.
+        for name in ["Data", "data", "DATA"] {
+            let game = root.join(format!("SplitData-{name}"));
+            let data = game.join(name);
+            std::fs::create_dir_all(&data).unwrap();
+            std::fs::write(data.join("BasicData.wolf"), b"").unwrap();
+            std::fs::write(data.join("MapData.wolf"), b"").unwrap();
+            assert_eq!(super::game_folder(&data), Some(game.as_path()), "{name}");
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 

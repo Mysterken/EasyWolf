@@ -90,6 +90,8 @@ pub struct FontFace {
     units_per_em: f32,
     /// `OS/2` `usWinAscent + usWinDescent`: the cell GDI sizes the font by.
     win_extent: Option<u32>,
+    /// `OS/2` `usWinAscent`, `None` without an `OS/2` table.
+    win_ascent: Option<u16>,
     /// `OS/2` `usWinDescent`, `None` without an `OS/2` table.
     win_descent: Option<u16>,
     /// The character map of every `cmap` subtable, by character.
@@ -133,6 +135,7 @@ impl FontFace {
             let extent = u32::from(os2.us_win_ascent()) + u32::from(os2.us_win_descent());
             (extent > 0).then_some(extent)
         });
+        let win_ascent = os2.as_ref().map(Os2::us_win_ascent);
         let win_descent = os2.as_ref().map(Os2::us_win_descent);
         let name = font.name().ok().and_then(|name| full_name(&name));
         Ok(Self {
@@ -142,6 +145,7 @@ impl FontFace {
             descender,
             units_per_em: f32::from(units_per_em.max(1)),
             win_extent,
+            win_ascent,
             win_descent,
             glyphs,
             hinters: Mutex::new(Vec::new()),
@@ -169,22 +173,33 @@ impl FontFace {
         )
     }
 
-    /// The baseline's distance below the top of a cell of `size` as GDI places it: `size` less
-    /// `usWinDescent` scaled to a `size` pixel em and rounded. `None` without an `OS/2` table.
+    /// The baseline's distance below the top of a cell of `size` as the game draws it.
+    /// `None` without an `OS/2` table.
+    ///
+    /// A face whose cell has no internal leading (`usWinAscent + usWinDescent` not above the units
+    /// per em) puts it at `size` less `usWinDescent` scaled to a `size` pixel em and rounded. A
+    /// face with internal leading is made again by `DxLib` at a size that restores the em, its
+    /// glyphs placed from that cell's ascent, and the text is drawn up by half of the height that
+    /// added (`FontAddHeight >> 1`, `font_typography.md` §7): the baseline is
+    /// `round(size * usWinAscent / upem)` less half of
+    /// `round(size * (usWinAscent + usWinDescent) / upem) - size`.
     pub(crate) fn gdi_ascent(&self, size: i32) -> Option<i32> {
-        let win_desc = self.win_descent?;
-        // A text size is far below the 2^24 an `f32` holds exactly, and the scaled descent
-        // saturates in the cast.
+        let win_asc = f32::from(self.win_ascent?);
+        let win_desc = f32::from(self.win_descent?);
+        // A text size is far below the 2^24 an `f32` holds exactly, and the scaled metrics
+        // saturate in the casts.
         #[allow(
             clippy::as_conversions,
             clippy::cast_precision_loss,
             clippy::cast_possible_truncation
         )]
-        let desc_px = {
-            let desc_px = f32::from(win_desc) * (size.max(1) as f32) / self.units_per_em;
-            desc_px.round() as i32
-        };
-        Some(size.saturating_sub(desc_px))
+        let scaled = |units: f32| (units * (size.max(1) as f32) / self.units_per_em).round() as i32;
+        if win_asc + win_desc > self.units_per_em {
+            let font_add_height = scaled(win_asc + win_desc).saturating_sub(size).max(0);
+            Some(scaled(win_asc).saturating_sub(font_add_height / 2))
+        } else {
+            Some(size.saturating_sub(scaled(win_desc)))
+        }
     }
 
     /// The pixels per em GDI gives this face when the game asks for a cell

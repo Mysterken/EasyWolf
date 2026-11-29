@@ -283,26 +283,48 @@ fn os2_with_win_metrics(win_ascent: u16, win_descent: u16) -> Vec<u8> {
     table
 }
 
-#[test]
-fn the_baseline_leaves_the_scaled_win_descent_below_it_when_os2_is_there() {
-    // `hhea` 730 / -270 on an em of 1000; a Windows cell of 900 + 300, taller than the em.
-    let plain = synthetic_font_with("Test Sans", &TEST_GLYPHS, 730);
-    let with_os2 = synthetic_font_with_tables(
+/// The face of [`synthetic_font_with_tables`] (`hhea` 730 / -270 on an em of 1000) with a
+/// Windows cell of `win_ascent + win_descent`.
+fn face_with_win_metrics(win_ascent: u16, win_descent: u16) -> FontFace {
+    let bytes = synthetic_font_with_tables(
         "Test Sans",
         &TEST_GLYPHS,
         730,
-        vec![(*b"OS/2", os2_with_win_metrics(900, 300))],
+        vec![(*b"OS/2", os2_with_win_metrics(win_ascent, win_descent))],
     );
-    let plain = FontFace::from_bytes(&plain, 0).unwrap();
-    let with_os2 = FontFace::from_bytes(&with_os2, 0).unwrap();
+    FontFace::from_bytes(&bytes, 0).unwrap()
+}
+
+#[test]
+fn the_baseline_leaves_the_scaled_win_descent_below_it_when_the_cell_is_the_em() {
+    // A Windows cell of 800 + 200, no internal leading: `size - round(size × 200 / 1000)`.
+    let plain =
+        FontFace::from_bytes(&synthetic_font_with("Test Sans", &TEST_GLYPHS, 730), 0).unwrap();
     assert_eq!(plain.gdi_ascent(20), None);
     assert_eq!(ascent(&plain, 20), 15);
-    // 20 - round(300 × 20 / 1000); scaling `hhea` over the cell would give 15.
-    assert_eq!(with_os2.gdi_ascent(20), Some(14));
-    assert_eq!(ascent(&with_os2, 20), 14);
+    let with_os2 = face_with_win_metrics(800, 200);
+    // Scaling `hhea` over the cell would give 15.
+    assert_eq!(with_os2.gdi_ascent(20), Some(16));
     for size in 6..=64 {
-        let expected = size - round_px(0.3 * px(size));
+        let expected = size - round_px(0.2 * px(size));
         assert_eq!(ascent(&with_os2, size), expected, "size {size}");
+    }
+}
+
+#[test]
+fn a_cell_taller_than_the_em_draws_the_baseline_up_by_half_the_added_height() {
+    // DxLib's `FontAddHeight >> 1` (`font_typography.md` §7): the cell's ascent less half of
+    // the height the internal leading added.
+    // 900 + 300 on an em of 1000 at 20: 18 - (24 - 20) / 2.
+    let tall = face_with_win_metrics(900, 300);
+    assert_eq!(tall.gdi_ascent(20), Some(16));
+    assert_eq!(ascent(&tall, 20), 16);
+    // 1000 + 250 on an em of 1000 (1024 + 256 on 1024) at 24: 24 - (30 - 24) / 2.
+    assert_eq!(face_with_win_metrics(1000, 250).gdi_ascent(24), Some(21));
+    for size in 6..=64 {
+        let added = (round_px(1.2 * px(size)) - size).max(0);
+        let expected = round_px(0.9 * px(size)) - added / 2;
+        assert_eq!(ascent(&tall, size), expected, "size {size}");
     }
 }
 

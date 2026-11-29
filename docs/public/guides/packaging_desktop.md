@@ -198,7 +198,7 @@ wolf-desktop path/to/MyGame.rar
   - **Linux:** `$XDG_DATA_HOME/easywolf/saves/<slug>` (or `~/.local/share/easywolf/saves/<slug>`)
   - **Windows:** `%LOCALAPPDATA%\easywolf\saves\<slug>`
   - **macOS:** `~/Library/Application Support/easywolf/saves/<slug>`
-- **Game Folder of an Archive Game:** When the game folder itself holds `Data.wolf` (or `BasicData.wolf`) beside `Game.exe`, that folder is the game folder: its `Save/` folder, text files and bundled `*.ttf`/`*.otf`/`*.ttc` fonts are used where they are, not those of its parent folder.
+- **Game Folder of an Archive Game:** When the game folder itself holds `Data.wolf` (or `BasicData.wolf`) beside `Game.exe`, that folder is the game folder: its `Save/` folder, text files and bundled `*.ttf`/`*.otf`/`*.ttc` fonts are used where they are, not those of its parent folder. A folder named `Data` (any letter case) is never taken for the game folder, even when it holds only split archives (`Data/BasicData.wolf`, `Data/MapData.wolf`) and no loose `BasicData/`: the folder around it is the game folder, so the fonts beside `Game.exe` are found.
 
 ### The Console Shelf Launcher
 

@@ -444,6 +444,8 @@ impl EngineHost {
             self.panorama_texture = None;
         }
         self.sync_metrics_base_font_size();
+        // The restored panorama is the one variable 66 names: not a script's change to apply.
+        self.panorama_number = self.system_var(SYSTEM_PANORAMA_NUMBER);
     }
 }
 

@@ -3976,6 +3976,74 @@ fn the_screen_scroll_is_clamped_to_the_map() {
     assert_eq!(camera_after((false, false), (0, -80), (20, 15)).1, -80);
 }
 
+/// Command 281 moves the camera that command 124 measures screen positions from at once: an
+/// instant scroll, then (a frame later) an instant return to the hero, each followed in the same
+/// frame by a read of the hero's screen Y (`screen_and_party.md`, synchronous camera refresh).
+#[test]
+fn an_instant_scroll_or_return_moves_the_screen_positions_read_in_the_same_frame() {
+    let (mut runner, big, tileset) = big_map_runner();
+    let world = MapCollision::new(&big, &tileset);
+    let hero_screen_y = |dest: i32| command(124, &[2_000_000 + dest, 0x1000, -2, 7]);
+    let events = [test_event(
+        11,
+        2,
+        2,
+        TRIGGER_AUTORUN,
+        vec![
+            // Up 14 tiles, instant, "(Wait)": the map's top edge stops it 128 px up.
+            command(281, &[0x180, 0, -14]),
+            hero_screen_y(0),
+            command(180, &[1]),
+            // Back to the hero, instant.
+            command(281, &[0x181]),
+            hero_screen_y(1),
+            command(123, &[0]),
+        ],
+    )];
+    runner.reset_actors(&events);
+    // The hero's tile (20, 15) is drawn at y 240: centered, the camera's top is at 128.
+    let mut player = Player::new(20, 15);
+    for _ in 0..4 {
+        runner.tick(&mut player, &held(None, false), &events, &world);
+    }
+    let scope = trigger_scope(runner.map_id);
+    let v = |n: i32| runner.world.variables.get_int(scope, 2_000_000 + n);
+    // Scrolled to the map's top: 240 - 0 + 16.
+    assert_eq!(
+        v(0),
+        256,
+        "the scrolled camera, not the one the frame started with"
+    );
+    // Returned: 240 - 128 + 16.
+    assert_eq!(v(1), 128, "the returned camera, not the scrolled one");
+}
+
+/// A camera write (system variable 105) moves the camera command 124 reads in the same frame.
+#[test]
+fn a_camera_write_moves_the_screen_positions_read_in_the_same_frame() {
+    let (mut runner, big, tileset) = big_map_runner();
+    let world = MapCollision::new(&big, &tileset);
+    let events = [test_event(
+        11,
+        2,
+        2,
+        TRIGGER_AUTORUN,
+        vec![
+            command(121, &[9_000_105, 40, 0, 0]),
+            command(124, &[2_000_000, 0x1000, -2, 7]),
+            command(123, &[0]),
+        ],
+    )];
+    runner.reset_actors(&events);
+    let mut player = Player::new(20, 15);
+    for _ in 0..2 {
+        runner.tick(&mut player, &held(None, false), &events, &world);
+    }
+    let scope = trigger_scope(runner.map_id);
+    // 240 - 40 + 16.
+    assert_eq!(runner.world.variables.get_int(scope, 2_000_000), 216);
+}
+
 /// On a looping map the runner's camera (system variables 104 / 105) follows the hero past the
 /// map's edge on each looping axis, zoomed in or not, while the other axis keeps its clamp.
 #[test]

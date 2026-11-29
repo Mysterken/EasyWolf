@@ -5035,6 +5035,7 @@ fn a_loaded_game_whose_map_is_still_downloading_waits_for_it() {
         7,
         HalfPoint::of_tile(3, 4),
         FollowUp::LoadedGame {
+            panorama: None,
             events: Vec::new(),
             tiles: None,
             direction: 4,
@@ -5069,6 +5070,7 @@ fn a_loaded_game_given_up_on_still_faces_where_it_was_saved() {
         7,
         HalfPoint::of_tile(3, 4),
         FollowUp::LoadedGame {
+            panorama: None,
             events: Vec::new(),
             tiles: None,
             direction: 6,
@@ -5092,6 +5094,7 @@ fn a_loaded_game_gives_the_hero_the_opacity_it_was_saved_with() {
         7,
         HalfPoint::of_tile(3, 4),
         FollowUp::LoadedGame {
+            panorama: None,
             events: Vec::new(),
             tiles: None,
             direction: 2,
@@ -5109,6 +5112,7 @@ fn a_loaded_game_gives_the_hero_the_opacity_it_was_saved_with() {
             7,
             HalfPoint::of_tile(3, 4),
             FollowUp::LoadedGame {
+                panorama: None,
                 events: Vec::new(),
                 tiles: None,
                 direction: 2,
@@ -5148,6 +5152,7 @@ fn a_loaded_game_clears_the_effects_a_title_map_left_on_the_hero() {
         7,
         HalfPoint::of_tile(3, 4),
         FollowUp::LoadedGame {
+            panorama: None,
             events: Vec::new(),
             tiles: None,
             direction: 2,
@@ -5180,6 +5185,7 @@ fn a_load_of_the_map_already_shown_gives_its_events_back_their_pages() {
     }
     host.finish_transfer(
         FollowUp::LoadedGame {
+            panorama: None,
             events: Vec::new(),
             tiles: None,
             direction: 2,
@@ -5200,6 +5206,7 @@ fn a_loaded_game_waiting_for_its_map_gives_the_hero_her_opacity_when_it_arrives(
         7,
         HalfPoint::of_tile(3, 4),
         FollowUp::LoadedGame {
+            panorama: None,
             events: Vec::new(),
             tiles: None,
             direction: 2,
@@ -5226,6 +5233,7 @@ fn a_loaded_game_whose_map_the_archive_lacks_is_skipped_at_once() {
         40,
         HalfPoint::of_tile(3, 4),
         FollowUp::LoadedGame {
+            panorama: None,
             events: Vec::new(),
             tiles: None,
             direction: 8,
@@ -6045,4 +6053,219 @@ fn a_tap_before_a_transfer_or_a_title_return_is_no_half_of_a_double_tap() {
         assert!(host.start_tap_to_walk((x + 3, y)));
         assert!(!feeds_sub(&mut host));
     }
+}
+
+/// A game with maps 1 to 3 and the panorama list `Fog/a.png`, `Fog/b.png`: map 1 shows row 0,
+/// map 2 keeps the current panorama (-2), and map 3 names row 9, which the list does not have.
+fn host_with_panorama_maps() -> EngineHost {
+    use wolf_parsers::{DbDataEntry, DbFieldSchema, DbType, DbValueIndex, WolfDatabase};
+    let field = |name: &str, value_index| DbFieldSchema {
+        name: WolfString::new(name),
+        field_type: 0,
+        unknown1: WolfString::default(),
+        string_args: Vec::new(),
+        int_args: Vec::new(),
+        default_value: 0,
+        value_index,
+    };
+    let row = |int_values: Vec<i32>, strings: &[&str]| DbDataEntry {
+        name: WolfString::default(),
+        int_values,
+        string_values: strings.iter().map(|s| WolfString::new(*s)).collect(),
+    };
+    let db_type = |name: &str, fields, data| DbType {
+        name: WolfString::new(name),
+        description: WolfString::default(),
+        fields,
+        data,
+        name_source: 0,
+        index_infos: Vec::new(),
+    };
+    let blank = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../wolf-parsers/tests/fixtures/blank_project/Data/MapData/SampleMap.mps"),
+    )
+    .unwrap();
+    let mut files = MemoryFiles::new();
+    files.insert("Fog/a.png", RED_PNG.to_vec());
+    files.insert("Fog/b.png", RED_PNG.to_vec());
+    for map in 1..=3 {
+        files.insert(&format!("MapData/Map{map:03}.mps"), blank.clone());
+    }
+    let mut game = AssetLoader::load_from(None);
+    game.files = Some(Arc::new(files));
+    let mut host = EngineHost::new(game);
+    let map_row = |panorama: i32| row(vec![0, 0, 0, panorama, 0], &["", "", ""]);
+    let mut types: Vec<_> = (0..=wolf_core::PANORAMA_IMAGE_TYPE)
+        .map(|n| db_type(&format!("Type {n}"), Vec::new(), Vec::new()))
+        .collect();
+    types[0] = db_type(
+        "Map Settings",
+        vec![
+            field("Map Filename", DbValueIndex::String(0)),
+            field("BGM", DbValueIndex::Int(0)),
+            field("BGS", DbValueIndex::Int(1)),
+            field("Loop", DbValueIndex::Int(2)),
+            field("Panorama Number", DbValueIndex::Int(3)),
+            field("BGM File", DbValueIndex::String(1)),
+            field("Unused", DbValueIndex::Int(4)),
+            field("Panorama File", DbValueIndex::String(2)),
+        ],
+        vec![map_row(-1), map_row(0), map_row(-2), map_row(9)],
+    );
+    types[wolf_core::PANORAMA_IMAGE_TYPE] = db_type(
+        "Panorama",
+        vec![
+            field("File", DbValueIndex::String(0)),
+            field("Speed X", DbValueIndex::Int(0)),
+            field("Speed Y", DbValueIndex::Int(1)),
+            field("Scroll", DbValueIndex::Int(2)),
+        ],
+        vec![
+            row(vec![0, 0, 1], &["Fog/a.png"]),
+            row(vec![0, 0, 1], &["Fog/b.png"]),
+        ],
+    );
+    host.events.world.databases.system = Some(
+        WolfDatabase {
+            is_utf8: true,
+            types,
+        }
+        .into(),
+    );
+    host
+}
+
+fn panorama_variable(host: &EngineHost) -> i32 {
+    host.system_var(SYSTEM_PANORAMA_NUMBER)
+}
+
+fn panorama_file(host: &EngineHost) -> Option<&str> {
+    host.panorama_spec.as_ref().map(|spec| spec.file.as_str())
+}
+
+#[test]
+fn a_transfer_writes_the_panorama_number_into_system_variable_66() {
+    let mut host = host_with_panorama_maps();
+    host.transfer_to(1, HalfPoint::of_tile(0, 0)).unwrap();
+    assert_eq!(panorama_file(&host), Some("Fog/a.png"));
+    assert_eq!(panorama_variable(&host), 0);
+    // A map that keeps the panorama leaves the variable too.
+    host.transfer_to(2, HalfPoint::of_tile(0, 0)).unwrap();
+    assert_eq!(panorama_file(&host), Some("Fog/a.png"));
+    assert_eq!(panorama_variable(&host), 0);
+    // A row the list does not have clears it: the screen behind the map is black.
+    host.transfer_to(3, HalfPoint::of_tile(0, 0)).unwrap();
+    assert_eq!(panorama_file(&host), None);
+    assert!(host.panorama_texture.is_none());
+    assert_eq!(panorama_variable(&host), PANORAMA_NONE);
+}
+
+#[test]
+fn a_loaded_game_without_a_panorama_clears_it_on_a_map_that_keeps_it() {
+    let mut host = host_with_panorama_maps();
+    host.transfer_to(1, HalfPoint::of_tile(0, 0)).unwrap();
+    assert_eq!(panorama_file(&host), Some("Fog/a.png"));
+    // The save's variables are in place when the interpreter signals the load.
+    host.events
+        .world
+        .variables
+        .system
+        .insert(SYSTEM_PANORAMA_NUMBER, PANORAMA_NONE);
+    host.handle_signal(InterpreterSignal::GameLoaded {
+        map_id: 2,
+        x: 0,
+        y: 0,
+        direction: 2,
+        events: Vec::new(),
+        tiles: None,
+        hero_opacity: None,
+        hero_move_speed: None,
+        hero_half_tile: None,
+        followers: Vec::new(),
+    });
+    assert_eq!(host.events.map_id, 2);
+    assert_eq!(panorama_file(&host), None);
+    assert!(host.panorama_texture.is_none());
+    assert_eq!(panorama_variable(&host), PANORAMA_NONE);
+}
+
+#[test]
+fn a_loaded_game_shows_the_panorama_row_its_variable_names() {
+    let mut host = host_with_panorama_maps();
+    host.transfer_to(1, HalfPoint::of_tile(0, 0)).unwrap();
+    host.events
+        .world
+        .variables
+        .system
+        .insert(SYSTEM_PANORAMA_NUMBER, 1);
+    host.handle_signal(InterpreterSignal::GameLoaded {
+        map_id: 1,
+        x: 0,
+        y: 0,
+        direction: 2,
+        events: Vec::new(),
+        tiles: None,
+        hero_opacity: None,
+        hero_move_speed: None,
+        hero_half_tile: None,
+        followers: Vec::new(),
+    });
+    // Map 1's settings pick row 0; the save's row 1 wins.
+    assert_eq!(panorama_file(&host), Some("Fog/b.png"));
+    assert_eq!(panorama_variable(&host), 1);
+}
+
+#[test]
+fn a_loaded_save_without_variable_66_keeps_the_panorama_its_map_picks() {
+    // An engine save made before variable 66 was kept holds no value for it: the loaded map's
+    // own panorama stands, not the -1 an unset variable reads.
+    let mut host = host_with_panorama_maps();
+    host.events
+        .world
+        .variables
+        .system
+        .remove(&SYSTEM_PANORAMA_NUMBER);
+    host.handle_signal(InterpreterSignal::GameLoaded {
+        map_id: 1,
+        x: 0,
+        y: 0,
+        direction: 2,
+        events: Vec::new(),
+        tiles: None,
+        hero_opacity: None,
+        hero_move_speed: None,
+        hero_half_tile: None,
+        followers: Vec::new(),
+    });
+    assert_eq!(panorama_file(&host), Some("Fog/a.png"));
+    assert_eq!(panorama_variable(&host), 0);
+}
+
+#[test]
+fn a_script_write_to_system_variable_66_switches_or_clears_the_panorama() {
+    let mut host = host_with_panorama_maps();
+    host.transfer_to(1, HalfPoint::of_tile(0, 0)).unwrap();
+    let set = |host: &mut EngineHost, number| {
+        host.events
+            .world
+            .variables
+            .system
+            .insert(SYSTEM_PANORAMA_NUMBER, number);
+    };
+    set(&mut host, 1);
+    host.step();
+    assert_eq!(panorama_file(&host), Some("Fog/b.png"));
+    assert!(host.panorama_texture.is_some());
+    set(&mut host, PANORAMA_NONE);
+    host.step();
+    assert_eq!(panorama_file(&host), None);
+    assert!(host.panorama_texture.is_none());
+    // A row the list does not have shows nothing either.
+    set(&mut host, 0);
+    host.step();
+    assert_eq!(panorama_file(&host), Some("Fog/a.png"));
+    set(&mut host, 9);
+    host.step();
+    assert_eq!(panorama_file(&host), None);
 }

@@ -36,9 +36,13 @@ use wolf_core::{
     RESET_BY_F12, RESET_BY_TITLE_COMMAND, SYSTEM_FOG_BLEND, SYSTEM_FOG_OPACITY,
     SYSTEM_RESET_HISTORY, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves, ScreenCapture, StepUnit,
     StringHost, StringServices, SystemInfo, TRIGGER_ACTION_KEY, TextInputAnswer, TextSpan,
-    UnsupportedCommand, fog_alpha, map_panorama,
+    UnsupportedCommand, fog_alpha,
 };
 use wolf_core::{ChoiceHitLayout, ChoiceHitSettings};
+use wolf_core::{
+    PANORAMA_FROM_FILENAME, PANORAMA_KEEP, PANORAMA_NONE, SYSTEM_PANORAMA_NUMBER,
+    map_panorama_pick, panorama_by_number,
+};
 use wolf_parsers::{MovementRoute, RouteCommand, WolfMap, WolfTileSet};
 use wolf_render::debug_overlay;
 use wolf_render::font_engine::DeferredGlyph;
@@ -353,6 +357,10 @@ enum FollowUp {
         hero_opacity: Option<u8>,
         hero_move_speed: Option<u8>,
         followers: Vec<wolf_core::FollowerPlace>,
+        /// The loaded system variable 66: the panorama the save shows, over the one the loaded
+        /// map's settings pick. `None` for a save that holds no value for it (an engine save
+        /// made before the variable was kept), which leaves the map's pick.
+        panorama: Option<i32>,
     },
     /// Command 174: the start map is on screen as a new game's.
     ReturnToTitle,
@@ -629,6 +637,10 @@ pub struct EngineHost {
     pub panorama_texture: Option<Texture>,
     /// The panorama's auto-scroll so far, in pixels.
     pub panorama_accum: (f32, f32),
+    /// The value of system variable 66 (panorama number) last applied: a
+    /// script's write that differs from it switches the panorama
+    /// ([`Self::update_panorama`]).
+    panorama_number: i32,
     /// The fog layer (system variables 61 to 65): its scroll state and its
     /// image, drawn over the whole map scene. Not part of a save: the
     /// variables are, and the fog loads again from variable 61.
@@ -1107,6 +1119,7 @@ impl EngineHost {
             panorama_spec: None,
             panorama_texture: None,
             panorama_accum: (0.0, 0.0),
+            panorama_number: PANORAMA_NONE,
             fog: FogLayer::new(),
             fog_texture: None,
             framebuffer: FrameBuffer::new(loaded.resolution_width, loaded.resolution_height),
@@ -1525,6 +1538,7 @@ impl EngineHost {
         #[allow(clippy::cast_possible_truncation)]
         let frame = (self.tick_count / u64::from(TICKS_PER_AUTOTILE_FRAME)) as u32;
         self.autotile_frame = frame;
+        self.update_panorama();
         if let Some(spec) = &self.panorama_spec {
             self.panorama_accum.0 += spec.speed_x as f32 / PANORAMA_SPEED_UNITS;
             self.panorama_accum.1 += spec.speed_y as f32 / PANORAMA_SPEED_UNITS;
@@ -1602,18 +1616,29 @@ impl EngineHost {
                 hero_move_speed,
                 hero_half_tile,
                 followers,
-            } => self.transfer_waiting(
-                map_id,
-                hero_half_tile.unwrap_or_else(|| HalfPoint::of_tile(x, y)),
-                FollowUp::LoadedGame {
-                    events,
-                    tiles,
-                    direction,
-                    hero_opacity,
-                    hero_move_speed,
-                    followers,
-                },
-            ),
+            } => {
+                // The save's panorama, read before the transfer writes the loaded map's.
+                let panorama = self
+                    .events
+                    .world
+                    .variables
+                    .system
+                    .get(&SYSTEM_PANORAMA_NUMBER)
+                    .copied();
+                self.transfer_waiting(
+                    map_id,
+                    hero_half_tile.unwrap_or_else(|| HalfPoint::of_tile(x, y)),
+                    FollowUp::LoadedGame {
+                        events,
+                        tiles,
+                        direction,
+                        hero_opacity,
+                        hero_move_speed,
+                        followers,
+                        panorama,
+                    },
+                );
+            }
             // Command 174: back to the title.
             InterpreterSignal::ReturnToTitle => {
                 self.return_to_title();
