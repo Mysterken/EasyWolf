@@ -21,7 +21,7 @@ to the front end (`wolf-desktop`).
 | `sign` | ECDSA P-256 signing key (generated and persisted as PKCS#8 PEM, or read from PEM), the deterministic self-signed certificate (`ecdsa-with-SHA256`), PKCS#7 `CERT.EC`. RustCrypto `p256` + `sha2`, no OpenSSL. |
 | `apk` | Template APK to standalone APK: patched manifest, `assets/Data/...`, launcher icons replaced at the template's sizes, stored entries aligned to 4 bytes (`lib/*.so` to 4096), v1 JAR signature (`MANIFEST.MF`, `CERT.SF`, `CERT.EC`) and APK Signature Scheme v2 block (`0x7109871a`, algorithm `0x0201` ECDSA with SHA-256, `APK Sig Block 42`). |
 | `web` | `game.zip` of stored entries (HTTP Range streaming), patched `manifest.webmanifest`, regenerated `icon-192.png`/`icon-512.png`, `index.html` with the game's `<title>` and `<meta name="easywolf-autoboot" content="game.zip">`. |
-| `desktop` | Windows (`Game.exe` with the game's icon, `Game.ini`, `Data/`, `.wolf`, documents), Linux (`Game`, `icon.png`, `<slug>.desktop`) and macOS (`<Title>.app/Contents/{MacOS/Game, Info.plist, Resources/...}` with `icon.icns`). |
+| `desktop` | Windows (`Game.exe` with the game's icon, `Game.ini`, `Data/`, `.wolf`, documents), Linux (`<title>-linux/` with `Game`, `icon.png`, `<slug>.desktop`, so one output folder holds both desktop releases) and macOS (`<Title>.app/Contents/{MacOS/Game, Info.plist, Resources/...}` with `icon.icns`). |
 
 ## Example
 

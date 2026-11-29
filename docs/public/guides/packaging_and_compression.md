@@ -89,13 +89,10 @@ wolf-desktop --pack
 | Platform | Output (in the `--out` folder) |
 | :--- | :--- |
 | Windows | `<game>/` with `Game.exe` (the game's icon injected into its resources), `Game.ini`, `Data/` or `.wolf` archives, documents |
-| Linux | `<game>/` with `Game`, `Game.ini`, `Data/`, `icon.png` and a `<slug>.desktop` entry |
+| Linux | `<game>-linux/` with `Game`, `Game.ini`, `Data/`, `icon.png` and a `<slug>.desktop` entry |
 | macOS | `<game>.app` |
 | Android | `<game>.apk`, signed (APK Signature Scheme v1 + v2, ECDSA P-256) |
 | Web | `<game>-web/`: the PWA shell, `game.zip` (stored entries for HTTP Range streaming) and an `index.html` that boots it |
-
-> [!WARNING]
-> The Windows and Linux builds currently share the folder name `<game>`, and each build replaces an earlier folder of its name, so a run with both keeps only the Linux build. Package them into different `--out` folders until this is fixed.
 
 `--targets` takes `windows`, `linux`, `macos`, `android`, `web` or `all`. `GAME` is the game folder, its `Data/` folder, or a `.zip`, `.7z` or `.rar` archive (unpacked to a temporary folder for the run and removed after). The other options:
 

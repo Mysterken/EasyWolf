@@ -101,13 +101,10 @@ Each platform gets its own build in the output folder:
 | Platform | What you get | How players use it |
 | :--- | :--- | :--- |
 | **Windows** | A folder named after your game, holding `Game.exe` (with your game's icon), `Game.ini`, `Data/` (or the `.wolf` archives) and your readme files | Zip the folder and share it. Players unzip it and double-click `Game.exe`, just like the original release. |
-| **Linux** | A folder named after your game, holding `Game`, `Game.ini`, `Data/`, `icon.png` and a `.desktop` launcher | Share it as a `.tar.gz` or `.zip`. Players run `Game`. On a Steam Deck it can be added to Steam from Desktop Mode. |
+| **Linux** | A folder named `<your game>-linux`, holding `Game`, `Game.ini`, `Data/`, `icon.png` and a `.desktop` launcher | Share it as a `.tar.gz` or `.zip`. Players run `Game`. On a Steam Deck it can be added to Steam from Desktop Mode. |
 | **macOS** | `<your game>.app` | Zip the `.app` and share it. Players unzip it and open it. |
 | **Android** | `<your game>.apk` | Share the file. Players open it on their phone and allow installs from that source. It installs as its own app with your title and icon, starts straight into the game, and stays in landscape. |
 | **Web** | A folder named `<your game>-web` | Upload the **contents** of the folder to any static host (itch.io as an HTML5 game, GitHub Pages, Netlify...). Opening `index.html` starts the game. The game sits in `game.zip`, which the page streams piece by piece, so the host must allow byte-range requests (most do). |
-
-> [!WARNING]
-> In the current version, the Windows and Linux builds use the **same folder name**, so packaging both in one run leaves only the Linux build. Until this is fixed, package Windows and Linux into different output folders, in two runs.
 
 > [!TIP]
 > Want smaller downloads? The command line can recompress your PNG images without changing a pixel (`--compress lossless`). See [Packaging from the Command Line](#packaging-from-the-command-line).

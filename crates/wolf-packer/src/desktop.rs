@@ -162,7 +162,8 @@ pub fn desktop_entry(title: &str) -> String {
 }
 
 /// The Linux release: `Game`, `icon.png`, `<slug>.desktop` beside the game's files, in
-/// `<out_dir>/<title>/`. Returns that folder.
+/// `<out_dir>/<title>-linux/`, so that it never replaces the Windows release (`<out_dir>/<title>/`)
+/// of the same run. Returns that folder.
 ///
 /// # Errors
 /// I/O errors.
@@ -181,7 +182,7 @@ pub fn assemble_linux_with_compress(
     profile: CompressProfile,
 ) -> Result<PathBuf> {
     let name = game.safe_name();
-    let release = prepare_output(out_dir, &name, game)?;
+    let release = prepare_output(out_dir, &format!("{name}-linux"), game)?;
     write_executable(&release.join("Game"), template_binary)?;
     copy_game_files(game, &release)?;
     compress_copied(&release, profile)?;
@@ -425,6 +426,22 @@ mod tests {
     }
 
     #[test]
+    fn windows_and_linux_releases_share_an_output_folder_without_replacing_each_other() {
+        let (dir, game) = game(true);
+        let out = dir.path().join("out");
+        let windows = assemble_windows(&game, &minimal_pe(false), &out).unwrap();
+        let linux = assemble_linux(&game, b"\x7fELFbinary", &out).unwrap();
+        assert_ne!(windows, linux);
+        assert_eq!(windows.file_name().unwrap(), "My Game Part 2");
+        assert_eq!(linux.file_name().unwrap(), "My Game Part 2-linux");
+        assert!(
+            windows.join("Game.exe").is_file(),
+            "the Windows build survives"
+        );
+        assert!(linux.join("Game").is_file());
+    }
+
+    #[test]
     fn linux_release_layout() {
         let (dir, game) = game(true);
         let release = assemble_linux(&game, b"\x7fELFbinary", &dir.path().join("out")).unwrap();
@@ -566,12 +583,13 @@ mod tests {
         let (dir, game) = game(true);
         assert!(assemble_linux(&game, b"x", &game.root).is_err());
         assert!(assemble_linux(&game, b"x", &game.root.join("Data")).is_err());
-        // A game whose release name is its own folder's name must not replace itself.
+        // A game whose release name is its own folder's name must not replace itself (the
+        // Windows release is the one named exactly after the game).
         let plain = dir.path().join("plain");
         fs::create_dir_all(&plain).unwrap();
         fs::write(plain.join("Data.wolf"), b"x").unwrap();
         let plain_game = Game::discover(&plain).unwrap();
-        assert!(assemble_linux(&plain_game, b"x", dir.path()).is_err());
+        assert!(assemble_windows(&plain_game, &minimal_pe(false), dir.path()).is_err());
         assert!(plain.join("Data.wolf").exists());
         assert!(game.root.join("Game.ini").exists(), "the game is untouched");
 
