@@ -656,6 +656,38 @@ setup-commit-template:
 clean:
     cargo clean
 
+# target/ only grows: Cargo keeps a build of each crate for every configuration it compiled it with
+# (features, profile, target, flags, compiler version) and never deletes one, so a toolchain update or
+# a dependency bump leaves a full old copy behind. This prints the size and, past LIMIT GB, warns with
+# the largest folders and how to reclaim them. It never fails the caller (the pre-push hook runs it).
+# LIMIT defaults to EASYWOLF_TARGET_WARN_GB, else 80.
+[group('maintenance')]
+[doc('Print the size of target/ and warn when it passes LIMIT GB')]
+target-size LIMIT=env_var_or_default("EASYWOLF_TARGET_WARN_GB", "80"):
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir="${CARGO_TARGET_DIR:-target}"
+    limit="{{LIMIT}}"
+    if ! [[ "$limit" =~ ^[0-9]+$ ]]; then
+        echo "target-size: LIMIT is a whole number of GB, not '$limit'" >&2
+        exit 2
+    fi
+    if [ ! -d "$dir" ]; then
+        echo "target-size: no $dir/ yet"
+        exit 0
+    fi
+    # du -k is portable (GNU and BSD); 1 GB = 1048576 KiB.
+    gb=$(( $(du -sk "$dir" | cut -f1) / 1048576 ))
+    if [ "$gb" -le "$limit" ]; then
+        echo "target-size: $dir/ is $gb GB (warning past $limit GB)"
+        exit 0
+    fi
+    echo "WARNING [target-size]: $dir/ is $gb GB, past the $limit GB limit. Largest folders (GB):" >&2
+    du -sk "$dir"/*/ 2>/dev/null | sort -rn | head -n 5 \
+        | awk '{ printf "  %5.1f  %s\n", $1 / 1048576, $2 }' >&2
+    echo "Reclaim it with 'just clean' (the next build is cold; sccache brings back most dependencies)," >&2
+    echo "or drop one tree: 'cargo clean --release', 'cargo clean --target wasm32-unknown-unknown'." >&2
+
 # --- help ---------------------------------------------------------------------------------------
 
 # Prints the usage, the one-line description and the comment block written above the recipe (in this
