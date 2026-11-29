@@ -72,6 +72,10 @@ fn weight_tables() -> Vec<[u16; HUFFMAN_LEAVES]> {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "minutes under Miri; safe-code differential test, fuzzed by fuzz-parsers"
+)]
 fn the_compact_tree_is_the_first_build_node_for_node() {
     for weights in weight_tables() {
         let tree = build_huffman_tree(&weights);
@@ -123,6 +127,10 @@ fn walk(tree: &HuffmanTree, bits: &mut LsbBitReader) -> Result<u8, WolfArchiveEr
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "minutes under Miri; safe-code differential test, fuzzed by fuzz-parsers"
+)]
 fn the_table_decoder_reads_what_the_tree_walk_reads() {
     let mut rng = Rng(0x0BAD_F00D);
     for weights in weight_tables() {
@@ -256,6 +264,10 @@ fn lz_stream(rng: &mut Rng) -> Vec<u8> {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "minutes under Miri; safe-code differential test, fuzzed by fuzz-parsers"
+)]
 fn the_lz_runs_copy_what_the_byte_copy_copies() {
     let mut rng = Rng(0xC0FF_EE11);
     for _ in 0..50 {
@@ -277,4 +289,87 @@ fn the_lz_runs_copy_what_the_byte_copy_copies() {
         lz_decode(&before),
         Err(WolfArchiveError::InvalidBackreference)
     ));
+}
+
+/// Appends the low `n` bits of `value`, most significant first.
+fn push_msb(bits: &mut Vec<bool>, value: u64, n: u8) {
+    bits.extend((0..n).rev().map(|i| value >> i & 1 == 1));
+}
+
+/// A whole Huffman stream for `message` under `weights`: the MSB header (sizes, then each
+/// weight as a signed delta from the one before, in the narrowest even width that holds it)
+/// padded to a byte, then the LSB-first payload.
+fn huffman_stream(message: &[u8], weights: &[u16; HUFFMAN_LEAVES]) -> Vec<u8> {
+    let mut header = Vec::new();
+    push_msb(&mut header, 31, 6);
+    push_msb(&mut header, message.len() as u64, 32);
+    push_msb(&mut header, 15, 6);
+    push_msb(&mut header, 0, 16);
+    let mut previous = 0u16;
+    for (i, &weight) in weights.iter().enumerate() {
+        let (minus, delta) = if i > 0 && weight < previous {
+            (true, previous - weight)
+        } else if i > 0 {
+            (false, weight - previous)
+        } else {
+            (false, weight)
+        };
+        let width = (16 - delta.leading_zeros() as u8).max(1).div_ceil(2) * 2;
+        push_msb(&mut header, u64::from(width / 2 - 1), 3);
+        header.push(minus);
+        push_msb(&mut header, u64::from(delta), width);
+        previous = weight;
+    }
+    let mut stream = vec![0u8; header.len().div_ceil(8)];
+    for (i, &bit) in header.iter().enumerate() {
+        if bit {
+            stream[i / 8] |= 0x80 >> (i % 8);
+        }
+    }
+    let codes = codes(&build_huffman_tree(weights));
+    let bits: Vec<bool> = message
+        .iter()
+        .flat_map(|&b| codes[usize::from(b)].clone())
+        .collect();
+    stream.extend(pack(&bits));
+    stream
+}
+
+#[test]
+fn a_huffman_stream_decodes_to_its_message() {
+    let mut rng = Rng(0x5EED_1234);
+    let mut weights = [0u16; HUFFMAN_LEAVES];
+    for w in &mut weights {
+        *w = (rng.next() % 3000) as u16 + 1;
+    }
+    let message: Vec<u8> = (0..500).map(|_| (rng.next() % 256) as u8).collect();
+    let stream = huffman_stream(&message, &weights);
+    assert_eq!(huffman_decode(&stream).expect("decodes"), message);
+    // An empty message is a header alone.
+    assert_eq!(huffman_decode(&huffman_stream(&[], &weights)).unwrap(), b"");
+    // A header cut short, a size the payload cannot hold, a payload cut short.
+    assert!(matches!(
+        huffman_decode(&stream[..40]),
+        Err(WolfArchiveError::InvalidHuffmanStream("header truncated"))
+    ));
+    let header_len = huffman_stream(&[], &weights).len();
+    let mut oversized = stream[..header_len].to_vec();
+    oversized[1] = 0xFF;
+    assert!(matches!(
+        huffman_decode(&oversized),
+        Err(WolfArchiveError::InvalidHuffmanStream(
+            "declared size exceeds the payload"
+        ))
+    ));
+    assert!(huffman_decode(&stream[..stream.len() - 30]).is_err());
+}
+
+#[test]
+fn the_msb_reader_refuses_a_field_too_wide_for_its_type() {
+    let mut reader = MsbBitReader::new(&[0xFF, 0xFF]);
+    assert!(matches!(
+        reader.read_field::<u8>(9),
+        Err(WolfArchiveError::InvalidHuffmanStream("field too wide"))
+    ));
+    assert_eq!(reader.bytes_consumed(), 2);
 }

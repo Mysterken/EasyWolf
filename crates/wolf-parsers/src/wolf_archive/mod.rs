@@ -58,6 +58,8 @@ use crate::byte_source::ByteSource;
 use crate::protection;
 
 #[cfg(test)]
+mod aes_ctr_tests;
+#[cfg(test)]
 mod codec_tests;
 #[cfg(feature = "default-framing")]
 mod framing_defaults;
