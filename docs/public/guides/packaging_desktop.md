@@ -19,7 +19,7 @@ Learn how to package an EasyWolf game into a standalone, portable release for Wi
 
 ## Plug-and-Play Packaging (`wolf-desktop --pack`)
 
-You need no Rust, Python, Android SDK or `llvm-rc`: `wolf-desktop` repacks the released EasyWolf runtimes itself, in pure Rust. Windows gets `Game.exe` with the game's own icon injected into its resources, Linux a `Game` binary with `icon.png` and a `.desktop` entry, macOS a `<Title>.app` bundle, each beside the game's `Data/`, `.wolf` archives, `Game.ini` and documents.
+You need no Rust, Python, Android SDK or `llvm-rc`: `wolf-desktop` repacks the released EasyWolf runtimes itself, in pure Rust. Windows gets `Game.exe` with the game's own icon injected into its resources, Linux a `Game` binary with `icon.png` and a `.desktop` entry (in `<game>-linux/`, so it never replaces the Windows build `<game>/` of the same run), macOS a `<Title>.app` bundle, each beside the game's `Data/`, `.wolf` archives, `Game.ini` and documents.
 
 ```bash
 # Build the Windows and macOS versions, headless
@@ -48,9 +48,6 @@ wolf-desktop --pack path/to/MyGame
 | `--android-key PEM` | Sign the APK with your own ECDSA P-256 PEM key instead of the automatic creator key (see [Keep Your Android Signing Key](../tutorials/package_your_game.md#keep-your-android-signing-key)). |
 | `--compress none\|lossless\|balanced\|lossy` | Recompresses the assets of every target (default `none`: files as they are). `lossless` rewrites `Data/` PNGs smaller without changing a pixel, `balanced` adds a lossless audio remux through `ffmpeg` (Windows, Linux and macOS builds; skipped when `ffmpeg` is not on the `PATH`), `lossy` also reduces PNGs outside `MapChip/` and `TileSet/` to 256 colors. See [Packaging & Compression](packaging_and_compression.html). Environment: `EASYWOLF_PACK_COMPRESS`. |
 | `--arch x86_64\|x86\|arm64` | The processor of the Windows (all three) and Linux (`x86_64`, `arm64`) runtimes; default `x86_64`. A Linux build for `x86` fails with a message (there is no 32-bit Linux runtime) while the other targets are still built. macOS, Android and Web use one file for all. Environment: `EASYWOLF_PACK_ARCH`. |
-
-> [!WARNING]
-> The Windows and Linux builds both go to `<out>/<game>`, and each build first removes an earlier folder of its name, so `--targets windows,linux` (or `all`) keeps only the Linux build. Package them into different `--out` folders until this is fixed.
 
 The templates are the files of the GitHub release (`easywolf-windows-x86_64.exe`, `easywolf-windows-x86.exe`, `easywolf-windows-arm64.exe`, `easywolf-linux-x86_64`, `easywolf-linux-arm64`, `easywolf-macos-universal.zip`, `easywolf-android.apk`, `easywolf-web.zip`). Each is downloaded once, verified against the release's `SHA256SUMS.txt` before it is kept, and cached in `$XDG_CACHE_HOME/easywolf/templates/<tag>/` (`~/.cache/easywolf/templates/<tag>/`), `%LOCALAPPDATA%\easywolf\templates\<tag>\` or `~/Library/Caches/easywolf/templates/<tag>/`. Later runs read the cache with no network request.
 
@@ -144,7 +141,7 @@ just package-desktop-linux GAME=path/to/MyGame COMPRESS=balanced
 # Or directly with Python:
 python3 tools/package_desktop.py --game path/to/MyGame --platform linux --compress balanced</code></pre>
     <p><strong>Distribution Directory Layout:</strong></p>
-    <pre><code class="language-text">&lt;out&gt;/MyGame/
+    <pre><code class="language-text">&lt;out&gt;/MyGame-linux/   # dist/desktop/MyGame/ from tools/package_desktop.py
 ├── Game               # Native x86_64 ELF binary (executable permissions 0755)
 ├── Game.ini           # Configuration defaults
 ├── Data/              # Game assets or .wolf packages
