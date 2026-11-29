@@ -28,6 +28,9 @@ pub(crate) enum Setting {
     KeyCancel,
     /// The keyboard key bound to Sub (system variable 54).
     KeySub,
+    /// Which face button of a gamepad confirms: the bottom one (A), or the right one (B) when
+    /// confirm and cancel are swapped.
+    GamepadConfirm,
     TapAssist,
     TapToWalk,
     /// When a tap walk runs.
@@ -137,12 +140,12 @@ pub(super) fn cycle_soundfont(
 
 /// The keys a Confirm / Cancel / Sub row cycles through, as `100 + DIK_*` codes: Z, X, C, A, S,
 /// D, Q, W, E, R, F, V, Space, Enter, Left Shift, Left Ctrl and Esc.
-pub(super) const KEY_CHOICES: [u32; 17] = [
+pub(crate) const KEY_CHOICES: [u32; 17] = [
     144, 145, 146, 130, 131, 132, 116, 117, 118, 119, 133, 147, 157, 128, 142, 129, 101,
 ];
 
 /// The name of the key bound as `code` (`100 + DIK_*`); `""` for a code naming no key.
-pub(super) fn key_name(code: u32) -> &'static str {
+pub(crate) fn key_name(code: u32) -> &'static str {
     u8::try_from(code.saturating_sub(100)).map_or("", wolf_core::dik_name)
 }
 
@@ -195,6 +198,7 @@ impl Setting {
             | Self::KeyConfirm
             | Self::KeyCancel
             | Self::KeySub
+            | Self::GamepadConfirm
             | Self::TapDash
             | Self::SoundFont => Kind::Choice,
             Self::PadOpacity
@@ -221,6 +225,7 @@ impl Setting {
             Self::KeyConfirm => "Confirm Key",
             Self::KeyCancel => "Cancel Key",
             Self::KeySub => "Sub Key",
+            Self::GamepadConfirm => "Confirm Button",
             Self::TapAssist => "Tap Assist",
             Self::TapToWalk => "Tap to Walk",
             Self::TapDash => "Tap-to-Walk Dash",
@@ -483,6 +488,9 @@ impl Setting {
             Self::KeyConfirm | Self::KeyCancel | Self::KeySub => {
                 self.cycle_key(settings, forward);
             }
+            Self::GamepadConfirm => {
+                settings.pad_confirm_cancel_swap = !settings.pad_confirm_cancel_swap;
+            }
             _ => {}
         }
     }
@@ -490,17 +498,38 @@ impl Setting {
     /// Binds the next (or previous) of [`KEY_CHOICES`] to this key row. A key one of the other two
     /// rows holds is swapped: that row takes this row's previous key, so the three stay distinct.
     pub(super) fn cycle_key(self, settings: &mut PlayerSettings, forward: bool) {
-        let [confirm, cancel, sub] = [settings.key_confirm, settings.key_cancel, settings.key_sub];
-        let mut slots = [confirm, cancel, sub];
-        let own = match self {
-            Self::KeyConfirm => 0,
-            Self::KeyCancel => 1,
-            _ => 2,
+        if let Some(previous) = self.key_slot(settings) {
+            self.set_key(settings, cycle_key_choice(previous, forward));
+        }
+    }
+
+    /// The place of a key row among Confirm, Cancel and Sub; `None` for any other row.
+    fn key_place(self) -> Option<usize> {
+        match self {
+            Self::KeyConfirm => Some(0),
+            Self::KeyCancel => Some(1),
+            Self::KeySub => Some(2),
+            _ => None,
+        }
+    }
+
+    /// The key (`100 + DIK_*`) a key row binds; `None` for any other row.
+    fn key_slot(self, settings: &PlayerSettings) -> Option<u32> {
+        let slots = [settings.key_confirm, settings.key_cancel, settings.key_sub];
+        self.key_place().and_then(|own| slots.get(own).copied())
+    }
+
+    /// Binds `next` (`100 + DIK_*`) to this key row. A key one of the other two rows holds is
+    /// swapped: that row takes this row's previous key, so the three stay distinct. Any other row
+    /// is left alone.
+    pub(crate) fn set_key(self, settings: &mut PlayerSettings, next: u32) {
+        let mut slots = [settings.key_confirm, settings.key_cancel, settings.key_sub];
+        let Some(own) = self.key_place() else {
+            return;
         };
         let Some(previous) = slots.get(own).copied() else {
             return;
         };
-        let next = cycle_key_choice(previous, forward);
         for (index, slot) in slots.iter_mut().enumerate() {
             if index == own {
                 *slot = next;
@@ -524,6 +553,9 @@ impl Setting {
             Self::KeyConfirm => settings.key_confirm = defaults.key_confirm,
             Self::KeyCancel => settings.key_cancel = defaults.key_cancel,
             Self::KeySub => settings.key_sub = defaults.key_sub,
+            Self::GamepadConfirm => {
+                settings.pad_confirm_cancel_swap = defaults.pad_confirm_cancel_swap;
+            }
             Self::TapAssist => settings.tap_assist = defaults.tap_assist,
             Self::TapToWalk => settings.tap_to_walk = defaults.tap_to_walk,
             Self::TapDash => settings.tap_dash_mode = defaults.tap_dash_mode,
@@ -603,6 +635,8 @@ impl Setting {
             Self::KeyConfirm => key_name(settings.key_confirm),
             Self::KeyCancel => key_name(settings.key_cancel),
             Self::KeySub => key_name(settings.key_sub),
+            Self::GamepadConfirm if settings.pad_confirm_cancel_swap => "Right (B)",
+            Self::GamepadConfirm => "Bottom (A)",
             _ => "",
         };
         text.to_owned()

@@ -25,7 +25,7 @@ mod card;
 
 use card::{DRAWER_MAX_WIDTH, DRAWER_SHARE, DrawerSlide};
 
-use crate::settings_overlay::{Setting, SettingsTab};
+use crate::settings_overlay::{KEY_CHOICES, Setting, SettingsTab, key_name};
 use crate::slint_platform;
 use crate::slint_ui::{Pal, SettingsModal, SliderTrack};
 use wolf_host::settings::{
@@ -341,6 +341,10 @@ struct Values {
     fast_forward: f32,
     fast_forward_latch: bool,
     gamepad_layout: i32,
+    /// The places in the key list ([`key_codes`]) of the keys Confirm, Cancel and Sub bind.
+    key_confirm: i32,
+    key_cancel: i32,
+    key_sub: i32,
     show_collision: bool,
     show_event_ids: bool,
     auto_check_updates: bool,
@@ -455,6 +459,32 @@ fn soundfont_names(settings: &PlayerSettings, soundfonts: &[String]) -> Vec<Stri
     names
 }
 
+/// The keys the Confirm, Cancel and Sub steppers offer, as `100 + DIK_*` codes: [`KEY_CHOICES`],
+/// then each key `settings` binds that the list lacks (a game rebound it), so the binding shows
+/// and an edit of another setting leaves it alone.
+fn key_codes(settings: &PlayerSettings) -> Vec<u32> {
+    let mut codes = KEY_CHOICES.to_vec();
+    for code in [settings.key_confirm, settings.key_cancel, settings.key_sub] {
+        if !codes.contains(&code) {
+            codes.push(code);
+        }
+    }
+    codes
+}
+
+/// Hands the component the names of the keys of `codes`, in order. A code naming no key reads as
+/// its number.
+fn set_key_model(ui: &SettingsModal, codes: &[u32]) {
+    let model: Vec<SharedString> = codes
+        .iter()
+        .map(|&code| match key_name(code) {
+            "" => SharedString::from(format!("Key {code}")),
+            name => SharedString::from(name),
+        })
+        .collect();
+    ui.set_key_names(ModelRc::new(VecModel::from(model)));
+}
+
 /// Hands the component the names of the `SoundFont` chips.
 fn set_soundfont_model(ui: &SettingsModal, names: &[String]) {
     let model: Vec<SharedString> = names.iter().map(SharedString::from).collect();
@@ -465,6 +495,7 @@ impl Values {
     fn of_settings(
         settings: &PlayerSettings,
         names: &[String],
+        keys: &[u32],
         tab: SettingsTab,
         focused_row: Option<usize>,
     ) -> Self {
@@ -507,6 +538,9 @@ impl Values {
             fast_forward: slider(Setting::FastForward),
             fast_forward_latch: settings.fast_forward_latch,
             gamepad_layout: gamepad_layout(settings.pad_confirm_cancel_swap),
+            key_confirm: place(&settings.key_confirm, keys),
+            key_cancel: place(&settings.key_cancel, keys),
+            key_sub: place(&settings.key_sub, keys),
             show_collision: settings.show_collision,
             show_event_ids: settings.show_event_ids,
             auto_check_updates: settings.auto_check_updates,
@@ -548,6 +582,9 @@ impl Values {
             fast_forward: ui.get_fast_forward(),
             fast_forward_latch: ui.get_fast_forward_latch(),
             gamepad_layout: ui.get_gamepad_layout(),
+            key_confirm: ui.get_key_confirm_index(),
+            key_cancel: ui.get_key_cancel_index(),
+            key_sub: ui.get_key_sub_index(),
             show_collision: ui.get_show_collision(),
             show_event_ids: ui.get_show_event_ids(),
             auto_check_updates: ui.get_auto_check_updates(),
@@ -601,6 +638,9 @@ impl Values {
         put!(fast_forward, set_fast_forward);
         put!(fast_forward_latch, set_fast_forward_latch);
         put!(gamepad_layout, set_gamepad_layout);
+        put!(key_confirm, set_key_confirm_index);
+        put!(key_cancel, set_key_cancel_index);
+        put!(key_sub, set_key_sub_index);
         put!(show_collision, set_show_collision);
         put!(show_event_ids, set_show_event_ids);
         put!(auto_check_updates, set_auto_check_updates);
@@ -612,7 +652,7 @@ impl Values {
         clippy::cognitive_complexity,
         reason = "a flat table: one line per settings field of the modal"
     )]
-    fn edit(&self, loaded: &Self, names: &[String], settings: &mut PlayerSettings) {
+    fn edit(&self, loaded: &Self, names: &[String], keys: &[u32], settings: &mut PlayerSettings) {
         macro_rules! flag {
             ($field:ident, $setting:expr) => {
                 if self.$field != loaded.$field
@@ -686,9 +726,31 @@ impl Values {
             // The first option has the right button confirm, which is the swapped layout.
             settings.pad_confirm_cancel_swap = self.gamepad_layout == GAMEPAD_RIGHT_CONFIRMS;
         }
+        self.edit_keys(loaded, keys, settings);
         flag!(show_collision, Setting::ShowCollision);
         flag!(show_event_ids, Setting::ShowEventIds);
         flag!(auto_check_updates, Setting::AutoCheckUpdates);
+    }
+}
+
+impl Values {
+    /// The places of the Confirm, Cancel and Sub keys in the key list.
+    fn keys(&self) -> [i32; 3] {
+        [self.key_confirm, self.key_cancel, self.key_sub]
+    }
+
+    /// Binds the key the player stepped a key row to, from the key list `keys`. A key another row
+    /// holds is swapped as on the built-in modal ([`Setting::set_key`]): that row takes the
+    /// edited row's previous key.
+    fn edit_keys(&self, loaded: &Self, keys: &[u32], settings: &mut PlayerSettings) {
+        let rows = [Setting::KeyConfirm, Setting::KeyCancel, Setting::KeySub];
+        for ((row, now), before) in rows.into_iter().zip(self.keys()).zip(loaded.keys()) {
+            if now != before
+                && let Some(code) = pick(now, keys)
+            {
+                row.set_key(settings, code);
+            }
+        }
     }
 }
 
@@ -701,6 +763,8 @@ pub struct SlintOverlay {
     shown: Values,
     /// The SoundFont names the component offers, in its order.
     names: Vec<String>,
+    /// The keys the key steppers offer, in their order ([`key_codes`]).
+    key_codes: Vec<u32>,
     /// The last frame, premultiplied; empty until the first [`Self::resize`].
     buffer: Vec<PremultipliedRgbaColor>,
     size: (u32, u32),
@@ -758,12 +822,15 @@ impl SlintOverlay {
         ui.on_use_default_games_folder_clicked(on(SlintEvent::UseDefaultGamesFolder));
         let names = soundfont_names(settings, soundfonts);
         set_soundfont_model(&ui, &names);
+        let key_codes = key_codes(settings);
+        set_key_model(&ui, &key_codes);
         let mut overlay = Self {
             shown: Values::of_ui(&ui),
             window,
             ui,
             events,
             names,
+            key_codes,
             buffer: Vec::new(),
             size: (0, 0),
             scale: 1.0,
@@ -824,7 +891,12 @@ impl SlintOverlay {
         tab: SettingsTab,
         focused_row: Option<usize>,
     ) {
-        let wanted = Values::of_settings(settings, &self.names, tab, focused_row);
+        let key_codes = key_codes(settings);
+        if key_codes != self.key_codes {
+            set_key_model(&self.ui, &key_codes);
+            self.key_codes = key_codes;
+        }
+        let wanted = Values::of_settings(settings, &self.names, &self.key_codes, tab, focused_row);
         wanted.show_in(&self.shown, &self.ui);
         self.shown = wanted;
         self.follow_theme(settings.theme_mode);
@@ -844,13 +916,16 @@ impl SlintOverlay {
     /// Carries what the player changed in the modal into `settings` and returns the tab the
     /// modal shows. A slider lands on the step nearest to where it was left; `settle` then shows
     /// the component that step. A pointer that is still held does not settle: a finger drags a
-    /// slider in moves smaller than a step, and snapping each one back would hold it still.
+    /// slider in moves smaller than a step, and snapping each one back would hold it still. An
+    /// edited key binding is shown back at once all the same, so a row it swapped shows its new
+    /// key.
     pub fn store(&mut self, settings: &mut PlayerSettings, settle: bool) -> SettingsTab {
         let now = Values::of_ui(&self.ui);
-        now.edit(&self.shown, &self.names, settings);
+        now.edit(&self.shown, &self.names, &self.key_codes, settings);
+        let keys_edited = now.keys() != self.shown.keys();
         let tab = SettingsTab::from_index(usize::try_from(now.tab).unwrap_or(0));
         self.shown = now;
-        if settle {
+        if settle || keys_edited {
             let focused_row = usize::try_from(self.shown.focused_row).ok();
             self.show(settings, tab, focused_row);
         } else {

@@ -178,12 +178,8 @@ impl SettingsOverlay {
             }
         }
         // Rows only the Slint modal shows.
-        match tab {
-            SettingsTab::Controls => {
-                settings.pad_confirm_cancel_swap = defaults.pad_confirm_cancel_swap;
-            }
-            SettingsTab::System => Setting::FastForwardLatch.reset(settings, &defaults),
-            _ => {}
+        if tab == SettingsTab::System {
+            Setting::FastForwardLatch.reset(settings, &defaults);
         }
     }
 }
