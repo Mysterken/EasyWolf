@@ -239,6 +239,9 @@ pub(super) fn restore_save(
         }
     }
     loaded.system = system;
+    // The hero shows what system variable 36 now says: the save's, or the running game's
+    // when the save holds none.
+    loaded.sync_hero_shadow_from_system();
     // The save holds none: what a write of -1 resolves to stays the host's.
     loaded.window_position_defaults = vars.window_position_defaults;
     loaded.system.insert(SYSTEM_SAVE_READ_CHECK, 1);

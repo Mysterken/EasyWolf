@@ -397,3 +397,37 @@ fn the_random_state_is_restored_verbatim() {
     // The next rolls are the same.
     assert_eq!(restored.world.random().roll(), runner.world.random().roll());
 }
+
+#[test]
+fn a_state_holding_the_hero_shadow_in_system_variable_36_alone_shows_it() {
+    use crate::system_info::SYSTEM_HERO_SHADOW;
+    // (the shadow section, system variable 36) -> the shadow restored. A shadow the
+    // state shows wins; a variable whose low byte is 0 changes nothing.
+    for (shadow, variable, restored_shadow) in [(0, 6, 6), (3, 6, 3), (0, 0x100, 0)] {
+        let (mut runner, player) = busy_runner();
+        runner.world.variables.shadows.hero = shadow;
+        runner.hero.shadow = shadow;
+        runner
+            .world
+            .variables
+            .system
+            .insert(SYSTEM_HERO_SHADOW, variable);
+        let bytes = state_of(&runner, &player);
+        let mut restored = EventRunner::new();
+        restored.world.common_events = common_events();
+        StateFile::parse(&bytes)
+            .unwrap()
+            .restore_core(
+                &mut restored,
+                &mut Player::new(0, 0),
+                &events(),
+                &mut resolver,
+            )
+            .unwrap();
+        assert_eq!(
+            (restored.world.variables.shadows.hero, restored.hero.shadow),
+            (restored_shadow, restored_shadow),
+            "section {shadow}, variable {variable}"
+        );
+    }
+}

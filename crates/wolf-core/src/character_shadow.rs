@@ -2,6 +2,9 @@
 //! The shadows of the hero and the followers: the values character variable field 5 holds
 //! (`9_180_005`, `9_180_015..=9_180_055`) and the shadow number each character shows.
 //!
+//! The hero's also lives in system variable 36 ([`crate::system_info::SYSTEM_HERO_SHADOW`]),
+//! which saves keep.
+//!
 //! A shadow number is a row of the system database's shadow graphics; [`NO_SHADOW`] draws
 //! none. A map event's shadow is its actor's ([`crate::actor::EventActor::shadow`]), not kept here.
 
@@ -55,6 +58,13 @@ pub const fn effective_follower_shadow(value: i32, hero: u8) -> u8 {
 /// The byte of `value` a shadow field stores: its low 8 bits.
 pub(crate) const fn low_byte(value: i32) -> u8 {
     value.to_le_bytes()[0]
+}
+
+/// The low 16 bits of `value`, sign-extended: what system variable 36, the hero's
+/// shadow, holds.
+pub(crate) fn low_word(value: i32) -> i32 {
+    let [low, high, ..] = value.to_le_bytes();
+    i32::from(i16::from_le_bytes([low, high]))
 }
 
 /// A shadow number as command 124 reads it: -1 for none.

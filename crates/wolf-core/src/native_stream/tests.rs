@@ -138,6 +138,7 @@ fn the_system_block_gives_the_system_variables_it_holds() {
         window[4 * n..4 * n + 4].copy_from_slice(&i32::to_le_bytes(value));
     }
     let mut message = vec![0u8; 32];
+    message[1..3].copy_from_slice(&(-2i16).to_le_bytes());
     message[3..7].copy_from_slice(&16i32.to_le_bytes());
     message[7..11].copy_from_slice(&5i32.to_le_bytes());
     message[11..13].copy_from_slice(&(-160i16).to_le_bytes());
@@ -175,6 +176,7 @@ fn the_system_block_gives_the_system_variables_it_holds() {
         (17, 3),
         (18, 4),
         (19, 5),
+        (36, -2),
     ];
     assert_eq!(values, want.into_iter().collect());
 

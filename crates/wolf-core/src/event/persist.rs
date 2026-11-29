@@ -3,9 +3,11 @@
 //! [`crate::savestate::tags`] lists them.
 
 use super::*;
+use crate::character_shadow::low_byte;
 use crate::savestate::codec::{Persist, Reader, Writer, persist_struct};
 use crate::savestate::world as world_state;
 use crate::savestate::{FrameResolver, StateError, StateFile, read_section, tags};
+use crate::system_info::SYSTEM_HERO_SHADOW;
 
 persist_struct!(KeyTracker {
     previous,
@@ -149,11 +151,23 @@ impl EventRunner {
             Some(body) => read_section(body, None, |r| r.load())?,
             None => crate::CharacterShadows::default(),
         };
+        self.reconcile_hero_shadow();
         if let Some(body) = file.section(tags::PICTURE_FILTERS) {
             let stacks = read_section(body, None, |r| r.load())?;
             self.world.pictures.restore_filter_stacks(stacks);
         }
         Ok(())
+    }
+
+    /// A state written while system variable 36 was kept apart from the hero's shadow
+    /// holds the shadow in the variable alone: the hero shows its low byte again.
+    fn reconcile_hero_shadow(&mut self) {
+        let variables = &mut self.world.variables;
+        let held = variables.system.get(&SYSTEM_HERO_SHADOW).copied();
+        if variables.hero_shadow() == 0 && held.is_some_and(|value| low_byte(value) != 0) {
+            variables.sync_hero_shadow_from_system();
+            self.hero.shadow = variables.hero_shadow();
+        }
     }
 
     fn load_characters(

@@ -10,12 +10,24 @@ impl Pictures {
         self.apply_measured(command, None);
     }
 
-    /// Runs `command` now, or queues it for its delay. `metrics` sizes the
+    /// Runs `command` now, or queues it for its delay, at the full 60 frames a
+    /// second ([`Pictures::apply_measured_by`]). `metrics` sizes the
     /// box a picture starts a free transform from.
     pub fn apply_measured(
         &mut self,
         command: PictureCommand,
         metrics: Option<&dyn PictureMetrics>,
+    ) {
+        self.apply_measured_by(command, metrics, 1);
+    }
+
+    /// [`Pictures::apply_measured`] where a Show or a Move that interrupts a
+    /// motion first takes `frame_step`, Game.exe's frame step, off it.
+    pub fn apply_measured_by(
+        &mut self,
+        command: PictureCommand,
+        metrics: Option<&dyn PictureMetrics>,
+        frame_step: u32,
     ) {
         if command.delay > 0 && command.action != PictureAction::ResetDelay {
             self.queue_delayed(command);
@@ -25,10 +37,12 @@ impl Pictures {
         match command.action {
             PictureAction::Show { source, change } => {
                 for id in show_range(lo, hi) {
-                    self.show(id, source.clone(), &change, metrics);
+                    self.show(id, source.clone(), &change, metrics, frame_step);
                 }
             }
-            PictureAction::Move(change) => self.move_range(lo, hi, &change, metrics),
+            PictureAction::Move(change) => {
+                self.move_range(lo, hi, &change, metrics, frame_step);
+            }
             // Game.exe orders a range low first before every operation, Erase included: a
             // descending range erases all of `[min, max]`.
             PictureAction::Erase { duration } => self.erase_range(lo, hi, duration),
@@ -64,6 +78,7 @@ impl Pictures {
         hi: i32,
         change: &PictureChange,
         metrics: Option<&dyn PictureMetrics>,
+        frame_step: u32,
     ) {
         let (camera, legacy) = (self.camera, self.legacy_move);
         for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
@@ -71,10 +86,10 @@ impl Pictures {
             // function of 3.3x games ignores it: the change is applied
             // as given and the picture keeps its link.
             if legacy || change.preserve_link {
-                move_picture(picture, change, metrics);
+                move_picture(picture, change, metrics, frame_step);
             } else {
                 let linked = change.linked_for(picture.link_to_scroll, camera);
-                move_picture(picture, &linked, metrics);
+                move_picture(picture, &linked, metrics, frame_step);
                 picture.link_to_scroll = change.link_to_scroll;
             }
         }
@@ -176,7 +191,8 @@ impl Pictures {
     }
 
     /// Shows picture `id`. A picture already shown under that ID changes
-    /// from its current look; a new one fades in from transparent over the
+    /// from its current look, a motion under way first stepped `frame_step` frames
+    /// ([`Picture::advance_motion_before_interrupt`]); a new one fades in from transparent over the
     /// change's duration (provisional, not confirmed), its free transform
     /// corners in place at once (Game.exe sets both ends).
     ///
@@ -189,6 +205,7 @@ impl Pictures {
         source: PictureSource,
         change: &PictureChange,
         metrics: Option<&dyn PictureMetrics>,
+        frame_step: u32,
     ) {
         if let PictureSource::File(name) = &source
             && matches!(name.as_str(), "<SCREENSHOT>" | "<MAP_SCREENSHOT>")
@@ -222,13 +239,15 @@ impl Pictures {
         }
         let mut picture = match self.shown.remove(&id) {
             Some(mut picture) => {
+                // Once, before anything reads the current look.
+                picture.advance_motion_before_interrupt(frame_step);
                 if change.free_transform.is_none() {
                     picture.end_free_transform();
                 } else if picture.look.free_transform.is_none() {
                     picture.look.free_transform = Some(picture.box_corners(metrics));
                 }
                 picture.source = source.clone();
-                move_picture(&mut picture, change, metrics);
+                move_picture_from_current(&mut picture, change, metrics);
                 picture
             }
             None => {
@@ -344,24 +363,38 @@ fn apply_effect_to(
     }
 }
 
-/// Applies a move's settings: anchor, blend and pattern at once, the look
-/// over the duration.
-///
-/// Free transform: the corners start from the current
-/// ones, or from the picture's box ([`Picture::box_corners`]) when it was
-/// not free-transformed; relative corners are added to the current ones.
-/// A move without corners keeps a free transform and shifts its corners
-/// ([`shifted_corners`]) from where they are over the new duration.
+/// Command 150 Move on one picture: a motion under way is first stepped `frame_step`
+/// frames ([`Picture::advance_motion_before_interrupt`]), then the move starts from
+/// there ([`move_picture_from_current`]). A picture fading out takes no move.
 pub(super) fn move_picture(
     picture: &mut Picture,
     change: &PictureChange,
     metrics: Option<&dyn PictureMetrics>,
+    frame_step: u32,
 ) {
     // A picture fading out (command 150 erase) is not brought back by a
     // move: only a new show does.
     if picture.erasing {
         return;
     }
+    picture.advance_motion_before_interrupt(frame_step);
+    move_picture_from_current(picture, change, metrics);
+}
+
+/// Applies a move's settings to a picture from its current look: anchor, blend and
+/// pattern at once, the look over the duration. A Show over a shown picture ends here
+/// too.
+///
+/// Free transform: the corners start from the current
+/// ones, or from the picture's box ([`Picture::box_corners`]) when it was
+/// not free-transformed; relative corners are added to the current ones.
+/// A move without corners keeps a free transform and shifts its corners
+/// ([`shifted_corners`]) from where they are over the new duration.
+fn move_picture_from_current(
+    picture: &mut Picture,
+    change: &PictureChange,
+    metrics: Option<&dyn PictureMetrics>,
+) {
     let corners = change
         .free_transform
         .filter(|_| picture.takes_free_transform());

@@ -20,10 +20,10 @@ use crate::native_characters::{BuildNotes, CharacterBuild, LiveEvent};
 use crate::native_picture_templates::{SAMPLE_PICTURE, V3_PICTURE, v200_picture};
 use crate::native_stream::{
     BGM_LEVELS_RUN, BgsChannelState, CdbRow, CdbType, Character, EventTail, MOVE_SPEED_AT,
-    MapEvent, NativeStream, Picture, Raw, RawText, SystemPart, V200_FOG_AT, V200_FOG_VARIABLES,
-    V200_MASTER_VOLUME_VARIABLES, V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN, V200_WINDOW_AT,
-    V200_WINDOW_VARIABLES, v200_follower_spacing_at, v200_master_volumes_at, word_run_mut,
-    write_system_fields,
+    MapEvent, NativeStream, Picture, Raw, RawText, SystemField, SystemPart, V200_FOG_AT,
+    V200_FOG_VARIABLES, V200_HERO_SHADOW_AT, V200_MASTER_VOLUME_VARIABLES, V200_PLAY_SECONDS_AT,
+    V200_SYSTEM_RUN, V200_WINDOW_AT, V200_WINDOW_VARIABLES, v200_follower_spacing_at,
+    v200_master_volumes_at, word_run_mut, write_system_fields,
 };
 use crate::picture::{Anchor, BlendMode, PictureSource, RestoredPicture};
 use crate::save::{
@@ -31,7 +31,7 @@ use crate::save::{
     global_number, numpad, saved_bgs,
 };
 use crate::screen::ScreenTone;
-use crate::system_info::SYSTEM_FOLLOWER_SPACING;
+use crate::system_info::{SYSTEM_FOLLOWER_SPACING, SYSTEM_HERO_SHADOW};
 use crate::text_codes::expand;
 use crate::variables::{
     COMMON_SELF_COUNT, COMMON_SELF_STRINGS, CommonSelves, SELF_VARIABLE_COUNT, SYSTEM_BGM_PITCH,
@@ -959,7 +959,7 @@ fn patch_bgm_levels(raw: &mut Raw, data: &SaveData) {
 }
 
 /// The words of the `0x7D` record ([`V200_SYSTEM_RUN`]) that carry live state: the seconds,
-/// the fog, the window positions and the master volumes.
+/// the fog, the window positions, the master volumes and the hero's shadow.
 fn patch_v200_system_record(raw: &mut Raw, data: &SaveData, seconds: Option<i32>) {
     // The record holds the seconds as a `u32` at byte 2 and no frame counter; the other
     // bytes stay as the base has them.
@@ -985,6 +985,11 @@ fn patch_v200_system_record(raw: &mut Raw, data: &SaveData, seconds: Option<i32>
         for (word, value) in live {
             *word = value.to_le_bytes();
         }
+    }
+    // And the hero's shadow, system variable 36, a 16-bit word: a variable the engine never
+    // held stays as the base has it.
+    if let Some(&shadow) = data.variables.system.get(&SYSTEM_HERO_SHADOW) {
+        SystemField::I16.write(&mut raw.bytes, V200_HERO_SHADOW_AT, shadow);
     }
     // And the master volumes, system variables 100 to 102, right before the music's text: a
     // variable the engine never held stays as the base has it.
@@ -1061,6 +1066,7 @@ fn music_levels(data: &SaveData) -> Option<(i32, i32, Option<i32>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::native_stream::MESSAGE_WORDS_RUN;
     use crate::picture::{PictureLook, PictureTraits};
     use pretty_assertions::assert_eq;
 
@@ -1260,6 +1266,56 @@ mod tests {
                 Some((SYSTEM_FOLLOWER_SPACING, 5)),
                 "{layout:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_hero_shadow_is_a_16_bit_word_of_every_layout() {
+        let text = Text(WolfEncoding::ShiftJis);
+        // Where each layout keeps it: byte 1 of the message words, byte 131 of the
+        // `0x7D` record, right before system variable 15.
+        for (layout, run, at) in [
+            (StateLayout::Version200, V200_SYSTEM_RUN, 131),
+            (StateLayout::Version224, "message", 1),
+            (StateLayout::Version300, "message", 1),
+        ] {
+            let word = |stream: &NativeStream| {
+                stream.system.parts.iter().find_map(|part| match part {
+                    SystemPart::Raw(raw)
+                        if raw.name == run
+                            || (run == "message" && raw.name == MESSAGE_WORDS_RUN) =>
+                    {
+                        raw.bytes.get(at..at + 2).map(<[u8]>::to_vec)
+                    }
+                    _ => None,
+                })
+            };
+            let held = |stream: &NativeStream| {
+                stream
+                    .system
+                    .system_variables()
+                    .into_iter()
+                    .find(|&(n, _)| n == SYSTEM_HERO_SHADOW)
+                    .map(|(_, value)| value)
+            };
+            let mut stream = NativeStream::fresh(layout, WolfEncoding::ShiftJis, None).unwrap();
+            assert_eq!(held(&stream), Some(0), "the {layout:?} template");
+            // A variable the engine never held stays as the base has it.
+            assert!(stream.system.set_system_variable(SYSTEM_HERO_SHADOW, 6));
+            stream.patch_system(&SaveData::default(), text);
+            assert_eq!(held(&stream), Some(6), "{layout:?}");
+            for (set, want) in [(1_i32, 1_i16), (-2, -2), (0x1_00FF, 255)] {
+                let mut data = SaveData::default();
+                data.variables.system.insert(SYSTEM_HERO_SHADOW, set);
+                stream.patch_system(&data, text);
+                assert_eq!(
+                    word(&stream),
+                    Some(want.to_le_bytes().to_vec()),
+                    "{layout:?}"
+                );
+                let reread = NativeStream::parse(&stream.write(), layout).unwrap();
+                assert_eq!(held(&reread), Some(i32::from(want)), "{layout:?}");
+            }
         }
     }
 

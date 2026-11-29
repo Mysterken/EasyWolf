@@ -277,6 +277,31 @@ impl Picture {
                 .is_none_or(|typing| typing.0.is_complete())
     }
 
+    /// What Game.exe does to a motion before a Show or a Move interrupts it: it takes one
+    /// frame step off the frames left, so the interrupting command starts from the next
+    /// look, or from the target when no frame is left. Call it once a command.
+    pub(super) fn advance_motion_before_interrupt(&mut self, step: u32) {
+        self.advance_motion(step.max(1));
+    }
+
+    /// Moves the motion under way `step` frames on, and ends it at its target once no
+    /// frame is left; true when it ended. False without a motion.
+    fn advance_motion(&mut self, step: u32) -> bool {
+        let Some(motion) = &mut self.motion else {
+            return false;
+        };
+        motion.elapsed = motion.elapsed.saturating_add(step);
+        if motion.elapsed >= motion.duration {
+            self.look = motion.to;
+            self.motion = None;
+            return true;
+        }
+        self.look = motion
+            .from
+            .toward(&motion.to, motion.elapsed, motion.duration);
+        false
+    }
+
     /// Advances the motion, the effects and the typewriter one tick; true when an erase
     /// finished.
     fn tick(&mut self, step: u32) -> bool {
@@ -288,19 +313,9 @@ impl Picture {
             // A picture has no key to answer a `\!`: it holds the text.
             typing.0.update(false);
         }
-        let Some(motion) = &mut self.motion else {
-            return self.erasing;
-        };
-        motion.elapsed = motion.elapsed.saturating_add(step);
-        self.look = motion
-            .from
-            .toward(&motion.to, motion.elapsed, motion.duration);
-        if motion.elapsed >= motion.duration {
-            self.look = motion.to;
-            self.motion = None;
-            return self.erasing;
-        }
-        false
+        // An erase is over when no motion is left of it.
+        let ended = self.motion.is_none() || self.advance_motion(step);
+        ended && self.erasing
     }
 }
 
@@ -952,7 +967,7 @@ impl Pictures {
         });
         for mut command in due {
             command.delay = 0;
-            self.apply_measured(command, metrics);
+            self.apply_measured_by(command, metrics, step);
         }
         let attachments = &mut self.attachments;
         self.shown.retain(|&id, picture| {

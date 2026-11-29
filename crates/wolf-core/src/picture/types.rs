@@ -204,25 +204,26 @@ impl Default for PictureLook {
 
 impl PictureLook {
     /// `self` moved `elapsed / duration` of the way to `to`, each value
-    /// linearly, rounded toward `self`; corners as Game.exe draws them
-    /// ([`corners_toward`]).
+    /// linearly, as Game.exe works it out:
+    /// `to + (self - to) * remaining / duration`, truncated, so an integer
+    /// rounds toward `to`. The zoom is that formula in floating point (Game.exe
+    /// keeps it as `f64`), then truncated toward zero. Corners are
+    /// [`corners_toward`]'s.
     pub(super) fn toward(&self, to: &Self, elapsed: u32, duration: u32) -> Self {
-        #[allow(
-            clippy::arithmetic_side_effects,
-            reason = "the difference is of `i32`s widened to `i64` and the divisor is at least 1; the product and the sum wrap explicitly"
-        )]
-        let lerp = |a: i32, b: i32| {
-            let step = (i64::from(b) - i64::from(a)).wrapping_mul(i64::from(elapsed))
-                / i64::from(duration.max(1));
-            i32::try_from(i64::from(a).wrapping_add(step)).unwrap_or(b)
+        let lerp = |a: i32, b: i32| int_toward(a, b, elapsed, duration);
+        let zoom = |a: i32, b: i32| {
+            let duration = duration.max(1);
+            let remaining = f64::from(duration.saturating_sub(elapsed));
+            let (from, to) = (f64::from(a), f64::from(b));
+            trunc_to_i32(to + (from - to) * remaining / f64::from(duration))
         };
         let ([r, g, b], [to_r, to_g, to_b]) = (self.color, to.color);
         Self {
             x: lerp(self.x, to.x),
             y: lerp(self.y, to.y),
             opacity: lerp(self.opacity, to.opacity),
-            zoom_width: lerp(self.zoom_width, to.zoom_width),
-            zoom_height: lerp(self.zoom_height, to.zoom_height),
+            zoom_width: zoom(self.zoom_width, to.zoom_width),
+            zoom_height: zoom(self.zoom_height, to.zoom_height),
             angle: lerp(self.angle, to.angle),
             color: [lerp(r, to_r), lerp(g, to_g), lerp(b, to_b)],
             free_transform: match (self.free_transform, to.free_transform) {
@@ -233,21 +234,24 @@ impl PictureLook {
     }
 }
 
-/// Corners `elapsed / duration` of the way from `from` to `dest`, as the
-/// draw and the moves work them out:
-/// `dest + (from - dest) * remaining / duration` in integers, truncated
+/// The integer `elapsed / duration` of the way from `from` to `dest`:
+/// `dest + (from - dest) * remaining / duration`, the quotient truncated
 /// toward zero, so rounding goes toward `dest`.
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "`duration` and `elapsed` are widened `u32`s, the divisor is at least 1, and `remaining <= duration` keeps the step within the `i32` difference; the product wraps explicitly"
 )]
-pub(super) fn corners_toward(from: Corners, dest: Corners, elapsed: u32, duration: u32) -> Corners {
+fn int_toward(from: i32, dest: i32, elapsed: u32, duration: u32) -> i32 {
     let duration = i64::from(duration.max(1));
     let remaining = (duration - i64::from(elapsed)).max(0);
-    let lerp = |a: i32, b: i32| {
-        let step = (i64::from(a) - i64::from(b)).wrapping_mul(remaining) / duration;
-        i32::try_from(i64::from(b) + step).unwrap_or(b)
-    };
+    let step = (i64::from(from) - i64::from(dest)).wrapping_mul(remaining) / duration;
+    i32::try_from(i64::from(dest) + step).unwrap_or(dest)
+}
+
+/// Corners `elapsed / duration` of the way from `from` to `dest`, as the
+/// draw and the moves work them out ([`int_toward`]).
+pub(super) fn corners_toward(from: Corners, dest: Corners, elapsed: u32, duration: u32) -> Corners {
+    let lerp = |a: i32, b: i32| int_toward(a, b, elapsed, duration);
     map_corners(from, dest, |from, dest| {
         (lerp(from.0, dest.0), lerp(from.1, dest.1))
     })
