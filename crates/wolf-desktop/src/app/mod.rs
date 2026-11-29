@@ -25,8 +25,8 @@ use wolf_host_ui::SettingsSession;
 use wolf_render::{HudKey, PacingHud};
 
 use crate::input_map::{
-    InputMap, SystemKey, hud_key, is_debug_pause_key, is_fast_forward_key, is_frame_step_key,
-    is_no_clip_key, system_key,
+    InputMap, NoClipChord, SystemKey, hud_key, is_debug_pause_key, is_fast_forward_key,
+    is_frame_step_key, system_key,
 };
 use crate::options::{PacingOptions, RendererChoice};
 use crate::pacing_session::{PacingSession, PresentTiming};
@@ -342,8 +342,8 @@ pub struct DesktopApp {
     session: SettingsSession,
     /// Where the settings are kept.
     store: SettingsStore,
-    /// A Ctrl key is held: no-clip besides the developer setting.
-    no_clip_held: bool,
+    /// The no-clip chord (`Alt+Ctrl`): while held, no-clip besides the developer setting.
+    no_clip_chord: NoClipChord,
     /// A developer fast-forward key (`F5`, backquote) is held.
     fast_forward_held: bool,
     /// The developer pause (`F6`): no tick runs but the ones [`Self::pending_frame_steps`] asks.
@@ -442,7 +442,7 @@ impl DesktopApp {
             timer_note,
             session,
             store,
-            no_clip_held: false,
+            no_clip_chord: NoClipChord::default(),
             fast_forward_held: false,
             debug_paused: false,
             pending_frame_steps: 0,
@@ -460,16 +460,16 @@ impl DesktopApp {
 }
 
 impl DesktopApp {
-    /// Applies the developer keys of `event`: Ctrl held is no-clip (the game
-    /// sees the key too), and the HUD's keys open, close and page the
+    /// Applies the developer keys of `event`: `Alt+Ctrl` held is no-clip (the
+    /// game sees both keys too), and the HUD's keys open, close and page the
     /// overlay. True when the HUD took the key, so the game must not see it.
     fn hud_input(&mut self, event: &KeyEvent) -> bool {
         let PhysicalKey::Code(code) = event.physical_key else {
             return false;
         };
-        if is_no_clip_key(code) {
-            self.no_clip_held = event.state.is_pressed();
-            self.session.sync_host(&mut self.host, self.no_clip_held);
+        if self.no_clip_chord.key(code, event.state.is_pressed()) {
+            self.session
+                .sync_host(&mut self.host, self.no_clip_chord.held());
             return false;
         }
         if is_fast_forward_key(code) {
@@ -695,7 +695,8 @@ impl DesktopApp {
         if is_open && !was_open {
             self.release_game_input();
         }
-        self.session.sync_host(&mut self.host, self.no_clip_held);
+        self.session
+            .sync_host(&mut self.host, self.no_clip_chord.held());
         // Dragging a slider saves once, when the button or finger comes up; a closed modal saves
         // whatever is left.
         let held = self.modal_mouse || !self.modal_touches.is_empty();
@@ -988,11 +989,13 @@ impl DesktopApp {
         // The F1 panel holds the game still too (a cutscene video must not run out behind it), but
         // still serves its own presses, which is how a backdrop press closes it.
         if self.host.hud.is_open() || self.holds_debug_pause() {
-            self.session.sync_host(&mut self.host, self.no_clip_held);
+            self.session
+                .sync_host(&mut self.host, self.no_clip_chord.held());
             self.drain_hud_copy();
             return;
         }
-        self.session.sync_host(&mut self.host, self.no_clip_held);
+        self.session
+            .sync_host(&mut self.host, self.no_clip_chord.held());
         self.pointer.set_long_press_ms(self.host.long_press_ms);
         self.pointer
             .set_touch_conversion(self.host.touch_conversion());
@@ -1426,7 +1429,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_developer_no_clip_is_in_force_from_the_start_and_ctrl_adds_to_it() {
+    fn saved_developer_no_clip_is_in_force_from_the_start_and_alt_ctrl_adds_to_it() {
         let saved = rig_with(
             "no-clip",
             PlayerSettings {
@@ -1447,13 +1450,27 @@ mod tests {
             !locked.app.host.events.world.no_clip,
             "locked developer gate"
         );
-        let mut plain = rig("no-clip-ctrl");
-        plain.app.no_clip_held = true;
-        plain.app.run_ticks(1, Instant::now());
-        assert!(plain.app.host.events.world.no_clip);
-        plain.app.no_clip_held = false;
-        plain.app.run_ticks(1, Instant::now());
-        assert!(!plain.app.host.events.world.no_clip);
+        let chord = |app: &mut DesktopApp, code, pressed| {
+            assert!(app.no_clip_chord.key(code, pressed));
+            app.run_ticks(1, Instant::now());
+            app.host.events.world.no_clip
+        };
+        let mut plain = rig("no-clip-chord-locked");
+        chord(&mut plain.app, KeyCode::ControlLeft, true);
+        assert!(!chord(&mut plain.app, KeyCode::AltLeft, true), "locked");
+        let mut dev = rig_with(
+            "no-clip-chord",
+            PlayerSettings {
+                developer_options: true,
+                ..PlayerSettings::default()
+            },
+        );
+        assert!(
+            !chord(&mut dev.app, KeyCode::ControlLeft, true),
+            "a bare Ctrl is the game's"
+        );
+        assert!(chord(&mut dev.app, KeyCode::AltLeft, true));
+        assert!(!chord(&mut dev.app, KeyCode::ControlLeft, false));
     }
 
     #[test]

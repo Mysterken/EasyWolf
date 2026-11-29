@@ -2373,6 +2373,49 @@ fn failed_hover() -> (EngineHost, Mouse) {
     (host, mouse)
 }
 
+#[test]
+fn a_drag_on_a_screen_whose_map_failed_is_a_stepped_swipe() {
+    let (mut host, _) = failed_hover();
+    run(&mut host, 8);
+    // The settings screen's value text, which only Left and Right change.
+    let value = |host: &EngineHost| {
+        let text = host.events.world.pictures.get(13).expect("the value text");
+        format!("{:?}", text.source)
+    };
+    let blank = value(&host);
+    host.take_haptics();
+    // Past a tap's slop, short of the first 24 pixel step.
+    let mut finger = Finger::at(&mut host, (40, 100));
+    finger.move_to(&mut host, (61, 100));
+    for _ in 0..40 {
+        finger.move_to(&mut host, (61, 100));
+    }
+    assert!(matches!(host.touch_map, TouchMap::Failed { .. }));
+    assert_eq!(host.drag, DragMode::Ignored);
+    assert_eq!((value(&host), host.take_haptics()), (blank.clone(), 0));
+
+    finger.drag_to(&mut host, (90, 100), 2);
+    run(&mut host, 8);
+    let right = value(&host);
+    assert_ne!(right, blank, "a drag to the right presses Right");
+    assert!(host.take_haptics() > 0);
+    finger.drag_to(&mut host, (30, 100), 2);
+    run(&mut host, 8);
+    let left = value(&host);
+    assert!(left != right && left != blank, "and back, Left: {left}");
+    assert!(host.take_haptics() > 0);
+
+    // A screen with nothing to choose is not stepped.
+    host.touch_map = TouchMap::NothingToChoose {
+        screen: ScreenSignature::of(&host.events),
+    };
+    finger.drag_to(&mut host, (150, 100), 2);
+    run(&mut host, 8);
+    assert_eq!((value(&host), host.take_haptics()), (left, 0));
+    finger.lift(&mut host);
+    assert!(host.script_ui_active(), "no Confirm");
+}
+
 /// The screen's pictures change kind: the failed map is dropped, as `advance_touch_map` does.
 fn drop_the_map(host: &mut EngineHost) {
     host.touch_map = TouchMap::None;

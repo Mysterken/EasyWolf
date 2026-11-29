@@ -36,7 +36,7 @@ use crate::importer::{
     DuplicateChoice, DuplicateMatch, ExistingGame, ImportJob, PatchJob, Placement, RemoveJob,
     patch_name_for, plan_for,
 };
-use crate::input::{PadMode, PadOptions, TouchControl, TouchTracker};
+use crate::input::{HudLayout, PadMode, PadOptions, TouchControl, TouchTracker};
 use crate::launcher_scene::{LauncherEvent, LauncherScene, OptionRow, PatchRow, SavesView};
 use crate::library::{GameLibrary, Session};
 use crate::location::SharedFolderState;

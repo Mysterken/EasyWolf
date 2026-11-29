@@ -749,15 +749,27 @@ fn the_modal_takes_the_keys_the_game_would_have() {
 }
 
 #[test]
-fn ctrl_held_is_no_clip_for_the_host() {
+fn alt_ctrl_held_is_no_clip_for_the_host_only_when_unlocked() {
     let mut app = rendered();
-    assert!(!app.host.events.world.no_clip);
+    let held = |app: &mut MobileApp| {
+        app.apply_settings();
+        app.host.events.world.no_clip
+    };
+    assert!(!held(&mut app));
     key_down(&mut app, &Key::Named(NamedKey::Control));
-    app.apply_settings();
-    assert!(app.host.events.world.no_clip);
+    key_down(&mut app, &Key::Named(NamedKey::Alt));
+    assert!(!held(&mut app), "locked developer gate");
+    app.session.replace_settings(PlayerSettings {
+        developer_options: true,
+        ..PlayerSettings::default()
+    });
+    assert!(held(&mut app));
+    key_up(&mut app, &Key::Named(NamedKey::Alt));
+    assert!(!held(&mut app), "a bare Ctrl is the game's");
+    let ctrl = wolf_core::dik_code("ControlLeft").unwrap();
+    assert!(app.input().keys.is_held(ctrl));
     key_up(&mut app, &Key::Named(NamedKey::Control));
-    app.apply_settings();
-    assert!(!app.host.events.world.no_clip);
+    assert!(!app.input().keys.is_held(ctrl));
 }
 
 #[test]
@@ -1019,6 +1031,65 @@ fn the_cancel_button_cancels_only_a_cancellable_input_box() {
     open_input_box(&mut app, true);
     app.on_touch(2, TouchPhase::Started, cancel.x, cancel.y);
     assert!(app.host().text_entry.is_none());
+}
+
+#[test]
+fn with_the_gamepad_hidden_the_lower_quarters_submit_and_cancel_the_input_box() {
+    let (right, left) = (f64::from(W) * 0.75, f64::from(W) * 0.25);
+    let (low, high) = (f64::from(H) * 0.75, f64::from(H) * 0.25);
+    for left_handed in [false, true] {
+        let (submit, cancel) = if left_handed {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        let mut app = app();
+        app.session.replace_settings(PlayerSettings {
+            pad_layout: wolf_host::PadLayout::Off,
+            left_handed,
+            ..PlayerSettings::default()
+        });
+        tick(&mut app);
+        assert!(!app.tracker().shows_controls());
+        let touch = |app: &mut MobileApp, id: u64, x: f64, y: f64| {
+            app.on_touch(id, TouchPhase::Started, x, y);
+            app.on_touch(id, TouchPhase::Ended, x, y);
+            app.host().text_entry.is_some()
+        };
+
+        open_input_box(&mut app, true);
+        assert!(touch(&mut app, 1, submit, high), "the upper half is inert");
+        assert!(touch(&mut app, 2, cancel, high));
+        assert!(!touch(&mut app, 3, submit, low), "submitted");
+
+        // A box that cannot be cancelled stays on the cancel quarter and leaves by the other.
+        open_input_box(&mut app, false);
+        assert!(touch(&mut app, 4, cancel, low), "not cancellable");
+        assert!(!touch(&mut app, 5, submit, low));
+
+        open_input_box(&mut app, true);
+        app.on_ime_commit("ab".into());
+        assert!(!touch(&mut app, 6, cancel, low), "cancelled");
+    }
+}
+
+#[test]
+fn the_wheel_over_the_game_is_the_games_or_the_open_panels() {
+    use winit::event::MouseScrollDelta;
+    let mut app = rendered();
+    app.on_wheel(MouseScrollDelta::LineDelta(0.0, 2.0));
+    assert_eq!(app.input().mouse.wheel, 2);
+    tick(&mut app);
+    app.on_wheel(MouseScrollDelta::PixelDelta(
+        winit::dpi::PhysicalPosition::new(0.0, -20.0),
+    ));
+    assert_eq!(app.input().mouse.wheel, -1);
+    tick(&mut app);
+    assert_eq!(app.input().mouse.wheel, 0);
+    // The open diagnostic panel takes the wheel.
+    app.host.hud.toggle(wolf_render::HudTab::Variables);
+    app.on_wheel(MouseScrollDelta::LineDelta(0.0, -3.0));
+    assert_eq!(app.input().mouse.wheel, 0, "not the game's");
 }
 
 #[test]

@@ -11,8 +11,12 @@
 //! The overlay (the HUD badge, the gear, the settings modal) is small most of the time, so a
 //! presenter should not touch every window pixel for it: [`OverlayLayer::update`] clears and
 //! redraws only the rectangles the overlay occupies now or occupied on the previous update, and
-//! reports them. A GPU presenter uploads [`OverlayLayer::dirty`] and draws the layer over the
-//! game; a CPU presenter blends [`OverlayLayer::drawn`] onto its buffer.
+//! reports them. A GPU presenter keeps the [`OverlayLayer::revision`] its texture holds, uploads
+//! what [`OverlayLayer::upload_since`] asks for (nothing while the layer stands still) and draws
+//! the layer over the game while [`OverlayLayer::drawn`] is not empty; a CPU presenter blends
+//! those rectangles onto its buffer.
+
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use wolf_render::Color;
 use wolf_render::overlay::{HudBounds, OverlayCanvas};
@@ -84,6 +88,25 @@ fn push_uncovered(rects: &mut Vec<LayerRect>, rect: LayerRect) {
 /// allocation that could fail.
 const MAX_PIXELS: usize = 8192 * 8192;
 
+/// The next revision to hand out. One counter for every layer, so a layer made anew never repeats
+/// a revision a presenter has already uploaded from the one it replaces.
+static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
+
+fn next_revision() -> u64 {
+    NEXT_REVISION.fetch_add(1, Ordering::Relaxed)
+}
+
+/// What a copy of the layer (a GPU texture) needs to match it, see [`OverlayLayer::upload_since`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerUpload<'a> {
+    /// The copy holds these pixels already.
+    Current,
+    /// The copy is one change behind: these rectangles bring it up to date.
+    Changed(&'a [LayerRect]),
+    /// The copy holds nothing of use, or missed a change: every pixel is needed.
+    Whole,
+}
+
 /// See the [module](self).
 #[derive(Debug, Default)]
 pub struct OverlayLayer {
@@ -94,6 +117,10 @@ pub struct OverlayLayer {
     drawn: Vec<LayerRect>,
     /// What changed on the last update: where the overlay is now and where it was.
     dirty: Vec<LayerRect>,
+    /// Stamps the pixels and size as they are now; `0` before the first change.
+    revision: u64,
+    /// The revision [`Self::dirty`] is a change from.
+    previous_revision: u64,
 }
 
 impl OverlayLayer {
@@ -171,6 +198,13 @@ impl OverlayLayer {
         self.clear(rect);
         draw(&mut self.pixels);
         self.dirty = vec![rect];
+        self.stamp();
+    }
+
+    /// Records that the pixels or the size changed, by what [`Self::dirty`] lists.
+    fn stamp(&mut self) {
+        self.previous_revision = self.revision;
+        self.revision = next_revision();
     }
 
     /// The update both of the above are. `draw_is_straight`: `draw` writes straight-alpha colors,
@@ -185,7 +219,13 @@ impl OverlayLayer {
     ) {
         let count = (width as usize).saturating_mul(height as usize);
         if count == 0 || count > MAX_PIXELS {
-            *self = Self::default();
+            if !self.pixels.is_empty() {
+                *self = Self {
+                    revision: self.revision,
+                    ..Self::default()
+                };
+                self.stamp();
+            }
             return;
         }
         let mut dirty: Vec<LayerRect> = Vec::new();
@@ -216,6 +256,13 @@ impl OverlayLayer {
         }
         self.drawn = drawn;
         self.dirty = dirty;
+        if self.dirty.is_empty() {
+            // Nothing was or is drawn, so no pixel changed: the revision stands, and there is no
+            // change from an earlier one to list.
+            self.previous_revision = self.revision;
+        } else {
+            self.stamp();
+        }
     }
 
     /// The bytes (RGBA, row after row) of the pixels of `rect`, for a texture upload. A rectangle
@@ -279,6 +326,24 @@ impl OverlayLayer {
     /// The rectangles the last update changed.
     pub fn dirty(&self) -> &[LayerRect] {
         &self.dirty
+    }
+
+    /// A stamp of the layer's pixels and size: it changes with each update that draws or clears
+    /// something and with a change of size, never repeats (not even across layers), and only
+    /// grows. `0` before the first change.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// What a copy made at revision `uploaded` (`None`: there is none) needs to match the layer.
+    pub fn upload_since(&self, uploaded: Option<u64>) -> LayerUpload<'_> {
+        match uploaded {
+            Some(uploaded) if uploaded == self.revision => LayerUpload::Current,
+            Some(uploaded) if uploaded == self.previous_revision => {
+                LayerUpload::Changed(&self.dirty)
+            }
+            _ => LayerUpload::Whole,
+        }
     }
 
     /// The pixels of `rect`, row by row.
@@ -556,6 +621,75 @@ mod tests {
         assert_eq!(layer.pixels().len(), 60);
         assert!(inked(&layer).is_empty());
         assert_eq!(layer.dirty(), [LayerRect::full(10, 6).unwrap()]);
+    }
+
+    #[test]
+    fn the_revision_moves_only_when_the_pixels_or_the_size_change() {
+        let mut layer = OverlayLayer::new();
+        assert_eq!(layer.revision(), 0);
+        let region = bounds(1, 1, 2, 2);
+        layer.update(8, 8, &[region], |c| c.fill_rect(1, 1, 2, 2, INK));
+        let first = layer.revision();
+        assert!(first > 0);
+        // Reading changes nothing, however often a presenter asks.
+        let _ = (layer.dirty(), layer.drawn(), layer.pixels());
+        assert_eq!(layer.revision(), first);
+        layer.update_slice(8, 8, &[region], |_| {});
+        let second = layer.revision();
+        assert!(second > first);
+        layer.update_slice_within(8, 8, region, |_| {});
+        let third = layer.revision();
+        assert!(third > second, "within a region");
+        layer.update(8, 8, &[], |_| {});
+        let cleared = layer.revision();
+        assert!(cleared > third, "the clear is a change");
+        // Nothing drawn, nothing to clear: the same pixels.
+        layer.update(8, 8, &[], |_| {});
+        assert_eq!(layer.revision(), cleared);
+        layer.update(10, 6, &[], |_| {});
+        let resized = layer.revision();
+        assert!(resized > cleared, "a new size");
+        layer.update(0, 5, &[], |_| {});
+        let gone = layer.revision();
+        assert!(gone > resized, "no layer at all");
+        layer.update(0, 5, &[], |_| {});
+        assert_eq!(layer.revision(), gone, "still none");
+    }
+
+    #[test]
+    fn a_layer_made_anew_repeats_no_revision() {
+        let draw = || {
+            let mut layer = OverlayLayer::new();
+            layer.update(8, 8, &[bounds(0, 0, 8, 8)], |_| {});
+            layer.revision()
+        };
+        let old = draw();
+        assert!(draw() > old);
+    }
+
+    #[test]
+    fn a_copy_uploads_nothing_the_changes_or_everything() {
+        let mut layer = OverlayLayer::new();
+        layer.update(8, 8, &[bounds(0, 0, 2, 2)], |_| {});
+        assert_eq!(layer.upload_since(None), LayerUpload::Whole);
+        let first = layer.revision();
+        // The dirty rectangles stay listed; the copy that has them takes nothing.
+        assert!(!layer.dirty().is_empty());
+        assert_eq!(layer.upload_since(Some(first)), LayerUpload::Current);
+        layer.update(8, 8, &[bounds(4, 4, 2, 2)], |_| {});
+        assert_eq!(
+            layer.upload_since(Some(first)),
+            LayerUpload::Changed(layer.dirty())
+        );
+        // Two changes behind, the dirty rectangles no longer cover all it missed.
+        layer.update(8, 8, &[bounds(6, 6, 2, 2)], |_| {});
+        assert_eq!(layer.upload_since(Some(first)), LayerUpload::Whole);
+        // An update that changed nothing lists no change from any earlier revision.
+        layer.update(8, 8, &[], |_| {});
+        let cleared = layer.revision();
+        layer.update(8, 8, &[], |_| {});
+        assert_eq!(layer.upload_since(Some(cleared)), LayerUpload::Current);
+        assert_eq!(layer.upload_since(Some(first)), LayerUpload::Whole);
     }
 
     #[test]

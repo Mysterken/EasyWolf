@@ -750,7 +750,7 @@ fn in_the_shop_a_tap_selects_an_item_and_does_not_buy_it_and_the_second_tap_buys
 }
 
 #[test]
-fn the_system_settings_are_left_alone_a_tap_does_nothing_and_a_swipe_does_too() {
+fn the_system_settings_leave_a_tap_alone_and_step_a_drag_by_distance() {
     let Some(mut host) = after_keys("DDDDC") else {
         return;
     };
@@ -783,14 +783,17 @@ fn the_system_settings_are_left_alone_a_tap_does_nothing_and_a_swipe_does_too() 
     hand.tick(&mut host, 60);
     assert_eq!((signature(&host), values(&host)), before);
     assert_eq!(host.take_haptics(), 0);
-    // A drag on a screen that could not be mapped presses no blind key: nothing moves.
-    hand.drag(&mut host, (100, 40), &[(100, 100)]);
-    assert_eq!(host.take_haptics(), 0, "a drag outside any item is silent");
+    // A drag on a screen that could not be mapped is a stepped swipe: nothing while the map is
+    // being tried (the first leg), then a press a step. Down the screen moves the cursor and
+    // leaves the values alone.
+    hand.drag(&mut host, (100, 40), &[(100, 100), (100, 130)]);
+    assert!(host.take_haptics() > 0, "the drag is stepped");
     assert_eq!(values(&host), before.1, "Left and Right were never pressed");
-    assert_eq!(signature(&host), before.0, "the cursor stayed");
-    // Nor does a horizontal swipe: values change with the pad's own buttons here.
-    hand.drag(&mut host, (100, 100), &[(136, 100)]);
-    assert_eq!(values(&host), before.1, "a swipe changes no value");
+    assert_ne!(signature(&host), before.0, "the cursor moved");
+    // And a horizontal swipe changes the value of the row the cursor is on.
+    hand.drag(&mut host, (100, 100), &[(136, 100), (172, 100)]);
+    assert!(host.take_haptics() > 0);
+    assert_ne!(values(&host), before.1, "the swipe changes a value");
 }
 
 #[test]

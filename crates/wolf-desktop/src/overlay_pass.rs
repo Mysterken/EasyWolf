@@ -1,8 +1,8 @@
 //! The overlay layer on the GPU: the window-sized RGBA layer of `wolf_host::OverlayLayer` lives in
-//! a texture, only the rectangles that changed are uploaded, and a fullscreen pass blends it over
-//! the scaled game frame.
+//! a texture, only the rectangles that changed are uploaded (nothing while the layer stands
+//! still), and a fullscreen pass blends it over the scaled game frame while it draws anything.
 
-use wolf_host::{LayerRect, OverlayLayer};
+use wolf_host::{LayerRect, LayerUpload, OverlayLayer};
 
 /// How the layer is blended over the frame: its pixels are premultiplied (see
 /// [`wolf_host::overlay_layer`]), so the source counts in full and the frame behind it by what the
@@ -31,6 +31,11 @@ pub struct OverlayPass {
     size: (u32, u32),
     format: wgpu::TextureFormat,
     scratch: Vec<u8>,
+    /// The layer revision the texture holds; `None` while it holds nothing.
+    uploaded_revision: Option<u64>,
+    /// How many rectangles were written to the texture.
+    #[cfg(test)]
+    uploads: u32,
 }
 
 impl OverlayPass {
@@ -100,6 +105,9 @@ impl OverlayPass {
             size,
             format,
             scratch: Vec::new(),
+            uploaded_revision: None,
+            #[cfg(test)]
+            uploads: 0,
         }
     }
 
@@ -141,7 +149,9 @@ impl OverlayPass {
     }
 
     /// Brings the texture up to date with `layer`: reallocated and filled whole when the layer
-    /// changed size, else only the rectangles that changed. False when there is no layer to draw.
+    /// changed size, else only what changed since the last upload, and nothing when that is
+    /// nothing. False when there is no layer, or it draws nothing: then no pass is due, and the
+    /// texture is left as it is until the layer shows again.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -149,14 +159,27 @@ impl OverlayPass {
         layer: &OverlayLayer,
     ) -> bool {
         let size = layer.size();
-        if size.0 == 0 || size.1 == 0 || layer.pixels().len() < size.0 as usize * size.1 as usize {
+        if size.0 == 0
+            || size.1 == 0
+            || layer.pixels().len() < size.0 as usize * size.1 as usize
+            || layer.drawn().is_empty()
+        {
             return false;
         }
         if size != self.size {
             self.texture = Self::create_texture(device, size, self.format);
             self.bind_group = Self::create_bind_group(device, &self.layout, &self.texture);
             self.size = size;
-            self.upload(
+            self.uploaded_revision = None;
+        }
+        match layer.upload_since(self.uploaded_revision) {
+            LayerUpload::Current => {}
+            LayerUpload::Changed(rects) => {
+                for rect in rects {
+                    self.upload(queue, layer, *rect);
+                }
+            }
+            LayerUpload::Whole => self.upload(
                 queue,
                 layer,
                 LayerRect {
@@ -165,16 +188,17 @@ impl OverlayPass {
                     width: size.0,
                     height: size.1,
                 },
-            );
-        } else {
-            for rect in layer.dirty() {
-                self.upload(queue, layer, *rect);
-            }
+            ),
         }
+        self.uploaded_revision = Some(layer.revision());
         true
     }
 
     fn upload(&mut self, queue: &wgpu::Queue, layer: &OverlayLayer, rect: LayerRect) {
+        #[cfg(test)]
+        {
+            self.uploads += 1;
+        }
         let bytes = layer.rect_bytes(rect, &mut self.scratch);
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -470,7 +494,77 @@ mod tests {
         let bytes = render(&device, &queue, &mut pass, &empty, black);
         assert_eq!(pixel(&bytes, 33, 17), [9, 9, 9, 255]);
         // A new size starts a new texture with everything the layer holds.
-        empty.update(WIDTH, HEIGHT + 8, &[], |_| {});
+        let uploads = pass.uploads;
+        empty.update(WIDTH, HEIGHT + 8, &[region(0, 0, 4, 4)], |_| {});
         assert!(pass.prepare(&device, &queue, &empty));
+        assert_eq!(pass.uploads, uploads + 1);
+        assert_eq!(pass.size, (WIDTH, HEIGHT + 8));
+    }
+
+    #[test]
+    fn an_unchanged_layer_is_not_uploaded_again() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("no GPU adapter; skipping the overlay pass test");
+            return;
+        };
+        let green = [region(2, 2, 4, 4)];
+        let paint = |layer: &mut OverlayLayer| {
+            layer.update(WIDTH, HEIGHT, &green, |canvas| {
+                canvas.fill_rect(2, 2, 4, 4, Color::rgb(0, 255, 0));
+            });
+        };
+        let mut layer = OverlayLayer::new();
+        paint(&mut layer);
+        let mut pass = OverlayPass::new(&device, FORMAT);
+        let black = wgpu::Color::BLACK;
+        render(&device, &queue, &mut pass, &layer, black);
+        assert_eq!(pass.uploads, 1);
+        // The frames after it: the dirty rectangles are still listed, nothing is written, and
+        // the texture still draws.
+        assert!(!layer.dirty().is_empty());
+        for _ in 0..3 {
+            let bytes = render(&device, &queue, &mut pass, &layer, black);
+            assert_eq!(pixel(&bytes, 2, 2), [0, 255, 0, 255]);
+        }
+        assert_eq!(pass.uploads, 1);
+        paint(&mut layer);
+        render(&device, &queue, &mut pass, &layer, black);
+        assert_eq!(pass.uploads, 2, "a redraw is one rectangle");
+        // A layer made anew in its place (a new overlay font) is another layer.
+        let mut anew = OverlayLayer::new();
+        anew.update(WIDTH, HEIGHT, &[region(20, 20, 2, 2)], |canvas| {
+            canvas.fill_rect(20, 20, 2, 2, Color::rgb(255, 0, 0));
+        });
+        let bytes = render(&device, &queue, &mut pass, &anew, black);
+        assert_eq!(pass.uploads, 3);
+        assert_eq!(pixel(&bytes, 20, 20), [255, 0, 0, 255]);
+        assert_eq!(pixel(&bytes, 2, 2), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_layer_that_draws_nothing_gets_no_pass_and_leaves_no_ghost() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("no GPU adapter; skipping the overlay pass test");
+            return;
+        };
+        let mut layer = OverlayLayer::new();
+        layer.update(WIDTH, HEIGHT, &[region(2, 2, 4, 4)], |canvas| {
+            canvas.fill_rect(2, 2, 4, 4, Color::rgb(0, 255, 0));
+        });
+        let mut pass = OverlayPass::new(&device, FORMAT);
+        let black = wgpu::Color::BLACK;
+        render(&device, &queue, &mut pass, &layer, black);
+        // The overlay goes away: no upload, no pass.
+        layer.update(WIDTH, HEIGHT, &[], |_| {});
+        assert!(!pass.prepare(&device, &queue, &layer));
+        assert_eq!(pass.uploads, 1);
+        // It shows somewhere else: the clear the texture missed must still reach it, though
+        // this update's dirty rectangles do not cover the old place.
+        layer.update(WIDTH, HEIGHT, &[region(40, 20, 4, 4)], |canvas| {
+            canvas.fill_rect(40, 20, 4, 4, Color::rgb(255, 0, 0));
+        });
+        let bytes = render(&device, &queue, &mut pass, &layer, black);
+        assert_eq!(pixel(&bytes, 40, 20), [255, 0, 0, 255]);
+        assert_eq!(pixel(&bytes, 2, 2), [0, 0, 0, 255], "no ghost");
     }
 }

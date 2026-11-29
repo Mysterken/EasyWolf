@@ -292,7 +292,8 @@ impl MobileApp {
     }
 
     /// A turn of the mouse wheel (or a trackpad scroll): the open settings' page under the
-    /// pointer scrolls, else the library's list. A line is 48 pixels.
+    /// pointer scrolls, else the library's list (a line is 48 pixels), else it is the game's
+    /// ([`Self::game_wheel`]).
     pub(super) fn on_wheel(&mut self, delta: MouseScrollDelta) {
         let (dx, dy) = match delta {
             MouseScrollDelta::LineDelta(x, y) => (x * 48.0, y * 48.0),
@@ -310,10 +311,29 @@ impl MobileApp {
         } else if let Mode::Launcher(scene) = &mut self.mode {
             scene.scroll(x, y, dx, dy)
         } else {
-            false
+            self.game_wheel(delta)
         };
         if took {
             self.overlay_dirty = true;
+        }
+    }
+
+    /// A wheel turn over the running game: the open diagnostic panel scrolls, else the game gets
+    /// the notches (system variable 76 collects them). A pixel delta is 20 to the notch, as on
+    /// the desktop. True when the overlay changed.
+    fn game_wheel(&mut self, delta: MouseScrollDelta) -> bool {
+        let notches = match delta {
+            MouseScrollDelta::LineDelta(_, y) => f64::from(y),
+            MouseScrollDelta::PixelDelta(position) => position.y / 20.0,
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let notches = notches.round() as i32;
+        if notches != 0 && self.host.hud.is_open() {
+            // A notch up is toward the top of the list.
+            self.host.hud_scroll(-notches)
+        } else {
+            self.pointer.add_wheel(notches);
+            false
         }
     }
 
@@ -339,8 +359,9 @@ impl MobileApp {
 
     /// A touch event: fingers landing, sliding and lifting. A cancelled touch
     /// (the system took it over) is a lift. While the input box is open, the
-    /// Confirm and Cancel buttons submit and cancel it, so hiding the soft
-    /// keyboard never leaves the player stuck; other touches do nothing.
+    /// Confirm and Cancel buttons submit and cancel it (with the gamepad hidden,
+    /// the lower quarters of the screen stand in for them), so hiding
+    /// the soft keyboard never leaves the player stuck; other touches do nothing.
     pub fn on_touch(&mut self, id: u64, phase: TouchPhase, x: f64, y: f64) {
         // The left stick of a controller is not a finger.
         if let Some((stick_x, stick_y)) =
@@ -362,12 +383,10 @@ impl MobileApp {
             return;
         }
         if self.host.text_entry.is_some() {
-            if phase == TouchPhase::Started {
-                match self.tracker.layout().classify(x, y) {
-                    TouchControl::Confirm => self.host.text_entry_key(EntryKey::Submit),
-                    TouchControl::Cancel => self.host.text_entry_key(EntryKey::Cancel),
-                    _ => {}
-                }
+            if phase == TouchPhase::Started
+                && let Some(key) = self.entry_touch(x, y)
+            {
+                self.host.text_entry_key(key);
             }
             return;
         }
@@ -397,6 +416,31 @@ impl MobileApp {
                 self.game_finger_up(id, phase == TouchPhase::Cancelled);
             }
         }
+    }
+
+    /// What a finger landing at `(x, y)` does to the open input box: the gamepad's Confirm and
+    /// Cancel buttons submit and cancel it. With the gamepad hidden there are none to find, so
+    /// the lower half of the screen stands in: the quarter on the side the buttons would be on
+    /// (the right, or the left for the left-handed) submits, the other one cancels. A box that
+    /// cannot be cancelled ignores the cancel.
+    fn entry_touch(&self, x: f64, y: f64) -> Option<EntryKey> {
+        if self.tracker.shows_controls() {
+            return match self.tracker.layout().classify(x, y) {
+                TouchControl::Confirm => Some(EntryKey::Submit),
+                TouchControl::Cancel => Some(EntryKey::Cancel),
+                _ => None,
+            };
+        }
+        let (width, height) = self.screen;
+        if y < f64::from(height) * 0.5 {
+            return None;
+        }
+        let left_handed = self.tracker.options().left_handed;
+        Some(if HudLayout::in_directional_half(x, width, left_handed) {
+            EntryKey::Cancel
+        } else {
+            EntryKey::Submit
+        })
     }
 
     /// A touch on the library: a finger on the screen takes the keyboard's and the

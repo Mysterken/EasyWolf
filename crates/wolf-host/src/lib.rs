@@ -166,7 +166,7 @@ pub use files::{
 pub use fonts::{
     FontAssignment, FontFace, FontLibrary, assign_fonts, game_font_library, primary_face,
 };
-pub use overlay_layer::{LayerRect, OverlayLayer, composite_onto};
+pub use overlay_layer::{LayerRect, LayerUpload, OverlayLayer, composite_onto};
 #[cfg(not(target_arch = "wasm32"))]
 pub use patches::{
     ImportedPatch, PatchEntry, PatchError, PatchList, PatchPlan, PatchStore, display_name_for,
@@ -174,7 +174,7 @@ pub use patches::{
 };
 pub use pointer::{
     DEFAULT_PIXELS_PER_MM, LONG_PRESS, MappedPoint, POINTER_LEFT, POINTER_MIDDLE, POINTER_RIGHT,
-    Pointer, PointerInput, SWIPE_STEP_MM, Swipe, TAP_SLOP, Tap, ViewRect,
+    Pointer, PointerInput, SWIPE_STEP_MM, Swipe, TAP_SLOP, TAP_SLOP_MM, Tap, ViewRect,
 };
 pub use probe::{
     Changed, CursorKind, CursorReader, Explored, Explorer, Fields, NodeMap, ProbeBudget,

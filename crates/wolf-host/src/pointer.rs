@@ -199,8 +199,13 @@ pub const LONG_PRESS: Duration = Duration::from_millis(500);
 const MIN_LONG_PRESS_MS: u32 = 200;
 const MAX_LONG_PRESS_MS: u32 = 2000;
 
-/// How far, in game pixels, a finger may wander and still be a tap. A host
+/// How far, in millimetres on the device, a finger may wander and still be a tap
+/// ([`PointerInput::tap_slop`]), so a tap is as forgiving at every game resolution. A host
 /// default.
+pub const TAP_SLOP_MM: f32 = 4.0;
+
+/// The least a tap may wander, in game pixels, however few of them [`TAP_SLOP_MM`] covers (a
+/// small game drawn large, or a mouse). A host default.
 pub const TAP_SLOP: i32 = 20;
 
 /// How far, in millimetres on the device, a finger drags for one swipe press
@@ -242,7 +247,7 @@ pub enum Swipe {
 /// A mouse and fingers driving one [`Pointer`].
 ///
 /// The mouse's left button is a finger of its own for the host's
-/// conveniences: lifted without having wandered past [`TAP_SLOP`] it makes a
+/// conveniences: lifted without having wandered past [`Self::tap_slop`] it makes a
 /// [`Tap::One`] (the right button a [`Tap::Two`]), held and moved it drags
 /// ([`Self::dragging`], [`Self::take_swipes`]), and moving it with no button
 /// down hovers ([`Self::hover_point`]). A game that polls the mouse itself
@@ -287,7 +292,7 @@ pub struct PointerInput {
     peak: usize,
     /// How long since the gesture's first finger landed.
     gesture_time: Duration,
-    /// A finger of the gesture wandered past [`TAP_SLOP`].
+    /// A finger of the gesture wandered past [`Self::tap_slop`].
     drifted: bool,
     /// The gesture ended without a tap: a finger was cancelled.
     cancelled: bool,
@@ -306,11 +311,11 @@ pub struct PointerInput {
     cursor_inside: bool,
     /// Where the left button went down on the game, while it is down.
     mouse_down_at: Option<(i32, i32)>,
-    /// The mouse wandered past [`TAP_SLOP`] with the left button down.
+    /// The mouse wandered past [`Self::tap_slop`] with the left button down.
     mouse_drifted: bool,
     /// Where the right button went down on the game, while it is down.
     right_down_at: Option<(i32, i32)>,
-    /// The mouse wandered past [`TAP_SLOP`] with the right button down.
+    /// The mouse wandered past [`Self::tap_slop`] with the right button down.
     right_drifted: bool,
 }
 
@@ -435,8 +440,8 @@ impl PointerInput {
     }
 
     /// `elapsed` time has passed (a frame's, or a tick's): a finger down for
-    /// [`LONG_PRESS`] turns into the right button, unless it has moved past [`TAP_SLOP`] at any
-    /// time since it landed: a long press needs a still finger, and a drag stays a drag.
+    /// [`LONG_PRESS`] turns into the right button, unless it has moved past [`Self::tap_slop`]
+    /// at any time since it landed: a long press needs a still finger, and a drag stays a drag.
     pub fn advance(&mut self, elapsed: Duration) {
         if self.fingers.iter().any(Option::is_some) {
             self.gesture_time = self.gesture_time.saturating_add(elapsed);
@@ -509,8 +514,21 @@ impl PointerInput {
 
     /// The drag, in game pixels, that is one swipe press: [`SWIPE_STEP_MM`] on the device, taken
     /// through the window-to-game mapping, so a swipe feels the same on every phone and at every
-    /// game resolution. Never under a tap's wander ([`TAP_SLOP`]), so a tap's jitter never presses.
+    /// game resolution. Never within a tap's wander ([`Self::tap_slop`]), so a tap's jitter never
+    /// presses.
     pub fn swipe_step(&self) -> i32 {
+        self.game_pixels(SWIPE_STEP_MM)
+            .max(self.tap_slop().saturating_add(1))
+    }
+
+    /// How far, in game pixels along either axis, a finger or a held mouse button may wander and
+    /// still be a tap: [`TAP_SLOP_MM`] on the device, and never under [`TAP_SLOP`].
+    pub fn tap_slop(&self) -> i32 {
+        self.game_pixels(TAP_SLOP_MM).max(TAP_SLOP)
+    }
+
+    /// The game pixels that cover `mm` millimetres of the device where the game is drawn.
+    fn game_pixels(&self, mm: f32) -> i32 {
         let per_mm = match self.pixels_per_mm_milli {
             0 => f64::from(DEFAULT_PIXELS_PER_MM),
             milli => f64::from(milli) / 1000.0,
@@ -520,13 +538,13 @@ impl PointerInput {
             milli => f64::from(milli) / 1000.0,
         };
         #[allow(clippy::cast_possible_truncation)]
-        let step = (f64::from(SWIPE_STEP_MM) * per_mm / window_per_game).round() as i32;
-        step.max(TAP_SLOP + 1)
+        let pixels = (f64::from(mm) * per_mm / window_per_game).round() as i32;
+        pixels
     }
 
     /// Where the driving finger is while it drags: a single finger that has wandered past
-    /// [`TAP_SLOP`] and has not long-pressed, or the mouse with its left button down that has
-    /// wandered so. `None` for a tap in the making, a long press or two fingers.
+    /// [`Self::tap_slop`] and has not long-pressed, or the mouse with its left button down that
+    /// has wandered so. `None` for a tap in the making, a long press or two fingers.
     pub fn dragging(&self) -> Option<(i32, i32)> {
         let finger = self.finger.is_some() && self.drifted && !self.long_pressed && self.peak == 1;
         let mouse = self.finger.is_none() && self.left_held() && self.mouse_drifted;
@@ -566,11 +584,12 @@ impl PointerInput {
         }
     }
 
-    /// Notes the mouse wandering past [`TAP_SLOP`] from where a button went down.
+    /// Notes the mouse wandering past [`Self::tap_slop`] from where a button went down.
     fn note_mouse_drift(&mut self) {
-        let far = |(x, y): (i32, i32)| {
-            (self.position.0 - x).abs() > TAP_SLOP || (self.position.1 - y).abs() > TAP_SLOP
-        };
+        let slop = self.tap_slop();
+        let position = self.position;
+        let far =
+            |(x, y): (i32, i32)| (position.0 - x).abs() > slop || (position.1 - y).abs() > slop;
         if self.mouse_down_at.is_some_and(far) {
             self.mouse_drifted = true;
         }
@@ -662,16 +681,17 @@ impl PointerInput {
         self.peak = self.peak.max(down);
     }
 
-    /// Notes a finger of the gesture at `position`: past [`TAP_SLOP`] from
+    /// Notes a finger of the gesture at `position`: past [`Self::tap_slop`] from
     /// where it landed, the gesture is a drag.
     fn note_drift(&mut self, id: u64, position: (i32, i32)) {
+        let slop = self.tap_slop();
         let landed = self
             .fingers
             .iter()
             .flatten()
             .find(|(known, _)| *known == id);
         if let Some((_, (x, y))) = landed
-            && ((position.0 - x).abs() > TAP_SLOP || (position.1 - y).abs() > TAP_SLOP)
+            && ((position.0 - x).abs() > slop || (position.1 - y).abs() > slop)
         {
             self.drifted = true;
         }

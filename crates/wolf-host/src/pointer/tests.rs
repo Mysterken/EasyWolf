@@ -959,6 +959,49 @@ fn a_swipe_step_is_never_under_a_taps_wander() {
 }
 
 #[test]
+fn a_taps_slop_is_four_millimetres_and_never_under_twenty_game_pixels() {
+    // 16 px/mm, a 1920 x 1080 game drawn 2400 wide: 64 window pixels are 51 game pixels.
+    assert_eq!(phone(16.0, (1920, 1080), 2400).tap_slop(), 51);
+    // 12 px/mm, 640 x 480 drawn 1440 wide: 48 window pixels are 21 game pixels.
+    assert_eq!(phone(12.0, (640, 480), 1440).tap_slop(), 21);
+    // A small game drawn large, and a front end that told nothing, keep the floor.
+    assert_eq!(phone(12.0, (320, 240), 1440).tap_slop(), TAP_SLOP);
+    assert_eq!(PointerInput::new().tap_slop(), TAP_SLOP);
+}
+
+#[test]
+fn a_finger_and_a_mouse_wander_four_millimetres_on_a_large_game_and_still_tap() {
+    let large = || phone(16.0, (1920, 1080), 2400);
+    let slop = large().tap_slop();
+    let (inside, past) = ((100 + slop, 100 - slop), (100 + slop + 1, 100));
+
+    let mut finger = large();
+    finger.touch_start(1, on_game(100, 100));
+    finger.touch_move(1, on_game(inside.0, inside.1));
+    assert_eq!(finger.dragging(), None);
+    finger.touch_end(1);
+    assert_eq!(finger.take_tap(), Some(Tap::One(inside)));
+    finger.touch_start(1, on_game(100, 100));
+    finger.touch_move(1, on_game(past.0, past.1));
+    assert_eq!(finger.dragging(), Some(past));
+    // The drag's first press is still a whole swipe step away.
+    assert!(finger.swipe_step() > slop);
+    assert_eq!(finger.take_swipes(finger.swipe_step()), []);
+    finger.touch_end(1);
+    assert_eq!(finger.take_tap(), None);
+
+    let mut mouse = large();
+    mouse.button(POINTER_LEFT, true, on_game(100, 100));
+    mouse.cursor(on_game(inside.0, inside.1));
+    mouse.button(POINTER_LEFT, false, on_game(inside.0, inside.1));
+    assert_eq!(mouse.take_tap(), Some(Tap::One(inside)));
+    mouse.button(POINTER_LEFT, true, on_game(100, 100));
+    mouse.cursor(on_game(past.0, past.1));
+    mouse.button(POINTER_LEFT, false, on_game(past.0, past.1));
+    assert_eq!(mouse.take_tap(), None);
+}
+
+#[test]
 fn a_density_that_is_not_a_number_above_zero_is_ignored() {
     let mut input = PointerInput::new();
     for bad in [0.0, -3.0, f32::NAN, f32::INFINITY] {
