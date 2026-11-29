@@ -1,6 +1,6 @@
 # CLI Packaging & Runtime Reference
 
-EasyWolf provides dedicated Python CLI orchestration tools in `tools/` for building, packaging, serving, and archiving games across desktop, mobile, and web targets, alongside runtime execution switches for the `wolf-desktop` engine binary.
+This page lists the switches of the `wolf-desktop` binary, including `--pack`, which packages a game for every platform with nothing else installed (see the [Package Your Game](../tutorials/package_your_game.md) tutorial). It also covers the Python tools in `tools/` that contributors use to build, package, serve and archive games from a source checkout.
 
 <details open class="page-toc">
   <summary>📑 Table of Contents</summary>
@@ -35,17 +35,18 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
 <div style="font-weight: 700; font-size: 13.5px; margin-bottom: 8px;">🚀 Interactive Packaging & Deployment Target Resolver</div>
 <p style="font-size: 12.5px; color: var(--fg); opacity: 0.85; margin: 0 0 10px 0;">Select your deployment target and toggle CLI arguments, options, or flags to generate and inspect the exact build command in real time:</p>
 <div class="widget-submodes">
-<button class="widget-submode-btn active" data-target="android">📱 Android APK</button>
-<button class="widget-submode-btn" data-target="web">🌐 Web WASM / PWA</button>
-<button class="widget-submode-btn" data-target="desktop">🖥️ Standalone Desktop</button>
+<button class="widget-submode-btn active" data-target="pack">📦 Repack (--pack)</button>
+<button class="widget-submode-btn" data-target="android">📱 Android APK (source)</button>
+<button class="widget-submode-btn" data-target="web">🌐 Web WASM / PWA (source)</button>
+<button class="widget-submode-btn" data-target="desktop">🖥️ Standalone Desktop (source)</button>
 <button class="widget-submode-btn" data-target="ci">🧪 Test Suites & CI</button>
 </div>
 <div class="hud-card" style="margin-top: 10px;">
-<div class="hud-card-title"><span data-role="pkg-title">Android APK Deployment (Primary Target)</span></div>
-<div class="hud-metric-row"><span>Dedicated Tool:</span><span class="pkg-tool-badge" data-role="pkg-tool">tools/package_apk.py</span></div>
-<div class="hud-metric-row"><span>System Prerequisites:</span><span data-role="pkg-prereqs">Java 17 JDK, Android SDK/NDK (25b+), cargo-apk, Rust target aarch64-linux-android</span></div>
-<div class="hud-metric-row"><span>Asset Invariants:</span><span class="hud-val-info" data-role="pkg-rules">Icons auto-generated (mipmap-*dpi); assets packaged in APK assets/Data/; OpenSLES/AAudio low-latency backend configured.</span></div>
-<div class="hud-metric-row"><span>Verification Suite:</span><span data-role="pkg-verify">python3 tools/test_package_apk.py</span></div>
+<div class="hud-card-title"><span data-role="pkg-title">Repack a Game with the Released Runtimes (Recommended)</span></div>
+<div class="hud-metric-row"><span>Dedicated Tool:</span><span class="pkg-tool-badge" data-role="pkg-tool">wolf-desktop --pack</span></div>
+<div class="hud-metric-row"><span>System Prerequisites:</span><span data-role="pkg-prereqs">None: the wolf-desktop download only (runtimes are fetched once, checked and cached)</span></div>
+<div class="hud-metric-row"><span>Asset Invariants:</span><span class="hud-val-info" data-role="pkg-rules">Repacks easywolf-*.exe / easywolf-linux-* / easywolf-macos-universal.zip / easywolf-android.apk / easywolf-web.zip around the game; APK signed with the creator key or --android-key (ECDSA P-256 PEM).</span></div>
+<div class="hud-metric-row"><span>Verification Suite:</span><span data-role="pkg-verify">just t wolf-desktop -E 'test(pack::)'</span></div>
 <div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.08);">
 <div style="font-size: 12px; font-weight: 700; color: #38bdf8; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 10px;">⚙️ Customize Arguments & Flags:</div>
 <div data-role="pkg-options" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; font-size: 12px;"></div>
@@ -53,7 +54,7 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
 <div class="pkg-cmd-terminal" style="margin-top: 14px;">
 <div class="pkg-cmd-content">
 <span class="pkg-cmd-prompt">$</span>
-<span class="pkg-cmd-text" data-role="pkg-cmd">python3 tools/package_apk.py --data Data --out-dir dist/android</span>
+<span class="pkg-cmd-text" data-role="pkg-cmd">wolf-desktop --pack path/to/MyGame --targets all</span>
 </div>
 <button class="hud-btn" data-role="pkg-copy" style="white-space: nowrap;">Copy Command</button>
 </div>
@@ -83,7 +84,7 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
 | `--arch ARCH` | `EASYWOLF_PACK_ARCH` | `x86_64`, `x86`, `arm64` | `x86_64` | With `--pack`: the processor of the Windows (`easywolf-windows-x86_64.exe`, `-x86.exe`, `-arm64.exe`) and Linux (`easywolf-linux-x86_64`, `-arm64`) runtimes. Linux has no `x86` runtime: that target fails with a message while the others are still built. macOS, Android and Web have one release file for all. |
 | `--template-dir DIR` | `EASYWOLF_TEMPLATE_DIR` | Directory path | Cached GitHub release | With `--pack`: read release templates locally (`easywolf-windows-x86_64.exe`, `easywolf-windows-x86.exe`, `easywolf-windows-arm64.exe`, `easywolf-linux-x86_64`, `easywolf-linux-arm64`, `easywolf-macos-universal.zip`, `easywolf-android.apk`, `easywolf-web.zip`, the ones `--arch` and `--targets` ask for) without downloading; checks `SHA256SUMS.txt` if present. |
 | `--release-tag TAG` | `EASYWOLF_RELEASE_TAG` | Release tag (e.g. `v0.1.0-alpha`) | Latest release | With `--pack`: release tag to download templates from and cache locally. |
-| `--android-key PEM` | `EASYWOLF_ANDROID_KEY` | Path to PEM key + certificate | Auto creator key in user data dir | With `--pack`: signing key for Android `.apk` exports. |
+| `--android-key PEM` | `EASYWOLF_ANDROID_KEY` | Path to an ECDSA P-256 PEM key (PKCS#8 or SEC1), optionally with its certificate | Auto creator key: `creator-signing.pem` below `<data home>/easywolf/` (`%LOCALAPPDATA%` on Windows, `~/.local/share` elsewhere) | With `--pack`: signing key for Android `.apk` exports. RSA keys and binary keystores (`.jks`, `.p12`, `.pfx`) are refused. Keep the key that signed a published APK: Android installs an update only when the same key signs it. |
 | *(None)* | `EASYWOLF_SOUNDFONT` | Path to `.sf2` | Embedded `microGM` | Absolute path to custom SoundFont 2 bank for MIDI synthesis. |
 | *(None)* | `EASYWOLF_AUDIO_BUFFER` | Buffer frames (e.g. `512`, `1024`) | `1024` | Primary low-latency CPAL output buffer frame count. |
 | *(None)* | `EASYWOLF_LOG` / `RUST_LOG` | Directives (`vm,var,xfer`, `trace`, ...) | `none` | Engine telemetry and trace logging filter. |

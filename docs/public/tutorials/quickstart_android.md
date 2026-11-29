@@ -59,7 +59,7 @@ The standard `easywolf-android.apk` acts as a multi-game library launcher:
 > For best performance and lowest RAM on mobile—especially for games packed with large `.wolf` files—keep games as unpacked folders rather than inside a `.zip`. See [Storage Layout & Loading Speed](../guides/packaging_assets.md#storage-layout--loading-speed).
 
 > [!NOTE]
-> Looking to package an individual game into its own dedicated, installable APK with custom app icons? Consult the [Web PWA & Android Distribution Guide](../guides/packaging_mobile_web.md).
+> Looking to package an individual game into its own installable APK, with the game's title and icon? You don't need the Android SDK or a phone: follow [Package Your Game](package_your_game.md), which builds the APK with the EasyWolf desktop app.
 
 ---
 

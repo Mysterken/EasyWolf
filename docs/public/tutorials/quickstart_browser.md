@@ -27,7 +27,7 @@ The easiest way to play is through our hosted WebAssembly player, which requires
 
 > [!TIP]
 > **Developing or Testing Locally?**
-> If you are working with local engine builds or testing offline, run `just drop` from your terminal to launch a local development server on `http://127.0.0.1:8080/`. For packaging games into streaming web archives, see the [Web PWA & Android Distribution Guide](../guides/packaging_mobile_web.md).
+> If you are working with local engine builds or testing offline, run `just drop` from your terminal to launch a local development server on `http://127.0.0.1:8080/`. To publish a game as its own web build, see [Package Your Game](package_your_game.md): the desktop app writes the whole page, `game.zip` included.
 
 ---
 
@@ -37,7 +37,7 @@ When you open the Web Player, you can load your game in three ways:
 
 1. **Drag and Drop an Archive (Recommended):** Drag any unencrypted, single-volume `.zip`, `.7z`, or `.rar` archive containing your game's `Data/` folder onto the player window. The engine mounts an in-memory virtual filesystem and begins execution immediately (`.7z` and `.rar` decode the entire archive into browser RAM at startup, whereas `.zip` avoids solid decompression).
 2. **Drag and Drop an Uncompressed Game Folder:** Drag your game folder directly onto the canvas. Modern desktop browsers index the folder hierarchy without uploading files, keeping startup fast and memory usage low.
-3. **HTTP Byte-Range Streaming:** When games are packaged as a `.zip` via `tools/zip_game.py` and hosted on an HTTP server supporting byte ranges, the player streams loose assets on demand, starting in under 2 seconds. (See [Storage Layout & Loading Speed](../guides/packaging_assets.md#storage-layout--loading-speed) for `.wolf` container trade-offs.)
+3. **HTTP Byte-Range Streaming:** When games are packaged as a web build (`wolf-desktop --pack --targets web`, or `tools/zip_game.py` from a source checkout) and hosted on an HTTP server supporting byte ranges, the player streams loose assets on demand, starting in under 2 seconds. (See [Storage Layout & Loading Speed](../guides/packaging_assets.md#storage-layout--loading-speed) for `.wolf` container trade-offs.)
 
 > [!NOTE]
 > All drag-and-drop game files and save data are processed entirely within your browser's local sandbox memory. Zero game assets or saves are ever uploaded to a remote server.

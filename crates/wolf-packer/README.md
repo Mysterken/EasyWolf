@@ -42,8 +42,9 @@ apk::package_apk(&game, Path::new("easywolf-android.apk"), &key, Path::new("out/
 
 - ZIP64 is not handled: an archive over 4 GiB or with more than 65 534 entries is refused, not
   written wrong.
-- A signing key is read from PEM (PKCS#8 or PKCS#1, optionally with its certificate). `.p12`/`.pfx`
-  keystores are refused with a message asking for a PEM export.
+- A signing key must be ECDSA P-256, read from PEM (PKCS#8 or SEC1, optionally with its certificate).
+  RSA keys are not supported, and `.p12`/`.pfx`/`.jks` keystores are refused with a message asking
+  for a PEM export.
 - A signed Windows template loses its attribute certificate (the change would invalidate it).
 - Strings of the old manifest stay in the string pool after a patch (indices must not move); the
   elements and attributes are what Android reads.

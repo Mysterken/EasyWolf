@@ -24,7 +24,7 @@
     });
   }
 
-  // 5. Interactive Packaging Command Generator
+  // 5. Interactive Packaging Command Generator (wolf-desktop --pack)
   function initCommandBuilder() {
     const builder = document.getElementById('package-command-builder');
     if (!builder) return;
@@ -32,62 +32,33 @@
     const platformSel = document.getElementById('pkg-platform');
     const gameDirInput = document.getElementById('pkg-gamedir');
     const outDirInput = document.getElementById('pkg-outdir');
-    const compressField = document.getElementById('field-compress');
     const compressSel = document.getElementById('pkg-compress-profile');
-    const soundfontInput = document.getElementById('pkg-soundfont');
-    const soundfontField = document.getElementById('field-soundfont');
-    const devCheck = document.getElementById('pkg-dev');
-    const devLabel = document.getElementById('label-dev');
+    const archSel = document.getElementById('pkg-arch');
+    const archField = document.getElementById('field-arch');
+    const keyInput = document.getElementById('pkg-key');
+    const keyField = document.getElementById('field-key');
     const codeOutput = document.getElementById('pkg-output-code');
 
     function updateCommand() {
-      const platform = platformSel ? platformSel.value : 'windows';
-      const gamedir = (gameDirInput && gameDirInput.value.trim()) || 'path/to/game';
-      const outdir = (outDirInput && outDirInput.value.trim()) || 'dist/';
+      const targets = platformSel ? platformSel.value : 'all';
+      const gamedir = (gameDirInput && gameDirInput.value.trim()) || 'path/to/MyGame';
+      const outdir = outDirInput ? outDirInput.value.trim() : '';
       const compress = compressSel ? compressSel.value : 'none';
-      const soundfont = soundfontInput ? soundfontInput.value.trim() : '';
-      const isDev = devCheck ? devCheck.checked : false;
+      const arch = archSel ? archSel.value : 'x86_64';
+      const key = keyInput ? keyInput.value.trim() : '';
 
-      // Adjust UI field visibility based on target platform
-      const supportsCompress = (platform === 'windows' || platform === 'linux' || platform === 'macos' || platform === 'apk');
-      if (compressField) {
-        compressField.style.display = supportsCompress ? 'flex' : 'none';
-      }
-      const needsSoundfont = (platform === 'apk' || platform === 'docker-android');
-      if (soundfontField) {
-        soundfontField.style.display = needsSoundfont ? 'flex' : 'none';
-      }
-      if (devLabel) {
-        devLabel.style.display = (platform === 'apk') ? 'inline-flex' : 'none';
-      }
+      // --arch only changes the Windows and Linux runtimes; --android-key only the APK.
+      const list = targets === 'all' ? ['windows', 'linux', 'macos', 'android', 'web'] : targets.split(',');
+      const usesArch = list.includes('windows') || list.includes('linux');
+      const usesKey = list.includes('android');
+      if (archField) archField.style.display = usesArch ? 'flex' : 'none';
+      if (keyField) keyField.style.display = usesKey ? 'flex' : 'none';
 
-      let cmd = '';
-      if (platform === 'windows') {
-        cmd = `python3 tools/package_desktop.py --platform windows --game "${gamedir}" --out-dir "${outdir}"`;
-        if (compress !== 'none') cmd += ` --compress ${compress}`;
-      } else if (platform === 'linux') {
-        cmd = `python3 tools/package_desktop.py --platform linux --game "${gamedir}" --out-dir "${outdir}"`;
-        if (compress !== 'none') cmd += ` --compress ${compress}`;
-      } else if (platform === 'macos') {
-        cmd = `python3 tools/package_desktop.py --platform macos --game "${gamedir}" --out-dir "${outdir}"`;
-        if (compress !== 'none') cmd += ` --compress ${compress}`;
-      } else if (platform === 'apk') {
-        cmd = `python3 tools/package_apk.py --data "${gamedir}/Data" --out-dir "${outdir}"`;
-        if (compress !== 'none') cmd += ` --compress ${compress}`;
-        if (soundfont) cmd += ` --soundfont "${soundfont}"`;
-        if (isDev) cmd += ` --dev`;
-      } else if (platform === 'apk-storage') {
-        cmd = `python3 tools/package_apk.py --storage --out-dir "${outdir}"`;
-      } else if (platform === 'web-zip') {
-        cmd = `python3 tools/zip_game.py "${gamedir}/Data" "${outdir.replace(/\/$/, '')}/game.zip"`;
-      } else if (platform === 'docker-web') {
-        cmd = `docker run --rm -v "$(pwd):/game" ghcr.io/easywolf/easywolf-pack:latest --target web --output "${outdir}"`;
-      } else if (platform === 'docker-linux') {
-        cmd = `docker run --rm -v "$(pwd):/game" ghcr.io/easywolf/easywolf-pack:latest --target linux --output "${outdir}"`;
-      } else if (platform === 'docker-android') {
-        cmd = `docker run --rm -v "$(pwd):/game" ghcr.io/easywolf/easywolf-pack:latest --target android --output "${outdir}"`;
-        if (soundfont) cmd += ` --soundfont "${soundfont}"`;
-      }
+      let cmd = `wolf-desktop --pack "${gamedir}" --targets ${targets}`;
+      if (outdir) cmd += ` --out "${outdir}"`;
+      if (compress !== 'none') cmd += ` --compress ${compress}`;
+      if (usesArch && arch !== 'x86_64') cmd += ` --arch ${arch}`;
+      if (usesKey && key) cmd += ` --android-key "${key}"`;
 
       if (codeOutput) {
         codeOutput.textContent = cmd;
@@ -102,7 +73,7 @@
       }
     }
 
-    [platformSel, gameDirInput, outDirInput, compressSel, soundfontInput, devCheck].forEach(el => {
+    [platformSel, gameDirInput, outDirInput, compressSel, archSel, keyInput].forEach(el => {
       if (el) {
         el.addEventListener('input', updateCommand);
         el.addEventListener('change', updateCommand);
@@ -1848,8 +1819,33 @@
     if (!root) return;
 
     const targets = {
+      'pack': {
+        title: 'Repack a Game with the Released Runtimes (Recommended)',
+        tool: 'wolf-desktop --pack',
+        prereqs: 'None: the wolf-desktop download only (runtimes are fetched once, checked and cached)',
+        rules: 'Repacks easywolf-*.exe / easywolf-linux-* / easywolf-macos-universal.zip / easywolf-android.apk / easywolf-web.zip around the game; APK signed with the creator key or --android-key (ECDSA P-256 PEM).',
+        verify: 'just t wolf-desktop -E \'test(pack::)\'',
+        controls: [
+          { id: 'game', type: 'text', label: '--pack GAME', default: 'path/to/MyGame', placeholder: 'Game folder or .zip/.7z/.rar' },
+          { id: 'targets', type: 'select', label: '--targets', options: ['all', 'windows', 'linux', 'macos', 'android', 'web', 'android,web'], default: 'all' },
+          { id: 'out', type: 'text', label: '--out', default: '', placeholder: 'Default: EasyWolf-Exports/<game>' },
+          { id: 'compress', type: 'select', label: '--compress', options: ['none', 'lossless', 'balanced', 'lossy'], default: 'none' },
+          { id: 'arch', type: 'select', label: '--arch (Windows/Linux)', options: ['x86_64', 'arm64', 'x86'], default: 'x86_64' },
+          { id: 'key', type: 'text', label: '--android-key', default: '', placeholder: 'Default: creator key' },
+          { id: 'template_dir', type: 'text', label: '--template-dir', default: '', placeholder: 'Offline: folder of release files' }
+        ],
+        buildCmd: (o) => {
+          let cmd = `wolf-desktop --pack ${o.game || 'path/to/MyGame'} --targets ${o.targets || 'all'}`;
+          if (o.out) cmd += ` --out ${o.out}`;
+          if (o.compress && o.compress !== 'none') cmd += ` --compress ${o.compress}`;
+          if (o.arch && o.arch !== 'x86_64') cmd += ` --arch ${o.arch}`;
+          if (o.key) cmd += ` --android-key ${o.key}`;
+          if (o.template_dir) cmd += ` --template-dir ${o.template_dir}`;
+          return cmd;
+        }
+      },
       'android': {
-        title: 'Android APK Deployment (Primary Target)',
+        title: 'Android APK from Source (Contributors)',
         tool: 'tools/package_apk.py',
         prereqs: 'Java 17 JDK, Android SDK/NDK (25b+), cargo-apk, Rust target aarch64-linux-android',
         rules: 'Icons auto-generated (mipmap-*dpi); assets packaged in APK assets/Data/; OpenSLES/AAudio low-latency backend configured.',
@@ -1884,7 +1880,7 @@
         }
       },
       'web': {
-        title: 'WebAssembly (WASM) & PWA Streaming Deployment',
+        title: 'WebAssembly (WASM) & PWA Streaming from Source (Contributors)',
         tool: 'tools/zip_game.py & tools/range_server.py',
         prereqs: 'Python 3.10+, wasm-bindgen-cli, rust target wasm32-unknown-unknown',
         rules: 'Mandatory ZIP_STORED (compression method 0) for audio (.ogg, .wav) and image assets to enable HTTP 206 Range streaming.',
@@ -1903,7 +1899,7 @@
         }
       },
       'desktop': {
-        title: 'Desktop Standalone Distribution (Windows / Linux / macOS)',
+        title: 'Desktop Standalone Distribution from Source (Contributors)',
         tool: 'tools/package_desktop.py & tools/build_windows.py',
         prereqs: 'Rust toolchain, clang / gcc, mingw-w64 (if cross-compiling for Windows)',
         rules: 'Embeds PE icon via tools/pe_icon.py; bundles default SoundFont (microGM) and fallbacks.',
@@ -1962,7 +1958,7 @@
     const optionsElem = root.querySelector('[data-role="pkg-options"]');
     const copyBtn = root.querySelector('[data-role="pkg-copy"]');
 
-    let currentTargetKey = 'android';
+    let currentTargetKey = 'pack';
     let currentOptions = {};
 
     function updateCmd() {
@@ -2119,7 +2115,7 @@
       });
     }
 
-    showTarget('android');
+    showTarget('pack');
   }
 
   // 20. Format Summary Table Filter (formats.md)

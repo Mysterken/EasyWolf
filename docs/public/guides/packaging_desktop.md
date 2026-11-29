@@ -1,11 +1,12 @@
 # Standalone Desktop Packaging
 
-Learn how to package an EasyWolf game into a standalone, portable distribution package for Windows, Linux, and macOS using `tools/package_desktop.py` and `just` automation recipes.
+Learn how to package an EasyWolf game into a standalone, portable release for Windows, Linux and macOS. `wolf-desktop --pack` does it with nothing else installed, and its step-by-step walkthrough is the [Package Your Game](../tutorials/package_your_game.md) tutorial. Contributors who build the runtimes themselves can use `tools/package_desktop.py` and the `just` recipes [from a source checkout](#from-a-source-checkout).
 
 <details open class="page-toc">
   <summary>📑 Table of Contents</summary>
   <ul>
-    <li><a href="#automated-desktop-packaging">Automated Desktop Packaging</a></li>
+    <li><a href="#plug-and-play-packaging-wolf-desktop---pack">Plug-and-Play Packaging (wolf-desktop --pack)</a></li>
+    <li><a href="#from-a-source-checkout">From a Source Checkout</a></li>
     <li><a href="#asset-discovery--release-sanitization">Asset Discovery & Release Sanitization</a></li>
     <li><a href="#platform-distribution-bundles">Platform Distribution Bundles</a></li>
     <li><a href="#direct-archive-playback--console-shelf">Direct Archive Playback & Console Shelf</a></li>
@@ -16,30 +17,13 @@ Learn how to package an EasyWolf game into a standalone, portable distribution p
 
 ---
 
-## Automated Desktop Packaging
-
-EasyWolf provides `tools/package_desktop.py` and integrated `just` recipes to automate standalone release packaging. The tool inspects your game, extracts title metadata from `Game.dat`, pulls the original icon from `Game.exe`, applies optional asset compression, and produces clean, distribution-ready bundles in `dist/desktop/`.
-
-```bash
-# General syntax:
-just package-desktop GAME=path/to/MyGame [PLATFORM=windows|linux|macos] [COMPRESS=none|lossless|balanced|lossy]
-
-# Or with python:
-python3 tools/package_desktop.py --game path/to/MyGame [--platform windows|linux|macos] [--compress none|lossless|balanced|lossy] [--out-dir dist/desktop]
-```
-
-> [!TIP]
-> If you set the `EASYWOLF_DATA_DIR` environment variable to your game's data folder, you can omit `GAME=...` and run `just package-desktop` directly.
-
----
-
 ## Plug-and-Play Packaging (`wolf-desktop --pack`)
 
 You need no Rust, Python, Android SDK or `llvm-rc`: `wolf-desktop` repacks the released EasyWolf runtimes itself, in pure Rust. Windows gets `Game.exe` with the game's own icon injected into its resources, Linux a `Game` binary with `icon.png` and a `.desktop` entry, macOS a `<Title>.app` bundle, each beside the game's `Data/`, `.wolf` archives, `Game.ini` and documents.
 
 ```bash
-# Build the three desktop versions, headless
-wolf-desktop --pack path/to/MyGame --targets windows,linux,macos --out ./builds
+# Build the Windows and macOS versions, headless
+wolf-desktop --pack path/to/MyGame --targets windows,macos --out ./builds
 
 # Offline, from release files you downloaded yourself
 wolf-desktop --pack path/to/MyGame --targets windows --template-dir ./easywolf-release
@@ -61,9 +45,12 @@ wolf-desktop --pack path/to/MyGame
 | `--out DIR` | Output folder. Default `EasyWolf-Exports/<game>` on the Desktop, else beside the game. |
 | `--template-dir DIR` | Read the release files from `DIR` (named as in the release) instead of downloading; a `SHA256SUMS.txt` there is checked. |
 | `--release-tag TAG` | Download the templates of that release (default: the newest; `EASYWOLF_RELEASE_TAG`). |
-| `--android-key PEM` | Sign the APK with your own PEM key instead of the automatic creator key. |
+| `--android-key PEM` | Sign the APK with your own ECDSA P-256 PEM key instead of the automatic creator key (see [Keep Your Android Signing Key](../tutorials/package_your_game.md#keep-your-android-signing-key)). |
 | `--compress none\|lossless\|balanced\|lossy` | Recompresses the assets of every target (default `none`: files as they are). `lossless` rewrites `Data/` PNGs smaller without changing a pixel, `balanced` adds a lossless audio remux through `ffmpeg` (Windows, Linux and macOS builds; skipped when `ffmpeg` is not on the `PATH`), `lossy` also reduces PNGs outside `MapChip/` and `TileSet/` to 256 colors. See [Packaging & Compression](packaging_and_compression.html). Environment: `EASYWOLF_PACK_COMPRESS`. |
 | `--arch x86_64\|x86\|arm64` | The processor of the Windows (all three) and Linux (`x86_64`, `arm64`) runtimes; default `x86_64`. A Linux build for `x86` fails with a message (there is no 32-bit Linux runtime) while the other targets are still built. macOS, Android and Web use one file for all. Environment: `EASYWOLF_PACK_ARCH`. |
+
+> [!WARNING]
+> The Windows and Linux builds both go to `<out>/<game>`, and each build first removes an earlier folder of its name, so `--targets windows,linux` (or `all`) keeps only the Linux build. Package them into different `--out` folders until this is fixed.
 
 The templates are the files of the GitHub release (`easywolf-windows-x86_64.exe`, `easywolf-windows-x86.exe`, `easywolf-windows-arm64.exe`, `easywolf-linux-x86_64`, `easywolf-linux-arm64`, `easywolf-macos-universal.zip`, `easywolf-android.apk`, `easywolf-web.zip`). Each is downloaded once, verified against the release's `SHA256SUMS.txt` before it is kept, and cached in `$XDG_CACHE_HOME/easywolf/templates/<tag>/` (`~/.cache/easywolf/templates/<tag>/`), `%LOCALAPPDATA%\easywolf\templates\<tag>\` or `~/Library/Caches/easywolf/templates/<tag>/`. Later runs read the cache with no network request.
 
@@ -74,13 +61,33 @@ The templates are the files of the GitHub release (`easywolf-windows-x86_64.exe`
 
 ---
 
+## From a Source Checkout
+
+> [!NOTE]
+> For contributors: these tools build `wolf-desktop` from source, so they need Rust and Python, plus the MSVC libraries for a Windows cross-build or a Mac for macOS (see [Building from Source](../tutorials/building_from_source.md)). `tools/package_desktop.py --prebuilt` skips the build and hands the work to `wolf-desktop --pack`.
+
+`tools/package_desktop.py` and its `just` recipes automate standalone release packaging from a source checkout. The tool inspects your game, extracts title metadata from `Game.dat`, pulls the original icon from `Game.exe`, applies optional asset compression, and produces clean, distribution-ready bundles in `dist/desktop/`.
+
+```bash
+# General syntax:
+just package-desktop GAME=path/to/MyGame [PLATFORM=windows|linux|macos] [COMPRESS=none|lossless|balanced|lossy]
+
+# Or with python:
+python3 tools/package_desktop.py --game path/to/MyGame [--platform windows|linux|macos] [--compress none|lossless|balanced|lossy] [--out-dir dist/desktop]
+```
+
+> [!TIP]
+> If you set the `EASYWOLF_DATA_DIR` environment variable to your game's data folder, you can omit `GAME=...` and run `just package-desktop` directly.
+
+---
+
 ## Asset Discovery & Release Sanitization
 
-When `tools/package_desktop.py` runs, it inspects and cleanses the distribution folder automatically:
+`wolf-desktop --pack` and `tools/package_desktop.py` follow the same naming and clean-up rules. Both inspect and clean the release folder automatically:
 
 1. **Flexible Source Targeting:** Accepts either the root game folder (holding `Data/` or `.wolf` archives) or the `Data/` folder directly.
-2. **Title Extraction & Sanitization:** Reads the Pascal-string title from `Game.dat` using `tools/package_apk.py:read_game_title`. It normalizes the title into a filesystem-safe directory name (stripping control characters, invalid symbols, and Windows reserved device names like `CON`, `PRN`, `AUX`, `NUL`), falling back to the parent folder name if unreadable.
-3. **Icon Extraction (`tools/pe_icon.py`):** Automatically locates `Game.exe` in the game folder and extracts its highest-resolution `.ico` resource. If the game lacks a custom icon, the packager embeds the generic EasyWolf icon.
+2. **Title Extraction & Sanitization:** Reads the title from `Game.dat` (`wolf-parsers` in `--pack`, `tools/package_apk.py:read_game_title` in the Python tool). It normalizes the title into a filesystem-safe directory name (stripping control characters, invalid symbols, and Windows reserved device names like `CON`, `PRN`, `AUX`, `NUL`), falling back to the parent folder name if unreadable.
+3. **Icon Extraction:** Automatically locates `Game.exe` in the game folder and reads its icon group (every size in `--pack`, the highest resolution in `tools/pe_icon.py`). If the game lacks a custom icon, the packager embeds the generic EasyWolf icon.
 4. **Companion Document Discovery:** Retains authentic documentation files (`.txt`, `.html`, `.htm`, `.md`) such as `Readme.txt` and manuals located beside the original `Game.exe`.
 5. **Strict Release Sanitization:** Rejects and strips development debris and ephemeral test artifacts:
    - **System Junk:** `.DS_Store`, `Thumbs.db`, `desktop.ini`.
@@ -101,14 +108,16 @@ Select your target operating system below to view its specific packaging command
   </div>
   <div class="tab-content active" data-tab="windows">
     <p><strong>Windows Packaging Commands:</strong></p>
-    <pre><code class="language-bash"># Recommended: Package with 'just' (cross-builds from Linux/WSL or native Windows)
+    <pre><code class="language-bash"># Recommended: repack the released runtime (any host, no toolchain)
+wolf-desktop --pack path/to/MyGame --targets windows
+# From a source checkout: 'just' cross-builds from Linux/WSL or builds on Windows
 just package-desktop GAME=path/to/MyGame
-# Package with balanced asset compression (PNG quantization + Vorbis audio)
+# Source checkout with balanced asset compression (PNG quantization + Vorbis audio)
 just package-desktop GAME=path/to/MyGame COMPRESS=balanced
 # Or directly with Python:
 python3 tools/package_desktop.py --game path/to/MyGame --platform windows --compress balanced</code></pre>
     <p><strong>Distribution Directory Layout:</strong></p>
-    <pre><code class="language-text">dist/desktop/MyGame/
+    <pre><code class="language-text">&lt;out&gt;/MyGame/
 ├── Game.exe           # 64-bit wolf-desktop executable with embedded .ico
 ├── Game.ini           # Original configuration or generated defaults
 ├── Data/              # Game assets (or Data.wolf / SE.wolf archives)
@@ -116,8 +125,8 @@ python3 tools/package_desktop.py --game path/to/MyGame --platform windows --comp
 └── save/              # Created automatically on first play</code></pre>
     <p><strong>Windows Engineering Highlights:</strong></p>
     <ul>
-      <li><strong>Fast Cross-Compilation (<code>tools/build_windows.py</code>):</strong> Cross-compiled seamlessly from Linux or WSL targeting <code>x86_64-pc-windows-msvc</code> using <code>rust-lld</code> and Windows SDK libraries, requiring no Windows VM or <code>link.exe</code>.</li>
-      <li><strong>PE Icon Resource Embedding:</strong> <code>tools/pe_icon.py</code> extracts the game's icon into a temporary <code>.ico</code> file, compiles it to <code>.res</code> via <code>llvm-rc</code>, and links it directly into <code>Game.exe</code>. The executable displays its authentic icon in Windows Explorer, the taskbar, and <kbd>Alt</kbd> + <kbd>Tab</kbd>.</li>
+      <li><strong>Fast Cross-Compilation from source (<code>tools/build_windows.py</code>):</strong> Cross-compiled seamlessly from Linux or WSL targeting <code>x86_64-pc-windows-msvc</code> using <code>rust-lld</code> and Windows SDK libraries, requiring no Windows VM or <code>link.exe</code>.</li>
+      <li><strong>PE Icon Resource Embedding:</strong> <code>--pack</code> rewrites the icon group in the <code>.rsrc</code> section of the released executable directly. From source, <code>tools/pe_icon.py</code> extracts the game's icon into a temporary <code>.ico</code> file, compiles it to <code>.res</code> via <code>llvm-rc</code>, and links it directly into <code>Game.exe</code>. The executable displays its authentic icon in Windows Explorer, the taskbar, and <kbd>Alt</kbd> + <kbd>Tab</kbd>.</li>
       <li><strong>Pure GUI Subsystem:</strong> Compiled with <code>#![windows_subsystem = "windows"]</code>. Double-clicking <code>Game.exe</code> in Explorer launches the game immediately without flashing an unwanted black console command prompt.</li>
       <li><strong>Native Win32 Error Dialogs:</strong> If a startup failure occurs (e.g. missing data directory), the release build intercepts the error and displays a modal Win32 <code>MessageBoxW</code> error dialog titled <strong>EasyWolf</strong>.</li>
       <li><strong>Static CRT &amp; Embedded SoundFont:</strong> Links the C runtime statically (<code>+crt-static</code>) and embeds General MIDI SoundFont synthesis data (<code>soundfont.sf2</code>) directly inside <code>Game.exe</code>, requiring zero external DLLs or system soundbanks.</li>
@@ -126,14 +135,16 @@ python3 tools/package_desktop.py --game path/to/MyGame --platform windows --comp
   </div>
   <div class="tab-content" data-tab="linux">
     <p><strong>Linux &amp; Steam Deck Packaging Commands:</strong></p>
-    <pre><code class="language-bash"># Recommended: Package with 'just' on a Linux host
+    <pre><code class="language-bash"># Recommended: repack the released runtime (any host, no toolchain)
+wolf-desktop --pack path/to/MyGame --targets linux
+# From a source checkout, on a Linux host
 just package-desktop-linux GAME=path/to/MyGame
-# Package with balanced asset compression
+# Source checkout with balanced asset compression
 just package-desktop-linux GAME=path/to/MyGame COMPRESS=balanced
 # Or directly with Python:
 python3 tools/package_desktop.py --game path/to/MyGame --platform linux --compress balanced</code></pre>
     <p><strong>Distribution Directory Layout:</strong></p>
-    <pre><code class="language-text">dist/desktop/MyGame/
+    <pre><code class="language-text">&lt;out&gt;/MyGame/
 ├── Game               # Native x86_64 ELF binary (executable permissions 0755)
 ├── Game.ini           # Configuration defaults
 ├── Data/              # Game assets or .wolf packages
@@ -150,14 +161,16 @@ python3 tools/package_desktop.py --game path/to/MyGame --platform linux --compre
   </div>
   <div class="tab-content" data-tab="macos">
     <p><strong>macOS Packaging Commands:</strong></p>
-    <pre><code class="language-bash"># Recommended: Package with 'just' on a macOS host
+    <pre><code class="language-bash"># Recommended: repack the released universal runtime (any host, no Mac needed)
+wolf-desktop --pack path/to/MyGame --targets macos
+# From a source checkout, on a macOS host
 just package-desktop-macos GAME=path/to/MyGame
-# Package with balanced asset compression
+# Source checkout with balanced asset compression
 just package-desktop-macos GAME=path/to/MyGame COMPRESS=balanced
 # Or directly with Python:
 python3 tools/package_desktop.py --game path/to/MyGame --platform macos --compress balanced</code></pre>
     <p><strong>Distribution Directory Layout:</strong></p>
-    <pre><code class="language-text">dist/desktop/MyGame.app/
+    <pre><code class="language-text">&lt;out&gt;/MyGame.app/
 └── Contents/
     ├── MacOS/
     │   └── Game       # Native Mach-O executable (0755)
@@ -165,6 +178,7 @@ python3 tools/package_desktop.py --game path/to/MyGame --platform macos --compre
     │   ├── Data/      # Game data directory or .wolf packages
     │   ├── Game.ini   # Configuration defaults
     │   ├── icon.png   # 32-bit RGBA application icon
+    │   ├── icon.icns  # Bundle icon (written by --pack)
     │   └── Readme.txt # Companion documentation
     └── Info.plist     # macOS bundle metadata</code></pre>
     <p><strong>macOS Bundle Architecture:</strong></p>
