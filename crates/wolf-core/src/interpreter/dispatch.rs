@@ -163,15 +163,7 @@ impl EventInterpreter {
             };
             let commands = cached_list(&mut running_list, &frame.commands);
             let Some(command) = commands.get(frame.pc) else {
-                let EventWorld {
-                    variables,
-                    common_selves,
-                    databases,
-                    party,
-                    trace,
-                    ..
-                } = world;
-                return_from_frame(event, variables, common_selves, databases, party, trace);
+                return_from_top_frame(event, world);
                 continue;
             };
             let at = frame.pc;
@@ -246,6 +238,21 @@ impl EventInterpreter {
         }
         InterpreterSignal::Completed
     }
+}
+
+/// Returns from the top frame of `event`, whose list ran out, with the parts of `world` a return
+/// touches.
+#[inline]
+fn return_from_top_frame(event: &mut RunningEvent, world: &mut EventWorld) {
+    let EventWorld {
+        variables,
+        common_selves,
+        databases,
+        party,
+        trace,
+        ..
+    } = world;
+    return_from_frame(event, variables, common_selves, databases, party, trace);
 }
 
 /// `list` through `cache`, which takes another reference only when it holds a different list.

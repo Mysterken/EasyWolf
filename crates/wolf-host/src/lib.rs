@@ -132,7 +132,6 @@ pub mod winit_keys;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod zip_files;
 pub mod zip_source;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod zip_writer;
 
 pub use assets::{AssetLoader, LoadedGame, MapAssets, game_title, game_titles, has_game_dat};
