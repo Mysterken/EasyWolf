@@ -266,8 +266,8 @@ pub struct MobileApp {
 
 /// Whether a tap or a drag on a script screen is read by probing a copy of the game: a tap
 /// selects the item under the finger and a second tap confirms, a drag moves the selection with the
-/// finger ([`EngineHost::probe_taps`]), an `EASYWolf` host option. On here; not persisted, the
-/// player settings (P4) will make it a saved choice.
+/// finger ([`EngineHost::probe_taps`]), an `EASYWolf` host option. On here, as the player's "Menu
+/// Tap Probing" setting is by default; the settings session lays the saved choice over it.
 const PROBE_TAPS: bool = true;
 
 fn idle_host() -> EngineHost {

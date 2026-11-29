@@ -73,7 +73,7 @@ fn tab_names_rows_and_cycling() {
         .iter()
         .map(|tab| (tab.row_count(false), tab.row_count(true)))
         .collect();
-    assert_eq!(counts, [(10, 10), (7, 7), (6, 6), (4, 4), (1, 6)]);
+    assert_eq!(counts, [(10, 10), (10, 10), (6, 6), (4, 4), (1, 6)]);
 
     // The cycle wraps over the five tabs, locked or not.
     assert_eq!(SettingsTab::System.next(), SettingsTab::Controls);
@@ -191,7 +191,7 @@ fn opacity_and_scale_clamp_without_float_drift() {
 fn long_press_and_fast_forward_clamp() {
     let mut overlay = open_on(SettingsTab::Touch);
     let mut settings = PlayerSettings::default();
-    for _ in 0..4 {
+    for _ in 0..6 {
         nav(&mut overlay, &mut settings, SettingsNav::Down);
     }
     nav(&mut overlay, &mut settings, SettingsNav::Right);
@@ -619,7 +619,10 @@ fn reset_covers_every_row_of_every_tab_and_does_nothing_while_closed() {
             tap_to_walk: false,
             tap_dash_mode: TapDashMode::AutoFar,
             tap_to_interact: false,
+            probe_taps: false,
+            margin_taps: false,
             long_press_ms: 900,
+            swipe_step_mm: 13.0,
             two_finger_cancel: false,
             quick_bar: false,
             scale_mode: ScaleMode::Stretch,
@@ -1859,6 +1862,66 @@ fn the_touch_tab_ends_with_the_quick_actions_switch() {
     assert!(!Setting::QuickBar.flag_value(&settings));
     Setting::QuickBar.reset(&mut settings, &PlayerSettings::default());
     assert!(settings.quick_bar);
+}
+
+#[test]
+fn the_touch_tab_lists_probing_margin_taps_and_the_swipe_step_in_its_sections() {
+    assert_eq!(
+        SettingsTab::Touch.rows(false),
+        [
+            Setting::TapAssist,
+            Setting::TapToWalk,
+            Setting::TapDash,
+            Setting::TapToInteract,
+            Setting::ProbeTaps,
+            Setting::MarginTaps,
+            Setting::LongPress,
+            Setting::SwipeStep,
+            Setting::TwoFingerCancel,
+            Setting::QuickBar,
+        ]
+    );
+    assert_eq!(Setting::ProbeTaps.label(), "Menu Tap Probing");
+    assert_eq!(Setting::MarginTaps.label(), "Margin Tap to Advance");
+    assert_eq!(Setting::SwipeStep.label(), "Swipe Sensitivity");
+
+    // Two switches, on by default, which a reset turns back on.
+    let defaults = PlayerSettings::default();
+    let mut settings = defaults.clone();
+    for setting in [Setting::ProbeTaps, Setting::MarginTaps] {
+        assert_eq!(setting.kind(), Kind::Toggle);
+        assert!(setting.flag_value(&settings), "{setting:?}");
+        setting.activate(&mut settings, &[]);
+        assert!(!setting.flag_value(&settings), "{setting:?}");
+    }
+    assert!(!settings.probe_taps && !settings.margin_taps);
+    Setting::ProbeTaps.reset(&mut settings, &defaults);
+    Setting::MarginTaps.reset(&mut settings, &defaults);
+    assert_eq!(settings, defaults);
+}
+
+#[test]
+fn the_swipe_sensitivity_slider_steps_whole_millimetres_from_4_to_16() {
+    let mut overlay = open_on(SettingsTab::Touch);
+    let mut settings = PlayerSettings::default();
+    assert_eq!(Setting::SwipeStep.slider_text(&settings), "8mm");
+    for _ in 0..7 {
+        nav(&mut overlay, &mut settings, SettingsNav::Down);
+    }
+    nav(&mut overlay, &mut settings, SettingsNav::Right);
+    assert_eq!(settings.swipe_step_mm, 9.0);
+    assert_eq!(Setting::SwipeStep.slider_text(&settings), "9mm");
+    for _ in 0..20 {
+        nav(&mut overlay, &mut settings, SettingsNav::Left);
+    }
+    assert_eq!(settings.swipe_step_mm, 4.0);
+    for _ in 0..20 {
+        nav(&mut overlay, &mut settings, SettingsNav::Right);
+    }
+    assert_eq!(settings.swipe_step_mm, 16.0);
+    assert_eq!(Setting::SwipeStep.slider_text(&settings), "16mm");
+    Setting::SwipeStep.reset(&mut settings, &PlayerSettings::default());
+    assert_eq!(settings.swipe_step_mm, 8.0);
 }
 
 #[test]

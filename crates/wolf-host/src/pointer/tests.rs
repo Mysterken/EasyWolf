@@ -954,6 +954,29 @@ fn the_part_of_a_step_a_move_left_over_carries_to_the_next_move() {
 }
 
 #[test]
+fn the_swipe_sensitivity_setting_scales_the_step_and_is_held_to_its_range() {
+    let mut input = phone(16.5, (320, 240), 1080);
+    assert_eq!(input.swipe_step_mm(), SWIPE_STEP_MM);
+    assert_eq!(input.swipe_step(), 39);
+    // 12 mm on 16.5 px/mm drawn 3.375x: 58.7 game pixels.
+    input.set_swipe_step_mm(12.0);
+    assert_eq!(input.swipe_step_mm(), 12.0);
+    assert_eq!(input.swipe_step(), 59);
+    // Past the range: held to 16 mm, 78.2 game pixels.
+    input.set_swipe_step_mm(40.0);
+    assert_eq!(input.swipe_step_mm(), SWIPE_STEP_MAX_MM);
+    assert_eq!(input.swipe_step(), 78);
+    // Under it: held to 4 mm, which is a tap's wander here, so the step stays one past it.
+    input.set_swipe_step_mm(0.5);
+    assert_eq!(input.swipe_step_mm(), SWIPE_STEP_MIN_MM);
+    assert_eq!(input.swipe_step(), input.tap_slop() + 1);
+    // No number: back to the host default.
+    input.set_swipe_step_mm(f32::NAN);
+    assert_eq!(input.swipe_step_mm(), SWIPE_STEP_MM);
+    assert_eq!(input.swipe_step(), 39);
+}
+
+#[test]
 fn a_swipe_step_is_never_under_a_taps_wander() {
     // A low density and a big game on a small view: 8 mm would be 8 game pixels.
     assert_eq!(phone(1.0, (320, 240), 320).swipe_step(), TAP_SLOP + 1);

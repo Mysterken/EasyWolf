@@ -248,6 +248,7 @@ impl Runner {
             self.session.set_hud_copy_status(clip.copy, note);
         }
         self.keys.set_long_press_ms(self.host.long_press_ms);
+        self.keys.set_swipe_step_mm(self.host.swipe_step_mm);
         let settings = self.session.settings();
         self.presenter
             .set_display(settings.scale_mode.into(), settings.filter_mode.into());

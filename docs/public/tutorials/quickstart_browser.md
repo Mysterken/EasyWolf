@@ -72,6 +72,8 @@ The on-screen touch controls automatically appear on touch-enabled devices and h
 
 On a touch screen, **swipe three fingers down** the game (or the black bars around it) to open the Settings modal without a keyboard. A **two-finger vertical drag** there turns the mouse wheel. **Settings → Touch → Tap-to-Walk Dash** chooses when a tap walk holds <kbd>Sub</kbd> to run: **Off**, **Double-Tap** (the default) or **Auto Far**.
 
+The same page holds **Menu Tap Probing** (on by default: a tap on a menu the game draws itself finds the item under your finger; off, it is a plain Confirm), **Margin Tap to Advance** (on by default: a tap in the black bars advances a message) and **Swipe Sensitivity** (4 mm to 16 mm, default 8 mm: how far a finger drags for one cursor step).
+
 With the on-screen touch gamepad hidden (**Virtual Pad Layout: Off**), **Settings → Touch → Quick Actions** shows a small edge handle that expands a strip with **SET** (Settings), **FF** (Fast-Forward), held **CTRL** (message skip), held **SUB**, and up to four extra keyboard or gamepad keys the game reads.
 
 ---

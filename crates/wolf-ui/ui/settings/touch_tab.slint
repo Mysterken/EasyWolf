@@ -6,10 +6,17 @@ import { ChoiceRow, Divider, FocusFrame, MonoSwitch, Page, Row, Section, SliderT
 
 export component TouchTab inherits Page {
     // The row a pad or a keyboard has selected, as the overlay numbers its rows of this page
-    // (Tap Assist 0, Tap to Walk 1, Tap-to-Walk Dash 2, Tap to Interact 3, Long Press 4,
-    // Two-Finger Cancel 5, Quick Actions 6); -1 for none.
+    // (Tap Assist 0, Tap to Walk 1, Tap-to-Walk Dash 2, Tap to Interact 3, Menu Tap Probing 4,
+    // Margin Tap to Advance 5, Long Press 6, Swipe Sensitivity 7, Two-Finger Cancel 8, Quick
+    // Actions 9); -1 for none.
     in property <int> focused-row: -1;
     in-out property <float> long-press-ms;
+    // The drag of one swipe press, in millimetres (4..16).
+    in-out property <float> swipe-step-mm;
+    // A tap on a menu drawn by the game's own script finds the item under the finger.
+    in-out property <bool> probe-taps;
+    // A tap in the margins around the game advances a shown message.
+    in-out property <bool> margin-taps;
     in property <length> row-width;
     in-out property <bool> tap-assist;
     // 0 Off, 1 Double-Tap, 2 Auto Far
@@ -21,6 +28,7 @@ export component TouchTab inherits Page {
     in-out property <bool> quick-bar;
 
     out property <SliderTrack> long-press-track: { left: long-press-row.track-left, right: long-press-row.track-right, y: long-press-row.track-y, minimum: long-press-row.minimum, maximum: long-press-row.maximum };
+    out property <SliderTrack> swipe-step-track: { left: swipe-step-row.track-left, right: swipe-step-row.track-right, y: swipe-step-row.track-y, minimum: swipe-step-row.minimum, maximum: swipe-step-row.maximum };
 
     Section {
         title: "TAP";
@@ -75,11 +83,37 @@ export component TouchTab inherits Page {
                 }
             }
         }
+        Divider { }
+        FocusFrame {
+            focused: root.focused-row == 4;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: "Menu Tap Probing";
+                MonoSwitch {
+                    checked <=> root.probe-taps;
+                }
+            }
+        }
+        Divider { }
+        FocusFrame {
+            focused: root.focused-row == 5;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: "Margin Tap to Advance";
+                MonoSwitch {
+                    checked <=> root.margin-taps;
+                }
+            }
+        }
     }
     Section {
         title: "GESTURES";
         FocusFrame {
-            focused: root.focused-row == 4;
+            focused: root.focused-row == 6;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
@@ -95,7 +129,23 @@ export component TouchTab inherits Page {
         }
         Divider { }
         FocusFrame {
-            focused: root.focused-row == 5;
+            focused: root.focused-row == 7;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            swipe-step-row := SliderTile {
+                label: "Swipe Sensitivity";
+                min-label: "4mm";
+                max-label: "16mm";
+                value-text: Math.round(root.swipe-step-mm) + "mm";
+                minimum: 4;
+                maximum: 16;
+                value <=> root.swipe-step-mm;
+            }
+        }
+        Divider { }
+        FocusFrame {
+            focused: root.focused-row == 8;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
@@ -110,7 +160,7 @@ export component TouchTab inherits Page {
     Section {
         title: "QUICK ACTIONS";
         FocusFrame {
-            focused: root.focused-row == 6;
+            focused: root.focused-row == 9;
             revealed(y, h) => {
                 root.reveal(y, h);
             }

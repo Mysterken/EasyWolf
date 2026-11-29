@@ -5793,6 +5793,19 @@ fn a_margin_tap_advances_a_message_and_starts_no_walk() {
 }
 
 #[test]
+fn the_margin_tap_setting_off_leaves_the_message_shown() {
+    let mut host = assisted_message();
+    assert!(host.margin_taps, "on by default");
+    host.margin_taps = false;
+    assert!(margin_tap_does_nothing(&mut host));
+    host.step();
+    assert!(host.events.shown_message().is_some(), "still shown");
+    host.margin_taps = true;
+    assert!(host.assist_tap(Tap::Margin));
+    assert_eq!(host.assist_pulse, (true, false));
+}
+
+#[test]
 fn a_margin_tap_with_no_message_or_no_assist_does_nothing() {
     let mut host = EngineHost::new(AssetLoader::load_from(None));
     host.tap_assist = true;

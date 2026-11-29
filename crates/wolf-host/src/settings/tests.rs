@@ -62,6 +62,9 @@ fn default_text() -> String {
          two_finger_cancel=1\n\
          tap_dash_mode=double_tap\n\
          quick_bar=1\n\
+         probe_taps=1\n\
+         swipe_step_mm=8.0\n\
+         margin_taps=1\n\
          scale_mode=aspect_fit\n\
          filter_mode=nearest\n\
          hud_mode=off\n\
@@ -103,6 +106,9 @@ fn everything_changed() -> PlayerSettings {
         two_finger_cancel: false,
         tap_dash_mode: TapDashMode::AutoFar,
         quick_bar: false,
+        probe_taps: false,
+        swipe_step_mm: 12.0,
+        margin_taps: false,
         scale_mode: ScaleMode::IntegerScale,
         filter_mode: FilterMode::CrtScanlines,
         hud_mode: HudMode::Detailed,
@@ -289,6 +295,8 @@ fn the_defaults_are_the_documented_ones() {
     assert!(d.tap_assist, "on every platform: the mouse is assisted too");
     assert!(d.tap_to_walk && d.tap_to_interact && d.two_finger_cancel);
     assert_eq!(d.long_press_ms, 500);
+    assert!(d.probe_taps && d.margin_taps);
+    assert_eq!(d.swipe_step_mm, 8.0);
     assert_eq!(d.scale_mode, ScaleMode::AspectFit);
     assert_eq!(d.filter_mode, FilterMode::Nearest);
     assert_eq!(d.hud_mode, HudMode::Off);
@@ -597,6 +605,30 @@ fn numbers_out_of_bounds_are_clamped() {
     assert_eq!(low.pad_scale, 0.60);
     assert_eq!(low.long_press_ms, 2000);
     assert_eq!(low.fast_forward_speed, 2);
+}
+
+#[test]
+fn the_touch_probing_swipe_and_margin_settings_read_clamp_and_write_back() {
+    let s = PlayerSettings::parse("probe_taps=off\nswipe_step_mm=11.5\nmargin_taps=no\n");
+    assert!(!s.probe_taps && !s.margin_taps);
+    assert_eq!(s.swipe_step_mm, 11.5);
+    let text = s.to_text();
+    assert!(
+        text.contains("probe_taps=0\nswipe_step_mm=11.5\nmargin_taps=0\n"),
+        "{text}"
+    );
+    assert_eq!(PlayerSettings::parse(&text), s);
+    let high = PlayerSettings::parse("swipe_step_mm=99\n");
+    assert_eq!(high.swipe_step_mm, SWIPE_STEP_MAX_MM);
+    let low = PlayerSettings::parse("swipe_step_mm=-1\n");
+    assert_eq!(low.swipe_step_mm, SWIPE_STEP_MIN_MM);
+    let bad = PlayerSettings::parse("swipe_step_mm=NaN\nprobe_taps=maybe\nmargin_taps=\n");
+    assert_eq!(bad, PlayerSettings::default());
+    let wild = PlayerSettings {
+        swipe_step_mm: f32::INFINITY,
+        ..PlayerSettings::default()
+    };
+    assert!(wild.to_text().contains("swipe_step_mm=8.0\n"));
 }
 
 #[test]

@@ -152,6 +152,7 @@ pub(crate) enum SliderKind {
     PadOpacity,
     PadScale,
     LongPress,
+    SwipeStep,
     UiScale,
     MasterVolume,
     BgmVolume,
@@ -160,10 +161,11 @@ pub(crate) enum SliderKind {
 }
 
 impl SliderKind {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::PadOpacity,
         Self::PadScale,
         Self::LongPress,
+        Self::SwipeStep,
         Self::UiScale,
         Self::MasterVolume,
         Self::BgmVolume,
@@ -175,7 +177,7 @@ impl SliderKind {
     fn tab(self) -> i32 {
         match self {
             Self::PadOpacity | Self::PadScale => 0,
-            Self::LongPress => 1,
+            Self::LongPress | Self::SwipeStep => 1,
             Self::UiScale => 2,
             Self::MasterVolume | Self::BgmVolume | Self::SeVolume => 3,
             Self::FastForward => 4,
@@ -187,6 +189,7 @@ impl SliderKind {
             Self::PadOpacity => ui.get_pad_opacity_track(),
             Self::PadScale => ui.get_pad_scale_track(),
             Self::LongPress => ui.get_long_press_track(),
+            Self::SwipeStep => ui.get_swipe_step_track(),
             Self::UiScale => ui.get_ui_scale_track(),
             Self::MasterVolume => ui.get_master_volume_track(),
             Self::BgmVolume => ui.get_bgm_volume_track(),
@@ -200,6 +203,7 @@ impl SliderKind {
             Self::PadOpacity => ui.set_pad_opacity(value),
             Self::PadScale => ui.set_pad_scale(value),
             Self::LongPress => ui.set_long_press_ms(value),
+            Self::SwipeStep => ui.set_swipe_step_mm(value),
             Self::UiScale => ui.set_ui_scale(value),
             Self::MasterVolume => ui.set_master_volume(value),
             Self::BgmVolume => ui.set_bgm_volume(value),
@@ -320,7 +324,10 @@ struct Values {
     tap_to_walk: bool,
     tap_dash_mode: i32,
     tap_to_interact: bool,
+    probe_taps: bool,
+    margin_taps: bool,
     long_press_ms: f32,
+    swipe_step_mm: f32,
     two_finger_cancel: bool,
     quick_bar: bool,
     extend_map: bool,
@@ -436,7 +443,7 @@ const VSYNC_MODES: [VsyncMode; 4] = [
 /// percentages, whole numbers for the milliseconds and the multiplier).
 fn per_unit(setting: Setting) -> f32 {
     match setting {
-        Setting::LongPress | Setting::FastForward => 1.0,
+        Setting::LongPress | Setting::SwipeStep | Setting::FastForward => 1.0,
         _ => 100.0,
     }
 }
@@ -517,7 +524,10 @@ impl Values {
             tap_to_walk: settings.tap_to_walk,
             tap_dash_mode: place(&settings.tap_dash_mode, &TAP_DASH_MODES),
             tap_to_interact: settings.tap_to_interact,
+            probe_taps: settings.probe_taps,
+            margin_taps: settings.margin_taps,
             long_press_ms: slider(Setting::LongPress),
+            swipe_step_mm: slider(Setting::SwipeStep),
             two_finger_cancel: settings.two_finger_cancel,
             quick_bar: settings.quick_bar,
             extend_map: settings.extend_map,
@@ -561,7 +571,10 @@ impl Values {
             tap_to_walk: ui.get_tap_to_walk(),
             tap_dash_mode: ui.get_tap_dash_mode(),
             tap_to_interact: ui.get_tap_to_interact(),
+            probe_taps: ui.get_probe_taps(),
+            margin_taps: ui.get_margin_taps(),
             long_press_ms: ui.get_long_press_ms(),
+            swipe_step_mm: ui.get_swipe_step_mm(),
             two_finger_cancel: ui.get_two_finger_cancel(),
             quick_bar: ui.get_quick_bar(),
             extend_map: ui.get_extend_map(),
@@ -617,7 +630,10 @@ impl Values {
         put!(tap_to_walk, set_tap_to_walk);
         put!(tap_dash_mode, set_tap_dash_mode);
         put!(tap_to_interact, set_tap_to_interact);
+        put!(probe_taps, set_probe_taps);
+        put!(margin_taps, set_margin_taps);
         put!(long_press_ms, set_long_press_ms);
+        put!(swipe_step_mm, set_swipe_step_mm);
         put!(two_finger_cancel, set_two_finger_cancel);
         put!(quick_bar, set_quick_bar);
         put!(extend_map, set_extend_map);
@@ -688,7 +704,10 @@ impl Values {
         flag!(tap_to_walk, Setting::TapToWalk);
         choice!(tap_dash_mode, TAP_DASH_MODES, settings.tap_dash_mode);
         flag!(tap_to_interact, Setting::TapToInteract);
+        flag!(probe_taps, Setting::ProbeTaps);
+        flag!(margin_taps, Setting::MarginTaps);
         slider!(long_press_ms, Setting::LongPress);
+        slider!(swipe_step_mm, Setting::SwipeStep);
         flag!(two_finger_cancel, Setting::TwoFingerCancel);
         flag!(quick_bar, Setting::QuickBar);
         flag!(extend_map, Setting::ExtendMap);
