@@ -30,7 +30,7 @@ impl EngineHost {
     /// - a two-finger tap is a Cancel press.
     ///
     /// A tap in the margins around the game ([`Tap::Margin`]) only ever advances a message
-    /// (`Self::advance_message_tap`).
+    /// (`Self::advance_message_tap`), and nothing at all with [`Self::margin_taps`] off.
     ///
     /// With no message and no choice window shown, the tap is the mouse's
     /// alone (it may walk the hero, see [`Self::tap_to_walk`]). A Confirm
@@ -47,7 +47,7 @@ impl EngineHost {
             return false;
         }
         if tap == Tap::Margin {
-            return self.advance_message_tap();
+            return self.margin_taps && self.advance_message_tap();
         }
         // The presses of a probe found are being made: a tap adds nothing, a
         // two-finger tap cancels them and goes back.

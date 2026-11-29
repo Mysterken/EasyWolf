@@ -36,7 +36,13 @@ pub(crate) enum Setting {
     /// When a tap walk runs.
     TapDash,
     TapToInteract,
+    /// A tap on a script screen probes a copy of the game for the item under the finger.
+    ProbeTaps,
+    /// A tap in the margins around the game advances a shown message.
+    MarginTaps,
     LongPress,
+    /// How far a finger drags for one swipe press, in millimetres.
+    SwipeStep,
     TwoFingerCancel,
     /// The Quick Actions edge pill.
     QuickBar,
@@ -180,6 +186,8 @@ impl Setting {
             | Self::TapAssist
             | Self::TapToWalk
             | Self::TapToInteract
+            | Self::ProbeTaps
+            | Self::MarginTaps
             | Self::TwoFingerCancel
             | Self::QuickBar
             | Self::ExtendMap
@@ -204,6 +212,7 @@ impl Setting {
             Self::PadOpacity
             | Self::PadScale
             | Self::LongPress
+            | Self::SwipeStep
             | Self::MasterVolume
             | Self::BgmVolume
             | Self::SeVolume
@@ -230,7 +239,10 @@ impl Setting {
             Self::TapToWalk => "Tap to Walk",
             Self::TapDash => "Tap-to-Walk Dash",
             Self::TapToInteract => "Tap to Interact",
+            Self::ProbeTaps => "Menu Tap Probing",
+            Self::MarginTaps => "Margin Tap to Advance",
             Self::LongPress => "Long Press Duration",
+            Self::SwipeStep => "Swipe Sensitivity",
             Self::TwoFingerCancel => "Two-Finger Cancel",
             Self::QuickBar => "Quick Actions",
             Self::ScaleMode => "Scale Mode",
@@ -262,6 +274,8 @@ impl Setting {
             Self::TapAssist => &mut settings.tap_assist,
             Self::TapToWalk => &mut settings.tap_to_walk,
             Self::TapToInteract => &mut settings.tap_to_interact,
+            Self::ProbeTaps => &mut settings.probe_taps,
+            Self::MarginTaps => &mut settings.margin_taps,
             Self::TwoFingerCancel => &mut settings.two_finger_cancel,
             Self::QuickBar => &mut settings.quick_bar,
             Self::ExtendMap => &mut settings.extend_map,
@@ -282,6 +296,8 @@ impl Setting {
             Self::TapAssist => settings.tap_assist,
             Self::TapToWalk => settings.tap_to_walk,
             Self::TapToInteract => settings.tap_to_interact,
+            Self::ProbeTaps => settings.probe_taps,
+            Self::MarginTaps => settings.margin_taps,
             Self::TwoFingerCancel => settings.two_finger_cancel,
             Self::QuickBar => settings.quick_bar,
             Self::ExtendMap => settings.extend_map,
@@ -300,6 +316,7 @@ impl Setting {
             Self::PadOpacity => (10, 5, 18),
             Self::PadScale => (60, 10, 9),
             Self::LongPress => (200, 50, 36),
+            Self::SwipeStep => (4, 1, 12),
             Self::MasterVolume | Self::BgmVolume | Self::SeVolume => (0, 5, 20),
             Self::FastForward => (2, 1, 8),
             Self::UiScale => (75, 5, 15),
@@ -314,6 +331,7 @@ impl Setting {
             Self::PadOpacity => settings.pad_opacity * 100.0,
             Self::PadScale => settings.pad_scale * 100.0,
             Self::LongPress => exact(settings.long_press_ms),
+            Self::SwipeStep => settings.swipe_step_mm,
             Self::MasterVolume => exact(settings.master_volume),
             Self::BgmVolume => exact(settings.bgm_volume),
             Self::SeVolume => exact(settings.se_volume),
@@ -359,6 +377,7 @@ impl Setting {
             Self::PadScale => settings.pad_scale = fraction,
             Self::UiScale => settings.ui_scale = fraction,
             Self::LongPress => settings.long_press_ms = whole,
+            Self::SwipeStep => settings.swipe_step_mm = f32::from(units),
             Self::MasterVolume => settings.master_volume = whole,
             Self::BgmVolume => settings.bgm_volume = whole,
             Self::SeVolume => settings.se_volume = whole,
@@ -560,7 +579,10 @@ impl Setting {
             Self::TapToWalk => settings.tap_to_walk = defaults.tap_to_walk,
             Self::TapDash => settings.tap_dash_mode = defaults.tap_dash_mode,
             Self::TapToInteract => settings.tap_to_interact = defaults.tap_to_interact,
+            Self::ProbeTaps => settings.probe_taps = defaults.probe_taps,
+            Self::MarginTaps => settings.margin_taps = defaults.margin_taps,
             Self::LongPress => settings.long_press_ms = defaults.long_press_ms,
+            Self::SwipeStep => settings.swipe_step_mm = defaults.swipe_step_mm,
             Self::TwoFingerCancel => settings.two_finger_cancel = defaults.two_finger_cancel,
             Self::QuickBar => settings.quick_bar = defaults.quick_bar,
             Self::ScaleMode => settings.scale_mode = defaults.scale_mode,
@@ -652,6 +674,7 @@ impl Setting {
             Self::PadOpacity => format!("{snapped}%"),
             Self::PadScale => format!("{}.{:02}x", snapped / 100, snapped % 100),
             Self::LongPress => format!("{}ms", settings.long_press_ms),
+            Self::SwipeStep => format!("{snapped}mm"),
             Self::MasterVolume => format!("{}%", settings.master_volume),
             Self::BgmVolume => format!("{}%", settings.bgm_volume),
             Self::SeVolume => format!("{}%", settings.se_volume),

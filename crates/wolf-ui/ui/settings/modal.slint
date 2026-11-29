@@ -45,7 +45,10 @@ export component SettingsModal inherits Window {
     in-out property <bool> tap-to-walk: true;
     in-out property <int> tap-dash-mode: 1; // 0 Off, 1 Double-Tap, 2 Auto Far
     in-out property <bool> tap-to-interact: true;
+    in-out property <bool> probe-taps: true;
+    in-out property <bool> margin-taps: true;
     in-out property <float> long-press-ms: 500;
+    in-out property <float> swipe-step-mm: 8;
     in-out property <bool> two-finger-cancel: true;
     in-out property <bool> quick-bar: true;
 
@@ -144,6 +147,7 @@ export component SettingsModal inherits Window {
     out property <Spot> opacity-left-spot <=> controls-tab.opacity-left-spot;
     out property <Spot> opacity-right-spot <=> controls-tab.opacity-right-spot;
     out property <SliderTrack> long-press-track <=> touch-tab.long-press-track;
+    out property <SliderTrack> swipe-step-track <=> touch-tab.swipe-step-track;
     out property <SliderTrack> ui-scale-track <=> display-tab.ui-scale-track;
     out property <length> diagnostics-end-y <=> display-tab.diagnostics-end-y;
     out property <length> display-note-y <=> display-tab.display-note-y;
@@ -369,6 +373,9 @@ export component SettingsModal inherits Window {
                 visible: root.active-tab == 1;
                 focused-row: root.active-tab == 1 ? root.focused-row : -1;
                 long-press-ms <=> root.long-press-ms;
+                swipe-step-mm <=> root.swipe-step-mm;
+                probe-taps <=> root.probe-taps;
+                margin-taps <=> root.margin-taps;
                 row-width: root.row-width;
                 tap-assist <=> root.tap-assist;
                 tap-dash-mode <=> root.tap-dash-mode;

@@ -84,6 +84,12 @@ The entire game canvas acts as an interactive touch surface with intuitive gestu
 | **Three-Finger Tap** | Diagnostics HUD (<kbd>F1</kbd>) | Tapping three fingers simultaneously cycles through the developer Diagnostics HUD. |
 | **Three-Finger Swipe Down** | Settings | Opens the Settings Drawer. All three fingers must be on the game or the bars beside it, not on a button of the on-screen gamepad or on the Dynamic Joystick. |
 
+**Settings → Touch** tunes these gestures, per game or for every game:
+
+- **Menu Tap Probing** (on by default): on a menu the game draws itself, a tap finds the item under your finger and a drag moves the highlight with it. Off, a tap there is a plain Confirm and a drag steps the cursor in the drag's direction.
+- **Margin Tap to Advance** (on by default): a tap in a black bar advances a message. Off, taps in the bars do nothing.
+- **Swipe Sensitivity** (4 mm to 16 mm, default 8 mm): how far a finger drags for one cursor step, measured on the screen, so it feels the same on every phone and at every game resolution. A shorter distance moves the cursor faster.
+
 ---
 
 ### On-Screen Virtual Controls

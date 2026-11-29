@@ -686,10 +686,18 @@ fn the_host_follows_the_pointer_settings_and_the_overlays_only_when_unlocked() {
     session.sync_host(&mut host, false);
     assert!(host.two_finger_cancel);
     assert_eq!(host.long_press_ms, 500);
+    assert!(
+        host.probe_taps && host.margin_taps,
+        "on by default, over the engine's off"
+    );
+    assert_eq!(host.swipe_step_mm, 8.0);
     assert!(!host.show_collision && !host.show_event_ids);
 
     session.replace_settings(PlayerSettings {
         two_finger_cancel: false,
+        probe_taps: false,
+        margin_taps: false,
+        swipe_step_mm: 14.0,
         long_press_ms: 900,
         show_collision: true,
         show_event_ids: true,
@@ -697,6 +705,8 @@ fn the_host_follows_the_pointer_settings_and_the_overlays_only_when_unlocked() {
     });
     session.sync_host(&mut host, false);
     assert!(!host.two_finger_cancel);
+    assert!(!host.probe_taps && !host.margin_taps);
+    assert_eq!(host.swipe_step_mm, 14.0);
     assert_eq!(host.long_press_ms, 900);
     assert!(
         !host.show_collision && !host.show_event_ids,

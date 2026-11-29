@@ -189,8 +189,8 @@ fn web_settings(window: &web_sys::Window, storage: Option<&LocalStorage>) -> Set
 /// The browser's host settings: text input in the page, the tap assist (only a finger makes
 /// a tap, so a mouse never reaches it), touch navigation of script screens, probe taps (a
 /// tap selects the item under the finger and a second tap confirms; a drag moves the
-/// selection with the finger; on in the browser, not persisted yet), then the player's
-/// choices over them, the high-resolution interface, a new random seed (`Date.now()` is
+/// selection with the finger; on in the browser until the player's "Menu Tap Probing" setting,
+/// on by default, is laid over it), then the player's choices over them, the high-resolution interface, a new random seed (`Date.now()` is
 /// whole milliseconds) and the whole-tile override.
 fn configure_web_host(host: &mut EngineHost, session: &mut SettingsSession, whole_tile_step: bool) {
     host.interactive_text_input = true;

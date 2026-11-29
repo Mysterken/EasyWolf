@@ -9,6 +9,7 @@
 
 use std::time::Duration;
 
+use crate::settings::{SWIPE_STEP_MAX_MM, SWIPE_STEP_MIN_MM};
 use wolf_core::MouseState;
 
 /// `PointerEvent.buttons` bits, which the frontends use for their buttons
@@ -211,7 +212,8 @@ pub const TAP_SLOP: i32 = 20;
 /// How far, in millimetres on the device, a finger drags for one swipe press
 /// ([`PointerInput::swipe_step`]). An `EASYWolf` host default, the same on every
 /// phone and for every game resolution: about the height of a menu row held on
-/// a phone. The player settings (P4) will make it a setting.
+/// a phone. The player's "Swipe Sensitivity" setting changes it
+/// ([`PointerInput::set_swipe_step_mm`]).
 pub const SWIPE_STEP_MM: f32 = 8.0;
 
 /// Window pixels per millimetre assumed until a front end says
@@ -308,6 +310,10 @@ pub struct PointerInput {
     /// How long a still touch must last to be a long press, when the player has changed it
     /// ([`Self::set_long_press_ms`]); [`LONG_PRESS`] while `None`.
     long_press: Option<Duration>,
+    /// The drag of one swipe press in thousandths of a millimetre, when the player has changed
+    /// it ([`Self::set_swipe_step_mm`]); [`SWIPE_STEP_MM`] while 0. Thousandths, not a float, so
+    /// the state stays `Eq`.
+    swipe_step_milli_mm: u32,
     /// Every finger of the gesture, on the game or in a margin, for [`Tap`] and the
     /// multi-finger drags.
     fingers: [Option<GestureFinger>; GESTURE_FINGERS],
@@ -361,6 +367,29 @@ impl PointerInput {
         self.long_press = Some(Duration::from_millis(u64::from(
             ms.clamp(MIN_LONG_PRESS_MS, MAX_LONG_PRESS_MS),
         )));
+    }
+
+    /// Sets how far a finger drags for one swipe press, in millimetres on the device, held to
+    /// `4.0..=16.0` (the settings' range); a number that is not finite gives back
+    /// [`SWIPE_STEP_MM`].
+    pub fn set_swipe_step_mm(&mut self, mm: f32) {
+        let mm = if mm.is_finite() {
+            mm.clamp(SWIPE_STEP_MIN_MM, SWIPE_STEP_MAX_MM)
+        } else {
+            SWIPE_STEP_MM
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let milli = (mm * 1000.0).round() as u32; // Finite and within 4000..=16000 just above.
+        self.swipe_step_milli_mm = milli;
+    }
+
+    /// The drag of one swipe press in millimetres ([`Self::set_swipe_step_mm`]).
+    pub fn swipe_step_mm(&self) -> f32 {
+        match self.swipe_step_milli_mm {
+            0 => SWIPE_STEP_MM,
+            #[allow(clippy::cast_precision_loss)]
+            milli => milli as f32 / 1000.0,
+        }
     }
 
     /// Whether the game has the touch-to-mouse conversion on (system variable 163, 1 at boot).
@@ -575,12 +604,13 @@ impl PointerInput {
         }
     }
 
-    /// The drag, in game pixels, that is one swipe press: [`SWIPE_STEP_MM`] on the device, taken
+    /// The drag, in game pixels, that is one swipe press: [`Self::swipe_step_mm`] on the device
+    /// ([`SWIPE_STEP_MM`] unless the player changed it), taken
     /// through the window-to-game mapping, so a swipe feels the same on every phone and at every
     /// game resolution. Never within a tap's wander ([`Self::tap_slop`]), so a tap's jitter never
     /// presses.
     pub fn swipe_step(&self) -> i32 {
-        self.game_pixels(SWIPE_STEP_MM)
+        self.game_pixels(self.swipe_step_mm())
             .max(self.tap_slop().saturating_add(1))
     }
 

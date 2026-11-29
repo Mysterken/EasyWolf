@@ -884,6 +884,13 @@ pub struct EngineHost {
     /// "Long-Press Time" setting); the front end hands it to its [`PointerInput`]
     /// ([`PointerInput::set_long_press_ms`]).
     pub long_press_ms: u32,
+    /// How far a finger drags for one swipe press, in millimetres (the "Swipe Sensitivity"
+    /// setting); the front end hands it to its [`PointerInput`]
+    /// ([`PointerInput::set_swipe_step_mm`]).
+    pub swipe_step_mm: f32,
+    /// A tap in the margins around the game ([`Tap::Margin`]) advances a shown message (the
+    /// "Margin Tap to Advance" setting), an `EASYWolf` host option. On by default.
+    pub margin_taps: bool,
     /// Draw the blocked tiles over the map (the developer "Show Collision" setting).
     pub show_collision: bool,
     /// Draw each map event's ID over it (the developer "Show Event IDs" setting).
@@ -923,9 +930,8 @@ pub struct EngineHost {
     /// - a drag moves the selection with the finger ([`Self::assist_drag`]).
     ///
     /// With it off a tap is a plain Confirm and a drag a stepped swipe (touch
-    /// navigation). Default off in the engine and on the desktop front end, on
-    /// in the Android and web front ends, which set it. Not persisted: the
-    /// player settings (P4) will make it a saved setting.
+    /// navigation). Default off in the engine; the front ends turn it on and the
+    /// player's "Menu Tap Probing" setting (on by default) decides it from there.
     pub probe_taps: bool,
     /// What the probes did, for the tests and the measurement tool.
     probe_log: ProbeLog,
@@ -1196,6 +1202,8 @@ impl EngineHost {
             tap_assist: false,
             two_finger_cancel: true,
             long_press_ms: 500,
+            swipe_step_mm: crate::pointer::SWIPE_STEP_MM,
+            margin_taps: true,
             show_collision: false,
             show_event_ids: false,
             assist_pulse: (false, false),

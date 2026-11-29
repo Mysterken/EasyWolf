@@ -41,6 +41,9 @@ fn what_is_shown_is_read_back_unchanged() {
         theme_mode: ThemeMode::Light,
         portrait_position: PortraitPosition::Center,
         quick_bar: false,
+        probe_taps: false,
+        margin_taps: false,
+        swipe_step_mm: 11.0,
         ..PlayerSettings::default()
     };
     let mut overlay = overlay(&shown);
@@ -118,6 +121,32 @@ fn the_quick_actions_switch_follows_the_setting_and_edits_it() {
     settings.quick_bar = true;
     overlay.show(&settings, SettingsTab::Touch, None);
     assert!(overlay.ui.get_quick_bar());
+}
+
+#[test]
+fn the_probing_margin_and_swipe_controls_follow_the_settings_and_edit_them() {
+    let mut settings = PlayerSettings::default();
+    let mut overlay = overlay(&settings);
+    assert!(
+        overlay.ui.get_probe_taps() && overlay.ui.get_margin_taps(),
+        "on by default"
+    );
+    assert_eq!(overlay.ui.get_swipe_step_mm(), 8.0);
+
+    overlay.ui.set_probe_taps(false);
+    overlay.ui.set_margin_taps(false);
+    // A drag leaves the slider between steps: it lands on the nearest whole millimetre.
+    overlay.ui.set_swipe_step_mm(12.4);
+    overlay.store(&mut settings, true);
+    assert!(!settings.probe_taps && !settings.margin_taps);
+    assert_eq!(settings.swipe_step_mm, 12.0);
+
+    // A settings change made elsewhere reaches the controls.
+    settings.probe_taps = true;
+    settings.swipe_step_mm = 5.0;
+    overlay.show(&settings, SettingsTab::Touch, None);
+    assert!(overlay.ui.get_probe_taps() && !overlay.ui.get_margin_taps());
+    assert_eq!(overlay.ui.get_swipe_step_mm(), 5.0);
 }
 
 /// Every tab at a phone's and an unfolded foldable's size, composited over the launcher's

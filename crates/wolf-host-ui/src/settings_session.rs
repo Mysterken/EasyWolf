@@ -972,6 +972,9 @@ impl SettingsSession {
                 .settings
                 .long_press_ms
                 .clamp(LONG_PRESS_MIN_MS, LONG_PRESS_MAX_MS);
+            host.probe_taps = self.settings.probe_taps;
+            host.margin_taps = self.settings.margin_taps;
+            host.swipe_step_mm = self.settings.swipe_step_mm;
             host.show_collision = self.settings.developer_options && self.settings.show_collision;
             host.show_event_ids = self.settings.developer_options && self.settings.show_event_ids;
             host.set_audio_levels(

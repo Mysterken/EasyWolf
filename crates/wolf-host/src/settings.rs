@@ -43,6 +43,9 @@ const PAD_SCALE: (f32, f32, f32) = (0.60, 1.50, 1.00);
 pub(crate) const UI_SCALE: (f32, f32, f32) = (0.75, 1.50, 1.00);
 /// The long-press time in milliseconds: its lowest, highest and default value.
 const LONG_PRESS_MS: (u32, u32, u32) = (200, 2000, 500);
+/// The drag of one swipe press in millimetres on the device: its lowest, highest and default
+/// value. The default is the host's [`crate::pointer::SWIPE_STEP_MM`].
+const SWIPE_STEP_MM: (f32, f32, f32) = (4.0, 16.0, crate::pointer::SWIPE_STEP_MM);
 /// A volume in percent: its lowest, highest and default value.
 const VOLUME: (u32, u32, u32) = (0, 100, 100);
 /// The keyboard binding codes (`100 + DIK_*`), as system variables 52..=54 hold them.
@@ -61,6 +64,10 @@ pub const FAST_FORWARD_MAX: u32 = FAST_FORWARD.1;
 pub const LONG_PRESS_MIN_MS: u32 = LONG_PRESS_MS.0;
 /// The longest long-press time, in milliseconds.
 pub const LONG_PRESS_MAX_MS: u32 = LONG_PRESS_MS.1;
+/// The shortest drag of one swipe press, in millimetres.
+pub const SWIPE_STEP_MIN_MM: f32 = SWIPE_STEP_MM.0;
+/// The longest drag of one swipe press, in millimetres.
+pub const SWIPE_STEP_MAX_MM: f32 = SWIPE_STEP_MM.1;
 
 /// Which soundfont plays MIDI music.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -388,6 +395,15 @@ pub struct PlayerSettings {
     /// The Quick Actions edge pill (Settings, Fast-Forward, held Ctrl and Sub, the game's own
     /// extra keys) shows at the screen's edge. Default on.
     pub quick_bar: bool,
+    /// A tap on a script screen finds the item under the finger by probing a copy of the game
+    /// ([`crate::EngineHost::probe_taps`]); off, a tap is a plain Confirm. Default on.
+    pub probe_taps: bool,
+    /// How far a finger drags for one swipe press, in millimetres on the device: `4.0..=16.0`,
+    /// default `8.0` ([`crate::PointerInput::set_swipe_step_mm`]).
+    pub swipe_step_mm: f32,
+    /// A tap in the margins around the game advances a shown message
+    /// ([`crate::EngineHost::margin_taps`]). Default on.
+    pub margin_taps: bool,
 
     // Display and the HUD.
     /// How the frame is fitted to the window.
@@ -479,6 +495,9 @@ impl Default for PlayerSettings {
             two_finger_cancel: true,
             tap_dash_mode: TapDashMode::default(),
             quick_bar: true,
+            probe_taps: true,
+            swipe_step_mm: SWIPE_STEP_MM.2,
+            margin_taps: true,
             scale_mode: ScaleMode::default(),
             filter_mode: FilterMode::default(),
             hud_mode: HudMode::default(),
@@ -636,6 +655,14 @@ impl PlayerSettings {
                     TapDashMode::from_text(value).unwrap_or(defaults.tap_dash_mode);
             }
             "quick_bar" => settings.quick_bar = parse_flag(value, defaults.quick_bar),
+            "probe_taps" => settings.probe_taps = parse_flag(value, defaults.probe_taps),
+            "swipe_step_mm" => {
+                settings.swipe_step_mm = parse_float(
+                    value,
+                    (SWIPE_STEP_MM.0, SWIPE_STEP_MM.1, base.swipe_step_mm),
+                );
+            }
+            "margin_taps" => settings.margin_taps = parse_flag(value, defaults.margin_taps),
             "scale_mode" => {
                 settings.scale_mode = ScaleMode::from_text(value).unwrap_or(defaults.scale_mode);
             }
@@ -740,6 +767,9 @@ impl PlayerSettings {
              two_finger_cancel={}\n\
              tap_dash_mode={}\n\
              quick_bar={}\n\
+             probe_taps={}\n\
+             swipe_step_mm={:.1}\n\
+             margin_taps={}\n\
              scale_mode={}\n\
              filter_mode={}\n\
              hud_mode={}\n\
@@ -775,6 +805,9 @@ impl PlayerSettings {
             u8::from(self.two_finger_cancel),
             self.tap_dash_mode.as_text(),
             u8::from(self.quick_bar),
+            u8::from(self.probe_taps),
+            clamp_float(self.swipe_step_mm, SWIPE_STEP_MM),
+            u8::from(self.margin_taps),
             self.scale_mode.as_text(),
             self.filter_mode.as_text(),
             self.hud_mode.as_text(),
@@ -794,6 +827,13 @@ impl PlayerSettings {
             u8::from(self.show_collision),
             u8::from(self.show_event_ids),
         );
+        self.push_app_keys(&mut text);
+        text
+    }
+
+    /// Appends the lines that belong to the whole app rather than to a game, each written only
+    /// when set, then the keys this version does not know.
+    fn push_app_keys(&self, text: &mut String) {
         if self.shared_folder_asked {
             text.push_str(&format!("{SHARED_ASKED_KEY}=1\n"));
         }
@@ -815,7 +855,6 @@ impl PlayerSettings {
         for (key, value) in &self.unknown {
             text.push_str(&format!("{key}={value}\n"));
         }
-        text
     }
 
     /// The settings in the file at `path`; the defaults when it is missing, unreadable or corrupt.

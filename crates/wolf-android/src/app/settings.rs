@@ -33,6 +33,7 @@ impl MobileApp {
                 .set_hud_copy_status(clip.copy, if shared { "Shared" } else { "Failed" });
         }
         self.pointer.set_long_press_ms(self.host.long_press_ms);
+        self.pointer.set_swipe_step_mm(self.host.swipe_step_mm);
         self.pointer
             .set_touch_conversion(self.host.touch_conversion());
     }

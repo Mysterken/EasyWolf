@@ -1015,6 +1015,7 @@ impl DesktopApp {
         self.session
             .sync_host(&mut self.host, self.no_clip_chord.held());
         self.pointer.set_long_press_ms(self.host.long_press_ms);
+        self.pointer.set_swipe_step_mm(self.host.swipe_step_mm);
         self.pointer
             .set_touch_conversion(self.host.touch_conversion());
         let typing = self.host.text_entry.is_some();

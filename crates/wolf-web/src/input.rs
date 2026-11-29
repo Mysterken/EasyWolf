@@ -275,6 +275,12 @@ impl KeyMap {
         self.finger.set_long_press_ms(ms);
     }
 
+    /// Sets how far a finger drags for one swipe press, in millimetres
+    /// ([`PointerInput::set_swipe_step_mm`]).
+    pub fn set_swipe_step_mm(&mut self, mm: f32) {
+        self.finger.set_swipe_step_mm(mm);
+    }
+
     /// Whether the game has the touch-to-mouse conversion on (system variable 163,
     /// [`PointerInput::set_touch_conversion`]).
     pub fn set_touch_conversion(&mut self, on: bool) {
