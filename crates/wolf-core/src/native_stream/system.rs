@@ -195,10 +195,11 @@ pub(crate) fn v200_follower_spacing_at(record: &[u8]) -> Option<usize> {
 pub(crate) fn v200_master_volumes_at(record: &[u8]) -> Option<usize> {
     let mut reader = StateReader::new(record, StateLayout::Version200);
     let (rest, _) = reader.v200_system_scan().ok()?;
-    record
-        .len()
-        .checked_sub(rest)?
-        .checked_sub(4 * V200_MASTER_VOLUME_VARIABLES.len())
+    record.len().checked_sub(rest)?.checked_sub(
+        V200_MASTER_VOLUME_VARIABLES
+            .len()
+            .checked_mul(std::mem::size_of::<i32>())?,
+    )
 }
 
 /// Appends the system variables a `0x7D` record's run holds, in this order:
