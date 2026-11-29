@@ -1,3 +1,4 @@
+use super::card::CARD_BLEED;
 use super::*;
 use pretty_assertions::assert_eq;
 
@@ -1100,18 +1101,63 @@ fn the_fast_forward_switch_and_the_gamepad_layout_reach_the_settings_and_back() 
 
 #[test]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn the_drawer_bounds_follow_the_scale_and_a_dialog_has_none() {
+fn the_card_bounds_of_a_drawer_are_its_strip_and_follow_the_scale() {
     let mut overlay = overlay(&PlayerSettings::default());
-    assert_eq!(overlay.drawer_bounds(), None, "a dialog");
     overlay.set_presentation(SettingsPresentation::SideDrawer);
-    let bounds = overlay.drawer_bounds().unwrap();
+    let bounds = overlay.card_bounds().unwrap();
     let logical = (SIZE.0 as f32 / overlay.scale * DRAWER_SHARE).min(DRAWER_MAX_WIDTH);
-    let expected = (logical * overlay.scale).ceil() as u32 + DRAWER_BLEED;
+    let expected = (logical * overlay.scale).ceil() as u32 + CARD_BLEED;
     assert_eq!(bounds.width, expected);
     assert_eq!(bounds.x as u32 + bounds.width, SIZE.0);
     assert_eq!((bounds.y, bounds.height), (0, SIZE.1));
     // The card is inside the strip, to its left edge.
     assert!(bounds.width as f32 >= logical * overlay.scale);
+}
+
+#[test]
+fn outside_the_card_bounds_of_a_dialog_there_is_only_the_backdrop() {
+    // A desktop window, a phone held upright (the card is as wide as the window lets it), a
+    // short window and a large screen, at the smallest and largest interface sizes.
+    for (width, height) in [(1280, 720), (1080, 2400), (640, 360), (3840, 2160)] {
+        for ui_scale in [0.75, 1.0, 1.5] {
+            let settings = PlayerSettings {
+                ui_scale,
+                ..PlayerSettings::default()
+            };
+            let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Controls);
+            assert_eq!(overlay.card_bounds(), None, "no size yet");
+            overlay.resize(width, height);
+            let mut pixels = vec![0u32; width as usize * height as usize];
+            assert!(overlay.render(&mut pixels));
+            let bounds = overlay.card_bounds().unwrap();
+            let case = format!("{width}x{height} at {ui_scale}: {bounds:?}");
+            let (left, top) = (bounds.x as usize, bounds.y as usize);
+            let (right, bottom) = (left + bounds.width as usize, top + bounds.height as usize);
+            assert!(left > 0 && top > 0, "{case}");
+            assert!(right < width as usize && bottom < height as usize, "{case}");
+            let backdrop = pixels[0];
+            assert_eq!(backdrop >> 24, 0x88, "{case}");
+            let stray = pixels.iter().enumerate().find(|(at, pixel)| {
+                let (x, y) = (at % width as usize, at / width as usize);
+                let inside = (left..right).contains(&x) && (top..bottom).contains(&y);
+                // A logical size that rounds short can leave the window's last column or row
+                // clear; no frame draws there.
+                let rounded_off =
+                    **pixel == 0 && (x + 1 == width as usize || y + 1 == height as usize);
+                !inside && !rounded_off && **pixel != backdrop
+            });
+            assert_eq!(stray, None, "{case}");
+            // And the bounds are no wider than the card and its bleed need: the row through the
+            // middle leaves the backdrop within the bleed and a pixel of rounding.
+            let middle = (top + bottom) / 2 * width as usize;
+            let first = (left..right).find(|x| pixels[middle + x] != backdrop);
+            let slack = CARD_BLEED as usize + 1;
+            assert!(
+                first.is_some_and(|x| x - left <= slack),
+                "{case}: {first:?}"
+            );
+        }
+    }
 }
 
 #[test]

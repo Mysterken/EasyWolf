@@ -17,7 +17,7 @@ tools (`wolf-tools`) free of any UI toolkit. The front ends (`wolf-desktop`, `wo
 | :--- | :--- | :--- |
 | [`settings_overlay`](src/settings_overlay/mod.rs) | The tabbed settings modal: rows, layout, keyboard / pointer / gamepad input | `SettingsOverlay`, `SettingsOverlayState`, `SettingsTab`, `SettingsNav` (from `wolf-host`) |
 | [`settings_session`](src/settings_session.rs) | The modal's edits applied to a running `EngineHost` (volumes, HUD, storage requests) | `SettingsSession`, `SettingsContext`, `HudClip`, `StorageRequest` |
-| [`slint_overlay`](src/slint_overlay.rs) | The Slint settings modal drawn into the overlay | `SlintOverlay`, `SlintEvent`, `ModalSpot`, `SettingsPresentation`, `About`, `Storage` |
+| [`slint_overlay`](src/slint_overlay.rs) | The Slint settings modal drawn into the overlay (once its card is in place, only the card's rectangle is updated; the component is kept between openings) | `SlintOverlay`, `SlintEvent`, `ModalSpot`, `SettingsPresentation`, `About`, `Storage` |
 | [`slint_hud`](src/slint_hud.rs) | The developer HUD | `HudCopy` |
 | [`slint_launcher`](src/slint_launcher/mod.rs) | The game library, its sheets and dialogs | `SlintLauncher`, `LauncherUiEvent`, `LauncherSpot`, `PackageForm`, `PackageState`, `DetailsForm` / `IconEdit` (from `wolf_host::library`, native targets) |
 

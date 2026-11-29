@@ -792,13 +792,395 @@ fn a_drawer_in_place_redraws_only_its_own_strip() {
         "the backdrop is kept"
     );
     // The drawer holds the strip: the widest it is, 480 logical pixels.
-    let bounds = session.slint.as_ref().unwrap().drawer_bounds().unwrap();
+    let bounds = session.slint.as_ref().unwrap().card_bounds().unwrap();
     assert_eq!(i64::from(bounds.x), i64::from(strip.x));
-    // A dialog is copied whole.
-    let mut dialog = SettingsSession::new(PlayerSettings::default());
-    dialog.open();
-    compose_once(&mut dialog);
-    assert_eq!(dialog.layer().dirty()[0].width, WINDOW.0);
+}
+
+/// The whole frame the open modal holds now, as the layer would take it.
+fn whole_frame(session: &mut SettingsSession) -> Vec<Color> {
+    let mut pixels = vec![Color::TRANSPARENT; WINDOW.0 as usize * WINDOW.1 as usize];
+    let slint = session.slint.as_mut().expect("the modal is open");
+    slint.copy_to_layer(&mut pixels);
+    pixels
+}
+
+/// Asserts that the last change of the layer was the card alone.
+fn assert_only_the_card_changed(session: &SettingsSession) {
+    let bounds = session.slint.as_ref().unwrap().card_bounds().unwrap();
+    let [card] = session.layer().dirty() else {
+        panic!("one rectangle: {:?}", session.layer().dirty());
+    };
+    assert_eq!(
+        (i64::from(card.x), i64::from(card.y)),
+        (i64::from(bounds.x), i64::from(bounds.y))
+    );
+    assert_eq!((card.width, card.height), (bounds.width, bounds.height));
+    assert!(card.width < WINDOW.0 && card.height < WINDOW.1, "{card:?}");
+}
+
+#[test]
+fn a_dialog_redraws_only_its_card_after_the_first_frame() {
+    let mut session = session();
+    session.open();
+    compose_once(&mut session);
+    let [first] = session.layer().dirty() else {
+        panic!("one rectangle");
+    };
+    assert_eq!(
+        (first.width, first.height),
+        WINDOW,
+        "the backdrop is drawn once"
+    );
+    let backdrop = session.layer().pixels()[0];
+    assert!(backdrop.a > 0, "the game is dimmed around the card");
+    for _ in 0..3 {
+        let revision = session.layer().revision();
+        tap(&mut session, ModalSpot::LeftHanded);
+        compose_once(&mut session);
+        assert_ne!(session.layer().revision(), revision, "the switch moved");
+        assert_only_the_card_changed(&session);
+    }
+    let drawn = session.layer().drawn().to_vec();
+    assert_eq!(drawn.len(), 1);
+    assert_eq!(
+        (drawn[0].width, drawn[0].height),
+        WINDOW,
+        "the whole window is still the overlay's"
+    );
+    let held = session.layer().pixels().to_vec();
+    assert!(
+        held == whole_frame(&mut session),
+        "the parts add up to the frame"
+    );
+
+    // Another page, then the other palette: whatever changes, it is on the card.
+    session.open_tab(SettingsTab::Display);
+    session.nav(SettingsNav::Down);
+    compose_once(&mut session);
+    assert_only_the_card_changed(&session);
+    let held = session.layer().pixels().to_vec();
+    assert!(held == whole_frame(&mut session), "another page");
+    let mut light = session.settings().clone();
+    light.theme_mode = wolf_host::settings::ThemeMode::Light;
+    session.apply_defaults(light);
+    compose_once(&mut session);
+    assert_only_the_card_changed(&session);
+    let held = session.layer().pixels().to_vec();
+    assert!(held == whole_frame(&mut session), "another palette");
+
+    // A new interface size moves the card's edges: that frame is copied whole, and the old
+    // card leaves nothing behind.
+    session.settings.ui_scale = 0.75;
+    session.nav(SettingsNav::Down);
+    compose_once(&mut session);
+    assert_eq!(session.layer().dirty()[0].width, WINDOW.0);
+    let held = session.layer().pixels().to_vec();
+    assert!(held == whole_frame(&mut session));
+
+    // So is a change from a dialog to a drawer and back.
+    session.set_presentation(SettingsPresentation::SideDrawer);
+    compose_once(&mut session);
+    assert_eq!(session.layer().dirty()[0].width, WINDOW.0);
+    session.set_presentation(SettingsPresentation::CenteredModal);
+    compose_once(&mut session);
+    assert_eq!(session.layer().dirty()[0].width, WINDOW.0);
+    let held = session.layer().pixels().to_vec();
+    assert!(held == whole_frame(&mut session));
+}
+
+/// Closes the modal and composes until it has been put aside.
+fn close_and_compose(session: &mut SettingsSession) {
+    session.close();
+    for _ in 0..8 {
+        compose_once(session);
+        if session.slint.is_none() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    panic!("the modal stays");
+}
+
+#[test]
+fn reopening_the_modal_reuses_it_and_draws_it_as_a_new_one() {
+    let mut session = session();
+    session.open();
+    compose_once(&mut session);
+    let first = session.slint.as_ref().unwrap().window_handle();
+    tap(&mut session, ModalSpot::LeftHanded);
+    compose_once(&mut session);
+    close_and_compose(&mut session);
+    assert!(!session.freezes_game());
+    assert!(!session.is_animating());
+    assert!(session.slint_parked.is_some(), "kept for the next time");
+    assert!(
+        session.layer().pixels().iter().all(|p| p.a == 0),
+        "and not drawn"
+    );
+
+    // Changed while it was away, and opened on another tab.
+    let mut settings = session.settings().clone();
+    settings.master_volume = 40;
+    session.adopt(settings.clone());
+    session.open_tab(SettingsTab::Audio);
+    assert!(session.freezes_game());
+    compose_once(&mut session);
+    let slint = session.slint.as_ref().unwrap();
+    assert!(
+        std::rc::Weak::ptr_eq(&slint.window_handle(), &first),
+        "the same component"
+    );
+    assert!(session.slint_parked.is_none());
+    assert_eq!(slint.shown_tab(), SettingsTab::Audio.index());
+    assert!((slint.shown_master_volume() - 0.4).abs() < 1e-6);
+    let [whole] = session.layer().dirty() else {
+        panic!("one rectangle");
+    };
+    assert_eq!((whole.width, whole.height), WINDOW, "backdrop and all");
+    let reopened = session.layer().pixels().to_vec();
+
+    let mut fresh = SettingsSession::new(settings.clone());
+    fresh.open_tab(SettingsTab::Audio);
+    compose_once(&mut fresh);
+    assert!(
+        reopened == fresh.layer().pixels(),
+        "no trace of the last time"
+    );
+    assert_eq!(
+        session.settings(),
+        &settings,
+        "reopening edits nothing of the settings"
+    );
+    // And from then on it changes its card alone again.
+    session.open_tab(SettingsTab::Controls);
+    session.nav(SettingsNav::Down);
+    compose_once(&mut session);
+    assert_only_the_card_changed(&session);
+}
+
+#[test]
+fn a_reopened_modal_holds_no_slider_and_no_press_from_the_last_time() {
+    let mut session = session();
+    session.open();
+    compose_once(&mut session);
+    let (x, y) = session.slint.as_ref().unwrap().spot(ModalSpot::OpacityLeft);
+    assert!(session.press(x, y, WINDOW.0, WINDOW.1));
+    // Closed by a key while the finger holds the slider.
+    close_and_compose(&mut session);
+    session.open();
+    compose_once(&mut session);
+    let before = session.settings().clone();
+    let (right, _) = session
+        .slint
+        .as_ref()
+        .unwrap()
+        .spot(ModalSpot::OpacityRight);
+    assert!(session.drag(right, y, WINDOW.0, WINDOW.1));
+    assert!(session.release(right, y, WINDOW.0, WINDOW.1));
+    assert_eq!(session.settings(), &before, "the slider was let go");
+    assert!(session.is_open());
+    // And it takes presses as a new one does.
+    tap(&mut session, ModalSpot::CloseX);
+    assert!(!session.is_open());
+}
+
+#[test]
+fn a_reopened_modal_offers_the_soundfonts_and_the_export_word_of_now() {
+    let mut session = session();
+    session.open_tab(SettingsTab::Audio);
+    compose_once(&mut session);
+    close_and_compose(&mut session);
+    session.set_soundfonts(vec!["piano.sf2".to_owned()]);
+    let mut settings = session.settings().clone();
+    settings.soundfont = SoundFontChoice::File("piano.sf2".to_owned());
+    session.adopt(settings.clone());
+    session.set_export_status("Saved");
+    session.open();
+    compose_once(&mut session);
+    let reopened = session.layer().pixels().to_vec();
+
+    let mut fresh = SettingsSession::new(settings);
+    fresh.set_soundfonts(vec!["piano.sf2".to_owned()]);
+    fresh.set_export_status("Saved");
+    fresh.open_tab(SettingsTab::Audio);
+    compose_once(&mut fresh);
+    assert!(reopened == fresh.layer().pixels());
+}
+
+/// Makes the panel's snapshot count as just taken, however long the test takes from here.
+fn hold_snapshot(session: &mut SettingsSession) {
+    session
+        .hud_snapshot
+        .as_mut()
+        .expect("the panel has a snapshot")
+        .at = Duration::MAX;
+}
+
+/// Whether a snapshot has been taken since [`hold_snapshot`].
+fn snapshot_was_taken(session: &SettingsSession) -> bool {
+    session
+        .hud_snapshot
+        .is_some_and(|stamp| stamp.at != Duration::MAX)
+}
+
+/// A developer's session with the panel open on `tab` and drawn once.
+fn session_with_panel(tab: HudTab) -> (SettingsSession, EngineHost) {
+    let mut session = SettingsSession::new(PlayerSettings {
+        developer_options: true,
+        ..PlayerSettings::default()
+    });
+    let mut host = host();
+    session.sync_host(&mut host, false);
+    host.hud.toggle(tab);
+    compose_panel(&mut session, &host);
+    (session, host)
+}
+
+fn compose_panel(session: &mut SettingsSession, host: &EngineHost) {
+    session.compose_with_host(WINDOW.0, WINDOW.1, &HudStats::default(), Some(host));
+}
+
+#[test]
+fn the_panels_snapshot_is_due_on_a_change_of_view_or_after_the_interval() {
+    let view = HudPanelView {
+        window: WINDOW,
+        ui_scale: 1.0f32.to_bits(),
+        tab: HudTab::Engine,
+        page: 0,
+        scroll: 0,
+        pan: 0,
+        tools: HudTools {
+            no_clip: false,
+            collisions: false,
+            event_ids: false,
+            speed: 1,
+            enabled: true,
+        },
+    };
+    let at = Duration::from_secs(5);
+    let last = Some(HudSnapshotStamp { view, at });
+    assert!(HudSnapshotStamp::is_due(None, view, at), "the first");
+    let due = |after: u64| HudSnapshotStamp::is_due(last, view, at + Duration::from_millis(after));
+    assert!(!due(0));
+    assert!(!due(16));
+    assert!(!due(99));
+    assert!(due(100));
+    let scrolled = HudPanelView { scroll: 1, ..view };
+    assert!(HudSnapshotStamp::is_due(last, scrolled, at));
+    // Sixty frames a second take eight to ten snapshots in it.
+    let mut held = None;
+    let taken = (0..60u64)
+        .filter(|frame| {
+            let now = Duration::from_micros(frame * 16_667);
+            let due = HudSnapshotStamp::is_due(held, view, now);
+            if due {
+                held = Some(HudSnapshotStamp { view, at: now });
+            }
+            due
+        })
+        .count();
+    assert!((8..=10).contains(&taken), "{taken}");
+}
+
+#[test]
+fn a_panel_with_only_live_figures_ticking_is_not_made_again_at_once() {
+    let (mut session, mut host) = session_with_panel(HudTab::Engine);
+    hold_snapshot(&mut session);
+    let revision = session.layer().revision();
+    for _ in 0..5 {
+        host.step();
+        compose_panel(&mut session, &host);
+    }
+    assert!(!snapshot_was_taken(&session));
+    assert_eq!(
+        session.layer().revision(),
+        revision,
+        "nothing to draw or upload"
+    );
+    assert_eq!(session.layer().drawn().len(), 1, "the panel stays up");
+    // The interval over, the next frame has the figures of then.
+    session.hud_snapshot.as_mut().unwrap().at = Duration::ZERO;
+    std::thread::sleep(HUD_REFRESH_INTERVAL);
+    compose_panel(&mut session, &host);
+    assert!(session.hud_snapshot.unwrap().at >= HUD_REFRESH_INTERVAL);
+    assert_ne!(session.layer().revision(), revision, "the ticks show");
+}
+
+#[test]
+fn what_the_player_does_to_the_panel_is_shown_on_the_next_frame() {
+    let (mut session, mut host) = session_with_panel(HudTab::Engine);
+    let mut shows_at_once =
+        |what: &str, change: &mut dyn FnMut(&mut SettingsSession, &mut EngineHost)| {
+            hold_snapshot(&mut session);
+            let revision = session.layer().revision();
+            change(&mut session, &mut host);
+            compose_panel(&mut session, &host);
+            assert!(snapshot_was_taken(&session), "{what}");
+            assert_ne!(session.layer().revision(), revision, "{what}: drawn");
+        };
+    shows_at_once("a scroll", &mut |_, host| {
+        assert!(host.hud_scroll(1));
+        assert_eq!(host.hud.scroll(), 1);
+    });
+    shows_at_once("another tab", &mut |_, host| {
+        host.hud.select(HudTab::Variables);
+    });
+    shows_at_once("another page", &mut |_, host| host.hud.page_next());
+    shows_at_once("a pan", &mut |_, host| {
+        assert!(host.hud.handle_pan(-100, 40));
+    });
+    shows_at_once("a quick tool", &mut |session, _| {
+        session.toggle_tool(HudTool::Collisions);
+    });
+    shows_at_once("the stepper", &mut |session, _| session.hud_speed = 4);
+    shows_at_once("the interface size", &mut |session, _| {
+        session.settings.ui_scale = 1.25;
+    });
+    shows_at_once("another face, which empties the rows", &mut |session, _| {
+        session.set_font(Some(ascii_face()));
+    });
+}
+
+#[test]
+fn a_press_on_the_panel_a_new_window_size_and_a_reopened_panel_refresh_at_once() {
+    let (mut session, mut host) = session_with_panel(HudTab::Engine);
+
+    // A press that leaves the view as it was: on the card, on no control.
+    hold_snapshot(&mut session);
+    assert!(host.hud.handle_click(640, 600, WINDOW.0, WINDOW.1));
+    session.sync_host(&mut host, false);
+    assert!(host.hud.is_open());
+    compose_panel(&mut session, &host);
+    assert!(snapshot_was_taken(&session), "a press");
+
+    hold_snapshot(&mut session);
+    session.compose_with_host(960, 540, &HudStats::default(), Some(&host));
+    assert!(snapshot_was_taken(&session), "a resized window");
+    compose_panel(&mut session, &host);
+
+    // Closed (the pill takes its place, or nothing does) and opened again.
+    for mode in [HudMode::Minimal, HudMode::Off] {
+        session.settings.hud_mode = mode;
+        hold_snapshot(&mut session);
+        host.hud.close();
+        compose_panel(&mut session, &host);
+        assert_eq!(session.hud_snapshot, None, "{mode:?}");
+        host.hud.toggle(HudTab::Engine);
+        compose_panel(&mut session, &host);
+        assert!(snapshot_was_taken(&session), "{mode:?}");
+    }
+
+    // The modal over it, and gone again.
+    hold_snapshot(&mut session);
+    session.open();
+    compose_panel(&mut session, &host);
+    close_and_compose(&mut session);
+    compose_panel(&mut session, &host);
+    assert!(snapshot_was_taken(&session), "after the modal");
+
+    // A new host.
+    session.rebind();
+    assert_eq!(session.hud_snapshot, None);
 }
 
 #[test]
@@ -1177,7 +1559,7 @@ fn a_drawer_slides_out_before_its_modal_is_dropped() {
     }
     assert!(session.slint.is_none(), "gone once it has slid out");
     assert!(!session.is_animating());
-    // Opened again while it goes out: a fresh drawer.
+    // Opened again while it goes out: the drawer starts over.
     session.open();
     compose_once(&mut session);
     session.close();
