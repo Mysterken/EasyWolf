@@ -722,6 +722,8 @@ fn two_rows() -> wolf_core::choice_hit::ChoiceHitLayout {
         x: 100,
         y: 50,
         width: 80,
+        window_left: 90,
+        window_width: 100,
         rows: (0..2)
             .map(|option| ChoiceHitRow {
                 option,

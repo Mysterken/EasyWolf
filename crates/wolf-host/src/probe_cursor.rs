@@ -5,7 +5,9 @@
 //! after. Two kinds of cursor are told apart:
 //!
 //! - **A picture that moves** ([`CursorKind::Moved`]): the start menu's bar, a list's cursor. The
-//!   cursor's place is where the picture stands.
+//!   cursor's place is where the picture stands. It wins over rows that change their style along
+//!   with it. A small one (an arrow beside a label) also takes in the label on its row as its hit
+//!   area.
 //! - **A row that is set apart** ([`CursorKind::Selected`]): nothing moves, the pictures of the rows
 //!   change their effects (colour ease, flash, blink), opacity, colour, pattern or order. The
 //!   selected row is the *odd one out* among its siblings, the pictures of the same source kind and
@@ -21,6 +23,7 @@
 //! was) is how [`Discovery::value_keys`] tells those keys apart; they are never pressed on the real
 //! game.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -358,7 +361,23 @@ impl Style {
     fn blinking(&self) -> bool {
         self.rest.is_some_and(|rest| rest.blinking)
     }
+
+    fn prominence(&self) -> Prominence {
+        (
+            self.opacity,
+            // A negative zoom mirrors the picture: it covers as much.
+            self.zoom
+                .map(|(w, h)| u64::from(w.unsigned_abs()) * u64::from(h.unsigned_abs())),
+            self.color
+                .map(|color| color.into_iter().map(i64::from).sum()),
+            self.order,
+        )
+    }
 }
+
+/// How much a style stands out as the highlighted one, the greater the more; the signals in the
+/// order they decide: opacity, zoomed area, brightness of the colour tone, drawing order.
+type Prominence = (Option<i32>, Option<u64>, Option<i64>, Option<i32>);
 
 /// Which of a group of siblings is set apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -371,7 +390,8 @@ pub(crate) enum Odd {
 }
 
 /// The sibling that differs from the rest: the only one of its style when the rest share another.
-/// Of two siblings the one that blinks. The ids are in the picture list's order.
+/// Of two siblings the one that blinks; when neither does, the more prominent one
+/// ([`Prominence`]). The ids are in the picture list's order.
 fn odd_one_out(siblings: &[(i32, Style)]) -> Odd {
     let mut classes: Vec<(Style, Vec<i32>)> = Vec::new();
     for &(id, style) in siblings {
@@ -383,11 +403,17 @@ fn odd_one_out(siblings: &[(i32, Style)]) -> Odd {
     match classes.as_slice() {
         [] | [_] => Odd::Nobody,
         [(a, left), (b, right)] => match (left.as_slice(), right.as_slice()) {
-            // Two siblings, one blinking: the blinking one is the highlight.
+            // Two siblings, one blinking: the blinking one is the highlight. With no blink the
+            // one drawn more strongly is.
             ([one], [other]) => match (a.blinking(), b.blinking()) {
                 (true, false) => Odd::One(*one),
                 (false, true) => Odd::One(*other),
-                _ => Odd::Unclear,
+                (true, true) => Odd::Unclear,
+                (false, false) => match a.prominence().cmp(&b.prominence()) {
+                    Ordering::Greater => Odd::One(*one),
+                    Ordering::Less => Odd::One(*other),
+                    Ordering::Equal => Odd::Unclear,
+                },
             },
             ([one], _) => Odd::One(*one),
             (_, [one]) => Odd::One(*one),
@@ -468,11 +494,93 @@ impl CursorReader {
                 (id, (look.x, look.y))
             }
         };
+        let mut rect = drawn_rect(runner, picture)?;
+        if matches!(self.kind, CursorKind::Moved { .. }) {
+            rect = with_row_label(runner, picture, rect);
+        }
         Some(Seat {
             cursor: ProbeCursor { picture, at },
-            rect: drawn_rect(runner, picture)?,
+            rect,
         })
     }
+}
+
+/// The widest and tallest a moving cursor is, in game pixels, to be a mark beside its row's label
+/// (an arrow) and not the row itself.
+const SMALL_CURSOR_MAX: i32 = 48;
+/// The most empty space between a small cursor and the label it marks.
+const ROW_LABEL_MAX_GAP: i32 = 32;
+/// A label may be twice as tall as its cursor, and this tall beside a smaller one.
+const ROW_LABEL_MIN_HEIGHT_LIMIT: i32 = 24;
+
+/// `cursor`, the rectangle of the moving cursor `picture`, widened over the label of its row when
+/// the cursor is small: the text, else a narrow image or window, that starts at the cursor's right
+/// and shares its row, the nearest one. A label shares the row when each of the two holds the
+/// other's middle height. One tall enough to cover further rows (a backdrop, a block of several
+/// lines) is never taken.
+fn with_row_label(runner: &EventRunner, picture: i32, cursor: Rect) -> Rect {
+    let (width, height) = (
+        cursor.right.saturating_sub(cursor.left),
+        cursor.bottom.saturating_sub(cursor.top),
+    );
+    if width > SMALL_CURSOR_MAX || height > SMALL_CURSOR_MAX {
+        return cursor;
+    }
+    let (screen_width, screen_height) = runner.world.variables.screen_size();
+    let tallest = height
+        .saturating_mul(2)
+        .max(ROW_LABEL_MIN_HEIGHT_LIMIT)
+        .min(screen_height / 4);
+    let (middle_x, middle_y) = cursor.middle();
+    let label = runner
+        .world
+        .pictures
+        .iter()
+        .filter_map(|(id, other)| {
+            let look = other.target();
+            // The anchor point is inside the box, so a label of the row has it this near: the
+            // cheap test comes before the measuring.
+            if id == picture
+                || look.opacity <= 0
+                || look.y.abs_diff(middle_y) > tallest.unsigned_abs()
+            {
+                return None;
+            }
+            let is_text = match &other.source {
+                PictureSource::Text(text) => {
+                    let lines = text
+                        .lines
+                        .iter()
+                        .filter(|line| !line.text.trim().is_empty());
+                    if lines.count() != 1 {
+                        return None;
+                    }
+                    true
+                }
+                PictureSource::File(_) | PictureSource::Window { .. } => false,
+            };
+            let rect = drawn_rect(runner, id)?;
+            let wide = rect.right.saturating_sub(rect.left);
+            let tall = rect.bottom.saturating_sub(rect.top);
+            let sized =
+                wide > 0 && tall > 0 && tall <= tallest && (is_text || wide <= screen_width / 2);
+            let beside = rect.left >= middle_x
+                && rect.right > cursor.right
+                && rect.left <= cursor.right.saturating_add(ROW_LABEL_MAX_GAP);
+            let (_, label_middle) = rect.middle();
+            let on_the_row = cursor.top < label_middle
+                && label_middle < cursor.bottom
+                && rect.top < middle_y
+                && middle_y < rect.bottom;
+            (sized && beside && on_the_row).then_some(((!is_text, rect.left, id), rect))
+        })
+        .min_by_key(|(rank, _)| *rank);
+    label.map_or(cursor, |(_, label)| Rect {
+        left: cursor.left,
+        top: cursor.top.min(label.top),
+        right: label.right,
+        bottom: cursor.bottom.max(label.bottom),
+    })
 }
 
 /// Why no cursor was found.
@@ -605,35 +713,14 @@ fn find_reader(
     animated: &BTreeSet<i32>,
     keyed: &[KeyChange<'_>],
 ) -> Result<Discovery, NoCursor> {
-    let mover = pick_mover(before, keyed)?;
-    let selected = pick_selected(start, before, animated, keyed)?;
-    let kind = match (mover, selected) {
-        (Some(picture), None) => CursorKind::Moved { picture },
-        (None, Some((members, style))) => CursorKind::Selected { members, style },
-        (Some(_), Some(_)) => return Err(NoCursor::Ambiguous { candidates: 2 }),
-        (None, None) => {
-            // Every key tried, and not one changed a picture or reshaped the screen.
-            if keyed.len() == 4 && keyed.iter().all(|k| k.changes.is_empty() && !k.reshaped) {
-                return Err(NoCursor::NothingToChoose);
-            }
-            // A horizontal key that only changes texts is a value being set.
-            let sets_a_value = keyed.iter().any(|k| {
-                matches!(k.key, Swipe::Left | Swipe::Right)
-                    && !k.changes.is_empty()
-                    && k.changes.values().all(|f| *f == Fields::SOURCE)
-            });
-            if sets_a_value {
-                return Err(NoCursor::ValueScreen);
-            }
-            let styled = keyed
-                .iter()
-                .any(|k| k.changes.values().any(|f| f.intersects(Fields::STYLE)));
-            return Err(if styled {
-                NoCursor::NoneSetApart
-            } else {
-                NoCursor::Nothing
-            });
-        }
+    // A picture that moves is the cursor, whatever rows change their style along with it (a bar
+    // that moves while the row under it lights up), so rows are looked at only without one.
+    let kind = match pick_mover(before, keyed)? {
+        Some(picture) => CursorKind::Moved { picture },
+        None => match pick_selected(start, before, animated, keyed)? {
+            Some((members, style)) => CursorKind::Selected { members, style },
+            None => return Err(why_no_cursor(keyed)),
+        },
     };
     let reader = CursorReader { kind };
     let here = reader.read(start).ok_or(NoCursor::Unmeasured)?;
@@ -651,6 +738,31 @@ fn find_reader(
     Ok(Discovery { reader, value_keys })
 }
 
+/// What the keys of a screen with no cursor did.
+fn why_no_cursor(keyed: &[KeyChange<'_>]) -> NoCursor {
+    // Every key tried, and not one changed a picture or reshaped the screen.
+    if keyed.len() == 4 && keyed.iter().all(|k| k.changes.is_empty() && !k.reshaped) {
+        return NoCursor::NothingToChoose;
+    }
+    // A horizontal key that only changes texts is a value being set.
+    let sets_a_value = keyed.iter().any(|k| {
+        matches!(k.key, Swipe::Left | Swipe::Right)
+            && !k.changes.is_empty()
+            && k.changes.values().all(|f| *f == Fields::SOURCE)
+    });
+    if sets_a_value {
+        return NoCursor::ValueScreen;
+    }
+    let styled = keyed
+        .iter()
+        .any(|k| k.changes.values().any(|f| f.intersects(Fields::STYLE)));
+    if styled {
+        NoCursor::NoneSetApart
+    } else {
+        NoCursor::Nothing
+    }
+}
+
 /// Whether a picture's moves are a cursor's: each key moves it along its own axis, and only along
 /// it. The side is not tested: a list that wraps round sends the cursor the long way. (A grid that
 /// wraps from one column to the other breaks the rule too, so it only tells apart several movers.)
@@ -665,7 +777,9 @@ fn moves_like_a_cursor(moves: &[KeyMove]) -> bool {
 type KeyMove = (Swipe, (i32, i32));
 
 /// The picture that moved with its size kept: of one, that is the cursor, however it wraps round;
-/// of several, the ones that move along the key's own axis.
+/// of several, the ones that move along the key's own axis. When that still does not name one, the
+/// movers whose text or image a key changed too are left out: a preview or a description that
+/// follows the cursor.
 fn pick_mover(before: &Pictures, keyed: &[KeyChange<'_>]) -> Result<Option<i32>, NoCursor> {
     let mut moved: BTreeMap<i32, Vec<KeyMove>> = BTreeMap::new();
     for k in keyed {
@@ -682,23 +796,40 @@ fn pick_mover(before: &Pictures, keyed: &[KeyChange<'_>]) -> Result<Option<i32>,
         }
     }
     let movers: Vec<i32> = moved.keys().copied().collect();
-    let candidates = match movers.as_slice() {
-        [_] => movers,
-        _ => movers
-            .into_iter()
-            .filter(|id| moves_like_a_cursor(&moved[id]))
-            .collect(),
-    };
-    match candidates.as_slice() {
-        [] if moved.is_empty() => Ok(None),
-        [] => Err(NoCursor::Ambiguous {
-            candidates: moved.len(),
-        }),
-        [id] => Ok(Some(*id)),
-        many => Err(NoCursor::Ambiguous {
-            candidates: many.len(),
-        }),
+    match movers.as_slice() {
+        [] => return Ok(None),
+        [id] => return Ok(Some(*id)),
+        _ => {}
     }
+    let along: Vec<i32> = movers
+        .iter()
+        .copied()
+        .filter(|id| moves_like_a_cursor(&moved[id]))
+        .collect();
+    if let [id] = along.as_slice() {
+        return Ok(Some(*id));
+    }
+    let keeps_its_source = |id: &i32| {
+        !keyed.iter().any(|k| {
+            k.changes
+                .get(id)
+                .is_some_and(|fields| fields.contains(Fields::SOURCE))
+        })
+    };
+    // First of all the movers (a lone one may wrap round), then of those along the axis.
+    for among in [&movers, &along] {
+        let mut kept = among.iter().copied().filter(keeps_its_source);
+        if let (Some(id), None) = (kept.next(), kept.next()) {
+            return Ok(Some(id));
+        }
+    }
+    Err(NoCursor::Ambiguous {
+        candidates: if along.is_empty() {
+            movers.len()
+        } else {
+            along.len()
+        },
+    })
 }
 
 /// The group of sibling pictures one of which a key sets apart, with the style fields it shows
@@ -758,8 +889,12 @@ fn pick_selected(
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use pretty_assertions::assert_eq;
+    use wolf_core::picture::{Metrics, PictureAction, PictureChange, PictureCommand};
     use wolf_core::picture_effect::PictureEffect;
+    use wolf_core::text_codes::{Align, ExpandedText, TextLine};
 
     use super::*;
 
@@ -825,11 +960,92 @@ mod tests {
             odd_one_out(&[(1, blinking()), (2, opacity(255))]),
             Odd::One(1)
         );
-        // Neither, or both: the two cannot be told apart.
-        assert_eq!(
-            odd_one_out(&[(1, opacity(255)), (2, opacity(128))]),
-            Odd::Unclear
-        );
+        // The blink counts before anything it is drawn with.
+        let faint = Style {
+            opacity: Some(64),
+            ..blinking()
+        };
+        assert_eq!(odd_one_out(&[(1, opacity(255)), (2, faint)]), Odd::One(2));
+        // Both: the two cannot be told apart.
+        assert_eq!(odd_one_out(&[(1, blinking()), (2, faint)]), Odd::Unclear);
+    }
+
+    #[test]
+    fn of_two_steady_siblings_the_one_drawn_more_strongly_is_the_highlight() {
+        let plain = Style {
+            opacity: Some(200),
+            color: Some([100; 3]),
+            zoom: Some((100, 100)),
+            angle: Some(0),
+            pattern: Some(1),
+            order: Some(0),
+            rest: None,
+        };
+        // Each pair: the one that stands out, then the one it beats. The earlier signal wins
+        // over every later one.
+        let pairs = [
+            (
+                Style {
+                    opacity: Some(255),
+                    zoom: Some((50, 50)),
+                    color: Some([0; 3]),
+                    order: Some(-1),
+                    ..plain
+                },
+                plain,
+            ),
+            (
+                Style {
+                    zoom: Some((120, 90)),
+                    color: Some([0; 3]),
+                    order: Some(-1),
+                    ..plain
+                },
+                plain,
+            ),
+            // A mirrored picture is as large as the same one the right way round.
+            (
+                Style {
+                    zoom: Some((-120, 120)),
+                    ..plain
+                },
+                plain,
+            ),
+            (
+                Style {
+                    color: Some([100, 101, 100]),
+                    order: Some(-1),
+                    ..plain
+                },
+                plain,
+            ),
+            (
+                Style {
+                    order: Some(1),
+                    ..plain
+                },
+                plain,
+            ),
+        ];
+        for (strong, weak) in pairs {
+            assert_eq!(
+                odd_one_out(&[(1, strong), (2, weak)]),
+                Odd::One(1),
+                "{strong:?}"
+            );
+            assert_eq!(
+                odd_one_out(&[(1, weak), (2, strong)]),
+                Odd::One(2),
+                "{strong:?}"
+            );
+        }
+        // A difference none of the signals reads says nothing.
+        let turned = Style {
+            angle: Some(900),
+            pattern: Some(2),
+            ..plain
+        };
+        assert_eq!(odd_one_out(&[(1, plain), (2, turned)]), Odd::Unclear);
     }
 
     fn effects(effect: PictureEffect) -> PictureEffects {
@@ -916,5 +1132,289 @@ mod tests {
         assert_eq!(rect.middle(), (30, 30));
         assert_eq!(rect.distance_to((30, 30)), 0);
         assert_eq!(rect.distance_to((0, 0)), 60);
+    }
+
+    /// 8 pixels a character and 12 a line; every image is 16 x 16.
+    struct FixedMetrics;
+
+    impl PictureMetrics for FixedMetrics {
+        fn image_size(&self, _file: &str) -> Option<(u32, u32)> {
+            Some((16, 16))
+        }
+
+        fn text_size(&self, text: &ExpandedText) -> (u32, u32) {
+            let widest = text.lines.iter().map(|line| line.text.len()).max();
+            let width = u32::try_from(widest.unwrap_or(0)).unwrap() * 8;
+            (width, u32::try_from(text.lines.len()).unwrap() * 12)
+        }
+    }
+
+    fn window(width: i32, height: i32) -> PictureSource {
+        PictureSource::Window {
+            file: "SystemFile/WindowBase.png".to_owned(),
+            width,
+            height,
+        }
+    }
+
+    fn text(content: &str) -> PictureSource {
+        PictureSource::Text(ExpandedText {
+            lines: content
+                .split('\n')
+                .map(|line| TextLine::plain(line, Align::Left))
+                .collect(),
+            ruby_size: 0,
+        })
+    }
+
+    fn apply(runner: &mut EventRunner, id: i32, action: PictureAction) {
+        runner.world.pictures.apply(PictureCommand {
+            ids: (id, id),
+            delay: 0,
+            action,
+        });
+    }
+
+    fn show(runner: &mut EventRunner, id: i32, source: PictureSource, (x, y): (i32, i32)) {
+        let change = PictureChange {
+            x: Some(x),
+            y: Some(y),
+            ..PictureChange::default()
+        };
+        apply(runner, id, PictureAction::Show { source, change });
+    }
+
+    fn change(runner: &mut EventRunner, id: i32, change: PictureChange) {
+        apply(runner, id, PictureAction::Move(change));
+    }
+
+    fn move_to_y(runner: &mut EventRunner, id: i32, y: i32) {
+        change(
+            runner,
+            id,
+            PictureChange {
+                y: Some(y),
+                ..PictureChange::default()
+            },
+        );
+    }
+
+    fn fade_to(runner: &mut EventRunner, id: i32, value: i32) {
+        change(
+            runner,
+            id,
+            PictureChange {
+                opacity: Some(value),
+                ..PictureChange::default()
+            },
+        );
+    }
+
+    fn screen(pictures: &[(i32, PictureSource, (i32, i32))]) -> EventRunner {
+        let mut runner = EventRunner::new();
+        runner.world.metrics = Metrics::new(Rc::new(FixedMetrics));
+        for (id, source, at) in pictures {
+            show(&mut runner, *id, source.clone(), *at);
+        }
+        runner
+    }
+
+    /// What discovery makes of `start` when Down leads to `down` and the other keys do nothing.
+    fn found(start: &EventRunner, down: &EventRunner) -> Result<CursorKind, NoCursor> {
+        let outcomes = [
+            (Swipe::Up, start),
+            (Swipe::Down, down),
+            (Swipe::Left, start),
+            (Swipe::Right, start),
+        ]
+        .map(|(key, runner)| Outcome { key, runner });
+        discover(start, start, &outcomes)
+            .0
+            .map(|discovery| discovery.reader.kind)
+    }
+
+    #[test]
+    fn a_picture_that_moves_is_the_cursor_though_the_rows_change_their_style_too() {
+        let mut start = screen(&[
+            (1, window(70, 12), (40, 10)),
+            (10, text("Items"), (40, 10)),
+            (11, text("Save"), (40, 22)),
+            (12, text("Quit"), (40, 34)),
+        ]);
+        fade_to(&mut start, 11, 128);
+        fade_to(&mut start, 12, 128);
+        let mut down = start.clone();
+        move_to_y(&mut down, 1, 22);
+        fade_to(&mut down, 10, 128);
+        fade_to(&mut down, 11, 255);
+        assert_eq!(found(&start, &down), Ok(CursorKind::Moved { picture: 1 }));
+    }
+
+    #[test]
+    fn a_mover_whose_text_changes_too_is_a_preview_and_not_the_cursor() {
+        let start = screen(&[
+            (1, window(70, 12), (40, 10)),
+            (2, text("A potion"), (150, 10)),
+        ]);
+        let mut down = start.clone();
+        move_to_y(&mut down, 1, 22);
+        show(&mut down, 2, text("An ether"), (150, 22));
+        assert_eq!(found(&start, &down), Ok(CursorKind::Moved { picture: 1 }));
+        // The preview slides along the key's axis and the cursor does not (a grid wrapping to
+        // its next column): the text still gives the preview away.
+        let mut wrapped = start.clone();
+        change(
+            &mut wrapped,
+            1,
+            PictureChange {
+                x: Some(120),
+                y: Some(22),
+                ..PictureChange::default()
+            },
+        );
+        show(&mut wrapped, 2, text("An ether"), (170, 22));
+        assert_eq!(
+            found(&start, &wrapped),
+            Ok(CursorKind::Moved { picture: 1 })
+        );
+    }
+
+    #[test]
+    fn movers_that_no_text_tells_apart_stay_ambiguous() {
+        let ambiguous = Err(NoCursor::Ambiguous { candidates: 2 });
+        // Neither changes its source.
+        let start = screen(&[
+            (1, window(70, 12), (40, 10)),
+            (2, window(30, 30), (150, 10)),
+        ]);
+        let mut down = start.clone();
+        move_to_y(&mut down, 1, 22);
+        move_to_y(&mut down, 2, 22);
+        assert_eq!(found(&start, &down), ambiguous);
+        // Both do.
+        let start = screen(&[(1, text("one"), (40, 10)), (2, text("two"), (150, 10))]);
+        let mut down = start.clone();
+        show(&mut down, 1, text("uno"), (40, 22));
+        show(&mut down, 2, text("dos"), (150, 22));
+        assert_eq!(found(&start, &down), ambiguous);
+    }
+
+    #[test]
+    fn a_lone_mover_is_the_cursor_even_when_its_text_changes() {
+        let start = screen(&[(1, text("> one"), (40, 10))]);
+        let mut down = start.clone();
+        show(&mut down, 1, text("> two"), (40, 22));
+        assert_eq!(found(&start, &down), Ok(CursorKind::Moved { picture: 1 }));
+    }
+
+    #[test]
+    fn a_two_item_menu_dimmed_without_a_blink_has_a_cursor() {
+        let mut start = screen(&[(10, text("Yes"), (40, 10)), (11, text("No"), (40, 22))]);
+        fade_to(&mut start, 11, 100);
+        let mut down = start.clone();
+        fade_to(&mut down, 10, 100);
+        fade_to(&mut down, 11, 255);
+        assert_eq!(
+            found(&start, &down),
+            Ok(CursorKind::Selected {
+                members: vec![10, 11],
+                style: Fields::OPACITY
+            })
+        );
+        let reader = CursorReader {
+            kind: found(&start, &down).unwrap(),
+        };
+        assert_eq!(reader.read(&start).unwrap().cursor.picture, 10);
+        assert_eq!(reader.read(&down).unwrap().cursor.picture, 11);
+    }
+
+    /// The hit area of a moving cursor, picture 1 of `pictures`.
+    fn hit_area(pictures: &[(i32, PictureSource, (i32, i32))]) -> Rect {
+        let reader = CursorReader {
+            kind: CursorKind::Moved { picture: 1 },
+        };
+        reader.read(&screen(pictures)).expect("a seat").rect
+    }
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> Rect {
+        Rect {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    /// A 12 x 12 arrow beside the second of three rows.
+    fn arrow() -> (i32, PictureSource, (i32, i32)) {
+        (1, window(12, 12), (20, 100))
+    }
+
+    #[test]
+    fn a_small_cursor_takes_in_the_label_of_its_row_and_no_other_row() {
+        let rows = [
+            arrow(),
+            (10, text("Items"), (36, 86)),
+            (11, text("Equipment"), (36, 101)),
+            (12, text("Save"), (36, 114)),
+        ];
+        assert_eq!(hit_area(&rows), rect(20, 100, 108, 113));
+        // A label on a window plate or an image works the same way.
+        for source in [window(60, 14), PictureSource::File("label.png".to_owned())] {
+            let wide = match source {
+                PictureSource::Window { width, .. } => width,
+                _ => 16,
+            };
+            let area = hit_area(&[arrow(), (10, source, (34, 99))]);
+            assert_eq!((area.left, area.right), (20, 34 + wide));
+        }
+    }
+
+    #[test]
+    fn the_nearest_text_of_the_row_wins_over_an_icon_and_a_further_column() {
+        let area = hit_area(&[
+            arrow(),
+            (5, PictureSource::File("icon.png".to_owned()), (34, 98)),
+            (10, text("Potion"), (52, 100)),
+            (11, text("Ether"), (60, 100)),
+        ]);
+        assert_eq!(area, rect(20, 100, 100, 112));
+    }
+
+    #[test]
+    fn a_small_cursor_takes_in_nothing_that_is_not_its_rows_label() {
+        let alone = rect(20, 100, 32, 112);
+        let others = [
+            ("a backdrop", window(200, 200), (30, 10)),
+            ("a screen-wide panel", window(320, 20), (30, 96)),
+            ("a window too wide to be a label", window(200, 14), (36, 99)),
+            ("a block of two rows", text("Items\nSave"), (36, 100)),
+            ("a blank text", text("    "), (36, 100)),
+            ("the row below", text("Save"), (36, 112)),
+            ("the row above", text("Items"), (36, 88)),
+            ("a text far to the right", text("100 G"), (65, 100)),
+            ("a text to the left", text("HP"), (2, 100)),
+        ];
+        for (what, source, at) in others {
+            assert_eq!(hit_area(&[arrow(), (10, source, at)]), alone, "{what}");
+        }
+        // A hidden label is not there.
+        let mut hidden = screen(&[arrow(), (10, text("Items"), (36, 100))]);
+        fade_to(&mut hidden, 10, 0);
+        let reader = CursorReader {
+            kind: CursorKind::Moved { picture: 1 },
+        };
+        assert_eq!(reader.read(&hidden).unwrap().rect, alone);
+    }
+
+    #[test]
+    fn a_cursor_as_wide_as_its_row_is_left_as_it_is() {
+        for (width, height) in [(70, 12), (12, 70)] {
+            let area = hit_area(&[
+                (1, window(width, height), (20, 100)),
+                (10, text("Items"), (20 + width + 4, 100)),
+            ]);
+            assert_eq!(area, rect(20, 100, 20 + width, 100 + height));
+        }
     }
 }

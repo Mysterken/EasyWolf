@@ -47,6 +47,11 @@ pub struct ChoiceHitLayout {
     /// The text's width for [`ChoiceHitForm::Modern`], the window's for
     /// [`ChoiceHitForm::Legacy`].
     pub width: i32,
+    /// The left of the window's box as drawn, which only
+    /// [`Self::option_at_assisted`] reads.
+    pub window_left: i32,
+    /// The width of the window's box as drawn.
+    pub window_width: i32,
     /// The shown rows, top to bottom.
     pub rows: Vec<ChoiceHitRow>,
 }
@@ -85,6 +90,42 @@ impl ChoiceHitLayout {
                 left < point.0 && point.0 < right && top < point.1 && point.1 < bottom
             })
             .map(|row| row.option)
+    }
+
+    /// [`Self::option_at`] with larger targets, for a host that reads a
+    /// finger or a pointer itself while the window ignores the mouse. An
+    /// `EASYWolf` host rule, not Game.exe's behaviour: a row spans at least
+    /// the whole width of the window's box, edges count, and two neighbouring
+    /// rows meet halfway between the bottom of one's box and the top of the
+    /// next's, so no seam is left between them. The point halfway is the
+    /// upper row's.
+    pub fn option_at_assisted(
+        &self,
+        point: (i32, i32),
+        settings: ChoiceHitSettings,
+    ) -> Option<usize> {
+        let window_right = self.window_left.saturating_add(self.window_width);
+        let shown = |row: &&ChoiceHitRow| row.height > 0;
+        let mut previous: Option<&ChoiceHitRow> = None;
+        let mut rows = self.rows.iter().peekable();
+        while let Some(row) = rows.next() {
+            let above = previous.replace(row).filter(shown);
+            if !shown(&row) {
+                continue;
+            }
+            let (left, right, mut top, mut bottom) = self.row_box(row, settings);
+            if let Some(above) = above {
+                top = i32::midpoint(self.row_box(above, settings).3, top);
+            }
+            if let Some(below) = rows.peek().copied().filter(shown) {
+                bottom = i32::midpoint(bottom, self.row_box(below, settings).2);
+            }
+            let across = left.min(self.window_left)..=right.max(window_right);
+            if across.contains(&point.0) && (top..=bottom).contains(&point.1) {
+                return Some(row.option);
+            }
+        }
+        None
     }
 
     /// `(left, right, top, bottom)` of `row`'s box.
@@ -182,7 +223,15 @@ mod tests {
             x: 100,
             y: 50,
             width: 80,
+            window_left: 90,
+            window_width: 100,
             rows: rows(3),
+        }
+    }
+
+    impl ChoiceHitLayout {
+        fn option_assisted_for_test(&self, x: i32, y: i32) -> Option<usize> {
+            self.option_at_assisted((x, y), settings(1))
         }
     }
 
@@ -273,6 +322,8 @@ mod tests {
             x: 200,
             y: 100,
             width: 120,
+            window_left: 200,
+            window_width: 120,
             rows: rows(2),
         }
     }
@@ -331,5 +382,90 @@ mod tests {
             layout.option_at((left + 1, top + 1 + ROW_PITCH), settings(1)),
             Some(1)
         );
+    }
+
+    /// Rows of 10 pixels at `offsets` in the modern window: each row's native box is `y` in
+    /// `(55 + offset, 71 + offset)`.
+    fn short_rows(offsets: [i32; 2]) -> ChoiceHitLayout {
+        ChoiceHitLayout {
+            rows: offsets
+                .into_iter()
+                .enumerate()
+                .map(|(option, offset)| ChoiceHitRow {
+                    option,
+                    offset,
+                    height: 10,
+                })
+                .collect(),
+            ..modern()
+        }
+    }
+
+    #[test]
+    fn the_assisted_box_spans_the_window_and_counts_its_edges() {
+        let layout = modern();
+        let native = |x, y| layout.option_at((x, y), settings(1));
+        let at = |x, y| layout.option_assisted_for_test(x, y);
+        // The window is x in 90..=190, the native box (96, 184).
+        for x in [90, 95, 96, 184, 185, 190] {
+            assert_eq!(at(x, 66), Some(0), "x = {x}");
+            assert_eq!(native(x, 66), None, "x = {x} stays outside Game.exe's box");
+        }
+        assert_eq!(at(89, 66), None);
+        assert_eq!(at(191, 66), None);
+        // The outer rows keep their own top and bottom, edges included.
+        assert_eq!(at(140, 55), Some(0));
+        assert_eq!(at(140, 54), None);
+        assert_eq!(at(140, 121), Some(2));
+        assert_eq!(at(140, 122), None);
+    }
+
+    #[test]
+    fn the_assisted_box_is_never_narrower_than_the_native_one() {
+        let layout = ChoiceHitLayout {
+            window_left: 100,
+            window_width: 80,
+            ..modern()
+        };
+        assert_eq!(layout.option_assisted_for_test(97, 66), Some(0));
+        assert_eq!(layout.option_assisted_for_test(183, 66), Some(0));
+        // Below 2.30 at tile 48 the box reaches past the window's right.
+        let layout = legacy(48);
+        let (_, right, top, _) = legacy_box(48);
+        assert!(right > layout.window_left + layout.window_width);
+        assert_eq!(layout.option_assisted_for_test(right, top), Some(0));
+        assert_eq!(
+            layout.option_assisted_for_test(layout.window_left, top),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn the_assisted_boxes_leave_no_seam_between_rows() {
+        // The boxes of `modern` touch at y = 77, a line neither holds natively.
+        let layout = modern();
+        assert_eq!(layout.option_at((140, 77), settings(1)), None);
+        assert_eq!(layout.option_assisted_for_test(140, 77), Some(0));
+        assert_eq!(layout.option_assisted_for_test(140, 78), Some(1));
+        // A gap, from 71 to 85: split halfway, at 78.
+        let gap = short_rows([0, 30]);
+        assert_eq!(gap.option_at((140, 78), settings(1)), None);
+        assert_eq!(gap.option_assisted_for_test(140, 78), Some(0));
+        assert_eq!(gap.option_assisted_for_test(140, 79), Some(1));
+        // An overlap, from 65 to 71: split halfway too, at 68.
+        let overlap = short_rows([0, 10]);
+        assert_eq!(overlap.option_assisted_for_test(140, 68), Some(0));
+        assert_eq!(overlap.option_assisted_for_test(140, 69), Some(1));
+    }
+
+    #[test]
+    fn a_row_without_height_is_not_filled_in_by_its_neighbours() {
+        let mut layout = modern();
+        layout.rows[1].height = 0;
+        assert_eq!(layout.option_assisted_for_test(140, 77), Some(0));
+        assert_eq!(layout.option_assisted_for_test(140, 78), None);
+        assert_eq!(layout.option_assisted_for_test(140, 88), None);
+        assert_eq!(layout.option_assisted_for_test(140, 99), Some(2));
+        assert_eq!(layout.option_assisted_for_test(140, 98), None);
     }
 }
