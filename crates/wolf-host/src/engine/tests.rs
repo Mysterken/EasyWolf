@@ -5594,3 +5594,178 @@ fn a_picture_attached_to_the_hero_scales_with_the_map_zoom_unless_told_not_to() 
     assert!(is_red(&host, (px + 1, py + 1)));
     assert!(!is_red(&host, (px + 6, py + 6)), "4 x 4 whatever the zoom");
 }
+
+/// `assisted_choices` in a window 20 pixels wider than its text on each side.
+fn wide_assisted_choices() -> EngineHost {
+    let mut host = assisted_choices(0x32);
+    host.events
+        .world
+        .variables
+        .system
+        .insert(wolf_core::system_info::SYSTEM_CHOICE_MARGIN_X, 20);
+    host.step();
+    host
+}
+
+/// A point of row `row`'s height, in the window's box but past what Game.exe's mouse hits.
+fn beside_the_text(host: &EngineHost, row: usize) -> (i32, i32) {
+    let hit = host.choice_hit_layout().expect("a choice window is open");
+    let point = (hit.x + hit.width + 15, row_center(host, row).1);
+    let settings = ChoiceHitSettings::of(&host.events.world.variables);
+    assert!(point.0 <= hit.window_left + hit.window_width, "{hit:?}");
+    assert_eq!(hit.option_at(point, settings), None, "past the native box");
+    point
+}
+
+#[test]
+fn a_tap_beside_a_choices_text_inside_the_window_answers_that_row() {
+    let mut host = wide_assisted_choices();
+    let beside = beside_the_text(&host, 1);
+    assert!(host.assist_tap(Tap::One(beside)));
+    assert_eq!(cursor(&host), Some(1));
+    host.step();
+    assert_eq!(host.events.interpreter.choices(), None, "answered");
+}
+
+#[test]
+fn a_hover_beside_a_choices_text_moves_the_cursor_to_that_row() {
+    let mut host = wide_assisted_choices();
+    let mut mouse = Mouse::new();
+    let beside = beside_the_text(&host, 1);
+    mouse.move_to(&mut host, beside);
+    assert_eq!(cursor(&host), Some(1));
+    assert!(host.events.interpreter.choices().is_some(), "no Confirm");
+}
+
+#[test]
+fn the_window_that_reads_the_mouse_itself_keeps_the_native_hit_box() {
+    let mut host = mouse_choices();
+    host.events
+        .world
+        .variables
+        .system
+        .insert(wolf_core::system_info::SYSTEM_CHOICE_MARGIN_X, 20);
+    host.step();
+    let beside = beside_the_text(&host, 1);
+    host.input = mouse_at(beside, false);
+    host.step();
+    assert_eq!(cursor(&host), Some(0));
+}
+
+/// A script screen of `rows` rows, with tap probing on and the cursor on the first.
+fn probed_list(rows: i32) -> EngineHost {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.touch_navigation = true;
+    host.tap_assist = true;
+    host.probe_taps = true;
+    let scope = wolf_core::EventScope {
+        map_id: 1,
+        event_id: wolf_core::NO_MAP_EVENT,
+    };
+    let screen = crate::probe::tests::Screen::new(rows);
+    host.events.interpreter.start(scope, &screen.commands());
+    run(&mut host, 8);
+    assert!(host.script_ui_active());
+    host
+}
+
+fn list_row(row: i32) -> (i32, i32) {
+    (40, 11 + 12 * row)
+}
+
+fn bar_at(host: &EngineHost) -> (i32, i32) {
+    let bar = host
+        .events
+        .world
+        .pictures
+        .get(10)
+        .expect("the bar")
+        .target();
+    (bar.x, bar.y)
+}
+
+/// Runs until the presses of a probe are made and the screen reads the keys again.
+fn finish_the_path(host: &mut EngineHost) {
+    for _ in 0..1000 {
+        host.step();
+        if !host.is_probe_replaying() {
+            break;
+        }
+    }
+    run(host, 8);
+}
+
+#[test]
+fn a_list_too_long_to_explore_keeps_its_partial_map_for_hover_and_tap() {
+    // Forty presses deep is as far as a map goes.
+    let mut host = probed_list(50);
+    let mut mouse = Mouse::new();
+    for _ in 0..600 {
+        mouse.move_to(&mut host, list_row(3));
+        if !matches!(host.touch_map, TouchMap::Building { .. } | TouchMap::None)
+            && bar_at(&host) == list_row(3)
+        {
+            break;
+        }
+    }
+    let TouchMap::Ready { map, .. } = &host.touch_map else {
+        panic!("the partial map was dropped");
+    };
+    assert!(!map.is_complete());
+    assert_eq!(map.len(), 41);
+    assert_eq!(bar_at(&host), list_row(3), "the hover selects");
+    // The mouse goes: a hover left on a row would pull the cursor back to it after each tap.
+    host.drag = DragMode::Idle;
+    host.drag_at = None;
+    run(&mut host, 8);
+    // To the last row found, whose own keys were never tried, and back from it by the map.
+    let probes = host.probe_log().runs;
+    for row in [40, 2] {
+        assert!(host.assist_tap(Tap::One(list_row(row))));
+        finish_the_path(&mut host);
+        assert_eq!(bar_at(&host), list_row(row));
+    }
+    assert_eq!(host.probe_log().runs, probes, "the map served the taps");
+    assert_eq!(host.probe_log().replays_diverged, 0);
+    // A row past the map is left to a probe of its own, which is near enough from row 38.
+    assert!(host.assist_tap(Tap::One(list_row(38))));
+    finish_the_path(&mut host);
+    assert!(host.assist_tap(Tap::One(list_row(43))));
+    assert_eq!(host.probe_log().runs, probes + 1);
+    finish_the_path(&mut host);
+    assert_eq!(bar_at(&host), list_row(43));
+}
+
+#[test]
+fn a_confirming_tap_is_not_dropped_in_the_gap_after_a_press() {
+    let mut host = probed_list(4);
+    host.swipe_gap = true;
+    assert!(host.assist_tap(Tap::One(list_row(0))));
+    assert_eq!(host.assist_pulse, (true, false), "on the cursor: Confirm");
+
+    // The same with nothing to choose.
+    let mut host = probed_list(1);
+    host.swipe_gap = true;
+    assert!(host.assist_tap(Tap::One((200, 200))));
+    assert_eq!(host.assist_pulse, (true, false));
+
+    // A path found in the gap waits it out and is pressed in full.
+    let mut host = probed_list(4);
+    host.swipe_gap = true;
+    assert!(host.assist_tap(Tap::One(list_row(2))));
+    finish_the_path(&mut host);
+    assert_eq!(bar_at(&host), list_row(2));
+}
+
+#[test]
+fn a_tap_adds_nothing_while_a_press_or_a_confirm_is_still_to_be_made() {
+    let mut host = probed_list(4);
+    host.swipe_queue.push_back(Swipe::Down);
+    assert!(host.assist_tap(Tap::One(list_row(0))));
+    assert_eq!(host.assist_pulse, (false, false));
+    host.swipe_queue.clear();
+    host.assist_pulse = (false, true);
+    assert!(host.assist_tap(Tap::One(list_row(0))));
+    assert_eq!(host.assist_pulse, (false, true));
+    assert_eq!(host.probe_log().runs, 0);
+}

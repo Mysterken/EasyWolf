@@ -73,8 +73,8 @@ The entire game canvas acts as an interactive touch surface with intuitive gestu
 
 | Gesture | Action | In-Game Behavior |
 | :--- | :--- | :--- |
-| **Single Finger Tap** | Primary Click | Advances text dialogs, clicks interactive choices, and activates map events under your finger. |
-| **Single Finger Drag** | Drag & Move | Drags menu selections or steers character movement directly toward your finger on choice screens. |
+| **Single Finger Tap** | Confirm / Select / Click | Advances text dialogs and answers the choice row under your finger (anywhere across the choice window when the game's windows ignore the mouse). On a menu the game draws itself, tapping an item moves the cursor to it and tapping it again confirms; beside a small arrow cursor, the row's label counts as the item. On the map it walks to the tapped tile or activates the event there. |
+| **Single Finger Drag** | Move the Highlight | The highlight of a choice window or a game-drawn menu follows your finger without confirming. A list too long to explore in advance is followed over the rows that were reached. On a screen whose items cannot be located, the drag steps the cursor in the drag's direction instead. A drag on the map does not steer the hero. |
 | **Two-Finger Tap** | Cancel / Menu (<kbd>X</kbd>) | Instantly cancels the current dialog or opens the main party menu anywhere on the screen. |
 | **Two-Finger Long Rest (2s)** | Return to Library | Resting two fingers still on the game canvas for 2 seconds safely exits the active game and returns to your library. |
 | **Three-Finger Tap** | Diagnostics HUD (<kbd>F1</kbd>) | Tapping three fingers simultaneously cycles through the developer Diagnostics HUD. |

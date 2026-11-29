@@ -436,6 +436,25 @@ fn shortest_path(edges: &[[Edge; 4]], from: usize, to: usize) -> Option<Vec<Swip
     None
 }
 
+/// For every key that was tried and moved the cursor, takes the opposite key (one of `keys`, and
+/// not tried where the cursor landed) to bring it back. Without this the cursor, once on the edge
+/// of a map cut short, would have no path to any other position of it. The guess costs nothing when
+/// wrong: a path is pressed one key at a time with no Confirm, and stops where the cursor is not
+/// where it should be ([`ProbeReplay`]).
+fn assume_the_way_back(edges: &mut [[Edge; 4]], keys: &[Swipe]) {
+    for from in 0..edges.len() {
+        for key in KEYS {
+            let back = opposite(key);
+            if let Edge::To(to) = edges[from][slot(key)]
+                && keys.contains(&back)
+                && edges[to][slot(back)] == Edge::Unprobed
+            {
+                edges[to][slot(back)] = Edge::To(from);
+            }
+        }
+    }
+}
+
 /// A resumable search over the positions the cursor of a script screen can be put on, by trying key
 /// presses on clones of the game. The real game is never touched.
 pub struct Explorer {
@@ -732,14 +751,20 @@ impl Explorer {
             })
     }
 
-    /// The finished exploration as a map of the screen's cursor positions.
+    /// The finished exploration as a map of the screen's cursor positions. One the budget cut
+    /// short has positions whose keys were never tried; there each key is taken to undo the
+    /// opposite one that led to the position.
     pub fn into_map(self) -> NodeMap {
         let complete = self.is_complete();
+        let mut edges: Vec<[Edge; 4]> = self.nodes.iter().map(|node| node.edges).collect();
+        if !complete {
+            assume_the_way_back(&mut edges, &self.keys);
+        }
         NodeMap {
             reader: self.reader,
             keys: self.keys,
             seats: self.nodes.iter().map(|node| node.seat).collect(),
-            edges: self.nodes.iter().map(|node| node.edges).collect(),
+            edges,
             complete,
             probes: self.meter.probes,
             ticks: self.meter.ticks,
@@ -748,7 +773,8 @@ impl Explorer {
 }
 
 /// The cursor positions of a script screen, their hit rectangles and the key presses between
-/// them, as an [`Explorer`] found them.
+/// them, as an [`Explorer`] found them. A map the budget cut short ([`Self::is_complete`] false)
+/// holds only some of the screen's positions.
 #[derive(Debug, Clone)]
 pub struct NodeMap {
     reader: CursorReader,
@@ -764,6 +790,8 @@ pub struct NodeMap {
 
 impl NodeMap {
     /// Every position was reached and every key tried at it, so the paths are the shortest.
+    /// Otherwise positions may be missing and a path may rest on an untried key undoing its
+    /// opposite.
     pub fn is_complete(&self) -> bool {
         self.complete
     }
@@ -805,7 +833,7 @@ impl NodeMap {
             .min_by_key(|&index| self.seats[index].rect.distance_to(point))
     }
 
-    /// The shortest key presses from node `from` to node `to` over the edges tried.
+    /// The shortest key presses from node `from` to node `to` over the map's edges.
     pub fn path(&self, from: usize, to: usize) -> Option<Vec<Swipe>> {
         shortest_path(&self.edges, from, to)
     }
@@ -1579,16 +1607,26 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_moving_bar_and_a_tinted_row_are_two_kinds_of_cursor_and_ambiguous() {
+    fn beside_a_tinted_row_the_moving_bar_is_the_cursor() {
         let screen = Screen {
             tint: true,
             ..Screen::new(4)
         };
         let result = probe(&screen, (40, 35), ProbeBudget::default());
-        let ProbeResult::NotFound { reason, .. } = result else {
-            panic!("{result:?}")
+        assert_eq!(found_keys(&result), [Swipe::Down; 2]);
+        assert_eq!(found_cursor(&result).picture, BAR);
+    }
+
+    #[test]
+    fn a_two_row_screen_marked_by_opacity_alone_is_selected_by_tap() {
+        let screen = Screen {
+            bar: false,
+            dim: true,
+            ..Screen::new(2)
         };
-        assert_eq!(reason, ProbeFailure::AmbiguousCursor { candidates: 2 });
+        let result = probe(&screen, (40, 23), ProbeBudget::default());
+        assert_eq!(found_keys(&result), [Swipe::Down]);
+        assert_eq!(found_cursor(&result).picture, row_window(1));
     }
 
     /// A one-row screen the four directions leave as it is.
@@ -1702,6 +1740,33 @@ pub(crate) mod tests {
         let map = explorer.into_map();
         assert!(!map.is_complete());
         assert!(map.len() < 8);
+    }
+
+    #[test]
+    fn every_position_of_a_map_cut_short_has_a_path_to_every_other() {
+        // The depth cuts the list: the deepest row's keys are never tried.
+        let screen = Screen::tinted(8);
+        let (runner, player, map, tileset) = screen.runner();
+        let world = MapCollision::new(&map, &tileset);
+        let budget = ProbeBudget {
+            max_depth: 4,
+            ..ProbeBudget::for_map()
+        };
+        let mut explorer =
+            Explorer::start(&runner, &player, &[], &world, None, budget).expect("a cursor");
+        assert_eq!(explorer.step(&[], &world, u32::MAX), Explored::OutOfBudget);
+        assert_eq!(
+            explorer.path(4, 0),
+            None,
+            "no key was tried on the last row"
+        );
+        let map = explorer.into_map();
+        assert!(!map.is_complete());
+        assert_eq!(map.len(), 5);
+        let row = |at: i32| map.node_at((40, 11 + 12 * at)).expect("a row");
+        assert_eq!(map.path(row(4), row(0)), Some(vec![Swipe::Up; 4]));
+        assert_eq!(map.path(row(4), row(2)), Some(vec![Swipe::Up; 2]));
+        assert_eq!(map.path(row(1), row(4)), Some(vec![Swipe::Down; 3]));
     }
 
     #[test]

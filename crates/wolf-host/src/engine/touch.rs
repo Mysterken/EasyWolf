@@ -22,8 +22,9 @@ impl EngineHost {
     /// - a tap anywhere on the game while a message is shown is a Confirm
     ///   press; the message window belongs to the game, so the tap is not
     ///   tested against its box;
-    /// - with a choice window open, a tap on a row puts the cursor on it and
-    ///   presses Confirm, and a tap elsewhere does nothing, except while a
+    /// - with a choice window open, a tap on a row (anywhere across the window,
+    ///   [`wolf_core::ChoiceHitLayout::option_at_assisted`]) puts the cursor on
+    ///   it and presses Confirm, and a tap elsewhere does nothing, except while a
     ///   `\!` holds the message above the choices: the window reads no
     ///   press then, so any tap releases the hold;
     /// - a two-finger tap is a Cancel press.
@@ -80,7 +81,7 @@ impl EngineHost {
                 let settings = ChoiceHitSettings::of(&self.events.world.variables);
                 let row = self
                     .choice_hit_layout()
-                    .and_then(|layout| layout.option_at(at, settings));
+                    .and_then(|layout| layout.option_at_assisted(at, settings));
                 match row {
                     Some(option) if self.events.set_choice_cursor(option) => {}
                     _ => return false,
@@ -154,7 +155,9 @@ impl EngineHost {
             self.assist_pulse.0 = true;
             return;
         }
-        if !self.swipe_queue.is_empty() || self.swipe_gap || self.assist_pulse != (false, false) {
+        // The gap after the last press holds nothing back: a Confirm needs none, and a new path
+        // waits it out in the queue.
+        if !self.swipe_queue.is_empty() || self.assist_pulse != (false, false) {
             log::debug!("probe tap at {at:?}: presses are still pending; ignored");
             return;
         }
@@ -211,7 +214,8 @@ impl EngineHost {
     }
 
     /// A tap resolved with the map of the screen, if one is ready. True when the tap is dealt
-    /// with: a Confirm, a path started, or nothing because no item holds it.
+    /// with: a Confirm, a path started, or nothing because no item holds it. A map cut short
+    /// leaves a tap outside its items to a probe of its own: the item may be one it never reached.
     pub(super) fn tap_from_map(&mut self, at: (i32, i32)) -> bool {
         let Some(map) = self.touch_map.ready_for(&self.events) else {
             return false;
@@ -224,6 +228,9 @@ impl EngineHost {
             return false;
         };
         let Some(target) = map.node_at(at) else {
+            if !map.is_complete() {
+                return false;
+            }
             log::debug!("tap at {at:?}: outside every reachable item; nothing done");
             return true;
         };
@@ -347,8 +354,9 @@ impl EngineHost {
     /// ([`PointerInput::hover_point`]): over an item of the map the selection snaps to it,
     /// outside the items nothing is pressed, and a click then lands on the item the hover chose.
     ///
-    /// With no map because the probe failed (the screen has no cursor it can follow, a settings
-    /// screen's values, a list too long to explore) the drag falls back to the stepped swipe of
+    /// A list too long to explore keeps the map of the positions reached (two or more): the
+    /// selection follows the finger over those. With no map because the probe failed (the screen
+    /// has no cursor it can follow, a settings screen's values) the drag falls back to the stepped swipe of
     /// the touch navigation, from where the map failed, so the screen can still be steered. On a
     /// screen with nothing to choose ([`ProbeFailure::NothingToChoose`]) and while the map is
     /// being built the drag presses nothing and gives no haptic tick. With [`Self::probe_taps`]
@@ -489,7 +497,7 @@ impl EngineHost {
         let settings = ChoiceHitSettings::of(&self.events.world.variables);
         let row = self
             .choice_hit_layout()
-            .and_then(|layout| layout.option_at(at, settings));
+            .and_then(|layout| layout.option_at_assisted(at, settings));
         if touching.is_none() {
             self.choice_touch_row = None;
         } else {
@@ -620,11 +628,9 @@ impl EngineHost {
             }
         }
         let screen = screen.clone();
-        let ready = match outcome {
-            Explored::Complete => true,
-            Explored::More => return,
-            Explored::OutOfBudget | Explored::Found(_) => false,
-        };
+        if outcome == Explored::More {
+            return;
+        }
         let TouchMap::Building { explorer, .. } =
             std::mem::replace(&mut self.touch_map, TouchMap::None)
         else {
@@ -636,9 +642,15 @@ impl EngineHost {
             map.len(),
             map.probes,
             map.ticks,
-            ready && map.is_complete()
+            map.is_complete()
         );
-        if ready && map.is_complete() {
+        // A list too long for the budget keeps what was found, if that is a choice at all.
+        let usable = match outcome {
+            Explored::Complete => map.is_complete(),
+            Explored::OutOfBudget => map.len() >= 2,
+            Explored::More | Explored::Found(_) => false,
+        };
+        if usable {
             self.touch_map = TouchMap::Ready {
                 screen,
                 map: Box::new(map),

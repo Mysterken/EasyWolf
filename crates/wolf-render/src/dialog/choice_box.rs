@@ -338,7 +338,8 @@ impl ChoiceLayout {
     ///
     /// The text's left and width serve a window with margins, the window's
     /// own a window sized below 2.30; the top is the window's either way
-    /// (the text's margin is added by the hit test).
+    /// (the text's margin is added by the hit test). The drawn frame's sides
+    /// go along for the host's wider hit test.
     pub fn hit_layout(&self, scale: u32) -> ChoiceHitLayout {
         let scale = to_i32(scale.max(1));
         let (form, x, width) = match self.legacy {
@@ -364,6 +365,8 @@ impl ChoiceLayout {
             x: x / scale,
             y: self.window.1 / scale,
             width: width / scale,
+            window_left: self.frame.0 / scale,
+            window_width: to_i32(self.frame.2) / scale,
             rows,
         }
     }
