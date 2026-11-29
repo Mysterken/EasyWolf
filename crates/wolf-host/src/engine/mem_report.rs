@@ -24,6 +24,7 @@ impl EngineHost {
         report.add_texture("tex/panorama", self.panorama_texture.as_ref());
         report.add_texture("tex/fog", self.fog_texture.as_ref());
         report.add_textures("tex/pictures", self.picture_textures.values());
+        report.add_textures("tex/filtered-pictures", self.filtered_pictures.textures());
         report.add_textures(
             "tex/transition-rules",
             self.transition_images.values().flatten(),

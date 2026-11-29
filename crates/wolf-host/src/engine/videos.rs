@@ -187,6 +187,7 @@ impl EngineHost {
             if !shown.contains(&file) {
                 self.videos.stop(&file);
                 self.bilinear_cache.get_mut().invalidate(&file);
+                self.filtered_pictures.invalidate(&file);
                 self.picture_textures.remove(&file);
             }
         }
@@ -229,6 +230,7 @@ impl EngineHost {
             match first {
                 Some((player, texture)) => {
                     self.bilinear_cache.get_mut().invalidate(file);
+                    self.filtered_pictures.invalidate(file);
                     self.picture_textures.insert(file.clone(), texture);
                     self.videos.players.insert(file.clone(), player);
                     fresh.insert(file.clone());
@@ -244,6 +246,7 @@ impl EngineHost {
                 && let Some(texture) = frame_texture(player)
             {
                 self.bilinear_cache.get_mut().invalidate(file);
+                self.filtered_pictures.invalidate(file);
                 self.picture_textures.insert(file.clone(), texture);
             }
             self.videos
@@ -267,6 +270,7 @@ impl EngineHost {
                 Poll::Playing { timing, frame } => {
                     if let Some(texture) = frame {
                         self.bilinear_cache.get_mut().invalidate(file);
+                        self.filtered_pictures.invalidate(file);
                         self.picture_textures.insert(file.clone(), texture);
                     }
                     self.videos

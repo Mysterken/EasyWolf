@@ -13,6 +13,7 @@ use crate::actor::{
 use crate::audio::{SE_LIST_TYPE, SoundEffect, list_entry};
 use crate::character_effect::{CharacterChange, CharacterChangeRequest};
 use crate::character_path::{LARGE_BUDGET, Mover as PathMover, Plan, REPLAN};
+use crate::character_shadow::shadow_info_value;
 use crate::collision::{
     CollisionWorld, MapCollision, NoClip, Occupant, UnitOccupants, WithOccupants,
 };
@@ -154,18 +155,6 @@ pub fn active_page_index(event: &WolfMapEvent, vars: &VariableStore, map_id: u32
         .map(|(index, _)| index)
 }
 
-/// Whether the main event's `signal` moves the hero to another place (a
-/// transfer, a loaded save) or ends the game (command 175): it wins
-/// over the background events' signals and ends the chaining of events.
-/// The shadow sprite number a page shows: 255 is none.
-fn shadow_number(graphic: u8) -> i32 {
-    if graphic == u8::MAX {
-        -1
-    } else {
-        i32::from(graphic)
-    }
-}
-
 /// What the map-information fields read about one map event: its place, look and trigger.
 fn event_character_info(
     actor: &EventActor,
@@ -195,7 +184,7 @@ fn event_character_info(
         },
         moving: actor.body.is_moving,
         move_speed: actor.move_speed,
-        shadow: page.map_or(0, |_| shadow_number(actor.shadow)),
+        shadow: page.map_or(0, |_| shadow_info_value(actor.shadow)),
         tile_tag: i32::from(collision.tile_tag(position.x, position.y)),
         solid: page.is_some_and(|p| actor.is_solid(p)) && !actor.is_erased(),
     }
@@ -234,6 +223,9 @@ fn numpad_digit(direction: Direction) -> u8 {
     digit
 }
 
+/// Whether the main event's `signal` moves the hero to another place (a
+/// transfer, a loaded save) or ends the game (command 175): it wins
+/// over the background events' signals and ends the chaining of events.
 fn takes_the_host(signal: Option<&InterpreterSignal>) -> bool {
     matches!(
         signal,

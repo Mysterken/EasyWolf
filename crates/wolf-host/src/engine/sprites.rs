@@ -234,6 +234,7 @@ impl EngineHost {
                 && let Ok(blank) = Texture::from_rgba(1, 1, vec![Color::TRANSPARENT])
             {
                 self.bilinear_cache.get_mut().invalidate(file);
+                self.filtered_pictures.invalidate(file);
                 self.picture_textures.insert(file.clone(), blank);
             }
         }
@@ -257,6 +258,7 @@ impl EngineHost {
             match texture {
                 Some(texture) => {
                     self.bilinear_cache.get_mut().invalidate(&file);
+                    self.filtered_pictures.invalidate(&file);
                     // Loaded from the file the picture metrics read: its size is the one they
                     // would find.
                     self.image_dimensions
@@ -281,11 +283,14 @@ impl EngineHost {
         self.drop_stale_stretches();
     }
 
-    /// Forgets the cached stretches of the pictures the texture budget just dropped.
+    /// Forgets the cached stretches and filtered images of the pictures the texture budget just
+    /// dropped.
     fn drop_stale_stretches(&mut self) {
         let textures = &self.picture_textures;
         self.bilinear_cache
             .get_mut()
+            .retain_files(|file| textures.contains_key(file));
+        self.filtered_pictures
             .retain_files(|file| textures.contains_key(file));
     }
 
@@ -304,6 +309,7 @@ impl EngineHost {
         for name in SCREENSHOT_PICTURES {
             if !shown(self, name) {
                 self.bilinear_cache.get_mut().invalidate(name);
+                self.filtered_pictures.invalidate(name);
                 self.picture_textures.remove(name);
             } else if !self.picture_textures.contains_key(name)
                 || requested.iter().any(|r| r == name)
@@ -316,6 +322,7 @@ impl EngineHost {
                     self.framebuffer.pixels.clone(),
                 ) {
                     self.bilinear_cache.get_mut().invalidate(name);
+                    self.filtered_pictures.invalidate(name);
                     self.picture_textures.insert(name.to_owned(), texture);
                 }
             }
@@ -361,6 +368,7 @@ impl EngineHost {
         self.drop_stale_stretches();
         if level != MemoryPressureLevel::Moderate {
             self.bilinear_cache.get_mut().clear();
+            self.filtered_pictures.clear();
         }
         if level != MemoryPressureLevel::Moderate {
             self.fonts.borrow().trim_glyph_caches();

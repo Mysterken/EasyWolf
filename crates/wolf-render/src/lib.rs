@@ -109,7 +109,7 @@ pub use dialog::{
 };
 pub use entity::{
     EntityGraphic, RenderEntity, Shadow, depth_sorted, event_entities, event_entities_indexed,
-    event_entities_into, wrap_into_view,
+    event_entities_into, shadow_texture, wrap_into_view,
 };
 pub use error::RenderError;
 pub use fog::{Fog, render_fog};
@@ -127,9 +127,9 @@ pub use overlay::{
 };
 pub use panorama::{Panorama, render_panorama};
 pub use picture::{
-    BUILD_AFTER_REQUESTS, BilinearCache, CroppedLayer, InlineImages, PictureBakes, PictureLayer,
-    PictureOrder, PictureSlot, TextPictureCache, additive_remainder, render_pictures,
-    render_pictures_scaled, text_size,
+    BUILD_AFTER_REQUESTS, BilinearCache, CroppedLayer, FilteredTextureCache, InlineImages,
+    PictureBakes, PictureLayer, PictureOrder, PictureSlot, TextPictureCache, additive_remainder,
+    render_pictures, render_pictures_scaled, text_size,
 };
 pub use scene::{
     PictureStack, Scene, SceneInsets, ToneSplit, render_scene, render_scene_stacked,
@@ -147,4 +147,3 @@ pub use tilemap::{
 };
 pub use tone::{SceneTone, apply_screen_flash, apply_screen_tone};
 pub use transition::{apply_rule_transition, apply_transition, rule_coverage};
-pub use zoom::{apply_map_zoom, zoom_layer_filtered};

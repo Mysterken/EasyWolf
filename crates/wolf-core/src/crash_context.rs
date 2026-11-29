@@ -55,6 +55,10 @@ pub fn active_map() -> Option<u32> {
 }
 
 /// Notes the command the VM is about to run.
+///
+/// It runs for every command, so the count is a load and a store, not an atomic
+/// read-modify-write (a locked instruction): the VM runs on one thread, its only writer. VMs on
+/// several threads at once (parallel tests) may lose counts, which only a crash report reads.
 pub fn record(
     map_id: u32,
     event_id: u32,
@@ -69,7 +73,8 @@ pub fn record(
     LINE.store(u32::try_from(line).unwrap_or(u32::MAX), Ordering::Relaxed);
     OPCODE.store(opcode, Ordering::Relaxed);
     DEPTH.store(u32::try_from(depth).unwrap_or(u32::MAX), Ordering::Relaxed);
-    COMMANDS_RUN.fetch_add(1, Ordering::Relaxed);
+    let commands_run = COMMANDS_RUN.load(Ordering::Relaxed).wrapping_add(1);
+    COMMANDS_RUN.store(commands_run, Ordering::Relaxed);
 }
 
 /// The last command the VM started; `None` before it has started any.

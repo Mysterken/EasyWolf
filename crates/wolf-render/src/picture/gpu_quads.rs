@@ -35,13 +35,15 @@ pub(super) fn is_filled_square(picture: &Picture) -> bool {
 impl<'a> PictureLayer<'a> {
     /// Appends the pictures of `slot` to `list` as quads, in drawing order, for a `frame`-sized
     /// target. `keys` names each file picture's texture for the atlas (by file name and load
-    /// generation, or [`TextureKey::of_texture`]).
+    /// generation, or [`TextureKey::of_texture`]); a filtered picture's image comes with its own
+    /// key from [`Self::filtered`].
     ///
     /// File pictures become quads: stretched and mirrored ones exact axis quads (bilinear when
     /// [`Self::bilinear`] is set, the picture is not [`Picture::nearest_scaling`] and the stretch
     /// changes the cell's size), rotated and
     /// free-transform ones affine quads. Text and window pictures are not translated yet: their
-    /// IDs are returned, in drawing order, for the host to draw on the CPU (a layer texture).
+    /// IDs are returned, in drawing order, for the host to draw on the CPU (a layer texture),
+    /// with those of filtered pictures whose image [`Self::filtered`] does not hold.
     pub fn gpu_quads(
         &self,
         list: &mut DrawList<'a>,
@@ -139,12 +141,23 @@ impl<'a> PictureLayer<'a> {
         };
         let look = picture.effect_look();
         let opacity = u8::try_from(look.opacity.clamp(0, 255)).unwrap_or(u8::MAX);
-        let Some(texture) = self.textures.get(file) else {
+        let Some(source) = self.textures.get(file) else {
             return true;
         };
         if opacity == 0 {
             return true;
         }
+        let filtered = if picture.filters.is_empty() {
+            None
+        } else {
+            // Without the cached image there is nothing the list can borrow.
+            let cached = self.filtered.and_then(|c| c.get(file, &picture.filters));
+            if cached.is_none() {
+                return false;
+            }
+            cached
+        };
+        let texture = filtered.map_or(source, |(image, _)| image);
         let placement = (self.scroll, self.origin, self.scale.max(1));
         let placed = Placed::new(picture, &look, opacity, placement);
         let Some(shape) = file_picture_shape(
@@ -155,7 +168,8 @@ impl<'a> PictureLayer<'a> {
         ) else {
             return true;
         };
-        let texref = list.texture(keys(file, texture), texture);
+        let key = filtered.map_or_else(|| keys(file, source), |(_, key)| key);
+        let texref = list.texture(key, texture);
         let paint = Paint::picture(look.color, picture.effects.tint(), opacity, picture.blend);
         let (cell, shape, filter) = match shape {
             FileShape::Quad { cell, corners } => {

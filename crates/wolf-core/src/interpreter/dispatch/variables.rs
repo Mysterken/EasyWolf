@@ -122,7 +122,10 @@ fn info_operation(cx: &mut Cmd<'_>, event: &RunningEvent, world: &mut EventWorld
         world, cx => scope,
         map_info, playing_bgm, playing_bgs, pictures, metrics, map_zoom, mouse_polled,
     );
-    if let Some(metrics) = metrics.get() {
+    // Only a picture query measures; the host takes the font size for it.
+    if reads_picture_info(command)
+        && let Some(metrics) = metrics.get()
+    {
         metrics.set_base_font_size(
             u32::try_from(scope.vars.system_var(SYSTEM_BASE_FONT_SIZE)).unwrap_or(0),
         );

@@ -8,7 +8,6 @@ use crate::gpu::key::TextureKey;
 use crate::texture::{Rect, Texture};
 use crate::tone::{apply_screen_flash, apply_screen_tone};
 use crate::transition::{apply_rule_transition, apply_transition};
-use crate::zoom::zoom_layer_filtered;
 
 pub(crate) fn renderer() -> Option<GpuRenderer> {
     let Some((device, queue)) = headless_device() else {
@@ -230,31 +229,6 @@ fn transitions_mix_a_frame_captured_in_vram() {
             alpha,
         });
         assert_close(&rendered(&mut gpu, &rule_list, SIZE), &ruled, 0);
-    }
-}
-
-#[test]
-fn map_zoom_matches_the_cpu_both_filters() {
-    let Some(mut gpu) = renderer() else { return };
-    let texture = patterned_binary(32, 20, 6);
-    for (percent, bilinear) in [
-        (200, false),
-        (150, true),
-        (75, false),
-        (60, true),
-        (100, true),
-    ] {
-        let mut list = DrawList::new(BACKGROUND);
-        let mut cpu = base_scene(&texture, &mut list);
-        let outside = Color::rgba(5, 6, 7, 255);
-        zoom_layer_filtered(&mut cpu, (41, 27), percent, outside, bilinear);
-        list.effect(Effect::Zoom {
-            center: (41, 27),
-            percent,
-            outside,
-            bilinear,
-        });
-        assert_close(&rendered(&mut gpu, &list, SIZE), &cpu, 0);
     }
 }
 

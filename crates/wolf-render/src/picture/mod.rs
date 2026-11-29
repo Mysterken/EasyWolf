@@ -21,7 +21,8 @@
 //! anchored box (`draw_rotated`); free-transform file pictures stretch
 //! their cell to their four corners (`draw_quad`). Not drawn yet: the
 //! picture's own color (except on shapes), and text zoom. A file whose
-//! image is not loaded is skipped.
+//! image is not loaded is skipped. A file picture with image filters
+//! (command 290, [`FilteredTextureCache`]) is drawn from its filtered image.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -44,8 +45,10 @@ use crate::texture::{Rect, Texture};
 
 mod blit;
 mod cache;
+mod filter;
 mod gpu_bake;
 mod gpu_quads;
+mod paint;
 mod shape;
 #[cfg(test)]
 mod tests;
@@ -55,6 +58,8 @@ mod window;
 
 use blit::*;
 pub use cache::{BUILD_AFTER_REQUESTS, BilinearCache, DEFAULT_BUDGET, DEFAULT_MAX_ENTRY};
+use filter::filtered_image;
+pub use filter::{FILTERED_BUDGET, FILTERED_MAX_ENTRIES, FilteredTextureCache, apply_filters};
 pub use gpu_bake::{CroppedLayer, PictureBakes, additive_remainder};
 use shape::*;
 pub use shape::{SQUARE, Shape, TriangleDirection, shape};
@@ -231,6 +236,7 @@ pub fn render_pictures_scaled(
         order: PictureOrder::AfterScene,
         bilinear: false,
         bilinear_cache: None,
+        filtered: None,
         text_cache: None,
         mask: None,
         attached: None,
@@ -270,6 +276,11 @@ pub struct PictureLayer<'a> {
     /// mixed again each frame; the owner of `textures` invalidates a file's entries when its
     /// texture changes. `None` mixes every stretch directly (the pixels are the same).
     pub bilinear_cache: Option<&'a RefCell<BilinearCache>>,
+    /// The images of the filtered file pictures ([`Picture::filters`]), prepared by the owner of
+    /// `textures` before the frame ([`FilteredTextureCache::prepare`]). A CPU draw computes an
+    /// image the cache lacks for that draw (the pixels are the same); the GPU quads need it
+    /// cached, and leave a picture whose image is not to the caller.
+    pub filtered: Option<&'a FilteredTextureCache>,
     /// The text pictures laid out and drawn in earlier frames ([`TextPictureCache`]), drawn
     /// from while their text, fonts and images stay the same. `None` lays out and draws every
     /// text picture anew (the pixels are the same).
@@ -405,6 +416,7 @@ impl<'a> PictureLayer<'a> {
             Caches {
                 bilinear: self.bilinear && !picture.nearest_scaling,
                 bilinear_cache: self.bilinear_cache,
+                filtered: self.filtered,
                 text: self.text_cache.map(|cache| (cache, id)),
                 part,
             },
@@ -478,6 +490,8 @@ struct Caches<'a> {
     bilinear: bool,
     /// [`PictureLayer::bilinear_cache`].
     bilinear_cache: Option<&'a RefCell<BilinearCache>>,
+    /// [`PictureLayer::filtered`].
+    filtered: Option<&'a FilteredTextureCache>,
     /// [`PictureLayer::text_cache`] and the picture's ID in it.
     text: Option<(&'a RefCell<TextPictureCache>, i32)>,
     /// The draws made.
@@ -509,7 +523,7 @@ fn draw_picture_filtered(
             if let Some(texture) = textures.get(file)
                 && caches.part.blended()
             {
-                draw_file_picture(dest, &placed, (file, texture), caches);
+                draw_file_image(dest, &placed, (file, texture), caches);
             }
         }
         PictureSource::Window {
@@ -595,6 +609,27 @@ impl<'p> Placed<'p> {
             .unwrap_or(0)
             .saturating_mul(self.scale)
     }
+}
+
+/// Draws a file picture from its image `source`, or from that image under the picture's filters.
+fn draw_file_image(
+    dest: &mut FrameBuffer,
+    placed: &Placed<'_>,
+    (file, source): (&str, &Texture),
+    caches: Caches<'_>,
+) {
+    let filters = &placed.picture.filters;
+    if filters.is_empty() {
+        draw_file_picture(dest, placed, (file, source), caches);
+        return;
+    }
+    let image = filtered_image(caches.filtered, file, source, filters);
+    // The stretches are cached by file name, which the unfiltered image goes by.
+    let caches = Caches {
+        bilinear_cache: None,
+        ..caches
+    };
+    draw_file_picture(dest, placed, (file, &image), caches);
 }
 
 /// Draws a file picture: its free transform, its rotation, or its (possibly mirrored)

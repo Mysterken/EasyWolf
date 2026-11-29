@@ -46,10 +46,6 @@ pub struct GpuRenderer {
     blank_mask: Surface,
     stats: GpuFrameStats,
     budget: Option<u64>,
-    /// The transparent layer [`Effect::BeginLayer`] draws into, the size of the targets.
-    layer: Option<Surface>,
-    /// Whether the quads draw into [`Self::layer`] (between a layer's start and composite).
-    in_layer: bool,
 }
 
 impl std::fmt::Debug for GpuRenderer {
@@ -133,8 +129,6 @@ impl GpuRenderer {
             groups_generation: (0, 0),
             stats: GpuFrameStats::default(),
             budget: None,
-            layer: None,
-            in_layer: false,
         }
     }
 
@@ -284,11 +278,7 @@ impl GpuRenderer {
             .iter()
             .enumerate()
             .filter_map(|(index, command)| match command {
-                Command::Effect(effect) => Some(effects::params(
-                    effect,
-                    rules.get(&index),
-                    list.scene_size(),
-                )),
+                Command::Effect(effect) => Some(effects::params(effect, rules.get(&index))),
                 Command::Quad(_) => None,
             })
             .collect();
@@ -310,7 +300,6 @@ impl GpuRenderer {
         (steps, rules): (&[Step], &HashMap<usize, RuleSource>),
     ) {
         self.current = 0;
-        self.in_layer = false;
         let mut clear = Some(list.clear_color());
         let mut effect_slot = 0;
         let mut at = 0;
@@ -344,12 +333,7 @@ impl GpuRenderer {
     /// One render pass on the current target drawing the draw steps `steps`, cleared to `clear`
     /// first when given.
     fn draw_pass(&self, encoder: &mut wgpu::CommandEncoder, steps: &[Step], clear: Option<Color>) {
-        let target = if self.in_layer {
-            self.layer.as_ref()
-        } else {
-            self.targets.get(self.current)
-        };
-        let Some(target) = target else {
+        let Some(target) = self.targets.get(self.current) else {
             return;
         };
         let load = clear.map_or(wgpu::LoadOp::Load, |c| {
@@ -429,12 +413,7 @@ impl GpuRenderer {
         match *effect {
             Effect::Capture(slot) => return self.capture(encoder, slot),
             Effect::Paste { slot, at } => return self.paste(encoder, slot, at),
-            Effect::BeginLayer => return self.begin_layer(encoder),
-            Effect::CompositeLayer { .. } => return self.composite_layer(encoder, offset),
             _ => {}
-        }
-        if self.in_layer {
-            log::warn!("{effect:?} inside a layer runs on the frame");
         }
         let frozen = match *effect {
             Effect::Transition { frozen, .. } | Effect::RuleTransition { frozen, .. } => {
@@ -465,35 +444,6 @@ impl GpuRenderer {
             pass.draw(0..3, 0..1);
         }
         self.current = next;
-    }
-
-    /// Clears the layer (made anew at the targets' size when needed) and draws into it.
-    fn begin_layer(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        let size = self.targets[self.current].size();
-        if self.layer.as_ref().is_none_or(|layer| layer.size() != size) {
-            let layer = Surface::new(&self.device, "gpu layer", TARGET_FORMAT, size, TARGET_USAGE);
-            self.layer = Some(layer);
-        }
-        if let Some(layer) = &self.layer {
-            let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
-            drop(begin_pass(encoder, &layer.view, clear, "gpu layer clear"));
-        }
-        self.in_layer = true;
-    }
-
-    /// Zooms the layer and composites it over the frame, which the quads draw into again.
-    fn composite_layer(&mut self, encoder: &mut wgpu::CommandEncoder, offset: u64) {
-        self.in_layer = false;
-        let Some(layer) = &self.layer else {
-            return;
-        };
-        let group = self.effect_group(&layer.view, &self.blank_color.view, &self.blank_mask.view);
-        let target = &self.targets[self.current].view;
-        let mut pass = begin_pass(encoder, target, wgpu::LoadOp::Load, "gpu layer composite");
-        pass.set_pipeline(&self.pipelines.effects.zoom_over);
-        let dynamic = u32::try_from(offset).unwrap_or(0);
-        pass.set_bind_group(0, &group, &[dynamic]);
-        pass.draw(0..3, 0..1);
     }
 
     /// The bind group of an effect reading `source`, `frozen` and `mask`.

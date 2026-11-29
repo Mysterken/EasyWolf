@@ -38,14 +38,18 @@ impl RunningEvent {
     /// command 180 wait counts down, and a transition with "(Wait)", a 201
     /// route wait or a 202 wait for every route holds the event. True when
     /// the event's turn ends here.
-    pub(super) fn is_held(&mut self, holds: &Holds<'_>) -> bool {
-        // A transition with "(Wait)" holds every interpreter.
-        if holds.transition {
+    ///
+    /// This runs before every command, so each part of the world is read only
+    /// for the hold that needs it.
+    pub(super) fn is_held(&mut self, world: &EventWorld) -> bool {
+        // A transition with "(Wait)" holds every interpreter, whatever its event
+        // waits for.
+        if world.screen_transition.holds_events(&world.transition) {
             return true;
         }
         if let Some(target) = self.route_wait {
-            let pending = holds.move_routes.iter().any(|m| m.target == target);
-            if pending || holds.routes_running.contains(&target) {
+            let pending = world.move_routes.iter().any(|m| m.target == target);
+            if pending || world.routes_running.contains(&target) {
                 return true;
             }
             self.route_wait = None;
@@ -53,21 +57,21 @@ impl RunningEvent {
         // Game.exe checks the hero, the followers and every map event for a
         // forced route.
         if self.all_routes_wait {
-            if !holds.move_routes.is_empty() || !holds.routes_running.is_empty() {
+            if !world.move_routes.is_empty() || !world.routes_running.is_empty() {
                 return true;
             }
             self.all_routes_wait = false;
         }
         // A command 281 with "(Wait)" holds until the scroll stops.
         if self.scroll_wait {
-            if holds.scroll_moving {
+            if world.screen_scroll.is_moving() {
                 return true;
             }
             self.scroll_wait = false;
         }
         // the wait counts down by the frame step and the turn ends.
         if self.wait > 0 {
-            self.wait = self.wait.saturating_sub(holds.frame_step);
+            self.wait = self.wait.saturating_sub(world.frame_step.max(1));
             return true;
         }
         false
@@ -218,30 +222,6 @@ pub(super) struct MouseFrame {
     /// A left / right click pressed this frame that counts.
     pub(super) left: bool,
     pub(super) right: bool,
-}
-
-/// What [`RunningEvent::is_held`] reads of the world.
-pub(super) struct Holds<'a> {
-    /// A transition holds the events ([`ScreenTransition::holds_events`]).
-    pub(super) transition: bool,
-    pub(super) move_routes: &'a [MoveRoute],
-    pub(super) routes_running: &'a [RouteTarget],
-    /// [`EventWorld::frame_step`], 1 or more.
-    pub(super) frame_step: u32,
-    /// A timed scroll is under way ([`ScreenScroll::is_moving`]).
-    pub(super) scroll_moving: bool,
-}
-
-impl<'a> Holds<'a> {
-    pub(super) fn of(world: &'a EventWorld) -> Self {
-        Self {
-            transition: world.screen_transition.holds_events(&world.transition),
-            move_routes: &world.move_routes,
-            routes_running: &world.routes_running,
-            frame_step: world.frame_step.max(1),
-            scroll_moving: world.screen_scroll.is_moving(),
-        }
-    }
 }
 
 /// A command 122 keyboard input under way: the

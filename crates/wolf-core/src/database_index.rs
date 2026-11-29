@@ -14,10 +14,10 @@
 //! can be borrowed from another type or database (the name sources), so each database's index
 //! is keyed by the stamps of all three.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use rustc_hash::FxHashMap;
 use wolf_parsers::{WolfDatabase, WolfString};
@@ -138,20 +138,24 @@ type FirstIndex = FxHashMap<Box<str>, usize>;
 /// The name indices built under one set of database stamps (see the [module](self)
 /// documentation). Never part of what two [`crate::Databases`] are equal by; a clone starts
 /// empty.
+///
+/// A `RefCell`, so a lookup takes no lock and counts no reference: a game's loops look names
+/// up many times a tick. The databases move between threads but are not shared by them.
 #[derive(Default)]
-pub(crate) struct NameIndex(Mutex<NameIndexState>);
+pub(crate) struct NameIndex(RefCell<NameIndexState>);
 
 #[derive(Default)]
 struct NameIndexState {
     /// The stamps of the user, variable and system databases the indices were built under.
     stamps: [u64; 3],
-    lists: FxHashMap<NameList, Arc<FirstIndex>>,
+    lists: FxHashMap<NameList, FirstIndex>,
 }
 
 impl NameIndex {
     /// The first index whose name is `name` in list `list`, `stamps` being the databases'
     /// stamps now; `names` lists the names, read only when the list is not indexed under these
-    /// stamps yet.
+    /// stamps yet. `names` must not look a name up itself: the index is borrowed while it
+    /// is walked.
     pub(crate) fn find<'a, I>(
         &self,
         stamps: [u64; 3],
@@ -162,25 +166,18 @@ impl NameIndex {
     where
         I: Iterator<Item = &'a str>,
     {
-        let index = {
-            let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            if state.stamps != stamps {
-                state.stamps = stamps;
-                state.lists.clear();
+        let mut state = self.0.borrow_mut();
+        if state.stamps != stamps {
+            state.stamps = stamps;
+            state.lists.clear();
+        }
+        let index = state.lists.entry(list).or_insert_with(|| {
+            let mut index = FirstIndex::default();
+            for (position, candidate) in names().enumerate() {
+                index.entry(candidate.into()).or_insert(position);
             }
-            match state.lists.get(&list) {
-                Some(index) => Arc::clone(index),
-                None => {
-                    let mut index = FirstIndex::default();
-                    for (position, candidate) in names().enumerate() {
-                        index.entry(candidate.into()).or_insert(position);
-                    }
-                    let index = Arc::new(index);
-                    state.lists.insert(list, Arc::clone(&index));
-                    index
-                }
-            }
-        };
+            index
+        });
         index.get(name).copied()
     }
 }

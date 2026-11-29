@@ -6,9 +6,8 @@
 //! frame. The list follows the CPU frame step by step:
 //!
 //! - the map scene in its picture order (Ver 2's seven layers or the legacy insets), drawn by the
-//!   translators that share the CPU rasterizer's walks (each map pass in a zoomed layer under a
-//!   zoom-in, the map's pieces stretched to their zoomed places under a zoom-out), then the
-//!   screen tone;
+//!   translators that share the CPU rasterizer's walks (the map's pieces stretched to their
+//!   zoomed places under a map zoom), then the screen tone;
 //! - the tap's pulse and the developer overlays, drawn on the CPU into a layer;
 //! - the UI scale's enlargement, after a capture of the scene (what `<SCREENSHOT>` reads);
 //! - the screen pictures, the flash, the windows (drawn on the CPU into a layer), the pictures
@@ -18,8 +17,7 @@
 //! into transparent layers that are drawn again only when they change ([`PictureBakes`],
 //! [`CroppedLayer`]): their pixels are the oracle's, composited by source-over, which is
 //! associative; a text or window picture blended other than normally is baked as what its blend
-//! applies to, drawn with the blend, and the rest. A map zoom-in is drawn by layers, as the CPU
-//! does ([`LayerZoom`]).
+//! applies to, drawn with the blend, and the rest.
 //!
 //! "Extend Map" takes three lists: the wide scene (its pictures inside, toned, the overlays),
 //! captured; the game's frame cut from its middle with the screen pictures, the windows and the
@@ -546,10 +544,6 @@ impl EngineHost {
         (nominal, shown, scale): FrameSizes,
     ) {
         let mut list = DrawList::new(self.clear_color);
-        if scale > 1 {
-            // The scene fills the target's top-left until the UI scale enlarges it.
-            list.set_scene_size(nominal);
-        }
         self.push_scene(&mut list, keys, (fonts, shaken, scene), (nominal, (0, 0)));
         self.push_screen(&mut list, keys, fonts, (shown, scale));
         renderer.render(&list, shown);
@@ -565,7 +559,7 @@ impl EngineHost {
         keys: &mut KeyCache,
         (fonts, scene): (&'a FontEngine, &Scene<'a>),
         (shaken, (wide, inset)): (&Camera2D, &WideScene),
-        (nominal, shown, scale): FrameSizes,
+        (_, shown, scale): FrameSizes,
     ) {
         let wide_size = (wide.viewport_width, wide.viewport_height);
         // The panorama and the fog, which a frame anchors to its own corner, are moved so the
@@ -583,9 +577,6 @@ impl EngineHost {
         list.effect(Effect::Capture(WIDE_SLOT));
         renderer.render(&list, wide_size);
         let mut list = DrawList::new(self.clear_color);
-        if scale > 1 {
-            list.set_scene_size(nominal);
-        }
         let cut = (inset.0.saturating_neg(), inset.1.saturating_neg());
         list.effect(Effect::Paste {
             slot: WIDE_SLOT,
@@ -600,7 +591,6 @@ impl EngineHost {
             at: (0, 0),
         });
         if scale > 1 {
-            list.set_scene_size(wide_size);
             list.effect(Effect::Upscale(scale));
         }
         // The margin is a whole number of scene pixels, so the game's frame meets it exactly.

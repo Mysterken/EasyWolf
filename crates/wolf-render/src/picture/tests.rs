@@ -1,3 +1,4 @@
+use super::paint::{blend_non_normal, div_255};
 use super::*;
 use crate::test_support::bitmap_fonts as bitmap;
 use pretty_assertions::assert_eq;
@@ -371,6 +372,7 @@ fn the_screen_tone_tints_negative_pictures_and_spares_positive_ones() {
         order: PictureOrder::default(),
         bilinear: false,
         bilinear_cache: None,
+        filtered: None,
         text_cache: None,
         mask: None,
         attached: None,
@@ -3311,6 +3313,7 @@ fn stretched_layer(bilinear: bool, nearest: bool) -> (Vec<u8>, Vec<crate::gpu::F
         order: PictureOrder::default(),
         bilinear,
         bilinear_cache: None,
+        filtered: None,
         text_cache: None,
         mask: None,
         attached: None,
@@ -3583,6 +3586,7 @@ fn a_bilinear_layer_leaves_the_frame_the_resampled_reference_would() {
         order: PictureOrder::default(),
         bilinear: true,
         bilinear_cache: None,
+        filtered: None,
         text_cache: None,
         mask: None,
         attached: None,
@@ -3770,6 +3774,7 @@ fn a_cached_stretch_draws_the_frame_the_direct_bilinear_draw_does() {
         order: PictureOrder::default(),
         bilinear: true,
         bilinear_cache,
+        filtered: None,
         text_cache: None,
         mask: None,
         attached: None,
@@ -3882,6 +3887,7 @@ fn text_frame(
         order: PictureOrder::default(),
         bilinear: false,
         bilinear_cache: None,
+        filtered: None,
         text_cache: cache,
         mask: None,
         attached: None,
@@ -4067,6 +4073,7 @@ mod gpu_bakes {
                 order: PictureOrder::default(),
                 bilinear: false,
                 bilinear_cache: None,
+                filtered: None,
                 text_cache: None,
                 mask: None,
                 attached: None,
@@ -4206,6 +4213,23 @@ mod gpu_bakes {
         assert_eq!(bakes.draws(), 2, "a new epoch");
         bakes.prepare(&layer, slot, (FRAME.0 + 1, FRAME.1), 1);
         assert_eq!(bakes.draws(), 3, "a new frame size");
+    }
+
+    #[test]
+    fn a_bake_serves_an_unchanged_picture_and_is_rebaked_when_it_changes() {
+        let scene = Scene::new();
+        let slot = PictureOrder::default().slot_of(1);
+        let mut bakes = PictureBakes::new();
+        let mut prepare = |pictures: &Pictures, draws: u64| {
+            for _ in 0..2 {
+                bakes.prepare(&scene.layer(pictures, (0, 0), (0, 0)), slot, FRAME, 0);
+                assert_eq!(bakes.draws(), draws);
+            }
+        };
+        prepare(&text_at(20, 20, false, None), 1);
+        // The new state is the one kept: preparing it again is a hit.
+        prepare(&text_at(21, 20, false, None), 2);
+        prepare(&text_at(20, 20, false, None), 3);
     }
 
     /// The one quad `square_quad` gives for picture 1 of `pictures`, if any.
@@ -4471,7 +4495,70 @@ fn a_parallel_draw_changes_the_frame() {
             (false, false, force),
         );
     });
-    assert!(drawn != crate::parallel::noise_frame(419, 263, 7));
+    let (width, height) = crate::parallel::LARGE;
+    assert!(drawn != crate::parallel::noise_frame(width, height, 7));
+}
+
+#[test]
+fn a_row_pass_visits_only_the_rows_it_names_inside_the_frame() {
+    use crate::parallel::Split;
+    for split in [Split::Sequential, Split::Parallel] {
+        for (rows, drawn) in [(2..5, 2..5), (-4..3, 0..3), (6..99, 6..8), (9..12, 0..0)] {
+            let mut frame = FrameBuffer::new(3, 8);
+            blit::for_each_dest_row(&mut frame, rows.clone(), split, |dy, row| {
+                assert_eq!(row.len(), 3);
+                // Added, so a row visited twice or under another's index shows.
+                for pixel in row {
+                    pixel.r += u8::try_from(dy).unwrap() + 1;
+                }
+            });
+            let expected: Vec<u8> = (0..8_u8)
+                .flat_map(|dy| {
+                    let level = if drawn.contains(&dy) { dy + 1 } else { 0 };
+                    [level; 3]
+                })
+                .collect();
+            let reds: Vec<u8> = frame.pixels.iter().map(|pixel| pixel.r).collect();
+            assert_eq!(reds, expected, "{split:?} {rows:?}");
+        }
+    }
+}
+
+#[test]
+fn stretched_add_and_subtract_rows_match_the_per_pixel_reference() {
+    // Transparent, opaque and translucent source pixels in turn.
+    let mut texture = noise_texture(40, 1, 17);
+    for (index, pixel) in texture.pixels.iter_mut().enumerate() {
+        pixel.a = match index % 3 {
+            0 => 0,
+            1 => 255,
+            _ => pixel.a,
+        };
+    }
+    let under = noise_texture(80, 1, 23).pixels;
+    let columns: Vec<usize> = (0..80).map(|column| column * 40 / 80).collect();
+    for blend in [BlendMode::Add, BlendMode::Subtract] {
+        for (opacity, color) in [(255, [100; 3]), (255, [50, 100, 150]), (90, [100; 3])] {
+            let paint = Paint {
+                opacity,
+                color,
+                tint: [0; 3],
+                blend,
+            };
+            let mut expected = FrameBuffer::new(80, 1);
+            expected.pixels.clone_from(&under);
+            for (x, &sx) in (0..).zip(&columns) {
+                paint.put(&mut expected, x, 0, texture.pixels[sx]);
+            }
+            let prepared = blit::PreparedPaint::from_paint(paint);
+            let mut indexed = under.clone();
+            prepared.blend_indexed_row(&texture.pixels, columns.iter().copied(), &mut indexed);
+            assert_eq!(indexed, expected.pixels, "{paint:?}");
+            let mut doubled = under.clone();
+            prepared.blend_doubled_row(&texture.pixels, 0, 0, &mut doubled);
+            assert_eq!(doubled, expected.pixels, "doubled {paint:?}");
+        }
+    }
 }
 
 #[test]
@@ -4627,6 +4714,7 @@ fn a_masked_picture_is_clipped_where_the_mask_hides_and_others_are_not() {
         order: PictureOrder::default(),
         bilinear: false,
         bilinear_cache: None,
+        filtered: None,
         text_cache: None,
         mask,
         attached: None,

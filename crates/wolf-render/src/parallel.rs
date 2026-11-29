@@ -4,9 +4,9 @@
 //! on in one piece on the calling thread. Each row is written from its own inputs only, so the
 //! strips produce the very bytes the sequential pass does.
 
-/// The pixel count from which a pass runs in parallel: below it the threads cost more than they
-/// save.
-pub(crate) const PARALLEL_PIXELS: usize = 64_000;
+/// The pixel count from which a pass runs in parallel: below it waking the threads costs more
+/// than they save (a few hundred pixels square of blending takes less than the fork and join).
+pub(crate) const PARALLEL_PIXELS: usize = 262_144;
 
 /// How a pass splits its rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +94,7 @@ pub(crate) fn noise_frame(width: u32, height: u32, seed: u32) -> crate::framebuf
 
 /// A frame large enough to run in parallel ([`PARALLEL_PIXELS`]), of an odd size.
 #[cfg(test)]
-pub(crate) const LARGE: (u32, u32) = (419, 263);
+pub(crate) const LARGE: (u32, u32) = (641, 411);
 
 #[cfg(test)]
 mod tests {

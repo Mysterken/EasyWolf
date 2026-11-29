@@ -13,7 +13,7 @@ use crate::scratch;
 use crate::screen_mask::{SceneMask, ScreenMask};
 use crate::tilemap::{StarFilter, TileMapView, render_layer_rows_zoomed, visible_span};
 use crate::tone::{SceneTone, apply_screen_tone, toned_texture};
-use crate::zoom::{ZoomedDraw, zoom_layer_filtered, zoom_stays_on_layer};
+use crate::zoom::ZoomedDraw;
 use wolf_core::fog::FogBlend;
 use wolf_core::picture::Picture;
 
@@ -62,7 +62,7 @@ fn draw_fog(framebuffer: &mut FrameBuffer, scene: &Scene<'_>) {
     }
 }
 
-/// One tile layer's tiles that pass `filter`, as the map is or, with `zoom`, zoomed out.
+/// One tile layer's tiles that pass `filter`, as the map is or, with `zoom`, zoomed.
 fn draw_layer(
     framebuffer: &mut FrameBuffer,
     camera: &Camera2D,
@@ -214,11 +214,10 @@ pub struct SceneInsets<'a> {
 /// `over_ground` inset are not just layer 0. The rest is the characters and
 /// what pass 0 left.
 ///
-/// Zoomed out (below 100 %) the panorama, the tiles and the characters are drawn
+/// Under a map zoom (in or out) the panorama, the tiles and the characters are drawn
 /// straight into the frame at their zoomed positions and sizes, over the part of the map the
 /// zoomed screen shows (`ZoomedDraw`); the clear color, the insets and the fog are not
-/// zoomed. Zoomed in, the panorama, the ground and the rest are zoomed one by one (as finished
-/// layers) and the insets drawn between them, so the zoom never scales an inset.
+/// zoomed.
 pub fn render_scene_with(
     framebuffer: &mut FrameBuffer,
     camera: &Camera2D,
@@ -350,28 +349,6 @@ fn toned_pass(
     });
 }
 
-/// Draws one map pass with `draw` into the cleared `layer`, tones it once the map is toned, zooms
-/// it by `((center, percent), bilinear)` and composites it onto `framebuffer`. A pass that drew
-/// nothing (no panorama, no character) has nothing to zoom.
-fn zoomed_pass(
-    framebuffer: &mut FrameBuffer,
-    layer: &mut FrameBuffer,
-    toning: &Toning<'_>,
-    ((center, percent), bilinear): (((i32, i32), i32), bool),
-    draw: impl FnOnce(&mut FrameBuffer),
-) {
-    layer.clear(Color::TRANSPARENT);
-    draw(layer);
-    if is_blank(layer) {
-        return;
-    }
-    if let Some(offsets) = toning.pass_tone() {
-        apply_screen_tone(layer, offsets);
-    }
-    zoom_layer_filtered(layer, center, percent, Color::TRANSPARENT, bilinear);
-    composite(framebuffer, layer);
-}
-
 /// The fog ([`draw_fog`]); once the map is toned, blended from its image toned, so it adds,
 /// subtracts or covers what a toned scene would. A multiplied fog scales a frame that is toned
 /// already, so its image is kept.
@@ -405,52 +382,17 @@ fn scene_with(
 ) {
     let screen = (framebuffer.width, framebuffer.height);
     let direct = ZoomedDraw::new(insets.zoom, insets.bilinear_zoom, screen);
-    let zoom = insets.zoom.filter(|&(_, percent)| percent != 100);
     framebuffer.clear(clear_color);
     draw_panorama(framebuffer, camera, scene, direct.as_ref());
-    if direct.is_some() || zoom.is_none() {
-        toning.before_pictures(framebuffer, PictureSlot::BehindGround);
-        (insets.behind_ground)(framebuffer);
-        toned_pass(framebuffer, toning, |dest| {
-            draw_ground_pass(dest, camera, scene, direct.as_ref());
-        });
-        toning.before_pictures(framebuffer, PictureSlot::OverGround);
-        (insets.over_ground)(framebuffer);
-        toned_pass(framebuffer, toning, |dest| {
-            draw_after_ground_pass(dest, camera, scene, direct.as_ref());
-        });
-        draw_toned_fog(framebuffer, scene, toning);
-        toning.finish(framebuffer);
-        return;
-    }
-    let Some((center, percent)) = zoom else {
-        return;
-    };
-    // Zoomed in: the panorama is on the frame already, at the map's own size.
-    zoom_layer_filtered(
-        framebuffer,
-        center,
-        percent,
-        Color::BLACK,
-        insets.bilinear_zoom,
-    );
     toning.before_pictures(framebuffer, PictureSlot::BehindGround);
     (insets.behind_ground)(framebuffer);
-    let size = (framebuffer.width, framebuffer.height);
-    scratch::with_frame(size, Color::TRANSPARENT, |layer| {
-        for (index, draw) in [draw_ground_pass, draw_after_ground_pass]
-            .into_iter()
-            .enumerate()
-        {
-            let zoom = ((center, percent), insets.bilinear_zoom);
-            zoomed_pass(framebuffer, layer, toning, zoom, |dest| {
-                draw(dest, camera, scene, None);
-            });
-            if index == 0 {
-                toning.before_pictures(framebuffer, PictureSlot::OverGround);
-                (insets.over_ground)(framebuffer);
-            }
-        }
+    toned_pass(framebuffer, toning, |dest| {
+        draw_ground_pass(dest, camera, scene, direct.as_ref());
+    });
+    toning.before_pictures(framebuffer, PictureSlot::OverGround);
+    (insets.over_ground)(framebuffer);
+    toned_pass(framebuffer, toning, |dest| {
+        draw_after_ground_pass(dest, camera, scene, direct.as_ref());
     });
     draw_toned_fog(framebuffer, scene, toning);
     toning.finish(framebuffer);
@@ -484,11 +426,10 @@ type ScenePass = fn(&mut FrameBuffer, &Camera2D, &Scene<'_>, Option<&ZoomedDraw>
 /// ([`RenderEntity::foot_row`]) is its own or above it, and before those
 /// below it, except that a character with the "Above Characters" option
 /// whose feet end on the row's bottom edge or below is drawn after it; a
-/// star tile is drawn over every character. Zoomed out (below 100 %) every map
+/// star tile is drawn over every character. Under a map zoom, in or out, every map
 /// pass is drawn straight into the frame at its zoomed positions and sizes over the part of the
-/// map the zoomed screen shows (`ZoomedDraw`); zoomed in, each map pass is zoomed on its own
-/// as a finished layer. Either way the pictures are drawn between the passes and the zoom never
-/// scales a picture, the clear color or the fog.
+/// map the zoomed screen shows (`ZoomedDraw`). The pictures are drawn between the passes and
+/// the zoom never scales a picture, the clear color or the fog.
 pub fn render_scene_stacked(
     framebuffer: &mut FrameBuffer,
     camera: &Camera2D,
@@ -511,22 +452,7 @@ fn scene_stacked(
 ) {
     let screen = (framebuffer.width, framebuffer.height);
     let direct = ZoomedDraw::new(stack.zoom, stack.bilinear_zoom, screen);
-    let zoom = stack
-        .zoom
-        .filter(|&(_, percent)| percent != 100 && direct.is_none());
     framebuffer.clear(clear_color);
-    if let Some((center, percent)) = zoom
-        && !(scene_draws_nothing(scene)
-            && zoom_keeps_clear_frame(clear_color, screen, (center, percent), stack.bilinear_zoom))
-    {
-        zoom_layer_filtered(
-            framebuffer,
-            center,
-            percent,
-            Color::BLACK,
-            stack.bilinear_zoom,
-        );
-    }
     toning.before_pictures(framebuffer, PictureSlot::UnderneathAll);
     (stack.pictures)(framebuffer, PictureSlot::UnderneathAll);
     let passes: [(ScenePass, PictureSlot); 4] = [
@@ -535,78 +461,19 @@ fn scene_stacked(
         (draw_characters_and_triangles, PictureSlot::AboveCharacters),
         (draw_star_tiles, PictureSlot::AboveStars),
     ];
-    let Some((center, percent)) = zoom else {
-        for (draw, slot) in passes {
-            toned_pass(framebuffer, toning, |dest| {
-                draw(dest, camera, scene, direct.as_ref());
-            });
-            toning.before_pictures(framebuffer, slot);
-            (stack.pictures)(framebuffer, slot);
-        }
-        draw_toned_fog(framebuffer, scene, toning);
-        toning.finish(framebuffer);
-        return;
-    };
-    let size = (framebuffer.width, framebuffer.height);
-    scratch::with_frame(size, Color::TRANSPARENT, |layer| {
-        for (draw, slot) in passes {
-            if !pass_draws_nothing(slot, scene) {
-                let zoom = ((center, percent), stack.bilinear_zoom);
-                zoomed_pass(framebuffer, layer, toning, zoom, |dest| {
-                    draw(dest, camera, scene, None);
-                });
-            }
-            toning.before_pictures(framebuffer, slot);
-            (stack.pictures)(framebuffer, slot);
-        }
-    });
+    for (draw, slot) in passes {
+        toned_pass(framebuffer, toning, |dest| {
+            draw(dest, camera, scene, direct.as_ref());
+        });
+        toning.before_pictures(framebuffer, slot);
+        (stack.pictures)(framebuffer, slot);
+    }
     draw_toned_fog(framebuffer, scene, toning);
     toning.finish(framebuffer);
 }
 
-/// Whether no pass of [`render_scene_stacked`] has anything to draw: no panorama, no tile and no
-/// character (an empty map such as a title screen's), so the frame holds the clear color alone.
-fn scene_draws_nothing(scene: &Scene<'_>) -> bool {
-    [
-        PictureSlot::AbovePanorama,
-        PictureSlot::AboveBaseTiles,
-        PictureSlot::AboveCharacters,
-        PictureSlot::AboveStars,
-    ]
-    .into_iter()
-    .all(|slot| pass_draws_nothing(slot, scene))
-}
-
-/// Whether zooming the frame of `clear_color` alone (`zoom` is `(center, percent)`) leaves it as
-/// it is: the zoom shows only the layer, or what it shows past it ([`Color::BLACK`]) is the clear
-/// color too.
-fn zoom_keeps_clear_frame(
-    clear_color: Color,
-    screen: (u32, u32),
-    (center, percent): ((i32, i32), i32),
-    bilinear: bool,
-) -> bool {
-    clear_color == Color::BLACK || zoom_stays_on_layer(screen, center, percent, bilinear)
-}
-
-/// Whether the scene pass that precedes `slot` of [`render_scene_stacked`] has statically nothing
-/// to draw (no panorama, no tile, no character, no star or triangle tile), so a zoomed frame
-/// can skip clearing, drawing, scanning and zooming its layer.
-fn pass_draws_nothing(slot: PictureSlot, scene: &Scene<'_>) -> bool {
-    let no_tiles = scene.tilemap.map.tiles.is_empty();
-    match slot {
-        PictureSlot::AbovePanorama => scene.panorama.is_none(),
-        PictureSlot::AboveBaseTiles => no_tiles,
-        PictureSlot::AboveCharacters => {
-            scene.entities.is_empty() && (no_tiles || !scene.tilemap.tileset.has_triangle_tiles())
-        }
-        PictureSlot::AboveStars => no_tiles || !scene.tilemap.tileset.has_star_tiles(),
-        _ => false,
-    }
-}
-
 /// The panorama alone, over whatever is under it: tiled over the whole zoomed screen under a
-/// direct map zoom out.
+/// direct map zoom.
 fn draw_panorama(
     framebuffer: &mut FrameBuffer,
     camera: &Camera2D,
@@ -676,7 +543,7 @@ fn draw_star_tiles(
 }
 
 /// The characters in depth order with the triangle tiles between them ([`characters_and_triangles`]).
-/// Under a direct map zoom out the characters and rows of the whole unzoomed view the zoomed
+/// Under a map zoom the characters and rows of the whole unzoomed view the zoomed
 /// screen shows take part, and each character is drawn at its zoomed position and size.
 fn draw_characters_and_triangles(
     framebuffer: &mut FrameBuffer,
@@ -742,8 +609,7 @@ pub(crate) enum CharacterStep<'e, 'a> {
 /// Hands `step` the characters in depth order with the triangle tiles between them: each
 /// character comes after the tiles of the rows above
 /// [`RenderEntity::first_triangle_row_in_front`] and before the rest. `culling` is the camera
-/// that culls the rows and characters when it is not the drawing camera (a direct map zoom
-/// out); `frame` the drawn surface's size. The one walk the CPU rasterizer and the GPU batcher
+/// that culls the rows and characters when it is not the drawing camera (a map zoom); `frame` the drawn surface's size. The one walk the CPU rasterizer and the GPU batcher
 /// share.
 pub(crate) fn characters_and_triangles<'e>(
     camera: &Camera2D,
@@ -848,7 +714,7 @@ fn composite(dest: &mut FrameBuffer, layer: &FrameBuffer) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::event_entities;
+    use crate::entity::{Shadow, event_entities};
     use crate::panorama::Panorama;
     use crate::test_support::{solid_tiles_texture, test_event, test_map, test_page, test_tileset};
     use crate::texture::Texture;
@@ -2253,69 +2119,116 @@ mod tests {
     }
 
     #[test]
-    fn zooming_in_still_scales_the_finished_layers() {
-        // 200 % is not drawn directly: the 8 x 8 ground of one tile's green fills the screen
-        // and a zoomed-in frame has no clear color showing.
+    fn a_zoomed_in_map_is_the_unzoomed_view_enlarged_pixel_for_pixel() {
+        // A map with a panorama, mixed ground, a star tile, and a character with a shadow. At a
+        // whole zoom around (0, 0), drawing every piece straight at its zoomed place gives the
+        // unzoomed view of a screen that many times smaller, each pixel repeated.
+        let mut ground = [1; 64];
+        for (index, tile) in ground.iter_mut().enumerate() {
+            if index % 3 == 0 {
+                *tile = 3;
+            }
+        }
+        ground[5] = 0;
+        let mut over = [0; 64];
+        over[8 + 1] = 4;
+        let map = test_map(8, 8, &[&ground, &over]);
+        let (tileset, tiles) = (test_tileset(), solid_tiles_texture(TILE));
+        let sheet = player_sheet();
+        let shadow_sheet = Texture::from_rgba(
+            3 * TILE,
+            4 * TILE,
+            vec![Color::rgba(0, 0, 0, 128); (12 * TILE * TILE) as usize],
+        )
+        .unwrap();
+        let player = Player::new(1, 1);
+        let entities = [
+            RenderEntity::player(&player, &sheet, TILE).with_lift_and_shadow(
+                2,
+                Some(Shadow {
+                    texture: &shadow_sheet,
+                    height: 0,
+                }),
+            ),
+        ];
+        let backdrop = Texture::from_rgba(
+            2,
+            2,
+            vec![Color::RED, Color::BLUE, Color::GREEN, Color::WHITE],
+        )
+        .unwrap();
+        let panorama = Panorama {
+            texture: &backdrop,
+            scroll_flag: 0,
+            accum: (0.0, 0.0),
+        };
+        let scene = scene_of!(map, tileset, tiles, &entities, Some(panorama), None);
+        for factor in [2_u32, 3] {
+            let percent = i32::try_from(factor).unwrap() * 100;
+            for order in ORDERS {
+                let actual =
+                    zoomed_out(&scene, (12, 12), ((0, 0), 100), false, order, [None, None]);
+                let side = 12 * factor;
+                let zoomed = zoomed_out(
+                    &scene,
+                    (side, side),
+                    ((0, 0), percent),
+                    false,
+                    order,
+                    [None, None],
+                );
+                let upscaled: Vec<Color> = (0..side * side)
+                    .map(|i| {
+                        let (x, y) = ((i % side) / factor, (i / side) / factor);
+                        actual.pixels[(y * 12 + x) as usize]
+                    })
+                    .collect();
+                assert!(zoomed.pixels == upscaled, "{percent} % {order:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_zoomed_in_map_leaves_the_pictures_inside_it_unzoomed() {
         let map = test_map(2, 2, &[&[1; 4]]);
         let (tileset, tiles) = (test_tileset(), solid_tiles_texture(TILE));
         let scene = scene_of!(map, tileset, tiles, &[], None, None);
         for order in ORDERS {
-            let fb = zoomed_out(&scene, (8, 8), ((0, 0), 200), false, order, [None, None]);
-            assert!(
-                fb.pixels.iter().all(|&pixel| pixel == Color::GREEN),
+            // The ground pass covers the first marker; the second lies over it.
+            let markers = [Some(((1, 1), Color::RED)), Some(((5, 6), Color::BLUE))];
+            let fb = zoomed_out(&scene, (8, 8), ((0, 0), 300), false, order, markers);
+            assert_eq!(fb.get_pixel(5, 6), Some(Color::BLUE), "{order:?}");
+            assert_eq!(fb.get_pixel(1, 1), Some(Color::GREEN), "{order:?}");
+            assert_eq!(
+                fb.pixels.iter().filter(|&&p| p == Color::BLUE).count(),
+                1,
                 "{order:?}"
             );
         }
     }
 
     #[test]
-    fn an_empty_map_zoomed_stays_the_clear_color_and_shows_black_only_past_the_layer() {
-        // A title screen's map: no tile, no panorama, no character. The frame is the clear color
-        // alone, so a zoom that stays on the layer leaves it, and one that shows past the layer's
-        // edge still paints the black there (the pass is skipped only when it changes nothing).
+    fn an_empty_map_zoomed_stays_the_clear_color() {
+        // A title screen's map: no tile, no panorama, no character. The zoom never touches the
+        // clear color, wherever its center is.
         let map = test_map(0, 0, &[]);
         let tileset = test_tileset();
         let tiles = solid_tiles_texture(TILE);
-        let scene = Scene {
-            tilemap: TileMapView {
-                map: &map,
-                tileset: &tileset,
-                texture: &tiles,
-                autotile_textures: &[],
-                autotile_frame: 0,
-                tile_size: TILE,
-                map_loop: (false, false),
-            },
-            entities: &[],
-            panorama: None,
-            mask: None,
-            fog: None,
-            character_pictures: None,
-        };
-        let camera = Camera2D::new(8, 8);
-        for bilinear_zoom in [false, true] {
-            for (zoom, void) in [
-                (((4, 4), 200), false),
-                (((0, 0), 300), false),
-                (((-100, -100), 200), true),
+        let scene = scene_of!(map, tileset, tiles, &[], None, None);
+        for bilinear in [false, true] {
+            for zoom in [
+                ((4, 4), 200),
+                ((0, 0), 300),
+                ((-100, -100), 200),
+                ((4, 4), 50),
             ] {
-                let mut fb = FrameBuffer::new(8, 8);
-                render_scene_stacked(
-                    &mut fb,
-                    &camera,
-                    &scene,
-                    CLEAR,
-                    &mut PictureStack {
-                        pictures: &mut |_, _| {},
-                        zoom: Some(zoom),
-                        bilinear_zoom,
-                    },
-                );
-                let expected = if void { Color::BLACK } else { CLEAR };
-                assert!(
-                    fb.pixels.iter().all(|&pixel| pixel == expected),
-                    "{zoom:?} bilinear {bilinear_zoom}"
-                );
+                for order in ORDERS {
+                    let fb = zoomed_out(&scene, (8, 8), zoom, bilinear, order, [None, None]);
+                    assert!(
+                        fb.pixels.iter().all(|&pixel| pixel == CLEAR),
+                        "{zoom:?} bilinear {bilinear} {order:?}"
+                    );
+                }
             }
         }
     }

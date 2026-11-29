@@ -3795,6 +3795,18 @@ fn map_info_gives_command_124_the_screen_shadow_and_tag() {
     assert_eq!([8, 9].map(|f| read(&info.hero, f)), [Some(0), Some(0)]);
     assert_eq!([8, 9].map(|f| read(&info.events[0], f)), [Some(3), Some(7)]);
     assert_eq!(read(&info.events[1], 8), Some(-1), "255 is no shadow");
+    // A suppressed hero shadow reads -1 as well.
+    assert!(runner.world.variables.set_int(
+        EventScope {
+            map_id: 0,
+            event_id: 0
+        },
+        9_180_005,
+        255
+    ));
+    runner.tick(&mut player, &held(None, false), &events, &world);
+    let info = &runner.world.map_info;
+    assert_eq!(info.character_field(&info.hero, 8), Some(-1));
 }
 
 /// A runner on the 9 x 9 floor with 16-pixel tiles and a 320 x 240 screen,

@@ -261,6 +261,7 @@ fn draw_both_masked(
         order: PictureOrder::Legacy,
         bilinear: false,
         bilinear_cache: None,
+        filtered: None,
         text_cache: None,
         mask,
         attached: None,
@@ -404,6 +405,7 @@ fn a_legacy_scene_with_its_inset_pictures_matches_the_cpu() {
         order: PictureOrder::Legacy,
         bilinear: false,
         bilinear_cache: None,
+        filtered: None,
         text_cache: None,
         mask: None,
         attached: None,
@@ -427,7 +429,7 @@ fn a_legacy_scene_with_its_inset_pictures_matches_the_cpu() {
     assert_close(&rendered(&mut gpu, &list, frame), &cpu, 2);
 }
 
-/// The scene of the scene tests with pictures between its passes, zoomed in by `percent` around
+/// The scene of the scene tests with pictures between its passes, zoomed by `percent` around
 /// a point off center, in both picture orders, drawn by the CPU and the GPU: (gpu, cpu) pairs.
 fn zoomed_scenes(
     gpu: &mut GpuRenderer,
@@ -468,6 +470,7 @@ fn zoomed_scenes(
             order,
             bilinear: false,
             bilinear_cache: None,
+            filtered: None,
             text_cache: None,
             mask: None,
             attached: None,
@@ -512,11 +515,18 @@ fn zoomed_scenes(
 #[test]
 fn a_zoomed_in_scene_matches_the_cpu_in_both_orders() {
     let Some(mut gpu) = renderer() else { return };
-    for (percent, bilinear) in [(150, false), (200, false), (130, true), (175, true)] {
+    for (percent, bilinear) in [
+        (150, false),
+        (200, false),
+        (300, false),
+        (130, true),
+        (175, true),
+        (300, true),
+    ] {
         for (on_gpu, on_cpu) in zoomed_scenes(&mut gpu, percent, bilinear) {
-            // Nearest zooms copy texels; the bilinear ones mix a premultiplied layer straight
-            // again, a rounding step the CPU's straight layer does not take.
-            assert_close(&on_gpu, &on_cpu, if bilinear { 3 } else { 2 });
+            // The translucent fog over a translucent stretched piece rounds once more on the
+            // GPU, which blends premultiplied colors.
+            assert_close(&on_gpu, &on_cpu, 3);
         }
     }
 }
@@ -537,22 +547,6 @@ fn a_zoomed_out_scene_matches_the_cpu_in_both_orders() {
             assert_close(&on_gpu, &on_cpu, if bilinear { 3 } else { 2 });
         }
     }
-}
-
-#[test]
-fn no_layer_zoom_without_a_zoom_in() {
-    use crate::gpu::scene::LayerZoom;
-    assert_eq!(LayerZoom::zoom_in(None, false), None);
-    assert_eq!(LayerZoom::zoom_in(Some(((0, 0), 100)), false), None);
-    assert_eq!(LayerZoom::zoom_in(Some(((0, 0), 60)), true), None);
-    assert_eq!(
-        LayerZoom::zoom_in(Some(((5, 6), 150)), true),
-        Some(LayerZoom {
-            center: (5, 6),
-            percent: 150,
-            bilinear: true
-        })
-    );
 }
 
 #[test]

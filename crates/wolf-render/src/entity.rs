@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use wolf_core::actor::EventActor;
 use wolf_core::contact;
-use wolf_core::{CharacterEffects, Follower, Player, event_sheet_column};
+use wolf_core::{CharacterEffects, Follower, NO_SHADOW, Player, event_sheet_column};
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 
 use crate::camera::{Camera2D, ceil_to_i32, floor_to_i32};
@@ -35,15 +35,25 @@ pub enum EntityGraphic<'a> {
     Tile(u32),
 }
 
-/// A character's shadow: the cell of `texture` at the
-/// character's own frame, cut into the character sheet's columns, drawn
-/// under it on the ground.
+/// A character's shadow, drawn under it on the ground: the cell of `texture` at the
+/// character's own pattern and facing, cut into the grid `Game.dat` gives every shadow
+/// sheet (`RenderEntity::shadow_cell`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shadow<'a> {
     /// The shadow sheet, a `SysDataBase` type 9 "Shadow Sprites" row.
     pub texture: &'a Texture,
     /// Pixels off the ground (route command 58), which shrink it.
     pub height: i32,
+}
+
+/// The shadow sheet of shadow number `number`: that row of `shadows`, the system
+/// database's shadow graphics. [`NO_SHADOW`] draws none, whatever the table holds there,
+/// as do a missing row and a row with no image.
+pub fn shadow_texture(shadows: &[Option<Texture>], number: u8) -> Option<&Texture> {
+    if number == NO_SHADOW {
+        return None;
+    }
+    shadows.get(usize::from(number))?.as_ref()
 }
 
 /// A player or map event to draw in the entity pass.
@@ -293,9 +303,10 @@ impl<'a> RenderEntity<'a> {
     /// editor writes the tileset image there too); else a page with a sheet
     /// name draws that sheet. Pages with neither show nothing: `None`.
     ///
-    /// A sheet casts the shadow of the page's shadow number, a row of
-    /// `shadows` (`0xFF`, a missing row or image: none), lifted with the
-    /// actor's [`EventActor::lift`] and its height.
+    /// A sheet casts the shadow of the actor's shadow number ([`EventActor::shadow`],
+    /// which the event commands change while the page stays; without an actor, the
+    /// page's), a row of `shadows` ([`NO_SHADOW`], a missing row or image: none), lifted
+    /// with the actor's [`EventActor::lift`] and its height.
     pub fn from_event_page(
         event: &WolfMapEvent,
         page: &WolfEventPage,
@@ -353,8 +364,9 @@ impl<'a> RenderEntity<'a> {
             },
             |actor| actor.render_position(tile),
         );
+        let shadow_number = actor.map_or(page.shadow_graphic, |actor| actor.shadow);
         let shadow = matches!(graphic, EntityGraphic::Sheet { .. })
-            .then(|| shadows.get(usize::from(page.shadow_graphic))?.as_ref())
+            .then(|| shadow_texture(shadows, shadow_number))
             .flatten()
             .map(|texture| Shadow {
                 texture,
@@ -429,14 +441,36 @@ impl<'a> RenderEntity<'a> {
         self.world_y + tile_size as f32
     }
 
-    /// The cell of `sheet`, the entity's own sheet or its shadow's, at
-    /// `column` (the animation pattern) and `facing`: Game.exe cuts a
-    /// shadow sheet into the character sheet's grid.
+    /// The cell of `sheet`, the entity's own sheet, at `column` (the animation
+    /// pattern) and `facing`, as the sheet's file name lays it out ([`Self::layout`]).
     pub(crate) fn cell(&self, sheet: &Texture, column: usize, facing: SheetFacing) -> Option<Rect> {
         sheet_frame_rect(
             sheet.width,
             sheet.height,
             self.layout,
+            self.diagonal_sprites,
+            facing,
+            column,
+            self.idle,
+            self.pattern_count,
+        )
+    }
+
+    /// The cell of a shadow sheet at `column` and `facing`. Every shadow sheet is cut
+    /// into the grid `Game.dat` sets for plain character sheets: [`Self::pattern_count`]
+    /// columns, twice as many with [`Self::diagonal_sprites`] (the right half for the
+    /// diagonal facings), and four rows. The character's own file name layout
+    /// ([`Self::layout`]) never applies to it.
+    pub(crate) fn shadow_cell(
+        &self,
+        sheet: &Texture,
+        column: usize,
+        facing: SheetFacing,
+    ) -> Option<Rect> {
+        sheet_frame_rect(
+            sheet.width,
+            sheet.height,
+            SheetLayout::Normal,
             self.diagonal_sprites,
             facing,
             column,
@@ -477,7 +511,7 @@ impl<'a> RenderEntity<'a> {
         ];
         let shadow_cell = self
             .shadow
-            .and_then(|shadow| self.cell(shadow.texture, column, facing));
+            .and_then(|shadow| self.shadow_cell(shadow.texture, column, facing));
         if let Some(cell) = shadow_cell {
             let (feet_x, feet_y) = (self.world_x + tile / 2.0, self.world_y + tile);
             let half_width = (cell.width / 2) as f32;
@@ -766,7 +800,7 @@ pub(crate) fn shadow_placement<'a>(
         return None;
     };
     let sheet = shadow.texture;
-    let cell = entity.cell(sheet, column, facing)?;
+    let cell = entity.shadow_cell(sheet, column, facing)?;
     let half_width = i32::try_from(cell.width / 2).unwrap_or(i32::MAX);
     let height = i32::try_from(cell.height).unwrap_or(i32::MAX);
     let h = shadow.height.max(0);

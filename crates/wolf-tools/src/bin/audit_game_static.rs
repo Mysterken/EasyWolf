@@ -1072,8 +1072,8 @@ fn effect_issues(args: &[i32], issues: &mut Issues) {
         EFFECT_TARGET_PICTURE => {
             issues.lacks("picture effect", args, 7);
             match kind {
-                0..=16 | 25 | 28 => {}
-                17..=24 | 26 | 27 => issues.accepted(format!(
+                0..=16 | 21..=28 => {}
+                17..=20 => issues.accepted(format!(
                     "picture effect type {kind} is accepted without being modelled"
                 )),
                 _ => issues.skipped(format!(
@@ -2412,12 +2412,14 @@ mod tests {
     #[test]
     fn modelled_picture_and_character_effect_types_raise_no_finding() {
         let effect = |header: i32| command(290, &[header, 10, 1, 1, 0, 0, 0]);
-        // Picture types 11..=14 and 25, character opacity (type 4).
-        for header in [0xB0, 0xC0, 0xD0, 0xE0, 0x190, 0x41] {
+        // Picture types 11..=14, 21..=27 (filters and resets), character opacity (type 4).
+        for header in [
+            0xB0, 0xC0, 0xD0, 0xE0, 0x150, 0x160, 0x170, 0x180, 0x190, 0x1A0, 0x1B0, 0x41,
+        ] {
             assert!(run(&[], &[effect(header)]).is_empty(), "{header:#x}");
         }
-        // Picture 26 stays accepted without being modelled; so does character 5.
-        for header in [0x1A0, 0x51] {
+        // Picture 17 and 20 stay accepted without being modelled; so does character 5.
+        for header in [0x110, 0x140, 0x51] {
             assert_eq!(
                 categories(&run(&[], &[effect(header)])),
                 [ACCEPTED],

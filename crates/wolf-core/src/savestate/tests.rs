@@ -12,6 +12,7 @@ use crate::common_event::CommonEvents;
 use crate::interpreter::ControlInput;
 use crate::parallel::ParallelPage;
 use crate::picture::{PictureAction, PictureChange, PictureCommand, PictureSource};
+use crate::picture_effect::{PictureEffect, PictureFilter};
 use crate::random::SeededRandom;
 use crate::save::SavedBgs;
 use crate::test_support::{
@@ -142,6 +143,13 @@ fn busy_runner() -> (EventRunner, Player) {
             number: Some(2),
         },
     );
+    world.variables.shadows.hero = 3;
+    world.variables.shadows.followers[1] = -2;
+    world.pictures.apply(PictureCommand {
+        ids: (1, 1),
+        delay: 0,
+        action: PictureAction::Effect(PictureEffect::Filter(PictureFilter::Invert)),
+    });
     let scope = EventScope {
         map_id: MAP,
         event_id: crate::parallel::NO_MAP_EVENT,
@@ -219,6 +227,12 @@ fn a_busy_runner_round_trips() {
     .unwrap();
     assert_eq!(restored, runner);
     assert_eq!(restored_player, player);
+    let shadows = restored.world.variables.shadows;
+    assert_eq!((shadows.hero, shadows.followers[1]), (3, -2));
+    assert_eq!(
+        restored.world.pictures.get(1).unwrap().filters,
+        [PictureFilter::Invert]
+    );
     // The attached pictures survive the round trip, the map event's included.
     let attached: Vec<i32> = restored
         .world
@@ -305,14 +319,18 @@ fn bad_magic_versions_and_cut_states_are_errors() {
     let mut builder = StateBuilder::new(&meta());
     builder.core(&runner, &player);
     let core = builder.finish();
-    // The masks section is optional and last: a cut just before it is a whole state from
-    // before masks were saved, which reads with every mask flag off.
-    let masks = StateFile::parse(&core)
-        .ok()
-        .and_then(|file| file.section(tags::MASKS))
-        .map_or(0, <[u8]>::len);
-    let before_masks = core.len() - 6 - masks;
-    for len in (0..core.len()).filter(|&len| len != before_masks) {
+    // The masks, shadows and picture filter sections are optional and last: a cut just
+    // before one of them is a whole older state, which reads with that state's defaults.
+    let file = StateFile::parse(&core).unwrap();
+    let mut end = core.len();
+    let optional_cuts: Vec<usize> = [tags::PICTURE_FILTERS, tags::SHADOWS, tags::MASKS]
+        .into_iter()
+        .map(|tag| {
+            end -= 6 + file.section(tag).map_or(0, <[u8]>::len);
+            end
+        })
+        .collect();
+    for len in (0..core.len()).filter(|len| !optional_cuts.contains(len)) {
         let cut = &core[..len];
         let result = StateFile::parse(cut).and_then(|file| {
             let mut target = EventRunner::new();

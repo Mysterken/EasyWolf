@@ -410,6 +410,8 @@ impl EngineHost {
     pub fn render(&mut self) {
         let watch = Stopwatch::start();
         self.sync_screen_mask();
+        self.filtered_pictures
+            .prepare(&self.events.world.pictures, &self.picture_textures);
         self.phase_work.scene_prep_us = 0;
         self.phase_work.ui_us = 0;
         if !self.render_on_gpu() {
@@ -531,13 +533,9 @@ impl EngineHost {
         cached_mask(&self.screen_mask, self.events.world.mask.active)
     }
 
-    /// The screen mask the map scene is clipped by. None under a map zoom-in either: its passes
-    /// draw into layers of their own, which the mask does not reach (not confirmed).
+    /// The screen mask the map scene is clipped by, under a map zoom as without one: the
+    /// zoomed map is drawn straight into the frame, and the mask stays at its screen place.
     pub(super) fn scene_mask(&self) -> Option<SceneMask<'_>> {
-        let zoom = &self.events.world.map_zoom;
-        if zoom.percent() > 100 {
-            return None;
-        }
         self.picture_mask().map(|mask| SceneMask {
             mask,
             map: self.events.world.mask.map_mask,
@@ -569,6 +567,7 @@ impl EngineHost {
             order: self.picture_order,
             bilinear: self.picture_bilinear,
             bilinear_cache: Some(&self.bilinear_cache),
+            filtered: Some(&self.filtered_pictures),
             text_cache: Some(&self.text_cache),
             mask: cached_mask(&self.screen_mask, self.events.world.mask.active),
             attached: Some(&self.attached_pictures),
@@ -735,6 +734,7 @@ impl EngineHost {
             order: self.picture_order,
             bilinear: self.picture_bilinear,
             bilinear_cache: Some(&self.bilinear_cache),
+            filtered: Some(&self.filtered_pictures),
             text_cache: Some(&self.text_cache),
             mask: cached_mask(&self.screen_mask, self.events.world.mask.active),
             attached: Some(&self.attached_pictures),
@@ -836,6 +836,7 @@ impl EngineHost {
             order: self.picture_order,
             bilinear: self.picture_bilinear,
             bilinear_cache: Some(&self.bilinear_cache),
+            filtered: Some(&self.filtered_pictures),
             text_cache: Some(&self.text_cache),
             mask: cached_mask(&self.screen_mask, self.events.world.mask.active),
             attached: Some(&self.attached_pictures),

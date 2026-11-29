@@ -12,7 +12,6 @@ use wolf_core::picture::BlendMode;
 use super::draw_list::{DrawList, Effect, Filter, Paint, Quad, RowBand, Shape, TexRef};
 use super::key::TextureKey;
 use crate::camera::Camera2D;
-use crate::color::Color;
 use crate::entity::{EntityBlit, RenderEntity, entity_blits, sort_by_depth, visible_entities};
 use crate::fog::{Fog, fog_tiles};
 use crate::panorama::{Panorama, panorama_tiles, panorama_tiles_zoomed};
@@ -23,35 +22,7 @@ use crate::texture::{Rect, Texture};
 use crate::tilemap::{LayerPass, StarFilter, TileMapView, walk_layer};
 use crate::zoom::{Rect4, ZoomedDraw};
 
-mod zoom_out;
-
-/// A map zoom-in (above 100 %) as the CPU scene draws it: each map pass drawn into a layer of its
-/// own, zoomed, and composited, with the pictures between the passes and the fog unzoomed. A
-/// zoom-out (below 100 %) draws the map straight at its zoomed positions instead
-/// ([`SceneQuads::map_zoom`]), and has no `LayerZoom`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LayerZoom {
-    /// Screen point kept in place.
-    pub center: (i32, i32),
-    /// Zoom percentage, above 100.
-    pub percent: i32,
-    /// Bilinear sampling (`SystemInfo::picture_bilinear`).
-    pub bilinear: bool,
-}
-
-impl LayerZoom {
-    /// The layer zoom of the map zoom `zoom` (`(center, percent)`): `None` without a zoom, at
-    /// 100 %, and for a zoom-out.
-    #[must_use]
-    pub fn zoom_in(zoom: Option<((i32, i32), i32)>, bilinear: bool) -> Option<Self> {
-        let (center, percent) = zoom?;
-        (percent > 100).then_some(Self {
-            center,
-            percent,
-            bilinear,
-        })
-    }
-}
+mod zoomed;
 
 /// Appends scene pieces to a [`DrawList`]. Textures are keyed by `keys` once per translator
 /// (a texture is looked up by address after its first use), so a tileset drawn as hundreds of
@@ -60,9 +31,8 @@ pub struct SceneQuads<'l, 'a> {
     list: &'l mut DrawList<'a>,
     keys: &'l mut dyn FnMut(&Texture) -> TextureKey,
     by_address: HashMap<usize, TexRef>,
-    zoom_in: Option<LayerZoom>,
-    /// A map zoom-out: the panorama, the tiles and the characters drawn at their zoomed places.
-    zoom_out: Option<ZoomedDraw>,
+    /// A map zoom: the panorama, the tiles and the characters drawn at their zoomed places.
+    zoom: Option<ZoomedDraw>,
     /// The scene's tone split between the map and the pictures inside it ([`Self::toned`]).
     split: Option<&'l ToneSplit<'l>>,
     /// The map drawn so far took [`crate::SceneTone::map_only`] already: each map quad drawn now
@@ -89,8 +59,7 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
             list,
             keys,
             by_address: HashMap::new(),
-            zoom_in: None,
-            zoom_out: None,
+            zoom: None,
             split: None,
             map_toned: false,
         }
@@ -142,21 +111,12 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         }
     }
 
-    /// This translator drawing [`Self::stacked`] and [`Self::legacy`] under the map zoom-in
-    /// `zoom` (none: unzoomed).
-    #[must_use]
-    pub fn zoomed_in(mut self, zoom: Option<LayerZoom>) -> Self {
-        self.zoom_in = zoom;
-        self.zoom_out = None;
-        self
-    }
-
     /// This translator drawing [`Self::stacked`] and [`Self::legacy`] under the map zoom `zoom`
     /// (`(center, percent)`; none or 100 % unzoomed) on a `frame`-sized target, sampling
-    /// `bilinear`ly or nearest, as the CPU scene does: a zoom-in by layers ([`LayerZoom`]), a
-    /// zoom-out with the panorama, the tiles, the shadows and the characters each stretched to
-    /// its zoomed place, over the part of the map the zoomed screen shows. The pictures between
-    /// the passes, the clear color and the fog are never zoomed.
+    /// `bilinear`ly or nearest, as the CPU scene does: the panorama, the tiles, the shadows and
+    /// the characters each stretched to its zoomed place, over the part of the map the zoomed
+    /// screen shows. The pictures between the passes, the clear color and the fog are never
+    /// zoomed.
     #[must_use]
     pub fn map_zoom(
         mut self,
@@ -164,37 +124,8 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         bilinear: bool,
         frame: (u32, u32),
     ) -> Self {
-        self.zoom_in = LayerZoom::zoom_in(zoom, bilinear);
-        self.zoom_out = ZoomedDraw::new(zoom, bilinear, frame);
+        self.zoom = ZoomedDraw::new(zoom, bilinear, frame);
         self
-    }
-
-    /// Draws one map pass: into a layer that is zoomed and composited under a zoom-in, else
-    /// straight into the frame.
-    fn map_pass(&mut self, draw: impl FnOnce(&mut Self)) {
-        let Some(zoom) = self.zoom_in else {
-            return draw(self);
-        };
-        self.list.effect(Effect::BeginLayer);
-        draw(self);
-        self.list.effect(Effect::CompositeLayer {
-            center: zoom.center,
-            percent: zoom.percent,
-            bilinear: zoom.bilinear,
-        });
-    }
-
-    /// Zooms what the frame holds (the clear color, the legacy order's panorama) with black past
-    /// its edge, as the CPU scene does before its zoomed passes.
-    fn zoom_frame(&mut self) {
-        if let Some(zoom) = self.zoom_in {
-            self.list.effect(Effect::Zoom {
-                center: zoom.center,
-                percent: zoom.percent,
-                outside: Color::BLACK,
-                bilinear: zoom.bilinear,
-            });
-        }
     }
 
     /// Runs `draw`, clipped by `mask` when `masked` ([`GpuMaskRun`], a run of one).
@@ -204,9 +135,7 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         masked: bool,
         draw: impl FnOnce(&mut Self),
     ) {
-        // A zoom-in's map passes draw into a layer, where no capture may run: not clipped (the
-        // host gives no mask then, on the CPU as well).
-        let mut run = GpuMaskRun::new(mask.filter(|_| self.zoom_in.is_none()));
+        let mut run = GpuMaskRun::new(mask);
         run.before(self.list, masked);
         draw(self);
         run.finish(self.list);
@@ -316,7 +245,7 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         filter: StarFilter,
         only_rows: Option<Range<i32>>,
     ) {
-        let zoom = self.zoom_out;
+        let zoom = self.zoom;
         let culling = zoom.map(|zoom| zoom.culling_camera(camera));
         let pass = LayerPass {
             layer_index: layer,
@@ -346,7 +275,7 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         if entity.opacity == 0 && entity.shadow.is_none() {
             return;
         }
-        if let Some(zoom) = self.zoom_out {
+        if let Some(zoom) = self.zoom {
             self.entity_zoomed(camera, entity, (tileset, tile_size), &zoom);
             return;
         }
@@ -394,7 +323,7 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         let texture = panorama.texture;
         let full = Rect::new(0, 0, texture.width, texture.height);
         let scroll = ((camera.x, camera.y), panorama.accum, panorama.scroll_flag);
-        if let Some(zoom) = self.zoom_out {
+        if let Some(zoom) = self.zoom {
             panorama_tiles_zoomed(texture, scroll, &zoom, |rect| {
                 self.stretch_to((texture, full), rect, Paint::PLAIN, zoom.bilinear());
             });
@@ -507,22 +436,17 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         if let Some(panorama) = &scene.panorama {
             self.panorama(camera, panorama, frame);
         }
-        self.zoom_frame();
         self.before_pictures(PictureSlot::BehindGround);
         insets(self, PictureSlot::BehindGround);
-        self.map_pass(|quads| {
-            for layer in 0..layers {
-                quads.scene_layer(camera, scene, layer, StarFilter::GroundPass);
-            }
-        });
+        for layer in 0..layers {
+            self.scene_layer(camera, scene, layer, StarFilter::GroundPass);
+        }
         self.before_pictures(PictureSlot::OverGround);
         insets(self, PictureSlot::OverGround);
-        self.map_pass(|quads| {
-            quads.characters_and_triangles(camera, scene, frame);
-            for layer in 0..layers {
-                quads.scene_layer(camera, scene, layer, StarFilter::AfterGroundPass);
-            }
-        });
+        self.characters_and_triangles(camera, scene, frame);
+        for layer in 0..layers {
+            self.scene_layer(camera, scene, layer, StarFilter::AfterGroundPass);
+        }
         if let Some(fog) = &scene.fog {
             self.fog(fog, frame);
         }
@@ -538,7 +462,7 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
     ) {
         let view = &scene.tilemap;
         let layers = view.map.layer_count as usize;
-        let culling = self.zoom_out.map(|zoom| zoom.culling_camera(camera));
+        let culling = self.zoom.map(|zoom| zoom.culling_camera(camera));
         let (mask, map_masked) = scene_mask(scene);
         characters_and_triangles(camera, scene, culling.as_ref(), frame, |step| match step {
             CharacterStep::TriangleRows(rows) => {
@@ -557,10 +481,6 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
             CharacterStep::Pictures(placed) => {
                 if let Some(layer) = &scene.character_pictures {
                     let keys = &mut *self.keys;
-                    let layer = PictureLayer {
-                        mask: layer.mask.filter(|_| self.zoom_in.is_none()),
-                        ..*layer
-                    };
                     layer.gpu_placed(self.list, placed, frame, &mut |_, texture| keys(texture));
                 }
             }
@@ -579,29 +499,24 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
     ) {
         let view = &scene.tilemap;
         let layers = view.map.layer_count as usize;
-        self.zoom_frame();
         self.before_pictures(PictureSlot::UnderneathAll);
         pictures(self, PictureSlot::UnderneathAll);
         if let Some(panorama) = &scene.panorama {
-            self.map_pass(|quads| quads.panorama(camera, panorama, frame));
+            self.panorama(camera, panorama, frame);
         }
         self.before_pictures(PictureSlot::AbovePanorama);
         pictures(self, PictureSlot::AbovePanorama);
-        self.map_pass(|quads| {
-            for layer in 0..layers {
-                quads.scene_layer(camera, scene, layer, StarFilter::NonStarOnly);
-            }
-        });
+        for layer in 0..layers {
+            self.scene_layer(camera, scene, layer, StarFilter::NonStarOnly);
+        }
         self.before_pictures(PictureSlot::AboveBaseTiles);
         pictures(self, PictureSlot::AboveBaseTiles);
-        self.map_pass(|quads| quads.characters_and_triangles(camera, scene, frame));
+        self.characters_and_triangles(camera, scene, frame);
         self.before_pictures(PictureSlot::AboveCharacters);
         pictures(self, PictureSlot::AboveCharacters);
-        self.map_pass(|quads| {
-            for layer in 0..layers {
-                quads.scene_layer(camera, scene, layer, StarFilter::StarChipsOnly);
-            }
-        });
+        for layer in 0..layers {
+            self.scene_layer(camera, scene, layer, StarFilter::StarChipsOnly);
+        }
         self.before_pictures(PictureSlot::AboveStars);
         pictures(self, PictureSlot::AboveStars);
         if let Some(fog) = &scene.fog {

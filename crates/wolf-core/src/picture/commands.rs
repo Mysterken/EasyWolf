@@ -121,6 +121,7 @@ impl Pictures {
             picture.z_order = 0;
         }
         if self.keep_erased_slots {
+            picture.filters.clear();
             self.erased_slots.insert(id, picture);
         }
     }
@@ -129,7 +130,7 @@ impl Pictures {
     /// waits for, and those erased this tick when their effects are kept.
     fn apply_effect_range(&mut self, lo: i32, hi: i32, effect: PictureEffect) {
         for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
-            apply_effect_to(&mut picture.effects, &mut picture.z_order, effect);
+            apply_effect_to_shown(picture, effect);
         }
         for (effects, z_order) in self.pending_effects.range_mut(lo..=hi).map(|(_, e)| e) {
             apply_effect_to(effects, z_order, effect);
@@ -259,6 +260,7 @@ impl Pictures {
                     nearest_scaling: false,
                     look: PictureLook { opacity: 0, ..full },
                     effects,
+                    filters: Vec::new(),
                     z_order,
                     duration: 0,
                     mask_enabled,
@@ -278,6 +280,8 @@ impl Pictures {
         picture.typing = self.typing_for(&source);
         picture.ticked_since_show = false;
         picture.source = source;
+        // A Show replaces the picture's image, filters and all.
+        picture.filters.clear();
         picture.link_to_scroll = change.link_to_scroll;
         picture.nearest_scaling = self.next_picture_nearest;
         if let Some(divisions) = change.divisions {
@@ -302,11 +306,40 @@ fn show_range(lo: i32, hi: i32) -> std::ops::RangeInclusive<i32> {
     lo..=i32::try_from(shown_hi).unwrap_or(hi)
 }
 
-/// `effect` on one picture's effects and Z order: a Z order change sets the order, the
-/// others change the effects.
-fn apply_effect_to(effects: &mut PictureEffects, z_order: &mut i32, effect: PictureEffect) {
+/// `effect` on a shown picture: a filter joins a file picture's stack, which a filter
+/// reset and an effect reset empty; a One pattern switch writes the picture's pattern; the
+/// rest is [`apply_effect_to`].
+fn apply_effect_to_shown(picture: &mut Picture, effect: PictureEffect) {
     match effect {
-        PictureEffect::ZOrder(z) => *z_order = z,
+        PictureEffect::Filter(filter) => picture.push_filter(filter),
+        PictureEffect::ResetFilters => picture.filters.clear(),
+        _ => {
+            if effect == PictureEffect::ResetEffects {
+                picture.filters.clear();
+            }
+            if let Some(pattern) =
+                apply_effect_to(&mut picture.effects, &mut picture.z_order, effect)
+            {
+                picture.pattern = pattern;
+            }
+        }
+    }
+}
+
+/// `effect` on one picture's effects and Z order: a Z order change sets the order, the
+/// others change the effects. Returns the pattern a One switch it starts writes. A slot
+/// that waits for a Show takes no pattern or filter: the Show brings its own pattern and
+/// starts with no filter.
+fn apply_effect_to(
+    effects: &mut PictureEffects,
+    z_order: &mut i32,
+    effect: PictureEffect,
+) -> Option<i32> {
+    match effect {
+        PictureEffect::ZOrder(z) => {
+            *z_order = z;
+            None
+        }
         _ => effects.apply(effect),
     }
 }

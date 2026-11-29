@@ -2811,3 +2811,79 @@ fn a_timed_erase_takes_the_picture_off_when_it_ends() {
     assert!(pictures.get(5).is_none());
     assert!(pictures.attachments().get(5).is_none());
 }
+
+fn effect(id: i32, effect: PictureEffect) -> PictureCommand {
+    PictureCommand {
+        ids: (id, id),
+        delay: 0,
+        action: PictureAction::Effect(effect),
+    }
+}
+
+#[test]
+fn only_a_once_pattern_switch_writes_the_pictures_own_pattern() {
+    use crate::picture_effect::PatternMode;
+
+    // The pattern the picture holds and the one its switch shows, after 8 ticks.
+    let after = |mode| {
+        let mut pictures = Pictures::default();
+        pictures.apply(show(1, 0, 0));
+        pictures.apply(effect(
+            1,
+            PictureEffect::AutoPattern {
+                first: 2,
+                last: 4,
+                interval: 2,
+                mode,
+            },
+        ));
+        let start = pictures.get(1).unwrap().pattern;
+        for _ in 0..8 {
+            pictures.tick();
+        }
+        let picture = pictures.get(1).unwrap();
+        (start, picture.pattern, picture.effects.pattern().is_some())
+    };
+    // Once writes from the setter on, keeps the last pattern and is then dropped.
+    assert_eq!(after(PatternMode::Once), (2, 4, false));
+    assert_eq!(after(PatternMode::Loop), (1, 1, true));
+    assert_eq!(after(PatternMode::RoundTrip), (1, 1, true));
+}
+
+#[test]
+fn filters_stack_on_file_pictures_only() {
+    use crate::picture_effect::PictureFilter;
+
+    let mut pictures = Pictures::default();
+    pictures.apply(show(1, 0, 0));
+    pictures.apply(show_text(2, "text"));
+    let gauss = PictureFilter::Gauss { strength: 3 };
+    for id in [1, 2] {
+        for filter in [PictureFilter::Invert, gauss, PictureFilter::Invert] {
+            pictures.apply(effect(id, PictureEffect::Filter(filter)));
+        }
+    }
+    assert_eq!(
+        pictures.get(1).unwrap().filters,
+        [PictureFilter::Invert, gauss, PictureFilter::Invert]
+    );
+    assert!(pictures.get(2).unwrap().filters.is_empty());
+}
+
+#[test]
+fn a_filter_reset_an_effect_reset_and_a_show_empty_the_filter_stack() {
+    use crate::picture_effect::PictureFilter;
+
+    for emptying in [
+        effect(1, PictureEffect::ResetFilters),
+        effect(1, PictureEffect::ResetEffects),
+        show(1, 0, 0),
+    ] {
+        let mut pictures = Pictures::default();
+        pictures.apply(show(1, 0, 0));
+        pictures.apply(effect(1, PictureEffect::Filter(PictureFilter::Invert)));
+        assert_eq!(pictures.get(1).unwrap().filters.len(), 1);
+        pictures.apply(emptying.clone());
+        assert!(pictures.get(1).unwrap().filters.is_empty(), "{emptying:?}");
+    }
+}

@@ -20,13 +20,13 @@ The renderer outputs into a platform-agnostic [`FrameBuffer`](src/framebuffer.rs
 | [`scene`](src/scene.rs) | Top-level scene compositing & pass orchestration | `Scene`, `PictureStack`, `render_scene` |
 | [`tilemap`](src/tilemap.rs) | Multi-layer tile rendering, autotiling, priority passes | `TileMapView`, `render_layer`, `render_autotile` |
 | [`sprite`](src/sprite.rs), [`entity`](src/entity.rs) | Character sprite sheets, depth sorting & shadows | `draw_player`, `RenderEntity`, `depth_sorted` |
-| [`picture`](src/picture/mod.rs) | Affine transforms, rotation, alpha, blend modes | `PictureLayer`, `PictureOrder`, `render_pictures`, `BilinearCache` (stretched cells of unchanged bilinear pictures), `TextPictureCache` (text pictures laid out and drawn in earlier frames) |
+| [`picture`](src/picture/mod.rs) | Affine transforms, rotation, alpha, blend modes, image filters | `PictureLayer`, `PictureOrder`, `render_pictures`, `BilinearCache`, `TextPictureCache`, `FilteredTextureCache` (cached Command 290 HSB/Gauss/Invert/Level filters) |
 | [`font_engine`](src/font_engine.rs) | High-precision TrueType / OpenType rasterization | `FontEngine`, `PictureText`, `FONT_SLOTS` |
 | [`dialog`](src/dialog/mod.rs), [`text_layout`](src/text_layout.rs) | Message windows, skin frames, choices, cursor pulse | `render_dialog`, `WindowSkin`, `wrap_text` |
 | [`diagnostic_hud`](src/diagnostic_hud/mod.rs) | Real-time performance & telemetry overlay (`F1`/`F3`) | `DiagnosticHud`, `PerfStats`, `MemoryStats` |
 | [`camera`](src/camera.rs) | 2D camera viewport, fractional panning, shake | `Camera2D` |
 | [`transition`](src/transition.rs), [`tone`](src/tone.rs) | Screen wipes, fades, flashes, and mask transitions | `apply_transition`, `apply_screen_tone` |
-| [`gpu`](src/gpu/mod.rs) | Hardware scene rasterizer: `etagere` atlases, quad batching, WGSL shaders, frame figures; `wgpu` 30 renderer with the `gpu` feature | `DrawList`, `SceneQuads`, `LayerZoom`, `TextureKey`, `KeyCache`, `GpuFrameStats`, `GpuRenderer` (`gpu` feature) |
+| [`gpu`](src/gpu/mod.rs) | Hardware scene rasterizer: `etagere` atlases, quad batching, WGSL shaders, frame figures; `wgpu` 30 renderer with the `gpu` feature | `DrawList`, `SceneQuads`, `TextureKey`, `KeyCache`, `GpuFrameStats`, `GpuRenderer` (`gpu` feature) |
 | [`picture::gpu_bake`](src/picture/gpu_bake.rs) | Text and window pictures and other CPU-drawn layers for the GPU frames, composited by source-over | `PictureBakes`, `CroppedLayer`, `additive_remainder` |
 
 ---
@@ -37,7 +37,7 @@ The renderer outputs into a platform-agnostic [`FrameBuffer`](src/framebuffer.rs
 2. **Deterministic Typography:** Font rendering accounts for glyph advances, shadow offsets, and CJK line wrapping cleanly.
 3. **Bounded Memory Cache:** The font engine enforces cache budgets, avoiding unbounded heap growth.
 4. **Zero GPU Dependencies by Default:** The software rasterizer runs anywhere, including headless CI servers and WebAssembly targets; `wgpu` is only built with the `gpu` feature, and its tests skip on a machine with no adapter (a software one such as lavapipe counts).
-5. **Byte-Identical Parallel Passes:** The full-screen passes (UI scale enlargement, screen tone and flash, map zoom, free-transform quads) run in row strips on all cores (`rayon`) from 64,000 pixels on, writing exactly the bytes of the sequential pass; `wasm32` runs them in sequence.
+5. **Byte-Identical Parallel Passes:** Large software passes (UI scale enlargement, screen tone and flash, large stretched/bilinear blits sliced to their visible rows, free-transform quads) run in row strips on all cores (`rayon`) from 262,144 pixels on, writing exactly the bytes of the sequential pass; `wasm32` runs them in sequence.
 
 ---
 

@@ -169,7 +169,7 @@ fn free_transform_corners_are_scaled_and_moved_to_the_anchor() {
 }
 
 #[test]
-fn a_zoom_in_places_character_pass_pictures_before_the_layer_zoom() {
+fn a_zoom_in_places_character_pass_pictures_at_the_zoomed_anchor() {
     let mut pictures = Pictures::new();
     show(&mut pictures, 1, "a", at(-2, -4));
     show(&mut pictures, 2, "a", at(-2, -4));
@@ -184,12 +184,13 @@ fn a_zoom_in_places_character_pass_pictures_before_the_layer_zoom() {
         &view(&camera, ((0, 0), 200)),
     );
     let front = placed.front(0);
-    // Unzoomed anchor (12, 16): scaled with the zoom, the layer's zoom does it all.
-    assert_eq!((front[0].1.look.x, front[0].1.look.y), (10, 12));
-    assert_eq!(front[0].1.look.zoom_width, 100);
-    // Not scaled: half the offset and size before the layer doubles them.
-    assert_eq!((front[1].1.look.x, front[1].1.look.y), (11, 14));
-    assert_eq!(front[1].1.look.zoom_width, 50);
+    // The anchor (12, 16) moves to (24, 32), as the character does; the character pass is
+    // drawn straight at its zoomed places, so the offset and size are doubled here.
+    assert_eq!((front[0].1.look.x, front[0].1.look.y), (20, 24));
+    assert_eq!(front[0].1.look.zoom_width, 200);
+    // Not scaled: its own offset and size from the zoomed anchor.
+    assert_eq!((front[1].1.look.x, front[1].1.look.y), (22, 28));
+    assert_eq!(front[1].1.look.zoom_width, 100);
 }
 
 #[test]
@@ -257,6 +258,7 @@ fn render_with(pictures: &Pictures, zoom: Option<((i32, i32), i32)>) -> FrameBuf
         order: PictureOrder::AfterScene,
         bilinear: false,
         bilinear_cache: None,
+        filtered: None,
         text_cache: None,
         mask: None,
         attached: Some(&placed),

@@ -1,6 +1,6 @@
 //! Picture effects (command 290, target "Picture"): flash, color, position
-//! shift, shake and blinking, layered over a picture's own look, and the
-//! drawing order.
+//! shift, shake and blinking, layered over a picture's own look, the image
+//! filters ([`PictureFilter`]) and the drawing order.
 //!
 //! Confirmed in Game.exe: the setter (one call per picture in the
 //! ID range), the per-frame countdown and the draw-time sums.
@@ -155,7 +155,13 @@ pub enum PictureEffect {
     /// exit; the editor offers them, and nothing
     /// happens.
     NoOp,
-    /// Types 17..=24, 26 and 27, understood but not modelled: the setter
+    /// Types 21..=24 and 26: adds an image filter to a file picture's stack,
+    /// kept on the picture ([`crate::picture::Picture::filters`]) rather than
+    /// among its effects. Text and window pictures take none.
+    Filter(PictureFilter),
+    /// Type 27 ("Reset Filters"): the picture's filter stack is emptied.
+    ResetFilters,
+    /// Types 17..=20, understood but not modelled: the setter
     /// takes the command and the picture's look stays as it is. `value` is
     /// the first parameter (`p1`), `duration` the divided duration.
     Extended {
@@ -166,6 +172,78 @@ pub enum PictureEffect {
         /// The divided duration in frames.
         duration: u32,
     },
+}
+
+/// One image filter of a file picture (command 290 types 21..=24 and 26). The
+/// filters of a picture apply to its image in the order they were added and
+/// keep each pixel's alpha. The values are the command's, resolved; the
+/// renderer does the image arithmetic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PictureFilter {
+    /// Type 21: shifts the hue by `hue` degrees and adjusts saturation and
+    /// brightness.
+    HsbRelative {
+        /// Degrees added to each pixel's hue, as [`Self::relative_hue`] wraps them.
+        hue: i32,
+        /// Saturation change (`p2`; 255 is the full scale).
+        saturation: i32,
+        /// Brightness change (`p3`; 255 is the full scale).
+        brightness: i32,
+    },
+    /// Type 22: sets every pixel's hue to `hue` ("colorize") and adjusts
+    /// saturation and brightness.
+    HsbAbsolute {
+        /// The new hue in degrees, as given (`p1`).
+        hue: i32,
+        /// Saturation change (`p2`; 255 is the full scale).
+        saturation: i32,
+        /// Brightness change (`p3`; 255 is the full scale).
+        brightness: i32,
+    },
+    /// Type 23: Gaussian blur.
+    Gauss {
+        /// The blur strength as given (`p1`).
+        strength: i32,
+    },
+    /// Type 24: inverts the red, green and blue channels.
+    Invert,
+    /// Type 26: maps each color channel linearly from `before_min..=before_max`
+    /// to `after_min..=after_max`. All four are `0..=255`.
+    Level {
+        /// Input level mapped to `after_min` (`p1`).
+        before_min: i32,
+        /// Input level mapped to `after_max` (`p2`).
+        before_max: i32,
+        /// Output floor (`p3`).
+        after_min: i32,
+        /// Output ceiling (the command's duration argument).
+        after_max: i32,
+    },
+}
+
+impl PictureFilter {
+    /// Type 21's hue: `((p1 % 360) + 180) % 360 - 180` with C's signed
+    /// remainder, which keeps the dividend's sign. A `p1` of `-180..=359` or
+    /// its like lands in `-180..180`; one below -180 stays below it
+    /// (-200 stays -200, the same turn as 160).
+    pub const fn relative_hue(p1: i32) -> i32 {
+        p1.wrapping_rem(360)
+            .wrapping_add(180)
+            .wrapping_rem(360)
+            .wrapping_sub(180)
+    }
+
+    /// Type 26 from its four parameters, each clamped to a channel level.
+    pub fn level(p1: i32, p2: i32, p3: i32, p4: i32) -> Self {
+        let [before_min, before_max, after_min, after_max] =
+            [p1, p2, p3, p4].map(|level| level.clamp(0, 255));
+        Self::Level {
+            before_min,
+            before_max,
+            after_min,
+            after_max,
+        }
+    }
 }
 
 /// What an auto pattern switch does at the last pattern (`mode = type - 8`).
@@ -183,6 +261,8 @@ pub enum PatternMode {
 const NEUTRAL: i32 = 100;
 /// Highest channel value.
 const MAX_CHANNEL: i32 = 200;
+/// [`AutoPattern::mode`] of a One switch.
+const ONCE: i32 = 0;
 /// A shake of this many half swings or more never ends.
 const ENDLESS_SHAKE: i32 = 100_000;
 /// Game.exe's factor from a channel step to the `0..=255` scale, applied,
@@ -589,24 +669,41 @@ impl AutoPattern {
         }
     }
 
+    /// The pattern a One switch writes into the picture's own pattern, `None` for the
+    /// other modes, which never write it.
+    const fn written_pattern(&self) -> Option<i32> {
+        if self.mode == ONCE {
+            Some(self.current)
+        } else {
+            None
+        }
+    }
+
     /// One frame: the countdown drops, and at 0 the pattern takes its next
-    /// step.
-    fn tick(&mut self) {
+    /// step. A One switch is done (interval 0) on reaching its last pattern.
+    /// Returns the pattern to write into the picture's own, when a One switch stepped.
+    fn tick(&mut self) -> Option<i32> {
         if self.interval < 1 {
-            return;
+            return None;
         }
         self.countdown = self.countdown.wrapping_sub(1);
         if self.countdown != 0 {
-            return;
+            return None;
         }
         // `(last - first) / max(|last - first|, 1)`: the sign.
         let step = self.last.wrapping_sub(self.first).signum();
         match self.mode {
-            0 if self.current == self.last => {
+            // Only a switch from a pattern to itself gets here.
+            ONCE if self.current == self.last => {
                 self.interval = 0;
-                return;
+                return None;
             }
-            0 => self.current = self.current.wrapping_add(step),
+            ONCE => {
+                self.current = self.current.wrapping_add(step);
+                if self.current == self.last {
+                    self.interval = 0;
+                }
+            }
             1 if self.current == self.last => self.current = self.first,
             1 => self.current = self.current.wrapping_add(step),
             2 if self.current == self.last => {
@@ -622,6 +719,7 @@ impl AutoPattern {
             _ => {}
         }
         self.countdown = self.interval;
+        self.written_pattern()
     }
 }
 
@@ -666,8 +764,10 @@ impl Default for PictureEffects {
 }
 
 impl PictureEffects {
-    /// Starts `effect`, replacing the running effect of its kind.
-    pub fn apply(&mut self, effect: PictureEffect) {
+    /// Starts `effect`, replacing the running effect of its kind. Returns the
+    /// pattern to write into the picture's own, when `effect` starts a One
+    /// pattern switch.
+    pub fn apply(&mut self, effect: PictureEffect) -> Option<i32> {
         match effect {
             PictureEffect::Flash { color, duration } => {
                 self.flash_color = color;
@@ -725,6 +825,10 @@ impl PictureEffects {
                 // its own pattern again, not the first cell of the range.
                 self.auto_pattern =
                     (interval > 0).then(|| AutoPattern::new(first, last, interval, mode));
+                return self
+                    .auto_pattern
+                    .as_ref()
+                    .and_then(AutoPattern::written_pattern);
             }
             PictureEffect::AutoScale {
                 x,
@@ -752,25 +856,28 @@ impl PictureEffects {
             }
             PictureEffect::ResetEffects => *self = Self::default(),
             // Set on the picture by [`crate::picture::Pictures`].
-            PictureEffect::ZOrder(_) => {}
+            PictureEffect::ZOrder(_) | PictureEffect::Filter(_) | PictureEffect::ResetFilters => {}
             // Understood, not modelled (see the variants).
             PictureEffect::NoOp | PictureEffect::Extended { .. } => {}
         }
+        None
     }
 
     /// Advances one frame. Every countdown drops by one whatever the frame
     /// step: the durations were divided by it when the effect was set up
     /// (spec 21.4).
-    pub fn tick(&mut self) {
+    ///
+    /// Returns the pattern to write into the picture's own, when a One pattern
+    /// switch stepped this frame. The switch ends on reaching its last pattern,
+    /// which the picture then keeps.
+    pub fn tick(&mut self) -> Option<i32> {
         self.flash_remaining = self.flash_remaining.saturating_sub(1);
         self.color.iter_mut().for_each(Ease::tick);
         self.shift.0.tick();
         self.shift.1.tick();
         self.shake.tick();
         self.blink.tick();
-        if let Some(auto) = &mut self.auto_pattern {
-            auto.tick();
-        }
+        let written = self.tick_auto_pattern();
         self.auto_scale.tick();
         self.zoom.tick();
         self.rel_pos.0.tick();
@@ -779,12 +886,29 @@ impl PictureEffects {
         self.rel_zoom.1.tick();
         self.rel_angle.tick();
         self.rel_opacity.tick();
+        written
+    }
+
+    /// [`Self::tick`] of the pattern switch: one that finishes this frame is
+    /// dropped.
+    fn tick_auto_pattern(&mut self) -> Option<i32> {
+        let auto = self.auto_pattern.as_mut()?;
+        // A savestate may hold a finished switch from before the write-back: it
+        // stays, still showing its last pattern.
+        let running = auto.interval > 0;
+        let written = auto.tick();
+        if running && auto.interval == 0 {
+            self.auto_pattern = None;
+        }
+        written
     }
 
     /// The pattern an auto switch shows, or `None` when the picture has
-    /// none and shows its own. The original step writes the displayed
-    /// pattern only for One; the draw is taken to read the
-    /// switch's own pattern for all three modes **`INFERRED,`**.
+    /// none running and shows its own. The original step writes the picture's
+    /// pattern only for One ([`Self::tick`]), which therefore keeps its last
+    /// pattern once done; Loop and Round Trip leave the picture's pattern
+    /// alone, and the draw is taken to read the switch's own pattern while any
+    /// of the three runs **`INFERRED,`**.
     pub fn pattern(&self) -> Option<i32> {
         self.auto_pattern.map(|auto| auto.current)
     }
@@ -916,6 +1040,15 @@ crate::savestate::codec::persist_enum!(PictureEffect {
     13 => ResetEffects {},
     14 => NoOp {},
     15 => Extended { kind, value, duration },
+    16 => Filter(filter),
+    17 => ResetFilters {},
+});
+crate::savestate::codec::persist_enum!(PictureFilter {
+    0 => HsbRelative { hue, saturation, brightness },
+    1 => HsbAbsolute { hue, saturation, brightness },
+    2 => Gauss { strength },
+    3 => Invert {},
+    4 => Level { before_min, before_max, after_min, after_max },
 });
 crate::savestate::codec::persist_struct!(Ease {
     from,
@@ -1179,6 +1312,23 @@ mod tests {
         seen
     }
 
+    /// [`patterns`] as a picture whose own pattern is `own` shows them: it keeps
+    /// what a One switch writes, and shows it when no switch runs.
+    fn shown(
+        effects: &mut PictureEffects,
+        own: &mut i32,
+        effect: PictureEffect,
+        ticks: usize,
+    ) -> Vec<i32> {
+        *own = effects.apply(effect).unwrap_or(*own);
+        let mut seen = vec![effects.pattern().unwrap_or(*own)];
+        for _ in 0..ticks {
+            *own = effects.tick().unwrap_or(*own);
+            seen.push(effects.pattern().unwrap_or(*own));
+        }
+        seen
+    }
+
     fn auto_pattern(first: i32, last: i32, interval: u32, mode: PatternMode) -> PictureEffect {
         PictureEffect::AutoPattern {
             first,
@@ -1197,12 +1347,30 @@ mod tests {
     #[test]
     fn auto_pattern_once_stops_at_the_last_pattern() {
         // The UTF-8 3.x game's TV: `290 [128, 2, -1510, -1510, 1, 4, 0]`.
-        let mut effects = PictureEffects::default();
-        effects.apply(auto_pattern(1, 4, 2, PatternMode::Once));
+        let (mut effects, mut own) = (PictureEffects::default(), 7);
+        let once = auto_pattern(1, 4, 2, PatternMode::Once);
         assert_eq!(
-            patterns(&mut effects, 10),
-            [1, 1, 2, 2, 3, 3, 4, 4, 4, 4, 4].map(Some)
+            shown(&mut effects, &mut own, once, 10),
+            [1, 1, 2, 2, 3, 3, 4, 4, 4, 4, 4]
         );
+        assert_eq!(own, 4, "the picture keeps the last pattern");
+        assert_eq!(effects.pattern(), None, "the finished switch is dropped");
+    }
+
+    #[test]
+    fn only_a_once_switch_writes_the_picture_pattern() {
+        for mode in [PatternMode::Loop, PatternMode::RoundTrip] {
+            let mut effects = PictureEffects::default();
+            assert_eq!(effects.apply(auto_pattern(1, 3, 1, mode)), None);
+            assert!((0..8).all(|_| effects.tick().is_none()), "{mode:?}");
+        }
+        let mut effects = PictureEffects::default();
+        assert_eq!(
+            effects.apply(auto_pattern(1, 3, 1, PatternMode::Once)),
+            Some(1)
+        );
+        let written: Vec<_> = (0..4).map(|_| effects.tick()).collect();
+        assert_eq!(written, [Some(2), Some(3), None, None]);
     }
 
     #[test]
@@ -1246,19 +1414,19 @@ mod tests {
 
     #[test]
     fn auto_pattern_counts_down_from_first_to_last() {
-        let mut effects = PictureEffects::default();
-        effects.apply(auto_pattern(3, 1, 1, PatternMode::Once));
-        assert_eq!(patterns(&mut effects, 4), [3, 2, 1, 1, 1].map(Some));
+        let (mut effects, mut own) = (PictureEffects::default(), 7);
+        let once = auto_pattern(3, 1, 1, PatternMode::Once);
+        assert_eq!(shown(&mut effects, &mut own, once, 4), [3, 2, 1, 1, 1]);
         effects.apply(auto_pattern(3, 1, 1, PatternMode::RoundTrip));
         assert_eq!(patterns(&mut effects, 5), [3, 2, 1, 2, 3, 2].map(Some));
     }
 
     #[test]
     fn auto_pattern_of_one_pattern_stays_put_and_no_interval_stops_it() {
-        let mut effects = PictureEffects::default();
+        let (mut effects, mut own) = (PictureEffects::default(), 7);
         for mode in [PatternMode::Once, PatternMode::Loop, PatternMode::RoundTrip] {
-            effects.apply(auto_pattern(2, 2, 1, mode));
-            assert_eq!(patterns(&mut effects, 3), [Some(2); 4], "{mode:?}");
+            let one = auto_pattern(2, 2, 1, mode);
+            assert_eq!(shown(&mut effects, &mut own, one, 3), [2; 4], "{mode:?}");
         }
         // An interval of 0 stops the switch: the picture's own pattern shows (Game.exe
         // draws the picture when no effect runs).
