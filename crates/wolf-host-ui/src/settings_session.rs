@@ -20,6 +20,7 @@ use crate::slint_hud::{HudCopy, HudEvent, HudTool, HudTools, MAX_SPEED, SlintHud
 use crate::slint_overlay::{
     About, ModalSpot, PointerPhase, SettingsPresentation, SlintEvent, SlintOverlay, Storage,
 };
+use crate::slint_platform;
 use wolf_host::audio_volume::{VolumeHandle, Volumes, scaled};
 use wolf_host::engine::EngineHost;
 use wolf_host::overlay_layer::OverlayLayer;
@@ -71,6 +72,72 @@ fn read_system_variables(vars: &VariableStore) -> ((i32, i32, i32), (i32, i32, i
 
 /// How far the modal's animations move on each frame that is drawn while one runs.
 const ANIMATION_STEP: Duration = Duration::from_millis(16);
+
+/// The least time between two snapshots of the developer panel's live figures. Some of them change
+/// every tick, and each change draws and uploads the whole window.
+const HUD_REFRESH_INTERVAL: Duration = Duration::from_millis(100);
+
+/// What of the developer panel the player chooses or sizes: a change of any of it is shown at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HudPanelView {
+    window: (u32, u32),
+    /// The bits of the player's interface size.
+    ui_scale: u32,
+    tab: HudTab,
+    page: u32,
+    scroll: u32,
+    pan: u32,
+    tools: HudTools,
+}
+
+/// The snapshot the developer panel shows: what of the panel it was made for, and when.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HudSnapshotStamp {
+    view: HudPanelView,
+    at: Duration,
+}
+
+impl HudSnapshotStamp {
+    /// Whether the panel, asked to show `view` at `now`, needs another snapshot than `last`.
+    fn is_due(last: Option<Self>, view: HudPanelView, now: Duration) -> bool {
+        last.is_none_or(|last| {
+            last.view != view || now.saturating_sub(last.at) >= HUD_REFRESH_INTERVAL
+        })
+    }
+}
+
+/// Gives `hud` the developer panel of `host`: a new snapshot when what the player chose differs
+/// from the one `last` stands for or the HUD has lost its rows, else only every
+/// [`HUD_REFRESH_INTERVAL`], for the live figures.
+fn show_hud_panel(
+    hud: &mut SlintHud,
+    last: &mut Option<HudSnapshotStamp>,
+    window: (u32, u32),
+    ui_scale: f32,
+    host: &EngineHost,
+    tools: HudTools,
+) {
+    hud.set_engine_fonts(Some(Rc::clone(&host.fonts)));
+    // A browser has no clock of Slint's own: each frame of the panel is a step of it.
+    slint_platform::advance_clock(ANIMATION_STEP);
+    let view = HudPanelView {
+        window,
+        ui_scale: ui_scale.to_bits(),
+        tab: host.hud.tab(),
+        page: host.hud.page(),
+        scroll: host.hud.scroll(),
+        pan: host.hud.pan(),
+        tools,
+    };
+    let now = slint_platform::now();
+    if !hud.rows_are_stale() && !HudSnapshotStamp::is_due(*last, view, now) {
+        return;
+    }
+    let narrow = SlintHud::is_narrow(window.0, window.1, ui_scale);
+    let snapshot = host.hud_snapshot(narrow);
+    hud.show_panel(window, ui_scale, &snapshot, view.scroll, view.pan, tools);
+    *last = Some(HudSnapshotStamp { view, at: now });
+}
 
 /// What the modal edits: the settings every game starts from, or the overrides of one game.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -153,13 +220,17 @@ pub struct SettingsSession {
     /// The modal's "Diagnostic Panel" row closed it, and [`Self::sync_host`] has not opened the
     /// panel yet.
     diagnostic_pending: bool,
-    /// The Material modal Slint draws and takes the pointer for; it lives while the modal is open.
+    /// The Material modal Slint draws and takes the pointer for, while the modal is open (and a
+    /// drawer slides out).
     slint: Option<SlintOverlay>,
+    /// The modal that was last closed, kept with its frame buffer for the next opening: making
+    /// its component again is what an opening would otherwise wait for.
+    slint_parked: Option<SlintOverlay>,
     /// The layer holds the Slint modal's frame.
     layer_is_slint: bool,
-    /// Where the drawer stood, in place, when the layer last took a whole frame of it; `None`
-    /// while it moved. A frame of a drawer still there changes that strip alone.
-    drawer_drawn: Option<HudBounds>,
+    /// Where the modal's card stood, in place, when the layer last took a whole frame of it;
+    /// `None` while a drawer moved. A frame of a card still there changes it alone.
+    card_drawn: Option<HudBounds>,
     /// What the modal edits ([`Self::set_context`]).
     context: SettingsContext,
     /// The modal is opened over a running game, not over the library. The default, as a front end
@@ -203,6 +274,8 @@ pub struct SettingsSession {
     hud: Option<SlintHud>,
     /// Where the HUD's frame is on the layer; `None` when the layer holds something else.
     hud_drawn: Option<HudBounds>,
+    /// The snapshot the developer panel shows; `None` when the next frame needs a new one.
+    hud_snapshot: Option<HudSnapshotStamp>,
     /// The Fast-Forward the panel's stepper set, 1 for none. Not saved: a session's own.
     hud_speed: u32,
     /// What a copy button of the panel asked for that [`Self::take_hud_copy`] has not handed over.
@@ -250,8 +323,9 @@ impl SettingsSession {
             unsaved: false,
             diagnostic_pending: false,
             slint: None,
+            slint_parked: None,
             layer_is_slint: false,
-            drawer_drawn: None,
+            card_drawn: None,
             context: SettingsContext::System,
             in_game: true,
             has_launcher: true,
@@ -269,6 +343,7 @@ impl SettingsSession {
             storage_request: None,
             hud: None,
             hud_drawn: None,
+            hud_snapshot: None,
             hud_speed: 1,
             hud_clip: None,
             focus_visible: false,
@@ -471,6 +546,7 @@ impl SettingsSession {
     /// again: for a new host, or a new audio output.
     pub fn rebind(&mut self) {
         self.applied = None;
+        self.hud_snapshot = None;
         self.synced_sys_audio = None;
         self.synced_sys_keys = None;
         self.synced_sys_filter = None;
@@ -659,31 +735,40 @@ impl SettingsSession {
         true
     }
 
-    /// Brings the Slint modal in step with the overlay: made when the modal has opened, dropped
-    /// (with its frame buffer) when it has closed.
+    /// Brings the Slint modal in step with the overlay: shown when the modal has opened, put
+    /// aside for the next opening when it has closed.
     fn sync_slint(&mut self) {
         let tab = self.overlay.active_tab();
         if let Some(slint) = &mut self.slint {
-            // A drawer that has been closed slides out before it is dropped; one opened again
+            // A drawer that has been closed slides out before it is put aside; one opened again
             // while it goes out starts over.
-            let drop = match tab {
+            let retire = match tab {
                 Some(_) => slint.is_closing(),
                 None if slint.is_closing() => slint.has_closed(),
                 None => !slint.begin_close(),
             };
-            if drop {
-                self.slint = None;
+            if retire {
+                self.slint_parked = self.slint.take();
+                // The next opening draws the backdrop anew.
+                self.layer_is_slint = false;
+                self.card_drawn = None;
             }
         }
         if let (Some(tab), None) = (tab, &self.slint) {
-            let mut slint = SlintOverlay::new(&self.settings, &self.soundfonts, tab);
+            let mut slint = match self.slint_parked.take() {
+                Some(mut slint) => {
+                    slint.reset_for_reopen(&self.settings, &self.soundfonts, tab);
+                    slint
+                }
+                None => SlintOverlay::new(&self.settings, &self.soundfonts, tab),
+            };
             slint.set_system_light(self.system_light);
             slint.set_presentation(self.presentation);
             slint.set_show_key_hints(self.show_key_hints);
             slint.set_focused_row(self.focused_row());
+            slint.set_export_status(&self.export_status);
             self.slint = Some(slint);
             self.push_context();
-            self.layer_is_slint = false;
         }
     }
 
@@ -1004,6 +1089,8 @@ impl SettingsSession {
         let Some(press) = host.hud.take_press() else {
             return;
         };
+        // Whatever the press does is shown on the next frame.
+        self.hud_snapshot = None;
         let Some(hud) = &mut self.hud else {
             return;
         };
@@ -1095,25 +1182,24 @@ impl SettingsSession {
         let panel = host.filter(|host| host.hud.is_open());
         let (mode, corner) = (self.settings.hud_mode, self.settings.hud_corner);
         let font = self.font.clone();
+        // The layer holds something else (the panel has just opened over the modal, or over
+        // nothing): the panel's figures may be old.
+        if self.hud_drawn.is_none() {
+            self.hud_snapshot = None;
+        }
         let hud = self.hud.get_or_insert_with(|| {
             let mut hud = SlintHud::new();
             hud.set_font(font);
             hud
         });
         if let Some(host) = panel {
-            hud.set_engine_fonts(Some(Rc::clone(&host.fonts)));
-            let narrow = SlintHud::is_narrow(width, height, ui_scale);
-            let snapshot = host.hud_snapshot(narrow);
-            hud.show_panel(
-                (width, height),
-                ui_scale,
-                &snapshot,
-                host.hud.scroll(),
-                host.hud.pan(),
-                tools,
-            );
-        } else if !hud.show_pill((width, height), ui_scale, mode, corner, stats) {
-            return false;
+            let last = &mut self.hud_snapshot;
+            show_hud_panel(hud, last, (width, height), ui_scale, host, tools);
+        } else {
+            self.hud_snapshot = None;
+            if !hud.show_pill((width, height), ui_scale, mode, corner, stats) {
+                return false;
+            }
         }
         hud.refresh();
         let bounds = hud.bounds();
@@ -1137,7 +1223,7 @@ impl SettingsSession {
     }
 
     /// Draws the Slint UI's new frame into the layer, when it has one or the layer is not its
-    /// own: only the drawer, when a drawer in place is all that changes.
+    /// own: only the card, when a card in place is all that changes.
     fn compose_slint(&mut self, width: u32, height: u32) {
         let Some(slint) = &mut self.slint else {
             return;
@@ -1149,13 +1235,14 @@ impl SettingsSession {
         slint.refresh();
         let same_layer = self.layer_is_slint && self.layer.size() == (width, height);
         if slint.has_fresh_frame() || !same_layer {
-            // A drawer in place changes only inside itself: the dimmed backdrop beside it is
-            // what the last whole frame left, so the rest of the window is neither copied nor
-            // uploaded. A drawer that moves, or has just been laid out, is copied whole.
-            let drawer = slint
-                .drawer_bounds()
-                .filter(|bounds| !slint.drawer_is_moving() && self.drawer_drawn == Some(*bounds));
-            if let (Some(bounds), true) = (drawer, same_layer) {
+            // A card in place (a dialog, a drawer that has slid in) changes only inside itself:
+            // the dimmed backdrop around it is what the last whole frame left, so the rest of
+            // the window is neither copied nor uploaded. A drawer that moves, or a card that
+            // has just been laid out, is copied whole.
+            let card = slint
+                .card_bounds()
+                .filter(|bounds| !slint.drawer_is_moving() && self.card_drawn == Some(*bounds));
+            if let (Some(bounds), true) = (card, same_layer) {
                 self.layer
                     .update_slice_within(width, height, bounds, |pixels| {
                         slint.copy_region_to_layer(pixels, bounds)
@@ -1169,7 +1256,7 @@ impl SettingsSession {
                 };
                 self.layer
                     .update_slice(width, height, &[full], |pixels| slint.copy_to_layer(pixels));
-                self.drawer_drawn = slint.drawer_bounds().filter(|_| !slint.drawer_is_moving());
+                self.card_drawn = slint.card_bounds().filter(|_| !slint.drawer_is_moving());
             }
         }
     }

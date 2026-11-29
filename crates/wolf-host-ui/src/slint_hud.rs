@@ -8,6 +8,7 @@
 //! [`crate::settings_session::SettingsSession`] applies to the host's panel state and the settings.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -130,6 +131,11 @@ pub struct SlintHud {
     /// The game's fonts: they carry the Japanese fallback the game itself reads with, so the
     /// panel can show the file names and strings the game has.
     engine_fonts: Option<Rc<RefCell<FontEngine>>>,
+    /// The images of the text drawn with those fonts at this scale.
+    art_cache: ArtCache,
+    /// The row models do not hold the rows of a snapshot made for the fonts and scale as they
+    /// are: none was shown yet, or one of them has changed since.
+    rows_stale: bool,
 }
 
 impl std::fmt::Debug for SlintHud {
@@ -225,6 +231,8 @@ impl SlintHud {
             rows_model,
             font: None,
             engine_fonts: None,
+            art_cache: ArtCache::default(),
+            rows_stale: true,
         }
     }
 
@@ -276,7 +284,15 @@ impl SlintHud {
         self.rows.clear();
         self.pinned_model.set_vec(Vec::new());
         self.rows_model.set_vec(Vec::new());
+        self.art_cache.clear();
+        self.rows_stale = true;
         self.fresh = true;
+    }
+
+    /// Whether the panel has no rows to show until [`Self::show_panel`] is called again: it was
+    /// never called, or the face, the game's fonts or the scale have changed since.
+    pub(crate) fn rows_are_stale(&self) -> bool {
+        self.rows_stale
     }
 
     /// Whether the card of a `width` x `height` window has little room across.
@@ -454,17 +470,24 @@ impl SlintHud {
             .cloned()
             .collect();
         let engine = self.engine_fonts.as_ref().map(|fonts| fonts.borrow());
-        let art = Art {
+        let mut art = Art {
             font: self.font.as_deref(),
             engine: engine.as_deref(),
             scale: self.scale,
+            cache: &mut self.art_cache,
         };
-        if sync_rows(&self.pinned_model, &mut self.pinned, &snapshot.pinned, &art) {
+        if sync_rows(
+            &self.pinned_model,
+            &mut self.pinned,
+            &snapshot.pinned,
+            &mut art,
+        ) {
             self.fresh = true;
         }
-        if sync_rows(&self.rows_model, &mut self.rows, &rows, &art) {
+        if sync_rows(&self.rows_model, &mut self.rows, &rows, &mut art) {
             self.fresh = true;
         }
+        self.rows_stale = false;
     }
 
     /// How many characters the rows of the panel can be panned: the widest row past the card.
@@ -596,24 +619,64 @@ fn pixels(value: f32) -> u32 {
     whole
 }
 
-/// What draws a cell Slint has no glyphs for: the game's fonts or a face of the device, and the
-/// window's scale.
+/// The most texts whose images are kept at once.
+const ART_CACHE_CAPACITY: usize = 512;
+
+/// The images of the texts Slint has no glyphs for, by text: a row that changes (a figure beside a
+/// Japanese name) does not rasterize the name again. They hold for one face, one set of game fonts
+/// and one scale; the owner clears them when any of these changes.
+#[derive(Default)]
+struct ArtCache {
+    images: HashMap<String, Image>,
+    /// How many texts were rasterized, for a test.
+    #[cfg(test)]
+    rasterized: usize,
+}
+
+impl ArtCache {
+    /// The image of `text`, made by `rasterize` when it is not held. A full cache starts over: the
+    /// texts on show are few, and are soon back.
+    fn image(&mut self, text: &str, rasterize: impl FnOnce() -> Image) -> Image {
+        if let Some(image) = self.images.get(text) {
+            return image.clone();
+        }
+        if self.images.len() >= ART_CACHE_CAPACITY {
+            self.images.clear();
+        }
+        let image = rasterize();
+        #[cfg(test)]
+        {
+            self.rasterized += 1;
+        }
+        self.images.insert(text.to_owned(), image.clone());
+        image
+    }
+
+    fn clear(&mut self) {
+        self.images.clear();
+    }
+}
+
+/// What draws a cell Slint has no glyphs for: the game's fonts or a face of the device, the
+/// window's scale, and the images made so far.
 struct Art<'a> {
     font: Option<&'a wolf_render::FontFace>,
     engine: Option<&'a FontEngine>,
     scale: f32,
+    cache: &'a mut ArtCache,
 }
 
 impl Art<'_> {
     /// `text` rasterized in white on one line, for the component to tint.
-    fn image(&self, text: &str) -> Image {
-        match self.engine {
-            Some(engine) => engine_art(engine, text, self.scale),
+    fn image(&mut self, text: &str) -> Image {
+        let (font, engine, scale) = (self.font, self.engine, self.scale);
+        self.cache.image(text, || match engine {
+            Some(engine) => engine_art(engine, text, scale),
             None => {
-                let cells = cell_scale_for(CELL_TEXT_SIZE, self.scale, self.font.is_some());
-                text_art(text, self.font, cells, Color::WHITE)
+                let cells = cell_scale_for(CELL_TEXT_SIZE, scale, font.is_some());
+                text_art(text, font, cells, Color::WHITE)
             }
-        }
+        })
     }
 }
 
@@ -656,7 +719,7 @@ fn engine_art(engine: &FontEngine, text: &str, scale: f32) -> Image {
     Image::from_rgba8(buffer)
 }
 
-fn cell_data(row: &HudRow, art: &Art<'_>) -> HudRowData {
+fn cell_data(row: &HudRow, art: &mut Art<'_>) -> HudRowData {
     let cells: Vec<HudCellData> = row
         .cells
         .iter()
@@ -696,7 +759,7 @@ fn sync_rows(
     model: &VecModel<HudRowData>,
     held: &mut Vec<HudRow>,
     wanted: &[HudRow],
-    art: &Art<'_>,
+    art: &mut Art<'_>,
 ) -> bool {
     if held == wanted {
         return false;
@@ -1154,6 +1217,67 @@ mod tests {
             first.art.size(),
             second.art.size()
         );
+    }
+
+    #[test]
+    fn the_image_of_a_text_is_made_once_while_the_fonts_and_scale_stay() {
+        const NAME: &str = "\u{65e5}\u{672c}";
+        let mut hud = SlintHud::new();
+        assert!(hud.rows_are_stale(), "nothing is shown yet");
+        let mut shown = snapshot(HudTab::Pictures);
+        shown.pinned = Vec::new();
+        shown.rows = vec![row(NAME), row(NAME), row("plain")];
+        let window = (1280, 720);
+        hud.show_panel(window, 1.0, &shown, 0, 0, tools());
+        assert!(!hud.rows_are_stale());
+        assert_eq!(hud.art_cache.rasterized, 1, "two rows, one text");
+        assert_eq!(hud.art_cache.images.len(), 1, "ASCII needs no image");
+        // A list of another length makes every row again, from the images held.
+        shown.rows.push(row("more"));
+        hud.show_panel(window, 1.0, &shown, 0, 0, tools());
+        assert_eq!(hud.art_cache.rasterized, 1);
+        // So does a visit to the pill, which has the same scale.
+        assert!(hud.show_pill(window, 1.0, HudMode::Minimal, HudCorner::TopLeft, &stats()));
+        hud.show_panel(window, 1.0, &shown, 1, 0, tools());
+        assert_eq!(hud.art_cache.rasterized, 1);
+
+        // A larger scale needs a larger image.
+        hud.show_panel((2560, 1440), 1.0, &shown, 0, 0, tools());
+        assert_eq!(hud.art_cache.rasterized, 2);
+        hud.show_panel((2560, 1440), 0.75, &shown, 0, 0, tools());
+        assert_eq!(hud.art_cache.rasterized, 3, "the player's interface size");
+        // Another face of the device, and other fonts of a game.
+        hud.set_font(None);
+        assert!(hud.art_cache.images.is_empty());
+        assert!(hud.rows_are_stale(), "the rows are gone with the images");
+        hud.show_panel((2560, 1440), 0.75, &shown, 0, 0, tools());
+        assert_eq!(hud.art_cache.rasterized, 4);
+        let mut engine = FontEngine::new();
+        engine
+            .load_font_bytes(0, &wolf_render::test_font::synthetic_font("Test"))
+            .unwrap();
+        let fonts = Rc::new(RefCell::new(engine));
+        hud.set_engine_fonts(Some(Rc::clone(&fonts)));
+        assert!(hud.art_cache.images.is_empty());
+        hud.show_panel((2560, 1440), 0.75, &shown, 0, 0, tools());
+        assert_eq!(hud.art_cache.rasterized, 5);
+        // The same fonts handed over again, as on each frame, keep them.
+        hud.set_engine_fonts(Some(fonts));
+        assert!(!hud.rows_are_stale());
+        assert_eq!(hud.art_cache.images.len(), 1);
+    }
+
+    #[test]
+    fn the_images_of_text_are_never_more_than_the_cache_holds() {
+        let mut cache = ArtCache::default();
+        for n in 0..ART_CACHE_CAPACITY * 2 + 3 {
+            cache.image(&n.to_string(), Image::default);
+            assert!(cache.images.len() <= ART_CACHE_CAPACITY, "{n}");
+        }
+        assert_eq!(cache.images.len(), 3, "a full cache starts over");
+        let made = cache.rasterized;
+        cache.image(&(ART_CACHE_CAPACITY * 2).to_string(), Image::default);
+        assert_eq!(cache.rasterized, made, "what it holds is not made again");
     }
 
     #[test]

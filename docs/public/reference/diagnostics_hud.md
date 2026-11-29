@@ -365,6 +365,8 @@ The **Events** tab provides runtime introspection into map event actors, autonom
 
 The EasyWolf diagnostics system consists of multiple decoupled layers:
 
+The open panel's live figures are refreshed about 8 to 10 times a second, not on every frame, since each change redraws and uploads the whole window. What you do to the panel (a press, another tab or page, a scroll or pan, a quick tool, the speed stepper) and a change of window or interface size show on the next frame.
+
 ### 1. Corner Performance Badge (`wolf_render::overlay::HudMode`)
 Configured in settings or launched via `--hud`, this lightweight corner badge displays:
 - Modes: `Off`, `Minimal` (FPS only), `Standard` (FPS, frame time ms, tick/draw breakdown), `Detailed` (adds RSS memory and audio latency).

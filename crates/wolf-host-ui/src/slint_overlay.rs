@@ -14,10 +14,16 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
-use slint::platform::{PointerEventButton, WindowEvent, update_timers_and_animations};
+use slint::platform::{
+    PointerEventButton, WindowAdapter, WindowEvent, update_timers_and_animations,
+};
 use slint::{ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, SharedString, VecModel};
 use wolf_render::Color;
 use wolf_render::overlay::HudBounds;
+
+mod card;
+
+use card::{DRAWER_MAX_WIDTH, DRAWER_SHARE, DrawerSlide};
 
 use crate::settings_overlay::{Setting, SettingsTab};
 use crate::slint_platform;
@@ -126,9 +132,6 @@ pub(crate) fn scale_with(preset: UiPreset, width: u32, height: u32, ui_scale: f3
 /// The lowest and highest interface size the player can ask for.
 const UI_SCALE_RANGE: (f32, f32) = (0.75, 1.50);
 
-/// How long the drawer takes to slide in, and to slide out.
-const DRAWER_IN: Duration = Duration::from_millis(180);
-const DRAWER_OUT: Duration = Duration::from_millis(160);
 /// The room at each end of a slider's track for its thumb, as the component keeps it.
 const SLIDER_INSET: f32 = 10.0;
 /// How far, in logical pixels, a press may be from a slider's track and still hold it: along the
@@ -142,11 +145,6 @@ const SWIPE_RATIO: f32 = 2.0;
 /// tabs (54). The bar scrolls sideways, so a press that starts here is never the start of a swipe
 /// that dismisses the drawer.
 const SWIPE_EXCLUDED_TOP: f32 = 142.0;
-/// The drawer's width in logical pixels: the share of the window, and its most.
-const DRAWER_SHARE: f32 = 0.85;
-const DRAWER_MAX_WIDTH: f32 = 480.0;
-/// Window pixels added to the left of the drawer's bounds, for the rounding of its edge.
-const DRAWER_BLEED: u32 = 2;
 
 /// A slider of the modal, which the host drags itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,110 +206,6 @@ impl SliderKind {
             Self::SeVolume => ui.set_se_volume(value),
             Self::FastForward => ui.set_fast_forward(value),
         }
-    }
-}
-
-/// How far the settings drawer has slid in, and the slide that moves it: a cubic ease-out.
-#[derive(Debug, Clone, Copy)]
-struct DrawerSlide {
-    progress: f32,
-    from: f32,
-    to: f32,
-    start: Duration,
-    length: Duration,
-    moving: bool,
-    closing: bool,
-}
-
-impl DrawerSlide {
-    /// A drawer that is in place.
-    fn open() -> Self {
-        Self {
-            progress: 1.0,
-            from: 1.0,
-            to: 1.0,
-            start: Duration::ZERO,
-            length: DRAWER_IN,
-            moving: false,
-            closing: false,
-        }
-    }
-
-    /// Begins the slide in from the edge.
-    fn start_open(&mut self, now: Duration) {
-        *self = Self {
-            progress: 0.0,
-            from: 0.0,
-            to: 1.0,
-            start: now,
-            length: DRAWER_IN,
-            moving: true,
-            closing: false,
-        };
-    }
-
-    /// Begins the slide out. False when it is going out already.
-    fn start_close(&mut self, now: Duration) -> bool {
-        if self.closing {
-            return false;
-        }
-        *self = Self {
-            progress: self.progress,
-            from: self.progress,
-            to: 0.0,
-            start: now,
-            length: DRAWER_OUT,
-            moving: true,
-            closing: true,
-        };
-        true
-    }
-
-    /// Where the slide is at `now`, when that is not where it was.
-    fn step(&mut self, now: Duration) -> Option<f32> {
-        if !self.moving {
-            return None;
-        }
-        let elapsed = now.saturating_sub(self.start).as_secs_f32();
-        let t = (elapsed / self.length.as_secs_f32()).clamp(0.0, 1.0);
-        let eased = 1.0 - (1.0 - t).powi(3);
-        let progress = self.from + (self.to - self.from) * eased;
-        if t >= 1.0 {
-            self.moving = false;
-        }
-        if (progress - self.progress).abs() > f32::EPSILON {
-            self.progress = progress;
-            Some(progress)
-        } else {
-            None
-        }
-    }
-
-    /// Finishes a slide in at once.
-    fn settle_open(&mut self) -> Option<f32> {
-        if self.moving && !self.closing {
-            self.moving = false;
-            self.progress = 1.0;
-            Some(1.0)
-        } else {
-            None
-        }
-    }
-
-    fn progress(&self) -> f32 {
-        self.progress
-    }
-
-    fn is_moving(&self) -> bool {
-        self.moving
-    }
-
-    fn is_closing(&self) -> bool {
-        self.closing
-    }
-
-    fn has_closed(&self) -> bool {
-        self.closing && !self.moving
     }
 }
 
@@ -551,6 +445,12 @@ fn soundfont_names(settings: &PlayerSettings, soundfonts: &[String]) -> Vec<Stri
         names.push(chosen.clone());
     }
     names
+}
+
+/// Hands the component the names of the `SoundFont` chips.
+fn set_soundfont_model(ui: &SettingsModal, names: &[String]) {
+    let model: Vec<SharedString> = names.iter().map(SharedString::from).collect();
+    ui.set_soundfont_names(ModelRc::new(VecModel::from(model)));
 }
 
 impl Values {
@@ -841,8 +741,7 @@ impl SlintOverlay {
         ui.on_change_games_folder_clicked(on(SlintEvent::ChangeGamesFolder));
         ui.on_use_default_games_folder_clicked(on(SlintEvent::UseDefaultGamesFolder));
         let names = soundfont_names(settings, soundfonts);
-        let model: Vec<SharedString> = names.iter().map(SharedString::from).collect();
-        ui.set_soundfont_names(ModelRc::new(VecModel::from(model)));
+        set_soundfont_model(&ui, &names);
         let mut overlay = Self {
             shown: Values::of_ui(&ui),
             window,
@@ -863,6 +762,39 @@ impl SlintOverlay {
         };
         overlay.show(settings, tab, None);
         overlay
+    }
+
+    /// Makes a modal that has been closed ready to open again on `tab`, as [`Self::new`] would
+    /// leave a new one, without making the component and its frame buffer again: nothing is held
+    /// or waiting from the last time, and it stands as a dialog until
+    /// [`Self::set_presentation`] says otherwise, so that a drawer slides in anew. The next
+    /// [`Self::refresh`] draws it in full. The pages stay scrolled where they were left.
+    pub(crate) fn reset_for_reopen(
+        &mut self,
+        settings: &PlayerSettings,
+        soundfonts: &[String],
+        tab: SettingsTab,
+    ) {
+        self.window.dispatch_event(WindowEvent::PointerExited);
+        // After the exit: nothing it set off is carried over.
+        self.events.borrow_mut().clear();
+        self.active_slider = None;
+        self.swipe_from = None;
+        self.swiped = false;
+        self.drawer = DrawerSlide::open();
+        self.ui
+            .set_presentation_mode(SettingsPresentation::CenteredModal as i32);
+        self.ui.set_drawer_progress(1.0);
+        let names = soundfont_names(settings, soundfonts);
+        if names != self.names {
+            set_soundfont_model(&self.ui, &names);
+            self.names = names;
+        }
+        // What the component holds now, whatever the host last heard of it.
+        self.shown = Values::of_ui(&self.ui);
+        self.show(settings, tab, None);
+        self.window.request_redraw();
+        self.fresh = true;
     }
 
     /// Shows `settings` on `tab`: what differs from what the component holds is written into it.
@@ -1364,29 +1296,17 @@ impl SlintOverlay {
     }
 
     /// Whether the drawer is sliding in or out. The backdrop beside it dims as it slides, so only
-    /// a drawer that holds still leaves the rest of the window as the last frame drew it.
+    /// a card that holds still (a drawer in place, or a dialog, which never moves) leaves the
+    /// rest of the window as the last frame drew it.
     pub fn drawer_is_moving(&self) -> bool {
         self.drawer.is_moving()
     }
 
-    /// Where the drawer stands in the window, in window pixels once it is in place: the strip on
-    /// the right edge, as high as the window. `None` for a dialog, or before the window has a size.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    pub fn drawer_bounds(&self) -> Option<HudBounds> {
-        let (width, height) = self.size;
-        if self.presentation() != SettingsPresentation::SideDrawer || width == 0 || height == 0 {
-            return None;
-        }
-        let logical = (width as f32 / self.scale * DRAWER_SHARE).min(DRAWER_MAX_WIDTH);
-        let drawer = ((logical * self.scale).ceil() as u32)
-            .saturating_add(DRAWER_BLEED)
-            .min(width);
-        Some(HudBounds {
-            x: i32::try_from(width - drawer).ok()?,
-            y: 0,
-            width: drawer,
-            height,
-        })
+    /// Where the card stands in the window, in window pixels: the dialog in the middle, or, once
+    /// it is in place, the drawer's strip on the right edge as high as the window. Outside it
+    /// there is only the dimmed backdrop. `None` before the window has a size.
+    pub fn card_bounds(&self) -> Option<HudBounds> {
+        card::card_rect(self.presentation(), self.size, self.scale)
     }
 
     /// Like [`Self::copy_to_layer`], for the pixels of `region` alone (clipped to the window): the
@@ -1530,6 +1450,12 @@ impl SlintOverlay {
             self.ui.set_show_key_hints(show);
             self.fresh = true;
         }
+    }
+
+    /// The component's window, for a test that asks whether two are one.
+    #[cfg(test)]
+    pub(crate) fn window_handle(&self) -> std::rc::Weak<MinimalSoftwareWindow> {
+        Rc::downgrade(&self.window)
     }
 
     /// The master volume the component holds, as a fraction.
