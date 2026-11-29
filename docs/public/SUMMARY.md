@@ -8,6 +8,7 @@
   - [Browser & Web Player](tutorials/quickstart_browser.md)
   - [Native Desktop Player](tutorials/quickstart_desktop.md)
   - [Android Player & Handhelds](tutorials/quickstart_android.md)
+- [Package Your Game (No Tools Needed)](tutorials/package_your_game.md)
 - [Building EasyWolf from Source](tutorials/building_from_source.md)
 
 # How-To Guides

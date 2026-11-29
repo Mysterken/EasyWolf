@@ -1,14 +1,15 @@
 # Game Packaging & Asset Compression Guide
 
-This guide covers how to package games for distribution across Desktop, Android, and Web, along with compression techniques to minimize download sizes and optimize loading performance.
+This guide covers packaging a game for Desktop, Android and Web, and compressing its assets to make downloads smaller.
+
+**The quickest way needs only the EasyWolf desktop app:** `wolf-desktop --pack`, or the **Export / Package...** sheet of its Console Shelf, builds all five platforms with no compiler, SDK or Docker. If you are new to this, follow the step-by-step [Package Your Game](../tutorials/package_your_game.md) tutorial first. The [source-checkout tools](#building-packages-from-a-source-checkout) further down are for engine contributors who build the runtimes themselves.
 
 <details open class="page-toc">
   <summary>📑 Table of Contents</summary>
   <ul>
     <li><a href="#plug-and-play-packaging-wolf-desktop---pack">Plug-and-Play Packaging (wolf-desktop --pack)</a></li>
-    <li><a href="#packaging-standalone-binaries">Packaging Standalone Binaries</a></li>
-    <li><a href="#web-streaming-packages--tools-zip_game-py">Web Streaming Packages (tools/zip_game.py)</a></li>
     <li><a href="#asset-compression-techniques">Asset Compression Techniques</a></li>
+    <li><a href="#building-packages-from-a-source-checkout">Building Packages from a Source Checkout</a></li>
     <li><strong>Subsections:</strong>
       <ul>
         <li><a href="packaging_desktop.html">Standalone Desktop Binaries</a></li>
@@ -25,172 +26,87 @@ This guide covers how to package games for distribution across Desktop, Android,
     <div class="builder-field">
       <label for="pkg-platform">Target Platform:</label>
       <select id="pkg-platform">
-        <option value="windows">Windows x86_64 (Standalone Folder)</option>
-        <option value="linux">Linux / Steam Deck (Portable Folder)</option>
-        <option value="macos">macOS (.app Bundle)</option>
-        <option value="apk">Android APK (Standalone Game)</option>
-        <option value="apk-storage">Android APK (Engine App with All-Files Access)</option>
-        <option value="web-zip">Web Streaming Archive (.zip)</option>
-        <option value="docker-web">Headless Docker: Web PWA</option>
-        <option value="docker-linux">Headless Docker: Linux Standalone</option>
-        <option value="docker-android">Headless Docker: Android APK</option>
+        <option value="all">All five platforms</option>
+        <option value="windows">Windows (Game.exe folder)</option>
+        <option value="linux">Linux / Steam Deck (portable folder)</option>
+        <option value="macos">macOS (.app bundle)</option>
+        <option value="android">Android (standalone APK)</option>
+        <option value="web">Web (PWA folder)</option>
+        <option value="android,web">Android + Web</option>
       </select>
     </div>
     <div class="builder-field">
-      <label for="pkg-gamedir">Game Directory:</label>
+      <label for="pkg-gamedir">Game Folder or Archive:</label>
       <input type="text" id="pkg-gamedir" value="./MyWolfGame">
     </div>
     <div class="builder-field">
-      <label for="pkg-outdir">Output Directory:</label>
-      <input type="text" id="pkg-outdir" value="dist/">
+      <label for="pkg-outdir">Output Folder (optional):</label>
+      <input type="text" id="pkg-outdir" value="" placeholder="Default: EasyWolf-Exports/&lt;game&gt; on the Desktop">
     </div>
     <div class="builder-field" id="field-compress">
       <label for="pkg-compress-profile">Release Compression:</label>
       <select id="pkg-compress-profile">
-        <option value="none">none (Fastest, Original Assets)</option>
-        <option value="lossless">lossless (PNG zlib-9 / oxipng)</option>
-        <option value="balanced">balanced (Lossless PNG + Vorbis Audio)</option>
-        <option value="lossy">lossy (8-bit pngquant, TileSet Safe)</option>
+        <option value="none">none (files as they are)</option>
+        <option value="lossless">lossless (smaller PNGs, same pixels)</option>
+        <option value="balanced">balanced (lossless + desktop audio remux via ffmpeg)</option>
+        <option value="lossy">lossy (256-color pictures, tile sheets kept)</option>
       </select>
     </div>
-    <div class="builder-field" id="field-soundfont" style="display: none;">
-      <label for="pkg-soundfont">SoundFont .sf2 (Optional):</label>
-      <input type="text" id="pkg-soundfont" placeholder="assets/soundfont.sf2">
+    <div class="builder-field" id="field-arch">
+      <label for="pkg-arch">Windows / Linux Processor:</label>
+      <select id="pkg-arch">
+        <option value="x86_64">x86_64 (default)</option>
+        <option value="arm64">arm64</option>
+        <option value="x86">x86 (Windows only)</option>
+      </select>
     </div>
-    <div class="builder-field checkboxes">
-      <label id="label-dev" style="display: none;">
-        <input type="checkbox" id="pkg-dev"> Debug build (--dev)
-      </label>
+    <div class="builder-field" id="field-key">
+      <label for="pkg-key">Android Key PEM (optional):</label>
+      <input type="text" id="pkg-key" value="" placeholder="Default: your automatic creator key">
     </div>
   </div>
   <div class="builder-output">
-    <pre><code class="language-bash hljs" id="pkg-output-code">python3 tools/package_desktop.py --platform windows --game "./MyWolfGame" --out-dir dist/</code></pre>
+    <pre><code class="language-bash hljs" id="pkg-output-code">wolf-desktop --pack "./MyWolfGame" --targets all</code></pre>
   </div>
 </div>
 
 ## Plug-and-Play Packaging (`wolf-desktop --pack`)
 
-The fastest way to ship a game needs nothing but the `wolf-desktop` download: it fetches the released EasyWolf runtimes for the platforms you pick (once, verified against `SHA256SUMS.txt`, then cached for offline use) and repacks them with your game in pure Rust, with no compiler, `llvm-rc`, `aapt`, `zipalign`, `apksigner`, Android SDK or Docker.
+`wolf-desktop` (the EasyWolf desktop app, `easywolf-windows-*.exe`, `easywolf-linux-*` or the macOS download) packages a game for every platform by itself. It downloads the released EasyWolf runtimes for the platforms you pick, once each, verified against the release's `SHA256SUMS.txt` and then cached for offline use. It then repacks them around your game in pure Rust. No compiler, `llvm-rc`, `aapt`, `zipalign`, `apksigner`, Android SDK, Java or Docker is involved.
 
 ```bash
-# Headless
-wolf-desktop --pack path/to/MyGame --targets windows,linux,macos,android,web --out ./builds
+# Every platform, headless
+wolf-desktop --pack path/to/MyGame --targets all --out ./builds
 
-# From an archive, with PNG recompression and 64-bit ARM runtimes
+# From an archive, with lossless PNG recompression and 64-bit ARM desktop runtimes
 wolf-desktop --pack MyGame.7z --targets windows,linux --compress lossless --arch arm64
 
-# Or on screen: the Console Shelf's Export sheet (also reached by dropping a game folder or .zip / .7z / .rar archive on the window)
+# On screen: the Console Shelf's Export sheet (also reached by dropping a game folder or a
+# .zip / .7z / .rar archive on the window and choosing "Package for Platforms...")
 wolf-desktop --pack
 ```
 
-`--targets` takes `windows`, `linux`, `macos`, `android`, `web` or `all`; `--template-dir DIR` reads the release files from a folder (no network), `--release-tag TAG` pins a release, `--android-key PEM` signs the APK with your own key. `GAME` may also be a `.zip`, `.7z` or `.rar` archive: it is unpacked to a temporary folder for the run and removed after. `--arch x86_64|x86|arm64` (`EASYWOLF_PACK_ARCH`, default `x86_64`) picks the Windows and Linux runtimes (Linux has no `x86`). `--compress none|lossless|balanced|lossy` recompresses the assets of every target in pure Rust, with the profiles described [below](#automated-release-compression-profiles---compress): `lossless` rewrites PNGs smaller without changing a pixel, `balanced` adds a lossless `ffmpeg` audio remux in the desktop builds when `ffmpeg` is on the `PATH`, and `lossy` also reduces PNGs outside `MapChip/` and `TileSet/` to 256 colors. The full reference is in the [desktop guide](packaging_desktop.html#plug-and-play-packaging-wolf-desktop---pack) and the [mobile and web guide](packaging_mobile_web.html). The Python tools below also accept `--prebuilt [--template ...]`, which skips their build step and delegates to `wolf-desktop --pack`.
+| Platform | Output (in the `--out` folder) |
+| :--- | :--- |
+| Windows | `<game>/` with `Game.exe` (the game's icon injected into its resources), `Game.ini`, `Data/` or `.wolf` archives, documents |
+| Linux | `<game>/` with `Game`, `Game.ini`, `Data/`, `icon.png` and a `<slug>.desktop` entry |
+| macOS | `<game>.app` |
+| Android | `<game>.apk`, signed (APK Signature Scheme v1 + v2, ECDSA P-256) |
+| Web | `<game>-web/`: the PWA shell, `game.zip` (stored entries for HTTP Range streaming) and an `index.html` that boots it |
 
-## Packaging Standalone Binaries
+> [!WARNING]
+> The Windows and Linux builds currently share the folder name `<game>`, and each build replaces an earlier folder of its name, so a run with both keeps only the Linux build. Package them into different `--out` folders until this is fixed.
 
-EasyWolf provides dedicated Python orchestration tools in the `tools/` directory that wrap platform build toolchains cleanly.
+`--targets` takes `windows`, `linux`, `macos`, `android`, `web` or `all`. `GAME` is the game folder, its `Data/` folder, or a `.zip`, `.7z` or `.rar` archive (unpacked to a temporary folder for the run and removed after). The other options:
 
-### Desktop Standalone Executables (`tools/package_desktop.py`)
+- `--out DIR`: the output folder. Default `EasyWolf-Exports/<game>` on the Desktop, else beside the game.
+- `--template-dir DIR`: read the release files from a folder (no network).
+- `--release-tag TAG`: pin a release.
+- `--android-key PEM`: sign the APK with your own ECDSA P-256 PEM key instead of the automatic creator key.
+- `--arch x86_64|x86|arm64` (`EASYWOLF_PACK_ARCH`, default `x86_64`): picks the Windows and Linux runtimes. Linux has no `x86`.
+- `--compress none|lossless|balanced|lossy`: recompresses the assets of every target in pure Rust, with the profiles described [below](#automated-release-compression-profiles---compress). `lossless` rewrites PNGs smaller without changing a pixel. `balanced` adds a lossless `ffmpeg` audio remux in the desktop builds when `ffmpeg` is on the `PATH`. `lossy` also reduces PNGs outside `MapChip/` and `TileSet/` to 256 colors.
 
-Packages a game into a standalone distribution directory or application bundle containing `wolf-desktop` and the game's data files:
-
-```bash
-# Package a standalone Windows x86_64 folder
-python3 tools/package_desktop.py --platform windows --game path/to/game/ --out-dir dist/
-
-# Package with automated lossless compression (built-in zlib level 9 or oxipng)
-python3 tools/package_desktop.py --platform windows --game path/to/game/ --compress lossless --out-dir dist/
-
-# Package a Linux standalone folder with balanced compression (lossless PNG + Vorbis audio)
-python3 tools/package_desktop.py --platform linux --game path/to/game/ --compress balanced --out-dir dist/
-
-# Package a macOS .app bundle
-python3 tools/package_desktop.py --platform macos --game path/to/game/ --out-dir dist/
-```
-
-Or using `just` recipes directly from the workspace:
-
-```bash
-# Windows x86_64 standalone package
-just package-desktop GAME=path/to/game COMPRESS=lossless
-
-# Linux portable package
-just package-desktop-linux GAME=path/to/game COMPRESS=balanced
-
-# macOS .app bundle
-just package-desktop-macos GAME=path/to/game COMPRESS=lossless
-```
-
-- **Metadata Extraction:** The tool extracts title metadata from `Game.dat` and the game's icon from `Game.exe` via `tools/pe_icon.py`, embedding them into the output binary.
-- **Embedded SoundFont:** `wolf-desktop` statically embeds default SoundFont synthesis data, so no external soundbank files are required.
-
-### Standalone Android APK (`tools/package_apk.py`)
-
-Packages a single game into an installable `.apk`:
-
-```bash
-# Standard APK packaging
-python3 tools/package_apk.py \
-    --data path/to/game/Data \
-    --out-dir dist/
-
-# Packaging with balanced compression (lossless PNG + Vorbis audio)
-python3 tools/package_apk.py \
-    --data path/to/game/Data \
-    --compress balanced \
-    --out-dir dist/
-
-# Or via justfile recipe
-just apk GAME=path/to/game COMPRESS=balanced
-```
-
-Features provided automatically:
-- **Two-Tier Compression:** Media assets (`.png`, `.ogg`, `.mp3`, `.wolf`, `.sf2`) are packaged uncompressed (`ZIP_STORED`) so the Android runtime can `mmap` them directly without RAM/storage overhead. Database tables and event scripts (`.dat`, `.mps`) are `ZIP_DEFLATED` to minimize download size.
-- Programmatic adaptive icon generation from the game's icon or title graphic (`tools/android_icon.py`).
-- SoundFont embedding via `--soundfont /path/to/soundfont.sf2` for instant offline MIDI synthesis.
-- NativeActivity rendering with AAudio and touch-to-gamepad mapping.
-
-To build the engine launcher flavor with full device filesystem access (`MANAGE_EXTERNAL_STORAGE`):
-
-```bash
-python3 tools/package_apk.py --storage --out-dir dist/
-```
-
-### Headless Docker Packaging
-
-To package games in CI/CD without installing Rust or the Android NDK locally, use the official Docker packager image (built by `.github/workflows/docker.yml`):
-
-```bash
-docker run --rm -v "$(pwd):/game" ghcr.io/easywolf/easywolf-pack:latest \
-    --target web \
-    --output dist/
-```
-
-The packager accepts `--target web`, `--target linux`, and `--target android`.
-
----
-
-## Web Streaming Packages (`tools/zip_game.py`)
-
-For browser deployment, EasyWolf streams assets on demand rather than requiring players to download the entire game upfront.
-
-To prepare a game for WebAssembly streaming:
-
-1. **Pack Assets with `tools/zip_game.py`:**
-   ```bash
-   python3 tools/zip_game.py path/to/MyGame/Data dist/web/game.zip
-   ```
-   This generates an uncompressed-central-directory ZIP archive optimized for HTTP Range requests.
-
-2. **Test Locally with `tools/range_server.py`:**
-   ```bash
-   python3 tools/range_server.py --directory dist/web --port 8080
-   ```
-
-3. **Stream via the Web Player:**
-   Open the web player with the `?stream=` parameter:
-   ```text
-   http://localhost:8080/?stream=game.zip
-   ```
+The full reference is in the [desktop guide](packaging_desktop.html#plug-and-play-packaging-wolf-desktop---pack) and the [mobile and web guide](packaging_mobile_web.html). The signing key and offline use are explained in the [Package Your Game](../tutorials/package_your_game.md) tutorial.
 
 ---
 
@@ -266,4 +182,114 @@ oxipng -o 4 --strip all --recursive path/to/game/Data/
    ```bash
    ffmpeg -i input.wav -c:a libvorbis -q:a 7 \
        -metadata LOOPSTART=44100 -metadata LOOPLENGTH=882000 output.ogg
+   ```
+
+---
+
+## Building Packages from a Source Checkout
+
+> [!NOTE]
+> This section is for engine contributors. These tools compile the runtimes from source, so they need the full toolchain of [Building from Source](../tutorials/building_from_source.md): Rust and Python for every target, plus cargo-apk, the Android SDK and NDK and a JDK for Android, and `wasm-bindgen` for the web. To package a game with the released runtimes, use [`wolf-desktop --pack`](#plug-and-play-packaging-wolf-desktop---pack) instead. Each Python tool also accepts `--prebuilt [--template ...]`, which skips its build step and hands the work to `wolf-desktop --pack`.
+
+The Python tools in `tools/` wrap the platform build toolchains.
+
+### Desktop Standalone Executables (`tools/package_desktop.py`)
+
+Packages a game into a standalone distribution directory or application bundle containing `wolf-desktop` and the game's data files:
+
+```bash
+# Package a standalone Windows x86_64 folder
+python3 tools/package_desktop.py --platform windows --game path/to/game/ --out-dir dist/
+
+# Package with automated lossless compression (built-in zlib level 9 or oxipng)
+python3 tools/package_desktop.py --platform windows --game path/to/game/ --compress lossless --out-dir dist/
+
+# Package a Linux standalone folder with balanced compression (lossless PNG + Vorbis audio)
+python3 tools/package_desktop.py --platform linux --game path/to/game/ --compress balanced --out-dir dist/
+
+# Package a macOS .app bundle
+python3 tools/package_desktop.py --platform macos --game path/to/game/ --out-dir dist/
+```
+
+Or using `just` recipes directly from the workspace:
+
+```bash
+# Windows x86_64 standalone package
+just package-desktop GAME=path/to/game COMPRESS=lossless
+
+# Linux portable package
+just package-desktop-linux GAME=path/to/game COMPRESS=balanced
+
+# macOS .app bundle
+just package-desktop-macos GAME=path/to/game COMPRESS=lossless
+```
+
+- **Metadata Extraction:** The tool extracts title metadata from `Game.dat` and the game's icon from `Game.exe` via `tools/pe_icon.py`, embedding them into the output binary.
+- **Embedded SoundFont:** `wolf-desktop` statically embeds default SoundFont synthesis data, so no external soundbank files are required.
+
+### Standalone Android APK (`tools/package_apk.py`)
+
+Packages a single game into an installable `.apk`:
+
+```bash
+# Standard APK packaging
+python3 tools/package_apk.py \
+    --data path/to/game/Data \
+    --out-dir dist/
+
+# Packaging with balanced compression (lossless PNG + Vorbis audio)
+python3 tools/package_apk.py \
+    --data path/to/game/Data \
+    --compress balanced \
+    --out-dir dist/
+
+# Or via justfile recipe
+just apk GAME=path/to/game COMPRESS=balanced
+```
+
+Features provided automatically:
+- **Two-Tier Compression:** Media assets (`.png`, `.ogg`, `.mp3`, `.wolf`, `.sf2`) are packaged uncompressed (`ZIP_STORED`) so the Android runtime can `mmap` them directly without RAM/storage overhead. Database tables and event scripts (`.dat`, `.mps`) are `ZIP_DEFLATED` to minimize download size.
+- Programmatic adaptive icon generation from the game's icon or title graphic (`tools/android_icon.py`).
+- SoundFont embedding via `--soundfont /path/to/soundfont.sf2` for instant offline MIDI synthesis.
+- NativeActivity rendering with AAudio and touch-to-gamepad mapping.
+
+To build the engine launcher flavor with full device filesystem access (`MANAGE_EXTERNAL_STORAGE`):
+
+```bash
+python3 tools/package_apk.py --storage --out-dir dist/
+```
+
+### Headless Docker Packaging
+
+To build from source in CI/CD without installing Rust or the Android NDK locally, use the Docker packager image (built from the repository's `Dockerfile` by `.github/workflows/docker.yml`). It compiles the engine inside the container on its first run, so for most uses `wolf-desktop --pack` is faster:
+
+```bash
+docker run --rm -v "$(pwd):/game" ghcr.io/easywolf/easywolf-pack:latest \
+    --target web \
+    --output dist/
+```
+
+The packager accepts `--target web`, `--target linux`, and `--target android`.
+
+### Web Streaming Packages (`tools/zip_game.py`)
+
+For browser deployment, EasyWolf streams assets on demand rather than requiring players to download the entire game upfront.
+
+`wolf-desktop --pack --targets web` writes this archive for you. To prepare one by hand, for a web client you built yourself:
+
+1. **Pack Assets with `tools/zip_game.py`:**
+   ```bash
+   python3 tools/zip_game.py path/to/MyGame/Data dist/web/game.zip
+   ```
+   This generates an uncompressed-central-directory ZIP archive optimized for HTTP Range requests.
+
+2. **Test Locally with `tools/range_server.py`:**
+   ```bash
+   python3 tools/range_server.py --directory dist/web --port 8080
+   ```
+
+3. **Stream via the Web Player:**
+   Open the web player with the `?stream=` parameter:
+   ```text
+   http://localhost:8080/?stream=game.zip
    ```

@@ -2,6 +2,9 @@
 
 This tutorial guides you step-by-step through setting up your development environment, compiling all workspace crates, and verifying your build with automated quality gates.
 
+> [!TIP]
+> **Only want to package a game?** You don't need any of this. The released desktop app builds Windows, Linux, macOS, Android and Web versions of a game by itself: see [Package Your Game](package_your_game.md).
+
 <details open class="page-toc">
   <summary>📑 Table of Contents</summary>
   <ul>

@@ -167,7 +167,7 @@ Congratulations on launching your first title! Here are the next guides to explo
     <span class="feature-card-icon">📦</span>
     <div class="feature-card-title">Packaging & Distribution</div>
     <div class="feature-card-desc">
-      Learn how to bundle games into standalone Windows packages, portable Linux bundles, Android APKs, and Web PWA packages in the <a href="../guides/packaging_and_compression.html">Game Packaging Guide</a>.
+      Turn a game into standalone Windows, Linux and macOS releases, an Android APK and a Web build with nothing but the desktop app: follow <a href="package_your_game.html">Package Your Game</a>. Options and compression are in the <a href="../guides/packaging_and_compression.html">Game Packaging Guide</a>.
     </div>
   </div>
   <div class="feature-card">

@@ -1,11 +1,11 @@
 # Web PWA & Android Distribution
 
-Learn how to package and distribute an EasyWolf game as an installable Progressive Web App (PWA) with HTTP Range streaming, or as a native Android APK with hardware-accelerated graphics and low-latency audio.
+Learn how to package and distribute an EasyWolf game as an installable Progressive Web App (PWA) with HTTP Range streaming, or as a native Android APK with hardware-accelerated graphics and low-latency audio. Both are made by `wolf-desktop --pack` with nothing else installed.
 
 <details open class="page-toc">
   <summary>📑 Table of Contents</summary>
   <ul>
-    <li><a href="#automated-mobile--web-packaging">Automated Mobile & Web Packaging</a></li>
+    <li><a href="#packaging-an-apk-or-a-web-build">Packaging an APK or a Web Build</a></li>
     <li><a href="#distribution-architecture-by-target">Distribution Architecture by Target</a></li>
     <li><a href="#progressive-web-app-architecture--streaming">Progressive Web App Architecture & Streaming</a></li>
     <li><a href="#android-nativeactivity-runtime-stack">Android NativeActivity Runtime Stack</a></li>
@@ -16,9 +16,35 @@ Learn how to package and distribute an EasyWolf game as an installable Progressi
 
 ---
 
-## Automated Mobile & Web Packaging
+## Packaging an APK or a Web Build
 
-EasyWolf provides dedicated tools and `just` recipes to build portable web packages, native Android APKs, and headless Docker distribution artifacts:
+The simplest way needs only the EasyWolf desktop app on any Windows, Linux or macOS computer. There is no Android SDK, Java, `wasm-bindgen` or Docker to install, and no phone is needed. The step-by-step version is the [Package Your Game](../tutorials/package_your_game.md) tutorial: drop the game on the window, choose **Package for Platforms...**, tick **Android** and/or **Web**, and press **Package**. The same from a terminal:
+
+```bash
+wolf-desktop --pack path/to/MyGame --targets android,web --out ./builds
+wolf-desktop --pack path/to/MyGame --targets android --android-key release.pem   # your own key
+wolf-desktop --pack MyGame.zip --targets android,web --compress lossless         # from an archive, smaller PNGs
+```
+
+**What it does:**
+
+- **Android.** It patches the binary `AndroidManifest.xml` of the released `easywolf-android.apk`: package id `com.easywolf.game.<slug>_<hash6>`, the game's title as label, landscape sensor orientation, no `MANAGE_EXTERNAL_STORAGE`. It swaps the launcher icons, adds the game under `assets/Data/` with 4-byte-aligned stored entries, and signs the APK (APK Signature Scheme v1 + v2, ECDSA P-256). The output is `<game>.apk`.
+- **Web.** It unpacks `easywolf-web.zip`, writes `game.zip` (stored, for HTTP Range streaming) and sets the `easywolf-autoboot` meta tag, so the `<game>-web/` folder boots the game from any static host (itch.io HTML5, GitHub Pages, Netlify).
+
+**Signing.** The APK is signed with an automatic creator key, `<data home>/easywolf/creator-signing.pem`, unless `--android-key` names a PEM key. The data home is `%LOCALAPPDATA%` on Windows and `~/.local/share` elsewhere. The key is made on the first export, and later exports reuse it, so a new version installs over the old one. Android refuses an update signed with a different key, so **back up this file** once you have shared an APK. A key of your own must be ECDSA P-256 in PEM (PKCS#8 or SEC1, optionally with its certificate). RSA keys and `.jks` / `.p12` / `.pfx` keystores are refused.
+
+**Options.**
+
+- `GAME` may be a `.zip`, `.7z` or `.rar` archive of the game. It is unpacked to a temporary folder for the run and removed after.
+- `--compress none|lossless|balanced|lossy` recompresses the PNGs under `assets/Data/` of the APK and in the `game.zip` of the web build. The audio step of `balanced` applies to the desktop builds only, and `lossy` leaves `MapChip/` and `TileSet/` lossless.
+- The Android and Web templates are one file each (`easywolf-android.apk`, `easywolf-web.zip`), so `--arch` (which picks the Windows and Linux runtimes) does not change them.
+- The other flags (`--targets`, `--out`, `--template-dir`, `--release-tag`) and the template cache are described in the [desktop guide](packaging_desktop.html#plug-and-play-packaging-wolf-desktop---pack).
+- The same options are on the **Export / Package...** sheet of the Console Shelf.
+
+### From a Source Checkout
+
+> [!NOTE]
+> For contributors who build the Android and web runtimes themselves. These tools need Rust and Python, plus cargo-apk, the Android SDK and NDK and a JDK for Android, and `wasm-bindgen` for the web (see [Building from Source](../tutorials/building_from_source.md)). `tools/package_apk.py --prebuilt [--template APK_OR_DIR]` skips the build and hands the work to `wolf-desktop --pack`, with no `cargo-apk`, `aapt`, `zipalign` or `apksigner`.
 
 #### Using `just` Recipes
 ```bash
@@ -54,19 +80,6 @@ python3 tools/docker_pack.py --target web --game path/to/MyGame
 python3 tools/docker_pack.py --target android --game path/to/MyGame
 ```
 
-#### Without Any Toolchain (`wolf-desktop --pack`)
-
-`wolf-desktop` can build the Android APK and the Web PWA of a game folder by itself, in pure Rust: it patches the binary `AndroidManifest.xml` of the released `easywolf-android.apk` (package id `com.easywolf.game.<slug>_<hash6>`, the game's title as label, landscape sensor orientation, no `MANAGE_EXTERNAL_STORAGE`), swaps the launcher icons, adds the game under `assets/Data/` with 4-byte-aligned stored entries and signs it (APK Signature Scheme v2, ECDSA P-256). The web build unpacks `easywolf-web.zip`, writes `game.zip` (stored, for HTTP Range streaming) and sets the `easywolf-autoboot` meta tag, so the folder boots the game from any static host (itch.io HTML5, GitHub Pages, Netlify).
-
-```bash
-wolf-desktop --pack path/to/MyGame --targets android,web --out ./builds
-wolf-desktop --pack path/to/MyGame --targets android --android-key release.pem   # your own key
-wolf-desktop --pack MyGame.zip --targets android,web --compress lossless         # from an archive, smaller PNGs
-python3 tools/package_apk.py --prebuilt --data path/to/MyGame/Data               # same, via the Python tool
-```
-
-The APK is signed with an automatic creator key (`<data home>/easywolf/creator-signing.pem`, made on the first export, so repeat exports upgrade cleanly on test devices) unless `--android-key` names a PEM key, which is the one to use for a store release. `GAME` may be a `.zip`, `.7z` or `.rar` archive of the game: it is unpacked to a temporary folder for the run and removed after. `--compress none|lossless|balanced|lossy` recompresses the PNGs under `assets/Data/` of the APK and in the `game.zip` of the web build (the audio step of `balanced` applies to the desktop builds only; `lossy` leaves `MapChip/` and `TileSet/` lossless). The Android and Web templates are one file each (`easywolf-android.apk`, `easywolf-web.zip`), so `--arch` (which picks the Windows and Linux runtimes) does not change them. The other flags (`--targets`, `--out`, `--template-dir`, `--release-tag`) and the template cache are described in the [desktop guide](packaging_desktop.html#plug-and-play-packaging-wolf-desktop---pack); the same options are on the **Export / Package...** sheet of the Console Shelf. `tools/package_apk.py --prebuilt [--template APK_OR_DIR]` repacks the released APK without `cargo-apk`, `aapt`, `zipalign` or `apksigner`.
-
 ---
 
 ## Distribution Architecture by Target
@@ -81,13 +94,15 @@ Select your distribution target below to view its packaging instructions, output
     <button class="tab-btn" data-tab="docker">🐳 Headless Docker</button>
   </div>
   <div class="tab-content active" data-tab="apk-game">
-    <p><strong>Standalone Game APK (<code>just apk</code> · <code>tools/package_apk.py --data</code>):</strong></p>
-    <pre><code class="language-bash"># Package a game into a self-contained APK
+    <p><strong>Standalone Game APK (<code>wolf-desktop --pack</code> · from source: <code>just apk</code>):</strong></p>
+    <pre><code class="language-bash"># Recommended: repack the released APK (no SDK, no phone needed)
+wolf-desktop --pack path/to/MyGame --targets android
+# From a source checkout:
 just apk GAME=path/to/MyGame/Data COMPRESS=balanced
 # Or with custom SoundFont and debug flags:
 python3 tools/package_apk.py --data path/to/MyGame/Data --soundfont path/to/soundfont.sf2 --out-dir dist/android</code></pre>
     <p><strong>APK Structure &amp; Identity:</strong></p>
-    <pre><code class="language-text">dist/android/MyGame.apk
+    <pre><code class="language-text">&lt;out&gt;/MyGame.apk
 ├── lib/arm64-v8a/libmain.so   # Native Rust engine (wolf-android)
 ├── classes.dex                # Android Java activity (SAF file picker, singleTask)
 ├── assets/Data/               # Packaged game data (read via AAssetManager)
@@ -96,10 +111,10 @@ python3 tools/package_apk.py --data path/to/MyGame/Data --soundfont path/to/soun
     <p><strong>Technical Highlights:</strong></p>
     <ul>
       <li><strong>Stable Unique Package ID:</strong> Generates <code>com.easywolf.game.&lt;slug&gt;_&lt;hash&gt;</code> (6 hex digits of SHA-256 of name) so multiple games install cleanly side by side.</li>
-      <li><strong>Adaptive Icons (<code>tools/make_android_icon.py</code>):</strong> Automatically extracts original <code>.ico</code> from <code>Game.exe</code> and scales crisp adaptive icons across <code>mdpi</code> through <code>xxxhdpi</code>.</li>
-      <li><strong>Non-ASCII Japanese Filename Safety:</strong> AAPT rejects non-ASCII paths. The packager safely bypasses AAPT filename validation and injects UTF-8 filenames post-build into the APK zip directory.</li>
+      <li><strong>Game Icon:</strong> Takes the icon of <code>Game.exe</code>. <code>--pack</code> replaces the launcher icons at the sizes the released APK has; from source, <code>tools/make_android_icon.py</code> scales crisp adaptive icons across <code>mdpi</code> through <code>xxxhdpi</code>.</li>
+      <li><strong>Non-ASCII Japanese Filename Safety:</strong> Asset names keep their UTF-8 spelling. <code>--pack</code> writes the zip itself; from source, AAPT rejects non-ASCII paths, so <code>tools/package_apk.py</code> adds those files after the AAPT step.</li>
       <li><strong>Fixed Sensor Landscape:</strong> Configured with <code>android:screenOrientation="sensorLandscape"</code> and <code>singleTask</code> launch mode.</li>
-      <li><strong>Release Signing (Google Play / Sideloading):</strong> Builds generated with <code>just apk</code> are signed with a development debug keystore. For store publishing or trusted distribution:
+      <li><strong>Release Signing:</strong> <code>--pack</code> signs every APK it makes (v1 + v2, ECDSA P-256) with your creator key or <code>--android-key</code>. No <code>zipalign</code> or <code>apksigner</code> step is needed, and new versions install over old ones as long as the same key signs them. APKs from <code>just apk</code> are signed with a development debug keystore. To re-sign one of those for distribution:
         <pre><code class="language-bash"># 1. 4-byte page-align uncompressed assets
 zipalign -v -p 4 dist/android/MyGame.apk dist/android/MyGame-aligned.apk
 # 2. Cryptographically sign with your production release keystore
@@ -122,14 +137,17 @@ python3 tools/package_apk.py --blank --out-dir dist/android</code></pre>
     </ul>
   </div>
   <div class="tab-content" data-tab="pwa">
-    <p><strong>WebAssembly PWA (<code>crates/wolf-web/build.sh</code> · <code>tools/zip_game.py</code>):</strong></p>
-    <pre><code class="language-bash"># 1. Compile WASM player and generate wasm-bindgen bindings
+    <p><strong>WebAssembly PWA (<code>wolf-desktop --pack</code> · from source: <code>crates/wolf-web/build.sh</code>, <code>tools/zip_game.py</code>):</strong></p>
+    <pre><code class="language-bash"># Recommended: repack the released web client into &lt;out&gt;/MyGame-web/
+wolf-desktop --pack path/to/MyGame --targets web
+# From a source checkout:
+# 1. Compile WASM player and generate wasm-bindgen bindings
 ./crates/wolf-web/build.sh path/to/MyGame/Data
 # 2. Package game assets into a streaming HTTP Range ZIP
 python3 tools/zip_game.py path/to/MyGame/Data dist/web/game.zip
 # 3. Test locally with HTTP Range server
 python3 tools/range_server.py --directory dist/web --port 8080</code></pre>
-    <p><strong>PWA Distribution Bundle (<code>dist/web/</code>):</strong></p>
+    <p><strong>PWA Distribution Bundle (<code>&lt;out&gt;/MyGame-web/</code> from <code>--pack</code>, <code>dist/web/</code> from source):</strong></p>
     <pre><code class="language-text">dist/web/
 ├── index.html                 # Shell with OpenGraph, Twitter Card & Schema.org tags
 ├── pkg/
@@ -147,7 +165,7 @@ python3 tools/range_server.py --directory dist/web --port 8080</code></pre>
     </ul>
   </div>
   <div class="tab-content" data-tab="docker">
-    <p><strong>Headless Docker Packaging (<code>tools/docker_pack.py</code>):</strong></p>
+    <p><strong>Headless Docker Packaging (<code>tools/docker_pack.py</code>):</strong> builds from source inside a container, compiling the engine on its first run. For most uses, <code>wolf-desktop --pack</code> (no Docker at all) is faster.</p>
     <pre><code class="language-bash"># Package Web PWA inside isolated container
 python3 tools/docker_pack.py --target web --game path/to/MyGame
 # Package Android APK inside container (Android SDK/NDK included in image)
@@ -156,7 +174,7 @@ python3 tools/docker_pack.py --target android --game path/to/MyGame
 python3 tools/docker_pack.py --target linux --game path/to/MyGame</code></pre>
     <p><strong>Container Highlights:</strong></p>
     <ul>
-      <li><strong>Zero Host Dependencies:</strong> Does not require local installations of Rust, wasm-bindgen, Java JDK, Android SDK, or NDK toolchains.</li>
+      <li><strong>Only Docker on the Host:</strong> Does not require local installations of Rust, wasm-bindgen, Java JDK, Android SDK, or NDK toolchains.</li>
       <li><strong>Clean Host Permissions:</strong> Artifacts written to <code>dist/</code> are automatically chowned back to the host user rather than left with root permissions.</li>
       <li><strong>CI/CD Integration:</strong> Ideal for automated GitHub Actions workflows, GitLab CI, or headless deployment servers.</li>
     </ul>
@@ -250,4 +268,4 @@ EasyWolf packages comply with modern distribution requirements across web server
 | **Android Storage** | **Scoped Storage (SAF)** | Complies with Android 11+ storage mandates; standalone game APKs bundle data in private `assets/`, while launcher builds use the Storage Access Framework. |
 | **PWA Standards** | **Installable Web App** | Includes standard `manifest.webmanifest`, 192px/512px maskable icons, and `sw.js` Service Worker for offline execution. |
 | **Web Server / CDN** | **HTTP 206 Byte Ranges** | Web hosts (GitHub Pages, Cloudflare Pages, S3, Netlify) must send `Accept-Ranges: bytes` headers to support streaming `game.zip`. |
-| **itch.io (HTML5 Game)** | **Zip Bundle Upload** | Compress `dist/web/` into a single `.zip` and upload as an HTML5 game. Note that itch.io static hosting handles HTTP Range requests for `game.zip` inside the sandbox iframe seamlessly. |
+| **itch.io (HTML5 Game)** | **Zip Bundle Upload** | Zip the contents of the web build folder (`<game>-web/` from `--pack`, `dist/web/` from source) and upload it as an HTML5 game. Note that itch.io static hosting handles HTTP Range requests for `game.zip` inside the sandbox iframe seamlessly. |
