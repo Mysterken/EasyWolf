@@ -347,10 +347,13 @@ impl EngineHost {
     /// ([`PointerInput::hover_point`]): over an item of the map the selection snaps to it,
     /// outside the items nothing is pressed, and a click then lands on the item the hover chose.
     ///
-    /// With no map (the screen has no cursor the probe can follow) or a screen with nothing to
-    /// choose ([`ProbeFailure::NothingToChoose`]) the drag presses nothing and gives no haptic
-    /// tick. With [`Self::probe_taps`] off the drag is the stepped swipe of the touch navigation
-    /// ([`Self::touch_navigation`]). Outside a script screen the drag is dropped.
+    /// With no map because the probe failed (the screen has no cursor it can follow, a settings
+    /// screen's values, a list too long to explore) the drag falls back to the stepped swipe of
+    /// the touch navigation, from where the map failed, so the screen can still be steered. On a
+    /// screen with nothing to choose ([`ProbeFailure::NothingToChoose`]) and while the map is
+    /// being built the drag presses nothing and gives no haptic tick. With [`Self::probe_taps`]
+    /// off every drag is the stepped swipe ([`Self::touch_navigation`]). Outside a script screen
+    /// the drag is dropped.
     ///
     /// On a choice window (not a script screen) with the tap assist on, system variable 73 equal
     /// to 0 and no `\!` hold above it, a single finger's drag moves the cursor and never
@@ -423,8 +426,14 @@ impl EngineHost {
                     .ready_for(&self.events)
                     .is_some_and(|map| map.node_at(at).is_some())
             }
+            // No map could be built: the drag is stepped by distance instead.
+            DragMode::Ignored if matches!(self.touch_map, TouchMap::Failed { .. }) => {
+                let swipes = pointer.take_swipes(step);
+                self.assist_swipes(&swipes)
+            }
             // The travel of the finger is no direction key: a screen with nothing to choose, a
-            // map that is still being built or one that could not be built is not stepped.
+            // map that is still being built, or a path that missed on a mapped screen is not
+            // stepped.
             DragMode::Ignored | DragMode::Waiting => {
                 pointer.take_swipes(step);
                 false
@@ -546,7 +555,7 @@ impl EngineHost {
                         DragMode::Ignored
                     }
                     Err(failure) => {
-                        log::debug!("drag: no map ({}); the drag is ignored", failure.reason);
+                        log::debug!("drag: no map ({}); the drag is stepped", failure.reason);
                         self.touch_map = TouchMap::Failed { screen };
                         self.note_failed_probe();
                         DragMode::Ignored

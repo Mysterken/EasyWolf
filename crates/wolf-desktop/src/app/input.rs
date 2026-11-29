@@ -212,7 +212,7 @@ impl DesktopApp {
     /// never leave keys stuck.
     pub(super) fn on_focused(&mut self, focused: bool) {
         if !focused {
-            self.no_clip_held = false;
+            self.no_clip_chord = NoClipChord::default();
             self.fast_forward_held = false;
             self.session.sync_host(&mut self.host, false);
             self.input_map.release_all();
@@ -311,7 +311,8 @@ impl DesktopApp {
         let taken = self.host.hud.handle_click(x, y, size.0, size.1);
         if taken {
             // Slint sees the press on the next sync; serve a Copy or Report chip right away.
-            self.session.sync_host(&mut self.host, self.no_clip_held);
+            self.session
+                .sync_host(&mut self.host, self.no_clip_chord.held());
             self.drain_hud_copy();
             if let Some(presenter) = &self.presenter {
                 presenter.window().request_redraw();

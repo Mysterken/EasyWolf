@@ -623,7 +623,7 @@ fn the_host_follows_the_tap_switches_and_no_clip() {
     session.sync_host(&mut host, false);
     assert!(!host.tap_to_walk && !host.tap_interact && host.tap_assist);
 
-    // No-clip counts only with the developer options unlocked, and a held key adds to it.
+    // No-clip, saved or held, counts only with the developer options unlocked.
     session.replace_settings(PlayerSettings {
         no_clip: true,
         ..PlayerSettings::default()
@@ -631,7 +631,17 @@ fn the_host_follows_the_tap_switches_and_no_clip() {
     session.sync_host(&mut host, false);
     assert!(!host.events.world.no_clip, "locked");
     session.sync_host(&mut host, true);
-    assert!(host.events.world.no_clip, "the held key");
+    assert!(!host.events.world.no_clip, "locked: the held chord too");
+    session.replace_settings(PlayerSettings {
+        developer_options: true,
+        ..PlayerSettings::default()
+    });
+    session.sync_host(&mut host, false);
+    assert!(!host.events.world.no_clip, "unlocked, switched off");
+    session.sync_host(&mut host, true);
+    assert!(host.events.world.no_clip, "the held chord");
+    session.sync_host(&mut host, false);
+    assert!(!host.events.world.no_clip, "let go");
     session.replace_settings(PlayerSettings {
         no_clip: true,
         developer_options: true,

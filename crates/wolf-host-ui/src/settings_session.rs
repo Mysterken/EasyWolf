@@ -859,8 +859,9 @@ impl SettingsSession {
     }
 
     /// Applies the settings the host owns, once after each edit and once at the start: the
-    /// volumes, the tap switches and the no-clip cheat. `held_no_clip` is a held debug key that
-    /// has no-clip on besides.
+    /// volumes, the tap switches and the no-clip cheat. `held_no_clip` is the held debug chord
+    /// that has no-clip on besides; like the saved switch, it counts only while the developer
+    /// options are unlocked.
     pub fn sync_host(&mut self, host: &mut EngineHost, held_no_clip: bool) {
         self.serve_hud(host);
         if self.applied != Some(self.revision) {
@@ -891,7 +892,8 @@ impl SettingsSession {
         if self.applied == Some(self.revision) {
             self.pull_system_variables(host);
         }
-        host.events.world.no_clip = self.no_clip() || held_no_clip;
+        host.events.world.no_clip =
+            self.no_clip() || (self.settings.developer_options && held_no_clip);
         // The report's recent trace: kept only while the developer options are unlocked.
         host.set_trace_ring_enabled(self.settings.developer_options);
         host.set_developer_recording_enabled(self.settings.developer_options);

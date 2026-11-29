@@ -96,9 +96,8 @@ use crate::audio::WebAudio;
 use crate::clock::TickClock;
 use crate::folder::{LocalStorage, SaveStore, WebFolder};
 use crate::input::{
-    KeyMap, button_bit, composition_end_edit, either, entry_key, gamepad_settings_nav,
-    gamepad_snapshot, hud_key, input_event_edit, is_fast_forward_key, is_no_clip_key,
-    mapped_point_extended,
+    KeyMap, NoClipChord, button_bit, composition_end_edit, either, entry_key, gamepad_settings_nav,
+    gamepad_snapshot, hud_key, input_event_edit, is_fast_forward_key, mapped_point_extended,
 };
 use crate::listeners::Listeners;
 use crate::overlay::OverlayCanvas;

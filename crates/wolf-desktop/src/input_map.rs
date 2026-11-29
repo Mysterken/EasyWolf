@@ -107,9 +107,31 @@ pub fn debug_tool_key(code: KeyCode, shift: bool) -> Option<DebugToolKey> {
     }
 }
 
-/// Whether `code` is a Ctrl key, which held walks through walls (no-clip).
-pub fn is_no_clip_key(code: KeyCode) -> bool {
-    matches!(code, KeyCode::ControlLeft | KeyCode::ControlRight)
+/// The developer no-clip chord, `Alt+Ctrl`, which held walks through walls. A bare Ctrl is the
+/// game's own key (many games skip messages with it) and never counts. Only the left Alt does:
+/// the right one is `AltGr` on many layouts, which Windows reports together with a left Ctrl.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct NoClipChord {
+    ctrl_held: bool,
+    alt_held: bool,
+}
+
+impl NoClipChord {
+    /// Records `code` going down or up. True when it is a key of the chord; the game still sees
+    /// it.
+    pub fn key(&mut self, code: KeyCode, pressed: bool) -> bool {
+        match code {
+            KeyCode::ControlLeft | KeyCode::ControlRight => self.ctrl_held = pressed,
+            KeyCode::AltLeft => self.alt_held = pressed,
+            _ => return false,
+        }
+        true
+    }
+
+    /// Both keys of the chord are held.
+    pub fn held(self) -> bool {
+        self.ctrl_held && self.alt_held
+    }
 }
 
 /// Tracks held keys by physical position, so the layout (QWERTY, AZERTY, ...)
@@ -226,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn hud_keys_and_the_no_clip_key() {
+    fn hud_keys_and_the_developer_keys() {
         assert_eq!(hud_key(KeyCode::F1), Some(HudKey::Engine));
         assert_eq!(hud_key(KeyCode::F3), Some(HudKey::Engine));
         assert_eq!(hud_key(KeyCode::F7), Some(HudKey::Pictures));
@@ -246,9 +268,6 @@ mod tests {
         assert_eq!(hud_key(KeyCode::ArrowDown), Some(HudKey::ScrollDown));
         assert_eq!(hud_key(KeyCode::Tab), Some(HudKey::TabNext));
         assert_eq!(hud_key(KeyCode::KeyZ), None);
-        assert!(is_no_clip_key(KeyCode::ControlLeft));
-        assert!(is_no_clip_key(KeyCode::ControlRight));
-        assert!(!is_no_clip_key(KeyCode::ShiftLeft));
         assert!(is_fast_forward_key(KeyCode::F5));
         assert!(is_debug_pause_key(KeyCode::F6));
         assert!(!is_debug_pause_key(KeyCode::F5));
@@ -412,6 +431,24 @@ mod tests {
     }
 
     #[test]
+    fn no_clip_takes_alt_and_ctrl_together_and_never_a_bare_ctrl() {
+        for ctrl in [KeyCode::ControlLeft, KeyCode::ControlRight] {
+            let mut chord = NoClipChord::default();
+            assert!(chord.key(ctrl, true));
+            assert!(!chord.held(), "a bare {ctrl:?} is the game's");
+            assert!(chord.key(KeyCode::AltLeft, true));
+            assert!(chord.held(), "Alt+{ctrl:?}");
+            chord.key(ctrl, false);
+            assert!(!chord.held(), "Alt alone");
+        }
+        let mut chord = NoClipChord::default();
+        chord.key(KeyCode::ControlLeft, true);
+        assert!(!chord.key(KeyCode::AltRight, true), "AltGr");
+        assert!(!chord.key(KeyCode::ShiftLeft, true));
+        assert!(!chord.held());
+    }
+
+    #[test]
     fn every_key_is_held_by_its_directinput_code() {
         // winit's `Debug` names are the DOM codes `dik_code` reads.
         let mut map = InputMap::new();
@@ -420,6 +457,8 @@ mod tests {
             (KeyCode::KeyZ, 0x2C),
             (KeyCode::F1, 0x3B),
             (KeyCode::ControlLeft, 0x1D),
+            (KeyCode::ControlRight, 0x9D),
+            (KeyCode::AltLeft, 0x38),
             (KeyCode::ArrowUp, 0xC8),
             (KeyCode::Numpad5, 0x4C),
             (KeyCode::SuperLeft, 0xDB),

@@ -476,7 +476,7 @@ impl WebGame {
             modal_pad: None,
             panel_pointers: HashMap::new(),
             overlay_dirty: true,
-            no_clip_held: false,
+            no_clip_chord: NoClipChord::default(),
             fast_forward_held: false,
             pad_look: None,
             title: loaded_title.clone(),

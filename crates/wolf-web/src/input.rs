@@ -371,10 +371,31 @@ pub fn hud_key(code: &str) -> Option<HudKey> {
     })
 }
 
-/// Whether the key at DOM `code` is a Ctrl key, which held walks through
-/// walls (no-clip).
-pub fn is_no_clip_key(code: &str) -> bool {
-    matches!(code, "ControlLeft" | "ControlRight")
+/// The developer no-clip chord, `Alt+Ctrl`, which held walks through walls. A bare Ctrl is the
+/// game's own key (many games skip messages with it) and never counts. Only the left Alt does:
+/// the right one is `AltGr` on many layouts, which Windows reports together with a left Ctrl.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct NoClipChord {
+    ctrl_held: bool,
+    alt_held: bool,
+}
+
+impl NoClipChord {
+    /// Records the key at DOM `code` going down or up. True when it is a key of the chord; the
+    /// game still sees it.
+    pub fn key(&mut self, code: &str, pressed: bool) -> bool {
+        match code {
+            "ControlLeft" | "ControlRight" => self.ctrl_held = pressed,
+            "AltLeft" => self.alt_held = pressed,
+            _ => return false,
+        }
+        true
+    }
+
+    /// Both keys of the chord are held.
+    pub fn held(self) -> bool {
+        self.ctrl_held && self.alt_held
+    }
 }
 
 /// Whether the key at DOM `code` is a developer fast-forward key (`F5` or the backquote),
@@ -462,7 +483,7 @@ mod tests {
     }
 
     #[test]
-    fn hud_keys_and_the_no_clip_key() {
+    fn hud_keys_and_the_developer_keys() {
         assert_eq!(hud_key("F1"), Some(HudKey::Engine));
         assert_eq!(hud_key("F3"), Some(HudKey::Pictures));
         assert_eq!(hud_key("F4"), Some(HudKey::Variables));
@@ -474,10 +495,36 @@ mod tests {
         assert_eq!(hud_key("ArrowDown"), Some(HudKey::ScrollDown));
         assert_eq!(hud_key("Tab"), Some(HudKey::TabNext));
         assert_eq!(hud_key("KeyZ"), None);
-        assert!(is_no_clip_key("ControlLeft") && is_no_clip_key("ControlRight"));
-        assert!(!is_no_clip_key("ShiftLeft"));
         assert!(is_fast_forward_key("F5") && is_fast_forward_key("Backquote"));
         assert!(!is_fast_forward_key("F4"));
+    }
+
+    #[test]
+    fn no_clip_takes_alt_and_ctrl_together_and_never_a_bare_ctrl() {
+        for ctrl in ["ControlLeft", "ControlRight"] {
+            let mut chord = NoClipChord::default();
+            assert!(chord.key(ctrl, true));
+            assert!(!chord.held(), "a bare {ctrl} is the game's");
+            assert!(chord.key("AltLeft", true));
+            assert!(chord.held(), "Alt+{ctrl}");
+            chord.key(ctrl, false);
+            assert!(!chord.held(), "Alt alone");
+        }
+        let mut chord = NoClipChord::default();
+        chord.key("ControlLeft", true);
+        assert!(!chord.key("AltRight", true), "AltGr");
+        assert!(!chord.key("ShiftLeft", true));
+        assert!(!chord.held());
+    }
+
+    #[test]
+    fn a_ctrl_key_still_reaches_the_game() {
+        let mut map = KeyMap::new();
+        for (code, dik) in [("ControlLeft", 0x1D), ("ControlRight", 0x9D)] {
+            map.handle(code, true);
+            assert!(map.snapshot().keys.is_held(dik), "{code}");
+            map.handle(code, false);
+        }
     }
 
     #[test]

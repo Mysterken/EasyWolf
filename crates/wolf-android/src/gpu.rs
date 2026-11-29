@@ -40,7 +40,9 @@ use std::thread::{self, Thread};
 
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
-use wolf_host::{FilterMode, LayerRect, OverlayLayer, PortraitPosition, ScaleMode, VsyncMode};
+use wolf_host::{
+    FilterMode, LayerRect, LayerUpload, OverlayLayer, PortraitPosition, ScaleMode, VsyncMode,
+};
 use wolf_render::FrameBuffer;
 use wolf_render::gpu::GpuRenderer;
 
@@ -751,14 +753,16 @@ fn patches_to_redraw(shown: Option<&HudState>, now: &HudState) -> [bool; 2] {
 }
 
 /// The overlay layer on the GPU: the window-sized RGBA layer of [`OverlayLayer`] in a texture of
-/// its own, kept up to date by uploading only the rectangles that changed, and blended over the
-/// frame and the gamepad by one quad.
+/// its own, kept up to date by uploading only the rectangles that changed (nothing while the layer
+/// stands still), and blended over the frame and the gamepad by one quad while it draws anything.
 struct LayerOverlay {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
     /// The texture, its bind group and the screen size it was made for.
     texture: Option<(wgpu::Texture, wgpu::BindGroup, (u32, u32))>,
+    /// The layer revision the texture holds; `None` while it holds nothing.
+    uploaded_revision: Option<u64>,
     visible: bool,
     scratch: Vec<u8>,
 }
@@ -779,14 +783,15 @@ impl LayerOverlay {
             layout,
             uniforms: uniform_buffer(device, "layer uniforms", size_of::<HudUniforms>()),
             texture: None,
+            uploaded_revision: None,
             visible: false,
             scratch: Vec::new(),
         }
     }
 
     /// Makes the texture show `layer` on a `screen` sized screen: whole when the texture is new,
-    /// else the rectangles the layer says changed. A missing layer, or one made for another size,
-    /// shows nothing.
+    /// else what changed since the last upload, and nothing when that is nothing. A missing layer,
+    /// one made for another size and one that draws nothing show nothing, and upload nothing.
     fn update(
         &mut self,
         device: &wgpu::Device,
@@ -794,9 +799,9 @@ impl LayerOverlay {
         layer: Option<&OverlayLayer>,
         screen: (u32, u32),
     ) {
-        let Some(layer) =
-            layer.filter(|layer| layer.size() == screen && screen.0 > 0 && screen.1 > 0)
-        else {
+        let Some(layer) = layer.filter(|layer| {
+            layer.size() == screen && screen.0 > 0 && screen.1 > 0 && !layer.drawn().is_empty()
+        }) else {
             self.visible = false;
             return;
         };
@@ -815,6 +820,7 @@ impl LayerOverlay {
                 &texture,
             );
             self.texture = Some((texture, bind_group, screen));
+            self.uploaded_revision = None;
             #[allow(clippy::cast_precision_loss)]
             let data = HudUniforms {
                 rect: [0.0, 0.0, screen.0 as f32, screen.1 as f32],
@@ -832,11 +838,16 @@ impl LayerOverlay {
             width: screen.0,
             height: screen.1,
         }];
-        let rects: &[LayerRect] = if fresh { &whole } else { layer.dirty() };
+        let rects: &[LayerRect] = match layer.upload_since(self.uploaded_revision) {
+            LayerUpload::Current => &[],
+            LayerUpload::Changed(rects) => rects,
+            LayerUpload::Whole => &whole,
+        };
         for rect in rects {
             let bytes = layer.rect_bytes(*rect, &mut self.scratch);
             write_region(queue, texture, *rect, bytes);
         }
+        self.uploaded_revision = Some(layer.revision());
     }
 }
 

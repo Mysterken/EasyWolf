@@ -369,14 +369,14 @@ impl Runner {
         }
     }
 
-    /// Applies the developer keys: Ctrl held is no-clip (the game sees the
-    /// key too, so this is never true for it), and the HUD's keys open,
+    /// Applies the developer keys: `Alt+Ctrl` held is no-clip (the game sees
+    /// both keys too, so this is never true for them), and the HUD's keys open,
     /// close and page the overlay. True when the HUD took the key, so the
     /// game must not see it.
     pub(in super::super) fn hud_input(&mut self, code: &str, pressed: bool, repeat: bool) -> bool {
-        if is_no_clip_key(code) {
-            self.no_clip_held = pressed;
-            self.session.sync_host(&mut self.host, pressed);
+        if self.no_clip_chord.key(code, pressed) {
+            self.session
+                .sync_host(&mut self.host, self.no_clip_chord.held());
             return false;
         }
         if is_fast_forward_key(code) {

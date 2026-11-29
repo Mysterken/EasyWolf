@@ -1,5 +1,6 @@
 //! The keys of a hardware keyboard or gamepad (a controller that Android reports as keys)
-//! while a game runs: the arrows or D-pad, the confirm, cancel and sub keys, and Ctrl (no-clip).
+//! while a game runs: the arrows or D-pad, the confirm, cancel and sub keys, Ctrl, and the
+//! developer's `Alt+Ctrl` (no-clip).
 //! They join the on-screen gamepad's input for the game ([`HardwareKeys::snapshot`]), so a
 //! controller plays the game without a touch.
 //!
@@ -9,7 +10,8 @@
 //! | `Enter`, `Space`, `Z`       | `action` (pad button 1)         |
 //! | `Escape`, `X`               | `cancel` (pad button 2)         |
 //! | `Shift`, `C`                | `sub` (pad button 3)            |
-//! | `Ctrl`                      | no-clip while held              |
+//! | `Ctrl`                      | the game's keyboard reads only (a skip key in many games) |
+//! | `Alt+Ctrl`                  | developer no-clip while held    |
 //! | `F5`, `` ` `` (`KEYCODE_F5`, `KEYCODE_GRAVE`) | developer fast-forward while held |
 //! | pad A (`KEYCODE_BUTTON_A`, 96) | `action` (`cancel` with the layout swapped) |
 //! | pad B (`KEYCODE_BUTTON_B`, 97) | `cancel` (`action` with the layout swapped) |
@@ -82,6 +84,7 @@ enum Held {
     Shift,
     C,
     Control,
+    Alt,
     F5,
     Backquote,
     PadA,
@@ -101,7 +104,7 @@ enum Held {
 }
 
 impl Held {
-    const ALL: [Self; 28] = [
+    const ALL: [Self; 29] = [
         Self::Up,
         Self::Down,
         Self::Left,
@@ -114,6 +117,7 @@ impl Held {
         Self::Shift,
         Self::C,
         Self::Control,
+        Self::Alt,
         Self::F5,
         Self::Backquote,
         Self::PadA,
@@ -144,6 +148,8 @@ impl Held {
             Key::Named(NamedKey::Escape) => Some(Self::Escape),
             Key::Named(NamedKey::Shift) => Some(Self::Shift),
             Key::Named(NamedKey::Control) => Some(Self::Control),
+            // `AltGr` is a key of its own (`NamedKey::AltGraph`), so it never makes the chord.
+            Key::Named(NamedKey::Alt) => Some(Self::Alt),
             Key::Named(NamedKey::F5) => Some(Self::F5),
             Key::Unidentified(NativeKey::Android(code)) => match *code {
                 pad::DPAD_UP => Some(Self::Up),
@@ -191,6 +197,7 @@ impl Held {
             Self::Shift => "ShiftLeft",
             Self::C => "KeyC",
             Self::Control => "ControlLeft",
+            Self::Alt => "AltLeft",
             Self::F5 => "F5",
             Self::Backquote => "Backquote",
             Self::PadStart => "Escape",
@@ -290,9 +297,10 @@ impl HardwareKeys {
         self.held != 0
     }
 
-    /// Ctrl is held: the hero walks through walls.
+    /// The developer no-clip chord, `Alt+Ctrl`, is held: the hero walks through walls. A bare
+    /// Ctrl is the game's own key and never counts.
     pub fn no_clip(&self) -> bool {
-        self.is(Held::Control)
+        self.is(Held::Control) && self.is(Held::Alt)
     }
 
     /// A fast-forward key (`F5`, the backquote or the controller's R1) is held.
@@ -574,13 +582,21 @@ mod tests {
     }
 
     #[test]
-    fn control_is_no_clip_and_the_game_still_sees_it() {
+    fn no_clip_takes_alt_and_ctrl_and_the_game_still_sees_a_bare_ctrl() {
         let mut keys = HardwareKeys::default();
         assert!(!keys.no_clip());
-        press(&mut keys, &named(NamedKey::Control));
+        assert!(press(&mut keys, &named(NamedKey::Control)));
+        assert!(!keys.no_clip(), "a bare Ctrl is the game's");
+        let ctrl = dik_code("ControlLeft").unwrap();
+        assert!(keys.snapshot().keys.is_held(ctrl));
+        assert!(!press(&mut keys, &named(NamedKey::AltGraph)));
+        assert!(!keys.no_clip(), "AltGr");
+        assert!(press(&mut keys, &named(NamedKey::Alt)));
         assert!(keys.no_clip());
+        assert!(keys.snapshot().keys.is_held(ctrl), "still the game's");
         release(&mut keys, &named(NamedKey::Control));
-        assert!(!keys.no_clip());
+        assert!(!keys.no_clip(), "Alt alone");
+        assert!(!keys.snapshot().keys.is_held(ctrl));
     }
 
     #[test]
@@ -748,6 +764,7 @@ mod tests {
         assert_eq!(keys, HardwareKeys::default());
         press(&mut keys, &named(NamedKey::ArrowLeft));
         press(&mut keys, &named(NamedKey::Control));
+        press(&mut keys, &named(NamedKey::Alt));
         keys.release_all();
         assert_eq!(keys.snapshot(), InputSnapshot::default());
         assert!(!keys.no_clip());

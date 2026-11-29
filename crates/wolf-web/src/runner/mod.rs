@@ -55,8 +55,8 @@ pub(super) struct Runner {
     pub(super) panel_pointers: HashMap<u64, (i32, i32)>,
     /// The overlay changed and has to be drawn again, ticks or not.
     pub(super) overlay_dirty: bool,
-    /// A Ctrl key is held: no-clip besides the developer setting.
-    pub(super) no_clip_held: bool,
+    /// The no-clip chord (`Alt+Ctrl`): while held, no-clip besides the developer setting.
+    pub(super) no_clip_chord: NoClipChord,
     /// A developer fast-forward key (`F5`, backquote) is held.
     pub(super) fast_forward_held: bool,
     /// The gamepad as the page was last dressed.
@@ -225,7 +225,8 @@ impl Runner {
     /// Puts the player's settings to work: what the host owns (volumes, tap switches, no-clip),
     /// then the gamepad's look on the page.
     pub(super) fn apply_settings(&mut self) {
-        self.session.sync_host(&mut self.host, self.no_clip_held);
+        self.session
+            .sync_host(&mut self.host, self.no_clip_chord.held());
         // The developer panel's Copy, Report and Bundle chips; the browser saves no bundle, so
         // Bundle copies the report.
         if let Some(clip) = self.session.take_hud_copy() {
@@ -341,7 +342,7 @@ impl Runner {
     /// keys stuck.
     pub(super) fn focus(&mut self, focused: bool) {
         if !focused {
-            self.no_clip_held = false;
+            self.no_clip_chord = NoClipChord::default();
             self.fast_forward_held = false;
             self.session.sync_host(&mut self.host, false);
             self.modal_pointers.clear();
