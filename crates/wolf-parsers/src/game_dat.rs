@@ -340,6 +340,31 @@ mod tests {
     }
 
     #[test]
+    fn the_synthetic_builders_parse_back_to_what_they_were_given() {
+        // Other crates' tests build their Game.dat with these; each must read back.
+        let game = WolfGameDat::from_bytes(&game_dat_with_titles("My Game", " Plus")).unwrap();
+        assert!(game.is_utf8);
+        assert_eq!(game.title.as_str(), "My Game");
+        assert_eq!(
+            game.title_plus.as_ref().map(WolfString::as_str),
+            Some(" Plus")
+        );
+        assert_eq!((game.tile_size, game.fps), (16, 60));
+        assert_eq!(game.footer_byte, GAME_DAT_FOOTER_BYTE);
+        for (settings_len, utf8, footer) in [
+            (5, false, GAME_DAT_MIN_FOOTER_BYTE),
+            (12, true, GAME_DAT_FOOTER_BYTE),
+        ] {
+            let game = WolfGameDat::from_bytes(&game_dat_with_era(settings_len, utf8, footer))
+                .unwrap_or_else(|e| panic!("{settings_len} settings bytes: {e}"));
+            assert_eq!(game.settings_bytes.len(), settings_len);
+            assert_eq!(game.is_utf8, utf8);
+            assert_eq!(game.footer_byte, footer);
+            assert_eq!(game.title.as_str(), "Era");
+        }
+    }
+
+    #[test]
     fn parses_minimal_game_dat() {
         let game = WolfGameDat::from_bytes(&minimal_game_dat()).unwrap();
         assert!(game.is_utf8);

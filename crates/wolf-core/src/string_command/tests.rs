@@ -746,3 +746,38 @@ fn map_event_graphics_are_a_sheet_a_tile_or_not_found() {
     assert_eq!(ask("<<GET_MAPEV_FILENAME>>3"), "");
     assert_eq!(ask("<<GET_MAPEV_FILENAME>>9"), "<<NotFound>>");
 }
+
+/// A host that implements none of the trait's methods.
+struct SilentHost;
+
+impl StringHost for SilentHost {}
+
+#[test]
+fn a_host_that_implements_nothing_answers_like_no_host() {
+    let speech = SpeechRequest {
+        text: "hello",
+        voice: None,
+        speed: None,
+        volume: None,
+        absolute: false,
+    };
+    for services in [
+        StringServices::default(),
+        StringServices::new(Rc::new(SilentHost)),
+    ] {
+        assert_eq!(services.read_file("a.txt"), None);
+        assert!(!services.write_file("a.txt", b"x"));
+        assert_eq!(services.list_folder("Data"), None);
+        assert!(!services.speak(&speech));
+        assert_eq!(services.game_title(), None);
+        assert_eq!(services.sound_duration_ms("Data/BGM/a.ogg"), None);
+    }
+    assert_eq!(
+        format!("{:?}", StringServices::default()),
+        "StringServices(none)"
+    );
+    assert_eq!(
+        format!("{:?}", StringServices::new(Rc::new(SilentHost))),
+        "StringServices(installed)"
+    );
+}

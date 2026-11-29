@@ -182,4 +182,35 @@ mod tests {
             }
         });
     }
+
+    /// A source on storage: it keeps nothing in memory, so it takes the default report.
+    struct Storage;
+
+    impl ByteSource for Storage {
+        fn len(&self) -> u64 {
+            4
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            buf.fill(u8::try_from(offset).unwrap_or(0));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn boxed_and_shared_sources_answer_as_their_source() {
+        let data: Vec<u8> = Vec::with_capacity(16);
+        let resident = data.resident_bytes();
+        let boxed: Box<dyn ByteSource> = Box::new(data);
+        assert_eq!((boxed.len(), boxed.resident_bytes()), (0, resident));
+        let shared: Arc<dyn ByteSource> = Arc::new(Storage);
+        assert_eq!((shared.len(), shared.resident_bytes()), (4, 0));
+        let by_ref = &Storage;
+        assert_eq!((by_ref.len(), by_ref.resident_bytes()), (4, 0));
+        let mut buf = [0u8; 2];
+        Box::new(Storage).read_at(3, &mut buf).unwrap();
+        assert_eq!(buf, [3, 3]);
+        by_ref.read_at(1, &mut buf).unwrap();
+        assert_eq!(buf, [1, 1]);
+    }
 }

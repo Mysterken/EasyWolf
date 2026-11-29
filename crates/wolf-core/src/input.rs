@@ -1516,12 +1516,121 @@ mod tests {
         assert_eq!(dik_name(0x00), "");
     }
 
+    /// Every DOM `KeyboardEvent.code` [`dik_code`] maps.
+    fn every_dom_code() -> Vec<String> {
+        let mut doms: Vec<String> = Vec::new();
+        doms.extend((b'A'..=b'Z').map(|c| format!("Key{}", char::from(c))));
+        doms.extend((0..=9).map(|n| format!("Digit{n}")));
+        doms.extend((0..=9).map(|n| format!("Numpad{n}")));
+        doms.extend((1..=15).map(|n| format!("F{n}")));
+        doms.extend(
+            [
+                "Escape",
+                "Minus",
+                "Equal",
+                "Backspace",
+                "Tab",
+                "BracketLeft",
+                "BracketRight",
+                "Enter",
+                "ControlLeft",
+                "Semicolon",
+                "Quote",
+                "Backquote",
+                "ShiftLeft",
+                "Backslash",
+                "Comma",
+                "Period",
+                "Slash",
+                "ShiftRight",
+                "NumpadMultiply",
+                "AltLeft",
+                "Space",
+                "CapsLock",
+                "NumLock",
+                "ScrollLock",
+                "NumpadSubtract",
+                "NumpadAdd",
+                "NumpadDecimal",
+                "IntlBackslash",
+                "KanaMode",
+                "IntlRo",
+                "Convert",
+                "NonConvert",
+                "IntlYen",
+                "NumpadEqual",
+                "NumpadEnter",
+                "ControlRight",
+                "NumpadDivide",
+                "PrintScreen",
+                "AltRight",
+                "Pause",
+                "Home",
+                "ArrowUp",
+                "PageUp",
+                "ArrowLeft",
+                "ArrowRight",
+                "End",
+                "ArrowDown",
+                "PageDown",
+                "Insert",
+                "Delete",
+                "MetaLeft",
+                "SuperLeft",
+                "MetaRight",
+                "SuperRight",
+                "ContextMenu",
+            ]
+            .map(str::to_owned),
+        );
+        doms
+    }
+
     #[test]
     fn every_named_dik_name_matches_a_dom_code_of_dik_code() {
-        // `dik_name` and `dik_code` agree on the letters.
-        for (dom, name) in [("KeyA", "A"), ("KeyZ", "Z"), ("KeyM", "M"), ("Digit5", "5")] {
-            let code = dik_code(dom).expect("a mapped key");
-            assert_eq!(dik_name(code), name, "{dom}");
+        // The two tables agree both ways: each mapped DOM key has a name, and each named
+        // DirectInput code is reachable from some DOM key.
+        let mut mapped = std::collections::BTreeSet::new();
+        for dom in every_dom_code() {
+            let code = dik_code(&dom).unwrap_or_else(|| panic!("{dom} is mapped"));
+            assert_ne!(dik_name(code), "", "{dom} -> {code:#04x} has no name");
+            mapped.insert(code);
         }
+        let named: std::collections::BTreeSet<u8> = (0..=u8::MAX)
+            .filter(|&code| !dik_name(code).is_empty())
+            .collect();
+        assert_eq!(mapped, named);
+        // Spot checks against `dinput.h`.
+        for (dom, dik, name) in [
+            ("KeyA", 0x1E, "A"),
+            ("KeyZ", 0x2C, "Z"),
+            ("Digit5", 0x06, "5"),
+            ("Numpad0", 0x52, "Num0"),
+            ("F11", 0x57, "F11"),
+            ("F15", 0x66, "F15"),
+            ("ArrowLeft", 0xCB, "Left"),
+            ("PageDown", 0xD1, "PgDn"),
+            ("MetaRight", 0xDC, "RWin"),
+            ("IntlYen", 0x7D, "Yen"),
+        ] {
+            assert_eq!(dik_code(dom), Some(dik), "{dom}");
+            assert_eq!(dik_name(dik), name, "{dom}");
+        }
+    }
+
+    #[test]
+    fn a_keyboard_mask_releases_keys_and_round_trips_its_words() {
+        let mut keys = KeyboardKeys::NONE;
+        keys.set(0x1E, true);
+        keys.set(0xD0, true);
+        let copy = KeyboardKeys::from_words(keys.words());
+        assert_eq!(copy, keys);
+        assert_eq!(copy.iter().collect::<Vec<_>>(), [0x1E, 0xD0]);
+        keys.set(0x1E, false);
+        assert!(!keys.is_held(0x1E));
+        assert!(keys.is_held(0xD0));
+        // Releasing a key that is not held changes nothing.
+        keys.set(0x1E, false);
+        assert_eq!(keys.iter().collect::<Vec<_>>(), [0xD0]);
     }
 }
