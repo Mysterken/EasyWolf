@@ -29,6 +29,9 @@ impl EngineHost {
     ///   press then, so any tap releases the hold;
     /// - a two-finger tap is a Cancel press.
     ///
+    /// A tap in the margins around the game ([`Tap::Margin`]) only ever advances a message
+    /// (`Self::advance_message_tap`).
+    ///
     /// With no message and no choice window shown, the tap is the mouse's
     /// alone (it may walk the hero, see [`Self::tap_to_walk`]). A Confirm
     /// tap starts no walk: the message keeps the events busy, and the walk
@@ -42,6 +45,9 @@ impl EngineHost {
         }
         if self.text_entry.is_some() {
             return false;
+        }
+        if tap == Tap::Margin {
+            return self.advance_message_tap();
         }
         // The presses of a probe found are being made: a tap adds nothing, a
         // two-finger tap cancels them and goes back.
@@ -59,6 +65,7 @@ impl EngineHost {
             match tap {
                 Tap::One(at) => self.tap_script_screen(at),
                 Tap::Two => self.assist_pulse.1 = true,
+                Tap::Margin => return false,
             }
             return true;
         }
@@ -68,8 +75,24 @@ impl EngineHost {
         match tap {
             Tap::Two => self.assist_pulse.1 = true,
             Tap::One(at) => return self.confirm_tap(at),
+            Tap::Margin => return false,
         }
         true
+    }
+
+    /// A tap in the margins, which reads the text with no finger over it: with the tap assist on
+    /// and variable 73 at 0, one Confirm while a message is shown and no choice waits for an
+    /// answer (a `\!` hold above the choices is released). It names no pixel of the game, so it
+    /// never picks a choice, works a script screen or walks the hero.
+    fn advance_message_tap(&mut self) -> bool {
+        let advances = self.tap_assist
+            && self.system_var(SYSTEM_ALLOW_MOUSE_ON_WINDOWS) == 0
+            && self.events.shown_message().is_some()
+            && (self.events.shown_choices().is_none() || self.message_awaits_confirm());
+        if advances {
+            self.assist_pulse.0 = true;
+        }
+        advances
     }
 
     /// A one-finger tap on a window: on a choice row it puts the cursor there (any tap while

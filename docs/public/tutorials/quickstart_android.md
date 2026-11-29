@@ -75,8 +75,11 @@ The entire game canvas acts as an interactive touch surface with intuitive gestu
 | :--- | :--- | :--- |
 | **Single Finger Tap** | Confirm / Select / Click | Advances text dialogs and answers the choice row under your finger (anywhere across the choice window when the game's windows ignore the mouse). On a menu the game draws itself, tapping an item moves the cursor to it and tapping it again confirms; beside a small arrow cursor, the row's label counts as the item. On the map it walks to the tapped tile or activates the event there. |
 | **Single Finger Drag** | Move the Highlight | The highlight of a choice window or a game-drawn menu follows your finger without confirming. A list too long to explore in advance is followed over the rows that were reached. On a screen whose items cannot be located, the drag steps the cursor in the drag's direction instead. A drag on the map does not steer the hero. |
+| **Double Tap on the Map** | Dash | A second tap on the same tile (or one beside it) within half a second holds <kbd>Sub</kbd> (<kbd>C</kbd> / <kbd>Shift</kbd>) while the hero walks there. The hero runs only in games that have their own dash on that key. |
+| **Tap in a Black Bar** | Advance Text | Advances a message without a finger over the text. It never picks a choice or walks the hero, and does nothing for games whose windows read the mouse themselves. |
+| **Two-Finger Vertical Drag** | Mouse Wheel | Drag up for wheel up, down for wheel down, for games that read the wheel. Drag over the game or the side bars. |
 | **Two-Finger Tap** | Cancel / Menu (<kbd>X</kbd>) | Instantly cancels the current dialog or opens the main party menu anywhere on the screen. |
-| **Two-Finger Long Rest (2s)** | Return to Library | Resting two fingers still on the game canvas for 2 seconds safely exits the active game and returns to your library. |
+| **Two-Finger Long Rest (2s)** | Return to Library | Keeping two fingers down on the game canvas for 2 seconds (even while they scroll) safely exits the active game and returns to your library. |
 | **Three-Finger Tap** | Diagnostics HUD (<kbd>F1</kbd>) | Tapping three fingers simultaneously cycles through the developer Diagnostics HUD. |
 
 ---

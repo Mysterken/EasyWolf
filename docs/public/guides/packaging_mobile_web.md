@@ -216,6 +216,9 @@ When running on touchscreens, EasyWolf renders an adaptive virtual gamepad with 
 - **Haptic Feedback:** Configurable vibration feedback on button presses and tile drag movement (`haptics = true`).
 - **Assisted Touch Actions:**
   - **Single-finger tap:** Move directly to tile or interact with an event.
+  - **Double tap on the map:** Walk there holding <kbd>Sub</kbd>, which runs in games with their own dash on that key.
+  - **Tap in a black bar:** Advance a message.
+  - **Two-finger vertical drag:** Mouse wheel (up is wheel up).
   - **Two-finger tap:** Open Menu / Cancel (<kbd>X</kbd>).
   - **Two-finger hold (2 seconds):** Return to launcher library.
   - **Three-finger tap:** Cycle Diagnostics HUD (<kbd>F1</kbd>).

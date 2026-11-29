@@ -31,6 +31,11 @@ impl EngineHost {
     /// did, and does not interact. A hero already standing where the key would reach the event
     /// turns and presses at once, without a walk.
     ///
+    /// [`Self::tap_dash_mode`] says whether the walk holds the Sub key on its way: never
+    /// ([`TapDashMode::Off`]); when this tap follows the last one that started a walk within
+    /// 30 ticks, on its tile or one beside it ([`TapDashMode::DoubleTap`]); or when the goal
+    /// is 4 tiles or more from the hero ([`TapDashMode::AutoFar`]).
+    ///
     /// An `EASYWolf` host rule, not Game.exe behaviour. The press is made by
     /// `Self::update_tap_to_walk` when the walk ends.
     pub fn start_tap_to_walk(&mut self, target_tile: (i32, i32)) -> bool {
@@ -75,8 +80,47 @@ impl EngineHost {
         self.events.hero.take_step_attempt();
         self.events.hero.force_host_route(route.clone());
         self.tap_route = Some(route);
+        self.tap_dashing = self.tap_walk_dashes(target_tile, goal);
         self.tap_ring = Some(TapRing::at_tile(target_tile, tile_size));
         true
+    }
+
+    /// Whether the walk a tap on `target_tile` starts toward `goal` runs
+    /// ([`Self::tap_dash_mode`]); a double tap's first half is noted here.
+    fn tap_walk_dashes(&mut self, target_tile: (i32, i32), goal: (i32, i32)) -> bool {
+        let apart =
+            |a: (i32, i32), b: (i32, i32)| a.0.abs_diff(b.0).saturating_add(a.1.abs_diff(b.1));
+        match self.tap_dash_mode {
+            TapDashMode::Off => false,
+            TapDashMode::DoubleTap => {
+                let now = self.tick_count;
+                self.last_tap_walk
+                    .replace((target_tile, now))
+                    .is_some_and(|(tile, tick)| {
+                        now.wrapping_sub(tick) <= TAP_DASH_DOUBLE_TAP_TICKS
+                            && apart(tile, target_tile) <= TAP_DASH_DOUBLE_TAP_TILES
+                    })
+            }
+            TapDashMode::AutoFar => {
+                apart((self.player.tile_x, self.player.tile_y), goal) >= TAP_DASH_FAR_TILES
+            }
+        }
+    }
+
+    /// Whether this tick's `input` is to hold Sub for a tap walk that runs
+    /// ([`Self::tap_dash_mode`]), so the game's own dash script speeds the hero up. Not on a
+    /// tick that is about to end the walk (`Self::update_tap_to_walk`: an event or a message
+    /// that started, a direction key or Cancel, a movement lock), where Sub would reach
+    /// whatever took the walk's place.
+    ///
+    /// An `EASYWolf` host rule, not Game.exe behaviour.
+    pub(super) fn tap_walk_holds_sub(&self, input: &InputSnapshot) -> bool {
+        self.tap_dashing
+            && self.is_tap_walking()
+            && !self.events.is_busy()
+            && self.events.shown_message().is_none()
+            && !self.movement_locked()
+            && !(input.up || input.down || input.left || input.right || input.cancel)
     }
 
     /// Whether the game has switched off a direction key of the hero's walking (command 126,
@@ -102,8 +146,9 @@ impl EngineHost {
     /// An `EASYWolf` host rule, not Game.exe behaviour. It feeds only that read
     /// ([`EventRunner::set_walk_key`]): not the hero's own input (the walk would drive itself),
     /// not [`Self::update_tap_to_walk`] (it would cancel the walk), not the confirm, cancel and
-    /// sub keys, the keyboard and pad devices or the mouse. A read still counts as a basic-key
-    /// read ([`EventWorld::basic_key_reads`]), as for a real key.
+    /// sub keys (a walk that runs holds Sub in the input itself,
+    /// `Self::tap_walk_holds_sub`), the keyboard and pad devices or the mouse. A read still
+    /// counts as a basic-key read ([`EventWorld::basic_key_reads`]), as for a real key.
     pub(super) fn tap_walk_step_key(&self) -> Option<Direction> {
         (self.tap_route.is_some() && self.player.is_moving).then_some(self.player.facing)
     }
@@ -112,6 +157,7 @@ impl EngineHost {
     /// make; a route an event gave the hero is left alone.
     pub fn cancel_tap_to_walk(&mut self) {
         self.tap_interaction = None;
+        self.tap_dashing = false;
         if let Some(route) = self.tap_route.take()
             && self.events.hero.forced_route() == Some(&route)
         {
@@ -354,6 +400,7 @@ impl EngineHost {
         if !kept {
             // The route ended, or an event gave the hero its own.
             self.tap_route = None;
+            self.tap_dashing = false;
             if !ours {
                 self.tap_interaction = None;
             }
@@ -781,6 +828,7 @@ impl EngineHost {
     ) -> Result<(), TransferError> {
         // A tap walk aims at a tile of the map left (an EASYWolf host rule).
         self.cancel_tap_to_walk();
+        self.last_tap_walk = None;
         let (x, y) = (at.x.div_euclid(2), at.y.div_euclid(2));
         if map_id == self.events.map_id {
             return self.transfer_within_map(at);

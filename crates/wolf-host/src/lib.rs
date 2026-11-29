@@ -186,7 +186,7 @@ pub use refusal::{
 };
 pub use settings::{
     DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition,
-    ScaleMode, Settings, SettingsNav, SoundFontChoice, ThemeMode, VsyncMode,
+    ScaleMode, Settings, SettingsNav, SoundFontChoice, TapDashMode, ThemeMode, VsyncMode,
 };
 pub use text_entry::{Composition, EntryKey, TextEntry};
 pub use timestep::{FixedTimestep, MAX_CATCH_UP_TICKS};

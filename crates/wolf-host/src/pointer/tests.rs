@@ -690,8 +690,9 @@ fn a_long_press_a_drag_a_cancel_or_a_letterbox_touch_is_no_tap() {
     assert_eq!(input.take_tap(), None, "taken over by the system");
 
     input.touch_start(1, in_margin(0, 60));
+    input.advance(LONG_PRESS);
     input.touch_end(1);
-    assert_eq!(input.take_tap(), None, "in the letterbox");
+    assert_eq!(input.take_tap(), None, "rested in the letterbox");
     input.release_all();
     assert_eq!(input.take_tap(), None);
 }
@@ -1083,4 +1084,258 @@ fn a_drift_cancels_the_long_press_for_the_whole_gesture() {
     input.touch_start(1, on_game(0, 100));
     input.advance(LONG_PRESS);
     assert!(input.mouse().right);
+}
+
+/// Moves each `(finger, x, y)` on the game, in order.
+fn move_fingers(input: &mut PointerInput, moves: &[(u64, i32, i32)]) {
+    for &(id, x, y) in moves {
+        input.touch_move(id, on_game(x, y));
+    }
+}
+
+/// `count` fingers side by side at height 100, landed together.
+fn fingers_down(count: u64) -> PointerInput {
+    let mut input = PointerInput::new();
+    for id in 1..=count {
+        input.touch_start(id, on_game(column(id), 100));
+    }
+    input
+}
+
+fn column(id: u64) -> i32 {
+    60 * i32::try_from(id).unwrap()
+}
+
+/// Moves fingers `1..=count` of [`fingers_down`] to `dy` below where they landed, and `dx`
+/// beside it, one after the other.
+fn slide(input: &mut PointerInput, count: u64, (dx, dy): (i32, i32)) {
+    for id in 1..=count {
+        input.touch_move(id, on_game(column(id) + dx, 100 + dy));
+    }
+}
+
+fn lift(input: &mut PointerInput, count: u64) {
+    for id in 1..=count {
+        input.touch_end(id);
+    }
+}
+
+#[test]
+fn two_fingers_dragged_turn_the_wheel_up_for_up_and_make_no_tap() {
+    for (direction, wheel) in [(-1, 1), (1, -1)] {
+        let mut input = fingers_down(2);
+        let step = input.swipe_step();
+        slide(&mut input, 2, (0, direction * (step - 1)));
+        assert_eq!(input.mouse().wheel, 0, "short of a step");
+        slide(&mut input, 2, (0, direction * step));
+        assert_eq!(input.mouse().wheel, wheel);
+        lift(&mut input, 2);
+        assert_eq!(input.take_tap(), None, "a scroll is no two-finger tap");
+    }
+}
+
+#[test]
+fn the_wheel_counts_one_notch_a_step_of_the_average_and_carries_the_remainder() {
+    let mut input = fingers_down(2);
+    let step = input.swipe_step();
+    // One finger alone moves the average half as far.
+    move_fingers(&mut input, &[(2, column(2), 100 - 2 * step + 1)]);
+    assert_eq!(input.mouse().wheel, 0);
+    move_fingers(&mut input, &[(2, column(2), 100 - 2 * step)]);
+    assert_eq!(input.mouse().wheel, 1);
+    input.end_frame();
+    // Two and a half steps more, then the other half.
+    slide(&mut input, 2, (0, -(3 * step + step / 2)));
+    assert_eq!(input.mouse().wheel, 2);
+    input.end_frame();
+    slide(&mut input, 2, (0, -4 * step));
+    assert_eq!(input.mouse().wheel, 1);
+    input.end_frame();
+    // Back down the way it came turns the wheel back.
+    slide(&mut input, 2, (0, -2 * step));
+    assert_eq!(input.mouse().wheel, -2);
+}
+
+#[test]
+fn a_drag_across_or_of_one_or_three_fingers_turns_no_wheel() {
+    for count in [1, 3] {
+        let mut input = fingers_down(count);
+        let step = input.swipe_step();
+        slide(&mut input, count, (0, -3 * step));
+        assert_eq!(input.mouse().wheel, 0, "{count} fingers");
+    }
+    let mut input = fingers_down(2);
+    let step = input.swipe_step();
+    slide(&mut input, 2, (3 * step, -2 * step));
+    assert_eq!(input.mouse().wheel, 0, "more across than up");
+    // A pinch moves no average.
+    let mut input = fingers_down(2);
+    move_fingers(
+        &mut input,
+        &[(1, column(1), 100 - step), (2, column(2), 100 + step)],
+    );
+    assert_eq!(input.mouse().wheel, 0, "a pinch");
+    // Two left of three: the gesture had more.
+    let mut input = fingers_down(3);
+    input.touch_end(3);
+    slide(&mut input, 2, (0, -3 * step));
+    assert_eq!(input.mouse().wheel, 0, "after a third finger");
+}
+
+#[test]
+fn two_fingers_in_a_side_bar_turn_the_wheel_and_click_nothing() {
+    let mut input = PointerInput::new();
+    let step = input.swipe_step();
+    assert!(!input.touch_start(1, in_margin(0, 150)));
+    assert!(!input.touch_start(2, in_margin(0, 190)));
+    input.touch_move(1, in_margin(0, 150 - step));
+    input.touch_move(2, in_margin(0, 190 - step));
+    let mouse = input.mouse();
+    assert_eq!((mouse.wheel, mouse.left, mouse.right), (1, false, false));
+    assert_eq!((mouse.x, mouse.y), (0, 0), "the pointer stays");
+    lift(&mut input, 2);
+    assert_eq!(input.take_tap(), None);
+}
+
+#[test]
+fn three_fingers_swiped_down_ask_for_the_settings_once_a_gesture() {
+    let mut input = fingers_down(3);
+    let step = input.swipe_step();
+    slide(&mut input, 3, (0, 2 * step - 1));
+    assert!(!input.take_settings_gesture(), "short of two steps");
+    slide(&mut input, 3, (0, 2 * step));
+    assert!(input.take_settings_gesture());
+    assert!(!input.take_settings_gesture(), "taken once");
+    slide(&mut input, 3, (0, 6 * step));
+    assert!(!input.take_settings_gesture(), "once a gesture");
+    lift(&mut input, 3);
+    assert_eq!(input.take_tap(), None);
+    assert_eq!(input.mouse().wheel, 0);
+    // The next gesture may ask again.
+    for id in 1..=3 {
+        input.touch_start(id, on_game(column(id), 100));
+    }
+    slide(&mut input, 3, (0, 2 * step));
+    assert!(input.take_settings_gesture());
+}
+
+#[test]
+fn a_swipe_up_or_across_or_of_two_or_four_fingers_asks_for_no_settings() {
+    for (count, travel) in [(3, (0, -3)), (3, (4, 3)), (2, (0, 3)), (4, (0, 3))] {
+        let mut input = fingers_down(count);
+        let step = input.swipe_step();
+        slide(&mut input, count, (travel.0 * step, travel.1 * step));
+        assert!(
+            !input.take_settings_gesture(),
+            "{count} fingers by {travel:?} steps"
+        );
+    }
+    let mut input = fingers_down(3);
+    let step = input.swipe_step();
+    slide(&mut input, 3, (0, 3 * step));
+    input.release_all();
+    assert!(!input.take_settings_gesture(), "dropped with the focus");
+}
+
+#[test]
+fn one_finger_tapping_a_margin_is_a_margin_tap_and_no_click() {
+    let mut input = PointerInput::new();
+    assert!(!input.touch_start(1, in_margin(0, 100)));
+    let mut frames = vec![frame(&mut input)];
+    input.advance(MS(80));
+    input.touch_move(1, in_margin(0, 100 + TAP_SLOP));
+    assert_eq!((input.finger(), input.dragging()), (None, None));
+    assert_eq!((input.touch_point(), input.hover_point()), (None, None));
+    input.touch_end(1);
+    frames.push(frame(&mut input));
+    assert_eq!(press_edges(&frames), (0, 0));
+    assert_eq!(frames[1], MouseState::NONE);
+    assert_eq!(input.take_tap(), Some(Tap::Margin));
+    assert_eq!(input.take_tap(), None, "taken once");
+}
+
+#[test]
+fn a_margin_finger_that_drags_rests_or_is_cancelled_makes_no_tap() {
+    let mut input = PointerInput::new();
+    input.touch_start(1, in_margin(0, 100));
+    input.touch_move(1, in_margin(0, 101 + TAP_SLOP));
+    input.touch_end(1);
+    assert_eq!(input.take_tap(), None, "dragged");
+    input.touch_start(1, in_margin(0, 100));
+    input.advance(LONG_PRESS);
+    input.touch_end(1);
+    assert_eq!(input.take_tap(), None, "rested");
+    assert!(!input.mouse().right, "no long press from a margin");
+    input.touch_start(1, in_margin(0, 100));
+    input.touch_cancel(1);
+    assert_eq!(input.take_tap(), None, "cancelled");
+}
+
+#[test]
+fn a_two_finger_tap_counts_the_fingers_in_the_margins() {
+    // One on the game and one in a margin, in either order, and both in margins.
+    let places = [
+        [on_game(40, 60), in_margin(319, 60)],
+        [in_margin(0, 60), on_game(40, 60)],
+        [in_margin(0, 60), in_margin(319, 60)],
+    ];
+    for [first, second] in places {
+        let mut input = PointerInput::new();
+        input.touch_start(1, first);
+        input.advance(MS(30));
+        input.touch_start(2, second);
+        input.advance(MS(60));
+        lift(&mut input, 2);
+        assert_eq!(input.take_tap(), Some(Tap::Two), "{first:?} {second:?}");
+    }
+}
+
+#[test]
+fn a_thumb_resting_in_a_margin_takes_no_taps_away() {
+    let mut input = PointerInput::new();
+    input.touch_start(9, in_margin(0, 200));
+    input.advance(LONG_PRESS);
+    for _ in 0..2 {
+        assert!(input.touch_start(1, on_game(40, 60)));
+        input.advance(MS(80));
+        input.touch_end(1);
+        assert_eq!(input.take_tap(), Some(Tap::One((40, 60))));
+    }
+    // It is no part of anything any more: its moves and its lift do nothing.
+    input.touch_move(9, in_margin(0, 100));
+    input.touch_end(9);
+    assert_eq!(input.take_tap(), None);
+    // Nor does one keep another margin from being tapped.
+    input.touch_start(9, in_margin(0, 200));
+    input.advance(LONG_PRESS);
+    input.touch_start(1, in_margin(319, 60));
+    input.touch_end(1);
+    assert_eq!(input.take_tap(), Some(Tap::Margin));
+}
+
+#[test]
+fn a_palm_landing_in_a_margin_leaves_a_drag_or_a_long_press_alone() {
+    let mut input = PointerInput::new();
+    input.touch_start(1, on_game(100, 100));
+    input.touch_move(1, on_game(100, 150));
+    assert!(!input.touch_start(9, in_margin(0, 200)));
+    assert_eq!(input.dragging(), Some((100, 150)), "still one finger");
+    input.touch_cancel(9);
+    input.touch_move(1, on_game(100, 190));
+    assert_eq!(input.dragging(), Some((100, 190)));
+
+    // A finger that has rested into the right button.
+    let mut input = PointerInput::new();
+    input.touch_start(1, on_game(100, 100));
+    input.advance(LONG_PRESS);
+    input.touch_start(9, in_margin(0, 200));
+    input.touch_move(9, in_margin(0, 20));
+    assert!(input.mouse().right);
+
+    // A palm the system cancels does not spoil a tap it was no part of.
+    let mut input = PointerInput::new();
+    input.touch_start(1, on_game(100, 100));
+    input.touch_cancel(9);
+    input.touch_end(1);
+    assert_eq!(input.take_tap(), Some(Tap::One((100, 100))));
 }

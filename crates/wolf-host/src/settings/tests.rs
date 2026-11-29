@@ -60,6 +60,7 @@ fn default_text() -> String {
          tap_to_interact=1\n\
          long_press_ms=500\n\
          two_finger_cancel=1\n\
+         tap_dash_mode=double_tap\n\
          scale_mode=aspect_fit\n\
          filter_mode=nearest\n\
          hud_mode=off\n\
@@ -99,6 +100,7 @@ fn everything_changed() -> PlayerSettings {
         tap_to_interact: false,
         long_press_ms: 750,
         two_finger_cancel: false,
+        tap_dash_mode: TapDashMode::AutoFar,
         scale_mode: ScaleMode::IntegerScale,
         filter_mode: FilterMode::CrtScanlines,
         hud_mode: HudMode::Detailed,
@@ -1009,4 +1011,43 @@ fn an_override_that_differs_in_nothing_leaves_no_file() {
     assert!(path.is_file());
     base.save_override(&base, &path).unwrap();
     assert!(!path.exists());
+}
+
+#[test]
+fn each_tap_dash_mode_is_written_by_name_and_read_back() {
+    assert_eq!(
+        PlayerSettings::default().tap_dash_mode,
+        TapDashMode::DoubleTap
+    );
+    for (mode, text) in [
+        (TapDashMode::Off, "off"),
+        (TapDashMode::DoubleTap, "double_tap"),
+        (TapDashMode::AutoFar, "auto_far"),
+    ] {
+        let settings = PlayerSettings {
+            tap_dash_mode: mode,
+            ..PlayerSettings::default()
+        };
+        let written = settings.to_text();
+        assert!(
+            written.contains(&format!("\ntap_dash_mode={text}\n")),
+            "{written}"
+        );
+        assert_eq!(PlayerSettings::parse(&written).tap_dash_mode, mode);
+        let parsed = PlayerSettings::parse(&format!("tap_dash_mode= {} \n", text.to_uppercase()));
+        assert_eq!(parsed.tap_dash_mode, mode, "case and blanks");
+    }
+}
+
+#[test]
+fn a_tap_dash_mode_that_makes_no_sense_keeps_the_one_below_it() {
+    let parsed = PlayerSettings::parse("tap_dash_mode=sprint\n");
+    assert_eq!(parsed.tap_dash_mode, TapDashMode::DoubleTap);
+    assert!(parsed.unknown.is_empty(), "a known key");
+    let base = PlayerSettings {
+        tap_dash_mode: TapDashMode::Off,
+        ..PlayerSettings::default()
+    };
+    let game = PlayerSettings::parse_override(&base, "tap_dash_mode=sprint\n");
+    assert_eq!(game.tap_dash_mode, TapDashMode::Off);
 }

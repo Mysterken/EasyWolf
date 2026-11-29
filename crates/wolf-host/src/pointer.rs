@@ -218,8 +218,20 @@ pub const SWIPE_STEP_MM: f32 = 8.0;
 /// ([`PointerInput::set_pixels_per_mm`]): a 96 dpi screen.
 pub const DEFAULT_PIXELS_PER_MM: f32 = 96.0 / 25.4;
 
-/// Fingers a gesture tracks; more than that is no tap.
+/// Fingers a gesture tracks; more than that is no tap and no gesture.
 const GESTURE_FINGERS: usize = 3;
+
+/// A finger of the gesture under way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GestureFinger {
+    id: u64,
+    /// Where it landed.
+    landed: (i32, i32),
+    /// Where it is now.
+    at: (i32, i32),
+    /// It landed in a margin around the drawn game: it never drives the pointer.
+    margin: bool,
+}
 
 /// A touch that was lifted soon and stayed put, which a host may read as a
 /// press of its own ([`PointerInput::take_tap`]).
@@ -227,8 +239,11 @@ const GESTURE_FINGERS: usize = 3;
 pub enum Tap {
     /// One finger, lifted at this pixel of the game's screen.
     One((i32, i32)),
-    /// Two fingers on the game together.
+    /// Two fingers together, on the game or in the margins around it.
     Two,
+    /// One finger that landed in a margin around the drawn game (a letterbox or pillarbox bar).
+    /// It holds no position: it names no pixel of the game.
+    Margin,
 }
 
 /// One press of a direction key a drag made ([`PointerInput::take_swipes`]).
@@ -253,11 +268,18 @@ pub enum Swipe {
 /// down hovers ([`Self::hover_point`]). A game that polls the mouse itself
 /// reads [`Self::mouse`] either way.
 ///
-/// A button or finger counts only if it went down on the drawn game
+/// A button or finger clicks only if it went down on the drawn game
 /// ([`MappedPoint::inside`]): a press in a margin never becomes a click,
 /// even if the pointer slides onto the game while it is held. A button held
 /// on the game keeps its click when the pointer leaves it, so a drag is not
 /// cut off; the position stays at the nearest edge pixel.
+///
+/// A finger in a margin never drives the pointer, but it is a finger of the gestures: alone it
+/// makes a [`Tap::Margin`], and it counts toward the two-finger tap, the two-finger wheel drag
+/// and the three-finger swipe down ([`Self::touch_move`]). So that a hand holding the device
+/// does not get in the way, it takes no part when it lands while the driving finger has
+/// already dragged or rested for the long press time, and one left resting that long on its
+/// own is forgotten when the next finger lands.
 ///
 /// The first finger that goes down on the game drives the pointer, as the
 /// left button: a tap is a left click, pressed when the finger lands and
@@ -286,8 +308,16 @@ pub struct PointerInput {
     /// How long a still touch must last to be a long press, when the player has changed it
     /// ([`Self::set_long_press_ms`]); [`LONG_PRESS`] while `None`.
     long_press: Option<Duration>,
-    /// Every finger on the game and where it landed, for [`Tap`].
-    fingers: [Option<(u64, (i32, i32))>; GESTURE_FINGERS],
+    /// Every finger of the gesture, on the game or in a margin, for [`Tap`] and the
+    /// multi-finger drags.
+    fingers: [Option<GestureFinger>; GESTURE_FINGERS],
+    /// The sum of the fingers' positions when one last landed, moved on as the wheel turns:
+    /// where a multi-finger drag is measured from. A sum, so that no average is rounded.
+    gesture_anchor: (i64, i64),
+    /// This gesture has made its three-finger swipe down.
+    settings_swiped: bool,
+    /// A three-finger swipe down nobody has taken ([`Self::take_settings_gesture`]).
+    settings_gesture: bool,
     /// The most fingers down together in this gesture.
     peak: usize,
     /// How long since the gesture's first finger landed.
@@ -415,12 +445,20 @@ impl PointerInput {
         self.apply();
     }
 
-    /// A finger landed at `at`. True if it now drives the pointer.
+    /// A finger landed at `at`. True if it now drives the pointer; one in a margin never does,
+    /// and is only a finger of the gesture.
     pub fn touch_start(&mut self, id: u64, at: Option<MappedPoint>) -> bool {
-        let Some(at) = at.filter(|at| at.inside) else {
+        let Some(at) = at else {
             return false;
         };
-        self.note_finger(id, at.position);
+        self.forget_resting_margin_fingers(id);
+        if !at.inside {
+            if !self.driver_committed() {
+                self.note_finger(id, at.position, true);
+            }
+            return false;
+        }
+        self.note_finger(id, at.position, false);
         if self.finger.is_some_and(|driver| driver != id) {
             return false;
         }
@@ -456,10 +494,25 @@ impl PointerInput {
         }
     }
 
-    /// A finger slid to `at`; only the one driving the pointer counts.
+    /// A finger slid to `at`. Only the one driving the pointer moves it; every finger of the
+    /// gesture counts toward the drags of several, measured on their average position:
+    /// - two fingers dragged up or down turn the wheel, one notch for each
+    ///   [`Self::swipe_step`]. **Dragging up is positive (wheel up), dragging down negative**,
+    ///   as a finger rolls a mouse wheel; it is not the "natural" scrolling that drags the
+    ///   content along. The lift is then no [`Tap::Two`];
+    /// - three fingers dragged down by two swipe steps ask for the settings, once a gesture
+    ///   ([`Self::take_settings_gesture`]).
+    ///
+    /// Either needs the drag to be more vertical than horizontal, and exactly that many
+    /// fingers, with never more of them down in the gesture. A position in a margin is held to
+    /// the screen's edge ([`ViewRect::map`]), so these drags work over the game and in the
+    /// side bars, but a finger that stays in a top or bottom bar shows no vertical travel.
+    /// (For the same reason a swipe along an axis held that way still reads as a tap.)
     pub fn touch_move(&mut self, id: u64, at: Option<MappedPoint>) {
-        if let Some(at) = at {
-            self.note_drift(id, at.position);
+        if let Some(at) = at
+            && self.note_finger_move(id, at.position)
+        {
+            self.drag_gesture();
         }
         if self.finger != Some(id) {
             return;
@@ -482,17 +535,27 @@ impl PointerInput {
     /// The system took the touch away: it lets go as a lift does, but the
     /// gesture it belonged to is no tap.
     pub fn touch_cancel(&mut self, id: u64) {
-        self.cancelled = true;
+        // A finger that is no part of the gesture (a palm in a margin) does not spoil it.
+        if self.tracks(id) {
+            self.cancelled = true;
+        }
         self.touch_end(id);
     }
 
     /// The tap the last gesture made, once: one finger lifted soon and
-    /// still ([`Tap::One`]), or two that landed and lifted so
-    /// ([`Tap::Two`]). The mouse makes them too: its left button released
-    /// without having wandered ([`Tap::One`]), its right button
-    /// ([`Tap::Two`]). A gesture of three fingers is the developer HUD's.
+    /// still ([`Tap::One`], or [`Tap::Margin`] if it landed in a margin), or
+    /// two that landed and lifted so ([`Tap::Two`]). The mouse makes the
+    /// first two too: its left button released without having wandered
+    /// ([`Tap::One`]), its right button ([`Tap::Two`]). A tap of three
+    /// fingers is the developer HUD's.
     pub fn take_tap(&mut self) -> Option<Tap> {
         self.tap.take()
+    }
+
+    /// Whether three fingers have swiped down since the last call ([`Self::touch_move`]): the
+    /// gesture that opens the settings, for a device with no key or button for them.
+    pub fn take_settings_gesture(&mut self) -> bool {
+        std::mem::take(&mut self.settings_gesture)
     }
 
     /// How many window pixels the device has to the millimetre (from the display's density, or
@@ -657,61 +720,147 @@ impl PointerInput {
         self.release_finger();
         self.fingers = [None; GESTURE_FINGERS];
         self.tap = None;
+        self.settings_gesture = false;
         self.apply();
         self.pointer.end_frame();
     }
 
-    /// Notes a finger of the gesture landing at `position`.
-    fn note_finger(&mut self, id: u64, position: (i32, i32)) {
+    /// Notes a finger of the gesture landing at `position`, on the game or in a `margin`.
+    fn note_finger(&mut self, id: u64, position: (i32, i32), margin: bool) {
         if self.fingers.iter().all(Option::is_none) {
             self.peak = 0;
             self.gesture_time = Duration::ZERO;
             self.drifted = false;
             self.cancelled = false;
+            self.settings_swiped = false;
         }
-        if self.fingers.iter().flatten().any(|(known, _)| *known == id) {
+        if self.tracks(id) {
             return;
         }
         match self.fingers.iter_mut().find(|slot| slot.is_none()) {
-            Some(slot) => *slot = Some((id, position)),
+            Some(slot) => {
+                *slot = Some(GestureFinger {
+                    id,
+                    landed: position,
+                    at: position,
+                    margin,
+                });
+            }
             // More fingers than a tap has.
             None => self.peak = GESTURE_FINGERS + 1,
         }
-        let down = self.fingers.iter().flatten().count();
+        let down = self.fingers_down();
         self.peak = self.peak.max(down);
+        self.gesture_anchor = self.position_sum();
+    }
+
+    /// Whether finger `id` is one of the gesture's.
+    fn tracks(&self, id: u64) -> bool {
+        self.fingers.iter().flatten().any(|finger| finger.id == id)
+    }
+
+    fn fingers_down(&self) -> usize {
+        self.fingers.iter().flatten().count()
+    }
+
+    fn position_sum(&self) -> (i64, i64) {
+        self.fingers
+            .iter()
+            .flatten()
+            .fold((0, 0), |(x, y), finger| {
+                (x + i64::from(finger.at.0), y + i64::from(finger.at.1))
+            })
+    }
+
+    /// Whether the driving finger's gesture is under way for good: it has dragged, or rested
+    /// for the long press time. A finger landing in a margin then is the hand holding the
+    /// device, not a second finger.
+    fn driver_committed(&self) -> bool {
+        self.finger.is_some() && (self.drifted || self.gesture_time >= self.long_press_time())
+    }
+
+    /// Before finger `id` lands: forgets fingers that are only in the margins and have been for
+    /// the long press time, too long to start a gesture with it. Kept, a thumb resting beside
+    /// the game would turn every tap into part of one long gesture, which is no tap.
+    fn forget_resting_margin_fingers(&mut self, id: u64) {
+        if self.gesture_time >= self.long_press_time()
+            && !self.tracks(id)
+            && self.fingers.iter().flatten().all(|finger| finger.margin)
+        {
+            self.fingers = [None; GESTURE_FINGERS];
+        }
     }
 
     /// Notes a finger of the gesture at `position`: past [`Self::tap_slop`] from
-    /// where it landed, the gesture is a drag.
-    fn note_drift(&mut self, id: u64, position: (i32, i32)) {
+    /// where it landed, the gesture is a drag. False for a finger that is no part of it.
+    fn note_finger_move(&mut self, id: u64, position: (i32, i32)) -> bool {
         let slop = self.tap_slop();
-        let landed = self
+        let Some(finger) = self
             .fingers
-            .iter()
+            .iter_mut()
             .flatten()
-            .find(|(known, _)| *known == id);
-        if let Some((_, (x, y))) = landed
-            && ((position.0 - x).abs() > slop || (position.1 - y).abs() > slop)
-        {
+            .find(|finger| finger.id == id)
+        else {
+            return false;
+        };
+        finger.at = position;
+        let (x, y) = finger.landed;
+        if (position.0 - x).abs() > slop || (position.1 - y).abs() > slop {
             self.drifted = true;
+        }
+        true
+    }
+
+    /// What two or three fingers down together have dragged out since the anchor
+    /// ([`Self::touch_move`]).
+    fn drag_gesture(&mut self) {
+        let down = self.fingers_down();
+        if down != self.peak || self.cancelled {
+            return;
+        }
+        let (x, y) = self.position_sum();
+        let (dx, dy) = (x - self.gesture_anchor.0, y - self.gesture_anchor.1);
+        if dy.abs() <= dx.abs() {
+            return;
+        }
+        // One swipe step of the average is one step of every finger in the sum.
+        let step = i64::from(self.swipe_step()) * if down == 2 { 2 } else { 3 };
+        match down {
+            2 => {
+                let steps = dy / step;
+                if steps != 0 {
+                    // Dragging up (a falling y) is the wheel turned up.
+                    self.pointer
+                        .add_wheel(i32::try_from(-steps).unwrap_or_default());
+                    self.gesture_anchor = (x, self.gesture_anchor.1 + steps * step);
+                    self.drifted = true;
+                }
+            }
+            3 if !self.settings_swiped && dy >= 2 * step => {
+                self.settings_swiped = true;
+                self.settings_gesture = true;
+                self.drifted = true;
+            }
+            _ => {}
         }
     }
 
     /// Notes a finger of the gesture lifting; the last one makes the tap.
     fn end_finger(&mut self, id: u64) {
-        let Some(slot) = self
+        let Some(lifted) = self
             .fingers
             .iter_mut()
-            .find(|slot| slot.is_some_and(|(known, _)| known == id))
+            .find(|slot| slot.is_some_and(|finger| finger.id == id))
+            .and_then(Option::take)
         else {
             return;
         };
-        *slot = None;
         if self.fingers.iter().any(Option::is_some) {
             return;
         }
         let still = !self.drifted && !self.cancelled && self.gesture_time < self.long_press_time();
         self.tap = match (still, self.peak) {
+            (true, 1) if lifted.margin => Some(Tap::Margin),
             (true, 1) => Some(Tap::One(self.position)),
             (true, 2) => Some(Tap::Two),
             _ => None,
