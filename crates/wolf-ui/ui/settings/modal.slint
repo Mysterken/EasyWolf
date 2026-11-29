@@ -43,6 +43,7 @@ export component SettingsModal inherits Window {
     // Touch
     in-out property <bool> tap-assist: true;
     in-out property <bool> tap-to-walk: true;
+    in-out property <int> tap-dash-mode: 1; // 0 Off, 1 Double-Tap, 2 Auto Far
     in-out property <bool> tap-to-interact: true;
     in-out property <float> long-press-ms: 500;
     in-out property <bool> two-finger-cancel: true;
@@ -357,7 +358,9 @@ export component SettingsModal inherits Window {
                 visible: root.active-tab == 1;
                 focused-row: root.active-tab == 1 ? root.focused-row : -1;
                 long-press-ms <=> root.long-press-ms;
+                row-width: root.row-width;
                 tap-assist <=> root.tap-assist;
+                tap-dash-mode <=> root.tap-dash-mode;
                 tap-to-interact <=> root.tap-to-interact;
                 tap-to-walk <=> root.tap-to-walk;
                 two-finger-cancel <=> root.two-finger-cancel;

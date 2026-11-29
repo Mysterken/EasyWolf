@@ -9,6 +9,18 @@ pub(super) const LONG_PRESS_SECONDS: u32 = 2;
 /// short side.
 pub(super) const PANEL_TAP_SLOP: f64 = 0.04;
 
+/// The one finger on the game that may steer the hero as an invisible joystick while the gamepad
+/// is hidden. An `EASYWolf` host rule, not Game.exe behaviour.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct MapStick {
+    /// The finger, which also drives the pointer.
+    finger: u64,
+    /// Where it landed, in window pixels: the joystick's center.
+    anchor: (f64, f64),
+    /// It has dragged past a tap's wander, so it steers.
+    steering: bool,
+}
+
 /// A finger on the diagnostic panel: a tap that stays put presses what is under where it
 /// landed when it lifts, a drag scrolls the list.
 #[derive(Debug, Clone, Copy)]
@@ -346,6 +358,7 @@ impl MobileApp {
         self.stick_steps.release();
         self.touch_positions.clear();
         self.game_fingers.clear();
+        self.map_stick = None;
         self.long_press_ticks = 0;
         if let Mode::Launcher(scene) = &mut self.mode {
             scene.release();
@@ -407,6 +420,13 @@ impl MobileApp {
                 self.feed_pointer_scale();
                 let at = self.map_point(x, y);
                 self.pointer.touch_move(id, at);
+                // Three fingers swiped down open the settings. Opening them lets go of every
+                // finger, so the lifts that follow are no HUD tap.
+                if self.pointer.take_settings_gesture() {
+                    self.open_game_drawer();
+                    return;
+                }
+                self.update_map_stick();
                 // A drag on a script screen waiting for the keys moves the selection with the
                 // finger, or presses directions; anywhere else it is dropped.
                 self.host.assist_drag(&mut self.pointer);
@@ -465,7 +485,8 @@ impl MobileApp {
     /// finger in the directional half holds the joystick, which no drawn control says before
     /// it lands. Only a finger that lands on the game drives the mouse; one that lands on a
     /// control of the gamepad holds that control. Three fingers are the HUD gesture, not a
-    /// click: the one that already drove the mouse lets go.
+    /// click: [`Self::input`] holds the mouse back, while the pointer still follows them for
+    /// the swipe down that opens the settings.
     fn game_finger_down(&mut self, id: u64, x: f64, y: f64) {
         self.feed_pointer_scale();
         self.tracker.press(id, x, y);
@@ -479,10 +500,63 @@ impl MobileApp {
             // Touching a choice row highlights it at once.
             self.host.assist_drag(&mut self.pointer);
             self.game_fingers.insert(id);
+            // Alone on the game, it may become the invisible joystick; a second one ends that.
+            self.map_stick = (self.pointer.finger() == Some(id)).then_some(MapStick {
+                finger: id,
+                anchor: (x, y),
+                steering: false,
+            });
+            self.update_map_stick();
         }
-        if self.tracker.is_hud_gesture() {
-            self.pointer.release_all();
+    }
+
+    /// Whether a drag on the game may be the invisible joystick: the gamepad is hidden, one
+    /// finger is on the game, and the hero is on the free map, with no input box, script screen,
+    /// message, choice window or game that reads the mouse in the way.
+    fn map_stick_applies(&self) -> bool {
+        !self.tracker.shows_controls()
+            && self.game_fingers.len() == 1
+            && self.host.text_entry.is_none()
+            && !self.host.script_ui_active()
+            && self.host.events.shown_message().is_none()
+            && self.host.events.shown_choices().is_none()
+            && !self.host.events.world.mouse_polled
+    }
+
+    /// Follows the invisible joystick, after a finger moved and before a tick. Whatever takes
+    /// the drag's place (a second finger, a menu, a message) ends it for as long as the finger
+    /// stays down: it does not walk the hero off once that is gone. A finger that starts to
+    /// steer cancels the tap walk its landing began.
+    pub(super) fn update_map_stick(&mut self) {
+        if !self.map_stick_applies() {
+            self.map_stick = None;
+            return;
         }
+        if let Some(stick) = &mut self.map_stick
+            && !stick.steering
+            && self.pointer.dragging().is_some()
+        {
+            stick.steering = true;
+            self.host.cancel_tap_to_walk();
+        }
+    }
+
+    /// The arrows the invisible joystick holds, while it steers: those of the way the finger
+    /// has been pulled from where it landed.
+    fn map_stick_directions(&self) -> DpadDirections {
+        let Some(stick) = self.map_stick.filter(|stick| {
+            stick.steering && self.map_stick_applies() && self.pointer.dragging().is_some()
+        }) else {
+            return DpadDirections::NONE;
+        };
+        let Some(&(x, y)) = self.touch_positions.get(&stick.finger) else {
+            return DpadDirections::NONE;
+        };
+        DpadDirections::eight_way(
+            x - stick.anchor.0,
+            y - stick.anchor.1,
+            self.tracker.stick_dead_zone(),
+        )
     }
 
     /// A finger lifts from the game (or the system took it over: `cancelled`). The drag is
@@ -498,6 +572,9 @@ impl MobileApp {
         self.host.assist_drag(&mut self.pointer);
         self.tracker.release(id);
         self.game_fingers.remove(&id);
+        if self.map_stick.is_some_and(|stick| stick.finger == id) {
+            self.map_stick = None;
+        }
         if self.tracker.take_hud_tap() {
             self.host.hud.cycle();
             self.pointer.release_all();
@@ -862,8 +939,8 @@ impl MobileApp {
         self.host.text_entry_key(EntryKey::Submit);
     }
 
-    /// The gamepad state for the next tick: the touches and the keys of a
-    /// hardware keyboard or controller.
+    /// The gamepad state for the next tick: the touches (the invisible joystick's among them)
+    /// and the keys of a hardware keyboard or controller.
     pub(super) fn input(&self) -> wolf_core::InputSnapshot {
         // The open panel is a modal: fingers on it are not the game's.
         if self.host.hud.is_open() {
@@ -875,6 +952,7 @@ impl MobileApp {
         } else {
             self.pointer.mouse()
         };
+        let snapshot = merge(snapshot, &self.map_stick_directions().snapshot());
         merge(snapshot, &self.hardware_keys.snapshot())
     }
 

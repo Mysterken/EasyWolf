@@ -1201,6 +1201,36 @@ mod tests {
     }
 
     #[test]
+    fn three_fingers_swiped_down_open_the_settings() {
+        let mut rig = rig("settings-swipe");
+        let at = |x, y| {
+            Some(MappedPoint {
+                position: (x, y),
+                inside: true,
+            })
+        };
+        // The third finger is in the margin beside the game.
+        let fingers = [(1, 100), (2, 200), (3, 0)];
+        for (id, x) in fingers {
+            let mapped = at(x, 100).map(|point| MappedPoint {
+                inside: id != 3,
+                ..point
+            });
+            rig.app.game_touch_at(id, TouchPhase::Started, mapped);
+        }
+        assert!(!rig.app.session.is_open(), "three fingers resting");
+        for (id, x) in fingers {
+            rig.app.game_touch_at(id, TouchPhase::Moved, at(x, 200));
+        }
+        assert!(rig.app.session.is_open());
+        assert!(!rig.app.pointer.mouse().left, "the game's finger is let go");
+        for (id, x) in fingers {
+            rig.app.game_touch_at(id, TouchPhase::Ended, at(x, 200));
+        }
+        assert!(rig.app.session.is_open());
+    }
+
+    #[test]
     fn the_first_frame_is_drawn_after_one_tick() {
         let mut rig = rig("first-tick");
         assert!(!rig.app.has_stepped);

@@ -115,6 +115,43 @@ impl DpadDirections {
         })
     }
 
+    /// The arrows a stick pulled `(dx, dy)` from its center holds: none within `dead_zone` of
+    /// it, else those of the one of eight 45-degree sectors the pull points into, the four between
+    /// the cardinals being diagonals (two arrows). Screen y grows downward.
+    pub fn eight_way(dx: f64, dy: f64, dead_zone: f64) -> Self {
+        if dx.hypot(dy) < dead_zone {
+            return Self::NONE;
+        }
+        // Screen y grows downward, so the angle runs clockwise from the right.
+        let eighths = dy.atan2(dx) / std::f64::consts::FRAC_PI_4;
+        #[allow(clippy::cast_possible_truncation)]
+        Self::of_sector(eighths.round() as i32)
+    }
+
+    /// The game input of these arrows alone: the directions, and the arrow keys command 123
+    /// reads.
+    pub fn snapshot(self) -> InputSnapshot {
+        let mut snapshot = InputSnapshot {
+            up: self.up,
+            down: self.down,
+            left: self.left,
+            right: self.right,
+            ..InputSnapshot::default()
+        };
+        let keys = [
+            ("ArrowUp", self.up),
+            ("ArrowDown", self.down),
+            ("ArrowLeft", self.left),
+            ("ArrowRight", self.right),
+        ];
+        for (name, held) in keys {
+            if let Some(dik) = wolf_core::dik_code(name) {
+                snapshot.keys.set(dik, held);
+            }
+        }
+        snapshot
+    }
+
     /// The arrows of the 45-degree sector `sector` (0 is right, then clockwise on the screen:
     /// down-right, down, down-left, left, up-left, up, up-right).
     fn of_sector(sector: i32) -> Self {
@@ -426,10 +463,7 @@ impl HudLayout {
         match self.style {
             DpadStyle::Cross4Way => DpadDirections::of(self.dpad_direction(x, y)),
             DpadStyle::Octagon8Way | DpadStyle::Joystick | DpadStyle::DynamicJoystick => {
-                // Screen y grows downward, so the angle runs clockwise from the right.
-                let eighths = dy.atan2(dx) / std::f64::consts::FRAC_PI_4;
-                #[allow(clippy::cast_possible_truncation)]
-                DpadDirections::of_sector(eighths.round() as i32)
+                DpadDirections::eight_way(dx, dy, 0.0)
             }
         }
     }
@@ -746,6 +780,18 @@ impl TouchTracker {
         self.gesture.is_hud()
     }
 
+    /// Whether a finger has slid past a tap's wander from where it landed since the first of the
+    /// fingers now down landed: they are dragging something, not resting.
+    pub fn has_drifted(&self) -> bool {
+        self.gesture.drifted
+    }
+
+    /// How far, in window pixels, a stick must be pulled from its center before it reads a
+    /// direction: the D-pad's dead zone at the player's pad size, drawn or not.
+    pub fn stick_dead_zone(&self) -> f64 {
+        self.layout.dpad.radius * DEAD_ZONE
+    }
+
     /// Lets go of every finger, e.g. when the window goes away and no
     /// further lift events will arrive.
     pub fn release_all(&mut self) {
@@ -818,10 +864,6 @@ impl TouchTracker {
         let dash = dash_held && !button_4;
 
         let mut snapshot = InputSnapshot {
-            up: dpad.up,
-            down: dpad.down,
-            left: dpad.left,
-            right: dpad.right,
             action: confirm,
             cancel,
             sub: sub || dash,
@@ -829,13 +871,9 @@ impl TouchTracker {
                 | u16::from(cancel) << 1
                 | u16::from(sub) << 2
                 | u16::from(button_4) << 3,
-            ..InputSnapshot::default()
+            ..dpad.snapshot()
         };
         let keys = [
-            ("ArrowUp", snapshot.up),
-            ("ArrowDown", snapshot.down),
-            ("ArrowLeft", snapshot.left),
-            ("ArrowRight", snapshot.right),
             ("KeyZ", confirm),
             ("KeyX", cancel),
             ("KeyC", sub),

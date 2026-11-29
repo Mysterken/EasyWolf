@@ -74,13 +74,15 @@ The entire game canvas acts as an interactive touch surface with intuitive gestu
 | Gesture | Action | In-Game Behavior |
 | :--- | :--- | :--- |
 | **Single Finger Tap** | Confirm / Select / Click | Advances text dialogs and answers the choice row under your finger (anywhere across the choice window when the game's windows ignore the mouse). On a menu the game draws itself, tapping an item moves the cursor to it and tapping it again confirms; beside a small arrow cursor, the row's label counts as the item. On the map it walks to the tapped tile or activates the event there. |
-| **Single Finger Drag** | Move the Highlight | The highlight of a choice window or a game-drawn menu follows your finger without confirming. A list too long to explore in advance is followed over the rows that were reached. On a screen whose items cannot be located, the drag steps the cursor in the drag's direction instead. A drag on the map does not steer the hero. |
-| **Double Tap on the Map** | Dash | A second tap on the same tile (or one beside it) within half a second holds <kbd>Sub</kbd> (<kbd>C</kbd> / <kbd>Shift</kbd>) while the hero walks there. The hero runs only in games that have their own dash on that key. |
+| **Single Finger Drag** | Move the Highlight | The highlight of a choice window or a game-drawn menu follows your finger without confirming. A list too long to explore in advance is followed over the rows that were reached. On a screen whose items cannot be located, the drag steps the cursor in the drag's direction instead. On the map, a drag steers the hero only with the on-screen gamepad off (next row). |
+| **Single Finger Drag on the Map** (gamepad off) | Walk | With **Settings → Controls → Virtual Pad Layout** set to **Off**, put one finger on the game and drag: an invisible joystick centres where it landed and walks the hero in eight directions until you lift. It takes over from the walk the landing finger started. A second finger, a message or a menu ends it until you lift and drag again. It is not available while a message or choice window is open, or in games that read the mouse themselves. |
+| **Double Tap on the Map** | Dash | A second tap on the same tile (or one beside it) within half a second holds <kbd>Sub</kbd> (<kbd>C</kbd> / <kbd>Shift</kbd>) while the hero walks there. The hero runs only in games that have their own dash on that key. **Settings → Touch → Tap-to-Walk Dash** chooses **Off**, **Double-Tap** (the default) or **Auto Far** (a single tap 4 or more tiles away dashes). |
 | **Tap in a Black Bar** | Advance Text | Advances a message without a finger over the text. It never picks a choice or walks the hero, and does nothing for games whose windows read the mouse themselves. |
 | **Two-Finger Vertical Drag** | Mouse Wheel | Drag up for wheel up, down for wheel down, for games that read the wheel. Drag over the game or the side bars. |
 | **Two-Finger Tap** | Cancel / Menu (<kbd>X</kbd>) | Instantly cancels the current dialog or opens the main party menu anywhere on the screen. |
-| **Two-Finger Long Rest (2s)** | Return to Library | Keeping two fingers down on the game canvas for 2 seconds (even while they scroll) safely exits the active game and returns to your library. |
+| **Two-Finger Long Rest (2s)** | Return to Library | Keeping two fingers still on the game canvas for 2 seconds exits the active game and returns to your library. Fingers that drag, as to turn the wheel, never exit; lift them all to rest again. |
 | **Three-Finger Tap** | Diagnostics HUD (<kbd>F1</kbd>) | Tapping three fingers simultaneously cycles through the developer Diagnostics HUD. |
+| **Three-Finger Swipe Down** | Settings | Opens the Settings Drawer. All three fingers must be on the game or the bars beside it, not on a button of the on-screen gamepad or on the Dynamic Joystick. |
 
 ---
 
@@ -123,7 +125,7 @@ EasyWolf natively detects physical controller inputs via the Android NDK with ze
 ## Step 4: Settings Drawer & Save Data Sync
 
 ### Opening the Settings Drawer
-- **Side Swipe / Back Button:** Pressing your device's **Back button** or performing an **edge swipe** from the right edge slides open the **Settings Drawer**. The game loop automatically pauses while the drawer is open.
+- **Back Button or Three-Finger Swipe Down:** Pressing your device's **Back button** (or making Android's Back gesture), or swiping three fingers down the game, slides open the **Settings Drawer**. The game loop automatically pauses while the drawer is open.
 - **Adjusting Settings:** Touch-friendly sliders allow adjusting Master, BGM, and SE volume levels, D-Pad scale/opacity, and display filters.
 
 ### Save Data & Cross-Platform Interoperability

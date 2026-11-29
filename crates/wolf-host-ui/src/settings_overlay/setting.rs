@@ -30,6 +30,8 @@ pub(crate) enum Setting {
     KeySub,
     TapAssist,
     TapToWalk,
+    /// When a tap walk runs.
+    TapDash,
     TapToInteract,
     LongPress,
     TwoFingerCancel,
@@ -190,6 +192,7 @@ impl Setting {
             | Self::KeyConfirm
             | Self::KeyCancel
             | Self::KeySub
+            | Self::TapDash
             | Self::SoundFont => Kind::Choice,
             Self::PadOpacity
             | Self::PadScale
@@ -217,6 +220,7 @@ impl Setting {
             Self::KeySub => "Sub Key",
             Self::TapAssist => "Tap Assist",
             Self::TapToWalk => "Tap to Walk",
+            Self::TapDash => "Tap-to-Walk Dash",
             Self::TapToInteract => "Tap to Interact",
             Self::LongPress => "Long Press Duration",
             Self::TwoFingerCancel => "Two-Finger Cancel",
@@ -456,6 +460,17 @@ impl Setting {
                     forward,
                 );
             }
+            Self::TapDash => {
+                settings.tap_dash_mode = cycle(
+                    settings.tap_dash_mode,
+                    &[
+                        TapDashMode::Off,
+                        TapDashMode::DoubleTap,
+                        TapDashMode::AutoFar,
+                    ],
+                    forward,
+                );
+            }
             Self::SoundFont => {
                 settings.soundfont = cycle_soundfont(&settings.soundfont, soundfonts, forward);
             }
@@ -505,6 +520,7 @@ impl Setting {
             Self::KeySub => settings.key_sub = defaults.key_sub,
             Self::TapAssist => settings.tap_assist = defaults.tap_assist,
             Self::TapToWalk => settings.tap_to_walk = defaults.tap_to_walk,
+            Self::TapDash => settings.tap_dash_mode = defaults.tap_dash_mode,
             Self::TapToInteract => settings.tap_to_interact = defaults.tap_to_interact,
             Self::LongPress => settings.long_press_ms = defaults.long_press_ms,
             Self::TwoFingerCancel => settings.two_finger_cancel = defaults.two_finger_cancel,
@@ -567,6 +583,11 @@ impl Setting {
                 HudCorner::TopRight => "Top Right",
                 HudCorner::BottomLeft => "Bottom Left",
                 HudCorner::BottomRight => "Bottom Right",
+            },
+            Self::TapDash => match settings.tap_dash_mode {
+                TapDashMode::Off => "Off",
+                TapDashMode::DoubleTap => "Double-Tap",
+                TapDashMode::AutoFar => "Auto Far",
             },
             Self::SoundFont => match &settings.soundfont {
                 SoundFontChoice::Builtin => "Built-in",

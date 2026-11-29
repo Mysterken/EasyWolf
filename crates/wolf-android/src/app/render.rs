@@ -86,7 +86,8 @@ impl MobileApp {
 
     /// Runs the ticks that are due at `now` with the current input. While the
     /// library shows nothing runs. Two fingers resting on the game for
-    /// `LONG_PRESS_SECONDS` return to the library.
+    /// `LONG_PRESS_SECONDS` return to the library; fingers that drag (a wheel scroll) are not
+    /// resting.
     pub fn tick(&mut self, now: Instant) -> TickReport {
         self.poll_update_check();
         self.repeat_stick();
@@ -118,6 +119,8 @@ impl MobileApp {
             let typing = self.host.text_entry.is_some();
             // A finger resting on the game turns into a right click.
             self.pointer.advance(self.timestep.elapsed(ticks));
+            // A message or a menu that opened takes the drag from the invisible joystick.
+            self.update_map_stick();
             self.host.input = self.input();
             let began = Instant::now();
             // The developer fast-forward runs several ticks for each one that is due.
@@ -152,7 +155,8 @@ impl MobileApp {
             self.pointer.end_frame();
             text_entry = self.follow_text_entry(typing);
             self.title.observe(&self.host);
-            if self.library.is_some() && self.game_fingers.len() >= 2 {
+            if self.library.is_some() && self.game_fingers.len() >= 2 && !self.tracker.has_drifted()
+            {
                 self.long_press_ticks += ticks;
                 if self.long_press_ticks >= LONG_PRESS_SECONDS * self.fps {
                     self.show_library();

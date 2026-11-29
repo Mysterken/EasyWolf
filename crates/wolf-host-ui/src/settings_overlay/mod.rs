@@ -12,7 +12,7 @@ use wolf_render::overlay::{HudBounds, OverlayCanvas, VectorIcon, text_width, ui_
 pub use wolf_host::SettingsNav;
 use wolf_host::settings::{
     DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, ScaleMode,
-    SoundFontChoice, is_plain_file_name,
+    SoundFontChoice, TapDashMode, is_plain_file_name,
 };
 
 mod setting;
@@ -245,6 +245,7 @@ impl SettingsTab {
             Self::Touch => &[
                 Setting::TapAssist,
                 Setting::TapToWalk,
+                Setting::TapDash,
                 Setting::TapToInteract,
                 Setting::LongPress,
                 Setting::TwoFingerCancel,

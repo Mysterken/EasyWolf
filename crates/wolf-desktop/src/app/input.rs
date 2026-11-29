@@ -184,6 +184,12 @@ impl DesktopApp {
     fn game_touch(&mut self, id: u64, phase: TouchPhase, location: (f64, f64)) {
         self.feed_pointer_scale();
         let at = self.map_point(location);
+        self.game_touch_at(id, phase, at);
+    }
+
+    /// A finger on the game, at `at` on the game's screen. Three fingers swiped down open the
+    /// settings ([`PointerInput::take_settings_gesture`]), unless the input box has the screen.
+    pub(super) fn game_touch_at(&mut self, id: u64, phase: TouchPhase, at: Option<MappedPoint>) {
         match phase {
             TouchPhase::Started => {
                 self.pointer.touch_start(id, at);
@@ -205,6 +211,11 @@ impl DesktopApp {
                 self.pointer.touch_cancel(id);
                 self.host.assist_drag(&mut self.pointer);
             }
+        }
+        if self.pointer.take_settings_gesture() && self.host.text_entry.is_none() {
+            let was_open = self.session.is_open();
+            self.session.open();
+            self.settings_touched(was_open);
         }
     }
 

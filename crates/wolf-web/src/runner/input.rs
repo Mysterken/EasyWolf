@@ -272,6 +272,9 @@ impl Runner {
                 }
                 "pointermove" => {
                     self.keys.touch_move(id, at);
+                    if self.open_settings_by_gesture() {
+                        return;
+                    }
                     // A drag on a script screen waiting for the keys moves the selection
                     // with the finger, or presses directions; elsewhere it is dropped.
                     self.keys.assist_drag(&mut self.host);
@@ -334,6 +337,19 @@ impl Runner {
             }
             _ => {}
         }
+    }
+
+    /// Opens the settings when three fingers have swiped down on the canvas, the one way to
+    /// them on a touch screen with no keys. True when it did. The input box has the screen while
+    /// it is open.
+    fn open_settings_by_gesture(&mut self) -> bool {
+        if !self.keys.take_settings_gesture() || self.host.text_entry.is_some() {
+            return false;
+        }
+        let was_open = self.session.is_open();
+        self.session.open();
+        self.settings_touched(was_open);
+        true
     }
 
     /// The input box takes the presses while it is open; releases still

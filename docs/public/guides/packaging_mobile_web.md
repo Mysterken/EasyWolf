@@ -216,19 +216,21 @@ When running on touchscreens, EasyWolf renders an adaptive virtual gamepad with 
 - **Haptic Feedback:** Configurable vibration feedback on button presses and tile drag movement (`haptics = true`).
 - **Assisted Touch Actions:**
   - **Single-finger tap:** Move directly to tile or interact with an event.
-  - **Double tap on the map:** Walk there holding <kbd>Sub</kbd>, which runs in games with their own dash on that key.
+  - **Double tap on the map:** Walk there holding <kbd>Sub</kbd>, which runs in games with their own dash on that key (**Settings → Touch → Tap-to-Walk Dash**, `tap_dash_mode`: `off`, `double_tap` or `auto_far`).
   - **Tap in a black bar:** Advance a message.
   - **Two-finger vertical drag:** Mouse wheel (up is wheel up).
   - **Two-finger tap:** Open Menu / Cancel (<kbd>X</kbd>).
-  - **Two-finger hold (2 seconds):** Return to launcher library.
-  - **Three-finger tap:** Cycle Diagnostics HUD (<kbd>F1</kbd>).
-  - **Side Swipe:** Edge-swipe from the right margin opens the Settings Drawer.
+  - **One-finger drag on the map** (Android, `pad_layout=off`): Steer the hero with an invisible eight-way joystick centred where the finger landed.
+  - **Two-finger hold (2 seconds, Android):** Return to launcher library. Dragging fingers do not count.
+  - **Three-finger tap (Android):** Cycle Diagnostics HUD (<kbd>F1</kbd>).
+  - **Three-finger swipe down:** Open the settings, on Android and in the web player (and on a desktop touch screen).
 - **Persistent Storage:** All player preferences, audio volume levels, and pad opacity/scale settings are preserved in `settings.ini`:
   ```ini
   [settings]
   pad_opacity=0.60
   pad_scale=1.10
   haptics=true
+  tap_dash_mode=double_tap
   master_volume=100
   bgm_volume=85
   se_volume=100

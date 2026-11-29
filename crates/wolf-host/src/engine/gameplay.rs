@@ -300,7 +300,7 @@ impl EngineHost {
     /// One tick of tap-to-walk, before the events run: an event that
     /// started since the last tick, a direction key or cancel ends the walk,
     /// a finished route clears it, and a new press of the left button on an
-    /// idle map starts one. The tap's pulse moves on a tick.
+    /// idle map starts one, unless a direction key or cancel is held then. The tap's pulse moves on a tick.
     ///
     /// A walk to an event ([`Self::tap_interact`], see [`Self::start_tap_to_walk`]) that ends
     /// with the hero at rest on the planned stand tile turns the hero and presses Confirm once
@@ -346,7 +346,10 @@ impl EngineHost {
         } else {
             self.mouse_hold.saturating_sub(1)
         };
-        if !(self.tap_to_walk && pressed) || self.mouse_hold > 0 {
+        // A direction held would end the walk on the next tick, so none starts: a finger that
+        // landed and dragged into a direction before this tick steers, and walks nowhere else.
+        let keyed = input.up || input.down || input.left || input.right || input.cancel;
+        if !(self.tap_to_walk && pressed) || keyed || self.mouse_hold > 0 {
             return;
         }
         // Pixels of the logical screen to a tile of the map; a camera is a

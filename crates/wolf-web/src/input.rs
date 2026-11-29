@@ -227,7 +227,19 @@ impl KeyMap {
 
     /// A finger slid to `at`.
     pub fn touch_move(&mut self, id: u64, at: Option<MappedPoint>) {
+        let wheel = self.finger.mouse().wheel;
         self.finger.touch_move(id, at);
+        // Two fingers turn the wheel from the canvas's margins too, where neither drives the
+        // pointer: the next frame still reads the fingers' mouse, which holds the notches.
+        if self.finger.mouse().wheel != wheel {
+            self.touched = true;
+        }
+    }
+
+    /// Whether three fingers have swiped down since the last call, which opens the settings
+    /// ([`PointerInput::take_settings_gesture`]).
+    pub fn take_settings_gesture(&mut self) -> bool {
+        self.finger.take_settings_gesture()
     }
 
     /// A finger lifted.
@@ -894,6 +906,61 @@ mod tests {
         map.advance_pointer(wolf_host::LONG_PRESS * 2);
         let seen = frame(&mut map);
         assert_eq!((seen.left, seen.right), (false, false));
+    }
+
+    /// A point in the margin beside the game, at height `y` of its screen.
+    fn in_margin(x: i32, y: i32) -> Option<MappedPoint> {
+        Some(MappedPoint {
+            position: (x, y),
+            inside: false,
+        })
+    }
+
+    /// Drags a finger in the margin at each of `columns` from height `from` to `to`.
+    fn drag_in_margins(map: &mut KeyMap, columns: &[i32], from: i32, to: i32) {
+        for (id, &x) in (1..).zip(columns) {
+            map.touch_start(id, in_margin(x, from));
+        }
+        for (id, &x) in (1..).zip(columns) {
+            map.touch_move(id, in_margin(x, to));
+        }
+    }
+
+    #[test]
+    fn two_fingers_dragged_in_the_margins_turn_the_wheel_before_any_touch_on_the_game() {
+        for (from, to, up) in [(300, 100, true), (100, 300, false)] {
+            let mut map = KeyMap::new();
+            drag_in_margins(&mut map, &[0, 639], from, to);
+            let mouse = frame(&mut map);
+            assert_eq!(mouse.wheel > 0, up, "{}", mouse.wheel);
+            assert_ne!(mouse.wheel, 0);
+            assert!(!mouse.left && !mouse.right && !mouse.inside);
+            assert_eq!(frame(&mut map).wheel, 0, "seen once");
+        }
+    }
+
+    #[test]
+    fn a_wheel_turn_in_the_margins_is_read_after_the_mouse_was_set_directly() {
+        let mut map = KeyMap::new();
+        map.set_pointer((100, 110), 0);
+        drag_in_margins(&mut map, &[0, 639], 300, 100);
+        assert!(frame(&mut map).wheel > 0);
+    }
+
+    #[test]
+    fn three_fingers_swiped_down_are_the_settings_gesture_once() {
+        let mut map = KeyMap::new();
+        drag_in_margins(&mut map, &[0, 320, 639], 100, 300);
+        assert!(map.take_settings_gesture());
+        assert!(!map.take_settings_gesture(), "taken once");
+        assert_eq!(frame(&mut map).wheel, 0);
+        for id in 1..=3 {
+            map.touch_end(id);
+        }
+        assert_eq!(map.take_tap(), None);
+        // Swiped up is nothing.
+        drag_in_margins(&mut map, &[0, 320, 639], 300, 100);
+        assert!(!map.take_settings_gesture());
     }
 
     #[test]

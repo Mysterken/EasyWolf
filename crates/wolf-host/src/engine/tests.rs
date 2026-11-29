@@ -5833,6 +5833,31 @@ fn a_margin_tap_never_works_a_script_screen() {
     assert_eq!(pressed(&host, 0), 0);
 }
 
+#[test]
+fn a_press_with_a_direction_held_starts_no_walk() {
+    let (mut host, _) = dashing_game(TapDashMode::Off);
+    let mut input = InputSnapshot {
+        mouse: wolf_core::MouseState {
+            x: 240,
+            y: 130,
+            left: true,
+            ..wolf_core::MouseState::NONE
+        },
+        down: true,
+        ..InputSnapshot::default()
+    };
+    host.update_tap_to_walk(&input);
+    assert!(!host.is_tap_walking());
+    assert_eq!(host.tap_ring, None);
+    // The same press without the direction walks.
+    input.down = false;
+    input.mouse.left = false;
+    host.update_tap_to_walk(&input);
+    input.mouse.left = true;
+    host.update_tap_to_walk(&input);
+    assert!(host.is_tap_walking());
+}
+
 /// A synthetic game at rest whose tap walks run as `mode` says, and the hero's tile.
 fn dashing_game(mode: TapDashMode) -> (EngineHost, (i32, i32)) {
     let mut host = EngineHost::new(AssetLoader::load_from(None));

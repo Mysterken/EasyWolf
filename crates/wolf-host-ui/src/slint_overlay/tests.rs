@@ -26,6 +26,7 @@ fn what_is_shown_is_read_back_unchanged() {
         pad_opacity: 0.35,
         pad_scale: 1.2,
         long_press_ms: 650,
+        tap_dash_mode: TapDashMode::AutoFar,
         master_volume: 45,
         bgm_volume: 0,
         fast_forward_speed: 7,
@@ -69,6 +70,25 @@ fn the_soundfont_choice_lists_the_built_in_one_the_files_and_a_missing_choice() 
     assert_eq!(names, ["Built-in", "a.sf2", "b.sf2", "gone.sf2"]);
     let none = soundfont_names(&PlayerSettings::default(), &[]);
     assert_eq!(none, ["Built-in"]);
+}
+
+#[test]
+fn the_tap_dash_chips_follow_the_settings_and_edit_them() {
+    let mut settings = PlayerSettings::default();
+    let mut overlay = overlay(&settings);
+    assert_eq!(overlay.ui.get_tap_dash_mode(), 1, "double tap");
+    // The chips in their order.
+    for (chip, mode) in [
+        (2, TapDashMode::AutoFar),
+        (0, TapDashMode::Off),
+        (1, TapDashMode::DoubleTap),
+    ] {
+        overlay.ui.set_tap_dash_mode(chip);
+        overlay.store(&mut settings, true);
+        assert_eq!(settings.tap_dash_mode, mode, "chip {chip}");
+        overlay.show(&settings, SettingsTab::Touch, None);
+        assert_eq!(overlay.ui.get_tap_dash_mode(), chip);
+    }
 }
 
 #[test]
