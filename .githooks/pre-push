@@ -1,0 +1,68 @@
+#!/usr/bin/env sh
+# EasyWolf pre-push hook: the checks of CI's lint, wasm32 and Android jobs, run before the commits
+# leave the machine. A push of many commits is where a broken build used to slip through: the
+# pre-commit hook runs no cargo command, so nothing else looks at the code before CI does.
+#
+# It runs `just quick` (fmt, workspace clippy, `lint-lib`, boundaries, complexity, wasm32 clippy)
+# when the pushed commits change Rust code, a manifest, the justfile or the workflows. The checks
+# read the working tree, so commit or stash an unrelated edit first. To skip it once:
+#   git push --no-verify          (or EASYWOLF_SKIP_PRE_PUSH=1 git push)
+
+if [ -n "$EASYWOLF_SKIP_PRE_PUSH" ]; then
+    echo "pre-push: skipped (EASYWOLF_SKIP_PRE_PUSH is set)" >&2
+    exit 0
+fi
+
+ZERO=0000000000000000000000000000000000000000
+CHANGED=""
+PUSHED_SHAS=""
+# Each line on stdin: <local ref> <local sha> <remote ref> <remote sha>.
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+    case "$local_sha" in
+        "$ZERO" | 0000000000000000000000000000000000000000000000000000000000000000) continue ;; # a deleted ref
+    esac
+    PUSHED_SHAS="$PUSHED_SHAS $local_sha"
+    if [ "$remote_sha" = "$ZERO" ] || ! git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+        # A new branch, or a remote commit this clone lacks: compare with what any remote has.
+        base=$(git merge-base "$local_sha" "$(git for-each-ref --format='%(objectname)' refs/remotes | head -n 1)" 2>/dev/null)
+    else
+        base=$remote_sha
+    fi
+    if [ -n "$base" ]; then
+        CHANGED="$CHANGED
+$(git diff --name-only "$base" "$local_sha")"
+    else
+        CHANGED="$CHANGED
+crates/"
+    fi
+done
+
+[ -z "$PUSHED_SHAS" ] && exit 0
+
+if ! printf '%s\n' "$CHANGED" | grep -Eq '^(crates/|tools/|Cargo\.(toml|lock)$|justfile$|clippy\.toml$|rustfmt\.toml$|\.config/|\.github/workflows/)'; then
+    echo "pre-push: no Rust, manifest or workflow change; checks skipped" >&2
+    exit 0
+fi
+
+if ! command -v just >/dev/null 2>&1; then
+    echo "pre-push: 'just' is not installed; checks skipped (install it to run them)" >&2
+    exit 0
+fi
+
+head_sha=$(git rev-parse HEAD)
+for sha in $PUSHED_SHAS; do
+    if [ "$sha" != "$head_sha" ]; then
+        echo "pre-push: warning: pushing $sha, which is not the checked-out HEAD; the checks read the working tree" >&2
+    fi
+done
+if [ -n "$(git status --porcelain --untracked-files=no -- crates Cargo.toml Cargo.lock)" ]; then
+    echo "pre-push: warning: uncommitted changes under crates/ are part of what the checks see" >&2
+fi
+
+echo "pre-push: running 'just quick' (the CI lint, lint-lib and wasm32 checks)..." >&2
+if ! just quick; then
+    echo "ERROR [pre-push hook]: 'just quick' failed; CI would fail the same way." >&2
+    echo "Fix it and push again, or skip this once with 'git push --no-verify'." >&2
+    exit 1
+fi
+exit 0

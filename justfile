@@ -40,11 +40,11 @@ default:
 
 [group('check')]
 [doc('Run every quality gate (fmt, clippy, rustdoc, boundaries, extra linters, tests in parallel, wasm)')]
-check: fmt-check lint doc-check lint-boundaries lint-complexity lint-extra test-fast test-tools wasm-check
+check: fmt-check lint lint-lib doc-check lint-boundaries lint-complexity lint-extra test-fast test-tools wasm-check
 
 [group('check')]
 [doc('Fast inner loop check (fmt, clippy, boundaries, wasm, no tests)')]
-quick: fmt-check lint lint-boundaries lint-complexity wasm-check
+quick: fmt-check lint lint-lib lint-boundaries lint-complexity wasm-check
 
 [group('check')]
 [doc('Format the workspace in place')]
@@ -60,6 +60,16 @@ fmt-check:
 [doc('Clippy on every target, warnings as errors')]
 lint:
     {{slot}}cargo clippy --workspace --all-targets -- -D warnings
+
+# The library code of wolf-core and wolf-parsers alone. Their lib.rs makes the strict lints (`unwrap`,
+# indexing, unchecked arithmetic, `as`, function length) `deny` outside the `test-support` feature,
+# and `just lint` cannot see them: a workspace build with `--all-targets` pulls in a dev-dependency
+# that turns `test-support` on for the whole build. `--lib` leaves dev-dependencies out, as the
+# wasm32 and Android builds of CI do, where such a violation would otherwise first fail.
+[group('check')]
+[doc('Clippy on the wolf-core and wolf-parsers libraries with their deny lints live')]
+lint-lib:
+    {{slot}}cargo clippy -p wolf-core -p wolf-parsers --lib -- -D warnings
 
 [group('check')]
 [doc('Run the workspace tests')]
@@ -114,7 +124,7 @@ deny:
 lint-extra:
     uvx ruff@0.17.5 check .
     uvx typos@1.52.2 --format brief
-    uvx --from shellcheck-py==0.11.0.1 shellcheck -S warning tools/*.sh .githooks/pre-commit .githooks/commit-msg
+    uvx --from shellcheck-py==0.11.0.1 shellcheck -S warning tools/*.sh .githooks/pre-commit .githooks/pre-push .githooks/commit-msg
     uvx --with shellcheck-py==0.11.0.1 --from actionlint-py==1.7.12.25 actionlint
     uvx zizmor@1.32.0 --no-progress --min-severity medium --config .github/zizmor.yml .github
 
@@ -124,8 +134,8 @@ lint-extra:
 # the complexity lints (cognitive complexity, function length, nesting, large values passed or
 # put on the stack; thresholds in clippy.toml) in the library and binary code of the other
 # crates. The lints are `deny` in each crate's lib.rs / main.rs (outside tests and, for the two
-# core crates, the test-support fixtures), so the normal clippy gate already refuses a new
-# violation; a site that is sound by construction carries `#[allow(clippy::lint, reason = "...")]`.
+# core crates, the test-support fixtures), so `just lint-lib` (for the two core crates) and `just lint`
+# (for the others) refuse a new violation; a site that is sound by construction carries `#[allow(clippy::lint, reason = "...")]`.
 # wolf-ui is generated Slint code and stays outside. This report must stay at 0.
 [group('check')]
 [doc('Count the warnings of the stricter clippy lints, and of the complexity lints in every crate (a report)')]
@@ -230,7 +240,7 @@ test-fixtures:
 [doc('Check the core, host, host-ui and web crates for wasm32')]
 wasm-check:
     {{slot}}cargo check -p wolf-core -p wolf-host -p wolf-host-ui -p wolf-web --target wasm32-unknown-unknown
-    {{slot}}cargo clippy -p wolf-host -p wolf-host-ui -p wolf-web --target wasm32-unknown-unknown -- -D warnings
+    {{slot}}cargo clippy -p wolf-core -p wolf-host -p wolf-host-ui -p wolf-web --target wasm32-unknown-unknown -- -D warnings
 
 # --- desktop ------------------------------------------------------------------------------------
 
