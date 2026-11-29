@@ -314,7 +314,7 @@ fn hud_text_per_mode() {
         hud_lines(HudMode::Detailed, &s),
         [
             "FPS: 59.9 (16.6ms)",
-            "Tick: 120us | Draw: 350us",
+            "Tick:   0.1ms | Draw:   0.4ms",
             "RAM: 48.2 MiB"
         ]
     );
@@ -335,7 +335,7 @@ fn audio_telemetry_renders_in_the_detailed_hud() {
         hud_lines(HudMode::Detailed, &with_audio),
         [
             "FPS: 59.9 (16.6ms)",
-            "Tick: 120us | Draw: 350us",
+            "Tick:   0.1ms | Draw:   0.4ms",
             "Audio: 12.3ms",
             "RAM: 48.2 MiB"
         ]
@@ -361,6 +361,14 @@ fn hud_text_survives_non_finite_stats() {
     };
     assert_eq!(hud_lines(HudMode::Standard, &s), ["[0.0 FPS | 0.0ms]"]);
     assert_eq!(mebibytes(0), "0.0 MiB");
+    assert_eq!(micros_as_ms(0), "0.0ms");
+    assert_eq!(micros_as_ms(49), "0.0ms");
+    assert_eq!(micros_as_ms(50), "0.1ms");
+    assert_eq!(micros_as_ms(16_667), "16.7ms");
+    assert_eq!(
+        micros_as_ms(u64::MAX),
+        format!("{}.{}ms", u64::MAX / 1000, (u64::MAX / 100) % 10)
+    );
     assert_eq!(mebibytes(1 << 20), "1.0 MiB");
     assert_eq!(mebibytes(usize::MAX).chars().last(), Some('B'));
 }
@@ -993,4 +1001,26 @@ fn icons_clip_at_every_edge_and_tolerate_degenerate_input() {
 fn the_detailed_hud_reports_ram() {
     let lines = hud_lines(HudMode::Detailed, &stats());
     assert_eq!(lines.last().map(String::as_str), Some("RAM: 48.2 MiB"));
+}
+
+#[test]
+fn a_face_glyph_is_drawn_at_any_pixel_size_on_its_baseline() {
+    let face = test_face();
+    let (w, h) = (40u32, 40u32);
+    let mut pixels = vec![Color::TRANSPARENT; (w * h) as usize];
+    let mut canvas = OverlayCanvas::from_slice(w, h, &mut pixels);
+    // `W` is a box from 100 units in to 100 short of its 900 advance, 0 to 700 above the baseline.
+    let advance = canvas.draw_face_glyph(&face, 'W', (2.0, 30.0), 20.0, Color::WHITE);
+    assert!((advance - 18.0).abs() < 1e-4, "{advance}");
+    let ink = painted(&pixels, w);
+    let (left, right) = (
+        ink.iter().map(|p| p.0).min().unwrap(),
+        ink.iter().map(|p| p.0).max().unwrap(),
+    );
+    let (top, bottom) = (
+        ink.iter().map(|p| p.1).min().unwrap(),
+        ink.iter().map(|p| p.1).max().unwrap(),
+    );
+    assert_eq!((left, right), (4, 17), "2 + 2 to 2 + 16");
+    assert_eq!((top, bottom), (16, 29), "14 pixels up from the baseline");
 }

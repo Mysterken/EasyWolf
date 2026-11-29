@@ -8,9 +8,10 @@ use super::*;
 pub struct PerfStats {
     /// Simulation ticks per second.
     pub fps: f32,
-    /// The last tick's duration in microseconds.
+    /// A tick's duration in microseconds: the mean over the host's frame-rate window (the first
+    /// samples as they come, before a window has closed).
     pub tick_us: u64,
-    /// The last frame's draw duration in microseconds.
+    /// A frame's draw duration in microseconds, averaged as [`Self::tick_us`] is.
     pub draw_us: u64,
     /// Ticks run since the game started.
     pub ticks: u64,

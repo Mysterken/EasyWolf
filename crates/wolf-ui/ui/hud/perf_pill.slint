@@ -1,8 +1,9 @@
 //
 // The performance pill of the Developer HUD: an acrylic capsule in a corner of the game with the
-// frame rate, tinted by how healthy it is, and (in the detailed mode) a second line with the time
-// of a tick and of a draw and the memory in use. `SlintHud` (src/slint_hud.rs) sizes the window to
-// the pill and sets the texts.
+// frame rate, tinted by how healthy it is, and (in the detailed mode) a second line with the mean
+// time of a tick and of a draw, the audio delay and the memory in use. The second line is a row of
+// fixed-width columns, each figure right-aligned in its own, so a figure that changes never moves
+// the others. `SlintHud` (src/slint_hud.rs) sizes the window to the pill and sets the texts.
 
 export global HudColors {
     // The acrylic of the pill and its hairline.
@@ -36,12 +37,48 @@ export global HudColors {
     }
 }
 
+// One figure of the detailed line: its name, then its value right-aligned in a box of fixed width.
+component PerfColumn inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <length> value-width: 48px;
+    spacing: 3px;
+    Text {
+        text: root.label;
+        color: HudColors.text-label;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+    Text {
+        text: root.value;
+        width: root.value-width;
+        color: HudColors.text-value;
+        font-size: 11px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: clip;
+    }
+}
+
+// The thin rule between two columns of the detailed line.
+component PerfDivider inherits Text {
+    text: "|";
+    color: #475569;
+    font-size: 11px;
+    vertical-alignment: center;
+}
+
 export component PerfPill inherits Rectangle {
     // The frame rate the headline is tinted by.
     in property <float> fps;
     in property <string> headline;
-    // The second line of the detailed mode; empty when the mode has none.
-    in property <string> detail;
+    // The detailed mode shows the second line.
+    in property <bool> detailed;
+    // The figures of the second line; an empty audio or memory figure hides its column.
+    in property <string> tick;
+    in property <string> draw;
+    in property <string> audio;
+    in property <string> ram;
     background: HudColors.pill-fill;
     border-radius: 10px;
     border-width: 1px;
@@ -60,12 +97,28 @@ export component PerfPill inherits Rectangle {
             font-weight: 700;
             overflow: elide;
         }
-        if root.detail != "": Text {
-            text: root.detail;
-            color: HudColors.text-label;
-            font-family: "monospace";
-            font-size: 11px;
-            overflow: elide;
+        if root.detailed: HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            PerfColumn {
+                label: "tick";
+                value: root.tick;
+            }
+            PerfDivider { }
+            PerfColumn {
+                label: "draw";
+                value: root.draw;
+            }
+            if root.audio != "": PerfDivider { }
+            if root.audio != "": PerfColumn {
+                label: "audio";
+                value: root.audio;
+            }
+            if root.ram != "": PerfDivider { }
+            if root.ram != "": PerfColumn {
+                label: "RAM";
+                value: root.ram;
+            }
         }
     }
 }

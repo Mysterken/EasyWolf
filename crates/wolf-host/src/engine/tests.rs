@@ -3925,6 +3925,37 @@ fn the_frame_rate_is_read_over_half_a_second_of_ticks() {
 }
 
 #[test]
+fn the_tick_and_draw_times_are_seeded_then_averaged_over_half_a_second() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    let (ms, us) = (Duration::from_millis, Duration::from_micros);
+    // The first samples show as they come.
+    host.record_ticks(ms(0), 1, us(100));
+    assert_eq!(host.perf.tick_us, 100, "the first tick seeds the reading");
+    host.record_draw(us(800));
+    assert_eq!(host.perf.draw_us, 800, "and the first draw");
+    // Before a window has closed, a new sample still shows as it is.
+    host.record_ticks(ms(100), 1, us(300));
+    host.record_draw(us(400));
+    assert_eq!((host.perf.tick_us, host.perf.draw_us), (300, 400));
+    // The window closes: its means are published.
+    host.record_ticks(ms(500), 2, us(400));
+    assert_eq!(host.perf.tick_us, 200, "800 us over 4 ticks");
+    assert_eq!(host.perf.draw_us, 600, "1200 us over 2 draws");
+    // Within the next window the samples are only counted: the reading stays still.
+    host.record_ticks(ms(600), 1, us(5000));
+    host.record_draw(us(9000));
+    host.record_draw(us(1000));
+    assert_eq!((host.perf.tick_us, host.perf.draw_us), (200, 600));
+    // Until that window closes too.
+    host.record_ticks(ms(1000), 1, us(1000));
+    assert_eq!(host.perf.tick_us, 3000, "6000 us over 2 ticks");
+    assert_eq!(host.perf.draw_us, 5000, "10000 us over 2 draws");
+    // A window without a draw keeps the last mean draw.
+    host.record_ticks(ms(1500), 1, us(10));
+    assert_eq!((host.perf.tick_us, host.perf.draw_us), (10, 5000));
+}
+
+#[test]
 fn the_overlay_shows_the_pacing_a_front_end_measured() {
     let mut host = EngineHost::new(AssetLoader::load_from(None));
     host.hud.toggle(wolf_render::HudTab::Engine);

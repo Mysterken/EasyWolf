@@ -11,8 +11,8 @@
 use std::borrow::Cow;
 
 use wolf_core::{InputSnapshot, QuickKey};
-use wolf_render::Color;
 use wolf_render::overlay::{HudBounds, OverlayCanvas};
+use wolf_render::{Color, FontFace};
 
 /// The handle's size in logical pixels: a narrow tab against the screen's edge.
 const HANDLE_SIZE: (f32, f32) = (24.0, 56.0);
@@ -23,6 +23,11 @@ const BUTTON_SIZE: (f32, f32) = (52.0, 36.0);
 const GAP: f32 = 4.0;
 /// The space kept above and below the strip, in logical pixels.
 const MARGIN: f32 = 8.0;
+/// The size of the labels drawn with a face, in logical pixels per em: like the 11 px bold text of
+/// the HUD's chips, a little larger for a thumb's reach.
+const LABEL_SIZE: f32 = 13.0;
+/// The room a label leaves on each side of its button, in window pixels.
+const LABEL_INSET: u32 = 2;
 /// The most game keys the strip shows besides its own four buttons.
 pub const MAX_GAME_KEYS: usize = 4;
 
@@ -77,8 +82,10 @@ pub struct QuickBarLayout {
     pub strip: Option<HudBounds>,
     /// The strip's buttons, in their order; empty when closed.
     pub buttons: Vec<(QuickButton, HudBounds)>,
-    /// The scale of the built-in font the labels are drawn at.
+    /// The scale of the built-in font the labels are drawn at, when no face draws them.
     pub text_scale: u32,
+    /// The pixels per em a face draws the labels at: 13 logical pixels at the layout's scale.
+    pub label_px: u32,
     /// The pill is on the left edge.
     pub left_handed: bool,
 }
@@ -111,6 +118,9 @@ pub struct QuickBarStamp {
     pub fast_forward: bool,
     /// [`QuickBar::revision`].
     pub revision: u64,
+    /// Counts the changes of the face the labels are drawn with (the owner's): a new face draws
+    /// the picture again.
+    pub font: u64,
 }
 
 /// See the [module](self).
@@ -221,6 +231,7 @@ impl QuickBar {
             strip: None,
             buttons: Vec::new(),
             text_scale: text_scale(scale),
+            label_px: px(LABEL_SIZE),
             left_handed,
         };
         if !self.expanded {
@@ -337,7 +348,8 @@ impl QuickBar {
     }
 
     /// Draws the pill laid out as `layout` on `canvas`, in straight alpha, moved by `-origin`;
-    /// `fast_forward` lights the Fast-Forward button.
+    /// `fast_forward` lights the Fast-Forward button. The labels are drawn with the canvas's
+    /// [`font`](OverlayCanvas::font) when it has their glyphs, else with the built-in 8 x 8 font.
     pub fn draw(
         &self,
         canvas: &mut OverlayCanvas<'_>,
@@ -371,7 +383,7 @@ impl QuickBar {
         // The chevron points where the strip opens or closes.
         let toward_middle = !layout.left_handed != self.expanded;
         let chevron = if toward_middle { "<" } else { ">" };
-        draw_label(canvas, chevron, handle, layout.text_scale);
+        draw_label(canvas, chevron, handle, layout);
         let Some(strip) = layout.strip.map(at) else {
             return;
         };
@@ -401,22 +413,24 @@ impl QuickBar {
                 radius,
                 fill,
             );
-            draw_label(canvas, &button.label(), bounds, layout.text_scale);
+            draw_label(canvas, &button.label(), bounds, layout);
         }
     }
 
     /// Composites the pill laid out as `layout` over `pixels`, a `layer_width` wide layer of
-    /// premultiplied pixels. Its picture is drawn again only when `stamp` differs from the one it
-    /// was made for.
+    /// premultiplied pixels, its labels drawn with `font` (`None`: the built-in 8 x 8 font). Its
+    /// picture is drawn again only when `stamp` differs from the one it was made for, so a new
+    /// `font` comes with a new [`QuickBarStamp::font`].
     pub fn blend_onto(
         &mut self,
         pixels: &mut [Color],
         layer_width: u32,
         layout: &QuickBarLayout,
         stamp: QuickBarStamp,
+        font: Option<&FontFace>,
     ) {
         if self.image_stamp != Some(stamp) {
-            self.render_image(layout, stamp.fast_forward);
+            self.render_image(layout, stamp.fast_forward, font);
             self.image_stamp = Some(stamp);
         }
         let bounds = layout.bounds;
@@ -429,14 +443,21 @@ impl QuickBar {
         }
     }
 
-    /// Draws the picture of the pill laid out as `layout` anew, premultiplied.
-    fn render_image(&mut self, layout: &QuickBarLayout, fast_forward: bool) {
+    /// Draws the picture of the pill laid out as `layout` anew, premultiplied, its labels in
+    /// `font`.
+    fn render_image(
+        &mut self,
+        layout: &QuickBarLayout,
+        fast_forward: bool,
+        font: Option<&FontFace>,
+    ) {
         let bounds = layout.bounds;
         let mut image = vec![
             Color::TRANSPARENT;
             (bounds.width as usize).saturating_mul(bounds.height as usize)
         ];
-        let mut canvas = OverlayCanvas::from_slice(bounds.width, bounds.height, &mut image);
+        let mut canvas =
+            OverlayCanvas::from_slice(bounds.width, bounds.height, &mut image).with_font(font);
         self.draw(&mut canvas, layout, fast_forward, (bounds.x, bounds.y));
         for pixel in &mut image {
             *pixel = pixel.premultiplied();
@@ -463,15 +484,58 @@ fn blend_row(pixels: &mut [Color], layer_width: u32, x: i32, y: i32, source: &[C
     }
 }
 
-/// Draws `text` centered in `bounds` with the built-in font, at `scale` or smaller if it does not
-/// fit.
-fn draw_label(canvas: &mut OverlayCanvas<'_>, text: &str, bounds: HudBounds, scale: u32) {
-    let fits = |scale: u32| canvas.text_width(text, scale) + 4 <= bounds.width;
-    let scale = (1..=scale.max(1)).rev().find(|&s| fits(s)).unwrap_or(1);
+/// Draws `text` centered in `bounds`: with the canvas's face, when it has every glyph of it, at
+/// the layout's [`QuickBarLayout::label_px`] or smaller if it does not fit, its line (ascent to
+/// descent) centered from top to bottom; else with the built-in font, at the layout's
+/// [`QuickBarLayout::text_scale`] or smaller.
+fn draw_label(
+    canvas: &mut OverlayCanvas<'_>,
+    text: &str,
+    bounds: HudBounds,
+    layout: &QuickBarLayout,
+) {
+    let room = bounds.width.saturating_sub(2 * LABEL_INSET);
+    if let Some(face) = canvas
+        .font
+        .filter(|face| text.chars().all(|c| face.has_glyph(c)))
+    {
+        let width = |px: f32| text.chars().map(|c| face.advance_width(c, px)).sum::<f32>();
+        // Pixel sizes are far below f32's exact range.
+        #[allow(clippy::cast_precision_loss)]
+        let (room, wanted) = (room as f32, layout.label_px.max(1) as f32);
+        // The largest whole size, down to 6 pixels, that fits; a smaller one is no clearer.
+        let mut px = wanted;
+        while px > 6.0 && width(px) > room {
+            px -= 1.0;
+        }
+        let (ascent, descent) = face.line_ascent_descent(px);
+        #[allow(clippy::cast_precision_loss)]
+        let (left, top, across, down) = (
+            bounds.x as f32,
+            bounds.y as f32,
+            bounds.width as f32,
+            bounds.height as f32,
+        );
+        // `descent` is negative: the line's middle is `(ascent + descent) / 2` above the baseline.
+        let baseline = (top + down / 2.0 + f32::midpoint(ascent, descent)).round();
+        let mut pen = (left + (across - width(px)) / 2.0).round();
+        for c in text.chars() {
+            pen += canvas.draw_face_glyph(face, c, (pen, baseline), px, LABEL);
+        }
+        return;
+    }
+    // The built-in font: its own cells, the face of the canvas set aside.
+    let font = canvas.font.take();
+    let fits = |canvas: &OverlayCanvas<'_>, scale: u32| canvas.text_width(text, scale) <= room;
+    let scale = (1..=layout.text_scale.max(1))
+        .rev()
+        .find(|&s| fits(canvas, s))
+        .unwrap_or(1);
     let width = canvas.text_width(text, scale);
     let x = bounds.x + (signed(bounds.width) - signed(width)) / 2;
     let y = bounds.y + (signed(bounds.height) - signed(8 * scale)) / 2;
     canvas.draw_text(text, x, y, scale, LABEL);
+    canvas.font = font;
 }
 
 /// The corner radius of the strip and its buttons.

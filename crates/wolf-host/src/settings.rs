@@ -39,8 +39,6 @@ const MAX_NAME_BYTES: usize = 255;
 const PAD_OPACITY: (f32, f32, f32) = (0.10, 1.00, 0.50);
 /// The size factor of the virtual pad: its lowest, highest and default value.
 const PAD_SCALE: (f32, f32, f32) = (0.60, 1.50, 1.00);
-/// The size factor of the settings interface: its lowest, highest and default value.
-pub(crate) const UI_SCALE: (f32, f32, f32) = (0.75, 1.50, 1.00);
 /// The long-press time in milliseconds: its lowest, highest and default value.
 const LONG_PRESS_MS: (u32, u32, u32) = (200, 2000, 500);
 /// The drag of one swipe press in millimetres on the device: its lowest, highest and default
@@ -267,12 +265,78 @@ impl ThemeMode {
     }
 }
 
-/// The size of the interface words of a legacy settings file: `compact`, `normal` and `large`.
-fn legacy_ui_scale(value: &str) -> Option<f32> {
-    let value = value.trim();
-    [("compact", 0.85), ("normal", 1.0), ("large", 1.15)]
+/// The interface sizes the player picks from (Settings -> Display -> UI Size): each is a factor on
+/// the screen-derived scale of the overlays, held in [`PlayerSettings::ui_scale`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UiSize {
+    /// 85%.
+    Small,
+    /// 100%, the default.
+    #[default]
+    Medium,
+    /// 120%.
+    Large,
+}
+
+impl UiSize {
+    /// The sizes in the order the settings offer them.
+    pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
+
+    /// The factor the size puts on the overlays' scale.
+    pub const fn scale(self) -> f32 {
+        match self {
+            Self::Small => 0.85,
+            Self::Medium => 1.0,
+            Self::Large => 1.20,
+        }
+    }
+
+    /// The size nearest to factor `scale`, as a settings file of the continuous slider held it:
+    /// below 0.925 Small, up to 1.10 Medium, above it Large; a factor that is no finite number
+    /// is Medium.
+    pub fn from_scale(scale: f32) -> Self {
+        if !scale.is_finite() {
+            Self::Medium
+        } else if scale < 0.925 {
+            Self::Small
+        } else if scale <= 1.10 {
+            Self::Medium
+        } else {
+            Self::Large
+        }
+    }
+
+    /// The size a settings file's `ui_scale` value names: a word (`small` or the older
+    /// `compact`, `medium` or `normal`, `large`, in any case) or a factor, which snaps to the
+    /// nearest size ([`Self::from_scale`]); `None` for anything else.
+    pub fn from_text(value: &str) -> Option<Self> {
+        let value = value.trim();
+        let named = [
+            ("small", Self::Small),
+            ("compact", Self::Small),
+            ("medium", Self::Medium),
+            ("normal", Self::Medium),
+            ("large", Self::Large),
+        ]
         .into_iter()
-        .find_map(|(word, scale)| value.eq_ignore_ascii_case(word).then_some(scale))
+        .find_map(|(word, size)| value.eq_ignore_ascii_case(word).then_some(size));
+        named.or_else(|| {
+            value
+                .parse::<f32>()
+                .ok()
+                .filter(|scale| scale.is_finite())
+                .map(Self::from_scale)
+        })
+    }
+
+    /// The size's name in the settings: `Small`, `Medium`, `Large`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Small => "Small",
+            Self::Medium => "Medium",
+            Self::Large => "Large",
+        }
+    }
 }
 
 /// Where the game screen sits on a screen that is taller than wide.
@@ -417,7 +481,9 @@ pub struct PlayerSettings {
     /// On a screen wider or taller than the game's, the map shows past the game's own frame
     /// instead of black bars. Default off.
     pub extend_map: bool,
-    /// The overlay interface size on top of the screen-derived scale: `0.75..=1.50`, default `1.0`.
+    /// The overlay interface size on top of the screen-derived scale: the factor of a [`UiSize`]
+    /// (0.85, 1.0 or 1.20), default 1.0. A file's other factors snap to the nearest size when
+    /// read, and any value is snapped where it is used.
     pub ui_scale: f32,
     /// Dark, light, or the system's. Default the system's.
     pub theme_mode: ThemeMode,
@@ -503,7 +569,7 @@ impl Default for PlayerSettings {
             hud_mode: HudMode::default(),
             hud_corner: HudCorner::default(),
             extend_map: false,
-            ui_scale: UI_SCALE.2,
+            ui_scale: UiSize::Medium.scale(),
             theme_mode: ThemeMode::default(),
             portrait_position: PortraitPosition::default(),
             vsync_mode: VsyncMode::default(),
@@ -677,8 +743,7 @@ impl PlayerSettings {
             }
             "extend_map" => settings.extend_map = parse_flag(value, defaults.extend_map),
             "ui_scale" => {
-                settings.ui_scale = legacy_ui_scale(value)
-                    .unwrap_or_else(|| parse_float(value, (UI_SCALE.0, UI_SCALE.1, base.ui_scale)));
+                settings.ui_scale = UiSize::from_text(value).map_or(base.ui_scale, UiSize::scale);
             }
             "theme_mode" => {
                 settings.theme_mode = ThemeMode::from_text(value).unwrap_or(defaults.theme_mode);
@@ -813,7 +878,8 @@ impl PlayerSettings {
             self.hud_mode.as_text(),
             self.hud_corner.as_text(),
             u8::from(self.extend_map),
-            clamp_float(self.ui_scale, UI_SCALE),
+            // A factor, which every build reads: the older ones as the factor they slid.
+            UiSize::from_scale(self.ui_scale).scale(),
             self.theme_mode.as_text(),
             self.portrait_position.as_text(),
             self.vsync_mode.as_text(),

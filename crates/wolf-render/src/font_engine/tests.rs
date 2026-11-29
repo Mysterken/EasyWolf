@@ -132,6 +132,43 @@ fn drawn(fonts: &FontEngine, slot: usize, c: char) -> FrameBuffer {
 }
 
 #[test]
+fn the_fallback_face_is_never_a_slots_font_and_the_glyph_face_may_be() {
+    let glyph = |c: char| TestGlyph {
+        c,
+        advance: 600,
+        bottom: 0,
+    };
+    let mut fonts = FontEngine::new();
+    fonts
+        .load_font_bytes(
+            0,
+            &synthetic_font_with("Slot", &[glyph('a'), glyph('b')], 800),
+        )
+        .unwrap();
+    assert!(fonts.fallback_face('a').is_none(), "no fallback loaded");
+    assert_eq!(
+        fonts.glyph_face(0, 'a').and_then(FontFace::name),
+        Some("Slot")
+    );
+    fonts
+        .load_fallback_bytes(
+            &synthetic_font_with("Kana", &[glyph('a'), glyph('あ')], 800),
+            0,
+        )
+        .unwrap();
+    fonts
+        .load_symbol_fallback_bytes(&synthetic_font_with("Symbols", &[glyph('✔')], 800), 0)
+        .unwrap();
+    let name = |face: Option<&FontFace>| face.and_then(FontFace::name).map(str::to_owned);
+    assert_eq!(name(fonts.fallback_face('a')).as_deref(), Some("Kana"));
+    assert_eq!(name(fonts.fallback_face('あ')).as_deref(), Some("Kana"));
+    assert_eq!(name(fonts.fallback_face('✔')).as_deref(), Some("Symbols"));
+    assert!(fonts.fallback_face('b').is_none(), "only the slot has it");
+    assert_eq!(name(fonts.glyph_face(0, 'a')).as_deref(), Some("Slot"));
+    assert_eq!(name(fonts.glyph_face(0, 'あ')).as_deref(), Some("Kana"));
+}
+
+#[test]
 fn slots_loaded_from_the_same_face_share_one_parsed_font() {
     let bytes = synthetic_font("Test Sans");
     let mut fonts = FontEngine::new();

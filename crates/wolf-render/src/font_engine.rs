@@ -968,6 +968,23 @@ impl FontEngine {
         Some((used, face.name().unwrap_or("")))
     }
 
+    /// The first fallback face (the fallback font, then the symbol and the Hangul fallbacks) that
+    /// has a glyph for `c`, never a slot's font: the plain device faces behind the game's own,
+    /// for text outside the game (the developer panel) that should not take the look of a
+    /// decorative game font.
+    pub fn fallback_face(&self, c: char) -> Option<&FontFace> {
+        [FALLBACK, SYMBOL_FALLBACK, HANGUL_FALLBACK]
+            .into_iter()
+            .filter_map(|s| self.fonts.get(s)?.as_deref())
+            .find(|face| face.has_glyph(c))
+    }
+
+    /// The face that draws `c` for `slot`, as [`Self::drawing_font`] finds it: the slot's own
+    /// font if it has the glyph, else the first loaded font that does, the fallbacks last.
+    pub fn glyph_face(&self, slot: usize, c: char) -> Option<&FontFace> {
+        self.face(slot, c).map(|(_, face)| face)
+    }
+
     /// The name the fallback font gives itself.
     pub fn fallback_name(&self) -> Option<&str> {
         self.fonts[FALLBACK].as_ref()?.name()

@@ -906,7 +906,7 @@ fn a_dialog_redraws_only_its_card_after_the_first_frame() {
 
     // A new interface size moves the card's edges: that frame is copied whole, and the old
     // card leaves nothing behind.
-    session.settings.ui_scale = 0.75;
+    session.settings.ui_scale = 0.85;
     session.nav(SettingsNav::Down);
     compose_once(&mut session);
     assert_eq!(session.layer().dirty()[0].width, WINDOW.0);
@@ -1170,7 +1170,7 @@ fn what_the_player_does_to_the_panel_is_shown_on_the_next_frame() {
     });
     shows_at_once("the stepper", &mut |session, _| session.hud_speed = 4);
     shows_at_once("the interface size", &mut |session, _| {
-        session.settings.ui_scale = 1.25;
+        session.settings.ui_scale = 1.2;
     });
     shows_at_once("another face, which empties the rows", &mut |session, _| {
         session.set_font(Some(ascii_face()));

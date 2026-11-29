@@ -67,7 +67,7 @@ export component SettingsModal inherits Window {
     in-out property <int> texture-filter: 0; // 0 Nearest, 1 Sharp, 2 Smooth, 3 CRT, 4 LCD
     in-out property <int> hud-mode: 0; // 0 Off, 1 Minimal, 2 Standard, 3 Detailed
     in-out property <int> hud-corner: 1; // 0 Top Left, 1 Top Right, 2 Bottom Left, 3 Bottom Right
-    in-out property <float> ui-scale: 1.0; // 0.75 ..= 1.50
+    in-out property <int> ui-size: 1; // Small 0, Medium 1, Large 2
     in-out property <int> theme-mode: 0; // 0 Dark, 1 Light, 2 System
     in-out property <int> portrait-position: 0; // 0 Top (Handheld), 1 Center
     in-out property <int> vsync-mode: 0; // 0 Auto, 1 Mailbox, 2 VRR (adaptive), 3 Off
@@ -148,7 +148,7 @@ export component SettingsModal inherits Window {
     out property <Spot> opacity-right-spot <=> controls-tab.opacity-right-spot;
     out property <SliderTrack> long-press-track <=> touch-tab.long-press-track;
     out property <SliderTrack> swipe-step-track <=> touch-tab.swipe-step-track;
-    out property <SliderTrack> ui-scale-track <=> display-tab.ui-scale-track;
+    out property <length> ui-size-y <=> display-tab.ui-size-y;
     out property <length> diagnostics-end-y <=> display-tab.diagnostics-end-y;
     out property <length> display-note-y <=> display-tab.display-note-y;
     out property <Spot> developer-switch-spot <=> system-tab.developer-switch-spot;
@@ -396,7 +396,7 @@ export component SettingsModal inherits Window {
                 scale-mode <=> root.scale-mode;
                 texture-filter <=> root.texture-filter;
                 theme-mode <=> root.theme-mode;
-                ui-scale <=> root.ui-scale;
+                ui-size <=> root.ui-size;
                 vsync-mode <=> root.vsync-mode;
             }
 

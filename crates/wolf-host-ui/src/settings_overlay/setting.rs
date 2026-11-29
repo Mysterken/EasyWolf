@@ -63,8 +63,9 @@ pub(crate) enum Setting {
     /// Whether the app checks for a newer release by itself. Only the Slint modal shows it as a
     /// row, in the About section.
     AutoCheckUpdates,
-    /// The size of the interface. Only the Slint modal shows it as a row, on the Display tab.
-    UiScale,
+    /// The size of the interface: Small, Medium or Large ([`wolf_host::settings::UiSize`]). Only
+    /// the Slint modal shows it as a row, on the Display tab.
+    UiSize,
     /// Fast-forward without a key held. Only the Slint modal shows it, on the System tab of a
     /// game.
     FastForwardLatch,
@@ -208,6 +209,7 @@ impl Setting {
             | Self::KeySub
             | Self::GamepadConfirm
             | Self::TapDash
+            | Self::UiSize
             | Self::SoundFont => Kind::Choice,
             Self::PadOpacity
             | Self::PadScale
@@ -216,7 +218,6 @@ impl Setting {
             | Self::MasterVolume
             | Self::BgmVolume
             | Self::SeVolume
-            | Self::UiScale
             | Self::FastForward => Kind::Slider,
             Self::DiagnosticPanel => Kind::Button,
         }
@@ -260,7 +261,7 @@ impl Setting {
             Self::ShowCollision => "Show Collision",
             Self::ShowEventIds => "Show Event IDs",
             Self::AutoCheckUpdates => "Check for Updates Automatically",
-            Self::UiScale => "UI Scaling Factor",
+            Self::UiSize => "UI Size",
             Self::FastForwardLatch => "Fast-Forward Active",
             Self::DiagnosticPanel => DIAGNOSTIC_PANEL_LABEL,
         }
@@ -319,7 +320,6 @@ impl Setting {
             Self::SwipeStep => (4, 1, 12),
             Self::MasterVolume | Self::BgmVolume | Self::SeVolume => (0, 5, 20),
             Self::FastForward => (2, 1, 8),
-            Self::UiScale => (75, 5, 15),
             _ => return None,
         };
         Some(SliderSpec { min, step, steps })
@@ -336,7 +336,6 @@ impl Setting {
             Self::BgmVolume => exact(settings.bgm_volume),
             Self::SeVolume => exact(settings.se_volume),
             Self::FastForward => exact(settings.fast_forward_speed),
-            Self::UiScale => settings.ui_scale * 100.0,
             _ => 0.0,
         }
     }
@@ -375,7 +374,6 @@ impl Setting {
         match self {
             Self::PadOpacity => settings.pad_opacity = fraction,
             Self::PadScale => settings.pad_scale = fraction,
-            Self::UiScale => settings.ui_scale = fraction,
             Self::LongPress => settings.long_press_ms = whole,
             Self::SwipeStep => settings.swipe_step_mm = f32::from(units),
             Self::MasterVolume => settings.master_volume = whole,
@@ -501,6 +499,14 @@ impl Setting {
                     forward,
                 );
             }
+            Self::UiSize => {
+                settings.ui_scale = cycle(
+                    wolf_host::settings::UiSize::from_scale(settings.ui_scale),
+                    &wolf_host::settings::UiSize::ALL,
+                    forward,
+                )
+                .scale();
+            }
             Self::SoundFont => {
                 settings.soundfont = cycle_soundfont(&settings.soundfont, soundfonts, forward);
             }
@@ -600,7 +606,7 @@ impl Setting {
             Self::ShowCollision => settings.show_collision = defaults.show_collision,
             Self::ShowEventIds => settings.show_event_ids = defaults.show_event_ids,
             Self::AutoCheckUpdates => settings.auto_check_updates = defaults.auto_check_updates,
-            Self::UiScale => settings.ui_scale = defaults.ui_scale,
+            Self::UiSize => settings.ui_scale = defaults.ui_scale,
             Self::FastForwardLatch => settings.fast_forward_latch = defaults.fast_forward_latch,
             // A button holds no setting.
             Self::DiagnosticPanel => {}
@@ -659,6 +665,7 @@ impl Setting {
             Self::KeySub => key_name(settings.key_sub),
             Self::GamepadConfirm if settings.pad_confirm_cancel_swap => "Right (B)",
             Self::GamepadConfirm => "Bottom (A)",
+            Self::UiSize => wolf_host::settings::UiSize::from_scale(settings.ui_scale).label(),
             _ => "",
         };
         text.to_owned()
@@ -679,7 +686,6 @@ impl Setting {
             Self::BgmVolume => format!("{}%", settings.bgm_volume),
             Self::SeVolume => format!("{}%", settings.se_volume),
             Self::FastForward => format!("{}x", settings.fast_forward_speed),
-            Self::UiScale => format!("{snapped}%"),
             _ => String::new(),
         }
     }

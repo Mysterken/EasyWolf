@@ -123,7 +123,8 @@ pub use font_face::{FaceError, FontFace, GlyphBitmap, Hinting};
 pub use framebuffer::FrameBuffer;
 pub use overlay::{
     FacePaint, HudBounds, HudCorner, HudMode, HudStats, OverlayCanvas, VectorIcon, face_advance,
-    face_text, face_text_width, fps_color, hud_bounds, render_hud, text_width, ui_scale,
+    face_text, face_text_width, fps_color, hud_bounds, micros_as_ms, render_hud, text_width,
+    ui_scale,
 };
 pub use panorama::{Panorama, render_panorama};
 pub use picture::{

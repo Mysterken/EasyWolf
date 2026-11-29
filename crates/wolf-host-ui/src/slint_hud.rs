@@ -18,9 +18,9 @@ use slint::{
     ComponentHandle, Image, LogicalPosition, Model, ModelRc, PhysicalSize, Rgba8Pixel,
     SharedPixelBuffer, SharedString, VecModel,
 };
-use wolf_render::font_engine::GlyphPaint;
-use wolf_render::overlay::{HudBounds, HudCorner, HudMode, HudStats};
-use wolf_render::{Color, FontEngine, FrameBuffer, HudPanel, HudRow, HudSnapshot, HudTab, HudTone};
+use wolf_render::overlay::OverlayCanvas;
+use wolf_render::overlay::{HudBounds, HudCorner, HudMode, HudStats, micros_as_ms};
+use wolf_render::{Color, FontEngine, HudPanel, HudRow, HudSnapshot, HudTab, HudTone};
 
 use crate::slint_launcher::{cell_scale_for, is_embedded_text, text_art};
 use crate::slint_overlay::scale_for;
@@ -121,15 +121,17 @@ pub struct SlintHud {
     narrow: bool,
     /// What the component holds, so that only a change touches it.
     headline: String,
-    detail: String,
+    detail: Option<PillColumns>,
     pinned: Vec<HudRow>,
     rows: Vec<HudRow>,
     pinned_model: Rc<VecModel<HudRowData>>,
     rows_model: Rc<VecModel<HudRowData>>,
-    /// The face that draws the text Slint has no glyphs for when the game's fonts are not at hand.
+    /// The device's interface face: it draws the characters of the text Slint has no glyphs for
+    /// that it has, so a row reads in one face.
     font: Option<Arc<wolf_render::FontFace>>,
-    /// The game's fonts: they carry the Japanese fallback the game itself reads with, so the
-    /// panel can show the file names and strings the game has.
+    /// The game's fonts: their plain fallback faces carry the Japanese the game itself reads
+    /// with, so the panel can show the file names and strings the game has. The game's own
+    /// (possibly decorative) fonts draw only what no other face has.
     engine_fonts: Option<Rc<RefCell<FontEngine>>>,
     /// The images of the text drawn with those fonts at this scale.
     art_cache: ArtCache,
@@ -224,7 +226,7 @@ impl SlintHud {
             panel: false,
             narrow: false,
             headline: String::new(),
-            detail: String::new(),
+            detail: None,
             pinned: Vec::new(),
             rows: Vec::new(),
             pinned_model,
@@ -237,14 +239,17 @@ impl SlintHud {
     }
 
     /// Draws the text Slint has no glyphs for (Japanese file names, strings of the game) with
-    /// `font`, a face of the device; `None` is the built-in 8 x 8 font. The rows are made again.
+    /// `font`, a face of the device, for every character it has a glyph for; `None` leaves them
+    /// to the game's fonts and the built-in 8 x 8 font. The rows are made again.
     pub fn set_font(&mut self, font: Option<Arc<wolf_render::FontFace>>) {
         self.font = font;
         self.rows_changed();
     }
 
-    /// Draws the text Slint has no glyphs for with the fonts of the game being played (`None`
-    /// returns to [`Self::set_font`]'s). The rows are made again when the fonts are another set.
+    /// Draws the characters of the text Slint has no glyphs for that [`Self::set_font`]'s face
+    /// lacks with the fonts of the game being played: their plain fallback faces first, the
+    /// game's own fonts last (`None`: the built-in 8 x 8 font). The rows are made again when the
+    /// fonts are another set.
     pub fn set_engine_fonts(&mut self, fonts: Option<Rc<RefCell<FontEngine>>>) {
         let same = match (&self.engine_fonts, &fonts) {
             (Some(held), Some(new)) => Rc::ptr_eq(held, new),
@@ -348,22 +353,12 @@ impl SlintHud {
             0.0
         };
         let (headline, detail) = match mode {
-            HudMode::Off | HudMode::Minimal => (format!("{fps:.1} FPS"), String::new()),
-            HudMode::Standard => (format!("{fps:.1} FPS | {frame:.1}ms"), String::new()),
-            HudMode::Detailed => {
-                let mut detail = format!(
-                    "tick: {:>4}\u{b5}s | draw: {:>5}\u{b5}s",
-                    stats.tick_time_us, stats.draw_time_us
-                );
-                if let Some(ms) = stats.audio_latency_ms {
-                    let ms = if ms.is_finite() { ms.max(0.0) } else { 0.0 };
-                    detail.push_str(&format!(" | audio: {ms:>4.1}ms"));
-                }
-                if let Some(bytes) = stats.heap_bytes {
-                    detail.push_str(&format!(" | RAM: {:>4}MB", bytes >> 20));
-                }
-                (format!("{fps:.1} FPS ({frame:.1}ms)"), detail)
-            }
+            HudMode::Off | HudMode::Minimal => (format!("{fps:.1} FPS"), None),
+            HudMode::Standard => (format!("{fps:.1} FPS | {frame:.1}ms"), None),
+            HudMode::Detailed => (
+                format!("{fps:.1} FPS ({frame:.1}ms)"),
+                Some(PillColumns::of(stats)),
+            ),
         };
         if self.headline != headline {
             self.ui.set_headline(SharedString::from(headline.as_str()));
@@ -371,7 +366,12 @@ impl SlintHud {
             self.fresh = true;
         }
         if self.detail != detail {
-            self.ui.set_detail(SharedString::from(detail.as_str()));
+            let shown = detail.clone().unwrap_or_default();
+            self.ui.set_detailed(detail.is_some());
+            self.ui.set_tick(SharedString::from(shown.tick.as_str()));
+            self.ui.set_draw(SharedString::from(shown.draw.as_str()));
+            self.ui.set_audio(SharedString::from(shown.audio.as_str()));
+            self.ui.set_ram(SharedString::from(shown.ram.as_str()));
             self.detail = detail;
             self.fresh = true;
         }
@@ -612,6 +612,36 @@ impl SlintHud {
     }
 }
 
+/// The figures of the detailed pill's second line, each shown in a fixed-width column of its own
+/// (`ui/hud/perf_pill.slint`) so that a figure that changes never moves the others. The tick and
+/// draw times are in milliseconds, read against the 16.7 ms a frame has at 60 fps; an empty audio
+/// or memory figure hides its column.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct PillColumns {
+    tick: String,
+    draw: String,
+    audio: String,
+    ram: String,
+}
+
+impl PillColumns {
+    fn of(stats: &HudStats) -> Self {
+        let audio = stats.audio_latency_ms.map_or_else(String::new, |ms| {
+            let ms = if ms.is_finite() { ms.max(0.0) } else { 0.0 };
+            format!("{ms:.1}ms")
+        });
+        let ram = stats
+            .heap_bytes
+            .map_or_else(String::new, |bytes| format!("{}MB", bytes >> 20));
+        Self {
+            tick: micros_as_ms(stats.tick_time_us),
+            draw: micros_as_ms(stats.draw_time_us),
+            audio,
+            ram,
+        }
+    }
+}
+
 /// `value` logical-to-physical pixels, rounded up.
 fn pixels(value: f32) -> u32 {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -657,8 +687,8 @@ impl ArtCache {
     }
 }
 
-/// What draws a cell Slint has no glyphs for: the game's fonts or a face of the device, the
-/// window's scale, and the images made so far.
+/// What draws a cell Slint has no glyphs for: the device's interface face, the game's fonts (for
+/// their plain fallback faces), the window's scale, and the images made so far.
 struct Art<'a> {
     font: Option<&'a wolf_render::FontFace>,
     engine: Option<&'a FontEngine>,
@@ -670,13 +700,8 @@ impl Art<'_> {
     /// `text` rasterized in white on one line, for the component to tint.
     fn image(&mut self, text: &str) -> Image {
         let (font, engine, scale) = (self.font, self.engine, self.scale);
-        self.cache.image(text, || match engine {
-            Some(engine) => engine_art(engine, text, scale),
-            None => {
-                let cells = cell_scale_for(CELL_TEXT_SIZE, scale, font.is_some());
-                text_art(text, font, cells, Color::WHITE)
-            }
-        })
+        self.cache
+            .image(text, || cell_art(text, font, engine, scale))
     }
 }
 
@@ -686,29 +711,117 @@ const CELL_TEXT_SIZE: f32 = 12.0;
 /// The widest a rasterized text is, in pixels.
 const MAX_ART_WIDTH: u32 = 4096;
 
-/// `text` drawn in white by the game's fonts (its primary face, the Japanese fallback behind it)
-/// at the panel's text size, without the shadow or border the game's text may carry.
-fn engine_art(engine: &FontEngine, text: &str, scale: f32) -> Image {
-    // A small positive float, rounded.
+/// Where the glyph of a character of a cell comes from, best first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GlyphSource {
+    /// The device's interface face ([`SlintHud::set_font`]), the face the panel's own text reads
+    /// like.
+    Ui,
+    /// A plain fallback face of the game's fonts ([`FontEngine::fallback_face`]): the Japanese
+    /// (or symbol, or Hangul) face behind the game's own.
+    Fallback,
+    /// A font of the game's slots, the primary one first: a last resort, as it may be a
+    /// decorative face.
+    GameSlot,
+    /// No face has it: the built-in 8 x 8 font.
+    Bitmap,
+}
+
+/// The face that draws `c` in a cell, and where it comes from: the interface face when it has the
+/// glyph, else a plain fallback face of the game's fonts, else a font of the game's slots.
+fn glyph_face<'a>(
+    c: char,
+    font: Option<&'a wolf_render::FontFace>,
+    engine: Option<&'a FontEngine>,
+) -> (GlyphSource, Option<&'a wolf_render::FontFace>) {
+    if let Some(face) = font.filter(|face| face.has_glyph(c)) {
+        return (GlyphSource::Ui, Some(face));
+    }
+    if let Some(face) = engine.and_then(|engine| engine.fallback_face(c)) {
+        return (GlyphSource::Fallback, Some(face));
+    }
+    if let Some(face) = engine.and_then(|engine| engine.glyph_face(0, c)) {
+        return (GlyphSource::GameSlot, Some(face));
+    }
+    (GlyphSource::Bitmap, None)
+}
+
+/// Where each character of `text` takes its glyph from (see [`glyph_face`]).
+#[cfg(test)]
+fn glyph_sources(
+    text: &str,
+    font: Option<&wolf_render::FontFace>,
+    engine: Option<&FontEngine>,
+) -> Vec<GlyphSource> {
+    text.chars()
+        .map(|c| glyph_face(c, font, engine).0)
+        .collect()
+}
+
+/// `text` drawn in white, glyph by glyph, at the panel's text size ([`CELL_TEXT_SIZE`] logical
+/// pixels at `scale`), each character by the face [`glyph_face`] picks for it, so a row reads in
+/// the interface's face and only the characters it lacks come from elsewhere. The glyphs share the
+/// baseline of the interface face, whose line is centred in the image as Slint centres its text in
+/// a cell, so the image lines up with the plain text beside it; the image is tall enough for the
+/// other faces' ascents and descents too. Text that no face draws is the built-in font's.
+fn cell_art(
+    text: &str,
+    font: Option<&wolf_render::FontFace>,
+    engine: Option<&FontEngine>,
+    scale: f32,
+) -> Image {
+    let px = (CELL_TEXT_SIZE * scale).max(1.0);
+    let glyphs: Vec<(char, Option<&wolf_render::FontFace>)> = text
+        .chars()
+        .map(|c| (c, glyph_face(c, font, engine).1))
+        .collect();
+    let Some(line_face) = font.or_else(|| glyphs.iter().find_map(|&(_, face)| face)) else {
+        let cells = cell_scale_for(CELL_TEXT_SIZE, scale, false);
+        return text_art(text, None, cells, Color::WHITE);
+    };
+    // The built-in font's glyphs fill a cell of about the text's height.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let size = (CELL_TEXT_SIZE * scale).round().max(1.0) as i32;
-    let width = u32::try_from(engine.text_width(0, text, size))
-        .unwrap_or(1)
-        .clamp(1, MAX_ART_WIDTH);
-    // A row and a quarter: the cell's descender room.
-    let height = u32::try_from(size + size / 4).unwrap_or(1);
-    let mut frame = FrameBuffer::new(width, height);
-    // A new buffer is opaque black; the component tints this image by its alpha, so an opaque
-    // ground would turn the whole cell into a solid block.
-    frame.clear(Color::TRANSPARENT);
-    let paint = GlyphPaint::new(Color::WHITE);
-    let mut pen = 0i32;
-    for c in text.chars() {
-        engine.draw_glyph_painted(&mut frame, (pen, size / 8), 0, c, size, &paint);
-        pen = pen.saturating_add(engine.advance(0, c, size));
+    let bitmap_scale = (px / 8.0).round().max(1.0) as u32;
+    // Pixel counts are far below f32's exact range.
+    #[allow(clippy::cast_precision_loss)]
+    let bitmap_px = (8 * bitmap_scale) as f32;
+    // The middle of the interface face's line, above the baseline (`descent` is negative).
+    let (ascent, descent) = line_face.line_ascent_descent(px);
+    let middle = f32::midpoint(ascent, descent);
+    let mut half = (ascent - middle).max(middle - descent);
+    let mut width = 0.0f32;
+    for &(c, face) in &glyphs {
+        match face {
+            Some(face) => {
+                let (up, down) = face.line_ascent_descent(px);
+                half = half.max(up - middle).max(middle - down);
+                width += face.advance_width(c, px);
+            }
+            None => {
+                half = half.max(bitmap_px - middle).max(middle);
+                width += bitmap_px;
+            }
+        }
+    }
+    let width = to_pixels(width).clamp(1, MAX_ART_WIDTH);
+    let height = to_pixels(2.0 * half).max(1);
+    let baseline = half + middle;
+    let mut pixels = vec![Color::TRANSPARENT; width as usize * height as usize];
+    {
+        let mut canvas = OverlayCanvas::from_slice(width, height, &mut pixels);
+        let mut pen = 0.0f32;
+        for (c, face) in glyphs {
+            let Some(face) = face else {
+                let top = to_i32(baseline - bitmap_px);
+                canvas.draw_text(&c.to_string(), to_i32(pen), top, bitmap_scale, Color::WHITE);
+                pen += bitmap_px;
+                continue;
+            };
+            pen += canvas.draw_face_glyph(face, c, (pen, baseline), px, Color::WHITE);
+        }
     }
     let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
-    for (target, pixel) in buffer.make_mut_slice().iter_mut().zip(&frame.pixels) {
+    for (target, pixel) in buffer.make_mut_slice().iter_mut().zip(&pixels) {
         *target = Rgba8Pixel {
             r: pixel.r,
             g: pixel.g,
@@ -717,6 +830,23 @@ fn engine_art(engine: &FontEngine, text: &str, scale: f32) -> Image {
         };
     }
     Image::from_rgba8(buffer)
+}
+
+/// `value` pixels rounded up to a whole count (a sum that overshoots a whole number by a rounding
+/// error is not a pixel more), saturating.
+fn to_pixels(value: f32) -> u32 {
+    // A float-to-int `as` saturates and maps NaN to 0.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let whole = (value - 1e-3).ceil().max(0.0) as u32;
+    whole
+}
+
+/// `value` rounded to the nearest `i32`, saturating.
+fn to_i32(value: f32) -> i32 {
+    // A float-to-int `as` saturates and maps NaN to 0.
+    #[allow(clippy::cast_possible_truncation)]
+    let whole = value.round() as i32;
+    whole
 }
 
 fn cell_data(row: &HudRow, art: &mut Art<'_>) -> HudRowData {
@@ -794,6 +924,7 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use wolf_render::HudCell;
+    use wolf_render::test_font::{TestGlyph, synthetic_font_with};
 
     fn stats() -> HudStats {
         HudStats {
@@ -899,16 +1030,22 @@ mod tests {
             ));
         };
         show(&mut hud, &stats());
-        assert!(!hud.detail.contains("audio"), "{}", hud.detail);
+        assert!(hud.ui.get_detailed());
+        assert_eq!(hud.ui.get_audio().as_str(), "", "no audio column");
         let with_audio = HudStats {
             audio_latency_ms: Some(12.34),
             ..stats()
         };
         show(&mut hud, &with_audio);
-        assert_eq!(
-            hud.detail,
-            "tick:  120\u{b5}s | draw:   340\u{b5}s | audio: 12.3ms | RAM:   48MB"
-        );
+        let columns = |hud: &SlintHud| {
+            [
+                hud.ui.get_tick().to_string(),
+                hud.ui.get_draw().to_string(),
+                hud.ui.get_audio().to_string(),
+                hud.ui.get_ram().to_string(),
+            ]
+        };
+        assert_eq!(columns(&hud), ["0.1ms", "0.3ms", "12.3ms", "48MB"]);
         // The shorter modes keep their one line.
         assert!(hud.show_pill(
             (1280, 720),
@@ -917,7 +1054,79 @@ mod tests {
             HudCorner::TopLeft,
             &with_audio
         ));
-        assert_eq!(hud.detail, "");
+        assert!(!hud.ui.get_detailed());
+        assert_eq!(hud.detail, None);
+    }
+
+    #[test]
+    fn the_detailed_pill_shows_tick_and_draw_in_milliseconds_in_fixed_columns() {
+        let columns = PillColumns::of(&HudStats {
+            tick_time_us: 1_234,
+            draw_time_us: 16_667,
+            heap_bytes: None,
+            ..stats()
+        });
+        assert_eq!(
+            columns,
+            PillColumns {
+                tick: "1.2ms".to_owned(),
+                draw: "16.7ms".to_owned(),
+                audio: String::new(),
+                ram: String::new(),
+            }
+        );
+        assert_eq!(PillColumns::of(&stats()).tick, "0.1ms", "120 us");
+        // A figure that gains a digit leaves the pill's columns, and the pill, where they were:
+        // the pixels of the draw column's label do not move.
+        let mut hud = SlintHud::new();
+        let label_pixels = |hud: &mut SlintHud, stats: &HudStats| {
+            assert!(hud.show_pill(
+                (1280, 720),
+                1.0,
+                HudMode::Detailed,
+                HudCorner::TopLeft,
+                stats
+            ));
+            hud.refresh();
+            let width = hud.size.0 as usize;
+            // The leftmost lit pixel of each row of the lower half, right of the tick column.
+            let half = hud.size.1 as usize / 2;
+            let mut edges = Vec::new();
+            for row in half..hud.size.1 as usize {
+                let line = &hud.buffer[row * width..(row + 1) * width];
+                let lit: Vec<usize> = line
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.alpha == 255 && p.red > 90)
+                    .map(|(x, _)| x)
+                    .collect();
+                edges.push(lit);
+            }
+            edges
+        };
+        let short = HudStats {
+            tick_time_us: 100,
+            draw_time_us: 100,
+            ..stats()
+        };
+        let long = HudStats {
+            tick_time_us: 123_456,
+            draw_time_us: 100,
+            ..stats()
+        };
+        let a = label_pixels(&mut hud, &short);
+        let b = label_pixels(&mut hud, &long);
+        // The lit pixels past the tick column (its value box ends well before 140 logical
+        // pixels) are the same: only the tick figure changed.
+        let scale = scale_for(1280, 720, 1.0);
+        let past_tick = pixels(140.0 * scale) as usize;
+        let tail = |rows: &[Vec<usize>]| -> Vec<Vec<usize>> {
+            rows.iter()
+                .map(|row| row.iter().copied().filter(|&x| x >= past_tick).collect())
+                .collect()
+        };
+        assert_eq!(tail(&a), tail(&b));
+        assert!(a != b, "the tick figure itself changed");
     }
 
     #[test]
@@ -1134,32 +1343,122 @@ mod tests {
         assert_eq!(kanji.text.as_str(), "\u{65e5}\u{672c}\u{8a9e}\u{30c6}.png");
     }
 
+    fn face(name: &str, glyphs: &[(char, u16)]) -> wolf_render::FontFace {
+        let glyphs: Vec<TestGlyph> = glyphs
+            .iter()
+            .map(|&(c, advance)| TestGlyph {
+                c,
+                advance,
+                bottom: 0,
+            })
+            .collect();
+        wolf_render::FontFace::from_vec(synthetic_font_with(name, &glyphs, 800), 0).unwrap()
+    }
+
+    fn first_cell(hud: &SlintHud) -> HudCellData {
+        hud.rows_model
+            .row_data(0)
+            .unwrap()
+            .cells
+            .row_data(0)
+            .unwrap()
+    }
+
     #[test]
-    fn the_games_fonts_draw_the_japanese_of_a_row_as_wide_as_the_game_would() {
+    fn a_mixed_cell_reads_in_the_interface_face_and_takes_only_its_missing_glyphs_elsewhere() {
+        // The interface face has the Latin letter; the game's primary (decorative) font has both,
+        // wider; its plain fallback face has the kana.
+        let ui = face("UI", &[('a', 500)]);
+        let slot = synthetic_font_with(
+            "Decorative",
+            &[
+                TestGlyph {
+                    c: 'a',
+                    advance: 900,
+                    bottom: 0,
+                },
+                TestGlyph {
+                    c: '\u{3042}',
+                    advance: 1000,
+                    bottom: 0,
+                },
+            ],
+            800,
+        );
+        let kana = synthetic_font_with(
+            "Kana",
+            &[TestGlyph {
+                c: '\u{3042}',
+                advance: 800,
+                bottom: 0,
+            }],
+            800,
+        );
+        let mut engine = FontEngine::new();
+        engine.load_font_bytes(0, &slot).unwrap();
+        let slot_only = {
+            let mut fonts = FontEngine::new();
+            fonts.load_font_bytes(0, &slot).unwrap();
+            fonts
+        };
+        engine.load_fallback_bytes(&kana, 0).unwrap();
+        let text = "a\u{3042}\u{2603}";
+        assert_eq!(
+            glyph_sources(text, Some(&ui), Some(&engine)),
+            [GlyphSource::Ui, GlyphSource::Fallback, GlyphSource::Bitmap],
+            "the interface face first, the plain fallback for the kana"
+        );
+        assert_eq!(
+            glyph_sources(text, Some(&ui), Some(&slot_only)),
+            [GlyphSource::Ui, GlyphSource::GameSlot, GlyphSource::Bitmap],
+            "the game's own font only as a last resort"
+        );
+        assert_eq!(
+            glyph_sources("a", None, Some(&slot_only)),
+            [GlyphSource::GameSlot]
+        );
+
+        // Drawn: the cell is as wide as the interface face's `a` and the fallback's kana, not as
+        // the decorative font would draw them.
+        let mut hud = SlintHud::new();
+        let ui = Arc::new(ui);
+        hud.set_font(Some(Arc::clone(&ui)));
+        hud.set_engine_fonts(Some(Rc::new(RefCell::new(engine))));
+        let mut shown = snapshot(HudTab::Pictures);
+        shown.rows = vec![row("a\u{3042}")];
+        hud.show_panel((1280, 720), 1.0, &shown, 0, 0, tools());
+        let cell = first_cell(&hud);
+        assert!(cell.has_art);
+        let px = CELL_TEXT_SIZE * hud.scale;
+        let clean = (0.5f32 + 0.8) * px;
+        let decorative = (0.9f32 + 1.0) * px;
+        assert_eq!(cell.art.size().width, clean.ceil() as u32, "{px} px");
+        assert!(cell.art.size().width < decorative.floor() as u32);
+        // The line is the interface face's, centred like Slint's text: an em of 800 up and 200
+        // down is a px-tall image.
+        assert_eq!(cell.art.size().height, px.ceil() as u32);
+        let pixels = cell.art.to_rgba8().expect("a pixel image");
+        assert!(pixels.as_slice().iter().any(|p| p.a > 0), "it has ink");
+    }
+
+    #[test]
+    fn the_games_fonts_draw_what_no_other_face_has() {
         let mut engine = FontEngine::new();
         engine
             .load_font_bytes(0, &wolf_render::test_font::synthetic_font("Test"))
             .unwrap();
-        let wanted = engine.text_width(0, "\u{3042}\u{3042}a", 12);
         let mut hud = SlintHud::new();
         hud.set_engine_fonts(Some(Rc::new(RefCell::new(engine))));
         let mut japanese = snapshot(HudTab::Pictures);
         japanese.rows = vec![row("\u{3042}\u{3042}a")];
         hud.show_panel((1280, 720), 1.0, &japanese, 0, 0, tools());
-        let cell = hud
-            .rows_model
-            .row_data(0)
-            .unwrap()
-            .cells
-            .row_data(0)
-            .unwrap();
+        let cell = first_cell(&hud);
         assert!(cell.has_art);
+        // Two kana of an em and an `a` of half of one, at the panel's text size.
+        let px = CELL_TEXT_SIZE * hud.scale;
         let size = cell.art.size();
-        assert!(
-            size.width >= u32::try_from(wanted).unwrap(),
-            "{size:?} vs {wanted}"
-        );
-        assert!(size.height >= 12);
+        assert_eq!(size.width, (2.5 * px).ceil() as u32, "{size:?} at {px} px");
+        assert!(size.height as f32 >= px);
     }
 
     #[test]
@@ -1244,13 +1543,13 @@ mod tests {
         // A larger scale needs a larger image.
         hud.show_panel((2560, 1440), 1.0, &shown, 0, 0, tools());
         assert_eq!(hud.art_cache.rasterized, 2);
-        hud.show_panel((2560, 1440), 0.75, &shown, 0, 0, tools());
+        hud.show_panel((2560, 1440), 0.85, &shown, 0, 0, tools());
         assert_eq!(hud.art_cache.rasterized, 3, "the player's interface size");
         // Another face of the device, and other fonts of a game.
         hud.set_font(None);
         assert!(hud.art_cache.images.is_empty());
         assert!(hud.rows_are_stale(), "the rows are gone with the images");
-        hud.show_panel((2560, 1440), 0.75, &shown, 0, 0, tools());
+        hud.show_panel((2560, 1440), 0.85, &shown, 0, 0, tools());
         assert_eq!(hud.art_cache.rasterized, 4);
         let mut engine = FontEngine::new();
         engine
@@ -1259,7 +1558,7 @@ mod tests {
         let fonts = Rc::new(RefCell::new(engine));
         hud.set_engine_fonts(Some(Rc::clone(&fonts)));
         assert!(hud.art_cache.images.is_empty());
-        hud.show_panel((2560, 1440), 0.75, &shown, 0, 0, tools());
+        hud.show_panel((2560, 1440), 0.85, &shown, 0, 0, tools());
         assert_eq!(hud.art_cache.rasterized, 5);
         // The same fonts handed over again, as on each frame, keep them.
         hud.set_engine_fonts(Some(fonts));

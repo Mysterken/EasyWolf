@@ -705,13 +705,13 @@ fn the_library_settings_are_a_drawer_on_a_wide_window_and_a_dialog_on_a_narrow_o
         SideDrawer
     );
     // A near-square foldable is 680 logical pixels across at the default size, just short of
-    // the 700 a drawer needs; a smaller interface makes room for one.
+    // the 700 a drawer needs; the Small size makes room for one.
     assert_eq!(
         SettingsPresentation::for_library(2156, 2344, 1.0),
         CenteredModal
     );
     assert_eq!(
-        SettingsPresentation::for_library(2156, 2344, 0.75),
+        SettingsPresentation::for_library(2156, 2344, 0.85),
         SideDrawer
     );
     // A portrait phone is narrow: 1080 x 2400 is 440 logical pixels across.
@@ -778,10 +778,10 @@ fn a_desktop_monitor_is_not_laid_out_as_a_phone() {
     assert_eq!(desktop(0, 720), 1.0);
     // The player's factor and the ceiling still apply.
     assert!(
-        (scale_with(UiPreset::Desktop, 1920, 1080, 1.5) - 2.25).abs() < 1e-3,
-        "1.5 x 1.5"
+        (scale_with(UiPreset::Desktop, 1920, 1080, 1.2) - 1.8).abs() < 1e-3,
+        "1.5 x 1.2"
     );
-    assert_eq!(scale_with(UiPreset::Desktop, 7680, 4320, 1.5), 4.5);
+    assert_eq!(scale_with(UiPreset::Desktop, 7680, 4320, 1.2), 4.5);
 }
 
 #[test]
@@ -794,28 +794,44 @@ fn the_preset_defaults_to_the_guess_from_the_window() {
 #[test]
 fn the_player_factor_applies_and_the_result_fits_the_window() {
     let base = scale_for(2156, 2344, 1.0);
-    assert!((scale_for(2156, 2344, 0.75) - base * 0.75).abs() < 1e-3);
-    assert!((scale_for(2156, 2344, 1.25) - base * 1.25).abs() < 1e-3);
-    // A factor outside the slider is held to its ends.
-    assert_eq!(scale_for(2156, 2344, 9.0), scale_for(2156, 2344, 1.5));
-    assert_eq!(scale_for(2156, 2344, 0.0), scale_for(2156, 2344, 0.75));
+    assert!((scale_for(2156, 2344, 0.85) - base * 0.85).abs() < 1e-3);
+    assert!((scale_for(2156, 2344, 1.2) - base * 1.2).abs() < 1e-3);
+    // A factor off the presets snaps to the nearest one: Small, Medium or Large.
+    for (factor, preset) in [
+        (0.0, 0.85),
+        (0.75, 0.85),
+        (0.92, 0.85),
+        (0.95, 1.0),
+        (1.1, 1.0),
+        (1.15, 1.2),
+        (1.5, 1.2),
+        (9.0, 1.2),
+        (f32::NAN, 1.0),
+    ] {
+        assert_eq!(
+            scale_for(2156, 2344, factor),
+            scale_for(2156, 2344, preset),
+            "{factor}"
+        );
+    }
     // A tiny window keeps a canvas the modal fits in; a huge one stops growing.
-    assert_eq!(scale_for(200, 100, 0.75), 0.5);
-    assert_eq!(scale_for(1500, 3000, 1.5), 4.5);
+    assert_eq!(scale_for(200, 100, 0.85), 0.5);
+    assert_eq!(scale_for(2000, 4000, 1.2), 4.5);
     assert_eq!(scale_for(0, 10, 1.0), 1.0);
 }
 
 #[test]
-fn picking_a_ui_scale_resizes_the_modal_and_is_carried_into_the_settings() {
+fn picking_a_ui_size_resizes_the_modal_and_is_carried_into_the_settings() {
     let mut settings = PlayerSettings::default();
     let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Display);
     overlay.resize(1060, 2376);
+    assert_eq!(overlay.ui.get_ui_size(), 1, "Medium");
     let before = overlay.scale;
-    // The player's pick, as the component holds it.
-    overlay.ui.set_ui_scale(1.25);
+    // The player's pick, as the component holds it: Large.
+    overlay.ui.set_ui_size(2);
     overlay.store(&mut settings, true);
-    assert_eq!(settings.ui_scale, 1.25);
-    assert!((overlay.scale - before * 1.25).abs() < 1e-3);
+    assert_eq!(settings.ui_scale, 1.2);
+    assert!((overlay.scale - before * 1.2).abs() < 1e-3);
     assert!(overlay.has_fresh_frame(), "the modal is drawn again");
     overlay.ui.set_portrait_position(1);
     overlay.store(&mut settings, true);
@@ -823,7 +839,36 @@ fn picking_a_ui_scale_resizes_the_modal_and_is_carried_into_the_settings() {
     // A reset from outside is shown and the scale follows it.
     settings.ui_scale = 0.85;
     overlay.show(&settings, SettingsTab::Display, None);
+    assert_eq!(overlay.ui.get_ui_size(), 0, "Small");
     assert!((overlay.scale - before * 0.85).abs() < 1e-3);
+    // A factor off the presets (an old settings file's) shows as the nearest size.
+    settings.ui_scale = 1.4;
+    overlay.show(&settings, SettingsTab::Display, None);
+    assert_eq!(overlay.ui.get_ui_size(), 2, "Large");
+}
+
+#[test]
+fn each_ui_size_selects_its_chip_and_a_picked_chip_lands_on_its_preset() {
+    let mut settings = PlayerSettings::default();
+    let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Display);
+    overlay.resize(1060, 2376);
+    for (chip, scale) in [(0, 0.85f32), (1, 1.0), (2, 1.2)] {
+        settings.ui_scale = scale;
+        // Row 5, the UI Size row, has the pad's ring.
+        overlay.show(&settings, SettingsTab::Display, Some(5));
+        assert_eq!(overlay.ui.get_ui_size(), chip, "{scale}");
+        assert_eq!(overlay.ui.get_focused_row(), 5);
+        assert!((overlay.scale - scale_for(1060, 2376, scale)).abs() < 1e-3);
+    }
+    for (chip, scale) in [(0, 0.85f32), (2, 1.2), (1, 1.0)] {
+        overlay.ui.set_ui_size(chip);
+        overlay.store(&mut settings, true);
+        assert_eq!(settings.ui_scale, scale, "chip {chip}");
+    }
+    // A chip the component has no option for is ignored.
+    overlay.ui.set_ui_size(7);
+    overlay.store(&mut settings, true);
+    assert_eq!(settings.ui_scale, 1.0);
 }
 
 #[test]
@@ -865,7 +910,7 @@ fn cycling_the_ui_scale_keeps_the_backdrop_full_size_and_the_render_inside_the_b
     let backdrop = frame[0];
     assert!(backdrop >> 24 > 0, "the backdrop is drawn");
     let last = frame.len() - 1;
-    for pick in [1.0, 0.85, 1.15, 0.85, 1.0, 1.15] {
+    for pick in [1.0, 0.85, 1.2, 0.85, 1.0, 1.2] {
         settings.ui_scale = pick;
         let before = overlay.scale;
         overlay.show(&settings, SettingsTab::Display, None);
@@ -919,39 +964,6 @@ fn a_slider_takes_the_press_and_the_drag_at_once_and_the_page_never_sees_them() 
     #[allow(clippy::cast_precision_loss)]
     let after = after as f32;
     assert_eq!(after, y);
-}
-
-/// The modal does not resize under a finger that drags the size slider; it does when the
-/// finger comes up.
-#[test]
-fn dragging_the_ui_scale_defers_the_relayout_to_the_release() {
-    let mut settings = PlayerSettings::default();
-    let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Display);
-    overlay.resize(2156, 2344);
-    overlay.refresh();
-    let scale = overlay.scale;
-    let track = overlay.ui.get_ui_scale_track();
-    let (y, left, right) = (track.y * scale, track.left * scale, track.right * scale);
-    overlay.dispatch_pointer((left + right) / 2.0, y, PointerPhase::Press);
-    overlay.store(&mut settings, false);
-    for step in 1..=10u8 {
-        let x = (left + right) / 2.0 + (right - (left + right) / 2.0) * f32::from(step) / 10.0;
-        overlay.dispatch_pointer(x, y, PointerPhase::Move);
-        overlay.store(&mut settings, false);
-        assert_eq!(overlay.scale, scale, "the modal holds still at step {step}");
-    }
-    assert_eq!(
-        settings.ui_scale, 1.5,
-        "the setting and the chip move at once"
-    );
-    assert_eq!(overlay.ui.get_ui_scale(), 1.5);
-    overlay.dispatch_pointer(right, y, PointerPhase::Release);
-    overlay.store(&mut settings, true);
-    assert!(
-        (overlay.scale - scale_for(2156, 2344, 1.5)).abs() < 1e-3,
-        "the release applies it"
-    );
-    assert!(overlay.scale > scale);
 }
 
 #[test]
@@ -1107,13 +1119,13 @@ fn only_the_shown_tab_takes_the_focus_and_the_ring_scrolls_into_view() {
     overlay.resize(SIZE.0, SIZE.1);
     overlay.refresh();
     let (top, bottom) = (overlay.ui.get_pages_top(), overlay.ui.get_pages_bottom());
-    let track_y = |overlay: &SlintOverlay| overlay.ui.get_ui_scale_track().y;
+    let track_y = |overlay: &SlintOverlay| overlay.ui.get_ui_size_y();
     assert!(
         track_y(&overlay) > bottom,
-        "the UI scale slider starts below the page's fold"
+        "the UI Size row starts below the page's fold"
     );
 
-    // Row 5 of the Display tab is UI Scaling Factor.
+    // Row 5 of the Display tab is UI Size.
     overlay.show(&settings, SettingsTab::Display, Some(5));
     overlay.refresh();
     let y = track_y(&overlay);
@@ -1185,7 +1197,7 @@ fn outside_the_card_bounds_of_a_dialog_there_is_only_the_backdrop() {
     // A desktop window, a phone held upright (the card is as wide as the window lets it), a
     // short window and a large screen, at the smallest and largest interface sizes.
     for (width, height) in [(1280, 720), (1080, 2400), (640, 360), (3840, 2160)] {
-        for ui_scale in [0.75, 1.0, 1.5] {
+        for ui_scale in [0.85, 1.0, 1.2] {
             let settings = PlayerSettings {
                 ui_scale,
                 ..PlayerSettings::default()
