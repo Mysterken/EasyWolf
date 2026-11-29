@@ -5,7 +5,8 @@
 #
 # It runs `just quick` (fmt, workspace clippy, `lint-lib`, boundaries, complexity, wasm32 clippy)
 # when the pushed commits change Rust code, a manifest, the justfile or the workflows. The checks
-# read the working tree, so commit or stash an unrelated edit first. To skip it once:
+# read the working tree, so commit or stash an unrelated edit first. After them, `just target-size`
+# warns (never blocks) when target/ has grown past its limit. To skip the hook once:
 #   git push --no-verify          (or EASYWOLF_SKIP_PRE_PUSH=1 git push)
 
 if [ -n "$EASYWOLF_SKIP_PRE_PUSH" ]; then
@@ -65,4 +66,6 @@ if ! just quick; then
     echo "Fix it and push again, or skip this once with 'git push --no-verify'." >&2
     exit 1
 fi
+# A reminder only: a large target/ never stops a push.
+just target-size >&2 || true
 exit 0
