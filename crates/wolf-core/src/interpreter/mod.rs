@@ -1290,9 +1290,16 @@ impl EventInterpreter {
 /// Shows the hero's position, height and moving flag, as an event's writes to the character
 /// variables set them, to the map info that character queries read: the queries after the write
 /// in the same tick see it. Without a write waiting, the runner's own view stands.
+///
+/// A camera write (system variable 104 / 105) moves the camera the screen positions of
+/// command 124 are measured from at once, too (`screen_and_party.md`, synchronous camera
+/// refresh): the runner places the scroll at that position next frame, locked or not.
 fn sync_hero_info(map_info: &mut MapInfo, vars: &VariableStore) {
     // A shadow write queues nothing for the runner, so the shadows are always shown.
     map_info.show_shadows(&vars.shadows);
+    if vars.has_camera_writes() {
+        map_info.camera = vars.camera;
+    }
     if !vars.has_hero_writes() {
         return;
     }

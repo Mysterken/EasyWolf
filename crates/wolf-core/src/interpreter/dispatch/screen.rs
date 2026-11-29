@@ -37,6 +37,14 @@ pub(super) fn step_pictures_and_effects(
             let applied = scroll_screen(command, &scope, screen_scroll);
             // The hold starts at the next command's checks.
             event.scroll_wait = applied == Some(true);
+            // The commands after it in the same tick measure screen positions from the camera
+            // the scroll gives now (an instant return is back on the hero at once).
+            if applied.is_some()
+                && let Some(camera) = world.screen_scroll.current_camera()
+            {
+                world.map_info.camera = camera;
+                world.variables.camera = camera;
+            }
             Step::Ran(applied.is_some())
         }
         OPCODE_EFFECT => Step::Ran(effect(cx, world)),

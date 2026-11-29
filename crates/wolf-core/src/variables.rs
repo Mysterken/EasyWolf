@@ -55,8 +55,8 @@ use crate::system_info::{
     SYSTEM_KEY_CONFIG_KEYBOARD_CODES, SYSTEM_KEY_CONFIG_PAD, SYSTEM_KEY_CONFIG_PAD_CODES,
     SYSTEM_KEY_REPEAT_FIRST, SYSTEM_KEY_REPEAT_NEXT, SYSTEM_MAP_ZOOM_SMOOTH, SYSTEM_MASTER_VOLUMES,
     SYSTEM_MESSAGE_SPEED, SYSTEM_MESSAGE_WINDOW_X, SYSTEM_MOUSE_WHEEL, SYSTEM_NEXT_PICTURE_NEAREST,
-    SYSTEM_PICTURE_TEXT_SPEED, SYSTEM_STRING_TITLE_BAR, SYSTEM_TOUCH_TO_MOUSE,
-    SYSTEM_WINDOW_SCALING, is_read_only_system,
+    SYSTEM_PANORAMA_NUMBER, SYSTEM_PICTURE_TEXT_SPEED, SYSTEM_STRING_TITLE_BAR,
+    SYSTEM_TOUCH_TO_MOUSE, SYSTEM_WINDOW_SCALING, is_read_only_system,
 };
 
 /// Self variables per map event.
@@ -1028,6 +1028,13 @@ impl VariableStore {
     pub fn take_graphic_writes(&mut self) -> Vec<(RouteTarget, String)> {
         std::mem::take(&mut self.graphic_writes)
     }
+    /// Whether a camera write (system variable 104 / 105) waits for the
+    /// runner: [`Self::camera`] then holds the position written, ahead of the
+    /// scroll it is applied to.
+    pub fn has_camera_writes(&self) -> bool {
+        !self.camera_writes.is_empty()
+    }
+
     /// The camera writes made since the last call, oldest first.
     pub fn take_camera_writes(&mut self) -> Vec<CameraWrite> {
         std::mem::take(&mut self.camera_writes)
@@ -1053,7 +1060,8 @@ impl VariableStore {
     /// sets them, 120, 16, 5 and -1, and the choice cursor
     /// ([`SYSTEM_CHOICE_CURSOR`]),
     /// -1 while no choice window is open, and the fog's number, blend mode
-    /// and opacity ([`DEFAULT_FOG_NUMBER`] .. [`DEFAULT_FOG_OPACITY`], assumed). The camera's position
+    /// and opacity ([`DEFAULT_FOG_NUMBER`] .. [`DEFAULT_FOG_OPACITY`], assumed), and the panorama's
+    /// number ([`SYSTEM_PANORAMA_NUMBER`], -1 for none, assumed). The camera's position
     /// ([`SYSTEM_CAMERA_X`], [`SYSTEM_CAMERA_Y`]) is the runner's.
     pub fn system_var(&self, n: u32) -> i32 {
         let unset = match n {
@@ -1079,6 +1087,7 @@ impl VariableStore {
             SYSTEM_FOG_NUMBER => DEFAULT_FOG_NUMBER,
             SYSTEM_FOG_BLEND => DEFAULT_FOG_BLEND,
             SYSTEM_FOG_OPACITY => DEFAULT_FOG_OPACITY,
+            SYSTEM_PANORAMA_NUMBER => crate::panorama::PANORAMA_NONE,
             _ => 0,
         };
         self.system.get(&n).copied().unwrap_or(unset)

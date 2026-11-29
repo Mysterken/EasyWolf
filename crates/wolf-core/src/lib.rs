@@ -174,7 +174,10 @@ pub use key_input::{
 };
 pub use key_permissions::{KeyMask, KeyPermissions};
 pub use map_info::{CharacterInfo, EventInfo, FollowerPlace, MapGrid, MapInfo};
-pub use panorama::{MapPanoramaSpec, PANORAMA_IMAGE_TYPE, map_panorama};
+pub use panorama::{
+    MapPanoramaSpec, PANORAMA_FROM_FILENAME, PANORAMA_IMAGE_TYPE, PANORAMA_KEEP, PANORAMA_NONE,
+    PanoramaPick, map_panorama, map_panorama_pick, panorama_by_number,
+};
 pub use parallel::{NO_MAP_EVENT, ParallelCommonEvents};
 pub use picture::{
     Anchor, AttachLayer, AttachOp, Attachment, BlendMode, Picture, PictureAttach,
@@ -194,7 +197,7 @@ pub use scene_manifest::{
 pub use string_command::{
     SpeechRequest, StringHost, StringServices, TextInput, TextInputAnswer, TextInputRequest,
 };
-pub use system_info::{GAME_EXE_VERSION, SYSTEM_WINDOW_ACTIVE, SystemInfo};
+pub use system_info::{GAME_EXE_VERSION, SYSTEM_PANORAMA_NUMBER, SYSTEM_WINDOW_ACTIVE, SystemInfo};
 pub use text_codes::{
     Align, DialogControl, ExpandedText, ImageCrop, InlineImage, LayoutCode, MAX_ICON_ID, TextLine,
     TextSpan, icon_file,

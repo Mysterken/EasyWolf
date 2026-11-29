@@ -24,63 +24,113 @@ pub struct MapPanoramaSpec {
 const PANORAMA_NUMBER_FIELD: i32 = 4;
 /// Map settings field holding the panorama file for number -3 (遠景ﾌｧｲﾙ名).
 const PANORAMA_FILE_FIELD: i32 = 7;
-const PANORAMA_KEEP: i32 = -2;
-const PANORAMA_FROM_FILENAME: i32 = -3;
+/// Panorama number: none, the screen behind the tilemap stays black.
+pub const PANORAMA_NONE: i32 = -1;
+/// Panorama number of a map's settings: keep the panorama shown.
+pub const PANORAMA_KEEP: i32 = -2;
+/// Panorama number: the file the map's settings name (field 7).
+pub const PANORAMA_FROM_FILENAME: i32 = -3;
+
+/// The panorama a map's settings pick, with the number system variable 66
+/// ([`crate::SYSTEM_PANORAMA_NUMBER`]) holds once it is applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanoramaPick {
+    /// The value of system variable 66: [`PANORAMA_NONE`] when no panorama
+    /// is shown (a row the list does not have, a blank file), the list row,
+    /// or [`PANORAMA_FROM_FILENAME`].
+    pub number: i32,
+    /// The panorama drawn; `None` clears it.
+    pub spec: Option<MapPanoramaSpec>,
+}
+
+impl PanoramaPick {
+    /// A pick of `number` showing `spec`; a pick that shows nothing reads
+    /// [`PANORAMA_NONE`].
+    fn new(number: i32, spec: Option<MapPanoramaSpec>) -> Self {
+        let number = if spec.is_some() {
+            number
+        } else {
+            PANORAMA_NONE
+        };
+        Self { number, spec }
+    }
+}
 
 /// The panorama map `map_id`'s settings pick:
 /// `None` keeps the current one, `Some(None)` clears it.
 pub fn map_panorama(databases: &Databases, map_id: u32) -> Option<Option<MapPanoramaSpec>> {
+    map_panorama_pick(databases, map_id).map(|pick| pick.spec)
+}
+
+/// The panorama map `map_id`'s settings pick and the number it leaves in
+/// system variable 66; `None` when the settings keep the current panorama
+/// ([`PANORAMA_KEEP`]) or the map has no settings row.
+///
+/// A list row the list does not have, or a [`PANORAMA_FROM_FILENAME`] map
+/// with no file field, clears the panorama: Game.exe drops the loaded
+/// handle before it loads the new one (`fog_layer.md` addendum, confirmed on
+/// `v3.691`).
+pub fn map_panorama_pick(databases: &Databases, map_id: u32) -> Option<PanoramaPick> {
     let row = i32::try_from(map_id).ok()?;
     let DbCell::Int(number) =
         system_cell(databases, MAP_SETTINGS_TYPE, row, PANORAMA_NUMBER_FIELD)?
     else {
         return None;
     };
-    match number {
-        PANORAMA_KEEP => None,
+    let spec = match number {
+        PANORAMA_KEEP => return None,
         PANORAMA_FROM_FILENAME => {
-            let DbCell::Str(raw) =
-                system_cell(databases, MAP_SETTINGS_TYPE, row, PANORAMA_FILE_FIELD)?
-            else {
-                return None;
-            };
-            // The field packs `file`, `speed_x`, `speed_y` and `scroll_flag`,
-            // one per line.
-            let mut lines = raw.lines();
-            let file = lines.next().unwrap_or_default().trim().to_owned();
-            let mut int = |default| {
-                lines
-                    .next()
-                    .and_then(|line| line.trim().parse().ok())
-                    .unwrap_or(default)
-            };
-            let (speed_x, speed_y, scroll_flag) = (int(0), int(0), int(1));
-            Some((!file.is_empty()).then_some(MapPanoramaSpec {
-                file,
-                speed_x,
-                speed_y,
-                scroll_flag,
-            }))
+            match system_cell(databases, MAP_SETTINGS_TYPE, row, PANORAMA_FILE_FIELD) {
+                Some(DbCell::Str(raw)) => panorama_from_field(&raw),
+                _ => None,
+            }
         }
-        n if n >= 0 => {
-            let list = i32::try_from(PANORAMA_IMAGE_TYPE).ok()?;
-            let DbCell::Str(file) = system_cell(databases, list, n, 0)? else {
-                return None;
-            };
-            let int = |field, default| match system_cell(databases, list, n, field) {
-                Some(DbCell::Int(v)) => v,
-                _ => default,
-            };
-            Some((!file.is_empty()).then(|| MapPanoramaSpec {
-                file,
-                speed_x: int(1, 0),
-                speed_y: int(2, 0),
-                scroll_flag: int(3, 1),
-            }))
-        }
-        // -1, and any other negative number: no panorama.
-        _ => Some(None),
+        n => panorama_by_number(databases, n),
+    };
+    Some(PanoramaPick::new(number, spec))
+}
+
+/// The panorama of row `number` of the panorama list (`SysDatabase` type
+/// 13); `None` for a negative number, a row the list does not have and a
+/// row that names no file.
+pub fn panorama_by_number(databases: &Databases, number: i32) -> Option<MapPanoramaSpec> {
+    if number < 0 {
+        return None;
     }
+    let list = i32::try_from(PANORAMA_IMAGE_TYPE).ok()?;
+    let DbCell::Str(file) = system_cell(databases, list, number, 0)? else {
+        return None;
+    };
+    let int = |field, default| match system_cell(databases, list, number, field) {
+        Some(DbCell::Int(v)) => v,
+        _ => default,
+    };
+    (!file.is_empty()).then(|| MapPanoramaSpec {
+        file,
+        speed_x: int(1, 0),
+        speed_y: int(2, 0),
+        scroll_flag: int(3, 1),
+    })
+}
+
+/// The panorama map settings field 7 names: `file`, `speed_x`, `speed_y`
+/// and `scroll_flag`, one per line; `None` for a blank file.
+fn panorama_from_field(raw: &str) -> Option<MapPanoramaSpec> {
+    let mut lines = raw.lines();
+    let file = lines.next().unwrap_or_default().trim().to_owned();
+    let mut int = |default| {
+        lines
+            .next()
+            .and_then(|line| line.trim().parse().ok())
+            .unwrap_or(default)
+    };
+    let (speed_x, speed_y, scroll_flag) = (int(0), int(0), int(1));
+    (!file.is_empty()).then_some(MapPanoramaSpec {
+        file,
+        speed_x,
+        speed_y,
+        scroll_flag,
+    })
 }
 
 #[cfg(test)]
@@ -229,9 +279,42 @@ mod tests {
     }
 
     #[test]
-    fn a_list_number_past_the_list_keeps_the_current_panorama() {
+    fn a_list_number_past_the_list_clears_the_panorama() {
         let dbs = databases(vec![map_row(5, "")], vec![row(&[0, 0, 0], &["Fog/a.png"])]);
-        assert_eq!(map_panorama(&dbs, 0), None);
+        assert_eq!(map_panorama(&dbs, 0), Some(None));
+        assert_eq!(
+            map_panorama_pick(&dbs, 0),
+            Some(PanoramaPick {
+                number: PANORAMA_NONE,
+                spec: None
+            })
+        );
+    }
+
+    #[test]
+    fn a_pick_carries_the_number_variable_66_holds() {
+        let dbs = databases(
+            vec![map_row(1, ""), map_row(-3, "Fog/sky.png"), map_row(-1, "")],
+            vec![
+                row(&[0, 0, 0], &["Fog/a.png"]),
+                row(&[4, -8, 2], &["Fog/b.png"]),
+            ],
+        );
+        let number = |map| map_panorama_pick(&dbs, map).map(|pick| pick.number);
+        assert_eq!(number(0), Some(1));
+        assert_eq!(number(1), Some(PANORAMA_FROM_FILENAME));
+        assert_eq!(number(2), Some(PANORAMA_NONE));
+    }
+
+    #[test]
+    fn panorama_by_number_reads_the_list_row() {
+        let dbs = databases(vec![], vec![row(&[4, -8, 2], &["Fog/b.png"])]);
+        assert_eq!(
+            panorama_by_number(&dbs, 0),
+            Some(spec("Fog/b.png", 4, -8, 2))
+        );
+        assert_eq!(panorama_by_number(&dbs, 1), None);
+        assert_eq!(panorama_by_number(&dbs, PANORAMA_NONE), None);
     }
 
     #[test]

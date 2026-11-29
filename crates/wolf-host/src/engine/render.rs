@@ -160,10 +160,58 @@ impl EngineHost {
         }
     }
 
-    /// Switches to map `map_id`'s panorama.
+    /// Switches to map `map_id`'s panorama and writes its number into system
+    /// variable 66 ([`SYSTEM_PANORAMA_NUMBER`]); a map that keeps the
+    /// current panorama leaves both.
     pub(super) fn change_panorama(&mut self, map_id: u32) {
-        let change = map_panorama(&self.events.world.databases, map_id);
-        self.apply_panorama(change);
+        let Some(pick) = map_panorama_pick(&self.events.world.databases, map_id) else {
+            return;
+        };
+        self.set_panorama_number(pick.number);
+        self.apply_panorama(Some(pick.spec));
+    }
+
+    /// Writes `number` into system variable 66 as the panorama applied, so
+    /// [`Self::update_panorama`] does not apply it again.
+    fn set_panorama_number(&mut self, number: i32) {
+        self.events
+            .world
+            .variables
+            .system
+            .insert(SYSTEM_PANORAMA_NUMBER, number);
+        self.panorama_number = number;
+    }
+
+    /// Shows the panorama system variable 66 names when a script changed it
+    /// since the last one applied (`121 [9000066, -1]` clears it).
+    pub(super) fn update_panorama(&mut self) {
+        let number = self.system_var(SYSTEM_PANORAMA_NUMBER);
+        if number == self.panorama_number {
+            return;
+        }
+        self.panorama_number = number;
+        self.apply_panorama_number(number);
+    }
+
+    /// The panorama a loaded game's system variable 66 holds: `number` is
+    /// written back over what the loaded map's transfer wrote, and shown.
+    pub(super) fn restore_panorama(&mut self, number: i32) {
+        self.set_panorama_number(number);
+        self.apply_panorama_number(number);
+    }
+
+    /// Shows panorama `number`: a list row (a row the list does not have
+    /// clears it), or none for -1 and any other negative number. -2 (keep)
+    /// and -3 (the map's own file, which only the map's settings name) leave
+    /// the panorama shown.
+    fn apply_panorama_number(&mut self, number: i32) {
+        match number {
+            PANORAMA_KEEP | PANORAMA_FROM_FILENAME => {}
+            number => {
+                let spec = panorama_by_number(&self.events.world.databases, number);
+                self.apply_panorama(Some(spec));
+            }
+        }
     }
 
     /// Applies what [`map_panorama`] read: `Some(None)` clears the

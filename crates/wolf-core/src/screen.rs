@@ -718,6 +718,38 @@ impl ScreenScroll {
         (self.placed[0].is_some(), self.placed[1].is_some())
     }
 
+    /// The camera the scroll gives now, as the runner's camera reads it from
+    /// the followed camera of its [`ScrollSpace`]: kept on the map on each
+    /// axis that does not wrap, except an axis a camera write placed. For
+    /// the commands that run after command 281 in the same frame
+    /// (`screen_and_party.md`, synchronous camera refresh); `None` before the
+    /// runner told the scroll its space.
+    pub fn current_camera(&mut self) -> Option<(i32, i32)> {
+        let space = self.space;
+        if space == ScrollSpace::default() {
+            return None;
+        }
+        let placed = self.has_placed();
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::as_conversions,
+            reason = "a camera corner in pixels rounds to `f32` on purpose, as the runner's camera does"
+        )]
+        let followed = (space.followed.0 as f32, space.followed.1 as f32);
+        let scrolled = self.camera(followed);
+        let clamped =
+            clamp_scrolled_camera(scrolled, space.view, space.map, space.loops, (0.0, 0.0));
+        let x = if placed.0 { scrolled.0 } else { clamped.0 };
+        let y = if placed.1 { scrolled.1 } else { clamped.1 };
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::as_conversions,
+            reason = "a float to int `as` saturates, which is the intended clamp of an absurd camera position"
+        )]
+        let camera = (x as i32, y as i32);
+        Some(camera)
+    }
+
     /// The camera's top-left corner on the map for a hero-following camera
     /// at `followed`: shifted by the offset, or by it from where the lock
     /// pinned the camera; a position the camera variables wrote replaces

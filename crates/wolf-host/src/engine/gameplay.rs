@@ -464,7 +464,13 @@ impl EngineHost {
                 hero_opacity,
                 hero_move_speed,
                 followers,
+                panorama,
             } => {
+                // The panorama is the save's (system variable 66), not the one the loaded map's
+                // settings pick: -1 clears it on a map that keeps the current panorama.
+                if let Some(panorama) = panorama {
+                    self.restore_panorama(panorama);
+                }
                 // A Game.exe save holds no attached pictures: those of the game that ended in
                 // the load (the hero's too) are gone.
                 self.events.world.pictures.attachments_mut().clear();
