@@ -69,6 +69,7 @@ use crate::probe::{
     probe_tap_path, waits_for_basic_keys,
 };
 use crate::refusal::{ProtectionGuard, Refusal};
+use crate::settings::TapDashMode;
 use crate::target::target_for;
 use crate::text_entry::{EntryKey, TextEntry};
 use crate::texture_cache::PictureBudget;
@@ -508,6 +509,15 @@ const TAP_INTERACT_RADIUS: i32 = 3;
 /// only while a switch is on, so a bare per-tick flag would let the tap walk flicker back in
 /// between the reads. An `EASYWolf` host option, not Game.exe behaviour.
 const MOUSE_OWNERSHIP_TICKS: u32 = 60;
+/// How many ticks after a tap walk's tap a second one makes it run
+/// ([`TapDashMode::DoubleTap`]). An `EASYWolf` host default.
+const TAP_DASH_DOUBLE_TAP_TICKS: u64 = 30;
+/// How far apart, in tiles by Manhattan distance, the two taps of a double tap may be: the
+/// camera follows the hero, so the same spot of the screen may be the next tile by then.
+const TAP_DASH_DOUBLE_TAP_TILES: u32 = 1;
+/// How far from the hero, in tiles by Manhattan distance, a walk's goal must be for it to run
+/// on its own ([`TapDashMode::AutoFar`]). An `EASYWolf` host default.
+const TAP_DASH_FAR_TILES: u32 = 4;
 /// How many stand tiles one tap searches a path to; the nearest to the hero go first.
 const TAP_INTERACT_SEARCHES: usize = 12;
 /// The facings a stand tile is tried with, which is also their order of preference.
@@ -846,6 +856,14 @@ pub struct EngineHost {
     /// is on it. The hero has one forced-route slot, so a route an event
     /// gives it meanwhile takes the slot; this copy tells the two apart.
     tap_route: Option<MovementRoute>,
+    /// When a tap walk holds the Sub key, for the game's own dash script to run the hero (the
+    /// host never sets the hero's speed). An `EASYWolf` host option, not Game.exe behaviour.
+    pub tap_dash_mode: TapDashMode,
+    /// The tap walk under way holds the Sub key.
+    tap_dashing: bool,
+    /// The tile and the tick of the last tap that started a walk on this map, which a second
+    /// tap makes a double tap of.
+    last_tap_walk: Option<((i32, i32), u64)>,
     /// The pulse on the tile the last tap sent the hero to; it lasts
     /// [`wolf_render::tap_ring::RING_FRAMES`] ticks, and a new tap replaces it.
     pub tap_ring: Option<TapRing>,
@@ -1171,6 +1189,9 @@ impl EngineHost {
             tap_interact: true,
             tap_interaction: None,
             tap_route: None,
+            tap_dash_mode: TapDashMode::default(),
+            tap_dashing: false,
+            last_tap_walk: None,
             tap_ring: None,
             tap_assist: false,
             two_finger_cancel: true,
@@ -1487,7 +1508,8 @@ impl EngineHost {
 
     /// The input the game sees this tick, and the swipe press it holds. The input box takes
     /// the keys while it is open; the mouse still reaches the game (a click on its own OK
-    /// button answers through command 125). The presses the tap assist made count once.
+    /// button answers through command 125). The presses the tap assist made count once, and a
+    /// tap walk that runs holds Sub (`Self::tap_walk_holds_sub`).
     fn tick_input(&mut self) -> (InputSnapshot, Option<Swipe>) {
         let mut input = if self.text_entry.is_some() {
             InputSnapshot {
@@ -1511,6 +1533,7 @@ impl EngineHost {
         if input.up || input.down || input.left || input.right || input.action || input.cancel {
             self.failed_probe_root = None;
         }
+        input.sub |= self.tap_walk_holds_sub(&input);
         (input, swipe)
     }
 

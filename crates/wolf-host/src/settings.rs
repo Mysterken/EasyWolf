@@ -173,6 +173,25 @@ impl DpadStyle {
     }
 }
 
+/// When a tap walk holds the Sub key, so that a game with its own dash on that key runs the
+/// hero there. The host never changes the hero's speed itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TapDashMode {
+    /// A tap walk presses no Sub.
+    Off,
+    /// A second tap on the same tile, or one beside it, soon after the first.
+    #[default]
+    DoubleTap,
+    /// A tap on a place far from the hero.
+    AutoFar,
+}
+
+text_enum!(TapDashMode {
+    Off => "off",
+    DoubleTap => "double_tap",
+    AutoFar => "auto_far",
+});
+
 /// How the game screen is fitted into the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ScaleMode {
@@ -364,6 +383,8 @@ pub struct PlayerSettings {
     pub long_press_ms: u32,
     /// A two-finger tap is Cancel / Menu.
     pub two_finger_cancel: bool,
+    /// When a tap walk runs. Default on a double tap.
+    pub tap_dash_mode: TapDashMode,
 
     // Display and the HUD.
     /// How the frame is fitted to the window.
@@ -453,6 +474,7 @@ impl Default for PlayerSettings {
             tap_to_interact: true,
             long_press_ms: LONG_PRESS_MS.2,
             two_finger_cancel: true,
+            tap_dash_mode: TapDashMode::default(),
             scale_mode: ScaleMode::default(),
             filter_mode: FilterMode::default(),
             hud_mode: HudMode::default(),
@@ -605,6 +627,10 @@ impl PlayerSettings {
             "two_finger_cancel" => {
                 settings.two_finger_cancel = parse_flag(value, defaults.two_finger_cancel);
             }
+            "tap_dash_mode" => {
+                settings.tap_dash_mode =
+                    TapDashMode::from_text(value).unwrap_or(defaults.tap_dash_mode);
+            }
             "scale_mode" => {
                 settings.scale_mode = ScaleMode::from_text(value).unwrap_or(defaults.scale_mode);
             }
@@ -707,6 +733,7 @@ impl PlayerSettings {
              tap_to_interact={}\n\
              long_press_ms={}\n\
              two_finger_cancel={}\n\
+             tap_dash_mode={}\n\
              scale_mode={}\n\
              filter_mode={}\n\
              hud_mode={}\n\
@@ -740,6 +767,7 @@ impl PlayerSettings {
             u8::from(self.tap_to_interact),
             self.long_press_ms.clamp(LONG_PRESS_MS.0, LONG_PRESS_MS.1),
             u8::from(self.two_finger_cancel),
+            self.tap_dash_mode.as_text(),
             self.scale_mode.as_text(),
             self.filter_mode.as_text(),
             self.hud_mode.as_text(),

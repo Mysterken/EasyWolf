@@ -5769,3 +5769,211 @@ fn a_tap_adds_nothing_while_a_press_or_a_confirm_is_still_to_be_made() {
     assert_eq!(host.assist_pulse, (false, true));
     assert_eq!(host.probe_log().runs, 0);
 }
+
+/// Whether margin tap pressed nothing: no pulse, no walk.
+fn margin_tap_does_nothing(host: &mut EngineHost) -> bool {
+    !host.assist_tap(Tap::Margin)
+        && host.assist_pulse == (false, false)
+        && !host.is_tap_walking()
+        && host.tap_ring.is_none()
+}
+
+#[test]
+fn a_margin_tap_advances_a_message_and_starts_no_walk() {
+    let mut host = assisted_message();
+    let start = (host.player.tile_x, host.player.tile_y);
+    assert!(host.assist_tap(Tap::Margin));
+    assert_eq!(host.assist_pulse, (true, false));
+    host.step();
+    assert_eq!(host.events.shown_message(), None, "closed by the press");
+    run(&mut host, 30);
+    assert!(!host.is_tap_walking());
+    assert_eq!(host.tap_ring, None);
+    assert_eq!((host.player.tile_x, host.player.tile_y), start);
+}
+
+#[test]
+fn a_margin_tap_with_no_message_or_no_assist_does_nothing() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.tap_assist = true;
+    run(&mut host, 30);
+    assert!(margin_tap_does_nothing(&mut host), "on the map");
+
+    let mut host = assisted_message();
+    host.tap_assist = false;
+    assert!(margin_tap_does_nothing(&mut host), "the assist is off");
+    host.tap_assist = true;
+    host.events
+        .world
+        .variables
+        .system
+        .insert(wolf_core::system_info::SYSTEM_ALLOW_MOUSE_ON_WINDOWS, 1);
+    assert!(
+        margin_tap_does_nothing(&mut host),
+        "the windows read the mouse"
+    );
+    host.step();
+    assert!(host.events.shown_message().is_some());
+}
+
+#[test]
+fn a_margin_tap_never_confirms_a_choice() {
+    let mut host = assisted_choices(0x32);
+    assert!(margin_tap_does_nothing(&mut host));
+    host.step();
+    assert_eq!(cursor(&host), Some(0), "still waiting for an answer");
+}
+
+#[test]
+fn a_margin_tap_never_works_a_script_screen() {
+    let mut host = script_screen();
+    host.tap_assist = true;
+    assert!(margin_tap_does_nothing(&mut host));
+    run(&mut host, 3);
+    assert_eq!(pressed(&host, 0), 0);
+}
+
+/// A synthetic game at rest whose tap walks run as `mode` says, and the hero's tile.
+fn dashing_game(mode: TapDashMode) -> (EngineHost, (i32, i32)) {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    run(&mut host, 30);
+    host.tap_dash_mode = mode;
+    let hero = (host.player.tile_x, host.player.tile_y);
+    (host, hero)
+}
+
+/// Whether the game would be given Sub by the next tick.
+fn feeds_sub(host: &mut EngineHost) -> bool {
+    host.tick_input().0.sub
+}
+
+#[test]
+fn a_double_tap_on_the_same_or_the_next_tile_runs_the_walk() {
+    for beside in [0, 1] {
+        let (mut host, (x, y)) = dashing_game(TapDashMode::DoubleTap);
+        assert!(host.start_tap_to_walk((x + 5, y)));
+        assert!(!feeds_sub(&mut host), "one tap walks");
+        run(&mut host, 8);
+        assert!(host.start_tap_to_walk((x + 5 + beside, y)));
+        assert!(feeds_sub(&mut host), "{beside} tiles apart");
+        run(&mut host, 3);
+        assert!(feeds_sub(&mut host), "held for as long as the walk lasts");
+    }
+}
+
+#[test]
+fn a_second_tap_that_is_late_or_far_walks() {
+    for (late, aside, runs) in [(30, 0, true), (31, 0, false), (0, 2, false)] {
+        let (mut host, (x, y)) = dashing_game(TapDashMode::DoubleTap);
+        assert!(host.start_tap_to_walk((x + 5, y)));
+        host.tick_count += late;
+        assert!(host.start_tap_to_walk((x + 5 + aside, y)));
+        assert_eq!(
+            feeds_sub(&mut host),
+            runs,
+            "{late} ticks, {aside} tiles apart"
+        );
+    }
+}
+
+#[test]
+fn a_running_walk_lets_go_of_sub_on_arrival() {
+    let (mut host, (x, y)) = dashing_game(TapDashMode::DoubleTap);
+    assert!(host.start_tap_to_walk((x + 2, y)));
+    assert!(host.start_tap_to_walk((x + 2, y)));
+    assert!(feeds_sub(&mut host));
+    run(&mut host, 120);
+    assert_eq!((host.player.tile_x, host.player.tile_y), (x + 2, y));
+    assert!(!host.is_tap_walking());
+    assert!(!host.tap_dashing);
+    assert!(!feeds_sub(&mut host));
+}
+
+#[test]
+fn a_cancelled_run_lets_go_of_sub_and_the_next_walk_does_not_run() {
+    let (mut host, (x, y)) = dashing_game(TapDashMode::AutoFar);
+    assert!(host.start_tap_to_walk((x + 6, y)));
+    assert!(feeds_sub(&mut host));
+    host.cancel_tap_to_walk();
+    assert!(!host.tap_dashing);
+    assert!(!feeds_sub(&mut host));
+    assert!(host.start_tap_to_walk((x + 1, y)));
+    assert!(!feeds_sub(&mut host));
+}
+
+#[test]
+fn a_far_tap_runs_on_its_own_in_the_auto_mode() {
+    for (offset, runs) in [((3, 0), false), ((4, 0), true), ((2, 2), true)] {
+        let (mut host, (x, y)) = dashing_game(TapDashMode::AutoFar);
+        assert!(host.start_tap_to_walk((x + offset.0, y + offset.1)));
+        assert_eq!(feeds_sub(&mut host), runs, "{offset:?}");
+    }
+}
+
+#[test]
+fn no_tap_walk_runs_with_the_dash_off() {
+    let (mut host, (x, y)) = dashing_game(TapDashMode::Off);
+    assert!(host.start_tap_to_walk((x + 8, y)));
+    assert!(host.start_tap_to_walk((x + 8, y)));
+    assert!(!feeds_sub(&mut host));
+}
+
+#[test]
+fn a_run_holds_sub_on_no_tick_that_ends_the_walk() {
+    let (mut host, (x, y)) = dashing_game(TapDashMode::AutoFar);
+    assert!(host.start_tap_to_walk((x + 6, y)));
+    for key in [
+        InputSnapshot {
+            up: true,
+            ..InputSnapshot::NONE
+        },
+        InputSnapshot {
+            cancel: true,
+            ..InputSnapshot::NONE
+        },
+    ] {
+        host.input = key;
+        assert!(!feeds_sub(&mut host), "{key:?}");
+    }
+    host.input = InputSnapshot::NONE;
+    assert!(feeds_sub(&mut host));
+    // A message that starts on the way ends the walk in this tick: Sub is not its to read.
+    let scope = wolf_core::EventScope {
+        map_id: host.events.map_id,
+        event_id: wolf_core::NO_MAP_EVENT,
+    };
+    let message = EventCommand {
+        command_type: 101,
+        int_args: Vec::new(),
+        branch_depth: 0,
+        str_args: vec![WolfString::new("Halt!")],
+        route: None,
+    };
+    host.events.interpreter.start(scope, &[message]);
+    assert!(!feeds_sub(&mut host));
+    host.step();
+    assert!(!host.is_tap_walking());
+    assert!(!host.tap_dashing);
+}
+
+/// A way off the map as it was, given the hero's tile.
+type Leave = fn(&mut EngineHost, (i32, i32));
+
+#[test]
+fn a_tap_before_a_transfer_or_a_title_return_is_no_half_of_a_double_tap() {
+    let leave: [Leave; 2] = [
+        |host, (x, y)| {
+            let map_id = host.events.map_id;
+            host.transfer(map_id, x, y).expect("within the map");
+        },
+        |host, _| host.return_to_title(),
+    ];
+    for leave in leave {
+        let (mut host, (x, y)) = dashing_game(TapDashMode::DoubleTap);
+        assert!(host.start_tap_to_walk((x + 3, y)));
+        leave(&mut host, (x, y));
+        run(&mut host, 2);
+        assert!(host.start_tap_to_walk((x + 3, y)));
+        assert!(!feeds_sub(&mut host));
+    }
+}

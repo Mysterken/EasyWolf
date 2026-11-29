@@ -11,6 +11,7 @@ impl EngineHost {
         self.title_returns = self.title_returns.wrapping_add(1);
         self.reset_developer_recording();
         self.cancel_tap_to_walk();
+        self.last_tap_walk = None;
         self.tap_ring = None;
         self.event_was_running = false;
         self.mouse_hold = 0;

@@ -372,6 +372,7 @@ impl EngineHost {
         self.pending_transfer = None;
         self.pending_follow_up = None;
         self.cancel_tap_to_walk();
+        self.last_tap_walk = None;
         let tileset_changed = map.tileset_id != self.map.tileset_id;
         self.map = map;
         if map_reloaded || tileset_changed {
