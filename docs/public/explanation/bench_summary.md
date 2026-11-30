@@ -151,7 +151,7 @@ flowchart TD
     end
 ```
 
-1. **Zero GDI / DirectDraw Leaks:** 100% safe Rust linear ownership eliminates the GDI device context and DirectDraw surface leaks that crash legacy `Game.exe` after several hours of play.
+1. **Zero GDI / DirectDraw Leaks:** Rust's ownership model eliminates the GDI device context and DirectDraw surface leaks that crash legacy `Game.exe` after several hours of play.
 2. **Instantaneous Save / Load:** Direct binary deserializers bypass wasteful string round-trips, delivering 76× faster deserialization throughput.
 3. **Low-Latency Native Subsystems:** Modern WASAPI and DirectX 12/Vulkan drivers provide GPU frame submission latencies under 0.3 ms and hardware WASAPI audio buffers under 18 ms, completely eliminating legacy DirectDraw surface blit contention and DirectSound buffer lag.
 4. **Energy Efficiency:** Native thread yields during dialogue pauses and message waits reduce CPU core consumption by up to 75%.

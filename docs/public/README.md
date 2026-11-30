@@ -15,7 +15,7 @@ EasyWolf is an independent, clean-room, memory-safe Rust runtime for **WOLF RPG 
   <div class="feature-card">
     <div class="feature-card-icon">🛡️</div>
     <div class="feature-card-title">Strict Clean-Room Architecture</div>
-    <div class="feature-card-desc">Engineered in 100% memory-safe Rust based purely on independent behavioral specifications and binary reverse engineering, containing zero proprietary or decompiled runtime code.</div>
+    <div class="feature-card-desc">Engineered in memory-safe Rust based purely on independent behavioral specifications and binary reverse engineering, containing zero proprietary or decompiled runtime code.</div>
   </div>
   <div class="feature-card">
     <div class="feature-card-icon">⚡</div>
