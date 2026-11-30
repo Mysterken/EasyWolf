@@ -35,7 +35,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use wolf_parsers::save_cipher::{
-    NativeSaveCipher, RECORD_DELIMITER, SaveCipherError, SaveHeaderRecord,
+    NativeSaveCipher, RECORD_DELIMITER, SaveCipherError, SaveHeaderRecord, V3Lz4Mode,
 };
 use wolf_parsers::text::{WolfEncoding, WolfString, decode_shift_jis, encode_shift_jis};
 use wolf_parsers::{DbRawDataRow, DbTypeDat, DbValueIndex, WolfMap};
@@ -667,9 +667,13 @@ pub struct SavedEvent {
 pub enum NativeContainer {
     /// v2.x: the LCG keystream over the payload.
     V2,
-    /// v3.x: an LZ4 block under the MT19937 keystream and the span swap
-    /// With the header bytes the writer chooses.
+    /// v3.05 to v3.303: the same keystream behind flag `0x55`.
+    V3ThreePass,
+    /// v3.311 and later: an LZ4 block under the MT19937 keystream, with the
+    /// header bytes the writer chooses.
     V3 {
+        /// Header byte 8.
+        mode: V3Lz4Mode,
         /// The salt byte of the header.
         salt: u8,
         /// The header byte at offset 11.

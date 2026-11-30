@@ -161,7 +161,7 @@ fn a_flag_0x55_mode_0_save_opens_with_the_v2_cipher() {
     // The load path reads it the same as the flag-0 file.
     assert_eq!(SaveData::from_bytes(&file, WolfEncoding::ShiftJis), v2_data);
     let native = NativeSave::parse(&file).unwrap();
-    assert_eq!(native.container, NativeContainer::V2);
+    assert_eq!(native.container, NativeContainer::V3ThreePass);
     assert_eq!(native.keys, [file[0], file[3], file[9]]);
     assert_eq!(native.header, built.header);
     assert_eq!(native.state(), built.state());
@@ -170,6 +170,7 @@ fn a_flag_0x55_mode_0_save_opens_with_the_v2_cipher() {
 #[test]
 fn a_v3311_mode_1_save_opens_without_the_span_swap() {
     let container = NativeContainer::V3 {
+        mode: V3Lz4Mode::Swapped,
         salt: 0x54,
         byte11: 7,
         byte14: 13,
@@ -192,7 +193,13 @@ fn a_v3311_mode_1_save_opens_without_the_span_swap() {
     assert!(NativeSave::parse(&file).is_err());
     file[8] = 1;
     let native = NativeSave::parse(&file).unwrap();
-    assert_eq!(native.container, container);
+    let mode_1 = NativeContainer::V3 {
+        mode: V3Lz4Mode::V3311,
+        salt: 0x54,
+        byte11: 7,
+        byte14: 13,
+    };
+    assert_eq!(native.container, mode_1);
     assert_eq!(native.keys, built.keys);
     assert_eq!(native.header, built.header);
     assert_eq!(native.state(), built.state());

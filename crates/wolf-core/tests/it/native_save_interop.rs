@@ -10,7 +10,7 @@ use wolf_core::save::{
 };
 use wolf_core::{MemorySaves, SaveData, SaveFiles, Saves};
 use wolf_parsers::WolfEncoding;
-use wolf_parsers::save_cipher::{NATIVE_HEADER_LEN, NativeSaveCipher};
+use wolf_parsers::save_cipher::{Mt19937, NATIVE_HEADER_LEN, NativeSaveCipher, V3Lz4Mode};
 
 use crate::native_writer::first_save;
 
@@ -222,6 +222,7 @@ fn a_v3_save_parses_and_rewrites() {
     assert_eq!(
         native.container,
         NativeContainer::V3 {
+            mode: V3Lz4Mode::Swapped,
             salt: file[9],
             byte11: file[11],
             byte14: file[14]
@@ -242,6 +243,7 @@ fn a_v3_save_built_in_memory_roundtrips() {
     .unwrap();
     let state: Vec<u8> = (0..=255u8).cycle().take(900).collect();
     let native = NativeSave::new(header, state, [3, 1, 4]).with_container(NativeContainer::V3 {
+        mode: V3Lz4Mode::Swapped,
         salt: 9,
         byte11: 2,
         byte14: 7,
@@ -321,4 +323,135 @@ fn a_created_save_holds_the_declared_bank_capacities() {
     let native = NativeSave::parse(&memory.file(SYSTEM_PATH).unwrap()).unwrap();
     assert_eq!(native.get_int(2_200_299), Some(0));
     assert_eq!(native.get_int(2_300_010), None);
+}
+
+// ---- each build's container (universal_native_save_system.md §3.2) ----
+
+/// The 20-byte swap of a mode-3 file, its own inverse.
+fn swap_spans(file: &mut [u8]) {
+    let first = usize::from(file[11]) % 30 + 20;
+    let second = usize::from(file[14]) % 40 + 80;
+    for i in 0..20 {
+        file.swap(first + i, second + i);
+    }
+}
+
+/// `data[20..]` of an LZ4-mode file as it was before the keystream (and, in mode 3, the swap):
+/// the two sizes and the block.
+fn unsealed_envelope(file: &[u8]) -> Vec<u8> {
+    let mut file = file.to_vec();
+    if file[8] == 3 {
+        swap_spans(&mut file);
+    }
+    let seed = u32::from(file[0]) << 16 | u32::from(file[1]) << 8 | u32::from(file[5]);
+    let seed = seed ^ (seed << 13);
+    let seed = seed ^ (seed >> 17);
+    let mut table = Mt19937::new(seed ^ (seed << 5));
+    let table: Vec<u8> = (0..128)
+        .map(|_| table.next_u32().to_le_bytes()[0])
+        .collect();
+    (20..file.len()).map(|i| file[i] ^ table[i % 128]).collect()
+}
+
+/// A payload stamped `magic`: the header record and a state long enough for both swapped spans
+/// to lie in the file.
+fn stamped_payload(magic: u16) -> Vec<u8> {
+    let mut payload = vec![0x19, 0x03, 0x00, b'A', b'B', 0];
+    payload.extend_from_slice(&magic.to_le_bytes());
+    payload.extend((0..=255u8).cycle().take(900));
+    payload
+}
+
+/// A save of `magic` in the container `(flag, mode)`, built apart from the code under test.
+fn container_file(magic: u16, (flag, mode): (u8, u8)) -> Vec<u8> {
+    let payload = stamped_payload(magic);
+    if mode == 0 {
+        let mut file = NativeSaveCipher::encrypt_v2(&payload, [0x31, 0x41, 0x59]);
+        file[6] = flag;
+        return file;
+    }
+    let mut file = NativeSaveCipher::encrypt_v3(&payload, [0x31, 0x41, 0x59], 9, 2, 7);
+    if mode != 3 {
+        swap_spans(&mut file);
+        file[8] = mode;
+    }
+    file
+}
+
+/// The flag and mode of `file`, after checking what its mode asks of the other bytes: an LZ4
+/// mode swaps spans only as mode 3 and holds the sum of the unsealed envelope at byte 3.
+fn container_of(file: &[u8], context: &str) -> (u8, u8) {
+    if file[8] != 0 {
+        let envelope = unsealed_envelope(file);
+        let sizes = u32::from_le_bytes(envelope[4..8].try_into().unwrap());
+        assert_eq!(
+            sizes as usize,
+            envelope.len() - 8,
+            "{context}: the swap does not match the mode"
+        );
+        let sum = envelope.iter().fold(0u8, |sum, &b| sum.wrapping_add(b));
+        assert_eq!(file[3], sum, "{context}: the envelope sum at byte 3");
+    }
+    (file[6], file[8])
+}
+
+#[test]
+fn a_rewritten_save_keeps_a_container_its_build_reads() {
+    // (magic, the container of the file loaded, the container written)
+    let cases = [
+        (0x7D, (0x00, 0), (0x00, 0)),
+        (0x8A, (0x55, 0), (0x55, 0)),
+        (0x8F, (0x55, 0), (0x55, 0)),
+        // Both builds that write 0x90 keep their own mode.
+        (0x90, (0x55, 1), (0x55, 1)),
+        (0x90, (0x55, 2), (0x55, 2)),
+        (0x91, (0x55, 2), (0x55, 2)),
+        (0x92, (0x55, 2), (0x55, 2)),
+        (0x99, (0x55, 2), (0x55, 2)),
+        (0x99, (0x55, 3), (0x55, 3)),
+        (0x9E, (0x55, 3), (0x55, 3)),
+        (0xA0, (0x55, 3), (0x55, 3)),
+        // What the engine wrote before: healed to the build's own.
+        (0x8F, (0x00, 0), (0x55, 0)),
+        (0x8F, (0x55, 3), (0x55, 0)),
+        (0x90, (0x55, 3), (0x55, 1)),
+        (0x91, (0x55, 3), (0x55, 2)),
+        (0x92, (0x55, 3), (0x55, 2)),
+    ];
+    for (magic, read, written) in cases {
+        let context = format!("{magic:#x} read as {read:?}");
+        let native = NativeSave::parse(&container_file(magic, read)).unwrap();
+        let rewritten = native.to_bytes();
+        assert_eq!(container_of(&rewritten, &context), written, "{context}");
+        let again = NativeSave::parse(&rewritten).unwrap();
+        assert_eq!(
+            (&again.header, again.state()),
+            (&native.header, native.state()),
+            "{context}"
+        );
+    }
+}
+
+#[test]
+fn a_new_save_takes_the_container_of_its_build() {
+    for (magic, container) in [
+        (0x7D, (0x00, 0)),
+        (0x8A, (0x55, 0)),
+        (0x8F, (0x55, 0)),
+        (0x90, (0x55, 1)),
+        (0x91, (0x55, 2)),
+        (0x92, (0x55, 2)),
+        (0x99, (0x55, 3)),
+        (0xA0, (0x55, 3)),
+    ] {
+        let memory = MemorySaves::new();
+        let saves = Saves::new(Rc::new(memory.clone()))
+            .with_native_magic(Some(magic))
+            .with_title("Game");
+        assert!(saves.set_int(0, SYSTEM_PATH, 2_000_005, 42), "{magic:#x}");
+        let written = memory.file(SYSTEM_PATH).unwrap();
+        let context = format!("{magic:#x}");
+        assert_eq!(container_of(&written, &context), container, "{context}");
+        assert_eq!(saves.int(0, SYSTEM_PATH, 2_000_005), 42, "{context}");
+    }
 }

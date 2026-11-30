@@ -46,8 +46,8 @@ Every native `.sav` file begins with a **20-byte container header** (`NATIVE_HEA
 | :--- | :--- | :--- | :--- |
 | `0x00` | `seed_0` | `u8` | Primary PRNG seed byte (v2.x Key 0 / v3.x Key 0). |
 | `0x01` | `seed_1_v3` | `u8` | Secondary seed byte for MT19937 keystream in v3.x (`keys[1]`). |
-| `0x02` | `checksum_v2` | `u8` | **v2.x:** Plaintext payload byte sum modulo 256. (Unread in v3.x). |
-| `0x03` | `seed_1_v2` | `u8` | Secondary seed byte for second LCG pass in v2.x (`keys[1]`). |
+| `0x02` | `checksum_v2` | `u8` | **Mode `0`:** Plaintext payload byte sum modulo 256. (Unread in modes `1`–`3`). |
+| `0x03` | `seed_1_v2` | `u8` | **Mode `0`:** Secondary seed byte for the second LCG pass (`keys[1]`). **Modes `1`–`3`:** Byte sum of the unmasked data from `0x14` on. |
 | `0x04` | `chk_hi_v3` | `u8` | **v3.x:** High byte of 16-bit big-endian payload checksum (`header[4] << 8 \| header[7]`). |
 | `0x05` | `seed_2_v3` | `u8` | Tertiary seed byte for MT19937 keystream in v3.x (`keys[2]`). |
 | `0x06` | `flag` | `u8` | Format generation: `0x55` indicates a v3.x container; `0x00` indicates v2.x. |
@@ -179,4 +179,16 @@ A map load follows the map's "BGS Number" setting: `-2` leaves the sounds playin
 
 Command 222 on a save file that does not exist yet (typically a brand-new `Save/System.sav`) starts from a fresh save, as `Game.exe` does. When the game's build is one whose layout is decoded (version magic `0x7B`, `0x7D`, `0x80`, `0x9B`, `0x9E`, `0x9F` or `0xA0`), that fresh save is a native save of that build: its header record carries the game's title and the build's own magic, its container is the one the build reads (v2 for the `0x7B`/`0x7D`/`0x80` builds, LZ4 v3 for the later ones) with fresh keys and swap bytes, and its variable banks are sized from the game's declared bank capacities when it gave any. A variable the save does not hold yet is not an error: a global string beyond the table grows it, as a full save does up to the last string set. For any other build the engine writes its own snapshot, which `Game.exe` cannot read.
 
-**Known limitation (builds v3.05–v3.396, magic `0x8A`–`0x92`):** the engine reads their saves, but whatever it writes for them uses another container: mode `0x03` where the build wrote `0x01` or `0x02`, or a cleared `0x55` flag where it wrote mode `0x00`. Those `Game.exe` builds cannot be relied on to read such a file; `v3.346`, for example, refuses it as made by a newer version. Keep a copy of a save made in the original game before saving over it. This follows from observing the original games the binaries; no rewritten save was loaded in them.
+**The container follows the build.** A save the engine writes, whether new or over a loaded one, takes the container the build of its version magic reads. A loaded save keeps its mode when that build reads it, and otherwise (including a file an earlier engine version wrote in the wrong mode) gets the build's own:
+
+| Version magic | Builds | Written as | A loaded save keeps |
+|---|---|---|---|
+| `0x7B`–`0x80` | v2.x | flag `0`, three-pass | its container |
+| `0x8A`–`0x8F` | v3.05–v3.303 | flag `0x55`, mode `0` (three-pass) | mode `0` |
+| `0x90` | v3.311, v3.331 | mode `1`, which both load | mode `1` or `2` |
+| `0x91`, `0x92` | v3.346–v3.396 | mode `2` | mode `1` or `2` |
+| `0x99`–`0xA0` | v3.5 and later | mode `3` | mode `1`, `2` or `3` |
+
+The LZ4 modes (`1`–`3`) also store, at header byte `0x03`, the byte sum of the sizes and LZ4 block before masking, which `Game.exe` checks in mode `1`. Containers of mode `0xFF` are not supported. The rules come from observing the original games the binaries; no save the engine rewrote has been loaded in the original games.
+
+**Known limitation (games running a v3.05–v3.396 `Game.exe`):** the engine takes a game's version magic from `Game.dat`, not from its executable, and for the data these releases ship it picks `0x9E`. So the rows above for `0x8A`–`0x92` apply only when the engine rewrites a save the original game made, as command 222 does with an existing file. A full save from the game's save screen is still written as a `0x9E` save in mode `3`, even over a loaded original one, and so is a new `System.sav`. Those builds cannot be relied on to load it; `v3.346` refuses it as made by a newer version. Keep copies of saves made in the original game.

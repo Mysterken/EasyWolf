@@ -53,13 +53,15 @@ impl StateLayout {
         }
     }
 
-    /// The container a save of this build is written in: the v2 game (a WOLF 2
-    /// build) reads only the 10-byte-header container, with no compression;
-    /// every later build reads the LZ4 container.
+    /// The container a fresh save of this layout starts in: the v2 game (a
+    /// WOLF 2 build) reads only the 10-byte-header container, with no
+    /// compression; a later build's is the LZ4 one of v3.5, which the save's
+    /// own magic then turns into that build's ([`NativeContainer::for_magic`]).
     pub fn default_container(self) -> NativeContainer {
         match self {
             Self::Version200 => NativeContainer::V2,
             Self::Version300Utf8 | Self::Version224 | Self::Version300 => NativeContainer::V3 {
+                mode: V3Lz4Mode::Swapped,
                 salt: 0,
                 byte11: 0,
                 byte14: 0,
