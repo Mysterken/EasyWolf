@@ -278,9 +278,8 @@ impl<'a> StateReader<'a> {
     pub(crate) fn finish(&mut self, head: StreamHead) -> Result<NativeStream, StateError> {
         let raw_251_bc = self.raw("+0x251 +0xbc", 2)?;
         let raw_128 = self.capture("+0x128 vector", false, Self::skip_vec32)?;
-        // The `0x7D` party has no pair lists, and its stream no record list.
-        let v200 = self.layout == StateLayout::Version200;
-        let raw_188_194 = if v200 {
+        // The `0x7D` party has no pair lists.
+        let raw_188_194 = if self.layout == StateLayout::Version200 {
             self.raw("+0x188 +0x194 pairs", 0)?
         } else {
             self.capture("+0x188 +0x194 pairs", false, |r| r.skip_records(8))?
@@ -291,7 +290,13 @@ impl<'a> StateReader<'a> {
             pictures.push(self.picture()?);
         }
         let mut list = Vec::new();
-        for _ in 0..if v200 { 0 } else { self.count()? } {
+        // The `0x7D` magics are all below the record list's gate.
+        let records = if self.gates().record_list() {
+            self.count()?
+        } else {
+            0
+        };
+        for _ in 0..records {
             list.push(ListEntry {
                 name: self.text32()?,
                 words: self.words()?,
