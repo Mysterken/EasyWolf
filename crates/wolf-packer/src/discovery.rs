@@ -260,7 +260,8 @@ impl Game {
     /// release and its bytes. A release has the engine's executable where the game's was, and
     /// the game's saves are numbered by the version of the game's. It is read from
     /// `Game.exe`, else `GamePro.exe`; a record beside the archives is used instead. `None`
-    /// when neither names a v3 build, or the `Data` folder holds a record already.
+    /// when neither names a v3 build or one before v2.20 (whose system variables read
+    /// differently), or the `Data` folder holds a record already.
     ///
     /// # Errors
     /// I/O errors reading the record or an executable.
@@ -285,8 +286,10 @@ impl Game {
             let Some(exe) = child(&self.root, name).filter(|exe| exe.is_file()) else {
                 continue;
             };
-            // The engine's own executable, in a release packed again, is no v3 build.
-            if let Some(version) = read_exe_version(&read(&exe)?).filter(|v| v.major == 3) {
+            // The engine's own executable, in a release packed again, is no game build.
+            if let Some(version) =
+                read_exe_version(&read(&exe)?).filter(|v| v.is_known_game_build())
+            {
                 return Ok(Some((path, version.to_record().into_bytes())));
             }
         }
@@ -606,5 +609,35 @@ mod tests {
         fs::write(root.join(&at_top), b"3.303\n").unwrap();
         assert_eq!(record(&root), Some((at_top, b"3.303\n".to_vec())));
         assert!(Game::discover(&root).unwrap().doc_files().is_empty());
+    }
+
+    /// The v2.02a and v2.10 `Game.exe` (file version `1.0`) are recorded too; a v2.20+ v2
+    /// executable and the engine's own (0.x) are not.
+    #[test]
+    fn a_release_records_a_pre_v220_executable_but_no_other_v2_or_engine_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("old");
+        make_game(&root, false);
+        let record = || Game::discover(&root).unwrap().version_record().unwrap();
+        for (major, minor) in [(2, 24), (0, 1)] {
+            fs::write(
+                root.join("Game.exe"),
+                wolf_parsers::pe_version::fixture::synthetic_version_pe(major, minor),
+            )
+            .unwrap();
+            assert_eq!(record(), None, "{major}.{minor}");
+        }
+        fs::write(
+            root.join("Game.exe"),
+            wolf_parsers::pe_version::fixture::synthetic_version_pe(1, 0),
+        )
+        .unwrap();
+        assert_eq!(
+            record(),
+            Some((
+                "Data/easywolf-exe-version.txt".to_owned(),
+                b"1.0\n".to_vec()
+            ))
+        );
     }
 }
