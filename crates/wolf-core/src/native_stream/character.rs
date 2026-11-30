@@ -279,7 +279,9 @@ impl MapRecord {
         w.i32(self.camera.1);
         w.u32(self.size.0);
         w.u32(self.size.1);
-        w.u32(self.size.2);
+        if w.holds(Gates::map_layers) {
+            w.u32(self.size.2);
+        }
         if self.tiles_from_map_file {
             w.i32(-1);
         } else {
@@ -357,7 +359,11 @@ impl<'a> StateReader<'a> {
         let size = (
             self.non_negative()?,
             self.non_negative()?,
-            self.non_negative()?,
+            if self.gates().map_layers() {
+                self.non_negative()?
+            } else {
+                GATED_MAP_LAYERS
+            },
         );
         let tile_count = [size.0, size.1, size.2]
             .into_iter()

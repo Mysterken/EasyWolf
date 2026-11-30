@@ -504,7 +504,8 @@ type V305Fields = (
 );
 
 /// What the v3.05 to v3.651 builds write of the `0x9E` layout, by version magic (STATUS
-/// handoff, `save_format.md` §9): whether the header maps and the keyed table are written, the
+/// handoff, `save_format.md` §9): whether the header maps (and with them, from the same `0x93`,
+/// the map record's layer count word) and the keyed table are written, the
 /// lengths of a character's runs, whether the string
 /// sets and the string pairs (with the vector) are written, and the run's
 /// length.
@@ -578,7 +579,12 @@ fn a_v305_to_v3651_stream_leaves_out_the_fields_of_the_later_builds() {
         let per_character = (34 - a8) + (21 - w144) + (4 - w78) + (4 - w11c) + 33;
         let mut dropped = characters * per_character + (12 - global);
         if !maps {
-            dropped += 8;
+            // The two header-map counts and the map record's layer count.
+            dropped += 8 + 4;
+            assert_eq!(
+                stream.map.size.2, 3,
+                "{magic:#x}: three layers without the word"
+            );
         }
         if !keyed {
             dropped += 4;
@@ -590,6 +596,36 @@ fn a_v305_to_v3651_stream_leaves_out_the_fields_of_the_later_builds() {
             dropped += full_run("string pairs") + full_run("+0xda0 vector");
         }
         assert_eq!(bytes.len(), full_len - dropped, "{magic:#x}");
+    }
+}
+
+#[test]
+fn a_map_record_holds_its_layer_count_from_0x93_and_three_layers_before() {
+    use crate::native_stream::NativeStream;
+    // Game.exe's reader presets three layers and reads the count word only past 0x92: a
+    // v3.346 save (0x91) goes from the height straight to the tiles.
+    let mut stream =
+        NativeStream::fresh(StateLayout::Version224, WolfEncoding::ShiftJis, None).unwrap();
+    stream.map.id = 7;
+    stream.map.size = (2, 1, 3);
+    stream.map.tiles = vec![11, 12, 21, 22, 31, 32];
+    stream.map.tiles_from_map_file = false;
+    let words = |bytes: &[u8], from: usize, n: usize| -> Vec<i32> {
+        bytes[from..from + 4 * n]
+            .chunks(4)
+            .map(|w| i32::from_le_bytes(w.try_into().unwrap()))
+            .collect()
+    };
+    for (magic, map_at, head) in [
+        (0x91, 0, vec![7, 0, 0, 2, 1, 11]),
+        (0x93, 8, vec![7, 0, 0, 2, 1, 3, 11]),
+    ] {
+        let bytes = stream.clone().with_version_magic(magic).write();
+        assert_eq!(words(&bytes, map_at, head.len()), head, "{magic:#x}");
+        let reread = NativeStream::parse_magic(&bytes, StateLayout::Version224, magic).unwrap();
+        assert_eq!(reread.map.size, (2, 1, 3), "{magic:#x}");
+        assert_eq!(reread.map.tiles, stream.map.tiles, "{magic:#x}");
+        assert_eq!(reread.write(), bytes, "{magic:#x}");
     }
 }
 
