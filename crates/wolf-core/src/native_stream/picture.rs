@@ -37,6 +37,9 @@ impl CdbType {
 /// relative order the pictures were shown in.
 pub(super) const SHOW_ORDER_WORD: usize = 17;
 
+/// The bytes of a picture's run in every v3 build: six words (…), then 18 (…).
+const EFFECTS_240_LEN: usize = 4 * 24;
+
 impl Picture {
     /// Whether the screen mask clips the picture: the word, the first of its run.
     /// The `0x7D` record keeps none.
@@ -221,13 +224,17 @@ impl Picture {
     }
 
     /// Sets [`Self::rgb_color`]: both the start and the target half of the stored pair are
-    /// written, as an idle picture holds them. Nothing changes when the run is absent.
+    /// written, as an idle picture holds them. Nothing changes when the run is absent. A
+    /// stored word that already stands for its channel's percent stays: several words share
+    /// one percent (`25` and `26` both read as 110), and Game.exe's may not be the one
+    /// the writer picks for it.
     pub fn set_rgb_color(&mut self, color: [i32; 3]) {
         if let Some(words) = self.color_words_mut() {
-            let stored = color.map(percent_to_stored);
             let (chunks, _) = words.as_chunks_mut::<4>();
-            for (slot, value) in chunks.iter_mut().zip(stored.into_iter().cycle()) {
-                slot.copy_from_slice(&value.to_le_bytes());
+            for (slot, percent) in chunks.iter_mut().zip(color.into_iter().cycle()) {
+                if stored_to_percent(i32::from_le_bytes(*slot)) != percent {
+                    slot.copy_from_slice(&percent_to_stored(percent).to_le_bytes());
+                }
             }
         }
     }
@@ -310,22 +317,40 @@ impl Picture {
         } else {
             w.text16(&self.text);
         }
-        w.words(&self.position);
+        let place = w.holds(Gates::picture_start_place);
+        let look = w.holds(Gates::picture_start_look);
+        let (position, position_start) = self.position.split_at(2);
+        w.words(position);
+        if place {
+            w.words(position_start);
+        }
         w.i32(self.window_size.0);
         w.i32(self.window_size.1);
         w.i32(self.pattern);
         w.i32(self.opacity);
-        w.i32(self.opacity_start);
+        if look {
+            w.i32(self.opacity_start);
+        }
         w.i32(self.word_1f8);
         w.i32(self.frames_remaining);
         w.i32(self.duration);
-        w.words(&self.zoom);
+        let (zoom, zoom_start) = self.zoom.split_at(2);
+        w.words(zoom);
+        if look {
+            w.words(zoom_start);
+        }
         w.i32(self.angle);
-        w.i32(self.angle_start);
-        w.raw_len(&self.raw_240_effects, Gates::effects_240_len);
+        if look {
+            w.i32(self.angle_start);
+        }
+        w.raw_len(&self.raw_240_effects, |_| EFFECTS_240_LEN);
         w.raw(&self.raw_2fe_2ff);
         w.u8(self.transform);
-        w.words(&self.corners);
+        let (corners, corners_start) = self.corners.split_at(8);
+        w.words(corners);
+        if place {
+            w.words(corners_start);
+        }
         w.raw(&self.raw_effects_50);
         w.raw(&self.raw_4e0);
         w.raw(&self.raw_52c_548);
@@ -418,27 +443,37 @@ impl<'a> StateReader<'a> {
         } else {
             self.text16()?
         };
-        let position = self.words()?;
-        let [
-            window_w,
-            window_h,
-            pattern,
-            opacity,
-            opacity_start,
-            word_1f8,
-            frames_remaining,
-            duration,
-        ] = self.words()?;
-        let zoom = self.words()?;
-        let [angle, angle_start] = self.words()?;
+        // A field a build does not keep yet reads as its target (`picture_start_place`,
+        // `picture_start_look`).
         let gates = self.gates();
+        let place = gates.picture_start_place();
+        let look = gates.picture_start_look();
+        let [x, y] = self.words()?;
+        let [start_x, start_y] = if place { self.words()? } else { [x, y] };
+        let [window_w, window_h, pattern, opacity] = self.words()?;
+        let opacity_start = if look { self.i32()? } else { opacity };
+        let [word_1f8, frames_remaining, duration] = self.words()?;
+        let [zoom_w, zoom_h] = self.words()?;
+        let [start_w, start_h] = if look {
+            self.words()?
+        } else {
+            [zoom_w, zoom_h]
+        };
+        let angle = self.i32()?;
+        let angle_start = if look { self.i32()? } else { angle };
         let raw_240_effects = self.raw(
             "+0x240 … +0x254, colors, command 290 state",
-            gates.effects_240_len(),
+            EFFECTS_240_LEN,
         )?;
         let raw_2fe_2ff = self.raw("+0x2fe +0x2ff", 2)?;
         let transform = self.u8()?;
-        let corners = self.words()?;
+        let target: [i32; 8] = self.words()?;
+        let start: [i32; 8] = if place { self.words()? } else { target };
+        let mut corners = [0; 16];
+        corners[..8].copy_from_slice(&target);
+        corners[8..].copy_from_slice(&start);
+        let position = [x, y, start_x, start_y];
+        let zoom = [zoom_w, zoom_h, start_w, start_h];
         let raw_effects_50 = self.raw("+0x3f8 … +0x4d4 effect and shape words", 4 * 50)?;
         let raw_4e0 = self.capture("+0x4e0 vector of vectors", false, |r| {
             for _ in 0..r.count()? {

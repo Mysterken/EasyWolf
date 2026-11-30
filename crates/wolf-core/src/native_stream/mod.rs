@@ -297,9 +297,15 @@ impl Gates {
         self.layout == StateLayout::Version300 && self.magic >= 0xA0
     }
 
-    /// The bytes of a picture's run: 16 words before `0x9A`, 24 from it.
-    pub(crate) fn effects_240_len(self) -> usize {
-        if self.magic >= 0x9A { 4 * 24 } else { 4 * 16 }
+    /// A picture's start position and the start half of its corners: from `0x9A`. A build before keeps none; a load takes start =
+    /// target.
+    pub(crate) fn picture_start_place(self) -> bool {
+        self.magic >= 0x9A
+    }
+
+    /// A picture's start opacity, start zoom and start angle: from `0x9B`. A build before keeps none; a load takes start = target.
+    pub(crate) fn picture_start_look(self) -> bool {
+        self.magic >= 0x9B
     }
 
     /// A picture's trailing flag, from `0x9D` outside the `0x9B` layout.
