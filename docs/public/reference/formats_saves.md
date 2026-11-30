@@ -22,7 +22,7 @@ graph TD
         S[".sav File on Disk"] --> H["20-Byte Header (NATIVE_HEADER_LEN = 20)"]
         H --> C{"Generation Flag<br/>(header[6])"}
         C -->|0x00: v2.x| V2["MSVCRT LCG (3-Pass Stream)<br/>Strides 1, 2, 5 · Seeds header[0, 3, 9]"]
-        C -->|0x55: v3.x| V3["Permutation Block Swap (20B spans)<br/>+ MT19937 XOR Mask + LZ4 Decompress"]
+        C -->|0x55: v3.x| V3["Block Swap (20B spans, mode 0x03 only)<br/>+ MT19937 XOR Mask + LZ4 Decompress"]
         V2 --> CHK2{"Checksum Modulo 256<br/>sum(payload) == header[2]"}
         V3 --> CHK3{"16-Bit Modulo Checksum<br/>Mode 0..2 Salt == header[4, 7]"}
     end
@@ -52,7 +52,7 @@ Every native `.sav` file begins with a **20-byte container header** (`NATIVE_HEA
 | `0x05` | `seed_2_v3` | `u8` | Tertiary seed byte for MT19937 keystream in v3.x (`keys[2]`). |
 | `0x06` | `flag` | `u8` | Format generation: `0x55` indicates a v3.x container; `0x00` indicates v2.x. |
 | `0x07` | `chk_lo_v3` | `u8` | **v3.x:** Low byte of 16-bit big-endian payload checksum. |
-| `0x08` | `mode` | `u8` | `0x03` indicates LZ4-compressed payload in v3.x containers (`0x00` in v2.x). |
+| `0x08` | `mode` | `u8` | Container mode, set by the build: `0x00` three-pass (v2.x, and v3.05–v3.303 with flag `0x55`); `0x01` (v3.311) and `0x02` (v3.331–v3.396) LZ4 without the block swap; `0x03` (v3.5 and later) LZ4 with it. |
 | `0x09` | `seed_2_v2` / `salt` | `u8` | **v2.x:** Third LCG pass seed byte (`keys[2]`). **v3.x:** Checksum Salt (`salt: u8`). |
 | `0x0B` | `swap_1` | `u8` | **v3.x:** First permutation swap absolute file offset: `(header[11] % 30) + 20`. |
 | `0x0E` | `swap_2` | `u8` | **v3.x:** Second permutation swap absolute file offset: `(header[14] % 40) + 80`. |
@@ -85,7 +85,7 @@ Every native `.sav` file begins with a **20-byte container header** (`NATIVE_HEA
 
 - **WOLF v3.x Containers:**
   - **Decode Order:**
-    1. **Block Span Swap:** Swaps two 20-byte blocks (`V3_SWAP_LEN = 20`) at file offsets `first = (header[11] % 30) + 20` and `second = (header[14] % 40) + 80`.
+    1. **Block Span Swap** (mode `0x03` only)**:** Swaps two 20-byte blocks (`V3_SWAP_LEN = 20`) at file offsets `first = (header[11] % 30) + 20` and `second = (header[14] % 40) + 80`.
     2. **XOR Keystream Mask:** Body bytes from file offset 20 onwards are XORed with a 128-byte table: `byte ^= table[file_offset % 128]`.
        - Seed derivation: `seed = (header[0] << 16) | (header[1] << 8) | header[5]`.
        - 32-bit XorShift scrambling: `seed = seed ^ (seed << 13); seed = seed ^ (seed >> 17); seed = seed ^ (seed << 5);`.
@@ -178,3 +178,5 @@ A map load follows the map's "BGS Number" setting: `-2` leaves the sounds playin
 ### Creating a save from scratch
 
 Command 222 on a save file that does not exist yet (typically a brand-new `Save/System.sav`) starts from a fresh save, as `Game.exe` does. When the game's build is one whose layout is decoded (version magic `0x7B`, `0x7D`, `0x80`, `0x9B`, `0x9E`, `0x9F` or `0xA0`), that fresh save is a native save of that build: its header record carries the game's title and the build's own magic, its container is the one the build reads (v2 for the `0x7B`/`0x7D`/`0x80` builds, LZ4 v3 for the later ones) with fresh keys and swap bytes, and its variable banks are sized from the game's declared bank capacities when it gave any. A variable the save does not hold yet is not an error: a global string beyond the table grows it, as a full save does up to the last string set. For any other build the engine writes its own snapshot, which `Game.exe` cannot read.
+
+**Known limitation (builds v3.05–v3.396, magic `0x8A`–`0x92`):** the engine reads their saves, but whatever it writes for them uses another container: mode `0x03` where the build wrote `0x01` or `0x02`, or a cleared `0x55` flag where it wrote mode `0x00`. Those `Game.exe` builds cannot be relied on to read such a file; `v3.346`, for example, refuses it as made by a newer version. Keep a copy of a save made in the original game before saving over it. This follows from observing the original games the binaries; no rewritten save was loaded in them.
