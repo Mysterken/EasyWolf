@@ -1171,3 +1171,51 @@ fn settings_byte_18_selects_the_bilinear_picture_draw_mode() {
     assert!(!SystemInfo::from_game_dat(&game).picture_bilinear);
     assert!(!SystemInfo::default().picture_bilinear);
 }
+
+/// The v2.02a and v2.10 `Game.exe` (file version `1.0`) read system variables 113 and up, and 51,
+/// 69, 70, 75, 76 and 83, as -1; with the v2.24 executable, or none known, the screen and tile
+/// sizes read as usual. Their data reads as 2.29 either way (`compat_profile_and_era_tests.md`
+/// §6, confirmed on v2.02a, v2.10, v2.20, v2.24).
+#[test]
+fn a_pre_v220_executable_reads_its_missing_system_variables_as_minus_one() {
+    use wolf_parsers::ExeVersion;
+    let read = |executable: Option<ExeVersion>, n: u32| {
+        let info = SystemInfo {
+            compat: CompatProfile::from_adjusted_version(229, 0xC2).with_executable(executable),
+            ..SystemInfo::default()
+        };
+        let mut vars = VariableStore::default();
+        info.apply(&mut vars);
+        vars.get_int(SCOPE, 9_000_000 + i32::try_from(n).unwrap())
+    };
+    let old = Some(ExeVersion::PRE_V220_GAME);
+    let v224 = Some(ExeVersion {
+        major: 2,
+        minor: 24,
+    });
+    for latest in [None, v224] {
+        assert_eq!(
+            read(latest, SYSTEM_SCREEN_WIDTH),
+            SystemInfo::default().screen_width
+        );
+        assert_eq!(
+            read(latest, SYSTEM_SCREEN_HEIGHT),
+            SystemInfo::default().screen_height
+        );
+        assert_eq!(
+            read(latest, SYSTEM_TILE_SIZE),
+            SystemInfo::default().tile_size
+        );
+    }
+    for n in [
+        51, 69, 70, 75, 76, 83, 113, 114, 115, 116, 117, 118, 119, 200,
+    ] {
+        assert_eq!(read(old, n), -1, "variable {n}");
+    }
+    // The cases the old getter lists still answer.
+    assert_eq!(read(old, 112), read(None, 112));
+    assert_eq!(
+        read(old, SYSTEM_TILE_SIZE_MODE),
+        read(None, SYSTEM_TILE_SIZE_MODE)
+    );
+}

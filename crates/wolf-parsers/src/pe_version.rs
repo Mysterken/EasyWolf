@@ -31,6 +31,24 @@ pub struct ExeVersion {
 }
 
 impl ExeVersion {
+    /// The file version of the v2.02a and v2.10 `Game.exe`; the later builds name their own
+    /// (`2.20`, `2.24`, … `3.736`).
+    pub const PRE_V220_GAME: Self = Self { major: 1, minor: 0 };
+
+    /// Whether this is the version of a WOLF RPG Editor `Game.exe` the engine tells apart: a v3
+    /// build, or one before v2.20 ([`Self::PRE_V220_GAME`]). The engine's own executable, beside
+    /// a packaged game, is neither.
+    #[must_use]
+    pub const fn is_known_game_build(self) -> bool {
+        self.major == 3 || self.is_pre_v220_game()
+    }
+
+    /// Whether this is [`Self::PRE_V220_GAME`].
+    #[must_use]
+    pub const fn is_pre_v220_game(self) -> bool {
+        self.major == Self::PRE_V220_GAME.major && self.minor == Self::PRE_V220_GAME.minor
+    }
+
     /// The text of an [`EXE_VERSION_RECORD`] file.
     #[must_use]
     pub fn to_record(self) -> String {
@@ -143,6 +161,22 @@ mod tests {
     use super::fixture::synthetic_version_pe;
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn tells_the_game_builds_from_other_executables() {
+        let version = |major, minor| ExeVersion { major, minor };
+        assert!(version(1, 0).is_pre_v220_game());
+        assert!(version(1, 0).is_known_game_build());
+        assert!(version(3, 202).is_known_game_build());
+        assert!(!version(3, 202).is_pre_v220_game());
+        // v2.20 and later v2 builds, and the engine's own executable (0.x).
+        for (major, minor) in [(2, 24), (0, 2), (1, 1)] {
+            assert!(
+                !version(major, minor).is_known_game_build(),
+                "{major}.{minor}"
+            );
+        }
+    }
 
     #[test]
     fn reads_the_file_version_of_a_synthetic_pe() {

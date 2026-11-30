@@ -80,12 +80,17 @@ const SAVE_MAGICS: &[(&str, u16)] = &[
     ("v3.736_ja", 0xA0),
 ];
 
+/// The editor releases whose `Game.exe` (file version `1.0`) reads system variables 113 and up
+/// as -1; every other era must not (`CompatProfile::pre_v220_system_variables`).
+const PRE_V220_EXECUTABLES: &[&str] = &["v2.02a_ja", "v2.10_ja"];
+
 /// What one era measured.
 struct Row {
     footer_byte: Option<u8>,
     adjusted_version: i32,
     magic: Option<u16>,
     exe_magic: Option<u16>,
+    pre_v220_system_variables: bool,
     tile_size: i32,
     legacy_choice: bool,
     sysvar_37: i32,
@@ -118,6 +123,7 @@ fn check(data_dir: &Path) -> Row {
         problems.push(format!("refused: {refusal:?}"));
     }
     let info = &loaded.system_info;
+    let pre_v220_system_variables = info.compat.pre_v220_system_variables;
     let (adjusted_version, magic, exe_magic, tile_size, legacy_choice) = (
         info.adjusted_version,
         info.native_save_magic,
@@ -162,6 +168,7 @@ fn check(data_dir: &Path) -> Row {
         adjusted_version,
         magic,
         exe_magic,
+        pre_v220_system_variables,
         tile_size,
         legacy_choice,
         sysvar_37,
@@ -345,6 +352,12 @@ fn main() -> ExitCode {
                 {
                     row.problems.push(format!(
                         "its Game.exe should write saves of magic {expected:#06X}"
+                    ));
+                }
+                if row.pre_v220_system_variables != PRE_V220_EXECUTABLES.contains(&name) {
+                    row.problems.push(format!(
+                        "the pre-2.20 system variable gate is {}",
+                        row.pre_v220_system_variables
                     ));
                 }
                 let magic_text = |magic: Option<u16>| {

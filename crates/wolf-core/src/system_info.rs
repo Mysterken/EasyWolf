@@ -1091,6 +1091,7 @@ impl SystemInfo {
             vars.system.insert(n, code);
         }
         vars.system.insert(SYSTEM_WINDOW_SCALING, 0);
+        vars.pre_v220_system_variables = self.compat.pre_v220_system_variables;
     }
 
     /// The values Game.exe starts the window system variables with: its

@@ -133,10 +133,12 @@ pub(super) fn read_ignoring_case(dir: &Path, relative: &str) -> Option<Vec<u8>> 
 pub(crate) const GAME_EXECUTABLES: [&str; 2] = ["Game.exe", "GamePro.exe"];
 
 /// The version of the executable `bytes`, if it names a v3 build, which is what decides the
-/// number a game's saves carry. The executable beside a packaged game is the engine's own,
-/// and names none.
+/// number a game's saves carry, or a build before v2.20 (`1.0`), whose system variables read
+/// differently ([`wolf_core::compat::CompatProfile::with_executable`]). The executable beside a
+/// packaged game is the engine's own, and names none.
 pub(crate) fn game_exe_version(bytes: &[u8]) -> Option<ExeVersion> {
-    read_exe_version(bytes).filter(|&version| executable_save_magic(version).is_some())
+    read_exe_version(bytes)
+        .filter(|&version| executable_save_magic(version).is_some() || version.is_pre_v220_game())
 }
 
 /// The sidecar an import stores an icon taken from an executable in: the

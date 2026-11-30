@@ -326,10 +326,12 @@ impl AssetLoader {
         let mut system_info = with_target_windows(parsed_info, &title);
         // Game.dat does not tell which build saves the game: the version of its executable
         // does, as whoever opened the files recorded it.
-        system_info.executable_save_magic = data
+        let executable = data
             .and_then(|data| data.read(EXE_VERSION_RECORD))
-            .and_then(|record| ExeVersion::from_record(&record))
-            .and_then(executable_save_magic);
+            .and_then(|record| ExeVersion::from_record(&record));
+        system_info.executable_save_magic = executable.and_then(executable_save_magic);
+        // The few gates `Game.dat` cannot decide: the v2.02a and v2.10 data reads as 2.29.
+        system_info.compat = system_info.compat.with_executable(executable);
         // The tile size is Game.dat's settings byte 0: 16 in the
         // Sample Game, 32 in the v2 game.
         // A game without Game.dat keeps the synthetic game's 16.

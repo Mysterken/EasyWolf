@@ -100,6 +100,31 @@ fn a_game_folder_gives_the_version_of_its_game_exe_else_its_gamepro_exe() {
     assert_eq!(magic_in(&data), Some(0x90));
 }
 
+/// The v2.02a and v2.10 `Game.exe` name the file version `1.0`: it sets no save magic (their
+/// saves follow `Game.dat`) but turns on their system variable gate, and a copy records it.
+#[test]
+fn a_pre_v220_game_exe_is_recorded_and_sets_its_system_variable_gate() {
+    let gate = |data: &Path| {
+        AssetLoader::load_from(Some(open_dir_files(data)))
+            .system_info
+            .compat
+            .pre_v220_system_variables
+    };
+    let temp = TempDir::new();
+    temp.write("Game/Data/BasicData/Other.dat", b"x");
+    let data = temp.0.join("Game/Data");
+    assert!(!gate(&data), "no executable");
+    temp.write("Game/Game.exe", &synthetic_version_pe(2, 24));
+    assert!(!gate(&data), "a v2.24 executable");
+    temp.write("Game/Game.exe", &synthetic_version_pe(1, 0));
+    assert!(gate(&data));
+    assert_eq!(magic_in(&data), None);
+    assert_eq!(
+        open_dir_files(&data).read(EXE_VERSION_RECORD).as_deref(),
+        Some(&b"1.0\n"[..])
+    );
+}
+
 #[test]
 fn a_game_packed_in_archives_gives_the_version_of_the_game_exe_beside_them() {
     let temp = TempDir::new();

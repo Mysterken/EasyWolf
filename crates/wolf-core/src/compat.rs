@@ -6,6 +6,10 @@
 //! adjusted version and footer byte ([`CompatProfile::from_adjusted_version`], called by
 //! [`crate::SystemInfo::from_game_dat`]) and read by the subsystems that carry the quirk. No other
 //! module compares a raw adjusted version against a threshold, so every gate lives in this file.
+//! The few gates the data cannot decide come from the game's executable
+//! ([`CompatProfile::with_executable`]).
+
+use wolf_parsers::ExeVersion;
 
 use crate::system_info::{
     CHOICE_KEY_INPUT_VERSION, CHOICE_MARGIN_VERSION, ERASE_HALTS_ROUTE_VERSION,
@@ -164,6 +168,20 @@ pub struct CompatProfile {
     /// The highest command 124 picture field answered: 20 below 2.26, 22 below 3.00, 24 below
     /// 3.50, then 35. A field past it (and not past 35) reads -1.
     pub picture_info_max_field: i32,
+    /// The game's executable is a build before v2.20 (file version `1.0`: v2.02a, v2.10,
+    /// [`ExeVersion::PRE_V220_GAME`]), whose system variable getter answers fewer variables: the
+    /// ones [`pre_v220_system_variable_reads_minus_one`] names read -1. The data of these
+    /// builds reads as 2.29 and cannot tell them apart; only the executable can, so the gate
+    /// is off when it is unknown ([`Self::with_executable`]).
+    pub pre_v220_system_variables: bool,
+}
+
+/// Whether system variable `n` reads -1 in a `Game.exe` before v2.20: its getter's `switch` ends
+/// at 112 (v2.10) and lists no case for 51, 69, 70, 75, 76 and 83, which fall to its default.
+/// v2.02a's ends at 111 and also misses 50, which the executable's version cannot tell from
+/// v2.10's (`compat_profile_and_era_tests.md` §6).
+pub const fn pre_v220_system_variable_reads_minus_one(n: u32) -> bool {
+    n >= 113 || matches!(n, 51 | 69 | 70 | 75 | 76 | 83)
 }
 
 impl CompatProfile {
@@ -198,7 +216,18 @@ impl CompatProfile {
             negative_picture_screen_tone: adjusted_version >= NEGATIVE_PICTURE_SCREEN_TONE_VERSION,
             extended_autotile_slots: adjusted_version >= EXTENDED_AUTOTILE_SLOTS_VERSION,
             picture_info_max_field: picture_info_max_field(adjusted_version),
+            pre_v220_system_variables: false,
         }
+    }
+
+    /// The profile with the gates the game's executable decides: `version` is its file version,
+    /// `None` when unknown (which changes nothing).
+    #[must_use]
+    pub const fn with_executable(mut self, version: Option<ExeVersion>) -> Self {
+        if let Some(version) = version {
+            self.pre_v220_system_variables = version.is_pre_v220_game();
+        }
+        self
     }
 
     /// "Latest" data (adjusted version [`LATEST_ADJUSTED_VERSION`], the v2.20+ footer): every gate

@@ -132,7 +132,7 @@ In v3 the magic is a constant of the executable, which `Game.dat` does not tell.
 2. else, when the version is unknown, the magic of the save being rewritten, if its layout is decoded;
 3. else the magic deduced from the length of the settings block of `Game.dat`.
 
-v2 games are not affected: their magic follows `Game.dat`.
+v2 games are not affected: their magic follows `Game.dat`. The record is still kept for the v2.02a and v2.10 executables (file version `1.0`), whose system variables read differently (`pre_v220_system_variables` in [Version compatibility](../guides/contrib_versions.md)).
 
 A copy or a package of a game does not carry the game's executable, so the version travels as a one-line text file, `easywolf-exe-version.txt` (for example `3.346`), in the `Data` folder, or beside the `.wolf` archives of a game with no `Data` folder. Importing a game writes it, the desktop, Android and web packagers add it, and a ZIP file or dropped folder serves it from memory. A record that is there already is kept, and it wins over any executable beside it: the `Game.exe` of a packaged desktop release is the engine's own. A web game streamed from a URL gets the version only from a record in its ZIP, not from a `Game.exe` there.
 

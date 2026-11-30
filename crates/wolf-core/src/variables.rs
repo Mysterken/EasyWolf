@@ -617,6 +617,10 @@ pub struct VariableStore {
     mouse_wheel: Cell<i32>,
     /// Set by [`crate::SystemInfo::apply_window_defaults`]; the host's, not saved.
     pub(crate) window_position_defaults: WindowPositionDefaults,
+    /// The event commands read the system variables of a `Game.exe` before v2.20
+    /// ([`crate::compat::CompatProfile::pre_v220_system_variables`]); set by
+    /// [`crate::SystemInfo::apply`].
+    pub(crate) pre_v220_system_variables: bool,
 }
 
 impl VariableStore {
@@ -676,6 +680,12 @@ impl VariableStore {
                 self.self_var(EventScope { event_id, ..scope }, slot)
             }
             VarRef::Normal(n) => self.globals.get(&n).copied().unwrap_or(0),
+            VarRef::System(n)
+                if self.pre_v220_system_variables
+                    && crate::compat::pre_v220_system_variable_reads_minus_one(n) =>
+            {
+                -1
+            }
             VarRef::System(SYSTEM_MOUSE_WHEEL) => self.mouse_wheel.take(),
             VarRef::System(n) => self.system_var(n),
             VarRef::Random(max) => self.roll_dynamic(max),
@@ -1368,7 +1378,7 @@ crate::savestate::codec::persist_in_place!(VariableStore {
     screen,
     camera_writes,
     mouse_wheel
-} keep { random, shadows, drawn_shadows, window_position_defaults });
+} keep { random, shadows, drawn_shadows, window_position_defaults, pre_v220_system_variables });
 
 #[cfg(test)]
 mod tests {
