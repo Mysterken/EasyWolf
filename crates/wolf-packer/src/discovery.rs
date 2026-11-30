@@ -5,6 +5,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use wolf_parsers::pe_version::{EXE_VERSION_RECORD, read_exe_version};
+
 use crate::error::{PackError, Result};
 use crate::icon::{self, IcoEntry};
 use crate::pe_rsrc;
@@ -254,6 +256,43 @@ impl Game {
         }
     }
 
+    /// The record of the game's build that has to be added to a release, as its path in the
+    /// release and its bytes. A release has the engine's executable where the game's was, and
+    /// the game's saves are numbered by the version of the game's. It is read from
+    /// `Game.exe`, else `GamePro.exe`; a record beside the archives is used instead. `None`
+    /// when neither names a v3 build, or the `Data` folder holds a record already.
+    ///
+    /// # Errors
+    /// I/O errors reading the record or an executable.
+    pub fn version_record(&self) -> Result<Option<(String, Vec<u8>)>> {
+        let read = |path: &Path| fs::read(path).map_err(|source| PackError::io(path, source));
+        let (path, own) = match &self.data_dir {
+            Some(data) => {
+                if child(data, EXE_VERSION_RECORD).is_some() {
+                    return Ok(None);
+                }
+                (format!("Data/{EXE_VERSION_RECORD}"), None)
+            }
+            None => (
+                EXE_VERSION_RECORD.to_owned(),
+                child(&self.root, EXE_VERSION_RECORD),
+            ),
+        };
+        if let Some(own) = own {
+            return Ok(Some((path, read(&own)?)));
+        }
+        for name in ["Game.exe", "GamePro.exe"] {
+            let Some(exe) = child(&self.root, name).filter(|exe| exe.is_file()) else {
+                continue;
+            };
+            // The engine's own executable, in a release packed again, is no v3 build.
+            if let Some(version) = read_exe_version(&read(&exe)?).filter(|v| v.major == 3) {
+                return Ok(Some((path, version.to_record().into_bytes())));
+            }
+        }
+        Ok(None)
+    }
+
     /// The game's icon: its own from `Game.exe`, else the generic `EASYWolf` one. It never fails;
     /// [`GameIcon::detail`] says what happened.
     #[must_use]
@@ -375,6 +414,26 @@ pub(crate) mod fixture {
             data: encode_png(&generic_icon(48)).unwrap(),
         };
         inject_icon(&minimal_pe(false), &build_ico(&[entry]).unwrap()).unwrap()
+    }
+
+    /// A game of one `Data.wolf` and an executable of build 3.396.
+    pub(crate) fn make_packed_game(root: &Path) {
+        fs::create_dir_all(root).unwrap();
+        fs::write(root.join("Data.wolf"), b"archive").unwrap();
+        fs::write(
+            root.join("GAMEPRO.EXE"),
+            wolf_parsers::pe_version::fixture::synthetic_version_pe(3, 396),
+        )
+        .unwrap();
+    }
+
+    /// Gives the game of [`make_game`] an executable of build 3.346.
+    pub(crate) fn add_versioned_exe(root: &Path) {
+        fs::write(
+            root.join("GAME.EXE"),
+            wolf_parsers::pe_version::fixture::synthetic_version_pe(3, 346),
+        )
+        .unwrap();
     }
 
     /// A game folder with the files of a typical release and some junk.
@@ -514,5 +573,38 @@ mod tests {
         let broken = Game::discover(&root).unwrap().icon();
         assert_eq!(broken.kind, IconKind::Generic);
         assert!(broken.detail.contains("not readable"), "{}", broken.detail);
+    }
+
+    #[test]
+    fn a_release_records_the_build_of_the_executable_it_leaves_behind() {
+        use super::fixture::{add_versioned_exe, make_packed_game};
+        let dir = tempfile::tempdir().unwrap();
+        let record = |root: &Path| Game::discover(root).unwrap().version_record().unwrap();
+        let in_data = "Data/easywolf-exe-version.txt".to_owned();
+        let at_top = "easywolf-exe-version.txt".to_owned();
+
+        let root = dir.path().join("loose");
+        make_game(&root, true);
+        // An executable with no version resource leaves no record.
+        assert_eq!(record(&root), None);
+        add_versioned_exe(&root);
+        assert_eq!(record(&root), Some((in_data, b"3.346\n".to_vec())));
+        // A game that has a record already keeps it: it is one of its data files.
+        fs::write(root.join("Data").join(&at_top), b"3.303\n").unwrap();
+        assert_eq!(record(&root), None);
+        let shipped = Game::discover(&root).unwrap().data_files().unwrap();
+        assert!(
+            shipped
+                .iter()
+                .any(|file| file.path == format!("Data/{at_top}"))
+        );
+
+        let root = dir.path().join("packed");
+        make_packed_game(&root);
+        assert_eq!(record(&root), Some((at_top.clone(), b"3.396\n".to_vec())));
+        // A record beside the archives goes with the release instead of the executable's, once.
+        fs::write(root.join(&at_top), b"3.303\n").unwrap();
+        assert_eq!(record(&root), Some((at_top, b"3.303\n".to_vec())));
+        assert!(Game::discover(&root).unwrap().doc_files().is_empty());
     }
 }

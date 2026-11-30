@@ -86,7 +86,8 @@ python3 tools/package_desktop.py --game path/to/MyGame [--platform windows|linux
 2. **Title Extraction & Sanitization:** Reads the title from `Game.dat` (`wolf-parsers` in `--pack`, `tools/package_apk.py:read_game_title` in the Python tool). It normalizes the title into a filesystem-safe directory name (stripping control characters, invalid symbols, and Windows reserved device names like `CON`, `PRN`, `AUX`, `NUL`), falling back to the parent folder name if unreadable.
 3. **Icon Extraction:** Automatically locates `Game.exe` in the game folder and reads its icon group (every size in `--pack`, the highest resolution in `tools/pe_icon.py`). If the game lacks a custom icon, the packager embeds the generic EasyWolf icon.
 4. **Companion Document Discovery:** Retains authentic documentation files (`.txt`, `.html`, `.htm`, `.md`) such as `Readme.txt` and manuals located beside the original `Game.exe`.
-5. **Strict Release Sanitization:** Rejects and strips development debris and ephemeral test artifacts:
+5. **Save Version Record:** A release holds the engine's executable in place of the game's, and a v3 game's saves are numbered by the version of its own. The packager reads that version from `Game.exe` (else `GamePro.exe`) and writes it to `Data/easywolf-exe-version.txt`, or beside the `.wolf` archives of a game with no `Data` folder. A record the game has already is kept. See [Which version magic a save gets](../reference/formats_saves.md#which-version-magic-a-save-gets).
+6. **Strict Release Sanitization:** Rejects and strips development debris and ephemeral test artifacts:
    - **System Junk:** `.DS_Store`, `Thumbs.db`, `desktop.ini`.
    - **Prohibited Root Extensions:** `.bat`, `.cmd`, `.ps1`, `.sh`, `.log`, `.csv`, `.pdb`.
    - **Runtime Logs:** Any file matching keywords like `log`, `debug`, `crash`, `error`, `output`, or `trace`.

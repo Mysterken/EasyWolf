@@ -111,6 +111,7 @@ python3 tools/package_apk.py --data path/to/MyGame/Data --soundfont path/to/soun
     <p><strong>Technical Highlights:</strong></p>
     <ul>
       <li><strong>Stable Unique Package ID:</strong> Generates <code>com.easywolf.game.&lt;slug&gt;_&lt;hash&gt;</code> (6 hex digits of SHA-256 of name) so multiple games install cleanly side by side.</li>
+      <li><strong>Save Version Record:</strong> The APK and the web <code>game.zip</code> carry the version of the game's <code>Game.exe</code> (else <code>GamePro.exe</code>) in <code>easywolf-exe-version.txt</code>, so v3 saves get the number the game's own build writes (<a href="../reference/formats_saves.md#which-version-magic-a-save-gets">details</a>).</li>
       <li><strong>Game Icon:</strong> Takes the icon of <code>Game.exe</code>. <code>--pack</code> replaces the launcher icons at the sizes the released APK has; from source, <code>tools/make_android_icon.py</code> scales crisp adaptive icons across <code>mdpi</code> through <code>xxxhdpi</code>.</li>
       <li><strong>Non-ASCII Japanese Filename Safety:</strong> Asset names keep their UTF-8 spelling. <code>--pack</code> writes the zip itself; from source, AAPT rejects non-ASCII paths, so <code>tools/package_apk.py</code> adds those files after the AAPT step.</li>
       <li><strong>Fixed Sensor Landscape:</strong> Configured with <code>android:screenOrientation="sensorLandscape"</code> and <code>singleTask</code> launch mode.</li>

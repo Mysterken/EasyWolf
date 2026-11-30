@@ -222,6 +222,7 @@ just package-desktop-macos GAME=path/to/game COMPRESS=lossless
 ```
 
 - **Metadata Extraction:** The tool extracts title metadata from `Game.dat` and the game's icon from `Game.exe` via `tools/pe_icon.py`, embedding them into the output binary.
+- **Save Version Record:** The version of the game's `Game.exe` (else `GamePro.exe`) travels with every release, so v3 saves get the number the game's own build writes ([details](../reference/formats_saves.md#which-version-magic-a-save-gets)).
 - **Embedded SoundFont:** `wolf-desktop` statically embeds default SoundFont synthesis data, so no external soundbank files are required.
 
 ### Standalone Android APK (`tools/package_apk.py`)

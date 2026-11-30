@@ -6,6 +6,7 @@
 #
 #   python3 -m unittest tools/test_package_desktop.py        (or `just test-tools`)
 import pathlib
+import shutil
 import struct
 import sys
 import tempfile
@@ -22,7 +23,7 @@ import icon_image  # noqa: E402
 import package_apk  # noqa: E402
 import package_desktop  # noqa: E402
 import pe_icon  # noqa: E402
-from test_pe_icon import RED, dib32, exe_with_icon, pe_file, pixels_of  # noqa: E402
+from test_pe_icon import RED, dib32, exe_with_icon, pe_file, pixels_of, versioned_exe  # noqa: E402
 
 RED_2X2 = [[RED, RED], [RED, RED]]
 
@@ -326,6 +327,39 @@ class AssembleTest(GameFolder):
         (release / "play-default.bat").write_bytes(b"")
         with self.assertRaisesRegex(ValueError, "play-default.bat"):
             package_desktop.check_clean(release)
+
+
+class VersionRecordTest(GameFolder):
+    """The record of the game's build: a release has the engine's Game.exe, and the game's
+    saves are numbered by the version of the game's own."""
+
+    def record(self, release, folder="Data"):
+        path = release / folder / "easywolf-exe-version.txt"
+        return path.read_bytes() if path.is_file() else None
+
+    def test_a_release_records_the_build_of_the_executable_it_leaves_behind(self):
+        (self.game / "Game.exe").write_bytes(versioned_exe(3, 346))
+        self.assertEqual(self.record(self.assemble()), b"3.346\n")
+
+    def test_a_record_the_game_has_is_kept(self):
+        (self.game / "Game.exe").write_bytes(versioned_exe(3, 346))
+        (self.game / "Data" / "easywolf-exe-version.txt").write_bytes(b"3.303\n")
+        self.assertEqual(self.record(self.assemble()), b"3.303\n")
+
+    def test_an_archive_game_records_it_at_the_top_from_gamepro(self):
+        (self.game / "Game.exe").unlink()
+        shutil.rmtree(self.game / "Data")
+        (self.game / "Data.wolf").write_bytes(b"archive")
+        (self.game / "gamepro.EXE").write_bytes(versioned_exe(3, 396))
+        self.assertEqual(self.record(self.assemble(data=None), "."), b"3.396\n")
+        # Beside the archives, an earlier record wins and is written once.
+        (self.game / "easywolf-exe-version.txt").write_bytes(b"3.303\n")
+        self.assertEqual(self.record(self.assemble(data=None), "."), b"3.303\n")
+
+    def test_without_a_v3_executable_there_is_no_record(self):
+        self.assertIsNone(self.record(self.assemble()))
+        (self.game / "Game.exe").write_bytes(versioned_exe(0, 2))
+        self.assertIsNone(self.record(self.assemble()))
 
 
 class ResolveTest(GameFolder):

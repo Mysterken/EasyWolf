@@ -565,6 +565,20 @@ class NonAsciiAssetsTest(unittest.TestCase):
         self.assertTrue(all(pkg.aapt_accepts(pathlib.PurePosixPath(n)) for n in accepted))
         self.assertFalse(any(pkg.aapt_accepts(pathlib.PurePosixPath(n)) for n in refused))
 
+    def test_the_record_of_the_games_build_is_staged_with_the_data(self):
+        from test_pe_icon import versioned_exe
+
+        self.assertIsNone(pkg.version_record(self.root, self.data))
+        (self.root / "Game.exe").write_bytes(versioned_exe(3, 714))
+        record = pkg.version_record(self.root, self.data)
+        self.assertEqual(record, b"3.714\n")
+        with mock.patch.object(pkg, "STAGING_ASSETS_DIR", self.staging):
+            pkg.stage_assets(self.data, [], record)
+        self.assertEqual((self.staging / "Data" / pkg.EXE_VERSION_RECORD).read_bytes(), b"3.714\n")
+        # The record a Data folder holds wins; the .txt filter does not lose it.
+        (self.data / pkg.EXE_VERSION_RECORD).write_bytes(b"3.303\n")
+        self.assertEqual(pkg.version_record(self.root, self.data), b"3.303\n")
+
     def test_the_staged_assets_hold_only_the_names_aapt_takes(self):
         left_out = self.stage()
         self.assertEqual(self.staged(), ["BasicData/Game.dat", "MapData/[Map 1] a+b.mps"])
