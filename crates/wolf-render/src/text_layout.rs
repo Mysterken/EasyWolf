@@ -78,7 +78,8 @@ pub struct GlyphStyle {
     /// The face color: a row of `SysDataBase` type 12 "Text Colors", 0 (the
     /// default) its first row (`\c[n]`).
     pub font_color: i32,
-    /// The border's width, `0..=9`; 0 draws none.
+    /// The border's width in screen pixels, `0..=9`, whatever the presentation scale; 0 draws
+    /// none.
     pub border_width: u8,
     /// The border's color: a row of `SysDataBase` type 12 "Text Colors",
     /// -1 (the default) black (`\cE`).
@@ -624,7 +625,7 @@ fn place_glyph(fonts: &FontEngine, pen: &mut Pen, c: char) -> PlacedGlyph {
 const MIN_SCALED_ADVANCE: i32 = 3;
 
 /// The width of a placed glyph: its font's advance plus its border width on
-/// each side (a bordered cell grows by the edge size both left and right, and
+/// each side, in screen pixels at any scale (a bordered cell grows by the edge size both left and right, and
 /// the face sits in the middle of it, see [`place_glyph`]), and the scale
 /// again for a bordered ASCII space.
 fn glyph_width(fonts: &FontEngine, pen: &Pen, glyph: PlacedGlyph) -> i32 {
@@ -718,16 +719,12 @@ fn apply_format(fonts: &FontEngine, code: &FormatCode, pen: &mut Pen) {
                 fonts.scaled_layout_size((pen.font / pen.scale).saturating_add(delta), pen.scale);
             pen.line_height = pen.line_height.max(pen.font);
         }
-        FormatCode::Border(on) => {
-            pen.style.border_width = if on {
-                u8::try_from(pen.scale).unwrap_or(1).min(MAX_BORDER_WIDTH)
-            } else {
-                0
-            };
-        }
+        // A border's width is in screen pixels at every presentation scale: Game.exe draws a
+        // `\wE[n]` outline n px thick and widens the cell by n on each side whether the game
+        // is drawn at 1x or 2x (`font_typography.md` §8).
+        FormatCode::Border(on) => pen.style.border_width = u8::from(on),
         FormatCode::BorderWidth(width) => {
-            let scaled = width.saturating_mul(pen.scale);
-            pen.style.border_width = u8::try_from(scaled.clamp(0, i32::from(MAX_BORDER_WIDTH)))
+            pen.style.border_width = u8::try_from(width.clamp(0, i32::from(MAX_BORDER_WIDTH)))
                 .unwrap_or(MAX_BORDER_WIDTH);
         }
         FormatCode::Color(row) => pen.style.font_color = row,
@@ -1051,7 +1048,8 @@ mod tests {
     fn a_bordered_glyph_is_as_wide_as_its_border_twice_and_a_space_the_scale_more() {
         // A bordered cell grows by the edge size on both sides, and a bordered
         // ASCII space adds the scale again; the face sits one border in. Under
-        // `\E\-[1]` the letter spacing takes the scale off each advance.
+        // `\E\-[1]` the letter spacing takes the scale off each advance. `\E`'s border is
+        // 1 screen pixel at either scale.
         let fonts = vector_fonts();
         let xs = |raw: &str, scale| {
             layout_with_images_scaled(&fonts, &expand(raw, |_, _| None), |_| None, scale)
@@ -1061,19 +1059,45 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         for scale in [1u32, 2] {
-            let (plain, border) = (xs("l l", scale), i32::try_from(scale).unwrap());
+            let (plain, border) = (xs("l l", scale), 1);
+            // `\-[1]` is scaled: it takes the scale off each advance.
+            let spacing = i32::try_from(scale).unwrap();
             let bordered = xs("\\E\\-[1]l l", scale);
             assert_eq!(bordered[0], border, "the face sits a border into its cell");
             assert_eq!(
                 bordered[1] - bordered[0],
-                plain[1] - plain[0] + border,
-                "visible glyph: advance + 2 borders - spacing (scale 1x: +2 - 1)"
+                plain[1] - plain[0] + 2 * border - spacing,
+                "visible glyph: advance + 2 borders - spacing (1x: +2 - 1, 2x: +2 - 2)"
             );
             assert_eq!(
                 bordered[2] - bordered[1],
-                plain[2] - plain[1] + 2 * border,
+                plain[2] - plain[1] + 2 * border + spacing - spacing,
                 "bordered space: advance + 2 borders + scale - spacing"
             );
+        }
+    }
+
+    /// Game.exe (v2.24 .. v3.736) widens a glyph by `2n` screen pixels for a border of `n` and
+    /// sets its face `n` in, at 1x and at 2x alike: a 320 x 240 game's `\wE[5]` adds 5 logical
+    /// pixels per glyph, a 640 x 480 game's 10 (`font_typography.md` §8).
+    #[test]
+    fn a_border_widens_a_glyph_by_its_width_on_each_side_in_screen_pixels_at_any_scale() {
+        let fonts = vector_fonts();
+        let xs = |raw: &str, scale| {
+            layout_with_images_scaled(&fonts, &expand(raw, |_, _| None), |_| None, scale)
+                .glyphs
+                .iter()
+                .map(|g| g.x)
+                .collect::<Vec<_>>()
+        };
+        for scale in [1u32, 2] {
+            let plain = xs("WWWW", scale);
+            let pitch = plain[1] - plain[0];
+            for n in [1, 3, 5] {
+                let bordered = xs(&format!("\\wE[{n}]WWWW"), scale);
+                assert_eq!(bordered[0], n, "the face sits {n} px in at {scale}x");
+                assert_eq!(bordered[1] - bordered[0], pitch + 2 * n, "{n} at {scale}x");
+            }
         }
     }
 

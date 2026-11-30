@@ -3857,6 +3857,30 @@ fn a_text_picture_draws_only_the_characters_its_typewriter_has_shown() {
     assert!(first_right < both_right, "{first_right} < {both_right}");
 }
 
+#[test]
+fn a_scaled_text_size_counts_a_border_in_screen_pixels() {
+    // `\wE[n]` widens 8 glyphs by 8n logical pixels at 2x and by 16n at 1x
+    // (`font_typography.md` §8); at 1x the size is `text_size`'s.
+    let fonts = vector_fonts(FontMode::Smooth);
+    let width =
+        |raw: &str, scale| text_size_scaled(&fonts, &expand(raw, |_, _| None), |_| None, scale).0;
+    let plain_1x = text_size(&fonts, &expand("WWWWWWWW", |_, _| None), |_| None);
+    assert_eq!(
+        text_size_scaled(&fonts, &expand("WWWWWWWW", |_, _| None), |_| None, 1),
+        plain_1x
+    );
+    for (scale, per_glyph) in [(1, 2), (2, 1)] {
+        let plain = width("WWWWWWWW", scale);
+        for n in [1, 3, 5] {
+            assert_eq!(
+                width(&format!("\\wE[{n}]WWWWWWWW"), scale),
+                plain + 8 * per_glyph * n,
+                "\\wE[{n}] at {scale}x"
+            );
+        }
+    }
+}
+
 /// A font engine with the synthetic vector font, base size 12, in `mode`.
 fn vector_fonts(mode: FontMode) -> FontEngine {
     let mut fonts = FontEngine::new().with_base_size(12);
