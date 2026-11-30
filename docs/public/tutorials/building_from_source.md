@@ -21,7 +21,7 @@ By the end of this tutorial, you will have a working local build and the tools n
 
 ## Prerequisites & Toolchain
 
-EasyWolf is written in 100% safe, idiomatic Rust (edition 2024). Before building, verify that you have the Rust toolchain, build runner, and platform system headers installed.
+EasyWolf is written in idiomatic Rust (edition 2024). The workspace denies `unsafe` code by default and allows it only through local, commented exceptions, such as operating system calls (see [Unsafe code](../contributing_workflow.md#unsafe-code)). Before building, verify that you have the Rust toolchain, build runner, and platform system headers installed.
 
 ### 1. Rust Compiler & Target Toolchain
 
