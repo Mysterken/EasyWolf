@@ -94,6 +94,7 @@ Instead of checking raw `adjusted_version` integers inside event, picture, pathf
 | `basic_keys_follow_key_input` | `footer == 0xC2 \|\| adjusted_version < 230` | Legacy input path zeroes disabled confirm/cancel/sub keys for all readers. |
 | `message_showing_is_sampled` | `footer == 0xC2 \|\| adjusted_version < 230` | `SysVar 12` (*Message Showing*) reads the frame-start sample during window updates. |
 | `pre_v220_system_variables` | the game's `Game.exe` has file version `1.0` (v2.02a, v2.10; `CompatProfile::with_executable`) | Event commands read system variables `113` and up, and `51`, `69`, `70`, `75`, `76` and `83`, as `-1`: these builds' getter has no case for them. Their data reads as 2.29, so only the executable can turn this on; it stays off when the version is unknown. |
+| `border_width_code` | `adjusted_version >= 300` | Text codes read `\wE[n]` as the border width. In v2 data the code does not exist: messages, choices and text pictures show its characters, backslash included (`\wE[3]` is six characters). `\E` draws a border in every era. |
 
 > [!TIP]
 > **One Source of Truth:** Always read capability booleans from `CompatProfile`. Never compare `adjusted_version` against hardcoded integer literals inside VM opcodes, physics, or rendering modules—leaving every threshold in `crates/wolf-core/src/compat.rs` keeps era rules auditable in one file.

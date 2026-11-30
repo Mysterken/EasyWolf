@@ -476,6 +476,34 @@ pub struct ExpandedText {
 }
 
 impl ExpandedText {
+    /// The text as the builds before `\wE[n]` show it
+    /// ([`crate::CompatProfile::border_width_code`] off): each border width code is written
+    /// back as its characters, backslash included (`\wE[3]`), joined to the text around it. A
+    /// width written with leading zeros comes back without them.
+    #[must_use]
+    pub fn with_border_width_as_text(mut self) -> Self {
+        let is_width =
+            |span: &TextSpan| matches!(span, TextSpan::Format(FormatCode::BorderWidth(_)));
+        for line in &mut self.lines {
+            if !line.spans.iter().any(is_width) {
+                continue;
+            }
+            let mut spans = Vec::with_capacity(line.spans.len());
+            for span in std::mem::take(&mut line.spans) {
+                match span {
+                    TextSpan::Format(FormatCode::BorderWidth(n)) => {
+                        push_text(&mut spans, &format!("\\wE[{n}]"));
+                    }
+                    TextSpan::Text(text) => push_text(&mut spans, &text),
+                    other => spans.push(other),
+                }
+            }
+            line.text = line_text(&spans);
+            line.spans = spans;
+        }
+        self
+    }
+
     /// The lines joined with `\n`, alignment dropped.
     pub fn plain(&self) -> String {
         let lines: Vec<&str> = self.lines.iter().map(|l| l.text.as_str()).collect();
@@ -647,16 +675,7 @@ pub fn expand(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> Expand
                 }
             }
         }
-        let text = spans
-            .iter()
-            .filter_map(|span| match span {
-                TextSpan::Text(text) | TextSpan::Ruby { base: text, .. } => Some(text.as_str()),
-                TextSpan::Code(_)
-                | TextSpan::Image(_)
-                | TextSpan::Control(_)
-                | TextSpan::Format(_) => None,
-            })
-            .collect();
+        let text = line_text(&spans);
         lines.push(TextLine {
             text,
             align: line_align.unwrap_or(align),
@@ -685,6 +704,19 @@ fn align_from(
     line_align.get_or_insert(tag);
     *align = tag;
     spans.push(TextSpan::Format(FormatCode::Align(tag)));
+}
+
+/// The text a line of `spans` shows: its text and its rubies' bases, without codes.
+fn line_text(spans: &[TextSpan]) -> String {
+    spans
+        .iter()
+        .filter_map(|span| match span {
+            TextSpan::Text(text) | TextSpan::Ruby { base: text, .. } => Some(text.as_str()),
+            TextSpan::Code(_) | TextSpan::Image(_) | TextSpan::Control(_) | TextSpan::Format(_) => {
+                None
+            }
+        })
+        .collect()
 }
 
 fn push_text(spans: &mut Vec<TextSpan>, text: &str) {
@@ -1436,6 +1468,24 @@ mod tests {
             "ab\r\nc\rd\ne",
             "`\\r` and `\\n` are text, not line breaks to normalise"
         );
+    }
+
+    #[test]
+    fn a_border_width_code_can_be_written_back_as_its_text() {
+        // The builds before `\wE[n]` show its characters (`CompatProfile::border_width_code`).
+        let text = expand("x\\wE[3]a\\Eb\\wE[05]\nplain", |_, _| None).with_border_width_as_text();
+        assert_eq!(text.plain(), "x\\wE[3]ab\\wE[5]\nplain");
+        assert_eq!(
+            text.lines[0].spans,
+            [
+                TextSpan::Text("x\\wE[3]a".into()),
+                TextSpan::Format(FormatCode::Border(true)),
+                TextSpan::Text("b\\wE[5]".into()),
+            ]
+        );
+        // Text without the code is left as it is.
+        let plain = expand("\\Eab", |_, _| None);
+        assert_eq!(plain.clone().with_border_width_as_text(), plain);
     }
 
     #[test]

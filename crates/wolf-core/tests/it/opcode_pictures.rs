@@ -1012,3 +1012,34 @@ fn screen_mask_commands_set_pictures_mask_ops_characters_and_map() {
     assert!(!masked(&world, 10) && !masked(&world, 30));
     assert!(world.mask.active && world.mask.ops.is_empty());
 }
+
+/// Before 3.00 `\wE[n]` is no code: v2.24 and v2.2961 show `\wE[3]` as its six characters
+/// (a 14-character line measured natively), v3.05 on set the border with it
+/// (`font_typography.md` §8). A text picture and a message show it alike; `\E` borders in
+/// both eras.
+#[test]
+fn the_border_width_code_is_text_in_v2_data() {
+    use wolf_core::CompatProfile;
+    use wolf_core::picture::PictureSource;
+    let world_at = |version: i32| {
+        let mut world = EventWorld::default();
+        world.map_info.compat = CompatProfile::from_adjusted_version(version, 0xC2);
+        world
+    };
+    let raw = "\\wE[3]ab\\Ec";
+    let picture_text = |version: i32| {
+        let shown = picture(&[32, 7, 0, 1, 1, 1, 255, 0, 0, 100, 0], raw);
+        let world = run_to_end(&[shown], world_at(version));
+        let Some(PictureSource::Text(text)) = world.pictures.get(7).map(|p| &p.source) else {
+            panic!("text picture 7");
+        };
+        text.plain()
+    };
+    assert_eq!(picture_text(229), "\\wE[3]abc");
+    assert_eq!(picture_text(300), "abc");
+    assert_eq!(
+        messages_with(&[message(raw)], world_at(229)),
+        ["\\wE[3]abc"]
+    );
+    assert_eq!(messages_with(&[message(raw)], world_at(373)), ["abc"]);
+}

@@ -13,8 +13,8 @@ pub(super) fn step_prompts_and_input(
     match command.command_type {
         OPCODE_MESSAGE => show_message(cx, event, world),
         OPCODE_CHOICES => {
-            split_world!(world, cx => scope);
-            let Some(prompt) = choice_prompt(command, at, &mut scope) else {
+            split_world!(world, cx => scope, map_info);
+            let Some(prompt) = choice_prompt(command, at, &mut scope, map_info.compat) else {
                 if let Some(frame) = event.frames.last_mut() {
                     frame.pc = jump_to_case(cx.commands, at, None);
                 }
@@ -41,14 +41,15 @@ pub(super) fn step_prompts_and_input(
 /// Command 101: the message is shown, and a choice that follows it at once opens with it.
 fn show_message(cx: &Cmd<'_>, event: &mut RunningEvent, world: &mut EventWorld) -> Step {
     let (command, at) = (cx.command, cx.at);
-    split_world!(world, cx => scope, text_encoding, frame_step);
+    split_world!(world, cx => scope, text_encoding, frame_step, map_info);
+    let compat = map_info.compat;
     let raw = command.str_args.first().map_or("", |s| s.as_str());
     // the face line's number goes to system
     // variable 0 as the line is dropped.
     if let Some(face) = face_id(raw) {
         scope.vars.system.insert(SYSTEM_FACE_GRAPHIC_INDEX, face);
     }
-    let message = scope.message(raw, *text_encoding, *frame_step);
+    let message = scope.message(raw, (*text_encoding, *frame_step), compat);
     let text = message.text.clone();
     // System string 25 holds the text shown as Game.exe compiles it (the
     // message controls as markers), for the game's own message window to copy.
@@ -60,7 +61,7 @@ fn show_message(cx: &Cmd<'_>, event: &mut RunningEvent, world: &mut EventWorld) 
     // choice window are open together.
     if let Some(next) = cx.commands.get(at.saturating_add(1))
         && next.command_type == OPCODE_CHOICES
-        && let Some(prompt) = choice_prompt(next, at.saturating_add(1), &mut scope)
+        && let Some(prompt) = choice_prompt(next, at.saturating_add(1), &mut scope, compat)
     {
         if let Some(frame) = event.frames.last_mut() {
             frame.pc = at.saturating_add(2);

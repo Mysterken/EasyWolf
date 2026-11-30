@@ -169,12 +169,19 @@ fn load_game(cx: &Cmd<'_>, world: &mut EventWorld, file: i32) -> Step {
         world, cx => scope,
         saves, loaded_save, pictures, playing_bgm, playing_bgs, screen_tone, map_zoom,
         audio_requests, screen_transition, transition, reserved_common_event, start_requests,
-        mask, character_masks,
+        mask, character_masks, map_info,
     );
     let (slot, path) = save_target(&scope, file);
     let Some(mut data) = saves.load(slot, &path) else {
         return Step::Next;
     };
+    // A text picture of a native save comes back as its era shows it (an engine save's text
+    // is written with its literal backslashes escaped and reads back the same either way).
+    for picture in data.pictures.iter_mut().flatten() {
+        if let PictureSource::Text(text) = &mut picture.source {
+            *text = shown_in_era(std::mem::take(text), map_info.compat);
+        }
+    }
     let saved_mask = data.mask.take();
     let signal = InterpreterSignal::GameLoaded {
         map_id: data.map_id,

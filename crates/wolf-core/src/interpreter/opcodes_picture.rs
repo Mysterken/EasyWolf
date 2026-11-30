@@ -400,7 +400,7 @@ pub(super) fn picture_command(
             let action = if op == 1 {
                 PictureAction::Move(change)
             } else {
-                let source = picture_source(command, &a, (header >> 4) & 0x0F)?;
+                let source = picture_source(command, &a, (header >> 4) & 0x0F, compat)?;
                 PictureAction::Show { source, change }
             };
             ((id, last(14)), a.ticks(13), action)
@@ -516,6 +516,7 @@ fn picture_source(
     command: &EventCommand,
     a: &PictureArgs<'_, '_>,
     show_type: i32,
+    compat: CompatProfile,
 ) -> Option<PictureSource> {
     let scope = a.scope;
     let raw = command.str_args.first().map_or("", |s| s.as_str());
@@ -533,7 +534,7 @@ fn picture_source(
     Some(match show_type {
         0 => PictureSource::File(picture_file(scope.expanded(raw).plain())),
         1 => PictureSource::File(picture_file(named()?)),
-        2 => PictureSource::Text(scope.expanded(raw)),
+        2 => PictureSource::Text(shown_in_era(scope.expanded(raw), compat)),
         3 => window(scope.expanded(raw).plain()),
         4 => window(named()?),
         _ => return None,
