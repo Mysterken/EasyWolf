@@ -14,6 +14,8 @@ Inside the APK:
 
 The APK takes the game's own identity, all from the game's files:
     name        the title in the game's Game.dat (else the game's folder name, else "EasyWolf")
+    version     the version of the Game.exe (else GamePro.exe) beside the Data folder, which
+                numbers the game's v3 saves, is packaged as assets/Data/easywolf-exe-version.txt
     icon        the icon of the Game.exe beside the Data folder, scaled crisp into the adaptive
                 icon layers; a game that kept the runtime's stock icon, or whose icon cannot
                 be read, gets the generic EASYWolf icon
@@ -280,10 +282,39 @@ def aapt_accepts(relative):
     return relative.as_posix().isascii()
 
 
-def stage_assets(data_dir, soundfonts):
+# The engine's record of the game's build (`wolf_parsers::pe_version::EXE_VERSION_RECORD`).
+EXE_VERSION_RECORD = "easywolf-exe-version.txt"
+
+
+def version_record(game_dir, data_dir):
+    """The bytes of the record of the game's build a package carries: a package has no
+    `Game.exe` of the game's, and the game's saves are numbered by its version. It is the record
+    the game has already (in `data_dir`, or beside the archives when there is no Data folder),
+    else one made from `Game.exe`, else `GamePro.exe`, in `game_dir`. None when neither names a
+    v3 build."""
+    files = {}
+    for folder in (game_dir, data_dir if data_dir is not None else game_dir):
+        if folder is not None and Path(folder).is_dir():
+            files[Path(folder)] = {
+                path.name.lower(): path for path in sorted(Path(folder).iterdir(), reverse=True) if path.is_file()
+            }
+    held = files.get(Path(data_dir if data_dir is not None else game_dir), {})
+    if EXE_VERSION_RECORD in held:
+        return held[EXE_VERSION_RECORD].read_bytes()
+    for name in ("game.exe", "gamepro.exe"):
+        exe = files.get(Path(game_dir), {}).get(name)
+        version = pe_icon.read_exe_version(exe.read_bytes()) if exe else None
+        # The engine's own executable, in a release packed again, is no v3 build.
+        if version and version[0] == 3:
+            return f"{version[0]}.{version[1]}\n".encode("ascii")
+    return None
+
+
+def stage_assets(data_dir, soundfonts, record=None):
     """Stages assets into crates/wolf-android/assets/ for cargo-apk bundling. The files aapt
     refuses (`aapt_accepts`) are not staged: the paths relative to Data of those left out are
-    returned, for `inject_assets`."""
+    returned, for `inject_assets`. `record` (`version_record`) is staged in Data, where the
+    filter of text files does not reach it."""
     if STAGING_ASSETS_DIR.exists():
         shutil.rmtree(STAGING_ASSETS_DIR)
     STAGING_ASSETS_DIR.mkdir(parents=True)
@@ -298,6 +329,8 @@ def stage_assets(data_dir, soundfonts):
         target = dest_data / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(Path(data_dir) / relative, target)
+    if record is not None:
+        (dest_data / EXE_VERSION_RECORD).write_bytes(record)
 
     if soundfonts:
         # Bundled soundfont is copied to assets/soundfont.sf2 and, where the
@@ -1232,7 +1265,8 @@ def package_apk(args):
         if blank:
             stage_blank_assets()
         else:
-            left_out = stage_assets(data_dir, soundfonts)
+            record = version_record(game_dir, data_dir)
+            left_out = stage_assets(data_dir, soundfonts, record)
             if args.compress != "none":
                 compress_release.optimize_assets(STAGING_ASSETS_DIR / "Data", profile=args.compress)
             staged_count, staged_size = tree_stats(STAGING_ASSETS_DIR / "Data")
@@ -1242,6 +1276,8 @@ def package_apk(args):
             expected_assets = {path.as_posix() for path in walk_assets(data_dir)}
             if soundfonts:
                 expected_assets.add("soundfont.sf2")
+            if record is not None:
+                expected_assets.add(EXE_VERSION_RECORD)
         built_apk = build_apk(release=not args.dev, env=env, features=identity.features)
         shutil.copy2(built_apk, dest_apk)
 

@@ -21,6 +21,9 @@ What it takes from the game:
     title       the title in Game.dat, as the engine reads it; else the game's folder name
                 (Game.ini holds no title). It names the output folder, made safe for file
                 systems.
+    version     the version of the game's Game.exe (else GamePro.exe), which numbers its v3
+                saves, is written to Data/easywolf-exe-version.txt (beside the archives
+                when there is no Data); a record the game has is kept
     icon        the icon of the Game.exe beside Data, written out as an .ico file and linked
                 into the new Game.exe; no Game.exe, a stock or unreadable icon: the generic
                 EASYWolf icon
@@ -152,6 +155,8 @@ def safe_folder_name(title, fallback):
 def is_doc(path):
     return (
         path.is_file()
+        # Placed by `copy_game_files` itself.
+        and path.name.lower() != package_apk.EXE_VERSION_RECORD
         and path.suffix.lower() in DOC_EXTENSIONS
         and path.stem.lower() not in NOT_DOCS
     )
@@ -221,6 +226,11 @@ def copy_game_files(game_dir, data_dir, destination):
     for asset in sorted(game_dir.iterdir()):
         if is_game_asset(asset):
             shutil.copy2(asset, destination / asset.name)
+
+    record = package_apk.version_record(game_dir, data_dir)
+    if record is not None:
+        folder = destination / "Data" if data_dir is not None else destination
+        (folder / package_apk.EXE_VERSION_RECORD).write_bytes(record)
 
 
 def copy_executable(exe, destination):

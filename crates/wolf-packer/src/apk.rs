@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use image::{Rgba, RgbaImage};
 use sha2::{Digest, Sha256};
+use wolf_parsers::pe_version::EXE_VERSION_RECORD;
 
 use crate::axml::{ManifestPatch, PatchReport, patch_manifest};
 use crate::compress::{self, CompressProfile};
@@ -131,6 +132,17 @@ impl ApkSpec {
                     &font.source,
                 );
             }
+        }
+        if let Some((_, bytes)) = game.version_record()? {
+            // The archives are under `assets/Data/` too.
+            let name = format!("assets/Data/{EXE_VERSION_RECORD}");
+            assets.insert(
+                name.clone(),
+                ApkAsset {
+                    name,
+                    data: AssetData::Bytes(bytes),
+                },
+            );
         }
         let own = game.icon();
         Ok(Self {
@@ -1085,5 +1097,25 @@ mod tests {
         assert_eq!(crate::compress::fixture::color_type(&face), 3);
         assert_eq!(crate::compress::fixture::color_type(&tiles), 6);
         assert!(zip.find("assets/Data/BasicData/Game.dat").is_some());
+    }
+
+    #[test]
+    fn an_apk_keeps_the_record_of_the_games_build() {
+        use crate::discovery::fixture::{add_versioned_exe, make_packed_game};
+        let dir = tempfile::tempdir().unwrap();
+        let loose = dir.path().join("loose");
+        crate::discovery::fixture::make_game(&loose, true);
+        add_versioned_exe(&loose);
+        let packed = dir.path().join("packed");
+        make_packed_game(&packed);
+        for (root, expected) in [(loose, "3.346\n"), (packed, "3.396\n")] {
+            let spec = ApkSpec::for_game(&Game::discover(&root).unwrap()).unwrap();
+            let name = "assets/Data/easywolf-exe-version.txt";
+            let found = spec.assets.iter().find(|a| a.name == name);
+            assert!(
+                matches!(&found.map(|a| &a.data), Some(AssetData::Bytes(b)) if b == expected.as_bytes()),
+                "{name}"
+            );
+        }
     }
 }

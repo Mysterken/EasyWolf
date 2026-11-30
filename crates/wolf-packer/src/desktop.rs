@@ -68,6 +68,10 @@ fn copy_game_files(game: &Game, destination: &Path) -> Result<()> {
     {
         copy_file(file, destination)?;
     }
+    if let Some((path, bytes)) = game.version_record()? {
+        let record = destination.join(path);
+        fs::write(&record, bytes).map_err(|source| PackError::io(&record, source))?;
+    }
     Ok(())
 }
 
@@ -716,6 +720,30 @@ mod tests {
             assert_eq!(
                 fs::read(release.join("Data/MapChip/Tiles.png")).unwrap(),
                 original
+            );
+        }
+    }
+
+    #[test]
+    fn a_desktop_release_keeps_the_record_of_the_games_build() {
+        use crate::discovery::fixture::{add_versioned_exe, make_packed_game};
+        let dir = tempfile::tempdir().unwrap();
+        let loose = dir.path().join("loose");
+        make_game(&loose, true);
+        add_versioned_exe(&loose);
+        let packed = dir.path().join("packed");
+        make_packed_game(&packed);
+        for (root, path, expected) in [
+            (loose, "Data/easywolf-exe-version.txt", "3.346\n"),
+            (packed, "easywolf-exe-version.txt", "3.396\n"),
+        ] {
+            let game = Game::discover(&root).unwrap();
+            let out = dir.path().join("out");
+            let release = assemble_linux(&game, b"\x7fELFbinary", &out).unwrap();
+            assert_eq!(
+                fs::read_to_string(release.join(path)).unwrap_or_default(),
+                expected,
+                "{path}"
             );
         }
     }

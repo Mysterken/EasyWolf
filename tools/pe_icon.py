@@ -28,6 +28,12 @@ from icon_image import PNG_SIGNATURE, Image, ImageError, decode_png
 
 RT_ICON = 3
 RT_GROUP_ICON = 14
+RT_VERSION = 16
+# `VS_VERSIONINFO`: the key, then `VS_FIXEDFILEINFO`, which starts with this signature.
+VERSION_KEY = "VS_VERSION_INFO\0".encode("utf-16-le")
+FIXED_INFO_AT = 40
+FIXED_INFO_LEN = 52
+FIXED_INFO_SIGNATURE = 0xFEEF04BD
 
 # The image the runtime's stock icon carries (SHA-256 of its RT_ICON payload). A game that
 # kept it has no icon of its own.
@@ -147,6 +153,25 @@ class _Resources:
                     if named_is_dir
                 ]
         return []
+
+
+def read_exe_version(exe):
+    """(major, minor) of the file version the executable `exe` (bytes) carries in its version
+    resource; None when it has none that can be read."""
+    try:
+        resources = _Resources(exe).of_type(RT_VERSION)
+        info = resources[0][1][0] if resources and resources[0][1] else b""
+        if (
+            _u16(info, 2) < FIXED_INFO_LEN
+            or info[6:6 + len(VERSION_KEY)] != VERSION_KEY
+            or _u32(info, FIXED_INFO_AT) != FIXED_INFO_SIGNATURE
+        ):
+            return None
+        # `dwFileVersionMS`, after the signature and the structure version.
+        version = _u32(info, FIXED_INFO_AT + 8)
+    except (PeError, struct.error, IndexError):
+        return None
+    return version >> 16, version & 0xFFFF
 
 
 def group_images(exe):

@@ -141,6 +141,9 @@ pub fn write_game_zip_with_compress<W: Write>(
         let data = compress::optimize_asset_bytes(&file.path, &data, profile);
         writer.add(&file.path, &data, EntryOptions::stored(1))?;
     }
+    if let Some((path, bytes)) = game.version_record()? {
+        writer.add(&path, &bytes, EntryOptions::stored(1))?;
+    }
     writer.finish()
 }
 
@@ -495,5 +498,26 @@ mod tests {
         let face = zip.read(zip.find("Data/Pic/Face.png").unwrap()).unwrap();
         assert!(face.len() < crate::compress::fixture::noisy_png().len());
         assert_eq!(crate::compress::fixture::color_type(&face), 3);
+    }
+
+    #[test]
+    fn a_web_game_zip_keeps_the_record_of_the_games_build() {
+        use crate::discovery::fixture::{add_versioned_exe, make_packed_game};
+        let dir = tempfile::tempdir().unwrap();
+        let loose = dir.path().join("loose");
+        make_game(&loose, true);
+        add_versioned_exe(&loose);
+        let packed = dir.path().join("packed");
+        make_packed_game(&packed);
+        for (root, path, expected) in [
+            (loose, "Data/easywolf-exe-version.txt", b"3.346\n"),
+            (packed, "easywolf-exe-version.txt", b"3.396\n"),
+        ] {
+            let game = Game::discover(&root).unwrap();
+            let bytes = write_game_zip(&game, Vec::new()).unwrap();
+            let zip = ZipArchive::parse(&bytes).unwrap();
+            let entry = zip.find(path).unwrap_or_else(|| panic!("no {path}"));
+            assert_eq!(zip.read(entry).unwrap(), expected);
+        }
     }
 }

@@ -66,7 +66,11 @@ pub fn is_debug_name(name: &str) -> bool {
 /// Whether the file called `name` beside a game's `Game.exe` is a document to ship with it.
 #[must_use]
 pub fn is_doc(name: &str) -> bool {
-    has_doc_extension(name) && !is_debug_name(name) && !is_junk_name(name)
+    has_doc_extension(name)
+        && !is_debug_name(name)
+        && !is_junk_name(name)
+        // The engine's record of the game's build, which a release places itself.
+        && !name.eq_ignore_ascii_case(wolf_parsers::pe_version::EXE_VERSION_RECORD)
 }
 
 /// Whether a file with the relative path `path` (`/`-separated) goes into a release: no

@@ -271,5 +271,29 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(pe_icon.load_icon(None).kind, pe_icon.NONE)
 
 
+def version_info(major, minor, signature=0xFEEF04BD):
+    """A VS_VERSIONINFO block of file version `major.minor`."""
+    head = struct.pack("<HHH", 92, 52, 0) + "VS_VERSION_INFO\0".encode("utf-16-le")
+    head += bytes(40 - len(head))
+    fixed = struct.pack("<III", signature, 0x00010000, (major << 16) | minor)
+    return head + fixed + bytes(92 - len(head) - len(fixed))
+
+
+def versioned_exe(major, minor):
+    """An executable whose only resource says it is version `major.minor`."""
+    return pe_with_resources({16: [(1, version_info(major, minor))]})
+
+
+class VersionTest(unittest.TestCase):
+    def test_the_file_version_is_read_from_the_version_resource(self):
+        self.assertEqual(pe_icon.read_exe_version(versioned_exe(3, 202)), (3, 202))
+
+    def test_without_a_version_resource_or_with_a_bad_one_there_is_none(self):
+        bad = pe_with_resources({16: [(1, version_info(3, 202, signature=0))]})
+        short = pe_with_resources({16: [(1, version_info(3, 202)[:40])]})
+        for exe in (b"MZ engine", b"", bad, short, versioned_exe(3, 202)[:600]):
+            self.assertIsNone(pe_icon.read_exe_version(exe))
+
+
 if __name__ == "__main__":
     unittest.main()
