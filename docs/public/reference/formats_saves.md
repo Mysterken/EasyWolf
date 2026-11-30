@@ -203,7 +203,7 @@ Command 222 on a save file that does not exist yet (typically a brand-new `Save/
 | `0x91`, `0x92` | v3.346–v3.396 | mode `2` | mode `1` or `2` |
 | `0x99`–`0xA0` | v3.5 and later | mode `3` | mode `1`, `2` or `3` |
 
-Modes `1`–`3` also store, at header byte `0x03`, the byte sum of everything after the header before masking, which `Game.exe` checks in mode `1`. Containers of mode `0xFF` are not supported. The rules come from observing the original games the binaries. Saves the engine rewrote (a slot saved again, a slot after the hero moved, and `System.sav` changed by command 222) loaded in the original v3.303, v3.311, v3.396 and v3.599 games; the other builds are untested.
+Modes `1`–`3` also store, at header byte `0x03`, the byte sum of everything after the header before masking, which `Game.exe` checks in mode `1`. Containers of mode `0xFF` are not supported. The rules come from observing the original games the binaries. Saves the engine rewrote (a slot saved again, a slot after the hero moved, and `System.sav` changed by command 222) loaded in the original v3.303, v3.311, v3.396, v3.599, 3.691 and 3.733 games (in the last two with pictures shown and with followers); the other builds are untested.
 
 In mode `1` the body is the payload itself, uncompressed. A save made by v3.311 opens in the engine, and v3.311 loads the mode `1` saves the engine writes.
 
