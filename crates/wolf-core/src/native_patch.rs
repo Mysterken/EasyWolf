@@ -170,6 +170,7 @@ impl NativeStream {
         self.patch_system(data, text);
         self.patch_cdb(data, text);
         self.patch_pictures(data, text);
+        self.patch_mask(data, text);
         Ok(report)
     }
 
@@ -468,6 +469,30 @@ impl NativeStream {
             .enumerate()
             .map(|(i, record)| cdb_type(record, base.get(i), text))
             .collect();
+    }
+
+    /// Writes the screen mask: the history in the record list (which the writer keeps only
+    /// from `0x93`) and the flag of each picture and character, whatever the base held. The
+    /// `0x7D` layout has no list, and its flags were not confirmed.
+    fn patch_mask(&mut self, data: &SaveData, text: Text) {
+        let Some(mask) = &data.mask else {
+            return;
+        };
+        if self.layout == StateLayout::Version200 {
+            return;
+        }
+        self.list = mask
+            .records
+            .iter()
+            .map(|record| record.to_entry(text.0))
+            .collect();
+        for picture in &mut self.pictures {
+            picture.set_mask_flag(mask.pictures.contains(&picture.id));
+        }
+        for character in self.characters_mut() {
+            let flagged = mask.characters.contains(&character.id);
+            character.set_mask_flag(flagged);
+        }
     }
 
     fn patch_pictures(&mut self, data: &SaveData, text: Text) {

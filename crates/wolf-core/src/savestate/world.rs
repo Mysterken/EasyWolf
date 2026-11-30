@@ -14,7 +14,8 @@ use crate::interpreter::EventWorld;
 use crate::map_info::MapInfo;
 use crate::random::SeededRandom;
 
-// The pages and the grid are the map's, rebuilt from its data; the era gates are the host's.
+// The pages and the grid are the map's, rebuilt from its data, and the masked characters from
+// the characters (whose flags the masks section holds); the era gates are the host's.
 persist_in_place!(MapInfo {
     map_id,
     size,
@@ -32,6 +33,7 @@ persist_in_place!(MapInfo {
 } keep {
     pages,
     grid,
+    masked_characters,
     compat
 });
 

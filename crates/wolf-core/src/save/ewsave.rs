@@ -1,6 +1,7 @@
 //! The engine's own snapshot format (`SaveData`): its magic, writer and reader.
 
 use super::*;
+use crate::screen_mask::SavedMask;
 
 /// The first bytes of an engine save that holds a background sound, then its format version.
 /// Version 3 adds the background sounds playing after the followers' places; a save with none
@@ -148,6 +149,7 @@ impl SaveData {
                 && let Ok(tail) = native.native_tail()
             {
                 data.apply_tail(&tail);
+                data.mask = saved_mask(&state, &tail);
             }
         }
         Some(data)
@@ -296,6 +298,8 @@ impl SaveData {
             bgm_number,
             bgm_file,
             bgm_levels: None,
+            // An engine snapshot holds no mask.
+            mask: None,
             bgs,
             events: Vec::new(),
             cdb: None,
@@ -440,4 +444,28 @@ impl Reader<'_> {
             .map(|_| Some((self.u32()?, self.string()?)))
             .collect()
     }
+}
+
+/// The screen mask a decoded save holds. The `0x7D` layout's records keep no mask flags, and
+/// its mask was not confirmed.
+fn saved_mask(state: &NativeState, tail: &NativeTail) -> Option<SavedMask> {
+    if state.layout == StateLayout::Version200 {
+        return None;
+    }
+    let characters = std::iter::once(&state.hero)
+        .chain(&state.followers)
+        .chain(&state.map.events)
+        .filter(|character| character.masked)
+        .map(|character| character.id)
+        .collect();
+    Some(SavedMask {
+        records: tail.mask.clone(),
+        pictures: tail
+            .pictures
+            .iter()
+            .filter(|picture| picture.masked)
+            .map(|picture| picture.id)
+            .collect(),
+        characters,
+    })
 }

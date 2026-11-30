@@ -1294,6 +1294,7 @@ fn native_character(
         route_index: 0,
         opacity: u8::MAX,
         move_speed: 3,
+        masked: false,
     }
 }
 

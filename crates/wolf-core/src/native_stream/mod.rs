@@ -837,7 +837,7 @@ impl NativeStream {
     }
 
     /// The map events, the hero and the followers.
-    fn characters_mut(&mut self) -> impl Iterator<Item = &mut Character> {
+    pub(crate) fn characters_mut(&mut self) -> impl Iterator<Item = &mut Character> {
         self.map
             .events
             .iter_mut()

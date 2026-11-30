@@ -1,7 +1,7 @@
 //! Character state changes: settings and body writes, the hero's animation and
 //! variables, the mouse variables and the character effects.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 
@@ -266,22 +266,59 @@ impl EventRunner {
     /// (`-3` the first, down to `-7`), the hero (`-2`), the event that ran the command (`-1`) and
     /// the map events by ID.
     fn apply_character_masks(&mut self, events: &[WolfMapEvent]) {
-        for request in std::mem::take(&mut self.world.character_masks) {
-            for (k, follower) in self.follower_actors.iter_mut().enumerate() {
-                let id = i32::try_from(k).map_or(i32::MIN, |k| (-3_i32).saturating_sub(k));
+        let requests = std::mem::take(&mut self.world.character_masks);
+        if requests.is_empty() {
+            return;
+        }
+        for request in requests {
+            for (id, actor) in self.characters_by_id_mut(events) {
                 if request.covers(id) {
-                    follower.mask_enabled = request.on;
-                }
-            }
-            if request.covers(-2) {
-                self.hero.mask_enabled = request.on;
-            }
-            for (event, actor) in events.iter().zip(self.actors.iter_mut()) {
-                if i32::try_from(event.id).is_ok_and(|id| request.covers(id)) {
                     actor.mask_enabled = request.on;
                 }
             }
         }
+        // A save later in this tick reads the flags from the snapshot.
+        self.refresh_masked_characters(events);
+    }
+
+    /// Gives every character the mask flag a loaded save holds for it: on for the IDs in
+    /// `masked`, off for the others. Run once the map's actors are placed.
+    pub fn restore_character_masks(&mut self, masked: &BTreeSet<i32>, events: &[WolfMapEvent]) {
+        for (id, actor) in self.characters_by_id_mut(events) {
+            actor.mask_enabled = masked.contains(&id);
+        }
+    }
+
+    /// Lists the flagged characters in [`EventWorld::map_info`].
+    pub(super) fn refresh_masked_characters(&mut self, events: &[WolfMapEvent]) {
+        let mut masked = std::mem::take(&mut self.world.map_info.masked_characters);
+        masked.clear();
+        masked.extend(
+            self.characters_by_id_mut(events)
+                .filter(|(_, actor)| actor.mask_enabled)
+                .map(|(id, _)| id),
+        );
+        self.world.map_info.masked_characters = masked;
+    }
+
+    /// Every character with the ID command 290 knows it by: the followers (`-3` the first,
+    /// down to `-7`), the hero (`-2`) and the map events.
+    fn characters_by_id_mut<'a>(
+        &'a mut self,
+        events: &'a [WolfMapEvent],
+    ) -> impl Iterator<Item = (i32, &'a mut EventActor)> {
+        let followers = self
+            .follower_actors
+            .iter_mut()
+            .zip(0_i32..)
+            .map(|(actor, k)| ((-3_i32).saturating_sub(k), actor));
+        let events = events
+            .iter()
+            .zip(self.actors.iter_mut())
+            .filter_map(|(event, actor)| Some((i32::try_from(event.id).ok()?, actor)));
+        followers
+            .chain(std::iter::once((-2, &mut self.hero)))
+            .chain(events)
     }
 }
 

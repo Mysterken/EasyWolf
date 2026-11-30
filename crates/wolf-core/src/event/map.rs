@@ -294,6 +294,7 @@ impl EventRunner {
         info.map_loop = self.map_loop;
         info.show_shadows(&self.world.variables.drawn_shadows);
         info.compat = self.compat;
+        self.refresh_masked_characters(events);
         self.refresh_event_fields(events);
     }
 

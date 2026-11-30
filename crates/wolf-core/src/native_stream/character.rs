@@ -3,7 +3,27 @@
 
 use super::*;
 
+/// Where the mask flag is in the run.
+const MASK_FLAG_AT: usize = 4;
+
 impl Character {
+    /// Whether the screen mask clips the character: the byte, after the
+    /// word that opens its run. The `0x7D` record keeps none.
+    #[must_use]
+    pub fn mask_flag(&self) -> bool {
+        self.raw_144_50
+            .bytes
+            .get(MASK_FLAG_AT)
+            .is_some_and(|&byte| byte != 0)
+    }
+
+    /// Writes [`Self::mask_flag`], where the record has the byte.
+    pub fn set_mask_flag(&mut self, on: bool) {
+        if let Some(byte) = self.raw_144_50.bytes.get_mut(MASK_FLAG_AT) {
+            *byte = u8::from(on);
+        }
+    }
+
     /// The hero or a follower of a game that has never been saved
     /// ([`NativeStream::fresh`]): at the origin, facing 2, with no graphic.
     /// Every row is the value all the slot saves of the three builds share;

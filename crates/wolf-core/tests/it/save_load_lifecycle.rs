@@ -340,6 +340,7 @@ fn saves_written_read_back_and_loaded() {
             hero_move_speed: None,
             hero_half_tile: Some(wolf_core::HalfPoint { x: 6, y: 8 }),
             followers: Vec::new(),
+            masked_characters: None,
         })
     );
     assert!(!interpreter.is_running());
@@ -984,4 +985,132 @@ fn run_with(commands: &[EventCommand]) -> (EventInterpreter, EventWorld) {
     let (mut interpreter, mut world) = run(commands);
     interpreter.resume(&NONE, &mut world);
     (interpreter, world)
+}
+
+// ---- a native save carries the screen mask ----
+
+/// `bytes` (an engine-written native save) as Game.exe would have written it with a screen mask
+/// on: the history (a hiding fill, then an image shown at (190, -5)) in its record list, and the
+/// mask flag on its first picture and on its hero.
+fn with_screen_mask(bytes: &[u8]) -> Vec<u8> {
+    use wolf_core::native_stream::{ListEntry, RawText};
+    let save = NativeSave::parse(bytes)
+        .expect("a native save")
+        .with_encoding(WolfEncoding::Utf8);
+    let mut stream = save
+        .native_stream()
+        .expect("the engine's stream reads back");
+    let entry = |name: &str, words| ListEntry {
+        name: RawText::from_text(name, WolfEncoding::Utf8),
+        words,
+    };
+    stream.list = vec![
+        entry("", [-9999, -1, 0xFF]),
+        entry("Picture/Hole.png", [190, -5, 0]),
+    ];
+    stream.pictures[0].raw_52c_548.bytes[0] = 1;
+    stream.hero_block.hero.raw_144_50.bytes[4] = 1;
+    NativeSave::new(save.header.clone(), stream.write(), save.keys)
+        .with_container(save.container)
+        .to_bytes()
+}
+
+#[test]
+fn a_loaded_native_save_puts_its_screen_mask_back() {
+    use wolf_core::screen_mask::MaskOp;
+    let shown = RestoredPicture {
+        id: 5,
+        source: PictureSource::File("Picture/Cover.png".to_owned()),
+        pattern: 0,
+        look: PictureLook::default(),
+        z_order: 0,
+        show_order: 0,
+        traits: PictureTraits::default(),
+    };
+    let bytes = with_screen_mask(&engine_native_save(&SaveData {
+        pictures: Some(vec![shown]),
+        ..first_frame()
+    }));
+    // The game that loads has its own mask and has the map clipped.
+    let mut world = EventWorld::default();
+    world.mask.push(MaskOp::FillShow);
+    world.mask.map_mask = true;
+
+    let world = load_native(world, &bytes);
+
+    assert!(world.mask.active);
+    assert_eq!(
+        world.mask.ops,
+        vec![
+            MaskOp::FillHide,
+            MaskOp::Write {
+                file: "Picture/Hole.png".to_owned(),
+                x: 190,
+                y: -5,
+                center: false,
+                hide: false,
+            },
+        ]
+    );
+    assert!(world.mask.map_mask, "no save holds the map's flag");
+    assert_eq!(world.pictures.mask_flags()[0], vec![5]);
+}
+
+#[test]
+fn a_loaded_native_save_without_a_mask_drops_the_running_one() {
+    use wolf_core::screen_mask::MaskOp;
+    let bytes = engine_native_save(&first_frame());
+    let mut world = EventWorld::default();
+    world.mask.push(MaskOp::FillHide);
+
+    let world = load_native(world, &bytes);
+
+    assert!(!world.mask.active);
+    assert!(world.mask.ops.is_empty());
+}
+
+#[test]
+fn a_native_save_writes_the_games_mask_over_its_bases() {
+    use wolf_core::screen_mask::{MaskRecord, SavedMask};
+    let bytes = with_screen_mask(&engine_native_save(&SaveData {
+        pictures: Some(vec![RestoredPicture {
+            id: 5,
+            source: PictureSource::File("Picture/Cover.png".to_owned()),
+            pattern: 0,
+            look: PictureLook::default(),
+            z_order: 0,
+            show_order: 0,
+            traits: PictureTraits::default(),
+        }]),
+        ..first_frame()
+    }));
+    let memory = MemorySaves::new();
+    wolf_core::save::SaveFiles::write(&memory, "Save/SaveData01.sav", &bytes);
+    let saves = Saves::new(Rc::new(memory))
+        .with_encoding(WolfEncoding::Utf8)
+        .with_native_magic(Some(0xA0));
+    let written_over_the_base = |mask: SavedMask| {
+        let mut data = saves
+            .load(1, wolf_core::save::DEFAULT_SAVE_PATH)
+            .expect("the base loads");
+        data.mask = Some(mask);
+        saves.write_save(2, wolf_core::save::DEFAULT_SAVE_PATH, &data);
+        saves
+            .load(2, wolf_core::save::DEFAULT_SAVE_PATH)
+            .expect("the new slot loads")
+            .mask
+            .expect("a native save holds a mask")
+    };
+    // The base masks its picture and its hero; the game has since changed all of it.
+    let changed = SavedMask {
+        records: vec![MaskRecord::Fill { hide: false }],
+        pictures: [].into(),
+        characters: [-3].into(),
+    };
+    assert_eq!(written_over_the_base(changed.clone()), changed);
+    // And a game without a mask screen lists nothing.
+    assert_eq!(
+        written_over_the_base(SavedMask::default()),
+        SavedMask::default()
+    );
 }

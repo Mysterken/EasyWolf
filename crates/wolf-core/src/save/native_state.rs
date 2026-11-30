@@ -2,6 +2,7 @@
 //! pictures and tail decoded from it.
 
 use super::*;
+use crate::screen_mask::MaskRecord;
 
 /// The layout of a Game.exe state stream. The stream is not self-describing:
 /// the header record's version magic picks the layout. Each variant is named
@@ -109,6 +110,8 @@ pub struct NativeCharacter {
     /// The move speed (the second word of the counters run): clamped to `0..=255`;
     /// 3, "Standard", when the run is short.
     pub move_speed: u8,
+    /// Clipped by the screen mask (never in the `0x7D` layout).
+    pub masked: bool,
 }
 
 /// The map record of the state stream.
@@ -224,6 +227,7 @@ impl NativeSave {
                     index
                 }
             },
+            masked: c.mask_flag(),
         };
         let levels = head.system.bgm_levels();
         Ok(NativeState {
@@ -272,6 +276,11 @@ impl NativeSave {
                 .pictures
                 .iter()
                 .map(|picture| NativePicture::from_stream(picture, encoding))
+                .collect(),
+            mask: stream
+                .list
+                .iter()
+                .filter_map(|entry| MaskRecord::from_entry(entry, encoding))
                 .collect(),
             cdb,
             unread: stream.trailer.len(),
@@ -402,6 +411,8 @@ pub struct NativePicture {
     pub link_to_scroll: bool,
     /// The Red, Green and Blue tint percentages, `0..=200` (100 is untinted).
     pub color: [i32; 3],
+    /// Clipped by the screen mask (never in the `0x7D` layout).
+    pub masked: bool,
 }
 
 impl NativePicture {
@@ -457,6 +468,7 @@ impl NativePicture {
             anchor: Anchor::from_code(i32::from(picture.anchor_code())).unwrap_or_default(),
             link_to_scroll: picture.link_to_scroll(),
             color: picture.rgb_color(),
+            masked: picture.mask_flag(),
         }
     }
 
@@ -521,12 +533,15 @@ impl NativePicture {
 /// Of a picture that is not moving.
 pub(super) const IDLE_FRAMES: i32 = -1;
 
-/// The tail of the state stream: the pictures and the changeable database
-/// (CDB). The record list between them is passed over.
+/// The tail of the state stream: the pictures, the screen-mask history of the record list
+/// after them, and the changeable database (CDB).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeTail {
     /// The pictures, in slot order.
     pub pictures: Vec<NativePicture>,
+    /// The screen-mask history, empty without a mask screen (and in a save older than the
+    /// list, below `0x93`).
+    pub mask: Vec<MaskRecord>,
     /// One record per CDB type, in the `CDataBase.dat` layout: the index
     /// infos say which fields are numbers and which are strings, the rows
     /// hold the values at the time of the save.
