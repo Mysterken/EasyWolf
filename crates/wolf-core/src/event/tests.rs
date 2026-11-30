@@ -4744,6 +4744,7 @@ fn loading_a_save_ends_the_event_and_moves_the_hero() {
             hero_move_speed: None,
             hero_half_tile: None,
             followers: Vec::new(),
+            masked_characters: None,
         })
     );
     assert_eq!((v(&runner, 5), v(&runner, 1)), (1, 0));
@@ -6277,4 +6278,57 @@ fn a_settings_route_after_a_transfer_replaces_the_leftover_event_route() {
     }
     assert_eq!(runner.hero.move_speed, 2);
     assert_eq!(player.position(), destination, "no leftover steps");
+}
+
+#[test]
+fn a_loaded_saves_mask_flags_replace_every_characters() {
+    // A save flags its characters one by one: a load sets them all, and the next
+    // snapshot lists them for the save after.
+    let events = [
+        test_event(1, 1, 1, TRIGGER_AUTORUN, vec![]),
+        test_event(4, 2, 2, TRIGGER_AUTORUN, vec![]),
+    ];
+    let mut player = Player::new(4, 4);
+    let mut runner = floor_runner(&events, &mut player);
+    runner.hero.mask_enabled = true;
+
+    runner.restore_character_masks(&[-3, 4].into(), &events);
+
+    assert!(!runner.hero.mask_enabled);
+    assert!(runner.follower_actors[0].mask_enabled);
+    assert!(!runner.follower_actors[1].mask_enabled);
+    assert_eq!(
+        runner
+            .actors
+            .iter()
+            .map(|a| a.mask_enabled)
+            .collect::<Vec<_>>(),
+        [false, true]
+    );
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    runner.tick(&mut player, &held(None, false), &events, &world);
+    assert_eq!(runner.world.map_info.masked_characters, [-3, 4].into());
+}
+
+#[test]
+fn an_applied_mask_request_is_in_the_snapshot_a_later_event_saves() {
+    // The runner applies command 290's character flags between events, and the snapshot is
+    // rebuilt only at its own points: an event saving in between must still see the flag.
+    let mut player = Player::new(4, 4);
+    let mut runner = floor_runner(&[], &mut player);
+    runner
+        .world
+        .character_masks
+        .push(crate::screen_mask::CharacterMaskRequest {
+            lo: -2,
+            hi: -2,
+            this_event: None,
+            on: true,
+        });
+
+    runner.apply_character_effects(&[]);
+
+    assert!(runner.world.character_masks.is_empty());
+    assert_eq!(runner.world.map_info.masked_characters, [-2].into());
 }

@@ -312,6 +312,9 @@ pub struct MapInfo {
     /// The map wraps on its x / y axis, which `FIND_PATH_DIR` follows when the
     /// command names no loop.
     pub map_loop: (bool, bool),
+    /// The characters the screen mask clips (followers `-7..=-3`, hero `-2`, map events):
+    /// what a save keeps of command 290 target 3 types 7 / 8.
+    pub masked_characters: std::collections::BTreeSet<i32>,
     /// `Game.dat`'s era capabilities ([`crate::SystemInfo::compat`]), which the historical
     /// gates read; [`CompatProfile::latest`] opens them all.
     pub compat: CompatProfile,

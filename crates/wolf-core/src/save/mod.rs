@@ -591,6 +591,9 @@ pub struct SaveData {
     /// for an engine save of a layout whose map record holds none (the load then keeps the zoom
     /// showing). It lives in the 11 words of the map record.
     pub map_zoom: Option<MapZoom>,
+    /// The screen mask, with the flagged pictures and characters. `None` for a save that
+    /// holds none (an engine snapshot, the `0x7D` layout): the running game keeps its own.
+    pub mask: Option<crate::screen_mask::SavedMask>,
     /// The map's tiles as the engine shows them (map chip commands change
     /// them). A native write puts them in the stream, `None` leaves the base's; a native load
     /// puts the stream's in the map ([`MapTiles::apply_to`]), `None` when the stream takes them

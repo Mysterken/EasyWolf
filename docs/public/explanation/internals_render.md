@@ -187,6 +187,7 @@ Command 290 with target 3 drives a screen mask: `wolf_core::screen_mask::MaskSta
 - A flagged draw, or a run of them in painter order, is clipped like this: the target is copied before the draw, and the copy's pixels are put back wherever the mask hides. That works whatever the blend mode. On the CPU this is `ScreenMask::clip_runs`. On the GPU, `GpuMaskRun` emits `Effect::Capture` and then an `Effect::RuleTransition` with a hard border (`MASK_RULE_ALPHA`), so both paths clip the same pixels. The mask is stretched over the target the way a rule image is (so it scales with the UI scale).
 - `PictureLayer::mask` clips pictures. `Scene::mask` (a `SceneMask`) clips characters whose `RenderEntity::masked` is set, and clips the map's tile layers when the map flag is on. The host passes no scene mask under a map zoom-in, whose passes draw into separate layers.
 - Savestates hold the mask state in an optional `MASKS` section, so states written before it existed load with every flag off.
+- Game saves carry the writes and the picture and character flags too ([the screen mask in a save](../reference/formats_saves.md#the-screen-mask-in-a-save)).
 
 ## Pictures Attached to Characters (Command 290 Target 1 Type 52)
 

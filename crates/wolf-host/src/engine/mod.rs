@@ -357,6 +357,9 @@ enum FollowUp {
         hero_opacity: Option<u8>,
         hero_move_speed: Option<u8>,
         followers: Vec<wolf_core::FollowerPlace>,
+        /// The characters the screen mask clips, as the save flags them; `None` leaves the
+        /// flags as they are.
+        masked_characters: Option<std::collections::BTreeSet<i32>>,
         /// The loaded system variable 66: the panorama the save shows, over the one the loaded
         /// map's settings pick. `None` for a save that holds no value for it (an engine save
         /// made before the variable was kept), which leaves the map's pick.
@@ -1616,6 +1619,7 @@ impl EngineHost {
                 hero_move_speed,
                 hero_half_tile,
                 followers,
+                masked_characters,
             } => {
                 // The save's panorama, read before the transfer writes the loaded map's.
                 let panorama = self
@@ -1635,6 +1639,7 @@ impl EngineHost {
                         hero_opacity,
                         hero_move_speed,
                         followers,
+                        masked_characters,
                         panorama,
                     },
                 );

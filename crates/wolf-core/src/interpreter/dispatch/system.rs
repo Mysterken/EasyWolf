@@ -3,6 +3,7 @@
 //! the message and choice windows.
 
 use super::*;
+use crate::screen_mask::{CharacterMaskRequest, MaskState, SavedMask};
 
 /// A system or save command's step.
 pub(super) fn step_system_and_save(
@@ -90,6 +91,7 @@ fn save_game(cx: &Cmd<'_>, world: &mut EventWorld, file: i32) {
     split_world!(
         world, cx => scope,
         saves, loaded_save, map_info, pictures, playing_bgm, playing_bgs, screen_tone, map_zoom,
+        mask, character_masks, metrics,
     );
     let (slot, path) = save_target(&scope, file);
     // The frame's own common self variables are in
@@ -126,8 +128,38 @@ fn save_game(cx: &Cmd<'_>, world: &mut EventWorld, file: i32) {
         hero_move_speed: Some(map_info.hero.move_speed),
         hero_half_tile: Some(map_info.hero.position),
         followers: map_info.followers.clone(),
+        mask: Some(saved_mask(
+            mask,
+            character_masks,
+            pictures,
+            map_info,
+            metrics,
+        )),
     };
     saves.save(slot, &path, &data);
+}
+
+/// The screen mask as a save keeps it: the history and the flagged pictures and characters,
+/// the character requests the runner has not applied yet included.
+fn saved_mask(
+    mask: &MaskState,
+    requests: &[CharacterMaskRequest],
+    pictures: &Pictures,
+    map: &MapInfo,
+    metrics: &Metrics,
+) -> SavedMask {
+    let mut characters = map.masked_characters.clone();
+    let events = saved_events(map);
+    for request in requests {
+        let ids = (-7..=-2).chain(events.iter().map(|event| event.id));
+        request.apply_to(&mut characters, ids);
+    }
+    let [shown, ..] = pictures.mask_flags();
+    SavedMask {
+        records: mask.records(|file| metrics.get().and_then(|m| m.image_size(file))),
+        pictures: shown.into_iter().collect(),
+        characters,
+    }
 }
 
 /// Loads the game from the slot `file` names: a missing save loads nothing, and the event goes
@@ -137,11 +169,13 @@ fn load_game(cx: &Cmd<'_>, world: &mut EventWorld, file: i32) -> Step {
         world, cx => scope,
         saves, loaded_save, pictures, playing_bgm, playing_bgs, screen_tone, map_zoom,
         audio_requests, screen_transition, transition, reserved_common_event, start_requests,
+        mask, character_masks,
     );
     let (slot, path) = save_target(&scope, file);
-    let Some(data) = saves.load(slot, &path) else {
+    let Some(mut data) = saves.load(slot, &path) else {
         return Step::Next;
     };
+    let saved_mask = data.mask.take();
     let signal = InterpreterSignal::GameLoaded {
         map_id: data.map_id,
         x: data.position.0,
@@ -153,6 +187,7 @@ fn load_game(cx: &Cmd<'_>, world: &mut EventWorld, file: i32) -> Step {
         hero_move_speed: data.hero_move_speed,
         hero_half_tile: data.hero_half_tile,
         followers: data.followers.clone(),
+        masked_characters: saved_mask.as_ref().map(|saved| saved.characters.clone()),
     };
     let music = load_music(&data, scope.dbs);
     let number = data.bgm_number;
@@ -177,6 +212,13 @@ fn load_game(cx: &Cmd<'_>, world: &mut EventWorld, file: i32) -> Step {
         screen_tone,
         map_zoom,
     );
+    // After the pictures are the save's: its mask and their flags. A save that holds none
+    // keeps the running mask.
+    if let Some(saved) = saved_mask {
+        mask.replay(&saved.records);
+        character_masks.clear();
+        pictures.restore_mask_flags([saved.pictures.into_iter().collect(), Vec::new(), Vec::new()]);
+    }
     let (number, file) = match &music {
         BgmChange::Play { file, .. } => (number, file.clone()),
         BgmChange::Stop { .. } => (None, String::new()),
@@ -197,4 +239,85 @@ fn load_game(cx: &Cmd<'_>, world: &mut EventWorld, file: i32) -> Step {
     *reserved_common_event = None;
     start_requests.clear();
     Step::Loaded(signal)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::picture::{PictureAction, PictureChange, PictureCommand, PictureMetrics};
+    use crate::screen_mask::{MaskOp, MaskRecord};
+    use crate::text_codes::ExpandedText;
+
+    struct Square;
+
+    impl PictureMetrics for Square {
+        fn image_size(&self, _file: &str) -> Option<(u32, u32)> {
+            Some((20, 20))
+        }
+
+        fn text_size(&self, _text: &ExpandedText) -> (u32, u32) {
+            (0, 0)
+        }
+    }
+
+    #[test]
+    fn a_save_captures_the_mask_with_the_requests_not_yet_applied() {
+        let mut mask = MaskState::default();
+        mask.push(MaskOp::Write {
+            file: "m.png".into(),
+            x: 100,
+            y: 50,
+            center: true,
+            hide: true,
+        });
+        let mut pictures = Pictures::default();
+        for id in [1, 2] {
+            pictures.apply(PictureCommand {
+                ids: (id, id),
+                delay: 0,
+                action: PictureAction::Show {
+                    source: PictureSource::File("p.png".into()),
+                    change: PictureChange::default(),
+                },
+            });
+        }
+        pictures.set_mask_range(2, 2, true);
+        let map = MapInfo {
+            masked_characters: [-3].into(),
+            ..MapInfo::default()
+        };
+        // The same tick's command 290: the hero on, the first follower off.
+        let request = |id, on| CharacterMaskRequest {
+            lo: id,
+            hi: id,
+            this_event: None,
+            on,
+        };
+        let requests = [request(-2, true), request(-3, false), request(-4, true)];
+
+        let saved = saved_mask(
+            &mask,
+            &requests,
+            &pictures,
+            &map,
+            &Metrics::new(Rc::new(Square)),
+        );
+
+        assert_eq!(
+            saved.records,
+            vec![
+                MaskRecord::Fill { hide: false },
+                MaskRecord::Draw {
+                    file: "m.png".into(),
+                    x: 90,
+                    y: 40,
+                    hide: true,
+                },
+            ]
+        );
+        assert_eq!(saved.pictures, [2].into());
+        assert_eq!(saved.characters, [-4, -2].into());
+    }
 }

@@ -158,12 +158,16 @@ In the decoded payload (`NativeStream`), game state is serialized across eight s
 | **§D** | **System Block** | **Timing & Audio State:** Cumulative play time in whole seconds (SysVar 29), 60 FPS sub-second frame counter, message window coordinates, font size, key repeat, fog settings (SysVars 61..65 in v2), active BGM filename, volume, pitch, and pan. |
 | **§E** | **Variable Block** | **Global State & Self Variables:** Runtime salt token, Sub-block 1 (inactive map event self-variables), Sub-block 2 (global integer banks: 10 banks of 100k ints in v2; up to 100 in v3), Sub-block 3 (global strings `S[0..]`), Sub-block 4 (common event self-integers `CSelf[0..4]`), Sub-block 5 (common event self-strings `CSelf[5..9]`), and keyed table `(i32, u8)` (v3 only). |
 | **§F** | **Picture Stack** | **Picture Layers (1..9999):** Picture count (`i16`), followed by picture records: picture ID, text/window flags, asset path or text, target/start X/Y coordinates `[i32; 4]`, window size, pattern index, opacity, zoom `[i32; 4]`, rotation angle `[i32; 2]`, Command 290 color blend words, free transform matrix (`corners: [i32; 16]`), and 50 effect words. |
-| **§G** | **Record List** *(v3 only)* | Named string and 3-word entries for modern v3 extension metadata. |
-| **§H** | **Changeable DB (CDB)** | **Dynamic Game Database:** Tail marker byte `0x6F`, CDB type count (`u32`), sequential types matching `CDataBase.dat` layout (separator `0xAA_AA_AA_AA`, `index_infos`, rows), closing null byte `0x00`, and stream trailer byte `0x19`. |
+| **§G** | **Screen-Mask History** *(magic `0x93` and later)* | The record list: a count (`i32`), then one record per command 290 mask write: image name and three words (left, top, `0` shows / `1` hides; a fill is `-9999, -1,` and the byte `0` or `0xFF`). Older saves go from the pictures to the tail marker. |
+| **§H** | **Changeable DB (CDB)** | **Dynamic Game Database:** Tail marker byte `0x6F`, CDB type count (`u32`), sequential types matching `CDataBase.dat` layout (separator bytes `FE FF FF FF`, `index_infos`, rows), closing null byte `0x00`, and stream trailer byte `0x19`. |
 
 ### Pictures in a save
 
 Every decoded layout, `Version200` (`0x7D`) included, holds the engine's pictures (including their composite blend mode, placement anchor and "link to scroll" flag, which keeps a picture drawn in map coordinates after a load) in its own state stream, so the native writer puts them there and a load restores them from it. Older builds of the engine kept the `0x7D` pictures in a `<save>.pictures` file next to the save, tied to the save's bytes by a fingerprint; a load still reads such a file when its fingerprint matches, but the engine no longer writes one.
+
+### The screen mask in a save
+
+A Game.exe save of magic `0x93` or later holds the screen mask (command 290, target 3) as the history of its writes, and every layout but `0x7D` flags each picture and character the mask clips. A load replays the history and sets those flags; a save with no history leaves the game without a mask. A native write lists the running mask the way Game.exe records it: first a fill, then each image by its top-left, so a centered image is placed using its size (one that cannot be loaded draws nothing and is left out). No save holds the map's own mask flag (types 9 / 10), so a load keeps the running one. The engine's own snapshot holds no mask, and loading one keeps the running mask. This was confirmed on the `v3.691` `Game.exe`. What older builds write was not confirmed, nor what `Game.exe` does with a mask already on screen when it loads a save with no history (the engine drops it).
 
 ### Background sounds in a save
 

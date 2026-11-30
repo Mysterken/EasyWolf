@@ -464,6 +464,7 @@ impl EngineHost {
                 hero_opacity,
                 hero_move_speed,
                 followers,
+                masked_characters,
                 panorama,
             } => {
                 // The panorama is the save's (system variable 66), not the one the loaded map's
@@ -484,6 +485,10 @@ impl EngineHost {
                     // saved state goes over the pages' own.
                     self.events.reset_actors(&self.map.events);
                     self.events.restore_events(&events, &self.map.events);
+                    if let Some(masked) = &masked_characters {
+                        self.events
+                            .restore_character_masks(masked, &self.map.events);
+                    }
                 }
                 if let Some(facing) = Direction::from_numpad(direction) {
                     self.player.facing = facing;

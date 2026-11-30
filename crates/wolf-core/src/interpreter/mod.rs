@@ -898,6 +898,9 @@ pub enum InterpreterSignal {
         hero_half_tile: Option<HalfPoint>,
         /// Where the followers stood (empty for an engine save, which puts them on the hero).
         followers: Vec<FollowerPlace>,
+        /// The characters the screen mask clips, by ID, as a Game.exe save flags them;
+        /// the host gives them back once the map is loaded. `None` leaves the flags alone.
+        masked_characters: Option<std::collections::BTreeSet<i32>>,
     },
     /// Command 130 on the hero. The host moves the hero, then calls
     /// [`EventInterpreter::resume`] again to continue the event. A map

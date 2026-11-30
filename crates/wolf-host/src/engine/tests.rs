@@ -5042,6 +5042,7 @@ fn a_loaded_game_whose_map_is_still_downloading_waits_for_it() {
             hero_opacity: None,
             hero_move_speed: None,
             followers: Vec::new(),
+            masked_characters: None,
         },
     );
     assert_eq!(
@@ -5077,6 +5078,7 @@ fn a_loaded_game_given_up_on_still_faces_where_it_was_saved() {
             hero_opacity: None,
             hero_move_speed: None,
             followers: Vec::new(),
+            masked_characters: None,
         },
     );
     host.cancel_pending_transfer();
@@ -5101,6 +5103,7 @@ fn a_loaded_game_gives_the_hero_the_opacity_it_was_saved_with() {
             hero_opacity: Some(u8::MAX),
             hero_move_speed: None,
             followers: Vec::new(),
+            masked_characters: None,
         },
     );
     assert_eq!(host.events.hero.opacity, u8::MAX);
@@ -5119,6 +5122,7 @@ fn a_loaded_game_gives_the_hero_the_opacity_it_was_saved_with() {
                 hero_opacity: saved,
                 hero_move_speed: None,
                 followers: Vec::new(),
+                masked_characters: None,
             },
         );
         assert_eq!(host.events.hero.opacity, want, "saved {saved:?}");
@@ -5159,6 +5163,7 @@ fn a_loaded_game_clears_the_effects_a_title_map_left_on_the_hero() {
             hero_opacity: Some(u8::MAX),
             hero_move_speed: None,
             followers: Vec::new(),
+            masked_characters: None,
         },
     );
     assert_eq!(
@@ -5192,6 +5197,7 @@ fn a_load_of_the_map_already_shown_gives_its_events_back_their_pages() {
             hero_opacity: None,
             hero_move_speed: None,
             followers: Vec::new(),
+            masked_characters: None,
         },
         true,
     );
@@ -5213,6 +5219,7 @@ fn a_loaded_game_waiting_for_its_map_gives_the_hero_her_opacity_when_it_arrives(
             hero_opacity: Some(u8::MAX),
             hero_move_speed: None,
             followers: Vec::new(),
+            masked_characters: None,
         },
     );
     assert_eq!(host.events.hero.opacity, 0, "not before the map is there");
@@ -5240,6 +5247,7 @@ fn a_loaded_game_whose_map_the_archive_lacks_is_skipped_at_once() {
             hero_opacity: None,
             hero_move_speed: None,
             followers: Vec::new(),
+            masked_characters: None,
         },
     );
     assert_eq!(host.pending_transfer(), None);
@@ -6183,11 +6191,35 @@ fn a_loaded_game_without_a_panorama_clears_it_on_a_map_that_keeps_it() {
         hero_move_speed: None,
         hero_half_tile: None,
         followers: Vec::new(),
+        masked_characters: None,
     });
     assert_eq!(host.events.map_id, 2);
     assert_eq!(panorama_file(&host), None);
     assert!(host.panorama_texture.is_none());
     assert_eq!(panorama_variable(&host), PANORAMA_NONE);
+}
+
+#[test]
+fn a_loaded_game_gives_its_characters_the_saved_mask_flags() {
+    let mut host = host_with_panorama_maps();
+    host.transfer_to(1, HalfPoint::of_tile(0, 0)).unwrap();
+    let load = |masked_characters| FollowUp::LoadedGame {
+        panorama: None,
+        events: Vec::new(),
+        tiles: None,
+        direction: 2,
+        hero_opacity: None,
+        hero_move_speed: None,
+        followers: Vec::new(),
+        masked_characters,
+    };
+    host.finish_transfer(load(Some([-2].into())), true);
+    assert!(host.events.hero.mask_enabled);
+    // A save that says nothing leaves the flag; one that flags no one clears it.
+    host.finish_transfer(load(None), true);
+    assert!(host.events.hero.mask_enabled);
+    host.finish_transfer(load(Some([].into())), true);
+    assert!(!host.events.hero.mask_enabled);
 }
 
 #[test]
@@ -6210,6 +6242,7 @@ fn a_loaded_game_shows_the_panorama_row_its_variable_names() {
         hero_move_speed: None,
         hero_half_tile: None,
         followers: Vec::new(),
+        masked_characters: None,
     });
     // Map 1's settings pick row 0; the save's row 1 wins.
     assert_eq!(panorama_file(&host), Some("Fog/b.png"));
@@ -6237,6 +6270,7 @@ fn a_loaded_save_without_variable_66_keeps_the_panorama_its_map_picks() {
         hero_move_speed: None,
         hero_half_tile: None,
         followers: Vec::new(),
+        masked_characters: None,
     });
     assert_eq!(panorama_file(&host), Some("Fog/a.png"));
     assert_eq!(panorama_variable(&host), 0);

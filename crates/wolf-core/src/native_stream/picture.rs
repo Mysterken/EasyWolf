@@ -38,6 +38,23 @@ impl CdbType {
 pub(super) const SHOW_ORDER_WORD: usize = 17;
 
 impl Picture {
+    /// Whether the screen mask clips the picture: the word, the first of its run.
+    /// The `0x7D` record keeps none.
+    #[must_use]
+    pub fn mask_flag(&self) -> bool {
+        self.raw_52c_548
+            .bytes
+            .first_chunk::<4>()
+            .is_some_and(|word| *word != [0; 4])
+    }
+
+    /// Writes [`Self::mask_flag`], where the record has the word.
+    pub fn set_mask_flag(&mut self, on: bool) {
+        if let Some(word) = self.raw_52c_548.bytes.first_chunk_mut::<4>() {
+            *word = i32::from(on).to_le_bytes();
+        }
+    }
+
     /// The anchor code (in the `0x7D` layout): the `i16`
     /// at bytes `2..4` of [`Self::raw_310_311_300`]; `0` if the run is short.
     pub fn anchor_code(&self) -> i16 {
