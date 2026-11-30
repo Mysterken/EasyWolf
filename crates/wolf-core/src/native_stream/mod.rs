@@ -107,6 +107,8 @@ pub(crate) mod names {
 /// The layer count of a `0x7D` map record, which stores the width and the
 /// height only.
 const V200_LAYERS: u32 = 3;
+/// The layers of a map record that holds no layer count ([`Gates::map_layers`]).
+const GATED_MAP_LAYERS: u32 = 3;
 
 /// The eight bytes a `0x80` stream's system record ends with (two little-endian words,
 /// `5` and `0`), right before the variable block's token. A `0x7D` record ends at the
@@ -141,6 +143,14 @@ pub(crate) struct Gates {
 impl Gates {
     /// The two header maps (§A), from `0x93`.
     pub(crate) fn header_maps(self) -> bool {
+        self.magic >= 0x93
+    }
+
+    /// The map record's layer count word, from `0x93`: Game.exe's reader presets
+    /// [`GATED_MAP_LAYERS`] and reads the word only for a later build, so a `0x91` or
+    /// `0x92` map record goes from the height straight to the tiles
+    /// (`universal_native_save_system.md` §3.1).
+    pub(crate) fn map_layers(self) -> bool {
         self.magic >= 0x93
     }
 
