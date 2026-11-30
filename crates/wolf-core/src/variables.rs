@@ -566,8 +566,13 @@ pub struct VariableStore {
     /// refreshes it every tick.
     pub hero: HeroFields,
     /// The hero's and the followers' shadows (field 5 of characters 0..=5). A write
-    /// takes effect at once; a savestate keeps them in a section of their own.
+    /// takes effect at once for the variables' own reads; a savestate keeps them in a
+    /// section of their own.
     pub shadows: CharacterShadows,
+    /// The shadows as drawn and as command 124's field 8 reads them: [`Self::shadows`]
+    /// as of the last [`Self::latch_shadows`], which the runner calls once a tick. Not
+    /// saved: a restore latches the restored shadows.
+    pub drawn_shadows: CharacterShadows,
     /// The map events as the character variables read them (`9_100_000 + 10 * e + f`
     /// and `9_190_000 + f`), keyed by event ID; not saved, the runner refreshes
     /// them every tick. An event not in the map reads 0.
@@ -846,6 +851,26 @@ impl VariableStore {
         self.shadows.follower(slot)
     }
 
+    /// Copies the shadows as written ([`Self::shadows`]) to the shadows drawn and read by
+    /// command 124's field 8 ([`Self::drawn_shadows`]). Game.exe does this once a frame in
+    /// the hero's update (`hero_character_variable_position_writes.md` §3.4), so a field 8
+    /// read in the tick of a write still sees the previous shadow.
+    pub const fn latch_shadows(&mut self) {
+        self.drawn_shadows = self.shadows;
+    }
+
+    /// The hero's shadow number as drawn and as command 124's field 8 reads it: the
+    /// value of [`Self::hero_shadow`] at the last [`Self::latch_shadows`].
+    pub const fn drawn_hero_shadow(&self) -> u8 {
+        self.drawn_shadows.hero
+    }
+
+    /// Follower `slot`'s shadow number as drawn and as command 124's field 8 reads it: the
+    /// value of [`Self::follower_shadow`] at the last [`Self::latch_shadows`].
+    pub fn drawn_follower_shadow(&self, slot: usize) -> u8 {
+        self.drawn_shadows.follower(slot)
+    }
+
     /// Writes the hero's shadow, as system variable 36 and character variable `9180005`
     /// both do: system variable 36 keeps the low 16 bits, sign-extended, and the hero
     /// shows the low byte.
@@ -860,12 +885,14 @@ impl VariableStore {
         self.hero.shadow = i32::from(shadow);
     }
 
-    /// Takes the hero's shadow from system variable 36, where a loaded save put it. A
+    /// Takes the hero's shadow from system variable 36, where a loaded save put it, and
+    /// draws it at once (Game.exe's hero reset seeds the drawn shadow, no frame later). A
     /// store that never held the variable keeps the shadow it shows.
     pub fn sync_hero_shadow_from_system(&mut self) {
         if let Some(&value) = self.system.get(&SYSTEM_HERO_SHADOW) {
             self.show_hero_shadow(low_byte(value));
         }
+        self.latch_shadows();
     }
 
     /// Writes field 5 of character `character`: the hero's goes to system variable 36 too
@@ -1341,7 +1368,7 @@ crate::savestate::codec::persist_in_place!(VariableStore {
     screen,
     camera_writes,
     mouse_wheel
-} keep { random, shadows, window_position_defaults });
+} keep { random, shadows, drawn_shadows, window_position_defaults });
 
 #[cfg(test)]
 mod tests {

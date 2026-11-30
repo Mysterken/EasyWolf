@@ -292,7 +292,7 @@ impl EventRunner {
         replay_overwrites(&mut info.grid, &self.world.map_chip_overwrites);
         info.hero_full_hitbox = self.hero_full_hitbox;
         info.map_loop = self.map_loop;
-        info.show_shadows(&self.world.variables.shadows);
+        info.show_shadows(&self.world.variables.drawn_shadows);
         info.compat = self.compat;
         self.refresh_event_fields(events);
     }
