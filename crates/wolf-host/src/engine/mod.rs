@@ -132,6 +132,17 @@ pub const SYSTEM_TEXT_SHADOW: u32 = 21;
 pub const HIGH_RES_UI_SCALE: u32 = 2;
 /// The largest game [`EngineHost::use_high_res_ui`] enlarges.
 const SMALL_GAME_WIDTH: u32 = 320;
+
+/// How many times larger than a `width` x `height` game's screen Game.exe draws its windows
+/// and text: [`HIGH_RES_UI_SCALE`] for a game no larger than 320 x 240 (blitted 2x to a
+/// 640 x 480 back buffer), 1 for a larger one.
+pub(crate) fn native_text_scale(width: u32, height: u32) -> u32 {
+    if width <= SMALL_GAME_WIDTH && height <= SMALL_GAME_HEIGHT {
+        HIGH_RES_UI_SCALE
+    } else {
+        1
+    }
+}
 const SMALL_GAME_HEIGHT: u32 = 240;
 /// Panorama speeds are in 1/8 pixels per tick.
 const PANORAMA_SPEED_UNITS: f32 = 8.0;
@@ -381,6 +392,10 @@ struct FileMetrics {
     /// System variable 8, kept current by the host ([`EngineHost::sync_metrics_base_font_size`])
     /// so text pictures measure at the size the renderer draws them, even headless.
     base_font_size: Rc<Cell<u32>>,
+    /// How many times larger than its logical screen Game.exe draws the game's text
+    /// ([`native_text_scale`]): text pictures measure at that scale, whatever scale the host
+    /// shows them at.
+    text_scale: u32,
     /// Shared with [`EngineHost::image_dimensions`], which records the pictures it loads.
     image_sizes: ImageSizes,
     inline_sizes: RefCell<HashMap<InlineImage, Option<(u32, u32)>>>,
@@ -442,7 +457,12 @@ impl PictureMetrics for FileMetrics {
     fn text_size(&self, text: &ExpandedText) -> (u32, u32) {
         let mut fonts = self.fonts.borrow_mut();
         fonts.set_base_size(self.base_font_size.get());
-        wolf_render::picture::text_size(&fonts, text, |image| self.inline_size(image))
+        wolf_render::picture::text_size_scaled(
+            &fonts,
+            text,
+            |image| self.inline_size(image),
+            self.text_scale,
+        )
     }
 
     fn video_timing(&self, _id: i32, file: &str) -> Option<(i32, i32)> {
@@ -1321,6 +1341,7 @@ impl EngineHost {
             files: self.files.clone(),
             fonts: Rc::clone(&self.fonts),
             base_font_size: Rc::clone(&self.metrics_base_font_size),
+            text_scale: native_text_scale(self.framebuffer.width, self.framebuffer.height),
             image_sizes: Rc::clone(&self.image_dimensions),
             inline_sizes: RefCell::new(HashMap::new()),
             video_metas: RefCell::new(HashMap::new()),

@@ -64,7 +64,7 @@ pub use gpu_bake::{CroppedLayer, PictureBakes, additive_remainder};
 use shape::*;
 pub use shape::{SQUARE, Shape, TriangleDirection, shape};
 use text::*;
-pub use text::{InlineImages, image_size, text_size};
+pub use text::{InlineImages, image_size, text_size, text_size_scaled};
 pub use text_cache::TextPictureCache;
 use text_cache::{TextEntry, TextMode};
 pub(crate) use window::draw_window_image;

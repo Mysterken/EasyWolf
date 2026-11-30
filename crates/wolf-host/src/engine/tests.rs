@@ -3433,6 +3433,28 @@ fn text_picture_metrics_follow_system_variable_8_without_rendering() {
 }
 
 #[test]
+fn a_small_games_text_picture_border_measures_in_its_2x_screen_pixels() {
+    // Game.exe draws a 320 x 240 game's text on its 2x surface, where `\E` is a 1-pixel
+    // border: command 124 reads 1 logical pixel more per glyph there, 2 in a 640 x 480 game
+    // (`font_typography.md` §8), however the host shows the game.
+    use wolf_core::text_codes::expand;
+    let widen = |(width, height): (u32, u32)| {
+        let mut game = AssetLoader::load_from(None);
+        (game.resolution_width, game.resolution_height) = (width, height);
+        let mut host = EngineHost::new(game);
+        host.step();
+        let metrics = host.events.world.metrics.get().expect("metrics installed");
+        let width = |raw: &str| metrics.text_size(&expand(raw, |_, _| None)).0;
+        width("\\EWWWW") - width("WWWW")
+    };
+    assert_eq!(native_text_scale(320, 240), 2);
+    assert_eq!(native_text_scale(320, 241), 1);
+    assert_eq!(native_text_scale(640, 480), 1);
+    assert_eq!(widen((320, 240)), 4);
+    assert_eq!(widen((640, 480)), 8);
+}
+
+#[test]
 fn text_picture_measures_at_system_variable_8_written_in_the_same_tick() {
     // One event writes system variable 8 (121), shows a text picture (150)
     // and reads its width and height (124) in a single tick: the metrics

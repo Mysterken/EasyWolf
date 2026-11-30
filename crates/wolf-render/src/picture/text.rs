@@ -26,6 +26,25 @@ pub fn text_size(
     (laid_out.width, laid_out.height)
 }
 
+/// [`text_size`] in logical pixels for a game drawn `scale` times larger than its logical
+/// screen: `text` is laid out at that scale ([`layout_with_images_scaled`]) and its box divided
+/// by it, rounded up. Game.exe measures a 320 x 240 game's text on its 2x surface, where a
+/// border is a screen pixel, so `\E` adds 1 logical pixel per glyph there and 2 at 1x
+/// (`font_typography.md` §8).
+pub fn text_size_scaled(
+    fonts: &FontEngine,
+    text: &ExpandedText,
+    image_size: impl Fn(&InlineImage) -> Option<(u32, u32)>,
+    scale: u32,
+) -> (u32, u32) {
+    let scale = scale.max(1);
+    let laid_out = layout_with_images_scaled(fonts, text, image_size, scale);
+    (
+        laid_out.width.div_ceil(scale),
+        laid_out.height.div_ceil(scale),
+    )
+}
+
 /// Which strokes of a text picture [`draw_text_box`] draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TextPass {

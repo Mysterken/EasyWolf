@@ -317,9 +317,10 @@ impl EngineHost {
     /// window's resolution, so 16-pixel text stays 16 pixels
     /// instead of becoming 32 blocky ones. Larger games keep one scale.
     pub fn use_high_res_ui(&mut self) {
-        let small = self.framebuffer.width <= SMALL_GAME_WIDTH
-            && self.framebuffer.height <= SMALL_GAME_HEIGHT;
-        self.set_ui_scale(if small { HIGH_RES_UI_SCALE } else { 1 });
+        self.set_ui_scale(native_text_scale(
+            self.framebuffer.width,
+            self.framebuffer.height,
+        ));
     }
 
     /// Draws the windows `scale` times larger than the scene (at least 1);
