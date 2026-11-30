@@ -185,6 +185,41 @@ impl Gates {
         self.magic >= 0x95
     }
 
+    /// Whether the system block's two background-sound tables are counted lists of
+    /// keyed records: from `0x93`. Before, the numbers table is one word (channel 0's) and the
+    /// sounds table one uncounted entry of a name and three words
+    /// (`universal_native_save_system.md` §3.1).
+    pub(crate) fn counted_bgs(self) -> bool {
+        self.magic >= 0x93
+    }
+
+    /// The bytes of the music's level words ([`BGM_LEVELS_RUN`]): three, the fourth (the pan)
+    /// from `0x93`.
+    pub(crate) fn bgm_levels_len(self) -> usize {
+        if self.magic >= 0x93 { 4 * 4 } else { 3 * 4 }
+    }
+
+    /// The bytes of the system block's run and its permission table: from
+    /// `0x8D`.
+    pub(crate) fn c7c_len(self) -> usize {
+        if self.magic >= 0x8D { 14 } else { 0 }
+    }
+
+    /// The bytes of the permission table: from `0x8D`.
+    pub(crate) fn permission_table_len(self) -> usize {
+        if self.magic >= 0x8D { 0x100 } else { 0 }
+    }
+
+    /// The bytes of the run: the two bytes from `0x8D`, the word from
+    /// `0x8E`.
+    pub(crate) fn d8a_len(self) -> usize {
+        match self.magic {
+            0..=0x8C => 0,
+            0x8D => 2,
+            _ => 2 + 4,
+        }
+    }
+
     /// The bytes of a character's two getter words ([`names::GETTERS`]): from `0x9E`, whatever
     /// the layout (Game.exe's character reader reads them only past `0x9D`).
     pub(crate) fn getters_len(self) -> usize {
@@ -501,6 +536,12 @@ pub(crate) const BGM_LEVELS_RUN: &str = "+0xa58 +0xa5c +0xa60 +0xd90";
 const BGS_NUMBERS_RUN: &str = "+0x8e4 records (key, value)";
 /// The run that holds them again: the count, then (channel, text, four words) records.
 const BGS_SOUNDS_RUN: &str = "+0x8e4 records (key, str16, 4 words)";
+/// The system block's 14-byte run ([`Gates::c7c_len`]).
+const C7C_RUN: &str = "+0xc7c … +0xc89";
+/// The system block's 256-byte permission table ([`Gates::permission_table_len`]).
+const PERMISSION_TABLE_RUN: &str = "+0xc8a permission table";
+/// The system block's run ([`Gates::d8a_len`]).
+const D8A_RUN: &str = "+0xd8a +0xd8b +0xd8c";
 /// The run holding the message window words (§D).
 const WINDOW_WORDS_RUN: &str = "+0x0 +0x938 +0x8f0 … +0x910";
 /// The run holding the font size word (§D).

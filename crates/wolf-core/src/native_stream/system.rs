@@ -318,6 +318,30 @@ pub(super) fn read_bgs_sounds(bytes: &[u8]) -> Option<Vec<BgsChannelState>> {
     Some(channels)
 }
 
+/// [`BGS_NUMBERS_RUN`] as a build before `0x93` writes it: channel 0's number alone, -1 when
+/// the table holds none (what such a save holds with no sound playing).
+fn write_one_bgs_number(w: &mut StreamWriter, raw: &Raw) {
+    let number = read_bgs_numbers(&raw.bytes)
+        .and_then(|pairs| pairs.into_iter().find(|&(channel, _)| channel == 0))
+        .map_or(-1, |(_, number)| number);
+    w.mark(raw.name, false, |w| w.i32(number));
+}
+
+/// [`BGS_SOUNDS_RUN`] as a build before `0x93` writes it: channel 0's name, volume, pitch
+/// and last word, with no count and no key; an empty name and three zeros when the table holds
+/// no channel 0 (what such a save holds with no sound playing).
+fn write_one_bgs_sound(w: &mut StreamWriter, raw: &Raw) {
+    let channel = read_bgs_sounds(&raw.bytes)
+        .and_then(|channels| channels.into_iter().find(|channel| channel.channel == 0));
+    let (file, words) = channel.map_or((RawText(vec![0]), [0; 3]), |channel| {
+        (channel.file, [channel.volume, channel.pitch, channel.extra])
+    });
+    w.mark(raw.name, true, |w| {
+        w.text16(&file);
+        w.words(&words);
+    });
+}
+
 /// [`BGS_NUMBERS_RUN`] for `channels`.
 pub(super) fn write_bgs_numbers(channels: &[BgsChannelState]) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -583,6 +607,12 @@ impl SystemBlock {
                     STRING_SETS_RUN if !w.holds(Gates::string_sets) => {}
                     STRING_PAIRS_RUN | VECTOR_DA0_RUN if !w.holds(Gates::string_pairs) => {}
                     GLOBAL_984_RUN => w.raw_len(raw, Gates::global_984_len),
+                    BGS_NUMBERS_RUN if !w.holds(Gates::counted_bgs) => write_one_bgs_number(w, raw),
+                    BGS_SOUNDS_RUN if !w.holds(Gates::counted_bgs) => write_one_bgs_sound(w, raw),
+                    BGM_LEVELS_RUN => w.raw_len(raw, Gates::bgm_levels_len),
+                    C7C_RUN => w.raw_len(raw, Gates::c7c_len),
+                    PERMISSION_TABLE_RUN => w.raw_len(raw, Gates::permission_table_len),
+                    D8A_RUN => w.raw_len(raw, Gates::d8a_len),
                     _ => w.raw(raw),
                 },
                 SystemPart::PlayTime(seconds) => w.mark("+0x8d0", false, |w| w.i32(*seconds)),
@@ -638,6 +668,67 @@ impl VariableBlock {
     }
 }
 
+impl StateReader<'_> {
+    /// The first background-sound table ([`BGS_NUMBERS_RUN`]), kept as the counted list the
+    /// builds from `0x93` write: an earlier build's one word is channel 0's number.
+    fn bgs_numbers(&mut self) -> Result<Raw, StateError> {
+        if self.gates().counted_bgs() {
+            return self.capture(BGS_NUMBERS_RUN, false, |r| r.skip_records(8));
+        }
+        let number = self.i32()?;
+        Ok(Raw {
+            name: BGS_NUMBERS_RUN,
+            bytes: [1, 0, number]
+                .into_iter()
+                .flat_map(i32::to_le_bytes)
+                .collect(),
+            text: false,
+        })
+    }
+
+    /// The music's levels ([`BGM_LEVELS_RUN`]), kept as four words: an earlier build's three
+    /// (before `0x93`) read with a pan of 0.
+    fn bgm_levels(&mut self) -> Result<Raw, StateError> {
+        let len = self.gates().bgm_levels_len();
+        let mut raw = self.raw(BGM_LEVELS_RUN, len)?;
+        raw.bytes.resize(4 * 4, 0);
+        Ok(raw)
+    }
+
+    /// The second background-sound table ([`BGS_SOUNDS_RUN`]), kept as the counted list the
+    /// builds from `0x93` write: an earlier build's one uncounted entry (a name and three words)
+    /// is channel 0's, its words read as the volume, the pitch and the undecoded last word (as
+    /// the `0x7D` record's third), with a pan of 0.
+    fn bgs_sounds(&mut self) -> Result<Raw, StateError> {
+        if self.gates().counted_bgs() {
+            return self.capture(BGS_SOUNDS_RUN, true, |r| {
+                for _ in 0..r.count()? {
+                    r.skip(4)?;
+                    r.skip_text16()?;
+                    r.skip_words(4)?;
+                }
+                Ok(())
+            });
+        }
+        let file = self.text16()?;
+        let [volume, pitch, extra] = [self.i32()?, self.i32()?, self.i32()?];
+        let channel = BgsChannelState {
+            channel: 0,
+            file,
+            number: -1,
+            volume,
+            pitch,
+            pan: 0,
+            extra,
+        };
+        Ok(Raw {
+            name: BGS_SOUNDS_RUN,
+            bytes: write_bgs_sounds(&[channel]),
+            text: true,
+        })
+    }
+}
+
 impl<'a> StateReader<'a> {
     /// The system block, run by run in the order of §D.
     pub(super) fn system_block(&mut self) -> Result<SystemBlock, StateError> {
@@ -657,7 +748,7 @@ impl<'a> StateReader<'a> {
         raw!("+0x8cc +0x8cd", 1 + 1);
         parts.push(SystemPart::PlayTime(self.i32()?));
         raw!("+0x8d4 +0x8dc", 4 + 4);
-        walk!("+0x8e4 records (key, value)", false, |r| r.skip_records(8));
+        parts.push(SystemPart::Raw(self.bgs_numbers()?));
         raw!(WINDOW_WORDS_RUN, 4 * (2 + 9));
         raw!(
             "+0x914 +0x926 +0x928 +0x92a +0x930 +0x932",
@@ -683,15 +774,8 @@ impl<'a> StateReader<'a> {
         parts.push(SystemPart::PlayFrames(self.i32()?));
         raw!(MASTER_VOLUMES_RUN, 3 * 4);
         parts.push(SystemPart::Bgm(self.text16()?));
-        raw!(BGM_LEVELS_RUN, 4 * 4);
-        walk!("+0x8e4 records (key, str16, 4 words)", true, |r| {
-            for _ in 0..r.count()? {
-                r.skip(4)?;
-                r.skip_text16()?;
-                r.skip_words(4)?;
-            }
-            Ok(())
-        });
+        parts.push(SystemPart::Raw(self.bgm_levels()?));
+        parts.push(SystemPart::Raw(self.bgs_sounds()?));
         walk!("+0xa84", true, Self::skip_text16);
         walk!("+0xa9c", true, Self::skip_text16);
         raw!("+0xafc +0xafd", 2);
@@ -711,9 +795,10 @@ impl<'a> StateReader<'a> {
             }
             Ok(())
         });
-        raw!("+0xc7c … +0xc89", 14);
-        raw!("+0xc8a permission table", 0x100);
-        raw!("+0xd8a +0xd8b +0xd8c", 2 + 4);
+        let gates = self.gates();
+        raw!(C7C_RUN, gates.c7c_len());
+        raw!(PERMISSION_TABLE_RUN, gates.permission_table_len());
+        raw!(D8A_RUN, gates.d8a_len());
         self.system_block_end(&mut parts)?;
         Ok(SystemBlock { parts })
     }
