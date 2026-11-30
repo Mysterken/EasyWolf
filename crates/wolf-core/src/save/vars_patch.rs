@@ -323,7 +323,12 @@ impl NativeSave {
 
     /// Where the state stream's walk puts the variable store's first
     /// sub-block (the system block, then the token that is the salt of §6.1),
-    /// if the layout is decoded, the walk reaches it and a store reads there.
+    /// if the layout is decoded, the walk reaches it, a store reads there and the walk
+    /// goes on through the store and the party (the hero, then the followers in
+    /// order). A walk that went astray in a layout the build does not quite follow
+    /// can land on a run of zero bytes, which reads as an empty store: that is no
+    /// frame, and [`Self::locate_variable_record`] searches instead (a `0x91` save,
+    /// whose map record differs, was read as holding no variables).
     pub(super) fn framed_variable_record(&self) -> Option<usize> {
         let (_, mut reader) = self.state_reader().ok()?;
         let remaining = reader.remaining_at_variable_block().ok()?;
@@ -332,7 +337,9 @@ impl NativeSave {
             .len()
             .checked_sub(remaining)?
             .checked_add(VARIABLE_SALT_LEN)?;
-        self.walk_variables(start).map(|_| start)
+        self.walk_variables(start)?;
+        let (_, mut whole) = self.state_reader().ok()?;
+        whole.head().ok().map(|_| start)
     }
 
     /// Whether Sub-block 1 reads from `start` and Sub-block 2 opens with
