@@ -61,6 +61,9 @@ pub const NEGATIVE_PICTURE_SCREEN_TONE_VERSION: i32 = 306;
 /// The adjusted version (Ver 3.00) from which a tileset has 32 autotile slots instead of 16
 /// ([`CompatProfile::extended_autotile_slots`]).
 pub const EXTENDED_AUTOTILE_SLOTS_VERSION: i32 = 300;
+/// First `adjusted_version` whose text reads `\wE[n]` as a border width: v2.24 and v2.2961
+/// show it as text, v3.05 reads it (measured natively, `font_typography.md` §8).
+pub const BORDER_WIDTH_CODE_VERSION: i32 = 300;
 
 /// The highest command 124 picture field of the latest era.
 pub const LATEST_PICTURE_INFO_MAX_FIELD: i32 = 35;
@@ -165,6 +168,10 @@ pub struct CompatProfile {
     /// A tileset has 32 autotile slots ([`EXTENDED_AUTOTILE_SLOTS_VERSION`]); below it 16. Command
     /// 124's tile slot readback and command 242's chip numbers shift base tiles past them.
     pub extended_autotile_slots: bool,
+    /// `\wE[n]` sets the text border's width ([`BORDER_WIDTH_CODE_VERSION`]); below it the code
+    /// does not exist and its characters show as text, backslash included
+    /// ([`crate::text_codes::ExpandedText::with_border_width_as_text`]). `\E` borders in every era.
+    pub border_width_code: bool,
     /// The highest command 124 picture field answered: 20 below 2.26, 22 below 3.00, 24 below
     /// 3.50, then 35. A field past it (and not past 35) reads -1.
     pub picture_info_max_field: i32,
@@ -215,6 +222,7 @@ impl CompatProfile {
             regex_extract_one_enabled: adjusted_version >= REGEX_EXTRACT_ONE_VERSION,
             negative_picture_screen_tone: adjusted_version >= NEGATIVE_PICTURE_SCREEN_TONE_VERSION,
             extended_autotile_slots: adjusted_version >= EXTENDED_AUTOTILE_SLOTS_VERSION,
+            border_width_code: adjusted_version >= BORDER_WIDTH_CODE_VERSION,
             picture_info_max_field: picture_info_max_field(adjusted_version),
             pre_v220_system_variables: false,
         }

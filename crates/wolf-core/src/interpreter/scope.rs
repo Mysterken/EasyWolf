@@ -42,6 +42,16 @@ pub(super) struct Scope<'a> {
     pub(super) trace: Option<&'a TraceHandle>,
 }
 
+/// `text` as the game's era shows it: before 3.00 `\wE[n]` is no code and shows
+/// as its characters ([`CompatProfile::border_width_code`]).
+pub(super) fn shown_in_era(text: ExpandedText, compat: CompatProfile) -> ExpandedText {
+    if compat.border_width_code {
+        text
+    } else {
+        text.with_border_width_as_text()
+    }
+}
+
 /// The address of the database cell `cell` names.
 pub(super) fn cell_address(cell: DbRef) -> DbAddress<'static> {
     let index = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
@@ -276,9 +286,13 @@ impl Scope<'_> {
     }
 
     /// `raw` as message text: its face line dropped and its text codes
-    /// expanded ([`Self::value`]), a line's alignment kept.
-    pub(super) fn text_lines(&self, raw: &str) -> ExpandedText {
-        display_lines_with(raw, |name, arg| self.value(name, arg))
+    /// expanded ([`Self::value`]), a line's alignment kept, as the game's era
+    /// shows them ([`shown_in_era`]).
+    pub(super) fn text_lines(&self, raw: &str, compat: CompatProfile) -> ExpandedText {
+        shown_in_era(
+            display_lines_with(raw, |name, arg| self.value(name, arg)),
+            compat,
+        )
     }
 
     /// [`Self::text_lines`] as the message window shows
@@ -288,8 +302,8 @@ impl Scope<'_> {
     pub(super) fn message(
         &self,
         raw: &str,
-        encoding: WolfEncoding,
-        frame_step: u32,
+        (encoding, frame_step): (WolfEncoding, u32),
+        compat: CompatProfile,
     ) -> ShownMessage {
         let typewriter = Typewriter {
             speed: self.vars.system_var(SYSTEM_MESSAGE_SPEED),
@@ -306,8 +320,8 @@ impl Scope<'_> {
         if !prefix.is_empty() || !suffix.is_empty() {
             body = format!("{prefix}{body}{suffix}");
         }
-        let mut message =
-            ShownMessage::from_body(&body, |name, arg| self.value(name, arg), typewriter);
+        let lines = shown_in_era(expand(&body, |name, arg| self.value(name, arg)), compat);
+        let mut message = ShownMessage::from_expanded(lines, typewriter);
         message.lines.ruby_size = self.ruby_size();
         message
     }

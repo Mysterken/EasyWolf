@@ -505,6 +505,7 @@ pub(super) fn choice_prompt(
     command: &EventCommand,
     at: usize,
     scope: &mut Scope<'_>,
+    compat: CompatProfile,
 ) -> Option<ChoicePrompt> {
     let header = command.int_args.first().copied().unwrap_or(0);
     let count = usize::try_from(header & 0x0F).unwrap_or(0);
@@ -529,7 +530,7 @@ pub(super) fn choice_prompt(
         // only is shown. An alignment tag alone (`<C>`) is still blank, as the Title menu
         // relies on.
         let with_codes = expand_values(raw.as_str(), |name, arg| scope.value(name, arg));
-        let expanded = scope.text_lines(raw.as_str());
+        let expanded = scope.text_lines(raw.as_str(), compat);
         let text = expanded.plain();
         let visible = !with_codes
             .replace("<C>", "")
