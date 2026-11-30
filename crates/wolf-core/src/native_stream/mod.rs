@@ -154,6 +154,13 @@ impl Gates {
         self.magic >= 0x93
     }
 
+    /// The record list between the pictures and the `0x6f` marker, its count included, from
+    /// `0x93`: Game.exe's picture reader and its list reader both test the magic, so in an
+    /// older save the marker follows the pictures (`universal_native_save_system.md` §3.1).
+    pub(crate) fn record_list(self) -> bool {
+        self.magic >= 0x93
+    }
+
     /// The tail after a map event, from `0x9C` in the layouts with extended characters.
     pub(crate) fn event_tail(self) -> bool {
         self.magic >= 0x9C && self.layout.has_extended_characters()
@@ -657,12 +664,14 @@ pub struct Picture {
     pub raw_7d_rest: Raw,
 }
 
-/// A record of the record list: empty in every save we have.
+/// A record of the record list: one write of the screen-mask history (command 290, target 3;
+/// `universal_native_save_system.md` §3.1). Empty in every real save we have.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListEntry {
-    /// The record's name.
+    /// The mask image drawn; empty for a fill.
     pub name: RawText,
-    /// Three words stored with the record.
+    /// A draw: its left, its top and `0` (shows) or `1` (hides). A fill: `-9999`, `-1` and the
+    /// byte filled (`0` shows, `0xFF` hides).
     pub words: [i32; 3],
 }
 
@@ -711,7 +720,7 @@ pub struct NativeStream {
     pub hero_block: HeroBlock,
     /// The pictures, in slot order.
     pub pictures: Vec<Picture>,
-    /// The record list.
+    /// The record list (the screen-mask history), from `0x93`; empty in an older save.
     pub list: Vec<ListEntry>,
     /// One record per CDB type; the marker `0x6f` before and the zero byte
     /// after it are constants.
@@ -919,10 +928,12 @@ impl NativeStream {
         for picture in &self.pictures {
             picture.write(w, self.layout);
         }
-        w.count(self.list.len());
-        for entry in &self.list {
-            w.text32(&entry.name);
-            w.words(&entry.words);
+        if w.holds(Gates::record_list) {
+            w.count(self.list.len());
+            for entry in &self.list {
+                w.text32(&entry.name);
+                w.words(&entry.words);
+            }
         }
         w.u8(TAIL_MARKER);
         w.count(self.cdb.len());

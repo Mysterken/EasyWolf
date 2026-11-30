@@ -507,8 +507,8 @@ type V305Fields = (
 
 /// What the v3.05 to v3.651 builds write of the `0x9E` layout, by version magic (STATUS
 /// handoff, `save_format.md` §9, `universal_native_save_system.md` §3.1): whether the header
-/// maps (and with them, from the same `0x93`, the map record's layer count word and a
-/// character's integer maps and string keys) and the keyed table are written, the lengths of a
+/// maps (and with them, from the same `0x93`, the map record's layer count word, the record
+/// list and a character's integer maps and string keys) and the keyed table are written, the lengths of a
 /// character's runs, whether the string sets and the
 /// string pairs (with the vector) are written, the run's length, whether
 /// a character holds its kind, and whether the system block holds the runs
@@ -610,8 +610,9 @@ fn a_v305_to_v3651_stream_leaves_out_the_fields_of_the_later_builds() {
             + if kind { 0 } else { 4 };
         let mut dropped = characters * per_character + (12 - global);
         if !maps {
-            // The two header-map counts and the map record's layer count.
-            dropped += 8 + 4;
+            // The two header-map counts, the map record's layer count and the record list's
+            // count.
+            dropped += 8 + 4 + 4;
             assert_eq!(
                 stream.map.size.2, 3,
                 "{magic:#x}: three layers without the word"
@@ -741,6 +742,46 @@ fn a_character_keys_its_strings_and_holds_int_maps_from_0x93() {
         4_i32.to_le_bytes()
     );
     assert_eq!(reread.hero_block.hero.maps_1a4.bytes.len(), 20);
+}
+
+#[test]
+fn a_stream_holds_its_record_list_from_0x93() {
+    use crate::native_stream::{ListEntry, NativeStream, RawText};
+    // Game.exe reads the record list (the screen-mask history) only past 0x92: in a v3.346
+    // save (0x91) the `0x6f` marker follows the picture records directly.
+    let mut stream =
+        NativeStream::fresh(StateLayout::Version224, WolfEncoding::ShiftJis, None).unwrap();
+    stream.list = vec![ListEntry {
+        name: RawText::from_text("Picture/Mask.png", WolfEncoding::ShiftJis),
+        words: [190, 250, 1],
+    }];
+    // No database: the marker, the type count, the closing zero and the container's trailer.
+    let end: &[u8] = &[0x6f, 0, 0, 0, 0, 0, 0x19];
+    // Before the marker: the pair and picture counts (both 0), or the entry's three words.
+    let counts = vec![0_u8; 6];
+    let words: Vec<u8> = [190_i32, 250, 1]
+        .into_iter()
+        .flat_map(i32::to_le_bytes)
+        .collect();
+    for (magic, kept, before) in [(0x92, 0, counts), (0x99, 1, words)] {
+        let stamped = stream.clone().with_version_magic(magic);
+        assert_eq!(stamped.version_magic, magic, "{magic:#x}");
+        assert_eq!(stamped.list.len(), kept, "{magic:#x}");
+        let bytes = stamped.write();
+        let head = bytes
+            .strip_suffix(end)
+            .expect("the marker and the empty database");
+        assert!(head.ends_with(&before), "{magic:#x}");
+        let reread = NativeStream::parse_magic(&bytes, StateLayout::Version224, magic).unwrap();
+        assert_eq!(reread, stamped, "{magic:#x}");
+        assert_eq!(reread.write(), bytes, "{magic:#x}");
+    }
+    // `0x93` itself, which no layout lists (so the stream is stamped, not converted).
+    stream.version_magic = 0x93;
+    let bytes = stream.write();
+    let reread = NativeStream::parse_magic(&bytes, StateLayout::Version224, 0x93).unwrap();
+    assert_eq!(reread.list, stream.list);
+    assert_eq!(reread.write(), bytes);
 }
 
 #[test]
