@@ -121,18 +121,20 @@ impl EventRunner {
         }
     }
 
-    /// The hero's shadow number (`V[9180005]`, 0 at boot): the row of the system
-    /// database's shadow graphics to draw under the hero; [`crate::NO_SHADOW`]
-    /// draws none.
+    /// The hero's shadow number to draw (`V[9180005]` as of this tick's start, 0 at boot):
+    /// the row of the system database's shadow graphics to draw under the hero;
+    /// [`crate::NO_SHADOW`] draws none. A write shows from the next tick
+    /// ([`crate::VariableStore::latch_shadows`]).
     pub const fn hero_shadow(&self) -> u8 {
-        self.world.variables.hero_shadow()
+        self.world.variables.drawn_hero_shadow()
     }
 
     /// The shadow number to draw under follower `slot` (0 is the first follower, as
     /// in [`Player::followers`]), its inherited and suppressed values already
-    /// resolved; [`crate::NO_SHADOW`] draws none, also for a slot past the last.
+    /// resolved, as of this tick's start; [`crate::NO_SHADOW`] draws none, also for a
+    /// slot past the last.
     pub fn follower_shadow(&self, slot: usize) -> u8 {
-        self.world.variables.follower_shadow(slot)
+        self.world.variables.drawn_follower_shadow(slot)
     }
 
     /// Keeps the player's walk cycle switch ([`Player::walk_animation`]) equal to the hero's

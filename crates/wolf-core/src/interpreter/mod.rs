@@ -1295,8 +1295,9 @@ impl EventInterpreter {
 /// command 124 are measured from at once, too (`screen_and_party.md`, synchronous camera
 /// refresh): the runner places the scroll at that position next frame, locked or not.
 fn sync_hero_info(map_info: &mut MapInfo, vars: &VariableStore) {
-    // A shadow write queues nothing for the runner, so the shadows are always shown.
-    map_info.show_shadows(&vars.shadows);
+    // Character queries read the drawn shadows: a shadow written this tick shows from the
+    // next ([`VariableStore::latch_shadows`]), but a load mid-run latches at once.
+    map_info.show_shadows(&vars.drawn_shadows);
     if vars.has_camera_writes() {
         map_info.camera = vars.camera;
     }

@@ -152,6 +152,8 @@ impl EventRunner {
             None => crate::CharacterShadows::default(),
         };
         self.reconcile_hero_shadow();
+        // The restored shadows draw at once, not a tick later.
+        self.world.variables.latch_shadows();
         if let Some(body) = file.section(tags::PICTURE_FILTERS) {
             let stacks = read_section(body, None, |r| r.load())?;
             self.world.pictures.restore_filter_stacks(stacks);

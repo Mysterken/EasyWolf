@@ -145,6 +145,8 @@ fn busy_runner() -> (EventRunner, Player) {
     );
     world.variables.shadows.hero = 3;
     world.variables.shadows.followers[1] = -2;
+    // As the runner's tick leaves them: a restore draws the restored shadows at once.
+    world.variables.latch_shadows();
     world.pictures.apply(PictureCommand {
         ids: (1, 1),
         delay: 0,

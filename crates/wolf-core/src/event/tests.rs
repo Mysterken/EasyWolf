@@ -3809,6 +3809,49 @@ fn map_info_gives_command_124_the_screen_shadow_and_tag() {
     assert_eq!(info.character_field(&info.hero, 8), Some(-1));
 }
 
+#[test]
+fn a_shadow_write_is_drawn_and_read_by_command_124_from_the_next_tick() {
+    // Game.exe's system variable 36 setter only stores the word; the hero's update copies
+    // it (and the follower values) to the drawn shadow once a frame. Command 124 field 8
+    // in the tick of the write reads the old shadow, after a one-tick wait the new one.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let command = crate::test_support::command;
+    let events = [test_event(
+        3,
+        4,
+        5,
+        TRIGGER_AUTORUN,
+        vec![
+            command(121, &[9_000_036, 0x1_0003, 0, 0x04]),
+            command(121, &[9_180_015, 4, 0, 0x04]),
+            command(124, &[2_000_000, 0x1000, -2, 8]),
+            command(180, &[1]),
+            command(124, &[2_000_001, 0x1000, -2, 8]),
+            command(121, &[2_000_002, 1, 0, 0x04]),
+        ],
+    )];
+    let mut runner = runner_with(&[]);
+    runner.reset_actors(&events);
+    let mut player = Player::new(4, 4);
+    runner.tick(&mut player, &held(None, false), &events, &world);
+    assert_eq!(v(&runner, 0), 0, "same tick: the boot shadow");
+    assert_eq!(
+        runner.world.variables.hero_shadow(),
+        3,
+        "the variable is written at once"
+    );
+    assert_eq!((runner.hero_shadow(), runner.follower_shadow(0)), (0, 0));
+    for _ in 0..3 {
+        if v(&runner, 2) == 1 {
+            break;
+        }
+        runner.tick(&mut player, &held(None, false), &events, &world);
+    }
+    assert_eq!(v(&runner, 1), 3, "after the wait: the written shadow");
+    assert_eq!((runner.hero_shadow(), runner.follower_shadow(0)), (3, 4));
+}
+
 /// A runner on the 9 x 9 floor with 16-pixel tiles and a 320 x 240 screen,
 /// ticked once so the snapshot holds the characters at rest.
 fn floor_runner(events: &[WolfMapEvent], player: &mut Player) -> EventRunner {
