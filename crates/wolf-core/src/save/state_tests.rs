@@ -1937,3 +1937,26 @@ fn a_0x80_save_frames_its_variable_store_past_the_system_tail() {
     let (v7d, _) = late_v200_save(0x7D);
     assert_eq!(v7d.framed_variable_record(), None);
 }
+
+#[test]
+fn a_walk_that_lands_on_zero_bytes_frames_no_store() {
+    // 2026-11-30 torture run: a 0x91 save's map record is not the one the walk reads, which
+    // then reached a run of zero bytes that reads as an empty store, so every variable of
+    // the save read 0. A walk that cannot go on through the party is no frame: the search
+    // takes over (here it finds none, as a fresh store holds no banks to find).
+    let fresh = NativeStream::fresh(StateLayout::Version224, WolfEncoding::ShiftJis, None)
+        .unwrap()
+        .write();
+    let header = || SaveHeaderRecord {
+        title_raw: b"T\0".to_vec(),
+        version_magic: 0x9E,
+    };
+    let clean = NativeSave::new(header(), fresh.clone(), [1, 2, 3]);
+    let store_at = clean.framed_variable_record().unwrap();
+    let token_at = store_at - VARIABLE_SALT_LEN;
+    let mut state = fresh;
+    state.splice(token_at..token_at, [0u8; 64]);
+    let shifted = NativeSave::new(header(), state, [1, 2, 3]);
+    assert_eq!(shifted.framed_variable_record(), None);
+    assert_ne!(shifted.locate_variable_record().ok(), Some(store_at));
+}
