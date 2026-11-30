@@ -185,25 +185,48 @@ impl Gates {
         self.magic >= 0x95
     }
 
-    /// The bytes of a character's [`names::A8_WORDS`] run: two bytes and seven words before
-    /// `0x8B`, eight words from it.
-    pub(crate) fn a8_words_len(self) -> usize {
-        if self.magic >= 0x8B { 2 + 32 } else { 2 + 28 }
+    /// The bytes of a character's two getter words ([`names::GETTERS`]): from `0x9E`, whatever
+    /// the layout (Game.exe's character reader reads them only past `0x9D`).
+    pub(crate) fn getters_len(self) -> usize {
+        if self.magic >= 0x9E { 8 } else { 0 }
     }
 
-    /// The bytes of a character's [`names::W144_50`] run: 13 before `0x8C`, 17 to `0x93`, 21
-    /// from `0x94`.
+    /// The bytes of a character's [`names::A8_WORDS`] run: 2 bytes from `0x70`, 16 from
+    /// `0x73`, 4 from `0x78` and 12 from `0x85`, so 34 for every v3 build (`0x8A` on).
+    pub(crate) fn a8_words_len(self) -> usize {
+        2 + 32
+    }
+
+    /// Whether a character's string table gives each string a 4-byte key first: from `0x93`;
+    /// before, its entries are bare strings.
+    pub(crate) fn string_keys(self) -> bool {
+        self.magic >= 0x93
+    }
+
+    /// The bytes of a character's [`names::W144_50`] run: 13, 4 more from `0x8B` and 4 more
+    /// from `0x8C`.
     pub(crate) fn w144_50_len(self) -> usize {
         match self.magic {
-            0..=0x8B => 4 + 1 + 4 + 4,
-            0x8C..=0x93 => 4 + 1 + 4 + 4 + 4,
+            0..=0x8A => 4 + 1 + 4 + 4,
+            0x8B => 4 + 1 + 4 + 4 + 4,
             _ => 4 + 1 + 4 + 4 + 4 + 4,
         }
     }
 
-    /// The bytes of a character's word: from `0x96`.
+    /// Whether a character holds its four integer maps ([`names::MAPS_1A4`]): from `0x93`.
+    pub(crate) fn int_maps(self) -> bool {
+        self.magic >= 0x93
+    }
+
+    /// The bytes of a character's word: from `0x94`.
     pub(crate) fn raw_78_len(self) -> usize {
-        if self.magic >= 0x96 { 4 } else { 0 }
+        if self.magic >= 0x94 { 4 } else { 0 }
+    }
+
+    /// Whether a character holds its kind (and, for kind 1, the interpreter words): from
+    /// `0x96`; an earlier build's characters are all of kind 0.
+    pub(crate) fn kind(self) -> bool {
+        self.magic >= 0x96
     }
 
     /// The bytes of a character's word: from `0x98`.
@@ -738,13 +761,39 @@ impl NativeStream {
     /// layout, or a stream that does not read back under `magic` only changes the stamp.
     #[must_use]
     pub fn with_version_magic(mut self, magic: u16) -> Self {
+        let gates = |magic| Gates {
+            layout: self.layout,
+            magic,
+        };
+        let (from_keys, to_keys) = (
+            gates(self.version_magic).string_keys(),
+            gates(magic).string_keys(),
+        );
         self.version_magic = magic;
         if self.layout == StateLayout::Version200
             || StateLayout::from_magic(magic) != Some(self.layout)
         {
             return self;
         }
+        if from_keys != to_keys {
+            for character in self.characters_mut() {
+                if let Some(bytes) = rekey_strings(&character.strings_08.bytes, from_keys, to_keys)
+                {
+                    character.strings_08.bytes = bytes;
+                }
+            }
+        }
         Self::parse_magic(&self.write(), self.layout, magic).unwrap_or(self)
+    }
+
+    /// The map events, the hero and the followers.
+    fn characters_mut(&mut self) -> impl Iterator<Item = &mut Character> {
+        self.map
+            .events
+            .iter_mut()
+            .map(|event| &mut event.character)
+            .chain(std::iter::once(&mut self.hero_block.hero))
+            .chain(self.hero_block.followers.iter_mut())
     }
 
     /// [`Self::parse`] of a stream whose header magic is `0x80` when `v200_late`
@@ -960,6 +1009,29 @@ fn fresh_tables(layout: StateLayout) -> (&'static [u8], Vec<usize>, [i32; 11]) {
             [160, 160, 120, 120, 100, 100, 10, 0, 160, 120, 100],
         ),
     }
+}
+
+/// A character's string table (`i16 n`, then per entry a 4-byte key when `from_keys`, and
+/// a `u16`-sized string) written for a build with keys (`to_keys`) or without: a key
+/// dropped is lost, a key added is 0 (the key a fresh character's one entry has). `None`
+/// when `bytes` does not read as such a table.
+fn rekey_strings(bytes: &[u8], from_keys: bool, to_keys: bool) -> Option<Vec<u8>> {
+    let count = i16::from_le_bytes(*bytes.first_chunk()?);
+    let mut rest = bytes.get(2..)?;
+    let mut out = count.to_le_bytes().to_vec();
+    for _ in 0..count.max(0) {
+        if from_keys {
+            rest = rest.get(4..)?;
+        }
+        let len = usize::from(u16::from_le_bytes(*rest.first_chunk()?));
+        let entry = rest.get(..2 + len)?;
+        rest = rest.get(2 + len..)?;
+        if to_keys {
+            out.extend([0; 4]);
+        }
+        out.extend(entry);
+    }
+    rest.is_empty().then_some(out)
 }
 
 /// A raw run of a fresh stream: `bytes`, not text.

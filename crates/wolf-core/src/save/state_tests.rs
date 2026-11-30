@@ -501,23 +501,25 @@ type V305Fields = (
     bool,
     bool,
     usize,
+    bool,
 );
 
 /// What the v3.05 to v3.651 builds write of the `0x9E` layout, by version magic (STATUS
-/// handoff, `save_format.md` §9): whether the header maps (and with them, from the same `0x93`,
-/// the map record's layer count word) and the keyed table are written, the
-/// lengths of a character's runs, whether the string
-/// sets and the string pairs (with the vector) are written, and the run's
-/// length.
+/// handoff, `save_format.md` §9, `universal_native_save_system.md` §3.1): whether the header
+/// maps (and with them, from the same `0x93`, the map record's layer count word and a
+/// character's integer maps and string keys) and the keyed table are written, the lengths of a
+/// character's runs, whether the string sets and the
+/// string pairs (with the vector) are written, the run's length, and whether
+/// a character holds its kind. No row reaches `0x9E`, the getters'.
 const V305_TO_V3651_FIELDS: [V305Fields; 8] = [
-    (0x8A, false, false, 30, 13, 0, 0, false, false, 0),
-    (0x8B, false, false, 34, 13, 0, 0, false, false, 0),
-    (0x8F, false, false, 34, 17, 0, 0, false, false, 0),
-    (0x90, false, false, 34, 17, 0, 0, false, false, 0),
-    (0x91, false, false, 34, 17, 0, 0, false, false, 0),
-    (0x92, false, false, 34, 17, 0, 0, true, false, 0),
-    (0x99, true, true, 34, 21, 4, 4, true, true, 12),
-    (0x9C, true, true, 34, 21, 4, 4, true, true, 12),
+    (0x8A, false, false, 34, 13, 0, 0, false, false, 0, false),
+    (0x8B, false, false, 34, 17, 0, 0, false, false, 0, false),
+    (0x8F, false, false, 34, 21, 0, 0, false, false, 0, false),
+    (0x90, false, false, 34, 21, 0, 0, false, false, 0, false),
+    (0x91, false, false, 34, 21, 0, 0, false, false, 0, false),
+    (0x92, false, false, 34, 21, 0, 0, true, false, 0, false),
+    (0x99, true, true, 34, 21, 4, 4, true, true, 12, true),
+    (0x9C, true, true, 34, 21, 4, 4, true, true, 12, true),
 ];
 
 #[test]
@@ -535,7 +537,8 @@ fn a_v305_to_v3651_stream_leaves_out_the_fields_of_the_later_builds() {
     // The 0x9E fresh stream: empty header maps (two counts), an empty keyed table (one count),
     // and six characters whose trailing flag block is 33 bytes.
     let characters = 1 + full.hero_block.followers.len();
-    for (magic, maps, keyed, a8, w144, w78, w11c, sets, pairs, global) in V305_TO_V3651_FIELDS {
+    for (magic, maps, keyed, a8, w144, w78, w11c, sets, pairs, global, kind) in V305_TO_V3651_FIELDS
+    {
         let stream = full.clone().with_version_magic(magic);
         assert_eq!(stream.version_magic, magic, "{magic:#x}");
         let bytes = stream.write();
@@ -576,7 +579,18 @@ fn a_v305_to_v3651_stream_leaves_out_the_fields_of_the_later_builds() {
             "{magic:#x}"
         );
         // The bytes the build leaves out, run by run.
-        let per_character = (34 - a8) + (21 - w144) + (4 - w78) + (4 - w11c) + 33;
+        assert!(hero.raw_getters.bytes.is_empty(), "{magic:#x}");
+        assert_eq!(hero.maps_1a4.bytes.is_empty(), !maps, "{magic:#x}");
+        // The getters (8), the trailing flag block (33), and before 0x93 the integer maps (20)
+        // and the key of the one string a fresh character holds (4), before 0x96 the kind.
+        let per_character = (34 - a8)
+            + (21 - w144)
+            + (4 - w78)
+            + (4 - w11c)
+            + 8
+            + 33
+            + if maps { 0 } else { 20 + 4 }
+            + if kind { 0 } else { 4 };
         let mut dropped = characters * per_character + (12 - global);
         if !maps {
             // The two header-map counts and the map record's layer count.
@@ -627,6 +641,74 @@ fn a_map_record_holds_its_layer_count_from_0x93_and_three_layers_before() {
         assert_eq!(reread.map.tiles, stream.map.tiles, "{magic:#x}");
         assert_eq!(reread.write(), bytes, "{magic:#x}");
     }
+}
+
+/// A fresh `0x9E` stream whose hero is a kind 1 character (six interpreter words), stamped with
+/// `magic` without converting it, written and read back under that magic.
+fn hero_written_under(magic: u16) -> (Vec<u8>, crate::native_stream::NativeStream) {
+    use crate::native_stream::NativeStream;
+    let mut stream =
+        NativeStream::fresh(StateLayout::Version224, WolfEncoding::ShiftJis, None).unwrap();
+    stream.hero_block.hero.kind = 1;
+    stream.hero_block.hero.raw_interpreter.bytes = (1..=24).collect();
+    stream.version_magic = magic;
+    let bytes = stream.write();
+    let reread = NativeStream::parse_magic(&bytes, StateLayout::Version224, magic).unwrap();
+    (bytes, reread)
+}
+
+#[test]
+fn a_character_holds_its_kind_from_0x96() {
+    // Game.exe's character reader reads the kind (and, for kind 1, six interpreter words) only
+    // past 0x95: a 0x95 character has neither, and reads back as kind 0.
+    let (old_bytes, old) = hero_written_under(0x95);
+    let (new_bytes, new) = hero_written_under(0x96);
+    assert_eq!((old.hero_block.hero.kind, new.hero_block.hero.kind), (0, 1));
+    assert!(old.hero_block.hero.raw_interpreter.bytes.is_empty());
+    assert_eq!(
+        new.hero_block.hero.raw_interpreter.bytes,
+        (1..=24).collect::<Vec<u8>>()
+    );
+    // A kind word for the hero and each follower, and the hero's six interpreter words.
+    let characters = 1 + new.hero_block.followers.len();
+    assert_eq!(new_bytes.len() - old_bytes.len(), 4 * characters + 24);
+    assert_eq!(new.write(), new_bytes);
+    assert_eq!(old.write(), old_bytes);
+}
+
+#[test]
+fn a_character_keys_its_strings_and_holds_int_maps_from_0x93() {
+    use crate::native_stream::NativeStream;
+    // From 0x93 each string of a character's table has a 4-byte key and the four integer maps
+    // follow the run; before, the strings are bare and there are no maps. A fresh
+    // character's one string (key 0, the empty graphic name) loses its key at 0x92.
+    let fresh = NativeStream::fresh(StateLayout::Version224, WolfEncoding::ShiftJis, None).unwrap();
+    let keyed = fresh.hero_block.hero.strings_08.bytes.clone();
+    let old = fresh.clone().with_version_magic(0x92);
+    let hero = &old.hero_block.hero;
+    assert_eq!(hero.strings_08.bytes.len(), keyed.len() - 4);
+    assert_eq!(hero.strings_08.bytes[..2], keyed[..2], "the count stays");
+    assert_eq!(
+        hero.strings_08.bytes[2..],
+        keyed[6..],
+        "the string stays, its key goes"
+    );
+    assert!(hero.maps_1a4.bytes.is_empty());
+    let bytes = old.write();
+    let reread = NativeStream::parse_magic(&bytes, StateLayout::Version224, 0x92).unwrap();
+    assert_eq!(reread.write(), bytes);
+    // Stamped 0x93, the fresh characters keep their keys and write their maps (the leading 4
+    // and four empty maps).
+    let mut new = fresh;
+    new.version_magic = 0x93;
+    let bytes = new.write();
+    let reread = NativeStream::parse_magic(&bytes, StateLayout::Version224, 0x93).unwrap();
+    assert_eq!(reread.hero_block.hero.strings_08.bytes, keyed);
+    assert_eq!(
+        reread.hero_block.hero.maps_1a4.bytes[..4],
+        4_i32.to_le_bytes()
+    );
+    assert_eq!(reread.hero_block.hero.maps_1a4.bytes.len(), 20);
 }
 
 /// A picture with every run at its `0x9E` length, z order `z`.
