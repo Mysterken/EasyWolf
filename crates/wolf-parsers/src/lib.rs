@@ -20,6 +20,7 @@
 //! - [`protection`] - recognition of the editor's Pro protection, which is refused.
 //! - [`wolfx`] - keyless wrapped fonts (`.ttf.wolfx`, ...), unwrapped in memory for the font loader.
 //! - [`pe_icon`] - the icon of a Windows executable.
+//! - [`pe_version`] - the file version of a Windows executable.
 //! - [`error`] - [`ParserError`] and [`ParserResult`].
 //!
 //! Archives are read with [`WolfArchive`], in memory only.
@@ -75,6 +76,7 @@ mod legacy_cipher;
 pub mod map;
 pub mod map_tree;
 pub mod pe_icon;
+pub mod pe_version;
 pub mod protection;
 pub mod save_cipher;
 pub mod text;
@@ -96,6 +98,7 @@ pub use game_dat::WolfGameDat;
 pub use map::WolfMap;
 pub use map_tree::{MapTree, MapTreeNode};
 pub use pe_icon::extract_pe_icon;
+pub use pe_version::{ExeVersion, read_exe_version};
 pub use text::{WolfEncoding, WolfString, decode_utf8, encoded_len, read_wolf_bytes};
 pub use tileset::{WolfTileSet, WolfTileSetData};
 pub use wolf_archive::{

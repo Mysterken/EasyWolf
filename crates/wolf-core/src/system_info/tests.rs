@@ -203,6 +203,7 @@ fn reads_the_sample_games_values() {
             // Ten settings bytes: a build whose saves are not decoded.
             // 10 settings bytes: no longer than v2.24's, so a v2 game.
             native_save_magic: Some(0x7D),
+            executable_save_magic: None,
             // The parsed footer, kept as read.
             footer_byte: sample_game().footer_byte,
             font_mode: FontMode::Smooth,
@@ -329,7 +330,7 @@ fn the_settings_length_picks_the_build_whose_saves_are_written() {
     // Every historical length names its build's magic.
     assert_eq!(
         [0x14, 0x15, 0x16, 0x20, 0x23, 0x26, 0x29, 0x2b].map(magic),
-        [0x7B, 0x7D, 0x80, 0x9E, 0x9E, 0x9B, 0x9E, 0xA0].map(Some)
+        [0x7B, 0x7D, 0x80, 0x9E, 0x8A, 0x99, 0x9E, 0x9E].map(Some)
     );
     // No parsed `Game.dat` is left without one: a custom length is
     // deduced. The fixture is UTF-8 with a late version, so settings
@@ -343,7 +344,8 @@ fn an_unlisted_settings_length_is_deduced_from_the_footer_text_and_version() {
     let deduce = deduce_native_save_magic;
     // Table lengths ignore the other inputs.
     assert_eq!(deduce(0x20, V2_GAME_DAT_FOOTER, true, 100), 0x9E);
-    assert_eq!(deduce(0x23, 0x00, false, 100), 0x9E);
+    // The lowest magic that ships with the length, so no build of the data refuses it.
+    assert_eq!(deduce(0x23, 0x00, false, 100), 0x8A);
     assert_eq!(deduce(0x14, 0x00, true, 400), 0x7B);
     // A v2 footer, an old version or short settings: the v2 game.
     assert_eq!(deduce(0x30, V2_GAME_DAT_FOOTER, true, 400), 0x7D);

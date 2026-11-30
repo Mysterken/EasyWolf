@@ -25,6 +25,7 @@
 | [`save_cipher`](src/save_cipher.rs) | `Save*.sav` save headers & framing | `NativeSaveCipher`, `SaveHeaderRecord` | [`wolf_save.ksy`](../../docs/public/schemas/wolf_save.ksy) |
 | [`wolf_archive`](src/wolf_archive/) | `.wolf` package archives | `WolfArchive`, `ArchiveKeyConfig`, `WolfArchiveError` | — |
 | [`pe_icon`](src/pe_icon.rs) | Windows `Game.exe` PE icon | `extract_pe_icon` | — |
+| [`pe_version`](src/pe_version.rs) | `Game.exe` file version, and the engine's record of it | `read_exe_version`, `ExeVersion` | — |
 
 ---
 

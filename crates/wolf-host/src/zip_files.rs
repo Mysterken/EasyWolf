@@ -20,6 +20,8 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 
+use wolf_parsers::pe_version::EXE_VERSION_RECORD;
+
 use crate::containers::ContainerRegistry;
 use crate::files::{GameFiles, layer_archives, list_in, open_memory_files_with};
 use crate::sideload::{
@@ -34,6 +36,8 @@ pub struct ZipFiles {
     source: Arc<dyn ReadAt>,
     len: u64,
     entries: BTreeMap<String, ZipEntry>,
+    /// [`EXE_VERSION_RECORD`] of the executable in the archive, served when no entry is it.
+    record: Option<Vec<u8>>,
 }
 
 impl fmt::Debug for ZipFiles {
@@ -62,7 +66,9 @@ impl ZipFiles {
 
 impl GameFiles for ZipFiles {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
-        let entry = self.entries.get(path)?;
+        let Some(entry) = self.entries.get(path) else {
+            return self.record.clone().filter(|_| path == EXE_VERSION_RECORD);
+        };
         let mut cursor = Cursor::new(Arc::clone(&self.source), self.len);
         read_zip_entry_from(&mut cursor, entry).ok()
     }
@@ -195,6 +201,9 @@ fn open_zip_files(path: &Path) -> Result<Opened, SideloadError> {
         source,
         len,
         entries: kept,
+        record: rest
+            .exe_version
+            .map(|version| version.to_record().into_bytes()),
     };
     Ok((zip, rest.fonts, rest.icon))
 }

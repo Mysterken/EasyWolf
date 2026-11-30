@@ -14,20 +14,20 @@ fn plus(base: usize, delta: usize) -> Option<usize> {
     base.checked_add(delta)
 }
 
-fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
+pub(crate) fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(
         bytes.get(at..at.checked_add(2)?)?.try_into().ok()?,
     ))
 }
 
-fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+pub(crate) fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(
         bytes.get(at..at.checked_add(4)?)?.try_into().ok()?,
     ))
 }
 
 /// The resource section of a PE image: maps RVAs to file offsets.
-struct Resources<'a> {
+pub(crate) struct Resources<'a> {
     bytes: &'a [u8],
     /// `(virtual_address, extent, pointer_to_raw_data)` per section.
     sections: Vec<(u32, u32, u32)>,
@@ -36,7 +36,7 @@ struct Resources<'a> {
 }
 
 impl<'a> Resources<'a> {
-    fn parse(bytes: &'a [u8]) -> Option<Self> {
+    pub(crate) fn parse(bytes: &'a [u8]) -> Option<Self> {
         let pe = usize::try_from(u32_at(bytes, 0x3c)?).ok()?;
         if bytes.get(pe..pe.checked_add(4)?)? != b"PE\0\0" {
             return None;
@@ -108,7 +108,7 @@ impl<'a> Resources<'a> {
 
     /// The payload of resource `kind`/`id`/first language; the first name
     /// when `id` is `None`.
-    fn payload(&self, kind: u32, id: Option<u32>) -> Option<&'a [u8]> {
+    pub(crate) fn payload(&self, kind: u32, id: Option<u32>) -> Option<&'a [u8]> {
         let names = self.entry(0, Some(kind))?;
         let languages = self.entry(names.checked_sub(SUBDIRECTORY)?, id)?;
         let data = self.entry(languages.checked_sub(SUBDIRECTORY)?, None)?;

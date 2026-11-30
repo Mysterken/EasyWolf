@@ -129,6 +129,16 @@ pub(super) fn read_ignoring_case(dir: &Path, relative: &str) -> Option<Vec<u8>> 
     std::fs::read(crate::resolve_ignoring_case(dir, relative)?).ok()
 }
 
+/// The executables whose version resource names the game's build, best first.
+pub(crate) const GAME_EXECUTABLES: [&str; 2] = ["Game.exe", "GamePro.exe"];
+
+/// The version of the executable `bytes`, if it names a v3 build, which is what decides the
+/// number a game's saves carry. The executable beside a packaged game is the engine's own,
+/// and names none.
+pub(crate) fn game_exe_version(bytes: &[u8]) -> Option<ExeVersion> {
+    read_exe_version(bytes).filter(|&version| executable_save_magic(version).is_some())
+}
+
 /// The sidecar an import stores an icon taken from an executable in: the
 /// `.ico` stream [`extract_pe_icon`] gives.
 pub const ICON_ICO: &str = "icon.ico";

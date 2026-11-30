@@ -6,13 +6,14 @@
 //! The ZIP container is read here with `miniz_oxide`'s inflater: only the
 //! entries the game needs are inflated ([`load_zip`]).
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 #[cfg(any(feature = "archive-7z", feature = "archive-rar"))]
 use std::sync::Arc;
 
-use crate::files::MemoryFiles;
+use crate::files::{GameFiles, MemoryFiles};
 use crate::game_source::GameSource;
 #[cfg(feature = "archive-rar")]
 use crate::rar_source::RarSource;
@@ -21,7 +22,9 @@ use crate::refusal::{
 };
 #[cfg(feature = "archive-7z")]
 use crate::sevenz_source::SevenZSource;
+use wolf_core::save::executable_save_magic;
 use wolf_parsers::extract_pe_icon;
+use wolf_parsers::pe_version::{EXE_VERSION_RECORD, ExeVersion, read_exe_version};
 use wolf_parsers::protection::is_font_file_name;
 
 mod data_root;

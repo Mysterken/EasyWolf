@@ -1067,6 +1067,8 @@ fn the_copy_itself_refuses_a_name_outside_its_folder() {
         let plan = crate::sideload::ImportPlan {
             copies: vec![(0, relative.to_owned())],
             icons: Vec::new(),
+            executables: Vec::new(),
+            record: String::new(),
         };
         let staging = temp.0.join("staging");
         std::fs::create_dir_all(&staging).unwrap();

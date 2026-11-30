@@ -10,7 +10,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
+use wolf_core::save::executable_save_magic;
 use wolf_core::{CommonEvents, Databases, InlineImage, SystemInfo, map_panorama};
+use wolf_parsers::pe_version::{EXE_VERSION_RECORD, ExeVersion};
 use wolf_parsers::tileset::passability::{ALL_BLOCKED, STAR_ABOVE};
 use wolf_parsers::{
     WolfCommonEventData, WolfDatabase, WolfGameDat, WolfMap, WolfString, WolfTileSet,
@@ -321,7 +323,13 @@ impl AssetLoader {
                 .map(SystemInfo::from_game_dat)
                 .unwrap_or_default()
         };
-        let system_info = with_target_windows(parsed_info, &title);
+        let mut system_info = with_target_windows(parsed_info, &title);
+        // Game.dat does not tell which build saves the game: the version of its executable
+        // does, as whoever opened the files recorded it.
+        system_info.executable_save_magic = data
+            .and_then(|data| data.read(EXE_VERSION_RECORD))
+            .and_then(|record| ExeVersion::from_record(&record))
+            .and_then(executable_save_magic);
         // The tile size is Game.dat's settings byte 0: 16 in the
         // Sample Game, 32 in the v2 game.
         // A game without Game.dat keeps the synthetic game's 16.

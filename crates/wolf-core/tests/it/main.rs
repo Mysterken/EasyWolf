@@ -25,4 +25,5 @@ mod opcode_variables;
 mod opcode_world;
 mod sample_text_codes;
 mod save_load_lifecycle;
+mod save_magic;
 mod v200_autotiles;

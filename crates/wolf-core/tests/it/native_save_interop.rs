@@ -10,7 +10,7 @@ use wolf_core::save::{
 };
 use wolf_core::{MemorySaves, SaveData, SaveFiles, Saves};
 use wolf_parsers::WolfEncoding;
-use wolf_parsers::save_cipher::{Mt19937, NATIVE_HEADER_LEN, NativeSaveCipher, V3Lz4Mode};
+use wolf_parsers::save_cipher::{Mt19937, NATIVE_HEADER_LEN, NativeSaveCipher, V3Mode};
 
 use crate::native_writer::first_save;
 
@@ -222,7 +222,7 @@ fn a_v3_save_parses_and_rewrites() {
     assert_eq!(
         native.container,
         NativeContainer::V3 {
-            mode: V3Lz4Mode::Swapped,
+            mode: V3Mode::Swapped,
             salt: file[9],
             byte11: file[11],
             byte14: file[14]
@@ -243,7 +243,7 @@ fn a_v3_save_built_in_memory_roundtrips() {
     .unwrap();
     let state: Vec<u8> = (0..=255u8).cycle().take(900).collect();
     let native = NativeSave::new(header, state, [3, 1, 4]).with_container(NativeContainer::V3 {
-        mode: V3Lz4Mode::Swapped,
+        mode: V3Mode::Swapped,
         salt: 9,
         byte11: 2,
         byte14: 7,
@@ -370,6 +370,17 @@ fn container_file(magic: u16, (flag, mode): (u8, u8)) -> Vec<u8> {
         file[6] = flag;
         return file;
     }
+    if mode == 1 {
+        // v3.311's mode: the payload itself, not compressed.
+        return NativeSaveCipher::encrypt_v3_in(
+            V3Mode::V3311,
+            &payload,
+            [0x31, 0x41, 0x59],
+            9,
+            2,
+            7,
+        );
+    }
     let mut file = NativeSaveCipher::encrypt_v3(&payload, [0x31, 0x41, 0x59], 9, 2, 7);
     if mode != 3 {
         swap_spans(&mut file);
@@ -378,17 +389,22 @@ fn container_file(magic: u16, (flag, mode): (u8, u8)) -> Vec<u8> {
     file
 }
 
-/// The flag and mode of `file`, after checking what its mode asks of the other bytes: an LZ4
-/// mode swaps spans only as mode 3 and holds the sum of the unsealed envelope at byte 3.
+/// The flag and mode of `file`, after checking what its mode asks of the other bytes: a
+/// nonzero mode swaps spans only as mode 3 and holds the sum of the unsealed envelope at byte
+/// 3; mode 1 holds the payload itself, modes 2 and 3 its sizes and an LZ4 block.
 fn container_of(file: &[u8], context: &str) -> (u8, u8) {
     if file[8] != 0 {
         let envelope = unsealed_envelope(file);
-        let sizes = u32::from_le_bytes(envelope[4..8].try_into().unwrap());
-        assert_eq!(
-            sizes as usize,
-            envelope.len() - 8,
-            "{context}: the swap does not match the mode"
-        );
+        if file[8] == 1 {
+            assert_eq!(envelope[0], 0x19, "{context}: the payload is not as it is");
+        } else {
+            let sizes = u32::from_le_bytes(envelope[4..8].try_into().unwrap());
+            assert_eq!(
+                sizes as usize,
+                envelope.len() - 8,
+                "{context}: the swap does not match the mode"
+            );
+        }
         let sum = envelope.iter().fold(0u8, |sum, &b| sum.wrapping_add(b));
         assert_eq!(file[3], sum, "{context}: the envelope sum at byte 3");
     }

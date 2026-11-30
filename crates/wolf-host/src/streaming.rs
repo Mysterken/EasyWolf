@@ -24,8 +24,9 @@ use crate::sideload::{ZipEntry, find_data_root, normalize_path};
 /// tilesets and common events. An archive may lack some (`System.dat` and the
 /// second spelling of the system database are for other builds of the
 /// editor).
-const TIER1_CORE: [&str; 14] = [
+const TIER1_CORE: [&str; 15] = [
     "BasicData/Game.dat",
+    wolf_parsers::pe_version::EXE_VERSION_RECORD,
     "BasicData/System.dat",
     "BasicData/SysDataBase.project",
     "BasicData/SysDataBase.dat",

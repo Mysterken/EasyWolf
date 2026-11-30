@@ -302,7 +302,10 @@ impl Picture {
             w.raw(&self.v200_rest());
             return;
         }
-        if layout == StateLayout::Version300 {
+        let long_text = w
+            .gates
+            .map_or(layout == StateLayout::Version300, Gates::long_picture_text);
+        if long_text {
             w.text32(&self.text);
         } else {
             w.text16(&self.text);
@@ -410,7 +413,7 @@ impl<'a> StateReader<'a> {
                 rest,
             ));
         }
-        let text = if self.layout == StateLayout::Version300 {
+        let text = if self.gates().long_picture_text() {
             self.text32()?
         } else {
             self.text16()?
