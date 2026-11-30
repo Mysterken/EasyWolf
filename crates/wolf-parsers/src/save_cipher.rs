@@ -36,6 +36,40 @@ const V3_LZ4_MODE_NO_SWAP: u8 = 0x02;
 /// Header byte 8 of the v3 container whose payload is one LZ4 block (with span swap).
 const V3_LZ4_MODE: u8 = 0x03;
 
+/// How a v3 container whose payload is one LZ4 block is framed: header byte
+/// 8. Each build writes one mode and reads only some of them
+/// (`universal_native_save_system.md` §3.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3Lz4Mode {
+    /// Mode 1, v3.311's: no span swap.
+    V3311,
+    /// Mode 2, written by v3.331 to v3.396: no span swap.
+    Unswapped,
+    /// Mode 3, written by v3.5 and later: with the span swap.
+    Swapped,
+}
+
+impl V3Lz4Mode {
+    /// The header byte of the mode.
+    pub fn byte(self) -> u8 {
+        match self {
+            Self::V3311 => V3_LZ4_MODE_V3311,
+            Self::Unswapped => V3_LZ4_MODE_NO_SWAP,
+            Self::Swapped => V3_LZ4_MODE,
+        }
+    }
+
+    /// The mode header byte `byte` names; `None` for any other container.
+    pub fn from_byte(byte: u8) -> Option<Self> {
+        match byte {
+            V3_LZ4_MODE_V3311 => Some(Self::V3311),
+            V3_LZ4_MODE_NO_SWAP => Some(Self::Unswapped),
+            V3_LZ4_MODE => Some(Self::Swapped),
+            _ => None,
+        }
+    }
+}
+
 /// The most an LZ4 block can expand, per compressed byte.
 const LZ4_MAX_EXPANSION: usize = 255;
 
@@ -313,8 +347,7 @@ impl NativeSaveCipher {
             .and_then(|header| header.try_into().ok())
             .ok_or(SaveCipherError::TooShort { len: data.len() })?;
         let (flag, mode) = (header[6], header[8]);
-        if flag != V3_FLAG || !matches!(mode, V3_LZ4_MODE_V3311 | V3_LZ4_MODE_NO_SWAP | V3_LZ4_MODE)
-        {
+        if flag != V3_FLAG || V3Lz4Mode::from_byte(mode).is_none() {
             return Err(SaveCipherError::UnsupportedFormat { flag, mode });
         }
         let mut data = data.to_vec();
@@ -353,18 +386,31 @@ impl NativeSaveCipher {
         Ok(payload)
     }
 
-    /// The v3 save holding `payload`: the LZ4 block behind its two sizes,
-    /// behind a header with `keys` at bytes 0, 1 and 5, the checksum salted
-    /// by `salt` (byte 9) at 4 and 7, and `byte11` / `byte14` choosing the
-    /// swapped spans. The rest of the header is zero; Game.exe fills it with
-    /// noise it never reads.
+    /// [`Self::encrypt_v3_in`] in mode 3, the v3.5 and later container.
     pub fn encrypt_v3(payload: &[u8], keys: [u8; 3], salt: u8, byte11: u8, byte14: u8) -> Vec<u8> {
+        Self::encrypt_v3_in(V3Lz4Mode::Swapped, payload, keys, salt, byte11, byte14)
+    }
+
+    /// The v3 save holding `payload` in `mode`: the LZ4 block behind its two
+    /// sizes, behind a header with `keys` at bytes 0, 1 and 5, the byte sum
+    /// of the sizes and block before any masking at 3, the checksum salted by
+    /// `salt` (byte 9) at 4 and 7, and `byte11` / `byte14` choosing the spans
+    /// mode 3 swaps. The rest of the header is zero; Game.exe fills it with
+    /// noise it never reads.
+    pub fn encrypt_v3_in(
+        mode: V3Lz4Mode,
+        payload: &[u8],
+        keys: [u8; 3],
+        salt: u8,
+        byte11: u8,
+        byte14: u8,
+    ) -> Vec<u8> {
         let mut header = [0u8; NATIVE_HEADER_LEN];
         header[0] = keys[0];
         header[1] = keys[1];
         header[5] = keys[2];
         header[6] = V3_FLAG;
-        header[8] = V3_LZ4_MODE;
+        header[8] = mode.byte();
         header[9] = salt;
         header[11] = byte11;
         header[14] = byte14;
@@ -379,16 +425,31 @@ impl NativeSaveCipher {
         envelope.extend_from_slice(&size(payload).to_le_bytes());
         envelope.extend_from_slice(&size(&compressed).to_le_bytes());
         envelope.extend_from_slice(&compressed);
+        // The builds' readers check it in modes 0 and 1.
+        header[3] = byte_sum(&envelope);
         Self::seal_v3(&header, &envelope)
     }
 
     /// `header` and the unencrypted `envelope` (the sizes and the block) as
-    /// a file: the keystream XOR, then the span swap.
+    /// a file: the keystream XOR, then, if header byte 8 says mode 3, the
+    /// span swap.
     pub fn seal_v3(header: &[u8; NATIVE_HEADER_LEN], envelope: &[u8]) -> Vec<u8> {
         let mut out = [header.as_slice(), envelope].concat();
         v3_xor(&mut out, [header[0], header[1], header[5]]);
-        v3_swap(&mut out);
+        if header[8] == V3_LZ4_MODE {
+            v3_swap(&mut out);
+        }
         out
+    }
+
+    /// The container of v3.05 to v3.303: [`Self::encrypt_v2`] behind flag
+    /// `0x55`, which has the game read the save's strings as stored.
+    pub fn encrypt_v3_three_pass(payload: &[u8], keys: [u8; 3]) -> Vec<u8> {
+        let mut file = Self::encrypt_v2(payload, keys);
+        if let Some(flag) = file.get_mut(6) {
+            *flag = V3_FLAG;
+        }
+        file
     }
 
     /// The v2 save holding `payload`: the header (keys at bytes 0, 3, 9,

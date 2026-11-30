@@ -119,14 +119,7 @@ impl Saves {
             Err(skip) => return Err(skip),
         };
         let keys = [self.random(), self.random(), self.random()];
-        let container = match base.container {
-            NativeContainer::V2 => NativeContainer::V2,
-            NativeContainer::V3 { .. } => NativeContainer::V3 {
-                salt: self.random(),
-                byte11: self.random(),
-                byte14: self.random(),
-            },
-        };
+        let container = self.reseeded(base.container);
         let bytes = NativeSave::new(base.header.clone(), stream.write(), keys)
             .with_container(container)
             .to_bytes();
@@ -192,19 +185,25 @@ impl Saves {
             .ok()?
             .with_version_magic(magic);
         let keys = [self.random(), self.random(), self.random()];
-        let container = match base.container {
-            NativeContainer::V2 => NativeContainer::V2,
-            NativeContainer::V3 { .. } => NativeContainer::V3 {
-                salt: self.random(),
-                byte11: self.random(),
-                byte14: self.random(),
-            },
-        };
+        let container = self.reseeded(base.container);
         Some(
             NativeSave::new(base.header.clone(), base.state().to_vec(), keys)
                 .with_container(container)
                 .with_encoding(self.encoding),
         )
+    }
+
+    /// `container` with fresh bytes where the writer chooses them.
+    fn reseeded(&self, container: NativeContainer) -> NativeContainer {
+        match container {
+            NativeContainer::V3 { mode, .. } => NativeContainer::V3 {
+                mode,
+                salt: self.random(),
+                byte11: self.random(),
+                byte14: self.random(),
+            },
+            other @ (NativeContainer::V2 | NativeContainer::V3ThreePass) => other,
+        }
     }
 
     /// The newest `SaveDataNN.sav` of `path`'s folder that is a Game.exe

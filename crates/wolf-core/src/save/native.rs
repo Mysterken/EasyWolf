@@ -84,7 +84,8 @@ impl NativeSave {
     /// same layout, the state stream is written again as that build writes
     /// it ([`NativeStream::with_version_magic`]: a v3.05 to v3.651 build
     /// leaves out fields of the `0x9E` one); a stream that does not read
-    /// stays as it is.
+    /// stays as it is. The container follows the magic too
+    /// ([`NativeContainer::for_magic`]).
     #[must_use]
     pub fn with_version_magic(self, magic: u16) -> Self {
         let restream = (magic != self.header.version_magic)
@@ -99,7 +100,7 @@ impl NativeSave {
             None => self.state,
         };
         Self::new(header, state, keys)
-            .with_container(container)
+            .with_container(container.for_magic(magic))
             .with_encoding(encoding)
     }
 
@@ -158,22 +159,46 @@ impl NativeSave {
             .ok_or(SaveCipherError::Truncated)?
             .to_vec();
         // The decrypt above accepted a 20-byte header, so these bytes exist.
-        let [b0, b1, _, b3, _, b5, _, _, _, b9, _, b11, _, _, b14, ..] = *bytes else {
+        let [
+            b0,
+            b1,
+            _,
+            b3,
+            _,
+            b5,
+            flag,
+            _,
+            mode,
+            b9,
+            _,
+            b11,
+            _,
+            _,
+            b14,
+            ..,
+        ] = *bytes
+        else {
             return Err(SaveCipherError::TooShort { len: bytes.len() });
         };
         Ok(if v3 {
+            let mode = V3Lz4Mode::from_byte(mode)
+                .ok_or(SaveCipherError::UnsupportedFormat { flag, mode })?;
             Self::new(header, state, [b0, b1, b5]).with_container(NativeContainer::V3 {
+                mode,
                 salt: b9,
                 byte11: b11,
                 byte14: b14,
             })
+        } else if flag == V3_FLAG {
+            Self::new(header, state, [b0, b3, b9]).with_container(NativeContainer::V3ThreePass)
         } else {
             Self::new(header, state, [b0, b3, b9])
         })
     }
 
     /// The file: header record and state, encrypted with [`Self::keys`] in
-    /// [`Self::container`].
+    /// [`Self::container`], as the build of the header's magic reads it
+    /// ([`NativeContainer::for_magic`]).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut payload = vec![RECORD_DELIMITER];
         payload.extend_from_slice(
@@ -184,13 +209,57 @@ impl NativeSave {
         payload.extend_from_slice(&self.header.title_raw);
         payload.extend_from_slice(&self.header.version_magic.to_le_bytes());
         payload.extend_from_slice(&self.state);
-        match self.container {
+        match self.container.for_magic(self.header.version_magic) {
             NativeContainer::V2 => NativeSaveCipher::encrypt_v2(&payload, self.keys),
+            NativeContainer::V3ThreePass => {
+                NativeSaveCipher::encrypt_v3_three_pass(&payload, self.keys)
+            }
             NativeContainer::V3 {
+                mode,
                 salt,
                 byte11,
                 byte14,
-            } => NativeSaveCipher::encrypt_v3(&payload, self.keys, salt, byte11, byte14),
+            } => NativeSaveCipher::encrypt_v3_in(mode, &payload, self.keys, salt, byte11, byte14),
+        }
+    }
+}
+
+impl NativeContainer {
+    /// The container a save of version magic `magic`, read as `self`, is
+    /// written in: `self` where the build of that magic reads it, else the
+    /// one that build writes, with `self`'s entropy bytes if it has any
+    /// (`universal_native_save_system.md` §3.2, writing rule). A magic
+    /// outside the rule, the v2 ones included, keeps `self`.
+    #[must_use]
+    pub fn for_magic(self, magic: u16) -> Self {
+        use V3Lz4Mode::{Swapped, Unswapped, V3311};
+        let (own, reads): (V3Lz4Mode, &[V3Lz4Mode]) = match magic {
+            0x8A..=0x8F => return Self::V3ThreePass,
+            // v3.311 and v3.331 share 0x90, and only mode 1 loads in both.
+            0x90 => (V3311, &[V3311, Unswapped]),
+            0x91 | 0x92 => (Unswapped, &[V3311, Unswapped]),
+            0x99..=0xA0 => (Swapped, &[V3311, Unswapped, Swapped]),
+            _ => return self,
+        };
+        let (mode, salt, byte11, byte14) = match self {
+            Self::V3 {
+                mode,
+                salt,
+                byte11,
+                byte14,
+            } => (
+                if reads.contains(&mode) { mode } else { own },
+                salt,
+                byte11,
+                byte14,
+            ),
+            Self::V2 | Self::V3ThreePass => (own, 0, 0, 0),
+        };
+        Self::V3 {
+            mode,
+            salt,
+            byte11,
+            byte14,
         }
     }
 }
