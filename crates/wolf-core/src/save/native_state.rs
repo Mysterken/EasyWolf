@@ -47,7 +47,9 @@ impl StateLayout {
         match magic {
             V200_EARLY_MAGIC | V200_MAGIC | V220_MAGIC | V200_LATE_MAGIC => Some(Self::Version200),
             0x9B => Some(Self::Version300Utf8),
-            0x8A | 0x8B | 0x8F | 0x90 | 0x91 | 0x92 | 0x99 | 0x9C | 0x9E => Some(Self::Version224),
+            0x8A | 0x8B | 0x8C | 0x8F | 0x90 | 0x91 | 0x92 | 0x99 | 0x9C | 0x9E => {
+                Some(Self::Version224)
+            }
             0x9F | 0xA0 => Some(Self::Version300),
             _ => None,
         }

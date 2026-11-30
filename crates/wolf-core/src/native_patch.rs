@@ -918,8 +918,13 @@ fn write_picture(
     // The `0x7D` `Picture::Show` tests `frames_remaining > 0`: any value up to 0 is idle
     // there. A saved idle picture holds -1 (the template's 0 for one the base lacks), which
     // stays; only a picture that was counting down is put at rest, at 0.
+    // A v3 picture at rest holds 0 or -1: v3.202 stores 0 for a picture shown with 0
+    // frames and -1 once a move has ended, v3.691 -1 for both. The base's value stays; a
+    // picture that was counting down is put at rest at -1.
     out.frames_remaining = if layout == StateLayout::Version200 {
         template.frames_remaining.min(0)
+    } else if template.frames_remaining <= 0 {
+        template.frames_remaining
     } else {
         IDLE_FRAMES
     };
@@ -1549,6 +1554,27 @@ mod tests {
         base.frames_remaining = 12;
         let moving = write_picture(&restored, &base, layout, Text(encoding));
         assert_eq!(moving.frames_remaining, 0);
+    }
+
+    /// A loaded v3.202 (`0x8C`) picture shown with 0 frames holds 0 in `frames_remaining`, one
+    /// whose move ended -1; written again, each keeps its value. One that was counting down
+    /// is put at rest at -1.
+    #[test]
+    fn an_idle_v3_picture_written_again_keeps_its_frames_remaining() {
+        use crate::save::NativePicture;
+        let encoding = WolfEncoding::ShiftJis;
+        let layout = StateLayout::Version224;
+        let mut base = owner_template(layout).unwrap();
+        for idle in [0, IDLE_FRAMES] {
+            base.frames_remaining = idle;
+            let restored = NativePicture::from_stream(&base, encoding).restored();
+            let written = write_picture(&restored, &base, layout, Text(encoding));
+            assert_eq!(written.frames_remaining, idle);
+        }
+        base.frames_remaining = 3;
+        let restored = NativePicture::from_stream(&base, encoding).restored();
+        let moving = write_picture(&restored, &base, layout, Text(encoding));
+        assert_eq!(moving.frames_remaining, IDLE_FRAMES);
     }
 
     /// Blend and anchor survive a patch and a reread in every picture layout

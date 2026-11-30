@@ -885,16 +885,21 @@ fn a_v305_to_v3651_picture_and_event_leave_out_the_fields_of_the_later_builds() 
     );
     // (magic, z order kept, length, length, event tail kept)
     for (magic, z, w564, effects, tail) in [
-        (0x8A, false, 0, 64, false),
-        (0x8B, false, 0, 64, false),
-        (0x8F, true, 0, 64, false),
-        (0x90, true, 0, 64, false),
-        (0x91, true, 4, 64, false),
-        (0x92, true, 4, 64, false),
-        (0x99, true, 4, 64, false),
+        (0x8A, false, 0, 96, false),
+        (0x8B, false, 0, 96, false),
+        (0x8C, false, 0, 96, false),
+        (0x8F, true, 0, 96, false),
+        (0x90, true, 0, 96, false),
+        (0x91, true, 4, 96, false),
+        (0x92, true, 4, 96, false),
+        (0x99, true, 4, 96, false),
         (0x9C, true, 4, 96, true),
     ] {
-        let stream = full.clone().with_version_magic(magic);
+        let mut stream = full.clone().with_version_magic(magic);
+        if magic < 0x9A {
+            // These builds keep no start position: it reads back as the target.
+            stream.pictures[0].position = [1, 2, 1, 2];
+        }
         let bytes = stream.write();
         let reread = NativeStream::parse_magic(&bytes, StateLayout::Version224, magic).unwrap();
         assert_eq!(reread, stream, "{magic:#x}");
@@ -907,6 +912,79 @@ fn a_v305_to_v3651_picture_and_event_leave_out_the_fields_of_the_later_builds() 
         assert!(picture.raw_flag_37c.bytes.is_empty(), "{magic:#x}");
         assert_eq!(reread.map.events[0].tail.is_some(), tail, "{magic:#x}");
         assert_eq!(reread.map.events[0].character.id, 1, "{magic:#x}");
+    }
+}
+
+/// A picture whose every start field differs from its target.
+fn picture_with_starts() -> crate::native_stream::Picture {
+    let mut picture = full_picture(5);
+    picture.position = [10, 20, 30, 40];
+    picture.opacity = 200;
+    picture.opacity_start = 100;
+    picture.zoom = [150, 160, 50, 60];
+    picture.angle = 900;
+    picture.angle_start = 450;
+    picture.corners = core::array::from_fn(|i| i32::try_from(i).unwrap() + 1);
+    picture
+}
+
+#[test]
+fn a_picture_record_keeps_its_start_fields_from_0x9a_and_0x9b_on() {
+    use crate::native_stream::NativeStream;
+    let mut base =
+        NativeStream::fresh(StateLayout::Version224, WolfEncoding::ShiftJis, None).unwrap();
+    base.pictures.clear();
+    let text = 14; // `u16` length is in the 423
+    // (magic, record bytes past 423 + text, start place kept, start look kept)
+    for (magic, extra, place, look) in [
+        (0x8C, 0, false, false),
+        (0x99, 8, false, false),
+        (0x9A, 8 + 40, true, false),
+        (0x9C, 8 + 56, true, true),
+    ] {
+        let empty = base.clone().with_version_magic(magic).write();
+        let mut stream = base.clone().with_version_magic(magic);
+        stream.pictures = vec![picture_with_starts()];
+        let bytes = stream.write();
+        assert_eq!(bytes.len() - empty.len(), 423 + text + extra, "{magic:#x}");
+        let reread = NativeStream::parse_magic(&bytes, StateLayout::Version224, magic).unwrap();
+        let picture = &reread.pictures[0];
+        // Every target is kept; an absent start reads as its target.
+        assert_eq!(
+            picture.position,
+            if place {
+                [10, 20, 30, 40]
+            } else {
+                [10, 20, 10, 20]
+            },
+            "{magic:#x}"
+        );
+        let corners: [i32; 16] = core::array::from_fn(|i| {
+            let i = if place { i } else { i % 8 };
+            i32::try_from(i).unwrap() + 1
+        });
+        assert_eq!(picture.corners, corners, "{magic:#x}");
+        assert_eq!(
+            (picture.opacity, picture.opacity_start),
+            (200, if look { 100 } else { 200 }),
+            "{magic:#x}"
+        );
+        assert_eq!(
+            picture.zoom,
+            if look {
+                [150, 160, 50, 60]
+            } else {
+                [150, 160, 150, 160]
+            },
+            "{magic:#x}"
+        );
+        assert_eq!(
+            (picture.angle, picture.angle_start),
+            (900, if look { 450 } else { 900 }),
+            "{magic:#x}"
+        );
+        // What a build keeps writes back byte for byte.
+        assert_eq!(reread.write(), bytes, "{magic:#x}");
     }
 }
 

@@ -735,3 +735,41 @@ fn the_late_tail_is_not_taken_by_the_other_v2_magics() {
         at + V200_LATE_SYSTEM_TAIL.len()
     );
 }
+
+/// A stored color word Game.exe wrote stays when the engine's percent is the one it stands
+/// for (`25` and `-254` read as 110 and 0, which the writer would store as `26` and `-255`);
+/// a changed percent is stored anew.
+#[test]
+fn a_stored_color_word_of_the_same_percent_is_kept() {
+    let mut picture = Picture::v200(
+        1,
+        Raw {
+            name: "",
+            bytes: vec![0; 4],
+            text: false,
+        },
+        [0, 0],
+        RawText(b"\0".to_vec()),
+        Raw {
+            name: V200_PICTURE_RUN,
+            bytes: vec![0; V200_PICTURE_REST],
+            text: false,
+        },
+    );
+    picture.raw_7d_rest.bytes.clear();
+    let mut words = Vec::new();
+    for value in [25, -254, 0, 25, -254, 0] {
+        words.extend(i32::to_le_bytes(value));
+    }
+    picture.raw_240_effects = Raw {
+        name: "",
+        bytes: words.clone(),
+        text: false,
+    };
+    assert_eq!(picture.rgb_color(), [110, 0, 100]);
+    picture.set_rgb_color([110, 0, 100]);
+    assert_eq!(picture.raw_240_effects.bytes, words);
+    picture.set_rgb_color([110, 0, 150]);
+    assert_eq!(picture.rgb_color(), [110, 0, 150]);
+    assert_eq!(&picture.raw_240_effects.bytes[..8], &words[..8]);
+}

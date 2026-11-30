@@ -117,8 +117,7 @@ The 16-bit version integer governs the internal record layout (`StateLayout`) of
 | Version magic | Editor builds that write it | State layout (`StateLayout`) |
 | :--- | :--- | :--- |
 | `0x7B`, `0x7D`, `0x7F`, `0x80` | v2.00 to v2.24z | `Version200` |
-| `0x8A`, `0x8B`, `0x8F`, `0x90`, `0x91`, `0x92`, `0x99` | v3.05 to v3.599 | `Version224`, without the fields later builds added (left out by the magic) |
-| `0x8C` | v3.191, v3.202 | Not decoded |
+| `0x8A`, `0x8B`, `0x8C`, `0x8F`, `0x90`, `0x91`, `0x92`, `0x99` | v3.05 to v3.599 | `Version224`, without the fields later builds added (left out by the magic) |
 | `0x9B` | v3.623 to v3.634 | `Version300Utf8` |
 | `0x9C`, `0x9E` | v3.651 to v3.707 | `Version224` |
 | `0x9F`, `0xA0` | v3.714 to v3.736 | `Version300`; picture text is stored with 32-bit lengths from `0xA0` |
@@ -171,7 +170,7 @@ In the decoded payload (`NativeStream`), game state is serialized across eight s
 | **§C** | **Hero & Party** | **Party Manifest:** Protagonist character record (`ID -2`), followed by follower count and sequential follower character records (`IDs -3, -4, ...`). Preserves half-tile coordinates, facing direction (numpad `1..9`), sprite sheet graphic path, move route queues, opacity, and interpreter state. |
 | **§D** | **System Block** | **Timing & Audio State:** Cumulative play time in whole seconds (SysVar 29), 60 FPS sub-second frame counter, message window coordinates, font size, key repeat, fog settings (SysVars 61..65 in v2), active BGM filename, volume, pitch, and pan. |
 | **§E** | **Variable Block** | **Global State & Self Variables:** Runtime salt token, Sub-block 1 (inactive map event self-variables), Sub-block 2 (global integer banks: 10 banks of 100k ints in v2; up to 100 in v3), Sub-block 3 (global strings `S[0..]`), Sub-block 4 (common event self-integers `CSelf[0..4]`), Sub-block 5 (common event self-strings `CSelf[5..9]`), and keyed table `(i32, u8)` (v3 only). |
-| **§F** | **Picture Stack** | **Picture Layers (1..9999):** Picture count (`i16`), followed by picture records: picture ID, text/window flags, asset path or text, target/start X/Y coordinates `[i32; 4]`, window size, pattern index, opacity, zoom `[i32; 4]`, rotation angle `[i32; 2]`, Command 290 color blend words, free transform matrix (`corners: [i32; 16]`), and 50 effect words. |
+| **§F** | **Picture Stack** | **Picture Layers (1..9999):** Picture count (`i16`), followed by picture records: picture ID, text/window flags, asset path or text, target/start X/Y coordinates `[i32; 4]`, window size, pattern index, opacity, zoom `[i32; 4]`, rotation angle `[i32; 2]`, Command 290 color blend words, free transform matrix (`corners: [i32; 16]`), and 50 effect words. The start halves come with the later builds: magic `0x9A` adds the start position and the start corners, `0x9B` the start opacity, zoom and angle; a save of an older build keeps only the targets, and a load takes each start from its target. |
 | **§G** | **Screen-Mask History** *(magic `0x93` and later)* | The record list: a count (`i32`), then one record per command 290 mask write: image name and three words (left, top, `0` shows / `1` hides; a fill is `-9999, -1,` and the byte `0` or `0xFF`). Older saves go from the pictures to the tail marker. |
 | **§H** | **Changeable DB (CDB)** | **Dynamic Game Database:** Tail marker byte `0x6F`, CDB type count (`u32`), sequential types matching `CDataBase.dat` layout (separator bytes `FE FF FF FF`, `index_infos`, rows), closing null byte `0x00`, and stream trailer byte `0x19`. |
 
@@ -207,4 +206,4 @@ Modes `1`–`3` also store, at header byte `0x03`, the byte sum of everything af
 
 In mode `1` the body is the payload itself, uncompressed. A save made by v3.311 opens in the engine, and v3.311 loads the mode `1` saves the engine writes.
 
-**Known limitation (games whose `Game.exe` is v3.05–v3.599):** the engine reads and writes each picture of these builds' saves in the layout of the later builds, 24 bytes longer than theirs. So it cannot fully read a save the original game made while a picture was shown, and the original game cannot load a save the engine wrote while one was shown. Saves with no picture on screen are not affected. Saves of v3.191 and v3.202 (magic `0x8C`) are not read; the engine writes its own snapshot for them. Keep copies of saves made in the original game. Both follow from observing the original games and from a real v3.202 save; a fix is planned.
+A picture is written back as the original stored it where the engine holds the same value: a picture at rest keeps the frame count it had (v3.202 stores 0 for a picture shown at once and -1 once a move has ended), and a tint word keeps its stored value when it stands for the engine's percent. A picture that was moving when the save was made is written at rest at its target.

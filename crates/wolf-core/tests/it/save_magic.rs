@@ -9,8 +9,7 @@ use wolf_core::MemorySaves;
 use wolf_core::native_stream::NativeStream;
 use wolf_core::picture::{PictureSource, RestoredPicture};
 use wolf_core::save::{
-    DEFAULT_SAVE_PATH, NativeSave, NativeSkip, SaveFiles, SaveWrite, Saves, StateLayout,
-    executable_save_magic,
+    DEFAULT_SAVE_PATH, NativeSave, SaveFiles, SaveWrite, Saves, StateLayout, executable_save_magic,
 };
 use wolf_core::text_codes::expand;
 use wolf_parsers::{ExeVersion, WolfEncoding};
@@ -120,15 +119,16 @@ fn a_full_save_takes_the_magic_of_the_first_source_that_names_one() {
 }
 
 #[test]
-fn a_build_without_a_decoded_layout_gets_the_snapshot() {
-    // v3.202 writes 0x8C, whose stream is not decoded: no save of a newer number in its place.
+fn a_v3191_to_v3202_build_gets_a_native_0x8c_save() {
+    // v3.191 and v3.202 write 0x8C, the v3.05 layout without the later builds' fields.
     let memory = MemorySaves::new();
     let saves = saves_of(&memory, 0x8A, Some(0x8C));
     assert_eq!(
         saves.write_save(1, DEFAULT_SAVE_PATH, &fresh_game()),
-        SaveWrite::Snapshot(NativeSkip::NoBase)
+        SaveWrite::NativeRebuilt
     );
-    assert!(NativeSave::parse(&memory.file(SLOT_1).unwrap()).is_err());
+    assert_eq!(magic_of(&memory, SLOT_1), 0x8C);
+    assert!(NativeSave::parse(&memory.file(SLOT_1).unwrap()).is_ok());
 }
 
 #[test]
