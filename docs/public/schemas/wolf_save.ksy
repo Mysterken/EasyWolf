@@ -98,7 +98,7 @@ enums:
         obfuscated and holds an LZ4 block behind two sizes.
     2:
       id: unsupported
-      doc: Any other combination. The player does not read it.
+      doc: Any other combination. This schema does not describe it.
   state_layout:
     0x7d:
       id: v200

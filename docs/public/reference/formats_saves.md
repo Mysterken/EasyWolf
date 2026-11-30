@@ -52,7 +52,7 @@ Every native `.sav` file begins with a **20-byte container header** (`NATIVE_HEA
 | `0x05` | `seed_2_v3` | `u8` | Tertiary seed byte for MT19937 keystream in v3.x (`keys[2]`). |
 | `0x06` | `flag` | `u8` | Format generation: `0x55` indicates a v3.x container; `0x00` indicates v2.x. |
 | `0x07` | `chk_lo_v3` | `u8` | **v3.x:** Low byte of 16-bit big-endian payload checksum. |
-| `0x08` | `mode` | `u8` | Container mode, set by the build: `0x00` three-pass (v2.x, and v3.05–v3.303 with flag `0x55`); `0x01` (v3.311) and `0x02` (v3.331–v3.396) LZ4 without the block swap; `0x03` (v3.5 and later) LZ4 with it. |
+| `0x08` | `mode` | `u8` | Container mode, set by the build: `0x00` three-pass (v2.x, and v3.05–v3.303 with flag `0x55`); `0x01` (v3.311) masked but **not compressed**; `0x02` (v3.331–v3.396) LZ4 without the block swap; `0x03` (v3.5 and later) LZ4 with it. |
 | `0x09` | `seed_2_v2` / `salt` | `u8` | **v2.x:** Third LCG pass seed byte (`keys[2]`). **v3.x:** Checksum Salt (`salt: u8`). |
 | `0x0B` | `swap_1` | `u8` | **v3.x:** First permutation swap absolute file offset: `(header[11] % 30) + 20`. |
 | `0x0E` | `swap_2` | `u8` | **v3.x:** Second permutation swap absolute file offset: `(header[14] % 40) + 80`. |
@@ -90,7 +90,7 @@ Every native `.sav` file begins with a **20-byte container header** (`NATIVE_HEA
        - Seed derivation: `seed = (header[0] << 16) | (header[1] << 8) | header[5]`.
        - 32-bit XorShift scrambling: `seed = seed ^ (seed << 13); seed = seed ^ (seed >> 17); seed = seed ^ (seed << 5);`.
        - Table generation: 128 iterations of `(mt.next_u32() & 0xFF) as u8` using `MT19937(seed)`.
-    3. **Payload Header:** Two little-endian `u32` integers: `decompressed_len` and `compressed_len`. (Expansion guarded against `decompressed_len > compressed_len * 255`).
+    3. **Payload Header** (modes `0x02`, `0x03`; in the original's mode `0x01` the unmasked bytes are the payload itself)**:** Two little-endian `u32` integers: `decompressed_len` and `compressed_len`. (Expansion guarded against `decompressed_len > compressed_len * 255`).
     4. **Decompression:** Decompressed via LZ4 block decompression.
     5. **16-bit Checksum Verification:** Computed over uncompressed payload using `salt = header[9]`:
        - Payload XOR-sum: `si = payload.iter().fold(0u16, |acc, &b| acc ^ u16::from(b))`.
@@ -189,6 +189,8 @@ Command 222 on a save file that does not exist yet (typically a brand-new `Save/
 | `0x91`, `0x92` | v3.346–v3.396 | mode `2` | mode `1` or `2` |
 | `0x99`–`0xA0` | v3.5 and later | mode `3` | mode `1`, `2` or `3` |
 
-The LZ4 modes (`1`–`3`) also store, at header byte `0x03`, the byte sum of the sizes and LZ4 block before masking, which `Game.exe` checks in mode `1`. Containers of mode `0xFF` are not supported. The rules come from observing the original games the binaries; no save the engine rewrote has been loaded in the original games.
+Modes `1`–`3` also store, at header byte `0x03`, the byte sum of everything after the header before masking, which `Game.exe` checks in mode `1`. Containers of mode `0xFF` are not supported. The rules come from observing the original games the binaries; no save the engine rewrote has been loaded in the original games.
+
+**Known limitation (mode `1`, v3.311):** in the original games mode `1` is not compressed, but the engine treats it as LZ4 like modes `2` and `3`. It therefore cannot open a save made by v3.311, and a save it writes in mode `1` (a `0x90` save with no mode `2` container to keep) is not one the original can be expected to read. The first part is confirmed with a save made by v3.311; the second follows from observing the original games.
 
 **Known limitation (games whose `Game.exe` is v3.05–v3.599, or 3.707–3.714):** a build's version magic is set by its executable, but the engine still picks it from `Game.dat`, and for these builds it can pick a newer number than the executable's own. So the rows above for older builds apply only when the engine rewrites a save the original game made, as command 222 does with an existing file. A full save from the game's save screen, even over a loaded original one, and a new `System.sav` carry the engine's choice. The original game cannot be relied on to load such a file: a v3.05–v3.396 build may be unable to read its container, and a build that finds a number above its own refuses the file with a message that it was made by a newer version and that **the save file will be renamed**. Keep copies of saves made in the original game. This follows from observing the original games; it has not been reproduced by loading a file in them.
