@@ -357,6 +357,7 @@ fn local_game_titles(root: &Path) -> Vec<String> {
                     name.as_str(),
                     "sample"
                         | "atlas_check"
+                        | "era_saves"
                         | "fixtures"
                         | "owner_saves"
                         | "woditor_games"
