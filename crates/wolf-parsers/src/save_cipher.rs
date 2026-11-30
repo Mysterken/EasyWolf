@@ -25,9 +25,9 @@ pub const RECORD_DELIMITER: u8 = 0x19;
 /// Header byte 6 of a v3 container.
 const V3_FLAG: u8 = 0x55;
 
-/// Header byte 8 of the v3.311 container: same LZ4 + MT19937 XOR payload and
-/// 16-bit checksum as [`V3_LZ4_MODE`], without the 20-byte span swap.
-const V3_LZ4_MODE_V3311: u8 = 0x01;
+/// Header byte 8 of the v3.311 container: the payload itself, not compressed,
+/// under the MT19937 XOR, with the 16-bit checksum of [`V3_LZ4_MODE`].
+const V3_PLAIN_MODE: u8 = 0x01;
 
 /// Header byte 8 of the earlier v3.3x container: same LZ4 + MT19937 XOR payload
 /// and 16-bit checksum as [`V3_LZ4_MODE`], without the 20-byte span swap.
@@ -36,24 +36,24 @@ const V3_LZ4_MODE_NO_SWAP: u8 = 0x02;
 /// Header byte 8 of the v3 container whose payload is one LZ4 block (with span swap).
 const V3_LZ4_MODE: u8 = 0x03;
 
-/// How a v3 container whose payload is one LZ4 block is framed: header byte
-/// 8. Each build writes one mode and reads only some of them
+/// How a v3 container under the MT19937 mask is framed: header byte 8. Each
+/// build writes one mode and reads only some of them
 /// (`universal_native_save_system.md` §3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3Lz4Mode {
-    /// Mode 1, v3.311's: no span swap.
+pub enum V3Mode {
+    /// Mode 1, v3.311's: the payload as it is, not compressed; no span swap.
     V3311,
-    /// Mode 2, written by v3.331 to v3.396: no span swap.
+    /// Mode 2, written by v3.331 to v3.396: an LZ4 block; no span swap.
     Unswapped,
-    /// Mode 3, written by v3.5 and later: with the span swap.
+    /// Mode 3, written by v3.5 and later: an LZ4 block with the span swap.
     Swapped,
 }
 
-impl V3Lz4Mode {
+impl V3Mode {
     /// The header byte of the mode.
     pub fn byte(self) -> u8 {
         match self {
-            Self::V3311 => V3_LZ4_MODE_V3311,
+            Self::V3311 => V3_PLAIN_MODE,
             Self::Unswapped => V3_LZ4_MODE_NO_SWAP,
             Self::Swapped => V3_LZ4_MODE,
         }
@@ -62,7 +62,7 @@ impl V3Lz4Mode {
     /// The mode header byte `byte` names; `None` for any other container.
     pub fn from_byte(byte: u8) -> Option<Self> {
         match byte {
-            V3_LZ4_MODE_V3311 => Some(Self::V3311),
+            V3_PLAIN_MODE => Some(Self::V3311),
             V3_LZ4_MODE_NO_SWAP => Some(Self::Unswapped),
             V3_LZ4_MODE => Some(Self::Swapped),
             _ => None,
@@ -323,11 +323,11 @@ impl NativeSaveCipher {
     }
 
     /// The plaintext payload of the v3 save `data`: flag `0x55`
-    /// and mode 3 (or the earlier modes 1 and 2, which have no span swap). The two spans are swapped back (mode 3 only) and `data[20..]` is masked
-    /// with the keystream table, which leaves the decompressed size,
-    /// the compressed size (little-endian `u32`s) and an LZ4 block. The
-    /// expanded payload must match the 16-bit checksum and start with the
-    /// delimiter `0x19`.
+    /// and mode 1, 2 or 3. The two spans are swapped back (mode 3 only) and
+    /// `data[20..]` is masked with the keystream table. In mode 1 that is the
+    /// payload; in modes 2 and 3 it is the decompressed size, the compressed
+    /// size (little-endian `u32`s) and an LZ4 block. The payload must match
+    /// the 16-bit checksum and start with the delimiter `0x19`.
     pub fn decrypt_v3(data: &[u8]) -> Result<Vec<u8>, SaveCipherError> {
         let payload = Self::decrypt_v3_payload(data)?;
         match payload.first() {
@@ -347,7 +347,7 @@ impl NativeSaveCipher {
             .and_then(|header| header.try_into().ok())
             .ok_or(SaveCipherError::TooShort { len: data.len() })?;
         let (flag, mode) = (header[6], header[8]);
-        if flag != V3_FLAG || V3Lz4Mode::from_byte(mode).is_none() {
+        if flag != V3_FLAG || V3Mode::from_byte(mode).is_none() {
             return Err(SaveCipherError::UnsupportedFormat { flag, mode });
         }
         let mut data = data.to_vec();
@@ -358,6 +358,23 @@ impl NativeSaveCipher {
         let body = data
             .get(NATIVE_HEADER_LEN..)
             .ok_or(SaveCipherError::Truncated)?;
+        let payload = if mode == V3_PLAIN_MODE {
+            body.to_vec()
+        } else {
+            Self::expand_v3_block(body)?
+        };
+        if !Self::verify_v3_checksum(header, &payload) {
+            return Err(SaveCipherError::InvalidV3Checksum {
+                expected: u16::from(header[4]) << 8 | u16::from(header[7]),
+                actual: Self::v3_checksum(header[9], &payload),
+            });
+        }
+        Ok(payload)
+    }
+
+    /// The payload of the unmasked `body` of modes 2 and 3: the two sizes and
+    /// the LZ4 block.
+    fn expand_v3_block(body: &[u8]) -> Result<Vec<u8>, SaveCipherError> {
         let (sizes, block) = body
             .split_first_chunk::<V3_SIZES_LEN>()
             .ok_or(SaveCipherError::Truncated)?;
@@ -375,30 +392,40 @@ impl NativeSaveCipher {
         if decompressed_len > compressed_len.saturating_mul(LZ4_MAX_EXPANSION) {
             return Err(SaveCipherError::Decompression);
         }
-        let payload = lz4_flex::block::decompress(block, decompressed_len)
-            .map_err(|_| SaveCipherError::Decompression)?;
-        if !Self::verify_v3_checksum(header, &payload) {
-            return Err(SaveCipherError::InvalidV3Checksum {
-                expected: u16::from(header[4]) << 8 | u16::from(header[7]),
-                actual: Self::v3_checksum(header[9], &payload),
-            });
-        }
-        Ok(payload)
+        lz4_flex::block::decompress(block, decompressed_len)
+            .map_err(|_| SaveCipherError::Decompression)
+    }
+
+    /// The unmasked bytes of modes 2 and 3 for `payload`: the two sizes and
+    /// the LZ4 block.
+    fn compress_v3_block(payload: &[u8]) -> Vec<u8> {
+        let compressed = lz4_flex::block::compress(payload);
+        let mut envelope = Vec::with_capacity(compressed.len().saturating_add(V3_SIZES_LEN));
+        #[allow(
+            clippy::expect_used,
+            reason = "the caller's signature is infallible and the engine's own save payload cannot reach 4 GiB, which the 32-bit size fields of the format could not hold either"
+        )]
+        let size = |bytes: &[u8]| u32::try_from(bytes.len()).expect("a save fits a 32-bit size");
+        envelope.extend_from_slice(&size(payload).to_le_bytes());
+        envelope.extend_from_slice(&size(&compressed).to_le_bytes());
+        envelope.extend_from_slice(&compressed);
+        envelope
     }
 
     /// [`Self::encrypt_v3_in`] in mode 3, the v3.5 and later container.
     pub fn encrypt_v3(payload: &[u8], keys: [u8; 3], salt: u8, byte11: u8, byte14: u8) -> Vec<u8> {
-        Self::encrypt_v3_in(V3Lz4Mode::Swapped, payload, keys, salt, byte11, byte14)
+        Self::encrypt_v3_in(V3Mode::Swapped, payload, keys, salt, byte11, byte14)
     }
 
-    /// The v3 save holding `payload` in `mode`: the LZ4 block behind its two
-    /// sizes, behind a header with `keys` at bytes 0, 1 and 5, the byte sum
-    /// of the sizes and block before any masking at 3, the checksum salted by
-    /// `salt` (byte 9) at 4 and 7, and `byte11` / `byte14` choosing the spans
-    /// mode 3 swaps. The rest of the header is zero; Game.exe fills it with
+    /// The v3 save holding `payload` in `mode`: the envelope (mode 1: the
+    /// payload; modes 2 and 3: the two sizes and the LZ4 block) behind a
+    /// header with `keys` at bytes 0, 1 and 5, the byte sum of the envelope
+    /// before any masking at 3, the checksum of the payload salted by `salt`
+    /// (byte 9) at 4 and 7, and `byte11` / `byte14` choosing the spans mode 3
+    /// swaps. The rest of the header is zero; Game.exe fills it with
     /// noise it never reads.
     pub fn encrypt_v3_in(
-        mode: V3Lz4Mode,
+        mode: V3Mode,
         payload: &[u8],
         keys: [u8; 3],
         salt: u8,
@@ -415,22 +442,16 @@ impl NativeSaveCipher {
         header[11] = byte11;
         header[14] = byte14;
         [header[4], header[7]] = Self::v3_checksum(salt, payload).to_be_bytes();
-        let compressed = lz4_flex::block::compress(payload);
-        let mut envelope = Vec::with_capacity(compressed.len().saturating_add(V3_SIZES_LEN));
-        #[allow(
-            clippy::expect_used,
-            reason = "the signature is infallible and the engine's own save payload cannot reach 4 GiB, which the 32-bit size fields of the format could not hold either"
-        )]
-        let size = |bytes: &[u8]| u32::try_from(bytes.len()).expect("a save fits a 32-bit size");
-        envelope.extend_from_slice(&size(payload).to_le_bytes());
-        envelope.extend_from_slice(&size(&compressed).to_le_bytes());
-        envelope.extend_from_slice(&compressed);
+        let envelope = match mode {
+            V3Mode::V3311 => payload.to_vec(),
+            V3Mode::Unswapped | V3Mode::Swapped => Self::compress_v3_block(payload),
+        };
         // The builds' readers check it in modes 0 and 1.
         header[3] = byte_sum(&envelope);
         Self::seal_v3(&header, &envelope)
     }
 
-    /// `header` and the unencrypted `envelope` (the sizes and the block) as
+    /// `header` and the unencrypted `envelope` ([`Self::encrypt_v3_in`]) as
     /// a file: the keystream XOR, then, if header byte 8 says mode 3, the
     /// span swap.
     pub fn seal_v3(header: &[u8; NATIVE_HEADER_LEN], envelope: &[u8]) -> Vec<u8> {
@@ -660,6 +681,17 @@ mod tests {
                     13,
                 ),
             ),
+            (
+                "v3_mode1_plain.sav",
+                NativeSaveCipher::encrypt_v3_in(
+                    V3Mode::V3311,
+                    &with_tail(v3.clone(), 400),
+                    keys,
+                    4,
+                    7,
+                    13,
+                ),
+            ),
             ("record_bare.bin", with_tail(v3, 40)),
         ]
     }
@@ -699,6 +731,7 @@ mod tests {
             ("v3_salt2.sav", &["v3", "v3_payload"]),
             ("v3_record_only.sav", &["v3", "v3_payload"]),
             ("v3_no_delimiter.sav", &["v3_payload"]),
+            ("v3_mode1_plain.sav", &["v3", "v3_payload"]),
             ("record_bare.bin", &["record"]),
         ];
         let seeds = fuzz_seeds();
@@ -747,19 +780,56 @@ mod tests {
         assert!(NativeSaveCipher::decrypt_v3(&as_mode_3).is_err());
     }
 
+    /// A mode 1 file as v3.311 lays it out: the payload itself behind the
+    /// keystream, with no sizes and no LZ4 block.
+    fn uncompressed_v3(payload: &[u8]) -> Vec<u8> {
+        let mut header = [0u8; NATIVE_HEADER_LEN];
+        header[0] = 0x71;
+        header[1] = 0x22;
+        header[3] = byte_sum(payload);
+        header[5] = 0xd9;
+        header[6] = V3_FLAG;
+        header[8] = 1;
+        header[9] = 0x54;
+        header[11] = 7;
+        header[14] = 13;
+        [header[4], header[7]] = NativeSaveCipher::v3_checksum(header[9], payload).to_be_bytes();
+        let mut out = [header.as_slice(), payload].concat();
+        v3_xor(&mut out, [header[0], header[1], header[5]]);
+        out
+    }
+
     #[test]
-    fn decrypt_v3_accepts_the_v3311_mode_0x01_without_span_swap() {
-        let (out, payload) = unswapped_v3(V3_LZ4_MODE_V3311);
-        // v3.311 writes mode 1: LZ4 + XOR, no span swap.
-        assert_eq!(NativeSaveCipher::decrypt_v3(&out), Ok(payload));
-        let mut as_mode_3 = out;
-        as_mode_3[8] = V3_LZ4_MODE;
-        assert!(NativeSaveCipher::decrypt_v3(&as_mode_3).is_err());
+    fn decrypt_v3_reads_mode_0x01_as_the_uncompressed_payload() {
+        // Long enough that a span swap would change the file.
+        let payload = with_tail(record(b"a", 0x90), 300);
+        let out = uncompressed_v3(&payload);
+        assert_eq!(NativeSaveCipher::decrypt_v3(&out), Ok(payload.clone()));
+        let mut damaged = out;
+        damaged[200] ^= 1;
+        assert!(matches!(
+            NativeSaveCipher::decrypt_v3(&damaged),
+            Err(SaveCipherError::InvalidV3Checksum { .. })
+        ));
+    }
+
+    #[test]
+    fn encrypt_v3_writes_mode_0x01_uncompressed() {
+        let payload = with_tail(record(b"a", 0x90), 300);
+        let file = NativeSaveCipher::encrypt_v3_in(
+            V3Mode::V3311,
+            &payload,
+            [0x71, 0x22, 0xd9],
+            0x54,
+            7,
+            13,
+        );
+        assert_eq!(file, uncompressed_v3(&payload));
     }
 
     #[test]
     fn decrypt_v3_still_rejects_mode_0x00() {
-        let (mut out, _) = unswapped_v3(V3_LZ4_MODE_V3311);
+        let (mut out, _) = unswapped_v3(V3_LZ4_MODE_NO_SWAP);
         out[8] = 0;
         assert_eq!(
             NativeSaveCipher::decrypt_v3(&out),

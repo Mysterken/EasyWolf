@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use wolf_parsers::ByteSource;
 #[cfg(not(target_arch = "wasm32"))]
 use wolf_parsers::WolfArchive;
+#[cfg(not(target_arch = "wasm32"))]
+use wolf_parsers::pe_version::EXE_VERSION_RECORD;
 
 use crate::containers::{ContainerError, ContainerRegistry};
 #[cfg(not(target_arch = "wasm32"))]
@@ -16,6 +18,8 @@ use crate::containers::{WolfArchiveFiles, prefix_of_container};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::file_source::FileSource;
 use crate::refusal::{Refusal, has_wolfx_by_listing, is_wrapped_non_font};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::sideload::{GAME_EXECUTABLES, game_exe_version};
 
 /// Read-only access to a WOLF `Data` folder. Paths are relative to it and
 /// `/`-separated (`MapData/SampleMapA.mps`); callers normalize the `\` of
@@ -1342,7 +1346,78 @@ impl DirLayers {
                 DirContainer::Refused(refusal) => files.refuse(*refusal),
             }
         }
+        // Last, so the record a copy or a package keeps among its files wins.
+        files.push(Arc::new(ExeVersionFiles {
+            folders: executable_folders(&self.data_dir),
+        }));
         Arc::new(files)
+    }
+}
+
+/// The folders the executable of the game whose data is `data_dir` is looked for in: beside
+/// a `Data` folder, and `data_dir` itself when it is the game's folder, holding the
+/// archives.
+#[cfg(not(target_arch = "wasm32"))]
+fn executable_folders(data_dir: &Path) -> Vec<PathBuf> {
+    let beside = data_dir.parent().map(|parent| {
+        if parent.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            parent.to_path_buf()
+        }
+    });
+    let named_data = data_dir
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("data"));
+    let holds_archives = !named_data
+        && !data_dir.join("BasicData").is_dir()
+        && ["Data.wolf", "BasicData.wolf", "basicdata.wolf"]
+            .iter()
+            .any(|archive| data_dir.join(archive).is_file());
+    if holds_archives {
+        return vec![data_dir.to_path_buf()];
+    }
+    beside.into_iter().chain([data_dir.to_path_buf()]).collect()
+}
+
+/// A layer that holds one file, [`EXE_VERSION_RECORD`], found when it is asked for: the
+/// record in one of `folders`, else one made from the version resource of the game's
+/// executable there. Nothing is run or written.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+struct ExeVersionFiles {
+    folders: Vec<PathBuf>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl GameFiles for ExeVersionFiles {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        if path != EXE_VERSION_RECORD {
+            return None;
+        }
+        let record = self
+            .folders
+            .iter()
+            .find_map(|folder| std::fs::read(folder.join(EXE_VERSION_RECORD)).ok());
+        record.or_else(|| {
+            self.folders
+                .iter()
+                .flat_map(|folder| {
+                    GAME_EXECUTABLES
+                        .iter()
+                        .filter_map(|name| resolve_ignoring_case(folder, name))
+                })
+                .find_map(|exe| game_exe_version(&std::fs::read(exe).ok()?))
+                .map(|version| version.to_record().into_bytes())
+        })
+    }
+
+    fn list(&self, _dir: &str) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn has_protected_name(&self) -> Option<bool> {
+        Some(false)
     }
 }
 
@@ -1412,6 +1487,18 @@ pub fn open_archive_files_with(
     } else {
         dir
     };
+    Some(beside_data_archive(root, archive, dir, registry))
+}
+
+/// The files of a `Data.wolf` given as the data: `root`, the archive mounted, then the other
+/// containers in its folder `dir`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn beside_data_archive(
+    root: Arc<dyn GameFiles>,
+    archive: &Path,
+    dir: &Path,
+    registry: &ContainerRegistry,
+) -> Arc<dyn GameFiles> {
     let mut files = FallbackFiles::new();
     files.push(root);
     push_dir_archives(
@@ -1420,7 +1507,10 @@ pub fn open_archive_files_with(
         |path| path.file_name() != archive.file_name(),
         registry,
     );
-    Some(Arc::new(files))
+    files.push(Arc::new(ExeVersionFiles {
+        folders: vec![dir.to_path_buf()],
+    }));
+    Arc::new(files)
 }
 
 /// [`open_archive_files_with`] for the built-in containers.

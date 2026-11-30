@@ -34,8 +34,9 @@ use std::fmt;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+use wolf_parsers::pe_version::ExeVersion;
 use wolf_parsers::save_cipher::{
-    NativeSaveCipher, RECORD_DELIMITER, SaveCipherError, SaveHeaderRecord, V3Lz4Mode,
+    NativeSaveCipher, RECORD_DELIMITER, SaveCipherError, SaveHeaderRecord, V3Mode,
 };
 use wolf_parsers::text::{WolfEncoding, WolfString, decode_shift_jis, encode_shift_jis};
 use wolf_parsers::{DbRawDataRow, DbTypeDat, DbValueIndex, WolfMap};
@@ -128,10 +129,13 @@ pub struct SaveFileInfo {
 pub struct Saves {
     files: Option<Rc<dyn SaveFiles>>,
     encoding: WolfEncoding,
-    /// The version magic the game's `Game.exe` build writes
-    /// ([`NATIVE_MAGICS`]); `None` when the build is not one we decoded, and
-    /// then no native save is written.
+    /// The version magic the game's data gives ([`NATIVE_MAGICS`]); `None`
+    /// when the host does not know the game, and then no native save is
+    /// written.
     native_magic: Option<u16>,
+    /// The version magic the game's executable writes
+    /// ([`executable_save_magic`]), when its version is known.
+    executable_magic: Option<u16>,
     /// The game's title, for the header record of a save written with no
     /// base to copy it from ([`NativeSave::fresh_base`]).
     title: String,
@@ -163,36 +167,72 @@ const READ_CACHE_FILES: usize = 64;
 /// A source of random bytes for the container of a native save.
 pub type SaveEntropy = Rc<dyn Fn() -> u8>;
 
-/// The version magic a `Game.exe` writes, by the length of the settings in
-/// its `Game.dat` (the byte at offset 10 of the file), across the WOLF
-/// generations:
+/// The version magic the engine writes when the game's executable is not known and there is
+/// no save to take it from: by the length of the settings in its `Game.dat` (the byte at
+/// offset 10 of the file), the **lowest** magic known to ship with data of that length, so
+/// that no build of the data refuses the save as one of a newer build
+/// (`universal_native_save_system.md` §3, rule 3):
 ///
-/// | settings | magic | build |
+/// | settings | magic | builds the data ships with |
 /// |---|---|---|
 /// | `0x14` | `0x7B` | early v2.00 |
 /// | `0x15` | `0x7D` | v2.00 to v2.10 |
 /// | `0x16` | `0x80` | v2.20 to v2.24z |
-/// | `0x20` | `0x9E` | v3 remakes |
-/// | `0x23` | `0x9E` | v3.3x |
-/// | `0x26` | `0x9B` | v3.00 UTF-8 |
+/// | `0x20` | `0x9E` | v3 remakes (no executable of this length read) |
+/// | `0x23` | `0x8A` | v3.05 to v3.396 |
+/// | `0x26` | `0x99` | v3.599 to v3.651 |
 /// | `0x29` | `0x9E` | v3.69 |
-/// | `0x2b` | `0xA0` | v3.70 to v3.735 |
+/// | `0x2b` | `0x9E` | v3.707 to v3.736 |
 ///
-/// A correlation over the builds checked, not a confirmed rule. The one
-/// variant sharing a length (`0x9F`, also `0x2b`) is not found by length; a
-/// save of it is read ([`StateLayout::from_magic`]) and written back as it
-/// was loaded. A length outside the table is deduced
+/// A `Game.dat` cannot tell the builds of one length apart; the executable can
+/// ([`executable_save_magic`]). A length outside the table is deduced
 /// (`crate::system_info::deduce_native_save_magic`).
 pub const NATIVE_MAGICS: [(usize, u16); 8] = [
     (0x14, 0x7B),
     (0x15, 0x7D),
     (0x16, 0x80),
     (0x20, 0x9E),
-    (0x23, 0x9E),
-    (0x26, 0x9B),
+    (0x23, 0x8A),
+    (0x26, 0x99),
     (0x29, 0x9E),
-    (0x2b, 0xA0),
+    (0x2b, 0x9E),
 ];
+
+/// The version magic of the first v3 build (v3.05); a smaller one is a v2 build's.
+const FIRST_V3_MAGIC: u16 = 0x8A;
+
+/// The magic each v3 build writes, by the minor of its executable's file version: the first
+/// minor of each run of builds that share one (`universal_native_save_system.md` §2.1).
+const EXECUTABLE_MAGICS: [(u16, u16); 13] = [
+    (5, 0x8A),
+    (113, 0x8B),
+    (191, 0x8C),
+    (303, 0x8F),
+    (311, 0x90),
+    (346, 0x91),
+    (382, 0x92),
+    (599, 0x99),
+    (623, 0x9B),
+    (651, 0x9C),
+    (691, 0x9E),
+    (714, 0x9F),
+    (733, 0xA0),
+];
+
+/// The version magic the v3 `Game.exe` of file version `version` writes into its saves; a
+/// build between two read ones gets the older one's, which it accepts. `None` for any other
+/// major version (a v2 build, or an executable that is not the game's) and below v3.05.
+#[must_use]
+pub fn executable_save_magic(version: ExeVersion) -> Option<u16> {
+    if version.major != 3 {
+        return None;
+    }
+    EXECUTABLE_MAGICS
+        .iter()
+        .rev()
+        .find(|&&(minor, _)| minor <= version.minor)
+        .map(|&(_, magic)| magic)
+}
 
 /// Why a save was written as the engine's snapshot and not as a Game.exe
 /// save.
@@ -238,6 +278,7 @@ impl Saves {
             files: Some(files),
             encoding: WolfEncoding::default(),
             native_magic: None,
+            executable_magic: None,
             title: String::new(),
             bank_capacities: None,
             entropy: None,
@@ -262,14 +303,28 @@ impl Saves {
         self
     }
 
-    /// The same saves, writing Game.exe saves of the build whose version
-    /// magic is `magic` ([`NATIVE_MAGICS`]).
+    /// The same saves, of a game whose data gives the version magic `magic`
+    /// ([`NATIVE_MAGICS`]).
     pub fn with_native_magic(mut self, magic: Option<u16>) -> Self {
         self.native_magic = magic;
         self
     }
 
-    /// The version magic Game.exe saves are written with, if any.
+    /// The same saves, of a game whose executable writes `magic`
+    /// ([`executable_save_magic`]). For a v3 game it decides the magic of
+    /// every save written.
+    #[must_use]
+    pub fn with_executable_magic(mut self, magic: Option<u16>) -> Self {
+        self.executable_magic = magic;
+        self
+    }
+
+    /// The version magic the game's executable writes, if its version is known.
+    pub fn executable_magic(&self) -> Option<u16> {
+        self.executable_magic
+    }
+
+    /// The version magic the game's data gives, if any.
     pub fn native_magic(&self) -> Option<u16> {
         self.native_magic
     }
@@ -417,7 +472,7 @@ impl Saves {
             // does not exist, and writes that file out. For a build whose
             // layout is decoded, that is a Game.exe save.
             None => {
-                if let Some(mut fresh) = self.fresh_native() {
+                if let Some(mut fresh) = self.fresh_native(path) {
                     if let Some(grown) = fresh.with_strings(strings) {
                         fresh = grown;
                     }
@@ -436,6 +491,9 @@ impl Saves {
         };
         let kept = kept_pictures(files.as_ref(), &file, &bytes);
         if let Ok(mut save) = self.native(&bytes) {
+            if let Some(stamped) = self.restamped(&save) {
+                save = stamped;
+            }
             if let Some(grown) = save.with_strings(strings) {
                 save = grown;
             }
@@ -673,7 +731,7 @@ pub enum NativeContainer {
     /// header bytes the writer chooses.
     V3 {
         /// Header byte 8.
-        mode: V3Lz4Mode,
+        mode: V3Mode,
         /// The salt byte of the header.
         salt: u8,
         /// The header byte at offset 11.

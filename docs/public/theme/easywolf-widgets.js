@@ -980,7 +980,6 @@
         return;
       }
       const isV3 = bytes[6] === 0x55;
-      const isLZ4 = bytes[8] === 0x03;
       const swap1 = (bytes[11] % 30) + 20;
       const swap2 = (bytes[14] % 40) + 80;
 
@@ -1000,10 +999,16 @@
         const cks = (bytes[4] << 8) | bytes[7];
         checksumStr = '0x' + cks.toString(16).toUpperCase().padStart(4, '0') + ' (Big-Endian Salt 0x' + bytes[9].toString(16).toUpperCase() + ')';
         genStr = 'WOLF v3.x MT19937 Container (Flag 0x55)';
-        modeStr = isLZ4 ? 'LZ4 Block Compressed (Mode 0x03)' : 'Uncompressed (Mode 0x' + bytes[8].toString(16) + ')';
-        playTimeStr = 'LZ4 Encrypted Block (Unpacked by wolf-core runtime)';
+        const modes = {
+          0: 'Three-Pass Keystream (Mode 0x00)',
+          1: 'Uncompressed (Mode 0x01)',
+          2: 'LZ4 Compressed, No Block Swap (Mode 0x02)',
+          3: 'LZ4 Compressed, Block Swap (Mode 0x03)',
+        };
+        modeStr = modes[bytes[8]] || 'Unknown (Mode 0x' + bytes[8].toString(16) + ')';
+        playTimeStr = 'Masked Block (Unpacked by wolf-core runtime)';
         mapStr = 'Native stream container verified';
-        heroStr = 'Character & party records compressed';
+        heroStr = 'Character & party records in the masked payload';
         partyStr = 'Hero record present in payload';
         goldStr = 'Stored in variable block';
         bgmStr = 'Stored in system block';

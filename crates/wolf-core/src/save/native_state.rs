@@ -61,7 +61,7 @@ impl StateLayout {
         match self {
             Self::Version200 => NativeContainer::V2,
             Self::Version300Utf8 | Self::Version224 | Self::Version300 => NativeContainer::V3 {
-                mode: V3Lz4Mode::Swapped,
+                mode: V3Mode::Swapped,
                 salt: 0,
                 byte11: 0,
                 byte14: 0,

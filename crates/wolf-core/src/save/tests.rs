@@ -168,41 +168,32 @@ fn a_flag_0x55_mode_0_save_opens_with_the_v2_cipher() {
 }
 
 #[test]
-fn a_v3311_mode_1_save_opens_without_the_span_swap() {
-    let container = NativeContainer::V3 {
-        mode: V3Lz4Mode::Swapped,
+fn a_v3311_mode_1_save_is_not_compressed() {
+    let mode_1 = NativeContainer::V3 {
+        mode: V3Mode::V3311,
         salt: 0x54,
         byte11: 7,
         byte14: 13,
     };
-    // Long enough that the swap moves bytes (the second span ends at byte 113).
+    // A stream an LZ4 block would shrink, long enough that a span swap would move bytes.
     let built = NativeSave::new(
         synthetic_native().header,
-        (0..=255u8).cycle().take(400).collect(),
+        vec![0u8; 400],
         [0x71, 0x22, 0xd9],
     )
-    .with_container(container);
-    // The mode 3 file, its spans swapped back: what v3.311 writes as mode 1.
-    let mut file = built.to_bytes();
-    assert_eq!(file[8], 3);
-    // Spans at `byte11 % 30 + 20` and `byte14 % 40 + 80`; 7 and 13 are below both moduli.
-    let (first, second) = (7 + NATIVE_HEADER_LEN, 13 + 80);
-    let (head, tail) = file.split_at_mut(second);
-    head[first..first + 20].swap_with_slice(&mut tail[..20]);
-    // Under mode 3 the unswapped file no longer opens; as mode 1 it does.
-    assert!(NativeSave::parse(&file).is_err());
-    file[8] = 1;
+    .with_container(mode_1);
+    let file = built.to_bytes();
+    assert_eq!((file[6], file[8]), (V3_FLAG, 1));
+    // The title record and the stream, byte for byte, behind the 20-byte header.
+    let plain = NativeSaveCipher::decrypt_v3(&file).unwrap();
+    assert_eq!(file.len(), NATIVE_HEADER_LEN + plain.len());
+    assert!(plain.ends_with(built.state()));
     let native = NativeSave::parse(&file).unwrap();
-    let mode_1 = NativeContainer::V3 {
-        mode: V3Lz4Mode::V3311,
-        salt: 0x54,
-        byte11: 7,
-        byte14: 13,
-    };
     assert_eq!(native.container, mode_1);
     assert_eq!(native.keys, built.keys);
     assert_eq!(native.header, built.header);
     assert_eq!(native.state(), built.state());
+    assert_eq!(native.to_bytes(), file);
 }
 
 #[test]
@@ -1001,7 +992,9 @@ fn a_base_of_another_build_or_map_is_replaced_by_a_fresh_base() {
         first.write_save(1, DEFAULT_SAVE_PATH, &data),
         SaveWrite::NativeRebuilt
     );
-    let other_build = Saves::new(Rc::new(memory.clone())).with_native_magic(Some(0xA0));
+    let other_build = Saves::new(Rc::new(memory.clone()))
+        .with_native_magic(Some(0x9E))
+        .with_executable_magic(Some(0xA0));
     assert_eq!(
         other_build.write_save(2, DEFAULT_SAVE_PATH, &data),
         SaveWrite::NativeRebuilt

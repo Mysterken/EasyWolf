@@ -49,6 +49,8 @@
 
 // The frozen reference-game data the tests read (`tools/freeze_fixtures.py`).
 #[cfg(test)]
+mod exe_version_tests;
+#[cfg(test)]
 #[path = "../../../test_support/fixtures.rs"]
 mod fixtures;
 

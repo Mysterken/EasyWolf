@@ -22,7 +22,7 @@ graph TD
         S[".sav File on Disk"] --> H["20-Byte Header (NATIVE_HEADER_LEN = 20)"]
         H --> C{"Generation Flag<br/>(header[6])"}
         C -->|0x00: v2.x| V2["MSVCRT LCG (3-Pass Stream)<br/>Strides 1, 2, 5 · Seeds header[0, 3, 9]"]
-        C -->|0x55: v3.x| V3["Block Swap (20B spans, mode 0x03 only)<br/>+ MT19937 XOR Mask + LZ4 Decompress"]
+        C -->|0x55: v3.x| V3["Block Swap (20B spans, mode 0x03 only)<br/>+ MT19937 XOR Mask<br/>+ LZ4 Decompress (modes 0x02, 0x03)"]
         V2 --> CHK2{"Checksum Modulo 256<br/>sum(payload) == header[2]"}
         V3 --> CHK3{"16-Bit Modulo Checksum<br/>Mode 0..2 Salt == header[4, 7]"}
     end
@@ -90,8 +90,8 @@ Every native `.sav` file begins with a **20-byte container header** (`NATIVE_HEA
        - Seed derivation: `seed = (header[0] << 16) | (header[1] << 8) | header[5]`.
        - 32-bit XorShift scrambling: `seed = seed ^ (seed << 13); seed = seed ^ (seed >> 17); seed = seed ^ (seed << 5);`.
        - Table generation: 128 iterations of `(mt.next_u32() & 0xFF) as u8` using `MT19937(seed)`.
-    3. **Payload Header** (modes `0x02`, `0x03`; in the original's mode `0x01` the unmasked bytes are the payload itself)**:** Two little-endian `u32` integers: `decompressed_len` and `compressed_len`. (Expansion guarded against `decompressed_len > compressed_len * 255`).
-    4. **Decompression:** Decompressed via LZ4 block decompression.
+    3. **Payload Header** (modes `0x02`, `0x03`; in mode `0x01` the unmasked bytes are the payload itself, uncompressed)**:** Two little-endian `u32` integers: `decompressed_len` and `compressed_len`. (Expansion guarded against `decompressed_len > compressed_len * 255`).
+    4. **Decompression** (modes `0x02`, `0x03`)**:** LZ4 block decompression.
     5. **16-bit Checksum Verification:** Computed over uncompressed payload using `salt = header[9]`:
        - Payload XOR-sum: `si = payload.iter().fold(0u16, |acc, &b| acc ^ u16::from(b))`.
        - Mode 0 (`salt % 3 == 0`): `7u16.wrapping_mul(salt ^ si).wrapping_add(0x11)`.
@@ -114,14 +114,28 @@ The decoded payload stream begins with the **Save Header Record** (`SaveHeaderRe
 
 The 16-bit version integer governs the internal record layout (`StateLayout`) of the remaining state stream:
 
-| Magic Value | Engine Version | Internal State Layout Enum | Character Encoding | Target Games / Era |
-| :--- | :--- | :--- | :--- | :--- |
-| **`0x007B`** | WOLF RPG v2.00 Early | `StateLayout::Version200` | Shift-JIS | Early Alpha v2 releases |
-| **`0x007D`** | WOLF RPG v2.00–v2.10 | `StateLayout::Version200` | Shift-JIS | Mid-era v2 classic adventure titles |
-| **`0x0080`** | WOLF RPG v2.20–v2.24z | `StateLayout::Version220` | Shift-JIS | Standard mature v2 commercial & indie titles |
-| **`0x009B`** | WOLF RPG v3.00+ UTF-8 | `StateLayout::Version300Utf8` | UTF-8 | Early v3.00 UTF-8 engine builds |
-| **`0x009E`** | WOLF RPG v2.24 Sample / Remake | `StateLayout::Version224` | Shift-JIS / UTF-8 | Official sample games & v3 remaster ports |
-| **`0x009F`** / **`0x00A0`** | WOLF RPG v3.70–v3.735 | `StateLayout::Version300` | UTF-8 | Modern contemporary WOLF RPG titles |
+| Version magic | Editor builds that write it | State layout (`StateLayout`) |
+| :--- | :--- | :--- |
+| `0x7B`, `0x7D`, `0x7F`, `0x80` | v2.00 to v2.24z | `Version200` |
+| `0x8A`, `0x8B`, `0x8F`, `0x90`, `0x91`, `0x92`, `0x99` | v3.05 to v3.599 | `Version224`, without the fields later builds added (left out by the magic) |
+| `0x8C` | v3.191, v3.202 | Not decoded |
+| `0x9B` | v3.623 to v3.634 | `Version300Utf8` |
+| `0x9C`, `0x9E` | v3.651 to v3.707 | `Version224` |
+| `0x9F`, `0xA0` | v3.714 to v3.736 | `Version300`; picture text is stored with 32-bit lengths from `0xA0` |
+
+The builds were seen in the editor releases and games whose executables were read; a release between two of them is taken to write the lower one's magic. The layout names are historic and do not name a version. The text encoding is the game's own (Shift-JIS or UTF-8).
+
+### Which version magic a save gets
+
+In v3 the magic is a constant of the executable, which `Game.dat` does not tell. The engine therefore reads the file version in the version resource of the game's `Game.exe`, else `GamePro.exe` (names in any case). The file is only read, never run. A save the engine writes takes, in this order:
+
+1. the magic of that executable version;
+2. else, when the version is unknown, the magic of the save being rewritten, if its layout is decoded;
+3. else the magic deduced from the length of the settings block of `Game.dat`.
+
+v2 games are not affected: their magic follows `Game.dat`.
+
+A copy or a package of a game does not carry the game's executable, so the version travels as a one-line text file, `easywolf-exe-version.txt` (for example `3.346`), in the `Data` folder, or beside the `.wolf` archives of a game with no `Data` folder. Importing a game writes it, the desktop, Android and web packagers add it, and a ZIP file or dropped folder serves it from memory. A record that is there already is kept, and it wins over any executable beside it: the `Game.exe` of a packaged desktop release is the engine's own. A web game streamed from a URL gets the version only from a record in its ZIP, not from a `Game.exe` there.
 
 ---
 
@@ -177,7 +191,7 @@ A map load follows the map's "BGS Number" setting: `-2` leaves the sounds playin
 
 ### Creating a save from scratch
 
-Command 222 on a save file that does not exist yet (typically a brand-new `Save/System.sav`) starts from a fresh save, as `Game.exe` does. When the game's build is one whose layout is decoded (version magic `0x7B`, `0x7D`, `0x80`, `0x9B`, `0x9E`, `0x9F` or `0xA0`), that fresh save is a native save of that build: its header record carries the game's title and the build's own magic, its container is the one the build reads (v2 for the `0x7B`/`0x7D`/`0x80` builds, LZ4 v3 for the later ones) with fresh keys and swap bytes, and its variable banks are sized from the game's declared bank capacities when it gave any. A variable the save does not hold yet is not an error: a global string beyond the table grows it, as a full save does up to the last string set. For any other build the engine writes its own snapshot, which `Game.exe` cannot read.
+Command 222 on a save file that does not exist yet (typically a brand-new `Save/System.sav`) starts from a fresh save, as `Game.exe` does. When the layout of the [version magic the save gets](#which-version-magic-a-save-gets) is decoded, that fresh save is a native save of that build: its header record carries the game's title and the build's own magic, its container is the one the build reads (v2 for the `0x7B`/`0x7D`/`0x80` builds, LZ4 v3 for the later ones) with fresh keys and swap bytes, and its variable banks are sized from the game's declared bank capacities when it gave any. A variable the save does not hold yet is not an error: a global string beyond the table grows it, as a full save does up to the last string set. For any other build the engine writes its own snapshot, which `Game.exe` cannot read. A file that exists already and carries a magic above the one the game's executable writes, in the same layout, is rewritten under the executable's magic by command 222.
 
 **The container follows the build.** A save the engine writes, whether new or over a loaded one, takes the container the build of its version magic reads. A loaded save keeps its mode when that build reads it, and otherwise (including a file an earlier engine version wrote in the wrong mode) gets the build's own:
 
@@ -191,6 +205,6 @@ Command 222 on a save file that does not exist yet (typically a brand-new `Save/
 
 Modes `1`–`3` also store, at header byte `0x03`, the byte sum of everything after the header before masking, which `Game.exe` checks in mode `1`. Containers of mode `0xFF` are not supported. The rules come from observing the original games the binaries; no save the engine rewrote has been loaded in the original games.
 
-**Known limitation (mode `1`, v3.311):** in the original games mode `1` is not compressed, but the engine treats it as LZ4 like modes `2` and `3`. It therefore cannot open a save made by v3.311, and a save it writes in mode `1` (a `0x90` save with no mode `2` container to keep) is not one the original can be expected to read. The first part is confirmed with a save made by v3.311; the second follows from observing the original games.
+In mode `1` the body is the payload itself, uncompressed. A save made by v3.311 opens in the engine; no save the engine wrote in mode `1` has been loaded in the original game.
 
 **Known limitation (games whose `Game.exe` is v3.05–v3.599, or 3.707–3.714):** a build's version magic is set by its executable, but the engine still picks it from `Game.dat`, and for these builds it can pick a newer number than the executable's own. So the rows above for older builds apply only when the engine rewrites a save the original game made, as command 222 does with an existing file. A full save from the game's save screen, even over a loaded original one, and a new `System.sav` carry the engine's choice. The original game cannot be relied on to load such a file: a v3.05–v3.396 build may be unable to read its container, and a build that finds a number above its own refuses the file with a message that it was made by a newer version and that **the save file will be renamed**. Keep copies of saves made in the original game. This follows from observing the original games; it has not been reproduced by loading a file in them.

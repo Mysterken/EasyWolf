@@ -291,6 +291,12 @@ impl Gates {
         if self.magic >= 0x91 { 4 } else { 0 }
     }
 
+    /// A picture's text has a 32-bit length from `0xA0`; v3.714 (`0x9F`),
+    /// of the same layout, still writes a 16-bit one.
+    pub(crate) fn long_picture_text(self) -> bool {
+        self.layout == StateLayout::Version300 && self.magic >= 0xA0
+    }
+
     /// The bytes of a picture's run: 16 words before `0x9A`, 24 from it.
     pub(crate) fn effects_240_len(self) -> usize {
         if self.magic >= 0x9A { 4 * 24 } else { 4 * 16 }

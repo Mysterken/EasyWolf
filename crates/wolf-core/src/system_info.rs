@@ -713,6 +713,11 @@ pub struct SystemInfo {
     /// deduced for a length outside the table ([`deduce_native_save_magic`]).
     /// `Some` for every parsed `Game.dat`; `None` only without one.
     pub native_save_magic: Option<u16>,
+    /// The version magic the game's `Game.exe` writes
+    /// ([`crate::save::executable_save_magic`]); `None` when the front end
+    /// found no version of it. `Game.dat` does not say: whoever opens the
+    /// game sets it.
+    pub executable_save_magic: Option<u16>,
     /// The last byte of `Game.dat` (its era marker), as read; 0 without a `Game.dat`. Kept for
     /// the diagnostics, which show what the era gates were derived from.
     pub footer_byte: u8,
@@ -777,6 +782,7 @@ impl Default for SystemInfo {
             line_spacing: LineSpacing::Fixed,
             text_encoding: WolfEncoding::ShiftJis,
             native_save_magic: None,
+            executable_save_magic: None,
             footer_byte: 0,
             // The settings initialiser's value.
             font_mode: FontMode::Smooth,

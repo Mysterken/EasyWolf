@@ -181,8 +181,8 @@ impl NativeSave {
             return Err(SaveCipherError::TooShort { len: bytes.len() });
         };
         Ok(if v3 {
-            let mode = V3Lz4Mode::from_byte(mode)
-                .ok_or(SaveCipherError::UnsupportedFormat { flag, mode })?;
+            let mode =
+                V3Mode::from_byte(mode).ok_or(SaveCipherError::UnsupportedFormat { flag, mode })?;
             Self::new(header, state, [b0, b1, b5]).with_container(NativeContainer::V3 {
                 mode,
                 salt: b9,
@@ -232,8 +232,8 @@ impl NativeContainer {
     /// outside the rule, the v2 ones included, keeps `self`.
     #[must_use]
     pub fn for_magic(self, magic: u16) -> Self {
-        use V3Lz4Mode::{Swapped, Unswapped, V3311};
-        let (own, reads): (V3Lz4Mode, &[V3Lz4Mode]) = match magic {
+        use V3Mode::{Swapped, Unswapped, V3311};
+        let (own, reads): (V3Mode, &[V3Mode]) = match magic {
             0x8A..=0x8F => return Self::V3ThreePass,
             // v3.311 and v3.331 share 0x90, and only mode 1 loads in both.
             0x90 => (V3311, &[V3311, Unswapped]),

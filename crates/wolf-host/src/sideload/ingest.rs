@@ -15,6 +15,11 @@ pub struct ImportPlan {
     /// Where to look for the icon, best first: an `icon.png` is stored as it
     /// is, an executable only gives the icon inside it.
     pub icons: Vec<IconSource>,
+    /// The indices of the files that may name the game's build, best first: each game
+    /// folder's `Game.exe`, then its `GamePro.exe`. They are read, not copied.
+    pub executables: Vec<usize>,
+    /// Where the record of their version goes, relative to the new game folder.
+    pub record: String,
 }
 
 /// A file that may hold the game's icon.
@@ -65,6 +70,7 @@ pub fn import_plan(paths: &[String]) -> Option<ImportPlan> {
                 // game's: its archives, its SoundFont and the folders of loose files are.
                 let stray = kind == RootKind::Archive
                     && !relative.contains('/')
+                    && !relative.eq_ignore_ascii_case(EXE_VERSION_RECORD)
                     && !has_extension(relative, &["wolf", "sf2"])
                     && !is_font_file_name(relative);
                 if !stray {
@@ -78,6 +84,17 @@ pub fn import_plan(paths: &[String]) -> Option<ImportPlan> {
             None => {}
         }
     }
+    let version_sources = executables
+        .iter()
+        .flat_map(|here| {
+            GAME_EXECUTABLES.iter().filter_map(|wanted| {
+                here.iter().copied().find(|&index| {
+                    let path = normalized[index].as_deref().unwrap_or_default();
+                    file_name(path).eq_ignore_ascii_case(wanted)
+                })
+            })
+        })
+        .collect();
     let mut icons = Vec::new();
     for ((pngs, mut icos), mut executables) in pngs.into_iter().zip(icos).zip(executables) {
         icons.extend(pngs.into_iter().take(1).map(|index| IconSource {
@@ -105,7 +122,12 @@ pub fn import_plan(paths: &[String]) -> Option<ImportPlan> {
             executable: true,
         }));
     }
-    Some(ImportPlan { copies, icons })
+    Some(ImportPlan {
+        copies,
+        icons,
+        executables: version_sources,
+        record: format!("{data_folder}{EXE_VERSION_RECORD}"),
+    })
 }
 
 /// How many games `paths` hold: the folders with a `Game.exe` beside a data
@@ -223,6 +245,12 @@ pub fn ingest<T>(
         files.insert(relative, bytes);
         Ok(kept)
     })?;
+    // A record the game's files hold already stands.
+    if let Some(version) = rest.exe_version
+        && files.read(EXE_VERSION_RECORD).is_none()
+    {
+        files.insert(EXE_VERSION_RECORD, version.to_record().into_bytes());
+    }
     Ok(Sideloaded {
         files,
         fonts: rest.fonts,
@@ -235,6 +263,8 @@ pub fn ingest<T>(
 pub(crate) struct IngestedRest {
     pub fonts: Vec<Vec<u8>>,
     pub icon: Option<Vec<u8>>,
+    /// The version of the game's `Game.exe` or `GamePro.exe` ([`game_exe_version`]).
+    pub exe_version: Option<ExeVersion>,
 }
 
 /// What a data sink is given to read a content with.
@@ -312,6 +342,7 @@ pub(crate) fn ingest_with<T>(
         }
     }
 
+    loaded.exe_version = found.exe_version(layout.game_dirs.len(), &mut entries, &mut read);
     for dir in 0..layout.game_dirs.len() {
         loaded.icon = found.icon_of(dir, &mut entries, &mut read)?;
         if loaded.icon.is_some() {
@@ -328,9 +359,42 @@ struct FoundIcons {
     png: Vec<(usize, Vec<u8>)>,
     ico: Vec<(usize, String, Vec<u8>)>,
     executables: Vec<(usize, usize)>,
+    /// The icons of the executables read for their version, by entry index.
+    read_icons: BTreeMap<usize, Option<Vec<u8>>>,
 }
 
 impl FoundIcons {
+    /// The version of the game's executable: that of the first `Game.exe`, else
+    /// `GamePro.exe`, of the game folders in order that names a v3 build. One that cannot be
+    /// read is passed over: the game plays without it.
+    fn exe_version<T>(
+        &mut self,
+        dirs: usize,
+        entries: &mut [Entry<T>],
+        read: &mut impl FnMut(T) -> Result<Vec<u8>, SideloadError>,
+    ) -> Option<ExeVersion> {
+        for dir in 0..dirs {
+            for name in GAME_EXECUTABLES {
+                let named = self.executables.iter().find_map(|&(at, index)| {
+                    (at == dir && file_name(&entries[index].path).eq_ignore_ascii_case(name))
+                        .then_some(index)
+                });
+                let Some(index) = named else {
+                    continue;
+                };
+                let Some(bytes) = entries[index].item.take().and_then(|item| read(item).ok())
+                else {
+                    continue;
+                };
+                self.read_icons.insert(index, extract_pe_icon(&bytes));
+                if let Some(version) = game_exe_version(&bytes) {
+                    return Some(version);
+                }
+            }
+        }
+        None
+    }
+
     /// The icon of game folder `dir`: its `.png`; else a loose `.ico` of the author, which
     /// beats the icon inside the executable (`Game.ico` first); else the icon of an
     /// executable, `Game.exe` first, then the others in path order.
@@ -366,7 +430,9 @@ impl FoundIcons {
         });
         let mut icon = None;
         for index in here {
-            if let Some(item) = entries[index].item.take() {
+            if let Some(read_already) = self.read_icons.get(&index) {
+                icon.clone_from(read_already);
+            } else if let Some(item) = entries[index].item.take() {
                 icon = extract_pe_icon(&read(item)?);
             }
             if icon.is_some() {

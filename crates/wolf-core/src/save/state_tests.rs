@@ -911,8 +911,11 @@ fn a_v305_to_v3651_picture_and_event_leave_out_the_fields_of_the_later_builds() 
 }
 
 #[test]
-fn every_layout_names_the_game_dat_settings_length_that_writes_it() {
-    let magics: Vec<_> = NATIVE_MAGICS.iter().map(|&(_, magic)| magic).collect();
+fn every_layout_is_written_by_a_game_dat_length_or_an_executable() {
+    let mut magics: Vec<_> = NATIVE_MAGICS.iter().map(|&(_, magic)| magic).collect();
+    magics.extend(
+        (0..=999).filter_map(|minor| executable_save_magic(ExeVersion { major: 3, minor })),
+    );
     for layout in [
         StateLayout::Version200,
         StateLayout::Version300Utf8,

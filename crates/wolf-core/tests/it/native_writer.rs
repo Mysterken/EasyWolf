@@ -260,8 +260,12 @@ fn a_save_without_a_base_or_with_another_map_stays_a_snapshot() {
         saves.write_save(2, DEFAULT_SAVE_PATH, &snapshot),
         SaveWrite::Snapshot(NativeSkip::NoGameState)
     );
-    // A base of another build.
-    let other_build = saves.clone().with_native_magic(Some(slot.magic ^ 1));
+    // A base of another build. A v3 game learns its build from the executable; without one
+    // the base's own magic would stand.
+    let other_build = saves
+        .clone()
+        .with_native_magic(Some(slot.magic ^ 1))
+        .with_executable_magic((slot.magic >= 0x8A).then_some(slot.magic ^ 1));
     assert_eq!(
         other_build.write_save(2, DEFAULT_SAVE_PATH, &data),
         SaveWrite::Snapshot(NativeSkip::Layout)
@@ -833,7 +837,7 @@ fn v_200_on_the_sample_game_leaves_bank_0_at_18_entries() {
 }
 
 /// The state of a game that has never been saved, on a two by two map.
-fn fresh_game() -> SaveData {
+pub(crate) fn fresh_game() -> SaveData {
     let party = Party::from_sprites(["CharaChip/Hero.png", "", "", "", "", ""].map(str::to_owned));
     SaveData {
         map_id: 1,

@@ -55,10 +55,29 @@ const ERAS: &[(&str, &str)] = &[
     ("v3.331_ja", ".targets/woditor_versions/v3.331_ja"),
     ("v3.346_ja", ".targets/woditor_versions/v3.346_ja"),
     ("v3.382_ja", ".targets/woditor_versions/v3.382_ja"),
+    ("v3.396_ja", ".targets/woditor_versions/v3.396_ja"),
     ("v3.599_ja", ".targets/woditor_versions/v3.599_ja"),
     ("v3.651_ja", ".targets/woditor_versions/v3.651_ja"),
+    ("v3.736_ja", ".targets/woditor_versions/v3.736_ja"),
     ("sample_en", ".targets/fixtures/sample_en"),
     ("sample_ja", ".targets/fixtures/sample_ja"),
+];
+
+/// The save magic the `Game.exe` of each v3 editor release writes, which a game in its folder
+/// must be loaded with.
+const SAVE_MAGICS: &[(&str, u16)] = &[
+    ("v3.05_ja", 0x8A),
+    ("v3.06_ja", 0x8A),
+    ("v3.113_ja", 0x8B),
+    ("v3.303_ja", 0x8F),
+    ("v3.311_ja", 0x90),
+    ("v3.331_ja", 0x90),
+    ("v3.346_ja", 0x91),
+    ("v3.382_ja", 0x92),
+    ("v3.396_ja", 0x92),
+    ("v3.599_ja", 0x99),
+    ("v3.651_ja", 0x9C),
+    ("v3.736_ja", 0xA0),
 ];
 
 /// What one era measured.
@@ -66,6 +85,7 @@ struct Row {
     footer_byte: Option<u8>,
     adjusted_version: i32,
     magic: Option<u16>,
+    exe_magic: Option<u16>,
     tile_size: i32,
     legacy_choice: bool,
     sysvar_37: i32,
@@ -98,9 +118,10 @@ fn check(data_dir: &Path) -> Row {
         problems.push(format!("refused: {refusal:?}"));
     }
     let info = &loaded.system_info;
-    let (adjusted_version, magic, tile_size, legacy_choice) = (
+    let (adjusted_version, magic, exe_magic, tile_size, legacy_choice) = (
         info.adjusted_version,
         info.native_save_magic,
+        info.executable_save_magic,
         info.tile_size,
         info.legacy_choice_window,
     );
@@ -140,6 +161,7 @@ fn check(data_dir: &Path) -> Row {
         footer_byte,
         adjusted_version,
         magic,
+        exe_magic,
         tile_size,
         legacy_choice,
         sysvar_37,
@@ -295,8 +317,16 @@ fn main() -> ExitCode {
         .nth(1)
         .map_or_else(|| PathBuf::from("."), PathBuf::from);
     println!(
-        "{:<12} {:>6} {:>8} {:>7} {:>5} {:>13} {:>9} {:>5}  ok",
-        "era", "footer", "adjusted", "magic", "tile", "legacy_choice", "sysvar_37", "ticks"
+        "{:<12} {:>6} {:>8} {:>7} {:>7} {:>5} {:>13} {:>9} {:>5}  ok",
+        "era",
+        "footer",
+        "adjusted",
+        "magic",
+        "saves",
+        "tile",
+        "legacy_choice",
+        "sysvar_37",
+        "ticks"
     );
     let (mut present, mut failed) = (0, 0);
     for &(name, folder) in ERAS {
@@ -309,14 +339,24 @@ fn main() -> ExitCode {
         // A panic in an era is that era's failure, not the matrix's.
         let outcome = std::panic::catch_unwind(|| check(&data_dir));
         let ok = match outcome {
-            Ok(row) => {
+            Ok(mut row) => {
+                if let Some(&(_, expected)) = SAVE_MAGICS.iter().find(|(era, _)| *era == name)
+                    && row.exe_magic != Some(expected)
+                {
+                    row.problems.push(format!(
+                        "its Game.exe should write saves of magic {expected:#06X}"
+                    ));
+                }
+                let magic_text = |magic: Option<u16>| {
+                    magic.map_or_else(|| "-".to_owned(), |m| format!("{m:#06X}"))
+                };
                 println!(
-                    "{name:<12} {:>6} {:>8} {:>7} {:>5} {:>13} {:>9} {:>5}  {}",
+                    "{name:<12} {:>6} {:>8} {:>7} {:>7} {:>5} {:>13} {:>9} {:>5}  {}",
                     row.footer_byte
                         .map_or_else(|| "-".to_owned(), |b| format!("{b:#04X}")),
                     row.adjusted_version,
-                    row.magic
-                        .map_or_else(|| "-".to_owned(), |m| format!("{m:#06X}")),
+                    magic_text(row.magic),
+                    magic_text(row.exe_magic),
                     row.tile_size,
                     row.legacy_choice,
                     row.sysvar_37,

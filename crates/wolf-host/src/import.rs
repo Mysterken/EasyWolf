@@ -25,7 +25,9 @@ use wolf_parsers::extract_pe_icon;
 
 use crate::importer::{DuplicateKind, DuplicateMatch};
 use crate::refusal::Refusal;
-use crate::sideload::{ICON_ICO, ICON_PNG, game_count, import_plan, refusal_for_paths};
+use crate::sideload::{
+    ICON_ICO, ICON_PNG, game_count, game_exe_version, import_plan, refusal_for_paths,
+};
 
 /// The most entries a listing may hold. A bigger one is a whole storage, not
 /// a game, and walking it would take minutes.
@@ -249,6 +251,8 @@ fn import_into(
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(failed)?;
     write_icon_sidecar(source, &staging, &plan, &entries);
+    // Before the copy: a record among the game's files replaces this one.
+    write_exe_version_record(source, &staging, &plan);
     let result = copy_into(
         source,
         &staging,
@@ -433,6 +437,34 @@ fn write_icon_sidecar(
         if std::fs::write(staging.join(name), bytes).is_ok() {
             return;
         }
+    }
+}
+
+/// Stores the version of the game's executable in `staging`, where the loader reads it: the
+/// executable is read here and not copied, and the version decides the number the game's
+/// saves carry. A game with no readable version gets no record.
+fn write_exe_version_record(
+    source: &dyn GameSource,
+    staging: &Path,
+    plan: &crate::sideload::ImportPlan,
+) {
+    let version = plan
+        .executables
+        .iter()
+        .find_map(|&index| game_exe_version(&read_all(source, index)?));
+    let Some(version) = version else {
+        return;
+    };
+    let record = staging.join(&plan.record);
+    let written = record
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&record, version.to_record()));
+    if let Err(error) = written {
+        log::warn!(
+            "{}: the version record was not written: {error}",
+            record.display()
+        );
     }
 }
 

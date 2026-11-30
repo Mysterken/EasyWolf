@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// The name of a slot's save file before its number, as in [`DEFAULT_SAVE_PATH`].
+const SLOT_STEM: &str = "SaveData";
+
 impl Saves {
     /// Writes `data` as the save of `slot` and `path`, with system
     /// variable 24 set to 1 as Game.exe's writer sets it; false for a negative slot or when the host cannot write.
@@ -84,10 +87,17 @@ impl Saves {
         path: &str,
         data: &SaveData,
     ) -> Result<(Vec<u8>, PatchReport, bool), NativeSkip> {
-        let magic = self.native_magic.ok_or(NativeSkip::UnknownBuild)?;
+        let build = self.native_magic.ok_or(NativeSkip::UnknownBuild)?;
         if data.camera.is_none() {
             return Err(NativeSkip::NoGameState);
         }
+        // The save written over: the one the game was loaded from, else the
+        // newest of the folder.
+        let over = match &data.native_base.0 {
+            Some(loaded) => Some(Rc::clone(loaded)),
+            None => self.newest_in_folder(path),
+        };
+        let magic = self.write_magic(build, over.as_deref());
         let patched = |base: &Rc<NativeSave>| {
             let mut stream = base.native_stream().map_err(|_| NativeSkip::NoBase)?;
             let report = stream
@@ -107,7 +117,7 @@ impl Saves {
             let (stream, report) = patched(&base)?;
             Ok::<_, NativeSkip>((base, stream, report))
         };
-        let (base, stream, report) = match self.base(path, magic, data) {
+        let (base, stream, report) = match self.base(over, magic, data) {
             Ok(base) => match patched(&base) {
                 Ok((stream, report)) => (base, stream, report),
                 Err(skip @ (NativeSkip::Map | NativeSkip::Events | NativeSkip::TileSize)) => {
@@ -127,25 +137,56 @@ impl Saves {
         Ok((bytes, report, true))
     }
 
-    /// The Game.exe save to write over: the one the game was loaded from, else
-    /// the newest of the save folder that reads; either way one of the game's
-    /// build.
+    /// The version magic a save of a game whose data gives `build` takes
+    /// when it is written over `over` (`universal_native_save_system.md`
+    /// §3): `build` for a v2 game; else the executable's; else `over`'s, if
+    /// it is a v3 magic of a decoded layout; else `build`.
+    fn write_magic(&self, build: u16, over: Option<&NativeSave>) -> u16 {
+        if build < FIRST_V3_MAGIC {
+            return build;
+        }
+        if let Some(magic) = self.executable_magic {
+            return magic;
+        }
+        over.map(|save| save.header.version_magic)
+            .filter(|&magic| magic >= FIRST_V3_MAGIC && StateLayout::from_magic(magic).is_some())
+            .unwrap_or(build)
+    }
+
+    /// `save` stamped with the executable's magic, when the file is of a
+    /// newer one, which that build refuses as it stands. Only between magics
+    /// of one layout, and only if the stream reads both as it is and as it
+    /// is rewritten.
+    pub(super) fn restamped(&self, save: &NativeSave) -> Option<NativeSave> {
+        let magic = self.executable_magic?;
+        let held = save.header.version_magic;
+        let layout = StateLayout::from_magic(magic)?;
+        let applies = self
+            .native_magic
+            .is_some_and(|build| build >= FIRST_V3_MAGIC)
+            && held > magic
+            && StateLayout::from_magic(held) == Some(layout);
+        if !applies || save.native_stream().is_err() {
+            return None;
+        }
+        let stamped = save.clone().with_version_magic(magic);
+        stamped.native_stream().is_ok().then_some(stamped)
+    }
+
+    /// The Game.exe save to write over: `over` ([`Self::native_bytes`]), if
+    /// it is one of the magic written.
     ///
     /// With neither (a game saved for the first time), a running game of a
     /// decoded layout, one that gave its tiles and tileset, gets a fresh
     /// base ([`NativeSave::fresh_base`]); the first patch rebuilds its map.
     pub(super) fn base(
         &self,
-        path: &str,
+        over: Option<Rc<NativeSave>>,
         magic: u16,
         data: &SaveData,
     ) -> Result<Rc<NativeSave>, NativeSkip> {
-        let base = match &data.native_base.0 {
-            Some(loaded) => Rc::clone(loaded),
-            None => match self.newest_in_folder(path) {
-                Some(newest) => newest,
-                None => return self.fresh_base(magic, data),
-            },
+        let Some(base) = over else {
+            return self.fresh_base(magic, data);
         };
         if base.header.version_magic != magic {
             return Err(NativeSkip::Layout);
@@ -177,8 +218,15 @@ impl Saves {
     /// A save with the state of a game that has never been saved, in a
     /// container of fresh keys and entropy, for a build whose layout is
     /// decoded; `None` for any other build.
-    pub(super) fn fresh_native(&self) -> Option<NativeSave> {
-        let magic = self.native_magic?;
+    pub(super) fn fresh_native(&self, path: &str) -> Option<NativeSave> {
+        let build = self.native_magic?;
+        // `path` names the file to be created, which need not be a slot: the
+        // save it takes its magic from is the newest slot of its folder.
+        let slots = match path.rsplit_once(['/', '\\']) {
+            Some((folder, _)) => format!("{folder}/{SLOT_STEM}"),
+            None => SLOT_STEM.to_owned(),
+        };
+        let magic = self.write_magic(build, self.newest_in_folder(&slots).as_deref());
         let layout = StateLayout::from_magic(magic)?;
         let banks = self.bank_capacities.as_ref().map(|banks| banks.as_slice());
         let base = NativeSave::fresh_base(layout, &self.title, self.encoding, banks)

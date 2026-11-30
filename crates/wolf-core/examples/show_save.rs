@@ -228,7 +228,7 @@ fn main() -> ExitCode {
 mod tests {
     use pretty_assertions::assert_eq;
     use wolf_core::save::NativeContainer;
-    use wolf_parsers::save_cipher::{SaveHeaderRecord, V3Lz4Mode};
+    use wolf_parsers::save_cipher::{SaveHeaderRecord, V3Mode};
 
     use super::*;
 
@@ -250,7 +250,7 @@ mod tests {
         for container in [
             NativeContainer::V2,
             NativeContainer::V3 {
-                mode: V3Lz4Mode::Swapped,
+                mode: V3Mode::Swapped,
                 salt: 0x4F,
                 byte11: 0,
                 byte14: 0,
