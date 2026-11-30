@@ -502,6 +502,7 @@ type V305Fields = (
     bool,
     usize,
     bool,
+    bool,
 );
 
 /// What the v3.05 to v3.651 builds write of the `0x9E` layout, by version magic (STATUS
@@ -509,17 +510,32 @@ type V305Fields = (
 /// maps (and with them, from the same `0x93`, the map record's layer count word and a
 /// character's integer maps and string keys) and the keyed table are written, the lengths of a
 /// character's runs, whether the string sets and the
-/// string pairs (with the vector) are written, the run's length, and whether
-/// a character holds its kind. No row reaches `0x9E`, the getters'.
+/// string pairs (with the vector) are written, the run's length, whether
+/// a character holds its kind, and whether the system block holds the runs
+/// (from `0x8D`; every row past it also reaches `0x8E`). No row reaches `0x9E`, the getters'.
+/// Before `0x93` (the `maps` column) the background-sound tables are one uncounted entry each and
+/// the music has three level words (`universal_native_save_system.md` §3.1).
 const V305_TO_V3651_FIELDS: [V305Fields; 8] = [
-    (0x8A, false, false, 34, 13, 0, 0, false, false, 0, false),
-    (0x8B, false, false, 34, 17, 0, 0, false, false, 0, false),
-    (0x8F, false, false, 34, 21, 0, 0, false, false, 0, false),
-    (0x90, false, false, 34, 21, 0, 0, false, false, 0, false),
-    (0x91, false, false, 34, 21, 0, 0, false, false, 0, false),
-    (0x92, false, false, 34, 21, 0, 0, true, false, 0, false),
-    (0x99, true, true, 34, 21, 4, 4, true, true, 12, true),
-    (0x9C, true, true, 34, 21, 4, 4, true, true, 12, true),
+    (
+        0x8A, false, false, 34, 13, 0, 0, false, false, 0, false, false,
+    ),
+    (
+        0x8B, false, false, 34, 17, 0, 0, false, false, 0, false, false,
+    ),
+    (
+        0x8F, false, false, 34, 21, 0, 0, false, false, 0, false, true,
+    ),
+    (
+        0x90, false, false, 34, 21, 0, 0, false, false, 0, false, true,
+    ),
+    (
+        0x91, false, false, 34, 21, 0, 0, false, false, 0, false, true,
+    ),
+    (
+        0x92, false, false, 34, 21, 0, 0, true, false, 0, false, true,
+    ),
+    (0x99, true, true, 34, 21, 4, 4, true, true, 12, true, true),
+    (0x9C, true, true, 34, 21, 4, 4, true, true, 12, true, true),
 ];
 
 #[test]
@@ -537,7 +553,8 @@ fn a_v305_to_v3651_stream_leaves_out_the_fields_of_the_later_builds() {
     // The 0x9E fresh stream: empty header maps (two counts), an empty keyed table (one count),
     // and six characters whose trailing flag block is 33 bytes.
     let characters = 1 + full.hero_block.followers.len();
-    for (magic, maps, keyed, a8, w144, w78, w11c, sets, pairs, global, kind) in V305_TO_V3651_FIELDS
+    for (magic, maps, keyed, a8, w144, w78, w11c, sets, pairs, global, kind, perm) in
+        V305_TO_V3651_FIELDS
     {
         let stream = full.clone().with_version_magic(magic);
         assert_eq!(stream.version_magic, magic, "{magic:#x}");
@@ -602,6 +619,21 @@ fn a_v305_to_v3651_stream_leaves_out_the_fields_of_the_later_builds() {
         }
         if !keyed {
             dropped += 4;
+        }
+        if !maps {
+            // One number word, three level words, and channel 0's name and three words.
+            let channel0 = full
+                .system
+                .bgs_channels()
+                .into_iter()
+                .find(|channel| channel.channel == 0)
+                .map_or(1, |channel| channel.file.0.len());
+            dropped += full_run("+0x8e4 records (key, value)") - 4;
+            dropped += 4;
+            dropped += full_run("+0x8e4 records (key, str16, 4 words)") - (2 + channel0 + 3 * 4);
+        }
+        if !perm {
+            dropped += 14 + 0x100 + 2 + 4;
         }
         if !sets {
             dropped += full_run("+0x9bc string sets");
@@ -709,6 +741,45 @@ fn a_character_keys_its_strings_and_holds_int_maps_from_0x93() {
         4_i32.to_le_bytes()
     );
     assert_eq!(reread.hero_block.hero.maps_1a4.bytes.len(), 20);
+}
+
+#[test]
+fn a_system_block_counts_its_sound_tables_and_holds_the_bgm_pan_from_0x93() {
+    use crate::native_stream::{BgsChannelState, NativeStream, RawText};
+    // Before 0x93 Game.exe's system reader takes channel 0's number as one word, the music's
+    // levels as three words (no pan), and channel 0's sound as one uncounted (name, three
+    // words) entry; from 0x93 both tables are counted keyed lists and the pan follows.
+    let mut stream =
+        NativeStream::fresh(StateLayout::Version224, WolfEncoding::ShiftJis, None).unwrap();
+    let rain = BgsChannelState {
+        channel: 0,
+        file: RawText::from_text("BGS/rain.ogg", WolfEncoding::ShiftJis),
+        number: 3,
+        volume: 80,
+        pitch: 120,
+        pan: 5,
+        extra: 7,
+    };
+    stream.system.set_bgs_channels(std::slice::from_ref(&rain));
+    for (magic, pan) in [(0x92, 0), (0x93, 5)] {
+        let mut stamped = stream.clone();
+        if magic == 0x92 {
+            stamped = stamped.with_version_magic(magic);
+        } else {
+            stamped.version_magic = magic;
+        }
+        let bytes = stamped.write();
+        let reread = NativeStream::parse_magic(&bytes, StateLayout::Version224, magic).unwrap();
+        assert_eq!(
+            reread.system.bgs_channels(),
+            [BgsChannelState {
+                pan,
+                ..rain.clone()
+            }],
+            "{magic:#x}"
+        );
+        assert_eq!(reread.write(), bytes, "{magic:#x}");
+    }
 }
 
 /// A picture with every run at its `0x9E` length, z order `z`.
