@@ -4,6 +4,13 @@
 import { AudioTabIcon, SystemTabIcon, DisplayTabIcon, GamepadTabIcon, TouchTabIcon } from "../icons.slint";
 import { Pal } from "../palette.slint";
 
+// A tab of the bar: its title, and its place (0 Controls, 1 Touch, 2 Display, 3 Audio,
+// 4 System), which is what the bar's `current` names and what picks the icon.
+export struct TabEntry {
+    title: string,
+    id: int,
+}
+
 // One tab of the navigation: a pill with its icon and title, white when it is the active one.
 export component TabPill inherits Rectangle {
     in property <string> title;
@@ -57,7 +64,7 @@ export component TabPill inherits Rectangle {
 // The tabs, a recessed bar with a pill on the active tab. Each tab keeps a width of its own (`min-tab`);
 // when the bar is too narrow for all of them it scrolls sideways.
 export component TabBar inherits Rectangle {
-    in property <[string]> titles;
+    in property <[TabEntry]> entries;
     in-out property <int> current;
     property <length> min-tab: 100px;
     background: Pal.surface-well;
@@ -69,17 +76,17 @@ export component TabBar inherits Rectangle {
         y: 3px;
         width: parent.width - 6px;
         height: parent.height - 6px;
-        content-width: max(self.width, root.titles.length * root.min-tab);
+        content-width: max(self.width, root.entries.length * root.min-tab);
         content-height: self.height;
         HorizontalLayout {
             spacing: 2px;
-            for name[i] in root.titles: TabPill {
-                title: name;
-                index: i;
-                active: i == root.current;
+            for entry in root.entries: TabPill {
+                title: entry.title;
+                index: entry.id;
+                active: entry.id == root.current;
                 horizontal-stretch: 1;
                 clicked => {
-                    root.current = i;
+                    root.current = entry.id;
                 }
             }
         }

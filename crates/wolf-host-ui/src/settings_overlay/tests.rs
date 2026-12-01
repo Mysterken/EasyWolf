@@ -669,18 +669,25 @@ fn clicking_a_tab_header_switches_to_it() {
     let mut settings = PlayerSettings::default();
     overlay.select_row(3);
     let layout = Layout::new(1280, 720);
-    let (_, audio) = layout.tab_rects()[3].unwrap();
+    let (_, audio) = layout.tab_rects(&SettingsTab::ORDER)[3].unwrap();
     assert!(click(&mut overlay, &mut settings, center(audio)));
     assert_eq!(overlay.active_tab(), Some(SettingsTab::Audio));
     assert_eq!(overlay.selected_row(), Some(0));
 
     // The fifth header is the System tab, where the developer rows live.
-    assert_eq!(layout.tab_rects().iter().flatten().count(), 5);
-    let (tab, system) = layout.tab_rects()[4].unwrap();
+    assert_eq!(
+        layout
+            .tab_rects(&SettingsTab::ORDER)
+            .iter()
+            .flatten()
+            .count(),
+        5
+    );
+    let (tab, system) = layout.tab_rects(&SettingsTab::ORDER)[4].unwrap();
     assert_eq!(tab, SettingsTab::System);
     click(&mut overlay, &mut settings, center(system));
     assert_eq!(overlay.active_tab(), Some(SettingsTab::System));
-    let (tab, display) = layout.tab_rects()[2].unwrap();
+    let (tab, display) = layout.tab_rects(&SettingsTab::ORDER)[2].unwrap();
     assert_eq!(tab, SettingsTab::Display);
     click(&mut overlay, &mut settings, center(display));
     assert_eq!(overlay.active_tab(), Some(SettingsTab::Display));
@@ -940,7 +947,7 @@ fn a_press_elsewhere_ends_the_slider_drag() {
     let track = layout.track(layout.control(row));
     let mut overlay = press_on(SettingsTab::Audio, &mut settings, (track.x, row.y + 3));
     // A press on a tab header latches nothing: row 0 of the new tab is not dragged.
-    let (_, audio) = layout.tab_rects()[3].unwrap();
+    let (_, audio) = layout.tab_rects(&SettingsTab::ORDER)[3].unwrap();
     assert!(click(&mut overlay, &mut settings, center(audio)));
     let before = settings.clone();
     assert!(!drag(&mut overlay, &mut settings, (track.x + 30, 5)));
@@ -953,7 +960,7 @@ fn dragging_over_tabs_buttons_and_blanks_does_nothing() {
     for tab in [SettingsTab::Controls, SettingsTab::Audio] {
         let mut settings = PlayerSettings::default();
         let mut overlay = open_on(tab);
-        let (_, header) = layout.tab_rects()[2].unwrap();
+        let (_, header) = layout.tab_rects(&SettingsTab::ORDER)[2].unwrap();
         let targets = [
             center(layout.close_x),
             center(layout.close),
@@ -1047,7 +1054,13 @@ fn the_card_and_everything_on_it_fit_the_window_at_every_size() {
             layout.card
         );
         let mut parts = vec![layout.close_x, layout.reset, layout.close];
-        parts.extend(layout.tab_rects().into_iter().flatten().map(|(_, b)| b));
+        parts.extend(
+            layout
+                .tab_rects(&SettingsTab::ORDER)
+                .into_iter()
+                .flatten()
+                .map(|(_, b)| b),
+        );
         parts.extend((0..5).map(|i| layout.row_rect(i)));
         for part in parts {
             assert!(
@@ -1102,7 +1115,11 @@ fn narrow_phones_get_stacked_rows_and_wrapped_tabs() {
     let portrait = Layout::new(1060, 2376);
     assert!(portrait.stacked);
     assert_eq!(portrait.scale, 4);
-    let tabs: Vec<_> = portrait.tab_rects().into_iter().flatten().collect();
+    let tabs: Vec<_> = portrait
+        .tab_rects(&SettingsTab::ORDER)
+        .into_iter()
+        .flatten()
+        .collect();
     assert_eq!(tabs.len(), 5);
     let lines = tabs
         .iter()
@@ -1113,7 +1130,10 @@ fn narrow_phones_get_stacked_rows_and_wrapped_tabs() {
     // A wide window keeps one line per row and one for the tabs.
     let landscape = Layout::new(2376, 1060);
     assert!(!landscape.stacked);
-    let tabs = landscape.tab_rects().into_iter().flatten();
+    let tabs = landscape
+        .tab_rects(&SettingsTab::ORDER)
+        .into_iter()
+        .flatten();
     let lines = tabs
         .map(|(_, b)| b.y)
         .collect::<std::collections::BTreeSet<_>>();
@@ -1421,7 +1441,7 @@ fn the_card_deepens_from_top_to_bottom() {
 fn the_active_tab_is_a_sky_gradient() {
     let (w, h) = (1280, 720);
     let (pixels, layout) = rendered(w, h, Color::BLACK);
-    let (_, tab) = layout.tab_rects()[0].unwrap();
+    let (_, tab) = layout.tab_rects(&SettingsTab::ORDER)[0].unwrap();
     let x = tab.x + i32::try_from(layout.m(2)).unwrap();
     let top = at(&pixels, w, x, tab.y + i32::try_from(layout.m(4)).unwrap());
     let bottom = at(&pixels, w, x, tab.y + i32::try_from(layout.m(12)).unwrap());
@@ -1862,7 +1882,7 @@ fn the_touch_tab_ends_with_the_quick_actions_switch() {
     let mut settings = PlayerSettings::default();
     assert!(settings.quick_bar);
     assert!(Setting::QuickBar.flag_value(&settings));
-    Setting::QuickBar.activate(&mut settings, &[]);
+    Setting::QuickBar.adjust(&mut settings, &[], true);
     assert!(!settings.quick_bar);
     assert!(!Setting::QuickBar.flag_value(&settings));
     Setting::QuickBar.reset(&mut settings, &PlayerSettings::default());
@@ -1896,7 +1916,7 @@ fn the_touch_tab_lists_probing_margin_taps_and_the_swipe_step_in_its_sections() 
     for setting in [Setting::ProbeTaps, Setting::MarginTaps] {
         assert_eq!(setting.kind(), Kind::Toggle);
         assert!(setting.flag_value(&settings), "{setting:?}");
-        setting.activate(&mut settings, &[]);
+        setting.adjust(&mut settings, &[], true);
         assert!(!setting.flag_value(&settings), "{setting:?}");
     }
     assert!(!settings.probe_taps && !settings.margin_taps);
@@ -1999,7 +2019,7 @@ fn left_and_right_step_the_ui_size_through_small_medium_and_large() {
     // Confirm advances it as it does any choice; a factor off the presets steps from its nearest.
     settings.ui_scale = 0.75;
     assert_eq!(Setting::UiSize.choice_text(&settings), "Small");
-    Setting::UiSize.activate(&mut settings, &[]);
+    Setting::UiSize.adjust(&mut settings, &[], true);
     assert_eq!(settings.ui_scale, 1.0);
     assert!(Setting::UiSize.slider().is_none(), "no slider any more");
 }

@@ -136,3 +136,66 @@ export global Env {
     // Physical pixels per logical pixel, to show a `Label`'s image at its true size.
     in-out property <float> px-scale: 1.0;
 }
+
+// What of the in-game settings exists: the host sets these from the game's pack policy (all of it
+// by default, as an unpackaged game has it). A row, a card or a page that is false is not there.
+export global Shown {
+    // Controls
+    in property <bool> dpad-style: true;
+    in property <bool> pad-layout: true;
+    in property <bool> left-handed: true;
+    in property <bool> pad-opacity: true;
+    in property <bool> pad-scale: true;
+    in property <bool> haptics: true;
+    in property <bool> key-confirm: true;
+    in property <bool> key-cancel: true;
+    in property <bool> key-sub: true;
+    in property <bool> gamepad-confirm: true;
+    // Touch
+    in property <bool> tap-assist: true;
+    in property <bool> tap-to-walk: true;
+    in property <bool> tap-dash: true;
+    in property <bool> tap-to-interact: true;
+    in property <bool> probe-taps: true;
+    in property <bool> margin-taps: true;
+    in property <bool> long-press: true;
+    in property <bool> swipe-step: true;
+    in property <bool> two-finger-cancel: true;
+    in property <bool> quick-bar: true;
+    // Display
+    in property <bool> extend-map: true;
+    in property <bool> scale-mode: true;
+    in property <bool> texture-filter: true;
+    in property <bool> portrait-position: true;
+    in property <bool> theme-mode: true;
+    in property <bool> ui-size: true;
+    in property <bool> vsync-mode: true;
+    in property <bool> hud-mode: true;
+    in property <bool> hud-corner: true;
+    // Audio
+    in property <bool> master-volume: true;
+    in property <bool> bgm-volume: true;
+    in property <bool> se-volume: true;
+    in property <bool> soundfont: true;
+    // System
+    in property <bool> auto-check-updates: true;
+    in property <bool> fast-forward-latch: true;
+    in property <bool> developer-options: true;
+    in property <bool> diagnostic-panel: true;
+    in property <bool> no-clip: true;
+    in property <bool> fast-forward: true;
+    in property <bool> show-collision: true;
+    in property <bool> show-event-ids: true;
+    // The pages of a flat sheet that hold something.
+    in property <bool> controls-page: true;
+    in property <bool> touch-page: true;
+    in property <bool> display-page: true;
+    in property <bool> audio-page: true;
+    in property <bool> system-page: true;
+    // "Check for Updates" and the notice of a newer release.
+    in property <bool> update-check: true;
+    // The app's own cards: its version and repository, the credits, storage and the log export.
+    in property <bool> app-chrome: true;
+    // The note at the foot of a page about the keys that open Settings and the Developer HUD.
+    in property <bool> hint-banner: true;
+}

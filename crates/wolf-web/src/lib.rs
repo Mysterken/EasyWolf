@@ -67,6 +67,7 @@ pub mod input;
 pub mod listeners;
 pub mod logger;
 pub mod overlay;
+pub mod pack;
 pub mod platform;
 pub mod preferences;
 pub mod presenter;
@@ -87,6 +88,7 @@ use web_sys::{
     WheelEvent, Window,
 };
 use wolf_core::{InputSnapshot, SeededRandom, StepUnit};
+use wolf_host::pack_config::{PACK_CONFIG_FILE, SettingsPolicy};
 use wolf_host::{
     AssetLoader, ContainerRegistry, EngineHost, EntryKey, GameFiles, HudMode, MemoryFiles,
 };
@@ -103,7 +105,7 @@ use crate::listeners::Listeners;
 use crate::overlay::OverlayCanvas;
 use crate::platform::{TAP_VIBRATION_MS, WakeLock, vibrate};
 use crate::preferences::{
-    PadLook, is_settings_toggle, load_settings, save_settings, settings_nav, wants_buzz,
+    PadLook, is_settings_toggle, load_settings_with, save_settings, settings_nav, wants_buzz,
 };
 use crate::presenter::{Presenter, extend_aspect};
 use crate::sideload::{SideloadError, Sideloaded};

@@ -735,6 +735,16 @@ export component SheetTitle inherits VerticalLayout {
 // An on/off switch: a white track with an obsidian thumb when on.
 export component MonoSwitch inherits Rectangle {
     in-out property <bool> checked;
+    // The middle of the switch, for a window that cannot name it by its id (it is in a
+    // conditional): bind it to a property of the window, and it follows the switch.
+    in-out property <Spot> reported;
+    property <Spot> own-spot: { x: self.absolute-position.x + self.width / 2, y: self.absolute-position.y + self.height / 2 };
+    init => {
+        root.reported = root.own-spot;
+    }
+    changed own-spot => {
+        root.reported = root.own-spot;
+    }
     width: 48px;
     height: 28px;
     border-radius: 14px;
@@ -1010,10 +1020,12 @@ export component Row inherits HorizontalLayout {
     @children
 }
 
-// A choice among a few options, all in view: one tap on an option picks it, no pop-up.
+// A choice among a few options, all in view: one tap on an option picks it, no pop-up. `picked`
+// follows a tap only, never a host that sets `current-index`.
 export component SegmentedChoice inherits Rectangle {
     in property <[string]> options;
     in-out property <int> current-index;
+    callback picked(int);
     background: Pal.surface-well;
     border-radius: 8px;
     border-width: 1px;
@@ -1041,6 +1053,7 @@ export component SegmentedChoice inherits Rectangle {
             touch := TouchArea {
                 clicked => {
                     root.current-index = i;
+                    root.picked(i);
                 }
             }
         }
@@ -1289,6 +1302,10 @@ export component FocusFrame inherits Rectangle {
 // anywhere on the page (between the rows too) and carries it on with momentum, which a thumb
 // expects of a touch screen; the slim bar at the right edge only shows where the page is.
 export component Page inherits Flickable {
+    // The height the sections take, for a flat sheet that stacks pages in one scroller of its own.
+    out property <length> natural-height: content.preferred-height;
+    // Such a page does not scroll (`interactive` is false): the scroller is asked to reveal a row.
+    callback reveal-outside(length, length);
     content-width: self.width;
     content-height: max(content.preferred-height, self.height);
     property <length> overflow: self.content-height - self.height;
@@ -1296,6 +1313,10 @@ export component Page inherits Flickable {
     // Scrolls just far enough to show a row of `row-height` whose top is at `window-top` in the
     // window (a `FocusFrame` says so when a pad selects it), with a little room around it.
     public function reveal(window-top: length, row-height: length) {
+        if (!root.interactive) {
+            root.reveal-outside(window-top, row-height);
+            return;
+        }
         let top = window-top - root.absolute-position.y - root.content-y - 12px;
         let bottom = top + row-height + 24px;
         if (top < -root.content-y) {

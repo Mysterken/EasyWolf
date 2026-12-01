@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use wolf_host::pack_config::SettingsPolicy;
 use wolf_host::{Settings, SoundFontChoice};
 
 use crate::launcher_scene::{LauncherEvent, RowChoice, SettingsRow};
@@ -41,6 +42,33 @@ impl SettingsStore {
             file,
             soundfonts_dir,
             settings,
+        }
+    }
+
+    /// [`Self::load`] for a game with a pack manifest: the manifest's defaults, the file over
+    /// them, the manifest's locks over all ([`SettingsPolicy::resolve_settings`]). An unpackaged
+    /// policy reads the file as [`Self::load`] does.
+    pub fn load_with_policy(
+        file: PathBuf,
+        soundfonts_dir: PathBuf,
+        policy: &SettingsPolicy,
+    ) -> Self {
+        let text = match std::fs::read_to_string(&file) {
+            Ok(text) => Some(text),
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!(
+                        "cannot read {}: {error}; using the defaults",
+                        file.display()
+                    );
+                }
+                None
+            }
+        };
+        Self {
+            settings: policy.resolve_settings(text.as_deref()),
+            file,
+            soundfonts_dir,
         }
     }
 
@@ -298,6 +326,40 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_packaged_game_reads_its_file_between_the_manifests_defaults_and_locks() {
+        use wolf_host::pack_config::{PackConfig, TargetPlatform};
+        let temp = TempDir::new();
+        let manifest = "preset = \"full\"\n[defaults]\nmaster_volume = 40\nse_volume = 30\n\
+                        [platform.android.locked]\nbgm_volume = 10\n";
+        let policy = PackConfig::parse(manifest).resolve(TargetPlatform::Android);
+        let load = || {
+            SettingsStore::load_with_policy(
+                temp.0.join("settings.ini"),
+                temp.0.join("Soundfonts"),
+                &policy,
+            )
+        };
+        // A new player starts from the manifest's defaults, under its locks.
+        let fresh = load();
+        assert_eq!(fresh.settings().master_volume, 40);
+        assert_eq!(fresh.settings().se_volume, 30);
+        assert_eq!(fresh.settings().bgm_volume, 10);
+        // What the player saved wins over a default, never over a lock.
+        temp.write("settings.ini", b"se_volume=55\nbgm_volume=90\n");
+        let saved = load();
+        assert_eq!(saved.settings().master_volume, 40);
+        assert_eq!(saved.settings().se_volume, 55);
+        assert_eq!(saved.settings().bgm_volume, 10, "the lock holds");
+        // With no manifest the file reads as it always has.
+        let unpackaged = SettingsStore::load_with_policy(
+            temp.0.join("settings.ini"),
+            temp.0.join("Soundfonts"),
+            &SettingsPolicy::unpackaged(TargetPlatform::Android),
+        );
+        assert_eq!(unpackaged.settings(), temp.store().settings());
     }
 
     #[test]

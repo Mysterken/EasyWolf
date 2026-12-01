@@ -1,0 +1,314 @@
+// crates/wolf-desktop/src/export_profile_tests.rs
+use super::*;
+use pretty_assertions::assert_eq;
+use wolf_host::pack_config::WindowScale;
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "easywolf-export-profile-{name}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Every combination of the groups.
+fn every_shown() -> impl Iterator<Item = ShownSettings> {
+    (0..16u8).map(|bits| ShownSettings {
+        volumes: bits & 1 != 0,
+        controls: bits & 2 != 0,
+        display: bits & 4 != 0,
+        keys: bits & 8 != 0,
+    })
+}
+
+/// A spread of profiles: every preset, switch, window and group combination worth telling apart.
+fn profiles() -> Vec<ExportProfile> {
+    let windows = [
+        (false, WindowScale::Auto, true),
+        (true, WindowScale::fixed(2), false),
+        (false, WindowScale::fixed(4), true),
+    ];
+    let mut out = Vec::new();
+    for preset in PackPreset::ALL {
+        for switches in 0..8u8 {
+            for (at, shown) in every_shown().enumerate() {
+                let (fullscreen, window_scale, resizable) = windows[at % windows.len()];
+                out.push(ExportProfile {
+                    preset,
+                    settings_menu: switches & 1 != 0,
+                    quick_bar: switches & 2 != 0,
+                    dev_hud: switches & 4 != 0,
+                    fullscreen,
+                    window_scale,
+                    resizable,
+                    shown,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Manifests a creator may have written, the sheet's bases.
+fn bases() -> Vec<PackConfig> {
+    [
+        "",
+        "preset = \"full\"\n",
+        "preset = \"kiosk\"\n[ui]\nsettings_menu = true\n",
+        "preset = \"commercial\"\n[ui]\nquick_bar = true\nshow_update_check = true\n\
+         visible_settings = [\"master_volume\", \"ui_scale\"]\n[defaults]\nmaster_volume = 80\n\
+         [platform.desktop.window]\nwindow_scale = 4\nallow_fullscreen_toggle = false\n\
+         [platform.android.defaults]\npad_layout = \"classic\"\n",
+        "preset = \"full\"\n[ui]\nhidden_settings = [\"extend_map\", \"key_sub\"]\n",
+        "preset = \"minimal\"\n[locked]\nno_clip = false\n",
+    ]
+    .iter()
+    .map(|text| PackConfig::parse(text))
+    .collect()
+}
+
+#[test]
+fn the_profile_of_a_preset_is_what_that_preset_has() {
+    let full = profile_of(&PackConfig::default());
+    assert_eq!(full, ExportProfile::default());
+    let commercial = profile_of(&PackConfig::from_preset(PackPreset::Commercial));
+    assert_eq!(
+        (
+            commercial.settings_menu,
+            commercial.quick_bar,
+            commercial.dev_hud
+        ),
+        (true, true, false)
+    );
+    assert_eq!(commercial.shown, ShownSettings::ALL);
+    let minimal = profile_of(&PackConfig::from_preset(PackPreset::Minimal));
+    assert_eq!(
+        minimal.shown,
+        ShownSettings {
+            volumes: true,
+            controls: true,
+            display: true,
+            keys: false,
+        }
+    );
+    let kiosk = profile_of(&PackConfig::from_preset(PackPreset::Kiosk));
+    assert_eq!(
+        (kiosk.settings_menu, kiosk.quick_bar, kiosk.dev_hud),
+        (false, false, false)
+    );
+    assert_eq!(kiosk.shown, ShownSettings::NONE);
+}
+
+#[test]
+fn an_untouched_preset_is_the_manifest_of_the_command_lines_preset() {
+    for preset in PackPreset::ALL {
+        // Picked in the sheet of a game with no manifest...
+        let (sheet, _, _) = ProfileSheet::open(None, None, &PackCommand::default());
+        let picked = with_preset(sheet.profile(), preset);
+        let gui = sheet.manifest(&picked);
+        // ... or given as `--preset` and left alone.
+        let command = PackCommand {
+            preset: Some(preset),
+            ..PackCommand::default()
+        };
+        let (cli_sheet, _, failed) = ProfileSheet::open(None, None, &command);
+        assert!(!failed);
+        let cli = PackConfig::from_preset(preset);
+        assert_eq!(cli_sheet.manifest(&cli_sheet.profile()), Some(cli.clone()));
+        if preset == PackPreset::Full {
+            assert_eq!(gui, None, "a full profile of a game with none adds none");
+        } else {
+            assert_eq!(gui.map(|config| config.to_toml()), Some(cli.to_toml()));
+        }
+    }
+}
+
+#[test]
+fn every_profile_comes_back_from_its_manifest() {
+    for base in bases() {
+        for profile in profiles() {
+            let config = config_of(&base, &profile);
+            assert_eq!(profile_of(&config), profile, "over {base:?}");
+            // And from the text written.
+            let reread = PackConfig::parse(&config.to_toml());
+            assert_eq!(profile_of(&reread), profile);
+        }
+    }
+}
+
+#[test]
+fn an_untouched_profile_keeps_its_manifest_as_it_was() {
+    for base in bases() {
+        assert_eq!(config_of(&base, &profile_of(&base)), base);
+    }
+}
+
+#[test]
+fn the_sheet_writes_only_what_differs_from_the_preset() {
+    let base = PackConfig::from_preset(PackPreset::Commercial);
+    let profile = ExportProfile {
+        dev_hud: true,
+        fullscreen: true,
+        window_scale: WindowScale::fixed(3),
+        resizable: false,
+        shown: ShownSettings {
+            volumes: true,
+            controls: false,
+            display: false,
+            keys: true,
+        },
+        ..profile_of(&base)
+    };
+    assert_eq!(
+        config_of(&base, &profile).to_toml(),
+        "schema = 1\npreset = \"commercial\"\n\n[ui]\ndev_hud = true\n\
+         visible_settings = [\"master_volume\", \"bgm_volume\", \"se_volume\", \"key_confirm\", \
+         \"key_cancel\", \"key_sub\", \"pad_confirm_cancel_swap\"]\n\n\
+         [platform.desktop.window]\nfullscreen = true\nwindow_scale = 3\nresizable = false\n\
+         allow_fullscreen_toggle = true\n"
+    );
+    // Under `full` a group switched off is hidden, and every other setting still shows.
+    let full = ExportProfile {
+        shown: ShownSettings {
+            keys: false,
+            ..ShownSettings::ALL
+        },
+        ..ExportProfile::default()
+    };
+    let config = config_of(&PackConfig::default(), &full);
+    assert_eq!(config.base.ui.visible_settings, None);
+    assert_eq!(
+        config.base.ui.hidden_settings,
+        Some(KEYBINDINGS.iter().map(|&key| key.to_owned()).collect())
+    );
+    let policy = config.resolve(TargetPlatform::Desktop);
+    assert!(policy.is_setting_visible("theme_mode") && !policy.is_setting_visible("key_cancel"));
+}
+
+#[test]
+fn a_setting_of_no_group_stays_listed_when_the_groups_change() {
+    let base = PackConfig::parse(
+        "preset = \"minimal\"\n[ui]\nvisible_settings = [\"ui_scale\", \"master_volume\"]\n",
+    );
+    let profile = ExportProfile {
+        shown: ShownSettings {
+            display: true,
+            ..ShownSettings::NONE
+        },
+        ..profile_of(&base)
+    };
+    assert_eq!(
+        config_of(&base, &profile).base.ui.visible_settings,
+        Some(
+            ["ui_scale", "scale_mode", "filter_mode", "vsync_mode"]
+                .map(str::to_owned)
+                .to_vec()
+        )
+    );
+}
+
+#[test]
+fn picking_a_preset_resets_its_switches_and_keeps_the_window() {
+    let profile = ExportProfile {
+        preset: PackPreset::Kiosk,
+        settings_menu: true,
+        fullscreen: true,
+        window_scale: WindowScale::fixed(2),
+        resizable: false,
+        shown: ShownSettings::NONE,
+        ..ExportProfile::default()
+    };
+    let picked = with_preset(profile, PackPreset::Commercial);
+    assert_eq!(
+        picked,
+        ExportProfile {
+            preset: PackPreset::Commercial,
+            dev_hud: false,
+            fullscreen: true,
+            window_scale: WindowScale::fixed(2),
+            resizable: false,
+            ..ExportProfile::default()
+        }
+    );
+    // Back to `full` over a manifest that hid settings: the lists go, the preset's own stays.
+    let base = PackConfig::parse("preset = \"full\"\n[ui]\nhidden_settings = [\"key_sub\"]\n");
+    let to_minimal = config_of(&base, &with_preset(profile_of(&base), PackPreset::Minimal));
+    assert_eq!(to_minimal, PackConfig::from_preset(PackPreset::Minimal));
+}
+
+#[test]
+fn saving_writes_the_games_manifest_and_reopening_reads_it_back() {
+    let dir = scratch("save");
+    let (mut sheet, status, failed) =
+        ProfileSheet::open(None, Some(dir.clone()), &PackCommand::default());
+    assert_eq!((status.as_str(), failed), ("No easywolf.toml yet.", false));
+    let profile = ExportProfile {
+        preset: PackPreset::Minimal,
+        quick_bar: false,
+        fullscreen: true,
+        window_scale: WindowScale::fixed(1),
+        shown: ShownSettings {
+            volumes: true,
+            ..ShownSettings::NONE
+        },
+        ..ExportProfile::default()
+    };
+    let path = sheet.save(&profile).unwrap();
+    assert_eq!(path, dir.join(PACK_CONFIG_FILE));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        PackConfig::parse(&text),
+        config_of(&PackConfig::default(), &profile)
+    );
+    // The builds get what was saved, and so does a sheet opened on the file.
+    assert_eq!(sheet.manifest(&profile), Some(PackConfig::parse(&text)));
+    let (reopened, status, failed) =
+        ProfileSheet::open(Some(&text), Some(dir.clone()), &PackCommand::default());
+    assert_eq!(
+        (status.as_str(), failed),
+        ("From the game's easywolf.toml.", false)
+    );
+    assert_eq!(reopened.profile(), profile);
+    // Saved again untouched, the file does not change.
+    let mut again = reopened;
+    again.save(&profile).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_archive_or_an_unwritable_folder_says_why_it_cannot_save() {
+    let (mut archive, _, _) = ProfileSheet::open(None, None, &PackCommand::default());
+    let error = archive.save(&ExportProfile::default()).unwrap_err();
+    assert!(error.contains("archive"), "{error}");
+    let dir = scratch("unwritable").join("missing");
+    let (mut gone, _, _) = ProfileSheet::open(None, Some(dir), &PackCommand::default());
+    let error = gone.save(&ExportProfile::default()).unwrap_err();
+    assert!(error.starts_with("Cannot save"), "{error}");
+}
+
+#[test]
+fn the_config_flag_is_the_sheets_base_and_a_missing_one_is_a_failure() {
+    let dir = scratch("config-flag");
+    let other = dir.join("other.toml");
+    std::fs::write(&other, "preset = \"kiosk\"\n").unwrap();
+    let command = PackCommand {
+        config: Some(other.clone()),
+        preset: Some(PackPreset::Minimal),
+        ..PackCommand::default()
+    };
+    // The game's own file is not read when `--config` names another.
+    let (sheet, status, failed) = ProfileSheet::open(Some("preset = \"full\"\n"), None, &command);
+    assert!(!failed, "{status}");
+    assert_eq!(sheet.profile().preset, PackPreset::Minimal);
+    let missing = PackCommand {
+        config: Some(dir.join("absent.toml")),
+        ..PackCommand::default()
+    };
+    let (sheet, status, failed) = ProfileSheet::open(None, None, &missing);
+    assert!(failed && status.contains("absent.toml"), "{status}");
+    assert_eq!(sheet.manifest(&sheet.profile()), None);
+    let _ = std::fs::remove_dir_all(dir);
+}

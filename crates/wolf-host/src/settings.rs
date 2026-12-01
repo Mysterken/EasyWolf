@@ -47,7 +47,7 @@ const SWIPE_STEP_MM: (f32, f32, f32) = (4.0, 16.0, crate::pointer::SWIPE_STEP_MM
 /// A volume in percent: its lowest, highest and default value.
 const VOLUME: (u32, u32, u32) = (0, 100, 100);
 /// The keyboard binding codes (`100 + DIK_*`), as system variables 52..=54 hold them.
-const KEY_CODE: std::ops::RangeInclusive<u32> = 100..=355;
+pub(crate) const KEY_CODE: std::ops::RangeInclusive<u32> = 100..=355;
 /// What Confirm, Cancel and Sub are bound to until the player changes them: Z, X and C.
 const DEFAULT_KEYS: (u32, u32, u32) = (144, 145, 146);
 /// The fast-forward multiplier: its lowest, highest and default value.
@@ -79,7 +79,7 @@ pub enum SoundFontChoice {
 
 /// The text form of a unit-variant enum in the settings file. A trait, not inherent methods, so
 /// enums defined in other crates (the HUD's) can have it too.
-trait SettingText: Sized {
+pub(crate) trait SettingText: Sized {
     /// The value as the settings file writes it.
     fn as_text(&self) -> &'static str;
 
@@ -677,7 +677,7 @@ impl PlayerSettings {
         clippy::too_many_lines,
         reason = "a flat one-arm-per-key table of the settings file; splitting it would only scatter the table"
     )]
-    fn apply_key(&mut self, base: &Self, key: &str, value: &str) {
+    pub(crate) fn apply_key(&mut self, base: &Self, key: &str, value: &str) {
         let (settings, defaults) = (self, base);
         match key {
             "pad_layout" => {
@@ -1084,7 +1084,7 @@ fn parse_key(value: &str, default: u32) -> u32 {
 
 /// `value` as an on / off switch (`1`, `true`, `on`, `yes` or `0`, `false`, `off`, `no`); `default`
 /// for anything else.
-fn parse_flag(value: &str, default: bool) -> bool {
+pub(crate) fn parse_flag(value: &str, default: bool) -> bool {
     let value = value.trim();
     if ["1", "true", "on", "yes"]
         .iter()

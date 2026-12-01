@@ -4,12 +4,12 @@
 
 import { Palette } from "std-widgets.slint";
 import { SlidersBadgeIcon } from "../icons.slint";
-import { Pal, SliderTrack, Spot } from "../palette.slint";
+import { Pal, Shown, SliderTrack, Spot } from "../palette.slint";
 import { AudioTab } from "audio_tab.slint";
 import { ControlsTab } from "controls_tab.slint";
 import { DisplayTab } from "display_tab.slint";
 import { SystemTab } from "system_tab.slint";
-import { TabBar } from "nav.slint";
+import { TabBar, TabEntry } from "nav.slint";
 import { TouchTab } from "touch_tab.slint";
 import { CloseButton, ModalButton } from "../widgets.slint";
 
@@ -25,7 +25,19 @@ export component SettingsModal inherits Window {
     // The row a pad or a keyboard has selected on the active page, as the overlay numbers its rows;
     // -1 draws no ring (a finger drives the modal).
     in-out property <int> focused-row: -1;
-    out property <int> tab-count: root.tab-names.length;
+    out property <int> tab-count: root.tab-entries.length;
+    // The tabs of the bar: the ones that hold something.
+    in property <[TabEntry]> tab-entries: [
+        { title: "Controls", id: 0 },
+        { title: "Touch", id: 1 },
+        { title: "Display", id: 2 },
+        { title: "Audio", id: 3 },
+        { title: "System", id: 4 },
+    ];
+    // One flat "Settings" sheet with no tab bar: the pages that hold something, one under the
+    // other. `focus-tab` is then the page `focused-row` counts in.
+    in property <bool> single-page: false;
+    in property <int> focus-tab: -1;
     // How the modal stands: 0 a dialog in the middle of the window (the launcher, a desktop, the
     // web), 1 a drawer on the right edge as high as the window (a phone in a game).
     in property <int> presentation-mode: 0;
@@ -172,14 +184,37 @@ export component SettingsModal inherits Window {
     property <length> drawer-width: min(root.width * 0.85, 480px);
     property <length> modal-width: min(root.width - 24px, 520px);
     property <length> modal-height: min(root.height - 24px, 680px);
-    property <[string]> tab-names: ["Controls", "Touch", "Display", "Audio", "System"];
     // The heights of the header, of the bar of tabs and of the footer.
     property <length> header: 56px;
     // The recessed strip of the profile under the header.
-    property <length> banner: 32px;
+    property <length> banner: root.single-page ? 0px : 32px;
     // The room of the bar of tabs: the bar itself is 44 pixels high.
-    property <length> tabs: 54px;
+    property <length> tabs: root.single-page ? 0px : 54px;
     property <length> footer: 56px;
+    // The height each page takes on the flat sheet, and the sheet's.
+    property <length> controls-span: root.single-page && Shown.controls-page ? controls-tab.natural-height : 0px;
+    property <length> touch-span: root.single-page && Shown.touch-page ? touch-tab.natural-height : 0px;
+    property <length> display-span: root.single-page && Shown.display-page ? display-tab.natural-height : 0px;
+    property <length> audio-span: root.single-page && Shown.audio-page ? audio-tab.natural-height : 0px;
+    property <length> system-span: root.single-page && Shown.system-page ? system-tab.natural-height : 0px;
+    property <length> stack-height: root.controls-span + root.touch-span + root.display-span + root.audio-span + root.system-span;
+
+    // The row of `tab` that has the ring, -1 for none.
+    pure function page-focus(tab: int) -> int {
+        return (root.single-page ? root.focus-tab : root.active-tab) == tab ? root.focused-row : -1;
+    }
+
+    // `Page.reveal` for the flat sheet, whose pages do not scroll by themselves.
+    function reveal-on-sheet(window-top: length, row-height: length) {
+        let top = window-top - sheet.absolute-position.y - sheet.content-y - 12px;
+        let bottom = top + row-height + 24px;
+        if (top < -sheet.content-y) {
+            sheet.content-y = -max(top, 0px);
+        } else if (bottom > -sheet.content-y + sheet.height) {
+            sheet.content-y = -min(bottom - sheet.height, max(sheet.content-height - sheet.height, 0px));
+        }
+    }
+
     // What a row of a page has: the pane, less the page's and the card's padding.
     property <length> row-width: content.width - 2 * 12px - 2 * 12px - 8px;
 
@@ -237,7 +272,7 @@ export component SettingsModal inherits Window {
             y: (root.header - self.height) / 2;
             width: back-badge.x - 8px - self.x;
             height: 24px;
-            text: root.context-title;
+            text: root.single-page ? "Settings" : root.context-title;
             font-size: 18px;
             font-weight: 800;
             color: Pal.text;
@@ -288,7 +323,7 @@ export component SettingsModal inherits Window {
         }
 
         // The profile strip: whose settings these are.
-        Rectangle {
+        if !root.single-page: Rectangle {
             x: 0px;
             y: root.header;
             width: parent.width;
@@ -336,116 +371,167 @@ export component SettingsModal inherits Window {
         }
 
         // The categories, a bar under the profile strip.
-        TabBar {
+        if !root.single-page: TabBar {
             x: 12px;
             y: root.header + root.banner + (root.tabs - self.height) / 2;
             width: parent.width - 24px;
             height: 44px;
-            titles: root.tab-names;
+            entries: root.tab-entries;
             current <=> root.active-tab;
         }
 
-        // The pages: each one is always there, and the active tab's shows.
+        // The pages: each one is always there, and the active tab's shows. On the flat sheet they
+        // stand one under the other and the sheet scrolls them; with tabs it holds still, and each
+        // page scrolls by itself.
         content := Rectangle {
             x: 0px;
             y: root.header + root.banner + root.tabs;
             width: parent.width;
             height: parent.height - root.header - root.banner - root.tabs - root.footer;
 
-            controls-tab := ControlsTab {
-                visible: root.active-tab == 0;
-                focused-row: root.active-tab == 0 ? root.focused-row : -1;
-                dpad-style <=> root.dpad-style;
-                gamepad-layout <=> root.gamepad-layout;
-                haptics <=> root.haptics;
-                key-cancel-index <=> root.key-cancel-index;
-                key-confirm-index <=> root.key-confirm-index;
-                key-names: root.key-names;
-                key-sub-index <=> root.key-sub-index;
-                left-handed <=> root.left-handed;
-                pad-layout <=> root.pad-layout;
-                pad-opacity <=> root.pad-opacity;
-                pad-scale <=> root.pad-scale;
-                row-width: root.row-width;
+            sheet := Flickable {
+                width: parent.width;
+                height: parent.height;
+                interactive: root.single-page;
+                content-width: self.width;
+                content-height: root.single-page ? max(root.stack-height, self.height) : self.height;
+
+                controls-tab := ControlsTab {
+                    visible: root.single-page ? Shown.controls-page : root.active-tab == 0;
+                    focused-row: root.page-focus(0);
+                    y: 0px;
+                    height: root.single-page ? root.controls-span : sheet.height;
+                    interactive: !root.single-page;
+                    reveal-outside(y, h) => {
+                        root.reveal-on-sheet(y, h);
+                    }
+                    dpad-style <=> root.dpad-style;
+                    gamepad-layout <=> root.gamepad-layout;
+                    haptics <=> root.haptics;
+                    key-cancel-index <=> root.key-cancel-index;
+                    key-confirm-index <=> root.key-confirm-index;
+                    key-names: root.key-names;
+                    key-sub-index <=> root.key-sub-index;
+                    left-handed <=> root.left-handed;
+                    pad-layout <=> root.pad-layout;
+                    pad-opacity <=> root.pad-opacity;
+                    pad-scale <=> root.pad-scale;
+                    row-width: root.row-width;
+                }
+
+                touch-tab := TouchTab {
+                    visible: root.single-page ? Shown.touch-page : root.active-tab == 1;
+                    focused-row: root.page-focus(1);
+                    y: root.controls-span;
+                    height: root.single-page ? root.touch-span : sheet.height;
+                    interactive: !root.single-page;
+                    reveal-outside(y, h) => {
+                        root.reveal-on-sheet(y, h);
+                    }
+                    long-press-ms <=> root.long-press-ms;
+                    swipe-step-mm <=> root.swipe-step-mm;
+                    probe-taps <=> root.probe-taps;
+                    margin-taps <=> root.margin-taps;
+                    row-width: root.row-width;
+                    tap-assist <=> root.tap-assist;
+                    tap-dash-mode <=> root.tap-dash-mode;
+                    tap-to-interact <=> root.tap-to-interact;
+                    tap-to-walk <=> root.tap-to-walk;
+                    two-finger-cancel <=> root.two-finger-cancel;
+                    quick-bar <=> root.quick-bar;
+                }
+
+                display-tab := DisplayTab {
+                    visible: root.single-page ? Shown.display-page : root.active-tab == 2;
+                    focused-row: root.page-focus(2);
+                    y: root.controls-span + root.touch-span;
+                    height: root.single-page ? root.display-span : sheet.height;
+                    interactive: !root.single-page;
+                    reveal-outside(y, h) => {
+                        root.reveal-on-sheet(y, h);
+                    }
+                    extend-map <=> root.extend-map;
+                    hud-corner <=> root.hud-corner;
+                    hud-mode <=> root.hud-mode;
+                    portrait-position <=> root.portrait-position;
+                    row-width: root.row-width;
+                    scale-mode <=> root.scale-mode;
+                    texture-filter <=> root.texture-filter;
+                    theme-mode <=> root.theme-mode;
+                    ui-size <=> root.ui-size;
+                    vsync-mode <=> root.vsync-mode;
+                }
+
+                audio-tab := AudioTab {
+                    visible: root.single-page ? Shown.audio-page : root.active-tab == 3;
+                    focused-row: root.page-focus(3);
+                    y: root.controls-span + root.touch-span + root.display-span;
+                    height: root.single-page ? root.audio-span : sheet.height;
+                    interactive: !root.single-page;
+                    reveal-outside(y, h) => {
+                        root.reveal-on-sheet(y, h);
+                    }
+                    bgm-volume <=> root.bgm-volume;
+                    master-volume <=> root.master-volume;
+                    se-volume <=> root.se-volume;
+                    soundfont-index <=> root.soundfont-index;
+                    soundfont-names: root.soundfont-names;
+                }
+                system-tab := SystemTab {
+                    visible: root.single-page ? Shown.system-page : root.active-tab == 4;
+                    focused-row: root.page-focus(4);
+                    y: root.controls-span + root.touch-span + root.display-span + root.audio-span;
+                    height: root.single-page ? root.system-span : sheet.height;
+                    interactive: !root.single-page;
+                    reveal-outside(y, h) => {
+                        root.reveal-on-sheet(y, h);
+                    }
+                    app-version: root.app-version;
+                    auto-check-updates <=> root.auto-check-updates;
+                    change-folder-spot <=> root.change-folder-spot;
+                    change-games-folder-clicked() => { root.change-games-folder-clicked(); }
+                    check-spot <=> root.check-spot;
+                    export-status <=> root.export-status;
+                    export-spot <=> root.export-spot;
+                    export-logs-clicked() => { root.export-logs-clicked(); }
+                    check-updates-clicked() => { root.check-updates-clicked(); }
+                    custom-games-folder: root.custom-games-folder;
+                    default-folder-spot <=> root.default-folder-spot;
+                    developer-options <=> root.developer-options;
+                    diagnostic-spot <=> root.diagnostic-spot;
+                    fast-forward <=> root.fast-forward;
+                    fast-forward-latch <=> root.fast-forward-latch;
+                    fast-forward-track <=> root.fast-forward-track;
+                    games-folder: root.games-folder;
+                    no-clip <=> root.no-clip;
+                    open-diagnostic-panel-clicked() => { root.open-diagnostic-panel-clicked(); }
+                    open-repository-clicked() => { root.open-repository-clicked(); }
+                    repository-spot <=> root.repository-spot;
+                    show-about: root.show-about;
+                    show-collision <=> root.show-collision;
+                    show-event-ids <=> root.show-event-ids;
+                    show-links: root.show-links;
+                    show-storage: root.show-storage;
+                    show-updates: root.show-updates;
+                    update-banner: root.update-banner;
+                    update-status: root.update-status;
+                    use-default-games-folder-clicked() => { root.use-default-games-folder-clicked(); }
+                    view-release-clicked() => { root.view-release-clicked(); }
+                    view-release-spot <=> root.view-release-spot;
+                }
             }
 
-            touch-tab := TouchTab {
-                visible: root.active-tab == 1;
-                focused-row: root.active-tab == 1 ? root.focused-row : -1;
-                long-press-ms <=> root.long-press-ms;
-                swipe-step-mm <=> root.swipe-step-mm;
-                probe-taps <=> root.probe-taps;
-                margin-taps <=> root.margin-taps;
-                row-width: root.row-width;
-                tap-assist <=> root.tap-assist;
-                tap-dash-mode <=> root.tap-dash-mode;
-                tap-to-interact <=> root.tap-to-interact;
-                tap-to-walk <=> root.tap-to-walk;
-                two-finger-cancel <=> root.two-finger-cancel;
-                quick-bar <=> root.quick-bar;
+            // Where the flat sheet is, when it is longer than the card.
+            property <length> overflow: sheet.content-height - sheet.height;
+            property <length> thumb-height: max(28px, sheet.height * sheet.height / max(sheet.content-height, 1px));
+            if root.single-page && self.overflow > 1px: Rectangle {
+                x: parent.width - self.width - 3px;
+                y: (sheet.height - parent.thumb-height) * min(max(-sheet.content-y / max(parent.overflow, 1px), 0), 1);
+                width: 3px;
+                height: parent.thumb-height;
+                border-radius: 1.5px;
+                background: #94a3b866;
             }
-
-            display-tab := DisplayTab {
-                visible: root.active-tab == 2;
-                focused-row: root.active-tab == 2 ? root.focused-row : -1;
-                extend-map <=> root.extend-map;
-                hud-corner <=> root.hud-corner;
-                hud-mode <=> root.hud-mode;
-                portrait-position <=> root.portrait-position;
-                row-width: root.row-width;
-                scale-mode <=> root.scale-mode;
-                texture-filter <=> root.texture-filter;
-                theme-mode <=> root.theme-mode;
-                ui-size <=> root.ui-size;
-                vsync-mode <=> root.vsync-mode;
-            }
-
-            audio-tab := AudioTab {
-                visible: root.active-tab == 3;
-                focused-row: root.active-tab == 3 ? root.focused-row : -1;
-                bgm-volume <=> root.bgm-volume;
-                master-volume <=> root.master-volume;
-                se-volume <=> root.se-volume;
-                soundfont-index <=> root.soundfont-index;
-                soundfont-names: root.soundfont-names;
-            }
-            system-tab := SystemTab {
-                visible: root.active-tab == 4;
-                focused-row: root.active-tab == 4 ? root.focused-row : -1;
-                app-version: root.app-version;
-                auto-check-updates <=> root.auto-check-updates;
-                change-folder-spot <=> root.change-folder-spot;
-                change-games-folder-clicked() => { root.change-games-folder-clicked(); }
-                check-spot <=> root.check-spot;
-                export-status <=> root.export-status;
-                export-spot <=> root.export-spot;
-                export-logs-clicked() => { root.export-logs-clicked(); }
-                check-updates-clicked() => { root.check-updates-clicked(); }
-                custom-games-folder: root.custom-games-folder;
-                default-folder-spot <=> root.default-folder-spot;
-                developer-options <=> root.developer-options;
-                diagnostic-spot <=> root.diagnostic-spot;
-                fast-forward <=> root.fast-forward;
-                fast-forward-latch <=> root.fast-forward-latch;
-                fast-forward-track <=> root.fast-forward-track;
-                games-folder: root.games-folder;
-                no-clip <=> root.no-clip;
-                open-diagnostic-panel-clicked() => { root.open-diagnostic-panel-clicked(); }
-                open-repository-clicked() => { root.open-repository-clicked(); }
-                repository-spot <=> root.repository-spot;
-                show-about: root.show-about;
-                show-collision <=> root.show-collision;
-                show-event-ids <=> root.show-event-ids;
-                show-links: root.show-links;
-                show-storage: root.show-storage;
-                show-updates: root.show-updates;
-                update-banner: root.update-banner;
-                update-status: root.update-status;
-                use-default-games-folder-clicked() => { root.use-default-games-folder-clicked(); }
-                view-release-clicked() => { root.view-release-clicked(); }
-                view-release-spot <=> root.view-release-spot;
-            }
-
         }
 
         // The line above the footer.
@@ -460,7 +546,7 @@ export component SettingsModal inherits Window {
         // The footer: "Reset Tab" at the left, the return button ("Close", "Return to Launcher" or
         // "Reset to Defaults") after it, and "Done" at the right.
         reset-button := ModalButton {
-            text: "Reset Tab";
+            text: root.single-page ? "Reset" : "Reset Tab";
             reset-icon: true;
             x: 12px;
             y: parent.height - root.footer + (root.footer - self.height) / 2;

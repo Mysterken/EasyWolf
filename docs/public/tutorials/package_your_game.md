@@ -158,6 +158,8 @@ Use the name of the file you downloaded in place of `wolf-desktop` (for example 
 | `--compress none\|lossless\|balanced\|lossy` | `none` (default) keeps every file as it is. `lossless` rewrites PNGs smaller without changing a pixel. `balanced` also remuxes the audio of the desktop builds losslessly, if `ffmpeg` is installed. `lossy` also reduces pictures to 256 colors, except map and tile sheets. |
 | `--arch x86_64\|x86\|arm64` | The processor of the Windows and Linux builds (default `x86_64`; `x86` is Windows only). macOS, Android and Web builds run everywhere. |
 | `--android-key PEM` | Sign the APK with this key instead of the creator key. |
+| `--config PATH` | Use this `easywolf.toml` distribution manifest (if omitted, `easywolf.toml` in the game folder is auto-discovered). You can also edit and save `easywolf.toml` directly from the Export sheet's **Distribution Profile** section. |
+| `--preset full\|commercial\|minimal\|kiosk` | Choose a built-in distribution preset (`commercial` hides dev tools and update checks; `minimal` collapses Settings into a single sheet; `kiosk` disables Settings, Quick Bar, and Dev HUD). |
 
 Every option, with its environment variable, is in the [CLI reference](../reference/cli_tools.md). The `--compress` profiles are explained in [Packaging & Compression](../guides/packaging_and_compression.md#automated-release-compression-profiles---compress).
 

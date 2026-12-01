@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 pub use wolf_host::DirFiles;
 use wolf_host::GameFiles;
+use wolf_host::pack_config::{PACK_CONFIG_FILE, PackConfig, SettingsPolicy, TargetPlatform};
 use wolf_parsers::ByteSource;
 
 /// Folders probed for a sideloaded game's `Data` folder, after the app's own
@@ -168,6 +169,21 @@ pub fn controls_dir(internal_files: &Path) -> PathBuf {
 /// beside [`saves_dir`], at `SavesBackup/<game slug>/`.
 pub fn saves_backup_dir(internal_files: &Path) -> PathBuf {
     internal_files.join("SavesBackup")
+}
+
+/// The policy of the game packed into the APK: its pack manifest (`assets/easywolf.toml`, beside
+/// `Data`), resolved for Android. With no manifest the game is unpackaged and nothing changes.
+pub fn bundled_policy(files: &dyn GameFiles) -> SettingsPolicy {
+    policy_from_manifest(files.read(PACK_CONFIG_FILE).as_deref())
+}
+
+/// The Android policy of the manifest `bytes` (`None`: there is none). Bytes that are not UTF-8
+/// are read as far as they make sense; what the parser cannot read is ignored.
+pub fn policy_from_manifest(bytes: Option<&[u8]>) -> SettingsPolicy {
+    bytes.map_or_else(
+        || SettingsPolicy::unpackaged(TargetPlatform::Android),
+        |bytes| PackConfig::parse(&String::from_utf8_lossy(bytes)).resolve(TargetPlatform::Android),
+    )
 }
 
 /// What the app starts with.
@@ -873,6 +889,48 @@ mod tests {
             Some(b"doc".to_vec())
         );
         assert_eq!(files.read("BGM/\u{4ed6}.ogg"), None);
+    }
+
+    #[test]
+    fn the_bundled_manifest_beside_data_sets_the_android_policy() {
+        let files = AssetFiles::open(FakeAssets(vec![
+            ("Data/BasicData/Game.dat", b"game"),
+            ("easywolf.toml", b"preset = \"kiosk\"\n"),
+        ]))
+        .expect("a game");
+        let policy = bundled_policy(&files);
+        assert_eq!(policy.platform(), TargetPlatform::Android);
+        assert_eq!(policy.preset(), wolf_host::pack_config::PackPreset::Kiosk);
+        assert!(!policy.settings_menu_enabled());
+        assert!(!policy.quick_bar_enabled());
+    }
+
+    #[test]
+    fn a_game_at_the_assets_root_reads_its_manifest_there_too() {
+        let files = AssetFiles::open(FakeAssets(vec![
+            ("MapData/Map001.mps", b"map"),
+            (
+                "easywolf.toml",
+                b"preset = \"full\"\n[platform.android.ui]\nsettings_menu = false\n",
+            ),
+        ]))
+        .expect("a game");
+        let policy = bundled_policy(&files);
+        assert!(!policy.settings_menu_enabled(), "the Android table applies");
+        assert!(policy.dev_hud_enabled(), "the rest stays full");
+    }
+
+    #[test]
+    fn an_apk_without_a_manifest_is_unpackaged() {
+        let files = AssetFiles::open(FakeAssets(vec![("Data/BasicData/Game.dat", b"game")]))
+            .expect("a game");
+        assert_eq!(
+            bundled_policy(&files),
+            SettingsPolicy::unpackaged(TargetPlatform::Android)
+        );
+        // Bytes that are not UTF-8 are no crash: what can be read is.
+        let policy = policy_from_manifest(Some(b"preset = \"minimal\"\n\xff\xfe = 1\n"));
+        assert_eq!(policy.preset(), wolf_host::pack_config::PackPreset::Minimal);
     }
 
     #[test]

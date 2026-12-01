@@ -7,8 +7,8 @@
 //! same formats, the same refusals and the same idea of where the game is inside it count here:
 //! [`find_data_root`] names the folder that holds the `Data` folder (or `Data.wolf`), however many
 //! wrapper folders surround it. What is unpacked is what a release is made of: the `Data` folder,
-//! the `.wolf` archives, `Game.exe`, `Game.ini`, the `.sf2` `SoundFonts` and the documents beside
-//! them. The folder is deleted when [`Unpacked`] is dropped, so it must be kept for as long as the
+//! the `.wolf` archives, `Game.exe`, `Game.ini`, `easywolf.toml`, the `.sf2` `SoundFonts` and the
+//! documents beside them. The folder is deleted when [`Unpacked`] is dropped, so it must be kept for as long as the
 //! packaging reads the game.
 
 use std::fs::{self, File};
@@ -20,13 +20,15 @@ use wolf_host::import::{GameSource, MAX_ENTRIES};
 use wolf_host::sideload::{
     ArchiveKind, RootKind, find_data_root, game_count, normalize_path, refusal_for_paths,
 };
+use wolf_packer::discovery::PACK_CONFIG_FILE;
 
 /// What an unpack is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     /// Everything a release holds: what packaging reads.
     Release,
-    /// Only what the Export sheet shows (`Game.exe`, `Game.ini` and `BasicData/Game.dat`); each
+    /// Only what the Export sheet shows (`Game.exe`, `Game.ini`, `easywolf.toml` and
+    /// `BasicData/Game.dat`); each
     /// `.wolf` archive is an empty placeholder, so that the folder is still a game's. Cheap even
     /// for a big archive.
     Preview,
@@ -109,6 +111,7 @@ fn has_extension(name: &str, wanted: &[&str]) -> bool {
 fn is_release_file(name: &str) -> bool {
     name.eq_ignore_ascii_case("Game.exe")
         || name.eq_ignore_ascii_case("Game.ini")
+        || name.eq_ignore_ascii_case(PACK_CONFIG_FILE)
         || has_extension(name, &["wolf", "sf2", "txt", "md", "html", "htm"])
 }
 
@@ -250,6 +253,7 @@ pub fn unpack(archive: &Path, scope: Scope) -> Result<Unpacked, String> {
                 let name = destination.rsplit('/').next().unwrap_or(&destination);
                 name.eq_ignore_ascii_case("Game.exe")
                     || name.eq_ignore_ascii_case("Game.ini")
+                    || destination.eq_ignore_ascii_case(PACK_CONFIG_FILE)
                     || destination.eq_ignore_ascii_case("Data/BasicData/Game.dat")
             }
         };

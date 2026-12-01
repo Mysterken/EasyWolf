@@ -9,12 +9,14 @@
 //! <Title>.app/Contents/   macOS
 //!   Info.plist  MacOS/Game  Resources/{icon.png, icon.icns, Game.ini, Data/ ..., *.wolf, docs}
 //! ```
+//!
+//! The creator's `easywolf.toml`, when there is one, goes beside `Game.ini`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::compress::{self, CompressProfile};
-use crate::discovery::{Game, ReleaseFile};
+use crate::discovery::{Game, PACK_CONFIG_FILE, ReleaseFile};
 use crate::error::{PackError, Result};
 use crate::icon;
 use crate::pe_rsrc;
@@ -55,7 +57,8 @@ fn copy_file(file: &ReleaseFile, destination: &Path) -> Result<()> {
 }
 
 /// Writes what is the game's into `destination`: `Game.ini` (the game's, else the default one),
-/// the `Data` folder without junk, the `.wolf` archives, SoundFont files and the documents.
+/// the `Data` folder without junk, the `.wolf` archives, SoundFont files, the documents and the
+/// creator's `easywolf.toml`, when there is one.
 fn copy_game_files(game: &Game, destination: &Path) -> Result<()> {
     let ini = destination.join("Game.ini");
     fs::write(&ini, game.game_ini_bytes()?).map_err(|source| PackError::io(&ini, source))?;
@@ -71,6 +74,10 @@ fn copy_game_files(game: &Game, destination: &Path) -> Result<()> {
     if let Some((path, bytes)) = game.version_record()? {
         let record = destination.join(path);
         fs::write(&record, bytes).map_err(|source| PackError::io(&record, source))?;
+    }
+    if let Some(bytes) = game.pack_config_bytes()? {
+        let manifest = destination.join(PACK_CONFIG_FILE);
+        fs::write(&manifest, bytes).map_err(|source| PackError::io(&manifest, source))?;
     }
     Ok(())
 }
@@ -744,6 +751,50 @@ mod tests {
                 fs::read_to_string(release.join(path)).unwrap_or_default(),
                 expected,
                 "{path}"
+            );
+        }
+    }
+
+    /// Every desktop release of `game`, and the folder its manifest belongs in.
+    fn manifest_folders(game: &Game, out: &Path) -> [PathBuf; 3] {
+        [
+            assemble_windows(game, &minimal_pe(false), &out.join("windows")).unwrap(),
+            assemble_linux(game, b"elf", &out.join("linux")).unwrap(),
+            assemble_macos(game, b"mach-o", &out.join("macos"))
+                .unwrap()
+                .join("Contents/Resources"),
+        ]
+    }
+
+    #[test]
+    fn every_desktop_release_carries_the_manifest_or_none() {
+        let (dir, mut found) = game(true);
+        for release in manifest_folders(&found, &dir.path().join("none")) {
+            assert!(
+                !release.join("easywolf.toml").exists(),
+                "{}",
+                release.display()
+            );
+        }
+
+        fs::write(found.root.join("easywolf.toml"), b"preset = \"minimal\"\n").unwrap();
+        found = Game::discover(&found.root).unwrap();
+        for release in manifest_folders(&found, &dir.path().join("own")) {
+            assert_eq!(
+                fs::read(release.join("easywolf.toml")).unwrap(),
+                b"preset = \"minimal\"\n",
+                "{}",
+                release.display()
+            );
+        }
+
+        found.pack_config_override = Some(b"preset = \"kiosk\"\n".to_vec());
+        for release in manifest_folders(&found, &dir.path().join("override")) {
+            assert_eq!(
+                fs::read(release.join("easywolf.toml")).unwrap(),
+                b"preset = \"kiosk\"\n",
+                "{}",
+                release.display()
             );
         }
     }

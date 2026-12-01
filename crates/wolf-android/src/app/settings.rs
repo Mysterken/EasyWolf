@@ -7,6 +7,21 @@ impl MobileApp {
         self.session.settings()
     }
 
+    /// Takes the policy of the packaged game's manifest ([`crate::files::bundled_policy`]): the
+    /// settings modal, the Quick Actions pill, the developer panel and the Back button follow it,
+    /// and its locks are written over the settings. Call it before [`Self::set_settings`], which
+    /// then reads the file between the manifest's defaults and its locks.
+    pub fn set_policy(&mut self, policy: SettingsPolicy) {
+        self.session.set_policy(policy);
+        self.apply_settings();
+        self.overlay_dirty = true;
+    }
+
+    /// Whether the policy has a settings modal: without one, Back is the game's cancel key.
+    pub(super) fn settings_menu_enabled(&self) -> bool {
+        self.session.policy().settings_menu_enabled()
+    }
+
     /// Puts the player's settings to work: the gamepad's size, side and look, then what the host
     /// owns (volumes, tap switches, no-clip). Cheap enough to run on every tick.
     pub(super) fn apply_settings(&mut self) {
@@ -172,7 +187,9 @@ impl MobileApp {
     /// Keeps the player's settings in `file`, and the SoundFont they choose in the folder
     /// `soundfonts_dir`. The settings are read now; a missing or corrupt file gives the defaults.
     pub fn set_settings(&mut self, file: std::path::PathBuf, soundfonts_dir: std::path::PathBuf) {
-        let store = SettingsStore::load(file, soundfonts_dir);
+        // A packaged game's manifest ([`Self::set_policy`]) puts its defaults under the file and
+        // its locks over it.
+        let store = SettingsStore::load_with_policy(file, soundfonts_dir, self.session.policy());
         self.session.adopt(store.settings().clone());
         let chosen = store.settings().shared_games_dir.clone();
         self.settings = Some(store);

@@ -1,7 +1,7 @@
 //
 // The Touch page of the settings.
 
-import { SliderTrack } from "../palette.slint";
+import { Shown, SliderTrack } from "../palette.slint";
 import { ChoiceRow, Divider, FocusFrame, MonoSwitch, Page, Row, Section, SliderTile } from "../widgets.slint";
 
 export component TouchTab inherits Page {
@@ -27,12 +27,13 @@ export component TouchTab inherits Page {
     // The Quick Actions edge pill (SET, FF, CTRL, SUB and the game's own keys).
     in-out property <bool> quick-bar;
 
-    out property <SliderTrack> long-press-track: { left: long-press-row.track-left, right: long-press-row.track-right, y: long-press-row.track-y, minimum: long-press-row.minimum, maximum: long-press-row.maximum };
-    out property <SliderTrack> swipe-step-track: { left: swipe-step-row.track-left, right: swipe-step-row.track-right, y: swipe-step-row.track-y, minimum: swipe-step-row.minimum, maximum: swipe-step-row.maximum };
+    // Set by the slider tiles themselves while they exist.
+    in-out property <SliderTrack> long-press-track;
+    in-out property <SliderTrack> swipe-step-track;
 
-    Section {
+    if Shown.tap-assist || Shown.tap-to-walk || Shown.tap-dash || Shown.tap-to-interact || Shown.probe-taps || Shown.margin-taps: Section {
         title: "TAP";
-        FocusFrame {
+        if Shown.tap-assist: FocusFrame {
             focused: root.focused-row == 0;
             revealed(y, h) => {
                 root.reveal(y, h);
@@ -44,8 +45,8 @@ export component TouchTab inherits Page {
                 }
             }
         }
-        Divider { }
-        FocusFrame {
+        if Shown.tap-to-walk && Shown.tap-assist: Divider { }
+        if Shown.tap-to-walk: FocusFrame {
             focused: root.focused-row == 1;
             revealed(y, h) => {
                 root.reveal(y, h);
@@ -57,8 +58,8 @@ export component TouchTab inherits Page {
                 }
             }
         }
-        Divider { }
-        FocusFrame {
+        if Shown.tap-dash && (Shown.tap-assist || Shown.tap-to-walk): Divider { }
+        if Shown.tap-dash: FocusFrame {
             focused: root.focused-row == 2;
             revealed(y, h) => {
                 root.reveal(y, h);
@@ -70,8 +71,8 @@ export component TouchTab inherits Page {
                 current-index <=> root.tap-dash-mode;
             }
         }
-        Divider { }
-        FocusFrame {
+        if Shown.tap-to-interact && (Shown.tap-assist || Shown.tap-to-walk || Shown.tap-dash): Divider { }
+        if Shown.tap-to-interact: FocusFrame {
             focused: root.focused-row == 3;
             revealed(y, h) => {
                 root.reveal(y, h);
@@ -83,8 +84,8 @@ export component TouchTab inherits Page {
                 }
             }
         }
-        Divider { }
-        FocusFrame {
+        if Shown.probe-taps && (Shown.tap-assist || Shown.tap-to-walk || Shown.tap-dash || Shown.tap-to-interact): Divider { }
+        if Shown.probe-taps: FocusFrame {
             focused: root.focused-row == 4;
             revealed(y, h) => {
                 root.reveal(y, h);
@@ -96,8 +97,8 @@ export component TouchTab inherits Page {
                 }
             }
         }
-        Divider { }
-        FocusFrame {
+        if Shown.margin-taps && (Shown.tap-assist || Shown.tap-to-walk || Shown.tap-dash || Shown.tap-to-interact || Shown.probe-taps): Divider { }
+        if Shown.margin-taps: FocusFrame {
             focused: root.focused-row == 5;
             revealed(y, h) => {
                 root.reveal(y, h);
@@ -110,14 +111,15 @@ export component TouchTab inherits Page {
             }
         }
     }
-    Section {
+    if Shown.long-press || Shown.swipe-step || Shown.two-finger-cancel: Section {
         title: "GESTURES";
-        FocusFrame {
+        if Shown.long-press: FocusFrame {
             focused: root.focused-row == 6;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
-            long-press-row := SliderTile {
+            SliderTile {
+                reported <=> root.long-press-track;
                 label: "Long Press";
                 min-label: "200ms";
                 max-label: "2000ms";
@@ -127,13 +129,14 @@ export component TouchTab inherits Page {
                 value <=> root.long-press-ms;
             }
         }
-        Divider { }
-        FocusFrame {
+        if Shown.swipe-step && Shown.long-press: Divider { }
+        if Shown.swipe-step: FocusFrame {
             focused: root.focused-row == 7;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
-            swipe-step-row := SliderTile {
+            SliderTile {
+                reported <=> root.swipe-step-track;
                 label: "Swipe Sensitivity";
                 min-label: "4mm";
                 max-label: "16mm";
@@ -143,8 +146,8 @@ export component TouchTab inherits Page {
                 value <=> root.swipe-step-mm;
             }
         }
-        Divider { }
-        FocusFrame {
+        if Shown.two-finger-cancel && (Shown.long-press || Shown.swipe-step): Divider { }
+        if Shown.two-finger-cancel: FocusFrame {
             focused: root.focused-row == 8;
             revealed(y, h) => {
                 root.reveal(y, h);
@@ -157,9 +160,9 @@ export component TouchTab inherits Page {
             }
         }
     }
-    Section {
+    if Shown.quick-bar: Section {
         title: "QUICK ACTIONS";
-        FocusFrame {
+        if Shown.quick-bar: FocusFrame {
             focused: root.focused-row == 9;
             revealed(y, h) => {
                 root.reveal(y, h);

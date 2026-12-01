@@ -71,6 +71,15 @@ pub(super) fn settings_nav(key: &Key, swapped: bool) -> Option<SettingsNav> {
     }
 }
 
+/// The key the game sees for the Back button when there is no settings modal for it to open
+/// (`settings_menu` off in the pack's manifest): `Escape`, the game's cancel key, so a packaged
+/// game without Settings is still backed out of its menus. `None` for any other key, or when the
+/// modal exists.
+pub(super) fn back_as_cancel(logical: &Key, settings_menu: bool) -> Option<Key> {
+    (!settings_menu && matches!(logical, Key::Named(NamedKey::BrowserBack)))
+        .then_some(Key::Named(NamedKey::Escape))
+}
+
 /// A touch that is the left stick of a controller, as the position the stick is at: winit hands
 /// the stick over as a touch whose position is the stick's axes, each from -1 to 1 (y is positive
 /// downward), and which never lands, so it is a move of a finger the screen has not seen land, or a
@@ -719,7 +728,9 @@ impl MobileApp {
     /// A key press or release. The Back button opens the settings while the
     /// game runs, and cancels the input box while it is open; an input box
     /// that cannot be cancelled is submitted instead, as Back is how the soft
-    /// keyboard is dismissed and the player must not be stuck behind it.
+    /// keyboard is dismissed and the player must not be stuck behind it. A
+    /// packaged game whose manifest has no settings modal takes Back as its
+    /// cancel key instead (`back_as_cancel`).
     pub fn on_key(&mut self, logical: &Key, text: Option<&str>, state: ElementState, repeat: bool) {
         let back = matches!(logical, Key::Named(NamedKey::BrowserBack));
         if matches!(self.mode, Mode::Launcher(_)) {
@@ -743,7 +754,9 @@ impl MobileApp {
             return;
         }
         if !typing || !state.is_pressed() {
-            self.hardware_keys.key(logical, state);
+            let routed = back_as_cancel(logical, self.settings_menu_enabled());
+            self.hardware_keys
+                .key(routed.as_ref().unwrap_or(logical), state);
         }
         if typing {
             if state.is_pressed() {
@@ -775,11 +788,12 @@ impl MobileApp {
     }
 
     /// Back pressed in the game: on the game's title menu it leaves the game for the library;
-    /// in any other game it opens the game's settings, where Back again closes them.
+    /// in any other game it opens the game's settings, where Back again closes them. A policy
+    /// with no settings modal leaves the press to the game, as its cancel key.
     fn game_back(&mut self) {
         if self.library.is_some() && self.title.at_title() {
             self.show_library();
-        } else {
+        } else if self.settings_menu_enabled() {
             self.open_game_drawer();
         }
     }
@@ -809,6 +823,11 @@ impl MobileApp {
             Key::Named(NamedKey::Tab) if open => HudKey::TabNext,
             _ => return false,
         };
+        // A pack with no Developer HUD has no key to open the panel: the press is the game's.
+        let opens = matches!(key, HudKey::Engine | HudKey::Pictures | HudKey::Variables);
+        if opens && !open && !self.session.hud_allowed() {
+            return false;
+        }
         // Holding an arrow pages or scrolls on; the other keys act once per press.
         let paging = matches!(
             key,

@@ -1,0 +1,265 @@
+// crates/wolf-desktop/src/export_profile.rs
+//! The distribution profile of the shelf's Export sheet: what its switches ([`ExportProfile`])
+//! come to in the builds' `easywolf.toml` ([`PackConfig`]), and back.
+//!
+//! The sheet edits the base `[ui]` switches, `[platform.desktop.window]` and the base
+//! `visible_settings` / `hidden_settings` lists; everything else of the manifest it started from
+//! (`[defaults]`, `[locked]`, the platform tables, the other `[ui]` switches) is kept as it was. A
+//! switch left as the preset has it writes nothing, so an untouched profile of a preset is the
+//! manifest `--pack --preset <name>` makes.
+
+use std::path::{Path, PathBuf};
+
+use wolf_host::pack_config::{PACK_CONFIG_FILE, PackConfig, PackPreset, TargetPlatform};
+use wolf_host_ui::{ExportProfile, ShownSettings};
+
+use crate::options::PackCommand;
+
+/// "Sound Volumes".
+const SOUND_VOLUMES: &[&str] = &["master_volume", "bgm_volume", "se_volume"];
+/// "On-Screen Controls".
+const ON_SCREEN_CONTROLS: &[&str] = &[
+    "pad_layout",
+    "dpad_style",
+    "pad_opacity",
+    "pad_scale",
+    "left_handed",
+    "haptics",
+    "tap_to_walk",
+    "tap_to_interact",
+];
+/// "Display Scaling & Filter".
+const DISPLAY: &[&str] = &["scale_mode", "filter_mode", "vsync_mode"];
+/// "Keybindings".
+const KEYBINDINGS: &[&str] = &[
+    "key_confirm",
+    "key_cancel",
+    "key_sub",
+    "pad_confirm_cancel_swap",
+];
+
+/// The groups of [`ShownSettings`], in its order.
+const GROUPS: [&[&str]; 4] = [SOUND_VOLUMES, ON_SCREEN_CONTROLS, DISPLAY, KEYBINDINGS];
+
+fn group_flags(shown: ShownSettings) -> [bool; 4] {
+    [shown.volumes, shown.controls, shown.display, shown.keys]
+}
+
+fn is_grouped(key: &str) -> bool {
+    GROUPS.iter().any(|group| group.contains(&key))
+}
+
+/// The keys of the groups that are (`on`) or are not shown, in the groups' order.
+fn group_keys(shown: ShownSettings, on: bool) -> impl Iterator<Item = String> {
+    GROUPS
+        .into_iter()
+        .zip(group_flags(shown))
+        .filter(move |&(_, flag)| flag == on)
+        .flat_map(|(group, _)| group.iter().map(|&key| key.to_owned()))
+}
+
+/// The groups a player of `config` sees on some platform, its Settings menu taken as on (the
+/// sheet hides the groups when the menu is off, but keeps them).
+fn shown_of(config: &PackConfig) -> ShownSettings {
+    let mut with_menu = config.clone();
+    with_menu.base.ui.settings_menu = Some(true);
+    for platform in TargetPlatform::ALL {
+        with_menu.layer_mut(platform).ui.settings_menu = None;
+    }
+    let policies = TargetPlatform::ALL.map(|platform| with_menu.resolve(platform));
+    let [volumes, controls, display, keys] = GROUPS.map(|group| {
+        group
+            .iter()
+            .any(|key| policies.iter().any(|policy| policy.is_setting_visible(key)))
+    });
+    ShownSettings {
+        volumes,
+        controls,
+        display,
+        keys,
+    }
+}
+
+/// The switches `preset` has: the Settings menu, the quick bar (as a touch screen has it: the
+/// desktop drops it under `commercial` and `minimal` by itself) and the developer HUD.
+fn preset_switches(preset: PackPreset) -> [bool; 3] {
+    let config = PackConfig::from_preset(preset);
+    let desktop = config.resolve(TargetPlatform::Desktop);
+    let touch = config.resolve(TargetPlatform::Android);
+    [
+        desktop.settings_menu_enabled(),
+        touch.quick_bar_enabled(),
+        desktop.dev_hud_enabled(),
+    ]
+}
+
+/// What a switch of `[ui]` that says `current` becomes for the sheet to show `wanted`, when the
+/// preset has `preset`: kept when it already comes to `wanted`, else said only if the preset does
+/// not say it.
+fn switch(current: Option<bool>, preset: bool, wanted: bool) -> Option<bool> {
+    if current.unwrap_or(preset) == wanted {
+        current
+    } else {
+        (wanted != preset).then_some(wanted)
+    }
+}
+
+/// What the sheet shows for the manifest `config`.
+pub fn profile_of(config: &PackConfig) -> ExportProfile {
+    let [settings_menu, quick_bar, dev_hud] = preset_switches(config.preset);
+    let ui = &config.base.ui;
+    ExportProfile {
+        preset: config.preset,
+        settings_menu: ui.settings_menu.unwrap_or(settings_menu),
+        quick_bar: ui.quick_bar.unwrap_or(quick_bar),
+        dev_hud: ui.dev_hud.unwrap_or(dev_hud),
+        fullscreen: config.window.fullscreen,
+        window_scale: config.window.window_scale,
+        resizable: config.window.resizable,
+        shown: shown_of(config),
+    }
+}
+
+/// `profile` with `preset` picked: the switches and the groups that preset has; the desktop
+/// window, which no preset decides, stays.
+pub fn with_preset(profile: ExportProfile, preset: PackPreset) -> ExportProfile {
+    let pure = profile_of(&PackConfig::from_preset(preset));
+    ExportProfile {
+        fullscreen: profile.fullscreen,
+        window_scale: profile.window_scale,
+        resizable: profile.resizable,
+        ..pure
+    }
+}
+
+/// The manifest `base` with what `profile` shows written over it.
+pub fn config_of(base: &PackConfig, profile: &ExportProfile) -> PackConfig {
+    let mut config = base.clone();
+    config.preset = profile.preset;
+    let [settings_menu, quick_bar, dev_hud] = preset_switches(profile.preset);
+    let ui = &mut config.base.ui;
+    ui.settings_menu = switch(ui.settings_menu, settings_menu, profile.settings_menu);
+    ui.quick_bar = switch(ui.quick_bar, quick_bar, profile.quick_bar);
+    ui.dev_hud = switch(ui.dev_hud, dev_hud, profile.dev_hud);
+    config.window.fullscreen = profile.fullscreen;
+    config.window.window_scale = profile.window_scale;
+    config.window.resizable = profile.resizable;
+    let untouched = profile.preset == base.preset && profile.shown == shown_of(base);
+    if !untouched {
+        write_lists(&mut config, base, profile);
+    }
+    config
+}
+
+/// Writes the lists of what the player sees: none when the groups are the preset's own; else
+/// the groups switched off hidden under `full` (which shows every other setting), or the groups
+/// switched on as the only ones under the other presets. A setting of no group that `base` lists
+/// stays listed.
+fn write_lists(config: &mut PackConfig, base: &PackConfig, profile: &ExportProfile) {
+    let ui = &mut config.base.ui;
+    ui.visible_settings = None;
+    ui.hidden_settings = None;
+    if profile.shown == shown_of(&PackConfig::from_preset(profile.preset)) {
+        return;
+    }
+    let kept = |list: &Option<Vec<String>>| -> Vec<String> {
+        list.iter()
+            .flatten()
+            .filter(|key| !is_grouped(key))
+            .cloned()
+            .collect()
+    };
+    if profile.preset == PackPreset::Full {
+        let mut hidden = kept(&base.base.ui.hidden_settings);
+        hidden.extend(group_keys(profile.shown, false));
+        ui.hidden_settings = Some(hidden);
+    } else {
+        let mut visible = kept(&base.base.ui.visible_settings);
+        visible.extend(group_keys(profile.shown, true));
+        ui.visible_settings = Some(visible);
+    }
+}
+
+/// The distribution profile of the game the Export sheet is open for: the manifest it started
+/// from and where "Save easywolf.toml" writes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProfileSheet {
+    /// The game's own manifest (or `--config`'s), with `--preset` over it; `None` when there was
+    /// neither: the builds then get none unless the sheet is changed.
+    base: Option<PackConfig>,
+    /// The game's folder; `None` for an archive.
+    dir: Option<PathBuf>,
+}
+
+impl ProfileSheet {
+    /// The profile of a game whose `easywolf.toml` says `game_manifest` (`None`: it has none) and
+    /// is kept in `dir`, under the flags of `--pack`. Also the line the sheet shows of where the
+    /// profile came from, and whether that is a failure.
+    pub fn open(
+        game_manifest: Option<&str>,
+        dir: Option<PathBuf>,
+        command: &PackCommand,
+    ) -> (Self, String, bool) {
+        let (text, mut status, failed) = match &command.config {
+            Some(path) => match std::fs::read_to_string(path) {
+                Ok(text) => (Some(text), format!("From {}.", path.display()), false),
+                Err(error) => (None, format!("{}: {error}", path.display()), true),
+            },
+            None => match game_manifest {
+                Some(text) => (
+                    Some(text.to_owned()),
+                    format!("From the game's {PACK_CONFIG_FILE}."),
+                    false,
+                ),
+                None => (None, format!("No {PACK_CONFIG_FILE} yet."), false),
+            },
+        };
+        let mut base = text.map(|text| PackConfig::parse(&text));
+        if let Some(preset) = command.preset {
+            base.get_or_insert_default().preset = preset;
+            if !failed {
+                status = format!("{status} Preset {}.", preset.name());
+            }
+        }
+        (Self { base, dir }, status, failed)
+    }
+
+    fn base(&self) -> PackConfig {
+        self.base.clone().unwrap_or_default()
+    }
+
+    /// What the sheet shows when it opens.
+    pub fn profile(&self) -> ExportProfile {
+        profile_of(&self.base())
+    }
+
+    /// The manifest the builds get for `profile`: `None` when the game had none and the profile
+    /// is still the `full` one of a game without (the builds then are what they always were).
+    pub fn manifest(&self, profile: &ExportProfile) -> Option<PackConfig> {
+        let config = config_of(&self.base(), profile);
+        (self.base.is_some() || config != PackConfig::default()).then_some(config)
+    }
+
+    /// "Save easywolf.toml": writes the manifest of `profile` into the game's folder, which the
+    /// sheet then starts from. Where it went, or why it could not.
+    pub fn save(&mut self, profile: &ExportProfile) -> Result<PathBuf, String> {
+        let Some(dir) = &self.dir else {
+            return Err(format!(
+                "An archive keeps no {PACK_CONFIG_FILE}: unpack the game into a folder first."
+            ));
+        };
+        let config = config_of(&self.base(), profile);
+        let path = dir.join(PACK_CONFIG_FILE);
+        write(&path, &config.to_toml())?;
+        self.base = Some(config);
+        Ok(path)
+    }
+}
+
+fn write(path: &Path, text: &str) -> Result<(), String> {
+    std::fs::write(path, text).map_err(|error| format!("Cannot save {}: {error}", path.display()))
+}
+
+#[cfg(test)]
+#[path = "export_profile_tests.rs"]
+mod tests;

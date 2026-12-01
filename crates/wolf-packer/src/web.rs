@@ -7,7 +7,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use crate::compress::{self, CompressProfile};
-use crate::discovery::{Game, IconKind};
+use crate::discovery::{Game, IconKind, PACK_CONFIG_FILE};
 use crate::error::{PackError, Result};
 use crate::icon;
 use crate::zip::{EntryOptions, ZipArchive, ZipWriter};
@@ -112,8 +112,8 @@ pub fn patch_manifest_json(json: &str, title: &str) -> Result<String> {
     Ok(text)
 }
 
-/// Writes the game archive: `Data/...` and the game's `.wolf` archives and `Game.ini` at the
-/// root, every entry stored (so Range requests read single entries) with UTF-8 names.
+/// Writes the game archive: `Data/...` and the game's `.wolf` archives, `Game.ini` and the
+/// creator's `easywolf.toml` (when there is one) at the root, every entry stored (so Range requests read single entries) with UTF-8 names.
 ///
 /// # Errors
 /// I/O errors, and [`PackError::Unsupported`] for more than 65 534 files or 4 GiB.
@@ -133,6 +133,9 @@ pub fn write_game_zip_with_compress<W: Write>(
 ) -> Result<W> {
     let mut writer = ZipWriter::new(out);
     writer.add("Game.ini", &game.game_ini_bytes()?, EntryOptions::stored(1))?;
+    if let Some(bytes) = game.pack_config_bytes()? {
+        writer.add(PACK_CONFIG_FILE, &bytes, EntryOptions::stored(1))?;
+    }
     let mut files = game.data_files()?;
     files.extend(game.archive_files());
     files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -519,5 +522,30 @@ mod tests {
             let entry = zip.find(path).unwrap_or_else(|| panic!("no {path}"));
             assert_eq!(zip.read(entry).unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn the_game_zip_carries_the_manifest_at_its_root_or_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("g");
+        make_game(&root, false);
+        let manifest = |game: &Game, out: &str| {
+            let site = assemble_web(game, &template(), &dir.path().join(out)).unwrap();
+            let bytes = fs::read(site.join(GAME_ZIP)).unwrap();
+            let zip = ZipArchive::parse(&bytes).unwrap();
+            let entry = zip.find("easywolf.toml")?;
+            assert_eq!(entry.method, 0, "stored for Range reads");
+            Some(zip.read(entry).unwrap())
+        };
+        let mut game = Game::discover(&root).unwrap();
+        assert_eq!(manifest(&game, "none"), None);
+        game.pack_config_override = Some(b"preset = \"kiosk\"\n".to_vec());
+        assert_eq!(
+            manifest(&game, "override"),
+            Some(b"preset = \"kiosk\"\n".to_vec())
+        );
+        fs::write(root.join("easywolf.toml"), b"preset = \"full\"\n").unwrap();
+        let own = Game::discover(&root).unwrap();
+        assert_eq!(manifest(&own, "own"), Some(b"preset = \"full\"\n".to_vec()));
     }
 }

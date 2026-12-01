@@ -83,6 +83,8 @@ wolf-desktop --pack game/ --targets all --template-dir ./easywolf-release
 | `--template-dir DIR` | `EASYWOLF_TEMPLATE_DIR` | none: templates come from the release. The folder holds the release files by name; a `SHA256SUMS.txt` beside them is checked |
 | `--release-tag TAG` | `EASYWOLF_RELEASE_TAG` | the newest GitHub release (offline: the newest cached one) |
 | `--android-key PEM` | `EASYWOLF_ANDROID_KEY` | the automatic creator key in `<data home>/easywolf/creator-signing.pem` |
+| `--config PATH` | `EASYWOLF_PACK_CONFIG` | auto-discovers `easywolf.toml` in the game folder if present. Supplies a custom commercial distribution manifest (`easywolf.toml`) controlling presets, locked/default settings, visible UI items, Quick Bar, Dev HUD, and desktop startup window options |
+| `--preset full\|commercial\|minimal\|kiosk` | `EASYWOLF_PACK_PRESET` | none (keeps the manifest's `preset`, or unpackaged `full` when no manifest exists). Overrides the distribution preset bundled into `easywolf.toml` |
 
 Templates are the released `easywolf-windows-x86_64.exe`, `easywolf-windows-x86.exe`, `easywolf-windows-arm64.exe`, `easywolf-linux-x86_64`, `easywolf-linux-arm64`, `easywolf-macos-universal.zip`, `easywolf-android.apk` and `easywolf-web.zip` (the ones `--arch` and `--targets` ask for). They are cached in `$XDG_CACHE_HOME/easywolf/templates/<tag>/` (`~/.cache/...`), `%LOCALAPPDATA%\easywolf\templates\<tag>\` or `~/Library/Caches/easywolf/templates/<tag>/`; nothing is cached before its SHA-256 matches the release's `SHA256SUMS.txt`, and a cached file is used offline as long as it still matches. A release Windows build is a GUI program, but with `--pack` on the command line it attaches to the console of the CMD or PowerShell that started it, so what `--pack` prints appears there (a game started from the Explorer still opens no console). Downloads use rustls with the operating system's trust roots.
 
@@ -98,7 +100,8 @@ On the **Console Shelf**, a game's action sheet has **Export / Package...**, and
 | [`app`](src/app/mod.rs) ([`input`](src/app/input.rs), [`redraw`](src/app/redraw.rs)), [`engine.rs`](src/engine.rs) | Main event loop, window lifecycle, input handlers, frame pacing |
 | [`wgpu_presenter.rs`](src/wgpu_presenter.rs), [`overlay_pass.rs`](src/overlay_pass.rs) | Hardware texture uploading, shader presentation, overlay pass |
 | [`shelf.rs`](src/shelf.rs) | Interactive console game library shelf, settings UI and the Export sheet |
-| [`pack.rs`](src/pack.rs), [`templates.rs`](src/templates.rs) | `--pack`: platform targets, compression profiles, the packaging run and its worker thread; the release template cache (per `--arch`), HTTPS download and SHA-256 check |
+| [`pack.rs`](src/pack.rs), [`templates.rs`](src/templates.rs) | `--pack`: platform targets, compression profiles, distribution manifest (`easywolf.toml`) validation/injection, the packaging run and its worker thread; the release template cache (per `--arch`), HTTPS download and SHA-256 check |
+| [`manifest.rs`](src/manifest.rs) | Runtime `easywolf.toml` discovery, per-game `settings.ini` isolation, and `[platform.desktop.window]` startup options |
 | [`unpack.rs`](src/unpack.rs) | Unpacks a `.zip`, `.7z` or `.rar` game into a temporary folder for `--pack` and the Export sheet |
 | [`input_map.rs`](src/input_map.rs), [`pointer_map.rs`](src/pointer_map.rs) | Keyboard, mouse, and gamepad event translation |
 | [`audio.rs`](src/audio.rs), [`cpal_out.rs`](src/cpal_out.rs), [`midi.rs`](src/midi.rs) | Audio device management, SoundFont loading, and mixing |

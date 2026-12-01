@@ -191,6 +191,8 @@ impl SlintLauncher {
             LauncherSpot::ExportRun => ui.get_export_run_spot(),
             LauncherSpot::ExportCancel => ui.get_export_cancel_spot(),
             LauncherSpot::ExportFolder => ui.get_export_folder_spot(),
+            LauncherSpot::ExportProfile => ui.get_export_profile_spot(),
+            LauncherSpot::ExportSaveProfile => ui.get_export_save_profile_spot(),
             LauncherSpot::DropPlay => ui.get_drop_play_spot(),
             LauncherSpot::DropPackage => ui.get_drop_package_spot(),
             LauncherSpot::SaveDetails => ui.get_save_details_spot(),

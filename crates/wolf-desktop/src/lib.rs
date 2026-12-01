@@ -59,12 +59,14 @@ mod audio;
 mod cpal_out;
 mod diagnostics;
 mod engine;
+mod export_profile;
 mod gamepad;
 mod icon;
 mod input_map;
 mod keys_file;
 mod launch;
 mod logger;
+mod manifest;
 mod midi;
 mod options;
 mod overlay_pass;
@@ -318,19 +320,20 @@ pub fn run(
     if command.boot.test_play {
         println!("  Test play:   Test_Of_Main");
     }
-    if command.boot.opens_debug_window() {
-        host.hud_key(wolf_render::HudKey::Engine);
-    }
+    let profile = game_profile(
+        argument.as_deref(),
+        archive.is_some(),
+        data_dir.as_deref(),
+        &title,
+    );
     attach_saves_and_fonts(&mut host, archive.as_ref(), data_dir.as_deref());
     configure_play(&mut host);
-    let store =
-        wolf_host::preferences::SettingsStore::new(wolf_host::preferences::default_settings_path());
-    println!("  Settings:    {}", store.path().display());
-    let mut session = wolf_host_ui::SettingsSession::new(store.load());
-    // A keyboard is behind the window: the header of the modal hints at its Back key.
-    session.set_show_key_hints(true);
-    // The overlay's text is drawn in the OS's own UI face, the 8 x 8 font where there is none.
-    session.set_font(wolf_host::FontLibrary::system_ui_font());
+    let (store, mut session) = settings_of(&profile);
+    // `Use_Debug_Window` in test play: the debug window opens at once, unless the pack has no
+    // Developer HUD.
+    if command.boot.opens_debug_window() && session.hud_allowed() {
+        host.hud_key(wolf_render::HudKey::Engine);
+    }
     let audio = desktop_audio(data_dir, audio_files);
     let audio_probe = audio.probe();
     host.set_audio(session.wrap_audio(Box::new(audio)));
@@ -345,7 +348,7 @@ pub fn run(
         title,
         icon,
         fps,
-        default_window_scale(resolution.0, resolution.1),
+        manifest::startup_scale(profile.policy.window(), resolution.0, resolution.1),
         PacingSetup {
             options: command.pacing,
             timer_note,
@@ -362,37 +365,70 @@ pub fn run(
     Ok(())
 }
 
+/// The player's settings of the game of `profile`: the file they are kept in and the session that
+/// edits them under the manifest's policy, set up for a desktop. Says where both come from.
+fn settings_of(
+    profile: &manifest::GameProfile,
+) -> (
+    wolf_host::preferences::SettingsStore,
+    wolf_host_ui::SettingsSession,
+) {
+    let store = wolf_host::preferences::SettingsStore::new(profile.settings_path.clone());
+    if let Some(manifest) = &profile.manifest {
+        println!(
+            "  Manifest:    {} ({})",
+            manifest.display(),
+            profile.policy.preset().name()
+        );
+    }
+    println!("  Settings:    {}", store.path().display());
+    let mut session =
+        wolf_host_ui::SettingsSession::with_policy(profile.load_settings(), profile.policy.clone());
+    // A keyboard is behind the window: the header of the modal hints at its Back key.
+    session.set_show_key_hints(true);
+    // The overlay's text is drawn in the OS's own UI face, the 8 x 8 font where there is none.
+    session.set_font(wolf_host::FontLibrary::system_ui_font());
+    (store, session)
+}
+
+/// The pack manifest of the game being launched and what it decides ([`manifest::GameProfile`]):
+/// it is looked for in the game's folder (`argument`, unless it is an archive), beside the data
+/// directory and beside the executable.
+fn game_profile(
+    argument: Option<&std::path::Path>,
+    from_archive: bool,
+    data_dir: Option<&std::path::Path>,
+    title: &str,
+) -> manifest::GameProfile {
+    let game_root = argument
+        .filter(|_| !from_archive)
+        .and_then(keys_file::game_dir_of);
+    let exe = std::env::current_exe().ok();
+    let places = manifest::Places {
+        game_root: game_root.as_deref(),
+        data_dir,
+        exe_dir: exe.as_deref().and_then(std::path::Path::parent),
+    };
+    manifest::GameProfile::discover(
+        &places,
+        title,
+        wolf_host::preferences::default_settings_path(),
+    )
+}
+
 /// `--pack GAME --targets ...` builds at once and ends (`None`); `--pack` without them opens
 /// the shelf on its Export sheet (the command is returned for it).
 fn run_pack_cli(
     pack: Option<options::PackCommand>,
 ) -> Result<Option<Option<options::PackCommand>>, Box<dyn std::error::Error>> {
-    match pack {
-        Some(options::PackCommand {
-            game: Some(game),
-            targets: Some(targets),
-            out,
-            compress,
-            arch,
-            template_dir,
-            release_tag,
-            android_key,
-        }) => {
-            let request = pack_request(
-                game,
-                targets,
-                out,
-                compress,
-                arch,
-                template_dir,
-                release_tag,
-                android_key,
-            )?;
-            pack::run_cli(&request, template_cache())?;
-            Ok(None)
-        }
-        other => Ok(Some(other)),
+    if let Some(command) = &pack
+        && let (Some(game), Some(targets)) = (&command.game, &command.targets)
+    {
+        let request = pack_request(game.clone(), targets.clone(), command)?;
+        pack::run_cli(&request, template_cache())?;
+        return Ok(None);
     }
+    Ok(Some(pack))
 }
 
 /// The game to boot (its path, `None` for the one to be found) and the event loop of the
@@ -566,36 +602,37 @@ fn template_cache() -> Option<PathBuf> {
 }
 
 /// The request `--pack GAME --targets ...` makes: the game must be a folder, or a `.zip`, `.7z` or
-/// `.rar` archive, with a game in it.
-#[allow(clippy::too_many_arguments)]
+/// `.rar` archive, with a game in it. The other flags come from `command`.
 fn pack_request(
     game: PathBuf,
     targets: Vec<pack::Target>,
-    out: Option<PathBuf>,
-    compress: pack::Compress,
-    arch: pack::Arch,
-    template_dir: Option<PathBuf>,
-    release_tag: Option<String>,
-    android_key: Option<PathBuf>,
+    command: &options::PackCommand,
 ) -> Result<pack::PackRequest, String> {
     let info = pack::inspect(&game)?;
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from);
     Ok(pack::PackRequest {
-        out: out
+        out: command
+            .out
+            .clone()
             .unwrap_or_else(|| pack::default_out_dir(&info.root, &info.safe_name, home.as_deref())),
         game,
         title: None,
         targets,
-        compress,
-        arch,
-        source: match template_dir {
-            Some(dir) => templates::Source::Dir(dir),
-            None => templates::Source::Release { tag: release_tag },
+        compress: command.compress,
+        arch: command.arch,
+        source: match &command.template_dir {
+            Some(dir) => templates::Source::Dir(dir.clone()),
+            None => templates::Source::Release {
+                tag: command.release_tag.clone(),
+            },
         },
-        android_key,
+        android_key: command.android_key.clone(),
         creator_key: pack::creator_key_path(launch::data_home().as_deref()),
+        config: command.config.clone(),
+        preset: command.preset,
+        manifest: None,
     })
 }
 

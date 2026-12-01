@@ -115,6 +115,21 @@ export component LauncherWindow inherits Window {
     in-out property <string> export-key: "";
     in property <string> export-status: "";
     in property <int> export-state: 0;
+    // The distribution profile of the export sheet: the `easywolf.toml` the builds get.
+    in-out property <bool> export-profile-open: false;
+    in-out property <int> export-preset: 0;
+    in-out property <bool> export-settings-menu: true;
+    in-out property <bool> export-quick-bar: true;
+    in-out property <bool> export-dev-hud: true;
+    in-out property <bool> export-fullscreen: false;
+    in-out property <int> export-window-scale: 0;
+    in-out property <bool> export-resizable: true;
+    in-out property <bool> export-show-volumes: true;
+    in-out property <bool> export-show-controls: true;
+    in-out property <bool> export-show-display: true;
+    in-out property <bool> export-show-keys: true;
+    in property <string> export-profile-status: "";
+    in property <bool> export-profile-failed: false;
     // The offer after a game was dropped onto the window: play it or package it.
     in-out property <bool> drop-open: false;
     in-out property <int> drop-game: -1;
@@ -192,6 +207,8 @@ export component LauncherWindow inherits Window {
     callback open-package(int);
     callback run-export(int);
     callback open-export-folder();
+    callback export-preset-picked(int);
+    callback save-export-profile();
 
     // ----- layout -----
     property <bool> wide: root.width >= 600px;
@@ -251,6 +268,8 @@ export component LauncherWindow inherits Window {
     out property <Spot> export-run-spot <=> export-sheet.run-spot;
     out property <Spot> export-cancel-spot <=> export-sheet.cancel-spot;
     out property <Spot> export-folder-spot <=> export-sheet.folder-spot;
+    out property <Spot> export-profile-spot <=> export-sheet.profile-spot;
+    out property <Spot> export-save-profile-spot <=> export-sheet.save-profile-spot;
     out property <Spot> drop-play-spot <=> drop-offer-sheet.drop-play-spot;
     out property <Spot> drop-package-spot <=> drop-offer-sheet.drop-package-spot;
     out property <bool> patch-list-fills <=> action-sheet.patch-list-fills;
@@ -1062,6 +1081,22 @@ export component LauncherWindow inherits Window {
         export-state: root.export-state;
         run-export(a0) => { root.run-export(a0); }
         open-export-folder() => { root.open-export-folder(); }
+        export-profile-open <=> root.export-profile-open;
+        export-preset <=> root.export-preset;
+        export-settings-menu <=> root.export-settings-menu;
+        export-quick-bar <=> root.export-quick-bar;
+        export-dev-hud <=> root.export-dev-hud;
+        export-fullscreen <=> root.export-fullscreen;
+        export-window-scale <=> root.export-window-scale;
+        export-resizable <=> root.export-resizable;
+        export-show-volumes <=> root.export-show-volumes;
+        export-show-controls <=> root.export-show-controls;
+        export-show-display <=> root.export-show-display;
+        export-show-keys <=> root.export-show-keys;
+        export-profile-status: root.export-profile-status;
+        export-profile-failed: root.export-profile-failed;
+        export-preset-picked(a0) => { root.export-preset-picked(a0); }
+        save-export-profile() => { root.save-export-profile(); }
     }
 
     // A dropped game: play it, or package it.

@@ -1,7 +1,7 @@
 //
 // The Audio page of the settings.
 
-import { SliderTrack } from "../palette.slint";
+import { Shown, SliderTrack } from "../palette.slint";
 import { Divider, FocusFrame, Page, Row, Section, SliderTile, Stepper } from "../widgets.slint";
 
 export component AudioTab inherits Page {
@@ -14,20 +14,20 @@ export component AudioTab inherits Page {
     in-out property <int> soundfont-index;
     in property <[string]> soundfont-names;
 
-    out property <SliderTrack> master-volume-track: { left: master-row.track-left, right: master-row.track-right, y: master-row.track-y, minimum: master-row.minimum, maximum: master-row.maximum };
+    // Set by the slider tiles themselves while they exist.
+    in-out property <SliderTrack> master-volume-track;
+    in-out property <SliderTrack> bgm-volume-track;
+    in-out property <SliderTrack> se-volume-track;
 
-    out property <SliderTrack> bgm-volume-track: { left: bgm-row.track-left, right: bgm-row.track-right, y: bgm-row.track-y, minimum: bgm-row.minimum, maximum: bgm-row.maximum };
-
-    out property <SliderTrack> se-volume-track: { left: se-row.track-left, right: se-row.track-right, y: se-row.track-y, minimum: se-row.minimum, maximum: se-row.maximum };
-
-    Section {
+    if Shown.master-volume || Shown.bgm-volume || Shown.se-volume: Section {
         title: "VOLUME";
-        FocusFrame {
+        if Shown.master-volume: FocusFrame {
             focused: root.focused-row == 0;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
-            master-row := SliderTile {
+            SliderTile {
+                reported <=> root.master-volume-track;
                 label: "Master Volume";
                 min-label: "0%";
                 max-label: "100%";
@@ -37,13 +37,14 @@ export component AudioTab inherits Page {
                 value <=> root.master-volume;
             }
         }
-        Divider { }
-        FocusFrame {
+        if Shown.bgm-volume && Shown.master-volume: Divider { }
+        if Shown.bgm-volume: FocusFrame {
             focused: root.focused-row == 1;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
-            bgm-row := SliderTile {
+            SliderTile {
+                reported <=> root.bgm-volume-track;
                 label: "BGM Volume";
                 min-label: "0%";
                 max-label: "100%";
@@ -53,13 +54,14 @@ export component AudioTab inherits Page {
                 value <=> root.bgm-volume;
             }
         }
-        Divider { }
-        FocusFrame {
+        if Shown.se-volume && (Shown.master-volume || Shown.bgm-volume): Divider { }
+        if Shown.se-volume: FocusFrame {
             focused: root.focused-row == 2;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
-            se-row := SliderTile {
+            SliderTile {
+                reported <=> root.se-volume-track;
                 label: "SE Volume";
                 min-label: "0%";
                 max-label: "100%";
@@ -70,9 +72,9 @@ export component AudioTab inherits Page {
             }
         }
     }
-    Section {
+    if Shown.soundfont: Section {
         title: "MUSIC";
-        FocusFrame {
+        if Shown.soundfont: FocusFrame {
             focused: root.focused-row == 3;
             revealed(y, h) => {
                 root.reveal(y, h);

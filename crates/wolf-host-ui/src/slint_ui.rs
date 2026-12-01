@@ -3,7 +3,7 @@
 
 pub(crate) use wolf_ui::{
     DeveloperHud, Env, GameItem, HudCellData, HudRowData, Label, LauncherWindow, OptionItem, Pal,
-    PatchItem, SettingsModal, SliderTrack, Spot,
+    PatchItem, SettingsModal, Shown, SliderTrack, Spot, TabEntry,
 };
 
 #[cfg(test)]

@@ -2,10 +2,17 @@
 //! `--pack`: turns a WOLF RPG game folder into standalone builds (Windows, Linux, macOS, Android,
 //! Web) by repacking the released `EASYWolf` runtimes with [`wolf_packer`]. The command line runs it
 //! headlessly ([`run_cli`]); the shelf's Export sheet runs it on a worker thread ([`spawn`]).
+//!
+//! The builds' `easywolf.toml` is settled here ([`wolf_host::pack_config`]): the one the Export
+//! sheet edited, else `--config`, else the game's own, with `--preset` over it. It is read,
+//! checked and written out again, and [`wolf_packer`] carries those bytes.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use wolf_core::KeyRequirements;
+use wolf_host::game_controls::ControlsScanner;
+use wolf_host::pack_config::{PackConfig, PackPreset, PackWarning, TargetPlatform};
 use wolf_packer::apk;
 use wolf_packer::compress::CompressProfile;
 use wolf_packer::desktop;
@@ -41,6 +48,15 @@ impl Target {
         Self::Android,
         Self::Web,
     ];
+
+    /// The platform whose part of a manifest a build of this target follows.
+    pub const fn platform(self) -> TargetPlatform {
+        match self {
+            Self::Windows | Self::Linux | Self::MacOs => TargetPlatform::Desktop,
+            Self::Android => TargetPlatform::Android,
+            Self::Web => TargetPlatform::Web,
+        }
+    }
 
     /// The spelling of `--targets`.
     pub const fn name(self) -> &'static str {
@@ -163,6 +179,13 @@ pub struct PackRequest {
     pub android_key: Option<PathBuf>,
     /// Where the automatic creator key is kept (`creator-signing.pem`).
     pub creator_key: Option<PathBuf>,
+    /// The `easywolf.toml` the builds get, in place of the game's own.
+    pub config: Option<PathBuf>,
+    /// The preset of the builds' manifest, over the one its file names.
+    pub preset: Option<PackPreset>,
+    /// The builds' manifest itself, as the Export sheet's distribution profile made it: over
+    /// `config` and `preset` when there is one.
+    pub manifest: Option<PackConfig>,
 }
 
 /// What a run made.
@@ -174,6 +197,8 @@ pub struct Outcome {
     pub failed: Vec<(Target, String)>,
     /// Things the creator should know.
     pub notes: Vec<String>,
+    /// What in the manifest will not do what it seems to, for the platforms built.
+    pub warnings: Vec<String>,
 }
 
 impl Outcome {
@@ -190,6 +215,7 @@ impl Outcome {
                 .map(|(target, error)| format!("{} failed: {error}", target.label())),
         );
         lines.extend(self.notes.iter().cloned());
+        lines.extend(self.warnings.iter().map(|text| format!("warning: {text}")));
         lines.join("\n")
     }
 }
@@ -207,6 +233,12 @@ pub struct GameInfo {
     pub root: PathBuf,
     /// The folder name the builds are kept under.
     pub safe_name: String,
+    /// The text of the game's own `easywolf.toml`, when it has one that can be read (an
+    /// archive's too).
+    pub manifest: Option<String>,
+    /// The folder the game's `easywolf.toml` is kept in: the game's folder; `None` for an
+    /// archive, which is not written into.
+    pub manifest_dir: Option<PathBuf>,
 }
 
 fn size_text(bytes: u64) -> String {
@@ -277,11 +309,15 @@ pub fn inspect(path: &Path) -> Result<GameInfo, String> {
             )
         }
     };
+    let manifest =
+        (game.pack_config.as_deref()).and_then(|path| std::fs::read_to_string(path).ok());
     Ok(GameInfo {
         title: game.label(),
         summary,
         icon_png: game.icon().png,
         safe_name: game.safe_name(),
+        manifest,
+        manifest_dir: unpacked.is_none().then(|| game.root.clone()),
         // The temporary folder of an archive is gone when this returns: the archive is the source.
         root: if unpacked.is_some() {
             path.to_path_buf()
@@ -304,6 +340,69 @@ pub fn default_out_dir(game_root: &Path, safe_name: &str, home: Option<&Path>) -
 
 fn read(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The manifest of a run's builds: the one the Export sheet made, else the file of `--config`,
+/// else the game's own, with the preset of `--preset`; `--preset` without a file makes one. `None`
+/// when there is none of these: the builds then have no manifest.
+///
+/// # Errors
+/// A sentence: the file cannot be read as text.
+pub fn pack_config(request: &PackRequest, game: &Game) -> Result<Option<PackConfig>, String> {
+    if let Some(manifest) = &request.manifest {
+        return Ok(Some(manifest.clone()));
+    }
+    let file = request.config.as_deref().or(game.pack_config.as_deref());
+    let read = |path: &Path| {
+        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let mut config = file
+        .map(read)
+        .transpose()?
+        .map(|text| PackConfig::parse(&text));
+    if let Some(preset) = request.preset {
+        config.get_or_insert_default().preset = preset;
+    }
+    Ok(config)
+}
+
+/// What the key input commands of `game` read; `None` when that cannot be told without opening
+/// its archives, or there is nothing to read.
+fn key_requirements(game: &Game) -> Option<KeyRequirements> {
+    let data = game.data_dir.as_deref()?;
+    if !game.archives.is_empty() {
+        return None;
+    }
+    let mut scanner = ControlsScanner::new(wolf_host::open_dir_files(data));
+    scanner.step(usize::MAX)
+}
+
+/// The warnings of `config` that concern one of `targets`. The game is only scanned when what it
+/// reads can change them.
+fn pack_warnings(config: &PackConfig, game: &Game, targets: &[Target]) -> Vec<PackWarning> {
+    let built = |warning: &PackWarning| {
+        targets
+            .iter()
+            .any(|target| target.platform() == warning.platform())
+    };
+    let mut warnings = config.validate(None);
+    let by_reads = |warning: &PackWarning| *warning == PackWarning::TouchSoftlock && built(warning);
+    if warnings.iter().any(by_reads) {
+        warnings = config.validate(key_requirements(game));
+    }
+    warnings.retain(built);
+    warnings
+}
+
+/// Settles the builds' manifest and hands it to the packer with `game`. Returns what to warn the
+/// creator of.
+fn apply_pack_config(request: &PackRequest, game: &mut Game) -> Result<Vec<String>, String> {
+    let Some(config) = pack_config(request, game)? else {
+        return Ok(Vec::new());
+    };
+    let warnings = pack_warnings(&config, game, &request.targets);
+    game.pack_config_override = Some(config.to_toml().into_bytes());
+    Ok(warnings.iter().map(ToString::to_string).collect())
 }
 
 /// Makes one target.
@@ -377,7 +476,14 @@ pub fn run<F: Fetch>(
     if let Some(title) = request.title.as_deref().filter(|t| !t.trim().is_empty()) {
         game.title = Some(title.to_owned());
     }
-    let mut outcome = Outcome::default();
+    let mut outcome = Outcome {
+        warnings: apply_pack_config(request, &mut game)?,
+        ..Outcome::default()
+    };
+    // Before anything is written, so that the creator can still stop the run.
+    for warning in &outcome.warnings {
+        eprintln!("warning: easywolf.toml: {warning}");
+    }
     for &target in &request.targets {
         match make(target, &game, request, templates, say) {
             Ok(path) => outcome.done.push((target, path)),
@@ -538,6 +644,9 @@ mod tests {
             source: Source::Dir(templates),
             android_key: None,
             creator_key: None,
+            config: None,
+            preset: None,
+            manifest: None,
         }
     }
 
@@ -962,6 +1071,164 @@ mod tests {
         let request = request(archive, root.join("out"), root.clone(), vec![Target::Web]);
         let templates = Templates::new(Source::Dir(root.clone()), None, NoNetwork);
         assert!(run(&request, &templates, &mut |_| {}).is_err());
+    }
+
+    /// A Linux build of the game at `game` as `adjust` asks for it: the outcome, and the text
+    /// of the manifest the build got.
+    fn linux_build_with(
+        root: &Path,
+        game: &Path,
+        out: &str,
+        adjust: impl FnOnce(&mut PackRequest),
+    ) -> (Outcome, Option<String>) {
+        let templates = root.join("templates");
+        fs::create_dir_all(&templates).unwrap();
+        fs::write(
+            templates.join(Target::Linux.artifact(Arch::X86_64).unwrap()),
+            b"\x7fELF fake",
+        )
+        .unwrap();
+        let mut request = request(
+            game.to_path_buf(),
+            root.join(out),
+            templates.clone(),
+            vec![Target::Linux],
+        );
+        adjust(&mut request);
+        let source = Templates::new(Source::Dir(templates), None, NoNetwork);
+        let outcome = run(&request, &source, &mut |_| {}).unwrap();
+        assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
+        let manifest = fs::read_to_string(
+            outcome.done[0]
+                .1
+                .join(wolf_packer::discovery::PACK_CONFIG_FILE),
+        );
+        (outcome, manifest.ok())
+    }
+
+    #[test]
+    fn the_packer_and_the_host_agree_on_the_manifests_name() {
+        assert_eq!(
+            wolf_packer::discovery::PACK_CONFIG_FILE,
+            wolf_host::pack_config::PACK_CONFIG_FILE
+        );
+    }
+
+    #[test]
+    fn a_game_without_a_manifest_gets_none_unless_a_preset_is_asked_for() {
+        let root = scratch("config-none");
+        let game = fake_game(&root);
+        let (outcome, manifest) = linux_build_with(&root, &game, "plain", |_| {});
+        assert_eq!(manifest, None);
+        assert!(outcome.warnings.is_empty());
+        let (_, manifest) = linux_build_with(&root, &game, "preset", |request| {
+            request.preset = Some(PackPreset::Commercial);
+        });
+        assert_eq!(
+            manifest,
+            Some(PackConfig::from_preset(PackPreset::Commercial).to_toml())
+        );
+        assert!(
+            !game.join("easywolf.toml").exists(),
+            "the game is untouched"
+        );
+    }
+
+    #[test]
+    fn the_games_manifest_is_rewritten_and_the_flags_go_over_it() {
+        let root = scratch("config-own");
+        let game = fake_game(&root);
+        let own = "# mine\npreset = \"minimal\"\nunknown = 1\n[locked]\nmaster_volume = 40\n";
+        fs::write(game.join("easywolf.toml"), own).unwrap();
+        let built = |out: &str, adjust: &dyn Fn(&mut PackRequest)| {
+            let (_, manifest) = linux_build_with(&root, &game, out, |request| adjust(request));
+            manifest.unwrap()
+        };
+        assert_eq!(
+            built("own", &|_| {}),
+            "schema = 1\npreset = \"minimal\"\n\n[locked]\nmaster_volume = 40\n"
+        );
+        // `--preset` replaces the preset and nothing else.
+        assert_eq!(
+            built("preset", &|request| request.preset =
+                Some(PackPreset::Kiosk)),
+            "schema = 1\npreset = \"kiosk\"\n\n[locked]\nmaster_volume = 40\n"
+        );
+        // `--config` replaces the game's file; without a preset line it is commercial.
+        let other = root.join("other.toml");
+        fs::write(&other, "[ui]\nquick_bar = false\n").unwrap();
+        assert_eq!(
+            built("config", &|request| request.config = Some(other.clone())),
+            "schema = 1\npreset = \"commercial\"\n\n[ui]\nquick_bar = false\n"
+        );
+        assert_eq!(
+            built("both", &|request| {
+                request.config = Some(other.clone());
+                request.preset = Some(PackPreset::Full);
+            }),
+            "schema = 1\npreset = \"full\"\n\n[ui]\nquick_bar = false\n"
+        );
+        assert_eq!(fs::read_to_string(game.join("easywolf.toml")).unwrap(), own);
+    }
+
+    #[test]
+    fn a_config_that_cannot_be_read_stops_the_run_before_any_build() {
+        let root = scratch("config-missing");
+        let mut request = request(
+            fake_game(&root),
+            root.join("out"),
+            root.clone(),
+            vec![Target::Linux],
+        );
+        request.config = Some(root.join("absent.toml"));
+        let source = Templates::new(Source::Dir(root.clone()), None, NoNetwork);
+        let error = run(&request, &source, &mut |_| {}).unwrap_err();
+        assert!(error.contains("absent.toml"), "{error}");
+        assert!(!root.join("out").exists());
+    }
+
+    #[test]
+    fn only_the_warnings_of_the_platforms_built_are_given() {
+        let root = scratch("config-warnings");
+        let game = fake_game(&root);
+        let manifest = "[platform.android.locked]\npad_layout = \"off\"\ntap_to_walk = false\n\
+                        [platform.desktop.locked]\nhud_mode = \"minimal\"\n";
+        fs::write(game.join("easywolf.toml"), manifest).unwrap();
+        let (outcome, _) = linux_build_with(&root, &game, "linux", |_| {});
+        assert_eq!(outcome.warnings.len(), 1, "{:?}", outcome.warnings);
+        assert!(outcome.warnings[0].starts_with("desktop: "));
+        assert!(outcome.summary().contains("warning: desktop: dev_hud"));
+        let found = Game::discover(&game).unwrap();
+        let config = PackConfig::parse(manifest);
+        assert_eq!(
+            pack_warnings(&config, &found, &[Target::Android]),
+            [PackWarning::TouchSoftlock]
+        );
+        assert_eq!(pack_warnings(&config, &found, &[Target::Web]), []);
+    }
+
+    #[test]
+    fn a_manifest_in_an_archive_goes_into_the_builds_and_the_sheets_preview() {
+        use wolf_host::sideload::test_support::zip;
+        let root = scratch("config-zip");
+        let archive = root.join("g.zip");
+        let bytes = zip(&[
+            (&b"MyGame/Data/BasicData/Game.dat"[..], &b"x"[..], true),
+            (b"MyGame/easywolf.toml", b"preset = \"kiosk\"\n", true),
+            (b"MyGame/other.toml", b"preset = \"full\"\n", true),
+        ]);
+        fs::write(&archive, bytes).unwrap();
+        let (outcome, manifest) = linux_build_with(&root, &archive, "out", |_| {});
+        assert_eq!(
+            manifest,
+            Some(PackConfig::from_preset(PackPreset::Kiosk).to_toml())
+        );
+        assert!(!outcome.done[0].1.join("other.toml").exists());
+        let (preview, _unpacked) = open_game(&archive, Scope::Preview).unwrap();
+        assert_eq!(
+            preview.pack_config_bytes().unwrap(),
+            Some(b"preset = \"kiosk\"\n".to_vec())
+        );
     }
 
     #[test]

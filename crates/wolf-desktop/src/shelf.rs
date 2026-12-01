@@ -10,7 +10,10 @@
 //!
 //! A game's sheet offers "Export / Package...", and a game folder dropped onto the window is offered
 //! "Play Game" or "Package for Platforms...": both open the export sheet, whose work (the builds
-//! of [`crate::pack`]) runs on a worker thread while the shelf stays alive.
+//! of [`crate::pack`]) runs on a worker thread while the shelf stays alive. Its distribution
+//! profile is the builds' `easywolf.toml` ([`crate::export_profile`]): read from the game's own
+//! when the sheet opens, saved back into the game's folder on "Save easywolf.toml", and handed to
+//! the builds as it stands when "Package" is pressed.
 
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -37,6 +40,7 @@ use wolf_render::overlay::HudStats;
 
 use wolf_host_ui::{PackageForm, PackageState};
 
+use crate::export_profile::{ProfileSheet, with_preset};
 use crate::options::PackCommand;
 use crate::pack::{self, PackRequest, Target, Update};
 use crate::settings_keys::{is_toggle_key, nav_key, repeats};
@@ -120,6 +124,8 @@ pub struct Shelf {
     pack_job: Option<pack::Job>,
     /// Where the last export put its builds.
     pack_out: Option<PathBuf>,
+    /// The distribution profile of the game the export sheet is open for.
+    profile: ProfileSheet,
 }
 
 impl Shelf {
@@ -154,6 +160,7 @@ impl Shelf {
             pack_path: None,
             pack_job: None,
             pack_out: None,
+            profile: ProfileSheet::default(),
         };
         shelf.screen.set_package_available(true);
         shelf.refresh();
@@ -226,6 +233,29 @@ impl Shelf {
             Some(&info.icon_png),
             &out.display().to_string(),
         );
+        let (profile, status, failed) = ProfileSheet::open(
+            info.manifest.as_deref(),
+            info.manifest_dir.clone(),
+            &self.pack_defaults,
+        );
+        self.screen.set_export_profile(&profile.profile());
+        self.screen.set_export_profile_status(&status, failed);
+        self.profile = profile;
+    }
+
+    /// A preset was picked in the distribution profile: its switches replace the sheet's.
+    fn pick_preset(&mut self, preset: wolf_host::pack_config::PackPreset) {
+        let profile = with_preset(self.screen.export_profile(), preset);
+        self.screen.set_export_profile(&profile);
+    }
+
+    /// "Save easywolf.toml": writes the distribution profile into the game's folder.
+    fn save_profile(&mut self) {
+        let (status, failed) = match self.profile.save(&self.screen.export_profile()) {
+            Ok(path) => (format!("Saved {}.", path.display()), false),
+            Err(error) => (error, true),
+        };
+        self.screen.set_export_profile_status(&status, failed);
     }
 
     /// Starts the packaging the export sheet asks for, on a worker thread.
@@ -302,6 +332,9 @@ impl Shelf {
                 .then(|| PathBuf::from(key))
                 .or_else(|| self.pack_defaults.android_key.clone()),
             creator_key: pack::creator_key_path(crate::launch::data_home().as_deref()),
+            config: self.pack_defaults.config.clone(),
+            preset: self.pack_defaults.preset,
+            manifest: self.profile.manifest(&self.screen.export_profile()),
         })
     }
 
@@ -436,6 +469,8 @@ impl Shelf {
             LauncherUiEvent::OpenPackage(at) => self.open_package(at),
             LauncherUiEvent::RunPackage(_) => self.run_package(),
             LauncherUiEvent::OpenPackageFolder => self.open_output_folder(),
+            LauncherUiEvent::PackagePreset(preset) => self.pick_preset(preset),
+            LauncherUiEvent::SavePackageProfile => self.save_profile(),
             LauncherUiEvent::ToggleFavorite(_) => self.screen.set_message(
                 Some("Favorites are not kept by the desktop shelf yet."),
                 false,
@@ -1156,6 +1191,102 @@ mod tests {
         assert!(built[0].path().join("Game").is_file());
         assert!(built[0].path().join("Data/BasicData/Game.dat").is_file());
         assert!(archive.is_file());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_export_sheet_reads_saves_and_packages_the_games_distribution_profile() {
+        use wolf_host::pack_config::{PackConfig, PackPreset};
+        let root = scratch("pack-profile");
+        let game = packable_game(&root, "Profiled");
+        let manifest = game.join("easywolf.toml");
+        std::fs::write(
+            &manifest,
+            "preset = \"minimal\"\n[platform.desktop.window]\nfullscreen = true\n",
+        )
+        .unwrap();
+        let mut shelf = packing_shelf(
+            &root,
+            vec![listed("Profiled", &game, false)],
+            &root.join("o"),
+        );
+        shelf.handle(LauncherUiEvent::OpenPackage(0));
+        let opened = shelf.screen.export_profile();
+        assert_eq!(
+            (opened.preset, opened.fullscreen),
+            (PackPreset::Minimal, true)
+        );
+        assert_eq!(
+            shelf.screen.export_profile_status(),
+            ("From the game's easywolf.toml.".to_owned(), false)
+        );
+        // A preset picked brings its own switches; the window stays.
+        shelf.handle(LauncherUiEvent::PackagePreset(PackPreset::Kiosk));
+        let kiosk = shelf.screen.export_profile();
+        assert!(!kiosk.settings_menu && !kiosk.quick_bar && kiosk.fullscreen);
+        // "Package" hands the profile to the builds as it stands...
+        let form = shelf.screen.package_form();
+        let built = shelf.package_request(&form).unwrap().manifest.unwrap();
+        assert_eq!(
+            built.to_toml(),
+            "schema = 1\npreset = \"kiosk\"\n\n[platform.desktop.window]\nfullscreen = true\n\
+             window_scale = \"auto\"\nresizable = true\nallow_fullscreen_toggle = true\n"
+        );
+        // ... and "Save easywolf.toml" writes the same into the game's folder.
+        shelf.handle(LauncherUiEvent::SavePackageProfile);
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), built.to_toml());
+        let (status, failed) = shelf.screen.export_profile_status();
+        assert!(!failed && status.starts_with("Saved "), "{status}");
+        assert_eq!(PackConfig::parse(&built.to_toml()), built);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_game_with_no_manifest_still_packages_with_none_until_the_profile_changes() {
+        use wolf_host::pack_config::PackPreset;
+        let root = scratch("pack-profile-none");
+        let game = packable_game(&root, "Plain");
+        let mut shelf = packing_shelf(&root, vec![listed("Plain", &game, false)], &root.join("o"));
+        shelf.handle(LauncherUiEvent::OpenPackage(0));
+        assert_eq!(
+            shelf.screen.export_profile(),
+            wolf_host_ui::ExportProfile::default()
+        );
+        let form = shelf.screen.package_form();
+        assert_eq!(shelf.package_request(&form).unwrap().manifest, None);
+        shelf.handle(LauncherUiEvent::PackagePreset(PackPreset::Commercial));
+        let manifest = shelf.package_request(&form).unwrap().manifest;
+        assert_eq!(
+            manifest.map(|config| config.to_toml()),
+            Some("schema = 1\npreset = \"commercial\"\n".to_owned())
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_archives_profile_is_read_from_it_but_cannot_be_saved_into_it() {
+        use wolf_host::sideload::test_support::zip;
+        let root = scratch("pack-profile-archive");
+        let bytes = zip(&[
+            (&b"MyGame/Data/BasicData/Game.dat"[..], &b"x"[..], true),
+            (b"MyGame/Game.exe", b"MZ", true),
+            (b"MyGame/easywolf.toml", b"preset = \"kiosk\"\n", true),
+        ]);
+        let archive = root.join("Zipped.zip");
+        std::fs::write(&archive, bytes).unwrap();
+        let mut shelf = packing_shelf(
+            &root,
+            vec![listed("Zipped", &archive, true)],
+            &root.join("o"),
+        );
+        shelf.handle(LauncherUiEvent::OpenPackage(0));
+        assert_eq!(
+            shelf.screen.export_profile().preset,
+            wolf_host::pack_config::PackPreset::Kiosk
+        );
+        shelf.handle(LauncherUiEvent::SavePackageProfile);
+        let (status, failed) = shelf.screen.export_profile_status();
+        assert!(failed && status.contains("archive"), "{status}");
         let _ = std::fs::remove_dir_all(root);
     }
 

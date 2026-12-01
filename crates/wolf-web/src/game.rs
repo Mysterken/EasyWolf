@@ -43,6 +43,9 @@ pub struct WebGame {
     pub(super) download_all: bool,
     /// The container formats the game's files are read from.
     pub(super) registry: Rc<ContainerRegistry>,
+    /// The creator's pack manifest (`easywolf.toml`) found at the game's root or in its data
+    /// folder ([`pack::manifest_index`]); `None` plays the game unpackaged.
+    pub(super) pack_config: Option<Vec<u8>>,
 }
 
 /// Opens the ZIP archive at `url`, `total_archive_size` bytes long, as a game
@@ -86,8 +89,19 @@ pub async fn stream_game_with(
         cache: PersistentCache::open(&url, size).await,
         url,
     };
-    let index =
-        Rc::new(streaming::fetch_archive_index(&remote.url, size, remote.cache.as_ref()).await?);
+    let (entries, directory_start) =
+        streaming::fetch_archive_entries(&remote.url, size, remote.cache.as_ref()).await?;
+    // The creator's manifest lies beside `Data/`, outside the index made below.
+    let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+    let manifest = pack::manifest_index(&names).and_then(|at| entries.get(at));
+    let pack_config = match manifest {
+        Some(entry) => streaming::fetch_loose_entry(&remote, entry, PACK_CONFIG_KEY).await,
+        None => None,
+    };
+    let index = Rc::new(
+        wolf_host::streaming::StreamingIndex::new(entries, size)
+            .with_directory_start(directory_start),
+    );
     // So that the next visit can open the cache of this size without asking
     // the server for it.
     streaming::store_archive_size(&remote.url, size);
@@ -113,6 +127,7 @@ pub async fn stream_game_with(
             urgent: streaming::UrgentFetches::default(),
         }),
         registry,
+        pack_config,
         ..WebGame::default()
     })
 }
@@ -160,14 +175,34 @@ fn web_folder(files: Option<Arc<dyn GameFiles>>, title: &str) -> WebFolder {
     }
 }
 
-/// The player's settings session, read from `storage`: the key hints on (a keyboard may be
+/// The game's policy on the browser ([`pack::policy_of`]); a manifest's preset is logged.
+fn game_policy(manifest: Option<&[u8]>) -> SettingsPolicy {
+    let policy = pack::policy_of(manifest);
+    if manifest.is_some() {
+        log(&format!(
+            "EasyWolf: pack manifest, preset {}",
+            policy.preset().name()
+        ));
+    }
+    policy
+}
+
+/// The cache key the streamed archive's manifest is kept under, apart from the `Data` folder's
+/// files (no path of the folder starts with `/`).
+const PACK_CONFIG_KEY: &str = "/easywolf.toml";
+
+/// The player's settings session under the game's `policy` ([`pack::policy_of`]), read from
+/// `storage` between the manifest's defaults and its locks: the key hints on (a keyboard may be
 /// behind the page), the page's color scheme for the "System" theme, and the desktop layout
 /// for a page whose main pointer is a mouse (a desktop's screen is not a phone's however
 /// many pixels it has; a touch screen keeps the guess from the window).
-fn web_settings(window: &web_sys::Window, storage: Option<&LocalStorage>) -> SettingsSession {
-    let mut session = SettingsSession::new(load_settings(
-        storage.map(|storage| storage as &dyn SaveStore),
-    ));
+fn web_settings(
+    window: &web_sys::Window,
+    storage: Option<&LocalStorage>,
+    policy: SettingsPolicy,
+) -> SettingsSession {
+    let settings = load_settings_with(storage.map(|storage| storage as &dyn SaveStore), &policy);
+    let mut session = SettingsSession::with_policy(settings, policy);
     session.set_show_key_hints(true);
     session.set_system_light(
         web_sys::window()
@@ -284,10 +319,12 @@ impl WebGame {
     /// the rest of a large folder is never read. Empty when the folder holds
     /// no WOLF game.
     pub fn needed_entries(paths: Vec<String>) -> Vec<u32> {
-        sideload::needed_entries(&paths)
+        let needed = sideload::needed_entries(&paths)
             .into_iter()
             .filter_map(|index| u32::try_from(index).ok())
-            .collect()
+            .collect();
+        // The creator's `easywolf.toml` beside `Data/` is read too.
+        pack::with_manifest(&paths, needed)
     }
 
     /// Why the game is not played, when it is not: the text to show the
@@ -414,6 +451,13 @@ impl WebGame {
         // A game dropped on the page comes with the gesture of the drop.
         let dropped = self.dropped.is_some();
         let files = self.game_files();
+        // The manifest found beside `Data/`, else one the data folder itself holds (the files a
+        // page added one by one).
+        let manifest = (self.pack_config.take()).or_else(|| {
+            files
+                .as_deref()
+                .and_then(|files| files.read(PACK_CONFIG_FILE))
+        });
         let streaming = self.streaming.take();
         let fonts = std::mem::take(&mut self.fonts);
         let loaded = AssetLoader::load_from(files.clone());
@@ -439,7 +483,8 @@ impl WebGame {
         }
         // The player's settings: the volumes sit in front of the audio, the rest follow below.
         let storage = LocalStorage::open();
-        let mut session = web_settings(&window, storage.as_ref());
+        let policy = game_policy(manifest.as_deref());
+        let mut session = web_settings(&window, storage.as_ref(), policy);
         host.set_audio(session.wrap_audio(Box::new(web_audio.clone())));
         configure_web_host(&mut host, &mut session, self.whole_tile_step);
         host.set_window_active(document.has_focus().unwrap_or(true));
@@ -535,7 +580,9 @@ impl WebGame {
 
     pub(super) fn take_zip(&mut self, zip_bytes: &[u8]) -> Result<u32, SideloadError> {
         let loaded = sideload::load_archive(zip_bytes)?;
-        Ok(self.take_dropped(loaded))
+        let count = self.take_dropped(loaded);
+        self.pack_config = pack::zip_manifest(zip_bytes);
+        Ok(count)
     }
 
     pub(super) fn take_entries(
@@ -550,8 +597,11 @@ impl WebGame {
                 payloads.len()
             )));
         }
+        let pack_config = pack::manifest_index(&paths).and_then(|at| payloads.get(at).cloned());
         let loaded = sideload::ingest(paths.into_iter().zip(payloads), Ok)?;
-        Ok(self.take_dropped(loaded))
+        let count = self.take_dropped(loaded);
+        self.pack_config = pack_config;
+        Ok(count)
     }
 
     /// Makes `loaded` the game; returns its file count.

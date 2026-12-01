@@ -3,7 +3,7 @@
 // are kept) and Developer Mode. Each card shows only when the host sets it up: a game's own
 // settings have none of them but the developer card.
 
-import { SliderTrack, Spot } from "../palette.slint";
+import { Shown, SliderTrack, Spot } from "../palette.slint";
 import { Divider, FocusFrame, InfoBanner, ModalButton, MonoSwitch, Page, Row, Section, SliderTile, SpotButton } from "../widgets.slint";
 
 export component SystemTab inherits Page {
@@ -58,17 +58,20 @@ export component SystemTab inherits Page {
     // frame reports where it stands (`diagnostic-frame`).
     in-out property <Spot> diagnostic-spot: { x: 0px, y: 0px };
     // Where the Developer Mode switch is, for a test or a front end that aims a pointer at it.
-    out property <Spot> developer-switch-spot: { x: developer-switch.absolute-position.x + developer-switch.width / 2, y: developer-switch.absolute-position.y + developer-switch.height / 2 };
+    in-out property <Spot> developer-switch-spot;
     callback open-diagnostic-panel-clicked();
 
-    if root.show-about: Section {
+    // The version and the repository are the app's own cards; the notice of a newer release goes
+    // with the update check.
+    property <bool> release-notice: root.update-status == 3 && Shown.update-check;
+    if root.show-about && (Shown.app-chrome || (root.show-updates && root.release-notice)): Section {
         title: "EASYWOLF";
         Row {
             label: "EasyWolf";
             hint: "Version v" + root.app-version;
         }
-        if root.update-status == 3: Divider { }
-        if root.update-status == 3: Row {
+        if root.release-notice: Divider { }
+        if root.release-notice: Row {
             label: root.update-banner;
             SpotButton {
                 text: "View Release";
@@ -81,8 +84,8 @@ export component SystemTab inherits Page {
                 }
             }
         }
-        if root.show-links: Divider { }
-        if root.show-links: Row {
+        if root.show-links && Shown.app-chrome: Divider { }
+        if root.show-links && Shown.app-chrome: Row {
             label: "GitHub Repository";
             hint: "github.com/Mysterken/EasyWolf";
             SpotButton {
@@ -96,7 +99,7 @@ export component SystemTab inherits Page {
             }
         }
     }
-    if root.show-about: Section {
+    if root.show-about && Shown.app-chrome: Section {
         title: "CREDITS";
         Row {
             label: "WOLF RPG Editor";
@@ -118,17 +121,17 @@ export component SystemTab inherits Page {
             hint: "An independent clean-room implementation under MIT or Apache-2.0. Full credits are in CREDITS.md.";
         }
     }
-    if root.show-about && root.show-updates: Section {
+    if root.show-about && root.show-updates && (Shown.auto-check-updates || Shown.update-check): Section {
         title: "SOFTWARE UPDATES";
-        Row {
+        if Shown.auto-check-updates: Row {
             label: "Check for Updates Automatically";
             hint: "Checks GitHub once daily for new releases";
             MonoSwitch {
                 checked <=> root.auto-check-updates;
             }
         }
-        Divider { }
-        Row {
+        if Shown.auto-check-updates && Shown.update-check: Divider { }
+        if Shown.update-check: Row {
             label: "Check for Updates";
             hint: root.update-status == 1 ? "Checking GitHub..." : root.update-status == 2 ? "EasyWolf is up to date (v" + root.app-version + ")" : root.update-status == 4 ? "Could not reach GitHub (check connection)" : "";
             SpotButton {
@@ -142,7 +145,7 @@ export component SystemTab inherits Page {
             }
         }
     }
-    if root.show-storage: Section {
+    if root.show-storage && Shown.app-chrome: Section {
         title: "STORAGE";
         Row {
             label: "Games Folder";
@@ -178,7 +181,7 @@ export component SystemTab inherits Page {
         }
     }
     // The speed of the running game: in a game's settings, not in the library's.
-    if !root.show-about: Section {
+    if !root.show-about && Shown.fast-forward-latch: Section {
         title: "GAME SPEED";
         Row {
             label: "Fast-Forward Active";
@@ -188,7 +191,7 @@ export component SystemTab inherits Page {
             }
         }
     }
-    Section {
+    if Shown.app-chrome: Section {
         title: "DIAGNOSTICS";
         Row {
             label: "Export Logs";
@@ -204,9 +207,9 @@ export component SystemTab inherits Page {
             }
         }
     }
-    Section {
+    if Shown.developer-options || (root.developer-options && (Shown.diagnostic-panel || Shown.no-clip || Shown.fast-forward || Shown.show-collision || Shown.show-event-ids)): Section {
         title: "DEVELOPER";
-        FocusFrame {
+        if Shown.developer-options: FocusFrame {
             focused: root.focused-row == 0;
             revealed(y, h) => {
                 root.reveal(y, h);
@@ -214,13 +217,14 @@ export component SystemTab inherits Page {
             Row {
                 label: "Developer Mode";
                 hint: "Enables in-game Developer HUD (F1/F3/F9 or 3-finger tap), No-Clip, Collision Overlay, and diagnostic tools.";
-                developer-switch := MonoSwitch {
+                MonoSwitch {
+                    reported <=> root.developer-switch-spot;
                     checked <=> root.developer-options;
                 }
             }
         }
-        if root.developer-options: Divider { }
-        if root.developer-options: FocusFrame {
+        if root.developer-options && Shown.diagnostic-panel && Shown.developer-options: Divider { }
+        if root.developer-options && Shown.diagnostic-panel: FocusFrame {
             focused: root.focused-row == 5;
             revealed(y, h) => {
                 root.reveal(y, h);
@@ -248,8 +252,8 @@ export component SystemTab inherits Page {
                 }
             }
         }
-        if root.developer-options: Divider { }
-        if root.developer-options: FocusFrame {
+        if root.developer-options && Shown.no-clip && (Shown.developer-options || Shown.diagnostic-panel): Divider { }
+        if root.developer-options && Shown.no-clip: FocusFrame {
             focused: root.focused-row == 1;
             revealed(y, h) => {
                 root.reveal(y, h);
@@ -262,8 +266,8 @@ export component SystemTab inherits Page {
                 }
             }
         }
-        if root.developer-options: Divider { }
-        if root.developer-options: FocusFrame {
+        if root.developer-options && Shown.fast-forward && (Shown.developer-options || Shown.diagnostic-panel || Shown.no-clip): Divider { }
+        if root.developer-options && Shown.fast-forward: FocusFrame {
             focused: root.focused-row == 2;
             revealed(y, h) => {
                 root.reveal(y, h);
@@ -280,8 +284,8 @@ export component SystemTab inherits Page {
                 value <=> root.fast-forward;
             }
         }
-        if root.developer-options: Divider { }
-        if root.developer-options: FocusFrame {
+        if root.developer-options && Shown.show-collision && (Shown.developer-options || Shown.diagnostic-panel || Shown.no-clip || Shown.fast-forward): Divider { }
+        if root.developer-options && Shown.show-collision: FocusFrame {
             focused: root.focused-row == 3;
             revealed(y, h) => {
                 root.reveal(y, h);
@@ -294,8 +298,8 @@ export component SystemTab inherits Page {
                 }
             }
         }
-        if root.developer-options: Divider { }
-        if root.developer-options: FocusFrame {
+        if root.developer-options && Shown.show-event-ids && (Shown.developer-options || Shown.diagnostic-panel || Shown.no-clip || Shown.fast-forward || Shown.show-collision): Divider { }
+        if root.developer-options && Shown.show-event-ids: FocusFrame {
             focused: root.focused-row == 4;
             revealed(y, h) => {
                 root.reveal(y, h);
@@ -309,7 +313,7 @@ export component SystemTab inherits Page {
             }
         }
     }
-    InfoBanner {
+    if Shown.hint-banner: InfoBanner {
         text: "In-game: press Back (Android) or F2 (Desktop/Web) to open Settings. Use a 3-finger tap or F1 / F3 / F9 to toggle the Developer HUD.";
     }
 }

@@ -13,18 +13,36 @@ pub(super) fn contains(bounds: HudBounds, x: i32, y: i32) -> bool {
         && y < top + i64::from(bounds.height)
 }
 
-/// Places the header pills of the visible tabs from `left`, starting a new line whenever the next
-/// pill would end past `right`. Returns the pills and how many lines they take.
+/// What of the modal's frame a policy decides.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Chrome<'a> {
+    /// The tabs of the tab bar; empty for a flat page, which has none.
+    pub(super) tabs: &'a [SettingsTab],
+    /// The footer has "Return to Launcher".
+    pub(super) launcher: bool,
+}
+
+impl Chrome<'static> {
+    /// Every tab and button, as an unpackaged game has them.
+    pub(super) const ALL: Self = Self {
+        tabs: &SettingsTab::ORDER,
+        launcher: true,
+    };
+}
+
+/// Places the header pills of `tabs` from `left`, starting a new line whenever the next pill
+/// would end past `right`. Returns the pills and how many lines they take (0 for no tab).
 pub(super) fn flow_tabs(
     scale: u32,
     left: i32,
     right: i32,
     top: i32,
+    tabs: &[SettingsTab],
 ) -> ([Option<(SettingsTab, HudBounds)>; TAB_COUNT], u32) {
     let m = |n: u32| scale.saturating_mul(n);
     let mut rects = [None; TAB_COUNT];
-    let (mut x, mut y, mut lines) = (left, top, 1);
-    for (slot, tab) in rects.iter_mut().zip(SettingsTab::ORDER) {
+    let (mut x, mut y, mut lines) = (left, top, u32::from(!tabs.is_empty()));
+    for (slot, &tab) in rects.iter_mut().zip(tabs) {
         let width = text_width(tab.name(), scale).saturating_add(m(8));
         if x > left && i64::from(x) + i64::from(width) > i64::from(right) {
             x = left;
@@ -66,20 +84,25 @@ pub(super) struct Layout {
 }
 
 impl Layout {
+    /// The layout of an unpackaged game's modal, with every tab and button.
+    pub(super) fn new(canvas_width: u32, canvas_height: u32) -> Self {
+        Self::fitted(canvas_width, canvas_height, Chrome::ALL)
+    }
+
     /// The layout for a window: the largest scale (at most [`modal_scale`]) at which the card is
     /// no taller than the window and holds its rows, on one line each when the card is wide
     /// enough and stacked when it is not. A window too small for either gets the smallest scale.
-    pub(super) fn new(canvas_width: u32, canvas_height: u32) -> Self {
+    pub(super) fn fitted(canvas_width: u32, canvas_height: u32, chrome: Chrome<'_>) -> Self {
         let top_scale = modal_scale(canvas_width, canvas_height);
         for scale in (1..=top_scale).rev() {
             for stacked in [false, true] {
-                let layout = Self::at(canvas_width, canvas_height, scale, stacked);
+                let layout = Self::at(canvas_width, canvas_height, scale, stacked, chrome);
                 if layout.fits(canvas_height) {
                     return layout;
                 }
             }
         }
-        Self::at(canvas_width, canvas_height, 1, false)
+        Self::at(canvas_width, canvas_height, 1, false, chrome)
     }
 
     /// Whether the card is wide enough for its rows and no taller than the window.
@@ -88,7 +111,13 @@ impl Layout {
         self.card.width >= self.m(least) && self.card.height <= canvas_height
     }
 
-    pub(super) fn at(canvas_width: u32, canvas_height: u32, scale: u32, stacked: bool) -> Self {
+    pub(super) fn at(
+        canvas_width: u32,
+        canvas_height: u32,
+        scale: u32,
+        stacked: bool,
+        chrome: Chrome<'_>,
+    ) -> Self {
         let m = |n: u32| scale.saturating_mul(n);
 
         let width = (canvas_width.saturating_mul(80) / 100)
@@ -99,9 +128,13 @@ impl Layout {
         let inner_right = left.saturating_add_unsigned(width.saturating_sub(m(PAD)));
 
         // The tab pills wrap by width alone.
-        let (_, tab_lines) = flow_tabs(scale, inner_left, inner_right, 0);
+        let (_, tab_lines) = flow_tabs(scale, inner_left, inner_right, 0, chrome.tabs);
         let row_h = if stacked { STACKED_ROW_H } else { ROW_H };
-        let footer_lines = if stacked { 3 } else { 1 };
+        let footer_lines = match (stacked, chrome.launcher) {
+            (false, _) => 1,
+            (true, true) => 3,
+            (true, false) => 2,
+        };
         let height = m(card_units(tab_lines, row_h, footer_lines));
         let top = ((i64::from(canvas_height) - i64::from(height)) / 2).max(0);
         let top = i32::try_from(top).unwrap_or(0);
@@ -134,44 +167,19 @@ impl Layout {
                 width: inner_w,
                 height: m(FOOTER_H),
             };
-            (button(0), button(1), button(2))
+            (button(0), button(1), button(footer_lines - 1))
         } else {
-            let inner_w = i64::from(inner_right) - i64::from(inner_left);
-            // A window too small for the icons beside the labels gets the labels alone.
-            let widths = |slot: u32| {
-                let button_w = |label: &str| {
-                    text_width(label, scale).saturating_add(m(8).saturating_add(slot))
-                };
-                (
-                    button_w(RESET_LABEL),
-                    button_w(RETURN_TO_LAUNCHER_LABEL),
-                    button_w(CLOSE_LABEL),
-                )
-            };
-            let with_icons = widths(m(FOOTER_ICON_SLOT));
-            let total = i64::from(with_icons.0) + i64::from(with_icons.1) + i64::from(with_icons.2);
-            let (reset_w, launcher_w, close_w) = if total <= inner_w {
-                with_icons
-            } else {
-                widths(0)
-            };
-            let reset_end = i64::from(inner_left) + i64::from(reset_w);
-            let close_start = i64::from(inner_right) - i64::from(close_w);
-            // Centered in the gap between the two, and never closer to Reset than to Close's side
-            // of the gap when the gap is too narrow for it.
-            let centered = (reset_end + close_start - i64::from(launcher_w)) / 2;
-            let launcher_x = centered.max(reset_end);
-            let at = |x: i64, width: u32| HudBounds {
-                x: i32::try_from(x).unwrap_or(0),
-                y: footer_top,
-                width,
-                height: m(FOOTER_H),
-            };
-            (
-                at(i64::from(inner_left), reset_w),
-                at(launcher_x, launcher_w),
-                at(close_start, close_w),
-            )
+            wide_footer(scale, inner_left, inner_right, footer_top)
+        };
+        // A button the modal has not covers no pixel, so nothing draws or presses it.
+        let launcher = if chrome.launcher {
+            launcher
+        } else {
+            HudBounds {
+                width: 0,
+                height: 0,
+                ..launcher
+            }
         };
         Self {
             scale,
@@ -192,11 +200,69 @@ impl Layout {
     pub(super) fn m(&self, n: u32) -> u32 {
         self.scale.saturating_mul(n)
     }
+}
 
-    /// The header pills of the visible tabs, left to right, wrapping onto a second line on a card
-    /// too narrow for them.
-    pub(super) fn tab_rects(&self) -> [Option<(SettingsTab, HudBounds)>; TAB_COUNT] {
-        flow_tabs(self.scale, self.tabs_left, self.tabs_right, self.tabs_y).0
+/// The footer of a wide card, one line from `inner_left` to `inner_right` at `footer_top`: the
+/// reset, launcher and close buttons, in that order.
+fn wide_footer(
+    scale: u32,
+    inner_left: i32,
+    inner_right: i32,
+    footer_top: i32,
+) -> (HudBounds, HudBounds, HudBounds) {
+    let m = |n: u32| scale.saturating_mul(n);
+    let inner_w = i64::from(inner_right) - i64::from(inner_left);
+    // A window too small for the icons beside the labels gets the labels alone.
+    let widths = |slot: u32| {
+        let button_w =
+            |label: &str| text_width(label, scale).saturating_add(m(8).saturating_add(slot));
+        (
+            button_w(RESET_LABEL),
+            button_w(RETURN_TO_LAUNCHER_LABEL),
+            button_w(CLOSE_LABEL),
+        )
+    };
+    let with_icons = widths(m(FOOTER_ICON_SLOT));
+    let total = i64::from(with_icons.0) + i64::from(with_icons.1) + i64::from(with_icons.2);
+    let (reset_w, launcher_w, close_w) = if total <= inner_w {
+        with_icons
+    } else {
+        widths(0)
+    };
+    let reset_end = i64::from(inner_left) + i64::from(reset_w);
+    let close_start = i64::from(inner_right) - i64::from(close_w);
+    // Centered in the gap between the two, and never closer to Reset than to Close's side of the
+    // gap when the gap is too narrow for it.
+    let centered = (reset_end + close_start - i64::from(launcher_w)) / 2;
+    let launcher_x = centered.max(reset_end);
+    let at = |x: i64, width: u32| HudBounds {
+        x: i32::try_from(x).unwrap_or(0),
+        y: footer_top,
+        width,
+        height: m(FOOTER_H),
+    };
+    (
+        at(i64::from(inner_left), reset_w),
+        at(launcher_x, launcher_w),
+        at(close_start, close_w),
+    )
+}
+
+impl Layout {
+    /// The header pills of `tabs`, left to right, wrapping onto a second line on a card too
+    /// narrow for them. `tabs` is the one the layout was made for.
+    pub(super) fn tab_rects(
+        &self,
+        tabs: &[SettingsTab],
+    ) -> [Option<(SettingsTab, HudBounds)>; TAB_COUNT] {
+        flow_tabs(
+            self.scale,
+            self.tabs_left,
+            self.tabs_right,
+            self.tabs_y,
+            tabs,
+        )
+        .0
     }
 
     pub(super) fn row_rect(&self, index: usize) -> HudBounds {

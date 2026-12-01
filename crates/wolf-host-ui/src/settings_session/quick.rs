@@ -25,10 +25,14 @@ impl SettingsSession {
         }
     }
 
-    /// Whether the pill shows: the front end shows it, the player's setting is on, and the modal
-    /// is closed.
+    /// Whether the pill shows: the policy allows it, the front end shows it, the player's setting
+    /// is on, and the modal is closed.
     pub fn quick_bar_shown(&self) -> bool {
-        self.quick_bar_visible && self.settings.quick_bar && !self.is_open()
+        self.quick_bar.is_enabled()
+            && self.policy.quick_bar_enabled()
+            && self.quick_bar_visible
+            && self.settings.quick_bar
+            && !self.is_open()
     }
 
     /// The pill.
