@@ -3103,15 +3103,38 @@ fn shown_over(preserves_motion: bool, first: &str, second: &str) -> (i32, i32, b
 }
 
 #[test]
-fn a_ver_1_show_of_another_source_drops_the_shown_picture() {
+fn a_ver_1_show_of_another_source_keeps_the_picture() {
+    // Both go on from the step before the interrupted position, 40, as the relative target.
+    for preserves_motion in [false, true] {
+        assert_eq!(
+            shown_over(preserves_motion, "Picture/A.png", "Picture/B.png"),
+            (40, 7, true),
+            "preserves motion: {preserves_motion}"
+        );
+    }
+}
+
+#[test]
+fn a_ver_1_show_of_another_source_keeps_effects_mask_and_age() {
+    let mut pictures = Pictures::new();
+    pictures.set_show_preserves_motion(false);
+    pictures.apply(show_file(1, "Picture/A.png"));
+    pictures.apply(effect_cmd(
+        1,
+        PictureEffect::AdjustColor {
+            color: [200, 100, 50],
+            duration: 0,
+        },
+    ));
+    pictures.shown.get_mut(&1).unwrap().mask_enabled = true;
+    let old = pictures.get(1).unwrap().clone();
+    pictures.apply(show_file(2, "Picture/A.png"));
+    pictures.apply(show_source(text("M"), PictureChange::default()));
+    let new = pictures.get(1).unwrap();
+    assert_ne!(old.effects, PictureEffects::default());
     assert_eq!(
-        shown_over(false, "Picture/A.png", "Picture/B.png"),
-        (0, 0, false)
-    );
-    // Ver 2 goes on from the step before the interrupted position, 40.
-    assert_eq!(
-        shown_over(true, "Picture/A.png", "Picture/B.png"),
-        (40, 7, true)
+        (new.effects, new.mask_enabled, new.shown_at),
+        (old.effects, true, old.shown_at)
     );
 }
 
@@ -3137,7 +3160,7 @@ fn a_ver_1_show_over_a_fading_picture_still_revives_it() {
 
 #[test]
 fn a_ver_1_linked_show_of_another_source_is_set_against_the_camera() {
-    // The new picture was never linked, so the link adds the camera to the given position.
+    // The picture shown before is linked, so a linked offset is kept as it is.
     let mut pictures = Pictures::new();
     pictures.set_show_preserves_motion(false);
     pictures.set_camera((30, 40));
@@ -3149,5 +3172,63 @@ fn a_ver_1_linked_show_of_another_source_is_set_against_the_camera() {
             ..linked(1, 2)
         },
     ));
-    assert_eq!(at(&pictures, 1), (31, 42));
+    assert_eq!(at(&pictures, 1), (36, 48));
+    assert!(pictures.get(1).unwrap().link_to_scroll);
+}
+
+/// Picture 1, shown linked at (5, 6) under a camera at (30, 40), then shown from another
+/// file unlinked, offset by (100, 200) at double width, over `duration` frames.
+fn unlinked_over_linked(preserves_motion: bool, duration: u32) -> Pictures {
+    let mut pictures = Pictures::new();
+    pictures.set_show_preserves_motion(preserves_motion);
+    pictures.set_camera((30, 40));
+    pictures.apply(show_with(1, linked(5, 6)));
+    pictures.tick();
+    pictures.apply(show_source(
+        file("Picture/B.png"),
+        PictureChange {
+            x: Some(100),
+            y: Some(200),
+            relative: true,
+            zoom_width: Some(200),
+            duration,
+            ..PictureChange::default()
+        },
+    ));
+    pictures
+}
+
+/// Picture 1's position, opacity and horizontal zoom.
+fn start_look(pictures: &Pictures) -> (i32, i32, i32, i32) {
+    let look = look(pictures, 1);
+    (look.x, look.y, look.opacity, look.zoom_width)
+}
+
+#[test]
+fn a_linked_relative_show_of_another_source_ends_alike_in_both_versions() {
+    // Leaving the link turns the offset into (70, 160), added to (35, 46).
+    for preserves_motion in [false, true] {
+        let pictures = unlinked_over_linked(preserves_motion, 0);
+        let picture = pictures.get(1).unwrap();
+        assert_eq!(start_look(&pictures), (105, 206, 255, 200));
+        assert!(!picture.link_to_scroll && !picture.is_moving());
+    }
+}
+
+#[test]
+fn only_a_ver_1_show_of_another_source_restarts_the_transition() {
+    // Ver 1 starts at the converted offset itself, transparent and already zoomed.
+    for (preserves_motion, start, halfway) in [
+        (false, (70, 160, 0, 200), (88, 183, 128, 200)),
+        (true, (35, 46, 255, 100), (70, 126, 255, 150)),
+    ] {
+        let mut pictures = unlinked_over_linked(preserves_motion, 2);
+        let target = pictures.get(1).unwrap().target();
+        assert_eq!((target.x, target.y, target.opacity), (105, 206, 255));
+        assert_eq!(start_look(&pictures), start);
+        pictures.tick();
+        assert_eq!(start_look(&pictures), halfway);
+        pictures.tick();
+        assert_eq!(start_look(&pictures), (105, 206, 255, 200));
+    }
 }

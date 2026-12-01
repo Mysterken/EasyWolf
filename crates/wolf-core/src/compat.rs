@@ -161,7 +161,8 @@ pub struct CompatProfile {
     /// A command 150 Show over a shown picture goes on from where its motion is, whatever the
     /// new source (Picture Behavior Ver 2, [`VER_350_OPERATORS_VERSION`]). Below it (Ver 1), a
     /// Show of a text picture or of another source over a picture that is not fading out
-    /// starts a new picture.
+    /// keeps the picture and its target, but its transition starts as a new picture's does
+    /// ([`crate::picture::Pictures::set_show_preserves_motion`]).
     pub picture_show_preserves_motion: bool,
     /// Command 122 knows Regex Extract (Single Entry) `0x40600`
     /// ([`REGEX_EXTRACT_ONE_VERSION`]); below it the operation changes nothing.

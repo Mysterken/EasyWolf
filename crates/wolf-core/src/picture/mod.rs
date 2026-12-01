@@ -253,6 +253,21 @@ impl Picture {
         }
     }
 
+    /// Makes the motion under way start as a new picture's would: transparent, at
+    /// `(x, y)`, and otherwise already looking as its target does. Without a motion the
+    /// picture is at its target and stays there.
+    fn restart_transition_at(&mut self, x: i32, y: i32) {
+        if let Some(motion) = &mut self.motion {
+            motion.from = PictureLook {
+                x,
+                y,
+                opacity: 0,
+                ..motion.to
+            };
+            self.look = motion.from;
+        }
+    }
+
     /// The cell shown: an auto pattern switch's pattern (command 290 types
     /// 8..=10, [`PictureEffects::pattern`]) over the picture's own.
     pub fn shown_pattern(&self) -> i32 {
@@ -735,7 +750,9 @@ impl Pictures {
     /// Sets whether a Show over a shown picture always goes on from where its motion is (the
     /// default). Off (`adjusted_version` below 350, see
     /// [`crate::compat::CompatProfile::picture_show_preserves_motion`]), a Show of a text picture
-    /// or of another source over a picture that is not fading out starts a new picture.
+    /// or of another source over a picture that is not fading out still ends where it would,
+    /// but its transition starts transparent, at the given position, with the rest of the
+    /// target's look.
     pub fn set_show_preserves_motion(&mut self, preserve: bool) {
         self.show_resets_motion = !preserve;
     }
