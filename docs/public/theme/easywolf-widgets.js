@@ -742,7 +742,7 @@
     const prevPageBtn = root.querySelector('[data-role="var-prev-page"]');
     const nextPageBtn = root.querySelector('[data-role="var-next-page"]');
 
-    // Authentic a v2.x Wolf game Map 4 state (Screenshot 3)
+    // Authentic v2.x Map 4 state (Screenshot 3)
     const page0Sys = [0, 10, 432, 310, 360, 300, 120, 0, 20, 120, 6, 0, 0, 0, 1, 16, 5, -1, 2, 1];
     const page0S = ['', '', '2F:East Hall', 'Save/AutoSave.sav', 'Nursery', ''];
     const page0C = [90000, 0, 0, 0, 75591, 0, 0, 0, 0, 0];
@@ -1062,7 +1062,7 @@
               vMagic = payload[magicOffset] | (payload[magicOffset + 1] << 8);
               const magicHex = '0x' + vMagic.toString(16).toUpperCase().padStart(4, '0');
               if (vMagic === 0x80) {
-                magicStr = magicHex + ' (WOLF v2.20–v2.24z a v2.x Wolf game Era)';
+                magicStr = magicHex + ' (WOLF v2.20–v2.24z Era)';
               } else if (vMagic === 0x7D) {
                 magicStr = magicHex + ' (WOLF v2.00–v2.10 Classic)';
               } else if (vMagic === 0x7B) {

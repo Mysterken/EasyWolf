@@ -1,5 +1,5 @@
 //! `EASYWolf` host rule: while a tap walk steps the hero, command 123's basic-key read sees the
-//! direction of the step as held, so a map event that waits for "any direction" (a v2.x Wolf game's
+//! direction of the step as held, so a map event that waits for "any direction" (a v2.0 game's
 //! room-name label) ends as it does with a key. Not Game.exe behaviour. Runs on the synthetic
 //! game, so no `.targets/` is needed.
 
@@ -24,7 +24,7 @@ fn command(command_type: u32, int_args: &[i32]) -> EventCommand {
 
 /// A host whose game has one parallel common event, running while V[9] is 0, that waits for one
 /// of the four direction keys (command 123, basic keys, "held" read, wait) and then raises V[9],
-/// the way Common Event 76 of a v2.x Wolf game waits for the first step.
+/// the way Common Event 76 of that game waits for the first step.
 fn waiting_game() -> EngineHost {
     let mut host = EngineHost::new(AssetLoader::load_from(None));
     let waiter = CommonEvent {

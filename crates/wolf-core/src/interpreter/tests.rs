@@ -1135,7 +1135,7 @@ fn a_load_restores_the_saved_map_zoom_and_keeps_the_shown_one_without() {
 
 #[test]
 fn a_load_keeps_the_system_variables_the_save_does_not_hold() {
-    // The v2.x Wolf game game over: CE 37 set variable 8 (Base Font Size) at start-up and the
+    // The v2.0 game's game over: CE 37 set variable 8 (Base Font Size) at start-up and the
     // `0x7D` layout's system record gives no variable back, so CONTINUE's load must not
     // zero it (message and choice windows then draw at size 0).
     let mut data = SaveData::default();

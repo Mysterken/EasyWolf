@@ -917,7 +917,7 @@ fn humanize_slug_keeps_existing_capitals_cjk_and_authored_titles() {
 fn the_game_version_is_deduced_from_the_name_of_the_folder_or_archive() {
     for (stem, want) in [
         ("Explorer_of_Yggdrasil_1.01_FKGI", Some("v1.01")),
-        ("Mad_Father_v2.0", Some("v2.0")),
+        ("Sample_Game_v2.0", Some("v2.0")),
         ("brave-alchemist-colette-v1-05", Some("v1.05")),
         ("Game Ver.1.4.2", Some("v1.4.2")),
         ("ゲーム (v1.2)", Some("v1.2")),
@@ -936,7 +936,7 @@ fn the_game_version_is_deduced_from_the_name_of_the_folder_or_archive() {
 #[test]
 fn a_card_starts_with_the_version_of_its_name_and_the_player_may_replace_it() {
     let temp = TempDir::new();
-    let rar = temp.write("Mad_Father_v2.0.rar", b"rar");
+    let rar = temp.write("Sample_Game_v2.0.rar", b"rar");
     let mut card = GameDescriptor::from_unextracted_archive(&rar).unwrap();
     assert_eq!(card.game_version.as_deref(), Some("v2.0"));
     let plain = temp.write("Ib.7z", b"7z");

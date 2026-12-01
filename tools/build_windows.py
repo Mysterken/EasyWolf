@@ -55,7 +55,7 @@ TARGET = "x86_64-pc-windows-msvc"
 PACKAGE_NAME = "EASYWolf-desktop-test"
 DRIVE_ROOTS = [Path("/mnt/c/Program Files"), Path("/mnt/c/Program Files (x86)")]
 SDK_ROOT = Path("/mnt/c/Program Files (x86)")
-DEFAULT_GAME = r"C:\Users\user\Downloads\MadFather208"
+DEFAULT_GAME = r"C:\Games\SampleGame"
 SOUNDFONT = ROOT / "crates" / "wolf-web" / "assets" / "soundfont.sf2"
 RUSTFLAGS = "-Ctarget-feature=+crt-static -Clinker-flavor=lld-link"
 

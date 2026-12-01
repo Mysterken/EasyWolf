@@ -388,7 +388,7 @@ class ResolveTest(GameFolder):
 
     def test_folder_names_are_safe(self):
         safe = package_desktop.safe_folder_name
-        self.assertEqual(safe('Mad: Father? <2>', "x"), "a v2.x Wolf game 2")
+        self.assertEqual(safe('Sample: Game? <2>', "x"), "Sample Game 2")
         self.assertEqual(safe("a/b\\c", "x"), "a b c")
         self.assertEqual(safe("ゲーム 名", "x"), "ゲーム 名")
         self.assertEqual(safe("  ...  ", "fallback"), "fallback")
@@ -465,10 +465,10 @@ class LinuxReleaseTest(GameFolder):
         self.assertEqual((release / "icon.png").read_bytes(), b"\x89PNG\r\n\x1a\nicon")
 
     def test_the_desktop_entry_is_a_freedesktop_launcher(self):
-        entry = (self.assemble("a v2.x Wolf game") / "mad-father.desktop").read_text(encoding="utf-8")
+        entry = (self.assemble("Sample Game") / "sample-game.desktop").read_text(encoding="utf-8")
         self.assertEqual(
             entry,
-            "[Desktop Entry]\nType=Application\nName=a v2.x Wolf game\nExec=./Game\n"
+            "[Desktop Entry]\nType=Application\nName=Sample Game\nExec=./Game\n"
             "Icon=icon\nTerminal=false\nCategories=Game;\n",
         )
 
@@ -538,16 +538,16 @@ class MacosBundleTest(GameFolder):
     def test_info_plist_is_valid_xml_with_the_bundle_keys(self):
         import plistlib
 
-        plist = self.assemble("a v2.x Wolf game") / "Contents" / "Info.plist"
+        plist = self.assemble("Sample Game") / "Contents" / "Info.plist"
         ElementTree.parse(plist)  # well-formed XML
         info = plistlib.loads(plist.read_bytes())
         self.assertEqual(
             info,
             {
                 "CFBundleExecutable": "Game",
-                "CFBundleIdentifier": "com.easywolf.game.mad-father",
-                "CFBundleName": "a v2.x Wolf game",
-                "CFBundleDisplayName": "a v2.x Wolf game",
+                "CFBundleIdentifier": "com.easywolf.game.sample-game",
+                "CFBundleName": "Sample Game",
+                "CFBundleDisplayName": "Sample Game",
                 "CFBundlePackageType": "APPL",
                 "CFBundleVersion": "1.0.0",
                 "CFBundleShortVersionString": "1.0.0",
@@ -594,7 +594,7 @@ class MacosBundleTest(GameFolder):
 class SlugTest(unittest.TestCase):
     def test_slugs_are_lowercase_ascii_words_joined_by_hyphens(self):
         slug = package_desktop.slug_of
-        self.assertEqual(slug("a v2.x Wolf game"), "mad-father")
+        self.assertEqual(slug("Sample Game"), "sample-game")
         self.assertEqual(slug("  Tom & <Jerry>!  "), "tom-jerry")
         self.assertEqual(slug("Ib 2"), "ib-2")
         self.assertEqual(slug("ゲーム"), "game")

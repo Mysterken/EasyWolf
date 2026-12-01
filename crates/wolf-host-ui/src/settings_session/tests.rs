@@ -207,10 +207,10 @@ fn owned(texts: [&str; 4]) -> (String, String, String, String) {
     (a, b, c, d)
 }
 
-fn mad_father() -> SettingsContext {
+fn sample_game() -> SettingsContext {
     SettingsContext::Game {
-        title: "a v2.x Wolf game".to_owned(),
-        game_id: "mad-father".to_owned(),
+        title: "Sample Game".to_owned(),
+        game_id: "sample-game".to_owned(),
     }
 }
 
@@ -228,7 +228,7 @@ fn the_system_settings_over_the_library_have_a_close_button_that_only_closes() {
 
 #[test]
 fn without_a_launcher_the_in_game_button_quits_the_game() {
-    for context in [SettingsContext::System, mad_father()] {
+    for context in [SettingsContext::System, sample_game()] {
         let mut session = session();
         session.set_context(context.clone(), true);
         assert_eq!(context.footer(true, true).label(), "Return to Launcher");
@@ -252,7 +252,7 @@ fn without_a_launcher_the_in_game_button_quits_the_game() {
 #[test]
 fn a_games_settings_in_the_game_return_to_the_launcher() {
     let mut session = session();
-    session.set_context(mad_father(), true);
+    session.set_context(sample_game(), true);
     session.toggle();
     compose_once(&mut session);
     tap(&mut session, ModalSpot::Return);
@@ -267,7 +267,7 @@ fn a_games_settings_over_the_library_reset_and_stay_open_showing_the_defaults() 
         master_volume: 20,
         ..PlayerSettings::default()
     });
-    session.set_context(mad_father(), false);
+    session.set_context(sample_game(), false);
     session.toggle();
     compose_once(&mut session);
     tap(&mut session, ModalSpot::Return);
@@ -287,8 +287,8 @@ fn a_games_settings_over_the_library_reset_and_stay_open_showing_the_defaults() 
 #[test]
 fn the_modal_is_headed_by_its_context_from_the_first_frame() {
     let mut session = session();
-    session.set_context(mad_father(), false);
-    assert_eq!(session.context(), &mad_father());
+    session.set_context(sample_game(), false);
+    assert_eq!(session.context(), &sample_game());
     session.toggle();
     compose_once(&mut session);
     let slint = session.slint.as_ref().unwrap();
@@ -297,7 +297,7 @@ fn the_modal_is_headed_by_its_context_from_the_first_frame() {
         owned([
             "GAME OVERRIDE",
             "Game Settings",
-            "a v2.x Wolf game",
+            "Sample Game",
             "Reset to Defaults"
         ])
     );
@@ -1470,7 +1470,7 @@ fn a_status_set_before_the_modal_opens_is_shown_when_it_does() {
 fn a_games_own_settings_have_no_about() {
     let mut session = SettingsSession::new(PlayerSettings::default());
     session.set_about(Some(about_of_this_app()));
-    session.set_context(mad_father(), false);
+    session.set_context(sample_game(), false);
     session.overlay.open(SettingsTab::Display);
     session.compose(1280, 4800, &HudStats::default());
     assert!(!session.slint.as_ref().unwrap().is_about_shown());

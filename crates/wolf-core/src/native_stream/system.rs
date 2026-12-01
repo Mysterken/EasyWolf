@@ -100,7 +100,7 @@ pub(super) const SYSTEM_FIELDS: [(u32, &str, usize, SystemField); 23] = [
 ];
 
 /// The music of a `0x7D` system record: the `u16`-length text and the volume and
-/// pitch the writer puts after it. Owner saves of a v2.x Wolf game hold
+/// pitch the writer puts after it. Owner saves of the v2.0 game hold
 /// `BGM/[HMIX]….ogg` with 50 and 100, and an empty text with 100 and 80 once the music stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct V200Music {

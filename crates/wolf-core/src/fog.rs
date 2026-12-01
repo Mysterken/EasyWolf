@@ -34,12 +34,12 @@ pub const FOG_FROM_STRING: i32 = -2;
 
 /// What variable 61 reads before anything sets it. **Assumption, not
 /// verified in Game.exe:** with 0 an unset game would draw row 0 of the
-/// list on every map, so a fresh game has no fog. (a v2.x Wolf game's title
+/// list on every map, so a fresh game has no fog. (The v2.0 game's title
 /// event writes 4 into variable 61 itself.)
 pub const DEFAULT_FOG_NUMBER: i32 = FOG_NONE;
 /// What variable 64 (blend mode) reads before anything sets it.
-/// **Assumption, not verified in Game.exe:** normal alpha. Nothing in Mad
-/// Father's title event writes variable 64 or 65 directly; its only writes
+/// **Assumption, not verified in Game.exe:** normal alpha. Nothing in the v2.0
+/// game's title event writes variable 64 or 65 directly; its only writes
 /// are in the common event that sets a fog from its arguments.
 pub const DEFAULT_FOG_BLEND: i32 = 0;
 /// What variable 65 (opacity) reads before anything sets it.

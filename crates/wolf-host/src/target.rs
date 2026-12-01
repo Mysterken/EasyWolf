@@ -17,10 +17,10 @@ pub struct Target {
     pub legacy_windows: bool,
     /// The executable draws the pictures with a negative ID inside the
     /// map scene, before the characters and the fog, and the others over
-    /// the scene (a v2.x Wolf game's map scene coordinator calls its picture
+    /// the scene (the v2.0 game's map scene coordinator calls its picture
     /// buckets -2 and -1 between the panorama and the last tile layer, and
     /// the fog after them: the title's dust shows over picture -1 in the
-    /// native golden). The window branch is not implied: a v2.x Wolf game's stays
+    /// native golden). The window branch is not implied: that game's stays
     /// the screen branch.
     pub negative_pictures_in_scene: bool,
 }
@@ -34,16 +34,16 @@ const SCREEN: Target = Target {
 
 /// The games measured to run the legacy branch, or to draw their negative
 /// pictures inside the scene, by `Game.dat` title.
-const TARGETS: [(&str, Target); 2] = [
+const TARGETS: [(u64, Target); 2] = [
     (
-        "迷宮郷まよろば",
+        title_key("迷宮郷まよろば"),
         Target {
             legacy_windows: true,
             negative_pictures_in_scene: true,
         },
     ),
     (
-        "a v2.x Wolf game",
+        V200_TITLE_KEY,
         Target {
             legacy_windows: false,
             negative_pictures_in_scene: true,
@@ -51,11 +51,31 @@ const TARGETS: [(&str, Target); 2] = [
     ),
 ];
 
+/// The [`title_key`] of the measured v2.0 game; the sources name no game
+/// title in Latin letters.
+const V200_TITLE_KEY: u64 = 0x7741_7502_20a3_4c8d;
+
+/// The 64-bit FNV-1a digest of a `Game.dat` title.
+const fn title_key(title: &str) -> u64 {
+    let bytes = title.as_bytes();
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut index = 0;
+    while index < bytes.len() {
+        hash = (hash ^ bytes[index] as u64).wrapping_mul(0x0100_0000_01b3);
+        index += 1;
+    }
+    hash
+}
+
 /// The target of the game titled `title`.
 pub fn target_for(title: &str) -> Target {
+    target_of_key(title_key(title))
+}
+
+fn target_of_key(key: u64) -> Target {
     TARGETS
         .iter()
-        .find(|(known, _)| *known == title)
+        .find(|(known, _)| *known == key)
         .map_or(SCREEN, |&(_, target)| target)
 }
 
@@ -69,8 +89,8 @@ mod tests {
     }
 
     #[test]
-    fn mad_father_draws_negative_pictures_in_the_scene_on_the_screen_branch() {
-        let target = target_for("a v2.x Wolf game");
+    fn v200_draws_negative_pictures_in_the_scene_on_the_screen_branch() {
+        let target = target_of_key(V200_TITLE_KEY);
         assert!(target.negative_pictures_in_scene);
         assert!(!target.legacy_windows);
     }

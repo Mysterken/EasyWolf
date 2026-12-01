@@ -8,7 +8,7 @@
 //!
 //! - The floor holds what a typical scene needs to stay smooth: the pictures on screen are never
 //!   dropped, and the measured sets of the reference games are a few MiB at their titles and first
-//!   maps (`v300_utf8`: 5 MiB) up to 150 MiB for all of a v2.x Wolf game's pictures.
+//!   maps (`v300_utf8`: 5 MiB) up to 150 MiB for all of `v200`'s pictures.
 //! - The share keeps the cache a small part of what Android lets the app have before it kills it
 //!   in the background: 4 GiB of RAM gives 256 MiB, 6 GiB gives 384 MiB.
 //! - The ceiling stops a large phone from caching what it cannot use: more than 384 MiB of

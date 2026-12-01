@@ -44,10 +44,10 @@
 //! | `v300_utf8` Data, zip     |    1464 MiB  |           1472 MiB  |
 //! | `wolf_game_v224z_en`, dir |     452 MiB  |            452 MiB  |
 //! | `wolf_game_v224z_en`, zip |     464 MiB  |            464 MiB  |
-//! | `v200` (a v2.x Wolf game), dir  |     642 MiB  |  (not reached: 1)   |
+//! | `v200`, dir               |     642 MiB  |  (not reached: 1)   |
 //! | `wolf_game_v3733_ja`, dir |     454 MiB  |            454 MiB  |
 //!
-//! (1) Mashing confirm for 2400 ticks does not leave a v2.x Wolf game's title.
+//! (1) Mashing confirm for 2400 ticks does not leave the `v200` title.
 //!
 //! Measured, in the order of size:
 //!
@@ -56,7 +56,7 @@
 //!    loaded it and kept the lot: one `NotoSansCJK-Regular.ttc` face (31 MiB file, 65 535 glyphs)
 //!    keeps **330 MiB**, `Meiryo` 104 MiB for 9 MiB, `Arial` 13 MiB for 1 MiB. The engine parses a
 //!    face for every slot that resolves to it, so `v300_utf8`'s four font names (three of which
-//!    the phone resolves to Noto) hold 1000 MiB, a v2.x Wolf game's three `Meiryo` slots 316 MiB, and a
+//!    the phone resolves to Noto) hold 1000 MiB, `v200`'s three `Meiryo` slots 316 MiB, and a
 //!    game that names one font and has a Latin sub-font still pays for two. `assign_fonts` also
 //!    runs three times while a session starts (host, game fonts, system fonts), and a slot is
 //!    parsed before the previous one is dropped, so the peak is one face above the steady state.
@@ -66,7 +66,7 @@
 //!    `Data.wolf` and `SE.wolf` are held whole too (`SE.wolf`: 33 MiB of `v300_utf8`).
 //! 3. **Decoded pictures are never dropped.** At the title the textures are small (5 MiB in
 //!    `v300_utf8` after its first map: pictures, tileset, sheets), but the cache only grows:
-//!    `v300_utf8`'s 1379 pictures are 2.3 GiB decoded (283 MiB of files), a v2.x Wolf game's 184 are 149 MiB
+//!    `v300_utf8`'s 1379 pictures are 2.3 GiB decoded (283 MiB of files), `v200`'s 184 are 149 MiB
 //!    and its 21 fogs 41 MiB. A long session reaches whatever the game shows.
 //! 4. Frame buffers (0.3-1.2 MiB, four times that for the enlarged UI layer of a small game), the
 //!    glyph caches (kilobytes, bounded by `CACHE_LIMIT`), the databases and maps (6 MiB for the

@@ -33,7 +33,7 @@ The primary automated quality gate for game compatibility is the corpus audit ru
 just audit-corpus
 
 # Audit a custom directory or filter by game title
-just audit-corpus path/to/games --filter "a v2.x Wolf game"
+just audit-corpus path/to/games --filter "Sample Game"
 ```
 
 For each game in the corpus, `audit-corpus` executes three headless stages:
