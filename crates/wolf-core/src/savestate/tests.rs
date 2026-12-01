@@ -321,17 +321,22 @@ fn bad_magic_versions_and_cut_states_are_errors() {
     let mut builder = StateBuilder::new(&meta());
     builder.core(&runner, &player);
     let core = builder.finish();
-    // The masks, shadows and picture filter sections are optional and last: a cut just
+    // The masks, shadows, picture filter and motion sections are optional and last: a cut just
     // before one of them is a whole older state, which reads with that state's defaults.
     let file = StateFile::parse(&core).unwrap();
     let mut end = core.len();
-    let optional_cuts: Vec<usize> = [tags::PICTURE_FILTERS, tags::SHADOWS, tags::MASKS]
-        .into_iter()
-        .map(|tag| {
-            end -= 6 + file.section(tag).map_or(0, <[u8]>::len);
-            end
-        })
-        .collect();
+    let optional_cuts: Vec<usize> = [
+        tags::MOTION_HISTORY,
+        tags::PICTURE_FILTERS,
+        tags::SHADOWS,
+        tags::MASKS,
+    ]
+    .into_iter()
+    .map(|tag| {
+        end -= 6 + file.section(tag).map_or(0, <[u8]>::len);
+        end
+    })
+    .collect();
     for len in (0..core.len()).filter(|len| !optional_cuts.contains(len)) {
         let cut = &core[..len];
         let result = StateFile::parse(cut).and_then(|file| {

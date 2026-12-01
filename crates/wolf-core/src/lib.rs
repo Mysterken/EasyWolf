@@ -103,6 +103,7 @@ pub mod key_permissions;
 pub mod map_edit;
 pub mod map_info;
 pub mod message;
+pub mod motion_history;
 pub mod native_characters;
 mod native_fresh_templates;
 pub mod native_patch;

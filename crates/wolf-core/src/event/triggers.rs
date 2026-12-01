@@ -154,7 +154,9 @@ impl EventRunner {
         for (index, event) in events.iter().enumerate() {
             if let Some(actor) = self.actors.get_mut(index) {
                 actor.step_erase();
+                let before = self.actor_mark(index);
                 self.move_actor(index, player, events, map, autonomous, None);
+                self.record_actor_motion(index, before);
                 if let Some(actor) = self.actors.get_mut(index) {
                     actor.body.tick_walking_pose();
                     actor.effects.tick();

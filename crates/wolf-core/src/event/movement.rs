@@ -3,7 +3,76 @@
 
 use super::*;
 
+/// Whether each party character was mid-step, and where it was drawn.
+#[derive(Debug, Clone, Copy)]
+struct PartyMarks {
+    hero: (bool, (i32, i32)),
+    followers: [(bool, (i32, i32)); crate::follower::FOLLOWER_COUNT],
+}
+
 impl EventRunner {
+    /// Where `body` is drawn, in quarter pixels: a change over a movement phase is the delta
+    /// its [`crate::motion_history::MotionHistory`] records.
+    pub(super) fn drawn_quarter(&self, body: &Player) -> (i32, i32) {
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::as_conversions,
+            reason = "a tile size is a few dozen pixels, exact in f32"
+        )]
+        let tile_px = self.tile_size as f32;
+        quarter_pixels(body.render_position(tile_px))
+    }
+
+    /// Whether map event `index` is mid-step, and where it is drawn.
+    pub(super) fn actor_mark(&self, index: usize) -> Option<(bool, (i32, i32))> {
+        let actor = self.actors.get(index)?;
+        Some((actor.body.is_moving, self.drawn_quarter(&actor.body)))
+    }
+
+    /// Ends map event `index`'s movement phase, begun at `before`.
+    pub(super) fn record_actor_motion(&mut self, index: usize, before: Option<(bool, (i32, i32))>) {
+        if let (Some((mid_step, drawn)), Some((_, now))) = (before, self.actor_mark(index))
+            && let Some(actor) = self.actors.get_mut(index)
+        {
+            actor.body.motion.record(mid_step, now != drawn);
+        }
+    }
+
+    fn movement_marks(&self, player: &Player) -> PartyMarks {
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::as_conversions,
+            reason = "a tile size is a few dozen pixels, exact in f32"
+        )]
+        let tile_px = self.tile_size as f32;
+        PartyMarks {
+            hero: (player.is_moving, self.drawn_quarter(player)),
+            followers: player.followers.each_ref().map(|follower| {
+                (
+                    follower.is_moving,
+                    quarter_pixels(follower.render_position(tile_px)),
+                )
+            }),
+        }
+    }
+
+    /// Ends the party's movement phase: each character's history takes in what it did since
+    /// `before`. The one place a tick records the hero's and the followers' motion, so a step
+    /// the input phase starts after the events counts from the next tick.
+    fn record_party_motion(&self, player: &mut Player, before: PartyMarks) {
+        let after = self.movement_marks(player);
+        let (mid_step, drawn) = before.hero;
+        player.motion.record(mid_step, after.hero.1 != drawn);
+        for ((follower, (mid_step, drawn)), (_, now)) in player
+            .followers
+            .iter_mut()
+            .zip(before.followers)
+            .zip(after.followers)
+        {
+            follower.motion.record(mid_step, now != drawn);
+        }
+    }
+
     /// The hero's movement half (Game.exe, before the main
     /// event): a step under way advances, also while an event runs
     /// (Game.exe's character step has no such check), or the hero follows its forced route;
@@ -19,6 +88,7 @@ impl EventRunner {
     ) {
         self.sync_hero_animation(player);
         let (was_moving, from) = (player.is_moving, player.position());
+        let before = self.movement_marks(player);
         // A step the hero committed on the tick it arrived, which a released key (or a key no
         // longer allowed) leaves unsteered, is taken back before it runs a tick.
         player.begin_tick(self.hero.has_forced_route() || steering.is_some());
@@ -51,6 +121,7 @@ impl EventRunner {
                 crate::animation::neutral_column(self.character_settings.pattern_count);
         }
         self.tick_followers(player, events, map);
+        self.record_party_motion(player, before);
         player.tick_walking_pose_by(self.world.frame_step);
         self.hero.effects.tick();
         if self.interpreter.is_running() {

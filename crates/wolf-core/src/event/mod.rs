@@ -183,6 +183,7 @@ fn event_character_info(
             i32::from(actor.pattern)
         },
         moving: actor.body.is_moving,
+        motion: actor.body.motion,
         move_speed: actor.move_speed,
         shadow: page.map_or(0, |_| shadow_info_value(actor.shadow)),
         tile_tag: i32::from(collision.tile_tag(position.x, position.y)),

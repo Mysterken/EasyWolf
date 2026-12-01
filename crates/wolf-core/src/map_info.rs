@@ -11,6 +11,7 @@ use crate::collision::{
 use crate::compat::CompatProfile;
 use crate::contact::HalfPoint;
 use crate::map_edit::{ChipOverwrite, TileGrid, autotile_slots};
+use crate::motion_history::MotionHistory;
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::save::MapTileset;
 
@@ -120,6 +121,8 @@ pub struct CharacterInfo {
     pub pattern: i32,
     /// The character is walking between tiles (field 17).
     pub moving: bool,
+    /// What the last movement phases did, which field 17 also reads.
+    pub motion: MotionHistory,
     /// The move speed the character steps at: the hero's is what a save holds.
     pub move_speed: u8,
     /// The shadow sprite number: the active page's, -1 for none (255), 0
@@ -494,7 +497,8 @@ impl MapInfo {
     /// - fields above 30 (and below 0) read 0.
     ///
     /// - `4`: the lift off the ground; `16`: the animation pattern drawn;
-    ///   `17`: 1 while stepping between tiles;
+    ///   `17`: 1 while moving, from the walking flag and the movement history; -1 for a map
+    ///   event that is not erased and shows no page;
     /// - `11`: 1 when the drawn position (fields 6 and 7) is inside the
     ///   screen;
     ///
@@ -539,7 +543,7 @@ impl MapInfo {
             HEIGHT => character.lift,
             ON_SCREEN => i32::from(self.on_screen(character)),
             ANIMATION_PATTERN => character.pattern,
-            MOVING => i32::from(character.moving),
+            MOVING => self.moving_field(character),
             SHADOW => character.shadow,
             TILE_TAG => character.tile_tag,
             DIRECTION => i32::from(character.direction),
@@ -566,6 +570,22 @@ impl MapInfo {
 }
 
 impl MapInfo {
+    /// Field 17. The hero, a follower and an erased map event count the whole movement history,
+    /// so a walk reads 1 across tile boundaries; any other map event counts only the step under
+    /// way and this tick's delta, and reads -1 without a page.
+    fn moving_field(&self, character: &CharacterInfo) -> i32 {
+        let moving = match character.event {
+            Some(event) if !event.erased => {
+                if event.page.is_none() {
+                    return -1;
+                }
+                character.moving || character.motion.cur_delta
+            }
+            _ => character.moving || character.motion.recent(self.compat.moving_grace_window),
+        };
+        i32::from(moving)
+    }
+
     /// Whether the character's drawn screen position (fields 6 and 7) is
     /// inside the screen; a map that does not know its screen size has
     /// every character on it.

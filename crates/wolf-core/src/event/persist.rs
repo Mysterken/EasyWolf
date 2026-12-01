@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::character_shadow::low_byte;
+use crate::motion_history::MotionHistory;
 use crate::savestate::codec::{Persist, Reader, Writer, persist_struct};
 use crate::savestate::world as world_state;
 use crate::savestate::{FrameResolver, StateError, StateFile, read_section, tags};
@@ -15,6 +16,39 @@ persist_struct!(KeyTracker {
     directions,
     repeat
 });
+
+fn save_motion(player: &Player, actors: &[EventActor], w: &mut Writer) {
+    player.motion.save(w);
+    for follower in &player.followers {
+        follower.motion.save(w);
+    }
+    actors
+        .iter()
+        .map(|actor| actor.body.motion)
+        .collect::<Vec<_>>()
+        .save(w);
+}
+
+fn load_motion(
+    player: &mut Player,
+    actors: &mut [EventActor],
+    r: &mut Reader<'_>,
+) -> Result<(), StateError> {
+    player.motion = r.load()?;
+    for follower in &mut player.followers {
+        follower.motion = r.load()?;
+    }
+    let saved: Vec<MotionHistory> = r.load()?;
+    if saved.len() != actors.len() {
+        return Err(StateError::Corrupt(
+            "the movement histories differ from the map's events",
+        ));
+    }
+    for (actor, motion) in actors.iter_mut().zip(saved) {
+        actor.body.motion = motion;
+    }
+    Ok(())
+}
 
 impl EventRunner {
     /// Writes the core's sections: the runner's state, its world's and `player`'s.
@@ -94,6 +128,9 @@ impl EventRunner {
         w.section(tags::PICTURE_FILTERS, |w| {
             world.pictures.filter_stacks().save(w);
         });
+        w.section(tags::MOTION_HISTORY, |w| {
+            save_motion(player, actors, w);
+        });
     }
 
     /// Reads the core's sections of `file` into the runner and `player`; `events` are the
@@ -134,6 +171,10 @@ impl EventRunner {
             return Err(StateError::Corrupt(
                 "the map's events differ from the state's",
             ));
+        }
+        // After the characters, which load with no history.
+        if let Some(body) = file.section(tags::MOTION_HISTORY) {
+            read_section(body, None, |r| load_motion(player, &mut self.actors, r))?;
         }
         self.pages = MapEventPages::of_events(events);
         self.world.map_event_names = events
