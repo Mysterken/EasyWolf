@@ -4819,6 +4819,7 @@ fn loading_a_save_ends_the_event_and_moves_the_hero() {
             hero_move_speed: None,
             hero_half_tile: None,
             followers: Vec::new(),
+            hero_height: None,
             masked_characters: None,
         })
     );
@@ -4893,6 +4894,7 @@ fn saved_events_go_back_where_a_save_had_them_by_id() {
         live: None,
         route_index: None,
         move_speed: None,
+        height: 0,
     };
     runner.restore_events(
         &[
@@ -4929,6 +4931,7 @@ fn a_saved_event_resumes_its_route_where_the_save_had_it() {
         live: None,
         route_index,
         move_speed: None,
+        height: 0,
     };
     runner.restore_events(&[saved(3, Some(4)), saved(7, None)], &events);
     assert_eq!(runner.actors[0].route_index(), 4);
@@ -4953,6 +4956,7 @@ fn a_saved_event_keeps_the_page_graphic_and_a_facing_it_cannot_hold() {
             live: None,
             route_index: None,
             move_speed: None,
+            height: 0,
         }],
         &events,
     );
@@ -4988,6 +4992,7 @@ fn an_event_saved_erased_stays_erased_shows_no_page_and_never_starts() {
         live: None,
         route_index: None,
         move_speed: None,
+        height: 0,
     };
     runner.restore_events(&[saved(3, true), saved(7, true)], &events);
     assert!(runner.actors[0].is_erased() && runner.actors[1].is_erased());
@@ -5029,6 +5034,7 @@ fn an_event_saved_not_erased_runs_as_before() {
             live: None,
             route_index: None,
             move_speed: None,
+            height: 0,
         }],
         &events,
     );
@@ -5423,6 +5429,7 @@ fn a_half_tile_event_is_restored_to_its_saved_position() {
             live: None,
             route_index: None,
             move_speed: None,
+            height: 0,
         }],
         &events,
     );

@@ -368,6 +368,8 @@ enum FollowUp {
         direction: u8,
         hero_opacity: Option<u8>,
         hero_move_speed: Option<u8>,
+        /// The hero's height off the ground as the save holds it; `None` leaves hers.
+        hero_height: Option<i32>,
         followers: Vec<wolf_core::FollowerPlace>,
         /// The characters the screen mask clips, as the save flags them; `None` leaves the
         /// flags as they are.
@@ -1645,6 +1647,7 @@ impl EngineHost {
                 hero_move_speed,
                 hero_half_tile,
                 followers,
+                hero_height,
                 masked_characters,
             } => {
                 // The save's panorama, read before the transfer writes the loaded map's.
@@ -1664,6 +1667,7 @@ impl EngineHost {
                         direction,
                         hero_opacity,
                         hero_move_speed,
+                        hero_height,
                         followers,
                         masked_characters,
                         panorama,

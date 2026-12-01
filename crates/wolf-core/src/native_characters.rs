@@ -542,6 +542,7 @@ mod tests {
             live: None,
             route_index: None,
             move_speed: None,
+            height: 0,
         }
     }
 

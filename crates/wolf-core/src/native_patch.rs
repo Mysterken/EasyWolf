@@ -229,8 +229,9 @@ impl NativeStream {
         let mut events = Vec::with_capacity(data.events.len());
         for saved in &data.events {
             let record = pages.event(u32::try_from(saved.id).ok()?)?;
-            let live = saved.live.unwrap_or_else(|| {
-                LiveEvent::of_page(record.pages.len().checked_sub(1), record.pages.last())
+            let live = saved.live.unwrap_or_else(|| LiveEvent {
+                height: saved.height,
+                ..LiveEvent::of_page(record.pages.len().checked_sub(1), record.pages.last())
             });
             // The same ids on another map are other events: the base's
             // character is of use only on the same map.
@@ -342,6 +343,9 @@ impl NativeStream {
                 .get_mut(MOVE_SPEED_AT..MOVE_SPEED_AT.saturating_add(2))
         {
             word.copy_from_slice(&i16::from(speed).to_le_bytes());
+        }
+        if let Some(height) = data.hero_height {
+            patch_height(hero, height);
         }
         text.keep(&mut hero.graphic, data.party.sprite(0));
         for (slot, follower) in self.hero_block.followers.iter_mut().enumerate() {
@@ -556,12 +560,24 @@ fn keep_direction(engine: u8, stored: i16) -> i16 {
     }
 }
 
+/// The height off the ground (in the `0x7D` layout), the first word of the
+/// run that ends with the erased flag. A short run is left as it is.
+fn patch_height(character: &mut Character, height: i32) {
+    if let Some(word) = character.raw_c0_ba.bytes.first_chunk_mut::<4>() {
+        *word = height.to_le_bytes();
+    }
+}
+
 /// Rows 1 to 3, 9 and 12 of a map event: position, graphic, facing. The id
 /// is the base's, checked equal.
 fn patch_event(character: &mut Character, saved: &SavedEvent, text: Text) {
     character.half_tile = saved.position;
     text.keep(&mut character.graphic, &saved.graphic);
     character.direction = keep_direction(saved.direction, character.direction);
+    patch_height(
+        character,
+        saved.live.map_or(saved.height, |live| live.height),
+    );
     // The move speed, which a route may have changed (command 29).
     if let Some(speed) = saved.move_speed.or(saved.live.map(|live| live.move_speed))
         && let Some(word) = character

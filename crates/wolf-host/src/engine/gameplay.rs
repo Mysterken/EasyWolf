@@ -466,6 +466,7 @@ impl EngineHost {
                 direction,
                 hero_opacity,
                 hero_move_speed,
+                hero_height,
                 followers,
                 masked_characters,
                 panorama,
@@ -519,6 +520,11 @@ impl EngineHost {
                 if let Some(speed) = hero_move_speed {
                     self.events.hero.move_speed = speed;
                     self.player.set_move_speed(speed);
+                }
+                // And the height off the ground, which route command 58 or a variable write may
+                // have changed in the game that ended in the load.
+                if let Some(height) = hero_height {
+                    self.events.hero.height = height;
                 }
                 // A save holds no standing column: the hero stands on the sheet's neutral one,
                 // not on a column a route of the game that ended in the load left her on.

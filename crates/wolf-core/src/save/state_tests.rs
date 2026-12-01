@@ -50,6 +50,8 @@ struct Spec {
     route_index: i16,
     /// In the `0x7D` layout: erased and staying so.
     erased: bool,
+    /// In the `0x7D` layout: the height off the ground.
+    height: i32,
 }
 
 const fn spec(id: i32, half: (i32, i32), graphic: &'static str, direction: i16) -> Spec {
@@ -61,6 +63,7 @@ const fn spec(id: i32, half: (i32, i32), graphic: &'static str, direction: i16) 
         rich: false,
         route_index: 0,
         erased: false,
+        height: 0,
     }
 }
 
@@ -80,7 +83,7 @@ fn character(w: &mut W, layout: StateLayout, c: &Spec) {
     w.i32(c.id);
     w.i32(c.half.0);
     w.i32(c.half.1);
-    w.i32(0xC0); // The record's next fields
+    w.i32(c.height); // The record's next fields
     w.u8(1); // The record's next fields
     if layout.has_extended_characters() {
         w.i32(-1);
@@ -1014,7 +1017,7 @@ fn v200_character(w: &mut W, c: &Spec) {
     w.i32(c.id);
     w.i32(c.half.0);
     w.i32(c.half.1);
-    w.zeros(4); // The record's next fields
+    w.i32(c.height); // The record's next fields
     w.u8(u8::from(c.erased)); // The record's next fields
     w.i32(-1); // The record's next fields
     w.s16(c.graphic);
@@ -1371,6 +1374,7 @@ fn native_character(
         graphic: graphic.to_owned(),
         direction,
         erased: false,
+        height: 0,
         kind: 0,
         route_index: 0,
         opacity: u8::MAX,
@@ -1451,6 +1455,7 @@ fn a_decoded_state_keeps_every_map_event_by_id_in_half_tiles() {
                 live: None,
                 route_index: Some(0),
                 move_speed: Some(3),
+                height: 0,
             },
             SavedEvent {
                 id: 0,
@@ -1461,9 +1466,235 @@ fn a_decoded_state_keeps_every_map_event_by_id_in_half_tiles() {
                 live: None,
                 route_index: Some(0),
                 move_speed: Some(3),
+                height: 0,
             },
         ]
     );
+}
+
+#[test]
+fn a_decoded_state_keeps_the_height_of_the_hero_and_each_event() {
+    let mut data = SaveData::default();
+    assert_eq!(data.hero_height, None, "an engine save says nothing");
+    let mut raised = state(12);
+    raised.hero.height = 24;
+    raised.map.events[0].height = -5;
+    data.apply_state(&raised);
+    assert_eq!(data.hero_height, Some(24));
+    let heights: Vec<_> = data.events.iter().map(|e| e.height).collect();
+    assert_eq!(heights, [-5, 0]);
+}
+
+// ---- character height (in the 0x7D layout) ------------------
+
+/// Two events, a hero and five followers, each at its own height.
+fn raised_characters() -> ([Spec; 2], Spec, Vec<Spec>) {
+    let events = [
+        Spec {
+            height: -5,
+            ..spec(1, (11, 12), "", 2)
+        },
+        Spec {
+            height: 70_000,
+            erased: true,
+            ..spec(2, (12, 12), "", 2)
+        },
+    ];
+    let hero = Spec {
+        height: 24,
+        ..spec(-2, (16, 14), "CharaChip/Hero.png", 8)
+    };
+    let mut followers = followers();
+    followers[0].height = 3;
+    (events, hero, followers)
+}
+
+fn assert_raised(state: &NativeState) {
+    assert_eq!(state.hero.height, 24, "{:?}", state.layout);
+    let events: Vec<_> = state.map.events.iter().map(|e| e.height).collect();
+    assert_eq!(events, [-5, 70_000], "{:?}", state.layout);
+    let followers: Vec<_> = state.followers.iter().map(|f| f.height).collect();
+    assert_eq!(followers, [3, 0, 0, 0, 0], "{:?}", state.layout);
+}
+
+#[test]
+fn a_v200_stream_decodes_the_height_of_each_character() {
+    let (events, hero, followers) = raised_characters();
+    let state = v200_save(v200_stream_of(&events, &hero, &followers))
+        .native_state()
+        .unwrap();
+    assert_eq!(state.layout, StateLayout::Version200);
+    assert_raised(&state);
+}
+
+#[test]
+fn a_v3_stream_decodes_the_height_of_each_character() {
+    let (events, hero, followers) = raised_characters();
+    for layout in [
+        StateLayout::Version300Utf8,
+        StateLayout::Version224,
+        StateLayout::Version300,
+    ] {
+        let bytes = build(&Stream {
+            layout,
+            map_id: 12,
+            camera: (0, 0),
+            size: (2, 2, 1),
+            events: &events,
+            bgm: "",
+            hero: &hero,
+            followers: &followers,
+        });
+        let native = NativeSave::new(
+            SaveHeaderRecord {
+                title_raw: b"T\0".to_vec(),
+                version_magic: layout.version_magic(),
+            },
+            bytes,
+            [1, 2, 3],
+        );
+        let state = native.native_state().unwrap();
+        assert_eq!(state.layout, layout);
+        assert_raised(&state);
+    }
+}
+
+/// Patches heights over a fresh stream of `layout` and checks the first four bytes of each run, the flag after them, and what a load of the written stream gives back.
+/// Then does the same through a map rebuild.
+fn check_height_round_trip(layout: StateLayout) {
+    use crate::native_characters::EventRecord;
+    use crate::native_stream::{EventTail, MapEvent, NativeStream, RawText};
+    let encoding = WolfEncoding::ShiftJis;
+    let mut base = NativeStream::fresh(layout, encoding, None).unwrap();
+    let empty_map = base.clone();
+    // The base holds another game's height, and an erased flag a patch leaves alone.
+    base.hero_block.hero.raw_c0_ba.bytes = vec![9, 0, 0, 0, 1];
+    let template = base.hero_block.hero.clone();
+    base.map.events = [1, 2]
+        .map(|id| {
+            let mut character = template.clone();
+            character.id = id;
+            MapEvent {
+                character,
+                tail: layout.has_extended_characters().then(|| EventTail {
+                    flag: 0,
+                    name: RawText::default(),
+                }),
+            }
+        })
+        .into();
+    let saved = |id, live: Option<i32>, height| SavedEvent {
+        id,
+        position: (2, 2),
+        graphic: String::new(),
+        direction: 2,
+        erased: false,
+        live: live.map(|height| LiveEvent {
+            height,
+            ..LiveEvent::of_page(None, None)
+        }),
+        route_index: None,
+        move_speed: None,
+        height,
+    };
+    // A fresh stream's map ID is the sentinel -1: give the base the game's map, so the first
+    // patch writes over its characters instead of rebuilding them.
+    base.map.id = 1;
+    let data = SaveData {
+        map_id: 1,
+        // The engine's live value wins over the plain one.
+        events: vec![saved(1, None, -5), saved(2, Some(70_000), 99)],
+        hero_height: Some(24),
+        ..SaveData::default()
+    };
+    let run = |height: i32, flag: u8| {
+        let mut bytes = height.to_le_bytes().to_vec();
+        bytes.push(flag);
+        bytes
+    };
+    let reread = |stream: &NativeStream| NativeStream::parse(&stream.write(), layout).unwrap();
+    let load = |stream: &NativeStream| {
+        let native = NativeSave::new(
+            SaveHeaderRecord {
+                title_raw: b"T\0".to_vec(),
+                version_magic: layout.version_magic(),
+            },
+            stream.write(),
+            [1, 2, 3],
+        );
+        let mut loaded = SaveData::default();
+        loaded.apply_state(&native.native_state().unwrap());
+        loaded
+    };
+
+    let mut patched = base.clone();
+    assert!(!patched.patch(&data, encoding).unwrap().rebuilt_map);
+    let written = reread(&patched);
+    assert_eq!(written.hero_block.hero.raw_c0_ba.bytes, run(24, 1));
+    let events: Vec<_> = written
+        .map
+        .events
+        .iter()
+        .map(|e| e.character.raw_c0_ba.bytes.clone())
+        .collect();
+    assert_eq!(events, [run(-5, 1), run(70_000, 1)], "{layout:?}");
+    let loaded = load(&patched);
+    assert_eq!(loaded.hero_height, Some(24), "{layout:?}");
+    let heights: Vec<_> = loaded.events.iter().map(|e| e.height).collect();
+    assert_eq!(heights, [-5, 70_000], "{layout:?}");
+
+    // A save that holds no hero height leaves the base's.
+    let mut kept = base.clone();
+    let silent = SaveData {
+        hero_height: None,
+        ..data.clone()
+    };
+    kept.patch(&silent, encoding).unwrap();
+    assert_eq!(
+        reread(&kept).hero_block.hero.raw_c0_ba.bytes,
+        run(9, 1),
+        "{layout:?}"
+    );
+
+    // A base without the events: the characters are built anew, with the same heights.
+    let mut rebuilt = empty_map;
+    let record = |id| EventRecord {
+        id,
+        name: String::new(),
+        pages: Vec::new(),
+    };
+    let data = SaveData {
+        tiles: Some(MapTiles {
+            size: (0, 0, 0),
+            ids: Vec::new(),
+        }),
+        tileset: Some(MapTileset {
+            chip: String::new(),
+            autotile_chips: vec![String::new(); rebuilt.map.autotile_chips.len()],
+            passability: Vec::new(),
+        }),
+        event_pages: MapEventPages(std::sync::Arc::new(vec![record(1), record(2)])),
+        ..data
+    };
+    assert!(rebuilt.patch(&data, encoding).unwrap().rebuilt_map);
+    let heights: Vec<_> = load(&rebuilt).events.iter().map(|e| e.height).collect();
+    assert_eq!(heights, [-5, 70_000], "{layout:?}");
+}
+
+#[test]
+fn a_v200_save_round_trips_the_character_heights() {
+    check_height_round_trip(StateLayout::Version200);
+}
+
+#[test]
+fn a_v3_save_round_trips_the_character_heights() {
+    for layout in [
+        StateLayout::Version300Utf8,
+        StateLayout::Version224,
+        StateLayout::Version300,
+    ] {
+        check_height_round_trip(layout);
+    }
 }
 
 #[test]

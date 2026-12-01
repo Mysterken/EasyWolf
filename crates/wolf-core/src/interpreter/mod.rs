@@ -898,6 +898,9 @@ pub enum InterpreterSignal {
         hero_half_tile: Option<HalfPoint>,
         /// Where the followers stood (empty for an engine save, which puts them on the hero).
         followers: Vec<FollowerPlace>,
+        /// The hero's height off the ground as the save holds it (`None` for an engine save),
+        /// which the host gives the hero back.
+        hero_height: Option<i32>,
         /// The characters the screen mask clips, by ID, as a Game.exe save flags them;
         /// the host gives them back once the map is loaded. `None` leaves the flags alone.
         masked_characters: Option<std::collections::BTreeSet<i32>>,

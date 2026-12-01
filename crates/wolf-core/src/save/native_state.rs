@@ -102,6 +102,9 @@ pub struct NativeCharacter {
     pub direction: i16,
     /// The erased flag as stored (in the `0x7D` layout).
     pub erased: bool,
+    /// The height off the ground (in the `0x7D` layout); 0 when the run is
+    /// short.
+    pub height: i32,
     /// The character's kind (in the `0x9B` layout): 1 holds the interpreter state
     /// of a running event. 0 in the `0x7D` layout, whose record has no kind.
     pub kind: i32,
@@ -205,6 +208,11 @@ impl NativeSave {
             graphic: c.graphic.text(encoding),
             direction: c.direction,
             erased: c.raw_c0_ba.bytes.get(4).is_some_and(|&flag| flag != 0),
+            height: c
+                .raw_c0_ba
+                .bytes
+                .first_chunk::<4>()
+                .map_or(0, |b| i32::from_le_bytes(*b)),
             kind: c.kind,
             opacity: c.raw_48_4a.bytes.first_chunk().map_or(u8::MAX, |b| {
                 u8::try_from(i16::from_le_bytes(*b).clamp(0, 255)).unwrap_or(u8::MAX)
