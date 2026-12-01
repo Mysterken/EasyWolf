@@ -3881,6 +3881,26 @@ fn a_scaled_text_size_counts_a_border_in_screen_pixels() {
     }
 }
 
+#[test]
+fn a_scaled_text_size_truncates_an_odd_2x_box() {
+    // Game.exe divides the 2x box by the scale and drops the remainder
+    // (`font_typography.md` §8): a 65 px wide box reads 32, not 33.
+    let fonts = vector_fonts(FontMode::Smooth);
+    let mut odd_widths = 0;
+    for size in 8..24 {
+        let text = expand(&format!("\\f[{size}]W"), |_, _| None);
+        let laid_out = layout_with_images_scaled(&fonts, &text, |_| None, 2);
+        let (width, height) = (laid_out.width, laid_out.height);
+        odd_widths += width % 2;
+        assert_eq!(
+            text_size_scaled(&fonts, &text, |_| None, 2),
+            (width / 2, height / 2),
+            "\\f[{size}]: a {width} x {height} box at 2x"
+        );
+    }
+    assert!(odd_widths > 0, "no odd width to truncate");
+}
+
 /// A font engine with the synthetic vector font, base size 12, in `mode`.
 fn vector_fonts(mode: FontMode) -> FontEngine {
     let mut fonts = FontEngine::new().with_base_size(12);
