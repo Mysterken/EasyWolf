@@ -277,9 +277,9 @@ fn on_the_map_a_tap_still_walks_and_a_drag_presses_nothing() {
     };
     let mut hand = Hand::new();
     let start = (host.player.tile_x, host.player.tile_y, host.player.facing);
-    // The finger lands as a press, which is a tap walk's start: it is off here to see the drag
-    // alone.
-    host.tap_to_walk = false;
+    // A drag that leaves the tap's slop before the hold delay presses no button, so it starts
+    // no tap walk.
+    assert!(host.tap_to_walk);
     hand.drag_down(&mut host, 120);
     assert_eq!(
         (host.player.tile_x, host.player.tile_y, host.player.facing),
@@ -287,7 +287,6 @@ fn on_the_map_a_tap_still_walks_and_a_drag_presses_nothing() {
         "the drag moved nothing"
     );
     assert!(!host.is_tap_walking());
-    host.tap_to_walk = true;
 
     // A tap on a tile two to the left of the hero.
     let tile = host.tile_size as i32;
@@ -297,8 +296,9 @@ fn on_the_map_a_tap_still_walks_and_a_drag_presses_nothing() {
         8 * tile + tile / 2 - camera.1,
     );
     hand.touch_start(&mut host, 1, target);
-    assert!(host.is_tap_walking(), "the tap walk starts as before");
+    assert!(!host.is_tap_walking(), "the landing is no click yet");
     hand.touch_end(&mut host, 1);
+    assert!(host.is_tap_walking(), "the lift's click starts the walk");
     hand.tick(&mut host, 60);
     assert_eq!(host.player.tile_x, 13);
 }

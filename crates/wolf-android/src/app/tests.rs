@@ -93,7 +93,7 @@ fn a_tap_on_the_top_row_of_the_whole_screen_reaches_the_game() {
     assert!(bottom.inside);
     assert_eq!(bottom.position.1, app.host().framebuffer.height as i32 - 1);
     app.on_touch(1, TouchPhase::Started, 1200.0, 0.0);
-    tick(&mut app);
+    hold(&mut app);
     assert!(app.host().input.mouse.left);
     assert_eq!(app.host().input.mouse.y, 0);
 }
@@ -115,6 +115,16 @@ fn a_window_that_grew_without_a_resize_event_is_found() {
 fn tick(app: &mut MobileApp) -> TickReport {
     let due = app.timestep.next_tick();
     app.tick(due)
+}
+
+/// The ticks after which a finger resting on the game holds the left button: at 60 Hz, the
+/// first to be past [`wolf_host::TOUCH_HOLD_DELAY`].
+const HOLD_TICKS: u32 = 8;
+
+/// Runs the ticks that turn a finger resting on the game into a held left button.
+fn hold(app: &mut MobileApp) -> TickReport {
+    run_ticks(app, HOLD_TICKS - 1);
+    tick(app)
 }
 
 fn open_input_box(app: &mut MobileApp, cancellable: bool) {
@@ -182,11 +192,28 @@ fn screen_of(app: &MobileApp, (x, y): (f64, f64)) -> (f64, f64) {
 const GAME: (f64, f64) = (100.0, 20.0);
 
 #[test]
-fn a_tap_on_the_game_is_a_click_at_the_pixel_under_the_finger() {
+fn a_tap_on_the_game_is_a_two_tick_click_at_the_pixel_under_the_finger() {
     let mut app = rendered();
     let (x, y) = screen_of(&app, GAME);
     app.on_touch(1, TouchPhase::Started, x, y);
-    tick(&mut app);
+    let down = mouse_over(&mut app, 3);
+    assert!(down.iter().all(|mouse| !mouse.left && mouse.inside));
+    app.on_touch(1, TouchPhase::Ended, x, y);
+    let lifted = mouse_over(&mut app, 3);
+    let left: Vec<bool> = lifted.iter().map(|mouse| mouse.left).collect();
+    assert_eq!(left, [true, true, false]);
+    for mouse in &lifted[..2] {
+        assert_eq!((f64::from(mouse.x), f64::from(mouse.y)), GAME);
+        assert!(mouse.inside);
+    }
+}
+
+#[test]
+fn a_held_finger_is_the_left_button_at_the_pixel_under_it() {
+    let mut app = rendered();
+    let (x, y) = screen_of(&app, GAME);
+    app.on_touch(1, TouchPhase::Started, x, y);
+    hold(&mut app);
     let mouse = app.host().input.mouse;
     assert_eq!(
         (mouse.left, mouse.right, mouse.middle),
@@ -222,7 +249,9 @@ fn a_finger_resting_on_the_game_for_half_a_second_is_one_right_click() {
     let (x, y) = screen_of(&app, GAME);
     app.on_touch(1, TouchPhase::Started, x, y);
     let first = mouse_over(&mut app, 29);
-    assert!(first.iter().all(|mouse| mouse.left && !mouse.right));
+    let (hover, held) = first.split_at(HOLD_TICKS as usize - 1);
+    assert!(hover.iter().all(|mouse| !mouse.left && !mouse.right));
+    assert!(held.iter().all(|mouse| mouse.left && !mouse.right));
     let rest = mouse_over(&mut app, 10);
     assert!(
         rest.iter().all(|mouse| mouse.right && !mouse.left),
@@ -310,10 +339,11 @@ fn a_tap_shorter_than_a_tick_is_still_one_click() {
     let (x, y) = screen_of(&app, GAME);
     app.on_touch(1, TouchPhase::Started, x, y);
     app.on_touch(1, TouchPhase::Ended, x, y);
-    tick(&mut app);
-    assert!(app.host().input.mouse.left, "seen by the tick that follows");
-    tick(&mut app);
-    assert!(!app.host().input.mouse.left, "and only by that one");
+    let left: Vec<bool> = mouse_over(&mut app, 3)
+        .iter()
+        .map(|mouse| mouse.left)
+        .collect();
+    assert_eq!(left, [true, true, false], "two ticks, no more");
 }
 
 #[test]
@@ -343,17 +373,17 @@ fn a_finger_on_a_control_of_the_gamepad_is_not_the_mouse() {
         "over the game"
     );
     app.on_touch(1, TouchPhase::Started, x, y);
-    tick(&mut app);
+    hold(&mut app);
     assert!(app.host().input.up);
     assert!(!app.host().input.mouse.left);
     // Sliding onto the rest of the game does not make it one.
     let (gx, gy) = screen_of(&app, GAME);
     app.on_touch(1, TouchPhase::Moved, gx, gy);
-    tick(&mut app);
+    hold(&mut app);
     assert!(!app.host().input.mouse.left);
     // A finger on the game still is, while the thumb steers.
     app.on_touch(2, TouchPhase::Started, gx, gy);
-    tick(&mut app);
+    hold(&mut app);
     assert!(app.host().input.mouse.left);
     assert!(app.host().input.up);
 }
@@ -398,7 +428,7 @@ fn a_tap_on_the_open_panel_presses_it_and_never_reaches_the_game() {
         .compose_with_host(w, h, &wolf_render::HudStats::default(), Some(&app.host));
     let center = (f64::from(w) / 2.0, f64::from(h) / 2.0);
     app.on_touch(1, TouchPhase::Started, center.0, center.1);
-    tick(&mut app);
+    hold(&mut app);
     assert!(!app.host().input.mouse.left, "the finger is the panel's");
     app.on_touch(1, TouchPhase::Ended, center.0, center.1);
     tick(&mut app);
@@ -439,8 +469,10 @@ fn a_finger_that_began_before_the_panel_opened_still_lifts_for_the_game() {
     let mut app = rendered();
     let at = screen_of(&app, (50.0, 50.0));
     app.on_touch(1, TouchPhase::Started, at.0, at.1);
-    tick(&mut app);
+    hold(&mut app);
     assert!(app.host().input.mouse.left);
+    // Seen for a tap's two ticks, so the lift owes no click.
+    tick(&mut app);
     app.host.hud.toggle(wolf_render::HudTab::Engine);
     app.on_touch(1, TouchPhase::Ended, at.0, at.1);
     app.host.hud.close();
@@ -860,7 +892,7 @@ fn a_three_finger_hud_tap_never_clicks_the_game() {
     for (id, at) in (1..).zip(fingers) {
         app.on_touch(id, TouchPhase::Started, at.0, at.1);
     }
-    tick(&mut app);
+    hold(&mut app);
     assert!(!app.host().input.mouse.left, "three fingers down");
     for (id, at) in (1..).zip(fingers) {
         app.on_touch(id, TouchPhase::Ended, at.0, at.1);
@@ -876,7 +908,7 @@ fn a_three_finger_hud_tap_never_clicks_the_game() {
     // With the panel closed the next single finger is a click again.
     app.host.hud.close();
     app.on_touch(5, TouchPhase::Started, fingers[0].0, fingers[0].1);
-    tick(&mut app);
+    hold(&mut app);
     assert!(app.host().input.mouse.left);
 }
 
@@ -908,6 +940,7 @@ fn the_first_finger_on_the_game_drives_the_mouse_alone() {
     let first = screen_of(&app, (50.0, 50.0));
     let second = screen_of(&app, (200.0, 100.0));
     app.on_touch(1, TouchPhase::Started, first.0, first.1);
+    hold(&mut app);
     app.on_touch(2, TouchPhase::Started, second.0, second.1);
     app.on_touch(2, TouchPhase::Moved, second.0 + 5.0, second.1);
     tick(&mut app);
@@ -955,8 +988,11 @@ fn a_one_finger_drag_with_the_gamepad_hidden_steers_and_cancels_the_tap_walk() {
     let mut app = at_rest_with_pad(wolf_host::PadLayout::Off);
     let (x, y) = on_the_map(&app);
     app.on_touch(1, TouchPhase::Started, x, y);
-    tick(&mut app);
-    assert!(app.host().is_tap_walking(), "the landing walks, as a tap");
+    hold(&mut app);
+    assert!(
+        app.host().is_tap_walking(),
+        "a held landing walks, as a click"
+    );
     app.on_touch(1, TouchPhase::Moved, x, y + 150.0);
     assert!(!app.host().is_tap_walking(), "the drag takes over");
     assert_eq!(next_directions(&mut app), DOWN);
@@ -1000,7 +1036,7 @@ fn a_drag_with_the_gamepad_shown_is_no_joystick() {
     let mut app = at_rest_with_pad(wolf_host::PadLayout::Classic);
     let (x, y) = on_the_map(&app);
     app.on_touch(1, TouchPhase::Started, x, y);
-    tick(&mut app);
+    hold(&mut app);
     app.on_touch(1, TouchPhase::Moved, x, y + 150.0);
     assert_eq!(next_directions(&mut app), NO_DIRECTION);
     assert!(app.host().is_tap_walking(), "the tap walk goes on");
@@ -1066,7 +1102,8 @@ fn a_cancelled_touch_or_a_suspend_lets_go_of_the_mouse() {
     let mut app = rendered();
     let (x, y) = screen_of(&app, GAME);
     app.on_touch(1, TouchPhase::Started, x, y);
-    tick(&mut app);
+    hold(&mut app);
+    assert!(app.host().input.mouse.left);
     app.on_touch(1, TouchPhase::Cancelled, x, y);
     tick(&mut app);
     assert!(!app.host().input.mouse.left);
@@ -1082,7 +1119,7 @@ fn an_input_box_takes_the_touches_and_lets_go_of_the_mouse() {
     let mut app = rendered();
     let (x, y) = screen_of(&app, GAME);
     app.on_touch(1, TouchPhase::Started, x, y);
-    tick(&mut app);
+    hold(&mut app);
     assert!(app.host().input.mouse.left);
     // The box opens during a tick: the finger on the game is let go.
     open_input_box(&mut app, true);
@@ -1431,7 +1468,7 @@ fn a_touch_on_the_game_in_portrait_lands_on_the_pixel_drawn_there() {
             (f64::from(fb.0) / 2.0 - 0.5, f64::from(fb.1) / 2.0 - 0.5),
         );
         app.on_touch(1, TouchPhase::Started, x, y);
-        tick(&mut app);
+        hold(&mut app);
         assert!(app.host().input.mouse.left, "{w}x{h}");
         assert!(
             (app.host().input.mouse.x - fb.0 / 2).abs() <= 1
@@ -1451,7 +1488,7 @@ fn rotating_a_running_game_keeps_the_game_and_the_fingers_held() {
     let (gx, gy) = screen_of(&app, GAME);
     app.on_touch(1, TouchPhase::Started, confirm.x, confirm.y);
     app.on_touch(2, TouchPhase::Started, gx, gy);
-    run_ticks(&mut app, 3);
+    run_ticks(&mut app, HOLD_TICKS);
     assert!(app.host().input.action && app.host().input.mouse.left);
     let ticks = app.host().tick_count;
 
@@ -5829,9 +5866,10 @@ mod settings_wiring {
         // A finger down on the modal, anywhere.
         app.on_touch(2, TouchPhase::Started, 100.0, 100.0);
         assert!(app.game_fingers.is_empty());
-        assert!(!app.pointer.mouse().left);
+        assert_eq!(app.pointer.finger(), None);
         app.on_touch(2, TouchPhase::Ended, 100.0, 100.0);
         assert!(app.game_fingers.is_empty());
+        assert!(!app.pointer.mouse().left, "nor a click of its lift");
     }
 
     #[test]
@@ -5844,7 +5882,7 @@ mod settings_wiring {
         app.on_touch(1, TouchPhase::Started, left, y);
         assert_eq!(app.tracker().control_of(1), Some(TouchControl::Dpad));
         assert!(app.game_fingers.is_empty(), "the joystick's finger");
-        assert!(!app.pointer.mouse().left);
+        assert_eq!(app.pointer.finger(), None);
         app.on_touch(1, TouchPhase::Ended, left, y);
         assert!(app.pointer.take_tap().is_none());
         assert!(app.game_fingers.is_empty());

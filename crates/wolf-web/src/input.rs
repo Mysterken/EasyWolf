@@ -809,7 +809,10 @@ mod tests {
         map.mouse_move(on_canvas(5, 5));
         map.touch_start(1, on_canvas(40, 60));
         let seen = frame(&mut map);
-        assert_eq!((seen.x, seen.y, seen.left), (40, 60, true));
+        assert_eq!((seen.x, seen.y, seen.left), (40, 60, false));
+        map.advance_pointer(wolf_host::TOUCH_HOLD_DELAY);
+        let held = frame(&mut map);
+        assert_eq!((held.x, held.y, held.left), (40, 60, true));
     }
 
     #[test]
@@ -872,10 +875,19 @@ mod tests {
         let down = frame(&mut map);
         assert_eq!(
             (down.x, down.y, down.left, down.right),
-            (40, 60, true, false)
+            (40, 60, false, false)
         );
         map.advance_pointer(Duration::from_millis(100));
         map.touch_end(5);
+        for n in 0..wolf_host::TAP_CLICK_FRAMES {
+            let clicked = frame(&mut map);
+            assert_eq!(
+                (clicked.x, clicked.y, clicked.left, clicked.right),
+                (40, 60, true, false),
+                "frame {n}"
+            );
+            assert!(clicked.inside, "frame {n}");
+        }
         assert!(!frame(&mut map).left, "lifted");
     }
 

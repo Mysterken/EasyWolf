@@ -389,6 +389,13 @@ fn a_click_in_a_letterboxed_window_picks_the_tile_under_it() {
     assert_eq!((cself(&host, 20), cself(&host, 21)), (18, 20));
 }
 
+/// One tick, as a front end runs it.
+fn tick(host: &mut EngineHost, pointer: &mut PointerInput) {
+    host.input.mouse = pointer.mouse();
+    host.step();
+    pointer.end_frame();
+}
+
 #[test]
 fn a_tap_with_one_finger_picks_the_tile_under_it() {
     let Some(mut host) = switched_on() else {
@@ -407,14 +414,22 @@ fn a_tap_with_one_finger_picks_the_tile_under_it() {
     let point = window_point(&host, &view, (16, 19));
     let at: Option<MappedPoint> = view.map(point, screen);
     assert!(pointer.touch_start(1, at));
-    host.input.mouse = pointer.mouse();
-    host.step();
+    tick(&mut host, &mut pointer);
     // A second finger does not move it.
     assert!(!pointer.touch_start(2, view.map((10.0, 10.0), screen)));
+    // It makes the gesture two fingers, so lifting them is no click.
+    pointer.touch_end(2);
     pointer.touch_end(1);
-    pointer.end_frame();
-    host.input.mouse = pointer.mouse();
-    host.step();
+    for _ in 0..3 {
+        tick(&mut host, &mut pointer);
+    }
+    assert_eq!((cself(&host, 20), cself(&host, 21)), (0, 0), "two fingers");
+    assert!(pointer.touch_start(3, at));
+    tick(&mut host, &mut pointer);
+    pointer.touch_end(3);
+    for _ in 0..3 {
+        tick(&mut host, &mut pointer);
+    }
     assert_eq!((cself(&host, 20), cself(&host, 21)), (16, 19));
 }
 
