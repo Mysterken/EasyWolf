@@ -2682,7 +2682,7 @@ fn an_erased_slot_reads_minus_one_from_the_version_gate() {
 fn a_retained_erased_slot_is_frozen_and_a_show_takes_it_over() {
     use picture_field::{IN_USE, X};
     let mut pictures = erased_slot(true);
-    // Neither a move, an effect, another erase nor ticks reach it.
+    // Neither a move, an effect nor another erase reach it.
     pictures.apply(moved(
         300,
         PictureChange {
@@ -2694,9 +2694,6 @@ fn a_retained_erased_slot_is_frozen_and_a_show_takes_it_over() {
     pictures.apply(effect_cmd(300, PictureEffect::ZOrder(9)));
     pictures.apply(erase((300, 300), 0));
     pictures.reset_effects();
-    for _ in 0..3 {
-        pictures.tick();
-    }
     assert_eq!(pictures.info(300, X, None, (0, 0)), Some(30));
     assert!(pictures.get(300).is_none());
     // A Show brings the picture back and the slot is its own again.
@@ -2714,6 +2711,53 @@ fn a_load_clears_the_retained_erased_slots() {
     let mut pictures = erased_slot(true);
     pictures.replace(Vec::new());
     assert_eq!(pictures.info(300, X, None, (0, 0)), Some(-1));
+}
+
+/// `X`, `Y`, `WIDTH`, `HEIGHT` and "in use" of picture 300, as command 124 reads them.
+fn erased_geometry(pictures: &Pictures) -> [Option<i32>; 5] {
+    use picture_field::{HEIGHT, IN_USE, WIDTH, X, Y};
+    [X, Y, WIDTH, HEIGHT, IN_USE]
+        .map(|field| pictures.info(300, field, Some(&FixedMetrics), (0, 0)))
+}
+
+const RETAINED_GEOMETRY: [Option<i32>; 5] = [Some(30), Some(40), Some(64), Some(32), Some(0)];
+const GONE_GEOMETRY: [Option<i32>; 5] = [Some(-1), Some(-1), Some(-1), Some(-1), Some(0)];
+
+#[test]
+fn a_retained_erased_slot_is_readable_only_until_the_tick_ends() {
+    let mut pictures = erased_slot(true);
+    assert_eq!(erased_geometry(&pictures), RETAINED_GEOMETRY);
+    pictures.tick();
+    assert_eq!(erased_geometry(&pictures), GONE_GEOMETRY);
+}
+
+#[test]
+fn a_delayed_command_keeps_its_erased_slots_until_it_has_run() {
+    // A single ID, a range ending on the ID, and the same range written backwards.
+    for ids in [(300, 300), (298, 300), (300, 298)] {
+        let mut pictures = erased_slot(true);
+        pictures.apply(PictureCommand {
+            ids,
+            delay: 2,
+            action: PictureAction::Move(PictureChange::default()),
+        });
+        // An erased neighbour no command names goes at once.
+        pictures.apply(show(301, 0, 0));
+        pictures.apply(erase_now(301, 301));
+        for _ in 0..2 {
+            pictures.tick();
+            assert_eq!(erased_geometry(&pictures), RETAINED_GEOMETRY, "{ids:?}");
+            assert_eq!(pictures.info(301, picture_field::X, None, (0, 0)), Some(-1));
+        }
+        // The command runs on this tick, and the slot goes at its end.
+        pictures.tick();
+        assert_eq!(erased_geometry(&pictures), GONE_GEOMETRY, "{ids:?}");
+    }
+}
+
+#[test]
+fn an_erased_slot_is_not_readable_in_the_same_tick_from_the_version_gate() {
+    assert_eq!(erased_geometry(&erased_slot(false)), GONE_GEOMETRY);
 }
 
 #[test]
