@@ -176,7 +176,8 @@ pub use patches::{
 };
 pub use pointer::{
     DEFAULT_PIXELS_PER_MM, LONG_PRESS, MappedPoint, POINTER_LEFT, POINTER_MIDDLE, POINTER_RIGHT,
-    Pointer, PointerInput, SWIPE_STEP_MM, Swipe, TAP_SLOP, TAP_SLOP_MM, Tap, ViewRect,
+    Pointer, PointerInput, SWIPE_STEP_MM, Swipe, TAP_CLICK_FRAMES, TAP_SLOP, TAP_SLOP_MM,
+    TOUCH_HOLD_DELAY, Tap, ViewRect,
 };
 pub use probe::{
     Changed, CursorKind, CursorReader, Explored, Explorer, Fields, NodeMap, ProbeBudget,

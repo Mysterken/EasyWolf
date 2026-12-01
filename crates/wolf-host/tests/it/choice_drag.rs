@@ -308,15 +308,16 @@ fn with_the_tap_assist_off_or_variable_73_at_1_the_drag_does_nothing_new() {
         .variables
         .system
         .insert(wolf_core::system_info::SYSTEM_ALLOW_MOUSE_ON_WINDOWS, 1);
-    let (first, second, below) = (
-        row_center(&host, 0),
-        row_center(&host, 1),
-        below_the_rows(&host, 60),
-    );
-    // The finger is the mouse: the window hovers (and a press answers) natively.
+    let (first, second) = (row_center(&host, 0), row_center(&host, 1));
+    // The finger is the mouse: the window hovers (and a press answers) natively. The slow
+    // finger takes the left button after the hold delay, so the window is answered under it;
+    // the drag ends there, as the screen that follows is another one.
     let mut finger = Finger::at(&mut host, first);
     finger.drag_to(&mut host, first, second, 2);
-    finger.drag_to(&mut host, second, below, 2);
+    assert!(
+        host.events.interpreter.choices().is_none(),
+        "the held button answered the window"
+    );
     assert_eq!(finger.haptics, 0, "no tick of the assist: variable 73 is 1");
 }
 
