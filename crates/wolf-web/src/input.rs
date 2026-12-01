@@ -809,10 +809,7 @@ mod tests {
         map.mouse_move(on_canvas(5, 5));
         map.touch_start(1, on_canvas(40, 60));
         let seen = frame(&mut map);
-        assert_eq!((seen.x, seen.y, seen.left), (40, 60, false), "hovering");
-        map.touch_end(1);
-        let seen = frame(&mut map);
-        assert_eq!((seen.x, seen.y, seen.left), (40, 60, true), "the tap");
+        assert_eq!((seen.x, seen.y, seen.left), (40, 60, true));
     }
 
     #[test]
@@ -875,18 +872,11 @@ mod tests {
         let down = frame(&mut map);
         assert_eq!(
             (down.x, down.y, down.left, down.right),
-            (40, 60, false, false),
-            "a finger down only hovers"
+            (40, 60, true, false)
         );
         map.advance_pointer(Duration::from_millis(100));
         map.touch_end(5);
-        let lifted = frame(&mut map);
-        assert_eq!(
-            (lifted.x, lifted.y, lifted.left, lifted.right),
-            (40, 60, true, false)
-        );
-        assert!(lifted.inside, "the click is on the game");
-        assert!(!frame(&mut map).left, "one frame only");
+        assert!(!frame(&mut map).left, "lifted");
     }
 
     #[test]

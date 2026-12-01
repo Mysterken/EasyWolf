@@ -277,7 +277,8 @@ fn on_the_map_a_tap_still_walks_and_a_drag_presses_nothing() {
     };
     let mut hand = Hand::new();
     let start = (host.player.tile_x, host.player.tile_y, host.player.facing);
-    // Tap walk is off here to see the drag alone.
+    // The finger lands as a press, which is a tap walk's start: it is off here to see the drag
+    // alone.
     host.tap_to_walk = false;
     hand.drag_down(&mut host, 120);
     assert_eq!(
@@ -296,9 +297,8 @@ fn on_the_map_a_tap_still_walks_and_a_drag_presses_nothing() {
         8 * tile + tile / 2 - camera.1,
     );
     hand.touch_start(&mut host, 1, target);
-    assert!(!host.is_tap_walking(), "a finger that is down only hovers");
+    assert!(host.is_tap_walking(), "the tap walk starts as before");
     hand.touch_end(&mut host, 1);
-    assert!(host.is_tap_walking(), "the tap walk starts when it lifts");
     hand.tick(&mut host, 60);
     assert_eq!(host.player.tile_x, 13);
 }

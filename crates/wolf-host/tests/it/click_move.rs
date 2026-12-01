@@ -409,9 +409,10 @@ fn a_tap_with_one_finger_picks_the_tile_under_it() {
     assert!(pointer.touch_start(1, at));
     host.input.mouse = pointer.mouse();
     host.step();
-    pointer.end_frame();
-    // The click is made when the finger lifts.
+    // A second finger does not move it.
+    assert!(!pointer.touch_start(2, view.map((10.0, 10.0), screen)));
     pointer.touch_end(1);
+    pointer.end_frame();
     host.input.mouse = pointer.mouse();
     host.step();
     assert_eq!((cself(&host, 20), cself(&host, 21)), (16, 19));

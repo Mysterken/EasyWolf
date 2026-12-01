@@ -286,10 +286,10 @@ pub enum Swipe {
 /// own is forgotten when the next finger lands.
 ///
 /// The first finger that goes down on the game drives the pointer. By default
-/// it hovers: it moves the pointer with no button down, and lifting it as a
-/// clean tap is a left click seen for one frame. With
-/// [`Self::set_touch_hover`] or the touch conversion off, it is the left
-/// button itself, pressed when the finger lands and released when it lifts. A
+/// it is the left button itself, pressed when the finger lands and held until
+/// it lifts. With [`Self::set_touch_hover`] on (and the touch conversion on),
+/// it hovers instead: it moves the pointer with no button down, and lifting it
+/// as a clean tap is a left click seen for one frame. A
 /// finger that stays down and still for [`LONG_PRESS`]
 /// ([`Self::advance`]) turns into the right button instead, once: a left
 /// button it holds lets go, the right one goes down where the finger is, and
@@ -312,8 +312,8 @@ pub struct PointerInput {
     /// The game turned the touch-to-mouse conversion off (system variable 163 at 0): a
     /// finger stays the left button however long it rests.
     conversion_off: bool,
-    /// [`Self::set_touch_hover`] turned off; inverted so the default is hover.
-    direct_touch: bool,
+    /// A finger hovers before it clicks ([`Self::set_touch_hover`]); off by default.
+    touch_hover: bool,
     /// How long a still touch must last to be a long press, when the player has changed it
     /// ([`Self::set_long_press_ms`]); [`LONG_PRESS`] while `None`.
     long_press: Option<Duration>,
@@ -399,17 +399,17 @@ impl PointerInput {
         }
     }
 
-    /// Whether a finger hovers before it clicks (on by default). On, a finger on the game
+    /// Whether a finger hovers before it clicks (off by default). On, a finger on the game
     /// only moves the pointer, and lifting it as a clean one-finger tap ([`Tap::One`]) is a
     /// left press seen for one frame; a drag, a long press and a gesture of more fingers
     /// never press the left button. Off, the left button is down as soon as the finger is.
     /// With the touch conversion off ([`Self::set_touch_conversion`]) it is always as off.
     pub fn set_touch_hover(&mut self, on: bool) {
-        self.direct_touch = !on;
+        self.touch_hover = on;
     }
 
     fn hovers(&self) -> bool {
-        !self.direct_touch && !self.conversion_off
+        self.touch_hover && !self.conversion_off
     }
 
     /// Whether the game has the touch-to-mouse conversion on (system variable 163, 1 at boot).
