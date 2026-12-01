@@ -1662,7 +1662,7 @@ fn a_fast_drag_never_presses_a_button() {
 }
 
 #[test]
-fn a_two_finger_tap_or_scroll_whose_fingers_land_apart_never_clicks_by_default() {
+fn a_two_finger_tap_or_scroll_whose_fingers_land_apart_never_clicks_left() {
     for apart in [16, 48, 80] {
         for scroll in [false, true] {
             for driver_lifts_first in [true, false] {
@@ -1689,7 +1689,9 @@ fn a_two_finger_tap_or_scroll_whose_fingers_land_apart_never_clicks_by_default()
                     frames.extend(run_frames(&mut input, 3));
                 }
                 let case = (apart, scroll, driver_lifts_first);
-                assert_eq!(press_edges(&frames), (0, 0), "{case:?}");
+                // A tap is one right click; a scroll clicks nothing.
+                let right = usize::from(!scroll);
+                assert_eq!(press_edges(&frames), (0, right), "{case:?}");
                 let tap = (!scroll).then_some(Tap::Two);
                 assert_eq!(input.take_tap(), tap, "{case:?}");
             }
@@ -1795,4 +1797,109 @@ fn a_taps_click_keeps_the_wheel_and_a_cancelled_hold_is_not_drawn_out() {
     assert!(frame(&mut input).left);
     input.touch_cancel(1);
     assert!(!frame(&mut input).left);
+}
+
+/// Two fingers that land together on the game and stay still for `rest`, lifted in `order`:
+/// the frames the game sees from the landing to three frames after the last lift.
+fn two_finger_gesture(
+    input: &mut PointerInput,
+    rest: Duration,
+    order: [u64; 2],
+) -> Vec<MouseState> {
+    input.touch_start(1, on_game(100, 150));
+    input.touch_start(2, on_game(150, 150));
+    let mut frames = vec![frame(input)];
+    input.advance(rest);
+    frames.push(frame(input));
+    for id in order {
+        input.touch_end(id);
+        frames.extend(run_frames(input, 3));
+    }
+    frames
+}
+
+fn right_states(frames: &[MouseState]) -> Vec<bool> {
+    frames.iter().map(|mouse| mouse.right).collect()
+}
+
+#[test]
+fn a_two_finger_tap_is_two_frames_of_the_right_button_whichever_finger_lifts_last() {
+    for order in [[1, 2], [2, 1]] {
+        let mut input = PointerInput::new();
+        let frames = two_finger_gesture(&mut input, MS(60), order);
+        assert_eq!(press_edges(&frames), (0, 1), "{order:?}");
+        assert!(frames.iter().all(|mouse| !mouse.left), "{order:?}");
+        // Landing, resting, the first lift's three frames, then the tap's click.
+        assert_eq!(right_states(&frames[5..]), [true, true, false], "{order:?}");
+        assert!(frames[5].inside, "{order:?}");
+        assert_eq!(input.take_tap(), Some(Tap::Two), "{order:?}");
+    }
+}
+
+#[test]
+fn a_two_finger_tap_clicks_nothing_with_the_two_finger_cancel_off() {
+    for order in [[1, 2], [2, 1]] {
+        let mut input = PointerInput::new();
+        input.set_two_finger_cancel(false);
+        let frames = two_finger_gesture(&mut input, MS(60), order);
+        assert_eq!(press_edges(&frames), (0, 0), "{order:?}");
+        assert_eq!(input.take_tap(), Some(Tap::Two), "the tap is still made");
+    }
+}
+
+#[test]
+fn a_two_finger_tap_clicks_nothing_with_the_conversion_off_but_the_finger_itself() {
+    let mut input = PointerInput::new();
+    input.set_touch_conversion(false);
+    let frames = two_finger_gesture(&mut input, MS(60), [2, 1]);
+    assert_eq!(
+        press_edges(&frames),
+        (1, 0),
+        "only the raw finger's left button"
+    );
+}
+
+#[test]
+fn a_two_finger_long_hold_or_scroll_is_no_right_click() {
+    for order in [[1, 2], [2, 1]] {
+        let mut input = PointerInput::new();
+        let frames = two_finger_gesture(&mut input, LONG_PRESS, order);
+        // The driving finger's own long press may hold the right button while it rests, but
+        // once both are up no two-finger click follows.
+        assert!(
+            frames[5..].iter().all(|mouse| !mouse.right),
+            "held {order:?}"
+        );
+        assert_eq!(input.take_tap(), None);
+
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(100, 150));
+        input.touch_start(2, on_game(150, 150));
+        let mut frames = vec![frame(&mut input)];
+        input.touch_move(1, on_game(100, 50));
+        input.touch_move(2, on_game(150, 50));
+        let scrolled = frame(&mut input);
+        assert!(scrolled.wheel > 0);
+        frames.push(scrolled);
+        for id in order {
+            input.touch_end(id);
+            frames.extend(run_frames(&mut input, 3));
+        }
+        assert_eq!(press_edges(&frames), (0, 0), "scrolled {order:?}");
+        assert_eq!(input.take_tap(), None);
+    }
+}
+
+#[test]
+fn a_three_finger_tap_is_no_right_click() {
+    let mut input = PointerInput::new();
+    input.touch_start(1, on_game(100, 150));
+    input.touch_start(2, on_game(150, 150));
+    input.touch_start(3, on_game(200, 150));
+    let mut frames = vec![frame(&mut input)];
+    for id in [3, 2, 1] {
+        input.touch_end(id);
+        frames.extend(run_frames(&mut input, 3));
+    }
+    assert_eq!(press_edges(&frames), (0, 0));
 }

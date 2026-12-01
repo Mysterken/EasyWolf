@@ -6464,3 +6464,42 @@ fn a_script_write_to_system_variable_66_switches_or_clears_the_panorama() {
     host.step();
     assert_eq!(panorama_file(&host), None);
 }
+
+#[test]
+fn a_two_finger_tap_is_no_cancel_key_while_the_game_reads_the_mouse_with_no_window() {
+    let mut host = mouse_reading_game();
+    host.tap_assist = true;
+    game_reads_mouse(&mut host, true);
+    run(&mut host, 3);
+    assert!(host.events.world.mouse_polled);
+    // The pointer's right click is the game's Cancel: no key press on top of it.
+    assert!(!host.assist_tap(Tap::Two));
+    assert_eq!(host.assist_pulse, (false, false));
+    // Still owned for a while after the last read.
+    game_reads_mouse(&mut host, false);
+    run(&mut host, 3);
+    assert!(!host.events.world.mouse_polled);
+    assert!(host.mouse_hold > 0);
+    assert!(!host.assist_tap(Tap::Two));
+    assert_eq!(host.assist_pulse, (false, false));
+    // Once the game has let go of the mouse, the tap is the Cancel key again.
+    host.mouse_hold = 0;
+    assert!(host.assist_tap(Tap::Two));
+    assert_eq!(host.assist_pulse, (false, true));
+}
+
+#[test]
+fn a_two_finger_tap_cancels_a_native_window_even_while_the_game_reads_the_mouse() {
+    let mut host = assisted_message();
+    host.events.world.mouse_polled = true;
+    host.mouse_hold = MOUSE_OWNERSHIP_TICKS;
+    assert!(host.assist_tap(Tap::Two));
+    assert_eq!(host.assist_pulse, (false, true), "a message is open");
+
+    let mut host = drag_choices(0x33);
+    host.events.world.mouse_polled = true;
+    host.mouse_hold = MOUSE_OWNERSHIP_TICKS;
+    assert!(host.assist_tap(Tap::Two));
+    host.step();
+    assert_eq!(host.events.interpreter.choices(), None, "a Cancel answers");
+}

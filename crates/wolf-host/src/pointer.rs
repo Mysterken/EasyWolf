@@ -202,9 +202,10 @@ pub const LONG_PRESS: Duration = Duration::from_millis(500);
 /// default, not Game.exe's.
 pub const TOUCH_HOLD_DELAY: Duration = Duration::from_millis(120);
 
-/// How many frames the left button stays down for a clean tap, with the touch-to-mouse
-/// conversion on: a game sees the press on the first and the button held on the next, as it
-/// does for a mouse click. A host default, not Game.exe's.
+/// How many frames the left button stays down for a clean tap (the right button for a clean
+/// two-finger tap), with the touch-to-mouse conversion on: a game sees the press on the first
+/// and the button held on the next, as it does for a mouse click. A host default, not
+/// Game.exe's.
 pub const TAP_CLICK_FRAMES: u8 = 2;
 
 /// The shortest and the longest long press the settings allow, in milliseconds.
@@ -272,9 +273,12 @@ pub enum Swipe {
     Right,
 }
 
-/// The left click a lifted tap still has to show the game.
+/// The click a lifted tap still has to show the game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TapPulse {
+    /// The button it holds down: [`POINTER_LEFT`] for a [`Tap::One`], [`POINTER_RIGHT`] for a
+    /// [`Tap::Two`].
+    button: u16,
     /// Where the click is, in game pixels.
     position: (i32, i32),
     /// The frames it still lasts, at least 1.
@@ -317,7 +321,10 @@ struct TapPulse {
 ///   the left button, so a swipe or a gesture of more fingers is no click;
 /// - down and still for [`LONG_PRESS`], it turns into the right button instead, once: a left
 ///   button it holds lets go, the right one goes down where the finger is, and whatever the
-///   finger does after that fires nothing more.
+///   finger does after that fires nothing more;
+/// - joined by a second finger, the two lifted as a clean two-finger tap ([`Tap::Two`]),
+///   whichever lifts last, are a right click seen for [`TAP_CLICK_FRAMES`] frames where the
+///   pointer is, unless [`Self::set_two_finger_cancel`] turned that off.
 ///
 /// With [`Self::set_touch_hover`] on, the finger never holds the left button, and only its clean
 /// tap clicks. With the conversion off, a finger is the left button from the moment it lands to
@@ -348,6 +355,9 @@ pub struct PointerInput {
     conversion_off: bool,
     /// A finger never holds the left button ([`Self::set_touch_hover`]); off by default.
     touch_hover: bool,
+    /// A two-finger tap clicks no right button ([`Self::set_two_finger_cancel`] off); the
+    /// right click is on by default.
+    two_finger_cancel_disabled: bool,
     /// How long a still touch must last to be a long press, when the player has changed it
     /// ([`Self::set_long_press_ms`]); [`LONG_PRESS`] while `None`.
     long_press: Option<Duration>,
@@ -441,6 +451,14 @@ impl PointerInput {
     /// ([`Self::set_touch_conversion`]) it is always as if there were no touch hover.
     pub fn set_touch_hover(&mut self, on: bool) {
         self.touch_hover = on;
+    }
+
+    /// Whether a clean two-finger tap ([`Tap::Two`]) is a right click of [`TAP_CLICK_FRAMES`]
+    /// frames while the touch-to-mouse conversion is on (on by default): the player's
+    /// "Two-Finger Cancel" setting. Off, the tap is still made ([`Self::take_tap`]) but presses
+    /// no button.
+    pub fn set_two_finger_cancel(&mut self, on: bool) {
+        self.two_finger_cancel_disabled = !on;
     }
 
     fn hovers(&self) -> bool {
@@ -635,13 +653,21 @@ impl PointerInput {
 
     /// A finger lifted, or the system took the touch away. The driving finger's lift lets go
     /// of its button; with the touch conversion on it may leave a click for the next frames to
-    /// see (see [`PointerInput`]).
+    /// see (see [`PointerInput`]). The last finger of a clean two-finger tap leaves a right
+    /// click, whether or not it is the one that drove the pointer.
     pub fn touch_end(&mut self, id: u64) {
         let tap = self.end_finger(id);
         if self.finger == Some(id) {
             self.tap_pulse = self.lift_click(tap);
             self.release_finger();
             self.apply();
+        }
+        if tap == Some(Tap::Two) && !self.conversion_off && !self.two_finger_cancel_disabled {
+            self.tap_pulse = Some(TapPulse {
+                button: POINTER_RIGHT,
+                position: self.position,
+                frames: TAP_CLICK_FRAMES,
+            });
         }
     }
 
@@ -663,7 +689,11 @@ impl PointerInput {
             };
             (position, TAP_CLICK_FRAMES)
         };
-        (frames > 0).then_some(TapPulse { position, frames })
+        (frames > 0).then_some(TapPulse {
+            button: POINTER_LEFT,
+            position,
+            frames,
+        })
     }
 
     /// The system took the touch away: it lets go as a lift does, but the
@@ -1010,16 +1040,20 @@ impl PointerInput {
     }
 
     /// The mouse the next tick sees ([`Pointer::mouse`]), with the click a lifted tap is still
-    /// showing: the left button down over the game where the tap was.
+    /// showing: its button (the left one for a tap, the right one for a two-finger tap) down
+    /// over the game where the tap was.
     pub fn mouse(&self) -> MouseState {
         let mouse = self.pointer.mouse();
         match self.tap_pulse {
             Some(TapPulse {
-                position: (x, y), ..
+                button,
+                position: (x, y),
+                ..
             }) => MouseState {
                 x,
                 y,
-                left: true,
+                left: mouse.left || button == POINTER_LEFT,
+                right: mouse.right || button == POINTER_RIGHT,
                 inside: true,
                 ..mouse
             },
