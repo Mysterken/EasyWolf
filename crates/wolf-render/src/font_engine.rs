@@ -397,6 +397,10 @@ pub struct FontEngine {
     strike_cache: RefCell<HashMap<GlyphKey, Option<Arc<StrikeRaster>>>>,
     /// Whether outlines are hinted before they are filled ([`Self::set_hinting`]).
     hinting: Hinting,
+    /// How many times larger Game.exe draws its windows and text than the game's logical
+    /// screen (2 for a game no larger than 320 x 240, else 1): `\ax`, `\ay`, `\mx` and `\my`
+    /// are written in 640 x 480 units, so smooth and 1-bit text divides them by it.
+    resolution_multiplier: u32,
 }
 
 /// How picture text, drawn on the logical layer one bit per pixel, picks its
@@ -521,6 +525,28 @@ impl FontEngine {
             message_spacing: DEFAULT_LINE_SPACING_UNITS,
             strike_cache: RefCell::new(HashMap::new()),
             hinting: Hinting::None,
+            resolution_multiplier: 1,
+        }
+    }
+
+    /// The engine with native text scale `multiplier` ([`Self::set_resolution_multiplier`]).
+    #[must_use]
+    pub fn with_resolution_multiplier(mut self, multiplier: u32) -> Self {
+        self.set_resolution_multiplier(multiplier);
+        self
+    }
+
+    /// The native text scale: 2 for a game no larger than 320 x 240, else 1.
+    pub fn resolution_multiplier(&self) -> u32 {
+        self.resolution_multiplier
+    }
+
+    /// Sets the native text scale, at least 1.
+    pub fn set_resolution_multiplier(&mut self, multiplier: u32) {
+        let multiplier = multiplier.max(1);
+        if self.resolution_multiplier != multiplier {
+            self.resolution_multiplier = multiplier;
+            self.touch();
         }
     }
 

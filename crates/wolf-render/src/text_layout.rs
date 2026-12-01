@@ -662,16 +662,18 @@ pub(crate) fn font_slot(n: i32) -> usize {
     usize::try_from(n).map_or(0, |n| n.min(FONT_SLOTS - 1))
 }
 
-/// The pixels `\ax`, `\ay`, `\mx` and `\my` move the pen by for the argument `n`:
-/// `n * 100 / S` logical pixels, where the text scale `S` is 200 in retro font
-/// mode and 100 otherwise (the argument is written for the doubled
-/// frame), times the window's `scale`.
+/// The pixels `\ax`, `\ay`, `\mx` and `\my` move the pen by for the argument `n`, which is
+/// written in 640 x 480 units. Retro font mode halves it first (`(n / 2) * scale`); smooth
+/// and 1-bit text scale it, then divide by the engine's resolution multiplier (2 for a game
+/// no larger than 320 x 240).
 fn pen_units(fonts: &FontEngine, n: i32, scale: i32) -> i32 {
-    let logical = match fonts.font_mode() {
-        FontMode::Retro => n / 2,
-        FontMode::Smooth | FontMode::OneBit => n,
-    };
-    logical.saturating_mul(scale)
+    match fonts.font_mode() {
+        FontMode::Retro => (n / 2).saturating_mul(scale),
+        FontMode::Smooth | FontMode::OneBit => {
+            let multiplier = i32::try_from(fonts.resolution_multiplier()).unwrap_or(i32::MAX);
+            n.saturating_mul(scale) / multiplier.max(1)
+        }
+    }
 }
 
 /// Applies one layout code, recording the line where Game.exe does.
@@ -934,6 +936,58 @@ mod tests {
         assert_eq!(plain[1], ('b', 30, 0));
         assert_eq!(plain[3], ('d', 0, 30));
         assert_eq!(place(FontMode::OneBit, raw), plain);
+    }
+
+    /// Lays `raw` out at window `scale` with the font `mode` and resolution `multiplier`.
+    fn placed_at(mode: FontMode, multiplier: u32, scale: u32, raw: &str) -> TextLayout {
+        let mut fonts = bitmap();
+        fonts.set_font_mode(mode);
+        fonts.set_resolution_multiplier(multiplier);
+        layout_with_images_scaled(&fonts, &expand(raw, |_, _| None), |_| None, scale)
+    }
+
+    #[test]
+    fn pen_moves_are_640_units_on_a_320x240_game_in_every_font_mode() {
+        // \ax/\mx: `a`, `\ax[30]b`, `\mx[-5]c`; \ay/\my on line 2: `\ay[30]d`, `\my[7]e`.
+        // Smooth/OneBit scale then divide by the multiplier 2; Retro halves then scales.
+        let raw = "a\\ax[30]b\\mx[-5]c\n\\ay[30]d\\my[7]e";
+        // (mode, scale, b.x, c.x, d.y, e.y); a glyph advances 8 * scale.
+        let cases = [
+            (FontMode::Smooth, 1, 15, 21, 15, 18),
+            (FontMode::Smooth, 2, 30, 41, 30, 37),
+            (FontMode::OneBit, 1, 15, 21, 15, 18),
+            (FontMode::OneBit, 2, 30, 41, 30, 37),
+            (FontMode::Retro, 1, 15, 21, 15, 18),
+            (FontMode::Retro, 2, 30, 42, 30, 36),
+        ];
+        for (mode, scale, bx, cx, dy, ey) in cases {
+            let text = placed_at(mode, 2, scale, raw);
+            let g = positions(&text);
+            assert_eq!(g[1].1, bx, "{mode:?} x{scale} b.x");
+            assert_eq!(g[2].1, cx, "{mode:?} x{scale} c.x");
+            assert_eq!(g[3].2, dy, "{mode:?} x{scale} d.y");
+            assert_eq!(g[4].2, ey, "{mode:?} x{scale} e.y");
+        }
+        // Multiplier 1 (a 640 x 480 game) keeps smooth text at the argument itself.
+        let g = positions(&placed_at(FontMode::Smooth, 1, 1, raw));
+        assert_eq!((g[1].1, g[3].2), (30, 30));
+    }
+
+    #[test]
+    fn a_centered_line_is_not_shifted_by_a_later_pen_move_on_a_320x240_game() {
+        // The battle/menu template: line 0 centered, line 1 widened to \ax[80] = 40 logical
+        // pixels, right-aligned line 2.
+        for scale in [1_u32, 2] {
+            let full = placed_at(FontMode::Smooth, 2, scale, "<C>\\f[10]ab\n\\ax[80]\n<R>");
+            let alone = placed_at(FontMode::Smooth, 2, scale, "<C>\\f[10]ab");
+            let box_width = 40 * scale;
+            assert_eq!(full.width, box_width, "x{scale} box width");
+            assert_eq!(
+                full.glyphs[0].x,
+                alone.glyphs[0].x + i32::try_from((box_width - alone.width) / 2).unwrap(),
+                "x{scale} line 0 centered in the 40 logical px box"
+            );
+        }
     }
 
     /// Every icon is 12 x 12, as the Sample Game's, except icon 7 (missing);
