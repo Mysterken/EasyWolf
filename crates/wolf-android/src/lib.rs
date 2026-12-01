@@ -120,9 +120,9 @@ mod entry {
 
     use crate::app::MobileApp;
     use crate::files::{
-        ApkFiles, Boot, app_folders, decide_boot, find_sideloaded_data, font_files_in,
-        game_passphrase_file, hide_from_media_scanner, keys_file, library_root, patches_dir,
-        read_archive_keys, read_game_passphrase, settings_file, soundfonts_dir,
+        ApkFiles, Boot, app_folders, bundled_policy, decide_boot, find_sideloaded_data,
+        font_files_in, game_passphrase_file, hide_from_media_scanner, keys_file, library_root,
+        patches_dir, read_archive_keys, read_game_passphrase, settings_file, soundfonts_dir,
     };
     use crate::jni_picker::JniPicker;
     use crate::jni_speech::JniSpeech;
@@ -133,15 +133,17 @@ mod entry {
     use crate::platform::AndroidPlatform;
     use crate::speech::AndroidSpeech;
     use wolf_host::ContainerRegistry;
+    use wolf_host::pack_config::{SettingsPolicy, TargetPlatform};
 
     /// The app's one game, read from `files` (`data_dir` its sideloaded
     /// `Data` folder, if that is where they are) and saving in the app's
-    /// private storage.
+    /// private storage, under `policy` (its pack manifest's, or unpackaged).
     fn single_game(
         app: &AndroidApp,
         files: std::sync::Arc<dyn wolf_host::GameFiles>,
         data_dir: Option<&Path>,
         key_file: Option<&Path>,
+        policy: SettingsPolicy,
     ) -> Result<MobileApp, String> {
         let fonts = data_dir
             .and_then(Path::parent)
@@ -162,6 +164,8 @@ mod entry {
         )?;
         let mut mobile = MobileApp::new(session.host, session.fps);
         mobile.set_audio_control(session.audio);
+        // Before the settings are read (`configure_mobile`): they are read under the policy.
+        mobile.set_policy(policy);
         Ok(mobile)
     }
 
@@ -266,11 +270,15 @@ mod entry {
             Boot::Bundled => {
                 log::info!("Game data: APK assets");
                 let Some(apk) = bundled else { return Ok(()) };
+                // The creator's `assets/easywolf.toml`, read before the archives are mounted.
+                let policy = bundled_policy(&apk);
+                log::info!("Pack policy: {:?} preset", policy.preset());
                 Some(single_game(
                     &app,
                     apk.mounted(&registry),
                     None,
                     key_file.as_deref(),
+                    policy,
                 ))
             }
             Boot::Legacy(dir) => {
@@ -280,6 +288,7 @@ mod entry {
                     wolf_host::open_dir_files_with(&dir, &registry),
                     Some(&dir),
                     key_file.as_deref(),
+                    SettingsPolicy::unpackaged(TargetPlatform::Android),
                 ))
             }
             Boot::Launcher => None,

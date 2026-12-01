@@ -2,6 +2,7 @@
 //! that drive the in-game settings modal, and how the settings dress the page's touch gamepad.
 //! Everything here is plain data in and out, so it runs under `cargo test` like the rest.
 
+use wolf_host::pack_config::SettingsPolicy;
 use wolf_host::{DpadStyle, PadLayout, PlayerSettings, SettingsNav};
 
 use crate::folder::SaveStore;
@@ -16,6 +17,17 @@ pub fn load_settings(store: Option<&dyn SaveStore>) -> PlayerSettings {
     store
         .and_then(|store| store.get(SETTINGS_KEY))
         .map_or_else(PlayerSettings::default, |text| PlayerSettings::parse(&text))
+}
+
+/// [`load_settings`] for a game with a pack manifest: the manifest's defaults, the stored entry
+/// over them, the manifest's locks over all ([`SettingsPolicy::resolve_settings`]). An unpackaged
+/// policy reads the entry as [`load_settings`] does.
+pub fn load_settings_with(
+    store: Option<&dyn SaveStore>,
+    policy: &SettingsPolicy,
+) -> PlayerSettings {
+    let text = store.and_then(|store| store.get(SETTINGS_KEY));
+    policy.resolve_settings(text.as_deref())
 }
 
 /// Keeps `settings` in `store`; false when the store refuses (full, or private browsing).
@@ -174,6 +186,32 @@ mod tests {
         let loaded = load_settings(Some(&store));
         assert_eq!(loaded.master_volume, 100);
         assert_eq!(loaded.bgm_volume, PlayerSettings::default().bgm_volume);
+    }
+
+    #[test]
+    fn a_packaged_game_reads_the_entry_between_the_manifests_defaults_and_locks() {
+        use wolf_host::pack_config::{PackConfig, TargetPlatform};
+        let manifest = "preset = \"full\"\n[defaults]\nmaster_volume = 40\nse_volume = 30\n\
+                        [platform.web.locked]\nbgm_volume = 10\n";
+        let policy = PackConfig::parse(manifest).resolve(TargetPlatform::Web);
+        let fresh = load_settings_with(None, &policy);
+        assert_eq!(
+            (fresh.master_volume, fresh.se_volume, fresh.bgm_volume),
+            (40, 30, 10)
+        );
+        let store = Memory::default();
+        store.set(SETTINGS_KEY, "se_volume=55\nbgm_volume=90\n");
+        let saved = load_settings_with(Some(&store), &policy);
+        assert_eq!(
+            (saved.master_volume, saved.se_volume, saved.bgm_volume),
+            (40, 55, 10),
+            "the player's choice over a default, never over a lock"
+        );
+        let unpackaged = SettingsPolicy::unpackaged(TargetPlatform::Web);
+        assert_eq!(
+            load_settings_with(Some(&store), &unpackaged),
+            load_settings(Some(&store))
+        );
     }
 
     #[test]

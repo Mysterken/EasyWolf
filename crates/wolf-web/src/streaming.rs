@@ -385,13 +385,27 @@ pub async fn fetch_archive_index(
     total_archive_size: u64,
     cache: Option<&PersistentCache>,
 ) -> Result<StreamingIndex, JsValue> {
+    let (entries, directory_start) = fetch_archive_entries(url, total_archive_size, cache).await?;
+    Ok(StreamingIndex::new(entries, total_archive_size).with_directory_start(directory_start))
+}
+
+/// [`fetch_archive_index`] before the index is made: every entry of the archive (those outside
+/// the `Data` folder too, such as the root's `easywolf.toml`) and where its central directory
+/// starts.
+///
+/// # Errors
+///
+/// As [`fetch_archive_index`].
+pub async fn fetch_archive_entries(
+    url: &str,
+    total_archive_size: u64,
+    cache: Option<&PersistentCache>,
+) -> Result<(Vec<ZipEntry>, u64), JsValue> {
     if let Some(cache) = cache
         && let Some(blob) = cache.get_index(total_archive_size).await
-        && let Ok((entries, directory_start)) = read_index_blob(&blob, total_archive_size)
+        && let Ok(listed) = read_index_blob(&blob, total_archive_size)
     {
-        return Ok(
-            StreamingIndex::new(entries, total_archive_size).with_directory_start(directory_start)
-        );
+        return Ok(listed);
     }
     let (start, end) = tail_range(total_archive_size)
         .ok_or_else(|| JsValue::from_str("the ZIP archive is empty"))?;
@@ -410,7 +424,7 @@ pub async fn fetch_archive_index(
         let (cache, blob) = (cache.clone(), index_blob(&tail, &directory));
         spawn_local(async move { cache.put_index(total_archive_size, &blob).await });
     }
-    Ok(StreamingIndex::new(entries, total_archive_size).with_directory_start(directory_start))
+    Ok((entries, directory_start))
 }
 
 /// Two ranges of the archive this close or closer (bytes between the end of
@@ -1661,6 +1675,9 @@ pub fn archive_size(size: f64) -> Result<u64, String> {
     }
     Err(format!("{size} is not the size of an archive in bytes"))
 }
+
+mod loose;
+pub use loose::fetch_loose_entry;
 
 #[cfg(test)]
 mod tests;

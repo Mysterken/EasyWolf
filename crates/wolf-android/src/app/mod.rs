@@ -27,6 +27,8 @@ use wolf_host::{
 };
 use wolf_host_ui::{InputHintMode, SettingsContext, SettingsPresentation, SettingsSession};
 
+use wolf_host::pack_config::{SettingsPolicy, TargetPlatform};
+
 use crate::gpu::{LOCKED_GAME_FRAME_RATE_HZ, NO_FRAME_RATE_PREFERENCE_HZ};
 use wolf_host::perf_hint::PerformanceHint;
 
@@ -62,6 +64,8 @@ use wolf_render::HudKey;
 mod jobs;
 mod launcher;
 mod lifecycle;
+#[cfg(test)]
+mod policy_tests;
 mod render;
 mod settings;
 #[cfg(test)]
@@ -298,11 +302,15 @@ impl MobileApp {
     /// (command 122 source 3) open the input box and wait for the player.
     pub fn new(host: EngineHost, fps: u32) -> Self {
         let host = prepared(host);
-        // The touch screen has always assisted taps; the defaults keep that on every target.
-        let session = SettingsSession::new(PlayerSettings {
-            tap_assist: true,
-            ..PlayerSettings::default()
-        });
+        // The touch screen has always assisted taps; the defaults keep that on every target. A
+        // packaged game's manifest comes later ([`Self::set_policy`]).
+        let session = SettingsSession::with_policy(
+            PlayerSettings {
+                tap_assist: true,
+                ..PlayerSettings::default()
+            },
+            SettingsPolicy::unpackaged(TargetPlatform::Android),
+        );
         let epoch = Instant::now();
         let mut app = Self {
             title: TitleWatch::of(&host),

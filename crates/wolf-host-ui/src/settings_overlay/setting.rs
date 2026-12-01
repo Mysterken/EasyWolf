@@ -180,6 +180,52 @@ pub(super) fn fit_choice(text: &str) -> String {
 }
 
 impl Setting {
+    /// The setting's name in the settings file and the manifest
+    /// ([`wolf_host::pack_config::setting_keys`]); `None` for the diagnostic panel's button,
+    /// which is an action, and the Fast-Forward latch, which no manifest names.
+    // lint-complexity: allow(reason = "flat table: one arm per setting")
+    pub(crate) fn key(self) -> Option<&'static str> {
+        Some(match self {
+            Self::DpadStyle => "dpad_style",
+            Self::PadLayout => "pad_layout",
+            Self::PadOpacity => "pad_opacity",
+            Self::PadScale => "pad_scale",
+            Self::LeftHanded => "left_handed",
+            Self::Haptics => "haptics",
+            Self::KeyConfirm => "key_confirm",
+            Self::KeyCancel => "key_cancel",
+            Self::KeySub => "key_sub",
+            Self::GamepadConfirm => "pad_confirm_cancel_swap",
+            Self::TapAssist => "tap_assist",
+            Self::TapToWalk => "tap_to_walk",
+            Self::TapDash => "tap_dash_mode",
+            Self::TapToInteract => "tap_to_interact",
+            Self::ProbeTaps => "probe_taps",
+            Self::MarginTaps => "margin_taps",
+            Self::LongPress => "long_press_ms",
+            Self::SwipeStep => "swipe_step_mm",
+            Self::TwoFingerCancel => "two_finger_cancel",
+            Self::QuickBar => "quick_bar",
+            Self::ScaleMode => "scale_mode",
+            Self::TextureFilter => "filter_mode",
+            Self::ExtendMap => "extend_map",
+            Self::DiagnosticHud => "hud_mode",
+            Self::HudCorner => "hud_corner",
+            Self::MasterVolume => "master_volume",
+            Self::BgmVolume => "bgm_volume",
+            Self::SeVolume => "se_volume",
+            Self::SoundFont => "soundfont",
+            Self::DeveloperOptions => "developer_options",
+            Self::NoClip => "no_clip",
+            Self::FastForward => "fast_forward_speed",
+            Self::ShowCollision => "show_collision",
+            Self::ShowEventIds => "show_event_ids",
+            Self::AutoCheckUpdates => "auto_check_updates",
+            Self::UiSize => "ui_scale",
+            Self::FastForwardLatch | Self::DiagnosticPanel => return None,
+        })
+    }
+
     pub(super) fn kind(self) -> Kind {
         match self {
             Self::LeftHanded
@@ -406,14 +452,6 @@ impl Setting {
         }
     }
 
-    /// Confirm: flips a toggle, advances a choice, leaves a slider alone.
-    pub(super) fn activate(self, settings: &mut PlayerSettings, soundfonts: &[String]) {
-        match self.kind() {
-            Kind::Toggle | Kind::Choice => self.adjust(settings, soundfonts, true),
-            Kind::Slider | Kind::Button => {}
-        }
-    }
-
     pub(super) fn cycle_choice(
         self,
         settings: &mut PlayerSettings,
@@ -523,8 +561,27 @@ impl Setting {
     /// Binds the next (or previous) of [`KEY_CHOICES`] to this key row. A key one of the other two
     /// rows holds is swapped: that row takes this row's previous key, so the three stay distinct.
     pub(super) fn cycle_key(self, settings: &mut PlayerSettings, forward: bool) {
-        if let Some(previous) = self.key_slot(settings) {
-            self.set_key(settings, cycle_key_choice(previous, forward));
+        self.cycle_key_avoiding(settings, forward, &[]);
+    }
+
+    /// [`Self::cycle_key`] passing over the keys in `taken`, which a lock holds on another row:
+    /// swapping one away would leave two rows on it once the lock is applied again.
+    pub(super) fn cycle_key_avoiding(
+        self,
+        settings: &mut PlayerSettings,
+        forward: bool,
+        taken: &[u32],
+    ) {
+        let Some(previous) = self.key_slot(settings) else {
+            return;
+        };
+        let mut next = previous;
+        for _ in KEY_CHOICES {
+            next = cycle_key_choice(next, forward);
+            if !taken.contains(&next) {
+                self.set_key(settings, next);
+                return;
+            }
         }
     }
 

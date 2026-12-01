@@ -36,6 +36,7 @@ use crate::tick_source::{
     TickChoice, TimerTicks, choose_tick_source, describe_monitor, describe_tick_source,
 };
 use crate::wgpu_presenter::{self, PresenterSettings, ScaleLook, WgpuPresenter};
+use wolf_host::pack_config::DesktopWindowConfig;
 use wolf_host::preferences::SettingsStore;
 use wolf_host::scaler::{blit_framebuffer_integer, from_surface_pixel, to_surface_pixel};
 use wolf_host::winit_keys::entry_key;
@@ -293,6 +294,37 @@ fn next_window_scale(
     }
 }
 
+/// Whether the window's own key `key` works under the pack's `window` table: with
+/// `allow_fullscreen_toggle = false` neither `F11` (full screen) nor `F4` (the window scale) does.
+fn system_key_allowed(window: DesktopWindowConfig, key: SystemKey) -> bool {
+    match key {
+        SystemKey::ToggleFullscreen | SystemKey::ChangeScreenSize => window.allow_fullscreen_toggle,
+        SystemKey::ReturnToTitle => true,
+    }
+}
+
+/// The game window's attributes: titled `title`, `size` large, with `icon`, and started as the
+/// pack's `window` table says (borderless full screen, resizable or not).
+fn window_attributes(
+    title: &str,
+    size: LogicalSize<u32>,
+    icon: Option<Icon>,
+    window: DesktopWindowConfig,
+) -> WindowAttributes {
+    let mut attributes = WindowAttributes::default()
+        .with_title(title)
+        .with_inner_size(size)
+        .with_decorations(true)
+        .with_resizable(window.resizable);
+    if window.fullscreen {
+        attributes = attributes.with_fullscreen(Some(Fullscreen::Borderless(None)));
+    }
+    if icon.is_some() {
+        attributes = attributes.with_window_icon(icon);
+    }
+    attributes
+}
+
 /// The desktop host: forwards keyboard input to the engine, ticks it at a fixed
 /// rate, and presents each new frame scaled to the window.
 pub struct DesktopApp {
@@ -494,7 +526,13 @@ impl DesktopApp {
         let Some(key) = hud_key(code) else {
             return false;
         };
-        if !event.state.is_pressed() {
+        event.state.is_pressed() && self.hud_press(key, event.repeat)
+    }
+
+    /// A press of the HUD's key `key` (`repeat`: the OS's typematic repeat of it). True when the
+    /// HUD took it. A pack with no Developer HUD has no key to open it: the press is the game's.
+    fn hud_press(&mut self, key: HudKey, repeat: bool) -> bool {
+        if key == HudKey::Engine && !self.host.hud.is_open() && !self.session.hud_allowed() {
             return false;
         }
         // Holding an arrow pages or scrolls on; the other keys act once per press.
@@ -502,7 +540,7 @@ impl DesktopApp {
             key,
             HudKey::PageNext | HudKey::PagePrevious | HudKey::ScrollUp | HudKey::ScrollDown
         );
-        if event.repeat && !paging {
+        if repeat && !paging {
             return key != HudKey::Close || self.host.hud.is_open();
         }
         self.host.hud_key(key)
@@ -541,6 +579,9 @@ impl DesktopApp {
     /// borderless full screen) or restores it, `F12` sends the game back to
     /// its title screen (system variable 120 reads 1 after it).
     fn system_key(&mut self, key: SystemKey) {
+        if !system_key_allowed(self.session.policy().window(), key) {
+            return;
+        }
         match key {
             SystemKey::ToggleFullscreen => {
                 if let Some(presenter) = &self.presenter {
@@ -789,13 +830,12 @@ impl ApplicationHandler for DesktopApp {
             self.host.framebuffer.width.saturating_mul(self.scale),
             self.host.framebuffer.height.saturating_mul(self.scale),
         );
-        let mut attributes = WindowAttributes::default()
-            .with_title(&self.title_shown)
-            .with_inner_size(size)
-            .with_decorations(true);
-        if self.icon.is_some() {
-            attributes = attributes.with_window_icon(self.icon.clone());
-        }
+        let attributes = window_attributes(
+            &self.title_shown,
+            size,
+            self.icon.clone(),
+            self.session.policy().window(),
+        );
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(e) => {
@@ -1186,6 +1226,21 @@ mod tests {
     }
 
     pub(super) fn rig_with(tag: &str, settings: PlayerSettings) -> Rig {
+        rig_with_policy(
+            tag,
+            settings,
+            wolf_host::pack_config::SettingsPolicy::unpackaged(
+                wolf_host::pack_config::TargetPlatform::Desktop,
+            ),
+        )
+    }
+
+    /// [`rig_with`] for a game whose pack has `policy`.
+    pub(super) fn rig_with_policy(
+        tag: &str,
+        settings: PlayerSettings,
+        policy: wolf_host::pack_config::SettingsPolicy,
+    ) -> Rig {
         let dir = std::env::temp_dir().join(format!(
             "easywolf-app-{tag}-{}-{:?}",
             std::process::id(),
@@ -1194,7 +1249,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("easywolf").join("settings.ini");
         let store = SettingsStore::new(path.clone());
-        let mut session = SettingsSession::new(settings);
+        let mut session = SettingsSession::with_policy(settings, policy);
         let audio = RecordingAudio::new();
         let mut host = EngineHost::new(AssetLoader::load_from(None));
         host.set_audio(session.wrap_audio(Box::new(audio.clone())));
@@ -2004,5 +2059,70 @@ mod tests {
         );
         assert!(rig.path.is_file());
         assert!(!app.session.has_unsaved());
+    }
+    fn kiosk() -> wolf_host::pack_config::SettingsPolicy {
+        wolf_host::pack_config::PackConfig::from_preset(wolf_host::pack_config::PackPreset::Kiosk)
+            .resolve(wolf_host::pack_config::TargetPlatform::Desktop)
+    }
+
+    #[test]
+    fn a_pack_with_no_settings_leaves_f2_to_the_game() {
+        let mut packed = rig_with_policy("pack-no-settings", PlayerSettings::default(), kiosk());
+        assert!(!key(&mut packed.app, KeyCode::F2), "not taken");
+        assert!(!packed.app.session.is_open());
+        let mut full = rig("pack-full-settings");
+        assert!(key(&mut full.app, KeyCode::F2));
+        assert!(full.app.session.is_open());
+    }
+
+    #[test]
+    fn a_pack_with_no_developer_hud_leaves_f3_to_the_game() {
+        let mut packed = rig_with_policy("pack-no-hud", PlayerSettings::default(), kiosk());
+        assert!(!packed.app.hud_press(HudKey::Engine, false), "not taken");
+        assert!(!packed.app.host.hud.is_open());
+        let mut full = rig("pack-full-hud");
+        assert!(full.app.hud_press(HudKey::Engine, false));
+        assert!(full.app.host.hud.is_open());
+    }
+
+    #[test]
+    fn a_locked_hud_mode_also_closes_f3() {
+        let policy = wolf_host::pack_config::PackConfig::parse(
+            "preset = \"full\"\n[locked]\nhud_mode = \"detailed\"\n",
+        )
+        .resolve(wolf_host::pack_config::TargetPlatform::Desktop);
+        let mut rig = rig_with_policy("pack-locked-hud", PlayerSettings::default(), policy);
+        assert!(!rig.app.hud_press(HudKey::Engine, false));
+        assert!(!rig.app.host.hud.is_open());
+    }
+
+    #[test]
+    fn without_the_fullscreen_toggle_f4_and_f11_do_nothing_but_f12_still_works() {
+        let open = DesktopWindowConfig::default();
+        let closed = DesktopWindowConfig {
+            allow_fullscreen_toggle: false,
+            ..open
+        };
+        for key in [SystemKey::ToggleFullscreen, SystemKey::ChangeScreenSize] {
+            assert!(system_key_allowed(open, key));
+            assert!(!system_key_allowed(closed, key));
+        }
+        assert!(system_key_allowed(closed, SystemKey::ReturnToTitle));
+    }
+
+    #[test]
+    fn the_window_starts_as_the_pack_says() {
+        let size = LogicalSize::new(640, 480);
+        let plain = window_attributes("t", size, None, DesktopWindowConfig::default());
+        assert!(plain.resizable);
+        assert!(plain.fullscreen.is_none());
+        let pack = DesktopWindowConfig {
+            fullscreen: true,
+            resizable: false,
+            ..DesktopWindowConfig::default()
+        };
+        let packed = window_attributes("t", size, None, pack);
+        assert!(!packed.resizable);
+        assert_eq!(packed.fullscreen, Some(Fullscreen::Borderless(None)));
     }
 }

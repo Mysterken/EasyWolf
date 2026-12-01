@@ -27,6 +27,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use wolf_host::pack_config::PackPreset;
+
 use crate::pack::{Compress, Target, parse_targets};
 use crate::templates::{Arch, RELEASE_TAG_ENV};
 
@@ -71,6 +73,15 @@ impl Choice for Arch {
     const CHOICES: &'static [(&'static str, Self)] = &Arch::NAMES;
 }
 
+impl Choice for PackPreset {
+    const CHOICES: &'static [(&'static str, Self)] = &[
+        (Self::Full.name(), Self::Full),
+        (Self::Commercial.name(), Self::Commercial),
+        (Self::Minimal.name(), Self::Minimal),
+        (Self::Kiosk.name(), Self::Kiosk),
+    ];
+}
+
 /// What `--pack` asks for: the game (a folder or a `.zip`, `.7z` or `.rar` archive) and how to turn it into builds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PackCommand {
@@ -91,6 +102,10 @@ pub struct PackCommand {
     pub release_tag: Option<String>,
     /// `--android-key`: the PEM key the APK is signed with; the automatic creator key when `None`.
     pub android_key: Option<PathBuf>,
+    /// `--config`: the `easywolf.toml` the builds get; the game's own when `None`.
+    pub config: Option<PathBuf>,
+    /// `--preset`: the preset the builds' manifest names; the manifest's own when `None`.
+    pub preset: Option<PackPreset>,
 }
 
 /// wgpu's present modes, as `--present-mode` names them.
@@ -564,6 +579,21 @@ const ANDROID_KEY: Flag = Flag {
            of your own. Default the creator key kept in the user's data folder.",
 };
 
+const CONFIG: Flag = Flag {
+    name: "--config",
+    env: "EASYWOLF_PACK_CONFIG",
+    value: "PATH",
+    help: "With --pack: the easywolf.toml the builds get (which settings players see, what is \
+           locked, how the window starts). Default the game's own easywolf.toml, when it has one.",
+};
+const PRESET: Flag = Flag {
+    name: "--preset",
+    env: "EASYWOLF_PACK_PRESET",
+    value: "full|commercial|minimal|kiosk",
+    help: "With --pack: the preset of the builds' easywolf.toml, in place of the one the file \
+           names; without a file the builds get one that says this preset.",
+};
+
 /// The flags that only mean something with `--pack`.
 const PACK_FLAGS: &[&Flag] = &[
     &TARGETS,
@@ -573,6 +603,8 @@ const PACK_FLAGS: &[&Flag] = &[
     &TEMPLATE_DIR,
     &RELEASE_TAG,
     &ANDROID_KEY,
+    &CONFIG,
+    &PRESET,
 ];
 
 const FLAGS: &[&Flag] = &[
@@ -595,6 +627,8 @@ const FLAGS: &[&Flag] = &[
     &TEMPLATE_DIR,
     &RELEASE_TAG,
     &ANDROID_KEY,
+    &CONFIG,
+    &PRESET,
 ];
 
 /// A setting's value and where it came from (the flag, or the variable).
@@ -823,6 +857,8 @@ fn pack_command(lookup: &Lookup<'_>, game: Option<PathBuf>) -> Result<PackComman
         android_key: lookup
             .get(&ANDROID_KEY)
             .map(|(_, path)| PathBuf::from(path)),
+        config: lookup.get(&CONFIG).map(|(_, path)| PathBuf::from(path)),
+        preset: choice(lookup.get(&PRESET))?,
     })
 }
 
@@ -1518,6 +1554,42 @@ mod tests {
                 .unwrap()
                 .pack
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn the_manifest_flags_parse_and_default_to_the_games_own() {
+        let pack = |args: &[&str]| parse(args).unwrap().pack.unwrap();
+        let plain = pack(&["--pack", "G"]);
+        assert_eq!((plain.config, plain.preset), (None, None));
+        let given = pack(&["--pack", "G", "--config", "c.toml", "--preset", "Kiosk"]);
+        assert_eq!(given.config, Some(PathBuf::from("c.toml")));
+        assert_eq!(given.preset, Some(PackPreset::Kiosk));
+        for preset in PackPreset::ALL {
+            let flag = format!("--preset={}", preset.name());
+            assert_eq!(pack(&["--pack", "G", &flag]).preset, Some(preset));
+        }
+        let env = [
+            ("EASYWOLF_PACK_CONFIG", "e.toml"),
+            ("EASYWOLF_PACK_PRESET", "minimal"),
+        ];
+        let from_env = parse_with(&["--pack", "G"], &env).unwrap().pack.unwrap();
+        assert_eq!(from_env.config, Some(PathBuf::from("e.toml")));
+        assert_eq!(from_env.preset, Some(PackPreset::Minimal));
+        let error = parse(&["--pack", "--preset", "deluxe"]).unwrap_err();
+        assert!(
+            error.contains("--preset") && error.contains("commercial"),
+            "{error}"
+        );
+        for flag in ["--config", "--preset"] {
+            let error = parse(&["G", flag, "full"]).unwrap_err();
+            assert!(error.contains(flag) && error.contains("--pack"), "{error}");
+        }
+        let help = help_text();
+        assert!(help.contains("--config PATH"), "{help}");
+        assert!(
+            help.contains("--preset full|commercial|minimal|kiosk"),
+            "{help}"
         );
     }
 

@@ -48,14 +48,14 @@ pub mod slint_overlay;
 mod slint_platform;
 mod slint_ui;
 
-pub use quick_bar::{QuickBar, QuickBarLayout, QuickButton, QuickHit};
+pub use quick_bar::{QuickBar, QuickBarLayout, QuickBarPolicy, QuickButton, QuickHit};
 pub use settings_overlay::{SettingsNav, SettingsOverlay, SettingsOverlayState, SettingsTab};
 pub use settings_session::{HudClip, SettingsContext, SettingsSession, StorageRequest};
 #[cfg(not(target_arch = "wasm32"))]
 pub use slint_launcher::{DetailsForm, IconEdit};
 pub use slint_launcher::{
-    ImportShown, InputHintMode, LauncherSortMode, LauncherSpot, LauncherUiEvent, LayoutMode,
-    PackageForm, PackageState, PatchData, SlintLauncher,
+    ExportProfile, ImportShown, InputHintMode, LauncherSortMode, LauncherSpot, LauncherUiEvent,
+    LayoutMode, PackageForm, PackageState, PatchData, ShownSettings, SlintLauncher,
 };
 pub use slint_overlay::{
     About, ModalSpot, PointerPhase, SettingsPresentation, SlintEvent, SlintOverlay, Storage,

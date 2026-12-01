@@ -17,6 +17,8 @@
 //! - Finding and importing games: [`library`], [`containers`], [`import`], [`importer`],
 //!   [`picker`], [`sideload`] and [`streaming`].
 //! - Player state: [`settings`], [`preferences`], [`saves`], [`patches`] and [`refusal`].
+//! - Distribution: [`pack_config`], the creator's `easywolf.toml` and the policy it puts on the
+//!   settings.
 //! - Overlays: [`overlay_layer`], the pixel layer the `wolf-host-ui` screens draw into.
 //! - Input and presentation: [`mod@pointer`], [`text_entry`] and [`scaler`].
 //! - Diagnostics: [`crash_report`], [`session_log`], [`log_filter`] and [`mem_budget`].
@@ -91,6 +93,7 @@ pub mod native_audio;
 pub mod opt_out;
 pub mod overlay_layer;
 pub mod pacing;
+pub mod pack_config;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod patches;
 pub mod perf_hint;
@@ -169,6 +172,10 @@ pub use fonts::{
     FontAssignment, FontFace, FontLibrary, assign_fonts, game_font_library, primary_face,
 };
 pub use overlay_layer::{LayerRect, LayerUpload, OverlayLayer, composite_onto};
+pub use pack_config::{
+    DesktopWindowConfig, PackConfig, PackPreset, PackWarning, SettingsPolicy, TargetPlatform,
+    WindowScale,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use patches::{
     ImportedPatch, PatchEntry, PatchError, PatchList, PatchPlan, PatchStore, display_name_for,

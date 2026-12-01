@@ -16,6 +16,7 @@ use wolf_render::overlay::{HudBounds, HudStats, OverlayCanvas, hud_bounds, rende
 use wolf_render::{AudioLevels, HudTab};
 
 use crate::quick_bar::{QuickBar, QuickBarLayout, QuickBarStamp};
+use crate::settings_overlay::pages::hud_allowed;
 use crate::settings_overlay::{SettingsNav, SettingsOverlay, SettingsTab};
 use crate::slint_hud::{HudCopy, HudEvent, HudTool, HudTools, MAX_SPEED, SlintHud};
 use crate::slint_overlay::{
@@ -25,6 +26,7 @@ use crate::slint_platform;
 use wolf_host::audio_volume::{SpeechGain, VolumeHandle, Volumes, scaled, scaled_speech};
 use wolf_host::engine::EngineHost;
 use wolf_host::overlay_layer::OverlayLayer;
+use wolf_host::pack_config::{SettingsPolicy, TargetPlatform};
 use wolf_host::settings::{
     FAST_FORWARD_MAX, FAST_FORWARD_MIN, FilterMode, LONG_PRESS_MAX_MS, LONG_PRESS_MIN_MS,
     PlayerSettings, SoundFontChoice,
@@ -208,6 +210,8 @@ impl Footer {
 #[derive(Debug)]
 pub struct SettingsSession {
     settings: PlayerSettings,
+    /// What the game's pack lets the player see and change ([`Self::set_policy`]).
+    policy: SettingsPolicy,
     overlay: SettingsOverlay,
     soundfonts: Vec<String>,
     layer: OverlayLayer,
@@ -322,13 +326,24 @@ pub enum StorageRequest {
 }
 
 impl SettingsSession {
-    /// Creates a session over `settings`, with the modal closed.
+    /// Creates a session over `settings`, with the modal closed, for an unpackaged game: every
+    /// setting and action shows.
     pub fn new(settings: PlayerSettings) -> Self {
+        Self::with_policy(
+            settings,
+            SettingsPolicy::unpackaged(TargetPlatform::Desktop),
+        )
+    }
+
+    /// Creates a session over `settings`, with the modal closed, that shows and allows what
+    /// `policy` lets the player see and change. Its locks are written over `settings` at once.
+    pub fn with_policy(mut settings: PlayerSettings, policy: SettingsPolicy) -> Self {
+        policy.apply_locks(&mut settings);
         let speech_gain = SpeechGain::new(Volumes::from_settings(&settings));
         Self {
             speech_gain,
             settings,
-            overlay: SettingsOverlay::new(),
+            overlay: SettingsOverlay::with_policy(policy.clone()),
             soundfonts: Vec::new(),
             layer: OverlayLayer::new(),
             font: None,
@@ -366,9 +381,62 @@ impl SettingsSession {
             synced_sys_audio: None,
             synced_sys_keys: None,
             synced_sys_filter: None,
-            quick_bar: QuickBar::new(),
+            quick_bar: QuickBar::with_policy(&policy),
             quick_bar_visible: false,
             quick_bar_drawn: None,
+            policy,
+        }
+    }
+
+    /// What the game's pack lets the player see and change.
+    pub fn policy(&self) -> &SettingsPolicy {
+        &self.policy
+    }
+
+    /// Takes `policy` as what the game's pack lets the player see and change: the modal (open or
+    /// not), the Quick Actions pill and the Developer HUD follow it, and its locks are written over
+    /// the settings, which are applied but not reported for saving. An open modal closes when the
+    /// policy has no Settings.
+    pub fn set_policy(&mut self, policy: SettingsPolicy) {
+        if policy == self.policy {
+            return;
+        }
+        self.overlay.set_policy(policy.clone());
+        self.quick_bar.set_policy(&policy);
+        for slint in [&mut self.slint, &mut self.slint_parked]
+            .into_iter()
+            .flatten()
+        {
+            slint.set_policy(policy.clone());
+        }
+        self.policy = policy;
+        let before = self.settings.clone();
+        self.policy.apply_locks(&mut self.settings);
+        if self.settings != before {
+            self.revision += 1;
+        }
+        self.quick_bar_drawn = None;
+        self.push_context();
+        self.show_settings();
+    }
+
+    /// Whether the policy lets the player open the Diagnostic Panel and change the HUD's mode:
+    /// the Developer HUD exists and its mode is not locked. A front end asks it before it opens
+    /// the panel or cycles the HUD from a key of its own.
+    pub fn hud_allowed(&self) -> bool {
+        hud_allowed(&self.policy)
+    }
+
+    /// Writes the policy's locks over the settings.
+    fn enforce_locks(&mut self) {
+        self.policy.apply_locks(&mut self.settings);
+    }
+
+    /// Shows the settings as they stand on the open Slint modal, if any.
+    fn show_settings(&mut self) {
+        let focused_row = self.focused_row();
+        if let (Some(slint), Some(tab)) = (&mut self.slint, self.overlay.active_tab()) {
+            slint.show(&self.settings, tab, focused_row);
         }
     }
 
@@ -450,14 +518,19 @@ impl SettingsSession {
         }
     }
 
-    /// Hands the open modal the About section, on the system settings only.
+    /// Hands the open modal the About section, on the system settings only. Its update check is
+    /// offered only where the policy allows one.
     fn push_about(&mut self) {
         let about = self
             .about
             .as_ref()
-            .filter(|_| matches!(self.context, SettingsContext::System));
+            .filter(|_| matches!(self.context, SettingsContext::System))
+            .map(|about| About {
+                updates: about.updates && self.policy.show_update_check(),
+                ..about.clone()
+            });
         if let Some(slint) = &mut self.slint {
-            slint.set_about(about);
+            slint.set_about(about.as_ref());
             slint.set_update_status(&self.update_status);
         }
     }
@@ -485,12 +558,21 @@ impl SettingsSession {
         &self.context
     }
 
+    /// The modal's bottom-left button, `None` where the policy hides it ("Return to Launcher"
+    /// without [`SettingsPolicy::show_return_to_library`]).
+    fn footer(&self) -> Option<Footer> {
+        let footer = self.context.footer(self.in_game, self.has_launcher);
+        let hidden = footer == Footer::ReturnToLauncher && !self.policy.show_return_to_library();
+        (!hidden).then_some(footer)
+    }
+
     /// Hands the open modal the header and the button label of the context.
     fn push_context(&mut self) {
+        let footer = self.footer();
         if let Some(slint) = &mut self.slint {
             let (eyebrow, title, subtitle) = self.context.header();
-            let footer = self.context.footer(self.in_game, self.has_launcher);
-            slint.set_context(eyebrow, title, subtitle, footer.label(), true);
+            let label = footer.unwrap_or(Footer::ReturnToLauncher).label();
+            slint.set_context(eyebrow, title, subtitle, label, footer.is_some());
         }
         self.push_about();
         self.push_storage();
@@ -504,14 +586,13 @@ impl SettingsSession {
 
     /// Takes `settings` as the ones the open modal shows, for a change made behind its back (the
     /// overrides were dropped): the modal shows them at once, and nothing is reported for saving.
+    /// The policy's locks are written over them.
     pub fn apply_defaults(&mut self, settings: PlayerSettings) {
         self.settings = settings;
+        self.enforce_locks();
         self.revision += 1;
         self.unsaved = false;
-        let focused_row = self.focused_row();
-        if let (Some(slint), Some(tab)) = (&mut self.slint, self.overlay.active_tab()) {
-            slint.show(&self.settings, tab, focused_row);
-        }
+        self.show_settings();
     }
 
     /// The row to ring on the modal: the one the overlay has selected, while a keyboard or a pad is
@@ -544,8 +625,10 @@ impl SettingsSession {
     }
 
     /// Takes `settings` as the player's, for a change the modal did not make (the SoundFont
-    /// that finished copying). Reported for saving like any edit.
-    pub fn replace_settings(&mut self, settings: PlayerSettings) {
+    /// that finished copying). Reported for saving like any edit. The policy's locks are written
+    /// over them.
+    pub fn replace_settings(&mut self, mut settings: PlayerSettings) {
+        self.policy.apply_locks(&mut settings);
         if self.settings != settings {
             self.settings = settings;
             self.edited();
@@ -554,8 +637,9 @@ impl SettingsSession {
 
     /// Takes `settings` as the player's when they changed somewhere that has already kept them
     /// (a setting screen outside the game, a job that wrote the file): applied like an edit,
-    /// but not reported for saving.
-    pub fn adopt(&mut self, settings: PlayerSettings) {
+    /// but not reported for saving. The policy's locks are written over them.
+    pub fn adopt(&mut self, mut settings: PlayerSettings) {
+        self.policy.apply_locks(&mut settings);
         if self.settings != settings {
             self.settings = settings;
             self.revision += 1;
@@ -609,19 +693,21 @@ impl SettingsSession {
         self.overlay.is_open()
     }
 
-    /// Opens the modal, or closes it. A close reports the edits for saving.
+    /// Opens the modal, or closes it. A close reports the edits for saving. Nothing opens when the
+    /// policy has no Settings.
     pub fn toggle(&mut self) {
         self.overlay.toggle();
     }
 
-    /// Opens the modal unless it is open already.
+    /// Opens the modal unless it is open already, or the policy has no Settings.
     pub fn open(&mut self) {
-        if !self.overlay.is_open() {
+        if !self.overlay.is_open() && self.policy.settings_menu_enabled() {
             self.overlay.toggle();
         }
     }
 
-    /// Opens the modal on `tab` (or moves it there when it is open already).
+    /// Opens the modal on `tab` (or moves it there when it is open already). A tab the policy
+    /// drops gives way to the first one it keeps, and nothing opens when it has no Settings.
     pub fn open_tab(&mut self, tab: SettingsTab) {
         self.overlay.open(tab);
     }
@@ -785,10 +871,16 @@ impl SettingsSession {
         if let (Some(tab), None) = (tab, &self.slint) {
             let mut slint = match self.slint_parked.take() {
                 Some(mut slint) => {
+                    slint.set_policy(self.policy.clone());
                     slint.reset_for_reopen(&self.settings, &self.soundfonts, tab);
                     slint
                 }
-                None => SlintOverlay::new(&self.settings, &self.soundfonts, tab),
+                None => SlintOverlay::with_policy(
+                    &self.settings,
+                    &self.soundfonts,
+                    tab,
+                    self.policy.clone(),
+                ),
             };
             slint.set_system_light(self.system_light);
             slint.set_presentation(self.presentation);
@@ -826,6 +918,7 @@ impl SettingsSession {
 
     /// Takes from the Slint modal what the player edited and pressed since the last time.
     fn take_from_slint(&mut self, before: &PlayerSettings, settle: bool) {
+        let footer = self.footer();
         let Some(slint) = &mut self.slint else {
             return;
         };
@@ -834,15 +927,15 @@ impl SettingsSession {
         for event in slint.take_events() {
             match event {
                 SlintEvent::Close => self.overlay.close(),
-                SlintEvent::ReturnToLauncher => {
-                    match self.context.footer(self.in_game, self.has_launcher) {
-                        Footer::Close => self.overlay.close(),
-                        Footer::ReturnToLauncher | Footer::QuitGame => {
-                            self.overlay.request_return_to_launcher();
-                        }
-                        Footer::ResetToDefaults => self.reset_to_defaults = true,
+                SlintEvent::ReturnToLauncher => match footer {
+                    // The policy hides the button.
+                    None => {}
+                    Some(Footer::Close) => self.overlay.close(),
+                    Some(Footer::ReturnToLauncher | Footer::QuitGame) => {
+                        self.overlay.request_return_to_launcher();
                     }
-                }
+                    Some(Footer::ResetToDefaults) => self.reset_to_defaults = true,
+                },
                 SlintEvent::ResetTab => {
                     self.overlay.reset_current_tab(&mut self.settings);
                     slint.show(
@@ -872,8 +965,10 @@ impl SettingsSession {
                     slint.set_export_status("");
                 }
                 SlintEvent::CheckForUpdates => {
-                    // One check at a time.
-                    if self.update_status != UpdateStatus::Checking {
+                    // One check at a time, and none the policy does not offer.
+                    if self.policy.show_update_check()
+                        && self.update_status != UpdateStatus::Checking
+                    {
                         self.update_status = UpdateStatus::Checking;
                         slint.set_update_status(&self.update_status);
                         self.update_check_requested = true;
@@ -908,7 +1003,7 @@ impl SettingsSession {
     /// Closes the modal when its "Diagnostic Panel" row asked for the panel, leaving the opening
     /// to the next [`Self::sync_host`].
     fn hand_over_to_diagnostic(&mut self) {
-        if self.overlay.take_open_diagnostic() {
+        if self.overlay.take_open_diagnostic() && self.hud_allowed() {
             self.overlay.close();
             self.diagnostic_pending = true;
         }
@@ -1014,8 +1109,16 @@ impl SettingsSession {
         // The report's recent trace: kept only while the developer options are unlocked.
         host.set_trace_ring_enabled(self.settings.developer_options);
         host.set_developer_recording_enabled(self.settings.developer_options);
-        if std::mem::take(&mut self.diagnostic_pending) && host.hud.tab() != HudTab::Engine {
+        let hud_allowed = self.hud_allowed();
+        if std::mem::take(&mut self.diagnostic_pending)
+            && hud_allowed
+            && host.hud.tab() != HudTab::Engine
+        {
             host.hud.toggle(HudTab::Engine);
+        }
+        // A panel the policy has no room for (a key of the front end opened it) closes.
+        if !hud_allowed && host.hud.is_open() {
+            host.hud.close();
         }
     }
 
@@ -1185,6 +1288,7 @@ impl SettingsSession {
             HudTool::Collisions => self.settings.show_collision = !self.settings.show_collision,
             HudTool::EventIds => self.settings.show_event_ids = !self.settings.show_event_ids,
         }
+        self.enforce_locks();
         self.edited();
     }
 
@@ -1392,5 +1496,7 @@ impl SettingsSession {
 
 mod quick;
 
+#[cfg(test)]
+mod policy_tests;
 #[cfg(test)]
 mod tests;

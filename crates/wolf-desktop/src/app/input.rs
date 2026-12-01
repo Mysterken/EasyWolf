@@ -256,10 +256,11 @@ impl DesktopApp {
 
     /// A key for the settings modal: `F2` opens and closes it, and while it is open it takes
     /// every key (the game and the developer HUD see none). True when the key was taken. Releases
-    /// are not: they still reach the game's key map, so no key stays held.
+    /// are not: they still reach the game's key map, so no key stays held. A pack with no Settings
+    /// leaves `F2` to the game.
     pub(super) fn settings_key(&mut self, code: KeyCode, pressed: bool, repeat: bool) -> bool {
         let was_open = self.session.is_open();
-        if !pressed {
+        if !pressed || (!was_open && !self.session.policy().settings_menu_enabled()) {
             return false;
         }
         if !was_open && (!is_toggle_key(code) || self.host.text_entry.is_some()) {

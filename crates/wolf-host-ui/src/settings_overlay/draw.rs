@@ -15,13 +15,14 @@ impl SettingsOverlay {
             return;
         };
         let _ = soundfonts; // The names show only once chosen, through `settings.soundfont`.
-        let layout = Layout::new(canvas.width, canvas.height);
+        let layout = self.layout(canvas.width, canvas.height);
+        let rows = self.page_rows(tab, settings.developer_options);
         canvas.fill_rect(0, 0, canvas.width, canvas.height, BACKDROP);
         draw_card(canvas, &layout);
         draw_header(canvas, &layout);
-        draw_tabs(canvas, &layout, tab);
-        draw_rows(canvas, &layout, (tab, selected_row), settings);
-        draw_footer(canvas, &layout);
+        draw_tabs(canvas, &layout, self.pages.tab_bar(), tab);
+        draw_rows(canvas, &layout, (&rows, selected_row), settings);
+        draw_footer(canvas, &layout, self.reset_label());
     }
 }
 
@@ -71,11 +72,16 @@ fn draw_header(canvas: &mut OverlayCanvas<'_>, layout: &Layout) {
     canvas.draw_vector_icon(VectorIcon::Close, close_cx, close_cy, close_size, TEXT_DIM);
 }
 
-/// The tab bar, the open tab `tab` lit.
-fn draw_tabs(canvas: &mut OverlayCanvas<'_>, layout: &Layout, tab: SettingsTab) {
+/// The tab bar of `tabs` (empty on a flat page), the open tab `tab` lit.
+fn draw_tabs(
+    canvas: &mut OverlayCanvas<'_>,
+    layout: &Layout,
+    tabs: &[SettingsTab],
+    tab: SettingsTab,
+) {
     let scale = layout.scale;
     let m = |n: u32| scale.saturating_mul(n);
-    for (header, bounds) in layout.tab_rects().into_iter().flatten() {
+    for (header, bounds) in layout.tab_rects(tabs).into_iter().flatten() {
         let ink = if header == tab {
             canvas.fill_rounded_gradient_v(
                 bounds.x,
@@ -101,16 +107,15 @@ fn draw_tabs(canvas: &mut OverlayCanvas<'_>, layout: &Layout, tab: SettingsTab) 
     }
 }
 
-/// The rows of `tab` that fit, scrolled to keep `selected_row` in view and highlighted.
+/// The rows of the page that fit, scrolled to keep `selected_row` in view and highlighted.
 fn draw_rows(
     canvas: &mut OverlayCanvas<'_>,
     layout: &Layout,
-    (tab, selected_row): (SettingsTab, usize),
+    (rows, selected_row): (&[Setting], usize),
     settings: &PlayerSettings,
 ) {
     let scale = layout.scale;
     let m = |n: u32| scale.saturating_mul(n);
-    let rows = tab.rows(settings.developer_options);
     let selected = selected_row.min(rows.len().saturating_sub(1));
     let first = first_visible_row(selected, rows.len());
     for (index, setting) in rows
@@ -136,12 +141,12 @@ fn draw_rows(
     }
 }
 
-/// The footer's buttons: reset, return to the launcher, close.
-fn draw_footer(canvas: &mut OverlayCanvas<'_>, layout: &Layout) {
+/// The footer's buttons: reset, return to the launcher (when the layout has it), close.
+fn draw_footer(canvas: &mut OverlayCanvas<'_>, layout: &Layout, reset_label: &str) {
     let scale = layout.scale;
     let m = |n: u32| scale.saturating_mul(n);
     for (bounds, label, icon) in [
-        (layout.reset, RESET_LABEL, VectorIcon::Reset),
+        (layout.reset, reset_label, VectorIcon::Reset),
         (
             layout.launcher,
             RETURN_TO_LAUNCHER_LABEL,
@@ -149,6 +154,9 @@ fn draw_footer(canvas: &mut OverlayCanvas<'_>, layout: &Layout) {
         ),
         (layout.close, CLOSE_LABEL, VectorIcon::Close),
     ] {
+        if bounds.width == 0 {
+            continue;
+        }
         draw_button(canvas, bounds, m(6));
         // The icon and the label are centered together on the button, or the label alone on a
         // button too narrow for both.

@@ -670,7 +670,9 @@ impl LauncherScene {
                 // Packaging games is the desktop shelf's: the sheet that sends these is off here.
                 LauncherUiEvent::OpenPackage(_)
                 | LauncherUiEvent::RunPackage(_)
-                | LauncherUiEvent::OpenPackageFolder => continue,
+                | LauncherUiEvent::OpenPackageFolder
+                | LauncherUiEvent::PackagePreset(_)
+                | LauncherUiEvent::SavePackageProfile => continue,
                 LauncherUiEvent::Option(at) => match self.options.get(at) {
                     Some(option) => option.event,
                     None => continue,

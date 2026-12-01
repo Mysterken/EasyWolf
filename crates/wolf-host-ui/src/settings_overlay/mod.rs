@@ -6,6 +6,7 @@
 //! hit-tested against the same `Layout` the drawing uses, so what is drawn is what is clickable.
 //! A closed overlay draws and allocates nothing.
 
+use wolf_host::pack_config::{PackPreset, SettingsPolicy, TargetPlatform};
 use wolf_render::Color;
 use wolf_render::overlay::{HudBounds, OverlayCanvas, VectorIcon, text_width, ui_scale};
 
@@ -21,6 +22,9 @@ mod layout;
 use self::layout::*;
 mod draw;
 mod input;
+pub(crate) use self::input::locked_keys;
+pub(crate) mod pages;
+use self::pages::Pages;
 
 /// Width of one glyph of the overlay font, in glyph pixels.
 const GLYPH: u32 = 8;
@@ -63,6 +67,8 @@ const GEAR_BACKGROUND_BOTTOM: Color = Color::rgba(15, 23, 42, 215);
 const TAB_COUNT: usize = SettingsTab::ORDER.len();
 
 const RESET_LABEL: &str = "Reset Tab";
+/// The reset button of a flat page, which has no tab to name.
+const FLAT_RESET_LABEL: &str = "Reset";
 const RETURN_TO_LAUNCHER_LABEL: &str = "Return to Launcher";
 const CLOSE_LABEL: &str = "Close";
 const DIAGNOSTIC_PANEL_LABEL: &str = "Diagnostic Panel";
@@ -170,7 +176,7 @@ pub enum SettingsTab {
 
 impl SettingsTab {
     /// Every tab in header order. The developer rows are the foot of `System`, once unlocked.
-    const ORDER: [Self; 5] = [
+    pub(crate) const ORDER: [Self; 5] = [
         Self::Controls,
         Self::Touch,
         Self::Display,
@@ -298,8 +304,12 @@ pub enum SettingsOverlayState {
 }
 
 /// The in-game settings modal.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SettingsOverlay {
+    /// What the modal may show and edit.
+    policy: SettingsPolicy,
+    /// The shape `policy` gives the modal.
+    pages: Pages,
     state: SettingsOverlayState,
     /// The slider row the last press landed on: a drag that began there keeps editing it wherever
     /// the pointer goes.
@@ -314,10 +324,83 @@ pub struct SettingsOverlay {
     last_tab: SettingsTab,
 }
 
+impl Default for SettingsOverlay {
+    fn default() -> Self {
+        Self::with_policy(SettingsPolicy::unpackaged(TargetPlatform::Desktop))
+    }
+}
+
 impl SettingsOverlay {
-    /// Creates a closed modal.
+    /// Creates a closed modal of an unpackaged game, which shows everything.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates a closed modal that shows and edits what `policy` allows.
+    pub fn with_policy(policy: SettingsPolicy) -> Self {
+        Self {
+            pages: Pages::of(&policy),
+            policy,
+            state: SettingsOverlayState::Closed,
+            drag_row: None,
+            open_diagnostic: false,
+            return_to_launcher: false,
+            last_tab: SettingsTab::default(),
+        }
+    }
+
+    /// Takes `policy` as what the modal may show and edit. An open modal closes when the policy
+    /// has no Settings, and otherwise starts at the top of a page the policy has.
+    pub fn set_policy(&mut self, policy: SettingsPolicy) {
+        self.pages = Pages::of(&policy);
+        self.policy = policy;
+        self.drag_row = None;
+        if let Some(tab) = self.active_tab() {
+            if self.policy.settings_menu_enabled() {
+                self.switch_tab(self.pages.resolve_tab(tab));
+            } else {
+                self.close();
+            }
+        }
+    }
+
+    /// What the modal may show and edit.
+    pub fn policy(&self) -> &SettingsPolicy {
+        &self.policy
+    }
+
+    /// The tabs that hold something under the policy, in header order.
+    pub fn visible_tabs(&self) -> &[SettingsTab] {
+        self.pages.tabs()
+    }
+
+    /// Whether the modal is one flat page with no tab bar: the policy leaves a single tab, or no
+    /// more than six settings.
+    pub fn is_single_page(&self) -> bool {
+        self.pages.is_flat()
+    }
+
+    /// The rows of the page that shows `tab`.
+    fn page_rows(&self, tab: SettingsTab, developer_unlocked: bool) -> Vec<Setting> {
+        self.pages.rows(&self.policy, tab, developer_unlocked)
+    }
+
+    /// The window's layout of the open modal.
+    fn layout(&self, canvas_width: u32, canvas_height: u32) -> Layout {
+        let chrome = Chrome {
+            tabs: self.pages.tab_bar(),
+            launcher: self.policy.show_return_to_library(),
+        };
+        Layout::fitted(canvas_width, canvas_height, chrome)
+    }
+
+    /// The label of the reset button.
+    fn reset_label(&self) -> &'static str {
+        if self.pages.is_flat() {
+            FLAT_RESET_LABEL
+        } else {
+            RESET_LABEL
+        }
     }
 
     /// Returns whether the modal shows.
@@ -325,8 +408,13 @@ impl SettingsOverlay {
         self.state != SettingsOverlayState::Closed
     }
 
-    /// Shows the modal on `tab`, first row selected.
+    /// Shows the modal on `tab` (or the first tab the policy has, when it has not that one),
+    /// first row selected. Nothing happens when the policy has no Settings.
     pub fn open(&mut self, tab: SettingsTab) {
+        if !self.policy.settings_menu_enabled() {
+            return;
+        }
+        let tab = self.pages.resolve_tab(tab);
         self.drag_row = None;
         self.last_tab = tab;
         self.state = SettingsOverlayState::Open {
@@ -373,6 +461,7 @@ impl SettingsOverlay {
     pub(crate) fn follow_tab(&mut self, tab: SettingsTab) {
         if let SettingsOverlayState::Open { tab: shown, .. } = &mut self.state
             && *shown != tab
+            && !self.pages.is_flat()
         {
             self.switch_tab(tab);
         }
@@ -387,7 +476,7 @@ impl SettingsOverlay {
 
     /// The "Diagnostic Panel" button was pressed on a modal drawn elsewhere.
     pub(crate) fn request_diagnostic(&mut self) {
-        self.open_diagnostic = true;
+        self.open_diagnostic |= pages::shows(&self.policy, Setting::DiagnosticPanel);
     }
 
     /// Returns the page shown, `None` when the modal is closed.
@@ -406,11 +495,11 @@ impl SettingsOverlay {
         }
     }
 
-    /// Keeps the selected row inside the active tab, whose length follows the developer gate.
+    /// Keeps the selected row inside the page, whose length follows the developer gate.
     fn clamp_row(&mut self, settings: &PlayerSettings) {
-        if let SettingsOverlayState::Open { tab, selected_row } = &mut self.state {
-            let last = tab.row_count(settings.developer_options).saturating_sub(1);
-            *selected_row = (*selected_row).min(last);
+        if let SettingsOverlayState::Open { tab, selected_row } = self.state {
+            let rows = self.page_rows(tab, settings.developer_options);
+            self.select_row(selected_row.min(rows.len().saturating_sub(1)));
         }
     }
 

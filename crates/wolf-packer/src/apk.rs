@@ -14,7 +14,7 @@ use wolf_parsers::pe_version::EXE_VERSION_RECORD;
 
 use crate::axml::{ManifestPatch, PatchReport, patch_manifest};
 use crate::compress::{self, CompressProfile};
-use crate::discovery::Game;
+use crate::discovery::{Game, PACK_CONFIG_FILE};
 use crate::error::{PackError, Result, to_u32};
 use crate::icon;
 use crate::sign::{SigningKey, base64_encode};
@@ -67,8 +67,9 @@ pub struct ApkSpec {
 
 impl ApkSpec {
     /// The spec of `game`: its id and title, its own icon when it has one, `Data/` and the
-    /// `.wolf` archives as `assets/Data/...`, and its SoundFont as `assets/soundfont.sf2` (and
-    /// `assets/Data/soundfont.sf2` unless the game has that file).
+    /// `.wolf` archives as `assets/Data/...`, its SoundFont as `assets/soundfont.sf2` (and
+    /// `assets/Data/soundfont.sf2` unless the game has that file), and the creator's manifest,
+    /// when there is one, as `assets/easywolf.toml`.
     ///
     /// # Errors
     /// I/O errors walking the game.
@@ -136,6 +137,16 @@ impl ApkSpec {
         if let Some((_, bytes)) = game.version_record()? {
             // The archives are under `assets/Data/` too.
             let name = format!("assets/Data/{EXE_VERSION_RECORD}");
+            assets.insert(
+                name.clone(),
+                ApkAsset {
+                    name,
+                    data: AssetData::Bytes(bytes),
+                },
+            );
+        }
+        if let Some(bytes) = game.pack_config_bytes()? {
+            let name = format!("assets/{PACK_CONFIG_FILE}");
             assets.insert(
                 name.clone(),
                 ApkAsset {
@@ -1117,5 +1128,42 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn an_apk_carries_the_manifest_as_an_asset_or_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("game");
+        crate::discovery::fixture::make_game(&root, false);
+        let template = dir.path().join("easywolf-android.apk");
+        fs::write(&template, template_apk()).unwrap();
+        let manifest = |game: &Game, name: &str| {
+            let output = dir.path().join(name);
+            package_apk(game, &template, &test_key(), &output).unwrap();
+            let apk = fs::read(&output).unwrap();
+            // Signed with the manifest inside: it is one of the entries the v1 signature lists.
+            let zip = ZipArchive::parse(&apk).unwrap();
+            let listed = zip.read(zip.find("META-INF/MANIFEST.MF").unwrap()).unwrap();
+            let listed =
+                String::from_utf8_lossy(&listed).contains("Name: assets/easywolf.toml\r\n");
+            let bytes = zip
+                .find("assets/easywolf.toml")
+                .map(|entry| zip.read(entry).unwrap());
+            assert_eq!(listed, bytes.is_some());
+            bytes
+        };
+        let mut game = Game::discover(&root).unwrap();
+        assert_eq!(manifest(&game, "none.apk"), None);
+        game.pack_config_override = Some(b"preset = \"kiosk\"\n".to_vec());
+        assert_eq!(
+            manifest(&game, "override.apk"),
+            Some(b"preset = \"kiosk\"\n".to_vec())
+        );
+        fs::write(root.join("easywolf.toml"), b"preset = \"full\"\n").unwrap();
+        let own = Game::discover(&root).unwrap();
+        assert_eq!(
+            manifest(&own, "own.apk"),
+            Some(b"preset = \"full\"\n".to_vec())
+        );
     }
 }

@@ -31,10 +31,13 @@ use crate::slint_platform;
 use crate::slint_ui::{Env, GameItem, Label, LauncherWindow, OptionItem, Pal, PatchItem, Spot};
 #[cfg(not(target_arch = "wasm32"))]
 pub use wolf_host::library::{DetailsForm, IconEdit};
+use wolf_host::pack_config::PackPreset;
 use wolf_host::settings::ThemeMode;
 use wolf_host::sideload::GameDescriptor;
 
 mod dialogs;
+mod distribution;
+pub use self::distribution::{ExportProfile, ShownSettings};
 mod forms;
 mod library;
 use self::library::*;
@@ -134,6 +137,13 @@ pub enum LauncherUiEvent {
     RunPackage(usize),
     /// "Open Output Folder" of the export sheet: the host opens the folder the builds went to.
     OpenPackageFolder,
+    /// A preset was picked in the distribution profile of the export sheet: the host answers with
+    /// [`SlintLauncher::set_export_profile`], the switches of that preset.
+    PackagePreset(PackPreset),
+    /// "Save easywolf.toml" of the export sheet: the host reads
+    /// [`SlintLauncher::export_profile`], writes the file and says how that went with
+    /// [`SlintLauncher::set_export_profile_status`].
+    SavePackageProfile,
 }
 
 /// A widget of the launcher a front end (or a test) can aim a pointer at.
@@ -195,6 +205,10 @@ pub enum LauncherSpot {
     ExportCancel,
     /// "Open Output Folder" of the export sheet.
     ExportFolder,
+    /// The "Distribution Profile" row of the export sheet, which folds the profile open or shut.
+    ExportProfile,
+    /// "Save easywolf.toml" of the export sheet's distribution profile.
+    ExportSaveProfile,
     /// "Play Game" of the offer after a drop.
     DropPlay,
     /// "Package for Platforms..." of the offer after a drop.
@@ -734,6 +748,17 @@ impl SlintLauncher {
         ui.on_open_package(with_index(LauncherUiEvent::OpenPackage));
         ui.on_run_export(with_index(LauncherUiEvent::RunPackage));
         ui.on_open_export_folder(push(LauncherUiEvent::OpenPackageFolder));
+        ui.on_export_preset_picked({
+            let events = Rc::clone(&self.events);
+            move |at: i32| {
+                if let Some(preset) = place(at).and_then(|at| PackPreset::ALL.get(at)) {
+                    events
+                        .borrow_mut()
+                        .push(LauncherUiEvent::PackagePreset(*preset));
+                }
+            }
+        });
+        ui.on_save_export_profile(push(LauncherUiEvent::SavePackageProfile));
     }
 
     // ----- what the library shows -----

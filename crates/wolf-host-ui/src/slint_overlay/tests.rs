@@ -600,10 +600,7 @@ fn a_slider_dragged_in_small_moves_keeps_going_and_settles_on_a_step_at_the_lift
 
 #[test]
 fn the_fast_forward_slider_belongs_to_the_system_tab_and_follows_a_drag() {
-    assert_eq!(
-        SliderKind::FastForward.tab(),
-        index(SettingsTab::System.index())
-    );
+    assert_eq!(SliderKind::FastForward.tab(), SettingsTab::System);
     let mut settings = PlayerSettings {
         developer_options: true,
         fast_forward_speed: 2,

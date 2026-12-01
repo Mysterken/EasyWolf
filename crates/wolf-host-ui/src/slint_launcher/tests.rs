@@ -1062,6 +1062,80 @@ fn a_running_export_cannot_be_closed_and_a_finished_one_offers_its_folder() {
 }
 
 #[test]
+fn the_distribution_profile_holds_what_the_host_puts_in_it() {
+    let mut launcher = packaging_library();
+    launcher.show_package(0, "Game 0", "", None, "/out");
+    assert_eq!(launcher.export_profile(), ExportProfile::default());
+    let profiles = [
+        ExportProfile {
+            preset: PackPreset::Kiosk,
+            settings_menu: false,
+            quick_bar: false,
+            dev_hud: false,
+            fullscreen: true,
+            window_scale: wolf_host::pack_config::WindowScale::fixed(4),
+            resizable: false,
+            shown: ShownSettings::NONE,
+        },
+        ExportProfile {
+            preset: PackPreset::Minimal,
+            window_scale: wolf_host::pack_config::WindowScale::fixed(2),
+            shown: ShownSettings {
+                volumes: true,
+                controls: false,
+                display: true,
+                keys: false,
+            },
+            ..ExportProfile::default()
+        },
+        ExportProfile {
+            preset: PackPreset::Commercial,
+            dev_hud: false,
+            ..ExportProfile::default()
+        },
+    ];
+    for profile in profiles {
+        launcher.set_export_profile(&profile);
+        assert_eq!(launcher.export_profile(), profile);
+    }
+    launcher.set_export_profile_status("Cannot write", true);
+    assert_eq!(
+        launcher.export_profile_status(),
+        ("Cannot write".to_owned(), true)
+    );
+}
+
+#[test]
+fn the_distribution_profile_folds_open_and_asks_for_presets_and_saving() {
+    let mut launcher = packaging_library();
+    launcher.show_package(0, "Game 0", "", None, "/out");
+    assert!(!launcher.export_profile_is_open(), "it starts folded");
+    tap(&mut launcher, LauncherSpot::ExportProfile);
+    assert!(launcher.export_profile_is_open());
+    // Unfolded, the sheet scrolls: its button is pressed through its callback.
+    launcher.ui.invoke_save_export_profile();
+    assert_eq!(
+        launcher.take_events(),
+        [LauncherUiEvent::SavePackageProfile]
+    );
+    // A preset picked is the host's to answer; one out of range is no event.
+    launcher.ui.invoke_export_preset_picked(2);
+    launcher.ui.invoke_export_preset_picked(9);
+    assert_eq!(
+        launcher.take_events(),
+        [LauncherUiEvent::PackagePreset(PackPreset::Minimal)]
+    );
+    // The host setting the preset is no pick.
+    launcher.set_export_profile(&ExportProfile {
+        preset: PackPreset::Kiosk,
+        ..ExportProfile::default()
+    });
+    assert_eq!(launcher.take_events(), []);
+    tap(&mut launcher, LauncherSpot::ExportProfile);
+    assert!(!launcher.export_profile_is_open());
+}
+
+#[test]
 fn a_dropped_game_is_offered_to_play_or_to_package() {
     let mut launcher = packaging_library();
     launcher.show_drop_offer(1, "Game 1 is on the shelf.");

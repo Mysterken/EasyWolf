@@ -6,7 +6,7 @@
 import { ArchiveBoxIcon, ArrowRightIcon, ChevronIcon, FloppyIcon, FolderIcon, GamepadGlyph, GearIcon, PencilIcon, PuzzleIcon, ResetArrowIcon, StarIcon, TrashIcon } from "../icons.slint";
 import { Thumb } from "game_card.slint";
 import { GameItem, Label, OptionItem, Pal, PatchItem, Spot } from "../palette.slint";
-import { ActionRow, Btn, CtaRow, Dot, FieldBox, IconBtn, LabelView, RowBox, Sheet, SheetClose, SheetTitle, SourceActionRow, StepButton, Toggle, ZipBadge } from "../widgets.slint";
+import { ActionRow, Btn, CtaRow, Dot, FieldBox, IconBtn, LabelView, RowBox, SegmentedChoice, Sheet, SheetClose, SheetTitle, SourceActionRow, StepButton, Toggle, ZipBadge } from "../widgets.slint";
 
 export component ActionSheet inherits Sheet {
     in-out property <GameItem> action-item;
@@ -1652,9 +1652,68 @@ component PlatformRow inherits RowBox {
     }
 }
 
+// A switch of the export sheet's distribution profile: a name and a switch, a row shorter than a
+// platform's.
+component ProfileSwitch inherits RowBox {
+    in property <string> title;
+    in property <bool> locked: false;
+    in-out property <bool> on;
+    height: 40px;
+    enabled: !root.locked;
+    clicked => {
+        root.on = !root.on;
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.title;
+        color: Pal.text;
+        font-size: 13px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    VerticalLayout {
+        alignment: center;
+        Toggle {
+            on: root.on;
+            clicked => {
+                if (!root.locked) {
+                    root.on = !root.on;
+                }
+            }
+        }
+    }
+}
+
+// A small heading inside the distribution profile.
+component ProfileHeading inherits Text {
+    height: 16px;
+    color: Pal.muted;
+    font-size: 11.5px;
+    font-weight: 700;
+}
+
+// A part of the distribution profile shown only when `shown`: it takes no room otherwise.
+component ProfilePart inherits Rectangle {
+    in property <bool> shown: true;
+    visible: root.shown;
+    height: root.shown ? part-col.preferred-height : 0px;
+    clip: true;
+    part-col := VerticalLayout {
+        spacing: 6px;
+        @children
+    }
+}
+
 // Export / Package: the title and icon of a game, the platforms to build for, where the builds go
 // and (for Android) which key signs the APK. The host runs the work and says how it went in
 // `export-status`; `export-state` is 0 before it, 1 while it runs, 2 when it succeeded, 3 when not.
+//
+// The distribution profile, folded under its own row, is the `easywolf.toml` the builds get: a
+// preset (0 Full, 1 Commercial, 2 Minimal, 3 Kiosk), the switches of the Settings menu, the quick
+// bar and the developer HUD, how the desktop window starts (scale 0 Auto, else the factor) and which
+// groups of settings the player sees. The host fills it from the game's own file, answers
+// `export-preset-picked` with the switches of the preset picked, and writes the file on
+// `save-export-profile`, saying how that went in `export-profile-status`.
 export component ExportSheet inherits Sheet {
     // A cursor is in one of the sheet's fields: the keyboard is up.
     out property <bool> text-focused: title-field.focused || out-field.focused || key-field.focused;
@@ -1673,10 +1732,34 @@ export component ExportSheet inherits Sheet {
     in-out property <string> export-key;
     in property <string> export-status;
     in property <int> export-state: 0;
+    in-out property <bool> export-profile-open: false;
+    in-out property <int> export-preset: 0;
+    in-out property <bool> export-settings-menu: true;
+    in-out property <bool> export-quick-bar: true;
+    in-out property <bool> export-dev-hud: true;
+    in-out property <bool> export-fullscreen: false;
+    in-out property <int> export-window-scale: 0;
+    in-out property <bool> export-resizable: true;
+    in-out property <bool> export-show-volumes: true;
+    in-out property <bool> export-show-controls: true;
+    in-out property <bool> export-show-display: true;
+    in-out property <bool> export-show-keys: true;
+    in property <string> export-profile-status;
+    in property <bool> export-profile-failed: false;
     property <bool> busy: root.export-state == 1;
     property <bool> any-platform: root.export-windows || root.export-linux || root.export-macos || root.export-android || root.export-web;
+    property <bool> any-desktop: root.export-windows || root.export-linux || root.export-macos;
+    property <[string]> preset-names: ["Full", "Commercial", "Minimal", "Kiosk"];
+    property <[string]> preset-notes: [
+        "Everything, as an unpackaged game has it.",
+        "The player's settings, without the developer and emulator ones.",
+        "Sound and display (on a touch screen, sound and the pad).",
+        "No settings at all.",
+    ];
     callback run-export(int);
     callback open-export-folder();
+    callback export-preset-picked(int);
+    callback save-export-profile();
     out property <Spot> title-field-spot: title-field.spot;
     out property <Spot> out-field-spot: out-field.spot;
     out property <Spot> key-field-spot: key-field.spot;
@@ -1688,167 +1771,322 @@ export component ExportSheet inherits Sheet {
     out property <Spot> run-spot: run-btn.spot;
     out property <Spot> cancel-spot: cancel-btn.spot;
     out property <Spot> folder-spot: folder-btn.spot;
+    out property <Spot> profile-spot: profile-row.spot;
+    out property <Spot> save-profile-spot: save-profile-btn.spot;
 
     wide: true;
     card-width: 560px;
     open: root.export-open;
-    card-height: sheet-col.preferred-height;
+    card-height: sheet-col.preferred-height + foot-col.preferred-height;
     dismiss => {
         if (!root.busy) {
             root.export-open = false;
         }
     }
-    Flickable {
-        content-width: self.width;
-        content-height: sheet-col.preferred-height;
-        sheet-col := VerticalLayout {
-            padding: 20px;
-            spacing: 8px;
-            alignment: start;
-            HorizontalLayout {
-                height: 32px;
-                spacing: 10px;
-                VerticalLayout {
-                    alignment: center;
-                    Dot {
-                        size: 8px;
-                        fg: Pal.primary;
+    VerticalLayout {
+        Flickable {
+            vertical-stretch: 1;
+            content-width: self.width;
+            content-height: sheet-col.preferred-height;
+            sheet-col := VerticalLayout {
+                padding: 20px;
+                spacing: 8px;
+                alignment: start;
+                HorizontalLayout {
+                    height: 32px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        Dot {
+                            size: 8px;
+                            fg: Pal.primary;
+                        }
                     }
-                }
-                Text {
-                    horizontal-stretch: 1;
-                    text: "Export / Package";
-                    color: Pal.text;
-                    font-size: 18px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-                SheetClose {
-                    clicked => {
-                        if (!root.busy) {
-                            root.export-open = false;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Export / Package";
+                        color: Pal.text;
+                        font-size: 18px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    SheetClose {
+                        clicked => {
+                            if (!root.busy) {
+                                root.export-open = false;
+                            }
                         }
                     }
                 }
-            }
-            HorizontalLayout {
-                height: 60px;
-                spacing: 12px;
-                Rectangle {
-                    width: 52px;
-                    height: 52px;
-                    y: 8px;
-                    background: Pal.surface-well;
-                    border-radius: 8px;
-                    border-width: 1px;
-                    border-color: Pal.outline;
-                    clip: true;
-                    if root.export-has-icon: Image {
-                        source: root.export-icon;
-                        image-rendering: pixelated;
-                        image-fit: contain;
-                        x: 2px;
-                        y: 2px;
-                        width: parent.width - 4px;
-                        height: parent.height - 4px;
+                HorizontalLayout {
+                    height: 60px;
+                    spacing: 12px;
+                    Rectangle {
+                        width: 52px;
+                        height: 52px;
+                        y: 8px;
+                        background: Pal.surface-well;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Pal.outline;
+                        clip: true;
+                        if root.export-has-icon: Image {
+                            source: root.export-icon;
+                            image-rendering: pixelated;
+                            image-fit: contain;
+                            x: 2px;
+                            y: 2px;
+                            width: parent.width - 4px;
+                            height: parent.height - 4px;
+                        }
+                        if !root.export-has-icon: GamepadGlyph {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
                     }
-                    if !root.export-has-icon: GamepadGlyph {
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Text {
+                            height: 16px;
+                            text: "Game Title";
+                            color: Pal.muted;
+                            font-size: 12px;
+                            font-weight: 700;
+                        }
+                        title-field := FieldBox {
+                            placeholder: "The game's own title";
+                            text <=> root.export-title;
+                        }
                     }
                 }
+                Text {
+                    height: 16px;
+                    text: root.export-summary;
+                    color: Pal.dim;
+                    font-size: 11.5px;
+                    overflow: elide;
+                }
+                Text {
+                    height: 16px;
+                    text: "Platforms";
+                    color: Pal.muted;
+                    font-size: 12px;
+                    font-weight: 700;
+                }
+                windows-row := PlatformRow {
+                    title: "Windows";
+                    note: "Game.exe with the game's icon (64-bit)";
+                    locked: root.busy;
+                    on <=> root.export-windows;
+                }
+                linux-row := PlatformRow {
+                    title: "Linux / Steam Deck";
+                    note: "A Game binary and a desktop entry (64-bit)";
+                    locked: root.busy;
+                    on <=> root.export-linux;
+                }
+                macos-row := PlatformRow {
+                    title: "macOS";
+                    note: "A universal .app bundle";
+                    locked: root.busy;
+                    on <=> root.export-macos;
+                }
+                android-row := PlatformRow {
+                    title: "Android";
+                    note: "A signed .apk that opens straight into the game";
+                    locked: root.busy;
+                    on <=> root.export-android;
+                }
+                web-row := PlatformRow {
+                    title: "Web / PWA";
+                    note: "A static site for itch.io, GitHub Pages or any host";
+                    locked: root.busy;
+                    on <=> root.export-web;
+                }
                 VerticalLayout {
-                    horizontal-stretch: 1;
+                    height: 60px;
                     spacing: 4px;
                     Text {
                         height: 16px;
-                        text: "Game Title";
+                        text: "Output Folder";
                         color: Pal.muted;
                         font-size: 12px;
                         font-weight: 700;
                     }
-                    title-field := FieldBox {
-                        placeholder: "The game's own title";
-                        text <=> root.export-title;
+                    out-field := FieldBox {
+                        placeholder: "Where the builds go";
+                        text <=> root.export-out;
+                    }
+                }
+                VerticalLayout {
+                    visible: root.export-android;
+                    height: root.export-android ? 60px : 0px;
+                    spacing: 4px;
+                    Text {
+                        height: 16px;
+                        text: root.export-key == "" ? "Android Signing Key: Auto Creator Key" : "Android Signing Key (PEM file)";
+                        color: Pal.muted;
+                        font-size: 12px;
+                        font-weight: 700;
+                    }
+                    key-field := FieldBox {
+                        placeholder: "Leave empty for the Auto Creator Key";
+                        text <=> root.export-key;
+                    }
+                }
+                profile-row := RowBox {
+                    height: 48px;
+                    clicked => {
+                        root.export-profile-open = !root.export-profile-open;
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 1px;
+                        Text {
+                            text: "Distribution Profile";
+                            color: Pal.text;
+                            font-size: 14px;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.preset-names[root.export-preset] + " · the easywolf.toml the builds get";
+                            color: Pal.muted;
+                            font-size: 11.5px;
+                            overflow: elide;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        ChevronIcon {
+                            up: root.export-profile-open;
+                            fg: Pal.muted;
+                        }
+                    }
+                }
+                ProfilePart {
+                    shown: root.export-profile-open;
+                    ProfileHeading {
+                        text: "Preset";
+                    }
+                    SegmentedChoice {
+                        min-height: 36px;
+                        options: root.preset-names;
+                        current-index <=> root.export-preset;
+                        picked(index) => {
+                            root.export-preset-picked(index);
+                        }
+                    }
+                    Text {
+                        text: root.preset-notes[root.export-preset];
+                        color: Pal.dim;
+                        font-size: 11.5px;
+                        wrap: word-wrap;
+                    }
+                    ProfileSwitch {
+                        title: "Settings Menu";
+                        locked: root.busy;
+                        on <=> root.export-settings-menu;
+                    }
+                    ProfileSwitch {
+                        title: "Quick Bar";
+                        locked: root.busy;
+                        on <=> root.export-quick-bar;
+                    }
+                    ProfileSwitch {
+                        title: "Developer HUD";
+                        locked: root.busy;
+                        on <=> root.export-dev-hud;
+                    }
+                    ProfilePart {
+                        shown: root.any-desktop;
+                        ProfileHeading {
+                            text: "Desktop Startup";
+                        }
+                        ProfileSwitch {
+                            title: "Start Fullscreen";
+                            locked: root.busy;
+                            on <=> root.export-fullscreen;
+                        }
+                        ProfileSwitch {
+                            title: "Resizable";
+                            locked: root.busy;
+                            on <=> root.export-resizable;
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            Text {
+                                text: "Window Scale";
+                                color: Pal.text;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            SegmentedChoice {
+                                min-height: 34px;
+                                options: ["Auto", "1x", "2x", "3x", "4x"];
+                                current-index <=> root.export-window-scale;
+                            }
+                        }
+                    }
+                    ProfilePart {
+                        shown: root.export-settings-menu;
+                        ProfileHeading {
+                            text: "Player-Visible Settings";
+                        }
+                        ProfileSwitch {
+                            title: "Sound Volumes";
+                            locked: root.busy;
+                            on <=> root.export-show-volumes;
+                        }
+                        ProfileSwitch {
+                            title: "On-Screen Controls";
+                            locked: root.busy;
+                            on <=> root.export-show-controls;
+                        }
+                        ProfileSwitch {
+                            title: "Display Scaling & Filter";
+                            locked: root.busy;
+                            on <=> root.export-show-display;
+                        }
+                        ProfileSwitch {
+                            title: "Keybindings";
+                            locked: root.busy;
+                            on <=> root.export-show-keys;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.export-profile-status;
+                            color: root.export-profile-failed ? Pal.danger : Pal.muted;
+                            font-size: 11.5px;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        save-profile-btn := Btn {
+                            text: "Save easywolf.toml";
+                            min-width: 168px;
+                            enabled: !root.busy;
+                            clicked => {
+                                root.save-export-profile();
+                            }
+                        }
                     }
                 }
             }
-            Text {
-                height: 16px;
-                text: root.export-summary;
-                color: Pal.dim;
-                font-size: 11.5px;
-                overflow: elide;
-            }
-            Text {
-                height: 16px;
-                text: "Platforms";
-                color: Pal.muted;
-                font-size: 12px;
-                font-weight: 700;
-            }
-            windows-row := PlatformRow {
-                title: "Windows";
-                note: "Game.exe with the game's icon (64-bit)";
-                locked: root.busy;
-                on <=> root.export-windows;
-            }
-            linux-row := PlatformRow {
-                title: "Linux / Steam Deck";
-                note: "A Game binary and a desktop entry (64-bit)";
-                locked: root.busy;
-                on <=> root.export-linux;
-            }
-            macos-row := PlatformRow {
-                title: "macOS";
-                note: "A universal .app bundle";
-                locked: root.busy;
-                on <=> root.export-macos;
-            }
-            android-row := PlatformRow {
-                title: "Android";
-                note: "A signed .apk that opens straight into the game";
-                locked: root.busy;
-                on <=> root.export-android;
-            }
-            web-row := PlatformRow {
-                title: "Web / PWA";
-                note: "A static site for itch.io, GitHub Pages or any host";
-                locked: root.busy;
-                on <=> root.export-web;
-            }
-            VerticalLayout {
-                height: 60px;
-                spacing: 4px;
-                Text {
-                    height: 16px;
-                    text: "Output Folder";
-                    color: Pal.muted;
-                    font-size: 12px;
-                    font-weight: 700;
-                }
-                out-field := FieldBox {
-                    placeholder: "Where the builds go";
-                    text <=> root.export-out;
-                }
-            }
-            VerticalLayout {
-                visible: root.export-android;
-                height: root.export-android ? 60px : 0px;
-                spacing: 4px;
-                Text {
-                    height: 16px;
-                    text: root.export-key == "" ? "Android Signing Key: Auto Creator Key" : "Android Signing Key (PEM file)";
-                    color: Pal.muted;
-                    font-size: 12px;
-                    font-weight: 700;
-                }
-                key-field := FieldBox {
-                    placeholder: "Leave empty for the Auto Creator Key";
-                    text <=> root.export-key;
-                }
-            }
+        }
+        foot-col := VerticalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-bottom: 20px;
+            padding-top: 8px;
+            spacing: 8px;
+            alignment: start;
             if root.export-state != 0: Rectangle {
                 height: 112px;
                 border-radius: 8px;

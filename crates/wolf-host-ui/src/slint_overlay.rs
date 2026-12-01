@@ -22,12 +22,20 @@ use wolf_render::Color;
 use wolf_render::overlay::HudBounds;
 
 mod card;
+mod policy;
+mod slider;
+
+#[cfg(test)]
+use slider::SLIDER_INSET;
+pub(crate) use slider::SliderKind;
 
 use card::{DRAWER_MAX_WIDTH, DRAWER_SHARE, DrawerSlide};
 
-use crate::settings_overlay::{KEY_CHOICES, Setting, SettingsTab, key_name};
+use crate::settings_overlay::pages::Pages;
+use crate::settings_overlay::{KEY_CHOICES, Setting, SettingsTab, key_name, locked_keys};
 use crate::slint_platform;
-use crate::slint_ui::{Pal, SettingsModal, SliderTrack};
+use crate::slint_ui::{Pal, SettingsModal};
+use wolf_host::pack_config::{SettingsPolicy, TargetPlatform};
 use wolf_host::settings::{
     DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition,
     ScaleMode, SoundFontChoice, TapDashMode, ThemeMode, UiSize, VsyncMode, is_plain_file_name,
@@ -126,11 +134,6 @@ pub(crate) fn scale_with(preset: UiPreset, width: u32, height: u32, ui_scale: f3
         .clamp(SCALE_RANGE.0, SCALE_RANGE.1)
 }
 
-/// The room at each end of a slider's track for its thumb, as the component keeps it.
-const SLIDER_INSET: f32 = 10.0;
-/// How far, in logical pixels, a press may be from a slider's track and still hold it: along the
-/// track past its ends, and across it.
-const SLIDER_REACH: (f32, f32) = (14.0, 20.0);
 /// A swipe to the right dismisses the drawer from this far, if it runs more along than across by
 /// this much: a deliberate drag, not the slip of a finger scrolling something.
 const SWIPE_DISTANCE: f32 = 96.0;
@@ -139,68 +142,8 @@ const SWIPE_RATIO: f32 = 2.0;
 /// tabs (54). The bar scrolls sideways, so a press that starts here is never the start of a swipe
 /// that dismisses the drawer.
 const SWIPE_EXCLUDED_TOP: f32 = 142.0;
-
-/// A slider of the modal, which the host drags itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SliderKind {
-    PadOpacity,
-    PadScale,
-    LongPress,
-    SwipeStep,
-    MasterVolume,
-    BgmVolume,
-    SeVolume,
-    FastForward,
-}
-
-impl SliderKind {
-    const ALL: [Self; 8] = [
-        Self::PadOpacity,
-        Self::PadScale,
-        Self::LongPress,
-        Self::SwipeStep,
-        Self::MasterVolume,
-        Self::BgmVolume,
-        Self::SeVolume,
-        Self::FastForward,
-    ];
-
-    /// The place of the tab that holds it.
-    fn tab(self) -> i32 {
-        match self {
-            Self::PadOpacity | Self::PadScale => 0,
-            Self::LongPress | Self::SwipeStep => 1,
-            Self::MasterVolume | Self::BgmVolume | Self::SeVolume => 3,
-            Self::FastForward => 4,
-        }
-    }
-
-    fn track(self, ui: &SettingsModal) -> SliderTrack {
-        match self {
-            Self::PadOpacity => ui.get_pad_opacity_track(),
-            Self::PadScale => ui.get_pad_scale_track(),
-            Self::LongPress => ui.get_long_press_track(),
-            Self::SwipeStep => ui.get_swipe_step_track(),
-            Self::MasterVolume => ui.get_master_volume_track(),
-            Self::BgmVolume => ui.get_bgm_volume_track(),
-            Self::SeVolume => ui.get_se_volume_track(),
-            Self::FastForward => ui.get_fast_forward_track(),
-        }
-    }
-
-    fn set(self, ui: &SettingsModal, value: f32) {
-        match self {
-            Self::PadOpacity => ui.set_pad_opacity(value),
-            Self::PadScale => ui.set_pad_scale(value),
-            Self::LongPress => ui.set_long_press_ms(value),
-            Self::SwipeStep => ui.set_swipe_step_mm(value),
-            Self::MasterVolume => ui.set_master_volume(value),
-            Self::BgmVolume => ui.set_bgm_volume(value),
-            Self::SeVolume => ui.set_se_volume(value),
-            Self::FastForward => ui.set_fast_forward(value),
-        }
-    }
-}
+/// The same on a flat sheet, which has the header alone above its rows.
+const SWIPE_EXCLUDED_TOP_FLAT: f32 = 56.0;
 
 /// How the settings modal stands in the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -301,7 +244,9 @@ pub enum PointerPhase {
 #[derive(Debug, Clone, PartialEq)]
 struct Values {
     tab: i32,
-    /// The row a pad or a keyboard has selected on the tab, `-1` for none.
+    /// The page `focused_row` counts in on a flat sheet, `-1` for none.
+    focus_tab: i32,
+    /// The row a pad or a keyboard has selected, as the page numbers its rows; `-1` for none.
     focused_row: i32,
     pad_layout: i32,
     dpad_style: i32,
@@ -493,7 +438,7 @@ impl Values {
         names: &[String],
         keys: &[u32],
         tab: SettingsTab,
-        focused_row: Option<usize>,
+        (focus_tab, focused_row): (i32, i32),
     ) -> Self {
         let slider = |setting: Setting| setting.units(settings) / per_unit(setting);
         let soundfont = match &settings.soundfont {
@@ -502,7 +447,8 @@ impl Values {
         };
         Self {
             tab: index(tab.index()),
-            focused_row: focused_row.map_or(-1, index),
+            focus_tab,
+            focused_row,
             pad_layout: place(&settings.pad_layout, &PAD_LAYOUTS),
             dpad_style: place(&settings.dpad_style, &DPAD_STYLES),
             pad_opacity: slider(Setting::PadOpacity),
@@ -549,6 +495,7 @@ impl Values {
     fn of_ui(ui: &SettingsModal) -> Self {
         Self {
             tab: ui.get_active_tab(),
+            focus_tab: ui.get_focus_tab(),
             focused_row: ui.get_focused_row(),
             pad_layout: ui.get_pad_layout(),
             dpad_style: ui.get_dpad_style(),
@@ -608,6 +555,7 @@ impl Values {
             };
         }
         put!(tab, set_active_tab);
+        put!(focus_tab, set_focus_tab);
         put!(focused_row, set_focused_row);
         put!(pad_layout, set_pad_layout);
         put!(dpad_style, set_dpad_style);
@@ -653,11 +601,18 @@ impl Values {
 
     /// Carries into `settings` what the player changed in the component since `loaded` was
     /// written: only those fields, and a slider lands on the step nearest to where it was left.
+    /// A key row is not bound to a key of `locked`, which a lock holds on another row.
     #[allow(
         clippy::cognitive_complexity,
         reason = "a flat table: one line per settings field of the modal"
     )]
-    fn edit(&self, loaded: &Self, names: &[String], keys: &[u32], settings: &mut PlayerSettings) {
+    fn edit(
+        &self,
+        loaded: &Self,
+        names: &[String],
+        keys: (&[u32], &[u32]),
+        settings: &mut PlayerSettings,
+    ) {
         macro_rules! flag {
             ($field:ident, $setting:expr) => {
                 if self.$field != loaded.$field
@@ -738,7 +693,7 @@ impl Values {
             // The first option has the right button confirm, which is the swapped layout.
             settings.pad_confirm_cancel_swap = self.gamepad_layout == GAMEPAD_RIGHT_CONFIRMS;
         }
-        self.edit_keys(loaded, keys, settings);
+        self.edit_keys(loaded, keys.0, keys.1, settings);
         flag!(show_collision, Setting::ShowCollision);
         flag!(show_event_ids, Setting::ShowEventIds);
         flag!(auto_check_updates, Setting::AutoCheckUpdates);
@@ -753,12 +708,20 @@ impl Values {
 
     /// Binds the key the player stepped a key row to, from the key list `keys`. A key another row
     /// holds is swapped as on the built-in modal ([`Setting::set_key`]): that row takes the
-    /// edited row's previous key.
-    fn edit_keys(&self, loaded: &Self, keys: &[u32], settings: &mut PlayerSettings) {
+    /// edited row's previous key. A key of `locked` is passed over: swapping it away would leave
+    /// two rows on it once the lock is applied again.
+    fn edit_keys(
+        &self,
+        loaded: &Self,
+        keys: &[u32],
+        locked: &[u32],
+        settings: &mut PlayerSettings,
+    ) {
         let rows = [Setting::KeyConfirm, Setting::KeyCancel, Setting::KeySub];
         for ((row, now), before) in rows.into_iter().zip(self.keys()).zip(loaded.keys()) {
             if now != before
                 && let Some(code) = pick(now, keys)
+                && !locked.contains(&code)
             {
                 row.set_key(settings, code);
             }
@@ -798,6 +761,13 @@ pub struct SlintOverlay {
     swiped: bool,
     /// How far the drawer has slid in.
     drawer: DrawerSlide,
+    /// What the modal may show and edit.
+    policy: SettingsPolicy,
+    /// The shape `policy` gives the modal.
+    pages: Pages,
+    /// The row the host last asked to ring, as the built-in overlay numbers the rows of its page
+    /// (`SettingsOverlay::selected_row`).
+    focused: Option<usize>,
 }
 
 impl std::fmt::Debug for SlintOverlay {
@@ -812,8 +782,26 @@ impl std::fmt::Debug for SlintOverlay {
 
 impl SlintOverlay {
     /// A modal showing `settings` on `tab`, not yet sized: call [`Self::resize`] before drawing.
-    /// The first overlay of a thread installs Slint's platform for it.
+    /// The first overlay of a thread installs Slint's platform for it. It shows everything, as for
+    /// an unpackaged game.
     pub fn new(settings: &PlayerSettings, soundfonts: &[String], tab: SettingsTab) -> Self {
+        Self::with_policy(
+            settings,
+            soundfonts,
+            tab,
+            SettingsPolicy::unpackaged(TargetPlatform::Desktop),
+        )
+    }
+
+    /// [`Self::new`] for a modal that shows and edits what `policy` allows: the rows it hides are
+    /// not there, the tabs left with nothing are dropped, and what is left of a small set is one
+    /// flat sheet with no tab bar.
+    pub fn with_policy(
+        settings: &PlayerSettings,
+        soundfonts: &[String],
+        tab: SettingsTab,
+        policy: SettingsPolicy,
+    ) -> Self {
         slint_platform::install();
         let ui = SettingsModal::new().expect("the settings modal is instantiated");
         let window = slint_platform::take_new_window();
@@ -854,7 +842,11 @@ impl SlintOverlay {
             swipe_from: None,
             swiped: false,
             drawer: DrawerSlide::open(),
+            pages: Pages::of(&policy),
+            policy,
+            focused: None,
         };
+        overlay.push_policy();
         overlay.show(settings, tab, None);
         overlay
     }
@@ -887,6 +879,7 @@ impl SlintOverlay {
         }
         // What the component holds now, whatever the host last heard of it.
         self.shown = Values::of_ui(&self.ui);
+        self.focused = None;
         self.show(settings, tab, None);
         self.window.request_redraw();
         self.fresh = true;
@@ -896,7 +889,8 @@ impl SlintOverlay {
     /// Call it after the settings changed behind the modal's back (the keyboard, a reset).
     /// `focused_row` is the row of `tab` that a pad or a keyboard has selected, as the overlay
     /// numbers them (`SettingsOverlay::selected_row`): it gets a ring, and the page scrolls to it.
-    /// `None` draws no ring, as when a finger drives the modal.
+    /// `None` draws no ring, as when a finger drives the modal. A `tab` the policy drops gives way
+    /// to the first one it keeps.
     pub fn show(
         &mut self,
         settings: &PlayerSettings,
@@ -908,7 +902,10 @@ impl SlintOverlay {
             set_key_model(&self.ui, &key_codes);
             self.key_codes = key_codes;
         }
-        let wanted = Values::of_settings(settings, &self.names, &self.key_codes, tab, focused_row);
+        let tab = self.pages.resolve_tab(tab);
+        self.focused = focused_row;
+        let focus = self.focus_of(tab, settings.developer_options, focused_row);
+        let wanted = Values::of_settings(settings, &self.names, &self.key_codes, tab, focus);
         wanted.show_in(&self.shown, &self.ui);
         self.shown = wanted;
         self.follow_theme(settings.theme_mode);
@@ -918,10 +915,16 @@ impl SlintOverlay {
     /// Rings row `focused_row` of the shown tab (`None` for no ring) without touching the values:
     /// a press of a finger takes the ring away at once.
     pub fn set_focused_row(&mut self, focused_row: Option<usize>) {
-        let wanted = focused_row.map_or(-1, index);
-        if self.shown.focused_row != wanted {
-            self.ui.set_focused_row(wanted);
-            self.shown.focused_row = wanted;
+        self.focused = focused_row;
+        let tab = SettingsTab::from_index(usize::try_from(self.shown.tab).unwrap_or(0));
+        let (focus_tab, row) = self.focus_of(tab, self.shown.developer_options, focused_row);
+        if self.shown.focus_tab != focus_tab {
+            self.ui.set_focus_tab(focus_tab);
+            self.shown.focus_tab = focus_tab;
+        }
+        if self.shown.focused_row != row {
+            self.ui.set_focused_row(row);
+            self.shown.focused_row = row;
         }
     }
 
@@ -930,15 +933,23 @@ impl SlintOverlay {
     /// the component that step. A pointer that is still held does not settle: a finger drags a
     /// slider in moves smaller than a step, and snapping each one back would hold it still. An
     /// edited key binding is shown back at once all the same, so a row it swapped shows its new
-    /// key.
+    /// key. What the policy locks is written over `settings` again.
     pub fn store(&mut self, settings: &mut PlayerSettings, settle: bool) -> SettingsTab {
         let now = Values::of_ui(&self.ui);
-        now.edit(&self.shown, &self.names, &self.key_codes, settings);
+        let locked = locked_keys(&self.policy);
+        now.edit(
+            &self.shown,
+            &self.names,
+            (&self.key_codes, &locked),
+            settings,
+        );
+        self.policy.apply_locks(settings);
         let keys_edited = now.keys() != self.shown.keys();
         let tab = SettingsTab::from_index(usize::try_from(now.tab).unwrap_or(0));
         self.shown = now;
         if settle || keys_edited {
-            let focused_row = usize::try_from(self.shown.focused_row).ok();
+            // The component drops the ring itself when a finger takes over.
+            let focused_row = self.focused.filter(|_| self.shown.focused_row >= 0);
             self.show(settings, tab, focused_row);
         } else {
             self.follow_theme(settings.theme_mode);
@@ -1144,9 +1155,12 @@ impl SlintOverlay {
                     self.drag_slider(kind, x);
                     return true;
                 }
-                if self.presentation() == SettingsPresentation::SideDrawer
-                    && y >= SWIPE_EXCLUDED_TOP
-                {
+                let excluded_top = if self.pages.is_flat() {
+                    SWIPE_EXCLUDED_TOP_FLAT
+                } else {
+                    SWIPE_EXCLUDED_TOP
+                };
+                if self.presentation() == SettingsPresentation::SideDrawer && y >= excluded_top {
                     self.swipe_from = Some((x, y));
                 }
                 false
@@ -1188,37 +1202,6 @@ impl SlintOverlay {
                 false
             }
         }
-    }
-
-    /// The slider whose track a press at logical `(x, y)` lands on, on the page shown.
-    fn slider_at(&self, x: f32, y: f32) -> Option<SliderKind> {
-        if y < self.ui.get_pages_top() || y > self.ui.get_pages_bottom() {
-            return None;
-        }
-        let tab = self.ui.get_active_tab();
-        SliderKind::ALL.into_iter().find(|kind| {
-            if kind.tab() != tab
-                || (*kind == SliderKind::FastForward && !self.ui.get_developer_options())
-            {
-                return false;
-            }
-            let track = kind.track(&self.ui);
-            x >= track.left - SLIDER_REACH.0
-                && x <= track.right + SLIDER_REACH.0
-                && (y - track.y).abs() <= SLIDER_REACH.1
-        })
-    }
-
-    /// Sets `kind` to where logical pixel `x` is along its track, as the slider itself would.
-    fn drag_slider(&mut self, kind: SliderKind, x: f32) {
-        let track = kind.track(&self.ui);
-        let span = (track.right - track.left - 2.0 * SLIDER_INSET).max(1.0);
-        let ratio = ((x - track.left - SLIDER_INSET) / span).clamp(0.0, 1.0);
-        kind.set(
-            &self.ui,
-            track.minimum + (track.maximum - track.minimum) * ratio,
-        );
-        self.fresh = true;
     }
 
     /// A turn of the mouse wheel or a trackpad scroll over window pixel `(x, y)`, by `delta_x` and
@@ -1328,6 +1311,22 @@ impl SlintOverlay {
     #[cfg(test)]
     pub(crate) fn is_about_shown(&self) -> bool {
         self.ui.get_show_about()
+    }
+
+    /// Whether the footer shows its return button.
+    #[cfg(test)]
+    pub(crate) fn is_return_shown(&self) -> bool {
+        self.ui.get_show_return_button()
+    }
+
+    /// Whether the About section offers "Check for Updates".
+    #[cfg(test)]
+    pub(crate) fn offers_update_check(&self) -> bool {
+        self.ui.get_check_row_shown()
+            && self
+                .ui
+                .global::<crate::slint_ui::Shown>()
+                .get_update_check()
     }
 
     /// Tells the About section where the check for a newer release stands.
@@ -1570,5 +1569,7 @@ impl SlintOverlay {
     }
 }
 
+#[cfg(test)]
+mod policy_tests;
 #[cfg(test)]
 mod tests;

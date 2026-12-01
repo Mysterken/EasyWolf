@@ -1,7 +1,7 @@
 //
 // The Controls page of the settings.
 
-import { SliderTrack, Spot } from "../palette.slint";
+import { Shown, SliderTrack, Spot } from "../palette.slint";
 import { ChoiceRow, Divider, FocusFrame, InfoBanner, MonoSwitch, Page, Row, Section, SliderTile, Stepper } from "../widgets.slint";
 
 export component ControlsTab inherits Page {
@@ -24,24 +24,21 @@ export component ControlsTab inherits Page {
     in-out property <float> pad-scale;
     in property <length> row-width;
 
-    out property <Spot> left-handed-spot: { x: left-handed-switch.absolute-position.x + left-handed-switch.width / 2, y: left-handed-switch.absolute-position.y + left-handed-switch.height / 2 };
+    // Set by the rows themselves while they exist.
+    in-out property <Spot> left-handed-spot;
+    in-out property <SliderTrack> pad-opacity-track;
+    in-out property <SliderTrack> pad-scale-track;
+    out property <Spot> opacity-left-spot: { x: root.pad-opacity-track.left + 4px, y: root.pad-opacity-track.y };
+    out property <Spot> opacity-right-spot: { x: root.pad-opacity-track.right - 4px, y: root.pad-opacity-track.y };
 
-    out property <SliderTrack> pad-opacity-track: { left: opacity-row.track-left, right: opacity-row.track-right, y: opacity-row.track-y, minimum: opacity-row.minimum, maximum: opacity-row.maximum };
-
-    out property <SliderTrack> pad-scale-track: { left: pad-scale-row.track-left, right: pad-scale-row.track-right, y: pad-scale-row.track-y, minimum: pad-scale-row.minimum, maximum: pad-scale-row.maximum };
-
-    out property <Spot> opacity-left-spot: { x: opacity-row.track-left + 4px, y: opacity-row.track-y };
-
-    out property <Spot> opacity-right-spot: { x: opacity-row.track-right - 4px, y: opacity-row.track-y };
-
-    Section {
+    if Shown.dpad-style || Shown.pad-layout || Shown.left-handed || Shown.pad-opacity || Shown.pad-scale || Shown.haptics: Section {
         title: "VIRTUAL GAMEPAD";
-        FocusFrame {
+        if Shown.dpad-style: FocusFrame {
             focused: root.focused-row == 5;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
-            dpad-style-row := ChoiceRow {
+            ChoiceRow {
                 avail: root.row-width;
                 label: "Control Type";
                 option-width: 70px;
@@ -49,8 +46,8 @@ export component ControlsTab inherits Page {
                 current-index <=> root.dpad-style;
             }
         }
-        Divider { }
-        FocusFrame {
+        if Shown.pad-layout && Shown.dpad-style: Divider { }
+        if Shown.pad-layout: FocusFrame {
             focused: root.focused-row == 0;
             revealed(y, h) => {
                 root.reveal(y, h);
@@ -62,26 +59,28 @@ export component ControlsTab inherits Page {
                 current-index <=> root.pad-layout;
             }
         }
-        Divider { }
-        FocusFrame {
+        if Shown.left-handed && (Shown.dpad-style || Shown.pad-layout): Divider { }
+        if Shown.left-handed: FocusFrame {
             focused: root.focused-row == 3;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             Row {
                 label: "Left-Handed";
-                left-handed-switch := MonoSwitch {
+                MonoSwitch {
+                    reported <=> root.left-handed-spot;
                     checked <=> root.left-handed;
                 }
             }
         }
-        Divider { }
-        FocusFrame {
+        if Shown.pad-opacity && (Shown.dpad-style || Shown.pad-layout || Shown.left-handed): Divider { }
+        if Shown.pad-opacity: FocusFrame {
             focused: root.focused-row == 1;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
-            opacity-row := SliderTile {
+            SliderTile {
+                reported <=> root.pad-opacity-track;
                 label: "Pad Opacity";
                 min-label: "10%";
                 max-label: "100%";
@@ -91,13 +90,14 @@ export component ControlsTab inherits Page {
                 value <=> root.pad-opacity;
             }
         }
-        Divider { }
-        FocusFrame {
+        if Shown.pad-scale && (Shown.dpad-style || Shown.pad-layout || Shown.left-handed || Shown.pad-opacity): Divider { }
+        if Shown.pad-scale: FocusFrame {
             focused: root.focused-row == 2;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
-            pad-scale-row := SliderTile {
+            SliderTile {
+                reported <=> root.pad-scale-track;
                 label: "Pad Size";
                 min-label: "0.6x";
                 max-label: "1.5x";
@@ -107,8 +107,8 @@ export component ControlsTab inherits Page {
                 value <=> root.pad-scale;
             }
         }
-        Divider { }
-        FocusFrame {
+        if Shown.haptics && (Shown.dpad-style || Shown.pad-layout || Shown.left-handed || Shown.pad-opacity || Shown.pad-scale): Divider { }
+        if Shown.haptics: FocusFrame {
             focused: root.focused-row == 4;
             revealed(y, h) => {
                 root.reveal(y, h);
@@ -121,9 +121,9 @@ export component ControlsTab inherits Page {
             }
         }
     }
-    Section {
+    if Shown.key-confirm || Shown.key-cancel || Shown.key-sub: Section {
         title: "KEYBOARD MAPPING";
-        FocusFrame {
+        if Shown.key-confirm: FocusFrame {
             focused: root.focused-row == 6;
             revealed(y, h) => {
                 root.reveal(y, h);
@@ -139,8 +139,8 @@ export component ControlsTab inherits Page {
                 }
             }
         }
-        Divider { }
-        FocusFrame {
+        if Shown.key-cancel && Shown.key-confirm: Divider { }
+        if Shown.key-cancel: FocusFrame {
             focused: root.focused-row == 7;
             revealed(y, h) => {
                 root.reveal(y, h);
@@ -156,8 +156,8 @@ export component ControlsTab inherits Page {
                 }
             }
         }
-        Divider { }
-        FocusFrame {
+        if Shown.key-sub && (Shown.key-confirm || Shown.key-cancel): Divider { }
+        if Shown.key-sub: FocusFrame {
             focused: root.focused-row == 8;
             revealed(y, h) => {
                 root.reveal(y, h);
@@ -174,9 +174,9 @@ export component ControlsTab inherits Page {
             }
         }
     }
-    Section {
+    if Shown.gamepad-confirm: Section {
         title: "BUTTON MAPPING";
-        FocusFrame {
+        if Shown.gamepad-confirm: FocusFrame {
             focused: root.focused-row == 9;
             revealed(y, h) => {
                 root.reveal(y, h);
@@ -190,7 +190,7 @@ export component ControlsTab inherits Page {
             }
         }
     }
-    InfoBanner {
+    if Shown.hint-banner: InfoBanner {
         text: "In-game: press Back (Android) or F2 (Desktop/Web) to open Settings. Use a 3-finger tap or F1 / F3 / F9 to toggle the Developer HUD.";
     }
 }

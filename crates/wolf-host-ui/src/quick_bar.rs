@@ -11,6 +11,7 @@
 use std::borrow::Cow;
 
 use wolf_core::{InputSnapshot, QuickKey};
+use wolf_host::pack_config::{PackPreset, SettingsPolicy};
 use wolf_render::overlay::{HudBounds, OverlayCanvas};
 use wolf_render::{Color, FontFace};
 
@@ -69,6 +70,43 @@ pub enum QuickHit {
     Button(QuickButton),
     /// The strip between its buttons: taken, so the game does not see it, and nothing else.
     Strip,
+}
+
+/// What of the pill a game's [`SettingsPolicy`] allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuickBarPolicy {
+    /// The pill exists: drawn and pressed.
+    pub enabled: bool,
+    /// The strip has the Settings button.
+    pub settings: bool,
+    /// The strip has the Fast-Forward button.
+    pub fast_forward: bool,
+}
+
+impl Default for QuickBarPolicy {
+    /// Everything, as for an unpackaged game.
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            settings: true,
+            fast_forward: true,
+        }
+    }
+}
+
+impl QuickBarPolicy {
+    /// What `policy` allows: no pill when its quick bar is off, no Settings button without the
+    /// Settings menu, and no Fast-Forward under `kiosk` or when Developer Mode is locked off and
+    /// the speed locked too.
+    pub fn of(policy: &SettingsPolicy) -> Self {
+        let fast_forward_locked = policy.locked_value("developer_options") == Some("0")
+            && policy.is_locked("fast_forward_speed");
+        Self {
+            enabled: policy.quick_bar_enabled(),
+            settings: policy.settings_menu_enabled(),
+            fast_forward: policy.preset() != PackPreset::Kiosk && !fast_forward_locked,
+        }
+    }
 }
 
 /// Where the pill and its parts are in a window, in window pixels.
@@ -137,12 +175,46 @@ pub struct QuickBar {
     image: Vec<Color>,
     /// What the picture was made for.
     image_stamp: Option<QuickBarStamp>,
+    /// What of the pill the game's policy allows.
+    policy: QuickBarPolicy,
 }
 
 impl QuickBar {
-    /// A closed pill with no game keys.
+    /// A closed pill with no game keys, with every button.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A closed pill with no game keys, as `policy` allows it ([`QuickBarPolicy::of`]).
+    pub fn with_policy(policy: &SettingsPolicy) -> Self {
+        let mut bar = Self::new();
+        bar.set_policy(policy);
+        bar
+    }
+
+    /// Takes what `policy` allows of the pill. A pill it takes away closes and lets go of every
+    /// key it held.
+    pub fn set_policy(&mut self, policy: &SettingsPolicy) {
+        let allowed = QuickBarPolicy::of(policy);
+        if allowed == self.policy {
+            return;
+        }
+        self.policy = allowed;
+        if !allowed.enabled {
+            self.release_all();
+            self.expanded = false;
+        }
+        self.changed();
+    }
+
+    /// What of the pill the game's policy allows.
+    pub fn policy(&self) -> QuickBarPolicy {
+        self.policy
+    }
+
+    /// Whether the pill exists at all: with no policy against it, it is drawn and pressed.
+    pub fn is_enabled(&self) -> bool {
+        self.policy.enabled
     }
 
     /// Changes with each change of what the pill shows besides the Fast-Forward light: opened or
@@ -190,21 +262,25 @@ impl QuickBar {
     }
 
     /// The strip's buttons, in their order: Settings, Fast-Forward, Ctrl, Sub, the game's keys.
+    /// Settings and Fast-Forward are left out where the policy has none.
     pub fn buttons(&self) -> Vec<QuickButton> {
-        [
-            QuickButton::Settings,
-            QuickButton::FastForward,
-            QuickButton::Key(QuickKey::Ctrl),
-            QuickButton::Key(QuickKey::Sub),
-        ]
-        .into_iter()
-        .chain(self.game_keys.iter().map(|&key| QuickButton::Key(key)))
-        .collect()
+        let settings = self.policy.settings.then_some(QuickButton::Settings);
+        let fast_forward = self.policy.fast_forward.then_some(QuickButton::FastForward);
+        settings
+            .into_iter()
+            .chain(fast_forward)
+            .chain([
+                QuickButton::Key(QuickKey::Ctrl),
+                QuickButton::Key(QuickKey::Sub),
+            ])
+            .chain(self.game_keys.iter().map(|&key| QuickButton::Key(key)))
+            .collect()
     }
 
     /// Where the pill is in a `width` x `height` window at `scale` window pixels a logical pixel:
     /// against the right edge, or the left one when `left_handed`, centered from top to bottom.
-    /// A strip too tall for the window wraps into more columns, away from the edge.
+    /// A strip too tall for the window wraps into more columns, away from the edge. A pill the
+    /// policy takes away covers no pixel.
     pub fn layout(&self, width: u32, height: u32, scale: f32, left_handed: bool) -> QuickBarLayout {
         let scale = if scale.is_finite() && scale > 0.0 {
             scale
@@ -225,6 +301,15 @@ impl QuickBar {
             width: handle_w,
             height: handle_h,
         };
+        let handle = if self.policy.enabled {
+            handle
+        } else {
+            HudBounds {
+                width: 0,
+                height: 0,
+                ..handle
+            }
+        };
         let mut layout = QuickBarLayout {
             bounds: handle,
             handle,
@@ -234,7 +319,7 @@ impl QuickBar {
             label_px: px(LABEL_SIZE),
             left_handed,
         };
-        if !self.expanded {
+        if !self.expanded || !self.policy.enabled {
             return layout;
         }
         let buttons = self.buttons();
@@ -289,8 +374,11 @@ impl QuickBar {
     /// A finger `id` pressed at window pixel `(x, y)` of the pill laid out as `layout`: the handle
     /// opens or closes the strip, a key's button holds its key until the finger is let go. What
     /// the press landed on, `None` when it missed the pill (and the game is to have it). Settings
-    /// and Fast-Forward are the session's to act on.
+    /// and Fast-Forward are the session's to act on. A pill the policy takes away takes nothing.
     pub fn press(&mut self, id: u64, x: i32, y: i32, layout: &QuickBarLayout) -> Option<QuickHit> {
+        if !self.policy.enabled {
+            return None;
+        }
         let hit = layout.hit(x, y)?;
         self.touches.retain(|&(held, _)| held != id);
         let key = match hit {
@@ -350,6 +438,7 @@ impl QuickBar {
     /// Draws the pill laid out as `layout` on `canvas`, in straight alpha, moved by `-origin`;
     /// `fast_forward` lights the Fast-Forward button. The labels are drawn with the canvas's
     /// [`font`](OverlayCanvas::font) when it has their glyphs, else with the built-in 8 x 8 font.
+    /// A pill the policy takes away draws nothing.
     pub fn draw(
         &self,
         canvas: &mut OverlayCanvas<'_>,
@@ -357,6 +446,9 @@ impl QuickBar {
         fast_forward: bool,
         origin: (i32, i32),
     ) {
+        if !self.policy.enabled {
+            return;
+        }
         let at = |bounds: HudBounds| HudBounds {
             x: bounds.x - origin.0,
             y: bounds.y - origin.1,
@@ -429,6 +521,9 @@ impl QuickBar {
         stamp: QuickBarStamp,
         font: Option<&FontFace>,
     ) {
+        if !self.policy.enabled {
+            return;
+        }
         if self.image_stamp != Some(stamp) {
             self.render_image(layout, stamp.fast_forward, font);
             self.image_stamp = Some(stamp);
@@ -588,5 +683,7 @@ fn union(a: HudBounds, b: HudBounds) -> HudBounds {
     }
 }
 
+#[cfg(test)]
+mod policy_tests;
 #[cfg(test)]
 mod tests;

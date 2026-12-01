@@ -1,5 +1,5 @@
 //! Finding what a game is: its folder, `Data/` tree, `.wolf` archives, `Game.ini`, SoundFont files,
-//! documents, title and icon. Nothing is decoded or extracted from a `.wolf` archive: archives
+//! documents, the creator's `easywolf.toml`, title and icon. Nothing is decoded or extracted from a `.wolf` archive: archives
 //! travel as the files they are, and the title comes from a loose `Data/BasicData/Game.dat`.
 
 use std::fs;
@@ -16,6 +16,10 @@ use crate::sanitize::{self, is_doc, is_release_file, normalize_title, safe_folde
 pub const DEFAULT_GAME_INI: &str = "[DEFAULT]\r\nStart=0\r\nSoftModeFlag=0\r\nWindowModeFlag=1\r\n\
 SEandBGM=3\r\nFrameSkip=0\r\nProxy=\r\nProxyPort=\r\nScreenShotFlag=1\r\nF12_Reset=1\r\n\
 Display_Number=0\r\nOld_DirectX_Use=0\r\n";
+
+/// The creator's manifest of a packaged game, at the top of the game's folder and of a release.
+/// The packer carries its bytes as they are; the game reads them.
+pub const PACK_CONFIG_FILE: &str = "easywolf.toml";
 
 const MAX_DEPTH: usize = 48;
 
@@ -70,6 +74,11 @@ pub struct Game {
     pub docs: Vec<PathBuf>,
     /// The title in `Game.dat`, one line, when it can be read.
     pub title: Option<String>,
+    /// The `easywolf.toml` in the game's folder, when it has one.
+    pub pack_config: Option<PathBuf>,
+    /// The manifest a release gets instead of [`Self::pack_config`], when the caller has one of
+    /// its own (`--config`, `--preset`, an edited one). `None` after [`Self::discover`].
+    pub pack_config_override: Option<Vec<u8>>,
 }
 
 /// The entry of `folder` called `name` in any letter case.
@@ -153,6 +162,7 @@ impl Game {
         let game_ini = child(&root, "Game.ini").filter(|ini| ini.is_file());
         let game_exe = child(&root, "Game.exe").filter(|exe| exe.is_file());
         let title = data_dir.as_deref().and_then(read_title);
+        let pack_config = child(&root, PACK_CONFIG_FILE).filter(|file| file.is_file());
         Ok(Self {
             root,
             data_dir,
@@ -162,6 +172,8 @@ impl Game {
             soundfonts,
             docs,
             title,
+            pack_config,
+            pack_config_override: None,
         })
     }
 
@@ -253,6 +265,21 @@ impl Game {
         match &self.game_ini {
             Some(path) => fs::read(path).map_err(|source| PackError::io(path, source)),
             None => Ok(DEFAULT_GAME_INI.as_bytes().to_vec()),
+        }
+    }
+
+    /// The bytes of the manifest a release gets: the override, else the game's own file, else
+    /// `None` (the release then has none).
+    ///
+    /// # Errors
+    /// I/O errors reading the game's file.
+    pub fn pack_config_bytes(&self) -> Result<Option<Vec<u8>>> {
+        match (&self.pack_config_override, &self.pack_config) {
+            (Some(bytes), _) => Ok(Some(bytes.clone())),
+            (None, Some(path)) => fs::read(path)
+                .map(Some)
+                .map_err(|source| PackError::io(path, source)),
+            (None, None) => Ok(None),
         }
     }
 
@@ -517,6 +544,31 @@ mod tests {
                 || game.package_id().starts_with("com.easywolf.game.my_game_")
         );
         assert_eq!(game.game_ini_bytes().unwrap(), b"[DEFAULT]\r\nStart=7\r\n");
+    }
+
+    #[test]
+    fn the_manifest_is_found_and_an_override_replaces_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("g");
+        make_game(&root, false);
+        let none = Game::discover(&root).unwrap();
+        assert_eq!(none.pack_config, None);
+        assert_eq!(none.pack_config_bytes().unwrap(), None);
+
+        // In any letter case, and also when the `Data` folder is what was named.
+        fs::write(root.join("EasyWolf.TOML"), b"preset = \"kiosk\"\n").unwrap();
+        let mut game = Game::discover(&root.join("Data")).unwrap();
+        assert!(game.pack_config.is_some());
+        assert!(game.doc_files().iter().all(|f| f.path == "Readme.txt"));
+        assert_eq!(
+            game.pack_config_bytes().unwrap().unwrap(),
+            b"preset = \"kiosk\"\n"
+        );
+        game.pack_config_override = Some(b"preset = \"full\"\n".to_vec());
+        assert_eq!(
+            game.pack_config_bytes().unwrap().unwrap(),
+            b"preset = \"full\"\n"
+        );
     }
 
     #[test]
