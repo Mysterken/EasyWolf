@@ -435,7 +435,10 @@ impl EngineHost {
     /// hero, or when the transfer is given up on. A map that cannot be loaded
     /// is skipped with a warning, the follow-up done all the same.
     pub(super) fn transfer_waiting(&mut self, map_id: u32, at: HalfPoint, follow_up: FollowUp) {
-        match self.transfer_to(map_id, at) {
+        // A new game's start may be off its map (a title that hides the hero), and the
+        // boot puts the hero there unchecked: so does the return to the title.
+        let bounds_checked = !matches!(follow_up, FollowUp::ReturnToTitle);
+        match self.start_transfer(map_id, at, bounds_checked) {
             Err(TransferError::PendingHydration { .. }) => {
                 self.pending_follow_up = Some(follow_up);
             }
@@ -768,7 +771,7 @@ impl EngineHost {
     /// transfers of command 220 (loading a save) and 174 (back to the title),
     /// which are made through it.
     pub fn transfer(&mut self, map_id: u32, x: i32, y: i32) -> Result<(), TransferError> {
-        self.load_transfer(map_id, HalfPoint::of_tile(x, y))
+        self.load_transfer(map_id, HalfPoint::of_tile(x, y), true)
     }
 
     /// [`Self::transfer`] to `at`, in half tiles (command 130). When
@@ -776,9 +779,20 @@ impl EngineHost {
     /// transfer is kept ([`Self::pending_transfer`]) and the game holds still
     /// until [`Self::resume_pending_transfer`] finds the map.
     pub fn transfer_to(&mut self, map_id: u32, at: HalfPoint) -> Result<(), TransferError> {
+        self.start_transfer(map_id, at, true)
+    }
+
+    /// [`Self::transfer_to`], which without `bounds_checked` also takes a position off
+    /// another map.
+    fn start_transfer(
+        &mut self,
+        map_id: u32,
+        at: HalfPoint,
+        bounds_checked: bool,
+    ) -> Result<(), TransferError> {
         // The pulse marks a tile of the map left.
         self.tap_ring = None;
-        let result = self.load_transfer(map_id, at);
+        let result = self.load_transfer(map_id, at, bounds_checked);
         if let Err(TransferError::PendingHydration { map_id }) = result {
             self.pending_transfer = Some(PendingTransfer {
                 target_map_id: map_id,
@@ -805,7 +819,8 @@ impl EngineHost {
         let Some(pending) = self.pending_transfer else {
             return Ok(false);
         };
-        match self.load_transfer(pending.target_map_id, pending.at) {
+        let bounds_checked = !matches!(self.pending_follow_up, Some(FollowUp::ReturnToTitle));
+        match self.load_transfer(pending.target_map_id, pending.at, bounds_checked) {
             Ok(()) => {
                 self.pending_transfer = None;
                 self.finish_pending(true);
@@ -839,6 +854,7 @@ impl EngineHost {
         &mut self,
         map_id: u32,
         at: HalfPoint,
+        bounds_checked: bool,
     ) -> Result<(), TransferError> {
         // A tap walk aims at a tile of the map left (an EASYWolf host rule).
         self.cancel_tap_to_walk();
@@ -861,7 +877,7 @@ impl EngineHost {
                 TransferError::MapNotFound { map_id }
             });
         };
-        if !tile_inside(x, map.width) || !tile_inside(y, map.height) {
+        if bounds_checked && !(tile_inside(x, map.width) && tile_inside(y, map.height)) {
             return Err(TransferError::OutOfBounds { map_id, x, y });
         }
         let MapAssets {

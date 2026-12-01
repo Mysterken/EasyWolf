@@ -15,6 +15,19 @@ impl EngineHost {
         self.tap_ring = None;
         self.event_was_running = false;
         self.mouse_hold = 0;
+        // What a finger or a screen probe still had to do belongs to the game that ends.
+        self.choice_touch_row = None;
+        self.touch_map = TouchMap::None;
+        self.probe_replay = None;
+        self.swipe_queue.clear();
+        self.swipe_gap = false;
+        self.assist_pulse = (false, false);
+        self.drag = DragMode::Idle;
+        self.drag_at = None;
+        self.failed_probe_root = None;
+        // So does a transfer waiting for its map, which would move the hero later.
+        self.pending_transfer = None;
+        self.pending_follow_up = None;
         self.events.reset_game();
         let info = self.start.system_info;
         let variables = &mut self.events.world.variables;

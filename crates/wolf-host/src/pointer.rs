@@ -126,7 +126,8 @@ fn to_i32(value: u32) -> i32 {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Pointer {
     held: MouseState,
-    /// The buttons that went down since the last frame ran.
+    /// The buttons that went down since the last frame ran, and in `inside` whether a tap
+    /// that has already lifted clicked the game since then.
     pressed: MouseState,
 }
 
@@ -160,6 +161,7 @@ impl Pointer {
             left: held.left || pressed.left,
             right: held.right || pressed.right,
             middle: held.middle || pressed.middle,
+            inside: held.inside || pressed.inside,
             ..held
         }
     }
@@ -283,11 +285,14 @@ pub enum Swipe {
 /// already dragged or rested for the long press time, and one left resting that long on its
 /// own is forgotten when the next finger lands.
 ///
-/// The first finger that goes down on the game drives the pointer, as the
-/// left button: a tap is a left click, pressed when the finger lands and
-/// released when it lifts. A finger that stays down and still for [`LONG_PRESS`]
-/// ([`Self::advance`]) turns into the right button instead, once: the left
-/// button lets go, the right one goes down where the finger is, and
+/// The first finger that goes down on the game drives the pointer. By default
+/// it hovers: it moves the pointer with no button down, and lifting it as a
+/// clean tap is a left click seen for one frame. With
+/// [`Self::set_touch_hover`] or the touch conversion off, it is the left
+/// button itself, pressed when the finger lands and released when it lifts. A
+/// finger that stays down and still for [`LONG_PRESS`]
+/// ([`Self::advance`]) turns into the right button instead, once: a left
+/// button it holds lets go, the right one goes down where the finger is, and
 /// whatever the finger does after that fires nothing more. The other
 /// fingers are ignored: they neither move it nor click, and a finger that
 /// lands while another one drives it is not picked up when that one lifts.
@@ -307,6 +312,8 @@ pub struct PointerInput {
     /// The game turned the touch-to-mouse conversion off (system variable 163 at 0): a
     /// finger stays the left button however long it rests.
     conversion_off: bool,
+    /// [`Self::set_touch_hover`] turned off; inverted so the default is hover.
+    direct_touch: bool,
     /// How long a still touch must last to be a long press, when the player has changed it
     /// ([`Self::set_long_press_ms`]); [`LONG_PRESS`] while `None`.
     long_press: Option<Duration>,
@@ -390,6 +397,19 @@ impl PointerInput {
             #[allow(clippy::cast_precision_loss)]
             milli => milli as f32 / 1000.0,
         }
+    }
+
+    /// Whether a finger hovers before it clicks (on by default). On, a finger on the game
+    /// only moves the pointer, and lifting it as a clean one-finger tap ([`Tap::One`]) is a
+    /// left press seen for one frame; a drag, a long press and a gesture of more fingers
+    /// never press the left button. Off, the left button is down as soon as the finger is.
+    /// With the touch conversion off ([`Self::set_touch_conversion`]) it is always as off.
+    pub fn set_touch_hover(&mut self, on: bool) {
+        self.direct_touch = !on;
+    }
+
+    fn hovers(&self) -> bool {
+        !self.direct_touch && !self.conversion_off
     }
 
     /// Whether the game has the touch-to-mouse conversion on (system variable 163, 1 at boot).
@@ -554,8 +574,17 @@ impl PointerInput {
 
     /// A finger lifted, or the system took the touch away.
     pub fn touch_end(&mut self, id: u64) {
-        self.end_finger(id);
+        let tap = self.end_finger(id);
         if self.finger == Some(id) {
+            if self.hovers()
+                && let Some(Tap::One(position)) = tap
+            {
+                // Pressed and let go at once: [`Pointer`] keeps the press for the frame.
+                self.pointer.set(position, self.buttons | POINTER_LEFT);
+                self.pointer.set(position, self.buttons);
+                // That frame's click is on the game, though the finger is gone.
+                self.pointer.pressed.inside = true;
+            }
             self.release_finger();
             self.apply();
         }
@@ -876,17 +905,14 @@ impl PointerInput {
     }
 
     /// Notes a finger of the gesture lifting; the last one makes the tap.
-    fn end_finger(&mut self, id: u64) {
-        let Some(lifted) = self
+    fn end_finger(&mut self, id: u64) -> Option<Tap> {
+        let lifted = self
             .fingers
             .iter_mut()
             .find(|slot| slot.is_some_and(|finger| finger.id == id))
-            .and_then(Option::take)
-        else {
-            return;
-        };
+            .and_then(Option::take)?;
         if self.fingers.iter().any(Option::is_some) {
-            return;
+            return None;
         }
         let still = !self.drifted && !self.cancelled && self.gesture_time < self.long_press_time();
         self.tap = match (still, self.peak) {
@@ -895,6 +921,7 @@ impl PointerInput {
             (true, 2) => Some(Tap::Two),
             _ => None,
         };
+        self.tap
     }
 
     fn release_finger(&mut self) {
@@ -916,11 +943,13 @@ impl PointerInput {
     fn apply(&mut self) {
         let touch = match (self.finger, self.long_pressed) {
             (None, _) => 0,
+            (Some(_), false) if self.hovers() => 0,
             (Some(_), false) => POINTER_LEFT,
             (Some(_), true) => POINTER_RIGHT,
         };
         let inside = self.cursor_inside || self.finger.is_some();
-        let before = self.pointer.mouse();
+        // What is held, not [`Pointer::mouse`]: a tap's one frame is no place to move from.
+        let before = self.pointer.held;
         self.pointer.set(self.position, self.buttons | touch);
         // A move counts when the pointer was over the game before and is now: one that comes
         // from or goes to the margin has no place to be measured from.

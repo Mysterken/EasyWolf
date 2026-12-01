@@ -215,9 +215,147 @@ fn a_button_with_no_usable_position_still_changes() {
     assert_eq!((input.mouse().x, input.mouse().y), (7, 8));
 }
 
+/// A pointer whose finger is the left button itself (touch hover off).
+fn direct_input() -> PointerInput {
+    let mut input = PointerInput::new();
+    input.set_touch_hover(false);
+    input
+}
+
+#[test]
+fn a_hovering_finger_clicks_only_when_its_tap_lifts() {
+    let mut input = PointerInput::new();
+    assert!(input.touch_start(1, on_game(100, 50)));
+    let down = frame(&mut input);
+    assert_eq!(
+        (down.x, down.y, down.left, down.inside),
+        (100, 50, false, true)
+    );
+    input.touch_move(1, on_game(104, 53));
+    let moved = frame(&mut input);
+    assert_eq!(
+        (moved.x, moved.y, moved.left, moved.inside),
+        (104, 53, false, true)
+    );
+    input.touch_end(1);
+    let lifted = frame(&mut input);
+    assert_eq!((lifted.x, lifted.y), (104, 53));
+    assert!(lifted.left && lifted.inside, "the click is on the game");
+    let after = frame(&mut input);
+    assert!(!after.left, "one frame only");
+    assert!(!after.inside, "no finger is over the game any more");
+    assert_eq!(input.take_tap(), Some(Tap::One((104, 53))));
+}
+
+#[test]
+fn a_taps_click_frame_is_no_place_to_measure_a_move_from() {
+    let mut input = PointerInput::new();
+    input.touch_start(1, on_game(10, 10));
+    input.touch_end(1);
+    // The next finger lands before a frame has seen the click.
+    input.touch_start(2, on_game(200, 100));
+    let seen = input.mouse();
+    assert_eq!((seen.inside, seen.dx, seen.dy), (true, 0, 0));
+}
+
+#[test]
+fn a_hovering_drag_past_the_slop_never_clicks() {
+    let mut input = PointerInput::new();
+    input.touch_start(1, on_game(100, 50));
+    let mut frames = vec![frame(&mut input)];
+    input.touch_move(1, on_game(100, 150));
+    frames.push(frame(&mut input));
+    // Back where it landed: it has still been a drag.
+    input.touch_move(1, on_game(100, 50));
+    input.touch_end(1);
+    frames.push(frame(&mut input));
+    assert_eq!(press_edges(&frames), (0, 0));
+    assert_eq!((frames[1].x, frames[1].y), (100, 150), "it hovered");
+}
+
+#[test]
+fn a_two_finger_scroll_whose_fingers_land_apart_never_clicks() {
+    for driver_lifts_first in [true, false] {
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(100, 150));
+        input.advance(MS(16));
+        let mut frames = vec![frame(&mut input)];
+        input.touch_start(2, on_game(150, 150));
+        frames.push(frame(&mut input));
+        input.touch_move(1, on_game(100, 50));
+        input.touch_move(2, on_game(150, 50));
+        let scrolled = frame(&mut input);
+        assert!(scrolled.wheel > 0);
+        frames.push(scrolled);
+        let order = if driver_lifts_first { [1, 2] } else { [2, 1] };
+        for id in order {
+            input.touch_end(id);
+            frames.push(frame(&mut input));
+        }
+        assert_eq!(press_edges(&frames), (0, 0));
+    }
+}
+
+#[test]
+fn a_two_finger_tap_never_presses_the_left_button() {
+    let mut input = PointerInput::new();
+    input.touch_start(1, on_game(10, 10));
+    input.touch_start(2, on_game(60, 10));
+    input.touch_end(2);
+    input.touch_end(1);
+    assert!(!frame(&mut input).left);
+    assert_eq!(input.take_tap(), Some(Tap::Two));
+}
+
+#[test]
+fn an_untaken_tap_does_not_click_again_when_the_next_driver_lifts_first() {
+    let mut input = PointerInput::new();
+    input.touch_start(1, on_game(10, 10));
+    input.touch_end(1);
+    assert!(frame(&mut input).left);
+    // The first tap is still there to be taken.
+    input.touch_start(2, on_game(20, 20));
+    input.touch_start(3, on_game(60, 20));
+    input.touch_end(2);
+    assert!(!frame(&mut input).left);
+}
+
+#[test]
+fn a_cancelled_hovering_finger_never_clicks() {
+    let mut input = PointerInput::new();
+    input.touch_start(1, on_game(10, 10));
+    input.touch_cancel(1);
+    assert!(!frame(&mut input).left);
+}
+
+#[test]
+fn a_hovering_long_press_is_a_right_press_and_never_a_left_one() {
+    let mut input = PointerInput::new();
+    input.touch_start(1, on_game(10, 10));
+    let mut frames = vec![frame(&mut input)];
+    input.advance(LONG_PRESS);
+    frames.push(frame(&mut input));
+    input.touch_end(1);
+    frames.push(frame(&mut input));
+    assert!(frames[1].right);
+    assert_eq!(press_edges(&frames), (0, 1));
+}
+
+#[test]
+fn with_the_touch_conversion_off_a_finger_is_the_left_button_at_once() {
+    let mut input = PointerInput::new();
+    input.set_touch_conversion(false);
+    input.touch_start(1, on_game(10, 10));
+    assert!(frame(&mut input).left);
+    input.advance(LONG_PRESS);
+    assert!(frame(&mut input).left);
+    input.touch_end(1);
+    assert!(!frame(&mut input).left);
+}
+
 #[test]
 fn the_first_finger_on_the_game_is_the_left_button() {
-    let mut input = PointerInput::new();
+    let mut input = direct_input();
     assert!(input.touch_start(7, on_game(100, 50)));
     let mouse = input.mouse();
     assert_eq!((mouse.left, mouse.x, mouse.y), (true, 100, 50));
@@ -244,7 +382,7 @@ fn a_tap_shorter_than_a_frame_still_clicks_once() {
 
 #[test]
 fn other_fingers_are_ignored_while_the_first_drives_the_pointer() {
-    let mut input = PointerInput::new();
+    let mut input = direct_input();
     assert!(input.touch_start(1, on_game(10, 10)));
     assert!(!input.touch_start(2, on_game(200, 200)), "a second finger");
     input.touch_move(2, on_game(210, 210));
@@ -277,7 +415,7 @@ fn a_finger_that_lands_in_a_margin_does_not_drive_the_pointer() {
 
 #[test]
 fn a_finger_that_slides_off_the_game_keeps_the_edge_position() {
-    let mut input = PointerInput::new();
+    let mut input = direct_input();
     input.touch_start(1, on_game(318, 100));
     input.end_frame();
     input.touch_move(1, in_margin(319, 100));
@@ -328,7 +466,7 @@ fn a_tap_is_one_left_press_at_the_touched_pixel() {
 
 #[test]
 fn a_touch_held_for_the_long_press_is_one_right_press() {
-    let mut input = PointerInput::new();
+    let mut input = direct_input();
     input.touch_start(1, on_game(40, 60));
     let mut frames = vec![frame(&mut input)];
     input.advance(LONG_PRESS - MS(1));
@@ -407,7 +545,7 @@ fn wheel_notches_reach_one_frame_and_add_up() {
 
 #[test]
 fn a_custom_long_press_time_moves_the_threshold_and_is_held_to_the_range() {
-    let mut input = PointerInput::new();
+    let mut input = direct_input();
     assert_eq!(input.long_press_ms(), 500);
     input.set_long_press_ms(1200);
     assert_eq!(input.long_press_ms(), 1200);
@@ -606,7 +744,7 @@ fn a_drag_nobody_asked_about_is_dropped() {
 
 #[test]
 fn a_drag_after_the_long_press_fires_nothing_more() {
-    let mut input = PointerInput::new();
+    let mut input = direct_input();
     input.touch_start(1, on_game(10, 10));
     let mut frames = vec![frame(&mut input)];
     input.touch_move(1, on_game(20, 25));
@@ -861,7 +999,7 @@ fn a_touch_point_follows_a_finger_until_it_long_presses_or_a_second_lands() {
 
 #[test]
 fn releasing_everything_lets_go_without_a_phantom_click() {
-    let mut input = PointerInput::new();
+    let mut input = direct_input();
     input.button(POINTER_LEFT, true, on_game(9, 9));
     input.touch_start(4, on_game(9, 9));
     input.release_all();
