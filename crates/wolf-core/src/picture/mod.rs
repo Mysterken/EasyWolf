@@ -495,6 +495,8 @@ pub struct Pictures {
     /// Whether command 124's mouse hover counts the right and bottom edges
     /// ([`Self::set_hover_includes_far_edges`]).
     hover_includes_far_edges: bool,
+    /// The inverse of [`Self::set_show_preserves_motion`], so that the default preserves.
+    show_resets_motion: bool,
     /// The highest command 124 field the data's era answers when lower than the latest's
     /// ([`Self::set_info_max_field`]); `None` is the latest.
     info_max_field: Option<i32>,
@@ -719,6 +721,14 @@ impl Pictures {
     /// [`crate::compat::CompatProfile::picture_hover_excludes_far_edges`]).
     pub fn set_hover_includes_far_edges(&mut self, includes: bool) {
         self.hover_includes_far_edges = includes;
+    }
+
+    /// Sets whether a Show over a shown picture always goes on from where its motion is (the
+    /// default). Off (`adjusted_version` below 350, see
+    /// [`crate::compat::CompatProfile::picture_show_preserves_motion`]), a Show of a text picture
+    /// or of another source over a picture that is not fading out starts a new picture.
+    pub fn set_show_preserves_motion(&mut self, preserve: bool) {
+        self.show_resets_motion = !preserve;
     }
 
     /// Sets the highest command 124 field [`Self::info`] answers
@@ -1086,7 +1096,8 @@ crate::savestate::codec::persist_struct!(Pictures {
     attachments
 } skip {
     pending_masks,
-    erased_masks
+    erased_masks,
+    show_resets_motion
 });
 
 #[cfg(test)]

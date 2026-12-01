@@ -213,6 +213,7 @@ impl Pictures {
         {
             self.screenshot_requests.push(name.clone());
         }
+        self.drop_replaced_picture(id, &source);
         // The link conversion of the setter, against
         // the linked state of the picture shown under this ID, if any.
         self.erased_slots.remove(&id);
@@ -307,6 +308,24 @@ impl Pictures {
             picture.divisions = divisions;
         }
         self.shown.insert(id, picture);
+    }
+
+    /// Picture Behavior Ver 1 ([`Self::set_show_preserves_motion`] off): before a Show of
+    /// `source`, drops picture `id`, and takes it off its character, when it is not fading out
+    /// and either `source` is a text or its own source differs. The Show then makes a new
+    /// picture.
+    fn drop_replaced_picture(&mut self, id: i32, source: &PictureSource) {
+        if !self.show_resets_motion {
+            return;
+        }
+        let replaced = self.shown.get(&id).is_some_and(|picture| {
+            !picture.erasing
+                && (matches!(source, PictureSource::Text(_)) || picture.source != *source)
+        });
+        if replaced {
+            self.shown.remove(&id);
+            self.attachments.forget(id);
+        }
     }
 }
 
