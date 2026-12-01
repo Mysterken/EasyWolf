@@ -10,7 +10,7 @@
   "benchmarks": [
     {
       "engine_name": "Official Game.exe (Win32)",
-      "target_game": "MadFather208 (WOLF v2.x)",
+      "target_game": "v2.x Legacy Game (WOLF v2.x)",
       "startup_ms": {
         "mean": 164.7,
         "stddev": 8.81,
@@ -115,7 +115,7 @@
     },
     {
       "engine_name": "EasyWolf (wolf-desktop Hardware)",
-      "target_game": "MadFather208 (WOLF v2.x)",
+      "target_game": "v2.x Legacy Game (WOLF v2.x)",
       "startup_ms": {
         "mean": 559.62,
         "stddev": 43.18,
@@ -220,7 +220,7 @@
     },
     {
       "engine_name": "EasyWolf (wolf-desktop Software)",
-      "target_game": "MadFather208 (WOLF v2.x)",
+      "target_game": "v2.x Legacy Game (WOLF v2.x)",
       "startup_ms": {
         "mean": 532.84,
         "stddev": 37.11,

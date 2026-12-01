@@ -261,16 +261,16 @@ fn the_modal_says_what_it_is_about() {
     overlay.set_context(
         "GAME OVERRIDE",
         "Game Settings",
-        "a v2.x Wolf game",
+        "Sample Game",
         "Return to Launcher",
         true,
     );
     assert_eq!(overlay.ui.get_context_eyebrow(), "GAME OVERRIDE");
     assert_eq!(overlay.ui.get_context_title(), "Game Settings");
-    assert_eq!(overlay.ui.get_context_subtitle(), "a v2.x Wolf game");
+    assert_eq!(overlay.ui.get_context_subtitle(), "Sample Game");
     assert_eq!(overlay.ui.get_return_button_text(), "Return to Launcher");
     assert!(overlay.ui.get_show_return_button());
-    overlay.set_context("GAME OVERRIDE", "Game Settings", "a v2.x Wolf game", "", false);
+    overlay.set_context("GAME OVERRIDE", "Game Settings", "Sample Game", "", false);
     assert!(!overlay.ui.get_show_return_button());
 }
 

@@ -167,7 +167,7 @@ fn event_transfers(
 
 #[test]
 fn transfers_of_a_map_event_become_requests_and_do_not_wait() {
-    // a v2.x Wolf game's `130 [10, 13, 20, 0, 1]`: flags bit 0 keeps half
+    // The v2.0 game's `130 [10, 13, 20, 0, 1]`: flags bit 0 keeps half
     // tiles. The map argument (0 here) is ignored, no transition starts,
     // and the next command runs in the same frame.
     let (requests, signal, _) = event_transfers(

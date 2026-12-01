@@ -2010,7 +2010,7 @@ fn mouse_at((x, y): (i32, i32), left: bool) -> InputSnapshot {
 
 #[test]
 fn the_codes_of_a_choice_are_neither_measured_nor_hit() {
-    // a v2.x Wolf game's `\c[\self[6]]GALLERY`: the window, the mouse's rows and the width they
+    // The v2.0 game's `\c[\self[6]]GALLERY`: the window, the mouse's rows and the width they
     // hit are those of the word alone.
     let coded = choices_open(&["Start", "\\c[2]Load", "\\c[\\self[6]]GALLERY"]);
     let plain = choices_open(&["Start", "Load", "GALLERY"]);
@@ -3699,11 +3699,11 @@ fn a_game_takes_the_picture_order_of_its_target() {
         EngineHost::new(loaded.clone()).picture_order,
         PictureOrder::AfterScene
     );
-    let mut mad_father = loaded.clone();
-    mad_father.title = "a v2.x Wolf game".to_owned();
-    assert!(!mad_father.system_info.legacy_windows);
+    let mut measured = loaded.clone();
+    measured.title = "迷宮郷まよろば".to_owned();
+    assert!(!measured.system_info.legacy_windows);
     assert_eq!(
-        EngineHost::new(mad_father).picture_order,
+        EngineHost::new(measured).picture_order,
         PictureOrder::Legacy
     );
     let mut v2 = loaded.clone();

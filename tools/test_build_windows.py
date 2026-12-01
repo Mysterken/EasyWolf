@@ -188,7 +188,7 @@ class PackageTest(unittest.TestCase):
         text = build_windows.bat_text("play-fifo-l1", ["--present-mode", "fifo"], "A note.")
         self.assertIn('set "EASYWOLF_SOUNDFONT=%~dp0soundfont.sf2"', text)
         self.assertIn('if "%GAME%"==""', text)
-        self.assertIn(r'set "GAME=C:\Users\user\Downloads\MadFather208"', text)
+        self.assertIn(r'set "GAME=C:\Games\SampleGame"', text)
         self.assertIn(r'--pacing-log "%~dp0logs\play-fifo-l1-%STAMP%.csv"', text)
         self.assertIn('--present-mode fifo', text)
         self.assertIn('"%GAME%"', text)
@@ -226,7 +226,7 @@ class PackageTest(unittest.TestCase):
                 self.assertIn(f"{name}.bat", readme)
             self.assertIn("logs", readme)
             self.assertIn("summary.txt", readme)
-            self.assertIn("MadFather208", readme)
+            self.assertIn("SampleGame", readme)
             # A second run replaces the folder instead of mixing with the old one.
             (folder / "stale.txt").write_text("old")
             build_windows.assemble_package(tmp / "dist", exe, soundfont)

@@ -5064,7 +5064,7 @@ fn run_event_transfer(transfer: EventCommand) -> (EventRunner, Vec<WolfMapEvent>
 
 #[test]
 fn a_transfer_moves_the_map_event_in_half_tiles_and_keeps_its_page_shift() {
-    // a v2.x Wolf game's `130 [10, 13, 20, 0, 1]`: the chandelier read at
+    // The v2.0 game's `130 [10, 13, 20, 0, 1]`: the chandelier read at
     // (12, 19) is read and drawn at (13, 19), 16 pixels to the right.
     let before = {
         let mut chandelier = visible(test_event(10, 6, 10, 0, Vec::new()));

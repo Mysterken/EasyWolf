@@ -1032,7 +1032,7 @@ fn choices_that_are_all_blank_still_skip_the_window() {
 
 #[test]
 fn choices_keep_their_color_codes_beside_the_plain_text() {
-    // a v2.x Wolf game's title: the third row is `\c[\self[6]]GALLERY`, self variable 6 set from the
+    // The v2.0 game's title: the third row is `\c[\self[6]]GALLERY`, self variable 6 set from the
     // gallery flag. The text shown is the plain word; the color is kept for the window, from
     // the character the code stands before.
     let prompt = [

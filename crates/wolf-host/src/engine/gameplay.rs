@@ -139,7 +139,7 @@ impl EngineHost {
     /// The direction key the parallel interpreters' key reads (command 123, basic keys) see as
     /// held this tick: the direction of the hero's step while a tap walk
     /// ([`Self::start_tap_to_walk`]) is under way and the hero is stepping, else none. A game
-    /// that waits for "any direction" on a map (a v2.x Wolf game's room-name label, Common Event 76)
+    /// that waits for "any direction" on a map (a v2.0 game's room-name label, Common Event 76)
     /// is written for a player on the keys; a tap walk sends none, so without this its label
     /// would never end.
     ///
