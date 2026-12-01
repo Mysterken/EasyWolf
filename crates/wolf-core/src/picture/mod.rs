@@ -429,6 +429,13 @@ pub struct PictureCommand {
     pub action: PictureAction,
 }
 
+impl PictureCommand {
+    /// Whether picture `id` is among the command's IDs, whichever end of the range comes first.
+    fn targets(&self, id: i32) -> bool {
+        (self.ids.0.min(self.ids.1)..=self.ids.0.max(self.ids.1)).contains(&id)
+    }
+}
+
 /// What a picture command does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PictureAction {
@@ -482,7 +489,8 @@ pub struct Pictures {
     keep_erased_slots: bool,
     /// The pictures a 0-frame Erase emptied while `keep_erased_slots` is set, as they were:
     /// frozen, never drawn, ticked, moved or saved, and not "in use". Only command 124 reads
-    /// them ([`Self::info`]); a Show of the ID, or a load, takes the slot over.
+    /// them ([`Self::info`]); a Show of the ID, or a load, takes the slot over, and the end of a
+    /// tick drops those no delayed command names.
     erased_slots: BTreeMap<i32, Picture>,
     /// The `(effects, z_order)` command 290 gave an ID whose delayed Show has
     /// not run yet: Game.exe allocates the slot when the Show is queued, so
@@ -707,7 +715,8 @@ impl Pictures {
     /// [`crate::compat::CompatProfile::erased_picture_reads_minus_one`]): the erased picture stays
     /// out of every list, draw and save, but its position, zoom, angle, opacity and the like read
     /// as they were (less the camera when it was linked to the scroll), while "in use" and mouse
-    /// hover read 0. Off, every field of an erased slot reads -1.
+    /// hover read 0. This lasts until the end of the tick ([`Self::tick_measured_by`]), longer
+    /// only while a delayed command names the ID. Off, every field of an erased slot reads -1.
     pub fn set_keep_erased_slots(&mut self, keep: bool) {
         self.keep_erased_slots = keep;
         if !keep {
@@ -771,11 +780,7 @@ impl Pictures {
             let delays = self
                 .pending
                 .iter()
-                .filter(|(remaining, command)| {
-                    *remaining >= 1
-                        && (command.ids.0.min(command.ids.1)..=command.ids.0.max(command.ids.1))
-                            .contains(&id)
-                })
+                .filter(|(remaining, command)| *remaining >= 1 && command.targets(id))
                 .map(|(remaining, _)| *remaining);
             let delay = if field == MIN_DELAY {
                 delays.min()
@@ -953,7 +958,8 @@ impl Pictures {
     }
 
     /// Advances one tick: delayed commands whose time came run (sized by
-    /// `metrics`), then every motion steps, and finished erases are removed.
+    /// `metrics`), then every motion steps, and finished erases are removed,
+    /// as are the retained 0-frame erased slots no pending command names.
     /// Delays, moves and effects count down by `frame_step`, Game.exe's
     /// frame step.
     ///
@@ -990,6 +996,11 @@ impl Pictures {
         });
         self.erased_in_tick.clear();
         self.erased_masks.clear();
+        // As Game.exe, an erased slot goes at the end of the tick unless a delayed command
+        // still waits for it.
+        let pending = &self.pending;
+        self.erased_slots
+            .retain(|&id, _| pending.iter().any(|(_, command)| command.targets(id)));
     }
 }
 

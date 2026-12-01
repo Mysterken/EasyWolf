@@ -181,9 +181,7 @@ impl Pictures {
         let queued = &self.pending;
         self.pending_effects.retain(|id, _| {
             queued.iter().any(|(_, command)| {
-                matches!(command.action, PictureAction::Show { .. })
-                    && (command.ids.0.min(command.ids.1)..=command.ids.0.max(command.ids.1))
-                        .contains(id)
+                matches!(command.action, PictureAction::Show { .. }) && command.targets(*id)
             })
         });
         let waiting = &self.pending_effects;
