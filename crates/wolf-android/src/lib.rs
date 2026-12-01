@@ -88,6 +88,8 @@ pub mod hud;
 pub mod input;
 #[cfg(target_os = "android")]
 mod jni_picker;
+#[cfg(target_os = "android")]
+mod jni_speech;
 pub mod launcher_scene;
 #[cfg(test)]
 mod library_tests;
@@ -101,6 +103,7 @@ pub mod preferences;
 pub mod presenter;
 pub mod reopen;
 pub mod soundfonts;
+pub mod speech;
 pub mod system_ui;
 
 pub use wolf_host::{importer, library, picker, saves_jobs};
@@ -122,11 +125,13 @@ mod entry {
         read_archive_keys, read_game_passphrase, settings_file, soundfonts_dir,
     };
     use crate::jni_picker::JniPicker;
+    use crate::jni_speech::JniSpeech;
     use crate::library::{DiskLibrary, LibraryPaths, SessionSetup, scan_dirs, start_session};
     use crate::location::{AppFolders, LibraryLocation};
     use crate::midi::{AppAsset, SoundFontPlan};
     use crate::picker::Picker;
     use crate::platform::AndroidPlatform;
+    use crate::speech::AndroidSpeech;
     use wolf_host::ContainerRegistry;
 
     /// The app's one game, read from `files` (`data_dir` its sideloaded
@@ -320,8 +325,9 @@ mod entry {
 
     /// The app around the player: the player's settings (kept for the library and for a
     /// packaged game alike; the library's settings screen, the storage question and the
-    /// update check belong to the library alone), the system bars, the haptics, the device's
-    /// own face (Roboto) for the overlay and the library screen, and the early font scan.
+    /// update check belong to the library alone), the system bars, the haptics, the synthetic
+    /// voice, the device's own face (Roboto) for the overlay and the library screen, and the
+    /// early font scan.
     fn configure_mobile(
         mobile: &mut MobileApp,
         app: &AndroidApp,
@@ -345,6 +351,10 @@ mod entry {
         mobile.set_system_ui(move || crate::system_ui::apply(&bars));
         let buzzer = app.clone();
         mobile.set_haptics(move || crate::haptics::tick(&buzzer));
+        match JniSpeech::new(app) {
+            Ok(speech) => mobile.set_speech_engine(Rc::new(AndroidSpeech(speech))),
+            Err(e) => log::warn!("No synthetic voice, spoken text stays unspoken: {e}"),
+        }
         mobile.set_ui_font(wolf_host::FontLibrary::system_ui_font());
         if mobile.is_launcher() {
             // Indexing the device's fonts takes seconds on a phone: it runs while the library is

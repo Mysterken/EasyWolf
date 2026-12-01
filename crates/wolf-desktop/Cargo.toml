@@ -78,6 +78,12 @@ arboard = { version = "3", default-features = false, features = ["wayland-data-c
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 gilrs = "0.11.2"
 
+# Command 122's `<<MS_VOICE_PLAY` on Windows: the system's speech synthesizer (WinRT). Windows
+# only, as on Linux this crate links Speech Dispatcher; the other systems run its `say` or
+# `spd-say` command instead (see `src/speech.rs`).
+[target.'cfg(target_os = "windows")'.dependencies]
+tts = { version = "0.26.3", default-features = false }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gilrs = { version = "0.11.2", optional = true }
 

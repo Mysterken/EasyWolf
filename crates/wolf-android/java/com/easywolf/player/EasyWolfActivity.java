@@ -12,6 +12,7 @@ import android.database.Cursor;
 import android.content.ActivityNotFoundException;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Environment;
 import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
@@ -19,6 +20,7 @@ import android.os.StatFs;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.speech.tts.TextToSpeech;
 import android.util.Log;
 
 import java.io.File;
@@ -29,7 +31,8 @@ import java.util.TimeZone;
 /**
  * The app's activity: a {@link NativeActivity} that also asks the system's file picker for a game
  * or a SoundFont (and the save-to dialog for a place to write a saves export) and hands the result to the Rust side, which polls for it with JNI calls on this
- * object. What the pick is for decides what is accepted: a game is a folder, a {@code .zip} or a
+ * object. It also holds the system's text-to-speech, which the Rust side starts and stops
+ * ({@link #speak}, {@link #cancelSpeech}). What the pick is for decides what is accepted: a game is a folder, a {@code .zip} or a
  * {@code Data.wolf}, a SoundFont is a {@code .sf2}; the Rust side remembers the purpose it asked
  * for, and the answer does not carry it.
  *
@@ -40,7 +43,7 @@ import java.util.TimeZone;
  * Top-level classes only (this one, {@link PickLauncher}, {@link SettingsLauncher}, {@link ShareLauncher} and {@link UrlLauncher}): the SDK's d8 crashes on a class with
  * an inner or an anonymous class compiled by a recent JDK.
  */
-public class EasyWolfActivity extends NativeActivity {
+public class EasyWolfActivity extends NativeActivity implements TextToSpeech.OnInitListener {
     private static final String TAG = "EasyWolf";
     private static final int REQUEST_FOLDER = 4101;
     private static final int REQUEST_FILE = 4102;
@@ -57,6 +60,21 @@ public class EasyWolfActivity extends NativeActivity {
     /** The most entries {@link #listTree} returns; a longer tree is a whole storage, not a game. */
     private static final int MAX_ENTRIES = 200000;
 
+    /** The text-to-speech service has not answered yet. */
+    private static final int SPEECH_STARTING = 0;
+    private static final int SPEECH_READY = 1;
+    /** The device has no text-to-speech, or the activity is ending. */
+    private static final int SPEECH_UNAVAILABLE = 2;
+
+    /** The system's text-to-speech; null before {@link #onCreate} and once shut down. */
+    private TextToSpeech speech;
+    private int speechState = SPEECH_STARTING;
+    /** What to say once the service answers, the newest request only; else null. */
+    private String waitingText;
+    private float waitingRate;
+    private float waitingVolume;
+    private String waitingLanguage;
+
     /** Keeps the processor awake while a game is imported or removed; null when not held. */
     private PowerManager.WakeLock jobWakeLock;
 
@@ -65,6 +83,109 @@ public class EasyWolfActivity extends NativeActivity {
 
     /** The save-to dialog's answer not yet taken: {@code kind TAB uri TAB name}, else null. */
     private String created;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        startSpeech();
+    }
+
+    @Override
+    protected void onDestroy() {
+        shutdownSpeech();
+        super.onDestroy();
+    }
+
+    private synchronized void startSpeech() {
+        speech = new TextToSpeech(getApplicationContext(), this);
+    }
+
+    private synchronized void shutdownSpeech() {
+        speechState = SPEECH_UNAVAILABLE;
+        waitingText = null;
+        if (speech != null) {
+            speech.shutdown();
+            speech = null;
+        }
+    }
+
+    /**
+     * The text-to-speech service's answer. A refusal can arrive from inside the constructor,
+     * before {@link #speech} is set.
+     */
+    @Override
+    public synchronized void onInit(int status) {
+        if (status != TextToSpeech.SUCCESS) {
+            Log.w(TAG, "No text-to-speech: status " + status);
+            speechState = SPEECH_UNAVAILABLE;
+            waitingText = null;
+            return;
+        }
+        if (speech == null) {
+            return;
+        }
+        speechState = SPEECH_READY;
+        if (waitingText != null) {
+            speakNow(waitingText, waitingRate, waitingVolume, waitingLanguage);
+            waitingText = null;
+        }
+    }
+
+    /**
+     * Stops what is being spoken and starts {@code text}, without waiting for it: {@code rate}
+     * a multiplier of the normal speed, {@code volume} from 0 to 1, {@code language} "ja",
+     * "en" or null for the device's own. While the service is starting, the text is kept for
+     * it. False when the device cannot speak.
+     */
+    public synchronized boolean speak(String text, float rate, float volume, String language) {
+        if (speechState == SPEECH_STARTING) {
+            waitingText = text;
+            waitingRate = rate;
+            waitingVolume = volume;
+            waitingLanguage = language;
+            return true;
+        }
+        return speechState == SPEECH_READY && speakNow(text, rate, volume, language);
+    }
+
+    /** Stops what is being spoken, and forgets what waits to be. */
+    public synchronized void cancelSpeech() {
+        waitingText = null;
+        if (speechState == SPEECH_READY) {
+            speech.stop();
+        }
+    }
+
+    private boolean speakNow(String text, float rate, float volume, String language) {
+        // Nothing to say still silences what came before it.
+        if (text.trim().isEmpty()) {
+            speech.stop();
+            return true;
+        }
+        Locale locale = Locale.getDefault();
+        if ("ja".equals(language)) {
+            locale = Locale.JAPANESE;
+        } else if ("en".equals(language)) {
+            locale = Locale.ENGLISH;
+        }
+        // A language the engine lacks would leave it in the last one used.
+        if (speech.setLanguage(locale) < TextToSpeech.LANG_AVAILABLE) {
+            speech.setLanguage(Locale.getDefault());
+        }
+        speech.setSpeechRate(rate);
+        Bundle parameters = new Bundle();
+        parameters.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume);
+        int longest = TextToSpeech.getMaxSpeechInputLength();
+        if (text.length() > longest) {
+            // Not between the two halves of a surrogate pair.
+            if (Character.isHighSurrogate(text.charAt(longest - 1))) {
+                longest--;
+            }
+            text = text.substring(0, longest);
+        }
+        return speech.speak(text, TextToSpeech.QUEUE_FLUSH, parameters, TAG)
+                == TextToSpeech.SUCCESS;
+    }
 
     /** Opens the picker on a game folder. */
     public void pickFolder() {

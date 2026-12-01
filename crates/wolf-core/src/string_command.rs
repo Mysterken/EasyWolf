@@ -18,6 +18,7 @@ use crate::find_path::{self, Entity, PathTiles, run_find_path_xy};
 use crate::interpreter::parse_leading_int;
 use crate::map_info::MapInfo;
 use crate::picture::{PictureSource, Pictures};
+use crate::speech;
 use crate::xy_array::XyPath;
 
 /// What command 122 asks of the host: text files and speech.
@@ -239,11 +240,13 @@ pub struct SpeechRequest<'a> {
     pub voice: Option<&'a str>,
     /// The `SPEED` option: the speech rate, if given.
     pub speed: Option<i32>,
-    /// The `VOL` option: the volume, if given.
+    /// The volume to speak at. With `/ABS`, the `VOL` option as written
+    /// (`None` when missing). Without it, the command hands the host the
+    /// option (100 when missing) already scaled by the SE master volume,
+    /// system variable 102.
     pub volume: Option<i32>,
-    /// `/ABS`: the volume as given; without it Game.exe scales it by the
-    /// SE master volume. The engine has no
-    /// master volume, so both are the same for now.
+    /// `/ABS`: the volume is not to be scaled, neither by the SE master
+    /// volume nor by the player's volume settings.
     pub absolute: bool,
 }
 
@@ -264,6 +267,9 @@ pub struct SpecialSources<'a> {
     pub this_event: Option<u32>,
     /// The pictures shown (`<<GET_FILENAME_FROM_PICTURE>>`).
     pub pictures: &'a Pictures,
+    /// The SE master volume in percent (system variable 102), which scales
+    /// `<<MS_VOICE_PLAY>>` without `/ABS`.
+    pub se_master_volume: i32,
 }
 
 /// The `>>` every command needs.
@@ -391,7 +397,11 @@ fn run_special(
         return Some(answer);
     }
     if let Some(rest) = text.strip_prefix(SPEECH) {
-        let request = speech_request(rest);
+        let mut request = speech_request(rest);
+        if !request.absolute {
+            let scaled = speech::under_se_master(request.volume, sources.se_master_volume);
+            request.volume = Some(scaled);
+        }
         // Nothing to say renders no sound: the empty buffer fails the
         // command.
         let spoken = !request.text.is_empty() && sources.host.speak(&request);

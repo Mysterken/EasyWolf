@@ -102,6 +102,7 @@ On the **Console Shelf**, a game's action sheet has **Export / Package...**, and
 | [`unpack.rs`](src/unpack.rs) | Unpacks a `.zip`, `.7z` or `.rar` game into a temporary folder for `--pack` and the Export sheet |
 | [`input_map.rs`](src/input_map.rs), [`pointer_map.rs`](src/pointer_map.rs) | Keyboard, mouse, and gamepad event translation |
 | [`audio.rs`](src/audio.rs), [`cpal_out.rs`](src/cpal_out.rs), [`midi.rs`](src/midi.rs) | Audio device management, SoundFont loading, and mixing |
+| [`speech.rs`](src/speech.rs) ([`command`](src/speech/command.rs), [`windows`](src/speech/windows.rs)) | The synthetic voice of `<<MS_VOICE_PLAY`, on its own thread: WinRT on Windows, `say` on macOS, `spd-say` (Speech Dispatcher, run-time only) on Linux |
 | [`diagnostics.rs`](src/diagnostics.rs), [`pacing_log.rs`](src/pacing_log.rs) | Runtime telemetry, HUD tabs, and frame pacing logs |
 
 ---

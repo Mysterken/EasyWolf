@@ -25,7 +25,14 @@ impl EngineHost {
     /// `Data/...`): save files for commands 220..222 and command 122's text
     /// files. Without one, saves and text files are missing.
     pub fn set_game_folder<F: SaveFiles + StringHost + 'static>(&mut self, folder: Rc<F>) {
-        self.events.world.strings = StringServices::new(folder.clone());
+        self.events.world.strings = StringServices::new(self.speech.voiced(folder.clone()));
         self.events.world.saves = self.saves_in(folder);
+    }
+
+    /// Installs `engine` as the voice of command 122's `<<MS_VOICE_PLAY`,
+    /// silencing the one before it. It stays when the game folder changes.
+    /// Without one, a game folder with a voice of its own still speaks.
+    pub fn set_speech_engine(&mut self, engine: Box<dyn SpeechEngine>) {
+        self.speech.install(engine);
     }
 }

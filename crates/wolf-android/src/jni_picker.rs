@@ -22,6 +22,28 @@ use wolf_host::import::GameSource;
 
 use crate::picker::{Documents, Picked, Picker, source_for};
 
+/// The process's JVM and a global reference of its own to the activity running `app`, for calls
+/// from any thread.
+///
+/// # Errors
+///
+/// The JVM refuses the thread or the reference.
+#[allow(unsafe_code)] // JNI hands out raw pointers; the two conversions below are the only unsafe.
+pub(crate) fn activity_ref(
+    app: &AndroidApp,
+) -> jni::errors::Result<(JavaVM, Global<JObject<'static>>)> {
+    // SAFETY: `vm_as_ptr` is the process's `JavaVM`, valid for the process's life.
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    let activity = vm.attach_current_thread(|env| {
+        // SAFETY: `activity_as_ptr` is a global reference the glue owns, valid while `app` is
+        // and on every thread; a `JObject` does not free what it wraps, and the new global
+        // reference outlives it.
+        let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+        env.new_global_ref(&activity)
+    })?;
+    Ok((vm, activity))
+}
+
 /// The activity's picker methods, reached through JNI.
 pub struct JniPicker {
     vm: JavaVM,
@@ -34,17 +56,8 @@ impl JniPicker {
     /// # Errors
     ///
     /// The JVM refuses the thread or the reference.
-    #[allow(unsafe_code)] // JNI hands out raw pointers; the two conversions below are the only unsafe.
     pub fn new(app: &AndroidApp) -> jni::errors::Result<Self> {
-        // SAFETY: `vm_as_ptr` is the process's `JavaVM`, valid for the process's life.
-        let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
-        let activity = vm.attach_current_thread(|env| {
-            // SAFETY: `activity_as_ptr` is a global reference the glue owns, valid while `app` is
-            // and on every thread; a `JObject` does not free what it wraps, and the new global
-            // reference outlives it.
-            let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
-            env.new_global_ref(&activity)
-        })?;
+        let (vm, activity) = activity_ref(app)?;
         Ok(Self { vm, activity })
     }
 

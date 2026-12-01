@@ -123,6 +123,7 @@ pub mod scene_manifest;
 pub mod screen;
 pub mod screen_mask;
 pub mod screen_position;
+pub mod speech;
 pub mod string_command;
 pub mod system_info;
 pub mod text_codes;
@@ -194,6 +195,7 @@ pub use save::{
 pub use scene_manifest::{
     SceneDependencies, extract_command_dependencies, extract_scene_dependencies,
 };
+pub use speech::{pick_voice, speech_rate, speech_volume, voice_language};
 pub use string_command::{
     SpeechRequest, StringHost, StringServices, TextInput, TextInputAnswer, TextInputRequest,
 };

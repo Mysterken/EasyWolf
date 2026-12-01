@@ -56,6 +56,7 @@ pub(super) fn run_special(
         map: sources.map,
         this_event: sources.this_event,
         pictures: sources.pictures,
+        se_master_volume: scope.vars.system_var(SYSTEM_SE_MASTER_VOLUME),
     };
     let (answer, path) = run_special_command_xy(text, &special)?;
     if let Some(path) = path {

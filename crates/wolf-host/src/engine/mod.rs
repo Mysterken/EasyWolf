@@ -74,6 +74,7 @@ use crate::probe::{
 };
 use crate::refusal::{ProtectionGuard, Refusal};
 use crate::settings::TapDashMode;
+use crate::speech::{SpeechEngine, SpeechSlot};
 use crate::target::target_for;
 use crate::text_entry::{EntryKey, TextEntry};
 use crate::texture_cache::PictureBudget;
@@ -702,6 +703,8 @@ pub struct EngineHost {
     /// Times music fades, background sounds and delayed sound effects
     /// (command 140, map music) for [`Self::audio`].
     pub mixer: AudioMixer,
+    /// The voice installed with [`EngineHost::set_speech_engine`].
+    speech: SpeechSlot,
     /// Images of the pictures shown so far, by file name.
     pub picture_textures: HashMap<String, Texture>,
     /// The images the screen mask's writes (command 290 target 3 types 5 / 6) read, by file
@@ -1164,6 +1167,7 @@ impl EngineHost {
             pending_follow_up: None,
             audio: Box::new(NullAudio),
             mixer: AudioMixer::new(),
+            speech: SpeechSlot::default(),
             picture_textures: HashMap::new(),
             mask_textures: HashMap::new(),
             screen_mask: None,

@@ -1987,3 +1987,43 @@ fn the_quick_bar_keys_join_the_front_ends_input() {
     session.add_quick_bar_input(&mut input);
     assert_eq!(input, own);
 }
+
+/// The volumes the voice is asked to speak at.
+#[derive(Debug, Default)]
+struct SpokenVolumes(std::rc::Rc<std::cell::RefCell<Vec<Option<i32>>>>);
+
+impl wolf_host::SpeechEngine for SpokenVolumes {
+    fn speak(&self, request: &wolf_core::SpeechRequest<'_>) -> bool {
+        self.0.borrow_mut().push(request.volume);
+        true
+    }
+}
+
+/// The SE slider reaches command 122 as system variable 102, so the voice's
+/// wrapper must not apply it a second time.
+#[test]
+fn the_sliders_scale_a_spoken_command_once() {
+    let mut session = SettingsSession::new(PlayerSettings {
+        master_volume: 80,
+        se_volume: 50,
+        ..PlayerSettings::default()
+    });
+    let mut host = host();
+    session.sync_host(&mut host, false);
+    let voice = SpokenVolumes::default();
+    let spoken = voice.0.clone();
+    host.set_speech_engine(session.wrap_speech(Box::new(voice)));
+    let speak = wolf_parsers::EventCommand {
+        str_args: vec![wolf_parsers::WolfString::new("<<MS_VOICE_PLAY>>Hi")],
+        ..wolf_core::test_support::command(122, &[3_000_000, 0x40200, 0])
+    };
+    let mut interpreter = wolf_core::EventInterpreter::new();
+    let scope = wolf_core::variables::EventScope {
+        map_id: 0,
+        event_id: 0,
+    };
+    interpreter.start(scope, &[speak]);
+    interpreter.resume(&wolf_core::ControlInput::NONE, &mut host.events.world);
+    // 100, under SE 50 %, under master 80 %.
+    assert_eq!(*spoken.borrow(), [Some(40)]);
+}

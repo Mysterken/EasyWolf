@@ -51,7 +51,25 @@ impl MobileApp {
         let inner = std::mem::replace(&mut self.host.audio, Box::new(NullAudio));
         self.host.audio = self.session.wrap_audio(inner);
         self.session.rebind();
+        self.install_speech();
         self.apply_settings();
+    }
+
+    /// Gives the host the app's voice, if it has one, behind the volume settings.
+    pub(super) fn install_speech(&mut self) {
+        if let Some(speech) = &self.speech {
+            let shared = Box::new(SharedSpeech(Rc::clone(speech)));
+            self.host
+                .set_speech_engine(self.session.wrap_speech(shared));
+        }
+    }
+
+    /// Silences the app's voice: what a game was saying ends with it, and does not go on over
+    /// another app.
+    pub(super) fn cancel_speech(&self) {
+        if let Some(speech) = &self.speech {
+            speech.cancel();
+        }
     }
 
     /// Writes the settings to their file when an edit is waiting. `held` is a finger still on the

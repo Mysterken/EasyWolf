@@ -74,6 +74,7 @@ mod pack;
 mod pointer_map;
 mod settings_keys;
 mod shelf;
+mod speech;
 mod templates;
 mod tick_source;
 mod timer;
@@ -333,6 +334,7 @@ pub fn run(
     let audio = desktop_audio(data_dir, audio_files);
     let audio_probe = audio.probe();
     host.set_audio(session.wrap_audio(Box::new(audio)));
+    host.set_speech_engine(session.wrap_speech(engine::system_speech()));
     println!("  Pacing:      {}", command.pacing.summary());
     // Held until the window closes: the resolution goes back when it drops.
     let timer = timer::TimerResolution::raise(command.pacing.timer);

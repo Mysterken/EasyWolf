@@ -26,6 +26,7 @@ The crate contains zero OS dependencies, zero windowing, and zero file I/O. All 
 | [`message`](src/message.rs), [`text_codes`](src/text_codes.rs) | Dialog windows, word wrapping, inline & `0x01` marker codes | `DialogControl`, `ExpandedText`, `TextSpan`, `encode_markers`, `strip_markers` |
 | [`database`](src/database.rs) | In-memory game databases (User, Changeable, System), with kept name lookups | `Databases`, `LoadedDatabase`, `DbCell`, `DbKind` |
 | [`save`](src/save/mod.rs) | Binary save serialization & round-trip parity | `SaveData`, `SaveFiles`, `NativeSave` |
+| [`speech`](src/speech.rs) | Volume, rate and voice-name mappings every synthetic voice shares | `speech_volume`, `speech_rate`, `pick_voice` |
 | [`audio`](src/audio.rs) | Abstract audio mixer & sound effect dispatch | `AudioEngine`, `AudioMixer`, `SoundEffect` |
 | [`random`](src/random.rs) | Deterministic PRNG matching original runtime | `RandomSource`, `SeededRandom`, `SharedRandom` |
 | [`transition`](src/transition.rs), [`fog`](src/fog.rs), [`panorama`](src/panorama.rs) | Scene visual state (wipes, fogs, panoramas) | `ScreenTransition`, `FogLayer`, `MapPanoramaSpec` |

@@ -312,6 +312,7 @@ impl MobileApp {
         self.host.audio.stop_sounds(None);
         self.audio.pause();
         self.session.clear_audio();
+        self.cancel_speech();
 
         self.host = idle_host();
         self.audio = Box::new(NoAudioHandle);
@@ -429,6 +430,7 @@ impl MobileApp {
         self.host.set_window_active(false);
         self.host.input = wolf_core::InputSnapshot::default();
         self.audio.pause();
+        self.cancel_speech();
     }
 
     pub(super) fn resume(&mut self, window: Arc<Window>) -> Result<(), PresenterError> {

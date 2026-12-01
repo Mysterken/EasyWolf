@@ -22,13 +22,14 @@ use crate::slint_overlay::{
     About, ModalSpot, PointerPhase, SettingsPresentation, SlintEvent, SlintOverlay, Storage,
 };
 use crate::slint_platform;
-use wolf_host::audio_volume::{VolumeHandle, Volumes, scaled};
+use wolf_host::audio_volume::{SpeechGain, VolumeHandle, Volumes, scaled, scaled_speech};
 use wolf_host::engine::EngineHost;
 use wolf_host::overlay_layer::OverlayLayer;
 use wolf_host::settings::{
     FAST_FORWARD_MAX, FAST_FORWARD_MIN, FilterMode, LONG_PRESS_MAX_MS, LONG_PRESS_MIN_MS,
     PlayerSettings, SoundFontChoice,
 };
+use wolf_host::speech::SpeechEngine;
 use wolf_host::update_check::{REPOSITORY_URL, UpdateStatus};
 
 /// The system variables the settings share with the engine.
@@ -215,6 +216,8 @@ pub struct SettingsSession {
     /// Counts the calls of [`Self::set_font`], for the stamp of the Quick Actions pill's picture.
     font_generation: u64,
     volume: Option<VolumeHandle>,
+    /// The master volume the speech [`Self::wrap_speech`] wrapped speaks at.
+    speech_gain: SpeechGain,
     /// Counts the edits, so [`Self::sync_host`] knows when to apply.
     revision: u64,
     applied: Option<u64>,
@@ -321,7 +324,9 @@ pub enum StorageRequest {
 impl SettingsSession {
     /// Creates a session over `settings`, with the modal closed.
     pub fn new(settings: PlayerSettings) -> Self {
+        let speech_gain = SpeechGain::new(Volumes::from_settings(&settings));
         Self {
+            speech_gain,
             settings,
             overlay: SettingsOverlay::new(),
             soundfonts: Vec::new(),
@@ -589,6 +594,14 @@ impl SettingsSession {
         let (audio, handle) = scaled(audio, Volumes::from_settings(&self.settings));
         self.volume = Some(handle);
         audio
+    }
+
+    /// Puts the master volume setting in front of `speech`; hand the result to
+    /// [`EngineHost::set_speech_engine`]. Each utterance without `/ABS` then has the slider as
+    /// it stands. The SE slider reaches it through system variable 102 ([`Self::sync_host`]).
+    pub fn wrap_speech(&self, speech: Box<dyn SpeechEngine>) -> Box<dyn SpeechEngine> {
+        self.speech_gain.set(Volumes::from_settings(&self.settings));
+        scaled_speech(speech, self.speech_gain.clone())
     }
 
     /// Returns whether the modal shows.
@@ -1008,13 +1021,14 @@ impl SettingsSession {
 
     /// The volume handle follows the settings' master and the engine's `SysVar[100..=102]`.
     fn apply_volumes(&self, audio: (i32, i32, i32)) {
+        let factor =
+            |percent: i32| f32::from(u16::try_from(percent.clamp(0, 100)).unwrap_or(0)) / 100.0;
+        let mut volumes = Volumes::from_settings(&self.settings);
+        volumes.bgm = factor(audio.0);
+        volumes.bgs = factor(audio.1);
+        volumes.se = factor(audio.2);
+        self.speech_gain.set(volumes);
         if let Some(handle) = &self.volume {
-            let factor =
-                |percent: i32| f32::from(u16::try_from(percent.clamp(0, 100)).unwrap_or(0)) / 100.0;
-            let mut volumes = Volumes::from_settings(&self.settings);
-            volumes.bgm = factor(audio.0);
-            volumes.bgs = factor(audio.1);
-            volumes.se = factor(audio.2);
             handle.set(volumes);
         }
     }

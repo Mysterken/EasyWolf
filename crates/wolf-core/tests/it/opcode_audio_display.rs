@@ -2,8 +2,11 @@
 
 use crate::common::*;
 use pretty_assertions::assert_eq;
+use std::cell::RefCell;
+use std::rc::Rc;
 use wolf_core::InlineImage;
 use wolf_core::system_info::SYSTEM_STRING_FIRST_CHOICE;
+use wolf_core::{SpeechRequest, StringHost, StringServices};
 use wolf_parsers::WolfString;
 
 #[test]
@@ -352,6 +355,36 @@ fn speech_without_a_voice_leaves_its_text() {
     interpreter.resume(&NONE, &mut world);
     assert_eq!(world.variables.string(0), text);
     assert!(interpreter.take_unsupported().is_empty());
+}
+
+/// A host that records the volume it is asked to speak at.
+#[derive(Default)]
+struct SpokenVolumes(RefCell<Vec<(Option<i32>, bool)>>);
+
+impl StringHost for SpokenVolumes {
+    fn speak(&self, request: &SpeechRequest<'_>) -> bool {
+        self.0.borrow_mut().push((request.volume, request.absolute));
+        true
+    }
+}
+
+#[test]
+fn speech_follows_the_se_master_variable_unless_abs() {
+    let speak = |dest: i32, text: &str| EventCommand {
+        str_args: vec![WolfString::new(text)],
+        ..command(122, &[dest, 0x40200, 0])
+    };
+    let (mut interpreter, mut world) = run(&[
+        // System variable 102, the SE master volume, to 40.
+        command(121, &[9_000_102, 40, 0, 0]),
+        speak(3_000_000, "<<MS_VOICE_PLAY/VOL=80>>Hi"),
+        speak(3_000_001, "<<MS_VOICE_PLAY/VOL=80/ABS>>Hi"),
+    ]);
+    let host = Rc::new(SpokenVolumes::default());
+    world.strings = StringServices::new(host.clone());
+    interpreter.resume(&NONE, &mut world);
+    assert_eq!(*host.0.borrow(), [(Some(32), false), (Some(80), true)]);
+    assert_eq!(world.variables.string(0), "1");
 }
 
 /// Sample Game "Innkeeper": a message, then two choices; cancel acts as

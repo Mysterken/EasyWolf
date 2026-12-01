@@ -86,6 +86,24 @@ This expansion ensures that quiet sound effects (such as footsteps or ambient wi
 
 ---
 
+## Synthetic Voice
+
+Event command 122's `<<MS_VOICE_PLAY` speaks a string with the platform's text-to-speech. `wolf-core` parses the command into a `SpeechRequest`, and the host gives it to the installed `SpeechEngine` (`EngineHost::set_speech_engine`). There is one voice at a time: a new request stops the one being spoken, and the event does not wait for it. When the platform cannot speak, the string variable keeps its text.
+
+**Volume:** Without `/ABS`, the `VOL` option (100 when missing) is multiplied by the SE master volume (system variable 102, in percent). In the desktop and Android players, the **SE** slider sets that variable, and the **Master** slider multiplies the result. With `/ABS`, neither applies. No backend plays louder than 100.
+
+**Rate and voice:** SAPI's rate of -10 to 10 becomes a multiplier of the normal speed, `3^(rate / 10)`. A requested voice name is looked for among the platform's voices, ignoring case. When none matches, a name containing "Japanese" or "Haruka" selects a Japanese voice, and one containing "English" or "Zira" selects an English voice.
+
+| Platform | Backend | Differences |
+| :--- | :--- | :--- |
+| Windows | WinRT speech synthesizer (`tts` crate) | These are not the SAPI desktop voices, so a name such as "Microsoft Haruka Desktop - Japanese" falls back to the language. The slowest rate is half speed. |
+| macOS | The `say` command | `[` in the game's text is replaced by `(`, so that the text cannot embed `say` commands. |
+| Linux | Speech Dispatcher's `spd-say` | Needs `spd-say` and its daemon at run time (the `speech-dispatcher` package), and nothing at build time. Stopping a voice also drops what other Speech Dispatcher clients have queued. |
+| Android | `android.speech.tts.TextToSpeech` | Only the voice's language (Japanese or English) is used; otherwise the device's language. Speech stops when the app goes to the background. |
+| Web | Web Speech API | The browser supplies the voices. The **Master** slider does not apply to them. |
+
+---
+
 ## Next Steps &amp; Related Documentation
 
 - **Host Audio Pipeline:** See how Symphonia decoders, PCM buffers, and thread-safe channels are wired in [wolf-host Architecture](internals_host.md).
