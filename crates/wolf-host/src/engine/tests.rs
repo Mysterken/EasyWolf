@@ -1319,6 +1319,7 @@ fn streamed_host() -> (EngineHost, Arc<crate::streaming::StreamingVfs>, Vec<u8>)
     .unwrap();
     let archive = zip(&[
         (b"Data/BasicData/Game.dat", b"game", true),
+        (b"Data/MapData/Map000.mps", &blank, true),
         (b"Data/MapData/Map007.mps", &blank, true),
     ]);
     let index = crate::streaming::StreamingIndex::new(
@@ -5300,6 +5301,86 @@ fn a_return_to_the_title_waits_for_the_start_map() {
     assert_eq!(host.resume_pending_transfer(), Ok(true));
     assert_eq!(host.events.map_id, 7);
     assert_eq!(host.player.facing, Direction::Down);
+}
+
+/// A start off its map (a title that hides the hero): the boot takes it as it is, so the
+/// return to the title does too, whether Map 0 is at hand or still downloading. Command 130
+/// stays bounds-checked.
+#[test]
+fn a_soft_reset_loads_a_start_map_whose_start_is_off_the_map() {
+    for downloading in [false, true] {
+        let (_, vfs, blank) = streamed_host();
+        let mut host = host_running_at_boot(vec![boot_command(101, Vec::new(), Some("Hello"))]);
+        host.files = Some(vfs.clone());
+        host.events.map_id = 1;
+        host.start.map_id = Some(0);
+        host.start.at = (-1, 0);
+        for _ in 0..10 {
+            host.step();
+        }
+        assert!(
+            host.events.shown_message().is_some(),
+            "Map 1 is mid-message"
+        );
+        host.choice_touch_row = Some(Some(1));
+        host.swipe_queue.push_back(Swipe::Down);
+        host.swipe_gap = true;
+        host.assist_pulse = (true, true);
+        host.drag_at = Some((3, 4));
+        host.failed_probe_root = Some((Some(1), 2));
+        let warnings = Rc::new(RefCell::new(Vec::new()));
+        let sink = warnings.clone();
+        host.set_warning_sink(Box::new(move |message| {
+            sink.borrow_mut().push(message.to_owned());
+        }));
+        if !downloading {
+            vfs.insert("MapData/Map000.mps", blank.clone());
+        }
+
+        host.soft_reset();
+
+        assert_eq!(host.choice_touch_row, None);
+        assert!(host.swipe_queue.is_empty() && !host.swipe_gap);
+        assert_eq!(host.assist_pulse, (false, false));
+        assert_eq!((host.drag_at, host.failed_probe_root), (None, None));
+        if downloading {
+            assert!(host.pending_transfer().is_some());
+            vfs.insert("MapData/Map000.mps", blank.clone());
+            assert_eq!(host.resume_pending_transfer(), Ok(true));
+        }
+        assert_eq!(host.pending_transfer(), None);
+        assert_eq!(host.events.map_id, 0);
+        assert_eq!(
+            (host.player.tile_x, host.player.tile_y, host.player.facing),
+            (-1, 0, Direction::Down)
+        );
+        host.step();
+        assert!(host.events.shown_message().is_none());
+        assert!(host.events.shown_choices().is_none());
+        assert_eq!(*warnings.borrow(), Vec::<String>::new());
+
+        vfs.insert("MapData/Map007.mps", blank);
+        assert_eq!(
+            host.transfer_to(7, HalfPoint::of_tile(-1, 0)),
+            Err(TransferError::OutOfBounds {
+                map_id: 7,
+                x: -1,
+                y: 0
+            })
+        );
+    }
+}
+
+/// A transfer still waiting for its map does not outlive the game that asked for it.
+#[test]
+fn a_return_to_the_title_drops_a_transfer_still_waiting() {
+    let (mut host, vfs, blank) = streamed_host();
+    host.start.map_id = Some(host.events.map_id);
+    assert!(host.transfer_to(7, HalfPoint::of_tile(3, 4)).is_err());
+    host.return_to_title();
+    assert_eq!(host.pending_transfer(), None);
+    vfs.insert("MapData/Map007.mps", blank);
+    assert_eq!(host.resume_pending_transfer(), Ok(false));
 }
 
 /// A clock the test moves by hand.
