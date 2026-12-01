@@ -129,7 +129,7 @@ export component ControlsTab inherits Page {
                 root.reveal(y, h);
             }
             Row {
-                label: "Confirm Key";
+                label: Shown.key-confirm-label;
                 Stepper {
                     model: root.key-names;
                     current-index <=> root.key-confirm-index;
@@ -146,7 +146,7 @@ export component ControlsTab inherits Page {
                 root.reveal(y, h);
             }
             Row {
-                label: "Cancel Key";
+                label: Shown.key-cancel-label;
                 Stepper {
                     model: root.key-names;
                     current-index <=> root.key-cancel-index;
@@ -163,7 +163,7 @@ export component ControlsTab inherits Page {
                 root.reveal(y, h);
             }
             Row {
-                label: "Sub Key";
+                label: Shown.key-sub-label;
                 Stepper {
                     model: root.key-names;
                     current-index <=> root.key-sub-index;

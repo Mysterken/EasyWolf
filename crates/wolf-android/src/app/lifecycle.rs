@@ -182,11 +182,11 @@ impl MobileApp {
         match known {
             Some(found) => {
                 self.controls_found.insert(slug.to_owned(), found);
-                self.tracker.set_mode(PadMode::of(&found));
+                self.tracker.set_mode(self.pad_mode_for(Some(&found)));
                 self.session.set_quick_keys(found.suggested_quick_keys());
             }
             None => {
-                self.tracker.set_mode(PadMode::Classic);
+                self.tracker.set_mode(self.pad_mode_for(None));
                 // The pill offers only its own buttons until the scan says what the game reads.
                 self.session.set_quick_keys(Vec::new());
                 self.controls_scan = files.map(|files| ControlsScan {
@@ -222,8 +222,16 @@ impl MobileApp {
             log::warn!("The controls of {} were not kept: {error}", scan.slug);
         }
         self.controls_found.insert(scan.slug, found);
-        self.tracker.set_mode(PadMode::of(&found));
+        self.tracker.set_mode(self.pad_mode_for(Some(&found)));
         self.session.set_quick_keys(found.suggested_quick_keys());
+    }
+
+    /// The pad's buttons: the pack's `pad_buttons` when it names a layout, else what the controls
+    /// scan found (`found`), else every button (a game not yet scanned).
+    pub(super) fn pad_mode_for(&self, found: Option<&wolf_core::KeyRequirements>) -> PadMode {
+        PadMode::from_layout(self.session.policy().controls().pad_buttons())
+            .or_else(|| found.map(PadMode::of))
+            .unwrap_or_default()
     }
 
     /// Tells the details sheet of game `index` what the game reads, when that is known.

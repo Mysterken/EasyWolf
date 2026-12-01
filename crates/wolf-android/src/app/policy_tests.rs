@@ -5,6 +5,7 @@ use super::*;
 use pretty_assertions::assert_eq;
 use wolf_host::AssetLoader;
 use wolf_host::pack_config::{PackConfig, PackPreset};
+use wolf_host::{PadLayout, PlayerSettings};
 
 const W: u32 = 2400;
 const H: u32 = 1080;
@@ -131,4 +132,152 @@ fn the_settings_file_is_read_under_the_packs_defaults_and_locks() {
     assert_eq!(settings.se_volume, 55, "the player's choice");
     assert!(!settings.developer_options, "the preset's lock");
     assert_eq!(app.session.policy().preset(), PackPreset::Commercial);
+}
+
+/// A pack's `[controls]` table as a manifest.
+fn controls(table: &str) -> MobileApp {
+    packaged(&format!("[controls]\n{table}\n"))
+}
+
+#[test]
+fn a_pack_that_names_its_buttons_overrides_the_scan() {
+    // A game that reads only Confirm and Cancel would get the two-button pad from the scan.
+    let found = wolf_core::KeyRequirements::NONE;
+    assert_eq!(PadMode::of(&found), PadMode::Two);
+    for (name, mode) in [
+        ("two", PadMode::Two),
+        ("three", PadMode::Three),
+        ("four", PadMode::Four),
+        ("classic", PadMode::Classic),
+    ] {
+        let mut app = controls(&format!("pad_buttons = \"{name}\""));
+        assert_eq!(app.tracker().mode(), mode, "{name}: at once, bundled");
+        // A game started from the library, or scanned later, keeps the pack's buttons.
+        app.begin_controls("game", Some(found), None);
+        assert_eq!(app.tracker().mode(), mode, "{name}: known game");
+        app.begin_controls("other", None, None);
+        assert_eq!(app.tracker().mode(), mode, "{name}: unscanned game");
+    }
+}
+
+#[test]
+fn auto_buttons_leave_the_pad_to_the_scan() {
+    for manifest in ["", "[controls]\npad_buttons = \"auto\"\n"] {
+        let mut app = packaged(manifest);
+        assert_eq!(app.tracker().mode(), PadMode::Classic, "before any scan");
+        app.begin_controls("game", Some(wolf_core::KeyRequirements::NONE), None);
+        assert_eq!(app.tracker().mode(), PadMode::Two, "{manifest:?}");
+        app.begin_controls("other", None, None);
+        assert_eq!(app.tracker().mode(), PadMode::Classic, "{manifest:?}");
+    }
+}
+
+#[test]
+fn the_android_table_wins_over_the_base_buttons() {
+    let app = packaged(
+        "[controls]\npad_buttons = \"four\"\n[platform.android.controls]\npad_buttons = \"two\"\n",
+    );
+    assert_eq!(app.tracker().mode(), PadMode::Two);
+    // The other platforms' tables do not reach the phone.
+    let app = packaged("[platform.desktop.controls]\npad_buttons = \"two\"\n");
+    assert_eq!(app.tracker().mode(), PadMode::Classic);
+}
+
+#[test]
+fn a_named_pad_draws_only_its_buttons() {
+    let app = controls("pad_buttons = \"two\"");
+    let layout = app.tracker().layout();
+    assert!(layout.button(TouchControl::Confirm).is_some());
+    assert!(layout.button(TouchControl::Cancel).is_some());
+    assert!(layout.button(TouchControl::Sub).is_none());
+    assert!(layout.button(TouchControl::Dash).is_none());
+}
+
+#[test]
+fn touch_only_hides_the_pad_and_keeps_tap_navigation() {
+    let mut app = controls("mode = \"touch_only\"");
+    tick(&mut app);
+    let settings = app.player_settings();
+    assert_eq!(settings.pad_layout, PadLayout::Off);
+    assert!(settings.tap_to_walk && settings.tap_to_interact && settings.tap_assist);
+    assert!(!app.tracker().shows_controls(), "no virtual buttons");
+    let host = app.host();
+    assert!(host.tap_to_walk && host.tap_interact && host.tap_assist);
+}
+
+#[test]
+fn the_player_cannot_bring_the_pad_back_under_touch_only() {
+    let app = controls("mode = \"touch_only\"");
+    assert!(app.session.policy().is_locked("pad_layout"));
+    assert_eq!(app.session.policy().locked_value("pad_layout"), Some("off"));
+}
+
+#[test]
+fn mouse_direct_turns_every_tap_heuristic_off_and_the_pad_with_them() {
+    let mut app = controls("mode = \"mouse_direct\"");
+    tick(&mut app);
+    let settings = app.player_settings();
+    assert_eq!(settings.pad_layout, PadLayout::Off);
+    assert!(
+        !settings.tap_assist
+            && !settings.tap_to_walk
+            && !settings.tap_to_interact
+            && !settings.probe_taps
+    );
+    assert!(!app.tracker().shows_controls());
+    let host = app.host();
+    assert!(!host.tap_assist && !host.tap_to_walk && !host.tap_interact && !host.probe_taps);
+}
+
+#[test]
+fn a_touch_is_a_raw_click_under_mouse_direct() {
+    let mut app = controls("mode = \"mouse_direct\"");
+    // The top row of the screen is the game's (no pad control covers it).
+    app.on_touch(1, TouchPhase::Started, 1200.0, 0.0);
+    tick(&mut app);
+    let mouse = app.host().input.mouse;
+    assert!(mouse.left && !mouse.right, "a plain left click");
+    assert_eq!(mouse.y, 0, "at the pixel under the finger");
+    assert!(!app.host().input.action, "no Confirm press made for it");
+    app.on_touch(1, TouchPhase::Ended, 1200.0, 0.0);
+    tick(&mut app);
+    assert!(!app.host().input.mouse.left);
+}
+
+/// `manifest`'s app with a first-run settings file (none yet) read under its policy.
+fn first_run(manifest: &str, name: &str) -> PlayerSettings {
+    let dir = std::env::temp_dir().join(format!(
+        "wolf-android-controls-{name}-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = packaged(manifest);
+    app.set_settings(dir.join("settings.ini"), dir.join("Soundfonts"));
+    let settings = app.player_settings().clone();
+    let _ = std::fs::remove_dir_all(&dir);
+    settings
+}
+
+#[test]
+fn hybrid_and_gamepad_start_with_the_classic_pad_but_a_manifest_default_wins() {
+    let hybrid = first_run("[controls]\nmode = \"hybrid\"\n", "hybrid");
+    assert_eq!(hybrid.pad_layout, PadLayout::Classic);
+    assert!(hybrid.tap_to_walk && hybrid.tap_to_interact);
+    let gamepad = first_run("[controls]\nmode = \"gamepad\"\n", "gamepad");
+    assert_eq!(gamepad.pad_layout, PadLayout::Classic);
+    assert!(!gamepad.tap_to_walk && !gamepad.tap_to_interact);
+    // Explicit [defaults] still win over the paradigm's.
+    let explicit = first_run(
+        "[controls]\nmode = \"gamepad\"\n[defaults]\ntap_to_walk = true\n",
+        "explicit",
+    );
+    assert!(explicit.tap_to_walk);
+}
+
+#[test]
+fn a_pack_without_controls_keeps_the_pad_and_taps_as_they_were() {
+    let mut app = packaged("preset = \"commercial\"\n");
+    tick(&mut app);
+    assert_eq!(app.tracker().mode(), PadMode::Classic);
+    assert!(app.host().tap_assist, "the touch screen's own default");
 }

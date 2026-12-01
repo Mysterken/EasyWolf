@@ -47,6 +47,7 @@
 use std::time::Duration;
 
 use wolf_core::InputSnapshot;
+use wolf_host::pack_config::ControlsPolicy;
 use wolf_host::{
     EngineHost, EntryKey, MappedPoint, Pointer, PointerInput, SettingsNav, Tap, ViewRect,
 };
@@ -162,13 +163,29 @@ impl KeyMap {
 
     /// The game keys held by the keyboard, the touch gamepad or a gamepad.
     pub fn snapshot(&self) -> InputSnapshot {
+        self.merged(self.keys)
+    }
+
+    /// [`Self::snapshot`] with the pack's keyboard rules (`wasd_movement`, `[controls.keys]`)
+    /// over the keys of the keyboard alone: the touch gamepad and the gamepads are not remapped,
+    /// and a key released this frame lets go of what it was remapped to.
+    pub fn snapshot_with_rules(&self, controls: &ControlsPolicy) -> InputSnapshot {
+        let mut keyboard = self.keys;
+        if controls.has_key_rules() {
+            controls.apply_wasd_and_remaps(&mut keyboard);
+        }
+        self.merged(keyboard)
+    }
+
+    /// The keys of `keyboard`, the touch gamepad and the gamepads together, with the pointer.
+    fn merged(&self, keyboard: InputSnapshot) -> InputSnapshot {
         InputSnapshot {
             mouse: if self.touched {
                 self.finger.mouse()
             } else {
                 self.pointer.mouse()
             },
-            ..either(either(self.keys, self.touch), self.pad)
+            ..either(either(keyboard, self.touch), self.pad)
         }
     }
 
@@ -342,6 +359,20 @@ impl KeyMap {
         };
         *field = pressed;
         true
+    }
+
+    /// Whether the pack's keyboard rules (`wasd_movement`, `[controls.keys]`) give the key at DOM
+    /// `code` a job, so the page keeps the browser from using it (Tab moving the focus) as it does
+    /// for the keys [`Self::handle`] binds.
+    pub fn is_remapped(controls: &ControlsPolicy, code: &str) -> bool {
+        let Some(dik) = wolf_core::dik_code(code) else {
+            return false;
+        };
+        controls
+            .key_remaps()
+            .iter()
+            .any(|&(physical, _)| physical == dik)
+            || (controls.wasd_movement() && matches!(dik, 0x11 | 0x1E | 0x1F | 0x20))
     }
 
     /// Records a press or release of the touch gamepad's `button`; false
@@ -1214,5 +1245,102 @@ mod tests {
         );
         assert_eq!(composition_end_edit(Some("")), None);
         assert_eq!(composition_end_edit(None), None);
+    }
+
+    fn controls(manifest: &str) -> ControlsPolicy {
+        use wolf_host::pack_config::{PackConfig, TargetPlatform};
+        PackConfig::parse(manifest)
+            .resolve(TargetPlatform::Web)
+            .controls()
+            .clone()
+    }
+
+    #[test]
+    fn a_pack_without_key_rules_changes_nothing() {
+        let mut map = KeyMap::new();
+        map.handle("KeyW", true);
+        map.handle("KeyE", true);
+        let none = controls("schema = 1\n");
+        assert_eq!(map.snapshot_with_rules(&none), map.snapshot());
+        assert!(!KeyMap::is_remapped(&none, "KeyW"));
+    }
+
+    #[test]
+    fn wasd_movement_walks_with_w_a_s_d_on_the_web() {
+        let policy = controls("[controls]\nwasd_movement = true\n");
+        let mut map = KeyMap::new();
+        map.handle("KeyW", true);
+        map.handle("KeyA", true);
+        let held = map.snapshot_with_rules(&policy);
+        assert!(held.up && held.left && !held.down && !held.right);
+        assert!(held.keys.is_held(0x11), "W stays a key the game reads");
+        assert!(!map.snapshot().up, "the plain snapshot is unchanged");
+        map.handle("KeyW", false);
+        map.handle("KeyA", false);
+        assert_eq!(map.snapshot_with_rules(&policy), map.snapshot());
+        for code in ["KeyW", "KeyA", "KeyS", "KeyD"] {
+            assert!(KeyMap::is_remapped(&policy, code), "{code}");
+        }
+        assert!(!KeyMap::is_remapped(&policy, "KeyQ"));
+    }
+
+    #[test]
+    fn key_remaps_hold_their_target_on_the_web() {
+        let policy = controls("[controls.keys]\nE = \"confirm\"\nQ = \"cancel\"\nTab = \"M\"\n");
+        let mut map = KeyMap::new();
+        map.handle("KeyE", true);
+        let held = map.snapshot_with_rules(&policy);
+        assert!(held.action && !held.cancel);
+        map.handle("KeyE", false);
+        assert!(!map.snapshot_with_rules(&policy).action);
+        map.handle("KeyQ", true);
+        assert!(map.snapshot_with_rules(&policy).cancel);
+        map.handle("KeyQ", false);
+        map.handle("Tab", true);
+        let held = map.snapshot_with_rules(&policy);
+        assert!(
+            held.keys.is_held(0x32) && held.keys.is_held(0x0F),
+            "Tab reads as M too"
+        );
+        assert!(
+            KeyMap::is_remapped(&policy, "Tab"),
+            "the browser keeps its Tab"
+        );
+        assert!(!KeyMap::is_remapped(&policy, "KeyM"));
+    }
+
+    #[test]
+    fn two_keys_for_one_target_hold_it_until_both_are_up() {
+        let policy = controls("[controls.keys]\nE = \"confirm\"\nF = \"confirm\"\n");
+        let mut map = KeyMap::new();
+        map.handle("KeyE", true);
+        map.handle("KeyF", true);
+        map.handle("KeyF", false);
+        assert!(map.snapshot_with_rules(&policy).action);
+        map.handle("KeyE", false);
+        assert!(!map.snapshot_with_rules(&policy).action);
+    }
+
+    #[test]
+    fn the_rules_never_remap_the_touch_pad_or_a_gamepad() {
+        let policy = controls("[controls.keys]\nE = \"cancel\"\n");
+        let mut map = KeyMap::new();
+        map.touch("confirm", true);
+        map.set_gamepad(InputSnapshot {
+            sub: true,
+            ..InputSnapshot::default()
+        });
+        let held = map.snapshot_with_rules(&policy);
+        assert!(held.action && held.sub && !held.cancel);
+    }
+
+    #[test]
+    fn the_web_table_wins_over_the_base_for_the_keys() {
+        let policy = controls(
+            "[controls]\nwasd_movement = false\n[platform.web.controls]\nwasd_movement = true\n",
+        );
+        assert!(policy.wasd_movement());
+        let desktop_only = controls("[platform.desktop.controls]\nwasd_movement = true\n");
+        assert!(!desktop_only.has_key_rules());
     }
 }

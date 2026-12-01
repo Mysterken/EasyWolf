@@ -13,6 +13,11 @@ impl MobileApp {
     /// then reads the file between the manifest's defaults and its locks.
     pub fn set_policy(&mut self, policy: SettingsPolicy) {
         self.session.set_policy(policy);
+        // A pack that names its on-screen buttons has them at once: a bundled game is never
+        // scanned, and a scan would not change them.
+        if let Some(mode) = PadMode::from_layout(self.session.policy().controls().pad_buttons()) {
+            self.tracker.set_mode(mode);
+        }
         self.apply_settings();
         self.overlay_dirty = true;
     }

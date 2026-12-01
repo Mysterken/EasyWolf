@@ -23,6 +23,7 @@
 use winit::event::ElementState;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use wolf_core::InputSnapshot;
+use wolf_host::pack_config::ControlsPolicy;
 use wolf_render::HudKey;
 
 /// The diagnostic panel key `code` is, if it is one. The function keys are
@@ -207,6 +208,17 @@ impl InputMap {
             keys: s.keys.union(&l.keys),
             ..s
         }
+    }
+
+    /// [`Self::sample_and_clear`], then the pack's keyboard rules (`wasd_movement`,
+    /// `[controls.keys]`) over the keys the player pressed, before a gamepad or the Quick Actions
+    /// pill add theirs.
+    pub fn sample_with_rules(&mut self, controls: &ControlsPolicy) -> InputSnapshot {
+        let mut sampled = self.sample_and_clear();
+        if controls.has_key_rules() {
+            controls.apply_wasd_and_remaps(&mut sampled);
+        }
+        sampled
     }
 
     /// Releases every key, e.g. when the window loses focus and further
@@ -515,5 +527,103 @@ mod tests {
         press(&mut map, KeyCode::Enter);
         map.release_all();
         assert_eq!(map.sample_and_clear(), InputSnapshot::default());
+    }
+
+    fn controls(manifest: &str) -> ControlsPolicy {
+        use wolf_host::pack_config::{PackConfig, TargetPlatform};
+        PackConfig::parse(manifest)
+            .resolve(TargetPlatform::Desktop)
+            .controls()
+            .clone()
+    }
+
+    #[test]
+    fn a_pack_without_key_rules_samples_like_the_plain_map() {
+        let mut map = InputMap::new();
+        press(&mut map, KeyCode::KeyW);
+        press(&mut map, KeyCode::KeyE);
+        let mut plain = map;
+        assert_eq!(
+            map.sample_with_rules(&controls("schema = 1\n")),
+            plain.sample_and_clear()
+        );
+    }
+
+    #[test]
+    fn wasd_movement_walks_with_w_a_s_d() {
+        let policy = controls("[controls]\nwasd_movement = true\n");
+        let mut map = InputMap::new();
+        press(&mut map, KeyCode::KeyW);
+        press(&mut map, KeyCode::KeyD);
+        let sampled = map.sample_with_rules(&policy);
+        assert!(sampled.up && sampled.right && !sampled.down && !sampled.left);
+        // The letters stay keys the game can read.
+        assert!(sampled.keys.is_held(0x11) && sampled.keys.is_held(0x20));
+        release(&mut map, KeyCode::KeyW);
+        release(&mut map, KeyCode::KeyD);
+        assert!(!map.sample_with_rules(&policy).up);
+    }
+
+    #[test]
+    fn w_a_s_d_do_not_walk_unless_the_pack_asks() {
+        let mut map = InputMap::new();
+        press(&mut map, KeyCode::KeyW);
+        press(&mut map, KeyCode::KeyA);
+        let sampled = map.sample_with_rules(&controls("[controls]\nwasd_movement = false\n"));
+        assert!(!sampled.up && !sampled.left);
+    }
+
+    #[test]
+    fn a_tapped_wasd_key_still_walks_for_the_tick_that_reads_it() {
+        let policy = controls("[controls]\nwasd_movement = true\n");
+        let mut map = InputMap::new();
+        press(&mut map, KeyCode::KeyS);
+        release(&mut map, KeyCode::KeyS);
+        assert!(map.sample_with_rules(&policy).down, "the latched tap");
+        assert!(!map.sample_with_rules(&policy).down, "gone after one tick");
+    }
+
+    #[test]
+    fn key_remaps_hold_the_action_or_key_they_name() {
+        let policy = controls("[controls.keys]\nE = \"confirm\"\nQ = \"cancel\"\nTab = \"M\"\n");
+        let mut map = InputMap::new();
+        press(&mut map, KeyCode::KeyE);
+        let sampled = map.sample_with_rules(&policy);
+        assert!(sampled.action && !sampled.cancel);
+        assert!(sampled.keys.is_held(0x12), "E stays a key too");
+        release(&mut map, KeyCode::KeyE);
+        assert!(!map.sample_with_rules(&policy).action);
+
+        press(&mut map, KeyCode::KeyQ);
+        assert!(map.sample_with_rules(&policy).cancel);
+        release(&mut map, KeyCode::KeyQ);
+
+        press(&mut map, KeyCode::Tab);
+        let sampled = map.sample_with_rules(&policy);
+        assert!(sampled.keys.is_held(0x32), "Tab reads as M");
+        assert!(sampled.keys.is_held(0x0F), "and as Tab");
+    }
+
+    #[test]
+    fn two_keys_for_one_target_do_not_release_each_other() {
+        let policy = controls("[controls.keys]\nE = \"confirm\"\nF = \"confirm\"\n");
+        let mut map = InputMap::new();
+        press(&mut map, KeyCode::KeyE);
+        press(&mut map, KeyCode::KeyF);
+        release(&mut map, KeyCode::KeyF);
+        assert!(
+            map.sample_with_rules(&policy).action,
+            "E is still held, so confirm is"
+        );
+    }
+
+    #[test]
+    fn a_remap_adds_to_the_keys_own_effect() {
+        // Space already confirms; remapping it to cancel adds cancel and keeps confirm.
+        let policy = controls("[controls.keys]\nSpace = \"cancel\"\n");
+        let mut map = InputMap::new();
+        press(&mut map, KeyCode::Space);
+        let sampled = map.sample_with_rules(&policy);
+        assert!(sampled.action && sampled.cancel);
     }
 }

@@ -12,6 +12,7 @@ This guide covers packaging a game for Desktop, Android and Web, and compressing
     <li><a href="#building-packages-from-a-source-checkout">Building Packages from a Source Checkout</a></li>
     <li><strong>Subsections:</strong>
       <ul>
+        <li><a href="packaging_commercial_config.html">Commercial Configuration (easywolf.toml)</a></li>
         <li><a href="packaging_desktop.html">Standalone Desktop Binaries</a></li>
         <li><a href="packaging_assets.html">Asset Packaging & Archive Formats</a></li>
         <li><a href="packaging_mobile_web.html">Web PWA & Android Distribution</a></li>
@@ -100,7 +101,7 @@ wolf-desktop --pack
 - `--template-dir DIR`: read the release files from a folder (no network).
 - `--release-tag TAG`: pin a release.
 - `--android-key PEM`: sign the APK with your own ECDSA P-256 PEM key instead of the automatic creator key.
-- `--config PATH` (`EASYWOLF_PACK_CONFIG`): bundle a specific `easywolf.toml` distribution manifest (if omitted, `easywolf.toml` in the game folder is auto-discovered). Controls presets, locked/default settings, visible Settings rows, Quick Bar, Dev HUD, and desktop startup window options across every target (`easywolf.toml` on Desktop/macOS, `assets/easywolf.toml` in APK, and `easywolf.toml` inside Web `game.zip`).
+- `--config PATH` (`EASYWOLF_PACK_CONFIG`): bundle a specific `easywolf.toml` distribution manifest (if omitted, `easywolf.toml` in the game folder is auto-discovered). Controls presets, locked/default settings, visible Settings rows, Quick Bar, Dev HUD, desktop startup window options, and `[controls]` (control mode `hybrid`/`gamepad`/`touch_only`/`mouse_direct`, WASD movement, `[controls.keys]` remaps, `[controls.labels]` semantic names, `pad_buttons` layout, and explicit `quick_bar_keys`) across every target (`easywolf.toml` on Desktop/macOS, `assets/easywolf.toml` in APK, and `easywolf.toml` inside Web `game.zip`).
 - `--preset full|commercial|minimal|kiosk` (`EASYWOLF_PACK_PRESET`): choose a built-in commercial distribution preset (`commercial` locks off dev tools/update checks; `minimal` collapses Settings into a single compact sheet; `kiosk` disables Settings, Quick Bar, and Dev HUD).
 - `--arch x86_64|x86|arm64` (`EASYWOLF_PACK_ARCH`, default `x86_64`): picks the Windows and Linux runtimes. Linux has no `x86`.
 - `--compress none|lossless|balanced|lossy`: recompresses the assets of every target in pure Rust, with the profiles described [below](#automated-release-compression-profiles---compress). `lossless` rewrites PNGs smaller without changing a pixel. `balanced` adds a lossless `ffmpeg` audio remux in the desktop builds when `ffmpeg` is on the `PATH`. `lossy` also reduces PNGs outside `MapChip/` and `TileSet/` to 256 colors.

@@ -2,7 +2,7 @@
 //! that drive the in-game settings modal, and how the settings dress the page's touch gamepad.
 //! Everything here is plain data in and out, so it runs under `cargo test` like the rest.
 
-use wolf_host::pack_config::SettingsPolicy;
+use wolf_host::pack_config::{PadButtonLayout, SettingsPolicy};
 use wolf_host::{DpadStyle, PadLayout, PlayerSettings, SettingsNav};
 
 use crate::folder::SaveStore;
@@ -79,6 +79,9 @@ pub struct PadLook {
     pub layout: PadLayout,
     /// The directional control the D-pad takes the shape of, or none.
     pub style: DpadStyle,
+    /// The action buttons the pack names (`pad_buttons`); [`PadButtonLayout::Auto`] draws all four,
+    /// as the page always has (the browser has no controls scan to narrow them).
+    pub buttons: PadButtonLayout,
 }
 
 impl PadLook {
@@ -91,7 +94,14 @@ impl PadLook {
             left_handed: settings.left_handed,
             layout: settings.pad_layout,
             style: settings.dpad_style,
+            buttons: PadButtonLayout::Auto,
         }
+    }
+
+    /// This look with the action buttons of `buttons` ([`SettingsPolicy::controls`]).
+    #[must_use]
+    pub fn with_buttons(self, buttons: PadButtonLayout) -> Self {
+        Self { buttons, ..self }
     }
 
     /// Whether the D-pad and the buttons show: the off layout leaves every finger to the game.
@@ -115,6 +125,24 @@ impl PadLook {
             ("--pad-alpha", format!("{:.3}", self.alpha)),
             ("--pad-scale", format!("{:.3}", self.scale)),
         ]
+    }
+
+    /// The attribute `data-pad-buttons` of the root element: the manifest's spelling of the
+    /// layout, which the style sheet hides the buttons by.
+    pub fn buttons_name(&self) -> &'static str {
+        self.buttons.name()
+    }
+
+    /// Whether the pad draws the touch `button` (`confirm`, `cancel`, `sub`, `dash`; the
+    /// directions always show). Auto and the classic cluster draw all four; two buttons are
+    /// Confirm and Cancel, three add Sub, four add the fourth. The style sheet hides the same
+    /// ones by [`Self::buttons_name`].
+    pub fn shows_button(&self, button: &str) -> bool {
+        match button {
+            "sub" => self.buttons != PadButtonLayout::Two,
+            "dash" => !matches!(self.buttons, PadButtonLayout::Two | PadButtonLayout::Three),
+            _ => true,
+        }
     }
 
     /// The attribute `data-pad-layout` of the root element.
@@ -340,5 +368,79 @@ mod tests {
         let look = PadLook::from_settings(&settings);
         assert_eq!(look.alpha, 1.0);
         assert_eq!(look.scale, 1.0);
+    }
+
+    fn pack_look(manifest: &str) -> PadLook {
+        use wolf_host::pack_config::{PackConfig, TargetPlatform};
+        let policy = PackConfig::parse(manifest).resolve(TargetPlatform::Web);
+        PadLook::from_settings(&load_settings_with(None, &policy))
+            .with_buttons(policy.controls().pad_buttons())
+    }
+
+    #[test]
+    fn an_unpackaged_pad_draws_all_four_buttons() {
+        let look = PadLook::from_settings(&PlayerSettings::default());
+        assert_eq!(look.buttons_name(), "auto");
+        for button in ["confirm", "cancel", "sub", "dash", "up", "left"] {
+            assert!(look.shows_button(button), "{button}");
+        }
+    }
+
+    #[test]
+    fn a_packs_button_layout_narrows_the_pad() {
+        let shown = |layout: &str| {
+            let look = pack_look(&format!("[controls]\npad_buttons = \"{layout}\"\n"));
+            let names = ["confirm", "cancel", "sub", "dash"];
+            (
+                look.buttons_name(),
+                names.map(|button| look.shows_button(button)),
+            )
+        };
+        assert_eq!(shown("two"), ("two", [true, true, false, false]));
+        assert_eq!(shown("three"), ("three", [true, true, true, false]));
+        assert_eq!(shown("four"), ("four", [true; 4]));
+        assert_eq!(shown("classic"), ("classic", [true; 4]));
+        assert_eq!(shown("auto"), ("auto", [true; 4]));
+        // The directions never go.
+        assert!(pack_look("[controls]\npad_buttons = \"two\"\n").shows_button("up"));
+    }
+
+    #[test]
+    fn the_web_table_names_the_web_buttons() {
+        let look = pack_look(
+            "[controls]\npad_buttons = \"four\"\n[platform.web.controls]\npad_buttons = \"two\"\n",
+        );
+        assert_eq!(look.buttons_name(), "two");
+        let look = pack_look("[platform.android.controls]\npad_buttons = \"two\"\n");
+        assert_eq!(
+            look.buttons_name(),
+            "auto",
+            "the phone's table is not the page's"
+        );
+    }
+
+    #[test]
+    fn touch_only_and_mouse_direct_take_the_pad_off_the_page() {
+        for mode in ["touch_only", "mouse_direct"] {
+            let look = pack_look(&format!("[controls]\nmode = \"{mode}\"\n"));
+            assert_eq!(look.layout_name(), "off", "{mode}");
+            assert!(!look.shows_controls() && !look.shows_dpad(), "{mode}");
+        }
+        let hybrid = pack_look("[controls]\nmode = \"hybrid\"\n");
+        assert_eq!(hybrid.layout_name(), "classic");
+    }
+
+    #[test]
+    fn mouse_direct_turns_the_tap_heuristics_off_on_the_web() {
+        use wolf_host::pack_config::{PackConfig, TargetPlatform};
+        let policy =
+            PackConfig::parse("[controls]\nmode = \"mouse_direct\"\n").resolve(TargetPlatform::Web);
+        let settings = load_settings_with(None, &policy);
+        assert!(
+            !settings.tap_assist
+                && !settings.tap_to_walk
+                && !settings.tap_to_interact
+                && !settings.probe_taps
+        );
     }
 }

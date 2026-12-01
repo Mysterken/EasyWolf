@@ -150,3 +150,167 @@ fn a_pill_taken_away_lets_go_of_its_keys() {
     bar.set_policy(&preset(PackPreset::Kiosk, TargetPlatform::Android));
     assert_eq!(bar.revision(), revision);
 }
+
+const KEY_Q: QuickKey = QuickKey::Keyboard(0x10);
+const KEY_M: QuickKey = QuickKey::Keyboard(0x32);
+
+#[test]
+fn listed_keys_replace_ctrl_sub_and_the_games_own() {
+    let manifest = "[controls]\nquick_bar_keys = [\"Q\", \"P5\", \"M\"]\n";
+    let mut bar = QuickBar::with_policy(&policy(manifest, TargetPlatform::Android));
+    bar.set_game_keys(vec![QuickKey::Keyboard(0x1E), QuickKey::PadButton(4)]);
+    assert_eq!(
+        bar.listed_keys(),
+        Some(&[KEY_Q, QuickKey::PadButton(5), KEY_M][..])
+    );
+    assert_eq!(
+        bar.buttons(),
+        [
+            QuickButton::Settings,
+            QuickButton::FastForward,
+            QuickButton::Key(KEY_Q),
+            QuickButton::Key(QuickKey::PadButton(5)),
+            QuickButton::Key(KEY_M),
+        ]
+    );
+    // Ctrl and Sub come back when the list has them, where the list puts them.
+    let manifest = "[controls]\nquick_bar_keys = [\"M\", \"sub\", \"ctrl\"]\n";
+    let bar = QuickBar::with_policy(&policy(manifest, TargetPlatform::Android));
+    assert_eq!(
+        bar.buttons(),
+        [
+            QuickButton::Settings,
+            QuickButton::FastForward,
+            QuickButton::Key(KEY_M),
+            QuickButton::Key(QuickKey::Sub),
+            QuickButton::Key(QuickKey::Ctrl),
+        ]
+    );
+    // The strip is laid out with exactly those buttons.
+    let mut bar = QuickBar::with_policy(&policy(manifest, TargetPlatform::Android));
+    bar.set_expanded(true);
+    let layout = bar.layout(WINDOW.0, WINDOW.1, 1.0, false);
+    assert_eq!(layout.buttons.len(), 5);
+}
+
+#[test]
+fn an_empty_list_leaves_settings_and_fast_forward() {
+    let manifest = "[controls]\nquick_bar_keys = []\n";
+    let mut bar = QuickBar::with_policy(&policy(manifest, TargetPlatform::Android));
+    bar.set_game_keys(vec![KEY_Q]);
+    assert_eq!(bar.listed_keys(), Some(&[][..]));
+    assert_eq!(
+        bar.buttons(),
+        [QuickButton::Settings, QuickButton::FastForward]
+    );
+    let without = "[controls]\nquick_bar_keys = []\nquick_bar_fast_forward = false\n";
+    let bar = QuickBar::with_policy(&policy(without, TargetPlatform::Android));
+    assert_eq!(bar.buttons(), [QuickButton::Settings]);
+    // Still a pill, with its handle.
+    assert!(bar.is_enabled());
+    let none = "[controls]\nquick_bar_keys = []\nquick_bar_fast_forward = false\n\
+                [ui]\nsettings_menu = false\n";
+    let mut bar = QuickBar::with_policy(&policy(none, TargetPlatform::Android));
+    assert_eq!(bar.buttons(), []);
+    bar.set_expanded(true);
+    assert!(
+        bar.layout(WINDOW.0, WINDOW.1, 1.0, false)
+            .buttons
+            .is_empty()
+    );
+}
+
+#[test]
+fn fast_forward_follows_the_manifest_when_it_says() {
+    // Locked away by the rule: Developer Mode off and the speed locked.
+    let locked = "[locked]\nfast_forward_speed = 1\n";
+    let ff = |manifest: &str, platform| {
+        QuickBar::with_policy(&policy(manifest, platform))
+            .buttons()
+            .contains(&QuickButton::FastForward)
+    };
+    assert!(!ff(locked, TargetPlatform::Android));
+    let on = format!("{locked}[controls]\nquick_bar_fast_forward = true\n");
+    assert!(ff(&on, TargetPlatform::Android));
+    // Taken away where the rule gives it.
+    assert!(ff("", TargetPlatform::Android));
+    let off = "[controls]\nquick_bar_fast_forward = false\n";
+    assert!(!ff(off, TargetPlatform::Android));
+    // The platform's word beats the base's.
+    let split = "[controls]\nquick_bar_fast_forward = false\n\
+                 [platform.web.controls]\nquick_bar_fast_forward = true\n";
+    assert!(!ff(split, TargetPlatform::Android));
+    assert!(ff(split, TargetPlatform::Web));
+    // A pack that says nothing keeps the rule: the policy flag is the rule's, not the manifest's.
+    let bar = QuickBar::with_policy(&policy(off, TargetPlatform::Android));
+    assert!(!bar.policy().fast_forward && bar.policy().settings && bar.policy().enabled);
+}
+
+#[test]
+fn a_new_list_redraws_and_drops_the_keys_it_took_away() {
+    let mut bar = QuickBar::with_policy(&policy(
+        "[controls]\nquick_bar_keys = [\"Q\", \"M\"]\n",
+        TargetPlatform::Android,
+    ));
+    bar.set_expanded(true);
+    let layout = bar.layout(WINDOW.0, WINDOW.1, 1.0, false);
+    let &(_, q) = layout
+        .buttons
+        .iter()
+        .find(|&&(button, _)| button == QuickButton::Key(KEY_Q))
+        .unwrap();
+    assert!(bar.press(3, q.x + 2, q.y + 2, &layout).is_some());
+    assert!(bar.holds(KEY_Q));
+    assert!(bar.input().keys.is_held(0x10));
+
+    // The same list again changes nothing.
+    let revision = bar.revision();
+    bar.set_policy(&policy(
+        "[controls]\nquick_bar_keys = [\"Q\", \"M\"]\n",
+        TargetPlatform::Android,
+    ));
+    assert_eq!(bar.revision(), revision);
+
+    // A list without Q lets go of it, the finger stays on the pill.
+    bar.set_policy(&policy(
+        "[controls]\nquick_bar_keys = [\"M\"]\n",
+        TargetPlatform::Android,
+    ));
+    assert_ne!(bar.revision(), revision);
+    assert!(!bar.holds(KEY_Q));
+    assert_eq!(bar.input(), InputSnapshot::default());
+    assert!(bar.is_touched());
+    assert!(bar.release(3));
+
+    // No list: the scan's keys and Ctrl and Sub are back.
+    bar.set_game_keys(vec![KEY_Q]);
+    bar.set_policy(&policy("", TargetPlatform::Android));
+    assert_eq!(bar.listed_keys(), None);
+    assert_eq!(
+        bar.buttons(),
+        [
+            QuickButton::Settings,
+            QuickButton::FastForward,
+            QuickButton::Key(QuickKey::Ctrl),
+            QuickButton::Key(QuickKey::Sub),
+            QuickButton::Key(KEY_Q),
+        ]
+    );
+}
+
+#[test]
+fn a_listed_pad_button_is_held_for_the_game() {
+    let mut bar = QuickBar::with_policy(&policy(
+        "[controls]\nquick_bar_keys = [\"P7\"]\n",
+        TargetPlatform::Android,
+    ));
+    bar.set_expanded(true);
+    let layout = bar.layout(WINDOW.0, WINDOW.1, 1.0, false);
+    let &(_, at) = layout.buttons.last().unwrap();
+    assert!(bar.press(1, at.x + 2, at.y + 2, &layout).is_some());
+    assert_eq!(bar.input().pad_buttons, 1 << 6);
+    assert_eq!(
+        QuickButton::Key(QuickKey::PadButton(7)).label().as_ref(),
+        "P7"
+    );
+}

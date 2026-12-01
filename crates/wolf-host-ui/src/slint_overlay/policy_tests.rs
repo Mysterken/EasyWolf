@@ -226,3 +226,69 @@ fn a_new_policy_reshapes_the_open_modal() {
     assert!(!overlay.is_single_page());
     assert_eq!(tab_ids(&overlay), vec![0, 1, 2, 3, 4]);
 }
+
+#[test]
+fn the_key_rows_of_the_modal_take_the_action_labels() {
+    let named = policy(
+        "preset = \"full\"\n[controls.labels]\nconfirm = \"Interact\"\ncancel = \" Menu \"\n",
+        TargetPlatform::Desktop,
+    );
+    let mut overlay = overlay_with(named, SettingsTab::Controls);
+    {
+        let shown = overlay.ui.global::<Shown>();
+        assert_eq!(shown.get_key_confirm_label().as_str(), "Interact Key");
+        assert_eq!(shown.get_key_cancel_label().as_str(), "Menu Key");
+        // An action with no name keeps the row's own.
+        assert_eq!(shown.get_key_sub_label().as_str(), "Sub Key");
+    }
+    // A new policy renames the rows at once, and without labels they are as before.
+    overlay.set_policy(policy(
+        "preset = \"full\"\n[controls.labels]\nsub = \"Dash\"\n",
+        TargetPlatform::Desktop,
+    ));
+    {
+        let shown = overlay.ui.global::<Shown>();
+        assert_eq!(shown.get_key_confirm_label().as_str(), "Confirm Key");
+        assert_eq!(shown.get_key_cancel_label().as_str(), "Cancel Key");
+        assert_eq!(shown.get_key_sub_label().as_str(), "Dash Key");
+    }
+    overlay.set_policy(preset(PackPreset::Full, TargetPlatform::Desktop));
+    let shown = overlay.ui.global::<Shown>();
+    assert_eq!(shown.get_key_sub_label().as_str(), "Sub Key");
+}
+
+#[test]
+fn a_fresh_modal_and_the_unpackaged_game_have_the_plain_key_labels() {
+    let plain = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Controls);
+    let shown = plain.ui.global::<Shown>();
+    assert_eq!(
+        (
+            shown.get_key_confirm_label().as_str(),
+            shown.get_key_cancel_label().as_str(),
+            shown.get_key_sub_label().as_str(),
+        ),
+        ("Confirm Key", "Cancel Key", "Sub Key")
+    );
+}
+
+#[test]
+fn the_labels_leave_the_rows_and_tabs_alone() {
+    let rows = |manifest: &str| {
+        let overlay = overlay_with(
+            policy(manifest, TargetPlatform::Desktop),
+            SettingsTab::Controls,
+        );
+        let shown = overlay.ui.global::<Shown>();
+        (
+            shown.get_key_confirm(),
+            shown.get_key_cancel(),
+            shown.get_key_sub(),
+            overlay.is_single_page(),
+            tab_ids(&overlay),
+        )
+    };
+    assert_eq!(
+        rows("[controls.labels]\nconfirm = \"Interact\"\n"),
+        rows("")
+    );
+}

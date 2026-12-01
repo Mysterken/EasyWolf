@@ -2,15 +2,18 @@
 //! The distribution profile of the shelf's Export sheet: what its switches ([`ExportProfile`])
 //! come to in the builds' `easywolf.toml` ([`PackConfig`]), and back.
 //!
-//! The sheet edits the base `[ui]` switches, `[platform.desktop.window]` and the base
-//! `visible_settings` / `hidden_settings` lists; everything else of the manifest it started from
-//! (`[defaults]`, `[locked]`, the platform tables, the other `[ui]` switches) is kept as it was. A
+//! The sheet edits the base `[ui]` switches, `[platform.desktop.window]`, the base
+//! `visible_settings` / `hidden_settings` lists and the base `[controls]` `mode`, `wasd_movement`
+//! and `pad_buttons`; everything else of the manifest it started from (`[defaults]`, `[locked]`,
+//! the platform tables, the other `[ui]` switches, the rest of `[controls]`) is kept as it was. A
 //! switch left as the preset has it writes nothing, so an untouched profile of a preset is the
 //! manifest `--pack --preset <name>` makes.
 
 use std::path::{Path, PathBuf};
 
-use wolf_host::pack_config::{PACK_CONFIG_FILE, PackConfig, PackPreset, TargetPlatform};
+use wolf_host::pack_config::{
+    PACK_CONFIG_FILE, PackConfig, PackPreset, PadButtonLayout, TargetPlatform,
+};
 use wolf_host_ui::{ExportProfile, ShownSettings};
 
 use crate::options::PackCommand;
@@ -59,12 +62,16 @@ fn group_keys(shown: ShownSettings, on: bool) -> impl Iterator<Item = String> {
 }
 
 /// The groups a player of `config` sees on some platform, its Settings menu taken as on (the
-/// sheet hides the groups when the menu is off, but keeps them).
+/// sheet hides the groups when the menu is off, but keeps them), and its control mode off.
 fn shown_of(config: &PackConfig) -> ShownSettings {
     let mut with_menu = config.clone();
     with_menu.base.ui.settings_menu = Some(true);
+    // The control mode locks settings of its own; the groups are told apart from it.
+    with_menu.base.controls.mode = None;
     for platform in TargetPlatform::ALL {
-        with_menu.layer_mut(platform).ui.settings_menu = None;
+        let layer = with_menu.layer_mut(platform);
+        layer.ui.settings_menu = None;
+        layer.controls.mode = None;
     }
     let policies = TargetPlatform::ALL.map(|platform| with_menu.resolve(platform));
     let [volumes, controls, display, keys] = GROUPS.map(|group| {
@@ -104,6 +111,17 @@ fn switch(current: Option<bool>, preset: bool, wanted: bool) -> Option<bool> {
     }
 }
 
+/// What a `[controls]` value that says `current` becomes for the sheet to show `wanted`, when the
+/// manifest reads as `default` without it: kept when it already comes to `wanted` (an explicit
+/// `pad_buttons = "auto"` stays), else said only if `default` is not `wanted`.
+fn control<T: Copy + PartialEq>(current: Option<T>, default: T, wanted: T) -> Option<T> {
+    if current.unwrap_or(default) == wanted {
+        current
+    } else {
+        (wanted != default).then_some(wanted)
+    }
+}
+
 /// What the sheet shows for the manifest `config`.
 pub fn profile_of(config: &PackConfig) -> ExportProfile {
     let [settings_menu, quick_bar, dev_hud] = preset_switches(config.preset);
@@ -117,17 +135,23 @@ pub fn profile_of(config: &PackConfig) -> ExportProfile {
         window_scale: config.window.window_scale,
         resizable: config.window.resizable,
         shown: shown_of(config),
+        control_mode: config.base.controls.mode,
+        wasd_movement: config.base.controls.wasd_movement.unwrap_or(false),
+        pad_buttons: config.base.controls.pad_buttons.unwrap_or_default(),
     }
 }
 
 /// `profile` with `preset` picked: the switches and the groups that preset has; the desktop
-/// window, which no preset decides, stays.
+/// window and the controls, which no preset decides, stay.
 pub fn with_preset(profile: ExportProfile, preset: PackPreset) -> ExportProfile {
     let pure = profile_of(&PackConfig::from_preset(preset));
     ExportProfile {
         fullscreen: profile.fullscreen,
         window_scale: profile.window_scale,
         resizable: profile.resizable,
+        control_mode: profile.control_mode,
+        wasd_movement: profile.wasd_movement,
+        pad_buttons: profile.pad_buttons,
         ..pure
     }
 }
@@ -144,6 +168,14 @@ pub fn config_of(base: &PackConfig, profile: &ExportProfile) -> PackConfig {
     config.window.fullscreen = profile.fullscreen;
     config.window.window_scale = profile.window_scale;
     config.window.resizable = profile.resizable;
+    let controls = &mut config.base.controls;
+    controls.mode = profile.control_mode;
+    controls.wasd_movement = control(controls.wasd_movement, false, profile.wasd_movement);
+    controls.pad_buttons = control(
+        controls.pad_buttons,
+        PadButtonLayout::Auto,
+        profile.pad_buttons,
+    );
     let untouched = profile.preset == base.preset && profile.shown == shown_of(base);
     if !untouched {
         write_lists(&mut config, base, profile);

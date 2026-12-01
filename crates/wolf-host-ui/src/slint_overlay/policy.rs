@@ -140,6 +140,9 @@ impl SlintOverlay {
         for setting in SHOWN_ROWS {
             show_row(&shown, setting, pages::shows(&self.policy, setting));
         }
+        shown.set_key_confirm_label(Setting::KeyConfirm.label_in(&self.policy).as_ref().into());
+        shown.set_key_cancel_label(Setting::KeyCancel.label_in(&self.policy).as_ref().into());
+        shown.set_key_sub_label(Setting::KeySub.label_in(&self.policy).as_ref().into());
         let visible = |key: &str| self.policy.is_setting_visible(key);
         shown.set_portrait_position(visible("portrait_position"));
         shown.set_theme_mode(visible("theme_mode"));

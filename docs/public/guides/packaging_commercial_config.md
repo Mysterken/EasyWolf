@@ -1,0 +1,245 @@
+# Commercial Distribution & Engine Configuration (`easywolf.toml`)
+
+When shipping a WOLF RPG game commercially on Steam, itch.io, Google Play, or the web, you can customize how EasyWolf presents and runs your game **without compiling a custom engine**. Everything is controlled by an optional `easywolf.toml` manifest placed in your game folder (or generated from the Export sheet's **Distribution Profile** section).
+
+<details open class="page-toc">
+  <summary>📑 Table of Contents</summary>
+  <ul>
+    <li><a href="#quick-start-gui-or-cli">Quick Start: GUI or CLI</a></li>
+    <li><a href="#built-in-presets">Built-in Presets</a></li>
+    <li><a href="#ui-visibility--auto-collapsing-settings">UI Visibility & Auto-Collapsing Settings</a></li>
+    <li><a href="#defaults-and-locked-settings">Defaults & Locked Settings</a></li>
+    <li><a href="#desktop-startup-window-options">Desktop Startup Window Options</a></li>
+    <li><a href="#controls-keybindings--on-screen-buttons">Controls, Keybindings & On-Screen Buttons</a></li>
+    <li><a href="#per-platform-overrides">Per-Platform Overrides</a></li>
+    <li><a href="#complete-examples">Complete Examples</a></li>
+  </ul>
+</details>
+
+---
+
+## Quick Start: GUI or CLI
+
+### Option A: Console Shelf (GUI)
+1. Open your game's action menu and choose **Export / Package...** (or drop your game folder onto EasyWolf and choose **Package for Platforms...**).
+2. Expand the **Distribution Profile** section to pick a preset (`Full`, `Commercial`, `Minimal`, `Kiosk`), toggle the Settings Menu / Quick Bar / Developer HUD, configure Desktop startup window behavior, and choose your Control Mode / WASD / On-Screen Buttons.
+3. Click **Save `easywolf.toml`** to write the manifest into your game folder so you can version-control it and reuse it across future exports.
+
+### Option B: `easywolf.toml` + CLI (`wolf-desktop --pack`)
+Create an `easywolf.toml` file beside `Data/` (or `Game.exe`):
+
+```toml
+schema = 1
+preset = "commercial"
+```
+
+When you run `wolf-desktop --pack`, EasyWolf automatically discovers `<game>/easywolf.toml` and bundles it into every target (`easywolf.toml` on Windows/Linux, `Contents/Resources/easywolf.toml` on macOS, `assets/easywolf.toml` in Android APKs, and `easywolf.toml` inside Web `game.zip`).
+
+You can also override the manifest or preset on the command line:
+
+```bash
+# Apply a preset without creating easywolf.toml first
+wolf-desktop --pack path/to/MyGame --targets all --preset commercial
+
+# Use an explicit manifest file
+wolf-desktop --pack path/to/MyGame --targets windows,android --config ./release.toml
+```
+
+---
+
+## Built-in Presets
+
+| Preset | Settings Menu | Quick Bar | Dev HUD (`F3`) | Locked Off by Default | Best For |
+| :--- | :---: | :---: | :---: | :--- | :--- |
+| **`full`** *(unpackaged default)* | On | On | On | *(none)* | Personal play, testing, launcher shelf |
+| **`commercial`** *(manifest default)* | On | Desktop: Off<br>Mobile/Web: On | Off | `developer_options`, `no_clip`, `show_collision`, `show_event_ids`, `hud_mode = "off"`, `auto_check_updates = false` | Steam, itch.io, Google Play releases |
+| **`minimal`** | On *(single flat sheet)* | Desktop: Off<br>Mobile/Web: On | Off | Same as `commercial` | Simple games needing only Volume + Scaling/Pad |
+| **`kiosk`** | Off | Off | Off | Same as `commercial`, plus `quick_bar = false` | Games with full in-game menus, demos, expos |
+
+Every preset can be fine-tuned with `[ui]`, `[defaults]`, `[locked]`, `[controls]`, and `[platform.<target>.*]` overrides.
+
+---
+
+## UI Visibility & Auto-Collapsing Settings
+
+Under `[ui]`, you can control which host overlays and rows players see:
+
+```toml
+[ui]
+settings_menu = true           # false disables Settings everywhere (and Android Back opening it)
+quick_bar = true               # false hides the edge pill completely
+dev_hud = false                # false locks hud_mode = "off" and disables F3 / Diagnostic Panel
+show_return_to_library = false # false hides "Return to Library"
+show_update_check = false      # false hides "Check for Updates" & auto-update toggle
+show_soundfont_picker = false  # false hides SoundFont file browser
+
+# Opt-in allowlist: ONLY these unlocked settings appear in the player's Settings menu.
+visible_settings = [
+  "pad_layout",
+  "master_volume",
+  "bgm_volume",
+  "se_volume",
+]
+
+# Alternatively, omit visible_settings to use the preset's list and subtract specific rows:
+# hidden_settings = ["extend_map", "ui_scale"]
+```
+
+> [!TIP]
+> **Auto-Collapsing Single-Page Sheet:** Whenever `visible_settings` (or preset filtering) leaves **1 tab or fewer**—or **6 or fewer total settings**—EasyWolf automatically hides the tab bar and renders a clean, single-page **Settings** sheet.
+
+---
+
+## Defaults & Locked Settings
+
+EasyWolf keeps your build manifest (`easywolf.toml`, read-only) separate from the player's saved preferences (`settings.ini`, stored per game in `<config_dir>/easywolf/games/<slug>/settings.ini` on Desktop, internal storage on Android, and `localStorage` on Web).
+
+At runtime, settings resolve in four layers:
+`Engine Defaults` → `Pack [defaults]` → `Player settings.ini` → `Pack [locked]`
+
+- **`[defaults]`**: Sets the initial value for new players (and what **Reset to Defaults** restores). Players can still change these in Settings.
+- **`[locked]`**: Forces a value at runtime, ignores `settings.ini`, and **automatically hides** that setting from the Settings UI.
+
+### Supported Setting Keys
+| Category | Keys |
+| :--- | :--- |
+| **Controls** | `pad_layout` (`classic`, `off`), `dpad_style` (`cross_4way`, `octagon_8way`, `joystick`, `dynamic_joystick`), `pad_opacity` (`0.10..=1.00`), `pad_scale` (`0.60..=1.50`), `left_handed`, `haptics`, `pad_confirm_cancel_swap`, `key_confirm`, `key_cancel`, `key_sub` |
+| **Touch** | `tap_assist`, `tap_to_walk`, `tap_to_interact`, `long_press_ms` (`200..=2000`), `two_finger_cancel`, `tap_dash_mode` (`off`, `double_tap`, `auto_far`), `quick_bar`, `probe_taps`, `swipe_step_mm` (`4.0..=16.0`), `margin_taps` |
+| **Display & HUD** | `scale_mode` (`aspect_fit`, `integer_scale`, `stretch`), `filter_mode` (`nearest`, `sharp_bilinear`, `linear`, `crt`, `lcd`), `hud_mode` (`off`, `minimal`, `standard`, `detailed`), `hud_corner` (`top_left`, `top_right`, `bottom_left`, `bottom_right`), `extend_map`, `ui_scale` (`small`, `medium`, `large`), `theme_mode` (`dark`, `light`, `system`), `portrait_position` (`top`, `center`), `vsync_mode` (`auto`, `mailbox`, `adaptive`, `off`) |
+| **Audio** | `master_volume` (`0..=100`), `bgm_volume` (`0..=100`), `se_volume` (`0..=100`), `soundfont` (`builtin`, `file:<name>.sf2`) |
+| **Developer & System** | `developer_options`, `no_clip`, `fast_forward_speed` (`2..=10`), `show_collision`, `show_event_ids`, `auto_check_updates` |
+
+---
+
+## Desktop Startup Window Options
+
+Configure how your game window opens on Windows, Linux, and macOS:
+
+```toml
+[platform.desktop.window]
+fullscreen = false             # true launches directly into borderless fullscreen
+window_scale = 2               # 1 | 2 | 3 | 4 | "auto" (overrides Game.ini / default scale)
+resizable = true               # false creates a fixed-size window
+allow_fullscreen_toggle = true # false disables Alt+Enter and F4 scale cycling
+```
+
+---
+
+## Controls, Keybindings & On-Screen Buttons
+
+Use `[controls]` (and `[platform.<target>.controls]`) to tailor how your game plays on keyboards and touch screens:
+
+```toml
+[controls]
+# Intended touch/pointer paradigm: "hybrid" | "gamepad" | "touch_only" | "mouse_direct"
+mode = "hybrid"
+
+# Allow W/A/S/D to drive movement alongside Arrow keys & Numpad 2/4/6/8
+wasd_movement = true
+
+# Override auto-detected on-screen action buttons (Android & Web):
+# "auto" | "two" (Z/X) | "three" (Z/X/C) | "four" (Z/X/C/Y) | "classic" (Z/X/C/Shift)
+pad_buttons = "three"
+
+# Explicit Quick Bar key strip (replaces auto-scanned keys; [] hides extra keys):
+# Values: "ctrl", "sub", "P1".."P15", or key names ("Q", "M", "Tab", "LShift", "1"..)
+quick_bar_keys = ["ctrl", "sub", "M"]
+quick_bar_fast_forward = false
+
+[controls.labels]
+# Rename core actions in the Settings keybind list (max 16 chars):
+confirm = "Interact"
+cancel = "Menu"
+sub = "Dash"
+dash = "Run"
+
+[controls.keys]
+# Map physical keys on Desktop & Web to core actions or other DirectInput keys:
+# Targets: "confirm", "cancel", "sub", "up", "down", "left", "right", or a key name
+E = "confirm"
+Q = "cancel"
+LShift = "sub"
+Tab = "M"
+```
+
+### Control Mode Behavior
+- **`hybrid`**: Virtual pad enabled alongside tap-to-walk, tap-to-interact, and tap-assist.
+- **`gamepad`**: Virtual pad enabled; tap-to-walk and tap-to-interact default off.
+- **`touch_only`**: Locks virtual pad off (`pad_layout = "off"`) and enables tap-to-walk, tap-to-interact, and tap-assist.
+- **`mouse_direct`**: Locks virtual pad off and disables all tap-assist/tap-walk/probe heuristics so touches behave as direct mouse clicks/drags (ideal for visual novels and mouse-driven games using `SysVar 73`).
+
+---
+
+## Per-Platform Overrides
+
+Every table (`ui`, `defaults`, `locked`, `controls`, `controls.labels`, `controls.keys`) can be specialized under `[platform.desktop.*]`, `[platform.android.*]`, or `[platform.web.*]`:
+
+```toml
+[platform.desktop.locked]
+pad_layout = "off"
+quick_bar = false
+
+[platform.android.ui]
+visible_settings = ["pad_layout", "dpad_style", "pad_opacity", "master_volume", "bgm_volume", "se_volume"]
+
+[platform.android.controls]
+mode = "hybrid"
+pad_buttons = "three"
+```
+
+---
+
+## Complete Examples
+
+### 1. Commercial Desktop + Mobile RPG (Simple Settings Sheet)
+```toml
+schema = 1
+preset = "commercial"
+
+[ui]
+visible_settings = ["master_volume", "bgm_volume", "se_volume", "scale_mode", "filter_mode"]
+
+[defaults]
+filter_mode = "nearest"
+
+[controls]
+wasd_movement = true
+
+[controls.labels]
+confirm = "Interact"
+cancel = "Menu"
+
+[platform.desktop.window]
+window_scale = 2
+
+[platform.android.ui]
+visible_settings = ["pad_layout", "dpad_style", "pad_opacity", "master_volume", "bgm_volume", "se_volume"]
+
+[platform.android.controls]
+pad_buttons = "three"
+quick_bar_keys = ["sub", "M"]
+```
+
+### 2. Visual Novel / Point-and-Click (`MouseDirect`)
+```toml
+schema = 1
+preset = "minimal"
+
+[controls]
+mode = "mouse_direct"
+quick_bar_keys = ["ctrl"]
+quick_bar_fast_forward = true
+
+[platform.desktop.window]
+fullscreen = true
+```
+
+### 3. Expo / Game Jam Kiosk Build
+```toml
+schema = 1
+preset = "kiosk"
+
+[platform.desktop.window]
+fullscreen = true
+allow_fullscreen_toggle = false
+```

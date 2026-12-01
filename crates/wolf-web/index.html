@@ -537,6 +537,16 @@
       gap: 10%;
     }
 
+    /* The pack's pad_buttons (easywolf.toml) narrows the cluster; the grid keeps its places, so
+       Confirm and Cancel stay where they are. The same rule as Rust's
+       PadLook::shows_button: two = Confirm and Cancel, three adds Sub, four and classic add Dash. */
+    :root[data-pad-buttons="two"] .buttons button[data-button="sub"],
+    :root[data-pad-buttons="two"] .buttons button[data-button="dash"],
+    :root[data-pad-buttons="three"] .buttons button[data-button="dash"] {
+      visibility: hidden;
+      pointer-events: none;
+    }
+
     .buttons button {
       margin: 0;
       padding: 0;
@@ -1126,7 +1136,7 @@
       // keys, and the page forgets the directions it was holding.
       new MutationObserver(release).observe(root, {
         attributes: true,
-        attributeFilter: ["data-dpad-style", "data-pad-layout"],
+        attributeFilter: ["data-dpad-style", "data-pad-layout", "data-pad-buttons"],
       });
       // The game lets go of every key when the page loses focus.
       addEventListener("blur", release);

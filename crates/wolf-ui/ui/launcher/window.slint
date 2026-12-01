@@ -128,6 +128,9 @@ export component LauncherWindow inherits Window {
     in-out property <bool> export-show-controls: true;
     in-out property <bool> export-show-display: true;
     in-out property <bool> export-show-keys: true;
+    in-out property <int> export-control-mode: 0;
+    in-out property <bool> export-wasd: false;
+    in-out property <int> export-pad-buttons: 0;
     in property <string> export-profile-status: "";
     in property <bool> export-profile-failed: false;
     // The offer after a game was dropped onto the window: play it or package it.
@@ -1093,6 +1096,9 @@ export component LauncherWindow inherits Window {
         export-show-controls <=> root.export-show-controls;
         export-show-display <=> root.export-show-display;
         export-show-keys <=> root.export-show-keys;
+        export-control-mode <=> root.export-control-mode;
+        export-wasd <=> root.export-wasd;
+        export-pad-buttons <=> root.export-pad-buttons;
         export-profile-status: root.export-profile-status;
         export-profile-failed: root.export-profile-failed;
         export-preset-picked(a0) => { root.export-preset-picked(a0); }

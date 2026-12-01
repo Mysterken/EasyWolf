@@ -5,7 +5,8 @@
 use std::collections::BTreeSet;
 
 use super::{
-    DesktopWindowConfig, PackConfig, PackPreset, SettingValues, TargetPlatform, UiOverrides,
+    ControlMode, ControlsPolicy, DesktopWindowConfig, PackConfig, PackPreset, SettingValues,
+    TargetPlatform, UiOverrides,
 };
 use crate::settings::{HudMode, PlayerSettings};
 
@@ -160,6 +161,24 @@ fn preset_locks(preset: PackPreset, flags: UiFlags, defaults: &SettingValues) ->
     locks
 }
 
+/// Puts what `mode` starts and forces into `defaults` and `locks`. A lock is lifted for a setting
+/// the manifest gave a default of its own, as a preset's is.
+fn mode_defaults(
+    mode: ControlMode,
+    defaults: &mut SettingValues,
+    explicit: &SettingValues,
+    locks: &mut SettingValues,
+) {
+    for &(key, value) in mode.setting_defaults() {
+        defaults.set(key, value);
+    }
+    for &(key, value) in mode.setting_locks() {
+        if explicit.get(key).is_none() {
+            locks.set(key, value);
+        }
+    }
+}
+
 /// A manifest resolved for one platform ([`PackConfig::resolve`]).
 ///
 /// The settings come in four layers: the engine's defaults, the manifest's, what the player
@@ -173,6 +192,7 @@ pub struct SettingsPolicy {
     defaults: SettingValues,
     locked: SettingValues,
     window: DesktopWindowConfig,
+    controls: ControlsPolicy,
 }
 
 impl SettingsPolicy {
@@ -187,9 +207,18 @@ impl SettingsPolicy {
         flags.overlay(&config.base.ui);
         flags.overlay(&layer.ui);
 
-        let mut defaults = config.base.defaults.clone();
-        defaults.overlay(&layer.defaults);
+        let controls = ControlsPolicy::resolve(&config.base.controls, &layer.controls);
+        // The control mode comes first: what the manifest says itself is laid over it.
+        let mut explicit = config.base.defaults.clone();
+        explicit.overlay(&layer.defaults);
+        let mut defaults = SettingValues::default();
+        let mut mode_locks = SettingValues::default();
+        if let Some(mode) = controls.mode() {
+            mode_defaults(mode, &mut defaults, &explicit, &mut mode_locks);
+        }
+        defaults.overlay(&explicit);
         let mut locked = preset_locks(config.preset, flags, &defaults);
+        locked.overlay(&mode_locks);
         locked.overlay(&config.base.locked);
         locked.overlay(&layer.locked);
 
@@ -214,6 +243,7 @@ impl SettingsPolicy {
             defaults,
             locked,
             window,
+            controls,
         }
     }
 
@@ -256,6 +286,12 @@ impl SettingsPolicy {
     /// Whether Settings offers the `SoundFont` picker.
     pub fn show_soundfont_picker(&self) -> bool {
         self.flags.show_soundfont_picker
+    }
+
+    /// The controls the manifest sets: the paradigm, WASD, the on-screen buttons, the Quick Bar's
+    /// keys, the action labels and the keyboard remaps.
+    pub fn controls(&self) -> &ControlsPolicy {
+        &self.controls
     }
 
     /// How the desktop window starts; the defaults on the other platforms.

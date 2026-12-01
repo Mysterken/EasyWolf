@@ -21,7 +21,12 @@ impl SettingsOverlay {
         draw_card(canvas, &layout);
         draw_header(canvas, &layout);
         draw_tabs(canvas, &layout, self.pages.tab_bar(), tab);
-        draw_rows(canvas, &layout, (&rows, selected_row), settings);
+        draw_rows(
+            canvas,
+            &layout,
+            (&rows, selected_row),
+            (settings, &self.policy),
+        );
         draw_footer(canvas, &layout, self.reset_label());
     }
 }
@@ -112,7 +117,7 @@ fn draw_rows(
     canvas: &mut OverlayCanvas<'_>,
     layout: &Layout,
     (rows, selected_row): (&[Setting], usize),
-    settings: &PlayerSettings,
+    (settings, policy): (&PlayerSettings, &SettingsPolicy),
 ) {
     let scale = layout.scale;
     let m = |n: u32| scale.saturating_mul(n);
@@ -131,7 +136,7 @@ fn draw_rows(
         }
         let text_y = centered_y(layout.label(row), scale);
         canvas.draw_text(
-            setting.label(),
+            &setting.label_in(policy),
             row.x.saturating_add_unsigned(m(4)),
             text_y,
             scale,

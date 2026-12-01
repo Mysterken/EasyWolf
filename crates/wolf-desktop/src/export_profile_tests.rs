@@ -1,7 +1,7 @@
 // crates/wolf-desktop/src/export_profile_tests.rs
 use super::*;
 use pretty_assertions::assert_eq;
-use wolf_host::pack_config::WindowScale;
+use wolf_host::pack_config::{ControlMode, WindowScale};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -30,6 +30,11 @@ fn profiles() -> Vec<ExportProfile> {
         (true, WindowScale::fixed(2), false),
         (false, WindowScale::fixed(4), true),
     ];
+    // The controls cycle beside the rest, so every value is met with every preset.
+    let modes = [None]
+        .into_iter()
+        .chain(ControlMode::ALL.map(Some))
+        .collect::<Vec<_>>();
     let mut out = Vec::new();
     for preset in PackPreset::ALL {
         for switches in 0..8u8 {
@@ -44,12 +49,23 @@ fn profiles() -> Vec<ExportProfile> {
                     window_scale,
                     resizable,
                     shown,
+                    control_mode: modes[(at + usize::from(switches)) % modes.len()],
+                    wasd_movement: (at + usize::from(switches)) % 3 == 0,
+                    pad_buttons: PadButtonLayout::ALL
+                        [(at + usize::from(switches)) % PadButtonLayout::ALL.len()],
                 });
             }
         }
     }
     out
 }
+
+/// A manifest with every part of `[controls]`, the base's and a platform's.
+const CONTROLS_MANIFEST: &str = "preset = \"commercial\"\n[controls]\nmode = \"hybrid\"\n\
+     wasd_movement = true\npad_buttons = \"three\"\nquick_bar_keys = [\"ctrl\", \"Q\"]\n\
+     quick_bar_fast_forward = false\n[controls.labels]\nconfirm = \"Interact\"\n\
+     [controls.keys]\nE = \"confirm\"\nTab = \"M\"\n[platform.android.controls]\n\
+     mode = \"touch_only\"\npad_buttons = \"two\"\n";
 
 /// Manifests a creator may have written, the sheet's bases.
 fn bases() -> Vec<PackConfig> {
@@ -63,6 +79,8 @@ fn bases() -> Vec<PackConfig> {
          [platform.android.defaults]\npad_layout = \"classic\"\n",
         "preset = \"full\"\n[ui]\nhidden_settings = [\"extend_map\", \"key_sub\"]\n",
         "preset = \"minimal\"\n[locked]\nno_clip = false\n",
+        CONTROLS_MANIFEST,
+        "[controls]\nwasd_movement = false\npad_buttons = \"auto\"\n",
     ]
     .iter()
     .map(|text| PackConfig::parse(text))
@@ -310,5 +328,144 @@ fn the_config_flag_is_the_sheets_base_and_a_missing_one_is_a_failure() {
     let (sheet, status, failed) = ProfileSheet::open(None, None, &missing);
     assert!(failed && status.contains("absent.toml"), "{status}");
     assert_eq!(sheet.manifest(&sheet.profile()), None);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_controls_of_a_manifest_show_in_the_sheet() {
+    let profile = profile_of(&PackConfig::parse(CONTROLS_MANIFEST));
+    assert_eq!(profile.control_mode, Some(ControlMode::Hybrid));
+    assert!(profile.wasd_movement);
+    assert_eq!(profile.pad_buttons, PadButtonLayout::Three);
+    // A manifest that says nothing is Auto, off, Auto.
+    let plain = profile_of(&PackConfig::default());
+    assert_eq!(
+        (plain.control_mode, plain.wasd_movement, plain.pad_buttons),
+        (None, false, PadButtonLayout::Auto)
+    );
+}
+
+#[test]
+fn the_sheet_writes_the_controls_it_was_given_and_nothing_for_auto() {
+    let profile = ExportProfile {
+        control_mode: Some(ControlMode::MouseDirect),
+        wasd_movement: true,
+        pad_buttons: PadButtonLayout::Four,
+        ..ExportProfile::default()
+    };
+    let config = config_of(&PackConfig::default(), &profile);
+    assert_eq!(
+        config.to_toml(),
+        "schema = 1\npreset = \"full\"\n\n[controls]\nmode = \"mouse_direct\"\nwasd_movement = true\n\
+         pad_buttons = \"four\"\n"
+    );
+    // The builds read them on their platforms.
+    let android = config.resolve(TargetPlatform::Android);
+    assert_eq!(android.controls().mode(), Some(ControlMode::MouseDirect));
+    assert_eq!(android.controls().pad_buttons(), PadButtonLayout::Four);
+    assert!(
+        config
+            .resolve(TargetPlatform::Desktop)
+            .controls()
+            .wasd_movement()
+    );
+    assert!(
+        config
+            .resolve(TargetPlatform::Web)
+            .controls()
+            .wasd_movement()
+    );
+    // The default profile adds no `[controls]` at all.
+    assert_eq!(
+        config_of(&PackConfig::default(), &ExportProfile::default()),
+        PackConfig::default()
+    );
+}
+
+#[test]
+fn switching_the_controls_back_to_auto_removes_them_and_keeps_the_rest() {
+    let base = PackConfig::parse(CONTROLS_MANIFEST);
+    let profile = ExportProfile {
+        control_mode: None,
+        wasd_movement: false,
+        pad_buttons: PadButtonLayout::Auto,
+        ..profile_of(&base)
+    };
+    let config = config_of(&base, &profile);
+    let controls = &config.base.controls;
+    assert_eq!(controls.mode, None);
+    assert_eq!(controls.wasd_movement, None);
+    assert_eq!(controls.pad_buttons, None);
+    // What the sheet has no switch for stays, in the base and in the platform's table.
+    assert_eq!(controls.labels, base.base.controls.labels);
+    assert_eq!(controls.keys, base.base.controls.keys);
+    assert_eq!(controls.quick_bar_keys, base.base.controls.quick_bar_keys);
+    assert_eq!(
+        controls.quick_bar_fast_forward,
+        base.base.controls.quick_bar_fast_forward
+    );
+    assert_eq!(
+        config.layer(TargetPlatform::Android).controls,
+        base.layer(TargetPlatform::Android).controls
+    );
+}
+
+#[test]
+fn an_explicit_off_or_auto_stays_as_written() {
+    let base = PackConfig::parse("[controls]\nwasd_movement = false\npad_buttons = \"auto\"\n");
+    let config = config_of(&base, &profile_of(&base));
+    assert_eq!(config.base.controls.wasd_movement, Some(false));
+    assert_eq!(
+        config.base.controls.pad_buttons,
+        Some(PadButtonLayout::Auto)
+    );
+}
+
+#[test]
+fn picking_a_preset_keeps_the_controls() {
+    let profile = ExportProfile {
+        control_mode: Some(ControlMode::Gamepad),
+        wasd_movement: true,
+        pad_buttons: PadButtonLayout::Classic,
+        ..ExportProfile::default()
+    };
+    for preset in PackPreset::ALL {
+        let picked = with_preset(profile, preset);
+        assert_eq!(
+            picked.control_mode,
+            Some(ControlMode::Gamepad),
+            "{preset:?}"
+        );
+        assert!(picked.wasd_movement, "{preset:?}");
+        assert_eq!(picked.pad_buttons, PadButtonLayout::Classic, "{preset:?}");
+    }
+}
+
+#[test]
+fn saving_the_controls_and_reopening_reads_them_back() {
+    let dir = scratch("controls");
+    let (mut sheet, _, _) = ProfileSheet::open(None, Some(dir.clone()), &PackCommand::default());
+    let profile = ExportProfile {
+        preset: PackPreset::Commercial,
+        dev_hud: false,
+        control_mode: Some(ControlMode::TouchOnly),
+        wasd_movement: true,
+        pad_buttons: PadButtonLayout::Two,
+        ..ExportProfile::default()
+    };
+    let path = sheet.save(&profile).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("mode = \"touch_only\""), "{text}");
+    assert!(text.contains("wasd_movement = true"), "{text}");
+    assert!(text.contains("pad_buttons = \"two\""), "{text}");
+    let (reopened, _, _) =
+        ProfileSheet::open(Some(&text), Some(dir.clone()), &PackCommand::default());
+    assert_eq!(reopened.profile(), profile);
+    // The builds get the same manifest the file holds.
+    assert_eq!(reopened.manifest(&profile), Some(PackConfig::parse(&text)));
+    // Saved again untouched, the file does not change.
+    let mut again = reopened;
+    again.save(&profile).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     let _ = std::fs::remove_dir_all(dir);
 }

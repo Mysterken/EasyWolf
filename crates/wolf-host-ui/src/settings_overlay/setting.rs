@@ -1,6 +1,8 @@
 //! The settings the overlay edits: their kinds, slider specs and choice cycles, and how
 //! each one reads, adjusts, resets and labels itself.
 
+use std::borrow::Cow;
+
 use super::*;
 
 /// How a row is edited.
@@ -310,6 +312,23 @@ impl Setting {
             Self::UiSize => "UI Size",
             Self::FastForwardLatch => "Fast-Forward Active",
             Self::DiagnosticPanel => DIAGNOSTIC_PANEL_LABEL,
+        }
+    }
+
+    /// The row's label under `policy`: the three key rows take the names the creator gave the
+    /// actions (`"Interact Key"` for `confirm = "Interact"`); every other row, and a key row of an
+    /// action with no name, keeps [`Self::label`].
+    pub(crate) fn label_in(self, policy: &SettingsPolicy) -> Cow<'static, str> {
+        let labels = policy.controls().labels();
+        let named = match self {
+            Self::KeyConfirm => labels.confirm.as_deref(),
+            Self::KeyCancel => labels.cancel.as_deref(),
+            Self::KeySub => labels.sub.as_deref(),
+            _ => None,
+        };
+        match named {
+            Some(name) => Cow::Owned(format!("{name} Key")),
+            None => Cow::Borrowed(self.label()),
         }
     }
 
