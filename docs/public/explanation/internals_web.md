@@ -57,7 +57,7 @@ Browser audio is orchestrated through the Web Audio API (`crates/wolf-web/src/au
 
 - **Synchronous Waveform Decoding (Symphonia):** Ogg Vorbis, MP3, and WAV audio streams are decoded in pure Rust using `symphonia` into cached `AudioBuffer` nodes upon first read.
 - **Software MIDI Synthesis (`rustysynth`):** MIDI BGM tracks are synthesized in software using a General MIDI SoundFont (`soundfont.sf2`). The SoundFont is fetched dynamically by the hosting page and injected via `WebRunner::set_soundfont`. Rather than invoking unstable Web MIDI APIs, `WebAudio::pump` renders audio samples ahead of the audio context clock each frame (`MIDI_LOOKAHEAD = 0.3s`, `MIDI_BLOCK_FRAMES = 2048`) and schedules blocks seamlessly back-to-back.
-- **Text-to-Speech Integration:** Japanese and English speech commands route directly to the browser's native Web Speech API (`crates/wolf-web/src/speech.rs`, `SpeechSynthesisUtterance`).
+- **Text-to-Speech Integration:** Japanese and English speech commands route directly to the browser's native Web Speech API (`crates/wolf-web/src/speech.rs`, `SpeechSynthesisUtterance`). The volume, rate and voice-name mappings are shared with the other platforms ([Synthetic Voice](semantics_audio.md#synthetic-voice)).
 - **Autoplay Handling:** Browsers start the `AudioContext` suspended until the player clicks or taps the canvas (`WebAudio::resume`). Sound effects triggered while suspended are safely discarded to prevent ear-splitting audio bursts upon initial resume.
 
 ---

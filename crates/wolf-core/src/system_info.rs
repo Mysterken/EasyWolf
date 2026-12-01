@@ -52,6 +52,8 @@ pub const SYSTEM_TILE_SIZE: u32 = 118;
 pub const SYSTEM_TILE_SIZE_MODE: u32 = 84;
 /// 100..=102: the master volumes of BGM, BGS and SE, which start at 100.
 pub const SYSTEM_MASTER_VOLUMES: std::ops::RangeInclusive<u32> = 100..=102;
+/// 102: the master volume of sound effects and the synthetic voice.
+pub const SYSTEM_SE_MASTER_VOLUME: u32 = 102;
 /// What the master volumes start at.
 const MASTER_VOLUME: i32 = 100;
 /// 52..=54: the keyboard Confirm / Cancel / Sub bindings, `100 + DIK_*` (a

@@ -19,6 +19,7 @@ fn run(text: &str, common: &CommonEvents, map_events: &[(u32, String)]) -> Optio
         map: &MapInfo::default(),
         this_event: None,
         pictures: &Pictures::default(),
+        se_master_volume: 100,
     };
     run_special_command(text, &sources)
 }
@@ -120,6 +121,7 @@ fn database_field_kinds() {
         map: &MapInfo::default(),
         this_event: None,
         pictures: &Pictures::default(),
+        se_master_volume: 100,
     };
     let ask = |text: &str| run_special_command(text, &sources).unwrap_or_default();
     assert_eq!(ask("<<GET_ISNUMBER_UDB/TYPE=1/ITEM=0>>"), "0");
@@ -201,6 +203,7 @@ fn speech_needs_a_host_and_answers_1_when_spoken() {
         map: &MapInfo::default(),
         this_event: None,
         pictures: &Pictures::default(),
+        se_master_volume: 100,
     };
     assert_eq!(run_special_command(text, &sources).as_deref(), Some("1"));
     assert_eq!(
@@ -220,6 +223,37 @@ fn speech_needs_a_host_and_answers_1_when_spoken() {
         Some(silent)
     );
     assert_eq!(host.spoken.borrow().len(), 1);
+}
+
+#[test]
+fn the_se_master_scales_speech_unless_abs() {
+    let common = CommonEvents::default();
+    let databases = Databases::default();
+    let host = Rc::new(MemoryHost::default());
+    let services = StringServices::new(host.clone());
+    let volume_at = |text: &str, se_master_volume: i32| {
+        let sources = SpecialSources {
+            common_events: &common,
+            map_events: &[],
+            databases: &databases,
+            host: &services,
+            map: &MapInfo::default(),
+            this_event: None,
+            pictures: &Pictures::default(),
+            se_master_volume,
+        };
+        assert_eq!(run_special_command(text, &sources).as_deref(), Some("1"));
+        host.spoken.borrow().last().unwrap().3
+    };
+    let scaled = "<<MS_VOICE_PLAY/VOL=80>>Hi";
+    assert_eq!(volume_at(scaled, 100), Some(80));
+    assert_eq!(volume_at(scaled, 50), Some(40));
+    assert_eq!(volume_at(scaled, -1), Some(0));
+    assert_eq!(volume_at(scaled, 150), Some(120));
+    assert_eq!(volume_at("<<MS_VOICE_PLAY>>Hi", 25), Some(25));
+    // `/ABS`: as written, a missing volume staying missing.
+    assert_eq!(volume_at("<<MS_VOICE_PLAY/VOL=80/ABS>>Hi", 0), Some(80));
+    assert_eq!(volume_at("<<MS_VOICE_PLAY/ABS>>Hi", 0), None);
 }
 
 #[test]
@@ -314,6 +348,7 @@ impl Fixture {
             map: &self.map,
             this_event: None,
             pictures: &self.pictures,
+            se_master_volume: 100,
         };
         run_special_command(text, &sources).expect("answered")
     }

@@ -116,6 +116,7 @@ pub mod settings;
 #[cfg(feature = "archive-7z")]
 pub mod sevenz_source;
 pub mod sideload;
+pub mod speech;
 pub mod streaming;
 #[cfg(any(test, feature = "test-support"))]
 pub mod stub_container;
@@ -137,7 +138,7 @@ pub mod zip_source;
 pub mod zip_writer;
 
 pub use assets::{AssetLoader, LoadedGame, MapAssets, game_title, game_titles, has_game_dat};
-pub use audio_volume::{VolumeHandle, Volumes};
+pub use audio_volume::{SpeechGain, VolumeHandle, Volumes, scaled_speech};
 #[cfg(not(target_arch = "wasm32"))]
 pub use clock::InstantClock;
 pub use containers::{
@@ -189,6 +190,7 @@ pub use settings::{
     DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition,
     ScaleMode, Settings, SettingsNav, SoundFontChoice, TapDashMode, ThemeMode, UiSize, VsyncMode,
 };
+pub use speech::{NullSpeech, SpeechEngine};
 pub use text_entry::{Composition, EntryKey, TextEntry};
 pub use timestep::{FixedTimestep, MAX_CATCH_UP_TICKS};
 pub use warm_files::{WARM_BYTES_MAX, WARM_FILE_MAX, WarmFiles};

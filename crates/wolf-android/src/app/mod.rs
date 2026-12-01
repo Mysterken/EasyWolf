@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,7 +23,7 @@ use winit::window::{Theme, Window, WindowAttributes, WindowId};
 use wolf_core::NullAudio;
 use wolf_host::{
     AssetLoader, EngineHost, EntryKey, FixedTimestep, GameFiles, HudMode, MappedPoint,
-    MemoryPressureLevel, PlayerSettings, PointerInput, SettingsNav,
+    MemoryPressureLevel, PlayerSettings, PointerInput, SettingsNav, SpeechEngine,
 };
 use wolf_host_ui::{InputHintMode, SettingsContext, SettingsPresentation, SettingsSession};
 
@@ -47,6 +48,7 @@ use crate::saves_jobs::{
     ExportDetails, SavesExportJob, SavesImportJob, SavesPlanJob, export_file_name, saves_pick_name,
 };
 use crate::soundfonts::{SoundFontError, SoundFontJob, is_soundfont_name};
+use crate::speech::SharedSpeech;
 use wolf_host::calendar::Civil;
 use wolf_host::import::ImportError;
 use wolf_host::library::{AudioHandle, NoAudioHandle};
@@ -220,6 +222,9 @@ pub struct MobileApp {
     /// Buzzes the vibrator once ([`crate::haptics`]); run when ticks of the touch selection
     /// were made.
     haptics: Option<Box<dyn Fn()>>,
+    /// The synthetic voice of command 122's `<<MS_VOICE_PLAY` ([`crate::speech`]), installed in
+    /// the host of every game.
+    speech: Option<Rc<dyn SpeechEngine>>,
     /// The player's settings as the game applies them, and the in-game modal that edits them: the gear opens it, the game stands still while it is open.
     session: SettingsSession,
     /// The game whose overrides `session` edits while its context is [`SettingsContext::Game`]:
@@ -348,6 +353,7 @@ impl MobileApp {
             exit_requested: false,
             system_ui: None,
             haptics: None,
+            speech: None,
             session,
             game_scope: None,
             modal_fingers: HashSet::new(),
@@ -393,6 +399,13 @@ impl MobileApp {
     /// ([`EngineHost::take_haptics`]) while the player's haptics setting is on.
     pub fn set_haptics(&mut self, buzz: impl Fn() + 'static) {
         self.haptics = Some(Box::new(buzz));
+    }
+
+    /// Sets the voice every game speaks with, behind the volume settings. It is
+    /// silenced when the app goes to the background and when a game ends.
+    pub fn set_speech_engine(&mut self, speech: Rc<dyn SpeechEngine>) {
+        self.speech = Some(speech);
+        self.install_speech();
     }
 
     fn buzz_for_haptics(&mut self) {

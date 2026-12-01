@@ -138,6 +138,11 @@ name = "android.permission.POST_NOTIFICATIONS"
 [[package.metadata.android.uses_permission]]
 name = "android.permission.WAKE_LOCK"
 
+# Android 11 and later show an app only the packages it asks about: without this, `TextToSpeech`
+# finds no engine (command 122's `<<MS_VOICE_PLAY`, `src/speech.rs`).
+[[package.metadata.android.queries.intent]]
+actions = ["android.intent.action.TTS_SERVICE"]
+
 [package.metadata.android.sdk]
 min_sdk_version = 26
 target_sdk_version = 34

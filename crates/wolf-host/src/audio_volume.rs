@@ -14,9 +14,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
+use wolf_core::{AudioEngine, BgmTrack, SoundEffect, SpeechRequest};
 
 use crate::settings::PlayerSettings;
+use crate::speech::SpeechEngine;
 
 /// Music is started at no less than this factor, so a track that starts muted can still be
 /// raised later: the level then carries `scale / FLOOR` instead of a division by zero.
@@ -164,6 +165,63 @@ pub fn scaled(
 
 struct ScaledAudio {
     shared: Rc<Shared>,
+}
+
+/// The player's master volume for the synthetic voice, shared with the owner
+/// of the settings. It stands apart from [`VolumeHandle`], which keeps the
+/// audio engine alive and is made anew with each one.
+///
+/// The SE volume is not part of it: it is system variable 102, by which
+/// command 122 has already scaled a request that has no `/ABS`.
+#[derive(Debug, Clone)]
+pub struct SpeechGain(Rc<Cell<f32>>);
+
+impl SpeechGain {
+    /// The gain of `volumes`.
+    pub fn new(volumes: Volumes) -> Self {
+        Self(Rc::new(Cell::new(volumes.master)))
+    }
+
+    /// Follows the sliders; the next utterance has the new gain.
+    pub fn set(&self, volumes: Volumes) {
+        self.0.set(volumes.master);
+    }
+
+    /// `request` at the player's volume; one with `/ABS` is left as it is.
+    fn apply<'a>(&self, request: &SpeechRequest<'a>) -> SpeechRequest<'a> {
+        if request.absolute {
+            return *request;
+        }
+        let volume = f64::from(request.volume.unwrap_or(100)) * f64::from(self.0.get());
+        // A float cast saturates at the ends of `i32`.
+        #[allow(clippy::cast_possible_truncation)]
+        let volume = volume.round() as i32;
+        SpeechRequest {
+            volume: Some(volume),
+            ..*request
+        }
+    }
+}
+
+/// `inner` with the player's volumes in front of it, as `gain` has them.
+pub fn scaled_speech(inner: Box<dyn SpeechEngine>, gain: SpeechGain) -> Box<dyn SpeechEngine> {
+    Box::new(ScaledSpeech { inner, gain })
+}
+
+#[derive(Debug)]
+struct ScaledSpeech {
+    inner: Box<dyn SpeechEngine>,
+    gain: SpeechGain,
+}
+
+impl SpeechEngine for ScaledSpeech {
+    fn speak(&self, request: &SpeechRequest<'_>) -> bool {
+        self.inner.speak(&self.gain.apply(request))
+    }
+
+    fn cancel(&self) {
+        self.inner.cancel();
+    }
 }
 
 /// `track` with its volume multiplied by `baked`.

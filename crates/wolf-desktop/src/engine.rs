@@ -6,9 +6,10 @@ use std::rc::Rc;
 
 use wolf_core::StepUnit;
 use wolf_host::library::font_files_in;
-use wolf_host::{DiskGameFolder, EngineHost, LoadedGame};
+use wolf_host::{DiskGameFolder, EngineHost, LoadedGame, SpeechEngine};
 
 use crate::asset_loader::game_folder;
+use crate::speech::DesktopSpeech;
 
 /// The environment variable that asks for the persistent error ledger: `1`
 /// writes it, `0` does not even in a dev build.
@@ -46,6 +47,14 @@ pub fn desktop_host(loaded: LoadedGame, data_dir: Option<&Path>) -> EngineHost {
         )));
     }
     host
+}
+
+/// The desktop's synthetic voice for command 122's `<<MS_VOICE_PLAY`, to
+/// install with [`EngineHost::set_speech_engine`] in a game that is played
+/// (a window), not in one that is only run: it starts a thread, which opens
+/// the system's speech at once.
+pub fn system_speech() -> Box<dyn SpeechEngine> {
+    Box::new(DesktopSpeech::system())
 }
 
 /// The environment variable that turns the game's own step unit off (a

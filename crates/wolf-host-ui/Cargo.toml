@@ -20,6 +20,9 @@ slint = { version = "1.19", default-features = false, features = ["std", "compat
 # PNG fixtures of the launcher and overlay tests.
 png = "0.18.1"
 pretty_assertions = "1.4"
+# `test_support::command`, and the command's string, for a settings test that runs an event.
+wolf-core = { path = "../wolf-core", features = ["test-support"] }
+wolf-parsers = { path = "../wolf-parsers" }
 # `test_font`, the fixed font of the HUD and settings session tests.
 wolf-render = { path = "../wolf-render", features = ["test-support"] }
 

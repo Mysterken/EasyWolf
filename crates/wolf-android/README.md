@@ -40,6 +40,7 @@
 | [`aaudio_raw.rs`](src/aaudio_raw.rs), [`audio.rs`](src/audio.rs), [`midi.rs`](src/midi.rs) | Low-latency AAudio streaming at the device's native rate (MIDI synthesized at it too), device changes, SoundFont loading |
 | [`adpf.rs`](src/adpf.rs) | `APerformanceHint` session (ADPF, Android 13+) reporting each game frame's work to the scheduler |
 | [`input/`](src/input/), [`haptics.rs`](src/haptics.rs), [`hardware_keys.rs`](src/hardware_keys.rs) | Multi-touch gestures, virtual controls, gamepads, vibration feedback |
+| [`speech.rs`](src/speech.rs), [`jni_speech.rs`](src/jni_speech.rs) | The synthetic voice of `<<MS_VOICE_PLAY`: the activity's `TextToSpeech` through JNI (the manifest `<queries>` names the TTS service, without which Android 11+ finds no engine) |
 | [`files.rs`](src/files.rs), [`jni_picker.rs`](src/jni_picker.rs), [`all_files.rs`](src/all_files.rs) | Asset mounting, JNI SAF picker bridge, and shared-storage access |
 | [`preferences.rs`](src/preferences.rs) | Persistent Android user settings and audio presets |
 

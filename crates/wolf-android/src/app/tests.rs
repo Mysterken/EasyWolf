@@ -6728,3 +6728,34 @@ fn the_pill_hides_for_the_input_box_and_lets_go_when_the_focus_goes() {
     assert_eq!(app.follow_text_entry(true), Some(false));
     assert!(app.session.quick_bar_shown(), "and gives them back");
 }
+
+#[derive(Debug, Default)]
+struct RecordedSpeech(std::cell::RefCell<Vec<String>>);
+
+impl wolf_host::SpeechEngine for RecordedSpeech {
+    fn speak(&self, request: &wolf_core::SpeechRequest<'_>) -> bool {
+        self.0.borrow_mut().push(request.text.to_owned());
+        true
+    }
+
+    fn cancel(&self) {
+        self.0.borrow_mut().push("cancel".to_owned());
+    }
+}
+
+#[test]
+fn the_game_speaks_with_the_apps_voice_until_the_app_is_left() {
+    let mut app = app();
+    let voice = Rc::new(RecordedSpeech::default());
+    app.set_speech_engine(Rc::clone(&voice) as Rc<dyn wolf_host::SpeechEngine>);
+    let request = wolf_core::SpeechRequest {
+        text: "hello",
+        voice: None,
+        speed: None,
+        volume: None,
+        absolute: false,
+    };
+    assert!(app.host.events.world.strings.speak(&request));
+    app.suspend();
+    assert_eq!(*voice.0.borrow(), ["hello", "cancel"]);
+}
