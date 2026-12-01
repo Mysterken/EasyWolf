@@ -163,7 +163,9 @@ impl Runner {
         // A finger resting on the canvas turns into a right click.
         self.keys.advance_pointer(self.clock.elapsed(ticks));
         self.keys.set_touch_conversion(self.host.touch_conversion());
-        let mut input = self.keys.snapshot();
+        let mut input = self
+            .keys
+            .snapshot_with_rules(self.session.policy().controls());
         self.session.add_quick_bar_input(&mut input);
         self.host.input = input;
         let began = now_ms();
@@ -266,7 +268,8 @@ impl Runner {
     /// Sets the page's gamepad to the size, opacity, side and layout of the settings: custom
     /// properties and attributes of the root element, which the style sheet reads.
     pub(super) fn dress_pad(&mut self) {
-        let look = PadLook::from_settings(self.session.settings());
+        let look = PadLook::from_settings(self.session.settings())
+            .with_buttons(self.session.policy().controls().pad_buttons());
         if self.pad_look.as_ref() == Some(&look) {
             return;
         }
@@ -278,6 +281,7 @@ impl Runner {
             }
             let _ = root.set_attribute("data-pad-layout", look.layout_name());
             let _ = root.set_attribute("data-dpad-style", look.style_name());
+            let _ = root.set_attribute("data-pad-buttons", look.buttons_name());
             if look.left_handed {
                 let _ = root.set_attribute("data-left-handed", "");
             } else {
@@ -288,6 +292,7 @@ impl Runner {
         let hid = self.pad_look.as_ref().is_some_and(|before| {
             before.shows_controls() != look.shows_controls()
                 || before.shows_dpad() != look.shows_dpad()
+                || before.buttons != look.buttons
         });
         if hid {
             self.keys.release_all();

@@ -3,7 +3,7 @@
 //! is the host's to say (the desktop shelf maps them to and from a `PackConfig`).
 
 use super::*;
-use wolf_host::pack_config::WindowScale;
+use wolf_host::pack_config::{ControlMode, PadButtonLayout, WindowScale};
 
 /// Which groups of settings the player of a packaged game sees in Settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +54,13 @@ pub struct ExportProfile {
     pub resizable: bool,
     /// The groups of settings the player sees.
     pub shown: ShownSettings,
+    /// "Control Mode": how the game is meant to be played on a touch screen or with a pointer;
+    /// `None` is "Auto", which leaves it to the game.
+    pub control_mode: Option<ControlMode>,
+    /// "WASD Movement": W, A, S and D walk on a keyboard (desktop and web).
+    pub wasd_movement: bool,
+    /// "On-Screen Buttons" of the touch pad (Android and web).
+    pub pad_buttons: PadButtonLayout,
 }
 
 impl Default for ExportProfile {
@@ -68,6 +75,9 @@ impl Default for ExportProfile {
             window_scale: WindowScale::Auto,
             resizable: true,
             shown: ShownSettings::ALL,
+            control_mode: None,
+            wasd_movement: false,
+            pad_buttons: PadButtonLayout::Auto,
         }
     }
 }
@@ -81,6 +91,30 @@ fn preset_index(preset: PackPreset) -> i32 {
 /// The window scale choice's place: 0 is "Auto", else the factor.
 fn scale_index(scale: WindowScale) -> i32 {
     scale.factor().map_or(0, |factor| index(factor as usize))
+}
+
+/// The control mode choice's place: 0 is "Auto", then the modes in their order.
+fn control_mode_index(mode: Option<ControlMode>) -> i32 {
+    let at = mode.and_then(|mode| ControlMode::ALL.iter().position(|m| *m == mode));
+    at.map_or(0, |at| index(at + 1))
+}
+
+fn control_mode_of(at: i32) -> Option<ControlMode> {
+    place(at)?
+        .checked_sub(1)
+        .and_then(|at| ControlMode::ALL.get(at).copied())
+}
+
+/// The on-screen buttons choice's place: the layouts in their order, "Auto" first.
+fn pad_buttons_index(layout: PadButtonLayout) -> i32 {
+    let at = PadButtonLayout::ALL.iter().position(|l| *l == layout);
+    index(at.unwrap_or(0))
+}
+
+fn pad_buttons_of(at: i32) -> PadButtonLayout {
+    place(at)
+        .and_then(|at| PadButtonLayout::ALL.get(at).copied())
+        .unwrap_or_default()
 }
 
 fn scale_of(at: i32) -> WindowScale {
@@ -105,6 +139,9 @@ impl SlintLauncher {
         ui.set_export_show_controls(profile.shown.controls);
         ui.set_export_show_display(profile.shown.display);
         ui.set_export_show_keys(profile.shown.keys);
+        ui.set_export_control_mode(control_mode_index(profile.control_mode));
+        ui.set_export_wasd(profile.wasd_movement);
+        ui.set_export_pad_buttons(pad_buttons_index(profile.pad_buttons));
         self.fresh = true;
     }
 
@@ -128,6 +165,9 @@ impl SlintLauncher {
                 display: ui.get_export_show_display(),
                 keys: ui.get_export_show_keys(),
             },
+            control_mode: control_mode_of(ui.get_export_control_mode()),
+            wasd_movement: ui.get_export_wasd(),
+            pad_buttons: pad_buttons_of(ui.get_export_pad_buttons()),
         }
     }
 

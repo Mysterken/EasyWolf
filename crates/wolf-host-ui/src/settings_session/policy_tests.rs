@@ -3,6 +3,7 @@
 
 use super::*;
 use pretty_assertions::assert_eq;
+use wolf_core::{InputSnapshot, QuickKey};
 use wolf_host::pack_config::{PackConfig, PackPreset};
 use wolf_host::settings::HudMode;
 
@@ -297,4 +298,79 @@ fn a_policy_without_settings_closes_the_open_modal() {
     session.set_policy(preset(PackPreset::Kiosk, TargetPlatform::Android));
     assert!(!session.is_open());
     assert!(!session.quick_bar_shown());
+}
+
+#[test]
+fn the_manifests_quick_bar_keys_and_fast_forward_reach_the_pill() {
+    let key = |dik| QuickKey::Keyboard(dik);
+    let mut session = session_with(policy("", TargetPlatform::Android));
+    session.set_quick_keys(vec![key(0x1E)]);
+    assert_eq!(
+        session.quick_bar().buttons(),
+        [
+            QuickButton::Settings,
+            QuickButton::FastForward,
+            QuickButton::Key(QuickKey::Ctrl),
+            QuickButton::Key(QuickKey::Sub),
+            QuickButton::Key(key(0x1E)),
+        ]
+    );
+    session.set_policy(policy(
+        "[controls]\nquick_bar_keys = [\"M\", \"P6\"]\nquick_bar_fast_forward = false\n",
+        TargetPlatform::Android,
+    ));
+    let listed = [
+        QuickButton::Settings,
+        QuickButton::Key(key(0x32)),
+        QuickButton::Key(QuickKey::PadButton(6)),
+    ];
+    assert_eq!(session.quick_bar().buttons(), listed);
+    // A later scan result does not bring its own keys back.
+    session.set_quick_keys(vec![key(0x2C)]);
+    assert_eq!(session.quick_bar().buttons(), listed);
+    // The listed key is pressed and held for the game.
+    let handle = session.quick_bar_layout(WINDOW.0, WINDOW.1).handle;
+    let (x, y) = center(handle);
+    assert!(session.quick_bar_press(1, x, y, WINDOW.0, WINDOW.1));
+    assert!(session.quick_bar().is_expanded());
+    let layout = session.quick_bar_layout(WINDOW.0, WINDOW.1);
+    let &(_, m_button) = layout
+        .buttons
+        .iter()
+        .find(|&&(button, _)| button == QuickButton::Key(key(0x32)))
+        .unwrap();
+    let (x, y) = center(m_button);
+    assert!(session.quick_bar_press(2, x, y, WINDOW.0, WINDOW.1));
+    assert!(session.quick_bar_input().keys.is_held(0x32));
+    assert!(session.quick_bar_release(2));
+    assert_eq!(session.quick_bar_input(), InputSnapshot::default());
+    // The same policy back as a manifest with no list: Ctrl, Sub and the scan's keys return.
+    session.set_policy(policy("", TargetPlatform::Android));
+    assert!(
+        session
+            .quick_bar()
+            .buttons()
+            .contains(&QuickButton::Key(QuickKey::Ctrl))
+    );
+}
+
+#[test]
+fn the_manifests_action_labels_name_the_key_rows_of_both_modals() {
+    let mut session = session_with(policy(
+        "preset = \"full\"\n[controls.labels]\nconfirm = \"Interact\"\n",
+        TargetPlatform::Desktop,
+    ));
+    assert_eq!(
+        crate::settings_overlay::Setting::KeyConfirm
+            .label_in(session.policy())
+            .as_ref(),
+        "Interact Key"
+    );
+    session.set_policy(preset(PackPreset::Full, TargetPlatform::Desktop));
+    assert_eq!(
+        crate::settings_overlay::Setting::KeyConfirm
+            .label_in(session.policy())
+            .as_ref(),
+        "Confirm Key"
+    );
 }

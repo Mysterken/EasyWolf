@@ -29,6 +29,7 @@
 //! pixel positions.
 
 use wolf_core::{Direction, InputSnapshot};
+use wolf_host::pack_config::PadButtonLayout;
 use wolf_host::{DpadStyle, PadLayout, PlayerSettings};
 
 /// Fraction of the D-pad radius, from its center, where no direction is read.
@@ -224,6 +225,18 @@ impl PadMode {
             Self::Three
         } else {
             Self::Two
+        }
+    }
+
+    /// The pad a pack's `pad_buttons` names; `None` for [`PadButtonLayout::Auto`], which leaves
+    /// the choice to the controls scan ([`Self::of`]).
+    pub fn from_layout(layout: PadButtonLayout) -> Option<Self> {
+        match layout {
+            PadButtonLayout::Auto => None,
+            PadButtonLayout::Two => Some(Self::Two),
+            PadButtonLayout::Three => Some(Self::Three),
+            PadButtonLayout::Four => Some(Self::Four),
+            PadButtonLayout::Classic => Some(Self::Classic),
         }
     }
 

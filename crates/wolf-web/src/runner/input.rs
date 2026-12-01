@@ -425,7 +425,9 @@ impl Runner {
             used
         } else {
             let code = event.code();
-            self.hud_input(&code, pressed, event.repeat()) || self.keys.handle(&code, pressed)
+            self.hud_input(&code, pressed, event.repeat())
+                || self.keys.handle(&code, pressed)
+                || KeyMap::is_remapped(self.session.policy().controls(), &code)
         };
         // The hidden `<input>` has the focus while typing; the key must not
         // reach it as well, or `input` would type it a second time.

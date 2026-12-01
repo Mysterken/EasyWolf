@@ -57,6 +57,35 @@ fn the_pad_follows_what_the_game_reads() {
 }
 
 #[test]
+fn a_packs_button_layout_names_the_pad_and_auto_names_none() {
+    assert_eq!(PadMode::from_layout(PadButtonLayout::Auto), None);
+    assert_eq!(
+        PadMode::from_layout(PadButtonLayout::Two),
+        Some(PadMode::Two)
+    );
+    assert_eq!(
+        PadMode::from_layout(PadButtonLayout::Three),
+        Some(PadMode::Three)
+    );
+    assert_eq!(
+        PadMode::from_layout(PadButtonLayout::Four),
+        Some(PadMode::Four)
+    );
+    assert_eq!(
+        PadMode::from_layout(PadButtonLayout::Classic),
+        Some(PadMode::Classic)
+    );
+    // Every layout but Auto has a pad.
+    for layout in PadButtonLayout::ALL {
+        assert_eq!(
+            PadMode::from_layout(layout).is_some(),
+            layout != PadButtonLayout::Auto,
+            "{layout:?}"
+        );
+    }
+}
+
+#[test]
 fn a_pad_shows_only_the_buttons_of_its_mode() {
     let shown = |mode: PadMode| {
         let layout = HudLayout::new(W, H).with_mode(mode);

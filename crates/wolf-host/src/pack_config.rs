@@ -17,6 +17,7 @@
 //! that makes no sense. A manifest that names no preset is `commercial`; a game with no manifest
 //! is `full` ([`PackConfig::default`]), which changes nothing.
 
+mod controls;
 mod policy;
 mod toml;
 mod values;
@@ -25,6 +26,10 @@ use std::fmt;
 
 use wolf_core::KeyRequirements;
 
+pub use controls::{
+    ActionLabels, ControlMode, ControlsConfig, ControlsPolicy, KeyTarget, MAX_LABEL_CHARS,
+    MAX_QUICK_BAR_KEYS, PadButtonLayout, parse_dik_name,
+};
 pub use policy::SettingsPolicy;
 pub use values::{SettingValues, setting_keys};
 
@@ -261,7 +266,7 @@ impl UiOverrides {
     }
 }
 
-/// The `ui`, `defaults` and `locked` tables of the manifest's base or of one platform.
+/// The `ui`, `defaults`, `locked` and `controls` tables of the manifest's base or of one platform.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConfigLayer {
     /// `[ui]`.
@@ -270,6 +275,8 @@ pub struct ConfigLayer {
     pub defaults: SettingValues,
     /// `[locked]`: what is forced.
     pub locked: SettingValues,
+    /// `[controls]`, `[controls.labels]` and `[controls.keys]`.
+    pub controls: ControlsConfig,
 }
 
 impl ConfigLayer {
@@ -278,6 +285,7 @@ impl ConfigLayer {
             "ui" => return self.ui.apply(key, value),
             "defaults" => &mut self.defaults,
             "locked" => &mut self.locked,
+            "controls" => return self.controls.apply(None, key, value),
             _ => return,
         };
         if let Some(text) = value.scalar() {
@@ -307,6 +315,14 @@ fn push_layer(out: &mut String, prefix: &str, layer: &ConfigLayer) {
         layer.defaults.toml_lines(),
     );
     push_table(out, &format!("{prefix}locked"), layer.locked.toml_lines());
+    let controls = &layer.controls;
+    push_table(out, &format!("{prefix}controls"), controls.toml_lines());
+    push_table(
+        out,
+        &format!("{prefix}controls.labels"),
+        controls.label_lines(),
+    );
+    push_table(out, &format!("{prefix}controls.keys"), controls.key_lines());
 }
 
 /// Something in a manifest that will not do what it seems to, found when packing
@@ -367,7 +383,7 @@ impl fmt::Display for PackWarning {
 pub struct PackConfig {
     /// `preset`.
     pub preset: PackPreset,
-    /// `[ui]`, `[defaults]` and `[locked]`.
+    /// `[ui]`, `[defaults]`, `[locked]` and `[controls]`.
     pub base: ConfigLayer,
     /// `[platform.desktop.*]`, over the base on Windows, Linux and macOS.
     pub desktop: ConfigLayer,
@@ -409,11 +425,17 @@ impl PackConfig {
                     self.window.apply(key, text);
                 }
             }
+            ["platform", platform, "controls", sub, key] => {
+                if let Some(platform) = TargetPlatform::from_name(platform) {
+                    (self.layer_mut(platform).controls).apply(Some(sub), key, value);
+                }
+            }
             ["platform", platform, table, key] => {
                 if let Some(platform) = TargetPlatform::from_name(platform) {
                     self.layer_mut(platform).apply(table, key, value);
                 }
             }
+            ["controls", sub, key] => self.base.controls.apply(Some(sub), key, value),
             [table, key] => self.base.apply(table, key, value),
             _ => {}
         }
@@ -505,8 +527,13 @@ impl PackConfig {
 }
 
 /// Whether a touch player of `policy` has neither a pad nor tap-to-walk, in a game that is not
-/// played with the mouse alone.
+/// played with the mouse alone. A creator who chose the touch-only or the mouse paradigm
+/// ([`ControlMode`]) has meant it.
 fn is_touch_softlock(policy: &SettingsPolicy, reads: KeyRequirements) -> bool {
+    let chosen = matches!(
+        policy.controls().mode(),
+        Some(ControlMode::TouchOnly | ControlMode::MouseDirect)
+    );
     let buttons = reads.confirm
         || reads.cancel
         || reads.sub
@@ -514,10 +541,13 @@ fn is_touch_softlock(policy: &SettingsPolicy, reads: KeyRequirements) -> bool {
         || reads.extended_buttons
         || reads.keyboard;
     let mouse_only = reads.mouse && !buttons;
-    policy.locked_value("pad_layout") == Some("off")
+    !chosen
+        && policy.locked_value("pad_layout") == Some("off")
         && !policy.resolve_settings(None).tap_to_walk
         && !mouse_only
 }
 
+#[cfg(test)]
+mod controls_tests;
 #[cfg(test)]
 mod tests;

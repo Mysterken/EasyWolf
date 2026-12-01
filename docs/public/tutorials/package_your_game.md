@@ -161,7 +161,7 @@ Use the name of the file you downloaded in place of `wolf-desktop` (for example 
 | `--config PATH` | Use this `easywolf.toml` distribution manifest (if omitted, `easywolf.toml` in the game folder is auto-discovered). You can also edit and save `easywolf.toml` directly from the Export sheet's **Distribution Profile** section. |
 | `--preset full\|commercial\|minimal\|kiosk` | Choose a built-in distribution preset (`commercial` hides dev tools and update checks; `minimal` collapses Settings into a single sheet; `kiosk` disables Settings, Quick Bar, and Dev HUD). |
 
-Every option, with its environment variable, is in the [CLI reference](../reference/cli_tools.md). The `--compress` profiles are explained in [Packaging & Compression](../guides/packaging_and_compression.md#automated-release-compression-profiles---compress).
+Every option, with its environment variable, is in the [CLI reference](../reference/cli_tools.md). To customize presets, visible settings, keybindings, and on-screen buttons for a commercial release, see the [Commercial Configuration (`easywolf.toml`)](../guides/packaging_commercial_config.md) guide. The `--compress` profiles are explained in [Packaging & Compression](../guides/packaging_and_compression.md#automated-release-compression-profiles---compress).
 
 ---
 

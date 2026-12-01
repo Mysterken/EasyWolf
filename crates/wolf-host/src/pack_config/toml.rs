@@ -327,6 +327,15 @@ fn statement(
     Some(())
 }
 
+/// `text` as a key: bare when it can be, else quoted.
+pub(super) fn quote_key(text: &str) -> String {
+    let bare = !text.is_empty()
+        && text
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-');
+    if bare { text.to_owned() } else { quote(text) }
+}
+
 /// `text` as a basic string, quotes included.
 pub(super) fn quote(text: &str) -> String {
     use std::fmt::Write as _;

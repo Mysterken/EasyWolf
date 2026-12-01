@@ -1066,7 +1066,9 @@ impl DesktopApp {
         let keys = InputSnapshot {
             mouse: self.pointer.mouse(),
             // Taps made and released since the last tick still count for this one.
-            ..self.input_map.sample_and_clear()
+            ..self
+                .input_map
+                .sample_with_rules(self.session.policy().controls())
         };
         // A key is held while the keyboard, a gamepad or the Quick Actions pill holds it.
         let mut input = wolf_host::gamepad::either(keys, self.pads.held());

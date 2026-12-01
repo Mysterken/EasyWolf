@@ -1076,6 +1076,7 @@ fn the_distribution_profile_holds_what_the_host_puts_in_it() {
             window_scale: wolf_host::pack_config::WindowScale::fixed(4),
             resizable: false,
             shown: ShownSettings::NONE,
+            ..ExportProfile::default()
         },
         ExportProfile {
             preset: PackPreset::Minimal,
@@ -1091,6 +1092,12 @@ fn the_distribution_profile_holds_what_the_host_puts_in_it() {
         ExportProfile {
             preset: PackPreset::Commercial,
             dev_hud: false,
+            ..ExportProfile::default()
+        },
+        ExportProfile {
+            control_mode: Some(wolf_host::pack_config::ControlMode::Gamepad),
+            wasd_movement: true,
+            pad_buttons: wolf_host::pack_config::PadButtonLayout::Classic,
             ..ExportProfile::default()
         },
     ];

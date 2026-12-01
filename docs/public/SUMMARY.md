@@ -14,6 +14,7 @@
 # How-To Guides
 
 - [Game Packaging & Asset Compression](guides/packaging_and_compression.md)
+  - [Commercial Configuration (`easywolf.toml`)](guides/packaging_commercial_config.md)
   - [Standalone Binaries](guides/packaging_desktop.md)
   - [Asset Packaging & Archive Formats](guides/packaging_assets.md)
   - [Web PWA & Android Packages](guides/packaging_mobile_web.md)

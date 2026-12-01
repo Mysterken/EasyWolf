@@ -151,6 +151,11 @@ export global Shown {
     in property <bool> key-cancel: true;
     in property <bool> key-sub: true;
     in property <bool> gamepad-confirm: true;
+    // What the three key rows are called; the host sets them from the pack's action labels
+    // ("Interact Key" for confirm = "Interact").
+    in property <string> key-confirm-label: "Confirm Key";
+    in property <string> key-cancel-label: "Cancel Key";
+    in property <string> key-sub-label: "Sub Key";
     // Touch
     in property <bool> tap-assist: true;
     in property <bool> tap-to-walk: true;

@@ -1,7 +1,9 @@
 //! The Quick Actions edge pill: a small handle on the screen's edge that opens a strip of touch
 //! buttons for what a touch screen has no key for. Settings, Fast-Forward, a held Ctrl (a game's
 //! usual message skip), a held Sub, and up to [`MAX_GAME_KEYS`] keys the game was found to read
-//! ([`wolf_core::KeyRequirements::suggested_quick_keys`]).
+//! ([`wolf_core::KeyRequirements::suggested_quick_keys`]). A game's manifest may list the keys
+//! itself (`quick_bar_keys`), which then replace the Ctrl, Sub and found ones, and may turn
+//! Fast-Forward on or off.
 //!
 //! It is drawn straight into the overlay layer's pixels, with no Slint: only its own small
 //! rectangle is ever cleared, drawn and uploaded. Its picture is kept, premultiplied, until what
@@ -97,14 +99,18 @@ impl Default for QuickBarPolicy {
 impl QuickBarPolicy {
     /// What `policy` allows: no pill when its quick bar is off, no Settings button without the
     /// Settings menu, and no Fast-Forward under `kiosk` or when Developer Mode is locked off and
-    /// the speed locked too.
+    /// the speed locked too. A manifest's `quick_bar_fast_forward` says it outright instead.
     pub fn of(policy: &SettingsPolicy) -> Self {
         let fast_forward_locked = policy.locked_value("developer_options") == Some("0")
             && policy.is_locked("fast_forward_speed");
+        let by_rule = policy.preset() != PackPreset::Kiosk && !fast_forward_locked;
         Self {
             enabled: policy.quick_bar_enabled(),
             settings: policy.settings_menu_enabled(),
-            fast_forward: policy.preset() != PackPreset::Kiosk && !fast_forward_locked,
+            fast_forward: policy
+                .controls()
+                .quick_bar_fast_forward()
+                .unwrap_or(by_rule),
         }
     }
 }
@@ -177,6 +183,8 @@ pub struct QuickBar {
     image_stamp: Option<QuickBarStamp>,
     /// What of the pill the game's policy allows.
     policy: QuickBarPolicy,
+    /// The keys a manifest lists for the strip, in place of Ctrl, Sub and the game's own.
+    listed_keys: Option<Vec<QuickKey>>,
 }
 
 impl QuickBar {
@@ -196,15 +204,30 @@ impl QuickBar {
     /// key it held.
     pub fn set_policy(&mut self, policy: &SettingsPolicy) {
         let allowed = QuickBarPolicy::of(policy);
-        if allowed == self.policy {
+        let listed = policy.controls().quick_bar_keys().map(<[QuickKey]>::to_vec);
+        if allowed == self.policy && listed == self.listed_keys {
             return;
         }
         self.policy = allowed;
+        self.listed_keys = listed;
         if !allowed.enabled {
             self.release_all();
             self.expanded = false;
         }
+        // A key the strip no longer has cannot stay held.
+        let strip = self.buttons();
+        for (_, held) in &mut self.touches {
+            if held.is_some_and(|key| !strip.contains(&QuickButton::Key(key))) {
+                *held = None;
+            }
+        }
         self.changed();
+    }
+
+    /// The keys the manifest lists for the strip; `None` when the strip has Ctrl, Sub and the
+    /// game's own keys.
+    pub fn listed_keys(&self) -> Option<&[QuickKey]> {
+        self.listed_keys.as_deref()
     }
 
     /// What of the pill the game's policy allows.
@@ -262,18 +285,23 @@ impl QuickBar {
     }
 
     /// The strip's buttons, in their order: Settings, Fast-Forward, Ctrl, Sub, the game's keys.
-    /// Settings and Fast-Forward are left out where the policy has none.
+    /// Settings and Fast-Forward are left out where the policy has none. Where the manifest lists
+    /// the strip's keys ([`Self::listed_keys`]), those exact keys follow in place of Ctrl, Sub and
+    /// the game's: an empty list leaves only Settings and Fast-Forward.
     pub fn buttons(&self) -> Vec<QuickButton> {
         let settings = self.policy.settings.then_some(QuickButton::Settings);
         let fast_forward = self.policy.fast_forward.then_some(QuickButton::FastForward);
+        let keys: Vec<QuickKey> = match &self.listed_keys {
+            Some(listed) => listed.clone(),
+            None => [QuickKey::Ctrl, QuickKey::Sub]
+                .into_iter()
+                .chain(self.game_keys.iter().copied())
+                .collect(),
+        };
         settings
             .into_iter()
             .chain(fast_forward)
-            .chain([
-                QuickButton::Key(QuickKey::Ctrl),
-                QuickButton::Key(QuickKey::Sub),
-            ])
-            .chain(self.game_keys.iter().map(|&key| QuickButton::Key(key)))
+            .chain(keys.into_iter().map(QuickButton::Key))
             .collect()
     }
 
