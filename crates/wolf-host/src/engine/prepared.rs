@@ -57,6 +57,10 @@ impl EnginePrep {
         let mut fonts = FontEngine::new().with_base_size(loaded.fonts.base_size);
         fonts.set_font_mode(loaded.system_info.font_mode);
         fonts.set_line_spacing(loaded.system_info.line_spacing);
+        fonts.set_resolution_multiplier(crate::engine::native_text_scale(
+            u32::try_from(loaded.system_info.screen_width).unwrap_or(0),
+            u32::try_from(loaded.system_info.screen_height).unwrap_or(0),
+        ));
         let mut prep = Self {
             window_skin: WindowSkin::default(),
             fonts,
