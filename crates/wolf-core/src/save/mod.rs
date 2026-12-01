@@ -679,6 +679,10 @@ pub struct SaveData {
     /// back, so a hero slowed by the event that ended in the load (a game-over event sets
     /// speed 1 before its game over) walks at the saved speed again.
     pub hero_move_speed: Option<u8>,
+    /// The hero's height off the ground, read from a Game.exe save's hero block or taken from
+    /// the running game when saving, and written to a Game.exe save; `None` for an engine save,
+    /// which leaves the hero as she is.
+    pub hero_height: Option<i32>,
     /// The hero's exact half-tile position, read from a Game.exe save or taken from the map
     /// when saving; `None` for an engine save, which keeps [`Self::position`]'s tile only. A
     /// hero that walks half tiles stands on an odd one as often as an even one.
@@ -718,6 +722,9 @@ pub struct SavedEvent {
     /// The move speed, read from a Game.exe save; `None` for an engine save, which holds
     /// it in [`LiveEvent::move_speed`].
     pub move_speed: Option<u8>,
+    /// The height off the ground (in the `0x7D` layout). [`LiveEvent::height`]
+    /// wins over it when [`Self::live`] is set.
+    pub height: i32,
 }
 
 /// The container a [`NativeSave`] was read from and is written back to.

@@ -189,6 +189,7 @@ impl SaveData {
         self.direction = numpad(state.hero.direction);
         self.hero_opacity = Some(state.hero.opacity);
         self.hero_move_speed = Some(state.hero.move_speed);
+        self.hero_height = Some(state.hero.height);
         self.hero_half_tile = Some(HalfPoint {
             x: state.hero.half_tile.0,
             y: state.hero.half_tile.1,
@@ -223,6 +224,7 @@ impl SaveData {
                 live: None,
                 route_index: Some(usize::try_from(event.route_index).unwrap_or(0)),
                 move_speed: Some(event.move_speed),
+                height: event.height,
             })
             .collect();
     }
@@ -314,6 +316,7 @@ impl SaveData {
             bank_capacities: None,
             hero_opacity: None,
             hero_move_speed: None,
+            hero_height: None,
             hero_half_tile,
             followers,
         })

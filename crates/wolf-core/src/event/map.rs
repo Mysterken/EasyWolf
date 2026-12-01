@@ -184,6 +184,7 @@ impl EventRunner {
             if let Some(index) = saved.route_index {
                 actor.restore_route_index(index);
             }
+            actor.height = saved.live.map_or(saved.height, |live| live.height);
             if saved.erased {
                 actor.restore_erased();
             }

@@ -5064,6 +5064,7 @@ fn a_loaded_game_whose_map_is_still_downloading_waits_for_it() {
             direction: 4,
             hero_opacity: None,
             hero_move_speed: None,
+            hero_height: None,
             followers: Vec::new(),
             masked_characters: None,
         },
@@ -5100,6 +5101,7 @@ fn a_loaded_game_given_up_on_still_faces_where_it_was_saved() {
             direction: 6,
             hero_opacity: None,
             hero_move_speed: None,
+            hero_height: None,
             followers: Vec::new(),
             masked_characters: None,
         },
@@ -5125,6 +5127,7 @@ fn a_loaded_game_gives_the_hero_the_opacity_it_was_saved_with() {
             direction: 2,
             hero_opacity: Some(u8::MAX),
             hero_move_speed: None,
+            hero_height: None,
             followers: Vec::new(),
             masked_characters: None,
         },
@@ -5144,6 +5147,7 @@ fn a_loaded_game_gives_the_hero_the_opacity_it_was_saved_with() {
                 direction: 2,
                 hero_opacity: saved,
                 hero_move_speed: None,
+                hero_height: None,
                 followers: Vec::new(),
                 masked_characters: None,
             },
@@ -5185,6 +5189,7 @@ fn a_loaded_game_clears_the_effects_a_title_map_left_on_the_hero() {
             direction: 2,
             hero_opacity: Some(u8::MAX),
             hero_move_speed: None,
+            hero_height: None,
             followers: Vec::new(),
             masked_characters: None,
         },
@@ -5219,12 +5224,59 @@ fn a_load_of_the_map_already_shown_gives_its_events_back_their_pages() {
             direction: 2,
             hero_opacity: None,
             hero_move_speed: None,
+            hero_height: None,
             followers: Vec::new(),
             masked_characters: None,
         },
         true,
     );
     assert_eq!(opacity(&host), Some(u8::MAX));
+}
+
+#[test]
+fn a_loaded_game_gives_the_hero_and_the_map_events_their_saved_heights() {
+    let mut host = host_with_a_parallel_event();
+    let load = |hero_height, events| FollowUp::LoadedGame {
+        panorama: None,
+        events,
+        tiles: None,
+        direction: 2,
+        hero_opacity: None,
+        hero_move_speed: None,
+        hero_height,
+        followers: Vec::new(),
+        masked_characters: None,
+    };
+    let saved_event = |height| wolf_core::SavedEvent {
+        id: 7,
+        position: (2, 2),
+        graphic: String::new(),
+        direction: 2,
+        erased: false,
+        live: None,
+        route_index: None,
+        move_speed: None,
+        height,
+    };
+    let heights = |host: &EngineHost| {
+        let event = host
+            .events
+            .actors
+            .iter()
+            .find(|actor| actor.event_id == Some(7))
+            .map(|actor| actor.height);
+        (host.events.hero.height, event)
+    };
+    // The game that ended in the load had left both at other heights.
+    host.events.hero.height = 99;
+    for actor in &mut host.events.actors {
+        actor.height = 99;
+    }
+    host.finish_transfer(load(Some(24), vec![saved_event(12)]), true);
+    assert_eq!(heights(&host), (24, Some(12)));
+    // A save that says nothing of the hero's height leaves it.
+    host.finish_transfer(load(None, vec![saved_event(-8)]), true);
+    assert_eq!(heights(&host), (24, Some(-8)));
 }
 
 #[test]
@@ -5241,6 +5293,7 @@ fn a_loaded_game_waiting_for_its_map_gives_the_hero_her_opacity_when_it_arrives(
             direction: 2,
             hero_opacity: Some(u8::MAX),
             hero_move_speed: None,
+            hero_height: None,
             followers: Vec::new(),
             masked_characters: None,
         },
@@ -5269,6 +5322,7 @@ fn a_loaded_game_whose_map_the_archive_lacks_is_skipped_at_once() {
             direction: 8,
             hero_opacity: None,
             hero_move_speed: None,
+            hero_height: None,
             followers: Vec::new(),
             masked_characters: None,
         },
@@ -6292,6 +6346,7 @@ fn a_loaded_game_without_a_panorama_clears_it_on_a_map_that_keeps_it() {
         tiles: None,
         hero_opacity: None,
         hero_move_speed: None,
+        hero_height: None,
         hero_half_tile: None,
         followers: Vec::new(),
         masked_characters: None,
@@ -6313,6 +6368,7 @@ fn a_loaded_game_gives_its_characters_the_saved_mask_flags() {
         direction: 2,
         hero_opacity: None,
         hero_move_speed: None,
+        hero_height: None,
         followers: Vec::new(),
         masked_characters,
     };
@@ -6343,6 +6399,7 @@ fn a_loaded_game_shows_the_panorama_row_its_variable_names() {
         tiles: None,
         hero_opacity: None,
         hero_move_speed: None,
+        hero_height: None,
         hero_half_tile: None,
         followers: Vec::new(),
         masked_characters: None,
@@ -6371,6 +6428,7 @@ fn a_loaded_save_without_variable_66_keeps_the_panorama_its_map_picks() {
         tiles: None,
         hero_opacity: None,
         hero_move_speed: None,
+        hero_height: None,
         hero_half_tile: None,
         followers: Vec::new(),
         masked_characters: None,
