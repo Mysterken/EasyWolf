@@ -29,6 +29,11 @@ impl EngineHost {
     ///   press then, so any tap releases the hold;
     /// - a two-finger tap is a Cancel press.
     ///
+    /// A two-finger tap is no Cancel press while the game reads the mouse itself (command 124
+    /// this tick, or within `MOUSE_OWNERSHIP_TICKS` of the last read) and no message or choice
+    /// window is open: [`PointerInput`] already shows it the right button
+    /// ([`PointerInput::set_two_finger_cancel`]), and a game that reads both would cancel twice.
+    ///
     /// A tap in the margins around the game ([`Tap::Margin`]) only ever advances a message
     /// (`Self::advance_message_tap`), and nothing at all with [`Self::margin_taps`] off.
     ///
@@ -58,6 +63,9 @@ impl EngineHost {
             }
             return true;
         }
+        if tap == Tap::Two && self.mouse_takes_the_right_click() {
+            return false;
+        }
         // A script screen waiting for the basic keys: the touch navigation
         // mode owns the tap (no window is open then, and variable 73 only
         // concerns windows).
@@ -78,6 +86,15 @@ impl EngineHost {
             Tap::Margin => return false,
         }
         true
+    }
+
+    /// Whether the game reads the mouse itself with no message or choice window open, so the
+    /// right click [`PointerInput`] makes of a two-finger tap is its Cancel. An `EASYWolf` host
+    /// rule, not Game.exe's behaviour.
+    fn mouse_takes_the_right_click(&self) -> bool {
+        (self.events.world.mouse_polled || self.mouse_hold > 0)
+            && self.events.shown_message().is_none()
+            && self.events.shown_choices().is_none()
     }
 
     /// A tap in the margins, which reads the text with no finger over it: with the tap assist on

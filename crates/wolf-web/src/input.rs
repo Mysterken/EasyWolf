@@ -281,6 +281,12 @@ impl KeyMap {
         self.finger.set_swipe_step_mm(mm);
     }
 
+    /// Whether a clean two-finger tap is a right click (the "Two-Finger Cancel" setting,
+    /// [`PointerInput::set_two_finger_cancel`]).
+    pub fn set_two_finger_cancel(&mut self, on: bool) {
+        self.finger.set_two_finger_cancel(on);
+    }
+
     /// Whether the game has the touch-to-mouse conversion on (system variable 163,
     /// [`PointerInput::set_touch_conversion`]).
     pub fn set_touch_conversion(&mut self, on: bool) {
@@ -813,6 +819,21 @@ mod tests {
         map.advance_pointer(wolf_host::TOUCH_HOLD_DELAY);
         let held = frame(&mut map);
         assert_eq!((held.x, held.y, held.left), (40, 60, true));
+    }
+
+    #[test]
+    fn a_two_finger_tap_is_a_right_click_unless_the_setting_is_off() {
+        for on in [true, false] {
+            let mut map = KeyMap::new();
+            map.set_two_finger_cancel(on);
+            map.touch_start(1, on_canvas(40, 60));
+            map.touch_start(2, on_canvas(80, 60));
+            map.touch_end(1);
+            map.touch_end(2);
+            let right = [frame(&mut map), frame(&mut map), frame(&mut map)].map(|m| m.right);
+            assert_eq!(right, [on, on, false], "setting {on}");
+            assert_eq!(map.take_tap(), Some(Tap::Two));
+        }
     }
 
     #[test]

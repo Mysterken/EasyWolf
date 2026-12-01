@@ -144,7 +144,7 @@ Download the standalone universal APK to your Android device:
 
 - **On-Screen Gamepad & Dynamic Joystick:** Responsive D-Pad or floating thumb joystick, with action buttons (<kbd>Z</kbd>, <kbd>X</kbd>, <kbd>C</kbd>, <kbd>Shift</kbd>) and haptic vibration feedback.
 - **Multi-Finger Gestures:**
-  - **Two-finger tap:** Cancel / Open Menu (<kbd>X</kbd>).
+  - **Two-finger tap:** Cancel / Open Menu (<kbd>X</kbd>) / Right-Click (in mouse-driven games).
   - **Two-finger vertical drag:** Mouse wheel (up is wheel up).
   - **Tap in a black bar:** Advance a message without covering the text.
   - **Double tap on the map:** Walk there holding <kbd>Sub</kbd>, which runs in games with their own dash on that key.

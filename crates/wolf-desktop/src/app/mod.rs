@@ -1017,6 +1017,8 @@ impl DesktopApp {
         self.pointer.set_long_press_ms(self.host.long_press_ms);
         self.pointer.set_swipe_step_mm(self.host.swipe_step_mm);
         self.pointer
+            .set_two_finger_cancel(self.host.two_finger_cancel);
+        self.pointer
             .set_touch_conversion(self.host.touch_conversion());
         let typing = self.host.text_entry.is_some();
         // A finger resting on the game turns into a right click.

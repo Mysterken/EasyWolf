@@ -334,6 +334,28 @@ fn a_two_finger_tap_is_a_cancel_press() {
 }
 
 #[test]
+fn a_two_finger_tap_is_a_two_tick_right_click_unless_the_setting_is_off() {
+    for on in [true, false] {
+        let mut app = rendered();
+        app.session.replace_settings(PlayerSettings {
+            two_finger_cancel: on,
+            ..PlayerSettings::default()
+        });
+        tick(&mut app);
+        let (x, y) = screen_of(&app, GAME);
+        app.on_touch(1, TouchPhase::Started, x, y);
+        app.on_touch(2, TouchPhase::Started, x + 40.0, y);
+        tick(&mut app);
+        app.on_touch(1, TouchPhase::Ended, x, y);
+        app.on_touch(2, TouchPhase::Ended, x + 40.0, y);
+        let lifted = mouse_over(&mut app, 3);
+        let right: Vec<bool> = lifted.iter().map(|mouse| mouse.right).collect();
+        assert_eq!(right, [on, on, false], "setting {on}");
+        assert!(lifted.iter().all(|mouse| !mouse.left), "setting {on}");
+    }
+}
+
+#[test]
 fn a_tap_shorter_than_a_tick_is_still_one_click() {
     let mut app = rendered();
     let (x, y) = screen_of(&app, GAME);

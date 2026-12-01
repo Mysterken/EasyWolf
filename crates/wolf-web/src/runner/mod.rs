@@ -249,6 +249,7 @@ impl Runner {
         }
         self.keys.set_long_press_ms(self.host.long_press_ms);
         self.keys.set_swipe_step_mm(self.host.swipe_step_mm);
+        self.keys.set_two_finger_cancel(self.host.two_finger_cancel);
         let settings = self.session.settings();
         self.presenter
             .set_display(settings.scale_mode.into(), settings.filter_mode.into());
