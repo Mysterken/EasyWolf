@@ -1772,26 +1772,27 @@ fn the_runner_hands_system_variable_37_to_the_player() {
 fn the_runner_gives_the_pictures_the_eras_show_over_rule() {
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);
-    let show = |file: &str, x| PictureCommand {
+    let show = |file: &str, x, duration| PictureCommand {
         ids: (1, 1),
         delay: 0,
         action: PictureAction::Show {
             source: PictureSource::File(file.to_owned()),
             change: PictureChange {
                 x,
+                duration,
                 ..PictureChange::default()
             },
         },
     };
-    // A Show of another file at no position: below 350 a new picture at 0, from 350 where the
-    // old one was.
+    // A Show of another file at no position over 2 frames: below 350 its transition starts
+    // at 0, from 350 where the old picture was.
     for (version, x) in [(349, 0), (350, 50)] {
         let mut runner = EventRunner::new();
         runner.compat = CompatProfile::from_adjusted_version(version, V230_GAME_DAT_FOOTER);
         let mut player = Player::new(1, 1);
         runner.tick(&mut player, &held(None, false), &[], &world);
-        runner.world.pictures.apply(show("A.png", Some(50)));
-        runner.world.pictures.apply(show("B.png", None));
+        runner.world.pictures.apply(show("A.png", Some(50), 0));
+        runner.world.pictures.apply(show("B.png", None, 2));
         assert_eq!(runner.world.pictures.get(1).unwrap().look.x, x, "{version}");
     }
 }

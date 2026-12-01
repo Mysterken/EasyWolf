@@ -211,7 +211,7 @@ impl Pictures {
         {
             self.screenshot_requests.push(name.clone());
         }
-        self.drop_replaced_picture(id, &source);
+        let restarts = self.restarts_transition(id, &source);
         // The link conversion of the setter, against
         // the linked state of the picture shown under this ID, if any.
         self.erased_slots.remove(&id);
@@ -247,6 +247,10 @@ impl Pictures {
                 }
                 picture.source = source.clone();
                 move_picture_from_current(&mut picture, change, metrics);
+                if restarts {
+                    // `change` is already link-converted, and not yet added to the position.
+                    picture.restart_transition_at(change.x.unwrap_or(0), change.y.unwrap_or(0));
+                }
                 picture
             }
             None => {
@@ -308,22 +312,16 @@ impl Pictures {
         self.shown.insert(id, picture);
     }
 
-    /// Picture Behavior Ver 1 ([`Self::set_show_preserves_motion`] off): before a Show of
-    /// `source`, drops picture `id`, and takes it off its character, when it is not fading out
-    /// and either `source` is a text or its own source differs. The Show then makes a new
-    /// picture.
-    fn drop_replaced_picture(&mut self, id: i32, source: &PictureSource) {
-        if !self.show_resets_motion {
-            return;
-        }
-        let replaced = self.shown.get(&id).is_some_and(|picture| {
-            !picture.erasing
-                && (matches!(source, PictureSource::Text(_)) || picture.source != *source)
-        });
-        if replaced {
-            self.shown.remove(&id);
-            self.attachments.forget(id);
-        }
+    /// Picture Behavior Ver 1 ([`Self::set_show_preserves_motion`] off): whether a Show of
+    /// `source` restarts the transition of picture `id`
+    /// ([`Picture::restart_transition_at`]). It does when the picture is not fading out and
+    /// either `source` is a text or the picture's own source differs.
+    fn restarts_transition(&self, id: i32, source: &PictureSource) -> bool {
+        self.show_resets_motion
+            && self.shown.get(&id).is_some_and(|picture| {
+                !picture.erasing
+                    && (matches!(source, PictureSource::Text(_)) || picture.source != *source)
+            })
     }
 }
 
