@@ -42,8 +42,9 @@ pub const ERASED_PICTURE_READS_MINUS_ONE_VERSION: i32 = 340;
 
 /// The adjusted version (Ver 3.50) from which command 121 knows the combine operators 7..=9
 /// (or, xor, shift) and assignment 12 (square root)
-/// ([`CompatProfile::variable_bit_operators_and_sqrt`]), and command 112 the string operators
-/// 4..=6 ([`CompatProfile::string_condition_extended_operators`]).
+/// ([`CompatProfile::variable_bit_operators_and_sqrt`]), command 112 the string operators
+/// 4..=6 ([`CompatProfile::string_condition_extended_operators`]), and a command 150 Show over a
+/// shown picture always keeps its motion ([`CompatProfile::picture_show_preserves_motion`]).
 pub const VER_350_OPERATORS_VERSION: i32 = 350;
 
 /// The adjusted version (Ver 2.22) from which system variables 116 / 117 read the screen's
@@ -157,6 +158,11 @@ pub struct CompatProfile {
     /// `0x40500`, and commands 255 and 257 (`TempDB`) run ([`VER_350_OPERATORS_VERSION`]); below
     /// it they are unknown operations and change nothing.
     pub string_cut_regex_and_temp_db_enabled: bool,
+    /// A command 150 Show over a shown picture goes on from where its motion is, whatever the
+    /// new source (Picture Behavior Ver 2, [`VER_350_OPERATORS_VERSION`]). Below it (Ver 1), a
+    /// Show of a text picture or of another source over a picture that is not fading out
+    /// starts a new picture.
+    pub picture_show_preserves_motion: bool,
     /// Command 122 knows Regex Extract (Single Entry) `0x40600`
     /// ([`REGEX_EXTRACT_ONE_VERSION`]); below it the operation changes nothing.
     pub regex_extract_one_enabled: bool,
@@ -219,6 +225,7 @@ impl CompatProfile {
             real_angle_adds_full_turn: adjusted_version >= REAL_ANGLE_FULL_TURN_VERSION,
             screen_size_sysvars_enabled: adjusted_version >= SCREEN_SIZE_SYSVARS_VERSION,
             string_cut_regex_and_temp_db_enabled: adjusted_version >= VER_350_OPERATORS_VERSION,
+            picture_show_preserves_motion: adjusted_version >= VER_350_OPERATORS_VERSION,
             regex_extract_one_enabled: adjusted_version >= REGEX_EXTRACT_ONE_VERSION,
             negative_picture_screen_tone: adjusted_version >= NEGATIVE_PICTURE_SCREEN_TONE_VERSION,
             extended_autotile_slots: adjusted_version >= EXTENDED_AUTOTILE_SLOTS_VERSION,

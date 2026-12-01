@@ -123,6 +123,8 @@ fn every_gate_flips_exactly_at_its_threshold() {
     assert!(at(373).find_path_defaults_to_map_loop);
     assert!(!at(349).variable_bit_operators_and_sqrt);
     assert!(at(350).variable_bit_operators_and_sqrt);
+    assert!(!at(349).picture_show_preserves_motion);
+    assert!(at(350).picture_show_preserves_motion);
     assert!(!at(349).string_condition_extended_operators);
     assert!(at(350).string_condition_extended_operators);
     assert!(!at(372).real_angle_adds_full_turn);

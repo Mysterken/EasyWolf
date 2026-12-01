@@ -1,6 +1,7 @@
 //! Unit tests of the `picture` module.
 
 use super::*;
+use crate::text_codes::{Align, TextLine};
 use pretty_assertions::assert_eq;
 
 fn file(name: &str) -> PictureSource {
@@ -2973,4 +2974,136 @@ fn a_motion_rounds_toward_its_destination_in_both_directions() {
         pictures.tick();
         assert_eq!(at(&pictures, 1), (x, 0), "{from} to {to}");
     }
+}
+
+fn text(content: &str) -> PictureSource {
+    PictureSource::Text(ExpandedText {
+        lines: vec![TextLine::plain(content, Align::Left)],
+        ..ExpandedText::default()
+    })
+}
+
+fn show_source(source: PictureSource, change: PictureChange) -> PictureCommand {
+    PictureCommand {
+        ids: (1, 1),
+        delay: 0,
+        action: PictureAction::Show { source, change },
+    }
+}
+
+/// `pic150_interrupted_move_and_show_predec`: the Y read after the second Move and after the
+/// Show that interrupts it, for a table that preserves motion or not.
+fn interrupted_move_then_show(preserves_motion: bool) -> (i32, i32) {
+    let down = |y| PictureChange {
+        y: Some(y),
+        relative: true,
+        duration: 5,
+        ..PictureChange::default()
+    };
+    let y = |pictures: &Pictures| pictures.info(1, picture_field::Y, None, (0, 0)).unwrap();
+    let mut pictures = Pictures::new();
+    pictures.set_show_preserves_motion(preserves_motion);
+    pictures.apply(show_source(text(r"\L<M>"), PictureChange::default()));
+    pictures.apply(moved(1, down(100)));
+    pictures.tick();
+    pictures.apply(moved(1, down(100)));
+    let moving = y(&pictures);
+    pictures.tick();
+    pictures.apply(show_source(text(r"\L<M>"), down(0)));
+    (moving, y(&pictures))
+}
+
+#[test]
+fn a_ver_1_text_show_over_a_moving_picture_starts_afresh() {
+    assert_eq!(interrupted_move_then_show(false), (40, 0));
+}
+
+#[test]
+fn a_ver_2_text_show_over_a_moving_picture_keeps_its_motion() {
+    assert_eq!(interrupted_move_then_show(true), (40, 80));
+}
+
+/// Picture 1, shown from `first` with a Z order and attached to the hero, three frames into
+/// a move to x 100 over ten, then shown from `second` 0 pixels further: its x, Z order and
+/// whether it is still attached.
+fn shown_over(preserves_motion: bool, first: &str, second: &str) -> (i32, i32, bool) {
+    let mut pictures = Pictures::new();
+    pictures.set_show_preserves_motion(preserves_motion);
+    pictures.apply(show_file(1, first));
+    attach_to_hero(&mut pictures, 1);
+    pictures.apply(effect_cmd(1, PictureEffect::ZOrder(7)));
+    pictures.apply(moved(
+        1,
+        PictureChange {
+            x: Some(100),
+            duration: 10,
+            ..PictureChange::default()
+        },
+    ));
+    for _ in 0..3 {
+        pictures.tick();
+    }
+    pictures.apply(show_source(
+        file(second),
+        PictureChange {
+            x: Some(0),
+            relative: true,
+            ..PictureChange::default()
+        },
+    ));
+    (
+        at(&pictures, 1).0,
+        pictures.get(1).unwrap().z_order,
+        pictures.attachments().get(1).is_some(),
+    )
+}
+
+#[test]
+fn a_ver_1_show_of_another_source_drops_the_shown_picture() {
+    assert_eq!(
+        shown_over(false, "Picture/A.png", "Picture/B.png"),
+        (0, 0, false)
+    );
+    // Ver 2 goes on from the step before the interrupted position, 40.
+    assert_eq!(
+        shown_over(true, "Picture/A.png", "Picture/B.png"),
+        (40, 7, true)
+    );
+}
+
+#[test]
+fn a_ver_1_show_of_the_same_file_keeps_the_motion() {
+    assert_eq!(
+        shown_over(false, "Picture/A.png", "Picture/A.png"),
+        (40, 7, true)
+    );
+}
+
+#[test]
+fn a_ver_1_show_over_a_fading_picture_still_revives_it() {
+    let mut pictures = Pictures::new();
+    pictures.set_show_preserves_motion(false);
+    pictures.apply(show(1, 0, 0));
+    pictures.apply(effect_cmd(1, PictureEffect::ZOrder(7)));
+    pictures.apply(erase((1, 1), 4));
+    pictures.tick();
+    pictures.apply(show_source(text("M"), PictureChange::default()));
+    assert_eq!(pictures.get(1).unwrap().z_order, 7);
+}
+
+#[test]
+fn a_ver_1_linked_show_of_another_source_is_set_against_the_camera() {
+    // The new picture was never linked, so the link adds the camera to the given position.
+    let mut pictures = Pictures::new();
+    pictures.set_show_preserves_motion(false);
+    pictures.set_camera((30, 40));
+    pictures.apply(show_with(1, linked(5, 6)));
+    pictures.apply(show_source(
+        text("M"),
+        PictureChange {
+            relative: true,
+            ..linked(1, 2)
+        },
+    ));
+    assert_eq!(at(&pictures, 1), (31, 42));
 }
