@@ -14,6 +14,7 @@ use crate::animation::{
 };
 use crate::contact::{HalfPoint, UNITS_PER_TILE};
 use crate::direction::Direction;
+use crate::motion_history::MotionHistory;
 use crate::player::{NEUTRAL_COLUMN, Player};
 
 /// Followers in a party: slots 1..=5 behind the leader.
@@ -40,6 +41,8 @@ pub struct Follower {
     pub facing: Direction,
     /// Whether a step is under way.
     pub is_moving: bool,
+    /// What the last movement phases did (command 124's "Moving?" field).
+    pub motion: MotionHistory,
     /// Ticks elapsed in the current step, `0..step_duration`.
     pub step_progress: u8,
     /// Length of the current step in ticks (60 UPS).
@@ -75,6 +78,7 @@ impl Follower {
             target_half: (0, 0),
             facing: Direction::Down,
             is_moving: false,
+            motion: MotionHistory::default(),
             step_progress: 0,
             step_duration: 0,
             accumulator: 0.0,

@@ -66,6 +66,10 @@ pub const EXTENDED_AUTOTILE_SLOTS_VERSION: i32 = 300;
 /// show it as text, v3.05 reads it (measured natively, `font_typography.md` §8).
 pub const BORDER_WIDTH_CODE_VERSION: i32 = 300;
 
+/// First `adjusted_version` whose command 124 "Moving?" field also counts the grace window after
+/// a character's last movement ([`CompatProfile::moving_grace_window`]).
+pub const MOVING_GRACE_VERSION: i32 = 331;
+
 /// The highest command 124 picture field of the latest era.
 pub const LATEST_PICTURE_INFO_MAX_FIELD: i32 = 35;
 
@@ -182,6 +186,9 @@ pub struct CompatProfile {
     /// The highest command 124 picture field answered: 20 below 2.26, 22 below 3.00, 24 below
     /// 3.50, then 35. A field past it (and not past 35) reads -1.
     pub picture_info_max_field: i32,
+    /// Command 124's "Moving?" field of the hero, a follower or an erased event stays 1 for a
+    /// few ticks after the last movement ([`MOVING_GRACE_VERSION`]).
+    pub moving_grace_window: bool,
     /// The game's executable is a build before v2.20 (file version `1.0`: v2.02a, v2.10,
     /// [`ExeVersion::PRE_V220_GAME`]), whose system variable getter answers fewer variables: the
     /// ones [`pre_v220_system_variable_reads_minus_one`] names read -1. The data of these
@@ -231,6 +238,7 @@ impl CompatProfile {
             negative_picture_screen_tone: adjusted_version >= NEGATIVE_PICTURE_SCREEN_TONE_VERSION,
             extended_autotile_slots: adjusted_version >= EXTENDED_AUTOTILE_SLOTS_VERSION,
             border_width_code: adjusted_version >= BORDER_WIDTH_CODE_VERSION,
+            moving_grace_window: adjusted_version >= MOVING_GRACE_VERSION,
             picture_info_max_field: picture_info_max_field(adjusted_version),
             pre_v220_system_variables: false,
         }

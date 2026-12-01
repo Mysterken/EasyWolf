@@ -5,6 +5,7 @@ use crate::actor::{ROUTE_REPEAT, ROUTE_SKIP, ROUTE_WAIT};
 use crate::collision::MapCollision;
 use crate::common_event::CommonEvents;
 use crate::key_input::BasicKeyRead;
+use crate::motion_history::MotionHistory;
 use crate::parallel::NO_MAP_EVENT;
 use crate::picture::{PictureAction, PictureChange, PictureCommand, PictureSource};
 use crate::player::DEFAULT_WALK_TICKS;
@@ -6413,4 +6414,145 @@ fn an_applied_mask_request_is_in_the_snapshot_a_later_event_saves() {
 
     assert!(runner.world.character_masks.is_empty());
     assert_eq!(runner.world.map_info.masked_characters, [-2].into());
+}
+
+/// A parallel common event keeping command 124's "Moving?" of the hero in V[0] and of the first
+/// follower in V[1]: it runs between the arrival of a step and the start of the next.
+fn moving_reader() -> wolf_parsers::CommonEvent {
+    let command = crate::test_support::command;
+    triggered_common_event(
+        5,
+        0x03,
+        0,
+        0,
+        vec![
+            command(124, &[2_000_000, 0x1000, -2, 17]),
+            command(124, &[2_000_001, 0x1000, -3, 17]),
+        ],
+    )
+}
+
+/// Walks the hero left to right and releases mid-step; returns how many ticks after the last
+/// movement read 1.
+fn walk_and_stop_reading_moving(compat: CompatProfile) -> usize {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut runner = runner_with(&[moving_reader()]);
+    runner.compat = compat;
+    let mut player = Player::new(0, 4);
+    let walk = held(Some(Direction::Right), false);
+    // The input phase starts the first step after the events have read.
+    runner.tick(&mut player, &walk, &[], &world);
+    assert_eq!(v(&runner, 0), 0, "not yet moved");
+    let mut boundaries = 0;
+    for tick in 0..40 {
+        let tile = player.tile_x;
+        runner.tick(&mut player, &walk, &[], &world);
+        boundaries += i32::from(player.tile_x != tile);
+        assert_eq!(v(&runner, 0), 1, "hero, tick {tick}");
+    }
+    assert!(boundaries >= 2, "the walk crossed {boundaries} tiles");
+    assert_eq!(v(&runner, 1), 1, "the follower trails");
+    while player.step_progress == 0 {
+        runner.tick(&mut player, &walk, &[], &world);
+    }
+    while player.is_moving {
+        runner.tick(&mut player, &held(None, false), &[], &world);
+        assert_eq!(v(&runner, 0), 1, "still finishing the step");
+    }
+    let tail = (0..10)
+        .take_while(|_| {
+            runner.tick(&mut player, &held(None, false), &[], &world);
+            v(&runner, 0) == 1
+        })
+        .count();
+    runner.tick(&mut player, &held(None, false), &[], &world);
+    assert_eq!((v(&runner, 0), v(&runner, 1)), (0, 0), "at rest");
+    tail
+}
+
+#[test]
+fn a_continuous_walk_reads_moving_across_tile_boundaries_then_decays() {
+    // The first 0 is 2 ticks after the arrival below the grace version, 4 from it on.
+    assert_eq!(walk_and_stop_reading_moving(CompatProfile::v330()), 1);
+    assert_eq!(walk_and_stop_reading_moving(CompatProfile::latest()), 3);
+}
+
+#[test]
+fn a_map_event_reads_moving_by_its_page_and_erasure() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let shown = test_event(3, 1, 1, TRIGGER_ACTION_KEY, Vec::new());
+    let mut hidden = test_event(4, 3, 3, TRIGGER_ACTION_KEY, Vec::new());
+    require(&mut hidden, 0, 2_000_009, 1);
+    let events = [shown, hidden];
+    let mut runner = runner_with(&[]);
+    runner.reset_actors(&events);
+    let mut player = Player::new(4, 4);
+    let tick = |runner: &mut EventRunner, player: &mut Player| {
+        runner.tick(player, &held(None, false), &events, &world);
+    };
+    let moving = |runner: &EventRunner, index: usize| {
+        let info = &runner.world.map_info;
+        info.character_field(&info.events[index], 17)
+    };
+    tick(&mut runner, &mut player);
+    assert_eq!(moving(&runner, 0), Some(0));
+    assert_eq!(moving(&runner, 1), Some(-1), "no active page");
+    // A history left over from a walk counts only its newest delta on an active event.
+    runner.actors[0].body.motion.record(true, true);
+    runner.refresh_map_info(
+        &player,
+        &events,
+        &world,
+        Arc::clone(&runner.world.map_info.grid),
+    );
+    assert_eq!(moving(&runner, 0), Some(1));
+    tick(&mut runner, &mut player);
+    assert_eq!(moving(&runner, 0), Some(0));
+    // Erased, the same event counts the whole history, as the hero does.
+    runner.actors[0].body.motion.record(true, true);
+    runner.actors[0].erase(0);
+    tick(&mut runner, &mut player);
+    assert_eq!(moving(&runner, 0), Some(1));
+}
+
+#[test]
+fn a_savestate_keeps_the_movement_history_and_an_older_one_restores_none() {
+    let mut runner = runner_with(&[]);
+    let mut player = Player::new(4, 4);
+    player.motion.record(true, true);
+    player.followers[0].motion.record(true, false);
+    let events = [test_event(3, 1, 1, TRIGGER_ACTION_KEY, Vec::new())];
+    runner.reset_actors(&events);
+    runner.actors[0].body.motion.record(false, true);
+    let meta = crate::savestate::StateMeta::default();
+    let mut builder = crate::savestate::StateBuilder::new(&meta);
+    builder.core(&runner, &player);
+    let bytes = builder.finish();
+    // The movement section is last: cut off, the state is one written before it existed.
+    let file = crate::savestate::StateFile::parse(&bytes).unwrap();
+    let section = file
+        .section(crate::savestate::tags::MOTION_HISTORY)
+        .unwrap();
+    let older = bytes.len() - 6 - section.len();
+    for (cut, kept) in [(bytes.len(), true), (older, false)] {
+        let file = crate::savestate::StateFile::parse(&bytes[..cut]).unwrap();
+        let mut restored = runner.clone();
+        let mut hero = player.clone();
+        file.restore_core(&mut restored, &mut hero, &events, &mut |_| None)
+            .unwrap();
+        let motion = (
+            hero.motion,
+            hero.followers[0].motion,
+            restored.actors[0].body.motion,
+        );
+        let saved = (
+            player.motion,
+            player.followers[0].motion,
+            runner.actors[0].body.motion,
+        );
+        let none = MotionHistory::default();
+        assert_eq!(motion, if kept { saved } else { (none, none, none) });
+    }
 }

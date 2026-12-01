@@ -81,6 +81,9 @@ pub mod tags {
     pub const SHADOWS: u16 = 8;
     /// The image filters of the shown pictures. Optional: a state without it has none.
     pub const PICTURE_FILTERS: u16 = 9;
+    /// The movement history of the hero, the followers and the map events. Optional: a state
+    /// without it has none, as if every character had stood still.
+    pub const MOTION_HISTORY: u16 = 10;
     /// The first tag a host may use for its own sections.
     pub const HOST_FIRST: u16 = 0x100;
 }

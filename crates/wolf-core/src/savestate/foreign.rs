@@ -370,6 +370,8 @@ persist_struct!(Follower {
     pattern_count,
     routed,
     walking_pose
+} skip {
+    motion
 });
 persist_enum!(CharacterEffect {
     0 => Flash { color, frames },
@@ -421,6 +423,8 @@ persist_struct!(CharacterInfo {
     shadow,
     tile_tag,
     solid
+} skip {
+    motion
 });
 persist_struct!(FollowerPlace {
     position,

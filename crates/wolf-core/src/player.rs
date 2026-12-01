@@ -9,6 +9,7 @@ use crate::contact::{HalfPoint, STEP_UNITS, UNITS_PER_TILE};
 use crate::direction::Direction;
 use crate::follower::{FOLLOWER_COUNT, Follower};
 use crate::input::InputSnapshot;
+use crate::motion_history::MotionHistory;
 
 /// Ticks per tile step when walking (at 60 Hz: 7.5 tiles/s).
 pub const DEFAULT_WALK_TICKS: u8 = 8;
@@ -133,6 +134,8 @@ pub struct Player {
     pub facing: Direction,
     /// Whether a step is under way.
     pub is_moving: bool,
+    /// What the last movement phases did (command 124's "Moving?" field).
+    pub motion: MotionHistory,
     /// Ticks elapsed in the current step, `0..step_duration`.
     pub step_progress: u8,
     /// Length of the current step in ticks (60 UPS).
@@ -206,6 +209,7 @@ impl Player {
             walking_pose: false,
             facing: Direction::Down,
             is_moving: false,
+            motion: MotionHistory::default(),
             step_progress: 0,
             step_duration: DEFAULT_WALK_TICKS,
             move_speed: DEFAULT_MOVE_SPEED,
@@ -959,6 +963,8 @@ crate::savestate::codec::persist_struct!(Player {
     pattern_count,
     walk_animation,
     diagonal_sprites
+} skip {
+    motion
 });
 
 #[cfg(test)]
