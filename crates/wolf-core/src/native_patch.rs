@@ -205,6 +205,7 @@ impl NativeStream {
             .clone();
         let builder = CharacterBuild {
             layout: self.layout,
+            version_magic: self.version_magic,
             encoding,
             flag_block: &flag_block,
         };

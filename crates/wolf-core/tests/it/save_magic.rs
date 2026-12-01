@@ -3,17 +3,21 @@
 //! synthetic; the era-gated cases name the magics of the builds they stand for.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use pretty_assertions::assert_eq;
-use wolf_core::MemorySaves;
+use wolf_core::native_characters::MapEventPages;
 use wolf_core::native_stream::NativeStream;
 use wolf_core::picture::{PictureSource, RestoredPicture};
 use wolf_core::save::{
     DEFAULT_SAVE_PATH, NativeSave, SaveFiles, SaveWrite, Saves, StateLayout, executable_save_magic,
 };
+use wolf_core::test_support::{test_event, test_system_database};
 use wolf_core::text_codes::expand;
+use wolf_core::{CharacterInfo, EventInfo, MapGrid, MemorySaves};
 use wolf_parsers::{ExeVersion, WolfEncoding};
 
+use crate::common::{EventWorld, SCOPE, command, run_to_end, v};
 use crate::native_writer::{first_save, fresh_game};
 
 const SLOT_1: &str = "Save/SaveData01.sav";
@@ -199,4 +203,58 @@ fn picture_text_has_a_32_bit_length_only_from_0xa0() {
     let stream: NativeStream = older.native_stream().expect("0x9F reads its own stream");
     assert_eq!(stream.write(), older.state());
     assert_eq!(stream.pictures.len(), 1);
+}
+
+/// Era-gated: before `0x93` (here `0x91`, v3.346) a character's strings carry no keys, so the
+/// map events command 220 rebuilds must not write any, or 222 and 221 cannot read the save.
+#[test]
+fn commands_220_222_and_221_share_a_0x91_save_with_map_events() {
+    let mut world = EventWorld {
+        saves: saves_of(&MemorySaves::new(), 0x8A, Some(0x91)),
+        ..EventWorld::default()
+    };
+    // Bank 0 is as long as system database type 14 has rows: 1000, so it holds `V[385]`.
+    let mut system = test_system_database();
+    let mut bank = system.types[0].clone();
+    bank.data.resize(1000, bank.data[0].clone());
+    system.types.resize(14, bank.clone());
+    system.types.push(bank);
+    world.databases.system = Some(system.into());
+    let data = fresh_game();
+    let events = [test_event(3, 1, 1, 0, Vec::new())];
+    world.map_info.map_id = data.map_id;
+    world.map_info.pages = MapEventPages::of_events(&events);
+    world.map_info.events = vec![CharacterInfo {
+        event: Some(EventInfo {
+            id: 3,
+            page: Some(0),
+            trigger: 0,
+            range: (0, 0),
+            erased: false,
+        }),
+        direction: 2,
+        ..CharacterInfo::default()
+    }];
+    world.map_info.graphics = vec!["CharaChip/A.png".to_owned()];
+    world.map_info.grid = Arc::new(MapGrid {
+        size: (2, 2),
+        layers: 3,
+        tiles: (0..12).collect(),
+        tileset: data.tileset,
+        ..MapGrid::default()
+    });
+    world.variables.set_int(SCOPE, 2_000_000, 9876);
+    world.variables.set_string(3_000_000, "inn");
+    let world = run_to_end(
+        &[
+            command(220, &[0, 2]),
+            command(222, &[2_000_000, 2, 2_000_385, 0]),
+            command(222, &[3_000_000, 2, 3_000_001, 0]),
+            command(221, &[2_000_001, 2, 2_000_385, 0]),
+            command(221, &[3_000_002, 2, 3_000_001, 0]),
+        ],
+        world,
+    );
+    assert_eq!(v(&world, 1), 9876);
+    assert_eq!(world.variables.string(2), "inn");
 }

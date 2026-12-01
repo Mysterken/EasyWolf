@@ -14,7 +14,7 @@ use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
 use wolf_parsers::text::WolfEncoding;
 
 use crate::command_list::CommandList;
-use crate::native_stream::{Character, ROUTE_INDEX_AT, Raw, RawText, names};
+use crate::native_stream::{Character, Gates, ROUTE_INDEX_AT, Raw, RawText, names};
 use crate::save::{SavedEvent, StateLayout};
 
 /// The route header of a character no forced route has overwritten.
@@ -194,6 +194,9 @@ pub struct BuildNotes {
 pub struct CharacterBuild<'a> {
     /// The state stream layout the character is written in.
     pub layout: StateLayout,
+    /// The version magic of the stream the character is written into: before `0x93` its
+    /// string table holds no keys.
+    pub version_magic: u16,
     /// The encoding of the game's text.
     pub encoding: WolfEncoding,
     /// The base's hero, whose trailing flag block every character of a save
@@ -269,7 +272,11 @@ impl CharacterBuild<'_> {
 
         // The per-character string table: one string, the sheet, under key
         // 0 while a page is shown.
-        let strings = string_table(page.map(|_| text(&saved.graphic)));
+        let gates = Gates {
+            layout: self.layout,
+            magic: self.version_magic,
+        };
+        let strings = string_table(page.map(|_| text(&saved.graphic)), gates.string_keys());
 
         Character {
             id: saved.id,
@@ -447,15 +454,17 @@ fn a8_bytes(shown: bool, v200: bool, options: u8) -> Vec<u8> {
 }
 
 /// The per-character string table: the sheet under key 0 while a page is shown, else
-/// no string.
-fn string_table(sheet: Option<RawText>) -> Vec<u8> {
+/// no string. The key is written only when `keyed` (from magic `0x93`).
+fn string_table(sheet: Option<RawText>, keyed: bool) -> Vec<u8> {
     let mut strings = Vec::new();
     let Some(sheet) = sheet else {
         strings.extend(0i16.to_le_bytes());
         return strings;
     };
     strings.extend(1i16.to_le_bytes());
-    strings.extend(0u32.to_le_bytes());
+    if keyed {
+        strings.extend(0u32.to_le_bytes());
+    }
     strings.extend(
         u16::try_from(sheet.0.len())
             .unwrap_or(u16::MAX)
@@ -545,6 +554,7 @@ mod tests {
         let flag = raw(names::FLAG_D8, vec![1; 33]);
         let builder = CharacterBuild {
             layout,
+            version_magic: layout.version_magic(),
             encoding: WolfEncoding::Utf8,
             flag_block: &flag,
         };

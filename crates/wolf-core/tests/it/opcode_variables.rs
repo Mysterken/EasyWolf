@@ -1988,14 +1988,16 @@ fn load_file_of_a_missing_file_stores_no_file() {
 fn commands_121_and_124_see_one_hero_shadow_under_both_its_names() {
     // Command 121 writes one name and reads the other at once: system variable 36 holds
     // a signed 16-bit word, the hero shows its low byte. Command 124 reads field 8 of the
-    // hero (-2) from the drawn shadow, which Game.exe copies once a frame: in the run of
-    // the write it still reads the boot shadow 0 (the runner's next tick shows the new
-    // one: `event::tests::a_shadow_write_is_drawn_and_read_by_command_124_from_the_next_tick`).
-    for (dest, written, held, shown) in [
-        (9_000_036, 6, 6, 6),
-        (9_180_005, 6, 6, 6),
-        (9_000_036, -1, -1, 255),
-        (9_180_005, 0x1_0102, 0x0102, 2),
+    // hero (-2) from the drawn shadow. A character variable write draws at once; system
+    // variable 36 waits for the copy Game.exe makes once a frame, so in the run of the
+    // write it still reads the boot shadow 0 (the runner's next tick shows the new one:
+    // `event::tests::a_system_variable_36_write_is_drawn_from_the_next_tick`).
+    for (dest, written, held, shown, read_at_once) in [
+        (9_000_036, 6, 6, 6, 0),
+        (9_180_005, 6, 6, 6, 6),
+        (9_000_036, -1, -1, 255, 0),
+        (9_180_005, -1, -1, 255, -1),
+        (9_180_005, 0x1_0102, 0x0102, 2, 2),
     ] {
         let (mut interpreter, mut world) = run(&[
             command(121, &[dest, written, 0, 0]),
@@ -2006,7 +2008,7 @@ fn commands_121_and_124_see_one_hero_shadow_under_both_its_names() {
         interpreter.resume(&NONE, &mut world);
         assert_eq!(
             (v(&world, 0), v(&world, 1), v(&world, 2)),
-            (held, shown, 0),
+            (held, shown, read_at_once),
             "{dest} = {written}"
         );
         assert_eq!(i32::from(world.variables.hero_shadow()), shown);

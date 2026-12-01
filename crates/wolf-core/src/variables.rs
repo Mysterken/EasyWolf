@@ -570,8 +570,9 @@ pub struct VariableStore {
     /// section of their own.
     pub shadows: CharacterShadows,
     /// The shadows as drawn and as command 124's field 8 reads them: [`Self::shadows`]
-    /// as of the last [`Self::latch_shadows`], which the runner calls once a tick. Not
-    /// saved: a restore latches the restored shadows.
+    /// as of the last [`Self::latch_shadows`], which the runner calls once a tick, plus
+    /// the character variable writes made since. Not saved: a restore latches the
+    /// restored shadows.
     pub drawn_shadows: CharacterShadows,
     /// The map events as the character variables read them (`9_100_000 + 10 * e + f`
     /// and `9_190_000 + f`), keyed by event ID; not saved, the runner refreshes
@@ -864,7 +865,8 @@ impl VariableStore {
     /// Copies the shadows as written ([`Self::shadows`]) to the shadows drawn and read by
     /// command 124's field 8 ([`Self::drawn_shadows`]). Game.exe does this once a frame in
     /// the hero's update (`hero_character_variable_position_writes.md` §3.4), so a field 8
-    /// read in the tick of a write still sees the previous shadow.
+    /// read in the tick of a write of system variable 36 still sees the previous shadow. A
+    /// character variable write shows at once.
     pub const fn latch_shadows(&mut self) {
         self.drawn_shadows = self.shadows;
     }
@@ -906,21 +908,29 @@ impl VariableStore {
     }
 
     /// Writes field 5 of character `character`: the hero's goes to system variable 36 too
-    /// ([`Self::set_hero_shadow`]), a follower stores `value` itself. False for the other
-    /// characters.
+    /// ([`Self::set_hero_shadow`]), a follower stores `value` itself. Unlike a write of
+    /// system variable 36, it also draws the low byte of `value` at once, unresolved: a
+    /// follower's -2 draws 254 until the next [`Self::latch_shadows`]
+    /// (`hero_character_variable_position_writes.md` §3.4). False for the other characters.
     fn set_character_shadow(&mut self, character: usize, value: i32) -> bool {
+        let drawn = low_byte(value);
         if character == 0 {
             self.set_hero_shadow(value);
+            self.drawn_shadows.hero = drawn;
             return true;
         }
-        let stored = follower_slot(character).and_then(|slot| self.shadows.followers.get_mut(slot));
-        match stored {
-            Some(stored) => {
-                *stored = value;
-                true
-            }
-            None => false,
-        }
+        let Some(slot) = follower_slot(character) else {
+            return false;
+        };
+        let (Some(stored), Some(shown)) = (
+            self.shadows.followers.get_mut(slot),
+            self.drawn_shadows.followers.get_mut(slot),
+        ) else {
+            return false;
+        };
+        *stored = value;
+        *shown = i32::from(drawn);
+        true
     }
 
     /// Field `field` of map event `event_id` from the mirror the runner keeps
