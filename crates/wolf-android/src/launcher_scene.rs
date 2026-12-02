@@ -621,6 +621,14 @@ impl LauncherScene {
         self.notice
     }
 
+    /// What the player's moves on the screen asked to be heard and felt since the last call
+    /// ([`SlintLauncher::take_ui_cues`]). The screen's events are pulled first, which
+    /// is where its launches and switches are told.
+    pub fn take_ui_cues(&mut self) -> Vec<wolf_host::ui_feedback::UiCue> {
+        self.pull_events();
+        self.screen.take_ui_cues()
+    }
+
     /// What the player chose since the last call, oldest first.
     pub fn take_event(&mut self) -> Option<LauncherEvent> {
         self.pull_events();

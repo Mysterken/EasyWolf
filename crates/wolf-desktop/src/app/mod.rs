@@ -14,6 +14,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Icon, Window, WindowAttributes, WindowId};
 use wolf_core::InputSnapshot;
+use wolf_host::native_audio::UiVoice;
 use wolf_host::pacing::DisplayFacts;
 use wolf_host::precise_wait::SystemWaitClock;
 use wolf_host::vsync_steps::VsyncSteps;
@@ -335,6 +336,9 @@ pub struct DesktopApp {
     input_map: InputMap,
     /// The physical gamepads, read once a frame.
     pads: crate::gamepad::PadState,
+    /// Plays the sounds of the settings modal on the game's own output ([`Self::set_ui_voice`]);
+    /// `None` without a device.
+    ui_voice: Option<UiVoice>,
     /// The mouse and the first finger on a touch screen.
     pointer: PointerInput,
     /// Where the mouse last was, in window pixels: a button press carries no
@@ -466,6 +470,7 @@ impl DesktopApp {
             host,
             input_map: InputMap::new(),
             pads: crate::gamepad::PadState::new(),
+            ui_voice: None,
             pointer: PointerInput::new(),
             cursor: None,
             title_shown,
@@ -1016,6 +1021,12 @@ impl DesktopApp {
         facts
     }
 
+    /// Plays the cues of the settings modal (a tick, a latch, a thud) on `voice` from now on: the
+    /// voice of the game's own audio output ([`crate::audio::DesktopAudio::ui_voice`]).
+    pub fn set_ui_voice(&mut self, voice: Option<UiVoice>) {
+        self.ui_voice = voice;
+    }
+
     /// Reads the output stream's figures for the HUD from `probe` from now on.
     pub fn set_audio_probe(&mut self, probe: Option<crate::audio::AudioProbe>) {
         self.audio_probe = probe;
@@ -1140,6 +1151,9 @@ fn wheel_pixels(delta: MouseScrollDelta) -> (f32, f32) {
 
 #[cfg(test)]
 mod runtime_tests;
+
+#[cfg(test)]
+mod ui_cue_tests;
 
 #[cfg(test)]
 mod tests {

@@ -45,6 +45,7 @@ use crate::options::PackCommand;
 use crate::pack::{self, PackRequest, Target, Update};
 use crate::settings_keys::{is_toggle_key, nav_key, repeats};
 use crate::templates::{self, Source};
+use crate::ui_feedback::UiFeedback;
 use crate::unpack;
 
 /// The window's size, in logical pixels, when it opens.
@@ -126,6 +127,9 @@ pub struct Shelf {
     pack_out: Option<PathBuf>,
     /// The distribution profile of the game the export sheet is open for.
     profile: ProfileSheet,
+    /// What the cues of the launcher and the modal are heard and felt as; silent until
+    /// [`Self::with_feedback`].
+    feedback: UiFeedback,
 }
 
 impl Shelf {
@@ -161,10 +165,29 @@ impl Shelf {
             pack_job: None,
             pack_out: None,
             profile: ProfileSheet::default(),
+            feedback: UiFeedback::silent(),
         };
         shelf.screen.set_package_available(true);
         shelf.refresh();
         shelf
+    }
+
+    /// The shelf whose cues (a focus step, a switch, a sheet, a launch) are heard and felt as
+    /// `feedback` makes them.
+    #[must_use]
+    pub fn with_feedback(mut self, feedback: UiFeedback) -> Self {
+        self.feedback = feedback;
+        self
+    }
+
+    /// Plays the cues the launcher and the modal raised since the last call, under the settings the
+    /// modal edits ([`UiFeedback::play`]). Called after the events are answered, which is where
+    /// the launcher tells its launches and switches, and after a frame is composed, which is where
+    /// the modal opens and closes.
+    fn feel_cues(&mut self) {
+        let mut cues = self.screen.take_ui_cues();
+        cues.extend(self.session.take_ui_cues());
+        self.feedback.play(&cues, self.session.settings());
     }
 
     /// The shelf of `--pack`: its flags are what the export sheet starts from, and the game it
@@ -493,6 +516,7 @@ impl Shelf {
         for event in self.screen.take_events() {
             chosen = chosen.or(self.handle(event));
         }
+        self.feel_cues();
         chosen
     }
 
@@ -631,6 +655,12 @@ impl Shelf {
                 to_surface_pixel,
             );
         }
+        self.feel_cues();
+    }
+
+    /// Lets the last cue ring out before the shelf is dropped ([`UiFeedback::settle`]).
+    fn settle(&mut self) {
+        self.feedback.settle();
     }
 }
 
@@ -712,6 +742,10 @@ impl ShelfApp {
 
     fn finish(&mut self, event_loop: &ActiveEventLoop, choice: Choice) {
         self.shelf.flush_settings();
+        if matches!(choice, Choice::Game(_)) {
+            // The launch chime is the last thing the shelf says.
+            self.shelf.settle();
+        }
         self.choice = choice;
         event_loop.exit();
     }
@@ -966,7 +1000,7 @@ pub fn run(
     store: SettingsStore,
     pack: Option<PackCommand>,
 ) -> Result<Choice, Box<dyn std::error::Error>> {
-    let shelf = Shelf::new(library, store);
+    let shelf = Shelf::new(library, store).with_feedback(UiFeedback::on_device());
     let mut app = ShelfApp {
         shelf: match pack {
             Some(command) => shelf.with_pack(command),
