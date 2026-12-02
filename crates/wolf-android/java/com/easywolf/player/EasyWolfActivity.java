@@ -22,6 +22,9 @@ import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
 import android.util.Log;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -39,6 +42,11 @@ import java.util.TimeZone;
  * The app holds no storage permission: the picker grants read access to the one folder or file
  * the player chooses, until the process ends. The grant is not made persistable, because an
  * import copies the game once.
+ *
+ * It also turns the D-pad of a game controller, which Android reports as the hat axes of a
+ * joystick motion event (most USB-C controllers have no other D-pad), into the arrow-key presses
+ * the Rust side already understands ({@link #dispatchGenericMotionEvent}): winit's Android
+ * backend forwards the left stick's axes only.
  *
  * Top-level classes only (this one, {@link PickLauncher}, {@link SettingsLauncher}, {@link ShareLauncher} and {@link UrlLauncher}): the SDK's d8 crashes on a class with
  * an inner or an anonymous class compiled by a recent JDK.
@@ -78,6 +86,13 @@ public class EasyWolfActivity extends NativeActivity implements TextToSpeech.OnI
     /** Keeps the processor awake while a game is imported or removed; null when not held. */
     private PowerManager.WakeLock jobWakeLock;
 
+    /** How far a hat axis must lean to count as a pressed direction. */
+    private static final float HAT_DEADZONE = 0.5f;
+
+    /** The direction the controller's D-pad is held in, each axis -1, 0 or 1 (left/up are -1). */
+    private int prevHatX = 0;
+    private int prevHatY = 0;
+
     /** The picker's answer not yet taken: {@code kind TAB uri TAB name}, else null. */
     private String picked;
 
@@ -91,9 +106,75 @@ public class EasyWolfActivity extends NativeActivity implements TextToSpeech.OnI
     }
 
     @Override
+    protected void onPause() {
+        // A direction still held when the window goes away would never be released.
+        applyHat(0, 0, 0, 0L);
+        super.onPause();
+    }
+
+    @Override
     protected void onDestroy() {
         shutdownSpeech();
         super.onDestroy();
+    }
+
+    /**
+     * Turns the hat axes of a joystick motion event into D-pad key presses: a released direction
+     * is an {@code ACTION_UP} and a newly pressed one an {@code ACTION_DOWN} of
+     * {@code KEYCODE_DPAD_*}. True when the hat's state changed (the event is consumed); any other
+     * event goes on to the default handling.
+     */
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if ((event.getSource() & InputDevice.SOURCE_JOYSTICK) != 0
+                && event.getAction() == MotionEvent.ACTION_MOVE) {
+            int hatX = hatDirection(event.getAxisValue(MotionEvent.AXIS_HAT_X));
+            int hatY = hatDirection(event.getAxisValue(MotionEvent.AXIS_HAT_Y));
+            if (hatX != prevHatX || hatY != prevHatY) {
+                applyHat(hatX, hatY, event.getDeviceId(), event.getEventTime());
+                return true;
+            }
+        }
+        return super.dispatchGenericMotionEvent(event);
+    }
+
+    /** -1, 0 or 1: the side a hat axis leans to past the dead zone. */
+    private static int hatDirection(float axis) {
+        if (axis <= -HAT_DEADZONE) {
+            return -1;
+        }
+        return axis >= HAT_DEADZONE ? 1 : 0;
+    }
+
+    /** Moves the D-pad state to {@code hatX}, {@code hatY}: releases first, then presses. */
+    private void applyHat(int hatX, int hatY, int deviceId, long eventTime) {
+        if (hatX == prevHatX && hatY == prevHatY) {
+            return;
+        }
+        if (prevHatX != hatX && prevHatX != 0) {
+            sendDpadKey(KeyEvent.ACTION_UP, prevHatX < 0 ? KeyEvent.KEYCODE_DPAD_LEFT
+                    : KeyEvent.KEYCODE_DPAD_RIGHT, deviceId, eventTime);
+        }
+        if (prevHatY != hatY && prevHatY != 0) {
+            sendDpadKey(KeyEvent.ACTION_UP, prevHatY < 0 ? KeyEvent.KEYCODE_DPAD_UP
+                    : KeyEvent.KEYCODE_DPAD_DOWN, deviceId, eventTime);
+        }
+        if (prevHatX != hatX && hatX != 0) {
+            sendDpadKey(KeyEvent.ACTION_DOWN, hatX < 0 ? KeyEvent.KEYCODE_DPAD_LEFT
+                    : KeyEvent.KEYCODE_DPAD_RIGHT, deviceId, eventTime);
+        }
+        if (prevHatY != hatY && hatY != 0) {
+            sendDpadKey(KeyEvent.ACTION_DOWN, hatY < 0 ? KeyEvent.KEYCODE_DPAD_UP
+                    : KeyEvent.KEYCODE_DPAD_DOWN, deviceId, eventTime);
+        }
+        prevHatX = hatX;
+        prevHatY = hatY;
+    }
+
+    private void sendDpadKey(int action, int keyCode, int deviceId, long eventTime) {
+        long now = eventTime != 0L ? eventTime : android.os.SystemClock.uptimeMillis();
+        super.dispatchKeyEvent(new KeyEvent(now, now, action, keyCode, 0, 0, deviceId, 0, 0,
+                InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_DPAD));
     }
 
     private synchronized void startSpeech() {

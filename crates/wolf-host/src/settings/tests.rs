@@ -77,6 +77,7 @@ fn default_text() -> String {
          master_volume=100\n\
          bgm_volume=100\n\
          se_volume=100\n\
+         ui_sounds=1\n\
          soundfont=builtin\n\
          developer_options=0\n\
          no_clip=0\n\
@@ -121,6 +122,7 @@ fn everything_changed() -> PlayerSettings {
         master_volume: 80,
         bgm_volume: 60,
         se_volume: 40,
+        ui_sounds: false,
         soundfont: SoundFontChoice::File("Piano.sf2".into()),
         developer_options: true,
         no_clip: true,
@@ -136,6 +138,33 @@ fn everything_changed() -> PlayerSettings {
         shared_games_dir: Some("/storage/emulated/0/Games".into()),
         unknown: vec![("futuristic_option".into(), "super_turbo".into())],
     }
+}
+
+#[test]
+fn ui_sounds_default_on_and_persist_both_ways() {
+    assert!(PlayerSettings::default().ui_sounds);
+    // A file written before the switch existed reads as on.
+    assert!(PlayerSettings::parse("master_volume=50\n").ui_sounds);
+    for (text, expected) in [
+        ("ui_sounds=0\n", false),
+        ("ui_sounds=off\n", false),
+        ("ui_sounds=1\n", true),
+    ] {
+        assert_eq!(PlayerSettings::parse(text).ui_sounds, expected, "{text:?}");
+    }
+    // A value that makes no sense keeps the default.
+    assert!(PlayerSettings::parse("ui_sounds=maybe\n").ui_sounds);
+    let muted = PlayerSettings {
+        ui_sounds: false,
+        ..PlayerSettings::default()
+    };
+    assert!(muted.to_text().contains("ui_sounds=0\n"));
+    assert!(!PlayerSettings::parse(&muted.to_text()).ui_sounds);
+    // A game's override file carries the switch only when it differs from the system's.
+    let base = PlayerSettings::default();
+    assert!(muted.to_override_text(&base).contains("ui_sounds=0"));
+    assert!(!base.to_override_text(&base).contains("ui_sounds"));
+    assert!(!PlayerSettings::parse_override(&base, &muted.to_override_text(&base)).ui_sounds);
 }
 
 #[test]

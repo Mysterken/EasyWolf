@@ -7,8 +7,8 @@ import { ChoiceRow, Divider, FocusFrame, InfoBanner, MonoSwitch, Page, Row, Sect
 export component ControlsTab inherits Page {
     in-out property <int> dpad-style;
     // The row a pad or a keyboard has selected, as the overlay numbers its rows of this page
-    // (Layout 0, Pad Opacity 1, Pad Size 2, Left-Handed 3, Haptics 4, Control Type 5, Confirm Key 6,
-    // Cancel Key 7, Sub Key 8, Confirm Button 9); -1 for none.
+    // (Control Type 0, Layout 1, Left-Handed 2, Pad Opacity 3, Pad Size 4, Haptics 5, Confirm Key 6,
+    // Cancel Key 7, Sub Key 8, Confirm Button 9), top to bottom; -1 for none.
     in property <int> focused-row: -1;
     // Which face button confirms: 0 the right one (B), 1 the bottom one (A).
     in-out property <int> gamepad-layout;
@@ -34,11 +34,12 @@ export component ControlsTab inherits Page {
     if Shown.dpad-style || Shown.pad-layout || Shown.left-handed || Shown.pad-opacity || Shown.pad-scale || Shown.haptics: Section {
         title: "VIRTUAL GAMEPAD";
         if Shown.dpad-style: FocusFrame {
-            focused: root.focused-row == 5;
+            focused: root.focused-row == 0;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             ChoiceRow {
+                focused: root.focused-row == 0;
                 avail: root.row-width;
                 label: "Control Type";
                 option-width: 70px;
@@ -48,11 +49,12 @@ export component ControlsTab inherits Page {
         }
         if Shown.pad-layout && Shown.dpad-style: Divider { }
         if Shown.pad-layout: FocusFrame {
-            focused: root.focused-row == 0;
+            focused: root.focused-row == 1;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             ChoiceRow {
+                focused: root.focused-row == 1;
                 avail: root.row-width;
                 label: "Layout";
                 options: ["Classic", "Off"];
@@ -61,13 +63,14 @@ export component ControlsTab inherits Page {
         }
         if Shown.left-handed && (Shown.dpad-style || Shown.pad-layout): Divider { }
         if Shown.left-handed: FocusFrame {
-            focused: root.focused-row == 3;
+            focused: root.focused-row == 2;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             Row {
                 label: "Left-Handed";
                 MonoSwitch {
+                    focused: root.focused-row == 2;
                     reported <=> root.left-handed-spot;
                     checked <=> root.left-handed;
                 }
@@ -75,11 +78,12 @@ export component ControlsTab inherits Page {
         }
         if Shown.pad-opacity && (Shown.dpad-style || Shown.pad-layout || Shown.left-handed): Divider { }
         if Shown.pad-opacity: FocusFrame {
-            focused: root.focused-row == 1;
+            focused: root.focused-row == 3;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             SliderTile {
+                focused: root.focused-row == 3;
                 reported <=> root.pad-opacity-track;
                 label: "Pad Opacity";
                 min-label: "10%";
@@ -92,11 +96,12 @@ export component ControlsTab inherits Page {
         }
         if Shown.pad-scale && (Shown.dpad-style || Shown.pad-layout || Shown.left-handed || Shown.pad-opacity): Divider { }
         if Shown.pad-scale: FocusFrame {
-            focused: root.focused-row == 2;
+            focused: root.focused-row == 4;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             SliderTile {
+                focused: root.focused-row == 4;
                 reported <=> root.pad-scale-track;
                 label: "Pad Size";
                 min-label: "0.6x";
@@ -109,13 +114,14 @@ export component ControlsTab inherits Page {
         }
         if Shown.haptics && (Shown.dpad-style || Shown.pad-layout || Shown.left-handed || Shown.pad-opacity || Shown.pad-scale): Divider { }
         if Shown.haptics: FocusFrame {
-            focused: root.focused-row == 4;
+            focused: root.focused-row == 5;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             Row {
                 label: "Haptics";
                 MonoSwitch {
+                    focused: root.focused-row == 5;
                     checked <=> root.haptics;
                 }
             }
@@ -131,6 +137,7 @@ export component ControlsTab inherits Page {
             Row {
                 label: Shown.key-confirm-label;
                 Stepper {
+                    focused: root.focused-row == 6;
                     model: root.key-names;
                     current-index <=> root.key-confirm-index;
                     preferred-width: 150px;
@@ -148,6 +155,7 @@ export component ControlsTab inherits Page {
             Row {
                 label: Shown.key-cancel-label;
                 Stepper {
+                    focused: root.focused-row == 7;
                     model: root.key-names;
                     current-index <=> root.key-cancel-index;
                     preferred-width: 150px;
@@ -165,6 +173,7 @@ export component ControlsTab inherits Page {
             Row {
                 label: Shown.key-sub-label;
                 Stepper {
+                    focused: root.focused-row == 8;
                     model: root.key-names;
                     current-index <=> root.key-sub-index;
                     preferred-width: 150px;
@@ -182,6 +191,7 @@ export component ControlsTab inherits Page {
                 root.reveal(y, h);
             }
             ChoiceRow {
+                focused: root.focused-row == 9;
                 avail: root.row-width;
                 label: "Confirm Button";
                 caption: "Choose which face button confirms selections and interacts";

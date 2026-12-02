@@ -8,8 +8,8 @@ import { ChoiceRow, Divider, FocusFrame, InfoBanner, MonoSwitch, Page, Row, Sect
 export component DisplayTab inherits Page {
     in-out property <bool> extend-map;
     // The row a pad or a keyboard has selected, as the overlay numbers its rows of this page
-    // (Scale Mode 0, Texture Filter 1, Extend Map 2, Diagnostic HUD 3, HUD Corner 4, UI Size 5);
-    // -1 for none.
+    // (Extend Map 0, Scale Mode 1, Texture Filter 2, UI Size 3, Diagnostic HUD 4, HUD Corner 5),
+    // top to bottom; -1 for none.
     in property <int> focused-row: -1;
     in-out property <int> hud-corner;
     in-out property <int> hud-mode;
@@ -33,7 +33,7 @@ export component DisplayTab inherits Page {
     if Shown.extend-map || Shown.scale-mode || Shown.texture-filter || Shown.portrait-position: Section {
         title: "RENDERING";
         if Shown.extend-map: FocusFrame {
-            focused: root.focused-row == 2;
+            focused: root.focused-row == 0;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
@@ -41,17 +41,19 @@ export component DisplayTab inherits Page {
                 label: "Extend Map (Widescreen)";
                 hint: "Renders beyond 4:3 into the letterbox margins";
                 MonoSwitch {
+                    focused: root.focused-row == 0;
                     checked <=> root.extend-map;
                 }
             }
         }
         if Shown.scale-mode && Shown.extend-map: Divider { }
         if Shown.scale-mode: FocusFrame {
-            focused: root.focused-row == 0;
+            focused: root.focused-row == 1;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             ChoiceRow {
+                focused: root.focused-row == 1;
                 avail: root.row-width;
                 label: "Scale Mode";
                 badge: root.scale-mode == 0 ? "Aspect Ratio Lock" : "";
@@ -62,11 +64,12 @@ export component DisplayTab inherits Page {
         }
         if Shown.texture-filter && (Shown.extend-map || Shown.scale-mode): Divider { }
         if Shown.texture-filter: FocusFrame {
-            focused: root.focused-row == 1;
+            focused: root.focused-row == 2;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             ChoiceRow {
+                focused: root.focused-row == 2;
                 avail: root.row-width;
                 label: "Texture Filter";
                 badge: ["Crisp Pixel", "Sharp Pixel", "Smooth", "CRT Arcade", "Handheld LCD"][root.texture-filter];
@@ -99,7 +102,7 @@ export component DisplayTab inherits Page {
         }
         if Shown.ui-size && Shown.theme-mode: Divider { }
         if Shown.ui-size: FocusFrame {
-            focused: root.focused-row == 5;
+            focused: root.focused-row == 3;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
@@ -111,6 +114,7 @@ export component DisplayTab inherits Page {
                 root.ui-size-y = self.window-y;
             }
             ChoiceRow {
+                focused: root.focused-row == 3;
                 avail: root.row-width;
                 label: "UI Size";
                 options: ["Small", "Medium", "Large"];
@@ -139,11 +143,12 @@ export component DisplayTab inherits Page {
             root.diagnostics-end-y = self.window-end;
         }
         if Shown.hud-mode: FocusFrame {
-            focused: root.focused-row == 3;
+            focused: root.focused-row == 4;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             ChoiceRow {
+                focused: root.focused-row == 4;
                 avail: root.row-width;
                 label: "Diagnostic HUD";
                 options: ["Off", "Minimal", "Standard", "Detailed"];
@@ -152,11 +157,12 @@ export component DisplayTab inherits Page {
         }
         if Shown.hud-corner && Shown.hud-mode: Divider { }
         if Shown.hud-corner: FocusFrame {
-            focused: root.focused-row == 4;
+            focused: root.focused-row == 5;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             ChoiceRow {
+                focused: root.focused-row == 5;
                 avail: root.row-width;
                 label: "HUD Corner";
                 options: ["Top Left", "Top Right", "Bottom Left", "Bottom Right"];

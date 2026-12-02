@@ -71,6 +71,7 @@ const SETTINGS: &[(&str, Kind)] = &[
     ("master_volume", Kind::Count),
     ("bgm_volume", Kind::Count),
     ("se_volume", Kind::Count),
+    ("ui_sounds", Kind::Flag),
     ("soundfont", Kind::SoundFont),
     ("developer_options", Kind::Flag),
     ("no_clip", Kind::Flag),

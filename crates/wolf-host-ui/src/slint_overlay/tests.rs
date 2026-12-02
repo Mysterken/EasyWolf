@@ -1133,9 +1133,9 @@ fn the_selected_row_gets_a_ring_that_moves_nothing() {
         overlay.ui.get_pad_scale_track(),
     );
 
-    // Row 1 of the Controls tab is Pad Opacity.
-    overlay.show(&settings, SettingsTab::Controls, Some(1));
-    assert_eq!(overlay.ui.get_focused_row(), 1);
+    // Row 3 of the Controls tab is Pad Opacity.
+    overlay.show(&settings, SettingsTab::Controls, Some(3));
+    assert_eq!(overlay.ui.get_focused_row(), 3);
     let ringed = frame(&mut overlay);
     let (left, top, right, bottom) = changed_box(&plain, &ringed).expect("a ring is drawn");
     // Around the opacity slider and nothing else: the row above and the one below are not touched.
@@ -1148,7 +1148,7 @@ fn the_selected_row_gets_a_ring_that_moves_nothing() {
         bottom < scale_y,
         "the ring ends above the next row's slider: {bottom} < {scale_y}"
     );
-    assert!(right - left > 100, "the ring is as wide as the row");
+    assert!(right - left > 100, "the ring is as wide as the slider");
     // The ring is drawn over the layout: no row moved.
     assert_eq!(overlay.spot(ModalSpot::OpacityLeft), before_left);
     assert_eq!(overlay.ui.get_pad_scale_track().y, before_scale.y);
@@ -1157,6 +1157,69 @@ fn the_selected_row_gets_a_ring_that_moves_nothing() {
     overlay.show(&settings, SettingsTab::Controls, None);
     assert_eq!(overlay.ui.get_focused_row(), -1);
     assert!(frame(&mut overlay) == plain);
+}
+
+#[test]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn the_ring_hugs_the_control_of_the_row_not_the_row() {
+    let settings = PlayerSettings::default();
+    let mut overlay = overlay(&settings);
+    let plain = frame(&mut overlay);
+    let (switch_x, switch_y) = overlay.spot(ModalSpot::LeftHanded);
+
+    // Row 2 of the Controls tab is Left-Handed: a 48 x 28 switch at the right end of a wide row.
+    overlay.show(&settings, SettingsTab::Controls, Some(2));
+    let ringed = frame(&mut overlay);
+    let (left, top, right, bottom) = changed_box(&plain, &ringed).expect("a ring is drawn");
+    assert!(
+        left as i32 <= switch_x && switch_x <= right as i32,
+        "{left}..{right} holds the switch at {switch_x}"
+    );
+    assert!(
+        top as i32 <= switch_y && switch_y <= bottom as i32,
+        "{top}..{bottom} holds the switch at {switch_y}"
+    );
+    // Not the width of the row: the label's side of it is not ringed.
+    assert!(
+        right - left < SIZE.0 / 4,
+        "the ring is {} pixels wide, around the switch only",
+        right - left
+    );
+    assert!(bottom - top < 64, "and {} pixels high", bottom - top);
+}
+
+#[test]
+fn the_ui_sounds_switch_follows_the_settings_and_edits_them() {
+    let mut settings = PlayerSettings::default();
+    let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Audio);
+    overlay.resize(SIZE.0, SIZE.1);
+    assert!(overlay.ui.get_ui_sounds(), "on by default");
+
+    overlay.ui.set_ui_sounds(false);
+    overlay.store(&mut settings, true);
+    assert!(!settings.ui_sounds);
+    // Nothing else of the audio page moved with it.
+    assert_eq!(settings.se_volume, PlayerSettings::default().se_volume);
+
+    // A change made elsewhere reaches the switch, and flipping it back is carried over too.
+    settings.ui_sounds = true;
+    overlay.show(&settings, SettingsTab::Audio, None);
+    assert!(overlay.ui.get_ui_sounds());
+    overlay.ui.set_ui_sounds(false);
+    overlay.store(&mut settings, true);
+    assert!(!settings.ui_sounds);
+}
+
+#[test]
+fn a_pack_that_hides_ui_sounds_does_not_show_its_row() {
+    use crate::slint_ui::Shown;
+    use wolf_host::pack_config::PackConfig;
+    let hidden = PackConfig::parse("preset = \"full\"\n[ui]\nhidden_settings = [\"ui_sounds\"]\n")
+        .resolve(TargetPlatform::Desktop);
+    let mut overlay = SlintOverlay::new(&PlayerSettings::default(), &[], SettingsTab::Audio);
+    assert!(overlay.ui.global::<Shown>().get_ui_sounds());
+    overlay.set_policy(hidden);
+    assert!(!overlay.ui.global::<Shown>().get_ui_sounds());
 }
 
 #[test]
@@ -1172,8 +1235,8 @@ fn only_the_shown_tab_takes_the_focus_and_the_ring_scrolls_into_view() {
         "the UI Size row starts below the page's fold"
     );
 
-    // Row 5 of the Display tab is UI Size.
-    overlay.show(&settings, SettingsTab::Display, Some(5));
+    // Row 3 of the Display tab is UI Size.
+    overlay.show(&settings, SettingsTab::Display, Some(3));
     overlay.refresh();
     let y = track_y(&overlay);
     assert!(

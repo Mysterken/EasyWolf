@@ -137,6 +137,22 @@ fn the_players_sliders_scale_the_cue_and_zero_mutes_it() {
 }
 
 #[test]
+fn the_ui_sounds_switch_mutes_the_cues_and_nothing_else() {
+    let mut muted = settings(100, 100);
+    muted.ui_sounds = false;
+    assert_eq!(cue_gain(&muted), None, "switched off");
+    // The sliders are not touched: the sound effects' own gain is still full.
+    assert_eq!(Volumes::from_settings(&muted).effects(), 1.0);
+    // Switched on again, the sliders scale the cue as before.
+    muted.ui_sounds = true;
+    assert_eq!(cue_gain(&muted), Some(1.0));
+    let mut half = settings(50, 50);
+    assert_eq!(cue_gain(&half), Some(0.25));
+    half.ui_sounds = false;
+    assert_eq!(cue_gain(&half), None);
+}
+
+#[test]
 fn a_frame_plays_its_strongest_cue_and_the_first_of_equals() {
     use UiCue::*;
     assert_eq!(UiCue::strongest(&[]), None);

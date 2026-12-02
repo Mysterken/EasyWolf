@@ -1364,7 +1364,10 @@ fn the_developer_row_closes_the_modal_and_opens_the_panel_on_the_engine_tab() {
     let mut host = host();
     session.sync_host(&mut host, false);
     session.overlay.open(SettingsTab::System);
-    assert!(session.nav(SettingsNav::Up), "wraps to the last row");
+    assert!(
+        session.nav(SettingsNav::Down),
+        "to the panel row under the Developer Mode switch"
+    );
     assert!(session.is_open());
     assert!(!host.hud.is_open());
 

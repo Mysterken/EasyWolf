@@ -111,6 +111,17 @@ mod tests {
     }
 
     #[test]
+    fn ui_sounds_off_plays_nothing_with_the_sliders_up() {
+        let (voice, source) = rig();
+        let off = PlayerSettings {
+            ui_sounds: false,
+            ..PlayerSettings::default()
+        };
+        assert_eq!(voice.play_frame(&[UiCue::LaunchChime], &off), None);
+        assert!(pull(source, 4800).iter().all(|s| *s == 0.0));
+    }
+
+    #[test]
     fn a_frame_plays_its_strongest_cue_under_the_players_volume() {
         let (voice, source) = rig();
         let settings = PlayerSettings::default();

@@ -2,15 +2,17 @@
 // The Audio page of the settings.
 
 import { Shown, SliderTrack } from "../palette.slint";
-import { Divider, FocusFrame, Page, Row, Section, SliderTile, Stepper } from "../widgets.slint";
+import { Divider, FocusFrame, MonoSwitch, Page, Row, Section, SliderTile, Stepper } from "../widgets.slint";
 
 export component AudioTab inherits Page {
     in-out property <float> bgm-volume;
     // The row a pad or a keyboard has selected, as the overlay numbers its rows of this page
-    // (Master Volume 0, BGM Volume 1, SE Volume 2, SoundFont 3); -1 for none.
+    // (Master Volume 0, BGM Volume 1, SE Volume 2, UI Sounds 3, SoundFont 4); -1 for none.
     in property <int> focused-row: -1;
     in-out property <float> master-volume;
     in-out property <float> se-volume;
+    // The engine's own interface sounds on or off; a game's sound effects are not affected.
+    in-out property <bool> ui-sounds;
     in-out property <int> soundfont-index;
     in property <[string]> soundfont-names;
 
@@ -19,7 +21,7 @@ export component AudioTab inherits Page {
     in-out property <SliderTrack> bgm-volume-track;
     in-out property <SliderTrack> se-volume-track;
 
-    if Shown.master-volume || Shown.bgm-volume || Shown.se-volume: Section {
+    if Shown.master-volume || Shown.bgm-volume || Shown.se-volume || Shown.ui-sounds: Section {
         title: "VOLUME";
         if Shown.master-volume: FocusFrame {
             focused: root.focused-row == 0;
@@ -27,6 +29,7 @@ export component AudioTab inherits Page {
                 root.reveal(y, h);
             }
             SliderTile {
+                focused: root.focused-row == 0;
                 reported <=> root.master-volume-track;
                 label: "Master Volume";
                 min-label: "0%";
@@ -44,6 +47,7 @@ export component AudioTab inherits Page {
                 root.reveal(y, h);
             }
             SliderTile {
+                focused: root.focused-row == 1;
                 reported <=> root.bgm-volume-track;
                 label: "BGM Volume";
                 min-label: "0%";
@@ -61,6 +65,7 @@ export component AudioTab inherits Page {
                 root.reveal(y, h);
             }
             SliderTile {
+                focused: root.focused-row == 2;
                 reported <=> root.se-volume-track;
                 label: "SE Volume";
                 min-label: "0%";
@@ -71,11 +76,26 @@ export component AudioTab inherits Page {
                 value <=> root.se-volume;
             }
         }
+        if Shown.ui-sounds && (Shown.master-volume || Shown.bgm-volume || Shown.se-volume): Divider { }
+        if Shown.ui-sounds: FocusFrame {
+            focused: root.focused-row == 3;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: "UI Sounds";
+                hint: "The ticks and clicks of the menus. Game sound effects are not affected.";
+                MonoSwitch {
+                    focused: root.focused-row == 3;
+                    checked <=> root.ui-sounds;
+                }
+            }
+        }
     }
     if Shown.soundfont: Section {
         title: "MUSIC";
         if Shown.soundfont: FocusFrame {
-            focused: root.focused-row == 3;
+            focused: root.focused-row == 4;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
@@ -84,6 +104,7 @@ export component AudioTab inherits Page {
                 // The names differ in length: a width of its own keeps the right edge
                 // in line with the switches and the options above.
                 Stepper {
+                    focused: root.focused-row == 4;
                     model: root.soundfont-names;
                     current-index <=> root.soundfont-index;
                     preferred-width: 170px;

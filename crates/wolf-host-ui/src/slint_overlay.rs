@@ -281,6 +281,7 @@ struct Values {
     master_volume: f32,
     bgm_volume: f32,
     se_volume: f32,
+    ui_sounds: bool,
     soundfont: i32,
     developer_options: bool,
     no_clip: bool,
@@ -482,6 +483,7 @@ impl Values {
             master_volume: slider(Setting::MasterVolume),
             bgm_volume: slider(Setting::BgmVolume),
             se_volume: slider(Setting::SeVolume),
+            ui_sounds: settings.ui_sounds,
             soundfont,
             developer_options: settings.developer_options,
             no_clip: settings.no_clip,
@@ -530,6 +532,7 @@ impl Values {
             master_volume: ui.get_master_volume(),
             bgm_volume: ui.get_bgm_volume(),
             se_volume: ui.get_se_volume(),
+            ui_sounds: ui.get_ui_sounds(),
             soundfont: ui.get_soundfont_index(),
             developer_options: ui.get_developer_options(),
             no_clip: ui.get_no_clip(),
@@ -590,6 +593,7 @@ impl Values {
         put!(master_volume, set_master_volume);
         put!(bgm_volume, set_bgm_volume);
         put!(se_volume, set_se_volume);
+        put!(ui_sounds, set_ui_sounds);
         put!(soundfont, set_soundfont_index);
         put!(developer_options, set_developer_options);
         put!(no_clip, set_no_clip);
@@ -679,6 +683,7 @@ impl Values {
         slider!(master_volume, Setting::MasterVolume);
         slider!(bgm_volume, Setting::BgmVolume);
         slider!(se_volume, Setting::SeVolume);
+        flag!(ui_sounds, Setting::UiSounds);
         if self.soundfont != loaded.soundfont
             && let Some(name) = usize::try_from(self.soundfont)
                 .ok()

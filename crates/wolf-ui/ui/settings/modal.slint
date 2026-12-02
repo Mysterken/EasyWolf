@@ -88,6 +88,8 @@ export component SettingsModal inherits Window {
     in-out property <float> master-volume: 1.0;
     in-out property <float> bgm-volume: 1.0;
     in-out property <float> se-volume: 1.0;
+    // The engine's own interface sounds (a game's sound effects are not affected).
+    in-out property <bool> ui-sounds: true;
     in property <[string]> soundfont-names: ["Built-in"];
     in-out property <int> soundfont-index: 0;
 
@@ -508,6 +510,7 @@ export component SettingsModal inherits Window {
                     bgm-volume <=> root.bgm-volume;
                     master-volume <=> root.master-volume;
                     se-volume <=> root.se-volume;
+                    ui-sounds <=> root.ui-sounds;
                     soundfont-index <=> root.soundfont-index;
                     soundfont-names: root.soundfont-names;
                 }

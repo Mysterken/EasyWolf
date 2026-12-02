@@ -73,7 +73,7 @@ fn tab_names_rows_and_cycling() {
         .iter()
         .map(|tab| (tab.row_count(false), tab.row_count(true)))
         .collect();
-    assert_eq!(counts, [(10, 10), (10, 10), (6, 6), (4, 4), (1, 6)]);
+    assert_eq!(counts, [(10, 10), (10, 10), (6, 6), (5, 5), (1, 6)]);
 
     // The cycle wraps over the five tabs, locked or not.
     assert_eq!(SettingsTab::System.next(), SettingsTab::Controls);
@@ -164,7 +164,9 @@ fn volume_steps_by_five_and_clamps() {
 fn opacity_and_scale_clamp_without_float_drift() {
     let mut overlay = open_on(SettingsTab::Controls);
     let mut settings = PlayerSettings::default();
-    nav(&mut overlay, &mut settings, SettingsNav::Down);
+    for _ in 0..controls_row(Setting::PadOpacity) {
+        nav(&mut overlay, &mut settings, SettingsNav::Down);
+    }
     for _ in 0..30 {
         nav(&mut overlay, &mut settings, SettingsNav::Left);
     }
@@ -207,8 +209,8 @@ fn long_press_and_fast_forward_clamp() {
 
     settings.developer_options = true;
     overlay.open(SettingsTab::System);
-    // Past the Developer Mode switch and the no-clip row: fast-forward.
-    for _ in 0..2 {
+    // Past the Developer Mode switch, the diagnostic panel and the no-clip row: fast-forward.
+    for _ in 0..3 {
         nav(&mut overlay, &mut settings, SettingsNav::Down);
     }
     for _ in 0..20 {
@@ -236,7 +238,7 @@ fn off_grid_values_snap_to_the_nearest_step() {
 fn toggles_flip_on_left_right_and_confirm() {
     let mut overlay = open_on(SettingsTab::Controls);
     let mut settings = PlayerSettings::default();
-    for _ in 0..3 {
+    for _ in 0..controls_row(Setting::LeftHanded) {
         nav(&mut overlay, &mut settings, SettingsNav::Down);
     }
     assert!(!settings.left_handed);
@@ -253,6 +255,8 @@ fn choices_cycle_with_wrap_around() {
     let mut overlay = open_on(SettingsTab::Controls);
     let mut settings = PlayerSettings::default();
     assert_eq!(settings.pad_layout, PadLayout::Classic);
+    // The layout is the row under the control type.
+    nav(&mut overlay, &mut settings, SettingsNav::Down);
     nav(&mut overlay, &mut settings, SettingsNav::Left);
     assert_eq!(settings.pad_layout, PadLayout::Off);
     nav(&mut overlay, &mut settings, SettingsNav::Right);
@@ -260,10 +264,8 @@ fn choices_cycle_with_wrap_around() {
     nav(&mut overlay, &mut settings, SettingsNav::Confirm);
     assert_eq!(settings.pad_layout, PadLayout::Off);
 
-    // The control type is the Controls tab's row above the three key rows and the gamepad
-    // confirm button, four choices that wrap both ways. Up from the first row wraps to the last.
-    let rows = SettingsTab::Controls.row_count(false);
-    for _ in 0..rows - controls_row(Setting::DpadStyle) {
+    // The control type is the Controls tab's first row, four choices that wrap both ways.
+    for _ in 0..controls_row(Setting::PadLayout) - controls_row(Setting::DpadStyle) {
         nav(&mut overlay, &mut settings, SettingsNav::Up);
     }
     assert_eq!(settings.dpad_style, DpadStyle::Cross4Way);
@@ -281,7 +283,13 @@ fn choices_cycle_with_wrap_around() {
         assert_eq!(settings.dpad_style, expected);
     }
 
+    // Extend Map heads the Display tab, then the scale mode and the filter.
     overlay.open(SettingsTab::Display);
+    nav(&mut overlay, &mut settings, SettingsNav::Confirm);
+    assert!(settings.extend_map);
+    nav(&mut overlay, &mut settings, SettingsNav::Left);
+    assert!(!settings.extend_map);
+    nav(&mut overlay, &mut settings, SettingsNav::Down);
     nav(&mut overlay, &mut settings, SettingsNav::Left);
     assert_eq!(settings.scale_mode, ScaleMode::Stretch);
     nav(&mut overlay, &mut settings, SettingsNav::Down);
@@ -298,11 +306,8 @@ fn choices_cycle_with_wrap_around() {
         }
         assert_eq!(settings.filter_mode, expected);
     }
+    // Past the UI Size row to the HUD.
     nav(&mut overlay, &mut settings, SettingsNav::Down);
-    nav(&mut overlay, &mut settings, SettingsNav::Confirm);
-    assert!(settings.extend_map);
-    nav(&mut overlay, &mut settings, SettingsNav::Left);
-    assert!(!settings.extend_map);
     nav(&mut overlay, &mut settings, SettingsNav::Down);
     nav(&mut overlay, &mut settings, SettingsNav::Left);
     assert_eq!(settings.hud_mode, HudMode::Detailed);
@@ -340,7 +345,8 @@ fn soundfont_cycles_through_builtin_and_listed_files() {
     let fonts = vec!["a.sf2".to_owned(), "b.sf2".to_owned()];
     let mut overlay = open_on(SettingsTab::Audio);
     let mut settings = PlayerSettings::default();
-    for _ in 0..3 {
+    // Past the three volumes and the UI Sounds switch.
+    for _ in 0..4 {
         overlay.handle_nav(SettingsNav::Down, &mut settings, &fonts);
     }
     let mut seen = Vec::new();
@@ -458,9 +464,9 @@ fn resetting_the_system_tab_resets_the_developer_rows_but_not_their_gate() {
 }
 
 #[test]
-fn the_diagnostic_panel_row_ends_the_unlocked_system_tab() {
+fn the_diagnostic_panel_row_follows_the_developer_mode_switch_on_the_unlocked_system_tab() {
     let rows = SettingsTab::System.rows(true);
-    assert_eq!(rows.last().copied(), Some(Setting::DiagnosticPanel));
+    assert_eq!(rows.get(1).copied(), Some(Setting::DiagnosticPanel));
     assert_eq!(Setting::DiagnosticPanel.label(), "Diagnostic Panel");
     assert_eq!(Setting::DeveloperOptions.label(), "Developer Mode");
     assert!(
@@ -490,7 +496,8 @@ fn confirming_the_diagnostic_panel_row_asks_for_the_panel_once() {
         ..PlayerSettings::default()
     };
     assert!(!overlay.take_open_diagnostic());
-    nav(&mut overlay, &mut settings, SettingsNav::Up);
+    // The panel row is the one under the Developer Mode switch.
+    nav(&mut overlay, &mut settings, SettingsNav::Down);
     let before = settings.clone();
     nav(&mut overlay, &mut settings, SettingsNav::Left);
     nav(&mut overlay, &mut settings, SettingsNav::Right);
@@ -508,8 +515,8 @@ fn other_developer_rows_never_ask_for_the_panel() {
         developer_options: true,
         ..PlayerSettings::default()
     };
-    // From the Developer Mode switch to the row before the panel.
-    overlay.select_row(1);
+    // From the row under the panel to the last one.
+    overlay.select_row(2);
     for _ in 0..4 {
         nav(&mut overlay, &mut settings, SettingsNav::Confirm);
         nav(&mut overlay, &mut settings, SettingsNav::Down);
@@ -532,8 +539,8 @@ fn clicking_the_diagnostic_panel_row_asks_for_the_panel() {
     assert!(!settings.developer_options, "which the press flipped off");
     settings.developer_options = true;
 
-    // The panel row is the sixth of the page.
-    let button = center(SettingsOverlay::row_bounds(w, h, 5));
+    // The panel row is the second of the page.
+    let button = center(SettingsOverlay::row_bounds(w, h, 1));
     assert!(click(&mut overlay, &mut settings, button));
     assert!(overlay.take_open_diagnostic());
 }
@@ -546,14 +553,14 @@ fn the_open_label_is_drawn_on_the_diagnostic_panel_row() {
         ..PlayerSettings::default()
     };
     let mut overlay = open_on(SettingsTab::System);
-    overlay.select_row(5);
+    overlay.select_row(1);
     let mut other = buffer(w, h, Color::BLACK);
     overlay.render(
         &mut OverlayCanvas::from_slice(w, h, &mut other),
         &settings,
         &[],
     );
-    let row = SettingsOverlay::row_bounds(w, h, 5);
+    let row = SettingsOverlay::row_bounds(w, h, 1);
     let accent_in_row = |pixels: &[Color]| {
         let mut n = 0;
         for y in row.y..row.y + i32::try_from(row.height).unwrap() {
@@ -777,7 +784,7 @@ fn clicking_toggles_and_choice_arrows() {
     let mut settings = PlayerSettings::default();
 
     // Anywhere on a toggle row flips it.
-    let left_handed = layout.row_rect(3);
+    let left_handed = layout.row_rect(controls_row(Setting::LeftHanded));
     click(&mut overlay, &mut settings, center(left_handed));
     assert!(settings.left_handed);
     click(
@@ -788,7 +795,7 @@ fn clicking_toggles_and_choice_arrows() {
     assert!(!settings.left_handed);
 
     // The arrows of a choice row.
-    let layout_row = layout.row_rect(0);
+    let layout_row = layout.row_rect(controls_row(Setting::PadLayout));
     let control = layout.control(layout_row);
     let y = layout_row.y + 3;
     click(&mut overlay, &mut settings, (control.x + 2, y));
@@ -821,7 +828,7 @@ fn drag(overlay: &mut SettingsOverlay, settings: &mut PlayerSettings, (x, y): (i
 fn dragging_over_a_toggle_row_never_flips_it() {
     let layout = Layout::new(1280, 720);
     let mut settings = PlayerSettings::default();
-    let row = layout.row_rect(3);
+    let row = layout.row_rect(controls_row(Setting::LeftHanded));
     // The press flips it once; every move of the finger after it leaves it be.
     let mut overlay = press_on(SettingsTab::Controls, &mut settings, center(row));
     assert!(settings.left_handed);
@@ -844,7 +851,7 @@ fn dragging_over_a_toggle_row_never_flips_it() {
 fn dragging_over_a_choice_row_never_cycles_it() {
     let layout = Layout::new(1280, 720);
     let mut settings = PlayerSettings::default();
-    let row = layout.row_rect(0);
+    let row = layout.row_rect(controls_row(Setting::PadLayout));
     let control = layout.control(row);
     let y = row.y + 3;
     let mut overlay = open_on(SettingsTab::Controls);
@@ -1152,7 +1159,7 @@ fn stacked_rows_press_on_the_lower_line_and_select_on_the_upper() {
     // Choice: the lower line holds the arrows; the label line only selects.
     let mut settings = PlayerSettings::default();
     let mut overlay = open_on(SettingsTab::Controls);
-    let row = layout.row_rect(0);
+    let row = layout.row_rect(controls_row(Setting::PadLayout));
     let control = layout.control(row);
     press(&mut overlay, &mut settings, (control.x + 2, row.y + 2));
     assert_eq!(settings.pad_layout, PlayerSettings::default().pad_layout);
@@ -1163,12 +1170,16 @@ fn stacked_rows_press_on_the_lower_line_and_select_on_the_upper() {
     assert_eq!(settings.pad_layout, PadLayout::Classic);
 
     // Toggle: anywhere on the row.
-    press(&mut overlay, &mut settings, center(layout.row_rect(3)));
+    press(
+        &mut overlay,
+        &mut settings,
+        center(layout.row_rect(controls_row(Setting::LeftHanded))),
+    );
     assert!(settings.left_handed);
 
     // Slider: the label line sets nothing, the track on the lower line does, and a drag
     // follows the finger across the whole card width.
-    let slider = layout.row_rect(1);
+    let slider = layout.row_rect(controls_row(Setting::PadOpacity));
     let track = layout.track(layout.control(slider));
     let track_w = i32::try_from(track.width).unwrap();
     let before = settings.pad_opacity;
@@ -1300,8 +1311,8 @@ fn reset_tab_on_the_display_tab_puts_the_ui_size_back_to_medium() {
 fn the_extend_map_row_toggles_on_the_display_tab_and_resets() {
     let (w, h) = (1060, 2376);
     let layout = Layout::new(w, h);
-    let row = layout.row_rect(2);
-    assert_eq!(SettingsTab::Display.rows(false)[2], Setting::ExtendMap);
+    let row = layout.row_rect(0);
+    assert_eq!(SettingsTab::Display.rows(false)[0], Setting::ExtendMap);
     let mut settings = PlayerSettings::default();
     let mut overlay = open_on(SettingsTab::Display);
     let (x, y) = center(row);
@@ -1926,6 +1937,33 @@ fn the_touch_tab_lists_probing_margin_taps_and_the_swipe_step_in_its_sections() 
 }
 
 #[test]
+fn the_audio_tab_lists_ui_sounds_between_the_volumes_and_the_soundfont() {
+    assert_eq!(
+        SettingsTab::Audio.rows(false),
+        [
+            Setting::MasterVolume,
+            Setting::BgmVolume,
+            Setting::SeVolume,
+            Setting::UiSounds,
+            Setting::SoundFont,
+        ]
+    );
+    assert_eq!(Setting::UiSounds.label(), "UI Sounds");
+    assert_eq!(Setting::UiSounds.key(), Some("ui_sounds"));
+    assert_eq!(Setting::UiSounds.kind(), Kind::Toggle);
+
+    let defaults = PlayerSettings::default();
+    let mut settings = defaults.clone();
+    assert!(Setting::UiSounds.flag_value(&settings), "on by default");
+    Setting::UiSounds.adjust(&mut settings, &[], true);
+    assert!(!settings.ui_sounds && !Setting::UiSounds.flag_value(&settings));
+    // The game's sound effects are the volumes' alone: the switch leaves them be.
+    assert_eq!(settings.se_volume, defaults.se_volume);
+    Setting::UiSounds.reset(&mut settings, &defaults);
+    assert_eq!(settings, defaults);
+}
+
+#[test]
 fn the_swipe_sensitivity_slider_steps_whole_millimetres_from_4_to_16() {
     let mut overlay = open_on(SettingsTab::Touch);
     let mut settings = PlayerSettings::default();
@@ -1996,8 +2034,8 @@ fn setting_a_key_swaps_with_the_row_that_holds_it_and_ignores_other_rows() {
 
 #[test]
 fn left_and_right_step_the_ui_size_through_small_medium_and_large() {
-    // Row 5 of the Display tab is UI Size.
-    assert_eq!(SettingsTab::Display.rows(false)[5], Setting::UiSize);
+    // Row 3 of the Display tab is UI Size.
+    assert_eq!(SettingsTab::Display.rows(false)[3], Setting::UiSize);
     let mut settings = PlayerSettings::default();
     let mut picks = Vec::new();
     for _ in 0..4 {
