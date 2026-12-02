@@ -59,6 +59,7 @@ fn entity<'a>(sheet: &'a Texture, (x, y): (f32, f32)) -> RenderEntity<'a> {
         bush: false,
         masked: false,
         above_characters: false,
+        pass_through: false,
     }
 }
 

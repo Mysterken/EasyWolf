@@ -36,6 +36,7 @@ fn sheet_entity(texture: &Texture, tile_y: f32) -> RenderEntity<'_> {
         bush: false,
         masked: false,
         above_characters: false,
+        pass_through: false,
     }
 }
 
@@ -67,10 +68,9 @@ fn same_row_keeps_list_order() {
 }
 
 #[test]
-fn above_characters_come_last_on_their_row_only() {
+fn above_characters_come_after_every_row_of_the_ordinary_entities() {
     let sheet = solid_sheet(Color::RED);
     let above = |y| RenderEntity {
-        masked: false,
         above_characters: true,
         ..sheet_entity(&sheet, y)
     };
@@ -84,11 +84,49 @@ fn above_characters_come_last_on_their_row_only() {
     assert!(std::ptr::eq(sorted[0], &entities[2]));
     assert!(std::ptr::eq(sorted[1], &entities[1]));
     assert!(std::ptr::eq(sorted[2], &entities[0]));
-    // ...but an entity on a lower row is still drawn over it.
+    // ...and over an ordinary entity on a lower row too (sub-bucket 2).
     let entities = [sheet_entity(&sheet, 2.0), above(1.0)];
+    let sorted = depth_sorted(&entities, TILE);
+    assert!(std::ptr::eq(sorted[0], &entities[0]));
+    assert!(std::ptr::eq(sorted[1], &entities[1]));
+}
+
+#[test]
+fn a_pass_through_entity_on_a_lower_row_is_drawn_under_the_ordinary_one() {
+    let sheet = solid_sheet(Color::RED);
+    let pass = |y| RenderEntity {
+        pass_through: true,
+        ..sheet_entity(&sheet, y)
+    };
+    // The player-like ordinary entity on row 1, the pass-through one on row 2.
+    let entities = [sheet_entity(&sheet, 1.0), pass(2.0)];
     let sorted = depth_sorted(&entities, TILE);
     assert!(std::ptr::eq(sorted[0], &entities[1]));
     assert!(std::ptr::eq(sorted[1], &entities[0]));
+    // Pass-through entities still sort by row among themselves.
+    let entities = [pass(2.0), pass(1.0)];
+    let sorted = depth_sorted(&entities, TILE);
+    assert!(std::ptr::eq(sorted[0], &entities[1]));
+}
+
+#[test]
+fn above_characters_wins_over_pass_through() {
+    let sheet = solid_sheet(Color::RED);
+    let both = RenderEntity {
+        pass_through: true,
+        above_characters: true,
+        ..sheet_entity(&sheet, 0.0)
+    };
+    assert_eq!(both.sub_bucket(), 2);
+    let pass = RenderEntity {
+        pass_through: true,
+        ..sheet_entity(&sheet, 3.0)
+    };
+    let entities = [both, sheet_entity(&sheet, 2.0), pass];
+    let sorted = depth_sorted(&entities, TILE);
+    assert!(std::ptr::eq(sorted[0], &entities[2]));
+    assert!(std::ptr::eq(sorted[1], &entities[1]));
+    assert!(std::ptr::eq(sorted[2], &entities[0]));
 }
 
 #[test]
@@ -550,6 +588,7 @@ fn sheet_at<'a>(texture: &'a Texture, shadow: &'a Texture, height: i32) -> Rende
         bush: false,
         masked: false,
         above_characters: false,
+        pass_through: false,
     }
 }
 
