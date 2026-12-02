@@ -206,3 +206,7 @@ opt-level = 3
 
 [profile.dev.package.flate2]
 opt-level = 3
+
+# Android controller D-pad (AXIS_HAT_X/Y) forwarded as DPAD key events.
+[patch.crates-io]
+winit = { path = "third_party/winit" }
