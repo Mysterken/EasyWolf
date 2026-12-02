@@ -440,6 +440,7 @@ impl MobileApp {
         self.host.set_window_active(false);
         self.host.input = wolf_core::InputSnapshot::default();
         self.audio.pause();
+        self.ui_audio.close();
         self.cancel_speech();
     }
 

@@ -3170,8 +3170,20 @@ fn every_touch_on_the_library_modal_draws_it_again() {
             "{phase:?} left the modal undrawn"
         );
     }
-    // A switch snaps: the frame the tap asks for is the last one, nothing keeps moving.
-    assert!(!rig.app.session.is_animating());
+    // The focus pill glides after a tap: frames keep being asked for, and it comes to rest.
+    let mut frames = 0;
+    while rig.app.session.is_animating() && frames < 600 {
+        let _ = rig
+            .app
+            .session
+            .compose(W, H, &wolf_render::overlay::HudStats::default());
+        std::thread::sleep(Duration::from_millis(5));
+        frames += 1;
+    }
+    assert!(
+        !rig.app.session.is_animating(),
+        "the modal never came to rest"
+    );
 }
 
 #[test]

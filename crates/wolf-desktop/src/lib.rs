@@ -81,6 +81,7 @@ mod speech;
 mod templates;
 mod tick_source;
 mod timer;
+mod ui_feedback;
 mod unpack;
 mod wgpu_presenter;
 
@@ -337,6 +338,7 @@ pub fn run(
     }
     let audio = desktop_audio(data_dir, audio_files);
     let audio_probe = audio.probe();
+    let ui_voice = audio.ui_voice();
     host.set_audio(session.wrap_audio(Box::new(audio)));
     host.set_speech_engine(session.wrap_speech(engine::system_speech()));
     println!("  Pacing:      {}", command.pacing.summary());
@@ -357,6 +359,7 @@ pub fn run(
         Preferences { session, store },
     );
     app.set_audio_probe(audio_probe);
+    app.set_ui_voice(ui_voice);
     // `--load-state` and `--paused`, once the host has its saves, fonts and audio.
     app.apply_debug_launch(&command.debug)?;
     match shelf_loop {

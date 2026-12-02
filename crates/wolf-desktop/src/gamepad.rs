@@ -7,9 +7,88 @@
 //!
 //! The pads that can rumble give the haptic ticks the Android vibrator gives
 //! ([`wolf_host::EngineHost::take_haptics`], while the player's haptics setting is on) as a short
-//! pulse of both motors ([`Pads::rumble`]); a pad without force feedback does nothing.
+//! pulse of both motors ([`Pads::rumble`]); a pad without force feedback does nothing. The same
+//! pads feel the launcher's and the settings modal's cues ([`PadState::ui_cues`]): a light tick
+//! for a focus step, a firmer pulse for a launched game ([`Pulse::of`]).
 
 use wolf_core::InputSnapshot;
+use wolf_host::ui_feedback::UiCue;
+
+/// One pulse of the pad's two motors: how long, and how hard each motor turns (of `u16::MAX`).
+///
+/// The strong motor is the low, heavy one and the weak motor the high, light one, so a light tick
+/// uses the weak motor alone and a thud leans on the strong one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    not(any(
+        target_os = "windows",
+        target_os = "macos",
+        all(target_os = "linux", feature = "linux-gamepad")
+    )),
+    allow(dead_code, reason = "a build without a gamepad backend plays no pulse")
+)]
+pub struct Pulse {
+    /// How long the motors turn, in milliseconds.
+    pub millis: u32,
+    /// The strength of the strong (low) motor; `0` leaves it still.
+    pub strong: u16,
+    /// The strength of the weak (high) motor; `0` leaves it still.
+    pub weak: u16,
+}
+
+impl Pulse {
+    /// The haptic tick of a touch selection and of the game's own haptics: a light pulse of both
+    /// motors.
+    #[cfg_attr(
+        not(any(
+            target_os = "windows",
+            target_os = "macos",
+            all(target_os = "linux", feature = "linux-gamepad")
+        )),
+        allow(dead_code, reason = "a build without a gamepad backend plays no pulse")
+    )]
+    pub const TICK: Self = Self {
+        millis: 25,
+        strong: 0x6000,
+        weak: 0x6000,
+    };
+
+    /// The pulse a UI cue is felt as, from the lightest to the firmest, as the sounds go.
+    pub const fn of(cue: UiCue) -> Self {
+        match cue {
+            UiCue::FocusTick => Self {
+                millis: 15,
+                strong: 0,
+                weak: 0x3000,
+            },
+            UiCue::ToggleLatch => Self {
+                millis: 20,
+                strong: 0x2000,
+                weak: 0x4000,
+            },
+            UiCue::SheetThud => Self {
+                millis: 30,
+                strong: 0x6000,
+                weak: 0x2000,
+            },
+            UiCue::LaunchChime => Self {
+                millis: 60,
+                strong: 0xA000,
+                weak: 0x8000,
+            },
+        }
+    }
+}
+
+/// The pulse a frame's `cues` are worth, or `None`: the player turned haptics off (`enabled`), or
+/// the frame raised no cue. Several cues in one frame are one pulse, the strongest
+/// ([`UiCue::strongest`]), as the motors would run over each other.
+pub fn pulse_for(cues: &[UiCue], enabled: bool) -> Option<Pulse> {
+    if !enabled {
+        return None;
+    }
+    UiCue::strongest(cues).map(Pulse::of)
+}
 
 #[cfg(any(
     target_os = "windows",
@@ -19,20 +98,19 @@ use wolf_core::InputSnapshot;
 mod pads {
     use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Repeat, Replay, Ticks};
     use gilrs::{Axis, Button, GamepadId, Gilrs};
+    use std::collections::HashMap;
     use wolf_core::InputSnapshot;
     use wolf_host::gamepad::{self, PAD_BUTTONS};
 
-    /// How long a haptic tick rumbles. gilrs runs its force feedback in 50 ms ticks, so the pulse
-    /// lasts one of them.
-    const PULSE_MS: u32 = 25;
-    /// The strength of both motors during a pulse (of `u16::MAX`): a light tick, not a shake.
-    const PULSE_MAGNITUDE: u16 = 0x6000;
+    use super::Pulse;
 
     /// The connected gamepads.
     pub struct Pads {
         gilrs: Option<Gilrs>,
-        /// The pulse of the pads that can rumble, with those pads (made again when they change).
-        pulse: Option<(Vec<GamepadId>, Effect)>,
+        /// The pads that can rumble, and the effects made for them, one per pulse played so far
+        /// (made again when the pads change).
+        rumbling: Vec<GamepadId>,
+        effects: HashMap<Pulse, Effect>,
     }
 
     impl Pads {
@@ -41,32 +119,46 @@ mod pads {
             let gilrs = Gilrs::new()
                 .map_err(|error| log::warn!("gamepads unavailable: {error}"))
                 .ok();
-            Self { gilrs, pulse: None }
+            Self {
+                gilrs,
+                rumbling: Vec::new(),
+                effects: HashMap::new(),
+            }
         }
 
         /// Rumbles every connected pad that has force feedback once, shortly; nothing when none
         /// has it or the system refuses the effect.
         pub fn rumble(&mut self) {
+            self.rumble_pulse(Pulse::TICK);
+        }
+
+        /// Plays `pulse` on every connected pad that has force feedback; nothing when none has it
+        /// or the system refuses the effect.
+        pub fn rumble_pulse(&mut self, pulse: Pulse) {
             let Some(gilrs) = &mut self.gilrs else {
                 return;
             };
+            // A pad plugged in since the last poll is known to the backend only once its events
+            // are read, as the shelf (which reads no pad) needs.
+            while gilrs.next_event().is_some() {}
             let rumbling: Vec<GamepadId> = gilrs
                 .gamepads()
                 .filter(|(_, pad)| pad.is_ff_supported())
                 .map(|(id, _)| id)
                 .collect();
-            if rumbling.is_empty() {
-                self.pulse = None;
+            if rumbling != self.rumbling {
+                self.effects.clear();
+                self.rumbling = rumbling;
+            }
+            if self.rumbling.is_empty() {
                 return;
             }
-            if self
-                .pulse
-                .as_ref()
-                .is_none_or(|(pads, _)| *pads != rumbling)
+            if !self.effects.contains_key(&pulse)
+                && let Some(effect) = effect_of(gilrs, &self.rumbling, pulse)
             {
-                self.pulse = pulse(gilrs, &rumbling).map(|effect| (rumbling, effect));
+                self.effects.insert(pulse, effect);
             }
-            if let Some((_, effect)) = &self.pulse
+            if let Some(effect) = self.effects.get(&pulse)
                 && let Err(error) = effect.play()
             {
                 log::debug!("gamepad rumble refused: {error}");
@@ -87,10 +179,11 @@ mod pads {
         }
     }
 
-    /// One pulse of both motors on `pads`, played once per `play`.
-    fn pulse(gilrs: &mut Gilrs, pads: &[GamepadId]) -> Option<Effect> {
+    /// `pulse` on `pads`, played once per `play`. gilrs runs its force feedback in 50 ms ticks, so
+    /// a pulse shorter than that lasts one of them. A motor of strength `0` is left out.
+    fn effect_of(gilrs: &mut Gilrs, pads: &[GamepadId], pulse: Pulse) -> Option<Effect> {
         let scheduling = Replay {
-            play_for: Ticks::from_ms(PULSE_MS),
+            play_for: Ticks::from_ms(pulse.millis),
             ..Replay::default()
         };
         let motor = |kind| BaseEffect {
@@ -98,13 +191,18 @@ mod pads {
             scheduling,
             envelope: gilrs::ff::Envelope::default(),
         };
-        EffectBuilder::new()
-            .add_effect(motor(BaseEffectType::Strong {
-                magnitude: PULSE_MAGNITUDE,
-            }))
-            .add_effect(motor(BaseEffectType::Weak {
-                magnitude: PULSE_MAGNITUDE,
-            }))
+        let mut builder = EffectBuilder::new();
+        if pulse.strong > 0 {
+            builder.add_effect(motor(BaseEffectType::Strong {
+                magnitude: pulse.strong,
+            }));
+        }
+        if pulse.weak > 0 {
+            builder.add_effect(motor(BaseEffectType::Weak {
+                magnitude: pulse.weak,
+            }));
+        }
+        builder
             .gamepads(pads)
             .repeat(Repeat::For(scheduling.play_for))
             .finish(gilrs)
@@ -169,6 +267,7 @@ mod pads {
     all(target_os = "linux", feature = "linux-gamepad")
 )))]
 mod pads {
+    use super::Pulse;
     use wolf_core::InputSnapshot;
 
     /// No gamepads.
@@ -195,6 +294,13 @@ mod pads {
             reason = "the same call as the build that reads pads"
         )]
         pub fn rumble(&mut self) {}
+
+        /// Nothing to rumble.
+        #[allow(
+            clippy::unused_self,
+            reason = "the same call as the build that reads pads"
+        )]
+        pub fn rumble_pulse(&mut self, _pulse: Pulse) {}
     }
 }
 
@@ -245,6 +351,15 @@ impl PadState {
     pub fn haptics(&mut self, ticks: u32, enabled: bool) {
         if wants_rumble(ticks, enabled) {
             self.pads.rumble();
+        }
+    }
+
+    /// Gives the frame's UI `cues` ([`wolf_host::ui_feedback::UiCue`]) to the pads that rumble, as
+    /// the one pulse of the strongest ([`pulse_for`]), while the player's haptics setting
+    /// (`enabled`) is on. A pad without force feedback, and a machine without pads, feel nothing.
+    pub fn ui_cues(&mut self, cues: &[UiCue], enabled: bool) {
+        if let Some(pulse) = pulse_for(cues, enabled) {
+            self.pads.rumble_pulse(pulse);
         }
     }
 
@@ -303,6 +418,51 @@ mod tests {
         assert!(!wants_rumble(2, false));
         // A pad state with no pad that rumbles takes the ticks without failing.
         PadState::new().haptics(2, true);
+    }
+
+    #[test]
+    fn a_cue_is_felt_as_its_own_pulse_and_only_with_haptics_on() {
+        let cue = UiCue::LaunchChime;
+        assert_eq!(pulse_for(&[cue], true), Some(Pulse::of(cue)));
+        assert_eq!(pulse_for(&[cue], false), None, "the player turned it off");
+        assert_eq!(pulse_for(&[], true), None, "nothing happened");
+        // A pad state with no pad that rumbles takes the cues without failing.
+        PadState::new().ui_cues(&[UiCue::FocusTick, cue], true);
+        PadState::new().ui_cues(&[cue], false);
+    }
+
+    #[test]
+    fn a_frame_with_several_cues_is_the_strongest_one_pulse() {
+        let frame = [UiCue::FocusTick, UiCue::SheetThud, UiCue::ToggleLatch];
+        assert_eq!(pulse_for(&frame, true), Some(Pulse::of(UiCue::SheetThud)));
+        let launch = [UiCue::LaunchChime, UiCue::SheetThud];
+        assert_eq!(
+            pulse_for(&launch, true),
+            Some(Pulse::of(UiCue::LaunchChime))
+        );
+    }
+
+    #[test]
+    fn the_pulses_grow_with_the_cue_and_a_tick_is_the_lightest() {
+        let strength = |cue| {
+            let pulse = Pulse::of(cue);
+            (
+                pulse.millis,
+                u32::from(pulse.strong) + u32::from(pulse.weak),
+            )
+        };
+        for pair in UiCue::ALL.windows(2) {
+            let (lighter, firmer) = (strength(pair[0]), strength(pair[1]));
+            assert!(lighter.0 <= firmer.0, "{pair:?} lasts longer as it grows");
+            assert!(lighter.1 < firmer.1, "{pair:?} turns harder as it grows");
+        }
+        // The light tick leaves the heavy motor still; every pulse turns some motor.
+        assert_eq!(Pulse::of(UiCue::FocusTick).strong, 0);
+        for cue in UiCue::ALL {
+            let pulse = Pulse::of(cue);
+            assert!(pulse.strong > 0 || pulse.weak > 0, "{cue:?} is felt");
+            assert!(pulse.millis <= 100, "{cue:?} is a pulse, not a shake");
+        }
     }
 
     #[test]

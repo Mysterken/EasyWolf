@@ -9,13 +9,16 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use rodio::source::ChannelVolume;
 use rodio::{Player, Source};
 use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
 use wolf_host::GameFiles;
 use wolf_host::files::{data_path, join};
-use wolf_host::native_audio::{SoundFiles, SoundLibrary};
+use wolf_host::native_audio::{SoundFiles, SoundLibrary, UiVoice};
+use wolf_host::settings::PlayerSettings;
+use wolf_host::ui_feedback::{DEFAULT_RATE, UiCue, cue_gain};
 
 pub use wolf_host::native_audio::{
     BGM_CACHE_LIMIT, BgmSource, DecodedSound, PcmSource, SOUND_CACHE_LIMIT, TaggedLoop, is_midi,
@@ -122,6 +125,145 @@ impl wolf_host::library::AudioHandle for AudioControl {
 
     fn telemetry(&self) -> Option<wolf_render::AudioTelemetry> {
         AudioControl::telemetry(self)
+    }
+}
+
+/// How long the UI output stays open once the last cue has played: a library or a modal that is
+/// left alone does not keep a stream (and the speaker) busy, and the next cue opens it again.
+pub const UI_OUTPUT_IDLE: Duration = Duration::from_secs(30);
+
+/// How long after a failed opening the UI output is not tried again.
+const UI_OUTPUT_RETRY: Duration = Duration::from_secs(10);
+
+/// Where the UI sounds ([`UiCue`]) of the library and the settings modal play.
+///
+/// The library has no game, so no [`AndroidAudio`] and no stream, and a game's stream is its own
+/// (the host owns it behind a handle that only pauses it). The UI plays on a stream of its own,
+/// opened by the first cue that can be heard and closed again after [`UI_OUTPUT_IDLE`]. Nothing is
+/// opened for a muted player, for a frame with no cue, or in a test.
+pub struct UiAudio {
+    place: UiPlace,
+    open: Option<UiOpen>,
+    /// When a failed opening may be tried again.
+    retry_at: Option<Instant>,
+}
+
+/// Where a [`UiAudio`] gets its voice from.
+enum UiPlace {
+    /// Nowhere: no sound.
+    Silent,
+    /// The device's output stream, opened on demand.
+    Device,
+    /// A voice made by the caller, kept for good (a test's mixer).
+    Fixed,
+}
+
+/// An open UI output.
+struct UiOpen {
+    voice: UiVoice,
+    /// Dropping the stream stops its sound, so it lives as long as the voice is used.
+    _stream: Option<out_stream::Output>,
+    /// When the last cue was played.
+    last: Instant,
+}
+
+impl UiAudio {
+    /// No sound: what the app has until the front end gives it the device.
+    pub const fn silent() -> Self {
+        Self {
+            place: UiPlace::Silent,
+            open: None,
+            retry_at: None,
+        }
+    }
+
+    /// The UI sounds on the device's output, opened by the first cue that can be heard.
+    pub const fn on_device() -> Self {
+        Self {
+            place: UiPlace::Device,
+            open: None,
+            retry_at: None,
+        }
+    }
+
+    /// The UI sounds on `voice`, which stays open.
+    pub fn with_voice(voice: UiVoice, now: Instant) -> Self {
+        Self {
+            place: UiPlace::Fixed,
+            open: Some(UiOpen {
+                voice,
+                _stream: None,
+                last: now,
+            }),
+            retry_at: None,
+        }
+    }
+
+    /// Plays the strongest of `cues` ([`UiVoice::play_frame`]) under the player's volume sliders
+    /// (`settings`) at `now`, opening the output if it is not. The cue played, if any: none for a
+    /// muted player, for no cue, or without an output.
+    pub fn play(
+        &mut self,
+        cues: &[UiCue],
+        settings: &PlayerSettings,
+        now: Instant,
+    ) -> Option<UiCue> {
+        if cues.is_empty() || cue_gain(settings).is_none() {
+            return None;
+        }
+        let open = self.opened(now)?;
+        open.last = now;
+        open.voice.play_frame(cues, settings)
+    }
+
+    /// Closes the output of the device when no cue has played on it for [`UI_OUTPUT_IDLE`].
+    pub fn close_if_idle(&mut self, now: Instant) {
+        if matches!(self.place, UiPlace::Device)
+            && self
+                .open
+                .as_ref()
+                .is_some_and(|open| now.saturating_duration_since(open.last) >= UI_OUTPUT_IDLE)
+        {
+            self.open = None;
+        }
+    }
+
+    /// Closes the output of the device now (the app went to the background). The next cue opens
+    /// it again.
+    pub fn close(&mut self) {
+        if matches!(self.place, UiPlace::Device) {
+            self.open = None;
+        }
+    }
+
+    /// Whether an output of the device is open.
+    pub fn is_open(&self) -> bool {
+        matches!(self.place, UiPlace::Device) && self.open.is_some()
+    }
+
+    /// The open output, opened now if the device is the place and no output is.
+    fn opened(&mut self, now: Instant) -> Option<&mut UiOpen> {
+        if self.open.is_none()
+            && matches!(self.place, UiPlace::Device)
+            && self.retry_at.is_none_or(|at| now >= at)
+        {
+            match out_stream::open() {
+                Ok(stream) => {
+                    let rate = stream.mixer_rate().unwrap_or(DEFAULT_RATE);
+                    self.open = Some(UiOpen {
+                        voice: UiVoice::new(stream.mixing.clone(), rate),
+                        _stream: Some(stream),
+                        last: now,
+                    });
+                    self.retry_at = None;
+                }
+                Err(error) => {
+                    log::debug!("no audio output for the UI sounds ({error})");
+                    self.retry_at = Some(now + UI_OUTPUT_RETRY);
+                }
+            }
+        }
+        self.open.as_mut()
     }
 }
 
@@ -846,5 +988,83 @@ mod tests {
         assert_eq!(paused(&playing), (true, true, true));
         playing.set_paused(false);
         assert_eq!(paused(&playing), (false, false, false));
+    }
+
+    /// A UI voice playing into the mixer that is returned.
+    fn ui_voice() -> (UiVoice, rodio::mixer::MixerSource) {
+        use wolf_host::native_audio::output::Mixing;
+        use wolf_host::native_audio::{channel_count, sample_rate};
+        let (handle, source) = rodio::mixer::mixer(channel_count(2), sample_rate(48_000));
+        (UiVoice::new(Mixing::Direct(handle), 48_000), source)
+    }
+
+    fn peak(source: rodio::mixer::MixerSource) -> f32 {
+        source
+            .take(9_600)
+            .fold(0.0, |peak: f32, sample| peak.max(sample.abs()))
+    }
+
+    #[test]
+    fn a_cue_is_heard_under_the_players_volume() {
+        let (voice, source) = ui_voice();
+        let now = Instant::now();
+        let mut audio = UiAudio::with_voice(voice, now);
+        let played = audio.play(
+            &[UiCue::FocusTick, UiCue::SheetThud],
+            &PlayerSettings::default(),
+            now,
+        );
+        assert_eq!(played, Some(UiCue::SheetThud), "the strongest of the frame");
+        assert!(peak(source) > 0.0);
+    }
+
+    #[test]
+    fn a_muted_player_or_a_quiet_frame_plays_nothing() {
+        let (voice, source) = ui_voice();
+        let now = Instant::now();
+        let mut audio = UiAudio::with_voice(voice, now);
+        let muted = PlayerSettings {
+            master_volume: 0,
+            ..PlayerSettings::default()
+        };
+        assert_eq!(audio.play(&[UiCue::LaunchChime], &muted, now), None);
+        assert_eq!(audio.play(&[], &PlayerSettings::default(), now), None);
+        assert_eq!(peak(source), 0.0);
+    }
+
+    #[test]
+    fn the_device_is_not_opened_until_a_cue_can_be_heard() {
+        let now = Instant::now();
+        let mut audio = UiAudio::on_device();
+        assert!(!audio.is_open());
+        assert_eq!(audio.play(&[], &PlayerSettings::default(), now), None);
+        let muted = PlayerSettings {
+            se_volume: 0,
+            ..PlayerSettings::default()
+        };
+        assert_eq!(audio.play(&[UiCue::FocusTick], &muted, now), None);
+        assert!(!audio.is_open(), "a muted cue opens no stream");
+        // The app's own audio is silent until the front end gives it the device.
+        let mut silent = UiAudio::silent();
+        assert_eq!(
+            silent.play(&[UiCue::LaunchChime], &PlayerSettings::default(), now),
+            None
+        );
+        assert!(!silent.is_open());
+    }
+
+    #[test]
+    fn a_fixed_voice_is_never_closed_for_being_idle() {
+        let (voice, _source) = ui_voice();
+        let now = Instant::now();
+        let mut audio = UiAudio::with_voice(voice, now);
+        audio.close_if_idle(now + UI_OUTPUT_IDLE * 2);
+        audio.close();
+        let played = audio.play(
+            &[UiCue::ToggleLatch],
+            &PlayerSettings::default(),
+            now + UI_OUTPUT_IDLE * 3,
+        );
+        assert_eq!(played, Some(UiCue::ToggleLatch));
     }
 }

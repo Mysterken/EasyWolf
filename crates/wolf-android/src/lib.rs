@@ -361,7 +361,12 @@ mod entry {
         let screen = app.clone();
         mobile.set_keep_screen_on(move |on| crate::system_ui::set_keep_screen_on(&screen, on));
         let buzzer = app.clone();
-        mobile.set_haptics(move || crate::haptics::tick(&buzzer));
+        mobile.set_haptics({
+            let buzzer = buzzer.clone();
+            move || crate::haptics::tick(&buzzer)
+        });
+        mobile.set_ui_haptics(move |cue| crate::haptics::play(&buzzer, cue));
+        mobile.set_ui_audio(crate::audio::UiAudio::on_device());
         match JniSpeech::new(app) {
             Ok(speech) => mobile.set_speech_engine(Rc::new(AndroidSpeech(speech))),
             Err(e) => log::warn!("No synthetic voice, spoken text stays unspoken: {e}"),

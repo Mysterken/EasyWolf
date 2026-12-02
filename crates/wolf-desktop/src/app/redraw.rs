@@ -20,8 +20,24 @@ impl DesktopApp {
         self.sync_extend_aspect();
         let rendered = self.draw_frame();
         self.present_frame(rendered, locked.is_some());
+        self.feel_ui_cues();
         let ticks = self.host.take_haptics();
         self.pads.haptics(ticks, self.session.settings().haptics);
+    }
+
+    /// Plays the cues the settings modal raised in the frame just composed, which is when it opens
+    /// and closes: the strongest as a sound on the game's output and as a pulse on the pads that
+    /// rumble, under the player's volume and `haptics` settings.
+    pub(super) fn feel_ui_cues(&mut self) {
+        let cues = self.session.take_ui_cues();
+        if cues.is_empty() {
+            return;
+        }
+        let settings = self.session.settings();
+        if let Some(voice) = &self.ui_voice {
+            voice.play_frame(&cues, settings);
+        }
+        self.pads.ui_cues(&cues, settings.haptics);
     }
 
     /// Reads the gamepads for this frame's ticks. Start opens and closes the settings, as `F2`

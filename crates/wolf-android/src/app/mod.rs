@@ -29,6 +29,7 @@ use wolf_host_ui::{InputHintMode, SettingsContext, SettingsPresentation, Setting
 
 use wolf_host::pack_config::{SettingsPolicy, TargetPlatform};
 
+use crate::audio::UiAudio;
 use crate::gpu::{LOCKED_GAME_FRAME_RATE_HZ, NO_FRAME_RATE_PREFERENCE_HZ};
 use wolf_host::perf_hint::PerformanceHint;
 
@@ -57,6 +58,7 @@ use wolf_host::library::{AudioHandle, NoAudioHandle};
 use wolf_host::pacing::{PacingStats, PresentTimes, TickBatch};
 use wolf_host::saves::{SaveError, SaveStore};
 use wolf_host::scaler::Viewport;
+use wolf_host::ui_feedback::UiCue;
 use wolf_host::winit_keys::entry_key;
 use wolf_host::{PatchError, PatchStore};
 use wolf_render::HudKey;
@@ -71,6 +73,9 @@ mod settings;
 #[cfg(test)]
 mod tests;
 mod touch;
+#[cfg(test)]
+mod ui_cue_tests;
+mod ui_cues;
 
 use jobs::*;
 pub use lifecycle::memory_pressure_for_trim_level;
@@ -231,6 +236,11 @@ pub struct MobileApp {
     /// Buzzes the vibrator once ([`crate::haptics`]); run when ticks of the touch selection
     /// were made.
     haptics: Option<Box<dyn Fn()>>,
+    /// Feels a UI cue of the library or the settings modal ([`crate::haptics::play`]); run for the
+    /// strongest cue of a frame while the player's haptics setting is on.
+    ui_haptics: Option<Box<dyn Fn(UiCue)>>,
+    /// Where the UI cues are heard: the library has no game, so no stream of its own.
+    ui_audio: UiAudio,
     /// The synthetic voice of command 122's `<<MS_VOICE_PLAY` ([`crate::speech`]), installed in
     /// the host of every game.
     speech: Option<Rc<dyn SpeechEngine>>,
@@ -368,6 +378,8 @@ impl MobileApp {
             keep_screen_on: None,
             keep_screen_on_applied: None,
             haptics: None,
+            ui_haptics: None,
+            ui_audio: UiAudio::silent(),
             speech: None,
             session,
             game_scope: None,
@@ -423,6 +435,17 @@ impl MobileApp {
     /// ([`EngineHost::take_haptics`]) while the player's haptics setting is on.
     pub fn set_haptics(&mut self, buzz: impl Fn() + 'static) {
         self.haptics = Some(Box::new(buzz));
+    }
+
+    /// Sets what feels a UI cue, run once for the strongest cue of a frame of the library or the
+    /// settings modal while the player's haptics setting is on.
+    pub fn set_ui_haptics(&mut self, feel: impl Fn(UiCue) + 'static) {
+        self.ui_haptics = Some(Box::new(feel));
+    }
+
+    /// Sets where the UI cues are heard (`UiAudio::on_device` on a phone; the default is silent).
+    pub fn set_ui_audio(&mut self, audio: UiAudio) {
+        self.ui_audio = audio;
     }
 
     /// Sets the voice every game speaks with, behind the volume settings. It is
@@ -503,9 +526,11 @@ impl ApplicationHandler for MobileApp {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let redrawn = matches!(event, WindowEvent::RedrawRequested);
         match event {
             WindowEvent::CloseRequested => {
                 self.flush_settings();
+                self.ui_audio.close();
                 event_loop.exit();
             }
             WindowEvent::Touch(touch) => {
@@ -591,6 +616,10 @@ impl ApplicationHandler for MobileApp {
             },
             _ => {}
         }
+        // The modal raises its cues when it is composed, which is when it opens and closes.
+        if redrawn {
+            self.feel_ui_cues(Instant::now());
+        }
     }
 
     /// Runs the ticks that are due, requests a redraw if any ran, and sleeps
@@ -601,6 +630,7 @@ impl ApplicationHandler for MobileApp {
             return;
         }
         let report = self.tick(Instant::now());
+        self.feel_ui_cues(Instant::now());
         if self.wants_exit() {
             self.flush_settings();
             event_loop.exit();

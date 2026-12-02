@@ -13,7 +13,9 @@ use rodio::mixer::Mixer;
 use rodio::source::ChannelVolume;
 use rodio::{ChannelCount, DeviceSinkBuilder, MixerDeviceSink, Player, SampleRate, Source};
 use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
-use wolf_host::native_audio::{SoundFiles, SoundLibrary};
+use wolf_host::native_audio::output::Mixing;
+use wolf_host::native_audio::{SoundFiles, SoundLibrary, UiVoice};
+use wolf_host::ui_feedback::DEFAULT_RATE;
 use wolf_host::{GameFiles, resolve_ignoring_case};
 
 pub use wolf_host::native_audio::{DecodedSound, PcmSource, pan_gains};
@@ -82,6 +84,25 @@ impl Backend {
             Self::Default { mixer, .. } => mixer,
             #[cfg(test)]
             Self::Offline(mixer) => mixer,
+        }
+    }
+
+    /// The voice of the UI sounds ([`UiVoice`]) on this output's mixer, made at the rate the mixer
+    /// runs at where it is known.
+    fn ui_voice(&self) -> UiVoice {
+        match self {
+            Self::LowLatency(stream) => UiVoice::new(
+                Mixing::Supervised {
+                    mixer: stream.mixer.clone(),
+                    link: stream.link.clone(),
+                },
+                stream.rate,
+            ),
+            Self::Default { mixer, .. } => {
+                UiVoice::new(Mixing::Default(mixer.clone()), DEFAULT_RATE)
+            }
+            #[cfg(test)]
+            Self::Offline(mixer) => UiVoice::new(Mixing::Direct(mixer.clone()), DEFAULT_RATE),
         }
     }
 
@@ -232,6 +253,35 @@ pub struct DesktopAudio {
     soundfont: Option<SoundFontSource>,
 }
 
+/// An output device that plays the UI sounds alone: the shelf's, where no game (and so no
+/// [`DesktopAudio`]) is running. It holds the stream open for as long as it lives.
+pub struct UiOutput {
+    voice: UiVoice,
+    _backend: Backend,
+}
+
+impl UiOutput {
+    /// Opens the default output device; `None` where there is none (headless machines,
+    /// containers), which the caller goes on without.
+    pub fn open() -> Option<Self> {
+        match Backend::open() {
+            Ok(backend) => Some(Self {
+                voice: backend.ui_voice(),
+                _backend: backend,
+            }),
+            Err(error) => {
+                log::debug!("no audio output for the UI sounds ({error})");
+                None
+            }
+        }
+    }
+
+    /// The voice that plays on this output.
+    pub fn voice(&self) -> &UiVoice {
+        &self.voice
+    }
+}
+
 /// The game's files, as the sound library reads them: on disk under the data directory, or in
 /// memory when the game is a sideloaded archive.
 struct DesktopFiles {
@@ -344,6 +394,14 @@ impl DesktopAudio {
             #[cfg(test)]
             Backend::Offline(_) => None,
         }
+    }
+
+    /// The voice of the settings modal's sounds ([`UiVoice`]) on this engine's output, usable after
+    /// the engine moved into the host; `None` without a device. It plays on the mixer the game's
+    /// sounds play on, so the modal and the game share one stream, and it falls silent when the
+    /// engine is dropped.
+    pub fn ui_voice(&self) -> Option<UiVoice> {
+        self.output.as_ref().map(|output| output.backend.ui_voice())
     }
 
     /// Resolves and decodes files but never opens a device; MIDI is skipped
