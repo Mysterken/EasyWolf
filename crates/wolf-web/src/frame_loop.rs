@@ -111,6 +111,46 @@ pub(super) fn listen(
             runner.borrow_mut().focus(focused);
         })?;
     }
+    listen_runtime(window, runner, listeners)
+}
+
+/// Attaches the listeners of the pack's `[runtime]` table: `visibilitychange` on the document
+/// (a hidden tab mutes and pauses as an unfocused one does), and, only for a pack that asks
+/// (`confirm_on_exit`), `beforeunload` on the window, which has the browser ask before the page
+/// closes while a game runs. They come off with the game's other listeners, so a page with no
+/// game running never asks.
+fn listen_runtime(
+    window: &Window,
+    runner: &Rc<RefCell<Runner>>,
+    listeners: &mut Listeners,
+) -> Result<(), JsValue> {
+    let document = runner.borrow().document.clone();
+    let hidden_runner = runner.clone();
+    let shown = document.clone();
+    listeners.add(&document, "visibilitychange", move |_: Event| {
+        let visible = shown.visibility_state() == web_sys::VisibilityState::Visible;
+        if let Ok(mut runner) = hidden_runner.try_borrow_mut() {
+            runner.visibility(visible);
+        }
+    })?;
+    if runner.borrow().page.wants_exit_guard() {
+        let runner = runner.clone();
+        listeners.add(
+            window,
+            "beforeunload",
+            move |event: web_sys::BeforeUnloadEvent| {
+                let confirms = runner
+                    .try_borrow()
+                    .is_ok_and(|runner| runner.page.confirms_exit(!runner.host.should_exit));
+                if confirms {
+                    // The browser shows its own text; an empty return value asks in the browsers
+                    // that still look at it.
+                    event.prevent_default();
+                    event.set_return_value("");
+                }
+            },
+        )?;
+    }
     Ok(())
 }
 

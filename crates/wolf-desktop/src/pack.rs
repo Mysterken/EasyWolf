@@ -5,20 +5,25 @@
 //!
 //! The builds' `easywolf.toml` is settled here ([`wolf_host::pack_config`]): the one the Export
 //! sheet edited, else `--config`, else the game's own, with `--preset` over it. It is read,
-//! checked and written out again, and [`wolf_packer`] carries those bytes.
+//! checked and written out again, and [`wolf_packer`] carries those bytes. What the manifest's
+//! `[branding]`, `[platform.android.features]` and splash say of a package is handed to
+//! [`wolf_packer`] in its own terms ([`desktop::DesktopPackOptions`], [`apk::ApkPackMeta`],
+//! [`web::WebPackMeta`]), which knows nothing of the manifest's format.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use wolf_core::KeyRequirements;
 use wolf_host::game_controls::ControlsScanner;
-use wolf_host::pack_config::{PackConfig, PackPreset, PackWarning, TargetPlatform};
-use wolf_packer::apk;
+use wolf_host::pack_config::{
+    BrandingConfig, PackConfig, PackPreset, PackWarning, SplashConfig, TargetPlatform,
+};
+use wolf_packer::apk::{self, ApkPackMeta};
 use wolf_packer::compress::CompressProfile;
-use wolf_packer::desktop;
+use wolf_packer::desktop::{self, DesktopPackOptions};
 use wolf_packer::discovery::Game;
 use wolf_packer::sign::{CREATOR_KEY_FILE, SigningKey};
-use wolf_packer::web;
+use wolf_packer::web::{self, WebPackMeta};
 
 pub use crate::templates::Arch;
 use crate::templates::{Fetch, Http, Offline, Source, Templates};
@@ -186,6 +191,9 @@ pub struct PackRequest {
     /// The builds' manifest itself, as the Export sheet's distribution profile made it: over
     /// `config` and `preset` when there is one.
     pub manifest: Option<PackConfig>,
+    /// Carry the manifest inside the Windows and Linux executables instead of beside them
+    /// (`--embed-config`); the macOS bundle keeps the file.
+    pub embed_config: bool,
 }
 
 /// What a run made.
@@ -395,14 +403,152 @@ fn pack_warnings(config: &PackConfig, game: &Game, targets: &[Target]) -> Vec<Pa
 }
 
 /// Settles the builds' manifest and hands it to the packer with `game`. Returns what to warn the
-/// creator of.
-fn apply_pack_config(request: &PackRequest, game: &mut Game) -> Result<Vec<String>, String> {
+/// creator of, and the manifest itself (`None` when the builds have none).
+fn apply_pack_config(
+    request: &PackRequest,
+    game: &mut Game,
+) -> Result<(Vec<String>, Option<PackConfig>), String> {
     let Some(config) = pack_config(request, game)? else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     };
     let warnings = pack_warnings(&config, game, &request.targets);
     game.pack_config_override = Some(config.to_toml().into_bytes());
-    Ok(warnings.iter().map(ToString::to_string).collect())
+    let warnings = warnings.iter().map(ToString::to_string).collect();
+    Ok((warnings, Some(config)))
+}
+
+/// The longest splash image the packer takes: it ships in every Android and Web build.
+const MAX_SPLASH_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The title the manifest's `branding.window_title` gives the builds' labels, unless the request
+/// names a title of its own.
+fn window_title<'a>(request: &PackRequest, config: Option<&'a PackConfig>) -> Option<&'a str> {
+    if request
+        .title
+        .as_deref()
+        .is_some_and(|t| !t.trim().is_empty())
+    {
+        return None;
+    }
+    let title = config?.branding.window_title.as_deref()?.trim();
+    (!title.is_empty()).then_some(title)
+}
+
+/// The splash image of `branding`, read from the game's folder: a PNG or a JPEG.
+///
+/// # Errors
+/// A sentence when the image cannot be read, is too large or is neither a PNG nor a JPEG.
+fn read_splash(game: &Game, branding: &BrandingConfig) -> Result<Option<Vec<u8>>, String> {
+    let Some(image) = branding.splash.image.as_deref() else {
+        return Ok(None);
+    };
+    let relative = SplashConfig::sanitize_image(image).ok_or_else(|| {
+        format!("branding splash_image \"{image}\" is not a path inside the game's folder")
+    })?;
+    let path = game.root.join(&relative);
+    let size = std::fs::metadata(&path)
+        .map_err(|error| format!("splash image {}: {error}", path.display()))?
+        .len();
+    if size > MAX_SPLASH_BYTES {
+        return Err(format!(
+            "splash image {relative} is {size} bytes; the most is {MAX_SPLASH_BYTES}"
+        ));
+    }
+    let bytes = read(&path)?;
+    let png = bytes.starts_with(&[0x89, b'P', b'N', b'G']);
+    if !png && !bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Err(format!(
+            "splash image {relative} is not a PNG or JPEG image"
+        ));
+    }
+    Ok(Some(bytes))
+}
+
+/// What the manifest asks of a Windows, Linux or macOS build.
+fn desktop_options(request: &PackRequest, config: Option<&PackConfig>) -> DesktopPackOptions {
+    DesktopPackOptions {
+        embed_config: request.embed_config,
+        version: config.and_then(|config| config.branding.version.clone()),
+        version_code: config.and_then(|config| config.branding.version_code),
+    }
+}
+
+/// What the manifest asks of the APK: its id, version, orientation, permissions and splash.
+/// `title` is a label the manifest gives, which must not move the default application id (it
+/// hashes the label: an app updated under a new id is another app).
+fn apk_meta(
+    game: &Game,
+    config: Option<&PackConfig>,
+    title: Option<&str>,
+) -> Result<ApkPackMeta, String> {
+    let Some(config) = config else {
+        return Ok(ApkPackMeta::default());
+    };
+    let branding = &config.branding;
+    let features = config.android_features.resolve(config.preset);
+    Ok(ApkPackMeta {
+        package_id: branding
+            .package_id
+            .clone()
+            .or_else(|| title.map(|_| game.package_id())),
+        version_name: branding.version.clone(),
+        version_code: branding.version_code,
+        orientation_code: Some(features.orientation.manifest_code()),
+        strip_internet: !features.internet,
+        strip_vibrate: !features.vibrate,
+        splash_bytes: read_splash(game, branding)?,
+    })
+}
+
+/// What the manifest asks of the web page: its title, description, author, colors, splash and
+/// links.
+fn web_meta(
+    game: &Game,
+    config: Option<&PackConfig>,
+    title: Option<&str>,
+) -> Result<WebPackMeta, String> {
+    let Some(config) = config else {
+        return Ok(WebPackMeta::default());
+    };
+    let branding = &config.branding;
+    Ok(WebPackMeta {
+        title: title.map(str::to_owned),
+        description: branding.description.clone(),
+        author: branding.author.clone(),
+        theme_color: branding.accent_color.as_ref().map(|color| color.to_hex()),
+        background_color: branding
+            .splash
+            .background
+            .as_ref()
+            .map(|color| color.to_hex()),
+        splash_bytes: read_splash(game, branding)?,
+        splash_duration_ms: branding.splash.duration_or_default(),
+        links: branding
+            .links
+            .iter()
+            .map(|link| (link.label.clone(), link.url.clone()))
+            .collect(),
+    })
+}
+
+/// What a run tells the creator about `--embed-config`, which not every build can honour.
+fn embed_notes(request: &PackRequest, config: Option<&PackConfig>) -> Vec<String> {
+    let built = |target: Target| request.targets.contains(&target);
+    let mut notes = Vec::new();
+    if !request.embed_config {
+        return notes;
+    }
+    if config.is_none() && (built(Target::Windows) || built(Target::Linux)) {
+        notes.push("--embed-config: the game has no easywolf.toml to embed".to_owned());
+    }
+    if built(Target::MacOs) {
+        notes.push(
+            "--embed-config: the macOS bundle keeps easywolf.toml as a file, to keep its \
+             signature valid"
+                .to_owned(),
+        );
+    }
+    notes
 }
 
 /// Makes one target.
@@ -410,6 +556,7 @@ fn make<F: Fetch>(
     target: Target,
     game: &Game,
     request: &PackRequest,
+    config: Option<&PackConfig>,
     templates: &Templates<F>,
     say: &mut dyn FnMut(&str),
 ) -> Result<PathBuf, String> {
@@ -425,13 +572,23 @@ fn make<F: Fetch>(
         Err(error) => return Err(error),
     };
     say(&format!("Packaging for {}...", target.label()));
+    let options = desktop_options(request, config);
+    let title = window_title(request, config);
     match target {
-        Target::Windows => {
-            desktop::assemble_windows_with_compress(game, &read(&template)?, &request.out, profile)
-        }
-        Target::Linux => {
-            desktop::assemble_linux_with_compress(game, &read(&template)?, &request.out, profile)
-        }
+        Target::Windows => desktop::assemble_windows_with_options(
+            game,
+            &read(&template)?,
+            &request.out,
+            profile,
+            &options,
+        ),
+        Target::Linux => desktop::assemble_linux_with_options(
+            game,
+            &read(&template)?,
+            &request.out,
+            profile,
+            &options,
+        ),
         Target::MacOs => {
             let bytes = read(&template)?;
             let binary = if template.extension().is_some_and(|ext| ext == "zip") {
@@ -439,10 +596,11 @@ fn make<F: Fetch>(
             } else {
                 bytes
             };
-            desktop::assemble_macos_with_compress(game, &binary, &request.out, profile)
+            desktop::assemble_macos_with_options(game, &binary, &request.out, profile, &options)
         }
         Target::Web => {
-            web::assemble_web_with_compress(game, &read(&template)?, &request.out, profile)
+            let meta = web_meta(game, config, title)?;
+            web::assemble_web_with_meta(game, &read(&template)?, &request.out, profile, &meta)
         }
         Target::Android => {
             let key = match (&request.android_key, &request.creator_key) {
@@ -452,7 +610,15 @@ fn make<F: Fetch>(
             }
             .map_err(failed)?;
             let output = request.out.join(format!("{}.apk", game.safe_name()));
-            apk::package_apk_with_compress(game, &template, &key, &output, profile).map(|_| output)
+            let meta = apk_meta(game, config, title)?;
+            // The manifest's title is the app's label; the folder and file names stay the game's.
+            let titled = title.map(|title| Game {
+                title: Some(title.to_owned()),
+                ..game.clone()
+            });
+            let source = titled.as_ref().unwrap_or(game);
+            apk::package_apk_with_meta(source, &template, &key, &output, profile, &meta)
+                .map(|_| output)
         }
     }
     .map_err(failed)
@@ -476,8 +642,10 @@ pub fn run<F: Fetch>(
     if let Some(title) = request.title.as_deref().filter(|t| !t.trim().is_empty()) {
         game.title = Some(title.to_owned());
     }
+    let (warnings, config) = apply_pack_config(request, &mut game)?;
     let mut outcome = Outcome {
-        warnings: apply_pack_config(request, &mut game)?,
+        warnings,
+        notes: embed_notes(request, config.as_ref()),
         ..Outcome::default()
     };
     // Before anything is written, so that the creator can still stop the run.
@@ -485,7 +653,7 @@ pub fn run<F: Fetch>(
         eprintln!("warning: easywolf.toml: {warning}");
     }
     for &target in &request.targets {
-        match make(target, &game, request, templates, say) {
+        match make(target, &game, request, config.as_ref(), templates, say) {
             Ok(path) => outcome.done.push((target, path)),
             Err(error) => outcome.failed.push((target, error)),
         }
@@ -647,6 +815,7 @@ mod tests {
             config: None,
             preset: None,
             manifest: None,
+            embed_config: false,
         }
     }
 
@@ -1295,5 +1464,287 @@ mod tests {
         let (program, args) = open_command(Path::new("/x"));
         assert!(["xdg-open", "open", "explorer"].contains(&program));
         assert_eq!(args, vec![std::ffi::OsString::from("/x")]);
+    }
+
+    const BRANDED: &str = "preset = \"commercial\"\n\
+        [branding]\n\
+        accent_color = \"#e11d48\"\n\
+        window_title = \"Dark Pixel RPG\"\n\
+        description = \"A dark pixel RPG.\"\n\
+        author = \"Studio Name\"\n\
+        package_id = \"com.studio.darkpixel\"\n\
+        version = \"1.2.3\"\n\
+        version_code = 12\n\
+        splash_image = \"splash.png\"\n\
+        splash_background = \"#102030\"\n\
+        splash_duration_ms = 1500\n\
+        [[branding.links]]\n\
+        label = \"Website\"\n\
+        url = \"https://example.com\"\n\
+        [platform.android.features]\n\
+        orientation = \"portrait\"\n\
+        vibrate = false\n";
+
+    fn png_bytes() -> Vec<u8> {
+        let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        bytes.extend_from_slice(b"splash");
+        bytes
+    }
+
+    fn branded_game(name: &str) -> (PathBuf, Game, PackConfig) {
+        let root = scratch(name);
+        let folder = fake_game(&root);
+        fs::write(folder.join("splash.png"), png_bytes()).unwrap();
+        let game = Game::discover(&folder).unwrap();
+        (root, game, PackConfig::parse(BRANDED))
+    }
+
+    #[test]
+    fn the_android_meta_is_what_the_manifest_says() {
+        let (_, game, config) = branded_game("meta-apk");
+        let meta = apk_meta(&game, Some(&config), Some("Dark Pixel RPG")).unwrap();
+        assert_eq!(meta.package_id.as_deref(), Some("com.studio.darkpixel"));
+        assert_eq!(meta.version_name.as_deref(), Some("1.2.3"));
+        assert_eq!(meta.version_code, Some(12));
+        assert_eq!(meta.orientation_code, Some(1), "portrait");
+        assert!(meta.strip_internet, "commercial has no INTERNET by default");
+        assert!(meta.strip_vibrate);
+        assert_eq!(meta.splash_bytes, Some(png_bytes()));
+
+        // No manifest: nothing changes. The full preset keeps both permissions.
+        assert_eq!(apk_meta(&game, None, None).unwrap(), ApkPackMeta::default());
+        let full = PackConfig::from_preset(PackPreset::Full);
+        let meta = apk_meta(&game, Some(&full), None).unwrap();
+        assert!(!meta.strip_internet && !meta.strip_vibrate);
+        assert_eq!(meta.orientation_code, Some(6), "sensor landscape");
+        assert_eq!(meta.package_id, None);
+        let switched = PackConfig::parse(
+            "preset = \"commercial\"\n[platform.android.features]\ninternet = true\nvibrate = true\norientation = \"auto\"\n",
+        );
+        let meta = apk_meta(&game, Some(&switched), None).unwrap();
+        assert!(!meta.strip_internet && !meta.strip_vibrate);
+        assert_eq!(meta.orientation_code, Some(10));
+    }
+
+    #[test]
+    fn a_title_of_the_manifest_does_not_move_the_default_application_id() {
+        let (_, game, _) = branded_game("meta-id");
+        let config = PackConfig::parse("[branding]\nwindow_title = \"Another Name\"\n");
+        let titled = apk_meta(&game, Some(&config), Some("Another Name")).unwrap();
+        assert_eq!(titled.package_id, Some(game.package_id()));
+        let untitled = apk_meta(&game, Some(&config), None).unwrap();
+        assert_eq!(untitled.package_id, None);
+        // An id of the manifest wins over both.
+        let own = PackConfig::parse("[branding]\npackage_id = \"org.example.game\"\n");
+        let meta = apk_meta(&game, Some(&own), Some("T")).unwrap();
+        assert_eq!(meta.package_id.as_deref(), Some("org.example.game"));
+    }
+
+    #[test]
+    fn the_window_title_is_the_manifests_unless_the_request_names_one() {
+        let root = scratch("meta-title");
+        let game = fake_game(&root);
+        let mut request = request(game, root.join("out"), root.join("t"), vec![Target::Web]);
+        request.title = None;
+        let config = PackConfig::parse(BRANDED);
+        assert_eq!(
+            window_title(&request, Some(&config)),
+            Some("Dark Pixel RPG")
+        );
+        assert_eq!(window_title(&request, None), None);
+        request.title = Some("  ".to_owned());
+        assert_eq!(
+            window_title(&request, Some(&config)),
+            Some("Dark Pixel RPG")
+        );
+        request.title = Some("Typed".to_owned());
+        assert_eq!(
+            window_title(&request, Some(&config)),
+            None,
+            "the typed one wins"
+        );
+        let none = PackConfig::parse("preset = \"full\"\n");
+        request.title = None;
+        assert_eq!(window_title(&request, Some(&none)), None);
+    }
+
+    #[test]
+    fn the_web_meta_is_what_the_manifest_says() {
+        let (_, game, config) = branded_game("meta-web");
+        let meta = web_meta(&game, Some(&config), Some("Dark Pixel RPG")).unwrap();
+        assert_eq!(meta.title.as_deref(), Some("Dark Pixel RPG"));
+        assert_eq!(meta.description.as_deref(), Some("A dark pixel RPG."));
+        assert_eq!(meta.author.as_deref(), Some("Studio Name"));
+        assert_eq!(meta.theme_color.as_deref(), Some("#e11d48"));
+        assert_eq!(meta.background_color.as_deref(), Some("#102030"));
+        assert_eq!(meta.splash_bytes, Some(png_bytes()));
+        assert_eq!(meta.splash_duration_ms, 1500);
+        assert_eq!(
+            meta.links,
+            [("Website".to_owned(), "https://example.com".to_owned())]
+        );
+        assert_eq!(web_meta(&game, None, None).unwrap(), WebPackMeta::default());
+    }
+
+    #[test]
+    fn the_desktop_options_carry_the_flag_and_the_version() {
+        let (root, _, config) = branded_game("meta-desktop");
+        let mut request = request(root.join("My Game"), root.join("o"), root.join("t"), vec![]);
+        let options = desktop_options(&request, Some(&config));
+        assert!(!options.embed_config);
+        assert_eq!(options.version.as_deref(), Some("1.2.3"));
+        assert_eq!(options.version_code, Some(12));
+        request.embed_config = true;
+        assert_eq!(
+            desktop_options(&request, None),
+            DesktopPackOptions {
+                embed_config: true,
+                version: None,
+                version_code: None
+            }
+        );
+    }
+
+    #[test]
+    fn a_splash_that_is_missing_or_no_image_is_an_error_not_a_silent_omission() {
+        let (_, game, _) = branded_game("meta-splash");
+        let with =
+            |image: &str| PackConfig::parse(&format!("[branding]\nsplash_image = \"{image}\"\n"));
+        assert!(
+            read_splash(&game, &with("nope.png").branding)
+                .unwrap_err()
+                .contains("nope.png")
+        );
+        fs::write(game.root.join("text.png"), b"hello").unwrap();
+        let error = read_splash(&game, &with("text.png").branding).unwrap_err();
+        assert!(error.contains("not a PNG or JPEG"), "{error}");
+        fs::write(game.root.join("photo.jpg"), [0xff, 0xd8, 0xff, 0xe0, 1]).unwrap();
+        assert!(
+            read_splash(&game, &with("photo.jpg").branding)
+                .unwrap()
+                .is_some()
+        );
+        // A path out of the game's folder never reaches the packer.
+        let escaping = with("../outside.png");
+        assert_eq!(escaping.branding.splash.image, None);
+        assert_eq!(read_splash(&game, &escaping.branding).unwrap(), None);
+        // No splash set: none read.
+        assert_eq!(
+            read_splash(&game, &PackConfig::parse("").branding).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn embed_config_notes_say_what_cannot_be_embedded() {
+        let root = scratch("meta-notes");
+        let game = fake_game(&root);
+        let mut request = request(
+            game,
+            root.join("o"),
+            root.join("t"),
+            vec![Target::Windows, Target::Linux, Target::MacOs, Target::Web],
+        );
+        let config = PackConfig::parse(BRANDED);
+        assert!(embed_notes(&request, Some(&config)).is_empty(), "flag off");
+        request.embed_config = true;
+        let notes = embed_notes(&request, Some(&config));
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("macOS"), "{notes:?}");
+        let notes = embed_notes(&request, None);
+        assert_eq!(notes.len(), 2);
+        assert!(notes[0].contains("no easywolf.toml"), "{notes:?}");
+        request.targets = vec![Target::Web];
+        assert!(embed_notes(&request, None).is_empty());
+    }
+
+    #[test]
+    fn a_linux_build_embeds_the_manifest_when_asked_and_leaves_no_loose_file() {
+        let root = scratch("embed-linux");
+        let game = fake_game(&root);
+        fs::write(game.join("easywolf.toml"), BRANDED).unwrap();
+        let (outcome, loose) = linux_build_with(&root, &game, "embedded", |request| {
+            request.embed_config = true;
+        });
+        assert_eq!(loose, None, "no loose easywolf.toml");
+        assert!(outcome.notes.is_empty(), "{:?}", outcome.notes);
+        let exe = fs::read(outcome.done[0].1.join("Game")).unwrap();
+        assert!(exe.starts_with(b"\x7fELF fake"));
+        let embedded =
+            String::from_utf8(wolf_packer::desktop::read_elf_trailer(&exe).unwrap()).unwrap();
+        assert_eq!(embedded, PackConfig::parse(BRANDED).to_toml());
+        // Without the flag the file is written and the binary is the template's.
+        let (outcome, loose) = linux_build_with(&root, &game, "loose", |_| {});
+        assert_eq!(loose.as_deref(), Some(embedded.as_str()));
+        let exe = fs::read(outcome.done[0].1.join("Game")).unwrap();
+        assert_eq!(exe, b"\x7fELF fake");
+        // Nothing to embed: a note, and the binary is untouched.
+        let bare = scratch("embed-linux-bare");
+        let game = fake_game(&bare);
+        let (outcome, loose) = linux_build_with(&bare, &game, "out", |request| {
+            request.embed_config = true;
+        });
+        assert_eq!(loose, None);
+        assert_eq!(outcome.notes.len(), 1, "{:?}", outcome.notes);
+        let exe = fs::read(outcome.done[0].1.join("Game")).unwrap();
+        assert_eq!(exe, b"\x7fELF fake");
+    }
+
+    #[test]
+    fn a_web_build_carries_the_manifests_branding_and_splash() {
+        let root = scratch("web-branded");
+        let game = fake_game(&root);
+        fs::write(game.join("easywolf.toml"), BRANDED).unwrap();
+        fs::write(game.join("splash.png"), png_bytes()).unwrap();
+        let templates = root.join("templates");
+        fs::create_dir_all(&templates).unwrap();
+        let mut writer = wolf_packer::zip::ZipWriter::new(Vec::new());
+        let stored = wolf_packer::zip::EntryOptions::stored(0);
+        writer
+            .add(
+                "index.html",
+                b"<html><head><title>x</title></head><body></body></html>",
+                stored,
+            )
+            .unwrap();
+        writer
+            .add("manifest.webmanifest", br#"{"name":"EasyWolf"}"#, stored)
+            .unwrap();
+        let zip = writer.finish().unwrap();
+        let artifact = Target::Web.artifact(Arch::X86_64).unwrap();
+        fs::write(templates.join(artifact), &zip).unwrap();
+        fs::write(
+            templates.join(SUMS_FILE),
+            format!("{}  {artifact}\n", sha256_hex(&zip)),
+        )
+        .unwrap();
+        let mut request = request(game, root.join("out"), templates.clone(), vec![Target::Web]);
+        request.title = None;
+        let source = Templates::new(Source::Dir(templates), None, NoNetwork);
+        let outcome = run(&request, &source, &mut |_| {}).unwrap();
+        assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
+        let site = &outcome.done[0].1;
+        let index = fs::read_to_string(site.join("index.html")).unwrap();
+        assert!(index.contains("<title>Dark Pixel RPG</title>"), "{index}");
+        assert!(index.contains("content=\"A dark pixel RPG.\""), "{index}");
+        assert!(
+            index.contains("name=\"easywolf-splash-ms\" content=\"1500\""),
+            "{index}"
+        );
+        assert_eq!(fs::read(site.join("splash.png")).unwrap(), png_bytes());
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(site.join("manifest.webmanifest")).unwrap()).unwrap();
+        assert_eq!(manifest["theme_color"], "#e11d48");
+        assert_eq!(manifest["name"], "Dark Pixel RPG");
+
+        // A splash that does not exist fails the web build, with the reason.
+        fs::remove_file(request.game.join("splash.png")).unwrap();
+        let outcome = run(&request, &source, &mut |_| {}).unwrap();
+        assert_eq!(outcome.failed.len(), 1);
+        assert!(
+            outcome.failed[0].1.contains("splash image"),
+            "{:?}",
+            outcome.failed
+        );
     }
 }

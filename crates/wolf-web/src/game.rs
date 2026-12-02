@@ -175,6 +175,16 @@ fn web_folder(files: Option<Arc<dyn GameFiles>>, title: &str) -> WebFolder {
     }
 }
 
+/// The page as the game finds it: focused or not, shown or hidden, under the pack's `[runtime]`
+/// table of `policy`.
+fn page_of(document: &Document, policy: &SettingsPolicy) -> PageRuntime {
+    PageRuntime::new(
+        policy.runtime_behavior(),
+        document.has_focus().unwrap_or(true),
+        document.visibility_state() == web_sys::VisibilityState::Visible,
+    )
+}
+
 /// The game's policy on the browser ([`pack::policy_of`]); a manifest's preset is logged.
 fn game_policy(manifest: Option<&[u8]>) -> SettingsPolicy {
     let policy = pack::policy_of(manifest);
@@ -484,6 +494,7 @@ impl WebGame {
         // The player's settings: the volumes sit in front of the audio, the rest follow below.
         let storage = LocalStorage::open();
         let policy = game_policy(manifest.as_deref());
+        let page = page_of(&document, &policy);
         let mut session = web_settings(&window, storage.as_ref(), policy);
         host.set_audio(session.wrap_audio(Box::new(web_audio.clone())));
         configure_web_host(&mut host, &mut session, self.whole_tile_step);
@@ -525,10 +536,13 @@ impl WebGame {
             no_clip_chord: NoClipChord::default(),
             fast_forward_held: false,
             pad_look: None,
+            page,
             title: loaded_title.clone(),
             title_shown: loaded_title.clone(),
         }));
         runner.borrow_mut().apply_settings();
+        // A game that starts in a background tab starts silent, if the pack mutes one.
+        runner.borrow_mut().sync_presence();
         runner.borrow().wake_lock.request();
         if self.download_all {
             runner.borrow().download_all();

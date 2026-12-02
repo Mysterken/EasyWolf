@@ -1,6 +1,8 @@
 //! The web / PWA package: the web player's files from `easywolf-web.zip`, the game as a
 //! `game.zip` of stored (uncompressed) entries for HTTP Range streaming, a patched
-//! `manifest.webmanifest` and an `index.html` that boots `game.zip` by itself.
+//! `manifest.webmanifest` and an `index.html` that boots `game.zip` by itself. A creator's
+//! manifest ([`WebPackMeta`]) also sets the page's description, link-preview and search tags, its
+//! theme colors and a splash image the page shows until the engine has drawn its first frame.
 
 use std::fs;
 use std::io::{BufWriter, Write};
@@ -33,24 +35,144 @@ fn escape_html(text: &str) -> String {
     out
 }
 
-/// Removes every `<meta ... name="easywolf-autoboot" ...>` tag of `html`.
-fn without_autoboot(html: &str) -> String {
+/// The `name` of the meta tags the page reads for its splash image.
+pub const SPLASH_META: &str = "easywolf-splash";
+/// The `name` of the meta tag that holds the splash's background color.
+pub const SPLASH_BG_META: &str = "easywolf-splash-bg";
+/// The `name` of the meta tag that holds the splash's minimum display time, in milliseconds.
+pub const SPLASH_MS_META: &str = "easywolf-splash-ms";
+/// The `name` of the meta tag with the creator's title, which the page keeps over the game's own.
+pub const TITLE_META: &str = "easywolf-title";
+/// The `name` of the meta tag with the creator's description, which the page keeps.
+pub const DESCRIPTION_META: &str = "easywolf-description";
+/// The `name` of the meta tag with the creator's links, a JSON array of `{label, url}`.
+pub const LINKS_META: &str = "easywolf-links";
+/// The splash image the package holds next to `index.html`.
+pub const SPLASH_FILE: &str = "splash.png";
+/// The splash background when the creator names none.
+pub const DEFAULT_SPLASH_BACKGROUND: &str = "#08090c";
+/// The longest splash time the page honours, in milliseconds.
+pub const MAX_SPLASH_MS: u32 = 5000;
+/// The most creator links kept.
+const MAX_LINKS: usize = 8;
+/// The `id` of the page's JSON-LD `<script>`.
+const SCHEMA_ID: &str = "easywolf-game-schema";
+
+/// What a creator's manifest says of the web page. The default changes nothing of what the
+/// package did before: the game's title, the player's own tags and colors, no splash.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WebPackMeta {
+    /// The page's title (`<title>`, `og:title`, `twitter:title`, the PWA's names, JSON-LD `name`),
+    /// instead of the game's own.
+    pub title: Option<String>,
+    /// The description (`description`, `og:description`, `twitter:description`, the PWA's and
+    /// JSON-LD `description`).
+    pub description: Option<String>,
+    /// The author (`<meta name="author">` and JSON-LD `author`).
+    pub author: Option<String>,
+    /// The `theme-color` (`#RRGGBB`) of the page and the PWA.
+    pub theme_color: Option<String>,
+    /// The PWA's `background_color`, and the splash's background (`#RRGGBB`).
+    pub background_color: Option<String>,
+    /// The splash image, written as [`SPLASH_FILE`] next to `index.html`.
+    pub splash_bytes: Option<Vec<u8>>,
+    /// How long the splash shows at least, in milliseconds (at most [`MAX_SPLASH_MS`]).
+    pub splash_duration_ms: u32,
+    /// The creator's links as `(label, url)`: those that are `http://` or `https://` are kept, up
+    /// to eight, in a meta tag for the page's footer and Settings to read.
+    pub links: Vec<(String, String)>,
+}
+
+/// `text` when it holds something besides whitespace, trimmed.
+fn non_blank(text: &Option<String>) -> Option<&str> {
+    text.as_deref().map(str::trim).filter(|t| !t.is_empty())
+}
+
+/// `color` as lowercase `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`; `None` for anything else, so
+/// that nothing but a color reaches a style or a tag.
+fn clean_color(color: &Option<String>) -> Option<String> {
+    let text = non_blank(color)?;
+    let digits = text.strip_prefix('#')?;
+    (matches!(digits.len(), 3 | 4 | 6 | 8) && digits.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| text.to_ascii_lowercase())
+}
+
+/// The links of `meta` as the JSON of [`LINKS_META`]; `None` when none is usable.
+fn links_json(links: &[(String, String)]) -> Option<String> {
+    let kept: Vec<serde_json::Value> = links
+        .iter()
+        .filter_map(|(label, url)| {
+            let url = url.trim();
+            let lower = url.to_ascii_lowercase();
+            let web = lower.starts_with("https://") || lower.starts_with("http://");
+            let label: String = label.trim().chars().take(32).collect();
+            (web && !label.is_empty()
+                && !url.contains(|c: char| c.is_whitespace() || c.is_control()))
+            .then(|| serde_json::json!({ "label": label, "url": url }))
+        })
+        .take(MAX_LINKS)
+        .collect();
+    (!kept.is_empty()).then(|| serde_json::Value::Array(kept).to_string())
+}
+
+/// Where the tag that starts at `start` (a `<`) ends, just after its `>`: a `>` inside a quoted
+/// value does not end it.
+fn tag_end(html: &str, start: usize) -> Option<usize> {
+    let mut quote = None;
+    for (offset, ch) in html[start..].char_indices() {
+        match (quote, ch) {
+            (None, '"' | '\'') => quote = Some(ch),
+            (Some(open), _) if open == ch => quote = None,
+            (None, '>') => return Some(start + offset + 1),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The `(start, end)` of every `<meta ...>` tag of `html`, with the tag lowercased. A tag inside
+/// an HTML comment (the page's own notes quote some) is no tag.
+fn meta_tags(html: &str) -> Vec<(usize, usize, String)> {
     let lower = html.to_ascii_lowercase();
-    let mut out = String::with_capacity(html.len());
+    let mut tags = Vec::new();
     let mut at = 0;
     while let Some(start) = lower[at..].find("<meta").map(|found| at + found) {
-        let Some(end) = lower[start..].find('>').map(|found| start + found + 1) else {
+        // The last comment opened before the tag decides whether the tag is in it.
+        let in_comment = lower[..start]
+            .rfind("<!--")
+            .is_some_and(|open| !lower[open..start].contains("-->"));
+        let Some(end) = tag_end(html, start) else {
             break;
         };
-        out.push_str(&html[at..start]);
-        if !lower[start..end].contains(AUTOBOOT_META) {
-            out.push_str(&html[start..end]);
+        if !in_comment {
+            tags.push((start, end, lower[start..end].to_string()));
         }
         at = end;
-        if !lower[start..end].contains(AUTOBOOT_META) {
+    }
+    tags
+}
+
+/// Whether the lowercased tag `tag` has the attribute `attribute` set to `value`.
+fn has_attribute(tag: &str, attribute: &str, value: &str) -> bool {
+    [
+        format!("{attribute}=\"{value}\""),
+        format!("{attribute}='{value}'"),
+    ]
+    .iter()
+    .any(|pattern| tag.contains(pattern.as_str()))
+}
+
+/// Removes every `<meta name="...">` tag of `html` whose name is one of `names`, with the line
+/// break that ends its line.
+fn without_metas(html: &str, names: &[&str]) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut at = 0;
+    for (start, end, tag) in meta_tags(html) {
+        if !names.iter().any(|name| has_attribute(&tag, "name", name)) {
             continue;
         }
-        // The tag's own line break goes with it.
+        out.push_str(&html[at..start]);
+        at = end;
         if html[at..].starts_with("\r\n") {
             at += 2;
         } else if html[at..].starts_with('\n') {
@@ -61,13 +183,129 @@ fn without_autoboot(html: &str) -> String {
     out
 }
 
+/// Where new head content goes: before `</head>`, else before `<body`, else the start.
+fn head_end(html: &str) -> usize {
+    let lower = html.to_ascii_lowercase();
+    lower
+        .find("</head>")
+        .or_else(|| lower.find("<body"))
+        .unwrap_or(0)
+}
+
+/// Sets the `content` of the meta tag whose `key.0` attribute is `key.1` to `content` (escaped),
+/// adding the tag at the end of the head when the page has none.
+fn set_meta(html: &mut String, key: (&str, &str), content: &str) {
+    let tag = format!(
+        "<meta {}=\"{}\" content=\"{}\">",
+        key.0,
+        key.1,
+        escape_html(content)
+    );
+    let found = meta_tags(html)
+        .into_iter()
+        .find(|(_, _, lower)| has_attribute(lower, key.0, &key.1.to_ascii_lowercase()));
+    match found {
+        Some((start, end, _)) => html.replace_range(start..end, &tag),
+        None => {
+            let at = head_end(html);
+            html.insert_str(at, &format!("{tag}\n"));
+        }
+    }
+}
+
+/// The JSON-LD of the page with the creator's `name`, `description` and `author`, as the text
+/// of its `<script>`: a `<`, `>` or `&` of a value cannot close the tag.
+fn schema_text(existing: Option<&str>, title: Option<&str>, meta: &WebPackMeta) -> String {
+    let mut value = existing
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| {
+            serde_json::json!({
+                "@context": "https://schema.org",
+                "@type": "VideoGame",
+                "gamePlatform": "Web Browser",
+                "applicationCategory": "Game",
+                "operatingSystem": "Any",
+            })
+        });
+    if let Some(object) = value.as_object_mut() {
+        for (key, text) in [
+            ("name", title),
+            ("description", non_blank(&meta.description)),
+            ("author", non_blank(&meta.author)),
+        ] {
+            if let Some(text) = text {
+                object.insert(key.into(), text.into());
+            }
+        }
+    }
+    serde_json::to_string_pretty(&value)
+        .unwrap_or_default()
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+}
+
+/// Sets `name`, `description` and `author` in the page's JSON-LD `<script>`, adding the script
+/// when the page has none.
+fn patch_schema(html: &mut String, title: Option<&str>, meta: &WebPackMeta) {
+    let lower = html.to_ascii_lowercase();
+    let marker = format!("id=\"{SCHEMA_ID}\"");
+    let body = lower.find(&marker).and_then(|at| {
+        let open = lower[..at].rfind("<script")?;
+        let start = tag_end(html, open)?;
+        let end = start + lower[start..].find("</script>")?;
+        Some(start..end)
+    });
+    match body {
+        Some(range) => {
+            let text = schema_text(Some(&html[range.clone()]), title, meta);
+            html.replace_range(range, &format!("\n{text}\n  "));
+        }
+        None => {
+            let text = schema_text(None, title, meta);
+            let script = format!(
+                "<script id=\"{SCHEMA_ID}\" type=\"application/ld+json\">\n{text}\n</script>\n"
+            );
+            let at = head_end(html);
+            html.insert_str(at, &script);
+        }
+    }
+}
+
 /// `html` with `<title>` set to `title` and `<meta name="easywolf-autoboot" content="game.zip">`
 /// in the head (an earlier such tag is replaced).
 #[must_use]
 pub fn patch_index_html(html: &str, title: &str) -> String {
-    let html = without_autoboot(html);
+    patch_index_html_with(html, title, &WebPackMeta::default())
+}
+
+/// [`patch_index_html`] and what `meta` says: `og:title` / `twitter:title` / JSON-LD `name` when
+/// it names a title; the description, author and theme-color tags when it gives them; the
+/// splash tags ([`SPLASH_META`], [`SPLASH_BG_META`], [`SPLASH_MS_META`]) when it holds a splash
+/// image; the creator's title, description and links for the page's script to keep. Every value
+/// is escaped for its place (HTML attribute, JSON); patching a patched page changes nothing more.
+#[must_use]
+pub fn patch_index_html_with(html: &str, title: &str, meta: &WebPackMeta) -> String {
+    // What an earlier patch wrote and this one does not write again goes; what it writes again is
+    // replaced where it stands, so that a patched page patches to itself.
+    let links = links_json(&meta.links);
+    let splash = meta.splash_bytes.is_some();
+    let stale: Vec<&str> = [
+        (AUTOBOOT_META, false),
+        (SPLASH_META, splash),
+        (SPLASH_BG_META, splash),
+        (SPLASH_MS_META, splash),
+        (TITLE_META, non_blank(&meta.title).is_some()),
+        (DESCRIPTION_META, non_blank(&meta.description).is_some()),
+        (LINKS_META, links.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(name, written)| (!written).then_some(name))
+    .collect();
+    let html = without_metas(html, &stale);
+    let meta_title = non_blank(&meta.title);
     let escaped = escape_html(title);
-    let meta = format!("<meta name=\"{AUTOBOOT_META}\" content=\"{GAME_ZIP}\">");
     let lower = html.to_ascii_lowercase();
 
     let mut out = html.clone();
@@ -77,20 +315,56 @@ pub fn patch_index_html(html: &str, title: &str) -> String {
             out.replace_range(open..close + "</title>".len(), &title_tag);
         }
         _ => {
-            let lower = out.to_ascii_lowercase();
-            let at = lower
-                .find("</head>")
-                .or_else(|| lower.find("<body"))
-                .unwrap_or(0);
+            let at = head_end(&out);
             out.insert_str(at, &format!("{title_tag}\n"));
         }
     }
-    let lower = out.to_ascii_lowercase();
-    let at = lower
-        .find("</head>")
-        .or_else(|| lower.find("<body"))
-        .unwrap_or(0);
-    out.insert_str(at, &format!("{meta}\n"));
+    let mut tags: Vec<((&str, &str), &str)> = Vec::new();
+    if let Some(text) = meta_title {
+        tags.extend([
+            (("property", "og:title"), text),
+            (("name", "twitter:title"), text),
+            (("name", TITLE_META), text),
+        ]);
+    }
+    if let Some(text) = non_blank(&meta.description) {
+        tags.extend([
+            (("name", "description"), text),
+            (("property", "og:description"), text),
+            (("name", "twitter:description"), text),
+            (("name", DESCRIPTION_META), text),
+        ]);
+    }
+    if let Some(text) = non_blank(&meta.author) {
+        tags.push((("name", "author"), text));
+    }
+    let theme = clean_color(&meta.theme_color);
+    if let Some(color) = &theme {
+        tags.push((("name", "theme-color"), color));
+    }
+    for (key, content) in tags {
+        set_meta(&mut out, key, content);
+    }
+    if meta_title.is_some()
+        || non_blank(&meta.description).is_some()
+        || non_blank(&meta.author).is_some()
+    {
+        patch_schema(&mut out, meta_title, meta);
+    }
+    if let Some(links) = &links {
+        set_meta(&mut out, ("name", LINKS_META), links);
+    }
+    if splash {
+        let background = clean_color(&meta.background_color)
+            .unwrap_or_else(|| DEFAULT_SPLASH_BACKGROUND.to_string());
+        let duration = meta.splash_duration_ms.min(MAX_SPLASH_MS).to_string();
+        set_meta(&mut out, ("name", SPLASH_META), SPLASH_FILE);
+        set_meta(&mut out, ("name", SPLASH_BG_META), &background);
+        set_meta(&mut out, ("name", SPLASH_MS_META), &duration);
+    }
+    let autoboot = format!("<meta name=\"{AUTOBOOT_META}\" content=\"{GAME_ZIP}\">");
+    let at = head_end(&out);
+    out.insert_str(at, &format!("{autoboot}\n"));
     out
 }
 
@@ -99,6 +373,15 @@ pub fn patch_index_html(html: &str, title: &str) -> String {
 /// # Errors
 /// [`PackError::Malformed`] when `json` is not a JSON object.
 pub fn patch_manifest_json(json: &str, title: &str) -> Result<String> {
+    patch_manifest_json_with(json, title, &WebPackMeta::default())
+}
+
+/// [`patch_manifest_json`] and the `description`, `theme_color` and `background_color` of `meta`
+/// when it gives them.
+///
+/// # Errors
+/// As [`patch_manifest_json`].
+pub fn patch_manifest_json_with(json: &str, title: &str, meta: &WebPackMeta) -> Result<String> {
     let mut value: serde_json::Value = serde_json::from_str(json)
         .map_err(|error| PackError::malformed("manifest.webmanifest", error.to_string()))?;
     let object = value
@@ -106,6 +389,15 @@ pub fn patch_manifest_json(json: &str, title: &str) -> Result<String> {
         .ok_or_else(|| PackError::malformed("manifest.webmanifest", "not a JSON object"))?;
     object.insert("name".into(), title.into());
     object.insert("short_name".into(), title.into());
+    if let Some(text) = non_blank(&meta.description) {
+        object.insert("description".into(), text.into());
+    }
+    if let Some(color) = clean_color(&meta.theme_color) {
+        object.insert("theme_color".into(), color.into());
+    }
+    if let Some(color) = clean_color(&meta.background_color) {
+        object.insert("background_color".into(), color.into());
+    }
     let mut text = serde_json::to_string_pretty(&value)
         .map_err(|error| PackError::malformed("manifest.webmanifest", error.to_string()))?;
     text.push('\n');
@@ -181,6 +473,21 @@ pub fn assemble_web_with_compress(
     out_dir: &Path,
     profile: CompressProfile,
 ) -> Result<PathBuf> {
+    assemble_web_with_meta(game, template, out_dir, profile, &WebPackMeta::default())
+}
+
+/// [`assemble_web_with_compress`] with what `meta` says of the page: its title and tags, the PWA
+/// manifest's names and colors, and a `splash.png` next to `index.html`.
+///
+/// # Errors
+/// As [`assemble_web`].
+pub fn assemble_web_with_meta(
+    game: &Game,
+    template: &[u8],
+    out_dir: &Path,
+    profile: CompressProfile,
+    meta: &WebPackMeta,
+) -> Result<PathBuf> {
     let archive = ZipArchive::parse(template)?;
     // The template may keep its files in one wrapper folder.
     let prefix = archive
@@ -191,7 +498,7 @@ pub fn assemble_web_with_compress(
         .map(|entry| entry.name.trim_end_matches("index.html").to_string())
         .ok_or_else(|| PackError::malformed("template web package", "no index.html"))?;
 
-    let title = game.label();
+    let title = non_blank(&meta.title).map_or_else(|| game.label(), str::to_string);
     let own_icon = game.icon();
     let root = crate::desktop::prepare_output(out_dir, &format!("{}-web", game.safe_name()), game)?;
     for entry in archive.entries() {
@@ -210,10 +517,12 @@ pub fn assemble_web_with_compress(
         let mut data = archive.read(entry)?;
         match relative.to_string_lossy().as_ref() {
             "index.html" => {
-                data = patch_index_html(&String::from_utf8_lossy(&data), &title).into_bytes()
+                data = patch_index_html_with(&String::from_utf8_lossy(&data), &title, meta)
+                    .into_bytes();
             }
             "manifest.webmanifest" => {
-                data = patch_manifest_json(&String::from_utf8_lossy(&data), &title)?.into_bytes();
+                data = patch_manifest_json_with(&String::from_utf8_lossy(&data), &title, meta)?
+                    .into_bytes();
             }
             name @ ("icon-192.png" | "icon-512.png") if own_icon.kind == IconKind::Custom => {
                 let side = if name == "icon-192.png" { 192 } else { 512 };
@@ -226,6 +535,10 @@ pub fn assemble_web_with_compress(
             fs::create_dir_all(parent).map_err(|source| PackError::io(parent, source))?;
         }
         fs::write(&target, data).map_err(|source| PackError::io(&target, source))?;
+    }
+    if let Some(splash) = &meta.splash_bytes {
+        let path = root.join(SPLASH_FILE);
+        fs::write(&path, splash).map_err(|source| PackError::io(&path, source))?;
     }
     let zip_path = root.join(GAME_ZIP);
     let file = fs::File::create(&zip_path).map_err(|source| PackError::io(&zip_path, source))?;
@@ -245,12 +558,16 @@ mod tests {
     const INDEX: &str = "<!doctype html>\n<html>\n<head>\n  <meta charset=\"utf-8\">\n  <TITLE>EasyWolf</TITLE>\n</head>\n<body></body>\n</html>\n";
 
     fn template() -> Vec<u8> {
+        template_with(INDEX)
+    }
+
+    fn template_with(index: &str) -> Vec<u8> {
         let mut zip = ZipWriter::new(Vec::new());
         let plain = EntryOptions::deflated();
-        zip.add("index.html", INDEX.as_bytes(), plain).unwrap();
+        zip.add("index.html", index.as_bytes(), plain).unwrap();
         zip.add(
             "manifest.webmanifest",
-            br#"{"name":"EasyWolf RPG Player","short_name":"EasyWolf","start_url":"./index.html"}"#,
+            br##"{"name":"EasyWolf RPG Player","short_name":"EasyWolf","start_url":"./index.html","theme_color":"#121212","background_color":"#000000"}"##,
             plain,
         )
         .unwrap();
@@ -547,5 +864,307 @@ mod tests {
         fs::write(root.join("easywolf.toml"), b"preset = \"full\"\n").unwrap();
         let own = Game::discover(&root).unwrap();
         assert_eq!(manifest(&own, "own"), Some(b"preset = \"full\"\n".to_vec()));
+    }
+
+    /// The page the packer patches in production: the web player's own `index.html`.
+    const REAL_INDEX: &str = include_str!("../../wolf-web/index.html");
+
+    fn meta_content(html: &str, attribute: &str, value: &str) -> Vec<String> {
+        meta_tags(html)
+            .into_iter()
+            .filter(|(_, _, tag)| has_attribute(tag, attribute, value))
+            .map(|(start, end, _)| {
+                let tag = &html[start..end];
+                let at = tag.find("content=\"").unwrap() + "content=\"".len();
+                tag[at..at + tag[at..].find('"').unwrap()].to_string()
+            })
+            .collect()
+    }
+
+    fn schema_of(html: &str) -> serde_json::Value {
+        let open = html.find("id=\"easywolf-game-schema\"").unwrap();
+        let start = open + html[open..].find('>').unwrap() + 1;
+        let end = start + html[start..].find("</script>").unwrap();
+        serde_json::from_str(&html[start..end]).unwrap()
+    }
+
+    fn branded() -> WebPackMeta {
+        WebPackMeta {
+            title: Some("Dark \"Pixel\" <RPG> & Co".into()),
+            description: Some("A dark pixel RPG. </script><b>x</b> 'quoted' & more".into()),
+            author: Some("Studio <Name> & \"Friends\"".into()),
+            theme_color: Some("#E11D48".into()),
+            background_color: Some("#08090C".into()),
+            ..WebPackMeta::default()
+        }
+    }
+
+    #[test]
+    fn the_real_page_gets_seo_open_graph_and_json_ld_from_the_manifest() {
+        let meta = branded();
+        let out = patch_index_html_with(REAL_INDEX, "Page Title", &meta);
+        assert!(out.contains("<title>Page Title</title>"));
+        let title = "Dark &quot;Pixel&quot; &lt;RPG&gt; &amp; Co";
+        let description =
+            "A dark pixel RPG. &lt;/script&gt;&lt;b&gt;x&lt;/b&gt; &#39;quoted&#39; &amp; more";
+        for (attribute, name, expected) in [
+            ("property", "og:title", title),
+            ("name", "twitter:title", title),
+            ("name", "description", description),
+            ("property", "og:description", description),
+            ("name", "twitter:description", description),
+            (
+                "name",
+                "author",
+                "Studio &lt;Name&gt; &amp; &quot;Friends&quot;",
+            ),
+            ("name", "theme-color", "#e11d48"),
+        ] {
+            assert_eq!(
+                meta_content(&out, attribute, name),
+                [expected],
+                "{attribute}={name} is set once"
+            );
+        }
+        // Tags the manifest did not name stay as the template has them.
+        assert_eq!(meta_content(&out, "property", "og:image"), ["icon-192.png"]);
+        assert_eq!(
+            meta_content(&out, "name", "easywolf-autoboot"),
+            ["game.zip"]
+        );
+        assert_eq!(
+            meta_content(&out, "name", TITLE_META),
+            [title],
+            "the page keeps the creator's title over the game's own"
+        );
+        assert_eq!(meta_content(&out, "name", DESCRIPTION_META), [description]);
+
+        // JSON-LD: values round-trip through JSON, and nothing in them can close the script.
+        let schema = schema_of(&out);
+        assert_eq!(schema["name"], "Dark \"Pixel\" <RPG> & Co");
+        assert_eq!(
+            schema["description"],
+            "A dark pixel RPG. </script><b>x</b> 'quoted' & more"
+        );
+        assert_eq!(schema["author"], "Studio <Name> & \"Friends\"");
+        assert_eq!(schema["@type"], "VideoGame", "the rest of the script stays");
+        assert_eq!(schema["gamePlatform"], "Web Browser");
+        assert_eq!(
+            out.matches("</script>").count(),
+            REAL_INDEX.matches("</script>").count()
+        );
+        assert!(!out.contains("</script><b>"));
+        assert_eq!(out.matches("application/ld+json").count(), 1);
+
+        // The page's own comment, which quotes the autoboot tag, is left as it is.
+        assert!(out.contains("<meta name=\"easywolf-autoboot\" content=\"game.zip\"> in the head"));
+        // Patching again changes nothing more.
+        assert_eq!(patch_index_html_with(&out, "Page Title", &meta), out);
+    }
+
+    #[test]
+    fn a_default_meta_leaves_the_templates_tags_alone() {
+        let plain = patch_index_html_with(REAL_INDEX, "T", &WebPackMeta::default());
+        assert_eq!(plain, patch_index_html(REAL_INDEX, "T"));
+        for (attribute, name) in [
+            ("name", "description"),
+            ("property", "og:title"),
+            ("name", "theme-color"),
+            ("name", "twitter:description"),
+        ] {
+            assert_eq!(
+                meta_content(&plain, attribute, name),
+                meta_content(REAL_INDEX, attribute, name),
+                "{name}"
+            );
+        }
+        assert_eq!(schema_of(&plain), schema_of(REAL_INDEX));
+        for name in [
+            SPLASH_META,
+            SPLASH_BG_META,
+            SPLASH_MS_META,
+            TITLE_META,
+            LINKS_META,
+        ] {
+            assert!(!plain.contains(&format!("<meta name=\"{name}\"")), "{name}");
+        }
+    }
+
+    #[test]
+    fn missing_tags_are_added_and_a_bad_schema_is_replaced() {
+        let bare = "<html><head><title>x</title></head><body></body></html>";
+        let out = patch_index_html_with(bare, "T", &branded());
+        assert_eq!(meta_content(&out, "name", "description").len(), 1);
+        assert_eq!(meta_content(&out, "property", "og:title").len(), 1);
+        assert_eq!(meta_content(&out, "name", "theme-color"), ["#e11d48"]);
+        assert_eq!(schema_of(&out)["author"], "Studio <Name> & \"Friends\"");
+        let broken = "<head><script id=\"easywolf-game-schema\" type=\"application/ld+json\">{nope</script></head>";
+        let out = patch_index_html_with(broken, "T", &branded());
+        assert_eq!(schema_of(&out)["name"], "Dark \"Pixel\" <RPG> & Co");
+        // A `>` inside an attribute value does not end the tag.
+        let tricky = "<head><meta name=\"description\" content=\"a > b\"><title>x</title></head>";
+        let out = patch_index_html_with(tricky, "T", &branded());
+        assert_eq!(meta_content(&out, "name", "description").len(), 1);
+        assert!(!out.contains("a > b"));
+        // Blank values are no values.
+        let blank = WebPackMeta {
+            title: Some("  ".into()),
+            description: Some(String::new()),
+            ..WebPackMeta::default()
+        };
+        assert_eq!(
+            patch_index_html_with(bare, "T", &blank),
+            patch_index_html(bare, "T")
+        );
+    }
+
+    #[test]
+    fn only_colors_reach_the_page_and_the_splash_time_is_clamped() {
+        for bad in [
+            "red", "#12", "#12345", "#gg0000", "url(x)", "#fff;x", "", "\"><x>",
+        ] {
+            assert_eq!(clean_color(&Some(bad.into())), None, "{bad:?}");
+        }
+        assert_eq!(clean_color(&Some(" #ABC ".into())), Some("#abc".into()));
+        assert_eq!(
+            clean_color(&Some("#AABBCCDD".into())),
+            Some("#aabbccdd".into())
+        );
+        let meta = WebPackMeta {
+            theme_color: Some("red".into()),
+            background_color: Some("\"><script>".into()),
+            splash_bytes: Some(vec![1]),
+            splash_duration_ms: 60_000,
+            ..WebPackMeta::default()
+        };
+        let out = patch_index_html_with(REAL_INDEX, "T", &meta);
+        assert_eq!(meta_content(&out, "name", "theme-color"), ["#121212"]);
+        assert_eq!(meta_content(&out, "name", SPLASH_BG_META), ["#08090c"]);
+        assert_eq!(meta_content(&out, "name", SPLASH_MS_META), ["5000"]);
+        assert_eq!(meta_content(&out, "name", SPLASH_META), ["splash.png"]);
+    }
+
+    #[test]
+    fn only_web_links_are_kept_up_to_eight() {
+        let link = |label: &str, url: &str| (label.to_string(), url.to_string());
+        let mut links = vec![
+            link("Site", "https://example.com/a?b=1&c=2"),
+            link("Old", "HTTP://example.com"),
+            link("Script", "javascript:alert(1)"),
+            link("File", "file:///etc/passwd"),
+            link("Space", "https://exa mple.com"),
+            link("", "https://example.com"),
+            link(
+                "Long label that is longer than thirty-two chars",
+                "https://example.com/long",
+            ),
+        ];
+        links.extend((0..10).map(|n| link(&format!("L{n}"), "https://example.com/n")));
+        let json: serde_json::Value = serde_json::from_str(&links_json(&links).unwrap()).unwrap();
+        let kept = json.as_array().unwrap();
+        assert_eq!(kept.len(), 8);
+        assert_eq!(kept[0]["url"], "https://example.com/a?b=1&c=2");
+        assert_eq!(kept[1]["url"], "HTTP://example.com");
+        assert_eq!(kept[2]["label"], "Long label that is longer than t");
+        assert_eq!(links_json(&[link("x", "ftp://a")]), None);
+        let out = patch_index_html_with(
+            REAL_INDEX,
+            "T",
+            &WebPackMeta {
+                links: links.clone(),
+                ..WebPackMeta::default()
+            },
+        );
+        let stored = meta_content(&out, "name", LINKS_META);
+        assert_eq!(stored.len(), 1);
+        assert!(stored[0].contains("&quot;label&quot;") && stored[0].contains("&amp;c=2"));
+        assert!(!out.contains("javascript:"));
+    }
+
+    #[test]
+    fn the_manifest_gets_the_description_and_colors() {
+        let json = r##"{"name":"a","short_name":"a","theme_color":"#121212","background_color":"#000000","icons":[1]}"##;
+        let text = patch_manifest_json_with(json, "魔女の家", &branded()).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["name"], "魔女の家");
+        assert_eq!(value["short_name"], "魔女の家");
+        assert_eq!(
+            value["description"],
+            "A dark pixel RPG. </script><b>x</b> 'quoted' & more"
+        );
+        assert_eq!(value["theme_color"], "#e11d48");
+        assert_eq!(value["background_color"], "#08090c");
+        assert_eq!(value["icons"][0], 1);
+        // Nothing given: the template's colors stay and no description appears.
+        let plain: serde_json::Value = serde_json::from_str(
+            &patch_manifest_json_with(json, "t", &WebPackMeta::default()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(plain["theme_color"], "#121212");
+        assert!(plain.get("description").is_none());
+        assert!(patch_manifest_json_with("[]", "t", &branded()).is_err());
+    }
+
+    #[test]
+    fn a_branded_web_package_has_the_tags_the_manifest_and_the_splash() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("g");
+        make_game(&root, true);
+        let game = Game::discover(&root).unwrap();
+        let splash = encode_png(&generic_icon(48)).unwrap();
+        let meta = WebPackMeta {
+            splash_bytes: Some(splash.clone()),
+            splash_duration_ms: 1200,
+            links: vec![("Site".into(), "https://example.com".into())],
+            ..branded()
+        };
+        let site = assemble_web_with_meta(
+            &game,
+            &template_with(REAL_INDEX),
+            &dir.path().join("out"),
+            CompressProfile::None,
+            &meta,
+        )
+        .unwrap();
+        let index = fs::read_to_string(site.join("index.html")).unwrap();
+        // The creator's title wins over the game's own.
+        assert!(index.contains("<title>Dark &quot;Pixel&quot; &lt;RPG&gt; &amp; Co</title>"));
+        assert_eq!(schema_of(&index)["name"], "Dark \"Pixel\" <RPG> & Co");
+        assert_eq!(fs::read(site.join(SPLASH_FILE)).unwrap(), splash);
+        assert_eq!(meta_content(&index, "name", SPLASH_META), ["splash.png"]);
+        assert_eq!(meta_content(&index, "name", SPLASH_BG_META), ["#08090c"]);
+        assert_eq!(meta_content(&index, "name", SPLASH_MS_META), ["1200"]);
+        assert_eq!(
+            meta_content(&index, "name", "easywolf-autoboot"),
+            ["game.zip"]
+        );
+        assert_eq!(meta_content(&index, "name", LINKS_META).len(), 1);
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(site.join("manifest.webmanifest")).unwrap()).unwrap();
+        assert_eq!(manifest["name"], "Dark \"Pixel\" <RPG> & Co");
+        assert_eq!(manifest["short_name"], "Dark \"Pixel\" <RPG> & Co");
+        assert_eq!(manifest["theme_color"], "#e11d48");
+        assert_eq!(manifest["background_color"], "#08090c");
+        assert!(
+            manifest["description"]
+                .as_str()
+                .unwrap()
+                .starts_with("A dark pixel RPG.")
+        );
+        assert!(site.join(GAME_ZIP).is_file());
+
+        // Without a splash there is no splash file, and the game's title is the page's.
+        let plain = assemble_web_with_meta(
+            &game,
+            &template_with(REAL_INDEX),
+            &dir.path().join("plain"),
+            CompressProfile::None,
+            &WebPackMeta::default(),
+        )
+        .unwrap();
+        assert!(!plain.join(SPLASH_FILE).exists());
+        let index = fs::read_to_string(plain.join("index.html")).unwrap();
+        assert!(index.contains("<title>My Game: Part 2</title>"));
+        assert!(!index.contains(&format!("<meta name=\"{SPLASH_META}\"")));
     }
 }

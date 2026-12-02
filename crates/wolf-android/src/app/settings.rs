@@ -30,7 +30,8 @@ impl MobileApp {
     /// Puts the player's settings to work: the gamepad's size, side and look, then what the host
     /// owns (volumes, tap switches, no-clip). Cheap enough to run on every tick.
     pub(super) fn apply_settings(&mut self) {
-        let options = PadOptions::from_settings(self.session.settings());
+        let options = PadOptions::from_settings(self.session.settings())
+            .with_touch_layout(*self.session.policy().controls().touch_layout());
         if *self.tracker.options() != options {
             self.tracker.set_options(options);
         }
@@ -41,6 +42,7 @@ impl MobileApp {
         }
         self.session
             .sync_host(&mut self.host, self.hardware_keys.no_clip());
+        self.sync_keep_screen_on();
         self.sync_quick_bar();
         // The developer panel's Copy and Report chips: the share sheet, where "Copy" is one of
         // the targets.
@@ -58,6 +60,23 @@ impl MobileApp {
             .set_two_finger_cancel(self.host.two_finger_cancel);
         self.pointer
             .set_touch_conversion(self.host.touch_conversion());
+    }
+
+    /// Whether the screen is to stay on now: a game is playing and the pack keeps the screen on.
+    pub(super) fn wants_screen_on(&self) -> bool {
+        matches!(self.mode, Mode::Game) && self.session.policy().android_features().keep_screen_on
+    }
+
+    /// Tells the window to keep the screen on, or not, when that has changed.
+    pub(super) fn sync_keep_screen_on(&mut self) {
+        let wanted = self.wants_screen_on();
+        if self.keep_screen_on_applied == Some(wanted) {
+            return;
+        }
+        if let Some(apply) = &self.keep_screen_on {
+            apply(wanted);
+            self.keep_screen_on_applied = Some(wanted);
+        }
     }
 
     /// Shows the Quick Actions pill in a game, and hides it over the library and while the game

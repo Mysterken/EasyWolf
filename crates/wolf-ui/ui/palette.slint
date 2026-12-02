@@ -9,6 +9,12 @@ export global Pal {
     // The daylight palette is shown instead of the obsidian one.
     in-out property <bool> light: false;
 
+    // The creator's accent (`[branding] accent_color`), when the host sets one: it takes the place of
+    // the primary tokens, with `on-accent` for what is drawn on it.
+    in-out property <bool> has-accent: false;
+    in-out property <color> accent: #f8fafc;
+    in-out property <color> on-accent: #08090c;
+
     // Surfaces.
     out property <color> bg: root.light ? #f3f4f8 : #08090c;
     out property <color> surface: root.light ? #ffffff : #121318;
@@ -20,11 +26,13 @@ export global Pal {
     out property <color> outline: root.light ? #dcdfe6 : #1e2029;
     out property <color> outline-subtle: root.light ? #e6e8ee : #161821;
     out property <color> outline-hover: root.light ? #c0c6d4 : #2e3240;
-    out property <color> focus-ring: root.light ? #111318 : #ffffff;
+    out property <color> focus-ring: root.has-accent ? root.accent : (root.light ? #111318 : #ffffff);
 
     // Primary: crisp white on obsidian, or obsidian on white.
-    out property <color> primary: root.light ? #111318 : #f8fafc;
-    out property <color> on-primary: root.light ? #ffffff : #08090c;
+    out property <color> primary: root.has-accent ? root.accent : (root.light ? #111318 : #f8fafc);
+    out property <color> on-primary: root.has-accent ? root.on-accent : (root.light ? #ffffff : #08090c);
+    // The fill of a pressed primary button.
+    out property <color> primary-pressed: root.has-accent ? root.accent.darker(0.2) : #cbd5e1;
     out property <color> primary-container: root.light ? #e3e6ee : #262936;
     out property <color> on-primary-container: root.light ? #111318 : #f8fafc;
 
@@ -201,6 +209,9 @@ export global Shown {
     in property <bool> update-check: true;
     // The app's own cards: its version and repository, the credits, storage and the log export.
     in property <bool> app-chrome: true;
+    // The engine's own credit: the EasyWolf version and repository rows. A pack's
+    // `show_engine_credit = false` takes them away.
+    in property <bool> show-engine-credit: true;
     // The note at the foot of a page about the keys that open Settings and the Developer HUD.
     in property <bool> hint-banner: true;
 }

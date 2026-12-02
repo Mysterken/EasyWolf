@@ -1713,13 +1713,16 @@ component ProfilePart inherits Rectangle {
 // bar and the developer HUD, how the desktop window starts (scale 0 Auto, else the factor) and which
 // groups of settings the player sees, and how the game is controlled: the control mode (0 Auto, 1
 // Hybrid, 2 Gamepad, 3 Touch Only, 4 Mouse Direct), W/A/S/D movement on a keyboard (desktop, web)
-// and the on-screen buttons (0 Auto, 1 two, 2 three, 3 four, 4 Classic; Android, web). The host
-// fills it from the game's own file, answers `export-preset-picked` with the switches of the preset
+// and the on-screen buttons (0 Auto, 1 two, 2 three, 3 four, 4 Classic; Android, web). The
+// branding and runtime part: an accent color (`#RRGGBB`, empty for none), mute on unfocus and, for the
+// Windows and Linux builds, the manifest embedded in the executable; for Android the package id (empty
+// for the automatic one), the orientation (0 Sensor Landscape, 1 Landscape, 2 Portrait, 3 Auto) and the
+// Internet and Vibrate permissions. The host fills it from the game's own file, answers `export-preset-picked` with the switches of the preset
 // picked, and writes the file on `save-export-profile`, saying how that went in
 // `export-profile-status`.
 export component ExportSheet inherits Sheet {
     // A cursor is in one of the sheet's fields: the keyboard is up.
-    out property <bool> text-focused: title-field.focused || out-field.focused || key-field.focused;
+    out property <bool> text-focused: title-field.focused || out-field.focused || key-field.focused || accent-field.focused || package-field.focused;
     in-out property <bool> export-open;
     in-out property <int> export-game: -1;
     in-out property <string> export-title;
@@ -1750,6 +1753,13 @@ export component ExportSheet inherits Sheet {
     in-out property <int> export-control-mode: 0;
     in-out property <bool> export-wasd: false;
     in-out property <int> export-pad-buttons: 0;
+    in-out property <string> export-accent: "";
+    in-out property <bool> export-embed-config: false;
+    in-out property <string> export-package-id: "";
+    in-out property <int> export-orientation: 0;
+    in-out property <bool> export-internet: true;
+    in-out property <bool> export-vibrate: true;
+    in-out property <bool> export-mute-unfocus: false;
     in property <string> export-profile-status;
     in property <bool> export-profile-failed: false;
     property <bool> busy: root.export-state == 1;
@@ -1760,6 +1770,7 @@ export component ExportSheet inherits Sheet {
     property <bool> any-keyboard: root.any-desktop || root.export-web;
     property <bool> any-pad: root.export-android || root.export-web;
     property <[string]> control-mode-names: ["Auto", "Hybrid", "Gamepad", "Touch Only", "Mouse Direct"];
+    property <[string]> orientation-names: ["Sensor Landscape", "Landscape", "Portrait", "Auto"];
     property <[string]> pad-button-names: ["Auto", "2 (Z/X)", "3 (Z/X/C)", "4 (Z/X/C/Y)", "Classic"];
     property <[string]> preset-names: ["Full", "Commercial", "Minimal", "Kiosk"];
     property <[string]> preset-notes: [
@@ -2102,6 +2113,54 @@ export component ExportSheet inherits Sheet {
                             title: "Keybindings";
                             locked: root.busy;
                             on <=> root.export-show-keys;
+                        }
+                    }
+                    ProfileHeading {
+                        text: "Branding & Runtime";
+                    }
+                    accent-field := FieldBox {
+                        placeholder: "Accent Color, #RRGGBB (optional)";
+                        text <=> root.export-accent;
+                    }
+                    ProfileSwitch {
+                        title: "Mute on Unfocus";
+                        locked: root.busy;
+                        on <=> root.export-mute-unfocus;
+                    }
+                    ProfilePart {
+                        shown: root.export-windows || root.export-linux;
+                        ProfileSwitch {
+                            title: "Embed Manifest in Executable";
+                            locked: root.busy;
+                            on <=> root.export-embed-config;
+                        }
+                    }
+                    ProfilePart {
+                        shown: root.export-android;
+                        ProfileHeading {
+                            text: "Android";
+                        }
+                        package-field := FieldBox {
+                            placeholder: "Package ID, com.studio.game (optional)";
+                            text <=> root.export-package-id;
+                        }
+                        ProfileHeading {
+                            text: "Orientation";
+                        }
+                        SegmentedChoice {
+                            min-height: 34px;
+                            options: root.orientation-names;
+                            current-index <=> root.export-orientation;
+                        }
+                        ProfileSwitch {
+                            title: "Internet Permission";
+                            locked: root.busy;
+                            on <=> root.export-internet;
+                        }
+                        ProfileSwitch {
+                            title: "Vibrate Permission";
+                            locked: root.busy;
+                            on <=> root.export-vibrate;
                         }
                     }
                     HorizontalLayout {

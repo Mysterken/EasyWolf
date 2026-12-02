@@ -54,6 +54,35 @@ impl Places<'_> {
     }
 }
 
+/// The manifest a packer embedded in the executable itself, and the executable it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedManifest {
+    /// The text of the embedded `easywolf.toml`.
+    pub text: String,
+    /// The executable that carries it.
+    pub exe: PathBuf,
+}
+
+/// The `easywolf.toml` embedded in the bytes of an executable: the `RCDATA` resource 1 of a
+/// Windows image, else the `EWCFG1` trailer of a Linux one. `None` for an executable with neither,
+/// with a damaged trailer, or whose payload is not UTF-8 text.
+pub fn embedded_manifest(exe_bytes: &[u8]) -> Option<String> {
+    let payload =
+        wolf_packer::pe_rsrc::read_rcdata(exe_bytes, wolf_packer::pe_rsrc::RCDATA_MANIFEST_ID)
+            .or_else(|| wolf_packer::desktop::read_elf_trailer(exe_bytes))?;
+    let text = String::from_utf8(payload).ok()?;
+    Some(text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
+}
+
+/// The manifest embedded in the running executable, if there is one. An executable that cannot be
+/// read has none: the launch goes on with the loose manifest.
+pub fn embedded_manifest_of_current_exe() -> Option<EmbeddedManifest> {
+    let exe = std::env::current_exe().ok()?;
+    let bytes = std::fs::read(&exe).ok()?;
+    let text = embedded_manifest(&bytes)?;
+    Some(EmbeddedManifest { text, exe })
+}
+
 /// What the manifest decides for the game being launched.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameProfile {
@@ -67,9 +96,19 @@ pub struct GameProfile {
 
 impl GameProfile {
     /// The profile of the game at `places`, titled `title`, with `shared_settings` the launcher's
-    /// own `settings.ini` ([`wolf_host::preferences::default_settings_path`]). An unreadable
-    /// manifest is reported and counts as none.
-    pub fn discover(places: &Places<'_>, title: &str, shared_settings: PathBuf) -> Self {
+    /// own `settings.ini` ([`wolf_host::preferences::default_settings_path`]). A manifest
+    /// `embedded` in the executable has strict precedence over any loose `easywolf.toml`, so a
+    /// player cannot lift the pack's locks by dropping a file beside the executable. An
+    /// unreadable loose manifest is reported and counts as none.
+    pub fn discover(
+        places: &Places<'_>,
+        embedded: Option<EmbeddedManifest>,
+        title: &str,
+        shared_settings: PathBuf,
+    ) -> Self {
+        if let Some(EmbeddedManifest { text, exe }) = embedded {
+            return Self::from_manifest(Some(&text), Some(exe), places, title, shared_settings);
+        }
         let manifest = places.find();
         let text = manifest.as_deref().and_then(|path| {
             std::fs::read_to_string(path)
@@ -100,7 +139,13 @@ impl GameProfile {
                 .as_deref()
                 .and_then(Path::parent)
                 .or(places.game_root);
-            game_settings_path(&shared_settings, &game_slug(title, root))
+            let slug = policy
+                .branding()
+                .save_folder
+                .as_deref()
+                .and_then(wolf_host::pack_config::sanitize_save_folder)
+                .unwrap_or_else(|| game_slug(title, root));
+            game_settings_path(&shared_settings, &slug)
         } else {
             shared_settings
         };
@@ -148,6 +193,22 @@ pub fn game_slug(title: &str, root: Option<&Path>) -> String {
         Some(root) if by_title == "game" => GameDescriptor::slug_for(root, false, None),
         _ => by_title,
     }
+}
+
+/// The title of the game window: the manifest's `branding.window_title` when it names one (it
+/// wins over the title the game sets itself, system string 60), else what the game set
+/// (`game_set`), else the game's own `title`.
+pub fn window_title(policy: &SettingsPolicy, title: &str, game_set: Option<String>) -> String {
+    let branded = policy
+        .branding()
+        .window_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|branded| !branded.is_empty());
+    branded.map_or_else(
+        || game_set.unwrap_or_else(|| title.to_owned()),
+        str::to_owned,
+    )
 }
 
 /// The window's starting scale for a `width` x `height` game: the manifest's fixed one, else the
@@ -292,6 +353,147 @@ mod tests {
         assert_eq!(
             profile.settings_path,
             PathBuf::from("/config/easywolf/games/quest/settings.ini")
+        );
+    }
+
+    /// A Linux executable with `toml` embedded as the packer's trailer.
+    fn elf_with(toml: &str) -> Vec<u8> {
+        let exe = b"\x7fELF synthetic executable body".to_vec();
+        wolf_packer::desktop::append_elf_trailer(&exe, toml.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn an_embedded_manifest_is_read_from_the_executable_bytes() {
+        let exe = elf_with("preset = \"commercial\"\n");
+        assert_eq!(
+            embedded_manifest(&exe).as_deref(),
+            Some("preset = \"commercial\"\n")
+        );
+        // A byte-order mark in front of the text does not reach the parser.
+        let marked = elf_with("\u{feff}preset = \"kiosk\"\n");
+        assert_eq!(
+            embedded_manifest(&marked).as_deref(),
+            Some("preset = \"kiosk\"\n")
+        );
+    }
+
+    #[test]
+    fn an_executable_without_a_manifest_or_with_a_damaged_one_has_none() {
+        assert_eq!(embedded_manifest(b"\x7fELF plain executable"), None);
+        assert_eq!(embedded_manifest(b""), None);
+        let mut exe = elf_with("preset = \"kiosk\"\n");
+        let crc_at = exe.len() - 12;
+        exe[crc_at] ^= 0xff;
+        assert_eq!(
+            embedded_manifest(&exe),
+            None,
+            "the checksum no longer matches"
+        );
+        let not_text =
+            wolf_packer::desktop::append_elf_trailer(b"\x7fELF", &[0xff, 0xfe, 0xfd]).unwrap();
+        assert_eq!(
+            embedded_manifest(&not_text),
+            None,
+            "the payload is not UTF-8"
+        );
+    }
+
+    #[test]
+    fn the_embedded_manifest_wins_over_a_loose_one_beside_the_executable() {
+        let dir = temp("embedded");
+        std::fs::write(
+            dir.join(PACK_CONFIG_FILE),
+            "preset = \"full\"\n[branding]\nwindow_title = \"Loose\"\n",
+        )
+        .unwrap();
+        let places = Places {
+            game_root: None,
+            data_dir: Some(&dir.join("Data")),
+            exe_dir: Some(&dir),
+        };
+        let loose = GameProfile::discover(&places, None, "Quest", shared());
+        assert_eq!(loose.policy.preset(), PackPreset::Full);
+        assert_eq!(loose.manifest, Some(dir.join(PACK_CONFIG_FILE)));
+
+        let exe = dir.join("Game");
+        let text = embedded_manifest(&elf_with(
+            "preset = \"kiosk\"\n[branding]\nwindow_title = \"Embedded\"\n",
+        ))
+        .unwrap();
+        let embedded = EmbeddedManifest {
+            text,
+            exe: exe.clone(),
+        };
+        let profile = GameProfile::discover(&places, Some(embedded), "Quest", shared());
+        assert_eq!(profile.policy.preset(), PackPreset::Kiosk);
+        assert_eq!(profile.manifest, Some(exe));
+        assert_eq!(
+            window_title(&profile.policy, "Quest", None),
+            "Embedded",
+            "not the loose file's title"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn with_nothing_embedded_the_loose_manifest_still_counts() {
+        let dir = temp("loose");
+        std::fs::write(dir.join(PACK_CONFIG_FILE), "preset = \"minimal\"\n").unwrap();
+        let places = Places {
+            game_root: Some(&dir),
+            data_dir: None,
+            exe_dir: None,
+        };
+        let profile = GameProfile::discover(&places, None, "Quest", shared());
+        assert_eq!(profile.policy.preset(), PackPreset::Minimal);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn branding_save_folder_names_the_settings_folder() {
+        let text = "[branding]\nsave_folder = \"My Saves\"\n";
+        let profile = GameProfile::from_manifest(
+            Some(text),
+            Some(PathBuf::from("/games/q/easywolf.toml")),
+            &Places::default(),
+            "Moon Quest",
+            shared(),
+        );
+        assert_eq!(
+            profile.settings_path,
+            PathBuf::from("/config/easywolf/games/My Saves/settings.ini"),
+            "the sanitized folder, not the title's slug"
+        );
+        // A name that is a path, not a folder, is dropped by the parser: the slug applies.
+        let bad = "[branding]\nsave_folder = \"../escape\"\n";
+        let profile = GameProfile::from_manifest(
+            Some(bad),
+            Some(PathBuf::from("/games/q/easywolf.toml")),
+            &Places::default(),
+            "Moon Quest",
+            shared(),
+        );
+        assert_eq!(
+            profile.settings_path,
+            PathBuf::from("/config/easywolf/games/moon-quest/settings.ini")
+        );
+    }
+
+    #[test]
+    fn branding_window_title_wins_over_the_games_own_titles() {
+        let branded = PackConfig::parse("[branding]\nwindow_title = \"  Dark Pixel RPG \"\n")
+            .resolve(TargetPlatform::Desktop);
+        assert_eq!(window_title(&branded, "Quest", None), "Dark Pixel RPG");
+        assert_eq!(
+            window_title(&branded, "Quest", Some("Chapter 2".to_owned())),
+            "Dark Pixel RPG",
+            "system string 60 does not override the pack's title"
+        );
+        let plain = SettingsPolicy::unpackaged(TargetPlatform::Desktop);
+        assert_eq!(window_title(&plain, "Quest", None), "Quest");
+        assert_eq!(
+            window_title(&plain, "Quest", Some("Chapter 2".to_owned())),
+            "Chapter 2"
         );
     }
 

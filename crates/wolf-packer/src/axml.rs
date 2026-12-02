@@ -43,6 +43,14 @@ pub const ANDROID_NS: &str = "http://schemas.android.com/apk/res/android";
 pub const SENSOR_LANDSCAPE: u32 = 6;
 /// The storage permission a standalone game does not ask for.
 pub const MANAGE_EXTERNAL_STORAGE: &str = "android.permission.MANAGE_EXTERNAL_STORAGE";
+/// The network permission a game that never goes online can do without.
+pub const INTERNET: &str = "android.permission.INTERNET";
+/// The haptics permission a game with no vibration can do without.
+pub const VIBRATE: &str = "android.permission.VIBRATE";
+/// `android:versionCode` and its resource id (`R.attr.versionCode`).
+const VERSION_CODE: (&str, u32) = ("versionCode", 0x0101_021b);
+/// `android:versionName` and its resource id (`R.attr.versionName`).
+const VERSION_NAME: (&str, u32) = ("versionName", 0x0101_021c);
 
 /// One attribute of an element.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -606,6 +614,10 @@ pub struct ManifestPatch<'a> {
     pub orientation: Option<u32>,
     /// Permissions whose `<uses-permission>` elements are removed.
     pub remove_permissions: &'a [&'a str],
+    /// `android:versionName` of `<manifest>`, set (or added) when given.
+    pub version_name: Option<&'a str>,
+    /// `android:versionCode` of `<manifest>`, set (or added) when given.
+    pub version_code: Option<u32>,
 }
 
 impl<'a> ManifestPatch<'a> {
@@ -618,6 +630,8 @@ impl<'a> ManifestPatch<'a> {
             label,
             orientation: Some(SENSOR_LANDSCAPE),
             remove_permissions: &[MANAGE_EXTERNAL_STORAGE],
+            version_name: None,
+            version_code: None,
         }
     }
 }
@@ -637,6 +651,10 @@ pub struct PatchReport {
     pub authorities_rewritten: usize,
     /// Component names written out in full so they still resolve after the package change.
     pub names_qualified: usize,
+    /// Whether `android:versionName` of `<manifest>` was set.
+    pub version_name_set: bool,
+    /// Whether `android:versionCode` of `<manifest>` was set.
+    pub version_code_set: bool,
 }
 
 const COMPONENTS: [&str; 5] = ["application", "activity", "service", "receiver", "provider"];
@@ -685,7 +703,12 @@ pub fn patch_manifest(bytes: &[u8], patch: &ManifestPatch<'_>) -> Result<(Vec<u8
             continue;
         }
         if let Node::StartElement {
-            name, attributes, ..
+            name,
+            attributes,
+            id_index,
+            class_index,
+            style_index,
+            ..
         } = &mut node
         {
             let element = doc.string(*name).to_string();
@@ -696,6 +719,11 @@ pub fn patch_manifest(bytes: &[u8], patch: &ManifestPatch<'_>) -> Result<(Vec<u8
             }
             for attribute in attributes.iter_mut() {
                 patch_attribute(&mut doc, &element, attribute, &context, &mut report)?;
+            }
+            if element == "manifest" {
+                let mut positions = [*id_index, *class_index, *style_index];
+                patch_versions(&mut doc, attributes, &mut positions, &context, &mut report)?;
+                [*id_index, *class_index, *style_index] = positions;
             }
         }
         kept.push(node);
@@ -811,6 +839,131 @@ fn patch_attribute(
         }
     }
     Ok(())
+}
+
+/// The value an attribute is set to.
+#[derive(Clone, Copy)]
+enum Typed {
+    /// A decimal integer.
+    Int(u32),
+    /// A string, by its index in the pool.
+    Str(u32),
+}
+
+/// Sets `android:versionName` / `android:versionCode` on the `<manifest>` attributes, as the
+/// patch asks. `positions` are the 1-based `id`, `class` and `style` attribute positions of the
+/// element, kept right when an attribute is inserted before them.
+fn patch_versions(
+    doc: &mut Axml,
+    attributes: &mut Vec<Attribute>,
+    positions: &mut [u16; 3],
+    context: &PatchContext<'_>,
+    report: &mut PatchReport,
+) -> Result<()> {
+    let Some(android) = context.android else {
+        return Ok(());
+    };
+    if let Some(code) = context.patch.version_code {
+        set_android_attribute(
+            doc,
+            attributes,
+            positions,
+            (android, VERSION_CODE),
+            Typed::Int(code),
+        )?;
+        report.version_code_set = true;
+    }
+    if let Some(name) = context.patch.version_name {
+        let index = doc.intern(name)?;
+        set_android_attribute(
+            doc,
+            attributes,
+            positions,
+            (android, VERSION_NAME),
+            Typed::Str(index),
+        )?;
+        report.version_name_set = true;
+    }
+    Ok(())
+}
+
+/// Sets the Android attribute `name` (with the resource id `id`) of an element's `attributes`,
+/// adding it when the element has none. A new attribute goes where the attributes' resource ids
+/// stay in ascending order, which is what a device's attribute lookup relies on.
+fn set_android_attribute(
+    doc: &mut Axml,
+    attributes: &mut Vec<Attribute>,
+    positions: &mut [u16; 3],
+    (android, (name, id)): (u32, (&str, u32)),
+    value: Typed,
+) -> Result<()> {
+    let (raw, data_type, data) = match value {
+        Typed::Int(number) => (None, TYPE_INT_DEC, number),
+        Typed::Str(index) => (Some(index), TYPE_STRING, index),
+    };
+    if let Some(existing) = attributes
+        .iter_mut()
+        .find(|attribute| is_android(attribute, name, doc, Some(android)))
+    {
+        existing.raw = raw;
+        existing.data_type = data_type;
+        existing.data = data;
+        return Ok(());
+    }
+    let name_index = attribute_name_index(doc, name, id)?;
+    let at = attributes
+        .iter()
+        .position(|attribute| resource_id(doc, attribute) > id)
+        .unwrap_or(attributes.len());
+    attributes.insert(
+        at,
+        Attribute {
+            namespace: Some(android),
+            name: name_index,
+            raw,
+            data_type,
+            data,
+        },
+    );
+    for position in positions.iter_mut() {
+        if usize::from(*position) > at {
+            *position += 1;
+        }
+    }
+    Ok(())
+}
+
+/// The resource id the resource map gives the name of `attribute`, `0` for none.
+fn resource_id(doc: &Axml, attribute: &Attribute) -> u32 {
+    doc.resource_map
+        .as_ref()
+        .and_then(|map| map.get(attribute.name as usize))
+        .copied()
+        .unwrap_or(0)
+}
+
+/// The pool index of the attribute name `name`, which gets the resource id `id` in the resource
+/// map (the map is padded with `0` up to it: a name at the end of the pool has no id yet).
+///
+/// # Errors
+/// [`PackError::Unsupported`] when the map already gives that string another id.
+fn attribute_name_index(doc: &mut Axml, name: &str, id: u32) -> Result<u32> {
+    let index = doc.intern(name)?;
+    let at = index as usize;
+    let map = doc.resource_map.get_or_insert_with(Vec::new);
+    if map.len() <= at {
+        map.resize(at + 1, 0);
+    }
+    match map[at] {
+        0 => map[at] = id,
+        known if known == id => {}
+        other => {
+            return Err(PackError::Unsupported(format!(
+                "attribute name {name} has the resource id {other:#x} in the manifest"
+            )));
+        }
+    }
+    Ok(index)
 }
 
 fn string_attribute(old: &Attribute, index: u32) -> Attribute {
@@ -1123,5 +1276,194 @@ mod tests {
         assert_eq!(qualify(".Foo", "p.q"), "p.q.Foo");
         assert_eq!(qualify("Foo", "p.q"), "p.q.Foo");
         assert_eq!(qualify("a.b.Foo", "p.q"), "a.b.Foo");
+    }
+
+    /// The template's manifest with a `<uses-permission>` for `permission` after `<manifest>`.
+    fn with_permission(bytes: &[u8], permission: &str) -> Vec<u8> {
+        let mut doc = Axml::parse(bytes).unwrap();
+        let android = doc.strings.iter().position(|s| s == ANDROID_NS).unwrap() as u32;
+        let (element, value) = (
+            doc.intern("uses-permission").unwrap(),
+            doc.intern(permission).unwrap(),
+        );
+        let start = Node::StartElement {
+            line: 3,
+            comment: NONE,
+            namespace: None,
+            name: element,
+            attributes: vec![Attribute {
+                namespace: Some(android),
+                name: 1,
+                raw: Some(value),
+                data_type: TYPE_STRING,
+                data: value,
+            }],
+            id_index: 0,
+            class_index: 0,
+            style_index: 0,
+        };
+        let end = Node::EndElement {
+            line: 3,
+            comment: NONE,
+            namespace: None,
+            name: element,
+        };
+        let at = doc
+            .nodes
+            .iter()
+            .position(|n| matches!(n, Node::StartElement { .. }))
+            .unwrap()
+            + 1;
+        doc.nodes.splice(at..at, [start, end]);
+        doc.to_bytes().unwrap()
+    }
+
+    fn permission_names(bytes: &[u8]) -> Vec<String> {
+        let elements = Axml::parse(bytes).unwrap().elements();
+        find(&elements, "uses-permission")
+            .iter()
+            .filter_map(|e| match attr(e, "name") {
+                Some(Value::Str(name)) => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_version_attributes_are_added_in_resource_id_order_with_a_padded_map() {
+        for utf8 in [true, false] {
+            let bytes = template_manifest(utf8);
+            let patch = ManifestPatch {
+                version_name: Some("1.2.3 <beta>"),
+                version_code: Some(77),
+                ..ManifestPatch::standalone("a.b.c", "t")
+            };
+            let (patched, report) = patch_manifest(&bytes, &patch).unwrap();
+            assert!(report.version_name_set && report.version_code_set);
+            let doc = Axml::parse(&patched).unwrap();
+            let elements = doc.elements();
+            let manifest = find(&elements, "manifest")[0];
+            assert_eq!(attr(manifest, "versionCode"), Some(&Value::Int(77)));
+            assert_eq!(
+                attr(manifest, "versionName"),
+                Some(&Value::Str("1.2.3 <beta>".into()))
+            );
+            // `package` has no id, so it stays first; then code (0x...21b) before name (0x...21c).
+            let names: Vec<&str> = manifest
+                .attributes
+                .iter()
+                .map(|(n, _)| n.as_str())
+                .collect();
+            assert_eq!(names, ["package", "versionCode", "versionName"]);
+            // The ids are in the resource map at the names' string indices.
+            let map = doc.resource_map.as_ref().unwrap();
+            for (name, id) in [VERSION_CODE, VERSION_NAME] {
+                let at = doc.strings.iter().position(|s| s == name).unwrap();
+                assert_eq!(map[at], id, "{name}");
+            }
+            // The earlier names keep their ids and the padding is empty.
+            assert_eq!(
+                map[..4],
+                [0x0101_0001, 0x0101_0003, 0x0101_001e, 0x0101_0018]
+            );
+            assert!(map.iter().filter(|id| **id == 0).count() >= 1);
+            assert_eq!(doc.to_bytes().unwrap(), patched);
+        }
+    }
+
+    #[test]
+    fn an_existing_version_is_overwritten_not_duplicated() {
+        let bytes = template_manifest(true);
+        let first = ManifestPatch {
+            version_name: Some("1.0"),
+            version_code: Some(1),
+            ..ManifestPatch::standalone("a.b.c", "t")
+        };
+        let (once, _) = patch_manifest(&bytes, &first).unwrap();
+        let second = ManifestPatch {
+            version_name: Some("2.5.0"),
+            version_code: Some(250),
+            ..ManifestPatch::standalone("a.b.c", "t")
+        };
+        let (twice, report) = patch_manifest(&once, &second).unwrap();
+        assert!(report.version_name_set && report.version_code_set);
+        let elements = Axml::parse(&twice).unwrap().elements();
+        let manifest = find(&elements, "manifest")[0];
+        assert_eq!(manifest.attributes.len(), 3);
+        assert_eq!(attr(manifest, "versionCode"), Some(&Value::Int(250)));
+        assert_eq!(
+            attr(manifest, "versionName"),
+            Some(&Value::Str("2.5.0".into()))
+        );
+        // Only one is asked for: the other is left as it was.
+        let only_code = ManifestPatch {
+            version_code: Some(9),
+            ..ManifestPatch::standalone("a.b.c", "t")
+        };
+        let (third, report) = patch_manifest(&twice, &only_code).unwrap();
+        assert!(report.version_code_set && !report.version_name_set);
+        let elements = Axml::parse(&third).unwrap().elements();
+        let manifest = find(&elements, "manifest")[0];
+        assert_eq!(attr(manifest, "versionCode"), Some(&Value::Int(9)));
+        assert_eq!(
+            attr(manifest, "versionName"),
+            Some(&Value::Str("2.5.0".into()))
+        );
+        // Nothing asked for: no version attribute appears.
+        let (plain, report) =
+            patch_manifest(&bytes, &ManifestPatch::standalone("a.b", "t")).unwrap();
+        assert!(!report.version_name_set && !report.version_code_set);
+        let elements = Axml::parse(&plain).unwrap().elements();
+        assert_eq!(find(&elements, "manifest")[0].attributes.len(), 1);
+    }
+
+    #[test]
+    fn internet_and_vibrate_are_stripped_only_when_asked() {
+        let base = with_permission(&template_manifest(true), VIBRATE);
+        assert_eq!(
+            permission_names(&base),
+            [VIBRATE, MANAGE_EXTERNAL_STORAGE, INTERNET]
+        );
+        let run = |remove: &[&str]| {
+            let patch = ManifestPatch {
+                remove_permissions: remove,
+                ..ManifestPatch::standalone("a.b", "t")
+            };
+            let (out, report) = patch_manifest(&base, &patch).unwrap();
+            (permission_names(&out), report.permissions_removed)
+        };
+        assert_eq!(
+            run(&[MANAGE_EXTERNAL_STORAGE]),
+            (vec![VIBRATE.to_string(), INTERNET.to_string()], 1)
+        );
+        assert_eq!(
+            run(&[MANAGE_EXTERNAL_STORAGE, INTERNET]),
+            (vec![VIBRATE.to_string()], 2)
+        );
+        assert_eq!(
+            run(&[MANAGE_EXTERNAL_STORAGE, VIBRATE]),
+            (vec![INTERNET.to_string()], 2)
+        );
+        assert_eq!(
+            run(&[MANAGE_EXTERNAL_STORAGE, INTERNET, VIBRATE]),
+            (Vec::new(), 3)
+        );
+    }
+
+    #[test]
+    fn the_orientation_is_set_to_any_code() {
+        for code in [6u32, 0, 1, 10, u32::MAX] {
+            let patch = ManifestPatch {
+                orientation: Some(code),
+                ..ManifestPatch::standalone("a.b", "t")
+            };
+            let (out, report) = patch_manifest(&template_manifest(false), &patch).unwrap();
+            assert_eq!(report.orientations_set, 1);
+            let elements = Axml::parse(&out).unwrap().elements();
+            assert_eq!(
+                attr(find(&elements, "activity")[0], "screenOrientation"),
+                Some(&Value::Int(code))
+            );
+        }
     }
 }

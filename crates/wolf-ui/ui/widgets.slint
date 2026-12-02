@@ -76,7 +76,7 @@ export component Btn inherits Rectangle {
     border-radius: root.radius;
     border-width: root.primary ? 0px : 1px;
     border-color: root.danger ? Pal.danger-tint : Pal.outline;
-    background: !root.enabled ? Pal.surface : root.primary ? (touch.pressed ? #cbd5e1 : Pal.primary) : root.danger ? (touch.pressed ? Pal.danger-tint : Pal.danger-faint) : (touch.pressed ? Pal.outline-hover : Pal.surface-hi);
+    background: !root.enabled ? Pal.surface : root.primary ? (touch.pressed ? Pal.primary-pressed : Pal.primary) : root.danger ? (touch.pressed ? Pal.danger-tint : Pal.danger-faint) : (touch.pressed ? Pal.outline-hover : Pal.surface-hi);
     animate background { duration: 120ms; }
     Text {
         text: root.text;
@@ -109,7 +109,7 @@ export component ActionRow inherits Rectangle {
     border-radius: 8px;
     border-width: root.primary ? 0px : 1px;
     border-color: root.danger ? Pal.danger-tint : Pal.outline;
-    background: root.primary ? (touch.pressed ? #cbd5e1 : Pal.primary) : root.danger ? (touch.pressed && root.enabled ? Pal.danger-tint : Pal.danger-faint) : (touch.pressed && root.enabled ? Pal.surface-hi : Pal.surface);
+    background: root.primary ? (touch.pressed ? Pal.primary-pressed : Pal.primary) : root.danger ? (touch.pressed && root.enabled ? Pal.danger-tint : Pal.danger-faint) : (touch.pressed && root.enabled ? Pal.surface-hi : Pal.surface);
     animate background { duration: 120ms; }
     HorizontalLayout {
         padding-left: 16px;
@@ -298,7 +298,7 @@ export component CtaRow inherits Rectangle {
     callback clicked();
     out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
     border-radius: 8px;
-    background: touch.pressed ? #cbd5e1 : Pal.primary;
+    background: touch.pressed ? Pal.primary-pressed : Pal.primary;
     HorizontalLayout {
         padding-left: 16px;
         padding-right: 16px;
@@ -894,7 +894,7 @@ export component ModalButton inherits Rectangle {
     border-radius: 8px;
     border-width: root.primary ? 0px : 1px;
     border-color: touch.has-hover ? Pal.outline-hover : Pal.outline;
-    background: root.primary ? (touch.pressed ? #cbd5e1 : Pal.primary) : (touch.pressed ? Pal.outline-hover : Pal.surface-hi);
+    background: root.primary ? (touch.pressed ? Pal.primary-pressed : Pal.primary) : (touch.pressed ? Pal.outline-hover : Pal.surface-hi);
     HorizontalLayout {
         alignment: center;
         spacing: 6px;
@@ -930,12 +930,17 @@ export component SpotButton inherits Rectangle {
     in property <bool> primary: false;
     in-out property <Spot> spot;
     callback clicked();
+    // Says where the button is each time that changes, for a button that is one of a repeated
+    // set (which cannot share one `spot`).
+    callback placed(Spot);
     property <Spot> own: { x: self.absolute-position.x + self.width / 2, y: self.absolute-position.y + self.height / 2 };
     init => {
         root.spot = root.own;
+        root.placed(root.own);
     }
     changed own => {
         root.spot = root.own;
+        root.placed(root.own);
     }
     ModalButton {
         width: parent.width;

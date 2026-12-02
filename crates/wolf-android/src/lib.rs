@@ -358,6 +358,8 @@ mod entry {
         }
         let bars = app.clone();
         mobile.set_system_ui(move || crate::system_ui::apply(&bars));
+        let screen = app.clone();
+        mobile.set_keep_screen_on(move |on| crate::system_ui::set_keep_screen_on(&screen, on));
         let buzzer = app.clone();
         mobile.set_haptics(move || crate::haptics::tick(&buzzer));
         match JniSpeech::new(app) {

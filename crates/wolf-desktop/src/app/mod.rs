@@ -345,6 +345,8 @@ pub struct DesktopApp {
     title_shown: String,
     /// The window icon, when the game ships one.
     icon: Option<Icon>,
+    /// The window's focus and close requests under the pack's `[runtime]` table.
+    runtime: crate::runtime::WindowRuntime,
     /// The window size as a multiple of the logical resolution: the opening one, then `F4`'s.
     scale: u32,
     timestep: TimerTicks,
@@ -457,6 +459,8 @@ impl DesktopApp {
         // The overlay shows its pacing line from the first frame, zeros until measured.
         host.set_pacing(Some(PacingHud::default()));
         let started = Instant::now();
+        let runtime = crate::runtime::WindowRuntime::new(session.policy().runtime_behavior());
+        let title_shown = crate::manifest::window_title(session.policy(), &title, None);
         let pacing = PacingSession::new(started, options.pacing_log.as_deref());
         Self {
             host,
@@ -464,9 +468,10 @@ impl DesktopApp {
             pads: crate::gamepad::PadState::new(),
             pointer: PointerInput::new(),
             cursor: None,
-            title_shown: title.clone(),
+            title_shown,
             title,
             icon,
+            runtime,
             scale: scale.max(1),
             timestep: TimerTicks::new(fps, Instant::now(), options.spin()),
             fps,
@@ -711,7 +716,11 @@ impl DesktopApp {
     /// Puts the title the game has set (system string 60) on the window, else the game's own,
     /// when it differs from the one shown.
     fn update_title(&mut self) {
-        let mut wanted = self.host.title_bar().unwrap_or_else(|| self.title.clone());
+        let mut wanted = crate::manifest::window_title(
+            self.session.policy(),
+            &self.title,
+            self.host.title_bar(),
+        );
         if self.debug_paused {
             wanted.push_str(" [PAUSED]");
         }
@@ -895,7 +904,7 @@ impl ApplicationHandler for DesktopApp {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => self.on_close_requested(event_loop),
             WindowEvent::ThemeChanged(theme) => {
                 self.set_system_theme(Some(theme));
                 self.request_redraw();
@@ -1041,7 +1050,8 @@ impl DesktopApp {
     fn run_ticks(&mut self, ticks: u32, first_due: Instant) {
         // The modal holds the game still: no tick, so neither the event VM nor a timer advances.
         // The ticks that were due are dropped, not caught up on after it closes.
-        if ticks == 0 || self.session.freezes_game() {
+        // So does a window out of focus under `pause_on_unfocus`.
+        if ticks == 0 || self.session.freezes_game() || self.runtime.paused() {
             return;
         }
         // The F1 panel holds the game still too (a cutscene video must not run out behind it), but
@@ -1127,6 +1137,9 @@ fn wheel_pixels(delta: MouseScrollDelta) -> (f32, f32) {
         MouseScrollDelta::PixelDelta(position) => (position.x as f32, position.y as f32),
     }
 }
+
+#[cfg(test)]
+mod runtime_tests;
 
 #[cfg(test)]
 mod tests {

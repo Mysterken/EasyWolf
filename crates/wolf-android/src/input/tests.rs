@@ -850,6 +850,8 @@ fn the_options_follow_the_player_settings() {
             opacity: 0.8,
             scale: 1.2,
             left_handed: true,
+            // Settings say nothing of the pack's layout.
+            touch_layout: TouchLayoutConfig::default(),
         }
     );
     // A resize keeps the player's options.

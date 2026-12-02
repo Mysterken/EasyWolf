@@ -39,6 +39,7 @@
     )
 )]
 
+mod accent;
 pub mod quick_bar;
 pub mod settings_overlay;
 pub mod settings_session;

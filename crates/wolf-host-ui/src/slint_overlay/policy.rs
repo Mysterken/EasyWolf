@@ -1,13 +1,14 @@
 //! What the policy lets the modal show: the rows, cards and tabs of the component's `Shown`
 //! global, the tab bar, and where a ring lands on a flat sheet.
 
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use wolf_host::pack_config::SettingsPolicy;
 
 use super::{SlintOverlay, index};
+use crate::accent;
 use crate::settings_overlay::pages::{self, Pages};
 use crate::settings_overlay::{Setting, SettingsTab};
-use crate::slint_ui::{Shown, TabEntry};
+use crate::slint_ui::{Pal, Shown, TabEntry};
 
 /// The rows of the modal that have a switch of their own in the component's `Shown` global.
 const SHOWN_ROWS: [Setting; 38] = [
@@ -157,6 +158,9 @@ impl SlintOverlay {
             self.policy.settings_menu_enabled() && self.policy.show_update_check(),
         );
         shown.set_app_chrome(self.pages.app_chrome());
+        shown.set_show_engine_credit(self.policy.show_engine_credit());
+        self.push_links();
+        self.push_accent();
         // The note names the keys of the HUD and of the app's own menu.
         shown.set_hint_banner(self.pages.app_chrome());
         let entries: Vec<TabEntry> = self
@@ -171,6 +175,39 @@ impl SlintOverlay {
         self.ui
             .set_tab_entries(ModelRc::new(VecModel::from(entries)));
         self.ui.set_single_page(self.pages.is_flat());
+    }
+
+    /// Hands the component the creator's links: their labels and the addresses the buttons open.
+    fn push_links(&self) {
+        let links = &self.policy.branding().links;
+        let labels: Vec<SharedString> = links
+            .iter()
+            .map(|link| link.label.as_str().into())
+            .collect();
+        self.link_spots.borrow_mut().clear();
+        self.ui
+            .set_creator_links(ModelRc::new(VecModel::from(labels)));
+        *self.link_urls.borrow_mut() = links.iter().map(|link| link.url.clone()).collect();
+    }
+
+    /// Hands the component's palette the pack's accent colour, with the colour that is drawn on
+    /// it. An accent that cannot be seen on the surface of the theme shown (a near-black one on
+    /// the obsidian theme) is left out: the palette keeps its own primary.
+    pub(super) fn push_accent(&self) {
+        let pal = self.ui.global::<Pal>();
+        let surface = if pal.get_light() {
+            accent::MODAL_LIGHT
+        } else {
+            accent::MODAL_DARK
+        };
+        let legible = accent::of(&self.policy).filter(|&color| accent::readable_on(color, surface));
+        if let Some(color) = legible {
+            let slint_color =
+                |c: wolf_host::pack_config::RgbColor| slint::Color::from_rgb_u8(c.r, c.g, c.b);
+            pal.set_accent(slint_color(color));
+            pal.set_on_accent(slint_color(color.contrast_foreground()));
+        }
+        pal.set_has_accent(legible.is_some());
     }
 
     /// Where the ring of the built-in overlay's row `row` of the page showing `tab` goes on the

@@ -11,6 +11,10 @@ When shipping a WOLF RPG game commercially on Steam, itch.io, Google Play, or th
     <li><a href="#defaults-and-locked-settings">Defaults & Locked Settings</a></li>
     <li><a href="#desktop-startup-window-options">Desktop Startup Window Options</a></li>
     <li><a href="#controls-keybindings--on-screen-buttons">Controls, Keybindings & On-Screen Buttons</a></li>
+    <li><a href="#branding-splash-screen--creator-links">Branding, Splash Screen & Creator Links</a></li>
+    <li><a href="#android-permissions-orientation--store-metadata">Android Permissions, Orientation & Store Metadata</a></li>
+    <li><a href="#runtime-focus--exit-behavior">Runtime Focus & Exit Behavior</a></li>
+    <li><a href="#embedded-desktop-manifest-hardening---embed-config">Embedded Desktop Manifest Hardening (--embed-config)</a></li>
     <li><a href="#per-platform-overrides">Per-Platform Overrides</a></li>
     <li><a href="#complete-examples">Complete Examples</a></li>
   </ul>
@@ -167,6 +171,101 @@ Tab = "M"
 - **`gamepad`**: Virtual pad enabled; tap-to-walk and tap-to-interact default off.
 - **`touch_only`**: Locks virtual pad off (`pad_layout = "off"`) and enables tap-to-walk, tap-to-interact, and tap-assist.
 - **`mouse_direct`**: Locks virtual pad off and disables all tap-assist/tap-walk/probe heuristics so touches behave as direct mouse clicks/drags (ideal for visual novels and mouse-driven games using `SysVar 73`).
+
+### Anchor-Relative Touch Layout (`[controls.touch_layout]`)
+Fine-tune where the virtual D-pad and action buttons sit on Android and Web without breaking across notched phones or tablets:
+
+```toml
+[controls.touch_layout]
+# Normalized offsets as a fraction of the screen's shorter side (-0.20..=0.20)
+# x > 0 moves inward toward center; y > 0 moves upward away from the bottom edge.
+# Automatically mirrored when left_handed = true and clamped inside safe screen bounds.
+dpad_offset = [0.02, 0.04]
+buttons_offset = [0.02, 0.04]
+
+# Button cluster shape: "diamond" (default) | "arc" | "row"
+button_arrangement = "diamond"
+```
+
+---
+
+## Branding, Splash Screen & Creator Links
+
+Customize your game's theme color, title, web SEO/OpenGraph metadata, loading splash, engine attribution, and external links:
+
+```toml
+[branding]
+accent_color = "#e11d48"           # Hex RGB; themes Settings/QuickBar + Web theme_color (auto WCAG contrast)
+window_title = "My Commercial RPG" # Overrides Desktop window title, Web <title>/OG, and APK label
+save_folder = "MyCommercialRPG"    # Clean Desktop folder under <config_dir>/easywolf/games/
+description = "A dark pixel RPG."  # Web meta description, og:description, twitter:description, JSON-LD
+author = "Studio Name"             # Web author & JSON-LD author
+package_id = "com.studio.mygame"   # Custom Android package ID (Google Play reverse-domain)
+version = "1.0.0"                  # Android versionName & macOS CFBundleShortVersionString
+version_code = 1                   # Positive integer Android versionCode & macOS CFBundleVersion
+show_engine_credit = true          # false hides the EasyWolf credit card in Settings (defaults false in kiosk)
+
+# Custom loading splash (Web pre-WASM overlay + Android assets/splash.png)
+splash_image = "splash.png"        # Relative path inside game root
+splash_background = "#08090c"      # Background hex RGB
+splash_duration_ms = 1200          # Minimum display time (0..=5000 ms)
+
+# Creator web links shown in Settings -> About/Links (https:// and http:// only, max 8)
+[[branding.links]]
+label = "Official Website"
+url = "https://example.com"
+
+[[branding.links]]
+label = "Privacy Policy"
+url = "https://example.com/privacy"
+```
+
+---
+
+## Android Permissions, Orientation & Store Metadata
+
+Control which Android permissions and device features are bundled into your APK (patched directly in pure Rust with no Android SDK):
+
+```toml
+[platform.android.features]
+# Strip android.permission.INTERNET when false (default: false in commercial/minimal/kiosk, true in full)
+internet = false
+# Strip android.permission.VIBRATE and lock haptics = false when false (default: true)
+vibrate = true
+# Keep screen awake during play via FLAG_KEEP_SCREEN_ON (default: true)
+keep_screen_on = true
+# Screen orientation: "sensor_landscape" (default) | "landscape" | "portrait" | "auto"
+orientation = "sensor_landscape"
+```
+
+---
+
+## Runtime Focus & Exit Behavior
+
+```toml
+[runtime]
+# Mute audio when the Desktop window or Web tab loses focus (default: true in commercial+, false in full)
+mute_on_unfocus = true
+# Pause simulation while unfocused (default: false)
+pause_on_unfocus = false
+# Guard against accidental window/tab closure while playing (default: false)
+confirm_on_exit = false
+```
+
+---
+
+## Embedded Desktop Manifest Hardening (`--embed-config`)
+
+Android APKs (`assets/easywolf.toml`) and Web builds (`game.zip`) already seal your manifest inside the archive. For Windows and Linux builds, pass `--embed-config` (or check **Embed Manifest in Executable** in the Export sheet):
+
+```bash
+wolf-desktop --pack path/to/MyGame --targets windows,linux --preset commercial --embed-config
+```
+
+- **Windows:** Embeds `easywolf.toml` as a standard PE `RCDATA` resource inside `Game.exe` (compatible with Authenticode code signing) and omits the loose `easywolf.toml`.
+- **Linux:** Appends a CRC32-verified footer trailer (`EWCFG1`) to `Game` and omits the loose `easywolf.toml`.
+- **macOS:** Keeps `Contents/Resources/easywolf.toml` inside the `.app` bundle to preserve Apple codesigning compatibility.
+- **Runtime precedence:** An embedded manifest always takes precedence over any loose `easywolf.toml` placed next to the executable.
 
 ---
 

@@ -2,6 +2,56 @@
 //! the gear button.
 
 use super::*;
+use crate::accent;
+use wolf_host::pack_config::RgbColor;
+
+/// The colours the pack's accent changes in the overlay: the active tab, the fills of a switch
+/// and a slider, and the chevrons and "Open" labels. Without an accent, the built-in ones.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Ink {
+    pub(super) tab_top: Color,
+    pub(super) tab_bottom: Color,
+    pub(super) on_tab: Color,
+    pub(super) toggle_on: Color,
+    pub(super) slider_fill: Color,
+    pub(super) text: Color,
+}
+
+impl Ink {
+    /// The colours `policy` gives. A thin mark in the accent (a fill, a chevron, a label) is kept
+    /// to an accent that can be seen on the card; the active tab's pill carries its own label
+    /// colour and takes any accent.
+    pub(super) fn of(policy: &SettingsPolicy) -> Self {
+        let plain = Self {
+            tab_top: ACCENT_TOP,
+            tab_bottom: ACCENT_BOTTOM,
+            on_tab: ON_ACCENT,
+            toggle_on: TOGGLE_ON_TRACK,
+            slider_fill: SLIDER_FILL,
+            text: ACCENT,
+        };
+        let Some(color) = accent::of(policy) else {
+            return plain;
+        };
+        let tab = Self {
+            tab_top: accent::canvas(color),
+            tab_bottom: accent::canvas(accent::shade(color, 85)),
+            on_tab: accent::canvas(color.contrast_foreground()),
+            ..plain
+        };
+        let card = RgbColor::new(0x0F, 0x17, 0x2A);
+        if !accent::readable_on(color, card) {
+            return tab;
+        }
+        let mark = accent::canvas(color);
+        Self {
+            toggle_on: mark,
+            slider_fill: mark,
+            text: mark,
+            ..tab
+        }
+    }
+}
 
 impl SettingsOverlay {
     /// Renders the modal overlay. Zero writes and zero allocations when closed.
@@ -20,12 +70,13 @@ impl SettingsOverlay {
         canvas.fill_rect(0, 0, canvas.width, canvas.height, BACKDROP);
         draw_card(canvas, &layout);
         draw_header(canvas, &layout);
-        draw_tabs(canvas, &layout, self.pages.tab_bar(), tab);
+        let ink = Ink::of(&self.policy);
+        draw_tabs(canvas, &layout, self.pages.tab_bar(), (tab, &ink));
         draw_rows(
             canvas,
             &layout,
             (&rows, selected_row),
-            (settings, &self.policy),
+            (settings, &self.policy, &ink),
         );
         draw_footer(canvas, &layout, self.reset_label());
     }
@@ -82,7 +133,7 @@ fn draw_tabs(
     canvas: &mut OverlayCanvas<'_>,
     layout: &Layout,
     tabs: &[SettingsTab],
-    tab: SettingsTab,
+    (tab, ink): (SettingsTab, &Ink),
 ) {
     let scale = layout.scale;
     let m = |n: u32| scale.saturating_mul(n);
@@ -94,10 +145,10 @@ fn draw_tabs(
                 bounds.width,
                 bounds.height,
                 m(4),
-                ACCENT_TOP,
-                ACCENT_BOTTOM,
+                ink.tab_top,
+                ink.tab_bottom,
             );
-            ON_ACCENT
+            ink.on_tab
         } else {
             canvas.fill_rounded_rect(bounds.x, bounds.y, bounds.width, bounds.height, m(4), PILL);
             TEXT_DIM
@@ -117,7 +168,7 @@ fn draw_rows(
     canvas: &mut OverlayCanvas<'_>,
     layout: &Layout,
     (rows, selected_row): (&[Setting], usize),
-    (settings, policy): (&PlayerSettings, &SettingsPolicy),
+    (settings, policy, ink): (&PlayerSettings, &SettingsPolicy, &Ink),
 ) {
     let scale = layout.scale;
     let m = |n: u32| scale.saturating_mul(n);
@@ -142,7 +193,7 @@ fn draw_rows(
             scale,
             TEXT,
         );
-        draw_control(canvas, layout, row, setting, settings);
+        draw_control(canvas, layout, row, setting, (settings, ink));
     }
 }
 
@@ -271,20 +322,26 @@ pub(super) fn draw_control(
     layout: &Layout,
     row: HudBounds,
     setting: Setting,
-    settings: &PlayerSettings,
+    (settings, ink): (&PlayerSettings, &Ink),
 ) {
     let control = layout.control(row);
     match setting.kind() {
-        Kind::Toggle => draw_toggle(canvas, layout, control, setting.flag_value(settings)),
-        Kind::Choice => draw_choice(canvas, layout, control, &setting.choice_text(settings)),
-        Kind::Button => draw_open_button(canvas, layout, control),
-        Kind::Slider => draw_slider(canvas, layout, control, setting, settings),
+        Kind::Toggle => draw_toggle(canvas, layout, control, setting.flag_value(settings), ink),
+        Kind::Choice => draw_choice(canvas, layout, control, &setting.choice_text(settings), ink),
+        Kind::Button => draw_open_button(canvas, layout, control, ink),
+        Kind::Slider => draw_slider(canvas, layout, control, setting, (settings, ink)),
     }
 }
 
 /// A toggle's track and knob: the knob rides the left end when off and the right end when
 /// on.
-fn draw_toggle(canvas: &mut OverlayCanvas<'_>, layout: &Layout, control: HudBounds, on: bool) {
+fn draw_toggle(
+    canvas: &mut OverlayCanvas<'_>,
+    layout: &Layout,
+    control: HudBounds,
+    on: bool,
+    ink: &Ink,
+) {
     let m = |n: u32| layout.scale.saturating_mul(n);
     let (track_w, track_h) = (m(TOGGLE_W), m(TOGGLE_H));
     let track_x = control
@@ -293,11 +350,7 @@ fn draw_toggle(canvas: &mut OverlayCanvas<'_>, layout: &Layout, control: HudBoun
     let track_y = control
         .y
         .saturating_add_unsigned(control.height.saturating_sub(track_h) / 2);
-    let color = if on {
-        TOGGLE_ON_TRACK
-    } else {
-        TOGGLE_OFF_TRACK
-    };
+    let color = if on { ink.toggle_on } else { TOGGLE_OFF_TRACK };
     canvas.fill_rounded_rect(track_x, track_y, track_w, track_h, track_h / 2, color);
     let knob_r = m(TOGGLE_KNOB_R);
     let knob_cx = if on {
@@ -317,7 +370,13 @@ fn draw_toggle(canvas: &mut OverlayCanvas<'_>, layout: &Layout, control: HudBoun
 }
 
 /// A choice: a pill with an arrow at each end and `text` centered between them.
-fn draw_choice(canvas: &mut OverlayCanvas<'_>, layout: &Layout, control: HudBounds, text: &str) {
+fn draw_choice(
+    canvas: &mut OverlayCanvas<'_>,
+    layout: &Layout,
+    control: HudBounds,
+    text: &str,
+    ink: &Ink,
+) {
     let scale = layout.scale;
     let m = |n: u32| scale.saturating_mul(n);
     let arrow = m(ARROW_W);
@@ -337,7 +396,7 @@ fn draw_choice(canvas: &mut OverlayCanvas<'_>, layout: &Layout, control: HudBoun
         control.x.saturating_add_unsigned(arrow / 2),
         arrow_cy,
         arrow_size,
-        ACCENT,
+        ink.text,
     );
     canvas.draw_vector_icon(
         VectorIcon::ChevronRight,
@@ -346,7 +405,7 @@ fn draw_choice(canvas: &mut OverlayCanvas<'_>, layout: &Layout, control: HudBoun
             .saturating_add_unsigned(control.width.saturating_sub(arrow / 2)),
         arrow_cy,
         arrow_size,
-        ACCENT,
+        ink.text,
     );
     let middle = control.width.saturating_sub(arrow.saturating_mul(2));
     let left = control.x.saturating_add_unsigned(
@@ -356,7 +415,12 @@ fn draw_choice(canvas: &mut OverlayCanvas<'_>, layout: &Layout, control: HudBoun
 }
 
 /// A button row's "open" button, right-aligned.
-fn draw_open_button(canvas: &mut OverlayCanvas<'_>, layout: &Layout, control: HudBounds) {
+fn draw_open_button(
+    canvas: &mut OverlayCanvas<'_>,
+    layout: &Layout,
+    control: HudBounds,
+    ink: &Ink,
+) {
     let scale = layout.scale;
     let m = |n: u32| scale.saturating_mul(n);
     let label_w = canvas.text_width(OPEN_LABEL, scale);
@@ -377,7 +441,13 @@ fn draw_open_button(canvas: &mut OverlayCanvas<'_>, layout: &Layout, control: Hu
         m(6),
     );
     let left = pill_x.saturating_add_unsigned(pill_w.saturating_sub(label_w) / 2);
-    canvas.draw_text(OPEN_LABEL, left, centered_y(control, scale), scale, ACCENT);
+    canvas.draw_text(
+        OPEN_LABEL,
+        left,
+        centered_y(control, scale),
+        scale,
+        ink.text,
+    );
 }
 
 /// A slider: the track, the fill to the setting's step, the grab handle on the end of the
@@ -387,7 +457,7 @@ fn draw_slider(
     layout: &Layout,
     control: HudBounds,
     setting: Setting,
-    settings: &PlayerSettings,
+    (settings, ink): (&PlayerSettings, &Ink),
 ) {
     let Some(spec) = setting.slider() else { return };
     let scale = layout.scale;
@@ -402,7 +472,7 @@ fn draw_slider(
         .width
         .saturating_mul(u32::from(setting.slider_index(settings)))
         / u32::from(spec.steps.max(1));
-    canvas.fill_rounded_rect(track.x, bar_y, filled, bar_h, m(2), SLIDER_FILL);
+    canvas.fill_rounded_rect(track.x, bar_y, filled, bar_h, m(2), ink.slider_fill);
     let thumb_r = m(SLIDER_THUMB_R);
     let thumb_x = track
         .x

@@ -13,10 +13,16 @@
 //! assert!(!settings.no_clip && !policy.is_setting_visible("no_clip"));
 //! ```
 //!
+//! Besides the settings, a manifest carries the product's branding (`[branding]` and
+//! `[[branding.links]]`), the Android build's features (`[platform.android.features]`), the
+//! desktop and web focus and exit behaviour (`[runtime]`) and the on-screen controls' layout
+//! (`[controls.touch_layout]`); [`SettingsPolicy`] hands them out resolved.
+//!
 //! Reading never fails: unknown tables, keys and setting names are ignored, and so is a value
 //! that makes no sense. A manifest that names no preset is `commercial`; a game with no manifest
 //! is `full` ([`PackConfig::default`]), which changes nothing.
 
+mod branding;
 mod controls;
 mod policy;
 mod toml;
@@ -26,9 +32,18 @@ use std::fmt;
 
 use wolf_core::KeyRequirements;
 
+use branding::LinkDrafts;
+
+pub use branding::{
+    AndroidFeaturesConfig, AndroidFeaturesPolicy, AndroidOrientation, BrandingConfig, CreatorLink,
+    MAX_LINK_LABEL_CHARS, MAX_LINKS, MAX_SAVE_FOLDER_CHARS, MAX_SPLASH_MS, RgbColor,
+    RuntimeBehaviorConfig, RuntimeBehaviorPolicy, SplashConfig, sanitize_save_folder,
+    sanitize_splash_path, validate_package_id,
+};
 pub use controls::{
-    ActionLabels, ControlMode, ControlsConfig, ControlsPolicy, KeyTarget, MAX_LABEL_CHARS,
-    MAX_QUICK_BAR_KEYS, PadButtonLayout, parse_dik_name,
+    ActionLabels, ButtonArrangement, ControlMode, ControlsConfig, ControlsPolicy, KeyTarget,
+    MAX_LABEL_CHARS, MAX_QUICK_BAR_KEYS, MAX_TOUCH_OFFSET, PadButtonLayout, TouchLayoutConfig,
+    TouchLayoutOverrides, parse_dik_name,
 };
 pub use policy::SettingsPolicy;
 pub use values::{SettingValues, setting_keys};
@@ -323,6 +338,22 @@ fn push_layer(out: &mut String, prefix: &str, layer: &ConfigLayer) {
         controls.label_lines(),
     );
     push_table(out, &format!("{prefix}controls.keys"), controls.key_lines());
+    push_table(
+        out,
+        &format!("{prefix}controls.touch_layout"),
+        controls.touch_layout_lines(),
+    );
+}
+
+/// Adds an element `[[name]]` to `out` for each of `tables`' line lists.
+fn push_array_tables(out: &mut String, name: &str, tables: impl IntoIterator<Item = Vec<String>>) {
+    for lines in tables {
+        out.push_str(&format!("\n[[{name}]]\n"));
+        for line in lines {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
 }
 
 /// Something in a manifest that will not do what it seems to, found when packing
@@ -393,6 +424,12 @@ pub struct PackConfig {
     pub web: ConfigLayer,
     /// `[platform.desktop.window]`.
     pub window: DesktopWindowConfig,
+    /// `[branding]` and `[[branding.links]]`.
+    pub branding: BrandingConfig,
+    /// `[platform.android.features]`.
+    pub android_features: AndroidFeaturesConfig,
+    /// `[runtime]`.
+    pub runtime: RuntimeBehaviorConfig,
 }
 
 impl PackConfig {
@@ -407,10 +444,15 @@ impl PackConfig {
     /// The manifest in `text`. One that names no preset is `commercial`.
     pub fn parse(text: &str) -> Self {
         let mut config = Self::from_preset(PackPreset::Commercial);
+        let mut links = LinkDrafts::default();
         for entry in toml::parse(text) {
             let path: Vec<&str> = entry.path.iter().map(String::as_str).collect();
-            config.apply(&path, &entry.value);
+            match *path {
+                ["branding", "links", index, key] => links.set(index, key, &entry.value),
+                _ => config.apply(&path, &entry.value),
+            }
         }
+        config.branding.links = links.finish();
         config
     }
 
@@ -425,6 +467,7 @@ impl PackConfig {
                     self.window.apply(key, text);
                 }
             }
+            ["platform", "android", "features", key] => self.android_features.apply(key, value),
             ["platform", platform, "controls", sub, key] => {
                 if let Some(platform) = TargetPlatform::from_name(platform) {
                     (self.layer_mut(platform).controls).apply(Some(sub), key, value);
@@ -436,6 +479,8 @@ impl PackConfig {
                 }
             }
             ["controls", sub, key] => self.base.controls.apply(Some(sub), key, value),
+            ["branding", key] => self.branding.apply(key, value),
+            ["runtime", key] => self.runtime.apply(key, value),
             [table, key] => self.base.apply(table, key, value),
             _ => {}
         }
@@ -450,6 +495,9 @@ impl PackConfig {
             toml::quote(self.preset.name())
         );
         push_layer(&mut out, "", &self.base);
+        push_table(&mut out, "branding", self.branding.toml_lines());
+        push_array_tables(&mut out, "branding.links", self.branding.link_tables());
+        push_table(&mut out, "runtime", self.runtime.toml_lines());
         if self.window != DesktopWindowConfig::default() {
             push_table(
                 &mut out,
@@ -460,6 +508,13 @@ impl PackConfig {
         for platform in TargetPlatform::ALL {
             let prefix = format!("platform.{}.", platform.name());
             push_layer(&mut out, &prefix, self.layer(platform));
+            if platform == TargetPlatform::Android {
+                push_table(
+                    &mut out,
+                    "platform.android.features",
+                    self.android_features.toml_lines(),
+                );
+            }
         }
         out
     }
@@ -547,6 +602,8 @@ fn is_touch_softlock(policy: &SettingsPolicy, reads: KeyRequirements) -> bool {
         && !mouse_only
 }
 
+#[cfg(test)]
+mod branding_tests;
 #[cfg(test)]
 mod controls_tests;
 #[cfg(test)]

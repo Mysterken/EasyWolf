@@ -72,10 +72,12 @@ fn setting_count(policy: &SettingsPolicy, tab: SettingsTab) -> usize {
     rows + extra
 }
 
-/// Whether `tab` offers an action, which keeps it even with no setting of its own.
+/// Whether `tab` offers an action, which keeps it even with no setting of its own. The creator's
+/// links are the System tab's.
 fn has_action(policy: &SettingsPolicy, tab: SettingsTab) -> bool {
     tab == SettingsTab::System
         && (policy.show_update_check()
+            || !policy.branding().links.is_empty()
             || (developer_reachable(policy) && shows(policy, Setting::DiagnosticPanel)))
 }
 

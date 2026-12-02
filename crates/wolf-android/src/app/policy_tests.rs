@@ -281,3 +281,56 @@ fn a_pack_without_controls_keeps_the_pad_and_taps_as_they_were() {
     assert_eq!(app.tracker().mode(), PadMode::Classic);
     assert!(app.host().tap_assist, "the touch screen's own default");
 }
+
+// `[platform.android.features] keep_screen_on`.
+
+fn keep_screen_on_log(app: &mut MobileApp) -> std::rc::Rc<std::cell::RefCell<Vec<bool>>> {
+    let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = log.clone();
+    app.set_keep_screen_on(move |on| sink.borrow_mut().push(on));
+    log
+}
+
+#[test]
+fn a_game_keeps_the_screen_on_by_default() {
+    let mut app = packaged("preset = \"commercial\"\n");
+    let log = keep_screen_on_log(&mut app);
+    assert_eq!(*log.borrow(), vec![true]);
+    // Ticking again changes nothing, so the window is not asked again.
+    tick(&mut app);
+    tick(&mut app);
+    assert_eq!(*log.borrow(), vec![true]);
+}
+
+#[test]
+fn a_pack_can_let_the_screen_sleep() {
+    let mut app = packaged("[platform.android.features]\nkeep_screen_on = false\n");
+    let log = keep_screen_on_log(&mut app);
+    assert_eq!(*log.borrow(), vec![false]);
+    tick(&mut app);
+    assert_eq!(*log.borrow(), vec![false]);
+}
+
+#[test]
+fn a_new_policy_changes_the_flag_once() {
+    let mut app = packaged("preset = \"commercial\"\n");
+    let log = keep_screen_on_log(&mut app);
+    app.set_policy(
+        PackConfig::parse("[platform.android.features]\nkeep_screen_on = false\n")
+            .resolve(TargetPlatform::Android),
+    );
+    assert_eq!(*log.borrow(), vec![true, false]);
+}
+
+#[test]
+fn the_pack_touch_layout_reaches_the_pad() {
+    let manifest =
+        "[controls.touch_layout]\nbutton_arrangement = \"row\"\nbuttons_offset = [0.0, 0.05]\n";
+    let packaged = packaged(manifest);
+    let default = self::packaged("preset = \"commercial\"\n");
+    let row = packaged.tracker().layout();
+    let diamond = default.tracker().layout();
+    assert_ne!(row.cancel, diamond.cancel);
+    assert_eq!(row.confirm.y, row.dash.y, "a row has one height");
+    assert!(row.confirm.y < diamond.confirm.y, "raised by the offset");
+}

@@ -38,6 +38,8 @@ use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
 use wolf_host::GameFiles;
 use wolf_host::files::data_path;
 
+use crate::master_bus::MasterBus;
+
 /// Decoded files kept; the cache is emptied when it grows past this (the
 /// desktop's limit).
 pub const SOUND_CACHE_LIMIT: usize = 64;
@@ -423,6 +425,8 @@ struct Inner {
     soundfont: RefCell<SoundFontState>,
     /// Warnings already given, so each is given once.
     reported: RefCell<HashSet<String>>,
+    /// Everything plays through it, so that the page can silence it all at once.
+    master: MasterBus,
 }
 
 /// Plays audio on the page's `AudioContext`. Clones share it: the engine
@@ -453,6 +457,7 @@ impl WebAudio {
                 bgs: RefCell::default(),
                 soundfont: RefCell::new(SoundFontState::Pending),
                 reported: RefCell::default(),
+                master: MasterBus::default(),
             }),
         }
     }
@@ -468,6 +473,19 @@ impl WebAudio {
         {
             let _ = context.resume();
         }
+    }
+
+    /// Silences all of the game's audio (`true`) or brings it back at the level it had
+    /// (`false`); music goes on playing, unheard, while muted.
+    pub fn set_muted(&self, muted: bool) {
+        self.inner
+            .master
+            .set_muted(self.inner.context.as_ref(), muted);
+    }
+
+    /// Whether the audio is silenced ([`Self::set_muted`]).
+    pub fn is_muted(&self) -> bool {
+        self.inner.master.is_muted()
     }
 
     /// Ends the game's audio: every sound and track stops and the context
@@ -669,7 +687,7 @@ impl WebAudio {
         gain.gain().set_value(track.volume);
         // MIDI ignores the pan (the editor: "Invalid for MIDI").
         let pan = if midi { 0.0 } else { track.pan };
-        if let Err(error) = connect_out(context, &gain, pan) {
+        if let Err(error) = self.connect_out(context, &gain, pan) {
             self.report(&track.file, &format!("{error:?}"));
             return None;
         }
@@ -713,6 +731,18 @@ impl WebAudio {
 
     /// The context, when it is running; sounds asked for otherwise are
     /// dropped.
+    /// Connects `node` to the speakers through the master gain ([`MasterBus`]), and a stereo
+    /// panner when `pan` is not centered.
+    fn connect_out(
+        &self,
+        context: &AudioContext,
+        node: &AudioNode,
+        pan: f32,
+    ) -> Result<(), JsValue> {
+        let output = self.inner.master.output(context)?;
+        connect_to(context, &output, node, pan)
+    }
+
     fn running_context(&self) -> Option<&AudioContext> {
         self.inner
             .context
@@ -786,18 +816,22 @@ fn audio_buffer(context: &AudioContext, pcm: &Pcm) -> Result<AudioBuffer, JsValu
     Ok(buffer)
 }
 
-/// Connects `node` to the speakers, through a stereo panner when `pan`
-/// (`-1.0` left .. `1.0` right) is not centered.
-fn connect_out(context: &AudioContext, node: &AudioNode, pan: f32) -> Result<(), JsValue> {
-    let destination = context.destination();
+/// Connects `node` to `output`, through a stereo panner when `pan` (`-1.0` left .. `1.0` right)
+/// is not centered.
+fn connect_to(
+    context: &AudioContext,
+    output: &AudioNode,
+    node: &AudioNode,
+    pan: f32,
+) -> Result<(), JsValue> {
     if pan == 0.0 {
-        node.connect_with_audio_node(&destination)?;
+        node.connect_with_audio_node(output)?;
         return Ok(());
     }
     let panner = context.create_stereo_panner()?;
     panner.pan().set_value(pan.clamp(-1.0, 1.0));
     node.connect_with_audio_node(&panner)?;
-    panner.connect_with_audio_node(&destination)?;
+    panner.connect_with_audio_node(output)?;
     Ok(())
 }
 
@@ -845,7 +879,7 @@ impl AudioEngine for WebAudio {
             let gain = context.create_gain()?;
             gain.gain().set_value(sound.volume);
             node.connect_with_audio_node(&gain)?;
-            connect_out(context, &gain, sound.pan)?;
+            self.connect_out(context, &gain, sound.pan)?;
             node.start()?;
             Ok(node)
         })();

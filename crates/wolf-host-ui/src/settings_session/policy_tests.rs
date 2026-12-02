@@ -374,3 +374,26 @@ fn the_manifests_action_labels_name_the_key_rows_of_both_modals() {
         "Confirm Key"
     );
 }
+
+#[test]
+fn a_creator_link_asks_the_front_end_to_open_its_address_once() {
+    let manifest =
+        "[[branding.links]]\nlabel = \"Official Website\"\nurl = \"https://example.com\"\n";
+    let mut session = session_with(policy(manifest, TargetPlatform::Desktop));
+    session.overlay.open(SettingsTab::System);
+    session.set_presentation(SettingsPresentation::SideDrawer);
+    let (w, h) = (1280, 4800);
+    session.compose(w, h, &HudStats::default());
+    assert_eq!(session.take_open_url(), None);
+    let (x, y) = session
+        .modal_spot(w, h, ModalSpot::Link(0))
+        .expect("the modal is open");
+    assert!(session.press(x, y, w, h));
+    assert!(session.release(x, y, w, h));
+    assert!(session.is_open(), "a link does not close the settings");
+    assert_eq!(
+        session.take_open_url().as_deref(),
+        Some("https://example.com")
+    );
+    assert_eq!(session.take_open_url(), None, "asked once");
+}

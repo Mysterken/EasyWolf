@@ -74,6 +74,7 @@ mod pacing_log;
 mod pacing_session;
 mod pack;
 mod pointer_map;
+mod runtime;
 mod settings_keys;
 mod shelf;
 mod speech;
@@ -411,6 +412,7 @@ fn game_profile(
     };
     manifest::GameProfile::discover(
         &places,
+        manifest::embedded_manifest_of_current_exe(),
         title,
         wolf_host::preferences::default_settings_path(),
     )
@@ -633,6 +635,7 @@ fn pack_request(
         config: command.config.clone(),
         preset: command.preset,
         manifest: None,
+        embed_config: command.embed_config,
     })
 }
 
