@@ -126,10 +126,14 @@ impl CueQueue {
     }
 }
 
-/// The volume (`0.0..=1.0`) a UI cue plays at under the player's sliders: `master x se`, the
-/// sound effects' own. `None` when the player muted it (either slider at zero), so no sound is
-/// made at all.
+/// The volume (`0.0..=1.0`) a UI cue plays at under the player's settings: `master x se`, the
+/// sound effects' own. `None` when the player muted it (the `UI Sounds` switch off, or either
+/// slider at zero), so no sound is made at all. The switch mutes only the engine's own cues: a
+/// game's sound effects never ask for this gain.
 pub fn cue_gain(settings: &PlayerSettings) -> Option<f32> {
+    if !settings.ui_sounds {
+        return None;
+    }
     let gain = Volumes::from_settings(settings).effects();
     (gain > 0.0).then_some(gain)
 }

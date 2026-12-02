@@ -157,6 +157,18 @@ mod tests {
     }
 
     #[test]
+    fn the_ui_sounds_switch_silences_the_shelf_with_the_sliders_up() {
+        let (mut feedback, source) = heard();
+        let settings = PlayerSettings {
+            ui_sounds: false,
+            ..PlayerSettings::default()
+        };
+        feedback.play(&[UiCue::LaunchChime], &settings);
+        assert_eq!(loudest(source), 0.0);
+        assert_eq!(feedback.last, None);
+    }
+
+    #[test]
     fn a_frame_with_no_cue_is_silent_and_a_silent_shelf_never_opens_a_device() {
         let (mut feedback, source) = heard();
         feedback.play(&[], &PlayerSettings::default());

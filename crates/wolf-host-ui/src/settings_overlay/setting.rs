@@ -56,6 +56,8 @@ pub(crate) enum Setting {
     MasterVolume,
     BgmVolume,
     SeVolume,
+    /// The engine's own interface sounds on or off; a game's sound effects are not affected.
+    UiSounds,
     SoundFont,
     DeveloperOptions,
     NoClip,
@@ -216,6 +218,7 @@ impl Setting {
             Self::MasterVolume => "master_volume",
             Self::BgmVolume => "bgm_volume",
             Self::SeVolume => "se_volume",
+            Self::UiSounds => "ui_sounds",
             Self::SoundFont => "soundfont",
             Self::DeveloperOptions => "developer_options",
             Self::NoClip => "no_clip",
@@ -245,6 +248,7 @@ impl Setting {
             | Self::ShowCollision
             | Self::ShowEventIds
             | Self::AutoCheckUpdates
+            | Self::UiSounds
             | Self::FastForwardLatch => Kind::Toggle,
             Self::DpadStyle
             | Self::PadLayout
@@ -302,6 +306,7 @@ impl Setting {
             Self::MasterVolume => "Master Volume",
             Self::BgmVolume => "BGM Volume",
             Self::SeVolume => "SE Volume",
+            Self::UiSounds => "UI Sounds",
             Self::SoundFont => "SoundFont",
             Self::DeveloperOptions => "Developer Mode",
             Self::NoClip => "No-Clip Mode",
@@ -350,6 +355,7 @@ impl Setting {
             Self::ShowCollision => &mut settings.show_collision,
             Self::ShowEventIds => &mut settings.show_event_ids,
             Self::AutoCheckUpdates => &mut settings.auto_check_updates,
+            Self::UiSounds => &mut settings.ui_sounds,
             Self::FastForwardLatch => &mut settings.fast_forward_latch,
             _ => return None,
         })
@@ -372,6 +378,7 @@ impl Setting {
             Self::ShowCollision => settings.show_collision,
             Self::ShowEventIds => settings.show_event_ids,
             Self::AutoCheckUpdates => settings.auto_check_updates,
+            Self::UiSounds => settings.ui_sounds,
             Self::FastForwardLatch => settings.fast_forward_latch,
             _ => false,
         }
@@ -675,6 +682,7 @@ impl Setting {
             Self::MasterVolume => settings.master_volume = defaults.master_volume,
             Self::BgmVolume => settings.bgm_volume = defaults.bgm_volume,
             Self::SeVolume => settings.se_volume = defaults.se_volume,
+            Self::UiSounds => settings.ui_sounds = defaults.ui_sounds,
             Self::SoundFont => settings.soundfont = defaults.soundfont.clone(),
             Self::DeveloperOptions => settings.developer_options = defaults.developer_options,
             Self::NoClip => settings.no_clip = defaults.no_clip,

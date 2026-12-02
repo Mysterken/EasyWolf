@@ -765,9 +765,32 @@ export component SheetTitle inherits VerticalLayout {
     }
 }
 
+// The ring a pad or a keyboard draws around the control it has selected: 2 pixels wide, a little
+// outside the control it is the last child of (`radius` is the control's own corner, and the
+// control tells its size), so no
+// edge of the control touches the line. It takes no pointer events.
+export component FocusRing inherits Rectangle {
+    in property <bool> focused: false;
+    in property <length> radius: 8px;
+    // The size of the control the ring goes around (a component cannot ask its own parent).
+    in property <length> host-width;
+    in property <length> host-height;
+    visible: root.focused;
+    x: -3px;
+    y: -3px;
+    width: root.host-width + 6px;
+    height: root.host-height + 6px;
+    background: transparent;
+    border-width: 2px;
+    border-color: Pal.focus-ring;
+    border-radius: root.radius + 3px;
+}
+
 // An on/off switch: a white track with an obsidian thumb when on.
 export component MonoSwitch inherits Rectangle {
     in-out property <bool> checked;
+    // A pad or a keyboard has selected the switch: it is ringed.
+    in property <bool> focused: false;
     // The middle of the switch, for a window that cannot name it by its id (it is in a
     // conditional): bind it to a property of the window, and it follows the switch.
     in-out property <Spot> reported;
@@ -797,6 +820,12 @@ export component MonoSwitch inherits Rectangle {
             root.checked = !root.checked;
         }
     }
+    FocusRing {
+        host-width: root.width;
+        host-height: root.height;
+        focused: root.focused;
+        radius: 14px;
+    }
 }
 
 // A slider: a hairline track filled in white up to a white thumb. A press sets the value where it
@@ -805,6 +834,8 @@ export component MonoSlider inherits Rectangle {
     in property <float> minimum: 0;
     in property <float> maximum: 1;
     in-out property <float> value;
+    // A pad or a keyboard has selected the slider: its track is ringed.
+    in property <bool> focused: false;
     // The room at each end for the thumb.
     property <length> inset: 10px;
     property <float> fraction: Math.min(1, Math.max(0, (root.value - root.minimum) / Math.max(root.maximum - root.minimum, 0.0001)));
@@ -850,12 +881,20 @@ export component MonoSlider inherits Rectangle {
             }
         }
     }
+    FocusRing {
+        host-width: root.width;
+        host-height: root.height;
+        focused: root.focused;
+        radius: 8px;
+    }
 }
 
 // A choice among a list, one at a time: an arrow at each end steps to the previous or the next.
 export component Stepper inherits Rectangle {
     in property <[string]> model;
     in-out property <int> current-index;
+    // A pad or a keyboard has selected the stepper: it is ringed.
+    in property <bool> focused: false;
     background: Pal.surface-well;
     border-radius: 8px;
     border-width: 1px;
@@ -915,6 +954,12 @@ export component Stepper inherits Rectangle {
             }
         }
     }
+    FocusRing {
+        host-width: root.width;
+        host-height: root.height;
+        focused: root.focused;
+        radius: 8px;
+    }
 }
 
 // A button of the modal: white when primary, a hairline surface otherwise.
@@ -923,6 +968,8 @@ export component ModalButton inherits Rectangle {
     in property <bool> primary: false;
     // A turning-back arrow before the text (the "Reset Tab" button).
     in property <bool> reset-icon: false;
+    // A pad or a keyboard has selected the button: it is ringed.
+    in property <bool> focused: false;
     callback clicked();
     border-radius: 8px;
     border-width: root.primary ? 0px : 1px;
@@ -954,6 +1001,12 @@ export component ModalButton inherits Rectangle {
             root.clicked();
         }
     }
+    FocusRing {
+        host-width: root.width;
+        host-height: root.height;
+        focused: root.focused;
+        radius: 8px;
+    }
 }
 
 // A `ModalButton` that tells where it stands. For a button in a conditional, which the window
@@ -961,6 +1014,7 @@ export component ModalButton inherits Rectangle {
 export component SpotButton inherits Rectangle {
     in property <string> text;
     in property <bool> primary: false;
+    in property <bool> focused: false;
     in-out property <Spot> spot;
     callback clicked();
     // Says where the button is each time that changes, for a button that is one of a repeated
@@ -980,6 +1034,7 @@ export component SpotButton inherits Rectangle {
         height: parent.height;
         text: root.text;
         primary: root.primary;
+        focused: root.focused;
         clicked => {
             root.clicked();
         }
@@ -1063,6 +1118,8 @@ export component Row inherits HorizontalLayout {
 export component SegmentedChoice inherits Rectangle {
     in property <[string]> options;
     in-out property <int> current-index;
+    // A pad or a keyboard has selected the choice: its frame is ringed.
+    in property <bool> focused: false;
     callback picked(int);
     // Where the chosen option stands, told by the option itself: the options share the width by their
     // text, so only the layout knows their slots.
@@ -1140,6 +1197,12 @@ export component SegmentedChoice inherits Rectangle {
             }
         }
     }
+    FocusRing {
+        host-width: root.width;
+        host-height: root.height;
+        focused: root.focused;
+        radius: 8px;
+    }
 }
 
 // A row that picks one of a few options: the options sit at the right of the label, or under it
@@ -1157,6 +1220,8 @@ export component ChoiceRow inherits VerticalLayout {
     in property <length> option-width: 84px;
     in property <string> caption;
     in property <string> badge;
+    // A pad or a keyboard has selected the row: its options are ringed.
+    in property <bool> focused: false;
     // A speedometer before the badge.
     in property <bool> gauge: false;
     property <bool> block: root.caption != "" || root.badge != "";
@@ -1191,6 +1256,7 @@ export component ChoiceRow inherits VerticalLayout {
     }
     if root.block: SegmentedChoice {
         min-height: 38px;
+        focused: root.focused;
         options: root.options;
         current-index <=> root.current-index;
     }
@@ -1212,11 +1278,13 @@ export component ChoiceRow inherits VerticalLayout {
             min-height: 32px;
         }
         if !root.stacked: SegmentedChoice {
+            focused: root.focused;
             options: root.options;
             current-index <=> root.current-index;
         }
     }
     if !root.block && root.stacked: SegmentedChoice {
+        focused: root.focused;
         options: root.options;
         current-index <=> root.current-index;
     }
@@ -1230,6 +1298,8 @@ export component SliderTile inherits VerticalLayout {
     in property <float> minimum;
     in property <float> maximum;
     in-out property <float> value;
+    // A pad or a keyboard has selected the tile: its slider is ringed.
+    in property <bool> focused: false;
     // What the slider's ends stand for (a slider with none runs the full width).
     in property <string> min-label;
     in property <string> max-label;
@@ -1299,6 +1369,7 @@ export component SliderTile inherits VerticalLayout {
             min-width: 30px;
         }
         track := MonoSlider {
+            focused: root.focused;
             minimum: root.minimum;
             maximum: root.maximum;
             value <=> root.value;
@@ -1348,9 +1419,10 @@ export component InfoBanner inherits Rectangle {
     }
 }
 
-// The row a pad or a keyboard has selected: `focused` draws a 2 pixel ring around whatever the frame
-// holds (a `Row`, a `ChoiceRow`, a `SliderTile`), a little outside it so no text touches the line.
-// The frame tells its `Page` when it takes the focus, to scroll the row into view.
+// The row a pad or a keyboard has selected. The frame draws nothing: the control of the row (a
+// `MonoSwitch`, a `SegmentedChoice` of a `ChoiceRow`, the slider of a `SliderTile`, a `Stepper`, a
+// button) draws the ring around itself, from its own `focused`, which the row sets to the same
+// condition. The frame tells its `Page` when it takes the focus, to scroll the row into view.
 export component FocusFrame inherits Rectangle {
     in property <bool> focused: false;
     // The frame's top in the window and its height, when it takes the focus.
@@ -1367,16 +1439,6 @@ export component FocusFrame inherits Rectangle {
     }
     VerticalLayout {
         @children
-    }
-    Rectangle {
-        visible: root.focused;
-        x: -6px;
-        width: parent.width + 12px;
-        height: parent.height;
-        background: transparent;
-        border-width: 2px;
-        border-color: Pal.focus-ring;
-        border-radius: 8px;
     }
 }
 

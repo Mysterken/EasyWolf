@@ -131,10 +131,11 @@ fn a_minimal_pack_is_one_flat_sheet_and_the_ring_finds_its_page() {
 
     // The sheet's rows: Scale Mode, Texture Filter, then Master, BGM, SE.
     let settings = PlayerSettings::default();
+    // The ring counts in the rows of the full Display tab (Extend Map comes before them).
     overlay.show(&settings, SettingsTab::Display, Some(1));
     assert_eq!(
         (overlay.ui.get_focus_tab(), overlay.ui.get_focused_row()),
-        (2, 1)
+        (2, 2)
     );
     overlay.show(&settings, SettingsTab::Display, Some(3));
     assert_eq!(

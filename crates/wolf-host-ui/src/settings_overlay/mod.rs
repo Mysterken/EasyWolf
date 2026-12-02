@@ -237,13 +237,16 @@ impl SettingsTab {
 
     fn rows(self, developer_unlocked: bool) -> &'static [Setting] {
         match self {
+            // Every list below is in the order the Slint page draws its rows top to bottom, which
+            // is also the number its `focused-row` gives them (`focus_order_tests` holds the
+            // pages to it).
             Self::Controls => &[
+                Setting::DpadStyle,
                 Setting::PadLayout,
+                Setting::LeftHanded,
                 Setting::PadOpacity,
                 Setting::PadScale,
-                Setting::LeftHanded,
                 Setting::Haptics,
-                Setting::DpadStyle,
                 Setting::KeyConfirm,
                 Setting::KeyCancel,
                 Setting::KeySub,
@@ -262,26 +265,27 @@ impl SettingsTab {
                 Setting::QuickBar,
             ],
             Self::Display => &[
+                Setting::ExtendMap,
                 Setting::ScaleMode,
                 Setting::TextureFilter,
-                Setting::ExtendMap,
+                Setting::UiSize,
                 Setting::DiagnosticHud,
                 Setting::HudCorner,
-                Setting::UiSize,
             ],
             Self::Audio => &[
                 Setting::MasterVolume,
                 Setting::BgmVolume,
                 Setting::SeVolume,
+                Setting::UiSounds,
                 Setting::SoundFont,
             ],
             Self::System if developer_unlocked => &[
                 Setting::DeveloperOptions,
+                Setting::DiagnosticPanel,
                 Setting::NoClip,
                 Setting::FastForward,
                 Setting::ShowCollision,
                 Setting::ShowEventIds,
-                Setting::DiagnosticPanel,
             ],
             Self::System => &[Setting::DeveloperOptions],
         }
@@ -520,6 +524,8 @@ impl SettingsOverlay {
 
 #[cfg(test)]
 mod branding_tests;
+#[cfg(test)]
+mod focus_order_tests;
 #[cfg(test)]
 mod label_tests;
 #[cfg(test)]

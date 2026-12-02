@@ -8,8 +8,8 @@ import { Divider, FocusFrame, InfoBanner, ModalButton, MonoSwitch, Page, Row, Se
 
 export component SystemTab inherits Page {
     // The row a pad or a keyboard has selected, as the overlay numbers the rows of the Developer card
-    // (Developer Mode 0, No-Clip Mode 1, Fast-Forward 2, Show Collision 3, Show Event IDs 4,
-    // Diagnostic Panel 5); -1 for none.
+    // (Developer Mode 0, Diagnostic Panel 1, No-Clip Mode 2, Fast-Forward 3, Show Collision 4,
+    // Show Event IDs 5), top to bottom; -1 for none.
     in property <int> focused-row: -1;
     // The app's identity and its updates (the host sets what it can offer).
     in property <bool> show-about;
@@ -244,6 +244,7 @@ export component SystemTab inherits Page {
                 label: "Developer Mode";
                 hint: "Enables in-game Developer HUD (F1/F3/F9 or 3-finger tap), No-Clip, Collision Overlay, and diagnostic tools.";
                 MonoSwitch {
+                    focused: root.focused-row == 0;
                     reported <=> root.developer-switch-spot;
                     checked <=> root.developer-options;
                 }
@@ -251,7 +252,7 @@ export component SystemTab inherits Page {
         }
         if root.developer-options && Shown.diagnostic-panel && Shown.developer-options: Divider { }
         if root.developer-options && Shown.diagnostic-panel: FocusFrame {
-            focused: root.focused-row == 5;
+            focused: root.focused-row == 1;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
@@ -268,6 +269,7 @@ export component SystemTab inherits Page {
                         root.diagnostic-spot = self.spot;
                     }
                     ModalButton {
+                        focused: root.focused-row == 1;
                         text: "Open";
                         width: parent.width;
                         height: parent.height;
@@ -280,7 +282,7 @@ export component SystemTab inherits Page {
         }
         if root.developer-options && Shown.no-clip && (Shown.developer-options || Shown.diagnostic-panel): Divider { }
         if root.developer-options && Shown.no-clip: FocusFrame {
-            focused: root.focused-row == 1;
+            focused: root.focused-row == 2;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
@@ -288,17 +290,19 @@ export component SystemTab inherits Page {
                 label: "No-Clip Mode";
                 hint: "Walk through walls and events";
                 MonoSwitch {
+                    focused: root.focused-row == 2;
                     checked <=> root.no-clip;
                 }
             }
         }
         if root.developer-options && Shown.fast-forward && (Shown.developer-options || Shown.diagnostic-panel || Shown.no-clip): Divider { }
         if root.developer-options && Shown.fast-forward: FocusFrame {
-            focused: root.focused-row == 2;
+            focused: root.focused-row == 3;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             SliderTile {
+                focused: root.focused-row == 3;
                 reported <=> root.fast-forward-track;
                 label: "Fast-Forward (Hotkey Multiplier)";
                 hint: "Speed when holding the fast-forward button or key (F5 / ` / R1).";
@@ -312,7 +316,7 @@ export component SystemTab inherits Page {
         }
         if root.developer-options && Shown.show-collision && (Shown.developer-options || Shown.diagnostic-panel || Shown.no-clip || Shown.fast-forward): Divider { }
         if root.developer-options && Shown.show-collision: FocusFrame {
-            focused: root.focused-row == 3;
+            focused: root.focused-row == 4;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
@@ -320,13 +324,14 @@ export component SystemTab inherits Page {
                 label: "Show Collision";
                 hint: "Outlines the cells the hero cannot enter";
                 MonoSwitch {
+                    focused: root.focused-row == 4;
                     checked <=> root.show-collision;
                 }
             }
         }
         if root.developer-options && Shown.show-event-ids && (Shown.developer-options || Shown.diagnostic-panel || Shown.no-clip || Shown.fast-forward || Shown.show-collision): Divider { }
         if root.developer-options && Shown.show-event-ids: FocusFrame {
-            focused: root.focused-row == 4;
+            focused: root.focused-row == 5;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
@@ -334,6 +339,7 @@ export component SystemTab inherits Page {
                 label: "Show Event IDs";
                 hint: "Numbers every event on the map";
                 MonoSwitch {
+                    focused: root.focused-row == 5;
                     checked <=> root.show-event-ids;
                 }
             }

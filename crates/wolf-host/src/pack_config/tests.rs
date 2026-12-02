@@ -111,7 +111,7 @@ fn writing_and_reading_back_keeps_the_manifest() {
 }
 
 /// A value of every setting that is not its default.
-const OTHER_VALUES: [(&str, &str); 39] = [
+const OTHER_VALUES: [(&str, &str); 40] = [
     ("pad_layout", "off"),
     ("dpad_style", "joystick"),
     ("pad_opacity", "0.75"),
@@ -144,6 +144,7 @@ const OTHER_VALUES: [(&str, &str); 39] = [
     ("master_volume", "10"),
     ("bgm_volume", "20"),
     ("se_volume", "30"),
+    ("ui_sounds", "0"),
     ("soundfont", "file:my.sf2"),
     ("developer_options", "1"),
     ("no_clip", "1"),

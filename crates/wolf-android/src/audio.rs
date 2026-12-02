@@ -1033,6 +1033,22 @@ mod tests {
     }
 
     #[test]
+    fn the_ui_sounds_switch_silences_the_cues_and_opens_no_stream() {
+        let (voice, source) = ui_voice();
+        let now = Instant::now();
+        let mut audio = UiAudio::with_voice(voice, now);
+        let off = PlayerSettings {
+            ui_sounds: false,
+            ..PlayerSettings::default()
+        };
+        assert_eq!(audio.play(&[UiCue::LaunchChime], &off, now), None);
+        assert_eq!(peak(source), 0.0);
+        let mut device = UiAudio::on_device();
+        assert_eq!(device.play(&[UiCue::FocusTick], &off, now), None);
+        assert!(!device.is_open(), "a switched-off cue opens no stream");
+    }
+
+    #[test]
     fn the_device_is_not_opened_until_a_cue_can_be_heard() {
         let now = Instant::now();
         let mut audio = UiAudio::on_device();

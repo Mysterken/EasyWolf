@@ -28,6 +28,7 @@ impl Values {
             self.show_collision != next.show_collision,
             self.show_event_ids != next.show_event_ids,
             self.auto_check_updates != next.auto_check_updates,
+            self.ui_sounds != next.ui_sounds,
         ];
         if switched.into_iter().any(|flipped| flipped) {
             return Some(UiCue::ToggleLatch);

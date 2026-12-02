@@ -499,6 +499,10 @@ pub struct PlayerSettings {
     pub bgm_volume: u32,
     /// Percent, `0..=100`, default `100`.
     pub se_volume: u32,
+    /// The engine's own interface sounds (the ticks, latches and thuds of the launcher and the
+    /// settings modal, [`crate::ui_feedback`]) are heard. Game sound effects are not affected.
+    /// Default on; `master_volume` and `se_volume` still scale the sounds when it is on.
+    pub ui_sounds: bool,
     /// The SoundFont the MIDI synthesizer plays with.
     pub soundfont: SoundFontChoice,
 
@@ -576,6 +580,7 @@ impl Default for PlayerSettings {
             master_volume: VOLUME.2,
             bgm_volume: VOLUME.2,
             se_volume: VOLUME.2,
+            ui_sounds: true,
             soundfont: SoundFontChoice::default(),
             developer_options: false,
             no_clip: false,
@@ -768,6 +773,7 @@ impl PlayerSettings {
             "se_volume" => {
                 settings.se_volume = parse_count(value, (VOLUME.0, VOLUME.1, base.se_volume));
             }
+            "ui_sounds" => settings.ui_sounds = parse_flag(value, defaults.ui_sounds),
             SOUNDFONT_KEY => settings.soundfont = parse_soundfont(value),
             "developer_options" => {
                 settings.developer_options = parse_flag(value, defaults.developer_options);
@@ -847,6 +853,7 @@ impl PlayerSettings {
              master_volume={}\n\
              bgm_volume={}\n\
              se_volume={}\n\
+             ui_sounds={}\n\
              {SOUNDFONT_KEY}={soundfont}\n\
              developer_options={}\n\
              no_clip={}\n\
@@ -886,6 +893,7 @@ impl PlayerSettings {
             self.master_volume.clamp(VOLUME.0, VOLUME.1),
             self.bgm_volume.clamp(VOLUME.0, VOLUME.1),
             self.se_volume.clamp(VOLUME.0, VOLUME.1),
+            u8::from(self.ui_sounds),
             u8::from(self.developer_options),
             u8::from(self.no_clip),
             self.fast_forward_speed
