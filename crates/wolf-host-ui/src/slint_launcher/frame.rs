@@ -39,6 +39,11 @@ impl SlintLauncher {
     pub fn advance(&mut self, step: Duration) {
         slint_platform::advance_clock(step);
         update_timers_and_animations();
+        if self.glide.tick() {
+            self.ui
+                .global::<crate::slint_ui::Motion>()
+                .set_enabled(true);
+        }
         self.expire_notice(slint_platform::now());
     }
 
@@ -66,6 +71,7 @@ impl SlintLauncher {
     /// draw again and [`Self::advance`] even without input.
     pub fn is_animating(&self) -> bool {
         self.window.has_active_animations()
+            || self.glide.is_armed()
             || self.notice_expires_at.is_some()
             || self.is_importing()
     }
@@ -134,6 +140,9 @@ impl SlintLauncher {
             renderer.render(buffer, stride);
         });
         self.fresh |= drew;
+        if drew {
+            self.glide.drawn();
+        }
         drew
     }
 

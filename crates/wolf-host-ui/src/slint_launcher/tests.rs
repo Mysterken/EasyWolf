@@ -62,6 +62,43 @@ fn tap(launcher: &mut SlintLauncher, which: LauncherSpot) {
 }
 
 #[test]
+fn the_launcher_glides_from_its_first_frame_on_and_rests_when_nothing_moves() {
+    let mut launcher = SlintLauncher::new();
+    launcher.set_games(&games(3), vec![String::new(); 3]);
+    launcher.resize(1280, 720);
+    assert!(
+        !launcher
+            .ui
+            .global::<crate::slint_ui::Motion>()
+            .get_enabled()
+    );
+    assert!(launcher.refresh());
+    launcher.advance(Duration::from_millis(1));
+    assert!(
+        launcher
+            .ui
+            .global::<crate::slint_ui::Motion>()
+            .get_enabled()
+    );
+    for _ in 0..6 {
+        std::thread::sleep(Duration::from_millis(60));
+        launcher.advance(Duration::from_millis(60));
+        launcher.refresh();
+    }
+    assert!(!launcher.is_animating());
+    assert!(!launcher.refresh(), "a launcher at rest draws nothing");
+    launcher.set_layout_mode(LayoutMode::List);
+    assert!(launcher.refresh());
+    for _ in 0..6 {
+        std::thread::sleep(Duration::from_millis(60));
+        launcher.advance(Duration::from_millis(60));
+        launcher.refresh();
+    }
+    assert!(!launcher.is_animating(), "the pill came to rest");
+    assert!(!launcher.refresh());
+}
+
+#[test]
 fn a_controller_walks_the_cards_and_stops_at_the_ends() {
     let mut launcher = launcher(5, (960, 540));
     assert_eq!(launcher.focused_index(), 0, "the first card has the focus");

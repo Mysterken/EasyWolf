@@ -220,8 +220,10 @@ fn a_tab_and_a_choice_change_in_the_frame_they_are_drawn_in() {
     let mut overlay = overlay(&PlayerSettings::default());
     overlay.refresh();
     settle(&mut overlay);
-    // A tab and a choice switch at once: nothing is left to interpolate, so the first frame is
-    // the last and no further frame is asked for.
+    // With the glides off a tab and a choice switch at once: nothing is left to interpolate, so
+    // the first frame is the last and no further frame is asked for.
+    overlay.ui.set_motion(false);
+    overlay.refresh();
     overlay.ui.set_active_tab(2);
     overlay.ui.set_scale_mode(2);
     overlay.ui.set_texture_filter(1);
@@ -229,7 +231,55 @@ fn a_tab_and_a_choice_change_in_the_frame_they_are_drawn_in() {
     assert!(!overlay.is_animating());
     std::thread::sleep(Duration::from_millis(150));
     overlay.advance(Duration::from_millis(150));
-    assert!(!overlay.refresh(), "a second frame would still be moving");
+    // The bar's highlight is placed by the tab once it has changed: one more frame, in which it
+    // jumps (no glide), and then nothing.
+    overlay.refresh();
+    assert!(!overlay.is_animating());
+    std::thread::sleep(Duration::from_millis(150));
+    overlay.advance(Duration::from_millis(150));
+    assert!(!overlay.refresh(), "a further frame would still be moving");
+}
+
+#[test]
+fn the_glides_start_after_the_first_frame_and_leave_nothing_running_at_rest() {
+    let mut overlay = overlay(&PlayerSettings::default());
+    assert!(
+        !overlay.ui.get_motion(),
+        "the first frame is drawn in place"
+    );
+    assert!(overlay.refresh());
+    assert!(!overlay.ui.get_motion(), "and the clock has not ticked yet");
+    overlay.advance(Duration::from_millis(1));
+    assert!(
+        overlay.ui.get_motion(),
+        "the glides are on from the tick after"
+    );
+    settle(&mut overlay);
+    assert!(!overlay.is_animating());
+    assert!(!overlay.refresh(), "a modal at rest draws nothing");
+
+    // A tab switched to now slides in, and rests when it has arrived.
+    overlay.ui.set_active_tab(2);
+    assert!(overlay.refresh());
+    assert!(overlay.is_animating(), "the page and the pill are moving");
+    settle(&mut overlay);
+    assert!(!overlay.is_animating(), "and they came to rest");
+    assert!(!overlay.refresh(), "with nothing left to draw");
+}
+
+#[test]
+fn reopening_the_modal_shows_its_tab_in_place_before_the_glides_return() {
+    let settings = PlayerSettings::default();
+    let mut overlay = overlay(&settings);
+    overlay.refresh();
+    settle(&mut overlay);
+    assert!(overlay.ui.get_motion());
+    overlay.reset_for_reopen(&settings, &[], SettingsTab::Audio);
+    assert!(!overlay.ui.get_motion(), "off while it opens on its tab");
+    assert!(overlay.refresh());
+    overlay.advance(Duration::from_millis(1));
+    assert!(overlay.ui.get_motion(), "on again after its first frame");
+    assert!(!overlay.is_animating(), "nothing glided to the tab");
 }
 
 #[test]

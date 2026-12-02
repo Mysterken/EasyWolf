@@ -36,7 +36,7 @@ use card::{DRAWER_MAX_WIDTH, DRAWER_SHARE, DrawerSlide};
 use crate::settings_overlay::pages::Pages;
 use crate::settings_overlay::{KEY_CHOICES, Setting, SettingsTab, key_name, locked_keys};
 use crate::slint_platform;
-use crate::slint_ui::{Pal, SettingsModal, Spot};
+use crate::slint_ui::{Glide, Pal, SettingsModal, Spot};
 use wolf_host::pack_config::{SettingsPolicy, TargetPlatform};
 use wolf_host::settings::{
     DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition,
@@ -779,6 +779,9 @@ pub struct SlintOverlay {
     focused: Option<usize>,
     /// The sounds and touches the player's moves in the modal asked for ([`Self::take_ui_cues`]).
     cues: CueQueue,
+    /// Whether the highlights and the pages glide: from the first frame drawn on, so that a modal
+    /// that opens on a tab shows it in place.
+    glide: Glide,
 }
 
 impl std::fmt::Debug for SlintOverlay {
@@ -881,6 +884,7 @@ impl SlintOverlay {
             policy,
             focused: None,
             cues: CueQueue::new(),
+            glide: Glide::Off,
         };
         overlay.push_policy();
         overlay.show(settings, tab, None);
@@ -918,6 +922,9 @@ impl SlintOverlay {
         // What the component holds now, whatever the host last heard of it.
         self.shown = Values::of_ui(&self.ui);
         self.focused = None;
+        // The tab it opens on is shown in place; the glides come back after its first frame.
+        self.glide = Glide::Off;
+        self.ui.set_motion(false);
         self.show(settings, tab, None);
         self.announce_sheet();
         self.window.request_redraw();
@@ -1086,6 +1093,9 @@ impl SlintOverlay {
     pub fn advance(&mut self, step: Duration) {
         slint_platform::advance_clock(step);
         update_timers_and_animations();
+        if self.glide.tick() {
+            self.ui.set_motion(true);
+        }
         self.step_drawer();
     }
 
@@ -1140,10 +1150,10 @@ impl SlintOverlay {
     }
 
     /// Whether something on the modal is still moving (a switch sliding, a ripple, the drawer
-    /// coming in or going out), so the host should draw again and [`Self::advance`] even
-    /// without input.
+    /// coming in or going out, the glides about to be turned on after the first frame), so the
+    /// host should draw again and [`Self::advance`] even without input.
     pub fn is_animating(&self) -> bool {
-        self.drawer.is_moving() || self.window.has_active_animations()
+        self.drawer.is_moving() || self.window.has_active_animations() || self.glide.is_armed()
     }
 
     /// Hands a pointer at window pixel `(x, y)` to the modal. A press, a move and a release are
@@ -1348,6 +1358,9 @@ impl SlintOverlay {
             renderer.render(buffer, stride);
         });
         self.fresh |= drew;
+        if drew {
+            self.glide.drawn();
+        }
         drew
     }
 
@@ -1559,8 +1572,8 @@ impl SlintOverlay {
 #[cfg(test)]
 mod branding_tests;
 #[cfg(test)]
-mod policy_tests;
-#[cfg(test)]
 mod cue_tests;
+#[cfg(test)]
+mod policy_tests;
 #[cfg(test)]
 mod tests;
