@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use wolf_host::custom_controls::{
-    CustomControlsProfile, GamepadBinding, load_profile, save_profile,
+    CustomControlsProfile, GamepadBinding, OrientationLayout, load_profile, save_profile,
 };
 use wolf_host_ui::GamepadRemapSetup;
 
@@ -26,18 +26,16 @@ impl GameScope {
 impl MobileApp {
     /// The controls of the game in [`Self::game_scope`] as kept on disk; none without a scope or
     /// a readable file.
-    fn stored_controls(&self) -> Option<CustomControlsProfile> {
+    pub(super) fn stored_controls(&self) -> Option<CustomControlsProfile> {
         load_profile(&self.game_scope.as_ref()?.controls_file())
     }
 
     /// Takes the controls of the game in scope: its controller bindings reach the hardware keys
     /// and the settings list. Without a scope (the library's own settings) there are none.
     pub(super) fn load_game_controls(&mut self) {
-        let bindings = self
-            .stored_controls()
-            .map(|profile| profile.gamepad)
-            .unwrap_or_default();
-        self.hardware_keys.set_bindings(&bindings);
+        let profile = self.stored_controls().unwrap_or_default();
+        self.hardware_keys.set_bindings(&profile.gamepad);
+        self.tracker.set_custom_layout(profile.touch);
         self.refresh_gamepad_remap();
     }
 
@@ -62,7 +60,22 @@ impl MobileApp {
     /// Lets go of the game's controls: back on the library nothing is bound or listed.
     pub(super) fn clear_game_controls(&mut self) {
         self.hardware_keys.set_bindings(&[]);
+        self.tracker.set_custom_layout(None);
         self.session.set_gamepad_remap(None);
+    }
+
+    /// Keeps the touch layout in the game's controls file (`None`: the game's own pad), leaving
+    /// the controller bindings in it as they are.
+    pub(super) fn write_touch_layout(&mut self, touch: Option<&OrientationLayout>) {
+        let Some(scope) = &self.game_scope else {
+            return;
+        };
+        let file = scope.controls_file();
+        let mut profile = load_profile(&file).unwrap_or_default();
+        profile.touch = touch.cloned();
+        if let Err(error) = save_profile(&file, &profile) {
+            log::warn!("The touch layout of {} was not kept: {error}", scope.slug);
+        }
     }
 
     /// Applies the bindings the player just made in the settings list and keeps them in the

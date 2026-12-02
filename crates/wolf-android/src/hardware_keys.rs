@@ -442,7 +442,7 @@ impl HardwareKeys {
 /// Holds `target` in `snapshot`, as pressing it does: Dash is Left Shift (the Sub key as well),
 /// and a key that is also a core action's holds that action too. The fast-forward and the
 /// settings are not game keys.
-fn hold_target(target: ControlTarget, snapshot: &mut InputSnapshot) {
+pub(crate) fn hold_target(target: ControlTarget, snapshot: &mut InputSnapshot) {
     match target {
         ControlTarget::Confirm => KeyTarget::Confirm.apply(true, snapshot),
         ControlTarget::Cancel => KeyTarget::Cancel.apply(true, snapshot),

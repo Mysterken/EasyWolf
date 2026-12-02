@@ -54,12 +54,56 @@ impl MobileApp {
         self.presenter.is_some()
     }
 
+    /// Draws and presents the running game for a redraw: its frame, then the layer over it: the
+    /// settings, the developer HUD and the Quick Actions pill, or the touch editor's chrome.
+    pub(super) fn redraw_game(&mut self) {
+        self.sync_extend_aspect();
+        self.draw_game_frame();
+        let Some(presenter) = &mut self.presenter else {
+            return;
+        };
+        let settings = self.session.settings();
+        presenter.set_display(
+            settings.scale_mode,
+            settings.portrait_position,
+            settings.filter_mode,
+        );
+        presenter.set_vsync(settings.vsync_mode);
+        presenter.set_frame_rate(LOCKED_GAME_FRAME_RATE_HZ);
+        let (width, height) = self.screen;
+        let detailed = settings.hud_mode == HudMode::Detailed;
+        let ui_scale = settings.ui_scale;
+        self.host.set_pacing(Some(self.pacing.hud()));
+        self.host.set_audio_telemetry(self.audio.telemetry());
+        let stats = self.host.overlay_stats(detailed);
+        let composing = Instant::now();
+        let layer = match &mut self.editor {
+            Some(editor) => editor.compose(self.screen, ui_scale),
+            None => self
+                .session
+                .compose_with_host(width, height, &stats, Some(&self.host)),
+        };
+        self.host.record_ui_overlay(composing.elapsed());
+        let presenting = Instant::now();
+        presenter.present(&self.host, &self.tracker, layer);
+        let present = presenting.elapsed();
+        self.adpf.report_actual(wolf_host::perf_hint::frame_work(
+            self.host.phase_times(),
+            present,
+        ));
+        self.pacing.end_frame(PresentTimes {
+            at: self.epoch.elapsed(),
+            acquire: Duration::ZERO,
+            present,
+        });
+    }
+
     /// Draws the game's frame for a redraw. The settings stand the game still, so the frame shown
     /// is the one it froze on, and drawing it again at every frame of a drag on the drawer is
     /// what a phone cannot afford. It is drawn again only for what shapes it: the screen it fills
     /// and the extended map. Returns whether it drew.
     pub(super) fn draw_game_frame(&mut self) -> bool {
-        let frozen = self.session.freezes_game();
+        let frozen = self.game_stands_still();
         // Game.exe runs a tick before its first draw: a frame shown before one would flash the
         // bare initial map ahead of the title.
         if !self.has_stepped && !frozen {
@@ -84,6 +128,16 @@ impl MobileApp {
         draw
     }
 
+    /// A new map, or a return to the title, lets go of the buttons the player latched on: a toggle
+    /// held across a scene change would walk the hero off or stall the next one.
+    fn release_latches_on_new_map(&mut self) {
+        let marker = (self.host.events.map_id, self.host.title_returns);
+        if marker != self.latch_marker {
+            self.latch_marker = marker;
+            self.tracker.clear_latches();
+        }
+    }
+
     /// Runs the ticks that are due at `now` with the current input. While the
     /// library shows nothing runs. Two fingers resting on the game for
     /// `LONG_PRESS_SECONDS` return to the library; fingers that drag (a wheel scroll) are not
@@ -106,8 +160,9 @@ impl MobileApp {
         // layout) or of the host's switches shows on the very next frame, whichever way it was
         // made. Unchanged settings cost a comparison.
         self.apply_settings();
-        // The modal stands the game still; the time that passes is not caught up afterwards.
-        if self.session.freezes_game() {
+        // The modal and the touch editor stand the game still; the time that passes is not caught
+        // up afterwards.
+        if self.game_stands_still() {
             return TickReport {
                 ticks: 0,
                 text_entry: None,
@@ -124,10 +179,9 @@ impl MobileApp {
             self.host.input = self.input();
             let began = Instant::now();
             // The developer fast-forward runs several ticks for each one that is due.
-            let simulated = ticks.saturating_mul(
-                self.session
-                    .tick_multiplier(self.hardware_keys.fast_forward_held()),
-            );
+            let simulated = ticks.saturating_mul(self.session.tick_multiplier(
+                self.hardware_keys.fast_forward_held() || self.tracker.fast_forward_held(),
+            ));
             for _ in 0..simulated {
                 self.host.step();
             }
@@ -155,6 +209,7 @@ impl MobileApp {
             self.pointer.end_frame();
             text_entry = self.follow_text_entry(typing);
             self.title.observe(&self.host);
+            self.release_latches_on_new_map();
             if self.library.is_some() && self.game_fingers.len() >= 2 && !self.tracker.has_drifted()
             {
                 self.long_press_ticks += ticks;

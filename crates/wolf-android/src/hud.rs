@@ -10,6 +10,8 @@ use wolf_host::DpadStyle;
 
 use crate::input::{Circle, DpadDirections, HudLayout, PadMode, TouchControl, TouchTracker};
 
+pub(crate) mod custom;
+
 /// Idle control fills: subtle frosted acrylic.
 const IDLE_FILL: [u8; 4] = [20, 20, 26, 65];
 /// The lighter pane inside an idle control.
@@ -64,7 +66,7 @@ fn label(mode: PadMode, control: TouchControl) -> Option<Glyph> {
         TouchControl::Cancel => Some(Glyph::X),
         TouchControl::Sub => Some(Glyph::C),
         TouchControl::Dash => Some(Glyph::Shift),
-        TouchControl::Dpad | TouchControl::GameArea => None,
+        TouchControl::Dpad | TouchControl::Custom(_) | TouchControl::GameArea => None,
     }
 }
 
@@ -99,12 +101,17 @@ impl<'a> Canvas<'a> {
 
     /// The canvas with every color's alpha multiplied by `factor` (1.0 changes nothing).
     pub(crate) fn with_alpha(mut self, factor: f32) -> Self {
+        self.set_alpha(factor);
+        self
+    }
+
+    /// Multiplies every color's alpha by `factor` from now on (1.0 changes nothing).
+    pub(crate) fn set_alpha(&mut self, factor: f32) {
         self.alpha = if factor.is_finite() {
             factor.max(0.0)
         } else {
             1.0
         };
-        self
     }
 }
 
@@ -380,6 +387,10 @@ pub fn draw_hud(pixels: &mut [u32], width: u32, height: u32, tracker: &TouchTrac
         return;
     };
     let mut canvas = canvas.with_alpha(tracker.options().alpha_factor());
+    if let Some(items) = tracker.custom_items() {
+        custom::draw_items(&mut canvas, &items, tracker.layout().style);
+        return;
+    }
     draw_controls(
         &mut canvas,
         tracker.layout(),
@@ -444,14 +455,18 @@ const CARDINALS: [Direction; 4] = [
 
 /// Draws the directional control `layout` asks for; nothing for drag to walk.
 fn draw_dpad(canvas: &mut Canvas, layout: &HudLayout, view: &DpadView) {
-    if !layout.dpad_visible {
-        return;
+    if layout.dpad_visible {
+        draw_dpad_at(canvas, &layout.dpad, layout.style, view);
     }
-    match layout.style {
-        DpadStyle::Cross4Way => draw_dpad_cross(canvas, &layout.dpad, view.directions),
-        DpadStyle::Octagon8Way => draw_dpad_octagon(canvas, &layout.dpad, view.directions),
+}
+
+/// Draws the directional control of `style` on the circle `dpad`, as `view` holds it.
+fn draw_dpad_at(canvas: &mut Canvas, dpad: &Circle, style: DpadStyle, view: &DpadView) {
+    match style {
+        DpadStyle::Cross4Way => draw_dpad_cross(canvas, dpad, view.directions),
+        DpadStyle::Octagon8Way => draw_dpad_octagon(canvas, dpad, view.directions),
         DpadStyle::Joystick | DpadStyle::DynamicJoystick => {
-            draw_virtual_joystick(canvas, &layout.dpad, view.knob);
+            draw_virtual_joystick(canvas, dpad, view.knob);
         }
     }
 }

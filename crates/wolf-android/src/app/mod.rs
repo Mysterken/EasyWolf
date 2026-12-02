@@ -40,7 +40,9 @@ use crate::importer::{
     DuplicateChoice, DuplicateMatch, ExistingGame, ImportJob, PatchJob, Placement, RemoveJob,
     patch_name_for, plan_for,
 };
-use crate::input::{DpadDirections, HudLayout, PadMode, PadOptions, TouchControl, TouchTracker};
+use crate::input::{
+    DpadDirections, EntryButton, HudLayout, PadMode, PadOptions, TouchControl, TouchTracker,
+};
 use crate::launcher_scene::{LauncherEvent, LauncherScene, OptionRow, PatchRow, SavesView};
 use crate::library::{GameLibrary, Session};
 use crate::location::SharedFolderState;
@@ -64,6 +66,7 @@ use wolf_host::{PatchError, PatchStore};
 use wolf_render::HudKey;
 
 mod controls;
+mod editor_run;
 mod jobs;
 mod launcher;
 mod lifecycle;
@@ -74,10 +77,12 @@ mod settings;
 #[cfg(test)]
 mod tests;
 mod touch;
+mod touch_editor;
 #[cfg(test)]
 mod ui_cue_tests;
 mod ui_cues;
 
+use editor_run::EditorRun;
 use jobs::*;
 pub use lifecycle::memory_pressure_for_trim_level;
 use lifecycle::*;
@@ -262,7 +267,7 @@ pub struct MobileApp {
     pointer_at: (f64, f64),
     /// Whether the system asks for the light theme, `None` when the window cannot say.
     system_light: Option<bool>,
-    /// The soft keyboard was raised for the library's search field.
+    /// The soft keyboard was raised for the library's search field or a button's label.
     launcher_ime: bool,
     /// The fingers that went down on the open diagnostic panel: it owns them until they lift.
     panel_fingers: HashMap<u64, PanelFinger>,
@@ -290,6 +295,14 @@ pub struct MobileApp {
     controls_scan: Option<ControlsScan>,
     /// What each game scanned in this run was found to read, by slug.
     controls_found: HashMap<String, wolf_core::KeyRequirements>,
+    /// The live touch layout editor, while it is open over the paused game.
+    editor: Option<EditorRun>,
+    /// The fingers a button of the player's layout took to open the settings: the game never
+    /// sees them, down to their lift.
+    spent_fingers: HashSet<u64>,
+    /// The map and the number of returns to the title the toggles were last cleared for: a new
+    /// map or a reset lets go of every latched button.
+    latch_marker: (u32, u32),
 }
 
 /// Whether a tap or a drag on a script screen is read by probing a copy of the game: a tap
@@ -403,6 +416,9 @@ impl MobileApp {
             dpad_steps: StickSteps::default(),
             controls_scan: None,
             controls_found: HashMap::new(),
+            editor: None,
+            spent_fingers: HashSet::new(),
+            latch_marker: (0, 0),
         };
         app.install_settings();
         app
@@ -568,41 +584,7 @@ impl ApplicationHandler for MobileApp {
                 }
             }
             WindowEvent::RedrawRequested => match &mut self.mode {
-                Mode::Game => {
-                    self.sync_extend_aspect();
-                    self.draw_game_frame();
-                    if let Some(presenter) = &mut self.presenter {
-                        let settings = self.session.settings();
-                        presenter.set_display(
-                            settings.scale_mode,
-                            settings.portrait_position,
-                            settings.filter_mode,
-                        );
-                        presenter.set_vsync(settings.vsync_mode);
-                        presenter.set_frame_rate(LOCKED_GAME_FRAME_RATE_HZ);
-                        let (width, height) = self.screen;
-                        let detailed = self.session.settings().hud_mode == HudMode::Detailed;
-                        self.host.set_pacing(Some(self.pacing.hud()));
-                        self.host.set_audio_telemetry(self.audio.telemetry());
-                        let stats = self.host.overlay_stats(detailed);
-                        let composing = Instant::now();
-                        self.session
-                            .compose_with_host(width, height, &stats, Some(&self.host));
-                        self.host.record_ui_overlay(composing.elapsed());
-                        let presenting = Instant::now();
-                        presenter.present(&self.host, &self.tracker, self.session.layer());
-                        let present = presenting.elapsed();
-                        self.adpf.report_actual(wolf_host::perf_hint::frame_work(
-                            self.host.phase_times(),
-                            present,
-                        ));
-                        self.pacing.end_frame(PresentTimes {
-                            at: self.epoch.elapsed(),
-                            acquire: Duration::ZERO,
-                            present,
-                        });
-                    }
-                }
+                Mode::Game => self.redraw_game(),
                 Mode::Launcher(scene) => {
                     if let Some(presenter) = &mut self.presenter {
                         presenter.set_frame_rate(NO_FRAME_RATE_PREFERENCE_HZ);
@@ -662,9 +644,11 @@ impl ApplicationHandler for MobileApp {
             if let Some(opened) = report.text_entry {
                 presenter.window.set_ime_allowed(opened);
             }
-            // The library's search field raises the soft keyboard while it has the focus.
-            let typing = !self.session.is_open()
-                && matches!(&self.mode, Mode::Launcher(scene) if scene.wants_text_input());
+            // The library's search field, and the label of a button in the touch editor, raise the
+            // soft keyboard while they have the focus.
+            let typing = (!self.session.is_open()
+                && matches!(&self.mode, Mode::Launcher(scene) if scene.wants_text_input()))
+                || self.editor_wants_text();
             if typing != self.launcher_ime {
                 self.launcher_ime = typing;
                 presenter

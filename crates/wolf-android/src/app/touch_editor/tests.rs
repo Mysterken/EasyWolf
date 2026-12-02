@@ -1,0 +1,656 @@
+// crates/wolf-android/src/app/touch_editor/tests.rs
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use pretty_assertions::assert_eq;
+use wolf_host::DpadStyle;
+use wolf_host::custom_controls::{ButtonBehavior, ButtonShape};
+
+use super::*;
+use crate::input::PadItemKind;
+
+const LANDSCAPE: (u32, u32) = (2400, 1080);
+const PORTRAIT: (u32, u32) = (1080, 2400);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "wolf-android-touch-editor-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn setup(stored: Option<OrientationLayout>) -> EditorSetup {
+    EditorSetup {
+        stored,
+        options: PadOptions::default(),
+        mode: PadMode::Classic,
+        screen: LANDSCAPE,
+        game_keys: Vec::new(),
+        preset_dir: None,
+    }
+}
+
+fn editor() -> TouchEditor {
+    TouchEditor::new(setup(None))
+}
+
+fn button_id(editor: &TouchEditor, target: ControlTarget) -> u32 {
+    editor
+        .pad()
+        .items()
+        .iter()
+        .find(|item| item.button().is_some_and(|(t, _)| t == target))
+        .map(|item| item.id)
+        .unwrap_or_else(|| panic!("no button for {target:?}"))
+}
+
+fn centre(editor: &TouchEditor, id: u32) -> (f64, f64) {
+    let item = editor.pad().item(id).cloned().expect("the control");
+    (item.circle.x, item.circle.y)
+}
+
+fn tap(editor: &mut TouchEditor, at: (f64, f64)) {
+    editor.touch_down(1, at.0, at.1);
+    editor.touch_up(1);
+}
+
+fn tap_control(editor: &mut TouchEditor, id: u32) {
+    let at = centre(editor, id);
+    tap(editor, at);
+}
+
+fn drag(editor: &mut TouchEditor, from: (f64, f64), to: (f64, f64)) {
+    editor.touch_down(1, from.0, from.1);
+    editor.touch_move(1, to.0, to.1);
+    editor.touch_up(1);
+}
+
+/// Opens "+ Add", picks the chip named `text`.
+fn add(editor: &mut TouchEditor, text: &str) {
+    editor.event(EditorEvent::Add);
+    let at = editor
+        .chrome()
+        .popup
+        .expect("the picker")
+        .items
+        .iter()
+        .position(|item| item == text)
+        .unwrap_or_else(|| panic!("no chip {text}"));
+    editor.event(EditorEvent::Pick(at));
+}
+
+#[test]
+fn it_starts_from_the_standard_pad_of_the_game() {
+    let editor = editor();
+    let standard = HudLayout::with_options(LANDSCAPE.0, LANDSCAPE.1, &PadOptions::default());
+    let pad = editor.pad();
+    assert_eq!(pad.items().len(), 5, "the D-pad and the four buttons");
+    let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1.5 && (a.1 - b.1).abs() < 1.5;
+    let dpad = pad.dpad().expect("a D-pad");
+    assert!(near(
+        (dpad.circle.x, dpad.circle.y),
+        (standard.dpad.x, standard.dpad.y)
+    ));
+    assert!((dpad.circle.radius - standard.dpad.radius).abs() < 0.5);
+    for (control, target) in [
+        (TouchControl::Confirm, ControlTarget::Confirm),
+        (TouchControl::Cancel, ControlTarget::Cancel),
+        (TouchControl::Sub, ControlTarget::Sub),
+        (TouchControl::Dash, ControlTarget::Dash),
+    ] {
+        let want = standard.button(control).expect("shown");
+        let got = pad.item(button_id(&editor, target)).expect("placed");
+        assert!(
+            near((got.circle.x, got.circle.y), (want.x, want.y)),
+            "{target:?}"
+        );
+        assert!((got.circle.radius - want.radius).abs() < 0.5, "{target:?}");
+    }
+    assert_eq!(editor.result(), None, "nothing customized yet");
+}
+
+#[test]
+fn it_follows_the_left_hand_and_the_buttons_the_game_wants() {
+    let options = PadOptions {
+        left_handed: true,
+        ..PadOptions::default()
+    };
+    let editor = TouchEditor::new(EditorSetup {
+        options,
+        mode: PadMode::Two,
+        ..setup(None)
+    });
+    let pad = editor.pad();
+    assert_eq!(pad.items().len(), 3, "the D-pad, Confirm and Cancel");
+    assert!(
+        pad.dpad().unwrap().circle.x > f64::from(LANDSCAPE.0) / 2.0,
+        "D-pad on the right"
+    );
+    let confirm = pad
+        .item(button_id(&editor, ControlTarget::Confirm))
+        .unwrap();
+    assert!(
+        confirm.circle.x < f64::from(LANDSCAPE.0) / 2.0,
+        "buttons on the left"
+    );
+}
+
+#[test]
+fn it_keeps_a_dpad_for_the_dynamic_joystick() {
+    let options = PadOptions {
+        style: DpadStyle::DynamicJoystick,
+        ..PadOptions::default()
+    };
+    let editor = TouchEditor::new(EditorSetup {
+        options,
+        ..setup(None)
+    });
+    assert!(editor.pad().dpad().is_some());
+}
+
+#[test]
+fn it_prepares_both_orientations() {
+    let editor = editor();
+    assert_eq!(editor.layout().landscape.len(), 5);
+    assert_eq!(editor.layout().portrait.len(), 5);
+}
+
+#[test]
+fn a_drag_moves_a_control_onto_the_grid() {
+    let mut editor = editor();
+    let confirm = button_id(&editor, ControlTarget::Confirm);
+    let from = centre(&editor, confirm);
+    drag(&mut editor, from, (from.0 - 400.0, from.1 - 300.5));
+    let (x, y) = centre(&editor, confirm);
+    // The offsets are kept as f32 fractions of the screen: a hundredth of a pixel is exact enough.
+    let off_grid = |v: f64| (v - (v / 16.0).round() * 16.0).abs();
+    assert!(
+        off_grid(x) < 0.01 && off_grid(y) < 0.01,
+        "on the 16 px grid: {x} {y}"
+    );
+    assert!((x - (from.0 - 400.0)).abs() <= 8.0 && (y - (from.1 - 300.5)).abs() <= 8.0);
+    assert!(editor.result().is_some(), "the layout is now the player's");
+}
+
+#[test]
+fn a_drag_without_snap_goes_where_the_finger_goes() {
+    let mut editor = editor();
+    editor.event(EditorEvent::Snap);
+    let confirm = button_id(&editor, ControlTarget::Confirm);
+    let from = centre(&editor, confirm);
+    // The finger takes the button off its middle: it keeps that distance.
+    let grab = (from.0 + 10.0, from.1 + 7.0);
+    drag(&mut editor, grab, (grab.0 - 333.0, grab.1 - 211.0));
+    let (x, y) = centre(&editor, confirm);
+    assert!((x - (from.0 - 333.0)).abs() < 0.5, "{x}");
+    assert!((y - (from.1 - 211.0)).abs() < 0.5, "{y}");
+}
+
+#[test]
+fn a_drag_is_held_inside_the_screen() {
+    let mut editor = editor();
+    let confirm = button_id(&editor, ControlTarget::Confirm);
+    let from = centre(&editor, confirm);
+    drag(&mut editor, from, (9000.0, -500.0));
+    let item = editor.pad().item(confirm).cloned().unwrap();
+    let (left, top, right, bottom) = item.bounds(1.0);
+    assert!(left >= 0.0 && top >= 0.0, "{left} {top}");
+    assert!(
+        right <= f64::from(LANDSCAPE.0) && bottom <= f64::from(LANDSCAPE.1),
+        "{right} {bottom}"
+    );
+    assert!(
+        item.circle.x > f64::from(LANDSCAPE.0) * 0.9,
+        "pushed to the right edge"
+    );
+    assert!(
+        item.circle.y < f64::from(LANDSCAPE.1) * 0.2,
+        "and to the top"
+    );
+}
+
+#[test]
+fn a_dragged_control_keeps_its_place_on_another_screen() {
+    let mut editor = editor();
+    let confirm = button_id(&editor, ControlTarget::Confirm);
+    let from = centre(&editor, confirm);
+    drag(&mut editor, from, (400.0, 200.0));
+    let spec = editor
+        .layout()
+        .landscape
+        .iter()
+        .find(|s| s.id == confirm)
+        .unwrap();
+    assert_eq!(
+        spec.anchor,
+        AnchorCorner::TopLeft,
+        "the corner of its quadrant"
+    );
+}
+
+#[test]
+fn a_tap_selects_a_control_and_a_tap_on_nothing_deselects() {
+    let mut editor = editor();
+    let confirm = button_id(&editor, ControlTarget::Confirm);
+    let at = centre(&editor, confirm);
+    tap(&mut editor, at);
+    assert!(editor.chrome().selection.is_some());
+    assert!(editor.chrome().inspector.is_some());
+    assert_eq!(centre(&editor, confirm), at, "a tap does not move it");
+    tap(&mut editor, (1200.0, 300.0));
+    assert!(editor.chrome().selection.is_none());
+    assert!(editor.chrome().inspector.is_none());
+}
+
+#[test]
+fn a_drag_on_nothing_keeps_the_selection() {
+    let mut editor = editor();
+    let confirm = button_id(&editor, ControlTarget::Confirm);
+    let at = centre(&editor, confirm);
+    tap(&mut editor, at);
+    drag(&mut editor, (1200.0, 300.0), (1400.0, 500.0));
+    assert!(editor.chrome().selection.is_some());
+}
+
+#[test]
+fn a_control_low_on_the_screen_has_the_inspector_above_it() {
+    let mut editor = editor();
+    let confirm = button_id(&editor, ControlTarget::Confirm);
+    let low = centre(&editor, confirm);
+    tap(&mut editor, low);
+    assert!(
+        editor.chrome().inspector_top,
+        "a bottom control: the bar goes up"
+    );
+    drag(&mut editor, low, (low.0, 200.0));
+    assert!(
+        !editor.chrome().inspector_top,
+        "a high one: the bar stays at the bottom"
+    );
+}
+
+#[test]
+fn adding_places_a_control_near_the_middle_and_selects_it() {
+    let mut editor = editor();
+    add(&mut editor, "P5");
+    let id = button_id(&editor, ControlTarget::Pad(5));
+    let (x, y) = centre(&editor, id);
+    assert!(
+        (x - 1200.0).abs() < 300.0 && (y - 540.0).abs() < 150.0,
+        "{x} {y}"
+    );
+    assert_eq!(
+        editor.chrome().inspector.map(|i| i.bind),
+        Some("Pad Button 5".to_owned())
+    );
+    assert!(editor.result().is_some());
+}
+
+#[test]
+fn the_picker_lists_the_games_keys_first_and_the_dpad_when_it_is_missing() {
+    let mut editor = TouchEditor::new(EditorSetup {
+        game_keys: vec![ControlTarget::Dik(0x10), ControlTarget::Pad(7)],
+        ..setup(None)
+    });
+    editor.event(EditorEvent::Add);
+    let items = editor.chrome().popup.unwrap().items;
+    assert_eq!(items[0], "Q");
+    assert_eq!(items[1], "P7");
+    assert!(!items.contains(&"D-Pad".to_owned()), "the pad has one");
+    for core in ["OK", "Back", "Sub", "Dash", "FF", "Menu", "P1", "P15"] {
+        assert!(items.contains(&core.to_owned()), "{core}");
+    }
+    editor.event(EditorEvent::Dismiss);
+    let dpad = editor.pad().dpad().unwrap().id;
+    tap_control(&mut editor, dpad);
+    editor.event(EditorEvent::Delete);
+    editor.event(EditorEvent::Add);
+    let items = editor.chrome().popup.unwrap().items;
+    assert_eq!(items[2], "D-Pad", "after the game's two keys");
+}
+
+#[test]
+fn a_second_dpad_selects_the_first_instead() {
+    let mut editor = editor();
+    let dpad = editor.pad().dpad().unwrap().id;
+    editor.add(NewControl::Dpad);
+    assert_eq!(editor.layout().landscape.len(), 5, "no second D-pad");
+    assert_eq!(editor.selected, Some(dpad));
+    assert_eq!(editor.chrome().status, "The D-pad is already on the screen");
+}
+
+#[test]
+fn the_layout_is_full_at_thirty_two_controls() {
+    let mut editor = editor();
+    for _ in 0..40 {
+        add(&mut editor, "P1");
+    }
+    assert_eq!(editor.layout().landscape.len(), MAX_CONTROLS_PER_LAYOUT);
+}
+
+#[test]
+fn the_inspector_edits_the_selected_button() {
+    let mut editor = editor();
+    let id = button_id(&editor, ControlTarget::Sub);
+    tap_control(&mut editor, id);
+    editor.event(EditorEvent::Mode);
+    editor.event(EditorEvent::Shape);
+    editor.event(EditorEvent::Size(3));
+    editor.event(EditorEvent::Opacity(4));
+    let spec = editor
+        .layout()
+        .landscape
+        .iter()
+        .find(|s| s.id == id)
+        .unwrap()
+        .clone();
+    assert!((spec.scale - 1.3).abs() < 1e-6);
+    assert_eq!(spec.opacity, Some(0.4));
+    match spec.kind {
+        TouchControlKind::Button {
+            behavior, shape, ..
+        } => {
+            assert_eq!(behavior, ButtonBehavior::Toggle);
+            assert_eq!(shape, ButtonShape::Pill);
+        }
+        TouchControlKind::Dpad => panic!("a button"),
+    }
+    let shown = editor.chrome().inspector.unwrap();
+    assert!(shown.toggle && shown.pill);
+    assert_eq!(shown.size, "1.3x");
+    assert_eq!(shown.opacity, "40%");
+}
+
+#[test]
+fn size_and_opacity_stay_in_their_ranges() {
+    let mut editor = editor();
+    let id = button_id(&editor, ControlTarget::Sub);
+    tap_control(&mut editor, id);
+    editor.event(EditorEvent::Size(100));
+    assert_eq!(editor.chrome().inspector.unwrap().size, "2.0x");
+    editor.event(EditorEvent::Size(-100));
+    assert_eq!(editor.chrome().inspector.unwrap().size, "0.5x");
+    editor.event(EditorEvent::Opacity(100));
+    assert_eq!(editor.chrome().inspector.unwrap().opacity, "100%");
+    editor.event(EditorEvent::Opacity(-1));
+    assert_eq!(editor.chrome().inspector.unwrap().opacity, "90%");
+    editor.event(EditorEvent::Opacity(-100));
+    assert_eq!(editor.chrome().inspector.unwrap().opacity, "Auto");
+}
+
+#[test]
+fn the_dpad_has_a_size_and_an_opacity_and_no_more() {
+    let mut editor = editor();
+    let dpad = editor.pad().dpad().unwrap().id;
+    tap_control(&mut editor, dpad);
+    let shown = editor.chrome().inspector.unwrap();
+    assert!(shown.dpad);
+    editor.event(EditorEvent::Size(2));
+    editor.event(EditorEvent::Mode);
+    editor.event(EditorEvent::Shape);
+    assert_eq!(editor.chrome().inspector.unwrap().size, "1.2x");
+    assert!(matches!(
+        editor.pad().dpad().unwrap().kind,
+        PadItemKind::Dpad
+    ));
+}
+
+#[test]
+fn binding_changes_the_target_and_the_label_that_followed_it() {
+    let mut editor = editor();
+    let id = button_id(&editor, ControlTarget::Sub);
+    tap_control(&mut editor, id);
+    editor.event(EditorEvent::Bind);
+    let items = editor.chrome().popup.expect("the picker").items;
+    let at = items.iter().position(|i| i == "FF").unwrap();
+    editor.event(EditorEvent::Pick(at));
+    let shown = editor.chrome().inspector.unwrap();
+    assert_eq!(shown.bind, "Fast-Forward");
+    assert_eq!(shown.label, "FF", "the label followed the target");
+}
+
+#[test]
+fn a_label_the_player_wrote_stays_when_the_target_changes() {
+    let mut editor = editor();
+    let id = button_id(&editor, ControlTarget::Sub);
+    tap_control(&mut editor, id);
+    editor.event(EditorEvent::Label);
+    for _ in 0..5 {
+        editor.label_backspace();
+    }
+    editor.type_label("Jump");
+    editor.end_label_edit();
+    editor.event(EditorEvent::Bind);
+    editor.event(EditorEvent::Pick(0));
+    assert_eq!(editor.chrome().inspector.unwrap().label, "Jump");
+}
+
+#[test]
+fn a_label_is_six_characters_and_never_empty() {
+    let mut editor = editor();
+    let id = button_id(&editor, ControlTarget::Sub);
+    tap_control(&mut editor, id);
+    editor.type_label("x");
+    assert_eq!(
+        editor.chrome().inspector.unwrap().label,
+        "Sub",
+        "not editing: no text"
+    );
+    editor.event(EditorEvent::Label);
+    assert!(editor.is_editing_label());
+    for _ in 0..5 {
+        editor.label_backspace();
+    }
+    editor.type_label("ABCDEFGHI\n");
+    assert_eq!(editor.chrome().inspector.unwrap().label, "ABCDEF");
+    for _ in 0..8 {
+        editor.label_backspace();
+    }
+    editor.end_label_edit();
+    assert_eq!(
+        editor.chrome().inspector.unwrap().label,
+        "Sub",
+        "back to the target's name"
+    );
+    assert!(!editor.is_editing_label());
+}
+
+#[test]
+fn deleting_removes_the_selected_control() {
+    let mut editor = editor();
+    let id = button_id(&editor, ControlTarget::Dash);
+    tap_control(&mut editor, id);
+    editor.event(EditorEvent::Delete);
+    assert_eq!(editor.pad().items().len(), 4);
+    assert!(editor.chrome().selection.is_none());
+    assert_eq!(
+        editor.layout().portrait.len(),
+        5,
+        "the other orientation is untouched"
+    );
+}
+
+#[test]
+fn a_builtin_preset_replaces_the_layout_and_auto_gives_the_games_own_back() {
+    let mut editor = editor();
+    editor.event(EditorEvent::Presets);
+    let items = editor.chrome().popup.unwrap().items;
+    assert_eq!(
+        items[..4],
+        ["Auto", "Classic RPG", "Action / Horror", "Touch First"]
+    );
+    assert_eq!(items.last().map(String::as_str), Some("Save as Preset"));
+    editor.event(EditorEvent::Pick(3));
+    assert_eq!(
+        editor.pad().items().len(),
+        2,
+        "Touch First: Confirm and Cancel"
+    );
+    assert!(editor.pad().dpad().is_none());
+    assert!(editor.result().is_some());
+    editor.event(EditorEvent::Presets);
+    editor.event(EditorEvent::Pick(0));
+    assert_eq!(editor.pad().items().len(), 5);
+    assert_eq!(editor.result(), None, "Auto clears the override");
+}
+
+#[test]
+fn a_user_preset_is_saved_listed_and_applied() {
+    let temp = TempDir::new();
+    let mut editor = TouchEditor::new(EditorSetup {
+        preset_dir: Some(temp.0.clone()),
+        ..setup(None)
+    });
+    let id = button_id(&editor, ControlTarget::Dash);
+    tap_control(&mut editor, id);
+    editor.event(EditorEvent::Delete);
+    editor.event(EditorEvent::Presets);
+    let last = editor.chrome().popup.unwrap().items.len() - 1;
+    editor.event(EditorEvent::Pick(last));
+    assert_eq!(editor.chrome().status, "Saved preset Custom 1");
+    // A second save does not replace the first.
+    editor.event(EditorEvent::Presets);
+    let last = editor.chrome().popup.unwrap().items.len() - 1;
+    editor.event(EditorEvent::Pick(last));
+    assert_eq!(editor.chrome().status, "Saved preset Custom 2");
+    // A later session finds them and applies one.
+    let mut later = TouchEditor::new(EditorSetup {
+        preset_dir: Some(temp.0.clone()),
+        ..setup(None)
+    });
+    later.event(EditorEvent::Presets);
+    let items = later.chrome().popup.unwrap().items;
+    assert_eq!(items[4], "Custom 1");
+    assert_eq!(items[5], "Custom 2");
+    later.event(EditorEvent::Pick(4));
+    assert_eq!(
+        later.pad().items().len(),
+        4,
+        "the saved layout, without Dash"
+    );
+    assert!(later.result().is_some());
+}
+
+#[test]
+fn a_preset_without_a_folder_says_so() {
+    let mut editor = editor();
+    editor.event(EditorEvent::Presets);
+    let last = editor.chrome().popup.unwrap().items.len() - 1;
+    editor.event(EditorEvent::Pick(last));
+    assert_eq!(editor.chrome().status, "Presets cannot be saved here");
+}
+
+#[test]
+fn reset_puts_back_the_list_being_edited_only() {
+    let mut editor = editor();
+    let id = button_id(&editor, ControlTarget::Dash);
+    tap_control(&mut editor, id);
+    editor.event(EditorEvent::Delete);
+    editor.set_screen(PORTRAIT);
+    let id = button_id(&editor, ControlTarget::Dash);
+    tap_control(&mut editor, id);
+    editor.event(EditorEvent::Delete);
+    editor.event(EditorEvent::Reset);
+    assert_eq!(
+        editor.pad().items().len(),
+        5,
+        "portrait is the default again"
+    );
+    editor.set_screen(LANDSCAPE);
+    assert_eq!(editor.pad().items().len(), 4, "landscape keeps its edit");
+    assert!(editor.result().is_some());
+    editor.event(EditorEvent::Reset);
+    assert_eq!(
+        editor.result(),
+        None,
+        "both are the default: nothing to keep"
+    );
+}
+
+#[test]
+fn rotating_keeps_the_edits_of_both_orientations() {
+    let mut editor = editor();
+    let confirm = button_id(&editor, ControlTarget::Confirm);
+    let landscape_from = centre(&editor, confirm);
+    drag(&mut editor, landscape_from, (500.0, 300.0));
+    let landscape_at = centre(&editor, confirm);
+    editor.set_screen(PORTRAIT);
+    assert!(editor.chrome().status.starts_with("Portrait"));
+    let confirm = button_id(&editor, ControlTarget::Confirm);
+    let portrait_from = centre(&editor, confirm);
+    drag(&mut editor, portrait_from, (300.0, 500.0));
+    let portrait_at = centre(&editor, confirm);
+    editor.set_screen(LANDSCAPE);
+    assert!(editor.chrome().status.starts_with("Landscape"));
+    assert_eq!(centre(&editor, confirm), landscape_at);
+    editor.set_screen(PORTRAIT);
+    assert_eq!(centre(&editor, confirm), portrait_at);
+    let kept = editor.result().expect("a layout");
+    assert_eq!(kept.landscape.len(), 5);
+    assert_eq!(kept.portrait.len(), 5);
+}
+
+#[test]
+fn rotating_lets_go_of_a_selection_the_other_list_does_not_have() {
+    let mut editor = editor();
+    add(&mut editor, "P9");
+    let id = button_id(&editor, ControlTarget::Pad(9));
+    assert!(editor.chrome().selection.is_some());
+    editor.set_screen(PORTRAIT);
+    assert!(editor.pad().item(id).is_none());
+    assert!(editor.chrome().selection.is_none());
+}
+
+#[test]
+fn a_stored_layout_is_what_the_editor_opens_on() {
+    let stored = wolf_host::custom_controls::BuiltInPreset::TouchFirst
+        .touch_layout(false)
+        .unwrap();
+    let editor = TouchEditor::new(setup(Some(stored.clone())));
+    assert_eq!(editor.layout(), &stored);
+    assert_eq!(editor.result(), Some(stored.sanitized()));
+}
+
+#[test]
+fn back_closes_the_picker_then_the_label_then_the_editor() {
+    let mut editor = editor();
+    let id = button_id(&editor, ControlTarget::Sub);
+    tap_control(&mut editor, id);
+    editor.event(EditorEvent::Bind);
+    assert_eq!(editor.back(), Outcome::Stay);
+    assert!(!editor.has_popup());
+    editor.event(EditorEvent::Label);
+    assert_eq!(editor.back(), Outcome::Stay);
+    assert!(!editor.is_editing_label());
+    assert_eq!(editor.back(), Outcome::Cancel);
+}
+
+#[test]
+fn save_and_cancel_end_the_session() {
+    let mut editor = editor();
+    assert_eq!(editor.event(EditorEvent::Save), Outcome::Save);
+    assert_eq!(editor.event(EditorEvent::Cancel), Outcome::Cancel);
+    assert_eq!(editor.event(EditorEvent::Snap), Outcome::Stay);
+}
+
+#[test]
+fn the_snap_toggle_shows_in_the_chrome() {
+    let mut editor = editor();
+    assert!(editor.chrome().snap && editor.chrome().grid_px.is_some());
+    editor.event(EditorEvent::Snap);
+    assert!(!editor.chrome().snap && editor.chrome().grid_px.is_none());
+}

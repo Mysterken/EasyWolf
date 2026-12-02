@@ -260,6 +260,9 @@ impl MobileApp {
     /// settings are kept: the game runs with them over the system's, and its gear edits them.
     pub(super) fn begin(&mut self, session: Session, scope: Option<GameScope>) {
         self.release_touches();
+        self.editor = None;
+        self.spent_fingers.clear();
+        self.tracker.clear_latches();
         match &scope {
             Some(scope) => self.session.set_context(
                 SettingsContext::Game {
@@ -313,6 +316,8 @@ impl MobileApp {
         self.modal_fingers.clear();
         self.panel_fingers.clear();
         self.quick_fingers.clear();
+        self.editor = None;
+        self.spent_fingers.clear();
         self.release_touches();
         self.controls_scan = None;
 
@@ -385,6 +390,7 @@ impl MobileApp {
         self.reapply_system_ui();
         self.screen = (size.width, size.height);
         self.tracker.resize(size.width, size.height);
+        self.editor_resized();
         if let Mode::Launcher(scene) = &mut self.mode {
             scene.resize(size.width, size.height);
         }
@@ -410,6 +416,7 @@ impl MobileApp {
             self.modal_fingers.clear();
             self.panel_fingers.clear();
             self.quick_fingers.clear();
+            self.spent_fingers.clear();
             self.release_touches();
         }
         self.host.set_window_active(focused);
@@ -440,6 +447,7 @@ impl MobileApp {
         self.modal_fingers.clear();
         self.panel_fingers.clear();
         self.quick_fingers.clear();
+        self.spent_fingers.clear();
         self.release_touches();
         self.host.set_window_active(false);
         self.host.input = wolf_core::InputSnapshot::default();
@@ -454,6 +462,7 @@ impl MobileApp {
         self.screen = (presenter.size.width, presenter.size.height);
         self.tracker
             .resize(presenter.size.width, presenter.size.height);
+        self.editor_resized();
         if let Mode::Launcher(scene) = &mut self.mode {
             scene.resize(presenter.size.width, presenter.size.height);
         }

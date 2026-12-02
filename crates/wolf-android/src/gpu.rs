@@ -46,9 +46,7 @@ use wolf_host::{
 use wolf_render::FrameBuffer;
 use wolf_render::gpu::GpuRenderer;
 
-use crate::gpu_layout::{
-    FrameUniforms, HudState, PixelRect, hud_regions, pack_frame, pick_surface_format,
-};
+use crate::gpu_layout::{FrameUniforms, HudState, PixelRect, pack_frame, pick_surface_format};
 use crate::input::TouchTracker;
 use crate::launcher_scene::LauncherScene;
 
@@ -630,8 +628,9 @@ struct HudOverlay {
     layout: wgpu::BindGroupLayout,
     /// The screen the patches are placed on.
     screen: (u32, u32),
-    /// The D-pad's patch and the buttons', as [`hud_regions`] places them.
-    patches: [Option<Patch>; 2],
+    /// The D-pad's patch and the buttons', as [`hud_regions`] places them; with the player's own
+    /// layout, one for each of its controls.
+    patches: Vec<Option<Patch>>,
     /// What the patches show now; `None` until drawn and while hidden.
     shown: Option<HudState>,
     visible: bool,
@@ -653,7 +652,7 @@ impl HudOverlay {
             pipeline,
             layout,
             screen: (0, 0),
-            patches: [None, None],
+            patches: Vec::new(),
             shown: None,
             visible: false,
         }
@@ -674,23 +673,31 @@ impl HudOverlay {
             return;
         };
         self.visible = true;
-        let regions = hud_regions(&state.layout, screen);
-        let same_places = screen == self.screen
-            && regions
-                .iter()
-                .zip(&self.patches)
-                .all(|(region, patch)| *region == patch.as_ref().map(|patch| patch.rect));
-        if !same_places {
+        let regions = state.regions(screen);
+        if screen != self.screen {
             self.screen = screen;
-            self.patches = regions.map(|region| region.map(|r| self.make_patch(device, queue, r)));
-            self.shown = None;
+            self.patches.clear();
         }
-        // Only the cluster whose controls changed is drawn again: a finger on the
+        self.patches.resize_with(regions.len(), || None);
+        // A patch is made anew where its place changed; it then has to be drawn.
+        let mut placed = vec![false; regions.len()];
+        for (at, region) in regions.iter().enumerate() {
+            if self.patches[at].as_ref().map(|patch| patch.rect) != *region {
+                let patch = region.map(|rect| self.make_patch(device, queue, rect));
+                self.patches[at] = patch;
+                placed[at] = true;
+            }
+        }
+        // Only the patch whose controls changed is drawn again: a finger on the
         // D-pad leaves the buttons' mask as it is.
-        let redraw = patches_to_redraw(self.shown.as_ref(), &state);
-        for (patch, redraw) in self.patches.iter().zip(redraw) {
-            if let (Some(patch), true) = (patch, redraw) {
-                let mask = state.mask(patch.rect);
+        let redraw = state.patches_to_redraw(self.shown.as_ref(), regions.len());
+        for (at, patch) in self.patches.iter().enumerate() {
+            if let Some(patch) = patch.as_ref().filter(|_| redraw[at] || placed[at]) {
+                let mask = if state.custom.is_some() {
+                    state.custom_mask(at, patch.rect)
+                } else {
+                    state.mask(patch.rect)
+                };
                 write_texture(
                     queue,
                     &patch.texture,
@@ -730,26 +737,6 @@ impl HudOverlay {
             bind_group,
         }
     }
-}
-
-/// Which of the gamepad's two masks (the D-pad's, the buttons') must be drawn again and uploaded
-/// when it goes from `shown` (`None`: nothing is on the GPU yet) to `now`. A change of layout or
-/// of opacity redraws both, as the masks carry both; a finger moving on the D-pad redraws only its
-/// mask, one on a button only the buttons'.
-fn patches_to_redraw(shown: Option<&HudState>, now: &HudState) -> [bool; 2] {
-    let drawn =
-        |changed: fn(&HudState, &HudState) -> bool| shown.is_none_or(|before| changed(before, now));
-    [
-        drawn(|before, now| {
-            before.layout != now.layout
-                || before.alpha != now.alpha
-                || before.dpad != now.dpad
-                || before.knob != now.knob
-        }),
-        drawn(|before, now| {
-            before.layout != now.layout || before.alpha != now.alpha || before.held != now.held
-        }),
-    ]
 }
 
 /// The overlay layer on the GPU: the window-sized RGBA layer of [`OverlayLayer`] in a texture of
@@ -1449,6 +1436,11 @@ mod tests {
     }
 
     /// The gamepad state of a tracker with `options` and the D-pad / button `held`.
+    /// Which of the two standard patches `now` redraws, from `shown`.
+    fn redraw(shown: Option<&HudState>, now: &HudState) -> Vec<bool> {
+        now.patches_to_redraw(shown, 2)
+    }
+
     fn hud_state(
         options: crate::input::PadOptions,
         held: &[crate::input::TouchControl],
@@ -1471,13 +1463,13 @@ mod tests {
     #[test]
     fn everything_is_drawn_when_nothing_is_on_the_gpu_yet() {
         let state = hud_state(crate::input::PadOptions::default(), &[]);
-        assert_eq!(patches_to_redraw(None, &state), [true, true]);
+        assert_eq!(redraw(None, &state), [true, true]);
     }
 
     #[test]
     fn an_unchanged_gamepad_is_not_drawn_again() {
         let state = hud_state(crate::input::PadOptions::default(), &[]);
-        assert_eq!(patches_to_redraw(Some(&state), &state), [false, false]);
+        assert_eq!(redraw(Some(&state), &state), [false, false]);
     }
 
     #[test]
@@ -1493,8 +1485,8 @@ mod tests {
         );
         assert_ne!(before.alpha, fainter.alpha);
         assert_eq!(before.layout, fainter.layout, "the opacity alone");
-        assert_eq!(patches_to_redraw(Some(&before), &fainter), [true, true]);
-        assert_eq!(patches_to_redraw(Some(&fainter), &before), [true, true]);
+        assert_eq!(redraw(Some(&before), &fainter), [true, true]);
+        assert_eq!(redraw(Some(&fainter), &before), [true, true]);
     }
 
     #[test]
@@ -1508,7 +1500,7 @@ mod tests {
             },
             &[],
         );
-        assert_eq!(patches_to_redraw(Some(&before), &bigger), [true, true]);
+        assert_eq!(redraw(Some(&before), &bigger), [true, true]);
     }
 
     #[test]
@@ -1517,8 +1509,8 @@ mod tests {
         let idle = hud_state(PadOptions::default(), &[]);
         let dpad = hud_state(PadOptions::default(), &[TouchControl::Dpad]);
         let button = hud_state(PadOptions::default(), &[TouchControl::Confirm]);
-        assert_eq!(patches_to_redraw(Some(&idle), &dpad), [true, false]);
-        assert_eq!(patches_to_redraw(Some(&idle), &button), [false, true]);
+        assert_eq!(redraw(Some(&idle), &dpad), [true, false]);
+        assert_eq!(redraw(Some(&idle), &button), [false, true]);
     }
 
     #[test]
@@ -1531,7 +1523,7 @@ mod tests {
         };
         let before = hud_state(PadOptions::default(), &[]);
         let after = hud_state(joystick, &[]);
-        assert_eq!(patches_to_redraw(Some(&before), &after), [true, true]);
+        assert_eq!(redraw(Some(&before), &after), [true, true]);
 
         let mut tracker = TouchTracker::new(2344, 2156);
         tracker.set_options(joystick);
@@ -1543,7 +1535,7 @@ mod tests {
         let far = HudState::of(&tracker).unwrap();
         assert_eq!(near.dpad, far.dpad);
         assert_ne!(near.knob, far.knob);
-        assert_eq!(patches_to_redraw(Some(&near), &far), [true, false]);
+        assert_eq!(redraw(Some(&near), &far), [true, false]);
     }
 
     #[test]
@@ -1557,7 +1549,7 @@ mod tests {
             },
             &[],
         );
-        let [dpad, buttons] = hud_regions(&state.layout, (2344, 2156));
+        let [dpad, buttons] = crate::gpu_layout::hud_regions(&state.layout, (2344, 2156));
         assert_eq!(dpad, None);
         assert!(buttons.is_some());
     }

@@ -216,6 +216,8 @@ pub enum SlintEvent {
     GamepadClear(usize),
     /// "Reset" of the gamepad list.
     GamepadReset,
+    /// "Customize Touch Layout" of the Controls tab.
+    TouchEditor,
 }
 
 /// Where the games are kept, as the Storage card of the System tab says it. The card is there only
@@ -852,6 +854,7 @@ impl SlintOverlay {
         ui.on_change_games_folder_clicked(on(SlintEvent::ChangeGamesFolder));
         ui.on_use_default_games_folder_clicked(on(SlintEvent::UseDefaultGamesFolder));
         let gamepad = gamepad::GamepadList::wire(&ui, &events);
+        ui.on_touch_editor_clicked(on(SlintEvent::TouchEditor));
         let link_urls = Rc::new(RefCell::new(Vec::new()));
         let link_spots = Rc::new(RefCell::new(Vec::new()));
         {
@@ -1491,6 +1494,8 @@ pub enum ModalSpot {
     Gamepad(usize, usize),
     /// The gamepad list's "Reset" button.
     GamepadReset,
+    /// The Controls tab's "Customize Touch Layout" button.
+    TouchEditor,
     /// The backdrop beside the card: a press there closes the modal.
     Outside,
 }
@@ -1522,6 +1527,7 @@ impl SlintOverlay {
                 .unwrap_or_default(),
             ModalSpot::Gamepad(line, button) => self.gamepad.spot(line, button),
             ModalSpot::GamepadReset => self.ui.get_gamepad_reset_spot(),
+            ModalSpot::TouchEditor => self.ui.get_touch_editor_spot(),
             ModalSpot::Outside => self.ui.get_outside_spot(),
         };
         // A drawer that is still sliding in reports where its widgets will be.
