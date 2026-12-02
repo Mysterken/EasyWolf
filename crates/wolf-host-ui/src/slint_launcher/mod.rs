@@ -28,7 +28,9 @@ use wolf_render::{Color, Texture};
 
 use crate::slint_overlay::{PointerPhase, scale_for};
 use crate::slint_platform;
-use crate::slint_ui::{Env, GameItem, Label, LauncherWindow, OptionItem, Pal, PatchItem, Spot};
+use crate::slint_ui::{
+    Env, GameItem, Glide, Label, LauncherWindow, OptionItem, Pal, PatchItem, Spot,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use wolf_host::library::{DetailsForm, IconEdit};
 use wolf_host::pack_config::PackPreset;
@@ -623,6 +625,8 @@ pub struct SlintLauncher {
     cues: CueQueue,
     /// Which sheets and questions were up when the cues were last taken ([`Self::sheet_mask`]).
     sheets_seen: u32,
+    /// Whether the pills and the card press glide: from the first frame drawn on.
+    glide: Glide,
 }
 
 impl std::fmt::Debug for SlintLauncher {
@@ -680,6 +684,7 @@ impl SlintLauncher {
             fresh: false,
             cues: CueQueue::new(),
             sheets_seen: 0,
+            glide: Glide::Off,
         };
         launcher.connect();
         launcher

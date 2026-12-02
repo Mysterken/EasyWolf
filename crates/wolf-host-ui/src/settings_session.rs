@@ -1548,8 +1548,8 @@ impl SettingsSession {
 mod quick;
 
 #[cfg(test)]
-mod policy_tests;
-#[cfg(test)]
 mod cue_tests;
+#[cfg(test)]
+mod policy_tests;
 #[cfg(test)]
 mod tests;
