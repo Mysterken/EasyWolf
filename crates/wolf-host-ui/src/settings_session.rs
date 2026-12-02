@@ -32,6 +32,7 @@ use wolf_host::settings::{
     PlayerSettings, SoundFontChoice,
 };
 use wolf_host::speech::SpeechEngine;
+use wolf_host::ui_feedback::UiCue;
 use wolf_host::update_check::{REPOSITORY_URL, UpdateStatus};
 
 /// The system variables the settings share with the engine.
@@ -1027,6 +1028,26 @@ impl SettingsSession {
         self.slint.as_ref().is_some_and(SlintOverlay::is_animating)
     }
 
+    /// The sounds and touches the modal asked for since the last call, oldest first: the thud of
+    /// its opening or closing (a closed dialog's is kept on the modal put aside), the latch of a
+    /// switch, the tick of a tab, a choice or the selected row. Drain it after the frame is
+    /// composed, which is when the modal opens and closes; the front end plays the strongest
+    /// ([`UiCue::strongest`]) under the player's volume and `haptics` settings.
+    pub fn take_ui_cues(&mut self) -> Vec<UiCue> {
+        let mut cues = self
+            .slint_parked
+            .as_mut()
+            .map(SlintOverlay::take_ui_cues)
+            .unwrap_or_default();
+        cues.extend(
+            self.slint
+                .as_mut()
+                .map(SlintOverlay::take_ui_cues)
+                .unwrap_or_default(),
+        );
+        cues
+    }
+
     /// Closes the modal when its "Diagnostic Panel" row asked for the panel, leaving the opening
     /// to the next [`Self::sync_host`].
     fn hand_over_to_diagnostic(&mut self) {
@@ -1528,5 +1549,7 @@ mod quick;
 
 #[cfg(test)]
 mod policy_tests;
+#[cfg(test)]
+mod cue_tests;
 #[cfg(test)]
 mod tests;

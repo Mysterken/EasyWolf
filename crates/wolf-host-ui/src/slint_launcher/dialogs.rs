@@ -87,6 +87,7 @@ impl SlintLauncher {
         self.set_layout_mode(next);
         let at = self.focused;
         self.ui.invoke_reveal_card(at);
+        self.cues.push(UiCue::ToggleLatch);
     }
 
     /// The controller's shoulder buttons: the order of the games steps on (`forward`) or back.
@@ -95,6 +96,7 @@ impl SlintLauncher {
         let next = now.stepped(if forward { 1 } else { -1 });
         self.ui.set_sort_mode(next as i32);
         self.apply_search();
+        self.cues.push(UiCue::FocusTick);
         self.fresh = true;
     }
 
@@ -321,6 +323,50 @@ impl SlintLauncher {
             || ui.get_duplicate_open()
     }
 
+    /// Which sheets and questions are up, a bit each. A sheet that opens or closes (by a touch, a
+    /// key or the host) changes it, whoever did it.
+    fn sheet_mask(&self) -> u32 {
+        let ui = &self.ui;
+        let up = [
+            ui.get_action_open(),
+            ui.get_confirm_remove_open(),
+            ui.get_add_open(),
+            ui.get_options_open(),
+            ui.get_edit_open(),
+            ui.get_export_open(),
+            ui.get_drop_open(),
+            ui.get_saves_game() >= 0,
+            ui.get_patches_game() >= 0,
+            ui.get_confirm_saves_open(),
+            ui.get_shared_ask_open(),
+            ui.get_post_extract_archive_open(),
+            ui.get_duplicate_open(),
+            ui.get_add_patch_open(),
+            ui.get_import_saves_open(),
+            ui.get_confirm_remove_patch() >= 0,
+        ];
+        up.into_iter()
+            .enumerate()
+            .fold(0, |mask, (bit, on)| mask | (u32::from(on) << bit))
+    }
+
+    /// What the player's moves asked for since the last call, oldest first: a tick for the focus
+    /// that moved, a latch for a patch or a favorite switched or the layout turned, a thud for a
+    /// sheet that came up or went away, a chime for a game that was started. Several in one frame
+    /// are all listed; the front end plays the strongest ([`UiCue::strongest`]) under the player's
+    /// volume and `haptics` settings. A library at rest raises none.
+    ///
+    /// Call it after [`Self::take_events`] in the same frame, which is where the launches and the
+    /// switches are told.
+    pub fn take_ui_cues(&mut self) -> Vec<UiCue> {
+        let sheets = self.sheet_mask();
+        if sheets != self.sheets_seen {
+            self.sheets_seen = sheets;
+            self.cues.push(UiCue::SheetThud);
+        }
+        self.cues.take()
+    }
+
     /// The words of the question or sheet that is up, empty when none has any: what the player is
     /// asked, the removal's note, or where the games are kept on the add sheet.
     pub fn dialog_text(&self) -> String {
@@ -405,6 +451,7 @@ impl SlintLauncher {
     /// What the player pressed since the last call.
     pub fn take_events(&mut self) -> Vec<LauncherUiEvent> {
         let mut events = std::mem::take(&mut *self.events.borrow_mut());
+        self.cues.extend(events.iter().filter_map(cue_of));
         self.apply_search();
         // The details sheet coming up is one event, however long it stays.
         let editing = self.ui.get_edit_open();
@@ -457,4 +504,17 @@ impl SlintLauncher {
     }
 
     // ----- exporting -----
+}
+
+/// The cue of something the player pressed, for the presses that have one of their own: a game
+/// started is a chime, a patch or a favorite switched is a latch. A sheet opening is heard
+/// through [`SlintLauncher::sheet_mask`], a card focused through the focus.
+fn cue_of(event: &LauncherUiEvent) -> Option<UiCue> {
+    match event {
+        LauncherUiEvent::Launch(_) => Some(UiCue::LaunchChime),
+        LauncherUiEvent::TogglePatch(_) | LauncherUiEvent::ToggleFavorite(_) => {
+            Some(UiCue::ToggleLatch)
+        }
+        _ => None,
+    }
 }
