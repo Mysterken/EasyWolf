@@ -1,86 +1,74 @@
-# Introduction to EasyWolf
+# EasyWolf Documentation
 
-Welcome to the **EasyWolf Documentation Portal**.
+EasyWolf plays **WOLF RPG Editor** games natively on Windows, Linux, Steam Deck, macOS, Android, and web browsers without Wine or emulation.
 
-EasyWolf is an independent, clean-room, memory-safe Rust runtime for **WOLF RPG Editor** games (`Game.exe`).
-
-## Core Goals
-
-<div class="feature-grid">
-  <div class="feature-card">
-    <div class="feature-card-icon">🌐</div>
-    <div class="feature-card-title">Native Cross-Platform Execution</div>
-    <div class="feature-card-desc">Play classic WOLF RPG titles natively across Windows, Linux, Steam Deck, macOS, Android, and modern Web browsers (via WebAssembly) without Wine, emulators, or platform hacks.</div>
-  </div>
-  <div class="feature-card">
-    <div class="feature-card-icon">🛡️</div>
-    <div class="feature-card-title">Strict Clean-Room Architecture</div>
-    <div class="feature-card-desc">Engineered in memory-safe Rust based purely on independent behavioral specifications and binary reverse engineering, containing zero proprietary or decompiled runtime code.</div>
-  </div>
-  <div class="feature-card">
-    <div class="feature-card-icon">⚡</div>
-    <div class="feature-card-title">High Performance & Efficiency</div>
-    <div class="feature-card-desc">Near-instant cold startup, a bounded memory footprint eliminating legacy memory leaks, low input and audio latency, and battery-friendly execution on handheld and mobile devices.</div>
-  </div>
-  <div class="feature-card">
-    <div class="feature-card-icon">🕹️</div>
-    <div class="feature-card-title">Zero-Configuration "Pick Up & Play"</div>
-    <div class="feature-card-desc">Drop in an uncompressed game folder or ZIP archive and play immediately. Automated Japanese font fallback, bundled General MIDI soundbank, and native controller mappings work out of the box.</div>
-  </div>
-</div>
+> [!NOTE]
+> EasyWolf is an independent clean-room behavioral implementation written in Rust. It ships no game files and is not affiliated with or endorsed by SmokingWOLF or SilverSecond.
 
 ## Choose Your Path
 
-Whether you are here to play your favorite game, package a project for distribution, or contribute to engine development, choose your path below:
+| Goal | Start Here |
+| :--- | :--- |
+| **Play a game** (Browser, PC, Steam Deck, or Android) | [Quickstart: Play Your First Game](tutorials/quickstart.md) |
+| **Package a game** into Windows, macOS, Linux, Android, or Web builds | [Package Your Game (No Tools Needed)](tutorials/package_your_game.md) |
+| **Apply translation patches, custom fonts, or SoundFonts** | [Game Patches, Mod Overlays & SoundFonts](guides/game_patches.md) |
+| **Fix text, audio, or archive loading issues** | [Troubleshooting & Common Pitfalls](guides/troubleshooting.md) |
+| **Build from source or contribute to the engine** | [Building EasyWolf from Source](tutorials/building_from_source.md) |
 
-<div class="adventure-picker">
-  <a href="tutorials/quickstart.html" class="adventure-card" style="text-decoration: none;">
-    <div class="adventure-icon">🎮</div>
-    <div class="adventure-title">I Want to Play Games</div>
-    <div class="adventure-desc">Play in your browser or run natively on PC / Steam Deck in 5 minutes.</div>
-  </a>
-  <a href="guides/packaging_and_compression.html" class="adventure-card" style="text-decoration: none;">
-    <div class="adventure-icon">🛠️</div>
-    <div class="adventure-title">I'm a Creator or Modder</div>
-    <div class="adventure-desc">Package games for distribution, apply translations, and configure custom assets.</div>
-  </a>
-  <a href="tutorials/building_from_source.html" class="adventure-card" style="text-decoration: none;">
-    <div class="adventure-icon">🦀</div>
-    <div class="adventure-title">I'm an Engine Contributor</div>
-    <div class="adventure-desc">Compile Rust crates, implement VM opcodes, and run golden test suites.</div>
-  </a>
-</div>
+## What EasyWolf Provides
 
-> [!NOTE]
-> EasyWolf is an independent clean-room project developed through behavioral analysis and open documentation. It is not affiliated with or endorsed by SmokingWOLF or SilverSecond.
+- **Cross-platform native playback:** Play WOLF RPG games directly on Windows, Linux, Steam Deck, macOS, Android, and modern browsers (via WebAssembly), with hardware GPU acceleration or CPU software fallback.
 
-## Explore the Documentation
+- **Memory-safe Rust engine:** Built from scratch from independent behavioral specifications, containing zero proprietary code.
+
+- **Direct archive loading and compatible saves:** Open games from folders or `.zip`, `.7z`, and `.rar` archives with built-in Japanese font fallback, a bundled MIDI instrument bank (SoundFont), and full `.sav` compatibility with Windows `Game.exe`.
+
+- **Customizable controls:** Plug-and-play controller support, per-game gamepad remapping, and a live in-game touch layout editor on Android.
+
+## Documentation Map
 
 ### Tutorials
-- [**Quickstart: Play Your First Game**](tutorials/quickstart.md): Zero to playing a title in web or desktop in under 5 minutes.
-- [**Building EasyWolf from Source**](tutorials/building_from_source.md): Complete local development setup, cargo checks, and test runner verification.
+
+- [**Quickstart: Play Your First Game**](tutorials/quickstart.md): Launch a game in your browser, on desktop, or on Android in a few minutes.
+
+- [**Package Your Game (No Tools Needed)**](tutorials/package_your_game.md): Build standalone releases for five platforms using only the EasyWolf desktop app.
+
+- [**Building EasyWolf from Source**](tutorials/building_from_source.md): Set up Rust, platform dependencies, and workspace quality gates.
 
 ### How-To Guides
-- [**Game Packaging & Asset Compression**](guides/packaging_and_compression.md): Standalone binaries, Android APKs, and Web PWA bundles.
-- [**Game Patches, Mod Overlays & SoundFonts**](guides/game_patches.md): Non-destructive overlay modding, translation patches, and custom MIDI SoundFont integration.
-- [**Contributor & Debugging Workflows**](contributing_workflow.md): Step-by-step instructions for adding opcodes and running regression audits.
-- [**Troubleshooting & Common Pitfalls**](guides/troubleshooting.md): Solutions for missing fonts, mojibake, audio quirks, and archive errors.
+
+- [**Game Packaging & Asset Compression**](guides/packaging_and_compression.md): Standalone desktop builds, commercial configuration (`easywolf.toml`), Android APKs, and Web PWA bundles.
+
+- [**Game Patches, Mod Overlays & SoundFonts**](guides/game_patches.md): Non-destructive translation overlays, font overrides, and custom `.sf2` SoundFonts.
+
+- [**Contributor & Debugging Workflows**](contributing_workflow.md): Adding VM opcodes, multi-version compatibility gates, fuzzing, and regression audits.
+
+- [**Troubleshooting & Common Pitfalls**](guides/troubleshooting.md): Fixes for missing glyphs, encoding errors, audio quirks, and archive loading issues.
 
 ### Technical Reference
+
 - [**Binary Format Specifications**](formats.md): Field-level layouts for `Game.dat`, `DataBase.dat`, `TileSetData.dat`, `MapTree.dat`, `Map*.mps`, and `Save*.sav`.
-- [**Kaitai Struct Binary Schemas**](schemas/README.md): Machine-verifiable, language-agnostic `.ksy` schemas.
-- [**CLI Packaging Tools Reference**](reference/cli_tools.md): Command-line options and exit codes for repository orchestration utilities.
-- [**Rustdoc API Reference**](api/wolf_core/index.html): Full API documentation across all workspace crates.
-- [**Code Coverage Report**](coverage/index.html): Interactive line-by-line test coverage dashboard (rebuilt every Monday).
+
+- [**Kaitai Struct Binary Schemas**](schemas/README.md): Machine-verifiable `.ksy` schemas for WOLF RPG binary formats.
+
+- [**CLI Packaging & Runtime Reference**](reference/cli_tools.md): Flags, environment variables, and exit codes for `wolf-desktop` and repository tools.
+
+- [**Diagnostics HUD & Telemetry**](reference/diagnostics_hud.md): Live performance metrics, picture inspector, and variable debugger tabs.
 
 ### Architecture & Deep Dives
-- [**Architecture & Subsystems**](architecture.md): Overview of crate boundaries, pipeline data flow, and platform abstraction layers.
-- [**Codebase Architecture & Internals**](codebase_internals.md): Subsystem mechanics, 60 UPS loop, opcode modules, saturating variable arithmetic, and movement physics.
-- [**Engine Execution Semantics**](engine_semantics.md): VM tick cycle, event command execution, half-tile walking physics, picture compositing, and audio loop tags.
-- [**Empirical Performance Benchmarks**](benchmarks.md): Systematic memory, startup, frame latency, and save parse metrics comparing EasyWolf to native `Game.exe`.
 
-## Interactive Tools & Online Services
+- [**Architecture & Subsystems**](architecture.md): Crate boundaries, pipeline data flow, and platform abstraction layers.
 
-- [**🎮 Live Web Player**](play/index.html): Full-featured drag-and-drop WebAssembly player with offline PWA caching.
-- [**🦀 API Reference Hub**](api/index.html): Searchable crate reference and type documentation.
-- [**📊 Code Coverage Report**](coverage/index.html): Line-by-line test coverage report generated with `cargo-llvm-cov`.
+- [**Codebase Architecture & Internals**](codebase_internals.md): Crate-by-crate walkthrough of `wolf-parsers`, `wolf-core`, `wolf-render`, `wolf-host`, and `wolf-web`.
+
+- [**Engine Execution Semantics**](engine_semantics.md): Fixed 60 UPS simulation loop, event subroutines, 32-bit math, collision physics, picture compositing, and audio loops.
+
+- [**Empirical Performance Benchmarks**](benchmarks.md): Startup time, memory usage, frame latency, and save parsing throughput compared with native `Game.exe`.
+
+## Online Tools & Portals
+
+- [**Live Web Player**](play/index.html): Drag-and-drop WebAssembly player with offline PWA caching.
+
+- [**API Reference Hub**](api/index.html): Searchable Rustdoc documentation for all workspace crates.
+
+- [**Code Coverage Report**](coverage/index.html): Line-by-line test coverage dashboard built with `cargo-llvm-cov`.
