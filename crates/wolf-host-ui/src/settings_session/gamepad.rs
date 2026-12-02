@@ -9,11 +9,12 @@
 
 use wolf_core::QuickKey;
 use wolf_host::custom_controls::{
-    ButtonBehavior, ControlTarget, CustomControlsProfile, GamepadBinding, android_button_name,
+    ButtonBehavior, ControlTarget, CustomControlsProfile, GamepadBinding, KeyPicker,
+    TargetCategory, android_button_name,
 };
 
 use super::{SettingsContext, SettingsSession};
-use crate::slint_overlay::{GamepadRemapRow, SlintEvent};
+use crate::slint_overlay::{GamepadPickerView, GamepadRemapRow, SlintEvent};
 
 /// What the front end sets the remapping list up with.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -34,6 +35,10 @@ pub(super) struct GamepadRemap {
     capture: Option<usize>,
     /// The bindings changed since [`SettingsSession::take_gamepad_bindings`].
     changed: bool,
+    /// The keys the controls scan found: the first tab of the `+ Add Key` picker.
+    game_keys: Vec<ControlTarget>,
+    /// The `+ Add Key` picker, while it is up.
+    picker: Option<KeyPicker>,
 }
 
 impl GamepadRemap {
@@ -44,10 +49,14 @@ impl GamepadRemap {
         profile.gamepad = setup.bindings;
         let profile = profile.sanitized();
         let mut targets: Vec<ControlTarget> = Vec::new();
-        let listed = setup
+        let game_keys: Vec<ControlTarget> = setup
             .game_keys
             .into_iter()
             .filter_map(ControlTarget::from_quick_key)
+            .collect();
+        let listed = game_keys
+            .iter()
+            .copied()
             .chain(ControlTarget::CORE)
             .chain(profile.gamepad.iter().map(|binding| binding.target));
         for target in listed {
@@ -60,6 +69,8 @@ impl GamepadRemap {
             profile,
             capture: None,
             changed: false,
+            game_keys,
+            picker: None,
         }
     }
 
@@ -124,11 +135,117 @@ impl GamepadRemap {
                 let had = !self.profile.gamepad.is_empty();
                 self.profile.gamepad.clear();
                 self.capture = None;
+                self.picker = None;
                 self.changed |= had;
                 true
             }
+            SlintEvent::GamepadAddKey => {
+                self.toggle_picker();
+                true
+            }
+            SlintEvent::GamepadPickerPick(at) => self.pick_chip(at),
+            SlintEvent::GamepadPickerTab(at) => self
+                .picker
+                .as_mut()
+                .map(|picker| picker.select_tab(at))
+                .is_some(),
             _ => false,
         }
+    }
+}
+
+/// The `+ Add Key` picker.
+impl GamepadRemap {
+    /// "+ Add Key": opens the picker (the wait for a controller button is given up), or closes it.
+    fn toggle_picker(&mut self) {
+        self.capture = None;
+        self.picker = match self.picker {
+            Some(_) => None,
+            None => Some(KeyPicker::default()),
+        };
+    }
+
+    /// What the picker shows; `None` while it is closed.
+    pub(super) fn picker_view(&self) -> Option<GamepadPickerView> {
+        let picker = self.picker.as_ref()?;
+        let games = self.game_keys.as_slice();
+        let tabs: Vec<TargetCategory> = picker.tabs(games);
+        Some(GamepadPickerView {
+            tabs: tabs
+                .iter()
+                .map(|category| category.short_label().to_owned())
+                .collect(),
+            tab: picker.open_tab(games),
+            query: picker.query().to_owned(),
+            items: picker
+                .chips(games)
+                .iter()
+                .map(ControlTarget::short_label)
+                .collect(),
+        })
+    }
+
+    /// Lists `target` (a target already on the list keeps its line), closes the picker and makes
+    /// its line wait for the next controller button.
+    fn add_and_capture(&mut self, target: ControlTarget) {
+        let at = self
+            .targets
+            .iter()
+            .position(|&listed| listed == target)
+            .unwrap_or_else(|| {
+                self.targets.push(target);
+                self.targets.len().saturating_sub(1)
+            });
+        self.picker = None;
+        self.capture = Some(at);
+    }
+
+    /// Chip `at` of the picker.
+    fn pick_chip(&mut self, at: usize) -> bool {
+        let chip = self
+            .picker
+            .as_ref()
+            .and_then(|picker| picker.chips(&self.game_keys).get(at).copied());
+        chip.map(|target| self.add_and_capture(target)).is_some()
+    }
+
+    /// Text for the picker's query (the soft keyboard's). True when the picker is up.
+    pub(super) fn picker_type(&mut self, text: &str) -> bool {
+        self.picker
+            .as_mut()
+            .map(|picker| picker.type_text(text))
+            .is_some()
+    }
+
+    /// Backspace in the query. True when it took a character away.
+    pub(super) fn picker_backspace(&mut self) -> bool {
+        self.picker.as_mut().is_some_and(KeyPicker::backspace)
+    }
+
+    /// Enter on the query: picks the first chip. False, the picker staying up, when none matches.
+    pub(super) fn picker_submit(&mut self) -> bool {
+        self.pick_chip(0)
+    }
+
+    /// A physical key (by `DirectInput` code) pressed with the picker up: that key is picked.
+    /// True when it was taken.
+    pub(super) fn picker_key(&mut self, dik: u8) -> bool {
+        let target = ControlTarget::Dik(dik);
+        let taken = self.picker.is_some() && target.is_valid();
+        if taken {
+            self.add_and_capture(target);
+        }
+        taken
+    }
+
+    /// Gives the picker up. True when it was up.
+    pub(super) fn picker_close(&mut self) -> bool {
+        self.picker.take().is_some()
+    }
+
+    /// Whether a query is typed in the picker.
+    pub(super) fn picker_has_query(&self) -> bool {
+        self.picker.as_ref().is_some_and(KeyPicker::has_query)
     }
 }
 
@@ -140,6 +257,16 @@ pub(super) fn shown_rows(
     remap
         .filter(|_| matches!(context, SettingsContext::Game { .. }))
         .map(GamepadRemap::rows)
+}
+
+/// The key picker the modal shows: the list's, on a game's settings.
+pub(super) fn shown_picker(
+    remap: Option<&GamepadRemap>,
+    context: &SettingsContext,
+) -> Option<GamepadPickerView> {
+    remap
+        .filter(|_| matches!(context, SettingsContext::Game { .. }))
+        .and_then(GamepadRemap::picker_view)
 }
 
 impl SettingsSession {
@@ -205,20 +332,86 @@ impl SettingsSession {
         waiting
     }
 
+    /// Whether the `+ Add Key` picker is up on the open modal. The front end then gives it the
+    /// keys: a physical key to [`Self::pick_gamepad_key`], typed text to
+    /// [`Self::type_in_gamepad_picker`], Back and Escape to [`Self::close_gamepad_picker`].
+    pub fn is_picking_gamepad_key(&self) -> bool {
+        self.is_open()
+            && self
+                .gamepad
+                .as_ref()
+                .is_some_and(|remap| remap.picker.is_some())
+    }
+
+    /// Whether the picker has a query typed in it (Enter then picks the first match, Backspace
+    /// edits the query).
+    pub fn gamepad_picker_has_query(&self) -> bool {
+        self.is_picking_gamepad_key()
+            && self
+                .gamepad
+                .as_ref()
+                .is_some_and(GamepadRemap::picker_has_query)
+    }
+
+    /// A physical key (its `DirectInput` code) was pressed with the picker up: it is the key
+    /// picked, its line is added and waits for a controller button. True when it was taken.
+    pub fn pick_gamepad_key(&mut self, dik: u8) -> bool {
+        self.edit_picker(|remap| remap.picker_key(dik))
+    }
+
+    /// Text typed with the picker up (the soft keyboard's) narrows its chips.
+    pub fn type_in_gamepad_picker(&mut self, text: &str) -> bool {
+        self.edit_picker(|remap| remap.picker_type(text))
+    }
+
+    /// Backspace in the picker's query. True when it took a character away.
+    pub fn gamepad_picker_backspace(&mut self) -> bool {
+        self.edit_picker(GamepadRemap::picker_backspace)
+    }
+
+    /// Enter in the picker: the first match is picked. False when the picker is not up or nothing
+    /// matches.
+    pub fn submit_gamepad_picker(&mut self) -> bool {
+        self.edit_picker(GamepadRemap::picker_submit)
+    }
+
+    /// Gives up the picker (Back or Escape). True when it was up.
+    pub fn close_gamepad_picker(&mut self) -> bool {
+        self.edit_picker(GamepadRemap::picker_close)
+    }
+
+    /// Runs `edit` on the list of the open modal and hands the modal what changed.
+    fn edit_picker(&mut self, edit: impl FnOnce(&mut GamepadRemap) -> bool) -> bool {
+        if !self.is_open() {
+            return false;
+        }
+        let done = self.gamepad.as_mut().is_some_and(edit);
+        if done {
+            self.push_gamepad();
+        }
+        done
+    }
+
     /// Hands the open modal the list: on a game's settings, when the front end set one up.
     pub(super) fn push_gamepad(&mut self) {
         let rows = shown_rows(self.gamepad.as_ref(), &self.context);
+        let picker = shown_picker(self.gamepad.as_ref(), &self.context);
         if let Some(slint) = &mut self.slint {
             slint.set_gamepad_remap(rows.as_deref());
+            slint.set_gamepad_picker(picker.as_ref());
         }
     }
 
-    /// The modal closed: a wait for a controller button ends with it.
+    /// The modal closed: a wait for a controller button and the key picker end with it.
     pub(super) fn end_gamepad_capture_if_closed(&mut self) {
         if !self.is_open()
             && let Some(remap) = &mut self.gamepad
         {
             remap.capture = None;
+            remap.picker = None;
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

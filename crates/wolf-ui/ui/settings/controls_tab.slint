@@ -4,11 +4,38 @@
 import { GamepadRow, Pal, Shown, SliderTrack, Spot } from "../palette.slint";
 import { ChoiceRow, Divider, FocusFrame, InfoBanner, MonoSwitch, Page, Row, Section, SliderTile, SpotButton, Stepper } from "../widgets.slint";
 
+// A cell of the key picker; `active` marks the open category tab.
+component PickChip inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked();
+    border-radius: 8px;
+    background: root.active ? Pal.primary : touch.pressed ? Pal.outline-hover : Pal.surface-hi;
+    border-width: 1px;
+    border-color: Pal.outline;
+    Text {
+        text: root.text;
+        color: root.active ? Pal.on-primary : Pal.text;
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        width: parent.width - 8px;
+        x: 4px;
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 export component ControlsTab inherits Page {
     in-out property <int> dpad-style;
-    // The row a pad or a keyboard has selected, as the overlay numbers its rows of this page
-    // (Control Type 0, Layout 1, Left-Handed 2, Pad Opacity 3, Pad Size 4, Haptics 5, Confirm Key 6,
-    // Cancel Key 7, Sub Key 8, Confirm Button 9), top to bottom; -1 for none.
+    // The row a pad or a keyboard has selected, as the overlay numbers its rows of this page, top to
+    // bottom (Layout 0, Control Type 1, Left-Handed 2, Pad Opacity 3, Pad Size 4, Haptics 5, Confirm
+    // Button 6, Confirm Key 7, Cancel Key 8, Sub Key 9); -1 for none.
     in property <int> focused-row: -1;
     // Which face button confirms: 0 the right one (B), 1 the bottom one (A).
     in-out property <int> gamepad-layout;
@@ -35,9 +62,21 @@ export component ControlsTab inherits Page {
     // Says where button `b` (0 Bind, 1 Hold/Toggle, 2 Clear) of line `i` is.
     callback gamepad-placed(int, int, Spot);
     in-out property <Spot> gamepad-reset-spot;
+    // "+ Add Key" opens a picker under the list: category tabs, a "Type or press key..." box (the
+    // host feeds it the typed text and the keys) and the chips of the open tab or of the query.
+    in property <bool> gamepad-picker-open;
+    in property <string> gamepad-picker-query;
+    in property <[string]> gamepad-picker-tabs;
+    in property <int> gamepad-picker-tab;
+    in property <[string]> gamepad-picker-items;
+    callback gamepad-add-key-clicked();
+    callback gamepad-picker-picked(int);
+    callback gamepad-picker-tab-clicked(int);
+    in-out property <Spot> gamepad-add-key-spot;
 
     // "Customize Touch Layout" (the host offers it in a running game whose pack does not lock the pad
-    // off): it closes the settings and opens the live touch layout editor over the paused game.
+    // off): it closes the settings and opens the live touch layout editor over the paused game. It is
+    // the first line of the touch controls.
     in property <bool> show-touch-editor;
     callback touch-editor-clicked();
     in-out property <Spot> touch-editor-spot;
@@ -48,10 +87,26 @@ export component ControlsTab inherits Page {
     in-out property <SliderTrack> pad-scale-track;
     out property <Spot> opacity-left-spot: { x: root.pad-opacity-track.left + 4px, y: root.pad-opacity-track.y };
     out property <Spot> opacity-right-spot: { x: root.pad-opacity-track.right - 4px, y: root.pad-opacity-track.y };
+    property <bool> customize-shown: root.show-touch-editor && Shown.pad-layout;
 
-    if Shown.dpad-style || Shown.pad-layout || Shown.left-handed || Shown.pad-opacity || Shown.pad-scale || Shown.haptics: Section {
-        title: "VIRTUAL GAMEPAD";
-        if Shown.dpad-style: FocusFrame {
+    // TOUCH CONTROLS: the customize button first, then the rows in the order the overlay numbers them.
+    if root.customize-shown || Shown.dpad-style || Shown.pad-layout || Shown.left-handed || Shown.pad-opacity || Shown.pad-scale || Shown.haptics: Section {
+        title: "TOUCH CONTROLS";
+        if root.customize-shown: Row {
+            label: "Customize Touch Layout";
+            hint: "Drag, add and edit the on-screen buttons over the paused game";
+            SpotButton {
+                text: "Customize";
+                width: 96px;
+                height: 34px;
+                spot <=> root.touch-editor-spot;
+                clicked => {
+                    root.touch-editor-clicked();
+                }
+            }
+        }
+        if root.customize-shown && Shown.pad-layout: Divider { }
+        if Shown.pad-layout: FocusFrame {
             focused: root.focused-row == 0;
             revealed(y, h) => {
                 root.reveal(y, h);
@@ -59,14 +114,13 @@ export component ControlsTab inherits Page {
             ChoiceRow {
                 focused: root.focused-row == 0;
                 avail: root.row-width;
-                label: "Control Type";
-                option-width: 70px;
-                options: ["4-Way", "8-Way", "Joystick", "Dynamic Joystick"];
-                current-index <=> root.dpad-style;
+                label: "Layout";
+                options: ["Classic", "Off"];
+                current-index <=> root.pad-layout;
             }
         }
-        if Shown.pad-layout && Shown.dpad-style: Divider { }
-        if Shown.pad-layout: FocusFrame {
+        if Shown.dpad-style && (root.customize-shown || Shown.pad-layout): Divider { }
+        if Shown.dpad-style: FocusFrame {
             focused: root.focused-row == 1;
             revealed(y, h) => {
                 root.reveal(y, h);
@@ -74,12 +128,13 @@ export component ControlsTab inherits Page {
             ChoiceRow {
                 focused: root.focused-row == 1;
                 avail: root.row-width;
-                label: "Layout";
-                options: ["Classic", "Off"];
-                current-index <=> root.pad-layout;
+                label: "Control Type";
+                option-width: 70px;
+                options: ["4-Way", "8-Way", "Joystick", "Dynamic Joystick"];
+                current-index <=> root.dpad-style;
             }
         }
-        if Shown.left-handed && (Shown.dpad-style || Shown.pad-layout): Divider { }
+        if Shown.left-handed && (root.customize-shown || Shown.pad-layout || Shown.dpad-style): Divider { }
         if Shown.left-handed: FocusFrame {
             focused: root.focused-row == 2;
             revealed(y, h) => {
@@ -94,7 +149,7 @@ export component ControlsTab inherits Page {
                 }
             }
         }
-        if Shown.pad-opacity && (Shown.dpad-style || Shown.pad-layout || Shown.left-handed): Divider { }
+        if Shown.pad-opacity && (root.customize-shown || Shown.pad-layout || Shown.dpad-style || Shown.left-handed): Divider { }
         if Shown.pad-opacity: FocusFrame {
             focused: root.focused-row == 3;
             revealed(y, h) => {
@@ -112,7 +167,7 @@ export component ControlsTab inherits Page {
                 value <=> root.pad-opacity;
             }
         }
-        if Shown.pad-scale && (Shown.dpad-style || Shown.pad-layout || Shown.left-handed || Shown.pad-opacity): Divider { }
+        if Shown.pad-scale && (root.customize-shown || Shown.pad-layout || Shown.dpad-style || Shown.left-handed || Shown.pad-opacity): Divider { }
         if Shown.pad-scale: FocusFrame {
             focused: root.focused-row == 4;
             revealed(y, h) => {
@@ -130,7 +185,7 @@ export component ControlsTab inherits Page {
                 value <=> root.pad-scale;
             }
         }
-        if Shown.haptics && (Shown.dpad-style || Shown.pad-layout || Shown.left-handed || Shown.pad-opacity || Shown.pad-scale): Divider { }
+        if Shown.haptics && (root.customize-shown || Shown.pad-layout || Shown.dpad-style || Shown.left-handed || Shown.pad-opacity || Shown.pad-scale): Divider { }
         if Shown.haptics: FocusFrame {
             focused: root.focused-row == 5;
             revealed(y, h) => {
@@ -145,87 +200,16 @@ export component ControlsTab inherits Page {
             }
         }
     }
-    if root.show-touch-editor && Shown.pad-layout: Section {
-        title: "CUSTOM CONTROLS";
-        Row {
-            label: "Customize Touch Layout";
-            hint: "Drag, add and edit the on-screen buttons over the paused game";
-            SpotButton {
-                text: "Customize";
-                width: 96px;
-                height: 34px;
-                spot <=> root.touch-editor-spot;
-                clicked => {
-                    root.touch-editor-clicked();
-                }
-            }
-        }
-    }
-    if Shown.key-confirm || Shown.key-cancel || Shown.key-sub: Section {
-        title: "KEYBOARD MAPPING";
-        if Shown.key-confirm: FocusFrame {
+    // CONTROLLER: which face button confirms, then the remapping list.
+    if Shown.gamepad-confirm: Section {
+        title: "CONTROLLER";
+        if Shown.gamepad-confirm: FocusFrame {
             focused: root.focused-row == 6;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
-            Row {
-                label: Shown.key-confirm-label;
-                Stepper {
-                    focused: root.focused-row == 6;
-                    model: root.key-names;
-                    current-index <=> root.key-confirm-index;
-                    preferred-width: 150px;
-                    min-width: 130px;
-                    max-width: 170px;
-                }
-            }
-        }
-        if Shown.key-cancel && Shown.key-confirm: Divider { }
-        if Shown.key-cancel: FocusFrame {
-            focused: root.focused-row == 7;
-            revealed(y, h) => {
-                root.reveal(y, h);
-            }
-            Row {
-                label: Shown.key-cancel-label;
-                Stepper {
-                    focused: root.focused-row == 7;
-                    model: root.key-names;
-                    current-index <=> root.key-cancel-index;
-                    preferred-width: 150px;
-                    min-width: 130px;
-                    max-width: 170px;
-                }
-            }
-        }
-        if Shown.key-sub && (Shown.key-confirm || Shown.key-cancel): Divider { }
-        if Shown.key-sub: FocusFrame {
-            focused: root.focused-row == 8;
-            revealed(y, h) => {
-                root.reveal(y, h);
-            }
-            Row {
-                label: Shown.key-sub-label;
-                Stepper {
-                    focused: root.focused-row == 8;
-                    model: root.key-names;
-                    current-index <=> root.key-sub-index;
-                    preferred-width: 150px;
-                    min-width: 130px;
-                    max-width: 170px;
-                }
-            }
-        }
-    }
-    if Shown.gamepad-confirm: Section {
-        title: "BUTTON MAPPING";
-        if Shown.gamepad-confirm: FocusFrame {
-            focused: root.focused-row == 9;
-            revealed(y, h) => {
-                root.reveal(y, h);
-            }
             ChoiceRow {
-                focused: root.focused-row == 9;
+                focused: root.focused-row == 6;
                 avail: root.row-width;
                 label: "Confirm Button";
                 caption: "Choose which face button confirms selections and interacts";
@@ -300,8 +284,18 @@ export component ControlsTab inherits Page {
         }
         Divider { }
         Row {
-            label: "Reset Gamepad Bindings";
-            hint: "Every controller button goes back to its usual job";
+            label: "Add or Reset Bindings";
+            hint: "Add any key to the list, or send every controller button back to its usual job";
+            SpotButton {
+                text: root.gamepad-picker-open ? "Close" : "+ Add Key";
+                primary: root.gamepad-picker-open;
+                width: 96px;
+                height: 34px;
+                spot <=> root.gamepad-add-key-spot;
+                clicked => {
+                    root.gamepad-add-key-clicked();
+                }
+            }
             SpotButton {
                 text: "Reset";
                 width: 72px;
@@ -309,6 +303,115 @@ export component ControlsTab inherits Page {
                 spot <=> root.gamepad-reset-spot;
                 clicked => {
                     root.gamepad-reset-clicked();
+                }
+            }
+        }
+        if root.gamepad-picker-open: VerticalLayout {
+            padding-top: 4px;
+            padding-bottom: 10px;
+            spacing: 8px;
+            Rectangle {
+                height: 34px;
+                border-radius: 8px;
+                background: Pal.surface-well;
+                border-width: 1px;
+                border-color: root.gamepad-picker-query == "" ? Pal.outline : Pal.primary;
+                Text {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    text: root.gamepad-picker-query == "" ? "Type or press key…" : root.gamepad-picker-query + "|";
+                    color: root.gamepad-picker-query == "" ? Pal.muted : Pal.text;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            if root.gamepad-picker-tabs.length > 0: HorizontalLayout {
+                height: 30px;
+                spacing: 4px;
+                for tab[t] in root.gamepad-picker-tabs: PickChip {
+                    text: tab;
+                    active: t == root.gamepad-picker-tab;
+                    clicked => {
+                        root.gamepad-picker-tab-clicked(t);
+                    }
+                }
+            }
+            if root.gamepad-picker-items.length == 0: Text {
+                text: "No key matches";
+                color: Pal.muted;
+                font-size: 13px;
+                horizontal-alignment: center;
+            }
+            Rectangle {
+                property <float> cols: Math.max(1, Math.floor((self.width + 6px) / 76px));
+                height: Math.ceil(root.gamepad-picker-items.length / self.cols) * 38px;
+                for item[n] in root.gamepad-picker-items: PickChip {
+                    x: Math.mod(n, parent.cols) * 76px;
+                    y: Math.floor(n / parent.cols) * 38px;
+                    width: 70px;
+                    height: 32px;
+                    text: item;
+                    clicked => {
+                        root.gamepad-picker-picked(n);
+                    }
+                }
+            }
+        }
+    }
+    // KEYBOARD: the keys that confirm, cancel and open the Sub menu.
+    if Shown.key-confirm || Shown.key-cancel || Shown.key-sub: Section {
+        title: "KEYBOARD";
+        if Shown.key-confirm: FocusFrame {
+            focused: root.focused-row == 7;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: Shown.key-confirm-label;
+                Stepper {
+                    focused: root.focused-row == 7;
+                    model: root.key-names;
+                    current-index <=> root.key-confirm-index;
+                    preferred-width: 150px;
+                    min-width: 130px;
+                    max-width: 170px;
+                }
+            }
+        }
+        if Shown.key-cancel && Shown.key-confirm: Divider { }
+        if Shown.key-cancel: FocusFrame {
+            focused: root.focused-row == 8;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: Shown.key-cancel-label;
+                Stepper {
+                    focused: root.focused-row == 8;
+                    model: root.key-names;
+                    current-index <=> root.key-cancel-index;
+                    preferred-width: 150px;
+                    min-width: 130px;
+                    max-width: 170px;
+                }
+            }
+        }
+        if Shown.key-sub && (Shown.key-confirm || Shown.key-cancel): Divider { }
+        if Shown.key-sub: FocusFrame {
+            focused: root.focused-row == 9;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            Row {
+                label: Shown.key-sub-label;
+                Stepper {
+                    focused: root.focused-row == 9;
+                    model: root.key-names;
+                    current-index <=> root.key-sub-index;
+                    preferred-width: 150px;
+                    min-width: 130px;
+                    max-width: 170px;
                 }
             }
         }

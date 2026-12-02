@@ -63,17 +63,18 @@ component Stepper2 inherits Rectangle {
     }
 }
 
-// A cell of the picker.
+// A cell of the picker; `active` marks the open category tab.
 component Chip inherits Rectangle {
     in property <string> text;
+    in property <bool> active;
     callback clicked();
     border-radius: 8px;
-    background: touch.pressed ? Pal.outline-hover : Pal.surface-hi;
+    background: root.active ? Pal.primary : touch.pressed ? Pal.outline-hover : Pal.surface-hi;
     border-width: 1px;
     border-color: Pal.outline;
     Text {
         text: root.text;
-        color: Pal.text;
+        color: root.active ? Pal.on-primary : Pal.text;
         font-size: 13px;
         font-weight: 600;
         horizontal-alignment: center;
@@ -135,6 +136,15 @@ export component TouchEditor inherits Window {
     in property <int> popup-per-page: 12;
     in-out property <int> popup-page: 0;
     in property <int> popup-pages: 1;
+    // A picker of keys: the "Type or press key..." box with what was typed in it, and the category
+    // tabs (the open one is `popup-tab`). `popup-tabs-y` is where the tabs start and `popup-chips-y`
+    // where the chips do, in the sheet.
+    in property <bool> popup-searchable;
+    in property <string> popup-query;
+    in property <[string]> popup-tabs;
+    in property <int> popup-tab: 0;
+    in property <length> popup-tabs-y: 34px;
+    in property <length> popup-chips-y: 34px;
 
     // Where the chrome is, so the host knows which fingers are its own.
     out property <length> toolbar-height: Bars.toolbar + (root.status != "" ? 16px : 0px);
@@ -155,6 +165,7 @@ export component TouchEditor inherits Window {
     callback opacity-step(int);
     callback delete-clicked();
     callback popup-picked(int);
+    callback popup-tab-picked(int);
     callback popup-dismissed();
 
     // The snap grid.
@@ -372,11 +383,44 @@ export component TouchEditor inherits Window {
                 font-size: 14px;
                 font-weight: 700;
             }
+            if root.popup-searchable: Rectangle {
+                x: 12px;
+                y: 32px;
+                width: parent.width - 24px;
+                height: 28px;
+                border-radius: 8px;
+                background: Pal.surface-well;
+                border-width: 1px;
+                border-color: root.popup-query == "" ? Pal.outline : Pal.primary;
+                Text {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    text: root.popup-query == "" ? "Type or press key…" : root.popup-query + "|";
+                    color: root.popup-query == "" ? Pal.muted : Pal.text;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            if root.popup-tabs.length > 0: HorizontalLayout {
+                x: 12px;
+                y: root.popup-tabs-y;
+                width: parent.width - 24px;
+                height: 28px;
+                spacing: 4px;
+                for tab[index] in root.popup-tabs: Chip {
+                    text: tab;
+                    active: index == root.popup-tab;
+                    clicked => {
+                        root.popup-tab-picked(index);
+                    }
+                }
+            }
             for item[index] in root.popup-items: Chip {
                 property <int> slot: index - root.popup-page * root.popup-per-page;
                 visible: slot >= 0 && slot < root.popup-per-page;
                 x: 12px + Math.mod(slot, root.popup-cols) * (root.chip-width + 6px);
-                y: 34px + Math.floor(slot / root.popup-cols) * 40px;
+                y: root.popup-chips-y + Math.floor(slot / root.popup-cols) * 40px;
                 width: root.chip-width;
                 height: 34px;
                 text: item;

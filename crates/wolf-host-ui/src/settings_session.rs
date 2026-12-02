@@ -1004,7 +1004,10 @@ impl SettingsSession {
                 SlintEvent::GamepadBind(_)
                 | SlintEvent::GamepadMode(_)
                 | SlintEvent::GamepadClear(_)
-                | SlintEvent::GamepadReset => {
+                | SlintEvent::GamepadReset
+                | SlintEvent::GamepadAddKey
+                | SlintEvent::GamepadPickerPick(_)
+                | SlintEvent::GamepadPickerTab(_) => {
                     if self
                         .gamepad
                         .as_mut()
@@ -1012,6 +1015,8 @@ impl SettingsSession {
                     {
                         let rows = gamepad::shown_rows(self.gamepad.as_ref(), &self.context);
                         slint.set_gamepad_remap(rows.as_deref());
+                        let picker = gamepad::shown_picker(self.gamepad.as_ref(), &self.context);
+                        slint.set_gamepad_picker(picker.as_ref());
                     }
                 }
                 SlintEvent::TouchEditor => {

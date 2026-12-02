@@ -240,17 +240,18 @@ impl SettingsTab {
             // Every list below is in the order the Slint page draws its rows top to bottom, which
             // is also the number its `focused-row` gives them (`focus_order_tests` holds the
             // pages to it).
+            // Touch controls first, then the controller, then the keyboard.
             Self::Controls => &[
-                Setting::DpadStyle,
                 Setting::PadLayout,
+                Setting::DpadStyle,
                 Setting::LeftHanded,
                 Setting::PadOpacity,
                 Setting::PadScale,
                 Setting::Haptics,
+                Setting::GamepadConfirm,
                 Setting::KeyConfirm,
                 Setting::KeyCancel,
                 Setting::KeySub,
-                Setting::GamepadConfirm,
             ],
             Self::Touch => &[
                 Setting::TapAssist,

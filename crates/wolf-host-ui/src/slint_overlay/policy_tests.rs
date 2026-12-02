@@ -165,9 +165,10 @@ fn a_custom_allowlist_numbers_the_ring_as_the_page_does() {
     let shown = overlay.ui.global::<Shown>();
     assert!(shown.get_pad_layout() && shown.get_key_confirm());
     assert!(!shown.get_pad_opacity() && !shown.get_key_cancel() && !shown.get_dpad_style());
-    // Row 1 of the Controls page is Confirm, the seventh row of the full tab.
+    // Row 1 of the Controls page is Confirm Key, the eighth row of the full tab (the controller's
+    // Confirm Button comes before the keyboard's rows).
     overlay.show(&PlayerSettings::default(), SettingsTab::Controls, Some(1));
-    assert_eq!(overlay.ui.get_focused_row(), 6);
+    assert_eq!(overlay.ui.get_focused_row(), 7);
 }
 
 #[test]

@@ -1090,6 +1090,9 @@ impl MobileApp {
     /// Text the input method committed. Soft keyboards send their Enter / Done
     /// action as a newline in the commit: that submits instead of typing.
     pub(super) fn on_ime_commit(&mut self, text: String) {
+        if self.gamepad_picker_text(&text) {
+            return;
+        }
         if let Mode::Launcher(scene) = &mut self.mode {
             // The search field takes the text; a newline is the keyboard's Done.
             if scene.wants_text_input() {

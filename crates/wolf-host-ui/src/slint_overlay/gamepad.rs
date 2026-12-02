@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use slint::{Model, ModelRc, VecModel};
+use slint::{Model, ModelRc, SharedString, VecModel};
 
 use super::{SlintEvent, SlintOverlay};
 use crate::slint_ui::{GamepadRow, SettingsModal, Spot};
@@ -29,11 +29,28 @@ pub struct GamepadRemapRow {
     pub capturing: bool,
 }
 
+/// The `+ Add Key` picker under the list: the category tabs, the one that is open, what was typed
+/// in the "Type or press key..." box and the chips of the open tab (or of the query).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GamepadPickerView {
+    /// The category tabs; none while a query narrows the chips.
+    pub tabs: Vec<String>,
+    /// The open tab, from 0.
+    pub tab: usize,
+    /// The text typed so far.
+    pub query: String,
+    /// The chips, in order.
+    pub items: Vec<String>,
+}
+
 /// What the overlay keeps of the list.
 pub(super) struct GamepadList {
     model: Rc<VecModel<GamepadRow>>,
     rows: Option<Vec<GamepadRemapRow>>,
     spots: GamepadSpots,
+    picker: Option<GamepadPickerView>,
+    tabs: Rc<VecModel<SharedString>>,
+    items: Rc<VecModel<SharedString>>,
 }
 
 impl GamepadList {
@@ -54,6 +71,14 @@ impl GamepadList {
         ui.on_gamepad_clear_clicked(press(SlintEvent::GamepadClear));
         let reset = Rc::clone(events);
         ui.on_gamepad_reset_clicked(move || reset.borrow_mut().push(SlintEvent::GamepadReset));
+        let add = Rc::clone(events);
+        ui.on_gamepad_add_key_clicked(move || add.borrow_mut().push(SlintEvent::GamepadAddKey));
+        ui.on_gamepad_picker_picked(press(SlintEvent::GamepadPickerPick));
+        ui.on_gamepad_picker_tab_clicked(press(SlintEvent::GamepadPickerTab));
+        let tabs = Rc::new(VecModel::default());
+        ui.set_gamepad_picker_tabs(ModelRc::from(Rc::clone(&tabs)));
+        let items = Rc::new(VecModel::default());
+        ui.set_gamepad_picker_items(ModelRc::from(Rc::clone(&items)));
         let spots: GamepadSpots = Rc::new(RefCell::new(Vec::new()));
         let placed = Rc::clone(&spots);
         ui.on_gamepad_placed(move |line, button, spot| {
@@ -72,6 +97,9 @@ impl GamepadList {
             model,
             rows: None,
             spots,
+            picker: None,
+            tabs,
+            items,
         }
     }
 
@@ -111,6 +139,36 @@ impl SlintOverlay {
         }
         self.gamepad.model.set_vec(lines);
         self.ui.set_show_gamepad_remap(rows.is_some());
+        self.fresh = true;
+    }
+}
+
+impl SlintOverlay {
+    /// Opens the `+ Add Key` picker under the list with `view`, or closes it (`None`). The modal
+    /// is left alone when nothing it shows changed.
+    pub fn set_gamepad_picker(&mut self, view: Option<&GamepadPickerView>) {
+        if self.gamepad.picker.as_ref() == view {
+            return;
+        }
+        self.gamepad.picker = view.cloned();
+        let texts = |texts: &[String]| -> Vec<SharedString> {
+            texts.iter().map(|text| text.as_str().into()).collect()
+        };
+        match view {
+            Some(view) => {
+                self.gamepad.tabs.set_vec(texts(&view.tabs));
+                self.gamepad.items.set_vec(texts(&view.items));
+                self.ui
+                    .set_gamepad_picker_tab(i32::try_from(view.tab).unwrap_or(0));
+                self.ui.set_gamepad_picker_query(view.query.as_str().into());
+            }
+            None => {
+                self.gamepad.tabs.set_vec(Vec::new());
+                self.gamepad.items.set_vec(Vec::new());
+                self.ui.set_gamepad_picker_query(SharedString::new());
+            }
+        }
+        self.ui.set_gamepad_picker_open(view.is_some());
         self.fresh = true;
     }
 }

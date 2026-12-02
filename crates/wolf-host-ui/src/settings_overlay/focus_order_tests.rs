@@ -76,16 +76,16 @@ fn drawn(tab: SettingsTab) -> Vec<(Setting, &'static str)> {
     use Setting::*;
     match tab {
         SettingsTab::Controls => vec![
-            (DpadStyle, "Control Type"),
             (PadLayout, "Layout"),
+            (DpadStyle, "Control Type"),
             (LeftHanded, "Left-Handed"),
             (PadOpacity, "Pad Opacity"),
             (PadScale, "Pad Size"),
             (Haptics, "Haptics"),
+            (GamepadConfirm, "Confirm Button"),
             (KeyConfirm, "Shown.key-confirm-label"),
             (KeyCancel, "Shown.key-cancel-label"),
             (KeySub, "Shown.key-sub-label"),
-            (GamepadConfirm, "Confirm Button"),
         ],
         SettingsTab::Touch => vec![
             (TapAssist, "Tap Assist"),
@@ -185,4 +185,37 @@ fn the_ring_is_drawn_by_the_control_of_each_row_not_by_the_row() {
             );
         }
     }
+}
+
+#[test]
+fn the_controls_page_draws_touch_then_controller_then_keyboard() {
+    let source = include_str!("../../../wolf-ui/ui/settings/controls_tab.slint");
+    let at = |needle: &str| {
+        source
+            .find(needle)
+            .unwrap_or_else(|| panic!("the Controls page has {needle}"))
+    };
+    let order = [
+        "title: \"TOUCH CONTROLS\"",
+        "label: \"Customize Touch Layout\"",
+        "label: \"Layout\"",
+        "label: \"Control Type\"",
+        "label: \"Left-Handed\"",
+        "label: \"Pad Opacity\"",
+        "label: \"Pad Size\"",
+        "label: \"Haptics\"",
+        "title: \"CONTROLLER\"",
+        "label: \"Confirm Button\"",
+        "title: \"GAMEPAD REMAPPING\"",
+        "text: root.gamepad-picker-open ? \"Close\" : \"+ Add Key\"",
+        "text: \"Reset\"",
+        "title: \"KEYBOARD\"",
+        "label: Shown.key-confirm-label",
+        "label: Shown.key-cancel-label",
+        "label: Shown.key-sub-label",
+    ];
+    let places: Vec<usize> = order.iter().map(|needle| at(needle)).collect();
+    let mut sorted = places.clone();
+    sorted.sort_unstable();
+    assert_eq!(places, sorted, "the page draws {order:?} top to bottom");
 }

@@ -90,6 +90,7 @@ pub mod input;
 mod jni_picker;
 #[cfg(target_os = "android")]
 mod jni_speech;
+pub mod key_capture;
 pub mod launcher_scene;
 #[cfg(test)]
 mod library_tests;

@@ -645,10 +645,12 @@ impl ApplicationHandler for MobileApp {
                 presenter.window.set_ime_allowed(opened);
             }
             // The library's search field, and the label of a button in the touch editor, raise the
-            // soft keyboard while they have the focus.
+            // soft keyboard while they have the focus, and so does the Gamepad Remapping `+ Add Key`
+            // picker.
             let typing = (!self.session.is_open()
                 && matches!(&self.mode, Mode::Launcher(scene) if scene.wants_text_input()))
-                || self.editor_wants_text();
+                || self.editor_wants_text()
+                || self.session.is_picking_gamepad_key();
             if typing != self.launcher_ime {
                 self.launcher_ime = typing;
                 presenter

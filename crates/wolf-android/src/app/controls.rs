@@ -10,6 +10,8 @@ use wolf_host::custom_controls::{
 };
 use wolf_host_ui::GamepadRemapSetup;
 
+use crate::key_capture::key_dik;
+
 use super::*;
 
 /// The extension of a game's controls file: `<slug>.controls.toml` beside its `<slug>.ini`, as
@@ -103,10 +105,52 @@ impl MobileApp {
         }
     }
 
-    /// A key while a line of the Gamepad Remapping list waits for a controller button: the next
-    /// button binds, Back and Escape give up, and every other key is the list's, not the game's.
-    /// True when the key was taken.
+    /// A key while the `+ Add Key` picker is up: a physical key is the key picked (its line then
+    /// waits for a controller button), Enter picks the first match of a typed query, Backspace
+    /// edits the query, Back and Escape close the picker.
+    fn gamepad_picker_key(&mut self, logical: &Key) {
+        let typed = self.session.gamepad_picker_has_query();
+        match logical {
+            Key::Named(NamedKey::BrowserBack | NamedKey::Escape) => {
+                self.session.close_gamepad_picker();
+            }
+            Key::Named(NamedKey::Enter) if typed => {
+                self.session.submit_gamepad_picker();
+            }
+            Key::Named(NamedKey::Backspace) if typed => {
+                self.session.gamepad_picker_backspace();
+            }
+            other => {
+                if let Some(dik) = key_dik(other) {
+                    self.session.pick_gamepad_key(dik);
+                }
+            }
+        }
+    }
+
+    /// Text the input method committed while the `+ Add Key` picker is up: it narrows the chips (a
+    /// newline, the soft keyboard's Done, picks the first match). True when the picker took it.
+    pub(super) fn gamepad_picker_text(&mut self, text: &str) -> bool {
+        if !self.session.is_picking_gamepad_key() {
+            return false;
+        }
+        let typed = text.replace(['\n', '\r'], "");
+        self.session.type_in_gamepad_picker(&typed);
+        if typed.len() != text.len() {
+            self.session.submit_gamepad_picker();
+        }
+        self.settings_touched(true);
+        true
+    }
+
+    /// A key while a line of the Gamepad Remapping list waits for a controller button, or the
+    /// `+ Add Key` picker is up: the next button binds, Back and Escape give up, and every other
+    /// key is the list's, not the game's. True when the key was taken.
     pub(super) fn gamepad_capture_key(&mut self, logical: &Key) -> bool {
+        if self.session.is_picking_gamepad_key() {
+            self.gamepad_picker_key(logical);
+            return true;
+        }
         if !self.session.is_capturing_gamepad() {
             return false;
         }

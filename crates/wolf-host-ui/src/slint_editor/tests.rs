@@ -82,12 +82,69 @@ fn a_picker_takes_the_whole_window() {
             kind: PopupKind::Add,
             title: "Add".to_owned(),
             items: (1..=40).map(|n| format!("P{n}")).collect(),
+            tabs: Vec::new(),
+            tab: 0,
+            query: None,
         }),
         ..Default::default()
     };
     editor.set_chrome(&chrome);
     editor.compose(1600, 720, 1.0);
     assert!(editor.chrome_at(800.0, 400.0));
+}
+
+fn key_picker() -> EditorChrome {
+    EditorChrome {
+        popup: Some(EditorPopup {
+            kind: PopupKind::Add,
+            title: "Add a control".to_owned(),
+            items: ["OK", "Back", "Sub"].map(str::to_owned).to_vec(),
+            tabs: ["Core", "Common", "A–Z", "Pad"].map(str::to_owned).to_vec(),
+            tab: 0,
+            query: Some(String::new()),
+        }),
+        ..Default::default()
+    }
+}
+
+/// The window pixel of the point `(x, y)` of the picker sheet, in logical pixels from its corner.
+fn on_sheet(editor: &SlintTouchEditor, x: f32, y: f32) -> (i32, i32) {
+    let scale = editor.scale();
+    let (width, height) = editor.logical();
+    let sheet_w = (width - 24.0).clamp(120.0, SHEET_MAX_WIDTH);
+    let sheet_h = (height - 24.0).clamp(120.0, SHEET_MAX_HEIGHT);
+    #[allow(clippy::cast_possible_truncation)]
+    let at = |value: f32| (value * scale).round() as i32;
+    (
+        at((width - sheet_w) / 2.0 + x),
+        at((height - sheet_h) / 2.0 + y),
+    )
+}
+
+#[test]
+fn a_press_on_a_category_tab_comes_back_as_a_tab_event() {
+    let mut editor = editor();
+    editor.set_chrome(&key_picker());
+    editor.compose(1600, 720, 1.0);
+    // Four tabs share the sheet's width under the title and the box: the third is "A–Z".
+    let tab = (560.0 - 24.0 - 3.0 * 4.0) / 4.0;
+    let (x, y) = on_sheet(
+        &editor,
+        12.0 + 2.0 * (tab + 4.0) + tab / 2.0,
+        34.0 + 32.0 + 14.0,
+    );
+    editor.tap(x, y);
+    assert_eq!(editor.take_events(), vec![EditorEvent::Tab(2)]);
+}
+
+#[test]
+fn the_chips_of_a_picker_of_keys_start_under_its_tabs() {
+    let mut editor = editor();
+    editor.set_chrome(&key_picker());
+    editor.compose(1600, 720, 1.0);
+    let (x, y) = on_sheet(&editor, 12.0 + 76.0 / 2.0, 34.0 + 32.0 + 32.0 + 17.0);
+    editor.tap(x, y);
+    assert_eq!(editor.take_events(), vec![EditorEvent::Pick(0)]);
 }
 
 #[test]

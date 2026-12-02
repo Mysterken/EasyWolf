@@ -12,17 +12,22 @@
 //! - [`GamepadBinding`] ties an Android `KEYCODE_BUTTON_*` code to a target.
 //! - [`TouchControlSpec`] and [`OrientationLayout`] describe the on-screen controls of a portrait
 //!   and a landscape layout.
+//! - [`mod@catalog`] groups every target a picker offers into categories, with a live filter.
 //! - [`mod@format`] reads and writes the profile as a small TOML file, forgivingly: a value out of
 //!   range is clamped and an entry that means nothing is dropped, never guessed at.
 //! - [`presets`] holds the built-in layouts, the named presets the player saves, and the disk
 //!   helpers.
 //! - [`ButtonLatch`] is the hold-or-toggle state of one button.
 
+pub mod catalog;
+#[cfg(test)]
+mod catalog_tests;
 pub mod format;
 pub mod presets;
 #[cfg(test)]
 mod tests;
 
+pub use catalog::{CatalogGroup, KeyPicker, TargetCategory};
 pub use format::{ParsedProfile, from_toml, to_toml};
 pub use presets::{
     BuiltInPreset, UserPreset, default_orientation_layout, delete_user_preset, list_user_presets,
