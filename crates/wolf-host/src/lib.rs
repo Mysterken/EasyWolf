@@ -128,6 +128,7 @@ pub mod text_entry;
 mod texture_cache;
 pub mod timestep;
 mod touch_map;
+pub mod ui_feedback;
 pub mod update_check;
 pub mod video;
 pub mod vorbis_comments;

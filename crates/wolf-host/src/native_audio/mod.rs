@@ -7,6 +7,7 @@ mod library;
 mod midi;
 pub mod output;
 mod sources;
+mod ui_voice;
 
 pub use library::{NO_SOUNDFONT, SoundFiles, SoundLibrary};
 #[cfg(any(test, feature = "test-support"))]
@@ -19,3 +20,4 @@ pub use sources::{
     BGM_CACHE_LIMIT, BgmSource, DecodedSound, PcmSource, SOUND_CACHE_LIMIT, SoundBytes, TaggedLoop,
     channel_count, is_midi, pan_gains, sample_rate,
 };
+pub use ui_voice::UiVoice;

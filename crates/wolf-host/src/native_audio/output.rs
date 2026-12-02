@@ -61,7 +61,7 @@ impl Mixing {
     }
 
     /// Adds `source` to the mixer of this output.
-    fn add(&self, source: impl Source + Send + 'static) {
+    pub fn add(&self, source: impl Source + Send + 'static) {
         match self {
             Self::Default(mixer) | Self::Direct(mixer) => mixer.add(source),
             Self::Supervised { mixer, link } => {

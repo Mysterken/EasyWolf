@@ -7,6 +7,7 @@ use crate::slint_ui::{Shown, Spot};
 use pretty_assertions::assert_eq;
 use slint::Model;
 use wolf_host::pack_config::{PackConfig, PackPreset};
+use wolf_host::update_check::UpdateStatus;
 
 fn policy(manifest: &str, platform: TargetPlatform) -> SettingsPolicy {
     PackConfig::parse(manifest).resolve(platform)

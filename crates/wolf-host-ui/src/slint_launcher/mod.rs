@@ -34,6 +34,7 @@ pub use wolf_host::library::{DetailsForm, IconEdit};
 use wolf_host::pack_config::PackPreset;
 use wolf_host::settings::ThemeMode;
 use wolf_host::sideload::GameDescriptor;
+use wolf_host::ui_feedback::{CueQueue, UiCue};
 
 mod dialogs;
 mod distribution;
@@ -618,6 +619,10 @@ pub struct SlintLauncher {
     system_light: Option<bool>,
     /// A frame is out there that the front end has not taken yet.
     fresh: bool,
+    /// The sounds and touches the player's moves asked for ([`Self::take_ui_cues`]).
+    cues: CueQueue,
+    /// Which sheets and questions were up when the cues were last taken ([`Self::sheet_mask`]).
+    sheets_seen: u32,
 }
 
 impl std::fmt::Debug for SlintLauncher {
@@ -673,6 +678,8 @@ impl SlintLauncher {
             theme: ThemeMode::Dark,
             system_light: None,
             fresh: false,
+            cues: CueQueue::new(),
+            sheets_seen: 0,
         };
         launcher.connect();
         launcher
@@ -976,6 +983,7 @@ impl SlintLauncher {
             self.focused = at;
             self.ui.set_focused_index(at);
             self.ui.invoke_reveal_card(at);
+            self.cues.push(UiCue::FocusTick);
             self.fresh = true;
         }
     }
@@ -1011,5 +1019,7 @@ impl SlintLauncher {
     }
 }
 
+#[cfg(test)]
+mod cue_tests;
 #[cfg(test)]
 mod tests;
