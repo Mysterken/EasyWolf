@@ -234,13 +234,20 @@ fn a_touch_is_a_raw_click_under_mouse_direct() {
     let mut app = controls("mode = \"mouse_direct\"");
     // The top row of the screen is the game's (no pad control covers it).
     app.on_touch(1, TouchPhase::Started, 1200.0, 0.0);
-    tick(&mut app);
+    // A finger resting on the game takes the left button once past `TOUCH_HOLD_DELAY` (8 ticks
+    // at 60 Hz), as in Game.exe.
+    for _ in 0..8 {
+        tick(&mut app);
+    }
     let mouse = app.host().input.mouse;
     assert!(mouse.left && !mouse.right, "a plain left click");
     assert_eq!(mouse.y, 0, "at the pixel under the finger");
     assert!(!app.host().input.action, "no Confirm press made for it");
     app.on_touch(1, TouchPhase::Ended, 1200.0, 0.0);
-    tick(&mut app);
+    // The lift may owe the click up to `TAP_CLICK_FRAMES` frames before the button is let go.
+    for _ in 0..usize::from(wolf_host::TAP_CLICK_FRAMES) + 1 {
+        tick(&mut app);
+    }
     assert!(!app.host().input.mouse.left);
 }
 

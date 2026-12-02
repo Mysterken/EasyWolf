@@ -95,7 +95,7 @@ fn hex_colours_of_any_other_shape_are_refused() {
         "#é1d48",
         "red",
         "rgb(1,2,3)",
-        "0xe11d48",
+        "0xe1_1d48",
         "# e11d48",
     ] {
         assert_eq!(RgbColor::parse_hex(text), None, "{text:?}");
