@@ -2,7 +2,8 @@
 // The navigation of the settings: the pill of one tab and the bar of them.
 
 import { AudioTabIcon, SystemTabIcon, DisplayTabIcon, GamepadTabIcon, TouchTabIcon } from "../icons.slint";
-import { Pal } from "../palette.slint";
+import { Motion, Pal } from "../palette.slint";
+import { GlidePill } from "../widgets.slint";
 
 // A tab of the bar: its title, and its place (0 Controls, 1 Touch, 2 Display, 3 Audio,
 // 4 System), which is what the bar's `current` names and what picks the icon.
@@ -11,7 +12,7 @@ export struct TabEntry {
     id: int,
 }
 
-// One tab of the navigation: a pill with its icon and title, white when it is the active one.
+// One tab of the navigation: its icon and title, white on the bar's gliding pill when it is the active one.
 export component TabPill inherits Rectangle {
     in property <string> title;
     in property <bool> active;
@@ -19,8 +20,9 @@ export component TabPill inherits Rectangle {
     in property <int> index;
     callback clicked();
     border-radius: 8px;
-    // Instant, like a console's tabs: no animation and no hover tint (see SegmentedChoice).
-    background: root.active ? Pal.primary : (touch.pressed ? Pal.surface-hi : transparent);
+    // The active tab has no ground of its own: the bar's pill moves under it (see `GlidePill`). The
+    // label flips in the frame of the tap and takes no hover tint (see SegmentedChoice).
+    background: (!root.active && touch.pressed) ? Pal.surface-hi : transparent;
     HorizontalLayout {
         alignment: center;
         spacing: 6px;
@@ -61,23 +63,46 @@ export component TabPill inherits Rectangle {
     }
 }
 
-// The tabs, a recessed bar with a pill on the active tab. Each tab keeps a width of its own (`min-tab`);
-// when the bar is too narrow for all of them it scrolls sideways.
+// The tabs, a recessed bar with a pill that glides to the active tab. Each tab keeps a width of its own
+// (`min-tab`); when the bar is too narrow for all of them it scrolls sideways, and the pill, which
+// lives in the scrolled strip, goes with them.
 export component TabBar inherits Rectangle {
     in property <[TabEntry]> entries;
     in-out property <int> current;
     property <length> min-tab: 100px;
+    // Where the active tab stands in the strip, told by the tab itself (the tabs share the width by
+    // their content, so only the layout knows their slots).
+    property <length> slot-x: 0px;
+    property <length> slot-w: 0px;
+    property <bool> glide: false;
     background: Pal.surface-well;
     border-radius: 10px;
     border-width: 1px;
     border-color: Pal.outline;
-    Flickable {
+    // The first slot is not a glide from nowhere, and a report that repeats the slot changes nothing
+    // (so no frame is asked for).
+    function place(x: length, w: length) {
+        root.glide = root.slot-w > 0px;
+        root.slot-x = x;
+        root.slot-w = w;
+    }
+    strip := Flickable {
         x: 3px;
         y: 3px;
         width: parent.width - 6px;
         height: parent.height - 6px;
         content-width: max(self.width, root.entries.length * root.min-tab);
         content-height: self.height;
+        GlidePill {
+            y: 0px;
+            height: strip.height;
+            corner: 8px;
+            shown: root.slot-w > 0px;
+            slot-x: root.slot-x;
+            slot-w: root.slot-w;
+            glide: root.glide;
+            glide-time: Motion.glide;
+        }
         HorizontalLayout {
             spacing: 2px;
             for entry in root.entries: TabPill {
@@ -85,6 +110,26 @@ export component TabBar inherits Rectangle {
                 index: entry.id;
                 active: entry.id == root.current;
                 horizontal-stretch: 1;
+                init => {
+                    if (self.active) {
+                        root.place(self.x, self.width);
+                    }
+                }
+                changed x => {
+                    if (self.active) {
+                        root.place(self.x, self.width);
+                    }
+                }
+                changed width => {
+                    if (self.active) {
+                        root.place(self.x, self.width);
+                    }
+                }
+                changed active => {
+                    if (self.active) {
+                        root.place(self.x, self.width);
+                    }
+                }
                 clicked => {
                     root.current = entry.id;
                 }

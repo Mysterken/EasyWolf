@@ -3,7 +3,7 @@
 // rows and cards, and the sheet a launcher dialog is built on.
 
 import { ArrowRightIcon, CrossIcon, GaugeIcon, GridIcon, InfoCircleIcon, ListIcon, PlayTriangleIcon, ResetArrowIcon, SearchIcon } from "icons.slint";
-import { Env, Label, Pal, SliderTrack, Spot } from "palette.slint";
+import { Env, Label, Motion, Pal, SliderTrack, Spot } from "palette.slint";
 
 // Text or the host's image of it, clipped at the right (and, for a title, at the second line).
 export component LabelView inherits Rectangle {
@@ -534,6 +534,34 @@ export component FieldBox inherits Rectangle {
     }
 }
 
+// The one highlight of a row of choices: it sits behind the items and glides along the x axis to the
+// slot of the chosen one, so the labels (which flip at once) stay sharp while it moves. The owner
+// measures the slot; the pill only follows it. The glide is a finite animation: it ends with the
+// pill at rest, and nothing runs while the control idles.
+export component GlidePill inherits Rectangle {
+    // Where the chosen item stands, and how wide it is, in the owner's coordinates.
+    in property <length> slot-x;
+    in property <length> slot-w;
+    // Nothing is chosen (or the choice is out of range): the pill is not drawn.
+    in property <bool> shown: true;
+    // False while the slot is measured for the first time: the pill then appears in it, and only a
+    // move from a slot it has glides.
+    in property <bool> glide: true;
+    // How long a glide takes (0 leaves the pill where the slot is, in the frame of the pick).
+    in property <duration> glide-time: 70ms;
+    in property <color> tint: Pal.primary;
+    in property <length> corner: 6px;
+    visible: root.shown && root.slot-w > 0px;
+    x: root.slot-x;
+    width: max(root.slot-w, 0px);
+    border-radius: root.corner;
+    background: root.tint;
+    animate x, width {
+        duration: root.glide ? root.glide-time : 0ms;
+        easing: cubic-bezier(0.2, 0.9, 0.2, 1.0);
+    }
+}
+
 // The two views of the library in one control: a tap anywhere on it switches to the other.
 export component LayoutSwitch inherits Rectangle {
     // 0 the grid, 1 the list.
@@ -546,13 +574,20 @@ export component LayoutSwitch inherits Rectangle {
     border-width: 1px;
     border-color: touch.has-hover ? Pal.outline-hover : Pal.outline;
     background: Pal.surface;
+    // The two slots are fixed: the pill glides from one to the other.
+    GlidePill {
+        y: 2px;
+        height: 30px;
+        shown: root.mode == 0 || root.mode == 1;
+        slot-x: root.mode == 1 ? 34px : 2px;
+        slot-w: 32px;
+        tint: Pal.primary-container;
+    }
     Rectangle {
         x: 2px;
         y: 2px;
         width: 32px;
         height: 30px;
-        border-radius: 6px;
-        background: root.mode == 0 ? Pal.primary-container : transparent;
         GridIcon {
             fg: root.mode == 0 ? Pal.primary : Pal.dim;
             x: (parent.width - self.width) / 2;
@@ -564,8 +599,6 @@ export component LayoutSwitch inherits Rectangle {
         y: 2px;
         width: 32px;
         height: 30px;
-        border-radius: 6px;
-        background: root.mode == 1 ? Pal.primary-container : transparent;
         ListIcon {
             fg: root.mode == 1 ? Pal.primary : Pal.dim;
             x: (parent.width - self.width) / 2;
@@ -1031,22 +1064,66 @@ export component SegmentedChoice inherits Rectangle {
     in property <[string]> options;
     in-out property <int> current-index;
     callback picked(int);
+    // Where the chosen option stands, told by the option itself: the options share the width by their
+    // text, so only the layout knows their slots.
+    property <length> slot-x: 0px;
+    property <length> slot-w: 0px;
+    property <bool> glide: false;
+    // No option, or a choice outside them, leaves nothing to highlight.
+    property <bool> has-choice: root.current-index >= 0 && root.current-index < root.options.length;
     background: Pal.surface-well;
     border-radius: 8px;
     border-width: 1px;
     border-color: Pal.outline;
     min-height: 34px;
+    // The first slot is not a glide from nowhere, and a report that repeats the slot changes nothing
+    // (so no frame is asked for).
+    function place(x: length, w: length) {
+        root.glide = root.slot-w > 0px;
+        root.slot-x = x;
+        root.slot-w = w;
+    }
+    GlidePill {
+        y: 2px;
+        height: parent.height - 4px;
+        shown: root.has-choice;
+        slot-x: root.slot-x;
+        slot-w: root.slot-w;
+        glide: root.glide;
+        glide-time: Motion.glide;
+    }
     HorizontalLayout {
         padding: 2px;
         spacing: 2px;
         for option[i] in root.options: Rectangle {
+            property <bool> chosen: i == root.current-index;
             horizontal-stretch: 1;
             preferred-width: name.preferred-width + 20px;
             min-width: name.preferred-width + 12px;
             border-radius: 6px;
-            // No animation and no hover: a tap lands on its final look in the frame it is drawn
-            // in, and a finger that has lifted leaves no tint behind.
-            background: i == root.current-index ? Pal.primary : (touch.pressed ? Pal.surface-hi : transparent);
+            // The labels and the press tint land in the frame a tap is drawn in; only the pill (see
+            // `GlidePill`) moves, and a finger that has lifted leaves no tint behind.
+            background: (!self.chosen && touch.pressed) ? Pal.surface-hi : transparent;
+            init => {
+                if (self.chosen) {
+                    root.place(self.x, self.width);
+                }
+            }
+            changed x => {
+                if (self.chosen) {
+                    root.place(self.x, self.width);
+                }
+            }
+            changed width => {
+                if (self.chosen) {
+                    root.place(self.x, self.width);
+                }
+            }
+            changed chosen => {
+                if (self.chosen) {
+                    root.place(self.x, self.width);
+                }
+            }
             name := Text {
                 text: option;
                 color: i == root.current-index ? Pal.on-primary : (touch.pressed ? Pal.text : Pal.muted);

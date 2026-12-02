@@ -57,16 +57,23 @@ export component GameCard inherits Rectangle {
     property <bool> zipped: root.game.source-label == "Archive" && !root.game.is-installable;
     // A game added and not played yet: a green dot in the top right of the well.
     property <bool> fresh: root.game.is-new && !root.game.is-installable;
+    // How far each edge of the well is pulled in: a press sinks the well to about 0.97 of its size,
+    // quickly on the way down and a little slower on the way back. The tap itself never waits for it.
+    property <length> press-inset: touch.pressed ? root.width * 0.015 : 0px;
+    animate press-inset {
+        duration: touch.pressed ? 40ms : 80ms;
+        easing: cubic-bezier(0.2, 0.9, 0.2, 1.0);
+    }
     background: transparent;
     // The well: the game's icon, crisp, on a recessed surface, as wide as the tile is.
     well := Rectangle {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: parent.width;
+        x: root.press-inset;
+        y: root.press-inset;
+        width: parent.width - 2 * root.press-inset;
+        height: parent.width - 2 * root.press-inset;
         border-radius: 16px;
+        // Instant, like the rest of the console: the sinking is the motion, not a fade.
         background: touch.pressed ? Pal.surface-hi : Pal.surface-raised;
-        animate background { duration: 140ms; }
         clip: true;
         if root.game.has-icon: Image {
             source: root.game.icon;
@@ -193,12 +200,13 @@ export component GameCard inherits Rectangle {
             }
         }
     }
-    // The frame, over the well: a hairline, and a white ring while the tile is pressed.
+    // The frame, over the well: a hairline, and a white ring while the tile is pressed. It sinks
+    // with the well.
     Rectangle {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: parent.width;
+        x: root.press-inset;
+        y: root.press-inset;
+        width: parent.width - 2 * root.press-inset;
+        height: parent.width - 2 * root.press-inset;
         border-radius: 16px;
         border-width: (touch.pressed || root.is-focused) ? 3px : 1px;
         border-color: (touch.pressed || root.is-focused) ? Pal.focus-ring : Pal.outline;
@@ -222,7 +230,6 @@ export component GameListRow inherits Rectangle {
     property <string> saves-part: GameText.saves(root.game.saves-count);
     property <string> patches-part: GameText.patches(root.game.patches-count);
     background: (touch.pressed || root.is-focused) ? Pal.surface-hi : Pal.surface;
-    animate background { duration: 140ms; }
     border-radius: 10px;
     HorizontalLayout {
         padding-left: 10px;
