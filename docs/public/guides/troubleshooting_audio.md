@@ -1,16 +1,6 @@
 # Troubleshooting: Audio & Sound Quirks
 
-Diagnose and resolve silent MIDI playback, crackling audio, and loop timing desync.
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#silent-midi-playback">Silent MIDI Playback</a></li>
-    <li><a href="#browser-autoplay-audio-blocked">Browser Autoplay Audio Blocked</a></li>
-    <li><a href="#audio-buffer-underruns-and-crackling">Audio Buffer Underruns and Crackling</a></li>
-    <li><a href="#music-loop-boundary-clicking">Music Loop Boundary Clicking</a></li>
-  </ul>
-</details>
+Diagnose and resolve silent MIDI playback, browser autoplay muting, crackling audio, and music loop clicks.
 
 ## Silent MIDI Playback
 
@@ -34,8 +24,8 @@ EasyWolf includes an embedded fallback SoundFont (**microGM**), but if running c
    ```
 3. **Place in Game Directory:**
    Drop your SoundFont file directly into the game root or `Data/` folder named `soundfont.sf2`. The engine auto-discovers it on launch with high priority.
-4. **Select in Settings Modal (<kbd>F2</kbd>):**
-   Press <kbd>F2</kbd> (or <kbd>Start</kbd> on gamepad) while running the game, navigate to the **Audio** tab, choose **Custom File**, and browse to your `.sf2` soundbank. The selection is saved in `settings.ini` as `soundfont=file:<path>.sf2`.
+4. **Select in Android Settings:**
+   On Android, open **Settings → Audio**, choose **Custom File** under **SoundFont**, and pick your `.sf2` bank (saved as `soundfont=file:<name>.sf2` in `settings.ini`). On desktop, use `EASYWOLF_SOUNDFONT` or place `soundfont.sf2` in the game folder.
 
 ---
 
@@ -62,7 +52,7 @@ The system audio callback drained the stream faster than the host synthesizer co
 
 ### Solution
 1. **Inspect Audio Health via Telemetry HUD:**
-   Press <kbd>F1</kbd> and use <kbd>Tab</kbd> to cycle to the **Audio** tab. Check the live counters:
+   Press `F1` and `Tab` in `wolf-desktop` to reach the **Audio** tab. Check the live counters:
    - `Buffer (ms)`: Current device buffer latency (typically 4–12 ms on desktop).
    - `Latency (ms)`: Total hardware presentation latency.
    - `Underruns`: Count of dropped audio buffer frames.

@@ -1,26 +1,6 @@
 # Commercial Distribution & Engine Configuration (`easywolf.toml`)
 
-When shipping a WOLF RPG game commercially on Steam, itch.io, Google Play, or the web, you can customize how EasyWolf presents and runs your game **without compiling a custom engine**. Everything is controlled by an optional `easywolf.toml` manifest placed in your game folder (or generated from the Export sheet's **Distribution Profile** section).
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#quick-start-gui-or-cli">Quick Start: GUI or CLI</a></li>
-    <li><a href="#built-in-presets">Built-in Presets</a></li>
-    <li><a href="#ui-visibility--auto-collapsing-settings">UI Visibility & Auto-Collapsing Settings</a></li>
-    <li><a href="#defaults-and-locked-settings">Defaults & Locked Settings</a></li>
-    <li><a href="#desktop-startup-window-options">Desktop Startup Window Options</a></li>
-    <li><a href="#controls-keybindings--on-screen-buttons">Controls, Keybindings & On-Screen Buttons</a></li>
-    <li><a href="#branding-splash-screen--creator-links">Branding, Splash Screen & Creator Links</a></li>
-    <li><a href="#android-permissions-orientation--store-metadata">Android Permissions, Orientation & Store Metadata</a></li>
-    <li><a href="#runtime-focus--exit-behavior">Runtime Focus & Exit Behavior</a></li>
-    <li><a href="#embedded-desktop-manifest-hardening---embed-config">Embedded Desktop Manifest Hardening (--embed-config)</a></li>
-    <li><a href="#per-platform-overrides">Per-Platform Overrides</a></li>
-    <li><a href="#complete-examples">Complete Examples</a></li>
-  </ul>
-</details>
-
----
+When shipping a WOLF RPG game on Steam, itch.io, Google Play, or the web, you can control how EasyWolf presents and runs your game without compiling a custom engine. Place an optional `easywolf.toml` manifest in your game folder (or generate it from the Export sheet's **Distribution Profile** section).
 
 ## Quick Start: GUI or CLI
 
@@ -90,7 +70,7 @@ visible_settings = [
 ```
 
 > [!TIP]
-> **Auto-Collapsing Single-Page Sheet:** Whenever `visible_settings` (or preset filtering) leaves **1 tab or fewer**—or **6 or fewer total settings**—EasyWolf automatically hides the tab bar and renders a clean, single-page **Settings** sheet.
+> **Auto-Collapsing Single-Page Sheet:** Whenever `visible_settings` (or preset filtering) leaves 1 tab or fewer, or 6 or fewer total settings, EasyWolf hides the tab bar and renders a single-page **Settings** sheet.
 
 ---
 
@@ -271,7 +251,7 @@ wolf-desktop --pack path/to/MyGame --targets windows,linux --preset commercial -
 
 ## Per-Platform Overrides
 
-Every table (`ui`, `defaults`, `locked`, `controls`, `controls.labels`, `controls.keys`) can be specialized under `[platform.desktop.*]`, `[platform.android.*]`, or `[platform.web.*]`:
+Every table (`ui`, `defaults`, `locked`, `controls`, `controls.labels`, `controls.keys`, `controls.touch_layout`) can be specialized under `[platform.desktop.*]`, `[platform.android.*]`, or `[platform.web.*]`:
 
 ```toml
 [platform.desktop.locked]

@@ -1,28 +1,11 @@
 # Game Packaging & Asset Compression Guide
 
-This guide covers packaging a game for Desktop, Android and Web, and compressing its assets to make downloads smaller.
+Package any WOLF RPG Editor game for Windows, Linux, macOS, Android, and the Web, and optionally compress its assets for smaller downloads.
 
-**The quickest way needs only the EasyWolf desktop app:** `wolf-desktop --pack`, or the **Export / Package...** sheet of its Console Shelf, builds all five platforms with no compiler, SDK or Docker. If you are new to this, follow the step-by-step [Package Your Game](../tutorials/package_your_game.md) tutorial first. The [source-checkout tools](#building-packages-from-a-source-checkout) further down are for engine contributors who build the runtimes themselves.
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#plug-and-play-packaging-wolf-desktop---pack">Plug-and-Play Packaging (wolf-desktop --pack)</a></li>
-    <li><a href="#asset-compression-techniques">Asset Compression Techniques</a></li>
-    <li><a href="#building-packages-from-a-source-checkout">Building Packages from a Source Checkout</a></li>
-    <li><strong>Subsections:</strong>
-      <ul>
-        <li><a href="packaging_commercial_config.html">Commercial Configuration (easywolf.toml)</a></li>
-        <li><a href="packaging_desktop.html">Standalone Desktop Binaries</a></li>
-        <li><a href="packaging_assets.html">Asset Packaging & Archive Formats</a></li>
-        <li><a href="packaging_mobile_web.html">Web PWA & Android Distribution</a></li>
-      </ul>
-    </li>
-  </ul>
-</details>
+The fastest method uses only the EasyWolf desktop app (`wolf-desktop --pack`, or the **Export / Package...** sheet in the Console Shelf) with no compiler, SDK, or Docker. For a beginner walkthrough, see [Package Your Game](../tutorials/package_your_game.md). For deeper topics, jump to [Commercial Configuration (`easywolf.toml`)](packaging_commercial_config.md), [Standalone Desktop Binaries](packaging_desktop.md), [Asset Packaging & Archive Formats](packaging_assets.md), or [Web PWA & Android Distribution](packaging_mobile_web.md).
 
 <div class="interactive-command-builder" id="package-command-builder">
-  <div class="builder-header">🛠️ Interactive Packaging Command Generator</div>
+  <div class="builder-header">Interactive Packaging Command Generator</div>
   <div class="builder-grid">
     <div class="builder-field">
       <label for="pkg-platform">Target Platform:</label>
@@ -42,7 +25,20 @@ This guide covers packaging a game for Desktop, Android and Web, and compressing
     </div>
     <div class="builder-field">
       <label for="pkg-outdir">Output Folder (optional):</label>
-      <input type="text" id="pkg-outdir" value="" placeholder="Default: EasyWolf-Exports/&lt;game&gt; on the Desktop">
+      <input type="text" id="pkg-outdir" value="" placeholder="Default: EasyWolf-Exports/&lt;game&gt; on Desktop">
+    </div>
+    <div class="builder-field" id="field-preset">
+      <label for="pkg-preset">Distribution Preset:</label>
+      <select id="pkg-preset">
+        <option value="full">full (default: all menus enabled)</option>
+        <option value="commercial">commercial (hides dev tools &amp; update checks)</option>
+        <option value="minimal">minimal (compact single-page Settings)</option>
+        <option value="kiosk">kiosk (disables Settings, Quick Bar, Dev HUD)</option>
+      </select>
+    </div>
+    <div class="builder-field" id="field-config">
+      <label for="pkg-config">Manifest File (optional):</label>
+      <input type="text" id="pkg-config" value="" placeholder="Auto-detects easywolf.toml in game folder">
     </div>
     <div class="builder-field" id="field-compress">
       <label for="pkg-compress-profile">Release Compression:</label>
@@ -124,9 +120,9 @@ EasyWolf provides an automated, multi-profile asset compression pipeline. `wolf-
 | Profile | Image Optimization | Audio Optimization | External Tools Required |
 | :--- | :--- | :--- | :--- |
 | `none` *(default)* | None (pass-through) | None (pass-through) | None |
-| `lossless` | PNG IDAT zlib-9 recompression (15% – 30%) | None (pass-through) | None *(pure Python)*; auto-upgrades to `oxipng` if detected |
-| `balanced` | Lossless PNG optimization | Re-encode uncompressed `.wav` to Ogg Vorbis (q6) | `ffmpeg` for audio; fallback to lossless PNG if missing |
-| `lossy` | 8-bit RGBA palette quantization via `pngquant` | Vorbis audio re-encoding | `pngquant` + `ffmpeg`; falls back gracefully to lossless PNG |
+| `lossless` | PNG IDAT zlib-9 recompression (15% – 30%) | None (pass-through) | None *(pure Rust / Python)*; Python script auto-upgrades to `oxipng` if detected |
+| `balanced` | Lossless PNG optimization | Desktop lossless `ffmpeg -c copy` remux in `wolf-desktop --pack` (`tools/compress_release.py` leaves audio unchanged) | `ffmpeg` (optional; skipped if missing) |
+| `lossy` | 8-bit RGBA palette quantization (pure Rust in `--pack`, `pngquant` in Python script) | Same as `balanced` | `pngquant` (for Python script only; falls back to lossless PNG) |
 
 #### Rules of Thumb by Distribution Channel
 
@@ -250,14 +246,14 @@ just apk GAME=path/to/game COMPRESS=balanced
 
 Features provided automatically:
 - **Two-Tier Compression:** Media assets (`.png`, `.ogg`, `.mp3`, `.wolf`, `.sf2`) are packaged uncompressed (`ZIP_STORED`) so the Android runtime can `mmap` them directly without RAM/storage overhead. Database tables and event scripts (`.dat`, `.mps`) are `ZIP_DEFLATED` to minimize download size.
-- Programmatic adaptive icon generation from the game's icon or title graphic (`tools/android_icon.py`).
+- Programmatic adaptive icon generation from the game's icon or title graphic (`tools/make_android_icon.py`).
 - SoundFont embedding via `--soundfont /path/to/soundfont.sf2` for instant offline MIDI synthesis.
 - NativeActivity rendering with AAudio and touch-to-gamepad mapping.
 
-To build the engine launcher flavor with full device filesystem access (`MANAGE_EXTERNAL_STORAGE`):
+To build the engine launcher flavor with All-files access (`MANAGE_EXTERNAL_STORAGE`):
 
 ```bash
-python3 tools/package_apk.py --storage --out-dir dist/
+python3 tools/package_apk.py --blank --storage --out-dir dist/
 ```
 
 ### Headless Docker Packaging

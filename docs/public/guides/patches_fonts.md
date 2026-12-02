@@ -1,28 +1,18 @@
 # Font Overrides, CJK Fallbacks & Glyph Metrics
 
-Learn how EasyWolf resolves font families, handles Japanese and Latin fallback chains, registers custom font files, and validates typography metrics.
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#recipe--supplying-custom-fonts-via-overlay-patches">Recipe: Supplying Custom Fonts via Overlay Patches</a></li>
-    <li><a href="#recipe--resolving-missing-cjk--latin--and-symbol-glyphs">Recipe: Resolving Missing CJK, Latin, and Symbol Glyphs</a></li>
-    <li><a href="#recipe--testing--calibrating-translation-typography">Recipe: Testing & Calibrating Translation Typography</a></li>
-    <li><a href="#technical-reference--font-slots--resolution-machinery">Technical Reference: Font Slots & Resolution Machinery</a></li>
-  </ul>
-</details>
+Override game fonts via overlay patches, fix missing Japanese or symbol glyphs, and test WOLF RPG text escape codes.
 
 <div class="interactive-typography-sandbox" id="typo-sandbox">
-  <div class="sandbox-header">🔤 Interactive WOLF RPG Typography Simulator</div>
+  <div class="sandbox-header">Interactive WOLF RPG Typography Simulator</div>
   <div class="sandbox-body">
     <div class="sandbox-input-col">
-      <label for="typo-input">Enter WOLF Tagged Text:</label>
-      <textarea id="typo-input" rows="4">@c[3]Hero:@c[0] We found @c[1]500 Gold@c[0] in the chest!
-@s[18]@bVictory!@b@s[14] All party attributes increased.</textarea>
-      <div class="sandbox-hint">Supported tags: <code>@c[0..7]</code> (colors: 0=White, 1=Blue, 2=Red, 3=Yellow, 4=Green, 5=Purple, 6=Gray, 7=Orange), <code>@s[size]</code>, <code>@b</code> (bold toggle), <code>\n</code> (line break)</div>
+      <label for="typo-input">Enter WOLF RPG Tagged Text:</label>
+      <textarea id="typo-input" rows="4">\c[4]Hero:\c[0] We found \c[2]500 Gold\c[0] in the chest!
+\f[18]\E\r[勝利,しょうり]!\N\f[14] All party attributes increased.</textarea>
+      <div class="sandbox-hint">Supported codes: <code>\c[0..7]</code> (colors), <code>\f[size]</code> (font size), <code>\E</code> / <code>\N</code> / <code>\wE[n]</code> (text border), <code>\r[base,ruby]</code> (furigana), newline</div>
     </div>
     <div class="sandbox-preview-col">
-      <label>Live WOLF Textbox Preview (Simulated GDI Rasterization):</label>
+      <label>Live WOLF Textbox Preview:</label>
       <div class="wolf-textbox-sim" id="typo-output"></div>
     </div>
   </div>
@@ -33,17 +23,16 @@ Learn how EasyWolf resolves font families, handles Japanese and Latin fallback c
 You can bundle replacement or translation fonts without modifying original game archives by placing `.ttf`, `.otf`, or `.ttc` files into your patch directory.
 
 ### Step 1: Place Font Files in Recognized Folders
-The engine's Virtual File System scans the game root and active patch layers (descending up to 4 folders deep). Place your font file in one of the following directories:
+EasyWolf scans the game root (and enabled Android patch layers) descending up to 4 folders deep. Place your font file in one of these directories inside your game folder (or inside `Data/Font/` in an Android patch ZIP):
 
 ```text
-GameRoot/
-├── patches/
-│   └── 01-translation-en/
-│       ├── fonts/
-│       │   └── CustomFont.ttf    # Discovered automatically by FontLibrary
-│       └── BasicData/
-│           └── Game.dat          # (Optional) Points Slot 0/1/2/3 to "CustomFont"
-└── EasyWolf
+MyGame/
+├── Game.exe
+├── fonts/
+│   └── CustomFont.ttf    # Discovered automatically by FontLibrary
+└── Data/
+    └── BasicData/
+        └── Game.dat      # (Optional) Points Slot 0/1/2/3 to "CustomFont"
 ```
 
 Recognized font directories include:
@@ -61,7 +50,7 @@ If your replacement font shares the family name requested in `Game.dat` (for exa
 > [!IMPORTANT]
 > **Supported & Refused Formats:**
 > - **Supported:** TrueType (`.ttf`), OpenType (`.otf`), and TrueType Collections (`.ttc`).
-> - **Decoded in RAM only:** Keyless wrapped fonts (`*.ttf.wolfx`, `*.otf.wolfx`, `*.ttc.wolfx`) are decoded strictly in volatile memory (never extracted to disk) after validating an SFNT/TTC header, or fall back to an open-source font if disabled (`--no-default-features`) or invalid. Any *other* `.wolfx` file is not a font exception: it halts playback (see [Pro Protection and `.wolfx` Files](packaging_assets.md#3-pro-protection-and-wolfx-files)).
+> - **Decoded in RAM only:** Keyless wrapped fonts (`*.ttf.wolfx`, `*.otf.wolfx`, `*.ttc.wolfx`) are decoded strictly in volatile memory (never extracted to disk) after validating an SFNT/TTC header, or fall back to an open-source font if invalid or if `wolf-parsers` was built without the [`default-framing`](../tutorials/building_from_source.md#parser-feature-default-framing) feature. Any *other* `.wolfx` file is not a font exception: it halts playback (see [Pro Protection and `.wolfx` Files](packaging_assets.md#3-pro-protection-and-wolfx-files)).
 > - **Refused:** Legacy Windows bitmap fonts (`*.fnt`) are intentionally rejected by magic header verification.
 
 ---
@@ -89,17 +78,20 @@ When a game uses Windows sans-serifs (`Segoe UI`, `Arial`, `Tahoma`, `Verdana`, 
 
 To verify that translated dialogue fits within the message window without overflowing or causing unintended line breaks, you can calibrate text using three methods:
 
-1. **In-Game Diagnostic HUD:** Launch the game and press <kbd>F1</kbd> to inspect live typography metrics, active font weights, and text wrapping boundaries directly over dialogue scenes.
-2. **Interactive Typography Sandbox:** Use the live interactive typography simulator above on this page to test escape codes, font sizes, and line-wrapping interactively in your browser.
-3. **Headless Engine CLI (for developers):** If building from source, developers can run the headless typography verifier:
+1. **In-Game Diagnostic HUD:** Press `F1` during dialogue in `wolf-desktop` to inspect live typography metrics and wrapping bounds.
+
+2. **Interactive Typography Sandbox:** Use the simulator above to preview standard WOLF escape codes (`\c[n]`, `\f[n]`, `\E`/`\wE[n]`, `\r[base,ruby]`).
+
+3. **Headless Engine CLI (for developers):** Run the headless typography verifier from a source checkout:
    ```bash
    cargo run -p wolf-tools --bin inspect_typography -- "Hero: We found 500 Gold!" 14
    ```
 
 ### Formatting Tags & International Characters
 
-- **Line Height & Spacing:** Use `\space[pixels]` inside dialogue commands to adjust vertical line clearance, or `@s[size]` / `\f[size]` to scale font sizes for localized text.
-- **European Diacritics (`á, é, í, ó, ú, ñ, ¿, ¡, ç, è, ê, ü`):** WOLF RPG 2.x games default to Shift-JIS (`CP932`). Translators working with WOLF 2.x must ensure their translation tools encode European characters within CP932 windows or upgrade the project mode byte in `Game.dat` to UTF-8 (`0x55`). WOLF 3.x games natively support full UTF-8.
+- **Line Height & Font Size:** Use `\space[pixels]` inside dialogue commands to adjust line spacing, `\f[size]` to change font size, and `\E` / `\N` / `\wE[width]` to control text outlines.
+
+- **European Diacritics (`á, é, í, ó, ú, ñ, ¿, ¡, ç, è, ê, ü`):** WOLF RPG 2.x games default to Shift-JIS (`CP932`). Translators working with WOLF 2.x must keep characters within CP932 or switch the project mode byte in `Game.dat` to UTF-8 (`0x55`). WOLF 3.x games support UTF-8 natively.
 
 ---
 

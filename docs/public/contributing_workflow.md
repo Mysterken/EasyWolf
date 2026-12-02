@@ -1,25 +1,6 @@
 # Contributor and Developer Workflows
 
-Welcome to EasyWolf development! This guide outlines how to set up your local development environment, use the quality gate loops, maintain architectural boundaries, and navigate specialized contributor workflows.
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#prerequisites-and-toolchain-setup">Prerequisites and Toolchain Setup</a></li>
-    <li><a href="#the-quality-gate-and-inner-loop">The Quality Gate and Inner Loop</a></li>
-    <li><a href="#architectural-boundary-enforcement">Architectural Boundary Enforcement</a></li>
-    <li><a href="#contributor-tracks">Contributor Tracks</a></li>
-    <li><a href="#pull-requests-and-commit-conventions">Pull Requests and Commit Conventions</a></li>
-    <li><strong>Subsections:</strong>
-      <ul>
-        <li><a href="guides/contrib_opcodes.html">Implementing VM Opcodes</a></li>
-        <li><a href="guides/contrib_versions.html">Multi-Version Compatibility</a></li>
-        <li><a href="guides/contrib_regression.html">Regression Audits & Visual Golden Comparison</a></li>
-        <li><a href="guides/contrib_fuzzing.html">Fuzz Targets, Diagnostics & Logging</a></li>
-      </ul>
-    </li>
-  </ul>
-</details>
+Set up your development workflow, run the workspace quality gates, maintain crate boundaries, and navigate specialized contributor tracks ([Implementing VM Opcodes](guides/contrib_opcodes.md), [Multi-Version Compatibility](guides/contrib_versions.md), [Regression Audits](guides/contrib_regression.md), [Fuzzing & Diagnostics](guides/contrib_fuzzing.md)).
 
 Related pages:
 - [Building from Source](tutorials/building_from_source.md): Compiler, system libraries, and platform setup.
@@ -60,7 +41,7 @@ In addition to the Rust stable toolchain and standard build tools described in [
    ```
 
 4. **Git Hooks Setup:**
-   Configure the repository hooks to enforce commit formatting and prevent committing raw evidence identifiers:
+   Configure the repository hooks to enforce commit formatting and source boundaries:
    ```bash
    just setup-hooks
    ```
@@ -82,8 +63,8 @@ To maintain deterministic parity across platforms without regressions, EasyWolf 
 
 ```mermaid
 flowchart TD
-    Inner["<b>Inner Loop: just quick (~2-3s)</b><br/>• Formatting (fmt-check) &nbsp; • Boundary and Complexity Linters<br/>• Clippy (warnings as errors) &nbsp; • WebAssembly Check"]
-    --> Outer["<b>Outer Quality Gate: just check (~20-30s)</b><br/>1. fmt-check &nbsp; 2. lint &nbsp; 3. doc-check<br/>4. lint-boundaries &nbsp; 5. lint-complexity &nbsp; 6. lint-extra<br/>7. test-fast &nbsp; 8. test-tools &nbsp; 9. wasm-check"]
+    Inner["Inner Loop: just quick (~2-3s)<br/>fmt-check, lint, lint-lib, lint-boundaries, lint-complexity, wasm-check"]
+    --> Outer["Outer Quality Gate: just check (~20-30s)<br/>1. fmt-check  2. lint  3. lint-lib  4. doc-check  5. lint-boundaries<br/>6. lint-complexity  7. lint-extra  8. test-fast  9. test-tools  10. wasm-check"]
 ```
 
 ### Fast Inner Loop (`just quick`)
@@ -121,8 +102,8 @@ just check
 
 - `just lint-strict` counts, per lint, the warnings of the stricter clippy lints (`unwrap_used`, `expect_used`, `indexing_slicing`, `arithmetic_side_effects`, `as_conversions`, complexity) and of the platform calls `wolf-core` and `wolf-parsers` must not make (`std::fs`, `Instant`, `SystemTime`, threads, `std::env`; the list is `.config/clippy-strict/clippy.toml`) in the library code of those two crates. The library code of both crates is at zero, and the lints are `deny` in the `lib.rs` of each crate (test code and the `test-support` fixtures are exempt), so `just lint-lib` (the two core crates), `just lint` (the others) and `just check` refuse a new `unwrap`, unchecked index, plain arithmetic on data, `as` cast or oversized function. A site that is sound by construction carries `#[allow(clippy::<lint>, reason = "...")]` on the smallest scope, with a reason that names the invariant (no file-level allow, no `#[expect]`); where the engine mirrors a 32-bit wrap of Game.exe, use the explicit `wrapping_*` method instead. It then counts the complexity lints (`cognitive_complexity`, `too_many_lines`, `excessive_nesting`, `large_types_passed_by_value`, `large_stack_arrays`; thresholds in `clippy.toml`: cognitive complexity 25, 100 lines, 7 arguments, 6 nested blocks, 256 bytes by value, 16 KiB arrays) in the library and binary code of the other crates, where they are `deny` too outside test code (`wolf-ui` is generated Slint code and stays outside). The report is not a gate and exits 0; it checks the platform calls and counts what the `deny` attributes would reject.
 - `just secrets` scans the git history for committed secrets with `gitleaks`.
-- Tests have one of three tiers (see `CONTRIBUTING.md`). **Default to Tier 1**: build the data in memory (`MemoryGameFolder`, `MemorySaves`, `WolfMap` / `WolfTileSetData` / `WolfCommonEventData` builders, `wolf_host::archive_fixtures`) or read the synthetic `crates/wolf-parsers/tests/fixtures/blank_project`; the test must pass, with its assertions running, under `EASYWOLF_FIXTURES=/nonexistent`, and never starts with a skip. Use **Tier 2** (`sample_ja`, the official WOLF RPG Editor 3.736 Japanese sample, or `sample_en`, the 3.691 English one) only when real asset volume, real Shift-JIS or UTF-8 text, fonts, audio or sample-game parity cannot be captured synthetically, and assert against what the stock sample holds (no saves or golden files: write the save through the engine and read it back). Never add a test that names a commercial or third-party title, or reads a private corpus, to this workspace: corpus-wide compatibility sweeps and checks against saves a real `Game.exe` wrote belong in a separate private corpus repository.
-- `just setup-samples` (`tools/setup_samples.py`) downloads the two official archives from their pinned release URLs, checks their SHA-256 and freezes `Data/` and `Game.exe` read-only into `.targets/fixtures/sample_ja` and `sample_en` with a hash manifest, so that a game run cannot change a test result. A test reads `fixtures::path("<role>/...")` and never `.targets/<game>/...`: `python3 tools/lint_boundaries.py` (rule `fixture-path`, part of `just quick`) fails a test whose string names `.targets/`, a live game folder or alias (`tools/fixtures.toml` lists them), or the `Save/` folder of a game. When a sample changes on purpose (a new official release), update the pin in `tools/setup_samples.py`, install with `--force` and re-check the map ids, file names and tick counts the Tier 2 tests assert.
+- Tests belong to two public tiers (see `CONTRIBUTING.md`). **Default to Tier 1:** build data in memory (`MemoryGameFolder`, `MemorySaves`, `WolfMap` / `WolfTileSetData` / `WolfCommonEventData` builders, `wolf_host::archive_fixtures`) or read the synthetic `crates/wolf-parsers/tests/fixtures/blank_project`. Tier 1 tests must run and pass under `EASYWOLF_FIXTURES=/nonexistent`. Use **Tier 2** (`sample_ja`, WOLF RPG Editor 3.736 Japanese, or `sample_en`, 3.691 English) only when real asset volume, real Shift-JIS/UTF-8 text, fonts, or audio cannot be represented synthetically, and assert against stock sample data only. Never add a test that names a commercial or third-party title.
+- `just setup-samples` (`tools/setup_samples.py`) downloads the two official sample archives from their pinned release URLs, verifies their SHA-256 checksums, and freezes `Data/` and `Game.exe` read-only into a gitignored local fixture cache with a hash manifest. Tests access sample files exclusively through `fixtures::path("<role>/...")` (`python3 tools/lint_boundaries.py` rejects hardcoded local game paths or direct `Save/` access). When an official sample archive updates, update the pin in `tools/setup_samples.py`, re-run with `--force`, and verify Tier 2 assertions.
 - `just test-samples` runs the workspace tests on a machine that has both samples and fails on every test that skipped for want of data (the tests print `skipped: ...` and count as passed otherwise); `tools/samples_allowed_skips.txt` lists the skips no data avoids, each with its reason. The opt-in `samples` job of `ci.yml` runs it on a self-hosted runner; pull-request CI is Tier 1 only and never downloads a sample. A machine keeps its own build limits (`EASYWOLF_SLOTS`, `EASYWOLF_JOBS`, `NEXTEST_PROFILE`, `NEXTEST_TEST_THREADS`) in the git-ignored `.config/local.env` or `~/.config/easywolf/build.env`.
 
 ### Unsafe code
@@ -174,7 +155,7 @@ python3 tools/lint_boundaries.py --list
 ### Core Invariants:
 1. **Frontend Isolation:** Platform frontends (`wolf-desktop`, `wolf-android`, `wolf-web`) must never contain gameplay, VM opcode, or physics logic. All simulation rules belong in `wolf-core`.
 2. **Stateless Parsers:** Format parsers (`wolf-parsers`) must remain stateless and decoupled from the runtime game state.
-3. **Clean-Room Boundary:** Crate source code in `crates/*` must never cite disassembly addresses, proprietary decompiler names, or raw evidence identifiers.
+3. **Clean-Room Boundary:** Crate source code in `crates/*` must strictly follow clean-room behavioral documentation boundaries enforced by `tools/lint_boundaries.py`.
 4. **Platform Agnosticism:** Core simulation crates (`wolf-parsers`, `wolf-core`, `wolf-render`) must compile cleanly without native OS API dependencies.
 
 ---

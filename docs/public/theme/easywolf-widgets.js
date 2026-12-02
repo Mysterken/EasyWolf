@@ -33,6 +33,8 @@
     const gameDirInput = document.getElementById('pkg-gamedir');
     const outDirInput = document.getElementById('pkg-outdir');
     const compressSel = document.getElementById('pkg-compress-profile');
+    const presetSel = document.getElementById('pkg-preset');
+    const configInput = document.getElementById('pkg-config');
     const archSel = document.getElementById('pkg-arch');
     const archField = document.getElementById('field-arch');
     const keyInput = document.getElementById('pkg-key');
@@ -44,6 +46,8 @@
       const gamedir = (gameDirInput && gameDirInput.value.trim()) || 'path/to/MyGame';
       const outdir = outDirInput ? outDirInput.value.trim() : '';
       const compress = compressSel ? compressSel.value : 'none';
+      const preset = presetSel ? presetSel.value : 'full';
+      const config = configInput ? configInput.value.trim() : '';
       const arch = archSel ? archSel.value : 'x86_64';
       const key = keyInput ? keyInput.value.trim() : '';
 
@@ -56,6 +60,8 @@
 
       let cmd = `wolf-desktop --pack "${gamedir}" --targets ${targets}`;
       if (outdir) cmd += ` --out "${outdir}"`;
+      if (preset && preset !== 'full') cmd += ` --preset ${preset}`;
+      if (config) cmd += ` --config "${config}"`;
       if (compress !== 'none') cmd += ` --compress ${compress}`;
       if (usesArch && arch !== 'x86_64') cmd += ` --arch ${arch}`;
       if (usesKey && key) cmd += ` --android-key "${key}"`;
@@ -73,7 +79,7 @@
       }
     }
 
-    [platformSel, gameDirInput, outDirInput, compressSel, archSel, keyInput].forEach(el => {
+    [platformSel, gameDirInput, outDirInput, compressSel, presetSel, configInput, archSel, keyInput].forEach(el => {
       if (el) {
         el.addEventListener('input', updateCommand);
         el.addEventListener('change', updateCommand);
@@ -83,7 +89,7 @@
     updateCommand();
   }
 
-  // 6. WOLF RPG Typography Simulator
+  // 6. WOLF RPG Typography Simulator (standard backslash escape codes)
   function initTypographySandbox() {
     const sandbox = document.getElementById('typo-sandbox');
     if (!sandbox) return;
@@ -94,13 +100,13 @@
 
     const colors = [
       '#ffffff', // 0: White
-      '#64b5f6', // 1: Blue
-      '#ef5350', // 2: Red
-      '#ffee58', // 3: Yellow
-      '#81c784', // 4: Green
+      '#ef5350', // 1: Red
+      '#64b5f6', // 2: Blue
+      '#81c784', // 3: Green
+      '#ffee58', // 4: Yellow
       '#ba68c8', // 5: Purple
-      '#9e9e9e', // 6: Gray
-      '#ff9800'  // 7: Orange
+      '#ff9800', // 6: Orange
+      '#9e9e9e'  // 7: Gray
     ];
 
     function parseWolfText(raw) {
@@ -109,24 +115,30 @@
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
 
-      // Handle @c[n] color codes
-      safe = safe.replace(/@c\[(\d+)\]/g, (match, code) => {
+      // Ruby / furigana: \r[base,ruby]
+      safe = safe.replace(/\\r\[([^,\]]+),([^\]]+)\]/g, '<ruby>$1<rt>$2</rt></ruby>');
+
+      // Color codes: \c[n]
+      safe = safe.replace(/\\c\[(\d+)\]/g, (_, code) => {
         const idx = parseInt(code, 10);
         const color = colors[idx] || colors[0];
         return `</span><span style="color: ${color}">`;
       });
 
-      // Handle @s[n] font size codes
-      safe = safe.replace(/@s\[(\d+)\]/g, (match, size) => {
-        return `</span><span style="font-size: ${size}px">`;
+      // Font size codes: \f[n]
+      safe = safe.replace(/\\f\[(\d+)\]/g, (_, size) => {
+        const px = Math.max(10, Math.min(40, parseInt(size, 10)));
+        return `</span><span style="font-size: ${px}px">`;
       });
 
-      // Handle @b bold toggles
-      let boldState = false;
-      safe = safe.replace(/@b/g, () => {
-        boldState = !boldState;
-        return boldState ? '<strong>' : '</strong>';
+      // Border width / edge toggles: \wE[n], \E, \N
+      safe = safe.replace(/\\wE\[(\d+)\]/g, (_, w) => {
+        const bw = Math.max(0, Math.min(5, parseInt(w, 10)));
+        const shadow = bw === 0 ? 'none' : `0 0 ${bw}px #000, ${bw}px ${bw}px 0 #000, -${bw}px -${bw}px 0 #000, ${bw}px -${bw}px 0 #000, -${bw}px ${bw}px 0 #000`;
+        return `</span><span style="text-shadow: ${shadow}">`;
       });
+      safe = safe.replace(/\\E/g, '</span><span style="text-shadow: 1px 1px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000">');
+      safe = safe.replace(/\\N/g, '</span><span style="text-shadow: none">');
 
       // Line breaks
       safe = safe.replace(/\n/g, '<br>');
@@ -301,7 +313,7 @@
 
     const input = document.getElementById('trouble-search');
     const pills = matrix.querySelectorAll('.opcode-pill');
-    const cards = document.querySelectorAll('.trouble-card');
+    const cards = document.querySelectorAll('.trouble-entry, .trouble-card');
 
     let activeCategory = 'all';
 
@@ -317,7 +329,7 @@
 
       const sections = document.querySelectorAll('.trouble-section');
       sections.forEach(sec => {
-        const secCards = sec.querySelectorAll('.trouble-card');
+        const secCards = sec.querySelectorAll('.trouble-entry, .trouble-card');
         const hasVisible = Array.from(secCards).some(c => c.style.display !== 'none');
         sec.style.display = hasVisible ? '' : 'none';
       });

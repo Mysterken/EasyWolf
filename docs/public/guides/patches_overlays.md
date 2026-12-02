@@ -1,22 +1,9 @@
 # Authoring & Packaging Overlay Mods
 
-A step-by-step technical guide for mod authors, translators, and content creators on how to build, test, and distribute non-destructive overlay packages for EasyWolf.
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#delta-modding-philosophy">Delta Modding Philosophy</a></li>
-    <li><a href="#recognized-data-directories">Recognized Data Directories</a></li>
-    <li><a href="#archive-packaging-layouts">Archive Packaging Layouts</a></li>
-    <li><a href="#packaging-recipes">Packaging Recipes</a></li>
-    <li><a href="#testing-your-mod-locally">Testing Your Mod Locally</a></li>
-    <li><a href="#distribution-checklist">Distribution Checklist</a></li>
-  </ul>
-</details>
+Build, test, and distribute non-destructive translation and mod packages for EasyWolf.
 
 > [!NOTE]
-> **Looking for player-facing patch management?**
-> If you are a player looking to install, toggle, or reorder patches using the Launcher GUI or `patches.txt`, see the [Game Patches, Mod Overlays & SoundFonts Guide](game_patches.md).
+> Looking to install, toggle, or reorder patches as a player? See [Game Patches, Mod Overlays & SoundFonts](game_patches.md).
 
 ---
 
@@ -44,11 +31,12 @@ When EasyWolf's importer (`PatchStore::import`) processes a mod archive, it auto
 | `BasicData/` | `Game.dat` (title/system), `DataBase.dat` (system/user tables), `CommonEvent.dat` |
 | `MapData/` | Map bytecode files (`Map*.mps`) and map hierarchy tree (`MapTree.dat`) |
 | `Picture/` | Story event CGs, dialogue character busts, and UI cut-ins |
-| `Graphic/` | Titles, battle backgrounds, and system artwork |
 | `CharaChip/` | 4-direction / 8-direction walking character spritesheets |
 | `MapChip/` | 16px and 32px autotile and map tile graphics |
 | `SystemFile/` | System window skins, title logo graphics, and cursor pointers |
 | `BGM/` & `SE/` | Background music (`.ogg`, `.mp3`, `.mid`) and sound effects (`.wav`, `.ogg`) |
+
+*(If your mod modifies custom subdirectories outside this list, such as `Data/Font/` or `Data/Graphic/`, wrap the archive in a top-level `Data/` directory as shown in Layout B below.)*
 
 ---
 
@@ -93,9 +81,9 @@ You can package your mod archive using standard command-line tools:
 
 <div class="platform-tabs" data-sync="mod-packaging">
   <div class="tab-buttons">
-    <button class="tab-btn active" data-tab="bash">🐧 Linux / macOS</button>
-    <button class="tab-btn" data-tab="powershell">🪟 Windows PowerShell</button>
-    <button class="tab-btn" data-tab="python">🐍 Python (Cross-Platform)</button>
+    <button class="tab-btn active" data-tab="bash">Linux / macOS</button>
+    <button class="tab-btn" data-tab="powershell">Windows PowerShell</button>
+    <button class="tab-btn" data-tab="python">Python (Cross-Platform)</button>
   </div>
   <div class="tab-content active" data-tab="bash">
     <p><strong>Package using standard <code>zip</code>:</strong></p>
@@ -121,13 +109,13 @@ Compress-Archive -Path "Picture", "MapData", "Readme.txt" -DestinationPath "MyMo
 
 Before distributing your mod, verify it using either of these testing methods:
 
-### Method 1: Interactive Import in the Launcher GUI
-1. Open the EasyWolf launcher.
+### Method 1: Interactive Import on Android
+1. Open the EasyWolf Android launcher.
 2. On your target game's card, tap the **Patches** row.
 3. Tap **+ Add Patch** → **Add Patch File** and select your generated `MyMod_v1.0.zip`.
 4. Ensure the toggle switch is ON, launch the game, and verify your changes.
 
-### Method 2: Direct Loose-File Override (Rapid Iteration)
+### Method 2: Direct Loose-File Override (Desktop & Rapid Iteration)
 For live asset editing without zipping:
 1. Place your edited files directly into your standalone game's `Data/` folder (e.g. `MyGame/Data/Picture/hero.png`).
 2. Run `wolf-desktop path/to/MyGame`.

@@ -1,94 +1,65 @@
 # Troubleshooting & Common Pitfalls
 
-Quickly diagnose and resolve runtime errors, font discrepancies, audio quirks, package mounting issues, and presentation stutter in EasyWolf.
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#typography--text-rendering-issues">Typography & Text Rendering Issues</a></li>
-    <li><a href="#audio--sound-quirks">Audio & Sound Quirks</a></li>
-    <li><a href="#package--archive-mounting">Package & Archive Mounting</a></li>
-    <li><a href="#performance--frame-pacing">Performance & Frame Pacing</a></li>
-    <li><a href="#diagnostic-telemetry-hud">Diagnostic Telemetry HUD</a></li>
-    <li><strong>Subsections:</strong>
-      <ul>
-        <li><a href="troubleshooting_typography.html">Typography, Mojibake & Missing Glyphs</a></li>
-        <li><a href="troubleshooting_audio.html">Audio Loops, MIDI Silence & Codecs</a></li>
-        <li><a href="troubleshooting_archives.html">Package Mounting & Path Mismatches</a></li>
-      </ul>
-    </li>
-  </ul>
-</details>
+Diagnose and resolve font issues, audio quirks, archive loading errors, and frame pacing stutter. For focused guides, see [Typography & Font Issues](troubleshooting_typography.md), [Audio & Sound Quirks](troubleshooting_audio.md), and [Package & Archive Mounting](troubleshooting_archives.md).
 
 <div class="interactive-troubleshooting-matrix" id="trouble-matrix">
-  <div style="font-weight: 700; font-size: 15px; margin-bottom: 8px;">🛠️ Rapid Issue Triage & Problem Finder</div>
-  <div style="font-size: 13px; opacity: 0.85; margin-bottom: 12px;">Filter common runtime symptoms to find diagnostic steps and solutions immediately:</div>
+  <div style="font-weight: 700; font-size: 15px; margin-bottom: 8px;">Issue Finder</div>
+  <div style="font-size: 13px; opacity: 0.85; margin-bottom: 12px;">Filter common symptoms to jump directly to the fix:</div>
   <div class="opcode-search-bar" style="margin-bottom: 10px;">
-    <input type="text" id="trouble-search" class="opcode-search-input" placeholder="Search by error message, symptom (e.g. 'tofu', 'Game.dat', 'silent BGM', 'stutter')...">
+    <input type="text" id="trouble-search" class="opcode-search-input" placeholder="Search by error or symptom (e.g. 'tofu', 'Game.dat', 'silent BGM', 'stutter')...">
     <div class="opcode-filter-pills" style="margin-top: 8px;">
       <button type="button" class="opcode-pill active" data-tcat="all">All Issues</button>
-      <button type="button" class="opcode-pill" data-tcat="text">Typography & Text</button>
-      <button type="button" class="opcode-pill" data-tcat="audio">Audio & Sound</button>
-      <button type="button" class="opcode-pill" data-tcat="archive">Archives & Saves</button>
-      <button type="button" class="opcode-pill" data-tcat="perf">Pacing & Display</button>
+      <button type="button" class="opcode-pill" data-tcat="text">Typography &amp; Text</button>
+      <button type="button" class="opcode-pill" data-tcat="audio">Audio &amp; Sound</button>
+      <button type="button" class="opcode-pill" data-tcat="archive">Archives &amp; Saves</button>
+      <button type="button" class="opcode-pill" data-tcat="perf">Pacing &amp; Display</button>
     </div>
   </div>
 </div>
 
 <section class="trouble-section" data-section-category="text">
 
-## Typography & Text Rendering Issues
+## Typography & Text Rendering
 
-<div class="trouble-card" data-category="text">
+<div class="trouble-entry" data-category="text">
 
-### 🔤 Text displays as tofu / empty boxes (□□□) or question marks (???)
+### Text displays as empty boxes or question marks
 
-<div class="trouble-box trouble-diagnosis">
-  <div class="trouble-box-label">🔍 Root Cause & Diagnosis</div>
-  The game's <code>Game.dat</code> specifies a Windows Japanese typeface (such as <code>MS Gothic</code> or <code>MS Mincho</code>) that is not installed on non-Windows platforms (Linux, macOS, Android, Web), and no system CJK fallback was located.
-</div>
+**Cause:** The game's `Game.dat` requests a Windows Japanese font (such as `MS Gothic` or `MS Mincho`) that is missing on Linux, macOS, or Android, and no system Japanese fallback font was found.
 
-<div class="trouble-box trouble-solution">
-  <div class="trouble-box-label">💡 Actionable Solution</div>
-  <ul>
-    <li><strong>Option A (Install System Fonts):</strong> Install CJK font packages:
-      <ul>
-        <li>Debian / Ubuntu: <code>sudo apt install fonts-noto-cjk fonts-ipafont fonts-takao</code></li>
-        <li>Arch Linux: <code>sudo pacman -S noto-fonts-cjk</code></li>
-      </ul>
-    </li>
-    <li><strong>Option B (Zero-Config Embedding):</strong> Place any standard <code>.ttf</code>, <code>.otf</code>, or <code>.ttc</code> font file directly in the game folder, <code>fonts/</code>, or <code>Data/Font/</code>. EasyWolf automatically prioritizes game-bundled fonts over system fonts.</li>
-    <li><strong>Option C (WSL / Dual-Boot):</strong> EasyWolf automatically indexes Windows fonts from <code>/mnt/c/Windows/Fonts</code> on WSL hosts.</li>
-  </ul>
-  <p>For advanced font discovery rules, see <a href="troubleshooting_typography.html">Typography, Mojibake & Missing Glyphs</a>.</p>
-</div>
+**Fix:**
+
+- **Install system Japanese fonts (Linux):**
+  - Debian / Ubuntu: `sudo apt install fonts-noto-cjk fonts-ipafont fonts-takao`
+  - Arch Linux: `sudo pacman -S noto-fonts-cjk`
+
+- **Bundle a font directly (any platform):** Drop any `.ttf`, `.otf`, or `.ttc` font file into the game folder, `fonts/`, or `Data/Font/` (or import a font patch on Android). Game-bundled fonts override system fonts automatically.
+
+- **WSL:** EasyWolf automatically indexes Windows fonts from `/mnt/c/Windows/Fonts`.
+
+See [Typography, Mojibake & Missing Glyphs](troubleshooting_typography.md) for details.
 
 </div>
 
-<div class="trouble-card" data-category="text">
+<div class="trouble-entry" data-category="text">
 
-### 🈶 Japanese or translated dialogue displays garbled characters (mojibake)
+### Japanese or translated text looks garbled (mojibake)
 
-<div class="trouble-box trouble-diagnosis">
-  <div class="trouble-box-label">🔍 Root Cause & Diagnosis</div>
-  The game data files are encoded in <strong>Shift-JIS</strong> (<code>CP932</code>, standard in WOLF RPG 2.x), but an external unzipping tool stripped or converted the byte sequences to UTF-8 improperly, or re-saved text without a UTF-8 BOM.
-</div>
+**Cause:** WOLF RPG 2.x games encode filenames and text in Shift-JIS (`CP932`). Extracting a Japanese `.zip` archive with a non-Shift-JIS unzip tool corrupts filenames, or re-saving text in the wrong encoding breaks strings.
 
-<div class="trouble-box trouble-solution">
-  <div class="trouble-box-label">💡 Actionable Solution</div>
-  <ul>
-    <li>Extract the original <code>.zip</code> using a Shift-JIS aware unpacker:
-      <pre><code class="language-bash">7z x -mcp=932 game.zip</code></pre>
-    </li>
-    <li>Or run the raw <code>.zip</code> archive directly in EasyWolf without extracting—EasyWolf's internal VFS handles Shift-JIS container names automatically:
-      <pre><code class="language-bash">cargo run -p wolf-desktop -- game.zip</code></pre>
-    </li>
-  </ul>
-</div>
+**Fix:**
+
+- Extract the original `.zip` with Shift-JIS codepage support:
+  ```bash
+  7z x -mcp=932 game.zip
+  ```
+
+- Or open the `.zip` archive directly in EasyWolf without extracting (EasyWolf reads Shift-JIS archive entries automatically):
+  ```bash
+  wolf-desktop game.zip
+  ```
 
 </div>
-
-<hr/>
 
 </section>
 
@@ -96,48 +67,31 @@ Quickly diagnose and resolve runtime errors, font discrepancies, audio quirks, p
 
 ## Audio & Sound Quirks
 
-<div class="trouble-card" data-category="audio">
+<div class="trouble-entry" data-category="audio">
 
-### 🔇 Sound effects play, but Background Music (BGM) is silent
+### Sound effects play, but background music (BGM) is silent
 
-<div class="trouble-box trouble-diagnosis">
-  <div class="trouble-box-label">🔍 Root Cause & Diagnosis</div>
-  The game uses Standard MIDI (<code>.mid</code>) background music, and software synthesis cannot find a General MIDI soundbank.
-</div>
+**Cause:** The game uses Standard MIDI (`.mid`) music and a custom build or invalid custom SoundFont path left the MIDI synth without a valid `.sf2` bank.
 
-<div class="trouble-box trouble-solution">
-  <div class="trouble-box-label">💡 Actionable Solution</div>
-  <p>EasyWolf embeds <strong>microGM</strong> (2.6 MB General MIDI soundbank) by default. If using custom builds without embedded assets:</p>
-  <ol>
-    <li><strong>Environment Variable:</strong>
-      <pre><code class="language-bash">export EASYWOLF_SOUNDFONT=/path/to/FluidR3_GM.sf2
-wolf-desktop path/to/game</code></pre>
-    </li>
-    <li><strong>Game Folder:</strong> Drop any General MIDI soundbank named <code>soundfont.sf2</code> directly into the game root or <code>Data/</code> folder.</li>
-    <li><strong>In-Game Settings:</strong> Press <kbd>F2</kbd> (or <kbd>Start</kbd> on gamepad) to open the settings modal, select the <strong>Audio</strong> tab, and pick a custom <code>.sf2</code> soundbank.</li>
-  </ol>
-  <p>For more details, see <a href="troubleshooting_audio.html">Audio Loops, MIDI Silence & Codecs</a>.</p>
-</div>
+**Fix:**
+
+1. EasyWolf embeds the **microGM** General MIDI SoundFont by default. In **Settings → Audio** (`F2` on desktop, **Back** on Android), switch **SoundFont** back to **Built-in**, or select a valid `.sf2` file.
+
+2. You can also drop `soundfont.sf2` directly into the game folder or `Data/`, or set `EASYWOLF_SOUNDFONT=/path/to/FluidR3_GM.sf2` on desktop.
+
+See [Audio Loops, MIDI Silence & Codecs](troubleshooting_audio.md) for more audio fixes.
 
 </div>
 
-<div class="trouble-card" data-category="audio">
+<div class="trouble-entry" data-category="audio">
 
-### 🔇 In Web Player, audio is silent until clicked
+### Web Player is silent until you click
 
-<div class="trouble-box trouble-diagnosis">
-  <div class="trouble-box-label">🔍 Root Cause & Diagnosis</div>
-  Modern web browsers block <code>AudioContext</code> emission until a user gesture occurs on the page (browser Autoplay Policy).
-</div>
+**Cause:** Modern web browsers block audio playback until you click or tap the page (browser autoplay policy).
 
-<div class="trouble-box trouble-solution">
-  <div class="trouble-box-label">💡 Actionable Solution</div>
-  Click anywhere on the Web Player canvas or press any key to unlock the audio context.
-</div>
+**Fix:** Click or tap anywhere on the game canvas once (or press a key) to unlock browser audio.
 
 </div>
-
-<hr/>
 
 </section>
 
@@ -145,49 +99,37 @@ wolf-desktop path/to/game</code></pre>
 
 ## Package & Archive Mounting
 
-<div class="trouble-card" data-category="archive">
+<div class="trouble-entry" data-category="archive">
 
-### 📁 "Error: Game.dat not found" on launch
+### "Error: Game.dat not found" on launch
 
-<div class="trouble-box trouble-diagnosis">
-  <div class="trouble-box-label">🔍 Root Cause & Diagnosis</div>
-  The game folder structure is nested inside a subfolder, or files were zipped with a wrapper directory.
-</div>
+**Cause:** The folder you opened is one level too high (wrapping the actual game folder) or does not contain `Data/BasicData/Game.dat` or `Data.wolf`.
 
-<div class="trouble-box trouble-solution">
-  <div class="trouble-box-label">💡 Actionable Solution</div>
-  <ul>
-    <li>Ensure the target directory directly contains <code>Game.dat</code> (or <code>Data/BasicData/Game.dat</code>).</li>
-    <li>Re-package the game archive cleanly from the root using <code>tools/zip_game.py</code>:
-      <pre><code class="language-bash">python3 tools/zip_game.py path/to/game_folder game.zip</code></pre>
-    </li>
-  </ul>
-</div>
+**Fix:**
+
+- Point EasyWolf directly at the folder containing `Data/` (or `Data.wolf`), or at `Data/` itself.
+
+- If packaging a web ZIP, create it with `python3 tools/zip_game.py path/to/game_folder game.zip` so `Data/` sits at the archive root.
 
 </div>
 
-<div class="trouble-card" data-category="archive">
+<div class="trouble-entry" data-category="archive">
 
-### 🔐 Custom-passphrased game packages fail to open
+### Custom-passphrased or protected game packages fail to open
 
-<div class="trouble-box trouble-diagnosis">
-  <div class="trouble-box-label">🔍 Root Cause & Diagnosis</div>
-  The game package uses a custom creator-set passphrase, or uses WOLF RPG Editor Pro protection (which EasyWolf refuses; only keyless wrapped <code>.ttf.wolfx</code>, <code>.otf.wolfx</code> and <code>.ttc.wolfx</code> fonts are decoded in RAM for typography rendering).
-</div>
+**Cause:** The game package uses a custom creator passphrase, or uses WOLF RPG Editor Pro protection (which EasyWolf refuses; only keyless wrapped `.ttf.wolfx`, `.otf.wolfx`, and `.ttc.wolfx` fonts are decoded in RAM for rendering).
 
-<div class="trouble-box trouble-solution">
-  <div class="trouble-box-label">💡 Actionable Solution</div>
-  <p>If the game's creator supplied a passphrase, pass it via CLI or environment variable:</p>
-  <pre><code class="language-bash">wolf-desktop --game-passphrase 0x1234ABCD path/to/game
+**Fix:** If the creator provided a hex passphrase, pass it at launch:
+
+```bash
+wolf-desktop --game-passphrase 0x1234ABCD path/to/game
 # or
-EASYWOLF_GAME_PASSPHRASE=0x1234ABCD wolf-desktop path/to/game</code></pre>
-  <p>An optional local <code>keys.toml</code> adds to the built-in archive parameters: <code>--keys-file path/to/keys.toml</code> or <code>EASYWOLF_KEYS_FILE</code> on desktop, a <code>keys.toml</code> beside <code>game-passphrase.txt</code> on Android, or a drop or import in the web player.</p>
-  <p>For package mounting checks, see <a href="troubleshooting_archives.html">Package Mounting & Path Mismatches</a>.</p>
-</div>
+EASYWOLF_GAME_PASSPHRASE=0x1234ABCD wolf-desktop path/to/game
+```
+
+An optional local `keys.toml` adds to built-in archive parameters (`--keys-file` or `EASYWOLF_KEYS_FILE` on desktop, beside `game-passphrase.txt` on Android, or dropped in the Web Player). See [Package Mounting & Path Mismatches](troubleshooting_archives.md).
 
 </div>
-
-<hr/>
 
 </section>
 
@@ -195,50 +137,51 @@ EASYWOLF_GAME_PASSPHRASE=0x1234ABCD wolf-desktop path/to/game</code></pre>
 
 ## Performance & Frame Pacing
 
-<div class="trouble-card" data-category="perf">
+<div class="trouble-entry" data-category="perf">
 
-### ⚡ Stutter or jitter on high-refresh displays (120 Hz, 144 Hz, 240 Hz)
+### Stutter or jitter on high-refresh displays (120 Hz, 144 Hz, 240 Hz)
 
-<div class="trouble-box trouble-diagnosis">
-  <div class="trouble-box-label">🔍 Root Cause & Diagnosis</div>
-  Display refresh rate is not an integer multiple of the 60 UPS simulation clock, causing presentation phase drift.
-</div>
+**Cause:** Display refresh rate is not an even multiple of the 60 UPS simulation clock, causing uneven frame pacing.
 
-<div class="trouble-box trouble-solution">
-  <div class="trouble-box-label">💡 Actionable Solution</div>
-  <ul>
-    <li>Switch presentation mode to <code>mailbox</code>:
-      <pre><code class="language-bash">wolf-desktop --present-mode mailbox --frame-latency 2 path/to/game</code></pre>
-    </li>
-    <li>Lock simulation to display VSync:
-      <pre><code class="language-bash">wolf-desktop --tick-source vsync path/to/game</code></pre>
-    </li>
-    <li>Press <kbd>F11</kbd> to enter borderless fullscreen mode.</li>
-  </ul>
-</div>
+**Fix:**
+
+- Switch presentation mode to `mailbox`:
+  ```bash
+  wolf-desktop --present-mode mailbox --frame-latency 2 path/to/game
+  ```
+
+- Or lock simulation ticks to display VSync:
+  ```bash
+  wolf-desktop --tick-source vsync path/to/game
+  ```
+
+- Press `F11` to test borderless fullscreen mode.
 
 </div>
-
-<hr/>
 
 </section>
 
 <section class="trouble-section" data-section-category="perf">
 
-## Diagnostic Telemetry HUD
+## Diagnostic HUD & Bug Bundles
 
-When diagnosing any runtime issue, press the function hotkeys in `wolf-desktop` to inspect live engine state:
-- <kbd>F1</kbd>, <kbd>F3</kbd>, or <kbd>F8</kbd>: Opens the **Engine** tab (tick rate, frame pacing, memory, and engine faults).
-- <kbd>F7</kbd>: Opens the **Pictures** tab (active picture slots, coordinates, opacity, and blend modes).
-- <kbd>F9</kbd>: Opens the **Variables** tab (inspect live system and user variables).
-- <kbd>Tab</kbd>: Cycles through Engine → Pictures → Variables → Audio → Events.
-- <kbd>F6</kbd> / <kbd>.</kbd> *(Developer Mode)*: Pauses / resumes simulation (`[PAUSED]` in the window title) and steps exactly one frame per press while paused.
-- <kbd>F10</kbd> *(Developer Mode)*: One-click **bug bundle**. Saves `easywolf-bug-<game>-<time>.ewbug.zip` beside the log files (the same folder as `easywolf-hud-report.txt`) and puts its path on the clipboard; the panel's **Bundle** chip does the same. It holds a savestate of the moment, one from 3 to 6 seconds earlier, the input in between, a screenshot and the report, so the bug can be replayed exactly: attach it to the issue. Developers replay it with `cargo run -p wolf-tools --bin replay_state -- <game_dir> <bundle> --pre`, or open it in the player with `wolf-desktop --load-state <bundle> --paused <game>`.
-- <kbd>Shift</kbd>+<kbd>F6</kbd> / <kbd>Shift</kbd>+<kbd>F7</kbd> *(Developer Mode)*: Quick-save the whole running game to `quicksave.ewstate` and load it back, to retry a scene as many times as needed.
-- The **Copy** chip in the panel's header puts the open tab on the clipboard as plain text (the Variables tab copies every non-zero variable — `V`, `Sys`, `S`, map-event `Self[0..10]`, and active Common Event `C[0..100]` — not just the page on screen). The **Report** chip copies one block for a bug report: version and platform, compatibility profile and full call stack, all tabs, extended picture details, recent faults, the last 200 VM commands/variable writes (when Developer Mode is enabled), and the last lines of the log, with your home folder hidden. Where the clipboard cannot be used the text is saved as `easywolf-hud.txt` or `easywolf-hud-report.txt` beside the log files (a download in the browser; the share sheet on Android).
-- Enable verbose logging on the terminal:
+Press these shortcuts in `wolf-desktop` to inspect live engine state or capture a reproducible bug report (shortcuts marked **Developer Mode** require enabling **Developer Options** under **Settings → System**):
+
+- **`F1`, `F3`, or `F8`:** Open the **Engine** tab (tick rate, frame pacing, memory, and engine faults).
+
+- **`F7` / `F9`:** Open the **Pictures** tab (z-order, coordinates, opacity, blend mode) or **Variables** tab (`Tab` cycles Engine → Pictures → Variables → Audio → Events).
+
+- **`F6` / `.` *(Developer Mode)*:** Pause or resume simulation (`[PAUSED]` in the window title) and step one frame at a time while paused.
+
+- **`Shift+F6` / `Shift+F7` *(Developer Mode)*:** Quick-save (`quicksave.ewstate`) and quick-load the running game state to retry a scene repeatedly.
+
+- **`F10` *(Developer Mode)* (or the HUD's Bundle chip):** Save a one-click `.ewbug.zip` bug bundle (current state, 3–6 s pre-state, inputs in between, screenshot, and report) beside the log files and copy its path to your clipboard. Developers replay it with `cargo run -p wolf-tools --bin replay_state -- <game_dir> <bundle> --pre`, or open it in `wolf-desktop --load-state <bundle> --paused <game>`.
+
+- **Copy / Report chips:** **Copy** puts the open tab on the clipboard as plain text. **Report** copies a sanitized summary (version, platform, compatibility profile, call stack, all tabs, recent faults, last 200 VM commands, and recent logs, with your home directory stripped). Where no clipboard is available, the text saves beside the logs (`easywolf-hud.txt` / `easywolf-hud-report.txt`), downloads in the browser, or opens the share sheet on Android.
+
+- **Verbose terminal logs:**
   ```bash
-  EASYWOLF_LOG=vm,var,xfer cargo run -p wolf-desktop -- path/to/game
+  EASYWOLF_LOG=vm,var,xfer wolf-desktop path/to/game
   ```
 
 </section>

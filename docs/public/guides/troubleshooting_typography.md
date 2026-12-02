@@ -1,31 +1,21 @@
 # Troubleshooting: Typography & Text Rendering
 
-Diagnose and resolve missing glyphs, line-wrap issues, and character encoding mojibake.
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#mojibake--garbled-japanese-characters">Mojibake (Garbled Japanese Characters)</a></li>
-    <li><a href="#missing-cjk-glyphs--blank-boxes">Missing CJK Glyphs & Blank Boxes</a></li>
-    <li><a href="#unexpected-textbox-line-wrapping">Unexpected Textbox Line Wrapping</a></li>
-    <li><a href="#fontconfig-diagnostic-commands">Fontconfig Diagnostic Commands</a></li>
-  </ul>
-</details>
+Diagnose and resolve missing glyphs, unexpected line wrapping, and character encoding mojibake.
 
 <div class="comparison-slider-container">
   <div class="comparison-after">
     <div style="font-size: 20px; font-weight: bold; margin-bottom: 6px;">勇者よ、旅立ちの時が来た！</div>
     <div style="font-size: 13px; opacity: 0.85;">EasyWolf CJK Dynamic Fallback (Clear Noto Sans / MS Gothic metrics)</div>
-    <span class="comparison-label">✨ EasyWolf</span>
+    <span class="comparison-label">EasyWolf</span>
   </div>
   <div class="comparison-before">
     <div style="font-size: 20px; font-weight: bold; margin-bottom: 6px;">ÅlŠÔ‚±‚ñ‚É‚¿‚Í □□□</div>
     <div style="font-size: 13px; opacity: 0.85;">Encoding Mismatch (Shift-JIS misinterpreted as CP1252 / Missing CJK)</div>
-    <span class="comparison-label">❌ Mojibake</span>
+    <span class="comparison-label">Mojibake</span>
   </div>
   <div class="comparison-divider"></div>
 </div>
-<p style="text-align: center; font-size: 12px; opacity: 0.7; margin-top: -10px;">Drag the center slider to compare corrupted mojibake vs clean EasyWolf typography rendering.</p>
+<p style="text-align: center; font-size: 12px; opacity: 0.7; margin-top: -10px;">Drag the center slider to compare corrupted mojibake against EasyWolf fallback rendering.</p>
 
 ## Mojibake (Garbled Japanese Characters)
 
@@ -72,7 +62,7 @@ Original WOLF RPG Editor dialogue windows are calibrated for fixed Japanese char
 ### Solution
 
 **For Players & Modders:**
-1. **Drop a Condensed Font:** Place a condensed or narrow proportional font (e.g., `LiberationSansNarrow.ttf` or `Arimo.ttf`) renamed to `font.ttf` or the game's font name in the game folder.
+1. **Supply a Matching Condensed Font:** Place a condensed font (`.ttf` / `.otf`) in the game folder or `fonts/` whose internal TrueType family name matches the font requested in `Game.dat` (EasyWolf matches internal font family names, not filenames; renaming a font file has no effect).
 2. **In-Game Display Scaling:** Press <kbd>F2</kbd> to open settings, or press <kbd>F4</kbd> to cycle window scaling factor to 2x or 3x for crisper, unclipped rendering.
 
 **For Game Authors & Translators:**

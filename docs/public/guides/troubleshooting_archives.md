@@ -1,16 +1,6 @@
 # Troubleshooting: Archive & Package Mounting
 
-Diagnose and resolve file mounting errors, missing assets, and `.wolf` package issues.
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#game-exe-or-data--folder-not-found">Game.exe or Data/ Folder Not Found</a></li>
-    <li><a href="#custom-passphrased-or-pro-protected-packages">Custom-Passphrased or Pro-Protected Packages</a></li>
-    <li><a href="#case-sensitivity-issues-on-linux">Case-Sensitivity Issues on Linux</a></li>
-    <li><a href="#corrupt-or-truncated-save-files">Corrupt or Truncated Save Files</a></li>
-  </ul>
-</details>
+Diagnose and resolve game root errors, passphrased or Pro-protected packages, Linux case-sensitivity mismatches, and truncated saves.
 
 ## Game.exe or Data/ Folder Not Found
 

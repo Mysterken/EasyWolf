@@ -1,23 +1,9 @@
 # Asset Packaging & Archive Formats
 
-A practical guide to organizing WOLF RPG Editor assets, mounting `.wolf` archive packages, configuring translation/mod overlays, and generating streaming-optimized ZIP packages for the web.
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#vfs-container-resolution-pipeline">VFS Container Resolution Pipeline</a></li>
-    <li><a href="#asset-directory-layout--organization">Asset Directory Layout & Organization</a></li>
-    <li><a href="#storage-layout--loading-speed">Storage Layout & Loading Speed</a></li>
-    <li><a href="#web-streaming-zip-packaging--tools-zip_game-py">Web Streaming ZIP Packaging (tools/zip_game.py)</a></li>
-    <li><a href="#tiered-streaming-architecture--webassembly">Tiered Streaming Architecture (WebAssembly)</a></li>
-    <li><a href="#package-passphrases--protected-games">Package Passphrases & Protected Games</a></li>
-    <li><a href="#supported-asset-media-formats">Supported Asset Media Formats</a></li>
-  </ul>
-</details>
+Organize WOLF RPG Editor game assets, mount `.wolf` archive containers, choose the fastest storage layout per platform, and generate streaming-ready ZIP packages for the web.
 
 > [!NOTE]
-> **Looking for binary format references?**
-> - See [Format Overview & Container Architecture](../reference/formats_overview.md) and [wolf-parsers Architecture](../explanation/internals_parsers.md) for unprotected `.dat`, `.mps`, and `.sav` format details.
+> For field-level binary specifications of `.dat`, `.mps`, and `.sav` files, see [Format Overview & Container Architecture](../reference/formats_overview.md) and [wolf-parsers Architecture](../explanation/internals_parsers.md).
 
 ---
 
@@ -100,20 +86,23 @@ How a game is stored directly affects **launch time**, **RAM footprint**, and **
 
 | Storage / Packaging Layout | Startup Speed | RAM Usage | Runtime Read Speed | Platform Support |
 | :--- | :--- | :--- | :--- | :--- |
-| **Game folder (loose files)** | **Fastest** | **Lowest** | **Fastest** — direct `std::fs::read` from the OS page cache with zero decompression overhead. | Desktop, Android, Web (folder drop) |
-| **Game folder (with `.wolf` packages)** | **Fast** — reads only each `.wolf` file table at launch. | **Low** — `.wolf` containers stay on disk and stream requested entries via `FileSource`. | **Fast** — seeks to and decodes only the requested `.wolf` entry in RAM. | Desktop, Android, Web (folder drop) |
-| **`.zip` (loose files inside)** | **Fast** — reads only the ZIP central directory (`ZipFiles`). | **Low** — only the directory index stays resident. | **Fast (`Stored`) / Good (`Deflate`)** — `Stored` entries read directly; `Deflate` entries inflate on CPU per read (no per-file cache in `ZipFiles`). | Desktop, Android (`EasyWolf/Games/`), Web (`?stream=` & drop) |
-| **`.zip` (containing `.wolf` packages)** | **Slower** — `.wolf` containers inside a `.zip` cannot stream by byte range, so each `.wolf` file is loaded whole into RAM at launch. | **Higher** — holds the full `.wolf` package bytes in RAM. | **Fast** once loaded — `.wolf` entries are served from memory. | Desktop, Android (`EasyWolf/Games/`), Web (`?stream=` & drop) |
-| **`.7z` / `.rar` (solid archives)** | **Slowest** — must read the entire archive and decode all game files into RAM at launch. | **Highest** — holds the full unpacked game in `MemoryFiles` RAM (plus the archive buffer while opening). | **Fast** once loaded — all assets live in RAM. | Desktop CLI / exe drop & Web drop only *(must be unpacked first on Android & Desktop Shelf)* |
+| **Game folder (loose files)** | **Fastest** | **Lowest** | **Fastest:** direct `std::fs::read` from the OS page cache with zero decompression overhead. | Desktop, Android, Web (folder drop) |
+| **Game folder (with `.wolf` packages)** | **Fast:** reads only each `.wolf` file table at launch. | **Low:** `.wolf` containers stay on disk and stream requested entries via `FileSource`. | **Fast:** seeks to and decodes only the requested `.wolf` entry in RAM. | Desktop, Android, Web (folder drop) |
+| **`.zip` (loose files inside)** | **Fast:** reads only the ZIP central directory (`ZipFiles`). | **Low:** only the directory index stays resident. | **Fast (`Stored`) / Good (`Deflate`):** `Stored` entries read directly; `Deflate` entries inflate per read. | Desktop, Android (`EasyWolf/Games/`), Web (`?stream=` and drop) |
+| **`.zip` (containing `.wolf` packages)** | **Slower:** `.wolf` containers inside a `.zip` cannot stream by byte range, so each `.wolf` file loads whole into RAM at launch. | **Higher:** holds the full `.wolf` package bytes in RAM. | **Fast** once loaded: `.wolf` entries are served from memory. | Desktop, Android (`EasyWolf/Games/`), Web (`?stream=` and drop) |
+| **`.7z` / `.rar` (solid archives)** | **Slowest:** must read and decode the entire archive into RAM at launch. | **Highest:** holds the full unpacked game in `MemoryFiles` RAM (plus the archive buffer while opening). | **Fast** once loaded: all assets live in RAM. | Desktop CLI / exe drop and Web drop only *(unpacked first on Android & Desktop Shelf)* |
 
 ### How to Pack & Run Games for Maximum Speed
 
-- **For Desktop & Android players (fastest overall):** Extract downloaded `.zip`, `.7z`, or `.rar` archives into a regular game folder. Keeping `.wolf` packages directly inside a game folder (rather than inside a `.zip`) lets EasyWolf stream entries from disk instead of loading entire `.wolf` containers into RAM at launch.
+- **For Desktop and Android players (fastest overall):** Extract downloaded `.zip`, `.7z`, or `.rar` archives into a regular game folder. Keeping `.wolf` packages directly inside a game folder (rather than inside a `.zip`) lets EasyWolf stream entries from disk instead of loading entire `.wolf` containers into RAM at launch.
+
 - **When distributing a single `.zip` for direct play:**
-  - If your game uses loose files (`Data/`), a `.zip` opens quickly with minimal RAM. Packing media assets (`.png`, `.ogg`, `.mp3`) with **`ZIP_STORED`** (uncompressed) eliminates per-read `Deflate` CPU work while keeping database/map files (`.dat`, `.mps`) `Deflate`-compressed.
-  - Avoid shipping large `.wolf` containers *inside* a `.zip` if fast launch and low RAM are priorities—prefer an extracted folder distribution or loose files inside the `.zip`.
-- **For Web HTTP Streaming (`?stream=`):** Loose files inside `game.zip` (generated by `tools/zip_game.py`) enable true 3-tier HTTP `Range` streaming so the game boots after downloading only ~2%–5% of the archive. If `Data/` contains `.wolf` packages, the browser fetches those `.wolf` packages whole during Tier 1 before frame 0.
-- **Avoid `.7z` and `.rar` for direct playback:** Use `.7z` or `.rar` only for compact downloads that players will extract to a folder. Unencrypted, non-split `.7z`/`.rar` files can be launched directly via `wolf-desktop` CLI or Web drag-and-drop, but they incur a full-archive decode into RAM at startup and are not playable unextracted on Android or from the Desktop Console Shelf.
+  - If your game uses loose files (`Data/`), a `.zip` opens quickly with minimal RAM. Packing media assets (`.png`, `.ogg`, `.mp3`) with **`ZIP_STORED`** (uncompressed) avoids per-read `Deflate` CPU work while keeping database and map files (`.dat`, `.mps`) `Deflate`-compressed.
+  - Avoid shipping large `.wolf` containers inside a `.zip` if fast launch and low RAM matter. Prefer an extracted folder distribution or loose files inside the `.zip`.
+
+- **For Web HTTP Streaming (`?stream=`):** Loose files inside `game.zip` (generated by `tools/zip_game.py`) enable 3-tier HTTP `Range` streaming so the game boots after downloading roughly 2%–5% of the archive. If `Data/` contains `.wolf` packages, the browser fetches those `.wolf` packages whole during Tier 1 before frame 0.
+
+- **Avoid `.7z` and `.rar` for direct playback:** Use `.7z` or `.rar` only for compact downloads that players extract to a folder. Unencrypted, non-split `.7z`/`.rar` files can launch directly via `wolf-desktop` CLI or Web drag-and-drop, but they decode the full archive into RAM at startup and cannot play unextracted on Android or from the Desktop Console Shelf.
 
 ---
 
@@ -148,7 +137,7 @@ When playing in a web browser, EasyWolf achieves instant startup (under 2 second
 | **Tier 3: On-Demand** | Late Game & Transient Assets | Late-game maps, sound effects (`SE/`), battle animations, character portraits, and cutscene CGs | **Lazy HTTP Range Fetch:** Retrieved asynchronously over HTTP 206 as events fire. |
 
 > [!NOTE]
-> Individual loose files inside `game.zip` are fetched on demand via HTTP `Range: bytes=start-end` requests so the browser never downloads the full archive upfront. However, `.wolf` packages inside `game.zip` (`Data.wolf`, `SE.wolf`, etc.) are fetched whole in Tier 1 and read in memory—for the fastest web boot times, package loose `Data/` assets into `game.zip` rather than wrapping large `.wolf` containers inside it.
+> Individual loose files inside `game.zip` are fetched on demand via HTTP `Range: bytes=start-end` requests so the browser never downloads the full archive upfront. However, `.wolf` packages inside `game.zip` (`Data.wolf`, `SE.wolf`, etc.) are fetched whole in Tier 1 and read in memory. For the fastest web boot times, package loose `Data/` assets into `game.zip` rather than wrapping large `.wolf` containers inside it.
 
 ---
 
@@ -241,6 +230,6 @@ EasyWolf handles standard asset formats natively across all desktop, mobile, and
 | Category | Formats | Processing & Engine Invariants |
 | :--- | :--- | :--- |
 | **Graphics** | PNG, BMP, JPEG | • Alpha channels supported natively.<br>• Automatic color-key transparency for 24-bit RGB using the top-left pixel or magenta `RGB(255, 0, 255)`.<br>• Scaled via nearest-neighbor or bilinear filtering in `wolf-render`. |
-| **Audio (BGM/BGS)** | Ogg Vorbis, MP3, WAV | • **Sample-Accurate Looping:** Vorbis comment tags (`<LOOPSTART>`, `<LOOPLENGTH>`) and ID3v2 `COMM` frames parsed seamlessly.<br>• **LRU Audio Cache:** Pre-decoded into `Arc<[f32]>` audio buffers with an LRU capacity of `BGM_CACHE_LIMIT = 4`. |
+| **Audio (BGM/BGS)** | Ogg Vorbis, MP3, WAV | • **Sample-Accurate Looping:** Vorbis comment tags (`<LOOPSTART>`, `<LOOPLENGTH>`) and ID3v2 `COMM` frames parsed natively.<br>• **Bounded Audio Cache:** Caches encoded audio bytes (`Arc<[u8]>`) up to `BGM_CACHE_LIMIT = 4` (clearing when full) to bound RAM while avoiding repeated disk reads. |
 | **MIDI Music** | `.mid`, `.midi` | • Real-time synthesis via pure-Rust `rustysynth`.<br>• Rendered using statically embedded or user-supplied SoundFont banks (`.sf2`). |
 | **Data & Scripts** | `.dat`, `.mps`, `.project` | • Strongly-typed zero-copy binary parsing via `wolf-parsers`.<br>• Automatic encoding detection between Japanese Shift-JIS (`CP932`) and UTF-8 (`0x55` mode byte). |

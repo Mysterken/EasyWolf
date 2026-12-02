@@ -1,19 +1,6 @@
 # Regression Audits & Visual Golden Comparison
 
-Learn how to audit full games headlessly, stress-test the reference corpus with bot exploration, and compare frames against visual golden baselines to ensure zero behavioral or rendering regressions.
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#the-visual-golden-harness">The Visual Golden Harness</a></li>
-    <li><a href="#auditing-the-full-game-corpus">Auditing the Full Game Corpus</a></li>
-    <li><a href="#single-game-headless-auditing">Single-Game Headless Auditing</a></li>
-    <li><a href="#visual-golden-frame-comparison">Visual Golden Frame Comparison</a></li>
-    <li><a href="#invariants-checked-during-audit">Invariants Checked During Audit</a></li>
-  </ul>
-</details>
-
----
+Audit games headlessly, run automated bot exploration, and compare offscreen rendered frames against reference baselines to catch behavioral or rendering regressions.
 
 ## The Visual Golden Harness
 
@@ -29,10 +16,10 @@ To guarantee bit-accurate and pixel-perfect parity with the original Windows `Ga
 The primary automated quality gate for game compatibility is the corpus audit runner:
 
 ```bash
-# Audit every reference game in the default corpus (.targets/woditor_games)
-just audit-corpus
+# Audit every game folder inside a local directory
+just audit-corpus path/to/games
 
-# Audit a custom directory or filter by game title
+# Filter by game title
 just audit-corpus path/to/games --filter "Sample Game"
 ```
 
@@ -64,7 +51,7 @@ just test-eras
 ```
 
 > [!TIP]
-> You can pass either a game directory containing `Data/`, a packed `.wolf` archive, or a recognized reference target alias (e.g. `sample`, `v200`, `v3`).
+> Pass a game folder containing `Data/` or a packed `.wolf` archive directly to `just audit-static`, `just sweep-maps`, and `just explore`.
 
 ---
 
@@ -73,27 +60,27 @@ just test-eras
 The `golden_compare` tool replays recorded input sequences against saved frame checkpoints:
 
 ```bash
-# Run golden comparison against the sample game target
-cargo run -p wolf-tools --bin golden_compare -- --target sample
+# Run golden comparison against a local game folder with captured goldens
+cargo run -p wolf-tools --bin golden_compare -- --data-dir path/to/game
 
 # Save a baseline results file
-cargo run -p wolf-tools --bin golden_compare -- --target sample --json baseline.json
+cargo run -p wolf-tools --bin golden_compare -- --data-dir path/to/game --json baseline.json
 
 # Compare subsequent code changes against the baseline
-cargo run -p wolf-tools --bin golden_compare -- --target sample --against baseline.json
+cargo run -p wolf-tools --bin golden_compare -- --data-dir path/to/game --against baseline.json
 ```
 
 ### Golden Checkpoint Invariants:
 - **Pixel Match Threshold:** A frame checkpoint passes when **≥ 98.0%** of evaluated pixels match the reference golden captured from `Game.exe`.
 - **Regression Detection:** When running with `--against baseline.json`, any drop in match rate greater than 0.5% fails the build.
-- **Oracle Verification:** State oracle checkpoints verify that live variables, party coordinates, and event page switches exactly match expected runtime state.
+- **Oracle Verification:** State oracle checkpoints verify that live variables, party coordinates, and event page switches match expected runtime state.
 
 ---
 
 ## Invariants Checked During Audit
 
 Every regression audit verifies four critical game invariants:
-- **0 Skipped Opcodes:** Every encountered event bytecode command has a fully verified handler.
-- **0 Missing Assets:** Every requested picture, tileset, sound, and font is successfully resolved or gracefully substituted.
-- **0 Unexpanded Text Codes:** Message escape codes (`@c[n]`, `@s[n]`, `@b`, `\c[n]`, `\v[n]`) are parsed and rendered cleanly.
+- **0 Skipped Opcodes:** Every encountered event bytecode command has a verified handler.
+- **0 Missing Assets:** Every requested picture, tileset, sound, and font is resolved or gracefully substituted.
+- **0 Unexpanded Text Codes:** Variable and database interpolation codes (`\v[n]`, `\s[n]`, `\sys[n]`, `\self[n]`, `\cself[n]`, `\udb[...]`, `\cdb[...]`, `\sdb[...]`) are expanded cleanly before rendering.
 - **0 Unintended Line Wraps:** Textbox advance metrics conform strictly to official Japanese font wrapping boundaries.

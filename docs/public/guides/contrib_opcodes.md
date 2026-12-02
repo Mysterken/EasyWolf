@@ -1,26 +1,13 @@
 # Implementing & Debugging VM Opcodes
 
-Learn how to implement, test, and debug event commands within the `wolf-core` Event Virtual Machine.
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#the-event-vm-execution-cycle">The Event VM Execution Cycle</a></li>
-    <li><a href="#opcode-dispatch-table">Opcode Dispatch Table</a></li>
-    <li><a href="#step-by-step-implementation-workflow">Step-by-Step Implementation Workflow</a></li>
-    <li><a href="#debugging-a-misbehaving-opcode">Debugging a Misbehaving Opcode</a></li>
-    <li><a href="#saturating-arithmetic-and-flags">Saturating Arithmetic and Flags</a></li>
-  </ul>
-</details>
+Implement, test, and debug event commands within the `wolf-core` Event Virtual Machine.
 
 > [!NOTE]
-> **What is an Opcode & Why Does It Matter?**
-> In WOLF RPG Editor, games are not scripted in a general-purpose language like Lua or Python. Instead, all events (dialogues, branching choices, combat math, inventory menus, picture effects) are compiled into sequential bytecode instructions (`EventCommand`). Each command is identified by a numeric **Opcode** (Command ID / `cid`), such as `101` (Message), `121` (Variable Math), `150` (Picture), or `210` (Common Event).
->
-> The EasyWolf Event VM (`wolf-core::interpreter`) executes these opcodes at a deterministic 60 UPS rate. Implementing missing opcodes and matching edge-case execution rules is the primary way contributors achieve commercial game compatibility. For deep virtual machine mechanics, see [Event Execution Model](../explanation/semantics_events.md).
+> **What is an Opcode?**
+> In WOLF RPG Editor, events (dialogues, choices, variable math, picture effects, database operations) are stored as sequential bytecode instructions (`EventCommand`). Each instruction has a numeric Command ID (`cid`), such as `101` (Message), `121` (Variable Operation), `150` (Picture), or `210` (Common Event). `wolf-core::interpreter` executes these opcodes on a deterministic 60 UPS clock. For full VM semantics, see [Event Execution Model](../explanation/semantics_events.md).
 
 <div class="opcode-explorer" id="opcode-explorer">
-  <div style="font-weight: 700; font-size: 15px; margin-bottom: 12px;">🔍 Interactive Opcode Explorer & Category Filter</div>
+  <div style="font-weight: 700; font-size: 15px; margin-bottom: 12px;">Interactive Opcode Explorer &amp; Category Filter</div>
   <div class="opcode-search-bar">
     <input type="text" id="opcode-search" class="opcode-search-input" placeholder="Search by name, ID (e.g. 101, 121, 150, 210), or keyword...">
     <div class="opcode-filter-pills">
@@ -48,7 +35,7 @@ Learn how to implement, test, and debug event commands within the `wolf-core` Ev
           <td style="padding: 8px; font-weight: bold; color: #ff7043;">101</td>
           <td style="padding: 8px;">Show Text / Message</td>
           <td style="padding: 8px;"><span class="doc-meta-item" style="font-size: 11px;">flow</span></td>
-          <td style="padding: 8px;">Displays dialogue text with typography escape codes (<code>@c[n]</code>, <code>@s[n]</code>) in textbox.</td>
+          <td style="padding: 8px;">Displays dialogue text with typography escape codes (<code>\c[n]</code>, <code>\f[n]</code>, <code>\E</code>, <code>\r[base,ruby]</code>) in the message window.</td>
         </tr>
         <tr data-category="flow" style="border-bottom: 1px solid var(--theme-popup-border, rgba(255,255,255,0.08));">
           <td style="padding: 8px; font-weight: bold; color: #ff7043;">102</td>
@@ -155,9 +142,9 @@ Each opcode handler receives:
 
 When implementing a new opcode or fixing a behavior discrepancy:
 
-1. **Locate the Handler:** Commands are dispatched by one `match` in `EventInterpreter::resume` (`crates/wolf-core/src/interpreter/dispatch.rs`), with helper modules organized by functional area (`opcodes_control.rs`, `opcodes_numeric.rs`, `opcodes_string.rs`, `opcodes_info.rs`, `opcodes_database.rs`, `opcodes_picture.rs`, `opcodes_audio.rs`). A new helper keeps every function under the complexity limits of `just lint-complexity`. See the *wolf-core* section of [Codebase Architecture & Internals](../codebase_internals.md) for module mappings.
+1. **Locate the Handler:** Commands are dispatched in `crates/wolf-core/src/interpreter/dispatch.rs` (`run_command` and submodules under `dispatch/`), delegating to helper modules organized by subsystem (`opcodes_control.rs`, `opcodes_numeric.rs`, `opcodes_string.rs`, `opcodes_info.rs`, `opcodes_database.rs`, `opcodes_picture.rs`, `opcodes_display.rs`, `opcodes_audio.rs`, `opcodes_world.rs`). Keep new helpers under the complexity limits enforced by `just lint-complexity`. See the *wolf-core* section of [Codebase Architecture & Internals](../codebase_internals.md) for module mappings.
 
-2. **Register the Command:** Add an `OPCODE_*` constant and a dispatch arm in `crates/wolf-core/src/interpreter/mod.rs`. A command without a dispatch arm is skipped and reported as unsupported. Also add the constant to `is_known_opcode` in `crates/wolf-tools/src/bin/audit_game_static.rs` (the code behind `just audit-static`); otherwise the static audit reports the new command as unknown.
+2. **Register the Command:** Add an `OPCODE_*` constant in `crates/wolf-core/src/interpreter/mod.rs` and wire its dispatch arm in `crates/wolf-core/src/interpreter/dispatch.rs` (or the matching `dispatch/` submodule). A command without a dispatch arm is skipped and reported as unsupported. Also add the constant to `is_known_opcode` in `crates/wolf-tools/src/bin/audit_game_static.rs` (the code behind `just audit-static`); otherwise the static audit reports the new command as unknown.
 
 3. **Add a Headless Unit Test:** Opcode integration tests live in `crates/wolf-core/tests/it/opcode_*.rs` (modules of the `it` test binary), one file per subsystem (`opcode_branches.rs`, `opcode_variables.rs`, `opcode_database.rs`, `opcode_pictures.rs`, `opcode_audio_display.rs`, `opcode_world.rs`). Add a test case verifying basic operation, boundaries, and saturating edge cases:
 
@@ -173,7 +160,7 @@ When implementing a new opcode or fixing a behavior discrepancy:
        world.variables.set_int(SCOPE, 1_100_000, initial);
        let mut interpreter = EventInterpreter::new();
        interpreter.start(SCOPE, &[command(121, &[1_100_000, a, b, flags])]);
-       interpreter.resume(NONE, &mut world);
+       interpreter.resume(&NONE, &mut world);
        world.variables.get_int(SCOPE, 1_100_000)
    }
 
@@ -194,7 +181,7 @@ When implementing a new opcode or fixing a behavior discrepancy:
    ```
 
 5. **Verify Architectural Boundaries:**
-   Ensure no platform code or decompiler artifacts leaked into core:
+   Ensure no platform code or clean-room boundary violations leaked into core:
    ```bash
    just lint-boundaries
    ```
