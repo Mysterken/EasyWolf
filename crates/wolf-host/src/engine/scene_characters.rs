@@ -5,6 +5,7 @@
 
 use super::render::recycle;
 use super::*;
+use wolf_parsers::map::page_options;
 
 impl EngineHost {
     /// Places the pictures attached to the characters (command 290 type 52) for the frame seen
@@ -187,6 +188,9 @@ fn push_party<'a>(
                     .with_pattern_count(pattern_count)
                     .with_layout(layouts[slot])
                     .with_masked(masked)
+                    .with_pass_through(
+                        actor.is_some_and(|actor| actor.has_option(page_options::PASS_THROUGH)),
+                    )
                     .with_lift_and_shadow(0, shadow_of(party.events.follower_shadow(slot), 0)),
             );
             owners.push(RouteTarget::Follower(slot));
@@ -204,6 +208,7 @@ fn push_party<'a>(
                 .with_layout(party.leader_layout)
                 .with_effects(&hero.effects)
                 .with_masked(hero.mask_enabled)
+                .with_pass_through(hero.has_option(page_options::PASS_THROUGH))
                 .with_lift_and_shadow(
                     hero.lift(tile_size),
                     shadow_of(party.events.hero_shadow(), hero.height),

@@ -102,6 +102,11 @@ pub struct RenderEntity<'a> {
     /// ordinary events first, then the followers, the hero and, in a last
     /// loop, the events with the option.
     pub above_characters: bool,
+    /// The character has the "Pass Through" option
+    /// ([`page_options::PASS_THROUGH`]) without "Above Characters": it is in
+    /// the first of the three global depth sub-buckets, drawn under every
+    /// other character whatever its row ([`Self::sub_bucket`]).
+    pub pass_through: bool,
     /// Clipped by the screen mask while it is active (command 290 target 3 types 7 / 8,
     /// [`EventActor::mask_enabled`]).
     pub masked: bool,
@@ -131,6 +136,7 @@ impl<'a> RenderEntity<'a> {
             bush: false,
             masked: false,
             above_characters: false,
+            pass_through: false,
         }
     }
 
@@ -154,6 +160,7 @@ impl<'a> RenderEntity<'a> {
             bush: false,
             masked: false,
             above_characters: false,
+            pass_through: false,
         }
     }
 
@@ -180,6 +187,30 @@ impl<'a> RenderEntity<'a> {
             bush: false,
             masked: false,
             above_characters: false,
+            pass_through: false,
+        }
+    }
+
+    /// This entity with the "Pass Through" option as given
+    /// ([`Self::pass_through`]).
+    #[must_use]
+    pub fn with_pass_through(self, pass_through: bool) -> Self {
+        Self {
+            pass_through,
+            ..self
+        }
+    }
+
+    /// The global depth sub-bucket: `2` with "Above Characters" (which wins
+    /// over "Pass Through"), `0` with only "Pass Through", else `1`. Game.exe
+    /// draws every row of one sub-bucket before any row of the next.
+    pub fn sub_bucket(&self) -> u8 {
+        if self.above_characters {
+            2
+        } else if self.pass_through {
+            0
+        } else {
+            1
         }
     }
 
@@ -393,6 +424,10 @@ impl<'a> RenderEntity<'a> {
                 || page.has_option(page_options::ABOVE_CHARACTERS),
                 |actor| actor.has_option(page_options::ABOVE_CHARACTERS),
             ),
+            pass_through: actor.map_or_else(
+                || page.has_option(page_options::PASS_THROUGH),
+                |actor| actor.has_option(page_options::PASS_THROUGH),
+            ),
         }
         .with_lift_and_shadow(lift, shadow);
         Some(actor.map_or(entity, |actor| entity.with_effects(&actor.effects)))
@@ -594,10 +629,11 @@ pub fn event_entities_into<'a>(
     }));
 }
 
-/// `entities` in drawing order: by [`RenderEntity::bottom_y`] ascending, so
-/// entities lower on screen are drawn over those above them. On the same
-/// row the ones with [`RenderEntity::above_characters`] come last. The sort
-/// is stable: the other entities on a row keep their order in `entities`.
+/// `entities` in drawing order: by [`RenderEntity::sub_bucket`] (pass-through
+/// characters, ordinary ones, "Above Characters" ones), then by
+/// [`RenderEntity::bottom_y`] ascending, so entities lower on screen are
+/// drawn over those above them. The sort is stable: entities of one
+/// sub-bucket on a row keep their order in `entities`.
 pub fn depth_sorted<'e, 'a>(
     entities: &'e [RenderEntity<'a>],
     tile_size: u32,
@@ -610,9 +646,9 @@ pub(crate) fn sort_by_depth<'e, 'a>(
     tile_size: u32,
 ) -> Vec<&'e RenderEntity<'a>> {
     entities.sort_by(|a, b| {
-        a.bottom_y(tile_size)
-            .total_cmp(&b.bottom_y(tile_size))
-            .then(a.above_characters.cmp(&b.above_characters))
+        a.sub_bucket()
+            .cmp(&b.sub_bucket())
+            .then(a.bottom_y(tile_size).total_cmp(&b.bottom_y(tile_size)))
     });
     entities
 }
