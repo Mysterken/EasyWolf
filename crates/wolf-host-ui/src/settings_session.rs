@@ -280,6 +280,9 @@ pub struct SettingsSession {
     /// What the Storage card says, when the front end set it up. Shown on the system settings
     /// only.
     storage: Option<Storage>,
+    /// The Controls tab's gamepad remapping list, when the front end set it up. Shown on a game's
+    /// settings only.
+    gamepad: Option<gamepad::GamepadRemap>,
     /// The Storage card asked for something that [`Self::take_storage_request`] has not handed
     /// over yet.
     storage_request: Option<StorageRequest>,
@@ -376,6 +379,7 @@ impl SettingsSession {
             log_export_requested: false,
             export_status: String::new(),
             storage: None,
+            gamepad: None,
             storage_request: None,
             hud: None,
             hud_drawn: None,
@@ -581,6 +585,7 @@ impl SettingsSession {
         }
         self.push_about();
         self.push_storage();
+        self.push_gamepad();
     }
 
     /// True once per press of the modal's "Reset to Defaults" button: the front end then drops
@@ -992,6 +997,19 @@ impl SettingsSession {
                     self.export_status.clear();
                     slint.set_export_status("");
                 }
+                SlintEvent::GamepadBind(_)
+                | SlintEvent::GamepadMode(_)
+                | SlintEvent::GamepadClear(_)
+                | SlintEvent::GamepadReset => {
+                    if self
+                        .gamepad
+                        .as_mut()
+                        .is_some_and(|remap| remap.event(&event))
+                    {
+                        let rows = gamepad::shown_rows(self.gamepad.as_ref(), &self.context);
+                        slint.set_gamepad_remap(rows.as_deref());
+                    }
+                }
                 SlintEvent::CheckForUpdates => {
                     // One check at a time, and none the policy does not offer.
                     if self.policy.show_update_check()
@@ -1067,6 +1085,7 @@ impl SettingsSession {
         if self.settings != *before {
             self.edited();
         }
+        self.end_gamepad_capture_if_closed();
     }
 
     /// True once per edit, when the settings are ready to be saved: `pointer_held` defers it
@@ -1545,7 +1564,10 @@ impl SettingsSession {
     }
 }
 
+mod gamepad;
 mod quick;
+
+pub use gamepad::GamepadRemapSetup;
 
 #[cfg(test)]
 mod cue_tests;

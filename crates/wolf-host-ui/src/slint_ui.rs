@@ -2,8 +2,8 @@
 //! settings modal and the game launcher); the host takes the types it uses from there.
 
 pub(crate) use wolf_ui::{
-    DeveloperHud, Env, GameItem, HudCellData, HudRowData, Label, LauncherWindow, Motion,
-    OptionItem, Pal, PatchItem, SettingsModal, Shown, SliderTrack, Spot, TabEntry,
+    DeveloperHud, Env, GameItem, GamepadRow, HudCellData, HudRowData, Label, LauncherWindow,
+    Motion, OptionItem, Pal, PatchItem, SettingsModal, Shown, SliderTrack, Spot, TabEntry,
 };
 
 #[cfg(test)]

@@ -646,6 +646,7 @@ impl MobileApp {
             },
             false,
         );
+        self.load_game_controls();
         self.adopt_stored_settings();
         self.set_library_presentation();
         self.session.toggle();

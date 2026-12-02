@@ -6845,3 +6845,178 @@ fn the_game_speaks_with_the_apps_voice_until_the_app_is_left() {
     app.suspend();
     assert_eq!(*voice.0.borrow(), ["hello", "cancel"]);
 }
+
+/// Custom controls of a game: its `<slug>.controls.toml`, the controller buttons it rebinds and
+/// the Gamepad Remapping list of the settings modal.
+mod custom_controls {
+    use super::*;
+    use crate::hardware_keys::pad;
+    use pretty_assertions::assert_eq;
+    use wolf_host::custom_controls::{
+        ButtonBehavior, ControlTarget, CustomControlsProfile, GamepadBinding, load_profile,
+        save_profile,
+    };
+
+    fn button(code: u32) -> Key {
+        Key::Unidentified(NativeKey::Android(code))
+    }
+
+    /// Scrolls the Controls tab to the first line of the gamepad list and presses its Bind button.
+    fn tap_first_gamepad_bind(app: &mut MobileApp) {
+        let spot = wolf_host_ui::ModalSpot::Gamepad(0, 0);
+        // The modal may stand as a drawer at one side: the wheel must turn over the modal itself.
+        app.pointer_at = (modal_spot(app, spot).0, f64::from(app.screen.1) / 2.0);
+        for _ in 0..40 {
+            if modal_spot(app, spot).1 < f64::from(app.screen.1) * 0.8 {
+                break;
+            }
+            app.on_wheel(winit::event::MouseScrollDelta::LineDelta(0.0, -2.0));
+        }
+        tap_modal(app, spot);
+    }
+
+    fn press_release(app: &mut MobileApp, key: &Key) {
+        app.on_key(key, None, ElementState::Pressed, false);
+        app.on_key(key, None, ElementState::Released, false);
+    }
+
+    fn controls_file(games: &Dest) -> std::path::PathBuf {
+        games.0.join("GameSettings/game-0.controls.toml")
+    }
+
+    fn write_profile(games: &Dest, binding: GamepadBinding) {
+        let file = controls_file(games);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut profile = CustomControlsProfile::new();
+        profile.gamepad = vec![binding];
+        save_profile(&file, &profile).unwrap();
+    }
+
+    #[test]
+    fn a_games_controls_file_binds_its_buttons_while_it_runs_and_not_after() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        write_profile(&games, GamepadBinding::new(pad::X, ControlTarget::Cancel));
+        rig.app.start_game(0);
+        assert!(!rig.app.is_launcher());
+        rig.app
+            .on_key(&button(pad::X), None, ElementState::Pressed, false);
+        assert!(rig.app.input().cancel, "X is the cancel key now");
+        rig.app
+            .on_key(&button(pad::X), None, ElementState::Released, false);
+        assert!(!rig.app.input().cancel);
+        // The list of the settings modal holds the binding.
+        assert_eq!(
+            rig.app.session.gamepad_bindings(),
+            [GamepadBinding::new(pad::X, ControlTarget::Cancel)]
+        );
+        // Back on the library nothing is bound or listed.
+        rig.app.show_library();
+        assert!(rig.app.session.gamepad_bindings().is_empty());
+        assert!(!rig.app.hardware_keys.any());
+    }
+
+    #[test]
+    fn a_game_without_a_controls_file_keeps_the_usual_buttons() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        rig.app.start_game(0);
+        rig.app
+            .on_key(&button(pad::X), None, ElementState::Pressed, false);
+        assert!(!rig.app.input().cancel);
+        assert!(rig.app.session.gamepad_bindings().is_empty());
+    }
+
+    #[test]
+    fn a_button_bound_to_the_settings_opens_and_closes_them() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        write_profile(&games, GamepadBinding::new(pad::Y, ControlTarget::Settings));
+        rig.app.start_game(0);
+        press_release(&mut rig.app, &button(pad::Y));
+        assert!(rig.app.session.is_open());
+    }
+
+    #[test]
+    fn a_toggle_binding_latches_and_the_library_lets_it_go() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        write_profile(
+            &games,
+            GamepadBinding {
+                code: pad::L1,
+                target: ControlTarget::Dash,
+                behavior: ButtonBehavior::Toggle,
+            },
+        );
+        rig.app.start_game(0);
+        press_release(&mut rig.app, &button(pad::L1));
+        assert!(
+            rig.app.input().sub,
+            "the toggle stays down after the release"
+        );
+        // Opening the settings lets go of everything.
+        tap_gear_of(&mut rig.app);
+        assert!(rig.app.session.is_open());
+        assert!(!rig.app.hardware_keys.any());
+    }
+
+    #[test]
+    fn the_next_controller_button_binds_the_waiting_line_and_is_kept() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        rig.app.start_game(0);
+        tap_gear_of(&mut rig.app);
+        assert!(rig.app.session.is_open());
+        tap_first_gamepad_bind(&mut rig.app);
+        assert!(rig.app.session.is_capturing_gamepad());
+        // Start is not remappable: the line keeps waiting and the modal stays open.
+        press_release(&mut rig.app, &button(pad::START));
+        assert!(rig.app.session.is_capturing_gamepad());
+        assert!(rig.app.session.is_open());
+        // Any other key is the list's, not the game's.
+        press_release(&mut rig.app, &Key::Named(NamedKey::ArrowUp));
+        assert!(rig.app.session.is_capturing_gamepad());
+        press_release(&mut rig.app, &button(pad::X));
+        assert!(!rig.app.session.is_capturing_gamepad());
+        let bound = rig.app.session.gamepad_bindings().to_vec();
+        assert_eq!(bound.len(), 1);
+        assert_eq!(bound[0].code, pad::X);
+        // Applied at once, and kept beside the game's settings.
+        let kept = load_profile(&controls_file(&games)).expect("controls file written");
+        assert_eq!(kept.gamepad, bound);
+        assert_eq!(rig.app.hardware_keys.snapshot(), InputSnapshot::default());
+        tap_modal(&mut rig.app, wolf_host_ui::ModalSpot::Close);
+        rig.app
+            .on_key(&button(pad::X), None, ElementState::Pressed, false);
+        assert!(rig.app.hardware_keys.any(), "X is bound now");
+    }
+
+    #[test]
+    fn back_gives_up_the_wait_for_a_button_and_binds_nothing() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        rig.app.start_game(0);
+        tap_gear_of(&mut rig.app);
+        tap_first_gamepad_bind(&mut rig.app);
+        assert!(rig.app.session.is_capturing_gamepad());
+        press_release(&mut rig.app, &Key::Named(NamedKey::BrowserBack));
+        assert!(!rig.app.session.is_capturing_gamepad());
+        assert!(rig.app.session.is_open(), "Back only ended the wait");
+        assert!(rig.app.session.gamepad_bindings().is_empty());
+        assert!(!controls_file(&games).exists());
+    }
+
+    #[test]
+    fn the_library_game_settings_edit_the_same_controls_file() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        write_profile(&games, GamepadBinding::new(pad::X, ControlTarget::Cancel));
+        open_game_settings(&mut rig.app);
+        assert_eq!(rig.app.session.gamepad_bindings().len(), 1);
+        tap_modal(&mut rig.app, wolf_host_ui::ModalSpot::Close);
+        // The system settings carry no list.
+        open_settings(&mut rig.app);
+        assert!(rig.app.session.gamepad_bindings().is_empty());
+    }
+}

@@ -63,6 +63,7 @@ use wolf_host::winit_keys::entry_key;
 use wolf_host::{PatchError, PatchStore};
 use wolf_render::HudKey;
 
+mod controls;
 mod jobs;
 mod launcher;
 mod lifecycle;

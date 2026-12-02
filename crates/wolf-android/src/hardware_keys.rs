@@ -32,10 +32,18 @@
 //! own here (`pad`). The left stick arrives as a touch (see `MobileApp::on_touch`).
 //!
 //! The Back button is not here: it is the cancel key through the app's own hold.
+//!
+//! A player's own bindings ([`HardwareKeys::set_bindings`], from the game's `controls.toml`)
+//! override the table above for the controller buttons they name: a bound button presses its
+//! [`ControlTarget`] (a game action, a pad button, any keyboard key, the fast-forward or the
+//! settings) held while it is down or latched by each press, and its default job is gone. The
+//! buttons it does not name keep theirs.
 
 use winit::event::ElementState;
 use winit::keyboard::{Key, NamedKey, NativeKey};
 use wolf_core::{InputSnapshot, KeyboardKeys, dik_code};
+use wolf_host::custom_controls::{ButtonLatch, ControlTarget, GamepadBinding};
+use wolf_host::pack_config::KeyTarget;
 
 /// The `KEYCODE_BUTTON_*` codes of an Android controller, which winit reports as unidentified keys.
 pub(crate) mod pad {
@@ -218,19 +226,50 @@ impl Held {
     }
 }
 
+/// A controller button the player rebound, with its hold or latch state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BoundButton {
+    binding: GamepadBinding,
+    latch: ButtonLatch,
+}
+
+impl BoundButton {
+    /// Whether the button presses its target now (down, or latched).
+    fn active(&self) -> bool {
+        self.latch.is_active(self.binding.behavior)
+    }
+}
+
 /// The game keys held on a hardware keyboard or controller.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct HardwareKeys {
     held: u32,
     /// The controller's layout is the Nintendo one: the right-hand button (B) confirms and the
     /// bottom one (A) cancels.
     swap_confirm_cancel: bool,
+    /// The buttons the player rebound; they do not take part in `held`.
+    bound: Vec<BoundButton>,
+    /// A bound button asked for the settings since the last [`Self::take_settings_request`].
+    settings_requested: bool,
 }
 
 impl HardwareKeys {
     /// Records `key` going down or up. True when it is one the game reads (the caller then keeps
-    /// it from anything else); a key it does not know changes nothing.
+    /// it from anything else); a key it does not know changes nothing. A controller button the
+    /// player rebound is the game's whatever it was before.
     pub fn key(&mut self, key: &Key, state: ElementState) -> bool {
+        if let Key::Unidentified(NativeKey::Android(code)) = key
+            && let Some(button) = self.bound.iter_mut().find(|b| b.binding.code == *code)
+        {
+            if !state.is_pressed() {
+                button.latch.release();
+            } else if button.latch.press(button.binding.behavior)
+                && button.binding.target == ControlTarget::Settings
+            {
+                self.settings_requested = true;
+            }
+            return true;
+        }
         let Some(held) = Held::of(key) else {
             return false;
         };
@@ -240,6 +279,35 @@ impl HardwareKeys {
             self.held &= !held.bit();
         }
         true
+    }
+
+    /// Takes the player's bindings for the controller buttons (the other buttons keep their usual
+    /// jobs). Nothing is held afterwards, and the toggles are unlatched; the same bindings again
+    /// change nothing.
+    pub fn set_bindings(&mut self, bindings: &[GamepadBinding]) {
+        let same = self.bound.len() == bindings.len()
+            && self
+                .bound
+                .iter()
+                .zip(bindings)
+                .all(|(b, new)| b.binding == *new);
+        if same {
+            return;
+        }
+        self.release_all();
+        self.bound = bindings
+            .iter()
+            .map(|&binding| BoundButton {
+                binding,
+                latch: ButtonLatch::default(),
+            })
+            .collect();
+    }
+
+    /// Whether a bound button asked for the settings since the last call: a press (each press of
+    /// a toggle too) is one request.
+    pub fn take_settings_request(&mut self) -> bool {
+        std::mem::take(&mut self.settings_requested)
     }
 
     /// Chooses the controller layout: `true` swaps the confirm and cancel buttons (A cancels, B
@@ -290,11 +358,15 @@ impl HardwareKeys {
     /// took the keyboard).
     pub fn release_all(&mut self) {
         self.held = 0;
+        for button in &mut self.bound {
+            button.latch.clear();
+        }
+        self.settings_requested = false;
     }
 
     /// Whether any key is held.
     pub fn any(&self) -> bool {
-        self.held != 0
+        self.held != 0 || self.bound.iter().any(BoundButton::active)
     }
 
     /// The developer no-clip chord, `Alt+Ctrl`, is held: the hero walks through walls. A bare
@@ -303,9 +375,19 @@ impl HardwareKeys {
         self.is(Held::Control) && self.is(Held::Alt)
     }
 
-    /// A fast-forward key (`F5`, the backquote or the controller's R1) is held.
+    /// A fast-forward key (`F5`, the backquote or the controller's R1) is held, or a button the
+    /// player bound to the fast-forward is down or latched.
     pub fn fast_forward_held(&self) -> bool {
-        self.is(Held::F5) || self.is(Held::Backquote) || self.is(Held::PadR1)
+        self.is(Held::F5)
+            || self.is(Held::Backquote)
+            || self.is(Held::PadR1)
+            || self.bound_active(ControlTarget::FastForward)
+    }
+
+    fn bound_active(&self, target: ControlTarget) -> bool {
+        self.bound
+            .iter()
+            .any(|button| button.binding.target == target && button.active())
     }
 
     fn is(&self, key: Held) -> bool {
@@ -329,7 +411,7 @@ impl HardwareKeys {
                 keys.set(dik, true);
             }
         }
-        InputSnapshot {
+        let mut snapshot = InputSnapshot {
             up: self.is(Held::Up) || self.is(Held::StickUp),
             down: self.is(Held::Down) || self.is(Held::StickDown),
             left: self.is(Held::Left) || self.is(Held::StickLeft),
@@ -338,17 +420,44 @@ impl HardwareKeys {
             cancel,
             sub,
             keys,
-            pad_buttons: u16::from(action)
-                | u16::from(cancel) << 1
-                | u16::from(sub) << 2
-                | u16::from(self.is(Held::PadY)) << 3
+            pad_buttons: u16::from(self.is(Held::PadY)) << 3
                 | u16::from(self.is(Held::PadL1)) << 4
                 | u16::from(self.is(Held::PadR1)) << 5
                 | u16::from(self.is(Held::PadL2)) << 6
                 | u16::from(self.is(Held::PadR2)) << 7
                 | u16::from(self.is(Held::PadSelect)) << 8,
             ..InputSnapshot::default()
+        };
+        for button in self.bound.iter().filter(|button| button.active()) {
+            hold_target(button.binding.target, &mut snapshot);
         }
+        // Pad buttons 1 to 3 are the confirm, cancel and sub keys, however they were pressed.
+        snapshot.pad_buttons |= u16::from(snapshot.action)
+            | u16::from(snapshot.cancel) << 1
+            | u16::from(snapshot.sub) << 2;
+        snapshot
+    }
+}
+
+/// Holds `target` in `snapshot`, as pressing it does: Dash is Left Shift (the Sub key as well),
+/// and a key that is also a core action's holds that action too. The fast-forward and the
+/// settings are not game keys.
+fn hold_target(target: ControlTarget, snapshot: &mut InputSnapshot) {
+    match target {
+        ControlTarget::Confirm => KeyTarget::Confirm.apply(true, snapshot),
+        ControlTarget::Cancel => KeyTarget::Cancel.apply(true, snapshot),
+        ControlTarget::Sub => KeyTarget::Sub.apply(true, snapshot),
+        ControlTarget::Dash => KeyTarget::Dik(ControlTarget::DASH_DIK).apply(true, snapshot),
+        ControlTarget::Up => KeyTarget::Up.apply(true, snapshot),
+        ControlTarget::Down => KeyTarget::Down.apply(true, snapshot),
+        ControlTarget::Left => KeyTarget::Left.apply(true, snapshot),
+        ControlTarget::Right => KeyTarget::Right.apply(true, snapshot),
+        ControlTarget::Dik(dik) => KeyTarget::Dik(dik).apply(true, snapshot),
+        ControlTarget::Pad(1) => snapshot.action = true,
+        ControlTarget::Pad(2) => snapshot.cancel = true,
+        ControlTarget::Pad(3) => snapshot.sub = true,
+        ControlTarget::Pad(n @ 4..=15) => snapshot.pad_buttons |= 1 << (n - 1),
+        ControlTarget::Pad(_) | ControlTarget::FastForward | ControlTarget::Settings => {}
     }
 }
 
@@ -481,6 +590,7 @@ impl StickSteps {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+    use wolf_host::custom_controls::ButtonBehavior;
 
     fn press(keys: &mut HardwareKeys, key: &Key) -> bool {
         keys.key(key, ElementState::Pressed)
@@ -836,5 +946,221 @@ mod tests {
         assert_eq!(steps.set(-0.6, 0.5, 0), Some(StickDirection::Left));
         steps.release();
         assert_eq!(steps.set(f64::NAN, f64::NAN, 0), None);
+    }
+
+    fn bound(bindings: &[(u32, ControlTarget, ButtonBehavior)]) -> HardwareKeys {
+        let mut keys = HardwareKeys::default();
+        let bindings: Vec<GamepadBinding> = bindings
+            .iter()
+            .map(|&(code, target, behavior)| GamepadBinding {
+                code,
+                target,
+                behavior,
+            })
+            .collect();
+        keys.set_bindings(&bindings);
+        keys
+    }
+
+    const HOLD: ButtonBehavior = ButtonBehavior::Momentary;
+    const TOGGLE: ButtonBehavior = ButtonBehavior::Toggle;
+
+    #[test]
+    fn a_button_bound_to_a_key_holds_that_key_instead_of_its_own_job() {
+        let q = dik_code("KeyQ").unwrap();
+        let mut keys = bound(&[(pad::X, ControlTarget::Dik(q), HOLD)]);
+        assert!(press(&mut keys, &pad(pad::X)));
+        let seen = keys.snapshot();
+        assert!(seen.keys.is_held(q), "X presses Q");
+        assert!(!seen.sub, "X is no longer Sub");
+        assert_eq!(seen.pad_buttons, 0);
+        assert!(keys.any());
+        release(&mut keys, &pad(pad::X));
+        assert_eq!(keys.snapshot(), InputSnapshot::default());
+        assert!(!keys.any());
+    }
+
+    #[test]
+    fn a_key_that_is_also_an_action_holds_the_action() {
+        let mut keys = bound(&[(pad::Y, ControlTarget::Dik(dik_code("Enter").unwrap()), HOLD)]);
+        press(&mut keys, &pad(pad::Y));
+        let seen = keys.snapshot();
+        assert!(seen.action && seen.keys.is_held(dik_code("Enter").unwrap()));
+        assert_eq!(seen.pad_buttons, 0b1, "the action is pad button 1");
+    }
+
+    #[test]
+    fn a_toggling_dash_stays_held_until_the_next_press() {
+        let shift = dik_code("ShiftLeft").unwrap();
+        let mut keys = bound(&[(pad::L1, ControlTarget::Dash, TOGGLE)]);
+        assert!(press(&mut keys, &pad(pad::L1)));
+        let seen = keys.snapshot();
+        assert!(seen.keys.is_held(shift) && seen.sub, "Dash is Left Shift");
+        // An OS repeat of the held button is not a second press.
+        press(&mut keys, &pad(pad::L1));
+        release(&mut keys, &pad(pad::L1));
+        assert!(
+            keys.snapshot().keys.is_held(shift),
+            "latched after the release"
+        );
+        assert!(keys.any());
+        press(&mut keys, &pad(pad::L1));
+        release(&mut keys, &pad(pad::L1));
+        assert_eq!(
+            keys.snapshot(),
+            InputSnapshot::default(),
+            "the second press lets go"
+        );
+        // The button no longer presses pad button 5 either way.
+        press(&mut keys, &pad(pad::L1));
+        assert_eq!(keys.snapshot().pad_buttons & (1 << 4), 0);
+    }
+
+    #[test]
+    fn release_all_unlatches_the_toggles() {
+        let mut keys = bound(&[(pad::L1, ControlTarget::Dash, TOGGLE)]);
+        press(&mut keys, &pad(pad::L1));
+        release(&mut keys, &pad(pad::L1));
+        assert!(keys.any());
+        keys.release_all();
+        assert!(!keys.any());
+        assert_eq!(keys.snapshot(), InputSnapshot::default());
+        // The release of a button held through the reset changes nothing, and a new press latches.
+        release(&mut keys, &pad(pad::L1));
+        press(&mut keys, &pad(pad::L1));
+        assert!(keys.snapshot().sub);
+    }
+
+    #[test]
+    fn a_pad_button_target_sets_its_bit() {
+        let mut keys = bound(&[
+            (pad::A, ControlTarget::Pad(5), HOLD),
+            (pad::B, ControlTarget::Pad(2), HOLD),
+            (pad::X, ControlTarget::Pad(15), HOLD),
+        ]);
+        press(&mut keys, &pad(pad::A));
+        let seen = keys.snapshot();
+        assert_eq!(seen.pad_buttons, 1 << 4, "pad button 5");
+        assert!(!seen.action, "A no longer confirms");
+        release(&mut keys, &pad(pad::A));
+        press(&mut keys, &pad(pad::B));
+        let seen = keys.snapshot();
+        assert!(seen.cancel && !seen.action);
+        assert_eq!(seen.pad_buttons, 0b10);
+        release(&mut keys, &pad(pad::B));
+        press(&mut keys, &pad(pad::X));
+        assert_eq!(keys.snapshot().pad_buttons, 1 << 14);
+    }
+
+    #[test]
+    fn the_core_actions_and_directions_can_be_bound() {
+        let cases = [
+            (ControlTarget::Confirm, (true, false, false)),
+            (ControlTarget::Cancel, (false, true, false)),
+            (ControlTarget::Sub, (false, false, true)),
+        ];
+        for (target, (action, cancel, sub)) in cases {
+            let mut keys = bound(&[(pad::L2, target, HOLD)]);
+            press(&mut keys, &pad(pad::L2));
+            let seen = keys.snapshot();
+            assert_eq!(
+                (seen.action, seen.cancel, seen.sub),
+                (action, cancel, sub),
+                "{target:?}"
+            );
+        }
+        let mut keys = bound(&[(pad::R2, ControlTarget::Left, HOLD)]);
+        press(&mut keys, &pad(pad::R2));
+        let seen = keys.snapshot();
+        assert!(seen.left && !seen.right);
+        assert_eq!(seen.pad_buttons, 0, "R2 is no longer pad button 8");
+    }
+
+    #[test]
+    fn a_button_bound_to_fast_forward_holds_it_and_the_default_r1_gives_it_up() {
+        let mut keys = bound(&[(pad::R2, ControlTarget::FastForward, HOLD)]);
+        assert!(!keys.fast_forward_held());
+        press(&mut keys, &pad(pad::R2));
+        assert!(keys.fast_forward_held());
+        assert_eq!(keys.snapshot(), InputSnapshot::default(), "not a game key");
+        release(&mut keys, &pad(pad::R2));
+        assert!(!keys.fast_forward_held());
+        // R1 is rebound to something else: it no longer fast-forwards.
+        let mut keys = bound(&[(pad::R1, ControlTarget::Confirm, HOLD)]);
+        press(&mut keys, &pad(pad::R1));
+        assert!(!keys.fast_forward_held());
+        assert!(keys.snapshot().action);
+        // A latched fast-forward stays on.
+        let mut keys = bound(&[(pad::L2, ControlTarget::FastForward, TOGGLE)]);
+        press(&mut keys, &pad(pad::L2));
+        release(&mut keys, &pad(pad::L2));
+        assert!(keys.fast_forward_held());
+    }
+
+    #[test]
+    fn a_button_bound_to_the_settings_asks_once_per_press() {
+        let mut keys = bound(&[(pad::SELECT, ControlTarget::Settings, HOLD)]);
+        assert!(!keys.take_settings_request());
+        assert!(press(&mut keys, &pad(pad::SELECT)));
+        press(&mut keys, &pad(pad::SELECT));
+        assert!(keys.take_settings_request());
+        assert!(!keys.take_settings_request(), "taken");
+        assert_eq!(keys.snapshot(), InputSnapshot::default(), "not a game key");
+        release(&mut keys, &pad(pad::SELECT));
+        press(&mut keys, &pad(pad::SELECT));
+        assert!(keys.take_settings_request());
+        // A toggle asks on each press, not on each release.
+        let mut keys = bound(&[(pad::SELECT, ControlTarget::Settings, TOGGLE)]);
+        press(&mut keys, &pad(pad::SELECT));
+        release(&mut keys, &pad(pad::SELECT));
+        assert!(keys.take_settings_request());
+        assert!(!keys.take_settings_request());
+        // A reset forgets a request nobody took.
+        press(&mut keys, &pad(pad::SELECT));
+        keys.release_all();
+        assert!(!keys.take_settings_request());
+    }
+
+    #[test]
+    fn the_buttons_without_a_binding_keep_their_jobs() {
+        let mut keys = bound(&[(pad::X, ControlTarget::Dik(0x10), HOLD)]);
+        press(&mut keys, &pad(pad::A));
+        assert!(keys.snapshot().action, "A still confirms");
+        release(&mut keys, &pad(pad::A));
+        press(&mut keys, &pad(pad::R1));
+        assert!(keys.fast_forward_held());
+        assert_eq!(keys.snapshot().pad_buttons, 1 << 5);
+        release(&mut keys, &pad(pad::R1));
+        press(&mut keys, &pad(pad::DPAD_UP));
+        assert!(keys.snapshot().up);
+        release(&mut keys, &pad(pad::DPAD_UP));
+        press(&mut keys, &named(NamedKey::Enter));
+        assert!(keys.snapshot().action, "the keyboard is untouched");
+        // A thumb click was nobody's; bound, it is.
+        let mut keys = bound(&[(106, ControlTarget::Cancel, HOLD)]);
+        assert!(press(&mut keys, &pad(106)));
+        assert!(keys.snapshot().cancel);
+        assert!(
+            !press(&mut keys, &pad(107)),
+            "the other thumb is still nobody's"
+        );
+    }
+
+    #[test]
+    fn new_bindings_let_go_of_everything_and_the_same_ones_change_nothing() {
+        let mut keys = bound(&[(pad::L1, ControlTarget::Dash, TOGGLE)]);
+        press(&mut keys, &pad(pad::L1));
+        let same = [GamepadBinding {
+            code: pad::L1,
+            target: ControlTarget::Dash,
+            behavior: TOGGLE,
+        }];
+        keys.set_bindings(&same);
+        assert!(keys.snapshot().sub, "the latch survives the same bindings");
+        keys.set_bindings(&[]);
+        assert!(!keys.any(), "no bindings, nothing latched");
+        // Without a binding the button is its old self again.
+        press(&mut keys, &pad(pad::L1));
+        assert_eq!(keys.snapshot().pad_buttons, 1 << 4);
     }
 }

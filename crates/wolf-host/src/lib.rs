@@ -69,6 +69,7 @@ pub mod calendar;
 pub mod clock;
 pub mod containers;
 pub mod crash_report;
+pub mod custom_controls;
 pub mod engine;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod file_source;

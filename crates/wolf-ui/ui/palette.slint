@@ -79,6 +79,17 @@ export struct Spot {
     y: length,
 }
 
+// One line of the gamepad remapping list: a game action or key, and the controller button it is
+// bound to (`bound`; `button` is then its name, else the line says "Default"). `capturing` marks the
+// line that waits for the next button press.
+export struct GamepadRow {
+    target: string,
+    button: string,
+    bound: bool,
+    toggle: bool,
+    capturing: bool,
+}
+
 // Where a slider's track runs, in logical pixels of the window, and what its ends stand for: the
 // host drags a slider by these itself, so that the scrolling page behind it can neither hold the
 // press back nor take the drag.

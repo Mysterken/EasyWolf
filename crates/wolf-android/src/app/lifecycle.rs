@@ -83,6 +83,7 @@ impl MobileApp {
     /// them, and the next game's overrides are read when it is opened.
     pub(super) fn leave_game_scope(&mut self) {
         self.game_scope = None;
+        self.clear_game_controls();
         self.session.set_context(SettingsContext::System, false);
         self.adopt_stored_settings();
     }
@@ -184,6 +185,7 @@ impl MobileApp {
                 self.controls_found.insert(slug.to_owned(), found);
                 self.tracker.set_mode(self.pad_mode_for(Some(&found)));
                 self.session.set_quick_keys(found.suggested_quick_keys());
+                self.refresh_gamepad_remap();
             }
             None => {
                 self.tracker.set_mode(self.pad_mode_for(None));
@@ -224,6 +226,7 @@ impl MobileApp {
         self.controls_found.insert(scan.slug, found);
         self.tracker.set_mode(self.pad_mode_for(Some(&found)));
         self.session.set_quick_keys(found.suggested_quick_keys());
+        self.refresh_gamepad_remap();
     }
 
     /// The pad's buttons: the pack's `pad_buttons` when it names a layout, else what the controls
@@ -268,6 +271,7 @@ impl MobileApp {
             None => self.session.set_context(SettingsContext::System, true),
         }
         self.game_scope = scope;
+        self.load_game_controls();
         self.adopt_stored_settings();
         self.session.close();
         self.session
