@@ -23,8 +23,8 @@
 ## Key Features
 
 * 📱 **Console Shelf Launcher:** Organizes imported games into cards with imported icons, play time tracking, background system-font pre-warming (`wolf_host::warm_system_fonts`), non-blocking background game startup (`StartJob`), and patch management.
-* 🎮 **Customizable Virtual Touch Controls:** 4-way D-pad, 8-way octagonal pad, floating analog joystick, or drag-to-walk navigation with haptic vibration.
-* 🕹️ **Hardware Gamepad Support:** Plug-and-play support for USB-C and Bluetooth controllers (Xbox, DualSense, Switch Pro, handheld built-ins).
+* 🎮 **Customizable Virtual Touch Controls & Live Layout Editor:** 4-way D-pad, 8-way octagonal pad, floating analog joystick, or drag-to-walk navigation with haptic vibration, plus an in-game paused-frame **Touch Layout Editor** supporting separate Portrait/Landscape layouts, Hold/Toggle buttons, built-in and named user presets, and per-game `controls.toml` persistence.
+* 🕹️ **Hardware Gamepad Support & Remapping:** Plug-and-play support for USB-C and Bluetooth controllers (Xbox, DualSense, Switch Pro, GameSir/handheld built-ins with `ABS_HAT0X/Y` D-pad support) plus interactive per-game button remapping with Hold/Toggle latching.
 * ⚡ **Low-Latency AAudio & Vulkan WGPU:** Direct hardware presentation via Vulkan (`wgpu`) with softbuffer fallback, paired with Android AAudio synthesis. On the GPU path the frames are drawn by the hardware scene rasterizer and copied into the frame texture in VRAM; the softbuffer path draws them with the CPU rasterizer.
 * 📂 **SAF Picker, All-Files Storage & `keys.toml`:** Imports `.zip` archives or folders and reads optional `keys.toml` / `game-passphrase.txt` from app storage.
 
