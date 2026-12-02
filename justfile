@@ -108,6 +108,14 @@ lint-boundaries:
 lint-complexity:
     python3 tools/lint_complexity.py
 
+# Public documentation hygiene: no reverse-engineering/milestone/private-spec leaks,
+# no decorative heading emojis, and no broken relative links across docs/public/,
+# root README/CONTRIBUTING, and crate READMEs. Use `--report` for a full wave inventory.
+[group('check')]
+[doc('Check public documentation hygiene and relative links')]
+lint-docs *ARGS:
+    python3 tools/lint_public_docs.py {{ARGS}}
+
 # Needs cargo-deny (cargo install cargo-deny --locked). Policy: deny.toml.
 [group('check')]
 [doc('Check dependency licenses, advisories, bans and sources (cargo-deny)')]
