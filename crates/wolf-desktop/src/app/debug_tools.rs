@@ -206,7 +206,12 @@ impl DesktopApp {
 
     /// Shows `note` after the title for [`TITLE_FLASH`].
     pub(super) fn flash_title(&mut self, note: &'static str) {
-        self.title_flash = Some((note, Instant::now() + TITLE_FLASH));
+        self.flash_title_for(note, TITLE_FLASH);
+    }
+
+    /// Shows `note` after the title for `duration`.
+    pub(super) fn flash_title_for(&mut self, note: &'static str, duration: Duration) {
+        self.title_flash = Some((note, Instant::now() + duration));
         self.update_title();
     }
 

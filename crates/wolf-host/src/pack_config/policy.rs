@@ -5,8 +5,8 @@
 use std::collections::BTreeSet;
 
 use super::{
-    ControlMode, ControlsPolicy, DesktopWindowConfig, PackConfig, PackPreset, SettingValues,
-    TargetPlatform, UiOverrides,
+    AndroidFeaturesPolicy, BrandingConfig, ControlMode, ControlsPolicy, DesktopWindowConfig,
+    PackConfig, PackPreset, RuntimeBehaviorPolicy, SettingValues, TargetPlatform, UiOverrides,
 };
 use crate::settings::{HudMode, PlayerSettings};
 
@@ -179,6 +179,22 @@ fn mode_defaults(
     }
 }
 
+/// What the Android features force: with no `VIBRATE` permission the haptics setting does
+/// nothing, so it is locked off, unless the manifest gave it a default of its own, as for a
+/// preset's lock.
+fn feature_locks(
+    platform: TargetPlatform,
+    features: AndroidFeaturesPolicy,
+    explicit: &SettingValues,
+) -> SettingValues {
+    let mut locks = SettingValues::default();
+    if platform == TargetPlatform::Android && !features.vibrate && explicit.get("haptics").is_none()
+    {
+        locks.set("haptics", "0");
+    }
+    locks
+}
+
 /// A manifest resolved for one platform ([`PackConfig::resolve`]).
 ///
 /// The settings come in four layers: the engine's defaults, the manifest's, what the player
@@ -193,6 +209,9 @@ pub struct SettingsPolicy {
     locked: SettingValues,
     window: DesktopWindowConfig,
     controls: ControlsPolicy,
+    branding: BrandingConfig,
+    android_features: AndroidFeaturesPolicy,
+    runtime: RuntimeBehaviorPolicy,
 }
 
 impl SettingsPolicy {
@@ -217,8 +236,10 @@ impl SettingsPolicy {
             mode_defaults(mode, &mut defaults, &explicit, &mut mode_locks);
         }
         defaults.overlay(&explicit);
+        let android_features = config.android_features.resolve(config.preset);
         let mut locked = preset_locks(config.preset, flags, &defaults);
         locked.overlay(&mode_locks);
+        locked.overlay(&feature_locks(platform, android_features, &explicit));
         locked.overlay(&config.base.locked);
         locked.overlay(&layer.locked);
 
@@ -244,6 +265,9 @@ impl SettingsPolicy {
             locked,
             window,
             controls,
+            branding: config.branding.sanitized(),
+            android_features,
+            runtime: config.runtime.resolve(config.preset),
         }
     }
 
@@ -292,6 +316,29 @@ impl SettingsPolicy {
     /// keys, the action labels and the keyboard remaps.
     pub fn controls(&self) -> &ControlsPolicy {
         &self.controls
+    }
+
+    /// The product's branding, every field checked: accent colour, titles, store metadata, the
+    /// splash and the creator links.
+    pub fn branding(&self) -> &BrandingConfig {
+        &self.branding
+    }
+
+    /// Whether Settings credits the engine: what `[branding] show_engine_credit` says, else on
+    /// in every preset but `kiosk`.
+    pub fn show_engine_credit(&self) -> bool {
+        (self.branding.show_engine_credit).unwrap_or(self.preset != PackPreset::Kiosk)
+    }
+
+    /// The Android build's permissions, wake lock and orientation. Resolved the same on every
+    /// platform; only the Android front end and packer read it.
+    pub fn android_features(&self) -> AndroidFeaturesPolicy {
+        self.android_features
+    }
+
+    /// How the desktop window and the web tab behave out of focus and at exit.
+    pub fn runtime_behavior(&self) -> RuntimeBehaviorPolicy {
+        self.runtime
     }
 
     /// How the desktop window starts; the defaults on the other platforms.

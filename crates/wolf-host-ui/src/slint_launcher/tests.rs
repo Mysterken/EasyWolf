@@ -1113,6 +1113,43 @@ fn the_distribution_profile_holds_what_the_host_puts_in_it() {
 }
 
 #[test]
+fn the_phase_three_fields_round_trip_through_the_launcher_window() {
+    use wolf_host::pack_config::AndroidOrientation;
+    let mut launcher = packaging_library();
+    launcher.show_package(0, "Game 0", "", None, "/out");
+    let defaults = launcher.export_profile();
+    assert_eq!(defaults.accent_color, "");
+    assert!(!defaults.embed_config && defaults.internet && defaults.vibrate);
+    assert!(!defaults.mute_on_unfocus);
+    assert_eq!(defaults.orientation, AndroidOrientation::SensorLandscape);
+    for orientation in AndroidOrientation::ALL {
+        let profile = ExportProfile {
+            accent_color: "#e11d48".to_owned(),
+            embed_config: true,
+            package_id: "com.studio.game".to_owned(),
+            orientation,
+            internet: false,
+            vibrate: false,
+            mute_on_unfocus: true,
+            ..ExportProfile::default()
+        };
+        launcher.set_export_profile(&profile);
+        assert_eq!(launcher.export_profile(), profile, "{orientation:?}");
+    }
+    // The text the creator typed comes back as it was typed, spelled right or not: the host judges it.
+    let typed = ExportProfile {
+        accent_color: "not a color".to_owned(),
+        package_id: "Bad Id".to_owned(),
+        ..ExportProfile::default()
+    };
+    launcher.set_export_profile(&typed);
+    assert_eq!(launcher.export_profile(), typed);
+    // A profile put back to the defaults clears them.
+    launcher.set_export_profile(&ExportProfile::default());
+    assert_eq!(launcher.export_profile(), ExportProfile::default());
+}
+
+#[test]
 fn the_distribution_profile_folds_open_and_asks_for_presets_and_saving() {
     let mut launcher = packaging_library();
     launcher.show_package(0, "Game 0", "", None, "/out");

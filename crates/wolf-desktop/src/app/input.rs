@@ -4,6 +4,7 @@
 use winit::event::Touch;
 
 use super::*;
+use crate::runtime::{CloseAnswer, EXIT_CONFIRM_WINDOW};
 
 impl DesktopApp {
     /// Asks the window for a frame, when there is one.
@@ -252,6 +253,29 @@ impl DesktopApp {
             }
         }
         self.host.set_window_active(focused);
+        // `mute_on_unfocus` silences the sound while away and brings it back at the player's level;
+        // `pause_on_unfocus` is read by the tick loop and the frame drawn.
+        self.runtime.set_focused(focused);
+        self.session.set_focus_muted(self.runtime.muted());
+    }
+
+    /// The window's close button (or the system's close request): the window closes, unless the
+    /// pack asks first ([`Self::close_answer`]).
+    pub(super) fn on_close_requested(&mut self, event_loop: &ActiveEventLoop) {
+        if self.close_answer(Instant::now()) == CloseAnswer::Close {
+            event_loop.exit();
+        }
+    }
+
+    /// What a close request at `now` comes to. A pack with `confirm_on_exit` asks first: the title
+    /// shows a note for [`EXIT_CONFIRM_WINDOW`] and a second request inside it closes. A game that
+    /// has not run a tick yet closes at once.
+    pub(super) fn close_answer(&mut self, now: Instant) -> CloseAnswer {
+        let answer = self.runtime.request_close(self.has_stepped, now);
+        if answer == CloseAnswer::Ask {
+            self.flash_title_for("[CLOSE AGAIN TO EXIT]", EXIT_CONFIRM_WINDOW);
+        }
+        answer
     }
 
     /// A key for the settings modal: `F2` opens and closes it, and while it is open it takes

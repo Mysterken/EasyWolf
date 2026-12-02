@@ -581,6 +581,46 @@ fn the_volumes_follow_the_edits_through_the_wrapped_audio() {
 }
 
 #[test]
+fn losing_the_focus_silences_the_master_volume_and_regaining_it_restores_the_level() {
+    let recording = RecordingAudio::new();
+    let mut session = SettingsSession::new(PlayerSettings {
+        master_volume: 50,
+        ..PlayerSettings::default()
+    });
+    let audio = session.wrap_audio(Box::new(recording.clone()));
+    audio.play_bgm(&wolf_core::BgmTrack::from_percents(
+        "BGM/a.ogg".into(),
+        100,
+        100,
+    ));
+    let mut host = host();
+    session.sync_host(&mut host, false);
+
+    session.set_focus_muted(true);
+    assert!(session.is_focus_muted());
+    assert_eq!(recording.log().bgm_levels.len(), 1, "the music is silenced");
+    assert!(recording.log().bgm_levels[0].abs() < 1e-6);
+    assert_eq!(session.settings().master_volume, 50, "the setting stays");
+    session.set_focus_muted(true);
+    assert_eq!(
+        recording.log().bgm_levels.len(),
+        1,
+        "muting twice is a no-op"
+    );
+    // A sync while muted keeps it silent.
+    session.sync_host(&mut host, false);
+    assert_eq!(recording.log().bgm_levels.len(), 1);
+
+    session.set_focus_muted(false);
+    assert!(!session.is_focus_muted());
+    assert_eq!(recording.log().bgm_levels.len(), 2);
+    assert!(
+        (recording.log().bgm_levels[1] - 1.0).abs() < 1e-6,
+        "back at the player's 50 %"
+    );
+}
+
+#[test]
 fn clearing_the_audio_lets_go_of_the_wrapped_engine() {
     struct Probe(std::rc::Rc<std::cell::Cell<bool>>);
     impl wolf_core::AudioEngine for Probe {

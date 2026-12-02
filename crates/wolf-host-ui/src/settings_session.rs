@@ -220,6 +220,9 @@ pub struct SettingsSession {
     /// Counts the calls of [`Self::set_font`], for the stamp of the Quick Actions pill's picture.
     font_generation: u64,
     volume: Option<VolumeHandle>,
+    /// The front end silences the sound because its window is out of focus
+    /// ([`Self::set_focus_muted`]): the master volume then counts as 0, the sliders unchanged.
+    focus_muted: bool,
     /// The master volume the speech [`Self::wrap_speech`] wrapped speaks at.
     speech_gain: SpeechGain,
     /// Counts the edits, so [`Self::sync_host`] knows when to apply.
@@ -349,6 +352,7 @@ impl SettingsSession {
             font: None,
             font_generation: 0,
             volume: None,
+            focus_muted: false,
             revision: 0,
             applied: None,
             unsaved: false,
@@ -688,6 +692,28 @@ impl SettingsSession {
         scaled_speech(speech, self.speech_gain.clone())
     }
 
+    /// Silences (`true`) or restores (`false`) the music, the ambience and the speech at the master
+    /// volume, as a pack that mutes out of focus asks. The player's sliders and settings are not
+    /// touched, so the sound returns at the level it had; effects already playing finish.
+    pub fn set_focus_muted(&mut self, muted: bool) {
+        if self.focus_muted == muted {
+            return;
+        }
+        self.focus_muted = muted;
+        let percent = |value: u32| i32::try_from(value).unwrap_or(100);
+        let audio = self.synced_sys_audio.unwrap_or((
+            percent(self.settings.bgm_volume),
+            percent(self.settings.bgm_volume),
+            percent(self.settings.se_volume),
+        ));
+        self.apply_volumes(audio);
+    }
+
+    /// Whether the sound is silenced for want of focus ([`Self::set_focus_muted`]).
+    pub fn is_focus_muted(&self) -> bool {
+        self.focus_muted
+    }
+
     /// Returns whether the modal shows.
     pub fn is_open(&self) -> bool {
         self.overlay.is_open()
@@ -948,6 +974,7 @@ impl SettingsSession {
                 SlintEvent::OpenRepository => {
                     self.open_url = Some(REPOSITORY_URL.to_owned());
                 }
+                SlintEvent::OpenUrl(url) => self.open_url = Some(url),
                 SlintEvent::ViewRelease => {
                     if let UpdateStatus::Available(release) = &self.update_status {
                         self.open_url = Some(release.url());
@@ -1130,6 +1157,9 @@ impl SettingsSession {
         volumes.bgm = factor(audio.0);
         volumes.bgs = factor(audio.1);
         volumes.se = factor(audio.2);
+        if self.focus_muted {
+            volumes.master = 0.0;
+        }
         self.speech_gain.set(volumes);
         if let Some(handle) = &self.volume {
             handle.set(volumes);

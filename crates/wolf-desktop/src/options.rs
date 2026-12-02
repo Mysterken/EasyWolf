@@ -21,7 +21,9 @@
 //!
 //! `--pack [GAME]` switches the program to packaging a game for other platforms (see
 //! [`PackCommand`]); its own flags (`--targets`, `--out`, `--compress`, `--arch`,
-//! `--template-dir`, `--release-tag`, `--android-key`) only count with it.
+//! `--template-dir`, `--release-tag`, `--android-key`, `--config`, `--preset`, `--embed-config`) only
+//! count with it. `--embed-config` takes no value (`--embed-config=off` turns an
+//! `EASYWOLF_PACK_EMBED_CONFIG` on off again).
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -106,6 +108,9 @@ pub struct PackCommand {
     pub config: Option<PathBuf>,
     /// `--preset`: the preset the builds' manifest names; the manifest's own when `None`.
     pub preset: Option<PackPreset>,
+    /// `--embed-config`: carry the manifest inside the Windows and Linux executables instead of
+    /// beside them.
+    pub embed_config: bool,
 }
 
 /// wgpu's present modes, as `--present-mode` names them.
@@ -594,6 +599,17 @@ const PRESET: Flag = Flag {
            names; without a file the builds get one that says this preset.",
 };
 
+const EMBED_CONFIG: Flag = Flag {
+    name: "--embed-config",
+    env: "EASYWOLF_PACK_EMBED_CONFIG",
+    value: "",
+    help: "With --pack: carry the builds' easywolf.toml inside the Windows executable (as a \
+           resource) and the Linux binary (as a checksummed trailer) instead of beside it, so that \
+           a player cannot override it by dropping a file next to the game. The macOS bundle always \
+           keeps the file (its signature must stay valid). Takes no value; the variable counts when \
+           it is 1, true, on or yes, and --embed-config=off beats it.",
+};
+
 /// The flags that only mean something with `--pack`.
 const PACK_FLAGS: &[&Flag] = &[
     &TARGETS,
@@ -605,6 +621,7 @@ const PACK_FLAGS: &[&Flag] = &[
     &ANDROID_KEY,
     &CONFIG,
     &PRESET,
+    &EMBED_CONFIG,
 ];
 
 const FLAGS: &[&Flag] = &[
@@ -629,6 +646,7 @@ const FLAGS: &[&Flag] = &[
     &ANDROID_KEY,
     &CONFIG,
     &PRESET,
+    &EMBED_CONFIG,
 ];
 
 /// A setting's value and where it came from (the flag, or the variable).
@@ -642,6 +660,18 @@ fn choice<T: Choice>(given: Given) -> Result<Option<T>, String> {
     T::parse(&value)
         .map(Some)
         .ok_or_else(|| format!("{source}: \"{value}\" is not one of {}", T::names()))
+}
+
+/// `value` as a switch: `on`, `1`, `true`, `yes`, or `off`, `0`, `false`, `no`.
+fn switch(given: Given) -> Result<Option<bool>, String> {
+    let Some((source, value)) = given else {
+        return Ok(None);
+    };
+    match value.trim().to_ascii_lowercase().as_str() {
+        "on" | "1" | "true" | "yes" => Ok(Some(true)),
+        "off" | "0" | "false" | "no" => Ok(Some(false)),
+        _ => Err(format!("{source}: \"{value}\" is not on or off")),
+    }
 }
 
 /// `value` as a whole number in `range`; `expected` finishes the message.
@@ -803,6 +833,8 @@ fn flag_value(
         .ok_or_else(|| format!("unknown option {name} (see --help)"))?;
     let value = match inline {
         Some(value) => value,
+        // A flag with no value switches on and takes no argument: `--embed-config GAME`.
+        None if flag.value.is_empty() => "on".to_owned(),
         None => args
             .next()
             .ok_or_else(|| format!("{} needs a value: {}", flag.name, flag.value))?
@@ -859,6 +891,7 @@ fn pack_command(lookup: &Lookup<'_>, game: Option<PathBuf>) -> Result<PackComman
             .map(|(_, path)| PathBuf::from(path)),
         config: lookup.get(&CONFIG).map(|(_, path)| PathBuf::from(path)),
         preset: choice(lookup.get(&PRESET))?,
+        embed_config: switch(lookup.get(&EMBED_CONFIG))?.unwrap_or(false),
     })
 }
 
@@ -923,7 +956,8 @@ pub fn help_text() -> String {
          behaviour without any option.\n\nOptions:\n",
     );
     for flag in FLAGS {
-        let _ = writeln!(text, "  {} {}", flag.name, flag.value);
+        let usage = format!("  {} {}", flag.name, flag.value);
+        let _ = writeln!(text, "{}", usage.trim_end());
         text.push_str(&wrap(flag.help, 84, "        "));
         let _ = writeln!(text, "        Environment: {}", flag.env);
     }
@@ -1695,5 +1729,55 @@ mod tests {
         );
         assert_eq!(read(&[], &[("EASYWOLF_KEYS_FILE", " ")]), Ok(None));
         assert!(read(&["--keys-file"], &[]).is_err());
+    }
+
+    #[test]
+    fn embed_config_is_a_valueless_pack_flag_with_a_variable() {
+        let pack = |args: &[&str]| parse(args).unwrap().pack.unwrap();
+        assert!(!pack(&["--pack", "G"]).embed_config);
+        let on = pack(&["--pack", "G", "--embed-config"]);
+        assert!(on.embed_config);
+        assert_eq!(on.game, Some(PathBuf::from("G")));
+        // It takes no argument: the game after it is still the game.
+        let before = pack(&["--pack", "--embed-config", "G"]);
+        assert!(before.embed_config);
+        assert_eq!(before.game, Some(PathBuf::from("G")));
+        assert!(pack(&["--pack", "G", "--embed-config=on"]).embed_config);
+        assert!(!pack(&["--pack", "G", "--embed-config=off"]).embed_config);
+        for value in ["1", "true", "on", "yes", "YES"] {
+            let env = [("EASYWOLF_PACK_EMBED_CONFIG", value)];
+            let command = parse_with(&["--pack", "G"], &env).unwrap().pack.unwrap();
+            assert!(command.embed_config, "{value}");
+        }
+        for value in ["0", "false", "off", "no"] {
+            let env = [("EASYWOLF_PACK_EMBED_CONFIG", value)];
+            let command = parse_with(&["--pack", "G"], &env).unwrap().pack.unwrap();
+            assert!(!command.embed_config, "{value}");
+        }
+        // The flag beats the variable.
+        let env = [("EASYWOLF_PACK_EMBED_CONFIG", "1")];
+        let off = parse_with(&["--pack", "G", "--embed-config=off"], &env).unwrap();
+        assert!(!off.pack.unwrap().embed_config);
+        // A value that is no switch names its source; without --pack the flag means nothing.
+        let error = parse(&["--pack", "G", "--embed-config=maybe"]).unwrap_err();
+        assert!(
+            error.contains("--embed-config") && error.contains("maybe"),
+            "{error}"
+        );
+        let env = [("EASYWOLF_PACK_EMBED_CONFIG", "later")];
+        let error = parse_with(&["--pack", "G"], &env).unwrap_err();
+        assert!(error.contains("EASYWOLF_PACK_EMBED_CONFIG"), "{error}");
+        let error = parse(&["G", "--embed-config"]).unwrap_err();
+        assert!(
+            error.contains("--embed-config") && error.contains("--pack"),
+            "{error}"
+        );
+        let help = help_text();
+        assert!(
+            help.contains("\n  --embed-config\n"),
+            "no value, no trailing space\n{help}"
+        );
+        assert!(help.contains("EASYWOLF_PACK_EMBED_CONFIG"), "{help}");
+        assert!(help.lines().all(|line| line == line.trim_end()), "{help}");
     }
 }

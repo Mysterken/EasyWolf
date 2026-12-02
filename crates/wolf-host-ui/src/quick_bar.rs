@@ -13,9 +13,11 @@
 use std::borrow::Cow;
 
 use wolf_core::{InputSnapshot, QuickKey};
-use wolf_host::pack_config::{PackPreset, SettingsPolicy};
+use wolf_host::pack_config::{PackPreset, RgbColor, SettingsPolicy};
 use wolf_render::overlay::{HudBounds, OverlayCanvas};
 use wolf_render::{Color, FontFace};
+
+use crate::accent;
 
 /// The handle's size in logical pixels: a narrow tab against the screen's edge.
 const HANDLE_SIZE: (f32, f32) = (24.0, 56.0);
@@ -38,7 +40,9 @@ const HANDLE_FILL: Color = Color::rgba(16, 24, 36, 140);
 const STRIP_FILL: Color = Color::rgba(16, 24, 36, 190);
 const BORDER: Color = Color::rgba(255, 255, 255, 48);
 const BUTTON_FILL: Color = Color::rgba(255, 255, 255, 30);
-const ACTIVE_FILL: Color = Color::rgba(0x4A, 0x9E, 0xFF, 220);
+const ACTIVE_FILL: Color = Color::rgba(0x4A, 0x9E, 0xFF, ACTIVE_ALPHA);
+/// The opacity of a lit button's fill.
+const ACTIVE_ALPHA: u8 = 220;
 const LABEL: Color = Color::rgb(0xF1, 0xF5, 0xF9);
 
 /// A button of the expanded strip.
@@ -185,6 +189,8 @@ pub struct QuickBar {
     policy: QuickBarPolicy,
     /// The keys a manifest lists for the strip, in place of Ctrl, Sub and the game's own.
     listed_keys: Option<Vec<QuickKey>>,
+    /// The pack's accent colour, which fills a lit button in place of the default blue.
+    accent: Option<RgbColor>,
 }
 
 impl QuickBar {
@@ -205,11 +211,13 @@ impl QuickBar {
     pub fn set_policy(&mut self, policy: &SettingsPolicy) {
         let allowed = QuickBarPolicy::of(policy);
         let listed = policy.controls().quick_bar_keys().map(<[QuickKey]>::to_vec);
-        if allowed == self.policy && listed == self.listed_keys {
+        let accent = accent::of(policy);
+        if allowed == self.policy && listed == self.listed_keys && accent == self.accent {
             return;
         }
         self.policy = allowed;
         self.listed_keys = listed;
+        self.accent = accent;
         if !allowed.enabled {
             self.release_all();
             self.expanded = false;
@@ -228,6 +236,11 @@ impl QuickBar {
     /// game's own keys.
     pub fn listed_keys(&self) -> Option<&[QuickKey]> {
         self.listed_keys.as_deref()
+    }
+
+    /// The accent colour a lit button is filled with, when the pack names one.
+    pub fn accent(&self) -> Option<RgbColor> {
+        self.accent
     }
 
     /// What of the pill the game's policy allows.
@@ -503,7 +516,7 @@ impl QuickBar {
         // The chevron points where the strip opens or closes.
         let toward_middle = !layout.left_handed != self.expanded;
         let chevron = if toward_middle { "<" } else { ">" };
-        draw_label(canvas, chevron, handle, layout);
+        draw_label(canvas, chevron, handle, layout, LABEL);
         let Some(strip) = layout.strip.map(at) else {
             return;
         };
@@ -524,7 +537,14 @@ impl QuickBar {
                 QuickButton::Settings => false,
             };
             let bounds = at(bounds);
-            let fill = if lit { ACTIVE_FILL } else { BUTTON_FILL };
+            let accent = self.accent.filter(|_| lit);
+            let fill = match accent {
+                Some(accent) => Color::rgba(accent.r, accent.g, accent.b, ACTIVE_ALPHA),
+                None if lit => ACTIVE_FILL,
+                None => BUTTON_FILL,
+            };
+            // The label of a lit button is drawn in what contrasts with the accent it sits on.
+            let ink = accent.map_or(LABEL, |accent| accent::canvas(accent.contrast_foreground()));
             canvas.fill_rounded_rect(
                 bounds.x,
                 bounds.y,
@@ -533,7 +553,7 @@ impl QuickBar {
                 radius,
                 fill,
             );
-            draw_label(canvas, &button.label(), bounds, layout);
+            draw_label(canvas, &button.label(), bounds, layout, ink);
         }
     }
 
@@ -616,6 +636,7 @@ fn draw_label(
     text: &str,
     bounds: HudBounds,
     layout: &QuickBarLayout,
+    ink: Color,
 ) {
     let room = bounds.width.saturating_sub(2 * LABEL_INSET);
     if let Some(face) = canvas
@@ -643,7 +664,7 @@ fn draw_label(
         let baseline = (top + down / 2.0 + f32::midpoint(ascent, descent)).round();
         let mut pen = (left + (across - width(px)) / 2.0).round();
         for c in text.chars() {
-            pen += canvas.draw_face_glyph(face, c, (pen, baseline), px, LABEL);
+            pen += canvas.draw_face_glyph(face, c, (pen, baseline), px, ink);
         }
         return;
     }
@@ -657,7 +678,7 @@ fn draw_label(
     let width = canvas.text_width(text, scale);
     let x = bounds.x + (signed(bounds.width) - signed(width)) / 2;
     let y = bounds.y + (signed(bounds.height) - signed(8 * scale)) / 2;
-    canvas.draw_text(text, x, y, scale, LABEL);
+    canvas.draw_text(text, x, y, scale, ink);
     canvas.font = font;
 }
 
@@ -711,6 +732,8 @@ fn union(a: HudBounds, b: HudBounds) -> HudBounds {
     }
 }
 
+#[cfg(test)]
+mod branding_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(test)]

@@ -2,7 +2,7 @@
 //! that drive the in-game settings modal, and how the settings dress the page's touch gamepad.
 //! Everything here is plain data in and out, so it runs under `cargo test` like the rest.
 
-use wolf_host::pack_config::{PadButtonLayout, SettingsPolicy};
+use wolf_host::pack_config::{PadButtonLayout, SettingsPolicy, TouchLayoutConfig};
 use wolf_host::{DpadStyle, PadLayout, PlayerSettings, SettingsNav};
 
 use crate::folder::SaveStore;
@@ -82,6 +82,9 @@ pub struct PadLook {
     /// The action buttons the pack names (`pad_buttons`); [`PadButtonLayout::Auto`] draws all four,
     /// as the page always has (the browser has no controls scan to narrow them).
     pub buttons: PadButtonLayout,
+    /// The pack's offsets for the D-pad and the buttons, and the buttons' shape
+    /// ([`SettingsPolicy::controls`]); none, and a diamond, for a game with no pack.
+    pub touch_layout: TouchLayoutConfig,
 }
 
 impl PadLook {
@@ -95,6 +98,7 @@ impl PadLook {
             layout: settings.pad_layout,
             style: settings.dpad_style,
             buttons: PadButtonLayout::Auto,
+            touch_layout: TouchLayoutConfig::default(),
         }
     }
 
@@ -102,6 +106,16 @@ impl PadLook {
     #[must_use]
     pub fn with_buttons(self, buttons: PadButtonLayout) -> Self {
         Self { buttons, ..self }
+    }
+
+    /// This look with the pack's touch layout (`SettingsPolicy::controls().touch_layout()`), its
+    /// offsets held within range.
+    #[must_use]
+    pub fn with_touch_layout(self, touch_layout: TouchLayoutConfig) -> Self {
+        Self {
+            touch_layout: touch_layout.sanitized(),
+            ..self
+        }
     }
 
     /// Whether the D-pad and the buttons show: the off layout leaves every finger to the game.
@@ -119,12 +133,26 @@ impl PadLook {
         self.style.as_text()
     }
 
-    /// The custom properties for the root element, as `(name, value)`.
-    pub fn properties(&self) -> [(&'static str, String); 2] {
+    /// The custom properties for the root element, as `(name, value)`. The four offsets are
+    /// fractions of the style sheet's `--pad-unit`: `x` inward from the control's own edge, `y`
+    /// upward from the bottom edge, so the left-handed mirror is the style sheet's.
+    pub fn properties(&self) -> [(&'static str, String); 6] {
+        let [dpad_x, dpad_y] = self.touch_layout.dpad_offset;
+        let [buttons_x, buttons_y] = self.touch_layout.buttons_offset;
         [
             ("--pad-alpha", format!("{:.3}", self.alpha)),
             ("--pad-scale", format!("{:.3}", self.scale)),
+            ("--pad-dpad-dx", format!("{dpad_x:.4}")),
+            ("--pad-dpad-dy", format!("{dpad_y:.4}")),
+            ("--pad-buttons-dx", format!("{buttons_x:.4}")),
+            ("--pad-buttons-dy", format!("{buttons_y:.4}")),
         ]
+    }
+
+    /// The attribute `data-pad-arrangement` of the root element: the shape of the buttons
+    /// (`diamond`, `arc`, `row`), which the style sheet lays them out by.
+    pub fn arrangement_name(&self) -> &'static str {
+        self.touch_layout.button_arrangement.name()
     }
 
     /// The attribute `data-pad-buttons` of the root element: the manifest's spelling of the
@@ -353,9 +381,14 @@ mod tests {
             look.properties(),
             [
                 ("--pad-alpha", "2.000".to_owned()),
-                ("--pad-scale", "1.500".to_owned())
+                ("--pad-scale", "1.500".to_owned()),
+                ("--pad-dpad-dx", "0.0000".to_owned()),
+                ("--pad-dpad-dy", "0.0000".to_owned()),
+                ("--pad-buttons-dx", "0.0000".to_owned()),
+                ("--pad-buttons-dy", "0.0000".to_owned()),
             ]
         );
+        assert_eq!(look.arrangement_name(), "diamond");
     }
 
     #[test]
@@ -442,5 +475,90 @@ mod tests {
                 && !settings.tap_to_interact
                 && !settings.probe_taps
         );
+    }
+
+    fn touch_look(manifest: &str) -> PadLook {
+        use wolf_host::pack_config::{PackConfig, TargetPlatform};
+        let policy = PackConfig::parse(manifest).resolve(TargetPlatform::Web);
+        PadLook::from_settings(&load_settings_with(None, &policy))
+            .with_touch_layout(*policy.controls().touch_layout())
+    }
+
+    fn property(look: &PadLook, name: &str) -> String {
+        look.properties()
+            .into_iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value)
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_pack_touch_layout_reaches_the_page_as_offsets_and_a_shape() {
+        let look = touch_look(
+            "[controls.touch_layout]\ndpad_offset = [0.05, 0.02]\nbuttons_offset = [-0.04, 0.1]\n\
+             button_arrangement = \"arc\"\n",
+        );
+        assert_eq!(property(&look, "--pad-dpad-dx"), "0.0500");
+        assert_eq!(property(&look, "--pad-dpad-dy"), "0.0200");
+        assert_eq!(property(&look, "--pad-buttons-dx"), "-0.0400");
+        assert_eq!(property(&look, "--pad-buttons-dy"), "0.1000");
+        assert_eq!(look.arrangement_name(), "arc");
+    }
+
+    #[test]
+    fn the_web_table_wins_over_the_base_for_the_touch_layout() {
+        let look = touch_look(
+            "[controls.touch_layout]\nbutton_arrangement = \"row\"\n\
+             [platform.web.controls.touch_layout]\nbutton_arrangement = \"arc\"\n",
+        );
+        assert_eq!(look.arrangement_name(), "arc");
+        let look = touch_look(
+            "[controls.touch_layout]\nbutton_arrangement = \"row\"\n\
+             [platform.android.controls.touch_layout]\nbutton_arrangement = \"arc\"\n",
+        );
+        assert_eq!(
+            look.arrangement_name(),
+            "row",
+            "the phone's table is not the page's"
+        );
+    }
+
+    #[test]
+    fn an_unpackaged_page_has_no_offset_and_a_diamond() {
+        let look = PadLook::from_settings(&PlayerSettings::default());
+        assert_eq!(look.arrangement_name(), "diamond");
+        for name in [
+            "--pad-dpad-dx",
+            "--pad-dpad-dy",
+            "--pad-buttons-dx",
+            "--pad-buttons-dy",
+        ] {
+            assert_eq!(property(&look, name), "0.0000", "{name}");
+        }
+    }
+
+    #[test]
+    fn an_offset_out_of_range_is_held_to_the_manifest_limit_and_never_written_negative_zero() {
+        let wild = PadLook::from_settings(&PlayerSettings::default()).with_touch_layout(
+            TouchLayoutConfig {
+                dpad_offset: [9.0, -0.0],
+                buttons_offset: [f32::NAN, -9.0],
+                ..TouchLayoutConfig::default()
+            },
+        );
+        assert_eq!(property(&wild, "--pad-dpad-dx"), "0.2000");
+        assert_eq!(property(&wild, "--pad-dpad-dy"), "0.0000");
+        assert_eq!(property(&wild, "--pad-buttons-dx"), "0.0000");
+        assert_eq!(property(&wild, "--pad-buttons-dy"), "-0.2000");
+    }
+
+    #[test]
+    fn a_new_touch_layout_makes_a_different_look_so_the_page_is_dressed_again() {
+        let plain = PadLook::from_settings(&PlayerSettings::default());
+        let moved = plain.clone().with_touch_layout(TouchLayoutConfig {
+            buttons_offset: [0.0, 0.05],
+            ..TouchLayoutConfig::default()
+        });
+        assert_ne!(plain, moved);
     }
 }

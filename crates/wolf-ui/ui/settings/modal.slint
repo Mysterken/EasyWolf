@@ -175,6 +175,10 @@ export component SettingsModal inherits Window {
     callback change-games-folder-clicked();
     callback use-default-games-folder-clicked();
     callback open-repository-clicked();
+    // The creator's links, by label, and where their buttons are.
+    in property <[string]> creator-links;
+    callback open-link-clicked(int);
+    callback link-placed(int, Spot);
     callback check-updates-clicked();
     callback export-logs-clicked();
     callback view-release-clicked();
@@ -506,6 +510,9 @@ export component SettingsModal inherits Window {
                     no-clip <=> root.no-clip;
                     open-diagnostic-panel-clicked() => { root.open-diagnostic-panel-clicked(); }
                     open-repository-clicked() => { root.open-repository-clicked(); }
+                    creator-links: root.creator-links;
+                    link-placed(i, spot) => { root.link-placed(i, spot); }
+                    open-link-clicked(i) => { root.open-link-clicked(i); }
                     repository-spot <=> root.repository-spot;
                     show-about: root.show-about;
                     show-collision <=> root.show-collision;

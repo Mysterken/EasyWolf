@@ -40,7 +40,7 @@ use wolf_render::overlay::HudStats;
 
 use wolf_host_ui::{PackageForm, PackageState};
 
-use crate::export_profile::{ProfileSheet, with_preset};
+use crate::export_profile::{ProfileSheet, check_profile, with_preset};
 use crate::options::PackCommand;
 use crate::pack::{self, PackRequest, Target, Update};
 use crate::settings_keys::{is_toggle_key, nav_key, repeats};
@@ -306,6 +306,8 @@ impl Shelf {
         if out.is_empty() {
             return Err("Name a folder for the builds.".to_owned());
         }
+        let profile = self.screen.export_profile();
+        check_profile(&profile)?;
         let title = form.title.trim();
         let edited = !title.is_empty() && title != form.opened_title.trim();
         let key = form.android_key.trim();
@@ -334,7 +336,8 @@ impl Shelf {
             creator_key: pack::creator_key_path(crate::launch::data_home().as_deref()),
             config: self.pack_defaults.config.clone(),
             preset: self.pack_defaults.preset,
-            manifest: self.profile.manifest(&self.screen.export_profile()),
+            manifest: self.profile.manifest(&profile),
+            embed_config: profile.embed_config,
         })
     }
 

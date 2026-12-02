@@ -25,6 +25,11 @@ export component SystemTab inherits Page {
     in-out property <Spot> check-spot;
     in-out property <Spot> view-release-spot;
     callback open-repository-clicked();
+    // The creator's own links (`[[branding.links]]`), by label; the host knows the addresses. They
+    // show whatever else the page holds, and `link-placed` says where each button is.
+    in property <[string]> creator-links;
+    callback open-link-clicked(int);
+    callback link-placed(int, Spot);
     callback check-updates-clicked();
     callback view-release-clicked();
 
@@ -64,13 +69,14 @@ export component SystemTab inherits Page {
     // The version and the repository are the app's own cards; the notice of a newer release goes
     // with the update check.
     property <bool> release-notice: root.update-status == 3 && Shown.update-check;
-    if root.show-about && (Shown.app-chrome || (root.show-updates && root.release-notice)): Section {
+    property <bool> engine-credit: Shown.app-chrome && Shown.show-engine-credit;
+    if root.show-about && (root.engine-credit || (root.show-updates && root.release-notice)): Section {
         title: "EASYWOLF";
-        Row {
+        if root.engine-credit: Row {
             label: "EasyWolf";
             hint: "Version v" + root.app-version;
         }
-        if root.release-notice: Divider { }
+        if root.engine-credit && root.release-notice: Divider { }
         if root.release-notice: Row {
             label: root.update-banner;
             SpotButton {
@@ -84,8 +90,8 @@ export component SystemTab inherits Page {
                 }
             }
         }
-        if root.show-links && Shown.app-chrome: Divider { }
-        if root.show-links && Shown.app-chrome: Row {
+        if root.show-links && root.engine-credit: Divider { }
+        if root.show-links && root.engine-credit: Row {
             label: "GitHub Repository";
             hint: "github.com/Mysterken/EasyWolf";
             SpotButton {
@@ -95,6 +101,26 @@ export component SystemTab inherits Page {
                 spot <=> root.repository-spot;
                 clicked => {
                     root.open-repository-clicked();
+                }
+            }
+        }
+    }
+    if root.creator-links.length > 0: Section {
+        title: "LINKS";
+        for name[i] in root.creator-links: VerticalLayout {
+            if i > 0: Divider { }
+            Row {
+                label: name;
+                SpotButton {
+                    text: "Open";
+                    width: 72px;
+                    height: 34px;
+                    placed(spot) => {
+                        root.link-placed(i, spot);
+                    }
+                    clicked => {
+                        root.open-link-clicked(i);
+                    }
                 }
             }
         }

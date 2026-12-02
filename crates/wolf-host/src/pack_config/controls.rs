@@ -332,6 +332,172 @@ fn quick_key_text(key: QuickKey) -> String {
     }
 }
 
+/// The farthest an on-screen control may be moved, as a fraction of the screen's shorter side.
+pub const MAX_TOUCH_OFFSET: f32 = 0.20;
+
+/// The shape of the on-screen action button cluster (`button_arrangement`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ButtonArrangement {
+    /// A diamond, as a pad has.
+    #[default]
+    Diamond,
+    /// An arc around the thumb.
+    Arc,
+    /// A row.
+    Row,
+}
+
+impl ButtonArrangement {
+    /// Every arrangement.
+    pub const ALL: [Self; 3] = [Self::Diamond, Self::Arc, Self::Row];
+
+    /// The manifest's spelling.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Diamond => "diamond",
+            Self::Arc => "arc",
+            Self::Row => "row",
+        }
+    }
+
+    /// The arrangement `name` spells, in any letter case.
+    pub fn from_name(name: &str) -> Option<Self> {
+        let name = name.trim();
+        Self::ALL
+            .into_iter()
+            .find(|arrangement| arrangement.name().eq_ignore_ascii_case(name))
+    }
+}
+
+/// `offset` held within `-0.20..=0.20`; zero for one that is not a number.
+fn clamp_offset(offset: f32) -> f32 {
+    if offset.is_finite() {
+        // `+ 0.0` turns a negative zero into zero, so equal offsets compare and write alike.
+        offset.clamp(-MAX_TOUCH_OFFSET, MAX_TOUCH_OFFSET) + 0.0
+    } else {
+        0.0
+    }
+}
+
+fn clamp_pair(pair: [f32; 2]) -> [f32; 2] {
+    pair.map(clamp_offset)
+}
+
+/// Where the on-screen controls sit and how the buttons are arranged, as one platform has it
+/// ([`ControlsPolicy::touch_layout`]).
+///
+/// An offset is a fraction of the screen's shorter side, `-0.20..=0.20` and finite. `x` is
+/// positive toward the centre, `y` upward from the bottom edge; a front end mirrors `x` for a
+/// left-handed player and keeps the controls on screen.
+///
+/// Its offsets are never NaN when it comes from a manifest or a policy, which makes [`Eq`] hold;
+/// build one by hand through [`Self::sanitized`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TouchLayoutConfig {
+    /// The direction pad's offset from its default place.
+    pub dpad_offset: [f32; 2],
+    /// The action buttons' offset from their default place.
+    pub buttons_offset: [f32; 2],
+    /// The action buttons' shape.
+    pub button_arrangement: ButtonArrangement,
+}
+
+impl Eq for TouchLayoutConfig {}
+
+impl TouchLayoutConfig {
+    /// This layout with the offsets held within range.
+    pub fn sanitized(self) -> Self {
+        Self {
+            dpad_offset: clamp_pair(self.dpad_offset),
+            buttons_offset: clamp_pair(self.buttons_offset),
+            button_arrangement: self.button_arrangement,
+        }
+    }
+}
+
+/// `[controls.touch_layout]` of the base or of one platform: what it does not say is `None`, and
+/// left to the layer below.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TouchLayoutOverrides {
+    /// `dpad_offset = [x, y]`.
+    pub dpad_offset: Option<[f32; 2]>,
+    /// `buttons_offset = [x, y]`.
+    pub buttons_offset: Option<[f32; 2]>,
+    /// `button_arrangement`.
+    pub button_arrangement: Option<ButtonArrangement>,
+}
+
+impl Eq for TouchLayoutOverrides {}
+
+impl TouchLayoutOverrides {
+    /// `key = value` of the table. An offset is clamped; one that is not two finite numbers is
+    /// dropped.
+    pub(super) fn apply(&mut self, key: &str, value: &toml::Value) {
+        match key {
+            "dpad_offset" => {
+                let pair = value.float_pair().map(clamp_pair);
+                self.dpad_offset = pair.or(self.dpad_offset);
+            }
+            "buttons_offset" => {
+                let pair = value.float_pair().map(clamp_pair);
+                self.buttons_offset = pair.or(self.buttons_offset);
+            }
+            "button_arrangement" => {
+                let named = value.scalar().and_then(ButtonArrangement::from_name);
+                self.button_arrangement = named.or(self.button_arrangement);
+            }
+            _ => {}
+        }
+    }
+
+    /// Puts what `other` says over this.
+    fn overlay(&mut self, other: &Self) {
+        self.dpad_offset = other.dpad_offset.or(self.dpad_offset);
+        self.buttons_offset = other.buttons_offset.or(self.buttons_offset);
+        self.button_arrangement = other.button_arrangement.or(self.button_arrangement);
+    }
+
+    /// These with the offsets held within range.
+    fn sanitized(self) -> Self {
+        Self {
+            dpad_offset: self.dpad_offset.map(clamp_pair),
+            buttons_offset: self.buttons_offset.map(clamp_pair),
+            button_arrangement: self.button_arrangement,
+        }
+    }
+
+    /// The layout these come to: what is not said is no offset and a diamond.
+    fn resolve(&self) -> TouchLayoutConfig {
+        TouchLayoutConfig {
+            dpad_offset: self.dpad_offset.unwrap_or_default(),
+            buttons_offset: self.buttons_offset.unwrap_or_default(),
+            button_arrangement: self.button_arrangement.unwrap_or_default(),
+        }
+        .sanitized()
+    }
+
+    /// The lines of the table.
+    pub(super) fn toml_lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        let pairs = [
+            ("dpad_offset", self.dpad_offset),
+            ("buttons_offset", self.buttons_offset),
+        ];
+        for (key, pair) in pairs {
+            if let Some(pair) = pair.map(clamp_pair) {
+                lines.push(format!("{key} = {}", toml::float_pair_text(pair)));
+            }
+        }
+        if let Some(arrangement) = self.button_arrangement {
+            lines.push(format!(
+                "button_arrangement = {}",
+                toml::quote(arrangement.name())
+            ));
+        }
+        lines
+    }
+}
+
 /// The names the creator gave the core actions (`[controls.labels]`), for the Settings rows and
 /// the on-screen controls. Each is at most [`MAX_LABEL_CHARS`] characters, trimmed, with no
 /// control characters; one that comes to nothing is `None`.
@@ -437,6 +603,8 @@ pub struct ControlsConfig {
     pub labels: ActionLabels,
     /// `[controls.keys]`: physical key and what it is remapped to, by key, one entry a key.
     pub keys: Vec<(u8, KeyTarget)>,
+    /// `[controls.touch_layout]`.
+    pub touch_layout: TouchLayoutOverrides,
 }
 
 impl ControlsConfig {
@@ -462,6 +630,7 @@ impl ControlsConfig {
                     self.labels.set(key, text);
                 }
             }
+            Some("touch_layout") => self.touch_layout.apply(key, value),
             Some("keys") => {
                 let remap = parse_dik_name(key).zip(value.scalar().and_then(KeyTarget::from_text));
                 if let Some((physical, target)) = remap {
@@ -514,6 +683,7 @@ impl ControlsConfig {
         for &(physical, target) in &other.keys {
             self.set_key_remap(physical, target);
         }
+        self.touch_layout.overlay(&other.touch_layout);
     }
 
     /// The lines of `[controls]`.
@@ -546,6 +716,11 @@ impl ControlsConfig {
         self.labels.toml_lines()
     }
 
+    /// The lines of `[controls.touch_layout]`.
+    pub(super) fn touch_layout_lines(&self) -> Vec<String> {
+        self.touch_layout.toml_lines()
+    }
+
     /// The lines of `[controls.keys]`.
     pub(super) fn key_lines(&self) -> Vec<String> {
         self.keys
@@ -573,6 +748,7 @@ const WASD: [(u8, KeyTarget); 4] = [
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ControlsPolicy {
     config: ControlsConfig,
+    touch_layout: TouchLayoutConfig,
 }
 
 impl ControlsPolicy {
@@ -591,7 +767,18 @@ impl ControlsPolicy {
             keys.truncate(MAX_QUICK_BAR_KEYS);
             keys
         });
-        Self { config }
+        config.touch_layout = config.touch_layout.sanitized();
+        let touch_layout = config.touch_layout.resolve();
+        Self {
+            config,
+            touch_layout,
+        }
+    }
+
+    /// Where the on-screen controls sit and how the buttons are arranged: no offset and a diamond
+    /// unless the manifest says otherwise.
+    pub fn touch_layout(&self) -> &TouchLayoutConfig {
+        &self.touch_layout
     }
 
     /// The control paradigm, if the manifest names one.

@@ -64,6 +64,9 @@ pub(super) struct Runner {
     pub(super) fast_forward_held: bool,
     /// The gamepad as the page was last dressed.
     pub(super) pad_look: Option<PadLook>,
+    /// The page's focus and visibility under the pack's `[runtime]` table: what mutes the sound,
+    /// pauses the game and guards the exit.
+    pub(super) page: PageRuntime,
     /// The game's title, and the title the page shows now (the game may set its own in system
     /// string 60).
     pub(super) title: String,
@@ -150,8 +153,9 @@ impl Runner {
         self.sync_text_entry();
         let ticks = self.clock.advance(now);
         self.modal_gamepad();
-        // The modal stands the game still; the time that passes is not caught up afterwards.
-        if ticks == 0 || self.session.freezes_game() {
+        // The modal stands the game still, and so does a page the pack pauses out of focus; the
+        // time that passes is not caught up afterwards (the clock has counted those ticks).
+        if ticks == 0 || self.session.freezes_game() || self.page.paused() {
             self.audio.pump();
             // A switch still sliding on the open modal asks for frames as well.
             if std::mem::take(&mut self.overlay_dirty) || self.session.is_animating() {
@@ -268,8 +272,10 @@ impl Runner {
     /// Sets the page's gamepad to the size, opacity, side and layout of the settings: custom
     /// properties and attributes of the root element, which the style sheet reads.
     pub(super) fn dress_pad(&mut self) {
+        let controls = self.session.policy().controls();
         let look = PadLook::from_settings(self.session.settings())
-            .with_buttons(self.session.policy().controls().pad_buttons());
+            .with_buttons(controls.pad_buttons())
+            .with_touch_layout(*controls.touch_layout());
         if self.pad_look.as_ref() == Some(&look) {
             return;
         }
@@ -282,6 +288,7 @@ impl Runner {
             let _ = root.set_attribute("data-pad-layout", look.layout_name());
             let _ = root.set_attribute("data-dpad-style", look.style_name());
             let _ = root.set_attribute("data-pad-buttons", look.buttons_name());
+            let _ = root.set_attribute("data-pad-arrangement", look.arrangement_name());
             if look.left_handed {
                 let _ = root.set_attribute("data-left-handed", "");
             } else {
@@ -363,6 +370,8 @@ impl Runner {
     /// Releases are not delivered while the page is unfocused; never leave
     /// keys stuck.
     pub(super) fn focus(&mut self, focused: bool) {
+        self.page.set_focused(focused);
+        self.sync_presence();
         if !focused {
             self.no_clip_chord = NoClipChord::default();
             self.fast_forward_held = false;
@@ -378,6 +387,30 @@ impl Runner {
         if focused {
             // A browser lets the lock go when the page is hidden.
             self.wake_lock.request();
+        }
+    }
+
+    /// The tab was hidden or shown (`visibilitychange`). The keys are let go of when it is hidden,
+    /// as when the focus goes, since a hidden tab gets no releases either.
+    pub(super) fn visibility(&mut self, visible: bool) {
+        self.page.set_visible(visible);
+        self.sync_presence();
+        if !visible {
+            self.keys.release_all();
+            self.session.quick_bar_release_all();
+        } else {
+            // A browser lets the lock go when the page is hidden.
+            self.wake_lock.request();
+        }
+    }
+
+    /// Puts the page's presence to work: the sound is silent while the pack mutes an absent page
+    /// and back at its level when the page returns. (The ticks of a paused page are skipped in
+    /// [`Self::frame`].)
+    pub(super) fn sync_presence(&mut self) {
+        let muted = self.page.muted();
+        if self.audio.is_muted() != muted {
+            self.audio.set_muted(muted);
         }
     }
 }

@@ -1,7 +1,7 @@
 // crates/wolf-desktop/src/export_profile_tests.rs
 use super::*;
 use pretty_assertions::assert_eq;
-use wolf_host::pack_config::{ControlMode, WindowScale};
+use wolf_host::pack_config::{AndroidOrientation, ControlMode, WindowScale};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -35,6 +35,8 @@ fn profiles() -> Vec<ExportProfile> {
         .into_iter()
         .chain(ControlMode::ALL.map(Some))
         .collect::<Vec<_>>();
+    let accents = ["", "#e11d48", "#08090c"];
+    let ids = ["", "com.studio.game", "org.a.b_c1"];
     let mut out = Vec::new();
     for preset in PackPreset::ALL {
         for switches in 0..8u8 {
@@ -53,6 +55,14 @@ fn profiles() -> Vec<ExportProfile> {
                     wasd_movement: (at + usize::from(switches)) % 3 == 0,
                     pad_buttons: PadButtonLayout::ALL
                         [(at + usize::from(switches)) % PadButtonLayout::ALL.len()],
+                    accent_color: accents[at % accents.len()].to_owned(),
+                    embed_config: false,
+                    package_id: ids[(at + usize::from(switches)) % ids.len()].to_owned(),
+                    orientation: AndroidOrientation::ALL
+                        [(at + usize::from(switches)) % AndroidOrientation::ALL.len()],
+                    internet: (at + usize::from(switches)) % 2 == 0,
+                    vibrate: (at / 2 + usize::from(switches)) % 3 != 0,
+                    mute_on_unfocus: (at + usize::from(switches)) % 5 < 2,
                 });
             }
         }
@@ -66,6 +76,15 @@ const CONTROLS_MANIFEST: &str = "preset = \"commercial\"\n[controls]\nmode = \"h
      quick_bar_fast_forward = false\n[controls.labels]\nconfirm = \"Interact\"\n\
      [controls.keys]\nE = \"confirm\"\nTab = \"M\"\n[platform.android.controls]\n\
      mode = \"touch_only\"\npad_buttons = \"two\"\n";
+
+/// A manifest with every part of Phase 3: the sheet's fields and the ones it leaves alone.
+const PHASE_THREE_MANIFEST: &str = "preset = \"commercial\"\n[branding]\n\
+     accent_color = \"#E11D48\"\nwindow_title = \"Dark Pixel RPG\"\nsave_folder = \"DarkPixel\"\n\
+     package_id = \"com.studio.game\"\nversion = \"1.2.0\"\nversion_code = 7\n\
+     show_engine_credit = false\n[[branding.links]]\nlabel = \"Site\"\n\
+     url = \"https://example.com\"\n[platform.android.features]\ninternet = true\n\
+     vibrate = false\nkeep_screen_on = false\norientation = \"portrait\"\n\
+     [runtime]\nmute_on_unfocus = false\npause_on_unfocus = true\nconfirm_on_exit = true\n";
 
 /// Manifests a creator may have written, the sheet's bases.
 fn bases() -> Vec<PackConfig> {
@@ -81,6 +100,7 @@ fn bases() -> Vec<PackConfig> {
         "preset = \"minimal\"\n[locked]\nno_clip = false\n",
         CONTROLS_MANIFEST,
         "[controls]\nwasd_movement = false\npad_buttons = \"auto\"\n",
+        PHASE_THREE_MANIFEST,
     ]
     .iter()
     .map(|text| PackConfig::parse(text))
@@ -247,6 +267,9 @@ fn picking_a_preset_resets_its_switches_and_keeps_the_window() {
             fullscreen: true,
             window_scale: WindowScale::fixed(2),
             resizable: false,
+            // The commercial preset has no Internet permission and mutes out of focus.
+            internet: false,
+            mute_on_unfocus: true,
             ..ExportProfile::default()
         }
     );
@@ -430,7 +453,7 @@ fn picking_a_preset_keeps_the_controls() {
         ..ExportProfile::default()
     };
     for preset in PackPreset::ALL {
-        let picked = with_preset(profile, preset);
+        let picked = with_preset(profile.clone(), preset);
         assert_eq!(
             picked.control_mode,
             Some(ControlMode::Gamepad),
@@ -467,5 +490,178 @@ fn saving_the_controls_and_reopening_reads_them_back() {
     let mut again = reopened;
     again.save(&profile).unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_phase_three_fields_are_written_to_their_manifest_keys() {
+    let base = PackConfig::from_preset(PackPreset::Commercial);
+    let profile = ExportProfile {
+        accent_color: " #E11D48 ".to_owned(),
+        package_id: "com.studio.game".to_owned(),
+        orientation: AndroidOrientation::Portrait,
+        internet: true,
+        vibrate: false,
+        mute_on_unfocus: false,
+        ..profile_of(&base)
+    };
+    let config = config_of(&base, &profile);
+    assert_eq!(
+        config.to_toml(),
+        "schema = 1\npreset = \"commercial\"\n\n[branding]\naccent_color = \"#e11d48\"\n\
+         package_id = \"com.studio.game\"\n\n[runtime]\nmute_on_unfocus = false\n\n\
+         [platform.android.features]\ninternet = true\nvibrate = false\n\
+         orientation = \"portrait\"\n"
+    );
+    // The preset's own values write nothing: commercial has no Internet and mutes out of focus.
+    let plain = profile_of(&base);
+    assert!(!plain.internet && plain.vibrate && plain.mute_on_unfocus);
+    assert_eq!(config_of(&base, &plain), base);
+    // Emptied text fields clear their keys.
+    let cleared = config_of(
+        &config,
+        &ExportProfile {
+            accent_color: String::new(),
+            package_id: " ".to_owned(),
+            ..profile
+        },
+    );
+    assert_eq!(cleared.branding.accent_color, None);
+    assert_eq!(cleared.branding.package_id, None);
+}
+
+#[test]
+fn what_the_sheet_does_not_show_of_phase_three_stays_as_written() {
+    let base = PackConfig::parse(PHASE_THREE_MANIFEST);
+    let mut profile = profile_of(&base);
+    assert_eq!(profile.accent_color, "#e11d48");
+    assert_eq!(profile.orientation, AndroidOrientation::Portrait);
+    assert!(profile.internet && !profile.vibrate && !profile.mute_on_unfocus);
+    profile.orientation = AndroidOrientation::Auto;
+    let config = config_of(&base, &profile);
+    assert_eq!(
+        config.android_features.orientation,
+        Some(AndroidOrientation::Auto)
+    );
+    assert_eq!(
+        config.branding.window_title.as_deref(),
+        Some("Dark Pixel RPG")
+    );
+    assert_eq!(config.branding.save_folder.as_deref(), Some("DarkPixel"));
+    assert_eq!(config.branding.version.as_deref(), Some("1.2.0"));
+    assert_eq!(config.branding.version_code, Some(7));
+    assert_eq!(config.branding.links, base.branding.links);
+    assert_eq!(config.android_features.keep_screen_on, Some(false));
+    assert_eq!(config.runtime.pause_on_unfocus, Some(true));
+    assert_eq!(config.runtime.confirm_on_exit, Some(true));
+}
+
+#[test]
+fn a_mistyped_accent_or_package_id_is_told_not_dropped() {
+    assert_eq!(check_profile(&ExportProfile::default()), Ok(()));
+    let good = ExportProfile {
+        accent_color: "#AbCdEf".to_owned(),
+        package_id: "com.studio.game".to_owned(),
+        ..ExportProfile::default()
+    };
+    assert_eq!(check_profile(&good), Ok(()));
+    for accent in ["red", "#fff", "e11d48", "#e11d4g", "#e11d4800"] {
+        let bad = ExportProfile {
+            accent_color: accent.to_owned(),
+            ..ExportProfile::default()
+        };
+        let error = check_profile(&bad).unwrap_err();
+        assert!(
+            error.contains("Accent Color") && error.contains(accent),
+            "{error}"
+        );
+    }
+    for id in ["game", "com..game", "1com.game", "com.my-game", "com.game "] {
+        let bad = ExportProfile {
+            package_id: id.to_owned(),
+            ..ExportProfile::default()
+        };
+        // Surrounding blanks are trimmed away, not an error.
+        assert_eq!(check_profile(&bad).is_ok(), id == "com.game ", "{id:?}");
+    }
+    // Saving refuses it and writes nothing.
+    let dir = scratch("phase3-invalid");
+    let (mut sheet, _, _) = ProfileSheet::open(None, Some(dir.clone()), &PackCommand::default());
+    let bad = ExportProfile {
+        accent_color: "red".to_owned(),
+        ..ExportProfile::default()
+    };
+    assert!(sheet.save(&bad).unwrap_err().contains("Accent Color"));
+    assert!(!dir.join(PACK_CONFIG_FILE).exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn embedding_the_manifest_is_a_packaging_choice_the_manifest_never_holds() {
+    let command = PackCommand {
+        embed_config: true,
+        ..PackCommand::default()
+    };
+    let (sheet, _, _) = ProfileSheet::open(None, None, &command);
+    assert!(
+        sheet.profile().embed_config,
+        "--embed-config opens the sheet with it on"
+    );
+    let (off, _, _) = ProfileSheet::open(None, None, &PackCommand::default());
+    assert!(!off.profile().embed_config);
+    // It is in no key of the file: the profile with it on and off writes the same manifest.
+    let base = PackConfig::from_preset(PackPreset::Kiosk);
+    let on = ExportProfile {
+        embed_config: true,
+        ..profile_of(&base)
+    };
+    assert_eq!(config_of(&base, &on), config_of(&base, &profile_of(&base)));
+    // Picking a preset keeps the choice.
+    assert!(with_preset(on, PackPreset::Full).embed_config);
+}
+
+#[test]
+fn picking_a_preset_keeps_the_branding_and_android_choices_but_follows_its_own_switches() {
+    let profile = ExportProfile {
+        accent_color: "#e11d48".to_owned(),
+        package_id: "com.studio.game".to_owned(),
+        orientation: AndroidOrientation::Landscape,
+        vibrate: false,
+        ..ExportProfile::default()
+    };
+    let commercial = with_preset(profile.clone(), PackPreset::Commercial);
+    assert_eq!(commercial.accent_color, "#e11d48");
+    assert_eq!(commercial.package_id, "com.studio.game");
+    assert_eq!(commercial.orientation, AndroidOrientation::Landscape);
+    assert!(!commercial.vibrate);
+    assert!(
+        !commercial.internet,
+        "commercial has no Internet permission"
+    );
+    assert!(commercial.mute_on_unfocus, "commercial mutes out of focus");
+    let full = with_preset(commercial, PackPreset::Full);
+    assert!(full.internet && !full.mute_on_unfocus);
+}
+
+#[test]
+fn the_phase_three_fields_are_saved_and_read_back() {
+    let dir = scratch("phase3");
+    let (mut sheet, _, _) = ProfileSheet::open(None, Some(dir.clone()), &PackCommand::default());
+    let profile = ExportProfile {
+        preset: PackPreset::Commercial,
+        accent_color: "#e11d48".to_owned(),
+        package_id: "com.studio.game".to_owned(),
+        orientation: AndroidOrientation::Auto,
+        internet: true,
+        vibrate: false,
+        mute_on_unfocus: false,
+        ..profile_of(&PackConfig::from_preset(PackPreset::Commercial))
+    };
+    let path = sheet.save(&profile).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let (reopened, _, _) =
+        ProfileSheet::open(Some(&text), Some(dir.clone()), &PackCommand::default());
+    assert_eq!(reopened.profile(), profile);
+    assert_eq!(reopened.manifest(&profile), Some(PackConfig::parse(&text)));
     let _ = std::fs::remove_dir_all(dir);
 }

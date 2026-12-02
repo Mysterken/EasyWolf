@@ -34,7 +34,7 @@ use card::{DRAWER_MAX_WIDTH, DRAWER_SHARE, DrawerSlide};
 use crate::settings_overlay::pages::Pages;
 use crate::settings_overlay::{KEY_CHOICES, Setting, SettingsTab, key_name, locked_keys};
 use crate::slint_platform;
-use crate::slint_ui::{Pal, SettingsModal};
+use crate::slint_ui::{Pal, SettingsModal, Spot};
 use wolf_host::pack_config::{SettingsPolicy, TargetPlatform};
 use wolf_host::settings::{
     DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition,
@@ -179,7 +179,7 @@ impl SettingsPresentation {
 const WIDE_LOGICAL_WIDTH: f32 = 700.0;
 
 /// Something the player did on the modal that is the host's to carry out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlintEvent {
     /// The close button, "Close", or a press on the backdrop.
     Close,
@@ -197,6 +197,9 @@ pub enum SlintEvent {
     ViewRelease,
     /// The System tab's "Export Logs" button.
     ExportLogs,
+    /// One of the creator's links of the System tab (`[[branding.links]]`): the address, which the
+    /// manifest checked to be `http(s)`.
+    OpenUrl(String),
     /// The Storage card's "Change Games Folder" button.
     ChangeGamesFolder,
     /// The Storage card's "Use Default Games Folder" button.
@@ -734,6 +737,10 @@ pub struct SlintOverlay {
     window: Rc<MinimalSoftwareWindow>,
     ui: SettingsModal,
     events: Rc<RefCell<Vec<SlintEvent>>>,
+    /// The addresses of the creator's links, in the order of their rows.
+    link_urls: Rc<RefCell<Vec<String>>>,
+    /// Where the buttons of those links are, as the component last reported them.
+    link_spots: Rc<RefCell<Vec<Spot>>>,
     /// What the component holds, as far as the host knows.
     shown: Values,
     /// The SoundFont names the component offers, in its order.
@@ -808,7 +815,7 @@ impl SlintOverlay {
         let events = Rc::new(RefCell::new(Vec::new()));
         let on = |event: SlintEvent| {
             let events = Rc::clone(&events);
-            move || events.borrow_mut().push(event)
+            move || events.borrow_mut().push(event.clone())
         };
         ui.on_close_clicked(on(SlintEvent::Close));
         ui.on_return_to_launcher_clicked(on(SlintEvent::ReturnToLauncher));
@@ -820,6 +827,28 @@ impl SlintOverlay {
         ui.on_export_logs_clicked(on(SlintEvent::ExportLogs));
         ui.on_change_games_folder_clicked(on(SlintEvent::ChangeGamesFolder));
         ui.on_use_default_games_folder_clicked(on(SlintEvent::UseDefaultGamesFolder));
+        let link_urls = Rc::new(RefCell::new(Vec::new()));
+        let link_spots = Rc::new(RefCell::new(Vec::new()));
+        {
+            let spots = Rc::clone(&link_spots);
+            ui.on_link_placed(move |at, spot| {
+                let Ok(at) = usize::try_from(at) else { return };
+                let mut spots = spots.borrow_mut();
+                if spots.len() <= at {
+                    spots.resize(at + 1, Spot::default());
+                }
+                spots[at] = spot;
+            });
+        }
+        {
+            let (events, urls) = (Rc::clone(&events), Rc::clone(&link_urls));
+            ui.on_open_link_clicked(move |at| {
+                let url = usize::try_from(at)
+                    .ok()
+                    .and_then(|at| urls.borrow().get(at).cloned());
+                events.borrow_mut().extend(url.map(SlintEvent::OpenUrl));
+            });
+        }
         let names = soundfont_names(settings, soundfonts);
         set_soundfont_model(&ui, &names);
         let key_codes = key_codes(settings);
@@ -829,6 +858,8 @@ impl SlintOverlay {
             window,
             ui,
             events,
+            link_urls,
+            link_spots,
             names,
             key_codes,
             buffer: Vec::new(),
@@ -972,6 +1003,8 @@ impl SlintOverlay {
             pal.set_light(light);
             self.fresh = true;
         }
+        // The accent has to be legible on the surface of the theme that is shown.
+        self.push_accent();
     }
 
     /// Tells the modal whether the system asks for the light theme, for a player whose theme is
@@ -1474,6 +1507,8 @@ pub enum ModalSpot {
     ChangeFolder,
     /// The System tab's "Use Default Games Folder" button.
     DefaultFolder,
+    /// The "Open" button of the creator's link number `n` (from 0) on the System tab.
+    Link(usize),
     /// The backdrop beside the card: a press there closes the modal.
     Outside,
 }
@@ -1497,6 +1532,12 @@ impl SlintOverlay {
             ModalSpot::CheckUpdates => self.ui.get_check_spot(),
             ModalSpot::ViewRelease => self.ui.get_view_release_spot(),
             ModalSpot::ExportLogs => self.ui.get_export_spot(),
+            ModalSpot::Link(at) => self
+                .link_spots
+                .borrow()
+                .get(at)
+                .cloned()
+                .unwrap_or_default(),
             ModalSpot::Outside => self.ui.get_outside_spot(),
         };
         // A drawer that is still sliding in reports where its widgets will be.
@@ -1569,6 +1610,8 @@ impl SlintOverlay {
     }
 }
 
+#[cfg(test)]
+mod branding_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(test)]

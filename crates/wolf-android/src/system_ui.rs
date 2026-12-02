@@ -24,6 +24,10 @@ pub const CUTOUT_SHORT_EDGES: i32 = 1;
 /// bars come back for a moment on an edge swipe (and do not take the swipe).
 pub const BEHAVIOR_TRANSIENT_BY_SWIPE: i32 = 2;
 
+/// `WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON`: the screen does not dim or sleep while the
+/// window is shown.
+pub const FLAG_KEEP_SCREEN_ON: i32 = 0x0000_0080;
+
 /// What to do on a device of one API level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Plan {
@@ -65,9 +69,34 @@ pub fn apply(app: &android_activity::AndroidApp) {
     }));
 }
 
+/// Keeps the screen on (`on`) or lets it sleep as the system decides, through the window's
+/// `FLAG_KEEP_SCREEN_ON`, on the Java main thread. A call that fails is logged and leaves the
+/// flag as it was.
+#[cfg(target_os = "android")]
+pub fn set_keep_screen_on(app: &android_activity::AndroidApp, on: bool) {
+    let main_thread_app = app.clone();
+    app.run_on_java_main_thread(Box::new(move || {
+        let result = with_activity(&main_thread_app, |env, activity| {
+            set_window_flag(env, activity, FLAG_KEEP_SCREEN_ON, on)
+        });
+        if let Err(e) = result {
+            log::warn!("Failed to set the keep-screen-on flag: {e}");
+        }
+    }));
+}
+
+#[cfg(target_os = "android")]
+fn on_main_thread(app: &android_activity::AndroidApp) -> jni::errors::Result<()> {
+    with_activity(app, set_full_screen)
+}
+
+/// Runs `body` on the activity, in a JNI frame of its own.
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)] // JNI hands out raw pointers; the two casts below are the only unsafe.
-fn on_main_thread(app: &android_activity::AndroidApp) -> jni::errors::Result<()> {
+fn with_activity(
+    app: &android_activity::AndroidApp,
+    body: impl FnOnce(&mut jni::Env, &jni::objects::JObject) -> jni::errors::Result<()>,
+) -> jni::errors::Result<()> {
     use jni::JavaVM;
     use jni::objects::JObject;
 
@@ -80,8 +109,36 @@ fn on_main_thread(app: &android_activity::AndroidApp) -> jni::errors::Result<()>
         // on every thread; a `JObject` does not free what it wraps, and this one does not outlive
         // the frame.
         let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
-        set_full_screen(env, &activity)
+        body(env, &activity)
     })
+}
+
+/// `Window.addFlags(flag)` (`on`) or `Window.clearFlags(flag)` of the activity's window.
+#[cfg(target_os = "android")]
+fn set_window_flag(
+    env: &mut jni::Env,
+    activity: &jni::objects::JObject,
+    flag: i32,
+    on: bool,
+) -> jni::errors::Result<()> {
+    use jni::objects::JValue;
+    use jni::{jni_sig, jni_str};
+
+    let window = env
+        .call_method(
+            activity,
+            jni_str!("getWindow"),
+            jni_sig!("()Landroid/view/Window;"),
+            &[],
+        )?
+        .l()?;
+    let method = if on {
+        jni_str!("addFlags")
+    } else {
+        jni_str!("clearFlags")
+    };
+    env.call_method(&window, method, jni_sig!("(I)V"), &[JValue::Int(flag)])?;
+    Ok(())
 }
 
 #[cfg(target_os = "android")]
@@ -224,6 +281,11 @@ mod tests {
             }
         );
         assert_eq!(Plan::for_sdk(34), Plan::for_sdk(30));
+    }
+
+    #[test]
+    fn the_keep_screen_on_flag_is_the_window_managers() {
+        assert_eq!(FLAG_KEEP_SCREEN_ON, 0x80);
     }
 
     #[test]

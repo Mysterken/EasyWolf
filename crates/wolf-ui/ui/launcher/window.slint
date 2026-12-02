@@ -131,6 +131,13 @@ export component LauncherWindow inherits Window {
     in-out property <int> export-control-mode: 0;
     in-out property <bool> export-wasd: false;
     in-out property <int> export-pad-buttons: 0;
+    in-out property <string> export-accent: "";
+    in-out property <bool> export-embed-config: false;
+    in-out property <string> export-package-id: "";
+    in-out property <int> export-orientation: 0;
+    in-out property <bool> export-internet: true;
+    in-out property <bool> export-vibrate: true;
+    in-out property <bool> export-mute-unfocus: false;
     in property <string> export-profile-status: "";
     in property <bool> export-profile-failed: false;
     // The offer after a game was dropped onto the window: play it or package it.
@@ -1099,6 +1106,13 @@ export component LauncherWindow inherits Window {
         export-control-mode <=> root.export-control-mode;
         export-wasd <=> root.export-wasd;
         export-pad-buttons <=> root.export-pad-buttons;
+        export-accent <=> root.export-accent;
+        export-embed-config <=> root.export-embed-config;
+        export-package-id <=> root.export-package-id;
+        export-orientation <=> root.export-orientation;
+        export-internet <=> root.export-internet;
+        export-vibrate <=> root.export-vibrate;
+        export-mute-unfocus <=> root.export-mute-unfocus;
         export-profile-status: root.export-profile-status;
         export-profile-failed: root.export-profile-failed;
         export-preset-picked(a0) => { root.export-preset-picked(a0); }

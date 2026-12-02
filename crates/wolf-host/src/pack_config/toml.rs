@@ -3,7 +3,8 @@
 //! dotted keys, strings, bare scalars (numbers, booleans and unquoted words), arrays, inline
 //! tables and comments. Nothing here fails: a statement that makes no sense is skipped with its
 //! line, and so are the keys under a table header that makes no sense, so that they never land in
-//! the table before it. Arrays of tables are skipped the same way.
+//! the table before it. An array of tables (`[[branding.links]]`) reads as one table per element,
+//! its path ending in the element's index: `branding`, `links`, `0`, then the key.
 
 /// How deep arrays and inline tables may nest.
 const MAX_DEPTH: usize = 16;
@@ -40,6 +41,23 @@ impl Value {
             Self::Scalar(_) | Self::Table(_) => None,
         }
     }
+
+    /// An array of exactly two finite numbers, as `[0.02, 0.04]`.
+    pub(super) fn float_pair(&self) -> Option<[f32; 2]> {
+        let Self::Array(items) = self else {
+            return None;
+        };
+        let [x, y] = items.as_slice() else {
+            return None;
+        };
+        Some([float(x.scalar()?)?, float(y.scalar()?)?])
+    }
+}
+
+/// `text` as a finite number (TOML's `_` separators allowed).
+fn float(text: &str) -> Option<f32> {
+    let number: f32 = text.trim().replace('_', "").parse().ok()?;
+    number.is_finite().then_some(number)
 }
 
 /// One `key = value`, with the whole path of its key: the table's and the key's own parts.
@@ -143,13 +161,16 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    /// The path a `[table]` line names.
-    fn header(&mut self) -> Option<Vec<String>> {
-        self.expect("[")?;
+    /// The path a `[table]` or `[[array.of.tables]]` line names, and whether it is the latter.
+    fn header(&mut self) -> Option<(Vec<String>, bool)> {
+        let array = self.eat("[[");
+        if !array {
+            self.expect("[")?;
+        }
         let path = self.key_path()?;
-        self.expect("]")?;
+        self.expect(if array { "]]" } else { "]" })?;
         self.end_of_line()?;
-        Some(path)
+        Some((path, array))
     }
 
     /// `key = value`.
@@ -294,6 +315,8 @@ pub(super) fn parse(text: &str) -> Vec<Entry> {
     };
     // `None` below a header that makes no sense.
     let mut table = Some(Vec::new());
+    // How many elements each array of tables has had so far.
+    let mut arrays: Vec<(Vec<String>, usize)> = Vec::new();
     let mut out = Vec::new();
     loop {
         cursor.skip_trivia();
@@ -301,7 +324,9 @@ pub(super) fn parse(text: &str) -> Vec<Entry> {
         let read = match cursor.peek() {
             None => return out,
             Some('[') => {
-                table = cursor.header();
+                table = cursor
+                    .header()
+                    .map(|(path, array)| table_path(path, array, &mut arrays));
                 table.is_some()
             }
             Some(_) => statement(&mut cursor, table.as_deref(), &mut out).is_some(),
@@ -311,6 +336,26 @@ pub(super) fn parse(text: &str) -> Vec<Entry> {
             cursor.skip_line();
         }
     }
+}
+
+/// The path the keys under a header go to: the table's own, or for an array of tables the path
+/// with the index of the element it starts.
+fn table_path(
+    mut path: Vec<String>,
+    array: bool,
+    arrays: &mut Vec<(Vec<String>, usize)>,
+) -> Vec<String> {
+    if !array {
+        return path;
+    }
+    let at = arrays.iter().position(|(seen, _)| *seen == path);
+    let at = at.unwrap_or_else(|| {
+        arrays.push((path.clone(), 0));
+        arrays.len() - 1
+    });
+    path.push(arrays[at].1.to_string());
+    arrays[at].1 += 1;
+    path
 }
 
 /// One `key = value` line of the table `table`.
@@ -325,6 +370,11 @@ fn statement(
         flatten(table, entry, out);
     }
     Some(())
+}
+
+/// `pair` as a two-number array, `[0.02, 0.04]`; a whole number keeps its `.0`.
+pub(super) fn float_pair_text(pair: [f32; 2]) -> String {
+    format!("[{:?}, {:?}]", pair[0], pair[1])
 }
 
 /// `text` as a key: bare when it can be, else quoted.

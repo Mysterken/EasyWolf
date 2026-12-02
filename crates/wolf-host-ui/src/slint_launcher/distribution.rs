@@ -3,7 +3,7 @@
 //! is the host's to say (the desktop shelf maps them to and from a `PackConfig`).
 
 use super::*;
-use wolf_host::pack_config::{ControlMode, PadButtonLayout, WindowScale};
+use wolf_host::pack_config::{AndroidOrientation, ControlMode, PadButtonLayout, WindowScale};
 
 /// Which groups of settings the player of a packaged game sees in Settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +36,7 @@ impl ShownSettings {
 }
 
 /// What the distribution profile of the export sheet holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportProfile {
     /// The preset.
     pub preset: PackPreset,
@@ -61,6 +61,22 @@ pub struct ExportProfile {
     pub wasd_movement: bool,
     /// "On-Screen Buttons" of the touch pad (Android and web).
     pub pad_buttons: PadButtonLayout,
+    /// "Accent Color": `#RRGGBB` as typed, or empty for none. The host checks the spelling when
+    /// the profile is saved or packaged.
+    pub accent_color: String,
+    /// "Embed Manifest in Executable": the Windows and Linux builds carry the manifest inside the
+    /// executable instead of beside it. A packaging choice: the manifest has no key for it.
+    pub embed_config: bool,
+    /// "Android Package ID" as typed, or empty for the automatic one.
+    pub package_id: String,
+    /// "Orientation" of the Android build.
+    pub orientation: AndroidOrientation,
+    /// "Internet Permission" of the Android build.
+    pub internet: bool,
+    /// "Vibrate Permission" of the Android build.
+    pub vibrate: bool,
+    /// "Mute on Unfocus": the sound is silent while the window or tab is not in focus.
+    pub mute_on_unfocus: bool,
 }
 
 impl Default for ExportProfile {
@@ -78,6 +94,13 @@ impl Default for ExportProfile {
             control_mode: None,
             wasd_movement: false,
             pad_buttons: PadButtonLayout::Auto,
+            accent_color: String::new(),
+            embed_config: false,
+            package_id: String::new(),
+            orientation: AndroidOrientation::SensorLandscape,
+            internet: true,
+            vibrate: true,
+            mute_on_unfocus: false,
         }
     }
 }
@@ -117,6 +140,20 @@ fn pad_buttons_of(at: i32) -> PadButtonLayout {
         .unwrap_or_default()
 }
 
+/// The orientation choice's place: the orientations in their order, "Sensor Landscape" first.
+fn orientation_index(orientation: AndroidOrientation) -> i32 {
+    let at = AndroidOrientation::ALL
+        .iter()
+        .position(|o| *o == orientation);
+    index(at.unwrap_or(0))
+}
+
+fn orientation_of(at: i32) -> AndroidOrientation {
+    place(at)
+        .and_then(|at| AndroidOrientation::ALL.get(at).copied())
+        .unwrap_or_default()
+}
+
 fn scale_of(at: i32) -> WindowScale {
     match u32::try_from(at) {
         Ok(factor) if factor > 0 => WindowScale::fixed(factor),
@@ -142,6 +179,13 @@ impl SlintLauncher {
         ui.set_export_control_mode(control_mode_index(profile.control_mode));
         ui.set_export_wasd(profile.wasd_movement);
         ui.set_export_pad_buttons(pad_buttons_index(profile.pad_buttons));
+        ui.set_export_accent(SharedString::from(profile.accent_color.as_str()));
+        ui.set_export_embed_config(profile.embed_config);
+        ui.set_export_package_id(SharedString::from(profile.package_id.as_str()));
+        ui.set_export_orientation(orientation_index(profile.orientation));
+        ui.set_export_internet(profile.internet);
+        ui.set_export_vibrate(profile.vibrate);
+        ui.set_export_mute_unfocus(profile.mute_on_unfocus);
         self.fresh = true;
     }
 
@@ -168,6 +212,13 @@ impl SlintLauncher {
             control_mode: control_mode_of(ui.get_export_control_mode()),
             wasd_movement: ui.get_export_wasd(),
             pad_buttons: pad_buttons_of(ui.get_export_pad_buttons()),
+            accent_color: ui.get_export_accent().to_string(),
+            embed_config: ui.get_export_embed_config(),
+            package_id: ui.get_export_package_id().to_string(),
+            orientation: orientation_of(ui.get_export_orientation()),
+            internet: ui.get_export_internet(),
+            vibrate: ui.get_export_vibrate(),
+            mute_on_unfocus: ui.get_export_mute_unfocus(),
         }
     }
 

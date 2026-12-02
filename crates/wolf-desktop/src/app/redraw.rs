@@ -48,7 +48,7 @@ impl DesktopApp {
     fn draw_frame(&mut self) -> Option<Duration> {
         // The developer pause stands the game still too: a frame step changes the frame
         // generation, which draws the stepped frame once.
-        let frozen = self.session.freezes_game() || self.debug_paused;
+        let frozen = self.session.freezes_game() || self.debug_paused || self.runtime.paused();
         let draw = !frozen || self.frozen_at != Some(self.host.frame_generation());
         let mut rendered = None;
         if draw {

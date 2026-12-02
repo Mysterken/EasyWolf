@@ -36,6 +36,18 @@
   is absent. `?stream=` wins over the tag; an absent or empty tag leaves the
   drop screen as it is.
 
+  A repacked page can also show a splash while the engine loads: with the
+  head tags easywolf-splash (the image URL, `splash.png`), easywolf-splash-bg
+  (a #RRGGBB background) and easywolf-splash-ms (the least time it shows, in
+  ms), a full-window overlay with that image centred on that colour is drawn
+  before the WebAssembly module is fetched, and fades out on the first frame
+  of the game (or when the drop screen or an error is shown instead), not
+  before easywolf-splash-ms have passed. The tags easywolf-title and
+  easywolf-description, when present, keep the creator's title and
+  description in the tab and the link-preview tags over the game's own, and
+  easywolf-links holds the creator's links as JSON ({label, url} objects).
+  A page with none of these tags shows no splash.
+
   Text is drawn from TrueType / OpenType fonts. The font files in the
   game's Data folder are used for the families Game.dat names; when the
   game brings none for its primary font, Noto Sans JP (SIL Open Font
@@ -341,6 +353,8 @@
       --pad-held: rgb(255 255 255 / calc(0.57 * var(--pad-alpha, 1)));
       --pad-glow: rgb(255 255 255 / calc(0.22 * var(--pad-alpha, 1)));
       --pad-size: calc(min(38vmin, 176px) * var(--pad-scale, 1));
+      /* What the pack's touch-layout offsets are fractions of. */
+      --pad-unit: min(100vmin, 1080px);
       --pad-glass: linear-gradient(var(--pad-pane), var(--pad-pane)), var(--pad-fill);
     }
 
@@ -360,11 +374,25 @@
       -webkit-tap-highlight-color: transparent;
     }
 
+    /* The pack's touch layout ([controls.touch_layout] of easywolf.toml): the game sets
+       --pad-dpad-dx, --pad-dpad-dy, --pad-buttons-dx and --pad-buttons-dy on the root element, each
+       a fraction of --pad-unit (the shorter side of the window, at most 1080px, as the Android
+       gamepad measures). x moves a cluster inward from its own side's edge, so the left-handed
+       mirror needs no sign; y moves it up from the bottom edge. Each inset is clamped to keep the
+       whole cluster in the window. data-pad-arrangement picks the buttons' shape (diamond, arc,
+       row); the same placement as the Android gamepad. Unset, every offset is 0. */
     .pad-cluster {
       position: fixed;
-      bottom: calc(var(--pad-gap) + env(safe-area-inset-bottom));
       width: var(--pad-size);
       aspect-ratio: 1;
+      --cluster-w: var(--pad-size);
+      --cluster-h: var(--pad-size);
+      --cluster-dy: 0;
+      bottom: clamp(
+        0px,
+        calc(var(--pad-gap) + env(safe-area-inset-bottom) + var(--cluster-dy) * var(--pad-unit)),
+        calc(100% - var(--cluster-h))
+      );
     }
 
     /* One touch area; the direction under the finger is worked out from the
@@ -373,7 +401,12 @@
        dynamic_joystick, which has no directional control at all. The control's
        data-dir holds the directions held, a diagonal being two. */
     .dpad {
-      left: calc(var(--pad-gap) + env(safe-area-inset-left));
+      --cluster-dy: var(--pad-dpad-dy, 0);
+      left: clamp(
+        0px,
+        calc(var(--pad-gap) + env(safe-area-inset-left) + var(--pad-dpad-dx, 0) * var(--pad-unit)),
+        calc(100% - var(--cluster-w))
+      );
       display: grid;
       grid-template: repeat(3, 1fr) / repeat(3, 1fr);
     }
@@ -522,20 +555,102 @@
 
     :root[data-left-handed] .dpad {
       left: auto;
-      right: calc(var(--pad-gap) + env(safe-area-inset-right));
+      right: clamp(
+        0px,
+        calc(var(--pad-gap) + env(safe-area-inset-right) + var(--pad-dpad-dx, 0) * var(--pad-unit)),
+        calc(100% - var(--cluster-w))
+      );
     }
 
     :root[data-left-handed] .buttons {
       right: auto;
-      left: calc(var(--pad-gap) + env(safe-area-inset-left));
+      left: clamp(
+        0px,
+        calc(var(--pad-gap) + env(safe-area-inset-left) + var(--pad-buttons-dx, 0) * var(--pad-unit)),
+        calc(100% - var(--cluster-w))
+      );
     }
 
     .buttons {
-      right: calc(var(--pad-gap) + env(safe-area-inset-right));
+      --btn: calc(var(--pad-size) * 0.45);
+      --cluster-dy: var(--pad-buttons-dy, 0);
+      right: clamp(
+        0px,
+        calc(var(--pad-gap) + env(safe-area-inset-right) + var(--pad-buttons-dx, 0) * var(--pad-unit)),
+        calc(100% - var(--cluster-w))
+      );
       display: grid;
       grid-template: repeat(2, 1fr) / repeat(2, 1fr);
       gap: 10%;
     }
+
+    /* A row along the bottom edge: Confirm nearest the corner, then Cancel, Sub and Dash going
+       inward (the order flips with the hand, as the corner does). */
+    :root[data-pad-arrangement="row"] .buttons {
+      --cluster-w: calc(var(--btn) * 4.3);
+      --cluster-h: var(--btn);
+      width: var(--cluster-w);
+      height: var(--cluster-h);
+      aspect-ratio: auto;
+      display: flex;
+      gap: calc(var(--btn) * 0.1);
+    }
+
+    :root[data-pad-arrangement="row"] .buttons button {
+      flex: none;
+      width: var(--btn);
+      height: var(--btn);
+    }
+
+    :root[data-pad-arrangement="row"] .buttons button[data-button="dash"] { order: 0; }
+    :root[data-pad-arrangement="row"] .buttons button[data-button="sub"] { order: 1; }
+    :root[data-pad-arrangement="row"] .buttons button[data-button="cancel"] { order: 2; }
+    :root[data-pad-arrangement="row"] .buttons button[data-button="confirm"] { order: 3; }
+    :root[data-pad-arrangement="row"][data-left-handed] .buttons button[data-button="confirm"] { order: 0; }
+    :root[data-pad-arrangement="row"][data-left-handed] .buttons button[data-button="cancel"] { order: 1; }
+    :root[data-pad-arrangement="row"][data-left-handed] .buttons button[data-button="sub"] { order: 2; }
+    :root[data-pad-arrangement="row"][data-left-handed] .buttons button[data-button="dash"] { order: 3; }
+
+    /* An arc around the thumb, up and inward from the bottom corner: the buttons sit 2.6 button
+       widths from the corner button's centre, Cancel along the bottom edge, Confirm at 30
+       degrees, Sub at 60 and Dash straight up the side. */
+    :root[data-pad-arrangement="arc"] .buttons {
+      --arm: calc(var(--btn) * 2.6);
+      --cluster-w: calc(var(--arm) + var(--btn));
+      --cluster-h: calc(var(--arm) + var(--btn));
+      width: var(--cluster-w);
+      height: var(--cluster-h);
+      aspect-ratio: auto;
+      display: block;
+    }
+
+    :root[data-pad-arrangement="arc"] .buttons button {
+      position: absolute;
+      width: var(--btn);
+      height: var(--btn);
+    }
+
+    :root[data-pad-arrangement="arc"] .buttons button[data-button="cancel"] { right: var(--arm); bottom: 0; }
+    :root[data-pad-arrangement="arc"] .buttons button[data-button="confirm"] {
+      right: calc(var(--arm) * 0.866);
+      bottom: calc(var(--arm) * 0.5);
+    }
+    :root[data-pad-arrangement="arc"] .buttons button[data-button="sub"] {
+      right: calc(var(--arm) * 0.5);
+      bottom: calc(var(--arm) * 0.866);
+    }
+    :root[data-pad-arrangement="arc"] .buttons button[data-button="dash"] { right: 0; bottom: var(--arm); }
+
+    :root[data-pad-arrangement="arc"][data-left-handed] .buttons button[data-button="cancel"] { left: var(--arm); right: auto; }
+    :root[data-pad-arrangement="arc"][data-left-handed] .buttons button[data-button="confirm"] {
+      left: calc(var(--arm) * 0.866);
+      right: auto;
+    }
+    :root[data-pad-arrangement="arc"][data-left-handed] .buttons button[data-button="sub"] {
+      left: calc(var(--arm) * 0.5);
+      right: auto;
+    }
+    :root[data-pad-arrangement="arc"][data-left-handed] .buttons button[data-button="dash"] { left: 0; right: auto; }
 
     /* The pack's pad_buttons (easywolf.toml) narrows the cluster; the grid keeps its places, so
        Confirm and Cancel stay where they are. The same rule as Rust's
@@ -658,9 +773,78 @@
       transition: width 0.3s ease-out;
     }
     .stream-container[data-complete] .stream-fill { background: #00e676; }
+
+    /* The splash of a repacked page (the easywolf-splash tags): over everything
+       until the first frame, then faded out and removed. */
+    #easywolf-splash {
+      position: fixed;
+      inset: 0;
+      z-index: 1000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #08090c;
+      opacity: 1;
+      transition: opacity 0.4s ease-out;
+      touch-action: none;
+    }
+    #easywolf-splash[data-leaving] { opacity: 0; pointer-events: none; }
+    #easywolf-splash img {
+      max-width: 80vw;
+      max-height: 80vh;
+      max-width: 80dvw;
+      max-height: 80dvh;
+      object-fit: contain;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #easywolf-splash { transition: none; }
+    }
   </style>
 </head>
 <body>
+  <!-- The splash of a repacked page, drawn at once, before the module below is
+       fetched; `window.easywolfSplash.hide()` fades it out (once its least
+       time has passed). A page without the easywolf-splash tag gets a no-op. -->
+  <script>
+    (() => {
+      const meta = (name) =>
+        document.querySelector(`meta[name='${name}']`)?.content.trim() ?? "";
+      const src = meta("easywolf-splash");
+      if (src === "") {
+        window.easywolfSplash = { hide() {} };
+        return;
+      }
+      const overlay = document.createElement("div");
+      overlay.id = "easywolf-splash";
+      overlay.setAttribute("aria-hidden", "true");
+      const background = meta("easywolf-splash-bg");
+      if (/^#[0-9a-f]{3,8}$/i.test(background)) overlay.style.background = background;
+      const image = document.createElement("img");
+      image.alt = "";
+      image.decoding = "async";
+      image.src = new URL(src, location.href).href;
+      overlay.append(image);
+      document.body.prepend(overlay);
+      const minimum = Math.min(Math.max(Number.parseInt(meta("easywolf-splash-ms"), 10) || 0, 0), 5000);
+      const shownAt = performance.now();
+      let leaving = false;
+      const remove = () => overlay.remove();
+      const hide = () => {
+        if (leaving) return;
+        leaving = true;
+        const wait = Math.max(0, minimum - (performance.now() - shownAt));
+        setTimeout(() => {
+          overlay.dataset.leaving = "";
+          overlay.addEventListener("transitionend", remove, { once: true });
+          // No transition runs under reduced motion or in a hidden tab.
+          setTimeout(remove, 600);
+        }, wait);
+      };
+      window.easywolfSplash = { hide };
+      // A game that never starts must not leave the page covered for good.
+      setTimeout(hide, 30000);
+    })();
+  </script>
   <canvas id="wolf-canvas" width="320" height="240" tabindex="0"
           aria-label="EasyWolf game screen"></canvas>
   <p id="status" role="status">Loading…</p>
@@ -1136,7 +1320,12 @@
       // keys, and the page forgets the directions it was holding.
       new MutationObserver(release).observe(root, {
         attributes: true,
-        attributeFilter: ["data-dpad-style", "data-pad-layout", "data-pad-buttons"],
+        attributeFilter: [
+          "data-dpad-style",
+          "data-pad-layout",
+          "data-pad-buttons",
+          "data-pad-arrangement",
+        ],
       });
       // The game lets go of every key when the page loses focus.
       addEventListener("blur", release);
@@ -1465,6 +1654,19 @@
     /** The page's own description, kept for a page that shows no game. */
     const defaultDescription = document.querySelector("meta[name='description']").content;
     const defaultSchema = document.getElementById("easywolf-game-schema").textContent;
+    /** The creator's title and description of a repacked page, which the
+        game's own title does not replace; empty for none. */
+    const packedTitle = document.querySelector("meta[name='easywolf-title']")?.content.trim() ?? "";
+    const packedDescription =
+      document.querySelector("meta[name='easywolf-description']")?.content.trim() ?? "";
+    /** The page's JSON-LD author, kept when the data is rebuilt for a game. */
+    const packedAuthor = (() => {
+      try {
+        return JSON.parse(defaultSchema).author;
+      } catch {
+        return undefined;
+      }
+    })();
     /** The icon of the game shown, to show again when the title changes. */
     let identityIcon = null;
 
@@ -1480,10 +1682,11 @@
         from a page that runs scripts; build.sh writes them into the page it
         deploys for the crawlers that do not. */
     function showIdentity(title, icon) {
-      const name = title?.trim() || null;
+      const name = packedTitle || title?.trim() || null;
       identityIcon = icon ?? null;
       document.title = name || "EasyWolf";
-      const description = name ? `Play ${name} online in your browser via EasyWolf` : null;
+      const description =
+        packedDescription || (name ? `Play ${name} online in your browser via EasyWolf` : null);
       setMeta("name='description'", description ?? defaultDescription);
       setMeta("property='og:title'", name ?? "EasyWolf");
       setMeta("property='og:description'", description ?? "Play WOLF RPG Editor games in browser with EasyWolf.");
@@ -1519,6 +1722,7 @@
         gamePlatform: "Web Browser",
         applicationCategory: "Game",
         operatingSystem: "Any",
+        ...(packedAuthor ? { author: packedAuthor } : {}),
         ...(icon ? { image } : {}),
       };
       // A title is page data: its `<` is escaped so that it cannot close the tag.
@@ -1537,6 +1741,8 @@
       status.hidden = true;
       dropzone.hidden = true;
       loadFont(runner);
+      // The splash goes once the game has drawn: a frame after `start`.
+      requestAnimationFrame(() => requestAnimationFrame(() => window.easywolfSplash.hide()));
       return runner;
     }
 
@@ -1569,6 +1775,7 @@
         console.error(error);
         notify(failureText(error), true);
         if (!current) dropzone.hidden = false;
+        window.easywolfSplash.hide();
       } finally {
         busy = false;
       }
@@ -1690,6 +1897,7 @@
         // No game was named and none is deployed: ask for one.
         status.hidden = true;
         dropzone.hidden = false;
+        window.easywolfSplash.hide();
       } else {
         const game = new WebGame();
         applyArchiveKeys(game);
@@ -1709,6 +1917,7 @@
       status.hidden = false;
       status.dataset.error = "";
       show(`EasyWolf failed to start: ${error.message ?? error}`);
+      window.easywolfSplash.hide();
     }
   </script>
 </body>

@@ -223,6 +223,11 @@ pub struct MobileApp {
     /// Hides the system bars again ([`crate::system_ui`]); run at start, on
     /// focus gain, on resume and when the screen changes size.
     system_ui: Option<Box<dyn Fn()>>,
+    /// Keeps the screen on or lets it sleep ([`crate::system_ui::set_keep_screen_on`]); run when
+    /// what the pack and the screen ask for changes.
+    keep_screen_on: Option<Box<dyn Fn(bool)>>,
+    /// What `keep_screen_on` was last told, so it runs only on a change.
+    keep_screen_on_applied: Option<bool>,
     /// Buzzes the vibrator once ([`crate::haptics`]); run when ticks of the touch selection
     /// were made.
     haptics: Option<Box<dyn Fn()>>,
@@ -360,6 +365,8 @@ impl MobileApp {
             long_press_ticks: 0,
             exit_requested: false,
             system_ui: None,
+            keep_screen_on: None,
+            keep_screen_on_applied: None,
             haptics: None,
             speech: None,
             session,
@@ -401,6 +408,15 @@ impl MobileApp {
     /// size).
     pub fn set_system_ui(&mut self, apply: impl Fn() + 'static) {
         self.system_ui = Some(Box::new(apply));
+    }
+
+    /// Sets what keeps the screen on: `apply(true)` while a game is playing under a pack that
+    /// keeps the screen on (`[platform.android.features] keep_screen_on`, on by default),
+    /// `apply(false)` otherwise (the library, a pack that lets the screen sleep).
+    pub fn set_keep_screen_on(&mut self, apply: impl Fn(bool) + 'static) {
+        self.keep_screen_on = Some(Box::new(apply));
+        self.keep_screen_on_applied = None;
+        self.sync_keep_screen_on();
     }
 
     /// Sets what buzzes the vibrator, run once for the haptic ticks of a frame

@@ -1,5 +1,7 @@
 //! Windows PE resources without `llvm-rc`: reads the icon of a `Game.exe` and writes an icon
-//! into the runtime executable (`RT_ICON` + `RT_GROUP_ICON`), for PE32 and PE32+ images.
+//! into the runtime executable (`RT_ICON` + `RT_GROUP_ICON`), for PE32 and PE32+ images. An
+//! optional `RT_RCDATA` payload (the embedded `easywolf.toml`) goes in beside the icon, and
+//! [`read_rcdata`] reads it back.
 //!
 //! The resource tree is read into a flat list, the icon types are replaced and the tree is
 //! rebuilt, so other resources of the template (the application manifest, version info) are
@@ -15,6 +17,10 @@ const WHAT: &str = "PE image";
 pub const RT_ICON: u32 = 3;
 /// See [`RT_ICON`].
 pub const RT_GROUP_ICON: u32 = 14;
+/// The `RT_RCDATA` resource type id: application-defined raw data.
+pub const RT_RCDATA: u32 = 10;
+/// The resource id of the embedded manifest (`easywolf.toml`) in the `RT_RCDATA` type.
+pub const RCDATA_MANIFEST_ID: u16 = 1;
 const LANG_EN_US: u32 = 0x0409;
 const SUBDIRECTORY: u32 = 0x8000_0000;
 const SECTION_HEADER_LEN: usize = 40;
@@ -531,6 +537,21 @@ fn pe_checksum(bytes: &[u8], field: usize) -> u32 {
     sum.wrapping_add(u32::try_from(bytes.len()).unwrap_or(u32::MAX))
 }
 
+/// The first resource of type `RT_RCDATA` and id `id` of a PE image (any language), `None` when
+/// the image has none, has no resources, or cannot be walked. Reads PE32 and PE32+ images.
+#[must_use]
+pub fn read_rcdata(pe_bytes: &[u8], id: u16) -> Option<Vec<u8>> {
+    let image = PeImage::parse(pe_bytes).ok()?;
+    let mut found: Vec<Resource> = image
+        .resources()
+        .ok()?
+        .into_iter()
+        .filter(|r| r.ty == Key::Id(RT_RCDATA) && r.name == Key::Id(u32::from(id)))
+        .collect();
+    found.sort_by(|a, b| a.lang.cmp(&b.lang));
+    found.into_iter().next().map(|r| r.data)
+}
+
 /// Returns `pe` with `ico` as its icon (`RT_ICON` ids `1..=N` and `RT_GROUP_ICON` id `1`, language
 /// `0x0409`). Other resources of the image are kept; an existing icon is replaced.
 ///
@@ -538,6 +559,16 @@ fn pe_checksum(bytes: &[u8], field: usize) -> u32 {
 /// [`PackError::Malformed`] for a PE image that cannot be read, [`PackError::Unsupported`] when
 /// the section table has no room for a new section, and [`PackError::Image`] for an empty icon.
 pub fn inject_icon(pe: &[u8], ico: &[u8]) -> Result<Vec<u8>> {
+    inject_resources(pe, ico, None)
+}
+
+/// [`inject_icon`], and `rcdata` as the `RT_RCDATA` resource [`RCDATA_MANIFEST_ID`] (language
+/// `0x0409`) when it is `Some`. An earlier resource of that type and id is replaced either way, so
+/// that a run without a payload never leaves a stale one in the image.
+///
+/// # Errors
+/// As [`inject_icon`].
+pub fn inject_resources(pe: &[u8], ico: &[u8], rcdata: Option<&[u8]>) -> Result<Vec<u8>> {
     let entries = parse_ico(ico)?;
     if entries.is_empty() {
         return Err(PackError::Image("the icon file holds no image".into()));
@@ -552,8 +583,21 @@ pub fn inject_icon(pe: &[u8], ico: &[u8]) -> Result<Vec<u8>> {
         return Err(PackError::malformed(WHAT, "zero section or file alignment"));
     }
     let mut resources = image.resources()?;
-    resources.retain(|r| r.ty != Key::Id(RT_ICON) && r.ty != Key::Id(RT_GROUP_ICON));
+    resources.retain(|r| {
+        r.ty != Key::Id(RT_ICON)
+            && r.ty != Key::Id(RT_GROUP_ICON)
+            && !(r.ty == Key::Id(RT_RCDATA) && r.name == Key::Id(u32::from(RCDATA_MANIFEST_ID)))
+    });
     resources.extend(icon_resources(&entries)?);
+    if let Some(payload) = rcdata {
+        resources.push(Resource {
+            ty: Key::Id(RT_RCDATA),
+            name: Key::Id(u32::from(RCDATA_MANIFEST_ID)),
+            lang: Key::Id(LANG_EN_US),
+            code_page: 0,
+            data: payload.to_vec(),
+        });
+    }
     let length = build_tree(&resources, 0)?.len();
 
     let content_end = image
@@ -1201,6 +1245,79 @@ mod tests {
         for len in 0..pe.len() {
             let _ = extract_icon_entries(&pe[..len]);
             let _ = inject_icon(&pe[..len], &ico);
+        }
+    }
+
+    #[test]
+    fn rcdata_round_trips_beside_the_icon_on_pe32_and_pe32_plus() {
+        let (ico, entries) = test_ico();
+        let payload = b"preset = \"commercial\"\n".to_vec();
+        for plus in [false, true] {
+            // Appended as a new section, then resized in place when the image already has one.
+            let bare = make_pe(plus, vec![(".text", Body::Raw(vec![0x90; 300]))], 0);
+            assert_eq!(read_rcdata(&bare, RCDATA_MANIFEST_ID), None);
+            let out = inject_resources(&bare, &ico, Some(&payload)).unwrap();
+            assert_valid_and_icon(&out, &entries);
+            assert_eq!(read_rcdata(&out, 1), Some(payload.clone()));
+            assert_eq!(read_rcdata(&out, 2), None, "another id is another resource");
+            assert_eq!(extract_ico(&out).unwrap().unwrap(), ico);
+
+            let again = inject_resources(&out, &ico, Some(b"kiosk")).unwrap();
+            assert_eq!(read_rcdata(&again, 1), Some(b"kiosk".to_vec()));
+            assert_valid_and_icon(&again, &entries);
+
+            // No payload: the icon is replaced and a stale manifest does not survive.
+            let cleared = inject_resources(&again, &ico, None).unwrap();
+            assert_eq!(read_rcdata(&cleared, 1), None);
+            assert_eq!(extract_ico(&cleared).unwrap().unwrap(), ico);
+        }
+    }
+
+    #[test]
+    fn rcdata_is_stored_between_the_icons_and_the_group_in_ascending_id_order() {
+        let (ico, _) = test_ico();
+        let mut resources = old_icon();
+        resources.push(manifest());
+        let pe = make_pe(
+            false,
+            vec![
+                (".text", Body::Raw(vec![0x90; 300])),
+                (".rsrc", Body::Rsrc(resources)),
+            ],
+            0,
+        );
+        let out = inject_resources(&pe, &ico, Some(b"data")).unwrap();
+        let image = PeImage::parse(&out).unwrap();
+        let root = image
+            .file_offset(image.directory(DIR_RESOURCE).unwrap().0)
+            .unwrap();
+        let reader = image.reader();
+        let count = usize::from(reader.u16(root + 14).unwrap());
+        let ids: Vec<u32> = (0..count)
+            .map(|index| reader.u32(root + 16 + index * 8).unwrap())
+            .collect();
+        assert_eq!(ids, [RT_ICON, RT_RCDATA, RT_GROUP_ICON, 24]);
+        assert_eq!(read_rcdata(&out, 1), Some(b"data".to_vec()));
+    }
+
+    #[test]
+    fn rcdata_ignores_other_types_and_survives_garbage() {
+        let mut other = manifest();
+        other.ty = Key::Id(RT_RCDATA + 1);
+        other.name = Key::Id(1);
+        let pe = make_pe(
+            true,
+            vec![
+                (".text", Body::Raw(vec![1; 50])),
+                (".rsrc", Body::Rsrc(vec![other])),
+            ],
+            0,
+        );
+        assert_eq!(read_rcdata(&pe, 1), None);
+        assert_eq!(read_rcdata(b"", 1), None);
+        assert_eq!(read_rcdata(&[0xff; 4096], 1), None);
+        for len in 0..pe.len() {
+            let _ = read_rcdata(&pe[..len], 1);
         }
     }
 }

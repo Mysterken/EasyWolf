@@ -12,7 +12,10 @@ use image::{Rgba, RgbaImage};
 use sha2::{Digest, Sha256};
 use wolf_parsers::pe_version::EXE_VERSION_RECORD;
 
-use crate::axml::{ManifestPatch, PatchReport, patch_manifest};
+use crate::axml::{
+    INTERNET, MANAGE_EXTERNAL_STORAGE, ManifestPatch, PatchReport, SENSOR_LANDSCAPE, VIBRATE,
+    patch_manifest,
+};
 use crate::compress::{self, CompressProfile};
 use crate::discovery::{Game, PACK_CONFIG_FILE};
 use crate::error::{PackError, Result, to_u32};
@@ -163,6 +166,62 @@ impl ApkSpec {
             assets: assets.into_values().collect(),
         })
     }
+}
+
+/// The entry [`ApkPackMeta::splash_bytes`] is written to; the app shows it while it starts.
+pub const SPLASH_ASSET: &str = "assets/splash.png";
+
+/// What a creator's manifest changes in the APK, on top of [`ApkSpec`]. The default changes
+/// nothing: the sensor-landscape orientation, `INTERNET` and `VIBRATE` kept, no version, no
+/// splash, the package of the spec.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ApkPackMeta {
+    /// The application id, instead of the spec's `com.easywolf.game.<slug>_<hash6>`: reverse-domain
+    /// segments, `[A-Za-z][A-Za-z0-9_]*`, at least two.
+    pub package_id: Option<String>,
+    /// `android:versionName`.
+    pub version_name: Option<String>,
+    /// `android:versionCode`.
+    pub version_code: Option<u32>,
+    /// `android:screenOrientation` of the activities (`6` sensorLandscape, `0` landscape, `1`
+    /// portrait, `10` fullSensor); `None` for sensor landscape.
+    pub orientation_code: Option<i32>,
+    /// Remove `android.permission.INTERNET`.
+    pub strip_internet: bool,
+    /// Remove `android.permission.VIBRATE`.
+    pub strip_vibrate: bool,
+    /// The splash image, stored as [`SPLASH_ASSET`] (4-byte aligned).
+    pub splash_bytes: Option<Vec<u8>>,
+}
+
+impl ApkPackMeta {
+    /// The permissions the manifest patch removes: the storage one always, the others by choice.
+    fn removed_permissions(&self) -> Vec<&'static str> {
+        let mut removed = vec![MANAGE_EXTERNAL_STORAGE];
+        if self.strip_internet {
+            removed.push(INTERNET);
+        }
+        if self.strip_vibrate {
+            removed.push(VIBRATE);
+        }
+        removed
+    }
+}
+
+/// Whether `id` is an Android application id: two or more dot-separated segments, each a letter
+/// followed by letters, digits and underscores.
+fn valid_package_id(id: &str) -> bool {
+    let mut segments = 0;
+    for segment in id.split('.') {
+        let mut chars = segment.chars();
+        let ok = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !ok {
+            return false;
+        }
+        segments += 1;
+    }
+    segments >= 2
 }
 
 /// What [`build_apk`] did.
@@ -418,15 +477,27 @@ pub fn build_apk<S: Read + Write + Seek>(
     key: &SigningKey,
     out: S,
 ) -> Result<(S, ApkReport)> {
-    let archive = ZipArchive::parse(template)?;
-    let manifest_entry = archive
-        .find("AndroidManifest.xml")
-        .ok_or_else(|| PackError::malformed("template APK", "no AndroidManifest.xml"))?;
-    let (manifest, manifest_report) = patch_manifest(
-        &archive.read(manifest_entry)?,
-        &ManifestPatch::standalone(&spec.package, &spec.label),
-    )?;
+    build_apk_with_meta(template, spec, &ApkPackMeta::default(), key, out)
+}
 
+/// Appends `data` as `name` and records its digest for the v1 signature.
+fn put<S: Read + Write + Seek>(
+    writer: &mut ZipWriter<S>,
+    digests: &mut Vec<(String, [u8; 32])>,
+    name: &str,
+    data: &[u8],
+    options: EntryOptions,
+) -> Result<()> {
+    writer.add(name, data, options)?;
+    digests.push((name.to_string(), Sha256::digest(data).into()));
+    Ok(())
+}
+
+/// The template entry names that the spec's assets (and the splash) replace.
+fn overridden_names<'a>(
+    spec: &'a ApkSpec,
+    meta: &ApkPackMeta,
+) -> Result<std::collections::HashSet<&'a str>> {
     let mut overridden = std::collections::HashSet::new();
     for asset in &spec.assets {
         if !overridden.insert(asset.name.as_str()) {
@@ -436,21 +507,95 @@ pub fn build_apk<S: Read + Write + Seek>(
             ));
         }
     }
+    // The splash replaces an entry of the name, in the template or among the assets.
+    if meta.splash_bytes.is_some() {
+        overridden.insert(SPLASH_ASSET);
+    }
+    Ok(overridden)
+}
+
+/// Writes the spec's assets, then the splash image, into `writer`.
+fn write_assets<S: Read + Write + Seek>(
+    writer: &mut ZipWriter<S>,
+    digests: &mut Vec<(String, [u8; 32])>,
+    spec: &ApkSpec,
+    meta: &ApkPackMeta,
+) -> Result<()> {
+    for asset in &spec.assets {
+        if meta.splash_bytes.is_some() && asset.name == SPLASH_ASSET {
+            continue;
+        }
+        let data = match &asset.data {
+            AssetData::Bytes(bytes) => bytes.clone(),
+            AssetData::Path(path) => {
+                fs::read(path).map_err(|source| PackError::io(path, source))?
+            }
+        };
+        put(
+            writer,
+            digests,
+            &asset.name,
+            &data,
+            asset_options(&asset.name),
+        )?;
+    }
+    if let Some(splash) = &meta.splash_bytes {
+        put(
+            writer,
+            digests,
+            SPLASH_ASSET,
+            splash,
+            asset_options(SPLASH_ASSET),
+        )?;
+    }
+    Ok(())
+}
+
+/// [`build_apk`] with what `meta` changes: the package, the version, the orientation, the
+/// permissions removed and a splash image.
+///
+/// # Errors
+/// As [`build_apk`], and [`PackError::Malformed`] for a package id that is not an application id.
+pub fn build_apk_with_meta<S: Read + Write + Seek>(
+    template: &[u8],
+    spec: &ApkSpec,
+    meta: &ApkPackMeta,
+    key: &SigningKey,
+    out: S,
+) -> Result<(S, ApkReport)> {
+    let package = match meta.package_id.as_deref() {
+        Some(id) if !valid_package_id(id) => {
+            return Err(PackError::malformed(
+                "package id",
+                format!("{id:?} is not an Android application id"),
+            ));
+        }
+        Some(id) => id,
+        None => spec.package.as_str(),
+    };
+    let archive = ZipArchive::parse(template)?;
+    let manifest_entry = archive
+        .find("AndroidManifest.xml")
+        .ok_or_else(|| PackError::malformed("template APK", "no AndroidManifest.xml"))?;
+    let removed = meta.removed_permissions();
+    let (manifest, manifest_report) = patch_manifest(
+        &archive.read(manifest_entry)?,
+        &ManifestPatch {
+            package,
+            label: &spec.label,
+            orientation: Some(meta.orientation_code.map_or(SENSOR_LANDSCAPE, |code| {
+                u32::from_ne_bytes(code.to_ne_bytes())
+            })),
+            remove_permissions: &removed,
+            version_name: meta.version_name.as_deref(),
+            version_code: meta.version_code,
+        },
+    )?;
+
+    let overridden = overridden_names(spec, meta)?;
 
     let mut writer = ZipWriter::new(out);
     let mut digests: Vec<(String, [u8; 32])> = Vec::new();
-    fn put<S: Read + Write + Seek>(
-        writer: &mut ZipWriter<S>,
-        digests: &mut Vec<(String, [u8; 32])>,
-        name: &str,
-        data: &[u8],
-        options: EntryOptions,
-    ) -> Result<()> {
-        writer.add(name, data, options)?;
-        digests.push((name.to_string(), Sha256::digest(data).into()));
-        Ok(())
-    }
-
     put(
         &mut writer,
         &mut digests,
@@ -490,21 +635,7 @@ pub fn build_apk<S: Read + Write + Seek>(
         writer.copy_entry(&archive, entry, align)?;
         digests.push((name.to_string(), Sha256::digest(&data).into()));
     }
-    for asset in &spec.assets {
-        let data = match &asset.data {
-            AssetData::Bytes(bytes) => bytes.clone(),
-            AssetData::Path(path) => {
-                fs::read(path).map_err(|source| PackError::io(path, source))?
-            }
-        };
-        put(
-            &mut writer,
-            &mut digests,
-            &asset.name,
-            &data,
-            asset_options(&asset.name),
-        )?;
-    }
+    write_assets(&mut writer, &mut digests, spec, meta)?;
     for (name, data) in v1_signature_files(&digests, key) {
         writer.add(name, &data, EntryOptions::deflated())?;
     }
@@ -513,7 +644,7 @@ pub fn build_apk<S: Read + Write + Seek>(
     Ok((
         out,
         ApkReport {
-            package: spec.package.clone(),
+            package: package.to_string(),
             entries,
             icons_replaced,
             manifest: manifest_report,
@@ -545,6 +676,28 @@ pub fn package_apk_with_compress(
     output: &Path,
     profile: CompressProfile,
 ) -> Result<ApkReport> {
+    package_apk_with_meta(
+        game,
+        template,
+        key,
+        output,
+        profile,
+        &ApkPackMeta::default(),
+    )
+}
+
+/// [`package_apk_with_compress`] with what `meta` changes in the APK.
+///
+/// # Errors
+/// As [`build_apk_with_meta`], and I/O errors on the files.
+pub fn package_apk_with_meta(
+    game: &Game,
+    template: &Path,
+    key: &SigningKey,
+    output: &Path,
+    profile: CompressProfile,
+    meta: &ApkPackMeta,
+) -> Result<ApkReport> {
     let template_bytes = fs::read(template).map_err(|source| PackError::io(template, source))?;
     let spec = ApkSpec::for_game_with_compress(game, profile)?;
     if let Some(parent) = output.parent() {
@@ -558,7 +711,7 @@ pub fn package_apk_with_compress(
         .truncate(true)
         .open(&partial)
         .map_err(|source| PackError::io(&partial, source))?;
-    let result = build_apk(&template_bytes, &spec, key, file);
+    let result = build_apk_with_meta(&template_bytes, &spec, meta, key, file);
     match result {
         Ok((file, report)) => {
             drop(file);
@@ -1165,5 +1318,251 @@ mod tests {
             manifest(&own, "own.apk"),
             Some(b"preset = \"full\"\n".to_vec())
         );
+    }
+
+    fn build_with(meta: &ApkPackMeta, spec: &ApkSpec) -> Result<(Vec<u8>, ApkReport)> {
+        build_apk_with_meta(
+            &template_apk(),
+            spec,
+            meta,
+            &test_key(),
+            Cursor::new(Vec::new()),
+        )
+        .map(|(cursor, report)| (cursor.into_inner(), report))
+    }
+
+    fn manifest_elements(apk: &[u8]) -> Vec<crate::axml::Element> {
+        let zip = ZipArchive::parse(apk).unwrap();
+        let bytes = zip.read(zip.find("AndroidManifest.xml").unwrap()).unwrap();
+        crate::axml::Axml::parse(&bytes).unwrap().elements()
+    }
+
+    fn element_attr(elements: &[crate::axml::Element], element: &str, name: &str) -> Option<Value> {
+        elements
+            .iter()
+            .find(|e| e.name == element)
+            .and_then(|e| e.attributes.iter().find(|(n, _)| n == name))
+            .map(|(_, value)| value.clone())
+    }
+
+    fn permissions(elements: &[crate::axml::Element]) -> Vec<Value> {
+        elements
+            .iter()
+            .filter(|e| e.name == "uses-permission")
+            .filter_map(|e| element_attr(std::slice::from_ref(e), "uses-permission", "name"))
+            .collect()
+    }
+
+    #[test]
+    fn the_default_meta_changes_nothing() {
+        let (plain, plain_report) = build();
+        let (same, report) = build_with(&ApkPackMeta::default(), &spec()).unwrap();
+        assert_eq!(report.package, plain_report.package);
+        assert_eq!(report.entries, plain_report.entries);
+        let (a, b) = (
+            ZipArchive::parse(&plain).unwrap(),
+            ZipArchive::parse(&same).unwrap(),
+        );
+        let names = |zip: &ZipArchive| -> Vec<String> {
+            zip.entries().iter().map(|e| e.name.clone()).collect()
+        };
+        assert_eq!(names(&a), names(&b));
+        assert_eq!(
+            a.read(a.find("AndroidManifest.xml").unwrap()).unwrap(),
+            b.read(b.find("AndroidManifest.xml").unwrap()).unwrap()
+        );
+        assert!(b.find(SPLASH_ASSET).is_none());
+        // The template's INTERNET permission stays; the storage one goes, as ever.
+        assert_eq!(
+            permissions(&manifest_elements(&same)),
+            [Value::Str("android.permission.INTERNET".into())]
+        );
+    }
+
+    #[test]
+    fn the_meta_sets_the_package_version_orientation_and_permissions() {
+        let meta = ApkPackMeta {
+            package_id: Some("com.studio.my_game".into()),
+            version_name: Some("1.4.2".into()),
+            version_code: Some(14),
+            orientation_code: Some(1),
+            strip_internet: true,
+            strip_vibrate: true,
+            splash_bytes: None,
+        };
+        let (apk, report) = build_with(&meta, &spec()).unwrap();
+        assert_eq!(report.package, "com.studio.my_game");
+        assert_eq!(report.manifest.permissions_removed, 2);
+        assert!(report.manifest.version_name_set && report.manifest.version_code_set);
+        let elements = manifest_elements(&apk);
+        assert_eq!(
+            element_attr(&elements, "manifest", "package"),
+            Some(Value::Str("com.studio.my_game".into()))
+        );
+        assert_eq!(
+            element_attr(&elements, "manifest", "versionName"),
+            Some(Value::Str("1.4.2".into()))
+        );
+        assert_eq!(
+            element_attr(&elements, "manifest", "versionCode"),
+            Some(Value::Int(14))
+        );
+        assert_eq!(
+            element_attr(&elements, "activity", "screenOrientation"),
+            Some(Value::Int(1))
+        );
+        assert_eq!(permissions(&elements), Vec::<Value>::new());
+        // The provider's authority follows the new package.
+        assert_eq!(
+            element_attr(&elements, "provider", "authorities"),
+            Some(Value::Str("com.studio.my_game.fileprovider".into()))
+        );
+        for code in [0, 10, 6] {
+            let meta = ApkPackMeta {
+                orientation_code: Some(code),
+                ..ApkPackMeta::default()
+            };
+            let (apk, _) = build_with(&meta, &spec()).unwrap();
+            assert_eq!(
+                element_attr(&manifest_elements(&apk), "activity", "screenOrientation"),
+                Some(Value::Int(code as u32))
+            );
+        }
+        // Only INTERNET, or only VIBRATE (the template has none): one at a time.
+        let internet = ApkPackMeta {
+            strip_internet: true,
+            ..ApkPackMeta::default()
+        };
+        let (apk, report) = build_with(&internet, &spec()).unwrap();
+        assert_eq!(report.manifest.permissions_removed, 2);
+        assert!(permissions(&manifest_elements(&apk)).is_empty());
+        let vibrate = ApkPackMeta {
+            strip_vibrate: true,
+            ..ApkPackMeta::default()
+        };
+        let (_, report) = build_with(&vibrate, &spec()).unwrap();
+        assert_eq!(report.manifest.permissions_removed, 1);
+    }
+
+    #[test]
+    fn a_package_id_that_is_no_application_id_is_refused() {
+        for id in [
+            "",
+            "game",
+            "com..game",
+            "com.1game",
+            "com.my-game",
+            "com.game.",
+            "é.game",
+        ] {
+            let meta = ApkPackMeta {
+                package_id: Some(id.into()),
+                ..ApkPackMeta::default()
+            };
+            assert!(build_with(&meta, &spec()).is_err(), "{id:?}");
+        }
+        for id in ["a.b", "com.studio.My_Game2", "Com.A_b.c9"] {
+            assert!(valid_package_id(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn the_splash_is_stored_aligned_and_signed() {
+        let splash = encode_png(&generic_icon(64)).unwrap();
+        let meta = ApkPackMeta {
+            splash_bytes: Some(splash.clone()),
+            ..ApkPackMeta::default()
+        };
+        let (apk, plain) = (build_with(&meta, &spec()).unwrap().0, build().0);
+        let zip = ZipArchive::parse(&apk).unwrap();
+        let entry = zip.find(SPLASH_ASSET).unwrap();
+        assert_eq!(zip.read(entry).unwrap(), splash);
+        assert_eq!(entry.method, 0, "a PNG is stored");
+        assert_eq!(offset_of(&apk, zip.raw(entry).unwrap()) % 4, 0);
+        assert_eq!(
+            zip.entries().len(),
+            ZipArchive::parse(&plain).unwrap().entries().len() + 1
+        );
+        let listed = zip.read(zip.find("META-INF/MANIFEST.MF").unwrap()).unwrap();
+        assert!(String::from_utf8_lossy(&listed).contains("Name: assets/splash.png\r\n"));
+        assert!(
+            ZipArchive::parse(&plain)
+                .unwrap()
+                .find(SPLASH_ASSET)
+                .is_none()
+        );
+
+        // A splash replaces an entry of the name from the spec, and none is added twice.
+        let mut crowded = spec();
+        crowded.assets.push(ApkAsset {
+            name: SPLASH_ASSET.into(),
+            data: AssetData::Bytes(vec![0; 5]),
+        });
+        let (apk, _) = build_with(&meta, &crowded).unwrap();
+        let zip = ZipArchive::parse(&apk).unwrap();
+        assert_eq!(
+            zip.entries()
+                .iter()
+                .filter(|e| e.name == SPLASH_ASSET)
+                .count(),
+            1
+        );
+        assert_eq!(zip.read(zip.find(SPLASH_ASSET).unwrap()).unwrap(), splash);
+    }
+
+    #[test]
+    fn package_apk_with_meta_writes_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("game");
+        crate::discovery::fixture::make_game(&root, false);
+        let template = dir.path().join("easywolf-android.apk");
+        fs::write(&template, template_apk()).unwrap();
+        let game = Game::discover(&root).unwrap();
+        let meta = ApkPackMeta {
+            package_id: Some("org.example.demo".into()),
+            version_code: Some(3),
+            splash_bytes: Some(vec![0x89, b'P', b'N', b'G']),
+            ..ApkPackMeta::default()
+        };
+        let output = dir.path().join("out/demo.apk");
+        let report = package_apk_with_meta(
+            &game,
+            &template,
+            &test_key(),
+            &output,
+            CompressProfile::None,
+            &meta,
+        )
+        .unwrap();
+        assert_eq!(report.package, "org.example.demo");
+        let apk = fs::read(&output).unwrap();
+        assert!(
+            ZipArchive::parse(&apk)
+                .unwrap()
+                .find(SPLASH_ASSET)
+                .is_some()
+        );
+        assert_eq!(
+            element_attr(&manifest_elements(&apk), "manifest", "versionCode"),
+            Some(Value::Int(3))
+        );
+        // A refused package id leaves no partial file behind.
+        let bad = ApkPackMeta {
+            package_id: Some("nope".into()),
+            ..ApkPackMeta::default()
+        };
+        let output = dir.path().join("out/bad.apk");
+        assert!(
+            package_apk_with_meta(
+                &game,
+                &template,
+                &test_key(),
+                &output,
+                CompressProfile::None,
+                &bad
+            )
+            .is_err()
+        );
+        assert!(!output.exists() && !output.with_extension("apk.partial").exists());
     }
 }

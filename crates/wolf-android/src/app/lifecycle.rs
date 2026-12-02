@@ -284,6 +284,7 @@ impl MobileApp {
         self.pacing = PacingStats::new(PACING_FRAMES);
         self.has_stepped = false;
         self.mode = Mode::Game;
+        self.sync_keep_screen_on();
         self.sync_quick_bar();
         self.host.set_window_active(self.presenter.is_some());
         if self.presenter.is_some() {
@@ -329,6 +330,7 @@ impl MobileApp {
         scene.set_ui_scale(self.session.settings().ui_scale);
         scene.set_theme(self.session.settings().theme_mode, self.system_light);
         self.mode = Mode::Launcher(Box::new(scene));
+        self.sync_keep_screen_on();
         self.sync_quick_bar();
         self.session.set_quick_keys(Vec::new());
         // The library follows its background work (an import, a removal, a restore) at 60 Hz,

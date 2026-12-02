@@ -10,14 +10,19 @@
 //!   Info.plist  MacOS/Game  Resources/{icon.png, icon.icns, Game.ini, Data/ ..., *.wolf, docs}
 //! ```
 //!
-//! The creator's `easywolf.toml`, when there is one, goes beside `Game.ini`.
+//! The creator's `easywolf.toml`, when there is one, goes beside `Game.ini`. With
+//! [`DesktopPackOptions::embed_config`] the Windows and Linux builds carry it inside the
+//! executable instead (a `RT_RCDATA` resource, an `EWCFG1` trailer), so that a player cannot
+//! override it by dropping a file beside the game; the macOS bundle always keeps the file, as
+//! appending bytes to a Mach-O image would break its code signature.
 
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::compress::{self, CompressProfile};
 use crate::discovery::{Game, PACK_CONFIG_FILE, ReleaseFile};
-use crate::error::{PackError, Result};
+use crate::error::{PackError, Result, to_u32};
 use crate::icon;
 use crate::pe_rsrc;
 use crate::sanitize::{has_forbidden_extension, slug_of};
@@ -47,6 +52,73 @@ pub(crate) fn prepare_output(out_dir: &Path, name: &str, game: &Game) -> Result<
     Ok(release)
 }
 
+/// What a desktop release gets on top of the runtime and the game's files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DesktopPackOptions {
+    /// Carry the manifest inside the executable (Windows, Linux) instead of beside it. Without a
+    /// manifest there is nothing to carry; macOS ignores it.
+    pub embed_config: bool,
+    /// The marketing version: `CFBundleShortVersionString` of the macOS bundle.
+    pub version: Option<String>,
+    /// The build number: `CFBundleVersion` of the macOS bundle.
+    pub version_code: Option<u32>,
+}
+
+impl DesktopPackOptions {
+    /// The manifest bytes to embed in an executable: `None` unless embedding is asked for and
+    /// `game` has a manifest.
+    fn embedded_manifest(&self, game: &Game) -> Result<Option<Vec<u8>>> {
+        if self.embed_config {
+            game.pack_config_bytes()
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+/// The last 8 bytes of an executable that carries an embedded manifest (Linux).
+pub const ELF_TRAILER_MAGIC: [u8; 8] = *b"EWCFG1\0\0";
+/// The length of the trailer after its payload: length, CRC-32, magic.
+pub const ELF_TRAILER_LEN: usize = 16;
+
+/// `exe` with `payload` appended as `[payload][len: u32 LE][crc32: u32 LE][EWCFG1\0\0]`. A
+/// trailer the executable already has is replaced.
+///
+/// # Errors
+/// [`PackError::Unsupported`] for a payload of 4 GiB or more.
+pub fn append_elf_trailer(exe: &[u8], payload: &[u8]) -> Result<Vec<u8>> {
+    let len = to_u32(payload.len(), "embedded manifest")?;
+    let base = elf_trailer_range(exe).map_or(exe, |range| &exe[..range.start]);
+    let mut out = Vec::with_capacity(base.len() + payload.len() + ELF_TRAILER_LEN);
+    out.extend_from_slice(base);
+    out.extend_from_slice(payload);
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&crc32fast::hash(payload).to_le_bytes());
+    out.extend_from_slice(&ELF_TRAILER_MAGIC);
+    Ok(out)
+}
+
+/// Where the payload of the trailer of `exe` lies, `None` without a valid trailer (a missing
+/// magic, a length that does not fit, a CRC-32 that does not match).
+fn elf_trailer_range(exe: &[u8]) -> Option<std::ops::Range<usize>> {
+    let end = exe.len().checked_sub(ELF_TRAILER_LEN)?;
+    let trailer = &exe[end..];
+    if trailer[8..] != ELF_TRAILER_MAGIC {
+        return None;
+    }
+    let len = usize::try_from(u32::from_le_bytes(trailer[..4].try_into().ok()?)).ok()?;
+    let crc = u32::from_le_bytes(trailer[4..8].try_into().ok()?);
+    let start = end.checked_sub(len)?;
+    (crc32fast::hash(&exe[start..end]) == crc).then_some(start..end)
+}
+
+/// The manifest embedded in `exe_bytes` by [`append_elf_trailer`], `None` when there is none or
+/// its CRC-32 does not match.
+#[must_use]
+pub fn read_elf_trailer(exe_bytes: &[u8]) -> Option<Vec<u8>> {
+    elf_trailer_range(exe_bytes).map(|range| exe_bytes[range].to_vec())
+}
+
 fn copy_file(file: &ReleaseFile, destination: &Path) -> Result<()> {
     let target = destination.join(&file.path);
     if let Some(parent) = target.parent() {
@@ -57,9 +129,9 @@ fn copy_file(file: &ReleaseFile, destination: &Path) -> Result<()> {
 }
 
 /// Writes what is the game's into `destination`: `Game.ini` (the game's, else the default one),
-/// the `Data` folder without junk, the `.wolf` archives, SoundFont files, the documents and the
-/// creator's `easywolf.toml`, when there is one.
-fn copy_game_files(game: &Game, destination: &Path) -> Result<()> {
+/// the `Data` folder without junk, the `.wolf` archives, SoundFont files, the documents and, when
+/// `loose_manifest` is set, the creator's `easywolf.toml`, when there is one.
+fn copy_game_files(game: &Game, destination: &Path, loose_manifest: bool) -> Result<()> {
     let ini = destination.join("Game.ini");
     fs::write(&ini, game.game_ini_bytes()?).map_err(|source| PackError::io(&ini, source))?;
     for file in game
@@ -75,7 +147,7 @@ fn copy_game_files(game: &Game, destination: &Path) -> Result<()> {
         let record = destination.join(path);
         fs::write(&record, bytes).map_err(|source| PackError::io(&record, source))?;
     }
-    if let Some(bytes) = game.pack_config_bytes()? {
+    if loose_manifest && let Some(bytes) = game.pack_config_bytes()? {
         let manifest = destination.join(PACK_CONFIG_FILE);
         fs::write(&manifest, bytes).map_err(|source| PackError::io(&manifest, source))?;
     }
@@ -150,11 +222,33 @@ pub fn assemble_windows_with_compress(
     out_dir: &Path,
     profile: CompressProfile,
 ) -> Result<PathBuf> {
+    assemble_windows_with_options(
+        game,
+        template_exe,
+        out_dir,
+        profile,
+        &DesktopPackOptions::default(),
+    )
+}
+
+/// [`assemble_windows_with_compress`] with `options`: an embedded manifest goes into `Game.exe`
+/// as `RT_RCDATA` id 1 and no loose `easywolf.toml` is written.
+///
+/// # Errors
+/// As [`assemble_windows`].
+pub fn assemble_windows_with_options(
+    game: &Game,
+    template_exe: &[u8],
+    out_dir: &Path,
+    profile: CompressProfile,
+    options: &DesktopPackOptions,
+) -> Result<PathBuf> {
     let release = prepare_output(out_dir, &game.safe_name(), game)?;
     let own = game.icon();
-    let exe = pe_rsrc::inject_icon(template_exe, &own.ico)?;
+    let embedded = options.embedded_manifest(game)?;
+    let exe = pe_rsrc::inject_resources(template_exe, &own.ico, embedded.as_deref())?;
     write_executable(&release.join("Game.exe"), &exe)?;
-    copy_game_files(game, &release)?;
+    copy_game_files(game, &release, embedded.is_none())?;
     compress_copied(&release, profile)?;
     check_clean(&release)?;
     Ok(release)
@@ -192,10 +286,36 @@ pub fn assemble_linux_with_compress(
     out_dir: &Path,
     profile: CompressProfile,
 ) -> Result<PathBuf> {
+    assemble_linux_with_options(
+        game,
+        template_binary,
+        out_dir,
+        profile,
+        &DesktopPackOptions::default(),
+    )
+}
+
+/// [`assemble_linux_with_compress`] with `options`: an embedded manifest is appended to `Game`
+/// as an `EWCFG1` trailer ([`append_elf_trailer`]) and no loose `easywolf.toml` is written.
+///
+/// # Errors
+/// As [`assemble_linux`].
+pub fn assemble_linux_with_options(
+    game: &Game,
+    template_binary: &[u8],
+    out_dir: &Path,
+    profile: CompressProfile,
+    options: &DesktopPackOptions,
+) -> Result<PathBuf> {
     let name = game.safe_name();
     let release = prepare_output(out_dir, &format!("{name}-linux"), game)?;
-    write_executable(&release.join("Game"), template_binary)?;
-    copy_game_files(game, &release)?;
+    let embedded = options.embedded_manifest(game)?;
+    let binary = match &embedded {
+        Some(payload) => Cow::Owned(append_elf_trailer(template_binary, payload)?),
+        None => Cow::Borrowed(template_binary),
+    };
+    write_executable(&release.join("Game"), &binary)?;
+    copy_game_files(game, &release, embedded.is_none())?;
     compress_copied(&release, profile)?;
     let png = release.join("icon.png");
     fs::write(&png, game.icon().png).map_err(|source| PackError::io(&png, source))?;
@@ -216,7 +336,23 @@ fn escape_xml(text: &str) -> String {
 /// The `Info.plist` of the macOS bundle of the game called `title`.
 #[must_use]
 pub fn info_plist(title: &str) -> String {
+    info_plist_with_version(title, None, None)
+}
+
+/// [`info_plist`] with `CFBundleShortVersionString` set to `version` and `CFBundleVersion` to
+/// `version_code` when they are given (`1.0.0` otherwise).
+#[must_use]
+pub fn info_plist_with_version(
+    title: &str,
+    version: Option<&str>,
+    version_code: Option<u32>,
+) -> String {
     let name = escape_xml(title);
+    let short_version = version.map_or_else(
+        || "1.0.0".to_string(),
+        |text| escape_xml(&text.replace(char::is_control, " ")),
+    );
+    let bundle_version = version_code.map_or_else(|| "1.0.0".to_string(), |code| code.to_string());
     let entries = [
         ("CFBundleExecutable", "Game".to_string()),
         (
@@ -226,8 +362,8 @@ pub fn info_plist(title: &str) -> String {
         ("CFBundleName", name.clone()),
         ("CFBundleDisplayName", name),
         ("CFBundlePackageType", "APPL".to_string()),
-        ("CFBundleVersion", "1.0.0".to_string()),
-        ("CFBundleShortVersionString", "1.0.0".to_string()),
+        ("CFBundleVersion", bundle_version),
+        ("CFBundleShortVersionString", short_version),
         ("CFBundleIconFile", "icon".to_string()),
         ("NSHighResolutionCapable", String::new()),
     ];
@@ -295,13 +431,35 @@ pub fn assemble_macos_with_compress(
     out_dir: &Path,
     profile: CompressProfile,
 ) -> Result<PathBuf> {
+    assemble_macos_with_options(
+        game,
+        template_binary,
+        out_dir,
+        profile,
+        &DesktopPackOptions::default(),
+    )
+}
+
+/// [`assemble_macos_with_compress`] with `options`: the bundle's version strings are set. The
+/// manifest stays a file in `Contents/Resources/` whatever `embed_config` says: the Mach-O image
+/// is never changed, which keeps Apple's code signing and notarization valid.
+///
+/// # Errors
+/// As [`assemble_macos`].
+pub fn assemble_macos_with_options(
+    game: &Game,
+    template_binary: &[u8],
+    out_dir: &Path,
+    profile: CompressProfile,
+    options: &DesktopPackOptions,
+) -> Result<PathBuf> {
     let name = game.safe_name();
     let app = prepare_output(out_dir, &format!("{name}.app"), game)?;
     let contents = app.join("Contents");
     let resources = contents.join("Resources");
     fs::create_dir_all(&resources).map_err(|source| PackError::io(&resources, source))?;
     write_executable(&contents.join("MacOS").join("Game"), template_binary)?;
-    copy_game_files(game, &resources)?;
+    copy_game_files(game, &resources, true)?;
     compress_copied(&resources, profile)?;
     let own = game.icon();
     for (file, bytes) in [
@@ -312,7 +470,8 @@ pub fn assemble_macos_with_compress(
         fs::write(&path, bytes).map_err(|source| PackError::io(&path, source))?;
     }
     let plist = contents.join("Info.plist");
-    fs::write(&plist, info_plist(&name)).map_err(|source| PackError::io(&plist, source))?;
+    let text = info_plist_with_version(&name, options.version.as_deref(), options.version_code);
+    fs::write(&plist, text).map_err(|source| PackError::io(&plist, source))?;
     check_clean(&resources)?;
     check_clean(&contents.join("MacOS"))?;
     Ok(app)
@@ -797,5 +956,209 @@ mod tests {
                 release.display()
             );
         }
+    }
+
+    fn embedding() -> DesktopPackOptions {
+        DesktopPackOptions {
+            embed_config: true,
+            ..DesktopPackOptions::default()
+        }
+    }
+
+    fn game_with_manifest(text: &[u8]) -> (tempfile::TempDir, Game) {
+        let (dir, mut found) = game(true);
+        found.pack_config_override = Some(text.to_vec());
+        (dir, found)
+    }
+
+    #[test]
+    fn a_windows_release_can_carry_the_manifest_in_the_exe_instead_of_a_file() {
+        let (dir, found) = game_with_manifest(b"preset = \"kiosk\"\n");
+        let profile = CompressProfile::None;
+        let release = assemble_windows_with_options(
+            &found,
+            &minimal_pe(true),
+            &dir.path().join("embed"),
+            profile,
+            &embedding(),
+        )
+        .unwrap();
+        let exe = fs::read(release.join("Game.exe")).unwrap();
+        assert_eq!(
+            pe_rsrc::read_rcdata(&exe, pe_rsrc::RCDATA_MANIFEST_ID),
+            Some(b"preset = \"kiosk\"\n".to_vec())
+        );
+        assert!(!release.join("easywolf.toml").exists(), "no loose copy");
+        assert!(release.join("Game.ini").is_file());
+        let own = extract_icon_entries(&fs::read(found.game_exe.as_ref().unwrap()).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(extract_icon_entries(&exe).unwrap().unwrap(), own);
+
+        // Off (the default): the file is written and the exe holds no resource of the kind.
+        let plain = assemble_windows_with_compress(
+            &found,
+            &minimal_pe(false),
+            &dir.path().join("plain"),
+            profile,
+        )
+        .unwrap();
+        assert!(plain.join("easywolf.toml").is_file());
+        let exe = fs::read(plain.join("Game.exe")).unwrap();
+        assert_eq!(pe_rsrc::read_rcdata(&exe, 1), None);
+
+        // Nothing to embed: no resource and no file.
+        let (dir, none) = game(true);
+        let bare = assemble_windows_with_options(
+            &none,
+            &minimal_pe(false),
+            &dir.path().join("o"),
+            profile,
+            &embedding(),
+        )
+        .unwrap();
+        assert_eq!(
+            pe_rsrc::read_rcdata(&fs::read(bare.join("Game.exe")).unwrap(), 1),
+            None
+        );
+        assert!(!bare.join("easywolf.toml").exists());
+    }
+
+    #[test]
+    fn the_elf_trailer_round_trips_and_a_bad_crc_is_refused() {
+        let exe = b"\x7fELF-binary-bytes";
+        let payload = b"[ui]\nsettings_menu = false\n";
+        let embedded = append_elf_trailer(exe, payload).unwrap();
+        assert_eq!(embedded.len(), exe.len() + payload.len() + ELF_TRAILER_LEN);
+        assert!(embedded.starts_with(exe));
+        assert!(embedded.ends_with(b"EWCFG1\0\0"));
+        assert_eq!(read_elf_trailer(&embedded), Some(payload.to_vec()));
+        // The layout: length and CRC-32, little endian, before the magic.
+        let tail = &embedded[embedded.len() - ELF_TRAILER_LEN..];
+        assert_eq!(
+            u32::from_le_bytes(tail[..4].try_into().unwrap()) as usize,
+            payload.len()
+        );
+        assert_eq!(
+            u32::from_le_bytes(tail[4..8].try_into().unwrap()),
+            crc32fast::hash(payload)
+        );
+
+        // A flipped payload byte, a flipped CRC byte, or a changed length: refused.
+        let mut flipped = embedded.clone();
+        flipped[exe.len() + 3] ^= 0x01;
+        assert_eq!(read_elf_trailer(&flipped), None);
+        let mut bad_crc = embedded.clone();
+        let at = embedded.len() - 9;
+        bad_crc[at] ^= 0xff;
+        assert_eq!(read_elf_trailer(&bad_crc), None);
+        let mut too_long = embedded.clone();
+        let at = embedded.len() - ELF_TRAILER_LEN;
+        too_long[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(read_elf_trailer(&too_long), None);
+        // No magic, too short, empty.
+        assert_eq!(read_elf_trailer(exe), None);
+        assert_eq!(read_elf_trailer(b"EWCFG1\0\0"), None);
+        assert_eq!(read_elf_trailer(b""), None);
+        // An empty payload is a payload.
+        assert_eq!(
+            read_elf_trailer(&append_elf_trailer(exe, b"").unwrap()),
+            Some(Vec::new())
+        );
+        // Appending to an executable that has a trailer replaces it.
+        let again = append_elf_trailer(&embedded, b"new").unwrap();
+        assert_eq!(read_elf_trailer(&again), Some(b"new".to_vec()));
+        assert_eq!(again.len(), exe.len() + 3 + ELF_TRAILER_LEN);
+        for len in 0..embedded.len() {
+            let _ = read_elf_trailer(&embedded[..len]);
+        }
+    }
+
+    #[test]
+    fn a_linux_release_can_carry_the_manifest_as_a_trailer_instead_of_a_file() {
+        let (dir, found) = game_with_manifest(b"preset = \"minimal\"\n");
+        let release = assemble_linux_with_options(
+            &found,
+            b"\x7fELFbinary",
+            &dir.path().join("embed"),
+            CompressProfile::None,
+            &embedding(),
+        )
+        .unwrap();
+        let exe = fs::read(release.join("Game")).unwrap();
+        assert!(exe.starts_with(b"\x7fELFbinary"));
+        assert_eq!(
+            read_elf_trailer(&exe),
+            Some(b"preset = \"minimal\"\n".to_vec())
+        );
+        assert!(!release.join("easywolf.toml").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(release.join("Game"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o755);
+        }
+        let plain = assemble_linux(&found, b"\x7fELFbinary", &dir.path().join("plain")).unwrap();
+        assert_eq!(fs::read(plain.join("Game")).unwrap(), b"\x7fELFbinary");
+        assert!(plain.join("easywolf.toml").is_file());
+        // Nothing to embed: the binary is the template's.
+        let (dir, none) = game(true);
+        let bare = assemble_linux_with_options(
+            &none,
+            b"\x7fELFbinary",
+            &dir.path().join("o"),
+            CompressProfile::None,
+            &embedding(),
+        )
+        .unwrap();
+        assert_eq!(fs::read(bare.join("Game")).unwrap(), b"\x7fELFbinary");
+    }
+
+    #[test]
+    fn a_macos_bundle_keeps_the_manifest_a_file_and_the_binary_untouched() {
+        let (dir, found) = game_with_manifest(b"preset = \"commercial\"\n");
+        let binary = [0xcf, 0xfa, 0xed, 0xfe, 1, 2];
+        let options = DesktopPackOptions {
+            version: Some("2.1.0 & <beta>".to_string()),
+            version_code: Some(42),
+            ..embedding()
+        };
+        let app = assemble_macos_with_options(
+            &found,
+            &binary,
+            &dir.path().join("out"),
+            CompressProfile::None,
+            &options,
+        )
+        .unwrap();
+        let contents = app.join("Contents");
+        assert_eq!(fs::read(contents.join("MacOS/Game")).unwrap(), binary);
+        assert_eq!(
+            fs::read(contents.join("Resources/easywolf.toml")).unwrap(),
+            b"preset = \"commercial\"\n"
+        );
+        let plist = fs::read_to_string(contents.join("Info.plist")).unwrap();
+        assert!(plist.contains(
+            "<key>CFBundleShortVersionString</key>\n    <string>2.1.0 &amp; &lt;beta&gt;</string>"
+        ));
+        assert!(plist.contains("<key>CFBundleVersion</key>\n    <string>42</string>"));
+    }
+
+    #[test]
+    fn the_plist_versions_default_to_1_0_0_and_are_set_independently() {
+        let plain = info_plist("T");
+        assert_eq!(plain, info_plist_with_version("T", None, None));
+        assert_eq!(plain.matches("<string>1.0.0</string>").count(), 2);
+        let version = info_plist_with_version("T", Some("3.2"), None);
+        assert!(version.contains("CFBundleShortVersionString</key>\n    <string>3.2</string>"));
+        assert!(version.contains("CFBundleVersion</key>\n    <string>1.0.0</string>"));
+        let code = info_plist_with_version("T", None, Some(7));
+        assert!(code.contains("CFBundleVersion</key>\n    <string>7</string>"));
+        assert!(code.contains("CFBundleShortVersionString</key>\n    <string>1.0.0</string>"));
+        let control = info_plist_with_version("T", Some("1\n2"), None);
+        assert!(control.contains("<string>1 2</string>"));
     }
 }

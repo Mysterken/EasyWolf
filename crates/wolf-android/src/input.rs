@@ -29,8 +29,10 @@
 //! pixel positions.
 
 use wolf_core::{Direction, InputSnapshot};
-use wolf_host::pack_config::PadButtonLayout;
+use wolf_host::pack_config::{PadButtonLayout, TouchLayoutConfig};
 use wolf_host::{DpadStyle, PadLayout, PlayerSettings};
+
+mod touch_layout;
 
 /// Fraction of the D-pad radius, from its center, where no direction is read.
 pub const DEAD_ZONE: f64 = 0.15;
@@ -282,6 +284,9 @@ pub struct PadOptions {
     pub scale: f32,
     /// The D-pad on the right and the buttons on the left.
     pub left_handed: bool,
+    /// A pack's offsets for the controls and the shape of the buttons; none for a game that is
+    /// not packaged.
+    pub touch_layout: TouchLayoutConfig,
 }
 
 impl Default for PadOptions {
@@ -299,6 +304,16 @@ impl PadOptions {
             opacity: settings.pad_opacity,
             scale: settings.pad_scale,
             left_handed: settings.left_handed,
+            touch_layout: TouchLayoutConfig::default(),
+        }
+    }
+
+    /// These options with the pack's touch layout (`SettingsPolicy::controls().touch_layout()`).
+    #[must_use]
+    pub fn with_touch_layout(self, touch_layout: TouchLayoutConfig) -> Self {
+        Self {
+            touch_layout: touch_layout.sanitized(),
+            ..self
         }
     }
 
@@ -393,23 +408,39 @@ impl HudLayout {
         } else {
             (margin + dpad_radius, w - margin - diamond)
         };
+        let frame = touch_layout::Frame {
+            width: w,
+            height: h,
+            margin,
+            radius,
+            spacing,
+            left_handed: options.left_handed,
+        };
+        let (dpad_x, dpad_y) = touch_layout::place_dpad(
+            &frame,
+            &options.touch_layout,
+            unit,
+            (dpad_x, h - margin - dpad_radius),
+            dpad_radius,
+        );
         let dpad = Circle {
             x: dpad_x,
-            y: h - margin - dpad_radius,
+            y: dpad_y,
             radius: dpad_radius,
         };
-        let cy = h - margin - diamond;
-        let button = |dx: f64, dy: f64| Circle {
-            x: cx + dx * spacing,
-            y: cy + dy * spacing,
-            radius,
-        };
+        let buttons = touch_layout::place_buttons(
+            &frame,
+            &options.touch_layout,
+            unit,
+            (cx, h - margin - diamond),
+        )
+        .map(|(x, y)| Circle { x, y, radius });
         Self {
             dpad,
-            confirm: button(0.0, 1.0),
-            cancel: button(-1.0, 0.0),
-            sub: button(0.0, -1.0),
-            dash: button(1.0, 0.0),
+            confirm: buttons[0],
+            cancel: buttons[1],
+            sub: buttons[2],
+            dash: buttons[3],
             visible: options.shows_controls(),
             style: options.style,
             dpad_visible: options.shows_dpad(),
@@ -903,3 +934,5 @@ impl TouchTracker {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod touch_layout_tests;
