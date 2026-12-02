@@ -6863,7 +6863,16 @@ mod custom_controls {
 
     /// Scrolls the Controls tab to the first line of the gamepad list and presses its Bind button.
     fn tap_first_gamepad_bind(app: &mut MobileApp) {
-        let spot = wolf_host_ui::ModalSpot::Gamepad(0, 0);
+        tap_scrolled(app, wolf_host_ui::ModalSpot::Gamepad(0, 0));
+    }
+
+    /// Scrolls the Controls tab to the list's "+ Add Key" button and presses it.
+    fn tap_add_key(app: &mut MobileApp) {
+        tap_scrolled(app, wolf_host_ui::ModalSpot::GamepadAddKey);
+    }
+
+    /// Scrolls the Controls tab until `spot` is on the screen and presses it.
+    fn tap_scrolled(app: &mut MobileApp, spot: wolf_host_ui::ModalSpot) {
         // The modal may stand as a drawer at one side: the wheel must turn over the modal itself.
         app.pointer_at = (modal_spot(app, spot).0, f64::from(app.screen.1) / 2.0);
         for _ in 0..40 {
@@ -7005,6 +7014,87 @@ mod custom_controls {
         assert!(rig.app.session.is_open(), "Back only ended the wait");
         assert!(rig.app.session.gamepad_bindings().is_empty());
         assert!(!controls_file(&games).exists());
+    }
+
+    #[test]
+    fn add_key_opens_a_picker_that_a_physical_key_answers_and_binds_the_next_button() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        rig.app.start_game(0);
+        tap_gear_of(&mut rig.app);
+        tap_add_key(&mut rig.app);
+        assert!(rig.app.session.is_picking_gamepad_key());
+        assert!(!rig.app.session.is_capturing_gamepad());
+        // A physical key is the key picked: its line waits for a controller button.
+        press_release(&mut rig.app, &Key::Character("m".into()));
+        assert!(!rig.app.session.is_picking_gamepad_key());
+        assert!(rig.app.session.is_capturing_gamepad());
+        press_release(&mut rig.app, &button(pad::X));
+        assert!(!rig.app.session.is_capturing_gamepad());
+        let bound = rig.app.session.gamepad_bindings().to_vec();
+        assert_eq!(
+            bound,
+            vec![GamepadBinding::new(pad::X, ControlTarget::Dik(0x32))]
+        );
+        let kept = load_profile(&controls_file(&games)).expect("controls file written");
+        assert_eq!(kept.gamepad, bound);
+    }
+
+    #[test]
+    fn typed_text_narrows_the_picker_and_done_picks_the_first_match() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        rig.app.start_game(0);
+        tap_gear_of(&mut rig.app);
+        tap_add_key(&mut rig.app);
+        rig.app.on_ime_commit("p7".to_owned());
+        assert!(rig.app.session.is_picking_gamepad_key(), "no newline yet");
+        rig.app.on_ime_commit("\n".to_owned());
+        assert!(!rig.app.session.is_picking_gamepad_key());
+        assert!(rig.app.session.is_capturing_gamepad());
+        press_release(&mut rig.app, &button(pad::Y));
+        assert_eq!(
+            rig.app.session.gamepad_bindings(),
+            [GamepadBinding::new(pad::Y, ControlTarget::Pad(7))]
+        );
+    }
+
+    #[test]
+    fn enter_and_backspace_edit_the_query_of_the_picker_once_one_is_typed() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        rig.app.start_game(0);
+        tap_gear_of(&mut rig.app);
+        tap_add_key(&mut rig.app);
+        rig.app.on_ime_commit("zz".to_owned());
+        press_release(&mut rig.app, &Key::Named(NamedKey::Backspace));
+        press_release(&mut rig.app, &Key::Named(NamedKey::Backspace));
+        assert!(
+            rig.app.session.is_picking_gamepad_key(),
+            "Backspace only edited"
+        );
+        // With no query Enter is the key: the Enter key is picked.
+        press_release(&mut rig.app, &Key::Named(NamedKey::Enter));
+        assert!(rig.app.session.is_capturing_gamepad());
+        press_release(&mut rig.app, &button(pad::X));
+        assert_eq!(
+            rig.app.session.gamepad_bindings()[0].target,
+            ControlTarget::Dik(0x1C)
+        );
+    }
+
+    #[test]
+    fn back_closes_the_picker_and_keeps_the_modal_open() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        rig.app.start_game(0);
+        tap_gear_of(&mut rig.app);
+        tap_add_key(&mut rig.app);
+        press_release(&mut rig.app, &Key::Named(NamedKey::Escape));
+        assert!(!rig.app.session.is_picking_gamepad_key());
+        assert!(!rig.app.session.is_capturing_gamepad());
+        assert!(rig.app.session.is_open());
+        assert!(rig.app.session.gamepad_bindings().is_empty());
     }
 
     #[test]

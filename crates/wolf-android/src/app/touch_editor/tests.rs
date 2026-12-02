@@ -48,6 +48,15 @@ fn editor() -> TouchEditor {
     TouchEditor::new(setup(None))
 }
 
+/// An editor whose layout has no D-pad.
+fn editor_without_dpad() -> TouchEditor {
+    let mut editor = editor();
+    let dpad = editor.pad().dpad().unwrap().id;
+    tap_control(&mut editor, dpad);
+    editor.event(EditorEvent::Delete);
+    editor
+}
+
 fn button_id(editor: &TouchEditor, target: ControlTarget) -> u32 {
     editor
         .pad()
@@ -79,9 +88,15 @@ fn drag(editor: &mut TouchEditor, from: (f64, f64), to: (f64, f64)) {
     editor.touch_up(1);
 }
 
-/// Opens "+ Add", picks the chip named `text`.
+/// Opens "+ Add", narrows the picker to `text` and picks the chip named `text`.
 fn add(editor: &mut TouchEditor, text: &str) {
     editor.event(EditorEvent::Add);
+    pick_by_query(editor, text);
+}
+
+/// Types `text` into the picker that is up and picks the chip named `text`.
+fn pick_by_query(editor: &mut TouchEditor, text: &str) {
+    editor.type_query(text);
     let at = editor
         .chrome()
         .popup
@@ -91,6 +106,11 @@ fn add(editor: &mut TouchEditor, text: &str) {
         .position(|item| item == text)
         .unwrap_or_else(|| panic!("no chip {text}"));
     editor.event(EditorEvent::Pick(at));
+}
+
+/// The popup that is up.
+fn popup(editor: &TouchEditor) -> EditorPopup {
+    editor.chrome().popup.expect("the picker")
 }
 
 #[test]
@@ -301,26 +321,166 @@ fn adding_places_a_control_near_the_middle_and_selects_it() {
 }
 
 #[test]
-fn the_picker_lists_the_games_keys_first_and_the_dpad_when_it_is_missing() {
+fn the_picker_groups_the_catalog_into_tabs_with_the_games_keys_first() {
     let mut editor = TouchEditor::new(EditorSetup {
         game_keys: vec![ControlTarget::Dik(0x10), ControlTarget::Pad(7)],
         ..setup(None)
     });
     editor.event(EditorEvent::Add);
-    let items = editor.chrome().popup.unwrap().items;
-    assert_eq!(items[0], "Q");
-    assert_eq!(items[1], "P7");
-    assert!(!items.contains(&"D-Pad".to_owned()), "the pad has one");
-    for core in ["OK", "Back", "Sub", "Dash", "FF", "Menu", "P1", "P15"] {
-        assert!(items.contains(&core.to_owned()), "{core}");
-    }
-    editor.event(EditorEvent::Dismiss);
+    let shown = popup(&editor);
+    assert_eq!(
+        shown.tabs,
+        ["Game", "Core", "Common", "A–Z", "0–9", "F1–F12", "Pad"]
+    );
+    assert_eq!(shown.tab, 0);
+    assert_eq!(shown.items, ["Q", "P7"], "the pad has a D-pad already");
+    editor.event(EditorEvent::Tab(1));
+    assert_eq!(
+        popup(&editor).items,
+        ["OK", "Back", "Sub", "Dash", "FF", "Menu"]
+    );
+    editor.event(EditorEvent::Tab(6));
+    let pad = popup(&editor).items;
+    assert_eq!(pad.len(), 14, "P7 is in the game's tab only");
+    assert_eq!((pad[0].as_str(), pad[13].as_str()), ("P1", "P15"));
+    assert!(!pad.contains(&"P7".to_owned()));
+}
+
+#[test]
+fn the_dpad_comes_right_after_the_games_keys_when_it_is_missing() {
+    let mut editor = TouchEditor::new(EditorSetup {
+        game_keys: vec![ControlTarget::Dik(0x10), ControlTarget::Pad(7)],
+        ..setup(None)
+    });
     let dpad = editor.pad().dpad().unwrap().id;
     tap_control(&mut editor, dpad);
     editor.event(EditorEvent::Delete);
     editor.event(EditorEvent::Add);
-    let items = editor.chrome().popup.unwrap().items;
-    assert_eq!(items[2], "D-Pad", "after the game's two keys");
+    assert_eq!(popup(&editor).items, ["Q", "P7", "D-Pad"]);
+    // Without game keys the D-pad is the whole of the first tab.
+    let mut editor = editor_without_dpad();
+    editor.event(EditorEvent::Add);
+    let shown = popup(&editor);
+    assert_eq!(shown.tabs[..2], ["Game", "Core"]);
+    assert_eq!(shown.items, ["D-Pad"]);
+}
+
+#[test]
+fn the_first_tab_is_the_core_actions_without_game_keys_or_a_missing_dpad() {
+    let mut editor = editor();
+    editor.event(EditorEvent::Add);
+    let shown = popup(&editor);
+    assert_eq!(shown.tabs[0], "Core");
+    assert_eq!(shown.items, ["OK", "Back", "Sub", "Dash", "FF", "Menu"]);
+    assert_eq!(shown.query, Some(String::new()));
+}
+
+#[test]
+fn a_chip_of_another_tab_adds_its_control() {
+    let mut editor = editor();
+    editor.event(EditorEvent::Add);
+    let tab = popup(&editor).tabs.iter().position(|t| t == "Pad").unwrap();
+    editor.event(EditorEvent::Tab(tab));
+    editor.event(EditorEvent::Pick(4));
+    assert!(editor.chrome().popup.is_none());
+    assert_eq!(
+        editor.chrome().inspector.map(|i| i.bind),
+        Some("Pad Button 5".to_owned())
+    );
+}
+
+#[test]
+fn a_query_narrows_the_chips_across_every_tab() {
+    let mut editor = editor();
+    editor.event(EditorEvent::Add);
+    editor.type_query("ctrl");
+    let shown = popup(&editor);
+    assert_eq!(shown.items, ["LCtrl"]);
+    assert!(shown.tabs.is_empty(), "the tabs give way to the matches");
+    assert_eq!(shown.query.as_deref(), Some("ctrl"));
+    editor.query_backspace();
+    assert_eq!(popup(&editor).query.as_deref(), Some("ctr"));
+    editor.type_query("l\n");
+    assert_eq!(popup(&editor).query.as_deref(), Some("ctrl"), "no newline");
+    for _ in 0..4 {
+        editor.query_backspace();
+    }
+    assert_eq!(popup(&editor).tabs[0], "Core", "an empty query is the tabs");
+}
+
+#[test]
+fn a_query_that_matches_the_dpad_offers_it() {
+    let mut editor = editor_without_dpad();
+    editor.event(EditorEvent::Add);
+    editor.type_query("dpad");
+    assert_eq!(popup(&editor).items, ["D-Pad"]);
+}
+
+#[test]
+fn enter_picks_the_first_match_of_the_query() {
+    let mut editor = editor();
+    editor.event(EditorEvent::Add);
+    editor.type_query("space");
+    assert!(editor.submit_query());
+    assert!(editor.chrome().popup.is_none());
+    assert_eq!(
+        editor.chrome().inspector.map(|i| i.bind),
+        Some("Key SPACE".to_owned())
+    );
+    // Nothing matches: the picker stays up.
+    editor.event(EditorEvent::Add);
+    editor.type_query("zzzz");
+    assert!(!editor.submit_query());
+    assert!(editor.has_popup());
+}
+
+#[test]
+fn a_physical_key_is_captured_while_the_add_picker_is_up() {
+    let mut editor = editor();
+    assert!(!editor.capture_key(0x32), "no picker, nothing captured");
+    editor.event(EditorEvent::Add);
+    assert!(editor.captures_keys());
+    assert!(editor.capture_key(0x32));
+    assert!(!editor.has_popup());
+    let id = button_id(&editor, ControlTarget::Dik(0x32));
+    assert_eq!(editor.selected, Some(id));
+    assert_eq!(
+        editor.chrome().inspector.map(|i| i.label),
+        Some("M".to_owned())
+    );
+}
+
+#[test]
+fn a_physical_key_is_captured_while_the_bind_picker_is_up() {
+    let mut editor = editor();
+    let id = button_id(&editor, ControlTarget::Sub);
+    tap_control(&mut editor, id);
+    editor.event(EditorEvent::Bind);
+    assert!(editor.capture_key(0x3F));
+    let shown = editor.chrome().inspector.unwrap();
+    assert_eq!(shown.bind, "Key F5");
+    assert_eq!(shown.label, "F5", "the label followed the target");
+}
+
+#[test]
+fn the_presets_picker_takes_no_keys_and_no_query() {
+    let mut editor = editor();
+    editor.event(EditorEvent::Presets);
+    assert!(!editor.captures_keys());
+    assert!(!editor.capture_key(0x32));
+    editor.type_query("abc");
+    assert_eq!(popup(&editor).query, None);
+    assert!(popup(&editor).tabs.is_empty());
+}
+
+#[test]
+fn the_picker_asks_for_the_soft_keyboard_to_type_into() {
+    let mut editor = editor();
+    assert!(!editor.wants_text());
+    editor.event(EditorEvent::Add);
+    assert!(editor.wants_text());
+    editor.event(EditorEvent::Dismiss);
+    assert!(!editor.wants_text());
 }
 
 #[test]
@@ -415,9 +575,7 @@ fn binding_changes_the_target_and_the_label_that_followed_it() {
     let id = button_id(&editor, ControlTarget::Sub);
     tap_control(&mut editor, id);
     editor.event(EditorEvent::Bind);
-    let items = editor.chrome().popup.expect("the picker").items;
-    let at = items.iter().position(|i| i == "FF").unwrap();
-    editor.event(EditorEvent::Pick(at));
+    pick_by_query(&mut editor, "FF");
     let shown = editor.chrome().inspector.unwrap();
     assert_eq!(shown.bind, "Fast-Forward");
     assert_eq!(shown.label, "FF", "the label followed the target");

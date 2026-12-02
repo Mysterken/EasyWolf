@@ -34,6 +34,10 @@ const SHEET_MARGIN: f32 = 12.0;
 /// buttons), in logical pixels.
 const SHEET_TOP: f32 = 34.0;
 const SHEET_BOTTOM: f32 = 48.0;
+/// The height of the "Type or press key..." box and of the row of category tabs, with the space
+/// below each, in logical pixels.
+const INPUT_PITCH: f32 = 32.0;
+const TAB_PITCH: f32 = 32.0;
 /// A chip's height with the space below it, and the space between two of a row, in logical pixels.
 const CHIP_PITCH: f32 = 40.0;
 const CHIP_GAP: f32 = 6.0;
@@ -114,6 +118,14 @@ pub struct EditorPopup {
     pub title: String,
     /// Its chips, in order.
     pub items: Vec<String>,
+    /// The category tabs of a picker of keys (`Game`, `Core`, `A–Z`...); none for the others and
+    /// while a query narrows the chips across every category.
+    pub tabs: Vec<String>,
+    /// The tab whose chips are listed.
+    pub tab: usize,
+    /// The "Type or press key..." box of a picker of keys and the text typed in it; `None` for a
+    /// picker that has no such box.
+    pub query: Option<String>,
 }
 
 /// Everything the chrome shows, apart from the window's size.
@@ -167,6 +179,8 @@ pub enum EditorEvent {
     Delete,
     /// Chip `n` of the picker sheet.
     Pick(usize),
+    /// Category tab `n` of a picker of keys.
+    Tab(usize),
     /// The picker sheet was dismissed.
     Dismiss,
 }
@@ -185,6 +199,7 @@ pub struct SlintTouchEditor {
     /// What the component holds, so that only a change touches it.
     shown: Option<EditorChrome>,
     items: Rc<VecModel<SharedString>>,
+    tabs: Rc<VecModel<SharedString>>,
     layer: OverlayLayer,
 }
 
@@ -213,6 +228,8 @@ impl SlintTouchEditor {
         let events = Rc::new(RefCell::new(Vec::new()));
         let items = Rc::new(VecModel::default());
         ui.set_popup_items(ModelRc::from(Rc::clone(&items)));
+        let tabs = Rc::new(VecModel::default());
+        ui.set_popup_tabs(ModelRc::from(Rc::clone(&tabs)));
         let on = |event: EditorEvent| {
             let events = Rc::clone(&events);
             move || events.borrow_mut().push(event)
@@ -239,6 +256,14 @@ impl SlintTouchEditor {
         }
         {
             let events = Rc::clone(&events);
+            ui.on_popup_tab_picked(move |at| {
+                if let Ok(at) = usize::try_from(at) {
+                    events.borrow_mut().push(EditorEvent::Tab(at));
+                }
+            });
+        }
+        {
+            let events = Rc::clone(&events);
             ui.on_popup_picked(move |at| {
                 if let Ok(at) = usize::try_from(at) {
                     events.borrow_mut().push(EditorEvent::Pick(at));
@@ -255,6 +280,7 @@ impl SlintTouchEditor {
             fresh: false,
             shown: None,
             items,
+            tabs,
             layer: OverlayLayer::new(),
         }
     }
@@ -305,11 +331,7 @@ impl SlintTouchEditor {
         if self.shown.as_ref() == Some(chrome) || self.buffer.is_empty() {
             return;
         }
-        let was_popup = self
-            .shown
-            .as_ref()
-            .and_then(|c| c.popup.as_ref())
-            .map(|p| p.kind);
+        let was_popup = self.shown.as_ref().and_then(|c| c.popup.as_ref());
         self.put_bars(chrome);
         self.put_popup(chrome, was_popup);
         self.shown = Some(chrome.clone());
@@ -367,11 +389,12 @@ impl SlintTouchEditor {
     }
 
     /// The picker sheet: its chips, and how many fit a page of the window.
-    fn put_popup(&self, chrome: &EditorChrome, was: Option<PopupKind>) {
+    fn put_popup(&self, chrome: &EditorChrome, was: Option<&EditorPopup>) {
         let ui = &self.ui;
         let Some(popup) = &chrome.popup else {
             ui.set_popup(0);
             self.items.set_vec(Vec::new());
+            self.tabs.set_vec(Vec::new());
             return;
         };
         let (width, height) = self.logical();
@@ -379,10 +402,20 @@ impl SlintTouchEditor {
         let sheet_height = (height - 2.0 * SHEET_MARGIN).clamp(120.0, SHEET_MAX_HEIGHT);
         let chip = popup.kind.chip_width();
         let columns = grid_cells(sheet_width - 2.0 * SHEET_MARGIN + CHIP_GAP, chip + CHIP_GAP);
-        let rows = grid_cells(
-            sheet_height - SHEET_TOP - SHEET_BOTTOM + CHIP_GAP,
-            CHIP_PITCH,
-        );
+        // The box and the tabs of a picker of keys sit between the title and the chips.
+        let tabs_y = SHEET_TOP
+            + if popup.query.is_some() {
+                INPUT_PITCH
+            } else {
+                0.0
+            };
+        let chips_y = tabs_y
+            + if popup.tabs.is_empty() {
+                0.0
+            } else {
+                TAB_PITCH
+            };
+        let rows = grid_cells(sheet_height - chips_y - SHEET_BOTTOM + CHIP_GAP, CHIP_PITCH);
         let per_page = columns.saturating_mul(rows).max(1);
         let pages = popup.items.len().div_ceil(per_page).max(1);
         ui.set_sheet_width(sheet_width);
@@ -392,6 +425,18 @@ impl SlintTouchEditor {
         ui.set_popup_per_page(i32::try_from(per_page).unwrap_or(1));
         ui.set_popup_pages(i32::try_from(pages).unwrap_or(1));
         ui.set_popup_title(popup.title.as_str().into());
+        ui.set_popup_searchable(popup.query.is_some());
+        ui.set_popup_query(popup.query.as_deref().unwrap_or_default().into());
+        ui.set_popup_tabs_y(tabs_y);
+        ui.set_popup_chips_y(chips_y);
+        ui.set_popup_tab(i32::try_from(popup.tab).unwrap_or(0));
+        self.tabs.set_vec(
+            popup
+                .tabs
+                .iter()
+                .map(|tab| SharedString::from(tab.as_str()))
+                .collect::<Vec<_>>(),
+        );
         self.items.set_vec(
             popup
                 .items
@@ -399,7 +444,11 @@ impl SlintTouchEditor {
                 .map(|item| SharedString::from(item.as_str()))
                 .collect::<Vec<_>>(),
         );
-        if was != Some(popup.kind) {
+        // A new picker, tab or query starts on its first page.
+        let same = was.is_some_and(|was| {
+            (was.kind, was.tab, &was.query) == (popup.kind, popup.tab, &popup.query)
+        });
+        if !same {
             ui.set_popup_page(0);
         }
         ui.set_popup(popup.kind.code());

@@ -193,6 +193,16 @@ export component SettingsModal inherits Window {
     callback gamepad-reset-clicked();
     callback gamepad-placed(int, int, Spot);
     out property <Spot> gamepad-reset-spot <=> controls-tab.gamepad-reset-spot;
+    // The "+ Add Key" picker under the list: its tabs, the open one, the query and the chips.
+    in property <bool> gamepad-picker-open: false;
+    in property <string> gamepad-picker-query;
+    in property <[string]> gamepad-picker-tabs;
+    in property <int> gamepad-picker-tab: 0;
+    in property <[string]> gamepad-picker-items;
+    callback gamepad-add-key-clicked();
+    callback gamepad-picker-picked(int);
+    callback gamepad-picker-tab-clicked(int);
+    out property <Spot> gamepad-add-key-spot <=> controls-tab.gamepad-add-key-spot;
     // "Customize Touch Layout" of the Controls tab, offered while a game runs.
     in property <bool> show-touch-editor: false;
     callback touch-editor-clicked();
@@ -459,6 +469,14 @@ export component SettingsModal inherits Window {
                     gamepad-mode-clicked(i) => { root.gamepad-mode-clicked(i); }
                     gamepad-clear-clicked(i) => { root.gamepad-clear-clicked(i); }
                     gamepad-reset-clicked => { root.gamepad-reset-clicked(); }
+                    gamepad-picker-open: root.gamepad-picker-open;
+                    gamepad-picker-query: root.gamepad-picker-query;
+                    gamepad-picker-tabs: root.gamepad-picker-tabs;
+                    gamepad-picker-tab: root.gamepad-picker-tab;
+                    gamepad-picker-items: root.gamepad-picker-items;
+                    gamepad-add-key-clicked => { root.gamepad-add-key-clicked(); }
+                    gamepad-picker-picked(i) => { root.gamepad-picker-picked(i); }
+                    gamepad-picker-tab-clicked(i) => { root.gamepad-picker-tab-clicked(i); }
                     gamepad-placed(i, b, spot) => { root.gamepad-placed(i, b, spot); }
                 }
 

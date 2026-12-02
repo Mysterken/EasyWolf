@@ -1,6 +1,7 @@
 use super::card::CARD_BLEED;
 use super::*;
 use pretty_assertions::assert_eq;
+use slint::Model;
 
 const SIZE: (u32, u32) = (960, 540);
 
@@ -1755,4 +1756,75 @@ fn resetting_the_controls_tab_restores_z_x_c_and_the_bottom_confirm_button() {
     assert_eq!(key_indices(&overlay), (0, 1, 2));
     assert_eq!(key_names(&overlay).len(), KEY_CHOICES.len());
     assert_eq!(overlay.ui.get_gamepad_layout(), GAMEPAD_BOTTOM_CONFIRMS);
+}
+
+fn remap_rows() -> Vec<GamepadRemapRow> {
+    ["Confirm", "Cancel", "Key Q"]
+        .map(|target| GamepadRemapRow {
+            target: target.to_owned(),
+            button: String::new(),
+            bound: false,
+            toggle: false,
+            capturing: false,
+        })
+        .to_vec()
+}
+
+fn picker_view(items: &[&str]) -> GamepadPickerView {
+    GamepadPickerView {
+        tabs: ["Game", "Core", "A–Z"].map(str::to_owned).to_vec(),
+        tab: 1,
+        query: String::new(),
+        items: items.iter().map(|item| (*item).to_owned()).collect(),
+    }
+}
+
+#[test]
+fn add_key_sits_beside_reset_and_opens_the_picker_it_is_handed() {
+    let settings = PlayerSettings::default();
+    let mut overlay = overlay(&settings);
+    overlay.set_gamepad_remap(Some(&remap_rows()));
+    overlay.refresh();
+    assert!(!overlay.ui.get_gamepad_picker_open());
+    let (add, reset) = (
+        overlay.spot(ModalSpot::GamepadAddKey),
+        overlay.spot(ModalSpot::GamepadReset),
+    );
+    assert_eq!(add.1, reset.1, "the two buttons share a line");
+    assert!(add.0 < reset.0, "+ Add Key is left of Reset");
+    // The button is far down the page: the press itself is tried where the page scrolls to it
+    // (the Android app's tests); here the component's callbacks are the presses.
+    overlay.ui.invoke_gamepad_add_key_clicked();
+    assert_eq!(overlay.take_events(), [SlintEvent::GamepadAddKey]);
+    overlay.ui.invoke_gamepad_picker_picked(2);
+    overlay.ui.invoke_gamepad_picker_tab_clicked(1);
+    assert_eq!(
+        overlay.take_events(),
+        [
+            SlintEvent::GamepadPickerPick(2),
+            SlintEvent::GamepadPickerTab(1)
+        ]
+    );
+
+    overlay.set_gamepad_picker(Some(&picker_view(&["OK", "Back", "Sub"])));
+    assert!(overlay.ui.get_gamepad_picker_open());
+    assert_eq!(overlay.ui.get_gamepad_picker_tab(), 1);
+    assert_eq!(overlay.ui.get_gamepad_picker_tabs().row_count(), 3);
+    assert_eq!(overlay.ui.get_gamepad_picker_items().row_count(), 3);
+    overlay.set_gamepad_picker(None);
+    assert!(!overlay.ui.get_gamepad_picker_open());
+    assert_eq!(overlay.ui.get_gamepad_picker_items().row_count(), 0);
+}
+
+#[test]
+fn the_picker_shows_the_query_that_is_typed() {
+    let settings = PlayerSettings::default();
+    let mut overlay = overlay(&settings);
+    overlay.set_gamepad_remap(Some(&remap_rows()));
+    let mut view = picker_view(&["LCtrl"]);
+    view.tabs.clear();
+    view.query = "ctrl".to_owned();
+    overlay.set_gamepad_picker(Some(&view));
+    assert_eq!(overlay.ui.get_gamepad_picker_query(), "ctrl");
+    assert_eq!(overlay.ui.get_gamepad_picker_tabs().row_count(), 0);
 }

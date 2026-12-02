@@ -18,6 +18,7 @@ use wolf_host_ui::SlintTouchEditor;
 
 use super::touch_editor::{EditorSetup, Outcome, TouchEditor};
 use super::*;
+use crate::key_capture::key_dik;
 
 /// The name of the folder of the player's presets, beside the settings file.
 const PRESETS_FOLDER: &str = "control_presets";
@@ -98,10 +99,21 @@ impl EditorRun {
         outcome
     }
 
-    /// A key: Back and Escape step back, Enter ends the label, Backspace and typed text edit it.
+    /// A key: Back and Escape step back. While a picker of keys is up, a physical key is the key
+    /// it picks (Enter picks the first match of a typed query, Backspace edits the query); else
+    /// Enter ends the label, Backspace and typed text edit it.
     fn key(&mut self, logical: &Key, text: Option<&str>) -> Outcome {
+        if matches!(
+            logical,
+            Key::Named(NamedKey::BrowserBack | NamedKey::Escape)
+        ) {
+            return self.state.back();
+        }
+        if self.state.captures_keys() {
+            self.picker_key(logical, text);
+            return Outcome::Stay;
+        }
         match logical {
-            Key::Named(NamedKey::BrowserBack | NamedKey::Escape) => return self.state.back(),
             Key::Named(NamedKey::Enter) => self.state.end_label_edit(),
             Key::Named(NamedKey::Backspace) => self.state.label_backspace(),
             _ => {
@@ -111,6 +123,45 @@ impl EditorRun {
             }
         }
         Outcome::Stay
+    }
+
+    /// A key while a picker of keys is up.
+    fn picker_key(&mut self, logical: &Key, text: Option<&str>) {
+        match logical {
+            Key::Named(NamedKey::Enter) if self.state.has_query() => {
+                self.state.submit_query();
+            }
+            Key::Named(NamedKey::Backspace) if self.state.has_query() => {
+                self.state.query_backspace();
+            }
+            _ => match key_dik(logical) {
+                Some(dik) => {
+                    self.state.capture_key(dik);
+                }
+                None => {
+                    if let Some(text) = text {
+                        self.state.type_query(text);
+                    }
+                }
+            },
+        }
+    }
+
+    /// Text the input method committed: the query's while a picker of keys is up (a newline, the
+    /// keyboard's Done, picks the first match), else the label's.
+    fn text(&mut self, text: &str) {
+        let typed = text.replace(['\n', '\r'], "");
+        if self.state.captures_keys() {
+            self.state.type_query(&typed);
+            if typed.len() != text.len() {
+                self.state.submit_query();
+            }
+            return;
+        }
+        self.state.type_label(&typed);
+        if typed.len() != text.len() {
+            self.state.end_label_edit();
+        }
     }
 }
 
@@ -281,21 +332,17 @@ impl MobileApp {
     /// Text the input method committed while the editor is open: the label's.
     pub(super) fn editor_text(&mut self, text: &str) {
         if let Some(run) = &mut self.editor {
-            let typed = text.replace(['\n', '\r'], "");
-            run.state.type_label(&typed);
-            if typed.len() != text.len() {
-                run.state.end_label_edit();
-            }
+            run.text(text);
         }
         self.sync_editor_layout();
         self.overlay_dirty = true;
     }
 
-    /// Whether the label takes the soft keyboard.
+    /// Whether the label, or the query of a picker of keys, takes the soft keyboard.
     pub(super) fn editor_wants_text(&self) -> bool {
         self.editor
             .as_ref()
-            .is_some_and(|run| run.state.is_editing_label())
+            .is_some_and(|run| run.state.wants_text())
     }
 }
 

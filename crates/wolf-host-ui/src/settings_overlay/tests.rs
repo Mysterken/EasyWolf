@@ -255,8 +255,8 @@ fn choices_cycle_with_wrap_around() {
     let mut overlay = open_on(SettingsTab::Controls);
     let mut settings = PlayerSettings::default();
     assert_eq!(settings.pad_layout, PadLayout::Classic);
-    // The layout is the row under the control type.
-    nav(&mut overlay, &mut settings, SettingsNav::Down);
+    // The layout is the Controls tab's first row, above the control type.
+    assert_eq!(controls_row(Setting::PadLayout), 0);
     nav(&mut overlay, &mut settings, SettingsNav::Left);
     assert_eq!(settings.pad_layout, PadLayout::Off);
     nav(&mut overlay, &mut settings, SettingsNav::Right);
@@ -264,9 +264,9 @@ fn choices_cycle_with_wrap_around() {
     nav(&mut overlay, &mut settings, SettingsNav::Confirm);
     assert_eq!(settings.pad_layout, PadLayout::Off);
 
-    // The control type is the Controls tab's first row, four choices that wrap both ways.
-    for _ in 0..controls_row(Setting::PadLayout) - controls_row(Setting::DpadStyle) {
-        nav(&mut overlay, &mut settings, SettingsNav::Up);
+    // The control type is the row under it, four choices that wrap both ways.
+    for _ in 0..controls_row(Setting::DpadStyle) - controls_row(Setting::PadLayout) {
+        nav(&mut overlay, &mut settings, SettingsNav::Down);
     }
     assert_eq!(settings.dpad_style, DpadStyle::Cross4Way);
     nav(&mut overlay, &mut settings, SettingsNav::Left);
@@ -1988,12 +1988,20 @@ fn the_swipe_sensitivity_slider_steps_whole_millimetres_from_4_to_16() {
 }
 
 #[test]
-fn the_controls_tab_ends_with_the_gamepad_confirm_button() {
+fn the_controls_tab_has_the_gamepad_confirm_button_between_the_touch_and_keyboard_rows() {
+    assert_eq!(
+        controls_row(Setting::Haptics) + 1,
+        controls_row(Setting::GamepadConfirm)
+    );
+    assert_eq!(
+        controls_row(Setting::GamepadConfirm) + 1,
+        controls_row(Setting::KeyConfirm)
+    );
     assert_eq!(
         SettingsTab::Controls.rows(false).last(),
-        Some(&Setting::GamepadConfirm)
+        Some(&Setting::KeySub)
     );
-    assert_eq!(controls_row(Setting::GamepadConfirm), 9);
+    assert_eq!(controls_row(Setting::GamepadConfirm), 6);
     assert_eq!(Setting::GamepadConfirm.kind(), Kind::Choice);
     assert_eq!(Setting::GamepadConfirm.label(), "Confirm Button");
 
@@ -2003,7 +2011,7 @@ fn the_controls_tab_ends_with_the_gamepad_confirm_button() {
     for _ in 0..controls_row(Setting::GamepadConfirm) {
         nav(&mut overlay, &mut settings, SettingsNav::Down);
     }
-    assert_eq!(overlay.selected_row(), Some(9));
+    assert_eq!(overlay.selected_row(), Some(6));
     assert_eq!(Setting::GamepadConfirm.choice_text(&settings), "Bottom (A)");
     nav(&mut overlay, &mut settings, SettingsNav::Confirm);
     assert!(settings.pad_confirm_cancel_swap);

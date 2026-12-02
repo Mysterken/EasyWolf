@@ -67,6 +67,6 @@ pub use slint_launcher::{
     LayoutMode, PackageForm, PackageState, PatchData, ShownSettings, SlintLauncher,
 };
 pub use slint_overlay::{
-    About, GamepadRemapRow, ModalSpot, PointerPhase, SettingsPresentation, SlintEvent,
-    SlintOverlay, Storage,
+    About, GamepadPickerView, GamepadRemapRow, ModalSpot, PointerPhase, SettingsPresentation,
+    SlintEvent, SlintOverlay, Storage,
 };

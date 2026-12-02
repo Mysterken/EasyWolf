@@ -15,7 +15,8 @@ use std::path::PathBuf;
 use wolf_host::custom_controls::{
     AnchorCorner, BuiltInPreset, ButtonBehavior, ButtonShape, ControlTarget, CustomControlsProfile,
     MAX_BUTTON_LABEL_CHARS, MAX_CONTROLS_PER_LAYOUT, OrientationLayout, SCALE_RANGE,
-    TouchControlKind, TouchControlSpec, UserPreset, list_user_presets, save_user_preset,
+    TargetCategory, TouchControlKind, TouchControlSpec, UserPreset, list_user_presets,
+    save_user_preset,
 };
 use wolf_host_ui::{
     EditorChrome, EditorEvent, EditorInspector, EditorPopup, EditorSelection, PopupKind,
@@ -32,13 +33,6 @@ const SIZE_STEP: f32 = 0.1;
 const OPACITY_STEPS: i32 = 10;
 /// How much wider than the control the selection outline is.
 const OUTLINE_REACH: f64 = 1.12;
-/// The keys the pickers offer after the actions and pad buttons: the usual ones of a keyboard
-/// game, by the manifest's spelling.
-const COMMON_KEYS: [&str; 22] = [
-    "Z", "X", "C", "V", "A", "S", "D", "F", "Q", "W", "E", "R", "Space", "Enter", "Escape", "Tab",
-    "LCtrl", "1", "2", "3", "4", "5",
-];
-
 /// What the player asked the editor to do with the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Outcome {
@@ -92,7 +86,9 @@ pub(super) struct TouchEditor {
     selected: Option<u32>,
     drag: Option<Drag>,
     popup: Option<PopupKind>,
-    popup_actions: Vec<PopupAction>,
+    /// The tab of a picker of keys whose chips are listed, and what is typed to narrow them.
+    popup_tab: usize,
+    popup_query: String,
     label_editing: bool,
     inspector_top: bool,
     notice: Option<String>,
@@ -138,7 +134,8 @@ impl TouchEditor {
             selected: None,
             drag: None,
             popup: None,
-            popup_actions: Vec::new(),
+            popup_tab: 0,
+            popup_query: String::new(),
             label_editing: false,
             inspector_top: false,
             notice: None,
@@ -189,7 +186,8 @@ impl TouchEditor {
         self.drag = None;
     }
 
-    /// Whether the label takes the keyboard.
+    /// Whether the label takes the keyboard, for a test.
+    #[cfg(test)]
     pub(super) fn is_editing_label(&self) -> bool {
         self.label_editing
     }
@@ -346,6 +344,7 @@ impl TouchEditor {
             EditorEvent::Reset => self.reset_orientation(),
             EditorEvent::Bind => self.open_bind(),
             EditorEvent::Pick(at) => self.pick(at),
+            EditorEvent::Tab(at) => self.pick_tab(at),
             EditorEvent::Dismiss => self.close_popup(),
             EditorEvent::Mode
             | EditorEvent::Label
@@ -371,7 +370,8 @@ impl TouchEditor {
 
     fn close_popup(&mut self) {
         self.popup = None;
-        self.popup_actions.clear();
+        self.popup_tab = 0;
+        self.popup_query.clear();
     }
 
     /// An inspector press for the selected control.
@@ -507,78 +507,44 @@ impl TouchEditor {
 
     // ----- the pickers -----
 
-    /// The keys a picker lists: the game's own first, the core actions, pad buttons 1 to 15, then
-    /// the usual keys; each once.
-    fn target_choices(&self) -> Vec<ControlTarget> {
-        let mut out: Vec<ControlTarget> = Vec::new();
-        let common = COMMON_KEYS
-            .iter()
-            .filter_map(|name| ControlTarget::from_key_str(name));
-        let listed = self
-            .game_keys
-            .iter()
-            .copied()
-            .chain(ControlTarget::CORE)
-            .chain((1..=15).filter_map(ControlTarget::pad))
-            .chain(common);
-        for target in listed {
-            if !out.contains(&target) {
-                out.push(target);
-            }
-        }
-        out
-    }
-
     fn open_add(&mut self) {
-        let mut actions = Vec::new();
-        let has_dpad = self
-            .controls()
-            .iter()
-            .any(|c| c.kind == TouchControlKind::Dpad);
-        // The game's keys come first, the D-pad (when there is none) right after them.
-        let targets = self.target_choices();
-        let game = self.game_keys.len().min(targets.len());
-        actions.extend(
-            targets[..game]
-                .iter()
-                .map(|&t| PopupAction::Add(NewControl::Button(t))),
-        );
-        if !has_dpad {
-            actions.push(PopupAction::Add(NewControl::Dpad));
-        }
-        actions.extend(
-            targets[game..]
-                .iter()
-                .map(|&t| PopupAction::Add(NewControl::Button(t))),
-        );
-        self.popup = Some(PopupKind::Add);
-        self.popup_actions = actions;
-        self.label_editing = false;
+        self.open_popup(PopupKind::Add);
     }
 
     fn open_bind(&mut self) {
-        if self.selected_button().is_none() {
-            return;
+        if self.selected_button().is_some() {
+            self.open_popup(PopupKind::Bind);
         }
-        self.popup_actions = self
-            .target_choices()
-            .into_iter()
-            .map(PopupAction::Bind)
-            .collect();
-        self.popup = Some(PopupKind::Bind);
-        self.label_editing = false;
     }
 
     fn open_presets(&mut self) {
+        self.open_popup(PopupKind::Presets);
+    }
+
+    fn open_popup(&mut self, kind: PopupKind) {
+        self.popup = Some(kind);
+        self.popup_tab = 0;
+        self.popup_query.clear();
+        self.label_editing = false;
+    }
+
+    /// The chips of the picker that is up, in the order it shows them.
+    fn popup_actions(&self) -> Vec<PopupAction> {
+        match self.popup {
+            Some(PopupKind::Presets) => self.preset_actions(),
+            Some(kind) => self.target_actions(kind),
+            None => Vec::new(),
+        }
+    }
+
+    fn preset_actions(&self) -> Vec<PopupAction> {
         let mut actions: Vec<PopupAction> = BuiltInPreset::ALL
             .into_iter()
             .map(PopupAction::Builtin)
             .collect();
         actions.extend((0..self.presets.len()).map(PopupAction::User));
         actions.push(PopupAction::SavePreset);
-        self.popup = Some(PopupKind::Presets);
-        self.popup_actions = actions;
-        self.label_editing = false;
+        actions
     }
 
     fn selected_button(&self) -> Option<ControlTarget> {
@@ -590,10 +556,14 @@ impl TouchEditor {
     }
 
     fn pick(&mut self, at: usize) {
-        let Some(action) = self.popup_actions.get(at).copied() else {
+        let Some(action) = self.popup_actions().get(at).copied() else {
             return;
         };
         self.close_popup();
+        self.run(action);
+    }
+
+    fn run(&mut self, action: PopupAction) {
         match action {
             PopupAction::Add(control) => self.add(control),
             PopupAction::Bind(target) => self.bind(target),
@@ -808,14 +778,18 @@ impl TouchEditor {
             PopupKind::Bind => "Bind to",
         };
         let items = self
-            .popup_actions
+            .popup_actions()
             .iter()
             .map(|action| self.chip_text(*action))
             .collect();
+        let (tabs, tab) = self.tab_view();
         Some(EditorPopup {
             kind,
             title: title.to_owned(),
             items,
+            tabs,
+            tab,
+            query: self.has_target_picker().then(|| self.popup_query.clone()),
         })
     }
 
@@ -916,5 +890,6 @@ fn baseline_controls(
     out
 }
 
+mod picker;
 #[cfg(test)]
 mod tests;

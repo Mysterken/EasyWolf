@@ -33,7 +33,7 @@ mod cues;
 mod info;
 
 use card::{DRAWER_MAX_WIDTH, DRAWER_SHARE, DrawerSlide};
-pub use gamepad::GamepadRemapRow;
+pub use gamepad::{GamepadPickerView, GamepadRemapRow};
 
 use crate::settings_overlay::pages::Pages;
 use crate::settings_overlay::{KEY_CHOICES, Setting, SettingsTab, key_name, locked_keys};
@@ -216,6 +216,12 @@ pub enum SlintEvent {
     GamepadClear(usize),
     /// "Reset" of the gamepad list.
     GamepadReset,
+    /// "+ Add Key" of the gamepad list: opens the key picker, or closes it.
+    GamepadAddKey,
+    /// Chip `n` of the gamepad list's key picker.
+    GamepadPickerPick(usize),
+    /// Category tab `n` of the gamepad list's key picker.
+    GamepadPickerTab(usize),
     /// "Customize Touch Layout" of the Controls tab.
     TouchEditor,
 }
@@ -1494,6 +1500,8 @@ pub enum ModalSpot {
     Gamepad(usize, usize),
     /// The gamepad list's "Reset" button.
     GamepadReset,
+    /// The gamepad list's "+ Add Key" button.
+    GamepadAddKey,
     /// The Controls tab's "Customize Touch Layout" button.
     TouchEditor,
     /// The backdrop beside the card: a press there closes the modal.
@@ -1527,6 +1535,7 @@ impl SlintOverlay {
                 .unwrap_or_default(),
             ModalSpot::Gamepad(line, button) => self.gamepad.spot(line, button),
             ModalSpot::GamepadReset => self.ui.get_gamepad_reset_spot(),
+            ModalSpot::GamepadAddKey => self.ui.get_gamepad_add_key_spot(),
             ModalSpot::TouchEditor => self.ui.get_touch_editor_spot(),
             ModalSpot::Outside => self.ui.get_outside_spot(),
         };
