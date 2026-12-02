@@ -5,6 +5,21 @@
 // Every window instance holds its own copy of this global: the host sets `light` on the one it
 // shows (a theme of Dark, Light, or the system's) and every token follows.
 
+// Whether the settings glide: the sliding highlight of a choice or a tab and the slide-in of a page.
+// Every window instance holds its own copy, off until the host has drawn its first frame and says
+// so (`motion` of `SettingsModal`): a modal that opens on a tab, or is read back for a test, shows
+// it in place in its first frame, and a front end that wants every switch to land in the frame it is
+// drawn in leaves it off. Each glide is a finite animation, so a modal at rest runs nothing.
+export global Motion {
+    in-out property <bool> enabled: false;
+    // How long the highlight of a choice or a tab takes to reach another one, and how long a page
+    // takes to slide in (0 while the motion is off).
+    out property <duration> glide: root.enabled ? 70ms : 0ms;
+    out property <duration> page: root.enabled ? 75ms : 0ms;
+    // How far a page waits off its place before sliding in.
+    out property <length> page-offset: root.enabled ? 14px : 0px;
+}
+
 export global Pal {
     // The daylight palette is shown instead of the obsidian one.
     in-out property <bool> light: false;

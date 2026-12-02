@@ -4,7 +4,7 @@
 
 import { Palette } from "std-widgets.slint";
 import { SlidersBadgeIcon } from "../icons.slint";
-import { Pal, Shown, SliderTrack, Spot } from "../palette.slint";
+import { Motion, Pal, Shown, SliderTrack, Spot } from "../palette.slint";
 import { AudioTab } from "audio_tab.slint";
 import { ControlsTab } from "controls_tab.slint";
 import { DisplayTab } from "display_tab.slint";
@@ -222,6 +222,16 @@ export component SettingsModal inherits Window {
     // What a row of a page has: the pane, less the page's and the card's padding.
     property <length> row-width: content.width - 2 * 12px - 2 * 12px - 8px;
 
+    // Whether the highlights and the pages glide (off until the host says, see `Motion`).
+    in-out property <bool> motion <=> Motion.enabled;
+    // How a page rests off its place while it waits to be switched to. A page of a higher tab waits at
+    // the right, one of a lower tab at the left, so the page that is switched to always comes in
+    // against the direction of travel, into its place in 75 ms.
+    property <length> slide: Motion.page-offset;
+    pure function page-x(tab: int) -> length {
+        return tab == root.active-tab ? 0px : (tab > root.active-tab ? root.slide : -root.slide);
+    }
+
     init => {
         Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark;
     }
@@ -402,6 +412,11 @@ export component SettingsModal inherits Window {
 
                 controls-tab := ControlsTab {
                     visible: root.single-page ? Shown.controls-page : root.active-tab == 0;
+                    x: root.single-page ? 0px : root.page-x(0);
+                    animate x {
+                        duration: Motion.page;
+                        easing: cubic-bezier(0.2, 0.9, 0.2, 1.0);
+                    }
                     focused-row: root.page-focus(0);
                     y: 0px;
                     height: root.single-page ? root.controls-span : sheet.height;
@@ -425,6 +440,11 @@ export component SettingsModal inherits Window {
 
                 touch-tab := TouchTab {
                     visible: root.single-page ? Shown.touch-page : root.active-tab == 1;
+                    x: root.single-page ? 0px : root.page-x(1);
+                    animate x {
+                        duration: Motion.page;
+                        easing: cubic-bezier(0.2, 0.9, 0.2, 1.0);
+                    }
                     focused-row: root.page-focus(1);
                     y: root.controls-span;
                     height: root.single-page ? root.touch-span : sheet.height;
@@ -447,6 +467,11 @@ export component SettingsModal inherits Window {
 
                 display-tab := DisplayTab {
                     visible: root.single-page ? Shown.display-page : root.active-tab == 2;
+                    x: root.single-page ? 0px : root.page-x(2);
+                    animate x {
+                        duration: Motion.page;
+                        easing: cubic-bezier(0.2, 0.9, 0.2, 1.0);
+                    }
                     focused-row: root.page-focus(2);
                     y: root.controls-span + root.touch-span;
                     height: root.single-page ? root.display-span : sheet.height;
@@ -468,6 +493,11 @@ export component SettingsModal inherits Window {
 
                 audio-tab := AudioTab {
                     visible: root.single-page ? Shown.audio-page : root.active-tab == 3;
+                    x: root.single-page ? 0px : root.page-x(3);
+                    animate x {
+                        duration: Motion.page;
+                        easing: cubic-bezier(0.2, 0.9, 0.2, 1.0);
+                    }
                     focused-row: root.page-focus(3);
                     y: root.controls-span + root.touch-span + root.display-span;
                     height: root.single-page ? root.audio-span : sheet.height;
@@ -483,6 +513,11 @@ export component SettingsModal inherits Window {
                 }
                 system-tab := SystemTab {
                     visible: root.single-page ? Shown.system-page : root.active-tab == 4;
+                    x: root.single-page ? 0px : root.page-x(4);
+                    animate x {
+                        duration: Motion.page;
+                        easing: cubic-bezier(0.2, 0.9, 0.2, 1.0);
+                    }
                     focused-row: root.page-focus(4);
                     y: root.controls-span + root.touch-span + root.display-span + root.audio-span;
                     height: root.single-page ? root.system-span : sheet.height;
