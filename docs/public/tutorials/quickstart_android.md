@@ -128,7 +128,7 @@ EasyWolf natively detects physical controller inputs via the Android NDK with ze
 | **<kbd>Select</kbd> + <kbd>Start</kbd>** | Soft Reset to Title | <kbd>F12</kbd> |
 | **<kbd>L1</kbd> / <kbd>R1</kbd>** | Page Navigation in Menus | <kbd>PageUp</kbd> / <kbd>PageDown</kbd> |
 
-- **Per-Game Gamepad Remapping (`Settings → Controls → Gamepad Remapping`):** While a game is open, you can rebind any controller button to game-detected keys, core WOLF actions, `P1`–`P15`, any keyboard key, **Fast-Forward**, or **Settings** using interactive **"Press any controller button…"** capture, with optional **Hold / Toggle** latching. Bindings save per game beside the touch layout in `<game>.controls.toml`.
+- **Per-Game Gamepad Remapping (`Settings → Controls → Gamepad Remapping`):** While a game is open, you can rebind any controller button to game-detected keys, core WOLF actions, any keyboard key (`A–Z`, `0–9`, `F1–F12`, `Space`, `Tab`, `LCtrl`, etc.), `P1`–`P15`, **Fast-Forward**, or **Settings**. Use **`+ Add Key`** to open the categorized key picker (with a **"Type or press key…"** filter and physical keyboard capture), then press any controller button to bind it with optional **Hold / Toggle** latching. Bindings save per game beside the touch layout in `<game>.controls.toml`.
 
 ---
 
