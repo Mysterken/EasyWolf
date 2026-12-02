@@ -1,18 +1,6 @@
 # Fuzz Targets, Diagnostics & Logging
 
-Learn how to harden binary parsers with libFuzzer, trace execution with structured engine logging, and inspect live VM state using the in-game diagnostics HUD.
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#binary-format-fuzzing--libfuzzer">Binary Format Fuzzing (libFuzzer)</a></li>
-    <li><a href="#game-data--event-fuzzing">Game Data & Event Fuzzing</a></li>
-    <li><a href="#structured-engine-logging">Structured Engine Logging</a></li>
-    <li><a href="#in-game-diagnostics-hud--hotkeys">In-Game Diagnostics HUD & Hotkeys</a></li>
-  </ul>
-</details>
-
----
+Harden binary parsers with libFuzzer, trace VM execution with structured logging, and inspect live state with the in-game Diagnostics HUD.
 
 ## Binary Format Fuzzing (libFuzzer)
 

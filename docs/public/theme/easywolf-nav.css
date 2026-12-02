@@ -155,13 +155,31 @@ body.easywolf-mdbook #sidebar {
   bottom: 0 !important;
 }
 
-/* Prevent mdBook menu bar from jumping or overlapping */
-#menu-bar,
-#menu-bar.sticky,
+/* Keep mdBook menu bar flush beneath the fixed global nav bar without a placeholder gap or heading overlap */
+body.easywolf-mdbook #menu-bar-hover-placeholder {
+  display: none !important;
+}
+
+body.easywolf-mdbook .page {
+  margin-block-start: 0 !important;
+}
+
+body.easywolf-mdbook #menu-bar,
+body.easywolf-mdbook #menu-bar.sticky,
 .js #menu-bar-hover-placeholder:hover + #menu-bar,
 .js #menu-bar:hover,
 .js.sidebar-visible #menu-bar {
+  position: -webkit-sticky !important;
+  position: sticky !important;
   top: var(--easywolf-nav-height) !important;
+}
+
+body.easywolf-mdbook :target,
+body.easywolf-mdbook h1[id],
+body.easywolf-mdbook h2[id],
+body.easywolf-mdbook h3[id],
+body.easywolf-mdbook h4[id] {
+  scroll-margin-top: calc(var(--easywolf-nav-height) + var(--menu-bar-height, 50px) + 12px) !important;
 }
 
 /* Coverage Report center-aligned layout */

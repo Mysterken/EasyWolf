@@ -1,20 +1,6 @@
 # Web PWA & Android Distribution
 
-Learn how to package and distribute an EasyWolf game as an installable Progressive Web App (PWA) with HTTP Range streaming, or as a native Android APK with hardware-accelerated graphics and low-latency audio. Both are made by `wolf-desktop --pack` with nothing else installed.
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#packaging-an-apk-or-a-web-build">Packaging an APK or a Web Build</a></li>
-    <li><a href="#distribution-architecture-by-target">Distribution Architecture by Target</a></li>
-    <li><a href="#progressive-web-app-architecture--streaming">Progressive Web App Architecture & Streaming</a></li>
-    <li><a href="#android-nativeactivity-runtime-stack">Android NativeActivity Runtime Stack</a></li>
-    <li><a href="#touch-ui-customization--settings-ini">Touch UI Customization & settings.ini</a></li>
-    <li><a href="#app-store--web-deployment-compliance">App Store & Web Deployment Compliance</a></li>
-  </ul>
-</details>
-
----
+Package and distribute an EasyWolf game as an installable Progressive Web App (PWA) with HTTP Range streaming or as a native Android APK. `wolf-desktop --pack` builds both without installing the Android SDK, Java, `wasm-bindgen`, or Docker.
 
 ## Packaging an APK or a Web Build
 
@@ -88,10 +74,10 @@ Select your distribution target below to view its packaging instructions, output
 
 <div class="platform-tabs" data-sync="mobile-web">
   <div class="tab-buttons">
-    <button class="tab-btn active" data-tab="apk-game">🤖 Standalone Android APK</button>
-    <button class="tab-btn" data-tab="apk-launcher">📱 Android Engine Launcher</button>
-    <button class="tab-btn" data-tab="pwa">🌐 WebAssembly PWA</button>
-    <button class="tab-btn" data-tab="docker">🐳 Headless Docker</button>
+    <button class="tab-btn active" data-tab="apk-game">Standalone Android APK</button>
+    <button class="tab-btn" data-tab="apk-launcher">Android Engine Launcher</button>
+    <button class="tab-btn" data-tab="pwa">WebAssembly PWA</button>
+    <button class="tab-btn" data-tab="docker">Headless Docker</button>
   </div>
   <div class="tab-content active" data-tab="apk-game">
     <p><strong>Standalone Game APK (<code>wolf-desktop --pack</code> · from source: <code>just apk</code>):</strong></p>
@@ -148,8 +134,8 @@ wolf-desktop --pack path/to/MyGame --targets web
 python3 tools/zip_game.py path/to/MyGame/Data dist/web/game.zip
 # 3. Test locally with HTTP Range server
 python3 tools/range_server.py --directory dist/web --port 8080</code></pre>
-    <p><strong>PWA Distribution Bundle (<code>&lt;out&gt;/MyGame-web/</code> from <code>--pack</code>, <code>dist/web/</code> from source):</strong></p>
-    <pre><code class="language-text">dist/web/
+    <p><strong>PWA Distribution Bundle (<code>&lt;out&gt;/MyGame-web/</code> from <code>--pack</code>, <code>crates/wolf-web/dist/</code> from source):</strong></p>
+    <pre><code class="language-text">crates/wolf-web/dist/
 ├── index.html                 # Shell with OpenGraph, Twitter Card & Schema.org tags
 ├── pkg/
 │   ├── wolf_web.js            # wasm-bindgen JavaScript glue
@@ -157,7 +143,7 @@ python3 tools/range_server.py --directory dist/web --port 8080</code></pre>
 ├── manifest.webmanifest       # PWA manifest (Add to Home Screen)
 ├── sw.js                      # Offline Service Worker cache
 ├── game.zip                   # Streaming asset archive (Data/ root)
-└── assets/soundfont.sf2       # microGM General MIDI SoundFont</code></pre>
+└── assets/soundfont.sf2       # microGM General MIDI SoundFont (linked in game/soundfont.sf2)</code></pre>
     <p><strong>Browser Capabilities:</strong></p>
     <ul>
       <li><strong>HTTP 206 Partial Content Streaming:</strong> Reads assets on-demand via byte-range requests without downloading the entire game package upfront.</li>
@@ -190,32 +176,34 @@ EasyWolf's web player combines a lightweight WebAssembly binary with an offline 
 
 ```mermaid
 flowchart LR
-    Browser["🌐 Web Browser<br/>(PWA Shell & Cache)"] -->|"1. HTTP Range Request"| CDN["📦 Remote game.zip<br/>(CDN / Static Host)"]
-    CDN -->|"2. Streamed Chunks"| Engine["⚙️ WebAssembly Engine<br/>(Memory VFS)"]
-    Engine -->|"3. Instant Play"| View["🎮 Canvas & Web Audio"]
+    Browser["Web Browser<br/>(PWA Shell & Cache)"] -->|"1. HTTP Range Request"| CDN["Remote game.zip<br/>(CDN / Static Host)"]
+    CDN -->|"2. Streamed Chunks"| Engine["WebAssembly Engine<br/>(Memory VFS)"]
+    Engine -->|"3. Instant Play"| View["Canvas & Web Audio"]
 ```
 
 ### Web Audio & Pacing Guarantees
 
-- **Browser Audio Autoplay Handling:** Modern browsers mute or suspend Web Audio contexts until the user performs a first tap or click. EasyWolf's web shell intercepts the initial pointer gesture to unlock audio seamlessly.
-- **Spiral-of-Death Protection (`MAX_CATCH_UP_TICKS = 5`):** When browser tabs are backgrounded or minimized, animation frames halt while wall-clock time continues. Upon tab refocus, `wolf-web` caps catch-up ticks to 5 (83.3 ms), preventing physics drift or browser freeze.
-- **Save Data in IndexedDB:** Web player saves are written into browser `IndexedDB` storage with an automatic JSON export button, protecting save data across browser sessions.
+- **Browser Audio Autoplay Handling:** Modern browsers suspend Web Audio contexts until the user performs a first tap or click. EasyWolf's web shell unlocks audio on the first pointer gesture.
+
+- **Spiral-of-Death Protection (`MAX_CATCH_UP_TICKS = 5`):** When browser tabs are backgrounded or minimized, animation frames pause while wall-clock time advances. On tab refocus, `wolf-web` caps catch-up ticks to 5 (83.3 ms), preventing physics jumps or browser freezes.
+
+- **Save Data in `localStorage`:** Web player saves (`Save*.sav`) are stored locally in browser `localStorage` so progress persists across tab reloads in normal (non-private) browsing windows.
 
 > [!TIP]
-> For the complete breakdown of WebAssembly memory budgets, async worker threads, and HTTP Range streaming mechanics, see [wolf-web Architecture & Clever Streaming](../explanation/internals_web.md).
+> For WebAssembly memory budgets, async worker threads, and HTTP Range streaming mechanics, see [wolf-web Architecture & Clever Streaming](../explanation/internals_web.md).
 
 ---
 
 ## Android NativeActivity Runtime Stack
 
-On Android, EasyWolf operates as a pure native program (`crates/wolf-android`) with zero intermediate Java/JNI overhead during gameplay:
+On Android, EasyWolf runs as a native Rust program (`crates/wolf-android`) with no intermediate Java overhead during gameplay:
 
 ```mermaid
 flowchart LR
-    Input["📱 Touch and Gamepad"] --> NDK["⚡ NativeActivity Loop<br/>(wolf-android NDK)"]
-    NDK --> Core["🎮 Engine Core and VM<br/>(wolf-core)"]
-    Core --> Render["🎨 Vulkan / GLES Surface<br/>(wolf-render)"]
-    Core --> Audio["🔊 Low-Latency AAudio<br/>(Sub-15ms Output)"]
+    Input["Touch and Gamepad"] --> NDK["NativeActivity Loop<br/>(wolf-android NDK)"]
+    NDK --> Core["Engine Core and VM<br/>(wolf-core)"]
+    Core --> Render["Vulkan / GLES Surface<br/>(wolf-render)"]
+    Core --> Audio["Low-Latency AAudio<br/>(Sub-15ms Output)"]
 ```
 
 ### Low-Latency Audio via AAudio

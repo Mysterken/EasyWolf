@@ -1,26 +1,6 @@
 # Game Patches, Mod Overlays & SoundFonts
 
-EasyWolf features a non-destructive Virtual File System (VFS) overlay patching pipeline. You can apply translations, high-resolution graphics, custom soundtracks, gameplay tweaks, and rebalance patches without ever modifying or risking corruption to original game files. Additionally, the engine synthesizes MIDI background music in real time using either an embedded lightweight soundbank or custom General MIDI SoundFont 2 (`.sf2`) banks.
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#the-overlay-patching-concept">The Overlay Patching Concept</a></li>
-    <li><a href="#types-of-patches--mod-use-cases">Types of Patches & Mod Use Cases</a></li>
-    <li><a href="#how-patches-are-handled--gui-vs--manual">How Patches Are Handled (GUI vs. Manual)</a></li>
-    <li><a href="#patch-layer-precedence--resolution-stack">Patch Layer Precedence & Resolution Stack</a></li>
-    <li><a href="#how-soundfonts-are-handled">How SoundFonts Are Handled</a></li>
-    <li><strong>Subsections:</strong>
-      <ul>
-        <li><a href="patches_overlays.html">Authoring & Packaging Overlay Mods</a></li>
-        <li><a href="patches_fonts.html">Font Overrides, CJK Fallbacks & Glyph Metrics</a></li>
-        <li><a href="patches_soundfonts.html">Custom MIDI SoundFonts (.sf2)</a></li>
-      </ul>
-    </li>
-  </ul>
-</details>
-
----
+Apply translations, custom graphics, audio remasters, gameplay fixes, and custom MIDI SoundFonts (`.sf2`) without modifying original game files. For deeper guides, see [Authoring & Packaging Overlay Mods](patches_overlays.md), [Font Overrides & Glyph Metrics](patches_fonts.md), and [Custom MIDI SoundFonts](patches_soundfonts.md).
 
 ## The Overlay Patching Concept
 
@@ -49,7 +29,7 @@ The overlay patching pipeline is completely format-agnostic. Any file that can l
 | Patch Category | Replaced Files & Folders | Description & Use Cases |
 | :--- | :--- | :--- |
 | **Language Translations** | `BasicData/*.dat`<br>`MapData/*.mps` | Replaces dialogue, item names, and database entries with English, Spanish, Chinese, or other community localizations without modifying original game files. |
-| **Art & Illustration Overhauls** | `Picture/*`<br>`Graphic/*` | Updates character portraits, event illustrations, cutscenes, and promotional art. |
+| **Art & Illustration Overhauls** | `Picture/*` | Updates character portraits, event illustrations, cutscenes, and promotional art. |
 | **Graphics & UI Overhauls** | `CharaChip/*`<br>`MapChip/*`<br>`SystemFile/*` | Replaces pixel sprites, tilesets, or system window frames with modern or high-resolution texture remakes. |
 | **Audio Remasters & Voice Packs** | `BGM/*`<br>`SE/*` | Replaces standard 22 kHz audio with high-fidelity Vorbis/MP3 recordings or adds fan-voiced dialogue tracks. |
 | **Gameplay Rebalance & Bug Fixes** | `MapData/*.mps`<br>`BasicData/CommonEvent.dat` | Fixes broken event triggers, rebalances combat formulas, or adds quality-of-life fast-travel events. |
@@ -62,9 +42,9 @@ EasyWolf supports patch management both interactively through the Launcher GUI a
 
 <div class="platform-tabs" data-sync="patch-management">
   <div class="tab-buttons">
-    <button class="tab-btn active" data-tab="gui">🎮 In the Launcher GUI (Slint Shelf)</button>
-    <button class="tab-btn" data-tab="manual">📁 Manually via Filesystem</button>
-    <button class="tab-btn" data-tab="loose">📂 Loose File Overrides</button>
+    <button class="tab-btn active" data-tab="gui">Android Launcher GUI</button>
+    <button class="tab-btn" data-tab="manual">Patch Store Format (Android)</button>
+    <button class="tab-btn" data-tab="loose">Loose File Overrides (Desktop &amp; Android)</button>
   </div>
   <div class="tab-content active" data-tab="gui">
     <p><strong>Interactive Patch Management in the Launcher:</strong></p>
@@ -87,9 +67,7 @@ EasyWolf supports patch management both interactively through the Launcher GUI a
     <p><strong>Manual File Organization in the Library Store:</strong></p>
     <p>Patches belong to the library store rather than inside the game's installation folder:</p>
     <ul>
-      <li><strong>Linux:</strong> <code>~/.local/share/easywolf/patches/&lt;game-slug&gt;/</code></li>
-      <li><strong>Windows:</strong> <code>%LOCALAPPDATA%\easywolf\patches\&lt;game-slug&gt;\</code></li>
-      <li><strong>Android:</strong> <code>/sdcard/Android/data/com.easywolf.player/files/patches/&lt;game-slug&gt;/</code></li>
+      <li><strong>Android:</strong> Managed through the game card's <strong>Patches</strong> sheet inside the Android launcher (stored in internal app storage under <code>Patches/&lt;game-slug&gt;/</code>). On desktop, use the <strong>Loose File Overrides</strong> tab instead (desktop's Console Shelf does not include the interactive Patches manager).</li>
     </ul>
     <p><strong>Directory Structure inside <code>&lt;patches-root&gt;/&lt;game-slug&gt;/</code>:</strong></p>
     <pre><code class="language-text">&lt;patches-root&gt;/&lt;game-slug&gt;/
@@ -152,18 +130,16 @@ WOLF RPG Editor titles frequently utilize Standard MIDI (`.mid`) files for backg
 - **Dedicated Synthesizer Thread:** MIDI rendering runs on its own background thread decoupled from the 60 UPS Event VM using lock-free block rings (`crates/wolf-host/src/block_ring.rs`). Intense map animations or CPU loads never cause audio crackle or dropped audio frames.
 - **Embedded General MIDI Default:** Desktop, web, and mobile builds embed **microGM** by Bruno Lopez (2.6 MB, WTFPL 2.0), providing authentic 128-instrument General MIDI playback out of the box with zero external files.
 
-### 1. In the Launcher GUI & Settings Modal (<kbd>F2</kbd>)
+### 1. In Android Settings (`Back` / Three-Finger Swipe Down)
 
-You can switch SoundFonts interactively at runtime:
-1. Press <kbd>F2</kbd> (or <kbd>Start</kbd> on gamepad, or swipe open the Android Settings Drawer) and select the **Audio** tab.
-2. Under **SoundFont**, choose between:
-   - **Built-in (microGM):** The lightweight default embedded soundbank.
-   - **Custom File:** Tap to open the system file picker and select any General MIDI `.sf2` bank (e.g. `FluidR3_GM.sf2`, `SC-55.sf2`, or `SGM-V2.01.sf2`).
-3. Your selection persists across sessions in `settings.ini` as `soundfont=builtin` or `soundfont=file:<path>.sf2`.
+On Android, you can switch SoundFonts in Settings:
+1. Open **Settings → Audio**.
+2. Under **SoundFont**, choose **Built-in (microGM)** or **Custom File** to import any General MIDI `.sf2` bank (such as `FluidR3_GM.sf2`, `SC-55.sf2`, or `SGM-V2.01.sf2`).
+3. Your selection persists in `settings.ini` as `soundfont=builtin` or `soundfont=file:<name>.sf2` (plain filename inside EasyWolf's SoundFonts folder, not a directory path).
 
-### 2. Manual & Environment Configuration
+### 2. Desktop & Environment Configuration
 
-On desktop and developer environments, EasyWolf discovers SoundFonts using an automated priority cascade:
+On desktop (`wolf-desktop`), SoundFont discovery checks these sources in priority order:
 
 1. **Environment Variable:** `export EASYWOLF_SOUNDFONT=/path/to/custom.sf2` (takes absolute precedence).
 2. **Game Root Folder:** A file named `soundfont.sf2` (or the first `.sf2` alphabetically) located directly in the game folder beside `Game.exe`.

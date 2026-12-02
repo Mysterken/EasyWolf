@@ -1,21 +1,6 @@
 # Standalone Desktop Packaging
 
-Learn how to package an EasyWolf game into a standalone, portable release for Windows, Linux and macOS. `wolf-desktop --pack` does it with nothing else installed, and its step-by-step walkthrough is the [Package Your Game](../tutorials/package_your_game.md) tutorial. Contributors who build the runtimes themselves can use `tools/package_desktop.py` and the `just` recipes [from a source checkout](#from-a-source-checkout).
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#plug-and-play-packaging-wolf-desktop---pack">Plug-and-Play Packaging (wolf-desktop --pack)</a></li>
-    <li><a href="#from-a-source-checkout">From a Source Checkout</a></li>
-    <li><a href="#asset-discovery--release-sanitization">Asset Discovery & Release Sanitization</a></li>
-    <li><a href="#platform-distribution-bundles">Platform Distribution Bundles</a></li>
-    <li><a href="#direct-archive-playback--console-shelf">Direct Archive Playback & Console Shelf</a></li>
-    <li><a href="#in-game-settings-modal--diagnostics">In-Game Settings Modal & Diagnostics</a></li>
-    <li><a href="#common-cli-switches--runtime-options">Common CLI Switches & Runtime Options</a></li>
-  </ul>
-</details>
-
----
+Package an EasyWolf game into a portable standalone release for Windows, Linux, and macOS. `wolf-desktop --pack` builds all three with nothing else installed (see [Package Your Game](../tutorials/package_your_game.md) for a step-by-step walkthrough). Contributors building runtimes from source can use `tools/package_desktop.py` and the `just` recipes below.
 
 ## Plug-and-Play Packaging (`wolf-desktop --pack`)
 
@@ -55,15 +40,14 @@ The templates are the files of the GitHub release (`easywolf-windows-x86_64.exe`
 
 **On the Console Shelf:** open a game's action sheet and choose **Export / Package...**, or drop a game folder, `.zip`, `.7z` or `.rar` archive onto the window and pick **Package for Platforms...** (**Play Game** starts it instead). The Export sheet shows the game's title (editable) and icon, switches for Windows, Linux, macOS, Android and Web, the output folder, and the Android signing key; packaging runs on a worker thread, the banner lists the paths it made, and **Open Output Folder** shows them. A game that is a `.zip`, `.7z` or `.rar` archive (a dropped one, or an archive card of the shelf) is packaged directly: it is unpacked to a temporary folder for the run. The processor of the Windows and Linux builds is the `--arch` given with `--pack` (default `x86_64`). A release Windows build of `wolf-desktop` is a GUI program, but `--pack` on the command line attaches to the console of the CMD or PowerShell that started it, so its output appears there; a game started from the Explorer still opens no console.
 
-> [!NOTE]
-> `tools/package_desktop.py --prebuilt [--template FILE_OR_DIR]` skips `cargo` and `llvm-rc` and hands the work to `wolf-desktop --pack` (found with `--wolf-desktop PATH`, on the `PATH`, or in `target/release/`).
+From a source checkout, `tools/package_desktop.py --prebuilt [--template FILE_OR_DIR]` skips `cargo` and `llvm-rc` and delegates directly to `wolf-desktop --pack`.
 
 ---
 
 ## From a Source Checkout
 
 > [!NOTE]
-> For contributors: these tools build `wolf-desktop` from source, so they need Rust and Python, plus the MSVC libraries for a Windows cross-build or a Mac for macOS (see [Building from Source](../tutorials/building_from_source.md)). `tools/package_desktop.py --prebuilt` skips the build and hands the work to `wolf-desktop --pack`.
+> Building runtimes from source requires Rust and Python, plus MSVC libraries for Windows cross-builds or macOS for `.app` bundles (see [Building from Source](../tutorials/building_from_source.md)). Pass `--prebuilt` to skip compilation and reuse released runtimes.
 
 `tools/package_desktop.py` and its `just` recipes automate standalone release packaging from a source checkout. The tool inspects your game, extracts title metadata from `Game.dat`, pulls the original icon from `Game.exe`, applies optional asset compression, and produces clean, distribution-ready bundles in `dist/desktop/`.
 
@@ -102,9 +86,9 @@ Select your target operating system below to view its specific packaging command
 
 <div class="platform-tabs" data-sync="platform">
   <div class="tab-buttons">
-    <button class="tab-btn active" data-tab="windows">🪟 Windows</button>
-    <button class="tab-btn" data-tab="linux">🐧 Linux / Steam Deck</button>
-    <button class="tab-btn" data-tab="macos">🍎 macOS</button>
+    <button class="tab-btn active" data-tab="windows">Windows</button>
+    <button class="tab-btn" data-tab="linux">Linux / Steam Deck</button>
+    <button class="tab-btn" data-tab="macos">macOS</button>
   </div>
   <div class="tab-content active" data-tab="windows">
     <p><strong>Windows Packaging Commands:</strong></p>
@@ -209,9 +193,8 @@ wolf-desktop path/to/MyGame.rar
 
 - **`.zip` vs. `.7z` / `.rar`:** `.zip` files read only their central directory at startup and inflate loose files on demand (though any `.wolf` containers inside the `.zip` are loaded whole into RAM at launch). `.7z` and `.rar` files decode the entire game into RAM at startup; for fastest launch and lowest memory usage, extract `.7z`/`.rar` downloads (and `.zip` archives holding large `.wolf` packages) into a game folder. See [Storage Layout & Loading Speed](packaging_assets.md#storage-layout--loading-speed).
 - **Archive Save Redirection:** When playing from an archive, save files are automatically isolated into a `MyGame.saves/` folder alongside the archive. If the archive sits in a read-only directory, saves fall back safely to:
-  - **Linux:** `$XDG_DATA_HOME/easywolf/saves/<slug>` (or `~/.local/share/easywolf/saves/<slug>`)
+  - **Linux / macOS:** `$XDG_DATA_HOME/easywolf/saves/<slug>` (default `~/.local/share/easywolf/saves/<slug>`)
   - **Windows:** `%LOCALAPPDATA%\easywolf\saves\<slug>`
-  - **macOS:** `~/Library/Application Support/easywolf/saves/<slug>`
 - **Game Folder of an Archive Game:** When the game folder itself holds `Data.wolf` (or `BasicData.wolf`) beside `Game.exe`, that folder is the game folder: its `Save/` folder, text files and bundled `*.ttf`/`*.otf`/`*.ttc` fonts are used where they are, not those of its parent folder. A folder named `Data` (any letter case) is never taken for the game folder, even when it holds only split archives (`Data/BasicData.wolf`, `Data/MapData.wolf`) and no loose `BasicData/`: the folder around it is the game folder, so the fonts beside `Game.exe` are found.
 
 ### The Console Shelf Launcher
@@ -250,8 +233,8 @@ Press <kbd>F2</kbd> (or <kbd>Start</kbd> on gamepad) to open the interactive set
 
 ### Diagnostic Shortcuts
 
-- **Diagnostics HUD (<kbd>F1</kbd>):** Cycles the performance overlay between **Off**, **Minimal (FPS / TPS)**, and **Full (CPU tick timing, GPU frame presentation deltas, memory usage)**.
-- **Soft Reset (<kbd>F12</kbd> / <kbd>Select</kbd> + <kbd>Start</kbd>):** Restarts the engine and returns to the game's title screen.
+- **Diagnostics HUD (`F1`, `F3`, `F8`, `F7`, `F9`):** Opens the live diagnostic overlay (`F1`/`F3`/`F8` Engine, `F7` Pictures, `F9` Variables; `Tab` cycles all five tabs; `hud_mode` in Settings sets Off / Minimal / Standard / Detailed). Disabled automatically when a packaged manifest sets `[ui] dev_hud = false`.
+- **Soft Reset (`F12`):** Restarts the engine and returns to the game's title screen.
 
 ---
 

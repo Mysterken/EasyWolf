@@ -1,21 +1,10 @@
 # Multi-Version Compatibility & `CompatProfile`
 
-Learn how WOLF RPG Editor versions differ across releases (`2.0x` through `3.73x`), how those era signals flow through `wolf-core`, and how to implement and verify version-gated behavior without regressing other builds.
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#how-wolf-rpg-editor-versions-affect-runtime-behavior">How WOLF RPG Editor Versions Affect Runtime Behavior</a></li>
-    <li><a href="#version-signals-in-gamedat-and-systeminfo">Version Signals in Game.dat and SystemInfo</a></li>
-    <li><a href="#using-compatprofile-for-runtime-gates">Using CompatProfile for Runtime Gates</a></li>
-    <li><a href="#step-by-step-adding-a-new-version-gate">Step-by-Step: Adding a New Version Gate</a></li>
-    <li><a href="#testing-and-verifying-across-eras">Testing and Verifying Across Eras</a></li>
-  </ul>
-</details>
+Understand how WOLF RPG Editor versions differ across `2.0x` through `3.73x`, how version signals flow through `wolf-core`, and how to add version-gated behavior without regressing other eras.
 
 Related guides:
 - [Contributor & Debugging Workflows](../contributing_workflow.md): Quality gates, architectural boundaries, and commit rules.
-- [Regression & Golden Audits](contrib_regression.md): Corpus stress tests, golden comparisons, and `just test-eras`.
+- [Regression & Golden Audits](contrib_regression.md): Headless audits, visual golden comparison, and `just test-eras`.
 - [Implementing VM Opcodes](contrib_opcodes.md): Command dispatch inside `wolf-core`.
 
 ---
@@ -36,7 +25,7 @@ Across versions, differences fall into two layers:
 
 > [!WARNING]
 > **Never change shared `Latest` defaults from a single-game observation.**
-> A behavior that looks wrong in an older title may be an intentional version difference—or vice versa, a bug fixed globally in modern `Game.exe`. Always compare both the target era and modern `3.691`/`3.736` behavior before changing runtime constants.
+> A behavior that looks wrong in an older title may be an intentional version difference (or a bug fixed in newer `Game.exe` releases). Always compare both the target era and modern `3.691`/`3.736` behavior before changing runtime constants.
 
 ---
 
@@ -99,7 +88,7 @@ Instead of checking raw `adjusted_version` integers inside event, picture, pathf
 | `moving_grace_window` | `adjusted_version >= 331` | Command `124` character field `17` ("Moving?") adds a 4-frame grace counter after movement deltas on hero, followers, and erased map events (on top of the 2-tick history and pixel-delta checks active in all versions). |
 
 > [!TIP]
-> **One Source of Truth:** Always read capability booleans from `CompatProfile`. Never compare `adjusted_version` against hardcoded integer literals inside VM opcodes, physics, or rendering modules—leaving every threshold in `crates/wolf-core/src/compat.rs` keeps era rules auditable in one file.
+> **One Source of Truth:** Always read capability booleans from `CompatProfile`. Never compare `adjusted_version` against hardcoded integer literals inside VM opcodes, physics, or rendering modules; keeping every threshold in `crates/wolf-core/src/compat.rs` makes era rules easy to audit in one file.
 
 ---
 
@@ -156,6 +145,6 @@ just doc-check
 python3 tools/build_docs.py --fast
 ```
 
-`just test-eras` runs `crates/wolf-tools/src/bin/check_eras.rs` against any locally fetched editor releases under `.targets/woditor_versions/` and frozen samples under `.targets/fixtures/`, verifying `Game.dat` loading, `CompatProfile` / `SystemInfo` classification, boot System Variables, and 120 headless frames with zero skipped opcodes or engine faults.
+`just test-eras` runs `crates/wolf-tools/src/bin/check_eras.rs` against locally fetched official editor releases and frozen samples (from `just setup-samples`), verifying `Game.dat` loading, `CompatProfile` / `SystemInfo` classification, boot System Variables, and 120 headless frames with zero skipped opcodes or engine faults.
 
 `cargo run -p wolf-tools --bin check_eras -- --survey <GAMES_DIR>` boots nothing: it reads each game folder's `Game.dat` (a `.wolf` pack in memory only) and prints the footer, text mode, raw words 15 and 18, the `adjusted_version` the footer-only rule gave and the one the header-byte rule gives, plus the `CompatProfile` flags that differ. Use it to see which of your own games a change to the resolution moves.

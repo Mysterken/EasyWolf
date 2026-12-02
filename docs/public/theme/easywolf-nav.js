@@ -1,17 +1,34 @@
 // EasyWolf Core Documentation Navigation, Theme & TOC Helper
 (function() {
   'use strict';
+  function resolveActiveNav(pathname) {
+    const path = pathname || window.location.pathname;
+    if (path.includes('/play/')) return 'play';
+    if (path.includes('/api/')) return 'api';
+    if (path.includes('/coverage/')) return 'coverage';
+    if (path.includes('/reference/llms')) return 'llms';
+    return 'manual';
+  }
+
+  function updateGlobalNavActive(pathname) {
+    const activeNav = resolveActiveNav(pathname);
+    document.querySelectorAll('.easywolf-nav-item').forEach(el => {
+      const href = el.getAttribute('href') || '';
+      let key = 'manual';
+      if (href.includes('/play/')) key = 'play';
+      else if (href.includes('/api/')) key = 'api';
+      else if (href.includes('/coverage/')) key = 'coverage';
+      else if (href.includes('/reference/llms')) key = 'llms';
+      el.classList.toggle('active', key === activeNav);
+    });
+  }
+
   // 1. Navigation bar initialization
   function initNav() {
     if (!document.querySelector('.easywolf-global-nav')) {
       document.body.classList.add('easywolf-mdbook');
 
-      const path = window.location.pathname;
-      let activeNav = 'manual';
-      if (path.includes('/play/')) activeNav = 'play';
-      else if (path.includes('/api/')) activeNav = 'api';
-      else if (path.includes('/coverage/')) activeNav = 'coverage';
-      else if (path.includes('/reference/llms')) activeNav = 'llms';
+      const activeNav = resolveActiveNav(window.location.pathname);
 
       const header = document.createElement('header');
       header.className = 'easywolf-global-nav';
@@ -48,12 +65,7 @@
       document.body.insertBefore(header, document.body.firstChild);
     } else {
       document.body.classList.add('easywolf-mdbook');
-      if (window.location.pathname.includes('/reference/llms')) {
-        document.querySelectorAll('.easywolf-nav-item').forEach(el => {
-          const href = el.getAttribute('href') || '';
-          el.classList.toggle('active', href.includes('/reference/llms'));
-        });
-      }
+      updateGlobalNavActive(window.location.pathname);
     }
   }
 
@@ -262,7 +274,7 @@
       toc = document.createElement('details');
       toc.className = 'page-toc';
       toc.open = true;
-      toc.innerHTML = '<summary>📑 Table of Contents</summary>';
+      toc.innerHTML = '<summary>Table of Contents</summary>';
       firstHeading.parentNode.insertBefore(toc, insertPoint);
     }
 
@@ -900,6 +912,7 @@
         oldSidebarScroll.scrollTop = prevScroll;
       }
       updateSidebarActive(cleanUrl);
+      updateGlobalNavActive(normUrl.pathname);
 
       // Handle scroll position
       if (hash) {
