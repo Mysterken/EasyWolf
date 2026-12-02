@@ -4,7 +4,7 @@
 
 import { Palette } from "std-widgets.slint";
 import { SlidersBadgeIcon } from "../icons.slint";
-import { Motion, Pal, Shown, SliderTrack, Spot } from "../palette.slint";
+import { GamepadRow, Motion, Pal, Shown, SliderTrack, Spot } from "../palette.slint";
 import { AudioTab } from "audio_tab.slint";
 import { ControlsTab } from "controls_tab.slint";
 import { DisplayTab } from "display_tab.slint";
@@ -184,6 +184,15 @@ export component SettingsModal inherits Window {
     callback check-updates-clicked();
     callback export-logs-clicked();
     callback view-release-clicked();
+    // The gamepad remapping list of the Controls tab, by line, and where its buttons are.
+    in property <bool> show-gamepad-remap: false;
+    in property <[GamepadRow]> gamepad-rows;
+    callback gamepad-bind-clicked(int);
+    callback gamepad-mode-clicked(int);
+    callback gamepad-clear-clicked(int);
+    callback gamepad-reset-clicked();
+    callback gamepad-placed(int, int, Spot);
+    out property <Spot> gamepad-reset-spot <=> controls-tab.gamepad-reset-spot;
 
     // A drawer on the right edge, as high as the window; or a dialog in the middle of it.
     property <bool> side-drawer: root.presentation-mode == 1;
@@ -438,6 +447,13 @@ export component SettingsModal inherits Window {
                     pad-opacity <=> root.pad-opacity;
                     pad-scale <=> root.pad-scale;
                     row-width: root.row-width;
+                    show-gamepad-remap: root.show-gamepad-remap;
+                    gamepad-rows: root.gamepad-rows;
+                    gamepad-bind-clicked(i) => { root.gamepad-bind-clicked(i); }
+                    gamepad-mode-clicked(i) => { root.gamepad-mode-clicked(i); }
+                    gamepad-clear-clicked(i) => { root.gamepad-clear-clicked(i); }
+                    gamepad-reset-clicked => { root.gamepad-reset-clicked(); }
+                    gamepad-placed(i, b, spot) => { root.gamepad-placed(i, b, spot); }
                 }
 
                 touch-tab := TouchTab {

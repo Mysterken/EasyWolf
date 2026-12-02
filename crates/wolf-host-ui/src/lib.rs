@@ -51,7 +51,9 @@ mod slint_ui;
 
 pub use quick_bar::{QuickBar, QuickBarLayout, QuickBarPolicy, QuickButton, QuickHit};
 pub use settings_overlay::{SettingsNav, SettingsOverlay, SettingsOverlayState, SettingsTab};
-pub use settings_session::{HudClip, SettingsContext, SettingsSession, StorageRequest};
+pub use settings_session::{
+    GamepadRemapSetup, HudClip, SettingsContext, SettingsSession, StorageRequest,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use slint_launcher::{DetailsForm, IconEdit};
 pub use slint_launcher::{
@@ -59,5 +61,6 @@ pub use slint_launcher::{
     LayoutMode, PackageForm, PackageState, PatchData, ShownSettings, SlintLauncher,
 };
 pub use slint_overlay::{
-    About, ModalSpot, PointerPhase, SettingsPresentation, SlintEvent, SlintOverlay, Storage,
+    About, GamepadRemapRow, ModalSpot, PointerPhase, SettingsPresentation, SlintEvent,
+    SlintOverlay, Storage,
 };

@@ -383,7 +383,8 @@ fn local_game_titles(root: &Path) -> Vec<String> {
 fn the_sources_name_no_game_title() {
     let root = workspace_root();
     let titles = local_game_titles(&root);
-    let Some(files) = tracked_files(&root, &[]) else {
+    // The vendored `third_party/` crates are not the project's sources.
+    let Some(files) = tracked_files(&root, &[".", ":(exclude)third_party"]) else {
         return;
     };
     let mut offenders = Vec::new();

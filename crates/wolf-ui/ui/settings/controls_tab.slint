@@ -1,8 +1,8 @@
 //
 // The Controls page of the settings.
 
-import { Shown, SliderTrack, Spot } from "../palette.slint";
-import { ChoiceRow, Divider, FocusFrame, InfoBanner, MonoSwitch, Page, Row, Section, SliderTile, Stepper } from "../widgets.slint";
+import { GamepadRow, Pal, Shown, SliderTrack, Spot } from "../palette.slint";
+import { ChoiceRow, Divider, FocusFrame, InfoBanner, MonoSwitch, Page, Row, Section, SliderTile, SpotButton, Stepper } from "../widgets.slint";
 
 export component ControlsTab inherits Page {
     in-out property <int> dpad-style;
@@ -23,6 +23,18 @@ export component ControlsTab inherits Page {
     in-out property <float> pad-opacity;
     in-out property <float> pad-scale;
     in property <length> row-width;
+
+    // The gamepad remapping list (the host sets it up where a controller is read as keys): one line per
+    // game action or key, the scanner's first. Touch drives it: a pad has no row for it.
+    in property <bool> show-gamepad-remap;
+    in property <[GamepadRow]> gamepad-rows;
+    callback gamepad-bind-clicked(int);
+    callback gamepad-mode-clicked(int);
+    callback gamepad-clear-clicked(int);
+    callback gamepad-reset-clicked();
+    // Says where button `b` (0 Bind, 1 Hold/Toggle, 2 Clear) of line `i` is.
+    callback gamepad-placed(int, int, Spot);
+    in-out property <Spot> gamepad-reset-spot;
 
     // Set by the rows themselves while they exist.
     in-out property <Spot> left-handed-spot;
@@ -197,6 +209,85 @@ export component ControlsTab inherits Page {
                 caption: "Choose which face button confirms selections and interacts";
                 options: ["Right Button (B)", "Bottom Button (A)"];
                 current-index <=> root.gamepad-layout;
+            }
+        }
+    }
+    if root.show-gamepad-remap && Shown.gamepad-confirm: Section {
+        title: "GAMEPAD REMAPPING";
+        for line[i] in root.gamepad-rows: VerticalLayout {
+            if i > 0: Divider { }
+            padding-top: 6px;
+            padding-bottom: 8px;
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: line.target;
+                    color: Pal.text;
+                    font-size: 14px;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: line.capturing ? "Press any controller button..." : line.bound ? line.button : "Default";
+                    color: line.capturing ? Pal.primary : Pal.muted;
+                    font-size: 13px;
+                    font-weight: line.bound || line.capturing ? 700 : 400;
+                    horizontal-alignment: right;
+                    overflow: elide;
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: end;
+                if line.bound: SpotButton {
+                    text: line.toggle ? "Toggle" : "Hold";
+                    width: 72px;
+                    height: 30px;
+                    placed(spot) => {
+                        root.gamepad-placed(i, 1, spot);
+                    }
+                    clicked => {
+                        root.gamepad-mode-clicked(i);
+                    }
+                }
+                SpotButton {
+                    text: line.capturing ? "Cancel" : "Bind";
+                    primary: line.capturing;
+                    width: 72px;
+                    height: 30px;
+                    placed(spot) => {
+                        root.gamepad-placed(i, 0, spot);
+                    }
+                    clicked => {
+                        root.gamepad-bind-clicked(i);
+                    }
+                }
+                if line.bound: SpotButton {
+                    text: "Clear";
+                    width: 64px;
+                    height: 30px;
+                    placed(spot) => {
+                        root.gamepad-placed(i, 2, spot);
+                    }
+                    clicked => {
+                        root.gamepad-clear-clicked(i);
+                    }
+                }
+            }
+        }
+        Divider { }
+        Row {
+            label: "Reset Gamepad Bindings";
+            hint: "Every controller button goes back to its usual job";
+            SpotButton {
+                text: "Reset";
+                width: 72px;
+                height: 34px;
+                spot <=> root.gamepad-reset-spot;
+                clicked => {
+                    root.gamepad-reset-clicked();
+                }
             }
         }
     }

@@ -22,6 +22,7 @@ use wolf_render::Color;
 use wolf_render::overlay::HudBounds;
 
 mod card;
+mod gamepad;
 mod policy;
 mod slider;
 
@@ -32,6 +33,7 @@ mod cues;
 mod info;
 
 use card::{DRAWER_MAX_WIDTH, DRAWER_SHARE, DrawerSlide};
+pub use gamepad::GamepadRemapRow;
 
 use crate::settings_overlay::pages::Pages;
 use crate::settings_overlay::{KEY_CHOICES, Setting, SettingsTab, key_name, locked_keys};
@@ -206,6 +208,14 @@ pub enum SlintEvent {
     ChangeGamesFolder,
     /// The Storage card's "Use Default Games Folder" button.
     UseDefaultGamesFolder,
+    /// "Bind" (or "Cancel" while it waits) of line `n` of the Controls tab's gamepad list.
+    GamepadBind(usize),
+    /// The Hold / Toggle pill of line `n` of the gamepad list.
+    GamepadMode(usize),
+    /// "Clear" of line `n` of the gamepad list.
+    GamepadClear(usize),
+    /// "Reset" of the gamepad list.
+    GamepadReset,
 }
 
 /// Where the games are kept, as the Storage card of the System tab says it. The card is there only
@@ -748,6 +758,8 @@ pub struct SlintOverlay {
     link_urls: Rc<RefCell<Vec<String>>>,
     /// Where the buttons of those links are, as the component last reported them.
     link_spots: Rc<RefCell<Vec<Spot>>>,
+    /// The Controls tab's gamepad remapping list.
+    gamepad: gamepad::GamepadList,
     /// What the component holds, as far as the host knows.
     shown: Values,
     /// The SoundFont names the component offers, in its order.
@@ -839,6 +851,7 @@ impl SlintOverlay {
         ui.on_export_logs_clicked(on(SlintEvent::ExportLogs));
         ui.on_change_games_folder_clicked(on(SlintEvent::ChangeGamesFolder));
         ui.on_use_default_games_folder_clicked(on(SlintEvent::UseDefaultGamesFolder));
+        let gamepad = gamepad::GamepadList::wire(&ui, &events);
         let link_urls = Rc::new(RefCell::new(Vec::new()));
         let link_spots = Rc::new(RefCell::new(Vec::new()));
         {
@@ -872,6 +885,7 @@ impl SlintOverlay {
             events,
             link_urls,
             link_spots,
+            gamepad,
             names,
             key_codes,
             buffer: Vec::new(),
@@ -1473,6 +1487,10 @@ pub enum ModalSpot {
     DefaultFolder,
     /// The "Open" button of the creator's link number `n` (from 0) on the System tab.
     Link(usize),
+    /// Button `b` (0 Bind, 1 Hold / Toggle, 2 Clear) of line `n` of the Controls tab's gamepad list.
+    Gamepad(usize, usize),
+    /// The gamepad list's "Reset" button.
+    GamepadReset,
     /// The backdrop beside the card: a press there closes the modal.
     Outside,
 }
@@ -1502,6 +1520,8 @@ impl SlintOverlay {
                 .get(at)
                 .cloned()
                 .unwrap_or_default(),
+            ModalSpot::Gamepad(line, button) => self.gamepad.spot(line, button),
+            ModalSpot::GamepadReset => self.ui.get_gamepad_reset_spot(),
             ModalSpot::Outside => self.ui.get_outside_spot(),
         };
         // A drawer that is still sliding in reports where its widgets will be.

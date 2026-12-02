@@ -13,7 +13,7 @@
 //!   sheets are part of it).
 //!
 //! The item structs the windows exchange with the host are `GameItem`, `PatchItem`, `OptionItem`,
-//! `HudRowData`, `HudCellData`, `Label`, `Spot` and `SliderTrack`; the globals `Pal`, `GameText`
+//! `HudRowData`, `HudCellData`, `Label`, `Spot`, `GamepadRow` and `SliderTrack`; the globals `Pal`, `GameText`
 //! and `Env` carry the palette, the game's text styling and the environment.
 //!
 //! The crate holds no behaviour. What the windows show, how input reaches them and how their

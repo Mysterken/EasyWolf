@@ -190,6 +190,7 @@ impl MobileApp {
             self.show_library();
             return;
         }
+        self.take_gamepad_bindings();
         self.serve_about();
         let open = self.session.is_open();
         if open && !was_open {

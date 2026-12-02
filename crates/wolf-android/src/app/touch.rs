@@ -783,6 +783,13 @@ impl MobileApp {
             let routed = back_as_cancel(logical, self.settings_menu_enabled());
             self.hardware_keys
                 .key(routed.as_ref().unwrap_or(logical), state);
+            // A button the player bound to the settings opens them like F2.
+            if self.hardware_keys.take_settings_request() && self.settings_menu_enabled() {
+                let was_open = self.session.is_open();
+                self.session.toggle();
+                self.settings_touched(was_open);
+                return;
+            }
         }
         if typing {
             if state.is_pressed() {
@@ -1020,6 +1027,11 @@ impl MobileApp {
             return false;
         }
         let was_open = self.session.is_open();
+        // A line of the gamepad list waits for a controller button: it takes the key.
+        if self.gamepad_capture_key(logical) {
+            self.settings_touched(was_open);
+            return true;
+        }
         // F2, or the Start button of a controller, opens the settings and closes them.
         let toggle = matches!(logical, Key::Named(NamedKey::F2)) || is_pad_start(logical);
         if !was_open && (!toggle || self.host.text_entry.is_some()) {
