@@ -105,6 +105,7 @@ When playing without a physical controller, EasyWolf displays a responsive on-sc
 | **<kbd>Shift</kbd> (Dash)** | Bottom-right | Hold to run / sprint |
 
 - **Classic D-Pad vs. Dynamic Floating Joystick:** In Settings (<kbd>F2</kbd> or side drawer), you can choose between a static fixed D-Pad or a dynamic floating joystick that anchors wherever your left thumb touches.
+- **Live Touch Layout Editor (`Settings → Controls → Customize Touch Layout`):** While a game is running, open **Settings → Controls → Customize Touch Layout** to pause the game and freely drag, resize, add, or delete any virtual control (including the D-Pad and custom buttons) directly over the live game frame. Each button supports **Hold** or **Toggle** (latched) behavior, custom labels, **Circle** or **Pill** shapes, per-button size/opacity, and targets prioritizing keys auto-detected from the game. Separate **Portrait** and **Landscape** layouts are saved per game (`<game>.controls.toml`), and you can apply built-in presets (**Auto**, **Classic RPG**, **Action / Horror**, **Touch-First**) or save your own reusable named presets. *(Hidden automatically when a commercial pack locks `pad_layout = "off"` or `mode = "mouse_direct"`.)*
 - **Quick Actions Edge Pill (`Settings → Touch → Quick Actions`):** When **Virtual Pad Layout** is **Off** (touch-only play), a small handle on the edge of the screen expands a compact strip with **SET** (Settings), **FF** (latched Fast-Forward), **CTRL** (hold to skip text in games that check <kbd>Ctrl</kbd>), **SUB** (hold <kbd>Sub</kbd> / <kbd>Shift</kbd>), and up to four extra keyboard or gamepad buttons the game was detected to read. It hides automatically while an on-screen gamepad, Settings drawer, or text input box is open.
 - **Haptic Feedback:** Touching virtual controls delivers subtle, low-latency vibration (adjustable in Settings).
 - **Auto-Hide:** When a physical gamepad or external keyboard is connected, on-screen controls hide automatically.
@@ -126,6 +127,8 @@ EasyWolf natively detects physical controller inputs via the Android NDK with ze
 | **<kbd>Start</kbd>** | In-Game Settings Modal | <kbd>F2</kbd> |
 | **<kbd>Select</kbd> + <kbd>Start</kbd>** | Soft Reset to Title | <kbd>F12</kbd> |
 | **<kbd>L1</kbd> / <kbd>R1</kbd>** | Page Navigation in Menus | <kbd>PageUp</kbd> / <kbd>PageDown</kbd> |
+
+- **Per-Game Gamepad Remapping (`Settings → Controls → Gamepad Remapping`):** While a game is open, you can rebind any controller button to game-detected keys, core WOLF actions, `P1`–`P15`, any keyboard key, **Fast-Forward**, or **Settings** using interactive **"Press any controller button…"** capture, with optional **Hold / Toggle** latching. Bindings save per game beside the touch layout in `<game>.controls.toml`.
 
 ---
 
