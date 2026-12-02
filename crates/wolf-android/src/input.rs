@@ -29,10 +29,21 @@
 //! pixel positions.
 
 use wolf_core::{Direction, InputSnapshot};
+use wolf_host::custom_controls::{ButtonLatch, ControlTarget, OrientationLayout};
 use wolf_host::pack_config::{PadButtonLayout, TouchLayoutConfig};
 use wolf_host::{DpadStyle, PadLayout, PlayerSettings};
 
+use crate::hardware_keys::hold_target;
+use crate::hud::DpadView;
+use crate::hud::custom::ItemView;
+
+mod custom_touch;
 mod touch_layout;
+
+pub use custom_touch::{
+    CustomPad, PILL_HALF_HEIGHT, PILL_HALF_LENGTH, PadItem, PadItemKind, nearest_corner,
+    offsets_for, place,
+};
 
 /// Fraction of the D-pad radius, from its center, where no direction is read.
 pub const DEAD_ZONE: f64 = 0.15;
@@ -190,6 +201,8 @@ pub enum TouchControl {
     Sub,
     /// Dash (Shift).
     Dash,
+    /// A button of the player's own touch layout, by its id in that layout.
+    Custom(u32),
     /// A finger on the game itself: the mouse, not a button.
     GameArea,
 }
@@ -248,7 +261,7 @@ impl PadMode {
             TouchControl::Confirm | TouchControl::Cancel => true,
             TouchControl::Sub => self != Self::Two,
             TouchControl::Dash => matches!(self, Self::Classic | Self::Four),
-            TouchControl::Dpad | TouchControl::GameArea => false,
+            TouchControl::Dpad | TouchControl::Custom(_) | TouchControl::GameArea => false,
         }
     }
 }
@@ -317,6 +330,20 @@ impl PadOptions {
         }
     }
 
+    /// These options as the layout editor shows the pad: always drawn, and the dynamic joystick
+    /// (which appears only under a finger) as the joystick that rests where the layout puts it.
+    #[must_use]
+    pub fn for_editing(self) -> Self {
+        Self {
+            layout: PadLayout::Classic,
+            style: match self.style {
+                DpadStyle::DynamicJoystick => DpadStyle::Joystick,
+                style => style,
+            },
+            ..self
+        }
+    }
+
     /// Whether the D-pad and the buttons are drawn and can be held.
     pub fn shows_controls(&self) -> bool {
         self.layout != PadLayout::Off
@@ -378,6 +405,9 @@ pub struct HudLayout {
     pub dpad_visible: bool,
     /// Which action buttons there are ([`PadMode`]).
     pub mode: PadMode,
+    /// The player's own layout is in force: the four standard buttons are not there, and the
+    /// D-pad circle is where the layout puts it ([`TouchTracker::set_custom_layout`]).
+    pub custom: bool,
 }
 
 impl HudLayout {
@@ -445,6 +475,7 @@ impl HudLayout {
             style: options.style,
             dpad_visible: options.shows_dpad(),
             mode: PadMode::Classic,
+            custom: false,
         }
     }
 
@@ -457,7 +488,7 @@ impl HudLayout {
     /// The circle drawn for an action button; `None` for the D-pad, the
     /// game area and a button the pad does not show ([`PadMode`]).
     pub fn button(&self, control: TouchControl) -> Option<Circle> {
-        if !self.mode.shows(control) {
+        if self.custom || !self.mode.shows(control) {
             return None;
         }
         match control {
@@ -465,7 +496,7 @@ impl HudLayout {
             TouchControl::Cancel => Some(self.cancel),
             TouchControl::Sub => Some(self.sub),
             TouchControl::Dash => Some(self.dash),
-            TouchControl::Dpad | TouchControl::GameArea => None,
+            TouchControl::Dpad | TouchControl::Custom(_) | TouchControl::GameArea => None,
         }
     }
 
@@ -611,6 +642,53 @@ pub struct TouchTracker {
     hud_tap: bool,
     /// How far a finger of a tap may drift, in pixels.
     slop: f64,
+    /// The player's own layout, when there is one.
+    custom: Option<CustomRuntime>,
+}
+
+/// The player's own touch layout in force: what it asks for, where it sits on this window, and
+/// which of its buttons are held or latched.
+#[derive(Debug, Clone)]
+struct CustomRuntime {
+    layout: OrientationLayout,
+    pad: CustomPad,
+    /// The window is taller than wide: the portrait list is the one in force.
+    portrait: bool,
+    /// The hold or latch of each button that was pressed, by control id.
+    latches: Vec<(u32, ButtonLatch)>,
+    /// A button bound to the settings was pressed since the last [`TouchTracker::take_settings_request`].
+    settings_requested: bool,
+}
+
+impl CustomRuntime {
+    fn latch_mut(&mut self, id: u32) -> &mut ButtonLatch {
+        let at = self.latches.iter().position(|(held, _)| *held == id);
+        let at = at.unwrap_or_else(|| {
+            self.latches.push((id, ButtonLatch::default()));
+            self.latches.len() - 1
+        });
+        &mut self.latches[at].1
+    }
+
+    /// Whether the button `id` presses its target now: down, or latched.
+    fn active(&self, id: u32) -> bool {
+        let Some((_, behavior)) = self.pad.item(id).and_then(PadItem::button) else {
+            return false;
+        };
+        self.latches
+            .iter()
+            .find(|(held, _)| *held == id)
+            .is_some_and(|(_, latch)| latch.is_active(behavior))
+    }
+}
+
+/// What a finger landing on the pad while an input box is open does to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryButton {
+    /// The button that confirms: submits the box.
+    Confirm,
+    /// The button that cancels it.
+    Cancel,
 }
 
 impl TouchTracker {
@@ -626,6 +704,7 @@ impl TouchTracker {
             gesture: Gesture::default(),
             hud_tap: false,
             slop: tap_slop(width, height),
+            custom: None,
         }
     }
 
@@ -638,8 +717,9 @@ impl TouchTracker {
     /// they hold.
     pub fn resize(&mut self, width: u32, height: u32) {
         self.screen = (width, height);
-        self.layout = self.laid_out(&self.options);
+        self.relayout();
         self.slop = tap_slop(width, height);
+        self.retain_live_touches();
         self.sync_dynamic_joystick();
     }
 
@@ -656,7 +736,7 @@ impl TouchTracker {
             return;
         }
         self.options = options;
-        self.layout = self.laid_out(&options);
+        self.relayout();
         if !self.layout.visible {
             self.touches
                 .retain(|touch| touch.control == TouchControl::GameArea);
@@ -664,11 +744,213 @@ impl TouchTracker {
             self.touches
                 .retain(|touch| touch.control != TouchControl::Dpad);
         }
+        self.retain_live_touches();
         self.sync_dynamic_joystick();
     }
 
-    fn laid_out(&self, options: &PadOptions) -> HudLayout {
-        HudLayout::with_options(self.screen.0, self.screen.1, options).with_mode(self.mode)
+    /// Lays the controls out for the window, the options and the buttons the game wants; the
+    /// player's own layout, when there is one, places the D-pad and the buttons in their stead.
+    fn relayout(&mut self) {
+        let mut layout = HudLayout::with_options(self.screen.0, self.screen.1, &self.options)
+            .with_mode(self.mode);
+        if let Some(custom) = &mut self.custom {
+            let portrait = self.screen.1 > self.screen.0;
+            if custom.portrait != portrait {
+                // The other list's controls are other controls: nothing stays latched.
+                custom.portrait = portrait;
+                custom.latches.clear();
+            }
+            custom.pad = CustomPad::for_screen(&custom.layout, self.screen, &self.options);
+            layout.custom = true;
+            layout.dpad_visible = self.options.shows_dpad() && custom.pad.dpad().is_some();
+            if let Some(dpad) = custom.pad.dpad() {
+                layout.dpad = dpad.circle;
+            }
+        }
+        self.layout = layout;
+    }
+
+    /// Lets go of the fingers whose control the layout no longer has, and of the latches whose
+    /// finger is gone.
+    fn retain_live_touches(&mut self) {
+        if let Some(custom) = &self.custom {
+            let has_dpad = custom.pad.dpad().is_some();
+            self.touches.retain(|touch| match touch.control {
+                TouchControl::Custom(id) => custom.pad.item(id).is_some_and(|i| !i.is_dpad()),
+                TouchControl::Dpad => has_dpad,
+                _ => true,
+            });
+        }
+        self.sync_latches();
+    }
+
+    /// Takes the player's own touch layout (`None`: the standard pad). The D-pad and the buttons
+    /// are placed as it says, for the portrait or the landscape list by the window's shape;
+    /// fingers on controls it no longer has are let go of and every latch is cleared.
+    pub fn set_custom_layout(&mut self, layout: Option<OrientationLayout>) {
+        let unchanged = match (&self.custom, &layout) {
+            (None, None) => true,
+            (Some(custom), Some(layout)) => custom.layout == *layout,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        self.custom = layout.map(|layout| CustomRuntime {
+            pad: CustomPad::default(),
+            portrait: self.screen.1 > self.screen.0,
+            latches: Vec::new(),
+            settings_requested: false,
+            layout,
+        });
+        // A finger on a button of the old layout is on nothing of the new one.
+        self.touches
+            .retain(|touch| !matches!(touch.control, TouchControl::Custom(_)));
+        self.relayout();
+        self.retain_live_touches();
+        self.sync_dynamic_joystick();
+    }
+
+    /// The player's own touch layout in force.
+    pub fn custom_layout(&self) -> Option<&OrientationLayout> {
+        self.custom.as_ref().map(|custom| &custom.layout)
+    }
+
+    /// Where the controls of the player's own layout are on this window; `None` for the
+    /// standard pad.
+    pub fn custom_pad(&self) -> Option<&CustomPad> {
+        self.custom.as_ref().map(|custom| &custom.pad)
+    }
+
+    /// Whether a finger could land on a directional control: the standard pad's, or the one the
+    /// player's own layout has.
+    fn has_dpad_control(&self) -> bool {
+        self.custom
+            .as_ref()
+            .is_none_or(|custom| custom.pad.dpad().is_some())
+    }
+
+    /// Clears what the player's buttons hold: fingers down and toggles latched.
+    pub fn clear_latches(&mut self) {
+        if let Some(custom) = &mut self.custom {
+            custom.latches.clear();
+            custom.settings_requested = false;
+        }
+    }
+
+    /// Lets go of the buttons no finger holds any more.
+    fn sync_latches(&mut self) {
+        let Some(custom) = &mut self.custom else {
+            return;
+        };
+        let touches = &self.touches;
+        for (id, latch) in &mut custom.latches {
+            if !touches
+                .iter()
+                .any(|touch| touch.control == TouchControl::Custom(*id))
+            {
+                latch.release();
+            }
+        }
+    }
+
+    /// A finger landed on the button `id`: it is down, and a toggle flips.
+    fn press_custom(&mut self, id: u32) {
+        let Some(custom) = &mut self.custom else {
+            return;
+        };
+        let Some((target, behavior)) = custom.pad.item(id).and_then(PadItem::button) else {
+            return;
+        };
+        if custom.latch_mut(id).press(behavior) && target == ControlTarget::Settings {
+            custom.settings_requested = true;
+        }
+    }
+
+    /// Whether a button bound to the settings was pressed since the last call.
+    pub fn take_settings_request(&mut self) -> bool {
+        self.custom
+            .as_mut()
+            .is_some_and(|custom| std::mem::take(&mut custom.settings_requested))
+    }
+
+    /// Whether a button of the player's layout bound to the fast-forward is down or latched.
+    pub fn fast_forward_held(&self) -> bool {
+        self.custom.as_ref().is_some_and(|custom| {
+            custom.pad.items().iter().any(|item| {
+                item.button()
+                    .is_some_and(|(target, _)| target == ControlTarget::FastForward)
+                    && custom.active(item.id)
+            })
+        })
+    }
+
+    /// The control a finger landing at `(x, y)` takes hold of: the D-pad, a button of the
+    /// standard pad or of the player's own layout, or the game.
+    fn classify(&self, x: f64, y: f64) -> TouchControl {
+        let standard = self.layout.classify(x, y);
+        if standard != TouchControl::GameArea || !self.layout.visible {
+            return standard;
+        }
+        self.custom
+            .as_ref()
+            .and_then(|custom| custom.pad.button_at(x, y))
+            .map_or(TouchControl::GameArea, |item| TouchControl::Custom(item.id))
+    }
+
+    /// What a finger landing at `(x, y)` does to an open input box: the button that confirms
+    /// submits it, the one that cancels cancels it, and anything else does nothing. With the
+    /// player's own layout, a button bound to Confirm (or pad button 1) is the one that confirms
+    /// and one bound to Cancel (or pad button 2) the one that cancels.
+    pub fn entry_button_at(&self, x: f64, y: f64) -> Option<EntryButton> {
+        match self.classify(x, y) {
+            TouchControl::Confirm => Some(EntryButton::Confirm),
+            TouchControl::Cancel => Some(EntryButton::Cancel),
+            TouchControl::Custom(id) => {
+                let (target, _) = self.custom.as_ref()?.pad.item(id)?.button()?;
+                match target {
+                    ControlTarget::Confirm | ControlTarget::Pad(1) => Some(EntryButton::Confirm),
+                    ControlTarget::Cancel | ControlTarget::Pad(2) => Some(EntryButton::Cancel),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// What the player's own layout draws, back to front, with each control's look: `None` for
+    /// the standard pad or while the pad is hidden. The directional control is left out while it
+    /// is not drawn (the dynamic joystick at rest).
+    pub(crate) fn custom_items(&self) -> Option<Vec<ItemView>> {
+        let custom = self.custom.as_ref().filter(|_| self.shows_controls())?;
+        let global = self.options.alpha_factor();
+        let items = custom
+            .pad
+            .items()
+            .iter()
+            .filter(|item| !item.is_dpad() || self.layout.dpad_visible)
+            .map(|item| {
+                let mut placed = item.clone();
+                if item.is_dpad() {
+                    // The dynamic joystick floats up where the finger landed.
+                    placed.circle = self.layout.dpad;
+                    placed.half_width = self.layout.dpad.radius;
+                }
+                ItemView {
+                    active: custom.active(item.id),
+                    alpha: item
+                        .opacity
+                        .map_or(global, |opacity| opacity.clamp(0.0, 1.0) / DEFAULT_OPACITY),
+                    dpad: if item.is_dpad() {
+                        DpadView::of(self)
+                    } else {
+                        DpadView::default()
+                    },
+                    item: placed,
+                }
+            })
+            .collect();
+        Some(items)
     }
 
     /// The buttons the game wants. A finger on a button that is gone is let go of, as when the
@@ -678,14 +960,14 @@ impl TouchTracker {
             return;
         }
         self.mode = mode;
-        self.layout = self.laid_out(&self.options);
+        self.relayout();
         let layout = self.layout;
         self.touches.retain(|touch| match touch.control {
             TouchControl::Confirm
             | TouchControl::Cancel
             | TouchControl::Sub
             | TouchControl::Dash => layout.mode.shows(touch.control),
-            TouchControl::Dpad | TouchControl::GameArea => true,
+            TouchControl::Dpad | TouchControl::Custom(_) | TouchControl::GameArea => true,
         });
     }
 
@@ -711,6 +993,7 @@ impl TouchTracker {
     pub fn set_enabled(&mut self, enabled: bool) {
         if !enabled {
             self.touches.clear();
+            self.clear_latches();
             self.gesture = Gesture::default();
             self.sync_dynamic_joystick();
         }
@@ -725,13 +1008,15 @@ impl TouchTracker {
     /// A finger lands. A repeated id replaces the earlier touch.
     pub fn press(&mut self, id: u64, x: f64, y: f64) {
         self.touches.retain(|touch| touch.id != id);
+        self.sync_latches();
         if self.enabled {
             if self.touches.is_empty() {
                 self.gesture = Gesture::default();
             }
-            let mut control = self.layout.classify(x, y);
+            let mut control = self.classify(x, y);
             if control == TouchControl::GameArea
                 && self.layout.visible
+                && self.has_dpad_control()
                 && self.layout.style == DpadStyle::DynamicJoystick
                 && self.dpad_touch().is_none()
                 && HudLayout::in_directional_half(x, self.screen.0, self.options.left_handed)
@@ -746,6 +1031,9 @@ impl TouchTracker {
                 start: (x, y),
                 control,
             });
+            if let TouchControl::Custom(button) = control {
+                self.press_custom(button);
+            }
             self.sync_dynamic_joystick();
             // The dynamic joystick's finger counts for the three-finger HUD tap too: it is a
             // finger on the screen, not on a control.
@@ -776,10 +1064,20 @@ impl TouchTracker {
             self.layout.dpad.y = y.clamp(r, (h - r).max(r));
             self.layout.dpad_visible = self.layout.visible;
         } else {
-            self.layout.dpad =
-                HudLayout::with_options(self.screen.0, self.screen.1, &self.options).dpad;
+            self.layout.dpad = self.home_dpad();
             self.layout.dpad_visible = false;
         }
+    }
+
+    /// Where the D-pad rests: the player's own layout's place for it, else the standard one.
+    fn home_dpad(&self) -> Circle {
+        self.custom
+            .as_ref()
+            .and_then(|custom| custom.pad.dpad())
+            .map_or_else(
+                || HudLayout::with_options(self.screen.0, self.screen.1, &self.options).dpad,
+                |dpad| dpad.circle,
+            )
     }
 
     /// A finger slides. Unknown ids are ignored.
@@ -797,6 +1095,7 @@ impl TouchTracker {
     pub fn release(&mut self, id: u64) {
         let before = self.touches.len();
         self.touches.retain(|touch| touch.id != id);
+        self.sync_latches();
         if before > 0 && self.touches.is_empty() {
             self.hud_tap |= self.gesture.is_tap();
             self.gesture = Gesture::default();
@@ -840,6 +1139,7 @@ impl TouchTracker {
     /// further lift events will arrive.
     pub fn release_all(&mut self) {
         self.touches.clear();
+        self.clear_latches();
         self.gesture = Gesture::default();
         self.sync_dynamic_joystick();
     }
@@ -885,6 +1185,7 @@ impl TouchTracker {
     pub fn is_held(&self, control: TouchControl) -> bool {
         match control {
             TouchControl::Dpad => self.dpad_directions().any(),
+            TouchControl::Custom(id) => self.custom.as_ref().is_some_and(|c| c.active(id)),
             _ => self.touches.iter().any(|touch| touch.control == control),
         }
     }
@@ -928,10 +1229,30 @@ impl TouchTracker {
                 snapshot.keys.set(dik, held);
             }
         }
+        self.hold_custom(&mut snapshot);
         snapshot
+    }
+
+    /// Holds what the player's own buttons press, the way a bound controller button does
+    /// ([`hold_target`]): the fast-forward and the settings are not game keys.
+    fn hold_custom(&self, snapshot: &mut InputSnapshot) {
+        let Some(custom) = &self.custom else {
+            return;
+        };
+        for item in custom.pad.items() {
+            if let Some((target, _)) = item.button().filter(|_| custom.active(item.id)) {
+                hold_target(target, snapshot);
+            }
+        }
+        // Pad buttons 1 to 3 are the confirm, cancel and sub keys, however they were pressed.
+        snapshot.pad_buttons |= u16::from(snapshot.action)
+            | u16::from(snapshot.cancel) << 1
+            | u16::from(snapshot.sub) << 2;
     }
 }
 
+#[cfg(test)]
+mod custom_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

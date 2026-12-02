@@ -193,6 +193,10 @@ export component SettingsModal inherits Window {
     callback gamepad-reset-clicked();
     callback gamepad-placed(int, int, Spot);
     out property <Spot> gamepad-reset-spot <=> controls-tab.gamepad-reset-spot;
+    // "Customize Touch Layout" of the Controls tab, offered while a game runs.
+    in property <bool> show-touch-editor: false;
+    callback touch-editor-clicked();
+    out property <Spot> touch-editor-spot <=> controls-tab.touch-editor-spot;
 
     // A drawer on the right edge, as high as the window; or a dialog in the middle of it.
     property <bool> side-drawer: root.presentation-mode == 1;
@@ -448,6 +452,8 @@ export component SettingsModal inherits Window {
                     pad-scale <=> root.pad-scale;
                     row-width: root.row-width;
                     show-gamepad-remap: root.show-gamepad-remap;
+                    show-touch-editor: root.show-touch-editor;
+                    touch-editor-clicked => { root.touch-editor-clicked(); }
                     gamepad-rows: root.gamepad-rows;
                     gamepad-bind-clicked(i) => { root.gamepad-bind-clicked(i); }
                     gamepad-mode-clicked(i) => { root.gamepad-mode-clicked(i); }

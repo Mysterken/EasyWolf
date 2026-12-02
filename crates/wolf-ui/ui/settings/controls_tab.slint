@@ -36,6 +36,12 @@ export component ControlsTab inherits Page {
     callback gamepad-placed(int, int, Spot);
     in-out property <Spot> gamepad-reset-spot;
 
+    // "Customize Touch Layout" (the host offers it in a running game whose pack does not lock the pad
+    // off): it closes the settings and opens the live touch layout editor over the paused game.
+    in property <bool> show-touch-editor;
+    callback touch-editor-clicked();
+    in-out property <Spot> touch-editor-spot;
+
     // Set by the rows themselves while they exist.
     in-out property <Spot> left-handed-spot;
     in-out property <SliderTrack> pad-opacity-track;
@@ -135,6 +141,22 @@ export component ControlsTab inherits Page {
                 MonoSwitch {
                     focused: root.focused-row == 5;
                     checked <=> root.haptics;
+                }
+            }
+        }
+    }
+    if root.show-touch-editor && Shown.pad-layout: Section {
+        title: "CUSTOM CONTROLS";
+        Row {
+            label: "Customize Touch Layout";
+            hint: "Drag, add and edit the on-screen buttons over the paused game";
+            SpotButton {
+                text: "Customize";
+                width: 96px;
+                height: 34px;
+                spot <=> root.touch-editor-spot;
+                clicked => {
+                    root.touch-editor-clicked();
                 }
             }
         }

@@ -13,6 +13,7 @@
 //!   game's extra keys), drawn without Slint.
 //! - [`settings_session`]: the modal's edits applied to a running [`wolf_host::EngineHost`].
 //! - [`slint_overlay`]: the Slint settings modal drawn into the overlay.
+//! - [`slint_editor`]: the chrome of the live touch layout editor.
 //! - [`slint_hud`]: the developer HUD.
 //! - [`slint_launcher`]: the game library and its sheets.
 
@@ -43,6 +44,7 @@ mod accent;
 pub mod quick_bar;
 pub mod settings_overlay;
 pub mod settings_session;
+pub mod slint_editor;
 pub mod slint_hud;
 pub mod slint_launcher;
 pub mod slint_overlay;
@@ -53,6 +55,10 @@ pub use quick_bar::{QuickBar, QuickBarLayout, QuickBarPolicy, QuickButton, Quick
 pub use settings_overlay::{SettingsNav, SettingsOverlay, SettingsOverlayState, SettingsTab};
 pub use settings_session::{
     GamepadRemapSetup, HudClip, SettingsContext, SettingsSession, StorageRequest,
+};
+pub use slint_editor::{
+    EditorChrome, EditorEvent, EditorInspector, EditorPopup, EditorSelection, PopupKind,
+    SlintTouchEditor,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use slint_launcher::{DetailsForm, IconEdit};

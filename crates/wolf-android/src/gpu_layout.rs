@@ -25,6 +25,7 @@
 
 use wolf_render::FrameBuffer;
 
+use crate::hud::custom::{ItemView, draw_item};
 use crate::hud::{Canvas, DpadView, draw_controls};
 use crate::input::{Circle, DpadDirections, HudLayout, TouchControl, TouchTracker};
 use wolf_host::scaler::Viewport;
@@ -256,9 +257,38 @@ pub fn hud_regions(layout: &HudLayout, screen: (u32, u32)) -> [Option<PixelRect>
     [dpad, buttons]
 }
 
+/// The screen area each control of the player's own layout can paint, held or not, in the order
+/// of `items`: one patch per control, so a finger on one button redraws that button's mask
+/// alone. A control that cannot be seen has none.
+pub(crate) fn custom_regions(
+    items: &[ItemView],
+    style: DpadStyle,
+    screen: (u32, u32),
+) -> Vec<Option<PixelRect>> {
+    let joystick = matches!(style, DpadStyle::Joystick | DpadStyle::DynamicJoystick);
+    items
+        .iter()
+        .map(|view| {
+            let reach = match (view.item.is_dpad(), joystick) {
+                (false, _) => BUTTON_REACH,
+                (true, true) => JOYSTICK_REACH,
+                (true, false) => DPAD_REACH,
+            };
+            let (x0, y0, x1, y1) = view.item.bounds(reach);
+            PixelRect::clipped(
+                x0 - REGION_SLACK,
+                y0 - REGION_SLACK,
+                x1 + REGION_SLACK,
+                y1 + REGION_SLACK,
+                screen,
+            )
+        })
+        .collect()
+}
+
 /// Everything the gamepad's look depends on besides the screen's size (which
 /// the layout follows): two equal states draw the same mask.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HudState {
     /// Where the pad is drawn.
     pub layout: HudLayout,
@@ -270,6 +300,9 @@ pub struct HudState {
     pub knob: Option<(f64, f64)>,
     /// Which of [`TouchControl::BUTTONS`] are held.
     pub held: [bool; 4],
+    /// The player's own layout as it is drawn, one entry per control; `None` for the standard
+    /// pad.
+    pub(crate) custom: Option<Vec<ItemView>>,
 }
 
 impl HudState {
@@ -281,7 +314,41 @@ impl HudState {
             dpad: tracker.dpad_directions(),
             knob: tracker.knob_offset(),
             held: TouchControl::BUTTONS.map(|control| tracker.is_held(control)),
+            custom: tracker.custom_items(),
         })
+    }
+
+    /// The screen areas the gamepad has a patch for on a `screen` sized screen: the D-pad's and
+    /// the buttons' ([`hud_regions`]), or one for each control of the player's own layout.
+    pub fn regions(&self, screen: (u32, u32)) -> Vec<Option<PixelRect>> {
+        match &self.custom {
+            Some(items) => custom_regions(items, self.layout.style, screen),
+            None => hud_regions(&self.layout, screen).to_vec(),
+        }
+    }
+
+    /// Which patches must be drawn again when the pad goes from `shown` (`None`: nothing is on
+    /// the GPU yet) to this state, one flag per patch of [`Self::regions`]. A change of layout or
+    /// of opacity redraws all, as the masks carry both; a finger moving on the D-pad redraws only
+    /// its mask, one on a button only the buttons'; of the player's own layout only the controls
+    /// that changed.
+    pub fn patches_to_redraw(&self, shown: Option<&Self>, patches: usize) -> Vec<bool> {
+        let Some(before) = shown else {
+            return vec![true; patches];
+        };
+        match (&before.custom, &self.custom) {
+            (Some(was), Some(now)) if before.layout.style == self.layout.style => {
+                (0..patches).map(|at| was.get(at) != now.get(at)).collect()
+            }
+            (None, None) => {
+                let layout_changed = before.layout != self.layout || before.alpha != self.alpha;
+                vec![
+                    layout_changed || before.dpad != self.dpad || before.knob != self.knob,
+                    layout_changed || before.held != self.held,
+                ]
+            }
+            _ => vec![true; patches],
+        }
     }
 
     fn is_held(&self, control: TouchControl) -> bool {
@@ -313,30 +380,52 @@ impl HudState {
             directions: self.dpad,
             knob: self.knob,
         };
-        let draw = |backdrop: u32| {
-            let mut pixels = vec![backdrop; region.area()];
-            if let Some(canvas) = Canvas::new(&mut pixels, region.width, region.height) {
-                let mut canvas = canvas.with_alpha(self.alpha);
-                draw_controls(&mut canvas, &layout, &view, |c| self.is_held(c));
-            }
-            // The red byte of `0x00RRGGBB`.
-            pixels
-                .into_iter()
-                .map(|p| p.to_le_bytes()[2])
-                .collect::<Vec<u8>>()
-        };
-        let over_black = draw(0);
-        let over_white = draw(0x00FF_FFFF);
-        over_black
-            .into_iter()
-            .zip(over_white)
-            .flat_map(|(gray, white)| {
-                // `white = 255 * (1 - a) + gray`, so `a = 255 - (white - gray)`.
-                let coverage = 255u8.saturating_sub(white.saturating_sub(gray));
-                [gray, coverage]
-            })
-            .collect()
+        mask_of(region, |canvas| {
+            canvas.set_alpha(self.alpha);
+            draw_controls(canvas, &layout, &view, |c| self.is_held(c));
+        })
     }
+
+    /// The control `index` of the player's own layout over `region`, as [`Self::mask`] holds
+    /// the standard pad; empty (nothing covered) for a control the layout does not have.
+    pub fn custom_mask(&self, index: usize, region: PixelRect) -> Vec<u8> {
+        let Some(view) = self.custom.as_deref().and_then(|items| items.get(index)) else {
+            return vec![0; region.area() * 2];
+        };
+        let mut moved = view.clone();
+        moved.item.circle.x -= f64::from(region.x);
+        moved.item.circle.y -= f64::from(region.y);
+        mask_of(region, |canvas| {
+            draw_item(canvas, &moved, self.layout.style)
+        })
+    }
+}
+
+/// The gray and the coverage of what `draw` paints on a `region` sized canvas, two bytes per
+/// pixel: drawn over black and over white, which tells the two apart.
+fn mask_of(region: PixelRect, draw: impl Fn(&mut Canvas<'_>)) -> Vec<u8> {
+    let draw_over = |backdrop: u32| {
+        let mut pixels = vec![backdrop; region.area()];
+        if let Some(mut canvas) = Canvas::new(&mut pixels, region.width, region.height) {
+            draw(&mut canvas);
+        }
+        // The red byte of `0x00RRGGBB`.
+        pixels
+            .into_iter()
+            .map(|p| p.to_le_bytes()[2])
+            .collect::<Vec<u8>>()
+    };
+    let over_black = draw_over(0);
+    let over_white = draw_over(0x00FF_FFFF);
+    over_black
+        .into_iter()
+        .zip(over_white)
+        .flat_map(|(gray, white)| {
+            // `white = 255 * (1 - a) + gray`, so `a = 255 - (white - gray)`.
+            let coverage = 255u8.saturating_sub(white.saturating_sub(gray));
+            [gray, coverage]
+        })
+        .collect()
 }
 
 /// The surface format to draw into: `Rgba8Unorm` or `Bgra8Unorm`, which put the
@@ -355,6 +444,7 @@ mod tests {
     use super::*;
     use crate::hud::draw_hud;
     use pretty_assertions::assert_eq;
+    use wolf_host::custom_controls::OrientationLayout;
     use wolf_host::scaler::{blit_framebuffer, blit_framebuffer_mode, to_surface_pixel};
     use wolf_render::Color;
 
@@ -724,13 +814,20 @@ mod tests {
         draw_hud(&mut cpu, screen.0, screen.1, tracker);
 
         let state = HudState::of(tracker).expect("the gamepad is shown");
-        let regions: Vec<PixelRect> = hud_regions(&state.layout, screen)
+        let patches: Vec<(usize, PixelRect)> = state
+            .regions(screen)
             .into_iter()
-            .flatten()
+            .enumerate()
+            .filter_map(|(at, region)| Some((at, region?)))
             .collect();
+        let regions: Vec<PixelRect> = patches.iter().map(|&(_, region)| region).collect();
         let mut gpu = vec![BACKDROP; cpu.len()];
-        for &region in &regions {
-            let mask = state.mask(region);
+        for &(at, region) in &patches {
+            let mask = if state.custom.is_some() {
+                state.custom_mask(at, region)
+            } else {
+                state.mask(region)
+            };
             assert_eq!(mask.len(), region.area() * 2);
             for ry in 0..region.height {
                 for rx in 0..region.width {
@@ -959,6 +1056,85 @@ mod tests {
             HudState::of(&compact).expect("the small pad is drawn"),
         );
         assert!(compact.layout.dpad.radius < standard.layout.dpad.radius);
+    }
+
+    /// A layout of every kind of control, spread so that no two touch: the D-pad, a round
+    /// button, a pill, a toggling button, each at a size and opacity of its own.
+    fn custom_layout() -> OrientationLayout {
+        use wolf_host::custom_controls::{
+            AnchorCorner, ButtonBehavior, ButtonShape, ControlTarget, TouchControlKind,
+            TouchControlSpec,
+        };
+        let button = |id, nx, ny, shape, behavior| {
+            let kind = TouchControlKind::Button {
+                target: ControlTarget::Dik(0x10),
+                behavior,
+                label: "Qk".to_owned(),
+                shape,
+            };
+            TouchControlSpec::new(id, kind, AnchorCorner::TopLeft, nx, ny)
+        };
+        let mut faint = button(4, 0.62, 0.55, ButtonShape::Circle, ButtonBehavior::Toggle);
+        faint.opacity = Some(0.2);
+        faint.scale = 1.6;
+        let list = vec![
+            TouchControlSpec::new(1, TouchControlKind::Dpad, AnchorCorner::TopLeft, 0.2, 0.7),
+            button(2, 0.45, 0.2, ButtonShape::Circle, ButtonBehavior::Momentary),
+            button(3, 0.75, 0.3, ButtonShape::Pill, ButtonBehavior::Momentary),
+            faint,
+        ];
+        OrientationLayout {
+            portrait: list.clone(),
+            landscape: list,
+        }
+    }
+
+    #[test]
+    fn the_masks_of_the_players_own_layout_match_the_softbuffer_drawing() {
+        for style in [DpadStyle::Cross4Way, DpadStyle::Joystick] {
+            for screen in [(2400, 1080), (1080, 2400)] {
+                for held in [&[1u32][..], &[], &[2, 3], &[2, 3, 4]] {
+                    let mut tracker = TouchTracker::new(screen.0, screen.1);
+                    tracker.set_options(crate::input::PadOptions {
+                        style,
+                        ..crate::input::PadOptions::default()
+                    });
+                    tracker.set_custom_layout(Some(custom_layout()));
+                    for (finger, id) in (1u64..).zip(held) {
+                        let item = tracker.custom_pad().unwrap().item(*id).unwrap().clone();
+                        let reach = if item.is_dpad() {
+                            0.6 * item.circle.radius
+                        } else {
+                            0.0
+                        };
+                        tracker.press(finger, item.circle.x + reach, item.circle.y);
+                    }
+                    assert_masks_match(screen, &tracker, &format!("custom {style:?} {held:?}"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_custom_button_redraws_only_its_own_patch() {
+        let screen = (2400, 1080);
+        let mut tracker = TouchTracker::new(screen.0, screen.1);
+        tracker.set_custom_layout(Some(custom_layout()));
+        let idle = HudState::of(&tracker).unwrap();
+        let item = tracker.custom_pad().unwrap().item(3).unwrap().clone();
+        tracker.press(1, item.circle.x, item.circle.y);
+        let held = HudState::of(&tracker).unwrap();
+        let patches = idle.regions(screen).len();
+        assert_eq!(patches, 4);
+        assert_eq!(
+            held.patches_to_redraw(Some(&idle), patches),
+            vec![false, false, true, false]
+        );
+        assert_eq!(held.patches_to_redraw(None, patches), vec![true; 4]);
+        // Going back to the standard pad redraws everything.
+        tracker.set_custom_layout(None);
+        let standard = HudState::of(&tracker).unwrap();
+        assert_eq!(standard.patches_to_redraw(Some(&held), 2), vec![true, true]);
     }
 
     #[test]

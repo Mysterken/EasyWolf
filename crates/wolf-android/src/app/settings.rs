@@ -32,9 +32,18 @@ impl MobileApp {
     pub(super) fn apply_settings(&mut self) {
         let options = PadOptions::from_settings(self.session.settings())
             .with_touch_layout(*self.session.policy().controls().touch_layout());
-        if *self.tracker.options() != options {
-            self.tracker.set_options(options);
+        // The editor shows the pad whatever the player's layout and style, and places it by the
+        // player's size and side.
+        self.sync_editor_options(options);
+        let shown = if self.editor.is_some() {
+            options.for_editing()
+        } else {
+            options
+        };
+        if *self.tracker.options() != shown {
+            self.tracker.set_options(shown);
         }
+        self.sync_touch_editor_entry();
         let swapped = self.session.settings().pad_confirm_cancel_swap;
         self.hardware_keys.set_confirm_cancel_swap(swapped);
         if let Mode::Launcher(scene) = &mut self.mode {
@@ -82,7 +91,9 @@ impl MobileApp {
     /// Shows the Quick Actions pill in a game, and hides it over the library and while the game
     /// asks for text (the input box has the touches then). Hiding it lets go of its keys.
     pub(super) fn sync_quick_bar(&mut self) {
-        let shown = matches!(self.mode, Mode::Game) && self.host.text_entry.is_none();
+        let shown = matches!(self.mode, Mode::Game)
+            && self.host.text_entry.is_none()
+            && self.editor.is_none();
         self.session.set_quick_bar_visible(shown);
     }
 
@@ -198,6 +209,10 @@ impl MobileApp {
         }
         self.apply_settings();
         self.save_settings(open && !self.modal_fingers.is_empty());
+        // "Customize Touch Layout" closed the modal: the editor opens over the paused game.
+        if self.session.take_touch_editor_request() {
+            self.open_touch_editor();
+        }
         // The library's modal is closed: a game's settings were opened over it, and the system's
         // are what it shows again.
         if !open

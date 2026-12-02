@@ -283,6 +283,8 @@ pub struct SettingsSession {
     /// The Controls tab's gamepad remapping list, when the front end set it up. Shown on a game's
     /// settings only.
     gamepad: Option<gamepad::GamepadRemap>,
+    /// The Controls tab's "Customize Touch Layout" button: offered, and pressed.
+    touch_editor: touch_editor::TouchEditorEntry,
     /// The Storage card asked for something that [`Self::take_storage_request`] has not handed
     /// over yet.
     storage_request: Option<StorageRequest>,
@@ -380,6 +382,7 @@ impl SettingsSession {
             export_status: String::new(),
             storage: None,
             gamepad: None,
+            touch_editor: touch_editor::TouchEditorEntry::default(),
             storage_request: None,
             hud: None,
             hud_drawn: None,
@@ -586,6 +589,7 @@ impl SettingsSession {
         self.push_about();
         self.push_storage();
         self.push_gamepad();
+        self.push_touch_editor();
     }
 
     /// True once per press of the modal's "Reset to Defaults" button: the front end then drops
@@ -1008,6 +1012,11 @@ impl SettingsSession {
                     {
                         let rows = gamepad::shown_rows(self.gamepad.as_ref(), &self.context);
                         slint.set_gamepad_remap(rows.as_deref());
+                    }
+                }
+                SlintEvent::TouchEditor => {
+                    if self.touch_editor.press() {
+                        self.overlay.close();
                     }
                 }
                 SlintEvent::CheckForUpdates => {
@@ -1566,6 +1575,7 @@ impl SettingsSession {
 
 mod gamepad;
 mod quick;
+mod touch_editor;
 
 pub use gamepad::GamepadRemapSetup;
 

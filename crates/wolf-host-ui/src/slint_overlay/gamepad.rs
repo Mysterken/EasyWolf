@@ -114,3 +114,13 @@ impl SlintOverlay {
         self.fresh = true;
     }
 }
+
+impl SlintOverlay {
+    /// Offers (or takes away) the Controls tab's "Customize Touch Layout" button.
+    pub fn set_touch_editor_available(&mut self, available: bool) {
+        if self.ui.get_show_touch_editor() != available {
+            self.ui.set_show_touch_editor(available);
+            self.fresh = true;
+        }
+    }
+}

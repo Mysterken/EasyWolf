@@ -425,6 +425,9 @@ impl MobileApp {
         self.game_fingers.clear();
         self.map_stick = None;
         self.long_press_ticks = 0;
+        if let Some(editor) = &mut self.editor {
+            editor.release();
+        }
         // The pill lets go of its keys; its fingers stay its own until they lift.
         self.session.quick_bar_release_all();
         if let Mode::Launcher(scene) = &mut self.mode {
@@ -460,6 +463,18 @@ impl MobileApp {
         }
         if matches!(self.mode, Mode::Launcher(_)) {
             self.launcher_touch(id, phase, x, y);
+            return;
+        }
+        // A finger that opened the settings from a button of the player's layout is theirs until
+        // it lifts.
+        if self.spent_fingers.contains(&id) {
+            if phase != TouchPhase::Started && phase != TouchPhase::Moved {
+                self.spent_fingers.remove(&id);
+            }
+            return;
+        }
+        if self.editor.is_some() {
+            self.editor_touch(id, phase, x, y);
             return;
         }
         if self.host.text_entry.is_some() {
@@ -515,10 +530,10 @@ impl MobileApp {
     /// cannot be cancelled ignores the cancel.
     fn entry_touch(&self, x: f64, y: f64) -> Option<EntryKey> {
         if self.tracker.shows_controls() {
-            return match self.tracker.layout().classify(x, y) {
-                TouchControl::Confirm => Some(EntryKey::Submit),
-                TouchControl::Cancel => Some(EntryKey::Cancel),
-                _ => None,
+            return match self.tracker.entry_button_at(x, y) {
+                Some(EntryButton::Confirm) => Some(EntryKey::Submit),
+                Some(EntryButton::Cancel) => Some(EntryKey::Cancel),
+                None => None,
             };
         }
         let (width, height) = self.screen;
@@ -560,6 +575,9 @@ impl MobileApp {
     fn game_finger_down(&mut self, id: u64, x: f64, y: f64) {
         self.feed_pointer_scale();
         self.tracker.press(id, x, y);
+        if self.custom_settings_press(id) {
+            return;
+        }
         if self
             .tracker
             .control_of(id)
@@ -578,6 +596,20 @@ impl MobileApp {
             });
             self.update_map_stick();
         }
+    }
+
+    /// A button of the player's layout bound to the settings was just pressed: the settings open
+    /// (a pack with no settings modal ignores it), and the finger is let go of for the game. True
+    /// when the press was that button's.
+    fn custom_settings_press(&mut self, id: u64) -> bool {
+        if !self.tracker.take_settings_request() || !self.settings_menu_enabled() {
+            return false;
+        }
+        let was_open = self.session.is_open();
+        self.session.toggle();
+        self.settings_touched(was_open);
+        self.spent_fingers.insert(id);
+        true
     }
 
     /// Whether a drag on the game may be the invisible joystick: the gamepad is hidden, one
@@ -669,7 +701,7 @@ impl MobileApp {
             return;
         }
         self.stick_steps.release();
-        if self.host.text_entry.is_none() && !self.host.hud.is_open() {
+        if self.host.text_entry.is_none() && !self.host.hud.is_open() && self.editor.is_none() {
             self.hardware_keys.set_stick(x, y);
         }
     }
@@ -761,6 +793,10 @@ impl MobileApp {
         let back = matches!(logical, Key::Named(NamedKey::BrowserBack));
         if matches!(self.mode, Mode::Launcher(_)) {
             self.on_launcher_key(logical, text, state, repeat);
+            return;
+        }
+        if self.editor.is_some() {
+            self.editor_key(logical, text, state.is_pressed() && !(repeat && back));
             return;
         }
         if self.settings_key(logical, state, repeat) {
@@ -1060,6 +1096,10 @@ impl MobileApp {
                 let typed = text.replace(['\n', '\r'], "");
                 scene.type_text(&typed);
             }
+            return;
+        }
+        if self.editor.is_some() {
+            self.editor_text(&text);
             return;
         }
         if !text.contains(['\n', '\r']) {

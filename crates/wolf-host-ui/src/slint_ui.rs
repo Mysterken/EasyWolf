@@ -4,6 +4,7 @@
 pub(crate) use wolf_ui::{
     DeveloperHud, Env, GameItem, GamepadRow, HudCellData, HudRowData, Label, LauncherWindow,
     Motion, OptionItem, Pal, PatchItem, SettingsModal, Shown, SliderTrack, Spot, TabEntry,
+    TouchEditor,
 };
 
 #[cfg(test)]

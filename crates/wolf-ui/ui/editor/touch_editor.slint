@@ -1,0 +1,428 @@
+//
+// The chrome of the live touch layout editor: a toolbar along the top, an inspector bar for the
+// selected control (at the bottom, or under the toolbar while the control sits low), a picker sheet,
+// a faint snap grid and the selection's outline. Everything else is transparent: the paused game and
+// the controls being placed show through, and the host takes any finger that lands outside the
+// chrome for itself (it drags the controls). `SlintTouchEditor` (src/slint_editor.rs) fills the
+// properties and carries the presses back.
+
+import { Pal } from "../palette.slint";
+import { ModalButton } from "../widgets.slint";
+
+// The height of the toolbar and of each row of the inspector, in logical pixels.
+global Bars {
+    out property <length> toolbar: 44px;
+    out property <length> row: 40px;
+    out property <length> pad: 6px;
+}
+
+// A `-` / value / `+` control for one number of the selected control.
+component Stepper2 inherits Rectangle {
+    in property <string> title;
+    in property <string> value;
+    callback step(int);
+    height: Bars.row - 4px;
+    border-radius: 8px;
+    background: Pal.surface-well;
+    border-width: 1px;
+    border-color: Pal.outline;
+    HorizontalLayout {
+        spacing: 2px;
+        padding: 2px;
+        ModalButton {
+            width: 34px;
+            text: "-";
+            clicked => {
+                root.step(-1);
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: root.title;
+                color: Pal.muted;
+                font-size: 9px;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: root.value;
+                color: Pal.text;
+                font-size: 13px;
+                font-weight: 700;
+                horizontal-alignment: center;
+            }
+        }
+        ModalButton {
+            width: 34px;
+            text: "+";
+            clicked => {
+                root.step(1);
+            }
+        }
+    }
+}
+
+// A cell of the picker.
+component Chip inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    border-radius: 8px;
+    background: touch.pressed ? Pal.outline-hover : Pal.surface-hi;
+    border-width: 1px;
+    border-color: Pal.outline;
+    Text {
+        text: root.text;
+        color: Pal.text;
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        width: parent.width - 8px;
+        x: 4px;
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component TouchEditor inherits Window {
+    // The Material style asks for Roboto, which no build machine is sure to have: the compiler
+    // embeds its fallback sans-serif either way, and an empty family says so without a warning.
+    default-font-family: "";
+    background: transparent;
+    no-frame: true;
+
+    // The toolbar.
+    in property <bool> snap;
+    in property <string> status;
+    // The snap grid: how many lines run each way and how far apart they are (0 lines: none).
+    in property <int> grid-cols;
+    in property <int> grid-rows;
+    in property <length> grid-step: 16px;
+
+    // The selected control's outline, in logical pixels of the window.
+    in property <bool> has-selection;
+    in property <length> sel-x;
+    in property <length> sel-y;
+    in property <length> sel-w;
+    in property <length> sel-h;
+    in property <length> sel-radius;
+
+    // The inspector: for a button (`dpad` false) or the D-pad.
+    in property <bool> has-inspector;
+    in property <bool> inspector-top;
+    in property <bool> dpad;
+    in property <string> bind-text;
+    in property <bool> toggle;
+    in property <string> label-text;
+    in property <bool> label-editing;
+    in property <bool> pill;
+    in property <string> size-text;
+    in property <string> opacity-text;
+
+    // The picker: 0 none, then the host's own meaning of each.
+    in property <int> popup;
+    in property <string> popup-title;
+    in property <[string]> popup-items;
+    in property <length> sheet-width: 320px;
+    in property <length> sheet-height: 240px;
+    in property <length> chip-width: 72px;
+    in property <int> popup-cols: 4;
+    in property <int> popup-per-page: 12;
+    in-out property <int> popup-page: 0;
+    in property <int> popup-pages: 1;
+
+    // Where the chrome is, so the host knows which fingers are its own.
+    out property <length> toolbar-height: Bars.toolbar + (root.status != "" ? 16px : 0px);
+    out property <length> inspector-height: root.has-inspector ? (root.dpad ? Bars.row + 2 * Bars.pad : 2 * Bars.row + 3 * Bars.pad) : 0px;
+    out property <length> inspector-y: root.inspector-top ? root.toolbar-height : root.height - root.inspector-height;
+
+    callback add-clicked();
+    callback presets-clicked();
+    callback snap-clicked();
+    callback reset-clicked();
+    callback cancel-clicked();
+    callback save-clicked();
+    callback bind-clicked();
+    callback mode-clicked();
+    callback label-clicked();
+    callback shape-clicked();
+    callback size-step(int);
+    callback opacity-step(int);
+    callback delete-clicked();
+    callback popup-picked(int);
+    callback popup-dismissed();
+
+    // The snap grid.
+    if root.grid-step > 0px: Rectangle {
+        for column in root.grid-cols: Rectangle {
+            x: column * root.grid-step;
+            width: 1px;
+            height: root.height;
+            background: #ffffff14;
+        }
+        for row in root.grid-rows: Rectangle {
+            y: row * root.grid-step;
+            height: 1px;
+            width: root.width;
+            background: #ffffff14;
+        }
+    }
+
+    // The selected control.
+    if root.has-selection: Rectangle {
+        x: root.sel-x;
+        y: root.sel-y;
+        width: root.sel-w;
+        height: root.sel-h;
+        border-radius: root.sel-radius;
+        border-width: 2px;
+        border-color: #ffffff;
+        background: #ffffff14;
+        Rectangle {
+            x: -2px;
+            y: -2px;
+            width: parent.width + 4px;
+            height: parent.height + 4px;
+            border-radius: root.sel-radius + 2px;
+            border-width: 1px;
+            border-color: #000000a0;
+        }
+    }
+
+    // The toolbar.
+    Rectangle {
+        y: 0px;
+        width: root.width;
+        height: root.toolbar-height;
+        background: Pal.surface;
+        opacity: 0.94;
+        Rectangle {
+            y: parent.height - 1px;
+            height: 1px;
+            background: Pal.outline;
+        }
+        VerticalLayout {
+            HorizontalLayout {
+                height: Bars.toolbar;
+                padding: Bars.pad;
+                spacing: Bars.pad;
+                ModalButton {
+                    text: "+ Add";
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.add-clicked();
+                    }
+                }
+                ModalButton {
+                    text: "Presets";
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.presets-clicked();
+                    }
+                }
+                ModalButton {
+                    text: root.snap ? "Snap: On" : "Snap: Off";
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.snap-clicked();
+                    }
+                }
+                ModalButton {
+                    text: "Reset";
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.reset-clicked();
+                    }
+                }
+                ModalButton {
+                    text: "Cancel";
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.cancel-clicked();
+                    }
+                }
+                ModalButton {
+                    text: "Save";
+                    primary: true;
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.save-clicked();
+                    }
+                }
+            }
+            if root.status != "": Text {
+                text: root.status;
+                color: Pal.muted;
+                font-size: 11px;
+                horizontal-alignment: center;
+                height: 16px;
+                overflow: elide;
+            }
+        }
+    }
+
+    // The inspector of the selected control.
+    if root.has-inspector: Rectangle {
+        y: root.inspector-y;
+        width: root.width;
+        height: root.inspector-height;
+        background: Pal.surface;
+        opacity: 0.94;
+        VerticalLayout {
+            padding: Bars.pad;
+            spacing: Bars.pad;
+            if !root.dpad: HorizontalLayout {
+                height: Bars.row;
+                spacing: Bars.pad;
+                ModalButton {
+                    text: "Bind: " + root.bind-text;
+                    horizontal-stretch: 2;
+                    clicked => {
+                        root.bind-clicked();
+                    }
+                }
+                ModalButton {
+                    text: root.toggle ? "Toggle" : "Hold";
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.mode-clicked();
+                    }
+                }
+                ModalButton {
+                    text: (root.label-editing ? "Label: " + root.label-text + "|" : "Label: " + root.label-text);
+                    primary: root.label-editing;
+                    horizontal-stretch: 2;
+                    clicked => {
+                        root.label-clicked();
+                    }
+                }
+                ModalButton {
+                    text: root.pill ? "Pill" : "Circle";
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.shape-clicked();
+                    }
+                }
+            }
+            HorizontalLayout {
+                height: Bars.row;
+                spacing: Bars.pad;
+                Stepper2 {
+                    title: "SIZE";
+                    value: root.size-text;
+                    horizontal-stretch: 2;
+                    step(delta) => {
+                        root.size-step(delta);
+                    }
+                }
+                Stepper2 {
+                    title: "OPACITY";
+                    value: root.opacity-text;
+                    horizontal-stretch: 2;
+                    step(delta) => {
+                        root.opacity-step(delta);
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    ModalButton {
+                        width: parent.width;
+                        height: Bars.row - 4px;
+                        text: "Delete";
+                        clicked => {
+                            root.delete-clicked();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The picker sheet over a dimmed window: a press outside the sheet dismisses it.
+    if root.popup != 0: Rectangle {
+        width: root.width;
+        height: root.height;
+        background: Pal.scrim;
+        TouchArea {
+            clicked => {
+                root.popup-dismissed();
+            }
+        }
+        Rectangle {
+            x: (parent.width - root.sheet-width) / 2;
+            y: (parent.height - root.sheet-height) / 2;
+            width: root.sheet-width;
+            height: root.sheet-height;
+            border-radius: 12px;
+            background: Pal.surface;
+            border-width: 1px;
+            border-color: Pal.outline;
+            // Keeps a press on the sheet from reaching the backdrop.
+            TouchArea { }
+            Text {
+                x: 12px;
+                y: 8px;
+                text: root.popup-title + (root.popup-pages > 1 ? "  (" + (root.popup-page + 1) + "/" + root.popup-pages + ")" : "");
+                color: Pal.text;
+                font-size: 14px;
+                font-weight: 700;
+            }
+            for item[index] in root.popup-items: Chip {
+                property <int> slot: index - root.popup-page * root.popup-per-page;
+                visible: slot >= 0 && slot < root.popup-per-page;
+                x: 12px + Math.mod(slot, root.popup-cols) * (root.chip-width + 6px);
+                y: 34px + Math.floor(slot / root.popup-cols) * 40px;
+                width: root.chip-width;
+                height: 34px;
+                text: item;
+                clicked => {
+                    root.popup-picked(index);
+                }
+            }
+            if root.popup-pages > 1: HorizontalLayout {
+                x: 12px;
+                y: parent.height - 42px;
+                width: parent.width - 24px;
+                height: 34px;
+                spacing: 8px;
+                ModalButton {
+                    text: "Prev";
+                    clicked => {
+                        if root.popup-page > 0 {
+                            root.popup-page -= 1;
+                        }
+                    }
+                }
+                ModalButton {
+                    text: "Next";
+                    clicked => {
+                        if root.popup-page < root.popup-pages - 1 {
+                            root.popup-page += 1;
+                        }
+                    }
+                }
+                ModalButton {
+                    text: "Close";
+                    clicked => {
+                        root.popup-dismissed();
+                    }
+                }
+            }
+            if root.popup-pages <= 1: ModalButton {
+                x: parent.width - 84px;
+                y: parent.height - 42px;
+                width: 72px;
+                height: 34px;
+                text: "Close";
+                clicked => {
+                    root.popup-dismissed();
+                }
+            }
+        }
+    }
+}
