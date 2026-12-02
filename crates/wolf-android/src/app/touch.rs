@@ -122,6 +122,24 @@ pub(super) enum LauncherKey {
     Sort(bool),
 }
 
+/// The side a D-pad key (`KEYCODE_DPAD_*`) or an arrow key points to.
+fn dpad_direction(key: &Key) -> Option<StickDirection> {
+    match key {
+        Key::Named(NamedKey::ArrowUp) | Key::Unidentified(NativeKey::Android(pad::DPAD_UP)) => {
+            Some(StickDirection::Up)
+        }
+        Key::Named(NamedKey::ArrowDown) | Key::Unidentified(NativeKey::Android(pad::DPAD_DOWN)) => {
+            Some(StickDirection::Down)
+        }
+        Key::Named(NamedKey::ArrowLeft) | Key::Unidentified(NativeKey::Android(pad::DPAD_LEFT)) => {
+            Some(StickDirection::Left)
+        }
+        Key::Named(NamedKey::ArrowRight)
+        | Key::Unidentified(NativeKey::Android(pad::DPAD_RIGHT)) => Some(StickDirection::Right),
+        _ => None,
+    }
+}
+
 /// What `key` does on the library screen. The arrows of a keyboard are named keys, but the D-pad of
 /// a controller arrives as `KEYCODE_DPAD_*` ([`pad::DPAD_UP`] to [`pad::DPAD_CENTER`]). With
 /// `swapped` (the right button confirms) B confirms and A cancels.
@@ -402,6 +420,7 @@ impl MobileApp {
         self.pointer.release_all();
         self.hardware_keys.release_all();
         self.stick_steps.release();
+        self.dpad_steps.release();
         self.touch_positions.clear();
         self.game_fingers.clear();
         self.map_stick = None;
@@ -668,10 +687,14 @@ impl MobileApp {
     /// Takes the steps a held stick is due, as the clock goes on.
     pub(super) fn repeat_stick(&mut self) {
         if !self.stick_navigates() {
+            self.dpad_steps.release();
             return;
         }
         let now = self.now_ms();
         if let Some(direction) = self.stick_steps.repeat(now) {
+            self.step_with_stick(direction);
+        }
+        if let Some(direction) = self.dpad_steps.repeat(now) {
             self.step_with_stick(direction);
         }
     }
@@ -732,6 +755,9 @@ impl MobileApp {
     /// packaged game whose manifest has no settings modal takes Back as its
     /// cancel key instead (`back_as_cancel`).
     pub fn on_key(&mut self, logical: &Key, text: Option<&str>, state: ElementState, repeat: bool) {
+        if self.dpad_repeat_key(logical, state, repeat) {
+            return;
+        }
         let back = matches!(logical, Key::Named(NamedKey::BrowserBack));
         if matches!(self.mode, Mode::Launcher(_)) {
             self.on_launcher_key(logical, text, state, repeat);
@@ -765,6 +791,41 @@ impl MobileApp {
         } else if back && state.is_pressed() && !repeat {
             self.game_back();
         }
+    }
+
+    /// Hold-repeat of the D-pad and the arrows on the library and in the settings drawer, where
+    /// Android sends no repeats for them. A first press arms [`Self::dpad_steps`] and goes on to
+    /// move the focus once; a release of the held direction stops it; an OS repeat of the
+    /// held direction is dropped, as [`Self::repeat_stick`] steps instead. True when the key was
+    /// such a repeat.
+    fn dpad_repeat_key(&mut self, logical: &Key, state: ElementState, repeat: bool) -> bool {
+        let Some(direction) = dpad_direction(logical) else {
+            return false;
+        };
+        if !self.stick_navigates() {
+            self.dpad_steps.release();
+            return false;
+        }
+        let held = self.dpad_steps.direction() == Some(direction);
+        if !state.is_pressed() {
+            if held {
+                self.dpad_steps.release();
+            }
+            return false;
+        }
+        if held && repeat {
+            return true;
+        }
+        if !repeat && !self.stick_is_typing() {
+            let now = self.now_ms();
+            self.dpad_steps.press(direction, now);
+        }
+        false
+    }
+
+    /// Whether the library's search field has the keyboard (the arrows then belong to it).
+    fn stick_is_typing(&self) -> bool {
+        matches!(&self.mode, Mode::Launcher(scene) if scene.wants_text_input())
     }
 
     /// A key pressed while the input box is open: Back cancels it (or submits one that cannot

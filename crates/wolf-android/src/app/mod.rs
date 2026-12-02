@@ -281,6 +281,9 @@ pub struct MobileApp {
     touch_positions: HashMap<u64, (f64, f64)>,
     /// The left stick as steps of the library's focus and of the settings drawer's rows.
     stick_steps: StickSteps,
+    /// The D-pad or arrow key held on the library or the settings drawer, whose repeats the OS
+    /// does not send.
+    dpad_steps: StickSteps,
     /// What the running game reads, found while it plays; `None` when it is not scanned
     /// ([`ControlsScan`]).
     controls_scan: Option<ControlsScan>,
@@ -396,6 +399,7 @@ impl MobileApp {
             ui_font: None,
             touch_positions: HashMap::new(),
             stick_steps: StickSteps::default(),
+            dpad_steps: StickSteps::default(),
             controls_scan: None,
             controls_found: HashMap::new(),
         };

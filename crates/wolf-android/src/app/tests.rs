@@ -1965,6 +1965,84 @@ fn the_controller_dpad_moves_the_library_the_settings_and_the_hints() {
     );
 }
 
+/// Lets the clock of the app run `ms` ahead, so a hold repeats without the test waiting.
+fn advance_clock(app: &mut MobileApp, ms: u64) {
+    app.epoch = app
+        .epoch
+        .checked_sub(Duration::from_millis(ms))
+        .expect("the clock goes back");
+}
+
+/// The D-pad key and the arrow that step the library's focus (a shelf row steps sideways).
+fn library_directions() -> [Key; 2] {
+    [pad_key(pad::DPAD_RIGHT), Key::Named(NamedKey::ArrowRight)]
+}
+
+/// The D-pad key and the arrow that step the settings' rows.
+fn settings_directions() -> [Key; 2] {
+    [pad_key(pad::DPAD_DOWN), Key::Named(NamedKey::ArrowDown)]
+}
+
+#[test]
+fn a_held_dpad_or_arrow_repeats_the_focus_of_the_library_until_released() {
+    for key in library_directions() {
+        let (mut app, _, _) = launcher(6);
+        let focus = |app: &MobileApp| app.scene().unwrap().focused_index();
+        key_down(&mut app, &key);
+        let first = focus(&app);
+        // Nothing is due before the first delay.
+        app.repeat_stick();
+        assert_eq!(focus(&app), first, "{key:?} early");
+        advance_clock(&mut app, 400);
+        app.repeat_stick();
+        let second = focus(&app);
+        assert_ne!(second, first, "{key:?} repeats");
+        // An OS repeat of the held key is not a second step.
+        app.on_key(&key, None, ElementState::Pressed, true);
+        assert_eq!(focus(&app), second, "{key:?} OS repeat dropped");
+        key_up(&mut app, &key);
+        advance_clock(&mut app, 1000);
+        app.repeat_stick();
+        assert_eq!(focus(&app), second, "{key:?} released");
+    }
+}
+
+#[test]
+fn a_held_dpad_or_arrow_repeats_the_focus_of_the_settings_until_released() {
+    for key in settings_directions() {
+        let (mut app, _, _) = launcher(2);
+        app.session.open();
+        assert!(app.session.is_open());
+        let row = |app: &MobileApp| app.session.overlay().selected_row();
+        key_down(&mut app, &key);
+        let first = row(&app);
+        app.repeat_stick();
+        assert_eq!(row(&app), first, "{key:?} early");
+        advance_clock(&mut app, 400);
+        app.repeat_stick();
+        let second = row(&app);
+        assert_ne!(second, first, "{key:?} repeats");
+        app.on_key(&key, None, ElementState::Pressed, true);
+        assert_eq!(row(&app), second, "{key:?} OS repeat dropped");
+        key_up(&mut app, &key);
+        advance_clock(&mut app, 1000);
+        app.repeat_stick();
+        assert_eq!(row(&app), second, "{key:?} released");
+    }
+}
+
+#[test]
+fn letting_go_of_everything_stops_a_held_dpad() {
+    let (mut app, _, _) = launcher(6);
+    let key = pad_key(pad::DPAD_RIGHT);
+    key_down(&mut app, &key);
+    app.release_touches();
+    let held = app.scene().unwrap().focused_index();
+    advance_clock(&mut app, 1000);
+    app.repeat_stick();
+    assert_eq!(app.scene().unwrap().focused_index(), held);
+}
+
 #[test]
 fn a_stick_is_a_move_of_a_finger_the_screen_never_saw_land() {
     // A move of a finger that never landed, inside the unit square: a stick.

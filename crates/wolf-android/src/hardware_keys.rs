@@ -458,6 +458,23 @@ impl StickSteps {
     pub fn is_held(&self) -> bool {
         self.direction.is_some()
     }
+
+    /// The side held now, if any.
+    pub fn direction(&self) -> Option<StickDirection> {
+        self.direction
+    }
+
+    /// A D-pad or arrow key of `direction` goes down at `now_ms`: it arms the repeat, as a stick
+    /// leaned fully to that side does. A key already held in that direction changes nothing.
+    pub fn press(&mut self, direction: StickDirection, now_ms: u64) {
+        let (x, y) = match direction {
+            StickDirection::Up => (0.0, -1.0),
+            StickDirection::Down => (0.0, 1.0),
+            StickDirection::Left => (-1.0, 0.0),
+            StickDirection::Right => (1.0, 0.0),
+        };
+        self.set(x, y, now_ms);
+    }
 }
 
 #[cfg(test)]
