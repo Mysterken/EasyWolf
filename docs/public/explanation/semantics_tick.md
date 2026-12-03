@@ -2,16 +2,6 @@
 
 Detailed mechanics of the 60 updates-per-second simulation loop, accumulator timing, and display synchronization.
 
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#the-60-ups-timing-invariant">The 60 UPS Timing Invariant</a></li>
-    <li><a href="#free-running-timer-mode--fixedtimestep">Free-Running Timer Mode (FixedTimestep)</a></li>
-    <li><a href="#vsync-locked-mode--vsyncsteps">VSync-Locked Mode (VsyncSteps)</a></li>
-    <li><a href="#handling-spiral-of-death-frame-drops">Handling Spiral-of-Death Frame Drops</a></li>
-  </ul>
-</details>
-
 ```mermaid
 flowchart TD
     START([Begin Frame / VSync]) --> SAMPLE["Sample Monotonic Clock<br/>Instant::now() / requestAnimationFrame timestamp"]

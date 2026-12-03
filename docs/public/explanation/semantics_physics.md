@@ -2,18 +2,6 @@
 
 Detailed mechanics of grid-aligned movement, half-tile stepping, passability flags, diagonal wall sliding, and actor collision.
 
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#tile-grid-and-movement-cadence">Tile Grid and Movement Cadence</a></li>
-    <li><a href="#half-tile-walking-mechanics">Half-Tile Walking Mechanics</a></li>
-    <li><a href="#diagonal-wall-sliding--vertical-first-priority">Diagonal Wall Sliding (Vertical-First Priority)</a></li>
-    <li><a href="#chained-step-cancellation">Chained-Step Cancellation</a></li>
-    <li><a href="#collision-matrix-and-layer-passability">Collision Matrix and Layer Passability</a></li>
-    <li><a href="#actor-hitboxes-and-touch-triggers">Actor Hitboxes and Touch Triggers</a></li>
-  </ul>
-</details>
-
 ## Tile Grid and Movement Cadence
 
 - **Standard Grid:** Map tiles are 16x16 pixels (`DEFAULT_TILE_SIZE = 16`).

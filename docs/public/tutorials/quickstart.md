@@ -68,7 +68,7 @@ See the [Android Player & Handhelds Quickstart](quickstart_android.md) for all t
 | **Sub / Dash** | `C` or `Shift` | `X` button (left) |
 | **Open Settings** | `F2` | `Start` (or Android Back / 3-finger swipe down) |
 | **Fast-Forward** | `F5` or `` ` `` | Remappable in Settings |
-| **Fullscreen (Desktop / Web)** | `F11` | — |
+| **Fullscreen (Desktop / Web)** | `F11` | - |
 | **Return to Title** | `F12` | `Select` + `Start` (Android) / `F12` (Desktop & Web) |
 
 > [!NOTE]

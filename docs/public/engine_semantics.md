@@ -2,22 +2,7 @@
 
 EasyWolf replicates the exact behavioral quirks, timing invariants, and arithmetic semantics of the official WOLF RPG Editor runtime (`Game.exe`).
 
-This document provides a holistic conceptual overview of the six core runtime behavioral domains. For detailed field-level specifications, timing graphs, and mathematical proofs, navigate to the dedicated deep-dive subsections.
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#the-60-hz-frame-lifecycle">The 60 Hz Frame Lifecycle</a></li>
-    <li><a href="#subsystem-directory">Subsystem Directory</a></li>
-    <li><a href="#fixed-simulation-tick--60-ups">Fixed Simulation Tick (60 UPS)</a></li>
-    <li><a href="#event-execution-model">Event Execution Model</a></li>
-    <li><a href="#variable-arithmetic--prng">Variable Arithmetic &amp; PRNG</a></li>
-    <li><a href="#tile-movement--collision-physics">Tile Movement &amp; Collision Physics</a></li>
-    <li><a href="#compositing--picture-transform-engine">Compositing &amp; Picture Transform Engine</a></li>
-    <li><a href="#audio-system--loop-points">Audio System &amp; Loop Points</a></li>
-    <li><a href="#next-steps--related-documentation">Next Steps &amp; Related Documentation</a></li>
-  </ul>
-</details>
+This document provides a conceptual overview of the six core runtime behavioral domains. For detailed field-level specifications, timing graphs, and math rules, navigate to the dedicated deep-dive subsections below.
 
 ---
 
@@ -39,32 +24,14 @@ flowchart TD
 
 ## Subsystem Directory
 
-<div class="arch-cards-row" style="margin: 16px 0 24px 0;">
-  <a href="explanation/semantics_tick.html" class="arch-card">
-    <span class="arch-crate-name">10.1 Fixed Simulation Tick</span>
-    <span class="arch-crate-desc">60 UPS deterministic loop, Free-Running accumulator, and VSync pacing</span>
-  </a>
-  <a href="explanation/semantics_events.html" class="arch-card">
-    <span class="arch-crate-name">10.2 Event Execution Model</span>
-    <span class="arch-crate-desc">6-phase priority dispatch, fiber call stacks, and decision key consumption</span>
-  </a>
-  <a href="explanation/semantics_variables.html" class="arch-card">
-    <span class="arch-crate-name">10.3 Variable Math &amp; PRNG</span>
-    <span class="arch-crate-desc">32-bit saturating math, safe division-by-zero, and MINSTD 16807 PRNG</span>
-  </a>
-  <a href="explanation/semantics_physics.html" class="arch-card">
-    <span class="arch-crate-name">10.4 Tile Physics &amp; Collisions</span>
-    <span class="arch-crate-desc">4 ticks/half-step, 8-direction sliding with vertical priority, and cancellation</span>
-  </a>
-  <a href="explanation/semantics_compositing.html" class="arch-card">
-    <span class="arch-crate-name">10.5 Compositing &amp; Transforms</span>
-    <span class="arch-crate-desc">7-slot PictureSlot stack, tone channel formulas, and Layer 2 tint immunity</span>
-  </a>
-  <a href="explanation/semantics_audio.html" class="arch-card">
-    <span class="arch-crate-name">10.6 Audio Loops &amp; MIDI</span>
-    <span class="arch-crate-desc">Ogg PCM samples vs MP3 ms tags, BlockRing worker thread, and volume 0% fallback</span>
-  </a>
-</div>
+| Subsection | Scope |
+| :--- | :--- |
+| [Fixed Simulation Tick](explanation/semantics_tick.md) | 60 UPS deterministic loop, Free-Running accumulator, and VSync pacing |
+| [Event Execution Model](explanation/semantics_events.md) | 6-phase priority dispatch, fiber call stacks, and decision key consumption |
+| [Variable Math & PRNG](explanation/semantics_variables.md) | 64-bit saturating math, safe division-by-zero, and MINSTD 16807 PRNG |
+| [Tile Physics & Collisions](explanation/semantics_physics.md) | 4 ticks/half-step, 8-direction sliding with vertical priority, and step cancellation |
+| [Compositing & Transforms](explanation/semantics_compositing.md) | 7-slot `PictureSlot` stack, tone channel formulas, and `AfterScene` tint immunity |
+| [Audio Loops & MIDI](explanation/semantics_audio.md) | Ogg PCM samples vs MP3 ms tags, `BlockRing` worker thread, and volume 0% fallback |
 
 ---
 

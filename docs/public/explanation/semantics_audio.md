@@ -2,18 +2,6 @@
 
 Detailed mechanics of background music looping, sample-accurate loop tags, SoundFont MIDI synthesis, and audio mixing.
 
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#audio-decoding-pipeline">Audio Decoding Pipeline</a></li>
-    <li><a href="#seamless-sample-looping-and-metadata-tags">Seamless Sample Looping and Metadata Tags</a></li>
-    <li><a href="#soundfont-midi-synthesis">SoundFont MIDI Synthesis</a></li>
-    <li><a href="#blockring-streaming-architecture">BlockRing Streaming Architecture</a></li>
-    <li><a href="#volume-normalization-and-gain-curve">Volume Normalization &amp; Gain Curve</a></li>
-    <li><a href="#next-steps--related-documentation">Next Steps &amp; Related Documentation</a></li>
-  </ul>
-</details>
-
 ## Audio Decoding Pipeline
 
 EasyWolf handles digital audio through platform-specialized pure-Rust pipelines:
@@ -62,9 +50,9 @@ Audio rendering executes asynchronously from the main game simulation thread:
 - **Bounded Channels:** Implemented via standard library bounded channels (`std::sync::mpsc::sync_channel`), maintaining `BLOCK_FRAMES = 512` stereo frames per block ($\approx 11.6\text{ ms}$ at 44.1 kHz).
 - **Buffer Ahead:** The background synthesizer thread maintains `RING_BLOCKS = 3` blocks ahead of the audio callback (~35 ms buffer ahead), isolating playback from 60 Hz simulation drops or disk I/O pauses.
 - **Starvation Handling:** Under severe CPU throttling or starvation (`Starved::Silence`), the audio callback outputs 128 frames of silence (`SILENCE_SAMPLES`) per underrun rather than blocking the audio driver thread.
-- **Memory Cache Limits:** Encoded music streams and decoded PCM sound effects are governed by dedicated LRU cache limits:
+- **Memory Cache Limits:** Encoded music streams and decoded PCM sound effects are governed by capacity-capped caches (cleared when full):
   - `BGM_CACHE_LIMIT = 4`: Up to 4 active music streams kept in memory.
-  - `SOUND_CACHE_LIMIT = 64`: Up to 64 decoded PCM sound effects kept in memory for instantaneous zero-latency replay.
+  - `SOUND_CACHE_LIMIT = 64`: Up to 64 decoded PCM sound effects kept in memory for low-latency replay.
 
 ## Volume Normalization and Gain Curve
 

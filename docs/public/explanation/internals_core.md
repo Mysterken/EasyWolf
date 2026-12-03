@@ -2,20 +2,6 @@
 
 Technical breakdown of the `wolf-core` crate: the Event VM interpreter, `EventRunner` tick orchestrator, `EventWorld` state hierarchy, variable memory scoping, and kinematic collision physics.
 
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#crate-responsibilities--isolation-boundary">Crate Responsibilities & Isolation Boundary</a></li>
-    <li><a href="#the-simulation-state-hierarchy">The Simulation State Hierarchy</a></li>
-    <li><a href="#the-6-phase-simulation-tick-pipeline">The 6-Phase Simulation Tick Pipeline</a></li>
-    <li><a href="#the-event-interpreter--bytecode-vm">The Event Interpreter & Bytecode VM</a></li>
-    <li><a href="#variable-registers--scope-resolution">Variable Registers & Scope Resolution</a></li>
-    <li><a href="#kinematic-movement--collision-mechanics">Kinematic Movement & Collision Mechanics</a></li>
-    <li><a href="#multi-era-save-serialization">Multi-Era Save Serialization</a></li>
-    <li><a href="#next-steps--related-documentation">Next Steps & Related Documentation</a></li>
-  </ul>
-</details>
-
 ---
 
 ## Crate Responsibilities & Isolation Boundary
@@ -114,12 +100,13 @@ flowchart TD
 
 ## The Event Interpreter & Bytecode VM
 
-Command execution lives in `crates/wolf-core/src/interpreter/mod.rs`. The VM evaluates decoded `EventCommand` streams via pattern-matched opcode dispatch:
+Command execution lives in `crates/wolf-core/src/interpreter/dispatch.rs`. The VM evaluates decoded `EventCommand` streams via pattern-matched opcode dispatch:
 
 - **Runaway Loop Protection:** The engine clamps single-slice execution to `MAX_COMMANDS_PER_RESUME = 100_000` commands per call, with a cumulative frame guard of `FRAME_COMMAND_LIMIT = 5_000_000` bytecode commands per tick. This prevents infinite loops (`While 1 == 1`) from hanging the host application thread.
 - **Hierarchical Call Stack:** When an event calls a common event or a map event's page via Opcode 210, the VM pushes a new `Frame` (`RunningEvent.frames`):
   ```rust
   struct Frame {
+      source: FrameSource,
       commands: Arc<CommandList>,
       pc: usize,
       loops: Vec<OpenLoop>,
@@ -138,13 +125,13 @@ Command execution lives in `crates/wolf-core/src/interpreter/mod.rs`. The VM eva
   - `opcodes_string.rs`: string manipulation (122) and the text input window.
   - `opcodes_info.rs`: the information queries of command 124 (system fields, the mouse).
   - `opcodes_database.rs`: Multi-dimensional database queries (250), CSV parsing (251), dynamic rows (252), and temporary database row/column operations (257).
+  - `opcodes_display.rs`: Message layout, choice menus, screen tones, and map zooming.
+  - `opcodes_picture.rs`: Picture allocation, transformation, and 4-corner quad pinning.
+  - `opcodes_audio.rs`: Sound effect playback, BGM track changes, and volume fading.
 - **Kept Lookups:** Work whose answer depends only on data that rarely changes is kept between commands, and each kept answer is the one the plain lookup gives:
   - Compiled regular expressions of Commands 112 and 122 (64 patterns per kind and thread; an invalid pattern stays invalid).
   - Database names: each loaded database (`LoadedDatabase`) takes a new stamp whenever it is borrowed mutably. Name lookups of types, fields and rows (32 entries or more) are indexed under the stamps of all three databases, since a row name can be borrowed from another type or database. The first index of a name wins, as in the walk.
   - The path search's static edge grid (`FIND_PATH_DIR`, Auto Move) is kept for the last two map states. Its key, the tiles, the passability flags and the loop flags, is compared by value, so an edited map builds a new grid. A query that opens a blocked destination works on a copy.
-  - `opcodes_display.rs`: Message layout, choice menus, screen tones, and map zooming.
-  - `opcodes_picture.rs`: Picture allocation, transformation, and 4-corner quad pinning.
-  - `opcodes_audio.rs`: Sound effect playback, BGM track changes, and volume fading.
 
 ---
 
@@ -162,8 +149,8 @@ The normal, string and system variable tables, the per-event character fields an
 | `1,000,000 ..= 1,099,999` | Map Event Self Variable | `i32` | Self variable `0..10` of any map event (`1,000,000 + 10 * event + slot`). |
 | `1,100,000 ..= 1,100,009` | Active Event Self Variable | `i32` | Self variable `Self[0..9]` of the currently executing map event. |
 | `1,600,000 ..= 1,600,099` | Common Self Variable | `i32` | Common self variable `C[0..99]` of the currently executing common event. |
-| `2,000,000 ..= 2,009,999` | Global Integer Variable | `i32` | Normal persistent game variables `V[0..9999]`. |
-| `9,000,000 ..= 9,000,099` | System Register | `i32` | Built-in telemetry: `Sys[1]` Play Time, `Sys[2]` Gold, `Sys[5]` Width. |
+| `2,000,000 ..= 2,999,999` | Global & Spare Integer Variable | `i32` | Normal persistent game variables `V[0..999,999]`. |
+| `9,000,000 ..= 9,099,999` | System Register | `i32` | Built-in registers: `Sys[8]` Base Font Size, `Sys[12]` Message Showing, `Sys[13]` Event Active, `Sys[29]` Play Time, `Sys[116..117]` Screen Width/Height. |
 | `15,000,000 ..` | Other Common Self | `i32` | Common self variable of any common event (`15,000,000 + 100 * event + slot`). |
 
 *(Variable indirection is evaluated dynamically via operand bit flags such as `variable_flags::DEST_INDIRECT` and `variable_flags::A_INDIRECT`, rather than dedicated static address ranges).*
@@ -171,7 +158,7 @@ The normal, string and system variable tables, the per-event character fields an
 <div id="var-resolver-widget" class="internals-widget-container">
   <div class="internals-widget-header">
     <div class="internals-widget-title">
-      <span>🔢 Interactive Variable Address &amp; Scope Resolver</span>
+      <span>Interactive Variable Address &amp; Scope Resolver</span>
       <span class="widget-badge">VM MEMORY MAP</span>
     </div>
   </div>
@@ -185,7 +172,7 @@ The normal, string and system variable tables, the per-event character fields an
     <button class="var-preset-btn" data-val="1100004">1,100,004 (This Self[4])</button>
     <button class="var-preset-btn" data-val="1600042">1,600,042 (Common Self[42])</button>
     <button class="var-preset-btn" data-val="2000500">2,000,500 (Global V[500])</button>
-    <button class="var-preset-btn" data-val="9000001">9,000,001 (Sys[1] Play Time)</button>
+    <button class="var-preset-btn" data-val="9000029">9,000,029 (Sys[29] Play Time)</button>
     <button class="var-preset-btn" data-val="15003504">15,003,504 (Common 35 Self[4])</button>
   </div>
   <div class="var-result-card">
@@ -209,7 +196,7 @@ The normal, string and system variable tables, the per-event character fields an
       </div>
     </div>
     <div style="font-size: 12px; color: var(--fg); padding-top: 8px; border-top: 1px dashed rgba(128,128,128,0.2);">
-      <strong style="color: #ff7043;">Engine Storage:</strong> <code class="var-metric-rust" style="font-size: 11.5px;">EventRunner.actors (Current Event Context)</code>
+      <strong style="color: #ff7043;">Engine Storage:</strong> <code class="var-metric-rust" style="font-size: 11.5px;">EventWorld.variables.self_vars (Current Map Event Scope)</code>
     </div>
   </div>
 </div>
@@ -242,14 +229,14 @@ Movement and pathing in `player.rs` and `collision.rs` follow strict half-tile g
 
 ## Multi-Era Save Serialization
 
-Save states serialize all mutable simulation records into binary streams (`save/`). The format evolves across four distinct eras detected via magic headers:
+Save states serialize all mutable simulation records into binary streams (`save/`). The stream decoder selects among four layout variants from the 16-bit version magic (`StateLayout::from_magic`; the names are historic):
 
-- `Version200` (WOLF 2.00–2.10 Classic)
-- `Version224` (WOLF 2.24 Mid-Era)
-- `Version300` (WOLF 3.00 Shift-JIS)
-- `Version300Utf8` (WOLF 3.00+ Modern UTF-8)
+- `Version200`: WOLF v2.00 through v2.24z builds (`0x7B`, `0x7D`, `0x7F`, `0x80`).
+- `Version224`: WOLF v3.05 through v3.599 and v3.651 through v3.707 builds (`0x8A`, `0x8B`, `0x8C`, `0x8F`, `0x90`, `0x91`, `0x92`, `0x99`, `0x9C`, `0x9E`).
+- `Version300Utf8`: WOLF v3.623 through v3.634 builds (`0x9B`).
+- `Version300`: WOLF v3.714 through v3.736 builds (`0x9F`, `0xA0`).
 
-`wolf-core` deserializes map event states, actor positions, variable banks, and parallel runner queues into memory with automatic forward migration.
+`wolf-core` deserializes map event states, actor positions, variable banks, and parallel runner queues into memory across all four layouts.
 
 ---
 
@@ -257,4 +244,4 @@ Save states serialize all mutable simulation records into binary streams (`save/
 
 - **Observable Behavior:** Consult [Engine Execution Semantics](../engine_semantics.md) for timing, picture layers, and audio looping.
 - **Binary Schemas:** View [Save State Binary Format](../reference/formats_saves.md) and [Map Binary Format](../reference/formats_maps.md).
-- **Contributing:** Follow [Implementing VM Opcodes](../../guides/contrib_opcodes.md) to add or debug engine bytecode instructions.
+- **Contributing:** Follow [Implementing VM Opcodes](../guides/contrib_opcodes.md) to add or debug engine bytecode instructions.

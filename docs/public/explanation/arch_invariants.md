@@ -2,29 +2,17 @@
 
 Core architectural invariants, memory safety guarantees, and clean-room engineering boundaries governing the EasyWolf workspace.
 
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#strict-crate-isolation">Strict Crate Isolation</a></li>
-    <li><a href="#clean-room-engineering-boundary">Clean-Room Engineering Boundary</a></li>
-    <li><a href="#bounds-overflow-and-memory-safety">Bounds, Overflow, and Memory Safety</a></li>
-    <li><a href="#steady-state-zero-allocation-guarantee">Steady-State Zero Allocation Guarantee</a></li>
-    <li><a href="#platform-agnostic-compilation-matrix">Platform-Agnostic Compilation Matrix</a></li>
-    <li><a href="#next-steps--related-documentation">Next Steps & Related Documentation</a></li>
-  </ul>
-</details>
-
 ## Strict Crate Isolation
 
 EasyWolf maintains rigorous unidirectional dependencies and strict isolation boundaries across its workspace:
 
 | Crate | Architectural Role | Allowed Dependencies | Prohibited Concepts |
 |:---|:---|:---|:---|
-| `wolf-parsers` | Stateless Binary Decoding | `binrw`, `byteorder`, `flate2`, `encoding_rs` | No OS I/O, no filesystem calls, no global state, no windowing. |
+| `wolf-parsers` | Stateless Binary Decoding | `binrw`, `encoding_rs`, `lz4_flex`, `thiserror` | No OS I/O, no filesystem calls, no global state, no windowing. |
 | `wolf-core` | Simulation VM & World State | `wolf-parsers`, `regex`, `rustc-hash`, `log` | No OS windowing, no GPU/display drivers, no direct disk writes, no audio hardware access. |
-| `wolf-render` | Software Rasterizer & Compositor, GPU scene batcher | `wolf-core`, `wolf-parsers`, `skrifa`, `zeno`, `image`, `bytemuck`, `etagere`; `wgpu` and `log` only with the `gpu` feature | No GPU API bindings without the `gpu` feature (and never `gl` or surfaces: offscreen targets only), no windowing (`winit`), no OS filesystem APIs. |
-| `wolf-host` | Platform Abstraction Bridge | `wolf-core`, `wolf-parsers`, `wolf-render`, `winit`, `rodio`, `rustysynth`, `sevenz-rust2`, `rars` | No game-specific logic; encapsulates all VFS mounts, audio callbacks, and surface blit formatting. |
-| Frontends | Native Presentation Shells | `wolf-host` | Zero simulation logic; handles only OS window lifecycle, touch events, and display canvas presentation. |
+| `wolf-render` | Software Rasterizer & Compositor, GPU scene batcher | `wolf-core`, `wolf-parsers`, `skrifa`, `zeno`, `image`, `bytemuck`, `etagere`, `thiserror`, target-gated `rayon`; `wgpu` and `log` only with the `gpu` feature | No GPU API bindings without the `gpu` feature (and never `gl` or surfaces: offscreen targets only), no windowing (`winit`), no OS filesystem APIs. |
+| `wolf-host` | Platform Abstraction Bridge | `wolf-core`, `wolf-parsers`, `wolf-render`, `miniz_oxide`, `encoding_rs`, `fontdb`, `ogg`, `bytemuck`, `log`, `rayon`; feature-gated `winit`, `rodio`, `rustysynth`, `sevenz-rust2`, `rars` | No UI toolkit (`slint` lives in `wolf-host-ui`); encapsulates all VFS mounts, audio callbacks, and surface blit formatting. |
+| Frontends | Native Presentation Shells | `wolf-host`, `wolf-host-ui`, core crates | Zero simulation logic; handles only OS window lifecycle, touch events, and display canvas presentation. |
 
 ---
 
@@ -32,8 +20,8 @@ EasyWolf maintains rigorous unidirectional dependencies and strict isolation bou
 
 EasyWolf is engineered strictly as an independent, clean-room implementation of the WOLF RPG Editor runtime:
 
-- **Specification-Driven:** Every opcode, file format decoder, and simulation rule is backed by verified clean-room behavioral specifications and exhaustive regression test suites.
-- **Zero Raw C Copy-Pasting:** Decompiled pointer arithmetic and raw memory casts from legacy x86 C++ runtimes are never transliterated into Rust. All algorithms are re-engineered using safe Rust abstractions, slice iterators, and strongly typed enums.
+- **Specification-Driven:** Every opcode, file format decoder, and simulation rule is backed by clean-room behavioral specifications and regression test suites.
+- **Zero Raw C Copy-Pasting:** Raw pointer arithmetic and unchecked memory casts from legacy x86 C++ runtimes are never transliterated into Rust. All algorithms are built with safe Rust abstractions, slice iterators, and strongly typed enums.
 - **Empirical Regression Suites:** Automated golden tests verify frame-accurate equivalence across thousands of opcode sequences, text layouts, and collision routes.
 
 ---
@@ -86,4 +74,4 @@ The core simulation pipeline compiles identically across all supported Tier-1 an
 - **Architecture Overview:** Return to [Architecture & Subsystems](../architecture.md).
 - **Pipeline Data Flow:** Read [Pipeline Data Flow & Tick Sequencing](arch_pipeline.md).
 - **Codebase Internals:** Read [wolf-core Architecture](internals_core.md) and [wolf-render 2D Compositing](internals_render.md).
-- **Verification Harness:** Review [Regression & Golden Audits](../../guides/contrib_regression.md).
+- **Verification Harness:** Review [Regression & Golden Audits](../guides/contrib_regression.md).

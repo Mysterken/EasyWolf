@@ -2,39 +2,15 @@
 
 EasyWolf provides an empirical, reproducible performance evaluation comparing the official WOLF RPG Editor runtime (`Game.exe`) directly against native EasyWolf (`wolf-desktop.exe`) on bare-metal Windows.
 
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#subsystem-directory">Subsystem Directory</a></li>
-    <li><a href="#benchmarking-principles--environment">Benchmarking Principles &amp; Environment</a></li>
-    <li><a href="#dual-generation-test-baselines">Dual-Generation Test Baselines</a></li>
-    <li><a href="#comparative-benchmark-summary">Comparative Benchmark Summary</a></li>
-    <li><a href="#deep-dive--memory-stability--leaks">Deep Dive: Memory Stability &amp; Leaks</a></li>
-    <li><a href="#deep-dive--save-file-parsing">Deep Dive: Save File Parsing</a></li>
-    <li><a href="#headless-frame-benchmark-just-bench">Headless Frame Benchmark (<code>just bench</code>)</a></li>
-    <li><a href="#reproducing-benchmarks-on-windows">Reproducing Benchmarks on Windows</a></li>
-    <li><a href="#next-steps--related-documentation">Next Steps &amp; Related Documentation</a></li>
-  </ul>
-</details>
-
 ---
 
 ## Subsystem Directory
 
-<div class="arch-cards-row" style="margin: 16px 0 24px 0;">
-  <a href="explanation/bench_summary.html" class="arch-card">
-    <span class="arch-crate-name">11.1 Comparative Summary</span>
-    <span class="arch-crate-desc">Cold startup, frame pacing, CPU utilization, and presentation timing</span>
-  </a>
-  <a href="explanation/bench_memory.html" class="arch-card">
-    <span class="arch-crate-name">11.2 Memory Stability &amp; Leaks</span>
-    <span class="arch-crate-desc">GDI handle leak resilience, working set plateaus, and bounded LRU budgets</span>
-  </a>
-  <a href="explanation/bench_saves.html" class="arch-card">
-    <span class="arch-crate-name">11.3 Save State Parsing</span>
-    <span class="arch-crate-desc">Stateless binary deserialization, atomic disk staging, and throughput curves</span>
-  </a>
-</div>
+| Subsection | Scope |
+| :--- | :--- |
+| [Comparative Summary](explanation/bench_summary.md) | Cold startup, frame pacing, CPU utilization, and presentation timing |
+| [Memory Stability & Leaks](explanation/bench_memory.md) | GDI handle leak resilience, working set plateaus, and bounded LRU budgets |
+| [Save State Parsing](explanation/bench_saves.md) | Stateless binary deserialization, atomic disk staging, and throughput curves |
 
 ---
 
@@ -109,7 +85,7 @@ In long play sessions of complex WOLF RPG titles, official `Game.exe` leaks Dire
 ### The EasyWolf Solution
 - **Steady-State Zero Allocations:** Once initial game assets and map layers are cached, the 60 Hz simulation loop operates on pre-allocated buffers with zero heap allocations.
 - **Pure Modern Compositor:** Bypasses legacy GDI and DirectDraw completely, eliminating all Windows GDI handle leaks (0 GDI handles).
-- **Strictly Bounded LRU Caches:** Enforces explicit memory ceilings (256 MB LRU texture cache, 64 sound effects, 4 BGM tracks).
+- **Bounded Caches:** Enforces explicit memory ceilings (LRU texture cache: 512 MiB desktop / 128 MiB web / 96-384 MiB Android; capacity-capped audio caches flushed when full: 64 decoded sound effects and 4 cached BGM tracks).
 
 For continuous profiling traces, transition graphs, and eviction policies, see [Memory Stability & Leak Analysis](explanation/bench_memory.md).
 
@@ -119,7 +95,7 @@ For continuous profiling traces, transition graphs, and eviction policies, see [
 
 Legacy save files contain deeply nested variable snapshot blocks and dynamic string tables. In `Game.exe`, unindexed linear string table scans inside unbuffered CRT allocators trigger superlinear latency scaling on large production saves.
 
-EasyWolf decouples save parsing into a stateless, zero-allocation binary pipeline built on `wolf-parsers` and `binrw`, bulk-ingesting slices into contiguous vector structures in under **0.16 seconds** even on complex stress saves.
+EasyWolf decouples save parsing into a two-tier pipeline: `NativeSaveCipher` in `wolf-parsers` decrypts and decompresses the 20-byte container once into a contiguous buffer, and `NativeSave::parse` / `NativeStream::parse` in `wolf-core` decodes the state stream in a single linear pass, completing in **0.16 seconds** even on complex 8.6 MiB stress saves.
 
 For deserialization throughput tables and atomic two-phase disk staging, see [Save File Parsing Throughput](explanation/bench_saves.md).
 
@@ -152,9 +128,10 @@ Anyone with a Windows 10/11 machine (or WSL2 with PowerShell host interop) can r
 
 ```powershell
 # Run the complete automated benchmark suite (5 to 30 iterations)
+# Note: --format controls stdout display; --output always writes JSON
 python3 tools/benchmark_windows.py `
-    --v2-game .targets/wolf_game_v224z_en `
-    --v3-game .targets/wolf_game_v3691_en `
+    --v2-game path/to/v2_game `
+    --v3-game path/to/v3_game `
     --iterations 5 `
     --format markdown `
     --output docs/public/data/benchmark_results.json
