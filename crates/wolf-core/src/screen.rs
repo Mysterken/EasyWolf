@@ -722,7 +722,7 @@ impl ScreenScroll {
     /// the followed camera of its [`ScrollSpace`]: kept on the map on each
     /// axis that does not wrap, except an axis a camera write placed. For
     /// the commands that run after command 281 in the same frame
-    /// (`screen_and_party.md`, synchronous camera refresh); `None` before the
+    ///; `None` before the
     /// runner told the scroll its space.
     pub fn current_camera(&mut self) -> Option<(i32, i32)> {
         let space = self.space;

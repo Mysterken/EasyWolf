@@ -1298,7 +1298,7 @@ impl EventInterpreter {
 /// in the same tick see it. Without a write waiting, the runner's own view stands.
 ///
 /// A camera write (system variable 104 / 105) moves the camera the screen positions of
-/// command 124 are measured from at once, too (`screen_and_party.md`, synchronous camera
+/// command 124 are measured from at once, too (a synchronous camera
 /// refresh): the runner places the scroll at that position next frame, locked or not.
 fn sync_hero_info(map_info: &mut MapInfo, vars: &VariableStore) {
     // Character queries read the drawn shadows: a shadow written this tick shows from the

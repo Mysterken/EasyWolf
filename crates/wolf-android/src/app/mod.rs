@@ -250,7 +250,8 @@ pub struct MobileApp {
     /// The synthetic voice of command 122's `<<MS_VOICE_PLAY` ([`crate::speech`]), installed in
     /// the host of every game.
     speech: Option<Rc<dyn SpeechEngine>>,
-    /// The player's settings as the game applies them, and the in-game modal that edits them: the gear opens it, the game stands still while it is open.
+    /// The player's settings as the game applies them, and the in-game modal that edits them
+    ///: the gear opens it, the game stands still while it is open.
     session: SettingsSession,
     /// The game whose overrides `session` edits while its context is [`SettingsContext::Game`]:
     /// the running game, or the one whose "Game Settings" the library opened.

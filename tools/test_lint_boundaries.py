@@ -168,8 +168,10 @@ class FixturePathTest(unittest.TestCase):
     def test_production_code_and_comments_are_not_checked(self):
         production = 'fn f() -> &\'static str { "../../.targets/v200" }\n'
         self.assertEqual(rules_of("crates/wolf-host/src/mem_budget.rs", production), [])
-        comment = "#[test]\nfn t() {}\n// reads .targets/v200 in the past\n"
+        comment = "#[test]\nfn t() {}\n// reads v200/Data in a comment\n"
         self.assertEqual(rules_of(self.TEST_FILE, comment), [])
+        comment_targets = "#[test]\nfn t() {}\n// reads .targets/v200 in the past\n"
+        self.assertNotIn(lb.RULE_FIXTURE, rules_of(self.TEST_FILE, comment_targets))
 
     def test_the_pragma_and_the_allow_list_silence_the_rule(self):
         source = '#[test]\nfn t() {\n    // lint-boundaries: allow(fixture-path)\n    let _ = ".targets/x";\n}\n'
@@ -179,9 +181,86 @@ class FixturePathTest(unittest.TestCase):
                 self.assertEqual(self.flagged('".targets/x"', allowed), [])
 
 
+class CommentHygieneTest(unittest.TestCase):
+    def test_binary_internals_are_flagged_but_file_format_bytes_are_allowed(self):
+        for bad in (
+            "// Game.exe reads [eax+0x8] from arguments",
+            "/// reads [pic+0x460] at startup",
+            "// mov DWORD PTR [esi+0xb4c], 5",
+            "// uses __thiscall in ECX",
+        ):
+            with self.subTest(bad=bad):
+                self.assertEqual(rules_of(CORE_FILE, bad + "\nfn f() {}\n"), [lb.RULE_DISASSEMBLY])
+
+        for ok in (
+            "// On-disk footer byte 0x6F precedes CDB records.",
+            "// Magic bytes b\"W\\0\\0OL\\0FM\\0\" at offset 0x01; Game.exe writes 0x9E.",
+            "// buf[i + 0x10] stays bounds-checked.",
+        ):
+            with self.subTest(ok=ok):
+                self.assertEqual(rules_of(CORE_FILE, ok + "\nfn f() {}\n"), [])
+
+    def test_private_re_terms_milestones_and_workflow_jargon_are_flagged(self):
+        ev = "#" + "E-123"
+        self.assertEqual(
+            rules_of(CORE_FILE, f"// Verified via Ghidra ({ev}).\n"),
+            [lb.RULE_RE_TERM],
+        )
+        self.assertEqual(
+            rules_of(CORE_FILE, "// Reuses REA notes.\n"),
+            [lb.RULE_RE_TERM],
+        )
+        self.assertEqual(
+            rules_of(CORE_FILE, "// Added in Milestone 17.8e (Wave 3).\n"),
+            [lb.RULE_META_REF],
+        )
+        self.assertEqual(
+            rules_of(CORE_FILE, "// 2026-11-30 torture run fix\n"),
+            [lb.RULE_WORKFLOW_JARGON],
+        )
+        self.assertEqual(
+            rules_of(CORE_FILE, "// The owner drops the presenter on suspend.\n"),
+            [],
+        )
+
+    def test_out_of_repo_docs_and_private_targets_are_flagged(self):
+        for bad in (
+            "// See docs/spec/vm.md for opcode details.",
+            "// Spec native_click_move_trace.md section 12.4.",
+            "// Logged in STATUS.md",
+        ):
+            with self.subTest(bad=bad):
+                self.assertEqual(rules_of(CORE_FILE, bad + "\n"), [lb.RULE_OUT_OF_REPO_DOC])
+
+        self.assertEqual(
+            rules_of(CORE_FILE, "// Public format docs live in README.md and formats_saves.md.\n"),
+            [],
+        )
+        self.assertEqual(
+            rules_of(CORE_FILE, "// Reads .targets/owner_saves/v200.\n"),
+            [lb.RULE_PRIVATE_TARGET],
+        )
+        self.assertEqual(
+            rules_of(CORE_FILE, "// Reads .targets/fixtures/sample_ja.\n"),
+            [],
+        )
+
+    def test_python_scripts_and_justfile_are_checked_too(self):
+        py_bad = '"""Module."""\n# See docs/spec/foo.md\ns = "docs/spec/in_string.md"\n'
+        self.assertEqual(
+            [v.rule for v in lb.check_python("tools/custom.py", py_bad)],
+            [lb.RULE_OUT_OF_REPO_DOC],
+        )
+        just_bad = "[doc('Audit .targets/woditor_games corpus')]\naudit:\n    echo hi\n"
+        self.assertEqual(
+            [v.rule for v in lb.check_script_or_justfile("justfile", just_bad)],
+            [lb.RULE_PRIVATE_TARGET],
+        )
+
+
 class WorkspaceTest(unittest.TestCase):
     def test_the_workspace_is_clean(self):
-        violations = lb.lint([lb.CRATES])
+        violations = lb.lint([p for p in (lb.CRATES, lb.FUZZ, lb.TOOLS, lb.JUSTFILE) if p.exists()])
         self.assertEqual([str(v) for v in violations], [])
 
     def test_the_command_line_exit_codes(self):

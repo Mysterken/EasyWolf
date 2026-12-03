@@ -864,7 +864,7 @@ impl VariableStore {
 
     /// Copies the shadows as written ([`Self::shadows`]) to the shadows drawn and read by
     /// command 124's field 8 ([`Self::drawn_shadows`]). Game.exe does this once a frame in
-    /// the hero's update (`hero_character_variable_position_writes.md` §3.4), so a field 8
+    /// the hero's update, so a field 8
     /// read in the tick of a write of system variable 36 still sees the previous shadow. A
     /// character variable write shows at once.
     pub const fn latch_shadows(&mut self) {
@@ -911,7 +911,7 @@ impl VariableStore {
     /// ([`Self::set_hero_shadow`]), a follower stores `value` itself. Unlike a write of
     /// system variable 36, it also draws the low byte of `value` at once, unresolved: a
     /// follower's -2 draws 254 until the next [`Self::latch_shadows`]
-    /// (`hero_character_variable_position_writes.md` §3.4). False for the other characters.
+    ///. False for the other characters.
     fn set_character_shadow(&mut self, character: usize, value: i32) -> bool {
         let drawn = low_byte(value);
         if character == 0 {
@@ -1148,7 +1148,7 @@ impl VariableStore {
     /// System string `n`.
     ///
     /// Strings `1..=3` are the keyboard Confirm / Cancel / Sub key names
-    /// (`pictures.md` §16); until the host stores the active binding they
+    ///; until the host stores the active binding they
     /// read as the default bindings. The defaults are a read fallback, not
     /// stored entries, so saves neither carry nor lose them.
     ///

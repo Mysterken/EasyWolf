@@ -723,7 +723,7 @@ fn apply_format(fonts: &FontEngine, code: &FormatCode, pen: &mut Pen) {
         }
         // A border's width is in screen pixels at every presentation scale: Game.exe draws a
         // `\wE[n]` outline n px thick and widens the cell by n on each side whether the game
-        // is drawn at 1x or 2x (`font_typography.md` §8).
+        // is drawn at 1x or 2x.
         FormatCode::Border(on) => pen.style.border_width = u8::from(on),
         FormatCode::BorderWidth(width) => {
             pen.style.border_width = u8::try_from(width.clamp(0, i32::from(MAX_BORDER_WIDTH)))
@@ -1133,7 +1133,7 @@ mod tests {
 
     /// Game.exe (v2.24 .. v3.736) widens a glyph by `2n` screen pixels for a border of `n` and
     /// sets its face `n` in, at 1x and at 2x alike: a 320 x 240 game's `\wE[5]` adds 5 logical
-    /// pixels per glyph, a 640 x 480 game's 10 (`font_typography.md` §8).
+    /// pixels per glyph, a 640 x 480 game's 10.
     #[test]
     fn a_border_widens_a_glyph_by_its_width_on_each_side_in_screen_pixels_at_any_scale() {
         let fonts = vector_fonts();

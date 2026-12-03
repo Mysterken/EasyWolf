@@ -7,8 +7,8 @@ boot_timeout_ms = 30000
 tap_hold_ms = 100
 # The native game ran at about 45 logic updates per second (see sample.toml); waits and tap holds convert at it.
 native_ups = 45.0
-# The Save/ both sides start from: .targets/wolf_game/load_seed/Save/, a frozen copy of
-# .targets/wolf_game/goldens/Save/ (the save sample.toml's last step made: version 0x9E, map 1, camera (352, 960),
+# The Save/ both sides start from: `load_seed/Save/` in the target game folder, a frozen copy of
+# `goldens/Save/` (the save sample.toml's last step made: version 0x9E, map 1, camera (352, 960),
 # hero half tile (30, 46), 24 events, followers at (30, 44) and (30, 42)). A later promote of goldens/ does not
 # change it. Every run copies it into the staged game's Save/; golden_compare loads it into its in-memory saves.
 seed_save = "load_seed"

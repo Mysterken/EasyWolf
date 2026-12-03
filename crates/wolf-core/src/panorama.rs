@@ -68,7 +68,7 @@ pub fn map_panorama(databases: &Databases, map_id: u32) -> Option<Option<MapPano
 ///
 /// A list row the list does not have, or a [`PANORAMA_FROM_FILENAME`] map
 /// with no file field, clears the panorama: Game.exe drops the loaded
-/// handle before it loads the new one (`fog_layer.md` addendum, confirmed on
+/// handle before it loads the new one (confirmed on
 /// `v3.691`).
 pub fn map_panorama_pick(databases: &Databases, map_id: u32) -> Option<PanoramaPick> {
     let row = i32::try_from(map_id).ok()?;

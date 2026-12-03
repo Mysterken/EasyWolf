@@ -2,7 +2,7 @@
 //! map of the game it finds a tile to stand on, a tile facing an event that talks, and a tile with
 //! an open step in front, puts a fresh game's hero there with command 130 as an event would, saves
 //! the slot with command 220 (the native writer) and writes the slot as a checkpoint folder of
-//! `.targets/<game>/save_goldens/`, the catalog `golden_compare --save-goldens` replays and
+//! `<game>/save_goldens/`, the catalog `golden_compare --save-goldens` replays and
 //! the native capture records on Windows.
 //!
 //! ```text
@@ -11,7 +11,7 @@
 //!     [--force]
 //! ```
 //!
-//! `TARGET` is a reference game (`sample`, `v200`, `v3`, `v300_utf8`), a folder of `.targets/`, or the
+//! `TARGET` is a reference game (`sample`, `v200`, `v3`, `v300_utf8`), a folder of the reference-games folder, or the
 //! folder of a game (its `Data` folder, `Save/System.sav` and `save_goldens/` are then looked for
 //! inside it). The checkpoints are `<MapStem>_static` (the free tile nearest the map's centre,
 //! facing down), `<MapStem>_<Event>_talk1` (the tile in front of the first event, in the order of
@@ -85,7 +85,7 @@ use wolf_parsers::save_cipher::{NativeSaveCipher, SaveHeaderRecord};
 use wolf_parsers::text::encode_shift_jis;
 
 const TARGETS_DIR: &str = ".targets";
-/// Reference games: the alias and the `.targets/` folder (those of `golden_compare`).
+/// Reference games: the alias and the reference-games folder (those of `golden_compare`).
 const TARGETS: [(&str, &str); 5] = [
     ("sample", "wolf_game"),
     ("v200", "v200"),

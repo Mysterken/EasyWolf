@@ -508,8 +508,7 @@ type V305Fields = (
     bool,
 );
 
-/// What the v3.05 to v3.651 builds write of the `0x9E` layout, by version magic (STATUS
-/// handoff, `save_format.md` §9, `universal_native_save_system.md` §3.1): whether the header
+/// What the v3.05 to v3.651 builds write of the `0x9E` layout, by version magic: whether the header
 /// maps (and with them, from the same `0x93`, the map record's layer count word, the record
 /// list and a character's integer maps and string keys) and the keyed table are written, the lengths of a
 /// character's runs, whether the string sets and the
@@ -517,7 +516,7 @@ type V305Fields = (
 /// a character holds its kind, and whether the system block holds the runs
 /// (from `0x8D`; every row past it also reaches `0x8E`). No row reaches `0x9E`, the getters'.
 /// Before `0x93` (the `maps` column) the background-sound tables are one uncounted entry each and
-/// the music has three level words (`universal_native_save_system.md` §3.1).
+/// the music has three level words.
 const V305_TO_V3651_FIELDS: [V305Fields; 8] = [
     (
         0x8A, false, false, 34, 13, 0, 0, false, false, 0, false, false,
@@ -2483,7 +2482,7 @@ fn a_0x80_save_frames_its_variable_store_past_the_system_tail() {
 
 #[test]
 fn a_walk_that_lands_on_zero_bytes_frames_no_store() {
-    // 2026-11-30 torture run: a 0x91 save's map record is not the one the walk reads, which
+    // Regression: a 0x91 save's map record is not the one the walk reads, which
     // then reached a run of zero bytes that reads as an empty store, so every variable of
     // the save read 0. A walk that cannot go on through the party is no frame: the search
     // takes over (here it finds none, as a fresh store holds no banks to find).

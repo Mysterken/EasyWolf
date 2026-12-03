@@ -1,5 +1,5 @@
 //! Per layout, which bytes of a character (map events at rest, hero, followers) and of the
-//! system block are equal in every native save under `.targets`, and which differ
+//! system block are equal in every native save in the scanned folder, and which differ
 //! (the input of the fresh stream's constants table).
 //! Tooling only: it prints field names (object offsets), byte offsets inside the field and byte
 //! values. Game text (names, file names) and the engine-owned position and direction words are
@@ -9,7 +9,7 @@
 //! save_invariants [DIR] [--slots]
 //! ```
 //!
-//! `DIR` defaults to the workspace's `.targets`. `--slots` keeps the `SaveDataNN.sav` slots and
+//! `DIR` defaults to the configured reference-games folder. `--slots` keeps the `SaveDataNN.sav` slots and
 //! leaves `System.sav` out. Identical streams count once.
 
 use std::collections::{BTreeMap, HashSet};

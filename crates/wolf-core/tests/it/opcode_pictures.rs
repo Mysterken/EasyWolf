@@ -1015,7 +1015,7 @@ fn screen_mask_commands_set_pictures_mask_ops_characters_and_map() {
 
 /// Before 3.00 `\wE[n]` is no code: v2.24 and v2.2961 show `\wE[3]` as its six characters
 /// (a 14-character line measured natively), v3.05 on set the border with it
-/// (`font_typography.md` §8). A text picture and a message show it alike; `\E` borders in
+///. A text picture and a message show it alike; `\E` borders in
 /// both eras.
 #[test]
 fn the_border_width_code_is_text_in_v2_data() {

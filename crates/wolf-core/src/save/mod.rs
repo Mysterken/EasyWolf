@@ -171,7 +171,7 @@ pub type SaveEntropy = Rc<dyn Fn() -> u8>;
 /// no save to take it from: by the length of the settings in its `Game.dat` (the byte at
 /// offset 10 of the file), the **lowest** magic known to ship with data of that length, so
 /// that no build of the data refuses the save as one of a newer build
-/// (`universal_native_save_system.md` §3, rule 3):
+///:
 ///
 /// | settings | magic | builds the data ships with |
 /// |---|---|---|
@@ -202,7 +202,7 @@ pub const NATIVE_MAGICS: [(usize, u16); 8] = [
 const FIRST_V3_MAGIC: u16 = 0x8A;
 
 /// The magic each v3 build writes, by the minor of its executable's file version: the first
-/// minor of each run of builds that share one (`universal_native_save_system.md` §2.1).
+/// minor of each run of builds that share one.
 const EXECUTABLE_MAGICS: [(u16, u16); 13] = [
     (5, 0x8A),
     (113, 0x8B),

@@ -90,12 +90,10 @@ doc-check:
 machete:
     cargo machete
 
-# Two rules the type system cannot enforce: the platform frontends (wolf-desktop, wolf-android,
-# wolf-web) hold no gameplay logic (event commands, opcodes, variable-store math), and nothing
-# under crates/ quotes a disassembly load address or decompiler name. `just help lint-boundaries`
-# for the opt-out pragma; the rules are listed by `python3 tools/lint_boundaries.py --list`.
+# Rules the type system cannot enforce: frontends hold no gameplay logic, and public source
+# comments stay clean-room without internal references or native binary internals.
 [group('check')]
-[doc('Check the architectural boundaries (no frontend gameplay, no disassembly addresses)')]
+[doc('Check architectural boundaries and clean-room comment hygiene')]
 lint-boundaries:
     python3 tools/lint_boundaries.py
 
@@ -108,9 +106,9 @@ lint-boundaries:
 lint-complexity:
     python3 tools/lint_complexity.py
 
-# Public documentation hygiene: no reverse-engineering/milestone/private-spec leaks,
+# Public documentation hygiene: clean-room boundaries, HR/Mermaid rules,
 # no decorative heading emojis, and no broken relative links across docs/public/,
-# root README/CONTRIBUTING, and crate READMEs. Use `--report` for a full wave inventory.
+# root README/CONTRIBUTING, and crate READMEs. Use `--report` for a full inventory.
 [group('check')]
 [doc('Check public documentation hygiene and relative links')]
 lint-docs *ARGS:
@@ -432,8 +430,8 @@ fuzz-ce GAME=game:
 render-map GAME=game MAP="3" *EXTRA:
     cargo run -p wolf-tools --bin render_map -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }} {{MAP}} {{EXTRA}}
 
-# Runs static lint, map sweep and fast bot exploration across every game in .targets/woditor_games
-# (or DIR), several games at a time, and prints one table. A Pro game is skipped. Exits 1 when a game
+# Runs static lint, map sweep and fast bot exploration across every game in a local games
+# directory (`DIR`), several games at a time, and prints one table. Exits 1 when a game
 # panics, skips an opcode or meets an engine fault. EXTRA: --filter NAME, --json FILE,
 # --markdown FILE, --explore-ticks N, --sweep-ticks N, --jobs N, --strict-static.
 [group('audit')]
@@ -441,10 +439,10 @@ render-map GAME=game MAP="3" *EXTRA:
 audit-corpus DIR=".targets/woditor_games" *EXTRA:
     cargo run -p wolf-tools --profile audit --bin audit_corpus -- --dir {{quote(DIR)}} {{EXTRA}}
 
-# Boots each editor release of .targets/woditor_versions and the Sample Games of .targets/fixtures, 120
-# ticks each, and checks they load, keep the era invariants and skip no opcode; absent folders are skipped.
+# Boots reference editor builds and Sample Games when present locally, 120 ticks each, and
+# checks they load, keep era invariants and skip no opcode; absent folders are skipped.
 [group('audit')]
-[doc('Multi-era boot matrix over the reference builds')]
+[doc('Multi-era boot matrix over local reference builds')]
 test-eras:
     cargo run -p wolf-tools --bin check_eras
 
@@ -458,8 +456,8 @@ test-eras:
 bench GAME=game TICKS="600" *EXTRA:
     {{slot}}cargo run -p wolf-tools --release --bin bench -- "{{GAME}}" --ticks {{TICKS}} {{EXTRA}}
 
-# Plays 300 ticks (title, menu, first map) of each reference game under .targets/ in a process of its
-# own and checks the heap peak and VmHWM against hard ceilings; a game that is not there is skipped.
+# Plays 300 ticks (title, menu, first map) of each configured reference game in its own process
+# and checks heap peak and VmHWM against hard ceilings; absent games are skipped.
 # Exits 1 when one is over. `mem_report` shows where a game's bytes go.
 [group('audit')]
 [doc("Verify engine memory usage against hard ceiling budgets")]

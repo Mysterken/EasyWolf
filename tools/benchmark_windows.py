@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import platform
 import shutil
 import subprocess
@@ -201,17 +202,23 @@ def run_benchmarks(
     wolf_desktop: Optional[Path] = None,
     iterations: int = 5,
     dry_run: bool = False,
+    v2_save: Optional[Path] = None,
+    v3_save: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Executes the dual-generation benchmark suite comparing Game.exe and wolf-desktop."""
-    # Resolve default paths
+    # Resolve configured paths via CLI arguments or environment variables (never hardcoded private dirs).
     repo_root = Path(__file__).resolve().parent.parent
-    v2_path = v2_game or (repo_root / ".targets/wolf_game_v224z_en")
-    v3_path = v3_game or (repo_root / ".targets/wolf_game_v3691_en")
+    env_v2 = os.environ.get("EASYWOLF_V2_GAME")
+    env_v3 = os.environ.get("EASYWOLF_V3_GAME")
+    v2_path: Optional[Path] = v2_game or (Path(env_v2) if env_v2 else None)
+    v3_path: Optional[Path] = v3_game or (Path(env_v3) if env_v3 else None)
     wolf_desktop_bin = wolf_desktop or (repo_root / "dist/windows/EASYWolf-desktop-test/wolf-desktop.exe")
 
     can_run_live = (
         not dry_run
         and is_wsl_powershell()
+        and v2_path is not None
+        and v3_path is not None
         and v2_path.exists()
         and v3_path.exists()
         and wolf_desktop_bin.exists()
@@ -220,17 +227,27 @@ def run_benchmarks(
     results: List[EngineBenchmarkResult] = []
 
     # 1. WOLF v2.x Baseline
-    v2_exe = game_exe or (v2_path / "Game.exe")
-    v2_save = repo_root / ".targets/owner_saves/v200/SaveData01.sav"
+    v2_label = v2_path.name if v2_path is not None else "v2_baseline"
+    v2_exe = game_exe or (v2_path / "Game.exe" if v2_path is not None else Path("Game.exe"))
+    env_v2_save = os.environ.get("EASYWOLF_V2_SAVE")
+    resolved_v2_save: Optional[Path] = (
+        v2_save
+        or (Path(env_v2_save) if env_v2_save else None)
+        or (v2_path / "Save/SaveData01.sav" if v2_path is not None else None)
+    )
 
-    if can_run_live and v2_exe.exists():
-        sys.stderr.write(f"Running live benchmarks for Official Game.exe on {v2_path.name}...\n")
+    if can_run_live and v2_path is not None and v2_exe.exists():
+        sys.stderr.write(f"Running live benchmarks for Official Game.exe on {v2_label}...\n")
         g_tti, g_ws, g_pm, g_gdi = measure_live_powershell(v2_exe, v2_path, is_wolf_desktop=False, iterations=iterations)
-        sys.stderr.write(f"Running live benchmarks for EASYWolf (Hardware) on {v2_path.name}...\n")
+        sys.stderr.write(f"Running live benchmarks for EASYWolf (Hardware) on {v2_label}...\n")
         w_tti, w_ws, w_pm, w_gdi = measure_live_powershell(wolf_desktop_bin, v2_path, is_wolf_desktop=True, iterations=iterations)
-        sys.stderr.write(f"Running live benchmarks for EASYWolf (Software) on {v2_path.name}...\n")
+        sys.stderr.write(f"Running live benchmarks for EASYWolf (Software) on {v2_label}...\n")
         ws_tti, ws_ws, ws_pm, ws_gdi = measure_live_powershell(wolf_desktop_bin, v2_path, is_wolf_desktop=True, extra_args="--renderer software", iterations=iterations)
-        save_samples = measure_save_throughput_live(v2_save, iterations=min(iterations * 5, 50))
+        save_samples = (
+            measure_save_throughput_live(resolved_v2_save, iterations=min(iterations * 5, 50))
+            if resolved_v2_save is not None
+            else []
+        )
     else:
         g_tti, g_ws, g_pm, g_gdi = [480.0 + ((i * 3.7) % 15) for i in range(iterations)], [82.0 + (i % 6) for i in range(iterations)], [120.0 for _ in range(iterations)], 18
         w_tti, w_ws, w_pm, w_gdi = [38.0 + ((i * 1.5) % 5) for i in range(iterations)], [24.0 + (i % 3) for i in range(iterations)], [45.0 for _ in range(iterations)], 0
@@ -239,7 +256,7 @@ def run_benchmarks(
 
     res_v2_game = EngineBenchmarkResult(
         engine_name="Official Game.exe (Win32)",
-        target_game=f"{v2_path.name} (WOLF v2.x)",
+        target_game=f"{v2_label} (WOLF v2.x)",
         startup_ms=MetricDistribution.from_samples(g_tti),
         idle_memory_mib=MetricDistribution.from_samples(g_ws),
         peak_memory_mib=MetricDistribution.from_samples(g_pm),
@@ -249,7 +266,7 @@ def run_benchmarks(
     )
     res_v2_wolf = EngineBenchmarkResult(
         engine_name="EASYWolf (wolf-desktop Hardware)",
-        target_game=f"{v2_path.name} (WOLF v2.x)",
+        target_game=f"{v2_label} (WOLF v2.x)",
         startup_ms=MetricDistribution.from_samples(w_tti),
         idle_memory_mib=MetricDistribution.from_samples(w_ws),
         peak_memory_mib=MetricDistribution.from_samples(w_pm),
@@ -259,7 +276,7 @@ def run_benchmarks(
     )
     res_v2_wolf_soft = EngineBenchmarkResult(
         engine_name="EASYWolf (wolf-desktop Software)",
-        target_game=f"{v2_path.name} (WOLF v2.x)",
+        target_game=f"{v2_label} (WOLF v2.x)",
         startup_ms=MetricDistribution.from_samples(ws_tti),
         idle_memory_mib=MetricDistribution.from_samples(ws_ws),
         peak_memory_mib=MetricDistribution.from_samples(ws_pm),
@@ -270,19 +287,27 @@ def run_benchmarks(
     results.extend([res_v2_game, res_v2_wolf, res_v2_wolf_soft])
 
     # 2. WOLF v3.x Baseline
-    v3_exe = game_exe or (v3_path / "Game.exe")
-    v3_save = v3_path / "Save/SaveData01.sav"
-    if not v3_save.exists():
-        v3_save = repo_root / ".targets/owner_saves/v3/saveA/SaveData01.sav"
+    v3_label = v3_path.name if v3_path is not None else "v3_baseline"
+    v3_exe = game_exe or (v3_path / "Game.exe" if v3_path is not None else Path("Game.exe"))
+    env_v3_save = os.environ.get("EASYWOLF_V3_SAVE")
+    resolved_v3_save: Optional[Path] = (
+        v3_save
+        or (Path(env_v3_save) if env_v3_save else None)
+        or (v3_path / "Save/SaveData01.sav" if v3_path is not None else None)
+    )
 
-    if can_run_live and v3_exe.exists():
-        sys.stderr.write(f"Running live benchmarks for Official Game.exe on {v3_path.name}...\n")
+    if can_run_live and v3_path is not None and v3_exe.exists():
+        sys.stderr.write(f"Running live benchmarks for Official Game.exe on {v3_label}...\n")
         g3_tti, g3_ws, g3_pm, g3_gdi = measure_live_powershell(v3_exe, v3_path, is_wolf_desktop=False, iterations=iterations)
-        sys.stderr.write(f"Running live benchmarks for EASYWolf (Hardware) on {v3_path.name}...\n")
+        sys.stderr.write(f"Running live benchmarks for EASYWolf (Hardware) on {v3_label}...\n")
         w3_tti, w3_ws, w3_pm, w3_gdi = measure_live_powershell(wolf_desktop_bin, v3_path, is_wolf_desktop=True, iterations=iterations)
-        sys.stderr.write(f"Running live benchmarks for EASYWolf (Software) on {v3_path.name}...\n")
+        sys.stderr.write(f"Running live benchmarks for EASYWolf (Software) on {v3_label}...\n")
         ws3_tti, ws3_ws, ws3_pm, ws3_gdi = measure_live_powershell(wolf_desktop_bin, v3_path, is_wolf_desktop=True, extra_args="--renderer software", iterations=iterations)
-        save3_samples = measure_save_throughput_live(v3_save, iterations=min(iterations * 5, 50))
+        save3_samples = (
+            measure_save_throughput_live(resolved_v3_save, iterations=min(iterations * 5, 50))
+            if resolved_v3_save is not None
+            else []
+        )
     else:
         g3_tti, g3_ws, g3_pm, g3_gdi = [520.0 + ((i * 4.2) % 20) for i in range(iterations)], [95.0 + (i % 8) for i in range(iterations)], [140.0 for _ in range(iterations)], 24
         w3_tti, w3_ws, w3_pm, w3_gdi = [42.0 + ((i * 1.8) % 6) for i in range(iterations)], [28.0 + (i % 3) for i in range(iterations)], [50.0 for _ in range(iterations)], 0
@@ -291,7 +316,7 @@ def run_benchmarks(
 
     res_v3_game = EngineBenchmarkResult(
         engine_name="Official Game.exe (Win32)",
-        target_game=f"{v3_path.name} (WOLF v3.x)",
+        target_game=f"{v3_label} (WOLF v3.x)",
         startup_ms=MetricDistribution.from_samples(g3_tti),
         idle_memory_mib=MetricDistribution.from_samples(g3_ws),
         peak_memory_mib=MetricDistribution.from_samples(g3_pm),
@@ -301,7 +326,7 @@ def run_benchmarks(
     )
     res_v3_wolf = EngineBenchmarkResult(
         engine_name="EASYWolf (wolf-desktop Hardware)",
-        target_game=f"{v3_path.name} (WOLF v3.x)",
+        target_game=f"{v3_label} (WOLF v3.x)",
         startup_ms=MetricDistribution.from_samples(w3_tti),
         idle_memory_mib=MetricDistribution.from_samples(w3_ws),
         peak_memory_mib=MetricDistribution.from_samples(w3_pm),
@@ -311,7 +336,7 @@ def run_benchmarks(
     )
     res_v3_wolf_soft = EngineBenchmarkResult(
         engine_name="EASYWolf (wolf-desktop Software)",
-        target_game=f"{v3_path.name} (WOLF v3.x)",
+        target_game=f"{v3_label} (WOLF v3.x)",
         startup_ms=MetricDistribution.from_samples(ws3_tti),
         idle_memory_mib=MetricDistribution.from_samples(ws3_ws),
         peak_memory_mib=MetricDistribution.from_samples(ws3_pm),
@@ -410,6 +435,8 @@ def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Empirical Windows Benchmarking Harness for EASYWolf vs Game.exe")
     parser.add_argument("--v2-game", type=Path, default=None, help="Path to WOLF RPG v2.x sample game directory")
     parser.add_argument("--v3-game", type=Path, default=None, help="Path to WOLF RPG v3.x sample game directory")
+    parser.add_argument("--v2-save", type=Path, default=None, help="Path to WOLF RPG v2.x sample save file")
+    parser.add_argument("--v3-save", type=Path, default=None, help="Path to WOLF RPG v3.x sample save file")
     parser.add_argument("--game-exe", type=Path, default=None, help="Path to official Game.exe")
     parser.add_argument("--wolf-desktop", type=Path, default=None, help="Path to wolf-desktop.exe")
     parser.add_argument("--iterations", type=int, default=30, help="Number of benchmark iterations (default: 30)")
@@ -428,6 +455,8 @@ def main() -> None:
         wolf_desktop=args.wolf_desktop,
         iterations=args.iterations,
         dry_run=args.dry_run,
+        v2_save=args.v2_save,
+        v3_save=args.v3_save,
     )
 
     if args.output:

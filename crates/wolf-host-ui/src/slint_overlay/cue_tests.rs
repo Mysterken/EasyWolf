@@ -1,4 +1,4 @@
-//! The settings modal's UI cues (micro-acoustics and haptics).
+//! The settings modal's UI cues.
 
 use super::*;
 use pretty_assertions::assert_eq;

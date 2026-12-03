@@ -228,7 +228,7 @@ impl NativeContainer {
     /// The container a save of version magic `magic`, read as `self`, is
     /// written in: `self` where the build of that magic reads it, else the
     /// one that build writes, with `self`'s entropy bytes if it has any
-    /// (`universal_native_save_system.md` §3.2, writing rule). A magic
+    ///. A magic
     /// outside the rule, the v2 ones included, keeps `self`.
     #[must_use]
     pub fn for_magic(self, magic: u16) -> Self {

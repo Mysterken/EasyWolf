@@ -64,10 +64,10 @@ Usage:
 
 --prebuilt (or --template) repacks the released easywolf-android.apk instead of building one:
 cargo-apk, aapt, zipalign and apksigner are not run, and neither is the Java build. The
-repacking (manifest patch, assets, 4-byte alignment, signing) is `wolf-desktop --pack`'s
-(section 6): this script finds wolf-desktop
-(--wolf-desktop, the PATH, target/release/), checks the template and runs it. --template is the
-APK, or a folder holding easywolf-android.apk; without it wolf-desktop uses its template cache.
+repacking (manifest patch, assets, 4-byte alignment, signing) is handled by `wolf-desktop --pack`:
+this script finds wolf-desktop (--wolf-desktop, the PATH, target/release/), checks the template
+and runs it. --template is the APK, or a folder holding easywolf-android.apk; without it wolf-desktop
+uses its template cache.
 """
 
 import argparse
@@ -1060,7 +1060,7 @@ def smoke_check_identity(apk_path, identity, env):
 
 def resolve_game(args):
     """The package's name, the game folder and its Data folder: `--data` names the Data folder
-    of any game, `--target` a reference game in .targets/."""
+    of any game, `--target` a named target in the local game directory."""
     if args.data:
         data_dir = Path(args.data).resolve()
         if not data_dir.is_dir():
@@ -1074,7 +1074,7 @@ def resolve_game(args):
     game_dir = TARGETS_DIR / folder
     data_dir = game_dir / "Data"
     if not data_dir.is_dir():
-        fail(f"{data_dir} not found; the target game is not in .targets/ (give --data DIR)")
+        fail(f"{data_dir} not found; pass --data DIR")
     return target, game_dir, data_dir
 
 
@@ -1109,7 +1109,7 @@ def require_wolf_desktop(explicit, what):
 
 
 def pack_command(wolf_desktop, game, targets, out_dir, template_dir=None, compress="none"):
-    """The `wolf-desktop --pack` command line (3.2)."""
+    """Build the `wolf-desktop --pack` command line."""
     command = [str(wolf_desktop), "--pack", str(game), "--targets", targets, "--out", str(out_dir)]
     if template_dir is not None:
         command += ["--template-dir", str(template_dir)]

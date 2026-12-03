@@ -483,7 +483,7 @@ impl<'a> MapCollision<'a> {
     /// Game.exe's movers never hand a diagonal to the tile test: they take
     /// it when four cardinal tests pass, `V` and `H` from `from` and each
     /// again from the position the other leads to
-    /// (`native_click_move_trace.md` 12.4). A
+    ///. A
     /// diagonal step is open here under the same rule.
     fn unit_step_tiles_open(&self, from: HalfPoint, direction: Direction, mover: Mover) -> bool {
         if let Some((horizontal, vertical)) = direction.components() {

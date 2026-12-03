@@ -103,7 +103,7 @@ def find_soundfonts(game_dir, extra):
 
 def resolve_game(args):
     """The package's name, the game folder and its Data folder: `--data` names the Data folder
-    of any game, `--target` a reference game in .targets/."""
+    of any game, `--target` a named target in the local game directory."""
     if args.data:
         data_dir = Path(args.data).resolve()
         if not data_dir.is_dir():

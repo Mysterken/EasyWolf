@@ -43,7 +43,7 @@ use wolf_render::tilemap::{StarFilter, TileMapView, render_layer};
 use wolf_render::{Camera2D, Color, FrameBuffer, Rect, Texture, render_panorama};
 
 const TARGETS_DIR: &str = ".targets";
-/// Target aliases and the `.targets/` folder each names.
+/// Target aliases and the reference-games folder each names.
 const TARGETS: [(&str, &str); 10] = [
     ("sample", "wolf_game_v3691_en"),
     ("v3691", "wolf_game_v3691_en"),

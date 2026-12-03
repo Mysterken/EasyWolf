@@ -576,7 +576,7 @@ mod tests {
 
     #[test]
     fn the_phones_screens_letterbox_as_before() {
-        // The scaler's rules on the owner's displays. A whole-number fit has to cover
+        // The scaler's rules on the phone's two displays. A whole-number fit has to cover
         // 65 % of the screen: 3x (1920 x 1440) covers 55 % of the inner display, so
         // it is fitted by the fraction that just fits instead: 2344 / 640 = 3.6625,
         // 2156 / 640 = 3.36875; on the outer display the fit is 1060 / 640 = 1.65625.

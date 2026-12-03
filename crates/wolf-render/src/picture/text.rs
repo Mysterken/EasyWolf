@@ -30,7 +30,7 @@ pub fn text_size(
 /// screen: `text` is laid out at that scale ([`layout_with_images_scaled`]) and its box divided
 /// by it, truncated. Game.exe measures a 320 x 240 game's text on its 2x surface, where a
 /// border is a screen pixel, so `\E` adds 1 logical pixel per glyph there and 2 at 1x
-/// (`font_typography.md` §8).
+///.
 pub fn text_size_scaled(
     fonts: &FontEngine,
     text: &ExpandedText,
@@ -270,7 +270,7 @@ pub(super) fn logical_blocks(
 }
 
 /// The glyphs of `laid_out` in white on a transparent image its size, for
-/// turning (`pictures.md` §12): tint, opacity and blend apply when it is
+/// turning: tint, opacity and blend apply when it is
 /// drawn.
 pub(super) fn text_texture(
     laid_out: TextView<'_>,

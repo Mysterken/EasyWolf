@@ -621,7 +621,7 @@ fn apply_starts_the_key_config_and_the_scaling_mode() {
 
 #[test]
 fn font_thickness_defaults_to_5() {
-    //
+    // Game.exe initializes the font thickness to 5.
     let info = SystemInfo::default();
     assert!(info.window_defaults().contains(&(SYSTEM_FONT_THICKNESS, 5)));
     let mut vars = VariableStore::new();
@@ -1174,8 +1174,8 @@ fn settings_byte_18_selects_the_bilinear_picture_draw_mode() {
 
 /// The v2.02a and v2.10 `Game.exe` (file version `1.0`) read system variables 113 and up, and 51,
 /// 69, 70, 75, 76 and 83, as -1; with the v2.24 executable, or none known, the screen and tile
-/// sizes read as usual. Their data reads as 2.29 either way (`compat_profile_and_era_tests.md`
-/// §6, confirmed on v2.02a, v2.10, v2.20, v2.24).
+/// sizes read as usual. Their data reads as 2.29 either way (confirmed on
+/// v2.02a, v2.10, v2.20, v2.24).
 #[test]
 fn a_pre_v220_executable_reads_its_missing_system_variables_as_minus_one() {
     use wolf_parsers::ExeVersion;

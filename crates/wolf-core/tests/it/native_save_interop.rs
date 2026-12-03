@@ -325,7 +325,7 @@ fn a_created_save_holds_the_declared_bank_capacities() {
     assert_eq!(native.get_int(2_300_010), None);
 }
 
-// ---- each build's container (universal_native_save_system.md §3.2) ----
+// ---- each build's container ----
 
 /// The 20-byte swap of a mode-3 file, its own inverse.
 fn swap_spans(file: &mut [u8]) {

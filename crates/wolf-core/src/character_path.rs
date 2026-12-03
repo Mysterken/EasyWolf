@@ -1,5 +1,5 @@
 //! Auto Move along a stored plan: the character path API of Game.exe 3.733
-//! (spec `native_click_move_trace.md` section 15).
+//!.
 //!
 //! A character plans once, when the command starts: the shared grid search
 //! of [`crate::find_path`] from its tile (the tile ahead, between tiles) to

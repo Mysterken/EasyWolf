@@ -67,7 +67,7 @@ pub struct Picture {
     /// coordinates.
     pub link_to_scroll: bool,
     /// Scaled nearest-neighbour whatever the picture filter setting: system
-    /// variable 123 was 1 when the picture was shown (Game.exe);
+    /// variable 123 was 1 when the picture was shown (as Game.exe stores it per picture);
     /// a move keeps it. Not part of a save here: a restored picture is false.
     pub nearest_scaling: bool,
     /// How it looks this tick.
@@ -90,8 +90,8 @@ pub struct Picture {
     /// It is kept after the transition finishes, and is 0 for a restored picture and for a
     /// change that took no frames.
     pub duration: u32,
-    /// Clipped by the screen mask while it is active (command 290 target 3 types 1 / 2,
-    /// Game.exe). A new picture is not; a show over a shown picture, a move and
+    /// Clipped by the screen mask while it is active (command 290 target 3 types 1 / 2).
+    /// A new picture is not; a show over a shown picture, a move and
     /// an effect reset keep it. Saved in the savestate's masks section, not with the picture.
     pub mask_enabled: bool,
     motion: Option<Motion>,

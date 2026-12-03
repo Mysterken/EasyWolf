@@ -38,7 +38,7 @@ const V3_LZ4_MODE: u8 = 0x03;
 
 /// How a v3 container under the MT19937 mask is framed: header byte 8. Each
 /// build writes one mode and reads only some of them
-/// (`universal_native_save_system.md` §3.2).
+///.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3Mode {
     /// Mode 1, v3.311's: the payload as it is, not compressed; no span swap.

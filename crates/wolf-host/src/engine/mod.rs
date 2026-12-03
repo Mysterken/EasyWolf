@@ -888,7 +888,7 @@ pub struct EngineHost {
     /// Whether a tap that starts a walk ([`Self::tap_to_walk`]) on a map event the action key can
     /// start walks to it and talks to it; see [`Self::start_tap_to_walk`]. An `EASYWolf` host
     /// option, not Game.exe behaviour. On by default. Not persisted yet: the player settings
-    /// (P4) will make it a saved setting.
+    /// will make it a saved setting.
     pub tap_interact: bool,
     /// The event the tap walk in progress is going to talk to.
     tap_interaction: Option<TapInteraction>,
@@ -943,7 +943,7 @@ pub struct EngineHost {
     /// ([`Self::script_ui_active`]), a drag ([`Self::assist_swipes`]) is
     /// direction presses and a tap ([`Self::assist_tap`]) is a Confirm press.
     /// Off here; the touch front ends turn it on. Not persisted yet: the
-    /// player settings (P4) will make it a saved setting.
+    /// player settings will make it a saved setting.
     pub touch_navigation: bool,
     /// Direction presses a drag made, not yet pressed; one goes in a tick,
     /// with a tick between two so a repeated direction is a new press.

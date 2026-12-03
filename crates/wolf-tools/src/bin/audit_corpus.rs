@@ -19,8 +19,8 @@
 //!   `--explore-ticks` ticks (default 2000) over at most 5 maps: messages
 //!   read, choices answered, faults.
 //!
-//! Without `--dir` the games are those of `.targets/woditor_games/*` and
-//! `.targets/*`; with it, those of `DIR/*` (or `DIR` itself, when it is a game).
+//! Without `--dir` the games are those of the editor-release folders and
+//! the other reference games; with it, those of `DIR/*` (or `DIR` itself, when it is a game).
 //! A game is a folder holding `Data/` with game data in it, `Data.wolf` or
 //! `BasicData.wolf`. A Pro game (`GamePro.exe`, or `.wolfx` files other than wrapped
 //! fonts) with readable data is audited like any other; it is only labelled "Pro" in the report.

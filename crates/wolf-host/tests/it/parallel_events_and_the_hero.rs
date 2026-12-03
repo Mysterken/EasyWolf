@@ -1,4 +1,4 @@
-//! Two things a game's parallel events do to the hero, on the synthetic game (no `.targets/`).
+//! Two things a game's parallel events do to the hero, on the synthetic game (no local game folder).
 //!
 //! - A parallel event that gives the hero a route of only settings (a dash event sets the
 //!   move speed after every step) must not end a tap walk: the settings take effect and the walk

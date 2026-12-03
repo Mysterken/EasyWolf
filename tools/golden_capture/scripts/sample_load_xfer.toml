@@ -7,8 +7,8 @@ boot_timeout_ms = 30000
 tap_hold_ms = 100
 # The native game ran at about 45 logic updates per second (see sample.toml); waits and tap holds convert at it.
 native_ups = 45.0
-# The Save/ both sides start from: .targets/wolf_game/seeds_xfer/Save/, written by `just write-seed` from
-# load_seed/Save/SaveData01.sav with the engine's native writer after a map transfer (spec save_format.md, stage E3b):
+# The Save/ both sides start from: `seeds_xfer/Save/` in the target game folder, written by `just write-seed` from
+# `load_seed/Save/SaveData01.sav` using the engine's native save writer after a map transfer:
 # `write-seed ... --map 2,12,18 --cdb 0,12,4=17`. The engine loads the save on map 1 (SampleMapA), transfers the hero
 # to tile (12, 18) of map 2 (SampleMapB) with command 130 (an open stretch of grass, away from the exit at the bottom
 # and from the events), and saves; the slot is a rebuilt native save (`NativeRebuilt`: tiles, passability, event

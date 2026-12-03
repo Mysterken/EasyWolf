@@ -16,7 +16,7 @@ import zipfile
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 FIXTURES_DIR = os.path.join(REPO_ROOT, "crates", "wolf-parsers", "tests", "fixtures")
-TARGETS_DIR = os.path.join(REPO_ROOT, ".targets")
+SOURCE_ROOT = os.environ.get("EASYWOLF_FIXTURE_SOURCE_DIR", "")
 
 V3_FILES = [
     "BasicData/CDataBase.dat",
@@ -53,10 +53,14 @@ def build_v3_fixture():
     dest_dir = os.path.join(FIXTURES_DIR, "blank_project", "Data")
     os.makedirs(dest_dir, exist_ok=True)
 
-    editor_exe = os.path.join(TARGETS_DIR, "wolf_game", "Editor.exe")
-    data_empty = os.path.join(TARGETS_DIR, "wolf_game", "Data-empty")
+    editor_exe = os.environ.get("EASYWOLF_EDITOR_EXE") or (
+        os.path.join(SOURCE_ROOT, "Editor.exe") if SOURCE_ROOT else ""
+    )
+    data_empty = os.environ.get("EASYWOLF_V3_EMPTY_DATA") or (
+        os.path.join(SOURCE_ROOT, "Data-empty") if SOURCE_ROOT else ""
+    )
 
-    if os.path.isdir(data_empty):
+    if data_empty and os.path.isdir(data_empty):
         print(f"[*] Copying v3 fixture from {data_empty}...")
         for rel in V3_FILES:
             src = os.path.join(data_empty, rel)
@@ -67,7 +71,7 @@ def build_v3_fixture():
                 print(f"  [v3] Copied {rel} ({os.path.getsize(out_path)} bytes)")
         return True
 
-    if os.path.isfile(editor_exe):
+    if editor_exe and os.path.isfile(editor_exe):
         print(f"[*] Reading v3 fixture from embedded ZIP in {editor_exe}...")
         with open(editor_exe, "rb") as f:
             data = f.read()
@@ -103,7 +107,7 @@ def build_v3_fixture():
                         print(f"  [v3] Wrote {rel} ({len(content)} bytes)")
             return True
 
-    print("[-] Warning: No v3 source found (.targets/wolf_game/Data-empty or Editor.exe)")
+    print("[-] Warning: No v3 source found (set EASYWOLF_V3_EMPTY_DATA or EASYWOLF_EDITOR_EXE)")
     return False
 
 
@@ -111,12 +115,14 @@ def build_v2_fixture():
     dest_dir = os.path.join(FIXTURES_DIR, "v224_blank_project", "Data")
     os.makedirs(dest_dir, exist_ok=True)
 
-    src_dir = os.path.join(
-        TARGETS_DIR, "wolf_game_v224", "Other Data Collection", "(Completely Blank Data)", "Data"
+    src_dir = os.environ.get("EASYWOLF_V2_EMPTY_DATA") or (
+        os.path.join(SOURCE_ROOT, "Other Data Collection", "(Completely Blank Data)", "Data")
+        if SOURCE_ROOT
+        else ""
     )
 
-    if not os.path.isdir(src_dir):
-        print(f"[-] Warning: v2 template directory not found at {src_dir}")
+    if not src_dir or not os.path.isdir(src_dir):
+        print("[-] Warning: v2 template directory not found (set EASYWOLF_V2_EMPTY_DATA)")
         return False
 
     print(f"[*] Reading v2.24 fixture from {src_dir}...")

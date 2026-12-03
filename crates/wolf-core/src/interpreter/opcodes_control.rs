@@ -163,8 +163,8 @@ pub(super) fn named_event_exists(
 /// Command 210's call of a map event: the target is `int_args[0]` resolved as
 /// a reference, below 500,000 a map event ID of the map shown (`-1` the
 /// running event), and `int_args[1]` the page, resolved as a reference and
-/// 0 when left out. Game.exe's handler reads the page of its
-/// opcode-prefixed argument array, which is `int_args[1]` here.
+/// 0 when left out. Game.exe's handler reads the page from the second
+/// argument after the opcode, which is `int_args[1]` here.
 ///
 /// `None` when the target is not a map event (a common event, or an ID
 /// below -1, which are [`call_frame`]'s). `Some(None)` when the event, or

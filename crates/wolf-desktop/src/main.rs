@@ -4,7 +4,7 @@
 // Release builds are a pure GUI program: no console window opens beside the
 // game. Debug builds keep the console for logging.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-// Complexity gates. A flat table that
+// Complexity gates (thresholds in the root clippy.toml). A flat table that
 // cannot be split takes `#[allow(clippy::lint, reason = "...")]` on the function itself.
 #![cfg_attr(
     not(test),

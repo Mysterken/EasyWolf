@@ -1,5 +1,5 @@
 //! Behavior anomalies: suspicious runtime patterns that correlate with a semantic divergence
-//! from `Game.exe` without being a skipped command. The interpreter counts them; the sweep tools read them next to the unsupported
+//! from `Game.exe` without being a skipped command (see the opcode interaction audit). The interpreter counts them; the sweep tools read them next to the unsupported
 //! commands ([`EventInterpreter::take_anomalies`]).
 
 use std::fmt;

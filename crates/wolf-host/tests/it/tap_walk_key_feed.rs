@@ -1,7 +1,7 @@
 //! `EASYWolf` host rule: while a tap walk steps the hero, command 123's basic-key read sees the
 //! direction of the step as held, so a map event that waits for "any direction" (a v2.0 game's
 //! room-name label) ends as it does with a key. Not Game.exe behaviour. Runs on the synthetic
-//! game, so no `.targets/` is needed.
+//! game, so no local game folder is needed.
 
 use pretty_assertions::assert_eq;
 use wolf_core::input::MouseState;

@@ -3860,7 +3860,7 @@ fn a_text_picture_draws_only_the_characters_its_typewriter_has_shown() {
 #[test]
 fn a_scaled_text_size_counts_a_border_in_screen_pixels() {
     // `\wE[n]` widens 8 glyphs by 8n logical pixels at 2x and by 16n at 1x
-    // (`font_typography.md` §8); at 1x the size is `text_size`'s.
+    //; at 1x the size is `text_size`'s.
     let fonts = vector_fonts(FontMode::Smooth);
     let width =
         |raw: &str, scale| text_size_scaled(&fonts, &expand(raw, |_, _| None), |_| None, scale).0;
@@ -3884,7 +3884,7 @@ fn a_scaled_text_size_counts_a_border_in_screen_pixels() {
 #[test]
 fn a_scaled_text_size_truncates_an_odd_2x_box() {
     // Game.exe divides the 2x box by the scale and drops the remainder
-    // (`font_typography.md` §8): a 65 px wide box reads 32, not 33.
+    //: a 65 px wide box reads 32, not 33.
     let fonts = vector_fonts(FontMode::Smooth);
     let mut odd_widths = 0;
     for size in 8..24 {

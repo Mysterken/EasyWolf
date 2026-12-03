@@ -6,7 +6,7 @@
 //! write_seed SRC OUT [--data DIR] [--map ID,X,Y] [--hero X,Y] [--var N=V]... [--cdb TYPE,ROW,FIELD=V]... [--erase-picture ID]...
 //! ```
 //!
-//! `SRC` is a native `SaveDataNN.sav` of a game under `.targets/<game>/` (`--data` names the game's
+//! `SRC` is a native `SaveDataNN.sav` of a game under the reference-games folder (`--data` names the game's
 //! `Data` folder when `SRC` lies elsewhere); the other `.sav` files of its folder are given to the
 //! engine too. `OUT` is the file to write, named as the slot (`SaveDataNN.sav`), or a folder to
 //! write it in. `--map ID,X,Y` transfers the hero to tile (X, Y) of map ID, by running command 130
@@ -161,8 +161,8 @@ fn parse_cdb(text: &str) -> Result<CdbEdit, String> {
     })
 }
 
-/// The `Data` folder of the game `src` lies in: `.targets/<game>/Data` for a path below
-/// `.targets/<game>/`.
+/// The `Data` folder of the game `src` lies in: `<game>/Data` for a path below
+/// `<game>/`.
 fn data_folder_of(src: &Path) -> Option<PathBuf> {
     let parts: Vec<_> = src.components().collect();
     let at = parts

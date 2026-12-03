@@ -559,7 +559,7 @@ fn half_diagonals_need_both_cardinal_detours_open() {
     // A cliff face: a wall at tile (0, 1) west of the hero's tile (1, 1)
     // and a ledge (bottom edge blocked) at tile (2, 0). Game.exe's
     // diagonal movers take a diagonal only when the four cardinal tests
-    // of its two L-shaped detours pass (native_click_move_trace.md 12.4).
+    // of its two L-shaped detours pass.
     const F: u32 = FLOOR;
     let cliff = map(3, 3, &[&[F, F, LEDGE, WALL, F, F, F, F, F]]);
     let tileset = test_tileset();
@@ -663,7 +663,7 @@ fn the_path_search_tests_read_the_tiles_at_units_0_and_2() {
     assert!(open(2, 2, 10, 0, false), "the ledge is a destination");
     assert!(!open(4, 2, 10, 0, false), "the wall is not");
     // A quarter tile refuses by the quarter under the half position at
-    // units 0 (event_dispatch.md), and by any low bit at units 2.
+    // units 0, and by any low bit at units 2.
     assert!(!open(6, 2, 10, 0, false), "(6, 3): the lower left quarter");
     assert!(open(6, 1, 10, 0, false), "(6, 2): the upper half is open");
     assert!(!open(6, 1, 2, 2, true), "units 2: any low bit refuses");

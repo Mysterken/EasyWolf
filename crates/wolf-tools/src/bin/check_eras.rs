@@ -1,5 +1,5 @@
 //! Multi-era matrix check: boots each reference build the repository keeps (the editor releases of
-//! `.targets/woditor_versions` and the frozen Sample Games of `.targets/fixtures`) and checks that
+//! the editor-release folders and the frozen Sample Games fixtures) and checks that
 //! it loads, keeps the era invariants and runs its first ticks without a skipped opcode.
 //!
 //! ```text
@@ -7,7 +7,7 @@
 //! check_eras --survey GAMES_DIR
 //! ```
 //!
-//! `ROOT` is the folder holding `.targets` (default: the current directory). A folder that is
+//! `ROOT` is the folder holding the reference-games folder (default: the current directory). A folder that is
 //! absent is skipped with a notice. Per era, one table line: `name`, `footer_byte`,
 //! `adjusted_version`, `magic` (the save version magic), `tile_size`, `legacy_choice` (the
 //! pre-2.30 choice window), `sysvar_37` (the follower spacing), the ticks run and `ok`/`FAIL`.
