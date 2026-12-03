@@ -15,6 +15,7 @@
     "Cargo.toml",
     "README.md",
     "CONTRIBUTING.md",
+    "LEGAL.md",
     "justfile",
     "context7.json",
     "crates/**/Cargo.toml",
@@ -25,7 +26,9 @@
     "docs/public/schemas/*.ksy",
     "docs/public/api-index.html",
     "tools/*.py",
-    "tools/*.sh"
+    "tools/*.sh",
+    "tools/*.ps1",
+    "tools/*.js"
   ],
   "ignore": {
     "useGitignore": true,

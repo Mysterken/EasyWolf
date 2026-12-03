@@ -8,14 +8,17 @@ Follow the strict layered pipeline; never leak platform/OS APIs into lower crate
 
 1. `crates/wolf-parsers`: Stateless binary format readers (`.dat`, `.mps`, `.project`, `.sav`, archives). Uses `#![forbid(unsafe_code)]` and strict clippy lints (`unwrap`, unchecked indexing, plain arithmetic on untrusted data, and `as` casts are denied).
 2. `crates/wolf-core`: Platform-agnostic 60 UPS event VM, game state, pathfinding, and collision logic. Uses `#![forbid(unsafe_code)]` and strict clippy lints.
-3. `crates/wolf-render`: Pure-CPU software rasterizer outputting into a platform-agnostic `FrameBuffer`. Uses `#![forbid(unsafe_code)]`.
-4. `crates/wolf-host`: Platform abstraction layer (VFS, audio, pacing, settings, Slint UI bridges).
-5. `crates/wolf-ui`: Compiled `.slint` UI components (kept separate to isolate generated code and build RAM).
-6. Frontends: `crates/wolf-desktop`, `crates/wolf-web`, `crates/wolf-android`. Keep gameplay logic out of frontends.
+3. `crates/wolf-render`: CPU software (`softbuffer`) and WGPU hardware (`gpu` feature) 2D tilemap, sprite, typography, and picture rasterizer outputting into a platform-agnostic frame pipeline. Uses `#![forbid(unsafe_code)]`.
+4. `crates/wolf-host`: Platform abstraction layer (VFS, audio, pacing, settings, video, custom controls).
+5. `crates/wolf-ui`: Compiled `.slint` UI components (launcher, settings, touch layout editor, developer HUD), kept separate to isolate generated code and build RAM.
+6. `crates/wolf-host-ui`: Slint UI host bridges decoupling `slint` from headless `wolf-host` and `wolf-tools`.
+7. `crates/wolf-packer`: Pure-Rust zero-toolchain game repacker targeting released EasyWolf runtimes.
+8. Frontends & Tooling: `crates/wolf-desktop`, `crates/wolf-web`, `crates/wolf-android` (no gameplay logic in frontends), plus `crates/wolf-tools` (headless QA audits, fuzzers, golden comparison, typography inspection).
 
 ## Documentation & Safety Invariants
 
 - `#![deny(missing_docs)]` is enforced on all workspace crates except `wolf-ui` (generated Slint code). Document every new `pub` item with clean-room terminology and proper backticks (`clippy::doc_markdown`).
+- Keep code comments and docstrings clean-room (`just lint-boundaries`): no internal specs, milestones/waves, x86 binary internals, `.targets/` paths, or workflow jargon (on-disk file format byte layouts remain allowed).
 - Never introduce `unsafe` code without an explicit justification where allowed; core crates forbid `unsafe`.
 - Keep public documentation synchronized with code changes (`docs/public/`, `crates/*/README.md`).
 
@@ -31,6 +34,6 @@ Follow the strict layered pipeline; never leak platform/OS APIs into lower crate
   ```sh
   EASYWOLF_FIXTURES=/nonexistent just check
   ```
-  This runs `cargo fmt --check`, strict `clippy`, `RUSTDOCFLAGS="-D warnings" cargo doc`, `lint_boundaries.py`, `lint_complexity.py`, `lint-extra` (`ruff`, `typos`, `shellcheck`, `actionlint`, `zizmor`), workspace tests, all 24 Python tool test suites, and `wasm32-unknown-unknown` checks.
-- For documentation updates, also verify `python3 tools/build_docs.py --fast`.
+  This runs `cargo fmt --check`, strict `clippy`, `RUSTDOCFLAGS="-D warnings" cargo doc`, `lint_boundaries.py`, `lint_complexity.py`, `lint_public_docs.py`, `lint-extra` (`ruff`, `typos`, `shellcheck`, `actionlint`, `zizmor`), workspace tests, all 22 Python tool test suites, and `wasm32-unknown-unknown` checks.
+- For documentation updates, also verify `python3 tools/build_docs.py --fast` and `just qa-docs`.
 - Write commit messages using Conventional Commits (for example, `fix(core): handle empty choice branch`).

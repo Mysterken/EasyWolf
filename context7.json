@@ -19,8 +19,9 @@
     "STATUS.md"
   ],
   "rules": [
-    "Use the 8-crate pipeline order: wolf-parsers -> wolf-core -> wolf-render -> wolf-host -> frontends (wolf-desktop, wolf-web, wolf-android) + wolf-ui.",
-    "Never recommend unsafe Rust in core crates or edits outside documented clean-room behavior.",
-    "Verify code edits with `just check` (or `EASYWOLF_FIXTURES=/nonexistent just check` when binary fixtures are absent)."
+    "Follow the 11-crate workspace architecture: wolf-parsers -> wolf-core -> wolf-render -> wolf-host -> wolf-host-ui / wolf-ui / wolf-packer -> frontends (wolf-desktop, wolf-web, wolf-android) + wolf-tools.",
+    "Never recommend unsafe Rust in core crates or edits outside clean-room behavioral specifications.",
+    "Keep code comments and public docs clean-room (`just lint-boundaries` and `just lint-docs`); never cite internal specs, milestones, or private fixture paths.",
+    "Verify code edits with `just check` (or `EASYWOLF_FIXTURES=/nonexistent just check` when local game fixtures are absent)."
   ]
 }
