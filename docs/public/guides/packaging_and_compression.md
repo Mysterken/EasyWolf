@@ -14,76 +14,76 @@ The fastest method uses only the EasyWolf desktop app (`wolf-desktop --pack`, or
   </div>
   <div class="builder-grid">
     <div class="builder-field">
-      <label for="pkg-platform">Target Platform:</label>
-      <select id="pkg-platform">
-        <option value="all">All five platforms</option>
-        <option value="windows">Windows (Game.exe folder)</option>
-        <option value="linux">Linux / Steam Deck (portable folder)</option>
-        <option value="macos">macOS (.app bundle)</option>
-        <option value="android">Android (standalone APK)</option>
-        <option value="web">Web (PWA folder)</option>
-        <option value="android,web">Android + Web</option>
-      </select>
-    </div>
-    <div class="builder-field">
-      <label for="pkg-gamedir">Game Folder or Archive:</label>
+      <label for="pkg-gamedir">Game Folder or Archive (<code>--pack</code>):</label>
       <input type="text" id="pkg-gamedir" value="./MyWolfGame">
     </div>
     <div class="builder-field">
-      <label for="pkg-outdir">Output Folder (optional):</label>
-      <input type="text" id="pkg-outdir" value="" placeholder="Default: EasyWolf-Exports/&lt;game&gt; on Desktop">
+      <label for="pkg-platform">Target Platform (<code>--targets</code>):</label>
+      <select id="pkg-platform">
+        <option value="all">all</option>
+        <option value="windows">windows</option>
+        <option value="linux">linux</option>
+        <option value="macos">macos</option>
+        <option value="android">android</option>
+        <option value="web">web</option>
+        <option value="android,web">android,web</option>
+      </select>
+    </div>
+    <div class="builder-field">
+      <label for="pkg-outdir">Output Folder (<code>--out</code>, optional):</label>
+      <input type="text" id="pkg-outdir" value="" placeholder="Default: EasyWolf-Exports/&lt;game&gt;">
     </div>
     <div class="builder-field" data-field="preset">
-      <label for="pkg-preset">Distribution Preset:</label>
+      <label for="pkg-preset">Distribution Preset (<code>--preset</code>):</label>
       <select id="pkg-preset">
-        <option value="full">full (default: all menus enabled)</option>
-        <option value="commercial">commercial (hides dev tools &amp; update checks)</option>
-        <option value="minimal">minimal (compact single-page Settings)</option>
-        <option value="kiosk">kiosk (disables Settings, Quick Bar, Dev HUD)</option>
+        <option value="full">full</option>
+        <option value="commercial">commercial</option>
+        <option value="minimal">minimal</option>
+        <option value="kiosk">kiosk</option>
       </select>
     </div>
     <div class="builder-field" data-field="config">
-      <label for="pkg-config">Manifest File (optional):</label>
-      <input type="text" id="pkg-config" value="" placeholder="Auto-detects easywolf.toml in game folder">
+      <label for="pkg-config">Manifest File (<code>--config</code>, optional):</label>
+      <input type="text" id="pkg-config" value="" placeholder="Auto-detects easywolf.toml">
     </div>
     <div class="builder-field" data-field="compress">
-      <label for="pkg-compress-profile">Release Compression:</label>
+      <label for="pkg-compress-profile">Compression (<code>--compress</code>):</label>
       <select id="pkg-compress-profile">
-        <option value="none">none (files as they are)</option>
-        <option value="lossless">lossless (smaller PNGs, same pixels)</option>
-        <option value="balanced">balanced (lossless + desktop audio remux via ffmpeg)</option>
-        <option value="lossy">lossy (256-color pictures, tile sheets kept)</option>
+        <option value="none">none</option>
+        <option value="lossless">lossless</option>
+        <option value="balanced">balanced</option>
+        <option value="lossy">lossy</option>
       </select>
     </div>
     <div class="builder-field" data-field="arch">
-      <label for="pkg-arch">Windows / Linux Processor:</label>
+      <label for="pkg-arch">Desktop Arch (<code>--arch</code>):</label>
       <select id="pkg-arch">
-        <option value="x86_64">x86_64 (default)</option>
+        <option value="x86_64">x86_64</option>
         <option value="arm64">arm64</option>
-        <option value="x86">x86 (Windows only)</option>
+        <option value="x86">x86</option>
       </select>
     </div>
     <div class="builder-field" data-field="key">
-      <label for="pkg-key">Android Key PEM (optional):</label>
-      <input type="text" id="pkg-key" value="" placeholder="Default: your automatic creator key">
+      <label for="pkg-key">Android Key PEM (<code>--android-key</code>, optional):</label>
+      <input type="text" id="pkg-key" value="" placeholder="Default: automatic creator key">
     </div>
     <div class="builder-field" data-field="template-dir">
-      <label for="pkg-template-dir">Local Templates Dir (optional):</label>
+      <label for="pkg-template-dir">Local Templates (<code>--template-dir</code>, optional):</label>
       <input type="text" id="pkg-template-dir" value="" placeholder="Offline runtime templates folder">
     </div>
     <div class="builder-field" data-field="release-tag">
-      <label for="pkg-release-tag">Release Tag (optional):</label>
+      <label for="pkg-release-tag">Release Tag (<code>--release-tag</code>, optional):</label>
       <input type="text" id="pkg-release-tag" value="" placeholder="Default: latest release">
     </div>
     <div class="builder-field checkboxes" data-field="embed-config">
-      <label><input type="checkbox" id="pkg-embed-config"> <code>--embed-config</code> (embed <code>easywolf.toml</code> into Windows PE / Linux ELF binary)</label>
+      <label><input type="checkbox" id="pkg-embed-config"> <code>--embed-config</code></label>
     </div>
   </div>
   <div class="builder-warning" hidden></div>
   <div class="builder-output">
     <pre><code class="language-bash hljs" id="pkg-output-code">wolf-desktop --pack ./MyWolfGame --targets all</code></pre>
   </div>
-  <div class="builder-summary">Default configuration</div>
+  <div class="builder-explain"></div>
 </div>
 
 ## Plug-and-Play Packaging (`wolf-desktop --pack`)

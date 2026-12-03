@@ -30,23 +30,23 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
     <button type="button" class="widget-submode-btn" data-mode="ci">CI &amp; Tests</button>
   </div>
   <div class="builder-grid">
-    <!-- Run Desktop mode -->
+    <!-- Run Desktop mode (order: env -> flags -> [GAME]) -->
     <div class="builder-field" data-modes="run">
-      <label for="cli-run-game">Game Path or Archive (optional):</label>
-      <input type="text" id="cli-run-game" value="path/to/MyGame" placeholder="Leave blank for Console Shelf launcher">
+      <label for="cli-run-log"><code>EASYWOLF_LOG</code> (optional):</label>
+      <input type="text" id="cli-run-log" value="" placeholder="e.g. vm,var,xfer">
     </div>
     <div class="builder-field" data-modes="run">
       <label for="cli-run-renderer"><code>--renderer</code>:</label>
       <select id="cli-run-renderer">
-        <option value="auto">auto (default: hardware GPU when real, else CPU)</option>
-        <option value="wgpu">wgpu (force hardware rasterizer)</option>
-        <option value="software">software (force CPU rasterizer)</option>
+        <option value="auto">auto</option>
+        <option value="wgpu">wgpu</option>
+        <option value="software">software</option>
       </select>
     </div>
     <div class="builder-field" data-modes="run">
       <label for="cli-run-present"><code>--present-mode</code>:</label>
       <select id="cli-run-present">
-        <option value="auto-vsync">auto-vsync (default)</option>
+        <option value="auto-vsync">auto-vsync</option>
         <option value="fifo">fifo</option>
         <option value="fifo-relaxed">fifo-relaxed</option>
         <option value="mailbox">mailbox</option>
@@ -57,15 +57,15 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
     <div class="builder-field" data-modes="run">
       <label for="cli-run-latency"><code>--frame-latency</code>:</label>
       <select id="cli-run-latency">
-        <option value="2">2 (default)</option>
-        <option value="1">1 (low latency)</option>
+        <option value="2">2</option>
+        <option value="1">1</option>
         <option value="3">3</option>
       </select>
     </div>
     <div class="builder-field" data-modes="run">
       <label for="cli-run-tick"><code>--tick-source</code>:</label>
       <select id="cli-run-tick">
-        <option value="timer">timer (default 60 Hz)</option>
+        <option value="timer">timer</option>
         <option value="vsync">vsync</option>
       </select>
     </div>
@@ -73,14 +73,14 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
       <label for="cli-run-timer"><code>--timer</code>:</label>
       <select id="cli-run-timer">
         <option value="default">default</option>
-        <option value="precise">precise (1 ms + spin)</option>
+        <option value="precise">precise</option>
       </select>
     </div>
     <div class="builder-field" data-modes="run">
       <label for="cli-run-filter"><code>--scale-filter</code>:</label>
       <select id="cli-run-filter">
-        <option value="nearest">nearest (crisp pixels, default)</option>
-        <option value="linear">linear (bilinear)</option>
+        <option value="nearest">nearest</option>
+        <option value="linear">linear</option>
       </select>
     </div>
     <div class="builder-field" data-modes="run">
@@ -93,17 +93,21 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
     </div>
     <div class="builder-field" data-modes="run">
       <label for="cli-run-pass"><code>--game-passphrase</code> (optional):</label>
-      <input type="text" id="cli-run-pass" value="" placeholder="Hex passphrase if requested">
+      <input type="text" id="cli-run-pass" value="" placeholder="Hex passphrase">
     </div>
     <div class="builder-field" data-modes="run">
-      <label for="cli-run-log"><code>EASYWOLF_LOG</code> (optional):</label>
-      <input type="text" id="cli-run-log" value="" placeholder="e.g. vm,var,xfer">
+      <label for="cli-run-game"><code>[GAME]</code> Path or Archive (optional):</label>
+      <input type="text" id="cli-run-game" value="path/to/MyGame" placeholder="Leave blank for Console Shelf launcher">
     </div>
     <div class="builder-field checkboxes" data-modes="run">
       <label><input type="checkbox" id="cli-run-intscale"> <code>--integer-scale on</code></label>
-      <label><input type="checkbox" id="cli-run-paused"> <code>--paused</code> (freeze on first frame, unlock dev keys)</label>
+      <label><input type="checkbox" id="cli-run-paused"> <code>--paused</code></label>
     </div>
-    <!-- Repack (--pack) mode -->
+    <!-- Repack (--pack) mode (order: --pack -> --targets -> --out -> --preset -> --config -> --compress -> --arch -> --android-key -> --template-dir -> --release-tag) -->
+    <div class="builder-field" data-modes="pack">
+      <label for="cli-pkg-gamedir"><code>--pack</code> GAME:</label>
+      <input type="text" id="cli-pkg-gamedir" value="path/to/MyGame" placeholder="Folder or .zip/.7z/.rar">
+    </div>
     <div class="builder-field" data-modes="pack">
       <label for="cli-pkg-platform"><code>--targets</code>:</label>
       <select id="cli-pkg-platform">
@@ -117,42 +121,38 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
       </select>
     </div>
     <div class="builder-field" data-modes="pack">
-      <label for="cli-pkg-gamedir"><code>--pack</code> GAME:</label>
-      <input type="text" id="cli-pkg-gamedir" value="path/to/MyGame" placeholder="Folder or .zip/.7z/.rar">
-    </div>
-    <div class="builder-field" data-modes="pack">
       <label for="cli-pkg-outdir"><code>--out</code> (optional):</label>
       <input type="text" id="cli-pkg-outdir" value="" placeholder="Default: EasyWolf-Exports/&lt;game&gt;">
     </div>
     <div class="builder-field" data-modes="pack">
       <label for="cli-pkg-preset"><code>--preset</code>:</label>
       <select id="cli-pkg-preset">
-        <option value="full">full (default)</option>
+        <option value="full">full</option>
         <option value="commercial">commercial</option>
         <option value="minimal">minimal</option>
         <option value="kiosk">kiosk</option>
       </select>
     </div>
     <div class="builder-field" data-modes="pack">
+      <label for="cli-pkg-config"><code>--config</code> (optional):</label>
+      <input type="text" id="cli-pkg-config" value="" placeholder="path/to/easywolf.toml">
+    </div>
+    <div class="builder-field" data-modes="pack">
       <label for="cli-pkg-compress-profile"><code>--compress</code>:</label>
       <select id="cli-pkg-compress-profile">
-        <option value="none">none (default)</option>
+        <option value="none">none</option>
         <option value="lossless">lossless</option>
         <option value="balanced">balanced</option>
         <option value="lossy">lossy</option>
       </select>
     </div>
     <div class="builder-field" data-modes="pack" data-field="arch">
-      <label for="cli-pkg-arch"><code>--arch</code> (Windows/Linux):</label>
+      <label for="cli-pkg-arch"><code>--arch</code>:</label>
       <select id="cli-pkg-arch">
-        <option value="x86_64">x86_64 (default)</option>
+        <option value="x86_64">x86_64</option>
         <option value="arm64">arm64</option>
-        <option value="x86">x86 (Windows only)</option>
+        <option value="x86">x86</option>
       </select>
-    </div>
-    <div class="builder-field" data-modes="pack">
-      <label for="cli-pkg-config"><code>--config</code> (optional):</label>
-      <input type="text" id="cli-pkg-config" value="" placeholder="path/to/easywolf.toml">
     </div>
     <div class="builder-field" data-modes="pack" data-field="key">
       <label for="cli-pkg-key"><code>--android-key</code> (optional):</label>
@@ -173,15 +173,11 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
     <div class="builder-field" data-modes="source">
       <label for="cli-src-tool">Source Tool:</label>
       <select id="cli-src-tool">
-        <option value="apk">tools/package_apk.py (Android APK)</option>
-        <option value="desktop">tools/package_desktop.py (Desktop bundle)</option>
-        <option value="zip">tools/zip_game.py (Web game.zip)</option>
-        <option value="range">tools/range_server.py (HTTP Range dev server)</option>
+        <option value="apk">tools/package_apk.py</option>
+        <option value="desktop">tools/package_desktop.py</option>
+        <option value="zip">tools/zip_game.py</option>
+        <option value="range">tools/range_server.py</option>
       </select>
-    </div>
-    <div class="builder-field" data-modes="source" data-field="src-data">
-      <label for="cli-src-data">Game / Data Path:</label>
-      <input type="text" id="cli-src-data" value="path/to/game/Data">
     </div>
     <div class="builder-field" data-modes="source" data-field="src-platform">
       <label for="cli-src-platform"><code>--platform</code>:</label>
@@ -190,6 +186,10 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
         <option value="windows">windows</option>
         <option value="macos">macos</option>
       </select>
+    </div>
+    <div class="builder-field" data-modes="source" data-field="src-data">
+      <label for="cli-src-data">Game / Data Path:</label>
+      <input type="text" id="cli-src-data" value="path/to/game/Data">
     </div>
     <div class="builder-field" data-modes="source" data-field="src-out">
       <label for="cli-src-out">Output Path (optional):</label>
@@ -209,31 +209,31 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
       <input type="text" id="cli-src-port" value="8080">
     </div>
     <div class="builder-field checkboxes" data-modes="source">
-      <label data-field="src-storage"><input type="checkbox" id="cli-src-storage"> <code>--blank --storage</code> (Multi-game launcher APK)</label>
-      <label data-field="src-dev"><input type="checkbox" id="cli-src-dev"> <code>--dev</code> (Debug APK)</label>
+      <label data-field="src-storage"><input type="checkbox" id="cli-src-storage"> <code>--blank --storage</code></label>
+      <label data-field="src-dev"><input type="checkbox" id="cli-src-dev"> <code>--dev</code></label>
     </div>
     <!-- CI & Tests mode -->
     <div class="builder-field" data-modes="ci">
       <label for="cli-ci-recipe">Verification Recipe:</label>
       <select id="cli-ci-recipe">
-        <option value="check">just check (full 11-step CI gate)</option>
-        <option value="quick">just quick (fast edit inner loop)</option>
-        <option value="test-fast">just test-fast (parallel workspace tests)</option>
-        <option value="tool-tests">python3 tools/run_tool_tests.py (Python tool suites)</option>
-        <option value="lint-docs">just lint-docs --report (docs hygiene &amp; links)</option>
-        <option value="qa-docs">just qa-docs (live Playwright portal QA)</option>
+        <option value="check">just check</option>
+        <option value="quick">just quick</option>
+        <option value="test-fast">just test-fast</option>
+        <option value="tool-tests">python3 tools/run_tool_tests.py</option>
+        <option value="lint-docs">just lint-docs --report</option>
+        <option value="qa-docs">just qa-docs</option>
         <option value="test">cargo test --workspace</option>
       </select>
     </div>
     <div class="builder-field checkboxes" data-modes="ci" data-field="ci-strict">
-      <label><input type="checkbox" id="cli-ci-strict" checked> <code>--strict</code> (fail on any soft warning)</label>
+      <label><input type="checkbox" id="cli-ci-strict" checked> <code>--strict</code></label>
     </div>
   </div>
   <div class="builder-warning" hidden></div>
   <div class="builder-output">
     <pre><code class="language-bash hljs">wolf-desktop path/to/MyGame</code></pre>
   </div>
-  <div class="builder-summary">Default configuration</div>
+  <div class="builder-explain"></div>
 </div>
 
 | CLI Flag | Environment Variable | Choices / Values | Default | Description |

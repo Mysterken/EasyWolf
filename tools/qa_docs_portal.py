@@ -295,6 +295,14 @@ def verify_interactive_features(page: Any, base_url: str, theme: str, errors: li
         errors.append(f"[interactive/{theme}] #cli-command-builder Source mode unexpected cmd: {src_cmd!r}")
 
     page.goto(f"{base_url}/tutorials/building_from_source.html", wait_until="domcontentloaded")
+    page.locator('#build-command-builder button[data-mode="web"]').click()
+    page.select_option("#bld-web-mode", "web-drop")
+    web_game_hidden = page.locator('#build-command-builder [data-field="bld-web-game"]').get_attribute("hidden")
+    web_explain = page.locator("#build-command-builder .builder-explain").inner_text().strip()
+    if web_game_hidden is None or not web_explain:
+        errors.append(
+            f"[interactive/{theme}] #build-command-builder web-drop should hide game field and render live explanation"
+        )
     page.locator('#build-command-builder button[data-mode="check"]').click()
     chk_cmd = page.locator("#build-command-builder .builder-output code").inner_text()
     if "just check" not in chk_cmd:

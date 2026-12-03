@@ -69,7 +69,7 @@
     done();
   }
 
-  function renderBuilderOutput(codeEl, cmd, summaryEl, nonDefaults) {
+  function renderBuilderOutput(codeEl, cmd, explainEl, explain) {
     if (codeEl) {
       codeEl.textContent = cmd;
       codeEl.removeAttribute('data-highlighted');
@@ -81,10 +81,27 @@
         }
       }
     }
-    if (summaryEl) {
-      summaryEl.textContent = nonDefaults && nonDefaults.length
-        ? 'Active options: ' + nonDefaults.join(' · ')
-        : 'Default configuration';
+    if (explainEl) {
+      explainEl.innerHTML = '';
+      const mainP = document.createElement('p');
+      mainP.className = 'builder-explain-main';
+      mainP.textContent = (explain && explain.main) || '';
+      explainEl.appendChild(mainP);
+
+      const items = (explain && explain.items) || [];
+      if (items.length) {
+        const ul = document.createElement('ul');
+        ul.className = 'builder-explain-list';
+        items.forEach(([flag, desc]) => {
+          const li = document.createElement('li');
+          const code = document.createElement('code');
+          code.textContent = flag;
+          li.appendChild(code);
+          li.appendChild(document.createTextNode(': ' + desc));
+          ul.appendChild(li);
+        });
+        explainEl.appendChild(ul);
+      }
     }
   }
 
@@ -171,46 +188,63 @@
       }
     }
 
-    const active = [];
+    const presetDesc = {
+      commercial: 'Hides developer tools and update checks for commercial distribution.',
+      minimal: 'Switches Settings to a compact single-page layout.',
+      kiosk: 'Disables Settings, Quick Bar, and Developer HUD for locked kiosk setups.'
+    };
+    const compressDesc = {
+      lossless: 'Recompresses PNG files smaller without changing any pixel.',
+      balanced: 'Applies lossless PNG recompression plus lossless audio remux via ffmpeg on desktop builds.',
+      lossy: 'Quantizes picture PNGs outside MapChip/ and TileSet/ to 256 colors for smallest archives.'
+    };
+
+    const items = [];
     let cmd = `wolf-desktop --pack ${quoteShellArg(gamedir)} --targets ${targets}`;
-    if (targets !== 'all') active.push(`--targets ${targets}`);
+    items.push([`--targets ${targets}`, targets === 'all' ? 'Builds standalone releases for Windows, Linux, macOS, Android, and Web.' : `Packages only the selected platform target(s): ${targets}.`]);
     if (outdir) {
       cmd += ` --out ${quoteShellArg(outdir)}`;
-      active.push('--out');
+      items.push([`--out ${quoteShellArg(outdir)}`, 'Writes exported platform bundles to this destination directory instead of EasyWolf-Exports/<game>.']);
     }
     if (preset && preset !== 'full') {
       cmd += ` --preset ${preset}`;
-      active.push(`--preset ${preset}`);
+      items.push([`--preset ${preset}`, presetDesc[preset] || 'Applies the selected distribution preset.']);
     }
     if (config) {
       cmd += ` --config ${quoteShellArg(config)}`;
-      active.push('--config');
+      items.push([`--config ${quoteShellArg(config)}`, 'Bundles this explicit easywolf.toml manifest into the exported builds.']);
     }
     if (usesArch && embedConfig) {
       cmd += ' --embed-config';
-      active.push('--embed-config');
+      items.push(['--embed-config', 'Embeds easywolf.toml inside Windows PE RCDATA / Linux ELF trailer instead of writing a loose file.']);
     }
     if (compress !== 'none') {
       cmd += ` --compress ${compress}`;
-      active.push(`--compress ${compress}`);
+      items.push([`--compress ${compress}`, compressDesc[compress] || 'Recompresses exported Data/ assets.']);
     }
     if (usesArch && arch !== 'x86_64') {
       cmd += ` --arch ${arch}`;
-      active.push(`--arch ${arch}`);
+      items.push([`--arch ${arch}`, arch === 'arm64' ? 'Selects 64-bit ARM desktop runtimes for Windows/Linux.' : 'Selects 32-bit x86 Windows runtime (Linux has no x86 build).']);
     }
     if (usesKey && key) {
       cmd += ` --android-key ${quoteShellArg(key)}`;
-      active.push('--android-key');
+      items.push([`--android-key ${quoteShellArg(key)}`, 'Signs the exported Android APK with your custom ECDSA P-256 PEM key.']);
     }
     if (templateDir) {
       cmd += ` --template-dir ${quoteShellArg(templateDir)}`;
-      active.push('--template-dir');
+      items.push([`--template-dir ${quoteShellArg(templateDir)}`, 'Reads runtime templates from a local directory offline instead of downloading from GitHub Releases.']);
     }
     if (releaseTag) {
       cmd += ` --release-tag ${quoteShellArg(releaseTag)}`;
-      active.push(`--release-tag ${releaseTag}`);
+      items.push([`--release-tag ${quoteShellArg(releaseTag)}`, 'Pins downloaded release runtime templates to this specific EasyWolf tag.']);
     }
-    return { cmd, active };
+    return {
+      cmd,
+      explain: {
+        main: `Repacks ${gamedir} around released EasyWolf runtimes with no compiler, Android SDK, or Docker required.`,
+        items
+      }
+    };
   }
 
   function initPackageBuilder() {
@@ -219,11 +253,11 @@
     builder.dataset.ewBound = '1';
 
     const codeEl = builder.querySelector('.builder-output code');
-    const summaryEl = builder.querySelector('.builder-summary');
+    const explainEl = builder.querySelector('.builder-explain');
 
     function update() {
-      const { cmd, active } = buildPackCmdFromFields(builder, 'pkg');
-      renderBuilderOutput(codeEl, cmd, summaryEl, active);
+      const { cmd, explain } = buildPackCmdFromFields(builder, 'pkg');
+      renderBuilderOutput(codeEl, cmd, explainEl, explain);
     }
 
     wireBuilderChrome(builder, update);
@@ -238,7 +272,7 @@
 
     const modeBtns = builder.querySelectorAll('.builder-mode-tabs .widget-submode-btn');
     const codeEl = builder.querySelector('.builder-output code');
-    const summaryEl = builder.querySelector('.builder-summary');
+    const explainEl = builder.querySelector('.builder-explain');
     const warnEl = builder.querySelector('.builder-warning');
     let activeMode = 'run';
 
@@ -254,7 +288,7 @@
       if (warnEl) warnEl.hidden = true;
 
       let cmd = '';
-      const active = [];
+      let explain = { main: '', items: [] };
 
       if (activeMode === 'run') {
         const gamedir = (document.getElementById('cli-run-game')?.value || '').trim();
@@ -271,28 +305,68 @@
         const intScale = !!document.getElementById('cli-run-intscale')?.checked;
         const paused = !!document.getElementById('cli-run-paused')?.checked;
 
+        const items = [];
         let prefix = '';
         if (logFilter) {
           prefix = `EASYWOLF_LOG=${quoteShellArg(logFilter)} `;
-          active.push(`EASYWOLF_LOG=${logFilter}`);
+          items.push([`EASYWOLF_LOG=${logFilter}`, 'Filters engine telemetry and diagnostic log channels.']);
         }
         cmd = `${prefix}wolf-desktop`;
-        if (renderer !== 'auto') { cmd += ` --renderer ${renderer}`; active.push(`--renderer ${renderer}`); }
-        if (present !== 'auto-vsync') { cmd += ` --present-mode ${present}`; active.push(`--present-mode ${present}`); }
-        if (latency !== '2') { cmd += ` --frame-latency ${latency}`; active.push(`--frame-latency ${latency}`); }
-        if (tick !== 'timer') { cmd += ` --tick-source ${tick}`; active.push(`--tick-source ${tick}`); }
-        if (timer !== 'default') { cmd += ` --timer ${timer}`; active.push(`--timer ${timer}`); }
-        if (filter !== 'nearest') { cmd += ` --scale-filter ${filter}`; active.push(`--scale-filter ${filter}`); }
-        if (intScale) { cmd += ' --integer-scale on'; active.push('--integer-scale on'); }
-        if (loadState) { cmd += ` --load-state ${quoteShellArg(loadState)}`; active.push('--load-state'); }
-        if (paused) { cmd += ' --paused'; active.push('--paused'); }
-        if (keysFile) { cmd += ` --keys-file ${quoteShellArg(keysFile)}`; active.push('--keys-file'); }
-        if (passphrase) { cmd += ` --game-passphrase ${quoteShellArg(passphrase)}`; active.push('--game-passphrase'); }
+        if (renderer !== 'auto') {
+          cmd += ` --renderer ${renderer}`;
+          items.push([`--renderer ${renderer}`, renderer === 'wgpu' ? 'Forces hardware GPU rendering via WGPU.' : 'Forces CPU software rasterization via softbuffer.']);
+        }
+        if (present !== 'auto-vsync') {
+          cmd += ` --present-mode ${present}`;
+          items.push([`--present-mode ${present}`, 'Overrides the display swapchain presentation mode.']);
+        }
+        if (latency !== '2') {
+          cmd += ` --frame-latency ${latency}`;
+          items.push([`--frame-latency ${latency}`, 'Sets swapchain frame queue depth (1 minimizes input latency).']);
+        }
+        if (tick !== 'timer') {
+          cmd += ` --tick-source ${tick}`;
+          items.push([`--tick-source ${tick}`, 'Drives simulation ticks from display vblank instead of the fixed 60 Hz timer.']);
+        }
+        if (timer !== 'default') {
+          cmd += ` --timer ${timer}`;
+          items.push(['--timer precise', 'Uses a 1 ms precision OS timer with spin-wait before tick deadlines.']);
+        }
+        if (filter !== 'nearest') {
+          cmd += ` --scale-filter ${filter}`;
+          items.push(['--scale-filter linear', 'Applies bilinear filtering instead of crisp nearest-neighbor pixel scaling.']);
+        }
+        if (intScale) {
+          cmd += ' --integer-scale on';
+          items.push(['--integer-scale on', 'Locks upscaling to whole integer multiples (1x, 2x, 3x) with letterboxing.']);
+        }
+        if (loadState) {
+          cmd += ` --load-state ${quoteShellArg(loadState)}`;
+          items.push([`--load-state ${quoteShellArg(loadState)}`, 'Restores an .ewstate savestate or .ewbug.zip bundle on boot and unlocks developer keys.']);
+        }
+        if (paused) {
+          cmd += ' --paused';
+          items.push(['--paused', 'Freezes on the first frame so you can step tick-by-tick (.) or resume (F6).']);
+        }
+        if (keysFile) {
+          cmd += ` --keys-file ${quoteShellArg(keysFile)}`;
+          items.push([`--keys-file ${quoteShellArg(keysFile)}`, 'Loads an additive local keys.toml profile for custom-framed archives.']);
+        }
+        if (passphrase) {
+          cmd += ` --game-passphrase ${quoteShellArg(passphrase)}`;
+          items.push(['--game-passphrase', 'Supplies a creator-provided hex passphrase in RAM for a custom-keyed package.']);
+        }
         if (gamedir) cmd += ` ${quoteShellArg(gamedir)}`;
+        explain = {
+          main: gamedir
+            ? `Launches ${gamedir} directly in the native desktop player.`
+            : 'Opens the Console Shelf game library launcher.',
+          items
+        };
       } else if (activeMode === 'pack') {
         const res = buildPackCmdFromFields(builder, 'cli-pkg');
         cmd = res.cmd;
-        active.push(...res.active);
+        explain = res.explain;
       } else if (activeMode === 'source') {
         const tool = document.getElementById('cli-src-tool')?.value || 'apk';
         const data = (document.getElementById('cli-src-data')?.value || '').trim() || 'path/to/game/Data';
@@ -304,54 +378,74 @@
         const dev = !!document.getElementById('cli-src-dev')?.checked;
 
         const show = (sel, vis) => setFieldVisible(builder.querySelector(`[data-field="${sel}"]`), vis);
-        show('src-data', !storage);
-        show('src-out', tool !== 'range');
-        show('src-compress', tool === 'apk' || tool === 'desktop');
         show('src-platform', tool === 'desktop');
+        show('src-data', !(tool === 'apk' && storage));
+        show('src-out', tool !== 'range');
+        show('src-compress', (tool === 'apk' && !storage) || tool === 'desktop');
         show('src-port', tool === 'range');
         show('src-storage', tool === 'apk');
         show('src-dev', tool === 'apk');
 
+        const items = [];
         if (tool === 'apk') {
           cmd = 'python3 tools/package_apk.py';
           if (storage) {
             cmd += ' --blank --storage';
-            active.push('--blank --storage');
+            items.push(['--blank --storage', 'Builds the multi-game Android launcher APK with All-files-access permission.']);
           } else {
             cmd += ` --data ${quoteShellArg(data)}`;
+            items.push([`--data ${quoteShellArg(data)}`, 'Bundles this game Data folder into a standalone Android APK.']);
           }
-          if (out) { cmd += ` --out-dir ${quoteShellArg(out)}`; active.push('--out-dir'); }
-          if (compress !== 'none') { cmd += ` --compress ${compress}`; active.push(`--compress ${compress}`); }
-          if (dev) { cmd += ' --dev'; active.push('--dev'); }
+          if (out) { cmd += ` --out-dir ${quoteShellArg(out)}`; items.push([`--out-dir ${quoteShellArg(out)}`, 'Writes the signed APK to this folder (default: dist/android).']); }
+          if (!storage && compress !== 'none') { cmd += ` --compress ${compress}`; items.push([`--compress ${compress}`, 'Recompresses bundled game assets before APK assembly.']); }
+          if (dev) { cmd += ' --dev'; items.push(['--dev', 'Builds a faster debug APK instead of a release build.']); }
+          explain = { main: 'Compiles and packages an Android APK from a local source checkout (requires Android SDK/NDK + JDK 17).', items };
         } else if (tool === 'desktop') {
           cmd = `python3 tools/package_desktop.py --platform ${platform} --game ${quoteShellArg(data)}`;
-          active.push(`--platform ${platform}`);
-          if (out) { cmd += ` --out-dir ${quoteShellArg(out)}`; active.push('--out-dir'); }
-          if (compress !== 'none') { cmd += ` --compress ${compress}`; active.push(`--compress ${compress}`); }
+          items.push([`--platform ${platform}`, `Compiles and lays out a standalone ${platform} game bundle.`]);
+          if (out) { cmd += ` --out-dir ${quoteShellArg(out)}`; items.push([`--out-dir ${quoteShellArg(out)}`, 'Writes the desktop bundle to this directory (default: dist/desktop).']); }
+          if (compress !== 'none') { cmd += ` --compress ${compress}`; items.push([`--compress ${compress}`, 'Recompresses bundled Data/ assets.']); }
+          explain = { main: 'Builds a standalone desktop release from source with icon injection and runtime files.', items };
         } else if (tool === 'zip') {
           const dest = out || 'dist/game.zip';
           cmd = `python3 tools/zip_game.py ${quoteShellArg(data)} ${quoteShellArg(dest)}`;
+          items.push([quoteShellArg(data), 'Source game Data folder to archive.']);
+          items.push([quoteShellArg(dest), 'Output ZIP structured for browser HTTP Range streaming.']);
+          explain = { main: 'Packs a game folder into a Range-streamable ZIP archive for the Web Player.', items };
         } else {
           cmd = `python3 tools/range_server.py --directory ${quoteShellArg(data)} --port ${port}`;
-          if (port !== '8080') active.push(`--port ${port}`);
+          items.push([`--directory ${quoteShellArg(data)}`, 'Directory served with HTTP 206 byte-range support.']);
+          items.push([`--port ${port}`, `Local HTTP port (http://127.0.0.1:${port}/).`]);
+          explain = { main: 'Starts a local HTTP Range development server for testing streamed browser games.', items };
         }
       } else if (activeMode === 'ci') {
         const recipe = document.getElementById('cli-ci-recipe')?.value || 'check';
         const strict = !!document.getElementById('cli-ci-strict')?.checked;
         setFieldVisible(builder.querySelector('[data-field="ci-strict"]'), recipe === 'lint-docs');
+        const ciDesc = {
+          check: 'Runs all 11 workspace quality gates (fmt, clippy, rustdoc, boundaries, complexity, docs lint, extra linters, tests, wasm32).',
+          quick: 'Runs the fast edit inner loop (fmt, clippy, boundaries, complexity, wasm32) without tests.',
+          'test-fast': 'Runs workspace unit and integration tests in parallel via cargo-nextest (or cargo test fallback).',
+          'tool-tests': 'Runs all 22 Python tool unit test suites in parallel.',
+          'lint-docs': 'Audits public documentation hygiene, Mermaid directions, horizontal rules, and relative links.',
+          'qa-docs': 'Launches headless Chromium Playwright QA across Desktop & Mobile in Dark & Light themes.',
+          test: 'Runs the standard Cargo workspace test suite.'
+        };
+        const items = [];
         if (recipe === 'tool-tests') {
           cmd = 'python3 tools/run_tool_tests.py';
         } else if (recipe === 'lint-docs') {
           cmd = 'just lint-docs --report' + (strict ? ' --strict' : '');
-          if (strict) active.push('--strict');
+          if (strict) items.push(['--strict', 'Exits non-zero if any violation is present in the report.']);
         } else if (recipe === 'test') {
           cmd = 'cargo test --workspace';
         } else {
           cmd = `just ${recipe}`;
         }
+        explain = { main: ciDesc[recipe] || 'Runs the selected verification suite.', items };
       }
 
-      renderBuilderOutput(codeEl, cmd, summaryEl, active);
+      renderBuilderOutput(codeEl, cmd, explainEl, explain);
     }
 
     modeBtns.forEach(btn => btn.addEventListener('click', () => {
@@ -376,7 +470,7 @@
 
     const modeBtns = builder.querySelectorAll('.builder-mode-tabs .widget-submode-btn');
     const codeEl = builder.querySelector('.builder-output code');
-    const summaryEl = builder.querySelector('.builder-summary');
+    const explainEl = builder.querySelector('.builder-explain');
     let activeMode = 'desktop';
 
     function update() {
@@ -385,61 +479,112 @@
         setFieldVisible(f, modes.includes(activeMode));
       });
 
-      const game = (document.getElementById('bld-game')?.value || '').trim();
-      const port = (document.getElementById('bld-port')?.value || '').trim() || '8080';
-      const release = !!document.getElementById('bld-release')?.checked;
-      const renderer = document.getElementById('bld-renderer')?.value || 'auto';
-      const webMode = document.getElementById('bld-web-mode')?.value || 'web';
-      const androidFlavor = document.getElementById('bld-android-flavor')?.value || 'apk-storage';
-      const compress = document.getElementById('bld-compress')?.value || 'none';
-      const gate = document.getElementById('bld-gate')?.value || 'check';
-
+      const show = (id, vis) => setFieldVisible(builder.querySelector(`[data-field="${id}"]`), vis);
       let cmd = '';
-      const active = [];
+      let explain = { main: '', items: [] };
 
       if (activeMode === 'desktop') {
+        const release = !!document.getElementById('bld-release')?.checked;
+        const game = (document.getElementById('bld-desktop-game')?.value || '').trim();
+        const renderer = document.getElementById('bld-renderer')?.value || 'auto';
+        show('bld-renderer', Boolean(game));
+
+        const items = [];
         if (!game && !release) {
           cmd = 'just build';
+          explain = { main: 'Compiles the full Rust workspace in debug mode (workspace crates use opt-level = 3).', items };
         } else if (!game && release) {
           cmd = 'cargo build --release -p wolf-desktop';
-          active.push('--release');
+          items.push(['--release', 'Builds an optimized release binary at target/release/wolf-desktop.']);
+          explain = { main: 'Compiles the optimized standalone wolf-desktop release binary without launching a game.', items };
         } else {
           cmd = (release ? 'just desktop ' : 'just desktop-dev ') + quoteShellArg(game);
+          items.push([quoteShellArg(game), 'Game folder or archive passed directly to wolf-desktop on launch.']);
           if (renderer !== 'auto') {
             cmd += ` --renderer ${renderer}`;
-            active.push(`--renderer ${renderer}`);
+            items.push([`--renderer ${renderer}`, renderer === 'wgpu' ? 'Forces hardware WGPU rendering.' : 'Forces CPU softbuffer rendering.']);
           }
-          if (release) active.push('release');
+          explain = {
+            main: release
+              ? 'Builds wolf-desktop in release mode and launches the specified game.'
+              : 'Builds wolf-desktop in debug mode (faster compile) and launches the specified game.',
+            items
+          };
         }
       } else if (activeMode === 'web') {
+        const webMode = document.getElementById('bld-web-mode')?.value || 'web';
+        const port = (document.getElementById('bld-web-port')?.value || '').trim() || '8080';
+        const game = (document.getElementById('bld-web-game')?.value || '').trim();
+
+        show('bld-web-port', webMode !== 'web');
+        show('bld-web-game', webMode !== 'web-drop');
+
+        const gameLabel = builder.querySelector('label[for="bld-web-game"]');
+        if (gameLabel) {
+          gameLabel.textContent = webMode === 'web-stream'
+            ? 'Game Data Folder (required):'
+            : 'Game Data Folder (optional):';
+        }
+
+        const items = [];
         if (webMode === 'web') {
           cmd = 'just web' + (game ? ' ' + quoteShellArg(game) : '');
+          if (game) items.push([quoteShellArg(game), 'Links this Data folder into crates/wolf-web/ as the default game.']);
+          explain = { main: 'Compiles wolf-web to WebAssembly (wasm32 + SIMD) into crates/wolf-web/pkg.', items };
         } else if (webMode === 'web-serve') {
           cmd = `just web-serve ${port}` + (game ? ' ' + quoteShellArg(game) : '');
-          if (port !== '8080') active.push(`PORT=${port}`);
+          items.push([port, `Serves crates/wolf-web on http://127.0.0.1:${port}/.`]);
+          if (game) items.push([quoteShellArg(game), 'Links this Data folder as the served game.']);
+          explain = { main: 'Builds the WebAssembly player and starts a local static HTTP server.', items };
         } else if (webMode === 'web-drop') {
           cmd = `just web-drop ${port}`;
-          if (port !== '8080') active.push(`PORT=${port}`);
+          items.push([port, `Serves the blank drag-and-drop launcher on http://127.0.0.1:${port}/.`]);
+          explain = { main: 'Builds and serves the blank Web Player with no bundled game — drop any .zip or folder in the browser to play.', items };
         } else {
-          cmd = `just web-stream ${port} ${quoteShellArg(game || 'path/to/game/Data')}`;
-          if (port !== '8080') active.push(`PORT=${port}`);
+          const targetGame = game || 'path/to/game/Data';
+          cmd = `just web-stream ${port} ${quoteShellArg(targetGame)}`;
+          items.push([port, `Starts the HTTP 206 Range server on http://127.0.0.1:${port}/index.html?stream=game.zip.`]);
+          items.push([quoteShellArg(targetGame), 'Zips this Data folder for on-demand byte-range streaming.']);
+          explain = { main: 'Compiles the Web Player, zips the game for HTTP Range streaming, and serves it locally.', items };
         }
       } else if (activeMode === 'android') {
-        if (androidFlavor === 'apk-storage') {
+        const androidFlavor = document.getElementById('bld-android-flavor')?.value || 'apk-storage';
+        const game = (document.getElementById('bld-android-game')?.value || '').trim();
+        const compress = document.getElementById('bld-compress')?.value || 'none';
+        const isSingleGame = androidFlavor === 'apk';
+
+        show('bld-android-game', isSingleGame);
+        show('bld-compress', isSingleGame);
+
+        const items = [];
+        if (!isSingleGame) {
           cmd = 'just apk-storage';
+          explain = { main: 'Builds the multi-game Android launcher APK (dist/android/easywolf.apk) with All-files-access permission and embedded SoundFont.', items };
         } else {
-          cmd = `just apk GAME=${quoteShellArg(game || 'path/to/game/Data')}`;
+          const targetGame = game || 'path/to/game/Data';
+          cmd = `just apk GAME=${quoteShellArg(targetGame)}`;
+          items.push([`GAME=${quoteShellArg(targetGame)}`, 'Bundles this game Data folder, title, and icon into a standalone APK.']);
           if (compress !== 'none') {
             cmd += ` COMPRESS=${compress}`;
-            active.push(`COMPRESS=${compress}`);
+            items.push([`COMPRESS=${compress}`, 'Recompresses bundled game assets before signing the APK.']);
           }
+          explain = { main: 'Compiles and signs a standalone Android APK with a single game bundled inside.', items };
         }
       } else {
+        const gate = document.getElementById('bld-gate')?.value || 'check';
+        const gateDesc = {
+          check: 'Runs all 11 CI quality gates in sequence (formatting, clippy, rustdoc, boundaries, complexity, docs lint, extra linters, tests, wasm32).',
+          quick: 'Runs fast inner-loop checks (formatting, clippy, boundaries, complexity, wasm32) while skipping unit tests.',
+          'test-fast': 'Runs workspace unit and integration tests in parallel via cargo-nextest (or cargo test fallback).',
+          'lint-docs-strict': 'Audits all 69 public Markdown files for clean-room hygiene, HR/Mermaid rules, and link integrity.',
+          'doc-check': 'Builds workspace Rustdoc with RUSTDOCFLAGS="-D warnings" to catch broken intra-doc links.',
+          'qa-docs': 'Runs live headless Chromium Playwright QA across Desktop & Mobile viewports in Dark & Light themes.'
+        };
         cmd = gate === 'lint-docs-strict' ? 'just lint-docs --report --strict' : `just ${gate}`;
-        if (gate !== 'check') active.push(gate);
+        explain = { main: gateDesc[gate] || 'Runs the selected verification recipe.', items: [] };
       }
 
-      renderBuilderOutput(codeEl, cmd, summaryEl, active);
+      renderBuilderOutput(codeEl, cmd, explainEl, explain);
     }
 
     modeBtns.forEach(btn => btn.addEventListener('click', () => {
@@ -463,7 +608,7 @@
     builder.dataset.ewBound = '1';
 
     const codeEl = builder.querySelector('.builder-output code');
-    const summaryEl = builder.querySelector('.builder-summary');
+    const explainEl = builder.querySelector('.builder-explain');
 
     function update() {
       const task = document.getElementById('aud-task')?.value || 'audit-static';
@@ -480,39 +625,64 @@
       show('aud-target', task !== 'test-eras' && task !== 'typo');
       show('aud-maps', task === 'explore');
       show('aud-ticks', task === 'explore' || task === 'bench');
-      show('aud-filter', task === 'audit-corpus');
+      show('aud-filter', task === 'audit-corpus' || task === 'golden');
       show('aud-exits', task === 'explore');
       show('aud-1thread', task === 'bench');
       show('aud-text', task === 'typo');
       show('aud-fontsize', task === 'typo');
 
+      const filterLabel = builder.querySelector('label[for="aud-filter"]');
+      if (filterLabel) {
+        filterLabel.innerHTML = task === 'golden'
+          ? 'Baseline JSON for <code>--against</code> (optional):'
+          : 'Title <code>--filter</code> (optional):';
+      }
+
       let cmd = '';
-      const active = [task];
+      let explain = { main: '', items: [] };
       const qTarget = quoteShellArg(target);
 
       if (task === 'audit-static') {
         cmd = `just audit-static ${qTarget}`;
+        explain = { main: 'Statically lints all event bytecode, variable/DB bounds, and referenced asset paths without ticking the VM.', items: [[qTarget, 'Game folder or .wolf archive to inspect.']] };
       } else if (task === 'sweep-maps') {
         cmd = `just sweep-maps ${qTarget}`;
+        explain = { main: 'Loads every map in the game headlessly and ticks each for 30 frames to catch panics, missing tiles, and runaway loops.', items: [[qTarget, 'Game folder or .wolf archive to sweep.']] };
       } else if (task === 'explore') {
         cmd = `just explore ${qTarget} ${maps} ${ticks}` + (exitsFirst ? ' --exits-first' : '');
-        if (exitsFirst) active.push('--exits-first');
+        const items = [
+          [qTarget, 'Game folder or .wolf archive to explore.'],
+          [`${maps} ${ticks}`, `Caps bot exploration to ${maps} map(s) and ${ticks} simulation ticks.`]
+        ];
+        if (exitsFirst) items.push(['--exits-first', 'Prioritizes map transitions over local NPC/object interaction.']);
+        explain = { main: 'Runs the autonomous bot player headlessly to navigate geometry, trigger events, and answer dialogue choices.', items };
       } else if (task === 'audit-corpus') {
         cmd = `just audit-corpus ${qTarget}` + (filter ? ` --filter ${quoteShellArg(filter)}` : '');
-        if (filter) active.push('--filter');
+        const items = [[qTarget, 'Directory containing multiple game folders to audit in parallel.']];
+        if (filter) items.push([`--filter ${quoteShellArg(filter)}`, 'Runs only games whose folder/title matches this substring.']);
+        explain = { main: 'Runs static audit, map sweep, and bot exploration across every game in the target corpus directory.', items };
       } else if (task === 'golden') {
         cmd = `cargo run -p wolf-tools --bin golden_compare -- --data-dir ${qTarget}`;
-        if (filter) { cmd += ` --against ${quoteShellArg(filter)}`; }
+        const items = [[`--data-dir ${qTarget}`, 'Game folder containing captured reference golden frames.']];
+        if (filter) {
+          cmd += ` --against ${quoteShellArg(filter)}`;
+          items.push([`--against ${quoteShellArg(filter)}`, 'Compares current match rates against this saved baseline JSON (fails on >0.5% drop).']);
+        }
+        explain = { main: 'Replays recorded input scripts offscreen and compares rendered pixels against reference Game.exe golden frames.', items };
       } else if (task === 'typo') {
         cmd = `cargo run -p wolf-tools --bin inspect_typography -- ${quoteShellArg(text)} ${fontSize}`;
+        explain = { main: 'Measures glyph advances, line wrapping, and ink bounds using EasyWolf’s typography engine.', items: [[`${fontSize}px`, 'Base font size used to compute advance metrics.']] };
       } else if (task === 'bench') {
         cmd = (singleThread ? 'RAYON_NUM_THREADS=1 ' : '') + `just bench ${qTarget} ${ticks}`;
-        if (singleThread) active.push('RAYON_NUM_THREADS=1');
+        const items = [[`${qTarget} ${ticks}`, `Runs ${ticks} headless ticks + renders and prints P50/P95/P99/P99.9 phase latencies.`]];
+        if (singleThread) items.push(['RAYON_NUM_THREADS=1', 'Restricts parallel picture decoding sweep to one worker thread for baseline comparison.']);
+        explain = { main: 'Benchmarks headless VM, scene prep, render, and UI frame phase timings plus a parallel asset decode sweep.', items };
       } else {
         cmd = 'just test-eras';
+        explain = { main: 'Boots official Sample Game fixtures across editor eras (v2.02a–v3.736) for 120 ticks each and checks era invariants.', items: [] };
       }
 
-      renderBuilderOutput(codeEl, cmd, summaryEl, active);
+      renderBuilderOutput(codeEl, cmd, explainEl, explain);
     }
 
     wireBuilderChrome(builder, update);

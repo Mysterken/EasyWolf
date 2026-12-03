@@ -65,8 +65,8 @@
   - [Audio Loop Tags & MIDI Synthesis](explanation/semantics_audio.md)
 - [Empirical Performance Benchmarks](benchmarks.md)
   - [Comparative Benchmark Summary](explanation/bench_summary.md)
-  - [Memory Stability & Leak Analysis](explanation/bench_memory.md)
-  - [Save File Parsing Throughput](explanation/bench_saves.md)
+  - [Memory Architecture & Cache Budgets](explanation/bench_memory.md)
+  - [Save State Pipeline](explanation/bench_saves.md)
 
 # Interactive Tools & Portals
 
