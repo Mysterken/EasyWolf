@@ -34,8 +34,6 @@ flowchart TD
 3. **Superlinear $O(N^2)$ String Table Contention:** On large production saves (8.6 MiB), `Game.exe` exhibits a sharp non-linear latency cliff (jumping from 38.6 ms to 12.4 seconds) due to unindexed linear scans over dynamic string lookup tables and 32-bit CRT heap allocator contention.
 4. **Redundant String Transcoding:** Text entries undergo multiple round-trip Shift-JIS conversions during deserialization.
 
----
-
 ## The EasyWolf Two-Tier Ingestion Pipeline
 
 EasyWolf splits save file parsing into a container tier (`wolf-parsers`) and a state-stream tier (`wolf-core`):
@@ -43,8 +41,6 @@ EasyWolf splits save file parsing into a container tier (`wolf-parsers`) and a s
 - **Contiguous Buffer Ingestion (`NativeSaveCipher`, `wolf-parsers`):** The virtual file system reads the entire `.sav` file once into a contiguous buffer (`&[u8]`). `NativeSaveCipher` (`crates/wolf-parsers/src/save_cipher.rs`) strips the 20-byte envelope, verifies the checksum, unwinds the v2 MSVCRT LCG or v3 MT19937 + block-swap mask, and decompresses LZ4 blocks via `lz4_flex`.
 - **Single-Pass Stream Decoding (`NativeStream::parse` & `NativeSave::parse`, `wolf-core`):** A hand-written cursor (`StateReader`) walks the decrypted payload in one linear pass without per-field OS syscalls or quadratic string-table scans.
 - **Dense-plus-Sparse Storage (`VarTable<T>`):** Normal, string, and system variable banks store indices `< 10,000` in a contiguous `Vec<Option<T>>` (`DENSE_LIMIT = 10_000`) and higher indices in an `FxHashMap`, avoiding per-variable heap fragmentation while preserving sparse saves.
-
----
 
 ## Empirical Save Deserialization Benchmarks (Bare-Metal Windows 11)
 
@@ -94,8 +90,6 @@ Measured on bare-metal **Windows 11 (x86_64)** across official game save files u
 > python3 tools/benchmark_windows.py --iterations 5
 > ```
 
----
-
 ## Low-Overhead Deserialization Mechanics
 
 `wolf-parsers` and `wolf-core` avoid legacy CRT heap churn through linear, bounded data structures:
@@ -103,8 +97,6 @@ Measured on bare-metal **Windows 11 (x86_64)** across official game save files u
 1. **Variable Tables (`VarTable<T>`):** Normal integer variables (`2_000_000..2_999_999`), global strings, and system registers populate contiguous dense vectors below `DENSE_LIMIT = 10_000` and `FxHashMap` tables above, avoiding per-slot heap nodes.
 2. **Lossless Stream Tree (`NativeStream`):** Unmodified blocks (such as untouched database types or raw picture bytes) are preserved in compact contiguous byte vectors for fast, exact native round-tripping on save.
 3. **Engine Savestates (`.ewstate`):** Mid-tick interpreter call stacks (`Vec<Frame>`) are serialized separately by `wolf-core`'s `.ewstate` savestate format rather than inside native `.sav` files.
-
----
 
 ## Atomic Crash-Safe Serialization
 

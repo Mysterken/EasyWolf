@@ -9,7 +9,64 @@ To guarantee bit-accurate and pixel-perfect parity with the original Windows `Ga
 - Compares rasterized pixel outputs against reference golden screenshots captured from authentic `Game.exe` executions.
 - Validates live VM variable state at designated oracle checkpoints.
 
----
+<div class="interactive-command-builder" id="audit-command-builder">
+  <div class="builder-header-row">
+    <div class="builder-header">Interactive Audit &amp; Regression Command Generator</div>
+    <div class="builder-actions">
+      <button type="button" class="builder-action-btn" data-action="reset">Reset</button>
+      <button type="button" class="builder-action-btn primary" data-action="copy">Copy</button>
+    </div>
+  </div>
+  <div class="builder-grid">
+    <div class="builder-field">
+      <label for="aud-task">Audit Tool / Recipe:</label>
+      <select id="aud-task">
+        <option value="audit-static">just audit-static (static bytecode &amp; asset lint)</option>
+        <option value="sweep-maps">just sweep-maps (30-tick headless map sweep)</option>
+        <option value="explore">just explore (autonomous bot exploration)</option>
+        <option value="audit-corpus">just audit-corpus (full corpus suite)</option>
+        <option value="test-eras">just test-eras (multi-era boot matrix)</option>
+        <option value="golden">golden_compare (visual frame comparison)</option>
+        <option value="typo">inspect_typography (word advances &amp; bounds)</option>
+        <option value="bench">just bench (headless P50/P95/P99 latencies)</option>
+      </select>
+    </div>
+    <div class="builder-field" data-field="aud-target">
+      <label for="aud-target">Game / Corpus Directory:</label>
+      <input type="text" id="aud-target" value="path/to/game">
+    </div>
+    <div class="builder-field" data-field="aud-maps">
+      <label for="aud-maps">Max Maps:</label>
+      <input type="text" id="aud-maps" value="5">
+    </div>
+    <div class="builder-field" data-field="aud-ticks">
+      <label for="aud-ticks">Ticks:</label>
+      <input type="text" id="aud-ticks" value="3000">
+    </div>
+    <div class="builder-field" data-field="aud-filter">
+      <label for="aud-filter">Optional <code>--filter</code>:</label>
+      <input type="text" id="aud-filter" value="" placeholder="e.g. Sample Game">
+    </div>
+    <div class="builder-field" data-field="aud-text">
+      <label for="aud-text">Dialogue String:</label>
+      <input type="text" id="aud-text" value="The ancient chest unlocks with a heavy click!">
+    </div>
+    <div class="builder-field" data-field="aud-fontsize">
+      <label for="aud-fontsize">Font Size (px):</label>
+      <input type="text" id="aud-fontsize" value="12">
+    </div>
+    <div class="builder-field checkboxes" data-field="aud-exits">
+      <label><input type="checkbox" id="aud-exits"> <code>--exits-first</code> (prioritize map exits)</label>
+    </div>
+    <div class="builder-field checkboxes" data-field="aud-1thread">
+      <label><input type="checkbox" id="aud-1thread"> <code>RAYON_NUM_THREADS=1</code> (single-thread baseline)</label>
+    </div>
+  </div>
+  <div class="builder-output">
+    <pre><code class="language-bash hljs">just audit-static path/to/game</code></pre>
+  </div>
+  <div class="builder-summary">Active options: audit-static</div>
+</div>
 
 ## Auditing the Full Game Corpus
 
@@ -29,8 +86,6 @@ For each game in the corpus, `audit-corpus` executes three headless stages:
 3. **Bot Exploration:** Launches an autonomous bot player that navigates map geometry, triggers action buttons, answers dialogue choices, and checks for engine faults.
 
 Exit status `0` indicates complete compliance across all titles. Status `1` flags regressions or unhandled events.
-
----
 
 ## Single-Game Headless Auditing
 
@@ -53,8 +108,6 @@ just test-eras
 > [!TIP]
 > Pass a game folder containing `Data/` or a packed `.wolf` archive directly to `just audit-static`, `just sweep-maps`, and `just explore`.
 
----
-
 ## Visual Golden Frame Comparison
 
 The `golden_compare` tool replays recorded input sequences against saved frame checkpoints:
@@ -74,8 +127,6 @@ cargo run -p wolf-tools --bin golden_compare -- --data-dir path/to/game --agains
 - **Pixel Match Threshold:** A frame checkpoint passes when **≥ 98.0%** of evaluated pixels match the reference golden captured from `Game.exe`.
 - **Regression Detection:** When running with `--against baseline.json`, any drop in match rate greater than 0.5% fails the build.
 - **Oracle Verification:** State oracle checkpoints verify that live variables, party coordinates, and event page switches match expected runtime state.
-
----
 
 ## Invariants Checked During Audit
 

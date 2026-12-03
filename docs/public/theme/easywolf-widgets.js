@@ -24,69 +24,507 @@
     });
   }
 
-  // 5. Interactive Packaging Command Generator (wolf-desktop --pack)
-  function initCommandBuilder() {
-    const builder = document.getElementById('package-command-builder');
-    if (!builder) return;
+  // 5. Unified Interactive Command Generator (Packaging, CLI, Source Build, Regression Audits)
+  function quoteShellArg(val) {
+    const s = String(val || '').trim();
+    if (!s) return '""';
+    if (/[\s"'$`\\()&;|<>]/.test(s)) {
+      return '"' + s.replace(/(["\\$`])/g, '\\$1') + '"';
+    }
+    return s;
+  }
 
-    const platformSel = document.getElementById('pkg-platform');
-    const gameDirInput = document.getElementById('pkg-gamedir');
-    const outDirInput = document.getElementById('pkg-outdir');
-    const compressSel = document.getElementById('pkg-compress-profile');
-    const presetSel = document.getElementById('pkg-preset');
-    const configInput = document.getElementById('pkg-config');
-    const archSel = document.getElementById('pkg-arch');
-    const archField = document.getElementById('field-arch');
-    const keyInput = document.getElementById('pkg-key');
-    const keyField = document.getElementById('field-key');
-    const codeOutput = document.getElementById('pkg-output-code');
+  function copyBuilderCommand(text, btn) {
+    const finish = () => {
+      if (!btn) return;
+      const prev = btn.dataset.origLabel || btn.textContent || 'Copy';
+      btn.dataset.origLabel = prev;
+      btn.textContent = 'Copied!';
+      btn.classList.add('copied');
+      clearTimeout(btn._copyTimer);
+      btn._copyTimer = setTimeout(() => {
+        btn.textContent = prev;
+        btn.classList.remove('copied');
+      }, 1500);
+    };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(text).then(finish).catch(() => {
+        fallbackCopy(text, finish);
+      });
+    } else {
+      fallbackCopy(text, finish);
+    }
+  }
 
-    function updateCommand() {
-      const targets = platformSel ? platformSel.value : 'all';
-      const gamedir = (gameDirInput && gameDirInput.value.trim()) || 'path/to/MyGame';
-      const outdir = outDirInput ? outDirInput.value.trim() : '';
-      const compress = compressSel ? compressSel.value : 'none';
-      const preset = presetSel ? presetSel.value : 'full';
-      const config = configInput ? configInput.value.trim() : '';
-      const arch = archSel ? archSel.value : 'x86_64';
-      const key = keyInput ? keyInput.value.trim() : '';
+  function fallbackCopy(text, done) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (_) {}
+    document.body.removeChild(ta);
+    done();
+  }
 
-      // --arch only changes the Windows and Linux runtimes; --android-key only the APK.
-      const list = targets === 'all' ? ['windows', 'linux', 'macos', 'android', 'web'] : targets.split(',');
-      const usesArch = list.includes('windows') || list.includes('linux');
-      const usesKey = list.includes('android');
-      if (archField) archField.style.display = usesArch ? 'flex' : 'none';
-      if (keyField) keyField.style.display = usesKey ? 'flex' : 'none';
-
-      let cmd = `wolf-desktop --pack "${gamedir}" --targets ${targets}`;
-      if (outdir) cmd += ` --out "${outdir}"`;
-      if (preset && preset !== 'full') cmd += ` --preset ${preset}`;
-      if (config) cmd += ` --config "${config}"`;
-      if (compress !== 'none') cmd += ` --compress ${compress}`;
-      if (usesArch && arch !== 'x86_64') cmd += ` --arch ${arch}`;
-      if (usesKey && key) cmd += ` --android-key "${key}"`;
-
-      if (codeOutput) {
-        codeOutput.textContent = cmd;
-        codeOutput.removeAttribute('data-highlighted');
-        if (window.hljs) {
-          if (typeof hljs.highlightElement === 'function') {
-            hljs.highlightElement(codeOutput);
-          } else if (typeof hljs.highlightBlock === 'function') {
-            hljs.highlightBlock(codeOutput);
-          }
+  function renderBuilderOutput(codeEl, cmd, summaryEl, nonDefaults) {
+    if (codeEl) {
+      codeEl.textContent = cmd;
+      codeEl.removeAttribute('data-highlighted');
+      if (window.hljs) {
+        if (typeof hljs.highlightElement === 'function') {
+          hljs.highlightElement(codeEl);
+        } else if (typeof hljs.highlightBlock === 'function') {
+          hljs.highlightBlock(codeEl);
         }
       }
     }
+    if (summaryEl) {
+      summaryEl.textContent = nonDefaults && nonDefaults.length
+        ? 'Active options: ' + nonDefaults.join(' · ')
+        : 'Default configuration';
+    }
+  }
 
-    [platformSel, gameDirInput, outDirInput, compressSel, presetSel, configInput, archSel, keyInput].forEach(el => {
-      if (el) {
-        el.addEventListener('input', updateCommand);
-        el.addEventListener('change', updateCommand);
+  function wireBuilderChrome(builder, resetFn) {
+    const copyBtn = builder.querySelector('[data-action="copy"]');
+    const resetBtn = builder.querySelector('[data-action="reset"]');
+    const codeEl = builder.querySelector('.builder-output code');
+
+    builder.querySelectorAll('input, select').forEach(el => {
+      if (el.type === 'checkbox') {
+        el.dataset.defaultChecked = el.checked ? '1' : '0';
+      } else if (el.dataset.defaultVal === undefined) {
+        el.dataset.defaultVal = el.value;
       }
     });
 
-    updateCommand();
+    if (copyBtn && codeEl) {
+      copyBtn.addEventListener('click', () => {
+        copyBuilderCommand(codeEl.textContent.trim(), copyBtn);
+      });
+    }
+    if (resetBtn) {
+      resetBtn.addEventListener('click', () => {
+        builder.querySelectorAll('input, select').forEach(el => {
+          if (el.type === 'checkbox') {
+            el.checked = el.dataset.defaultChecked === '1';
+          } else if (el.dataset.defaultVal !== undefined) {
+            el.value = el.dataset.defaultVal;
+          }
+        });
+        if (typeof resetFn === 'function') resetFn();
+      });
+    }
+  }
+
+  function setFieldVisible(fieldEl, visible) {
+    if (!fieldEl) return;
+    fieldEl.hidden = !visible;
+  }
+
+  function bindInputs(builder, handler) {
+    builder.querySelectorAll('input, select').forEach(el => {
+      el.addEventListener('input', handler);
+      el.addEventListener('change', handler);
+    });
+  }
+
+  function buildPackCmdFromFields(builder, prefix) {
+    const val = (id) => {
+      const el = document.getElementById(prefix + '-' + id);
+      return el ? el.value.trim() : '';
+    };
+    const checked = (id) => {
+      const el = document.getElementById(prefix + '-' + id);
+      return !!(el && el.checked);
+    };
+
+    const targets = val('platform') || 'all';
+    const gamedir = val('gamedir') || './MyWolfGame';
+    const outdir = val('outdir');
+    const compress = val('compress-profile') || 'none';
+    const preset = val('preset') || 'full';
+    const config = val('config');
+    const arch = val('arch') || 'x86_64';
+    const key = val('key');
+    const templateDir = val('template-dir');
+    const releaseTag = val('release-tag');
+    const embedConfig = checked('embed-config');
+
+    const list = targets === 'all' ? ['windows', 'linux', 'macos', 'android', 'web'] : targets.split(',');
+    const usesArch = list.includes('windows') || list.includes('linux');
+    const usesKey = list.includes('android');
+
+    setFieldVisible(builder.querySelector('[data-field="arch"]'), usesArch);
+    setFieldVisible(builder.querySelector('[data-field="key"]'), usesKey);
+    setFieldVisible(builder.querySelector('[data-field="embed-config"]'), usesArch);
+
+    const warnEl = builder.querySelector('.builder-warning');
+    if (warnEl) {
+      const linuxX86 = list.includes('linux') && arch === 'x86';
+      warnEl.hidden = !linuxX86;
+      if (linuxX86) {
+        warnEl.textContent = 'Note: Linux has no 32-bit x86 runtime in EasyWolf releases; --arch x86 fails for linux while any other selected targets still build.';
+      }
+    }
+
+    const active = [];
+    let cmd = `wolf-desktop --pack ${quoteShellArg(gamedir)} --targets ${targets}`;
+    if (targets !== 'all') active.push(`--targets ${targets}`);
+    if (outdir) {
+      cmd += ` --out ${quoteShellArg(outdir)}`;
+      active.push('--out');
+    }
+    if (preset && preset !== 'full') {
+      cmd += ` --preset ${preset}`;
+      active.push(`--preset ${preset}`);
+    }
+    if (config) {
+      cmd += ` --config ${quoteShellArg(config)}`;
+      active.push('--config');
+    }
+    if (usesArch && embedConfig) {
+      cmd += ' --embed-config';
+      active.push('--embed-config');
+    }
+    if (compress !== 'none') {
+      cmd += ` --compress ${compress}`;
+      active.push(`--compress ${compress}`);
+    }
+    if (usesArch && arch !== 'x86_64') {
+      cmd += ` --arch ${arch}`;
+      active.push(`--arch ${arch}`);
+    }
+    if (usesKey && key) {
+      cmd += ` --android-key ${quoteShellArg(key)}`;
+      active.push('--android-key');
+    }
+    if (templateDir) {
+      cmd += ` --template-dir ${quoteShellArg(templateDir)}`;
+      active.push('--template-dir');
+    }
+    if (releaseTag) {
+      cmd += ` --release-tag ${quoteShellArg(releaseTag)}`;
+      active.push(`--release-tag ${releaseTag}`);
+    }
+    return { cmd, active };
+  }
+
+  function initPackageBuilder() {
+    const builder = document.getElementById('package-command-builder');
+    if (!builder || builder.dataset.ewBound) return;
+    builder.dataset.ewBound = '1';
+
+    const codeEl = builder.querySelector('.builder-output code');
+    const summaryEl = builder.querySelector('.builder-summary');
+
+    function update() {
+      const { cmd, active } = buildPackCmdFromFields(builder, 'pkg');
+      renderBuilderOutput(codeEl, cmd, summaryEl, active);
+    }
+
+    wireBuilderChrome(builder, update);
+    bindInputs(builder, update);
+    update();
+  }
+
+  function initCliCommandBuilder() {
+    const builder = document.getElementById('cli-command-builder');
+    if (!builder || builder.dataset.ewBound) return;
+    builder.dataset.ewBound = '1';
+
+    const modeBtns = builder.querySelectorAll('.builder-mode-tabs .widget-submode-btn');
+    const codeEl = builder.querySelector('.builder-output code');
+    const summaryEl = builder.querySelector('.builder-summary');
+    const warnEl = builder.querySelector('.builder-warning');
+    let activeMode = 'run';
+
+    function updateModeVisibility() {
+      builder.querySelectorAll('.builder-field[data-modes]').forEach(f => {
+        const modes = (f.dataset.modes || '').split(/\s+/);
+        setFieldVisible(f, modes.includes(activeMode));
+      });
+    }
+
+    function update() {
+      updateModeVisibility();
+      if (warnEl) warnEl.hidden = true;
+
+      let cmd = '';
+      const active = [];
+
+      if (activeMode === 'run') {
+        const gamedir = (document.getElementById('cli-run-game')?.value || '').trim();
+        const renderer = document.getElementById('cli-run-renderer')?.value || 'auto';
+        const present = document.getElementById('cli-run-present')?.value || 'auto-vsync';
+        const latency = document.getElementById('cli-run-latency')?.value || '2';
+        const tick = document.getElementById('cli-run-tick')?.value || 'timer';
+        const timer = document.getElementById('cli-run-timer')?.value || 'default';
+        const filter = document.getElementById('cli-run-filter')?.value || 'nearest';
+        const loadState = (document.getElementById('cli-run-state')?.value || '').trim();
+        const passphrase = (document.getElementById('cli-run-pass')?.value || '').trim();
+        const keysFile = (document.getElementById('cli-run-keys')?.value || '').trim();
+        const logFilter = (document.getElementById('cli-run-log')?.value || '').trim();
+        const intScale = !!document.getElementById('cli-run-intscale')?.checked;
+        const paused = !!document.getElementById('cli-run-paused')?.checked;
+
+        let prefix = '';
+        if (logFilter) {
+          prefix = `EASYWOLF_LOG=${quoteShellArg(logFilter)} `;
+          active.push(`EASYWOLF_LOG=${logFilter}`);
+        }
+        cmd = `${prefix}wolf-desktop`;
+        if (renderer !== 'auto') { cmd += ` --renderer ${renderer}`; active.push(`--renderer ${renderer}`); }
+        if (present !== 'auto-vsync') { cmd += ` --present-mode ${present}`; active.push(`--present-mode ${present}`); }
+        if (latency !== '2') { cmd += ` --frame-latency ${latency}`; active.push(`--frame-latency ${latency}`); }
+        if (tick !== 'timer') { cmd += ` --tick-source ${tick}`; active.push(`--tick-source ${tick}`); }
+        if (timer !== 'default') { cmd += ` --timer ${timer}`; active.push(`--timer ${timer}`); }
+        if (filter !== 'nearest') { cmd += ` --scale-filter ${filter}`; active.push(`--scale-filter ${filter}`); }
+        if (intScale) { cmd += ' --integer-scale on'; active.push('--integer-scale on'); }
+        if (loadState) { cmd += ` --load-state ${quoteShellArg(loadState)}`; active.push('--load-state'); }
+        if (paused) { cmd += ' --paused'; active.push('--paused'); }
+        if (keysFile) { cmd += ` --keys-file ${quoteShellArg(keysFile)}`; active.push('--keys-file'); }
+        if (passphrase) { cmd += ` --game-passphrase ${quoteShellArg(passphrase)}`; active.push('--game-passphrase'); }
+        if (gamedir) cmd += ` ${quoteShellArg(gamedir)}`;
+      } else if (activeMode === 'pack') {
+        const res = buildPackCmdFromFields(builder, 'cli-pkg');
+        cmd = res.cmd;
+        active.push(...res.active);
+      } else if (activeMode === 'source') {
+        const tool = document.getElementById('cli-src-tool')?.value || 'apk';
+        const data = (document.getElementById('cli-src-data')?.value || '').trim() || 'path/to/game/Data';
+        const out = (document.getElementById('cli-src-out')?.value || '').trim();
+        const compress = document.getElementById('cli-src-compress')?.value || 'none';
+        const platform = document.getElementById('cli-src-platform')?.value || 'linux';
+        const port = (document.getElementById('cli-src-port')?.value || '').trim() || '8080';
+        const storage = !!document.getElementById('cli-src-storage')?.checked;
+        const dev = !!document.getElementById('cli-src-dev')?.checked;
+
+        const show = (sel, vis) => setFieldVisible(builder.querySelector(`[data-field="${sel}"]`), vis);
+        show('src-data', !storage);
+        show('src-out', tool !== 'range');
+        show('src-compress', tool === 'apk' || tool === 'desktop');
+        show('src-platform', tool === 'desktop');
+        show('src-port', tool === 'range');
+        show('src-storage', tool === 'apk');
+        show('src-dev', tool === 'apk');
+
+        if (tool === 'apk') {
+          cmd = 'python3 tools/package_apk.py';
+          if (storage) {
+            cmd += ' --blank --storage';
+            active.push('--blank --storage');
+          } else {
+            cmd += ` --data ${quoteShellArg(data)}`;
+          }
+          if (out) { cmd += ` --out-dir ${quoteShellArg(out)}`; active.push('--out-dir'); }
+          if (compress !== 'none') { cmd += ` --compress ${compress}`; active.push(`--compress ${compress}`); }
+          if (dev) { cmd += ' --dev'; active.push('--dev'); }
+        } else if (tool === 'desktop') {
+          cmd = `python3 tools/package_desktop.py --platform ${platform} --game ${quoteShellArg(data)}`;
+          active.push(`--platform ${platform}`);
+          if (out) { cmd += ` --out-dir ${quoteShellArg(out)}`; active.push('--out-dir'); }
+          if (compress !== 'none') { cmd += ` --compress ${compress}`; active.push(`--compress ${compress}`); }
+        } else if (tool === 'zip') {
+          const dest = out || 'dist/game.zip';
+          cmd = `python3 tools/zip_game.py ${quoteShellArg(data)} ${quoteShellArg(dest)}`;
+        } else {
+          cmd = `python3 tools/range_server.py --directory ${quoteShellArg(data)} --port ${port}`;
+          if (port !== '8080') active.push(`--port ${port}`);
+        }
+      } else if (activeMode === 'ci') {
+        const recipe = document.getElementById('cli-ci-recipe')?.value || 'check';
+        const strict = !!document.getElementById('cli-ci-strict')?.checked;
+        setFieldVisible(builder.querySelector('[data-field="ci-strict"]'), recipe === 'lint-docs');
+        if (recipe === 'tool-tests') {
+          cmd = 'python3 tools/run_tool_tests.py';
+        } else if (recipe === 'lint-docs') {
+          cmd = 'just lint-docs --report' + (strict ? ' --strict' : '');
+          if (strict) active.push('--strict');
+        } else if (recipe === 'test') {
+          cmd = 'cargo test --workspace';
+        } else {
+          cmd = `just ${recipe}`;
+        }
+      }
+
+      renderBuilderOutput(codeEl, cmd, summaryEl, active);
+    }
+
+    modeBtns.forEach(btn => btn.addEventListener('click', () => {
+      modeBtns.forEach(b => b.classList.toggle('active', b === btn));
+      activeMode = btn.dataset.mode || 'run';
+      update();
+    }));
+
+    wireBuilderChrome(builder, () => {
+      activeMode = 'run';
+      modeBtns.forEach(b => b.classList.toggle('active', b.dataset.mode === 'run'));
+      update();
+    });
+    bindInputs(builder, update);
+    update();
+  }
+
+  function initBuildCommandBuilder() {
+    const builder = document.getElementById('build-command-builder');
+    if (!builder || builder.dataset.ewBound) return;
+    builder.dataset.ewBound = '1';
+
+    const modeBtns = builder.querySelectorAll('.builder-mode-tabs .widget-submode-btn');
+    const codeEl = builder.querySelector('.builder-output code');
+    const summaryEl = builder.querySelector('.builder-summary');
+    let activeMode = 'desktop';
+
+    function update() {
+      builder.querySelectorAll('.builder-field[data-modes]').forEach(f => {
+        const modes = (f.dataset.modes || '').split(/\s+/);
+        setFieldVisible(f, modes.includes(activeMode));
+      });
+
+      const game = (document.getElementById('bld-game')?.value || '').trim();
+      const port = (document.getElementById('bld-port')?.value || '').trim() || '8080';
+      const release = !!document.getElementById('bld-release')?.checked;
+      const renderer = document.getElementById('bld-renderer')?.value || 'auto';
+      const webMode = document.getElementById('bld-web-mode')?.value || 'web';
+      const androidFlavor = document.getElementById('bld-android-flavor')?.value || 'apk-storage';
+      const compress = document.getElementById('bld-compress')?.value || 'none';
+      const gate = document.getElementById('bld-gate')?.value || 'check';
+
+      let cmd = '';
+      const active = [];
+
+      if (activeMode === 'desktop') {
+        if (!game && !release) {
+          cmd = 'just build';
+        } else if (!game && release) {
+          cmd = 'cargo build --release -p wolf-desktop';
+          active.push('--release');
+        } else {
+          cmd = (release ? 'just desktop ' : 'just desktop-dev ') + quoteShellArg(game);
+          if (renderer !== 'auto') {
+            cmd += ` --renderer ${renderer}`;
+            active.push(`--renderer ${renderer}`);
+          }
+          if (release) active.push('release');
+        }
+      } else if (activeMode === 'web') {
+        if (webMode === 'web') {
+          cmd = 'just web' + (game ? ' ' + quoteShellArg(game) : '');
+        } else if (webMode === 'web-serve') {
+          cmd = `just web-serve ${port}` + (game ? ' ' + quoteShellArg(game) : '');
+          if (port !== '8080') active.push(`PORT=${port}`);
+        } else if (webMode === 'web-drop') {
+          cmd = `just web-drop ${port}`;
+          if (port !== '8080') active.push(`PORT=${port}`);
+        } else {
+          cmd = `just web-stream ${port} ${quoteShellArg(game || 'path/to/game/Data')}`;
+          if (port !== '8080') active.push(`PORT=${port}`);
+        }
+      } else if (activeMode === 'android') {
+        if (androidFlavor === 'apk-storage') {
+          cmd = 'just apk-storage';
+        } else {
+          cmd = `just apk GAME=${quoteShellArg(game || 'path/to/game/Data')}`;
+          if (compress !== 'none') {
+            cmd += ` COMPRESS=${compress}`;
+            active.push(`COMPRESS=${compress}`);
+          }
+        }
+      } else {
+        cmd = gate === 'lint-docs-strict' ? 'just lint-docs --report --strict' : `just ${gate}`;
+        if (gate !== 'check') active.push(gate);
+      }
+
+      renderBuilderOutput(codeEl, cmd, summaryEl, active);
+    }
+
+    modeBtns.forEach(btn => btn.addEventListener('click', () => {
+      modeBtns.forEach(b => b.classList.toggle('active', b === btn));
+      activeMode = btn.dataset.mode || 'desktop';
+      update();
+    }));
+
+    wireBuilderChrome(builder, () => {
+      activeMode = 'desktop';
+      modeBtns.forEach(b => b.classList.toggle('active', b.dataset.mode === 'desktop'));
+      update();
+    });
+    bindInputs(builder, update);
+    update();
+  }
+
+  function initAuditCommandBuilder() {
+    const builder = document.getElementById('audit-command-builder');
+    if (!builder || builder.dataset.ewBound) return;
+    builder.dataset.ewBound = '1';
+
+    const codeEl = builder.querySelector('.builder-output code');
+    const summaryEl = builder.querySelector('.builder-summary');
+
+    function update() {
+      const task = document.getElementById('aud-task')?.value || 'audit-static';
+      const target = (document.getElementById('aud-target')?.value || '').trim() || 'path/to/game';
+      const ticks = (document.getElementById('aud-ticks')?.value || '').trim() || '3000';
+      const maps = (document.getElementById('aud-maps')?.value || '').trim() || '5';
+      const filter = (document.getElementById('aud-filter')?.value || '').trim();
+      const text = (document.getElementById('aud-text')?.value || '').trim() || 'The ancient chest unlocks with a heavy click!';
+      const fontSize = (document.getElementById('aud-fontsize')?.value || '').trim() || '12';
+      const exitsFirst = !!document.getElementById('aud-exits')?.checked;
+      const singleThread = !!document.getElementById('aud-1thread')?.checked;
+
+      const show = (id, vis) => setFieldVisible(builder.querySelector(`[data-field="${id}"]`), vis);
+      show('aud-target', task !== 'test-eras' && task !== 'typo');
+      show('aud-maps', task === 'explore');
+      show('aud-ticks', task === 'explore' || task === 'bench');
+      show('aud-filter', task === 'audit-corpus');
+      show('aud-exits', task === 'explore');
+      show('aud-1thread', task === 'bench');
+      show('aud-text', task === 'typo');
+      show('aud-fontsize', task === 'typo');
+
+      let cmd = '';
+      const active = [task];
+      const qTarget = quoteShellArg(target);
+
+      if (task === 'audit-static') {
+        cmd = `just audit-static ${qTarget}`;
+      } else if (task === 'sweep-maps') {
+        cmd = `just sweep-maps ${qTarget}`;
+      } else if (task === 'explore') {
+        cmd = `just explore ${qTarget} ${maps} ${ticks}` + (exitsFirst ? ' --exits-first' : '');
+        if (exitsFirst) active.push('--exits-first');
+      } else if (task === 'audit-corpus') {
+        cmd = `just audit-corpus ${qTarget}` + (filter ? ` --filter ${quoteShellArg(filter)}` : '');
+        if (filter) active.push('--filter');
+      } else if (task === 'golden') {
+        cmd = `cargo run -p wolf-tools --bin golden_compare -- --data-dir ${qTarget}`;
+        if (filter) { cmd += ` --against ${quoteShellArg(filter)}`; }
+      } else if (task === 'typo') {
+        cmd = `cargo run -p wolf-tools --bin inspect_typography -- ${quoteShellArg(text)} ${fontSize}`;
+      } else if (task === 'bench') {
+        cmd = (singleThread ? 'RAYON_NUM_THREADS=1 ' : '') + `just bench ${qTarget} ${ticks}`;
+        if (singleThread) active.push('RAYON_NUM_THREADS=1');
+      } else {
+        cmd = 'just test-eras';
+      }
+
+      renderBuilderOutput(codeEl, cmd, summaryEl, active);
+    }
+
+    wireBuilderChrome(builder, update);
+    bindInputs(builder, update);
+    update();
+  }
+
+  function initCommandBuilder() {
+    initPackageBuilder();
+    initCliCommandBuilder();
+    initBuildCommandBuilder();
+    initAuditCommandBuilder();
   }
 
   // 6. WOLF RPG Typography Simulator (standard backslash escape codes)
@@ -346,6 +784,29 @@
         activeCategory = pill.getAttribute('data-tcat') || 'all';
         filterCards();
       });
+    });
+  }
+
+  function initTroubleshootingCards() {
+    document.querySelectorAll('.trouble-entry p > strong:first-child').forEach(strong => {
+      if (strong.classList.contains('trouble-badge')) return;
+      const raw = strong.textContent.trim();
+      const norm = raw.toLowerCase();
+      let cls = '';
+      let label = raw.replace(/:$/, '');
+      if (norm === 'symptoms:' || norm === 'symptom:') {
+        cls = 'trouble-badge-symptom';
+      } else if (norm === 'cause:' || norm === 'causes:') {
+        cls = 'trouble-badge-cause';
+      } else if (norm === 'fix:' || norm === 'solution:') {
+        cls = 'trouble-badge-fix';
+        label = 'Fix';
+      }
+      if (!cls) return;
+      const badge = document.createElement('span');
+      badge.className = `trouble-badge ${cls}`;
+      badge.textContent = label;
+      strong.replaceWith(badge);
     });
   }
 
@@ -715,6 +1176,7 @@
     };
 
     function selectTab(targetPanel) {
+      if (typeof hideHudTooltip === 'function') hideHudTooltip();
       tabChips.forEach(c => c.classList.toggle('active', c.dataset.panel === targetPanel));
       panels.forEach(p => {
         const isMatch = p.id === targetPanel;
@@ -737,6 +1199,78 @@
         pagerRow.style.display = targetPanel === 'slint-panel-variables' ? 'flex' : 'none';
       }
     }
+
+    // Viewport-clamped floating tooltip so column tooltips are never clipped by scroll boxes
+    let tooltipEl = document.querySelector('.hud-floating-tooltip');
+    if (!tooltipEl) {
+      tooltipEl = document.createElement('div');
+      tooltipEl.className = 'hud-floating-tooltip';
+      tooltipEl.setAttribute('role', 'tooltip');
+      document.body.appendChild(tooltipEl);
+    }
+    let activeTooltipTarget = null;
+
+    function hideHudTooltip() {
+      activeTooltipTarget = null;
+      if (tooltipEl) tooltipEl.style.display = 'none';
+    }
+
+    function showHudTooltip(target) {
+      const text = target && target.getAttribute('data-tooltip');
+      if (!text || !tooltipEl) return;
+      activeTooltipTarget = target;
+      tooltipEl.textContent = text;
+      tooltipEl.style.display = 'block';
+      tooltipEl.style.visibility = 'hidden';
+
+      const rect = target.getBoundingClientRect();
+      const tipW = tooltipEl.offsetWidth || 240;
+      const tipH = tooltipEl.offsetHeight || 48;
+      const minTop = 56; // clear sticky top navigation bar
+
+      let top = rect.top - tipH - 8;
+      if (top < minTop) {
+        top = rect.bottom + 8;
+      }
+      if (top + tipH > window.innerHeight - 10) {
+        top = Math.max(10, window.innerHeight - tipH - 10);
+      }
+      let left = rect.left + rect.width / 2 - tipW / 2;
+      left = Math.max(10, Math.min(left, window.innerWidth - tipW - 10));
+
+      tooltipEl.style.top = Math.round(top) + 'px';
+      tooltipEl.style.left = Math.round(left) + 'px';
+      tooltipEl.style.visibility = 'visible';
+    }
+
+    root.addEventListener('mouseover', (e) => {
+      const tip = e.target.closest('.hud-tooltip[data-tooltip]');
+      if (tip && root.contains(tip)) {
+        showHudTooltip(tip);
+      }
+    });
+    root.addEventListener('mouseout', (e) => {
+      const tip = e.target.closest('.hud-tooltip[data-tooltip]');
+      if (tip && tip === activeTooltipTarget && !tip.contains(e.relatedTarget)) {
+        hideHudTooltip();
+      }
+    });
+    root.addEventListener('click', (e) => {
+      const tip = e.target.closest('.hud-tooltip[data-tooltip]');
+      if (tip && root.contains(tip)) {
+        if (activeTooltipTarget === tip && tooltipEl.style.display === 'block') {
+          hideHudTooltip();
+        } else {
+          showHudTooltip(tip);
+        }
+      } else {
+        hideHudTooltip();
+      }
+    });
+    window.addEventListener('scroll', hideHudTooltip, { passive: true });
+    root.querySelectorAll('[style*="overflow-x"]').forEach(sc => {
+      sc.addEventListener('scroll', hideHudTooltip, { passive: true });
+    });
 
     tabChips.forEach(chip => chip.addEventListener('click', () => {
       selectTab(chip.dataset.panel);
@@ -1837,317 +2371,6 @@
     showKsy('map');
   }
 
-  // 19. Interactive Packaging Target Resolver (reference/cli_tools.md)
-  function initPackagingTargetResolver() {
-    const root = document.getElementById('packaging-target-resolver');
-    if (!root) return;
-
-    const targets = {
-      'pack': {
-        title: 'Repack a Game with the Released Runtimes (Recommended)',
-        tool: 'wolf-desktop --pack',
-        prereqs: 'None: the wolf-desktop download only (runtimes are fetched once, checked and cached)',
-        rules: 'Repacks easywolf-*.exe / easywolf-linux-* / easywolf-macos-universal.zip / easywolf-android.apk / easywolf-web.zip around the game; APK signed with the creator key or --android-key (ECDSA P-256 PEM).',
-        verify: 'just t wolf-desktop -E \'test(pack::)\'',
-        controls: [
-          { id: 'game', type: 'text', label: '--pack GAME', default: 'path/to/MyGame', placeholder: 'Game folder or .zip/.7z/.rar' },
-          { id: 'targets', type: 'select', label: '--targets', options: ['all', 'windows', 'linux', 'macos', 'android', 'web', 'android,web'], default: 'all' },
-          { id: 'out', type: 'text', label: '--out', default: '', placeholder: 'Default: EasyWolf-Exports/<game>' },
-          { id: 'compress', type: 'select', label: '--compress', options: ['none', 'lossless', 'balanced', 'lossy'], default: 'none' },
-          { id: 'arch', type: 'select', label: '--arch (Windows/Linux)', options: ['x86_64', 'arm64', 'x86'], default: 'x86_64' },
-          { id: 'preset', type: 'select', label: '--preset', options: ['', 'commercial', 'minimal', 'kiosk', 'full'], default: '' },
-          { id: 'config', type: 'text', label: '--config', default: '', placeholder: 'Optional: easywolf.toml' },
-          { id: 'embed_config', type: 'checkbox', label: '--embed-config', default: false },
-          { id: 'key', type: 'text', label: '--android-key', default: '', placeholder: 'Default: creator key' },
-          { id: 'template_dir', type: 'text', label: '--template-dir', default: '', placeholder: 'Offline: folder of release files' }
-        ],
-        buildCmd: (o) => {
-          let cmd = `wolf-desktop --pack ${o.game || 'path/to/MyGame'} --targets ${o.targets || 'all'}`;
-          if (o.out) cmd += ` --out ${o.out}`;
-          if (o.compress && o.compress !== 'none') cmd += ` --compress ${o.compress}`;
-          if (o.arch && o.arch !== 'x86_64') cmd += ` --arch ${o.arch}`;
-          if (o.preset) cmd += ` --preset ${o.preset}`;
-          if (o.config) cmd += ` --config ${o.config}`;
-          if (o.embed_config) cmd += ' --embed-config';
-          if (o.key) cmd += ` --android-key ${o.key}`;
-          if (o.template_dir) cmd += ` --template-dir ${o.template_dir}`;
-          return cmd;
-        }
-      },
-      'android': {
-        title: 'Android APK from Source (Contributors)',
-        tool: 'tools/package_apk.py',
-        prereqs: 'Java 17 JDK, Android SDK/NDK (25b+), cargo-apk, Rust target aarch64-linux-android',
-        rules: 'Icons auto-generated (mipmap-*dpi); assets packaged in APK assets/Data/; OpenSLES/AAudio low-latency backend configured.',
-        verify: 'python3 tools/test_package_apk.py',
-        controls: [
-          { id: 'data', type: 'text', label: '--data', default: 'Data', placeholder: 'Path to Data dir' },
-          { id: 'out_dir', type: 'text', label: '--out-dir', default: 'dist/android', placeholder: 'Output folder' },
-          { id: 'compress', type: 'select', label: '--compress', options: ['none', 'lossless', 'balanced', 'lossy'], default: 'none' },
-          { id: 'dev', type: 'checkbox', label: '--dev (Debug APK)', default: false },
-          { id: 'no_smoke', type: 'checkbox', label: '--no-smoke', default: false },
-          { id: 'storage', type: 'checkbox', label: '--storage (External Storage)', default: false },
-          { id: 'blank', type: 'checkbox', label: '--blank (Blank Launcher)', default: false }
-        ],
-        buildCmd: (o) => {
-          let cmd = 'python3 tools/package_apk.py';
-          if (o.storage) {
-            cmd += ' --storage';
-          } else if (o.blank) {
-            cmd += ' --blank';
-          } else if (o.data) {
-            cmd += ` --data ${o.data}`;
-          }
-          if (o.out_dir && o.out_dir !== 'dist/android') {
-            cmd += ` --out-dir ${o.out_dir}`;
-          }
-          if (o.compress && o.compress !== 'none') {
-            cmd += ` --compress ${o.compress}`;
-          }
-          if (o.dev) cmd += ' --dev';
-          if (o.no_smoke) cmd += ' --no-smoke';
-          return cmd;
-        }
-      },
-      'web': {
-        title: 'WebAssembly (WASM) & PWA Streaming from Source (Contributors)',
-        tool: 'tools/zip_game.py & tools/range_server.py',
-        prereqs: 'Python 3.10+, wasm-bindgen-cli, rust target wasm32-unknown-unknown',
-        rules: 'Packs Data/ into a Range-streamable ZIP archive (using ZIP_STORED for *.wolf archives and ZIP_DEFLATED for loose files) served over HTTP 206 Range requests.',
-        verify: 'python3 tools/test_zip_game.py',
-        controls: [
-          { id: 'data', type: 'text', label: 'DATA_DIR', default: 'Data', placeholder: 'Path to Data/' },
-          { id: 'output', type: 'text', label: 'OUT.zip', default: 'dist/game_web.zip', placeholder: 'Output zip' },
-          { id: 'serve', type: 'checkbox', label: 'Use HTTP Range Server', default: false },
-          { id: 'port', type: 'text', label: '--port', default: '8080', placeholder: '8080' }
-        ],
-        buildCmd: (o) => {
-          if (o.serve) {
-            return `python3 tools/range_server.py --directory ${o.data || 'Data'} --port ${o.port || '8080'}`;
-          }
-          return `python3 tools/zip_game.py ${o.data || 'Data'} ${o.output || 'dist/game_web.zip'}`;
-        }
-      },
-      'desktop': {
-        title: 'Desktop Standalone Distribution from Source (Contributors)',
-        tool: 'tools/package_desktop.py & tools/build_windows.py',
-        prereqs: 'Rust toolchain, clang / gcc, mingw-w64 (if cross-compiling for Windows)',
-        rules: 'Embeds PE icon via tools/pe_icon.py; bundles default SoundFont (microGM) and fallbacks.',
-        verify: 'python3 tools/test_package_desktop.py',
-        controls: [
-          { id: 'game', type: 'text', label: '--game', default: 'Data', placeholder: 'Path to game folder' },
-          { id: 'platform', type: 'select', label: '--platform', options: ['windows', 'linux', 'macos'], default: 'windows' },
-          { id: 'out_dir', type: 'text', label: '--out-dir', default: 'dist/desktop', placeholder: 'Output folder' },
-          { id: 'compress', type: 'select', label: '--compress', options: ['none', 'lossless', 'balanced', 'lossy'], default: 'none' }
-        ],
-        buildCmd: (o) => {
-          let cmd = `python3 tools/package_desktop.py --game ${o.game || 'Data'}`;
-          if (o.platform && o.platform !== 'windows') {
-            cmd += ` --platform ${o.platform}`;
-          }
-          if (o.out_dir && o.out_dir !== 'dist/desktop') {
-            cmd += ` --out-dir ${o.out_dir}`;
-          }
-          if (o.compress && o.compress !== 'none') {
-            cmd += ` --compress ${o.compress}`;
-          }
-          return cmd;
-        }
-      },
-      'ci': {
-        title: 'Continuous Integration & Quality Gates',
-        tool: 'tools/run_tool_tests.py / just check',
-        prereqs: 'Python 3.10+, unittest, Rust toolchain, just',
-        rules: 'Executes all 22 Python tool regression suites (APK packager, desktop builder, public docs linter, Kaitai schema checks, boundary linter).',
-        verify: 'All 22 tool suites pass in < 30s',
-        controls: [
-          { id: 'suite', type: 'select', label: 'Test Suite', options: ['python3 tools/run_tool_tests.py', 'just check', 'just lint-docs', 'cargo test'], default: 'python3 tools/run_tool_tests.py' },
-          { id: 'verbose', type: 'checkbox', label: '-v / --verbose', default: false },
-          { id: 'workspace', type: 'checkbox', label: '--workspace (cargo)', default: false },
-          { id: 'release', type: 'checkbox', label: '--release (cargo)', default: false }
-        ],
-        buildCmd: (o) => {
-          let cmd = o.suite || 'python3 tools/run_tool_tests.py';
-          if (cmd.startsWith('cargo')) {
-            if (o.workspace) cmd += ' --workspace';
-            if (o.release) cmd += ' --release';
-          }
-          if (o.verbose) cmd += ' -v';
-          return cmd;
-        }
-      }
-    };
-
-    const targetBtns = root.querySelectorAll('.widget-submode-btn');
-    const titleElem = root.querySelector('[data-role="pkg-title"]');
-    const toolElem = root.querySelector('[data-role="pkg-tool"]');
-    const prereqsElem = root.querySelector('[data-role="pkg-prereqs"]');
-    const cmdElem = root.querySelector('[data-role="pkg-cmd"]');
-    const rulesElem = root.querySelector('[data-role="pkg-rules"]');
-    const verifyElem = root.querySelector('[data-role="pkg-verify"]');
-    const optionsElem = root.querySelector('[data-role="pkg-options"]');
-    const copyBtn = root.querySelector('[data-role="pkg-copy"]');
-
-    let currentTargetKey = 'pack';
-    let currentOptions = {};
-
-    function updateCmd() {
-      const t = targets[currentTargetKey];
-      if (!t || !cmdElem) return;
-      const cmd = t.buildCmd(currentOptions);
-      cmdElem.textContent = cmd;
-    }
-
-    function renderOptions(t) {
-      if (!optionsElem) return;
-      optionsElem.innerHTML = '';
-      currentOptions = {};
-
-      if (!t.controls) return;
-
-      t.controls.forEach(ctrl => {
-        currentOptions[ctrl.id] = ctrl.default;
-
-        const box = document.createElement('div');
-        box.style.display = 'flex';
-        box.style.flexDirection = 'column';
-        box.style.gap = '4px';
-
-        if (ctrl.type === 'checkbox') {
-          // Spacer matching select/text label height for perfect vertical baseline alignment
-          const headerSpacer = document.createElement('span');
-          headerSpacer.style.fontSize = '11px';
-          headerSpacer.style.height = '14px';
-          headerSpacer.style.lineHeight = '14px';
-          headerSpacer.style.visibility = 'hidden';
-          headerSpacer.textContent = ' ';
-          box.appendChild(headerSpacer);
-
-          const wrapper = document.createElement('label');
-          wrapper.className = 'wolf-checkbox-wrapper';
-          wrapper.htmlFor = 'pkg-opt-' + ctrl.id;
-          wrapper.style.minHeight = '28px';
-          wrapper.style.boxSizing = 'border-box';
-
-          const chk = document.createElement('input');
-          chk.type = 'checkbox';
-          chk.className = 'wolf-checkbox';
-          chk.id = 'pkg-opt-' + ctrl.id;
-          chk.checked = !!ctrl.default;
-
-          chk.addEventListener('change', () => {
-            currentOptions[ctrl.id] = chk.checked;
-            updateCmd();
-          });
-
-          const lbl = document.createElement('span');
-          lbl.className = 'wolf-checkbox-label';
-          lbl.textContent = ctrl.label;
-
-          wrapper.appendChild(chk);
-          wrapper.appendChild(lbl);
-          box.appendChild(wrapper);
-        } else if (ctrl.type === 'select') {
-          const lbl = document.createElement('label');
-          lbl.textContent = ctrl.label;
-          lbl.style.color = '#94a3b8';
-          lbl.style.fontSize = '11px';
-          lbl.style.height = '14px';
-          lbl.style.lineHeight = '14px';
-
-          const sel = document.createElement('select');
-          sel.style.background = '#0f172a';
-          sel.style.border = '1px solid #334155';
-          sel.style.borderRadius = '4px';
-          sel.style.color = '#f8fafc';
-          sel.style.padding = '4px 8px';
-          sel.style.fontSize = '12px';
-          sel.style.height = '28px';
-          sel.style.boxSizing = 'border-box';
-
-          ctrl.options.forEach(opt => {
-            const optElem = document.createElement('option');
-            optElem.value = opt;
-            optElem.textContent = opt;
-            if (opt === ctrl.default) optElem.selected = true;
-            sel.appendChild(optElem);
-          });
-
-          sel.addEventListener('change', () => {
-            currentOptions[ctrl.id] = sel.value;
-            updateCmd();
-          });
-
-          box.appendChild(lbl);
-          box.appendChild(sel);
-        } else {
-          const lbl = document.createElement('label');
-          lbl.textContent = ctrl.label;
-          lbl.style.color = '#94a3b8';
-          lbl.style.fontSize = '11px';
-          lbl.style.height = '14px';
-          lbl.style.lineHeight = '14px';
-
-          const inp = document.createElement('input');
-          inp.type = 'text';
-          inp.value = ctrl.default;
-          inp.placeholder = ctrl.placeholder || '';
-          inp.style.background = '#0f172a';
-          inp.style.border = '1px solid #334155';
-          inp.style.borderRadius = '4px';
-          inp.style.color = '#f8fafc';
-          inp.style.padding = '4px 8px';
-          inp.style.fontSize = '12px';
-          inp.style.height = '28px';
-          inp.style.boxSizing = 'border-box';
-
-          inp.addEventListener('input', () => {
-            currentOptions[ctrl.id] = inp.value;
-            updateCmd();
-          });
-
-          box.appendChild(lbl);
-          box.appendChild(inp);
-        }
-
-        optionsElem.appendChild(box);
-      });
-
-      updateCmd();
-    }
-
-    function showTarget(key) {
-      currentTargetKey = key;
-      const t = targets[key];
-      if (!t) return;
-      if (titleElem) titleElem.textContent = t.title;
-      if (toolElem) toolElem.textContent = t.tool;
-      if (prereqsElem) prereqsElem.textContent = t.prereqs;
-      if (rulesElem) rulesElem.textContent = t.rules;
-      if (verifyElem) verifyElem.textContent = t.verify;
-
-      renderOptions(t);
-    }
-
-    targetBtns.forEach(btn => btn.addEventListener('click', () => {
-      targetBtns.forEach(b => b.classList.toggle('active', b === btn));
-      showTarget(btn.dataset.target);
-    }));
-
-    if (copyBtn) {
-      copyBtn.addEventListener('click', () => {
-        if (cmdElem) {
-          navigator.clipboard.writeText(cmdElem.textContent).then(() => {
-            copyBtn.textContent = 'Copied!';
-            setTimeout(() => { copyBtn.textContent = 'Copy Command'; }, 1500);
-          });
-        }
-      });
-    }
-
-    showTarget('pack');
-  }
-
   // 20. Format Summary Table Filter (formats.md)
   function initFormatFilter() {
     const filterBar = document.getElementById('format-filter-bar');
@@ -2273,6 +2496,50 @@
         up: 'wolf-host, wolf-host-ui, wolf-core, wolf-render, wolf-parsers',
         down: 'Android OS (NativeActivity)',
         link: 'explanation/internals_host.html'
+      },
+      'wolf-ui': {
+        name: 'wolf-ui',
+        cat: 'tooling',
+        desc: 'Standalone compiled .slint Material UI screens (LauncherWindow, SettingsModal, DeveloperHud, TouchEditor)',
+        entry: 'ui/main.slint (slint-build codegen)',
+        bounds: 'Depends on zero engine crates so changes in wolf-core or wolf-render never recompile generated Slint Rust code.',
+        inv: 'Software renderer compatible across Desktop, Android, and Web; typed data models only.',
+        up: 'None (Slint leaf UI crate)',
+        down: 'wolf-host-ui, wolf-desktop, wolf-android, wolf-web',
+        link: 'explanation/internals_host.html#declarative-ui-wolf-host-ui--overlaylayer'
+      },
+      'wolf-host-ui': {
+        name: 'wolf-host-ui',
+        cat: 'tooling',
+        desc: 'Bridges wolf-ui Slint components onto wolf-host OverlayLayer (settings modal, DevHUD, launcher, Quick Bar, Touch Editor)',
+        entry: 'SlintLauncher, SlintOverlay, SlintTouchEditor, HudCopy',
+        bounds: 'Owns all Slint integration; headless wolf-tools and wolf-host stay completely free of slint.',
+        inv: 'Zero window/GPU context ownership; dirty-rect software overlay rendering.',
+        up: 'wolf-ui, wolf-host, wolf-render, wolf-core',
+        down: 'wolf-desktop, wolf-android, wolf-web',
+        link: 'explanation/internals_host.html#declarative-ui-wolf-host-ui--overlaylayer'
+      },
+      'wolf-packer': {
+        name: 'wolf-packer',
+        cat: 'tooling',
+        desc: 'Zero-toolchain cross-platform game repacker (#![deny(unsafe_code)]) targeting released EasyWolf templates',
+        entry: 'Game::discover(), desktop::assemble_windows(), apk::package_apk(), web::package_web()',
+        bounds: 'No UI, no sockets, no unsafe code, no Android SDK or compiler required.',
+        inv: 'Verified PE .rsrc icons, Android AXML + APK v1/v2 ECDSA P-256 signing, stored HTTP-Range web bundles.',
+        up: 'wolf-parsers',
+        down: 'wolf-desktop (--pack and Console Shelf Export sheet)',
+        link: 'guides/packaging_and_compression.html'
+      },
+      'wolf-tools': {
+        name: 'wolf-tools',
+        cat: 'tooling',
+        desc: '21 offline QA, corpus audit, bot fuzzing, visual golden comparison, typography, and benchmark CLI binaries',
+        entry: 'audit_game_static, sweep_maps, explore_game, replay_state, golden_compare, inspect_typography, bench',
+        bounds: 'Depends on wolf-host without wolf-host-ui or slint for fast headless execution.',
+        inv: 'Deterministic trace output (trace.jsonl); automated zero-fault and typography parity gates.',
+        up: 'wolf-host, wolf-render, wolf-core, wolf-parsers',
+        down: 'CI & Developer CLI workflows',
+        link: 'guides/contrib_regression.html'
       }
     };
 
@@ -2714,6 +2981,7 @@
       initOpcodeExplorer,
       initComparisonSlider,
       initTroubleshootingMatrix,
+      initTroubleshootingCards,
       initSchemaViewer,
       initDiagnosticsHUD,
       initEventCommandDecoder,
@@ -2721,7 +2989,6 @@
       initSaveStreamExplorer,
       initSaveParser,
       initKSYWorkbench,
-      initPackagingTargetResolver,
       initFormatFilter,
       initCrateMatrix,
       initVarResolver,

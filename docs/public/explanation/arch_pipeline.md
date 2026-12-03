@@ -20,8 +20,6 @@ flowchart TD
     S4 -->|"Rendered Framebuffers / GPU Targets & Audio"| S5
 ```
 
----
-
 ## The Fixed Simulation Loop & Frame Lifecycle
 
 EasyWolf decouples simulation updates (**60 Updates Per Second**) from visual frame presentation to ensure physics determinism across variable display refresh rates (60Hz, 120Hz, 144Hz, 240Hz). The lifecycle of each presented frame coordinates input ingestion, discrete simulation stepping, scene graph generation, and hardware presentation:
@@ -65,8 +63,6 @@ flowchart LR
 2. **Deterministic PRNG:** Random dice rolls (`MINSTD 16807`) execute exclusively within tick steps, guaranteeing replay reproducibility.
 3. **Discrete Half-Tile Cadence:** Player and NPC move routes step in discrete 4-tick half-tile increments (`DEFAULT_WALK_TICKS = 8` per full tile at standard walk speed).
 
----
-
 ## Multi-Pass Scene Compositing Pipeline
 
 Each frame, `wolf-render` composites game elements into the software framebuffer (or batched GPU `DrawList`) using a 7-stage painter's algorithm:
@@ -82,8 +78,6 @@ Each frame, `wolf-render` composites game elements into the software framebuffer
 | **Pass 5** | **Environmental Fog** | Applies independent scrolling fog textures with additive or alpha blend modes. |
 | **Pass 6** | **Picture & Typography Stack** | Evaluates picture slots (`BTreeMap<i32, Picture>`). Negative IDs render inside the scene (layers `UnderneathAll` through `AboveStars`); non-negative IDs render in screen space (`AfterScene` and `AfterWindows`). Typesets dialogue with pixel-accurate GDI spacing. |
 | **Pass 7** | **Post-Processing & Transitions** | Applies screen color tone shifts (`[R, G, B]` offsets), screen flash highlights, screen shake displacements, and rule-based grayscale wipe transitions. |
-
----
 
 ## Audio and Input Synchronization
 

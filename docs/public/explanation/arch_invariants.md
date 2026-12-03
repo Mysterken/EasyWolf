@@ -14,8 +14,6 @@ EasyWolf maintains rigorous unidirectional dependencies and strict isolation bou
 | `wolf-host` | Platform Abstraction Bridge | `wolf-core`, `wolf-parsers`, `wolf-render`, `miniz_oxide`, `encoding_rs`, `fontdb`, `ogg`, `bytemuck`, `log`, `rayon`; feature-gated `winit`, `rodio`, `rustysynth`, `sevenz-rust2`, `rars` | No UI toolkit (`slint` lives in `wolf-host-ui`); encapsulates all VFS mounts, audio callbacks, and surface blit formatting. |
 | Frontends | Native Presentation Shells | `wolf-host`, `wolf-host-ui`, core crates | Zero simulation logic; handles only OS window lifecycle, touch events, and display canvas presentation. |
 
----
-
 ## Clean-Room Engineering Boundary
 
 EasyWolf is engineered strictly as an independent, clean-room implementation of the WOLF RPG Editor runtime:
@@ -23,8 +21,6 @@ EasyWolf is engineered strictly as an independent, clean-room implementation of 
 - **Specification-Driven:** Every opcode, file format decoder, and simulation rule is backed by clean-room behavioral specifications and regression test suites.
 - **Zero Raw C Copy-Pasting:** Raw pointer arithmetic and unchecked memory casts from legacy x86 C++ runtimes are never transliterated into Rust. All algorithms are built with safe Rust abstractions, slice iterators, and strongly typed enums.
 - **Empirical Regression Suites:** Automated golden tests verify frame-accurate equivalence across thousands of opcode sequences, text layouts, and collision routes.
-
----
 
 ## Bounds, Overflow, and Memory Safety
 
@@ -38,8 +34,6 @@ EasyWolf is engineered strictly as an independent, clean-room implementation of 
 3. **Robust Malformed Data Handling:**
    Parsers in `wolf-parsers` validate array bounds, string length prefixes, and Huffman table checksums before allocation. Corrupted archive slices or invalid map commands return structured `Result` errors rather than panicking.
 
----
-
 ## Steady-State Zero Allocation Guarantee
 
 To eliminate garbage collection pauses and frame pacing spikes on resource-constrained platforms (such as mobile devices, WebAssembly, and handheld consoles):
@@ -50,8 +44,6 @@ To eliminate garbage collection pauses and frame pacing spikes on resource-const
   Event interpreter stacks, scratch vectors, command arguments, and picture movement tables are pre-allocated upon map load and recycled across ticks.
 - **Continuous Memory Verification:**
   A dedicated regression test suite (`tests/steady_state_zero_alloc.rs`) instruments the global allocator with a counting hook to verify that zero byte allocations occur during steady-state walking, event interpretation, and variable arithmetic.
-
----
 
 ## Platform-Agnostic Compilation Matrix
 

@@ -40,8 +40,6 @@ Browse the full documentation at **[https://mysterken.github.io/EasyWolf/](https
 | [**Technical Reference**](https://mysterken.github.io/EasyWolf/formats.html) | [CLI Tools](https://mysterken.github.io/EasyWolf/reference/cli_tools.html), [Diagnostics HUD](https://mysterken.github.io/EasyWolf/reference/diagnostics_hud.html), [Binary Format Schemas](https://mysterken.github.io/EasyWolf/schemas/README.html), and [API Reference Hub](https://mysterken.github.io/EasyWolf/api/). |
 | [**Architecture & Deep Dives**](https://mysterken.github.io/EasyWolf/architecture.html) | [Event VM](https://mysterken.github.io/EasyWolf/explanation/internals_core.html), [2D Rasterizer](https://mysterken.github.io/EasyWolf/explanation/internals_render.html), [Audio Synthesis](https://mysterken.github.io/EasyWolf/explanation/semantics_audio.html), [Benchmarks](https://mysterken.github.io/EasyWolf/benchmarks.html), and [Code Coverage](https://mysterken.github.io/EasyWolf/coverage/). |
 
----
-
 ## Downloads
 
 Download pre-built binaries from [GitHub Releases](https://github.com/Mysterken/EasyWolf/releases/latest) or play directly in a browser:
@@ -53,8 +51,6 @@ Download pre-built binaries from [GitHub Releases](https://github.com/Mysterken/
 | **Windows** | [`easywolf-windows-x86_64.zip`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-windows-x86_64.zip) | Windows 10 / 11 (x64) | Extract and drop your game folder onto `wolf-desktop.exe` |
 | **macOS** | [`easywolf-macos.dmg`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-macos.dmg) | Apple Silicon (M1–M4) and Intel Macs | Open DMG, copy `wolf-desktop`, and run it or drop a game on it |
 | **Web Browser** | [**Live Web Player**](https://mysterken.github.io/EasyWolf/play/) | Chrome, Edge, Safari, Firefox | Drag and drop a game `.zip` or folder onto the page |
-
----
 
 ## Key Capabilities
 
@@ -69,8 +65,6 @@ Download pre-built binaries from [GitHub Releases](https://github.com/Mysterken/
 - **Controllers and customizable touch controls:** Plug-and-play Xbox, PlayStation, Switch Pro, and handheld gamepad support, plus per-game gamepad remapping and a live in-game touch layout editor on Android.
 
 - **Zero-toolchain game packaging:** Package any WOLF RPG game into standalone Windows, Linux, macOS, Android APK, and Web builds directly from the desktop app (`Export / Package...` or `wolf-desktop --pack`).
-
----
 
 ## Quick Start
 
@@ -114,8 +108,6 @@ See the [Android Quickstart](https://mysterken.github.io/EasyWolf/tutorials/quic
 3. Install the page as a web app in Chrome, Edge, or Safari to play offline.
 
 For help with fonts, audio, archives, or translation mods, see [Troubleshooting](https://mysterken.github.io/EasyWolf/guides/troubleshooting.html) and [Game Patches & Overlays](https://mysterken.github.io/EasyWolf/guides/game_patches.html).
-
----
 
 ## Workspace Architecture
 
@@ -166,8 +158,6 @@ See [Building from Source](https://mysterken.github.io/EasyWolf/tutorials/buildi
 | `just coverage` | Generates line-by-line workspace coverage reports with `cargo llvm-cov` |
 | `just docs` | Builds the documentation portal (mdBook, Web Player, API Hub, coverage) and serves it on `localhost:8080` |
 
----
-
 ## Trademark & Legal Disclaimer
 
 - **WOLF RPG Editor** (WOLF RPG エディター) is software created and owned by **SmokingWOLF / SilverSecond**.
@@ -177,8 +167,6 @@ See [Building from Source](https://mysterken.github.io/EasyWolf/tutorials/buildi
 - EasyWolf is a player: it reads a game in memory while running and includes no tool to extract a game's contents. Games using the editor's Pro protection are not supported. Developers who do not want their game played with EasyWolf can opt out; see [LEGAL.md](LEGAL.md).
 
 Contributions are welcome under the clean-room rules in [CONTRIBUTING.md](CONTRIBUTING.md).
-
----
 
 ## License
 

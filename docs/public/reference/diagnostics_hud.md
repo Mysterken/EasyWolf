@@ -37,8 +37,6 @@ The Diagnostics HUD is compiled into all build profiles (both debug and release)
 | **Edge Swipe / Back Button** | Opens the in-game Settings Drawer (which includes HUD toggles). |
 | **Touch Drag** | Smoothly scrolls lists and pans telemetry metrics. |
 
----
-
 ## Interactive HUD Simulator
 
 An in-browser simulation of the Slint-based in-game Developer Diagnostics HUD (`crates/wolf-ui/ui/hud/diagnostic.slint` and `perf_pill.slint`). Switch across tabs (Engine, Pictures, Variables, Audio, Events), click **Close** to toggle the compact performance pill, or page through the Variables bank; detailed field definitions follow in the tables below.
@@ -159,8 +157,6 @@ An in-browser simulation of the Slint-based in-game Developer Diagnostics HUD (`
 </div>
 </div>
 
----
-
 ## Tab 1: Engine Telemetry & Pacing
 
 The **Engine** tab is the primary performance, pacing, and host health monitor. It aggregates real-time hardware telemetry and virtual machine boundaries:
@@ -192,8 +188,6 @@ The **Engine** tab is the primary performance, pacing, and host health monitor. 
 | **Runaway Safety** | Execution Guard | `limit 5000000 per tick` | Automatic loop safety limit preventing frozen frames on infinite while-loops. |
 | **Runtime Diagnostics**| Fault Counter | `Faults: 0` | Hard engine faults (skipped commands, opcode decode errors, hangs). Non-fatal asset gaps (missing character sprites or tileset images) are counted apart as `Faults: 0  Warnings: 4`, with the count in yellow and the newest warnings listed beneath the header; the bug report gains a `## Warnings` section. |
 
----
-
 ## Tab 2: Pictures Inspector & Z-Order
 
 The **Pictures** tab inspects all active picture display slots sorted in ascending back-to-front compositing depth (`PICTURE_COLUMNS`):
@@ -210,8 +204,6 @@ The **Pictures** tab inspects all active picture display slots sorted in ascendi
 | **Anchor** | `Enum` | 8 chars | Transform pivot origin: `Center`, `TopLeft`, `BotLeft`, `TopRight`, `BotRight`, `TopCtr`, `BotCtr`. |
 | **Source/Text** | `String` | Dynamic | Asset file path, rendered text string snippet, or window skin reference. |
 
----
-
 ## Tab 3: Variables, Switches & Registers
 
 The **Variables** tab provides a paginated, live inspection matrix for all global variables, system registers, dynamic strings, and common event scratchpads:
@@ -225,8 +217,6 @@ The **Variables** tab provides a paginated, live inspection matrix for all globa
 | **Global Strings** | `S[n]` | Global strings (paginated @ 6/page) | UTF-8 String | Player name, map display titles, save filenames, and story dialogue strings. |
 | **Common Event Selves** | `C[n]` | 10 registers shown (`C[0..9]`; up to `C[0..99]` in engine) | `i32` / String | Scratchpad registers scoped to the active common event (`C[5..9]` hold strings). |
 | **Map Event Selves** | `Self[n]` | 10 registers (`Self[0..9]`) per map event | `i32` signed | Instance-scoped variables for individual map events (local state switches). |
-
----
 
 ## Tab 4: Audio Mixer & SoundFonts
 
@@ -244,8 +234,6 @@ The **Audio** tab monitors the host audio engine, polyphonic voice mixer, hardwa
 | **Audio Driver** | Format & Latency | `48000 Hz`, burst 96f, buf 192f | Low-latency CPAL output stream running in `LowLatency` performance mode. |
 | **Stream Health** | `xruns` & `reopens` | Cumulative counters | Hardware buffer underruns (`xruns`) and audio stream device re-initializations. |
 
----
-
 ## Tab 5: Events & Interpreter Subroutines
 
 The **Events** tab provides runtime introspection into map event actors, autonomous movement routes, and interpreter call stack frames:
@@ -262,8 +250,6 @@ The **Events** tab provides runtime introspection into map event actors, autonom
 | **Execution Trigger**| `parallel`, `route` | Trigger mode | Parallel background fiber, player touch, action key trigger, or auto-run. |
 | **Call Stack** | `#{depth} {frame} at {pc}` | Stack frame | Subroutine hierarchy tracking common event calls and return program counters. |
 | **Parallel Runners**| `2 active (38, 47)` | Active fiber list | Concurrent background fibers running simultaneously alongside main event thread. |
-
----
 
 ## Diagnostic Architecture & Developer Tools
 

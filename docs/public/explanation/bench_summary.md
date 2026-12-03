@@ -18,8 +18,6 @@ All benchmarks were evaluated on bare-metal Windows hardware without virtualizat
   - **WOLF RPG v3.x Commercial Baseline:** Full commercial RPG title (uncompressed UTF-8 `Data/` tree, complex database structures, expanded picture engine).
 - **Harness:** Automated Windows testing harness (`tools/benchmark_windows.py` and `tools/benchmark_runner.ps1`) driving native processes via monotonic stopwatches across $N = 5$ iterations per test suite.
 
----
-
 ## Dual-Generation Empirical Windows Benchmarks (Live Bare-Metal Execution)
 
 The following metrics were captured directly on bare-metal **Windows 11 (x86_64)** with an **NVIDIA GeForce RTX 3060 Laptop GPU** on a **240 Hz display**, comparing official native `Game.exe` (32-bit Win32) directly against native EasyWolf in both Hardware (Vulkan) and Software (`softbuffer`) configurations ($N = 5$ iterations, Mean &plusmn; &sigma;):
@@ -62,8 +60,6 @@ The following metrics were captured directly on bare-metal **Windows 11 (x86_64)
 
   </div>
 </div>
-
----
 
 ## Production Gameplay Stress Benchmarks
 
@@ -110,8 +106,6 @@ Evaluates full-game multi-hour gameplay sessions comparing native `Game.exe` dir
   </div>
 </div>
 
----
-
 ## Frame-Time Jitter and Presentation
 
 Legacy `Game.exe` relies on DirectDraw 7 and GDI window surfaces, resulting in micro-stuttering and irregular pacing on high-refresh monitors (120 Hz, 144 Hz, 240 Hz). 
@@ -119,8 +113,6 @@ Legacy `Game.exe` relies on DirectDraw 7 and GDI window surfaces, resulting in m
 EasyWolf decouples simulation ($60\text{ UPS}$) from presentation:
 - In free-running mode, `FixedTimestep` caps catch-up ticks to 5 (83.33 ms), completely preventing the "spiral of death".
 - On high-refresh displays, `VsyncSteps` locks ticks to whole integer sub-multiples of vblank without phase drift.
-
----
 
 ## Architectural Advantages Summary
 

@@ -18,6 +18,7 @@ Dependency direction: `wolf-render` uses `wolf-core` and `wolf-parsers`; `wolf-h
       <button class="crate-pill-btn active" data-filter="all">All Crates</button>
       <button class="crate-pill-btn" data-filter="core">Core &amp; AST</button>
       <button class="crate-pill-btn" data-filter="media">Graphics &amp; Audio</button>
+      <button class="crate-pill-btn" data-filter="tooling">UI &amp; Tooling</button>
       <button class="crate-pill-btn" data-filter="frontends">Frontends</button>
     </div>
   </div>
@@ -37,6 +38,22 @@ Dependency direction: `wolf-render` uses `wolf-core` and `wolf-parsers`; `wolf-h
     <div class="crate-interactive-card" data-crate="wolf-host">
       <span class="crate-card-title">wolf-host</span>
       <span class="crate-card-tag">VFS &amp; Audio Mixer</span>
+    </div>
+    <div class="crate-interactive-card" data-crate="wolf-ui">
+      <span class="crate-card-title">wolf-ui</span>
+      <span class="crate-card-tag">Compiled Slint UI</span>
+    </div>
+    <div class="crate-interactive-card" data-crate="wolf-host-ui">
+      <span class="crate-card-title">wolf-host-ui</span>
+      <span class="crate-card-tag">Slint Overlay Bridges</span>
+    </div>
+    <div class="crate-interactive-card" data-crate="wolf-packer">
+      <span class="crate-card-title">wolf-packer</span>
+      <span class="crate-card-tag">Standalone Repacker</span>
+    </div>
+    <div class="crate-interactive-card" data-crate="wolf-tools">
+      <span class="crate-card-title">wolf-tools</span>
+      <span class="crate-card-tag">21 QA &amp; Audit CLIs</span>
     </div>
     <div class="crate-interactive-card" data-crate="wolf-web">
       <span class="crate-card-title">wolf-web</span>

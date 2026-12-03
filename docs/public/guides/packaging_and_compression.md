@@ -5,7 +5,13 @@ Package any WOLF RPG Editor game for Windows, Linux, macOS, Android, and the Web
 The fastest method uses only the EasyWolf desktop app (`wolf-desktop --pack`, or the **Export / Package...** sheet in the Console Shelf) with no compiler, SDK, or Docker. For a beginner walkthrough, see [Package Your Game](../tutorials/package_your_game.md). For deeper topics, jump to [Commercial Configuration (`easywolf.toml`)](packaging_commercial_config.md), [Standalone Desktop Binaries](packaging_desktop.md), [Asset Packaging & Archive Formats](packaging_assets.md), or [Web PWA & Android Distribution](packaging_mobile_web.md).
 
 <div class="interactive-command-builder" id="package-command-builder">
-  <div class="builder-header">Interactive Packaging Command Generator</div>
+  <div class="builder-header-row">
+    <div class="builder-header">Interactive Packaging Command Generator</div>
+    <div class="builder-actions">
+      <button type="button" class="builder-action-btn" data-action="reset">Reset</button>
+      <button type="button" class="builder-action-btn primary" data-action="copy">Copy</button>
+    </div>
+  </div>
   <div class="builder-grid">
     <div class="builder-field">
       <label for="pkg-platform">Target Platform:</label>
@@ -27,7 +33,7 @@ The fastest method uses only the EasyWolf desktop app (`wolf-desktop --pack`, or
       <label for="pkg-outdir">Output Folder (optional):</label>
       <input type="text" id="pkg-outdir" value="" placeholder="Default: EasyWolf-Exports/&lt;game&gt; on Desktop">
     </div>
-    <div class="builder-field" id="field-preset">
+    <div class="builder-field" data-field="preset">
       <label for="pkg-preset">Distribution Preset:</label>
       <select id="pkg-preset">
         <option value="full">full (default: all menus enabled)</option>
@@ -36,11 +42,11 @@ The fastest method uses only the EasyWolf desktop app (`wolf-desktop --pack`, or
         <option value="kiosk">kiosk (disables Settings, Quick Bar, Dev HUD)</option>
       </select>
     </div>
-    <div class="builder-field" id="field-config">
+    <div class="builder-field" data-field="config">
       <label for="pkg-config">Manifest File (optional):</label>
       <input type="text" id="pkg-config" value="" placeholder="Auto-detects easywolf.toml in game folder">
     </div>
-    <div class="builder-field" id="field-compress">
+    <div class="builder-field" data-field="compress">
       <label for="pkg-compress-profile">Release Compression:</label>
       <select id="pkg-compress-profile">
         <option value="none">none (files as they are)</option>
@@ -49,7 +55,7 @@ The fastest method uses only the EasyWolf desktop app (`wolf-desktop --pack`, or
         <option value="lossy">lossy (256-color pictures, tile sheets kept)</option>
       </select>
     </div>
-    <div class="builder-field" id="field-arch">
+    <div class="builder-field" data-field="arch">
       <label for="pkg-arch">Windows / Linux Processor:</label>
       <select id="pkg-arch">
         <option value="x86_64">x86_64 (default)</option>
@@ -57,14 +63,27 @@ The fastest method uses only the EasyWolf desktop app (`wolf-desktop --pack`, or
         <option value="x86">x86 (Windows only)</option>
       </select>
     </div>
-    <div class="builder-field" id="field-key">
+    <div class="builder-field" data-field="key">
       <label for="pkg-key">Android Key PEM (optional):</label>
       <input type="text" id="pkg-key" value="" placeholder="Default: your automatic creator key">
     </div>
+    <div class="builder-field" data-field="template-dir">
+      <label for="pkg-template-dir">Local Templates Dir (optional):</label>
+      <input type="text" id="pkg-template-dir" value="" placeholder="Offline runtime templates folder">
+    </div>
+    <div class="builder-field" data-field="release-tag">
+      <label for="pkg-release-tag">Release Tag (optional):</label>
+      <input type="text" id="pkg-release-tag" value="" placeholder="Default: latest release">
+    </div>
+    <div class="builder-field checkboxes" data-field="embed-config">
+      <label><input type="checkbox" id="pkg-embed-config"> <code>--embed-config</code> (embed <code>easywolf.toml</code> into Windows PE / Linux ELF binary)</label>
+    </div>
   </div>
+  <div class="builder-warning" hidden></div>
   <div class="builder-output">
-    <pre><code class="language-bash hljs" id="pkg-output-code">wolf-desktop --pack "./MyWolfGame" --targets all</code></pre>
+    <pre><code class="language-bash hljs" id="pkg-output-code">wolf-desktop --pack ./MyWolfGame --targets all</code></pre>
   </div>
+  <div class="builder-summary">Default configuration</div>
 </div>
 
 ## Plug-and-Play Packaging (`wolf-desktop --pack`)
@@ -103,8 +122,6 @@ wolf-desktop --pack
 - `--compress none|lossless|balanced|lossy`: recompresses the assets of every target in pure Rust, with the profiles described [below](#automated-release-compression-profiles---compress). `lossless` rewrites PNGs smaller without changing a pixel. `balanced` adds a lossless `ffmpeg` audio remux in the desktop builds when `ffmpeg` is on the `PATH`. `lossy` also reduces PNGs outside `MapChip/` and `TileSet/` to 256 colors.
 
 The full reference is in the [desktop guide](packaging_desktop.html#plug-and-play-packaging-wolf-desktop---pack) and the [mobile and web guide](packaging_mobile_web.html). The signing key and offline use are explained in the [Package Your Game](../tutorials/package_your_game.md) tutorial.
-
----
 
 ## Asset Compression Techniques
 
@@ -150,8 +167,6 @@ python3 tools/compress_release.py path/to/staged/Data --profile balanced
 python3 tools/compress_release.py path/to/staged/Data --profile lossy -v
 ```
 
----
-
 ### Lossless Image Optimization (`oxipng`)
 
 WOLF RPG games frequently include thousands of unoptimized 32-bit PNG pictures and tilesets. Run `oxipng` to compress PNG assets losslessly without altering image dimensions or color profiles:
@@ -179,8 +194,6 @@ oxipng -o 4 --strip all --recursive path/to/game/Data/
    ffmpeg -i input.wav -c:a libvorbis -q:a 7 \
        -metadata LOOPSTART=44100 -metadata LOOPLENGTH=882000 output.ogg
    ```
-
----
 
 ## Building Packages from a Source Checkout
 

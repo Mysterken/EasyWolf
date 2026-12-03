@@ -5,8 +5,6 @@ Build, test, and distribute non-destructive translation and mod packages for Eas
 > [!NOTE]
 > Looking to install, toggle, or reorder patches as a player? See [Game Patches, Mod Overlays & SoundFonts](game_patches.md).
 
----
-
 ## Delta Modding Philosophy
 
 Traditional WOLF RPG Editor mods often distributed entire game folders or patched `.wolf` archives, forcing players to download hundreds of megabytes of identical data.
@@ -19,8 +17,6 @@ EasyWolf uses a **delta modding model**: your package only needs to contain the 
 - **Art & Portrait Overhauls:** Include only the new or updated illustrations in `Picture/` and `Graphic/`.
 - **Custom Soundtrack Remasters:** Include only replacement `.ogg` or `.mp3` tracks in `BGM/` and `SE/`.
 - **Script Bug Fixes:** Include only the specific corrected map files (`MapData/Map042.mps`) or common event blocks (`BasicData/CommonEvent.dat`).
-
----
 
 ## Recognized Data Directories
 
@@ -37,8 +33,6 @@ When EasyWolf's importer (`PatchStore::import`) processes a mod archive, it auto
 | `BGM/` & `SE/` | Background music (`.ogg`, `.mp3`, `.mid`) and sound effects (`.wav`, `.ogg`) |
 
 *(If your mod modifies custom subdirectories outside this list, such as `Data/Font/` or `Data/Graphic/`, wrap the archive in a top-level `Data/` directory as shown in Layout B below.)*
-
----
 
 ## Archive Packaging Layouts
 
@@ -72,8 +66,6 @@ MyMod_v1.0.zip
 
 > [!TIP]
 > EasyWolf's importer automatically detects either layout, strips any wrapper directory, and extracts only the recognized asset subdirectories into the library patch store.
-
----
 
 ## Packaging Recipes
 
@@ -120,8 +112,6 @@ For live asset editing without zipping:
 1. Place your edited files directly into your standalone game's `Data/` folder (e.g. `MyGame/Data/Picture/hero.png`).
 2. Run `wolf-desktop path/to/MyGame`.
 3. Loose files on disk always take instant priority over packaged `.wolf` archives.
-
----
 
 ## Distribution Checklist
 

@@ -36,8 +36,6 @@
 | [`overlay_layer`](src/overlay_layer.rs) | Premultiplied pixel layer the [`wolf-host-ui`](../wolf-host-ui/) screens draw into, composited over the frame | `OverlayLayer`, `LayerRect`, `composite_onto` |
 | [`crash_report`](src/crash_report.rs), [`refusal`](src/refusal.rs), [`opt_out`](src/opt_out.rs) | Automated diagnostics & launch policy guards | `Refusal`, `refusal_of_with`, crash context capture |
 
----
-
 ## Feature Flags
 
 | Feature | Default | Description |
@@ -53,8 +51,6 @@
 | `test-support` | No | In-memory ZIP, 7z, and RAR builders used by frontend test suites. |
 
 > **Web builds (`wasm32`):** Compile with `--no-default-features --features archive-zip` to produce lean WASM binaries without native I/O or multi-threading crates.
-
----
 
 ## Usage Example
 
@@ -73,8 +69,6 @@ println!("Master Volume: {}%", settings.master_volume);
 
 * [**Host Architecture, VFS & Audio Synthesis**](https://mysterken.github.io/EasyWolf/explanation/internals_host.html): Architecture of the lock-free audio synthesis ring, archive mounting, and translation patch layering.
 * [**API Documentation (rustdoc)**](https://mysterken.github.io/EasyWolf/api/wolf_host/): Full public API reference.
-
----
 
 ## Testing & Quality Assurance
 

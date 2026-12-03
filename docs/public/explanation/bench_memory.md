@@ -33,8 +33,6 @@ flowchart LR
 2. **DirectDraw Surface Fragmentation:** Dynamic picture flashes and screen transitions allocate temporary DirectDraw backbuffers. Under Wine/Proton or Windows 10/11 DDraw wrappers, surface destruction does not immediately return host memory to the OS.
 3. **CRT Heap Fragmentation:** Repeated string concatenation and database record re-allocation inside event interpreters continuously fragments the 32-bit virtual address space, exhausting contiguous memory blocks even when total free RAM remains available.
 
----
-
 ## The EasyWolf Architectural Solution
 
 EasyWolf replaces the entire legacy memory model with compile-time memory safety, deterministic RAII lifetimes, and strictly bounded cache budgets:
@@ -45,8 +43,6 @@ EasyWolf replaces the entire legacy memory model with compile-time memory safety
   - **Texture Cache:** Governed by an LRU budget (default 512 MiB on desktop, 128 MiB on web, `MemTotal / 16` clamped to 96-384 MiB on Android).
   - **Audio Streams:** Capped at `BGM_CACHE_LIMIT = 4` music files.
   - **PCM Sound Effects:** Capped at `SOUND_CACHE_LIMIT = 64` decoded sound effects.
-
----
 
 ## Empirical Memory Baseline (Bare-Metal Windows 11)
 
@@ -91,8 +87,6 @@ Measured on bare-metal **Windows 11 (x86_64)** with an **NVIDIA GeForce RTX 3060
 > - **EasyWolf Hardware (Default):** Pre-allocates modern hardware infrastructure: an **NVIDIA RTX 3060 Vulkan swapchain** (triple-buffered render target textures, descriptor heaps, driver shader caches). The working set plateaus immediately at ~325–355 MiB and remains strictly bounded, never leaking over multi-hour play sessions.
 > - **EasyWolf Software (`--renderer software`):** Completely bypasses the discrete GPU driver stack, allocating only CPU pixel buffers. On complex modern v3 titles, it uses **28% less RAM and 45% less Private Commit than official `Game.exe`** while maintaining 0 GDI handles.
 
----
-
 ## Continuous Heap Profiling & Long-Session Stability (50,000 Transitions)
 
 Evaluated under automated endurance testing simulating 50,000 continuous map transitions, choice prompts, and dynamic picture flash cycles:
@@ -134,8 +128,6 @@ Evaluated under automated endurance testing simulating 50,000 continuous map tra
   </div>
 </div>
 
----
-
 ## Map Transition Lifecycle and Churn
 
 During scene and map changes, EasyWolf balances cache reuse against immediate deallocation:
@@ -149,16 +141,12 @@ During scene and map changes, EasyWolf balances cache reuse against immediate de
    - System font glyph caches and pre-rendered common UI window skins.
    - Global common event bytecode definitions and system variable stores.
 
----
-
 ## Texture Cache Eviction Policy
 
 Texture VRAM consumption is governed by an LRU (Least-Recently-Used) cache budget:
 - **Default Budget:** 512 MiB on desktop, 128 MiB on web, and `MemTotal / 16` (clamped to 96-384 MiB) on Android.
 - **Eviction Triggers:** When total cached texture surfaces exceed the budget during a map load, unreferenced character sprites, parallax panoramas, and picture assets are evicted in order of oldest access timestamp.
 - **Pinning:** Active map tilesets and currently displayed picture slots (Slots 1–7) are pinned in memory and cannot be evicted while on-screen.
-
----
 
 ## Long-Duration Stress Testing
 

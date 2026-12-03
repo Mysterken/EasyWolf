@@ -76,6 +76,4 @@ On phones and tablets, touch controls appear automatically and hide if you conne
 | **Sluggish touch or blurry canvas** | Reset browser zoom to `100%` and enable sharp pixel scaling (**Integer Scaling**) in Settings (`F2` → **Display**). |
 | **Saves disappeared** | Check that you are not playing in Private/Incognito mode and that browser site data was not cleared. |
 
----
-
 For how byte-range streaming and WebAssembly audio work under the hood, see [wolf-web Architecture](../explanation/internals_web.md).

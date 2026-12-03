@@ -7,7 +7,7 @@ Field-level specification for WOLF RPG Editor native save state files (`Save*.sa
 In EasyWolf, save state deserialization is cleanly decoupled into two architectural tiers:
 
 ```mermaid
-graph TD
+flowchart TD
     subgraph ContainerTier ["1. Save Container Tier (wolf-parsers)"]
         S[".sav File on Disk"] --> H["20-Byte Header (NATIVE_HEADER_LEN = 20)"]
         H --> C{"Generation Flag<br/>(header[6])"}
@@ -125,8 +125,6 @@ In v3 the magic is a constant of the executable, which `Game.dat` does not tell.
 v2 games are not affected: their magic follows `Game.dat`. The record is still kept for the v2.02a and v2.10 executables (file version `1.0`), whose system variables read differently (`pre_v220_system_variables` in [Version compatibility](../guides/contrib_versions.md)).
 
 A copy or a package of a game does not carry the game's executable, so the version travels as a one-line text file, `easywolf-exe-version.txt` (for example `3.346`), in the `Data` folder, or beside the `.wolf` archives of a game with no `Data` folder. Importing a game writes it, the desktop, Android and web packagers add it, and a ZIP file or dropped folder serves it from memory. A record that is there already is kept, and it wins over any executable beside it: the `Game.exe` of a packaged desktop release is the engine's own. A web game streamed from a URL gets the version only from a record in its ZIP, not from a `Game.exe` there.
-
----
 
 ## State Stream Record Structure
 

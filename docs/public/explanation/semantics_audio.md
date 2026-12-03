@@ -72,8 +72,6 @@ $$gain = \sqrt{\frac{\text{volume}}{100}}$$
 
 This expansion ensures that quiet sound effects (such as footsteps or ambient wind configured at volume 1%–5%) remain perceptible and audible rather than inaudible under linear attenuation.
 
----
-
 ## Synthetic Voice
 
 Event command 122's `<<MS_VOICE_PLAY` speaks a string with the platform's text-to-speech. `wolf-core` parses the command into a `SpeechRequest`, and the host gives it to the installed `SpeechEngine` (`EngineHost::set_speech_engine`). There is one voice at a time: a new request stops the one being spoken, and the event does not wait for it. When the platform cannot speak, the string variable keeps its text.

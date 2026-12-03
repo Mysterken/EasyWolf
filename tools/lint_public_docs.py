@@ -18,6 +18,9 @@ Hard rules (fail in default / --strict mode):
                       woditor_games, wolf_game*, woditor_versions, etc.).
   heading-emoji       No decorative Unicode emojis in Markdown headings.
   broken-link         No broken relative Markdown links to missing files.
+  mermaid-direction   Mermaid diagrams must use top-down (TD/TB) or left-right (LR) flow.
+  excessive-hr        Horizontal rules (---) allowed only after hero lead (<=40 lines)
+                      or before closing Next Steps / Related footer (max 2 per page).
 
 Advisory metrics (shown in --report mode):
   - Decorative static HTML layout wrappers (feature-grid, trouble-card,
@@ -49,6 +52,8 @@ RULE_META_REF = "private-meta-ref"
 RULE_TARGET_PATH = "private-target-path"
 RULE_HEADING_EMOJI = "heading-emoji"
 RULE_BROKEN_LINK = "broken-link"
+RULE_MERMAID_DIR = "mermaid-direction"
+RULE_EXCESSIVE_HR = "excessive-hr"
 
 RULES = {
     RULE_RE_TERM: "no reverse engineering, Ghidra, disassembly, or decompiler mentions",
@@ -56,6 +61,8 @@ RULES = {
     RULE_TARGET_PATH: "no private local .targets/ game or save paths",
     RULE_HEADING_EMOJI: "no decorative Unicode emojis in Markdown headings",
     RULE_BROKEN_LINK: "no broken relative Markdown links to missing local files",
+    RULE_MERMAID_DIR: "Mermaid flowcharts must use TD/TB or LR direction (never BT or RL)",
+    RULE_EXCESSIVE_HR: "horizontal rules only after hero lead (<=40 lines) or before closing Next Steps/Related footer",
 }
 
 RE_TERM_PATTERN = re.compile(
@@ -97,7 +104,13 @@ EMOJI_PATTERN = re.compile(
 )
 
 HEADING_PATTERN = re.compile(r"^\s{0,3}#{1,6}\s+(.*)$")
-FENCE_PATTERN = re.compile(r"^\s*(`{3,}|~{3,})")
+FENCE_PATTERN = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+MERMAID_BAD_DIR_PATTERN = re.compile(r"^\s*(?:flowchart|graph)\s+(?:BT|RL)\b", re.IGNORECASE)
+HR_PATTERN = re.compile(r"^\s*---\s*$")
+FOOTER_HEADING_PATTERN = re.compile(
+    r"^\s*##\s+(?:Next Steps|Related Documentation|In-Depth Documentation|See Also|Testing|Further Reading)\b",
+    re.IGNORECASE,
+)
 INLINE_CODE_PATTERN = re.compile(r"`[^`]*`")
 LINK_PATTERN = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 ALLOW_PATTERN = re.compile(r"lint-public-docs:\s*allow\(([^)]+)\)")
@@ -228,26 +241,51 @@ def lint_file(path: Path, root: Path = ROOT) -> FileReport:
     )
 
     in_fence = False
+    in_mermaid = False
     fence_char = ""
     fence_len = 0
     prev_line = ""
+    in_frontmatter = bool(raw_lines and raw_lines[0].strip() == "---")
+    hero_hr_used = False
+    seen_h2 = False
+    hr_count = 0
 
     for idx, line in enumerate(raw_lines, start=1):
+        if in_frontmatter:
+            if idx > 1 and HR_PATTERN.match(line):
+                in_frontmatter = False
+            prev_line = line
+            continue
+
         allow = allowed_rules(line, prev_line)
 
         fence_match = FENCE_PATTERN.match(line)
         if fence_match:
             marker = fence_match.group(1)
+            lang = fence_match.group(2).strip().lower()
             if not in_fence:
                 in_fence = True
+                in_mermaid = lang.startswith("mermaid")
                 fence_char = marker[0]
                 fence_len = len(marker)
             elif marker[0] == fence_char and len(marker) >= fence_len and line.strip() == marker:
                 in_fence = False
+                in_mermaid = False
                 fence_char = ""
                 fence_len = 0
             prev_line = line
             continue
+
+        if in_fence and in_mermaid and RULE_MERMAID_DIR not in allow:
+            if MERMAID_BAD_DIR_PATTERN.match(line):
+                report.violations.append(
+                    Violation(
+                        path,
+                        idx,
+                        RULE_MERMAID_DIR,
+                        f"bottom-up/right-left Mermaid direction not allowed: {line.strip()!r}",
+                    )
+                )
 
         # Hard privacy / clean-room checks apply both inside and outside code blocks.
         if RULE_RE_TERM not in allow:
@@ -270,6 +308,8 @@ def lint_file(path: Path, root: Path = ROOT) -> FileReport:
 
         if not in_fence:
             heading_match = HEADING_PATTERN.match(line)
+            if heading_match and line.lstrip().startswith("##"):
+                seen_h2 = True
             if heading_match and RULE_HEADING_EMOJI not in allow:
                 emojis = EMOJI_PATTERN.findall(heading_match.group(1))
                 if emojis:
@@ -292,6 +332,44 @@ def lint_file(path: Path, root: Path = ROOT) -> FileReport:
                         report.violations.append(
                             Violation(path, idx, RULE_BROKEN_LINK, f"missing link target {target!r}")
                         )
+
+            if HR_PATTERN.match(line) and RULE_EXCESSIVE_HR not in allow:
+                prev_non_empty = ""
+                for j in range(idx - 2, -1, -1):
+                    if raw_lines[j].strip():
+                        prev_non_empty = raw_lines[j]
+                        break
+                next_non_empty = ""
+                for j in range(idx, len(raw_lines)):
+                    if raw_lines[j].strip():
+                        next_non_empty = raw_lines[j]
+                        break
+
+                is_after_title = bool(re.match(r"^\s*#\s+", prev_non_empty))
+                touches_alert = bool(
+                    ALERT_PATTERN.match(next_non_empty) or prev_non_empty.lstrip().startswith(">")
+                )
+                is_footer_sep = bool(FOOTER_HEADING_PATTERN.match(next_non_empty))
+                is_hero_sep = (
+                    (not seen_h2) and idx <= 40 and not hero_hr_used and not is_after_title
+                )
+
+                if is_after_title or touches_alert:
+                    report.violations.append(
+                        Violation(path, idx, RULE_EXCESSIVE_HR, "horizontal rule cannot follow H1 title or touch alerts")
+                    )
+                elif not is_footer_sep and not is_hero_sep:
+                    report.violations.append(
+                        Violation(path, idx, RULE_EXCESSIVE_HR, "horizontal rule only allowed after hero lead (<=40 lines) or before closing footer heading")
+                    )
+                elif hr_count >= 2:
+                    report.violations.append(
+                        Violation(path, idx, RULE_EXCESSIVE_HR, "at most 2 horizontal rules allowed per file")
+                    )
+                else:
+                    hr_count += 1
+                    if is_hero_sep and not is_footer_sep:
+                        hero_hr_used = True
 
             # Advisory audit counters.
             if DECORATIVE_HTML_PATTERN.search(line):

@@ -100,6 +100,41 @@ class LintPublicDocsTests(unittest.TestCase):
             self.assertEqual(rep.body_emojis, 1)
             self.assertEqual(rep.em_dashes, 1)
 
+    def test_flags_bad_mermaid_direction(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p = self._write(
+                root,
+                "docs/public/diagrams.md",
+                "# Diagrams\n\n"
+                "```mermaid\nflowchart BT\n  A --> B\n```\n\n"
+                "```mermaid\nflowchart TD\n  A --> B\n```\n",
+            )
+            rep = lpd.lint_file(p, root)
+            rules = [v.rule for v in rep.violations]
+            self.assertEqual(rules, [lpd.RULE_MERMAID_DIR])
+
+    def test_flags_excessive_and_misplaced_hr(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            valid = self._write(
+                root,
+                "docs/public/good_hr.md",
+                "---\ntitle: Frontmatter\n---\n\n"
+                "# Title\n\nHero summary.\n\n---\n\n## Overview\n\nBody.\n\n---\n\n## Next Steps\n\nMore.\n",
+            )
+            self.assertEqual(lpd.lint_file(valid, root).violations, [])
+
+            invalid = self._write(
+                root,
+                "docs/public/bad_hr.md",
+                "# Title\n\n---\n\n## Section\n\nBody.\n\n---\n\n## Mid Section\n\n"
+                "---\n\n> [!NOTE]\n> Alert\n",
+            )
+            rep = lpd.lint_file(invalid, root)
+            hr_viols = [v for v in rep.violations if v.rule == lpd.RULE_EXCESSIVE_HR]
+            self.assertEqual(len(hr_viols), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

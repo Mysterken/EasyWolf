@@ -29,8 +29,6 @@ wolf-desktop --pack path/to/MyGame --targets all --preset commercial
 wolf-desktop --pack path/to/MyGame --targets windows,android --config ./release.toml
 ```
 
----
-
 ## Built-in Presets
 
 | Preset | Settings Menu | Quick Bar | Dev HUD (`F3`) | Locked Off by Default | Best For |
@@ -41,8 +39,6 @@ wolf-desktop --pack path/to/MyGame --targets windows,android --config ./release.
 | **`kiosk`** | Off | Off | Off | Same as `commercial`, plus `quick_bar = false` | Games with full in-game menus, demos, expos |
 
 Every preset can be fine-tuned with `[ui]`, `[defaults]`, `[locked]`, `[controls]`, and `[platform.<target>.*]` overrides.
-
----
 
 ## UI Visibility & Auto-Collapsing Settings
 
@@ -72,8 +68,6 @@ visible_settings = [
 > [!TIP]
 > **Auto-Collapsing Single-Page Sheet:** Whenever `visible_settings` (or preset filtering) leaves 1 tab or fewer, or 6 or fewer total settings, EasyWolf hides the tab bar and renders a single-page **Settings** sheet.
 
----
-
 ## Defaults & Locked Settings
 
 EasyWolf keeps your build manifest (`easywolf.toml`, read-only) separate from the player's saved preferences (`settings.ini`, stored per game in `<config_dir>/easywolf/games/<slug>/settings.ini` on Desktop, internal storage on Android, and `localStorage` on Web).
@@ -93,8 +87,6 @@ At runtime, settings resolve in four layers:
 | **Audio** | `master_volume` (`0..=100`), `bgm_volume` (`0..=100`), `se_volume` (`0..=100`), `ui_sounds`, `soundfont` (`builtin`, `file:<name>.sf2`) |
 | **Developer & System** | `developer_options`, `no_clip`, `fast_forward_speed` (`2..=10`), `show_collision`, `show_event_ids`, `auto_check_updates` |
 
----
-
 ## Desktop Startup Window Options
 
 Configure how your game window opens on Windows, Linux, and macOS:
@@ -106,8 +98,6 @@ window_scale = 2               # 1 | 2 | 3 | 4 | "auto" (overrides Game.ini / de
 resizable = true               # false creates a fixed-size window
 allow_fullscreen_toggle = true # false disables Alt+Enter and F4 scale cycling
 ```
-
----
 
 ## Controls, Keybindings & On-Screen Buttons
 
@@ -167,8 +157,6 @@ buttons_offset = [0.02, 0.04]
 button_arrangement = "diamond"
 ```
 
----
-
 ## Branding, Splash Screen & Creator Links
 
 Customize your game's theme color, title, web SEO/OpenGraph metadata, loading splash, engine attribution, and external links:
@@ -200,8 +188,6 @@ label = "Privacy Policy"
 url = "https://example.com/privacy"
 ```
 
----
-
 ## Android Permissions, Orientation & Store Metadata
 
 Control which Android permissions and device features are bundled into your APK (patched directly in pure Rust with no Android SDK):
@@ -218,8 +204,6 @@ keep_screen_on = true
 orientation = "sensor_landscape"
 ```
 
----
-
 ## Runtime Focus & Exit Behavior
 
 ```toml
@@ -231,8 +215,6 @@ pause_on_unfocus = false
 # Guard against accidental window/tab closure while playing (default: false)
 confirm_on_exit = false
 ```
-
----
 
 ## Embedded Desktop Manifest Hardening (`--embed-config`)
 
@@ -246,8 +228,6 @@ wolf-desktop --pack path/to/MyGame --targets windows,linux --preset commercial -
 - **Linux:** Appends a CRC32-verified footer trailer (`EWCFG1`) to `Game` and omits the loose `easywolf.toml`.
 - **macOS:** Keeps `Contents/Resources/easywolf.toml` inside the `.app` bundle to preserve Apple codesigning compatibility.
 - **Runtime precedence:** An embedded manifest always takes precedence over any loose `easywolf.toml` placed next to the executable.
-
----
 
 ## Per-Platform Overrides
 
@@ -265,8 +245,6 @@ visible_settings = ["pad_layout", "dpad_style", "pad_opacity", "master_volume", 
 mode = "hybrid"
 pad_buttons = "three"
 ```
-
----
 
 ## Complete Examples
 

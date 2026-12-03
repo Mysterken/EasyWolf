@@ -44,8 +44,6 @@ Field-level specification for WOLF RPG Editor tilemaps, layer grids, and event s
   </div>
 </div>
 
----
-
 ## Map Architecture & Lifecycle Overview
 
 WOLF RPG map files encode both physical 2D spatial layouts (3 to $N$ tile layers) and reactive virtual machine event scripts. The file structure transitions across three main zones:
@@ -86,8 +84,6 @@ Depending on the header version byte:
 > [!NOTE]
 > The decompressed payload stream always concludes with a mandatory **`0x66` footer byte** (`MAP_FOOTER_BYTE`).
 
----
-
 ## Layer Tile Matrices
 
 Inside the decompressed payload, following the map name ([`WolfString`]), `tileset_id` (`u32`), dimensions (`width: u32`, `height: u32`), and `event_count` (`u32`), the layer tile matrices are serialized:
@@ -97,8 +93,6 @@ Inside the decompressed payload, following the map name ([`WolfString`]), `tiles
 | **Layer Count** | **Version 0x67+:** Encodes an unknown `u32` followed by explicit `layer_count: u32`. Earlier versions default to **3 layers** (Bottom, Middle, Top). |
 | **Column-Major Storage** | Raw tile IDs on disk are stored layer-by-layer in **column-major order** ($X$ outer, $Y$ inner). The engine parser transposes this into row-major indexing: `index(layer, x, y) = (layer * height + y) * width + x`. |
 | **Empty Tile Sentinel** | In modern UTF-8 maps, if the tile grid stream begins with `-1` (`0xFFFFFFFF`), the embedded tile grid is empty and tile data is referenced from external project assets. |
-
----
 
 ## Event Structures and Pages
 
@@ -133,8 +127,6 @@ Each event page defines conditions, graphics, autonomous movement, and script in
 | **Movement** | `speed, freq: u8`<br>`move_type: u8`<br>`route: MovementRoute` | Autonomous movement routine: `0` Still, `1` Custom Route, `2` Random Wander, `3` Follow Hero. |
 | **Bytecode** | `command_count: u32`<br>`commands: [Command]` | Sequential event command instructions executed by the WOLF VM. |
 | **Footer** | `0x7A` | `PAGE_FOOTER_BYTE` sentinel closing the page. |
-
----
 
 ## Event Command Bytecode
 

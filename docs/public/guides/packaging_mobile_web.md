@@ -66,8 +66,6 @@ python3 tools/docker_pack.py --target web --game path/to/MyGame
 python3 tools/docker_pack.py --target android --game path/to/MyGame
 ```
 
----
-
 ## Distribution Architecture by Target
 
 Select your distribution target below to view its packaging instructions, output artifacts, and platform-specific behaviors:
@@ -168,8 +166,6 @@ python3 tools/docker_pack.py --target linux --game path/to/MyGame</code></pre>
   </div>
 </div>
 
----
-
 ## Progressive Web App Architecture & Streaming
 
 EasyWolf's web player combines a lightweight WebAssembly binary with an offline Service Worker and HTTP Range streaming virtual filesystem:
@@ -192,8 +188,6 @@ flowchart LR
 > [!TIP]
 > For WebAssembly memory budgets, async worker threads, and HTTP Range streaming mechanics, see [wolf-web Architecture & Clever Streaming](../explanation/internals_web.md).
 
----
-
 ## Android NativeActivity Runtime Stack
 
 On Android, EasyWolf runs as a native Rust program (`crates/wolf-android`) with no intermediate Java overhead during gameplay:
@@ -212,8 +206,6 @@ Rather than routing through Android's legacy OpenSL ES or Java AudioTrack APIs, 
 
 > [!TIP]
 > For detailed coverage of Android lifecycle handling (`APP_CMD_INIT_WINDOW`, `APP_CMD_TERM_WINDOW`), AAudio callback scheduling, and NDK input pumping, see [wolf-host Platform Abstraction](../explanation/internals_host.md).
-
----
 
 ## Touch UI Customization & settings.ini
 
@@ -243,8 +235,6 @@ When running on touchscreens, EasyWolf renders an adaptive virtual gamepad with 
   se_volume=100
   theme_mode=system
   ```
-
----
 
 ## App Store & Web Deployment Compliance
 

@@ -20,8 +20,6 @@ flowchart TD
     L2 -- No --> Base["Read from Base Game<br/>(Data/ or Data.wolf)"]
 ```
 
----
-
 ## Types of Patches & Mod Use Cases
 
 The overlay patching pipeline is completely format-agnostic. Any file that can live inside a game's `Data/` folder can be packaged as a patch:
@@ -33,8 +31,6 @@ The overlay patching pipeline is completely format-agnostic. Any file that can l
 | **Graphics & UI Overhauls** | `CharaChip/*`<br>`MapChip/*`<br>`SystemFile/*` | Replaces pixel sprites, tilesets, or system window frames with modern or high-resolution texture remakes. |
 | **Audio Remasters & Voice Packs** | `BGM/*`<br>`SE/*` | Replaces standard 22 kHz audio with high-fidelity Vorbis/MP3 recordings or adds fan-voiced dialogue tracks. |
 | **Gameplay Rebalance & Bug Fixes** | `MapData/*.mps`<br>`BasicData/CommonEvent.dat` | Fixes broken event triggers, rebalances combat formulas, or adds quality-of-life fast-travel events. |
-
----
 
 ## How Patches Are Handled (GUI vs. Manual)
 
@@ -102,8 +98,6 @@ patch=off	hd_textures	Experimental HD Sprites</code></pre>
   </div>
 </div>
 
----
-
 ## Patch Layer Precedence & Resolution Stack
 
 When EasyWolf starts a game session via `PatchStore::with_patches`, it stacks all enabled patches into a single `LayeredFiles` virtual filesystem:
@@ -120,8 +114,6 @@ flowchart TD
 1. **Topmost File Wins:** If both the Graphic Mod and the English Translation provide a file with the same path, the file from Layer 1 is loaded.
 2. **Case-Insensitive Resolution:** WOLF RPG Editor titles expect Windows case-insensitive filesystem semantics. `LayeredFiles` normalizes all paths to lowercase for lookup while preserving the highest layer's on-disk spelling.
 3. **Zero Leaks on Missing Files:** If a requested file does not exist in any overlay layer, the request falls through seamlessly to the base game packages.
-
----
 
 ## How SoundFonts Are Handled
 

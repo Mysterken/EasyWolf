@@ -248,6 +248,7 @@
     .badge-render { background: rgba(149, 117, 205, 0.15); color: #b39ddb; border: 1px solid rgba(149, 117, 205, 0.3); }
     .badge-host { background: rgba(79, 195, 247, 0.15); color: #81d4fa; border: 1px solid rgba(79, 195, 247, 0.3); }
     .badge-frontend { background: rgba(129, 199, 132, 0.15); color: #a5d6a7; border: 1px solid rgba(129, 199, 132, 0.3); }
+    .badge-tooling { background: rgba(255, 183, 77, 0.15); color: #ffcc80; border: 1px solid rgba(255, 183, 77, 0.3); }
 
     .crate-role {
       font-size: 13.5px;
@@ -393,7 +394,7 @@
       <p>Clean-room, memory-safe Rust reimplementation of the WOLF RPG Editor runtime (Game.exe). Explore the typed crates comprising the engine pipeline.</p>
       <div class="hero-meta">
         <div class="meta-pill">Architecture: <strong>Cross-Platform Clean-Room</strong></div>
-        <div class="meta-pill">Workspace: <strong>8 Modular Crates</strong></div>
+        <div class="meta-pill">Workspace: <strong>11 Modular Crates</strong></div>
         <div class="meta-pill">Targets: <strong>Android, WASM, Desktop, Consoles</strong></div>
       </div>
     </section>
@@ -401,7 +402,7 @@
     <!-- Engine Architecture Pipeline -->
     <section class="pipeline-section">
       <h2 class="section-title">🧱 Pipeline Architecture</h2>
-      <p class="section-desc">Data and execution flow from binary assets through the stateless parser to the platform-agnostic VM, rasterizer, compiled Slint UI, and platform frontends.</p>
+      <p class="section-desc">Data and execution flow from binary assets through the stateless parser to the platform-agnostic VM, rasterizer, Slint UI crates, packager, frontends, and headless QA tools.</p>
       
       <div class="pipeline-diagram">
         <div class="pipeline-row">
@@ -409,23 +410,26 @@
         </div>
         <div class="pipeline-arrow">↓</div>
         <div class="pipeline-row">
-          <a href="wolf_parsers/index.html" class="pipeline-node">📦 wolf-parsers (Binary Deserializer & AST)</a>
+          <a href="wolf_parsers/index.html" class="pipeline-node">📦 wolf-parsers (Binary Deserializer &amp; AST)</a>
         </div>
         <div class="pipeline-arrow">↓</div>
         <div class="pipeline-row">
-          <a href="wolf_core/index.html" class="pipeline-node core">⚙️ wolf-core (Event VM & Game State Machine)</a>
+          <a href="wolf_core/index.html" class="pipeline-node core">⚙️ wolf-core (Event VM &amp; Game State Machine)</a>
         </div>
-        <div class="pipeline-arrow">↙ &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; ↘</div>
+        <div class="pipeline-arrow">↙ &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; ↓ &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; ↘</div>
         <div class="pipeline-row">
           <a href="wolf_render/index.html" class="pipeline-node">🎨 wolf-render (2D Rasterizer)</a>
-          <a href="wolf_host/index.html" class="pipeline-node">🖥️ wolf-host (PAL, Audio, UI Host)</a>
+          <a href="wolf_host/index.html" class="pipeline-node">🖥️ wolf-host (PAL, Audio, VFS)</a>
           <a href="wolf_ui/index.html" class="pipeline-node">🧩 wolf-ui (Compiled Slint UI)</a>
+          <a href="wolf_host_ui/index.html" class="pipeline-node">🪟 wolf-host-ui (Slint Bridges)</a>
+          <a href="wolf_packer/index.html" class="pipeline-node">📦 wolf-packer (Repacker)</a>
         </div>
         <div class="pipeline-arrow">↓</div>
         <div class="pipeline-row">
           <a href="wolf_desktop/index.html" class="pipeline-node">💻 wolf-desktop</a>
           <a href="wolf_web/index.html" class="pipeline-node">🌐 wolf-web</a>
           <a href="main/index.html" class="pipeline-node">📱 wolf-android (main)</a>
+          <a href="wolf_tools/index.html" class="pipeline-node">🧪 wolf-tools (QA &amp; Benchmarks)</a>
         </div>
       </div>
     </section>
@@ -528,7 +532,7 @@
             <span class="crate-card-badge badge-host">PAL</span>
           </div>
           <div class="crate-role">Platform Abstraction Layer & Engine Host</div>
-          <p class="crate-desc">Virtual File System (VFS), container mounting, patch overlays, audio synthesis, display scaling, input/probe drivers, and the host-side bridges for the Slint launcher, settings modal, and DevHUD.</p>
+          <p class="crate-desc">Virtual File System (VFS), container mounting, patch overlays, audio synthesis, Theora video, custom controls, <code>easywolf.toml</code> manifests, and save/library management.</p>
           <div class="crate-modules">
             <div class="crate-modules-title">Key Modules</div>
             <div class="module-tags">
@@ -536,13 +540,40 @@
               <span class="module-tag">files</span>
               <span class="module-tag">containers</span>
               <span class="module-tag">patches</span>
-              <span class="module-tag">slint_launcher</span>
-              <span class="module-tag">slint_overlay</span>
-              <span class="module-tag">slint_hud</span>
+              <span class="module-tag">custom_controls</span>
+              <span class="module-tag">pack_config</span>
+              <span class="module-tag">video</span>
             </div>
           </div>
         </div>
         <a href="wolf_host/index.html" class="crate-btn">Explore wolf_host API →</a>
+      </article>
+
+      <!-- wolf_host_ui -->
+      <article class="crate-card">
+        <div>
+          <div class="crate-card-header">
+            <div class="crate-name-wrap">
+              <span class="crate-icon">🪟</span>
+              <h2 class="crate-title">wolf_host_ui</h2>
+            </div>
+            <span class="crate-card-badge badge-tooling">Slint Bridge</span>
+          </div>
+          <div class="crate-role">Slint UI Overlay & Launcher Bridges</div>
+          <p class="crate-desc">Bridges the compiled <code>wolf_ui</code> Slint screens onto <code>wolf_host</code>'s pixel overlay layer for the launcher shelf, settings modal, Quick Bar, Developer HUD, and Touch Layout Editor while keeping headless tools Slint-free.</p>
+          <div class="crate-modules">
+            <div class="crate-modules-title">Key Modules</div>
+            <div class="module-tags">
+              <span class="module-tag">slint_launcher</span>
+              <span class="module-tag">slint_overlay</span>
+              <span class="module-tag">slint_hud</span>
+              <span class="module-tag">slint_editor</span>
+              <span class="module-tag">quick_bar</span>
+              <span class="module-tag">settings_overlay</span>
+            </div>
+          </div>
+        </div>
+        <a href="wolf_host_ui/index.html" class="crate-btn">Explore wolf_host_ui API →</a>
       </article>
 
       <!-- wolf_ui -->
@@ -556,19 +587,49 @@
             <span class="crate-card-badge badge-host">Slint UI</span>
           </div>
           <div class="crate-role">Compiled Slint UI Components</div>
-          <p class="crate-desc">Standalone compiled <code>.slint</code> UI crate for the game launcher shelf, settings modal, and developer diagnostic HUD, isolating Slint's generated Rust code so engine edits rebuild quickly.</p>
+          <p class="crate-desc">Standalone compiled <code>.slint</code> UI crate for the game launcher shelf, settings modal, live touch layout editor, and developer diagnostic HUD, isolating Slint's generated Rust code so engine edits rebuild quickly.</p>
           <div class="crate-modules">
             <div class="crate-modules-title">Generated Components</div>
             <div class="module-tags">
               <span class="module-tag">LauncherWindow</span>
               <span class="module-tag">SettingsModal</span>
               <span class="module-tag">DeveloperHud</span>
+              <span class="module-tag">TouchEditor</span>
               <span class="module-tag">GameItem</span>
               <span class="module-tag">PatchItem</span>
             </div>
           </div>
         </div>
         <a href="wolf_ui/index.html" class="crate-btn">Explore wolf_ui API →</a>
+      </article>
+
+      <!-- wolf_packer -->
+      <article class="crate-card">
+        <div>
+          <div class="crate-card-header">
+            <div class="crate-name-wrap">
+              <span class="crate-icon">📦</span>
+              <h2 class="crate-title">wolf_packer</h2>
+            </div>
+            <span class="crate-card-badge badge-tooling">Packager</span>
+          </div>
+          <div class="crate-role">Zero-Toolchain Cross-Platform Repacker</div>
+          <p class="crate-desc">Pure-Rust packager (<code>#![deny(unsafe_code)]</code>) that turns any WOLF RPG folder into standalone Windows, Linux, macOS, signed Android APK (v1+v2 ECDSA), and Web PWA builds from released templates.</p>
+          <div class="crate-modules">
+            <div class="crate-modules-title">Key Modules</div>
+            <div class="module-tags">
+              <span class="module-tag">discovery</span>
+              <span class="module-tag">compress</span>
+              <span class="module-tag">pe_rsrc</span>
+              <span class="module-tag">axml</span>
+              <span class="module-tag">apk</span>
+              <span class="module-tag">desktop</span>
+              <span class="module-tag">web</span>
+              <span class="module-tag">sign</span>
+            </div>
+          </div>
+        </div>
+        <a href="wolf_packer/index.html" class="crate-btn">Explore wolf_packer API →</a>
       </article>
 
       <!-- wolf_desktop -->
@@ -650,6 +711,34 @@
           </div>
         </div>
         <a href="main/index.html" class="crate-btn">Explore main (wolf-android) API →</a>
+      </article>
+
+      <!-- wolf_tools -->
+      <article class="crate-card">
+        <div>
+          <div class="crate-card-header">
+            <div class="crate-name-wrap">
+              <span class="crate-icon">🧪</span>
+              <h2 class="crate-title">wolf_tools</h2>
+            </div>
+            <span class="crate-card-badge badge-tooling">QA Tools</span>
+          </div>
+          <div class="crate-role">Headless Verification, Audits &amp; Benchmarks</div>
+          <p class="crate-desc">Shared helpers and 21 offline QA CLI binaries (static bytecode/asset audits, map sweeps, bot fuzzer, golden frame comparison, typography calibration, savestate replay, and headless benchmarks).</p>
+          <div class="crate-modules">
+            <div class="crate-modules-title">Library Modules &amp; CLI Binaries</div>
+            <div class="module-tags">
+              <span class="module-tag">verify_support</span>
+              <span class="module-tag">golden_support</span>
+              <span class="module-tag">scenario_input</span>
+              <span class="module-tag">audit_game_static</span>
+              <span class="module-tag">explore_game</span>
+              <span class="module-tag">replay_state</span>
+              <span class="module-tag">bench</span>
+            </div>
+          </div>
+        </div>
+        <a href="wolf_tools/index.html" class="crate-btn">Explore wolf_tools API →</a>
       </article>
 
     </div>

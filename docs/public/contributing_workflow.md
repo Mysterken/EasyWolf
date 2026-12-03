@@ -55,8 +55,6 @@ In addition to the Rust stable toolchain and standard build tools described in [
    - [`gitleaks`](https://github.com/gitleaks/gitleaks): Scans for committed secrets (`just secrets`). When installed, the pre-commit hook also scans the staged changes.
    - `cargo-fuzz`: Nightly toolchain utility for running continuous libFuzzer targets.
 
----
-
 ## The Quality Gate and Inner Loop
 
 To maintain deterministic parity across platforms without regressions, EasyWolf enforces a strict two-tier verification workflow:
@@ -138,8 +136,6 @@ just mutants --in-diff /tmp/wolf-core.diff
 
 The report is `target/mutants/mutants.out/`: `missed.txt` lists what to fix, `caught.txt` and `timeout.txt` what the tests already catch. Never run the whole crate on a development machine; the workflow `.github/workflows/mutants.yml` does it, in parallel slices, when started from the Actions tab (it has no schedule: a full run is about 8,400 runner-minutes, several times what a GitHub Pro account includes per month) (`just mutants-shard K/N`, K counted from 0, reproduces one). It reports, it does not gate: the score is read from the job summary, and a missed mutant is fixed by a test that fails on the mutated behavior. Only a mutant proven equivalent (no test can tell it from the original, such as a value nothing reads) goes into `exclude_re` in `.config/mutants.toml`, one entry per mutant with the reason in a comment, never a pattern broad enough to hide a real gap.
 
----
-
 ## Architectural Boundary Enforcement
 
 EasyWolf maintains a strict separation of concerns to ensure the engine remains fully cross-platform and modular:
@@ -157,8 +153,6 @@ python3 tools/lint_boundaries.py --list
 2. **Stateless Parsers:** Format parsers (`wolf-parsers`) must remain stateless and decoupled from the runtime game state.
 3. **Clean-Room Boundary:** Crate source code in `crates/*` must strictly follow clean-room behavioral documentation boundaries enforced by `tools/lint_boundaries.py`.
 4. **Platform Agnosticism:** Core simulation crates (`wolf-parsers`, `wolf-core`, `wolf-render`) must compile cleanly without native OS API dependencies.
-
----
 
 ## Contributor Tracks
 
@@ -187,8 +181,6 @@ If you are hardening format parsers against corrupt inputs, diagnosing performan
   - Fuzzing game data and common event boundaries (`just fuzz`, `just fuzz-ce`).
   - Configuring execution trace filters with `EASYWOLF_LOG=vm,var,xfer`.
   - Using the in-game diagnostics HUD (<kbd>F1</kbd>, <kbd>F3</kbd>, <kbd>F7</kbd>, <kbd>F8</kbd>, <kbd>F9</kbd>).
-
----
 
 ## Pull Requests and Commit Conventions
 

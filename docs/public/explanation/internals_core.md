@@ -22,8 +22,6 @@ flowchart LR
 - **Steady-State Zero Allocations:** The hot gameplay loop executes without heap allocations during normal simulation ticks.
 - **Zero OS Leakage:** Prohibits `std::os`, windowing types, and file descriptors.
 
----
-
 ## The Simulation State Hierarchy
 
 All mutable simulation state is cleanly organized into three decoupled structures managed by `EventRunner`:
@@ -73,8 +71,6 @@ classDiagram
 3. **`EventInterpreter` (Bytecode Virtual Machine):**
    - Manages running event state (`Option<RunningEvent>`), executing instruction streams until completion, prompt, or yield.
 
----
-
 ## The 6-Phase Simulation Tick Pipeline
 
 Every discrete 60 Hz simulation tick follows a strict, non-overlapping 6-phase execution pipeline that replicates the exact timing quirks of official WOLF RPG Editor `Game.exe`:
@@ -95,8 +91,6 @@ flowchart TD
 4. **Phase 4 (Parallel Common Events):** Concurrently evaluates active parallel common events across all maps.
 5. **Phase 5 (Routes & Steering):** Consumes steering input for unstarted movement steps; active message and choice prompts swallow confirmation keys so they do not inadvertently trigger map actors.
 6. **Phase 6 (Pictures & Tones):** Picture movements scheduled this tick take their first step immediately; screen tone offsets advance toward target tints.
-
----
 
 ## The Event Interpreter & Bytecode VM
 
@@ -132,8 +126,6 @@ Command execution lives in `crates/wolf-core/src/interpreter/dispatch.rs`. The V
   - Compiled regular expressions of Commands 112 and 122 (64 patterns per kind and thread; an invalid pattern stays invalid).
   - Database names: each loaded database (`LoadedDatabase`) takes a new stamp whenever it is borrowed mutably. Name lookups of types, fields and rows (32 entries or more) are indexed under the stamps of all three databases, since a row name can be borrowed from another type or database. The first index of a name wins, as in the walk.
   - The path search's static edge grid (`FIND_PATH_DIR`, Auto Move) is kept for the last two map states. Its key, the tiles, the passability flags and the loop flags, is compared by value, so an edited map builds a new grid. A query that opens a blocked destination works on a copy.
-
----
 
 ## Variable Registers & Scope Resolution
 
@@ -208,8 +200,6 @@ The normal, string and system variable tables, the per-event character fields an
   $$X_{n+1} = (X_n \times 16807) \bmod 2147483647$$
   Any generated value $> 2{,}000{,}000{,}000$ steps again immediately, matching `Game.exe`'s event sequence reproducibility.
 
----
-
 ## Kinematic Movement & Collision Mechanics
 
 Movement and pathing in `player.rs` and `collision.rs` follow strict half-tile grid rules:
@@ -224,8 +214,6 @@ Movement and pathing in `player.rs` and `collision.rs` follow strict half-tile g
 
 3. **Chained-Step Cancellation:**
    - When a player reaches a tile boundary with no directional key held, any pending chained step is canceled immediately (`cancel_unstarted_chained_step`), preventing overshoot.
-
----
 
 ## Multi-Era Save Serialization
 
