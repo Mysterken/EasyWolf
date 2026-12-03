@@ -214,8 +214,8 @@ def assemble_rustdoc_api(env, rebuild: bool = True):
     api_dir.mkdir(parents=True, exist_ok=True)
     target_doc = ROOT_DIR / "target" / "doc"
     workspace_crates = {
-        "main", "wolf_core", "wolf_desktop", "wolf_host",
-        "wolf_parsers", "wolf_render", "wolf_ui", "wolf_web"
+        "main", "wolf_core", "wolf_desktop", "wolf_host", "wolf_host_ui",
+        "wolf_packer", "wolf_parsers", "wolf_render", "wolf_tools", "wolf_ui", "wolf_web"
     }
 
     if rebuild:
@@ -395,10 +395,13 @@ WORKSPACE_CRATES = (
     "wolf-core",
     "wolf-render",
     "wolf-host",
+    "wolf-host-ui",
     "wolf-ui",
+    "wolf-packer",
     "wolf-desktop",
     "wolf-web",
     "wolf-android",
+    "wolf-tools",
 )
 
 
@@ -569,7 +572,7 @@ def assemble_llm_docs():
     write_markdown_bundle(
         BOOK_DIR / "llms-crates.txt",
         "EasyWolf — Workspace Crates Reference",
-        "Per-crate README overviews, responsibilities, and Rust API usage examples across all 8 crates.",
+        "Per-crate README overviews, responsibilities, and Rust API usage examples across all 11 crates.",
         crate_pages,
     )
 

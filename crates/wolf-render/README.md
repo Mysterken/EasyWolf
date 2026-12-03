@@ -8,7 +8,7 @@
 
 `wolf-render` transforms game scene state into rendered video frames (`#![forbid(unsafe_code)]`). It handles tilemap compositing, depth-sorted character sprites, picture affine transformations, dialog window boxes, inline icon text layout, and performance telemetry overlays.
 
-The renderer outputs into a platform-agnostic [`FrameBuffer`](src/framebuffer.rs) and knows nothing about windowing APIs, allowing frontends to present frames via WGPU textures, Softbuffer surfaces, or WebGL2/Canvas. The [`gpu`](src/gpu/mod.rs) module turns the same scenes into batched GPU quads; its `wgpu` 30 renderer is behind the optional `gpu` feature and draws offscreen, held to the CPU rasterizer by parity tests.
+The renderer outputs into a platform-agnostic [`FrameBuffer`](src/framebuffer.rs) and knows nothing about windowing APIs, allowing frontends to present frames via WGPU textures, Softbuffer surfaces, or WebGL2/Canvas. The [`gpu`](src/gpu/mod.rs) module turns the same scenes into batched GPU quads; its `wgpu` 30 renderer sits behind the optional `gpu` feature, draws offscreen, and is held to the CPU rasterizer by parity tests.
 
 ---
 
@@ -59,8 +59,8 @@ assert_eq!(fb.height, 480);
 
 ## In-Depth Documentation
 
-* 📖 [**Software Rasterizer & Picture Transform Engine**](https://mysterken.github.io/EasyWolf/explanation/internals_render.html) — Technical explanation of composite passes, blend equations, and font strike metrics.
-* 🦀 [**API Documentation (rustdoc)**](https://mysterken.github.io/EasyWolf/api/wolf_render/) — Full public API reference.
+* [**Software Rasterizer & Picture Transform Engine**](https://mysterken.github.io/EasyWolf/explanation/internals_render.html): Technical explanation of composite passes, blend equations, and font strike metrics.
+* [**API Documentation (rustdoc)**](https://mysterken.github.io/EasyWolf/api/wolf_render/): Full public API reference.
 
 ---
 

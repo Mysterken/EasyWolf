@@ -1,22 +1,6 @@
 # CLI Packaging & Runtime Reference
 
-This page lists the switches of the `wolf-desktop` binary, including `--pack`, which packages a game for every platform with nothing else installed (see the [Package Your Game](../tutorials/package_your_game.md) tutorial). It also covers the Python tools in `tools/` that contributors use to build, package, serve and archive games from a source checkout.
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#wolf-desktop-runtime-flags--environment-variables">wolf-desktop Runtime Flags & Environment Variables</a></li>
-    <li><a href="#tools-package_desktop-py">tools/package_desktop.py</a></li>
-    <li><a href="#tools-package_apk-py">tools/package_apk.py</a></li>
-    <li><a href="#tools-zip_game-py">tools/zip_game.py</a></li>
-    <li><a href="#tools-build_windows-py">tools/build_windows.py</a></li>
-    <li><a href="#tools-range_server-py">tools/range_server.py</a></li>
-    <li><a href="#tools-docker_pack-py">tools/docker_pack.py</a></li>
-    <li><a href="#tools-build_docs-py">tools/build_docs.py</a></li>
-    <li><a href="#tools-serve_docs-py">tools/serve_docs.py</a></li>
-    <li><a href="#exit-codes">Exit Codes</a></li>
-  </ul>
-</details>
+This page lists the switches of the `wolf-desktop` binary, including `--pack`, which packages a game for every platform with nothing else installed (see the [Package Your Game](../tutorials/package_your_game.md) tutorial). It also covers the Python tools in `tools/` that contributors use to build, package, serve, and archive games from a source checkout.
 
 ---
 
@@ -32,14 +16,14 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
 > Flags such as `--scale`, `--fullscreen`, and `--hud` do not exist on the command line; display scaling and HUD views are controlled via runtime hotkeys (`F4` for window scale, `F11` for fullscreen, `F1`/`F3`/`F8` for Engine HUD, `F7` for Pictures, `F9` for Variables, `F2` for Settings).
 
 <div class="wolf-widget" id="packaging-target-resolver">
-<div style="font-weight: 700; font-size: 13.5px; margin-bottom: 8px;">🚀 Interactive Packaging & Deployment Target Resolver</div>
+<div style="font-weight: 700; font-size: 13.5px; margin-bottom: 8px;">Interactive Packaging &amp; Deployment Target Resolver</div>
 <p style="font-size: 12.5px; color: var(--fg); opacity: 0.85; margin: 0 0 10px 0;">Select your deployment target and toggle CLI arguments, options, or flags to generate and inspect the exact build command in real time:</p>
 <div class="widget-submodes">
-<button class="widget-submode-btn active" data-target="pack">📦 Repack (--pack)</button>
-<button class="widget-submode-btn" data-target="android">📱 Android APK (source)</button>
-<button class="widget-submode-btn" data-target="web">🌐 Web WASM / PWA (source)</button>
-<button class="widget-submode-btn" data-target="desktop">🖥️ Standalone Desktop (source)</button>
-<button class="widget-submode-btn" data-target="ci">🧪 Test Suites & CI</button>
+<button class="widget-submode-btn active" data-target="pack">Repack (--pack)</button>
+<button class="widget-submode-btn" data-target="android">Android APK (source)</button>
+<button class="widget-submode-btn" data-target="web">Web WASM / PWA (source)</button>
+<button class="widget-submode-btn" data-target="desktop">Standalone Desktop (source)</button>
+<button class="widget-submode-btn" data-target="ci">Test Suites &amp; CI</button>
 </div>
 <div class="hud-card" style="margin-top: 10px;">
 <div class="hud-card-title"><span data-role="pkg-title">Repack a Game with the Released Runtimes (Recommended)</span></div>
@@ -48,7 +32,7 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
 <div class="hud-metric-row"><span>Asset Invariants:</span><span class="hud-val-info" data-role="pkg-rules">Repacks easywolf-*.exe / easywolf-linux-* / easywolf-macos-universal.zip / easywolf-android.apk / easywolf-web.zip around the game; APK signed with the creator key or --android-key (ECDSA P-256 PEM).</span></div>
 <div class="hud-metric-row"><span>Verification Suite:</span><span data-role="pkg-verify">just t wolf-desktop -E 'test(pack::)'</span></div>
 <div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.08);">
-<div style="font-size: 12px; font-weight: 700; color: #38bdf8; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 10px;">⚙️ Customize Arguments & Flags:</div>
+<div style="font-size: 12px; font-weight: 700; color: #38bdf8; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 10px;">Customize Arguments &amp; Flags:</div>
 <div data-role="pkg-options" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; font-size: 12px;"></div>
 </div>
 <div class="pkg-cmd-terminal" style="margin-top: 14px;">
@@ -149,15 +133,12 @@ python3 tools/package_apk.py --storage [OPTIONS]
 | Flag | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `--data <DIR>` | Path | None | Path to the game's `Data` folder to bundle into app assets. |
-| `--target <NAME>` | Choice | `sample` | Reference game target in `.targets/` when `--data` is not given (`sample`, `v2`, `v200`, `v224`, `v224z`, `v3`, `v300_utf8`, `v3691`, `v3733`, `v3735`). |
+| `--target <NAME>` | Choice | `sample` | Named local fixture profile when `--data` is omitted. |
 | `--blank` | Flag | `false` | Package no bundled game: build the blank engine launcher that discovers games installed on device storage. |
 | `--storage` | Flag | `false` | Build the engine launcher with `MANAGE_EXTERNAL_STORAGE` permission as `com.easywolf.engine` (implies `--blank`; refused with `--data` or `--target`). |
 | `--out-dir <DIR>` | Path | `dist/android` | Output directory for the generated `.apk` file. |
 | `--soundfont <PATH>` | Path | None | Path to a `.sf2` SoundFont to bundle in addition to any found beside the game. |
 | `--compress <PROFILE>` | Choice | `none` | Asset compression profile: `none`, `lossless` (oxipng), `balanced`, or `lossy`. |
-| `--prebuilt` | Flag | `false` | Skip `cargo build` / `llvm-rc` and repack from prebuilt release templates (delegating to `wolf-desktop --pack` when available, or using `--template`). |
-| `--template <PATH>` | Path | None | Path to a prebuilt template executable/archive or template directory (implies `--prebuilt`). |
-| `--wolf-desktop <PATH>` | Path | Auto-detected | Path to the `wolf-desktop` binary to use in `--prebuilt` mode. |
 | `--dev` | Flag | `false` | Build a debug APK instead of an optimized release APK. |
 | `--no-smoke` | Flag | `false` | Skip the post-build smoke verification check. |
 | `--prebuilt` | Flag | `false` | Skip `cargo-apk`, `aapt`, `zipalign`, and `apksigner`, repacking from a prebuilt `easywolf-android.apk` template via `wolf-desktop --pack`. |
@@ -247,6 +228,7 @@ python3 tools/build_docs.py [OPTIONS]
 | Flag | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `--fast` | Flag | `false` | Fast build: compiles mdBook and visual hub only, reusing existing binary assets. |
+| `--llm-only` | Flag | `false` | Regenerate only `llms.txt`, `llms-full.txt`, topic bundles, and raw `.md` mirrors without rebuilding mdBook, WASM, or Rustdoc. |
 | `--no-wasm` | Flag | `false` | Skip compiling the WebAssembly Web Player. |
 | `--no-api` | Flag | `false` | Skip generating Rustdoc API documentation. |
 | `--no-coverage` | Flag | `false` | Skip test coverage generation. |

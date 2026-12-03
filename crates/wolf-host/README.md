@@ -22,15 +22,17 @@
 | [`file_source`](src/file_source.rs) | Lock-free positional reads of an archive on disk (or a window of a package file) | `FileSource` |
 | [`warm_files`](src/warm_files.rs) | Read-ahead cache filled on worker threads when a map is entered | `WarmFiles`, `WARM_BYTES_MAX` |
 | [`gamepad`](src/gamepad.rs) | Physical gamepads in the W3C standard layout to game keys, shared by desktop and web | `standard_snapshot`, `either`, `settings_nav` |
+| [`custom_controls`](src/custom_controls/), [`game_controls`](src/game_controls.rs) | Per-game keyboard/gamepad remapping, Hold/Toggle latching, touch layout editor state, and `controls.toml` persistence | `CustomControlsProfile`, `ControlTarget`, `TouchControlSpec`, `GamepadBinding`, `ButtonLatch` |
+| [`pack_config`](src/pack_config.rs) | Commercial distribution manifest (`easywolf.toml`), presets, locked settings, Quick Bar, and embedded trailer parsing | `PackConfig`, `PackPreset`, `UiOverrides`, `DesktopWindowConfig` |
 | [`perf_hint`](src/perf_hint.rs) | Frame work reports to the OS scheduler (Android ADPF) | `PerformanceHint`, `NoHint`, `frame_work` |
 | [`containers`](src/containers.rs) | Archive registry (`.zip`, `.7z`, `.rar`, `.wolf`) & key config | `ContainerRegistry`, `ContainerProvider`, `ArchiveKeyConfig` |
 | [`patches`](src/patches.rs) | Non-destructive overlay mods & translation layers | `PatchStore`, `PatchPlan`, `PatchEntry`, `patch_plan` |
 | [`native_audio`](src/native_audio/) | Lock-free MIDI synthesis & SoundFont sound bank | `native_audio` (`rodio` + `rustysynth` when enabled) |
 | [`video`](src/video/) | Pure-Rust Ogg Theora (`.ogv`) video decoder & 60 Hz player (with per-video background decode-ahead in [`engine/video_worker.rs`](src/engine/video_worker.rs)) | `Decoder`, `Video`, `VideoPlayer`, `Info` |
-| [`speech`](src/speech.rs) | The synthetic voice of command 122's `<<MS_VOICE_PLAY`: the engine each frontend installs; none by default | `SpeechEngine`, `NullSpeech` |
+| [`speech`](src/speech.rs) | Synthetic voice for command 122's `<<MS_VOICE_PLAY`: installed by each frontend (`NullSpeech` by default) | `SpeechEngine`, `NullSpeech` |
 | [`block_ring`](src/block_ring.rs) | Lock-free audio ring buffer for dedicated threads | `BlockRing` |
 | [`scaler`](src/scaler/) | Aspect ratio preservation, integer & fractional scaling | `scaler` viewport layout helpers |
-| [`preferences`](src/preferences.rs), [`settings`](src/settings.rs) | Persistent settings management (`settings.ini`) and the menu input of the settings modal | `SettingsStore`, `PlayerSettings`, `SettingsNav`, `default_settings_path` |
+| [`preferences`](src/preferences.rs), [`settings`](src/settings.rs) | Persistent settings management (`settings.ini`) and settings modal menu navigation | `SettingsStore`, `PlayerSettings`, `SettingsNav`, `default_settings_path` |
 | [`overlay_layer`](src/overlay_layer.rs) | Premultiplied pixel layer the [`wolf-host-ui`](../wolf-host-ui/) screens draw into, composited over the frame | `OverlayLayer`, `LayerRect`, `composite_onto` |
 | [`crash_report`](src/crash_report.rs), [`refusal`](src/refusal.rs), [`opt_out`](src/opt_out.rs) | Automated diagnostics & launch policy guards | `Refusal`, `refusal_of_with`, crash context capture |
 
@@ -41,12 +43,14 @@
 | Feature | Default | Description |
 | :--- | :--- | :--- |
 | `archive-zip` | **Yes** | Built-in ZIP game archive reader. |
-| `archive-7z` | **Yes** | 7-Zip (`.7z`) archive reader (via `sevenz-rust`). |
-| `archive-rar` | **Yes** | RAR (`.rar`) archive reader (via `unrar`). |
+| `archive-7z` | **Yes** | 7-Zip (`.7z`) archive reader (via `sevenz-rust2`). |
+| `archive-rar` | **Yes** | RAR (`.rar`) archive reader (via `rars`). |
+| `bundled-sample` | No | Bundles sample assets for standalone sample builds. |
 | `native-audio` | No | Native audio backend powered by `rodio` and `rustysynth`. |
 | `winit-keys` | No | Keyboard scancode mapping for `winit` desktop windowing. |
 | `mem-stats` | No | Detailed memory accounting and cache footprint telemetry. |
-| `gpu` | No | Draws the frames with the hardware scene rasterizer (`EngineHost::attach_gpu_renderer`, `wolf_render::gpu::GpuRenderer`); the native front ends enable it. Without a renderer, or for a frame it cannot draw exactly, the CPU rasterizer draws. |
+| `gpu` | No | Draws frames with the hardware scene rasterizer (`EngineHost::attach_gpu_renderer`, `wolf_render::gpu::GpuRenderer`); native frontends enable it. Without a renderer, or for a frame it cannot draw identically, the CPU rasterizer draws. |
+| `test-support` | No | In-memory ZIP, 7z, and RAR builders used by frontend test suites. |
 
 > **Web builds (`wasm32`):** Compile with `--no-default-features --features archive-zip` to produce lean WASM binaries without native I/O or multi-threading crates.
 
@@ -67,8 +71,8 @@ println!("Master Volume: {}%", settings.master_volume);
 
 ## In-Depth Documentation
 
-* 📖 [**Host Architecture, VFS & Audio Synthesis**](https://mysterken.github.io/EasyWolf/explanation/internals_host.html) — Comprehensive architecture of the lock-free audio synthesis ring, archive mounting, and translation patch layering.
-* 🦀 [**API Documentation (rustdoc)**](https://mysterken.github.io/EasyWolf/api/wolf_host/) — Full public API reference.
+* [**Host Architecture, VFS & Audio Synthesis**](https://mysterken.github.io/EasyWolf/explanation/internals_host.html): Architecture of the lock-free audio synthesis ring, archive mounting, and translation patch layering.
+* [**API Documentation (rustdoc)**](https://mysterken.github.io/EasyWolf/api/wolf_host/): Full public API reference.
 
 ---
 

@@ -17,7 +17,7 @@ same layouts.
 | [`wolf_save.ksy`](wolf_save.ksy) | `Save/*.sav` | The save container, the header record, and the state stream of the layouts `0x7D` (2.x) to `0xA0` (3.x). |
 
 <div class="wolf-widget" id="ksy-workbench">
-  <div style="font-weight: 700; font-size: 13.5px; margin-bottom: 8px;">🛠️ Interactive Kaitai Schema Workbench (Complete Catalog)</div>
+  <div style="font-weight: 700; font-size: 13.5px; margin-bottom: 8px;">Interactive Kaitai Schema Workbench (Complete Catalog)</div>
   <p style="font-size: 12.5px; color: var(--fg); opacity: 0.85; margin: 0 0 10px 0;">Select any of the 9 formal Kaitai Struct schemas to inspect its target file, parameter contract, and structural role:</p>
   <div class="widget-submodes" style="display: flex; flex-wrap: wrap; gap: 6px;">
     <button class="widget-submode-btn active" data-ksy="map">wolf_map.ksy</button>
@@ -35,6 +35,7 @@ same layouts.
     <div class="hud-metric-row"><span>Target Format:</span><span class="hud-val-info" data-role="ksy-target">Data/MapData/Map*.mps</span></div>
     <div class="hud-metric-row"><span>Purpose:</span><span data-role="ksy-purpose">Parses Map*.mps layers, event headers, movement routes, and opcode bytecode.</span></div>
     <div class="hud-metric-row"><span>Parameters:</span><span class="hud-val-info" data-role="ksy-params">endian: le (little-endian throughout)</span></div>
+    <div class="hud-metric-row"><span>Validation:</span><span style="font-family: monospace; font-size: 11.5px;" data-role="ksy-cmd">python3 tools/test_ksy_schemas.py</span></div>
   </div>
 </div>
 

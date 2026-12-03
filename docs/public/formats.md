@@ -2,19 +2,6 @@
 
 WOLF RPG Editor stores project metadata, database records, tile properties, and maps in proprietary binary formats. EasyWolf parses these files with strict backward compatibility across editor versions v2.00 through v3.73+.
 
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#file-format-summary">File Format Summary</a></li>
-    <li><a href="#common-data-structures">Common Data Structures</a></li>
-    <li><a href="#database-format-databasedat">Database Format (DataBase.dat)</a></li>
-    <li><a href="#map-format-mapmps">Map Format (Map*.mps)</a></li>
-    <li><a href="#save-file-format-savesav">Save File Format (Save*.sav)</a></li>
-    <li><a href="#engine-savestate-format-ewstate">Engine Savestate Format (.ewstate)</a></li>
-    <li><a href="#declarative-schemas">Declarative Schemas</a></li>
-  </ul>
-</details>
-
 ## File Format Summary
 
 <div class="widget-submodes" id="format-filter-bar">
@@ -32,10 +19,10 @@ WOLF RPG Editor stores project metadata, database records, tile properties, and 
 | `Game.dat` | Project configuration, font parameters, start map | Indicator `0x00` + `b"W\0\0OL\0FM"` + mode `u8` |
 | `DataBase.dat` | User, Changeable, and System Database tables | Indicator `0x00` + `b"W\0\0OL\0FM\0"` + version |
 | `TileSetData.dat` | Autotile mapping, passability tags, layer tags | Indicator `0x00` + `b"W\0\0OL\0FM\0"` + version |
-| `MapTree.dat` | Map folder hierarchy and display names | Tree node records (no magic header) |
+| `MapTree.dat` | Map folder hierarchy (`parent_id`, `map_id` pairs) | `[0; 10]` + `0x90` header, `0xBC` footer |
 | `Map*.mps` | Individual map tile layers, event commands, routes | `[0; 10]` + `b"WOLFM\0"` + mode `u32` + ver `u32` |
 | `Save*.sav` | Saved game states (encrypted variable store & state) | 20-byte native cipher header |
-| `.wolf` | Package container (`DXArchive` v3, v6 or v8) | `b"DX\x03\x00"`, `b"DX\x06\x00"`, or `b"DX\x08\x00"` |
+| `.wolf` | Package container (`DXArchive` v3, v6, or v8) | `b"DX\x08\x00"` (v8 plaintext); XOR-masked `DX\x03\x00` / `DX\x06\x00` on disk (v3/v6) |
 | `.ewstate` | EasyWolf's own savestate: the whole running engine, mid-tick | `b"EWSTZ\0\x01\0"` (deflated) or `b"EWSTATE\0"` |
 | `.ewbug.zip` | EasyWolf bug bundle: two savestates, the input between them, a screenshot and the report | ZIP (`b"PK\x03\x04"`) |
 
@@ -47,7 +34,7 @@ WOLF RPG Editor stores project metadata, database records, tile properties, and 
 
 - **32-Bit Signed Integers:** Stored in little-endian two's complement format (`i32`).
 - **Strings:** Encoded with a 4-byte little-endian byte-length prefix followed by character data. Character data is encoded in Shift-JIS (CP932) on legacy versions, or UTF-8 on modern WOLF v3.00+ UTF-8 editions.
-- **Byte Markers:** Sections throughout `DataBase.dat` and `Map*.mps` are delimited by specific terminator bytes (`0x99`, `0x9A`, `0x8F`) to verify parser framing.
+- **Byte Markers:** Sections throughout binary files are delimited by format-specific framing bytes (`[0xFE, 0xFF, 0xFF, 0xFF]` type separators and version-matching footers in `DataBase.dat`; `0x6F`, `0x70`, `0x79`, `0x7A`, and `0x66` in `Map*.mps`; `0x8F` in `CommonEvent.dat`).
 
 ## Database Format (`DataBase.dat`)
 
@@ -64,8 +51,8 @@ Each `.dat` file opens with an indicator byte, magic signature, and version mark
 | :--- | :--- | :--- | :--- |
 | `0x00` | `u8` | Indicator Byte | `0x00` = unencrypted, non-zero = obfuscated (v2.0x) |
 | `0x01` | `[u8; 9]` | Header Magic | `b"W\0\0OL\0FM\0"` (byte 5 is `0x55` for UTF-8) |
-| `0x0A` | `u8` | Version Byte | `0xC3` = uncompressed, `0xC4` = LZ4 compressed |
-| Payload | `u32` | Type Count | Number of database types in file |
+| `0x0A` | `u8` | Version Byte | `0xC4` = LZ4 compressed (`[dec_size: u32][enc_size: u32][lz4_block]` at `0x0B`); any other byte (e.g. `0xC3`) = uncompressed |
+| Payload | `u32` | Type Count | Number of database types opening the (decompressed) payload |
 
 ## Map Format (`Map*.mps`)
 
@@ -103,9 +90,9 @@ A state taken in another game (the titles differ) is refused unless it is restor
 - **Header:** `b"EWSTATE\0"`, format version `u16` (1), flags `u16`, then the length-prefixed meta
   (game title, `Game.dat` version and footer byte, tick count, play time, map ID, hero tile). The
   meta can be read without decoding the rest (`EngineHost::peek_state_meta`).
-- **Sections:** `tag: u16`, `len: u32`, body. The core's tags are 1 to 6 (variables and RNG,
-  databases, characters, interpreters, visuals, audio and input); host tags start at `0x100`. A
-  reader skips tags it does not know.
+- **Sections:** `tag: u16`, `len: u32`, body. The core's tags are 1 to 10 (variables and RNG,
+  databases, characters, interpreters, visuals, audio and input, screen masks, shadows, picture
+  filters, and motion history); host tags start at `0x100`. A reader skips tags it does not know.
 - **Interpreter frames** are stored as their source (a common event ID, or a map, event and page)
   and their place in it, not as commands: a restore binds them to the game's data again.
 
@@ -117,7 +104,7 @@ tile, replay base), `state.ewstate` (the moment it was taken), `pre_state.ewstat
 3 to 6 seconds earlier), `screenshot.png`, `report.txt`, and `recent_input.jsonl` /
 `recent_mouse.jsonl` (the input from the pre-state's tick on, in the headless tools' script
 format, tick 0 being the pre-state's). `wolf_host::extract_state_from_bundle` opens either a bundle
-or a `.ewstate` file; `wolf-desktop --load-state` and the `replay_state` example take both. See
+or a `.ewstate` file; `wolf-desktop --load-state` and the `replay_state` binary (`cargo run -p wolf-tools --bin replay_state`) take both. See
 [Diagnostics HUD & Telemetry](reference/diagnostics_hud.md#savestates-the-time-machine-and-bug-bundles-desktop).
 
 Detailed field-level specifications are available in the subsections:

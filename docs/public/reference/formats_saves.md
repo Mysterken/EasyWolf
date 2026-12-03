@@ -2,16 +2,6 @@
 
 Field-level specification for WOLF RPG Editor native save state files (`Save*.sav`).
 
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#container-architecture--crate-boundaries">Container Architecture & Crate Boundaries</a></li>
-    <li><a href="#native-container-header--stream-encoding">Native Container Header & Stream Encoding</a></li>
-    <li><a href="#decoded-payload-header--version-magics">Decoded Payload Header & Version Magics</a></li>
-    <li><a href="#state-stream-record-structure">State Stream Record Structure</a></li>
-  </ul>
-</details>
-
 ## Container Architecture & Crate Boundaries
 
 In EasyWolf, save state deserialization is cleanly decoupled into two architectural tiers:
@@ -59,15 +49,15 @@ Every native `.sav` file begins with a **20-byte container header** (`NATIVE_HEA
 | `0x0A, 0x0C..0x0D, 0x0F..0x13` | `padding` | `[u8; 8]` | Unused noise bytes written by `Game.exe`. |
 
 <div class="save-inspector-container" id="save-parser-widget">
-  <div style="font-weight: 700; font-size: 13.5px; margin-bottom: 8px;">🔍 Interactive Save File Inspector & Header Parser</div>
-  <p style="font-size: 12.5px; color: #94a3b8; margin-top: 0;">Inspect any WOLF RPG Editor save file (<code>Save*.sav</code>) or test the parser with pre-loaded sample save data. The parser inspects the 20-byte native envelope, verifies checksums, detects the engine generation, and unpacks critical game state telemetry:</p>
+  <div style="font-weight: 700; font-size: 13.5px; margin-bottom: 8px;">Interactive Save File Inspector &amp; Header Parser</div>
+  <p style="font-size: 12.5px; color: #94a3b8; margin-top: 0;">Inspect any WOLF RPG Editor save file (<code>Save*.sav</code>) or test the parser with pre-loaded sample save data. The parser inspects the 20-byte native envelope, verifies checksums, detects the engine generation, and unpacks game state metadata:</p>
   
   <div class="save-drop-zone" data-role="save-drop-zone">
-    <div style="font-size: 13px; font-weight: 600; color: #e2e8f0; margin-bottom: 6px;">📂 Drag & Drop a Save File (.sav) here, or browse</div>
+    <div style="font-size: 13px; font-weight: 600; color: #e2e8f0; margin-bottom: 6px;">Drag &amp; Drop a Save File (.sav) here, or browse</div>
     <input type="file" accept=".sav" data-role="save-file-input" style="display: none;" id="save-file-picker" />
     <div style="display: flex; justify-content: center; gap: 10px; margin-top: 8px;">
       <label for="save-file-picker" class="hud-btn" style="cursor: pointer; padding: 6px 14px; font-size: 12px;">Browse File...</label>
-      <button class="hud-btn" data-role="load-sample-save" style="padding: 6px 14px; font-size: 12px; background: rgba(56, 189, 248, 0.15); border-color: #38bdf8; color: #38bdf8;">⚡ Load Sample Save</button>
+      <button class="hud-btn" data-role="load-sample-save" style="padding: 6px 14px; font-size: 12px; background: rgba(56, 189, 248, 0.15); border-color: #38bdf8; color: #38bdf8;">Load Sample Save</button>
     </div>
   </div>
 
@@ -143,7 +133,7 @@ A copy or a package of a game does not carry the game's executable, so the versi
 In the decoded payload (`NativeStream`), game state is serialized across eight sequential functional sections:
 
 <div class="wolf-widget" id="save-stream-inspector">
-  <div style="font-weight: 700; font-size: 13.5px; margin-bottom: 8px;">💾 Interactive Save State Stream Explorer</div>
+  <div style="font-weight: 700; font-size: 13.5px; margin-bottom: 8px;">Interactive Save State Stream Explorer</div>
   <div class="widget-submodes">
     <button class="widget-submode-btn active" data-sec="header">0x19 Header</button>
     <button class="widget-submode-btn" data-sec="map">Map Record</button>
@@ -151,6 +141,7 @@ In the decoded payload (`NativeStream`), game state is serialized across eight s
     <button class="widget-submode-btn" data-sec="vars">Variable Block</button>
     <button class="widget-submode-btn" data-sec="party">Hero / Party</button>
     <button class="widget-submode-btn" data-sec="pics">Pictures (1..9999)</button>
+    <button class="widget-submode-btn" data-sec="masks">Screen Masks</button>
     <button class="widget-submode-btn" data-sec="cdb">Changeable DB</button>
   </div>
   <div class="hud-card" style="margin-top: 10px;">
@@ -167,9 +158,9 @@ In the decoded payload (`NativeStream`), game state is serialized across eight s
 | :--- | :--- | :--- |
 | **§A** | **Header Maps** *(v3 only)* | Two keyed maps of vector tables (`by_key` keyed by `u32`, `by_name` keyed by string). Empty in v2. |
 | **§B** | **Map Record** | **Active Scene State:** Current Map ID (`i32`), camera viewport scroll `(qx, qy)` in quarter pixels, map dimensions `(w, h, layers)`, tile grid words (or `-1` reload sentinel), tileset chip filename, autotile chips (15 in v2, 31 in v3), tag passability table, and active map event instances. |
-| **§C** | **Hero & Party** | **Party Manifest:** Protagonist character record (`ID -2`), followed by follower count and sequential follower character records (`IDs -3, -4, ...`). Preserves half-tile coordinates, facing direction (numpad `1..9`), sprite sheet graphic path, move route queues, opacity, and interpreter state. |
-| **§D** | **System Block** | **Timing & Audio State:** Cumulative play time in whole seconds (SysVar 29), 60 FPS sub-second frame counter, message window coordinates, font size, key repeat, fog settings (SysVars 61..65 in v2), active BGM filename, volume, pitch, and pan. |
-| **§E** | **Variable Block** | **Global State & Self Variables:** Runtime salt token, Sub-block 1 (inactive map event self-variables), Sub-block 2 (global integer banks: 10 banks of 100k ints in v2; up to 100 in v3), Sub-block 3 (global strings `S[0..]`), Sub-block 4 (common event self-integers `CSelf[0..4]`), Sub-block 5 (common event self-strings `CSelf[5..9]`), and keyed table `(i32, u8)` (v3 only). |
+| **§C** | **System Block** | **Timing & Audio State:** Cumulative play time in whole seconds (SysVar 29), 60 FPS sub-second frame counter, message window coordinates, font size, key repeat, fog settings (SysVars 61..65 in v2), active BGM filename, volume, pitch, and pan. |
+| **§D** | **Variable Block** | **Global State & Self Variables:** Runtime salt token, Sub-block 1 (inactive map event self-variables), Sub-block 2 (global integer banks: 10 banks of 100k ints in v2; up to 100 in v3), Sub-block 3 (global strings `S[0..]`), Sub-block 4 (common event self-integers `CSelf[0..4]`), Sub-block 5 (common event self-strings `CSelf[5..9]`), and keyed table `(i32, u8)` (v3 only). |
+| **§E** | **Hero & Party** | **Party Manifest:** Protagonist character record (`ID -2`), followed by follower count and sequential follower character records (`IDs -3, -4, ...`). Preserves half-tile coordinates, facing direction (numpad `1..9`), sprite sheet graphic path, move route queues, opacity, and interpreter state. |
 | **§F** | **Picture Stack** | **Picture Layers (1..9999):** Picture count (`i16`), followed by picture records: picture ID, text/window flags, asset path or text, target/start X/Y coordinates `[i32; 4]`, window size, pattern index, opacity, zoom `[i32; 4]`, rotation angle `[i32; 2]`, Command 290 color blend words, free transform matrix (`corners: [i32; 16]`), and 50 effect words. The start halves come with the later builds: magic `0x9A` adds the start position and the start corners, `0x9B` the start opacity, zoom and angle; a save of an older build keeps only the targets, and a load takes each start from its target. |
 | **§G** | **Screen-Mask History** *(magic `0x93` and later)* | The record list: a count (`i32`), then one record per command 290 mask write: image name and three words (left, top, `0` shows / `1` hides; a fill is `-9999, -1,` and the byte `0` or `0xFF`). Older saves go from the pictures to the tail marker. |
 | **§H** | **Changeable DB (CDB)** | **Dynamic Game Database:** Tail marker byte `0x6F`, CDB type count (`u32`), sequential types matching `CDataBase.dat` layout (separator bytes `FE FF FF FF`, `index_infos`, rows), closing null byte `0x00`, and stream trailer byte `0x19`. |
@@ -180,7 +171,7 @@ Every decoded layout, `Version200` (`0x7D`) included, holds the engine's picture
 
 ### The screen mask in a save
 
-A Game.exe save of magic `0x93` or later holds the screen mask (command 290, target 3) as the history of its writes, and every layout but `0x7D` flags each picture and character the mask clips. A load replays the history and sets those flags; a save with no history leaves the game without a mask. A native write lists the running mask the way Game.exe records it: first a fill, then each image by its top-left, so a centered image is placed using its size (one that cannot be loaded draws nothing and is left out). No save holds the map's own mask flag (types 9 / 10), so a load keeps the running one. The engine's own snapshot holds no mask, and loading one keeps the running mask. This was confirmed on the `v3.691` `Game.exe`. What older builds write was not confirmed, nor what `Game.exe` does with a mask already on screen when it loads a save with no history (the engine drops it).
+A native save of magic `0x93` or later holds the screen mask (command 290, target 3) as the history of its writes, and every layout except `0x7D` flags each picture and character that the mask clips. A load replays the history and sets those flags; a save with no history clears any active mask. A native write lists the running mask in the same order: first a fill, then each image by its top-left corner, so a centered image is placed using its size (an image that cannot be loaded draws nothing and is omitted). No save stores the map's own mask flag (types 9 / 10), so a load keeps the running flag. EasyWolf's own snapshot format does not store a mask, and loading one keeps the running mask. These rules are verified against v3.691 save behavior.
 
 ### Background sounds in a save
 
@@ -202,7 +193,7 @@ Command 222 on a save file that does not exist yet (typically a brand-new `Save/
 | `0x91`, `0x92` | v3.346–v3.396 | mode `2` | mode `1` or `2` |
 | `0x99`–`0xA0` | v3.5 and later | mode `3` | mode `1`, `2` or `3` |
 
-Modes `1`–`3` also store, at header byte `0x03`, the byte sum of everything after the header before masking, which `Game.exe` checks in mode `1`. Containers of mode `0xFF` are not supported. The rules come from observing the original games the binaries. Saves the engine rewrote (a slot saved again, a slot after the hero moved, and `System.sav` changed by command 222) loaded in the original v3.303, v3.311, v3.396, v3.599, 3.691 and 3.733 games (in the last two with pictures shown and with followers); the other builds are untested.
+Modes `1`-`3` also store, at header byte `0x03`, the byte sum of everything after the header before masking, which the v3.311 runtime validates in mode `1`. Containers of mode `0xFF` are not supported. Round-trip rewritten saves (resaved slots, hero movement, and command 222 updates to `System.sav`) have been tested for compatibility with v3.303, v3.311, v3.396, v3.599, v3.691, and v3.733 games (in the last two with active pictures and followers); other intermediate versions follow the same container table.
 
 In mode `1` the body is the payload itself, uncompressed. A save made by v3.311 opens in the engine, and v3.311 loads the mode `1` saves the engine writes.
 

@@ -17,7 +17,7 @@ Run any tool via `cargo run -p wolf-tools --bin <name> -- ...` (or its `just` re
 | `sweep_maps` | `just sweep-maps` | Spawns the hero on every map of a game headlessly to test autorun/parallel events and tile layers. |
 | `explore_game` | `just explore` / `just fuzz` | Autonomous bot explorer and key-mashing fuzzer. |
 | `fuzz_common_events` | `just fuzz-ce` | Calls every common event directly with boundary arguments. |
-| `audit_corpus` | `just audit-corpus` | Parallel corpus orchestrator running static lint, map sweep, and exploration across `.targets/woditor_games`. |
+| `audit_corpus` | `just audit-corpus` | Parallel corpus orchestrator running static lint, map sweep, and exploration across a directory of game folders. |
 | `check_eras` | `just test-eras` | Multi-era boot matrix across reference builds and frozen samples. |
 
 ### 2. Visual Golden, Differential & Bug Replay
@@ -33,18 +33,18 @@ Run any tool via `cargo run -p wolf-tools --bin <name> -- ...` (or its `just` re
 ### 3. Rendering, Map & Typography Diagnostics
 | Binary | `just` Recipe | Purpose |
 | :--- | :--- | :--- |
-| `inspect_typography` | — | Measures glyph layout, audits dialogue wrapping/codes, and renders calibration cards. |
-| `frame_stats` | — | Pixel-level ink, stem-width, bounding-box, and diff diagnostics on PNG frames. |
-| `region_diff` | — | Counts differing pixels in a rectangle between two PNGs and emits enlarged diffs. |
+| `inspect_typography` | - | Measures glyph layout, audits dialogue wrapping/codes, and renders calibration cards. |
+| `frame_stats` | - | Pixel-level ink, stem-width, bounding-box, and diff diagnostics on PNG frames. |
+| `region_diff` | - | Counts differing pixels in a rectangle between two PNGs and emits enlarged diffs. |
 | `render_map` | `just render-map` | Composites `.mps` maps into stitched PNGs with optional grid/collision/event overlays. |
 
 ### 4. Performance, Memory & Input Probes
 | Binary | `just` Recipe | Required Feature | Purpose |
 | :--- | :--- | :--- | :--- |
-| `bench` | `just bench` | — | Headless frame benchmark (P50/P95/P99/P99.9 per engine phase + parallel picture sweep). |
+| `bench` | `just bench` | - | Headless frame benchmark (P50/P95/P99/P99.9 per engine phase + parallel picture sweep). |
 | `audit_memory` | `just audit-mem` | `mem-stats` | Verifies heap peak and VmHWM against hard ceilings across reference games. |
-| `mem_report` | — | `mem-stats` | Prints detailed headless memory breakdown for a game folder or archive. |
-| `probe_taps` | — | — | Benchmarks tap-to-navigate cursor probing on Sample Game screens. |
+| `mem_report` | - | `mem-stats` | Prints detailed headless memory breakdown for a game folder or archive. |
+| `probe_taps` | - | - | Benchmarks tap-to-navigate cursor probing on Sample Game screens. |
 
 ### 5. Build & Packaging Helper
 | Binary | Purpose |

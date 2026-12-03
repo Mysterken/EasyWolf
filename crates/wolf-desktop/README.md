@@ -13,17 +13,22 @@
 
 ## Key Features
 
-* 🎮 **Direct Game & Archive Execution:** Launch directly from an uncompressed game directory or `.zip`, `.7z`, or `.rar` archive directly from the archive without copying files out first.
-* 🖥️ **Dual Presentation Backends:** `--renderer auto` selects hardware `wgpu` (Vulkan, DirectX 12, Metal) and falls back to CPU `softbuffer` when needed, including when the only adapter is a software one (`llvmpipe`, `lavapipe`); `--renderer wgpu` still accepts it. On `wgpu` the frames are drawn by the hardware scene rasterizer (`wolf_render::gpu::GpuRenderer`) and copied into the display texture in VRAM; the CPU rasterizer draws the frames it cannot draw exactly.
-* 📚 **Console Game Shelf:** Launch `wolf-desktop` with no arguments to enter the interactive game library browser with box art cards and settings.
-* 📊 **In-Game Diagnostics & Settings:**
-  * **F1 / F3:** Performance & telemetry HUD overlay (frame time, UPS, active events, memory stats).
-  * **F2:** In-game settings modal (audio volume, display resolution, scaling filters).
-  * **F9:** Real-time event debugger and variable state inspector.
-  * **F12:** Soft reset back to game title screen.
-* 📦 **Plug-and-Play Packager (`--pack`):** Turn a game folder into standalone Windows, Linux, macOS, Android (signed APK) and Web (PWA) builds with no compiler or SDK: the released EasyWolf runtimes are downloaded once (checked against `SHA256SUMS.txt`), cached, and repacked in pure Rust through [`wolf-packer`](../wolf-packer).
-* 🔑 **Custom Key Configs (`keys.toml`):** Supports `--keys-file <PATH>` / `EASYWOLF_KEYS_FILE` plus `--game-passphrase <HEX>`.
-* 🎵 **Dedicated Audio Thread:** Low-latency MIDI synthesis and audio mixing powered by `cpal`, `rodio`, and `rustysynth`.
+* **Direct Game & Archive Execution:** Launch directly from an uncompressed game directory or a `.zip`, `.7z`, or `.rar` archive without copying files out first.
+
+* **Dual Presentation Backends:** `--renderer auto` selects hardware `wgpu` (Vulkan, DirectX 12, Metal) and falls back to CPU `softbuffer` when needed, including when the only adapter is a software adapter (`llvmpipe`, `lavapipe`); `--renderer wgpu` still accepts it. On `wgpu`, frames are drawn by the hardware scene rasterizer (`wolf_render::gpu::GpuRenderer`) and copied into the display texture in VRAM; the CPU rasterizer draws frames it cannot draw identically.
+
+* **Console Game Shelf:** Launch `wolf-desktop` with no arguments to open the interactive game library browser with box art cards and settings.
+
+* **In-Game Diagnostics & Settings:**
+  * **F1 / F3 / F7 / F8 / F9:** Performance and telemetry HUD overlay tabs (frame time, UPS, active events, variables, memory stats).
+  * **F2:** In-game settings modal (display, audio, controls, system).
+  * **F12:** Soft reset back to the game title screen.
+
+* **Plug-and-Play Packager (`--pack`):** Turn a game folder into standalone Windows, Linux, macOS, Android (signed APK), and Web (PWA) builds with no compiler or SDK. Released EasyWolf runtimes are downloaded once (verified against `SHA256SUMS.txt`), cached, and repacked in pure Rust through [`wolf-packer`](../wolf-packer).
+
+* **Custom Key Configs (`keys.toml`):** Supports `--keys-file <PATH>` / `EASYWOLF_KEYS_FILE` plus `--game-passphrase <HEX>`.
+
+* **Dedicated Audio Thread:** Low-latency MIDI synthesis and audio mixing powered by `cpal`, `rodio`, and `rustysynth`.
 
 ---
 
@@ -33,6 +38,7 @@
 | :--- | :--- | :--- |
 | `archive-7z` | **Yes** | Enables `.7z` archive container support via `wolf-host`. |
 | `archive-rar` | **Yes** | Enables `.rar` archive container support via `wolf-host`. |
+| `linux-gamepad` | **Yes** | Enables physical gamepad input and rumble on Linux (`gilrs` over `evdev`, requires `libudev` development headers when building on Linux). Windows and macOS read gamepads natively without this feature. |
 | `bundled-sample` | No | Bundles sample assets when requested by packaging targets. |
 
 ---
@@ -113,9 +119,9 @@ On the **Console Shelf**, a game's action sheet has **Export / Package...**, and
 
 ## In-Depth Documentation & Packaging
 
-* 🚀 [**Desktop Quickstart Guide**](https://mysterken.github.io/EasyWolf/tutorials/quickstart_desktop.html) — Step-by-step launch instructions, Steam Deck integration, and controller bindings.
-* 📚 [**CLI Tools & Diagnostics Reference**](https://mysterken.github.io/EasyWolf/reference/cli_tools.html) — Complete command-line flags and environment variables.
-* 📦 **Standalone Packaging:** Use `wolf-desktop --pack` (no toolchain needed), or `just package-desktop` (`tools/package_desktop.py`, which hands `--prebuilt` runs to `wolf-desktop --pack`) to assemble standalone Windows, Linux, or macOS distributions.
+* [**Desktop Quickstart Guide**](https://mysterken.github.io/EasyWolf/tutorials/quickstart_desktop.html): Step-by-step launch instructions, Steam Deck integration, and controller bindings.
+* [**CLI Tools & Diagnostics Reference**](https://mysterken.github.io/EasyWolf/reference/cli_tools.html): Complete command-line flags and environment variables.
+* **Standalone Packaging:** Use `wolf-desktop --pack` (no toolchain needed), or `just package-desktop` (`tools/package_desktop.py`, which delegates `--prebuilt` runs to `wolf-desktop --pack`) to assemble standalone Windows, Linux, or macOS distributions.
 
 ---
 
