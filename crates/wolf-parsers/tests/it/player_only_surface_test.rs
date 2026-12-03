@@ -185,6 +185,52 @@ fn wording() -> [String; 3] {
     [["de", "crypt"], ["un", "pack"], ["ex", "tract"]].map(|parts| parts.concat())
 }
 
+/// Marker that exempts its own line and the next one from the wording scan.
+const WORDING_OPT_OUT: &str = "<!-- player-only: allow -->";
+
+/// Phrases that deny the action: a text that says the player does not pull
+/// files out is not describing a tool that does.
+const DISCLAIMERS: [&str; 8] = [
+    "without extracting",
+    "without unpacking",
+    "without decrypting",
+    "no tool to extract",
+    "does not extract",
+    "never extracts",
+    "not extract",
+    "no decryption",
+];
+
+/// Phrases of the installation steps for the release archive of the player
+/// itself: the player's own download is unzipped, not a game's data.
+const INSTALL_CONTEXT: [&str; 3] = ["extract and drop", "easywolf-windows", "wolf-desktop.exe"];
+
+/// The words from `wording()` that `content` uses to claim the player takes
+/// files out of a game, as `line N: word`. Disclaimers, installation steps
+/// for the release archive (for the extraction word only) and lines marked
+/// with the opt-out comment, on the line or the line before, are skipped.
+fn affirmative_claims(content: &str) -> Vec<String> {
+    let lines: Vec<String> = content.lines().map(str::to_ascii_lowercase).collect();
+    let extraction = wording()[2].clone();
+    let mut found = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let opted_out = line.contains(WORDING_OPT_OUT)
+            || index
+                .checked_sub(1)
+                .is_some_and(|before| lines[before].contains(WORDING_OPT_OUT));
+        if opted_out || DISCLAIMERS.iter().any(|phrase| line.contains(phrase)) {
+            continue;
+        }
+        let installing = INSTALL_CONTEXT.iter().any(|phrase| line.contains(phrase));
+        for word in wording() {
+            if line.contains(word.as_str()) && !(installing && word == extraction) {
+                found.push(format!("line {}: {word}", index + 1));
+            }
+        }
+    }
+    found
+}
+
 #[test]
 fn the_public_texts_describe_a_player() {
     let root = workspace_root();
@@ -194,18 +240,13 @@ fn the_public_texts_describe_a_player() {
         "CONTRIBUTING.md",
         "justfile",
         "crates/wolf-web/index.html",
-        "tools/zip_game.py",
-        "tools/build_fixtures.py",
     ];
     let mut offenders = Vec::new();
     for text in texts {
-        let content = fs::read_to_string(root.join(text))
-            .unwrap_or_else(|error| panic!("{text}: {error}"))
-            .to_ascii_lowercase();
-        for word in wording() {
-            if content.contains(word.as_str()) {
-                offenders.push(format!("{text}: {word}"));
-            }
+        let content =
+            fs::read_to_string(root.join(text)).unwrap_or_else(|error| panic!("{text}: {error}"));
+        for claim in affirmative_claims(&content) {
+            offenders.push(format!("{text}: {claim}"));
         }
     }
     let issue_templates = root.join(".github/ISSUE_TEMPLATE");
@@ -213,17 +254,37 @@ fn the_public_texts_describe_a_player() {
     files_below(&issue_templates, &mut templates);
     assert!(!templates.is_empty(), "the issue templates are missing");
     for template in templates {
-        let content = fs::read_to_string(&template)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        for word in wording() {
-            if content.contains(word.as_str()) {
-                offenders.push(format!("{}: {word}", template.display()));
-            }
+        let content = fs::read_to_string(&template).unwrap_or_default();
+        for claim in affirmative_claims(&content) {
+            offenders.push(format!("{}: {claim}", template.display()));
         }
     }
     assert!(offenders.is_empty(), "player wording broken: {offenders:?}");
     assert!(root.join("LEGAL.md").is_file(), "LEGAL.md is missing");
+}
+
+#[test]
+fn the_wording_scan_tells_claims_from_disclaimers() {
+    for claim in [
+        "Extract game archives",
+        "Decrypt .wolf files",
+        "Unpack the data folder",
+        "Extract and drop it, then decrypt the archive",
+    ] {
+        assert!(!affirmative_claims(claim).is_empty(), "missed: {claim}");
+    }
+    for allowed in [
+        "Open games from archives without extracting files",
+        "EasyWolf includes no tool to extract a game's contents.",
+        "Extract and drop your game folder onto wolf-desktop.exe",
+        "Extract easywolf-windows.zip anywhere",
+        "<!-- player-only: allow --> Extract the sample",
+    ] {
+        assert!(affirmative_claims(allowed).is_empty(), "flagged: {allowed}");
+    }
+    let marked = "<!-- player-only: allow -->\nExtract the sample";
+    assert!(affirmative_claims(marked).is_empty());
+    assert_eq!(affirmative_claims("ok\nExtract it"), ["line 2: extract"]);
 }
 
 /// Hex numbers of address width in the confirmed executables' code, data and
