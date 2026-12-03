@@ -107,6 +107,79 @@ pub(super) fn apply_info_operation(
     true
 }
 
+/// Whether the map-position sub-mode in `header` is one of the picture-at-a-pixel reads.
+fn is_picture_at_mode(header: i32) -> bool {
+    matches!((header & info_flags::SUB_MODE_MASK) >> 16, 0x9c | 0x9d)
+}
+
+/// Command 124 source 2 (map and screen positions) with the sub-mode in `header`; the
+/// coordinates `raw_x` / `raw_y` are read as references.
+fn map_position_info(
+    header: i32,
+    raw_x: i32,
+    raw_y: i32,
+    scope: &Scope<'_>,
+    sources: &InfoSources<'_>,
+) -> Option<i32> {
+    let map = sources.map;
+    if is_picture_at_mode(header) {
+        // The topmost picture at a screen pixel: `0x9c` by Z order (ties to the higher
+        // ID), `0x9d` by ID alone. The coordinates are pixels, so the half-unit flag
+        // does not apply.
+        let point = (scope.get_int(raw_x), scope.get_int(raw_y));
+        let by_z_order = (header & info_flags::SUB_MODE_MASK) >> 16 == 0x9c;
+        return Some(
+            sources
+                .pictures
+                .top_picture_at(point, sources.metrics, by_z_order),
+        );
+    }
+    let (mut x, mut y) = (scope.get_int(raw_x), scope.get_int(raw_y));
+    let sub_mode = (header & info_flags::SUB_MODE_MASK) >> 16;
+    // The screen conversions (spec section 6): the
+    // half-tile flag only changes the units of the tile-to-screen
+    // pair, and the screen-point reads ignore it.
+    if let Some(mode) = SubMode::from_code(sub_mode) {
+        return match mode {
+            SubMode::TileToScreenX | SubMode::TileToScreenY => {
+                let half = header & info_flags::HALF_UNIT != 0;
+                let (sx, sy) = sources.screen.tile_to_screen(half, x, y);
+                Some(if mode == SubMode::TileToScreenX {
+                    sx
+                } else {
+                    sy
+                })
+            }
+            _ => sources.screen.read_screen_point(mode, x, y),
+        };
+    }
+    if header & info_flags::HALF_UNIT != 0 {
+        (x, y) = (x.div_euclid(2), y.div_euclid(2));
+    }
+    match sub_mode {
+        0 => Some(map.terrain_tag(x, y)),
+        1 => Some(
+            map.event_at(x, y)
+                .map_or(-1, |id| i32::try_from(id).unwrap_or(-1)),
+        ),
+        2 => Some(i32::from(!map.is_raw_tile_passable(x, y))),
+        3 => Some(i32::from(!map.is_tile_passable(x, y))),
+        // A tile off the map reads 0 like the terrain tag: Game.exe's
+        // range check of the coordinates logs and does not stop the
+        // command (provisional: what it then writes is not confirmed).
+        4 => Some(map.top_tile_id(x, y).unwrap_or(0)),
+        layer @ 5..=7 => {
+            let layer = usize::try_from(layer.saturating_sub(5)).ok()?;
+            (layer < map.grid.layers).then(|| map.tile_id(x, y, layer).unwrap_or(0))
+        }
+        layer @ 8..=10 => {
+            let layer = usize::try_from(layer.saturating_sub(8)).ok()?;
+            (layer < map.grid.layers).then(|| map.tile_tag_layer(x, y, layer).unwrap_or(0))
+        }
+        _ => None,
+    }
+}
+
 /// The value command 124 reads for the source in `header` (bits 12..16,
 /// Game.exe table) from arguments `args` (those after the
 /// header; the field is read as is):
@@ -128,7 +201,9 @@ pub(super) fn apply_info_operation(
 ///   of the tiles alone and `3` of the tiles and the solid map events
 ///   (0 open, 1 blocked), `4` the ID of the top chip (the highest layer's
 ///   that is not 0), `5..=7` the chip ID of layer 0..2, `8..=10` the tag of
-///   layer 0..2. The screen
+///   layer 0..2. `0x9c` / `0x9d` read the ID of the topmost shown picture at the screen
+///   pixel `[x, y]` (by Z order, ties to the higher ID; by ID alone), or
+///   [`crate::picture::NO_PICTURE_AT`]; the half-unit flag does not apply. The screen
 ///   conversions of [`SubMode`] (`0x16` / `0x17` tile to screen, `0x98..=0x9b`,
 ///   `0xa1`, `0xa2` screen point to tile, half tile and world pixel) read
 ///   the camera and zoom ([`ScreenSpace`]). A tile ID off the map or its
@@ -167,52 +242,7 @@ pub(super) fn info_value(
             }
         }
         (3, &[field, ..]) => system_info(field, scope, sources),
-        (2, &[raw_x, raw_y, ..]) => {
-            let (mut x, mut y) = (scope.get_int(raw_x), scope.get_int(raw_y));
-            let sub_mode = (header & info_flags::SUB_MODE_MASK) >> 16;
-            // The screen conversions (spec section 6): the
-            // half-tile flag only changes the units of the tile-to-screen
-            // pair, and the screen-point reads ignore it.
-            if let Some(mode) = SubMode::from_code(sub_mode) {
-                return match mode {
-                    SubMode::TileToScreenX | SubMode::TileToScreenY => {
-                        let half = header & info_flags::HALF_UNIT != 0;
-                        let (sx, sy) = sources.screen.tile_to_screen(half, x, y);
-                        Some(if mode == SubMode::TileToScreenX {
-                            sx
-                        } else {
-                            sy
-                        })
-                    }
-                    _ => sources.screen.read_screen_point(mode, x, y),
-                };
-            }
-            if header & info_flags::HALF_UNIT != 0 {
-                (x, y) = (x.div_euclid(2), y.div_euclid(2));
-            }
-            match sub_mode {
-                0 => Some(map.terrain_tag(x, y)),
-                1 => Some(
-                    map.event_at(x, y)
-                        .map_or(-1, |id| i32::try_from(id).unwrap_or(-1)),
-                ),
-                2 => Some(i32::from(!map.is_raw_tile_passable(x, y))),
-                3 => Some(i32::from(!map.is_tile_passable(x, y))),
-                // A tile off the map reads 0 like the terrain tag: Game.exe's
-                // range check of the coordinates logs and does not stop the
-                // command (provisional: what it then writes is not confirmed).
-                4 => Some(map.top_tile_id(x, y).unwrap_or(0)),
-                layer @ 5..=7 => {
-                    let layer = usize::try_from(layer.saturating_sub(5)).ok()?;
-                    (layer < map.grid.layers).then(|| map.tile_id(x, y, layer).unwrap_or(0))
-                }
-                layer @ 8..=10 => {
-                    let layer = usize::try_from(layer.saturating_sub(8)).ok()?;
-                    (layer < map.grid.layers).then(|| map.tile_tag_layer(x, y, layer).unwrap_or(0))
-                }
-                _ => None,
-            }
-        }
+        (2, &[raw_x, raw_y, ..]) => map_position_info(header, raw_x, raw_y, scope, sources),
         (4, &[id, field, ..]) => {
             let id = scope.get_int(id);
             if field == MOUSE_OVER_FIELD {

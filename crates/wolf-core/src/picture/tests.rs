@@ -3232,3 +3232,93 @@ fn only_a_ver_1_show_of_another_source_restarts_the_transition() {
         assert_eq!(start_look(&pictures), (105, 206, 255, 200));
     }
 }
+
+fn z_cmd(id: i32, z: i32) -> PictureCommand {
+    effect_cmd(id, PictureEffect::ZOrder(z))
+}
+
+/// Three 64 x 32 pictures all covering (110, 60): 1 at Z 5, 2 at Z 5, 3 at Z 1.
+fn stacked_pictures() -> Pictures {
+    let mut pictures = Pictures::new();
+    for id in 1..=3 {
+        pictures.apply_measured(show(id, 100, 50), Some(&FixedMetrics));
+    }
+    pictures.apply(z_cmd(1, 5));
+    pictures.apply(z_cmd(2, 5));
+    pictures.apply(z_cmd(3, 1));
+    pictures
+}
+
+#[test]
+fn top_picture_by_z_order_breaks_ties_with_the_higher_id() {
+    let pictures = stacked_pictures();
+    assert_eq!(
+        pictures.top_picture_at((110, 60), Some(&FixedMetrics), true),
+        2
+    );
+    // A higher Z order beats a higher ID.
+    let mut pictures = pictures;
+    pictures.apply(z_cmd(1, 9));
+    assert_eq!(
+        pictures.top_picture_at((110, 60), Some(&FixedMetrics), true),
+        1
+    );
+}
+
+#[test]
+fn top_picture_by_id_ignores_the_z_order() {
+    let mut pictures = stacked_pictures();
+    pictures.apply(z_cmd(1, 9));
+    assert_eq!(
+        pictures.top_picture_at((110, 60), Some(&FixedMetrics), false),
+        3
+    );
+}
+
+#[test]
+fn top_picture_misses_read_the_sentinel() {
+    let pictures = stacked_pictures();
+    for by_z in [true, false] {
+        assert_eq!(
+            pictures.top_picture_at((0, 0), Some(&FixedMetrics), by_z),
+            NO_PICTURE_AT
+        );
+    }
+    assert_eq!(NO_PICTURE_AT, -2_000_000_000);
+    // A picture the host cannot measure has no box to hit.
+    assert_eq!(
+        pictures.top_picture_at((110, 60), None, true),
+        NO_PICTURE_AT
+    );
+}
+
+#[test]
+fn top_picture_skips_erased_pictures() {
+    let mut pictures = stacked_pictures();
+    pictures.apply(erase_now(2, 3));
+    assert_eq!(
+        pictures.top_picture_at((110, 60), Some(&FixedMetrics), true),
+        1
+    );
+    assert_eq!(
+        pictures.top_picture_at((110, 60), Some(&FixedMetrics), false),
+        1
+    );
+    pictures.apply(erase_now(1, 1));
+    assert_eq!(
+        pictures.top_picture_at((110, 60), Some(&FixedMetrics), false),
+        NO_PICTURE_AT
+    );
+}
+
+#[test]
+fn top_picture_skips_a_show_still_waiting_on_its_delay() {
+    let mut pictures = Pictures::new();
+    let mut waiting = show(4, 100, 50);
+    waiting.delay = 5;
+    pictures.apply_measured(waiting, Some(&FixedMetrics));
+    assert_eq!(
+        pictures.top_picture_at((110, 60), Some(&FixedMetrics), false),
+        NO_PICTURE_AT
+    );
+}

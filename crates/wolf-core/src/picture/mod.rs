@@ -29,6 +29,8 @@ pub use self::attachment::*;
 
 /// Argument value meaning "keep the current value" ("Same" in the editor).
 pub const SAME: i32 = -1_000_000;
+/// What the picture-at-a-point reads give when no picture is there.
+pub const NO_PICTURE_AT: i32 = -2_000_000_000;
 /// Default zoom and color percentages.
 pub const FULL_PERCENT: i32 = 100;
 /// Most pictures one range Show creates. Erase, move, effect and reset
@@ -822,6 +824,39 @@ impl Pictures {
         }
         let retained = retained.filter(|_| !matches!(field, IN_USE | MIN_DELAY | MAX_DELAY));
         picture_info_with(id, picture.or(retained), field, metrics, mouse, view)
+    }
+
+    /// The ID of the topmost shown picture under the screen point `point`, or
+    /// [`NO_PICTURE_AT`] when none is. Only pictures shown count (an emptied slot or a Show
+    /// still waiting on its delay is not hit).
+    ///
+    /// With `by_z_order` the winner has the highest Z order, a tie going to the higher ID;
+    /// without it the highest ID wins whatever the Z orders.
+    pub(crate) fn top_picture_at(
+        &self,
+        point: (i32, i32),
+        metrics: Option<&dyn PictureMetrics>,
+        by_z_order: bool,
+    ) -> i32 {
+        let view = HoverView {
+            camera: self.camera,
+            inclusive_far_edges: self.hover_includes_far_edges,
+        };
+        let mut best_z = i32::MIN.saturating_add(1);
+        let mut winner = NO_PICTURE_AT;
+        // `shown` runs by ascending ID, so a later hit wins every tie.
+        for (&id, picture) in &self.shown {
+            if !picture.is_under(point, metrics, view) {
+                continue;
+            }
+            if !by_z_order {
+                winner = id;
+            } else if picture.z_order >= best_z {
+                best_z = picture.z_order;
+                winner = id;
+            }
+        }
+        winner
     }
 
     /// The filter stacks of the shown pictures that have one, by ID, as a savestate holds
