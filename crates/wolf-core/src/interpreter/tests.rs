@@ -1447,3 +1447,80 @@ fn cut_operations_treat_an_empty_needle_as_not_found() {
         ("a".to_owned(), Some("c".to_owned()))
     );
 }
+
+/// Every image is 64 x 32.
+struct BoxMetrics;
+
+impl crate::picture::PictureMetrics for BoxMetrics {
+    fn image_size(&self, _file: &str) -> Option<(u32, u32)> {
+        Some((64, 32))
+    }
+
+    fn text_size(&self, _text: &crate::text_codes::ExpandedText) -> (u32, u32) {
+        (0, 0)
+    }
+}
+
+#[test]
+fn info_reads_the_topmost_picture_at_a_screen_pixel() {
+    use crate::picture::{NO_PICTURE_AT, PictureAction, PictureChange, PictureCommand};
+    use crate::picture_effect::PictureEffect;
+    let command_for = |id: i32, action| PictureCommand {
+        ids: (id, id),
+        delay: 0,
+        action,
+    };
+    let mut world = EventWorld {
+        metrics: crate::picture::Metrics::new(Rc::new(BoxMetrics)),
+        ..EventWorld::default()
+    };
+    for id in 1..=2 {
+        world.pictures.apply_measured(
+            command_for(
+                id,
+                PictureAction::Show {
+                    source: PictureSource::File("Picture/A.png".into()),
+                    change: PictureChange {
+                        x: Some(100),
+                        y: Some(50),
+                        ..PictureChange::default()
+                    },
+                },
+            ),
+            world.metrics.get(),
+        );
+    }
+    // Picture 1 draws above picture 2.
+    world.pictures.apply(command_for(
+        1,
+        PictureAction::Effect(PictureEffect::ZOrder(3)),
+    ));
+    // The point is read through two variables.
+    world.variables.set_int(SCOPE, 2_000_100, 110);
+    world.variables.set_int(SCOPE, 2_000_101, 60);
+    let header = |sub_mode: i32, flags: i32| 0x2000 | (sub_mode << 16) | flags;
+    let read = |world: &mut EventWorld, sub_mode: i32, flags: i32, x: i32, y: i32| {
+        let commands = [command(124, &[2_000_000, header(sub_mode, flags), x, y])];
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &commands);
+        interpreter.resume(&ControlInput::press(InputSnapshot::NONE), world);
+        world.variables.get_int(SCOPE, 2_000_000)
+    };
+    // By Z order: 1; by ID: 2; the half-unit flag does not halve the pixels.
+    assert_eq!(read(&mut world, 0x9c, 0, 2_000_100, 2_000_101), 1);
+    assert_eq!(read(&mut world, 0x9d, 0, 2_000_100, 2_000_101), 2);
+    assert_eq!(read(&mut world, 0x9c, 0x20, 2_000_100, 2_000_101), 1);
+    assert_eq!(read(&mut world, 0x9d, 0x20, 2_000_100, 2_000_101), 2);
+    // Halved, (110, 60) would be (55, 30): a miss; as pixels it hits.
+    assert_eq!(read(&mut world, 0x9d, 0x20, 110, 60), 2);
+    assert_eq!(read(&mut world, 0x9c, 0, 0, 0), NO_PICTURE_AT);
+    // An erased picture is not hit.
+    world
+        .pictures
+        .apply(command_for(1, PictureAction::Erase { duration: 0 }));
+    assert_eq!(read(&mut world, 0x9c, 0, 110, 60), 2);
+    world
+        .pictures
+        .apply(command_for(2, PictureAction::Erase { duration: 0 }));
+    assert_eq!(read(&mut world, 0x9d, 0, 110, 60), NO_PICTURE_AT);
+}
