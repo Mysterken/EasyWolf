@@ -21,8 +21,6 @@ EasyWolf runs your own copy of any WOLF RPG Editor game. Your game can be in eit
 > [!TIP]
 > **Need a free test game?** You can download the official [WOLF RPG Editor Sample Game (Japanese)](https://silversecond.com/WolfRPGEditor/Download.shtml) from SilverSecond, or the [English Sample Project](https://github.com/WoditorTrans2000/WoditorTranslationGallery/releases) from the WOLF RPG Editor Translation Gallery.
 
----
-
 ## Option 1: Play in Your Browser (No Install)
 
 1. Open the [**Live Web Player**](../play/index.html) in Chrome, Edge, Firefox, or Safari.
@@ -30,8 +28,6 @@ EasyWolf runs your own copy of any WOLF RPG Editor game. Your game can be in eit
 3. Click or tap the game window once if sound is muted (browsers wait for a click before starting audio).
 
 Your files stay on your device and are never uploaded. Saves are stored locally inside your browser; see the [Browser & Web Player Quickstart](quickstart_browser.md) for offline installation and touch controls.
-
----
 
 ## Option 2: Play on Desktop (Windows, macOS, Linux, Steam Deck)
 
@@ -45,8 +41,6 @@ Download the build for your system from [GitHub Releases](https://github.com/Mys
 
 See the [Native Desktop Player Quickstart](quickstart_desktop.md) for save locations, software rendering mode, and controller options.
 
----
-
 ## Option 3: Play on Android or a Handheld
 
 1. Download [`easywolf-android.apk`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-android.apk) on your phone, tablet, or Android handheld (such as a Retroid Pocket, AYN Odin, or Anbernic device).
@@ -55,8 +49,6 @@ See the [Native Desktop Player Quickstart](quickstart_desktop.md) for save locat
 4. Tap the game card to start playing. Press the Android **Back** button or swipe three fingers down to open Settings, edit your on-screen touch layout, or remap a USB/Bluetooth controller.
 
 See the [Android Player & Handhelds Quickstart](quickstart_android.md) for all touch gestures, customizable controls, and save transfers.
-
----
 
 ## Basic Controls
 
@@ -73,8 +65,6 @@ See the [Android Player & Handhelds Quickstart](quickstart_android.md) for all t
 
 > [!NOTE]
 > Desktop and Android saves (`SaveData01.sav`, `System.sav`, etc.) use the exact same format as Windows `Game.exe`, so you can copy save files freely between Windows, macOS, Linux, and Android.
-
----
 
 ## Next Steps
 

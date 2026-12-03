@@ -26,8 +26,6 @@
 
 * **PWA & Offline Capability:** Progressive Web App support with service worker asset caching for offline play.
 
----
-
 ## Architecture & Subsystems
 
 | Module | Responsibility |
@@ -38,8 +36,6 @@
 | [`input.rs`](src/input.rs), [`listeners.rs`](src/listeners.rs) | DOM keyboard, mouse, touch, IME, and Gamepad API event listeners |
 | [`folder.rs`](src/folder.rs), [`sideload.rs`](src/sideload.rs), [`pack.rs`](src/pack.rs) | Drag-and-drop file ingestion, `localStorage` save store, and bundled `easywolf.toml` support |
 | [`streaming/`](src/streaming/) | HTTP Range request reader for streaming remote game archives |
-
----
 
 ## Building & Local Development
 
@@ -61,8 +57,6 @@ just web-stream 8080 path/to/game/Data
 * [**Web Browser Quickstart Guide**](https://mysterken.github.io/EasyWolf/tutorials/quickstart_browser.html): How to play, persist saves, and configure browser settings.
 * [**Web Player Architecture & HTTP Streaming**](https://mysterken.github.io/EasyWolf/explanation/internals_web.html): Deep dive into WASM memory buffers, Range streaming, and Web Audio mixer.
 * [**API Documentation (rustdoc)**](https://mysterken.github.io/EasyWolf/api/wolf_web/): Full public WASM export reference.
-
----
 
 ## Testing & Quality Assurance
 

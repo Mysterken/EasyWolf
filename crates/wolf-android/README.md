@@ -18,8 +18,6 @@
 | **Restricted Launcher** | `com.easywolf.engine.restricted` | System document picker (`VIBRATE` only) | `python3 tools/package_apk.py --blank` |
 | **Standalone Bundled Game** | `com.easywolf.game.<slug>` | Sandboxed per-game bundle with imported icon/title | `just apk path/to/game/Data` |
 
----
-
 ## Key Features
 
 * **Console Shelf Launcher:** Organizes imported games into cards with imported icons, play time tracking, background system-font pre-warming (`wolf_host::warm_system_fonts`), non-blocking background game startup (`StartJob`), and patch management.
@@ -31,8 +29,6 @@
 * **Low-Latency AAudio & Vulkan WGPU:** Direct hardware presentation via Vulkan (`wgpu`) with softbuffer fallback, paired with Android AAudio synthesis. On the GPU path frames are drawn by the hardware scene rasterizer and copied into the frame texture in VRAM; the softbuffer path draws them with the CPU rasterizer.
 
 * **SAF Picker, All-Files Storage & `keys.toml`:** Imports `.zip` archives or folders and reads optional `keys.toml` / `game-passphrase.txt` from app storage.
-
----
 
 ## Architecture & Subsystems
 
@@ -47,8 +43,6 @@
 | [`speech.rs`](src/speech.rs), [`jni_speech.rs`](src/jni_speech.rs) | Synthetic voice for `<<MS_VOICE_PLAY`: calls Android `TextToSpeech` through JNI (the manifest `<queries>` names the TTS service so Android 11+ can resolve an engine) |
 | [`files.rs`](src/files.rs), [`jni_picker.rs`](src/jni_picker.rs), [`all_files.rs`](src/all_files.rs) | Asset mounting, JNI SAF picker bridge, and shared-storage access |
 | [`preferences.rs`](src/preferences.rs) | Persistent Android user settings and audio presets |
-
----
 
 ## Building & Packaging from Source
 
@@ -77,8 +71,6 @@ cargo clippy -p wolf-android --target aarch64-linux-android --features all-files
 * [**Android Player & Handhelds Quickstart**](https://mysterken.github.io/EasyWolf/tutorials/quickstart_android.html): Sideloading instructions, touch gestures, save data migration, and handheld controller mapping.
 * [**Web PWA & Android Packaging Guide**](https://mysterken.github.io/EasyWolf/guides/packaging_mobile_web.html): Packaging standalone game APKs, icons, SoundFonts, and compression levels.
 * [**API Documentation (rustdoc)**](https://mysterken.github.io/EasyWolf/api/wolf_android/): Public Android crate reference (redirects to `main`).
-
----
 
 ## Testing & Quality Assurance
 

@@ -17,30 +17,30 @@ Diagnose and resolve missing glyphs, unexpected line wrapping, and character enc
 </div>
 <p style="text-align: center; font-size: 12px; opacity: 0.7; margin-top: -10px;">Drag the center slider to compare corrupted mojibake against EasyWolf fallback rendering.</p>
 
+<div class="trouble-entry">
+
 ## Mojibake (Garbled Japanese Characters)
 
-### Symptoms
-Dialogue text renders as random symbols (`ÅlŠÔ`, `‚±‚ñ‚É‚¿‚Í`) instead of Japanese or translated characters.
+**Symptoms:** Dialogue text renders as random symbols (`ÅlŠÔ`, `‚±‚ñ‚É‚¿‚Í`) instead of Japanese or translated characters.
 
-### Cause
-The game files are encoded in **Shift-JIS** (`CP932`), but the system or editor attempted to read them as UTF-8 or Windows-1252.
+**Cause:** The game files are encoded in **Shift-JIS** (`CP932`), but the system or editor attempted to read them as UTF-8 or Windows-1252.
 
-### Solution
-- EasyWolf automatically detects Shift-JIS vs UTF-8. If text was re-saved in an editor with a wrong encoding without a UTF-8 BOM, restore the original file or convert it cleanly:
-  ```bash
-  iconv -f SHIFT-JIS -t UTF-8 original.txt > translated.txt
-  ```
+**Fix:** EasyWolf automatically detects Shift-JIS vs UTF-8. If text was re-saved in an editor with a wrong encoding without a UTF-8 BOM, restore the original file or convert it cleanly:
+```bash
+iconv -f SHIFT-JIS -t UTF-8 original.txt > translated.txt
+```
+
+</div>
+
+<div class="trouble-entry">
 
 ## Missing CJK Glyphs & Blank Boxes
 
-### Symptoms
-Kanji or Kana characters display as empty rectangular boxes (`□`).
+**Symptoms:** Kanji or Kana characters display as empty rectangular boxes (`□`).
 
-### Cause
-The host system lacks a CJK font, or fontconfig is unable to locate Japanese glyphs.
+**Cause:** The host system lacks a CJK font, or fontconfig is unable to locate Japanese glyphs.
 
-### Solution
-Install Japanese fonts on your system, or supply a standalone font file:
+**Fix:** Install Japanese fonts on your system, or supply a standalone font file:
 - **Ubuntu/Debian:** `sudo apt-get install fonts-noto-cjk fonts-takao`
 - **Fedora/RHEL:** `sudo dnf install google-noto-sans-cjk-fonts`
 - **Arch Linux:** `sudo pacman -S noto-fonts-cjk`
@@ -51,15 +51,17 @@ Install Japanese fonts on your system, or supply a standalone font file:
 
 The title bar is drawn by your desktop, not by EasyWolf, so a game with a Japanese title shows boxes there until the system has a Japanese font (on WSLg the title bar is drawn by Weston, which only knows the fonts installed in the distribution). Installing one of the packages above fixes it. The developer panel (<kbd>F1</kbd>) draws Japanese file names and strings with the same fonts as the game, so it needs no separate setup: if the game's own text shows, so does the panel.
 
+</div>
+
+<div class="trouble-entry">
+
 ## Unexpected Textbox Line Wrapping
 
-### Symptoms
-English or translated dialogue text wraps prematurely to the next line or overflows the dialogue frame border.
+**Symptoms:** English or translated dialogue text wraps prematurely to the next line or overflows the dialogue frame border.
 
-### Cause
-Original WOLF RPG Editor dialogue windows are calibrated for fixed Japanese character cells (typically 12px or 16px monospace cells). English and Western alphabets have variable glyph advances, causing word-wrapping algorithms to trigger early, or long words without whitespace to clip outside the presentation window.
+**Cause:** Original WOLF RPG Editor dialogue windows are calibrated for fixed Japanese character cells (typically 12px or 16px monospace cells). English and Western alphabets have variable glyph advances, causing word-wrapping algorithms to trigger early, or long words without whitespace to clip outside the presentation window.
 
-### Solution
+**Fix:** Choose either player display overrides or creator dialogue tags:
 
 **For Players & Modders:**
 1. **Supply a Matching Condensed Font:** Place a condensed font (`.ttf` / `.otf`) in the game folder or `fonts/` whose internal TrueType family name matches the font requested in `Game.dat` (EasyWolf matches internal font family names, not filenames; renaming a font file has no effect).
@@ -78,6 +80,8 @@ Original WOLF RPG Editor dialogue windows are calibrated for fixed Japanese char
    ```bash
    cargo run -p wolf-tools --bin inspect_typography -- --render-calibration-card A card_a.png --font msgothic.ttc --hinted
    ```
+
+</div>
 
 ## Fontconfig Diagnostic Commands
 

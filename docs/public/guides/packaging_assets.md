@@ -5,8 +5,6 @@ Organize WOLF RPG Editor game assets, mount `.wolf` archive containers, choose t
 > [!NOTE]
 > For field-level binary specifications of `.dat`, `.mps`, and `.sav` files, see [Format Overview & Container Architecture](../reference/formats_overview.md) and [wolf-parsers Architecture](../explanation/internals_parsers.md).
 
----
-
 ## VFS Container Resolution Pipeline
 
 When the engine requests a file (`AssetLoader::load("SE/hit.wav")`), the virtual filesystem navigates a deterministic resolution cascade across loose files and mounted container packages:
@@ -38,8 +36,6 @@ flowchart TD
 > [!NOTE]
 > **Authoring Boundaries for `.wolf` Archives:**
 > EasyWolf's `wolf-parsers` and VFS mount and stream existing `.wolf` archives natively, but EasyWolf intentionally does *not* provide a CLI tool to author proprietary `.wolf` archives. To author encrypted `.wolf` packages, use the official WOLF RPG Editor's built-in *Create Package Data* tool (`Editor.exe`). For native cross-platform and web distribution, EasyWolf provides streaming-optimized `.zip` archives (`tools/zip_game.py`) and staged loose asset directories.
-
----
 
 ## Asset Directory Layout & Organization
 
@@ -78,8 +74,6 @@ When preparing an EasyWolf game for distribution, you can organize assets using 
   </div>
 </div>
 
----
-
 ## Storage Layout & Loading Speed
 
 How a game is stored directly affects **launch time**, **RAM footprint**, and **in-game asset loading speed**:
@@ -104,8 +98,6 @@ How a game is stored directly affects **launch time**, **RAM footprint**, and **
 
 - **Avoid `.7z` and `.rar` for direct playback:** Use `.7z` or `.rar` only for compact downloads that players extract to a folder. Unencrypted, non-split `.7z`/`.rar` files can launch directly via `wolf-desktop` CLI or Web drag-and-drop, but they decode the full archive into RAM at startup and cannot play unextracted on Android or from the Desktop Console Shelf.
 
----
-
 ## Web Streaming ZIP Packaging (tools/zip_game.py)
 
 For WebAssembly, mobile web, and cloud deployment, EasyWolf provides `tools/zip_game.py` to bundle games into streaming-optimized ZIP archives:
@@ -124,8 +116,6 @@ python3 tools/range_server.py --directory dist/web --port 8080
 2. **Nested Archive Preservation:** Sibling `.wolf` packages within `Data/` are packed uncompressed (`ZIP_STORED`). The web runtime fetches them whole in Tier 1 and mounts them in memory.
 3. **Timestamp Verification:** The script stores the absolute source directory path in the ZIP archive comment. On repeat runs, if the target ZIP is newer than all source files, packaging completes in **0.01 seconds** with zero disk I/O.
 
----
-
 ## Tiered Streaming Architecture (WebAssembly)
 
 When playing in a web browser, EasyWolf achieves instant startup (under 2 seconds) by splitting loose-file asset requests into three distinct dependency tiers (`crates/wolf-host/src/streaming.rs`):
@@ -138,8 +128,6 @@ When playing in a web browser, EasyWolf achieves instant startup (under 2 second
 
 > [!NOTE]
 > Individual loose files inside `game.zip` are fetched on demand via HTTP `Range: bytes=start-end` requests so the browser never downloads the full archive upfront. However, `.wolf` packages inside `game.zip` (`Data.wolf`, `SE.wolf`, etc.) are fetched whole in Tier 1 and read in memory. For the fastest web boot times, package loose `Data/` assets into `game.zip` rather than wrapping large `.wolf` containers inside it.
-
----
 
 ## Package Passphrases & Protected Games
 
@@ -220,8 +208,6 @@ A developer or rights holder can ask that a game not be played with EasyWolf (se
 ```text
 The developer of this game has asked that it not be played with EasyWolf.
 ```
-
----
 
 ## Supported Asset Media Formats
 

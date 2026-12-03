@@ -9,8 +9,6 @@ Architectural breakdown of the `wolf-web` crate: WebAssembly execution model, de
 - **Binary Footprint & SIMD Optimization:** The WebAssembly binary is post-processed via `wasm-bindgen` and optimized using `wasm-opt -O3` with bulk-memory, sign-extension, and non-trapping float-to-int operations enabled.
 - **Frontend Independence:** Following EasyWolf's architectural boundaries, `wolf-web` holds zero Event VM or opcode simulation logic; it acts strictly as an I/O, presentation, and progressive delivery bridge.
 
----
-
 ## Presentation & Rendering Pipeline
 
 Unlike web engines that compile custom GPU shaders in WebGL/WebGPU (which frequently cause shader compilation hiccups, WebGL context loss, and cross-browser driver bugs), EasyWolf uses a pure CPU software rasterizer:
@@ -36,8 +34,6 @@ Paths in `crates/wolf-web/src/presenter.rs` and `crates/wolf-web/src/canvas.rs`:
   - If WebGL2 is disabled or unavailable in the client environment, the engine gracefully falls back to copying the frame directly to an HTML5 2D canvas via `putImageData` at native game resolution, letting CSS handle scaling.
 - **Benefits:** Instant startup with zero shader warmup stalls, zero GPU pipeline driver crashes, and byte-for-byte pixel parity across all browsers and operating systems.
 
----
-
 ## Audio Subsystem & SoundFont Synthesis
 
 Browser audio is orchestrated through the Web Audio API (`crates/wolf-web/src/audio.rs`):
@@ -47,15 +43,11 @@ Browser audio is orchestrated through the Web Audio API (`crates/wolf-web/src/au
 - **Text-to-Speech Integration:** Japanese and English speech commands route directly to the browser's native Web Speech API (`crates/wolf-web/src/speech.rs`, `SpeechSynthesisUtterance`). The volume, rate and voice-name mappings are shared with the other platforms ([Synthetic Voice](semantics_audio.md#synthetic-voice)).
 - **Autoplay Handling:** Browsers start the `AudioContext` suspended until the player clicks or taps the canvas (`WebAudio::resume`). Sound effects triggered while suspended are safely discarded to prevent ear-splitting audio bursts upon initial resume.
 
----
-
 ## Simulation Pacing & Game Loop
 
 - **`requestAnimationFrame` Scheduling:** Frame dispatch is synchronized to the browser's display refresh rate (`crates/wolf-web/src/clock.rs`).
 - **Tick Accumulator & Catch-Up Logic:** The Event VM runs at a fixed 60 Hz cadence. Real elapsed delta time feeds a tick accumulator.
 - **Spiral-of-Death Protection (`MAX_CATCH_UP_TICKS = 5`):** When browser tabs are backgrounded or throttled, delta time accumulates. To prevent physics drift or infinite catch-up loops upon tab refocus, the engine clamps catch-up execution to at most **5 ticks** (83.33 ms) per wake-up, discarding any excess backlog.
-
----
 
 ## Clever Streaming: Progressive Range Delivery
 
@@ -195,8 +187,6 @@ Pressing <kbd>F1</kbd> opens the diagnostics HUD on the **Engine** tab, which di
 - Formatted as `Stream: <cached_mb>/<total_mb> MB (<percent>%) [<state_label>]`.
 - Real-time progress updates across `Downloading`, `Paused`, `Stalled`, and `Complete` states.
 
----
-
 ## Virtual Filesystem (VFS) & Sideloading
 
 In addition to remote streaming, EasyWolf supports instant local sideloading:
@@ -206,8 +196,6 @@ In addition to remote streaming, EasyWolf supports instant local sideloading:
 3. **Encoding Normalization:** WOLF RPG Editor titles commonly contain Japanese Shift-JIS (`CP932`) path encodings. EasyWolf automatically normalizes filenames to UTF-8 and handles case-insensitive path lookups seamlessly.
 4. **Optional `keys.toml`:** Dropping a `keys.toml` on the drop zone, or pasting it into the "Archive keys (optional)" panel and importing it, adds archive framing candidates through the handle's `set_archive_keys` method. The file is additive to the built-in defaults, is kept in browser `localStorage` only, and is never uploaded.
 5. **100% Client-Side Privacy:** Dropped game files are read entirely within the browser's local memory sandbox; zero game data or save files are ever transmitted to a remote server.
-
----
 
 ## Save Persistence & Offline PWA Storage
 

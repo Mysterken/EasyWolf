@@ -53,8 +53,6 @@ If your replacement font shares the family name requested in `Game.dat` (for exa
 > - **Decoded in RAM only:** Keyless wrapped fonts (`*.ttf.wolfx`, `*.otf.wolfx`, `*.ttc.wolfx`) are decoded strictly in volatile memory (never extracted to disk) after validating an SFNT/TTC header, or fall back to an open-source font if invalid or if `wolf-parsers` was built without the [`default-framing`](../tutorials/building_from_source.md#parser-feature-default-framing) feature. Any *other* `.wolfx` file is not a font exception: it halts playback (see [Pro Protection and `.wolfx` Files](packaging_assets.md#3-pro-protection-and-wolfx-files)).
 > - **Refused:** Legacy Windows bitmap fonts (`*.fnt`) are intentionally rejected by magic header verification.
 
----
-
 ## Recipe: Resolving Missing CJK, Latin, and Symbol Glyphs
 
 When playing on non-Windows platforms (Linux, Android, macOS), games requesting Windows typefaces automatically resolve missing glyphs through prioritized fallback chains.
@@ -71,8 +69,6 @@ If a game displays fallback bitmap glyphs instead of scalable text:
 
 ### Latin & Western Metric Compatibility
 When a game uses Windows sans-serifs (`Segoe UI`, `Arial`, `Tahoma`, `Verdana`, `Calibri`), EasyWolf selects metric-compatible substitutes (`Liberation Sans`, `Arimo`, `Noto Sans`, `Roboto`) to preserve original Japanese message window line breaks and avoid text overflow.
-
----
 
 ## Recipe: Testing & Calibrating Translation Typography
 
@@ -92,8 +88,6 @@ To verify that translated dialogue fits within the message window without overfl
 - **Line Height & Font Size:** Use `\space[pixels]` inside dialogue commands to adjust line spacing, `\f[size]` to change font size, and `\E` / `\N` / `\wE[width]` to control text outlines.
 
 - **European Diacritics (`á, é, í, ó, ú, ñ, ¿, ¡, ç, è, ê, ü`):** WOLF RPG 2.x games default to Shift-JIS (`CP932`). Translators working with WOLF 2.x must keep characters within CP932 or switch the project mode byte in `Game.dat` to UTF-8 (`0x55`). WOLF 3.x games support UTF-8 natively.
-
----
 
 ## Technical Reference: Font Slots & Resolution Machinery
 

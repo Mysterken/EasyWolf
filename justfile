@@ -647,6 +647,12 @@ docs-dev PORT="3000":
 docs-serve PORT="8080":
     python3 tools/serve_docs.py --port {{PORT}}
 
+# Runs headless Chromium Playwright QA (desktop & mobile, dark & light) over docs/public/book/.
+[group('docs')]
+[doc('Run live desktop/mobile Playwright QA across the built docs portal')]
+qa-docs:
+    python3 tools/qa_docs_portal.py
+
 # --- maintenance --------------------------------------------------------------------------------
 
 [group('maintenance')]

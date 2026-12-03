@@ -27,15 +27,11 @@
 | [`pe_icon`](src/pe_icon.rs) | Windows `Game.exe` PE icon | `extract_pe_icon` | - |
 | [`pe_version`](src/pe_version.rs) | `Game.exe` file version, and the engine's record of it | `read_exe_version`, `ExeVersion` | - |
 
----
-
 ## Feature Flags
 
 | Feature | Default | Description |
 | :--- | :--- | :--- |
 | `default-framing` | **Yes** | Compiles in the editor's standard runtime archive framing parameters. `cargo build -p wolf-parsers --no-default-features` ships empty defaults; archives then open only with candidates added through an optional, additive `ArchiveKeyConfig` (`keys.toml`). |
-
----
 
 ## Core Design Invariants
 
@@ -43,8 +39,6 @@
 2. **Defensive Bounds Verification:** Corrupted or adversarial length prefixes are strictly validated against buffer boundaries using `bounded::read_bounded_vec` to prevent Out-Of-Memory (OOM) attack vectors.
 3. **Structured Error Propagation:** Parsers return `Result<T, ParserError>` values and never panic. Malformed streams, truncated records, or invalid crypt-magic headers are caught and cleanly reported.
 4. **Declarative Kaitai Backing:** Binary layouts mirror declarative Kaitai Struct schemas in `docs/public/schemas/`, ensuring clean-room behavioral specification and verifiable reversibility.
-
----
 
 ## Usage Example
 
@@ -66,8 +60,6 @@ fn load_map(bytes: &[u8]) -> ParserResult<()> {
 
 * [**Binary Format Parsers & Kaitai Schemas**](https://mysterken.github.io/EasyWolf/explanation/internals_parsers.html): Breakdown of headers, variable-length field encodings, and legacy XOR ciphers.
 * [**API Documentation (rustdoc)**](https://mysterken.github.io/EasyWolf/api/wolf_parsers/): Complete type, trait, and struct reference.
-
----
 
 ## Testing & Quality Gates
 

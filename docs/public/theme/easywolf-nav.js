@@ -408,9 +408,10 @@
           flowchart: {
             curve: 'basis',
             htmlLabels: true,
-            nodeSpacing: 24,
-            rankSpacing: 26,
-            padding: 8
+            nodeSpacing: 32,
+            rankSpacing: 38,
+            padding: 16,
+            subGraphTitleMargin: { top: 10, bottom: 18 }
           },
           themeVariables: isDark ? {
             darkMode: true,
@@ -882,6 +883,11 @@
         document.title = newTitle;
       }
 
+      // Pin favicon hrefs to resolved absolute URLs before pushState changes document base URL
+      document.querySelectorAll('link[rel*="icon"]').forEach(link => {
+        if (link.href) link.setAttribute('href', link.href);
+      });
+
       // Push history state early so window.location is immediately in sync
       if (pushState) {
         window.history.pushState({ easywolfUrl: targetFullHref }, newTitle || '', targetFullHref);
@@ -970,6 +976,11 @@
       initAutoTOC();
       initScrollspy();
       initSemanticInlineCode();
+
+      // Hide any floating widget tooltip across SPA page transitions
+      document.querySelectorAll('.hud-floating-tooltip').forEach(el => {
+        el.style.display = 'none';
+      });
 
       // Re-initialize custom widgets (if any on this page)
       if (window.EasyWolfWidgets && typeof window.EasyWolfWidgets.init === 'function') {

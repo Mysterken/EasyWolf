@@ -55,8 +55,6 @@ The same three targets run every week in CI (`.github/workflows/weekly.yml`), te
 > cargo +nightly fuzz run fuzz_map fuzz/artifacts/fuzz_map/<crash_file>
 > ```
 
----
-
 ## Game Data & Event Fuzzing
 
 In addition to binary format fuzzing, EasyWolf provides headless stress-testing for game event scripts:
@@ -68,8 +66,6 @@ just fuzz path/to/game
 # Fuzz every common event in the game with boundary argument mutations
 just fuzz-ce path/to/game
 ```
-
----
 
 ## Structured Engine Logging
 
@@ -96,8 +92,6 @@ EASYWOLF_LOG=debug cargo run -p wolf-desktop -- path/to/game
 - **Desktop (Windows/Linux/macOS):** Console output in debug builds (`just desktop-dev GAME`).
 - **Android:** Directives can be set via `EASYWOLF_LOG`, `RUST_LOG`, or by writing to `/sdcard/EasyWolf/log.txt`. Logs output directly to `logcat` (`crates/wolf-android/src/logger.rs`).
 - **Web:** Set logging via URL parameter `?log=vm,var` or through browser `sessionStorage` / `localStorage`.
-
----
 
 ## In-Game Diagnostics HUD & Hotkeys
 

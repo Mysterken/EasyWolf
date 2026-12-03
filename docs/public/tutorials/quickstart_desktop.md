@@ -51,6 +51,14 @@ If you are running inside a virtual machine or on older graphics hardware withou
 
 The default `--renderer auto` mode also switches to CPU rendering automatically when no hardware GPU driver is available. Software mode runs at 60 FPS using roughly 87–112 MiB of RAM. For all CLI flags, see the [CLI Packaging & Runtime Reference](../reference/cli_tools.md#wolf-desktop-runtime-flags--environment-variables).
 
+### Using the Game Library Launcher
+
+Launching `wolf-desktop` without a game path opens the **Console Shelf** launcher, which shares the same library tools as Android plus desktop packaging integration:
+
+- **Drag and Drop, Search, Filter, and Sort:** Drop a game folder or `.zip` / `.7z` / `.rar` archive directly onto the window to import or launch it, search by title, switch **ALL** / **FAVORITES**, or sort the shelf (Recent, Play Time, A–Z).
+- **Add Games & Install States:** Use **Add Game** (**Pick Game Folder** or **Pick Archive**). Archives queued for extraction show **TAP TO INSTALL**; newly added ready games display a green indicator dot until played.
+- **Game Card Menu:** Click the menu icon (or right-click a card) for **Play** / **Install Game**, **Extract Game**, **Game Settings**, **Favorite** / **Unfavorite**, **Edit Details**, **Saves Manager** (**Export ZIP**, **Import Saves**, **Undo Last Import**), **Patch Manager** (**+ Add patch**, `#N` priority reorder, **Reset to original**), **Export / Package...** (opens the cross-platform packager pre-filled with that game), and **Remove from Library**.
+
 ## Step 3: Controls, Settings, and Hotkeys
 
 ### Default Controls

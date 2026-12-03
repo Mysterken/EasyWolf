@@ -14,8 +14,6 @@
 
 Compiling `ui/main.slint` produces roughly **11 MB** of generated Rust code (~2–3 GB peak `rustc` memory). When that lived inside `wolf-host`, every edit to `wolf-core`, `wolf-render`, or `wolf-host` recompiled all generated UI code. Isolating it in `wolf-ui` ensures the `.slint` codegen only rebuilds when a file under [`ui/`](ui/) changes.
 
----
-
 ## Exported Slint Surface
 
 | Export | Source | Role |

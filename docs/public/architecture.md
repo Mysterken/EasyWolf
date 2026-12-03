@@ -6,23 +6,28 @@ EasyWolf is structured as a multi-tier modular workspace designed for strict pla
 > **Strict Platform Isolation Invariant:** The core simulation crates (`wolf-core`, `wolf-render`, `wolf-parsers`) maintain a zero-OS dependency boundary. They compile unconditionally to any target (`wasm32-unknown-unknown`, embedded consoles, or native desktop) without linking to OS windowing, filesystem, or audio device APIs.
 
 ```mermaid
-flowchart BT
+flowchart TD
     Parsers["<b>wolf-parsers</b><br/>Stateless binrw ASTs: Game.dat, DataBase.dat, TileSetData.dat, MapTree.dat, Map*.mps, Save*.sav, .wolf"]
     Core["<b>wolf-core</b><br/>Event VM (100+ opcodes), VariableStore, MINSTD PRNG, Physics, Multi-Era Saves"]
     Render["<b>wolf-render</b><br/>CPU Software 2D Rasterizer, Optional GPU Batcher, 7-Slot Picture Stack, skrifa/zeno Typography"]
     Host["<b>wolf-host</b> + <b>wolf-host-ui</b> / <b>wolf-ui</b><br/>Layered VFS, Audio/MIDI (BlockRing), Scaler, SaveStore, PatchStore, Slint Overlays"]
-    Desktop["<b>wolf-desktop</b><br/>winit + wgpu/softbuffer + wolf-packer (--pack)"]
-    Android["<b>wolf-android</b><br/>NativeActivity + Vulkan wgpu + AAudio + Touch"]
-    Web["<b>wolf-web</b><br/>WASM + WebGL2/Canvas2D + WebAudio + Range Streaming"]
+    Packer["<b>wolf-packer</b><br/>Zero-Toolchain Repacker (--pack)"]
+    Desktop["<b>wolf-desktop</b><br/>winit + wgpu/softbuffer"]
+    Android["<b>wolf-android</b><br/>NativeActivity + Vulkan/AAudio"]
+    Web["<b>wolf-web</b><br/>WASM + WebGL2/WebAudio"]
+    Tools["<b>wolf-tools</b><br/>21 QA, Fuzzing &amp; Bench CLIs"]
 
-    Parsers -->|"Stateless Typed ASTs & ByteSource Slices"| Core
+    Parsers -->|"Typed ASTs & ByteSource Slices"| Core
     Parsers --> Render
+    Parsers --> Packer
     Core -->|"World State & Scene Description"| Render
     Core --> Host
     Render -->|"Framebuffers / GPU DrawLists"| Host
-    Host -->|"Presented Frames, Audio & Overlays"| Desktop
-    Host -->|"Presented Frames, Audio & Overlays"| Android
-    Host -->|"Presented Frames, Audio & Overlays"| Web
+    Host -->|"Frames, Audio & Overlays"| Desktop
+    Host -->|"Frames, Audio & Overlays"| Android
+    Host -->|"Frames, Audio & Overlays"| Web
+    Host -->|"Headless Runner & Trace"| Tools
+    Packer -->|"Standalone Exports"| Desktop
 ```
 
 ## Subsections

@@ -12,8 +12,6 @@ EasyWolf provides an empirical, reproducible performance evaluation comparing th
 | [Memory Stability & Leaks](explanation/bench_memory.md) | GDI handle leak resilience, working set plateaus, and bounded LRU budgets |
 | [Save State Parsing](explanation/bench_saves.md) | Stateless binary deserialization, atomic disk staging, and throughput curves |
 
----
-
 ## Benchmarking Principles & Environment
 
 To guarantee fair, verifiable, and peer-reviewable numbers:
@@ -22,15 +20,11 @@ To guarantee fair, verifiable, and peer-reviewable numbers:
 3. **Hardware Standardization:** Reference bare-metal Windows host: Intel/AMD x86_64, NVIDIA GeForce RTX 3060 Laptop GPU, 240.000 Hz display (`\\.\DISPLAY4`), High-Performance power profile.
 4. **Automated Monotonic Harness:** Process timing and resource sampling are driven through an automated orchestrator (`tools/benchmark_windows.py` and `tools/benchmark_runner.ps1`) using monotonic stopwatches and Windows API queries (`GetGuiResources`, `GetProcessMemoryInfo`).
 
----
-
 ## Dual-Generation Commercial Test Baselines
 
 Testing is evaluated directly on bare-metal Windows 11 against two representative commercial production titles:
 - **WOLF RPG v2.x Commercial Baseline:** Mature commercial horror-adventure release (`Data.wolf` encrypted archive, Shift-JIS text encoding, raw uncompressed `.mps` map layouts, legacy audio).
 - **WOLF RPG v3.x Commercial Baseline:** Mature commercial RPG release (uncompressed UTF-8 `Data/` tree, complex multi-map database structures, expanded picture engine).
-
----
 
 ## Comparative Benchmark Summary
 
@@ -75,8 +69,6 @@ The following metrics represent empirical bare-metal Windows 11 measurements com
   </div>
 </div>
 
----
-
 ## Deep Dive: Memory Stability & Leaks
 
 ### The `Game.exe` Memory Leak Problem
@@ -89,8 +81,6 @@ In long play sessions of complex WOLF RPG titles, official `Game.exe` leaks Dire
 
 For continuous profiling traces, transition graphs, and eviction policies, see [Memory Stability & Leak Analysis](explanation/bench_memory.md).
 
----
-
 ## Deep Dive: Save File Parsing
 
 Legacy save files contain deeply nested variable snapshot blocks and dynamic string tables. In `Game.exe`, unindexed linear string table scans inside unbuffered CRT allocators trigger superlinear latency scaling on large production saves.
@@ -98,8 +88,6 @@ Legacy save files contain deeply nested variable snapshot blocks and dynamic str
 EasyWolf decouples save parsing into a two-tier pipeline: `NativeSaveCipher` in `wolf-parsers` decrypts and decompresses the 20-byte container once into a contiguous buffer, and `NativeSave::parse` / `NativeStream::parse` in `wolf-core` decodes the state stream in a single linear pass, completing in **0.16 seconds** even on complex 8.6 MiB stress saves.
 
 For deserialization throughput tables and atomic two-phase disk staging, see [Save File Parsing Throughput](explanation/bench_saves.md).
-
----
 
 ## Headless Frame Benchmark (`just bench`)
 
@@ -119,8 +107,6 @@ RAYON_NUM_THREADS=1 just bench path/to/Data    # the same run on one worker thre
 | `frame` | One `step` and one `render`, measured outside the engine |
 
 Each row prints P50, P95, P99, P99.9 (the "1% low" of a frame-time chart) and the worst frame, in microseconds. The run is deterministic: no clock drives the game, and `--press-every N` presses confirm for one tick in every `N`. The last line reads and decodes every picture of `Picture/` and `CharaChip/` at once on Rayon's threads, `.wolf` decryption and decompression included. For the `.wolf`-packed v3.31 encryption sample (83 pictures) on a 16-thread machine, the sweep took 21 ms on one thread and 4 ms on sixteen.
-
----
 
 ## Reproducing Benchmarks on Windows
 

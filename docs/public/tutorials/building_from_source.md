@@ -88,8 +88,6 @@ python3 -m pip install --quiet pyyaml --break-system-packages 2>/dev/null || pyt
 
 - **`mdbook`**: Live documentation server (`cargo install mdbook --locked`, used by `just docs-dev`).
 
----
-
 ## Cloning and Compiling
 
 ```bash
@@ -124,6 +122,83 @@ cargo build -p wolf-parsers --no-default-features
 See [Optional Local `keys.toml`](../guides/packaging_assets.md#2-optional-local-keystoml-additive-extension) for details.
 
 ### Building Desktop, Web, and Android
+
+<div class="interactive-command-builder" id="build-command-builder">
+  <div class="builder-header-row">
+    <div class="builder-header">Interactive Build &amp; Check Command Generator</div>
+    <div class="builder-actions">
+      <button type="button" class="builder-action-btn" data-action="reset">Reset</button>
+      <button type="button" class="builder-action-btn primary" data-action="copy">Copy</button>
+    </div>
+  </div>
+  <div class="builder-mode-tabs">
+    <button type="button" class="widget-submode-btn active" data-mode="desktop">Desktop</button>
+    <button type="button" class="widget-submode-btn" data-mode="web">Web / WASM</button>
+    <button type="button" class="widget-submode-btn" data-mode="android">Android APK</button>
+    <button type="button" class="widget-submode-btn" data-mode="check">Quality Gates</button>
+  </div>
+  <div class="builder-grid">
+    <div class="builder-field" data-modes="desktop web android">
+      <label for="bld-game">Game Path or Data Folder (optional):</label>
+      <input type="text" id="bld-game" value="" placeholder="e.g. path/to/game/Data">
+    </div>
+    <div class="builder-field" data-modes="desktop">
+      <label for="bld-renderer"><code>--renderer</code> (when running a game):</label>
+      <select id="bld-renderer">
+        <option value="auto">auto (default)</option>
+        <option value="wgpu">wgpu</option>
+        <option value="software">software</option>
+      </select>
+    </div>
+    <div class="builder-field checkboxes" data-modes="desktop">
+      <label><input type="checkbox" id="bld-release"> Release build (<code>--release</code> / <code>just desktop</code>)</label>
+    </div>
+    <div class="builder-field" data-modes="web">
+      <label for="bld-web-mode">Web Recipe:</label>
+      <select id="bld-web-mode">
+        <option value="web">just web (compile WASM into crates/wolf-web/pkg)</option>
+        <option value="web-serve">just web-serve (build + local server)</option>
+        <option value="web-drop">just web-drop (blank launcher drop zone)</option>
+        <option value="web-stream">just web-stream (zipped HTTP Range stream)</option>
+      </select>
+    </div>
+    <div class="builder-field" data-modes="web">
+      <label for="bld-port">Local Port:</label>
+      <input type="text" id="bld-port" value="8080">
+    </div>
+    <div class="builder-field" data-modes="android">
+      <label for="bld-android-flavor">APK Variant:</label>
+      <select id="bld-android-flavor">
+        <option value="apk-storage">just apk-storage (multi-game All-files launcher)</option>
+        <option value="apk">just apk (single bundled game APK)</option>
+      </select>
+    </div>
+    <div class="builder-field" data-modes="android">
+      <label for="bld-compress"><code>COMPRESS</code>:</label>
+      <select id="bld-compress">
+        <option value="none">none</option>
+        <option value="lossless">lossless</option>
+        <option value="balanced">balanced</option>
+        <option value="lossy">lossy</option>
+      </select>
+    </div>
+    <div class="builder-field" data-modes="check">
+      <label for="bld-gate">Verification Recipe:</label>
+      <select id="bld-gate">
+        <option value="check">just check (full 11-step CI gate)</option>
+        <option value="quick">just quick (fast inner loop, no tests)</option>
+        <option value="test-fast">just test-fast (parallel workspace tests)</option>
+        <option value="lint-docs-strict">just lint-docs --report --strict (public docs hygiene)</option>
+        <option value="doc-check">just doc-check (Rustdoc -D warnings)</option>
+        <option value="qa-docs">just qa-docs (live Playwright portal QA)</option>
+      </select>
+    </div>
+  </div>
+  <div class="builder-output">
+    <pre><code class="language-bash hljs">just build</code></pre>
+  </div>
+  <div class="builder-summary">Default configuration</div>
+</div>
 
 **Desktop (debug and release):**
 
@@ -163,8 +238,6 @@ just apk-storage
 just apk GAME=path/to/game
 ```
 
----
-
 ## Running Quality Gates
 
 ### Full Gate (`just check`) and Fast Inner Loop (`just quick`)
@@ -175,7 +248,7 @@ Run `just check` before opening a pull request:
 just check
 ```
 
-`just check` runs all ten verification recipes in order:
+`just check` runs all eleven verification recipes in order:
 
 1. `fmt-check`: `cargo fmt -- --check`
 2. `lint`: `cargo clippy --workspace --all-targets -- -D warnings`
@@ -183,10 +256,11 @@ just check
 4. `doc-check`: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`
 5. `lint-boundaries`: `python3 tools/lint_boundaries.py` (enforces frontend/core separation and clean-room source boundaries)
 6. `lint-complexity`: `python3 tools/lint_complexity.py` (file size and function complexity caps)
-7. `lint-extra`: `ruff`, `typos`, `shellcheck`, `actionlint`, and `zizmor` via `uvx`
-8. `test-fast`: Parallel workspace unit and integration tests (`cargo-nextest` when installed)
-9. `test-tools`: `python3 tools/run_tool_tests.py` (all Python tool test suites)
-10. `wasm-check`: Type-check and clippy for `wasm32-unknown-unknown`
+7. `lint-docs`: `python3 tools/lint_public_docs.py` (public documentation hygiene and relative link integrity)
+8. `lint-extra`: `ruff`, `typos`, `shellcheck`, `actionlint`, and `zizmor` via `uvx`
+9. `test-fast`: Parallel workspace unit and integration tests (`cargo-nextest` when installed)
+10. `test-tools`: `python3 tools/run_tool_tests.py` (all Python tool test suites)
+11. `wasm-check`: Type-check and clippy for `wasm32-unknown-unknown`
 
 For fast feedback during editing (skips unit tests and `lint-extra`), run:
 
@@ -220,8 +294,6 @@ Heavy Cargo recipes run through `tools/cargo-slot.sh`, which caps concurrent Car
 
 > [!NOTE]
 > Running `just test-samples` fails on any unexpected `skipped:` line (only environment-dependent skips listed in `tools/samples_allowed_skips.txt`, such as a missing system SoundFont, are permitted).
-
----
 
 ## Building and Checking the Documentation Portal
 

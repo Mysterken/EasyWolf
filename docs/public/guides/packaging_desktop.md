@@ -42,8 +42,6 @@ The templates are the files of the GitHub release (`easywolf-windows-x86_64.exe`
 
 From a source checkout, `tools/package_desktop.py --prebuilt [--template FILE_OR_DIR]` skips `cargo` and `llvm-rc` and delegates directly to `wolf-desktop --pack`.
 
----
-
 ## From a Source Checkout
 
 > [!NOTE]
@@ -62,8 +60,6 @@ python3 tools/package_desktop.py --game path/to/MyGame [--platform windows|linux
 > [!TIP]
 > If you set the `EASYWOLF_DATA_DIR` environment variable to your game's data folder, you can omit `GAME=...` and run `just package-desktop` directly.
 
----
-
 ## Asset Discovery & Release Sanitization
 
 `wolf-desktop --pack` and `tools/package_desktop.py` follow the same naming and clean-up rules. Both inspect and clean the release folder automatically:
@@ -77,8 +73,6 @@ python3 tools/package_desktop.py --game path/to/MyGame [--platform windows|linux
    - **System Junk:** `.DS_Store`, `Thumbs.db`, `desktop.ini`.
    - **Prohibited Root Extensions:** `.bat`, `.cmd`, `.ps1`, `.sh`, `.log`, `.csv`, `.pdb`.
    - **Runtime Logs:** Any file matching keywords like `log`, `debug`, `crash`, `error`, `output`, or `trace`.
-
----
 
 ## Platform Distribution Bundles
 
@@ -174,8 +168,6 @@ python3 tools/package_desktop.py --game path/to/MyGame --platform macos --compre
   </div>
 </div>
 
----
-
 ## Direct Archive Playback & Console Shelf
 
 `wolf-desktop` provides flexible playback capabilities beyond standalone unzipped releases:
@@ -203,8 +195,6 @@ When `wolf-desktop` is launched without a game argument (and no `Data/` folder i
 - **Game Library Discovery:** Automatically scans for game folders and `.zip` archives inside a `Games/` directory beside the executable or in your user data directory (`~/.local/share/easywolf/Games` / `%LOCALAPPDATA%\easywolf\Games`). Unextracted `.7z` and `.rar` files in `Games/` appear as installable cards and must be unpacked into `Games/` before launching from the shelf.
 - **Slint-Powered GUI:** Browse your game library visually with titles and extracted icons.
 - **Unified Settings:** Press <kbd>F2</kbd> or click the gear icon to configure display, audio, and gamepad preferences before launching any title.
-
----
 
 ## In-Game Settings Modal & Diagnostics
 
@@ -235,8 +225,6 @@ Press <kbd>F2</kbd> (or <kbd>Start</kbd> on gamepad) to open the interactive set
 
 - **Diagnostics HUD (`F1`, `F3`, `F8`, `F7`, `F9`):** Opens the live diagnostic overlay (`F1`/`F3`/`F8` Engine, `F7` Pictures, `F9` Variables; `Tab` cycles all five tabs; `hud_mode` in Settings sets Off / Minimal / Standard / Detailed). Disabled automatically when a packaged manifest sets `[ui] dev_hud = false`.
 - **Soft Reset (`F12`):** Restarts the engine and returns to the game's title screen.
-
----
 
 ## Common CLI Switches & Runtime Options
 

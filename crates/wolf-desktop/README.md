@@ -9,8 +9,6 @@
 
 > **Note on Rustdoc Surface:** As a desktop application crate ([`main.rs`](src/main.rs)), `wolf-desktop` keeps internal windowing, CLI parsing, and presenter modules private so downstream host wrappers interact only with [`run`](src/lib.rs) and [`default_window_scale`](src/lib.rs).
 
----
-
 ## Key Features
 
 * **Direct Game & Archive Execution:** Launch directly from an uncompressed game directory or a `.zip`, `.7z`, or `.rar` archive without copying files out first.
@@ -30,8 +28,6 @@
 
 * **Dedicated Audio Thread:** Low-latency MIDI synthesis and audio mixing powered by `cpal`, `rodio`, and `rustysynth`.
 
----
-
 ## Feature Flags
 
 | Feature | Default | Description |
@@ -40,8 +36,6 @@
 | `archive-rar` | **Yes** | Enables `.rar` archive container support via `wolf-host`. |
 | `linux-gamepad` | **Yes** | Enables physical gamepad input and rumble on Linux (`gilrs` over `evdev`, requires `libudev` development headers when building on Linux). Windows and macOS read gamepads natively without this feature. |
 | `bundled-sample` | No | Bundles sample assets when requested by packaging targets. |
-
----
 
 ## Running & CLI Usage
 
@@ -97,8 +91,6 @@ Templates are the released `easywolf-windows-x86_64.exe`, `easywolf-windows-x86.
 
 On the **Console Shelf**, a game's action sheet has **Export / Package...**, and a game folder or `.zip` / `.7z` / `.rar` archive dropped onto the window is offered **Play Game** or **Package for Platforms...**. Archive cards of the shelf can be exported too. The Export sheet runs the work on a worker thread and ends with **Open Output Folder**; its processor is `--arch` (or `EASYWOLF_PACK_ARCH`) given with `--pack`.
 
----
-
 ## Internal Modules
 
 | Module | Purpose |
@@ -122,8 +114,6 @@ On the **Console Shelf**, a game's action sheet has **Export / Package...**, and
 * [**Desktop Quickstart Guide**](https://mysterken.github.io/EasyWolf/tutorials/quickstart_desktop.html): Step-by-step launch instructions, Steam Deck integration, and controller bindings.
 * [**CLI Tools & Diagnostics Reference**](https://mysterken.github.io/EasyWolf/reference/cli_tools.html): Complete command-line flags and environment variables.
 * **Standalone Packaging:** Use `wolf-desktop --pack` (no toolchain needed), or `just package-desktop` (`tools/package_desktop.py`, which delegates `--prebuilt` runs to `wolf-desktop --pack`) to assemble standalone Windows, Linux, or macOS distributions.
-
----
 
 ## Testing & Quality Assurance
 

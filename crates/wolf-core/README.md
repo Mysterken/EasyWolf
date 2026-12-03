@@ -31,16 +31,12 @@ The crate contains zero OS dependencies, zero windowing, and zero file I/O. All 
 | [`random`](src/random.rs) | Deterministic PRNG matching original runtime | `RandomSource`, `SeededRandom`, `SharedRandom` |
 | [`transition`](src/transition.rs), [`fog`](src/fog.rs), [`panorama`](src/panorama.rs) | Scene visual state (wipes, fogs, panoramas) | `ScreenTransition`, `FogLayer`, `MapPanoramaSpec` |
 
----
-
 ## Core Design Invariants
 
 1. **Deterministic 60 UPS Simulation:** Game logic updates run in fixed-timestep ticks (60 updates per second). All calculations are completely decoupled from rendering frame rates.
 2. **Exact Arithmetic & Clamp Parity:** Command 121 arithmetic (`+`, `-`, `*`, `/`, `%`) evaluates in 64-bit intermediate precision and saturates to `±2,000,000,000` (or `±999,999` when the clamp flag is set), while bitwise and shift operations preserve 32-bit wrapping semantics.
 3. **Rigorous Bounds Safety:** Every variable index, database lookup, map coordinate, and opcode parameter is bounds-checked. Invalid inputs safely clamp or log without panicking.
 4. **100% Binary Save Interoperability:** Save serialization produces structures compatible with official `.sav` files in both directions.
-
----
 
 ## Usage Example
 
@@ -60,8 +56,6 @@ assert_eq!(vars.get_int(scope, 2_000_000), 42);
 
 * [**Event Virtual Machine & Runtime Internals**](https://mysterken.github.io/EasyWolf/explanation/internals_core.html): Deep dive into opcode execution cycles, event page activation conditions, and parallel processing.
 * [**API Documentation (rustdoc)**](https://mysterken.github.io/EasyWolf/api/wolf_core/): Full public API reference.
-
----
 
 ## Testing & Quality Assurance
 

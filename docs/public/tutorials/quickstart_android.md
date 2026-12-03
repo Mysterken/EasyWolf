@@ -22,6 +22,20 @@ You can add games in two ways:
 
 You can unpack a `.zip` game in place later from its card menu (**Extract Game**), which keeps your saves, patches, and favorites intact. Newly imported games show a green dot until you launch them, and importing an update for an existing game lets you **Update / Replace** while keeping your saves and patches.
 
+### Using the Game Library Launcher
+
+Every time you open EasyWolf (or return from a game with a two-finger hold), the **Game Library** launcher manages your collection:
+
+- **Search, Filter, and Sort:** Filter titles with the search box, toggle between **ALL** and **FAVORITES**, or change the sort order (Recent, Play Time, A–Z).
+- **Add Games & Card Indicators:** Tap **Add Game** to import via **Pick Game Folder** or **Pick Archive (`.zip` / `.7z` / `.rar`)**. Archives that must be unpacked before first launch display a **TAP TO INSTALL** label; newly added ready games show a green dot until first launch.
+- **Game Card Menu (⋮ or Long-Press):**
+  - **Play** / **Install Game** and **Extract Game** (unpacks `.zip` archives in place for faster startup).
+  - **Game Settings:** Per-game configuration overrides (display, controls, speed, fonts).
+  - **Favorite** / **Unfavorite** and **Edit Details:** Customize title, subtitle, or cover art.
+  - **Saves Manager:** Back up and restore saves with **Export ZIP**, **Import Saves**, and **Undo Last Import**.
+  - **Patch Manager:** Layer translation or gameplay mods non-destructively (**+ Add patch**, reorder load priority `#1`, `#2`, …, or **Reset to original**).
+  - **Remove from Library:** Remove the entry from your shelf (or delete imported files).
+
 ## Step 3: Controls, Touch Layout Editor, and Gamepads
 
 ### Touch Gestures

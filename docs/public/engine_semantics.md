@@ -20,8 +20,6 @@ flowchart TD
     EventVM --> Audio["<b>6. Audio & MIDI Mixer</b><br/>PCM sample tags · ID3 ms loops · BlockRing synth · 0% vol default"]
 ```
 
----
-
 ## Subsystem Directory
 
 | Subsection | Scope |
@@ -33,15 +31,11 @@ flowchart TD
 | [Compositing & Transforms](explanation/semantics_compositing.md) | 7-slot `PictureSlot` stack, tone channel formulas, and `AfterScene` tint immunity |
 | [Audio Loops & MIDI](explanation/semantics_audio.md) | Ogg PCM samples vs MP3 ms tags, `BlockRing` worker thread, and volume 0% fallback |
 
----
-
 ## Fixed Simulation Tick (60 UPS)
 
 The engine simulation operates on a deterministic 60 updates-per-second (UPS) fixed timestep:
 - **Timer Resolution:** Exactly $16.6\bar{6}\text{ ms}$ per tick.
 - **Pacing Invariant:** Hardware displays with high refresh rates lock presentation or pacing to 60 UPS. In free-running mode, accumulator lag is clamped to `MAX_CATCH_UP_TICKS = 5` ($83.33\text{ ms}$) to prevent the spiral of death. In VSync-locked mode (`VsyncSteps`), presentation and simulation ticks are locked to whole multiples $k$ of the display refresh rate without drift.
-
----
 
 ## Event Execution Model
 
@@ -58,8 +52,6 @@ Events on the active map and global common events are evaluated in a strict 6-ph
 
 **Character graphic variables.** Writing a string to field 9 of a character variable (`9100000 + 10 * event + 9` for a map event, `9180009` for the party leader, `9190009` for the running event) changes that character's sprite sheet, as a command 290 graphic change does.
 
----
-
 ## Variable Arithmetic &amp; PRNG
 
 - **32-Bit Signed Integers:** All normal and spare variables (spanning indices `2_000_000` to `2_999_999` in memory, accessible via `\v[0]`..`\v[999999]`) and system variables are stored as signed 32-bit integers (`i32`).
@@ -69,15 +61,11 @@ Events on the active map and global common events are evaluated in a strict 6-ph
   $$X_{n+1} = (X_n \times 16807) \bmod 2147483647$$
   is shared across event commands and variable random operations to maintain identical sequence reproducibility. Initialized with default ASCII seed `"WEOL"` (`0x5745_4F4C`), states exceeding `2,000,000,000` (`REJECTED_ABOVE = 2_000_000_000`) are stepped again, matching `Game.exe`'s generator loop.
 
----
-
 ## Tile Movement &amp; Collision Physics
 
 - **Cadence &amp; Half-Tiles:** Standard walking movement at speed 3 progresses at a rate of 8 simulation ticks per tile (`DEFAULT_WALK_TICKS = 8`), which is **4 ticks per half-step**.
 - **8-Direction Wall Sliding:** When diagonal movement is blocked along one axis by tile passability or event hitboxes, the movement vector decomposes into the unobstructed orthogonal axis (**vertical priority first**), while preserving the diagonal facing angle and reporting diagonal bump refuse.
 - **Chained-Step Cancellation:** If steering input is released before an upcoming chained step begins (`is_unstarted_chained_step`), the step is canceled, preventing hero overshoot.
-
----
 
 ## Compositing &amp; Picture Transform Engine
 
@@ -94,8 +82,6 @@ Events on the active map and global common events are evaluated in a strict 6-ph
 - **Tone Offsets:** Screen and picture color tones are calculated per channel:
   $$C_{\text{final}} = \frac{C_{\text{src}} \times (255 + \text{offset})}{255}$$
   clamped to the $[0, 255]$ range.
-
----
 
 ## Audio System &amp; Loop Points
 

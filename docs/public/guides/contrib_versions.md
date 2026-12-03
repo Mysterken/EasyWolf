@@ -27,8 +27,6 @@ Across versions, differences fall into two layers:
 > **Never change shared `Latest` defaults from a single-game observation.**
 > A behavior that looks wrong in an older title may be an intentional version difference (or a bug fixed in newer `Game.exe` releases). Always compare both the target era and modern `3.691`/`3.736` behavior before changing runtime constants.
 
----
-
 ## Version Signals in `Game.dat` and `SystemInfo`
 
 [`SystemInfo::from_game_dat`](../explanation/internals_core.md) extracts three independent version signals from `Game.dat` at load time:
@@ -52,8 +50,6 @@ Editors often write `10_000` (*"Latest"*) into `words[15]`. `Game.exe` replaces 
 The `v3.691` rows come from a native probe, the `v3.396` code confirms the `max`. The `329` row is what the older executables do, read statically (`v3.06` and the 3.x builds that ship with games saved by an editor before `3.30`): they only normalize non-UTF-8 data, so a UTF-8 word stays *Latest* there and every gate the build knows is open while none of the `3.30` and later ones exists. Which executable a game ships with is not in `Game.dat`; the footer stands for it (`0xC2` is a `2.x` editor, `0xC3` one from `3.00` to `3.303`, `0xC4` one from `3.311`), which is an assumption (a game that ships a newer `Game.exe` than its data behaves like the `0xC4` row). A word below `10_000` is kept as it is. The footer is only validated by `Game.exe` (`0xC2` to `0xC4` load in `v3.691`, `0xC5` does not; older builds accept only `0xC2` and `0xC3`). System variable `115` keeps following the raw word. System variable `114` exists only in `Game.exe` builds from `3.50` (the earlier ones return `0` for it, confirmed on `3.05` to `3.396`), so `SystemInfo` reports `0` there when the saving editor (`words[18]`) is before `3.50`; the resolved version still drives every gate.
 
 `SystemInfo::from_game_dat` performs the resolution once on load, so a game saved by an older `v3.x` editor keeps that editor's gates closed (for example data saved by `3.39` has `erase_halts_move_route`, `choice_reads_key_input` and `find_path_defaults_to_map_loop` off) instead of inheriting the newest behavior.
-
----
 
 ## Using `CompatProfile` for Runtime Gates
 
@@ -89,8 +85,6 @@ Instead of checking raw `adjusted_version` integers inside event, picture, pathf
 
 > [!TIP]
 > **One Source of Truth:** Always read capability booleans from `CompatProfile`. Never compare `adjusted_version` against hardcoded integer literals inside VM opcodes, physics, or rendering modules; keeping every threshold in `crates/wolf-core/src/compat.rs` makes era rules easy to audit in one file.
-
----
 
 ## Step-by-Step: Adding a New Version Gate
 

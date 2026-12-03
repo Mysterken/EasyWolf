@@ -16,16 +16,12 @@ Technical breakdown of the `wolf-parsers` crate, Kaitai Struct integration, `bin
 - `Save*.sav`: Multi-era save state containers.
 - Game packages: Reads games packaged by the editor in memory (`ContainerProvider` / `WolfArchive`).
 
----
-
 ## In-Memory Package Reading
 
 EasyWolf reads standard game packages bundled by the editor strictly in memory while the game runs, mirroring `Game.exe`:
 - No decoded package data is ever written to disk, browser storage, or caches.
 - No extraction, listing-and-dumping API, or command-line dumper exists.
 - Games using WOLF RPG Editor Pro protection are recognized and refused: a protected header or any `.wolfx` file other than a wrapped font (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`) stops playback immediately. Keyless wrapped fonts are decoded strictly in volatile RAM (`wolfx::unwrap_wolfx_font`, gated by `default-framing` and SFNT/TTC header validation) so authorial typography renders in game without ever writing to disk; keyed or non-font payloads are rejected.
-
----
 
 ## Archive Framing Candidates (`ArchiveKeyConfig`)
 
@@ -36,15 +32,11 @@ EasyWolf reads standard game packages bundled by the editor strictly in memory w
 - **Optional `keys.toml`:** `ArchiveKeyConfig::from_str` parses a small TOML subset (see [Package Passphrases & Protected Games](../guides/packaging_assets.md#2-optional-local-keystoml-additive-extension)). A parse error names the line and the field and never repeats the bytes written there. The file is optional; EasyWolf ships none.
 - **Wrapped-font helper:** `is_wolfx_font_name` tells a wrapped font name (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`, in any letter case) from any other `.wolfx` name.
 
----
-
 ## Declarative Derives & Hand-Crafted Parsers
 
 EasyWolf balances declarative AST decoding with zero-copy stream processing:
 - **Declarative `binrw` Derives:** Fixed-layout structures (`DataBase.dat`, `Map*.mps`, `TileSetData.dat`, `CommonEvent.dat`, `MapTree.dat`) enforce little-endianness (`#[br(little)]`), Pascal strings, and dynamic arrays with zero manual byte-offset pointer math.
 - **Hand-Crafted Stream Readers:** Package readers, save states (`save_cipher.rs`), and legacy v2.0x `.dat` readers (`legacy_cipher.rs`) bypass derive overhead in favor of bounds-checked slice borrowing and memory-safe streaming.
-
----
 
 ## Zero-Copy & ByteSource Streaming
 
@@ -54,14 +46,10 @@ EasyWolf provides flexible stream reading across desktop, Android, and web targe
 - **Random-Access Range Reading:** Uses the `ByteSource` trait to query byte ranges on demand. In web environments, this drives `StreamingVfs`, fetching only requested byte ranges over HTTP without downloading an entire package upfront.
 - **Thread-Safe Sources:** `ByteSource` is `Send + Sync` and is read through `&self`, so several threads can read entries of one archive at the same time. A source with a single read position serializes its own reads; a positional file reader needs no lock.
 
----
-
 ## Database & Save Containers
 
 - **Obfuscated v2.0x Databases (`.dat`):** Files with non-zero indicator bytes are decoded via a 3-pass MSVCRT Linear Congruential Generator (LCG) with strides 1, 2, and 5 (`crates/wolf-parsers/src/legacy_cipher.rs`).
 - **Native Save States (`.sav`):** Enclosed in 20-byte headers using multi-pass LCG (v2) or 128-byte MT19937 tables with 20-byte block swaps and LZ4 compression (v3).
-
----
 
 ## Safety & Interoperability Invariants
 

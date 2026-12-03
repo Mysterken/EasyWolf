@@ -29,8 +29,6 @@ The renderer outputs into a platform-agnostic [`FrameBuffer`](src/framebuffer.rs
 | [`gpu`](src/gpu/mod.rs) | Hardware scene rasterizer: `etagere` atlases, quad batching, WGSL shaders, frame figures; `wgpu` 30 renderer with the `gpu` feature | `DrawList`, `SceneQuads`, `TextureKey`, `KeyCache`, `GpuFrameStats`, `GpuRenderer` (`gpu` feature) |
 | [`picture::gpu_bake`](src/picture/gpu_bake.rs) | Text and window pictures and other CPU-drawn layers for the GPU frames, composited by source-over | `PictureBakes`, `CroppedLayer`, `additive_remainder` |
 
----
-
 ## Core Design Invariants
 
 1. **Pixel-Perfect Rendering Parity:** Math for sprite positioning, camera viewports, and picture anchoring matches original fixed-point rasterization.
@@ -38,8 +36,6 @@ The renderer outputs into a platform-agnostic [`FrameBuffer`](src/framebuffer.rs
 3. **Bounded Memory Cache:** The font engine enforces cache budgets, avoiding unbounded heap growth.
 4. **Zero GPU Dependencies by Default:** The software rasterizer runs anywhere, including headless CI servers and WebAssembly targets; `wgpu` is only built with the `gpu` feature, and its tests skip on a machine with no adapter (a software one such as lavapipe counts).
 5. **Byte-Identical Parallel Passes:** Large software passes (UI scale enlargement, screen tone and flash, large stretched/bilinear blits sliced to their visible rows, free-transform quads) run in row strips on all cores (`rayon`) from 262,144 pixels on, writing exactly the bytes of the sequential pass; `wasm32` runs them in sequence.
-
----
 
 ## Usage Example
 
@@ -61,8 +57,6 @@ assert_eq!(fb.height, 480);
 
 * [**Software Rasterizer & Picture Transform Engine**](https://mysterken.github.io/EasyWolf/explanation/internals_render.html): Technical explanation of composite passes, blend equations, and font strike metrics.
 * [**API Documentation (rustdoc)**](https://mysterken.github.io/EasyWolf/api/wolf_render/): Full public API reference.
-
----
 
 ## Testing & Quality Assurance
 

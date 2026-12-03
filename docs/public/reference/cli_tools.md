@@ -15,34 +15,225 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
 > [!NOTE]
 > Flags such as `--scale`, `--fullscreen`, and `--hud` do not exist on the command line; display scaling and HUD views are controlled via runtime hotkeys (`F4` for window scale, `F11` for fullscreen, `F1`/`F3`/`F8` for Engine HUD, `F7` for Pictures, `F9` for Variables, `F2` for Settings).
 
-<div class="wolf-widget" id="packaging-target-resolver">
-<div style="font-weight: 700; font-size: 13.5px; margin-bottom: 8px;">Interactive Packaging &amp; Deployment Target Resolver</div>
-<p style="font-size: 12.5px; color: var(--fg); opacity: 0.85; margin: 0 0 10px 0;">Select your deployment target and toggle CLI arguments, options, or flags to generate and inspect the exact build command in real time:</p>
-<div class="widget-submodes">
-<button class="widget-submode-btn active" data-target="pack">Repack (--pack)</button>
-<button class="widget-submode-btn" data-target="android">Android APK (source)</button>
-<button class="widget-submode-btn" data-target="web">Web WASM / PWA (source)</button>
-<button class="widget-submode-btn" data-target="desktop">Standalone Desktop (source)</button>
-<button class="widget-submode-btn" data-target="ci">Test Suites &amp; CI</button>
-</div>
-<div class="hud-card" style="margin-top: 10px;">
-<div class="hud-card-title"><span data-role="pkg-title">Repack a Game with the Released Runtimes (Recommended)</span></div>
-<div class="hud-metric-row"><span>Dedicated Tool:</span><span class="pkg-tool-badge" data-role="pkg-tool">wolf-desktop --pack</span></div>
-<div class="hud-metric-row"><span>System Prerequisites:</span><span data-role="pkg-prereqs">None: the wolf-desktop download only (runtimes are fetched once, checked and cached)</span></div>
-<div class="hud-metric-row"><span>Asset Invariants:</span><span class="hud-val-info" data-role="pkg-rules">Repacks easywolf-*.exe / easywolf-linux-* / easywolf-macos-universal.zip / easywolf-android.apk / easywolf-web.zip around the game; APK signed with the creator key or --android-key (ECDSA P-256 PEM).</span></div>
-<div class="hud-metric-row"><span>Verification Suite:</span><span data-role="pkg-verify">just t wolf-desktop -E 'test(pack::)'</span></div>
-<div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.08);">
-<div style="font-size: 12px; font-weight: 700; color: #38bdf8; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 10px;">Customize Arguments &amp; Flags:</div>
-<div data-role="pkg-options" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; font-size: 12px;"></div>
-</div>
-<div class="pkg-cmd-terminal" style="margin-top: 14px;">
-<div class="pkg-cmd-content">
-<span class="pkg-cmd-prompt">$</span>
-<span class="pkg-cmd-text" data-role="pkg-cmd">wolf-desktop --pack path/to/MyGame --targets all</span>
-</div>
-<button class="hud-btn" data-role="pkg-copy" style="white-space: nowrap;">Copy Command</button>
-</div>
-</div>
+<div class="interactive-command-builder" id="cli-command-builder">
+  <div class="builder-header-row">
+    <div class="builder-header">Interactive CLI Command Generator</div>
+    <div class="builder-actions">
+      <button type="button" class="builder-action-btn" data-action="reset">Reset</button>
+      <button type="button" class="builder-action-btn primary" data-action="copy">Copy</button>
+    </div>
+  </div>
+  <div class="builder-mode-tabs">
+    <button type="button" class="widget-submode-btn active" data-mode="run">Run Desktop</button>
+    <button type="button" class="widget-submode-btn" data-mode="pack">Repack (--pack)</button>
+    <button type="button" class="widget-submode-btn" data-mode="source">Source Packagers</button>
+    <button type="button" class="widget-submode-btn" data-mode="ci">CI &amp; Tests</button>
+  </div>
+  <div class="builder-grid">
+    <!-- Run Desktop mode -->
+    <div class="builder-field" data-modes="run">
+      <label for="cli-run-game">Game Path or Archive (optional):</label>
+      <input type="text" id="cli-run-game" value="path/to/MyGame" placeholder="Leave blank for Console Shelf launcher">
+    </div>
+    <div class="builder-field" data-modes="run">
+      <label for="cli-run-renderer"><code>--renderer</code>:</label>
+      <select id="cli-run-renderer">
+        <option value="auto">auto (default: hardware GPU when real, else CPU)</option>
+        <option value="wgpu">wgpu (force hardware rasterizer)</option>
+        <option value="software">software (force CPU rasterizer)</option>
+      </select>
+    </div>
+    <div class="builder-field" data-modes="run">
+      <label for="cli-run-present"><code>--present-mode</code>:</label>
+      <select id="cli-run-present">
+        <option value="auto-vsync">auto-vsync (default)</option>
+        <option value="fifo">fifo</option>
+        <option value="fifo-relaxed">fifo-relaxed</option>
+        <option value="mailbox">mailbox</option>
+        <option value="immediate">immediate</option>
+        <option value="auto-no-vsync">auto-no-vsync</option>
+      </select>
+    </div>
+    <div class="builder-field" data-modes="run">
+      <label for="cli-run-latency"><code>--frame-latency</code>:</label>
+      <select id="cli-run-latency">
+        <option value="2">2 (default)</option>
+        <option value="1">1 (low latency)</option>
+        <option value="3">3</option>
+      </select>
+    </div>
+    <div class="builder-field" data-modes="run">
+      <label for="cli-run-tick"><code>--tick-source</code>:</label>
+      <select id="cli-run-tick">
+        <option value="timer">timer (default 60 Hz)</option>
+        <option value="vsync">vsync</option>
+      </select>
+    </div>
+    <div class="builder-field" data-modes="run">
+      <label for="cli-run-timer"><code>--timer</code>:</label>
+      <select id="cli-run-timer">
+        <option value="default">default</option>
+        <option value="precise">precise (1 ms + spin)</option>
+      </select>
+    </div>
+    <div class="builder-field" data-modes="run">
+      <label for="cli-run-filter"><code>--scale-filter</code>:</label>
+      <select id="cli-run-filter">
+        <option value="nearest">nearest (crisp pixels, default)</option>
+        <option value="linear">linear (bilinear)</option>
+      </select>
+    </div>
+    <div class="builder-field" data-modes="run">
+      <label for="cli-run-state"><code>--load-state</code> (optional):</label>
+      <input type="text" id="cli-run-state" value="" placeholder="quicksave.ewstate or report.ewbug.zip">
+    </div>
+    <div class="builder-field" data-modes="run">
+      <label for="cli-run-keys"><code>--keys-file</code> (optional):</label>
+      <input type="text" id="cli-run-keys" value="" placeholder="path/to/keys.toml">
+    </div>
+    <div class="builder-field" data-modes="run">
+      <label for="cli-run-pass"><code>--game-passphrase</code> (optional):</label>
+      <input type="text" id="cli-run-pass" value="" placeholder="Hex passphrase if requested">
+    </div>
+    <div class="builder-field" data-modes="run">
+      <label for="cli-run-log"><code>EASYWOLF_LOG</code> (optional):</label>
+      <input type="text" id="cli-run-log" value="" placeholder="e.g. vm,var,xfer">
+    </div>
+    <div class="builder-field checkboxes" data-modes="run">
+      <label><input type="checkbox" id="cli-run-intscale"> <code>--integer-scale on</code></label>
+      <label><input type="checkbox" id="cli-run-paused"> <code>--paused</code> (freeze on first frame, unlock dev keys)</label>
+    </div>
+    <!-- Repack (--pack) mode -->
+    <div class="builder-field" data-modes="pack">
+      <label for="cli-pkg-platform"><code>--targets</code>:</label>
+      <select id="cli-pkg-platform">
+        <option value="all">all</option>
+        <option value="windows">windows</option>
+        <option value="linux">linux</option>
+        <option value="macos">macos</option>
+        <option value="android">android</option>
+        <option value="web">web</option>
+        <option value="android,web">android,web</option>
+      </select>
+    </div>
+    <div class="builder-field" data-modes="pack">
+      <label for="cli-pkg-gamedir"><code>--pack</code> GAME:</label>
+      <input type="text" id="cli-pkg-gamedir" value="path/to/MyGame" placeholder="Folder or .zip/.7z/.rar">
+    </div>
+    <div class="builder-field" data-modes="pack">
+      <label for="cli-pkg-outdir"><code>--out</code> (optional):</label>
+      <input type="text" id="cli-pkg-outdir" value="" placeholder="Default: EasyWolf-Exports/&lt;game&gt;">
+    </div>
+    <div class="builder-field" data-modes="pack">
+      <label for="cli-pkg-preset"><code>--preset</code>:</label>
+      <select id="cli-pkg-preset">
+        <option value="full">full (default)</option>
+        <option value="commercial">commercial</option>
+        <option value="minimal">minimal</option>
+        <option value="kiosk">kiosk</option>
+      </select>
+    </div>
+    <div class="builder-field" data-modes="pack">
+      <label for="cli-pkg-compress-profile"><code>--compress</code>:</label>
+      <select id="cli-pkg-compress-profile">
+        <option value="none">none (default)</option>
+        <option value="lossless">lossless</option>
+        <option value="balanced">balanced</option>
+        <option value="lossy">lossy</option>
+      </select>
+    </div>
+    <div class="builder-field" data-modes="pack" data-field="arch">
+      <label for="cli-pkg-arch"><code>--arch</code> (Windows/Linux):</label>
+      <select id="cli-pkg-arch">
+        <option value="x86_64">x86_64 (default)</option>
+        <option value="arm64">arm64</option>
+        <option value="x86">x86 (Windows only)</option>
+      </select>
+    </div>
+    <div class="builder-field" data-modes="pack">
+      <label for="cli-pkg-config"><code>--config</code> (optional):</label>
+      <input type="text" id="cli-pkg-config" value="" placeholder="path/to/easywolf.toml">
+    </div>
+    <div class="builder-field" data-modes="pack" data-field="key">
+      <label for="cli-pkg-key"><code>--android-key</code> (optional):</label>
+      <input type="text" id="cli-pkg-key" value="" placeholder="ECDSA P-256 PEM path">
+    </div>
+    <div class="builder-field" data-modes="pack">
+      <label for="cli-pkg-template-dir"><code>--template-dir</code> (optional):</label>
+      <input type="text" id="cli-pkg-template-dir" value="" placeholder="Offline template directory">
+    </div>
+    <div class="builder-field" data-modes="pack">
+      <label for="cli-pkg-release-tag"><code>--release-tag</code> (optional):</label>
+      <input type="text" id="cli-pkg-release-tag" value="" placeholder="e.g. v0.1.0-alpha">
+    </div>
+    <div class="builder-field checkboxes" data-modes="pack" data-field="embed-config">
+      <label><input type="checkbox" id="cli-pkg-embed-config"> <code>--embed-config</code></label>
+    </div>
+    <!-- Source Packagers mode -->
+    <div class="builder-field" data-modes="source">
+      <label for="cli-src-tool">Source Tool:</label>
+      <select id="cli-src-tool">
+        <option value="apk">tools/package_apk.py (Android APK)</option>
+        <option value="desktop">tools/package_desktop.py (Desktop bundle)</option>
+        <option value="zip">tools/zip_game.py (Web game.zip)</option>
+        <option value="range">tools/range_server.py (HTTP Range dev server)</option>
+      </select>
+    </div>
+    <div class="builder-field" data-modes="source" data-field="src-data">
+      <label for="cli-src-data">Game / Data Path:</label>
+      <input type="text" id="cli-src-data" value="path/to/game/Data">
+    </div>
+    <div class="builder-field" data-modes="source" data-field="src-platform">
+      <label for="cli-src-platform"><code>--platform</code>:</label>
+      <select id="cli-src-platform">
+        <option value="linux">linux</option>
+        <option value="windows">windows</option>
+        <option value="macos">macos</option>
+      </select>
+    </div>
+    <div class="builder-field" data-modes="source" data-field="src-out">
+      <label for="cli-src-out">Output Path (optional):</label>
+      <input type="text" id="cli-src-out" value="" placeholder="Default out dir or OUT.zip">
+    </div>
+    <div class="builder-field" data-modes="source" data-field="src-compress">
+      <label for="cli-src-compress"><code>--compress</code>:</label>
+      <select id="cli-src-compress">
+        <option value="none">none</option>
+        <option value="lossless">lossless</option>
+        <option value="balanced">balanced</option>
+        <option value="lossy">lossy</option>
+      </select>
+    </div>
+    <div class="builder-field" data-modes="source" data-field="src-port">
+      <label for="cli-src-port"><code>--port</code>:</label>
+      <input type="text" id="cli-src-port" value="8080">
+    </div>
+    <div class="builder-field checkboxes" data-modes="source">
+      <label data-field="src-storage"><input type="checkbox" id="cli-src-storage"> <code>--blank --storage</code> (Multi-game launcher APK)</label>
+      <label data-field="src-dev"><input type="checkbox" id="cli-src-dev"> <code>--dev</code> (Debug APK)</label>
+    </div>
+    <!-- CI & Tests mode -->
+    <div class="builder-field" data-modes="ci">
+      <label for="cli-ci-recipe">Verification Recipe:</label>
+      <select id="cli-ci-recipe">
+        <option value="check">just check (full 11-step CI gate)</option>
+        <option value="quick">just quick (fast edit inner loop)</option>
+        <option value="test-fast">just test-fast (parallel workspace tests)</option>
+        <option value="tool-tests">python3 tools/run_tool_tests.py (Python tool suites)</option>
+        <option value="lint-docs">just lint-docs --report (docs hygiene &amp; links)</option>
+        <option value="qa-docs">just qa-docs (live Playwright portal QA)</option>
+        <option value="test">cargo test --workspace</option>
+      </select>
+    </div>
+    <div class="builder-field checkboxes" data-modes="ci" data-field="ci-strict">
+      <label><input type="checkbox" id="cli-ci-strict" checked> <code>--strict</code> (fail on any soft warning)</label>
+    </div>
+  </div>
+  <div class="builder-warning" hidden></div>
+  <div class="builder-output">
+    <pre><code class="language-bash hljs">wolf-desktop path/to/MyGame</code></pre>
+  </div>
+  <div class="builder-summary">Default configuration</div>
 </div>
 
 | CLI Flag | Environment Variable | Choices / Values | Default | Description |
@@ -89,8 +280,6 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
 | `-basic <DIR>` | Overrides default `BasicData` directory. |
 | `-basic2 <DIR>` | Secondary fallback base data directory. |
 | `-f <DIR>` | Overrides default `Data` directory. |
-
----
 
 ## `tools/package_desktop.py`
 
