@@ -21,7 +21,7 @@ The crate contains zero OS dependencies, zero windowing, and zero file I/O. All 
 | [`system_info`](src/system_info.rs), [`compat`](src/compat.rs) | Editor/runtime version normalization & compatibility gates | `SystemInfo`, `CompatProfile`, `LineSpacing` |
 | [`variables`](src/variables.rs), [`var_table`](src/var_table.rs) | Variable registers (Normal, String, Self, System), indexed tables | `VariableStore`, `VarRef`, `EventScope`, `VarTable` |
 | [`collision`](src/collision.rs) | Tile passability, hitboxes, character collision | `CollisionWorld`, `MapCollision`, `Mover` |
-| [`find_path`](src/find_path.rs) | Deterministic grid pathfinding & navigation | `find_path`, `find_path_with_flags` |
+| [`find_path`](src/find_path.rs) | Deterministic grid pathfinding & navigation | `run_find_path`, `run_find_path_xy`, `PathTiles`, `Entity`, `FoundPath` |
 | [`picture`](src/picture/mod.rs) | Picture transform hierarchy, layering, effects | `Pictures`, `Picture`, `PictureLook`, `BlendMode` |
 | [`message`](src/message.rs), [`text_codes`](src/text_codes.rs) | Dialog windows, word wrapping, inline & `0x01` marker codes | `DialogControl`, `ExpandedText`, `TextSpan`, `encode_markers`, `strip_markers` |
 | [`database`](src/database.rs) | In-memory game databases (User, Changeable, System), with kept name lookups | `Databases`, `LoadedDatabase`, `DbCell`, `DbKind` |
@@ -36,7 +36,7 @@ The crate contains zero OS dependencies, zero windowing, and zero file I/O. All 
 ## Core Design Invariants
 
 1. **Deterministic 60 UPS Simulation:** Game logic updates run in fixed-timestep ticks (60 updates per second). All calculations are completely decoupled from rendering frame rates.
-2. **Wrapping 32-Bit Arithmetic Parity:** Variable evaluation and math operations preserve 32-bit two's-complement overflow and underflow semantics, preventing desyncs with original game logic.
+2. **Exact Arithmetic & Clamp Parity:** Command 121 arithmetic (`+`, `-`, `*`, `/`, `%`) evaluates in 64-bit intermediate precision and saturates to `±2,000,000,000` (or `±999,999` when the clamp flag is set), while bitwise and shift operations preserve 32-bit wrapping semantics.
 3. **Rigorous Bounds Safety:** Every variable index, database lookup, map coordinate, and opcode parameter is bounds-checked. Invalid inputs safely clamp or log without panicking.
 4. **100% Binary Save Interoperability:** Save serialization produces structures compatible with official `.sav` files in both directions.
 
@@ -58,8 +58,8 @@ assert_eq!(vars.get_int(scope, 2_000_000), 42);
 
 ## In-Depth Documentation
 
-* 📖 [**Event Virtual Machine & Runtime Internals**](https://mysterken.github.io/EasyWolf/explanation/internals_core.html) — Comprehensive deep dive into opcode execution cycles, event page activation conditions, and parallel processing.
-* 🦀 [**API Documentation (rustdoc)**](https://mysterken.github.io/EasyWolf/api/wolf_core/) — Full public API reference.
+* [**Event Virtual Machine & Runtime Internals**](https://mysterken.github.io/EasyWolf/explanation/internals_core.html): Deep dive into opcode execution cycles, event page activation conditions, and parallel processing.
+* [**API Documentation (rustdoc)**](https://mysterken.github.io/EasyWolf/api/wolf_core/): Full public API reference.
 
 ---
 
@@ -69,6 +69,7 @@ assert_eq!(vars.get_int(scope, 2_000_000), 42);
 # Run VM unit tests and interpreter regression suites
 cargo test -p wolf-core
 
-# Run headless 600-tick automated playthrough audits
-just audit-corpus
+# Run headless static and exploration audits on a game directory
+just audit-static path/to/game/Data
+just explore path/to/game/Data
 ```

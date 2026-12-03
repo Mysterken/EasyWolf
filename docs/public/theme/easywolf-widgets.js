@@ -684,7 +684,7 @@
       if (tickCounter) tickCounter.textContent = ticks.toString();
       if (tickTime) tickTime.textContent = tickUs + 'us';
       if (drawTime) drawTime.textContent = drawUs + 'us';
-      if (pillDetail) pillDetail.textContent = 'tick: ' + tickUs + 'us  draw: ' + drawUs + 'us  RSS 402M (Click to open Diagnostics HUD)';
+      if (pillDetail) pillDetail.textContent = 'tick: ' + tickUs + 'us | draw: ' + drawUs + 'us | audio: 13.6ms | RSS 402M (Click to open Diagnostics HUD)';
     }, 1000);
 
     // Slint panel-open toggle behavior (if !panel-open: PerfPill, if panel-open: DiagnosticPanel)
@@ -845,46 +845,46 @@
     renderVariables(0);
   }
 
-  // 16. Interactive Bytecode Decompiler (formats_maps.md)
-  function initBytecodeDecompiler() {
-    const root = document.getElementById('bytecode-decompiler');
+  // 16. Interactive Event Command Decoder (formats_maps.md)
+  function initEventCommandDecoder() {
+    const root = document.getElementById('event-command-decoder');
     if (!root) return;
 
     const opcodes = {
       '101': {
         name: 'Show Message (Opcode 101)',
-        params: '[param_count: 2, string_count: 1]',
-        raw: '65 00 00 00 02 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 ...',
-        decompiled: 'wolf::message("Greetings, traveler! Welcome to town.");',
-        notes: 'Line breaks encoded via standard newlines. Font color escapes \\c[n] expanded at render time.'
+        params: '[param_count: 1, string_count: 1]',
+        raw: '01 65 00 00 00 00 01 [WolfString: "Greetings, traveler! Welcome to town."]',
+        decoded: 'wolf::message("Greetings, traveler! Welcome to town.");',
+        notes: 'Line breaks encoded via standard newlines. Text escape codes such as \\c[n] expand at render time.'
       },
       '111': {
-        name: 'Change Variable (Opcode 111)',
-        params: '[target: 1000000 (V[0]), operator: 1 (+=), operand_type: 0 (Const), operand: 105]',
-        raw: '6F 00 00 00 04 00 00 00 00 00 00 00 40 42 0F 00 01 00 00 00 00 00 00 00 69 00 00 00',
-        decompiled: 'V[0] += 105; // Player_Level augmented by 105',
-        notes: 'Target variable indices >= 1000000 represent Variable Bank V. Bitwise flags determine variable vs constant.'
+        name: 'Conditional Branch (Opcode 111)',
+        params: '[header: count=1, lhs: 2000000 (V[0]), rhs: 10, op: 1 (>=)]',
+        raw: '05 6F 00 00 00 01 00 00 00 80 84 1E 00 0A 00 00 00 01 00 00 00 ...',
+        decoded: 'if V[0] >= 10 { /* case 401 */ } else { /* 420 */ } // end 499',
+        notes: 'Compares integer operands (0 >, 1 >=, 2 ==, 3 <=, 4 <, 5 !=, 6 bitmask). Block markers 401/420/499 delimit branches.'
       },
       '121': {
-        name: 'Set Switch (Opcode 121)',
-        params: '[switch_id: 1, state: 1 (ON)]',
-        raw: '79 00 00 00 02 00 00 00 00 00 00 00 01 00 00 00 01 00 00 00',
-        decompiled: 'S[1] = true; // Quest_Unlocked switch enabled',
-        notes: 'Switches stored as boolean flags inside the engine variable store.'
+        name: 'Variable Operations (Opcode 121)',
+        params: '[dest: 2000000 (V[0]), lhs: 105, rhs: 0, flags: 0x0100 (assign=1 +=)]',
+        raw: '05 79 00 00 00 80 84 1E 00 69 00 00 00 00 00 00 00 00 01 00 00 ...',
+        decoded: 'V[0] += 105; // Global integer bank V starts at 2,000,000',
+        notes: 'Address 2,000,000 + n selects normal variable V[n]. Arithmetic (+ - * / %) evaluates in 64-bit precision and saturates to +-2,000,000,000 (or +-999,999 with CLAMP bit 0x01).'
       },
       '150': {
-        name: 'Picture Display (Opcode 150)',
-        params: '[pic_id: 1, pos_mode: 0, x: 320, y: 240, scale: 100, alpha: 255]',
-        raw: '96 00 00 00 06 00 00 00 01 00 00 00 01 00 00 00 40 01 00 00 F0 00 00 00 ...',
-        decompiled: 'wolf::picture_show(1, "Data/Picture/hero.png", (320, 240), scale=100%, alpha=255);',
-        notes: 'Picture slot 1 reserved. Rendered onto the 2D compositing plane according to active Z-order.'
+        name: 'Picture Operation (Opcode 150)',
+        params: '[header: show/file, pic_id: 1, ticks: 0, div_w: 1, div_h: 1, alpha: 255, pattern: 0, x: 320, y: 240, zoom: 100]',
+        raw: '0B 96 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 ... 40 01 00 00 F0 00 00 00 64 00 00 00',
+        decoded: 'wolf::picture_show(1, "Data/Picture/hero.png", (320, 240), zoom=100%, alpha=255);',
+        notes: 'x/y sit at int_args[7..8] and zoom at int_args[9] (with ticks/divisions/alpha/pattern preceding them). Rendered onto the 2D compositing plane by Z-order.'
       },
-      '210': {
-        name: 'Move Route (Opcode 210)',
-        params: '[target_actor: 0 (Hero), route_flags: 0x02 (Skip if blocked)]',
-        raw: 'D2 00 00 00 03 00 00 00 00 00 00 00 00 00 00 00 02 00 00 00 [Steps: Up, Right, Term: 01 00]',
-        decompiled: 'hero.set_route([MoveUp, MoveRight], skip_if_blocked=true);',
-        notes: 'Route ends strictly with ROUTE_COMMAND_TERMINATOR [0x01, 0x00].'
+      '201': {
+        name: 'Move Route (Opcode 201)',
+        params: '[param_count: 2, target_actor: -2 (Hero)] + MovementRoute (flags=0x02 skip_if_blocked)',
+        raw: '02 C9 00 00 00 FE FF FF FF [depth: 00] [strs: 00] [route_flag: 01] [unk: 5B] [flags: 02] [Steps: Up, Right] [Term: 01 00]',
+        decoded: 'hero.set_route([MoveUp, MoveRight], skip_if_blocked=true);',
+        notes: 'Opcode 201 carries 1 int arg (target actor); route.flags is stored inside the trailing MovementRoute payload (when route_flag == 1), ending with [0x01, 0x00].'
       }
     };
 
@@ -892,7 +892,7 @@
     const opName = root.querySelector('[data-role="op-name"]');
     const opParams = root.querySelector('[data-role="op-params"]');
     const opRaw = root.querySelector('[data-role="op-raw"]');
-    const opDecompiled = root.querySelector('[data-role="op-decompiled"]');
+    const opDecoded = root.querySelector('[data-role="op-decoded"]');
     const opNotes = root.querySelector('[data-role="op-notes"]');
 
     function showOp(id) {
@@ -901,7 +901,7 @@
       if (opName) opName.textContent = op.name;
       if (opParams) opParams.textContent = op.params;
       if (opRaw) opRaw.textContent = op.raw;
-      if (opDecompiled) opDecompiled.textContent = op.decompiled;
+      if (opDecoded) opDecoded.textContent = op.decoded;
       if (opNotes) opNotes.textContent = op.notes;
     }
 
@@ -1281,13 +1281,16 @@
         }
       }
 
+      const swapsStr = (isV3 && bytes[8] === 0x03)
+        ? `Swap 1: Offset ${swap1} | Swap 2: Offset ${swap2}`
+        : 'Not used (v3 mode 0x03 only)';
       const info = {
         title: titleStr,
         magic: magicStr,
         gen: genStr,
         mode: modeStr,
         checksum: checksumStr,
-        swaps: `Swap 1: Offset ${swap1} | Swap 2: Offset ${swap2}`,
+        swaps: swapsStr,
         playTime: playTimeStr,
         map: mapStr,
         hero: heroStr,
@@ -1352,24 +1355,28 @@
         desc: 'Encodes the current Map ID (i32), camera viewport scroll in quarter pixels (i32, i32), map dimensions and layer count (width, height, layers; 3 layers in v2), layer tile grid words (or a single -1 sentinel indicating tiles reload from .mps), tileset chip filename (text32), autotile chips (15 in v2, 31 in v3), tag passability table, and active map event instances.'
       },
       system: {
-        title: 'System Block (§D · Timing, Sound & Windows)',
+        title: 'System Block (§C · Timing, Sound & Windows)',
         desc: 'Encodes the cumulative play time in whole seconds (+0x8ac in v2, +0x8d0 in v3; System Variable 29), 60 FPS sub-second tick counter (+0xa00), system message and choice window coordinates, UI skin settings, fog blend parameters (System Variables 61..65 in v2), active BGM track filename (+0xa40), and audio volume/pitch/pan playback levels.'
       },
       vars: {
-        title: 'Variable Block (§E · Database & Variable Store)',
-        desc: 'Encodes runtime salt token, Sub-block 1: map event self-variables for inactive maps (map_id -> event_id -> [i32]), Sub-block 2: integer variable banks (10 banks of 100,000 ints in v2; up to 100 banks in v3), Sub-block 3: global string variables (S[0..]), and Sub-block 4: common event self-integers (CSelf[0..4]).'
+        title: 'Variable Block (§D · Database & Variable Store)',
+        desc: 'Encodes runtime salt token, Sub-block 1: map event self-variables for inactive maps (map_id -> event_id -> [i32]), Sub-block 2: integer variable banks (10 banks of 100,000 ints in v2; up to 100 banks in v3), Sub-block 3: global string variables (S[0..]), Sub-block 4: common event self-integers (CSelf[0..4]), and Sub-block 5: common event self-strings (CSelf[5..9]).'
       },
       party: {
-        title: 'Hero & Followers Block (§C · Party Manifest)',
+        title: 'Hero & Followers Block (§E · Party Manifest)',
         desc: 'Stores the playable protagonist character record (ID -2), followed by the active follower count and sequential follower character records (IDs -3, -4, …). Each character record preserves half-tile grid coordinates, facing direction (numpad 1..9), sprite sheet graphic path, move route queues, opacity, and interpreter execution state.'
       },
       pics: {
         title: 'Picture Layer Stack (§F · Pictures 1..9999)',
         desc: 'Serializes all active on-screen picture slots (IDs 1 through 9999). Preserves texture resource filename, pixel coordinates (X, Y), anchor point, scaling factors (X, Y), rotation angle, alpha opacity, tint/color-tone offsets, and tween transition interpolation controllers.'
       },
+      masks: {
+        title: 'Screen-Mask History (§G · Magic 0x93+)',
+        desc: 'Stores the replay history of Command 290 target 3 screen-mask writes: record count (i32) followed by each write (image filename, left/top offset, and show/hide or fill mode). Omitted in saves older than magic 0x93.'
+      },
       cdb: {
-        title: 'Changeable Database Tail (§G · Dynamic Game DB)',
-        desc: 'Stores user modifications to the Changeable Database made during gameplay via Event Command 140 (Edit Database). Preserves modified type schemas, dynamic rows, integer values, and string entries, written with a closing terminator (0x00) marking stream EOF.'
+        title: 'Changeable Database Tail (§H · Dynamic Game DB)',
+        desc: 'Stores runtime modifications to the Changeable Database made during gameplay via Event Command 250 (Database Operations). Preserves modified type schemas, dynamic rows, integer values, and string entries after tail marker 0x6F, closing with 0x00 and stream trailer 0x19.'
       }
     };
 
@@ -1791,7 +1798,7 @@
       },
       'wolf_command': {
         file: 'wolf_command.ksy',
-        target: 'Embedded within wolf_map and wolf_common',
+        target: 'Embedded within wolf_map.ksy (and CommonEvent.dat streams)',
         purpose: 'Universal grammar for WOLF RPG VM bytecode: cid opcode, param_count, branch_depth, args[], and strings[].',
         params: 'Imported by wolf_map.ksy',
         testCmd: 'python3 tools/test_ksy_schemas.py'
@@ -1848,6 +1855,9 @@
           { id: 'out', type: 'text', label: '--out', default: '', placeholder: 'Default: EasyWolf-Exports/<game>' },
           { id: 'compress', type: 'select', label: '--compress', options: ['none', 'lossless', 'balanced', 'lossy'], default: 'none' },
           { id: 'arch', type: 'select', label: '--arch (Windows/Linux)', options: ['x86_64', 'arm64', 'x86'], default: 'x86_64' },
+          { id: 'preset', type: 'select', label: '--preset', options: ['', 'commercial', 'minimal', 'kiosk', 'full'], default: '' },
+          { id: 'config', type: 'text', label: '--config', default: '', placeholder: 'Optional: easywolf.toml' },
+          { id: 'embed_config', type: 'checkbox', label: '--embed-config', default: false },
           { id: 'key', type: 'text', label: '--android-key', default: '', placeholder: 'Default: creator key' },
           { id: 'template_dir', type: 'text', label: '--template-dir', default: '', placeholder: 'Offline: folder of release files' }
         ],
@@ -1856,6 +1866,9 @@
           if (o.out) cmd += ` --out ${o.out}`;
           if (o.compress && o.compress !== 'none') cmd += ` --compress ${o.compress}`;
           if (o.arch && o.arch !== 'x86_64') cmd += ` --arch ${o.arch}`;
+          if (o.preset) cmd += ` --preset ${o.preset}`;
+          if (o.config) cmd += ` --config ${o.config}`;
+          if (o.embed_config) cmd += ' --embed-config';
           if (o.key) cmd += ` --android-key ${o.key}`;
           if (o.template_dir) cmd += ` --template-dir ${o.template_dir}`;
           return cmd;
@@ -1900,19 +1913,19 @@
         title: 'WebAssembly (WASM) & PWA Streaming from Source (Contributors)',
         tool: 'tools/zip_game.py & tools/range_server.py',
         prereqs: 'Python 3.10+, wasm-bindgen-cli, rust target wasm32-unknown-unknown',
-        rules: 'Mandatory ZIP_STORED (compression method 0) for audio (.ogg, .wav) and image assets to enable HTTP 206 Range streaming.',
+        rules: 'Packs Data/ into a Range-streamable ZIP archive (using ZIP_STORED for *.wolf archives and ZIP_DEFLATED for loose files) served over HTTP 206 Range requests.',
         verify: 'python3 tools/test_zip_game.py',
         controls: [
-          { id: 'data', type: 'text', label: 'Data Directory', default: 'Data', placeholder: 'Path to Data/' },
-          { id: 'output', type: 'text', label: '-o (Output ZIP)', default: 'dist/game_web.zip', placeholder: 'Output zip' },
+          { id: 'data', type: 'text', label: 'DATA_DIR', default: 'Data', placeholder: 'Path to Data/' },
+          { id: 'output', type: 'text', label: 'OUT.zip', default: 'dist/game_web.zip', placeholder: 'Output zip' },
           { id: 'serve', type: 'checkbox', label: 'Use HTTP Range Server', default: false },
           { id: 'port', type: 'text', label: '--port', default: '8080', placeholder: '8080' }
         ],
         buildCmd: (o) => {
           if (o.serve) {
-            return `python3 tools/range_server.py ${o.data || 'Data'} --port ${o.port || '8080'}`;
+            return `python3 tools/range_server.py --directory ${o.data || 'Data'} --port ${o.port || '8080'}`;
           }
-          return `python3 tools/zip_game.py ${o.data || 'Data'} -o ${o.output || 'dist/game_web.zip'}`;
+          return `python3 tools/zip_game.py ${o.data || 'Data'} ${o.output || 'dist/game_web.zip'}`;
         }
       },
       'desktop': {
@@ -1943,12 +1956,12 @@
       },
       'ci': {
         title: 'Continuous Integration & Quality Gates',
-        tool: 'tools/run_tool_tests.py / cargo test',
-        prereqs: 'Python 3.10+, unittest, Rust toolchain',
-        rules: 'Executes all 19 tool regression suites (APK packager, desktop builder, typography calibrator, boundary linter).',
-        verify: 'All 19 suites pass in < 30s',
+        tool: 'tools/run_tool_tests.py / just check',
+        prereqs: 'Python 3.10+, unittest, Rust toolchain, just',
+        rules: 'Executes all 22 Python tool regression suites (APK packager, desktop builder, public docs linter, Kaitai schema checks, boundary linter).',
+        verify: 'All 22 tool suites pass in < 30s',
         controls: [
-          { id: 'suite', type: 'select', label: 'Test Suite', options: ['python3 tools/run_tool_tests.py', 'cargo test', 'make check', 'make audit'], default: 'python3 tools/run_tool_tests.py' },
+          { id: 'suite', type: 'select', label: 'Test Suite', options: ['python3 tools/run_tool_tests.py', 'just check', 'just lint-docs', 'cargo test'], default: 'python3 tools/run_tool_tests.py' },
           { id: 'verbose', type: 'checkbox', label: '-v / --verbose', default: false },
           { id: 'workspace', type: 'checkbox', label: '--workspace (cargo)', default: false },
           { id: 'release', type: 'checkbox', label: '--release (cargo)', default: false }
@@ -2634,7 +2647,7 @@
       initTroubleshootingMatrix,
       initSchemaViewer,
       initDiagnosticsHUD,
-      initBytecodeDecompiler,
+      initEventCommandDecoder,
       initMapViewer,
       initSaveStreamExplorer,
       initSaveParser,

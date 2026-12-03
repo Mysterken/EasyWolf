@@ -12,13 +12,19 @@
 
 ## Key Features
 
-* 🌐 **Drag-and-Drop Instant Play:** Drop any `.zip` game archive or folder directly onto the browser window to start playing immediately.
-* ⚡ **HTTP Byte-Range Streaming:** Remote games begin booting within seconds by fetching only required header and map bytes on demand rather than downloading the entire archive upfront.
-* 🔑 **Client-Side Key Import (`keys.toml`):** Supports importing optional `keys.toml` / game passphrases locally via `localStorage` with zero server uploads.
-* 📦 **Auto-Boot Hook:** A repacked page can add `<meta name="easywolf-autoboot" content="game.zip">` to its `<head>` to stream that archive on any static host (itch.io, GitHub Pages, Netlify) with no `?stream=` query string. `?stream=` takes precedence; an absent or empty tag keeps the normal drag-and-drop player.
-* 📱 **Touch & Virtual Controls:** Built-in mobile browser support featuring responsive touch D-pad, dynamic joystick, and action buttons.
-* 💾 **Browser Save Persistence:** Game saves automatically persist to `localStorage` across play sessions.
-* 🔌 **PWA & Offline Capability:** Progressive Web App support with service worker asset caching for offline play.
+* **Drag-and-Drop Instant Play:** Drop any `.zip`, `.7z`, or `.rar` game archive or folder directly onto the browser window to start playing immediately.
+
+* **HTTP Byte-Range Streaming:** Remote games start booting within seconds by fetching only required header and map bytes on demand rather than downloading the entire archive upfront.
+
+* **Client-Side Key Import (`keys.toml`):** Supports importing optional `keys.toml` / game passphrases locally via `localStorage` with zero server uploads.
+
+* **Auto-Boot Hook:** A repacked page can add `<meta name="easywolf-autoboot" content="game.zip">` to its `<head>` to stream that archive on any static host (itch.io, GitHub Pages, Netlify) with no `?stream=` query string. `?stream=` takes precedence; an absent or empty tag keeps the normal drag-and-drop player.
+
+* **Touch & Virtual Controls:** Built-in mobile browser support featuring responsive touch D-pad, dynamic joystick, and action buttons.
+
+* **Browser Save Persistence:** Game saves automatically persist to `localStorage` across play sessions.
+
+* **PWA & Offline Capability:** Progressive Web App support with service worker asset caching for offline play.
 
 ---
 
@@ -27,10 +33,10 @@
 | Module | Responsibility |
 | :--- | :--- |
 | [`lib.rs`](src/lib.rs), [`platform.rs`](src/platform.rs) | `WebGame` / `WebRunner` WASM entry points, JS bridge, `requestAnimationFrame` loop |
-| [`canvas.rs`](src/canvas.rs), [`presenter.rs`](src/presenter.rs) | HTML5 Canvas 2D and WebGL2 frame presentation |
+| [`canvas.rs`](src/canvas.rs), [`presenter.rs`](src/presenter.rs) | WebGL2 frame presentation with HTML5 Canvas 2D fallback |
 | [`audio.rs`](src/audio.rs), [`speech.rs`](src/speech.rs) | Web Audio API sound synthesis and Web Speech API synthesis |
 | [`input.rs`](src/input.rs), [`listeners.rs`](src/listeners.rs) | DOM keyboard, mouse, touch, IME, and Gamepad API event listeners |
-| [`folder.rs`](src/folder.rs), [`sideload.rs`](src/sideload.rs) | Drag-and-drop file ingestion & `localStorage` save store |
+| [`folder.rs`](src/folder.rs), [`sideload.rs`](src/sideload.rs), [`pack.rs`](src/pack.rs) | Drag-and-drop file ingestion, `localStorage` save store, and bundled `easywolf.toml` support |
 | [`streaming/`](src/streaming/) | HTTP Range request reader for streaming remote game archives |
 
 ---
@@ -52,9 +58,9 @@ just web-stream 8080 path/to/game/Data
 
 ## In-Depth Documentation
 
-* 🚀 [**Web Browser Quickstart Guide**](https://mysterken.github.io/EasyWolf/tutorials/quickstart_browser.html) — How to play, persist saves, and configure browser settings.
-* 🔬 [**Web Player Architecture & HTTP Streaming**](https://mysterken.github.io/EasyWolf/explanation/internals_web.html) — Deep dive into WASM memory buffers, Range streaming, and Web Audio mixer.
-* 🦀 [**API Documentation (rustdoc)**](https://mysterken.github.io/EasyWolf/api/wolf_web/) — Full public WASM export reference.
+* [**Web Browser Quickstart Guide**](https://mysterken.github.io/EasyWolf/tutorials/quickstart_browser.html): How to play, persist saves, and configure browser settings.
+* [**Web Player Architecture & HTTP Streaming**](https://mysterken.github.io/EasyWolf/explanation/internals_web.html): Deep dive into WASM memory buffers, Range streaming, and Web Audio mixer.
+* [**API Documentation (rustdoc)**](https://mysterken.github.io/EasyWolf/api/wolf_web/): Full public WASM export reference.
 
 ---
 

@@ -1,37 +1,24 @@
 # Diagnostics HUD & Telemetry Reference
 
-An exhaustive technical reference for the real-time telemetry overlay, memory tracking, variable inspector, and scene-graph debugger embedded inside the EasyWolf engine runtime.
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#hud-activation--hotkeys">HUD Activation & Hotkeys</a></li>
-    <li><a href="#interactive-hud-simulator">Interactive HUD Simulator</a></li>
-    <li><a href="#tab-1--engine-telemetry--pacing">Tab 1: Engine Telemetry & Pacing</a></li>
-    <li><a href="#tab-2--pictures-inspector--z-order">Tab 2: Pictures Inspector & Z-Order</a></li>
-    <li><a href="#tab-3--variables--switches--registers">Tab 3: Variables, Switches & Registers</a></li>
-    <li><a href="#tab-4--audio-mixer--soundfonts">Tab 4: Audio Mixer & SoundFonts</a></li>
-    <li><a href="#tab-5--events--interpreter-subroutines">Tab 5: Events & Interpreter Subroutines</a></li>
-    <li><a href="#diagnostic-architecture--developer-tools">Diagnostic Architecture & Developer Tools</a></li>
-  </ul>
-</details>
+Technical reference for the real-time telemetry overlay, memory tracking, variable inspector, and scene-graph debugger embedded inside the EasyWolf engine runtime.
 
 ---
 
 ## HUD Activation & Hotkeys
 
-The Diagnostics HUD is compiled into all build profiles (both debug and release) across desktop, web, and mobile targets. It provides live introspection with zero performance degradation when hidden:
+The Diagnostics HUD is compiled into all build profiles (both debug and release) across desktop, web, and mobile targets. It introduces zero overhead when hidden. In unpackaged builds, HUD inspection tabs (`F1`, `F3`, `F7`, `F8`, `F9`) work by default (packaged games can lock them off via `easywolf.toml`), while state-mutating developer controls (`F6`, `.`, `Shift+F6`, `Shift+F7`, `F10`) require enabling **Developer Options** in **Settings -> System** (or launching with `--load-state` / `--paused`).
 
 ### Desktop & Web Keyboard Shortcuts
 
 | Hotkey | Desktop (`wolf-desktop`) | Web (`wolf-web`) | Action / Description |
 | :--- | :--- | :--- | :--- |
-| <kbd>F1</kbd> / <kbd>F8</kbd> | **Engine Tab** | **Engine Tab** | Toggles the HUD on the main performance and simulation monitor. |
+| <kbd>F1</kbd> | **Engine Tab** | **Engine Tab** | Toggles the HUD on the main performance and simulation monitor. |
+| <kbd>F8</kbd> | **Engine Tab** | *(Unbound)* | Desktop shortcut for the Engine Tab. |
 | <kbd>F3</kbd> | **Engine Tab** | **Pictures Tab** | Opens the debug window on desktop; pictures tab on web. |
 | <kbd>F7</kbd> | **Pictures Tab** | *(Unbound)* | Opens the HUD directly on the compositing picture inspector. |
 | <kbd>F9</kbd> | **Variables Tab** | **Variables Tab** | Opens the HUD directly on the variable and switch explorer. |
 | <kbd>F4</kbd> | *Change Window Size* | **Variables Tab** | On desktop: cycles window scale (1x/2x/3x); on web: variables tab. |
-| <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> | **Cycle Tabs** | **Cycle Tabs** | Steps forward (`Engine` → `Pictures` → `Variables` → `Audio` → `Events` → `None`) or in reverse. |
+| <kbd>Tab</kbd> | **Next Tab** | **Next Tab** | Cycles forward through open tabs (`Engine` → `Pictures` → `Variables` → `Audio` → `Events`, wrapping back to `Engine`). |
 | <kbd>▲</kbd> / <kbd>▼</kbd> | **Scroll** | **Scroll** | Vertically scrolls long lists in the open tab. |
 | <kbd>◄</kbd> / <kbd>►</kbd> | **Page Navigation** | **Page Navigation** | Navigates pages in the Variables tab (`Page 1/500`). |
 | <kbd>Esc</kbd> / Close `[X]` | **Dismiss** | **Dismiss** | Closes the Diagnostics HUD. |
@@ -54,12 +41,12 @@ The Diagnostics HUD is compiled into all build profiles (both debug and release)
 
 ## Interactive HUD Simulator
 
-An authentic in-browser recreation of the Slint-based in-game Developer Diagnostics HUD (`crates/wolf-ui/ui/hud/diagnostic.slint` and `perf_pill.slint`). Use the tabs (Engine, Pictures, Variables, Audio, Events) to inspect live pacing telemetry, picture compositing layers, variable registers, audio mixer state, and map actors. Hover over any telemetry field for micro-tooltips, or review the synchronized companion reference docked below:
+An in-browser simulation of the Slint-based in-game Developer Diagnostics HUD (`crates/wolf-ui/ui/hud/diagnostic.slint` and `perf_pill.slint`). Switch across tabs (Engine, Pictures, Variables, Audio, Events), click **Close** to toggle the compact performance pill, or page through the Variables bank; detailed field definitions follow in the tables below.
 
 <div class="slint-hud-backdrop" id="diagnostics-hud-simulator">
 <div class="slint-perf-pill" data-role="hud-perf-pill" style="display: none; cursor: pointer; margin-bottom: 10px;">
 <span class="slint-perf-headline" data-role="pill-fps">43.2 FPS</span>
-<span class="slint-perf-detail" data-role="pill-detail">tick: 0.1ms | draw: 5.6ms | RAM: 402MB (Click to open Diagnostics HUD)</span>
+<span class="slint-perf-detail" data-role="pill-detail">tick: 73us | draw: 5617us | audio: 13.6ms | RSS 402M (Click to open Diagnostics HUD)</span>
 </div>
 <div class="slint-hud-card" data-role="hud-card-body">
 <div class="slint-header-row">
@@ -86,7 +73,7 @@ An authentic in-browser recreation of the Slint-based in-game Developer Diagnost
 <div class="slint-tile-title">Performance</div>
 <div class="slint-row-view"><span class="slint-tone-label hud-tooltip" data-tooltip="Target 60 Hz display refresh presentation rate. In-game screenshot capture: 43.2 FPS.">FPS:</span> <span class="slint-tone-val" data-role="hud-engine-fps">43.2</span>&nbsp;&nbsp;<span class="slint-tone-label hud-tooltip" data-tooltip="Time spent executing VM bytecode, collision physics, and actor movement updates (&lt;2000us nominal).">tick:</span> <span class="slint-tone-val" data-role="hud-tick-time">73us</span>&nbsp;&nbsp;<span class="slint-tone-label hud-tooltip" data-tooltip="Time spent submitting draw calls and rasterizing framebuffers (&lt;1500us nominal).">draw:</span> <span class="slint-tone-val" data-role="hud-draw-time">5617us</span>&nbsp;&nbsp;<span class="slint-tone-label hud-tooltip" data-tooltip="Cumulative 60 Hz simulation updates executed since boot.">Ticks:</span> <span class="slint-tone-val" data-role="hud-ticks">14317</span></div>
 <div class="slint-row-view"><span class="slint-tone-label hud-tooltip" data-tooltip="95th-percentile swapchain presentation latency with late and catch-up burst counters.">Pacing:</span> present p95: <span class="slint-tone-val">103.0ms</span>&nbsp;&nbsp;late&gt;1ms: <span class="slint-tone-val">1174</span>&nbsp;&nbsp;late&gt;4ms: <span class="slint-tone-val">1161</span>&nbsp;&nbsp;double: <span class="slint-tone-val">230</span></div>
-<div class="slint-row-view"><span class="slint-tone-label hud-tooltip" data-tooltip="Resident Set Size (RSS) physical RAM mapped vs peak lifetime High-Water Mark (HWM).">Mem:</span> RSS <span class="slint-tone-val">402M</span>&nbsp;&nbsp;HWM <span class="slint-tone-val">454M</span> | <span class="slint-tone-label hud-tooltip" data-tooltip="Decoded GPU texture cache vs budget (default 384 MB). Evicted: count of textures evicted when budget exceeded.">Textures:</span> <span class="slint-tone-val">10.8M/384.0M</span> (&nbsp;&nbsp;0 evicted) | <span class="slint-tone-label hud-tooltip" data-tooltip="Rasterized font glyphs cached in texture atlas.">Glyphs:</span> <span class="slint-tone-val">41</span></div>
+<div class="slint-row-view"><span class="slint-tone-label hud-tooltip" data-tooltip="Resident Set Size (RSS) physical RAM mapped vs peak lifetime High-Water Mark (HWM).">Mem:</span> RSS <span class="slint-tone-val">402M</span>&nbsp;&nbsp;HWM <span class="slint-tone-val">454M</span> | <span class="slint-tone-label hud-tooltip" data-tooltip="Decoded texture cache vs platform budget (512 MB desktop, 128 MB web, MemTotal/16 clamped to 96-384 MB on Android). Evicted: count of textures evicted when budget exceeded.">Textures:</span> <span class="slint-tone-val">10.8M/512.0M</span> (&nbsp;&nbsp;0 evicted) | <span class="slint-tone-label hud-tooltip" data-tooltip="Rasterized font glyphs cached in texture atlas.">Glyphs:</span> <span class="slint-tone-val">41</span></div>
 <div class="slint-row-view"><span class="slint-tone-label hud-tooltip" data-tooltip="CPAL low-latency hardware audio output delay and buffer health counters.">Audio Latency:</span> <span class="slint-tone-val">13.6 ms</span> (buf <span class="slint-tone-val">4.0 ms</span>, 48000 Hz, xruns <span class="slint-tone-val">124</span>, reopens <span class="slint-tone-val">0</span>)</div>
 </div>
 <div class="slint-tile">
@@ -110,13 +97,13 @@ An authentic in-browser recreation of the Slint-based in-game Developer Diagnost
 <!-- Panel 2: Pictures -->
 <div class="slint-hud-panel" id="slint-panel-pictures">
 <div class="slint-row-view"><span class="slint-tone-label hud-tooltip" data-tooltip="Total count of active allocated picture display slots.">Active Pictures:</span> <span class="slint-tone-val">1</span></div>
-<div class="slint-row-view"><span class="slint-tone-label hud-tooltip" data-tooltip="Resident Set Size (RSS) and peak lifetime High-Water Mark (HWM).">Mem:</span> RSS <span class="slint-tone-val">402M</span>&nbsp;&nbsp;HWM <span class="slint-tone-val">454M</span> | <span class="slint-tone-label hud-tooltip" data-tooltip="Decoded GPU texture cache vs 384 MB budget.">Textures:</span> <span class="slint-tone-val">10.8M/384.0M</span> (&nbsp;&nbsp;0 evicted) | <span class="slint-tone-label hud-tooltip" data-tooltip="Cached typography glyphs.">Glyphs:</span> <span class="slint-tone-val">41</span></div>
+<div class="slint-row-view"><span class="slint-tone-label hud-tooltip" data-tooltip="Resident Set Size (RSS) and peak lifetime High-Water Mark (HWM).">Mem:</span> RSS <span class="slint-tone-val">402M</span>&nbsp;&nbsp;HWM <span class="slint-tone-val">454M</span> | <span class="slint-tone-label hud-tooltip" data-tooltip="Decoded texture cache vs 512 MB desktop budget.">Textures:</span> <span class="slint-tone-val">10.8M/512.0M</span> (&nbsp;&nbsp;0 evicted) | <span class="slint-tone-label hud-tooltip" data-tooltip="Cached typography glyphs.">Glyphs:</span> <span class="slint-tone-val">41</span></div>
 <div style="margin-top: 10px; overflow-x: auto;">
 <div class="slint-row-view" style="font-weight: 700; color: #facc15; white-space: pre; font-family: monospace;">
 <span style="display: inline-block; width: 42px;" class="hud-tooltip" data-tooltip="Picture ID allocated (-9999 to 9999). Negative IDs indicate transient engine UI.">ID</span><span style="display: inline-block; width: 56px;" class="hud-tooltip" data-tooltip="Z-order compositing depth: higher values render in front.">Z</span><span style="display: inline-block; width: 63px;" class="hud-tooltip" data-tooltip="Representation type: File (texture), Text (typography), Window (dialog skin).">Type</span><span style="display: inline-block; width: 112px;" class="hud-tooltip" data-tooltip="Screen coordinates (X, Y) relative to active framebuffer.">Position</span><span style="display: inline-block; width: 98px;" class="hud-tooltip" data-tooltip="Pixel dimensions WxH as decoded into texture memory.">Size</span><span style="display: inline-block; width: 84px;" class="hud-tooltip" data-tooltip="Zoom percentage scale multipliers WxH%.">Scale</span><span style="display: inline-block; width: 49px;" class="hud-tooltip" data-tooltip="Opacity byte from 0 (transparent) to 255 (opaque).">Alpha</span><span style="display: inline-block; width: 70px;" class="hud-tooltip" data-tooltip="Origin anchor for position and zoom scaling.">Anchor</span><span class="hud-tooltip" data-tooltip="Decoded asset path, rendered text string, or window skin reference.">Source/Text</span>
 </div>
 <div class="slint-row-view" style="color: #f1f5f9; white-space: pre; font-family: monospace;">
-<span style="display: inline-block; width: 42px;">500</span><span style="display: inline-block; width: 56px;">0</span><span style="display: inline-block; width: 63px;">File</span><span style="display: inline-block; width: 112px;">(272, 246)</span><span style="display: inline-block; width: 98px;">1815x1386</span><span style="display: inline-block; width: 84px;">75x75%</span><span style="display: inline-block; width: 49%;">255</span><span style="display: inline-block; width: 70px;">Center</span><span>Fog/  2.png</span>
+<span style="display: inline-block; width: 42px;">500</span><span style="display: inline-block; width: 56px;">0</span><span style="display: inline-block; width: 63px;">File</span><span style="display: inline-block; width: 112px;">(272, 246)</span><span style="display: inline-block; width: 98px;">1815x1386</span><span style="display: inline-block; width: 84px;">75x75%</span><span style="display: inline-block; width: 49px;">255</span><span style="display: inline-block; width: 70px;">Center</span><span>Fog/  2.png</span>
 </div>
 </div>
 </div>
@@ -170,89 +157,6 @@ An authentic in-browser recreation of the Slint-based in-game Developer Diagnost
 </div>
 </div>
 </div>
-<!-- Synchronized Companion Inspector Dock -->
-<div class="slint-companion-dock">
-<div class="companion-header">
-<div class="companion-badge">
-<span class="companion-badge-icon">📖</span>
-<span data-role="companion-title">Tab 1 Reference: Engine Pacing &amp; Telemetry</span>
-</div>
-<span class="companion-sync-indicator">⚡ Synchronized to HUD Tab</span>
-</div>
-<div class="companion-panel active" data-companion-tab="slint-panel-engine">
-<div class="companion-desc">Monitors host frame pacing, presentation swapchain latency, memory cache budgets, hero coordinate systems, and bytecode execution safety limits.</div>
-<div class="companion-grid">
-<div class="companion-item">
-<div class="companion-item-title">⚡ Pacing &amp; Swapchain Telemetry</div>
-<div class="companion-item-body"><b>Backend &amp; Presentation:</b> Active presentation engine: <code>wgpu</code> (hardware Vulkan/Metal/D3D12/GLES) or <code>softbuffer</code> (software CPU rasterizer).<br><b>FPS &amp; p95 Latency:</b> Hardware swapchain presentation rate. p95 tracks frame pacing jitter, with counters for <code>late &gt; 1ms</code>, <code>late &gt; 4ms</code>, and <code>double</code> tick catch-up bursts (<code>wolf_render::pacing</code>).<br><b>Ticks:</b> Cumulative 60 Hz simulation ticks executed since boot.</div>
-</div>
-<div class="companion-item">
-<div class="companion-item-title">⏱️ Frame Budget Invariants</div>
-<div class="companion-item-body"><b>Tick Duration:</b> Time spent in VM bytecode interpretation, physics collision, and tile updates. Nominal budget is &lt;2,000 µs (2.0 ms).<br><b>Draw Duration:</b> Time spent submitting scene-graph primitives and rasterizing tilemaps/sprites. Nominal budget is &lt;1,500 µs (1.5 ms).</div>
-</div>
-<div class="companion-item">
-<div class="companion-item-title">💾 Memory &amp; Cache Budgets</div>
-<div class="companion-item-body"><b>RSS / HWM:</b> Resident Set Size (real physical RAM mapped) vs High-Water Mark peak usage.<br><b>Texture Cache:</b> Decoded GPU texture memory vs 384 MB budget. Evictions only occur when budget is exceeded.<br><b>Glyph Cache:</b> Dynamic texture atlas entries for vector typography and bitmap fonts.</div>
-</div>
-<div class="companion-item">
-<div class="companion-item-title">🗺️ Coordinate Spaces &amp; VM Limits</div>
-<div class="companion-item-body"><b>Tri-Coordinates:</b> Hero is tracked across <code>Tile</code> (32px map grid), <code>Half-tile</code> (16px steps for 8-dir movement), and <code>Pixel</code> (smooth render interpolation).<br><b>Runaway Loop Safety:</b> VM limits execution to 5,000,000 bytecode commands per tick before forcing a yield to protect UI responsiveness.</div>
-</div>
-</div>
-</div>
-<div class="companion-panel" data-companion-tab="slint-panel-pictures">
-<div class="companion-desc">Inspects active picture slots sorted in ascending back-to-front compositing depth (<code>PICTURE_COLUMNS</code>), anchor origins, and texture memory allocations.</div>
-<div class="companion-grid">
-<div class="companion-item">
-<div class="companion-item-title">📐 Layering &amp; Depth Invariants</div>
-<div class="companion-item-body"><b>ID:</b> Picture slot allocated (-9999 to 9999). Negative IDs indicate transient engine or UI pictures.<br><b>Z-Order:</b> Ascending compositing depth. Higher Z-values always rasterize on top of lower Z-values.<br><b>Type:</b> <code>File</code> (decoded bitmap/PNG), <code>Text</code> (rendered typography), or <code>Window</code> (9-slice dialogue skin).</div>
-</div>
-<div class="companion-item">
-<div class="companion-item-title">🎯 Transform &amp; Anchor Semantics</div>
-<div class="companion-item-body"><b>Position &amp; Size:</b> Screen coordinates (X, Y) relative to viewport. Size reflects decoded texture dimensions in pixels.<br><b>Anchor:</b> Origin reference for position and scaling (<code>Center</code>, <code>TopLeft</code>, <code>Bottom</code>, <code>TopRight</code>, <code>BottomRight</code>).<br><b>Scale &amp; Alpha:</b> Zoom multipliers WxH% (100% = 1:1) and opacity byte (0 = transparent, 255 = opaque).</div>
-</div>
-</div>
-</div>
-<div class="companion-panel" data-companion-tab="slint-panel-variables">
-<div class="companion-desc">Live paginated inspection matrix across global integers (<code>V</code>), system registers (<code>Sys</code>), global strings (<code>S</code>), and common event self-variables (<code>C</code>).</div>
-<div class="companion-grid">
-<div class="companion-item">
-<div class="companion-item-title">🔢 Integer Registers (V &amp; Sys)</div>
-<div class="companion-item-body"><b>V[0..9999]:</b> General 32-bit signed integers divided into 500 pages (20 variables per page across 4 columns). Navigated using the <code>&lt;</code> and <code>&gt;</code> pager buttons.<br><b>Sys[0..99]:</b> Built-in runtime registers (e.g. <code>Sys[1]</code> = Play Time in seconds, <code>Sys[2]</code> = Gold, <code>Sys[5]</code> = Width, <code>Sys[6]</code> = Height).</div>
-</div>
-<div class="companion-item">
-<div class="companion-item-title">🔤 String Registers &amp; Selves (S &amp; C)</div>
-<div class="companion-item-body"><b>S[0..99]:</b> Dynamic string variables (inspected 6 per page).<br><b>C[0..9]:</b> Common Event Self Variables. 10 scratchpad registers scoped exclusively to the currently executing common event on the interpreter call stack.</div>
-</div>
-</div>
-</div>
-<div class="companion-panel" data-companion-tab="slint-panel-audio">
-<div class="companion-desc">Monitors CPAL low-latency hardware output streams, background music channels, sound effect voice pool allocation, and the embedded General MIDI synthesizer.</div>
-<div class="companion-grid">
-<div class="companion-item">
-<div class="companion-item-title">🔊 Audio Mixer &amp; Voices</div>
-<div class="companion-item-body"><b>BGM / BGS:</b> Active stream asset path, loop start/end sample ranges, volume percentage, and playback pitch.<br><b>SE Voices:</b> Active voice allocations in the audio mixer pool.<br><b>Volume Multipliers:</b> Independent global percentage scalars for Master, BGM, and SE.</div>
-</div>
-<div class="companion-item">
-<div class="companion-item-title">🎹 MIDI Synth &amp; Stream Latency</div>
-<div class="companion-item-body"><b>MIDI Synthesizer:</b> Software synthesizer powered by <code>rustysynth</code>, rendering MIDI sequences using the embedded <code>microGM</code> SoundFont.<br><b>Low-Latency Stream:</b> Hardware stream buffer latency (nominal 4.0–13.6 ms), 48000 Hz, burst frames, and underrun counter (<code>xruns</code>).</div>
-</div>
-</div>
-</div>
-<div class="companion-panel" data-companion-tab="slint-panel-events">
-<div class="companion-desc">Introspects map event actors, autonomous move routes, interpreter subroutine call stack frames, and parallel runner execution states.</div>
-<div class="companion-grid">
-<div class="companion-item">
-<div class="companion-item-title">🎭 Event Actor Table (ACTOR_COLUMNS)</div>
-<div class="companion-item-body"><b>ID:</b> Actor identifier. <code>Hero</code> indicates the player hero; integers indicate map events.<br><b>Tile &amp; Facing:</b> Current (X, Y) grid tile and direction facing (<code>Down</code>, <code>Left</code>, <code>Right</code>, <code>Up</code>).<br><b>Page &amp; Move:</b> Active event page resolved from conditions, and move state (stationary, moving, or route).<br><b>Run:</b> Trigger and execution mode (<code>parallel</code>, <code>route</code>, or idle).</div>
-</div>
-<div class="companion-item">
-<div class="companion-item-title">🧵 Interpreter Call Stack &amp; Parallel Runners</div>
-<div class="companion-item-body"><b>Call Stack:</b> Subroutine hierarchy: <code>#{depth} {frame} at command {pc}</code>.<br><b>Parallel Runners:</b> Active counts and ID lists for parallel common events (e.g. 38, 47) and parallel map events running alongside the main thread.</div>
-</div>
-</div>
-</div>
-</div>
 </div>
 
 ---
@@ -272,7 +176,7 @@ The **Engine** tab is the primary performance, pacing, and host health monitor. 
 | **Frame Phases** | `Phases: VM / Prep / Render / UI` | Sum `< 16,600 µs` | The last frame split by phase, in microseconds: the ticks since the previous frame (VM), scene preparation (cameras, characters, scene assembly), world and picture rendering, and the windows plus the overlays the front end composes (UI). Shown where the engine has a clock (not in the browser). `just bench` prints their percentiles. |
 | **Swapchain Jitter** | `present p95` | `< 16.7 ms` | 95th-percentile swapchain latency with counters for `late > 1ms`, `late > 4ms`, and `double` catch-ups. |
 | **Process Memory** | `Mem: RSS / HWM` | Variable (MB) | Resident Set Size (real mapped RAM) vs High-Water Mark peak lifetime usage. |
-| **GPU Texture Cache** | `Textures: M/Budget` | `≤ 384.0 MB` | Decoded RGBA texture atlas memory; evictions trigger when exceeding LRU budget. |
+| **Texture Cache** | `Textures: M/Budget` | `≤ 512.0 MB` (desktop), `≤ 128.0 MB` (web), `96-384 MB` (`MemTotal/16`, Android) | Decoded RGBA texture memory; LRU evictions trigger when exceeding the platform budget. |
 | **Glyph Atlas** | `Glyphs: X` | Dynamic | Total rasterized vector and bitmap font glyphs cached in texture memory. |
 | **Audio Latency** | `Audio Latency` | `4.0 - 16.0 ms` | Hardware buffer latency, 48000 Hz stream health, buffer underruns (`xruns`), and reopens. |
 
@@ -316,11 +220,11 @@ The **Variables** tab provides a paginated, live inspection matrix for all globa
 
 | Register Bank | Prefix | Capacity & Pagination | Data Type | Usage & Built-in System Allocations |
 | :--- | :--- | :--- | :--- | :--- |
-| **Global Integers** | `V[n]` | 10,000 registers (500 pages @ 20/page) | `i32` signed | General game logic, flags, quest states, counters, and math scratchpads. |
-| **System Registers** | `Sys[n]` | 100 registers (5 pages @ 20/page) | `i32` signed | Engine telemetry: `Sys[1]` Play Time (sec), `Sys[2]` Gold, `Sys[5]` Width, `Sys[6]` Height. |
-| **Global Strings** | `S[n]` | 100 registers (17 pages @ 6/page) | UTF-8 String | Player name, map display titles, save filenames, and story dialogue strings. |
-| **Common Event Selves** | `C[n]` | 10 registers (`C[0..9]`) per common event | `i32` signed | Scratchpad registers scoped exclusively to the currently executing common event on call stack. |
-| **Map Event Selves** | `Self[n]` | 5 registers (`Self[0..4]`) per actor | `i32` signed | Instance-scoped variables for individual map events (local state switches). |
+| **Global Integers** | `V[n]` | 10,000 registers displayed (500 pages @ 20/page) | `i32` signed | General game logic, flags, quest states, counters, and math scratchpads. |
+| **System Registers** | `Sys[n]` | System variables (paginated @ 20/page) | `i32` signed | Built-in engine registers: `Sys[8]` Base Font Size, `Sys[12]` Message Showing, `Sys[13]` Event Active, `Sys[29]` Play Time, `Sys[116..117]` Screen Width/Height. |
+| **Global Strings** | `S[n]` | Global strings (paginated @ 6/page) | UTF-8 String | Player name, map display titles, save filenames, and story dialogue strings. |
+| **Common Event Selves** | `C[n]` | 10 registers shown (`C[0..9]`; up to `C[0..99]` in engine) | `i32` / String | Scratchpad registers scoped to the active common event (`C[5..9]` hold strings). |
+| **Map Event Selves** | `Self[n]` | 10 registers (`Self[0..9]`) per map event | `i32` signed | Instance-scoped variables for individual map events (local state switches). |
 
 ---
 
@@ -368,8 +272,8 @@ The EasyWolf diagnostics system consists of multiple decoupled layers:
 The open panel's live figures are refreshed about 8 to 10 times a second, not on every frame, since each change redraws and uploads the whole window. What you do to the panel (a press, another tab or page, a scroll or pan, a quick tool, the speed stepper) and a change of window or interface size show on the next frame.
 
 ### 1. Corner Performance Badge (`wolf_render::overlay::HudMode`)
-Configured in settings or launched via `--hud`, this lightweight corner badge displays:
-- Modes: `Off`, `Minimal` (FPS only), `Standard` (FPS, frame time ms, tick/draw breakdown), `Detailed` (adds RSS memory and audio latency).
+Configured in **Settings -> System -> HUD Mode**, this lightweight corner badge displays:
+- Modes: `Off`, `Minimal` (FPS only), `Standard` (FPS and frame time ms), `Detailed` (adds tick/draw breakdown, audio latency, and RAM).
 - Position: Configurable to any window corner (`TopLeft`, `TopRight`, `BottomLeft`, `BottomRight`).
 
 ### 2. Developer Map Overlays (`wolf_render::debug_overlay`)
@@ -377,16 +281,16 @@ Configured in settings or launched via `--hud`, this lightweight corner badge di
 - **Event ID Pills (`label`):** Overlays numeric event IDs and trigger badges above each event actor on the map.
 
 ### 3. Structured Telemetry Logging (`EASYWOLF_LOG`)
-Engine logging directives configure fine-grained subsystem trace logs:
-- `wolf_vm`: Logs each executed opcode and event ID (`op=121 evt=7`).
-- `wolf_var`: Logs variable mutations (`V[3] += 5`).
-- `wolf_xfer`: Logs map transfer requests.
+Engine logging directives configure fine-grained subsystem trace logs (accepting comma-separated shortcuts or `target=level` specs):
+- `vm` (target `wolf_vm=trace`): Logs each executed opcode and event ID (`op=121 evt=7`).
+- `var` (target `wolf_var=trace`): Logs variable mutations (`V[3] += 5`).
+- `xfer` (target `wolf_xfer=trace`): Logs map transfer requests.
 
 ### Bug report (`Report` chip) sections
 Besides one section per tab, `## Warnings` and `## Faults`, the report carries:
 - `## Compat & Call Stack`: `adjusted_version`, `game_exe_version`, `footer_byte`, screen size, `Sys[8]`, the full `CompatProfile`, every frame of the main interpreter (`#0 MapEv 4 ip=12`, `#1 CE 30 ip=3`) and the running parallel common / map events.
 - `## Picture Details`: per shown picture its blend mode, scroll link, nearest scaling, angle, color, free-transform corners, frames left of a move, and the active command 290 effects.
-- Variables: besides `V`, `Sys` and `S`, every non-zero map-event `Self[0..10]` and every set `C[0..100]` (numbers and strings) of each running common event.
+- Variables: besides `V`, `Sys` and `S`, every non-zero map-event `Self[0..9]` and every set `C[0..99]` (numbers and strings) of each running common event.
 - `## Recent Trace (n)`: while Developer Mode is on, the last 200 commands (`t=… cmd ev= p= ce= ip= op= args=`) and variable writes (`t=… var common[5] 0 -> 9`).
 
 On desktop, with Developer Mode on, <kbd>F6</kbd> pauses the simulation (`[PAUSED]` in the title) and <kbd>.</kbd> steps exactly one tick per press while paused.

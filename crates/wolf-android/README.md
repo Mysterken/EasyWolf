@@ -22,11 +22,15 @@
 
 ## Key Features
 
-* 📱 **Console Shelf Launcher:** Organizes imported games into cards with imported icons, play time tracking, background system-font pre-warming (`wolf_host::warm_system_fonts`), non-blocking background game startup (`StartJob`), and patch management.
-* 🎮 **Customizable Virtual Touch Controls & Live Layout Editor:** 4-way D-pad, 8-way octagonal pad, floating analog joystick, or drag-to-walk navigation with haptic vibration, plus an in-game paused-frame **Touch Layout Editor** supporting separate Portrait/Landscape layouts, Hold/Toggle buttons, built-in and named user presets, and per-game `controls.toml` persistence.
-* 🕹️ **Hardware Gamepad Support & Remapping:** Plug-and-play support for USB-C and Bluetooth controllers (Xbox, DualSense, Switch Pro, GameSir/handheld built-ins with `ABS_HAT0X/Y` D-pad support) plus interactive per-game button remapping with Hold/Toggle latching.
-* ⚡ **Low-Latency AAudio & Vulkan WGPU:** Direct hardware presentation via Vulkan (`wgpu`) with softbuffer fallback, paired with Android AAudio synthesis. On the GPU path the frames are drawn by the hardware scene rasterizer and copied into the frame texture in VRAM; the softbuffer path draws them with the CPU rasterizer.
-* 📂 **SAF Picker, All-Files Storage & `keys.toml`:** Imports `.zip` archives or folders and reads optional `keys.toml` / `game-passphrase.txt` from app storage.
+* **Console Shelf Launcher:** Organizes imported games into cards with imported icons, play time tracking, background system-font pre-warming (`wolf_host::warm_system_fonts`), non-blocking background game startup (`StartJob`), and patch management.
+
+* **Customizable Virtual Touch Controls & Live Layout Editor:** Supports a 4-way D-pad, 8-way octagonal pad, floating analog joystick, or drag-to-walk navigation with haptic vibration. Includes an in-game paused-frame **Touch Layout Editor** with separate Portrait/Landscape layouts, Hold/Toggle buttons, built-in and named user presets, and per-game `controls.toml` persistence.
+
+* **Hardware Gamepad Support & Remapping:** Plug-and-play support for USB-C and Bluetooth controllers (Xbox, DualSense, Switch Pro, GameSir, and handheld built-ins with `ABS_HAT0X/Y` D-pad support) plus interactive per-game button remapping with Hold/Toggle latching.
+
+* **Low-Latency AAudio & Vulkan WGPU:** Direct hardware presentation via Vulkan (`wgpu`) with softbuffer fallback, paired with Android AAudio synthesis. On the GPU path frames are drawn by the hardware scene rasterizer and copied into the frame texture in VRAM; the softbuffer path draws them with the CPU rasterizer.
+
+* **SAF Picker, All-Files Storage & `keys.toml`:** Imports `.zip` archives or folders and reads optional `keys.toml` / `game-passphrase.txt` from app storage.
 
 ---
 
@@ -37,10 +41,10 @@
 | [`lib.rs`](src/lib.rs), [`app/`](src/app/) | `NativeActivity` entry (`run`), lifecycle callbacks, launcher/game loop |
 | [`launcher_scene.rs`](src/launcher_scene.rs) | Console game shelf scene, game cards, settings overlay |
 | [`gpu.rs`](src/gpu.rs), [`presenter.rs`](src/presenter.rs) | Hardware Vulkan surface presentation and WGSL shaders |
-| [`aaudio_raw.rs`](src/aaudio_raw.rs), [`audio.rs`](src/audio.rs), [`midi.rs`](src/midi.rs) | Low-latency AAudio streaming at the device's native rate (MIDI synthesized at it too), device changes, SoundFont loading |
+| [`aaudio_raw.rs`](src/aaudio_raw.rs), [`audio.rs`](src/audio.rs), [`midi.rs`](src/midi.rs), [`soundfonts.rs`](src/soundfonts.rs) | Low-latency AAudio streaming at the device's native rate (MIDI synthesized at the same rate), device changes, and SoundFont loading |
 | [`adpf.rs`](src/adpf.rs) | `APerformanceHint` session (ADPF, Android 13+) reporting each game frame's work to the scheduler |
-| [`input/`](src/input/), [`haptics.rs`](src/haptics.rs), [`hardware_keys.rs`](src/hardware_keys.rs) | Multi-touch gestures, virtual controls, gamepads, vibration feedback |
-| [`speech.rs`](src/speech.rs), [`jni_speech.rs`](src/jni_speech.rs) | The synthetic voice of `<<MS_VOICE_PLAY`: the activity's `TextToSpeech` through JNI (the manifest `<queries>` names the TTS service, without which Android 11+ finds no engine) |
+| [`input/`](src/input/), [`haptics.rs`](src/haptics.rs), [`hardware_keys.rs`](src/hardware_keys.rs), [`key_capture.rs`](src/key_capture.rs) | Multi-touch gestures, virtual controls, live layout editor input, gamepads, interactive key capture, and vibration feedback |
+| [`speech.rs`](src/speech.rs), [`jni_speech.rs`](src/jni_speech.rs) | Synthetic voice for `<<MS_VOICE_PLAY`: calls Android `TextToSpeech` through JNI (the manifest `<queries>` names the TTS service so Android 11+ can resolve an engine) |
 | [`files.rs`](src/files.rs), [`jni_picker.rs`](src/jni_picker.rs), [`all_files.rs`](src/all_files.rs) | Asset mounting, JNI SAF picker bridge, and shared-storage access |
 | [`preferences.rs`](src/preferences.rs) | Persistent Android user settings and audio presets |
 
@@ -70,9 +74,9 @@ cargo clippy -p wolf-android --target aarch64-linux-android --features all-files
 
 ## In-Depth Documentation
 
-* 🚀 [**Android Player & Handhelds Quickstart**](https://mysterken.github.io/EasyWolf/tutorials/quickstart_android.html) — Sideloading instructions, touch gestures, save data migration, and handheld controller mapping.
-* 📦 [**Web PWA & Android Packaging Guide**](https://mysterken.github.io/EasyWolf/guides/packaging_mobile_web.html) — Packaging standalone game APKs, icons, SoundFonts, and compression levels.
-* 🦀 [**API Documentation (rustdoc)**](https://mysterken.github.io/EasyWolf/api/wolf_android/) — Public Android crate reference (redirects to `main`).
+* [**Android Player & Handhelds Quickstart**](https://mysterken.github.io/EasyWolf/tutorials/quickstart_android.html): Sideloading instructions, touch gestures, save data migration, and handheld controller mapping.
+* [**Web PWA & Android Packaging Guide**](https://mysterken.github.io/EasyWolf/guides/packaging_mobile_web.html): Packaging standalone game APKs, icons, SoundFonts, and compression levels.
+* [**API Documentation (rustdoc)**](https://mysterken.github.io/EasyWolf/api/wolf_android/): Public Android crate reference (redirects to `main`).
 
 ---
 

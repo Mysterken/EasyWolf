@@ -2,27 +2,14 @@
 
 Field-level specification for WOLF RPG Editor tilemaps, layer grids, and event scripts (`Map*.mps`).
 
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#interactive-map-inspector--2d-radar">Interactive Map Inspector & 2D Radar</a></li>
-    <li><a href="#map-architecture--lifecycle-overview">Map Architecture & Lifecycle Overview</a></li>
-    <li><a href="#map-header-and-dimensions">Map Header and Dimensions</a></li>
-    <li><a href="#layer-tile-matrices">Layer Tile Matrices</a></li>
-    <li><a href="#event-structures-and-pages">Event Structures and Pages</a></li>
-    <li><a href="#event-command-bytecode">Event Command Bytecode</a></li>
-  </ul>
-</details>
-
 ## Interactive Map Inspector & 2D Radar
 
 <div class="wolf-widget" id="map-parser-widget">
-  <div style="font-weight: 700; font-size: 13.5px; margin-bottom: 8px;">🗺️ Interactive Map (.mps) Inspector & 2D Radar</div>
+  <div style="font-weight: 700; font-size: 13.5px; margin-bottom: 8px;">Interactive Map (.mps) Inspector &amp; 2D Radar</div>
   <p style="font-size: 12.5px; color: var(--fg); opacity: 0.85; margin: 0 0 10px 0;">Drop any WOLF RPG Editor map file (<code>Map*.mps</code>) or click the sample button to inspect header framing, layer dimensions, tile grids, and event placements:</p>
   
   <div class="save-drop-zone" data-role="map-drop-zone">
-    <div style="font-size: 24px; margin-bottom: 6px;">🗺️</div>
-    <div style="font-weight: 600; font-size: 13px;">Drag & Drop Map*.mps here (or click to browse)</div>
+    <div style="font-weight: 600; font-size: 13px;">Drag &amp; Drop Map*.mps here (or click to browse)</div>
     <div style="font-size: 11px; opacity: 0.6; margin-top: 4px;">Supports WOLF v2.0x, v2.2x, and v3.x UTF-8 maps</div>
     <input type="file" accept=".mps" style="display: none;" data-role="map-file-input">
   </div>
@@ -142,7 +129,7 @@ Each event page defines conditions, graphics, autonomous movement, and script in
 | **Header** | `0x79` | `PAGE_HEADER_BYTE` sentinel opening the page. |
 | **Graphic** | `tile_id: i32`<br>`sheet: WolfString`<br>`dir, frame, alpha, blend: u8` | Tile ID or sprite sheet path (`CharaChip/Hero.png`). Facing direction uses numpad notation (`2` down, `4` left, `6` right, `8` up). Blending: `0` normal, `1` add, `2` multiply. |
 | **Trigger** | `trigger_type: u8` | `0` Action Button (NPCs), `1` Auto-Start, `2` Parallel Process, `3` Player Touch, `4` Event Touch. |
-| **Conditions** | `ops: [u8; 4]`<br>`vars: [i32; 4]`<br>`vals: [i32; 4]` | 4 start condition checks. Low nibble active (`0x21` on, `0x20` off). High nibble: `0` (>=), `1` (<=), `2` (==), `3` (>), `4` (<), `5` (!=). |
+| **Conditions** | `ops: [u8; 4]`<br>`vars: [i32; 4]`<br>`vals: [i32; 4]` | 4 start condition checks. Low nibble active (`0x21` on, `0x20` off). High nibble: `0` (>), `1` (>=), `2` (==), `3` (<=), `4` (<), `5` (!=), `6` (bitmask `BitsSet`). |
 | **Movement** | `speed, freq: u8`<br>`move_type: u8`<br>`route: MovementRoute` | Autonomous movement routine: `0` Still, `1` Custom Route, `2` Random Wander, `3` Follow Hero. |
 | **Bytecode** | `command_count: u32`<br>`commands: [Command]` | Sequential event command instructions executed by the WOLF VM. |
 | **Footer** | `0x7A` | `PAGE_FOOTER_BYTE` sentinel closing the page. |
@@ -153,26 +140,26 @@ Each event page defines conditions, graphics, autonomous movement, and script in
 
 Individual commands within an event page are serialized as variable-length instruction nodes:
 
-<div class="wolf-widget" id="bytecode-decompiler">
-  <div style="font-weight: 700; font-size: 13.5px; margin-bottom: 8px;">🧩 Interactive Map Event Bytecode Decompiler</div>
+<div class="wolf-widget" id="event-command-decoder">
+  <div style="font-weight: 700; font-size: 13.5px; margin-bottom: 8px;">Interactive Map Event Command Decoder</div>
   <div class="wolf-widget-controls">
     <label>
       Select Event Opcode:
       <select data-role="op-select">
         <option value="101">Opcode 101: Show Message (Dialog Box)</option>
-        <option value="111">Opcode 111: Change Variable (V[0] += 105)</option>
-        <option value="121">Opcode 121: Set Switch (S[1] = ON)</option>
-        <option value="150">Opcode 150: Picture Display (Show Sprite)</option>
-        <option value="210">Opcode 210: Move Route (Autonomous Route)</option>
+        <option value="111">Opcode 111: Conditional Branch (if V[0] &gt;= 10)</option>
+        <option value="121">Opcode 121: Variable Operations (V[0] += 105)</option>
+        <option value="150">Opcode 150: Picture Operation (Show Sprite)</option>
+        <option value="201">Opcode 201: Move Route (Autonomous Route)</option>
       </select>
     </label>
   </div>
   <div class="hud-card" style="margin-top: 10px;">
     <div class="hud-card-title"><span data-role="op-name">Show Message (Opcode 101)</span></div>
-    <div class="hud-metric-row"><span>Argument Layout:</span><span class="hud-val-info" data-role="op-params">[param_count: 2, string_count: 1]</span></div>
-    <div class="hud-metric-row"><span>Binary Stream Hex:</span><span style="font-size:11px; font-family: monospace;" data-role="op-raw">65 00 00 00 02 00 00 00 01 00 00 00 ...</span></div>
-    <div class="hud-metric-row"><span>Decompiled AST:</span><span class="hud-val-highlight" data-role="op-decompiled">wolf::message("Greetings, traveler! Welcome to town.");</span></div>
-    <div class="hud-metric-row"><span>Parsing Rules:</span><span data-role="op-notes">Line breaks encoded via standard newlines.</span></div>
+    <div class="hud-metric-row"><span>Argument Layout:</span><span class="hud-val-info" data-role="op-params">[param_count: 1, string_count: 1]</span></div>
+    <div class="hud-metric-row"><span>Binary Stream Hex:</span><span style="font-size:11px; font-family: monospace;" data-role="op-raw">01 65 00 00 00 00 01 ...</span></div>
+    <div class="hud-metric-row"><span>Decoded Semantics:</span><span class="hud-val-highlight" data-role="op-decoded">wolf::message("Greetings, traveler! Welcome to town.");</span></div>
+    <div class="hud-metric-row"><span>Parsing Rules:</span><span data-role="op-notes">Line breaks encoded via standard newlines. Text escape codes such as \c[n] expand at render time.</span></div>
   </div>
 </div>
 

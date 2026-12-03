@@ -19,6 +19,8 @@ tools (`wolf-tools`) free of any UI toolkit. The front ends (`wolf-desktop`, `wo
 | [`settings_session`](src/settings_session.rs) | The modal's edits applied to a running `EngineHost` (volumes, HUD, storage requests) | `SettingsSession`, `SettingsContext`, `HudClip`, `StorageRequest` |
 | [`slint_overlay`](src/slint_overlay.rs) | The Slint settings modal drawn into the overlay (once its card is in place, only the card's rectangle is updated; the component is kept between openings) | `SlintOverlay`, `SlintEvent`, `ModalSpot`, `SettingsPresentation`, `About`, `Storage` |
 | [`slint_hud`](src/slint_hud.rs) | The developer HUD | `HudCopy` |
+| [`slint_editor`](src/slint_editor.rs) | Live paused-frame Touch Layout Editor rendered into the overlay | `SlintTouchEditor`, `EditorEvent`, `EditorChrome` |
+| [`quick_bar`](src/quick_bar.rs) | On-screen Quick Bar buttons configured via `easywolf.toml` | `QuickBar`, `QuickButton`, `QuickBarPolicy` |
 | [`slint_launcher`](src/slint_launcher/mod.rs) | The game library, its sheets and dialogs | `SlintLauncher`, `LauncherUiEvent`, `LauncherSpot`, `PackageForm`, `PackageState`, `DetailsForm` / `IconEdit` (from `wolf_host::library`, native targets) |
 
 ---

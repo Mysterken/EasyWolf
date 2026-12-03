@@ -27,5 +27,4 @@ Each line is a JSON object representing one update tick `t`:
 | `hero` | Hero position and velocity in raw half-tile/pixel units (`x`, `y`, `dir`, `vx`, `vy`). |
 | `evts` | Active map events (`id`, `x`, `y`, `dir`, `vis`). |
 | `wait` | Active wait flags (`msg`, `key`, `timer`). |
-| `draw` | Optional ordered draw list (`z`, `layer`, `id`). |
-| `dump` | Optional full-state snapshot at declared `checkpoints`. |
+| `dump` | Optional checkpoint location snapshot (`{ "map": u32, "tile": [i32, i32] }`) emitted at declared `checkpoints`. |

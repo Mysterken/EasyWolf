@@ -2,18 +2,6 @@
 
 Field-level specification for WOLF RPG Editor database files (`DataBase.dat`, `CDataBase.dat`, `SysDatabase.dat`) and companion schemas (`.project`).
 
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#database-types-and-hierarchy">Database Types and Hierarchy</a></li>
-    <li><a href="#binary-header--version-sentinels">Binary Header & Version Sentinels</a></li>
-    <li><a href="#project-schema-file-structure">.project Schema File Structure</a></li>
-    <li><a href="#dat-instance-data-structure">.dat Instance Data Structure</a></li>
-    <li><a href="#field-indexing--row-value-storage">Field Indexing & Row Value Storage</a></li>
-    <li><a href="#interactive-schema-viewer">Interactive Schema Viewer</a></li>
-  </ul>
-</details>
-
 ## Database Types and Hierarchy
 
 WOLF RPG Editor maintains three database classes located in `Data/BasicData/`:
@@ -114,7 +102,7 @@ Explore the real tables, field descriptors, and byte layouts for WOLF's three da
   </div>
 
   <div style="background: rgba(0, 0, 0, 0.2); border: 1px solid var(--theme-popup-border, rgba(128, 128, 128, 0.25)); border-radius: 6px; padding: 10px 14px; margin: 10px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 12.5px;">
-    <span style="font-weight: 600;">🔢 Live Slot Decoder:</span>
+    <span style="font-weight: 600;">Live Slot Decoder:</span>
     <input type="number" data-role="slot-input" placeholder="Enter index (e.g. 1004, 2002)" style="background: var(--bg); color: var(--fg); border: 1px solid var(--theme-popup-border, rgba(128, 128, 128, 0.35)); border-radius: 4px; padding: 4px 8px; font-size: 12.5px; width: 170px;" />
     <span data-role="slot-result" class="hud-val-info">Type an index info to test routing</span>
   </div>
