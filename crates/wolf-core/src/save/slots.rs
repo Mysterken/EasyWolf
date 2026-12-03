@@ -138,8 +138,8 @@ impl Saves {
     }
 
     /// The version magic a save of a game whose data gives `build` takes
-    /// when it is written over `over` (`universal_native_save_system.md`
-    /// §3): `build` for a v2 game; else the executable's; else `over`'s, if
+    /// when it is written over `over`:
+    /// `build` for a v2 game; else the executable's; else `over`'s, if
     /// it is a v3 magic of a decoded layout; else `build`.
     fn write_magic(&self, build: u16, over: Option<&NativeSave>) -> u16 {
         if build < FIRST_V3_MAGIC {

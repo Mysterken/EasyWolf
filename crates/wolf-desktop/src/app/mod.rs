@@ -208,7 +208,8 @@ impl PresenterBackend {
         }
     }
 
-    /// The hardware scene rasterizer on this backend's GPU, for the host to draw its frames with; `None` on the CPU path, which keeps the software rasterizer.
+    /// The hardware scene rasterizer on this backend's GPU, for the host to draw its frames with
+    ///; `None` on the CPU path, which keeps the software rasterizer.
     fn scene_renderer(&self) -> Option<wolf_render::gpu::GpuRenderer> {
         match self {
             Self::Wgpu(presenter) => Some(presenter.scene_renderer()),

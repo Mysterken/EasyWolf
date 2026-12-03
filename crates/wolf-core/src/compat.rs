@@ -63,7 +63,7 @@ pub const NEGATIVE_PICTURE_SCREEN_TONE_VERSION: i32 = 306;
 /// ([`CompatProfile::extended_autotile_slots`]).
 pub const EXTENDED_AUTOTILE_SLOTS_VERSION: i32 = 300;
 /// First `adjusted_version` whose text reads `\wE[n]` as a border width: v2.24 and v2.2961
-/// show it as text, v3.05 reads it (measured natively, `font_typography.md` §8).
+/// show it as text, v3.05 reads it (measured natively).
 pub const BORDER_WIDTH_CODE_VERSION: i32 = 300;
 
 /// First `adjusted_version` whose command 124 "Moving?" field also counts the grace window after
@@ -200,7 +200,7 @@ pub struct CompatProfile {
 /// Whether system variable `n` reads -1 in a `Game.exe` before v2.20: its getter's `switch` ends
 /// at 112 (v2.10) and lists no case for 51, 69, 70, 75, 76 and 83, which fall to its default.
 /// v2.02a's ends at 111 and also misses 50, which the executable's version cannot tell from
-/// v2.10's (`compat_profile_and_era_tests.md` §6).
+/// v2.10's.
 pub const fn pre_v220_system_variable_reads_minus_one(n: u32) -> bool {
     n >= 113 || matches!(n, 51 | 69 | 70 | 75 | 76 | 83)
 }

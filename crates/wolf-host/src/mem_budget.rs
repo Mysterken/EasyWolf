@@ -23,10 +23,10 @@ impl Budget {
     }
 }
 
-/// A reference game of `.targets/` and its ceilings.
+/// A reference game of the reference-games folder and its ceilings.
 #[derive(Debug, Clone, Copy)]
 pub struct Target {
-    /// The folder under `.targets/`, which holds the game's `Data`.
+    /// The folder in the reference-games folder, which holds the game's `Data`.
     pub name: &'static str,
     /// The ceilings the game must stay under.
     pub budget: Budget,
@@ -69,7 +69,7 @@ pub enum Outcome {
         /// The most resident memory reached, in bytes; `None` where the system does not report it.
         hwm: Option<u64>,
     },
-    /// The game is not in `.targets/` on this machine.
+    /// The game is not in the reference-games folder on this machine.
     Absent,
     /// The session did not finish: why.
     Crashed(String),

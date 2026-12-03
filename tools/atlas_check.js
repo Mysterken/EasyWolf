@@ -8,7 +8,7 @@
 //
 // The page is served over http by `python3 -m http.server` from the repo root (the `file-protocol`
 // check opens it from file:// itself). A check fails on a thrown error or on any console error it
-// does not expect. Screenshots go to .targets/atlas_check/.
+// does not expect. Screenshots go to `ATLAS_SHOTS` (defaults to a temporary directory).
 'use strict';
 
 const { chromium } = require('playwright-core');
@@ -20,7 +20,7 @@ const path = require('path');
 const REPO = path.resolve(__dirname, '..');
 const CHROME = process.env.ATLAS_CHROME
   || path.join(os.homedir(), '.cache/ms-playwright/chromium-1248/chrome-linux64/chrome');
-const SHOTS = path.join(REPO, '.targets/atlas_check');
+const SHOTS = process.env.ATLAS_SHOTS || path.join(os.tmpdir(), 'easywolf-atlas-check');
 
 const args = process.argv.slice(2);
 const flag = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };

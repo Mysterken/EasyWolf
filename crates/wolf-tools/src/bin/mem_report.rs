@@ -20,7 +20,7 @@
 //! ```text
 //! python3 - <<'PY'
 //! import os, zipfile
-//! root = ".targets/v300_utf8"   # the folder holding Game.exe, Game.ini and Data
+//! root = "<reference-games>/v300_utf8"   # the folder holding Game.exe, Game.ini and Data
 //! with zipfile.ZipFile("/tmp/game.zip", "w", zipfile.ZIP_DEFLATED) as z:
 //!     for name in ("Game.exe", "Game.ini"):
 //!         z.write(os.path.join(root, name), "Game/" + name)
@@ -42,10 +42,10 @@
 //! |---------------------------|-------------:|--------------------:|
 //! | `v300_utf8` Data, folder  |    1188 MiB  |           1197 MiB  |
 //! | `v300_utf8` Data, zip     |    1464 MiB  |           1472 MiB  |
-//! | `wolf_game_v224z_en`, dir |     452 MiB  |            452 MiB  |
-//! | `wolf_game_v224z_en`, zip |     464 MiB  |            464 MiB  |
+//! | `v224z_en`, dir           |     452 MiB  |            452 MiB  |
+//! | `v224z_en`, zip           |     464 MiB  |            464 MiB  |
 //! | `v200`, dir               |     642 MiB  |  (not reached: 1)   |
-//! | `wolf_game_v3733_ja`, dir |     454 MiB  |            454 MiB  |
+//! | `v3733_ja`, dir           |     454 MiB  |            454 MiB  |
 //!
 //! (1) Mashing confirm for 2400 ticks does not leave the `v200` title.
 //!

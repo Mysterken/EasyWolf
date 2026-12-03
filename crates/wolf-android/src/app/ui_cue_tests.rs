@@ -1,4 +1,5 @@
-//! The cues of the library and the settings modal reach the UI output and the vibrator: drained once, heard under the volume sliders, felt under `haptics`.
+//! The cues of the library and the settings modal reach the UI output and the vibrator
+//!: drained once, heard under the volume sliders, felt under `haptics`.
 
 use super::*;
 use pretty_assertions::assert_eq;

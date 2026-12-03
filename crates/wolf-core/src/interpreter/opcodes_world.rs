@@ -28,7 +28,8 @@ pub(super) enum EraseTarget {
     NoEvent,
 }
 /// Command 173 "Erase Event": `[target,
-/// frames]`. A literal target of -1 or below is the running event; any other target is resolved as a
+/// frames]`. A literal target of -1 or below is the running event
+/// (the interpreter's own event); any other target is resolved as a
 /// reference and names a map event of the current map. `frames` is
 /// resolved too, a negative count reading as 0.
 pub(super) fn erase_command(command: &EventCommand, scope: &Scope<'_>) -> Option<EraseTarget> {

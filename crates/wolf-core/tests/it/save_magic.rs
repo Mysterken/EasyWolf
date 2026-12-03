@@ -1,4 +1,4 @@
-//! Which version magic a game's saves take (`universal_native_save_system.md` §3): the
+//! Which version magic a game's saves take: the
 //! executable's, else the save written over, else the lowest the game's data ships with. All
 //! synthetic; the era-gated cases name the magics of the builds they stand for.
 

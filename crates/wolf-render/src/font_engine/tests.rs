@@ -313,7 +313,7 @@ fn the_baseline_leaves_the_scaled_win_descent_below_it_when_the_cell_is_the_em()
 
 #[test]
 fn a_cell_taller_than_the_em_draws_the_baseline_up_by_half_the_added_height() {
-    // DxLib's `FontAddHeight >> 1` (`font_typography.md` §7): the cell's ascent less half of
+    // DxLib's `FontAddHeight >> 1`: the cell's ascent less half of
     // the height the internal leading added.
     // 900 + 300 on an em of 1000 at 20: 18 - (24 - 20) / 2.
     let tall = face_with_win_metrics(900, 300);

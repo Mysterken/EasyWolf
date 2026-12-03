@@ -180,7 +180,7 @@ impl FontFace {
     /// per em) puts it at `size` less `usWinDescent` scaled to a `size` pixel em and rounded. A
     /// face with internal leading is made again by `DxLib` at a size that restores the em, its
     /// glyphs placed from that cell's ascent, and the text is drawn up by half of the height that
-    /// added (`FontAddHeight >> 1`, `font_typography.md` §7): the baseline is
+    /// added (`FontAddHeight >> 1`): the baseline is
     /// `round(size * usWinAscent / upem)` less half of
     /// `round(size * (usWinAscent + usWinDescent) / upem) - size`.
     pub(crate) fn gdi_ascent(&self, size: i32) -> Option<i32> {

@@ -1,7 +1,7 @@
 //! A choice a parallel event asks is drawn like the main event's. The v2 game's game-over screen is
 //! a common event a parallel map event calls: its CONTINUE / BAD END prompt answers to the keys
 //! (the parallel interpreter reads them) and played its cursor sound, but the window was drawn only
-//! for the main event's prompt. Runs on the synthetic game, so no `.targets/` is needed.
+//! for the main event's prompt. Runs on the synthetic game, so no local game folder is needed.
 
 use pretty_assertions::assert_ne;
 use wolf_host::{AssetLoader, EngineHost};

@@ -48,7 +48,7 @@ so run it on Linux or on a Mac; nothing is cross-compiled):
         Resources/          Data/ (or the archives), Game.ini, icon.png, the documents
 
 --prebuilt (or --template) packages from a released template instead of building: no cargo,
-tools/build_windows.py or llvm-rc is run (section 6).
+tools/build_windows.py or llvm-rc is run.
     --template DIR (or no --template)   `wolf-desktop --pack GAME --targets PLATFORM --out DIR`
                                         does it all, icon included; wolf-desktop is --wolf-desktop,
                                         else the PATH's, else target/release/. DIR holds the

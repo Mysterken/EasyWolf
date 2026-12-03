@@ -189,7 +189,8 @@ impl Piece {
     /// A character of `n` bytes is drawn once the position reaches its end
     /// less what the draw adds back for it, `max(0, n - 2)`:
     /// it takes `min(n, 2)` units. A marker's `0x01` is a
-    /// one-byte character, then its code adds all its bytes back (`add, 3`, and each code its arguments'): it
+    /// one-byte character, then its code adds all its bytes back (a counter
+    /// of three, and each code its arguments'): it
     /// needs one unit more than the pieces before it and takes none.
     ///
     /// A ruby's text shows with the last character of its base and takes

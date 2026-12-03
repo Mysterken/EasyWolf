@@ -1,6 +1,5 @@
 //! Command 124's map-position sub-modes that convert between screen pixels
-//! and map tiles, zoom aware (Game.exe 3.733 handler, spec
-//! `native_click_move_trace.md` section 6).
+//! and map tiles, zoom aware (Game.exe 3.733 handler).
 //!
 //! The sub-mode is the header's bits 16..24 ([`SubMode`]). Game.exe does its
 //! pixel math in 32-bit integers and the zoom in `double`s, truncating a

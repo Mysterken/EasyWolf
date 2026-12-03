@@ -1,4 +1,4 @@
-//! The UI cues the session hands its front end (micro-acoustics and haptics).
+//! The UI cues the session hands its front end.
 
 use super::*;
 use pretty_assertions::assert_eq;

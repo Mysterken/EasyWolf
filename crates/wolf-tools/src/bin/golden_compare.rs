@@ -17,7 +17,7 @@
 //! regions only feed `--masks` diagnostics; neither changes the verdict. The oracle's
 //! run-dependent variables (`V[0..3]` and `V[44]`) are listed as such and are not failures.
 //!
-//! Without `--target` all four reference games run. A target whose `.targets/`
+//! Without `--target` all four reference games run. A target whose reference-games
 //! folder, goldens or script is missing is skipped, so the recipe passes on a
 //! checkout without the games. A script `<name>.toml` is looked up in
 //! `tools/golden_capture/scripts/` (the `sample*.toml` ones and `typography_calibration.toml`), then in
@@ -84,9 +84,9 @@
 //! after a map transfer (`seed_save = "seeds_xfer"`, `just golden-load-xfer`).
 //!
 //! A save-state catalog replaces a script: every folder
-//! `.targets/<game>/save_goldens/<checkpoint>/` holds the `SaveData01.sav` and `System.sav` the owner saved natively
+//! `<game>/save_goldens/<checkpoint>/` holds the `SaveData01.sav` and `System.sav` saved by the native runtime
 //! and the native burst of the load (`<checkpoint>.png`, `<checkpoint>/burst.json`, the layout of a `goldens/` folder).
-//! `--save-goldens <game>` (an alias such as `sample`, or the `.targets/` folder name) runs every checkpoint of the
+//! `--save-goldens <game>` (an alias such as `sample`, or the reference-games folder name) runs every checkpoint of the
 //! catalog; `--target <checkpoint>` (or `<game>/<checkpoint>`, when two games share a name) runs one, resolved
 //! when the run starts, so no checkpoint is registered at compile time. The replay seeds its in-memory saves with the two
 //! files, takes the game's load path (title, Continue, Data 1) and scores the frame it settles on against the burst; the
@@ -163,7 +163,7 @@ fn find_script(dirs: &[PathBuf], name: &str) -> PathBuf {
         })
 }
 
-/// Reference games: the alias and the `.targets/` folder.
+/// Reference games: the alias and the reference-games folder.
 const TARGETS: [(&str, &str); 4] = [
     ("sample", "wolf_game"),
     ("v200", "v200"),
@@ -173,7 +173,7 @@ const TARGETS: [(&str, &str); 4] = [
 /// Reference games named on request and left out of the default run: they have no goldens yet
 /// (v3.735 is kept beside v3.733 to diff the two builds).
 const OPT_IN_TARGETS: [(&str, &str); 1] = [("v3735", "wolf_game_v3735_ja")];
-/// Scripts that start from a loaded save: the alias, the `.targets/` folder and the capture driver's target.
+/// Scripts that start from a loaded save: the alias, the reference-games folder and the capture driver's target.
 /// `--target` accepts them; the default run (no `--target`) does not include them.
 const SCRIPT_TARGETS: [(&str, &str, &str); 10] = [
     ("sample_load", "wolf_game", "sample"),
@@ -1084,7 +1084,7 @@ fn capture_command(alias: &str) -> String {
 // Save-state catalog
 // ---------------------------------------------------------------------------
 
-/// The folder of a game's catalog under its `.targets/` folder.
+/// The folder of a game's catalog under its reference-games folder.
 const SAVE_GOLDENS_DIR: &str = "save_goldens";
 /// Where the renders of a catalog checkpoint go, one folder per checkpoint, under the game's folder.
 const SAVE_GOLDEN_RENDERS: &str = "renders_save";
@@ -1110,9 +1110,9 @@ const SAVE_GOLDEN_BURST_MS: u32 = 350;
 struct SaveGolden {
     /// The checkpoint's folder name, which also names its checkpoint and its target.
     name: String,
-    /// The game's `.targets/` folder.
+    /// The game's reference-games folder.
     folder: String,
-    /// `.targets/<folder>/save_goldens/<name>`: the saves and the native burst.
+    /// `<folder>/save_goldens/<name>`: the saves and the native burst.
     dir: PathBuf,
 }
 
@@ -1121,7 +1121,7 @@ fn plain_name(name: &str) -> bool {
     !(name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', ':']))
 }
 
-/// The `.targets/` folder an alias, or a folder name, stands for: a reference game, a script of one,
+/// The reference-games folder an alias, or a folder name, stands for: a reference game, a script of one,
 /// else a folder of `targets` itself.
 fn game_folder(targets: &Path, name: &str) -> Option<String> {
     target_folder(name)
@@ -1129,7 +1129,7 @@ fn game_folder(targets: &Path, name: &str) -> Option<String> {
         .or_else(|| (plain_name(name) && targets.join(name).is_dir()).then(|| name.to_owned()))
 }
 
-/// The reference game's alias whose `.targets/` folder is `folder`.
+/// The reference game's alias whose reference-games folder is `folder`.
 fn game_alias(folder: &str) -> Option<&'static str> {
     TARGETS
         .iter()
@@ -1197,7 +1197,7 @@ fn find_save_golden(targets: &Path, alias: &str) -> Step<Option<SaveGolden>> {
 }
 
 /// Replaces each `--save-goldens GAME` by the catalog's checkpoints (`<game folder>/<checkpoint>`, sorted)
-/// at the end of `options.targets`. A game without checkpoints is returned as a skip note, not an error:
+/// at the end of the option list of targets. A game without checkpoints is returned as a skip note, not an error:
 /// the recipe passes on a checkout without the games.
 fn expand_save_goldens(targets: &Path, options: &mut Options) -> Step<Vec<(String, String)>> {
     let mut skipped = Vec::new();
@@ -1672,7 +1672,7 @@ struct Outcome {
     mask: Option<PathBuf>,
     /// The engine's map and hero tile at the checkpoint, for diagnosing diffs.
     engine_at: String,
-    /// The `.targets/` folder of the game whose save-state catalog the checkpoint belongs to (`None` for a script's
+    /// The reference-games folder of the game whose save-state catalog the checkpoint belongs to (`None` for a script's
     /// checkpoint): checkpoint names repeat across games, so the results file says which one.
     save_folder: Option<String>,
     /// The fewest pixels the engine's frame differs by from any native run: how
@@ -4788,7 +4788,7 @@ mod tests {
         );
     }
 
-    /// A `.targets/`-like folder with a catalog: `games` = (game folder, checkpoint names), each checkpoint holding
+    /// A reference-games-like folder with a catalog: `games` = (game folder, checkpoint names), each checkpoint holding
     /// the two saves.
     fn catalog_root(test: &str, games: &[(&str, &[&str])]) -> Scratch {
         let scratch = Scratch::new(test);

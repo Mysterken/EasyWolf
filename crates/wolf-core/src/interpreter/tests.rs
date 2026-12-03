@@ -165,7 +165,8 @@ fn info_map() -> MapInfo {
     }
 }
 
-/// Command 210 reads the map event's page from `int_args[1]` (of its opcode-prefixed arguments): event 7's page 0 writes
+/// Command 210 reads the map event's page from `int_args[1]` (Game.exe
+/// reads the second argument after the opcode): event 7's page 0 writes
 /// `V[0] = 10`, its page 1 `V[0] = 20`.
 #[test]
 fn map_event_calls_take_the_page_from_the_second_argument() {
@@ -482,7 +483,7 @@ fn the_ver_3_50_string_operations_change_nothing_in_older_data() {
 
 #[test]
 fn a_follower_reads_its_own_id_from_character_field_10() {
-    // Game.exe reads for every resolved character: -3..=-7 for the
+    // Game.exe reads the character's id field for every resolved character: -3..=-7 for the
     // followers, which the core keeps no other field of.
     let commands: Vec<EventCommand> = (-7..=-3)
         .enumerate()

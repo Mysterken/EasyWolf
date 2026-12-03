@@ -8,7 +8,7 @@
 //! Confirmed in Game.exe `v3.691` (the handler's target 3 branch).
 //!
 //! A Game.exe save lists that history and flags the pictures and characters the mask clips
-//! ([`SavedMask`]; `universal_native_save_system.md` §3.1).
+//! ([`SavedMask`]).
 
 use std::collections::BTreeSet;
 

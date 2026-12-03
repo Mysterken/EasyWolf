@@ -1,5 +1,5 @@
 //! Engine-level tap-to-walk: a click or tap on a tile walks the hero there by auto-move, in any
-//! game, with no help from the game's own events. Runs on the synthetic game, so no `.targets/`
+//! game, with no help from the game's own events. Runs on the synthetic game, so no local game folder
 //! is needed.
 
 use pretty_assertions::assert_eq;

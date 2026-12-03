@@ -70,7 +70,7 @@ use wolf_tools::verify_support;
 use wolf_tools::verify_support::write_json;
 
 const TARGETS_DIR: &str = ".targets";
-/// Target aliases and the `.targets/` folder each names.
+/// Target aliases and the reference-games folder each names.
 const TARGETS: [(&str, &str); 10] = [
     ("sample", "wolf_game_v3691_en"),
     ("v3691", "wolf_game_v3691_en"),

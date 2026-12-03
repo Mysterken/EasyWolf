@@ -53,7 +53,7 @@ pub fn has_doc_extension(name: &str) -> bool {
     DOC_EXTENSIONS.contains(&extension(name).as_str())
 }
 
-/// Whether `name` is called like the leftovers of a test run (`Log.txt`, `debug`, `Crash.md`,
+/// Whether `name` is called like the leftovers of a test run (`Log.txt`, `debug`, `Crash.txt`,
 /// `trace.html` ...): a debug stem with a document extension or none. A picture called
 /// `error.png` is the game's own.
 #[must_use]

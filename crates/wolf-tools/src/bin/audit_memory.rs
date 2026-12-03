@@ -8,7 +8,7 @@
 //! ```
 //!
 //! Each game of [`wolf_host::mem_budget::TARGETS`] is read from `DIR/<name>/Data` (default
-//! `.targets`, beside the workspace) and played in a process of its own, because the heap peak and
+//! the reference-games folder, beside the workspace) and played in a process of its own, because the heap peak and
 //! `VmHWM` never go down and would carry one game's peak into the next. A game that is not there is
 //! skipped. The table at the end shows each game's figures against its ceilings; the exit code is 0
 //! when none is over, 1 when one is over or its session crashed.

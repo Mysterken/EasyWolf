@@ -1,7 +1,7 @@
 //! `EASYWolf` host rule: a tap walk cannot get past a player-touch barrier, and cannot overwrite a
 //! forced route an event issued. Game.exe checks the player-touch events of the tile a forced route
 //! brings the hero to rest on before the route steps again, and the host's tap walk is such a route.
-//! Runs on the synthetic game, so no `.targets/` is needed.
+//! Runs on the synthetic game, so no local game folder is needed.
 
 use pretty_assertions::assert_eq;
 use wolf_core::InputSnapshot;

@@ -1,4 +1,4 @@
-//! The launcher's UI cues (micro-acoustics and haptics): which presses raise
+//! The launcher's UI cues: which presses raise
 //! which cue, and that a library at rest raises none.
 
 use super::*;

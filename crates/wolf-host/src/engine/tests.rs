@@ -3437,7 +3437,7 @@ fn text_picture_metrics_follow_system_variable_8_without_rendering() {
 fn a_small_games_text_picture_border_measures_in_its_2x_screen_pixels() {
     // Game.exe draws a 320 x 240 game's text on its 2x surface, where `\E` is a 1-pixel
     // border: command 124 reads 1 logical pixel more per glyph there, 2 in a 640 x 480 game
-    // (`font_typography.md` §8), however the host shows the game.
+    //, however the host shows the game.
     use wolf_core::text_codes::expand;
     let widen = |(width, height): (u32, u32)| {
         let mut game = AssetLoader::load_from(None);

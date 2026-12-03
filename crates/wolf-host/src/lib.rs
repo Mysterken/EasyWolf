@@ -27,7 +27,7 @@
 //! `winit_keys` (feature `winit-keys`) modules are compiled only with their features.
 
 #![cfg_attr(not(any(test, feature = "test-support")), deny(missing_docs))]
-// Complexity gates. A flat table that
+// Complexity gates (thresholds in the root clippy.toml). A flat table that
 // cannot be split takes `#[allow(clippy::lint, reason = "...")]` on the function itself.
 #![cfg_attr(
     not(test),

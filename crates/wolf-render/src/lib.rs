@@ -29,7 +29,7 @@
 // Every public item of the library is documented; test code and `test-support` fixtures are outside
 // the guard.
 #![cfg_attr(not(any(test, feature = "test-support")), deny(missing_docs))]
-// Complexity gates. A flat table that
+// Complexity gates (thresholds in the root clippy.toml). A flat table that
 // cannot be split takes `#[allow(clippy::lint, reason = "...")]` on the function itself.
 #![cfg_attr(
     not(test),

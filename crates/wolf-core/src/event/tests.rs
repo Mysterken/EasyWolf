@@ -4097,7 +4097,7 @@ fn the_screen_scroll_is_clamped_to_the_map() {
 
 /// Command 281 moves the camera that command 124 measures screen positions from at once: an
 /// instant scroll, then (a frame later) an instant return to the hero, each followed in the same
-/// frame by a read of the hero's screen Y (`screen_and_party.md`, synchronous camera refresh).
+/// frame by a read of the hero's screen Y.
 #[test]
 fn an_instant_scroll_or_return_moves_the_screen_positions_read_in_the_same_frame() {
     let (mut runner, big, tileset) = big_map_runner();

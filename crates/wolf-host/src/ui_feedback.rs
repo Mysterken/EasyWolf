@@ -1,5 +1,5 @@
 //! UI micro-acoustics: the semantic cues the launcher and the settings modal raise, and the tiny
-//! synthesizer that makes their sounds (component 4).
+//! synthesizer that makes their sounds.
 //!
 //! A [`UiCue`] says what happened (a focus step, a switch, a sheet, a launch); it knows nothing of
 //! speakers or vibrators. The screens queue cues in a [`CueQueue`] and the front ends drain it once

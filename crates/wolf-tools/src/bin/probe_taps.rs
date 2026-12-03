@@ -20,7 +20,7 @@
 //! reaches, `--pictures` lists its pictures instead, `--effects` adds their effects, and `--trace ID
 //! TICKS` holds Down for TICKS ticks and prints where picture ID's target is each tick.
 //!
-//! Skipped with a message when `.targets/wolf_game_v3691_en` is absent.
+//! Skipped with a message when the reference game is absent.
 
 use std::path::PathBuf;
 use std::process::ExitCode;

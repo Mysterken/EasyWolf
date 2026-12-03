@@ -98,7 +98,7 @@ pub const SYSTEM_MESSAGE_SHOWING: u32 = 12;
 /// `-1` none, `n >= 0` the row of `SysDatabase` type 13
 /// ([`crate::PANORAMA_IMAGE_TYPE`]), `-3` the map's own file. A map
 /// transfer writes it and a script's write switches the panorama
-/// (`fog_layer.md` addendum, `v3.691`). Reads `-1` before anything sets it
+///. Reads `-1` before anything sets it
 /// ([`crate::PANORAMA_NONE`]; assumed, the constructor's value is not confirmed).
 pub const SYSTEM_PANORAMA_NUMBER: u32 = 66;
 
