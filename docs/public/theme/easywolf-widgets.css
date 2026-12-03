@@ -211,6 +211,39 @@
   font-family: var(--mono-font, monospace);
 }
 
+.builder-explain {
+  margin-top: 12px;
+  padding: 11px 14px;
+  border-radius: 7px;
+  border: 1px solid var(--theme-popup-border, rgba(128, 128, 128, 0.2));
+  border-left: 3px solid #ff7043;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.builder-explain-main {
+  margin: 0;
+  font-weight: 500;
+}
+
+.builder-explain-list {
+  margin: 8px 0 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.builder-explain-list li {
+  margin: 0;
+}
+
+.builder-explain-list code {
+  font-size: 11.5px;
+}
+
 .builder-output {
   margin-top: 14px;
 }

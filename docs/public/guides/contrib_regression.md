@@ -21,14 +21,14 @@ To guarantee bit-accurate and pixel-perfect parity with the original Windows `Ga
     <div class="builder-field">
       <label for="aud-task">Audit Tool / Recipe:</label>
       <select id="aud-task">
-        <option value="audit-static">just audit-static (static bytecode &amp; asset lint)</option>
-        <option value="sweep-maps">just sweep-maps (30-tick headless map sweep)</option>
-        <option value="explore">just explore (autonomous bot exploration)</option>
-        <option value="audit-corpus">just audit-corpus (full corpus suite)</option>
-        <option value="test-eras">just test-eras (multi-era boot matrix)</option>
-        <option value="golden">golden_compare (visual frame comparison)</option>
-        <option value="typo">inspect_typography (word advances &amp; bounds)</option>
-        <option value="bench">just bench (headless P50/P95/P99 latencies)</option>
+        <option value="audit-static">just audit-static</option>
+        <option value="sweep-maps">just sweep-maps</option>
+        <option value="explore">just explore</option>
+        <option value="audit-corpus">just audit-corpus</option>
+        <option value="test-eras">just test-eras</option>
+        <option value="golden">golden_compare</option>
+        <option value="typo">inspect_typography</option>
+        <option value="bench">just bench</option>
       </select>
     </div>
     <div class="builder-field" data-field="aud-target">
@@ -36,15 +36,15 @@ To guarantee bit-accurate and pixel-perfect parity with the original Windows `Ga
       <input type="text" id="aud-target" value="path/to/game">
     </div>
     <div class="builder-field" data-field="aud-maps">
-      <label for="aud-maps">Max Maps:</label>
+      <label for="aud-maps">Max Maps (<code>MAPS</code>):</label>
       <input type="text" id="aud-maps" value="5">
     </div>
     <div class="builder-field" data-field="aud-ticks">
-      <label for="aud-ticks">Ticks:</label>
+      <label for="aud-ticks">Ticks (<code>TICKS</code>):</label>
       <input type="text" id="aud-ticks" value="3000">
     </div>
     <div class="builder-field" data-field="aud-filter">
-      <label for="aud-filter">Optional <code>--filter</code>:</label>
+      <label for="aud-filter">Title <code>--filter</code> (optional):</label>
       <input type="text" id="aud-filter" value="" placeholder="e.g. Sample Game">
     </div>
     <div class="builder-field" data-field="aud-text">
@@ -56,16 +56,16 @@ To guarantee bit-accurate and pixel-perfect parity with the original Windows `Ga
       <input type="text" id="aud-fontsize" value="12">
     </div>
     <div class="builder-field checkboxes" data-field="aud-exits">
-      <label><input type="checkbox" id="aud-exits"> <code>--exits-first</code> (prioritize map exits)</label>
+      <label><input type="checkbox" id="aud-exits"> <code>--exits-first</code></label>
     </div>
     <div class="builder-field checkboxes" data-field="aud-1thread">
-      <label><input type="checkbox" id="aud-1thread"> <code>RAYON_NUM_THREADS=1</code> (single-thread baseline)</label>
+      <label><input type="checkbox" id="aud-1thread"> <code>RAYON_NUM_THREADS=1</code></label>
     </div>
   </div>
   <div class="builder-output">
     <pre><code class="language-bash hljs">just audit-static path/to/game</code></pre>
   </div>
-  <div class="builder-summary">Active options: audit-static</div>
+  <div class="builder-explain"></div>
 </div>
 
 ## Auditing the Full Game Corpus

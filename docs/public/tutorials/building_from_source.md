@@ -138,42 +138,53 @@ See [Optional Local `keys.toml`](../guides/packaging_assets.md#2-optional-local-
     <button type="button" class="widget-submode-btn" data-mode="check">Quality Gates</button>
   </div>
   <div class="builder-grid">
-    <div class="builder-field" data-modes="desktop web android">
-      <label for="bld-game">Game Path or Data Folder (optional):</label>
-      <input type="text" id="bld-game" value="" placeholder="e.g. path/to/game/Data">
+    <!-- Desktop mode (order: profile -> game -> --renderer) -->
+    <div class="builder-field checkboxes" data-modes="desktop">
+      <label><input type="checkbox" id="bld-release"> Release build (<code>--release</code> / <code>just desktop</code>)</label>
     </div>
     <div class="builder-field" data-modes="desktop">
-      <label for="bld-renderer"><code>--renderer</code> (when running a game):</label>
+      <label for="bld-desktop-game">Game Path or Archive (optional):</label>
+      <input type="text" id="bld-desktop-game" value="" placeholder="Leave blank to compile only">
+    </div>
+    <div class="builder-field" data-modes="desktop" data-field="bld-renderer" hidden>
+      <label for="bld-renderer"><code>--renderer</code>:</label>
       <select id="bld-renderer">
-        <option value="auto">auto (default)</option>
+        <option value="auto">auto</option>
         <option value="wgpu">wgpu</option>
         <option value="software">software</option>
       </select>
     </div>
-    <div class="builder-field checkboxes" data-modes="desktop">
-      <label><input type="checkbox" id="bld-release"> Release build (<code>--release</code> / <code>just desktop</code>)</label>
-    </div>
+    <!-- Web / WASM mode (order: recipe -> PORT -> GAME) -->
     <div class="builder-field" data-modes="web">
       <label for="bld-web-mode">Web Recipe:</label>
       <select id="bld-web-mode">
-        <option value="web">just web (compile WASM into crates/wolf-web/pkg)</option>
-        <option value="web-serve">just web-serve (build + local server)</option>
-        <option value="web-drop">just web-drop (blank launcher drop zone)</option>
-        <option value="web-stream">just web-stream (zipped HTTP Range stream)</option>
+        <option value="web">just web</option>
+        <option value="web-serve">just web-serve</option>
+        <option value="web-drop">just web-drop</option>
+        <option value="web-stream">just web-stream</option>
       </select>
     </div>
-    <div class="builder-field" data-modes="web">
-      <label for="bld-port">Local Port:</label>
-      <input type="text" id="bld-port" value="8080">
+    <div class="builder-field" data-modes="web" data-field="bld-web-port" hidden>
+      <label for="bld-web-port">Local Port (<code>PORT</code>):</label>
+      <input type="text" id="bld-web-port" value="8080">
     </div>
+    <div class="builder-field" data-modes="web" data-field="bld-web-game">
+      <label for="bld-web-game">Game Data Folder (optional):</label>
+      <input type="text" id="bld-web-game" value="" placeholder="e.g. path/to/game/Data">
+    </div>
+    <!-- Android mode (order: variant -> GAME -> COMPRESS) -->
     <div class="builder-field" data-modes="android">
       <label for="bld-android-flavor">APK Variant:</label>
       <select id="bld-android-flavor">
-        <option value="apk-storage">just apk-storage (multi-game All-files launcher)</option>
-        <option value="apk">just apk (single bundled game APK)</option>
+        <option value="apk-storage">just apk-storage</option>
+        <option value="apk">just apk</option>
       </select>
     </div>
-    <div class="builder-field" data-modes="android">
+    <div class="builder-field" data-modes="android" data-field="bld-android-game" hidden>
+      <label for="bld-android-game">Game Data Folder (<code>GAME</code>):</label>
+      <input type="text" id="bld-android-game" value="" placeholder="path/to/game/Data">
+    </div>
+    <div class="builder-field" data-modes="android" data-field="bld-compress" hidden>
       <label for="bld-compress"><code>COMPRESS</code>:</label>
       <select id="bld-compress">
         <option value="none">none</option>
@@ -182,22 +193,23 @@ See [Optional Local `keys.toml`](../guides/packaging_assets.md#2-optional-local-
         <option value="lossy">lossy</option>
       </select>
     </div>
+    <!-- Quality Gates mode -->
     <div class="builder-field" data-modes="check">
       <label for="bld-gate">Verification Recipe:</label>
       <select id="bld-gate">
-        <option value="check">just check (full 11-step CI gate)</option>
-        <option value="quick">just quick (fast inner loop, no tests)</option>
-        <option value="test-fast">just test-fast (parallel workspace tests)</option>
-        <option value="lint-docs-strict">just lint-docs --report --strict (public docs hygiene)</option>
-        <option value="doc-check">just doc-check (Rustdoc -D warnings)</option>
-        <option value="qa-docs">just qa-docs (live Playwright portal QA)</option>
+        <option value="check">just check</option>
+        <option value="quick">just quick</option>
+        <option value="test-fast">just test-fast</option>
+        <option value="lint-docs-strict">just lint-docs --report --strict</option>
+        <option value="doc-check">just doc-check</option>
+        <option value="qa-docs">just qa-docs</option>
       </select>
     </div>
   </div>
   <div class="builder-output">
     <pre><code class="language-bash hljs">just build</code></pre>
   </div>
-  <div class="builder-summary">Default configuration</div>
+  <div class="builder-explain"></div>
 </div>
 
 **Desktop (debug and release):**

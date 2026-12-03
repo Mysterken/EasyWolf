@@ -8,9 +8,12 @@ EasyWolf provides an empirical, reproducible performance evaluation comparing th
 
 | Subsection | Scope |
 | :--- | :--- |
-| [Comparative Summary](explanation/bench_summary.md) | Cold startup, frame pacing, CPU utilization, and presentation timing |
-| [Memory Stability & Leaks](explanation/bench_memory.md) | GDI handle leak resilience, working set plateaus, and bounded LRU budgets |
-| [Save State Parsing](explanation/bench_saves.md) | Stateless binary deserialization, atomic disk staging, and throughput curves |
+| [Comparative Summary](explanation/bench_summary.md) | Idle bare-metal startup, working set, handle counts, and 240 Hz presentation pacing |
+| [Memory Architecture & Cache Budgets](explanation/bench_memory.md) | Working set comparison (Hardware Vulkan vs Software), RAII lifecycle, and bounded cache ceilings |
+| [Save State Pipeline](explanation/bench_saves.md) | Two-tier save deserialization (`NativeSaveCipher` + `NativeSave::parse`) and atomic crash-safe writes |
+
+> [!NOTE]
+> **Measurement Scope:** The bare-metal Windows comparison tables below currently measure **idle title-screen baselines** captured by `tools/benchmark_windows.py` (`tools/benchmark_runner.ps1`). Full **active in-game gameplay benchmarks** (map traversal, dialogue/menu transitions, picture-heavy scenes, and realistic save/load timings) are planned prior to the `v0.1.0` release. For active-frame profiling today, use the headless `just bench` harness documented below.
 
 ## Benchmarking Principles & Environment
 
@@ -46,11 +49,10 @@ The following metrics represent empirical bare-metal Windows 11 measurements com
 
 | Performance Metric | Official `Game.exe` (Win32) | EasyWolf (Hardware Vulkan) | EasyWolf (Software Fallback) | Architectural Finding |
 | :--- | :--- | :--- | :--- | :--- |
-| **Cold Startup (TTI)** | **121.6 &plusmn; 13.2 ms** | 589.3 &plusmn; 11.5 ms | 608.8 &plusmn; 31.7 ms | `Game.exe` has faster bare window spawn; EasyWolf initializes full runtime in ~590 ms |
-| **Idle Working Set (RAM)** | 156.0 &plusmn; 2.1 MiB (GDI Soft) | 353.5 &plusmn; 4.2 MiB (GPU Swapchain) | **112.0 &plusmn; 1.8 MiB** (CPU SIMD) | **-28% RAM in Software mode**; Hardware uses GPU driver |
-| **Private Commit** | 176.3 &plusmn; 2.5 MiB | 398.0 &plusmn; 3.8 MiB | **97.6 &plusmn; 1.2 MiB** | **-45% Private Commit in Software mode**; zero page leaks |
-| **GDI / USER Handles** | 21 handles (leaks over time) | **17 handles** (0 GDI) | **16 handles** (0 GDI) | **Zero GDI device context leaks** (immune to 10k desktop limit) |
-| **Save Deserialization** | 181.5 &plusmn; 11.4 ms | **12.1 &plusmn; 0.6 ms** | **12.1 &plusmn; 0.6 ms** | **15.0× faster** binary state decode via `NativeSave::parse` |
+| **Cold Startup (TTI)** | **121.6 &plusmn; 13.2 ms** | 589.3 &plusmn; 11.5 ms | 608.8 &plusmn; 31.7 ms | `Game.exe` spawns a Win32 window faster; EasyWolf initializes full runtime in ~590 ms |
+| **Idle Working Set (RAM)** | 156.0 &plusmn; 2.1 MiB (GDI Soft) | 353.5 &plusmn; 4.2 MiB (GPU Swapchain) | **112.0 &plusmn; 1.8 MiB** (CPU SIMD) | **-28% RAM in Software mode**; Hardware includes GPU driver + swapchain |
+| **Private Commit** | 176.3 &plusmn; 2.5 MiB | 398.0 &plusmn; 3.8 MiB | **97.6 &plusmn; 1.2 MiB** | **-45% Private Commit in Software mode** |
+| **GDI / USER Handles (Idle)** | 21 GDI handles | **17 USER handles** (0 GDI) | **16 USER handles** (0 GDI) | EasyWolf does not allocate Win32 GDI drawing objects |
 | **Present P99 Jitter (240 Hz)** | 5.40 &plusmn; 0.65 ms | **0.89 &plusmn; 0.05 ms** | **1.14 &plusmn; 0.05 ms** | **6.1× smoother pacing**; decoupled fixed simulation loop |
 
   </div>
@@ -59,35 +61,29 @@ The following metrics represent empirical bare-metal Windows 11 measurements com
 
 | Performance Metric | Official `Game.exe` (Win32) | EasyWolf (Hardware Vulkan) | EasyWolf (Software Fallback) | Architectural Finding |
 | :--- | :--- | :--- | :--- | :--- |
-| **Cold Startup (TTI)** | **164.7 &plusmn; 8.8 ms** | 559.6 &plusmn; 43.2 ms | 532.8 &plusmn; 37.1 ms | `Game.exe` has faster bare window spawn; EasyWolf boots in ~530–560 ms |
+| **Cold Startup (TTI)** | **164.7 &plusmn; 8.8 ms** | 559.6 &plusmn; 43.2 ms | 532.8 &plusmn; 37.1 ms | `Game.exe` spawns a Win32 window faster; EasyWolf boots in ~530–560 ms |
 | **Idle Working Set (RAM)** | **57.0 &plusmn; 0.8 MiB** (GDI Soft) | 326.0 &plusmn; 3.5 MiB (GPU Swapchain) | 86.9 &plusmn; 1.1 MiB (CPU SIMD) | Vulkan swapchain pre-allocated; Software mode reaches ~87 MiB |
-| **Private Commit** | **70.9 &plusmn; 0.9 MiB** | 369.7 &plusmn; 4.1 MiB | **71.1 &plusmn; 0.8 MiB** | **Virtually identical commit in Software mode**; bounded plateau |
-| **GDI / USER Handles** | 16 handles (leaks over time) | **17 handles** (0 GDI) | **16 handles** (0 GDI) | **Zero GDI device context leaks** |
-| **Save Deserialization** | 81.8 &plusmn; 7.2 ms | **5.5 &plusmn; 0.4 ms** | **5.5 &plusmn; 0.4 ms** | **15.0× faster** binary state decode via `NativeSave::parse` |
+| **Private Commit** | **70.9 &plusmn; 0.9 MiB** | 369.7 &plusmn; 4.1 MiB | **71.1 &plusmn; 0.8 MiB** | **Virtually identical commit in Software mode** |
+| **GDI / USER Handles (Idle)** | 16 GDI handles | **17 USER handles** (0 GDI) | **16 USER handles** (0 GDI) | EasyWolf does not allocate Win32 GDI drawing objects |
 | **Present P99 Jitter (240 Hz)** | 4.52 &plusmn; 0.33 ms | **0.84 &plusmn; 0.05 ms** | **1.14 &plusmn; 0.05 ms** | **5.4× smoother pacing** on 240 Hz display |
 
   </div>
 </div>
 
-## Deep Dive: Memory Stability & Leaks
+## Memory Architecture & Cache Budgets
 
-### The `Game.exe` Memory Leak Problem
-In long play sessions of complex WOLF RPG titles, official `Game.exe` leaks DirectDraw surfaces and GDI device contexts (`HDC`) every time a dialogue window opens or a dynamic picture flashes. Over several hours, process memory expands from 300 MiB to over 1.4 GiB, eventually triggering GDI handle exhaustion or out-of-memory crash dialogs.
+EasyWolf uses deterministic Rust RAII lifetimes and explicit upper bounds on every runtime cache:
+- **Map Lifecycle Cleanup:** Previous map tile layers, collision grids, and event bytecodes are dropped deterministically on map transitions.
+- **No Win32 GDI Drawing Stack:** Rendering uses WGPU or CPU `softbuffer` surfaces (`0` GDI handles).
+- **Bounded Caches:** Explicit memory ceilings govern long-lived assets (LRU texture cache: 512 MiB desktop / 128 MiB web / 96–384 MiB Android; capacity-capped audio caches: 64 decoded sound effects and 4 encoded BGM tracks).
 
-### The EasyWolf Solution
-- **Steady-State Zero Allocations:** Once initial game assets and map layers are cached, the 60 Hz simulation loop operates on pre-allocated buffers with zero heap allocations.
-- **Pure Modern Compositor:** Bypasses legacy GDI and DirectDraw completely, eliminating all Windows GDI handle leaks (0 GDI handles).
-- **Bounded Caches:** Enforces explicit memory ceilings (LRU texture cache: 512 MiB desktop / 128 MiB web / 96-384 MiB Android; capacity-capped audio caches flushed when full: 64 decoded sound effects and 4 cached BGM tracks).
+For working-set details and eviction rules, see [Memory Architecture & Cache Budgets](explanation/bench_memory.md).
 
-For continuous profiling traces, transition graphs, and eviction policies, see [Memory Stability & Leak Analysis](explanation/bench_memory.md).
+## Save File Pipeline
 
-## Deep Dive: Save File Parsing
+EasyWolf decouples save parsing into a two-tier pipeline: `NativeSaveCipher` in `wolf-parsers` decrypts and decompresses the 20-byte container into a contiguous buffer, and `NativeSave::parse` / `NativeStream::parse` in `wolf-core` decodes the state stream in a single linear pass while writes stage through `.sav.tmp` + atomic rename.
 
-Legacy save files contain deeply nested variable snapshot blocks and dynamic string tables. In `Game.exe`, unindexed linear string table scans inside unbuffered CRT allocators trigger superlinear latency scaling on large production saves.
-
-EasyWolf decouples save parsing into a two-tier pipeline: `NativeSaveCipher` in `wolf-parsers` decrypts and decompresses the 20-byte container once into a contiguous buffer, and `NativeSave::parse` / `NativeStream::parse` in `wolf-core` decodes the state stream in a single linear pass, completing in **0.16 seconds** even on complex 8.6 MiB stress saves.
-
-For deserialization throughput tables and atomic two-phase disk staging, see [Save File Parsing Throughput](explanation/bench_saves.md).
+For pipeline architecture and atomic disk staging details, see [Save State Pipeline](explanation/bench_saves.md).
 
 ## Headless Frame Benchmark (`just bench`)
 
