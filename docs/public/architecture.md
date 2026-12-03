@@ -2,93 +2,33 @@
 
 EasyWolf is structured as a multi-tier modular workspace designed for strict platform agnosticism, deterministic gameplay execution, and memory safety.
 
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#pipeline-data-flow">Pipeline Data Flow</a></li>
-    <li><a href="#invariants--boundaries">Invariants & Boundaries</a></li>
-    <li><strong>Subsections:</strong>
-      <ul>
-        <li><a href="explanation/arch_pipeline.html">Pipeline Data Flow & Tick Sequencing</a></li>
-        <li><a href="explanation/arch_invariants.html">Architectural Invariants & Crate Boundaries</a></li>
-      </ul>
-    </li>
-  </ul>
-</details>
-
 > [!NOTE]
 > **Strict Platform Isolation Invariant:** The core simulation crates (`wolf-core`, `wolf-render`, `wolf-parsers`) maintain a zero-OS dependency boundary. They compile unconditionally to any target (`wasm32-unknown-unknown`, embedded consoles, or native desktop) without linking to OS windowing, filesystem, or audio device APIs.
 
-<div class="arch-diagram">
-  <div class="arch-layer arch-layer-top">
-    <div class="arch-layer-title">🖥️ Platform Presentation Layer</div>
-    <div class="arch-cards-row">
-      <a href="explanation/internals_host.html#desktop-frontends" class="arch-card">
-        <span class="arch-crate-name">wolf-desktop</span>
-        <span class="arch-crate-desc">Desktop GUI (Windows, Linux, macOS)</span>
-      </a>
-      <a href="explanation/internals_host.html#mobile-frontends" class="arch-card">
-        <span class="arch-crate-name">wolf-android</span>
-        <span class="arch-crate-desc">Android NDK (NativeActivity, AAudio)</span>
-      </a>
-      <a href="explanation/internals_host.html#web-frontends" class="arch-card">
-        <span class="arch-crate-name">wolf-web</span>
-        <span class="arch-crate-desc">WebAssembly / PWA (Canvas, WebAudio)</span>
-      </a>
-    </div>
-  </div>
-  <div class="arch-arrow">
-    <span>↑</span>
-    <span class="arch-arrow-label">Framebuffers, Native Blit & Mixed Audio Callbacks</span>
-  </div>
-  <div class="arch-layer">
-    <div class="arch-layer-title">🔌 Platform Abstraction Layer: <a href="explanation/internals_host.html"><code>wolf-host</code></a></div>
-    <div class="arch-features-grid">
-      <div class="arch-feature"><span>📦</span> VFS & Archive Mounts (ZIP, 7z, RAR, HTTP Streaming)</div>
-      <div class="arch-feature"><span>🔊</span> Pre-decoded Sample Audio & Loop Tags</div>
-      <div class="arch-feature"><span>🎹</span> BlockRing MIDI Producer (rustysynth)</div>
-      <div class="arch-feature"><span>🖼️</span> Scaler, Aspect Fit & Surface Pixel Blit Formatting</div>
-      <div class="arch-feature"><span>🎮</span> Pointer & winit Key Navigation</div>
-      <div class="arch-feature"><span>💾</span> DiskLibrary Shelf, SaveStore & PatchStore</div>
-    </div>
-  </div>
-  <div class="arch-arrow">
-    <span>↑</span>
-    <span class="arch-arrow-label">Scene Graph Draw Lists, Sound Events & VFS File Requests</span>
-  </div>
-  <div class="arch-core-grid">
-    <div class="arch-layer">
-      <div class="arch-layer-title">⚙️ Simulation Engine: <a href="explanation/internals_core.html"><code>wolf-core</code></a></div>
-      <div class="arch-features-list">
-        <div>• Event VM (100+ Bytecode Opcodes)</div>
-        <div>• Variable Store & MINSTD 16807 PRNG</div>
-        <div>• Tilemap & Collision Physics Engine</div>
-        <div>• Multi-Era Save Serialization</div>
-      </div>
-    </div>
-    <div class="arch-layer">
-      <div class="arch-layer-title">🎨 Compositing & Typography: <a href="explanation/internals_render.html"><code>wolf-render</code></a></div>
-      <div class="arch-features-list">
-        <div>• Deterministic CPU Software 2D Rasterizer</div>
-        <div>• 7-Layer Picture Stack (Unbounded BTreeMap)</div>
-        <div>• Pixel-Accurate GDI Proportional Typography</div>
-        <div>• 9-Slice Window Skins & Wipe Transitions</div>
-      </div>
-    </div>
-  </div>
-  <div class="arch-arrow">
-    <span>↑</span>
-    <span class="arch-arrow-label">Stateless Typed ASTs, Map Geometry & In-Memory Package Slices</span>
-  </div>
-  <div class="arch-layer arch-layer-bottom">
-    <div class="arch-layer-title">📜 Stateless Binary ASTs: <a href="explanation/internals_parsers.html"><code>wolf-parsers</code></a></div>
-    <div class="arch-features-grid">
-      <div class="arch-feature"><span>✨</span> binrw ASTs: Game.dat, DataBase.dat, TileSetData.dat, MapTree.dat</div>
-      <div class="arch-feature"><span>🗺️</span> Map & Save Parsers: Map*.mps, Save*.sav across v2.00–v3.73</div>
-      <div class="arch-feature"><span>📦</span> In-memory readers for folders, ZIPs, and standard editor packages</div>
-    </div>
-  </div>
-</div>
+```mermaid
+flowchart BT
+    Parsers["<b>wolf-parsers</b><br/>Stateless binrw ASTs: Game.dat, DataBase.dat, TileSetData.dat, MapTree.dat, Map*.mps, Save*.sav, .wolf"]
+    Core["<b>wolf-core</b><br/>Event VM (100+ opcodes), VariableStore, MINSTD PRNG, Physics, Multi-Era Saves"]
+    Render["<b>wolf-render</b><br/>CPU Software 2D Rasterizer, Optional GPU Batcher, 7-Slot Picture Stack, skrifa/zeno Typography"]
+    Host["<b>wolf-host</b> + <b>wolf-host-ui</b> / <b>wolf-ui</b><br/>Layered VFS, Audio/MIDI (BlockRing), Scaler, SaveStore, PatchStore, Slint Overlays"]
+    Desktop["<b>wolf-desktop</b><br/>winit + wgpu/softbuffer + wolf-packer (--pack)"]
+    Android["<b>wolf-android</b><br/>NativeActivity + Vulkan wgpu + AAudio + Touch"]
+    Web["<b>wolf-web</b><br/>WASM + WebGL2/Canvas2D + WebAudio + Range Streaming"]
+
+    Parsers -->|"Stateless Typed ASTs & ByteSource Slices"| Core
+    Parsers --> Render
+    Core -->|"World State & Scene Description"| Render
+    Core --> Host
+    Render -->|"Framebuffers / GPU DrawLists"| Host
+    Host -->|"Presented Frames, Audio & Overlays"| Desktop
+    Host -->|"Presented Frames, Audio & Overlays"| Android
+    Host -->|"Presented Frames, Audio & Overlays"| Web
+```
+
+## Subsections
+
+* [Pipeline Data Flow & Tick Sequencing](explanation/arch_pipeline.md): Unidirectional crate pipeline, fixed 60 UPS tick loop, and 7-stage scene compositing.
+* [Architectural Invariants & Crate Boundaries](explanation/arch_invariants.md): Crate isolation rules, memory safety guarantees, zero-allocation tick verification, and supported target triples.
 
 ## Pipeline Data Flow
 
@@ -98,7 +38,7 @@ Execution proceeds deterministically from static binary decoding to hardware pre
 2. **Simulation Tick (`wolf-core`):** The Event VM steps game simulation at a fixed 60 ticks per second:
    - Interprets parallel and autorun event commands across active maps and common events.
    - Evaluates variable operations in 64-bit arithmetic, saturating results to ±2,000,000,000 before storing them as 32-bit integers.
-   - Steps hero and NPC move routes with half-tile cadence (4 ticks per half-step) and vertical-first diagonal wall sliding.
+   - Steps hero and NPC move routes (8 ticks per full tile by default, or 4 ticks per half-step in half-tile mode) with vertical-first diagonal wall sliding.
 3. **Scene Compositing (`wolf-render`):**
    - Renders multi-layer tilemaps with dynamic layer counts, autotile animations, and star/triangle pass separation.
    - Composites pictures across a 7-slot priority stack with rotation, color tone offsets, and alpha transparency.

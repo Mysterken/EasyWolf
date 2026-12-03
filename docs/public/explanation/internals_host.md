@@ -1,20 +1,6 @@
 # wolf-host: Platform Abstraction Layer
 
-Technical breakdown of the `wolf-host` crate: Virtual File System (VFS), audio pipeline, pure-Rust font discovery, Slint UI integration, save/patch stores, and timing schedulers.
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#crate-responsibilities">Crate Responsibilities</a></li>
-    <li><a href="#virtual-filesystem--vfs--archive-mounting">Virtual Filesystem (VFS) & Archive Mounting</a></li>
-    <li><a href="#audio-synthesis-and-sample-tag-looping">Audio Synthesis and Sample Tag Looping</a></li>
-    <li><a href="#pure-rust-font-discovery-and-typography-fontdb--skrifa">Pure-Rust Font Discovery and Typography (fontdb & skrifa)</a></li>
-    <li><a href="#declarative-ui--slint--overlaylayer">Declarative UI (Slint & OverlayLayer)</a></li>
-    <li><a href="#game-library--save-manager--patch-store">Game Library, Save Manager & Patch Store</a></li>
-    <li><a href="#simulation-schedulers--fixedtimestep--vsyncsteps">Simulation Schedulers (FixedTimestep & VsyncSteps)</a></li>
-    <li><a href="#surface-scaling-and-aspect-ratio-preservation">Surface Scaling and Aspect-Ratio Preservation</a></li>
-  </ul>
-</details>
+Technical breakdown of the `wolf-host` crate: Virtual File System (VFS), audio pipeline, pure-Rust font discovery, overlay compositing, save/patch stores, and timing schedulers.
 
 ## Crate Responsibilities
 
@@ -42,7 +28,7 @@ The VFS (`files.rs`, `containers.rs`, `archive_window.rs`) unifies disparate fil
 <div id="vfs-resolver-widget" class="internals-widget-container">
   <div class="internals-widget-header">
     <div class="internals-widget-title">
-      <span>📂 Interactive Multi-Tier VFS Resolution Waterfall</span>
+      <span>Interactive Multi-Tier VFS Resolution Waterfall</span>
       <span class="widget-badge">LAYERED VFS</span>
     </div>
   </div>
@@ -71,7 +57,7 @@ The VFS (`files.rs`, `containers.rs`, `archive_window.rs`) unifies disparate fil
       <span class="vfs-step-badge tier">Tier 2</span>
       <div style="flex: 1;">
         <strong style="font-size: 13px; color: var(--fg);">Loose Directory Filesystem (Disk / Data/)</strong>
-        <p style="margin: 2px 0 0 0; font-size: 11.5px; color: #94a3b8;">Scans game directory with case-insensitive normalization (<code style="font-size: 11px;">files.rs</code> DirectSource).</p>
+        <p style="margin: 2px 0 0 0; font-size: 11.5px; color: #94a3b8;">Scans game directory with case-insensitive normalization (<code style="font-size: 11px;">DirFiles</code> in <code style="font-size: 11px;">files.rs</code>; positional reads via <code style="font-size: 11px;">FileSource</code> in <code style="font-size: 11px;">file_source.rs</code>).</p>
       </div>
       <span class="vfs-step-badge miss">PASSED</span>
     </div>
@@ -133,7 +119,7 @@ EasyWolf enforces a strict zero-C-dependency architecture for text layout:
 ## Declarative UI (`wolf-host-ui` & `OverlayLayer`)
 
 The declarative Slint bridges (`slint_launcher`, `slint_overlay`, `slint_hud`, `settings_overlay`, `settings_session`) live in `wolf-host-ui` (built on `wolf-host` and `wolf-ui`), so headless consumers (`wolf-host` tests and `wolf-tools`) do not compile `slint`:
-- **Slint Software Renderer:** UI components defined in Slint (`ui/settings/`) compile with `slint`'s `renderer-software` backend. Menus and launcher screens rasterize directly into pixel buffers.
+- **Slint Software Renderer:** UI components defined in Slint (`crates/wolf-ui/ui/`) compile with `slint`'s `renderer-software` backend. Menus and launcher screens rasterize directly into pixel buffers.
 - **OverlayLayer Compositing:** `wolf-host`'s `overlay_layer.rs` manages a 32-bit premultiplied alpha overlay surface with dirty-rectangle tracking (`LayerRect`). In-game configuration tabs, keybind remappers, and virtual touch pads blit onto the game viewport with minimal overhead.
 
 ## Game Library, Save Manager & Patch Store

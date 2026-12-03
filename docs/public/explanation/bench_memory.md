@@ -2,19 +2,6 @@
 
 Empirical memory profiling, heap leak analysis, and resource lifecycle mechanics comparing EasyWolf to official `Game.exe`.
 
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#the-legacy-gameexe-memory-leak-problem">The Legacy Game.exe Memory Leak Problem</a></li>
-    <li><a href="#the-easywolf-architectural-solution">The EasyWolf Architectural Solution</a></li>
-    <li><a href="#continuous-heap-profiling-50000-transitions">Continuous Heap Profiling (50,000 Transitions)</a></li>
-    <li><a href="#map-transition-lifecycle-and-churn">Map Transition Lifecycle and Churn</a></li>
-    <li><a href="#texture-cache-eviction-policy">Texture Cache Eviction Policy</a></li>
-    <li><a href="#long-duration-stress-testing">Long-Duration Stress Testing</a></li>
-    <li><a href="#next-steps--related-documentation">Next Steps &amp; Related Documentation</a></li>
-  </ul>
-</details>
-
 ---
 
 ## The Legacy Game.exe Memory Leak Problem
@@ -34,7 +21,7 @@ flowchart LR
 
     subgraph Native["EasyWolf (Pure Rust RAII)"]
         Ownership["Rust Linear Ownership<br/>Deterministic Drop on Scope Exit"] --> FlatRAM["Bounded Memory Plateau<br/>< 180 MiB steady state"]
-        Atlas["Shared Texture Atlas<br/>256 MB LRU VRAM Ceiling"] --> FlatRAM
+        Atlas["Shared Texture Cache<br/>Bounded LRU Budget (512 MiB desktop)"] --> FlatRAM
         Arena["Pre-allocated Event Slices<br/>Zero-alloc tick loop"] --> FlatRAM
         FlatRAM --> Stable["Indefinite Session Stability<br/>(0 leaks across 50,000 transitions)"]
     end
@@ -55,7 +42,7 @@ EasyWolf replaces the entire legacy memory model with compile-time memory safety
 - **Deterministic Resource Drops:** When maps transition, previous map arrays, tile layers, and event bytecodes are dropped immediately through Rust's `Drop` implementation, reclaiming system memory on the spot.
 - **Steady-State Zero Allocations:** Once initial game assets are loaded, the 60 Hz simulation loop operates entirely on pre-allocated buffers. Variable evaluation, pathfinding steps, and event command dispatch perform zero dynamic heap allocations.
 - **Strictly Bounded Resource Ceilings:** All long-lived caches enforce explicit capacity limits:
-  - **Texture Cache:** Governed by an LRU budget (default 256 MB VRAM).
+  - **Texture Cache:** Governed by an LRU budget (default 512 MiB on desktop, 128 MiB on web, `MemTotal / 16` clamped to 96-384 MiB on Android).
   - **Audio Streams:** Capped at `BGM_CACHE_LIMIT = 4` music files.
   - **PCM Sound Effects:** Capped at `SOUND_CACHE_LIMIT = 64` decoded sound effects.
 
@@ -167,7 +154,7 @@ During scene and map changes, EasyWolf balances cache reuse against immediate de
 ## Texture Cache Eviction Policy
 
 Texture VRAM consumption is governed by an LRU (Least-Recently-Used) cache budget:
-- **Default Budget:** 256 MiB (configurable via engine settings or platform profile).
+- **Default Budget:** 512 MiB on desktop, 128 MiB on web, and `MemTotal / 16` (clamped to 96-384 MiB) on Android.
 - **Eviction Triggers:** When total cached texture surfaces exceed the budget during a map load, unreferenced character sprites, parallax panoramas, and picture assets are evicted in order of oldest access timestamp.
 - **Pinning:** Active map tilesets and currently displayed picture slots (Slots 1–7) are pinned in memory and cannot be evicted while on-screen.
 

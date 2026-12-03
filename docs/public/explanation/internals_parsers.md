@@ -2,18 +2,6 @@
 
 Technical breakdown of the `wolf-parsers` crate, Kaitai Struct integration, `binrw` binary deserializers, and memory-safe streaming readers.
 
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#crate-responsibilities">Crate Responsibilities</a></li>
-    <li><a href="#in-memory-package-reading">In-Memory Package Reading</a></li>
-    <li><a href="#declarative-derives--hand-crafted-parsers">Declarative Derives & Hand-Crafted Parsers</a></li>
-    <li><a href="#zero-copy--bytesource-streaming">Zero-Copy & ByteSource Streaming</a></li>
-    <li><a href="#database--save-containers">Database & Save Containers</a></li>
-    <li><a href="#safety--interoperability-invariants">Safety & Interoperability Invariants</a></li>
-  </ul>
-</details>
-
 ---
 
 ## Crate Responsibilities

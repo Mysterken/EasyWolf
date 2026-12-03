@@ -39,8 +39,8 @@ default:
 # --- checks -------------------------------------------------------------------------------------
 
 [group('check')]
-[doc('Run every quality gate (fmt, clippy, rustdoc, boundaries, extra linters, tests in parallel, wasm)')]
-check: fmt-check lint lint-lib doc-check lint-boundaries lint-complexity lint-extra test-fast test-tools wasm-check
+[doc('Run every quality gate (fmt, clippy, rustdoc, boundaries, docs, extra linters, tests in parallel, wasm)')]
+check: fmt-check lint lint-lib doc-check lint-boundaries lint-complexity lint-docs lint-extra test-fast test-tools wasm-check
 
 [group('check')]
 [doc('Fast inner loop check (fmt, clippy, boundaries, wasm, no tests)')]

@@ -2201,18 +2201,18 @@
         name: 'wolf-parsers',
         cat: 'core',
         desc: 'Stateless binary format parsers and package/save readers (binrw & Kaitai)',
-        entry: 'GameDat::read(), WolfArchive::open(), SaveFile::decode()',
+        entry: 'WolfGameDat::from_bytes(), WolfArchive::open(), NativeSaveCipher::decrypt_v2()/decrypt_v3()',
         bounds: 'Zero stateful runtime logic; pure parsing into immutable Rust AST structs.',
-        inv: 'Zero OS leakage; deterministic parsing; safe clamping on corrupted input streams.',
+        inv: 'Zero OS leakage; deterministic parsing; safe bounds checking on corrupted input streams.',
         up: 'None (Standalone leaf dependency)',
-        down: 'wolf-core, wolf-render, wolf-host',
+        down: 'wolf-core, wolf-render, wolf-host, wolf-packer, wolf-desktop, wolf-android, wolf-web, wolf-tools',
         link: 'explanation/internals_parsers.html'
       },
       'wolf-core': {
         name: 'wolf-core',
         cat: 'core',
         desc: 'Platform-agnostic Event VM, 100+ bytecode opcodes, variable store, and 60 Hz simulation',
-        entry: 'EventRunner::new(), EventRunner::tick(input)',
+        entry: 'EventRunner::new(), EventRunner::tick(player, input, events, collision)',
         bounds: 'No OS clock, no audio hardware, no windowing handles, zero disk/VFS access.',
         inv: 'Bit-exact deterministic ticks; 0 heap allocations in steady-state loop; runaway loop guards.',
         up: 'wolf-parsers',
@@ -2222,56 +2222,56 @@
       'wolf-render': {
         name: 'wolf-render',
         cat: 'media',
-        desc: 'CPU 2D software rasterizer, 7-slot picture compositor, and GDI typography',
-        entry: 'SoftwareRasterizer::render_frame(&world, &mut framebuffer)',
-        bounds: 'Zero direct GPU shader pipelines; outputs row-major RGBA32 memory framebuffers.',
+        desc: 'CPU 2D software rasterizer, optional batched wgpu renderer, 7-slot picture compositor, and GDI typography',
+        entry: 'render_scene(), render_pictures(), gpu::GpuRenderer (gpu feature)',
+        bounds: 'Zero GPU/window dependencies by default; optional gpu feature targets offscreen textures only.',
         inv: 'Deterministic pixel blitting; 4096-glyph cache; authentic 7-slot picture z-ordering.',
         up: 'wolf-core, wolf-parsers',
-        down: 'wolf-host, wolf-web, wolf-desktop, wolf-android',
+        down: 'wolf-host, wolf-host-ui, all frontends',
         link: 'explanation/internals_render.html'
       },
       'wolf-host': {
         name: 'wolf-host',
         cat: 'media',
-        desc: 'Platform abstraction layer (VFS, cpal audio mixer, BlockRing MIDI synthesizer, Slint launcher)',
-        entry: 'Vfs::mount(), AudioManager::new(), GameHost::step()',
-        bounds: 'Bridges OS primitives without contaminating pure core simulation crates.',
-        inv: 'Thread-safe audio buffering; case-insensitive virtual filesystem cascading; fallback sound fonts.',
+        desc: 'Platform abstraction layer (Layered VFS, audio mixer, BlockRing MIDI synthesizer, video, controls, saves)',
+        entry: 'EngineHost::step(), EngineHost::render(), LayeredFiles, ContainerRegistry',
+        bounds: 'Bridges OS primitives without UI toolkit dependencies (Slint lives in wolf-host-ui).',
+        inv: 'Thread-safe audio buffering; case-insensitive VFS layering; atomic save writes.',
         up: 'wolf-core, wolf-render, wolf-parsers',
-        down: 'wolf-desktop, wolf-android',
+        down: 'wolf-host-ui, wolf-desktop, wolf-android, wolf-web, wolf-tools',
         link: 'explanation/internals_host.html'
       },
       'wolf-web': {
         name: 'wolf-web',
         cat: 'frontends',
-        desc: 'WebAssembly runtime, WebGL2/Canvas2D blitter, Web Audio, and Clever Streaming range delivery',
-        entry: 'WebRunner::start(), WebAudio::resume()',
-        bounds: 'Single-threaded wasm32-unknown-unknown target with asynchronous range requests.',
-        inv: 'Instant 2-5s TTI with Clever Streaming; requestAnimationFrame pacing; zero GPU shader compiles.',
-        up: 'wolf-core, wolf-render, wolf-parsers',
+        desc: 'WebAssembly runtime, WebGL2/Canvas2D presenter, Web Audio, and Clever Streaming range delivery',
+        entry: 'WebGame::start(canvas_id), WebAudio::resume()',
+        bounds: 'Single-threaded wasm32-unknown-unknown target with asynchronous HTTP Range requests.',
+        inv: 'Fast 2-5s TTI with Clever Streaming; requestAnimationFrame pacing; CPU rasterizer parity.',
+        up: 'wolf-host, wolf-host-ui, wolf-core, wolf-render, wolf-parsers',
         down: 'Web Browser / HTML5 Canvas',
         link: 'explanation/internals_web.html'
       },
       'wolf-desktop': {
         name: 'wolf-desktop',
         cat: 'frontends',
-        desc: 'Cross-platform native desktop runner powered by winit, softbuffer, and Slint launcher',
-        entry: 'main() -> winit event loop',
-        bounds: 'Native windowing and hardware event capture on Windows, Linux, and macOS.',
-        inv: 'Adaptive display refresh scaling; borderless fullscreen; native gamepad polling.',
-        up: 'wolf-host, wolf-core, wolf-render',
+        desc: 'Cross-platform native desktop runner powered by winit, wgpu (softbuffer fallback), and wolf-packer (--pack)',
+        entry: 'wolf_desktop::run()',
+        bounds: 'Native windowing, hardware presentation, and game packaging on Windows, Linux, and macOS.',
+        inv: 'Hardware wgpu + CPU fallback; adaptive frame pacing; native gamepad polling.',
+        up: 'wolf-host, wolf-host-ui, wolf-packer, wolf-core, wolf-render, wolf-parsers',
         down: 'Native OS Windowing',
         link: 'explanation/internals_host.html'
       },
       'wolf-android': {
         name: 'wolf-android',
         cat: 'frontends',
-        desc: 'NativeActivity Android frontend with APK asset streaming and virtual touch controls',
-        entry: 'android_main(app: AndroidApp)',
-        bounds: 'Direct ANativeWindow rendering via softbuffer; AAudio/OpenSL ES playback.',
-        inv: 'Scoped storage compliance; zero extraction APK boot; touch thumbstick gesture recognition.',
-        up: 'wolf-host, wolf-core, wolf-render',
-        down: 'Android OS / Google Play',
+        desc: 'NativeActivity Android frontend with Vulkan wgpu, AAudio synthesis, and customizable touch controls',
+        entry: 'wolf_android::run(app: AndroidApp)',
+        bounds: 'Vulkan wgpu (with softbuffer fallback), AAudio output, SAF/All-Files storage, and live touch editor.',
+        inv: 'Scoped/All-Files storage flavors; zero-extraction APK boot; per-game controls.toml persistence.',
+        up: 'wolf-host, wolf-host-ui, wolf-core, wolf-render, wolf-parsers',
+        down: 'Android OS (NativeActivity)',
         link: 'explanation/internals_host.html'
       }
     };
@@ -2334,13 +2334,13 @@
 
       let scope = '', badgeClass = '', target = '', clamp = '±2,000,000,000 (VARIABLE_LIMIT)', save = 'Included in .sav', rust = '';
 
-      if (num >= 0 && num <= 999999) {
+      if (num < 1000000) {
         scope = 'Literal Constant (Immediate Integer)';
         badgeClass = 'literal';
         target = 'Direct Value: ' + num;
         clamp = 'Literal Evaluation (No Clamp)';
         save = 'Transient / Not Stored';
-        rust = 'Evaluated directly in EventInterpreter operand stack';
+        rust = 'VarRef::Literal(raw) in EventInterpreter';
       } else if (num >= 1000000 && num <= 1099999) {
         const offset = num - 1000000;
         const evId = Math.floor(offset / 10);
@@ -2348,47 +2348,114 @@
         scope = 'Map Event Self Variable';
         badgeClass = 'map-self';
         target = `Map Event ID #${evId} → Self[${slot}]`;
-        rust = 'EventWorld.variables (MapEventState.self_vars)';
+        rust = 'EventWorld.variables.self_vars (FxHashMap<(u32, u32), ...>)';
       } else if (num >= 1100000 && num <= 1100009) {
         const slot = num - 1100000;
         scope = 'Active Event Self Variable';
         badgeClass = 'this-self';
         target = `Current Executing Event → Self[${slot}]`;
-        rust = 'EventRunner.actors (Current Event Context)';
+        rust = 'EventWorld.variables.self_vars (Current Map Event Scope)';
       } else if (num >= 1600000 && num <= 1600099) {
         const slot = num - 1600000;
         scope = 'Common Event Self Variable';
         badgeClass = 'common-self';
         target = `Current Common Event → C[${slot}]`;
         rust = 'EventWorld.common_selves (Frame Context)';
-      } else if (num >= 2000000 && num <= 2009999) {
+      } else if (num >= 2000000 && num <= 2999999) {
         const slot = num - 2000000;
-        scope = 'Global Integer Variable';
+        scope = 'Global / Spare Integer Variable';
         badgeClass = 'normal';
         target = `Global Register V[${slot}]`;
         clamp = '±2,000,000,000 (or ±999,999 with CLAMP flag)';
-        rust = 'EventWorld.variables.normal[slot]';
-      } else if (num >= 9000000 && num <= 9000099) {
+        rust = 'EventWorld.variables.globals (VarTable<i32>)';
+      } else if (num >= 3000000 && num <= 3099999) {
+        const slot = num - 3000000;
+        scope = 'Global String Variable';
+        badgeClass = 'normal';
+        target = `String Register S[${slot}]`;
+        clamp = 'UTF-8 / Shift-JIS String';
+        rust = 'EventWorld.variables.strings (VarTable<String>)';
+      } else if (num >= 8000000 && num <= 8999999) {
+        const maxVal = num - 8000000;
+        scope = 'Dynamic Random Number (Read-Only)';
+        badgeClass = 'literal';
+        target = `Random integer in 0..=${maxVal}`;
+        clamp = 'MINSTD 16807 PRNG';
+        save = 'RNG Seed Persisted in .sav';
+        rust = 'VarRef::Random(max) -> SeededRandom';
+      } else if (num >= 9000000 && num <= 9099999) {
         const slot = num - 9000000;
-        scope = 'System Register (Telemetry)';
+        scope = 'System Register';
         badgeClass = 'system';
-        const sysNames = { 1: 'Play Time (Frames)', 2: 'Gold Amount', 5: 'Game Screen Width', 6: 'Game Screen Height' };
+        const sysNames = {
+          8: 'Base Font Size',
+          12: 'Message Showing',
+          13: 'Event Active',
+          29: 'Play Time',
+          95: 'BGM Volume',
+          108: 'Frame Commands',
+          110: 'PRNG Seed',
+          116: 'Screen Width',
+          117: 'Screen Height'
+        };
         target = `Sys[${slot}]` + (sysNames[slot] ? ` (${sysNames[slot]})` : '');
         save = 'Partially Persisted / System-Bound';
-        rust = 'EventWorld.variables.system (Telemetry State)';
-      } else if (num >= 15000000) {
+        rust = 'EventWorld.variables.system (VarTable<i32>)';
+      } else if (num >= 9100000 && num <= 9199999) {
+        scope = 'Character / Event Field';
+        badgeClass = 'system';
+        if (num >= 9190000) {
+          target = `This Event → Field ${num - 9190000}`;
+        } else if (num >= 9180000) {
+          const offset = num - 9180000;
+          const charIdx = Math.floor(offset / 10);
+          const field = offset % 10;
+          target = `${charIdx === 0 ? 'Hero' : 'Follower ' + charIdx} → Field ${field}`;
+        } else {
+          const offset = num - 9100000;
+          const evId = Math.floor(offset / 10);
+          const field = offset % 10;
+          target = `Map Event #${evId} → Field ${field}`;
+        }
+        save = 'Bound to Active Actor / Party State';
+        rust = 'VarRef::CharacterField (EventActor / Party)';
+      } else if (num >= 9900000 && num <= 9999999) {
+        const slot = num - 9900000;
+        scope = 'System String Register';
+        badgeClass = 'system';
+        target = `SysStr[${slot}]`;
+        clamp = 'UTF-8 / Shift-JIS String';
+        save = 'Partially Persisted / Engine-Bound';
+        rust = 'EventWorld.variables.system_strings (VarTable<String>)';
+      } else if (num >= 15000000 && num <= 15999999) {
         const offset = num - 15000000;
         const commId = Math.floor(offset / 100);
         const slot = offset % 100;
         scope = 'Other Common Event Self Variable';
         badgeClass = 'other-common';
         target = `Common Event #${commId} → C[${slot}]`;
-        rust = 'EventWorld.common_selves.get(commId)';
-      } else {
-        scope = 'Extended / Custom Engine Register';
+        rust = 'EventWorld.common_selves (CommonSelves)';
+      } else if (
+        (num >= 1000000000 && num <= 1099999999) ||
+        (num >= 1100000000 && num <= 1199999999) ||
+        (num >= 1300000000 && num <= 1399999999)
+      ) {
+        const dbName = num < 1100000000 ? 'User DB (UDB)' : (num < 1200000000 ? 'Changeable DB (CDB)' : 'System DB (SysDB)');
+        const r = num % 100000000;
+        const typeIdx = Math.floor(r / 1000000);
+        const dataIdx = Math.floor((r % 1000000) / 100);
+        const fieldIdx = r % 100;
+        scope = `Direct Database Cell (${dbName})`;
         badgeClass = 'normal';
+        target = `${dbName} [Type ${typeIdx}, Data ${dataIdx}, Field ${fieldIdx}]`;
+        save = num >= 1100000000 && num < 1200000000 ? 'Included in .sav (CDB)' : 'Loaded from BasicData/*.dat';
+        rust = 'VarRef::Db(DbRef) -> EventWorld.databases';
+      } else {
+        scope = 'Unmapped Address';
+        badgeClass = 'literal';
         target = `Raw Address: ${num}`;
-        rust = 'EventWorld.variables.resolve_custom(num)';
+        save = 'Not Mapped';
+        rust = 'VarRef::decode(raw) -> literal/fallback';
       }
 
       if (badgeEl) {
@@ -2428,62 +2495,64 @@
 
     const layerData = {
       '1': {
-        z: 'Layer 1 (Behind Panorama & Lower Tilemap)',
+        z: 'Layer 1: UnderneathAll (IDs <= -400,000)',
         tint: 'Yes (Tinted by EventWorld.screen_tone)',
-        stage: 'Stage 1 Compositing (Background Pre-pass)',
-        use: 'Parallax backdrops, deep environmental horizons, and sub-map lighting effects.'
+        stage: 'Under Panorama & All Map Layers',
+        use: 'Deep skyboxes, sub-panorama backdrops, and full-scene background effects.'
       },
       '2': {
-        z: 'Layer 2 (Between Lower Tiles & Upper Tile Layer)',
+        z: 'Layer 2: AbovePanorama (IDs -399,999 .. -300,000)',
         tint: 'Yes (Tinted by EventWorld.screen_tone)',
-        stage: 'Stage 2 Compositing (Mid-ground Tiles)',
-        use: 'Custom animated water, tile-aligned terrain highlights, and cavern mist.'
+        stage: 'Above Panorama, Under Base Tile Layer 0',
+        use: 'Parallax clouds, distant terrain layers, and animated water backdrops.'
       },
       '3': {
-        z: 'Layer 3 (Above All Tiles, Below Map Events & Hero)',
+        z: 'Layer 3: AboveBaseTiles (IDs -299,999 .. -200,000)',
         tint: 'Yes (Tinted by EventWorld.screen_tone)',
-        stage: 'Stage 3 Compositing (Floor Plane)',
-        use: 'Character shadows, dynamic footprints, floor runes, and tactical battle grids.'
+        stage: 'Above Base Tiles, Under Characters & Triangle Tiles',
+        use: 'Ground decals, character shadows, floor runes, and tactical battle grids.'
       },
       '4': {
-        z: 'Layer 4 (Standard Actors & Default Pictures)',
+        z: 'Layer 4: AboveCharacters (IDs -199,999 .. -100,000)',
         tint: 'Yes (Tinted by EventWorld.screen_tone)',
-        stage: 'Stage 4 Compositing (Actor Plane)',
-        use: 'Standard dialogue cutscenes, enemy battler sprites, and map decorations.'
+        stage: 'Above Characters & Triangle Tiles, Under Star Tiles',
+        use: 'Map-anchored lighting overlays, weather effects below roofs, and actor overlays.'
       },
       '5': {
-        z: 'Layer 5 (Above Actors, Below Star Passes & Weather Fog)',
+        z: 'Layer 5: AboveStars (IDs -99,999 .. -1)',
         tint: 'Yes (Tinted by EventWorld.screen_tone)',
-        stage: 'Stage 5 Compositing (Overhead Plane)',
-        use: 'Foreboding fog textures, falling rain sprites, and upper bridge arches.'
+        stage: 'Above Star Tiles, Under Fog & Screen Tone Pass',
+        use: 'Canopy light shafts, overhead mist, and scene-tinted atmospheric overlays.'
       },
       '6': {
-        z: 'Layer 6 (Above Fog, Below System Windows)',
-        tint: 'Yes (Tinted by EventWorld.screen_tone)',
-        stage: 'Stage 6 Compositing (Pre-Window Overlays)',
-        use: 'Full-screen cinematic illustrations, vignette overlays, and screen borders.'
+        z: 'Layer 6: AfterScene (IDs 0 .. 99,999)',
+        tint: 'IMMUNE (Bypasses EventWorld.screen_tone)',
+        stage: 'Screen-Space Over Fog, Below Message Windows',
+        use: 'Character portraits, CG illustrations, menu backgrounds, and HUD elements under text.'
       },
       '7': {
-        z: 'Layer 7 (Topmost UI & HUD Overlay)',
-        tint: 'STRICTLY IMMUNE (Bypasses screen_tone tint)',
-        stage: 'Stage 7 Compositing (Final UI Blit)',
-        use: 'Health bars, mini-maps, touch on-screen controls, and diagnostic HUD panels.'
+        z: 'Layer 7: AfterWindows (IDs >= 100,000)',
+        tint: 'IMMUNE (Bypasses EventWorld.screen_tone)',
+        stage: 'Topmost Layer Over Dialogue & Choice Windows',
+        use: 'Cursors, pop-up gauges, custom overlays above message boxes, and screen borders.'
       }
     };
 
-    rows.forEach(r => r.addEventListener('click', () => {
-      rows.forEach(x => x.classList.toggle('active', x === r));
-      const d = layerData[r.dataset.layer];
+    function selectLayer(layerKey) {
+      const d = layerData[layerKey];
       if (!d) return;
-
+      rows.forEach(x => x.classList.toggle('active', x.dataset.layer === layerKey));
       if (zEl) zEl.textContent = d.z;
       if (tintEl) {
         tintEl.textContent = d.tint;
-        tintEl.style.color = r.dataset.layer === '7' ? '#f87171' : '#38bdf8';
+        tintEl.style.color = (layerKey === '6' || layerKey === '7') ? '#f87171' : '#38bdf8';
       }
       if (stageEl) stageEl.textContent = d.stage;
       if (useEl) useEl.textContent = d.use;
-    }));
+    }
+
+    rows.forEach(r => r.addEventListener('click', () => selectLayer(r.dataset.layer)));
+    selectLayer('4');
   }
 
   // 25. VFS Resolution Waterfall (internals_host.md)
@@ -2502,7 +2571,7 @@
       const p = String(path).trim().replace(/\\/g, '/');
       let hitStep = 3;
       let resType = 'Binary ByteSlice';
-      let cacheTier = 'Disk-backed Mmap / Arc<[u8]>';
+      let cacheTier = 'Positional FileSource / Arc<[u8]>';
 
       if (p.includes('Patch/') || p.includes('Mod/')) {
         hitStep = 1;
@@ -2510,26 +2579,26 @@
         cacheTier = 'RAM Buffer (Immediate)';
       } else if (p.startsWith('Data/') || p.endsWith('.project') || p.endsWith('.mps')) {
         hitStep = 2;
-        resType = 'Physical File Stream (Directory VFS)';
-        cacheTier = 'Direct OS File Handle (files.rs)';
+        resType = 'Loose Directory File (DirFiles)';
+        cacheTier = 'DirFiles (files.rs)';
       } else if (p.endsWith('.mid') || p.endsWith('.sf2')) {
         hitStep = 3;
         resType = 'BlockRing Software Synthesizer Asset';
-        cacheTier = 'Shared Arc<[u8]> Audio Cache';
+        cacheTier = 'FileSource / Shared Arc<[u8]> Audio Cache';
       } else if (p.endsWith('.wav')) {
         hitStep = 3;
         resType = 'Decoded Linear PCM (f32 Stream)';
         cacheTier = 'Memory Arc<[f32]> Cached Buffer';
       } else {
         hitStep = 3;
-        resType = 'In-Memory Game Package Entry';
-        cacheTier = 'Container Slice (RAM only)';
+        resType = 'Game Package Entry (.wolf / .zip)';
+        cacheTier = 'Positional FileSource on Disk / RAM Slice in Archive';
       }
 
       nodes.forEach(n => {
         const step = parseInt(n.dataset.step, 10);
         n.classList.remove('matched', 'skipped');
-        const badge = n.querySelector('.vfs-step-badge');
+        const badge = n.querySelector('.vfs-step-badge:last-child');
         if (step === hitStep) {
           n.classList.add('matched');
           if (badge) { badge.className = 'vfs-step-badge hit'; badge.textContent = 'MATCH / HIT'; }

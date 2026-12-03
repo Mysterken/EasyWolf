@@ -2,18 +2,6 @@
 
 Throughput, deserialization mechanics, and atomic serialization latency comparing EasyWolf to official `Game.exe`.
 
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#the-legacy-save-parsing-bottleneck">The Legacy Save Parsing Bottleneck</a></li>
-    <li><a href="#the-easywolf-vectorized-pipeline">The EasyWolf Vectorized Pipeline</a></li>
-    <li><a href="#criterionrs-throughput-benchmarks">Criterion.rs Throughput Benchmarks</a></li>
-    <li><a href="#zero-allocation-deserialization-mechanics">Zero-Allocation Deserialization Mechanics</a></li>
-    <li><a href="#atomic-crash-safe-serialization">Atomic Crash-Safe Serialization</a></li>
-    <li><a href="#next-steps--related-documentation">Next Steps &amp; Related Documentation</a></li>
-  </ul>
-</details>
-
 ---
 
 ## The Legacy Save Parsing Bottleneck
@@ -31,11 +19,11 @@ flowchart TD
         LFrag --> LFreeze["Main Thread UI Freeze<br/>12.4 s &ndash; 67.0 s"]
     end
 
-    subgraph Native["EasyWolf (Stateless Vectorized binrw)"]
-        NFile["Save*.sav (Disk / VFS)"] --> NSlice["In-Memory Contiguous Byte Slice"]
-        NSlice --> NBinrw["Vectorized binrw Deserializer<br/>wolf-parsers"]
-        NBinrw --> NDirect["Bulk Memory Copy into Pre-allocated State<br/>(Zero per-variable allocations)"]
-        NDirect --> NInstant["Instantaneous State Restore<br/>0.16 s (400&times; faster)"]
+    subgraph Native["EasyWolf (Two-Tier Native Save Pipeline)"]
+        NFile["Save*.sav (Disk / VFS)"] --> NSlice["Contiguous Byte Buffer"]
+        NSlice --> NCipher["NativeSaveCipher (wolf-parsers)<br/>LCG / MT19937 + lz4_flex"]
+        NCipher --> NDirect["NativeStream & NativeSave::parse (wolf-core)<br/>Hand-written StateReader into VarTable & records"]
+        NDirect --> NInstant["Fast State Restore<br/>0.16 s (76&times; faster)"]
     end
 ```
 
@@ -43,18 +31,18 @@ flowchart TD
 
 1. **Per-Record Dynamic Allocations:** The official C++ engine parses save data iteratively, invoking standard CRT `malloc` for every individual variable record, string table entry, and event call stack frame.
 2. **Unbuffered Disk I/O:** `Game.exe` reads save state fields using hundreds of small sequential `ReadFile` Win32 calls rather than staging data in a contiguous in-memory buffer.
-3. **Superlinear $O(N^2)$ String Table Contention:** On large production saves (8.6 MiB), `Game.exe` exhibits a catastrophic non-linear latency cliff (jumping from 38.6 ms to 12.4 seconds). This occurs because the legacy C++ engine executes unindexed linear scans over dynamic string lookup tables, causing extreme lock contention and cache eviction inside Wine's 32-bit CRT heap allocator.
+3. **Superlinear $O(N^2)$ String Table Contention:** On large production saves (8.6 MiB), `Game.exe` exhibits a sharp non-linear latency cliff (jumping from 38.6 ms to 12.4 seconds) due to unindexed linear scans over dynamic string lookup tables and 32-bit CRT heap allocator contention.
 4. **Redundant String Transcoding:** Text entries undergo multiple round-trip Shift-JIS conversions during deserialization.
 
 ---
 
-## The EasyWolf Bulk Ingestion Pipeline
+## The EasyWolf Two-Tier Ingestion Pipeline
 
-EasyWolf decouples save file parsing into a stateless, zero-allocation binary pipeline built on `wolf-parsers` and `binrw`:
+EasyWolf splits save file parsing into a container tier (`wolf-parsers`) and a state-stream tier (`wolf-core`):
 
-- **Contiguous Buffer Ingestion:** The virtual file system loads the entire save file into a contiguous memory slice (`&[u8]`) in a single read operation.
-- **Bulk Slice Ingestion (Vectorized Schema):** Fixed-width numeric fields (integer variables, spare registers, switch bitsets) are deserialized directly into contiguous pre-allocated Rust `Vec<T>` collections without per-element heap allocations (using contiguous vector collection rather than relying on hardware SIMD registers).
-- **Direct Slice References:** String headers and database snapshot overrides are sliced directly from the input buffer without intermediate heap string allocations.
+- **Contiguous Buffer Ingestion (`NativeSaveCipher`, `wolf-parsers`):** The virtual file system reads the entire `.sav` file once into a contiguous buffer (`&[u8]`). `NativeSaveCipher` (`crates/wolf-parsers/src/save_cipher.rs`) strips the 20-byte envelope, verifies the checksum, unwinds the v2 MSVCRT LCG or v3 MT19937 + block-swap mask, and decompresses LZ4 blocks via `lz4_flex`.
+- **Single-Pass Stream Decoding (`NativeStream::parse` & `NativeSave::parse`, `wolf-core`):** A hand-written cursor (`StateReader`) walks the decrypted payload in one linear pass without per-field OS syscalls or quadratic string-table scans.
+- **Dense-plus-Sparse Storage (`VarTable<T>`):** Normal, string, and system variable banks store indices `< 10,000` in a contiguous `Vec<Option<T>>` (`DENSE_LIMIT = 10_000`) and higher indices in an `FxHashMap`, avoiding per-variable heap fragmentation while preserving sparse saves.
 
 ---
 
@@ -99,8 +87,8 @@ Measured on bare-metal **Windows 11 (x86_64)** across official game save files u
 > **Reproducing Save Parsing Benchmarks:**
 > You can verify save parsing throughput and compare allocations on your own machine:
 > ```bash
-> # Benchmark in-engine save parsing on a specific save file
-> ~/.cargo/bin/cargo run --release -p wolf-core --example show_save -- .targets/owner_saves/v200/SaveData01.sav
+> # Inspect and time in-engine save parsing on a specific save file
+> cargo run --release -p wolf-core --example show_save -- path/to/SaveData01.sav
 >
 > # Run full Windows dual-generation benchmark suite
 > python3 tools/benchmark_windows.py --iterations 5
@@ -108,13 +96,13 @@ Measured on bare-metal **Windows 11 (x86_64)** across official game save files u
 
 ---
 
-## Zero-Allocation Deserialization Mechanics
+## Low-Overhead Deserialization Mechanics
 
-The `wolf-parsers` save parser avoids heap churning through pre-sized state structures:
+`wolf-parsers` and `wolf-core` avoid legacy CRT heap churn through linear, bounded data structures:
 
-1. **Numeric Variables (`NORMAL_SPAN`):** All normal variable slots (`2_000_000..2_999_999`) and system registers are populated directly into pre-allocated `Vec<i32>` buffers.
-2. **Switch Bitsets:** 1-bit boolean flags are unpacked into compact 64-bit integer words (`u64`), minimizing memory footprint and enabling SIMD-accelerated bitwise operations.
-3. **Common Event Fiber Stacks:** Call stacks are restored into pre-sized execution frame arenas without re-allocating fiber state machines.
+1. **Variable Tables (`VarTable<T>`):** Normal integer variables (`2_000_000..2_999_999`), global strings, and system registers populate contiguous dense vectors below `DENSE_LIMIT = 10_000` and `FxHashMap` tables above, avoiding per-slot heap nodes.
+2. **Lossless Stream Tree (`NativeStream`):** Unmodified blocks (such as untouched database types or raw picture bytes) are preserved in compact contiguous byte vectors for fast, exact native round-tripping on save.
+3. **Engine Savestates (`.ewstate`):** Mid-tick interpreter call stacks (`Vec<Frame>`) are serialized separately by `wolf-core`'s `.ewstate` savestate format rather than inside native `.sav` files.
 
 ---
 

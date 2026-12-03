@@ -2,17 +2,6 @@
 
 Detailed mechanics of the 7-layer picture stack, affine transforms, blend modes, and color tones.
 
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#picture-slot-architecture--ver-2-stack">Picture Slot Architecture (Ver 2 Stack)</a></li>
-    <li><a href="#affine-transforms-and-anchor-points">Affine Transforms and Anchor Points</a></li>
-    <li><a href="#blend-modes-and-rasterization">Blend Modes and Rasterization</a></li>
-    <li><a href="#color-tones-and-screen-flashes">Color Tones and Screen Flashes</a></li>
-    <li><a href="#picture-movement-and-interpolation">Picture Movement and Interpolation</a></li>
-  </ul>
-</details>
-
 ## Picture Slot Architecture (Ver 2 Stack)
 
 In WOLF RPG Editor "Picture Behavior Ver 2", pictures are not limited to 1,000 slots. Picture IDs are signed 32-bit integers (`i32`), partitioned into 7 distinct rendering layers defined in `PictureSlot`.
@@ -21,15 +10,15 @@ The compositor evaluates layers in ascending order (from background horizon to f
 
 | Layer | `PictureSlot` Enum | Picture ID Range | Visual Stacking & Occlusion | Screen Tone Tint |
 | :---: | :--- | :--- | :--- | :---: |
-| **1** | `AfterWindows` | `>= 100,000` | **Topmost UI Layer:** Drawn over dialogue message windows, choice menus, and HUDs. | **No** (Immune) |
-| **2** | `AfterScene` | `0 .. 99,999` | **Screen-Space Layer:** Rendered over map fog; unaffected by screen tint tones. | **No** (Immune) |
-| **3** | `AboveStars` | `-99,999 .. -1` | Over star (★) passability tiles, beneath map fog and screen tone pass. | **Yes** (Tinted) |
-| **4** | `AboveCharacters` | `-199,999 .. -100,000` | Over characters and triangle (▲) tiles, under star tiles. | **Yes** (Tinted) |
-| **5** | `AboveBaseTiles` | `-299,999 .. -200,000` | Over base tile layers, under characters and triangle tiles. | **Yes** (Tinted) |
-| **6** | `AbovePanorama` | `-399,999 .. -300,000` | Above panorama graphic, beneath base tile layers (Layer 0). | **Yes** (Tinted) |
-| **7** | `UnderneathAll` | `<= -400,000` | **Bottommost Layer:** Under every map element, including the panorama. | **Yes** (Tinted) |
+| **1** | `UnderneathAll` | `<= -400,000` | **Bottommost Layer:** Under every map element, including the panorama. | **Yes** (Tinted) |
+| **2** | `AbovePanorama` | `-399,999 .. -300,000` | Above panorama graphic, beneath base tile layers (Layer 0). | **Yes** (Tinted) |
+| **3** | `AboveBaseTiles` | `-299,999 .. -200,000` | Over base tile layers, under characters and triangle tiles. | **Yes** (Tinted) |
+| **4** | `AboveCharacters` | `-199,999 .. -100,000` | Over characters and triangle tiles, under star tiles. | **Yes** (Tinted) |
+| **5** | `AboveStars` | `-99,999 .. -1` | Over star passability tiles, beneath map fog and screen tone pass. | **Yes** (Tinted) |
+| **6** | `AfterScene` | `0 .. 99,999` | **Screen-Space Layer:** Rendered over map fog; unaffected by screen tint tones. | **No** (Immune) |
+| **7** | `AfterWindows` | `>= 100,000` | **Topmost UI Layer:** Drawn over dialogue message windows, choice menus, and HUDs. | **No** (Immune) |
 
-*(Legacy "Picture Behavior Ver 1" titles partition scene pictures into two slots based on ID thresholds: `BehindGround` for IDs `< -99,999`, `OverGround` for IDs `-99,999 .. -1` rendered after tile pass 0 which composites non-star, non-triangle chips across all layers, `AfterScene` for IDs `0 .. 99,999`, and `AfterWindows` for IDs `>= 100,000`).
+*(Legacy "Picture Behavior Ver 1" titles partition scene pictures into two slots based on ID thresholds: `BehindGround` for IDs `< -99,999`, `OverGround` for IDs `-99,999 .. -1` rendered after tile pass 0 which composites non-star, non-triangle chips across all layers, `AfterScene` for IDs `0 .. 99,999`, and `AfterWindows` for IDs `>= 100,000`.)*
 
 ## Affine Transforms and Anchor Points
 
@@ -62,7 +51,7 @@ Color tone adjustments modify RGB color channels individually without altering a
 
 $$C_{\text{final}} = \frac{C_{\text{src}} \times (255 + \text{offset})}{255}$$
 
-clamped to $[0, 255]$. Positive offsets tint towards bright primary colors; negative offsets darken towards black. In accordance with the layer stack, layers 1 and 2 (`AfterWindows` and `AfterScene`) are immune to screen tone tinting.
+clamped to $[0, 255]$. Positive offsets tint towards bright primary colors; negative offsets darken towards black. In accordance with the layer stack, layers 6 and 7 (`AfterScene` and `AfterWindows`) are immune to screen tone tinting.
 
 ### Screen Flashes
 

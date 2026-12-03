@@ -1,19 +1,6 @@
 # wolf-web: Web Runtime & Clever Streaming Architecture
 
-Comprehensive architectural breakdown of the `wolf-web` crate: WebAssembly execution model, deterministic CPU rasterizer presentation via WebGL2/2D Canvas, Web Audio and SoundFont MIDI synthesis, and progressive asset delivery via **Clever Streaming**.
-
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#crate-responsibilities--target-profile">Crate Responsibilities & Target Profile</a></li>
-    <li><a href="#presentation--rendering-pipeline">Presentation & Rendering Pipeline</a></li>
-    <li><a href="#audio-subsystem--soundfont-synthesis">Audio Subsystem & SoundFont Synthesis</a></li>
-    <li><a href="#simulation-pacing--game-loop">Simulation Pacing & Game Loop</a></li>
-    <li><a href="#clever-streaming--progressive-range-delivery">Clever Streaming: Progressive Range Delivery</a></li>
-    <li><a href="#virtual-filesystem--vfs--sideloading">Virtual Filesystem (VFS) & Sideloading</a></li>
-    <li><a href="#save-persistence--offline-pwa-storage">Save Persistence & Offline PWA Storage</a></li>
-  </ul>
-</details>
+Architectural breakdown of the `wolf-web` crate: WebAssembly execution model, deterministic CPU rasterizer presentation via WebGL2/2D Canvas, Web Audio and SoundFont MIDI synthesis, and progressive asset delivery via **Clever Streaming**.
 
 ## Crate Responsibilities & Target Profile
 
@@ -91,7 +78,7 @@ flowchart TD
         Core["Fetch Core Data: Game.dat, SysDataBase, CommonEvent"]
         StartMap["Extract Starting Map from SysDataBase"]
         Visuals["Fetch Boot Visuals: Hero, Tileset, Fonts, Window Skins, UI SE"]
-        TitlePlayable["🎮 Game Boots to Title Screen & Map 1"]
+        TitlePlayable["Game Boots to Title Screen & Map 1"]
     end
 
     subgraph Phase3["Phase 3: Predictive Scene Prefetching"]
@@ -118,7 +105,7 @@ flowchart TD
 <div id="clever-streaming-calc-widget" class="internals-widget-container">
   <div class="internals-widget-header">
     <div class="internals-widget-title">
-      <span>⚡ Interactive Clever Streaming &amp; TTI Simulator</span>
+      <span>Interactive Clever Streaming &amp; TTI Simulator</span>
       <span class="widget-badge">PROGRESSIVE RANGE I/O</span>
     </div>
   </div>
@@ -235,6 +222,6 @@ The Web Player is configured as a standalone Progressive Web App (PWA):
 ## Next Steps & Related Documentation
 
 - **Live Web Player:** Try the game in your browser at the [Live Web Player](../play/index.html).
-- **Web Quickstart Tutorial:** Read the [Browser & Web Player Quickstart](../../tutorials/quickstart_browser.md).
+- **Web Quickstart Tutorial:** Read the [Browser & Web Player Quickstart](../tutorials/quickstart_browser.md).
 - **Host Abstraction:** Inspect the VFS and streaming backends in [wolf-host Abstraction](internals_host.md).
 - **Overview:** Return to [Codebase Architecture & Internals](../codebase_internals.md).

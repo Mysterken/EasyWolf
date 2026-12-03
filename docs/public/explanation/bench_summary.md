@@ -2,18 +2,6 @@
 
 Empirical performance metrics comparing EasyWolf to official WOLF RPG Editor `Game.exe` across both synthetic micro-benchmarks and full-game stress scenarios.
 
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#test-environment-and-methodology">Test Environment and Methodology</a></li>
-    <li><a href="#dual-generation-empirical-windows-benchmarks-live-bare-metal-execution">Dual-Generation Empirical Windows Benchmarks (Live Bare-Metal Execution)</a></li>
-    <li><a href="#production-gameplay-stress-benchmarks">Production Gameplay Stress Benchmarks</a></li>
-    <li><a href="#frame-time-jitter-and-presentation">Frame-Time Jitter and Presentation</a></li>
-    <li><a href="#architectural-advantages-summary">Architectural Advantages Summary</a></li>
-    <li><a href="#next-steps--related-documentation">Next Steps &amp; Related Documentation</a></li>
-  </ul>
-</details>
-
 ---
 
 ## Test Environment and Methodology

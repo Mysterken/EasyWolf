@@ -2,27 +2,6 @@
 
 This page explains how the EasyWolf crates fit together, and the responsibilities and key invariants of each crate. It is written for contributors who need to find where a behavior lives. EasyWolf is a clean-room Rust reimplementation of the WOLF RPG Editor runtime; `Game.exe` is the original runtime it reimplements.
 
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#subsystem-architecture-map">Subsystem Architecture Map</a></li>
-    <li><a href="#wolf-parsers--binary-formats--parsers">wolf-parsers: Binary Formats & Parsers</a></li>
-    <li><a href="#wolf-core--event-vm--simulation">wolf-core: Event VM & Simulation</a></li>
-    <li><a href="#wolf-render--2d-rasterization--compositing">wolf-render: 2D Rasterization & Compositing</a></li>
-    <li><a href="#wolf-host--platform-abstraction-layer">wolf-host: Platform Abstraction Layer</a></li>
-    <li><a href="#frontends">Frontends</a></li>
-    <li><strong>Subsections:</strong>
-      <ul>
-        <li><a href="explanation/internals_parsers.html">wolf-parsers (Binary Formats & Parsers)</a></li>
-        <li><a href="explanation/internals_core.html">wolf-core (Event VM & Simulation State)</a></li>
-        <li><a href="explanation/internals_render.html">wolf-render (2D Rasterization & Compositing)</a></li>
-        <li><a href="explanation/internals_host.html">wolf-host (Platform Abstraction Layer)</a></li>
-        <li><a href="explanation/internals_web.html">wolf-web (Web Runtime & Clever Streaming)</a></li>
-      </ul>
-    </li>
-  </ul>
-</details>
-
 Related pages: [Architecture](architecture.md) (high-level design), [Engine Execution Semantics](engine_semantics.md) (observable game behavior), [Binary Format Specifications](formats.md) and [Declarative Schemas](schemas/README.md) (file layouts), [Contributing Workflow](contributing_workflow.md) (how to implement or debug an opcode).
 
 ## Subsystem Architecture Map
@@ -32,7 +11,7 @@ Dependency direction: `wolf-render` uses `wolf-core` and `wolf-parsers`; `wolf-h
 <div id="crate-matrix-widget" class="internals-widget-container">
   <div class="internals-widget-header">
     <div class="internals-widget-title">
-      <span>📦 Interactive Crate Hierarchy &amp; Invariants Inspector</span>
+      <span>Interactive Crate Hierarchy &amp; Invariants Inspector</span>
       <span class="widget-badge">LIVE REPO MATRIX</span>
     </div>
     <div class="crate-filter-pills">
@@ -78,7 +57,7 @@ Dependency direction: `wolf-render` uses `wolf-core` and `wolf-parsers`; `wolf-h
         <h4 class="inspector-crate-name">wolf-core</h4>
         <p class="inspector-crate-desc">Platform-agnostic Event VM, 100+ bytecode opcodes, variable store, and 60 Hz simulation</p>
         <ul class="crate-meta-list" style="margin-top: 10px;">
-          <li><span style="color:#94a3b8;">Primary Entry:</span> <code class="inspector-entry-point">EventRunner::new(), EventRunner::tick(input)</code></li>
+          <li><span style="color:#94a3b8;">Primary Entry:</span> <code class="inspector-entry-point">EventRunner::new(), EventRunner::tick(...)</code></li>
           <li><span style="color:#94a3b8;">Upstream Deps:</span> <span class="inspector-upstream">wolf-parsers</span></li>
           <li><span style="color:#94a3b8;">Downstream:</span> <span class="inspector-downstream">wolf-render, wolf-host, frontends</span></li>
         </ul>
@@ -116,7 +95,7 @@ An event is a script of numbered commands attached to a map tile or called as a 
 
 The host drives `wolf-core` through `EventRunner` (`crates/wolf-core/src/event/`), which owns the `EventInterpreter` and `EventWorld` and holds the trigger logic (autorun, parallel events, action-key and touch triggers). Commands are decoded `EventCommand` lists executed by a single dispatch `match` in `EventInterpreter::resume` (`crates/wolf-core/src/interpreter/dispatch.rs`). The `OPCODE_*` constants in `interpreter/mod.rs` name the recognised commands; any other command is skipped and recorded, and the host reads the list with `EventRunner::take_unsupported`. `EventInterpreter` runs the commands and `EventWorld` holds the shared world state they read and write.
 
-Command codes in parentheses below are WOLF's event command numbers and are examples; the `OPCODE_*` constants are the complete list. Not every command has a helper module; the rest are handled inline in `mod.rs`. Helper modules under `crates/wolf-core/src/interpreter/`:
+Command codes in parentheses below are WOLF's event command numbers and are examples; the `OPCODE_*` constants are the complete list. `EventInterpreter::resume` in `dispatch.rs` routes every command to domain handlers in `dispatch/{audio,flow,prompts,screen,system,variables,world_events}.rs` and the helper modules under `crates/wolf-core/src/interpreter/`:
 
 - `scope.rs`: operand resolution (`Scope`). `VarRef` and `EventScope` live in `crates/wolf-core/src/variables.rs`.
 - `opcodes_control.rs`: loops, labels, cases, common-event and map-event calls, and string conditions.
@@ -162,7 +141,7 @@ Paths below are in `crates/wolf-host/src/`.
   - `archive_window.rs` caches decoded windows for solid 7z and RAR archives.
 - **MIDI synthesis thread (native):** `rustysynth` SoundFont synthesis runs on a dedicated thread and feeds the audio callback through a block ring (`BlockRing`, `block_ring.rs`). The ring holds 3 blocks of 512 frames, which buffers about 35 ms at 44.1 kHz (`native_audio/midi.rs`). `wolf-web` synthesizes MIDI with `rustysynth` in its own audio module (`crates/wolf-web/src/audio.rs`).
 - **Stream reopen supervisor** (`reopen.rs`): shared retry logic that reopens an audio stream after a route change or device removal (headphones, Bluetooth, USB), with growing retry delays. It is used by the AAudio stream (`wolf-android` re-exports it and adds the AAudio error-code mapping) and by the cpal stream (`crates/wolf-desktop/src/cpal_out.rs`).
-- **Slint launcher & UI bridges (`wolf-host-ui`):** `crates/wolf-host-ui/src/` holds the Slint-backed library launcher (`slint_launcher/`, `ui/launcher/`), in-game settings modal (`ui/settings/`, `slint_overlay.rs`, `settings_overlay/`, `settings_session.rs`), and developer HUD (`slint_hud.rs`), keeping `wolf-host` and `wolf-tools` free of `slint` and `wolf-ui`.
+- **Slint launcher & UI bridges (`wolf-host-ui` / `wolf-ui`):** `.slint` layouts live in `crates/wolf-ui/ui/` (`launcher/`, `settings/`, `hud/`, `editor/`), while `crates/wolf-host-ui/src/` holds the Rust bridges for the library launcher (`slint_launcher/`), in-game settings modal (`slint_overlay.rs`, `settings_overlay/`, `settings_session.rs`), live touch editor (`slint_editor.rs`), Quick Bar (`quick_bar.rs`), and developer HUD (`slint_hud.rs`), keeping `wolf-host` and `wolf-tools` free of `slint` and `wolf-ui`.
 
 ## Frontends
 

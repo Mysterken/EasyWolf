@@ -71,7 +71,7 @@ USB-C and Bluetooth controllers (Xbox, PlayStation, Switch Pro, 8BitDo, GameSir,
 | Controller Button | Default Action |
 | :--- | :--- |
 | **D-Pad / Left Stick** | Move (also navigates launcher and settings with hold-to-repeat) |
-| **A (South)** | Confirm / Interact (`Z`) — swap with `B` in **Settings → Controls → Confirm Button** |
+| **A (South)** | Confirm / Interact (`Z`) (swap with `B` in **Settings → Controls → Confirm Button**) |
 | **B (East)** | Cancel / Menu (`X`) |
 | **X (West)** | Sub / Dash (`C` / `Shift`) |
 | **L1 / R1** | Page Up / Page Down in menus |

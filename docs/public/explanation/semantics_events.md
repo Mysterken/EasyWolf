@@ -2,16 +2,6 @@
 
 Detailed specification of the Event VM interpreter, 6-phase tick sequence, call stacks, loop contexts, and execution priorities.
 
-<details open class="page-toc">
-  <summary>📑 Table of Contents</summary>
-  <ul>
-    <li><a href="#the-6-phase-tick-execution-order">The 6-Phase Tick Execution Order</a></li>
-    <li><a href="#interpreter-stack-and-call-depth">Interpreter Stack and Call Depth</a></li>
-    <li><a href="#blocking-vs-non-blocking-commands">Blocking vs Non-Blocking Commands</a></li>
-    <li><a href="#key-consumption-and-window-isolation">Key Consumption and Window Isolation</a></li>
-  </ul>
-</details>
-
 ## The 6-Phase Tick Execution Order
 
 In `Game.exe` and EasyWolf's `EventRunner::tick`, every 60 Hz tick follows a strict six-phase pipeline:
@@ -52,7 +42,7 @@ flowchart TD
 - **Variable Scoping:**
   - **Self Variables (`Self 0–9`):** Scoped exclusively to the specific map event instance.
   - **Common Self Variables (`C[0]–C[99]`):** Scoped per common event definition, shared across calls and parallel instances. Indices `C[5]..=C[9]` hold 5 string arguments (`COMMON_SELF_STRINGS = 5..10`).
-  - **Call Arguments (`210` / `300`):** A call writes only the arguments the call site gives: the first `n` numbers (`n` is the low nibble of the header word, at most 5) into `C[0..n]` and the strings into `C[5..]`. The callee's other slots keep whatever they held, and the defaults declared in the editor are **never** applied by a call (`Game.exe` writes the given arguments only). A callee that is called without arguments therefore sees the values left by its earlier calls or by its own body, and a freshly started common event sees 0. The engine keeps the declared defaults (`CommonEventDef::default_numbers`) but no call or start applies them; whether `Game.exe` seeds them when a Parallel or Autorun event starts has not been confirmed.
+  - **Call Arguments (`210` / `300`):** A call writes only the arguments the call site gives: the first `n` numbers (`n` is the low nibble of the header word, at most 5) into `C[0..n]` and the strings into `C[5..]`. The callee's other slots keep whatever they held, and the defaults declared in the editor are **never** applied by a call (`Game.exe` writes the given arguments only). A callee called without arguments therefore sees the values left by its earlier calls or by its own body, and a freshly started common event sees 0. EasyWolf keeps the declared defaults (`CommonEventDef::default_numbers`) as metadata without automatically injecting them on call or startup.
 - **Loop Stacks:** Break (`Break Loop`, opcode `171`) and continue statements unwind the interpreter instruction pointer directly to the enclosing loop boundary.
 
 ## Blocking vs Non-Blocking Commands
