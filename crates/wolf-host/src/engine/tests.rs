@@ -3429,6 +3429,26 @@ fn windows_start_their_text_at_system_variable_8() {
 }
 
 #[test]
+fn pictures_start_their_text_at_system_variable_8_before_any_window_is_drawn() {
+    // A 320 x 240 game: `Game.dat` says 16, system variable 8 says 12. The
+    // pictures are drawn without `render_windows` having run first.
+    let mut game = AssetLoader::load_from(None);
+    game.fonts.base_size = 16;
+    let mut host = EngineHost::new(game);
+    assert_eq!(host.fonts.borrow().base_size(), 16);
+    assert_eq!(host.system_var(SYSTEM_BASE_FONT_SIZE), 12);
+    host.render_late_pictures();
+    assert_eq!(host.fonts.borrow().base_size(), 12);
+    host.events
+        .world
+        .variables
+        .system
+        .insert(SYSTEM_BASE_FONT_SIZE, 22);
+    host.render_late_pictures();
+    assert_eq!(host.fonts.borrow().base_size(), 22);
+}
+
+#[test]
 fn text_picture_metrics_follow_system_variable_8_without_rendering() {
     // Headless runs step but never render: the picture metrics must still
     // measure at system variable 8, not at `Game.dat`'s base font size.

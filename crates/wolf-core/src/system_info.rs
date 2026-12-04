@@ -197,12 +197,8 @@ const SETTING_CHOICE_SEPARATION: usize = 12;
 /// (in units of half the draw multiplier) a line break adds under message
 /// text.
 const SETTING_LINE_SPACING: usize = 11;
-/// The length of the settings vector from which the line spacing is read
-/// from `Game.dat`: the vector of the confirmed the UTF-8 3.x game, Sample and v3
-/// executables. The v2 game's is 0x15 bytes and v2.24's 0x16.
-const LINE_SPACING_SETTINGS_LEN: usize = 0x26;
 /// The adjusted version from which the line spacing is read even from a
-/// short settings vector (v3.x; below it the builds are unconfirmed).
+/// settings vector too short to hold its byte (v3.x).
 const LINE_SPACING_VERSION: i32 = 300;
 /// The length of the settings vector that has byte 35, the one the window
 /// defaults and the choice window's placement read. The v2 game's
@@ -379,9 +375,8 @@ const LEGACY_CHOICE_CENTER_Y: i64 = 170;
 /// Where the gap between text lines comes from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LineSpacing {
-    /// The engine's constant of 2 per unit of scale: the older executables
-    /// (`Game.dat` settings vectors below `LINE_SPACING_SETTINGS_LEN`, the v2
-    /// game and v2.24) are not confirmed.
+    /// The engine's constant of 2 per unit of scale: a `Game.dat` settings
+    /// vector too short to hold the line spacing byte.
     #[default]
     Fixed,
     /// Read from the variables as the confirmed `Game.exe` does: in one of two
@@ -398,20 +393,19 @@ pub enum LineSpacing {
 
 impl LineSpacing {
     /// The rule `settings` (a `Game.dat` settings vector) gives, in the
-    /// screen branch ([`Self::with_legacy`] switches): only a vector of
-    /// `LINE_SPACING_SETTINGS_LEN` bytes or more is read, since that is
-    /// the executable that was confirmed (section 10.1, "Open for the older
-    /// builds"); a shorter one keeps [`Self::Fixed`].
+    /// screen branch ([`Self::with_legacy`] switches): any vector that has
+    /// the line spacing byte is read, the v2.x ones included; one without
+    /// it keeps [`Self::Fixed`].
     pub fn from_settings(settings: &[u8]) -> Self {
         Self::from_settings_for_version(settings, 0)
     }
 
     /// [`Self::from_settings`] for a game of `adjusted_version`: a v3.x game
     /// (`>= LINE_SPACING_VERSION`) reads the rule even from a settings vector
-    /// shorter than `LINE_SPACING_SETTINGS_LEN`; only the unconfirmed v2.x
-    /// builds keep [`Self::Fixed`].
+    /// too short to hold the line spacing byte; an older game keeps
+    /// [`Self::Fixed`] then.
     pub fn from_settings_for_version(settings: &[u8], adjusted_version: i32) -> Self {
-        if settings.len() < LINE_SPACING_SETTINGS_LEN && adjusted_version < LINE_SPACING_VERSION {
+        if settings.len() <= SETTING_LINE_SPACING && adjusted_version < LINE_SPACING_VERSION {
             return Self::Fixed;
         }
         let tile = settings.get(SETTING_TILE_SIZE).copied().unwrap_or(0);
@@ -944,6 +938,7 @@ impl SystemInfo {
         // A settings vector that stops short of byte 35 is not a stored 0
         // ([`Self::short_settings`]).
         let legacy_windows = game.settings_bytes.get(SETTING_SCREEN_RELATIVE_WINDOWS) == Some(&0);
+        let short_settings = game.settings_bytes.len() < WINDOW_BRANCH_SETTINGS_LEN;
         Self {
             adjusted_version,
             adjusted_version_readable,
@@ -983,12 +978,12 @@ impl SystemInfo {
             legacy_choice_window: compat.legacy_choice_window(),
             compat,
             legacy_windows,
-            short_settings: game.settings_bytes.len() < WINDOW_BRANCH_SETTINGS_LEN,
+            short_settings,
             line_spacing: LineSpacing::from_settings_for_version(
                 &game.settings_bytes,
                 adjusted_version,
             )
-            .with_legacy(legacy_windows),
+            .with_legacy(legacy_windows || short_settings),
             text_encoding: WolfEncoding::from_is_utf8(game.is_utf8),
             native_save_magic: Some(deduce_native_save_magic(
                 game.settings_bytes.len(),
