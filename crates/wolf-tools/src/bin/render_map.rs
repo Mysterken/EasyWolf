@@ -474,13 +474,15 @@ fn draw_events(fb: &mut FrameBuffer, ctx: &PassContext) {
     );
 }
 
-/// The editor's Tile Mode: ground tiles, then the events when `events`, then the overhead tiles.
+/// The editor's Tile Mode: ground tiles, then the events when `events`, then the overhead tiles
+/// (triangle tiles, then star tiles), each cell's layers in the order the game draws them.
 fn draw_all(fb: &mut FrameBuffer, ctx: &PassContext, events: bool) {
-    draw_ground(fb, ctx, StarFilter::NonStarOnly);
+    draw_ground(fb, ctx, StarFilter::GroundPass);
     if events {
         draw_events(fb, ctx);
     }
-    draw_ground(fb, ctx, StarFilter::StarOnly);
+    draw_ground(fb, ctx, StarFilter::TriangleChipsOnly);
+    draw_ground(fb, ctx, StarFilter::StarChipsOnly);
 }
 
 /// One pass of a `--split` export, each drawn on its own transparent image.

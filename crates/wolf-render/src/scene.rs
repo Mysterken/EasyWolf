@@ -504,7 +504,7 @@ fn draw_panorama(
     }
 }
 
-/// Every layer's tiles that are neither stars nor triangles.
+/// Every layer's tiles that are below the first star or triangle tile of their cell.
 fn draw_base_tiles(
     framebuffer: &mut FrameBuffer,
     camera: &Camera2D,
@@ -517,7 +517,7 @@ fn draw_base_tiles(
             camera,
             scene,
             layer,
-            StarFilter::NonStarOnly,
+            StarFilter::GroundPass,
             zoom,
         );
     }
@@ -721,6 +721,8 @@ mod tests {
     use pretty_assertions::assert_eq;
     use std::collections::HashMap;
     use wolf_core::Player;
+    use wolf_core::collision::BASE_TILE_SLOT_OFFSET;
+    use wolf_parsers::tileset::passability::TRIANGLE_ABOVE;
 
     const TILE: u32 = 4;
     const PLAYER: Color = Color::rgb(200, 0, 200);
@@ -1263,6 +1265,44 @@ mod tests {
                 (PictureSlot::AboveStars, Some(Color::BLUE)),
             ],
             "the star tile comes after the characters' layer and before the next"
+        );
+    }
+
+    #[test]
+    fn plain_and_star_tiles_above_a_triangle_tile_draw_over_it() {
+        // Cell (0, 0): a triangle tile (red) on layer 0, a plain tile (green) on layer 1; cell
+        // (1, 0): the same triangle tile with a star tile (blue) on layer 1. Each upper tile
+        // ends on top of the triangle tile under it.
+        let map = test_map(2, 1, &[&[3, 3], &[1, 2]]);
+        let mut tileset = test_tileset();
+        tileset.passability_flags[BASE_TILE_SLOT_OFFSET + 3] = TRIANGLE_ABOVE;
+        let tiles = solid_tiles_texture(TILE);
+        let scene = Scene {
+            tilemap: TileMapView {
+                map: &map,
+                tileset: &tileset,
+                texture: &tiles,
+                autotile_textures: &[],
+                autotile_frame: 0,
+                tile_size: TILE,
+                map_loop: (false, false),
+            },
+            entities: &[],
+            panorama: None,
+            mask: None,
+            fog: None,
+            character_pictures: None,
+        };
+        let (fb, _) = stacked(&scene, (2 * TILE, TILE), None, (0, 0));
+        assert_eq!(
+            fb.get_pixel(0, 0),
+            Some(Color::GREEN),
+            "plain over triangle"
+        );
+        assert_eq!(
+            fb.get_pixel(TILE, 0),
+            Some(Color::BLUE),
+            "star over triangle"
         );
     }
 

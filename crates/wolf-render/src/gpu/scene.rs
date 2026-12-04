@@ -507,7 +507,7 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         self.before_pictures(PictureSlot::AbovePanorama);
         pictures(self, PictureSlot::AbovePanorama);
         for layer in 0..layers {
-            self.scene_layer(camera, scene, layer, StarFilter::NonStarOnly);
+            self.scene_layer(camera, scene, layer, StarFilter::GroundPass);
         }
         self.before_pictures(PictureSlot::AboveBaseTiles);
         pictures(self, PictureSlot::AboveBaseTiles);
