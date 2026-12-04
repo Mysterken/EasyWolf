@@ -36,6 +36,10 @@ const MAX_WORD_COUNT: usize = 4096;
 
 /// Index of the decrypt key in the string table.
 const STR_DECRYPT_KEY: usize = 2;
+/// Index of the startup loading background image in the string table.
+const STR_LOADING_GRAPHIC: usize = 9;
+/// Index of the startup loading progress-bar image in the string table.
+const STR_LOADING_GAUGE: usize = 10;
 
 const FILE: &str = "Game.dat";
 
@@ -67,6 +71,12 @@ pub struct WolfGameDat {
     pub default_pc_graphic: WolfString,
     /// Extended title string; `None` when the table has no ninth entry.
     pub title_plus: Option<WolfString>,
+    /// Background image shown while the game starts up (`strings[9]`); `None` when the table has
+    /// no tenth entry or it is empty.
+    pub loading_graphic: Option<WolfString>,
+    /// Progress-bar image of the startup loading screen (`strings[10]`); `None` when the table has
+    /// no eleventh entry or it is empty.
+    pub loading_gauge: Option<WolfString>,
     /// The full string table, including the entries named above.
     pub strings: Vec<WolfString>,
     /// Declared size of the file in bytes, excluding the indicator byte.
@@ -157,6 +167,10 @@ impl WolfGameDat {
         let sub_fonts = [string_at(4), string_at(5), string_at(6)];
         let default_pc_graphic = string_at(7);
         let title_plus = strings.get(8).cloned();
+        let non_empty_string =
+            |i: usize| strings.get(i).filter(|s| !s.as_str().is_empty()).cloned();
+        let loading_graphic = non_empty_string(STR_LOADING_GRAPHIC);
+        let loading_gauge = non_empty_string(STR_LOADING_GAUGE);
 
         let file_size = u32::read_le(reader)?;
         let unknown_size = u32::read_le(reader)?;
@@ -208,6 +222,8 @@ impl WolfGameDat {
             sub_fonts,
             default_pc_graphic,
             title_plus,
+            loading_graphic,
+            loading_gauge,
             strings,
             file_size,
             unknown_size,
@@ -337,6 +353,59 @@ mod tests {
         b.extend([0xAA, 0xBB, 0xCC]);
         b.push(GAME_DAT_FOOTER_BYTE);
         b
+    }
+
+    /// A UTF-8 Game.dat whose string table is exactly `strings`.
+    fn game_dat_with_strings(strings: &[&str]) -> Vec<u8> {
+        let mut b = vec![0x00];
+        b.extend_from_slice(&GAME_DAT_MAGIC_PREFIX);
+        b.push(GAME_DAT_MODE_UTF8);
+        b.extend(u32le(5));
+        b.extend([12, 0, 0, 0, 30]);
+        b.extend(u32le(u32::try_from(strings.len()).unwrap()));
+        for text in strings {
+            let mut raw = text.as_bytes().to_vec();
+            raw.push(0);
+            b.extend(wolf_str(&raw));
+        }
+        b.extend(u32le(1234));
+        b.extend(u32le(0));
+        b.extend(u32le(18));
+        for i in 0..18u16 {
+            b.extend(i.to_le_bytes());
+        }
+        b.extend(u32le(11));
+        b.extend(u32le(22));
+        b.push(GAME_DAT_FOOTER_BYTE);
+        b
+    }
+
+    #[test]
+    fn startup_loading_graphic_and_gauge_come_from_strings_9_and_10() {
+        let mut strings = vec!["Title", "", "key", "Font", "", "", "", "", ""];
+        strings.push("Picture/Loading.png");
+        strings.push("Picture/Gauge.png");
+        strings.push("<GUAGE> <SOFT>");
+        let game = WolfGameDat::from_bytes(&game_dat_with_strings(&strings)).unwrap();
+        assert_eq!(
+            game.loading_graphic.as_ref().map(WolfString::as_str),
+            Some("Picture/Loading.png")
+        );
+        assert_eq!(
+            game.loading_gauge.as_ref().map(WolfString::as_str),
+            Some("Picture/Gauge.png")
+        );
+    }
+
+    #[test]
+    fn startup_loading_fields_are_none_when_absent_or_empty() {
+        // No tenth entry at all.
+        let game = WolfGameDat::from_bytes(&minimal_game_dat()).unwrap();
+        assert_eq!((game.loading_graphic, game.loading_gauge), (None, None));
+        // Entries present but empty.
+        let strings = vec!["Title", "", "key", "Font", "", "", "", "", "", "", "", ""];
+        let game = WolfGameDat::from_bytes(&game_dat_with_strings(&strings)).unwrap();
+        assert_eq!((game.loading_graphic, game.loading_gauge), (None, None));
     }
 
     #[test]

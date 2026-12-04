@@ -1483,6 +1483,55 @@ fn a_character_graphic_change_sets_the_party_leader_or_the_events_sheet() {
 }
 
 #[test]
+fn character_overlay_changes_set_replace_remove_and_clear_layers() {
+    // Command 290 type 51: layers other than 0 are extra sheets kept per character (the hero,
+    // a follower or a map event); an empty name removes one layer, `ClearOverlays` all of them.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let events = [test_event(3, 4, 5, TRIGGER_AUTORUN, Vec::new())];
+    let mut runner = EventRunner::new();
+    runner.reset_actors(&events);
+    let mut player = Player::new(4, 4);
+    let overlay = |slot, path: &str| CharacterChange::OverlayLayer {
+        slot,
+        path: path.to_owned(),
+    };
+    let request =
+        |target, change| crate::character_effect::CharacterChangeRequest { target, change };
+    runner.world.character_changes.extend([
+        request(RouteTarget::Hero, overlay(-1, "Back.png")),
+        request(RouteTarget::Hero, overlay(2, "Front.png")),
+        request(RouteTarget::Hero, overlay(2, "Front2.png")),
+        request(RouteTarget::Event(3), overlay(1, "Hat.png")),
+        request(RouteTarget::Follower(0), overlay(1, "Scarf.png")),
+    ]);
+    runner.tick(&mut player, &held(None, false), &events, &world);
+    fn slots(actor: &EventActor) -> Vec<(i32, &str)> {
+        actor
+            .overlay_layers()
+            .iter()
+            .map(|(&slot, path)| (slot, path.as_str()))
+            .collect()
+    }
+    assert_eq!(
+        slots(&runner.hero),
+        [(-1, "Back.png"), (2, "Front2.png")],
+        "a later name replaces the layer, in slot order"
+    );
+    assert_eq!(slots(&runner.actors[0]), [(1, "Hat.png")]);
+    assert_eq!(slots(&runner.follower_actors[0]), [(1, "Scarf.png")]);
+
+    runner.world.character_changes.extend([
+        request(RouteTarget::Hero, overlay(-1, "")),
+        request(RouteTarget::Event(3), CharacterChange::ClearOverlays),
+    ]);
+    runner.tick(&mut player, &held(None, false), &events, &world);
+    assert_eq!(slots(&runner.hero), [(2, "Front2.png")]);
+    assert!(runner.actors[0].overlay_layers().is_empty());
+    assert_eq!(slots(&runner.follower_actors[0]), [(1, "Scarf.png")]);
+}
+
+#[test]
 fn a_string_written_to_a_character_graphic_variable_changes_its_sheet() {
     // Field 9 of the character variables (`9100009 + 10 * event`, `9180009`, `9190009`) is the
     // graphic file: a "change character chip" common event of a game writes the sheet of a map
@@ -6530,12 +6579,19 @@ fn a_savestate_keeps_the_movement_history_and_an_older_one_restores_none() {
     let mut builder = crate::savestate::StateBuilder::new(&meta);
     builder.core(&runner, &player);
     let bytes = builder.finish();
-    // The movement section is last: cut off, the state is one written before it existed.
+    // The movement section comes before the overlays section, the last one: cut off both, the
+    // state is one written before the movement history existed.
     let file = crate::savestate::StateFile::parse(&bytes).unwrap();
-    let section = file
+    let motion_len = file
         .section(crate::savestate::tags::MOTION_HISTORY)
-        .unwrap();
-    let older = bytes.len() - 6 - section.len();
+        .unwrap()
+        .len();
+    let overlays_len = file
+        .section(crate::savestate::tags::OVERLAYS)
+        .unwrap()
+        .len();
+    // Each section has a 6-byte header: a 2-byte tag and a 4-byte length.
+    let older = bytes.len() - 12 - motion_len - overlays_len;
     for (cut, kept) in [(bytes.len(), true), (older, false)] {
         let file = crate::savestate::StateFile::parse(&bytes[..cut]).unwrap();
         let mut restored = runner.clone();

@@ -31,6 +31,8 @@
 //! steps and turns reset it; the page moves once it is above
 //! `20 * frequency^2`.
 
+use std::collections::BTreeMap;
+
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 use wolf_parsers::{MovementRoute, RouteCommand};
 
@@ -513,6 +515,9 @@ pub struct EventActor {
     /// Clipped by the screen mask while it is active (command 290 target 3 types 7 / 8,
     /// Game.exe's character data). Saved in the savestate's masks section.
     pub mask_enabled: bool,
+    /// Character sheets drawn over the base one, by layer slot (command 290 type 51 with a
+    /// slot other than 0). Saved in the savestate's overlay section, not with the actor.
+    overlay_layers: BTreeMap<i32, String>,
 }
 
 /// A map event being erased (command 173): Game.exe's countdown, total and starting opacity, and the
@@ -602,7 +607,34 @@ impl EventActor {
             effects: CharacterEffects::default(),
             diagonal_slide: true,
             mask_enabled: false,
+            overlay_layers: BTreeMap::new(),
         }
+    }
+
+    /// The character sheets drawn over the base sheet, by layer slot (lowest first). Empty
+    /// when none was set; slot 0 is the base sheet itself ([`Self::sprite`]) and never here.
+    pub const fn overlay_layers(&self) -> &BTreeMap<i32, String> {
+        &self.overlay_layers
+    }
+
+    /// Draws sheet `path` over the base sheet in layer `slot`, replacing what the slot held;
+    /// an empty `path` takes the slot's sheet off.
+    pub fn set_overlay_layer(&mut self, slot: i32, path: &str) {
+        if path.is_empty() {
+            self.overlay_layers.remove(&slot);
+        } else {
+            self.overlay_layers.insert(slot, path.to_owned());
+        }
+    }
+
+    /// Takes every overlay sheet off, leaving the base sheet.
+    pub fn clear_overlay_layers(&mut self) {
+        self.overlay_layers.clear();
+    }
+
+    /// Puts back the overlay sheets a savestate held.
+    pub(crate) fn restore_overlay_layers(&mut self, layers: BTreeMap<i32, String>) {
+        self.overlay_layers = layers;
     }
 
     /// Starts `route` as the forced route, from its first command,
@@ -979,7 +1011,8 @@ crate::savestate::codec::persist_struct!(EventActor {
     effects
 } skip {
     diagonal_slide,
-    mask_enabled
+    mask_enabled,
+    overlay_layers
 });
 
 #[cfg(test)]

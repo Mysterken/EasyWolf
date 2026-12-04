@@ -105,6 +105,14 @@ struct CharacterSprites<'a> {
     tile_size: u32,
 }
 
+/// The extra character sheets `actor` shows (command 290 type 51), found in `textures`.
+fn overlays_of<'a>(
+    actor: &'a EventActor,
+    textures: &'a HashMap<String, Texture>,
+) -> Option<SheetOverlays<'a>> {
+    SheetOverlays::new(actor.overlay_layers(), textures)
+}
+
 /// The scene's characters: the events with a page shown, then the party. Every character
 /// takes the pattern count, and one on a square (□) tile wades: its feet draw half
 /// see-through.
@@ -133,7 +141,15 @@ fn collect_characters<'a>(
             sprites.tile_size,
         );
         if let Some(entity) = entity {
-            entities.push(entity.with_diagonal_sprites(diagonal_sprites));
+            let overlays = events
+                .actors
+                .get(index)
+                .and_then(|actor| overlays_of(actor, sprites.event_textures));
+            entities.push(
+                entity
+                    .with_diagonal_sprites(diagonal_sprites)
+                    .with_overlays(overlays),
+            );
             owners.push(RouteTarget::Event(event.id));
         }
     }
@@ -187,6 +203,7 @@ fn push_party<'a>(
                     .with_diagonal_sprites(diagonal_sprites)
                     .with_pattern_count(pattern_count)
                     .with_layout(layouts[slot])
+                    .with_overlays(actor.and_then(|a| overlays_of(a, party.event_textures)))
                     .with_masked(masked)
                     .with_pass_through(
                         actor.is_some_and(|actor| actor.has_option(page_options::PASS_THROUGH)),
@@ -207,6 +224,7 @@ fn push_party<'a>(
                 .with_pattern_count(pattern_count)
                 .with_layout(party.leader_layout)
                 .with_effects(&hero.effects)
+                .with_overlays(overlays_of(hero, party.event_textures))
                 .with_masked(hero.mask_enabled)
                 .with_pass_through(hero.has_option(page_options::PASS_THROUGH))
                 .with_lift_and_shadow(

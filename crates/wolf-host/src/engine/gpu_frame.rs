@@ -33,7 +33,7 @@ use wolf_render::gpu::scene::SceneQuads;
 use wolf_render::gpu::{
     CaptureSlot, DrawList, Effect, GpuHud, GpuRenderer, KeyCache, TextureKey, rule_mask,
 };
-use wolf_render::{CroppedLayer, PictureBakes, additive_remainder};
+use wolf_render::{CroppedLayer, PictureBakes, Rect, additive_remainder};
 
 use super::render::{WindowsPass, extended_inset, recycle};
 use super::*;
@@ -289,9 +289,22 @@ impl EngineHost {
             self.extended_scene = wide;
             self.draw_gpu_scene(renderer, (nominal, shown, scale));
         } else {
+            // The startup picture stands in for the blank veil; taken out of the host so the
+            // list can borrow it beside the host.
+            let loading = (kind == FrameKind::Veil)
+                .then(|| self.boot_loading_texture.take())
+                .flatten();
             let mut list = DrawList::new(self.clear_color);
+            if let Some(picture) = &loading {
+                let texture = list.texture_by_content(picture);
+                let whole = Rect::new(0, 0, picture.width, picture.height);
+                list.stretch(texture, whole, (0, 0), nominal, Paint::PLAIN);
+            }
             if scale > 1 && kind != FrameKind::Held {
                 list.effect(Effect::Capture(SCENE_SLOT));
+                if loading.is_some() {
+                    list.effect(Effect::Upscale(scale));
+                }
             }
             match kind {
                 FrameKind::Held => list.effect(Effect::Transition {
@@ -302,6 +315,9 @@ impl EngineHost {
                 FrameKind::Veil | FrameKind::Scene => {}
             }
             renderer.render(&list, shown);
+            if loading.is_some() {
+                self.boot_loading_texture = loading;
+            }
         }
         self.frame_generation = self.frame_generation.wrapping_add(1);
     }

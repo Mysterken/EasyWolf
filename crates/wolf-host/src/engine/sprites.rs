@@ -151,9 +151,20 @@ impl EngineHost {
             .actors
             .iter()
             .filter_map(|actor| actor.sprite.as_deref());
+        // The extra sheets (command 290 type 51) of the hero, the followers and the events load
+        // like any character sheet.
+        let overlays = self
+            .events
+            .actors
+            .iter()
+            .chain((0..FOLLOWER_COUNT).filter_map(|slot| self.events.follower_actor(slot)))
+            .chain(std::iter::once(&self.events.hero))
+            .flat_map(|actor| actor.overlay_layers().values())
+            .map(String::as_str);
         for name in pages
             .chain(actors)
             .chain(self.events.hero.sprite.as_deref())
+            .chain(overlays)
         {
             if !name.is_empty()
                 && !self.event_textures.contains_key(name)
@@ -238,24 +249,34 @@ impl EngineHost {
                 self.picture_textures.insert(file.clone(), blank);
             }
         }
+        // The divisions of the first picture that asks for each file: a `<CUT/..>` is cropped
+        // per cell of them.
+        let mut divisions = HashMap::new();
         let requests: Vec<_> = self
             .events
             .world
             .pictures
             .iter()
             .filter(|(_, picture)| is_picture_active_and_visible(picture))
-            .filter_map(|(_, picture)| drawn_by_file(picture))
-            .filter(|file| {
+            .filter_map(|(_, picture)| drawn_by_file(picture).map(|file| (file, picture.divisions)))
+            .filter(|(file, _)| {
                 !SCREENSHOT_PICTURES.contains(file)
                     && !self.picture_textures.contains_key(*file)
                     && !self.missing_pictures.contains(*file)
                     && wanted.insert(*file)
             })
-            .map(|file| (file.to_owned(), vec![data_path(file)]))
+            // A `<CUT/..>` or `<DIV/..>` tag is no part of the file name: the file after it is
+            // read, and cropped below.
+            .map(|(file, picture_divisions)| {
+                divisions.insert(file.to_owned(), picture_divisions);
+                (file.to_owned(), vec![data_path(ImageCrop::split(file).1)])
+            })
             .collect();
         let mut missing = Vec::new();
         for (file, texture) in load_textures(files, requests) {
-            match texture {
+            let (crop, path) = ImageCrop::split(&file);
+            let cells = divisions.get(&file).copied().unwrap_or((1, 1));
+            match texture.and_then(|texture| crop_texture_divided(texture, crop, cells)) {
                 Some(texture) => {
                     self.bilinear_cache.get_mut().invalidate(&file);
                     self.filtered_pictures.invalidate(&file);
@@ -267,7 +288,7 @@ impl EngineHost {
                     self.picture_textures.insert(file, texture);
                 }
                 // One still downloading is asked for again next frame.
-                None if files.is_pending(&data_path(&file)) => {}
+                None if files.is_pending(&data_path(path)) => {}
                 None => missing.push(file),
             }
         }

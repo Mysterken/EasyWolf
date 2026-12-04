@@ -84,6 +84,9 @@ pub mod tags {
     /// The movement history of the hero, the followers and the map events. Optional: a state
     /// without it has none, as if every character had stood still.
     pub const MOTION_HISTORY: u16 = 10;
+    /// The overlay character sheets (command 290 type 51) of the hero, the followers and the
+    /// map events. Optional: a state without it has none.
+    pub const OVERLAYS: u16 = 11;
     /// The first tag a host may use for its own sections.
     pub const HOST_FIRST: u16 = 0x100;
 }

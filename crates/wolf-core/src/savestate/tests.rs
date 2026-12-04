@@ -253,6 +253,55 @@ fn a_busy_runner_round_trips() {
 }
 
 #[test]
+fn character_overlay_layers_round_trip_and_an_older_state_has_none() {
+    let (mut runner, player) = busy_runner();
+    runner.hero.set_overlay_layer(-2, "CharaChip/Back.png");
+    runner.hero.set_overlay_layer(3, "CharaChip/Front.png");
+    runner
+        .follower_actor_mut(0)
+        .unwrap()
+        .set_overlay_layer(1, "CharaChip/Scarf.png");
+    runner.actors[0].set_overlay_layer(1, "CharaChip/Hat.png");
+    let bytes = state_of(&runner, &player);
+    let restore = |bytes: &[u8]| {
+        let mut restored = EventRunner::new();
+        restored.world.common_events = common_events();
+        StateFile::parse(bytes)
+            .unwrap()
+            .restore_core(
+                &mut restored,
+                &mut Player::new(0, 0),
+                &events(),
+                &mut resolver,
+            )
+            .unwrap();
+        restored
+    };
+    let restored = restore(&bytes);
+    assert_eq!(restored.hero.overlay_layers(), runner.hero.overlay_layers());
+    assert_eq!(
+        restored.follower_actor(0).unwrap().overlay_layers(),
+        runner.follower_actor(0).unwrap().overlay_layers()
+    );
+    assert_eq!(
+        restored.actors[0].overlay_layers(),
+        runner.actors[0].overlay_layers()
+    );
+    assert_eq!(restored.hero.overlay_layers().len(), 2);
+
+    // A state written before overlay layers were modelled has no section: no layers.
+    let mut builder = StateBuilder::new(&meta());
+    builder.core(&runner, &player);
+    let core = builder.finish();
+    let file = StateFile::parse(&core).unwrap();
+    let section = file.section(tags::OVERLAYS).unwrap();
+    let older = &core[..core.len() - 6 - section.len()];
+    let restored = restore(older);
+    assert!(restored.hero.overlay_layers().is_empty());
+    assert!(restored.actors[0].overlay_layers().is_empty());
+}
+
+#[test]
 fn a_restored_runner_goes_on_as_the_original() {
     let (mut runner, player) = busy_runner();
     let bytes = state_of(&runner, &player);
@@ -321,11 +370,12 @@ fn bad_magic_versions_and_cut_states_are_errors() {
     let mut builder = StateBuilder::new(&meta());
     builder.core(&runner, &player);
     let core = builder.finish();
-    // The masks, shadows, picture filter and motion sections are optional and last: a cut just
-    // before one of them is a whole older state, which reads with that state's defaults.
+    // The masks, shadows, picture filter, motion and overlay sections are optional and last: a
+    // cut just before one of them is a whole older state, which reads with that state's defaults.
     let file = StateFile::parse(&core).unwrap();
     let mut end = core.len();
     let optional_cuts: Vec<usize> = [
+        tags::OVERLAYS,
         tags::MOTION_HISTORY,
         tags::PICTURE_FILTERS,
         tags::SHADOWS,

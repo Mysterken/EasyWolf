@@ -1,7 +1,7 @@
 //! Characters and map events drawn between the ground and overhead passes,
 //! in depth (Y) order.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use wolf_core::actor::EventActor;
 use wolf_core::contact;
@@ -13,7 +13,7 @@ use crate::color::Color;
 use crate::framebuffer::FrameBuffer;
 use crate::sprite::{
     SheetFacing, SheetLayout, anchor_offset, draw_sheet_frame_at, sheet_frame_blits,
-    sheet_frame_placement, sheet_frame_rect,
+    sheet_frame_rect, sheet_layers,
 };
 use crate::texture::{Rect, Texture};
 use crate::tilemap::tile_source_rect;
@@ -33,6 +33,39 @@ pub enum EntityGraphic<'a> {
     },
     /// A chip of the map's base tileset image, covering the tile.
     Tile(u32),
+}
+
+/// The extra character sheets of a character (command 290 type 51), by layer slot: the layer
+/// map of its [`EventActor::overlay_layers`] and the textures the sheets are looked up in.
+///
+/// Each layer is drawn with the character's own frame (facing, pattern, opacity, tone, position
+/// and lift): the layers of a negative slot behind the base sheet, in ascending slot order, and
+/// those of a positive slot over it, in ascending order. A layer whose sheet is not in `textures`
+/// draws nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SheetOverlays<'a> {
+    /// The sheet name of each layer slot.
+    pub layers: &'a BTreeMap<i32, String>,
+    /// The loaded sheets, by name.
+    pub textures: &'a HashMap<String, Texture>,
+}
+
+impl<'a> SheetOverlays<'a> {
+    /// The overlays `layers` name, found in `textures`: `None` with no layer.
+    pub fn new(
+        layers: &'a BTreeMap<i32, String>,
+        textures: &'a HashMap<String, Texture>,
+    ) -> Option<Self> {
+        (!layers.is_empty()).then_some(Self { layers, textures })
+    }
+
+    /// The loaded sheets of the layers, as `(slot, sheet)` in ascending slot order.
+    pub fn sheets(&self) -> impl Iterator<Item = (i32, &'a Texture)> + use<'a> {
+        let Self { layers, textures } = *self;
+        layers
+            .iter()
+            .filter_map(move |(&slot, name)| Some((slot, textures.get(name)?)))
+    }
 }
 
 /// A character's shadow, drawn under it on the ground: the cell of `texture` at the
@@ -110,6 +143,8 @@ pub struct RenderEntity<'a> {
     /// Clipped by the screen mask while it is active (command 290 target 3 types 7 / 8,
     /// [`EventActor::mask_enabled`]).
     pub masked: bool,
+    /// The extra sheets drawn behind and over the base sheet ([`SheetOverlays`]).
+    pub overlays: Option<SheetOverlays<'a>>,
 }
 
 impl<'a> RenderEntity<'a> {
@@ -137,6 +172,7 @@ impl<'a> RenderEntity<'a> {
             masked: false,
             above_characters: false,
             pass_through: false,
+            overlays: None,
         }
     }
 
@@ -161,6 +197,7 @@ impl<'a> RenderEntity<'a> {
             masked: false,
             above_characters: false,
             pass_through: false,
+            overlays: None,
         }
     }
 
@@ -188,6 +225,7 @@ impl<'a> RenderEntity<'a> {
             masked: false,
             above_characters: false,
             pass_through: false,
+            overlays: None,
         }
     }
 
@@ -263,6 +301,12 @@ impl<'a> RenderEntity<'a> {
     #[must_use]
     pub fn with_layout(self, layout: SheetLayout) -> Self {
         Self { layout, ..self }
+    }
+
+    /// This entity with the extra sheets `overlays` ([`Self::overlays`]).
+    #[must_use]
+    pub fn with_overlays(self, overlays: Option<SheetOverlays<'a>>) -> Self {
+        Self { overlays, ..self }
     }
 
     /// This entity clipped by the screen mask or not ([`Self::masked`]).
@@ -428,6 +472,7 @@ impl<'a> RenderEntity<'a> {
                 || page.has_option(page_options::PASS_THROUGH),
                 |actor| actor.has_option(page_options::PASS_THROUGH),
             ),
+            overlays: None,
         }
         .with_lift_and_shadow(lift, shadow);
         Some(actor.map_or(entity, |actor| entity.with_effects(&actor.effects)))
@@ -544,6 +589,20 @@ impl<'a> RenderEntity<'a> {
             left + frame.width as f32,
             top + frame.height as f32,
         ];
+        // The overlay sheets paint anchored alike, so they can reach past the base sheet.
+        for (_, sheet) in self.overlays.into_iter().flat_map(|o| o.sheets()) {
+            let Some(cell) = self.cell(sheet, column, facing) else {
+                continue;
+            };
+            let (dx, dy) = anchor_offset(tile_size, cell.width, cell.height);
+            let (left, top) = (self.world_x + dx, self.world_y + dy - self.lift);
+            bounds = [
+                bounds[0].min(left),
+                bounds[1].min(top),
+                bounds[2].max(left + cell.width as f32),
+                bounds[3].max(top + cell.height as f32),
+            ];
+        }
         let shadow_cell = self
             .shadow
             .and_then(|shadow| self.shadow_cell(shadow.texture, column, facing));
@@ -787,17 +846,15 @@ pub(crate) fn entity_blits<'a>(
     let tint = entity.tint;
     match entity.graphic {
         EntityGraphic::Sheet { .. } => {
-            let Some((texture, frame, at)) = sheet_frame_placement(camera, entity, tile_size)
-            else {
-                return;
-            };
-            sheet_frame_blits(frame, at, entity, tile_size, |src, at, opacity| {
-                emit(EntityBlit::Toned {
-                    texture,
-                    src,
-                    at,
-                    opacity,
-                    tint,
+            sheet_layers(camera, entity, tile_size, |texture, frame, at| {
+                sheet_frame_blits(frame, at, entity, tile_size, |src, at, opacity| {
+                    emit(EntityBlit::Toned {
+                        texture,
+                        src,
+                        at,
+                        opacity,
+                        tint,
+                    });
                 });
             });
         }
@@ -894,14 +951,12 @@ pub(crate) fn draw_entity_zoomed(
     }
     match entity.graphic {
         EntityGraphic::Sheet { .. } => {
-            let Some((texture, frame, at)) = sheet_frame_placement(camera, entity, tile_size)
-            else {
-                return;
-            };
-            let mut image = FrameBuffer::new(frame.width, frame.height);
-            image.clear(Color::TRANSPARENT);
-            draw_sheet_frame_at(&mut image, texture, frame, (0, 0), entity, tile_size);
-            zoom.blit_buffer(dest, &image, at);
+            sheet_layers(camera, entity, tile_size, |texture, frame, at| {
+                let mut image = FrameBuffer::new(frame.width, frame.height);
+                image.clear(Color::TRANSPARENT);
+                draw_sheet_frame_at(&mut image, texture, frame, (0, 0), entity, tile_size);
+                zoom.blit_buffer(dest, &image, at);
+            });
         }
         EntityGraphic::Tile(tile_id) => {
             let at = camera.world_to_screen(entity.world_x, entity.world_y - entity.lift);

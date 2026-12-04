@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use wolf_core::AnomalyCounters;
-use wolf_core::actor::{ROUTE_SKIP, RouteTarget, route};
+use wolf_core::actor::{EventActor, ROUTE_SKIP, RouteTarget, route};
 use wolf_core::event::UNKNOWN_MAP_ID;
 use wolf_core::follower::FOLLOWER_COUNT;
 use wolf_core::interpreter::TRANSFER_TARGET_HERO;
@@ -31,9 +31,9 @@ use wolf_core::system_info::{
 };
 use wolf_core::{
     AudioEngine, AudioMixer, AudioRequest, BgmChange, CollisionWorld, Direction, EventRunner,
-    ExpandedText, FOG_SCREEN_DARKENING, FogBlend, FogLayer, FogLoad, HalfPoint, InlineImage,
-    InputSnapshot, InterpreterSignal, MapCollision, MapPanoramaSpec, MouseState, NullAudio, Player,
-    RESET_BY_F12, RESET_BY_TITLE_COMMAND, SYSTEM_FOG_BLEND, SYSTEM_FOG_OPACITY,
+    ExpandedText, FOG_SCREEN_DARKENING, FogBlend, FogLayer, FogLoad, HalfPoint, ImageCrop,
+    InlineImage, InputSnapshot, InterpreterSignal, MapCollision, MapPanoramaSpec, MouseState,
+    NullAudio, Player, RESET_BY_F12, RESET_BY_TITLE_COMMAND, SYSTEM_FOG_BLEND, SYSTEM_FOG_OPACITY,
     SYSTEM_RESET_HISTORY, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves, ScreenCapture, StepUnit,
     StringHost, StringServices, SystemInfo, TRIGGER_ACTION_KEY, TextInputAnswer, TextSpan,
     UnsupportedCommand, fog_alpha,
@@ -54,16 +54,17 @@ use wolf_render::{
     FONT_SLOTS, FilteredTextureCache, Fog, FontEngine, FrameBuffer, HudView, InlineImages,
     MessageOrigin, OverlayCanvas, Panorama, PerfStats, PhaseTimes, PictureLayer, PictureOrder,
     PictureSlot, PictureStack, Preedit, RenderEntity, Scene, SceneInsets, SceneTone, Shadow,
-    SheetLayout, StreamProgress, TapRing, TextPictureCache, Texture, TileMapView, ToneSplit,
-    WindowSkin, WindowStyle, apply_rule_transition, apply_screen_flash, apply_transition,
-    choice_image_widths, message_window_rect, render_choice_cursor, render_choices_with_images,
-    render_key_input_at, render_message, render_scene_stacked_toned, render_scene_with_toned,
-    shadow_texture,
+    SheetLayout, SheetOverlays, StreamProgress, TapRing, TextPictureCache, Texture, TileMapView,
+    ToneSplit, WindowSkin, WindowStyle, apply_rule_transition, apply_screen_flash,
+    apply_transition, choice_image_widths, message_window_rect, render_choice_cursor,
+    render_choices_with_images, render_key_input_at, render_message, render_scene_stacked_toned,
+    render_scene_with_toned, shadow_texture,
 };
 
 use crate::assets::{
-    AssetLoader, LoadedGame, MapAssets, event_sheet_paths, inline_image_size, load_event_texture,
-    load_inline_image, load_picture_texture, load_textures, picture_image_size,
+    AssetLoader, LoadedGame, MapAssets, crop_texture_divided, event_sheet_paths, inline_image_size,
+    load_event_texture, load_inline_image, load_picture_texture, load_textures,
+    picture_image_size_divided,
 };
 use crate::files::{GameFiles, MemoryGameFolder, data_path};
 use crate::fonts::{FontFace, FontLibrary, assign_fonts, primary_face};
@@ -443,16 +444,22 @@ impl PictureMetrics for FileMetrics {
     }
 
     fn image_size(&self, file: &str) -> Option<(u32, u32)> {
+        self.divided_image_size(file, (1, 1))
+    }
+
+    fn divided_image_size(&self, file: &str, divisions: (u32, u32)) -> Option<(u32, u32)> {
         if is_ogv_file(file) {
             return self.video_meta(file).map(|meta| meta.size);
         }
+        // Cached by file name, as the texture is: a tagged file shown with two different
+        // divisions measures as it did for the first.
         if let Some(&size) = self.image_sizes.borrow().get(file) {
             return size;
         }
         let size = self
             .files
             .as_deref()
-            .and_then(|files| picture_image_size(files, file));
+            .and_then(|files| picture_image_size_divided(files, file, divisions));
         self.image_sizes.borrow_mut().insert(file.to_owned(), size);
         size
     }
@@ -618,6 +625,8 @@ pub struct EngineHost {
     /// The veil was raised by a busy autorun event on the first tick (not a load): it also
     /// lowers when that autorun opens a UI, transfers or ends.
     boot_veil_autorun: bool,
+    /// The picture `Game.dat` names for the start, drawn over the screen while the boot veil is up.
+    boot_loading_texture: Option<Texture>,
     /// System variables 28 to 31 (elapsed frames, play time, frame rate).
     play_time: PlayTime,
     /// The host's monotonic clock for the play time; without one only
@@ -1129,6 +1138,7 @@ impl EngineHost {
             boot_veil: false,
             boot_veil_pictures: None,
             boot_veil_autorun: false,
+            boot_loading_texture: loaded.loading_texture,
             play_time: PlayTime::new(),
             clock: None,
             player_texture: loaded.player_texture,

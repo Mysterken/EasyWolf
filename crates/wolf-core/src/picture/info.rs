@@ -9,6 +9,13 @@ pub trait PictureMetrics {
     /// Width and height of image file `file` (as a picture names it), or
     /// `None` when it cannot be loaded.
     fn image_size(&self, file: &str) -> Option<(u32, u32)>;
+    /// Width and height of the image of a picture cut into `divisions` (columns, rows) cells,
+    /// as the host lays it out for drawing: the whole image by default. A host that crops each
+    /// cell (`<CUT/..>` on a divided picture) returns the grid of the cropped cells, which
+    /// [`Picture::base_size`] divides back into one cell.
+    fn divided_image_size(&self, file: &str, _divisions: (u32, u32)) -> Option<(u32, u32)> {
+        self.image_size(file)
+    }
     /// Width and height of `text` as a text picture lays it out.
     fn text_size(&self, text: &ExpandedText) -> (u32, u32);
     /// Playback `(position_ms, duration_ms)` of the video picture `id` showing
@@ -505,8 +512,8 @@ impl Picture {
         let to_i32 = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
         match &self.source {
             PictureSource::File(file) => {
-                let (width, height) = metrics.image_size(file)?;
                 let (across, down) = self.divisions;
+                let (width, height) = metrics.divided_image_size(file, self.divisions)?;
                 Some((to_i32(width / across.max(1)), to_i32(height / down.max(1))))
             }
             PictureSource::Text(text) => {

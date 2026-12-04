@@ -2,6 +2,8 @@
 //! The runner's part of a savestate ([`crate::savestate`]): its sections, in the order
 //! [`crate::savestate::tags`] lists them.
 
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::character_shadow::low_byte;
 use crate::motion_history::MotionHistory;
@@ -16,6 +18,14 @@ persist_struct!(KeyTracker {
     directions,
     repeat
 });
+
+/// The overlay sheets of each of `actors`, in order.
+fn overlay_sets(actors: &[EventActor]) -> Vec<BTreeMap<i32, String>> {
+    actors
+        .iter()
+        .map(|actor| actor.overlay_layers().clone())
+        .collect()
+}
 
 fn save_motion(player: &Player, actors: &[EventActor], w: &mut Writer) {
     player.motion.save(w);
@@ -131,6 +141,11 @@ impl EventRunner {
         w.section(tags::MOTION_HISTORY, |w| {
             save_motion(player, actors, w);
         });
+        w.section(tags::OVERLAYS, |w| {
+            hero.overlay_layers().save(w);
+            overlay_sets(follower_actors).save(w);
+            overlay_sets(actors).save(w);
+        });
     }
 
     /// Reads the core's sections of `file` into the runner and `player`; `events` are the
@@ -176,6 +191,8 @@ impl EventRunner {
         if let Some(body) = file.section(tags::MOTION_HISTORY) {
             read_section(body, None, |r| load_motion(player, &mut self.actors, r))?;
         }
+        // Reset first: a state without the section has no overlays.
+        self.restore_overlays(file.section(tags::OVERLAYS))?;
         self.pages = MapEventPages::of_events(events);
         self.world.map_event_names = events
             .iter()
@@ -236,6 +253,34 @@ impl EventRunner {
         self.parallel_events = r.load()?;
         self.parallel_events.rebind_shared_commands();
         world_state::load_queues(&mut self.world, r)
+    }
+
+    /// Puts back the overlay sheets of the optional overlays section; without it every
+    /// character has none.
+    fn restore_overlays(&mut self, section: Option<&[u8]>) -> Result<(), StateError> {
+        let (hero, followers, actors) = match section {
+            Some(body) => read_section(body, None, |r| {
+                let hero: BTreeMap<i32, String> = r.load()?;
+                let followers: Vec<BTreeMap<i32, String>> = r.load()?;
+                let actors: Vec<BTreeMap<i32, String>> = r.load()?;
+                Ok((hero, followers, actors))
+            })?,
+            None => Default::default(),
+        };
+        self.hero.restore_overlay_layers(hero);
+        let followers = followers
+            .into_iter()
+            .chain(std::iter::repeat_with(BTreeMap::new));
+        for (actor, layers) in self.follower_actors.iter_mut().zip(followers) {
+            actor.restore_overlay_layers(layers);
+        }
+        let actors = actors
+            .into_iter()
+            .chain(std::iter::repeat_with(BTreeMap::new));
+        for (actor, layers) in self.actors.iter_mut().zip(actors) {
+            actor.restore_overlay_layers(layers);
+        }
+        Ok(())
     }
 
     /// Reads the masks section: every flag it does not name stays off.

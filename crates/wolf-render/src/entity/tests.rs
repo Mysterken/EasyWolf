@@ -3,6 +3,7 @@ use crate::color::Color;
 use crate::test_support::{solid_tiles_texture, test_event, test_page};
 use crate::texture::Rect;
 use pretty_assertions::assert_eq;
+use std::collections::BTreeMap;
 use wolf_core::HalfPoint;
 
 const TILE: u32 = 4;
@@ -37,6 +38,7 @@ fn sheet_entity(texture: &Texture, tile_y: f32) -> RenderEntity<'_> {
         masked: false,
         above_characters: false,
         pass_through: false,
+        overlays: None,
     }
 }
 
@@ -334,6 +336,73 @@ fn flashes_brighten_sprites_like_the_screen_tone() {
     assert_eq!(fb.get_pixel(1, 1), Some(Color::rgb(199, 255, 0)));
 }
 
+/// The pixel `(1, 1)` of a `TILE` square showing the sheet `base` at `opacity` with the overlay
+/// sheets `layers`, as `(slot, name, color)`.
+fn overlaid_pixel(base: &Texture, opacity: u8, layers: &[(i32, &str, Color)]) -> Option<Color> {
+    let textures: HashMap<String, Texture> = layers
+        .iter()
+        .map(|&(_, name, color)| (name.to_owned(), solid_sheet(color)))
+        .collect();
+    let slots: BTreeMap<i32, String> = layers
+        .iter()
+        .map(|&(slot, name, _)| (slot, name.to_owned()))
+        .collect();
+    let entity = sheet_entity(base, 0.0)
+        .with_opacity(opacity)
+        .with_overlays(SheetOverlays::new(&slots, &textures));
+    let tiles = solid_tiles_texture(TILE);
+    let mut fb = FrameBuffer::new(TILE, TILE);
+    render_entities(&mut fb, &Camera2D::new(TILE, TILE), &[entity], &tiles, TILE);
+    fb.get_pixel(1, 1)
+}
+
+#[test]
+fn an_overlay_layer_of_a_positive_slot_draws_over_the_base_sheet() {
+    let base = solid_sheet(Color::RED);
+    let pixel = overlaid_pixel(&base, u8::MAX, &[(1, "front", Color::BLUE)]);
+    assert_eq!(pixel, Some(Color::BLUE));
+}
+
+#[test]
+fn an_overlay_layer_of_a_negative_slot_draws_behind_the_base_sheet() {
+    let base = solid_sheet(Color::RED);
+    let pixel = overlaid_pixel(&base, u8::MAX, &[(-1, "back", Color::BLUE)]);
+    assert_eq!(
+        pixel,
+        Some(Color::RED),
+        "an opaque base hides the layer behind it"
+    );
+    // Where the base is see-through, the layer behind it shows.
+    let clear = solid_sheet(Color::TRANSPARENT);
+    let pixel = overlaid_pixel(&clear, u8::MAX, &[(-1, "back", Color::BLUE)]);
+    assert_eq!(pixel, Some(Color::BLUE));
+}
+
+#[test]
+fn overlay_layers_draw_in_ascending_slot_order_around_the_base_sheet() {
+    let base = solid_sheet(Color::RED);
+    let layers = [
+        (2, "top", Color::GREEN),
+        (-3, "bottom", Color::WHITE),
+        (1, "middle", Color::BLUE),
+    ];
+    assert_eq!(overlaid_pixel(&base, u8::MAX, &layers), Some(Color::GREEN));
+    let layers = [(1, "a", Color::GREEN), (2, "b", Color::BLUE)];
+    assert_eq!(overlaid_pixel(&base, u8::MAX, &layers), Some(Color::BLUE));
+}
+
+#[test]
+fn an_overlay_layer_follows_the_opacity_of_the_base_sheet() {
+    let base = solid_sheet(Color::RED);
+    let layers = [(1, "front", Color::BLUE)];
+    let pixel = overlaid_pixel(&base, 0, &layers);
+    assert_eq!(
+        pixel,
+        Some(Color::BLACK),
+        "an invisible character shows no layer"
+    );
+}
+
 /// The entity of a tile-graphic event at tile `(x, y)` whose page has
 /// `flags`, placed as the map load places it.
 fn placed_entity(flags: u8, (x, y): (i32, i32)) -> (WolfMapEvent, EventActor) {
@@ -589,6 +658,7 @@ fn sheet_at<'a>(texture: &'a Texture, shadow: &'a Texture, height: i32) -> Rende
         masked: false,
         above_characters: false,
         pass_through: false,
+        overlays: None,
     }
 }
 

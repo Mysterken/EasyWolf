@@ -954,6 +954,26 @@ fn string_operators_4_to_6_never_hold_before_ver_3_50() {
 }
 
 #[test]
+fn expanded_strings_drop_carriage_returns_before_a_cut_and_a_comparison() {
+    // A literal "\r\nTail" is stored as "\nTail"; cutting its first
+    // character with 122 0x400 leaves "\n", and a 112 against the literal
+    // "\r\n" matches because that literal drops its `\r` too.
+    let mut commands = vec![
+        EventCommand {
+            str_args: vec![WolfString::new("\r\nTail")],
+            ..command(122, &[3_000_001, 0])
+        },
+        command(122, &[3_000_000, 0x401, 3_000_001]),
+    ];
+    commands.extend(string_branch(0x11, &[3_000_000], &["\r\n"]));
+    assert_eq!(messages_with(&commands, EventWorld::default()), ["yes"]);
+
+    let world = run_to_end(&commands[..2], EventWorld::default());
+    assert_eq!(world.variables.string(0), "\n");
+    assert_eq!(world.variables.string(1), "Tail");
+}
+
+#[test]
 fn string_conditions_run_the_first_case_that_holds() {
     // Sample Game CE 94 line 370: `C[7] != ""`, then `C[7] == ""`.
     let commands = [

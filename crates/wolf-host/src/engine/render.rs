@@ -1,6 +1,7 @@
 //! Rendering and presentation: the scene, windows, panorama, fog and the extended frame.
 
 use super::*;
+use wolf_render::Rect;
 
 /// Rows of `SysDataBase` type 12 that Game.exe draws a keyboard input with: the text, the input
 /// method's composition background, and the underline and cursor.
@@ -475,8 +476,22 @@ impl EngineHost {
         if self.boot_veil {
             // A load on the first tick restores a scene the player never saw, and the game
             // goes on to its title: the screen stays blank while the fade runs, with neither
-            // the restored pictures nor the map behind them.
+            // the restored pictures nor the map behind them. The picture `Game.dat` names for the
+            // start, when there is one, fills it.
             self.framebuffer.clear(self.clear_color);
+            if let Some(picture) = &self.boot_loading_texture {
+                let screen = (
+                    i32::try_from(self.framebuffer.width).unwrap_or(i32::MAX),
+                    i32::try_from(self.framebuffer.height).unwrap_or(i32::MAX),
+                );
+                let whole = Rect::new(0, 0, picture.width, picture.height);
+                picture.blit_rect_stretched(
+                    &mut self.framebuffer,
+                    (0, 0, screen.0, screen.1),
+                    whole,
+                    u8::MAX,
+                );
+            }
             self.upscale_scene();
             self.extended_scene = None;
             self.frame_generation = self.frame_generation.wrapping_add(1);

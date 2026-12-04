@@ -5,11 +5,21 @@ use winit::keyboard::{Key, NamedKey};
 
 use crate::EntryKey;
 
+/// Whether `key` is Enter, including the newline character that a soft keyboard's Enter key
+/// reports instead of the named key.
+pub fn is_enter(key: &Key) -> bool {
+    match key {
+        Key::Named(NamedKey::Enter) => true,
+        Key::Character(s) => matches!(s.as_str(), "\n" | "\r" | "\r\n"),
+        _ => false,
+    }
+}
+
 /// The edit a pressed key makes: Enter / Escape / Back (not their repeats, so a key held from the
 /// message before does not end the input), the editing keys, else the text the key types.
 pub fn entry_key(logical: &Key, text: Option<&str>, repeat: bool) -> Option<EntryKey> {
     match logical {
-        Key::Named(NamedKey::Enter) => (!repeat).then_some(EntryKey::Submit),
+        key if is_enter(key) => (!repeat).then_some(EntryKey::Submit),
         Key::Named(NamedKey::Escape | NamedKey::BrowserBack) => {
             (!repeat).then_some(EntryKey::Cancel)
         }
@@ -59,6 +69,18 @@ mod tests {
             Some(typed(" "))
         );
         assert_eq!(entry_key(&named(NamedKey::Shift), None, false), None);
+    }
+
+    #[test]
+    fn a_soft_keyboard_enter_character_submits() {
+        for newline in ["\n", "\r", "\r\n"] {
+            let key = Key::Character(newline.into());
+            assert_eq!(
+                entry_key(&key, Some(newline), false),
+                Some(EntryKey::Submit)
+            );
+            assert_eq!(entry_key(&key, Some(newline), true), None);
+        }
     }
 
     #[test]

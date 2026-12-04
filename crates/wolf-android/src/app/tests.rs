@@ -1240,6 +1240,17 @@ fn the_confirm_button_submits_the_input_box() {
 }
 
 #[test]
+fn a_soft_keyboard_enter_character_submits_the_input_box() {
+    for newline in ["\n", "\r"] {
+        let mut app = app();
+        open_input_box(&mut app, false);
+        app.on_ime_commit("hi".into());
+        key_down(&mut app, &Key::Character(newline.into()));
+        assert!(app.host().text_entry.is_none(), "{newline:?} ended the box");
+    }
+}
+
+#[test]
 fn the_cancel_button_cancels_only_a_cancellable_input_box() {
     let mut app = app();
     let cancel = app.tracker().layout().cancel;
