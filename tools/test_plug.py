@@ -5,11 +5,13 @@
 # git hooks it turns on. The stub's source URL is injected, so no test runs cargo.
 #
 #   python3 -m unittest tools/test_plug.py        (or `just test-tools`)
+import os
 import pathlib
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -173,6 +175,26 @@ class PlugTest(unittest.TestCase):
     def test_status_reports_a_shared_cargo_folder(self):
         self.share_cargo_folder()
         self.assertIn("shared", plug.status(self.root, url=URL))
+
+    def test_stub_url_is_read_offline_without_touching_the_config(self):
+        """Read from the stub alone: no fetch (a fresh Cargo home), no lock written, and the
+        config, a broken plug block included, never rewritten."""
+        stub = self.root / "crates" / "wolf-plugin"
+        (stub / "src").mkdir()
+        (stub / "src" / "lib.rs").write_text("")
+        (stub / "Cargo.toml").write_text(
+            '[package]\nname = "wolf-plugin"\nversion = "0.1.0"\nedition = "2021"\n\n'
+            '[dependencies]\nabsent = { path = "../absent" }\n'
+        )
+        self.config.parent.mkdir()
+        self.config.write_text(MACHINE + plug.render_block("gone", MOVED_URL))
+        before = self.config.read_bytes()
+        home = pathlib.Path(self.tmp.name) / "cargo-home"
+        with unittest.mock.patch.dict(os.environ, {"CARGO_HOME": str(home)}):
+            url = plug.stub_source_url(self.root)
+        self.assertEqual(url, stub.resolve().as_uri())
+        self.assertEqual(self.config.read_bytes(), before)
+        self.assertFalse((stub / "Cargo.lock").exists())
 
     def test_stub_url_of_a_cargo_package_id(self):
         self.assertEqual(
