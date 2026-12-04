@@ -12,6 +12,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
 
@@ -197,6 +198,80 @@ pub fn pan_factor(pan: i32) -> f32 {
     (pan as f32 / 255.0).clamp(-1.0, 1.0)
 }
 
+/// The decoded sound track of a video picture, shared between the engine and the audio output.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VideoAudioClip {
+    /// Frames per second of each channel.
+    pub sample_rate: u32,
+    /// Number of interleaved channels.
+    pub channels: u16,
+    /// The samples, channel-interleaved, each in `-1.0..=1.0`.
+    pub samples: Arc<[f32]>,
+}
+
+/// How a video's sound plays, as the picture's playback controls (command 290 types 18 and 20)
+/// set it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VideoAudioState {
+    /// Whether the sound is held still (a speed of 0 or less pauses the video).
+    pub paused: bool,
+    /// Playback rate: `1.0` is the track's own speed, `2.0` twice as fast.
+    pub speed: f32,
+    /// Gain: `1.0` plays the track as is.
+    pub volume: f32,
+}
+
+impl Default for VideoAudioState {
+    fn default() -> Self {
+        Self {
+            paused: false,
+            speed: 1.0,
+            volume: 1.0,
+        }
+    }
+}
+
+/// The sound of a video picture to start.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VideoAudio {
+    /// The video file the picture shows; the name later calls refer to the sound by.
+    pub file: String,
+    /// The track.
+    pub clip: VideoAudioClip,
+    /// Whether the track repeats (the video loops).
+    pub looping: bool,
+    /// Where the track starts, in milliseconds.
+    pub start_ms: u32,
+    /// The state it starts in.
+    pub state: VideoAudioState,
+}
+
+/// What an [`AudioEngine`] was asked to do with the sound of videos.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VideoAudioEvent {
+    /// A track started (or replaced the one of the same file).
+    Play(VideoAudio),
+    /// A playing track's state changed.
+    State {
+        /// The video file.
+        file: String,
+        /// The new state.
+        state: VideoAudioState,
+    },
+    /// A playing track jumped to a position.
+    Seek {
+        /// The video file.
+        file: String,
+        /// The position, in milliseconds.
+        ms: u32,
+    },
+    /// A track stopped.
+    Stop {
+        /// The video file.
+        file: String,
+    },
+}
+
 /// Plays audio for the engine. Implementations decide how (or whether);
 /// calls must not block. The music methods beyond the BGM's play / stop
 /// have no-op defaults, for engines that do not play them.
@@ -226,6 +301,15 @@ pub trait AudioEngine {
     fn take_errors(&self) -> Vec<String> {
         Vec::new()
     }
+    /// Starts the sound of a video picture, replacing the one of the same file. Engines that do
+    /// not play it keep this no-op.
+    fn play_video_audio(&self, _video: &VideoAudio) {}
+    /// Sets how the sound of the video `_file` plays now (pause, speed, volume).
+    fn set_video_audio_state(&self, _file: &str, _state: VideoAudioState) {}
+    /// Moves the sound of the video `_file` to `_ms` milliseconds.
+    fn seek_video_audio(&self, _file: &str, _ms: u32) {}
+    /// Stops the sound of the video `_file` at once.
+    fn stop_video_audio(&self, _file: &str) {}
 }
 
 /// An [`AudioEngine`] that plays nothing.
@@ -255,6 +339,8 @@ pub struct AudioLog {
     pub bgs_levels: Vec<(i32, f32)>,
     /// Every sound effect stop, by channel (`None`: all).
     pub sound_stops: Vec<Option<i32>>,
+    /// Every request for the sound of a video, in order.
+    pub video_audio: Vec<VideoAudioEvent>,
 }
 
 /// An [`AudioEngine`] that plays nothing and records every request; clones
@@ -309,6 +395,40 @@ impl AudioEngine for RecordingAudio {
 
     fn stop_sounds(&self, channel: Option<i32>) {
         self.log.borrow_mut().sound_stops.push(channel);
+    }
+
+    fn play_video_audio(&self, video: &VideoAudio) {
+        let mut log = self.log.borrow_mut();
+        log.video_audio.push(VideoAudioEvent::Play(video.clone()));
+    }
+
+    fn set_video_audio_state(&self, file: &str, state: VideoAudioState) {
+        self.log
+            .borrow_mut()
+            .video_audio
+            .push(VideoAudioEvent::State {
+                file: file.to_owned(),
+                state,
+            });
+    }
+
+    fn seek_video_audio(&self, file: &str, ms: u32) {
+        self.log
+            .borrow_mut()
+            .video_audio
+            .push(VideoAudioEvent::Seek {
+                file: file.to_owned(),
+                ms,
+            });
+    }
+
+    fn stop_video_audio(&self, file: &str) {
+        self.log
+            .borrow_mut()
+            .video_audio
+            .push(VideoAudioEvent::Stop {
+                file: file.to_owned(),
+            });
     }
 }
 

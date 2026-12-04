@@ -885,6 +885,14 @@ impl Pictures {
         self.shown.get(&id)
     }
 
+    /// The seek, in milliseconds, that command 290 type 19 asked of the video shown under `id`
+    /// since the last call; `None` when there is none or no picture is shown there.
+    pub fn take_video_seek_ms(&mut self, id: i32) -> Option<i32> {
+        self.shown
+            .get_mut(&id)
+            .and_then(|picture| picture.effects.take_video_seek_ms())
+    }
+
     /// The pictures attached to characters (command 290 type 52).
     pub fn attachments(&self) -> &PictureAttachments {
         &self.attachments

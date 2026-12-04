@@ -52,8 +52,12 @@ pub(super) const COLORS_GIVEN: i32 = 0x0200_0000;
 ///   `p1..p2` to `p3..duration` (the duration argument is the fourth
 ///   parameter); `27` empties the filter stack. Filters apply at once
 ///   (after the delay);
-/// - `15` and `16` do nothing, `17..=20` are accepted without being modelled
+/// - `15` and `16` do nothing, `17` is accepted without being modelled
 ///   ([`PictureEffect::Extended`]);
+/// - `18` sets a video picture's speed (`p1` percent; 0 or less pauses it), `19`
+///   seeks it to `p1` milliseconds and `20` sets its volume to `p1` percent
+///   ([`PictureEffect::VideoSpeed`], [`PictureEffect::VideoSeek`],
+///   [`PictureEffect::VideoVolume`]);
 /// - `28` change Z-order to `p1` (Sample Game
 ///   `SampleMapA` event 20: `[448, 0, 10, 10, 1, 0, 0]`).
 ///
@@ -148,11 +152,14 @@ pub(super) fn effect_command(
         },
         25 => PictureEffect::ResetEffects,
         kind @ (21..=24 | 26 | 27) => filter_effect(kind, [p1, p2, p3], duration)?,
-        kind @ 17..=20 => PictureEffect::Extended {
-            kind,
+        17 => PictureEffect::Extended {
+            kind: 17,
             value: p1,
             duration,
         },
+        18 => PictureEffect::VideoSpeed(p1),
+        19 => PictureEffect::VideoSeek(p1),
+        20 => PictureEffect::VideoVolume(p1),
         28 => PictureEffect::ZOrder(p1),
         _ => return None,
     };

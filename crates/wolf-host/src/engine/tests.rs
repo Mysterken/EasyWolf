@@ -6525,3 +6525,281 @@ fn a_two_finger_tap_cancels_a_native_window_even_while_the_game_reads_the_mouse(
     host.step();
     assert_eq!(host.events.interpreter.choices(), None, "a Cancel answers");
 }
+
+// ---- video pictures driven by commands 150, 124 and 290, with their sound ----------------------
+
+/// An event command with `int_args` and an optional string argument.
+fn video_command(command_type: u32, int_args: Vec<i32>, text: &str) -> EventCommand {
+    EventCommand {
+        command_type,
+        int_args,
+        branch_depth: 0,
+        str_args: if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![WolfString::new(text)]
+        },
+        route: None,
+    }
+}
+
+/// The scope the video tests run their commands in, and where their command 124 results land.
+const VIDEO_SCOPE: wolf_core::EventScope = wolf_core::EventScope {
+    map_id: 1,
+    event_id: wolf_core::NO_MAP_EVENT,
+};
+
+/// Variable `n` of the block command 124's results are written to in these tests.
+fn video_result(host: &EngineHost, n: i32) -> i32 {
+    host.events
+        .world
+        .variables
+        .get_int(VIDEO_SCOPE, 2_000_000 + n)
+}
+
+/// Runs `commands` as one event for one engine step.
+fn run_video_commands(host: &mut EngineHost, commands: &[EventCommand]) {
+    host.events.interpreter.start(VIDEO_SCOPE, commands);
+    host.step();
+}
+
+/// Command 150 showing the file picture `file` as picture 1.
+fn show_video_command(file: &str) -> EventCommand {
+    video_command(150, vec![0x00, 1], file)
+}
+
+/// Command 290 of effect `kind` (18 speed, 19 seek, 20 volume) with `value`, on picture 1.
+fn video_control(kind: i32, value: i32) -> EventCommand {
+    video_command(290, vec![kind << 4, 0, 1, 1, value, 0, 0], "")
+}
+
+/// Command 124 reading picture 1's `field` into result variable `n`.
+fn read_picture_field(n: i32, field: i32) -> EventCommand {
+    video_command(124, vec![2_000_000 + n, 0x4000, 1, field], "")
+}
+
+/// A host on a game folder holding `files`, with a [`RecordingAudio`] as its audio and a sound
+/// effect volume of `se_percent` (system variable 102).
+fn video_host(
+    files: &[(&str, Vec<u8>)],
+    se_percent: i32,
+) -> (EngineHost, wolf_core::RecordingAudio) {
+    let mut memory = MemoryFiles::new();
+    for (name, bytes) in files {
+        memory.insert(name, bytes.clone());
+    }
+    let mut game = AssetLoader::load_from(None);
+    game.files = Some(Arc::new(memory));
+    let mut host = EngineHost::new(game);
+    host.events.world.variables.system.insert(102, se_percent);
+    let audio = wolf_core::RecordingAudio::new();
+    host.set_audio(Box::new(audio.clone()));
+    (host, audio)
+}
+
+/// The position in milliseconds of the video `file`, as the player reports it.
+fn video_position(host: &EngineHost, file: &str) -> i32 {
+    host.videos.positions.borrow()[file]
+}
+
+#[test]
+fn an_avi_shown_by_command_150_decodes_frames_and_reports_its_timing_to_command_124() {
+    let file = "Picture/Clip.avi";
+    let (mut host, audio) = video_host(
+        &[(file, crate::video::tests::containers::sample_avi())],
+        100,
+    );
+    run_video_commands(&mut host, &[show_video_command(file)]);
+    assert_eq!(host.faults(), []);
+    let first = host.picture_textures[file].clone();
+    assert_eq!((first.width, first.height), (3, 2));
+    // 10 fps video on the 60 Hz clock: a new frame every sixth step.
+    for _ in 0..6 {
+        host.step();
+    }
+    assert_ne!(
+        host.picture_textures[file], first,
+        "the next frame is shown"
+    );
+    assert_eq!(video_position(&host, file), 100);
+
+    run_video_commands(
+        &mut host,
+        &[read_picture_field(0, 21), read_picture_field(1, 22)],
+    );
+    // The position is the one the player had when the reads ran; the length is the whole video.
+    assert!((100..=video_position(&host, file)).contains(&video_result(&host, 0)));
+    assert_eq!(video_result(&host, 1), 1000);
+    // The AVI has no sound track: the audio engine is never asked for one.
+    assert_eq!(audio.log().video_audio, vec![]);
+}
+
+#[test]
+fn an_mp4_shown_by_command_150_decodes_frames_and_starts_its_sound() {
+    let file = "Picture/Clip.mp4";
+    let (mut host, audio) = video_host(
+        &[(file, crate::video::tests::containers::sample_mp4())],
+        100,
+    );
+    run_video_commands(&mut host, &[show_video_command(file)]);
+    assert_eq!(host.faults(), []);
+    let first = host.picture_textures[file].clone();
+    assert_eq!((first.width, first.height), (32, 32));
+    // 30 fps on the 60 Hz clock: a new frame every second step.
+    host.step();
+    host.step();
+    assert_ne!(host.picture_textures[file], first);
+
+    run_video_commands(
+        &mut host,
+        &[read_picture_field(0, 21), read_picture_field(1, 22)],
+    );
+    assert_eq!(video_result(&host, 1), 266);
+    assert!(video_result(&host, 0) > 0);
+
+    let log = audio.log();
+    let [wolf_core::VideoAudioEvent::Play(played)] = log.video_audio.as_slice() else {
+        panic!("one track started: {:?}", log.video_audio);
+    };
+    assert_eq!(played.file, file);
+    assert_eq!((played.clip.sample_rate, played.clip.channels), (44_100, 1));
+    assert_eq!(played.clip.samples.len(), 5 * 1024);
+    assert!(!played.looping);
+    assert_eq!(played.start_ms, 0);
+    assert_eq!(played.state, wolf_core::VideoAudioState::default());
+}
+
+#[test]
+fn command_290_pause_speed_seek_and_volume_reach_the_player_and_the_audio_engine() {
+    use wolf_core::{VideoAudioEvent, VideoAudioState};
+    let file = "Picture/Clip.mp4";
+    // The sound effect volume is 50 %: the video's own volume is scaled by it.
+    let (mut host, audio) =
+        video_host(&[(file, crate::video::tests::containers::sample_mp4())], 50);
+    run_video_commands(&mut host, &[show_video_command(file)]);
+    let started = VideoAudioState {
+        volume: 0.5,
+        ..VideoAudioState::default()
+    };
+    assert_eq!(
+        audio.log().video_audio.len(),
+        1,
+        "{:?}",
+        audio.log().video_audio
+    );
+    let VideoAudioEvent::Play(played) = audio.log().video_audio[0].clone() else {
+        panic!("the first event starts the track");
+    };
+    assert_eq!(played.state, started);
+
+    // Speed 0 pauses the picture and holds the sound; the position stays.
+    run_video_commands(&mut host, &[video_control(18, 0)]);
+    let held = video_position(&host, file);
+    for _ in 0..8 {
+        host.step();
+    }
+    assert_eq!(video_position(&host, file), held, "a paused video holds");
+    let paused = VideoAudioState {
+        paused: true,
+        ..started
+    };
+    assert_eq!(
+        audio.log().video_audio.last(),
+        Some(&VideoAudioEvent::State {
+            file: file.to_owned(),
+            state: paused
+        })
+    );
+
+    // Speed 200 resumes at twice the rate, and tells the audio engine so.
+    run_video_commands(&mut host, &[video_control(18, 200)]);
+    let fast = VideoAudioState {
+        speed: 2.0,
+        ..started
+    };
+    assert_eq!(
+        audio.log().video_audio.last(),
+        Some(&VideoAudioEvent::State {
+            file: file.to_owned(),
+            state: fast
+        })
+    );
+    let before = video_position(&host, file);
+    for _ in 0..4 {
+        host.step();
+    }
+    let moved = video_position(&host, file) - before;
+    assert!(moved >= 100, "twice as fast: {moved} ms in 4 steps");
+
+    // Volume 40 % of the sound effect volume 50 %.
+    run_video_commands(&mut host, &[video_control(20, 40)]);
+    let quiet = VideoAudioState {
+        volume: 0.4 * 0.5,
+        ..fast
+    };
+    assert_eq!(
+        audio.log().video_audio.last(),
+        Some(&VideoAudioEvent::State {
+            file: file.to_owned(),
+            state: quiet
+        })
+    );
+
+    // A seek moves the player and the sound to the same position, once.
+    let events = audio.log().video_audio.len();
+    run_video_commands(&mut host, &[video_control(19, 100)]);
+    assert!(video_position(&host, file) >= 100);
+    assert_eq!(
+        audio.log().video_audio[events..],
+        [VideoAudioEvent::Seek {
+            file: file.to_owned(),
+            ms: 100
+        }]
+    );
+    host.step();
+    assert_eq!(
+        audio.log().video_audio.len(),
+        events + 1,
+        "the seek is carried out once"
+    );
+
+    // Erasing the picture stops the sound.
+    erase_picture(&mut host, 1);
+    host.step();
+    assert_eq!(
+        audio.log().video_audio.last(),
+        Some(&VideoAudioEvent::Stop {
+            file: file.to_owned()
+        })
+    );
+    assert!(!host.picture_textures.contains_key(file));
+}
+
+#[test]
+fn a_replaced_audio_engine_gets_the_track_of_a_playing_video_again() {
+    let file = "Picture/Clip.mp4";
+    let (mut host, first) = video_host(
+        &[(file, crate::video::tests::containers::sample_mp4())],
+        100,
+    );
+    run_video_commands(&mut host, &[show_video_command(file)]);
+    assert_eq!(first.log().video_audio.len(), 1);
+    let second = wolf_core::RecordingAudio::new();
+    host.set_audio(Box::new(second.clone()));
+    host.step();
+    assert_eq!(
+        first.log().video_audio.last(),
+        Some(&wolf_core::VideoAudioEvent::Stop {
+            file: file.to_owned()
+        }),
+        "the old engine is silenced"
+    );
+    assert!(
+        matches!(
+            second.log().video_audio.as_slice(),
+            [wolf_core::VideoAudioEvent::Play(_)]
+        ),
+        "the new one starts the track: {:?}",
+        second.log().video_audio
+    );
+}

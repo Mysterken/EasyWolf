@@ -14,7 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use wolf_core::{AudioEngine, BgmTrack, SoundEffect, SpeechRequest};
+use wolf_core::{AudioEngine, BgmTrack, SoundEffect, SpeechRequest, VideoAudio, VideoAudioState};
 
 use crate::settings::PlayerSettings;
 use crate::speech::SpeechEngine;
@@ -306,13 +306,45 @@ impl AudioEngine for ScaledAudio {
     fn take_errors(&self) -> Vec<String> {
         self.shared.inner.take_errors()
     }
+
+    fn play_video_audio(&self, video: &VideoAudio) {
+        let scale = self.shared.volumes.get().effects();
+        self.shared.inner.play_video_audio(&VideoAudio {
+            state: scaled_video_state(video.state, scale),
+            ..video.clone()
+        });
+    }
+
+    fn set_video_audio_state(&self, file: &str, state: VideoAudioState) {
+        let scale = self.shared.volumes.get().effects();
+        self.shared
+            .inner
+            .set_video_audio_state(file, scaled_video_state(state, scale));
+    }
+
+    fn seek_video_audio(&self, file: &str, ms: u32) {
+        self.shared.inner.seek_video_audio(file, ms);
+    }
+
+    fn stop_video_audio(&self, file: &str) {
+        self.shared.inner.stop_video_audio(file);
+    }
+}
+
+/// `state` with its volume multiplied by the effects factor `scale`; a video's sound is
+/// started and re-set like a sound effect, so its volume is fixed at each call.
+fn scaled_video_state(state: VideoAudioState, scale: f32) -> VideoAudioState {
+    VideoAudioState {
+        volume: state.volume * scale,
+        ..state
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
-    use wolf_core::RecordingAudio;
+    use wolf_core::{RecordingAudio, VideoAudioEvent};
 
     fn sound(volume: f32) -> SoundEffect {
         SoundEffect {
@@ -506,5 +538,57 @@ mod tests {
         assert!(recording.log().bgs.is_empty());
         assert_eq!(audio.active_sounds(), 0);
         assert!(audio.take_errors().is_empty());
+    }
+
+    fn video(volume: f32) -> VideoAudio {
+        VideoAudio {
+            file: "Movie/a.ogv".to_owned(),
+            clip: wolf_core::VideoAudioClip {
+                sample_rate: 48_000,
+                channels: 2,
+                samples: vec![0.0; 4].into(),
+            },
+            looping: false,
+            start_ms: 250,
+            state: VideoAudioState {
+                paused: false,
+                speed: 1.5,
+                volume,
+            },
+        }
+    }
+
+    #[test]
+    fn a_videos_sound_plays_at_master_times_se_and_keeps_the_rest_of_its_state() {
+        let (audio, _handle, recording) = setup(volumes(50, 100, 40));
+        audio.play_video_audio(&video(0.5));
+        audio.set_video_audio_state(
+            "Movie/a.ogv",
+            VideoAudioState {
+                paused: true,
+                speed: 2.0,
+                volume: 1.0,
+            },
+        );
+        audio.seek_video_audio("Movie/a.ogv", 900);
+        audio.stop_video_audio("Movie/a.ogv");
+
+        let log = recording.log();
+        let [
+            VideoAudioEvent::Play(played),
+            VideoAudioEvent::State { state, .. },
+            VideoAudioEvent::Seek { ms, .. },
+            VideoAudioEvent::Stop { file },
+        ] = log.video_audio.as_slice()
+        else {
+            panic!("events: {:?}", log.video_audio);
+        };
+        let scale = 0.5 * 0.4;
+        assert_eq!(played.state.volume, 0.5 * scale);
+        assert_eq!((played.start_ms, played.state.speed), (250, 1.5));
+        assert!(!played.state.paused && !played.looping);
+        assert_eq!(state.volume, scale);
+        assert!(state.paused);
+        assert_eq!((*ms, file.as_str()), (900, "Movie/a.ogv"));
     }
 }

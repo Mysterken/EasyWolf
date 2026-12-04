@@ -36,6 +36,23 @@ pub struct Info {
 }
 
 impl Info {
+    /// The geometry and timing of a stream that is not Theora (`.mp4`, `.avi`): the picture is
+    /// the whole frame and the Theora-only coding fields hold neutral values.
+    pub(super) fn plain(width: u32, height: u32, fps_num: u32, fps_den: u32) -> Self {
+        Self {
+            mb_width: width.div_ceil(16),
+            mb_height: height.div_ceil(16),
+            width,
+            height,
+            pic_x: 0,
+            pic_y: 0,
+            fps_num: fps_num.max(1),
+            fps_den: fps_den.max(1),
+            pixel_format: 0,
+            keyframe_shift: 0,
+        }
+    }
+
     /// Whether the chroma planes have half the luma width.
     pub(super) fn chroma_halved_x(&self) -> bool {
         self.pixel_format & 1 == 0

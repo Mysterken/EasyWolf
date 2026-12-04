@@ -141,7 +141,7 @@ pub mod test_support;
 pub use animation::event_sheet_column;
 pub use audio::{
     AudioEngine, AudioMixer, AudioRequest, BgmChange, BgmTrack, MapBgs, NullAudio, RecordingAudio,
-    SoundEffect, map_bgs,
+    SoundEffect, VideoAudio, VideoAudioClip, VideoAudioEvent, VideoAudioState, map_bgs,
 };
 pub use character_effect::{
     CharacterChange, CharacterChangeRequest, CharacterEffect, CharacterEffectRequest,

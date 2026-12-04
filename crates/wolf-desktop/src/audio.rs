@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rodio::mixer::Mixer;
 use rodio::source::ChannelVolume;
 use rodio::{ChannelCount, DeviceSinkBuilder, MixerDeviceSink, Player, SampleRate, Source};
-use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
+use wolf_core::{AudioEngine, BgmTrack, SoundEffect, VideoAudio, VideoAudioState};
 use wolf_host::native_audio::output::Mixing;
-use wolf_host::native_audio::{SoundFiles, SoundLibrary, UiVoice};
+use wolf_host::native_audio::{SoundFiles, SoundLibrary, UiVoice, VideoVoices};
 use wolf_host::ui_feedback::DEFAULT_RATE;
 use wolf_host::{GameFiles, resolve_ignoring_case};
 
@@ -241,6 +241,8 @@ struct Output {
     bgs: RefCell<HashMap<i32, Player>>,
     /// Sound effects still playing, so a stop can reach them.
     sounds: RefCell<Vec<ActiveSound>>,
+    /// The sound of each video picture on screen.
+    videos: VideoVoices,
 }
 
 /// Plays audio on the default output device, or nothing when there is none
@@ -363,6 +365,7 @@ impl DesktopAudio {
                 bgm: RefCell::new(None),
                 bgs: RefCell::new(HashMap::new()),
                 sounds: RefCell::new(Vec::new()),
+                videos: VideoVoices::default(),
             }),
             Err(error) => {
                 eprintln!("warning: no audio output ({error}); running silent");
@@ -562,6 +565,34 @@ impl AudioEngine for DesktopAudio {
             && let Some(sink) = output.bgm.borrow_mut().take()
         {
             sink.stop();
+        }
+    }
+
+    fn play_video_audio(&self, video: &VideoAudio) {
+        if let Some(output) = &self.output {
+            output
+                .videos
+                .play(video, |source| output.backend.play(source));
+        }
+    }
+
+    fn set_video_audio_state(&self, file: &str, state: VideoAudioState) {
+        if let Some(output) = &self.output {
+            output.videos.set_state(file, state);
+        }
+    }
+
+    fn seek_video_audio(&self, file: &str, ms: u32) {
+        if let Some(output) = &self.output {
+            output
+                .videos
+                .seek(file, ms, |source| output.backend.play(source));
+        }
+    }
+
+    fn stop_video_audio(&self, file: &str) {
+        if let Some(output) = &self.output {
+            output.videos.stop(file);
         }
     }
 }
@@ -792,6 +823,7 @@ pub(crate) mod tests {
             bgm: RefCell::new(None),
             bgs: RefCell::new(HashMap::new()),
             sounds: RefCell::new(Vec::new()),
+            videos: VideoVoices::default(),
         });
         (audio, stream)
     }
