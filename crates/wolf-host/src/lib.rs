@@ -148,7 +148,8 @@ pub use audio_volume::{SpeechGain, VolumeHandle, Volumes, scaled_speech};
 #[cfg(not(target_arch = "wasm32"))]
 pub use clock::InstantClock;
 pub use container_keys::{
-    ContainerContext, ContainerKeyResolver, ContainerKeys, ContainerOrigin, GameExecutables,
+    ContainerContext, ContainerKeyResolver, ContainerKeys, ContainerOrigin, ContainerSiblings,
+    GameExecutables,
 };
 pub use containers::{
     ContainerError, ContainerProvider, ContainerRegistry, RegistrySeed, WolfArchiveFiles,

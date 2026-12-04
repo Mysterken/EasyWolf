@@ -383,3 +383,129 @@ fn a_context_opens_executables_by_plain_name_only() {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// A resolver that gives the bytes of the file `Key.bin` beside the container as the passphrase.
+fn sibling_key_as_passphrase(
+    context: &ContainerContext,
+    _refusal: Refusal,
+) -> Option<ContainerKeys> {
+    context
+        .read_sibling("Key.bin")
+        .map(ContainerKeys::passphrase)
+}
+
+#[test]
+fn files_in_memory_show_the_resolver_the_files_beside_a_container() {
+    let registry = stub_container::registry().with_key_resolver(sibling_key_as_passphrase);
+    let mut memory = MemoryFiles::new();
+    memory.insert("BasicData/Game.dat", b"loose".to_vec());
+    memory.insert(
+        "Sub/SE.stub",
+        stub_container::locked_container(&[("Step.ogg", b"OggS")], b"pass"),
+    );
+    memory.insert("Sub/Key.bin", b"pass".to_vec());
+    // No key beside this one: the key one folder down is not its sibling.
+    memory.insert(
+        "Top.stub",
+        stub_container::locked_container(&[("Jump.ogg", b"jump")], b"pass"),
+    );
+
+    let files = open_memory_files_with(memory, &registry);
+    assert_eq!(files.read("SE/Step.ogg"), Some(b"OggS".to_vec()));
+    assert_eq!(files.read("Top/Jump.ogg"), None);
+}
+
+#[test]
+fn a_context_reads_siblings_ignoring_case() {
+    let registry = stub_container::registry().with_key_resolver(sibling_key_as_passphrase);
+    let mut memory = MemoryFiles::new();
+    memory.insert("BasicData/Game.dat", b"loose".to_vec());
+    memory.insert(
+        "Sub/SE.stub",
+        stub_container::locked_container(&[("Step.ogg", b"OggS")], b"pass"),
+    );
+    memory.insert("Sub/KEY.BIN", b"pass".to_vec());
+
+    let files = open_memory_files_with(memory, &registry);
+    assert_eq!(files.read("SE/Step.ogg"), Some(b"OggS".to_vec()));
+}
+
+#[test]
+fn a_context_reads_siblings_by_plain_name_only() {
+    let mut memory = MemoryFiles::new();
+    memory.insert("Key.bin", b"root".to_vec());
+    memory.insert("Sub/Key.bin", b"sub".to_vec());
+    memory.insert("Sub/Deeper/Key.bin", b"deeper".to_vec());
+    let context = ContainerContext::new("Sub/SE.stub", ContainerOrigin::Files)
+        .with_siblings_of(Arc::new(memory));
+    assert_eq!(context.read_sibling("key.bin"), Some(b"sub".to_vec()));
+    for name in [
+        "",
+        ".",
+        "..",
+        "../Key.bin",
+        "Deeper/Key.bin",
+        "Deeper\\Key.bin",
+    ] {
+        assert!(context.read_sibling(name).is_none(), "{name:?}");
+    }
+    assert!(
+        ContainerContext::detached("SE.stub")
+            .read_sibling("Key.bin")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_folder_on_disk_shows_the_resolver_the_files_beside_its_archive() {
+    let root = scratch("disk-siblings");
+    let data = root.join("Data");
+    write(&data.join("BasicData").join("Game.dat"), b"loose");
+    write(
+        &data.join("SE.stub"),
+        &stub_container::locked_container(&[("Step.ogg", b"OggS")], b"pass"),
+    );
+    write(&data.join("key.BIN"), b"pass");
+    let registry = stub_container::registry().with_key_resolver(sibling_key_as_passphrase);
+
+    let files = crate::files::open_dir_files_with(&data, &registry);
+    assert_eq!(files.refusal(), None);
+    assert_eq!(files.read("SE/Step.ogg"), Some(b"OggS".to_vec()));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn an_archive_given_alone_shows_the_resolver_the_files_beside_it() {
+    let root = scratch("alone-siblings");
+    let archive = root.join("Data").join("Data.wolf");
+    write(
+        &archive,
+        &v3_archive(b"sibling pass", &[("BasicData/Game.dat", b"packed")]),
+    );
+    write(&root.join("Data").join("Key.bin"), b"sibling pass");
+    let registry = ContainerRegistry::builtin().with_key_resolver(sibling_key_as_passphrase);
+
+    let files = crate::files::open_archive_files_with(&archive, &registry).unwrap();
+    assert_eq!(files.read("BasicData/Game.dat"), Some(b"packed".to_vec()));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_zip_package_shows_the_resolver_the_files_beside_a_container() {
+    use crate::sideload::test_support::zip;
+    let root = scratch("zip-siblings");
+    let locked = stub_container::locked_container(&[("Step.ogg", b"OggS")], b"pass");
+    let package = root.join("Game.zip");
+    let entries: [(&[u8], &[u8], bool); 4] = [
+        (b"Game/Game.exe", b"MZ synthetic", true),
+        (b"Game/Data/BasicData/Game.dat", b"loose", false),
+        (b"Game/Data/SE.stub", &locked, false),
+        (b"Game/Data/Key.bin", b"pass", false),
+    ];
+    write(&package, &zip(&entries));
+    let registry = stub_container::registry().with_key_resolver(sibling_key_as_passphrase);
+
+    let game = crate::zip_files::open_zip_game(&package, &registry).unwrap();
+    assert_eq!(game.files.read("SE/Step.ogg"), Some(b"OggS".to_vec()));
+    let _ = std::fs::remove_dir_all(root);
+}

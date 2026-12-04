@@ -1,5 +1,5 @@
 //! The hooks for containers whose keys the player is not given: where a container was
-//! found ([`ContainerContext`]), and the resolvers a [`ContainerRegistry`] asks for keys
+//! found, with its game's executables and the files beside it ([`ContainerContext`]), and the resolvers a [`ContainerRegistry`] asks for keys
 //! ([`ContainerKeyResolver`]).
 //!
 //! A container that needs a key the registry does not hold is refused for it
@@ -87,6 +87,67 @@ impl GameExecutables for FolderExecutables {
     }
 }
 
+/// The other files in the folder that holds a container, read only when one is asked for.
+pub trait ContainerSiblings: Send + Sync {
+    /// The file called `name` (a plain file name, matched ignoring case) in the folder that
+    /// holds the container, read whole; `None` when there is none or it cannot be read.
+    fn read_sibling(&self, name: &str) -> Option<Vec<u8>>;
+}
+
+/// The siblings of a container among a game's files: the entries of the folder `folder` of
+/// them (`""` for the root).
+struct FilesSiblings {
+    files: Arc<dyn GameFiles>,
+    folder: String,
+}
+
+impl ContainerSiblings for FilesSiblings {
+    fn read_sibling(&self, name: &str) -> Option<Vec<u8>> {
+        let prefix = if self.folder.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", self.folder)
+        };
+        let path = self.files.list(&self.folder).into_iter().find(|path| {
+            path.strip_prefix(&prefix)
+                .is_some_and(|entry| entry.eq_ignore_ascii_case(name))
+        })?;
+        self.files.read(&path)
+    }
+}
+
+/// The siblings of a container file in a folder on disk.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone)]
+pub(crate) struct FolderSiblings {
+    folder: PathBuf,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FolderSiblings {
+    /// The siblings of the container file at `path`: the files of the folder that holds it.
+    pub(crate) fn of(path: &std::path::Path) -> Self {
+        let folder = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new("."));
+        Self {
+            folder: folder.to_path_buf(),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ContainerSiblings for FolderSiblings {
+    fn read_sibling(&self, name: &str) -> Option<Vec<u8>> {
+        let path = resolve_ignoring_case(&self.folder, name)?;
+        if !path.is_file() {
+            return None;
+        }
+        std::fs::read(path).ok()
+    }
+}
+
 /// Whether `name` names a file in a folder, not a path out of it.
 fn is_plain_file_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\'])
@@ -100,16 +161,19 @@ pub struct ContainerContext {
     location: Option<String>,
     origin: ContainerOrigin,
     executables: Option<Arc<dyn GameExecutables>>,
+    siblings: Option<Arc<dyn ContainerSiblings>>,
 }
 
 impl ContainerContext {
-    /// The context of the container `name` found at `origin`, with no executable to show.
+    /// The context of the container `name` found at `origin`, with no executable or sibling
+    /// file to show.
     pub fn new(name: impl Into<String>, origin: ContainerOrigin) -> Self {
         Self {
             name: name.into(),
             location: None,
             origin,
             executables: None,
+            siblings: None,
         }
     }
 
@@ -137,6 +201,24 @@ impl ContainerContext {
     #[must_use]
     pub fn with_executables_of(self, files: Arc<dyn GameFiles>) -> Self {
         self.with_executables(Arc::new(FilesExecutables(files)))
+    }
+
+    /// The context with `siblings` as the files beside the container.
+    #[must_use]
+    pub fn with_siblings(mut self, siblings: Arc<dyn ContainerSiblings>) -> Self {
+        self.siblings = Some(siblings);
+        self
+    }
+
+    /// The context with the files beside the container among `files`: the entries of the
+    /// folder of `files` that holds [`Self::name`].
+    #[must_use]
+    pub fn with_siblings_of(self, files: Arc<dyn GameFiles>) -> Self {
+        let folder = self
+            .name
+            .rsplit_once('/')
+            .map_or_else(String::new, |(folder, _)| folder.to_owned());
+        self.with_siblings(Arc::new(FilesSiblings { files, folder }))
     }
 
     /// The name the container is mounted under: a path on disk, a path among the game's files,
@@ -172,6 +254,16 @@ impl ContainerContext {
             .iter()
             .find_map(|&name| Some((name, self.executable(name)?)))
     }
+
+    /// The file called `name` (a plain file name, matched ignoring case) in the folder that
+    /// holds the container, read whole: a file the game keeps beside its archives. `None` when
+    /// there is none, or when the context knows no folder (a container given alone).
+    pub fn read_sibling(&self, name: &str) -> Option<Vec<u8>> {
+        if !is_plain_file_name(name) {
+            return None;
+        }
+        self.siblings.as_ref()?.read_sibling(name)
+    }
 }
 
 /// The name and origin only: the executables are opened when asked for.
@@ -182,6 +274,7 @@ impl fmt::Debug for ContainerContext {
             .field("location", &self.location())
             .field("origin", &self.origin)
             .field("executables", &self.executables.is_some())
+            .field("siblings", &self.siblings.is_some())
             .finish()
     }
 }
