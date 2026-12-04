@@ -202,7 +202,7 @@ In addition to remote streaming, EasyWolf supports instant local sideloading:
 The Web Player is configured as a standalone Progressive Web App (PWA):
 
 - **Atomic Web Storage Save Persistence:** In-game saves (`Save*.sav`) are persisted atomically to browser `localStorage` (`crates/wolf-web/src/folder.rs`, `LocalStorage` implementing `SaveStore`). Keys are isolated per game slug under `easywolf:<slug>:save:` namespaces, persisting across browser restarts and offline play.
-- **ServiceWorker Caching (`sw.js`):** The service worker caches core application shell assets (`wolf_web.js`, `wolf_web_bg.wasm`, `index.html`, `manifest.webmanifest`, icons). Asset downloads and SoundFont requests pass through untouched.
+- **ServiceWorker Caching (`sw.js`) & Build Versioning:** The service worker uses a network-first, revalidated strategy for core application shell assets (`wolf_web.js`, `wolf_web_bg.wasm`, `index.html`, `manifest.webmanifest`, icons), falling back to the `easywolf-shell:v2` cache when offline. Builds emit `pkg/version.json` with a content digest so the page cache-busts module imports and detects newer deployments automatically. Asset downloads and SoundFont requests pass through untouched.
 - **Installable Desktop/Mobile App:** Players can install the Web Player from their browser's address bar to run it in a dedicated window without browser chrome.
 
 ---

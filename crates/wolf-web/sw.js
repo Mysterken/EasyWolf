@@ -1,8 +1,11 @@
 //
 // The offline shell of the browser client: index.html, the wasm module that
-// pkg/ holds, the manifest and the icons are kept in the `easywolf-shell:v1`
-// cache and answered from it first, then refreshed from the network in the
-// background, so the page opens at once with no connection.
+// pkg/ holds, the manifest and the icons are kept in the `easywolf-shell:v2`
+// cache. Each request goes to the network first, revalidated with the server
+// so a rebuilt file is picked up at once (an unchanged one costs a 304); the
+// cached copy answers only when the network fails, so the page still opens
+// with no connection. pkg/version.json is not a shell path: the page's build
+// check always reaches the server.
 //
 // Game data is none of this worker's business. A streamed archive is read by
 // byte ranges and stored by the engine's PersistentCache (`easywolf:*`
@@ -12,7 +15,7 @@
 // below, and the page's own navigations, are answered here.
 "use strict";
 
-const CACHE = "easywolf-shell:v1";
+const CACHE = "easywolf-shell:v2";
 const SHELL_PREFIX = "easywolf-shell:";
 
 const SHELL_PATHS = [
@@ -77,30 +80,21 @@ function shellKey(request) {
   return SHELL_URLS.has(bare) ? bare : null;
 }
 
-/** Fetches `request` and stores a good answer under `key`. */
-async function refresh(key, request) {
-  const response = await fetch(request);
-  if (response.ok && response.type === "basic") {
-    const cache = await caches.open(CACHE);
-    await cache.put(key, response.clone());
-  }
-  return response;
-}
-
+/** Answers from the network, revalidated, keeping a good answer under `key`;
+    the cached copy stands in only when the network fails. */
 async function respond(event, key) {
-  const cached = await (await caches.open(CACHE)).match(key);
-  if (cached) {
-    // Cache first; the refresh lands for the next load.
-    event.waitUntil(refresh(key, event.request).catch(() => {}));
-    return cached;
-  }
   try {
-    return await refresh(key, event.request);
-  } catch (error) {
-    if (event.request.mode === "navigate") {
-      const index = await (await caches.open(CACHE)).match(INDEX_URL);
-      if (index) return index;
+    const response = await fetch(new Request(event.request, { cache: "no-cache" }));
+    if (response.ok && response.type === "basic") {
+      const copy = response.clone();
+      event.waitUntil(caches.open(CACHE).then((cache) => cache.put(key, copy)));
     }
+    return response;
+  } catch (error) {
+    const cached = await caches.open(CACHE).then((cache) =>
+      cache.match(event.request.mode === "navigate" ? INDEX_URL : key),
+    );
+    if (cached) return cached;
     throw error;
   }
 }

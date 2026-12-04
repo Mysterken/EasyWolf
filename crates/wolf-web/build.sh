@@ -35,7 +35,23 @@ CARGO_PROFILE_RELEASE_STRIP=false cargo build --manifest-path "$root/Cargo.toml"
     --target wasm32-unknown-unknown --release
 wasm-bindgen --target web --no-typescript --out-dir "$here/pkg" \
     "$target_dir/wasm32-unknown-unknown/release/wolf_web.wasm"
-echo "built $here/pkg"
+
+# pkg/version.json names this build: the first 16 hex digits of the SHA-256 of
+# the wasm module, its JS glue and the page. The page reads it (never cached)
+# to load the matching pkg files and to notice when a newer build is served.
+hash_stdin() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256
+    else
+        python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
+    fi
+}
+version=$(cat "$here/pkg/wolf_web_bg.wasm" "$here/pkg/wolf_web.js" "$here/index.html" \
+    | hash_stdin | cut -c1-16)
+printf '{"version":"%s"}\n' "$version" > "$here/pkg/version.json"
+echo "built $here/pkg (version $version)"
 
 if [ $# -eq 0 ]; then
     exit 0

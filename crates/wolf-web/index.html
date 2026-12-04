@@ -932,12 +932,22 @@
   </div>
 
   <!-- The offline shell (sw.js): the page, engine and icons open with no
-       network once visited. Game data is never touched by it. -->
+       network once visited. Game data is never touched by it. The worker is
+       fetched past the HTTP cache so a new one is seen at once, and a page
+       that a newer worker takes over reloads once to run the new files. -->
   <script>
     if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      let reloading = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!hadController || reloading) return;
+        reloading = true;
+        window.location.reload();
+      });
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js').then((reg) => {
+        navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then((reg) => {
           console.info('[EasyWolf PWA] Service worker registered:', reg.scope);
+          reg.update().catch(() => {});
         }).catch((err) => {
           console.warn('[EasyWolf PWA] Service worker registration failed:', err);
         });
@@ -946,7 +956,24 @@
   </script>
 
   <script type="module">
-    import init, { WebGame, stream_game, stored_archive_size } from "./pkg/wolf_web.js";
+    /** The build the server holds now (`pkg/version.json`), or null when it
+        cannot be read (offline, or a deployment without the file). */
+    const fetchBuildVersion = async () => {
+      try {
+        const response = await fetch("./pkg/version.json", { cache: "no-store" });
+        if (!response.ok) return null;
+        const data = await response.json();
+        return typeof data.version === "string" && data.version !== "" ? data.version : null;
+      } catch {
+        return null;
+      }
+    };
+    /** The build this page runs; its files are requested with it as a query
+        so a rebuilt module is never served from an older cached copy. */
+    const loadedVersion = await fetchBuildVersion();
+    const versionQuery = loadedVersion === null ? "" : `?v=${encodeURIComponent(loadedVersion)}`;
+    const { default: init, WebGame, stream_game, stored_archive_size } =
+      await import(`./pkg/wolf_web.js${versionQuery}`);
 
     const status = document.getElementById("status");
     const params = new URLSearchParams(location.search);
@@ -1872,7 +1899,11 @@
     archiveKeysText = loadArchiveKeys();
 
     try {
-      await init();
+      await init(
+        loadedVersion === null
+          ? undefined
+          : { module_or_path: `./pkg/wolf_web_bg.wasm${versionQuery}` },
+      );
       attachDrop();
       attachKeysSettings();
       const explicit = params.has("game");
@@ -1919,6 +1950,49 @@
       show(`EasyWolf failed to start: ${error.message ?? error}`);
       window.easywolfSplash.hide();
     }
+
+    /** Looks for a newer build when the tab comes back to the front. With no
+        game running the page reloads into it; a running game is never
+        interrupted, only told. */
+    const UPDATE_CHECK_INTERVAL_MS = 2000;
+    let lastUpdateCheck = 0;
+    let announcedVersion = null;
+    const checkForNewBuild = async () => {
+      const now = Date.now();
+      if (loadedVersion === null || now - lastUpdateCheck < UPDATE_CHECK_INTERVAL_MS) return;
+      lastUpdateCheck = now;
+      const latestVersion = await fetchBuildVersion();
+      if (latestVersion === null || latestVersion === loadedVersion) return;
+      if ("caches" in window) {
+        for (const name of await caches.keys()) {
+          if (name.startsWith("easywolf-shell:")) await caches.delete(name);
+        }
+      }
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.getRegistration()
+          .then((registration) => registration?.update())
+          .catch(() => {});
+      }
+      if (current === null && !busy) {
+        // One reload per version, so a server that keeps serving older files
+        // cannot loop the page.
+        const key = `easywolf-reloaded:${latestVersion}`;
+        try {
+          if (sessionStorage.getItem(key) !== null) return;
+          sessionStorage.setItem(key, "1");
+        } catch {
+          return;
+        }
+        window.location.reload();
+      } else if (announcedVersion !== latestVersion) {
+        announcedVersion = latestVersion;
+        notify("New EasyWolf build available — reload the page to update.");
+      }
+    };
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") checkForNewBuild();
+    });
+    window.addEventListener("focus", checkForNewBuild);
   </script>
 </body>
 </html>

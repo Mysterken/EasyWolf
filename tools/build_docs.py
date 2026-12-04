@@ -154,6 +154,19 @@ def assemble_web_player(env, rebuild: bool = True):
         # Format player page with global navigation
         format_script = TOOLS_DIR / "format_play_portal.py"
         subprocess.run([sys.executable, str(format_script), str(play_dir / "index.html")], check=True)
+
+        # Build version the page reads (uncached) to load matching pkg files
+        # and to notice a newer deployment: a digest of the module, the glue
+        # and the page.
+        import hashlib
+        import json
+
+        digest = hashlib.sha256()
+        for part in (wasm_bg, play_pkg / "wolf_web.js", play_dir / "index.html"):
+            digest.update(part.read_bytes())
+        (play_pkg / "version.json").write_text(
+            json.dumps({"version": digest.hexdigest()[:16]}) + "\n", encoding="utf-8"
+        )
     elif not (play_dir / "index.html").exists() or (play_dir / "index.html").stat().st_size < 100:
         # If wasm is not available yet and index.html is missing or a raw mdbook stub, provide styled placeholder
         play_dir.mkdir(parents=True, exist_ok=True)
