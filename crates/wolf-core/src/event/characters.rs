@@ -322,7 +322,7 @@ impl EventRunner {
     }
 }
 
-/// The route settings of a command 290 change (types 10..=16 and 50).
+/// The route settings of a command 290 change (types 10..=16, 50 and 51).
 pub(super) fn change_settings(actor: &mut EventActor, change: &CharacterChange) {
     match change {
         CharacterChange::Graphic(name) => actor.sprite = Some(name.clone()),
@@ -336,6 +336,8 @@ pub(super) fn change_settings(actor: &mut EventActor, change: &CharacterChange) 
         CharacterChange::MoveSpeed(speed) => actor.move_speed = *speed,
         CharacterChange::MoveFrequency(frequency) => actor.move_frequency = *frequency,
         CharacterChange::Opacity(opacity) => actor.opacity = *opacity,
+        CharacterChange::OverlayLayer { slot, path } => actor.set_overlay_layer(*slot, path),
+        CharacterChange::ClearOverlays => actor.clear_overlay_layers(),
         _ => {}
     }
 }

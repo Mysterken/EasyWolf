@@ -344,21 +344,64 @@ pub(crate) fn sheet_frame_placement<'a>(
     entity: &RenderEntity<'a>,
     tile_size: u32,
 ) -> Option<(&'a Texture, Rect, (i32, i32))> {
-    let EntityGraphic::Sheet {
-        texture,
-        column,
-        facing,
-    } = entity.graphic
-    else {
+    let EntityGraphic::Sheet { texture, .. } = entity.graphic else {
         return None;
     };
-    let frame = entity.cell(texture, column, facing)?;
+    sheet_placement(camera, entity, texture, tile_size)
+}
+
+/// `sheet`'s cell at the entity's own frame (column and facing) and the screen position of its
+/// top-left corner, anchored as the entity's own sheet is. `None` for a tile graphic or a sheet
+/// with no such cell.
+fn sheet_placement<'a>(
+    camera: &Camera2D,
+    entity: &RenderEntity<'_>,
+    sheet: &'a Texture,
+    tile_size: u32,
+) -> Option<(&'a Texture, Rect, (i32, i32))> {
+    let EntityGraphic::Sheet { column, facing, .. } = entity.graphic else {
+        return None;
+    };
+    let frame = entity.cell(sheet, column, facing)?;
     let (offset_x, offset_y) = anchor_offset(tile_size, frame.width, frame.height);
     let at = camera.world_to_screen(
         entity.world_x + offset_x,
         entity.world_y + offset_y - entity.lift,
     );
-    Some((texture, frame, at))
+    Some((sheet, frame, at))
+}
+
+/// Hands `each` the sheet draws of a character in painting order, as `(sheet, cell, top-left)`:
+/// the overlay layers of a negative slot, then the character's own sheet, then the layers of a
+/// positive slot (each group in ascending slot order, [`RenderEntity::overlays`]). Every sheet
+/// is cut at the character's own frame and anchored alike, so the layers line up. Nothing for a
+/// tile graphic.
+pub(crate) fn sheet_layers<'a>(
+    camera: &Camera2D,
+    entity: &RenderEntity<'a>,
+    tile_size: u32,
+    mut each: impl FnMut(&'a Texture, Rect, (i32, i32)),
+) {
+    if !matches!(entity.graphic, EntityGraphic::Sheet { .. }) {
+        return;
+    }
+    let layers = |behind: bool| {
+        entity
+            .overlays
+            .into_iter()
+            .flat_map(|overlays| overlays.sheets())
+            .filter(move |&(slot, _)| if behind { slot < 0 } else { slot > 0 })
+            .filter_map(|(_, sheet)| sheet_placement(camera, entity, sheet, tile_size))
+    };
+    for (sheet, frame, at) in layers(true) {
+        each(sheet, frame, at);
+    }
+    if let Some((sheet, frame, at)) = sheet_frame_placement(camera, entity, tile_size) {
+        each(sheet, frame, at);
+    }
+    for (sheet, frame, at) in layers(false) {
+        each(sheet, frame, at);
+    }
 }
 
 /// Draws a character-sheet entity's frame, bottom-center anchored to the tile
@@ -369,9 +412,9 @@ pub(crate) fn draw_sheet_frame(
     entity: &RenderEntity<'_>,
     tile_size: u32,
 ) {
-    if let Some((texture, frame, at)) = sheet_frame_placement(camera, entity, tile_size) {
+    sheet_layers(camera, entity, tile_size, |texture, frame, at| {
         draw_sheet_frame_at(dest, texture, frame, at, entity, tile_size);
-    }
+    });
 }
 
 /// Draws `frame` of the sheet `texture` with its top-left corner at the screen position `at`, as

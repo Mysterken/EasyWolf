@@ -195,7 +195,9 @@ fn map_position_info(
 ///   / height, `17` "This Common Event ID" (-1 outside a common
 ///   event); fields above 35 (and below 0) read 0;
 /// - `2` map coordinates `[x, y]`, both read as references, halved when
-///   the header has [`info_flags::HALF_UNIT`]; the
+///   the header has [`info_flags::HALF_UNIT`] (except the passability reads, sub-modes `2` and
+///   `3`, which then take the half tile as it is, see
+///   [`MapInfo::is_half_tile_raw_passable`]); the
 ///   sub-mode in bits 16..24 (table): `0` the terrain tag, `1`
 ///   the ID of the map event on the tile (-1 for none), `2` the passability
 ///   of the tiles alone and `3` of the tiles and the solid map events
@@ -242,7 +244,13 @@ pub(super) fn info_value(
             }
         }
         (3, &[field, ..]) => system_info(field, scope, sources),
-        (2, &[raw_x, raw_y, ..]) => map_position_info(header, raw_x, raw_y, scope, sources),
+        (2, &[raw_x, raw_y, ..]) => {
+            if is_picture_at_mode(header) {
+                map_position_info(header, raw_x, raw_y, scope, sources)
+            } else {
+                map_coordinate_info(header, raw_x, raw_y, scope, sources)
+            }
+        }
         (4, &[id, field, ..]) => {
             let id = scope.get_int(id);
             if field == MOUSE_OVER_FIELD {
@@ -262,6 +270,68 @@ pub(super) fn info_value(
                 sources.metrics,
                 (scope.get_int(MOUSE_X_REF), scope.get_int(MOUSE_Y_REF)),
             )
+        }
+        _ => None,
+    }
+}
+
+/// Command 124 source 2, the map coordinates (see [`info_value`]).
+fn map_coordinate_info(
+    header: i32,
+    raw_x: i32,
+    raw_y: i32,
+    scope: &Scope<'_>,
+    sources: &InfoSources<'_>,
+) -> Option<i32> {
+    let map = sources.map;
+    let (mut x, mut y) = (scope.get_int(raw_x), scope.get_int(raw_y));
+    let sub_mode = (header & info_flags::SUB_MODE_MASK) >> 16;
+    // The screen conversions (spec section 6): the
+    // half-tile flag only changes the units of the tile-to-screen
+    // pair, and the screen-point reads ignore it.
+    if let Some(mode) = SubMode::from_code(sub_mode) {
+        return match mode {
+            SubMode::TileToScreenX | SubMode::TileToScreenY => {
+                let half = header & info_flags::HALF_UNIT != 0;
+                let (sx, sy) = sources.screen.tile_to_screen(half, x, y);
+                Some(if mode == SubMode::TileToScreenX {
+                    sx
+                } else {
+                    sy
+                })
+            }
+            _ => sources.screen.read_screen_point(mode, x, y),
+        };
+    }
+    if header & info_flags::HALF_UNIT != 0 {
+        // The passability reads take half tiles as they are: the quarter of a tile
+        // a half tile falls in matters to them.
+        match sub_mode {
+            2 => return Some(i32::from(!map.is_half_tile_raw_passable(x, y))),
+            3 => return Some(i32::from(!map.is_half_tile_passable(x, y))),
+            _ => {}
+        }
+        (x, y) = (x.div_euclid(2), y.div_euclid(2));
+    }
+    match sub_mode {
+        0 => Some(map.terrain_tag(x, y)),
+        1 => Some(
+            map.event_at(x, y)
+                .map_or(-1, |id| i32::try_from(id).unwrap_or(-1)),
+        ),
+        2 => Some(i32::from(!map.is_raw_tile_passable(x, y))),
+        3 => Some(i32::from(!map.is_tile_passable(x, y))),
+        // A tile off the map reads 0 like the terrain tag: Game.exe's
+        // range check of the coordinates logs and does not stop the
+        // command (provisional: what it then writes is not confirmed).
+        4 => Some(map.top_tile_id(x, y).unwrap_or(0)),
+        layer @ 5..=7 => {
+            let layer = usize::try_from(layer.saturating_sub(5)).ok()?;
+            (layer < map.grid.layers).then(|| map.tile_id(x, y, layer).unwrap_or(0))
+        }
+        layer @ 8..=10 => {
+            let layer = usize::try_from(layer.saturating_sub(8)).ok()?;
+            (layer < map.grid.layers).then(|| map.tile_tag_layer(x, y, layer).unwrap_or(0))
         }
         _ => None,
     }

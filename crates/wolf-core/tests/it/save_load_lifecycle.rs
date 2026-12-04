@@ -61,8 +61,8 @@ fn files_load_into_and_save_from_string_variables() {
 fn load_file_reads_windows_line_breaks_as_line_feeds() {
     // A page written in Notepad ends its lines `\r\n`; the fake-desktop
     // fixture cuts it line by line and tests for the empty line with `== ""`,
-    // which a lone `\r` would fail. (Game.exe's handling is not confirmed: the
-    // fixture only works with the line feed alone.) A lone `\r` stays.
+    // which a lone `\r` would fail. The loaded text then goes through the
+    // string expander, which drops every remaining `\r` (a lone one too).
     let load = EventCommand {
         str_args: vec![WolfString::new("Data/page.txt")],
         ..command(122, &[3_000_001, 0x500, 0, 1])
@@ -75,7 +75,7 @@ fn load_file_reads_windows_line_breaks_as_line_feeds() {
     let (mut interpreter, mut world) = run(&[load]);
     world.strings = StringServices::new(files);
     interpreter.resume(&NONE, &mut world);
-    assert_eq!(world.variables.string(1), "a\n\nb\rc\n");
+    assert_eq!(world.variables.string(1), "a\n\nbc\n");
 }
 
 /// Command 122 Load File (`0x500`) of `file` into `S[0]`, which held

@@ -24,6 +24,8 @@ fn game_dat(footer_byte: u8, version: u16) -> WolfGameDat {
         sub_fonts: Default::default(),
         default_pc_graphic: Default::default(),
         title_plus: None,
+        loading_graphic: None,
+        loading_gauge: None,
         strings: Vec::new(),
         file_size: 0,
         unknown_size: 0,

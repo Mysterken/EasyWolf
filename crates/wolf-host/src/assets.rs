@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use wolf_core::save::executable_save_magic;
-use wolf_core::{CommonEvents, Databases, InlineImage, SystemInfo, map_panorama};
+use wolf_core::{CommonEvents, Databases, ImageCrop, InlineImage, SystemInfo, map_panorama};
 use wolf_parsers::pe_version::{EXE_VERSION_RECORD, ExeVersion};
 use wolf_parsers::tileset::passability::{ALL_BLOCKED, STAR_ABOVE};
 use wolf_parsers::{
@@ -192,6 +192,9 @@ pub struct LoadedGame<F = Arc<dyn GameFiles>> {
     /// Why the game is not played, when it is not ([`Refusal`]): front ends
     /// show the reason and do not start it.
     pub refusal: Option<Refusal>,
+    /// The picture `Game.dat` names to show while the game starts (shown in place of a blank
+    /// screen during the boot veil); `None` when it names none or the file does not load.
+    pub loading_texture: Option<Texture>,
 }
 
 impl<F> LoadedGame<F> {
@@ -221,6 +224,7 @@ impl<F> LoadedGame<F> {
             system_info,
             fonts,
             refusal,
+            loading_texture,
         } = self;
         let game = LoadedGame {
             title,
@@ -246,6 +250,7 @@ impl<F> LoadedGame<F> {
             system_info,
             fonts,
             refusal,
+            loading_texture,
         };
         (game, old)
     }
@@ -371,6 +376,10 @@ impl AssetLoader {
                 .unwrap_or_default()
                 .to_owned()
         };
+        let loading_texture = data.zip(game.as_ref()).and_then(|(data, game)| {
+            let file = game.loading_graphic.as_ref()?;
+            load_picture_texture(data, file.as_str())
+        });
         let title_main = title_parts(|game| Some(game.title.as_str()));
         let title_plus = title_parts(|game| game.title_plus.as_ref().map(|plus| plus.as_str()));
         LoadedGame {
@@ -402,6 +411,7 @@ impl AssetLoader {
                 .map(GameFonts::from_game_dat)
                 .unwrap_or_default(),
             refusal,
+            loading_texture,
         }
     }
 
@@ -1129,8 +1139,93 @@ pub fn load_event_texture(data: &dyn GameFiles, name: &str) -> Option<Texture> {
 
 /// The image of picture file `file` (a path in the `Data` folder, such as
 /// `Picture/FaceGraphic_Edy.png`), or `None` when it is missing or not a PNG or JPEG.
+///
+/// A path with a `<CUT/X<x0>-<x1>/Y<y0>-<y1>>` or `<DIV/X<cols>/Y<rows>/<pattern>>` tag loads the
+/// file after it and keeps the rectangle or cell the tag selects (`None` when that is empty or
+/// outside the image), as an `\img` path of a text does ([`load_inline_image`]).
 pub fn load_picture_texture(data: &dyn GameFiles, file: &str) -> Option<Texture> {
+    load_picture_texture_divided(data, file, (1, 1))
+}
+
+/// [`load_picture_texture`] for a picture cut into `divisions` (columns, rows) cells.
+///
+/// A `<CUT/..>` tag on a divided picture crops each cell of the grid, not the whole sheet
+/// (each cell is cropped, and the cropped cells are packed in the same grid).
+pub fn load_picture_texture_divided(
+    data: &dyn GameFiles,
+    file: &str,
+    divisions: (u32, u32),
+) -> Option<Texture> {
+    let (crop, path) = ImageCrop::split(file);
+    crop_texture_divided(load_whole_picture(data, path)?, crop, divisions)
+}
+
+/// The whole image of picture file `file`, as it is on disk: no tag of it is read.
+fn load_whole_picture(data: &dyn GameFiles, file: &str) -> Option<Texture> {
     first_parsed(data, [data_path(file)], decode_image)
+}
+
+/// Whether a crop of a picture cut into `divisions` applies per cell: a cut on a grid of more
+/// than one cell. A division tag selects one cell of the whole image either way.
+fn crops_per_cell(crop: ImageCrop, divisions: (u32, u32)) -> bool {
+    matches!(crop, ImageCrop::Cut { .. }) && (divisions.0 > 1 || divisions.1 > 1)
+}
+
+/// The part of `texture` that `crop` selects, `texture` itself without a crop; `None` when the
+/// selection is empty or outside the image. `divisions` is the picture's grid (columns, rows).
+///
+/// A cut on a divided picture is applied to each cell (`width / columns` by `height / rows`),
+/// clamped to it, and the cropped cells are packed in the same grid: the result is
+/// `columns * cut_width` by `rows * cut_height`, so the renderers' own division of the texture
+/// gives back the cropped cells. Any other crop, or one cell, is the plain crop.
+///
+/// When two pictures name the same tagged file with different divisions, the texture cached
+/// under the name is the one made for the first of them.
+pub(crate) fn crop_texture_divided(
+    texture: Texture,
+    crop: Option<ImageCrop>,
+    divisions: (u32, u32),
+) -> Option<Texture> {
+    let Some(crop) = crop else {
+        return Some(texture);
+    };
+    if crops_per_cell(crop, divisions) {
+        return crop_cells(&texture, crop, divisions);
+    }
+    let (x, y, width, height) = crop.rect(texture.width, texture.height)?;
+    let columns = x as usize..(x + width) as usize;
+    let mut pixels = Vec::with_capacity(width as usize * height as usize);
+    for row in y..y + height {
+        let start = row as usize * texture.width as usize;
+        pixels.extend_from_slice(
+            texture
+                .pixels
+                .get(start..start + texture.width as usize)?
+                .get(columns.clone())?,
+        );
+    }
+    Texture::from_rgba(width, height, pixels).ok()
+}
+
+/// The cropped cells of `texture` cut into `divisions`, packed in the same grid
+/// ([`crop_texture_divided`]); `None` when the cut leaves nothing of a cell.
+fn crop_cells(texture: &Texture, crop: ImageCrop, divisions: (u32, u32)) -> Option<Texture> {
+    let (columns, rows) = (divisions.0.max(1), divisions.1.max(1));
+    let (cell_width, cell_height) = (texture.width / columns, texture.height / rows);
+    let (x, y, width, height) = crop.rect(cell_width, cell_height)?;
+    let stride = texture.width as usize;
+    let packed_width = width.checked_mul(columns)? as usize;
+    let mut pixels = Vec::with_capacity(packed_width * (height.checked_mul(rows)? as usize));
+    for row in 0..rows {
+        for line in 0..height {
+            let source_row = (row * cell_height + y + line) as usize;
+            for column in 0..columns {
+                let start = source_row * stride + (column * cell_width + x) as usize;
+                pixels.extend_from_slice(texture.pixels.get(start..start + width as usize)?);
+            }
+        }
+    }
+    Texture::from_rgba(width * columns, height * rows, pixels).ok()
 }
 
 /// System database type "Character Sprites": one character sheet per row.
@@ -1244,42 +1339,51 @@ pub fn load_text_colors(databases: &Databases) -> Vec<Color> {
 /// and keeps the cell or the rectangle the tag selects (`None` when that
 /// is empty or outside the image).
 pub fn load_inline_image(data: &dyn GameFiles, image: &InlineImage) -> Option<Texture> {
-    let texture = load_picture_texture(data, &image.file())?;
-    let Some(crop) = image.crop() else {
-        return Some(texture);
-    };
-    let (x, y, width, height) = crop.rect(texture.width, texture.height)?;
-    let columns = x as usize..(x + width) as usize;
-    let mut pixels = Vec::with_capacity(width as usize * height as usize);
-    for row in y..y + height {
-        let start = row as usize * texture.width as usize;
-        pixels.extend_from_slice(
-            texture
-                .pixels
-                .get(start..start + texture.width as usize)?
-                .get(columns.clone())?,
-        );
-    }
-    Texture::from_rgba(width, height, pixels).ok()
+    load_picture_texture(data, &picture_path(image))
 }
 
-/// The `(width, height)` of picture file `file`, as [`load_picture_texture`] would load it, read
-/// from the image's header without decoding its pixels; `None` when it is missing or not a PNG
-/// or JPEG.
+/// The picture path of an inline image, tag included: an `\img` path as written, an icon's file.
+fn picture_path(image: &InlineImage) -> String {
+    match image {
+        InlineImage::File(path) => path.clone(),
+        InlineImage::Icon(_) => image.file(),
+    }
+}
+
+/// The `(width, height)` of picture file `file`, as [`load_picture_texture`] would load it (the
+/// rectangle or cell a `<CUT/..>` or `<DIV/..>` tag selects), read from the image's header without
+/// decoding its pixels; `None` when it is missing or not a PNG or JPEG.
 pub fn picture_image_size(data: &dyn GameFiles, file: &str) -> Option<(u32, u32)> {
-    data.read(&data_path(file))
-        .and_then(|bytes| Texture::image_dimensions(&bytes))
+    picture_image_size_divided(data, file, (1, 1))
+}
+
+/// [`picture_image_size`] for a picture cut into `divisions` (columns, rows) cells: the size of
+/// [`load_picture_texture_divided`]'s texture, which for a cut is `columns * cut_width` by
+/// `rows * cut_height`, so one cell of it is the cropped cell.
+pub fn picture_image_size_divided(
+    data: &dyn GameFiles,
+    file: &str,
+    divisions: (u32, u32),
+) -> Option<(u32, u32)> {
+    let (crop, path) = ImageCrop::split(file);
+    let (width, height) = data
+        .read(&data_path(path))
+        .and_then(|bytes| Texture::image_dimensions(&bytes))?;
+    match crop {
+        None => Some((width, height)),
+        Some(crop) if crops_per_cell(crop, divisions) => {
+            let (columns, rows) = (divisions.0.max(1), divisions.1.max(1));
+            let (_, _, w, h) = crop.rect(width / columns, height / rows)?;
+            Some((w.checked_mul(columns)?, h.checked_mul(rows)?))
+        }
+        Some(crop) => crop.rect(width, height).map(|(_, _, w, h)| (w, h)),
+    }
 }
 
 /// The `(width, height)` of an icon's or inline image's image, as [`load_inline_image`] would
-/// load it (the cell or rectangle a `<DIV/..>` or `<CUT/..>` tag selects), from its file's
-/// header alone.
+/// load it, from its file's header alone ([`picture_image_size`]).
 pub fn inline_image_size(data: &dyn GameFiles, image: &InlineImage) -> Option<(u32, u32)> {
-    let (width, height) = picture_image_size(data, &image.file())?;
-    match image.crop() {
-        None => Some((width, height)),
-        Some(crop) => crop.rect(width, height).map(|(_, _, w, h)| (w, h)),
-    }
+    picture_image_size(data, &picture_path(image))
 }
 
 /// Where a new game starts: the map ID and tile of the system database's
@@ -1805,6 +1909,86 @@ mod tests {
         );
         assert_eq!(picture_image_size(&files, "Picture/missing.png"), None);
         assert_eq!(picture_image_size(&files, "Picture/broken.png"), None);
+    }
+
+    #[test]
+    fn a_picture_file_with_a_cut_or_div_tag_loads_the_part_the_tag_selects() {
+        let mut files = MemoryFiles::new();
+        files.insert("Picture/sheet.png", coordinate_png());
+        let whole = load_picture_texture(&files, "Picture/sheet.png").unwrap();
+        assert_eq!((whole.width, whole.height), (6, 4));
+        let part = |file: &str| load_picture_texture(&files, file);
+        // The cut is the rectangle x 1..4 by y 1..3 of the image.
+        let cut = part("<CUT/X1-4/Y1-3>Picture/sheet.png").unwrap();
+        assert_eq!((cut.width, cut.height), (3, 2));
+        assert_eq!(cut.pixels[0], whole.pixels[whole.width as usize + 1]);
+        // The second cell of a 3 x 2 grid: x 2..4, y 0..2.
+        let cell = part("<DIV/X3/Y2/2>Picture/sheet.png").unwrap();
+        assert_eq!((cell.width, cell.height), (2, 2));
+        assert_eq!(cell.pixels[0], whole.pixels[2]);
+        // A selection outside the image, or of a missing file, is no image.
+        assert!(part("<CUT/X8-9/Y0-2>Picture/sheet.png").is_none());
+        assert!(part("<DIV/X3/Y2/2>Picture/none.png").is_none());
+        // The sizes a picture's width and height read are the cropped ones.
+        for (file, size) in [
+            ("Picture/sheet.png", Some((6, 4))),
+            ("<CUT/X1-4/Y1-3>Picture/sheet.png", Some((3, 2))),
+            ("<DIV/X3/Y2/2>Picture/sheet.png", Some((2, 2))),
+            ("<CUT/X8-9/Y0-2>Picture/sheet.png", None),
+            ("<CUT/X0-2/Y0-2>Picture/none.png", None),
+        ] {
+            assert_eq!(picture_image_size(&files, file), size, "{file}");
+        }
+    }
+
+    /// A 32 by 120 PNG whose pixel `(x, y)` is `(x, y, 0, 255)`.
+    fn tall_sheet_png() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        image::RgbaImage::from_fn(32, 120, |x, y| {
+            image::Rgba([u8::try_from(x).unwrap(), u8::try_from(y).unwrap(), 0, 255])
+        })
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn a_cut_on_a_divided_picture_crops_each_cell_not_the_sheet() {
+        // 32 x 120 cut into 1 x 4 cells of 32 x 30, each cropped to x 0..10, y 0..50 (clamped
+        // to the cell: 10 x 30). Cropping the whole sheet first would leave 10 x 50 for the
+        // grid to cut into 10 x 12 cells.
+        let mut files = MemoryFiles::new();
+        files.insert("Picture/sheet.png", tall_sheet_png());
+        let file = "<CUT/X0-10/Y0-50>Picture/sheet.png";
+        let divisions = (1, 4);
+        let packed = load_picture_texture_divided(&files, file, divisions).unwrap();
+        // Four 10 x 30 cells stacked.
+        assert_eq!((packed.width, packed.height), (10, 120));
+        let pixel = |x: u32, y: u32| packed.pixels[(y * packed.width + x) as usize];
+        // Pattern 1 and 2 start at the top of cell 0 and cell 1 of the sheet.
+        assert_eq!(pixel(0, 0), Color::rgb(0, 0, 0));
+        assert_eq!(pixel(0, 30), Color::rgb(0, 30, 0));
+        assert_eq!(pixel(9, 59), Color::rgb(9, 59, 0));
+        // The size a picture's width and height read is one cropped cell.
+        assert_eq!(
+            picture_image_size_divided(&files, file, divisions),
+            Some((10, 120))
+        );
+        // One cell: the plain cut.
+        assert_eq!(
+            picture_image_size_divided(&files, file, (1, 1)),
+            Some((10, 50))
+        );
+        let single = load_picture_texture_divided(&files, file, (1, 1)).unwrap();
+        assert_eq!((single.width, single.height), (10, 50));
+        // A tag that is not a cut ignores the divisions here: the grid cuts it later.
+        assert_eq!(
+            picture_image_size_divided(&files, "Picture/sheet.png", divisions),
+            Some((32, 120))
+        );
     }
 
     #[test]

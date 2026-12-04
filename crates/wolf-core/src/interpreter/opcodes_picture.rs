@@ -1,6 +1,7 @@
 //! Picture commands (150) and picture, character and shake effects (290).
 
 use super::*;
+use crate::character_effect::CLEAR_OVERLAYS;
 
 /// Most extra variables one 121 range covers.
 pub(super) const MAX_VARIABLE_RANGE: i32 = 100_000;
@@ -222,11 +223,16 @@ pub(super) enum CharacterCommand {
 ///   `[193, 0, -2, 0, 1, 0, 0]` (fixed direction);
 /// - `50` the character sheet, `str_args[0]` with its value codes expanded.
 ///   The UTF-8 3.x game's map 8 event 8: `[801, 0, -2, 0, 0, 0, 0]`;
+/// - `51` a character sheet layer: `str_args[0]` expanded like type 50 is the sheet and `p1`
+///   (resolved) the layer slot. The sheet `<CLEAR>` takes every overlay off
+///   ([`CharacterChange::ClearOverlays`]); slot 0 changes the base sheet like type 50; any
+///   other slot sets that overlay layer, or clears it for an empty name
+///   ([`CharacterChange::OverlayLayer`]);
 /// - `52` attaches picture `p1` (resolved) to the character in layer `p2` and
 ///   with the "no map zoom" flag `p3`, both read as they are, not as references
 ///   ([`crate::picture::PictureAttachments`]);
-/// - every other type is accepted and changes nothing: 5, 6, 17..=49,
-///   51 (not modelled) and past 52.
+/// - every other type is accepted and changes nothing: 5, 6, 17..=49
+///   (not modelled) and past 52.
 pub(super) fn character_effect_command(
     command: &EventCommand,
     scope: &Scope<'_>,
@@ -298,6 +304,19 @@ pub(super) fn character_effect_command(
             let raw = command.str_args.first().map_or("", |s| s.as_str());
             let name = expand_values(raw, |name, arg| scope.value(name, arg));
             CharacterCommand::Change(CharacterChange::Graphic(name))
+        }
+        51 => {
+            let raw = command.str_args.first().map_or("", |s| s.as_str());
+            let path = expand_values(raw, |name, arg| scope.value(name, arg));
+            let slot = value(4)?;
+            CharacterCommand::Change(if path == CLEAR_OVERLAYS {
+                CharacterChange::ClearOverlays
+            } else if slot == 0 {
+                // Layer 0 is the base sheet itself.
+                CharacterChange::Graphic(path)
+            } else {
+                CharacterChange::OverlayLayer { slot, path }
+            })
         }
         // The picture is a reference; the layer and the flag are read as they are.
         52 => CharacterCommand::Attach(PictureAttach {

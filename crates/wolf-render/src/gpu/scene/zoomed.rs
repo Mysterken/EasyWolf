@@ -13,7 +13,7 @@
 
 use super::*;
 use crate::entity::{EntityGraphic, shadow_opacity, shadow_placement};
-use crate::sprite::{sheet_frame_blits, sheet_frame_placement};
+use crate::sprite::{sheet_frame_blits, sheet_layers};
 use crate::tilemap::tile_source_rect;
 
 /// A band of a character's frame drawn at its own opacity: its rows (relative to the frame's
@@ -45,20 +45,18 @@ impl<'a> SceneQuads<'_, 'a> {
         }
         match entity.graphic {
             EntityGraphic::Sheet { .. } => {
-                let Some((texture, frame, at)) = sheet_frame_placement(camera, entity, tile_size)
-                else {
-                    return;
-                };
-                let mut bands = Vec::with_capacity(2);
-                sheet_frame_blits(frame, (0, 0), entity, tile_size, |src, (_, y), opacity| {
-                    let top = u32::try_from(y).unwrap_or(0);
-                    bands.push(Band {
-                        rows: top..top.saturating_add(src.height),
-                        opacity,
+                sheet_layers(camera, entity, tile_size, |texture, frame, at| {
+                    let mut bands = Vec::with_capacity(2);
+                    sheet_frame_blits(frame, (0, 0), entity, tile_size, |src, (_, y), opacity| {
+                        let top = u32::try_from(y).unwrap_or(0);
+                        bands.push(Band {
+                            rows: top..top.saturating_add(src.height),
+                            opacity,
+                        });
                     });
+                    let rect = zoom.sprite_rect(at, (frame.width, frame.height));
+                    self.banded_image((texture, frame), rect, (&bands, entity.tint), bilinear);
                 });
-                let rect = zoom.sprite_rect(at, (frame.width, frame.height));
-                self.banded_image((texture, frame), rect, (&bands, entity.tint), bilinear);
             }
             EntityGraphic::Tile(tile_id) => {
                 let at = camera.world_to_screen(entity.world_x, entity.world_y - entity.lift);

@@ -19,6 +19,7 @@ use wolf_host_ui::SlintTouchEditor;
 use super::touch_editor::{EditorSetup, Outcome, TouchEditor};
 use super::*;
 use crate::key_capture::key_dik;
+use wolf_host::winit_keys::is_enter;
 
 /// The name of the folder of the player's presets, beside the settings file.
 const PRESETS_FOLDER: &str = "control_presets";
@@ -114,7 +115,7 @@ impl EditorRun {
             return Outcome::Stay;
         }
         match logical {
-            Key::Named(NamedKey::Enter) => self.state.end_label_edit(),
+            key if is_enter(key) => self.state.end_label_edit(),
             Key::Named(NamedKey::Backspace) => self.state.label_backspace(),
             _ => {
                 if let Some(text) = text {
@@ -128,7 +129,7 @@ impl EditorRun {
     /// A key while a picker of keys is up.
     fn picker_key(&mut self, logical: &Key, text: Option<&str>) {
         match logical {
-            Key::Named(NamedKey::Enter) if self.state.has_query() => {
+            key if is_enter(key) && self.state.has_query() => {
                 self.state.submit_query();
             }
             Key::Named(NamedKey::Backspace) if self.state.has_query() => {

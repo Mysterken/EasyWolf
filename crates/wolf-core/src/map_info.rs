@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use wolf_parsers::tileset::passability;
+
 use crate::character_shadow::{CharacterShadows, shadow_info_value};
 use crate::collision::{
     AUTOTILE_ID_BASE, MapCollision, NO_TILE, PassabilityFlags, UnitTiles, is_empty_tile,
@@ -422,6 +424,93 @@ impl MapInfo {
             .and_then(|cell| grid.passable.get(cell))
             .copied()
             .unwrap_or(false)
+    }
+
+    /// Whether a character could stand on half tile `(x, y)`: the tiles under it let it in
+    /// ([`Self::is_half_tile_raw_passable`]) and no solid map event stands on that half tile.
+    pub fn is_half_tile_passable(&self, x: i32, y: i32) -> bool {
+        let Some((x, y)) = self.wrap_half_tile(x, y) else {
+            return false;
+        };
+        self.is_half_tile_raw_passable(x, y)
+            && !self.events.iter().any(|c| {
+                c.solid
+                    && c.event.is_none_or(|e| !e.erased)
+                    && self
+                        .wrap_half_tile(c.position.x, c.position.y)
+                        .is_some_and(|at| at == (x, y))
+            })
+    }
+
+    /// Whether the tiles under half tile `(x, y)` alone let a character in (command 124
+    /// sub-mode 2 in half-tile units).
+    ///
+    /// The tile holding the half tile is read from the top layer down, skipping the blank
+    /// slot 0 (a cell with no tile takes slot 0's flags). The first tile that does not defer
+    /// to the layer below decides: a tile blocked on all four edges blocks; a quarter tile
+    /// blocks only the quarter the half tile falls in; any other tile is open. A half tile
+    /// off the map blocks, except on an axis the map loops on, which wraps. A grid with no
+    /// tileset answers with its whole-tile passability.
+    pub fn is_half_tile_raw_passable(&self, x: i32, y: i32) -> bool {
+        let Some((x, y)) = self.wrap_half_tile(x, y) else {
+            return false;
+        };
+        let (tile_x, tile_y) = (x.div_euclid(2), y.div_euclid(2));
+        let grid = &*self.grid;
+        let Some(tileset) = &grid.tileset else {
+            return self.is_raw_tile_passable(tile_x, tile_y);
+        };
+        let slots = stack_slots_or_slot_zero(
+            (0..grid.layers)
+                .rev()
+                .filter_map(|layer| self.tile_id(tile_x, tile_y, layer))
+                .filter(|&slot| slot != 0)
+                .filter_map(|slot| usize::try_from(slot).ok()),
+        );
+        for slot in slots {
+            // A slot the tileset does not define blocks.
+            let Some(&flags) = tileset.passability.get(slot) else {
+                return false;
+            };
+            let flags = flags.cast_unsigned();
+            if flags & passability::ALL_BLOCKED == passability::ALL_BLOCKED {
+                return false;
+            }
+            if flags & passability::MATCH_LAYER_BELOW != 0 {
+                continue;
+            }
+            if flags & passability::QUARTER_TILE != 0 {
+                let quarter = match (x.rem_euclid(2), y.rem_euclid(2)) {
+                    (0, 0) => passability::UP_BLOCKED,
+                    (0, _) => passability::LEFT_BLOCKED,
+                    (_, 0) => passability::RIGHT_BLOCKED,
+                    _ => passability::DOWN_BLOCKED,
+                };
+                return flags & quarter == 0;
+            }
+            if flags & passability::STAR_ABOVE != 0 {
+                continue;
+            }
+            return true;
+        }
+        true
+    }
+
+    /// Half tile `(x, y)` brought onto the map: wrapped on an axis the map loops on, `None`
+    /// where it lies off the map on one it does not.
+    fn wrap_half_tile(&self, x: i32, y: i32) -> Option<(i32, i32)> {
+        let wrap = |value: i32, tiles: i32, loops: bool| {
+            let halves = tiles.checked_mul(2).filter(|&halves| halves > 0)?;
+            if loops {
+                Some(value.rem_euclid(halves))
+            } else {
+                (0..halves).contains(&value).then_some(value)
+            }
+        };
+        Some((
+            wrap(x, self.grid.size.0, self.map_loop.0)?,
+            wrap(y, self.grid.size.1, self.map_loop.1)?,
+        ))
     }
 
     /// The editor tile slot ([`raw_tile_to_slot`]) of the highest layer's

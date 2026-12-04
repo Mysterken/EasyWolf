@@ -392,6 +392,8 @@ persist_enum!(CharacterChange {
     9 => PartyFollowing(on),
     10 => Graphic(file),
     11 => NoOp {},
+    12 => OverlayLayer { slot, path },
+    13 => ClearOverlays {},
 });
 persist_struct!(CharacterEffectRequest { target, effect });
 persist_struct!(CharacterChangeRequest { target, change });

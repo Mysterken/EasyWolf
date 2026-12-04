@@ -959,8 +959,13 @@ const NUMBERED_MARKERS: [(&str, u8, Number); 18] = [
 /// `\-[n]`, `\cR[n]`, `\se[file]`, `\r[base,ruby]`), and a number out of the
 /// range its marker holds (an icon past 9999) or a path too long for one.
 /// [`expand`] reads both the same.
+///
+/// Every carriage return (`\r`) is dropped, whether written in `raw` or
+/// brought in by a value, so `"\r\n"` becomes `"\n"`.
 pub fn encode_markers(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> String {
-    compile_markers(&expand_values(raw, value))
+    let mut expanded = expand_values(raw, value);
+    expanded.retain(|c| c != '\r');
+    compile_markers(&expanded)
 }
 
 /// `text` with its text codes compiled to markers ([`encode_markers`] after

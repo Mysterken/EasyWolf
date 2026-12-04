@@ -1763,6 +1763,28 @@ fn a_sheet_set_by_route_44_on_the_hero_is_loaded() {
 }
 
 #[test]
+fn the_overlay_sheets_of_the_characters_are_loaded() {
+    let sheets = [
+        "CharaChip/EventLayer.png",
+        "CharaChip/HeroLayer.png",
+        "CharaChip/FollowerLayer.png",
+    ];
+    let (mut host, warnings) = host_with_sheets(&sheets);
+    host.events.actors[0].set_overlay_layer(-1, sheets[0]);
+    host.events.hero.set_overlay_layer(2, sheets[1]);
+    host.events
+        .follower_actor_mut(0)
+        .expect("the first follower slot")
+        .set_overlay_layer(1, sheets[2]);
+    host.load_event_sheets();
+    for sheet in sheets {
+        assert!(host.event_textures.contains_key(sheet), "{sheet}");
+    }
+    assert!(host.missing_sprites().is_empty());
+    assert_eq!(*warnings.borrow(), Vec::<String>::new());
+}
+
+#[test]
 fn a_missing_character_sheet_is_recorded_and_reported_once() {
     let (mut host, warnings) = host_with_sheets(&[]);
     host.events.actors[0].sprite = Some("CharaChip/Nope.png".to_owned());

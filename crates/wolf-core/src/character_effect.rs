@@ -23,11 +23,15 @@
 //! offset to the flash's. Types 7..=16 change the character's settings
 //! instead ([`CharacterChange`]); type 4 is an opacity offset
 //! ([`CharacterEffect::Opacity`]); type 52 attaches a picture to the character
-//! ([`crate::picture::PictureAttachments`]); types 5, 6, 17..=49 and 51 are not emulated.
+//! ([`crate::picture::PictureAttachments`]); type 51 draws extra character sheets over the base
+//! one ([`CharacterChange::OverlayLayer`]); types 5, 6 and 17..=49 are not emulated.
 //! The followers (`-7..=-3`) take every type in Game.exe (their slots).
 
 use crate::actor::RouteTarget;
 use crate::direction::Direction;
+
+/// The sheet name of command 290 type 51 that takes every overlay sheet off a character.
+pub const CLEAR_OVERLAYS: &str = "<CLEAR>";
 
 /// A shake of this many half swings or more never ends.
 const ENDLESS_SHAKE: i32 = 100_000;
@@ -151,7 +155,20 @@ pub enum CharacterChange {
     /// value codes expanded; an empty name clears the sheet.
     /// On the hero it is the party leader's sprite.
     Graphic(String),
-    /// The types Game.exe takes and leaves out (5, 6, 17..=49, 51 and
+    /// Type 51 with a layer slot other than 0: the character sheet `path` (value codes
+    /// expanded) drawn over the base sheet in layer `slot`, replacing what the slot held; an
+    /// empty `path` takes the slot's sheet off. Slot 0 is the base sheet and arrives as
+    /// [`Self::Graphic`] instead.
+    OverlayLayer {
+        /// The layer slot, not 0.
+        slot: i32,
+        /// The sheet to draw, `""` to clear the slot.
+        path: String,
+    },
+    /// Type 51 with the sheet name `<CLEAR>` ([`CLEAR_OVERLAYS`]): every overlay sheet comes
+    /// off the character, the base sheet stays.
+    ClearOverlays,
+    /// The types Game.exe takes and leaves out (5, 6, 17..=49 and
     /// anything past 52 return at once, or reach a handler the engine
     /// does not model): the command is valid and changes nothing.
     NoOp,

@@ -699,7 +699,8 @@ fn character_graphic_expands_its_name_and_other_types_are_accepted() {
         graphic("CharaChip/Mask.png", -2),
         graphic("CharaChip/Npc\\v[5].png", 4),
         graphic("", -1),
-        // Types 6, 17, 49, 51 and 53: accepted, nothing changes.
+        // Types 6, 17, 49 and 53: accepted, nothing changes. Type 51 with slot 0 and no sheet
+        // is the base sheet emptied, like type 50 (see the overlay layer test below).
         command(290, &[0x61, 0, -2, 0, 0, 0, 0]),
         command(290, &[0x111, 0, -2, 0, 0, 0, 0]),
         command(290, &[0x311, 0, -2, 0, 0, 0, 0]),
@@ -727,8 +728,67 @@ fn character_graphic_expands_its_name_and_other_types_are_accepted() {
             CharacterChange::Graphic(String::new()),
         ),
     ];
-    expected.extend((0..5).map(no_op));
+    expected.extend((0..3).map(no_op));
+    expected.push((RouteTarget::Hero, CharacterChange::Graphic(String::new())));
+    expected.push(no_op(0));
     assert_eq!(changes, expected);
+}
+
+#[test]
+fn character_sheet_layer_picks_the_base_sheet_an_overlay_or_a_clear_by_slot_and_name() {
+    // Type 51 (`0x331`): `str_args[0]` is the sheet and `p1` the layer slot.
+    let mut world = EventWorld::default();
+    world.variables.globals.insert(5, 2);
+    let layer = |name: &str, slot, target| EventCommand {
+        str_args: vec![WolfString::new(name)],
+        ..command(290, &[0x331, 0, target, 0, slot, 0, 0])
+    };
+    let commands = [
+        layer("CharaChip/Hat.png", 1, -2),
+        layer("CharaChip/Cape\\v[5].png", -1, 4),
+        layer("", 1, -2),
+        layer("CharaChip/Body.png", 0, -2),
+        layer("<CLEAR>", 3, -2),
+    ];
+    assert_eq!(skipped_running(&mut world, &commands), []);
+    let changes: Vec<_> = world
+        .character_changes
+        .iter()
+        .map(|request| (request.target, request.change.clone()))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            (
+                RouteTarget::Hero,
+                CharacterChange::OverlayLayer {
+                    slot: 1,
+                    path: "CharaChip/Hat.png".to_owned(),
+                },
+            ),
+            (
+                RouteTarget::Event(4),
+                CharacterChange::OverlayLayer {
+                    slot: -1,
+                    path: "CharaChip/Cape2.png".to_owned(),
+                },
+            ),
+            // An empty name takes that layer off.
+            (
+                RouteTarget::Hero,
+                CharacterChange::OverlayLayer {
+                    slot: 1,
+                    path: String::new(),
+                },
+            ),
+            // Layer 0 is the base sheet itself.
+            (
+                RouteTarget::Hero,
+                CharacterChange::Graphic("CharaChip/Body.png".to_owned()),
+            ),
+            (RouteTarget::Hero, CharacterChange::ClearOverlays),
+        ]
+    );
 }
 
 #[test]
@@ -1236,4 +1296,230 @@ fn overwrite_map_chips_is_visible_to_command_124_in_the_same_tick() {
         1,
         "still queued for the host"
     );
+}
+
+/// A 2 x 2 map of `layers` layers (`tiles` holds the raw IDs layer by layer) whose tileset
+/// gives slot `n` the flags `passability[n]`, with `events` standing on it. The per-cell
+/// whole-tile passability is `passable`.
+fn quarter_map(
+    layers: usize,
+    tiles: Vec<u32>,
+    passability: Vec<i32>,
+    passable: Vec<bool>,
+    events: Vec<wolf_core::map_info::CharacterInfo>,
+) -> MapInfo {
+    use std::sync::Arc;
+    use wolf_core::map_info::MapGrid;
+    use wolf_core::save::MapTileset;
+    MapInfo {
+        size: (2, 2),
+        grid: Arc::new(MapGrid {
+            size: (2, 2),
+            layers,
+            tiles,
+            tags: vec![0; 4],
+            layer_tags: vec![0; 4 * layers],
+            passable,
+            tag_numbers: Arc::from(vec![0; passability.len()]),
+            tileset: Some(MapTileset {
+                chip: String::new(),
+                autotile_chips: Vec::new(),
+                passability,
+            }),
+        }),
+        events,
+        ..info_map()
+    }
+}
+
+/// Reads command 124's map coordinate form (source 2, sub-mode `sub_mode`, with the half-tile
+/// flag when `half`) at `(x, y)` on `map`.
+fn read_passability(map: &MapInfo, sub_mode: i32, half: bool, x: i32, y: i32) -> i32 {
+    let header = 0x2000 | (sub_mode << 16) | if half { 0x20 } else { 0 };
+    read_info_on(map.clone(), &[command(124, &[2_000_000, header, x, y])], 1)
+        .0
+        .first()
+        .copied()
+        .unwrap_or(-99)
+}
+
+/// Passability flags with slot 32 (base tile 0) set to `flags`.
+fn flags_for_base_tile(flags: i32) -> Vec<i32> {
+    let mut passability = vec![0; 34];
+    passability[32] = flags;
+    passability
+}
+
+#[test]
+fn half_tile_passability_reads_each_quarter_of_a_quarter_tile() {
+    // Base tile 0 (slot 32) as a quarter tile (0x20) blocking one quarter at a time:
+    // 0x08 upper left, 0x04 upper right, 0x02 lower left, 0x01 lower right.
+    for (bit, blocked) in [
+        (0x08, (0, 0)),
+        (0x04, (1, 0)),
+        (0x02, (0, 1)),
+        (0x01, (1, 1)),
+    ] {
+        let map = quarter_map(
+            1,
+            vec![0; 4],
+            flags_for_base_tile(0x20 | bit),
+            vec![false; 4],
+            Vec::new(),
+        );
+        for sub_mode in [2, 3] {
+            for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                assert_eq!(
+                    read_passability(&map, sub_mode, true, x, y),
+                    i32::from((x, y) == blocked),
+                    "sub-mode {sub_mode}, quarter bit {bit:#x}, half tile ({x}, {y})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn half_tile_passability_reads_neighbouring_tiles_by_their_half_coordinates() {
+    // Tile (1, 0) is the quarter tile; half tiles (2..=3, 0..=1) lie on it.
+    let mut map = quarter_map(
+        1,
+        vec![104_444, 0, 104_444, 104_444],
+        flags_for_base_tile(0x20 | 0x04),
+        vec![true; 4],
+        Vec::new(),
+    );
+    // Slot 0 (the blank autotile) is open here.
+    map.grid = std::sync::Arc::new({
+        let mut grid = (*map.grid).clone();
+        let tileset = grid.tileset.as_mut().expect("tileset");
+        tileset.passability[0] = 0;
+        grid
+    });
+    assert_eq!(
+        read_passability(&map, 2, true, 2, 0),
+        0,
+        "upper left of (1, 0)"
+    );
+    assert_eq!(
+        read_passability(&map, 2, true, 3, 0),
+        1,
+        "upper right of (1, 0)"
+    );
+    assert_eq!(
+        read_passability(&map, 2, true, 0, 0),
+        0,
+        "tile (0, 0) is open"
+    );
+}
+
+#[test]
+fn half_tile_passability_blocks_off_the_map_unless_the_axis_loops() {
+    let mut map = quarter_map(
+        1,
+        vec![0; 4],
+        flags_for_base_tile(0x20 | 0x08),
+        vec![false; 4],
+        Vec::new(),
+    );
+    for (x, y) in [(4, 0), (0, 4), (-1, 0), (0, -1)] {
+        assert_eq!(
+            read_passability(&map, 2, true, x, y),
+            1,
+            "half tile ({x}, {y})"
+        );
+    }
+    // A map looping on x wraps half column 4 to 0, the blocked upper left quarter, and 5 to 1.
+    map.map_loop = (true, false);
+    assert_eq!(read_passability(&map, 2, true, 4, 0), 1);
+    assert_eq!(read_passability(&map, 2, true, 5, 0), 0);
+    assert_eq!(read_passability(&map, 2, true, 0, 4), 1, "y does not loop");
+}
+
+#[test]
+fn half_tile_passability_looks_through_blank_and_match_below_layers() {
+    // Layer 1 is the blank autotile (slot 0): skipped. Layer 0 blocks the upper left quarter.
+    let mut passability = flags_for_base_tile(0x20 | 0x08);
+    passability[33] = 0x200; // base tile 1: takes its passability from the layer below
+    let blank = vec![100_000; 4];
+    let skipped = quarter_map(
+        2,
+        [vec![0; 4], blank].concat(),
+        passability.clone(),
+        vec![false; 4],
+        Vec::new(),
+    );
+    assert_eq!(read_passability(&skipped, 2, true, 0, 0), 1);
+    assert_eq!(read_passability(&skipped, 2, true, 1, 0), 0);
+    let below = quarter_map(
+        2,
+        [vec![0; 4], vec![1; 4]].concat(),
+        passability,
+        vec![false; 4],
+        Vec::new(),
+    );
+    assert_eq!(read_passability(&below, 2, true, 0, 0), 1);
+    assert_eq!(read_passability(&below, 2, true, 1, 1), 0);
+}
+
+#[test]
+fn half_tile_event_collision_checks_the_half_tile_the_event_stands_on() {
+    use wolf_core::contact::HalfPoint;
+    use wolf_core::map_info::{CharacterInfo, EventInfo};
+    let event = |erased| CharacterInfo {
+        position: HalfPoint { x: 1, y: 1 },
+        solid: true,
+        event: Some(EventInfo {
+            id: 5,
+            page: Some(0),
+            trigger: 0,
+            range: (0, 0),
+            erased,
+        }),
+        ..CharacterInfo::default()
+    };
+    let map = |erased| {
+        quarter_map(
+            1,
+            vec![0; 4],
+            flags_for_base_tile(0x20 | 0x08),
+            vec![true; 4],
+            vec![event(erased)],
+        )
+    };
+    let blocked = map(false);
+    // The event is on the lower right quarter of tile (0, 0).
+    assert_eq!(read_passability(&blocked, 3, true, 1, 1), 1, "solid event");
+    assert_eq!(
+        read_passability(&blocked, 3, true, 1, 0),
+        0,
+        "same tile, other quarter"
+    );
+    assert_eq!(
+        read_passability(&blocked, 2, true, 1, 1),
+        0,
+        "tiles alone ignore it"
+    );
+    assert_eq!(
+        read_passability(&map(true), 3, true, 1, 1),
+        0,
+        "erased events do not block"
+    );
+}
+
+#[test]
+fn whole_tile_passability_is_unchanged_without_the_half_tile_flag() {
+    // A quarter tile blocking one quarter: the whole-tile read follows the cell's
+    // `passable` flag (computed from all four edges), not the quarter bits.
+    let blocked = quarter_map(
+        1,
+        vec![0; 4],
+        flags_for_base_tile(0x20 | 0x08),
+        vec![false, true, true, true],
+        Vec::new(),
+    );
+    assert_eq!(read_passability(&blocked, 2, false, 0, 0), 1);
+    assert_eq!(read_passability(&blocked, 2, false, 1, 0), 0);
+    assert_eq!(read_passability(&blocked, 3, false, 1, 1), 0);
+    assert_eq!(read_passability(&blocked, 2, false, 2, 0), 1, "off the map");
 }
