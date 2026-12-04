@@ -1,6 +1,6 @@
 # Local Container Plugins (`just plug`)
 
-The player front ends (`wolf-desktop`, `wolf-web`, `wolf-android`) do not build their container readers themselves. Each one asks the small crate `crates/wolf-plugin` for them, through `wolf_plugin::container_registry()`. As shipped, that crate returns the built-in readers of `wolf-host` (`ContainerRegistry::builtin()`).
+The player front ends (`wolf-desktop`, `wolf-web`, `wolf-android`) do not build their container readers themselves. Each one asks the small crate `crates/wolf-plugin` for them, through `wolf_plugin::container_registry()`. As shipped, that crate returns the built-in readers of `wolf-host` (`ContainerRegistry::builtin()`). The boundary lint (`python3 tools/lint_boundaries.py`, rule `frontend-registry`) refuses a front end that builds a registry of its own, so no player is left out of a plugged build.
 
 A **local plugin** replaces that crate in every build of one checkout. It's for a fork or a downstream build that adds its own container providers or key resolvers ([Container Extension Points](../explanation/internals_host.md)) without editing a tracked file. Desktop, web and Android builds all pick it up, because the swap happens in Cargo, not in any front end. The project itself ships no plugin and accepts none.
 
