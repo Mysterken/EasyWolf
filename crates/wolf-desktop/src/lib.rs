@@ -84,6 +84,7 @@ mod timer;
 mod ui_feedback;
 mod unpack;
 mod wgpu_presenter;
+mod window_scale;
 
 use std::ffi::OsString;
 use std::path::PathBuf;

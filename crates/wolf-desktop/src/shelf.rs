@@ -47,6 +47,7 @@ use crate::settings_keys::{is_toggle_key, nav_key, repeats};
 use crate::templates::{self, Source};
 use crate::ui_feedback::UiFeedback;
 use crate::unpack;
+use crate::window_scale::keep_size_across_scale_change;
 
 /// The window's size, in logical pixels, when it opens.
 const WINDOW_SIZE: (f64, f64) = (1280.0, 720.0);
@@ -913,7 +914,20 @@ impl ApplicationHandler for ShelfApp {
         match event {
             WindowEvent::CloseRequested => self.finish(event_loop, Choice::Quit),
             WindowEvent::RedrawRequested => self.draw(),
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.redraw(),
+            WindowEvent::Resized(_) => self.redraw(),
+            WindowEvent::ScaleFactorChanged {
+                mut inner_size_writer,
+                ..
+            } => {
+                if let Some(window) = &self.window {
+                    keep_size_across_scale_change(
+                        event_loop,
+                        window.inner_size(),
+                        &mut inner_size_writer,
+                    );
+                }
+                self.redraw();
+            }
             // A game copied in while the shelf was behind another window is there on return.
             WindowEvent::Focused(true) => {
                 self.shelf.refresh();
