@@ -809,3 +809,123 @@ fn the_fallback_hero_is_fetched_though_game_dat_names_none() {
         ["CharaChip/Special_Wolfarl.png"]
     );
 }
+
+#[test]
+fn dependencies_in_another_case_resolve_to_the_archives_spelling() {
+    let index = index_with(&[
+        "MapData/Map009.mps",
+        "CharaChip/Hero.png",
+        "Picture/Fog.png",
+        "SE/Hit.ogg",
+    ]);
+    let wanted = deps(
+        &[9],
+        &["charachip/HERO.PNG", "hero.png"],
+        &["PICTURE\\fog.PNG"],
+        &["se/hit.OGG"],
+    );
+    assert_eq!(
+        index.resolve_dependencies(&StreamingVfs::default(), &wanted),
+        [
+            "MapData/Map009.mps",
+            "CharaChip/Hero.png",
+            "Picture/Fog.png",
+            "SE/Hit.ogg",
+        ]
+    );
+    let images = [
+        vec!["charachip/hero.PNG".to_owned()],
+        vec!["Picture/Gone.png".to_owned(), "PICTURE/FOG.png".to_owned()],
+    ];
+    assert_eq!(
+        present(&index, &images).collect::<Vec<_>>(),
+        ["CharaChip/Hero.png", "Picture/Fog.png"]
+    );
+}
+
+#[test]
+fn spellings_of_one_entry_are_claimed_once_under_the_archives_path() {
+    let vfs = StreamingVfs::new(Some(index_of(&archive())));
+    assert_eq!(
+        vfs.claim_missing(["mapdata/TOWN.mps", "MapData/Town.mps", "MAPDATA\\town.MPS"]),
+        ["MapData/Town.mps"]
+    );
+    // The claim is held for every spelling.
+    assert_eq!(
+        vfs.claim_missing(["MAPDATA/town.mps"]),
+        Vec::<String>::new()
+    );
+    vfs.release("mapdata/town.mps");
+    assert_eq!(
+        vfs.claim_missing(["MapData/TOWN.mps"]),
+        ["MapData/Town.mps"]
+    );
+}
+
+#[test]
+fn a_read_in_another_case_is_demanded_under_the_archives_path_once() {
+    let vfs = StreamingVfs::new(Some(index_of(&archive())));
+    assert_eq!(vfs.read("mapdata/TOWN.mps"), None);
+    assert_eq!(vfs.read("MAPDATA\\town.mps"), None);
+    assert_eq!(vfs.read("MapData/Town.mps"), None);
+    assert_eq!(vfs.take_demanded(), ["MapData/Town.mps"]);
+    // An entry the archive lacks in any case is not demanded.
+    assert_eq!(vfs.read("mapdata/nowhere.mps"), None);
+    assert_eq!(vfs.take_demanded(), Vec::<String>::new());
+}
+
+#[test]
+fn spellings_of_one_entry_are_stored_and_counted_once() {
+    let bytes = archive();
+    let index = index_of(&bytes);
+    let vfs = StreamingVfs::new(Some(index.clone()));
+    vfs.insert("mapdata/TOWN.mps", b"town".to_vec());
+    assert_eq!(vfs.saturation_metrics(&index), (1, 3, 4, 30));
+    vfs.insert("MapData/Town.mps", b"town-bytes".to_vec());
+    vfs.insert("MAPDATA\\town.MPS", b"town-bytes".to_vec());
+    assert_eq!(vfs.saturation_metrics(&index), (1, 3, 10, 30));
+    for spelling in ["MapData/Town.mps", "mapdata/town.mps", "MAPDATA/TOWN.MPS"] {
+        assert!(vfs.has(spelling), "{spelling}");
+        assert_eq!(
+            vfs.read(spelling),
+            Some(b"town-bytes".to_vec()),
+            "{spelling}"
+        );
+    }
+    // Stored under the archive's spelling, so nothing is claimed again.
+    assert_eq!(
+        vfs.claim_missing(["mapdata/town.mps"]),
+        Vec::<String>::new()
+    );
+    assert_eq!(vfs.take_demanded(), Vec::<String>::new());
+    assert_eq!(
+        vfs.list("mapdata"),
+        ["mapdata/Cave.mps", "mapdata/Town.mps"]
+    );
+}
+
+#[test]
+fn planning_reads_in_another_case_without_demanding() {
+    let vfs = StreamingVfs::new(Some(index_of(&archive())));
+    vfs.insert("MapData/Town.mps", b"town-bytes".to_vec());
+    let planning = vfs.planning();
+    assert_eq!(
+        planning.read("mapdata/TOWN.mps"),
+        Some(b"town-bytes".to_vec())
+    );
+    // Not fetched yet: absent, and not demanded in any spelling.
+    assert_eq!(planning.read("MAPDATA/cave.MPS"), None);
+    assert!(planning.is_pending("mapdata/cave.mps"));
+    assert!(!planning.is_pending("mapdata/town.mps"));
+    assert_eq!(vfs.take_demanded(), Vec::<String>::new());
+}
+
+#[test]
+fn an_entry_fetched_without_an_index_is_found_in_any_case() {
+    let vfs = StreamingVfs::default();
+    vfs.insert("Pics/A.png", vec![1]);
+    vfs.insert("pics/a.PNG", vec![2]);
+    assert_eq!(vfs.cached_count(), 1);
+    assert_eq!(vfs.read("PICS/A.PNG"), Some(vec![2]));
+    assert_eq!(vfs.claim_missing(["pics/a.png"]), Vec::<String>::new());
+}

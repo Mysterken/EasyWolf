@@ -1,6 +1,7 @@
 //! Where the game's files live on the device: the `Data` folder
 //! sideloaded onto the storage or packed into the APK.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -364,11 +365,59 @@ impl Seek for LockedAsset {
 #[cfg(target_os = "android")]
 pub type ApkFiles = AssetFiles<ndk::asset::AssetManager>;
 
+/// The paths of the APK's asset index ([`wolf_host::ASSET_INDEX_FILE`]), which answer a lookup or a
+/// listing ignoring case as a folder on a case-insensitive disk does: the NDK matches names
+/// exactly and lists no sub-folders.
+struct AssetIndex {
+    /// The indexed paths, with empty contents, for the case-insensitive listing.
+    files: wolf_host::MemoryFiles,
+    /// The first spelling in sorted order of each lower-cased path.
+    first: HashMap<String, String>,
+}
+
+impl AssetIndex {
+    /// The index a listing of one path per line describes; `None` when it names no path.
+    fn parse(text: &str) -> Option<Self> {
+        let mut paths: Vec<String> = text
+            .lines()
+            .map(|line| {
+                wolf_host::files::data_path(line.trim())
+                    .trim_matches('/')
+                    .to_owned()
+            })
+            .filter(|path| !path.is_empty())
+            .collect();
+        paths.sort();
+        paths.dedup();
+        let mut files = wolf_host::MemoryFiles::new();
+        let mut first = HashMap::new();
+        for path in paths {
+            files.insert(&path, Vec::new());
+            first.entry(path.to_lowercase()).or_insert(path);
+        }
+        (!first.is_empty()).then_some(Self { files, first })
+    }
+
+    /// The indexed spelling of `path`, found ignoring case.
+    fn canonical(&self, path: &str) -> Option<&str> {
+        self.first.get(&path.to_lowercase()).map(String::as_str)
+    }
+}
+
+/// Root files of an APK that package the game and are no part of its `Data` folder.
+fn is_packaging_file(name: &str) -> bool {
+    [wolf_host::ASSET_INDEX_FILE, "easywolf.toml", "splash.png"]
+        .iter()
+        .any(|meta| name.eq_ignore_ascii_case(meta))
+}
+
 /// A `Data` folder packed into the assets of an APK, read through an [`AssetSource`].
 pub struct AssetFiles<S> {
     source: S,
     /// `"Data"` when the APK keeps the folder's name, else empty.
     prefix: &'static str,
+    /// The APK's asset index, when it carries one.
+    index: Option<AssetIndex>,
 }
 
 impl<S> std::fmt::Debug for AssetFiles<S> {
@@ -383,9 +432,15 @@ impl<S: AssetSource + 'static> AssetFiles<S> {
     /// The game in the APK's assets: `assets/Data/...`, or the folder's
     /// content at the assets root. `None` when the APK carries no game.
     pub fn open(source: S) -> Option<Self> {
+        let index = source
+            .read_asset(
+                &CString::new(wolf_host::ASSET_INDEX_FILE).expect("the index name has no NUL"),
+            )
+            .and_then(|bytes| AssetIndex::parse(&String::from_utf8_lossy(&bytes)));
         let mut files = Self {
             source,
             prefix: "Data",
+            index,
         };
         if files.has_game() {
             return Some(files);
@@ -437,48 +492,72 @@ impl<S: AssetSource + 'static> AssetFiles<S> {
             (false, false) => format!("{}/{path}", self.prefix),
         }
     }
+
+    /// `open` applied to the asset `path` names: as spelled, else (files bundled beside `Data`,
+    /// the SoundFont) at the assets root, else as the asset index spells it, else, in an APK
+    /// without an index, as the file's folder lists it ignoring case.
+    fn find_asset<T>(&self, path: &str, open: impl Fn(&CStr) -> Option<T>) -> Option<T> {
+        let open = |asset_path: &str| open(&CString::new(asset_path).ok()?);
+        let normal = wolf_host::files::data_path(path);
+        let normal = normal.trim_matches('/');
+        let exact = |path: &str| {
+            open(&self.asset_path(path))
+                .or_else(|| (!self.prefix.is_empty()).then(|| open(path)).flatten())
+        };
+        exact(normal).or_else(|| match &self.index {
+            Some(index) => index
+                .canonical(normal)
+                .and_then(|path| open(&self.asset_path(path))),
+            None => {
+                let (dir, file) = normal.rsplit_once('/').unwrap_or(("", normal));
+                let file = file.to_lowercase();
+                let name = self
+                    .list_asset_dir(&self.asset_path(dir), "")
+                    .into_iter()
+                    .filter(|name| name.to_lowercase() == file)
+                    .min()?;
+                open(&self.asset_path(&if dir.is_empty() {
+                    name
+                } else {
+                    format!("{dir}/{name}")
+                }))
+            }
+        })
+    }
 }
 
 impl<S: AssetSource + 'static> GameFiles for AssetFiles<S> {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
-        let open = |asset_path: &str| {
-            let name = CString::new(asset_path).ok()?;
-            self.source.read_asset(&name)
-        };
-        // Files bundled beside `Data` (the SoundFont) sit at the assets root.
-        open(&self.asset_path(path)).or_else(|| {
-            (!self.prefix.is_empty())
-                .then(|| open(path.trim_matches('/')))
-                .flatten()
-        })
+        self.find_asset(path, |name| self.source.read_asset(name))
     }
 
-    /// The files directly inside `dir` (the NDK lists no sub-folders),
-    /// sorted. The game's root also lists the files at the assets root
-    /// when the APK keeps the `Data` folder's name.
+    /// The files directly inside `dir`, sorted, one per name ignoring case. The NDK lists no
+    /// sub-folders, so the asset index (when the APK has one) supplies them. The game's root
+    /// also lists the files at the assets root when the APK keeps the `Data` folder's name,
+    /// but not the files that package the game.
     fn list(&self, dir: &str) -> Vec<String> {
+        let dir = wolf_host::files::data_path(dir);
         let dir = dir.trim_matches('/');
         let mut entries = self.list_asset_dir(&self.asset_path(dir), dir);
         if dir.is_empty() && !self.prefix.is_empty() {
             entries.extend(self.list_asset_dir("", ""));
         }
+        if let Some(index) = &self.index {
+            entries.extend(index.files.list(dir));
+        }
+        if dir.is_empty() {
+            entries.retain(|name| !is_packaging_file(name));
+        }
         entries.sort();
-        entries.dedup();
+        let mut seen = HashSet::new();
+        entries.retain(|name| seen.insert(name.to_lowercase()));
         entries
     }
 
     /// The asset as a source read by range, found as [`Self::read`] finds it: a `.wolf` archive
     /// of the APK is then mounted without being buffered whole.
     fn open_source(&self, path: &str) -> Option<Arc<dyn ByteSource>> {
-        let open = |asset_path: &str| {
-            let name = CString::new(asset_path).ok()?;
-            self.source.open_source(&name)
-        };
-        open(&self.asset_path(path)).or_else(|| {
-            (!self.prefix.is_empty())
-                .then(|| open(path.trim_matches('/')))
-                .flatten()
-        })
+        self.find_asset(path, |name| self.source.open_source(name))
     }
 }
 
@@ -889,6 +968,50 @@ mod tests {
             Some(b"doc".to_vec())
         );
         assert_eq!(files.read("BGM/\u{4ed6}.ogg"), None);
+    }
+
+    #[test]
+    fn an_asset_index_finds_and_lists_paths_ignoring_case() {
+        let name = "EXb_04\u{592a}\u{53e4}\u{306e}\u{68ee}_at\u{6c34}01.png";
+        let index: &'static str =
+            Box::leak(format!("MapChip/{name}\nMapData/Map001.mps\n\n").into_boxed_str());
+        let files = AssetFiles::open(FakeAssets(vec![
+            ("Data/MapData/Map001.mps", b"map"),
+            (
+                "Data/MapChip/EXb_04\u{592a}\u{53e4}\u{306e}\u{68ee}_at\u{6c34}01.png",
+                b"png",
+            ),
+            ("easywolf-asset-index.txt", index.as_bytes()),
+            ("easywolf.toml", b"preset = \"full\"\n"),
+            ("splash.png", b"splash"),
+        ]))
+        .expect("a game");
+        let asked = format!("Mapchip/{name}");
+        assert_eq!(files.read(&asked), Some(b"png".to_vec()));
+        let source = files.open_source(&asked).expect("a source");
+        assert_eq!(source.len(), 3);
+        assert_eq!(files.read("mapdata\\MAP001.mps"), Some(b"map".to_vec()));
+        assert_eq!(files.read("MapChip/none.png"), None);
+        assert_eq!(files.list(""), vec!["MapChip", "MapData"]);
+        assert_eq!(files.list("mapchip"), vec![format!("mapchip/{name}")]);
+        // The root files beside `Data` stay readable.
+        assert!(files.read("easywolf.toml").is_some());
+    }
+
+    #[test]
+    fn an_apk_without_an_asset_index_finds_a_file_ignoring_case_in_its_folder() {
+        let files = AssetFiles::open(FakeAssets(vec![
+            ("Data/MapData/Map001.mps", b"map"),
+            ("Data/MapChip/Tile.PNG", b"png"),
+            ("easywolf.toml", b"preset = \"full\"\n"),
+        ]))
+        .expect("a game");
+        assert_eq!(files.read("MapChip/tile.png"), Some(b"png".to_vec()));
+        assert!(files.open_source("MapChip/TILE.png").is_some());
+        assert_eq!(files.read("MapChip/other.png"), None);
+        assert_eq!(files.list("MapChip"), vec!["MapChip/Tile.PNG"]);
+        // The NDK lists no sub-folders, and the manifest is no game file.
+        assert!(files.list("").is_empty());
     }
 
     #[test]

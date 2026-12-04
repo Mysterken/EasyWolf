@@ -71,8 +71,9 @@ pub struct ApkSpec {
 impl ApkSpec {
     /// The spec of `game`: its id and title, its own icon when it has one, `Data/` and the
     /// `.wolf` archives as `assets/Data/...`, its SoundFont as `assets/soundfont.sf2` (and
-    /// `assets/Data/soundfont.sf2` unless the game has that file), and the creator's manifest,
-    /// when there is one, as `assets/easywolf.toml`.
+    /// `assets/Data/soundfont.sf2` unless the game has that file), the creator's manifest,
+    /// when there is one, as `assets/easywolf.toml`, and the sorted list of the `Data/` entries
+    /// as `assets/easywolf-asset-index.txt` ([`ASSET_INDEX_ASSET`]).
     ///
     /// # Errors
     /// I/O errors walking the game.
@@ -148,6 +149,14 @@ impl ApkSpec {
                 },
             );
         }
+        let index = asset_index(assets.keys().map(String::as_str));
+        assets.insert(
+            ASSET_INDEX_ASSET.to_owned(),
+            ApkAsset {
+                name: ASSET_INDEX_ASSET.to_owned(),
+                data: AssetData::Bytes(index.into_bytes()),
+            },
+        );
         if let Some(bytes) = game.pack_config_bytes()? {
             let name = format!("assets/{PACK_CONFIG_FILE}");
             assets.insert(
@@ -166,6 +175,21 @@ impl ApkSpec {
             assets: assets.into_values().collect(),
         })
     }
+}
+
+/// The entry holding the list of the game's files, one `Data`-relative path per line, sorted. The
+/// app reads it to find a file or a folder by a name that differs in case from the one the APK
+/// stores, which an asset lookup would not.
+pub const ASSET_INDEX_ASSET: &str = "assets/easywolf-asset-index.txt";
+
+/// The text of [`ASSET_INDEX_ASSET`] for the entry names `names`: those under `assets/Data/`,
+/// without that prefix, sorted and joined by `\n`.
+fn asset_index<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let mut paths: Vec<&str> = names
+        .filter_map(|name| name.strip_prefix("assets/Data/"))
+        .collect();
+    paths.sort_unstable();
+    paths.join("\n")
 }
 
 /// The entry [`ApkPackMeta::splash_bytes`] is written to; the app shows it while it starts.
@@ -1173,6 +1197,66 @@ mod tests {
                 && zip.find("assets/Data/run.bat").is_none()
         );
         assert!(!output.with_extension("apk.partial").exists());
+    }
+
+    fn index_lines(spec: &ApkSpec) -> Vec<String> {
+        let AssetData::Bytes(bytes) = asset(spec, ASSET_INDEX_ASSET) else {
+            panic!("the index is held in memory");
+        };
+        String::from_utf8(bytes.clone())
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn the_asset_index_lists_the_data_entries_sorted_and_without_the_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("game");
+        crate::discovery::fixture::make_game(&root, true);
+        let spec = ApkSpec::for_game(&Game::discover(&root).unwrap()).unwrap();
+        let lines = index_lines(&spec);
+        let mut expected: Vec<String> = spec
+            .assets
+            .iter()
+            .filter_map(|a| a.name.strip_prefix("assets/Data/").map(str::to_owned))
+            .collect();
+        expected.sort();
+        assert_eq!(lines, expected);
+        assert!(lines.contains(&"BasicData/Game.dat".to_owned()));
+        assert!(lines.contains(&"soundfont.sf2".to_owned()));
+        // The entries outside `Data/` are not game files.
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.contains("easywolf-asset-index") && line != "splash.png")
+        );
+        assert!(spec.assets.iter().any(|a| a.name == ASSET_INDEX_ASSET));
+    }
+
+    #[test]
+    fn the_asset_index_is_written_to_the_assets_root_of_the_apk() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("game");
+        crate::discovery::fixture::make_game(&root, true);
+        let spec = ApkSpec::for_game(&Game::discover(&root).unwrap()).unwrap();
+        let (cursor, _) =
+            build_apk(&template_apk(), &spec, &test_key(), Cursor::new(Vec::new())).unwrap();
+        let apk = cursor.into_inner();
+        let zip = ZipArchive::parse(&apk).unwrap();
+        assert!(zip.find("assets/Data/easywolf-asset-index.txt").is_none());
+        let text = zip.read(zip.find(ASSET_INDEX_ASSET).unwrap()).unwrap();
+        assert_eq!(text, index_lines(&spec).join("\n").into_bytes());
+    }
+
+    #[test]
+    fn an_index_of_no_data_entries_is_empty() {
+        assert_eq!(asset_index(["assets/splash.png"].into_iter()), "");
+        assert_eq!(
+            asset_index(["assets/Data/b", "assets/Data/B", "assets/Data/a/c"].into_iter()),
+            "B\na/c\nb"
+        );
     }
 
     fn png_game(root: &Path) -> Game {

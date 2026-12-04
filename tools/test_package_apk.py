@@ -593,6 +593,35 @@ class NonAsciiAssetsTest(unittest.TestCase):
         self.assertEqual(self.stage(), [])
         self.assertEqual(self.staged(), ["BasicData/Game.dat", "MapData/[Map 1] a+b.mps"])
 
+    def index(self, record=None, soundfonts=()):
+        with mock.patch.object(pkg, "STAGING_ASSETS_DIR", self.staging):
+            pkg.stage_assets(self.data, list(soundfonts), record)
+        return (self.staging / pkg.ASSET_INDEX_FILE).read_bytes().decode("utf-8").split("\n")
+
+    def test_the_asset_index_lists_every_data_path_left_out_ones_included(self):
+        self.assertEqual(
+            self.index(),
+            sorted(["BasicData/Game.dat", "MapData/[Map 1] a+b.mps", self.JAPANESE,
+                    self.NESTED.as_posix(), "Misc/\u8aac\u660e.dat"]),
+        )
+        # At the root of the assets, so that the Data folder holds the game's files alone.
+        self.assertNotIn(pkg.ASSET_INDEX_FILE, self.staged())
+        self.assertTrue((self.staging / pkg.ASSET_INDEX_FILE).is_file())
+
+    def test_the_asset_index_names_the_record_and_the_soundfont_staged_in_data(self):
+        font = self.root / "gm.sf2"
+        font.write_bytes(b"sf2")
+        lines = self.index(record=b"3.714\n", soundfonts=[font])
+        self.assertEqual(lines, sorted(lines))
+        self.assertIn(pkg.EXE_VERSION_RECORD, lines)
+        self.assertIn("soundfont.sf2", lines)
+        for line in lines:
+            if line in (pkg.EXE_VERSION_RECORD, "soundfont.sf2"):
+                self.assertTrue((self.staging / "Data" / line).is_file(), line)
+        plain = self.index()
+        self.assertNotIn(pkg.EXE_VERSION_RECORD, plain)
+        self.assertNotIn("soundfont.sf2", plain)
+
     def build(self):
         """The APK the build made from the staged assets, as a zip in memory."""
         apk = io.BytesIO()

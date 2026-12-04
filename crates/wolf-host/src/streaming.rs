@@ -4,7 +4,7 @@
 //! [`StreamingVfs`] holds the entries fetched so far as the game's `Data`
 //! folder ([`GameFiles`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -16,7 +16,7 @@ use crate::assets::{
     system_sound_candidates,
 };
 use crate::containers::ContainerRegistry;
-use crate::files::{GameFiles, data_path, join};
+use crate::files::{CaseIndex, GameFiles, data_path, join, list_keys};
 use crate::sideload::{ZipEntry, find_data_root, normalize_path};
 
 /// The files the game cannot start without, in the order they are fetched:
@@ -49,13 +49,14 @@ const TIER1_CORE: [&str; 15] = [
 pub fn tier1_core_paths(index: &StreamingIndex, registry: &ContainerRegistry) -> Vec<String> {
     let core = TIER1_CORE
         .iter()
-        .copied()
-        .filter(|path| index.get(path).is_some());
+        .filter_map(|path| index.canonical_path(path));
+    let mut seen = std::collections::HashSet::new();
     index
         .container_paths(registry)
         .into_iter()
         .map(str::to_owned)
         .chain(core.map(str::to_owned))
+        .filter(|path| seen.insert(path.clone()))
         .collect()
 }
 
@@ -70,6 +71,8 @@ const LOCAL_HEADER_LEN: u64 = 30;
 #[derive(Debug, Clone, Default)]
 pub struct StreamingIndex {
     entries: BTreeMap<String, ZipEntry>,
+    /// The first of `entries` by sorted path for each lower-cased path.
+    lower: CaseIndex,
     total_archive_size: u64,
     /// Where each local header of the archive starts, sorted: an entry's
     /// bytes end before the next one's.
@@ -103,7 +106,7 @@ impl StreamingIndex {
             .map(|entry| normalize_path(&entry.name))
             .collect();
         let root = find_data_root(names.iter().flatten().map(String::as_str));
-        let entries = entries
+        let entries: BTreeMap<String, ZipEntry> = entries
             .into_iter()
             .zip(names)
             .filter_map(|(entry, name)| {
@@ -116,8 +119,10 @@ impl StreamingIndex {
                 Some((relative.to_owned(), entry))
             })
             .collect();
+        let lower = CaseIndex::from_keys(entries.keys().map(String::as_str));
         Self {
             entries,
+            lower,
             total_archive_size,
             starts,
             directory_start: total_archive_size,
@@ -161,9 +166,17 @@ impl StreamingIndex {
         self.entries.values().map(ZipEntry::size).sum()
     }
 
-    /// The entry at `path` of the `Data` folder.
+    /// The path the archive holds for `path` of the `Data` folder, in any case: the exact
+    /// spelling when the archive has it, else the first in sorted order that differs only in
+    /// case, as the game's own disk finds it. Fetches and caches key on this spelling so that
+    /// two spellings of one file are one.
+    pub fn canonical_path<'a>(&'a self, path: &str) -> Option<&'a str> {
+        self.lower.canonical(&self.entries, path)
+    }
+
+    /// The entry at `path` of the `Data` folder, in any case ([`Self::canonical_path`]).
     pub fn get(&self, path: &str) -> Option<&ZipEntry> {
-        self.entries.get(&data_path(path))
+        self.entries.get(self.canonical_path(path)?)
     }
 
     /// The bytes of the archive, first to last, that hold the entry at
@@ -210,8 +223,11 @@ impl StreamingIndex {
         };
         for &id in &deps.transfer_map_ids {
             let candidates = AssetLoader::map_file_candidates(data, id);
-            if let Some(path) = candidates.into_iter().find(|path| self.get(path).is_some()) {
-                take(data_path(&path));
+            if let Some(path) = candidates
+                .into_iter()
+                .find_map(|path| self.canonical_path(&path))
+            {
+                take(path.to_owned());
             }
         }
         let in_folder = |folder: &str, name: &str| {
@@ -221,20 +237,26 @@ impl StreamingIndex {
         };
         for name in &deps.character_sheets {
             let candidates = [data_path(name), in_folder("CharaChip", name)];
-            if let Some(path) = candidates.into_iter().find(|path| self.get(path).is_some()) {
-                take(path);
+            if let Some(path) = candidates
+                .into_iter()
+                .find_map(|path| self.canonical_path(&path))
+            {
+                take(path.to_owned());
             }
         }
         for name in &deps.pictures {
-            if self.get(name).is_some() {
-                take(data_path(name));
+            if let Some(path) = self.canonical_path(name) {
+                take(path.to_owned());
             }
         }
         for name in &deps.audio_files {
             let candidates = std::iter::once(data_path(name))
                 .chain(["BGM", "BGS", "SE"].map(|folder| in_folder(folder, name)));
-            if let Some(path) = candidates.into_iter().find(|path| self.get(path).is_some()) {
-                take(path);
+            if let Some(path) = candidates
+                .into_iter()
+                .find_map(|path| self.canonical_path(&path))
+            {
+                take(path.to_owned());
             }
         }
         resolved
@@ -277,12 +299,25 @@ impl StreamingIndex {
     }
 }
 
+/// The entries fetched so far, by the path the archive holds them under.
+#[derive(Debug, Default)]
+struct Fetched {
+    files: BTreeMap<String, Vec<u8>>,
+    /// The first of `files` by sorted path for each lower-cased path: the answer for a path no
+    /// archive index names.
+    lower: CaseIndex,
+}
+
 /// The `Data` folder of a game being streamed: the entries fetched so far.
 /// [`GameFiles::read`] answers `None` for an entry still to be fetched.
+///
+/// A path is taken in any case: it is the archive's own spelling of it
+/// ([`StreamingIndex::canonical_path`]) that is claimed, demanded and kept, so two spellings of
+/// one file are fetched and counted once.
 #[derive(Debug, Default)]
 pub struct StreamingVfs {
     index: Option<StreamingIndex>,
-    cached: RwLock<HashMap<String, Vec<u8>>>,
+    cached: RwLock<Fetched>,
     /// Paths a fetch was started for and has not stored yet.
     requested: RwLock<HashSet<String>>,
     /// Paths the engine read before they were fetched, to be fetched next
@@ -310,24 +345,39 @@ impl StreamingVfs {
         self.index.as_ref()
     }
 
+    /// The key `path` is kept under: the archive's spelling of it, else that of an entry fetched
+    /// without one, else the path as normalized.
+    fn key_of(&self, fetched: &Fetched, path: &str) -> String {
+        self.index
+            .as_ref()
+            .and_then(|index| index.canonical_path(path))
+            .or_else(|| fetched.lower.canonical(&fetched.files, path))
+            .map_or_else(|| data_path(path), str::to_owned)
+    }
+
     /// Stores the unpacked content of the entry at `path`.
     pub fn insert(&self, path: &str, bytes: Vec<u8>) {
-        let path = data_path(path);
+        let Ok(mut cached) = self.cached.write() else {
+            return;
+        };
+        let key = self.key_of(&cached, path);
+        cached.lower.insert(&key);
+        let added = bytes.len() as u64;
+        let replaced = cached
+            .files
+            .insert(key.clone(), bytes)
+            .map_or(0, |old| old.len() as u64);
+        // Under the write lock, so that the sum never trails an entry.
+        self.cached_bytes.fetch_add(added, Ordering::Relaxed);
+        self.cached_bytes.fetch_sub(replaced, Ordering::Relaxed);
         if let Ok(mut requested) = self.requested.write() {
-            requested.remove(&path);
-        }
-        if let Ok(mut cached) = self.cached.write() {
-            let added = bytes.len() as u64;
-            let replaced = cached.insert(path, bytes).map_or(0, |old| old.len() as u64);
-            // Under the write lock, so that the sum never trails an entry.
-            self.cached_bytes.fetch_add(added, Ordering::Relaxed);
-            self.cached_bytes.fetch_sub(replaced, Ordering::Relaxed);
+            requested.remove(&key);
         }
     }
 
     /// How many entries have been fetched.
     pub fn cached_count(&self) -> usize {
-        self.cached.read().map_or(0, |cached| cached.len())
+        self.cached.read().map_or(0, |cached| cached.files.len())
     }
 
     /// The bytes of the entries fetched, unpacked.
@@ -351,12 +401,12 @@ impl StreamingVfs {
     pub fn has(&self, path: &str) -> bool {
         self.cached
             .read()
-            .is_ok_and(|cached| cached.contains_key(&data_path(path)))
+            .is_ok_and(|cached| cached.files.contains_key(&self.key_of(&cached, path)))
     }
 
     /// Those of `paths` neither fetched nor claimed yet, in order and once,
-    /// in the `/` form; they are claimed, so that a second fetcher asking
-    /// for the same files does not fetch them again. [`Self::insert`]
+    /// in the `/` form and the archive's spelling; they are claimed, so that a second fetcher
+    /// asking for the same files does not fetch them again. [`Self::insert`]
     /// settles a claim, [`Self::release`] gives one up.
     pub fn claim_missing<'a>(&self, paths: impl IntoIterator<Item = &'a str>) -> Vec<String> {
         let (Ok(cached), Ok(mut requested)) = (self.cached.read(), self.requested.write()) else {
@@ -364,8 +414,8 @@ impl StreamingVfs {
         };
         paths
             .into_iter()
-            .map(data_path)
-            .filter(|path| !cached.contains_key(path) && requested.insert(path.clone()))
+            .map(|path| self.key_of(&cached, path))
+            .filter(|key| !cached.files.contains_key(key) && requested.insert(key.clone()))
             .collect()
     }
 
@@ -386,12 +436,12 @@ impl StreamingVfs {
         };
         let mut claimed = Vec::new();
         let mut bytes = 0u64;
-        for path in paths.into_iter().map(data_path) {
-            if cached.contains_key(&path) || !requested.insert(path.clone()) {
+        for key in paths.into_iter().map(|path| self.key_of(&cached, path)) {
+            if cached.files.contains_key(&key) || !requested.insert(key.clone()) {
                 continue;
             }
-            bytes += index.get(&path).map_or(0, ZipEntry::compressed_size);
-            claimed.push(path);
+            bytes += index.get(&key).map_or(0, ZipEntry::compressed_size);
+            claimed.push(key);
             if bytes >= budget {
                 break;
             }
@@ -419,21 +469,31 @@ impl StreamingVfs {
     /// Gives up the claim on `path` (its fetch failed), so that it can be
     /// claimed again.
     pub fn release(&self, path: &str) {
+        let Ok(cached) = self.cached.read() else {
+            return;
+        };
+        let key = self.key_of(&cached, path);
         if let Ok(mut requested) = self.requested.write() {
-            requested.remove(&data_path(path));
+            requested.remove(&key);
         }
     }
 
-    /// Those of `paths` not fetched yet, in order, in the `/` form.
+    /// Those of `paths` not fetched yet, in order, in the `/` form and the archive's spelling.
     pub fn missing_from<'a>(&self, paths: impl IntoIterator<Item = &'a str>) -> Vec<String> {
         let Ok(cached) = self.cached.read() else {
             return paths.into_iter().map(data_path).collect();
         };
         paths
             .into_iter()
-            .map(data_path)
-            .filter(|path| !cached.contains_key(path))
+            .map(|path| self.key_of(&cached, path))
+            .filter(|key| !cached.files.contains_key(key))
             .collect()
+    }
+
+    /// The bytes fetched for `path`, in any case.
+    fn fetched(&self, path: &str) -> Option<Vec<u8>> {
+        let cached = self.cached.read().ok()?;
+        cached.files.get(&self.key_of(&cached, path)).cloned()
     }
 }
 
@@ -441,17 +501,16 @@ impl GameFiles for StreamingVfs {
     /// The file when fetched; else, when the archive holds it, it is
     /// recorded as demanded.
     fn read(&self, path: &str) -> Option<Vec<u8>> {
-        let key = data_path(path);
-        if let Some(bytes) = self.cached.read().ok()?.get(&key) {
-            return Some(bytes.clone());
+        if let Some(bytes) = self.fetched(path) {
+            return Some(bytes);
         }
-        if self
+        if let Some(key) = self
             .index
             .as_ref()
-            .is_some_and(|index| index.get(&key).is_some())
+            .and_then(|index| index.canonical_path(path))
             && let Ok(mut demanded) = self.demanded.write()
         {
-            demanded.insert(key);
+            demanded.insert(key.to_owned());
         }
         None
     }
@@ -467,27 +526,16 @@ impl GameFiles for StreamingVfs {
     /// The entries directly inside `dir` among those the archive holds and
     /// those fetched, the first level of folders included.
     fn list(&self, dir: &str) -> Vec<String> {
-        let dir = data_path(dir);
-        let dir = dir.trim_end_matches('/');
-        let prefix = if dir.is_empty() {
-            String::new()
-        } else {
-            format!("{dir}/")
+        let Ok(cached) = self.cached.read() else {
+            return Vec::new();
         };
-        let mut children = BTreeSet::new();
-        let mut add = |path: &str| {
-            if let Some(rest) = path.strip_prefix(prefix.as_str()) {
-                let name = rest.split_once('/').map_or(rest, |(folder, _)| folder);
-                children.insert(format!("{prefix}{name}"));
-            }
-        };
-        if let Some(index) = &self.index {
-            index.paths().for_each(&mut add);
-        }
-        if let Ok(cached) = self.cached.read() {
-            cached.keys().map(String::as_str).for_each(&mut add);
-        }
-        children.into_iter().collect()
+        let keys: Vec<&str> = self
+            .index
+            .iter()
+            .flat_map(StreamingIndex::paths)
+            .chain(cached.files.keys().map(String::as_str))
+            .collect();
+        list_keys(keys.iter().copied(), dir)
     }
 }
 
@@ -500,7 +548,7 @@ pub struct Planning<'a>(&'a StreamingVfs);
 
 impl GameFiles for Planning<'_> {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
-        self.0.cached.read().ok()?.get(&data_path(path)).cloned()
+        self.0.fetched(path)
     }
 
     fn is_pending(&self, path: &str) -> bool {
@@ -518,7 +566,7 @@ impl GameFiles for Planning<'_> {
 pub fn target_map_path(vfs: &StreamingVfs, index: &StreamingIndex, map_id: u32) -> Option<String> {
     AssetLoader::map_file_candidates(&vfs.planning(), map_id)
         .into_iter()
-        .find(|path| index.get(path).is_some())
+        .find_map(|path| index.canonical_path(&path).map(str::to_owned))
 }
 
 /// The ID and file of the map a new game starts on, when the system database
@@ -541,8 +589,8 @@ fn present<'a>(
 ) -> impl Iterator<Item = String> + 'a {
     images
         .iter()
-        .filter_map(|tries| tries.iter().find(|path| index.get(path).is_some()))
-        .map(|path| data_path(path))
+        .filter_map(|tries| tries.iter().find_map(|path| index.canonical_path(path)))
+        .map(str::to_owned)
 }
 
 /// The images drawn on `map` (map `map_id`, if known) that the archive
@@ -636,7 +684,7 @@ fn se_within_budget(index: &StreamingIndex, candidates: Vec<String>, budget: u64
         let name = path.rsplit('/').next().unwrap_or(&path);
         let Some(found) = [path.clone(), join("SE", name)]
             .into_iter()
-            .find(|candidate| index.get(candidate).is_some())
+            .find_map(|candidate| index.canonical_path(&candidate).map(str::to_owned))
         else {
             continue;
         };
