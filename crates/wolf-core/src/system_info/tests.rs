@@ -869,6 +869,37 @@ fn a_short_settings_vector_takes_the_tile_branch() {
 }
 
 #[test]
+fn a_short_settings_vector_keeps_its_tile_scaled_spacing_when_the_target_flag_is_false() {
+    // The host joins the target's flag onto what `Game.dat` selected and
+    // passes `false` for a game it does not list. A 22 byte vector (tile 16,
+    // spacing byte 6) must stay on the tile-scaled spacing (3 px at 1x).
+    let mut game = sample_game();
+    game.settings_bytes = sample_game_settings();
+    game.settings_bytes.resize(22, 0);
+    let info = SystemInfo::from_game_dat(&game);
+    assert!(info.short_settings && !info.legacy_windows);
+    let tile_scaled = LineSpacing::GameDat {
+        tile: 16,
+        legacy: true,
+    };
+    assert_eq!(info.line_spacing, tile_scaled);
+    let info = info.with_legacy_windows(false);
+    assert!(!info.legacy_windows);
+    assert_eq!(info.line_spacing, tile_scaled);
+    // A vector that does reach byte 35 still follows the flag alone.
+    game.settings_bytes.resize(41, 0);
+    let info = SystemInfo::from_game_dat(&game).with_legacy_windows(false);
+    assert!(!info.short_settings);
+    assert_eq!(
+        info.line_spacing,
+        LineSpacing::GameDat {
+            tile: 16,
+            legacy: false
+        }
+    );
+}
+
+#[test]
 fn a_choice_separation_follows_the_tile_size_of_a_legacy_window() {
     // Tile 16 halves it (9 -> 4) before the scale, whatever the rule; the
     // tile 32 of the v2 game leaves it, and a window with margins is
