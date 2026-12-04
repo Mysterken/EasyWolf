@@ -822,11 +822,13 @@ pub fn deduce_native_save_magic(
 impl SystemInfo {
     /// The values with [`Self::legacy_windows`] set, which the line spacing
     /// follows. It replaces what `Game.dat` selected: a caller adding a
-    /// target's flag passes both, joined.
+    /// target's flag passes both, joined. A short settings vector
+    /// ([`Self::short_settings`]) keeps the tile-scaled line spacing even when
+    /// `legacy` is false, as [`Self::from_game_dat`] chose it.
     #[must_use]
     pub fn with_legacy_windows(mut self, legacy: bool) -> Self {
         self.legacy_windows = legacy;
-        self.line_spacing = self.line_spacing.with_legacy(legacy);
+        self.line_spacing = self.line_spacing.with_legacy(legacy || self.short_settings);
         self
     }
 
@@ -842,8 +844,8 @@ impl SystemInfo {
     /// game (confirmed) lays its choice window out from the tile size too. A game
     /// without a `Game.dat` keeps the screen branch, the executable's own
     /// initial cell.
-    /// Only the window defaults and the choice center ask: the picture order
-    /// and the line spacing follow [`Self::legacy_windows`] alone.
+    /// The line spacing follows the same condition ([`Self::line_spacing`]);
+    /// only the picture order follows [`Self::legacy_windows`] alone.
     pub fn windows_use_tile_branch(&self) -> bool {
         self.legacy_windows || self.short_settings
     }
