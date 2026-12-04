@@ -31,17 +31,17 @@ pub enum StarFilter {
     /// layers from the bottom, up to the first star or triangle tile. A
     /// plain tile above such a tile is left to the later passes.
     GroundPass,
-    /// What [`Self::GroundPass`] leaves, less the triangle (▲) tiles: the
-    /// star tiles and the tiles above a star or triangle tile in their cell.
-    /// The triangle tiles are Game.exe's pass `(1, row)`, drawn with the
-    /// characters by row ([`Self::TriangleChipsOnly`]); this is its pass
-    /// `(2, -1)`, after every character.
+    /// What [`Self::GroundPass`] and [`Self::TriangleChipsOnly`] leave: the
+    /// star tiles and every tile above a star in its cell. Same tiles as
+    /// [`Self::StarChipsOnly`]; the last pass, after every
+    /// character.
     AfterGroundPass,
-    /// The star (★) tiles only: always drawn over the characters and the
-    /// triangle tiles.
+    /// The star (★) tiles and every tile above a star in its cell: always
+    /// drawn over the characters and the triangle tiles.
     StarChipsOnly,
-    /// The triangle (▲) tiles that are not stars: drawn with the
-    /// characters, by row ([`render_layer_rows`]).
+    /// What lies between the ground pass and the first star of a cell: the
+    /// triangle (▲) tiles that are not stars and the plain tiles above them.
+    /// Drawn with the characters, by row ([`render_layer_rows`]).
     TriangleChipsOnly,
 }
 
@@ -419,12 +419,23 @@ fn pass_accepts(
         StarFilter::NonStarOnly => !above,
         StarFilter::StarOnly => above,
         StarFilter::GroundPass => !above && !stopped_below(view, layer_index, cell),
-        StarFilter::AfterGroundPass => {
-            (above || stopped_below(view, layer_index, cell))
-                && !view.tileset.is_triangle_above(slot)
+        StarFilter::AfterGroundPass | StarFilter::StarChipsOnly => {
+            view.tileset.is_star_above(slot)
+                || tile_below(view, layer_index, cell, |slot| {
+                    view.tileset.is_star_above(slot)
+                })
         }
-        StarFilter::StarChipsOnly => view.tileset.is_star_above(slot),
-        StarFilter::TriangleChipsOnly => view.tileset.is_triangle_above(slot),
+        StarFilter::TriangleChipsOnly => {
+            let star_at_or_below = view.tileset.is_star_above(slot)
+                || tile_below(view, layer_index, cell, |slot| {
+                    view.tileset.is_star_above(slot)
+                });
+            !star_at_or_below
+                && (view.tileset.is_triangle_above(slot)
+                    || tile_below(view, layer_index, cell, |slot| {
+                        view.tileset.is_triangle_above(slot)
+                    }))
+        }
     }
 }
 
@@ -496,17 +507,26 @@ fn raw_tile(map: &WolfMap, _layer: usize, index: usize) -> u32 {
     }
 }
 
-/// True when a layer below `layer` holds a star or triangle tile at `cell`,
-/// which ends the cell's walk in [`StarFilter::GroundPass`].
-fn stopped_below(view: &TileMapView<'_>, layer: usize, cell: usize) -> bool {
+/// True when a layer below `layer` holds at `cell` a tile whose chip slot satisfies `matches`.
+fn tile_below(
+    view: &TileMapView<'_>,
+    layer: usize,
+    cell: usize,
+    matches: impl Fn(usize) -> bool,
+) -> bool {
     let map = view.map;
     let stride = map.width as usize * map.height as usize;
     (0..layer).any(|below| {
         let raw = raw_tile(map, below, below * stride + cell);
-        !is_empty_tile(raw, below)
-            && view
-                .tileset
-                .is_drawn_above_characters(MapCollision::tile_slot(raw))
+        !is_empty_tile(raw, below) && matches(MapCollision::tile_slot(raw))
+    })
+}
+
+/// True when a layer below `layer` holds a star or triangle tile at `cell`,
+/// which ends the cell's walk in [`StarFilter::GroundPass`].
+fn stopped_below(view: &TileMapView<'_>, layer: usize, cell: usize) -> bool {
+    tile_below(view, layer, cell, |slot| {
+        view.tileset.is_drawn_above_characters(slot)
     })
 }
 

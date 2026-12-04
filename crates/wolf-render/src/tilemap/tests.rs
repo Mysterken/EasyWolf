@@ -5,7 +5,7 @@ use crate::test_support::{
 };
 use pretty_assertions::assert_eq;
 use wolf_core::collision::{BASE_TILE_SLOT_OFFSET, BLANK_AUTOTILE_ID, DEFAULT_AUTOTILE_ID};
-use wolf_parsers::tileset::passability::STAR_ABOVE;
+use wolf_parsers::tileset::passability::{STAR_ABOVE, TRIANGLE_ABOVE};
 
 #[test]
 fn eight_column_layout() {
@@ -136,6 +136,86 @@ fn the_passes_split_each_cell_at_its_first_star_tile() {
     };
     assert_eq!(drawn(StarFilter::GroundPass), Some(Color::GREEN));
     assert_eq!(drawn(StarFilter::AfterGroundPass), Some(Color::RED));
+}
+
+#[test]
+fn the_three_passes_draw_each_cell_in_layer_order() {
+    // Tile 3 (red) is a triangle tile, tile 2 (blue) a star tile, tile 1 (green) plain.
+    // Cells, bottom layer first: (0) triangle, plain; (1) triangle, star; (2) plain, triangle,
+    // plain; (3) triangle, star, plain, triangle; (4) star, triangle.
+    let map = test_map(
+        5,
+        1,
+        &[
+            &[3, 3, 1, 3, 2],
+            &[1, 2, 3, 2, 3],
+            &[0, 0, 1, 1, 0],
+            &[0, 0, 0, 3, 0],
+        ],
+    );
+    let mut tileset = test_tileset();
+    tileset.passability_flags[BASE_TILE_SLOT_OFFSET + 3] = TRIANGLE_ABOVE;
+    let texture = solid_tiles_texture(4);
+    let view = TileMapView {
+        map: &map,
+        tileset: &tileset,
+        texture: &texture,
+        autotile_textures: &[],
+        autotile_frame: 0,
+        tile_size: 4,
+        map_loop: (false, false),
+    };
+    let camera = Camera2D::new(20, 4);
+    let mut fb = FrameBuffer::new(20, 4);
+    // The three passes, as the scene draws them, each over every layer.
+    for filter in [
+        StarFilter::GroundPass,
+        StarFilter::TriangleChipsOnly,
+        StarFilter::StarChipsOnly,
+    ] {
+        (0..4).for_each(|layer| render_layer(&mut fb, &camera, &view, layer, filter));
+    }
+    let top = |col: u32| fb.get_pixel(col * 4, 0);
+    assert_eq!(top(0), Some(Color::GREEN), "plain over triangle");
+    assert_eq!(top(1), Some(Color::BLUE), "star over triangle");
+    assert_eq!(top(2), Some(Color::GREEN), "plain over plain over triangle");
+    assert_eq!(top(3), Some(Color::RED), "triangle over star over plain");
+    assert_eq!(top(4), Some(Color::RED), "triangle over star");
+}
+
+#[test]
+fn triangle_and_star_passes_split_each_cell_at_its_first_star() {
+    // One cell: triangle (red), plain (green), star (blue), plain (green).
+    let map = test_map(1, 1, &[&[3], &[1], &[2], &[1]]);
+    let mut tileset = test_tileset();
+    tileset.passability_flags[BASE_TILE_SLOT_OFFSET + 3] = TRIANGLE_ABOVE;
+    let texture = solid_tiles_texture(4);
+    let view = TileMapView {
+        map: &map,
+        tileset: &tileset,
+        texture: &texture,
+        autotile_textures: &[],
+        autotile_frame: 0,
+        tile_size: 4,
+        map_loop: (false, false),
+    };
+    let camera = Camera2D::new(4, 4);
+    let layer_drawn = |filter, layer| {
+        let mut fb = FrameBuffer::new(4, 4);
+        render_layer(&mut fb, &camera, &view, layer, filter);
+        fb.get_pixel(0, 0) != Some(Color::BLACK)
+    };
+    let drawn = |filter| [0, 1, 2, 3].map(|layer| layer_drawn(filter, layer));
+    assert_eq!(drawn(StarFilter::GroundPass), [false; 4]);
+    assert_eq!(
+        drawn(StarFilter::TriangleChipsOnly),
+        [true, true, false, false]
+    );
+    assert_eq!(drawn(StarFilter::StarChipsOnly), [false, false, true, true]);
+    assert_eq!(
+        drawn(StarFilter::AfterGroundPass),
+        [false, false, true, true]
+    );
 }
 
 /// The color of each quarter of a `tile`-sized tile drawn at the origin,
