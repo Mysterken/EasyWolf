@@ -5119,9 +5119,9 @@ fn run_event_transfer(transfer: EventCommand) -> (EventRunner, Vec<WolfMapEvent>
 }
 
 #[test]
-fn a_transfer_moves_the_map_event_in_half_tiles_and_keeps_its_page_shift() {
+fn a_transfer_lands_the_map_event_on_the_requested_half_tile_whatever_its_page_shift() {
     // The v2.0 game's `130 [10, 13, 20, 0, 1]`: the chandelier read at
-    // (12, 19) is read and drawn at (13, 19), 16 pixels to the right.
+    // (12, 19) is read at (13, 20) and drawn 8 pixels right and 8 down.
     let before = {
         let mut chandelier = visible(test_event(10, 6, 10, 0, Vec::new()));
         chandelier.pages[0].flags |= page_options::HALF_TILE_UP;
@@ -5135,10 +5135,12 @@ fn a_transfer_moves_the_map_event_in_half_tiles_and_keeps_its_page_shift() {
     assert_eq!(before.0, HalfPoint { x: 12, y: 19 });
     let (runner, _) = run_event_transfer(command(130, &[10, 13, 20, 0, 1]));
     let actor = &runner.actors[0];
-    assert_eq!(actor.position(), HalfPoint { x: 13, y: 19 });
+    assert_eq!(actor.position(), HalfPoint { x: 13, y: 20 });
     let (x, y) = actor.render_position(16.0);
+    assert!((x - 13.0 * 8.0).abs() < 1e-3, "{x}");
+    assert!((y - 20.0 * 8.0).abs() < 1e-3, "{y}");
     assert!((x - before.1.0 - 8.0).abs() < 1e-3, "{x} vs {}", before.1.0);
-    assert!((y - before.1.1).abs() < 1e-3);
+    assert!((y - before.1.1 - 8.0).abs() < 1e-3, "{y} vs {}", before.1.1);
 }
 
 #[test]
@@ -5270,7 +5272,92 @@ fn a_page_shown_later_leaves_an_event_moved_by_command_130_where_it_was_moved() 
 #[test]
 fn a_whole_tile_transfer_of_a_map_event_is_doubled() {
     let (runner, _) = run_event_transfer(command(130, &[10, 7, 10, 0, 0]));
-    assert_eq!(runner.actors[0].position(), HalfPoint { x: 14, y: 19 });
+    assert_eq!(runner.actors[0].position(), HalfPoint { x: 14, y: 20 });
+}
+
+/// Event 10 on both half-tile options at tile (6, 10), moved by `transfer`
+/// from autorun event 11, which reads event 10's precise X and Y on the
+/// transfer tick and again after a wait. Returns the runner and the four reads.
+fn run_shifted_transfer(transfer: EventCommand) -> (EventRunner, Vec<i32>) {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut shifted = visible(test_event(10, 6, 10, 0, Vec::new()));
+    shifted.pages[0].flags |= page_options::HALF_TILE_UP | page_options::HALF_TILE_LEFT;
+    let fields = [
+        crate::map_info::character_field::PRECISE_X,
+        crate::map_info::character_field::PRECISE_Y,
+    ];
+    let mut commands = vec![transfer];
+    commands.extend(character_reads(10, &fields, 0));
+    commands.push(command(180, &[1]));
+    commands.extend(character_reads(10, &fields, 2));
+    commands.push(command(180, &[600]));
+    let events = [
+        shifted,
+        visible(test_event(11, 2, 2, TRIGGER_AUTORUN, commands)),
+    ];
+    let mut runner = runner_with(&[]);
+    runner.reset_actors(&events);
+    assert_eq!(runner.actors[0].position(), HalfPoint { x: 11, y: 19 });
+    let mut player = Player::new(4, 4);
+    for _ in 0..4 {
+        runner.tick(&mut player, &held(None, false), &events, &world);
+    }
+    let scope = trigger_scope(runner.map_id);
+    let reads = (0..4)
+        .map(|n| runner.world.variables.get_int(scope, 2_000_000 + n))
+        .collect();
+    (runner, reads)
+}
+
+#[test]
+fn a_transfer_of_a_doubly_shifted_map_event_reads_back_exactly_on_both_ticks() {
+    for (transfer, target) in [
+        (command(130, &[10, 13, 15, 0, 1]), (13, 15)),
+        (command(130, &[10, 7, 8, 0, 0]), (14, 16)),
+    ] {
+        let (runner, reads) = run_shifted_transfer(transfer);
+        let at = HalfPoint {
+            x: target.0,
+            y: target.1,
+        };
+        assert_eq!(runner.actors[0].position(), at);
+        let (x, y) = runner.actors[0].render_position(16.0);
+        assert!((x - target.0 as f32 * 8.0).abs() < 1e-3, "{x}");
+        assert!((y - target.1 as f32 * 8.0).abs() < 1e-3, "{y}");
+        assert_eq!(
+            reads,
+            [target.0, target.1, target.0, target.1],
+            "{target:?}"
+        );
+    }
+}
+
+#[test]
+fn a_page_switch_keeps_a_doubly_shifted_event_where_command_130_put_it() {
+    let mut event = visible(test_event(16, 8, 12, 0, Vec::new()));
+    event.pages[0].flags |= page_options::HALF_TILE_UP | page_options::HALF_TILE_LEFT;
+    event.pages.push(event.pages[0].clone());
+    require(&mut event, 0, 2_000_001, 1);
+    require(&mut event, 1, 2_000_001, 2);
+    for later_flags in [0, page_options::HALF_TILE_UP | page_options::HALF_TILE_LEFT] {
+        let mut event = event.clone();
+        event.pages[1].flags &= !(page_options::HALF_TILE_UP | page_options::HALF_TILE_LEFT);
+        event.pages[1].flags |= later_flags;
+        let events = [event];
+        let mut runner = runner_with(&[]);
+        runner.map_id = 1;
+        set_trigger_variable(&mut runner, 1);
+        runner.reset_actors(&events);
+        runner.actors[0].move_to(HalfPoint { x: 21, y: 30 });
+        let drawn = runner.actors[0].render_position(32.0);
+        assert_eq!(drawn, (21.0 * 16.0, 30.0 * 16.0));
+        set_trigger_variable(&mut runner, 2);
+        runner.update_map(&events);
+        assert_eq!(runner.actors[0].page, Some(1));
+        assert_eq!(runner.actors[0].position(), HalfPoint { x: 21, y: 30 });
+        assert_eq!(runner.actors[0].render_position(32.0), drawn);
+    }
 }
 
 #[test]

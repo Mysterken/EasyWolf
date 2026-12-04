@@ -146,12 +146,18 @@ impl EventActor {
         self.sprite = sprite;
     }
 
-    /// Puts the event's body at rest at `at`, in half tiles, as command 130
-    /// does; the page's half-tile shift stays, so [`Self::position`] reads
-    /// `at` less that shift, and a page shown later keeps that position
-    /// ([`Self::show_page`]). The facing and the walk animation are left as
-    /// they were (unlike [`Player::warp_to`], which restarts the cycle).
+    /// Puts the event at rest at `at`, in half tiles, as command 130 does.
+    /// The page's half-tile shift is added back to the body, so
+    /// [`Self::position`] and [`Self::render_position`] land exactly on `at`
+    /// whatever the page's half-tile options are, and a page shown later keeps
+    /// that position ([`Self::show_page`]). The facing and the walk animation
+    /// are left as they were (unlike [`Player::warp_to`], which restarts the
+    /// cycle).
     pub fn move_to(&mut self, at: HalfPoint) {
+        let at = HalfPoint {
+            x: at.x.saturating_add(self.shift.0),
+            y: at.y.saturating_add(self.shift.1),
+        };
         let body = &mut self.body;
         let (tile_x, tile_y) = (
             at.x.div_euclid(contact::UNITS_PER_TILE),
