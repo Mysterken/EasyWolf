@@ -36,6 +36,14 @@ impl EngineHost {
         self.fonts.borrow_mut().set_message_spacing(spacing);
     }
 
+    /// Starts the text at system variable 8, the base font size the game may
+    /// have changed, rather than at `Game.dat`'s: the pictures draw their
+    /// text with it as the windows do.
+    pub(super) fn sync_base_font_size(&self) {
+        let base_size = u32::try_from(self.system_var(SYSTEM_BASE_FONT_SIZE)).unwrap_or(0);
+        self.fonts.borrow_mut().set_base_size(base_size);
+    }
+
     pub(super) fn system_var(&self, n: u32) -> i32 {
         self.events.world.variables.system_var(n)
     }
@@ -610,6 +618,7 @@ impl EngineHost {
     pub(super) fn render_late_pictures(&mut self) {
         // Both orders draw them, after the windows: the loading screen and
         // the battle scenes of the Basic System are pictures from 100,000.
+        self.sync_base_font_size();
         let font_engine = Rc::clone(&self.fonts);
         let fonts = font_engine.borrow();
         let scale = self.ui_scale;
@@ -701,6 +710,7 @@ impl EngineHost {
         let mut entities = recycle(std::mem::take(&mut self.entity_scratch));
         let mut owners = std::mem::take(&mut self.owner_scratch);
         // Not borrowed from `self`'s font cell for longer than the drawing.
+        self.sync_base_font_size();
         let font_engine = Rc::clone(&self.fonts);
         let fonts = font_engine.borrow();
         self.collect_world_entities(&mut entities, &mut owners);
@@ -885,6 +895,7 @@ impl EngineHost {
             self.framebuffer
                 .upscale_into(self.ui_scale, &mut self.presentation);
         }
+        self.sync_base_font_size();
         let font_engine = Rc::clone(&self.fonts);
         let fonts = font_engine.borrow();
         let scroll = self.picture_scroll();

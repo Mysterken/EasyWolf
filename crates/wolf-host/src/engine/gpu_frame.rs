@@ -420,6 +420,8 @@ impl EngineHost {
         (scale, origin): (u32, (i32, i32)),
         frame: (u32, u32),
     ) {
+        // As the CPU path: the pictures draw their text with system variable 8's base size.
+        self.sync_base_font_size();
         let mut bakes = std::mem::take(&mut self.gpu.bakes);
         let font_engine = Rc::clone(&self.fonts);
         let fonts = font_engine.borrow();
