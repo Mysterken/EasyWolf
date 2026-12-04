@@ -30,8 +30,9 @@ These are refused in issues and pull requests alike, whatever the reason:
 - Support for new platforms, kept out of the platform-neutral crates
   (`wolf-parsers`, `wolf-core`).
 - Extra container formats, added through `ContainerProvider` and
-  `ContainerRegistry` in `wolf-host`. The project does not host or accept
-  providers for protected data.
+  `ContainerRegistry` in `wolf-host` (`with`, or `prepend` to come before the
+  built-in formats). The project does not host or accept providers or key
+  resolvers (`ContainerKeyResolver`) for protected data.
 
 ## Working on the code
 

@@ -20,6 +20,7 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 
+use wolf_parsers::ByteSource;
 use wolf_parsers::pe_version::EXE_VERSION_RECORD;
 
 use crate::containers::ContainerRegistry;
@@ -28,7 +29,7 @@ use crate::files::{
 };
 use crate::sideload::{
     ArchiveKind, SideloadError, Sideloaded, ZipEntry, check_entry, ingest_with, load_archive,
-    read_zip_directory_from, read_zip_entry_from,
+    normalize_path, read_zip_directory_from, read_zip_entry_from,
 };
 use crate::zip_source::{Cursor, ReadAt};
 
@@ -42,6 +43,9 @@ pub struct ZipFiles {
     lower: Arc<CaseIndex>,
     /// [`EXE_VERSION_RECORD`] of the executable in the archive, served when no entry is it.
     record: Option<Vec<u8>>,
+    /// The game's executables beside the data root, by the name they are looked up by; read
+    /// when asked for ([`GameFiles::open_executable`]).
+    executables: Vec<(&'static str, ZipEntry)>,
 }
 
 impl fmt::Debug for ZipFiles {
@@ -85,6 +89,16 @@ impl GameFiles for ZipFiles {
     /// Files directly inside `dir`, and the first level of its folders.
     fn list(&self, dir: &str) -> Vec<String> {
         list_table(&self.entries, dir)
+    }
+
+    fn open_executable(&self, name: &str) -> Option<Arc<dyn ByteSource>> {
+        let (_, entry) = self
+            .executables
+            .iter()
+            .find(|(found, _)| found.eq_ignore_ascii_case(name))?;
+        let mut cursor = Cursor::new(Arc::clone(&self.source), self.len);
+        let bytes = read_zip_entry_from(&mut cursor, entry).ok()?;
+        Some(Arc::new(bytes))
     }
 }
 
@@ -207,6 +221,17 @@ fn open_zip_files(path: &Path) -> Result<Opened, SideloadError> {
         },
     )?;
     let lower = Arc::new(CaseIndex::from_keys(kept.keys().map(String::as_str)));
+    // Only where they are is kept: an executable is read again when it is asked for.
+    let executables = rest
+        .executables
+        .iter()
+        .filter_map(|found| {
+            let entry = entries.iter().find(|entry| {
+                normalize_path(&entry.name).as_deref() == Some(found.path.as_str())
+            })?;
+            Some((found.name, entry.clone()))
+        })
+        .collect();
     let zip = ZipFiles {
         source,
         len,
@@ -215,6 +240,7 @@ fn open_zip_files(path: &Path) -> Result<Opened, SideloadError> {
         record: rest
             .exe_version
             .map(|version| version.to_record().into_bytes()),
+        executables,
     };
     Ok((zip, rest.fonts, rest.icon))
 }

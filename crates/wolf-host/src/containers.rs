@@ -5,15 +5,17 @@
 //! bytes as [`GameFiles`], in memory. The [`ContainerRegistry`] a front end is
 //! started with decides which formats it reads: [`ContainerRegistry::builtin`]
 //! holds ZIP and the editor's own `.wolf` archives, and a front end built on
-//! this crate may [`ContainerRegistry::with`] more.
+//! this crate may add more after them ([`ContainerRegistry::with`]) or before them
+//! ([`ContainerRegistry::prepend`]), and resolvers that find the keys of containers the
+//! player gave none for ([`ContainerRegistry::with_key_resolver`], [`crate::container_keys`]).
 
-use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use wolf_parsers::{ArchiveKeyConfig, ByteSource, WolfArchive, WolfArchiveError};
 
+use crate::container_keys::{ContainerContext, ContainerKeyResolver, is_key_refusal};
 use crate::files::{GameFiles, MemoryFiles, data_path, is_archive_name};
 use crate::refusal::{Refusal, is_wrapped_non_font};
 #[cfg(any(feature = "archive-7z", feature = "archive-rar"))]
@@ -56,8 +58,9 @@ impl From<WolfArchiveError> for ContainerError {
     }
 }
 
-/// One container format.
-pub trait ContainerProvider {
+/// One container format. A provider is shared between the threads that mount containers
+/// ([`RegistrySeed`]), so it holds no state that is not behind a lock.
+pub trait ContainerProvider: Send + Sync {
     /// A short stable name of the format (`"wolf"`, `"zip"`).
     fn id(&self) -> &'static str;
 
@@ -153,64 +156,115 @@ pub trait ContainerProvider {
     }
 }
 
-/// The settings of a [`ContainerRegistry`] of the built-in formats, which can move to another thread
-/// (the registry itself, its settings in `RefCell`s and its providers boxed, cannot): [`ContainerRegistry::seed`] takes
-/// them and [`Self::registry`] builds a registry from them.
-#[derive(Debug, Clone)]
+/// What another thread needs to build a registry that reads as a [`ContainerRegistry`] does: its
+/// providers and resolvers, which are shared, and the game passphrase and archive keys it held
+/// when [`ContainerRegistry::seed`] took them. [`Self::registry`] builds the registry.
+#[derive(Clone)]
 pub struct RegistrySeed {
+    formats: Formats,
     game_passphrase: Option<Vec<u8>>,
     archive_keys: ArchiveKeyConfig,
 }
 
 impl RegistrySeed {
-    /// The registry of the built-in formats with these settings.
+    /// A registry with the providers, resolvers and settings of the registry this was taken
+    /// from.
     pub fn registry(&self) -> ContainerRegistry {
-        let registry = ContainerRegistry::builtin();
-        registry.set_game_passphrase(self.game_passphrase.clone());
-        registry.set_archive_keys(self.archive_keys.clone());
-        registry
+        ContainerRegistry {
+            formats: self.formats.clone(),
+            game_passphrase: RwLock::new(self.game_passphrase.clone()),
+            archive_keys: RwLock::new(self.archive_keys.clone()),
+        }
     }
 }
 
-/// The container formats a front end reads.
+/// The ids of the formats only: the settings hold keys.
+impl fmt::Debug for RegistrySeed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.formats.ids()).finish()
+    }
+}
+
+/// The providers and resolvers of a registry, fixed once it is built and shared by its seeds.
+#[derive(Clone)]
+struct Formats {
+    /// The providers, in the order they are asked.
+    providers: Vec<Arc<dyn ContainerProvider>>,
+    /// The provider of the editor's `.wolf` archives among `providers`, whose tables can be read
+    /// on their own ([`ContainerRegistry::open_wolf_table`]).
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "tables are read on their own only from a folder on disk")
+    )]
+    wolf: Arc<dyn ContainerProvider>,
+    /// The resolvers asked for keys, in order ([`ContainerRegistry::with_key_resolver`]).
+    resolvers: Vec<Arc<dyn ContainerKeyResolver>>,
+}
+
+impl Formats {
+    fn ids(&self) -> Vec<&'static str> {
+        self.providers
+            .iter()
+            .map(|provider| provider.id())
+            .collect()
+    }
+}
+
+/// The container formats a front end reads, and the keys it reads them with.
+///
+/// The registry can be shared between threads: its providers and resolvers are fixed when it is
+/// built, and its settings are behind locks. [`Self::seed`] hands them to another thread.
 pub struct ContainerRegistry {
-    providers: Vec<Box<dyn ContainerProvider>>,
+    formats: Formats,
     /// The game passphrase the player gave ([`Self::with_game_passphrase`]).
-    game_passphrase: RefCell<Option<Vec<u8>>>,
+    game_passphrase: RwLock<Option<Vec<u8>>>,
     /// The archive key configuration `.wolf` archives are opened with: the
     /// platform default, plus what the player added ([`Self::merge_archive_keys`]).
-    archive_keys: RefCell<ArchiveKeyConfig>,
-    /// Whether a provider was added to the built-in ones ([`Self::with`]).
-    extended: bool,
+    archive_keys: RwLock<ArchiveKeyConfig>,
+}
+
+/// The value behind `lock` for reading, whether or not a writer panicked while it held it: the
+/// settings are replaced whole, so none is ever left half written.
+fn read_lock<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The value behind `lock` for writing, as [`read_lock`].
+fn write_lock<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl ContainerRegistry {
     /// ZIP, 7z and RAR archives of a game, and the editor's `.wolf` archives.
     pub fn builtin() -> Self {
+        let wolf: Arc<dyn ContainerProvider> = Arc::new(WolfArchiveProvider);
         Self {
-            providers: vec![
-                Box::new(ZipProvider),
-                #[cfg(feature = "archive-7z")]
-                Box::new(SevenZProvider),
-                #[cfg(feature = "archive-rar")]
-                Box::new(RarProvider),
-                Box::new(WolfArchiveProvider),
-            ],
-            game_passphrase: RefCell::new(None),
-            archive_keys: RefCell::new(ArchiveKeyConfig::platform_default()),
-            extended: false,
+            formats: Formats {
+                providers: vec![
+                    Arc::new(ZipProvider),
+                    #[cfg(feature = "archive-7z")]
+                    Arc::new(SevenZProvider),
+                    #[cfg(feature = "archive-rar")]
+                    Arc::new(RarProvider),
+                    Arc::clone(&wolf),
+                ],
+                wolf,
+                resolvers: Vec::new(),
+            },
+            game_passphrase: RwLock::new(None),
+            archive_keys: RwLock::new(ArchiveKeyConfig::platform_default()),
         }
     }
 
-    /// What another thread needs to build a registry that reads as this one does: the game
-    /// passphrase and the archive keys it holds now ([`RegistrySeed::registry`]). `None` when a
-    /// provider was added to the built-in ones ([`Self::with`]): a provider cannot be copied to
-    /// another thread, and the work is left to this registry's own thread.
-    pub fn seed(&self) -> Option<RegistrySeed> {
-        (!self.extended).then(|| RegistrySeed {
-            game_passphrase: self.game_passphrase.borrow().clone(),
-            archive_keys: self.archive_keys.borrow().clone(),
-        })
+    /// What another thread needs to build a registry that reads as this one does: the
+    /// providers and resolvers, and the game passphrase and archive keys it holds now
+    /// ([`RegistrySeed::registry`]).
+    pub fn seed(&self) -> RegistrySeed {
+        RegistrySeed {
+            formats: self.formats.clone(),
+            game_passphrase: self.game_passphrase(),
+            archive_keys: self.archive_keys(),
+        }
     }
 
     /// The registry with `key` as the game passphrase: the password the creator
@@ -226,51 +280,74 @@ impl ContainerRegistry {
     /// Replaces the game passphrase (`None` removes it), for the containers
     /// mounted from now on.
     pub fn set_game_passphrase(&self, key: Option<Vec<u8>>) {
-        *self.game_passphrase.borrow_mut() = key;
+        *write_lock(&self.game_passphrase) = key;
     }
 
-    /// Whether an game passphrase was given.
+    /// Whether a game passphrase was given.
     pub fn has_game_passphrase(&self) -> bool {
-        self.game_passphrase.borrow().is_some()
+        read_lock(&self.game_passphrase).is_some()
     }
 
     /// Adds the entries of `overlay` to the archive key configuration, keeping
     /// the ones it already holds, for the containers mounted from now on.
     pub fn merge_archive_keys(&self, overlay: ArchiveKeyConfig) {
-        self.archive_keys.borrow_mut().merge(overlay);
+        write_lock(&self.archive_keys).merge(overlay);
     }
 
     /// Replaces the archive key configuration, for the containers mounted from
     /// now on.
     pub fn set_archive_keys(&self, config: ArchiveKeyConfig) {
-        *self.archive_keys.borrow_mut() = config;
+        *write_lock(&self.archive_keys) = config;
     }
 
     /// Whether the archive key configuration differs from the platform default.
     pub fn has_custom_archive_keys(&self) -> bool {
-        *self.archive_keys.borrow() != ArchiveKeyConfig::platform_default()
+        *read_lock(&self.archive_keys) != ArchiveKeyConfig::platform_default()
+    }
+
+    /// The game passphrase as it is now.
+    fn game_passphrase(&self) -> Option<Vec<u8>> {
+        read_lock(&self.game_passphrase).clone()
+    }
+
+    /// The archive key configuration as it is now.
+    fn archive_keys(&self) -> ArchiveKeyConfig {
+        read_lock(&self.archive_keys).clone()
     }
 
     /// The registry with `provider` added after the ones it holds: of two
-    /// that claim a container, the first added reads it.
+    /// that claim a container, the first in the order reads it.
     #[must_use]
     pub fn with(mut self, provider: Box<dyn ContainerProvider>) -> Self {
-        self.extended = true;
-        self.providers.push(provider);
+        self.formats.providers.push(Arc::from(provider));
+        self
+    }
+
+    /// The registry with `provider` added before the ones it holds, the built-in
+    /// ones included, so that it reads every container it claims.
+    #[must_use]
+    pub fn prepend(mut self, provider: Box<dyn ContainerProvider>) -> Self {
+        self.formats.providers.insert(0, Arc::from(provider));
+        self
+    }
+
+    /// The registry with `resolver` asked for keys after the resolvers it holds, when a
+    /// container is refused for want of a key ([`crate::container_keys`]).
+    #[must_use]
+    pub fn with_key_resolver(mut self, resolver: impl ContainerKeyResolver + 'static) -> Self {
+        self.formats.resolvers.push(Arc::new(resolver));
         self
     }
 
     /// The names of the formats, in the order they are asked.
     pub fn ids(&self) -> Vec<&'static str> {
-        self.providers
-            .iter()
-            .map(|provider| provider.id())
-            .collect()
+        self.formats.ids()
     }
 
     /// The first provider that claims the container `name` starting with `head`.
     pub fn provider_for(&self, name: &str, head: &[u8]) -> Option<&dyn ContainerProvider> {
-        self.providers
+        self.formats
+            .providers
             .iter()
             .map(AsRef::as_ref)
             .find(|provider| provider.claims(name, head))
@@ -279,28 +356,44 @@ impl ContainerRegistry {
     /// Whether a file called `name` among a game's files is a container to
     /// mount below them (judged by its name alone).
     pub fn is_container_name(&self, name: &str) -> bool {
-        self.providers
+        self.formats
+            .providers
             .iter()
             .any(|provider| provider.mounts_inside_games() && provider.claims(name, &[]))
     }
 
-    /// The files in the container `name` holding `bytes`.
+    /// The files in the container `name` holding `bytes`, with no game around it
+    /// ([`ContainerContext::detached`]).
     ///
     /// # Errors
     ///
     /// No provider claims it, or the provider cannot read it.
     pub fn mount(&self, name: &str, bytes: Vec<u8>) -> Result<Arc<dyn GameFiles>, ContainerError> {
+        self.mount_in(&ContainerContext::detached(name), bytes)
+    }
+
+    /// The files in the container of `context` holding `bytes`. A container refused for want
+    /// of a key is mounted again with the keys a resolver gives ([`crate::container_keys`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::mount`].
+    pub fn mount_in(
+        &self,
+        context: &ContainerContext,
+        bytes: Vec<u8>,
+    ) -> Result<Arc<dyn GameFiles>, ContainerError> {
+        if !self.formats.resolvers.is_empty() {
+            // A second mount needs the bytes again: they are shared, not copied.
+            return self.mount_source_in(context, Arc::new(bytes));
+        }
+        let name = context.name();
         let head = &bytes[..bytes.len().min(HEAD_LEN)];
         let provider = self
             .provider_for(name, head)
             .ok_or_else(|| ContainerError::Unclaimed(name.to_owned()))?;
-        let config = self.archive_keys.borrow().clone();
-        provider.mount_configured(
-            name,
-            bytes,
-            self.game_passphrase.borrow().as_deref(),
-            &config,
-        )
+        let passphrase = self.game_passphrase();
+        provider.mount_configured(name, bytes, passphrase.as_deref(), &self.archive_keys())
     }
 
     /// [`Self::mount`] for a container read from `src` by byte ranges: only
@@ -316,29 +409,67 @@ impl ContainerRegistry {
         name: &str,
         src: Arc<dyn ByteSource>,
     ) -> Result<Arc<dyn GameFiles>, ContainerError> {
-        let mut head = [0u8; HEAD_LEN];
-        let have = usize::try_from(src.len()).map_or(HEAD_LEN, |len| len.min(HEAD_LEN));
-        src.read_at(0, &mut head[..have])
-            .map_err(|error| ContainerError::Unreadable(error.to_string()))?;
+        self.mount_source_in(&ContainerContext::detached(name), src)
+    }
+
+    /// [`Self::mount_source`] for the container of `context`, as [`Self::mount_in`] mounts it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::mount_source`].
+    pub fn mount_source_in(
+        &self,
+        context: &ContainerContext,
+        src: Arc<dyn ByteSource>,
+    ) -> Result<Arc<dyn GameFiles>, ContainerError> {
+        let name = context.name();
+        let head = read_head(&*src)?;
         let provider = self
-            .provider_for(name, &head[..have])
+            .provider_for(name, &head)
             .ok_or_else(|| ContainerError::Unclaimed(name.to_owned()))?;
-        let config = self.archive_keys.borrow().clone();
-        provider.mount_source_configured(
-            name,
-            src,
-            self.game_passphrase.borrow().as_deref(),
-            &config,
-        )
+        self.with_resolved_keys(context, |passphrase, config| {
+            provider.mount_source_configured(name, Arc::clone(&src), passphrase, config)
+        })
+    }
+
+    /// What `attempt` gives with the registry's keys. When it is refused for want of a key,
+    /// each resolver is asked in order, and `attempt` runs once more with the keys of each one
+    /// that answers, until one succeeds. Otherwise the first refusal stands.
+    fn with_resolved_keys<T>(
+        &self,
+        context: &ContainerContext,
+        mut attempt: impl FnMut(Option<&[u8]>, &ArchiveKeyConfig) -> Result<T, ContainerError>,
+    ) -> Result<T, ContainerError> {
+        let passphrase = self.game_passphrase();
+        let config = self.archive_keys();
+        let first = attempt(passphrase.as_deref(), &config);
+        let refusal = match &first {
+            Err(ContainerError::Refused(refusal)) if is_key_refusal(*refusal) => *refusal,
+            _ => return first,
+        };
+        for resolver in &self.formats.resolvers {
+            let Some(keys) = resolver.resolve(context, refusal) else {
+                continue;
+            };
+            let passphrase = keys.passphrase.or_else(|| passphrase.clone());
+            let mut config = config.clone();
+            if let Some(overlay) = keys.archive_keys {
+                config.merge(overlay);
+            }
+            if let Ok(mounted) = attempt(passphrase.as_deref(), &config) {
+                return Ok(mounted);
+            }
+        }
+        first
     }
 }
 
 impl ContainerRegistry {
-    /// The table of the container `name` read from `src`, when the provider that claims it is
-    /// the one of the editor's `.wolf` archives; `None` when another provider does (or none
-    /// does). The table is plain data, which can move to another thread and be mounted there
-    /// ([`WolfArchiveFiles::from_source`]) over a source opened again, as
-    /// [`Self::mount_source`] would have mounted it.
+    /// The table of the container of `context` read from `src`, when the provider that claims
+    /// it is the built-in one of the editor's `.wolf` archives; `None` when another provider
+    /// does (or none does). The table is plain data, which can move to another thread and be
+    /// mounted there ([`WolfArchiveFiles::from_source`]) over a source opened again, as
+    /// [`Self::mount_source_in`] would have mounted it, resolvers included.
     ///
     /// # Errors
     ///
@@ -346,24 +477,31 @@ impl ContainerRegistry {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_wolf_table(
         &self,
-        name: &str,
+        context: &ContainerContext,
         src: &dyn ByteSource,
     ) -> Option<Result<WolfArchive, ContainerError>> {
-        let mut head = [0u8; HEAD_LEN];
-        let have = usize::try_from(src.len()).map_or(HEAD_LEN, |len| len.min(HEAD_LEN));
-        if let Err(error) = src.read_at(0, &mut head[..have]) {
-            return Some(Err(ContainerError::Unreadable(error.to_string())));
-        }
-        let provider = self.provider_for(name, &head[..have])?;
-        (provider.id() == WolfArchiveProvider.id()).then(|| {
-            WolfArchive::open_source_with_config(
-                src,
-                self.game_passphrase.borrow().as_deref(),
-                &self.archive_keys.borrow(),
-            )
-            .map_err(ContainerError::from)
+        let head = match read_head(src) {
+            Ok(head) => head,
+            Err(error) => return Some(Err(error)),
+        };
+        let provider = self.provider_for(context.name(), &head)?;
+        let builtin = std::ptr::addr_eq(provider, Arc::as_ptr(&self.formats.wolf));
+        builtin.then(|| {
+            self.with_resolved_keys(context, |passphrase, config| {
+                WolfArchive::open_source_with_config(src, passphrase, config)
+                    .map_err(ContainerError::from)
+            })
         })
     }
+}
+
+/// The first bytes of `src`, at most [`HEAD_LEN`], which a provider sees in `claims`.
+fn read_head(src: &dyn ByteSource) -> Result<Vec<u8>, ContainerError> {
+    let have = usize::try_from(src.len()).map_or(HEAD_LEN, |len| len.min(HEAD_LEN));
+    let mut head = vec![0u8; have];
+    src.read_at(0, &mut head)
+        .map_err(|error| ContainerError::Unreadable(error.to_string()))?;
+    Ok(head)
 }
 
 /// Every byte of `src`.
