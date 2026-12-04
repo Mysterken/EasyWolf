@@ -66,12 +66,14 @@ pub struct WebGame {
 /// archive starts from it, without a request for what it holds. The caller
 /// must know the size without asking the server for it to start offline.
 ///
+/// It reads the container formats of this build ([`wolf_plugin::container_registry`]).
+///
 /// # Errors
 ///
 /// The size is not one, a request fails, or the archive cannot be read.
 #[wasm_bindgen]
 pub async fn stream_game(url: String, total_archive_size: f64) -> Result<WebGame, JsValue> {
-    stream_game_with(url, total_archive_size, Rc::default()).await
+    stream_game_with(url, total_archive_size, Rc::new(wolf_plugin::container_registry())).await
 }
 
 /// [`stream_game`] reading the container formats of `registry`.

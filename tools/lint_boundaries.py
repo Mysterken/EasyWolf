@@ -60,6 +60,7 @@ JUSTFILE = ROOT / "justfile"
 FRONTENDS = ("wolf-desktop", "wolf-android", "wolf-web")
 
 RULE_FRONTEND = "frontend-logic"
+RULE_REGISTRY = "frontend-registry"
 RULE_DISASSEMBLY = "disassembly-ref"
 RULE_FIXTURE = "fixture-path"
 RULE_RE_TERM = "private-re-term"
@@ -71,6 +72,8 @@ RULE_WORKFLOW_JARGON = "workflow-jargon"
 RULES = {
     RULE_FRONTEND: "no gameplay logic (opcodes, event commands, variable-store math) in "
     + ", ".join(FRONTENDS),
+    RULE_REGISTRY: "the container readers of " + ", ".join(FRONTENDS)
+    + " come from wolf_plugin::container_registry(), never a registry of their own",
     RULE_DISASSEMBLY: (
         "no disassembly load addresses, decompiler symbols, x86 assembly/registers, "
         "or binary object offsets"
@@ -121,6 +124,14 @@ FRONTEND_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (re.compile(r"\bwolf_core::(?:interpreter|variables)\b"), "reaches into the event VM"),
     (re.compile(r"\bwolf_parsers::command\b"), "reaches into the command encoding"),
+)
+
+# A registry built in a front end instead of asked of the plugin crate (`crates/wolf-plugin`),
+# which would leave that player out of a plugged build. `Rc::default()` is the unnamed form, met
+# on a line about a registry or in the streaming entry.
+REGISTRY_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bContainerRegistry::(?:builtin|default)\s*\("),
+    re.compile(r"(?:registry|stream_game_with\s*\().*\bRc::default\s*\(\s*\)"),
 )
 
 # Load addresses of the original binary (0x00400000..0x00C00000), decompiler symbol names,
@@ -558,6 +569,18 @@ def check_rust(relative: str, text: str) -> list[Violation]:
                         )
                     )
                     break
+            if any(p.search(line) for p in REGISTRY_PATTERNS) and RULE_REGISTRY not in allowed_rules(
+                lines, number
+            ):
+                violations.append(
+                    Violation(
+                        relative,
+                        number,
+                        RULE_REGISTRY,
+                        "frontend builds its own container registry; "
+                        "use wolf_plugin::container_registry()",
+                    )
+                )
     return violations
 
 

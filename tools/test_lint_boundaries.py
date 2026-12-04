@@ -74,6 +74,23 @@ class DisassemblyReferenceTest(unittest.TestCase):
         self.assertEqual(violation.line, 4)
 
 
+class FrontendRegistryTest(unittest.TestCase):
+    def test_a_frontend_registry_not_from_the_plugin_crate_is_flagged(self):
+        for code in (
+            "stream_game_with(url, total_archive_size, Rc::default()).await",
+            "let registry = ContainerRegistry::builtin();",
+            "run(app, ContainerRegistry::default())",
+        ):
+            with self.subTest(code=code):
+                self.assertEqual(rules_of(FRONTEND_FILE, code + "\n"), [lb.RULE_REGISTRY])
+
+    def test_the_plugin_crate_registry_and_test_code_are_fine(self):
+        self.assertEqual(rules_of(FRONTEND_FILE, "run(app, wolf_plugin::container_registry())\n"), [])
+        self.assertEqual(rules_of(CORE_FILE, "let r = ContainerRegistry::builtin();\n"), [])
+        test = "#[cfg(test)]\nmod tests {\n    fn f() { let r = ContainerRegistry::builtin(); }\n}\n"
+        self.assertEqual(rules_of(FRONTEND_FILE, test), [])
+
+
 class FrontendLogicTest(unittest.TestCase):
     def test_gameplay_in_a_frontend_is_flagged(self):
         for code in (
