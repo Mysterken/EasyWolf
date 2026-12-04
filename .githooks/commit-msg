@@ -4,6 +4,22 @@
 COMMIT_MSG_FILE="$1"
 FIRST_LINE=$(head -n 1 "$COMMIT_MSG_FILE")
 
+# 0. Plug guard: while a local plugin is plugged (`just plug`), the message must not name the
+#    plugged folder (`-` and `_` alike, any case). See pre-commit and
+#    docs/public/guides/contrib_plugins.md.
+TOP=$(git rev-parse --show-toplevel 2>/dev/null)
+if [ -n "$TOP" ] && [ -f "$TOP/.cargo/config.toml" ]; then
+    PLUGGED=$(sed -n 's/^# >>> plugin \(.*\)$/\1/p' "$TOP/.cargo/config.toml" | head -n 1 | tr -d '\r')
+    if [ -n "$PLUGGED" ]; then
+        NAME_PATTERN=$(printf '%s' "$PLUGGED" | sed 's/[][\.*^$+?(){}|/]/\\&/g; s/[-_]/[-_]/g')
+        if grep -v '^#' "$COMMIT_MSG_FILE" | grep -qiE "$NAME_PATTERN"; then
+            echo "ERROR [commit-msg hook]: the plugin '$PLUGGED' is plugged and the message names it." >&2
+            echo "Reword it, or run 'just unplug', commit, then 'just plug' again." >&2
+            exit 1
+        fi
+    fi
+fi
+
 # Skip merge commits
 if echo "$FIRST_LINE" | grep -E "^Merge " >/dev/null 2>&1; then
     exit 0

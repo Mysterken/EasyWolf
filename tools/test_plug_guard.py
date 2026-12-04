@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import unittest
 
-HOOK = pathlib.Path(__file__).resolve().parent.parent / ".githooks" / "pre-commit"
+HOOKS = pathlib.Path(__file__).resolve().parent.parent / ".githooks"
 BLOCK = """# >>> plugin demo-thing
 # Managed by `just plug`; remove with `just unplug`.
 [patch."file:///clone/crates/wolf-plugin"]
@@ -29,11 +29,12 @@ class PlugGuardTest(unittest.TestCase):
         self.git("config", "user.email", "guard@test.invalid")
         self.git("config", "user.name", "guard test")
         (self.root / ".githooks").mkdir()
-        shutil.copy(HOOK, self.root / ".githooks" / "pre-commit")
+        for hook in ("pre-commit", "commit-msg"):
+            shutil.copy(HOOKS / hook, self.root / ".githooks" / hook)
         self.git("config", "core.hooksPath", ".githooks")
         self.write("README.md", "first\n")
         self.git("add", "README.md")
-        self.git("commit", "-q", "-m", "first")
+        self.git("commit", "-q", "-m", "chore: first")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -51,9 +52,9 @@ class PlugGuardTest(unittest.TestCase):
     def plugged(self):
         self.write(".cargo/config.toml", "[build]\nincremental = true\n\n" + BLOCK)
 
-    def commit(self, *paths):
+    def commit(self, *paths, message="chore: change"):
         self.git("add", "-f", *paths)
-        return self.git("commit", "-q", "-m", "change")
+        return self.git("commit", "-q", "-m", message)
 
     def test_unplugged_commit_of_cargo_lock_passes(self):
         self.write("Cargo.lock", "version = 4\n")
@@ -89,6 +90,25 @@ class PlugGuardTest(unittest.TestCase):
         self.plugged()
         self.write("notes.txt", "")
         self.assertEqual(self.commit("notes.txt").returncode, 0)
+
+    def test_plugged_commit_adding_a_file_named_after_it_is_refused(self):
+        self.plugged()
+        self.write("docs/Demo_Thing-notes.md", "nothing to see\n")
+        self.assertNotEqual(self.commit("docs/Demo_Thing-notes.md").returncode, 0)
+
+    def test_plugged_commit_message_naming_it_is_refused(self):
+        self.plugged()
+        self.write("README.md", "second\n")
+        refused = self.commit("README.md", message="fix(host): let demo_thing read more")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("just unplug", refused.stderr)
+        self.assertEqual(self.commit("README.md", message="fix(host): read more").returncode, 0)
+
+    def test_unplugged_commit_message_naming_it_passes(self):
+        self.write("README.md", "second\n")
+        self.assertEqual(
+            self.commit("README.md", message="fix(host): let demo_thing read more").returncode, 0
+        )
 
     def test_refusal_message_says_unplug_commit_replug(self):
         self.plugged()
