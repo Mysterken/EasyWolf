@@ -145,6 +145,35 @@ class PlugTest(unittest.TestCase):
         self.add_plugin("two")
         self.assertEqual(plug.plug(self.root, None, url=URL), "plugged: one")
 
+    def share_cargo_folder(self):
+        """`.cargo` as a link to another checkout's, as a worktree set-up may make it."""
+        other = pathlib.Path(self.tmp.name + "-other") / ".cargo"
+        other.mkdir(parents=True)
+        (other / "config.toml").write_bytes(MACHINE.encode())
+        (self.root / ".cargo").symlink_to(other)
+        self.addCleanup(lambda: __import__("shutil").rmtree(other.parent))
+        return other / "config.toml"
+
+    def test_plug_refuses_a_cargo_folder_shared_through_a_link(self):
+        self.add_plugin("demo")
+        shared = self.share_cargo_folder()
+        with self.assertRaises(plug.PlugError) as caught:
+            plug.plug(self.root, "demo", url=URL)
+        self.assertIn("shared", str(caught.exception))
+        self.assertEqual(shared.read_bytes(), MACHINE.encode())
+
+    def test_unplug_refuses_a_cargo_folder_shared_through_a_link(self):
+        shared = self.share_cargo_folder()
+        shared.write_text(MACHINE + plug.render_block("demo", URL))
+        before = shared.read_bytes()
+        with self.assertRaises(plug.PlugError):
+            plug.unplug(self.root)
+        self.assertEqual(shared.read_bytes(), before)
+
+    def test_status_reports_a_shared_cargo_folder(self):
+        self.share_cargo_folder()
+        self.assertIn("shared", plug.status(self.root, url=URL))
+
     def test_stub_url_of_a_cargo_package_id(self):
         self.assertEqual(
             plug.url_of_package_id("path+file:///a%20b/crates/wolf-plugin#wolf-plugin@0.1.0"),

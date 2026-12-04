@@ -44,6 +44,26 @@ def config_path(root):
     return pathlib.Path(root) / ".cargo" / "config.toml"
 
 
+def shared_cargo_folder(root):
+    """The folder `.cargo` really is when it lies outside the checkout at `root` (a link to
+    another checkout's, as a worktree set-up may make it), else None."""
+    folder = pathlib.Path(root) / ".cargo"
+    if not folder.exists():
+        return None
+    real = folder.resolve()
+    return None if real.is_relative_to(pathlib.Path(root).resolve()) else real
+
+
+def refuse_shared(root):
+    real = shared_cargo_folder(root)
+    if real:
+        raise PlugError(
+            f".cargo is shared with {real} (a link): a plug there would reach every checkout "
+            "that shares it. Give this checkout its own: "
+            f"rm .cargo && mkdir .cargo && cp {real}/config.toml .cargo/"
+        )
+
+
 def split_block(text):
     """`text` without the managed block, and the block's (name, url), or None."""
     lines = text.splitlines(keepends=True)
@@ -158,6 +178,7 @@ def choose(root, name, plugged):
 
 def plug(root, name, url=None):
     """Plugs plugins/`name` (by default the plugged one, else the only folder there)."""
+    refuse_shared(root)
     without, block = split_block(read_config(root))
     name = choose(root, name, block[0] if block else None)
     check_plugin(root, name)
@@ -169,6 +190,7 @@ def plug(root, name, url=None):
 
 
 def unplug(root):
+    refuse_shared(root)
     without, block = split_block(read_config(root))
     if not block:
         return "not plugged"
@@ -177,6 +199,9 @@ def unplug(root):
 
 
 def status(root, url=None):
+    real = shared_cargo_folder(root)
+    if real:
+        return f"not plugged: .cargo is shared with {real} (just plug says how to unshare it)"
     _, block = split_block(read_config(root))
     if not block:
         folders = plugin_folders(root)
