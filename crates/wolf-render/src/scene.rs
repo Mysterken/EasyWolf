@@ -663,8 +663,13 @@ pub(crate) fn characters_and_triangles<'e>(
     for entity in crate::entity::sort_by_depth(visible, tile_size) {
         // The rows behind the entity. One with the "Above Characters" option is drawn after the
         // triangles of the row its feet end on too (a tray of bottles on a table made of ▲ tiles
-        // is seen on the table).
-        triangles_to(&mut step, entity.first_triangle_row_in_front(tile_size));
+        // is seen on the table). The pass-through characters come first in the depth order, all
+        // of them before the ordinary ones: they take no part in the row walk, or one low on the
+        // map would draw the rows above its feet before an ordinary character higher up, which
+        // the tiles of its own row would then no longer hide.
+        if entity.sub_bucket() != 0 {
+            triangles_to(&mut step, entity.first_triangle_row_in_front(tile_size));
+        }
         let index = attached.and_then(|_| {
             scene
                 .entities
@@ -1587,6 +1592,39 @@ mod tests {
         let above = triangle_frame(0);
         assert_eq!(above.get_pixel(2, TILE + 2), Some(Color::RED));
         assert_eq!(above.get_pixel(2, 2 * TILE + 2), Some(Color::GREEN));
+    }
+
+    #[test]
+    fn a_pass_through_character_lower_down_does_not_use_up_the_triangle_rows() {
+        // Pass-through characters form the first depth bucket and are drawn before every
+        // ordinary one. One standing low on the map must not draw the triangle rows above its
+        // feet on its way: the ordinary character on the ▲ row is still hidden by that row.
+        let map = test_map(1, 3, &[&[1, 1, 1], &[0, 3, 0]]);
+        let mut tileset = test_tileset();
+        tileset.passability_flags[wolf_core::collision::BASE_TILE_SLOT_OFFSET + 3] = TRIANGLE_ABOVE;
+        let tiles = solid_tiles_texture(TILE);
+        let sheet = tall_sheet();
+        let hero = RenderEntity::player(&Player::new(0, 1), &sheet, TILE);
+        let low = RenderEntity::player(&Player::new(0, 2), &sheet, TILE).with_pass_through(true);
+        let entities = [hero, low];
+        let scene = Scene {
+            tilemap: TileMapView {
+                map: &map,
+                tileset: &tileset,
+                texture: &tiles,
+                autotile_textures: &[],
+                autotile_frame: 0,
+                tile_size: TILE,
+                map_loop: (false, false),
+            },
+            entities: &entities,
+            panorama: None,
+            mask: None,
+            fog: None,
+            character_pictures: None,
+        };
+        let frame = stacked(&scene, (TILE, 3 * TILE), None, (0, 0)).0;
+        assert_eq!(frame.get_pixel(2, TILE + 2), Some(Color::RED), "hidden");
     }
 
     /// [`triangle_frame`] drawn in the legacy order ([`render_scene_with`]).
