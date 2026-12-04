@@ -27,7 +27,11 @@ just unplug        # back to the built-in readers
 - Plugging writes a block between `# >>> plugin NAME` and `# <<< plugin` into the git-ignored `.cargo/config.toml`. It creates the file when missing and leaves the rest of it byte for byte. The block is a Cargo `[patch]` keyed by the absolute path of `crates/wolf-plugin`.
 - **Moved the checkout?** The block still names the old path, so Cargo ignores it ("patch was not used") and builds the built-in readers. `just plugged` reports `stale`; run `just plug` again.
 - A plain `cargo` command in the checkout honours the block too, since Cargo reads `.cargo/config.toml` itself.
-- **A plug is per checkout.** When `.cargo` is a link to another checkout's folder (a worktree set-up may link it), a block written there would reach every checkout sharing it. `just plug` and `just unplug` refuse that case, and `just plugged` reports it. Give the worktree its own `.cargo` first (`rm .cargo && mkdir .cargo && cp <shared>/config.toml .cargo/`).
+- **A plug is per checkout.** A worktree set-up may link each worktree's `.cargo` to the main checkout's. A block in a shared folder would reach every checkout reading it, and in those without `plugins/NAME` Cargo refuses every command. So:
+  - in a worktree whose `.cargo` is a link, `just plug` and `just unplug` refuse and `just plugged` reports it;
+  - in a checkout whose `.cargo` other worktrees link to (`git worktree list`), `just plug` refuses and names them, and `just plugged` warns if a block is already there.
+
+  Give the worktree its own `.cargo` first: `rm .cargo && mkdir .cargo && cp <shared>/config.toml .cargo/`.
 
 ## The commit guard
 

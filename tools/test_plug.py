@@ -207,6 +207,48 @@ class PlugTest(unittest.TestCase):
         )
 
 
+class SharedWithWorktreesTest(unittest.TestCase):
+    """A checkout whose `.cargo` other worktrees link to: a block there reaches their builds,
+    where `plugins/<name>` does not exist, and Cargo refuses every command."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name) / "main"
+        self.other = pathlib.Path(self.tmp.name) / "other"
+        git = ["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        subprocess.run(git + ["-C", str(self.root), "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        subprocess.run(
+            git + ["-C", str(self.root), "worktree", "add", "-q", str(self.other)], check=True
+        )
+        (self.root / ".cargo").mkdir()
+        self.config = self.root / ".cargo" / "config.toml"
+        self.config.write_bytes(MACHINE.encode())
+        (self.other / ".cargo").symlink_to(self.root / ".cargo")
+        folder = self.root / "plugins" / "demo"
+        folder.mkdir(parents=True)
+        (folder / "Cargo.toml").write_text('[package]\nname = "wolf-plugin"\nversion = "0.1.0"\n')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_plug_refuses_a_cargo_folder_other_worktrees_link_to(self):
+        with self.assertRaises(plug.PlugError) as caught:
+            plug.plug(self.root, "demo", url=URL)
+        self.assertIn(str(self.other), str(caught.exception))
+        self.assertEqual(self.config.read_bytes(), MACHINE.encode())
+
+    def test_plug_goes_on_once_the_worktree_has_its_own(self):
+        (self.other / ".cargo").unlink()
+        (self.other / ".cargo").mkdir()
+        self.assertEqual(plug.plug(self.root, "demo", url=URL), "plugged: demo")
+
+    def test_status_names_the_worktrees_a_block_reaches(self):
+        self.config.write_text(MACHINE + plug.render_block("demo", URL))
+        self.assertIn(str(self.other), plug.status(self.root, url=URL))
+        self.assertEqual(plug.unplug(self.root), "unplugged: demo")
+
+
 class HooksTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
