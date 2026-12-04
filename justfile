@@ -664,17 +664,17 @@ setup-hooks:
 [group('maintenance')]
 [doc('Build every front end with the plugin in plugins/NAME (default: the plugged or only one)')]
 plug name="":
-    python3 tools/plug.py plug {{quote(name)}}
+    @python3 tools/plug.py plug {{quote(name)}}
 
 [group('maintenance')]
 [doc('Build with the built-in container readers again')]
 unplug:
-    python3 tools/plug.py unplug
+    @python3 tools/plug.py unplug
 
 [group('maintenance')]
 [doc('Say which plugin the builds use: plugged, stale (run just plug) or not plugged')]
 plugged:
-    python3 tools/plug.py status
+    @python3 tools/plug.py status
 
 [group('maintenance')]
 [doc('Use the project commit message template (.gitmessage)')]
