@@ -1,16 +1,20 @@
 // crates/wolf-host/src/video/mod.rs
 #![forbid(unsafe_code)]
-//! A pure-Rust decoder of Ogg Theora (`.ogv`) video, built on the `ogg`
-//! demuxer, and the player that paces it by the engine's 60 Hz frames.
+//! Pure-Rust decoders of the video formats a game can ship, and the player that paces them by the
+//! engine's 60 Hz frames: Ogg Theora (`.ogv`, built on the `ogg` demuxer), H.264 in an MP4
+//! container (`.mp4`, with an optional AAC audio track) and uncompressed AVI (`.avi`).
 //!
 //! Nothing here touches the operating system: a video is opened from its
-//! bytes, so the decoder runs unchanged on desktop, Android, iOS and the web.
+//! bytes, so the decoders run unchanged on desktop, Android, iOS and the web.
 
+mod aac;
+mod avi;
 mod bits;
 mod frame;
 mod headers;
 mod huffman;
 mod layout;
+mod mp4;
 mod player;
 mod recon;
 #[cfg(test)]
@@ -19,10 +23,11 @@ pub(crate) mod tests;
 use std::fmt;
 use std::io::Cursor;
 
+pub use aac::DecodedVideoAudio;
 pub use headers::Info;
 pub use player::VideoPlayer;
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use player::{clock_seq, seq_to_frame, timing_ms};
+pub(crate) use player::{PlaybackClock, seq_to_frame};
 
 use bits::BitReader;
 use headers::Setup;
@@ -39,6 +44,8 @@ pub enum VideoError {
     Unsupported(&'static str),
     /// The stream is not an Ogg Theora stream.
     NotTheora,
+    /// The bytes start with none of the signatures of a supported container.
+    UnknownFormat,
     /// An inter frame came before any key frame.
     NoReference,
 }
@@ -46,10 +53,11 @@ pub enum VideoError {
 impl fmt::Display for VideoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Truncated => write!(f, "Theora packet is truncated"),
-            Self::Malformed(what) => write!(f, "malformed Theora data ({what})"),
-            Self::Unsupported(what) => write!(f, "unsupported Theora feature ({what})"),
+            Self::Truncated => write!(f, "video data is truncated"),
+            Self::Malformed(what) => write!(f, "malformed video data ({what})"),
+            Self::Unsupported(what) => write!(f, "unsupported video feature ({what})"),
             Self::NotTheora => write!(f, "not an Ogg Theora stream"),
+            Self::UnknownFormat => write!(f, "not an Ogg, MP4 or AVI video"),
             Self::NoReference => write!(f, "inter frame without a key frame"),
         }
     }
@@ -197,7 +205,7 @@ impl Decoder {
 }
 
 /// The three header packets and the frame packets of one Theora stream.
-pub struct Video {
+struct TheoraVideo {
     decoder: Decoder,
     packets: Vec<Vec<u8>>,
     /// Frames decoded so far from the start.
@@ -208,9 +216,9 @@ pub struct Video {
 /// The first bytes of the identification header packet.
 const INFO_MAGIC: [u8; 7] = [0x80, b't', b'h', b'e', b'o', b'r', b'a'];
 
-impl Video {
+impl TheoraVideo {
     /// Opens the first Theora stream of an Ogg file held in memory.
-    pub fn open(bytes: &[u8]) -> Result<Self, VideoError> {
+    fn open(bytes: &[u8]) -> Result<Self, VideoError> {
         let mut reader = ogg::PacketReader::new(Cursor::new(bytes));
         let mut serial = None;
         let mut headers: Vec<Vec<u8>> = Vec::new();
@@ -267,17 +275,17 @@ impl Video {
     }
 
     /// The stream's geometry and timing.
-    pub fn info(&self) -> &Info {
+    fn info(&self) -> &Info {
         self.decoder.info()
     }
 
     /// How many frames the video has.
-    pub fn frame_count(&self) -> usize {
+    fn frame_count(&self) -> usize {
         self.packets.len()
     }
 
     /// The length of the video in milliseconds.
-    pub fn duration_ms(&self) -> u64 {
+    fn duration_ms(&self) -> u64 {
         self.duration_ms
     }
 
@@ -285,7 +293,7 @@ impl Video {
     /// decoding forward from the last decoded frame or from the start when
     /// `index` lies behind it. A frame that cannot be decoded is skipped, so
     /// the picture stays as the frame before it left it.
-    pub fn seek(&mut self, index: usize) {
+    fn seek(&mut self, index: usize) {
         let target = index.min(self.packets.len() - 1);
         if self.decoded > target + 1 {
             self.decoder.reset();
@@ -299,13 +307,13 @@ impl Video {
     }
 
     /// The index of the frame the decoder is at, if it decoded any.
-    pub fn position(&self) -> Option<usize> {
+    fn position(&self) -> Option<usize> {
         self.decoded.checked_sub(1)
     }
 
     /// The decoded picture as top-down RGBA bytes, `None` until a key frame
     /// decoded.
-    pub fn rgba(&mut self) -> Option<&[u8]> {
+    fn rgba(&mut self) -> Option<&[u8]> {
         self.decoder.rgba()
     }
 }
@@ -316,4 +324,99 @@ fn granule_frames(granule: u64, keyframe_shift: u32, revision: u8) -> Option<usi
     let inter = granule & ((1u64 << keyframe_shift) - 1);
     let count = key + inter + u64::from(revision == 0);
     usize::try_from(count).ok().filter(|&count| count > 0)
+}
+
+/// The decoder behind a [`Video`].
+enum Backend {
+    Theora(Box<TheoraVideo>),
+    Mp4(Box<mp4::Mp4Video>),
+    Avi(Box<avi::AviVideo>),
+}
+
+/// A video held in memory, in any supported container: Ogg Theora (`.ogv`), H.264 in MP4 (`.mp4`)
+/// or uncompressed AVI (`.avi`), recognised by the signature at the start of the file.
+pub struct Video {
+    backend: Backend,
+    /// The decoded audio track, when the container has one this decoder reads.
+    audio: Option<DecodedVideoAudio>,
+}
+
+impl Video {
+    /// Opens the video in `bytes`: the signature picks the container (`OggS`; `ftyp` at offset 4;
+    /// `RIFF` and `AVI ` at offsets 0 and 8).
+    pub fn open(bytes: &[u8]) -> Result<Self, VideoError> {
+        let (backend, audio) = if bytes.starts_with(b"OggS") {
+            (Backend::Theora(Box::new(TheoraVideo::open(bytes)?)), None)
+        } else if bytes.get(4..8) == Some(b"ftyp") {
+            let video = mp4::Mp4Video::open(bytes)?;
+            (Backend::Mp4(Box::new(video)), aac::decode(bytes))
+        } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"AVI ") {
+            (Backend::Avi(Box::new(avi::AviVideo::open(bytes)?)), None)
+        } else {
+            return Err(VideoError::UnknownFormat);
+        };
+        Ok(Self { backend, audio })
+    }
+
+    /// The stream's geometry and timing.
+    pub fn info(&self) -> &Info {
+        match &self.backend {
+            Backend::Theora(video) => video.info(),
+            Backend::Mp4(video) => video.info(),
+            Backend::Avi(video) => video.info(),
+        }
+    }
+
+    /// How many frames the video has.
+    pub fn frame_count(&self) -> usize {
+        match &self.backend {
+            Backend::Theora(video) => video.frame_count(),
+            Backend::Mp4(video) => video.frame_count(),
+            Backend::Avi(video) => video.frame_count(),
+        }
+    }
+
+    /// The length of the video in milliseconds.
+    pub fn duration_ms(&self) -> u64 {
+        match &self.backend {
+            Backend::Theora(video) => video.duration_ms(),
+            Backend::Mp4(video) => video.duration_ms(),
+            Backend::Avi(video) => video.duration_ms(),
+        }
+    }
+
+    /// Brings the picture to frame `index` (clamped to the last frame). A frame that cannot be
+    /// decoded is skipped, so the picture stays as the frame before it left it.
+    pub fn seek(&mut self, index: usize) {
+        match &mut self.backend {
+            Backend::Theora(video) => video.seek(index),
+            Backend::Mp4(video) => video.seek(index),
+            Backend::Avi(video) => video.seek(index),
+        }
+    }
+
+    /// The index of the frame the picture is at, if any frame was brought up.
+    pub fn position(&self) -> Option<usize> {
+        match &self.backend {
+            Backend::Theora(video) => video.position(),
+            Backend::Mp4(video) => video.position(),
+            Backend::Avi(video) => video.position(),
+        }
+    }
+
+    /// The decoded picture as top-down RGBA bytes (`width * height * 4`), `None` until a frame
+    /// decoded.
+    pub fn rgba(&mut self) -> Option<&[u8]> {
+        match &mut self.backend {
+            Backend::Theora(video) => video.rgba(),
+            Backend::Mp4(video) => video.rgba(),
+            Backend::Avi(video) => video.rgba(),
+        }
+    }
+
+    /// The audio track decoded to interleaved `f32` samples; `None` when the video has none (or
+    /// its codec is not decoded), in which case it plays silently.
+    pub fn audio_pcm(&self) -> Option<&DecodedVideoAudio> {
+        self.audio.as_ref()
+    }
 }

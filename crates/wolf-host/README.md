@@ -28,7 +28,7 @@
 | [`containers`](src/containers.rs) | Archive registry (`.zip`, `.7z`, `.rar`, `.wolf`) & key config | `ContainerRegistry`, `ContainerProvider`, `ArchiveKeyConfig` |
 | [`patches`](src/patches.rs) | Non-destructive overlay mods & translation layers | `PatchStore`, `PatchPlan`, `PatchEntry`, `patch_plan` |
 | [`native_audio`](src/native_audio/) | Lock-free MIDI synthesis & SoundFont sound bank | `native_audio` (`rodio` + `rustysynth` when enabled) |
-| [`video`](src/video/) | Pure-Rust Ogg Theora (`.ogv`) video decoder & 60 Hz player (with per-video background decode-ahead in [`engine/video_worker.rs`](src/engine/video_worker.rs)) | `Decoder`, `Video`, `VideoPlayer`, `Info` |
+| [`video`](src/video/) | Pure-Rust video decoders (Ogg Theora `.ogv`, H.264 `.mp4` with an optional AAC track, uncompressed `.avi`) opened by file signature, & a 60 Hz player with speed, pause and seek (with per-video background decode-ahead in [`engine/video_worker.rs`](src/engine/video_worker.rs)) | `Decoder`, `Video`, `VideoPlayer`, `DecodedVideoAudio`, `Info` |
 | [`speech`](src/speech.rs) | Synthetic voice for command 122's `<<MS_VOICE_PLAY`: installed by each frontend (`NullSpeech` by default) | `SpeechEngine`, `NullSpeech` |
 | [`block_ring`](src/block_ring.rs) | Lock-free audio ring buffer for dedicated threads | `BlockRing` |
 | [`scaler`](src/scaler/) | Aspect ratio preservation, integer & fractional scaling | `scaler` viewport layout helpers |

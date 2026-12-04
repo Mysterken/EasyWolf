@@ -238,6 +238,11 @@ impl Pictures {
         }
         let mut picture = match self.shown.remove(&id) {
             Some(mut picture) => {
+                // A video under the ID that is another file starts afresh; the same one, shown
+                // again to move or fade it, plays on.
+                if picture.source != source {
+                    picture.effects.reset_video_playback();
+                }
                 // Once, before anything reads the current look.
                 picture.advance_motion_before_interrupt(frame_step);
                 if change.free_transform.is_none() {
@@ -272,6 +277,10 @@ impl Pictures {
                 let mut full =
                     change.apply_to(&PictureLook::default(), change.free_transform.is_none());
                 full.free_transform = change.free_transform;
+                // A new picture's video starts at natural speed and full volume, whatever
+                // command 290 gave the ID while its Show waited.
+                let mut effects = effects;
+                effects.reset_video_playback();
                 let mut picture = Picture {
                     source: source.clone(),
                     anchor: change.anchor.unwrap_or_default(),

@@ -756,6 +756,49 @@ fn extended_picture_effect_kinds_are_accepted() {
 }
 
 #[test]
+fn video_control_picture_effects_read_their_value_from_the_first_parameter() {
+    let mut world = EventWorld::default();
+    let mut found = |header: i32, p1: i32| {
+        let command = command(290, &[header, 3, 1, 1, p1, 7, 9]);
+        let scope = Scope {
+            vars: &mut world.variables,
+            common_selves: &mut CommonSelves::default(),
+            current_common_event: None,
+            event: SCOPE,
+            dbs: &mut world.databases,
+            party: &mut world.party,
+            trace: None,
+        };
+        effect_command(&command, &scope, 1).map(|picture| picture.action)
+    };
+    assert_eq!(
+        found(288, 150),
+        Some(PictureAction::Effect(PictureEffect::VideoSpeed(150)))
+    );
+    assert_eq!(
+        found(288, 0),
+        Some(PictureAction::Effect(PictureEffect::VideoSpeed(0)))
+    );
+    assert_eq!(
+        found(304, 2500),
+        Some(PictureAction::Effect(PictureEffect::VideoSeek(2500)))
+    );
+    assert_eq!(
+        found(320, 80),
+        Some(PictureAction::Effect(PictureEffect::VideoVolume(80)))
+    );
+    // Type 17 stays understood and unmodelled.
+    assert_eq!(
+        found(272, 5),
+        Some(PictureAction::Effect(PictureEffect::Extended {
+            kind: 17,
+            value: 5,
+            duration: 3,
+        }))
+    );
+}
+
+#[test]
 fn scope_reads_and_writes_another_common_events_self_variables() {
     let mut vars = VariableStore::new();
     let mut selves = CommonSelves::default();

@@ -8,6 +8,7 @@ mod midi;
 pub mod output;
 mod sources;
 mod ui_voice;
+mod video_voice;
 
 pub use library::{NO_SOUNDFONT, SoundFiles, SoundLibrary};
 #[cfg(any(test, feature = "test-support"))]
@@ -21,3 +22,4 @@ pub use sources::{
     channel_count, is_midi, pan_gains, sample_rate,
 };
 pub use ui_voice::UiVoice;
+pub use video_voice::{ClipSource, VideoVoices};

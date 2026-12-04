@@ -99,6 +99,15 @@ opt-level = 3
 [profile.release.package.symphonia-format-riff]
 opt-level = 3
 
+[profile.release.package.symphonia-codec-aac]
+opt-level = 3
+
+[profile.release.package.symphonia-format-isomp4]
+opt-level = 3
+
+[profile.release.package.rusty_h264-decoder]
+opt-level = 3
+
 [profile.release.package.ogg]
 opt-level = 3
 

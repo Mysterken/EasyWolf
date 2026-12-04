@@ -1,20 +1,69 @@
 // crates/wolf-host/src/engine/videos.rs
-//! Video pictures: an `.ogv` file shown as a picture plays as an Ogg Theora
-//! video, one video frame per 1/60 s engine frame, and a picture naming any
-//! other movie, or an `.ogv` that cannot be decoded, stays the transparent
-//! stand-in [`is_video_file`](super::is_video_file) describes.
+//! Video pictures: an `.ogv`, `.mp4` or `.avi` file shown as a picture plays
+//! as a video, one video frame per 1/60 s engine frame at normal speed, under
+//! the picture's playback controls (command 290 types 18 to 20: speed and
+//! pause, seek, volume); a video's sound track plays through the audio engine.
+//! A picture naming any other movie, or a video that cannot be decoded, stays
+//! the transparent stand-in [`is_video_file`](super::is_video_file) describes.
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::video_worker::{AsyncVideoPlayer, Poll};
 use super::*;
-use crate::video::{Video, VideoPlayer};
-#[cfg(not(target_arch = "wasm32"))]
+use crate::video::{DecodedVideoAudio, Video, VideoPlayer};
 use std::sync::Arc;
+use wolf_core::picture_effect::VideoPlayback;
+use wolf_core::{VideoAudio, VideoAudioClip, VideoAudioState};
 
-/// Whether `file` names an Ogg video, the one movie format the host plays.
-pub(super) fn is_ogv_file(file: &str) -> bool {
-    file.rsplit_once('.')
-        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("ogv"))
+/// System variable holding the game's sound effect volume in percent, which scales the volume
+/// of a video's own sound.
+const SYSVAR_SE_VOLUME: u32 = 102;
+
+/// Whether `file` names a movie the host plays: the formats [`Video::open`] decodes.
+pub(super) fn is_playable_video_file(file: &str) -> bool {
+    file.rsplit_once('.').is_some_and(|(_, extension)| {
+        ["ogv", "mp4", "avi"]
+            .iter()
+            .any(|playable| extension.eq_ignore_ascii_case(playable))
+    })
+}
+
+/// The sound track `pcm` as the clip the audio engine plays; the samples are copied once.
+pub(super) fn audio_clip(pcm: &DecodedVideoAudio) -> VideoAudioClip {
+    VideoAudioClip {
+        sample_rate: pcm.sample_rate,
+        channels: pcm.channels,
+        samples: Arc::from(pcm.samples.as_slice()),
+    }
+}
+
+/// A percentage as a factor, `0.0` below zero and `max_percent / 100` at most.
+fn factor(percent: i32, max_percent: i32) -> f32 {
+    let clamped = percent.clamp(0, max_percent.min(i32::from(u16::MAX)));
+    f32::from(u16::try_from(clamped).unwrap_or(0)) / 100.0
+}
+
+/// How the sound of a video plays under the picture's `playback` controls and the game's sound
+/// effect volume `se_percent`.
+fn audio_state(playback: VideoPlayback, se_percent: i32) -> VideoAudioState {
+    VideoAudioState {
+        paused: !playback.playing,
+        // A paused video keeps no speed of its own; its sound resumes at the normal one.
+        speed: if playback.speed_pct > 0 {
+            factor(playback.speed_pct, i32::MAX)
+        } else {
+            1.0
+        },
+        volume: factor(playback.volume_pct, 100) * factor(se_percent, 100),
+    }
+}
+
+/// What a picture asks of its video in one engine frame.
+#[derive(Debug, Clone, Copy)]
+struct VideoRequest {
+    /// The playback controls of command 290 types 18 and 20.
+    playback: VideoPlayback,
+    /// A seek of command 290 type 19, in milliseconds, not carried out yet.
+    seek_ms: Option<i32>,
 }
 
 /// Whether a video repeats: Game.exe loops the files named `..._loop.ext`.
@@ -79,6 +128,10 @@ pub(super) struct Videos {
     async_players: HashMap<String, AsyncVideoPlayer>,
     /// Files that are no playable video: they keep the stand-in.
     unplayable: HashSet<String>,
+    /// The videos whose sound track has been looked for (whether or not they have one).
+    audio_probed: HashSet<String>,
+    /// What the audio engine was last told about the sound of each video that has one.
+    audio: HashMap<String, VideoAudioState>,
     /// Each player's position in milliseconds, which the picture metrics of
     /// command 124 read.
     pub(super) positions: Rc<RefCell<HashMap<String, i32>>>,
@@ -112,12 +165,37 @@ impl Videos {
         self.players.contains_key(file) || self.unplayable.contains(file)
     }
 
-    /// Stops the video `file`.
-    fn stop(&mut self, file: &str) {
+    /// Stops the video `file`, and its sound on `audio`.
+    fn stop(&mut self, file: &str, audio: &dyn AudioEngine) {
         self.players.remove(file);
         #[cfg(not(target_arch = "wasm32"))]
         self.async_players.remove(file);
         self.positions.borrow_mut().remove(file);
+        self.audio_probed.remove(file);
+        if self.audio.remove(file).is_some() {
+            audio.stop_video_audio(file);
+        }
+    }
+
+    /// Stops the sound of every video on `audio`, which is about to be replaced; the videos play
+    /// on, and a track the engine decoded itself starts again on the next engine frame.
+    pub(super) fn silence(&mut self, audio: &dyn AudioEngine) {
+        for (file, _) in self.audio.drain() {
+            audio.stop_video_audio(&file);
+        }
+        self.audio_probed.clear();
+    }
+
+    /// The sound track of the playing video `file`, once, when it has one.
+    fn take_clip(&mut self, file: &str) -> Option<VideoAudioClip> {
+        if let Some(player) = self.players.get(file) {
+            return player.audio_pcm().map(audio_clip);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(player) = self.async_players.get_mut(file) {
+            return player.take_audio();
+        }
+        None
     }
 
     /// Starts the video of `bytes` on a worker thread; gives it back when no thread starts.
@@ -165,27 +243,43 @@ impl EngineHost {
         };
     }
 
-    /// Moves every video shown as a picture on by one engine frame: starts the
-    /// ones shown anew from their first frame, drops the ones no longer shown
-    /// (with their texture), and replaces the texture of a video whose frame
-    /// changed.
-    pub(super) fn step_videos(&mut self) {
-        let shown: HashSet<String> = self
-            .events
-            .world
-            .pictures
+    /// What each video picture shown asks of its video now, by file: its playback controls and
+    /// the seek not carried out yet (taken here, so a seek is carried out once). Of several
+    /// pictures showing one file, the lowest ID sets the controls.
+    fn video_requests(&mut self) -> HashMap<String, VideoRequest> {
+        let pictures = &mut self.events.world.pictures;
+        let shown: Vec<(i32, String, VideoPlayback)> = pictures
             .iter()
             .filter(|(_, picture)| is_picture_active_and_visible(picture))
-            .filter_map(|(_, picture)| drawn_by_file(picture))
-            .filter(|file| is_ogv_file(file))
-            .map(str::to_owned)
+            .filter_map(|(id, picture)| {
+                let file = drawn_by_file(picture).filter(|file| is_playable_video_file(file))?;
+                Some((id, file.to_owned(), picture.effects.video_playback_state()))
+            })
             .collect();
-        if shown.is_empty() && self.videos.is_idle() {
+        let mut requests: HashMap<String, VideoRequest> = HashMap::new();
+        for (id, file, playback) in shown {
+            let seek_ms = pictures.take_video_seek_ms(id);
+            let request = requests.entry(file).or_insert(VideoRequest {
+                playback,
+                seek_ms: None,
+            });
+            request.seek_ms = seek_ms.or(request.seek_ms);
+        }
+        requests
+    }
+
+    /// Moves every video shown as a picture on by one engine frame: starts the
+    /// ones shown anew from their first frame, drops the ones no longer shown
+    /// (with their texture and sound), hands each its picture's playback
+    /// controls, and replaces the texture of a video whose frame changed.
+    pub(super) fn step_videos(&mut self) {
+        let requests = self.video_requests();
+        if requests.is_empty() && self.videos.is_idle() {
             return;
         }
         for file in self.videos.playing() {
-            if !shown.contains(&file) {
-                self.videos.stop(&file);
+            if !requests.contains_key(&file) {
+                self.videos.stop(&file, self.audio.as_ref());
                 self.bilinear_cache.get_mut().invalidate(&file);
                 self.filtered_pictures.invalidate(&file);
                 self.picture_textures.remove(&file);
@@ -194,8 +288,22 @@ impl EngineHost {
         let Some(files) = self.files.clone() else {
             return;
         };
+        let fresh = self.start_new_videos(files.as_ref(), &requests);
+        self.advance_videos(&fresh, &requests);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.step_async_videos(&fresh, &requests);
+        self.forward_video_audio(&requests);
+    }
+
+    /// Starts the videos in `requests` that do not play yet, on a worker thread or here; the
+    /// files that started.
+    fn start_new_videos(
+        &mut self,
+        files: &dyn GameFiles,
+        requests: &HashMap<String, VideoRequest>,
+    ) -> HashSet<String> {
         let mut fresh = HashSet::new();
-        for file in &shown {
+        for file in requests.keys() {
             if self.videos.knows(file) {
                 continue;
             }
@@ -240,11 +348,28 @@ impl EngineHost {
                 }
             }
         }
+        fresh
+    }
+
+    /// Hands the engine-decoded players their picture's controls and moves them on by one
+    /// engine frame (the ones in `fresh` stay on their first).
+    fn advance_videos(
+        &mut self,
+        fresh: &HashSet<String>,
+        requests: &HashMap<String, VideoRequest>,
+    ) {
         for (file, player) in &mut self.videos.players {
-            if !fresh.contains(file)
-                && player.advance()
-                && let Some(texture) = frame_texture(player)
-            {
+            let mut changed = false;
+            if let Some(request) = requests.get(file) {
+                player.set_speed_pct(request.playback.speed_pct);
+                if let Some(ms) = request.seek_ms {
+                    changed = player.seek_ms(ms);
+                }
+            }
+            if !fresh.contains(file) {
+                changed |= player.advance();
+            }
+            if changed && let Some(texture) = frame_texture(player) {
                 self.bilinear_cache.get_mut().invalidate(file);
                 self.filtered_pictures.invalidate(file);
                 self.picture_textures.insert(file.clone(), texture);
@@ -254,15 +379,24 @@ impl EngineHost {
                 .borrow_mut()
                 .insert(file.clone(), player.timing().0);
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        self.step_async_videos(&fresh);
     }
 
-    /// Takes the frames the worker threads decoded for the engine clock.
+    /// Takes the frames the worker threads decoded for the engine clock, after handing them
+    /// their picture's controls.
     #[cfg(not(target_arch = "wasm32"))]
-    fn step_async_videos(&mut self, fresh: &HashSet<String>) {
+    fn step_async_videos(
+        &mut self,
+        fresh: &HashSet<String>,
+        requests: &HashMap<String, VideoRequest>,
+    ) {
         let mut failed = Vec::new();
         for (file, player) in &mut self.videos.async_players {
+            if let Some(request) = requests.get(file) {
+                player.set_speed_pct(request.playback.speed_pct);
+                if let Some(ms) = request.seek_ms {
+                    player.seek_ms(ms);
+                }
+            }
             match player.poll(fresh.contains(file)) {
                 // Until its first frame the picture keeps the blank stand-in.
                 Poll::Opening => {}
@@ -281,8 +415,43 @@ impl EngineHost {
             }
         }
         for file in failed {
-            self.videos.stop(&file);
+            self.videos.stop(&file, self.audio.as_ref());
             self.videos.unplayable.insert(file);
+        }
+    }
+
+    /// Tells the audio engine about the sound of each video playing: starts a track that has
+    /// just been opened (at the video's position), then keeps its pause, speed, volume and
+    /// position as the picture's controls and the game's sound effect volume give them.
+    fn forward_video_audio(&mut self, requests: &HashMap<String, VideoRequest>) {
+        let se_percent = self.events.world.variables.system_var(SYSVAR_SE_VOLUME);
+        for (file, request) in requests {
+            let Some(position) = self.videos.positions.borrow().get(file).copied() else {
+                // Not open yet, or no video.
+                continue;
+            };
+            let state = audio_state(request.playback, se_percent);
+            if self.videos.audio_probed.insert(file.clone()) {
+                if let Some(clip) = self.videos.take_clip(file) {
+                    self.audio.play_video_audio(&VideoAudio {
+                        file: file.clone(),
+                        clip,
+                        looping: loops(file),
+                        start_ms: u32::try_from(position).unwrap_or(0),
+                        state,
+                    });
+                    self.videos.audio.insert(file.clone(), state);
+                }
+            } else if let Some(told) = self.videos.audio.get_mut(file) {
+                if let Some(ms) = request.seek_ms {
+                    self.audio
+                        .seek_video_audio(file, u32::try_from(ms).unwrap_or(0));
+                }
+                if *told != state {
+                    self.audio.set_video_audio_state(file, state);
+                    *told = state;
+                }
+            }
         }
     }
 }

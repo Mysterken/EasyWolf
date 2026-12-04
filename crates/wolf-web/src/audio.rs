@@ -34,11 +34,15 @@ use web_sys::{
     AudioBuffer, AudioBufferSourceNode, AudioContext, AudioContextState, AudioNode, AudioParam,
     AudioScheduledSourceNode, GainNode,
 };
-use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
+use wolf_core::{AudioEngine, BgmTrack, SoundEffect, VideoAudio, VideoAudioState};
 use wolf_host::GameFiles;
 use wolf_host::files::data_path;
 
 use crate::master_bus::MasterBus;
+
+mod video;
+
+use video::VideoVoices;
 
 /// Decoded files kept; the cache is emptied when it grows past this (the
 /// desktop's limit).
@@ -422,6 +426,8 @@ struct Inner {
     /// [`WebAudio::pump`] once it can be read.
     pending_bgm: RefCell<Option<BgmTrack>>,
     bgs: RefCell<BTreeMap<i32, Music>>,
+    /// The sound of each video picture on screen.
+    videos: VideoVoices,
     soundfont: RefCell<SoundFontState>,
     /// Warnings already given, so each is given once.
     reported: RefCell<HashSet<String>>,
@@ -455,6 +461,7 @@ impl WebAudio {
                 bgm: RefCell::default(),
                 pending_bgm: RefCell::default(),
                 bgs: RefCell::default(),
+                videos: VideoVoices::default(),
                 soundfont: RefCell::new(SoundFontState::Pending),
                 reported: RefCell::default(),
                 master: MasterBus::default(),
@@ -493,6 +500,7 @@ impl WebAudio {
     /// contexts (browsers allow only a few). Later calls play nothing.
     pub fn shutdown(&self) {
         self.stop_sounds(None);
+        self.stop_all_videos();
         self.stop_bgm();
         let channels: Vec<i32> = self.inner.bgs.borrow().keys().copied().collect();
         for channel in channels {
@@ -958,6 +966,22 @@ impl AudioEngine for WebAudio {
             }
             !named
         });
+    }
+
+    fn play_video_audio(&self, video: &VideoAudio) {
+        self.play_video(video);
+    }
+
+    fn set_video_audio_state(&self, file: &str, state: VideoAudioState) {
+        self.set_video_state(file, state);
+    }
+
+    fn seek_video_audio(&self, file: &str, ms: u32) {
+        self.seek_video(file, ms);
+    }
+
+    fn stop_video_audio(&self, file: &str) {
+        self.stop_video(file);
     }
 }
 

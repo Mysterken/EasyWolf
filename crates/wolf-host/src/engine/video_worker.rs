@@ -12,10 +12,11 @@ use std::io;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
+use wolf_core::VideoAudioClip;
 use wolf_render::Texture;
 
-use super::videos::texture_from_rgba;
-use crate::video::{Video, clock_seq, seq_to_frame, timing_ms};
+use super::videos::{audio_clip, texture_from_rgba};
+use crate::video::{PlaybackClock, Video, seq_to_frame};
 
 /// How many decoded frames the worker keeps ahead of the engine clock.
 pub(super) const LOOKAHEAD_FRAMES: usize = 4;
@@ -43,7 +44,12 @@ struct RingState {
     frames: VecDeque<DecodedFrame>,
     /// The sequence number the engine clock asks for.
     wanted_seq: u64,
-    /// The worker has nothing more to deliver.
+    /// Counts the seeks: a worker that sees it change drops what it was decoding and goes on
+    /// from `wanted_seq`.
+    epoch: u64,
+    /// The sound track of the video, until the simulation thread takes it.
+    audio: Option<VideoAudioClip>,
+    /// The worker has nothing more to deliver (until a seek).
     finished: bool,
     /// The picture is gone: the worker must stop.
     cancelled: bool,
@@ -86,8 +92,10 @@ pub(super) enum Poll {
 pub(super) struct AsyncVideoPlayer {
     shared: Shared,
     looping: bool,
-    /// Engine frames elapsed since the video started.
-    ticks: u64,
+    /// The playback clock the engine frames and the picture's controls drive.
+    clock: PlaybackClock,
+    /// A seek the worker has not been told about yet (it is not open until it sets its meta).
+    reseek: bool,
     /// The sequence number of the frame shown now.
     shown_seq: Option<u64>,
     /// Read by tests, which join the worker; elsewhere it exits on its own.
@@ -104,6 +112,8 @@ impl AsyncVideoPlayer {
                 meta: None,
                 frames: VecDeque::new(),
                 wanted_seq: 0,
+                epoch: 0,
+                audio: None,
                 finished: false,
                 cancelled: false,
             }),
@@ -116,17 +126,35 @@ impl AsyncVideoPlayer {
         Ok(Self {
             shared,
             looping,
-            ticks: 0,
+            clock: PlaybackClock::default(),
+            reseek: false,
             shown_seq: None,
             handle: Some(handle),
         })
     }
 
-    /// Moves the clock on by one engine frame (none on the first tick), and
+    /// Sets the playback speed in percent of normal: `0` or less pauses the clock, anything
+    /// above runs it at that rate.
+    pub(super) fn set_speed_pct(&mut self, speed_pct: i32) {
+        self.clock.set_speed_pct(speed_pct);
+    }
+
+    /// Moves the playback position to `ms` milliseconds; the worker starts decoding from there.
+    pub(super) fn seek_ms(&mut self, ms: i32) {
+        self.clock.seek_ms(ms);
+        self.reseek = true;
+    }
+
+    /// The sound track of the video once the worker has opened it; handed out only once.
+    pub(super) fn take_audio(&mut self) -> Option<VideoAudioClip> {
+        lock(&self.shared).audio.take()
+    }
+
+    /// Moves the clock on by one engine frame (none on the first tick, nor while paused), and
     /// takes the frame the clock stands at from the worker.
     pub(super) fn poll(&mut self, fresh: bool) -> Poll {
         if !fresh {
-            self.ticks = self.ticks.saturating_add(1);
+            self.clock.tick();
         }
         let mut state = lock(&self.shared);
         let meta = match state.meta {
@@ -134,13 +162,21 @@ impl AsyncVideoPlayer {
             Some(Err(())) => return Poll::Failed,
             Some(Ok(meta)) => meta,
         };
-        let raw = clock_seq(self.ticks, meta.fps_num, meta.fps_den);
+        let raw = self.clock.seq(meta.fps_num, meta.fps_den);
         let target = if self.looping {
             raw
         } else {
             raw.min(meta.frame_count as u64 - 1)
         };
         state.wanted_seq = target;
+        if std::mem::take(&mut self.reseek) {
+            // Frames decoded for the old position are of no use: decode afresh from the new one.
+            state.epoch += 1;
+            state.frames.clear();
+            state.finished = false;
+            self.shown_seq = None;
+            self.shared.1.notify_all();
+        }
         let mut candidate = None;
         if self.shown_seq != Some(target) {
             while state
@@ -160,7 +196,10 @@ impl AsyncVideoPlayer {
             frame.texture
         });
         Poll::Playing {
-            timing: timing_ms(self.ticks, meta.duration_ms, self.looping),
+            timing: (
+                self.clock.position_ms(meta.duration_ms, self.looping),
+                i32::try_from(meta.duration_ms).unwrap_or(i32::MAX),
+            ),
             frame,
         }
     }
@@ -194,7 +233,7 @@ impl AsyncVideoPlayer {
 
     /// Sets the engine frames elapsed, to make the clock jump.
     pub(super) fn set_ticks(&mut self, ticks: u64) {
-        self.ticks = ticks;
+        self.clock.set_units(u128::from(ticks) * 100_000);
     }
 
     /// Cancels the worker and waits until it has exited.
@@ -212,18 +251,43 @@ fn frame_texture(video: &mut Video) -> Option<Texture> {
     texture_from_rgba(size, video.rgba()?)
 }
 
-/// Delivers `texture` as frame `seq`; whether the worker goes on.
-fn deliver(shared: &Shared, seq: u64, texture: Texture, last: bool) -> bool {
+/// Delivers `texture` as frame `seq` decoded in seek epoch `epoch`; whether the worker goes on.
+/// A frame of an epoch a seek has ended is dropped.
+fn deliver(shared: &Shared, epoch: u64, seq: u64, texture: Texture, last: bool) -> bool {
     let mut state = lock(shared);
     if state.cancelled {
         return false;
+    }
+    if state.epoch != epoch {
+        return true;
     }
     state.frames.push_back(DecodedFrame { seq, texture });
     if last {
         state.finished = true;
     }
     shared.1.notify_all();
-    !last
+    true
+}
+
+/// Blocks until the worker has a frame to decode: the clock's wanted sequence number, or `None`
+/// once cancelled. A seek moves `epoch` and `next_seq` to the position it asked for.
+fn await_work(shared: &Shared, epoch: &mut u64, next_seq: &mut u64) -> Option<u64> {
+    let mut state = lock(shared);
+    loop {
+        if state.cancelled {
+            return None;
+        }
+        if state.epoch != *epoch {
+            *epoch = state.epoch;
+            *next_seq = state.wanted_seq;
+            break;
+        }
+        if !state.finished && state.frames.len() < LOOKAHEAD_FRAMES {
+            break;
+        }
+        state = shared.1.wait(state).unwrap_or_else(PoisonError::into_inner);
+    }
+    Some(state.wanted_seq)
 }
 
 /// The worker thread: opens the video, then decodes frames ahead of the clock.
@@ -245,6 +309,7 @@ fn run(bytes: &Arc<Vec<u8>>, looping: bool, shared: &Shared) {
         fps_num: info.fps_num,
         fps_den: info.fps_den,
     };
+    let audio = video.audio_pcm().map(audio_clip);
     video.seek(0);
     // A video whose first frame cannot be decoded is no playable video.
     let Some(first) = frame_texture(&mut video) else {
@@ -257,22 +322,17 @@ fn run(bytes: &Arc<Vec<u8>>, looping: bool, shared: &Shared) {
             return;
         }
         state.meta = Some(Ok(meta));
+        state.audio = audio;
         shared.1.notify_all();
     }
-    if !deliver(shared, 0, first, last) {
+    let mut epoch = 0u64;
+    if !deliver(shared, epoch, 0, first, last) {
         return;
     }
     let mut next_seq = 1u64;
     loop {
-        let wanted = {
-            let mut state = lock(shared);
-            while !state.cancelled && !state.finished && state.frames.len() >= LOOKAHEAD_FRAMES {
-                state = shared.1.wait(state).unwrap_or_else(PoisonError::into_inner);
-            }
-            if state.cancelled || state.finished {
-                return;
-            }
-            state.wanted_seq
+        let Some(wanted) = await_work(shared, &mut epoch, &mut next_seq) else {
+            return;
         };
         if looping && wanted > next_seq {
             // Whole loops decode to the same frames: skip them.
@@ -290,7 +350,7 @@ fn run(bytes: &Arc<Vec<u8>>, looping: bool, shared: &Shared) {
         let Some(texture) = frame_texture(&mut video) else {
             return;
         };
-        if !deliver(shared, next_seq, texture, last) {
+        if !deliver(shared, epoch, next_seq, texture, last) {
             return;
         }
         next_seq += 1;

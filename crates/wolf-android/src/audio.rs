@@ -13,10 +13,10 @@ use std::time::{Duration, Instant};
 
 use rodio::source::ChannelVolume;
 use rodio::{Player, Source};
-use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
+use wolf_core::{AudioEngine, BgmTrack, SoundEffect, VideoAudio, VideoAudioState};
 use wolf_host::GameFiles;
 use wolf_host::files::{data_path, join};
-use wolf_host::native_audio::{SoundFiles, SoundLibrary, UiVoice};
+use wolf_host::native_audio::{SoundFiles, SoundLibrary, UiVoice, VideoVoices};
 use wolf_host::settings::PlayerSettings;
 use wolf_host::ui_feedback::{DEFAULT_RATE, UiCue, cue_gain};
 
@@ -44,6 +44,8 @@ struct Playing {
     bgs: RefCell<HashMap<i32, Player>>,
     /// Sound effects still playing, so a stop can reach them.
     sounds: RefCell<Vec<ActiveSound>>,
+    /// The sound of each video picture on screen.
+    videos: VideoVoices,
 }
 
 impl Playing {
@@ -56,6 +58,8 @@ impl Playing {
             .borrow()
             .iter()
             .for_each(|sound| set(&sound.sink));
+        // A video the game has paused stays paused when the app comes back.
+        self.videos.set_suspended(paused);
     }
 
     /// Stops every sink on every channel and forgets them.
@@ -69,6 +73,7 @@ impl Playing {
         for sound in self.sounds.borrow_mut().drain(..) {
             sound.sink.stop();
         }
+        self.videos.stop_all();
     }
 }
 
@@ -511,6 +516,36 @@ impl AudioEngine for AndroidAudio {
             && let Some(sink) = output.playing.bgm.borrow_mut().take()
         {
             sink.stop();
+        }
+    }
+
+    fn play_video_audio(&self, video: &VideoAudio) {
+        if let Some(output) = &self.output {
+            output
+                .playing
+                .videos
+                .play(video, |source| output.stream.mixing.sink_with(source));
+        }
+    }
+
+    fn set_video_audio_state(&self, file: &str, state: VideoAudioState) {
+        if let Some(output) = &self.output {
+            output.playing.videos.set_state(file, state);
+        }
+    }
+
+    fn seek_video_audio(&self, file: &str, ms: u32) {
+        if let Some(output) = &self.output {
+            output
+                .playing
+                .videos
+                .seek(file, ms, |source| output.stream.mixing.sink_with(source));
+        }
+    }
+
+    fn stop_video_audio(&self, file: &str) {
+        if let Some(output) = &self.output {
+            output.playing.videos.stop(file);
         }
     }
 }

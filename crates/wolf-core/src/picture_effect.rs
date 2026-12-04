@@ -161,7 +161,17 @@ pub enum PictureEffect {
     Filter(PictureFilter),
     /// Type 27 ("Reset Filters"): the picture's filter stack is emptied.
     ResetFilters,
-    /// Types 17..=20, understood but not modelled: the setter
+    /// Type 18 (video speed and pause): `p1 <= 0` pauses the picture's video,
+    /// `p1 > 0` plays it at `p1` percent of its speed (100 is natural). Only
+    /// a video picture reads it; it changes no look.
+    VideoSpeed(i32),
+    /// Type 19 (video seek): jumps the picture's video to `p1` milliseconds
+    /// (negative counts as 0), once.
+    VideoSeek(i32),
+    /// Type 20 (video volume): the picture's video volume in percent,
+    /// clamped to `0..=100`.
+    VideoVolume(i32),
+    /// Types 17, understood but not modelled: the setter
     /// takes the command and the picture's look stays as it is. `value` is
     /// the first parameter (`p1`), `duration` the divided duration.
     Extended {
@@ -740,6 +750,38 @@ pub struct PictureEffects {
     rel_zoom: (Ease, Ease),
     rel_angle: Ease,
     rel_opacity: Ease,
+    /// The playback state of a video picture (command 290 types 18..=20);
+    /// not saved, a loaded video starts afresh.
+    video: VideoControl,
+}
+
+/// How a video picture plays, as command 290 types 18..=20 set it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoPlayback {
+    /// Whether the video advances (a speed of 0 or less pauses it).
+    pub playing: bool,
+    /// The playback speed in percent (100 is natural); 0 while paused by a
+    /// speed command.
+    pub speed_pct: i32,
+    /// The video's own volume in percent, `0..=100`.
+    pub volume_pct: i32,
+}
+
+impl Default for VideoPlayback {
+    fn default() -> Self {
+        Self {
+            playing: true,
+            speed_pct: 100,
+            volume_pct: 100,
+        }
+    }
+}
+
+/// [`VideoPlayback`] plus the seek no one has taken yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct VideoControl {
+    playback: VideoPlayback,
+    pending_seek_ms: Option<i32>,
 }
 
 impl Default for PictureEffects {
@@ -759,11 +801,30 @@ impl Default for PictureEffects {
             rel_zoom: (Ease::settled(NEUTRAL), Ease::settled(NEUTRAL)),
             rel_angle: Ease::default(),
             rel_opacity: Ease::default(),
+            video: VideoControl::default(),
         }
     }
 }
 
 impl PictureEffects {
+    /// How the picture's video plays now (natural speed and full volume until
+    /// command 290 says otherwise).
+    pub fn video_playback_state(&self) -> VideoPlayback {
+        self.video.playback
+    }
+
+    /// The seek, in milliseconds, command 290 type 19 asked for since the last
+    /// call; `None` when there is none.
+    pub fn take_video_seek_ms(&mut self) -> Option<i32> {
+        self.video.pending_seek_ms.take()
+    }
+
+    /// Puts the video playback state back to its defaults and drops a seek
+    /// not taken yet: a new video picture starts so.
+    pub fn reset_video_playback(&mut self) {
+        self.video = VideoControl::default();
+    }
+
     /// Starts `effect`, replacing the running effect of its kind. Returns the
     /// pattern to write into the picture's own, when `effect` starts a One
     /// pattern switch.
@@ -855,6 +916,17 @@ impl PictureEffects {
                 self.rel_opacity.restart(opacity, duration);
             }
             PictureEffect::ResetEffects => *self = Self::default(),
+            PictureEffect::VideoSpeed(percent) => {
+                self.video.playback = VideoPlayback {
+                    playing: percent > 0,
+                    speed_pct: percent.max(0),
+                    ..self.video.playback
+                };
+            }
+            PictureEffect::VideoSeek(ms) => self.video.pending_seek_ms = Some(ms.max(0)),
+            PictureEffect::VideoVolume(percent) => {
+                self.video.playback.volume_pct = percent.clamp(0, 100);
+            }
             // Set on the picture by [`crate::picture::Pictures`].
             PictureEffect::ZOrder(_) | PictureEffect::Filter(_) | PictureEffect::ResetFilters => {}
             // Understood, not modelled (see the variants).
@@ -1042,6 +1114,9 @@ crate::savestate::codec::persist_enum!(PictureEffect {
     15 => Extended { kind, value, duration },
     16 => Filter(filter),
     17 => ResetFilters {},
+    18 => VideoSpeed(percent),
+    19 => VideoSeek(ms),
+    20 => VideoVolume(percent),
 });
 crate::savestate::codec::persist_enum!(PictureFilter {
     0 => HsbRelative { hue, saturation, brightness },
@@ -1105,7 +1180,7 @@ crate::savestate::codec::persist_struct!(PictureEffects {
     rel_zoom,
     rel_angle,
     rel_opacity
-});
+} skip { video });
 
 #[cfg(test)]
 mod tests {
@@ -1823,6 +1898,97 @@ mod tests {
         assert!(!effects.is_blinking());
         assert_eq!(effects.opacity_delta(), 0);
         assert_eq!(effects.rel_zoom(), (100, 100));
+    }
+
+    #[test]
+    fn video_playback_starts_playing_at_full_speed_and_volume() {
+        let effects = PictureEffects::default();
+        assert_eq!(
+            effects.video_playback_state(),
+            VideoPlayback {
+                playing: true,
+                speed_pct: 100,
+                volume_pct: 100,
+            }
+        );
+        let mut effects = effects;
+        assert_eq!(effects.take_video_seek_ms(), None);
+        assert!(effects.is_idle());
+    }
+
+    #[test]
+    fn video_speed_pauses_at_zero_or_less_and_resumes_above() {
+        let mut effects = PictureEffects::default();
+        effects.apply(PictureEffect::VideoSpeed(0));
+        let paused = effects.video_playback_state();
+        assert_eq!((paused.playing, paused.speed_pct), (false, 0));
+        effects.apply(PictureEffect::VideoSpeed(100));
+        let resumed = effects.video_playback_state();
+        assert_eq!((resumed.playing, resumed.speed_pct), (true, 100));
+        effects.apply(PictureEffect::VideoSpeed(-40));
+        let negative = effects.video_playback_state();
+        assert_eq!((negative.playing, negative.speed_pct), (false, 0));
+        for speed in [150, 200, 300] {
+            effects.apply(PictureEffect::VideoSpeed(speed));
+            let state = effects.video_playback_state();
+            assert_eq!((state.playing, state.speed_pct), (true, speed));
+        }
+        assert!(effects.is_idle());
+    }
+
+    #[test]
+    fn video_seek_is_recorded_once_and_clamped_to_zero() {
+        let mut effects = PictureEffects::default();
+        effects.apply(PictureEffect::VideoSeek(2500));
+        assert_eq!(effects.take_video_seek_ms(), Some(2500));
+        assert_eq!(effects.take_video_seek_ms(), None);
+        effects.apply(PictureEffect::VideoSeek(-7));
+        assert_eq!(effects.take_video_seek_ms(), Some(0));
+        effects.apply(PictureEffect::VideoSeek(100));
+        effects.apply(PictureEffect::VideoSeek(900));
+        assert_eq!(effects.take_video_seek_ms(), Some(900));
+    }
+
+    #[test]
+    fn video_volume_is_clamped_to_zero_to_one_hundred() {
+        let mut effects = PictureEffects::default();
+        for (given, kept) in [(40, 40), (150, 100), (-5, 0), (0, 0), (100, 100)] {
+            effects.apply(PictureEffect::VideoVolume(given));
+            assert_eq!(effects.video_playback_state().volume_pct, kept);
+        }
+    }
+
+    #[test]
+    fn reset_effects_and_a_new_picture_restore_the_video_defaults() {
+        let mut effects = PictureEffects::default();
+        effects.apply(PictureEffect::VideoSpeed(0));
+        effects.apply(PictureEffect::VideoSeek(500));
+        effects.apply(PictureEffect::VideoVolume(10));
+        effects.apply(PictureEffect::ResetEffects);
+        assert_eq!(effects, PictureEffects::default());
+        effects.apply(PictureEffect::VideoSpeed(300));
+        effects.apply(PictureEffect::VideoSeek(500));
+        effects.apply(PictureEffect::VideoVolume(10));
+        effects.reset_video_playback();
+        assert_eq!(effects, PictureEffects::default());
+    }
+
+    #[test]
+    fn video_state_is_not_saved_with_the_effects() {
+        use crate::savestate::codec::{Persist, Reader, Writer};
+        let mut effects = PictureEffects::default();
+        let neutral = {
+            let mut w = Writer::new();
+            effects.save(&mut w);
+            w.into_bytes()
+        };
+        effects.apply(PictureEffect::VideoSpeed(0));
+        effects.apply(PictureEffect::VideoVolume(3));
+        let mut w = Writer::new();
+        effects.save(&mut w);
+        assert_eq!(w.into_bytes(), neutral);
+        let loaded = PictureEffects::load(&mut Reader::new(&neutral)).unwrap();
+        assert_eq!(loaded, PictureEffects::default());
     }
 
     #[test]

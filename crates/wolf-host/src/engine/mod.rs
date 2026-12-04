@@ -80,7 +80,7 @@ use crate::target::target_for;
 use crate::text_entry::{EntryKey, TextEntry};
 use crate::texture_cache::PictureBudget;
 use crate::touch_map::{DragMode, ScreenSignature, TouchMap};
-use videos::{VideoMeta, Videos, is_ogv_file, probe_video};
+use videos::{VideoMeta, Videos, is_playable_video_file, probe_video};
 
 mod bug_bundle;
 mod diagnostics;
@@ -448,7 +448,7 @@ impl PictureMetrics for FileMetrics {
     }
 
     fn divided_image_size(&self, file: &str, divisions: (u32, u32)) -> Option<(u32, u32)> {
-        if is_ogv_file(file) {
+        if is_playable_video_file(file) {
             return self.video_meta(file).map(|meta| meta.size);
         }
         // Cached by file name, as the texture is: a tagged file shown with two different
@@ -476,7 +476,7 @@ impl PictureMetrics for FileMetrics {
     }
 
     fn video_timing(&self, _id: i32, file: &str) -> Option<(i32, i32)> {
-        if !is_ogv_file(file) {
+        if !is_playable_video_file(file) {
             return None;
         }
         let meta = self.video_meta(file)?;
@@ -504,7 +504,7 @@ fn tile_inside(pos: i32, len: u32) -> bool {
 }
 
 /// Whether `file` is a movie: a picture that names one is drawn as nothing,
-/// unless it is an Ogg Theora video the host plays ([`videos`]).
+/// unless it is an `.ogv`, `.mp4` or `.avi` video the host plays ([`videos`]).
 fn is_video_file(file: &str) -> bool {
     let Some((_, extension)) = file.rsplit_once('.') else {
         return false;
@@ -1716,6 +1716,7 @@ impl EngineHost {
 
     /// Installs `audio` and starts the current map's music on it.
     pub fn set_audio(&mut self, audio: Box<dyn AudioEngine>) {
+        self.videos.silence(self.audio.as_ref());
         self.audio = audio;
         if let Some(bgm) = self.mixer.bgm() {
             self.audio.play_bgm(bgm);

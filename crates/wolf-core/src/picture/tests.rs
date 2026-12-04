@@ -3322,3 +3322,73 @@ fn top_picture_skips_a_show_still_waiting_on_its_delay() {
         NO_PICTURE_AT
     );
 }
+
+#[test]
+fn a_new_video_picture_and_a_changed_source_reset_the_video_playback_state() {
+    use crate::picture_effect::VideoPlayback;
+
+    let defaults = VideoPlayback {
+        playing: true,
+        speed_pct: 100,
+        volume_pct: 100,
+    };
+    let mut pictures = Pictures::new();
+    pictures.apply(show_file(1, "Movie/A.ogv"));
+    let paused = |pictures: &mut Pictures| {
+        pictures.apply(effect(1, PictureEffect::VideoSpeed(0)));
+        pictures.apply(effect(1, PictureEffect::VideoVolume(20)));
+        pictures.apply(effect(1, PictureEffect::VideoSeek(900)));
+    };
+    paused(&mut pictures);
+    assert_eq!(
+        pictures.get(1).unwrap().effects.video_playback_state(),
+        VideoPlayback {
+            playing: false,
+            speed_pct: 0,
+            volume_pct: 20,
+        }
+    );
+    // The same video shown again (a move or fade) keeps its state.
+    pictures.apply(show_file(1, "Movie/A.ogv"));
+    assert!(
+        !pictures
+            .get(1)
+            .unwrap()
+            .effects
+            .video_playback_state()
+            .playing
+    );
+    assert_eq!(pictures.take_video_seek_ms(1), Some(900));
+    assert_eq!(pictures.take_video_seek_ms(1), None);
+    // Another video under the ID starts afresh.
+    paused(&mut pictures);
+    pictures.apply(show_file(1, "Movie/B.ogv"));
+    assert_eq!(
+        pictures.get(1).unwrap().effects.video_playback_state(),
+        defaults
+    );
+    assert_eq!(pictures.take_video_seek_ms(1), None);
+}
+
+#[test]
+fn a_delayed_video_show_starts_with_the_defaults_whatever_waited_for_it() {
+    use crate::picture_effect::VideoPlayback;
+
+    let mut pictures = Pictures::new();
+    let mut delayed = show_file(3, "Movie/A.mp4");
+    delayed.delay = 2;
+    pictures.apply(delayed);
+    pictures.apply(effect(3, PictureEffect::VideoSpeed(0)));
+    pictures.apply(effect(3, PictureEffect::VideoVolume(5)));
+    for _ in 0..3 {
+        pictures.tick();
+    }
+    assert_eq!(
+        pictures.get(3).unwrap().effects.video_playback_state(),
+        VideoPlayback {
+            playing: true,
+            speed_pct: 100,
+            volume_pct: 100,
+        }
+    );
+}
