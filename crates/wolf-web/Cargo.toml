@@ -9,6 +9,8 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+# The container readers of the player: the built-in ones, or a local plugin (just plug).
+wolf-plugin = { path = "../wolf-plugin" }
 wolf-core = { path = "../wolf-core" }
 wolf-parsers = { path = "../wolf-parsers" }
 wolf-render = { path = "../wolf-render" }

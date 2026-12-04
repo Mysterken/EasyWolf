@@ -255,9 +255,10 @@ fn configure_web_host(host: &mut EngineHost, session: &mut SettingsSession, whol
 #[wasm_bindgen]
 impl WebGame {
     #[wasm_bindgen(constructor)]
-    /// Creates the handle with default settings.
+    /// Creates the handle with default settings, reading the container formats of this build
+    /// ([`wolf_plugin::container_registry`]).
     pub fn new() -> Self {
-        Self::default()
+        Self::with_registry(wolf_plugin::container_registry())
     }
 
     /// Whether the game has MIDI music (`.mid` / `.midi`) and so needs a
@@ -573,7 +574,7 @@ pub struct WebRunner {
 
 impl WebGame {
     /// A game that reads the container formats of `registry`; [`Self::new`]
-    /// reads the built-in ones ([`ContainerRegistry::builtin`]).
+    /// reads this build's ([`wolf_plugin::container_registry`]).
     pub fn with_registry(registry: ContainerRegistry) -> Self {
         Self {
             registry: Rc::new(registry),

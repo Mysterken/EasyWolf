@@ -38,7 +38,7 @@ fn main() -> ExitCode {
     if is_pack_invocation(std::env::args_os()) {
         console::attach_to_parent();
     }
-    match wolf_desktop::run(std::env::args_os(), wolf_host::ContainerRegistry::builtin()) {
+    match wolf_desktop::run(std::env::args_os(), wolf_plugin::container_registry()) {
         Ok(()) => ExitCode::SUCCESS,
         // Display, not Debug: a bad option is a sentence, not a quoted string.
         Err(error) => {

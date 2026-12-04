@@ -14,8 +14,9 @@ members = [
     "crates/wolf-tools"
 ]
 # `fuzz` is the cargo-fuzz crate: it needs a C++ toolchain and nightly, so it builds on its own
-# (just fuzz-smoke).
-exclude = ["fuzz"]
+# (just fuzz-smoke). `crates/wolf-plugin` is the front ends' swap point for a local plugin
+# (just plug): Cargo cannot `[patch]` a workspace member, so it stays outside.
+exclude = ["fuzz", "crates/wolf-plugin"]
 
 [workspace.package]
 rust-version = "1.99"
