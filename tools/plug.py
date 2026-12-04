@@ -24,6 +24,7 @@
 #   python3 tools/plug.py status         plugged, stale or not plugged
 import argparse
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -61,6 +62,41 @@ def refuse_shared(root):
             f".cargo is shared with {real} (a link): a plug there would reach every checkout "
             "that shares it. Give this checkout its own: "
             f"rm .cargo && mkdir .cargo && cp {real}/config.toml .cargo/"
+        )
+
+
+def checkouts_sharing(root):
+    """The other worktrees of this repository whose `.cargo` is a link to this checkout's: a
+    plug block here would reach their builds, where `plugins/<name>` does not exist, and Cargo
+    would refuse every command there."""
+    listed = subprocess.run(
+        ["git", "-C", str(root), "worktree", "list", "--porcelain"], capture_output=True, text=True
+    )
+    if listed.returncode != 0:
+        return []
+    mine = os.path.realpath(pathlib.Path(root) / ".cargo")
+    here = os.path.realpath(root)
+    sharing = []
+    for line in listed.stdout.splitlines():
+        if not line.startswith("worktree "):
+            continue
+        other = pathlib.Path(line.removeprefix("worktree "))
+        if os.path.realpath(other) == here:
+            continue
+        folder = other / ".cargo"
+        if folder.is_symlink() and os.path.realpath(folder) == mine:
+            sharing.append(str(other))
+    return sharing
+
+
+def refuse_shared_by_others(root):
+    sharing = checkouts_sharing(root)
+    if sharing:
+        raise PlugError(
+            "these worktrees read this checkout's .cargo through a link, so a plug here would "
+            "break their builds (they have no plugins/ folder): " + ", ".join(sharing)
+            + ". Give each its own .cargo (rm .cargo && mkdir .cargo && cp <this>/.cargo/config.toml"
+            " .cargo/), or plug in a worktree that has its own."
         )
 
 
@@ -174,6 +210,7 @@ def choose(root, name, plugged):
 def plug(root, name, url=None):
     """Plugs plugins/`name` (by default the plugged one, else the only folder there)."""
     refuse_shared(root)
+    refuse_shared_by_others(root)
     without, block = split_block(read_config(root))
     name = choose(root, name, block[0] if block else None)
     check_plugin(root, name)
@@ -203,6 +240,9 @@ def status(root, url=None):
         held = f" (plugins/ holds: {', '.join(folders)})" if folders else ""
         return f"not plugged{held}"
     name, plugged_url = block
+    sharing = checkouts_sharing(root)
+    if sharing:
+        return f"plugged: {name}, but it breaks the builds of {', '.join(sharing)} (run just unplug)"
     present = (pathlib.Path(root) / "plugins" / name / "Cargo.toml").is_file()
     if present and plugged_url == (url or stub_source_url(root)):
         return f"plugged: {name}"
