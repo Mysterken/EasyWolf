@@ -38,7 +38,9 @@ just unplug        # back to the built-in readers
 While a block is present, the pre-commit hook (`.githooks/pre-commit`) refuses a commit that:
 
 - stages `Cargo.lock` (plugged, it lists the plugin's dependencies), `.cargo/` or `plugins/`, or
-- adds a line containing the plugged folder's name (`-` and `_` treated alike, any case).
+- adds a line or a file whose path contains the plugged folder's name (`-` and `_` treated alike, any case).
+
+The commit-msg hook (`.githooks/commit-msg`) also refuses a message naming it.
 
 Run `just unplug`, re-lock if `Cargo.lock` changed, commit, then `just plug` again. `just plug` turns the project hooks on (`core.hooksPath = .githooks`) when no hooks path is set, so the guard runs. A machine with its own hooks path should chain to `.githooks/pre-commit`.
 

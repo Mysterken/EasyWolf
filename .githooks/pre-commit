@@ -3,8 +3,8 @@
 
 # 0. Plug guard: while a local plugin is plugged (`just plug` wrote its block into the
 #    git-ignored .cargo/config.toml), refuse a commit that carries a trace of it: Cargo.lock
-#    (which then lists the plugin's dependencies), .cargo/, plugins/, or an added line naming
-#    the plugged folder (`-` and `_` alike, any case). See docs/public/guides/contrib_plugins.md.
+#    (which then lists the plugin's dependencies), .cargo/, plugins/, or an added line or file
+#    path naming the plugged folder (`-` and `_` alike, any case); commit-msg checks the message. See docs/public/guides/contrib_plugins.md.
 TOP=$(git rev-parse --show-toplevel 2>/dev/null)
 PLUGGED=""
 if [ -n "$TOP" ] && [ -f "$TOP/.cargo/config.toml" ]; then
@@ -21,6 +21,9 @@ if [ -n "$PLUGGED" ]; then
     NAME_PATTERN=$(printf '%s' "$PLUGGED" | sed 's/[][\.*^$+?(){}|/]/\\&/g; s/[-_]/[-_]/g')
     if git diff --cached -U0 --no-color | grep -E '^\+' | grep -v -E '^\+\+\+ ' | grep -qiE "$NAME_PATTERN"; then
         plug_refuse "the commit adds a line naming it"
+    fi
+    if git diff --cached --name-only --diff-filter=ACR | grep -qiE "$NAME_PATTERN"; then
+        plug_refuse "the commit adds a file whose path names it"
     fi
 fi
 
