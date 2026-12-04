@@ -1480,15 +1480,15 @@ mod tests {
         assert!(loaded.refusal.is_none());
         let reads = counted.reads.lock().unwrap();
         // The blank project's database is `SysDatabase`; the Sample Game's spelling is tried
-        // first and is not there. Either way each file is asked for once.
+        // first and resolves to it ignoring case, so the other spelling is never requested.
         for file in [
             "BasicData/Game.dat",
             "BasicData/SysDataBase.project",
-            "BasicData/SysDatabase.project",
-            "BasicData/SysDatabase.dat",
+            "BasicData/SysDataBase.dat",
         ] {
             assert_eq!(reads.get(file), Some(&1), "{file}");
         }
+        assert_eq!(reads.get("BasicData/SysDatabase.project"), None);
     }
 
     #[test]

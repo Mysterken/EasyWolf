@@ -608,7 +608,9 @@ pub fn font_file_paths(files: &dyn GameFiles) -> Vec<String> {
         collect_font_files(files, folder, 0, &mut found);
     }
     found.sort();
-    found.dedup();
+    // A case-insensitive `list` returns one font under each folder casing.
+    let mut seen = std::collections::HashSet::new();
+    found.retain(|path| seen.insert(path.to_lowercase()));
     found
 }
 

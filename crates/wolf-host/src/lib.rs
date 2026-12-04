@@ -160,9 +160,9 @@ pub use engine::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use file_source::FileSource;
 pub use files::{
-    BASIC_DATA, FallbackFiles, GameFiles, LayeredFiles, MemoryFiles, MemoryGameFolder,
-    is_archive_name, is_forbidden_write_path, is_rooted_path, mount_archives, mount_archives_with,
-    open_memory_files, open_memory_files_with, open_shared_memory_files_with,
+    ASSET_INDEX_FILE, BASIC_DATA, FallbackFiles, GameFiles, LayeredFiles, MemoryFiles,
+    MemoryGameFolder, is_archive_name, is_forbidden_write_path, is_rooted_path, mount_archives,
+    mount_archives_with, open_memory_files, open_memory_files_with, open_shared_memory_files_with,
     resolve_ignoring_case, safe_relative_path, use_basic_folder,
 };
 #[cfg(not(target_arch = "wasm32"))]

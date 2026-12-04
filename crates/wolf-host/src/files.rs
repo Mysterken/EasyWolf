@@ -12,6 +12,9 @@ use wolf_parsers::WolfArchive;
 #[cfg(not(target_arch = "wasm32"))]
 use wolf_parsers::pe_version::EXE_VERSION_RECORD;
 
+mod case_index;
+pub(crate) use case_index::{CaseIndex, list_keys, list_table};
+
 use crate::containers::{ContainerError, ContainerRegistry};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::containers::{WolfArchiveFiles, prefix_of_container};
@@ -466,11 +469,29 @@ pub fn resolve_ignoring_case(root: &Path, relative: &str) -> Option<PathBuf> {
     Some(found)
 }
 
-/// A `Data` folder held in memory, as the browser fetches it.
-#[derive(Default, Clone, PartialEq, Eq)]
+/// The asset that lists the `Data`-relative paths of a game packaged into an Android app (one
+/// per line, sorted), beside the `Data` folder at the root of the app's assets: the platform's
+/// asset lookup is case-sensitive and does not list subfolders, so the packaged game is found by
+/// this list instead (`CaseIndex`).
+pub const ASSET_INDEX_FILE: &str = "easywolf-asset-index.txt";
+
+/// A `Data` folder held in memory, as the browser fetches it. A path is found ignoring case when
+/// the exact spelling is missing, as on the game's own disk (`CaseIndex`).
+#[derive(Default, Clone)]
 pub struct MemoryFiles {
     files: BTreeMap<String, Vec<u8>>,
+    /// The first of `files` by sorted path for each lower-cased path.
+    lower: CaseIndex,
 }
+
+/// Equal when both hold the same files.
+impl PartialEq for MemoryFiles {
+    fn eq(&self, other: &Self) -> bool {
+        self.files == other.files
+    }
+}
+
+impl Eq for MemoryFiles {}
 
 impl MemoryFiles {
     /// Creates an empty set of files.
@@ -482,8 +503,8 @@ impl MemoryFiles {
     /// `./` or `/` is dropped).
     pub fn insert(&mut self, path: &str, bytes: Vec<u8>) {
         let path = data_path(path);
-        let path = path.trim_start_matches("./").trim_start_matches('/');
-        self.files.insert(path.to_owned(), bytes);
+        self.lower.insert(&path);
+        self.files.insert(path, bytes);
     }
 
     /// Returns the number of files held.
@@ -506,7 +527,8 @@ impl fmt::Debug for MemoryFiles {
 
 impl GameFiles for MemoryFiles {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
-        self.files.get(path).cloned()
+        let key = self.lower.canonical(&self.files, path)?;
+        self.files.get(key).cloned()
     }
 
     #[cfg(feature = "mem-stats")]
@@ -514,9 +536,9 @@ impl GameFiles for MemoryFiles {
         self.files.values().map(Vec::capacity).sum()
     }
 
-    /// Files directly inside `dir`, and the first level of its folders.
+    /// Files directly inside `dir`, and the first level of its folders; `dir` in any case.
     fn list(&self, dir: &str) -> Vec<String> {
-        list_in(&self.files, dir)
+        list_table(&self.files, dir)
     }
 
     fn has_protected_name(&self) -> Option<bool> {
@@ -526,29 +548,6 @@ impl GameFiles for MemoryFiles {
                 .any(|path| path.split('/').any(is_wrapped_non_font)),
         )
     }
-}
-
-/// [`GameFiles::list`] of a file table keyed by relative path: the files directly inside `dir`,
-/// and the first level of its folders, sorted.
-pub(crate) fn list_in<V>(files: &BTreeMap<String, V>, dir: &str) -> Vec<String> {
-    let dir = dir.trim_end_matches('/');
-    let prefix = if dir.is_empty() {
-        String::new()
-    } else {
-        format!("{dir}/")
-    };
-    let mut entries: Vec<String> = files
-        .range(prefix.clone()..)
-        .map(|(path, _)| path)
-        .take_while(|path| path.starts_with(&prefix))
-        .map(|path| match path[prefix.len()..].split_once('/') {
-            Some((folder, _)) => format!("{prefix}{folder}"),
-            None => path.clone(),
-        })
-        .collect();
-    entries.sort();
-    entries.dedup();
-    entries
 }
 
 /// The base data folder of a game that names no other.
@@ -1177,7 +1176,8 @@ impl GameFiles for DirFiles {
     /// spelling by sorted name: [`DirFiles::read`] finds either, and the game
     /// would otherwise see a file twice.
     fn list(&self, dir: &str) -> Vec<String> {
-        let dir = dir.trim_start_matches('/');
+        let normal = data_path(dir);
+        let dir = normal.trim_end_matches('/');
         let folder = Some(self.root.join(dir))
             .filter(|folder| folder.is_dir())
             .or_else(|| self.resolve(dir));

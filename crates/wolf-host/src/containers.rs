@@ -559,7 +559,7 @@ pub struct WolfArchiveFiles {
     archive: WolfArchive,
     source: Arc<dyn ByteSource>,
     mount_prefix: Option<String>,
-    /// The archive's entry names in ASCII lower case, so that a path the archive does not hold is
+    /// The archive's entry names in lower case, so that a path the archive does not hold is
     /// told without a scan of its table ([`WolfArchive`] finds an entry by a linear scan).
     names: Arc<HashSet<String>>,
     /// Whether an entry is a per-file protected (`.wolfx`) file that does not wrap a font.
@@ -584,7 +584,7 @@ impl WolfArchiveFiles {
         let mut protected_entry = false;
         for name in archive.names() {
             protected_entry |= is_wrapped_non_font(name);
-            names.insert(name.to_ascii_lowercase());
+            names.insert(name.to_lowercase());
         }
         Self {
             archive,
@@ -595,9 +595,9 @@ impl WolfArchiveFiles {
         }
     }
 
-    /// Whether the archive holds an entry called `name` (ignoring ASCII case).
+    /// Whether the archive holds an entry called `name` (ignoring case).
     fn holds(&self, name: &str) -> bool {
-        self.names.contains(&name.to_ascii_lowercase())
+        self.names.contains(&name.to_lowercase())
     }
 }
 
@@ -638,11 +638,31 @@ impl GameFiles for WolfArchiveFiles {
     }
 }
 
-/// `path` without `folder/` at its start, ignoring ASCII case.
+/// Whether `a` and `b` are the same text ignoring case. ASCII is compared without allocating;
+/// any other character is lower-cased, which can change a name's length in bytes.
+fn eq_fold(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+        || (!(a.is_ascii() && b.is_ascii()) && a.to_lowercase() == b.to_lowercase())
+}
+
+/// `path` without `folder/` at its start, ignoring case.
 fn strip_folder<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
-    let head = path.get(..folder.len())?;
-    let rest = path[folder.len()..].strip_prefix('/')?;
-    head.eq_ignore_ascii_case(folder).then_some(rest)
+    if let Some(head) = path.get(..folder.len())
+        && let Some(rest) = path
+            .get(folder.len()..)
+            .and_then(|tail| tail.strip_prefix('/'))
+        && head.eq_ignore_ascii_case(folder)
+    {
+        return Some(rest);
+    }
+    if path.is_ascii() && folder.is_ascii() {
+        return None;
+    }
+    path.match_indices('/').find_map(|(slash, _)| {
+        let head = path.get(..slash)?;
+        let rest = path.get(slash + 1..)?;
+        eq_fold(head, folder).then_some(rest)
+    })
 }
 
 /// The archive paths that may hold `path`, best first: with the mount prefix
@@ -706,10 +726,10 @@ fn list_archive<'a>(
 }
 
 /// Whether the folder `dir` can hold an entry seen under the mount `prefix`: it is the mount,
-/// below it, or above it (a mount of `A/B` is held by `A`); ignoring ASCII case.
+/// below it, or above it (a mount of `A/B` is held by `A`); ignoring case.
 fn within_mount(prefix: &str, dir: &str) -> bool {
     strip_folder(dir, prefix).is_some()
-        || dir.eq_ignore_ascii_case(prefix)
+        || eq_fold(dir, prefix)
         || strip_folder(prefix, dir).is_some()
 }
 
@@ -745,6 +765,37 @@ mod tests {
         assert!(list(Some("SE"), "BGM").is_empty());
         assert_eq!(list(None, ""), ["Sub", "a.ogg", "b.ogg"]);
         assert_eq!(list(None, "sub/"), ["sub/Deep", "sub/c.ogg"]);
+    }
+
+    #[test]
+    fn folders_and_mounts_are_matched_ignoring_the_case_of_any_letter() {
+        assert_eq!(strip_folder("se/a.ogg", "SE"), Some("a.ogg"));
+        assert_eq!(strip_folder("SEX/a.ogg", "SE"), None);
+        assert_eq!(strip_folder("SE", "SE"), None);
+        // Other scripts: a different length in bytes is no obstacle.
+        assert_eq!(
+            strip_folder("\u{00E9}t\u{00E9}/a.ogg", "\u{00C9}T\u{00C9}"),
+            Some("a.ogg")
+        );
+        assert_eq!(
+            strip_folder("\u{0436}/\u{212A}/b.ogg", "\u{0416}/k"),
+            Some("b.ogg")
+        );
+        assert_eq!(strip_folder("\u{0436}x/a.ogg", "\u{0416}"), None);
+        assert!(within_mount("\u{00C9}t\u{00E9}", "\u{00E9}T\u{00C9}/Sub"));
+        assert!(within_mount("\u{00C9}t\u{00E9}", "\u{00E9}t\u{00E9}"));
+        assert!(!within_mount("\u{00C9}t\u{00E9}", "Other"));
+    }
+
+    #[test]
+    fn a_mounted_listing_ignores_the_case_of_other_letters() {
+        let names = ["\u{0416}.ogg", "Sub/c.ogg"];
+        let list = |dir| list_archive(names.iter().copied(), Some("\u{00C9}t\u{00E9}"), dir);
+        assert_eq!(
+            list("\u{00E9}T\u{00C9}"),
+            ["\u{00E9}T\u{00C9}/Sub", "\u{00E9}T\u{00C9}/\u{0416}.ogg"]
+        );
+        assert!(list("\u{00E9}tx").is_empty());
     }
 
     /// An iterator over names that counts how many it gave.

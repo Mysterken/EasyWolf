@@ -1187,3 +1187,114 @@ fn a_path_found_ignoring_case_is_remembered_while_it_is_there() {
     std::fs::remove_file(folder.0.join("Picture/FACE.png")).unwrap();
     assert_eq!(files.read("picture/face.png"), None);
 }
+
+/// The file table every backend of the parity test serves, relative to the data root: a folder
+/// spelled two ways, a name in Japanese, and one name in two spellings.
+const PARITY_FILES: [&str; 6] = [
+    "BasicData/Game.dat",
+    "MapChip/EXb_04太古の森_at水01.png",
+    "Data/CommonEvent.dat",
+    "Data/commonevent.dat",
+    "Data/Other.dat",
+    "data/Extra.dat",
+];
+
+/// Every backend of one game, each holding [`PARITY_FILES`] whose content is the path itself:
+/// a folder on disk, a memory table, a ZIP file read when asked, and a streamed archive with
+/// everything fetched. The scratch folders live as long as the backends.
+#[cfg(target_os = "linux")]
+type BackendList = Vec<(&'static str, Arc<dyn GameFiles>)>;
+
+#[cfg(target_os = "linux")]
+fn parity_backends() -> (BackendList, Vec<Scratch>) {
+    use crate::sideload::test_support::zip;
+    use crate::sideload::{read_zip_directory, test_support};
+    let _ = test_support::crc32;
+    let folder = Scratch::new("parity-dir");
+    let mut memory = MemoryFiles::new();
+    for path in PARITY_FILES {
+        folder.write(path, path.as_bytes());
+        memory.insert(path, path.as_bytes().to_vec());
+    }
+    let names: Vec<String> = PARITY_FILES
+        .iter()
+        .map(|path| format!("Game/Data/{path}"))
+        .collect();
+    let entries: Vec<(&[u8], &[u8], bool)> = names
+        .iter()
+        .zip(PARITY_FILES)
+        .map(|(name, path)| (name.as_bytes(), path.as_bytes(), false))
+        .collect();
+    let archive = zip(&entries);
+    let zip_folder = Scratch::new("parity-zip");
+    zip_folder.write("game.zip", &archive);
+    let (zip_files, _fonts) =
+        crate::zip_files::open_zip_parts(&zip_folder.0.join("game.zip")).unwrap();
+    let index = StreamingIndex::new(read_zip_directory(&archive).unwrap(), archive.len() as u64);
+    let streamed = StreamingVfs::new(Some(index));
+    for path in PARITY_FILES {
+        streamed.insert(path, path.as_bytes().to_vec());
+    }
+    let backends: Vec<(&'static str, Arc<dyn GameFiles>)> = vec![
+        ("dir", Arc::new(DirFiles::new(&folder.0))),
+        ("memory", Arc::new(memory)),
+        ("zip", Arc::new(zip_files)),
+        ("streaming", Arc::new(streamed)),
+    ];
+    (backends, vec![folder, zip_folder])
+}
+
+use crate::streaming::{StreamingIndex, StreamingVfs};
+
+/// A game's paths come from a case-insensitive Windows disk, so every way of serving a game
+/// answers a path in any spelling, with the `\` of WOLF paths, and lists a folder in any
+/// spelling alike: the same bytes, and the same entries named as the caller spelled the folder.
+#[test]
+#[cfg(target_os = "linux")]
+fn every_backend_resolves_and_lists_ignoring_case_alike() {
+    let (backends, _scratch) = parity_backends();
+    let reads = [
+        "MapChip/EXb_04太古の森_at水01.png",
+        "Mapchip/EXb_04太古の森_at水01.png",
+        r"\mapchip\EXb_04太古の森_at水01.png",
+        "/MAPCHIP/exb_04太古の森_AT水01.PNG",
+        "Data/CommonEvent.dat",
+        "Data/commonevent.dat",
+        "Data/COMMONEVENT.DAT",
+        "Data/Missing.dat",
+    ];
+    for probe in reads {
+        let expected = backends[0].1.read(&data_path(probe));
+        for (name, files) in &backends {
+            assert_eq!(
+                files.read(&data_path(probe)),
+                expected,
+                "{name} read {probe}"
+            );
+        }
+    }
+    let one = |path: &str| backends[1].1.read(path);
+    assert_eq!(
+        one("Data/COMMONEVENT.DAT"),
+        Some(b"Data/CommonEvent.dat".to_vec())
+    );
+    assert_eq!(
+        one("Data/commonevent.dat"),
+        Some(b"Data/commonevent.dat".to_vec())
+    );
+    assert_eq!(one("Data/Missing.dat"), None);
+    for dir in [
+        "", "mapchip", "MapChip", "Data", "data", "DATA", "Missing", "/data/",
+    ] {
+        let expected = backends[0].1.list(dir);
+        for (name, files) in &backends {
+            assert_eq!(files.list(dir), expected, "{name} list {dir:?}");
+        }
+    }
+    let list = |dir: &str| backends[1].1.list(dir);
+    assert_eq!(list(""), ["BasicData", "Data", "MapChip"]);
+    assert_eq!(list("mapchip"), ["mapchip/EXb_04太古の森_at水01.png"]);
+    assert_eq!(list("data"), ["data/Extra.dat"]);
+    assert_eq!(list("DATA"), ["DATA/CommonEvent.dat", "DATA/Other.dat"]);
+    assert_eq!(list("Missing"), Vec::<String>::new());
+}

@@ -61,6 +61,8 @@ use crate::protection;
 mod aes_ctr_tests;
 #[cfg(test)]
 mod codec_tests;
+#[cfg(test)]
+mod entry_case_tests;
 #[cfg(feature = "default-framing")]
 mod framing_defaults;
 mod key_config;
@@ -453,11 +455,18 @@ impl WolfArchive {
         self.entries.iter().map(|entry| entry.name.as_str())
     }
 
-    /// Finds an entry by its `/`-separated path, ignoring ASCII case.
+    /// Finds an entry by its `/`-separated path, ignoring case: ASCII case first, then, for a
+    /// name or entry with other characters, their lower-case forms.
     fn entry(&self, name: &str) -> Option<&WolfArchiveEntry> {
         self.entries
             .iter()
             .find(|e| e.name.eq_ignore_ascii_case(name))
+            .or_else(|| {
+                let lower = name.to_lowercase();
+                self.entries.iter().find(|e| {
+                    !(e.name.is_ascii() && name.is_ascii()) && e.name.to_lowercase() == lower
+                })
+            })
     }
 
     /// Reads `len` payload bytes at `offset` (from the payload pool start) and
@@ -495,7 +504,7 @@ impl WolfArchive {
         Ok(buf)
     }
 
-    /// Reads the file at path `name` (`/`-separated, ASCII case-insensitive)
+    /// Reads the file at path `name` (`/`-separated, case-insensitive)
     /// into memory.
     pub fn read(&self, archive_data: &[u8], name: &str) -> Result<Vec<u8>, WolfArchiveError> {
         self.read_source(&archive_data, name)

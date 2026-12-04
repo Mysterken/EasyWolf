@@ -285,6 +285,10 @@ def aapt_accepts(relative):
 # The engine's record of the game's build (`wolf_parsers::pe_version::EXE_VERSION_RECORD`).
 EXE_VERSION_RECORD = "easywolf-exe-version.txt"
 
+# The list of the game's files at the root of the assets (`wolf_host::ASSET_INDEX_FILE`): the app
+# finds a file or a folder by a name that differs in case from the stored one through it.
+ASSET_INDEX_FILE = "easywolf-asset-index.txt"
+
 
 def version_record(game_dir, data_dir):
     """The bytes of the record of the game's build a package carries: a package has no
@@ -310,11 +314,24 @@ def version_record(game_dir, data_dir):
     return None
 
 
+def asset_index_text(paths, record, soundfonts):
+    """The text of the asset index: the Data-relative POSIX paths in `paths` (the files of the
+    game, those left out for aapt too), the version record when there is one, and the SoundFont
+    staged in Data; sorted, one per line, without a final newline."""
+    names = {Path(path).as_posix() for path in paths}
+    if record is not None:
+        names.add(EXE_VERSION_RECORD)
+    if soundfonts:
+        names.add("soundfont.sf2")
+    return "\n".join(sorted(names))
+
+
 def stage_assets(data_dir, soundfonts, record=None):
     """Stages assets into crates/wolf-android/assets/ for cargo-apk bundling. The files aapt
     refuses (`aapt_accepts`) are not staged: the paths relative to Data of those left out are
     returned, for `inject_assets`. `record` (`version_record`) is staged in Data, where the
-    filter of text files does not reach it."""
+    filter of text files does not reach it. The index of every Data path, those left out
+    included, is staged at the root of the assets (`ASSET_INDEX_FILE`)."""
     if STAGING_ASSETS_DIR.exists():
         shutil.rmtree(STAGING_ASSETS_DIR)
     STAGING_ASSETS_DIR.mkdir(parents=True)
@@ -322,7 +339,8 @@ def stage_assets(data_dir, soundfonts, record=None):
     dest_data = STAGING_ASSETS_DIR / "Data"
     dest_data.mkdir()
     left_out = []
-    for relative in walk_assets(data_dir):
+    game_files = walk_assets(data_dir)
+    for relative in game_files:
         if not aapt_accepts(relative):
             left_out.append(relative)
             continue
@@ -337,6 +355,9 @@ def stage_assets(data_dir, soundfonts, record=None):
         # engine's Data-rooted file listing finds it, to assets/Data/soundfont.sf2
         shutil.copy2(soundfonts[0], STAGING_ASSETS_DIR / "soundfont.sf2")
         shutil.copy2(soundfonts[0], dest_data / "soundfont.sf2")
+    (STAGING_ASSETS_DIR / ASSET_INDEX_FILE).write_bytes(
+        asset_index_text(game_files, record, soundfonts).encode("utf-8")
+    )
     return left_out
 
 

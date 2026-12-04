@@ -23,7 +23,9 @@ use std::sync::Arc;
 use wolf_parsers::pe_version::EXE_VERSION_RECORD;
 
 use crate::containers::ContainerRegistry;
-use crate::files::{GameFiles, layer_archives, list_in, open_memory_files_with};
+use crate::files::{
+    CaseIndex, GameFiles, data_path, layer_archives, list_table, open_memory_files_with,
+};
 use crate::sideload::{
     ArchiveKind, SideloadError, Sideloaded, ZipEntry, check_entry, ingest_with, load_archive,
     read_zip_directory_from, read_zip_entry_from,
@@ -36,6 +38,8 @@ pub struct ZipFiles {
     source: Arc<dyn ReadAt>,
     len: u64,
     entries: BTreeMap<String, ZipEntry>,
+    /// The first of `entries` by sorted path for each lower-cased path.
+    lower: Arc<CaseIndex>,
     /// [`EXE_VERSION_RECORD`] of the executable in the archive, served when no entry is it.
     record: Option<Vec<u8>>,
 }
@@ -66,8 +70,13 @@ impl ZipFiles {
 
 impl GameFiles for ZipFiles {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
-        let Some(entry) = self.entries.get(path) else {
-            return self.record.clone().filter(|_| path == EXE_VERSION_RECORD);
+        let Some(entry) = self
+            .lower
+            .canonical(&self.entries, path)
+            .and_then(|key| self.entries.get(key))
+        else {
+            let asks_record = data_path(path).eq_ignore_ascii_case(EXE_VERSION_RECORD);
+            return self.record.clone().filter(|_| asks_record);
         };
         let mut cursor = Cursor::new(Arc::clone(&self.source), self.len);
         read_zip_entry_from(&mut cursor, entry).ok()
@@ -75,7 +84,7 @@ impl GameFiles for ZipFiles {
 
     /// Files directly inside `dir`, and the first level of its folders.
     fn list(&self, dir: &str) -> Vec<String> {
-        list_in(&self.entries, dir)
+        list_table(&self.entries, dir)
     }
 }
 
@@ -191,16 +200,18 @@ fn open_zip_files(path: &Path) -> Result<Opened, SideloadError> {
         |relative, entry, want, read| {
             check_entry(entry)?;
             // Same key as `MemoryFiles::insert`: later entries replace earlier ones.
-            let relative = crate::files::data_path(relative);
+            let relative = data_path(relative);
             let relative = relative.trim_start_matches("./").trim_start_matches('/');
             kept.insert(relative.to_owned(), entry.clone());
             want.then(|| read(entry)).transpose()
         },
     )?;
+    let lower = Arc::new(CaseIndex::from_keys(kept.keys().map(String::as_str)));
     let zip = ZipFiles {
         source,
         len,
         entries: kept,
+        lower,
         record: rest
             .exe_version
             .map(|version| version.to_record().into_bytes()),
