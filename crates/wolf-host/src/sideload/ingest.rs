@@ -251,6 +251,11 @@ pub fn ingest<T>(
     {
         files.insert(EXE_VERSION_RECORD, version.to_record().into_bytes());
     }
+    for executable in rest.executables {
+        if let Some(bytes) = executable.bytes {
+            files.insert_executable(executable.name, bytes);
+        }
+    }
     Ok(Sideloaded {
         files,
         fonts: rest.fonts,
@@ -265,6 +270,23 @@ pub(crate) struct IngestedRest {
     pub icon: Option<Vec<u8>>,
     /// The version of the game's `Game.exe` or `GamePro.exe` ([`game_exe_version`]).
     pub exe_version: Option<ExeVersion>,
+    /// The game's executables ([`FoundIcons::game_executables`]).
+    pub executables: Vec<FoundExecutable>,
+}
+
+/// A game executable met while ingesting ([`GAME_EXECUTABLES`]).
+#[derive(Debug)]
+pub(crate) struct FoundExecutable {
+    /// The name it is looked up by: `Game.exe` or `GamePro.exe`.
+    pub name: &'static str,
+    /// Its path in the listing, as [`normalize_path`] gives it.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "only a ZIP served from a file finds its entry again")
+    )]
+    pub path: String,
+    /// Its bytes, when they could be read.
+    pub bytes: Option<Vec<u8>>,
 }
 
 /// What a data sink is given to read a content with.
@@ -343,6 +365,7 @@ pub(crate) fn ingest_with<T>(
     }
 
     loaded.exe_version = found.exe_version(layout.game_dirs.len(), &mut entries, &mut read);
+    loaded.executables = found.game_executables(layout.game_dirs.len(), &mut entries, &mut read);
     for dir in 0..layout.game_dirs.len() {
         loaded.icon = found.icon_of(dir, &mut entries, &mut read)?;
         if loaded.icon.is_some() {
@@ -361,6 +384,9 @@ struct FoundIcons {
     executables: Vec<(usize, usize)>,
     /// The icons of the executables read for their version, by entry index.
     read_icons: BTreeMap<usize, Option<Vec<u8>>>,
+    /// The bytes of the executables read for their version, by entry index, until
+    /// [`Self::game_executables`] takes them.
+    read_executables: BTreeMap<usize, Vec<u8>>,
 }
 
 impl FoundIcons {
@@ -387,12 +413,54 @@ impl FoundIcons {
                     continue;
                 };
                 self.read_icons.insert(index, extract_pe_icon(&bytes));
-                if let Some(version) = game_exe_version(&bytes) {
-                    return Some(version);
+                let version = game_exe_version(&bytes);
+                self.read_executables.insert(index, bytes);
+                if version.is_some() {
+                    return version;
                 }
             }
         }
         None
+    }
+
+    /// The executables of the first game folder that has one, `Game.exe` first, then
+    /// `GamePro.exe`, with their bytes: those read for the version are kept, the others are
+    /// read now (and their icons kept for [`Self::icon_of`]).
+    fn game_executables<T>(
+        &mut self,
+        dirs: usize,
+        entries: &mut [Entry<T>],
+        read: &mut impl FnMut(T) -> Result<Vec<u8>, SideloadError>,
+    ) -> Vec<FoundExecutable> {
+        for dir in 0..dirs {
+            let mut found = Vec::new();
+            for name in GAME_EXECUTABLES {
+                let named = self.executables.iter().find_map(|&(at, index)| {
+                    (at == dir && file_name(&entries[index].path).eq_ignore_ascii_case(name))
+                        .then_some(index)
+                });
+                let Some(index) = named else {
+                    continue;
+                };
+                let bytes = self.read_executables.remove(&index).or_else(|| {
+                    let bytes = entries[index]
+                        .item
+                        .take()
+                        .and_then(|item| read(item).ok())?;
+                    self.read_icons.insert(index, extract_pe_icon(&bytes));
+                    Some(bytes)
+                });
+                found.push(FoundExecutable {
+                    name,
+                    path: entries[index].path.clone(),
+                    bytes,
+                });
+            }
+            if !found.is_empty() {
+                return found;
+            }
+        }
+        Vec::new()
     }
 
     /// The icon of game folder `dir`: its `.png`; else a loose `.ico` of the author, which

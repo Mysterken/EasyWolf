@@ -811,7 +811,7 @@ impl GameLibrary for DiskLibrary {
         game: &GameDescriptor,
         needs_scan_files: bool,
     ) -> Option<Result<StartJob, String>> {
-        self.begin_start(game, needs_scan_files).map(Ok)
+        Some(Ok(self.begin_start(game, needs_scan_files)))
     }
 
     fn finish_start(

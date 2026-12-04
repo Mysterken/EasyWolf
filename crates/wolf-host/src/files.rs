@@ -15,6 +15,9 @@ use wolf_parsers::pe_version::EXE_VERSION_RECORD;
 mod case_index;
 pub(crate) use case_index::{CaseIndex, list_keys, list_table};
 
+use crate::container_keys::{ContainerContext, ContainerOrigin};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::container_keys::{FolderExecutables, GameExecutables};
 use crate::containers::{ContainerError, ContainerRegistry};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::containers::{WolfArchiveFiles, prefix_of_container};
@@ -58,6 +61,14 @@ pub trait GameFiles: fmt::Debug + Send + Sync {
     /// (a `.wolf` archive of a game); `None` when the layer cannot offer one, and the file
     /// is then read whole by [`Self::read`]. A layer on disk offers one without reading the file.
     fn open_source(&self, _path: &str) -> Option<Arc<dyn ByteSource>> {
+        None
+    }
+
+    /// The game's executable called `name` (`Game.exe`, `GamePro.exe`; matched ignoring case),
+    /// which lies beside the `Data` folder rather than in it, opened when asked for: what a
+    /// [`ContainerKeyResolver`](crate::ContainerKeyResolver) is shown of the game. `None`, the
+    /// default, when this layer does not know the game's executables.
+    fn open_executable(&self, _name: &str) -> Option<Arc<dyn ByteSource>> {
         None
     }
 
@@ -482,6 +493,8 @@ pub struct MemoryFiles {
     files: BTreeMap<String, Vec<u8>>,
     /// The first of `files` by sorted path for each lower-cased path.
     lower: CaseIndex,
+    /// The game's executables by lower-cased name ([`Self::insert_executable`]).
+    executables: BTreeMap<String, Arc<Vec<u8>>>,
 }
 
 /// Equal when both hold the same files.
@@ -505,6 +518,13 @@ impl MemoryFiles {
         let path = data_path(path);
         self.lower.insert(&path);
         self.files.insert(path, bytes);
+    }
+
+    /// Adds or replaces the game's executable called `name` (`Game.exe`), which is kept beside
+    /// the files rather than among them ([`GameFiles::open_executable`]).
+    pub fn insert_executable(&mut self, name: &str, bytes: Vec<u8>) {
+        self.executables
+            .insert(name.to_ascii_lowercase(), Arc::new(bytes));
     }
 
     /// Returns the number of files held.
@@ -547,6 +567,11 @@ impl GameFiles for MemoryFiles {
                 .keys()
                 .any(|path| path.split('/').any(is_wrapped_non_font)),
         )
+    }
+
+    fn open_executable(&self, name: &str) -> Option<Arc<dyn ByteSource>> {
+        let bytes = self.executables.get(&name.to_ascii_lowercase())?;
+        Some(Arc::clone(bytes) as Arc<dyn ByteSource>)
     }
 }
 
@@ -641,6 +666,10 @@ impl GameFiles for BasicFolderFiles {
         self.inner.open_source(&self.remap(path))
     }
 
+    fn open_executable(&self, name: &str) -> Option<Arc<dyn ByteSource>> {
+        self.inner.open_executable(name)
+    }
+
     #[cfg(feature = "mem-stats")]
     fn held_bytes(&self) -> usize {
         self.inner.held_bytes()
@@ -675,11 +704,17 @@ impl FallbackFiles {
     /// Mounts the container file at `path` read by ranges, skipping it with a warning when it
     /// cannot be read.
     #[cfg(not(target_arch = "wasm32"))]
-    fn mount_path(&mut self, path: &Path, registry: &ContainerRegistry) {
+    fn mount_path(
+        &mut self,
+        path: &Path,
+        registry: &ContainerRegistry,
+        executables: &Arc<FolderExecutables>,
+    ) {
         let name = path.to_string_lossy();
+        let context = folder_context(&name, executables);
         // The archive stays on disk: its table is read now, a file's bytes when it is used.
         match FileSource::open(path) {
-            Ok(source) => self.mounted(&name, registry.mount_source(&name, Arc::new(source))),
+            Ok(source) => self.mounted(&name, registry.mount_source_in(&context, Arc::new(source))),
             Err(error) => eprintln!("skipped archive {}: {error}", path.display()),
         }
     }
@@ -727,6 +762,12 @@ impl GameFiles for FallbackFiles {
 
     fn has_protected_name(&self) -> Option<bool> {
         Some(layers_have_protected_name(&self.layers))
+    }
+
+    fn open_executable(&self, name: &str) -> Option<Arc<dyn ByteSource>> {
+        self.layers
+            .iter()
+            .find_map(|layer| layer.open_executable(name))
     }
 }
 
@@ -807,6 +848,12 @@ impl GameFiles for LayeredFiles {
 
     fn has_protected_name(&self) -> Option<bool> {
         Some(layers_have_protected_name(&self.layers))
+    }
+
+    fn open_executable(&self, name: &str) -> Option<Arc<dyn ByteSource>> {
+        self.layers
+            .iter()
+            .find_map(|layer| layer.open_executable(name))
     }
 
     #[cfg(feature = "mem-stats")]
@@ -928,15 +975,17 @@ pub(crate) fn layer_archives(
     let mut files = FallbackFiles::new();
     files.push(base.clone());
     for path in paths {
+        let context = ContainerContext::new(path.as_str(), ContainerOrigin::Files)
+            .with_executables_of(base.clone());
         // A base that offers the container as a source (a folder on disk) keeps it there.
         if let Some(source) = base.open_source(path) {
-            files.mounted(path, registry.mount_source(path, source));
+            files.mounted(path, registry.mount_source_in(&context, source));
             continue;
         }
         let Some(bytes) = base.read(path) else {
             continue;
         };
-        files.mounted(path, registry.mount(path, bytes));
+        files.mounted(path, registry.mount_in(&context, bytes));
     }
     Arc::new(files)
 }
@@ -1283,6 +1332,8 @@ enum DirContainer {
 pub(crate) struct DirLayers {
     data_dir: PathBuf,
     containers: Vec<DirContainer>,
+    /// The game's executables, for the resolvers of the registry.
+    executables: Arc<FolderExecutables>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1290,6 +1341,7 @@ impl DirLayers {
     /// Reads the table of each container directly in `data_dir` (sorted by path) that `registry`
     /// claims. A container that cannot be read is skipped with a warning.
     pub(crate) fn open(data_dir: &Path, registry: &ContainerRegistry) -> Self {
+        let executables = Arc::new(FolderExecutables::new(executable_folders(data_dir)));
         let containers = container_paths(data_dir, |_| true, registry)
             .into_iter()
             .filter_map(|path| {
@@ -1302,7 +1354,7 @@ impl DirLayers {
                         return None;
                     }
                 };
-                match registry.open_wolf_table(&name, &source) {
+                match registry.open_wolf_table(&folder_context(&name, &executables), &source) {
                     Some(Ok(archive)) => Some(DirContainer::Wolf { path, archive }),
                     Some(Err(ContainerError::Refused(refusal))) => {
                         eprintln!("refused archive {name}: {refusal}");
@@ -1319,6 +1371,7 @@ impl DirLayers {
         Self {
             data_dir: data_dir.to_path_buf(),
             containers,
+            executables,
         }
     }
 
@@ -1342,7 +1395,7 @@ impl DirLayers {
                     ))),
                     Err(error) => eprintln!("skipped archive {}: {error}", path.display()),
                 },
-                DirContainer::Other(path) => files.mount_path(path, registry),
+                DirContainer::Other(path) => files.mount_path(path, registry, &self.executables),
                 DirContainer::Refused(refusal) => files.refuse(*refusal),
             }
         }
@@ -1419,6 +1472,17 @@ impl GameFiles for ExeVersionFiles {
     fn has_protected_name(&self) -> Option<bool> {
         Some(false)
     }
+
+    fn open_executable(&self, name: &str) -> Option<Arc<dyn ByteSource>> {
+        FolderExecutables::new(self.folders.clone()).open_executable(name)
+    }
+}
+
+/// The context of the container file `name` in a folder on disk, whose game has `executables`.
+#[cfg(not(target_arch = "wasm32"))]
+fn folder_context(name: &str, executables: &Arc<FolderExecutables>) -> ContainerContext {
+    ContainerContext::new(name, ContainerOrigin::Folder)
+        .with_executables(Arc::clone(executables) as Arc<dyn GameExecutables>)
 }
 
 /// [`open_dir_files_with`] for the built-in containers.
@@ -1437,8 +1501,9 @@ fn push_dir_archives(
     keep: impl Fn(&Path) -> bool,
     registry: &ContainerRegistry,
 ) {
+    let executables = Arc::new(FolderExecutables::new(executable_folders(dir)));
     for path in container_paths(dir, keep, registry) {
-        files.mount_path(&path, registry);
+        files.mount_path(&path, registry, &executables);
     }
 }
 
@@ -1458,9 +1523,17 @@ pub fn open_archive_files_with(
         || "Data".to_owned(),
         |ext| format!("Data.{}", ext.to_string_lossy()),
     );
+    let folder = archive
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let executables = Arc::new(FolderExecutables::new(executable_folders(folder)));
+    let context = ContainerContext::new(root_name.as_str(), ContainerOrigin::Folder)
+        .located_at(archive.to_string_lossy())
+        .with_executables(executables);
     let mounted = FileSource::open(archive)
         .map_err(|error| ContainerError::Unreadable(error.to_string()))
-        .and_then(|source| registry.mount_source(&root_name, Arc::new(source)));
+        .and_then(|source| registry.mount_source_in(&context, Arc::new(source)));
     let root = match mounted {
         Ok(files) => files,
         Err(ContainerError::Refused(refusal)) => {

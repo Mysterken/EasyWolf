@@ -67,6 +67,7 @@ pub mod block_ring;
 pub mod calendar;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod clock;
+pub mod container_keys;
 pub mod containers;
 pub mod crash_report;
 pub mod custom_controls;
@@ -146,6 +147,9 @@ pub use assets::{AssetLoader, LoadedGame, MapAssets, game_title, game_titles, ha
 pub use audio_volume::{SpeechGain, VolumeHandle, Volumes, scaled_speech};
 #[cfg(not(target_arch = "wasm32"))]
 pub use clock::InstantClock;
+pub use container_keys::{
+    ContainerContext, ContainerKeyResolver, ContainerKeys, ContainerOrigin, GameExecutables,
+};
 pub use containers::{
     ContainerError, ContainerProvider, ContainerRegistry, RegistrySeed, WolfArchiveFiles,
 };

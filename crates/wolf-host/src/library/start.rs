@@ -206,15 +206,11 @@ fn patched_with(
 }
 
 impl DiskLibrary {
-    /// Starts reading `game` on a worker thread ([`GameLibrary::prepare_start`](super::GameLibrary::prepare_start)).
-    /// `None` when the registry holds a provider that cannot move to another thread.
-    pub(super) fn begin_start(
-        &self,
-        game: &GameDescriptor,
-        needs_scan_files: bool,
-    ) -> Option<StartJob> {
-        let registry = self.registry.seed()?;
-        Some(StartJob::start(StartRequest {
+    /// Starts reading `game` on a worker thread ([`GameLibrary::prepare_start`](super::GameLibrary::prepare_start)),
+    /// with the providers and resolvers of the library's registry ([`ContainerRegistry::seed`](crate::ContainerRegistry::seed)).
+    pub(super) fn begin_start(&self, game: &GameDescriptor, needs_scan_files: bool) -> StartJob {
+        let registry = self.registry.seed();
+        StartJob::start(StartRequest {
             title: game.title.clone(),
             slug: game.slug.clone(),
             source_path: game.source_path.clone(),
@@ -223,7 +219,7 @@ impl DiskLibrary {
             patches: self.patches.clone(),
             key_file: self.key_file.clone(),
             needs_scan_files,
-        }))
+        })
     }
 
     /// Puts the game `prepared` together on this thread ([`GameLibrary::finish_start`](super::GameLibrary::finish_start)).
