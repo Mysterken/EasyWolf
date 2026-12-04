@@ -114,30 +114,25 @@ def url_of_package_id(package_id):
 
 
 def stub_source_url(root):
-    """The source URL Cargo gives the stub `crates/wolf-plugin` of the checkout at `root`, read
-    with any plug block left out (with it, Cargo would report the plugin instead)."""
-    root = pathlib.Path(root)
-    original = read_config(root)
-    without, block = split_block(original)
-    if block:
-        write_config(root, without)
-    try:
-        found = subprocess.run(
-            ["cargo", "metadata", "--format-version", "1", "--offline"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-        )
-    finally:
-        if block:
-            write_config(root, original)
+    """The source URL Cargo gives the stub `crates/wolf-plugin` of the checkout at `root`.
+
+    Read from the stub's own manifest (it is outside the workspace, so its own root) without its
+    dependencies: Cargo then fetches nothing, writes no lock and ignores any plug block, so the
+    config is never touched and a fresh machine answers offline."""
+    manifest = pathlib.Path(root) / STUB / "Cargo.toml"
+    found = subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--offline", "--no-deps",
+         "--manifest-path", str(manifest)],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
     if found.returncode != 0:
         raise PlugError(f"cargo metadata failed:\n{found.stderr.strip()}")
-    manifest = (root / STUB / "Cargo.toml").resolve()
     for package in json.loads(found.stdout)["packages"]:
-        if package["name"] == PACKAGE and pathlib.Path(package["manifest_path"]).resolve() == manifest:
+        if package["name"] == PACKAGE and pathlib.Path(package["manifest_path"]).resolve() == manifest.resolve():
             return url_of_package_id(package["id"])
-    raise PlugError(f"no {STUB} package in this checkout's build")
+    raise PlugError(f"no {STUB} package in this checkout")
 
 
 def plugin_folders(root):
