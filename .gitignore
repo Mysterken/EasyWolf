@@ -1,6 +1,8 @@
 # Rust
 /target/
 /.cargo/
+# Local plugins (just plug); see docs/public/guides/contrib_plugins.md.
+/plugins/
 **/*.rs.bk
 *.gpr
 *.rep
