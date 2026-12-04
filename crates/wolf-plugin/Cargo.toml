@@ -1,0 +1,23 @@
+[package]
+name = "wolf-plugin"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "The container readers the player front ends use; a local plugin can replace this crate (just plug)."
+
+# Not a workspace member (see the root Cargo.toml and docs/public/guides/contrib_plugins.md): `just plug` swaps this crate for a plugin
+# through a `[patch]` in the git-ignored .cargo/config.toml, and Cargo cannot patch a member.
+# For the same reason the workspace lints are written out here.
+
+[dependencies]
+wolf-host = { path = "../wolf-host", default-features = false }
+
+[lints.rust]
+unsafe_code = "forbid"
+rust_2024_compatibility = { level = "warn", priority = -1 }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+doc_markdown = "warn"

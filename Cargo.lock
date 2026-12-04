@@ -6702,6 +6702,7 @@ dependencies = [
  "wolf-host",
  "wolf-host-ui",
  "wolf-parsers",
+ "wolf-plugin",
  "wolf-render",
 ]
 
@@ -6746,6 +6747,7 @@ dependencies = [
  "wolf-host-ui",
  "wolf-packer",
  "wolf-parsers",
+ "wolf-plugin",
  "wolf-render",
 ]
 
@@ -6818,6 +6820,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wolf-plugin"
+version = "0.1.0"
+dependencies = [
+ "wolf-host",
+]
+
+[[package]]
 name = "wolf-render"
 version = "0.1.0"
 dependencies = [
@@ -6875,6 +6884,7 @@ dependencies = [
  "wolf-host",
  "wolf-host-ui",
  "wolf-parsers",
+ "wolf-plugin",
  "wolf-render",
 ]
 

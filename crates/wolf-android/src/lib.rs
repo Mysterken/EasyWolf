@@ -432,7 +432,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         Some(Box::new(android_logger::AndroidLogger::new(logcat))),
         config.max_level,
     );
-    if let Err(e) = run(app, wolf_host::ContainerRegistry::builtin()) {
+    if let Err(e) = run(app, wolf_plugin::container_registry()) {
         log::error!("EasyWolf stopped: {e}");
     }
     // Returning leaves the process alive on a dead activity glue, and the next launch reuses it

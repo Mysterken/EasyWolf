@@ -20,6 +20,8 @@ bundled-sample = ["wolf-host/bundled-sample"]
 linux-gamepad = ["dep:gilrs"]
 
 [dependencies]
+# The container readers of the player: the built-in ones, or a local plugin (just plug).
+wolf-plugin = { path = "../wolf-plugin" }
 log = { version = "0.4", features = ["std"] }
 wolf-core = { path = "../wolf-core" }
 wolf-packer = { path = "../wolf-packer" }
