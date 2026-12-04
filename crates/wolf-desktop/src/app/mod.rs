@@ -37,6 +37,7 @@ use crate::tick_source::{
     TickChoice, TimerTicks, choose_tick_source, describe_monitor, describe_tick_source,
 };
 use crate::wgpu_presenter::{self, PresenterSettings, ScaleLook, WgpuPresenter};
+use crate::window_scale::keep_size_across_scale_change;
 use wolf_host::pack_config::DesktopWindowConfig;
 use wolf_host::preferences::SettingsStore;
 use wolf_host::scaler::{blit_framebuffer_integer, from_surface_pixel, to_surface_pixel};
@@ -940,6 +941,18 @@ impl ApplicationHandler for DesktopApp {
                 if let Some(presenter) = &mut self.presenter {
                     presenter.resize(size);
                     presenter.window().request_redraw();
+                }
+            }
+            WindowEvent::ScaleFactorChanged {
+                mut inner_size_writer,
+                ..
+            } => {
+                if let Some(presenter) = &self.presenter {
+                    keep_size_across_scale_change(
+                        event_loop,
+                        presenter.window().inner_size(),
+                        &mut inner_size_writer,
+                    );
                 }
             }
             WindowEvent::RedrawRequested => self.on_redraw(),
