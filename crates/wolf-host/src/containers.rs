@@ -1057,6 +1057,29 @@ mod tests {
     }
 
     #[test]
+    fn a_pro_crypt_version_is_refused_as_protected_from_its_header() {
+        // A crypt version of `0x3E8` and up is the Pro edition's; one the reader does not know
+        // below it is only unsupported.
+        let header = |crypt_version: u32| {
+            let mut header = vec![0u8; 64];
+            header[..4].copy_from_slice(b"DX\x08\x00");
+            header[44..48].copy_from_slice(&(crypt_version << 16).to_le_bytes());
+            header
+        };
+        let registry = ContainerRegistry::builtin();
+        let refused = registry.mount("Data.wolf", header(0x3F2)).err();
+        assert_eq!(refused, Some(ContainerError::Refused(Refusal::Protected)));
+        assert_eq!(
+            refused.map(|error| error.to_string()).as_deref(),
+            Some(wolf_parsers::protection::PROTECTED_MESSAGE)
+        );
+        assert_eq!(
+            registry.mount("Data.wolf", header(0x200)).err(),
+            Some(ContainerError::Refused(Refusal::UnsupportedVersion))
+        );
+    }
+
+    #[test]
     fn the_builtin_registry_holds_the_game_archives_and_the_editors_archives() {
         let registry = ContainerRegistry::builtin();
         assert_eq!(registry.ids(), ["zip", "7z", "rar", "wolf"]);
@@ -1247,7 +1270,7 @@ mod tests {
             ContainerError::Refused(Refusal::Protected)
         );
         assert_eq!(
-            ContainerError::from(WolfArchiveError::UnsupportedCryptVersion(0x777)),
+            ContainerError::from(WolfArchiveError::UnsupportedCryptVersion(0x200)),
             ContainerError::Refused(Refusal::UnsupportedVersion)
         );
         assert_eq!(

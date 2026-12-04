@@ -109,6 +109,10 @@ const CRYPT_VERSION_V300: u32 = 0x12C;
 const CRYPT_VERSION_V314: u32 = 0x13A;
 /// The crypt version of the `ChaCha20` editor build.
 const CRYPT_VERSION_CHACHA: u32 = 0x064;
+/// The first crypt version of the Pro edition's protect. The runtime knows `0x3E8`, `0x3F2`
+/// and `0x3FC`, and every scheme of the free editor stays below this bound, so an archive at or
+/// above it is refused as protected from its header alone.
+const CRYPT_VERSION_PRO_FIRST: u32 = 0x3E8;
 /// Header flag: the archive is not encrypted.
 const DXA_FLAG_NO_KEY: u32 = 0x01;
 /// Header flag: the table of contents is not Huffman and LZSS compressed.
@@ -212,7 +216,8 @@ pub enum WolfArchiveError {
     /// The archive's version is one this reader does not know.
     #[error("unsupported archive version")]
     UnsupportedCryptVersion(u32),
-    /// The standard framing does not open the archive, or the archive holds a
+    /// The standard framing does not open the archive, its crypt version is
+    /// one of the Pro edition's (`0x3E8` and up), or the archive holds a
     /// protected `.wolfx` entry that is not a wrapped font: the game uses the
     /// Pro protection ([`crate::protection::PROTECTED_MESSAGE`]).
     #[error("This game uses WOLF RPG Editor Pro protection, which EasyWolf does not support.")]
