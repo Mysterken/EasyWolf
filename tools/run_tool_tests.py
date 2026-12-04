@@ -32,6 +32,8 @@ TEST_FILES = [
     "tools/test_compress_release.py",
     "tools/test_benchmark_windows.py",
     "tools/test_clippy_strict_report.py",
+    "tools/test_plug.py",
+    "tools/test_plug_guard.py",
 ]
 
 

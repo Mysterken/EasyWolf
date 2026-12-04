@@ -1,6 +1,29 @@
 #!/usr/bin/env sh
 # EasyWolf pre-commit hook: Fast sanity checks before creating a commit.
 
+# 0. Plug guard: while a local plugin is plugged (`just plug` wrote its block into the
+#    git-ignored .cargo/config.toml), refuse a commit that carries a trace of it: Cargo.lock
+#    (which then lists the plugin's dependencies), .cargo/, plugins/, or an added line naming
+#    the plugged folder (`-` and `_` alike, any case). See docs/public/guides/contrib_plugins.md.
+TOP=$(git rev-parse --show-toplevel 2>/dev/null)
+PLUGGED=""
+if [ -n "$TOP" ] && [ -f "$TOP/.cargo/config.toml" ]; then
+    PLUGGED=$(sed -n 's/^# >>> plugin \(.*\)$/\1/p' "$TOP/.cargo/config.toml" | head -n 1 | tr -d '\r')
+fi
+if [ -n "$PLUGGED" ]; then
+    plug_refuse() {
+        echo "ERROR [pre-commit hook]: the plugin '$PLUGGED' is plugged and $1." >&2
+        echo "Run 'just unplug', re-lock if Cargo.lock changed, commit, then 'just plug' again." >&2
+        exit 1
+    }
+    TRACED=$(git diff --cached --name-only | grep -E '^(Cargo\.lock$|\.cargo/|plugins/)' | head -n 3)
+    [ -n "$TRACED" ] && plug_refuse "the commit stages $(echo "$TRACED" | tr '\n' ' ')"
+    NAME_PATTERN=$(printf '%s' "$PLUGGED" | sed 's/[][\.*^$+?(){}|/]/\\&/g; s/[-_]/[-_]/g')
+    if git diff --cached -U0 --no-color | grep -E '^\+' | grep -v -E '^\+\+\+ ' | grep -qiE "$NAME_PATTERN"; then
+        plug_refuse "the commit adds a line naming it"
+    fi
+fi
+
 # 1. Check for unresolved merge conflict markers in staged diff
 CONFLICT_FILES=$(git diff --cached --name-only | while read -r file; do
     if [ -f "$file" ]; then

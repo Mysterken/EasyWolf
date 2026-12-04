@@ -27,6 +27,7 @@
   - [Multi-Version Compatibility](guides/contrib_versions.md)
   - [Regression & Golden Audits](guides/contrib_regression.md)
   - [Fuzz Targets & Diagnostics](guides/contrib_fuzzing.md)
+  - [Local Container Plugins](guides/contrib_plugins.md)
 - [Troubleshooting & Common Pitfalls](guides/troubleshooting.md)
   - [Typography & Font Issues](guides/troubleshooting_typography.md)
   - [Audio & Sound Quirks](guides/troubleshooting_audio.md)
