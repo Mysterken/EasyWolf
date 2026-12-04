@@ -13,10 +13,11 @@ impl WolfArchive {
     ///
     /// # Errors
     ///
-    /// [`WolfArchiveError::Protected`] when a v8 archive's table does not
+    /// [`WolfArchiveError::Protected`] when a v8 archive's crypt version is
+    /// one of the Pro edition's (`0x3E8` and up), when its table does not
     /// decode with its version's standard framing, or when the archive holds
     /// a protected `.wolfx` entry that is not a wrapped font;
-    /// [`WolfArchiveError::UnsupportedCryptVersion`] for a version this
+    /// [`WolfArchiveError::UnsupportedCryptVersion`] for another version this
     /// reader does not know; [`WolfArchiveError::NeedsKey`] when no standard
     /// password opens a v3 or v6 archive; another error when the bytes are not
     /// an archive or are cut short.
@@ -182,6 +183,7 @@ impl WolfArchive {
             0..CRYPT_VERSION => Self::open_v8_legacy(src, header, crypt_version, keys),
             CRYPT_VERSION => Self::open_v8_331(src, header, keys),
             CRYPT_VERSION_V35 => Self::open_v8_350(src, header, keys),
+            CRYPT_VERSION_PRO_FIRST.. => Err(WolfArchiveError::Protected),
             other => Err(WolfArchiveError::UnsupportedCryptVersion(other)),
         }
     }

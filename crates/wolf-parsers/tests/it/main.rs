@@ -2,6 +2,7 @@
 //! and gigabytes on a shared machine. Run one file with `just t wolf-parsers -E 'test(<file>::)'`.
 
 mod archive_key_config_test;
+mod archive_refusal_test;
 /// The frozen reference-game data the tests read (`tools/freeze_fixtures.py`).
 #[path = "../../../../test_support/fixtures.rs"]
 mod fixtures;
