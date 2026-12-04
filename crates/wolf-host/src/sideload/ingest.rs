@@ -282,7 +282,10 @@ pub(crate) struct FoundExecutable {
     /// Its path in the listing, as [`normalize_path`] gives it.
     #[cfg_attr(
         target_arch = "wasm32",
-        expect(dead_code, reason = "only a ZIP served from a file finds its entry again")
+        expect(
+            dead_code,
+            reason = "only a ZIP served from a file finds its entry again"
+        )
     )]
     pub path: String,
     /// Its bytes, when they could be read.

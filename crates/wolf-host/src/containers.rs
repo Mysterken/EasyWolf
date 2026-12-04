@@ -194,7 +194,10 @@ struct Formats {
     /// on their own ([`ContainerRegistry::open_wolf_table`]).
     #[cfg_attr(
         target_arch = "wasm32",
-        expect(dead_code, reason = "tables are read on their own only from a folder on disk")
+        expect(
+            dead_code,
+            reason = "tables are read on their own only from a folder on disk"
+        )
     )]
     wolf: Arc<dyn ContainerProvider>,
     /// The resolvers asked for keys, in order ([`ContainerRegistry::with_key_resolver`]).
