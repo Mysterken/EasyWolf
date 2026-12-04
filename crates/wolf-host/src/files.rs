@@ -17,7 +17,7 @@ pub(crate) use case_index::{CaseIndex, list_keys, list_table};
 
 use crate::container_keys::{ContainerContext, ContainerOrigin};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::container_keys::{FolderExecutables, GameExecutables};
+use crate::container_keys::{FolderExecutables, FolderSiblings, GameExecutables};
 use crate::containers::{ContainerError, ContainerRegistry};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::containers::{WolfArchiveFiles, prefix_of_container};
@@ -976,7 +976,8 @@ pub(crate) fn layer_archives(
     files.push(base.clone());
     for path in paths {
         let context = ContainerContext::new(path.as_str(), ContainerOrigin::Files)
-            .with_executables_of(base.clone());
+            .with_executables_of(base.clone())
+            .with_siblings_of(base.clone());
         // A base that offers the container as a source (a folder on disk) keeps it there.
         if let Some(source) = base.open_source(path) {
             files.mounted(path, registry.mount_source_in(&context, source));
@@ -1483,6 +1484,7 @@ impl GameFiles for ExeVersionFiles {
 fn folder_context(name: &str, executables: &Arc<FolderExecutables>) -> ContainerContext {
     ContainerContext::new(name, ContainerOrigin::Folder)
         .with_executables(Arc::clone(executables) as Arc<dyn GameExecutables>)
+        .with_siblings(Arc::new(FolderSiblings::of(Path::new(name))))
 }
 
 /// [`open_dir_files_with`] for the built-in containers.
@@ -1530,7 +1532,8 @@ pub fn open_archive_files_with(
     let executables = Arc::new(FolderExecutables::new(executable_folders(folder)));
     let context = ContainerContext::new(root_name.as_str(), ContainerOrigin::Folder)
         .located_at(archive.to_string_lossy())
-        .with_executables(executables);
+        .with_executables(executables)
+        .with_siblings(Arc::new(FolderSiblings::of(archive)));
     let mounted = FileSource::open(archive)
         .map_err(|error| ContainerError::Unreadable(error.to_string()))
         .and_then(|source| registry.mount_source_in(&context, Arc::new(source)));
