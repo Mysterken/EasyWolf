@@ -658,6 +658,24 @@ qa-docs:
 setup-hooks:
     git config core.hooksPath .githooks
 
+# A plugin is a crate named `wolf-plugin` in the git-ignored plugins/<name>/ that replaces
+# crates/wolf-plugin, the container readers of every player front end, in every build of this
+# checkout (desktop, web, Android). See docs/public/guides/contrib_plugins.md.
+[group('maintenance')]
+[doc('Build every front end with the plugin in plugins/NAME (default: the plugged or only one)')]
+plug name="":
+    python3 tools/plug.py plug {{quote(name)}}
+
+[group('maintenance')]
+[doc('Build with the built-in container readers again')]
+unplug:
+    python3 tools/plug.py unplug
+
+[group('maintenance')]
+[doc('Say which plugin the builds use: plugged, stale (run just plug) or not plugged')]
+plugged:
+    python3 tools/plug.py status
+
 [group('maintenance')]
 [doc('Use the project commit message template (.gitmessage)')]
 setup-commit-template:

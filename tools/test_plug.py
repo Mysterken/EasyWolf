@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+# tools/test_plug.py
+# Tests of tools/plug.py (`just plug`, `just unplug`, `just plugged`): the managed block in
+# .cargo/config.toml, the choice and check of the plugin folder, the stale state, and the
+# git hooks it turns on. The stub's source URL is injected, so no test runs cargo.
+#
+#   python3 -m unittest tools/test_plug.py        (or `just test-tools`)
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import plug  # noqa: E402
+
+URL = "file:///clone/crates/wolf-plugin"
+MOVED_URL = "file:///moved/crates/wolf-plugin"
+MACHINE = """[build]
+incremental = true
+
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "linker=clang"]
+"""
+
+
+class PlugTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        (self.root / "crates" / "wolf-plugin").mkdir(parents=True)
+        self.config = self.root / ".cargo" / "config.toml"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def add_plugin(self, name, package="wolf-plugin"):
+        folder = self.root / "plugins" / name
+        folder.mkdir(parents=True)
+        (folder / "Cargo.toml").write_text(
+            f'[package]\nname = "{package}"\nversion = "0.1.0"\n\n[workspace]\n'
+        )
+        return folder
+
+    def test_plug_creates_config_when_missing(self):
+        self.add_plugin("demo")
+        message = plug.plug(self.root, "demo", url=URL)
+        text = self.config.read_text()
+        self.assertEqual(
+            text,
+            "# >>> plugin demo\n"
+            "# Managed by `just plug`; remove with `just unplug`.\n"
+            f'[patch."{URL}"]\n'
+            'wolf-plugin = { path = "plugins/demo" }\n'
+            "# <<< plugin\n",
+        )
+        self.assertEqual(message, "plugged: demo")
+
+    def test_plug_is_idempotent_and_unplug_restores_bytes(self):
+        self.add_plugin("demo")
+        self.config.parent.mkdir()
+        self.config.write_bytes(MACHINE.encode())
+        plug.plug(self.root, "demo", url=URL)
+        plug.plug(self.root, "demo", url=URL)
+        text = self.config.read_text()
+        self.assertEqual(text.count("# >>> plugin"), 1)
+        self.assertTrue(text.startswith(MACHINE))
+        self.assertEqual(plug.unplug(self.root), "unplugged: demo")
+        self.assertEqual(self.config.read_bytes(), MACHINE.encode())
+        self.assertEqual(plug.unplug(self.root), "not plugged")
+        self.assertEqual(self.config.read_bytes(), MACHINE.encode())
+
+    def test_unplug_removes_a_config_that_held_only_the_block(self):
+        self.add_plugin("demo")
+        plug.plug(self.root, "demo", url=URL)
+        plug.unplug(self.root)
+        self.assertFalse(self.config.exists())
+
+    def test_plug_without_name_uses_the_only_folder(self):
+        self.add_plugin("demo")
+        self.assertEqual(plug.plug(self.root, None, url=URL), "plugged: demo")
+
+    def test_plug_without_name_refuses_two_folders(self):
+        self.add_plugin("one")
+        self.add_plugin("two")
+        with self.assertRaises(plug.PlugError) as caught:
+            plug.plug(self.root, None, url=URL)
+        self.assertIn("one, two", str(caught.exception))
+        self.assertFalse(self.config.exists())
+
+    def test_plug_without_name_refuses_an_empty_plugins_folder(self):
+        with self.assertRaises(plug.PlugError):
+            plug.plug(self.root, None, url=URL)
+
+    def test_plug_refuses_a_folder_whose_package_is_not_wolf_plugin(self):
+        self.add_plugin("demo", package="something-else")
+        with self.assertRaises(plug.PlugError) as caught:
+            plug.plug(self.root, "demo", url=URL)
+        self.assertIn("wolf-plugin", str(caught.exception))
+        self.assertFalse(self.config.exists())
+
+    def test_plug_refuses_a_missing_folder(self):
+        with self.assertRaises(plug.PlugError):
+            plug.plug(self.root, "absent", url=URL)
+
+    def test_plug_accepts_a_folder_name_with_spaces(self):
+        self.add_plugin("my plugin")
+        plug.plug(self.root, "my plugin", url=URL)
+        self.assertIn('path = "plugins/my plugin"', self.config.read_text())
+
+    def test_status_reports_unplugged_folder(self):
+        self.add_plugin("demo")
+        self.assertEqual(
+            plug.status(self.root, url=URL), "not plugged (plugins/ holds: demo)"
+        )
+        (self.root / "plugins" / "demo").rename(self.root / "elsewhere")
+        self.assertEqual(plug.status(self.root, url=URL), "not plugged")
+
+    def test_stale_block_is_reported_and_replugged(self):
+        self.add_plugin("demo")
+        plug.plug(self.root, "demo", url=URL)
+        self.assertEqual(plug.status(self.root, url=URL), "plugged: demo")
+        self.assertEqual(
+            plug.status(self.root, url=MOVED_URL), "stale: demo (run just plug)"
+        )
+        plug.plug(self.root, None, url=MOVED_URL)
+        self.assertIn(MOVED_URL, self.config.read_text())
+        self.assertNotIn(URL + '"', self.config.read_text())
+        self.assertEqual(plug.status(self.root, url=MOVED_URL), "plugged: demo")
+
+    def test_a_plugged_folder_that_is_gone_is_stale(self):
+        folder = self.add_plugin("demo")
+        plug.plug(self.root, "demo", url=URL)
+        (folder / "Cargo.toml").unlink()
+        folder.rmdir()
+        self.assertEqual(
+            plug.status(self.root, url=URL), "stale: demo (run just plug)"
+        )
+
+    def test_plug_without_name_keeps_the_plugged_one(self):
+        self.add_plugin("one")
+        plug.plug(self.root, "one", url=URL)
+        self.add_plugin("two")
+        self.assertEqual(plug.plug(self.root, None, url=URL), "plugged: one")
+
+    def test_stub_url_of_a_cargo_package_id(self):
+        self.assertEqual(
+            plug.url_of_package_id("path+file:///a%20b/crates/wolf-plugin#wolf-plugin@0.1.0"),
+            "file:///a%20b/crates/wolf-plugin",
+        )
+        self.assertEqual(
+            plug.url_of_package_id("path+file:///C:/x/crates/wolf-plugin#0.1.0"),
+            "file:///C:/x/crates/wolf-plugin",
+        )
+
+
+class HooksTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def hooks_path(self):
+        found = subprocess.run(
+            ["git", "-C", str(self.root), "config", "--get", "core.hooksPath"],
+            capture_output=True,
+            text=True,
+        )
+        return found.stdout.strip()
+
+    def test_plug_sets_hooks_path_when_unset(self):
+        self.assertEqual(plug.ensure_hooks(self.root), "git hooks: turned on (.githooks)")
+        self.assertEqual(self.hooks_path(), ".githooks")
+
+    def test_plug_keeps_a_hooks_path_already_set(self):
+        subprocess.run(
+            ["git", "-C", str(self.root), "config", "core.hooksPath", ".git/local-hooks"],
+            check=True,
+        )
+        self.assertIsNone(plug.ensure_hooks(self.root))
+        self.assertEqual(self.hooks_path(), ".git/local-hooks")
+
+
+if __name__ == "__main__":
+    unittest.main()
