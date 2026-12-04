@@ -387,7 +387,9 @@ impl V8Keys {
     /// in a file of `file_len` bytes.
     fn aes_body_len(&self, file_len: u64) -> u64 {
         match self.generation {
-            Generation::V331 => AES_PAYLOAD_LEN,
+            // A file shorter than the header plus the window is covered only up
+            // to its end.
+            Generation::V331 => AES_PAYLOAD_LEN.min(file_len.saturating_sub(to_u64(HEADER_LEN))),
             Generation::V350 { pwd } => {
                 // A length past `usize` is long past the window's bounds.
                 let len = usize::try_from(file_len).unwrap_or(usize::MAX);
