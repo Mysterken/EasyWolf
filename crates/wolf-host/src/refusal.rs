@@ -369,8 +369,62 @@ pub fn renamed_data_beside_gamepro<'a>(paths: impl IntoIterator<Item = &'a str>)
                 lower.starts_with(&prefix)
                     || (folder_of(path) == folder && name_of(path) == "data.wolf")
             });
-            renamed && !has_data
+            (renamed && !has_data) || renamed_archives_in_data_folder(&paths, &folder)
         })
+}
+
+/// The stems of the archives a game's `Data` folder holds, whatever extension
+/// a protection renamed them to.
+const ARCHIVE_STEMS: [&str; 17] = [
+    "basicdata",
+    "mapdata",
+    "systemfile",
+    "game",
+    "mapchip",
+    "charachip",
+    "picture",
+    "bgm",
+    "se",
+    "animation",
+    "background",
+    "thumbnail",
+    "fog_background",
+    "battlepic",
+    "battleeffect",
+    "fog",
+    "back",
+];
+
+/// Whether the `Data` folder of `folder` holds renamed archives and nothing
+/// playable: some `<stem>.<extension>` of [`ARCHIVE_STEMS`] that is not
+/// `.wolf`, with no `.wolf` file and no loose `BasicData` or `MapData` folder.
+fn renamed_archives_in_data_folder(paths: &[&str], folder: &str) -> bool {
+    let prefix = if folder.is_empty() {
+        "data/".to_owned()
+    } else {
+        format!("{}/data/", folder.to_ascii_lowercase())
+    };
+    let mut renamed = false;
+    for path in paths {
+        let lower = path.to_ascii_lowercase();
+        let Some(inside) = lower.strip_prefix(&prefix) else {
+            continue;
+        };
+        match inside.split_once('/') {
+            Some((subfolder, _)) if subfolder == "basicdata" || subfolder == "mapdata" => {
+                return false;
+            }
+            Some(_) => {}
+            None => match inside.rsplit_once('.') {
+                Some((_, "wolf")) => return false,
+                Some((stem, extension)) if !extension.is_empty() => {
+                    renamed |= ARCHIVE_STEMS.contains(&stem);
+                }
+                _ => {}
+            },
+        }
+    }
+    renamed
 }
 
 #[cfg(test)]
@@ -454,6 +508,30 @@ mod tests {
         assert!(!renamed(&["Game/Game.exe", "Game/Data.assets"]));
         assert!(!renamed(&["Game/GamePro.exe", "Other/Data.assets"]));
         assert!(!renamed(&["Game/GamePro.exe", "Game/Database.bin"]));
+    }
+
+    #[test]
+    fn renamed_archives_inside_the_data_folder_are_refused() {
+        let renamed = |paths: &[&str]| renamed_data_beside_gamepro(paths.iter().copied());
+        assert!(renamed(&[
+            "GamePro.exe",
+            "Data/BasicData.data",
+            "Data/MapData.data"
+        ]));
+        assert!(renamed(&["Game/gamepro.exe", "Game/Data/SystemFile.bin"]));
+        assert!(!renamed(&[
+            "GamePro.exe",
+            "Data/Font.ttf",
+            "Data/BasicData.wolf"
+        ]));
+        assert!(!renamed(&["GamePro.exe", "Data/BasicData/Game.dat"]));
+        assert!(!renamed(&[
+            "GamePro.exe",
+            "Data/BasicData.data",
+            "Data/MapData/Map.mps"
+        ]));
+        assert!(!renamed(&["GamePro.exe", "Data/Font.ttf"]));
+        assert!(!renamed(&["Game.exe", "Data/BasicData.data"]));
     }
 
     #[test]

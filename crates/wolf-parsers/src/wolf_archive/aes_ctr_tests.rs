@@ -111,3 +111,59 @@ fn each_password_and_each_derivation_gives_its_own_stream() {
     init_aes128_v35(&password(2)).xcrypt(&mut again, 0);
     assert_eq!(again, streams[3]);
 }
+
+fn v331_keys() -> V8Keys {
+    V8Keys::v331(&password(5), 0, &[0x5A; 53])
+}
+
+#[test]
+fn v331_window_is_clamped_to_a_small_file() {
+    let keys = v331_keys();
+    let header = to_u64(HEADER_LEN);
+    // A 388-byte archive leaves 324 payload bytes, short of the full window.
+    assert_eq!(keys.aes_body_len(388), 388 - header);
+    // The table continues after the 21 blocks that cover those bytes.
+    assert_eq!(keys.toc_aes_offset(388), 336);
+    // The boundary: exactly a full window, and one byte more.
+    assert_eq!(keys.aes_body_len(header + AES_PAYLOAD_LEN), AES_PAYLOAD_LEN);
+    assert_eq!(
+        keys.aes_body_len(header + AES_PAYLOAD_LEN - 1),
+        AES_PAYLOAD_LEN - 1
+    );
+    assert_eq!(
+        keys.aes_body_len(header + AES_PAYLOAD_LEN + 1),
+        AES_PAYLOAD_LEN
+    );
+    assert_eq!(keys.toc_aes_offset(100_000), AES_PAYLOAD_LEN);
+    // A file shorter than the header has no window at all.
+    assert_eq!(keys.aes_body_len(10), 0);
+    assert_eq!(keys.toc_aes_offset(10), 0);
+}
+
+#[test]
+fn v331_whole_file_layers_cover_a_small_file_exactly() {
+    let keys = v331_keys();
+    let header = to_u64(HEADER_LEN);
+    let file_len = 388u64;
+    let plain: Vec<u8> = (0..file_len).map(|i| (i % 251) as u8).collect();
+
+    let mut stripped = plain.clone();
+    keys.strip_whole_file_layers(&mut stripped, 0, file_len);
+
+    // Expected: the XOR layer over [header, file_len - header), then the AES
+    // layer over every byte after the header, from stream position 0.
+    let mut expected = plain.clone();
+    let (h, end) = (HEADER_LEN, file_len as usize);
+    keys.xor(&keys.key_other, &mut expected[h..end - h], header);
+    keys.aes.xcrypt(&mut expected[h..end], 0);
+    assert_eq!(stripped, expected);
+    assert_eq!(stripped[..h], plain[..h]);
+
+    // Reading the same file in two pieces strips the same bytes.
+    let split = 200usize;
+    let (mut left, mut right) = (plain[..split].to_vec(), plain[split..].to_vec());
+    keys.strip_whole_file_layers(&mut left, 0, file_len);
+    keys.strip_whole_file_layers(&mut right, split as u64, file_len);
+    left.extend(right);
+    assert_eq!(left, expected);
+}

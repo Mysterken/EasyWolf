@@ -182,20 +182,29 @@ fn load_game_with(
         }
         launch::Source::Disk(explicit_dir) => {
             // `-f <folder>`: the game is in that folder instead of `Data`.
+            // The refusal looks at the folder as named, and at the game folder
+            // above it when that is a `Data` folder, before `-f` moves it: the
+            // protection's executable stands beside `Data`, not inside.
+            if let Some(dir) = &explicit_dir {
+                let named_data = dir
+                    .file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("Data"));
+                let parent = dir.parent().filter(|_| named_data);
+                if let Some(refusal) = std::iter::once(dir.as_path())
+                    .chain(parent)
+                    .find_map(wolf_host::sideload::disk_refusal)
+                {
+                    return Err(refusal.to_string().into());
+                }
+            }
             let explicit_dir =
                 explicit_dir.map(|dir| launch::with_data_folder(dir, boot.data_folder.as_deref()));
-            if let Some(dir) = &explicit_dir
-                && let Some(refusal) = wolf_host::sideload::disk_refusal(dir)
-            {
-                return Err(refusal.to_string().into());
-            }
+            // A folder that was named must hold the game: searching elsewhere
+            // would play some other game, or the test fixture.
             if let Some(dir) = &explicit_dir
                 && !asset_loader::is_data_dir(dir, registry)
             {
-                eprintln!(
-                    "warning: {} has no BasicData/, MapData/ or Data.wolf; searching elsewhere",
-                    dir.display()
-                );
+                return Err(MISSING_GAME_DATA.into());
             }
             // No data is an error, never the synthetic checkerboard room: that
             // game is for tests only (`asset_loader::load_from(None)`).
@@ -835,6 +844,39 @@ mod tests {
         .expect("a folder without Data or Data.wolf is not a game");
         assert_eq!(error.to_string(), MISSING_GAME_DATA);
         assert!(error.to_string().contains("'Data' folder or 'Data.wolf'"));
+    }
+
+    #[test]
+    fn a_pro_game_with_renamed_archives_is_refused_by_its_folder_or_its_data_folder() {
+        let folder = Folder::new("pro-renamed");
+        folder.write("GamePro.exe", b"MZ");
+        folder.write("Data/BasicData.data", b"x");
+        folder.write("Data/MapData.data", b"x");
+        let message = wolf_host::Refusal::Protected.to_string();
+        for named in [folder.0.clone(), folder.0.join("Data")] {
+            let error = load_game(Some(&named), &ContainerRegistry::builtin())
+                .err()
+                .expect("a Pro game is refused");
+            assert_eq!(error.to_string(), message, "{}", named.display());
+        }
+    }
+
+    #[test]
+    fn a_named_folder_without_game_data_never_falls_back_to_another_game() {
+        let folder = Folder::new("named-empty");
+        folder.write("readme.txt", b"not a game");
+        let any_game = |_: Option<&std::path::Path>, _: &ContainerRegistry| {
+            Some(PathBuf::from("somewhere/else"))
+        };
+        let error = load_game_with(
+            Some(&folder.0),
+            &ContainerRegistry::builtin(),
+            &options::BootFlags::default(),
+            &any_game,
+        )
+        .err()
+        .expect("the named folder holds no game");
+        assert_eq!(error.to_string(), MISSING_GAME_DATA);
     }
 
     #[test]
