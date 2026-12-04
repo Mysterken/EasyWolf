@@ -205,12 +205,7 @@ impl Pictures {
         metrics: Option<&dyn PictureMetrics>,
         frame_step: u32,
     ) {
-        if let PictureSource::File(name) = &source
-            && matches!(name.as_str(), "<SCREENSHOT>" | "<MAP_SCREENSHOT>")
-            && !self.screenshot_requests.contains(name)
-        {
-            self.screenshot_requests.push(name.clone());
-        }
+        self.request_screenshot_for(&source);
         let restarts = self.restarts_transition(id, &source);
         // The link conversion of the setter, against
         // the linked state of the picture shown under this ID, if any.
@@ -319,6 +314,17 @@ impl Pictures {
             picture.divisions = divisions;
         }
         self.shown.insert(id, picture);
+    }
+
+    /// Notes, once, that `source` is a capture of the screen (`<SCREENSHOT>`, `<MAP_SCREENSHOT>`)
+    /// the front end has to take for the picture shown from it.
+    fn request_screenshot_for(&mut self, source: &PictureSource) {
+        if let PictureSource::File(name) = source
+            && matches!(name.as_str(), "<SCREENSHOT>" | "<MAP_SCREENSHOT>")
+            && !self.screenshot_requests.contains(name)
+        {
+            self.screenshot_requests.push(name.clone());
+        }
     }
 
     /// Picture Behavior Ver 1 ([`Self::set_show_preserves_motion`] off): whether a Show of
