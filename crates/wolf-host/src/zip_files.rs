@@ -23,13 +23,13 @@ use std::sync::Arc;
 use wolf_parsers::ByteSource;
 use wolf_parsers::pe_version::EXE_VERSION_RECORD;
 
-use crate::containers::ContainerRegistry;
+use crate::containers::{ArchiveNames, ContainerRegistry};
 use crate::files::{
     CaseIndex, GameFiles, data_path, layer_archives, list_table, open_memory_files_with,
 };
 use crate::sideload::{
-    ArchiveKind, SideloadError, Sideloaded, ZipEntry, check_entry, ingest_with, load_archive,
-    normalize_path, read_zip_directory_from, read_zip_entry_from,
+    ArchiveKind, SideloadError, Sideloaded, ZipEntry, check_entry, ingest_with,
+    load_archive_reading, normalize_path, read_zip_directory_from, read_zip_entry_from,
 };
 use crate::zip_source::{Cursor, ReadAt};
 
@@ -121,7 +121,7 @@ pub struct ZipGame {
 /// The file cannot be opened or read, is not a game archive, or holds an entry of the game that
 /// cannot be unpacked at all ([`crate::sideload::open_zip_file`] fails on the same).
 pub fn open_zip_game(path: &Path, registry: &ContainerRegistry) -> Result<ZipGame, SideloadError> {
-    let (zip, fonts, icon) = open_zip_files(path)?;
+    let (zip, fonts, icon) = open_zip_files(path, ArchiveNames::of(registry))?;
     Ok(ZipGame {
         files: layer_zip(zip, registry),
         fonts,
@@ -137,8 +137,11 @@ pub fn open_zip_game(path: &Path, registry: &ContainerRegistry) -> Result<ZipGam
 /// # Errors
 ///
 /// As [`open_zip_game`].
-pub fn open_zip_parts(path: &Path) -> Result<(ZipFiles, Vec<Vec<u8>>), SideloadError> {
-    let (zip, fonts, _icon) = open_zip_files(path)?;
+pub fn open_zip_parts(
+    path: &Path,
+    names: ArchiveNames<'_>,
+) -> Result<(ZipFiles, Vec<Vec<u8>>), SideloadError> {
+    let (zip, fonts, _icon) = open_zip_files(path, names)?;
     Ok((zip, fonts))
 }
 
@@ -184,7 +187,8 @@ pub fn open_archive_game(
     match kind {
         Some(ArchiveKind::SevenZ | ArchiveKind::Rar) => {
             let bytes = std::fs::read(path).map_err(failed)?;
-            let Sideloaded { files, fonts, icon } = load_archive(&bytes)?;
+            let Sideloaded { files, fonts, icon } =
+                load_archive_reading(&bytes, ArchiveNames::of(registry))?;
             Ok(ZipGame {
                 files: open_memory_files_with(files, registry),
                 fonts,
@@ -199,7 +203,7 @@ pub fn open_archive_game(
 type Opened = (ZipFiles, Vec<Vec<u8>>, Option<Vec<u8>>);
 
 /// [`ZipFiles`] of the ZIP file at `path`, with the fonts and icon read from it.
-fn open_zip_files(path: &Path) -> Result<Opened, SideloadError> {
+fn open_zip_files(path: &Path, names: ArchiveNames<'_>) -> Result<Opened, SideloadError> {
     let failed = |error: std::io::Error| SideloadError::new(format!("{}: {error}", path.display()));
     let file = File::open(path).map_err(failed)?;
     let len = file.metadata().map_err(failed)?.len();
@@ -211,6 +215,7 @@ fn open_zip_files(path: &Path) -> Result<Opened, SideloadError> {
     let rest = ingest_with(
         entries.iter().map(|entry| (entry.name.clone(), entry)),
         read,
+        names,
         |relative, entry, want, read| {
             check_entry(entry)?;
             // Same key as `MemoryFiles::insert`: later entries replace earlier ones.

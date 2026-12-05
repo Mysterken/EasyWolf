@@ -23,10 +23,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use wolf_parsers::extract_pe_icon;
 
+use crate::containers::ArchiveNames;
 use crate::importer::{DuplicateKind, DuplicateMatch};
 use crate::refusal::Refusal;
 use crate::sideload::{
-    ICON_ICO, ICON_PNG, game_count, game_exe_version, import_plan, refusal_for_paths,
+    ICON_ICO, ICON_PNG, game_count, game_exe_version, import_plan_reading,
+    refusal_for_paths_reading,
 };
 
 /// The most entries a listing may hold. A bigger one is a whole storage, not
@@ -71,7 +73,7 @@ pub struct ImportOptions<'a> {
 /// Why a game was not added. `Display` is for the player.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportError {
-    /// The game cannot be played ([`refusal_for_paths`]).
+    /// The game cannot be played ([`crate::sideload::refusal_for_paths`]).
     Refused(Refusal),
     /// The source holds no WOLF game.
     NoGame,
@@ -174,7 +176,32 @@ pub fn import_game(
     options: &ImportOptions,
     progress: &(dyn Fn(Progress) + Sync),
 ) -> Result<PathBuf, ImportError> {
-    import_into(source, dest_root, slug, false, options, progress)
+    import_game_reading(
+        source,
+        dest_root,
+        slug,
+        options,
+        ArchiveNames::BUILTIN,
+        progress,
+    )
+}
+
+/// [`import_game`] for a front end whose registry reads the archive names `names`: their games
+/// are not refused ([`refusal_for_paths_reading`]) and their archives are copied
+/// ([`import_plan_reading`]).
+///
+/// # Errors
+///
+/// See [`ImportError`].
+pub fn import_game_reading(
+    source: &dyn GameSource,
+    dest_root: &Path,
+    slug: &str,
+    options: &ImportOptions,
+    names: ArchiveNames<'_>,
+    progress: &(dyn Fn(Progress) + Sync),
+) -> Result<PathBuf, ImportError> {
+    import_into(source, dest_root, slug, false, options, names, progress)
 }
 
 /// [`import_game`] for a game that is in the library already: the new copy is made in the hidden
@@ -194,7 +221,30 @@ pub fn import_game_replacing(
     options: &ImportOptions,
     progress: &(dyn Fn(Progress) + Sync),
 ) -> Result<PathBuf, ImportError> {
-    import_into(source, dest_root, folder, true, options, progress)
+    import_game_replacing_reading(
+        source,
+        dest_root,
+        folder,
+        options,
+        ArchiveNames::BUILTIN,
+        progress,
+    )
+}
+
+/// [`import_game_replacing`] reading the archive names `names` ([`import_game_reading`]).
+///
+/// # Errors
+///
+/// See [`ImportError`].
+pub fn import_game_replacing_reading(
+    source: &dyn GameSource,
+    dest_root: &Path,
+    folder: &str,
+    options: &ImportOptions,
+    names: ArchiveNames<'_>,
+    progress: &(dyn Fn(Progress) + Sync),
+) -> Result<PathBuf, ImportError> {
+    import_into(source, dest_root, folder, true, options, names, progress)
 }
 
 /// The folder an old game is set aside in while its replacement is renamed into place.
@@ -208,6 +258,7 @@ fn import_into(
     slug: &str,
     replace: bool,
     options: &ImportOptions,
+    names: ArchiveNames<'_>,
     progress: &(dyn Fn(Progress) + Sync),
 ) -> Result<PathBuf, ImportError> {
     check_slug(slug)?;
@@ -220,10 +271,10 @@ fn import_into(
         return Err(ImportError::TooManyFiles);
     }
     let paths: Vec<String> = entries.iter().map(|entry| entry.path.clone()).collect();
-    if let Some(refusal) = refusal_for_paths(&paths) {
+    if let Some(refusal) = refusal_for_paths_reading(&paths, names) {
         return Err(ImportError::Refused(refusal));
     }
-    let plan = import_plan(&paths).ok_or(ImportError::NoGame)?;
+    let plan = import_plan_reading(&paths, names).ok_or(ImportError::NoGame)?;
     if game_count(&paths) > 1 {
         return Err(ImportError::ManyGames);
     }

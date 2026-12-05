@@ -45,6 +45,15 @@ pub const ICON_PNG: &str = "icon.png";
 /// shallowest (an editor's `AutoBackup` copy is deeper), then a folder named
 /// `Data`, then the first in sorted order.
 pub fn find_data_root<'a>(paths: impl IntoIterator<Item = &'a str>) -> DataRoot {
+    find_data_root_reading(paths, ArchiveNames::BUILTIN)
+}
+
+/// [`find_data_root`] with `Data.<ext>` and `BasicData.<ext>` naming the root for every archive
+/// name in `names`, not only `.wolf`.
+pub fn find_data_root_reading<'a>(
+    paths: impl IntoIterator<Item = &'a str>,
+    names: ArchiveNames<'_>,
+) -> DataRoot {
     let mut loose: Vec<&str> = Vec::new();
     let mut archive: Vec<&str> = Vec::new();
     // The folders holding a `Game.exe`.
@@ -52,9 +61,7 @@ pub fn find_data_root<'a>(paths: impl IntoIterator<Item = &'a str>) -> DataRoot 
     for path in paths {
         if let Some(prefix) = prefix_before(path, GAME_DAT) {
             loose.push(prefix);
-        } else if let Some(prefix) =
-            prefix_before(path, DATA_ARCHIVE).or_else(|| prefix_before(path, BASIC_DATA_ARCHIVE))
-        {
+        } else if let Some(prefix) = core_archive_prefix(path, names) {
             archive.push(prefix);
         } else if file_name(path).eq_ignore_ascii_case(GAME_EXE) {
             executables.push(dir_of(path));
@@ -83,6 +90,21 @@ pub fn find_data_root<'a>(paths: impl IntoIterator<Item = &'a str>) -> DataRoot 
 
 /// The folder part of `path` before `name` when `path` ends with `name` as
 /// whole path components (ignoring ASCII case).
+/// The folder (`/`-terminated, or empty) of `path` when it is a `Data` or `BasicData` archive
+/// `names` reads: the archive that holds a game's data, by its own folder.
+pub(super) fn core_archive_prefix<'a>(path: &'a str, names: ArchiveNames<'_>) -> Option<&'a str> {
+    let name = file_name(path);
+    let stem = name.rsplit_once('.').map(|(stem, _)| stem)?;
+    let core = stem.eq_ignore_ascii_case("Data") || stem.eq_ignore_ascii_case("BasicData");
+    (core && names.reads(name)).then(|| dir_prefix(path))
+}
+
+/// The folder part of `path` with its trailing `/`, or empty at the top.
+fn dir_prefix(path: &str) -> &str {
+    path.rsplit_once('/')
+        .map_or("", |(dir, _)| &path[..=dir.len()])
+}
+
 pub(super) fn prefix_before<'a>(path: &'a str, name: &str) -> Option<&'a str> {
     let split = path.len().checked_sub(name.len())?;
     let (prefix, tail) = (path.get(..split)?, path.get(split..)?);
@@ -253,8 +275,14 @@ impl Layout {
 /// reading it, and skip the rest of a large folder (an editor's, say) when it
 /// holds one.
 pub fn needed_entries(paths: &[String]) -> Vec<usize> {
+    needed_entries_reading(paths, ArchiveNames::BUILTIN)
+}
+
+/// [`needed_entries`] where the archives `names` reads name a game too
+/// ([`find_data_root_reading`]).
+pub fn needed_entries_reading(paths: &[String], names: ArchiveNames<'_>) -> Vec<usize> {
     let normalized: Vec<Option<String>> = paths.iter().map(|path| normalize_path(path)).collect();
-    let root = find_data_root(normalized.iter().flatten().map(String::as_str));
+    let root = find_data_root_reading(normalized.iter().flatten().map(String::as_str), names);
     if root.kind == RootKind::Unknown {
         return Vec::new();
     }

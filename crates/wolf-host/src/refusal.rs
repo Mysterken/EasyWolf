@@ -15,6 +15,7 @@ use wolf_parsers::protection::{
     PROTECTED_MESSAGE, WolfxKind, dat_is_protected, is_wolfx, is_wolfx_font_name, wolfx_kind,
 };
 
+use crate::containers::ArchiveNames;
 use crate::files::GameFiles;
 use crate::opt_out::{OPT_OUT, OPT_OUT_MESSAGE, OptOut, files_opted_out};
 
@@ -345,6 +346,15 @@ pub fn refusal_of_with(files: &dyn GameFiles, opt_out: &[OptOut]) -> Option<Refu
 /// `.wolf`, with no `Data` folder to play from. `paths` are the files of the
 /// folder and below it, `/`-separated; nothing is read.
 pub fn renamed_data_beside_gamepro<'a>(paths: impl IntoIterator<Item = &'a str>) -> bool {
+    renamed_data_beside_gamepro_reading(paths, ArchiveNames::BUILTIN)
+}
+
+/// [`renamed_data_beside_gamepro`] where an archive `names` reads is no renamed one but a
+/// playable archive: a registry that reads the format has the game found, not refused.
+pub fn renamed_data_beside_gamepro_reading<'a>(
+    paths: impl IntoIterator<Item = &'a str>,
+    names: ArchiveNames<'_>,
+) -> bool {
     let paths: Vec<&str> = paths.into_iter().collect();
     let folder_of = |path: &str| path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
     let name_of = |path: &str| path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
@@ -357,7 +367,7 @@ pub fn renamed_data_beside_gamepro<'a>(paths: impl IntoIterator<Item = &'a str>)
             let renamed = paths.iter().filter(beside).any(|path| {
                 let name = name_of(path);
                 name.strip_prefix("data.")
-                    .is_some_and(|extension| !extension.is_empty() && extension != "wolf")
+                    .is_some_and(|extension| !extension.is_empty() && !names.reads(&name))
             });
             let has_data = paths.iter().any(|path| {
                 let lower = path.to_ascii_lowercase();
@@ -367,9 +377,11 @@ pub fn renamed_data_beside_gamepro<'a>(paths: impl IntoIterator<Item = &'a str>)
                     format!("{}/data/", folder.to_ascii_lowercase())
                 };
                 lower.starts_with(&prefix)
-                    || (folder_of(path) == folder && name_of(path) == "data.wolf")
+                    || (folder_of(path) == folder
+                        && name_of(path).starts_with("data.")
+                        && names.reads(path))
             });
-            (renamed && !has_data) || renamed_archives_in_data_folder(&paths, &folder)
+            (renamed && !has_data) || renamed_archives_in_data_folder(&paths, &folder, names)
         })
 }
 
@@ -397,8 +409,9 @@ const ARCHIVE_STEMS: [&str; 17] = [
 
 /// Whether the `Data` folder of `folder` holds renamed archives and nothing
 /// playable: some `<stem>.<extension>` of [`ARCHIVE_STEMS`] that is not
-/// `.wolf`, with no `.wolf` file and no loose `BasicData` or `MapData` folder.
-fn renamed_archives_in_data_folder(paths: &[&str], folder: &str) -> bool {
+/// `.wolf` (an archive `names` reads), with no such archive and no loose `BasicData` or `MapData`
+/// folder.
+fn renamed_archives_in_data_folder(paths: &[&str], folder: &str, names: ArchiveNames<'_>) -> bool {
     let prefix = if folder.is_empty() {
         "data/".to_owned()
     } else {
@@ -415,8 +428,8 @@ fn renamed_archives_in_data_folder(paths: &[&str], folder: &str) -> bool {
                 return false;
             }
             Some(_) => {}
+            None if names.reads(inside) => return false,
             None => match inside.rsplit_once('.') {
-                Some((_, "wolf")) => return false,
                 Some((stem, extension)) if !extension.is_empty() => {
                     renamed |= ARCHIVE_STEMS.contains(&stem);
                 }

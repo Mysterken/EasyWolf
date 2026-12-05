@@ -69,7 +69,8 @@ fn beside_executable(exe_dir: &Path) -> impl Iterator<Item = PathBuf> {
 
 /// True if `dir` is a WOLF game data source: a `Data` directory (loose
 /// `BasicData/` or `MapData/`), a folder holding `Data.wolf` or the split
-/// `BasicData.wolf`, or a `.wolf` archive file.
+/// `BasicData.wolf` (any `Data.<ext>` or `BasicData.<ext>` archive `registry` reads, in any
+/// case), or an archive file `registry` reads.
 pub fn is_data_dir(dir: &Path, registry: &ContainerRegistry) -> bool {
     if dir.is_file() {
         return dir
@@ -78,9 +79,23 @@ pub fn is_data_dir(dir: &Path, registry: &ContainerRegistry) -> bool {
     }
     dir.join("BasicData").is_dir()
         || dir.join("MapData").is_dir()
-        || dir.join("Data.wolf").is_file()
-        || dir.join("BasicData.wolf").is_file()
-        || dir.join("basicdata.wolf").is_file()
+        || holds_core_archive(dir, registry)
+}
+
+/// Whether `dir` holds a `Data.<ext>` or `BasicData.<ext>` archive that `registry` reads.
+fn holds_core_archive(dir: &Path, registry: &ContainerRegistry) -> bool {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().is_file())
+        .any(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let core = name.rsplit_once('.').is_some_and(|(stem, _)| {
+                stem.eq_ignore_ascii_case("Data") || stem.eq_ignore_ascii_case("BasicData")
+            });
+            core && registry.is_container_name(&name)
+        })
 }
 
 /// Loads from `data_dir` without discovery; `None` yields a fully synthetic game.
@@ -555,6 +570,24 @@ mod tests {
         assert!(is_data_dir(&lower));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&lower);
+    }
+
+    #[test]
+    fn a_folder_of_archives_the_registry_reads_is_a_data_source() {
+        let dir = scratch_dir("named-archives");
+        std::fs::write(dir.join("MapData.data"), b"x").unwrap();
+        let registry = wolf_host::sideload::test_support::registry_reading("data");
+        assert!(
+            !super::is_data_dir(&dir, &registry),
+            "the map archive alone is not enough"
+        );
+        std::fs::write(dir.join("BasicData.data"), b"x").unwrap();
+        assert!(super::is_data_dir(&dir, &registry));
+        assert!(
+            !is_data_dir(&dir),
+            "the built-in registry reads no .data archive"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Every file below `dir` as a path relative to it (with `/`) and its bytes.

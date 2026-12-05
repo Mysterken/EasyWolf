@@ -13,12 +13,13 @@ use std::path::{Path, PathBuf};
 #[cfg(any(feature = "archive-7z", feature = "archive-rar"))]
 use std::sync::Arc;
 
+use crate::containers::ArchiveNames;
 use crate::files::{GameFiles, MemoryFiles};
 use crate::game_source::GameSource;
 #[cfg(feature = "archive-rar")]
 use crate::rar_source::RarSource;
 use crate::refusal::{
-    Refusal, is_protected_payload, is_wrapped_non_font, renamed_data_beside_gamepro,
+    Refusal, is_protected_payload, is_wrapped_non_font, renamed_data_beside_gamepro_reading,
 };
 #[cfg(feature = "archive-7z")]
 use crate::sevenz_source::SevenZSource;
@@ -194,7 +195,37 @@ pub mod test_support {
         out.extend_from_slice(&[0, 0]);
         out
     }
+
+    /// A provider that claims the archives whose names end in `.<extension>` and reads none of
+    /// them: a registry with it reads more archive names than `.wolf` ([`crate::ArchiveNames`]).
+    pub struct NamedArchives(pub &'static str);
+
+    impl crate::ContainerProvider for NamedArchives {
+        fn id(&self) -> &'static str {
+            "named"
+        }
+
+        fn claims(&self, name: &str, _head: &[u8]) -> bool {
+            name.rsplit_once('.')
+                .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case(self.0))
+        }
+
+        fn mount(
+            &self,
+            name: &str,
+            _bytes: Vec<u8>,
+        ) -> Result<std::sync::Arc<dyn crate::GameFiles>, crate::ContainerError> {
+            Err(crate::ContainerError::Unreadable(name.to_owned()))
+        }
+    }
+
+    /// The built-in registry that also claims the `.<extension>` archives ([`NamedArchives`]).
+    pub fn registry_reading(extension: &'static str) -> crate::ContainerRegistry {
+        crate::ContainerRegistry::builtin().prepend(Box::new(NamedArchives(extension)))
+    }
 }
 
+#[cfg(test)]
+mod archive_names_tests;
 #[cfg(test)]
 mod tests;

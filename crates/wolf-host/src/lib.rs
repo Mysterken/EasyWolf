@@ -152,7 +152,8 @@ pub use container_keys::{
     GameExecutables,
 };
 pub use containers::{
-    ContainerError, ContainerProvider, ContainerRegistry, RegistrySeed, WolfArchiveFiles,
+    ArchiveNames, ContainerError, ContainerProvider, ContainerRegistry, RegistrySeed,
+    WolfArchiveFiles,
 };
 pub use engine::{
     BUG_BUNDLE_SCHEMA_VERSION, BUNDLE_INPUT, BUNDLE_MANIFEST, BUNDLE_MOUSE, BUNDLE_PRE_STATE,
@@ -200,6 +201,7 @@ pub use probe::{
 };
 pub use refusal::{
     Refusal, parse_game_passphrase, refusal_of, refusal_of_with, renamed_data_beside_gamepro,
+    renamed_data_beside_gamepro_reading,
 };
 pub use settings::{
     DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition,

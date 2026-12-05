@@ -36,8 +36,14 @@ pub struct IconSource {
 /// them. The files are those [`needed_entries`] names, but the executables,
 /// which are read only for the icon.
 pub fn import_plan(paths: &[String]) -> Option<ImportPlan> {
+    import_plan_reading(paths, ArchiveNames::BUILTIN)
+}
+
+/// [`import_plan`] for a front end whose registry reads the archive names `names`: their games
+/// are found ([`find_data_root_reading`]) and their archives copied.
+pub fn import_plan_reading(paths: &[String], names: ArchiveNames<'_>) -> Option<ImportPlan> {
     let normalized: Vec<Option<String>> = paths.iter().map(|path| normalize_path(path)).collect();
-    let root = find_data_root(normalized.iter().flatten().map(String::as_str));
+    let root = find_data_root_reading(normalized.iter().flatten().map(String::as_str), names);
     let kind = root.kind;
     if kind == RootKind::Unknown {
         return None;
@@ -71,7 +77,8 @@ pub fn import_plan(paths: &[String]) -> Option<ImportPlan> {
                 let stray = kind == RootKind::Archive
                     && !relative.contains('/')
                     && !relative.eq_ignore_ascii_case(EXE_VERSION_RECORD)
-                    && !has_extension(relative, &["wolf", "sf2"])
+                    && !names.reads(relative)
+                    && !has_extension(relative, &["sf2"])
                     && !is_font_file_name(relative);
                 if !stray {
                     copies.push((index, format!("{data_folder}{relative}")));
@@ -193,12 +200,18 @@ pub fn game_count(paths: &[String]) -> usize {
 /// of the game. A wrapped font (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`) does
 /// not refuse the game.
 pub fn refusal_for_paths(paths: &[String]) -> Option<Refusal> {
+    refusal_for_paths_reading(paths, ArchiveNames::BUILTIN)
+}
+
+/// [`refusal_for_paths`] where an archive `names` reads is no renamed one
+/// ([`renamed_data_beside_gamepro_reading`]).
+pub fn refusal_for_paths_reading(paths: &[String], names: ArchiveNames<'_>) -> Option<Refusal> {
     let normalized: Vec<String> = paths
         .iter()
         .filter_map(|path| normalize_path(path))
         .collect();
     let protected = normalized.iter().any(|path| is_wrapped_non_font(path))
-        || renamed_data_beside_gamepro(normalized.iter().map(String::as_str));
+        || renamed_data_beside_gamepro_reading(normalized.iter().map(String::as_str), names);
     protected.then_some(Refusal::Protected)
 }
 
@@ -237,8 +250,22 @@ pub fn ingest<T>(
     items: impl IntoIterator<Item = (String, T)>,
     read: impl FnMut(T) -> Result<Vec<u8>, SideloadError>,
 ) -> Result<Sideloaded, SideloadError> {
+    ingest_reading(items, read, ArchiveNames::BUILTIN)
+}
+
+/// [`ingest`] for a front end whose registry reads the archive names `names`: their games are
+/// found and not refused ([`refusal_for_paths_reading`]).
+///
+/// # Errors
+///
+/// As [`ingest`].
+pub fn ingest_reading<T>(
+    items: impl IntoIterator<Item = (String, T)>,
+    read: impl FnMut(T) -> Result<Vec<u8>, SideloadError>,
+    names: ArchiveNames<'_>,
+) -> Result<Sideloaded, SideloadError> {
     let mut files = MemoryFiles::new();
-    let rest = ingest_with(items, read, |relative, item, want, read| {
+    let rest = ingest_with(items, read, names, |relative, item, want, read| {
         let bytes = read(item)?;
         refuse_protected_payload(relative, &bytes)?;
         let kept = want.then(|| bytes.clone());
@@ -302,6 +329,7 @@ pub(super) type ReadItem<'a, T> = &'a mut dyn FnMut(T) -> Result<Vec<u8>, Sidelo
 pub(crate) fn ingest_with<T>(
     items: impl IntoIterator<Item = (String, T)>,
     mut read: impl FnMut(T) -> Result<Vec<u8>, SideloadError>,
+    names: ArchiveNames<'_>,
     mut store: impl FnMut(&str, T, bool, ReadItem<'_, T>) -> Result<Option<Vec<u8>>, SideloadError>,
 ) -> Result<IngestedRest, SideloadError> {
     let mut entries: Vec<Entry<T>> = items
@@ -318,12 +346,16 @@ pub(crate) fn ingest_with<T>(
     }
     // Decided from the names alone: nothing of the game is read.
     if entries.iter().any(|entry| is_wrapped_non_font(&entry.path))
-        || renamed_data_beside_gamepro(entries.iter().map(|entry| entry.path.as_str()))
+        || renamed_data_beside_gamepro_reading(
+            entries.iter().map(|entry| entry.path.as_str()),
+            names,
+        )
     {
         return Err(SideloadError::new(Refusal::Protected.to_string()));
     }
-    let layout = Layout::new(find_data_root(
+    let layout = Layout::new(find_data_root_reading(
         entries.iter().map(|entry| entry.path.as_str()),
+        names,
     ));
 
     let mut loaded = IngestedRest::default();

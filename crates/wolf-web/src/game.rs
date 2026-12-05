@@ -106,8 +106,12 @@ pub async fn stream_game_with(
         None => None,
     };
     let index = Rc::new(
-        wolf_host::streaming::StreamingIndex::new(entries, size)
-            .with_directory_start(directory_start),
+        wolf_host::streaming::StreamingIndex::new_reading(
+            entries,
+            size,
+            wolf_host::ArchiveNames::of(&registry),
+        )
+        .with_directory_start(directory_start),
     );
     // So that the next visit can open the cache of this size without asking
     // the server for it.
@@ -337,7 +341,8 @@ impl WebGame {
     /// the rest of a large folder is never read. Empty when the folder holds
     /// no WOLF game.
     pub fn needed_entries(paths: Vec<String>) -> Vec<u32> {
-        let needed = sideload::needed_entries(&paths)
+        let registry = wolf_plugin::container_registry();
+        let needed = sideload::needed_entries_reading(&paths, ArchiveNames::of(&registry))
             .into_iter()
             .filter_map(|index| u32::try_from(index).ok())
             .collect();
@@ -404,9 +409,12 @@ impl WebGame {
     }
 
     /// Why a dropped folder's files cannot be played, from their names alone
-    /// ([`sideload::refusal_for_paths`]); `None` when they can be tried.
+    /// ([`sideload::refusal_for_paths_reading`] with the archives this build reads,
+    /// [`wolf_plugin::container_registry`]); `None` when they can be tried.
     pub fn drop_refusal(paths: Vec<String>) -> Option<String> {
-        sideload::refusal_for_paths(&paths).map(|refusal| refusal.to_string())
+        let registry = wolf_plugin::container_registry();
+        sideload::refusal_for_paths_reading(&paths, ArchiveNames::of(&registry))
+            .map(|refusal| refusal.to_string())
     }
 
     /// The title `Game.dat` of the dropped game gives; `None` before a
@@ -601,7 +609,7 @@ impl WebGame {
     }
 
     pub(super) fn take_zip(&mut self, zip_bytes: &[u8]) -> Result<u32, SideloadError> {
-        let loaded = sideload::load_archive(zip_bytes)?;
+        let loaded = sideload::load_archive_reading(zip_bytes, ArchiveNames::of(&self.registry))?;
         let count = self.take_dropped(loaded);
         self.pack_config = pack::zip_manifest(zip_bytes);
         Ok(count)
@@ -620,7 +628,11 @@ impl WebGame {
             )));
         }
         let pack_config = pack::manifest_index(&paths).and_then(|at| payloads.get(at).cloned());
-        let loaded = sideload::ingest(paths.into_iter().zip(payloads), Ok)?;
+        let loaded = sideload::ingest_reading(
+            paths.into_iter().zip(payloads),
+            Ok,
+            ArchiveNames::of(&self.registry),
+        )?;
         let count = self.take_dropped(loaded);
         self.pack_config = pack_config;
         Ok(count)

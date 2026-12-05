@@ -1261,3 +1261,36 @@ fn the_library_describes_a_folder_and_its_import_alike() {
     // The sample game's `icon.png` is not the game's.
     assert_eq!(original.icon, None);
 }
+
+#[test]
+fn a_game_of_archives_the_registry_reads_is_imported_and_found_again() {
+    let files: Vec<(String, Vec<u8>)> = [
+        "Game/GamePro.exe",
+        "Game/Data/BasicData.data",
+        "Game/Data/MapData.data",
+        "Game/Data/Game.data",
+    ]
+    .iter()
+    .map(|path| ((*path).to_owned(), b"x".to_vec()))
+    .collect();
+    let source = memory(&files);
+    let temp = TempDir::new();
+    let registry = crate::sideload::test_support::registry_reading("data");
+    let names = crate::ArchiveNames::of(&registry);
+    let cancel = AtomicBool::new(false);
+    let options = ImportOptions {
+        workers: 2,
+        cancel: &cancel,
+        free_bytes: ROOMY,
+    };
+    let dir = import_game_reading(&source, &temp.0, "game", &options, names, &|_| {}).unwrap();
+    let mut copied = files_below(&dir);
+    copied.retain(|name| name.ends_with(".data"));
+    copied.sort();
+    assert_eq!(copied, ["BasicData.data", "Game.data", "MapData.data"]);
+    assert!(crate::sideload::locate_game_dir_reading(&dir, names).is_some());
+    assert_eq!(
+        run(&source, &temp.0, "stock"),
+        Err(ImportError::Refused(crate::Refusal::Protected))
+    );
+}
