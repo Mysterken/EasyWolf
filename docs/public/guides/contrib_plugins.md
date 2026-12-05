@@ -25,6 +25,7 @@ just unplug        # back to the built-in readers
 
 - `just plug` with no name picks the plugin already plugged, else the only folder in `plugins/`. It refuses a folder whose package is not `wolf-plugin`.
 - Plugging writes a block between `# >>> plugin NAME` and `# <<< plugin` into the git-ignored `.cargo/config.toml`. It creates the file when missing and leaves the rest of it byte for byte. The block is a Cargo `[patch]` keyed by the absolute path of `crates/wolf-plugin`.
+- **`Cargo.lock`.** Plugged, Cargo adds the plugin's dependencies to it. `just plug` marks the file `skip-worktree` in git, so it never shows as modified or lands in a `git commit -a`; `just unplug` clears the mark and, if the file still differs, says to run `git checkout Cargo.lock`. Staging it by hand is still refused by the commit guard.
 - **Moved the checkout?** The block still names the old path, so Cargo ignores it ("patch was not used") and builds the built-in readers. `just plugged` reports `stale`; run `just plug` again.
 - A plain `cargo` command in the checkout honours the block too, since Cargo reads `.cargo/config.toml` itself.
 - **A plug is per checkout.** A worktree set-up may link each worktree's `.cargo` to the main checkout's. A block in a shared folder would reach every checkout reading it, and in those without `plugins/NAME` Cargo refuses every command. So:
@@ -42,7 +43,7 @@ While a block is present, the pre-commit hook (`.githooks/pre-commit`) refuses a
 
 The commit-msg hook (`.githooks/commit-msg`) also refuses a message naming it.
 
-Run `just unplug`, re-lock if `Cargo.lock` changed, commit, then `just plug` again. `just plug` turns the project hooks on (`core.hooksPath = .githooks`) when no hooks path is set, so the guard runs. A machine with its own hooks path should chain to `.githooks/pre-commit`.
+Run `just unplug`, `git checkout Cargo.lock` if it still differs, commit, then `just plug` again. `just plug` turns the project hooks on (`core.hooksPath = .githooks`) when no hooks path is set, so the guard runs. A machine with its own hooks path should chain to `.githooks/pre-commit`.
 
 ## Continuous integration
 

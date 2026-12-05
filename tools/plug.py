@@ -16,7 +16,9 @@
 # Cargo then builds the plugin wherever the stub was used: desktop, web and Android builds alike.
 # The rest of the file is kept byte for byte. The URL is the absolute path of this checkout, as
 # Cargo reports it, so a moved checkout leaves the block stale (`just plugged` says so, and
-# `just plug` rewrites it). The pre-commit hook refuses plug leftovers while a block is present.
+# `just plug` rewrites it). Cargo.lock gains the plugin's dependencies while plugged, so plug
+# marks it skip-worktree in git and unplug clears that. The pre-commit hook refuses plug leftovers
+# while a block is present.
 # See docs/public/guides/contrib_plugins.md.
 #
 #   python3 tools/plug.py plug [NAME]    plug plugins/NAME (the only folder there by default)
@@ -171,6 +173,31 @@ def stub_source_url(root):
     raise PlugError(f"no {STUB} package in this checkout")
 
 
+def git(root, *args):
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+
+
+def lock_is_tracked(root):
+    return git(root, "ls-files", "--error-unmatch", "Cargo.lock").returncode == 0
+
+
+def hide_lock(root):
+    """Plugged, Cargo adds the plugin's dependencies to Cargo.lock; git is told to leave the
+    file alone (skip-worktree) so it never shows as modified or lands in a `commit -a`."""
+    if lock_is_tracked(root):
+        git(root, "update-index", "--skip-worktree", "Cargo.lock")
+
+
+def show_lock(root):
+    """Undoes `hide_lock`. A hint when the lock still differs from the committed one."""
+    if not lock_is_tracked(root):
+        return ""
+    git(root, "update-index", "--no-skip-worktree", "Cargo.lock")
+    if git(root, "diff", "--quiet", "--", "Cargo.lock").returncode != 0:
+        return " (Cargo.lock still holds the plugin's dependencies: git checkout Cargo.lock)"
+    return ""
+
+
 def plugin_folders(root):
     folder = pathlib.Path(root) / "plugins"
     if not folder.is_dir():
@@ -218,6 +245,7 @@ def plug(root, name, url=None):
     if without and not without.endswith("\n"):
         without += "\n"
     write_config(root, without + render_block(name, url))
+    hide_lock(root)
     return f"plugged: {name}"
 
 
@@ -227,7 +255,7 @@ def unplug(root):
     if not block:
         return "not plugged"
     write_config(root, without)
-    return f"unplugged: {block[0]}"
+    return f"unplugged: {block[0]}{show_lock(root)}"
 
 
 def status(root, url=None):

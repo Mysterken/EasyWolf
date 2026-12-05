@@ -249,6 +249,55 @@ class SharedWithWorktreesTest(unittest.TestCase):
         self.assertEqual(plug.unplug(self.root), "unplugged: demo")
 
 
+class LockfileTest(unittest.TestCase):
+    """Plugged, Cargo rewrites Cargo.lock for the plugin's dependencies; git must not see it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        self.git("init", "-q")
+        (self.root / "crates" / "wolf-plugin").mkdir(parents=True)
+        folder = self.root / "plugins" / "demo"
+        folder.mkdir(parents=True)
+        (folder / "Cargo.toml").write_text('[package]\nname = "wolf-plugin"\nversion = "0.1.0"\n')
+        (self.root / ".gitignore").write_text("/plugins/\n/.cargo/\n")
+        (self.root / "Cargo.lock").write_text("version = 4\n")
+        self.git("add", ".")
+        self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=True)
+
+    def dirty(self):
+        return self.git("status", "--short", "--untracked-files=no").stdout.strip()
+
+    def test_plugged_lock_changes_are_hidden_from_git(self):
+        plug.plug(self.root, "demo", url=URL)
+        (self.root / "Cargo.lock").write_text("version = 4\n# plugin deps\n")
+        self.assertEqual(self.dirty(), "")
+
+    def test_unplug_shows_a_changed_lock_again(self):
+        plug.plug(self.root, "demo", url=URL)
+        (self.root / "Cargo.lock").write_text("version = 4\n# plugin deps\n")
+        message = plug.unplug(self.root)
+        self.assertIn("git checkout Cargo.lock", message)
+        self.assertEqual(self.dirty(), "M Cargo.lock")
+
+    def test_unplug_with_an_unchanged_lock_says_nothing_more(self):
+        plug.plug(self.root, "demo", url=URL)
+        self.assertEqual(plug.unplug(self.root), "unplugged: demo")
+        self.assertEqual(self.dirty(), "")
+
+    def test_a_checkout_without_git_or_lock_still_plugs(self):
+        (self.root / "Cargo.lock").unlink()
+        self.git("rm", "-q", "--cached", "Cargo.lock")
+        self.assertEqual(plug.plug(self.root, "demo", url=URL), "plugged: demo")
+        self.assertEqual(plug.unplug(self.root), "unplugged: demo")
+
+
 class HooksTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
