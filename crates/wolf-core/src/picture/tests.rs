@@ -3392,3 +3392,101 @@ fn a_delayed_video_show_starts_with_the_defaults_whatever_waited_for_it() {
         }
     );
 }
+
+fn id_copy(range: (i32, i32), source: i32, remove_source: bool, delay: u32) -> PictureCommand {
+    PictureCommand {
+        delay,
+        ..effect_on(
+            range,
+            PictureEffect::IdCopy {
+                source,
+                remove_source,
+            },
+        )
+    }
+}
+
+/// Picture 5 with a Z-order and a Shift effect, picture 8 a different one.
+fn copy_fixture() -> Pictures {
+    let mut pictures = Pictures::new();
+    pictures.apply(show(5, 10, 20));
+    pictures.apply(show_file(8, "Picture/B.png"));
+    pictures.apply(effect_cmd(5, PictureEffect::ZOrder(4)));
+    pictures.apply(effect_cmd(5, SHIFT_7_3));
+    pictures
+}
+
+#[test]
+fn id_copy_clones_the_source_over_a_range_and_replaces_targets() {
+    let mut pictures = copy_fixture();
+    pictures.apply(id_copy((7, 9), 5, false, 0));
+    let source = pictures.get(5).unwrap().clone();
+    for id in [7, 8, 9] {
+        assert_eq!(pictures.get(id), Some(&source), "id {id}");
+    }
+    assert_eq!(source.z_order, 4);
+    assert_eq!(source.source, file("Picture/A.png"));
+}
+
+#[test]
+fn id_copy_to_one_id_keeps_the_source() {
+    let mut pictures = copy_fixture();
+    pictures.apply(id_copy((6, 6), 5, false, 0));
+    assert_eq!(pictures.get(6), pictures.get(5));
+    assert!(pictures.get(5).is_some());
+}
+
+#[test]
+fn id_copy_clears_an_erased_slot_of_the_target() {
+    let mut pictures = copy_fixture();
+    pictures.set_keep_erased_slots(true);
+    pictures.apply(erase_now(8, 8));
+    assert!(pictures.erased_slots.contains_key(&8));
+    pictures.apply(id_copy((8, 8), 5, false, 0));
+    assert!(!pictures.erased_slots.contains_key(&8));
+    assert_eq!(pictures.get(8), pictures.get(5));
+}
+
+#[test]
+fn id_copy_and_move_ignore_a_missing_source() {
+    for remove_source in [false, true] {
+        let mut pictures = copy_fixture();
+        pictures.apply(id_copy((1, 3), 99, remove_source, 0));
+        assert!(pictures.get(1).is_none());
+        assert!(pictures.get(5).is_some());
+    }
+}
+
+#[test]
+fn id_copy_and_move_onto_the_source_alone_change_nothing() {
+    for remove_source in [false, true] {
+        let mut pictures = copy_fixture();
+        let before = pictures.get(5).cloned();
+        pictures.apply(id_copy((5, 5), 5, remove_source, 0));
+        assert_eq!(pictures.get(5).cloned(), before);
+    }
+}
+
+#[test]
+fn id_move_erases_the_source_and_places_the_clone() {
+    let mut pictures = copy_fixture();
+    let before = pictures.get(5).cloned().unwrap();
+    pictures.apply(id_copy((10, 11), 5, true, 0));
+    assert!(pictures.get(5).is_none());
+    assert_eq!(pictures.get(10), Some(&before));
+    assert_eq!(pictures.get(11), Some(&before));
+}
+
+#[test]
+fn delayed_id_copy_and_move_run_when_the_delay_ends() {
+    let mut pictures = copy_fixture();
+    pictures.apply(id_copy((10, 10), 5, true, 2));
+    assert!(pictures.get(10).is_none());
+    assert!(pictures.get(5).is_some());
+    pictures.tick();
+    pictures.tick();
+    assert!(pictures.get(10).is_none());
+    pictures.tick();
+    assert!(pictures.get(10).is_some());
+    assert!(pictures.get(5).is_none());
+}

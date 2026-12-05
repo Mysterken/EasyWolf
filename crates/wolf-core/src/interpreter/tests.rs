@@ -694,7 +694,20 @@ fn extended_picture_effect_kinds_are_accepted() {
         };
         effect_command(&command, &scope, 1).map(|picture| picture.action)
     };
-    assert_eq!(found(16), Some(PictureAction::Effect(PictureEffect::NoOp)));
+    assert_eq!(
+        found(16),
+        Some(PictureAction::Effect(PictureEffect::IdCopy {
+            source: 255,
+            remove_source: true,
+        }))
+    );
+    assert_eq!(
+        found(15),
+        Some(PictureAction::Effect(PictureEffect::IdCopy {
+            source: 255,
+            remove_source: false,
+        }))
+    );
     assert_eq!(
         found(14),
         Some(PictureAction::Effect(PictureEffect::RelOpacity {

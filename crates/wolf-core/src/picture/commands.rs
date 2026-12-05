@@ -144,6 +144,14 @@ impl Pictures {
     /// Gives `effect` to the pictures of `lo..=hi`: those shown, those a delayed Show
     /// waits for, and those erased this tick when their effects are kept.
     fn apply_effect_range(&mut self, lo: i32, hi: i32, effect: PictureEffect) {
+        if let PictureEffect::IdCopy {
+            source,
+            remove_source,
+        } = effect
+        {
+            self.copy_picture(lo, hi, source, remove_source);
+            return;
+        }
         for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
             apply_effect_to_shown(picture, effect);
         }
@@ -154,6 +162,25 @@ impl Pictures {
             for (effects, z_order) in self.erased_in_tick.range_mut(lo..=hi).map(|(_, e)| e) {
                 apply_effect_to(effects, z_order, effect);
             }
+        }
+    }
+
+    /// Clones the shown picture `source` onto every ID of `lo..=hi`, erasing `source` at once
+    /// first when `remove_source`. Nothing happens when `source` is not shown or is the only
+    /// ID of the range.
+    fn copy_picture(&mut self, lo: i32, hi: i32, source: i32, remove_source: bool) {
+        let Some(cloned) = self.shown.get(&source).cloned() else {
+            return;
+        };
+        if lo == source && hi == source {
+            return;
+        }
+        if remove_source {
+            self.erase_range(source, source, 0);
+        }
+        for id in show_range(lo, hi) {
+            self.erased_slots.remove(&id);
+            self.shown.insert(id, cloned.clone());
         }
     }
 
