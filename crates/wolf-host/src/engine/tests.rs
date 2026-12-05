@@ -256,13 +256,13 @@ fn a_fog_number_past_the_list_is_reported_and_draws_nothing() {
 }
 
 #[test]
-fn a_fog_image_not_larger_than_the_screen_is_reported() {
+fn a_fog_image_smaller_than_the_screen_is_still_drawn() {
     let mut host = host_with_fog_list((319, 240));
     set_fog(&mut host, 0);
     host.step();
-    assert!(host.fog_texture.is_none());
-    assert!(!host.fog.is_drawn());
-    assert_eq!(host.faults().len(), 1, "{:?}", host.faults());
+    assert!(host.fog_texture.is_some());
+    assert!(host.fog.is_drawn());
+    assert!(host.faults().is_empty(), "{:?}", host.faults());
 }
 
 #[test]

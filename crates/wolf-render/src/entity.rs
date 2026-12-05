@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use wolf_core::actor::EventActor;
 use wolf_core::contact;
+use wolf_core::picture::BlendMode;
 use wolf_core::{CharacterEffects, Follower, NO_SHADOW, Player, event_sheet_column};
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 
@@ -145,6 +146,9 @@ pub struct RenderEntity<'a> {
     pub masked: bool,
     /// The extra sheets drawn behind and over the base sheet ([`SheetOverlays`]).
     pub overlays: Option<SheetOverlays<'a>>,
+    /// How the graphic is combined with what is under it: the event page's render mode. The
+    /// shadow and a map zoom-out always draw normally.
+    pub blend: BlendMode,
 }
 
 impl<'a> RenderEntity<'a> {
@@ -170,6 +174,7 @@ impl<'a> RenderEntity<'a> {
             walk_animation: player.walk_animation,
             bush: false,
             masked: false,
+            blend: BlendMode::Normal,
             above_characters: false,
             pass_through: false,
             overlays: None,
@@ -195,6 +200,7 @@ impl<'a> RenderEntity<'a> {
             walk_animation: false,
             bush: false,
             masked: false,
+            blend: BlendMode::Normal,
             above_characters: false,
             pass_through: false,
             overlays: None,
@@ -223,6 +229,7 @@ impl<'a> RenderEntity<'a> {
             walk_animation: true,
             bush: false,
             masked: false,
+            blend: BlendMode::Normal,
             above_characters: false,
             pass_through: false,
             overlays: None,
@@ -464,6 +471,7 @@ impl<'a> RenderEntity<'a> {
             walk_animation: true,
             bush: false,
             masked: actor.is_some_and(|actor| actor.mask_enabled),
+            blend: BlendMode::from_code(i32::from(page.render_mode)).unwrap_or_default(),
             above_characters: actor.map_or_else(
                 || page.has_option(page_options::ABOVE_CHARACTERS),
                 |actor| actor.has_option(page_options::ABOVE_CHARACTERS),
@@ -790,7 +798,8 @@ pub fn draw_entity(
             at,
             opacity,
             tint,
-        } => texture.blit_rect_toned(dest, at.0, at.1, src, opacity, tint),
+            blend,
+        } => blit_blended(dest, texture, src, at, opacity, tint, blend),
         EntityBlit::Stretched {
             texture,
             src,
@@ -798,6 +807,48 @@ pub fn draw_entity(
             opacity,
         } => texture.blit_rect_stretched(dest, rect, src, opacity),
     });
+}
+
+/// [`Texture::blit_rect_toned`] with a blend mode. Normal blending is the plain blit; the others
+/// draw the toned, opacity-scaled source into a transparent scratch image and combine each pixel
+/// with `dest` by its own alpha (add, subtract, or multiply toward `dest * source / 255`).
+fn blit_blended(
+    dest: &mut FrameBuffer,
+    texture: &Texture,
+    src: Rect,
+    at: (i32, i32),
+    opacity: u8,
+    tint: [i32; 3],
+    blend: BlendMode,
+) {
+    if blend == BlendMode::Normal {
+        texture.blit_rect_toned(dest, at.0, at.1, src, opacity, tint);
+        return;
+    }
+    let mut layer = FrameBuffer::new(src.width, src.height);
+    layer.clear(Color::TRANSPARENT);
+    texture.blit_rect_toned(&mut layer, 0, 0, src, opacity, tint);
+    for y in 0..layer.height {
+        for x in 0..layer.width {
+            let Some(color) = layer.get_pixel(x, y) else {
+                continue;
+            };
+            if color.a == 0 {
+                continue;
+            }
+            let (Some(dx), Some(dy)) = (at.0.checked_add_unsigned(x), at.1.checked_add_unsigned(y))
+            else {
+                continue;
+            };
+            let (Ok(ux), Ok(uy)) = (u32::try_from(dx), u32::try_from(dy)) else {
+                continue;
+            };
+            if let Some(mut under) = dest.get_pixel(ux, uy) {
+                crate::picture::blend_non_normal(color, &mut under, blend);
+                dest.set_pixel(dx, dy, under);
+            }
+        }
+    }
 }
 
 /// One draw of an entity ([`entity_blits`]).
@@ -811,6 +862,7 @@ pub(crate) enum EntityBlit<'a> {
         at: (i32, i32),
         opacity: u8,
         tint: [i32; 3],
+        blend: BlendMode,
     },
     /// `src` of `texture` stretched (nearest) over the screen rectangle `rect` at `opacity`
     /// ([`Texture::blit_rect_stretched`]).
@@ -854,6 +906,7 @@ pub(crate) fn entity_blits<'a>(
                         at,
                         opacity,
                         tint,
+                        blend: entity.blend,
                     });
                 });
             });
@@ -866,6 +919,7 @@ pub(crate) fn entity_blits<'a>(
                 at,
                 opacity: entity.opacity,
                 tint,
+                blend: entity.blend,
             });
         }
     }
@@ -881,7 +935,7 @@ pub(crate) fn entity_blits<'a>(
 /// On a square (□, "bush") tile a grounded character's shadow is drawn at a third of that opacity
 /// ([`BUSH_SHADOW_DIVISOR`]); a lifted one casts it as usual.
 ///
-/// Not modelled: the character's blend mode.
+/// The shadow always draws normally, whatever the character's blend mode.
 pub(crate) fn shadow_placement<'a>(
     camera: &Camera2D,
     entity: &RenderEntity<'a>,

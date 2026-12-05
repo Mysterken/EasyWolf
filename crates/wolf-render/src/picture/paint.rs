@@ -519,7 +519,7 @@ pub(super) fn div_255(x: u32) -> u32 {
 }
 
 #[inline(always)]
-pub(super) fn blend_non_normal(color: Color, dst: &mut Color, blend: BlendMode) {
+pub(crate) fn blend_non_normal(color: Color, dst: &mut Color, blend: BlendMode) {
     if color.a == u8::MAX {
         match blend {
             BlendMode::Add => {

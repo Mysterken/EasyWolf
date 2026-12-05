@@ -323,6 +323,22 @@ mod tests {
     }
 
     #[test]
+    fn an_image_smaller_than_the_frame_tiles_across_all_of_it() {
+        let texture = Texture::from_rgba(2, 2, vec![Color::rgb(10, 20, 30); 4]).unwrap();
+        let mut dest = FrameBuffer::new(9, 7);
+        render_fog(
+            &mut dest,
+            &Fog {
+                texture: &texture,
+                shift: (1, 1),
+                blend: FogBlend::Add,
+                alpha: 255,
+            },
+        );
+        assert!(dest.pixels.iter().all(|&p| p == Color::rgb(10, 20, 30)));
+    }
+
+    #[test]
     fn an_empty_image_draws_nothing() {
         let empty = Texture::from_rgba(0, 0, Vec::new()).unwrap();
         let mut dest = FrameBuffer::new(4, 4);

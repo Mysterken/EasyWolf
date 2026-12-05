@@ -160,9 +160,9 @@ pub enum FogLoad {
 /// Why a fog image cannot be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FogImageError {
-    /// "The revised fog image is not larger than one screen!": smaller than
-    /// the screen in either direction (equal is fine).
-    NotLargerThanScreen,
+    /// The image has no pixels (zero width or height). Images smaller than
+    /// the screen are fine: they tile.
+    Empty,
 }
 
 /// An image size in 1/8 pixel.
@@ -252,14 +252,16 @@ impl FogLayer {
     }
 
     /// The image `sync` asked for loaded with this size; `screen` is the
-    /// game's resolution. On an error the layer draws nothing.
+    /// game's resolution. Any image with pixels is accepted and tiled, even
+    /// one smaller than the screen; an empty one leaves the layer drawing
+    /// nothing.
     pub fn image_ready(
         &mut self,
         size: (u32, u32),
-        screen: (u32, u32),
+        _screen: (u32, u32),
     ) -> Result<(), FogImageError> {
-        if size.0 < screen.0 || size.1 < screen.1 || size.0 == 0 || size.1 == 0 {
-            return Err(FogImageError::NotLargerThanScreen);
+        if size.0 == 0 || size.1 == 0 {
+            return Err(FogImageError::Empty);
         }
         self.size = size;
         self.has_image = true;
@@ -567,21 +569,30 @@ mod tests {
     }
 
     #[test]
-    fn an_image_smaller_than_the_screen_is_refused() {
+    fn an_image_smaller_than_the_screen_is_still_drawn() {
+        let dbs = databases(&[("Fog/a.png", 0, 0, 0)], true);
+        let mut variables = vars(0);
+        let mut layer = FogLayer::new();
+        layer.sync(&mut variables, &dbs);
+        assert_eq!(layer.image_ready((800, 600), (1280, 720)), Ok(()));
+        assert!(layer.is_drawn());
+    }
+
+    #[test]
+    fn an_empty_image_is_refused() {
         let dbs = databases(&[("Fog/a.png", 0, 0, 0)], true);
         let mut variables = vars(0);
         let mut layer = FogLayer::new();
         layer.sync(&mut variables, &dbs);
         assert_eq!(
-            layer.image_ready((639, 480), (640, 480)),
-            Err(FogImageError::NotLargerThanScreen)
+            layer.image_ready((0, 480), (640, 480)),
+            Err(FogImageError::Empty)
         );
         assert_eq!(
-            layer.image_ready((640, 479), (640, 480)),
-            Err(FogImageError::NotLargerThanScreen)
+            layer.image_ready((640, 0), (640, 480)),
+            Err(FogImageError::Empty)
         );
         assert!(!layer.is_drawn());
-        // Equal is fine.
         assert_eq!(layer.image_ready((640, 480), (640, 480)), Ok(()));
         assert!(layer.is_drawn());
     }

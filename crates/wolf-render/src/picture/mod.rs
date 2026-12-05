@@ -61,6 +61,7 @@ pub use cache::{BUILD_AFTER_REQUESTS, BilinearCache, DEFAULT_BUDGET, DEFAULT_MAX
 use filter::filtered_image;
 pub use filter::{FILTERED_BUDGET, FILTERED_MAX_ENTRIES, FilteredTextureCache, apply_filters};
 pub use gpu_bake::{CroppedLayer, PictureBakes, additive_remainder};
+pub(crate) use paint::blend_non_normal;
 use shape::*;
 pub use shape::{SQUARE, Shape, TriangleDirection, shape};
 use text::*;
