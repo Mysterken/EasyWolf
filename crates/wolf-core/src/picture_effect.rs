@@ -151,9 +151,7 @@ pub enum PictureEffect {
     /// its neutral state. The picture's look, motion, pattern and Z-order are
     /// kept.
     ResetEffects,
-    /// Types 15 and 16: Game.exe's table jumps straight to the
-    /// exit; the editor offers them, and nothing
-    /// happens.
+    /// An effect that changes nothing.
     NoOp,
     /// Types 21..=24 and 26: adds an image filter to a file picture's stack,
     /// kept on the picture ([`crate::picture::Picture::filters`]) rather than
@@ -171,6 +169,16 @@ pub enum PictureEffect {
     /// Type 20 (video volume): the picture's video volume in percent,
     /// clamped to `0..=100`.
     VideoVolume(i32),
+    /// Types 15 (copy) and 16 (move): the picture `source` is cloned onto
+    /// every ID of the range, replacing what is there. A move also erases
+    /// `source` first. Nothing happens when `source` is not shown or is the
+    /// only ID of the range. Done by [`crate::picture::Pictures`].
+    IdCopy {
+        /// ID of the picture to clone.
+        source: i32,
+        /// Whether the source is erased (type 16) or kept (type 15).
+        remove_source: bool,
+    },
     /// Types 17, understood but not modelled: the setter
     /// takes the command and the picture's look stays as it is. `value` is
     /// the first parameter (`p1`), `duration` the divided duration.
@@ -928,7 +936,10 @@ impl PictureEffects {
                 self.video.playback.volume_pct = percent.clamp(0, 100);
             }
             // Set on the picture by [`crate::picture::Pictures`].
-            PictureEffect::ZOrder(_) | PictureEffect::Filter(_) | PictureEffect::ResetFilters => {}
+            PictureEffect::ZOrder(_)
+            | PictureEffect::Filter(_)
+            | PictureEffect::ResetFilters
+            | PictureEffect::IdCopy { .. } => {}
             // Understood, not modelled (see the variants).
             PictureEffect::NoOp | PictureEffect::Extended { .. } => {}
         }
@@ -1117,6 +1128,7 @@ crate::savestate::codec::persist_enum!(PictureEffect {
     18 => VideoSpeed(percent),
     19 => VideoSeek(ms),
     20 => VideoVolume(percent),
+    21 => IdCopy { source, remove_source },
 });
 crate::savestate::codec::persist_enum!(PictureFilter {
     0 => HsbRelative { hue, saturation, brightness },
