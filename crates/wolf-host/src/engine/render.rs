@@ -267,8 +267,8 @@ impl EngineHost {
     }
 
     /// Loads the image the fog layer asked for. A missing image, a row the
-    /// list does not have and an image not larger than the screen are
-    /// reported once, and the fog is not drawn.
+    /// list does not have and an empty image are reported once, and the fog
+    /// is not drawn. An image smaller than the screen is tiled.
     pub(super) fn load_fog(&mut self, load: FogLoad) {
         self.fog_texture = None;
         let file = match load {
@@ -300,10 +300,7 @@ impl EngineHost {
         {
             self.record_fault(
                 FaultCategory::MissingImage,
-                format!(
-                    "fog {file:?} is not larger than one screen! > W{} H{} (need above {}x{})",
-                    texture.width, texture.height, screen.0, screen.1
-                ),
+                format!("fog {file:?} has no pixels"),
             );
             return;
         }

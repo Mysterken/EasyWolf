@@ -36,6 +36,7 @@ fn sheet_entity(texture: &Texture, tile_y: f32) -> RenderEntity<'_> {
         walk_animation: true,
         bush: false,
         masked: false,
+        blend: BlendMode::Normal,
         above_characters: false,
         pass_through: false,
         overlays: None,
@@ -656,6 +657,7 @@ fn sheet_at<'a>(texture: &'a Texture, shadow: &'a Texture, height: i32) -> Rende
         walk_animation: true,
         bush: false,
         masked: false,
+        blend: BlendMode::Normal,
         above_characters: false,
         pass_through: false,
         overlays: None,
@@ -1109,4 +1111,85 @@ fn a_looping_map_moves_characters_to_the_copy_nearest_the_view() {
     // A map with no size moves nothing.
     wrap_into_view(&mut entities, &camera, (0.0, 0.0), (true, true));
     assert_eq!((entities[0].world_x, entities[0].world_y), (68.0, 52.0));
+}
+
+/// A sheet entity covering the whole `TILE` x `TILE` frame, drawn with `blend` over `under`;
+/// returns the pixel in its middle.
+fn blended_pixel(source: Color, under: Color, blend: BlendMode) -> Color {
+    let sheet = solid_sheet(source);
+    let entity = RenderEntity {
+        blend,
+        ..sheet_entity(&sheet, 0.0)
+    };
+    let tiles = solid_tiles_texture(TILE);
+    let mut fb = FrameBuffer::new(TILE, TILE);
+    fb.clear(under);
+    draw_entity(&mut fb, &Camera2D::new(TILE, TILE), &entity, &tiles, TILE);
+    fb.get_pixel(1, 2).unwrap()
+}
+
+#[test]
+fn multiply_leaves_the_destination_under_a_transparent_pixel() {
+    let under = Color::rgb(200, 100, 50);
+    let source = Color {
+        a: 0,
+        ..Color::rgb(10, 20, 30)
+    };
+    assert_eq!(blended_pixel(source, under, BlendMode::Multiply), under);
+}
+
+#[test]
+fn multiply_scales_the_destination_by_an_opaque_pixel() {
+    let out = blended_pixel(
+        Color::rgb(255, 128, 0),
+        Color::rgb(200, 100, 50),
+        BlendMode::Multiply,
+    );
+    assert_eq!(out, Color::rgb(200, 50, 0));
+}
+
+#[test]
+fn multiply_keeps_a_black_destination_black() {
+    let out = blended_pixel(Color::rgb(200, 150, 100), Color::BLACK, BlendMode::Multiply);
+    assert_eq!(out, Color::BLACK);
+}
+
+#[test]
+fn add_and_subtract_combine_with_the_destination() {
+    let under = Color::rgb(100, 100, 250);
+    let source = Color::rgb(50, 120, 20);
+    assert_eq!(
+        blended_pixel(source, under, BlendMode::Add),
+        Color::rgb(150, 220, 255)
+    );
+    assert_eq!(
+        blended_pixel(source, under, BlendMode::Subtract),
+        Color::rgb(50, 0, 230)
+    );
+}
+
+#[test]
+fn normal_still_covers_the_destination() {
+    let out = blended_pixel(Color::rgb(1, 2, 3), Color::rgb(9, 9, 9), BlendMode::Normal);
+    assert_eq!(out, Color::rgb(1, 2, 3));
+}
+
+#[test]
+fn an_event_page_render_mode_picks_the_entity_blend() {
+    let textures = HashMap::new();
+    for (mode, expected) in [
+        (0, BlendMode::Normal),
+        (1, BlendMode::Add),
+        (2, BlendMode::Subtract),
+        (3, BlendMode::Multiply),
+        (9, BlendMode::Normal),
+    ] {
+        let mut page = test_page(5, "");
+        page.render_mode = mode;
+        let event = test_event(0, 1, 1, vec![page]);
+        let entity =
+            RenderEntity::from_event_page(&event, &event.pages[0], None, &textures, &[], TILE)
+                .unwrap();
+        assert_eq!(entity.blend, expected, "render mode {mode}");
+    }
 }

@@ -286,7 +286,16 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
                 at,
                 opacity,
                 tint,
-            } => self.blit(texture, src, at, Paint::toned(opacity, tint)),
+                blend,
+            } => self.blit(
+                texture,
+                src,
+                at,
+                Paint {
+                    blend,
+                    ..Paint::toned(opacity, tint)
+                },
+            ),
             EntityBlit::Stretched {
                 texture,
                 src,

@@ -58,6 +58,7 @@ fn entity<'a>(sheet: &'a Texture, (x, y): (f32, f32)) -> RenderEntity<'a> {
         walk_animation: true,
         bush: false,
         masked: false,
+        blend: BlendMode::Normal,
         above_characters: false,
         pass_through: false,
         overlays: None,
