@@ -25,6 +25,12 @@ pub struct DiskGame {
 /// `Data.wolf`). The search does not enter a game's own folders. `None` when
 /// there is no game.
 pub fn locate_game_dir(root: &Path) -> Option<DiskGame> {
+    locate_game_dir_reading(root, ArchiveNames::BUILTIN)
+}
+
+/// [`locate_game_dir`] for a front end whose registry reads the archive names `names`: a
+/// `Data.<ext>` or `BasicData.<ext>` it reads names a game too ([`find_data_root_reading`]).
+pub fn locate_game_dir_reading(root: &Path, names: ArchiveNames<'_>) -> Option<DiskGame> {
     let mut found: Vec<String> = Vec::new();
     // Folders to look in: the path relative to `root` (empty or
     // `/`-terminated), the folder, and its depth.
@@ -57,10 +63,7 @@ pub fn locate_game_dir(root: &Path) -> Option<DiskGame> {
             });
         let archive = files
             .iter()
-            .find(|name| {
-                name.eq_ignore_ascii_case(DATA_ARCHIVE)
-                    || name.eq_ignore_ascii_case(BASIC_DATA_ARCHIVE)
-            })
+            .find(|name| core_archive_prefix(name, names).is_some())
             .map(|name| format!("{prefix}{name}"));
         let is_game = basic_data.is_some() || archive.is_some();
         found.extend(basic_data.into_iter().chain(archive));
@@ -71,7 +74,7 @@ pub fn locate_game_dir(root: &Path) -> Option<DiskGame> {
             }
         }
     }
-    let data_root = find_data_root(found.iter().map(String::as_str));
+    let data_root = find_data_root_reading(found.iter().map(String::as_str), names);
     if data_root.kind == RootKind::Unknown {
         return None;
     }
@@ -93,6 +96,11 @@ pub fn locate_game_dir(root: &Path) -> Option<DiskGame> {
 /// protection's own packaging ([`refusal_for_paths`]): only names are looked
 /// at, to [`MAX_SEARCH_DEPTH`] levels and a bounded number of files.
 pub fn disk_refusal(root: &Path) -> Option<Refusal> {
+    disk_refusal_reading(root, ArchiveNames::BUILTIN)
+}
+
+/// [`disk_refusal`] where an archive `names` reads is no renamed one ([`refusal_for_paths_reading`]).
+pub fn disk_refusal_reading(root: &Path, names: ArchiveNames<'_>) -> Option<Refusal> {
     const MAX_FILES: usize = 20_000;
     let mut found: Vec<String> = Vec::new();
     let mut pending = vec![(String::new(), root.to_path_buf(), 0)];
@@ -111,7 +119,7 @@ pub fn disk_refusal(root: &Path) -> Option<Refusal> {
             break;
         }
     }
-    refusal_for_paths(&found)
+    refusal_for_paths_reading(&found, names)
 }
 
 /// The first `len` bytes (fewer for a shorter file) of the file `relative` in

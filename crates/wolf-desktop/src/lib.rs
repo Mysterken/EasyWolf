@@ -159,7 +159,7 @@ fn load_game_with(
     boot: &options::BootFlags,
     discover: &dyn Fn(Option<&std::path::Path>, &ContainerRegistry) -> Option<PathBuf>,
 ) -> Result<Game, Box<dyn std::error::Error>> {
-    match launch::resolve(argument) {
+    match launch::resolve(argument, wolf_host::ArchiveNames::of(registry)) {
         launch::Source::Archive(path) => {
             let wolf_host::zip_files::ZipGame { files, fonts, icon } =
                 wolf_host::zip_files::open_archive_game(&path, registry)?;
@@ -190,9 +190,10 @@ fn load_game_with(
                     .file_name()
                     .is_some_and(|name| name.eq_ignore_ascii_case("Data"));
                 let parent = dir.parent().filter(|_| named_data);
+                let names = wolf_host::ArchiveNames::of(registry);
                 if let Some(refusal) = std::iter::once(dir.as_path())
                     .chain(parent)
-                    .find_map(wolf_host::sideload::disk_refusal)
+                    .find_map(|dir| wolf_host::sideload::disk_refusal_reading(dir, names))
                 {
                     return Err(refusal.to_string().into());
                 }

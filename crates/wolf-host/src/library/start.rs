@@ -15,9 +15,9 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use super::{DiskLibrary, Session, equip_host, font_files_in, refusal_message, seed_random};
-use crate::containers::RegistrySeed;
+use crate::containers::{ArchiveNames, RegistrySeed};
 use crate::files::DirLayers;
-use crate::sideload::{GameDescriptor, locate_game_dir};
+use crate::sideload::{GameDescriptor, locate_game_dir_reading};
 use crate::zip_files::{ZipFiles, layer_zip, open_zip_parts};
 use crate::{AssetLoader, EngineHost, EnginePrep, GameFiles, LoadedGame, PatchStore};
 
@@ -144,8 +144,8 @@ impl StartJob {
 }
 
 /// The error for a folder that holds no game.
-fn no_game(source_path: &std::path::Path) -> String {
-    crate::sideload::disk_refusal(source_path).map_or_else(
+fn no_game(source_path: &std::path::Path, names: ArchiveNames<'_>) -> String {
+    crate::sideload::disk_refusal_reading(source_path, names).map_or_else(
         || format!("{} holds no game", source_path.display()),
         |refusal| refusal.to_string(),
     )
@@ -158,13 +158,14 @@ fn prepare(request: StartRequest) -> Result<PreparedStart, String> {
     let _ = crate::FontLibrary::system();
     let registry = request.registry.registry();
     let (source, files, fonts) = if request.is_archive {
-        let (zip, fonts) =
-            open_zip_parts(&request.source_path).map_err(|error| error.to_string())?;
+        let (zip, fonts) = open_zip_parts(&request.source_path, ArchiveNames::of(&registry))
+            .map_err(|error| error.to_string())?;
         let files = layer_zip(zip.clone(), &registry);
         (StartSource::Zip(zip), files, fonts)
     } else {
-        let found =
-            locate_game_dir(&request.source_path).ok_or_else(|| no_game(&request.source_path))?;
+        let names = ArchiveNames::of(&registry);
+        let found = locate_game_dir_reading(&request.source_path, names)
+            .ok_or_else(|| no_game(&request.source_path, names))?;
         let fonts = found
             .game_dirs
             .first()

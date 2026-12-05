@@ -13,7 +13,7 @@ use crate::game_controls::ControlsCache;
 use crate::game_metadata::{GameMetadata, MetadataStore};
 use crate::importer::RemoveJob;
 use crate::saves::SaveStore;
-use crate::sideload::{GameDescriptor, locate_game_dir};
+use crate::sideload::{GameDescriptor, locate_game_dir_reading};
 use crate::zip_files::{ZipGame, open_zip_game};
 use crate::{AssetLoader, ContainerRegistry, DiskGameFolder, EngineHost, GameFiles, PatchStore};
 
@@ -197,6 +197,12 @@ pub trait GameLibrary {
         Err("This game cannot be started in the background.".to_owned())
     }
 
+    /// The registry the library reads its games with, as a seed for the thread that adds one
+    /// ([`crate::importer::Placement::registry`]); `None` reads the built-in archives.
+    fn registry_seed(&self) -> Option<crate::RegistrySeed> {
+        None
+    }
+
     /// The folder an added game is copied into; `None` when the library takes no new game.
     fn import_dir(&self) -> Option<PathBuf> {
         None
@@ -360,6 +366,16 @@ fn is_zip_name(path: &Path) -> bool {
 /// it is), sorted by title and then path. A game reached twice (`dirs` or
 /// links naming one place) is listed once. Hidden entries are skipped.
 pub fn scan_dirs(dirs: &[PathBuf], singles: &[PathBuf]) -> Vec<GameDescriptor> {
+    scan_dirs_reading(dirs, singles, crate::ArchiveNames::BUILTIN)
+}
+
+/// [`scan_dirs`] for a library whose registry reads the archive names `names`: the games whose
+/// archives it reads are listed too ([`GameDescriptor::from_dir_reading`]).
+pub fn scan_dirs_reading(
+    dirs: &[PathBuf],
+    singles: &[PathBuf],
+    names: crate::ArchiveNames<'_>,
+) -> Vec<GameDescriptor> {
     let mut sources: Vec<PathBuf> = Vec::new();
     for dir in dirs {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -382,9 +398,9 @@ pub fn scan_dirs(dirs: &[PathBuf], singles: &[PathBuf]) -> Vec<GameDescriptor> {
             continue;
         }
         let game = if source.is_dir() {
-            GameDescriptor::from_dir(&source)
+            GameDescriptor::from_dir_reading(&source, names)
         } else if source.is_file() && is_zip_name(&source) {
-            GameDescriptor::from_zip(&source)
+            GameDescriptor::from_zip_reading(&source, names)
         } else {
             None
         };
@@ -664,8 +680,16 @@ impl DiskLibrary {
 }
 
 impl GameLibrary for DiskLibrary {
+    fn registry_seed(&self) -> Option<crate::RegistrySeed> {
+        Some(self.registry.seed())
+    }
+
     fn scan(&mut self) -> Vec<GameDescriptor> {
-        let mut games = scan_dirs(&self.location.game_dirs(), self.legacy.as_slice());
+        let mut games = scan_dirs_reading(
+            &self.location.game_dirs(),
+            self.legacy.as_slice(),
+            crate::ArchiveNames::of(&self.registry),
+        );
         if let Some(store) = self.metadata_store() {
             store.apply_all(&mut games);
         }
@@ -781,7 +805,8 @@ impl GameLibrary for DiskLibrary {
                 .ok()
                 .map(|zip| zip.files);
         }
-        let found = locate_game_dir(&game.source_path)?;
+        let found =
+            locate_game_dir_reading(&game.source_path, crate::ArchiveNames::of(&self.registry))?;
         Some(crate::open_dir_files_with(&found.data_dir, &self.registry))
     }
 
@@ -843,8 +868,9 @@ impl GameLibrary for DiskLibrary {
                 self.platform.as_ref(),
             );
         }
-        let found = locate_game_dir(&game.source_path).ok_or_else(|| {
-            crate::sideload::disk_refusal(&game.source_path).map_or_else(
+        let names = crate::ArchiveNames::of(&self.registry);
+        let found = locate_game_dir_reading(&game.source_path, names).ok_or_else(|| {
+            crate::sideload::disk_refusal_reading(&game.source_path, names).map_or_else(
                 || format!("{} holds no game", game.source_path.display()),
                 |refusal| refusal.to_string(),
             )

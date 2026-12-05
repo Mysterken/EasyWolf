@@ -45,6 +45,10 @@ The commit-msg hook (`.githooks/commit-msg`) also refuses a message naming it.
 
 Run `just unplug`, `git checkout Cargo.lock` if it still differs, commit, then `just plug` again. `just plug` turns the project hooks on (`core.hooksPath = .githooks`) when no hooks path is set, so the guard runs. A machine with its own hooks path should chain to `.githooks/pre-commit`.
 
+## What the players do with it
+
+Every check that recognises a game by its file names asks the plugged readers which names are game archives: opening a folder on desktop, the library scan, adding a game to the library (Android, desktop), a dropped ZIP or folder (web, desktop, Android). A `Data.<ext>` or `BasicData.<ext>` archive the plugin reads therefore names a game, and the name-only refusal of renamed archives leaves it alone; if the plugin then cannot read it, the player refuses it from its content as before.
+
 ## Continuous integration
 
-CI never has a `plugins/` folder or a plug block, so it builds and tests the stub.
+CI never has a `plugins/` folder or a plug block, so it builds and tests the stub. Run the test gates unplugged too: some tests check what the built-in readers refuse, and a plugin that reads more makes them fail.

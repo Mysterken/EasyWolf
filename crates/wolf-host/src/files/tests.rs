@@ -1228,8 +1228,11 @@ fn parity_backends() -> (BackendList, Vec<Scratch>) {
     let archive = zip(&entries);
     let zip_folder = Scratch::new("parity-zip");
     zip_folder.write("game.zip", &archive);
-    let (zip_files, _fonts) =
-        crate::zip_files::open_zip_parts(&zip_folder.0.join("game.zip")).unwrap();
+    let (zip_files, _fonts) = crate::zip_files::open_zip_parts(
+        &zip_folder.0.join("game.zip"),
+        crate::ArchiveNames::BUILTIN,
+    )
+    .unwrap();
     let index = StreamingIndex::new(read_zip_directory(&archive).unwrap(), archive.len() as u64);
     let streamed = StreamingVfs::new(Some(index));
     for path in PARITY_FILES {

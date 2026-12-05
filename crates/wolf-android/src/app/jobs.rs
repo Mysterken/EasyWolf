@@ -800,6 +800,10 @@ impl MobileApp {
             .library
             .as_ref()
             .and_then(|library| library.import_dir());
+        placement.registry = self
+            .library
+            .as_ref()
+            .and_then(|library| library.registry_seed());
         let Mode::Launcher(scene) = &mut self.mode else {
             return false;
         };

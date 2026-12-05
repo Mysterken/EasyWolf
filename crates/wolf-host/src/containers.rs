@@ -213,6 +213,50 @@ impl Formats {
     }
 }
 
+/// Which file names are archives inside a game (`Data.wolf`, `SE.wolf`): the built-in `.wolf`
+/// ones, or every name a registry's in-game providers claim ([`ContainerRegistry::is_container_name`]).
+///
+/// The checks that look at names alone ask it: finding a game's `Data` folder, refusing a
+/// protection's renamed archives, choosing the files an import copies. A registry that reads
+/// more formats has their games found and not refused; with [`Self::BUILTIN`], or the built-in
+/// registry, nothing changes.
+#[derive(Clone, Copy, Default)]
+pub struct ArchiveNames<'a> {
+    registry: Option<&'a ContainerRegistry>,
+}
+
+impl<'a> ArchiveNames<'a> {
+    /// The `.wolf` archives the player reads without anything added ([`crate::is_archive_name`]).
+    pub const BUILTIN: Self = Self { registry: None };
+
+    /// The archive names `registry` reads.
+    pub fn of(registry: &'a ContainerRegistry) -> Self {
+        Self {
+            registry: Some(registry),
+        }
+    }
+
+    /// Whether `name` (a file name or a path) is an archive inside a game.
+    pub fn reads(self, name: &str) -> bool {
+        match self.registry {
+            Some(registry) => registry.is_container_name(name),
+            None => crate::files::is_archive_name(name),
+        }
+    }
+}
+
+impl fmt::Debug for ArchiveNames<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.registry {
+            Some(registry) => f
+                .debug_tuple("ArchiveNames")
+                .field(&registry.ids())
+                .finish(),
+            None => f.write_str("ArchiveNames::BUILTIN"),
+        }
+    }
+}
+
 /// The container formats a front end reads, and the keys it reads them with.
 ///
 /// The registry can be shared between threads: its providers and resolvers are fixed when it is

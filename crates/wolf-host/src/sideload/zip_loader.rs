@@ -386,10 +386,24 @@ pub fn read_zip_entry_from(
 /// The archive cannot be read ([`read_zip_directory`]), or an entry the game
 /// needs cannot ([`read_zip_entry`]).
 pub fn load_zip(bytes: &[u8]) -> Result<Sideloaded, SideloadError> {
+    load_zip_reading(bytes, ArchiveNames::BUILTIN)
+}
+
+/// [`load_zip`] for a front end whose registry reads the archive names `names`
+/// ([`ingest_reading`]).
+///
+/// # Errors
+///
+/// As [`load_zip`].
+pub fn load_zip_reading(
+    bytes: &[u8],
+    names: ArchiveNames<'_>,
+) -> Result<Sideloaded, SideloadError> {
     let entries = read_zip_directory(bytes)?;
-    ingest(
+    ingest_reading(
         entries.iter().map(|entry| (entry.name.clone(), entry)),
         |entry| read_zip_entry(bytes, entry),
+        names,
     )
 }
 
@@ -433,14 +447,19 @@ impl ArchiveKind {
 ///
 /// The archive cannot be read, or an entry the game needs cannot.
 pub fn load_7z(bytes: Vec<u8>) -> Result<Sideloaded, SideloadError> {
+    load_7z_reading(bytes, ArchiveNames::BUILTIN)
+}
+
+fn load_7z_reading(bytes: Vec<u8>, names: ArchiveNames<'_>) -> Result<Sideloaded, SideloadError> {
     #[cfg(feature = "archive-7z")]
     {
         let len = bytes.len() as u64;
         let source = SevenZSource::new(Arc::new(bytes), len).map_err(SideloadError::new)?;
-        load_source(&source)
+        load_source(&source, names)
     }
     #[cfg(not(feature = "archive-7z"))]
     {
+        let _ = names;
         drop(bytes);
         Err(SideloadError::new("this build does not read .7z archives"))
     }
@@ -452,14 +471,19 @@ pub fn load_7z(bytes: Vec<u8>) -> Result<Sideloaded, SideloadError> {
 ///
 /// As [`load_7z`].
 pub fn load_rar(bytes: Vec<u8>) -> Result<Sideloaded, SideloadError> {
+    load_rar_reading(bytes, ArchiveNames::BUILTIN)
+}
+
+fn load_rar_reading(bytes: Vec<u8>, names: ArchiveNames<'_>) -> Result<Sideloaded, SideloadError> {
     #[cfg(feature = "archive-rar")]
     {
         let len = bytes.len() as u64;
         let source = RarSource::new(Arc::new(bytes), len).map_err(SideloadError::new)?;
-        load_source(&source)
+        load_source(&source, names)
     }
     #[cfg(not(feature = "archive-rar"))]
     {
+        let _ = names;
         drop(bytes);
         Err(SideloadError::new("this build does not read .rar archives"))
     }
@@ -472,19 +496,35 @@ pub fn load_rar(bytes: Vec<u8>) -> Result<Sideloaded, SideloadError> {
 ///
 /// As [`load_zip`], [`load_7z`] and [`load_rar`].
 pub fn load_archive(bytes: &[u8]) -> Result<Sideloaded, SideloadError> {
+    load_archive_reading(bytes, ArchiveNames::BUILTIN)
+}
+
+/// [`load_archive`] for a front end whose registry reads the archive names `names`
+/// ([`ingest_reading`]).
+///
+/// # Errors
+///
+/// As [`load_archive`].
+pub fn load_archive_reading(
+    bytes: &[u8],
+    names: ArchiveNames<'_>,
+) -> Result<Sideloaded, SideloadError> {
     // A ZIP is read where it lies; the others are read through a source that owns its bytes.
     match ArchiveKind::from_magic(bytes) {
-        Some(ArchiveKind::SevenZ) => load_7z(bytes.to_vec()),
-        Some(ArchiveKind::Rar) => load_rar(bytes.to_vec()),
-        Some(ArchiveKind::Zip) | None => load_zip(bytes),
+        Some(ArchiveKind::SevenZ) => load_7z_reading(bytes.to_vec(), names),
+        Some(ArchiveKind::Rar) => load_rar_reading(bytes.to_vec(), names),
+        Some(ArchiveKind::Zip) | None => load_zip_reading(bytes, names),
     }
 }
 
 /// The game in `source`, every file of it read into memory.
 #[cfg(any(feature = "archive-7z", feature = "archive-rar"))]
-pub(super) fn load_source(source: &dyn GameSource) -> Result<Sideloaded, SideloadError> {
+pub(super) fn load_source(
+    source: &dyn GameSource,
+    names: ArchiveNames<'_>,
+) -> Result<Sideloaded, SideloadError> {
     let listing = source.list().map_err(SideloadError::new)?;
-    ingest(
+    ingest_reading(
         listing
             .iter()
             .enumerate()
@@ -500,6 +540,7 @@ pub(super) fn load_source(source: &dyn GameSource) -> Result<Sideloaded, Sideloa
                 .map_err(|error| failed(&error))?;
             Ok(bytes)
         },
+        names,
     )
 }
 

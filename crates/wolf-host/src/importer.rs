@@ -9,7 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use crate::import::{ImportError, ImportOptions, Progress, import_game, import_game_replacing};
+use crate::containers::{ArchiveNames, RegistrySeed};
+use crate::import::{
+    ImportError, ImportOptions, Progress, import_game_reading, import_game_replacing_reading,
+};
 use crate::sideload::{
     ArchiveKind, GameDescriptor, GameFingerprint, probe_disk_identity, probe_game_identity,
     probe_zip_identity,
@@ -257,6 +260,10 @@ pub struct Placement {
     pub existing: Vec<ExistingGame>,
     /// What the player decided when asked.
     pub choice: DuplicateChoice,
+    /// The registry the game is read with, as a seed (the copy runs on a thread of its own):
+    /// the archives it reads are found and copied ([`crate::import::import_game_reading`]).
+    /// `None` reads the built-in ones.
+    pub registry: Option<RegistrySeed>,
 }
 
 /// What the worker found to do with a pick.
@@ -669,6 +676,10 @@ fn run(
     let progress = |now: Progress| {
         *shared.progress.lock().unwrap_or_else(|e| e.into_inner()) = now;
     };
+    let registry = placement.registry.as_ref().map(RegistrySeed::registry);
+    let names = registry
+        .as_ref()
+        .map_or(ArchiveNames::BUILTIN, ArchiveNames::of);
     let Plan::Game(planned) = plan;
     match decide_target(&*source, picked, dest_root, planned, placement)? {
         Target::New(slug) => {
@@ -677,10 +688,10 @@ fn run(
             if archive_by_hand(dest_root, &slug, placement.source_archive.as_deref()) {
                 return Err(ImportError::AlreadyAdded(slug));
             }
-            import_game(&*source, dest_root, &slug, &options, &progress)
+            import_game_reading(&*source, dest_root, &slug, &options, names, &progress)
         }
         Target::Replace(folder) => {
-            import_game_replacing(&*source, dest_root, &folder, &options, &progress)
+            import_game_replacing_reading(&*source, dest_root, &folder, &options, names, &progress)
         }
     }
 }

@@ -90,7 +90,8 @@ use web_sys::{
 use wolf_core::{InputSnapshot, SeededRandom, StepUnit};
 use wolf_host::pack_config::{PACK_CONFIG_FILE, SettingsPolicy};
 use wolf_host::{
-    AssetLoader, ContainerRegistry, EngineHost, EntryKey, GameFiles, HudMode, MemoryFiles,
+    ArchiveNames, AssetLoader, ContainerRegistry, EngineHost, EntryKey, GameFiles, HudMode,
+    MemoryFiles,
 };
 use wolf_host_ui::SettingsSession;
 
@@ -211,6 +212,23 @@ mod tests {
         assert_eq!(game.needs_key(), false);
         let files = game.game_files().expect("files");
         assert_eq!(files.read("SE/BGM/Song.ogg"), Some(b"OggS".to_vec()));
+    }
+
+    #[test]
+    fn a_dropped_folder_of_archives_the_registry_reads_is_taken() {
+        let paths: Vec<String> = [
+            "G/GamePro.exe",
+            "G/Data/BasicData.data",
+            "G/Data/MapData.data",
+        ]
+        .map(String::from)
+        .to_vec();
+        let payloads = vec![b"MZ".to_vec(), b"x".to_vec(), b"x".to_vec()];
+        let registry = wolf_host::sideload::test_support::registry_reading("data");
+        let mut game = WebGame::with_registry(registry);
+        assert_eq!(game.take_entries(paths.clone(), payloads.clone()), Ok(2));
+        let mut stock = WebGame::with_registry(ContainerRegistry::builtin());
+        assert!(stock.take_entries(paths, payloads).is_err());
     }
 
     #[test]

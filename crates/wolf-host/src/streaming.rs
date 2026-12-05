@@ -17,7 +17,7 @@ use crate::assets::{
 };
 use crate::containers::ContainerRegistry;
 use crate::files::{CaseIndex, GameFiles, data_path, join, list_keys};
-use crate::sideload::{ZipEntry, find_data_root, normalize_path};
+use crate::sideload::{ZipEntry, find_data_root_reading, normalize_path};
 
 /// The files the game cannot start without, in the order they are fetched:
 /// its settings, the databases (the system one in either spelling) and the
@@ -96,19 +96,29 @@ fn range_end(offset: u64, name_len: u64, compressed: u64, next_start: u64) -> u6
 impl StreamingIndex {
     /// The index of `entries`, read from the central directory of an archive
     /// of `total_archive_size` bytes. The `Data` folder is found in the
-    /// entries' names ([`find_data_root`]); entries outside it are left out.
+    /// entries' names ([`crate::sideload::find_data_root`]); entries outside it are left out.
     pub fn new(entries: Vec<ZipEntry>, total_archive_size: u64) -> Self {
+        Self::new_reading(entries, total_archive_size, crate::ArchiveNames::BUILTIN)
+    }
+
+    /// [`Self::new`] where the archives `names` reads name the `Data` folder too
+    /// ([`crate::sideload::find_data_root_reading`]).
+    pub fn new_reading(
+        entries: Vec<ZipEntry>,
+        total_archive_size: u64,
+        names: crate::ArchiveNames<'_>,
+    ) -> Self {
         let mut starts: Vec<u64> = entries.iter().map(ZipEntry::offset).collect();
         starts.sort_unstable();
         starts.dedup();
-        let names: Vec<Option<String>> = entries
+        let paths: Vec<Option<String>> = entries
             .iter()
             .map(|entry| normalize_path(&entry.name))
             .collect();
-        let root = find_data_root(names.iter().flatten().map(String::as_str));
+        let root = find_data_root_reading(paths.iter().flatten().map(String::as_str), names);
         let entries: BTreeMap<String, ZipEntry> = entries
             .into_iter()
-            .zip(names)
+            .zip(paths)
             .filter_map(|(entry, name)| {
                 let name = name?;
                 let head = name.get(..root.prefix.len())?;

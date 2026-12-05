@@ -3,7 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-use wolf_host::sideload::{ArchiveKind, locate_game_dir};
+use wolf_host::ArchiveNames;
+use wolf_host::sideload::{ArchiveKind, locate_game_dir_reading};
 
 /// Where the game to run comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,7 +26,7 @@ pub fn is_archive(path: &Path) -> bool {
 /// `/Data` appended: the data directory is searched for below it (a
 /// release folder, a nested `Release/Game/Data`, a folder holding
 /// `Data.wolf`), as for a dropped folder.
-pub fn resolve(argument: Option<&Path>) -> Source {
+pub fn resolve(argument: Option<&Path>, names: ArchiveNames<'_>) -> Source {
     let Some(path) = argument else {
         return Source::Disk(None);
     };
@@ -34,7 +35,7 @@ pub fn resolve(argument: Option<&Path>) -> Source {
     }
     let found = path
         .is_dir()
-        .then(|| locate_game_dir(path))
+        .then(|| locate_game_dir_reading(path, names))
         .flatten()
         .map(|game| game.data_dir);
     Source::Disk(Some(found.unwrap_or_else(|| path.to_path_buf())))
@@ -131,7 +132,7 @@ mod tests {
 
     #[test]
     fn no_argument_keeps_the_probed_defaults() {
-        assert_eq!(resolve(None), Source::Disk(None));
+        assert_eq!(resolve(None, ArchiveNames::BUILTIN), Source::Disk(None));
     }
 
     #[test]
@@ -141,7 +142,7 @@ mod tests {
             let path = root.join(name);
             write(&path, b"x");
             assert_eq!(
-                resolve(Some(&path)),
+                resolve(Some(&path), ArchiveNames::BUILTIN),
                 Source::Archive(path.clone()),
                 "{name}"
             );
@@ -149,10 +150,16 @@ mod tests {
         // Not an archive by name: a folder, or a file that is none of the three.
         let folder = root.join("folder.rar");
         std::fs::create_dir_all(&folder).unwrap();
-        assert_eq!(resolve(Some(&folder)), Source::Disk(Some(folder)));
+        assert_eq!(
+            resolve(Some(&folder), ArchiveNames::BUILTIN),
+            Source::Disk(Some(folder))
+        );
         let other = root.join("game.tar");
         write(&other, b"x");
-        assert_eq!(resolve(Some(&other)), Source::Disk(Some(other)));
+        assert_eq!(
+            resolve(Some(&other), ArchiveNames::BUILTIN),
+            Source::Disk(Some(other))
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -163,14 +170,26 @@ mod tests {
         let upper = root.join("GAME.ZIP");
         write(&lower, &zip(&[(b"BasicData/Game.dat", b"x", true)]));
         write(&upper, b"x");
-        assert_eq!(resolve(Some(&lower)), Source::Archive(lower.clone()));
-        assert_eq!(resolve(Some(&upper)), Source::Archive(upper));
+        assert_eq!(
+            resolve(Some(&lower), ArchiveNames::BUILTIN),
+            Source::Archive(lower.clone())
+        );
+        assert_eq!(
+            resolve(Some(&upper), ArchiveNames::BUILTIN),
+            Source::Archive(upper)
+        );
         // A missing zip, or a folder named like one, is not an archive.
         let missing = root.join("missing.zip");
-        assert_eq!(resolve(Some(&missing)), Source::Disk(Some(missing)));
+        assert_eq!(
+            resolve(Some(&missing), ArchiveNames::BUILTIN),
+            Source::Disk(Some(missing))
+        );
         let folder = root.join("folder.zip");
         std::fs::create_dir_all(&folder).unwrap();
-        assert_eq!(resolve(Some(&folder)), Source::Disk(Some(folder)));
+        assert_eq!(
+            resolve(Some(&folder), ArchiveNames::BUILTIN),
+            Source::Disk(Some(folder))
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -181,7 +200,7 @@ mod tests {
         write(&root.join("Release/Game/Data/BasicData/Game.dat"), b"x");
         write(&root.join("Plain/MapData/a.mps"), b"x");
         write(&root.join("Packed/Game/Data.wolf"), b"x");
-        let data = |name: &str| match resolve(Some(&root.join(name))) {
+        let data = |name: &str| match resolve(Some(&root.join(name)), ArchiveNames::BUILTIN) {
             Source::Disk(dir) => dir.unwrap(),
             Source::Archive(path) => panic!("{}", path.display()),
         };
@@ -193,6 +212,15 @@ mod tests {
         assert_eq!(data("Packed"), root.join("Packed/Game"));
         // No `BasicData/Game.dat` below: the folder as given.
         assert_eq!(data("Plain"), root.join("Plain"));
+        // Archives another registry reads name the data directory for it.
+        write(&root.join("Named/Game/GamePro.exe"), b"MZ");
+        write(&root.join("Named/Game/Data/BasicData.data"), b"x");
+        let registry = wolf_host::sideload::test_support::registry_reading("data");
+        assert_eq!(
+            resolve(Some(&root.join("Named")), ArchiveNames::of(&registry)),
+            Source::Disk(Some(root.join("Named/Game/Data")))
+        );
+        assert_eq!(data("Named"), root.join("Named"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -200,7 +228,7 @@ mod tests {
     fn nested_games_pass_the_data_directory_check() {
         let root = scratch_dir("checked");
         write(&root.join("Game/Data/BasicData/Game.dat"), b"x");
-        let Source::Disk(Some(dir)) = resolve(Some(&root)) else {
+        let Source::Disk(Some(dir)) = resolve(Some(&root), ArchiveNames::BUILTIN) else {
             panic!("a folder");
         };
         assert!(crate::asset_loader::is_data_dir(

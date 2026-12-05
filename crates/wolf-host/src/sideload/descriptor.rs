@@ -50,7 +50,13 @@ impl GameDescriptor {
     /// [`MAX_SEARCH_DEPTH`] folders down ([`locate_game_dir`]). `None` when it
     /// holds no WOLF game.
     pub fn from_dir(path: &Path) -> Option<Self> {
-        let game = locate_game_dir(path)?;
+        Self::from_dir_reading(path, ArchiveNames::BUILTIN)
+    }
+
+    /// [`Self::from_dir`] where the archives `names` reads name a game too
+    /// ([`locate_game_dir_reading`]).
+    pub fn from_dir_reading(path: &Path, names: ArchiveNames<'_>) -> Option<Self> {
+        let game = locate_game_dir_reading(path, names)?;
         let game_dat = (game.kind == RootKind::Loose)
             .then(|| read_ignoring_case(&game.data_dir, GAME_DAT))
             .flatten();
@@ -77,20 +83,26 @@ impl GameDescriptor {
     /// `icon.png`, `Game.exe`) are inflated. `None` when the archive holds no
     /// WOLF game or cannot be read.
     pub fn from_zip(path: &Path) -> Option<Self> {
+        Self::from_zip_reading(path, ArchiveNames::BUILTIN)
+    }
+
+    /// [`Self::from_zip`] where the archives `names` reads name a game too
+    /// ([`find_data_root_reading`]).
+    pub fn from_zip_reading(path: &Path, names: ArchiveNames<'_>) -> Option<Self> {
         let mut file = std::fs::File::open(path).ok()?;
         let entries = read_zip_directory_from(&mut file).ok()?;
-        let names: Vec<Option<String>> = entries
+        let paths: Vec<Option<String>> = entries
             .iter()
             .map(|entry| normalize_path(&entry.name))
             .collect();
-        let root = find_data_root(names.iter().flatten().map(String::as_str));
+        let root = find_data_root_reading(paths.iter().flatten().map(String::as_str), names);
         if root.kind == RootKind::Unknown {
             return None;
         }
         let layout = Layout::new(root);
         let mut read = |entry: Option<&ZipEntry>| read_zip_entry_from(&mut file, entry?).ok();
 
-        let game_dat = names.iter().zip(&entries).find_map(|(name, entry)| {
+        let game_dat = paths.iter().zip(&entries).find_map(|(name, entry)| {
             let Some(Role::Data(relative)) = layout.role(name.as_deref()?) else {
                 return None;
             };
@@ -102,7 +114,7 @@ impl GameDescriptor {
         // In each game folder the `icon.png`, else the loose `Game.ico`, else `Game.exe`.
         let icon = (0..layout.game_dirs.len()).find_map(|dir| {
             let named = |wanted: &str| {
-                names.iter().zip(&entries).find_map(|(name, entry)| {
+                paths.iter().zip(&entries).find_map(|(name, entry)| {
                     let name = name.as_deref()?;
                     (layout.game_dirs.get(dir).map(String::as_str) == Some(dir_of(name))
                         && file_name(name).eq_ignore_ascii_case(wanted))
