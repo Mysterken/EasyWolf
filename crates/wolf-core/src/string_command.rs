@@ -21,6 +21,9 @@ use crate::picture::{PictureSource, Pictures};
 use crate::speech;
 use crate::xy_array::XyPath;
 
+mod image_pixel;
+pub use image_pixel::ImagePixel;
+
 /// What command 122 asks of the host: text files and speech.
 pub trait StringHost {
     /// The bytes of the file at `path` (relative to the game folder, `/` or
@@ -63,6 +66,14 @@ pub trait StringHost {
     /// cannot be measured.
     fn sound_duration_ms(&self, path: &str) -> Option<u64> {
         let _ = path;
+        None
+    }
+
+    /// The pixel at `(x, y)` of the image at `path` (`<<GET_IMAGE_ARGB_X=`),
+    /// looked for under `Data/` first, then as given; `None` when there is no
+    /// such file or it cannot be decoded.
+    fn image_pixel(&self, path: &str, x: i32, y: i32) -> Option<ImagePixel> {
+        let _ = (path, x, y);
         None
     }
 }
@@ -109,6 +120,11 @@ impl StringServices {
     /// Returns the playing time in milliseconds of the audio file at `path`, if it can be measured.
     pub fn sound_duration_ms(&self, path: &str) -> Option<u64> {
         self.0.as_ref()?.sound_duration_ms(path)
+    }
+
+    /// Returns the pixel at `(x, y)` of the image at `path`, if the host can decode it.
+    pub fn image_pixel(&self, path: &str, x: i32, y: i32) -> Option<ImagePixel> {
+        self.0.as_ref()?.image_pixel(path, x, y)
     }
 }
 
@@ -301,6 +317,8 @@ const NOT_FOUND: &str = "<<NotFound>>";
 ///   (`is_number_field`);
 /// - `<<MS_VOICE_PLAY…>>text`: speaks through the host; `1` when it did,
 ///   else the text stays (the failure paths jump past the store);
+/// - `<<GET_IMAGE_ARGB_X=x/Y=y>>file`: `alpha`, `red`, `green`, `blue` of that
+///   pixel on four lines ([`StringHost::image_pixel`]), or an error text;
 /// - `<<MAKE_EVENT…>>`: `999`; any other command with its `>>` answers an
 ///   empty text, so the command that asked is never dropped.
 pub fn run_special_command(text: &str, sources: &SpecialSources<'_>) -> Option<String> {
@@ -392,6 +410,9 @@ fn run_special(
         );
         *xy = found.xy;
         return Some(found.answer);
+    }
+    if let Some(rest) = text.strip_prefix(image_pixel::PREFIX) {
+        return Some(image_pixel::answer(sources.host, rest));
     }
     if let Some(answer) = run_hidden_code(text, sources) {
         return Some(answer);

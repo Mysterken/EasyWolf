@@ -11,7 +11,9 @@ use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
-use wolf_core::{SpeechRequest, StringHost};
+use wolf_core::{ImagePixel, SpeechRequest, StringHost};
+
+use crate::image_pixels::PixelCache;
 
 /// A platform's synthetic voice.
 ///
@@ -60,6 +62,7 @@ impl SpeechSlot {
         Rc::new(VoicedFolder {
             folder,
             speech: self.clone(),
+            pixels: PixelCache::default(),
         })
     }
 }
@@ -67,6 +70,8 @@ impl SpeechSlot {
 struct VoicedFolder {
     folder: Rc<dyn StringHost>,
     speech: SpeechSlot,
+    /// Decodes images for folders that do not read pixels themselves.
+    pixels: PixelCache,
 }
 
 // Every method of the trait is forwarded: one left to its default would
@@ -77,7 +82,14 @@ impl StringHost for VoicedFolder {
     }
 
     fn write_file(&self, path: &str, bytes: &[u8]) -> bool {
+        self.pixels.forget(path);
         self.folder.write_file(path, bytes)
+    }
+
+    fn image_pixel(&self, path: &str, x: i32, y: i32) -> Option<ImagePixel> {
+        self.folder
+            .image_pixel(path, x, y)
+            .or_else(|| self.pixels.pixel(&*self.folder, path, x, y))
     }
 
     fn list_folder(&self, folder_path: &str) -> Option<Vec<String>> {
