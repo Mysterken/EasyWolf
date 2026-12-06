@@ -35,7 +35,7 @@ pub(super) struct RunningEvent {
 
 impl RunningEvent {
     /// The checks before each command: a
-    /// command 180 wait counts down (it ended its own turn when it was set), and a transition with "(Wait)", a 201
+    /// command 180 wait counts down and ends the turn, and a transition with "(Wait)", a 201
     /// route wait or a 202 wait for every route holds the event. True when
     /// the event's turn ends here.
     ///

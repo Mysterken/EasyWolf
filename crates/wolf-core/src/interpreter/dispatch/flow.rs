@@ -20,11 +20,11 @@ pub(super) fn step_flow_control(
                 .int_args
                 .first()
                 .map_or(0, |&raw| scope.get_int(raw));
-            // A wait sets its count (never below 0) and ends the turn on the spot; the
-            // later turns count it down by the frame step, so `Wait N` holds the event for
-            // `N + 1` turns.
+            // A wait sets its count (never below 0) and the turn goes on; the check before the
+            // next command counts it down by the frame step and ends the turn, so `Wait N`
+            // holds the event for `N` turns and `Wait 0` for none.
             event.wait = u32::try_from(ticks).unwrap_or(0);
-            return Step::Yield(None);
+            return Step::Ran(true);
         }
         OPCODE_CALL | OPCODE_CALL_BY_NAME => call(cx, event, world),
         OPCODE_BLANK

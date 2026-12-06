@@ -628,6 +628,20 @@ fn the_screen_scroll_never_takes_the_camera_past_the_map() {
 }
 
 #[test]
+fn a_narrow_map_on_a_wide_screen_sits_at_the_left_edge() {
+    // A 256 x 1280 map on a 1280 x 720 screen: the camera is flush left and reads back as 0.
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.extend_aspect = None;
+    host.framebuffer.width = 1280;
+    host.framebuffer.height = 720;
+    host.map.width = 16;
+    host.map.height = 80;
+    host.update_camera();
+    assert_eq!(host.camera.x, 0.0);
+    assert_eq!(host.system_var(104), 0);
+}
+
+#[test]
 fn the_camera_follows_the_screen_scroll() {
     use wolf_core::screen::SCROLL_INSTANT;
     let mut host = EngineHost::new(AssetLoader::load_from(None));
@@ -704,11 +718,7 @@ fn extend_map_clamps_the_widened_view_to_the_map() {
             "the widened view stays inside the map: {widened_left}"
         );
     } else {
-        assert_eq!(
-            widened_left,
-            -(534.0 - map_w) / 2.0,
-            "a small map is centered"
-        );
+        assert_eq!(widened_left, 0.0, "a small map is pinned top-left");
     }
     // Nothing widens a zoomed map or one without the option: the nominal clamp is back.
     host.set_extend_aspect(None);

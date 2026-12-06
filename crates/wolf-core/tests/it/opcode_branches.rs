@@ -277,25 +277,25 @@ fn ticks_held_by_wait(frames: i32, step: u32) -> usize {
 }
 
 #[test]
-fn a_wait_of_n_holds_the_event_for_n_plus_1_ticks() {
-    // The wait ends its own turn, so even `Wait 0` yields once.
-    for (frames, held) in [(0, 1), (1, 2), (2, 3), (3, 4), (-5, 1)] {
+fn a_wait_of_n_holds_the_event_for_n_ticks() {
+    // `Wait 0` (and a negative count) holds nothing.
+    for (frames, held) in [(0, 0), (1, 1), (2, 2), (3, 3), (-5, 0)] {
         assert_eq!(ticks_held_by_wait(frames, 1), held, "Wait {frames}");
     }
     let (mut interpreter, mut world) = run(&[command(180, &[3]), message("done")]);
-    for tick in 0..4 {
+    for tick in 0..3 {
         assert_eq!(interpreter.resume(&NONE, &mut world), None, "tick {tick}");
     }
     assert_eq!(interpreter.resume(&NONE, &mut world), shown("done"));
 }
 
 #[test]
-fn a_loop_with_a_wait_of_0_runs_one_pass_a_tick() {
-    // `Loop { add; Wait 0 }` ends its turn at the wait, so each resume runs the body once.
+fn a_loop_with_a_wait_of_1_runs_one_pass_a_tick() {
+    // `Loop { add; Wait 1 }` ends its turn after the wait, so each resume runs the body once.
     let body = [
         command(170, &[]),
         at(1, add(0, 1)),
-        at(1, command(180, &[0])),
+        at(1, command(180, &[1])),
         command(498, &[]),
     ];
     let (mut interpreter, mut world) = run(&body);
@@ -307,14 +307,55 @@ fn a_loop_with_a_wait_of_0_runs_one_pass_a_tick() {
 }
 
 #[test]
+fn a_mouse_poll_loop_with_a_wait_of_1_sees_every_one_frame_press() {
+    // `Loop { V0 = mouse left; V1 += 1; Wait 1 }` runs one pass on every tick, so a press that
+    // lasts one frame (read as 2) is never skipped.
+    let body = [
+        command(170, &[]),
+        at(1, command(124, &[2_000_000, 0x3000, 7])),
+        at(1, add(1, 1)),
+        at(1, command(180, &[1])),
+        command(498, &[]),
+    ];
+    let (mut interpreter, mut world) = run(&body);
+    let mouse = |left| InputSnapshot {
+        mouse: wolf_core::input::MouseState {
+            left,
+            inside: true,
+            ..wolf_core::input::MouseState::NONE
+        },
+        ..InputSnapshot::NONE
+    };
+    // Up, down for one frame, up again, then a press every other frame.
+    let lefts = [false, true, false, false, true, false, true, false];
+    let mut before = mouse(false);
+    for (tick, &left) in lefts.iter().enumerate() {
+        let now = mouse(left);
+        interpreter.resume(&ControlInput::between(&now, &before), &mut world);
+        let pressed = left && !before.mouse.left;
+        assert_eq!(
+            v(&world, 0),
+            if pressed { 2 } else { i32::from(left) },
+            "tick {tick}"
+        );
+        assert_eq!(
+            v(&world, 1),
+            i32::try_from(tick + 1).unwrap(),
+            "pass on tick {tick}"
+        );
+        before = now;
+    }
+}
+
+#[test]
 fn waits_count_down_by_the_frame_step() {
     // At 30 frames a second (a step of 2) the count falls by 2 a tick: a wait of 3 or 4 holds
-    // the turn it is set in and 2 more.
-    assert_eq!(ticks_held_by_wait(3, 2), 3);
-    assert_eq!(ticks_held_by_wait(4, 2), 3);
-    // At 15 (a step of 4), a wait of 4 holds 2 turns and a wait of 5 holds 3.
-    assert_eq!(ticks_held_by_wait(4, 4), 2);
-    assert_eq!(ticks_held_by_wait(5, 4), 3);
+    // 2 turns.
+    assert_eq!(ticks_held_by_wait(3, 2), 2);
+    assert_eq!(ticks_held_by_wait(4, 2), 2);
+    // At 15 (a step of 4), a wait of 4 holds 1 turn and a wait of 5 holds 2.
+    assert_eq!(ticks_held_by_wait(4, 4), 1);
+    assert_eq!(ticks_held_by_wait(5, 4), 2);
 }
 
 #[test]

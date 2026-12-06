@@ -602,14 +602,14 @@ mod tests {
             triggered_common_event(1, ALWAYS, 2_000_000, 0, vec![add(0, 1), command(180, &[2])]);
         let mut world = world_with(&[pulse]);
         let mut parallel = ParallelCommonEvents::new();
-        // Pass 1 on tick 1, waits ticks 2-3, ends on tick 4; pass 2 on tick 5.
+        // Pass 1 on tick 1, the wait holds ticks 1-2, the event ends on tick 3; pass 2 on tick 4.
         let counts: Vec<i32> = (0..9)
             .map(|_| {
                 parallel.tick(&ControlInput::NONE, &mut world, MAP);
                 v(&world, 0)
             })
             .collect();
-        assert_eq!(counts, [1, 1, 1, 1, 2, 2, 2, 2, 3]);
+        assert_eq!(counts, [1, 1, 1, 2, 2, 2, 3, 3, 3]);
     }
 
     #[test]
@@ -631,7 +631,7 @@ mod tests {
                 at(1, command(172, &[])),
                 command(499, &[]),
                 add(0, 1),
-                command(180, &[0]),
+                command(180, &[1]),
             ],
         );
         let mut world = world_with(&[pixel]);

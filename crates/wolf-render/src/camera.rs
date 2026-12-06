@@ -197,12 +197,12 @@ fn even_up(delta: u32) -> u32 {
 }
 
 /// One axis of [`Camera2D::update`]: centered on `target`, clamped to the map unless it `wraps`,
-/// or the map centered when it is no bigger than the viewport.
+/// or pinned to the top-left (0) when the map is no bigger than the viewport.
 fn follow_axis(target: f32, viewport: f32, map: f32, wraps: bool) -> f32 {
     if wraps {
         target - viewport / 2.0
     } else if map <= viewport {
-        -(viewport - map) / 2.0
+        0.0
     } else {
         (target - viewport / 2.0).clamp(0.0, map - viewport)
     }
@@ -277,19 +277,26 @@ mod tests {
     }
 
     #[test]
-    fn centers_a_map_smaller_than_the_viewport() {
+    fn pins_a_map_smaller_than_the_viewport_top_left() {
         let mut camera = Camera2D::new(320, 240);
         camera.update(50.0, 50.0, 160.0, 240.0, NO_LOOP);
-        // Narrower: centered with a margin; equal height: flush.
-        assert_eq!((camera.x, camera.y), (-80.0, 0.0));
-        assert_eq!(camera.world_to_screen(0.0, 0.0), (80, 0));
+        // Narrower: flush left; equal height: flush top.
+        assert_eq!((camera.x, camera.y), (0.0, 0.0));
+        assert_eq!(camera.world_to_screen(0.0, 0.0), (0, 0));
     }
 
     #[test]
-    fn mixes_clamping_and_centering_per_axis() {
+    fn a_narrow_tall_map_on_a_wide_viewport_pins_x_and_follows_y() {
+        let mut camera = Camera2D::new(1280, 720);
+        camera.update(128.0, 900.0, 256.0, 1280.0, NO_LOOP);
+        assert_eq!((camera.x, camera.y), (0.0, 540.0));
+    }
+
+    #[test]
+    fn mixes_clamping_and_top_left_pinning_per_axis() {
         let mut camera = Camera2D::new(320, 240);
         camera.update(600.0, 50.0, 640.0, 100.0, NO_LOOP);
-        assert_eq!((camera.x, camera.y), (320.0, -70.0));
+        assert_eq!((camera.x, camera.y), (320.0, 0.0));
     }
 
     #[test]
@@ -411,18 +418,18 @@ mod tests {
     }
 
     #[test]
-    fn a_map_narrower_than_the_extended_view_is_centered() {
+    fn a_map_narrower_than_the_extended_view_is_pinned_top_left() {
         let ext = Camera2D::extended_size(20.0 / 9.0, 320, 240);
         let mut camera = Camera2D::new(320, 240);
-        // 400 wide < 534: the map is centered in the widened view, whose left is -(534-400)/2.
+        // 400 wide < 534: the map sits flush with the widened view's left edge.
         camera.update_extended(100.0, 120.0, 400.0, 240.0, ext, NO_LOOP);
         let widened = camera.with_aspect_extension(20.0 / 9.0, 320, 240);
-        assert_eq!(widened.x, -67.0);
-        // A map the size of the game's own view, on a tall screen, is centered vertically.
+        assert_eq!(widened.x, 0.0);
+        // A map the size of the game's own view, on a tall screen, sits flush with the top.
         let tall = Camera2D::extended_size(9.0 / 16.0, 320, 240);
         camera.update_extended(160.0, 120.0, 320.0, 240.0, tall, NO_LOOP);
         let widened = camera.with_aspect_extension(9.0 / 16.0, 320, 240);
-        assert_eq!(widened.y, -(570.0 - 240.0) / 2.0);
+        assert_eq!(widened.y, 0.0);
     }
 
     #[test]
