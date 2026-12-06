@@ -13,7 +13,7 @@ use super::draw_list::{DrawList, Effect, Filter, Paint, Quad, RowBand, Shape, Te
 use super::key::TextureKey;
 use crate::camera::Camera2D;
 use crate::entity::{EntityBlit, RenderEntity, entity_blits, sort_by_depth, visible_entities};
-use crate::fog::{Fog, fog_tiles};
+use crate::fog::{Fog, fog_quads};
 use crate::panorama::{Panorama, panorama_tiles, panorama_tiles_zoomed};
 use crate::picture::{PictureBakes, PictureLayer, PictureSlot};
 use crate::scene::{CharacterStep, Scene, ToneSplit, characters_and_triangles, scene_mask};
@@ -343,12 +343,11 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         });
     }
 
-    /// The fog tiled over a `frame`-sized target ([`crate::fog::render_fog`]). The blend units
+    /// The fog drawn over a `frame`-sized target ([`crate::fog::render_fog`]). The blend units
     /// round the fog's add, subtract and multiply as the pictures' (within 1 of the CPU's
     /// nearest rounding).
     pub fn fog(&mut self, fog: &Fog<'a>, frame: (u32, u32)) {
         let texture = fog.texture;
-        let full = Rect::new(0, 0, texture.width, texture.height);
         let paint = Paint {
             blend: match fog.blend {
                 FogBlend::Normal => BlendMode::Normal,
@@ -363,7 +362,7 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         if fog.blend == FogBlend::Multiply {
             self.map_toned = false;
         }
-        fog_tiles(frame, fog, |x, y| self.blit(texture, full, (x, y), paint));
+        fog_quads(frame, fog, |src, at| self.blit(texture, src, at, paint));
         self.map_toned = toned;
     }
 

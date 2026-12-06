@@ -12,8 +12,10 @@
 //! unzoomed view.
 
 use crate::camera::Camera2D;
+use crate::color::Color;
 use crate::framebuffer::FrameBuffer;
 use crate::texture::{PixelView, Rect, Texture, blit_bilinear, blit_stretched};
+use wolf_core::picture::BlendMode;
 
 /// Zoom percentage at which the map is drawn as it is.
 const ACTUAL_SIZE: i64 = 100;
@@ -190,6 +192,55 @@ impl ZoomedDraw {
     /// made.
     pub(crate) fn blit_buffer(&self, dest: &mut FrameBuffer, image: &FrameBuffer, at: (i32, i32)) {
         let rect = self.sprite_rect(at, (image.width, image.height));
+        self.stretch_image(dest, image, rect);
+    }
+
+    /// [`Self::blit_buffer`] combining with `dest` by `blend`. Normal blending is the plain blit;
+    /// the others stretch the image into a transparent scratch buffer the size of its zoomed
+    /// rectangle, then combine each pixel with `dest` by its own alpha.
+    pub(crate) fn blit_buffer_blended(
+        &self,
+        dest: &mut FrameBuffer,
+        image: &FrameBuffer,
+        at: (i32, i32),
+        blend: BlendMode,
+    ) {
+        if blend == BlendMode::Normal {
+            self.blit_buffer(dest, image, at);
+            return;
+        }
+        let (x1, y1, x2, y2) = self.sprite_rect(at, (image.width, image.height));
+        let (Ok(width), Ok(height)) = (u32::try_from(x2 - x1), u32::try_from(y2 - y1)) else {
+            return;
+        };
+        let mut layer = FrameBuffer::new(width, height);
+        layer.clear(Color::TRANSPARENT);
+        self.stretch_image(&mut layer, image, (0, 0, x2 - x1, y2 - y1));
+        for y in 0..height {
+            for x in 0..width {
+                let Some(color) = layer.get_pixel(x, y) else {
+                    continue;
+                };
+                if color.a == 0 {
+                    continue;
+                }
+                let (Some(dx), Some(dy)) = (x1.checked_add_unsigned(x), y1.checked_add_unsigned(y))
+                else {
+                    continue;
+                };
+                let (Ok(ux), Ok(uy)) = (u32::try_from(dx), u32::try_from(dy)) else {
+                    continue;
+                };
+                if let Some(mut under) = dest.get_pixel(ux, uy) {
+                    crate::picture::blend_non_normal(color, &mut under, blend);
+                    dest.set_pixel(dx, dy, under);
+                }
+            }
+        }
+    }
+
+    /// Stretches all of `image` over the `rect` of `dest`, nearest or bilinear.
+    fn stretch_image(&self, dest: &mut FrameBuffer, image: &FrameBuffer, rect: Rect4) {
         let src = Rect::new(0, 0, image.width, image.height);
         let view = PixelView {
             pixels: &image.pixels,

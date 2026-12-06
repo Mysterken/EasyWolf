@@ -611,7 +611,9 @@ fn a_second_tap_while_the_path_is_pressed_is_ignored_and_a_two_finger_tap_cancel
     host.replay_ticks_per_step = 1;
     assert!(host.assist_tap(Tap::One(row_centre(4))));
     assert!(host.is_probe_replaying());
-    run(&mut host, 2);
+    // The menu polls its keys between waits that hold the event for one extra tick, so the
+    // one-tick press of the second tap has to land on a polled tick: 3 ticks in does.
+    run(&mut host, 3);
     assert!(host.assist_tap(Tap::One(row_centre(2))));
     assert_eq!(host.probe_log().runs, 1, "no second probe");
     assert!(host.assist_tap(Tap::Two));

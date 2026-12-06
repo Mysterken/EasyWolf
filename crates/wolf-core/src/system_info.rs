@@ -1013,7 +1013,8 @@ impl SystemInfo {
 
     /// Ticks a step of `units` half tiles takes at `move_speed` for the
     /// hero (`is_hero`) or a map event: the distance (`tile_size * 2 * units`
-    /// quarter pixels) over the speed table's advance per frame, at least 1.
+    /// quarter pixels) over the speed table's advance per frame, rounded up (the last tick
+    /// stops at the target), at least 1.
     pub fn step_duration(&self, is_hero: bool, move_speed: u8, units: i32) -> u8 {
         let table = if is_hero {
             &self.hero_speed_table
@@ -1029,9 +1030,11 @@ impl SystemInfo {
             .tile_size
             .saturating_mul(2)
             .saturating_mul(units.max(1));
-        // `advance` is at least 1.
-        let ticks = distance.checked_div(advance).unwrap_or(1);
-        u8::try_from(ticks.max(1)).unwrap_or(u8::MAX)
+        // `advance` is at least 1, and `distance` is positive.
+        let ticks = distance
+            .saturating_add(advance.saturating_sub(1))
+            .checked_div(advance);
+        u8::try_from(ticks.unwrap_or(1).max(1)).unwrap_or(u8::MAX)
     }
 
     /// What system variable 116 or 117 reads for the screen side `side`: the side, or 0 for

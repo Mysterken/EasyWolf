@@ -540,6 +540,39 @@ fn translucent_entities_blend_over_the_scene() {
 }
 
 #[test]
+fn zoomed_entities_honor_their_blend_mode() {
+    let tiles = solid_tiles_texture(TILE);
+    let camera = Camera2D::new(TILE * 2, TILE * 2);
+    let zoom = ZoomedDraw::new(Some(((0, 0), 50)), false, (TILE * 2, TILE * 2)).unwrap();
+    let sheet = solid_sheet(Color::RED);
+    let base = sheet_entity(&sheet, 1.0);
+    let draw = |graphic, blend, background: Color| {
+        let entity = RenderEntity {
+            graphic,
+            blend,
+            ..base
+        };
+        let mut fb = FrameBuffer::new(TILE * 2, TILE * 2);
+        fb.clear(background);
+        draw_entity_zoomed(&mut fb, &camera, &entity, &tiles, TILE, &zoom);
+        fb.pixels
+    };
+    let backdrop = Color::rgb(100, 200, 50);
+    let tile = EntityGraphic::Tile(3);
+    let sheet_graphic = base.graphic;
+    for graphic in [tile, sheet_graphic] {
+        // Red multiplied by a backdrop keeps only the backdrop's red; black stays black.
+        let multiplied = draw(graphic, BlendMode::Multiply, backdrop);
+        assert!(multiplied.contains(&Color::rgb(100, 0, 0)));
+        assert!(!multiplied.contains(&Color::RED));
+        let on_black = draw(graphic, BlendMode::Multiply, Color::BLACK);
+        assert!(on_black.iter().all(|&p| p == Color::BLACK));
+        // Normal blending still paints the graphic over the backdrop.
+        assert!(draw(graphic, BlendMode::Normal, backdrop).contains(&Color::RED));
+    }
+}
+
+#[test]
 fn player_entity_follows_the_player() {
     let sheet = solid_sheet(Color::RED);
     let mut player = Player::new(2, 5);

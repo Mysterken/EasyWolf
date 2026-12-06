@@ -834,7 +834,7 @@ mod tests {
     }
 
     /// The ground/player/star scene of `composites_ground_player_and_overhead_star`
-    /// with a fog of one pixel adding `(10, 0, 0)`.
+    /// with a screen-sized fog adding `(10, 0, 0)` everywhere.
     fn fogged(draw: impl FnOnce(&mut FrameBuffer, &Camera2D, &Scene<'_>)) -> FrameBuffer {
         let map = test_map(2, 2, &[&[1, 1, 1, 1], &[0, 0, 0, 4]]);
         let tileset = test_tileset();
@@ -842,7 +842,13 @@ mod tests {
         let player = Player::new(1, 1);
         let sheet = player_sheet();
         let entities = [RenderEntity::player(&player, &sheet, TILE)];
-        let mist = Texture::from_rgba(1, 1, vec![Color::rgb(10, 0, 0)]).unwrap();
+        let side = 2 * TILE;
+        let mist = Texture::from_rgba(
+            side,
+            side,
+            vec![Color::rgb(10, 0, 0); (side * side) as usize],
+        )
+        .unwrap();
         let scene = Scene {
             tilemap: TileMapView {
                 map: &map,
@@ -858,6 +864,7 @@ mod tests {
             mask: None,
             fog: Some(Fog {
                 texture: &mist,
+                origin: (0, 0),
                 shift: (0, 0),
                 blend: wolf_core::FogBlend::Add,
                 alpha: 255,
@@ -2170,12 +2177,13 @@ mod tests {
 
     #[test]
     fn a_zoomed_out_map_leaves_the_fog_unzoomed() {
-        // A one-pixel fog adds (10, 0, 0) everywhere, the clear color around the map included.
+        // A screen-sized fog adds (10, 0, 0) everywhere, the clear color around the map included.
         let map = test_map(1, 1, &[&[1]]);
         let (tileset, tiles) = (test_tileset(), solid_tiles_texture(TILE));
-        let mist = Texture::from_rgba(1, 1, vec![Color::rgb(10, 0, 0)]).unwrap();
+        let mist = Texture::from_rgba(8, 8, vec![Color::rgb(10, 0, 0); 64]).unwrap();
         let fog = Some(Fog {
             texture: &mist,
+            origin: (0, 0),
             shift: (0, 0),
             blend: wolf_core::FogBlend::Add,
             alpha: 255,

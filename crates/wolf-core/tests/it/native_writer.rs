@@ -1267,6 +1267,7 @@ fn a_text_picture_keeps_its_codes_through_a_native_save() {
     let markup = "<R>\\f[12]\\c[3]\\font[1]HP\\ax[40]\\ay[2]\\space[4] 99\n\\i[5]";
     let shown = expand(markup, |_, _| None);
     let picture = |id: i32, source: PictureSource| RestoredPicture {
+        auto_pattern: None,
         id,
         source,
         pattern: 0,

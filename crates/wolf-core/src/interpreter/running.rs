@@ -34,8 +34,8 @@ pub(super) struct RunningEvent {
 }
 
 impl RunningEvent {
-    /// Game.exe's checks before each command: a
-    /// command 180 wait counts down, and a transition with "(Wait)", a 201
+    /// The checks before each command: a
+    /// command 180 wait counts down (it ended its own turn when it was set), and a transition with "(Wait)", a 201
     /// route wait or a 202 wait for every route holds the event. True when
     /// the event's turn ends here.
     ///
@@ -69,7 +69,7 @@ impl RunningEvent {
             }
             self.scroll_wait = false;
         }
-        // the wait counts down by the frame step and the turn ends.
+        // A command 180 wait counts down by the frame step, and the turn ends.
         if self.wait > 0 {
             self.wait = self.wait.saturating_sub(world.frame_step.max(1));
             return true;

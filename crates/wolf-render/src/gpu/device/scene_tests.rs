@@ -146,6 +146,7 @@ pub(super) fn scene<'a>(assets: &'a Assets, entities: &'a [RenderEntity<'a>]) ->
         mask: None,
         fog: Some(Fog {
             texture: &assets.fog,
+            origin: (0, 0),
             shift: (5, -9),
             blend: FogBlend::Normal,
             alpha: 150,
@@ -611,4 +612,31 @@ fn attached_pictures_are_drawn_with_their_characters_like_the_cpu() {
         gpu.render(&list, FRAME);
         assert_close(&gpu.read_back().unwrap(), &cpu, 2);
     }
+}
+
+/// The quads of `entities` drawn under a 50 % map zoom that carry the Multiply blend.
+fn zoomed_multiply_quads(assets: &Assets, entities: &[RenderEntity<'_>]) -> usize {
+    let scene = scene(assets, entities);
+    let mut list = DrawList::new(CLEAR);
+    let mut keys = TextureKey::of_texture;
+    let mut quads =
+        SceneQuads::new(&mut list, &mut keys).map_zoom(Some(((0, 0), 50)), false, FRAME);
+    quads.stacked(&camera(), &scene, FRAME, &mut |_, _| {});
+    list.commands()
+        .iter()
+        .filter(|command| {
+            matches!(command, Command::Quad(quad) if quad.paint.blend == BlendMode::Multiply)
+        })
+        .count()
+}
+
+#[test]
+fn zoomed_entities_carry_their_blend_mode_to_the_quads() {
+    let assets = assets();
+    let mut entities = entities(&assets);
+    assert_eq!(zoomed_multiply_quads(&assets, &entities), 0);
+    for entity in &mut entities {
+        entity.blend = BlendMode::Multiply;
+    }
+    assert!(zoomed_multiply_quads(&assets, &entities) > 0);
 }

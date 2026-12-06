@@ -184,9 +184,10 @@ fn a_clip_event_waits_its_listed_frames_then_completes() {
         showing,
     } = play(CLIP_ROW);
     assert!(showing, "the clip was never shown as a picture");
-    // The first tick runs the reads and the show and sets the wait; the wait then holds the event
-    // for the listed frames, and the tick after the last one erases the picture and ends it.
-    assert_eq!(ticks, Some(CLIP_TICKS + 1));
+    // The first tick runs the reads and the show and sets the wait, which ends that tick; the
+    // wait then holds the event for the listed frames, and the tick after the last one erases the
+    // picture and ends it.
+    assert_eq!(ticks, Some(CLIP_TICKS + 2));
     assert!(
         world.pictures.restorable().is_empty(),
         "the clip's picture is erased at the end"
@@ -197,13 +198,10 @@ fn a_clip_event_waits_its_listed_frames_then_completes() {
 fn a_longer_clip_row_waits_longer() {
     let short = play(CLIP_ROW);
     let none = play(0);
-    // `Wait 0` does not yield: the show, the wait and the erase all run inside the first tick, so
-    // the picture never survives a frame boundary.
-    assert_eq!(none.ticks, Some(1));
-    assert!(
-        !none.showing,
-        "a 0-frame clip is erased in the tick it is shown"
-    );
+    // `Wait 0` still ends its turn: the picture is shown for that one frame and erased on the
+    // next tick.
+    assert_eq!(none.ticks, Some(2));
+    assert!(none.showing, "a 0-frame clip is shown for one frame");
     assert!(
         short.showing,
         "a listed-length clip stays shown while it waits"

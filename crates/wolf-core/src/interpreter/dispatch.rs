@@ -150,9 +150,8 @@ impl EventInterpreter {
         // return is what takes another reference to a list.
         let mut running_list: Option<Arc<CommandList>> = None;
         for run in 0..MAX_COMMANDS_PER_RESUME {
-            // The checks run again before each command (Game.exe loops
-            // back to them): a 201 or 202 wait, a 162 with "(Wait)" or a
-            // 180 holds the event as soon as it is set.
+            // The checks run again before each command: a 201 or 202 wait or a 162 with
+            // "(Wait)" holds the event as soon as it is set. A 180 wait ends the turn itself.
             if run > 0 && event.is_held(world) {
                 return None;
             }

@@ -2,6 +2,7 @@
 //! color word conversions.
 
 use super::*;
+use crate::picture_effect::AutoPatternState;
 
 impl CdbType {
     /// The type as the database parser decodes it, its strings read in
@@ -36,6 +37,11 @@ impl CdbType {
 /// among the pictures shown here, which is all a load needs to restore the
 /// relative order the pictures were shown in.
 pub(super) const SHOW_ORDER_WORD: usize = 17;
+
+/// The first word of the automatic pattern switch in `raw_effects_50`.
+const AUTO_PATTERN_WORD: usize = 9;
+/// The words of the automatic pattern switch: first, last, countdown, interval, mode, current.
+const AUTO_PATTERN_WORDS: usize = 6;
 
 /// The bytes of a picture's run in every v3 build: six words (…), then 18 (…).
 const EFFECTS_240_LEN: usize = 4 * 24;
@@ -183,6 +189,57 @@ impl Picture {
         let at = SHOW_ORDER_WORD * 4;
         if let Some(word) = self.raw_effects_50.bytes.get_mut(at..at + 4) {
             word.copy_from_slice(&order.to_le_bytes());
+        }
+    }
+
+    /// The automatic pattern switch the picture carries: six words of the effect run, (first, last, countdown, interval, mode, current). `None` when its interval
+    /// is not above 0 (no switch, or a one-shot that finished) or when the run is short.
+    #[must_use]
+    pub fn auto_pattern(&self) -> Option<AutoPatternState> {
+        let at = AUTO_PATTERN_WORD * 4;
+        let bytes = self
+            .raw_effects_50
+            .bytes
+            .get(at..at + AUTO_PATTERN_WORDS * 4)?;
+        let mut words = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| i32::from_le_bytes(*word));
+        let state = AutoPatternState {
+            first: words.next()?,
+            last: words.next()?,
+            countdown: words.next()?,
+            interval: words.next()?,
+            mode: words.next()?,
+            current: words.next()?,
+        };
+        (state.interval > 0).then_some(state)
+    }
+
+    /// Sets [`Self::auto_pattern`]; `None` clears its six words. Nothing changes when the
+    /// effect run is short.
+    pub fn set_auto_pattern(&mut self, state: Option<AutoPatternState>) {
+        let at = AUTO_PATTERN_WORD * 4;
+        let Some(bytes) = self
+            .raw_effects_50
+            .bytes
+            .get_mut(at..at + AUTO_PATTERN_WORDS * 4)
+        else {
+            return;
+        };
+        let words = state.map_or([0; AUTO_PATTERN_WORDS], |state| {
+            [
+                state.first,
+                state.last,
+                state.countdown,
+                state.interval,
+                state.mode,
+                state.current,
+            ]
+        });
+        for (slot, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+            *slot = word.to_le_bytes();
         }
     }
 

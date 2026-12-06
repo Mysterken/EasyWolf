@@ -263,24 +263,35 @@ fn endless_loops_yield_to_the_host() {
     assert_eq!(v(&world, 0), 2 * after_one);
 }
 
-#[test]
-fn waits_pause_for_ticks() {
-    let (mut interpreter, mut world) = run(&[command(180, &[3]), message("done")]);
-    for tick in 0..3 {
-        assert_eq!(interpreter.resume(&NONE, &mut world), None, "tick {tick}");
+/// How many resumes a `Wait frames` holds the event before the next command shows, at `step`
+/// frames per tick.
+fn ticks_held_by_wait(frames: i32, step: u32) -> usize {
+    let (mut interpreter, mut world) = run(&[command(180, &[frames]), message("done")]);
+    world.frame_step = step;
+    let mut held = 0;
+    while interpreter.resume(&NONE, &mut world).is_none() {
+        held += 1;
+        assert!(held < 100, "the wait never ended");
     }
-    assert_eq!(interpreter.resume(&NONE, &mut world), shown("done"));
-    // A wait of 0 sets no count: Game.exe goes on to the next command in
-    // the same frame.
-    let (mut interpreter, mut world) = run(&[command(180, &[0]), message("now")]);
-    assert_eq!(interpreter.resume(&NONE, &mut world), shown("now"));
+    held
 }
 
 #[test]
-fn a_loop_with_a_wait_of_0_runs_on_until_the_budget() {
-    // Game.exe yields only for a count above 0, so `Loop { add; Wait 0 }`
-    // spins through the frame like a loop without a wait, ending at the
-    // per-resume command budget instead of after one pass.
+fn a_wait_of_n_holds_the_event_for_n_plus_1_ticks() {
+    // The wait ends its own turn, so even `Wait 0` yields once.
+    for (frames, held) in [(0, 1), (1, 2), (2, 3), (3, 4), (-5, 1)] {
+        assert_eq!(ticks_held_by_wait(frames, 1), held, "Wait {frames}");
+    }
+    let (mut interpreter, mut world) = run(&[command(180, &[3]), message("done")]);
+    for tick in 0..4 {
+        assert_eq!(interpreter.resume(&NONE, &mut world), None, "tick {tick}");
+    }
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("done"));
+}
+
+#[test]
+fn a_loop_with_a_wait_of_0_runs_one_pass_a_tick() {
+    // `Loop { add; Wait 0 }` ends its turn at the wait, so each resume runs the body once.
     let body = [
         command(170, &[]),
         at(1, add(0, 1)),
@@ -288,37 +299,22 @@ fn a_loop_with_a_wait_of_0_runs_on_until_the_budget() {
         command(498, &[]),
     ];
     let (mut interpreter, mut world) = run(&body);
-    assert_eq!(interpreter.resume(&NONE, &mut world), None);
-    assert!(interpreter.is_running());
-    // The body's add, wait and loop end: three commands a pass.
-    let after_one = v(&world, 0);
-    assert_eq!(
-        after_one,
-        i32::try_from(MAX_COMMANDS_PER_RESUME / 3).unwrap()
-    );
-    // The next resume carries on from where the budget stopped it.
-    interpreter.resume(&NONE, &mut world);
-    assert!(v(&world, 0) > after_one + after_one / 2);
+    for tick in 1..=3 {
+        assert_eq!(interpreter.resume(&NONE, &mut world), None);
+        assert!(interpreter.is_running());
+        assert_eq!(v(&world, 0), tick, "after tick {tick}");
+    }
 }
 
 #[test]
 fn waits_count_down_by_the_frame_step() {
-    // Game.exe subtracts the frame step; at 30 frames a second (a step
-    // of 2) a wait of 3 or 4 holds 2 ticks.
-    for frames in [3, 4] {
-        let (mut interpreter, mut world) = run(&[command(180, &[frames]), message("done")]);
-        world.frame_step = 2;
-        for tick in 0..2 {
-            assert_eq!(interpreter.resume(&NONE, &mut world), None, "tick {tick}");
-        }
-        assert_eq!(interpreter.resume(&NONE, &mut world), shown("done"));
-    }
-    // At 15 (a step of 4), a wait of 5 holds 2.
-    let (mut interpreter, mut world) = run(&[command(180, &[5]), message("done")]);
-    world.frame_step = 4;
-    assert_eq!(interpreter.resume(&NONE, &mut world), None);
-    assert_eq!(interpreter.resume(&NONE, &mut world), None);
-    assert_eq!(interpreter.resume(&NONE, &mut world), shown("done"));
+    // At 30 frames a second (a step of 2) the count falls by 2 a tick: a wait of 3 or 4 holds
+    // the turn it is set in and 2 more.
+    assert_eq!(ticks_held_by_wait(3, 2), 3);
+    assert_eq!(ticks_held_by_wait(4, 2), 3);
+    // At 15 (a step of 4), a wait of 4 holds 2 turns and a wait of 5 holds 3.
+    assert_eq!(ticks_held_by_wait(4, 4), 2);
+    assert_eq!(ticks_held_by_wait(5, 4), 3);
 }
 
 #[test]

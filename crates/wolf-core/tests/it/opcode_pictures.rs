@@ -280,12 +280,11 @@ fn text_pictures_expand_their_codes() {
 
 #[test]
 fn a_delayed_erase_fires_on_the_frame_the_same_length_wait_resumes() {
-    // A reference inn sequence, CE 109, through CE 92: a fade-out move, an
-    // `Erase` with a delay of 60, `Wait 60`, then the next show of the same
-    // picture. Game.exe's picture tick (the end of the frame, after the
-    // interpreter) tests the remaining delay before counting down, so the
-    // erase runs at the end of frame 60, the frame the wait resumes on:
-    // the new show is erased at once instead of staying on the screen.
+    // A fade-out move, an `Erase` with a delay of 60, a wait, then the next show of the
+    // same picture. The picture tick (the end of the frame, after the interpreter) tests the
+    // remaining delay before counting down, so the erase runs at the end of frame 60. A
+    // `Wait 59` holds the event for 60 turns, so it resumes on that frame: the new show is
+    // erased at once instead of staying on the screen.
     let mut world = EventWorld::default();
     let mut interpreter = EventInterpreter::new();
     interpreter.start(
@@ -294,7 +293,7 @@ fn a_delayed_erase_fires_on_the_frame_the_same_length_wait_resumes() {
             picture(&[0, 1, 0, 1, 1, 0, 255, 0, 0, 100, 0], "Picture/Black.png"),
             // Erase: `[header, id, ticks, delay]`.
             command(150, &[2, 1, 0, 60]),
-            command(180, &[60]),
+            command(180, &[59]),
             picture(&[0, 1, 80, 1, 1, 0, 255, 0, 0, 100, 0], "Picture/Black.png"),
         ],
     );

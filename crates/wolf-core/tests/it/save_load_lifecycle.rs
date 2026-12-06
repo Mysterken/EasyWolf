@@ -466,6 +466,7 @@ fn pictures_of_a_save_that_cannot_hold_them_are_kept_beside_it() {
     // next to the save, which a later write of a variable (command 222, as the auto-save
     // event does right after saving) carries on.
     let cover = RestoredPicture {
+        auto_pattern: None,
         id: 50_000,
         source: PictureSource::Window {
             file: "<SQUARE>".to_owned(),
@@ -748,6 +749,7 @@ fn a_loaded_native_save_puts_its_picture_back() {
         return;
     };
     let black = RestoredPicture {
+        auto_pattern: None,
         id: 5000,
         source: PictureSource::File("Picture/COM_Black.png".to_owned()),
         pattern: 1,
@@ -1020,6 +1022,7 @@ fn with_screen_mask(bytes: &[u8]) -> Vec<u8> {
 fn a_loaded_native_save_puts_its_screen_mask_back() {
     use wolf_core::screen_mask::MaskOp;
     let shown = RestoredPicture {
+        auto_pattern: None,
         id: 5,
         source: PictureSource::File("Picture/Cover.png".to_owned()),
         pattern: 0,
@@ -1075,6 +1078,7 @@ fn a_native_save_writes_the_games_mask_over_its_bases() {
     use wolf_core::screen_mask::{MaskRecord, SavedMask};
     let bytes = with_screen_mask(&engine_native_save(&SaveData {
         pictures: Some(vec![RestoredPicture {
+            auto_pattern: None,
             id: 5,
             source: PictureSource::File("Picture/Cover.png".to_owned()),
             pattern: 0,
