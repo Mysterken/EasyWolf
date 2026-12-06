@@ -55,26 +55,33 @@ impl<'a> SceneQuads<'_, 'a> {
                         });
                     });
                     let rect = zoom.sprite_rect(at, (frame.width, frame.height));
-                    self.banded_image((texture, frame), rect, (&bands, entity.tint), bilinear);
+                    self.banded_image(
+                        (texture, frame),
+                        rect,
+                        (&bands, entity.tint, entity.blend),
+                        bilinear,
+                    );
                 });
             }
             EntityGraphic::Tile(tile_id) => {
                 let at = camera.world_to_screen(entity.world_x, entity.world_y - entity.lift);
                 let src = tile_source_rect(tile_id, tile_size);
                 let rect = zoom.sprite_rect(at, (tile_size, tile_size));
-                let paint = Paint::toned(entity.opacity, entity.tint);
+                let mut paint = Paint::toned(entity.opacity, entity.tint);
+                paint.blend = entity.blend;
                 self.stretch_filtered((tileset, src), rect, paint, (image_filter(bilinear), None));
             }
         }
     }
 
     /// The `frame` of `texture` stretched over `rect`, toned by `tint`, each of its `bands` at
-    /// its opacity: the bottom band as the quad's [`RowBand`].
+    /// its opacity: the bottom band as the quad's [`RowBand`]. The quad combines with what is
+    /// under it by `blend`.
     fn banded_image(
         &mut self,
         (texture, frame): (&'a Texture, Rect),
         rect: Rect4,
-        (bands, tint): (&[Band], [i32; 3]),
+        (bands, tint, blend): (&[Band], [i32; 3], BlendMode),
         bilinear: bool,
     ) {
         let filter = image_filter(bilinear);
@@ -89,7 +96,8 @@ impl<'a> SceneQuads<'_, 'a> {
             }
             [] => return,
         };
-        let paint = Paint::toned(first.opacity, tint);
+        let mut paint = Paint::toned(first.opacity, tint);
+        paint.blend = blend;
         self.stretch_filtered((texture, frame), rect, paint, (filter, band));
     }
 }

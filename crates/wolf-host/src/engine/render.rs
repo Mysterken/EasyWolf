@@ -779,6 +779,7 @@ impl EngineHost {
                 .filter(|_| self.fog.is_drawn())
                 .map(|texture| Fog {
                     texture,
+                    origin: (0, 0),
                     shift: self.fog.shift(),
                     blend: fog_blend,
                     alpha: fog_alpha_value,

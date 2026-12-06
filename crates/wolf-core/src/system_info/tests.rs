@@ -158,6 +158,21 @@ fn step_duration_follows_the_speed_table_and_tile_size() {
 }
 
 #[test]
+fn step_duration_rounds_up_when_the_speed_does_not_divide_the_distance() {
+    let info = SystemInfo {
+        tile_size: 32,
+        hero_speed_table: [1, 2, 4, 24, 32, 64, 128],
+        event_speed_table: [1, 2, 4, 24, 32, 64, 128],
+        ..SystemInfo::default()
+    };
+    // 128 / 24 = 5.33 and 64 / 24 = 2.67: the last, shorter tick still counts.
+    assert_eq!(info.step_duration(true, 3, 2), 6, "whole tile");
+    assert_eq!(info.step_duration(true, 3, 1), 3, "half tile");
+    assert_eq!(info.step_duration(false, 3, 2), 6, "events too");
+    assert_eq!(info.step_duration(true, 4, 2), 4, "divisible stays exact");
+}
+
+#[test]
 fn reads_the_sample_games_values() {
     let info = SystemInfo::from_game_dat(&sample_game());
     assert_eq!(info.step_unit(), StepUnit::Half, "\"0.5 Tile\"");

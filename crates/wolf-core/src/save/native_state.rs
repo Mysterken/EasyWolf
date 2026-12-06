@@ -2,6 +2,7 @@
 //! pictures and tail decoded from it.
 
 use super::*;
+use crate::picture_effect::AutoPatternState;
 use crate::screen_mask::MaskRecord;
 
 /// The layout of a Game.exe state stream. The stream is not self-describing:
@@ -425,6 +426,8 @@ pub struct NativePicture {
     pub color: [i32; 3],
     /// Clipped by the screen mask (never in the `0x7D` layout).
     pub masked: bool,
+    /// The automatic pattern switch the picture was saved running (on).
+    pub auto_pattern: Option<AutoPatternState>,
 }
 
 impl NativePicture {
@@ -481,6 +484,7 @@ impl NativePicture {
             link_to_scroll: picture.link_to_scroll(),
             color: picture.rgb_color(),
             masked: picture.mask_flag(),
+            auto_pattern: picture.auto_pattern(),
         }
     }
 
@@ -538,6 +542,7 @@ impl NativePicture {
                 link_to_scroll: self.link_to_scroll,
                 divisions,
             },
+            auto_pattern: self.auto_pattern,
         }
     }
 }

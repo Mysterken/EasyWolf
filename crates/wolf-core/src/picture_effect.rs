@@ -279,7 +279,7 @@ pub enum PatternMode {
 const NEUTRAL: i32 = 100;
 /// Highest channel value.
 const MAX_CHANNEL: i32 = 200;
-/// [`AutoPattern::mode`] of a One switch.
+/// [`AutoPatternState::mode`] of a One switch.
 const ONCE: i32 = 0;
 /// A shake of this many half swings or more never ends.
 const ENDLESS_SHAKE: i32 = 100_000;
@@ -654,23 +654,24 @@ impl Zoom {
 /// The return leg of a round trip.
 const RETURN_LEG: i32 = -2;
 
-/// An auto pattern switch as Game.exe keeps it (setter
-/// cases 8..10).
+/// An automatic pattern switch as a save holds it, so a load can carry it on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct AutoPattern {
-    first: i32,
-    last: i32,
+pub struct AutoPatternState {
+    /// The pattern the switch starts at.
+    pub first: i32,
+    /// The pattern the switch ends at.
+    pub last: i32,
     /// Frames to the next change.
-    countdown: i32,
+    pub countdown: i32,
     /// Frames between changes, 0 once a one-shot is done.
-    interval: i32,
-    /// 0 once, 1 loop, 2 round trip forward, [`RETURN_LEG`] back.
-    mode: i32,
-    /// The pattern.
-    current: i32,
+    pub interval: i32,
+    /// 0 once, 1 loop, 2 round trip forward, -2 on its way back.
+    pub mode: i32,
+    /// The pattern the switch is at.
+    pub current: i32,
 }
 
-impl AutoPattern {
+impl AutoPatternState {
     fn new(first: i32, last: i32, interval: u32, mode: PatternMode) -> Self {
         let interval = i32::try_from(interval).unwrap_or(i32::MAX);
         Self {
@@ -751,7 +752,7 @@ pub struct PictureEffects {
     shift: (Ease, Ease),
     shake: Shake,
     blink: Blink,
-    auto_pattern: Option<AutoPattern>,
+    auto_pattern: Option<AutoPatternState>,
     auto_scale: AutoScale,
     zoom: Zoom,
     rel_pos: (Ease, Ease),
@@ -815,6 +816,18 @@ impl Default for PictureEffects {
 }
 
 impl PictureEffects {
+    /// The automatic pattern switch that is running, if any.
+    #[must_use]
+    pub fn auto_pattern_state(&self) -> Option<AutoPatternState> {
+        self.auto_pattern.filter(|auto| auto.interval > 0)
+    }
+
+    /// Puts an automatic pattern switch back as a load finds it. One that is not running
+    /// (`None`, or an interval of 0 or less) leaves no switch.
+    pub fn set_auto_pattern(&mut self, state: Option<AutoPatternState>) {
+        self.auto_pattern = state.filter(|auto| auto.interval > 0);
+    }
+
     /// How the picture's video plays now (natural speed and full volume until
     /// command 290 says otherwise).
     pub fn video_playback_state(&self) -> VideoPlayback {
@@ -893,11 +906,11 @@ impl PictureEffects {
                 // An interval of 0 stops the switch: the picture shows
                 // its own pattern again, not the first cell of the range.
                 self.auto_pattern =
-                    (interval > 0).then(|| AutoPattern::new(first, last, interval, mode));
+                    (interval > 0).then(|| AutoPatternState::new(first, last, interval, mode));
                 return self
                     .auto_pattern
                     .as_ref()
-                    .and_then(AutoPattern::written_pattern);
+                    .and_then(AutoPatternState::written_pattern);
             }
             PictureEffect::AutoScale {
                 x,
@@ -1155,7 +1168,7 @@ crate::savestate::codec::persist_struct!(Blink {
     phase,
     auto_flash
 });
-crate::savestate::codec::persist_struct!(AutoPattern {
+crate::savestate::codec::persist_struct!(AutoPatternState {
     first,
     last,
     countdown,

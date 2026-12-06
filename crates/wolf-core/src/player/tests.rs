@@ -1249,6 +1249,20 @@ fn step_ticks_follow_the_speed_table_and_the_tile_size() {
 }
 
 #[test]
+fn step_ticks_round_up_when_the_speed_does_not_divide_the_distance() {
+    let mut player = Player::new(0, 0);
+    player.tile_size = 32;
+    player.speed_table = [1, 2, 4, 24, 32, 64, 128];
+    // 128 quarter pixels at 24 a tick: 5.33, so the last, shorter tick counts.
+    assert_eq!(player.step_ticks_at(3), 6, "whole tile");
+    assert_eq!(player.step_ticks_at(4), 4, "a divisible speed stays exact");
+    // A half tile (64 quarter pixels, 2.67 ticks) takes 3.
+    player.step_units = Some(1);
+    player.tick(&hold(Direction::Right), &open_grid());
+    assert_eq!(player.step_duration, 3, "half tile");
+}
+
+#[test]
 fn a_half_tile_step_takes_half_the_move_speed_ticks() {
     let world = open_grid();
     let mut player = Player::new(0, 0);

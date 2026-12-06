@@ -1,18 +1,21 @@
-//! The fog pass: an image tiled over the whole screen, blended onto
-//! everything the map scene drew.
+//! The fog pass: an image drawn in a box of its own size (scrolled with a wrap inside it),
+//! blended onto everything the map scene drew.
 
 use crate::color::Color;
 use crate::framebuffer::FrameBuffer;
-use crate::panorama::for_each_tile;
-use crate::texture::Texture;
+use crate::texture::{Rect, Texture};
 use wolf_core::FogBlend;
 
 /// The fog a frame is finished with.
 #[derive(Debug, Clone, Copy)]
 pub struct Fog<'a> {
-    /// The fog image, tiled across the frame.
+    /// The fog image. It covers one box of its own size, wrapped by `shift`; it is never
+    /// repeated beyond that box.
     pub texture: &'a Texture,
-    /// The image's offset in whole pixels (the scroll output divided by 8).
+    /// Where the image's box starts in the frame, in whole pixels; `(0, 0)` for the nominal frame.
+    pub origin: (i32, i32),
+    /// How far the image is scrolled inside its box, in whole pixels (the scroll output divided
+    /// by 8); the part pushed past the box's right or bottom edge wraps to the left or top.
     pub shift: (i32, i32),
     /// How the fog is combined with the frame.
     pub blend: FogBlend,
@@ -25,73 +28,79 @@ impl Fog<'_> {
     /// is anchored to, so the wider frame's middle shows the same fog as the nominal one.
     pub fn inset_by(&self, inset: (i32, i32)) -> Self {
         Self {
-            shift: (
-                self.shift.0.saturating_add(inset.0),
-                self.shift.1.saturating_add(inset.1),
+            origin: (
+                self.origin.0.saturating_add(inset.0),
+                self.origin.1.saturating_add(inset.1),
             ),
             ..*self
         }
     }
 }
 
-/// Tiles the fog's image over `dest`, shifted by `fog.shift`, wrapping at
-/// the image's size, each pixel blended with `fog.blend` and `fog.alpha`.
+/// Draws the fog's image over `dest`: its box, scrolled by `fog.shift` with a wrap, each pixel
+/// blended with `fog.blend` and `fog.alpha`. Pixels outside the box are left alone.
 pub fn render_fog(dest: &mut FrameBuffer, fog: &Fog<'_>) {
-    fog_tiles((dest.width, dest.height), fog, |x, y| {
-        blend_tile(dest, fog.texture, (x, y), fog.blend, fog.alpha);
+    fog_quads((dest.width, dest.height), fog, |src, at| {
+        blend_region(dest, fog.texture, src, at, fog.blend, fog.alpha);
     });
 }
 
-/// The top-left corner of every copy of the fog's image [`render_fog`] blends over a `view`:
-/// shared by the CPU rasterizer and the GPU batcher.
-pub(crate) fn fog_tiles(view: (u32, u32), fog: &Fog<'_>, draw: impl FnMut(i32, i32)) {
+/// One axis of the wrap: the `(first image index, first frame index, length)` of each of the at
+/// most two runs that make up a box of `size` pixels scrolled by `shift`, clipped to
+/// `0..limit` of the frame.
+fn wrap_runs(shift: i32, origin: i32, size: u32, limit: u32) -> [Option<(u32, i32, u32)>; 2] {
+    let size = i64::from(size);
+    let scroll = i64::from(shift).rem_euclid(size);
+    // Within the box, the image's tail comes first and its head follows.
+    let runs = [(size - scroll, 0, scroll), (0, scroll, size - scroll)];
+    runs.map(|(src, rel, len)| {
+        let start = i64::from(origin) + rel;
+        let (first, last) = (start.max(0), (start + len).min(i64::from(limit)));
+        if last <= first {
+            return None;
+        }
+        Some((
+            u32::try_from(src + (first - start)).ok()?,
+            i32::try_from(first).ok()?,
+            u32::try_from(last - first).ok()?,
+        ))
+    })
+}
+
+/// The pieces of the fog's image [`render_fog`] blends over a `view`, as the image region and
+/// the frame position of its top-left: the four wrap quadrants of the image's box, clipped to
+/// the box and the view. Shared by the CPU rasterizer and the GPU batcher.
+pub(crate) fn fog_quads(view: (u32, u32), fog: &Fog<'_>, mut draw: impl FnMut(Rect, (i32, i32))) {
     let texture = fog.texture;
     if texture.width == 0 || texture.height == 0 || fog.alpha == 0 {
         return;
     }
-    let wrap = |shift: i32, size: u32| {
-        let size = i32::try_from(size).unwrap_or(i32::MAX);
-        shift.rem_euclid(size) - size
-    };
-    for_each_tile(
-        view,
-        (texture.width, texture.height),
-        (
-            wrap(fog.shift.0, texture.width),
-            wrap(fog.shift.1, texture.height),
-        ),
-        draw,
-    );
+    let columns = wrap_runs(fog.shift.0, fog.origin.0, texture.width, view.0);
+    let rows = wrap_runs(fog.shift.1, fog.origin.1, texture.height, view.1);
+    for &(sy, dy, h) in rows.iter().flatten() {
+        for &(sx, dx, w) in columns.iter().flatten() {
+            draw(Rect::new(sx, sy, w, h), (dx, dy));
+        }
+    }
 }
 
-/// One copy of `texture` with its top-left at `origin`, clipped to `dest`.
-fn blend_tile(
+/// The `src` region of `texture` blended onto `dest` with its top-left at `at`; the region is
+/// already clipped to `dest`.
+fn blend_region(
     dest: &mut FrameBuffer,
     texture: &Texture,
-    origin: (i32, i32),
+    src: Rect,
+    at: (i32, i32),
     mode: FogBlend,
     alpha: u8,
 ) {
-    // The part of the image that falls inside `dest`: (first image index, first dest index,
-    // length) on each axis.
-    let clip = |origin: i32, size: u32, limit: u32| {
-        let start = i64::from(origin).max(0);
-        let end = (i64::from(origin) + i64::from(size)).min(i64::from(limit));
-        let len = usize::try_from(end - start).ok().filter(|&len| len > 0)?;
-        Some((
-            usize::try_from(start - i64::from(origin)).ok()?,
-            usize::try_from(start).ok()?,
-            len,
-        ))
-    };
-    let (Some((tx0, dx0, copy_w)), Some((ty0, dy0, copy_h))) = (
-        clip(origin.0, texture.width, dest.width),
-        clip(origin.1, texture.height, dest.height),
-    ) else {
+    let (Ok(dx0), Ok(dy0)) = (usize::try_from(at.0), usize::try_from(at.1)) else {
         return;
     };
+    let (tx0, ty0) = (src.x as usize, src.y as usize);
+    let copy_w = src.width as usize;
     let (tex_stride, dst_stride) = (texture.width as usize, dest.width as usize);
-    for row in 0..copy_h {
+    for row in 0..src.height as usize {
         let (s0, d0) = (
             (ty0 + row) * tex_stride + tx0,
             (dy0 + row) * dst_stride + dx0,
@@ -244,6 +253,7 @@ mod tests {
             &mut dest,
             &Fog {
                 texture: &texture,
+                origin: (0, 0),
                 shift: (1, 1),
                 blend: FogBlend::Add,
                 alpha: 0,
@@ -267,6 +277,7 @@ mod tests {
             &mut dest,
             &Fog {
                 texture: &texture,
+                origin: (0, 0),
                 shift,
                 blend: FogBlend::Add,
                 alpha: 255,
@@ -275,25 +286,33 @@ mod tests {
         dest
     }
 
+    /// The pixels of `dest` the fog left untouched (still black).
+    fn untouched(dest: &FrameBuffer, x: u32, y: u32) -> bool {
+        dest.get_pixel(x, y) == Some(Color::BLACK)
+    }
+
     #[test]
-    fn the_image_tiles_over_the_whole_screen() {
+    fn the_image_is_drawn_once_in_its_own_box() {
         let dest = draw((0, 0));
         assert_eq!(dest.get_pixel(0, 0), Some(Color::rgb(0, 0, 0)));
         assert_eq!(dest.get_pixel(2, 1), Some(Color::rgb(20, 10, 0)));
-        // Past the image's width and height it wraps.
-        assert_eq!(dest.get_pixel(3, 0), Some(Color::rgb(0, 0, 0)));
-        assert_eq!(dest.get_pixel(6, 4), Some(Color::rgb(0, 0, 0)));
-        assert_eq!(dest.get_pixel(5, 3), Some(Color::rgb(20, 10, 0)));
+        // The 3 x 2 box ends there: nothing is repeated past its width or height.
+        for (x, y) in [(3, 0), (6, 4), (5, 3), (0, 2), (2, 2)] {
+            assert!(untouched(&dest, x, y), "({x}, {y})");
+        }
     }
 
     #[test]
     fn the_shift_moves_the_image_right_and_down() {
-        // The image's corner is at (1, 1): screen (1, 1) shows texel (0, 0).
+        // Scrolled by (1, 1): box pixel (1, 1) shows texel (0, 0).
         let dest = draw((1, 1));
         assert_eq!(dest.get_pixel(1, 1), Some(Color::rgb(0, 0, 0)));
         assert_eq!(dest.get_pixel(2, 1), Some(Color::rgb(10, 0, 0)));
-        // Screen (0, 0) shows the last texel (2, 1).
+        // Box pixel (0, 0) wraps round to the last texel (2, 1).
         assert_eq!(dest.get_pixel(0, 0), Some(Color::rgb(20, 10, 0)));
+        // The four wrap quadrants stay in the 3 x 2 box.
+        assert!(untouched(&dest, 3, 0));
+        assert!(untouched(&dest, 0, 2));
     }
 
     #[test]
@@ -310,6 +329,7 @@ mod tests {
         let texture = gradient();
         let fog = Fog {
             texture: &texture,
+            origin: (0, 0),
             shift: (2, -1),
             blend: FogBlend::Add,
             alpha: 255,
@@ -323,19 +343,53 @@ mod tests {
     }
 
     #[test]
-    fn an_image_smaller_than_the_frame_tiles_across_all_of_it() {
+    fn a_wrapped_image_smaller_than_the_frame_leaves_the_rest_untouched() {
         let texture = Texture::from_rgba(2, 2, vec![Color::rgb(10, 20, 30); 4]).unwrap();
         let mut dest = FrameBuffer::new(9, 7);
         render_fog(
             &mut dest,
             &Fog {
                 texture: &texture,
+                origin: (0, 0),
                 shift: (1, 1),
                 blend: FogBlend::Add,
                 alpha: 255,
             },
         );
-        assert!(dest.pixels.iter().all(|&p| p == Color::rgb(10, 20, 30)));
+        for y in 0..7 {
+            for x in 0..9 {
+                let inside = x < 2 && y < 2;
+                assert_eq!(untouched(&dest, x, y), !inside, "({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn the_box_follows_the_origin_and_is_clipped_to_the_frame() {
+        let texture = gradient();
+        let mut dest = FrameBuffer::new(7, 5);
+        let fog = Fog {
+            texture: &texture,
+            origin: (5, 4),
+            shift: (0, 0),
+            blend: FogBlend::Add,
+            alpha: 255,
+        };
+        render_fog(&mut dest, &fog);
+        assert_eq!(dest.get_pixel(5, 4), Some(Color::rgb(0, 0, 0)));
+        assert_eq!(dest.get_pixel(6, 4), Some(Color::rgb(10, 0, 0)));
+        assert!(untouched(&dest, 4, 4) && untouched(&dest, 5, 3));
+        // A box starting left of the frame shows only its right part.
+        let mut dest = FrameBuffer::new(7, 5);
+        render_fog(
+            &mut dest,
+            &Fog {
+                origin: (-2, 0),
+                ..fog
+            },
+        );
+        assert_eq!(dest.get_pixel(0, 0), Some(Color::rgb(20, 0, 0)));
+        assert!(untouched(&dest, 1, 0));
     }
 
     #[test]
@@ -346,6 +400,7 @@ mod tests {
             &mut dest,
             &Fog {
                 texture: &empty,
+                origin: (0, 0),
                 shift: (0, 0),
                 blend: FogBlend::Normal,
                 alpha: 255,

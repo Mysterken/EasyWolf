@@ -964,6 +964,7 @@ fn write_picture(
         None => out.transform = 0,
     }
     out.z_order = picture.z_order;
+    out.set_auto_pattern(picture.auto_pattern);
     // The UTF-8 3.x game's picture on file is a game-made one, whose word holds 10;
     // its base's stays.
     if layout != StateLayout::Version300Utf8 {
@@ -1152,6 +1153,7 @@ mod tests {
     #[test]
     fn a_fresh_utf8_base_keeps_the_pictures_shown() {
         let shown = |id| RestoredPicture {
+            auto_pattern: None,
             id,
             source: PictureSource::File(format!("Picture/P{id}.png")),
             pattern: 0,
@@ -1187,6 +1189,68 @@ mod tests {
         picture.raw_effects_50.bytes.truncate(10);
         picture.set_show_order(1);
         assert_eq!(picture.show_order(), None);
+    }
+
+    /// A running auto pattern is words 9 to 14 of the effect run, and a save and a load carry
+    /// it on from where it was.
+    #[test]
+    fn a_running_auto_pattern_survives_a_save_and_a_load() {
+        use crate::picture::Pictures;
+        use crate::picture_effect::AutoPatternState;
+        use crate::save::NativePicture;
+        let running = AutoPatternState {
+            first: 1,
+            last: 120,
+            countdown: 1,
+            interval: 2,
+            mode: 1,
+            current: 42,
+        };
+        let mut before = Pictures::new();
+        before.replace([RestoredPicture {
+            auto_pattern: Some(running),
+            id: 7,
+            source: PictureSource::File("Picture/Cloud.png".to_owned()),
+            pattern: 0,
+            look: PictureLook::default(),
+            z_order: 0,
+            show_order: 0,
+            traits: PictureTraits::default(),
+        }]);
+        let layout = StateLayout::Version300Utf8;
+        let data = SaveData {
+            pictures: Some(before.restorable()),
+            ..SaveData::default()
+        };
+        let mut stream = NativeStream::fresh(layout, WolfEncoding::Utf8, None).unwrap();
+        stream.patch_pictures(&data, Text(WolfEncoding::Utf8));
+        let reread = NativeStream::parse(&stream.write(), layout).unwrap();
+        let words: Vec<i32> = reread.pictures[0].raw_effects_50.bytes[36..60]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| i32::from_le_bytes(*word))
+            .collect();
+        assert_eq!(words, [1, 120, 1, 2, 1, 42]);
+
+        let native = NativePicture::from_stream(&reread.pictures[0], WolfEncoding::Utf8);
+        assert_eq!(native.auto_pattern, Some(running));
+        let mut after = Pictures::new();
+        after.replace([native.restored()]);
+        assert_eq!(
+            after.get(7).unwrap().effects.auto_pattern_state(),
+            Some(running)
+        );
+        // The switch goes on from its countdown: a frame, and the pattern steps.
+        after.tick();
+        let stepped = after.get(7).unwrap().effects.auto_pattern_state().unwrap();
+        assert_eq!((stepped.current, stepped.countdown), (43, 2));
+
+        // A picture with no switch writes zeros and reads back none.
+        let mut idle = reread.pictures[0].clone();
+        idle.set_auto_pattern(None);
+        assert_eq!(idle.auto_pattern(), None);
+        assert_eq!(idle.raw_effects_50.bytes[36..60], [0; 24]);
     }
 
     #[test]
@@ -1491,6 +1555,7 @@ mod tests {
             ..PictureLook::default()
         };
         let shown = |id, source| RestoredPicture {
+            auto_pattern: None,
             id,
             source,
             pattern: 3,
@@ -1538,6 +1603,7 @@ mod tests {
         // A picture of a text and one without a free transform.
         let plain = SaveData {
             pictures: Some(vec![RestoredPicture {
+                auto_pattern: None,
                 id: 1,
                 source: PictureSource::File("Picture/C.png".to_owned()),
                 pattern: 1,
@@ -1617,6 +1683,7 @@ mod tests {
                 .iter()
                 .zip(1..)
                 .map(|(&(blend, anchor), id)| RestoredPicture {
+                    auto_pattern: None,
                     id,
                     source: PictureSource::File("Picture/B.png".to_owned()),
                     pattern: 0,
@@ -1730,6 +1797,7 @@ mod tests {
             StateLayout::Version300,
         ] {
             let shown = |id, source, divisions| RestoredPicture {
+                auto_pattern: None,
                 id,
                 source,
                 pattern: 2,
@@ -1795,6 +1863,7 @@ mod tests {
             let pictures = [(1, true), (2, false)]
                 .into_iter()
                 .map(|(id, link_to_scroll)| RestoredPicture {
+                    auto_pattern: None,
                     id,
                     source: PictureSource::File("Picture/L.png".to_owned()),
                     pattern: 0,

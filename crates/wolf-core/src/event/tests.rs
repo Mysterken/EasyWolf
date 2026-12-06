@@ -2630,7 +2630,7 @@ fn autorun_map_events_start_by_themselves_and_restart_while_shown() {
         0x21,
         2_000_001,
         0,
-        vec![command(121, &[2_000_002, 1, 0, 0x100]), command(180, &[1])],
+        vec![command(121, &[2_000_002, 1, 0, 0x100]), command(180, &[0])],
     );
     let mut runner = runner_with(&[common]);
     let mut player = Player::new(4, 4);
@@ -2707,10 +2707,10 @@ fn parallel_map_events_run_beside_the_main_event_until_their_page_changes() {
         1,
         1,
         TRIGGER_PARALLEL,
-        vec![command(121, &[2_000_000, 1, 0, 0x100]), command(180, &[1])],
+        vec![command(121, &[2_000_000, 1, 0, 0x100]), command(180, &[0])],
     );
     pulse.pages.push(pulse.pages[0].clone());
-    pulse.pages[1].commands = vec![command(121, &[2_000_000, 10, 0, 0x100]), command(180, &[5])];
+    pulse.pages[1].commands = vec![command(121, &[2_000_000, 10, 0, 0x100]), command(180, &[4])];
     require(&mut pulse, 1, 1_100_000, 1);
     let greeter = visible(test_event(3, 4, 5, TRIGGER_ACTION_KEY, vec![message("Hi")]));
     let events = [pulse, greeter];
@@ -2891,7 +2891,7 @@ fn autorun_common_events_hold_the_player_while_their_condition_holds() {
         0x21,
         2_000_001,
         1,
-        vec![command(121, &[2_000_000, 1, 0, 0x100]), command(180, &[1])],
+        vec![command(121, &[2_000_000, 1, 0, 0x100]), command(180, &[0])],
     );
     let mut runner = runner_with(&[autorun]);
     let mut player = Player::new(4, 4);
@@ -4095,7 +4095,7 @@ fn camera_loop() -> WolfMapEvent {
             command(121, &[1_100_000, 1, 0, 0x200]),
             command(121, &[9_000_104, 1_100_000, 0, 0]),
             command(121, &[9_000_105, 1_100_001, 0, 0]),
-            command(180, &[3]),
+            command(180, &[2]),
             EventCommand {
                 str_args: vec![WolfString::new("a")],
                 ..command(213, &[])

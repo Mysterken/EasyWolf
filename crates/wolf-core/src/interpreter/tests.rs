@@ -1101,6 +1101,7 @@ fn a_loaded_save_resumes_its_music_at_the_levels_it_held() {
 fn a_load_without_saved_pictures_clears_the_shown_ones() {
     let mut pictures = Pictures::new();
     pictures.replace([crate::picture::RestoredPicture {
+        auto_pattern: None,
         id: 3,
         source: PictureSource::File("Picture/title.png".into()),
         pattern: 0,

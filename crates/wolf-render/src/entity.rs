@@ -146,8 +146,8 @@ pub struct RenderEntity<'a> {
     pub masked: bool,
     /// The extra sheets drawn behind and over the base sheet ([`SheetOverlays`]).
     pub overlays: Option<SheetOverlays<'a>>,
-    /// How the graphic is combined with what is under it: the event page's render mode. The
-    /// shadow and a map zoom-out always draw normally.
+    /// How the graphic is combined with what is under it: the event page's render mode, also
+    /// under a map zoom. The shadow always draws normally.
     pub blend: BlendMode,
 }
 
@@ -1009,7 +1009,7 @@ pub(crate) fn draw_entity_zoomed(
                 let mut image = FrameBuffer::new(frame.width, frame.height);
                 image.clear(Color::TRANSPARENT);
                 draw_sheet_frame_at(&mut image, texture, frame, (0, 0), entity, tile_size);
-                zoom.blit_buffer(dest, &image, at);
+                zoom.blit_buffer_blended(dest, &image, at, entity.blend);
             });
         }
         EntityGraphic::Tile(tile_id) => {
@@ -1018,7 +1018,7 @@ pub(crate) fn draw_entity_zoomed(
             image.clear(Color::TRANSPARENT);
             let source = tile_source_rect(tile_id, tile_size);
             tileset.blit_rect_toned(&mut image, 0, 0, source, entity.opacity, entity.tint);
-            zoom.blit_buffer(dest, &image, at);
+            zoom.blit_buffer_blended(dest, &image, at, entity.blend);
         }
     }
 }

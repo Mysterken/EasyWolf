@@ -599,7 +599,7 @@ mod tests {
     #[test]
     fn waits_count_down_inside_a_parallel_event() {
         let pulse =
-            triggered_common_event(1, ALWAYS, 2_000_000, 0, vec![add(0, 1), command(180, &[3])]);
+            triggered_common_event(1, ALWAYS, 2_000_000, 0, vec![add(0, 1), command(180, &[2])]);
         let mut world = world_with(&[pulse]);
         let mut parallel = ParallelCommonEvents::new();
         // Pass 1 on tick 1, waits ticks 2-3, ends on tick 4; pass 2 on tick 5.
@@ -631,7 +631,7 @@ mod tests {
                 at(1, command(172, &[])),
                 command(499, &[]),
                 add(0, 1),
-                command(180, &[1]),
+                command(180, &[0]),
             ],
         );
         let mut world = world_with(&[pixel]);

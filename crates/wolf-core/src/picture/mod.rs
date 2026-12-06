@@ -14,7 +14,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use crate::message::{Reveal, ShownMessage, Typewriter};
-use crate::picture_effect::{PictureEffect, PictureEffects, PictureFilter};
+use crate::picture_effect::{AutoPatternState, PictureEffect, PictureEffects, PictureFilter};
 use crate::system_info::DEFAULT_PICTURE_TEXT_SPEED;
 use crate::text_codes::ExpandedText;
 
@@ -560,6 +560,8 @@ pub struct RestoredPicture {
     /// for a picture read from one, the picture's own for one the engine
     /// kept beside its save ([`crate::save`]).
     pub traits: PictureTraits,
+    /// The automatic pattern switch the picture was saved running, if any.
+    pub auto_pattern: Option<AutoPatternState>,
 }
 
 /// How a picture is placed and composited, apart from its [`PictureLook`].
@@ -640,6 +642,8 @@ impl Pictures {
         self.next_shown = 0;
         for restored in pictures {
             let shown_at = i64::from(restored.show_order);
+            let mut effects = PictureEffects::default();
+            effects.set_auto_pattern(restored.auto_pattern);
             self.next_shown = self.next_shown.max(shown_at.saturating_add(1));
             self.shown.insert(
                 restored.id,
@@ -652,7 +656,7 @@ impl Pictures {
                     link_to_scroll: restored.traits.link_to_scroll,
                     nearest_scaling: false,
                     look: restored.look,
-                    effects: PictureEffects::default(),
+                    effects,
                     filters: Vec::new(),
                     z_order: restored.z_order,
                     duration: 0,
@@ -698,6 +702,7 @@ impl Pictures {
                     divisions: picture.divisions,
                     link_to_scroll: picture.link_to_scroll,
                 },
+                auto_pattern: picture.effects.auto_pattern_state(),
             })
             .collect()
     }

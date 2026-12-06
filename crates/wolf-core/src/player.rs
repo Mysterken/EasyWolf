@@ -257,7 +257,7 @@ impl Player {
     }
 
     /// Ticks a whole-tile step takes at `move_speed`, from the speed table
-    /// and the tile size.
+    /// and the tile size, rounded up: the last tick stops at the target.
     pub fn step_ticks_at(&self, move_speed: u8) -> u8 {
         // A speed past the table's end reads its last entry.
         let speed = self
@@ -272,7 +272,7 @@ impl Player {
             clippy::arithmetic_side_effects,
             reason = "`advance` is at least 1 (`max(1)` above), so neither a zero division nor `MIN / -1` can occur"
         )]
-        let ticks = distance / advance;
+        let ticks = distance.saturating_add(advance - 1) / advance;
         u8::try_from(ticks.max(1)).unwrap_or(u8::MAX)
     }
 

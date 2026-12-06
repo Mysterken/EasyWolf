@@ -20,15 +20,11 @@ pub(super) fn step_flow_control(
                 .int_args
                 .first()
                 .map_or(0, |&raw| scope.get_int(raw));
-            // Game.exe sets the count and returns 1; the next
-            // command's check counts it down.
-            if let Ok(ticks) = u32::try_from(ticks) {
-                event.wait = ticks;
-            }
-            // A `Wait 0` sets no count, so the next command's check does
-            // not yield and execution goes on in the same frame (Game.exe
-            // yields only when the count is above 0).
-            true
+            // A wait sets its count (never below 0) and ends the turn on the spot; the
+            // later turns count it down by the frame step, so `Wait N` holds the event for
+            // `N + 1` turns.
+            event.wait = u32::try_from(ticks).unwrap_or(0);
+            return Step::Yield(None);
         }
         OPCODE_CALL | OPCODE_CALL_BY_NAME => call(cx, event, world),
         OPCODE_BLANK
