@@ -1285,3 +1285,78 @@ fn dest_1_100_000_000_without_extra_arguments_is_the_first_cell() {
     );
     assert_eq!(first(&zeros), Some(Int(9)));
 }
+
+/// Command 250 writing `value` to the user database's "Items" row 1, field `field`
+/// (0 the name string, 1 the price number): operator `op`, value form `low`.
+fn write_item(field: i32, op: i32, low: i32, value: i32) -> EventCommand {
+    command(250, &[1, 1, field, 0x200 | (op << 4) | low, value])
+}
+
+/// The user database's "Items" row 1, field `field`.
+fn item(world: &EventWorld, field: i32) -> Option<wolf_core::database::DbCell> {
+    let address = wolf_core::database::DbAddress {
+        type_name: None,
+        type_index: 1,
+        data_name: None,
+        data_index: 1,
+        field_name: None,
+        field_index: field,
+    };
+    world
+        .databases
+        .get(wolf_core::database::DbKind::User, &address)
+}
+
+#[test]
+fn command_250_parses_a_string_source_into_a_number_cell() {
+    use wolf_core::database::DbCell::Int;
+    for (text, op, expected) in [
+        ("-37", 0, -37),
+        ("+25", 1, 33),
+        ("-37", 2, 45),
+        ("\\v[1]", 0, 12),
+        ("\\v[1]", 1, 20),
+        ("4 apples", 0, 4),
+        ("none", 0, 0),
+    ] {
+        let mut start = db_world();
+        start.variables.set_int(SCOPE, 2_000_001, 12);
+        start.variables.set_string(3_000_000, text);
+        // From `S[0]`, and from slot 6 of common event 0's self variables
+        // (command 122 source form 1 copies the string `S[0]`).
+        let from_string = [write_item(1, op, 0, 3_000_000)];
+        let from_self = [
+            command(122, &[15_000_006, 1, 3_000_000]),
+            write_item(1, op, 0, 15_000_006),
+        ];
+        for commands in [&from_string[..], &from_self[..]] {
+            let world = run_to_end(commands, start.clone());
+            assert_eq!(item(&world, 1), Some(Int(expected)), "{text} {op}");
+        }
+    }
+}
+
+#[test]
+fn command_250_parses_a_literal_string_into_a_number_cell() {
+    use wolf_core::database::DbCell::Int;
+    for (text, op, expected) in [("-37", 0, -37), ("+25", 1, 33), ("3", 2, 5)] {
+        let write = EventCommand {
+            str_args: vec![WolfString::new(text)],
+            ..write_item(1, op, 2, 0)
+        };
+        let world = run_to_end(&[write], db_world());
+        assert_eq!(item(&world, 1), Some(Int(expected)), "{text} {op}");
+    }
+}
+
+#[test]
+fn command_250_formats_a_number_source_into_a_string_cell() {
+    use wolf_core::database::DbCell::Str;
+    let mut start = db_world();
+    start.variables.set_int(SCOPE, 2_000_001, -7);
+    let world = run_to_end(&[write_item(0, 0, 0, 42)], start.clone());
+    assert_eq!(item(&world, 0), Some(Str("42".to_owned())));
+    let commands = [write_item(0, 0, 0, 42), write_item(0, 1, 0, 2_000_001)];
+    let world = run_to_end(&commands, start);
+    assert_eq!(item(&world, 0), Some(Str("42-7".to_owned())));
+}

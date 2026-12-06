@@ -816,3 +816,98 @@ fn a_host_that_implements_nothing_answers_like_no_host() {
         "StringServices(installed)"
     );
 }
+
+/// One 4 by 3 image, `Picture/body.png`, transparent black but for (2, 1).
+struct PixelHost;
+
+impl StringHost for PixelHost {
+    fn image_pixel(&self, path: &str, x: i32, y: i32) -> Option<ImagePixel> {
+        if path != "Picture/body.png" {
+            return None;
+        }
+        Some(match (x, y) {
+            (2, 1) => ImagePixel::Color([10, 20, 30, 40]),
+            (0..4, 0..3) => ImagePixel::Color([0; 4]),
+            _ => ImagePixel::OutOfBounds {
+                width: 4,
+                height: 3,
+            },
+        })
+    }
+}
+
+fn ask_pixel(text: &str) -> String {
+    let host = StringServices::new(Rc::new(PixelHost));
+    let fixture = Fixture::default();
+    let common = CommonEvents::default();
+    let sources = SpecialSources {
+        common_events: &common,
+        map_events: &fixture.events,
+        databases: &fixture.databases,
+        host: &host,
+        map: &fixture.map,
+        this_event: None,
+        pictures: &fixture.pictures,
+        se_master_volume: 100,
+    };
+    run_special_command(text, &sources).expect("answered")
+}
+
+#[test]
+fn image_argb_answers_alpha_first_on_four_lines() {
+    assert_eq!(
+        ask_pixel("<<GET_IMAGE_ARGB_X=2/Y=1>>Picture/body.png"),
+        "40\n10\n20\n30"
+    );
+    // The coordinates are the numbers the texts start with.
+    assert_eq!(
+        ask_pixel("<<GET_IMAGE_ARGB_X=2px/Y=1px>>Picture/body.png"),
+        "40\n10\n20\n30"
+    );
+    assert_eq!(
+        ask_pixel("<<GET_IMAGE_ARGB_X=/Y=0>>Picture/body.png"),
+        "0\n0\n0\n0"
+    );
+}
+
+#[test]
+fn image_argb_reports_points_outside_and_missing_files() {
+    for point in ["-1/Y=0", "0/Y=-1", "4/Y=0", "0/Y=3"] {
+        assert_eq!(
+            ask_pixel(&format!("<<GET_IMAGE_ARGB_X={point}>>Picture/body.png")),
+            "<<X_Y_Over>> maxX=4/maxY=3",
+            "{point}"
+        );
+    }
+    assert_eq!(
+        ask_pixel("<<GET_IMAGE_ARGB_X=0/Y=0>>Picture/none.png"),
+        "<<NotFound>>"
+    );
+}
+
+#[test]
+fn image_argb_reports_a_missing_part_and_refuses_outside_paths() {
+    assert_eq!(
+        ask_pixel("<<GET_IMAGE_ARGB_X=1>>Picture/body.png"),
+        "<<ERROR>> Missing \"/Y=\""
+    );
+    // The only `>>` comes before the Y coordinate.
+    assert_eq!(
+        ask_pixel("<<GET_IMAGE_ARGB_X=1>>/Y=2"),
+        "<<ERROR>> Missing \">>\""
+    );
+    for file in [
+        "",
+        "../secret.png",
+        "Picture\\..\\..\\x.png",
+        "/etc/x.png",
+        "\\x.png",
+        "C:\\x.png",
+    ] {
+        assert_eq!(
+            ask_pixel(&format!("<<GET_IMAGE_ARGB_X=0/Y=0>>{file}")),
+            "<<InvalidFileName>>",
+            "{file}"
+        );
+    }
+}

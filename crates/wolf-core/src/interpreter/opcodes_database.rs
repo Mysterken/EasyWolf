@@ -427,8 +427,8 @@ pub(super) fn apply_database_operation(
         (0, 2) => {
             let text = command.str_args.first().map_or("", |s| s.as_str());
             let text = expand_values(text, |name, arg| scope.value(name, arg));
-            if let Some(DbCell::Str(cell)) = scope.dbs.get(kind, &address)
-                && let Some(cell) = string_op(op, cell, &text)
+            if let Some(found) = scope.dbs.get(kind, &address)
+                && let Some(cell) = text_into_cell(op, found, &text)
             {
                 scope.dbs.set(kind, &address, cell);
             }
@@ -467,8 +467,8 @@ fn address_slot(
 }
 
 /// Command 250's write of reference `raw` into the cell at `address` through operator
-/// `op`: a number cell takes the number, a string cell the string (value codes expanded).
-/// False when the cell is not there.
+/// `op`. A string source has its value codes expanded; the cell takes the source
+/// converted to its own type. False when the cell is not there.
 fn write_database_cell(
     scope: &mut Scope<'_>,
     kind: DbKind,
@@ -476,20 +476,35 @@ fn write_database_cell(
     op: i32,
     raw: i32,
 ) -> bool {
-    let found = scope.dbs.get(kind, address);
-    let present = found.is_some();
-    let cell = match found {
-        Some(DbCell::Int(cell)) => assign(op, cell, scope.get_int(raw)).map(DbCell::Int),
-        Some(DbCell::Str(cell)) => scope.get_string(raw).and_then(|text| {
+    let Some(found) = scope.dbs.get(kind, address) else {
+        return false;
+    };
+    let cell = match scope.get_string(raw) {
+        Some(text) => {
             let text = expand_values(&text, |name, arg| scope.value(name, arg));
-            string_op(op, cell, &text)
-        }),
-        None => None,
+            text_into_cell(op, found, &text)
+        }
+        None => {
+            let value = scope.get_int(raw);
+            match found {
+                DbCell::Int(cell) => assign(op, cell, value).map(DbCell::Int),
+                DbCell::Str(cell) => string_op(op, cell, &value.to_string()),
+            }
+        }
     };
     if let Some(cell) = cell {
         scope.dbs.set(kind, address, cell);
     }
-    present
+    true
+}
+
+/// `cell` after operator `op` with the string source `text`: a number cell takes
+/// the number `text` starts with.
+fn text_into_cell(op: i32, cell: DbCell, text: &str) -> Option<DbCell> {
+    match cell {
+        DbCell::Int(cell) => assign(op, cell, parse_leading_int(text)).map(DbCell::Int),
+        DbCell::Str(cell) => string_op(op, cell, text),
+    }
 }
 
 /// The read of command 250 (`mode` 1): the cell into reference `value`.

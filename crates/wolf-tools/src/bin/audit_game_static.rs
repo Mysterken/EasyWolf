@@ -783,6 +783,8 @@ const KEY_INPUT_KNOWN_FLAGS: i32 = 0xF_1FFF;
 const INFO_LAST_ASSIGN: i32 = 12;
 /// Command 124's map-position sub-modes that read a tile.
 const INFO_TILE_SUB_MODES: std::ops::RangeInclusive<i32> = 0..=10;
+/// Command 124's map-position sub-modes that read the picture at a screen pixel.
+const INFO_PICTURE_AT_SUB_MODES: std::ops::RangeInclusive<i32> = 0x9c..=0x9d;
 /// Command 290's targets (header bits 0..4).
 const EFFECT_TARGET_PICTURE: i32 = 0;
 const EFFECT_TARGET_CHARACTER: i32 = 1;
@@ -983,7 +985,10 @@ fn info_issues(args: &[i32], issues: &mut Issues) {
                 return;
             }
             let sub_mode = (header & 0x00FF_0000) >> 16;
-            if SubMode::from_code(sub_mode).is_none() && !INFO_TILE_SUB_MODES.contains(&sub_mode) {
+            let modelled = SubMode::from_code(sub_mode).is_some()
+                || INFO_TILE_SUB_MODES.contains(&sub_mode)
+                || INFO_PICTURE_AT_SUB_MODES.contains(&sub_mode);
+            if !modelled {
                 issues.skipped(format!(
                     "map coordinate sub-mode {sub_mode:#x} is not modelled"
                 ));
@@ -2489,6 +2494,9 @@ mod tests {
             vec![2_000_001, 0x3000, 0],
             vec![2_000_001, 0x2000, 3, 4],
             vec![2_000_001, 0x98_2000, 3, 4],
+            // The picture at a screen pixel, by Z order and by ID.
+            vec![2_000_001, 0x9c_2000, 3, 4],
+            vec![2_000_001, 0x9d_2000, 3, 4],
             // Header bits Game.exe does not read are ignored.
             vec![2_000_001, 0x100_3000, 0],
             vec![2_000_001, 0x4000, 1, 23],
@@ -2498,10 +2506,11 @@ mod tests {
         ] {
             assert!(run(&[], &[command(124, &args)]).is_empty(), "{args:?}");
         }
-        // Map sub-mode 0x40, picture field 36 and -1, and an assignment
+        // Map sub-modes 0x40 and 0x9e, picture field 36 and -1, and an assignment
         // operator past the thirteen.
         for args in [
             vec![2_000_001, 0x40_2000, 3, 4],
+            vec![2_000_001, 0x9e_2000, 3, 4],
             vec![2_000_001, 0x4000, 1, 36],
             vec![2_000_001, 0x4000, 1, -1],
             vec![2_000_001, 0x0D00 | 0x3000, 0],

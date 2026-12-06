@@ -198,7 +198,8 @@ pub use scene_manifest::{
 };
 pub use speech::{pick_voice, speech_rate, speech_volume, voice_language};
 pub use string_command::{
-    SpeechRequest, StringHost, StringServices, TextInput, TextInputAnswer, TextInputRequest,
+    ImagePixel, SpeechRequest, StringHost, StringServices, TextInput, TextInputAnswer,
+    TextInputRequest,
 };
 pub use system_info::{GAME_EXE_VERSION, SYSTEM_PANORAMA_NUMBER, SYSTEM_WINDOW_ACTIVE, SystemInfo};
 pub use text_codes::{
