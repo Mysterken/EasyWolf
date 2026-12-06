@@ -889,8 +889,8 @@ impl CameraSpace {
 }
 
 /// The top-left corner of a `screen`-sized view centered on `target` (pixels
-/// on the map), kept inside a map of `map` pixels, or centered on an axis
-/// where the map is smaller than the screen. An axis on which the map wraps (`loops`, the map's
+/// on the map), kept inside a map of `map` pixels, or pinned to the top-left (0) on an axis
+/// where the map is no bigger than the screen. An axis on which the map wraps (`loops`, the map's
 /// "loop" setting) has no edge: the view is centered on `target` whatever the map's size.
 pub fn follow_camera(
     target: (f32, f32),
@@ -908,7 +908,7 @@ pub fn follow_camera(
         if wraps {
             target - screen / 2.0
         } else if map <= screen {
-            -(screen - map) / 2.0
+            0.0
         } else {
             (target - screen / 2.0).clamp(0.0, map - screen)
         }
@@ -956,7 +956,11 @@ pub fn follow_camera_zoomed(
         let low = -(center - center / zoom);
         let high = map - center - (screen - center) / zoom;
         let camera = if high < low {
-            (low + high) / 2.0
+            if map <= screen {
+                0.0
+            } else {
+                (low + high) / 2.0
+            }
         } else {
             (target - screen / 2.0).clamp(low, high)
         };
@@ -1371,7 +1375,7 @@ mod tests {
     }
 
     #[test]
-    fn the_followed_camera_centers_small_maps_and_clamps_big_ones() {
+    fn the_followed_camera_pins_small_maps_top_left_and_clamps_big_ones() {
         // A 640 x 480 map under a 320 x 240 screen.
         assert_eq!(
             follow_camera((100.0, 100.0), (320, 240), (640, 480), NO_LOOP),
@@ -1385,10 +1389,15 @@ mod tests {
             follow_camera((600.0, 470.0), (320, 240), (640, 480), NO_LOOP),
             (320.0, 240.0)
         );
-        // A map smaller than the screen sits in the middle of it.
+        // A map smaller than the screen sits in its top-left corner.
         assert_eq!(
             follow_camera((50.0, 50.0), (320, 240), (200, 100), NO_LOOP),
-            (-60.0, -70.0)
+            (0.0, 0.0)
+        );
+        // A narrow tall map on a wide screen: only the short axis is pinned.
+        assert_eq!(
+            follow_camera((128.0, 900.0), (1280, 720), (256, 1280), NO_LOOP),
+            (0.0, 540.0)
         );
     }
 
@@ -1461,8 +1470,9 @@ mod tests {
     }
 
     #[test]
-    fn a_map_smaller_than_the_zoomed_part_is_centered_in_it() {
-        // 200 % around (160, 120) keeps x 80..240: a 100 px map sits in the middle of it.
+    fn a_map_smaller_than_the_screen_stays_top_left_when_zoomed() {
+        // 200 % around (160, 120) keeps x 80..240: a 100 px map is narrower than that part and
+        // than the screen, so it stays pinned to the top-left.
         let (x, _) = follow_camera_zoomed(
             (50.0, 50.0),
             (320, 240),
@@ -1471,8 +1481,7 @@ mod tests {
             200,
             NO_LOOP,
         );
-        // The kept part's left edge is camera + 80, its middle camera + 160.
-        assert_eq!(x + 160.0, 50.0);
+        assert_eq!(x, 0.0);
     }
 
     #[test]
