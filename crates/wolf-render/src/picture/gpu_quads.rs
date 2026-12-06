@@ -112,19 +112,22 @@ impl<'a> PictureLayer<'a> {
         }
         let (texel, key) = &*WHITE_TEXEL;
         let texref = list.texture(*key, texel);
-        list.push(Quad {
-            texture: texref,
-            cell: Rect::new(0, 0, 1, 1),
-            shape: Shape::Axis {
-                at,
-                size,
-                flip: (false, false),
+        push_two_pass(
+            list,
+            Quad {
+                texture: texref,
+                cell: Rect::new(0, 0, 1, 1),
+                shape: Shape::Axis {
+                    at,
+                    size,
+                    flip: (false, false),
+                },
+                filter: Filter::Nearest,
+                paint: Paint::picture(look.color, picture.effects.tint(), opacity, picture.blend),
+                mask_color: [0; 3],
+                band: None,
             },
-            filter: Filter::Nearest,
-            paint: Paint::picture(look.color, picture.effects.tint(), opacity, picture.blend),
-            mask_color: [0; 3],
-            band: None,
-        });
+        );
         true
     }
 
@@ -210,17 +213,37 @@ impl<'a> PictureLayer<'a> {
                 (cell, Shape::Axis { at, size, flip }, filter)
             }
         };
-        list.push(Quad {
-            texture: texref,
-            cell,
-            shape,
-            filter,
-            paint,
-            mask_color: [0; 3],
-            band: None,
-        });
+        push_two_pass(
+            list,
+            Quad {
+                texture: texref,
+                cell,
+                shape,
+                filter,
+                paint,
+                mask_color: [0; 3],
+                band: None,
+            },
+        );
         true
     }
+}
+
+/// Appends `quad`; when its paint is brighter than 255 in any channel, as two quads: the capped
+/// brightness with the paint's blend, then the excess added, as the CPU draws it.
+fn push_two_pass(list: &mut DrawList<'_>, quad: Quad) {
+    let Some(extra) = quad.paint.excess_pass() else {
+        list.push(quad);
+        return;
+    };
+    list.push(Quad {
+        paint: quad.paint.first_pass(),
+        ..quad
+    });
+    list.push(Quad {
+        paint: extra,
+        ..quad
+    });
 }
 
 /// A frame point the CPU computes in `f64`, as the vertex data's `f32` (frame coordinates are

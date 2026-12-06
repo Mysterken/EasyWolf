@@ -10,11 +10,13 @@
 //! Compositing a layer drawn apart is exact up to rounding for normal (source-over) blending,
 //! which is associative: drawing a picture's strokes over a transparent layer and that layer
 //! over the frame gives what drawing the strokes over the frame does. An additive, subtractive
-//! or multiplying text or window picture is baked in two layers, each composited normally: the
-//! draws its blend applies to (the whole picture, but for an unturned, unstretched text picture
-//! only its icons and images) and the others (that picture's glyphs and rubies, drawn normally
-//! whatever the blend). The GPU draws the first with the picture's blend, as the CPU blends that
-//! image once, then the second over it, in the CPU's order.
+//! or multiplying text or window picture, or one brighter than 255 in any channel, is baked in
+//! separate layers, each composited normally: the draws its blend applies to (the whole picture,
+//! but for an unturned, unstretched text picture only its icons and images) at a brightness of at
+//! most 255, the same draws at only the brightness above 255, and the others (that picture's
+//! glyphs and rubies, drawn normally whatever the blend). The GPU draws the first with the
+//! picture's blend, as the CPU blends that image once, adds the second, as the CPU's second
+//! pass does, then draws the third over them.
 //!
 //! A bake is a translation of the picture's pixels, so it outlives a change of where the picture
 //! lands: a screen-anchored picture does not follow the map's scroll, and an unzoomed map-anchored
@@ -28,7 +30,7 @@ use std::collections::HashMap;
 use wolf_core::picture::{BlendMode, Picture, PictureSource};
 
 use super::gpu_quads::is_filled_square;
-use super::{PictureLayer, PicturePart, PictureSlot};
+use super::{Paint as CpuPaint, PictureLayer, PicturePart, PictureSlot};
 use crate::color::Color;
 use crate::framebuffer::FrameBuffer;
 use crate::gpu::{DrawList, Paint, TextureKey};
@@ -243,14 +245,30 @@ impl BakeSource {
 #[derive(Debug)]
 struct Bake {
     source: BakeSource,
-    /// What the picture's blend applies to, drawn with it (none for a normal picture).
-    blended: Option<(CroppedLayer, BlendMode)>,
-    /// The rest (all of a normal picture), composited normally.
-    drawn: Option<CroppedLayer>,
+    layers: Layers,
     /// Whether the draw may have been clipped by the frame (it reaches the frame's edge, or drew
     /// nothing, so that where the picture lies is unknown).
     clipped: bool,
     used: u64,
+}
+
+/// The layers of one bake, in the order the GPU draws them.
+#[derive(Debug, Default)]
+struct Layers {
+    /// What the picture's blend applies to, drawn with it (none for a normal picture of at most
+    /// 255 brightness).
+    blended: Option<(CroppedLayer, BlendMode)>,
+    /// The brightness of [`Self::blended`] above 255, added.
+    excess: Option<CroppedLayer>,
+    /// The rest (all of a picture without [`Self::blended`]), composited normally.
+    drawn: Option<CroppedLayer>,
+}
+
+impl Layers {
+    fn iter(&self) -> impl Iterator<Item = &CroppedLayer> {
+        let blended = self.blended.iter().map(|(layer, _)| layer);
+        blended.chain(&self.excess).chain(&self.drawn)
+    }
 }
 
 /// The text and window pictures drawn on the CPU for the GPU frames, kept while they stay the
@@ -305,11 +323,9 @@ impl PictureBakes {
                 return;
             }
             let previous = self.entries.remove(&bake_id);
-            let (blended, drawn) = self.bake(layer, (id, picture), frame, previous);
-            let reaches_edge = |layer: &CroppedLayer| layer.reaches_edge(frame);
-            let clipped = (blended.is_none() && drawn.is_none())
-                || blended.iter().any(|(layer, _)| reaches_edge(layer))
-                || drawn.iter().any(reaches_edge);
+            let layers = self.bake(layer, (id, picture), frame, previous);
+            let clipped = layers.iter().next().is_none()
+                || layers.iter().any(|layer| layer.reaches_edge(frame));
             self.entries.insert(
                 bake_id,
                 Bake {
@@ -317,8 +333,7 @@ impl PictureBakes {
                         picture: picture.clone(),
                         setting,
                     },
-                    blended,
-                    drawn,
+                    layers,
                     clipped,
                     used: frame_number,
                 },
@@ -326,35 +341,42 @@ impl PictureBakes {
         });
     }
 
-    /// Draws picture `id` on the CPU into its layers ([`Bake::blended`], [`Bake::drawn`]),
-    /// reusing those of `previous` that drew the same pixels.
+    /// Draws picture `id` on the CPU into its [`Layers`], reusing those of `previous` that drew
+    /// the same pixels.
     fn bake(
         &mut self,
         layer: &PictureLayer<'_>,
         (id, picture): (i32, &Picture),
         frame: (u32, u32),
         previous: Option<Bake>,
-    ) -> (Option<(CroppedLayer, BlendMode)>, Option<CroppedLayer>) {
-        let (previous_blended, previous_drawn) =
-            previous.map_or((None, None), |bake| (bake.blended, bake.drawn));
+    ) -> Layers {
+        let previous = previous.map(|bake| bake.layers).unwrap_or_default();
         let mut draw = |part, previous| {
             self.scratch.reset(frame.0, frame.1, Color::TRANSPARENT);
             layer.draw_part(&mut self.scratch, id, picture, part);
             self.drawn += 1;
             CroppedLayer::crop(&self.scratch, previous)
         };
-        let blended = if picture.blend == BlendMode::Normal {
-            None
-        } else {
-            let previous = previous_blended.map(|(layer, _)| layer);
-            draw(PicturePart::Blended, previous).map(|layer| (layer, picture.blend))
-        };
-        let part = if picture.blend == BlendMode::Normal {
-            PicturePart::All
-        } else {
-            PicturePart::Unblended
-        };
-        (blended, draw(part, previous_drawn))
+        let over_bright = is_over_bright(picture);
+        if picture.blend == BlendMode::Normal && !over_bright {
+            return Layers {
+                drawn: draw(PicturePart::All, previous.drawn),
+                ..Layers::default()
+            };
+        }
+        let blended = draw(
+            PicturePart::Blended,
+            previous.blended.map(|(layer, _)| layer),
+        )
+        .map(|layer| (layer, picture.blend));
+        let excess = over_bright
+            .then(|| draw(PicturePart::Excess, previous.excess))
+            .flatten();
+        Layers {
+            blended,
+            excess,
+            drawn: draw(PicturePart::Unblended, previous.drawn),
+        }
     }
 
     /// The bake of picture `id` drawn at `scale`.
@@ -419,19 +441,33 @@ impl<'a> PictureLayer<'a> {
                 return;
             };
             let shift = bake.source.shift_to(self.scroll, self.origin, scale);
-            if let Some((blended, blend)) = &bake.blended {
-                let paint = Paint {
-                    blend: *blend,
-                    ..Paint::PLAIN
-                };
-                blended.draw_shifted(list, paint, shift);
+            let with_blend = |blend| Paint {
+                blend,
+                ..Paint::PLAIN
+            };
+            if let Some((blended, blend)) = &bake.layers.blended {
+                blended.draw_shifted(list, with_blend(*blend), shift);
             }
-            if let Some(drawn) = &bake.drawn {
+            if let Some(excess) = &bake.layers.excess {
+                excess.draw_shifted(list, with_blend(BlendMode::Add), shift);
+            }
+            if let Some(drawn) = &bake.layers.drawn {
                 drawn.draw_shifted(list, Paint::PLAIN, shift);
             }
         });
         run.finish(list);
     }
+}
+
+/// Whether any channel of `picture` is drawn brighter than 255.
+fn is_over_bright(picture: &Picture) -> bool {
+    let paint = CpuPaint {
+        opacity: u8::MAX,
+        color: picture.effect_look().color,
+        tint: picture.effects.tint(),
+        blend: picture.blend,
+    };
+    paint.split_passes().is_some()
 }
 
 fn to_i32(value: u32) -> i32 {

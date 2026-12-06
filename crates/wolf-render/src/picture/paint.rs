@@ -22,12 +22,12 @@ impl Paint {
         self.color == [FULL_PERCENT; 3] && self.tint == [0; 3] && self.blend == BlendMode::Normal
     }
 
-    /// `color` with each channel scaled by the brightness
-    /// `color% * 255 / 100 + tint`, clamped to `0..=510`, as `SetDrawBright`
-    /// does: a picture of color 0 %
-    /// is black until a blink raises it. Brightness above 255 is Game.exe's
-    /// second additive pass, which lifts the
-    /// texture toward white.
+    /// `color` with each channel scaled in one step by the brightness
+    /// `color% * 255 / 100 + tint`, clamped to `0..=510`: a picture of color 0 % is black until a
+    /// blink raises it, and brightness above 255 lifts the color toward white.
+    ///
+    /// Only an opaque color drawn with normal blending is exactly what [`PreparedPaint`] draws
+    /// (the glyph faces of a text picture); everything else takes its two passes.
     pub(super) fn tinted(&self, color: Color) -> Color {
         let channel = |value: u8, percent: i32, tint: i32| {
             let base = percent.saturating_mul(255) / 100;
@@ -50,11 +50,39 @@ impl Paint {
     }
 }
 
+impl Paint {
+    /// The two passes of an over-bright paint as paints of their own, each at most 255 in every
+    /// channel: the capped brightness, then the part above 255 (which the second pass adds).
+    /// `None` when no channel is brighter than 255.
+    pub(super) fn split_passes(self) -> Option<(Self, Self)> {
+        let prepared = PreparedPaint::from_paint(self);
+        let at = |bright: [u32; 3]| Self {
+            color: [0; 3],
+            tint: bright.map(|channel| i32::try_from(channel).unwrap_or(i32::MAX)),
+            ..self
+        };
+        prepared
+            .has_excess
+            .then(|| (at(prepared.bright), at(prepared.excess)))
+    }
+}
+
 /// [`Paint`] with its channel brightness factors computed once per draw call.
+///
+/// A channel brighter than 255 is drawn in two passes: the first with the brightness capped at
+/// 255 and the paint's blend, the second with the part above 255 and an additive blend.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PreparedPaint {
     opacity: u8,
+    /// First-pass brightness per channel, `0..=255`.
     bright: [u32; 3],
+    /// Second-pass brightness per channel: how far the full brightness exceeds 255.
+    excess: [u32; 3],
+    /// Whether any channel has a second pass.
+    has_excess: bool,
+    /// Whether the first pass leaves the texture as it is.
+    first_plain: bool,
+    /// Whether the paint changes no color at all (no brightness change, no second pass).
     untinted: bool,
     pub(super) blend: BlendMode,
 }
@@ -65,15 +93,22 @@ impl PreparedPaint {
             let base = percent.saturating_mul(255) / 100;
             u32::try_from(base.saturating_add(tint).clamp(0, 510)).unwrap_or(0)
         };
-        let bright = [
+        let full = [
             one(paint.color[0], paint.tint[0]),
             one(paint.color[1], paint.tint[1]),
             one(paint.color[2], paint.tint[2]),
         ];
+        let bright = full.map(|channel| channel.min(255));
+        let excess = full.map(|channel| channel.saturating_sub(255));
+        let has_excess = excess != [0; 3];
+        let first_plain = bright == [255; 3];
         Self {
             opacity: paint.opacity,
             bright,
-            untinted: bright == [255, 255, 255],
+            excess,
+            has_excess,
+            first_plain,
+            untinted: first_plain && !has_excess,
             blend: paint.blend,
         }
     }
@@ -95,22 +130,29 @@ impl PreparedPaint {
         self.blend_pixel(color, dp);
     }
 
+    /// `color` with each channel scaled by `factors / 255`, clamped.
     #[inline(always)]
-    fn apply_tint(self, color: Color) -> Color {
-        if self.untinted {
-            return color;
-        }
+    fn scaled(color: Color, factors: [u32; 3]) -> Color {
         let scale = |value: u8, b: u32| {
             u8::try_from((u32::from(value) * b / 255).min(255)).unwrap_or(u8::MAX)
         };
         Color {
-            r: scale(color.r, self.bright[0]),
-            g: scale(color.g, self.bright[1]),
-            b: scale(color.b, self.bright[2]),
+            r: scale(color.r, factors[0]),
+            g: scale(color.g, factors[1]),
+            b: scale(color.b, factors[2]),
             a: color.a,
         }
     }
 
+    #[inline(always)]
+    fn apply_tint(self, color: Color) -> Color {
+        if self.first_plain {
+            return color;
+        }
+        Self::scaled(color, self.bright)
+    }
+
+    /// The first pass's color: `src` at the capped brightness, its alpha scaled by the opacity.
     #[inline(always)]
     pub(super) fn prepare_color(self, src: Color) -> Color {
         let tinted = self.apply_tint(src);
@@ -121,6 +163,20 @@ impl PreparedPaint {
         }
     }
 
+    /// The second pass's color (drawn additively): `src` at the brightness above 255, its alpha
+    /// scaled by the opacity.
+    #[inline(always)]
+    fn prepare_excess(self, src: Color) -> Color {
+        let lifted = Self::scaled(src, self.excess);
+        if self.opacity == u8::MAX {
+            lifted
+        } else {
+            with_opacity(lifted, self.opacity)
+        }
+    }
+
+    /// Draws `src` over `dst`: the first pass with the paint's blend, then, when a channel is
+    /// brighter than 255, the second pass added on top.
     #[inline]
     pub(super) fn blend_pixel(self, src: Color, dst: &mut Color) {
         if src.a == 0 {
@@ -132,13 +188,22 @@ impl PreparedPaint {
         }
         if self.blend == BlendMode::Normal {
             *dst = color.blend_over(*dst);
-            return;
+        } else {
+            blend_non_normal(color, dst, self.blend);
         }
-        blend_non_normal(color, dst, self.blend);
+        if self.has_excess {
+            blend_non_normal(self.prepare_excess(src), dst, BlendMode::Add);
+        }
     }
 
     /// Blends an unscaled 1:1 row slice (`src.len() == dst.len()`).
     pub(super) fn blend_unscaled_row(self, src: &[Color], dst: &mut [Color]) {
+        if self.has_excess {
+            for (&sp, dp) in src.iter().zip(dst.iter_mut()) {
+                self.blend_pixel(sp, dp);
+            }
+            return;
+        }
         if self.untinted && self.opacity == u8::MAX {
             match self.blend {
                 BlendMode::Add => {
@@ -189,7 +254,7 @@ impl PreparedPaint {
         if src.iter().all(|pixel| pixel.a == 0) {
             return;
         }
-        if dst.iter().all(|pixel| pixel.a == u8::MAX) {
+        if !self.has_excess && dst.iter().all(|pixel| pixel.a == u8::MAX) {
             for (&sp, dp) in src.iter().zip(dst.iter_mut()) {
                 *dp = self.prepare_color(sp).blend_over_opaque(*dp);
             }
@@ -254,6 +319,12 @@ impl PreparedPaint {
     /// (opaque `Normal`) or blended in a loop of the paint's single mode.
     pub(super) fn fill_row(self, src: Color, dst: &mut [Color]) {
         if src.a == 0 {
+            return;
+        }
+        if self.has_excess {
+            for dp in dst {
+                self.blend_pixel(src, dp);
+            }
             return;
         }
         let color = self.prepare_color(src);
@@ -349,6 +420,12 @@ impl PreparedPaint {
                 }
             }
         }
+        if self.has_excess {
+            each((row0, row1, wy), columns, dst, |sp, dp| {
+                self.blend_pixel(sp, dp)
+            });
+            return;
+        }
         if self.blend == BlendMode::Normal && self.untinted && self.opacity == u8::MAX {
             // Opaque taps mix to an opaque color, so those pixels skip the alpha tests.
             for (column, dp) in columns.iter().zip(dst.iter_mut()) {
@@ -392,6 +469,12 @@ impl PreparedPaint {
 
     #[inline]
     fn apply_indexed<'a>(self, pixels: impl Iterator<Item = (&'a mut Color, Color)>) {
+        if self.has_excess {
+            for (dp, sp) in pixels {
+                self.blend_pixel(sp, dp);
+            }
+            return;
+        }
         // Dispatch blend mode outside the pixel loop so LLVM generates a tight single-mode loop.
         match self.blend {
             BlendMode::Normal if self.untinted && self.opacity == u8::MAX => {

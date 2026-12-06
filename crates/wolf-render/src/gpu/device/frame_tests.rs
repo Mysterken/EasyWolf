@@ -300,7 +300,10 @@ fn baked_text_and_window_pictures_match_the_cpu_in_order() {
     // Source-over is associative: the layer drawn apart lands within the rounding of two blends.
     assert_close(&on_gpu, &on_cpu, 3);
     let draws = bakes.draws();
-    assert_eq!(draws, 5, "four text pictures and the window");
+    assert_eq!(
+        draws, 7,
+        "three plain text pictures, three layers of the over-bright one, and the window"
+    );
     // Unchanged pictures are not drawn again.
     let (again, _) = draw_both_baked(&mut gpu, &pictures, &mut bakes, &images);
     assert_eq!(bakes.draws(), draws);

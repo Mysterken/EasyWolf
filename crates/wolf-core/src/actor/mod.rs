@@ -542,13 +542,17 @@ pub struct StepAttempt {
 
 impl EventActor {
     /// `event` at rest on its map position; its page is chosen later with
-    /// [`Self::show_page`].
+    /// [`Self::show_page`]. Like every character it starts with "Walk Animation" on, so an event
+    /// without an active page that is given a sprite and a move route animates while it walks.
     pub fn new(event: &WolfMapEvent) -> Self {
+        let animation_frequency = 3;
+        let mut body = Player::new(event.x, event.y);
+        body.animation_frequency = animation_frequency;
         Self {
             event_id: Some(event.id),
-            body: Player::new(event.x, event.y),
-            options: 0,
-            animation_frequency: 3,
+            body,
+            options: page_options::WALK_ANIMATION,
+            animation_frequency,
             move_frequency: 3,
             ..Self::follower()
         }

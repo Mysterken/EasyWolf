@@ -1927,6 +1927,36 @@ fn walking_and_idle_columns() {
     assert_eq!(actor.sheet_column(), usize::from(page.frame));
 }
 
+#[test]
+fn a_new_event_actor_starts_with_walk_animation_on() {
+    let actor = EventActor::new(&test_event(0, 1, 1, 0, Vec::new()));
+    assert!(actor.has_option(page_options::WALK_ANIMATION));
+    assert_eq!(actor.animation_frequency, 3);
+    assert_eq!(actor.body.animation_frequency, 3);
+}
+
+#[test]
+fn a_page_less_event_with_a_sprite_animates_along_a_move_route() {
+    let mut actor = EventActor::new(&test_event(0, 0, 1, 0, Vec::new()));
+    actor.show_page(None, None);
+    actor.sprite = Some("CharaChip/Npc.png".to_owned());
+    let (m, t) = floor();
+    let tiles = MapCollision::new(&m, &t);
+    let context = context(&tiles, (8, 8));
+    // Command 201's setter: eight steps right, 8 ticks each. The cycle
+    // takes its next pattern every 17 ticks of unbroken walking.
+    let route = forced(0, vec![cmd(2, &[]); 8]);
+    actor.start_forced_route(route, None, &context, &mut DetachedHost);
+    let columns: Vec<usize> = (0..64)
+        .map(|_| {
+            actor.tick_forced(&context, &mut DetachedHost);
+            actor.sheet_column()
+        })
+        .collect();
+    assert!(columns.contains(&0), "{columns:?}");
+    assert!(columns.contains(&2), "{columns:?}");
+}
+
 /// The sheet columns of `actor` after each of `ticks` ticks.
 fn idle_columns(actor: &mut EventActor, event: &WolfMapEvent, ticks: usize) -> Vec<usize> {
     (0..ticks)
