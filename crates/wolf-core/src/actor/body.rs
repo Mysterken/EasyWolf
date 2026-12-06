@@ -44,6 +44,7 @@ impl EventActor {
             self.sprite = None;
         } else {
             self.shadow = 0;
+            self.sprite = None;
         }
     }
 

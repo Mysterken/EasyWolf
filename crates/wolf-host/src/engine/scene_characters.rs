@@ -113,7 +113,7 @@ fn overlays_of<'a>(
     SheetOverlays::new(actor.overlay_layers(), textures)
 }
 
-/// The scene's characters: the events with a page shown, then the party. Every character
+/// The scene's characters: the events with a page shown (or a live sheet), then the party. Every character
 /// takes the pattern count, and one on a square (□) tile wades: its feet draw half
 /// see-through.
 fn collect_characters<'a>(
@@ -126,13 +126,10 @@ fn collect_characters<'a>(
     owners.clear();
     // `event_entities_into`, keeping each entity's event.
     for (index, event) in sprites.map.events.iter().enumerate() {
-        let Some(page) = events
+        let page = events
             .shown_page_index_at(index, event)
-            .and_then(|page| event.pages.get(page))
-        else {
-            continue;
-        };
-        let entity = RenderEntity::from_event_page(
+            .and_then(|page| event.pages.get(page));
+        let entity = RenderEntity::from_event(
             event,
             page,
             events.actors.get(index),

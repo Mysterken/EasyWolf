@@ -2506,6 +2506,19 @@ fn a_shown_page_brings_its_shadow_and_a_page_less_event_has_none() {
 }
 
 #[test]
+fn losing_the_page_drops_a_live_sheet_but_staying_page_less_keeps_it() {
+    let (event, mut actor) = walker(2, 2, Vec::new(), 0);
+    actor.show_page(Some(0), event.pages.first());
+    actor.sprite = Some("CharaChip/Npc.png".to_owned());
+    actor.show_page(None, None);
+    assert_eq!(actor.sprite, None, "a page going away takes the sheet");
+    // A route sets a sheet on the page-less event; it stays while no page shows.
+    actor.sprite = Some("CharaChip/Npc.png".to_owned());
+    actor.show_page(None, None);
+    assert_eq!(actor.sprite.as_deref(), Some("CharaChip/Npc.png"));
+}
+
+#[test]
 fn sliding_an_event_reports_the_target_position_whatever_the_page_shift() {
     let (event, mut actor) = walker(2, 2, Vec::new(), 0);
     let mut shifted = event.pages[0].clone();

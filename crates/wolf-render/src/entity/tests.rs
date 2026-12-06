@@ -198,6 +198,39 @@ fn skips_pages_without_a_graphic() {
 }
 
 #[test]
+fn a_page_less_event_draws_only_its_live_sheet() {
+    let mut textures = HashMap::new();
+    textures.insert("CharaChip/Npc.png".to_owned(), solid_sheet(Color::RED));
+    let event = test_event(0, 2, 3, vec![test_page(-1, "")]);
+    let drawn = |sprite: Option<&str>, erase: bool| {
+        let mut actor = EventActor::new(&event);
+        actor.place(None);
+        actor.sprite = sprite.map(str::to_owned);
+        if erase {
+            actor.erase(0);
+            assert!(actor.step_erase());
+            actor.sprite = sprite.map(str::to_owned);
+        }
+        event_entities(
+            std::slice::from_ref(&event),
+            &[actor],
+            |_| None,
+            &textures,
+            &[],
+            TILE,
+            false,
+        )
+    };
+    let entities = drawn(Some("CharaChip/Npc.png"), false);
+    assert_eq!(entities.len(), 1);
+    assert_eq!(entities[0].blend, BlendMode::Normal);
+    assert!(matches!(entities[0].graphic, EntityGraphic::Sheet { .. }));
+    assert!(drawn(None, false).is_empty(), "no sheet");
+    assert!(drawn(Some(""), false).is_empty(), "blank sheet");
+    assert!(drawn(Some("CharaChip/Npc.png"), true).is_empty(), "erased");
+}
+
+#[test]
 fn builds_sheet_and_tile_entities_from_the_first_page() {
     let mut textures = HashMap::new();
     textures.insert("CharaChip/Npc.png".to_owned(), solid_sheet(Color::RED));
