@@ -458,9 +458,10 @@ pub fn draw_picture_scaled(
     );
 }
 
-/// Which draws of a picture are made: all of them, or, for a text or window picture with a blend
-/// other than normal baked for the GPU in two layers ([`PictureBakes`]), only those the blend
-/// applies to or only the others, each composited normally.
+/// Which draws of a picture are made: all of them, or, for a text or window picture baked for the
+/// GPU in separate layers ([`PictureBakes`], a blend other than normal or a brightness above
+/// 255), only those the blend applies to, their brightness above 255, or only the others, each
+/// composited normally.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum PicturePart {
     /// Every draw, with the picture's blend.
@@ -468,8 +469,11 @@ pub(crate) enum PicturePart {
     All,
     /// The draws the picture's blend applies to (all of a window picture, or of a turned,
     /// stretched or logical-layer text picture; the icons and images of another text picture),
-    /// composited normally.
+    /// composited normally, at a brightness of at most 255.
     Blended,
+    /// The draws of [`Self::Blended`] at only their brightness above 255, composited normally;
+    /// none when no channel is brighter than 255.
+    Excess,
     /// The others (the glyphs and rubies of an unturned, unstretched text picture), composited
     /// normally.
     Unblended,
@@ -518,6 +522,12 @@ fn draw_picture_filtered(
     let mut placed = Placed::new(picture, &look, opacity, (scroll, origin, scale));
     if caches.part != PicturePart::All {
         placed.paint.blend = BlendMode::Normal;
+    }
+    match (caches.part, placed.paint.split_passes()) {
+        (PicturePart::Blended, Some((capped, _))) => placed.paint = capped,
+        (PicturePart::Excess, Some((_, excess))) => placed.paint = excess,
+        (PicturePart::Excess, None) => return,
+        _ => {}
     }
     match &picture.source {
         PictureSource::File(file) => {
@@ -917,7 +927,7 @@ fn draw_surface_text(
 fn text_pass(part: PicturePart) -> TextPass {
     match part {
         PicturePart::All => TextPass::Whole,
-        PicturePart::Blended => TextPass::Images,
+        PicturePart::Blended | PicturePart::Excess => TextPass::Images,
         PicturePart::Unblended => TextPass::Glyphs,
     }
 }

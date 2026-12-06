@@ -430,6 +430,30 @@ fn bilinear_stretches_clamp_to_the_cell_like_the_cpu() {
     assert_close(&on_gpu, &on_cpu, 2);
 }
 
+#[test]
+fn over_bright_pictures_draw_their_excess_as_an_additive_pass_like_the_cpu() {
+    let Some(mut gpu) = renderer() else { return };
+    let mut pictures = Pictures::default();
+    // Color 108 / 100 / 103 % is brightness 275 / 255 / 262: above 255 in two channels.
+    for (id, blend, opacity, (x, y)) in [
+        (1, BlendMode::Multiply, 255, (5, 5)),
+        (2, BlendMode::Subtract, 255, (60, 5)),
+        (3, BlendMode::Add, 255, (110, 5)),
+        (4, BlendMode::Normal, 140, (5, 60)),
+        (5, BlendMode::Multiply, 140, (60, 60)),
+    ] {
+        let change = PictureChange {
+            color: Some([108, 100, 103]),
+            blend: Some(blend),
+            opacity: Some(opacity),
+            ..at(x, y)
+        };
+        show(&mut pictures, id, "a", change);
+    }
+    let (on_gpu, on_cpu) = draw_both(&mut gpu, &pictures, false);
+    assert_close(&on_gpu, &on_cpu, 2);
+}
+
 /// Pixels of `gpu` more than `tolerance` off `cpu`.
 fn pixels_off(gpu: &FrameBuffer, cpu: &FrameBuffer, tolerance: u8) -> usize {
     gpu.pixels

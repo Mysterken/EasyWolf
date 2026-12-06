@@ -65,8 +65,9 @@ pub struct TextureEntry<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Paint {
     /// Red, green and blue brightness, `0..=510` (`255` leaves the texel as it is): each channel
-    /// becomes `min(value * bright / 255, 255)`, `SetDrawBright` with Game.exe's second additive
-    /// pass above `255`.
+    /// becomes `min(value * bright / 255, 255)`. A picture brighter than `255` is drawn as two
+    /// quads instead ([`Self::first_pass`], [`Self::excess_pass`]), so its blend applies to the
+    /// capped brightness and the rest is added.
     pub bright: [u32; 3],
     /// Scales every texel's alpha by `opacity / 255`.
     pub opacity: u8,
@@ -117,6 +118,28 @@ impl Paint {
             opacity,
             blend,
         }
+    }
+
+    /// This paint with every channel's brightness capped at 255: a picture's first pass, which
+    /// keeps the paint's blend and opacity.
+    #[must_use]
+    pub fn first_pass(self) -> Self {
+        Self {
+            bright: self.bright.map(|channel| channel.min(255)),
+            ..self
+        }
+    }
+
+    /// A picture's second pass, drawn additively over the first: the brightness each channel has
+    /// above 255, at the same opacity. `None` when no channel is brighter than 255.
+    #[must_use]
+    pub fn excess_pass(self) -> Option<Self> {
+        let excess = self.bright.map(|channel| channel.saturating_sub(255));
+        (excess != [0; 3]).then_some(Self {
+            bright: excess,
+            blend: BlendMode::Add,
+            ..self
+        })
     }
 
     /// This paint under the screen tone `offsets` as well (`0` unchanged): each channel's

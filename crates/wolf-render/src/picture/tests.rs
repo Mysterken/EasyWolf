@@ -1071,6 +1071,126 @@ fn a_blink_over_full_color_brightens_toward_white() {
     assert_eq!(paint(0, 255).tinted(texture), texture);
 }
 
+/// A 2x2 picture of `texel` with `color` percentages and `blend`, drawn over opaque black.
+fn over_black(texel: Color, color: [i32; 3], blend: BlendMode, opacity: i32) -> Color {
+    let images = textures(&[("lit.png", solid(2, 2, texel))]);
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        color: Some(color),
+        blend: Some(blend),
+        opacity: Some(opacity),
+        ..at(0, 0)
+    };
+    show(&mut pictures, 1, file("lit.png"), change);
+    let mut fb = FrameBuffer::new(4, 4);
+    fb.clear(Color::BLACK);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &images,
+        &HashMap::new(),
+        (0, 0),
+    );
+    fb.get_pixel(0, 0).unwrap()
+}
+
+#[test]
+fn over_bright_multiply_keeps_the_excess_as_an_additive_pass() {
+    // Color 108 / 100 / 103 % is brightness 275 / 255 / 262: the first pass multiplies by the
+    // texel at 255 (black stays black), the second adds the texel scaled by 20 / 0 / 7 over 255.
+    let texel = Color::rgb(200, 150, 100);
+    let lit = over_black(texel, [108, 100, 103], BlendMode::Multiply, 255);
+    assert_eq!(lit, Color::rgb(15, 0, 2));
+    // Without excess the multiply of black stays black.
+    let plain = over_black(texel, [100, 100, 100], BlendMode::Multiply, 255);
+    assert_eq!(plain, Color::BLACK);
+}
+
+#[test]
+fn over_bright_subtract_keeps_the_excess_as_an_additive_pass() {
+    // The first pass subtracts the texel from black (nothing left), the second adds the excess.
+    let texel = Color::rgb(200, 150, 100);
+    let lit = over_black(texel, [108, 100, 103], BlendMode::Subtract, 255);
+    assert_eq!(lit, Color::rgb(15, 0, 2));
+}
+
+#[test]
+fn over_bright_normal_blends_both_passes_at_the_opacity() {
+    let texel = Color::rgb(200, 150, 100);
+    // Opaque: the two passes sum to the single-pass `min(value * bright / 255, 255)`.
+    let opaque = over_black(texel, [108, 100, 103], BlendMode::Normal, 255);
+    assert_eq!(opaque, Color::rgb(215, 150, 102));
+    // Half opacity: each pass is weighted by it, so the excess is not added at full strength.
+    let half = over_black(texel, [108, 100, 103], BlendMode::Normal, 128);
+    assert!(
+        half.r > 100 && half.r < 108 + 8 && half.g > 70 && half.g < 80,
+        "{half:?}"
+    );
+}
+
+/// The quads `layer` emits for the GPU for the one picture of `pictures`.
+fn picture_quads(pictures: &Pictures, images: &HashMap<String, Texture>) -> Vec<crate::gpu::Quad> {
+    let layer = PictureLayer {
+        fonts: &bitmap(),
+        pictures,
+        textures: images,
+        images: &HashMap::new(),
+        scroll: (0, 0),
+        origin: (0, 0),
+        scale: 1,
+        order: PictureOrder::default(),
+        bilinear: false,
+        bilinear_cache: None,
+        filtered: None,
+        text_cache: None,
+        mask: None,
+        attached: None,
+    };
+    let mut list = crate::gpu::DrawList::new(Color::BLACK);
+    let mut keys = |_: &str, texture: &Texture| crate::gpu::TextureKey::of_texture(texture);
+    for slot in PictureSlot::VER2_STACK {
+        layer.gpu_quads(&mut list, slot, (4, 4), &mut keys);
+    }
+    list.commands()
+        .iter()
+        .filter_map(|command| match command {
+            crate::gpu::Command::Quad(quad) => Some(*quad),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_over_bright_picture_is_two_gpu_quads_like_the_cpu_passes() {
+    let images = textures(&[("lit.png", solid(2, 2, Color::rgb(200, 150, 100)))]);
+    for blend in [BlendMode::Multiply, BlendMode::Subtract] {
+        let mut pictures = Pictures::new();
+        let change = PictureChange {
+            color: Some([108, 100, 103]),
+            blend: Some(blend),
+            ..at(0, 0)
+        };
+        show(&mut pictures, 1, file("lit.png"), change);
+        let quads = picture_quads(&pictures, &images);
+        assert_eq!(quads.len(), 2, "{blend:?}");
+        assert_eq!(quads[0].paint.blend, blend);
+        assert_eq!(quads[0].paint.bright, [255; 3], "capped first pass");
+        assert_eq!(quads[1].paint.blend, BlendMode::Add);
+        assert_eq!(quads[1].paint.bright, [20, 0, 7], "excess second pass");
+        assert_eq!(quads[0].paint.opacity, quads[1].paint.opacity);
+    }
+    // At most 255 brightness stays one quad.
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        color: Some([100, 50, 0]),
+        blend: Some(BlendMode::Multiply),
+        ..at(0, 0)
+    };
+    show(&mut pictures, 1, file("lit.png"), change);
+    assert_eq!(picture_quads(&pictures, &images).len(), 1);
+}
+
 #[test]
 fn a_tint_below_full_color_dims() {
     let images = textures(&[("gray.png", solid(2, 2, Color::rgb(100, 100, 100)))]);
@@ -4180,6 +4300,106 @@ mod gpu_bakes {
         origin: (i32, i32),
     ) -> Vec<(i32, i32)> {
         baked_places(&mut PictureBakes::new(), pictures, scroll, origin)
+    }
+
+    /// A 6x4 `<GRADY-111-999>` window of `color` percentages, `blend` and `opacity` at `(2, 2)`.
+    fn gradient(color: [i32; 3], blend: BlendMode, opacity: i32) -> Pictures {
+        let mut pictures = Pictures::new();
+        let window = PictureSource::Window {
+            file: "<GRADY-111-999>".to_owned(),
+            width: 6,
+            height: 4,
+        };
+        let change = PictureChange {
+            color: Some(color),
+            blend: Some(blend),
+            opacity: Some(opacity),
+            ..at(2, 2)
+        };
+        show(&mut pictures, 1, window, change);
+        pictures
+    }
+
+    /// The baked GPU quads of `pictures` composited over black as the GPU blends them, and each
+    /// quad's blend.
+    fn composite_bakes(pictures: &Pictures) -> (FrameBuffer, Vec<BlendMode>) {
+        let scene = Scene::new();
+        let layer = scene.layer(pictures, (0, 0), (0, 0));
+        let slot = PictureOrder::default().slot_of(1);
+        let mut bakes = PictureBakes::new();
+        bakes.prepare(&layer, slot, FRAME, 0);
+        let mut list = DrawList::new(Color::BLACK);
+        let mut keys = |_: &str, texture: &Texture| TextureKey::of_texture(texture);
+        layer.gpu_quads_baked(&mut list, slot, FRAME, &mut keys, &bakes);
+        let mut frame = FrameBuffer::new(FRAME.0, FRAME.1);
+        frame.clear(Color::BLACK);
+        let mut blends = Vec::new();
+        for command in list.commands() {
+            let Command::Quad(quad) = command else {
+                continue;
+            };
+            let GpuShape::Axis { at, .. } = quad.shape else {
+                panic!("a bake is an axis-aligned blit");
+            };
+            assert_eq!((quad.paint.bright, quad.paint.opacity), ([255; 3], 255));
+            let source = list.texture_entry(quad.texture).unwrap().source;
+            let crate::gpu::Source::Rgba { size, pixels } = source else {
+                panic!("a bake is a color texture");
+            };
+            for (y, row) in (0..).zip(pixels.chunks(size.0 as usize)) {
+                for (x, &texel) in (0..).zip(row) {
+                    let (x, y) = ((at.0 + x) as usize, (at.1 + y) as usize);
+                    let dst = &mut frame.pixels[y * FRAME.0 as usize + x];
+                    if quad.paint.blend == BlendMode::Normal {
+                        *dst = texel.blend_over(*dst);
+                    } else if texel.a != 0 {
+                        blend_non_normal(texel, dst, quad.paint.blend);
+                    }
+                }
+            }
+            blends.push(quad.paint.blend);
+        }
+        (frame, blends)
+    }
+
+    /// What the CPU draws of `pictures` over black.
+    fn cpu_over_black(pictures: &Pictures) -> FrameBuffer {
+        let scene = Scene::new();
+        let mut frame = FrameBuffer::new(FRAME.0, FRAME.1);
+        frame.clear(Color::BLACK);
+        render_pictures(
+            &mut frame,
+            &scene.fonts,
+            pictures,
+            &scene.textures,
+            &scene.images,
+            (0, 0),
+        );
+        frame
+    }
+
+    #[test]
+    fn an_over_bright_multiplying_gradient_bake_adds_the_excess() {
+        let pictures = gradient([108, 100, 103], BlendMode::Multiply, 255);
+        let (baked, blends) = composite_bakes(&pictures);
+        assert_eq!(blends, [BlendMode::Multiply, BlendMode::Add]);
+        let cpu = cpu_over_black(&pictures);
+        assert_eq!(baked.pixels, cpu.pixels);
+        // The multiply of black stays black, so what shows is the excess alone: brightness
+        // 275 / 255 / 262 adds the gradient at 20 / 0 / 7.
+        let lit = baked.get_pixel(2, 5).unwrap();
+        assert!(lit.r > lit.b && lit.b > 0 && lit.g == 0, "{lit:?}");
+        // At most 255 brightness has no second layer.
+        let plain = gradient([100, 100, 100], BlendMode::Multiply, 255);
+        assert_eq!(composite_bakes(&plain).1, [BlendMode::Multiply]);
+    }
+
+    #[test]
+    fn an_over_bright_translucent_normal_bake_matches_the_cpu() {
+        let pictures = gradient([200, 200, 200], BlendMode::Normal, 128);
+        let (baked, blends) = composite_bakes(&pictures);
+        assert_eq!(blends, [BlendMode::Normal, BlendMode::Add]);
+        assert_eq!(baked.pixels, cpu_over_black(&pictures).pixels);
     }
 
     #[test]
