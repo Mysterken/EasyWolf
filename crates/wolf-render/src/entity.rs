@@ -397,47 +397,32 @@ impl<'a> RenderEntity<'a> {
         shadows: &'a [Option<Texture>],
         tile_size: u32,
     ) -> Option<Self> {
-        let column = || actor.map_or_else(|| event_sheet_column(page), EventActor::sheet_column);
-        let facing = || {
-            actor.map_or_else(
-                || SheetFacing::from_numpad(page.direction),
-                |actor| actor.body.facing.into(),
-            )
-        };
-        // A live sheet (route command 44) wins; else a page tile id wins
-        // over the sheet name the editor also writes beside it.
-        let (name, graphic) = match actor.and_then(|actor| actor.sprite.as_deref()) {
-            Some("") => return None,
-            Some(sprite) => (
-                sprite,
-                EntityGraphic::Sheet {
-                    texture: textures.get(sprite)?,
-                    column: column(),
-                    facing: facing(),
-                },
-            ),
-            None if page.graphic_tile_id >= 0 => (
-                "",
-                EntityGraphic::Tile(u32::try_from(page.graphic_tile_id).ok()?),
-            ),
-            None if !page.graphic_name.as_str().is_empty() => {
-                let sheet = page.graphic_name.as_str();
-                (
-                    sheet,
-                    EntityGraphic::Sheet {
-                        texture: textures.get(sheet)?,
-                        column: column(),
-                        facing: facing(),
-                    },
-                )
-            }
-            None => return None,
-        };
+        Self::from_event(event, Some(page), actor, textures, shadows, tile_size)
+    }
+
+    /// [`Self::from_event_page`] for an event that may have no page shown.
+    ///
+    /// Without a page only the actor's live sheet ([`EventActor::sprite_name`])
+    /// can give a graphic, so the result is `None` for a missing actor, an
+    /// erased one, or one without a sheet in `textures`. Such an entity draws
+    /// with the normal blend mode.
+    pub fn from_event(
+        event: &WolfMapEvent,
+        page: Option<&WolfEventPage>,
+        actor: Option<&EventActor>,
+        textures: &'a HashMap<String, Texture>,
+        shadows: &'a [Option<Texture>],
+        tile_size: u32,
+    ) -> Option<Self> {
+        if page.is_none() && actor.is_none_or(EventActor::is_erased) {
+            return None;
+        }
+        let (name, graphic) = Self::graphic_of(page, actor, textures)?;
         let tile = tile_size as f32;
         let (world_x, world_y) = actor.map_or_else(
             || {
                 // Without an actor, the page's own half-tile shift.
-                let at = contact::placed(0, 0, Some(page));
+                let at = contact::placed(0, 0, page);
                 let unit = tile / contact::UNITS_PER_TILE as f32;
                 (
                     event.x as f32 * tile + at.x as f32 * unit,
@@ -446,7 +431,10 @@ impl<'a> RenderEntity<'a> {
             },
             |actor| actor.render_position(tile),
         );
-        let shadow_number = actor.map_or(page.shadow_graphic, |actor| actor.shadow);
+        let shadow_number = actor.map_or_else(
+            || page.map_or(NO_SHADOW, |page| page.shadow_graphic),
+            |actor| actor.shadow,
+        );
         let shadow = matches!(graphic, EntityGraphic::Sheet { .. })
             .then(|| shadow_texture(shadows, shadow_number))
             .flatten()
@@ -460,7 +448,10 @@ impl<'a> RenderEntity<'a> {
             world_x,
             world_y,
             graphic,
-            opacity: actor.map_or(page.opacity, |actor| actor.opacity),
+            opacity: actor.map_or_else(
+                || page.map_or(u8::MAX, |page| page.opacity),
+                |actor| actor.opacity,
+            ),
             tint: [0; 3],
             lift: 0.0,
             shadow: None,
@@ -471,19 +462,68 @@ impl<'a> RenderEntity<'a> {
             walk_animation: true,
             bush: false,
             masked: actor.is_some_and(|actor| actor.mask_enabled),
-            blend: BlendMode::from_code(i32::from(page.render_mode)).unwrap_or_default(),
+            blend: page
+                .and_then(|page| BlendMode::from_code(i32::from(page.render_mode)))
+                .unwrap_or_default(),
             above_characters: actor.map_or_else(
-                || page.has_option(page_options::ABOVE_CHARACTERS),
+                || page.is_some_and(|page| page.has_option(page_options::ABOVE_CHARACTERS)),
                 |actor| actor.has_option(page_options::ABOVE_CHARACTERS),
             ),
             pass_through: actor.map_or_else(
-                || page.has_option(page_options::PASS_THROUGH),
+                || page.is_some_and(|page| page.has_option(page_options::PASS_THROUGH)),
                 |actor| actor.has_option(page_options::PASS_THROUGH),
             ),
             overlays: None,
         }
         .with_lift_and_shadow(lift, shadow);
         Some(actor.map_or(entity, |actor| entity.with_effects(&actor.effects)))
+    }
+
+    /// The sheet name and graphic of an event drawn as `page` by `actor`:
+    /// a live sheet (route command 44) wins; else a page tile id wins over
+    /// the sheet name the editor also writes beside it.
+    fn graphic_of<'e>(
+        page: Option<&'e WolfEventPage>,
+        actor: Option<&'e EventActor>,
+        textures: &'a HashMap<String, Texture>,
+    ) -> Option<(&'e str, EntityGraphic<'a>)> {
+        let column = || {
+            actor.map_or_else(
+                || page.map_or(0, event_sheet_column),
+                EventActor::sheet_column,
+            )
+        };
+        let facing = || {
+            actor.map_or_else(
+                || SheetFacing::from_numpad(page.map_or(0, |page| page.direction)),
+                |actor| actor.body.facing.into(),
+            )
+        };
+        let sheet = |name: &'e str| {
+            Some((
+                name,
+                EntityGraphic::Sheet {
+                    texture: textures.get(name)?,
+                    column: column(),
+                    facing: facing(),
+                },
+            ))
+        };
+        match actor.and_then(|actor| actor.sprite.as_deref()) {
+            Some("") => None,
+            Some(sprite) => sheet(sprite),
+            None => {
+                let page = page?;
+                if page.graphic_tile_id >= 0 {
+                    let tile = u32::try_from(page.graphic_tile_id).ok()?;
+                    Some(("", EntityGraphic::Tile(tile)))
+                } else if page.graphic_name.as_str().is_empty() {
+                    None
+                } else {
+                    sheet(page.graphic_name.as_str())
+                }
+            }
+        }
     }
 
     /// The map tile the entity stands on: the one holding the middle of its
@@ -689,9 +729,9 @@ pub fn event_entities_into<'a>(
     diagonal_sprites: bool,
 ) {
     entities.extend(events.iter().enumerate().filter_map(|(index, event)| {
-        let page = event.pages.get(active_page(index, event)?)?;
+        let page = active_page(index, event).and_then(|page| event.pages.get(page));
         let actor = actors.get(index);
-        RenderEntity::from_event_page(event, page, actor, textures, shadows, tile_size)
+        RenderEntity::from_event(event, page, actor, textures, shadows, tile_size)
             .map(|entity| entity.with_diagonal_sprites(diagonal_sprites))
     }));
 }
