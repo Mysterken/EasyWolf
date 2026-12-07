@@ -2,6 +2,7 @@
 
 use crate::common::*;
 use pretty_assertions::assert_eq;
+use wolf_core::text_codes::{LayoutCode, TextSpan};
 
 /// Runs one 121 command on `dest` = `initial` and returns `dest`.
 fn operate(initial: i32, a: i32, b: i32, flags: i32) -> i32 {
@@ -715,7 +716,7 @@ fn string_operations_expand_value_codes_first() {
     assert_eq!(
         world.common_selves.get(179).map(|c| c.string(7)),
         Some(
-            "\\-[1]\u{1}\u{2}\u{13}\u{1}\u{2}\u{5}\u{1}\u{5}\u{3}\u{f}\u{1c}\u{22}Slime\nHP \
+            "\u{1}\u{5}\u{7}\u{f}\u{1c}\u{17}\u{1}\u{2}\u{13}\u{1}\u{2}\u{5}\u{1}\u{5}\u{3}\u{f}\u{1c}\u{22}Slime\nHP \
              \u{1}\u{5}\u{11}\u{f}\u{1c}\u{17}35"
         ),
         "value codes expanded, the codes Game.exe compiles turned into markers"
@@ -1177,6 +1178,39 @@ fn calls_take_string_arguments_and_leave_other_numbers_alone() {
         messages_with(&[literal, by_reference], world),
         ["Herb x7 (0)", "Bread x2 (0)"]
     );
+}
+
+#[test]
+fn calls_compile_the_text_codes_of_literal_string_arguments() {
+    // "Tag" (CE 6) keeps its argument, then cuts it after the first "]": the
+    // one ending the tag, as `\-[n]` compiled to a marker has none.
+    let tag = test_common_event(
+        6,
+        "Tag",
+        0,
+        1,
+        None,
+        vec![
+            command(122, &[1_600_006, 1, 1_600_005]),
+            string_op(1_600_005, 0xB00, &["]"]),
+        ],
+    );
+    let literal = vec![WolfString::new("Tag"), WolfString::new("\\-[-20][TAG]")];
+    for (opcode, target) in [(300, 0), (210, 500_006)] {
+        let mut call = command(opcode, &[target, 0x1010, 0]);
+        call.str_args.clone_from(&literal);
+        let world = run_to_end(&[call], world_with(vec![tag.clone()]));
+        let cself = world.common_selves.get(6).expect("the callee ran");
+        assert_eq!(cself.string(5), "", "command {opcode}");
+        assert_eq!(
+            wolf_core::text_codes::expand(cself.string(6), |_, _| None).lines[0].spans,
+            [
+                TextSpan::Code(LayoutCode::LetterSpacing(-20)),
+                TextSpan::Text("[TAG]".to_owned()),
+            ],
+            "command {opcode}"
+        );
+    }
 }
 
 #[test]

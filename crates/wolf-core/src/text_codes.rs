@@ -74,6 +74,11 @@ const MAX_VALUE_PASSES: usize = 16;
 /// Game.exe stores pen positions and moves biased by 5000 in `0..=10000`
 /// (in the code encoder), so they reach ±5000.
 const MAX_PEN_OFFSET: i32 = 5000;
+/// `\-[n]` is held within this either way.
+const MAX_LETTER_SPACING: i32 = 100;
+/// The bias of the one-byte letter spacing a marker compiled by the WOLF RPG
+/// runtime holds.
+const NATIVE_SPACING_BIAS: i32 = 120;
 /// The largest icon number Game.exe draws (the editor's list
 /// gives `0` to `9999`).
 pub const MAX_ICON_ID: u32 = 9999;
@@ -98,7 +103,7 @@ pub enum LayoutCode {
     FontSize(i32),
     /// `\m[n]`: the line's height, as if a font of size `n` were on it.
     LineSize(i32),
-    /// `\-[n]`: each following letter advances `n` pixels less.
+    /// `\-[n]`: each following letter advances `n` pixels less (±100).
     LetterSpacing(i32),
     /// `\space[n]`: line breaks add `n` pixels instead of the default.
     LineSpacing(i32),
@@ -124,7 +129,7 @@ impl LayoutCode {
         Some(match name {
             "f" => Self::FontSize(value),
             "m" => Self::LineSize(value),
-            "-" => Self::LetterSpacing(value),
+            "-" => Self::LetterSpacing(value.clamp(-MAX_LETTER_SPACING, MAX_LETTER_SPACING)),
             "space" => Self::LineSpacing(value),
             "ax" => Self::PenX(pen),
             "ay" => Self::PenY(pen),
@@ -853,6 +858,7 @@ mod marker_tag {
     pub(super) const LINE_SIZE: u8 = 0x04;
     pub(super) const BORDER_ON: u8 = 0x05;
     pub(super) const BORDER_OFF: u8 = 0x06;
+    pub(super) const LETTER_SPACING: u8 = 0x07;
     pub(super) const INSTANT_OFF: u8 = 0x0b;
     pub(super) const SPEED: u8 = 0x0c;
     pub(super) const WAIT: u8 = 0x0e;
@@ -916,14 +922,17 @@ enum Number {
     Signed,
     /// The same, within ±5000 like the pen codes.
     Pen,
+    /// The same, within ±100 like the letter spacing.
+    Spacing,
     /// `0..=9999`; `trailer` is the byte `0x01` after the digits.
     Small { trailer: bool },
 }
 
 /// The codes `\name[arg]` that compile to a number, with their marker tags.
-const NUMBERED_MARKERS: [(&str, u8, Number); 18] = [
+const NUMBERED_MARKERS: [(&str, u8, Number); 19] = [
     ("f", marker_tag::FONT_SIZE, Number::Signed),
     ("m", marker_tag::LINE_SIZE, Number::Signed),
+    ("-", marker_tag::LETTER_SPACING, Number::Spacing),
     ("font", marker_tag::FONT, Number::Signed),
     ("space", marker_tag::LINE_SPACING, Number::Signed),
     ("mx", marker_tag::MOVE_X, Number::Pen),
@@ -951,12 +960,12 @@ const NUMBERED_MARKERS: [(&str, u8, Number); 18] = [
 /// `\A-`, `\sp+`, `\sp-` and `\sh+`, `\sh-`, `<L>`, `<C>`, `<R>`) have none; `\i`, `\iS`,
 /// `\c` and `\s` hold `0..=9999` and the other numbered codes (`\f`, `\m`,
 /// `\font`, `\space`, `\mx`, `\my`, `\ax`, `\ay`, `\isize`, `\bx`, `\wE`, `\cE`,
-/// `\cS`, `\f+`, `\fS`) a number in three digits, each digit a 6-bit value
-/// plus 14; `\img` and `\imgS` hold their path. Every byte of a marker
+/// `\cS`, `\f+`, `\fS`, `\-`) a number in three digits, each digit a 6-bit value
+/// plus 14 (`\-` is held within ±100); `\img` and `\imgS` hold their path. Every byte of a marker
 /// but a path's is below `0x80`, so the string stays text.
 ///
 /// What no marker holds stays as written: the codes not listed (`\w[20]`,
-/// `\-[n]`, `\cR[n]`, `\se[file]`, `\r[base,ruby]`), and a number out of the
+/// `\cR[n]`, `\se[file]`, `\r[base,ruby]`), and a number out of the
 /// range its marker holds (an icon past 9999) or a path too long for one.
 /// [`expand`] reads both the same.
 ///
@@ -1047,6 +1056,9 @@ fn number_digits(number: Number, n: i32) -> Option<[u8; DIGIT_COUNT]> {
         Number::Small { .. } => (0..=SMALL_LIMIT).contains(&n).then_some(n)?,
         Number::Pen => n
             .clamp(-SIGNED_BIAS, SIGNED_BIAS)
+            .saturating_add(SIGNED_BIAS),
+        Number::Spacing => n
+            .clamp(-MAX_LETTER_SPACING, MAX_LETTER_SPACING)
             .saturating_add(SIGNED_BIAS),
         Number::Signed => n.checked_add(SIGNED_BIAS)?,
     };
@@ -1254,7 +1266,9 @@ enum Marker {
 /// the bytes after are not a whole marker, which stays text.
 ///
 /// An `\img` or `\imgS` marker with no payload is followed by its path and `]`
-/// in the text (a string Game.exe compiled), which it takes.
+/// in the text (a string Game.exe compiled), which it takes. A letter spacing
+/// marker holds three digits, or the one biased byte of a string the WOLF RPG
+/// runtime compiled.
 // lint-complexity: allow(reason = "flat table: one arm per compiled text-code marker tag")
 fn decode_marker(text: &str) -> Option<(Marker, usize)> {
     let bytes = text.as_bytes();
@@ -1309,6 +1323,11 @@ fn decode_marker(text: &str) -> Option<(Marker, usize)> {
             .map(|id| Marker::Span(TextSpan::Image(InlineImage::Icon(id)))),
         marker_tag::FONT_SIZE => layout(LayoutCode::FontSize),
         marker_tag::LINE_SIZE => layout(LayoutCode::LineSize),
+        marker_tag::LETTER_SPACING => match payload.as_bytes() {
+            &[byte] => Some(i32::from(byte).saturating_sub(NATIVE_SPACING_BIAS)),
+            _ => signed(),
+        }
+        .map(|n| Marker::Span(TextSpan::Code(LayoutCode::LetterSpacing(n)))),
         marker_tag::LINE_SPACING => layout(LayoutCode::LineSpacing),
         marker_tag::MOVE_X => layout(LayoutCode::MoveX),
         marker_tag::MOVE_Y => layout(LayoutCode::MoveY),
@@ -1464,6 +1483,30 @@ mod tests {
         let compiled = encode_markers("\\c[2]Red\\c[0] \\i[5]<C>mid\\!<R>end", |_, _| None);
         assert!(compiled.contains(MARKER_START));
         assert_eq!(strip_markers(&compiled), "Red midend");
+    }
+
+    #[test]
+    fn letter_spacing_compiles_to_a_marker_without_a_bracket() {
+        let compiled = encode_markers("\\-[-20][S/x]", |_, _| None);
+        let (marker, rest) = compiled.split_at(compiled.find('[').expect("the tag"));
+        assert!(marker.starts_with("\u{1}\u{5}\u{7}"), "{marker:?}");
+        assert!(!marker.contains(']') && marker.is_ascii(), "{marker:?}");
+        assert_eq!(rest, "[S/x]");
+        assert_eq!(strip_markers(&compiled), "[S/x]");
+        let spaced = |n| TextSpan::Code(LayoutCode::LetterSpacing(n));
+        let spans = |text: &str| expand(text, |_, _| None).lines[0].spans.clone();
+        assert_eq!(
+            spans(&compiled),
+            [spaced(-20), TextSpan::Text("[S/x]".into())]
+        );
+        // Out of range values are held at the limits, compiled or written out.
+        for (raw, held) in [("\\-[-200]", -100), ("\\-[200]", 100)] {
+            assert_eq!(spans(&encode_markers(raw, |_, _| None)), [spaced(held)]);
+            assert_eq!(spans(raw), [spaced(held)]);
+        }
+        // The one-byte form of a string the WOLF RPG runtime compiled.
+        assert_eq!(spans("\u{1}\u{3}\u{7}\u{64}"), [spaced(-20)]);
+        assert_eq!(strip_markers("a\u{1}\u{3}\u{7}\u{64}b"), "ab");
     }
 
     #[test]
@@ -2141,7 +2184,6 @@ mod tests {
         // Game.exe's compiler reads `\wE[` but never `\w[`.
         for raw in [
             r"\w[20]",
-            r"\-[1]",
             r"\cR[3]",
             r"\fR[3]",
             r"\se[Bell]",
@@ -2165,7 +2207,7 @@ mod tests {
 
     #[test]
     fn markers_keep_their_invariants() {
-        let all = r"\i[708]\iS[1]\c[2]\s[3]\f[16]\m[1]\font[1]\space[2]\mx[3]\my[4]\ax[5]\ay[6]\isize[7]\bx[8]\wE[9]\cE[1]\cS[2]\f+[3]\fS[4]\E\N\<\>\.\!\^\A+\A-\sp+\sp-<L><C><R>\\\img[Picture/a.png]\imgS[b.png]";
+        let all = r"\i[708]\iS[1]\c[2]\s[3]\f[16]\m[1]\font[1]\space[2]\mx[3]\my[4]\ax[5]\ay[6]\isize[7]\bx[8]\wE[9]\cE[1]\cS[2]\f+[3]\fS[4]\-[-5]\E\N\<\>\.\!\^\A+\A-\sp+\sp-<L><C><R>\\\img[Picture/a.png]\imgS[b.png]";
         let compiled = encode(all);
         assert!(compiled.is_ascii());
         assert!(!compiled.contains(['\\', '\n', '\r', '\0']));
@@ -2179,7 +2221,7 @@ mod tests {
             count += 1;
         }
         assert_eq!(at, bytes.len());
-        assert_eq!(count, 36);
+        assert_eq!(count, 37);
         // A path marker: `01`, 2 + length, the tag, the path.
         assert_eq!(
             encode(r"\img[Picture/a.png]"),
