@@ -545,7 +545,7 @@ impl EventActor {
     /// [`Self::show_page`]. Like every character it starts with "Walk Animation" on, so an event
     /// without an active page that is given a sprite and a move route animates while it walks.
     pub fn new(event: &WolfMapEvent) -> Self {
-        let animation_frequency = 3;
+        let animation_frequency = 2;
         let mut body = Player::new(event.x, event.y);
         body.animation_frequency = animation_frequency;
         Self {

@@ -1931,8 +1931,24 @@ fn walking_and_idle_columns() {
 fn a_new_event_actor_starts_with_walk_animation_on() {
     let actor = EventActor::new(&test_event(0, 1, 1, 0, Vec::new()));
     assert!(actor.has_option(page_options::WALK_ANIMATION));
-    assert_eq!(actor.animation_frequency, 3);
-    assert_eq!(actor.body.animation_frequency, 3);
+    assert_eq!(actor.animation_frequency, 2);
+    assert_eq!(actor.body.animation_frequency, 2);
+}
+
+#[test]
+fn a_page_less_event_idle_animates_every_fourteen_ticks() {
+    let mut actor = EventActor::new(&test_event(0, 1, 1, 0, Vec::new()));
+    actor.show_page(None, None);
+    actor.options |= page_options::IDLE_ANIMATION;
+    // 0.75 a tick passes frequency 2's threshold 10 on the 14th.
+    let changes: Vec<usize> = (1..=56)
+        .filter(|_| {
+            let before = actor.sheet_column();
+            actor.tick_without_world(None, false, 1);
+            actor.sheet_column() != before
+        })
+        .collect();
+    assert_eq!(changes, [14, 28, 42, 56]);
 }
 
 #[test]
@@ -1944,7 +1960,7 @@ fn a_page_less_event_with_a_sprite_animates_along_a_move_route() {
     let tiles = MapCollision::new(&m, &t);
     let context = context(&tiles, (8, 8));
     // Command 201's setter: eight steps right, 8 ticks each. The cycle
-    // takes its next pattern every 17 ticks of unbroken walking.
+    // takes its next pattern every 11 ticks of unbroken walking.
     let route = forced(0, vec![cmd(2, &[]); 8]);
     actor.start_forced_route(route, None, &context, &mut DetachedHost);
     let columns: Vec<usize> = (0..64)
