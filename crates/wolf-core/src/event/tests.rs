@@ -2013,6 +2013,43 @@ fn forced_routes_step_events_that_show_no_page() {
 }
 
 #[test]
+fn a_pageless_events_idle_animation_runs_on_after_its_route_ends() {
+    // The idle animation belongs to the character: an event with no page
+    // keeps cycling once the route that turned it on is over.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    use crate::actor::route;
+    let settings: &[(u8, &[i32])] = &[(route::SET_SPRITE, &[1]), (route::OPTION_FIRST, &[])];
+    let commands = vec![move_route(8, ROUTE_SKIP, settings), message("done")];
+    let mut pageless = test_event(8, 6, 6, 0, Vec::new());
+    pageless.pages = vec![];
+    let events = [
+        visible(test_event(3, 4, 5, TRIGGER_ACTION_KEY, commands)),
+        pageless,
+    ];
+    let mut runner = EventRunner::new();
+    runner.world.databases.system = Some(crate::test_support::test_system_database().into());
+    runner.reset_actors(&events);
+    let mut player = Player::new(4, 4);
+    talk(&mut runner, &mut player, &events, &world);
+    assert_eq!(
+        runner.actors[1].sprite.as_deref(),
+        Some("CharaChip/Mask.png")
+    );
+    assert!(!runner.actors[1].has_forced_route());
+
+    let idle = held(None, false);
+    let mut columns = vec![runner.actors[1].sheet_column()];
+    for _ in 0..100 {
+        runner.tick(&mut player, &idle, &events, &world);
+        columns.push(runner.actors[1].sheet_column());
+    }
+    columns.dedup();
+    assert_eq!(columns.get(..5), Some([1, 2, 1, 0, 1].as_slice()));
+    assert_eq!(runner.event_position(1, &events[1]), (6, 6));
+}
+
+#[test]
 fn pageless_events_do_not_wander_without_a_forced_route() {
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);

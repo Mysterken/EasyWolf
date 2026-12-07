@@ -283,9 +283,10 @@ impl EventRunner {
         Plan::start(&mover, goal, REPLAN | LARGE_BUDGET).map(|plan| plan.len())
     }
 
-    /// One frame of actor `index`, if its event shows a page
-    /// ([`EventActor::tick`]), blocked by the map, the player (its tile and
-    /// step target) and the other solid actors.
+    /// One frame of actor `index` ([`EventActor::tick`]), blocked by the map,
+    /// the player (its tile and step target) and the other solid actors. An
+    /// event showing no page still animates and runs its forced route, but
+    /// never moves by itself.
     pub(super) fn move_actor(
         &mut self,
         index: usize,
@@ -301,12 +302,6 @@ impl EventRunner {
         let page = events
             .get(index)
             .and_then(|event| self.active_page_at(index, event));
-        // A forced route belongs to the character, not to its page:
-        // an event showing none still steps it. Everything else about a
-        // pageless event stands still.
-        if page.is_none() && start.is_none() && !actor.has_forced_route() {
-            return;
-        }
         // An actor the tick leaves where it is, or whose move timer has not
         // run out, reads no obstacles: skip building the tables of them.
         let frame_step = self.world.frame_step;
