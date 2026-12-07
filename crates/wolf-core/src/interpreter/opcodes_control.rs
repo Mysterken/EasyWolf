@@ -147,7 +147,8 @@ impl Call {
 /// then holds `n` numbers, `s` string references (placeholders when
 /// literal) and the destination. Checked against the declared argument
 /// counts of every callee in the Sample Game. Numbers resolve in the
-/// caller's scope, as do the value codes of literal strings. Only the
+/// caller's scope, as do the value codes of literal strings, whose other text
+/// codes are compiled ([`encode_markers`]). Only the
 /// arguments given are written: `Game.exe` never applies the callee's
 /// declared defaults at a call, so the other numeric slots keep their values.
 /// Command 242's arguments: layer, x, y, width, height, chip.
@@ -234,14 +235,13 @@ pub(super) fn call_frame(
     for j in 0..strings.min(MAX_STRING_ARGS) {
         let literal = header & (1 << (12 + j)) != 0;
         let text = if literal {
-            // Game.exe runs a literal through the value-code expander
-            // in the caller's scope, so "\\cself[9]?" reaches the
-            // callee as "Skills?". Formatting codes stay for the
-            // callee to show.
+            // The WOLF RPG runtime compiles a literal like command 122
+            // does, in the caller's scope: "\\cself[9]?" reaches the
+            // callee as "Skills?", and formatting codes as markers.
             command
                 .str_args
                 .get(literal_offset + j)
-                .map(|s| expand_values(s.as_str(), |name, arg| caller.value(name, arg)))
+                .map(|s| encode_markers(s.as_str(), |name, arg| caller.value(name, arg)))
         } else {
             values
                 .get(numbers + j)
