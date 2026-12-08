@@ -185,10 +185,14 @@ impl Http {
             .iter()
             .map(|cert| ureq::tls::Certificate::from_der(cert.as_ref()).to_owned())
             .collect();
+        // `ring` stays the provider on purpose: the suggested replacement needs a C toolchain
+        // and brings licenses the dependency policy does not allow.
+        #[expect(deprecated, reason = "ring has no post-quantum key exchange")]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
         let tls = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::Rustls)
             .root_certs(ureq::tls::RootCerts::new_with_certs(&certs))
-            .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .unversioned_rustls_crypto_provider(provider)
             .build();
         let config = ureq::Agent::config_builder()
             .tls_config(tls)

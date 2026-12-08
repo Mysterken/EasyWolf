@@ -89,7 +89,7 @@ impl OverlayPass {
             multiview_mask: None,
             cache: None,
         });
-        let format = if target.is_srgb() {
+        let format = if target.has_srgb_suffix() {
             wgpu::TextureFormat::Rgba8UnormSrgb
         } else {
             wgpu::TextureFormat::Rgba8Unorm
@@ -129,6 +129,7 @@ impl OverlayPass {
             format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     }
 
@@ -298,6 +299,7 @@ mod tests {
             format: FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("test readback"),
