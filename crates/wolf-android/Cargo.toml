@@ -40,7 +40,7 @@ winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 softbuffer = "0.4.8"
 # GPU presentation (Vulkan, else OpenGL ES): the frame is uploaded as a texture and drawn scaled,
 # softbuffer stays as the fallback (`gpu`). Version and features as wolf-desktop's.
-wgpu = "30.0.2"
+wgpu = "31.0.1"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 log = "0.4"
 # Audio output: Ogg Vorbis (the Sample Game's sound effects), WAV and MP3.
@@ -84,7 +84,7 @@ wolf-host = { path = "../wolf-host", features = ["test-support"] }
 # A synthetic font for the tests of text drawn in a face.
 wolf-render = { path = "../wolf-render", features = ["test-support"] }
 # Checks the presenter's shaders without a GPU (the version wgpu builds on).
-naga = { version = "30.0.2", features = ["wgsl-in"] }
+naga = { version = "31.0.1", features = ["wgsl-in"] }
 # Encodes the test icons.
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 

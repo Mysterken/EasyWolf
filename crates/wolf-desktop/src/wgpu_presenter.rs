@@ -365,7 +365,7 @@ fn pick_surface_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureF
         .iter()
         .copied()
         .find(|f| matches!(f, Bgra8UnormSrgb | Rgba8UnormSrgb))
-        .or_else(|| formats.iter().copied().find(|f| f.is_srgb()))
+        .or_else(|| formats.iter().copied().find(|f| f.has_srgb_suffix()))
         .or_else(|| formats.first().copied())
 }
 
@@ -373,7 +373,7 @@ fn pick_surface_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureF
 /// texture decodes them and an sRGB target re-encodes them, while a linear
 /// target needs them passed through untouched.
 fn frame_texture_format(target: wgpu::TextureFormat) -> wgpu::TextureFormat {
-    if target.is_srgb() {
+    if target.has_srgb_suffix() {
         wgpu::TextureFormat::Rgba8UnormSrgb
     } else {
         wgpu::TextureFormat::Rgba8Unorm
@@ -551,6 +551,7 @@ impl DisplayPass {
             format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     }
 
@@ -1357,6 +1358,7 @@ mod tests {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("test readback"),

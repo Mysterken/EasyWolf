@@ -8,7 +8,7 @@
 
 `wolf-render` transforms game scene state into rendered video frames (`#![forbid(unsafe_code)]`). It handles tilemap compositing, depth-sorted character sprites, picture affine transformations, dialog window boxes, inline icon text layout, and performance telemetry overlays.
 
-The renderer outputs into a platform-agnostic [`FrameBuffer`](src/framebuffer.rs) and knows nothing about windowing APIs, allowing frontends to present frames via WGPU textures, Softbuffer surfaces, or WebGL2/Canvas. The [`gpu`](src/gpu/mod.rs) module turns the same scenes into batched GPU quads; its `wgpu` 30 renderer sits behind the optional `gpu` feature, draws offscreen, and is held to the CPU rasterizer by parity tests.
+The renderer outputs into a platform-agnostic [`FrameBuffer`](src/framebuffer.rs) and knows nothing about windowing APIs, allowing frontends to present frames via WGPU textures, Softbuffer surfaces, or WebGL2/Canvas. The [`gpu`](src/gpu/mod.rs) module turns the same scenes into batched GPU quads; its `wgpu` 31 renderer sits behind the optional `gpu` feature, draws offscreen, and is held to the CPU rasterizer by parity tests.
 
 ---
 
@@ -26,7 +26,7 @@ The renderer outputs into a platform-agnostic [`FrameBuffer`](src/framebuffer.rs
 | [`diagnostic_hud`](src/diagnostic_hud/mod.rs) | Real-time performance & telemetry overlay (`F1`/`F3`) | `DiagnosticHud`, `PerfStats`, `MemoryStats` |
 | [`camera`](src/camera.rs) | 2D camera viewport, fractional panning, shake | `Camera2D` |
 | [`transition`](src/transition.rs), [`tone`](src/tone.rs) | Screen wipes, fades, flashes, and mask transitions | `apply_transition`, `apply_screen_tone` |
-| [`gpu`](src/gpu/mod.rs) | Hardware scene rasterizer: `etagere` atlases, quad batching, WGSL shaders, frame figures; `wgpu` 30 renderer with the `gpu` feature | `DrawList`, `SceneQuads`, `TextureKey`, `KeyCache`, `GpuFrameStats`, `GpuRenderer` (`gpu` feature) |
+| [`gpu`](src/gpu/mod.rs) | Hardware scene rasterizer: `etagere` atlases, quad batching, WGSL shaders, frame figures; `wgpu` 31 renderer with the `gpu` feature | `DrawList`, `SceneQuads`, `TextureKey`, `KeyCache`, `GpuFrameStats`, `GpuRenderer` (`gpu` feature) |
 | [`picture::gpu_bake`](src/picture/gpu_bake.rs) | Text and window pictures and other CPU-drawn layers for the GPU frames, composited by source-over | `PictureBakes`, `CroppedLayer`, `additive_remainder` |
 
 ## Core Design Invariants
