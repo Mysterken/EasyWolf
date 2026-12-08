@@ -991,6 +991,16 @@ mod folder_index {
     use pretty_assertions::assert_eq;
     use std::time::{Duration, SystemTime};
 
+    /// A scratch folder, or `None` where the filesystem ignores case: the exact path then
+    /// opens any spelling, so no folder is listed and two spellings name one file.
+    fn case_sensitive_scratch(tag: &str) -> Option<Scratch> {
+        let scratch = Scratch::new(tag);
+        scratch.write("case-probe", b"");
+        let ignores_case = scratch.0.join("CASE-PROBE").exists();
+        std::fs::remove_file(scratch.0.join("case-probe")).unwrap();
+        (!ignores_case).then_some(scratch)
+    }
+
     fn set_mtime(path: &Path, time: SystemTime) {
         std::fs::File::open(path)
             .unwrap()
@@ -1007,7 +1017,9 @@ mod folder_index {
 
     #[test]
     fn a_settled_folder_is_listed_once_and_listed_again_when_it_changes() {
-        let scratch = Scratch::new("index-settled");
+        let Some(scratch) = case_sensitive_scratch("index-settled") else {
+            return;
+        };
         scratch.write("Systemfile/Title.PNG", b"title");
         let long_ago = SystemTime::now() - Duration::from_secs(3600);
         for folder in [scratch.0.clone(), scratch.0.join("Systemfile")] {
@@ -1044,7 +1056,9 @@ mod folder_index {
 
     #[test]
     fn a_folder_that_was_just_written_is_never_trusted() {
-        let scratch = Scratch::new("index-fresh");
+        let Some(scratch) = case_sensitive_scratch("index-fresh") else {
+            return;
+        };
         scratch.write("Systemfile/Title.PNG", b"title");
         let files = DirFiles::new(&scratch.0);
         assert_eq!(files.read("SystemFile/title.png"), Some(b"title".to_vec()));
@@ -1062,7 +1076,9 @@ mod folder_index {
 
     #[test]
     fn two_spellings_still_take_the_first_sorted_and_the_exact_one_wins() {
-        let scratch = Scratch::new("index-twins");
+        let Some(scratch) = case_sensitive_scratch("index-twins") else {
+            return;
+        };
         scratch.write("Data/CommonEvent.dat", b"original");
         scratch.write("Data/commonevent.dat", b"patch");
         let long_ago = SystemTime::now() - Duration::from_secs(3600);
@@ -1082,7 +1098,9 @@ mod folder_index {
 
     #[test]
     fn a_copy_of_the_files_starts_with_no_folder_remembered() {
-        let scratch = Scratch::new("index-clone");
+        let Some(scratch) = case_sensitive_scratch("index-clone") else {
+            return;
+        };
         scratch.write("Systemfile/Title.PNG", b"title");
         let files = DirFiles::new(&scratch.0);
         assert!(files.read("SystemFile/title.png").is_some());
