@@ -43,7 +43,7 @@ impl Scratch {
                     .strip_prefix(&self.0)
                     .unwrap()
                     .to_string_lossy()
-                    .into_owned();
+                    .replace('\\', "/");
                 if relative.starts_with("MANIFEST") {
                     continue;
                 }
