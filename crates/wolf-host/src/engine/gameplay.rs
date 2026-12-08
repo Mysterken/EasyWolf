@@ -437,8 +437,12 @@ impl EngineHost {
     pub(super) fn transfer_waiting(&mut self, map_id: u32, at: HalfPoint, follow_up: FollowUp) {
         // A new game's start may be off its map (a title that hides the hero), and the
         // boot puts the hero there unchecked: so does the return to the title.
-        let bounds_checked = !matches!(follow_up, FollowUp::ReturnToTitle);
-        match self.start_transfer(map_id, at, bounds_checked) {
+        let placement = if matches!(follow_up, FollowUp::ReturnToTitle) {
+            Placement::Unchecked
+        } else {
+            Placement::Checked
+        };
+        match self.start_transfer(map_id, at, placement) {
             Err(TransferError::PendingHydration { .. }) => {
                 self.pending_follow_up = Some(follow_up);
             }
@@ -777,29 +781,29 @@ impl EngineHost {
     /// transfers of command 220 (loading a save) and 174 (back to the title),
     /// which are made through it.
     pub fn transfer(&mut self, map_id: u32, x: i32, y: i32) -> Result<(), TransferError> {
-        self.load_transfer(map_id, HalfPoint::of_tile(x, y), true)
+        self.load_transfer(map_id, HalfPoint::of_tile(x, y), Placement::Checked)
     }
 
-    /// [`Self::transfer`] to `at`, in half tiles (command 130). When
+    /// [`Self::transfer`] to `at`, in half tiles. When
     /// the map is in the archive of a streamed game and not fetched yet, the
     /// transfer is kept ([`Self::pending_transfer`]) and the game holds still
     /// until [`Self::resume_pending_transfer`] finds the map.
     pub fn transfer_to(&mut self, map_id: u32, at: HalfPoint) -> Result<(), TransferError> {
-        self.start_transfer(map_id, at, true)
+        self.start_transfer(map_id, at, Placement::Checked)
     }
 
-    /// [`Self::transfer_to`], which without `bounds_checked` also takes a position off
-    /// another map.
-    fn start_transfer(
+    /// [`Self::transfer_to`] with the given rule for a position off the map.
+    pub(super) fn start_transfer(
         &mut self,
         map_id: u32,
         at: HalfPoint,
-        bounds_checked: bool,
+        placement: Placement,
     ) -> Result<(), TransferError> {
         // The pulse marks a tile of the map left.
         self.tap_ring = None;
-        let result = self.load_transfer(map_id, at, bounds_checked);
+        let result = self.load_transfer(map_id, at, placement);
         if let Err(TransferError::PendingHydration { map_id }) = result {
+            self.pending_placement = placement;
             self.pending_transfer = Some(PendingTransfer {
                 target_map_id: map_id,
                 at,
@@ -825,8 +829,7 @@ impl EngineHost {
         let Some(pending) = self.pending_transfer else {
             return Ok(false);
         };
-        let bounds_checked = !matches!(self.pending_follow_up, Some(FollowUp::ReturnToTitle));
-        match self.load_transfer(pending.target_map_id, pending.at, bounds_checked) {
+        match self.load_transfer(pending.target_map_id, pending.at, self.pending_placement) {
             Ok(()) => {
                 self.pending_transfer = None;
                 self.finish_pending(true);
@@ -860,14 +863,13 @@ impl EngineHost {
         &mut self,
         map_id: u32,
         at: HalfPoint,
-        bounds_checked: bool,
+        placement: Placement,
     ) -> Result<(), TransferError> {
         // A tap walk aims at a tile of the map left (an EASYWolf host rule).
         self.cancel_tap_to_walk();
         self.last_tap_walk = None;
-        let (x, y) = (at.x.div_euclid(2), at.y.div_euclid(2));
         if map_id == self.events.map_id {
-            return self.transfer_within_map(at);
+            return self.transfer_within_map(at, placement);
         }
         let files = self
             .files
@@ -883,9 +885,7 @@ impl EngineHost {
                 TransferError::MapNotFound { map_id }
             });
         };
-        if bounds_checked && !(tile_inside(x, map.width) && tile_inside(y, map.height)) {
-            return Err(TransferError::OutOfBounds { map_id, x, y });
-        }
+        let at = placed(map_id, at, (map.width, map.height), placement)?;
         let MapAssets {
             tileset,
             base_texture,
@@ -918,15 +918,13 @@ impl EngineHost {
     /// no actor reset, the pictures stay. The hero is placed, the camera
     /// recentred on it (a locked one too), and one map update runs. The party
     /// has no followers to re-seat yet.
-    pub(super) fn transfer_within_map(&mut self, at: HalfPoint) -> Result<(), TransferError> {
-        let (x, y) = (at.x.div_euclid(2), at.y.div_euclid(2));
-        if !tile_inside(x, self.map.width) || !tile_inside(y, self.map.height) {
-            return Err(TransferError::OutOfBounds {
-                map_id: self.events.map_id,
-                x,
-                y,
-            });
-        }
+    fn transfer_within_map(
+        &mut self,
+        at: HalfPoint,
+        placement: Placement,
+    ) -> Result<(), TransferError> {
+        let size = (self.map.width, self.map.height);
+        let at = placed(self.events.map_id, at, size, placement)?;
         self.player.warp_to(at);
         self.events.update_map(&self.map.events);
         self.recenter_camera();
@@ -1046,5 +1044,70 @@ impl EngineHost {
         // A position the camera variables wrote was clamped when written.
         self.camera.x = if placed.0 { scrolled.0 } else { x };
         self.camera.y = if placed.1 { scrolled.1 } else { y };
+    }
+}
+
+/// The position a transfer to `at` takes on map `map_id` of `size` tiles under `placement`.
+fn placed(
+    map_id: u32,
+    at: HalfPoint,
+    (width, height): (u32, u32),
+    placement: Placement,
+) -> Result<HalfPoint, TransferError> {
+    match placement {
+        Placement::Unchecked => return Ok(at),
+        Placement::Runtime => {
+            if let Some(at) = runtime_position(at, width, height) {
+                return Ok(at);
+            }
+        }
+        Placement::Checked => {}
+    }
+    let (x, y) = (at.x.div_euclid(2), at.y.div_euclid(2));
+    if tile_inside(x, width) && tile_inside(y, height) {
+        Ok(at)
+    } else {
+        Err(TransferError::OutOfBounds { map_id, x, y })
+    }
+}
+
+/// How a hero transfer takes a position off its map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Placement {
+    /// The transfer fails with [`TransferError::OutOfBounds`].
+    Checked,
+    /// The position is taken as it is.
+    Unchecked,
+    /// Command 130's rule ([`runtime_position`]).
+    Runtime,
+}
+
+/// Where the WOLF RPG runtime puts a hero that command 130 sends to `at`, in half tiles, on a
+/// map of `width` by `height` tiles. Past the right or bottom edge, both coordinates are capped
+/// at the map's size in tiles less one (a number compared as half tiles); a negative one is
+/// kept. Each then takes the signed remainder of the map's size in half tiles. `None` for a map
+/// without tiles.
+pub(super) fn runtime_position(at: HalfPoint, width: u32, height: u32) -> Option<HalfPoint> {
+    let width = i32::try_from(width).ok().filter(|&w| w > 0)?;
+    let height = i32::try_from(height).ok().filter(|&h| h > 0)?;
+    let past = at.x / 2 >= width || at.y / 2 >= height;
+    let place = |pos: i32, len: i32| {
+        let pos = if past { pos.min(len - 1) } else { pos };
+        pos % len.saturating_mul(2)
+    };
+    Some(HalfPoint {
+        x: place(at.x, width),
+        y: place(at.y, height),
+    })
+}
+
+/// Whether tile coordinate `pos` is on a map `len` tiles across. An
+/// event-only controller map has no tiles (`len` 0) and only the origin to
+/// put the hero on.
+fn tile_inside(pos: i32, len: u32) -> bool {
+    if len == 0 {
+        pos == 0
+    } else {
+        u32::try_from(pos).is_ok_and(|pos| pos < len)
     }
 }

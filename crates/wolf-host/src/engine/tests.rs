@@ -6833,3 +6833,52 @@ fn a_replaced_audio_engine_gets_the_track_of_a_playing_video_again() {
         second.log().video_audio
     );
 }
+
+#[test]
+fn command_130_places_the_hero_off_the_left_edge_of_its_map() {
+    use wolf_parsers::EventCommand;
+    let mut host = host_with_a_parallel_event();
+    let map_id = i32::try_from(host.events.map_id).expect("map id");
+    let command = |command_type, int_args: &[i32]| EventCommand {
+        command_type,
+        int_args: int_args.to_vec(),
+        branch_depth: 0,
+        str_args: Vec::new(),
+        route: None,
+    };
+    // The hero's screen X (character -2, field 6) is read after the transfer.
+    host.map.events[0].pages[0].commands = vec![
+        command(130, &[-1, -1, 0, map_id, 0]),
+        command(124, &[2_000_000, 0x1000, -2, 6]),
+        command(180, &[600]),
+    ];
+    for _ in 0..10 {
+        host.step();
+    }
+    assert_eq!((host.player.tile_x, host.player.tile_y), (-1, 0));
+    assert_eq!(host.faults(), []);
+    let tile = i32::try_from(host.tile_size).expect("tile size");
+    let scope = wolf_core::variables::EventScope {
+        map_id: host.events.map_id,
+        event_id: host.map.events[0].id,
+    };
+    assert_eq!(
+        host.events.world.variables.get_int(scope, 2_000_000),
+        -tile / 2
+    );
+}
+
+#[test]
+fn command_130_caps_only_past_the_right_or_bottom_edge() {
+    let place = |x, y| gameplay::runtime_position(HalfPoint { x, y }, 20, 15).map(|p| (p.x, p.y));
+    assert_eq!(place(-2, 0), Some((-2, 0)));
+    assert_eq!(place(-83, -61), Some((-3, -1)));
+    assert_eq!(place(39, 29), Some((39, 29)));
+    // Past an edge, both are capped at the size in tiles less one.
+    assert_eq!(place(40, 29), Some((19, 14)));
+    assert_eq!(place(-2, 30), Some((-2, 14)));
+    assert_eq!(
+        gameplay::runtime_position(HalfPoint { x: 0, y: 0 }, 0, 0),
+        None
+    );
+}

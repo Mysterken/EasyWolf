@@ -195,4 +195,4 @@ Modes `1`-`3` also store, at header byte `0x03`, the byte sum of everything afte
 
 In mode `1` the body is the payload itself, uncompressed. A save made by v3.311 opens in the engine, and v3.311 loads the mode `1` saves the engine writes.
 
-A picture is written back as the original stored it where the engine holds the same value: a picture at rest keeps the frame count it had (v3.202 stores 0 for a picture shown at once and -1 once a move has ended), and a tint word keeps its stored value when it stands for the engine's percent. A picture that was moving when the save was made is written at rest at its target.
+A picture is written back as the original stored it where the engine holds the same value: a picture at rest keeps the frame count it had (v3.202 stores 0 for a picture shown at once and -1 once a move has ended), and a tint word keeps its stored value when it stands for the engine's percent. A picture that was moving when the save was made is written at rest at its target. A record of an erased picture, which the original keeps while delayed commands wait on it, is not restored on load.

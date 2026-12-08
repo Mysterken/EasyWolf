@@ -288,6 +288,7 @@ impl NativeSave {
             pictures: stream
                 .pictures
                 .iter()
+                .filter(|picture| !picture.is_erased())
                 .map(|picture| NativePicture::from_stream(picture, encoding))
                 .collect(),
             mask: stream
@@ -383,6 +384,9 @@ pub(crate) fn saved_bgs(
 pub struct NativePicture {
     /// The picture ID.
     pub id: i32,
+    /// The picture was erased and only its slot remains
+    /// ([`NativeSave::native_tail`] leaves such records out).
+    pub erased: bool,
     /// A text picture, whose `text` is the text.
     pub is_text: bool,
     /// A window picture.
@@ -461,6 +465,7 @@ impl NativePicture {
         let start: Corners = [(sx0, sy0), (sx1, sy1), (sx2, sy2), (sx3, sy3)];
         Self {
             id: picture.id,
+            erased: picture.is_erased(),
             is_text: picture.is_text != 0,
             is_window: picture.is_window != 0,
             text: picture.text.text(encoding),

@@ -1581,3 +1581,60 @@ fn info_reads_the_topmost_picture_at_a_screen_pixel() {
         .apply(command_for(2, PictureAction::Erase { duration: 0 }));
     assert_eq!(read(&mut world, 0x9d, 0, 110, 60), NO_PICTURE_AT);
 }
+
+/// The variable after command 124 reads the topmost picture at pixel (110, 60), by Z order
+/// (`0x9c`) and by ID (`0x9d`), in data of version `version` with one picture there.
+fn picture_at_pixel_reads(version: i32) -> [i32; 2] {
+    let mut world = world_at(version);
+    world.metrics = crate::picture::Metrics::new(Rc::new(BoxMetrics));
+    // A text picture would measure nothing: show an image.
+    world.pictures.apply_measured(
+        crate::picture::PictureCommand {
+            ids: (3, 3),
+            delay: 0,
+            action: PictureAction::Show {
+                source: PictureSource::File("Picture/A.png".into()),
+                change: crate::picture::PictureChange {
+                    x: Some(100),
+                    y: Some(50),
+                    ..Default::default()
+                },
+            },
+        },
+        world.metrics.get(),
+    );
+    [0x9c, 0x9d].map(|sub_mode| {
+        world.variables.set_int(SCOPE, 2_000_000, 77);
+        let header = 0x2000 | (sub_mode << 16);
+        let commands = [command(124, &[2_000_000, header, 110, 60])];
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &commands);
+        interpreter.resume(&ControlInput::press(InputSnapshot::NONE), &mut world);
+        world.variables.get_int(SCOPE, 2_000_000)
+    })
+}
+
+#[test]
+fn info_writes_no_picture_at_a_pixel_before_version_350() {
+    assert_eq!(picture_at_pixel_reads(334), [77, 77]);
+}
+
+#[test]
+fn info_reads_the_picture_at_a_pixel_from_version_350() {
+    assert_eq!(picture_at_pixel_reads(369), [3, 3]);
+}
+
+#[test]
+fn a_picture_moves_to_minus_one_million_instead_of_staying() {
+    let mut world = EventWorld::default();
+    let far = -1_000_000;
+    let commands = [
+        picture(&[0x20, 1, 0, 0, 0, 1, 255, 40, 30], "x"),
+        picture(&[1, 1, 0, 0, 0, 1, 255, far, far], ""),
+    ];
+    let mut interpreter = EventInterpreter::new();
+    interpreter.start(SCOPE, &commands);
+    interpreter.resume(&ControlInput::press(InputSnapshot::NONE), &mut world);
+    let look = world.pictures.get(1).expect("shown").look;
+    assert_eq!((look.x, look.y), (far, far));
+}
