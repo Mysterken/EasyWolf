@@ -16,6 +16,7 @@ extend-exclude = [
     "assets/",
     "dist/",
     "fuzz/target/",
+    "third_party/",
     "*.lock",
     "*.ksy.json",
 ]
@@ -39,6 +40,8 @@ ba = "ba"         # the hex prefix `ba7816` of SHA-256("abc") in a tool test
 iy = "iy"         # the `iy` field of a struct unpacked by the schema scraper
 caf = "caf"       # the `café.dat` file-name case of a tool test
 fo = "fo"         # the `/fo` option of llvm-rc
+trak = "trak"     # the ISO BMFF / MP4 track box FourCC
+GUAGE = "GUAGE"   # the WOLF RPG Game.dat `<GUAGE>` loading-screen token
 # Possessives that stand in a test's name: `the_hero's_...` cannot be written with an apostrophe.
 heros = "heros"
 copys = "copys"
