@@ -213,8 +213,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: docs/public/book/coverage
-          key: coverage-v3-${{ github.run_id }}
-          restore-keys: coverage-v3-
+          key: coverage-v4-${{ github.run_id }}
+          restore-keys: coverage-v4-
 
       - name: Decide whether to build the Coverage Dashboard
         id: plan
@@ -275,7 +275,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: docs/public/book/coverage
-          key: coverage-v3-${{ github.run_id }}
+          key: coverage-v4-${{ github.run_id }}
 
       - name: Upload Coverage Dashboard
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
