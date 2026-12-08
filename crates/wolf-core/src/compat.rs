@@ -168,6 +168,9 @@ pub struct CompatProfile {
     /// keeps the picture and its target, but its transition starts as a new picture's does
     /// ([`crate::picture::Pictures::set_show_preserves_motion`]).
     pub picture_show_preserves_motion: bool,
+    /// Command 124 reads the topmost picture at a screen pixel (map-position sub-modes `0x9c`
+    /// and `0x9d`, [`VER_350_OPERATORS_VERSION`]); below it nothing is written.
+    pub picture_at_pixel_reads: bool,
     /// Command 122 knows Regex Extract (Single Entry) `0x40600`
     /// ([`REGEX_EXTRACT_ONE_VERSION`]); below it the operation changes nothing.
     pub regex_extract_one_enabled: bool,
@@ -234,6 +237,7 @@ impl CompatProfile {
             screen_size_sysvars_enabled: adjusted_version >= SCREEN_SIZE_SYSVARS_VERSION,
             string_cut_regex_and_temp_db_enabled: adjusted_version >= VER_350_OPERATORS_VERSION,
             picture_show_preserves_motion: adjusted_version >= VER_350_OPERATORS_VERSION,
+            picture_at_pixel_reads: adjusted_version >= VER_350_OPERATORS_VERSION,
             regex_extract_one_enabled: adjusted_version >= REGEX_EXTRACT_ONE_VERSION,
             negative_picture_screen_tone: adjusted_version >= NEGATIVE_PICTURE_SCREEN_TONE_VERSION,
             extended_autotile_slots: adjusted_version >= EXTENDED_AUTOTILE_SLOTS_VERSION,

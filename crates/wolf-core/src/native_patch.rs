@@ -854,6 +854,7 @@ fn write_picture(
     text: Text,
 ) -> Picture {
     let mut out = template.clone();
+    out.clear_erased();
     out.id = picture.id;
     let look = &picture.look;
     match &picture.source {
@@ -1921,5 +1922,14 @@ mod tests {
         picture.set_anchor_code(-2);
         assert_eq!(picture.raw_310_311_300.bytes, [7, 8, 0xFE, 0xFF]);
         assert_eq!(picture.anchor_code(), -2);
+    }
+
+    #[test]
+    fn a_picture_written_over_an_erased_record_is_not_erased() {
+        let mut picture = owner_template(StateLayout::Version224).unwrap();
+        picture.raw_310_311_300.bytes = vec![1, 1, 3, 0];
+        picture.clear_erased();
+        assert!(!picture.is_erased());
+        assert_eq!(picture.raw_310_311_300.bytes, [0, 0, 3, 0]);
     }
 }

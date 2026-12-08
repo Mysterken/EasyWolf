@@ -513,8 +513,9 @@ fn picture_change(
         divisions: file_type.then(|| size(3).zip(size(4))).flatten(),
         pattern: a.keep(5),
         opacity: a.keep(6),
-        x: a.keep(7),
-        y: a.keep(8),
+        // A position has no "same as now" value: -1000000 is a place like any other.
+        x: a.arg(7),
+        y: a.arg(8),
         relative: header & PICTURE_RELATIVE != 0,
         zoom_width,
         zoom_height,

@@ -80,6 +80,11 @@ pub(super) fn apply_info_operation(
     if !(1..=4).contains(&source) {
         return true;
     }
+    // A runtime without the picture-at-a-pixel reads leaves the destination as it was: no
+    // value would store 0.
+    if source == 2 && is_picture_at_mode(header) && !sources.map.compat.picture_at_pixel_reads {
+        return true;
+    }
     let value = info_value(header, rest, scope, sources).unwrap_or_else(|| {
         // Game.exe stores 0 for a sub-field it has no value for; here it may also be state the
         // core does not keep, so it is counted.

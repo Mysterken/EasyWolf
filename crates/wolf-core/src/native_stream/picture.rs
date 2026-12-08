@@ -64,6 +64,21 @@ impl Picture {
         }
     }
 
+    /// Whether the record is of an erased picture (the second byte of
+    /// [`Self::raw_310_311_300`]): a slot kept only for its delayed commands.
+    pub fn is_erased(&self) -> bool {
+        self.raw_310_311_300.bytes.get(1).copied().unwrap_or(0) != 0
+    }
+
+    /// Clears an erased record's hidden and erased bytes, so that it holds a shown picture.
+    pub(crate) fn clear_erased(&mut self) {
+        if self.is_erased()
+            && let Some(flags) = self.raw_310_311_300.bytes.first_chunk_mut::<2>()
+        {
+            *flags = [0, 0];
+        }
+    }
+
     /// The anchor code (in the `0x7D` layout): the `i16`
     /// at bytes `2..4` of [`Self::raw_310_311_300`]; `0` if the run is short.
     pub fn anchor_code(&self) -> i16 {

@@ -2502,3 +2502,20 @@ fn a_walk_that_lands_on_zero_bytes_frames_no_store() {
     assert_eq!(shifted.framed_variable_record(), None);
     assert_ne!(shifted.locate_variable_record().ok(), Some(store_at));
 }
+
+#[test]
+fn an_erased_picture_record_is_not_restored() {
+    let layout = StateLayout::Version300;
+    let mut native = native_with_tail(layout, &tail_bytes(layout, &pictures_under_test(), 0));
+    let mut stream = native.native_stream().expect("stream");
+    assert!(!stream.pictures[0].is_erased());
+    stream.pictures[0].raw_310_311_300.bytes = vec![1, 1, 0, 0];
+    native.state = stream.write();
+
+    let stream = native.native_stream().expect("stream");
+    assert!(stream.pictures[0].is_erased());
+    assert_eq!(stream.pictures.len(), 4, "the stream keeps the record");
+    let tail = native.native_tail().expect("tail");
+    assert_eq!(tail.pictures.len(), 3);
+    assert!(tail.pictures.iter().all(|p| p.id != 5000 && !p.erased));
+}

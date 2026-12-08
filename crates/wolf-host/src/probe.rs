@@ -1158,17 +1158,7 @@ pub(crate) mod tests {
             }
             if self.dim {
                 for other in 1..self.rows.len() {
-                    let dim = [
-                        1,
-                        ROWS_AT + other as i32,
-                        0,
-                        SAME,
-                        SAME,
-                        SAME,
-                        100,
-                        SAME,
-                        SAME,
-                    ];
+                    let dim = [1, ROWS_AT + other as i32, 0, SAME, SAME, SAME, 100];
                     commands.push(command(150, &dim));
                 }
             }
@@ -1230,17 +1220,7 @@ pub(crate) mod tests {
                 if self.dim {
                     for other in 0..self.rows.len() {
                         let opacity = if other == row { 255 } else { 100 };
-                        let dim = [
-                            1,
-                            ROWS_AT + other as i32,
-                            0,
-                            SAME,
-                            SAME,
-                            SAME,
-                            opacity,
-                            SAME,
-                            SAME,
-                        ];
+                        let dim = [1, ROWS_AT + other as i32, 0, SAME, SAME, SAME, opacity];
                         commands.push(at(2, command(150, &dim)));
                     }
                 }
@@ -1248,17 +1228,7 @@ pub(crate) mod tests {
                     place.clear();
                 }
                 if self.fade {
-                    place = vec![
-                        1,
-                        BAR,
-                        0,
-                        SAME,
-                        SAME,
-                        SAME,
-                        255 - 20 * row as i32,
-                        SAME,
-                        SAME,
-                    ];
+                    place = vec![1, BAR, 0, SAME, SAME, SAME, 255 - 20 * row as i32];
                 }
                 if !place.is_empty() {
                     commands.push(at(2, command(150, &place)));

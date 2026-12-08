@@ -85,6 +85,7 @@ use videos::{VideoMeta, Videos, is_playable_video_file, probe_video};
 mod bug_bundle;
 mod diagnostics;
 mod gameplay;
+use gameplay::Placement;
 #[cfg(feature = "gpu")]
 mod gpu_frame;
 mod hotkeys;
@@ -490,19 +491,6 @@ impl PictureMetrics for FileMetrics {
     }
 }
 
-/// The file `picture` is drawn from, none for the names of windows
-/// Game.exe draws itself.
-/// Whether tile coordinate `pos` is on a map `len` tiles across. An
-/// event-only controller map has no tiles (`len` 0) and only the origin to
-/// put the hero on.
-fn tile_inside(pos: i32, len: u32) -> bool {
-    if len == 0 {
-        pos == 0
-    } else {
-        u32::try_from(pos).is_ok_and(|pos| pos < len)
-    }
-}
-
 /// Whether `file` is a movie: a picture that names one is drawn as nothing,
 /// unless it is an `.ogv`, `.mp4` or `.avi` video the host plays ([`videos`]).
 fn is_video_file(file: &str) -> bool {
@@ -514,6 +502,8 @@ fn is_video_file(file: &str) -> bool {
         .any(|video| extension.eq_ignore_ascii_case(video))
 }
 
+/// The file `picture` is drawn from, none for the names of windows
+/// Game.exe draws itself.
 fn drawn_by_file(picture: &Picture) -> Option<&str> {
     match &picture.source {
         PictureSource::Window { file, .. } if wolf_render::picture::shape(file).is_some() => None,
@@ -708,6 +698,8 @@ pub struct EngineHost {
     pending_transfer: Option<PendingTransfer>,
     /// What to do once the pending transfer is carried out or given up on.
     pending_follow_up: Option<FollowUp>,
+    /// How the pending transfer takes a position off its map.
+    pending_placement: Placement,
     /// Plays sound effects and music; silent ([`NullAudio`]) until a host
     /// installs a backend with [`EngineHost::set_audio`].
     pub audio: Box<dyn AudioEngine>,
@@ -1177,6 +1169,7 @@ impl EngineHost {
             files,
             pending_transfer: None,
             pending_follow_up: None,
+            pending_placement: Placement::Checked,
             audio: Box::new(NullAudio),
             mixer: AudioMixer::new(),
             speech: SpeechSlot::default(),
@@ -1632,7 +1625,8 @@ impl EngineHost {
                 direction,
                 ..
             } => {
-                if let Err(error) = self.transfer_to(map_id, HalfPoint { x, y }) {
+                let at = HalfPoint { x, y };
+                if let Err(error) = self.start_transfer(map_id, at, Placement::Runtime) {
                     self.record_fault(
                         FaultCategory::ScriptError,
                         format!("map transfer skipped: {error:?}"),
