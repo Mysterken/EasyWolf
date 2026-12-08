@@ -127,7 +127,7 @@ fn f10_saves_a_bug_bundle_and_puts_its_path_on_the_clipboard() {
     );
     assert_eq!(
         CLIPBOARD.with(|clip| clip.borrow().clone()),
-        Some(format!("/memory/{name}"))
+        Some(PathBuf::from("/memory").join(&name).display().to_string())
     );
     let state = wolf_host::extract_state_from_bundle(&bundle, false).unwrap();
     assert!(state.manifest.unwrap().contains("\"tick\": 4"));
