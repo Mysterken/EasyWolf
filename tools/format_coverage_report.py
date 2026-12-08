@@ -458,7 +458,7 @@ def extract_crate_breakdown(html_content: str):
         if not a_match:
             continue
         file_path = _strip_tags(a_match.group(1))
-        crate_match = re.search(r"crates/(wolf-[a-z0-9_-]+)/", file_path)
+        crate_match = re.search(r"(?:^|crates/)(wolf-[a-z0-9_-]+)/", file_path)
         if not crate_match:
             continue
         crate_name = crate_match.group(1)
