@@ -1,4 +1,3 @@
-// crates/wolf-host/src/custom_controls/mod.rs
 //! The player's own controls: which game key or action a controller button presses, and (for the
 //! touch editor to come) where the on-screen buttons sit.
 //!

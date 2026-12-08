@@ -1,4 +1,3 @@
-// crates/wolf-host-ui/src/settings_session/gamepad/tests.rs
 //! Tier 1 tests of the Gamepad Remapping list's `+ Add Key` picker: no window, only the list's own
 //! state and the rows and picker it hands the modal.
 

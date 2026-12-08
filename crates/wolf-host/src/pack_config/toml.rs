@@ -1,4 +1,3 @@
-// crates/wolf-host/src/pack_config/toml.rs
 //! The part of TOML an `easywolf.toml` uses, read without a dependency: tables, bare, quoted and
 //! dotted keys, strings, bare scalars (numbers, booleans and unquoted words), arrays, inline
 //! tables and comments. Nothing here fails: a statement that makes no sense is skipped with its

@@ -1,4 +1,3 @@
-// crates/wolf-parsers/src/wolf_archive/aes_ctr_tests.rs
 //! The AES-128-CTR layer: the round steps against the worked example of FIPS-197 (Appendix B,
 //! round 1; the archive's key expansion is its own, the rounds are the standard ones), and the
 //! counter-mode stream by its properties. Synthetic keys only; no game data.

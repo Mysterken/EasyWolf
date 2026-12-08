@@ -1,4 +1,3 @@
-// crates/wolf-core/src/compat.rs
 //! The editor-era capability table.
 //!
 //! Games built by older WOLF RPG Editor versions expect older `Game.exe` behaviour. Each of those

@@ -1,4 +1,3 @@
-// crates/wolf-host-ui/src/slint_overlay/branding_tests.rs
 //! The Slint modal under a pack's branding (Phase 3): the accent colour in the palette, the engine
 //! credit that can be hidden, and the creator's links.
 

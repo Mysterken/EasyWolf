@@ -1,4 +1,3 @@
-// crates/wolf-host-ui/src/settings_overlay/branding_tests.rs
 //! The built-in overlay under a pack's accent colour (Phase 3): the active tab, the fills of a
 //! switch and a slider, the chevrons and the "Open" labels.
 

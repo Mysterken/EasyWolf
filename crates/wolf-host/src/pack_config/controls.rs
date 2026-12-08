@@ -1,4 +1,3 @@
-// crates/wolf-host/src/pack_config/controls.rs
 //! The `[controls]` tables of a manifest: the control paradigm, WASD movement, the on-screen
 //! button cluster, the Quick Bar's keys, the names of the core actions and the keyboard remaps,
 //! and the [`ControlsPolicy`] they resolve to on one platform.

@@ -1,4 +1,3 @@
-// crates/wolf-desktop/src/templates.rs
 //! The release templates `--pack` repacks: where they are cached, how they are downloaded from
 //! the GitHub release and how they are checked against its `SHA256SUMS.txt`.
 //!

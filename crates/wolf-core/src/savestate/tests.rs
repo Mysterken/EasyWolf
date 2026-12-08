@@ -1,4 +1,3 @@
-// crates/wolf-core/src/savestate/tests.rs
 //! Synthetic (Tier 1) savestate tests: a runner in the middle of everything round-trips, and
 //! broken bytes are errors, never panics.
 

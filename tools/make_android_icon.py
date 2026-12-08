@@ -1,4 +1,3 @@
-# tools/make_android_icon.py
 """
 Writes the Android launcher icon resources of crates/wolf-android/res/ from one definition.
 

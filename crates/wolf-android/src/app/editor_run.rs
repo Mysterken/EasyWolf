@@ -1,4 +1,3 @@
-// crates/wolf-android/src/app/editor_run.rs
 //! The live touch layout editor as a mode of the app: it pauses the running game, takes every
 //! finger and key, shows the working layout through the touch pad's own drawing over the game's
 //! last frame, and on Save writes it to the game's `controls.toml`.

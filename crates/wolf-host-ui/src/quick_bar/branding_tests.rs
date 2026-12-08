@@ -1,4 +1,3 @@
-// crates/wolf-host-ui/src/quick_bar/branding_tests.rs
 //! The Quick Actions pill under a pack's accent colour (Phase 3): a lit button is filled with it.
 
 use super::*;

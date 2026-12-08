@@ -1,4 +1,3 @@
-// crates/wolf-core/src/savestate/world.rs
 //! The [`EventWorld`]'s part of a savestate, split over the core's sections, and the databases'.
 //!
 //! Every field of the world is either saved in one section or kept from the live world (the

@@ -1,4 +1,3 @@
-// crates/wolf-tools/src/scenario_input/mod.rs
 //! The input scripts of the headless tools, shared by `run_scenario` and `replay_state`:
 //! `input.jsonl` (keys) and `mouse.jsonl` (the pointer), and the per-tick input they make.
 //!

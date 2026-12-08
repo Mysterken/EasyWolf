@@ -1,4 +1,3 @@
-// crates/wolf-core/src/picture/attachment.rs
 //! Pictures attached to characters: command 290 on a character (target 1), type 52 "Attach
 //! Picture to Character".
 //!

@@ -1,4 +1,3 @@
-// crates/wolf-core/src/savestate/foreign.rs
 //! [`Persist`](super::Persist) for the parser types a savestate holds and for the core's
 //! public plain-data types (every field public), which need no access to private fields. The
 //! types with private fields implement it in their own modules.

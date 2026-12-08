@@ -1,4 +1,3 @@
-// crates/wolf-host/src/engine/bug_bundle.rs
 //! The developer "time machine" and one-click bug bundles (`.ewbug.zip`).
 //!
 //! While Developer Mode records ([`EngineHost::set_developer_recording_enabled`]), every tick

@@ -1,4 +1,3 @@
-// crates/wolf-host-ui/src/slint_overlay/gamepad.rs
 //! The Gamepad Remapping list of the Controls tab, as the host hands it to the component: the
 //! lines, and the presses on their buttons as events.
 

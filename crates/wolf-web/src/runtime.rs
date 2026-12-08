@@ -1,4 +1,3 @@
-// crates/wolf-web/src/runtime.rs
 //! How the page behaves out of focus and at exit, as a pack's `[runtime]` table asks
 //! (`mute_on_unfocus`, `pause_on_unfocus`, `confirm_on_exit`). Plain data in and out: the page's
 //! focus and visibility go in, what to do about them comes out, so it runs under `cargo test`;

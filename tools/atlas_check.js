@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// tools/atlas_check.js
 // Headless browser checks of the parity atlas (docs/visual_parity_atlas.html): each named check
 // opens the page in Chromium, drives it and asserts on what it shows and what it loads. The page
 // and its data are git-ignored, so run `just golden-all` (or `just parity-report`) first.

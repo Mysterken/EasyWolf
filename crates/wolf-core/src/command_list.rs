@@ -1,4 +1,3 @@
-// crates/wolf-core/src/command_list.rs
 //! A shared, immutable event command list with its block structure indexed.
 //!
 //! An event page's or common event's commands never change once loaded, and every frame that

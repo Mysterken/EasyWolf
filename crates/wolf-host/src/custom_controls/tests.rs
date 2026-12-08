@@ -1,4 +1,3 @@
-// crates/wolf-host/src/custom_controls/tests.rs
 //! Tier 1 tests of the custom controls model: no game data, only values built here.
 
 use std::path::PathBuf;

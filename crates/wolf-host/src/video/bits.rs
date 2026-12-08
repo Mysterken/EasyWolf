@@ -1,4 +1,3 @@
-// crates/wolf-host/src/video/bits.rs
 //! The most-significant-bit-first reader of Theora packets.
 
 use super::VideoError;

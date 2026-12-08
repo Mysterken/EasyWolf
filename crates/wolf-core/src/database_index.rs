@@ -1,4 +1,3 @@
-// crates/wolf-core/src/database_index.rs
 //! The name lookups of the databases, kept between commands.
 //!
 //! Command 250 and its siblings name a type, a row or a field by text, and a game does so in

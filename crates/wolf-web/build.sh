@@ -1,5 +1,4 @@
 #!/bin/sh
-# crates/wolf-web/build.sh
 #
 # Builds the browser client into crates/wolf-web/pkg/ and, given a WOLF Data
 # folder, links it as crates/wolf-web/game/Data with the manifest the page

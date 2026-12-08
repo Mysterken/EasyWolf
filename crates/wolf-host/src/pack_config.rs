@@ -1,4 +1,3 @@
-// crates/wolf-host/src/pack_config.rs
 //! `easywolf.toml`, the creator's manifest of a packaged game: which settings a player sees, what
 //! they start with, what is forced, and how the desktop window starts. The game only reads it;
 //! what the player sets stays in `settings.ini` ([`crate::settings`]).

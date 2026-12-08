@@ -1,4 +1,3 @@
-// crates/wolf-core/src/character_shadow.rs
 //! The shadows of the hero and the followers: the values character variable field 5 holds
 //! (`9_180_005`, `9_180_015..=9_180_055`) and the shadow number each character shows.
 //!

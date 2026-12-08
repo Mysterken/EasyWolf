@@ -1,4 +1,3 @@
-// crates/wolf-tools/src/lib.rs
 //! Helpers shared by the headless tools in `src/bin/`: the gold-master comparison, PNG output,
 //! scenario input scripts and the verification tools' game discovery and reports.
 //!

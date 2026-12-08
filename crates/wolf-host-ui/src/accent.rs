@@ -1,4 +1,3 @@
-// crates/wolf-host-ui/src/accent.rs
 //! How the three interfaces of the crate take a pack's accent colour (`[branding] accent_color`):
 //! the Slint modal through its `Pal` global, the built-in overlay and the Quick Actions pill
 //! through the colours they draw.

@@ -1,4 +1,3 @@
-// crates/wolf-android/src/input/custom_tests.rs
 //! The tracker under the player's own touch layout: several fingers on the D-pad and the
 //! custom buttons at once, toggles, the two orientations and the targets a button may press.
 

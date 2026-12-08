@@ -1,4 +1,3 @@
-// crates/wolf-android/src/input/custom_touch/tests.rs
 use super::*;
 use wolf_host::custom_controls::{OrientationLayout, TouchControlKind};
 

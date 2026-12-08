@@ -1,4 +1,3 @@
-// crates/wolf-host/src/engine/bug_bundle/tests.rs
 //! Synthetic (Tier 1) tests of Developer Mode's recording and of the bug bundle: what the ZIP
 //! holds, and that its pre-state with the recorded input runs on to the bundle's state.
 

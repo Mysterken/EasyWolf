@@ -1,4 +1,3 @@
-// crates/wolf-host/src/video/headers.rs
 //! The three Theora header packets: identification, comment (skipped) and setup.
 
 use super::VideoError;

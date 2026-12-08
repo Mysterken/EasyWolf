@@ -1,4 +1,3 @@
-// crates/wolf-android/src/input/custom_touch.rs
 //! The player's own touch layout ([`TouchControlSpec`]s of `controls.toml`) turned into screen
 //! geometry: where each control sits on a window, how big it is, and which finger lands on it.
 //!

@@ -1,4 +1,3 @@
-// crates/wolf-host/src/pack_config/branding.rs
 //! The Phase 3 tables of a manifest that are about the shipped product rather than the settings:
 //! `[branding]` and `[[branding.links]]` (accent colour, window title, store metadata, splash,
 //! creator links), `[platform.android.features]` (permissions and orientation) and `[runtime]`

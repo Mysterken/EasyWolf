@@ -1,4 +1,3 @@
-// crates/wolf-parsers/src/wolf_archive/entry_case_tests.rs
 //! Looking an entry up by a name that differs in case: ASCII letters, and the letters of other
 //! scripts that have a lower-case form. Synthetic tables only; no game data.
 

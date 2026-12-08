@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# tools/plug.py
 # Swaps a local plugin into every build of this checkout (`just plug`, `just unplug`,
 # `just plugged`).
 #

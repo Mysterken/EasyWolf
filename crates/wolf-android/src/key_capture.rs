@@ -1,4 +1,3 @@
-// crates/wolf-android/src/key_capture.rs
 //! The `DirectInput` scan code of a key the player presses on a keyboard, for the pickers that
 //! take a key by pressing it (the touch editor's and the Gamepad Remapping `+ Add Key`).
 //!

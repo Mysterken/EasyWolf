@@ -1,4 +1,3 @@
-// crates/wolf-host/src/engine/videos.rs
 //! Video pictures: an `.ogv`, `.mp4` or `.avi` file shown as a picture plays
 //! as a video, one video frame per 1/60 s engine frame at normal speed, under
 //! the picture's playback controls (command 290 types 18 to 20: speed and

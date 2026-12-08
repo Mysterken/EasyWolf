@@ -1,4 +1,3 @@
-# tools/pe_icon.py
 """
 Reads the icon of a Windows executable, standard library only.
 

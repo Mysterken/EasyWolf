@@ -1,4 +1,3 @@
-// crates/wolf-web/src/streaming/loose.rs
 //! The entries of a streamed archive that lie outside its index (the root's `easywolf.toml`),
 //! fetched one at a time.
 

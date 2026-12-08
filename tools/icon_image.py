@@ -1,4 +1,3 @@
-# tools/icon_image.py
 """
 Small RGBA image helpers for the Android launcher icon tools, standard library only:
 a PNG writer and reader, crisp (nearest neighbour) scaling, and the composition of a

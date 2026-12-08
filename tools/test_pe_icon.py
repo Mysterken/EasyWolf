@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# tools/test_pe_icon.py
 # Tests of the icon reader (tools/pe_icon.py) on executables built here: 32-bit and 24-bit
 # DIBs, paletted DIBs with the AND mask, PNG-compressed entries, an executable without an icon,
 # one with the stock icon, and garbage. Made-up images only.

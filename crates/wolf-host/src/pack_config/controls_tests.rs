@@ -1,4 +1,3 @@
-// crates/wolf-host/src/pack_config/controls_tests.rs
 //! The `[controls]` tables: reading and writing them, the control modes' effect on the settings,
 //! the keyboard rules and the pack-time check. Synthetic manifests only (Tier 1).
 

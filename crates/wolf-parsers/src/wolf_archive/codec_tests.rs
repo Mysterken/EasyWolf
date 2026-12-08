@@ -1,4 +1,3 @@
-// crates/wolf-parsers/src/wolf_archive/codec_tests.rs
 //! The archive's Huffman and LZSS decoders against straightforward references: the tree build
 //! as it was written first (`u64` weights, `usize` links), the bit-by-bit tree walk, and the
 //! byte-by-byte LZ copy. Synthetic streams only; no game data.

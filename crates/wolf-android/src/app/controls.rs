@@ -1,4 +1,3 @@
-// crates/wolf-android/src/app/controls.rs
 //! The player's own controls of the running game: the `controls.toml` kept beside the game's
 //! `settings.ini`, the controller bindings it holds applied to [`HardwareKeys`], and the
 //! Gamepad Remapping list of the settings modal.

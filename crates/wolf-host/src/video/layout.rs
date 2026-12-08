@@ -1,4 +1,3 @@
-// crates/wolf-host/src/video/layout.rs
 //! The block, superblock and macroblock numbering of a coded frame.
 //!
 //! Every plane is a grid of 8x8 blocks stored lower row first. Blocks are

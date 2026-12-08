@@ -1,4 +1,3 @@
-// crates/wolf-host/src/video/aac.rs
 //! The AAC audio track of an `.mp4`, decoded whole to interleaved `f32` samples by symphonia's
 //! pure-Rust MP4 demuxer and AAC decoder. A file without such a track, or one whose audio
 //! cannot be decoded, simply has no audio: the video plays on in silence.

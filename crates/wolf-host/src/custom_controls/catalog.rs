@@ -1,4 +1,3 @@
-// crates/wolf-host/src/custom_controls/catalog.rs
 //! The categorized list of targets a key picker offers, and its live filter.
 //!
 //! The touch layout editor's `+ Add` and `Bind Target` pickers and the Gamepad Remapping

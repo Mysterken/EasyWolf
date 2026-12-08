@@ -1,4 +1,3 @@
-// crates/wolf-host/src/video/avi.rs
 //! Uncompressed AVI (`.avi`): a RIFF reader for the stream headers and the `movi` frame chunks,
 //! and the conversion of one 24-bit or 32-bit `BI_RGB` frame at a time to top-down RGBA.
 //!

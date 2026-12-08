@@ -1,4 +1,3 @@
-// crates/wolf-host-ui/src/settings_session/gamepad.rs
 //! The session's side of the gamepad remapping list on the Controls tab: which targets it lists,
 //! the bindings the player has made, and the capture that waits for the next controller button.
 //!

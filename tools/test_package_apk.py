@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# tools/test_package_apk.py
 # Tests of the identity the APK packager gives an app (tools/package_apk.py): the title as an
 # Android string, the title fallback chain, the package id, the screen orientation, the icon choice,
 # the files the build changes and puts back, the files aapt refuses, and the reading of aapt's answer. Made-up games only; no Android SDK.

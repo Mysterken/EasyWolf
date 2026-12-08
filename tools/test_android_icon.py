@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# tools/test_android_icon.py
 # Tests of the launcher icon tools (tools/icon_image.py, tools/make_android_icon.py): PNG
 # round trips, crisp scaling (no new colours, the largest whole factor, centred), the layers
 # made from a game's icon, the rasteriser, and the generic icon reproduced byte for byte from

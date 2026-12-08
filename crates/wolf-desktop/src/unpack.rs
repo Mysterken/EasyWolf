@@ -1,4 +1,3 @@
-// crates/wolf-desktop/src/unpack.rs
 //! A `.zip`, `.7z` or `.rar` archive of a game, unpacked into a temporary folder that
 //! [`wolf_packer::discovery::Game::discover`] can read: `--pack` and the shelf's Export sheet take an
 //! archive as they take a folder.

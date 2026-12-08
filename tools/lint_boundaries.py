@@ -23,6 +23,7 @@ Comment hygiene rules (across crates/, fuzz/, tracked tools/, justfile):
                      `woditor_versions`, or `wolf_game*` paths in comments/docs.
   workflow-jargon    No internal agent names, handoff jargon, torture runs, or
                      owner-specific phrasing.
+  file-path-banner   No leading file-path banner comments (`// crates/...`, `# tools/...`).
 
 Run from anywhere:
     python3 tools/lint_boundaries.py            # check crates/, fuzz/, tracked tools/, justfile
@@ -68,6 +69,7 @@ RULE_META_REF = "private-meta-ref"
 RULE_OUT_OF_REPO_DOC = "out-of-repo-doc"
 RULE_PRIVATE_TARGET = "private-target-ref"
 RULE_WORKFLOW_JARGON = "workflow-jargon"
+RULE_FILE_PATH_BANNER = "file-path-banner"
 
 RULES = {
     RULE_FRONTEND: "no gameplay logic (opcodes, event commands, variable-store math) in "
@@ -84,6 +86,7 @@ RULES = {
     RULE_OUT_OF_REPO_DOC: "no private spec paths, internal ledgers, or missing `.md` filenames",
     RULE_PRIVATE_TARGET: "no private `.targets/` or local fixture-collection names in comments/docs",
     RULE_WORKFLOW_JARGON: "no internal multi-agent workflow or owner/torture jargon",
+    RULE_FILE_PATH_BANNER: "no leading file-path banner comments (`// crates/...`, `# tools/...`)",
 }
 
 # Files whose tests intentionally inspect `.targets/` names or player-only terms.
@@ -180,6 +183,11 @@ WORKFLOW_JARGON_PATTERN = re.compile(
     r"\b(?:antigravity|claude\s+code|handoff|binary\s+scout|the\s+architect|"
     r"torture\s+(?:run|probe|test|map)|"
     r"owner(?:'s\s+(?:displays|machine|pc|saves)|\s+saved\s+natively|\s+has\s+not\s+captured))\b",
+    re.IGNORECASE,
+)
+
+FILE_PATH_BANNER_PATTERN = re.compile(
+    r"^\s*(?:///?|//!|/\*|#)\s*(?:crates|fuzz|tools)/[^\s*]+\.[a-z0-9]+(?:\s*\*/)?\s*$",
     re.IGNORECASE,
 )
 
@@ -481,6 +489,17 @@ def check_comment_hygiene(
                         number,
                         RULE_WORKFLOW_JARGON,
                         "comment contains internal agent/workflow jargon: " + found.group(0),
+                    )
+                )
+
+        if number <= 3 and RULE_FILE_PATH_BANNER not in allow:
+            if FILE_PATH_BANNER_PATTERN.match(subject):
+                violations.append(
+                    Violation(
+                        relative,
+                        number,
+                        RULE_FILE_PATH_BANNER,
+                        "comment is a redundant file-path banner: " + subject.strip(),
                     )
                 )
 

@@ -1,4 +1,3 @@
-// crates/wolf-core/src/motion_history.rs
 //! The per-character movement history that command 124's "Moving?" field reads
 //! ([`crate::map_info`]).
 //!

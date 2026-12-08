@@ -1,4 +1,3 @@
-// crates/wolf-host-ui/src/slint_editor/tests.rs
 use super::*;
 
 fn editor() -> SlintTouchEditor {
