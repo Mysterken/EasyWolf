@@ -42,7 +42,7 @@ jobs:
       - name: Cache Web Player Portal
         id: cache-web
         if: ${{ !inputs.force_rebuild }}
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: docs/public/book/play
           key: web-player-v1-${{ env.BINARYEN_VERSION }}-${{ hashFiles('.github/workflows/docs.yml', 'crates/wolf-web/**', 'crates/wolf-core/**', 'crates/wolf-parsers/**', 'crates/wolf-render/**', 'crates/wolf-host/**', 'crates/wolf-host-ui/**', 'crates/wolf-ui/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'tools/format_play_portal.py') }}
@@ -133,7 +133,7 @@ jobs:
       - name: Cache Rustdoc API Reference
         id: cache-api
         if: ${{ !inputs.force_rebuild }}
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: docs/public/book/api
           key: api-docs-v1-${{ hashFiles('.github/workflows/docs.yml', 'crates/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'docs/public/theme/rustdoc-header.html', 'docs/public/theme/rustdoc-extra.css', 'docs/public/api-index.html') }}
@@ -210,7 +210,7 @@ jobs:
       # to a week. The key never matches; restore-keys picks the newest entry.
       - name: Restore the last Coverage Dashboard
         id: restore-coverage
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: docs/public/book/coverage
           key: coverage-v2-${{ github.run_id }}
@@ -248,7 +248,7 @@ jobs:
 
       - name: Install cargo-llvm-cov
         if: steps.plan.outputs.generate == 'true'
-        uses: taiki-e/install-action@3f7c3597aa4e6da3f315e128de702ce61e7b2877 # cargo-llvm-cov
+        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # cargo-llvm-cov
 
       - name: Generate Code Coverage Dashboard
         id: generate
@@ -270,7 +270,7 @@ jobs:
       # Not the placeholder page that a failed llvm-cov run leaves.
       - name: Save the Coverage Dashboard for the pushes of the week
         if: steps.generate.outputs.real == 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: docs/public/book/coverage
           key: coverage-v2-${{ github.run_id }}
