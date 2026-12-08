@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and assemble the complete EASYWolf documentation portal.
+"""Build and assemble the complete EasyWolf documentation portal.
 
 Subsystems assembled into docs/public/book/:
 1. mdBook documentation (Manual, Guides, Reference, Architecture)
@@ -175,7 +175,7 @@ def assemble_web_player(env, rebuild: bool = True):
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Live Web Player - EASYWolf</title>
+  <title>Live Web Player - EasyWolf</title>
   <link rel="icon" type="image/svg+xml" href="/EasyWolf/favicon.svg">
   <link rel="stylesheet" href="../theme/easywolf-nav.css">
   <style>
@@ -199,7 +199,7 @@ def assemble_web_player(env, rebuild: bool = True):
   <header class="easywolf-global-nav">
     <div class="easywolf-nav-left">
       <a href="/EasyWolf/" class="easywolf-nav-brand">
-        <svg class="easywolf-logo" width="22" height="22" viewBox="0 0 108 108" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="EASYWolf Logo"><rect width="108" height="108" rx="24" fill="#101216"/><polygon points="54,38 63,39 76,28 78,49 81,61 71,67 65,76 54,81 43,76 37,67 27,61 30,49 32,28 45,39" fill="#F1F5F9"/><polygon points="35,34 44,42 33,48" fill="#64748B"/><polygon points="73,34 64,42 75,48" fill="#64748B"/><polygon points="30,49 39,53 37,67 27,61" fill="#64748B"/><polygon points="78,49 69,53 71,67 81,61" fill="#64748B"/><polygon points="39,54 48,57 44,61" fill="#F59E0B"/><polygon points="69,54 60,57 64,61" fill="#F59E0B"/><polygon points="49,70 59,70 54,76" fill="#101216"/></svg> EASYWolf
+        <svg class="easywolf-logo" width="22" height="22" viewBox="0 0 108 108" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="EasyWolf Logo"><rect width="108" height="108" rx="24" fill="#101216"/><polygon points="54,38 63,39 76,28 78,49 81,61 71,67 65,76 54,81 43,76 37,67 27,61 30,49 32,28 45,39" fill="#F1F5F9"/><polygon points="35,34 44,42 33,48" fill="#64748B"/><polygon points="73,34 64,42 75,48" fill="#64748B"/><polygon points="30,49 39,53 37,67 27,61" fill="#64748B"/><polygon points="78,49 69,53 71,67 81,61" fill="#64748B"/><polygon points="39,54 48,57 44,61" fill="#F59E0B"/><polygon points="69,54 60,57 64,61" fill="#F59E0B"/><polygon points="49,70 59,70 54,76" fill="#101216"/></svg> EasyWolf
       </a>
       <nav class="easywolf-nav-links">
         <a href="/EasyWolf/" class="easywolf-nav-item"><span>📖</span><span class="nav-text"> Manual</span></a>
@@ -275,7 +275,7 @@ def assemble_rustdoc_api(env, rebuild: bool = True):
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Rustdoc API Reference - EASYWolf</title>
+  <title>Rustdoc API Reference - EasyWolf</title>
   <link rel="stylesheet" href="../../theme/easywolf-nav.css">
   <style>
     body { background-color: #0f1117; color: #f0f2f8; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 0; padding-top: 46px; }
@@ -354,7 +354,7 @@ def build_coverage_dashboard(env, run_cov: bool = True):
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>EASYWolf Code Coverage Dashboard</title>
+  <title>EasyWolf Code Coverage Dashboard</title>
   <link rel="icon" type="image/svg+xml" href="/EasyWolf/favicon.svg">
   <link rel="stylesheet" href="../theme/easywolf-nav.css">
   <style>
@@ -378,7 +378,7 @@ def build_coverage_dashboard(env, run_cov: bool = True):
   <header class="easywolf-global-nav">
     <div class="easywolf-nav-left">
       <a href="/EasyWolf/" class="easywolf-nav-brand">
-        <svg class="easywolf-logo" width="22" height="22" viewBox="0 0 108 108" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="EASYWolf Logo"><rect width="108" height="108" rx="24" fill="#101216"/><polygon points="54,38 63,39 76,28 78,49 81,61 71,67 65,76 54,81 43,76 37,67 27,61 30,49 32,28 45,39" fill="#F1F5F9"/><polygon points="35,34 44,42 33,48" fill="#64748B"/><polygon points="73,34 64,42 75,48" fill="#64748B"/><polygon points="30,49 39,53 37,67 27,61" fill="#64748B"/><polygon points="78,49 69,53 71,67 81,61" fill="#64748B"/><polygon points="39,54 48,57 44,61" fill="#F59E0B"/><polygon points="69,54 60,57 64,61" fill="#F59E0B"/><polygon points="49,70 59,70 54,76" fill="#101216"/></svg> EASYWolf
+        <svg class="easywolf-logo" width="22" height="22" viewBox="0 0 108 108" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="EasyWolf Logo"><rect width="108" height="108" rx="24" fill="#101216"/><polygon points="54,38 63,39 76,28 78,49 81,61 71,67 65,76 54,81 43,76 37,67 27,61 30,49 32,28 45,39" fill="#F1F5F9"/><polygon points="35,34 44,42 33,48" fill="#64748B"/><polygon points="73,34 64,42 75,48" fill="#64748B"/><polygon points="30,49 39,53 37,67 27,61" fill="#64748B"/><polygon points="78,49 69,53 71,67 81,61" fill="#64748B"/><polygon points="39,54 48,57 44,61" fill="#F59E0B"/><polygon points="69,54 60,57 64,61" fill="#F59E0B"/><polygon points="49,70 59,70 54,76" fill="#101216"/></svg> EasyWolf
       </a>
       <nav class="easywolf-nav-links">
         <a href="/EasyWolf/" class="easywolf-nav-item"><span>📖</span><span class="nav-text"> Manual</span></a>

@@ -99,7 +99,7 @@ class TestFormatCoverageReport(unittest.TestCase):
 
             # Assert style.css updated
             updated_css = style_css.read_text(encoding="utf-8")
-            self.assertIn("EASYWolf Modern Coverage Theme", updated_css)
+            self.assertIn("EasyWolf Modern Coverage Theme", updated_css)
 
             # Assert index.html modernized
             updated_index = index_html.read_text(encoding="utf-8")

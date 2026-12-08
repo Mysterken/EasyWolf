@@ -1,14 +1,6 @@
 # Quickstart: Play Your First Game
 
-This guide gets you from a WOLF RPG Editor game folder or `.zip` file to playing in a few minutes. Pick the device you want to play on:
-
-```mermaid
-flowchart LR
-    Start["Have a WOLF RPG game folder or .zip"] --> Choice{"Where do you want to play?"}
-    Choice -->|"No install needed"| Web["Web Browser<br/>Open Live Web Player"]
-    Choice -->|"PC, Mac, or Steam Deck"| Desktop["Desktop App<br/>Download wolf-desktop"]
-    Choice -->|"Phone, tablet, or handheld"| Android["Android App<br/>Install easywolf-android.apk"]
-```
+This guide gets you from a WOLF RPG Editor game folder or `.zip` file to playing in a few minutes, whether in your browser, on desktop, or on Android.
 
 ## What You Need
 
