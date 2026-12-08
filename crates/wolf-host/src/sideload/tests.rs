@@ -524,26 +524,48 @@ fn load_archive_tells_the_formats_apart_by_their_signatures() {
     assert!(load_archive(b"not an archive at all").is_err());
 }
 
+/// Where each block of a RAR 4 archive starts.
+fn rar4_block_starts(bytes: &[u8]) -> Vec<usize> {
+    let word = |at: usize| usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+    let mut starts = Vec::new();
+    let mut at = 7; // past the signature
+    while at < bytes.len() {
+        starts.push(at);
+        // Flag 0x8000: a 32-bit data size follows the 7-byte block header.
+        let data = if word(at + 3) & 0x8000 == 0 {
+            0
+        } else {
+            word(at + 7) + (word(at + 9) << 16)
+        };
+        at += word(at + 5) + data;
+    }
+    starts
+}
+
 #[test]
 fn a_cut_7z_or_rar_is_an_error_not_a_panic() {
     for (kind, bytes) in packed_games() {
         let whole = load_archive(&bytes).unwrap();
-        for len in (0..bytes.len()).step_by(37).chain([bytes.len() - 1]) {
-            match load_archive(&bytes[..len]) {
-                Err(_) => {}
-                // `rars` 0.13 reads a RAR 4 archive whose end-of-archive block is cut: every entry
-                // before it is whole and checked, so the game is the whole archive's, never part
-                // of it.
-                Ok(loaded) => {
-                    assert!(kind.starts_with("rar4"), "{kind} cut at {len} loaded");
-                    assert_eq!(files_of(&loaded), files_of(&whole), "{kind} cut at {len}");
-                    assert_eq!(
-                        loaded.files.read("CommonEvent.dat"),
-                        whole.files.read("CommonEvent.dat"),
-                        "{kind} cut at {len}"
-                    );
-                }
-            }
+        for len in 0..bytes.len() {
+            let Ok(loaded) = load_archive(&bytes[..len]) else {
+                continue;
+            };
+            assert!(kind.starts_with("rar"), "{kind} cut at {len} loaded");
+            let complete = files_of(&loaded) == files_of(&whole)
+                && [
+                    "BasicData/Game.dat",
+                    "MapData/Map001.mps",
+                    "CommonEvent.dat",
+                ]
+                .iter()
+                .all(|path| loaded.files.read(path) == whole.files.read(path));
+            // A cut that only damages the end-of-archive block loads the whole game. Part of
+            // it loads only from RAR 4 cut between two blocks, which no reader can tell from
+            // an archive written without an end-of-archive block.
+            assert!(
+                complete || (kind.starts_with("rar4") && rar4_block_starts(&bytes).contains(&len)),
+                "{kind} cut at {len} loaded part of the game"
+            );
         }
     }
 }

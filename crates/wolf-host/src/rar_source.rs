@@ -69,11 +69,17 @@ impl<R: ReadAt + 'static> RarSource<R> {
     ///
     /// # Errors
     ///
-    /// `source` is no RAR archive, is cut short, has encrypted headers or cannot be read; the
-    /// message is for the player.
+    /// `source` is no RAR archive, is cut short where a file can be lost, has encrypted headers or
+    /// cannot be read; the message is for the player. A cut that can only have lost what follows
+    /// the files, such as part of the end-of-archive block, is accepted. A RAR 4 or older archive
+    /// cut exactly between two blocks reads like one written without an end-of-archive block, so
+    /// it is accepted with the files before the cut.
     pub fn new(source: Arc<R>, len: u64) -> Result<Self, String> {
         let archive = ArchiveReader::read_reader(Cursor::new(source, len))
             .map_err(|error| format!("this is not a readable RAR archive: {error}"))?;
+        if let Some(cut) = archive.truncation().filter(|cut| !cut.members_complete) {
+            return Err(format!("this RAR archive is incomplete: {cut}"));
+        }
         let mut members = Vec::new();
         let mut listing = Vec::new();
         for (at, member) in archive.member_refs().enumerate() {
