@@ -482,6 +482,8 @@ def extract_crate_breakdown(html_content: str):
         "wolf-host",
         "wolf-host-ui",
         "wolf-desktop",
+        "wolf-android",
+        "wolf-web",
         "wolf-packer",
         "wolf-tools",
     ]
