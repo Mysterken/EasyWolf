@@ -1,4 +1,3 @@
-// crates/wolf-desktop/src/export_profile.rs
 //! The distribution profile of the shelf's Export sheet: what its switches ([`ExportProfile`])
 //! come to in the builds' `easywolf.toml` ([`PackConfig`]), and back.
 //!

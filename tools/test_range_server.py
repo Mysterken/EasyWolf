@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# tools/test_range_server.py
 # Tests of the range-capable file server (tools/range_server.py): the Range forms it
 # answers with 206, the whole-file answers, the 416, and the CORS headers a page
 # on another origin needs. Each test serves a temporary folder on a free local port.

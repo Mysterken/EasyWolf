@@ -1,4 +1,3 @@
-// crates/wolf-host/src/video/huffman.rs
 //! The token Huffman trees of the setup header.
 
 use super::VideoError;

@@ -1,4 +1,3 @@
-// crates/wolf-android/src/hud/custom.rs
 //! The player's own touch layout drawn in the glass of the standard pad: the D-pad in the
 //! player's style, and buttons as circles or pills with their own label, lit while held or
 //! latched. Everything is a shade of gray with an alpha, as the GPU's mask needs, so a lit control

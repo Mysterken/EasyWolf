@@ -1,4 +1,3 @@
-// crates/wolf-tools/src/bin/run_scenario.rs
 //! Headless scenario runner: replays scripted input on a game and writes the engine's execution
 //! trace as `engine.trace.jsonl` (schema v1, `docs/public/reference/trace_schema.md`).
 //!

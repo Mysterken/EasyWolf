@@ -1,4 +1,3 @@
-// crates/wolf-android/src/app/touch_editor.rs
 //! The live touch layout editor's state: the layout being edited, what is selected and dragged,
 //! the picker that is up, and the changes the toolbar and the inspector make.
 //!

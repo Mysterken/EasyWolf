@@ -1,4 +1,3 @@
-// crates/wolf-desktop/src/app/debug_tools/tests.rs
 //! The developer's savestate and bug bundle keys and the launch options, driven without a
 //! window and with the files kept in memory.
 

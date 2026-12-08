@@ -1,4 +1,3 @@
-// crates/wolf-android/src/input/touch_layout.rs
 //! Where a pack's `[controls.touch_layout]` puts the D-pad and the action buttons: the offsets
 //! (a fraction of the unit, `x` toward the centre of the screen, `y` upward from the bottom edge,
 //! mirrored for a left-handed player) and the shape of the button cluster (`Diamond`, `Arc`,

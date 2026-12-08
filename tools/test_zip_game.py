@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# tools/test_zip_game.py
 # Tests of the game packer (tools/zip_game.py): the layout of the archive,
 # `.wolf` archives packed as the files they are, the skip when it is current,
 # and the repack when a file changed.

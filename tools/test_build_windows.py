@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# tools/test_build_windows.py
 # Tests of the Windows test-package builder (tools/build_windows.py): the MSVC and
 # Windows SDK detection on a fake drive, the compiler shims, the batch files and
 # the package folder. Nothing is compiled.

@@ -1,4 +1,3 @@
-// crates/wolf-host/src/custom_controls/presets.rs
 //! The ready-made touch layouts, the named presets a player saves, and the files they live in:
 //! a game's `controls.toml` and the preset folder.
 

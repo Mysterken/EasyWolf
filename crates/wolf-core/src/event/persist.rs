@@ -1,4 +1,3 @@
-// crates/wolf-core/src/event/persist.rs
 //! The runner's part of a savestate ([`crate::savestate`]): its sections, in the order
 //! [`crate::savestate::tags`] lists them.
 

@@ -1,4 +1,3 @@
-// crates/wolf-render/src/screen_mask.rs
 //! The screen mask of command 290 target 3 ([`wolf_core::screen_mask`]) as pixels, and the
 //! clipping of the draws whose mask flag is on.
 //!

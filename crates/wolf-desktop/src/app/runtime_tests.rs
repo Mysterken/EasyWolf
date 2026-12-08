@@ -1,4 +1,3 @@
-// crates/wolf-desktop/src/app/runtime_tests.rs
 //! A pack's `[runtime]` table at the window: the focus mutes and pauses the game, and a close
 //! request asks first, driven without a window.
 

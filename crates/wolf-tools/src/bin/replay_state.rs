@@ -1,4 +1,3 @@
-// crates/wolf-tools/src/bin/replay_state.rs
 //! Headless reproducer: restores a savestate (`.ewstate`) or a bug bundle (`.ewbug.zip`) on its
 //! game, runs ticks with scripted input, and writes what the game came to.
 //!

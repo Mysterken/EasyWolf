@@ -274,6 +274,20 @@ class CommentHygieneTest(unittest.TestCase):
             [lb.RULE_PRIVATE_TARGET],
         )
 
+    def test_file_path_banner_comments_are_flagged_and_sentences_are_allowed(self):
+        self.assertEqual(
+            rules_of(CORE_FILE, "// crates/wolf-core/src/compat.rs\n//! Module.\n"),
+            [lb.RULE_FILE_PATH_BANNER],
+        )
+        self.assertEqual(
+            [v.rule for v in lb.check_python("tools/plug.py", "#!/usr/bin/env python3\n# tools/plug.py\n")],
+            [lb.RULE_FILE_PATH_BANNER],
+        )
+        self.assertEqual(
+            rules_of(CORE_FILE, "// crates/wolf-core/src/compat.rs keeps all version gates.\n"),
+            [],
+        )
+
 
 class WorkspaceTest(unittest.TestCase):
     def test_the_workspace_is_clean(self):

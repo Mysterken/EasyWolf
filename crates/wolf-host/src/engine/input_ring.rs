@@ -1,4 +1,3 @@
-// crates/wolf-host/src/engine/input_ring.rs
 //! The developer input ring: the input of the last [`INPUT_RING_CAPACITY`] ticks, exported as the
 //! `input.jsonl` and `mouse.jsonl` scripts the headless tools replay (`run_scenario`,
 //! `replay_state`).

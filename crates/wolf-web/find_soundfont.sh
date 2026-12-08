@@ -1,5 +1,4 @@
 #!/bin/sh
-# crates/wolf-web/find_soundfont.sh
 #
 # Prints the SoundFont for MIDI music, as the desktop client finds it: the
 # first of EASYWOLF_SOUNDFONT, a *.sf2 in the game folder (DATA_DIR/..), one in

@@ -1,4 +1,3 @@
-// crates/wolf-host/src/engine/scene_characters.rs
 //! The characters of the map scene as the renderers draw them, each with the character it is
 //! ([`RouteTarget`]), and the pictures attached to them (command 290 type 52) placed for the
 //! frame ([`AttachedPictures`]).

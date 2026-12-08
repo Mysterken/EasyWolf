@@ -1,4 +1,3 @@
-// crates/wolf-core/src/savestate/codec.rs
 //! The byte codec of a savestate: a little-endian [`Writer`] and [`Reader`], the [`Persist`] and
 //! [`PersistInPlace`] traits every saved value implements, and the macros that implement them
 //! field by field.

@@ -1,4 +1,3 @@
-// crates/wolf-host-ui/src/slint_editor.rs
 //! The chrome of the live touch layout editor, drawn by Slint (`ui/editor/`): a toolbar, an
 //! inspector bar for the selected control, a picker sheet, the snap grid and the selection's
 //! outline, over a window that is otherwise transparent. Like [`crate::slint_hud::SlintHud`] it

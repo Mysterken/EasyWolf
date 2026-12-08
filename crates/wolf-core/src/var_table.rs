@@ -1,4 +1,3 @@
-// crates/wolf-core/src/var_table.rs
 //! [`VarTable`]: a variable table indexed by number, a slot per index for the low numbers games
 //! use and a hash map above them.
 //!

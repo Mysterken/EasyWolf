@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# tools/test_plug.py
 # Tests of tools/plug.py (`just plug`, `just unplug`, `just plugged`): the managed block in
 # .cargo/config.toml, the choice and check of the plugin folder, the stale state, and the
 # git hooks it turns on. The stub's source URL is injected, so no test runs cargo.

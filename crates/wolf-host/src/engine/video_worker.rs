@@ -1,4 +1,3 @@
-// crates/wolf-host/src/engine/video_worker.rs
 //! The background decode-ahead worker of one playing `.ogv` picture: a thread
 //! opens the video and decodes frames into a short ring the simulation thread
 //! drains, so video decoding never runs inside the 60 Hz step.

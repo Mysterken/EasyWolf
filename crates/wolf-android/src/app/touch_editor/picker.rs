@@ -1,4 +1,3 @@
-// crates/wolf-android/src/app/touch_editor/picker.rs
 //! The pickers of keys of the touch layout editor: "+ Add" and the inspector's "Bind". Both list
 //! the shared catalog ([`ControlTarget::catalog`]) in category tabs, narrow it by what is typed in
 //! the "Type or press key..." box, and take a physical key that is pressed while they are up.

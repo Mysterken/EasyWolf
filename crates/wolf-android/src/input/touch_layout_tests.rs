@@ -1,4 +1,3 @@
-// crates/wolf-android/src/input/touch_layout_tests.rs
 //! A pack's `[controls.touch_layout]` on the layout: offsets inward and upward, mirrored for the
 //! left-handed, kept on screen, and the three shapes of the buttons.
 

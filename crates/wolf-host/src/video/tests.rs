@@ -1,4 +1,3 @@
-// crates/wolf-host/src/video/tests.rs
 //! The decoder against streams built in memory: a 16x16, 4:2:0 video whose
 //! headers carry one flat quantizer and a Huffman tree that codes every token
 //! as its own five bits, so each test spells out the tokens it means.

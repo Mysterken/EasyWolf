@@ -1,4 +1,3 @@
-// crates/wolf-host/src/pack_config/policy.rs
 //! What a manifest comes to on one platform: the presets, and the [`SettingsPolicy`] a front end
 //! asks what to show, what is forced and what a new player starts with.
 

@@ -1,4 +1,3 @@
-// crates/wolf-host/src/pack_config/values.rs
 //! The settings a manifest may name, and a checked set of their values.
 //!
 //! The values are read by the rules of the settings file ([`PlayerSettings`]), with one

@@ -1,4 +1,3 @@
-// crates/wolf-render/src/picture/cache.rs
 //! [`BilinearCache`]: the bilinear-stretched cells of pictures that stay the same size, so a
 //! full-screen picture that is not animated is mixed once, not every frame.
 

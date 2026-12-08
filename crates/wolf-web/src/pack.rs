@@ -1,4 +1,3 @@
-// crates/wolf-web/src/pack.rs
 //! The creator's pack manifest (`easywolf.toml`) of the game the page plays, and the
 //! [`SettingsPolicy`] it puts on the browser: found at the game's root (beside `Data/`, where
 //! `wolf-packer` writes it into `game.zip`) or inside the data folder, in a streamed archive, a

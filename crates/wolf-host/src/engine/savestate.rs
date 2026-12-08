@@ -1,4 +1,3 @@
-// crates/wolf-host/src/engine/savestate.rs
 //! Savestates of a running game (`.ewstate`): [`EngineHost::capture_state_bytes`] and
 //! [`EngineHost::restore_state_bytes`].
 //!

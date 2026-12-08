@@ -1,4 +1,3 @@
-// crates/wolf-host/src/video/frame.rs
 //! The syntax of a frame packet: coded flags, modes, vectors, quantizer
 //! indices and coefficient tokens.
 

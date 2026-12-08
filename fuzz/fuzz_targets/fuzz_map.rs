@@ -1,4 +1,3 @@
-// fuzz/fuzz_targets/fuzz_map.rs
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;

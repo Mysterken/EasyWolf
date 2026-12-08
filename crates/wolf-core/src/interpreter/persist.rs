@@ -1,4 +1,3 @@
-// crates/wolf-core/src/interpreter/persist.rs
 //! The savestate codec of the interpreters ([`crate::savestate`]): their running events, call
 //! stacks and prompts. A frame is saved as its [`FrameSource`] and place, and its commands are
 //! bound again from the game's data on a restore.

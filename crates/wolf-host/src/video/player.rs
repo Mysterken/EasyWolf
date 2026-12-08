@@ -1,4 +1,3 @@
-// crates/wolf-host/src/video/player.rs
 //! Playback of a video by the engine's frame clock.
 
 use super::{DecodedVideoAudio, Video};

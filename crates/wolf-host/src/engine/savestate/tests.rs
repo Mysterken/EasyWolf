@@ -1,4 +1,3 @@
-// crates/wolf-host/src/engine/savestate/tests.rs
 //! Synthetic (Tier 1) savestate tests of the host: a restored game runs on bit for bit as the
 //! uninterrupted one, a state of another map loads that map, a state of another game is refused.
 

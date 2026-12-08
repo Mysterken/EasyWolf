@@ -1,4 +1,3 @@
-// crates/wolf-core/src/savestate/mod.rs
 //! Savestates (`.ewstate`): the whole running state of the simulation, taken between two ticks
 //! and put back so the game goes on exactly as it would have.
 //!

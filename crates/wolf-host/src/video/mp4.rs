@@ -1,4 +1,3 @@
-// crates/wolf-host/src/video/mp4.rs
 //! H.264 video in an ISO base media (`.mp4`) container: a first-party demuxer for the sample
 //! tables of the first AVC video track, and the decoding of its frames with the pure-Rust
 //! `rusty_h264-decoder`.

@@ -1,4 +1,3 @@
-// crates/wolf-host-ui/src/settings_session/touch_editor.rs
 //! The session's side of the Controls tab's "Customize Touch Layout" button: whether the front end
 //! offers it, and the press that asks it to open the live touch layout editor.
 //!

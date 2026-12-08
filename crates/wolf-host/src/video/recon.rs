@@ -1,4 +1,3 @@
-// crates/wolf-host/src/video/recon.rs
 //! Pixel reconstruction: DC prediction, dequantization, the inverse DCT,
 //! motion compensation, the loop filter and the conversion to RGBA.
 

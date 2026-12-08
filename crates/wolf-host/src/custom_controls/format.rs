@@ -1,4 +1,3 @@
-// crates/wolf-host/src/custom_controls/format.rs
 //! The `controls.toml` file: a [`CustomControlsProfile`] written and read as the small part of TOML
 //! it needs (tables, arrays of tables, strings, numbers), without a dependency.
 //!

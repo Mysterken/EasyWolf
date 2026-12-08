@@ -1,4 +1,3 @@
-// crates/wolf-host/src/custom_controls/catalog_tests.rs
 //! Tier 1 tests of the categorized target catalog: the group order, the deduplication, the pad
 //! buttons at the bottom and the live filter.
 

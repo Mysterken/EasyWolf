@@ -1,4 +1,3 @@
-// crates/wolf-host/src/video/mod.rs
 #![forbid(unsafe_code)]
 //! Pure-Rust decoders of the video formats a game can ship, and the player that paces them by the
 //! engine's 60 Hz frames: Ogg Theora (`.ogv`, built on the `ogg` demuxer), H.264 in an MP4

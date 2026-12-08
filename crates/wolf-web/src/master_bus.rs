@@ -1,4 +1,3 @@
-// crates/wolf-web/src/master_bus.rs
 //! The one gain node every sound and track of the game plays through before the speakers, so the
 //! page can silence all of it at once (`mute_on_unfocus`) and bring it back at the level it had:
 //! the nodes behind it keep their own volumes and the music keeps its place while it is silent.

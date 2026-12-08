@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# tools/test_plug_guard.py
 # Tests of the plug guard of .githooks/pre-commit: while .cargo/config.toml holds a plug block
 # (tools/plug.py), a commit that stages Cargo.lock, .cargo/ or plugins/, or adds a line naming
 # the plugged folder, is refused; without a block nothing changes. Each test commits in a

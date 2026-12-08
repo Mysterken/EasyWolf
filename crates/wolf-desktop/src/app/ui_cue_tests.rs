@@ -1,4 +1,3 @@
-// crates/wolf-desktop/src/app/ui_cue_tests.rs
 //! The settings modal's cues at the game window: drained once a frame, played on the game's own
 //! output under the player's volume, driven without a window or a device.
 

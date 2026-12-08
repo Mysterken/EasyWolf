@@ -1,4 +1,3 @@
-// crates/wolf-host/src/pack_config/branding_tests.rs
 //! The Phase 3 tables: `[branding]` and `[[branding.links]]`, `[controls.touch_layout]`,
 //! `[platform.android.features]` and `[runtime]`, how they read, write and resolve, and that a
 //! Phase 1 or 2 manifest is unchanged by them. Synthetic manifests only (Tier 1); the behaviour

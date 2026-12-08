@@ -1,4 +1,3 @@
-// crates/wolf-core/src/screen_mask.rs
 //! The screen mask (command 290, target 3, types `0..=10`): a screen-sized buffer of one byte
 //! per pixel (`0` shows what is drawn, `0xFF` hides it), written by fills and by mask images,
 //! and read by the pictures, the characters and the map whose mask flag is on.

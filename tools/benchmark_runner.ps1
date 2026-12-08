@@ -1,4 +1,3 @@
-# tools/benchmark_runner.ps1
 # Bare-metal Windows process benchmark runner for EASYWolf and Game.exe
 param(
     [Parameter(Mandatory = $true)][string]$ExePath,

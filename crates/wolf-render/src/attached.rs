@@ -1,4 +1,3 @@
-// crates/wolf-render/src/attached.rs
 //! Pictures attached to characters (command 290 type 52, [`wolf_core::picture::PictureAttachments`])
 //! placed for one frame.
 //!

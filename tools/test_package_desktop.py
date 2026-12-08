@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# tools/test_package_desktop.py
 # Tests of the desktop packager (tools/package_desktop.py) and the pieces it uses to give
 # Game.exe its icon: the .ico writer of tools/pe_icon.py and the icon resource step of
 # tools/build_windows.py. Executables and games are made here; nothing is cross-built.

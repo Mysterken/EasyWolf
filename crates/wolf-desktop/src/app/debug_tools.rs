@@ -1,4 +1,3 @@
-// crates/wolf-desktop/src/app/debug_tools.rs
 //! The developer's savestate and bug bundle tools: `Shift+F6` saves `quicksave.ewstate`,
 //! `Shift+F7` loads it back, `F10` (or the HUD's Bundle chip) saves a `.ewbug.zip` bug bundle,
 //! and the launch options `--load-state` and `--paused`. The files go to the folder the HUD's
