@@ -205,23 +205,12 @@ mod entry {
         #[cfg(feature = "all-files")]
         log::info!("All files access: {:?}", crate::all_files::query(&app));
         let app_folders = app_folders(external.as_deref(), internal.as_deref());
-        // Where an added game is copied to; made now so that it can be found from a file manager.
-        if let Some(dir) = app_folders.game_dirs().first()
-            && let Err(e) = std::fs::create_dir_all(dir)
-        {
-            log::warn!("cannot create {}: {e}", dir.display());
-        }
+        create_games_dir(&app_folders);
         // The games' images and sounds stay out of the gallery; the marker covers `Games` and
         // `Soundfonts` below it. A failure is logged, never fatal.
         hide_from_media_scanner(external.as_deref());
         // The picker also tells the external storage folder, so it is made before the library.
-        let picker = match JniPicker::new(&app) {
-            Ok(picker) => Some(std::sync::Arc::new(picker)),
-            Err(e) => {
-                log::error!("the file picker is not available: {e}");
-                None
-            }
-        };
+        let picker = open_picker(&app);
         let location = library_location(
             &app,
             app_folders,
@@ -310,6 +299,27 @@ mod entry {
         let event_loop = EventLoop::builder().with_android_app(app).build()?;
         event_loop.run_app(&mut mobile)?;
         Ok(())
+    }
+
+    /// Makes the folder an added game is copied to, so that it can be found from a file
+    /// manager. A failure is logged, never fatal.
+    fn create_games_dir(app_folders: &AppFolders) {
+        if let Some(dir) = app_folders.game_dirs().first()
+            && let Err(e) = std::fs::create_dir_all(dir)
+        {
+            log::warn!("cannot create {}: {e}", dir.display());
+        }
+    }
+
+    /// The system file picker; `None`, with the reason logged, when it is not available.
+    fn open_picker(app: &AndroidApp) -> Option<std::sync::Arc<JniPicker>> {
+        match JniPicker::new(app) {
+            Ok(picker) => Some(std::sync::Arc::new(picker)),
+            Err(e) => {
+                log::error!("the file picker is not available: {e}");
+                None
+            }
+        }
     }
 
     /// The creator's key, looked up in the app's own files folder (which needs no

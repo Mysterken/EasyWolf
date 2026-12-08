@@ -90,8 +90,17 @@ pub(super) fn effect_command(
     } else {
         raw_duration
     };
+    let effect = decode_effect((header >> 4) & 0xFF, [p1, p2, p3], duration)?;
+    Some(PictureCommand {
+        ids: (first.min(last), first.max(last)),
+        delay: ticks(7),
+        action: PictureAction::Effect(effect),
+    })
+}
+/// The effect of type `kind` for [`effect_command`]; `None` for a type that is not decoded.
+fn decode_effect(kind: i32, [p1, p2, p3]: [i32; 3], duration: u32) -> Option<PictureEffect> {
     let color = [p1, p2, p3].map(PictureEffect::channel);
-    let effect = match (header >> 4) & 0xFF {
+    Some(match kind {
         0 => PictureEffect::Flash { color, duration },
         1 => PictureEffect::AdjustColor { color, duration },
         2 => PictureEffect::Shift {
@@ -166,13 +175,9 @@ pub(super) fn effect_command(
         20 => PictureEffect::VideoVolume(p1),
         28 => PictureEffect::ZOrder(p1),
         _ => return None,
-    };
-    Some(PictureCommand {
-        ids: (first.min(last), first.max(last)),
-        delay: ticks(7),
-        action: PictureAction::Effect(effect),
     })
 }
+
 /// The filter types of [`effect_command`]: `21..=24` and `26` add a filter, `27` empties the
 /// stack; `None` for any other type. `duration` is type 26's fourth parameter.
 fn filter_effect(kind: i32, [p1, p2, p3]: [i32; 3], duration: u32) -> Option<PictureEffect> {

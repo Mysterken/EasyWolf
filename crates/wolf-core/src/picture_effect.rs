@@ -856,17 +856,7 @@ impl PictureEffects {
                 self.flash_remaining = duration;
                 self.flash_duration = duration;
             }
-            PictureEffect::AdjustColor { color, duration } => {
-                for (ease, to) in self.color.iter_mut().zip(color) {
-                    ease.from = ease.current().clamp(0, MAX_CHANNEL);
-                    *ease = Ease {
-                        from: ease.from,
-                        to,
-                        remaining: duration,
-                        duration,
-                    };
-                }
-            }
+            PictureEffect::AdjustColor { color, duration } => self.adjust_color(color, duration),
             PictureEffect::Shift { x, y, duration } => {
                 self.shift.0.restart(x, duration);
                 self.shift.1.restart(y, duration);
@@ -876,15 +866,7 @@ impl PictureEffects {
                 y,
                 times,
                 half_period,
-            } => {
-                let half_period = half_period.max(1);
-                self.shake = Shake {
-                    amplitude: (x, y),
-                    times,
-                    half_period,
-                    timer: half_period.saturating_mul(2),
-                };
-            }
+            } => self.start_shake((x, y), times, half_period),
             PictureEffect::Blink {
                 color,
                 interval,
@@ -902,16 +884,7 @@ impl PictureEffects {
                 last,
                 interval,
                 mode,
-            } => {
-                // An interval of 0 stops the switch: the picture shows
-                // its own pattern again, not the first cell of the range.
-                self.auto_pattern =
-                    (interval > 0).then(|| AutoPatternState::new(first, last, interval, mode));
-                return self
-                    .auto_pattern
-                    .as_ref()
-                    .and_then(AutoPatternState::written_pattern);
-            }
+            } => return self.start_auto_pattern(first, last, interval, mode),
             PictureEffect::AutoScale {
                 x,
                 y,
@@ -957,6 +930,48 @@ impl PictureEffects {
             PictureEffect::NoOp | PictureEffect::Extended { .. } => {}
         }
         None
+    }
+
+    /// Eases each color channel from its current value to `color`.
+    fn adjust_color(&mut self, color: [i32; 3], duration: u32) {
+        for (ease, to) in self.color.iter_mut().zip(color) {
+            ease.from = ease.current().clamp(0, MAX_CHANNEL);
+            *ease = Ease {
+                from: ease.from,
+                to,
+                remaining: duration,
+                duration,
+            };
+        }
+    }
+
+    /// Starts a shake; a half period of 0 counts as 1.
+    fn start_shake(&mut self, amplitude: (i32, i32), times: i32, half_period: u32) {
+        let half_period = half_period.max(1);
+        self.shake = Shake {
+            amplitude,
+            times,
+            half_period,
+            timer: half_period.saturating_mul(2),
+        };
+    }
+
+    /// Starts or stops the pattern switch. Returns the pattern to write into
+    /// the picture's own, as [`Self::apply`] does.
+    fn start_auto_pattern(
+        &mut self,
+        first: i32,
+        last: i32,
+        interval: u32,
+        mode: PatternMode,
+    ) -> Option<i32> {
+        // An interval of 0 stops the switch: the picture shows its own pattern
+        // again, not the first cell of the range.
+        self.auto_pattern =
+            (interval > 0).then(|| AutoPatternState::new(first, last, interval, mode));
+        self.auto_pattern
+            .as_ref()
+            .and_then(AutoPatternState::written_pattern)
     }
 
     /// Advances one frame. Every countdown drops by one whatever the frame
