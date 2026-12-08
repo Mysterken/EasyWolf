@@ -49,6 +49,27 @@ class TestFormatCoverageReport(unittest.TestCase):
         self.assertEqual(funcs, "91.8%")
         self.assertEqual(regions, "89.4%")
 
+    def test_parse_llvm_cov_totals_row_and_missing_fallback(self):
+        llvm_html = """
+        <table>
+          <tr class='column-entry-bold'><td>Filename</td><td>Function Coverage</td><td>Line Coverage</td><td>Region Coverage</td><td>Branch Coverage</td></tr>
+          <tr><td><a href="a.html">crates/wolf-core/src/lib.rs</a></td><td>96.00% (96/100)</td><td>95.50% (191/200)</td><td>94.00% (47/50)</td><td>- (0/0)</td></tr>
+          <tr class='light-row-bold'><td><pre>Totals</pre></td><td class='column-entry-green'><pre> 95.53% (4937/5168)</pre></td><td class='column-entry-green'><pre> 95.01% (39138/41195)</pre></td><td class='column-entry-yellow'><pre> 93.94% (53343/56787)</pre></td><td class='column-entry-gray'><pre> - (0/0)</pre></td></tr>
+        </table>
+        """
+        lines, funcs, regions = parse_total_metrics(llvm_html)
+        self.assertEqual(lines, "95.01%")
+        self.assertEqual(funcs, "95.53%")
+        self.assertEqual(regions, "93.94%")
+
+        crates = extract_crate_breakdown(llvm_html)
+        self.assertEqual(list(crates.keys()), ["wolf-core"])
+        self.assertEqual(crates["wolf-core"]["lines_pct"], "95.5%")
+
+        # Missing table never fabricates hardcoded numbers.
+        self.assertEqual(parse_total_metrics("<h1>Placeholder</h1>"), ("N/A", "N/A", "N/A"))
+        self.assertEqual(extract_crate_breakdown("<h1>Placeholder</h1>"), {})
+
     def test_extract_crate_breakdown(self):
         sample_html = """
         <table>

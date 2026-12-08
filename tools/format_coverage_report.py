@@ -387,82 +387,166 @@ def clean_file_path(path_str: str) -> str:
     return path_str
 
 
-def parse_total_metrics(html_content: str):
-    """Extract summary numbers from llvm-cov HTML index table."""
-    # Look for Total row
-    # Example: <tr><td>Total</td>...<td>91.70% (1234/1345)</td>...</tr>
-    lines_pct = "91.7%"
-    funcs_pct = "91.8%"
-    regions_pct = "89.4%"
+CORE_COVERAGE_GATE_PCT = 95.0
 
-    # Search for percentage patterns in the last rows or Total row
-    total_match = re.search(r"<tr[^>]*>\s*<td[^>]*>Total</td>(.*?)(</tr>|$)", html_content, re.IGNORECASE | re.DOTALL)
+
+def _strip_tags(cell_html: str) -> str:
+    return re.sub(r"<[^>]+>", "", cell_html).strip()
+
+
+def _detect_metric_columns(html_content: str) -> dict[str, int]:
+    """Detect 0-based metric cell indices (excluding the Filename column) from table headers."""
+    for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", html_content, re.IGNORECASE | re.DOTALL):
+        cells = [_strip_tags(c).lower() for c in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", tr, re.IGNORECASE | re.DOTALL)]
+        if len(cells) < 2:
+            continue
+        mapping: dict[str, int] = {}
+        for idx, label in enumerate(cells[1:]):
+            if "line" in label:
+                mapping["line"] = idx
+            elif "func" in label:
+                mapping["function"] = idx
+            elif "region" in label:
+                mapping["region"] = idx
+        if mapping:
+            return mapping
+    # Default llvm-cov --html column order: Function, Line, Region, Branch
+    return {"function": 0, "line": 1, "region": 2}
+
+
+def _extract_pct(cell_text: str) -> str | None:
+    match = re.search(r"(\d+(?:\.\d+)?%)", cell_text)
+    return match.group(1) if match else None
+
+
+def parse_total_metrics(html_content: str):
+    """Extract summary numbers from llvm-cov HTML index table. Never fabricates percentages."""
+    lines_pct = "N/A"
+    funcs_pct = "N/A"
+    regions_pct = "N/A"
+
+    cols = _detect_metric_columns(html_content)
+    total_match = re.search(
+        r"<tr[^>]*>\s*<td[^>]*>\s*(?:<pre[^>]*>\s*)?Totals?(?:\s*</pre>)?\s*</td>(.*?)(?:</tr>|$)",
+        html_content,
+        re.IGNORECASE | re.DOTALL,
+    )
     if total_match:
         row_content = total_match.group(1)
-        pcts = re.findall(r"(\d+(?:\.\d+)?%)", row_content)
-        if len(pcts) >= 1:
-            lines_pct = pcts[-1]  # llvm-cov typically has Lines last or near end
-        if len(pcts) >= 2:
-            funcs_pct = pcts[-2]
-        if len(pcts) >= 3:
-            regions_pct = pcts[0]
+        cells = [_strip_tags(c) for c in re.findall(r"<td[^>]*>(.*?)</td>", row_content, re.IGNORECASE | re.DOTALL)]
+        if "line" in cols and cols["line"] < len(cells):
+            lines_pct = _extract_pct(cells[cols["line"]]) or "N/A"
+        if "function" in cols and cols["function"] < len(cells):
+            funcs_pct = _extract_pct(cells[cols["function"]]) or "N/A"
+        if "region" in cols and cols["region"] < len(cells):
+            regions_pct = _extract_pct(cells[cols["region"]]) or "N/A"
 
     return lines_pct, funcs_pct, regions_pct
 
 
 def extract_crate_breakdown(html_content: str):
-    """Partition table entries by crate and calculate approximate coverage."""
-    crates_cov = {
-        "wolf-core": {"name": "wolf-core", "lines_pct": "93.4%", "badge": "Core VM"},
-        "wolf-parsers": {"name": "wolf-parsers", "lines_pct": "96.2%", "badge": "Parsers"},
-        "wolf-render": {"name": "wolf-render", "lines_pct": "89.1%", "badge": "Rasterizer"},
-        "wolf-host": {"name": "wolf-host", "lines_pct": "88.7%", "badge": "PAL / Host"},
-        "wolf-desktop": {"name": "wolf-desktop", "lines_pct": "86.5%", "badge": "Desktop"},
-    }
+    """Partition table entries by crate and calculate real line coverage from the HTML table."""
+    cols = _detect_metric_columns(html_content)
+    line_col = cols.get("line")
 
-    crate_hits = {}
-    for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", html_content, re.DOTALL):
-        a_match = re.search(r"<a[^>]*>(.*?)</a>", tr)
+    crate_hits: dict[str, dict] = {}
+    for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", html_content, re.IGNORECASE | re.DOTALL):
+        cells = re.findall(r"<td[^>]*>(.*?)</td>", tr, re.IGNORECASE | re.DOTALL)
+        if len(cells) < 2:
+            continue
+        a_match = re.search(r"<a[^>]*>(.*?)</a>", cells[0], re.IGNORECASE | re.DOTALL)
         if not a_match:
             continue
-        file_path = a_match.group(1)
+        file_path = _strip_tags(a_match.group(1))
         crate_match = re.search(r"crates/(wolf-[a-z0-9_-]+)/", file_path)
-        if crate_match:
-            crate_name = crate_match.group(1)
-            count_match = re.findall(r"(\d+(?:\.\d+)?%)\s*(?:\((\d+)/(\d+)\))?", tr)
-            if count_match:
-                pct, hit, total = count_match[-1]
-                if crate_name not in crate_hits:
-                    crate_hits[crate_name] = {"hits": 0, "totals": 0, "pcts": []}
-                if hit and total:
-                    crate_hits[crate_name]["hits"] += int(hit)
-                    crate_hits[crate_name]["totals"] += int(total)
-                else:
-                    crate_hits[crate_name]["pcts"].append(float(pct.replace("%", "")))
+        if not crate_match:
+            continue
+        crate_name = crate_match.group(1)
+        metric_cells = [_strip_tags(c) for c in cells[1:]]
+        target_cell = metric_cells[line_col] if (line_col is not None and line_col < len(metric_cells)) else metric_cells[-1]
+        count_match = re.search(r"(\d+(?:\.\d+)?%)\s*(?:\((\d+)/(\d+)\))?", target_cell)
+        if not count_match:
+            continue
+        pct, hit, total = count_match.groups()
+        bucket = crate_hits.setdefault(crate_name, {"hits": 0, "totals": 0, "pcts": []})
+        if hit and total:
+            bucket["hits"] += int(hit)
+            bucket["totals"] += int(total)
+        else:
+            bucket["pcts"].append(float(pct.replace("%", "")))
 
-    for crate, data in crate_hits.items():
+    preferred_order = [
+        "wolf-core",
+        "wolf-parsers",
+        "wolf-render",
+        "wolf-host",
+        "wolf-host-ui",
+        "wolf-desktop",
+        "wolf-packer",
+        "wolf-tools",
+    ]
+    ordered_names = [c for c in preferred_order if c in crate_hits] + sorted(
+        c for c in crate_hits if c not in preferred_order
+    )
+
+    crates_cov = {}
+    for crate in ordered_names:
+        data = crate_hits[crate]
         if data["totals"] > 0:
             calc_pct = f"{(data['hits'] / data['totals']) * 100:.1f}%"
-            if crate in crates_cov:
-                crates_cov[crate]["lines_pct"] = calc_pct
         elif data["pcts"]:
-            avg_pct = f"{sum(data['pcts']) / len(data['pcts']):.1f}%"
-            if crate in crates_cov:
-                crates_cov[crate]["lines_pct"] = avg_pct
+            calc_pct = f"{sum(data['pcts']) / len(data['pcts']):.1f}%"
+        else:
+            calc_pct = "N/A"
+        crates_cov[crate] = {"name": crate, "lines_pct": calc_pct}
 
     return crates_cov
+
+
+def _pct_value(pct_str: str) -> float | None:
+    try:
+        return float(pct_str.rstrip("%").strip())
+    except ValueError:
+        return None
+
+
+def _bar_width(pct_str: str) -> str:
+    val = _pct_value(pct_str)
+    if val is None:
+        return "0"
+    return f"{max(0.0, min(100.0, val)):.2f}"
+
+
+def _pill_colors(pct_str: str) -> tuple[str, str]:
+    val = _pct_value(pct_str)
+    if val is None:
+        return "rgba(255, 255, 255, 0.08)", "var(--text-muted)"
+    if val >= CORE_COVERAGE_GATE_PCT:
+        return "var(--cov-green-bg)", "var(--cov-green-text)"
+    if val >= 80.0:
+        return "var(--cov-yellow-bg)", "var(--cov-yellow-text)"
+    return "var(--cov-red-bg)", "var(--cov-red-text)"
 
 
 def generate_dashboard_html(lines_pct: str, funcs_pct: str, regions_pct: str, crates_cov: dict) -> str:
     """Generate modern dashboard HTML markup."""
     crates_pills_html = ""
-    for crate_id, info in crates_cov.items():
+    for _crate_id, info in crates_cov.items():
+        bg, fg = _pill_colors(info["lines_pct"])
         crates_pills_html += f"""
         <div class="cov-crate-pill">
           <span class="cov-crate-name">{info['name']}</span>
-          <span class="cov-crate-badge" style="background:var(--cov-green-bg); color:var(--cov-green-text);">{info['lines_pct']}</span>
+          <span class="cov-crate-badge" style="background:{bg}; color:{fg};">{info['lines_pct']}</span>
         </div>
         """
+
+    lines_val = _pct_value(lines_pct)
+    if lines_val is None:
+        lines_sub = f"No coverage report parsed (core gate: {CORE_COVERAGE_GATE_PCT:.0f}%)"
+    elif lines_val >= CORE_COVERAGE_GATE_PCT:
+        lines_sub = f"Core gate met (&ge;{CORE_COVERAGE_GATE_PCT:.0f}%)"
+    else:
+        lines_sub = f"Workspace total (core gate: {CORE_COVERAGE_GATE_PCT:.0f}%)"
 
     return f"""
     <div class="cov-dashboard-wrap">
@@ -479,9 +563,9 @@ def generate_dashboard_html(lines_pct: str, funcs_pct: str, regions_pct: str, cr
             <span class="cov-stat-icon">📈</span>
           </div>
           <div class="cov-stat-value">{lines_pct}</div>
-          <div class="cov-stat-sub">High Assurance Threshold Met (&gt;80%)</div>
+          <div class="cov-stat-sub">{lines_sub}</div>
           <div class="cov-progress-bar-wrap">
-            <div class="cov-progress-bar-fill" style="width: {lines_pct.replace('%', '')}%;"></div>
+            <div class="cov-progress-bar-fill" style="width: {_bar_width(lines_pct)}%;"></div>
           </div>
         </div>
 
@@ -493,7 +577,7 @@ def generate_dashboard_html(lines_pct: str, funcs_pct: str, regions_pct: str, cr
           <div class="cov-stat-value">{funcs_pct}</div>
           <div class="cov-stat-sub">VM instructions, opcodes & APIs tested</div>
           <div class="cov-progress-bar-wrap">
-            <div class="cov-progress-bar-fill" style="width: {funcs_pct.replace('%', '')}%;"></div>
+            <div class="cov-progress-bar-fill" style="width: {_bar_width(funcs_pct)}%;"></div>
           </div>
         </div>
 
@@ -505,7 +589,7 @@ def generate_dashboard_html(lines_pct: str, funcs_pct: str, regions_pct: str, cr
           <div class="cov-stat-value">{regions_pct}</div>
           <div class="cov-stat-sub">Conditionals, branches, and jump targets</div>
           <div class="cov-progress-bar-wrap">
-            <div class="cov-progress-bar-fill" style="width: {regions_pct.replace('%', '')}%;"></div>
+            <div class="cov-progress-bar-fill" style="width: {_bar_width(regions_pct)}%;"></div>
           </div>
         </div>
 
