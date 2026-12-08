@@ -126,6 +126,8 @@ class TestFormatCoverageReport(unittest.TestCase):
             updated_index = index_html.read_text(encoding="utf-8")
             self.assertIn("easywolf-global-nav", updated_index)
             self.assertIn("cov-dashboard-wrap", updated_index)
+            self.assertIn("overflow-x: auto", updated_index)
+            self.assertIn('name="viewport"', updated_index)
             self.assertIn("crates/wolf-core/src/mod.rs", updated_index)
             self.assertNotIn("/runner/work/", updated_index)
 

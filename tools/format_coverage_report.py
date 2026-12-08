@@ -285,7 +285,10 @@ body > h2, body > h4, body > p:first-of-type {
   background: var(--bg-card);
   border: 1px solid var(--border-color);
   border-radius: 12px;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
   padding: 4px;
 }
 
@@ -714,9 +717,14 @@ def modernize_index_html(html_path: Path):
 </html>
 """
     else:
+        viewport_meta = (
+            ""
+            if 'name="viewport"' in content or "name='viewport'" in content
+            else '\n  <meta name="viewport" content="width=device-width, initial-scale=1.0">'
+        )
         # Ensure head has charset and styles
         head_inject = f"""
-  <meta charset="utf-8">
+  <meta charset="utf-8">{viewport_meta}
   <link rel="icon" type="image/svg+xml" href="/EasyWolf/favicon.svg">
   <link rel="stylesheet" href="../theme/easywolf-nav.css">
   <link rel="stylesheet" href="style.css">
