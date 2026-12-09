@@ -74,39 +74,81 @@ pub fn blit_framebuffer_integer(
     let Some(dst) = dw.checked_mul(dh).and_then(|len| dst.get_mut(..len)) else {
         return;
     };
-    dst.fill(MARGIN_PIXEL);
-
     let (sw, sh) = (src.width as usize, src.height as usize);
-    if src.pixels.len() < sw * sh {
-        return;
-    }
-    let Some(IntegerLayout {
-        scale,
-        offset: (offset_x, offset_y),
-        crop: (crop_x, crop_y),
-        view: (view_w, view_h),
-    }) = IntegerLayout::new((sw, sh), (dw, dh))
-    else {
+    let layout = IntegerLayout::new((sw, sh), (dw, dh)).filter(|_| src.pixels.len() >= sw * sh);
+    let Some(layout) = layout else {
+        dst.fill(MARGIN_PIXEL);
         return;
     };
-    let (visible_w, visible_h) = (view_w.min(dw), view_h.min(dh));
+    let visible = (layout.view.0.min(dw), layout.view.1.min(dh));
+    clear_margins(dst, dw, layout.offset, visible);
+    if layout.scale == 1 {
+        // The rows of the window the image covers.
+        let rows = dst[layout.offset.1 * dw..]
+            .chunks_exact_mut(dw)
+            .take(visible.1)
+            .map(|row| &mut row[layout.offset.0..layout.offset.0 + visible.0]);
+        copy_rows(src, rows, layout.crop);
+    } else {
+        // A scaled image always fits: only 1x is ever cropped.
+        scale_rows(src, dst, dw, layout);
+    }
+}
 
-    let mut previous_row: Option<(usize, usize)> = None;
-    for dy in 0..visible_h {
-        let start = (offset_y + dy) * dw + offset_x;
-        let sy = (dy + crop_y) / scale;
-        // Rows that repeat the previous source row are copied, not recomputed.
-        if let Some((prev_start, prev_sy)) = previous_row
-            && prev_sy == sy
+/// Clears what lies around the `visible` image placed at `offset` in `dst`, rows of `width`.
+fn clear_margins(
+    dst: &mut [u32],
+    width: usize,
+    (left, top): (usize, usize),
+    (visible_w, visible_h): (usize, usize),
+) {
+    let (above, rest) = dst.split_at_mut(top * width);
+    above.fill(MARGIN_PIXEL);
+    let (rows, below) = rest.split_at_mut(visible_h * width);
+    below.fill(MARGIN_PIXEL);
+    if visible_w < width {
+        for row in rows.chunks_exact_mut(width) {
+            row[..left].fill(MARGIN_PIXEL);
+            row[left + visible_w..].fill(MARGIN_PIXEL);
+        }
+    }
+}
+
+/// The 1x blit: each row of `rows` is a run of `src`'s pixels, past the `crop`.
+fn copy_rows<'a>(
+    src: &FrameBuffer,
+    rows: impl Iterator<Item = &'a mut [u32]>,
+    (crop_x, crop_y): (usize, usize),
+) {
+    let source = src.pixels.chunks_exact(src.width as usize).skip(crop_y);
+    for (out, pixels) in rows.zip(source) {
+        for (out, &pixel) in out.iter_mut().zip(&pixels[crop_x..]) {
+            *out = to_surface_pixel(pixel);
+        }
+    }
+}
+
+/// The blit above 1x, where the whole scaled image is inside the window.
+fn scale_rows(src: &FrameBuffer, dst: &mut [u32], width: usize, layout: IntegerLayout) {
+    let IntegerLayout {
+        scale,
+        offset: (left, top),
+        view: (view_w, view_h),
+        ..
+    } = layout;
+    let source = src.pixels.chunks_exact(src.width as usize);
+    for (index, pixels) in (0..view_h / scale).zip(source) {
+        let start = (top + index * scale) * width + left;
+        for (run, &pixel) in dst[start..start + view_w]
+            .chunks_exact_mut(scale)
+            .zip(pixels)
         {
-            dst.copy_within(prev_start..prev_start + visible_w, start);
-            continue;
+            run.fill(to_surface_pixel(pixel));
         }
-        let src_row = &src.pixels[sy * sw..(sy + 1) * sw];
-        for (dx, out) in dst[start..start + visible_w].iter_mut().enumerate() {
-            *out = to_surface_pixel(src_row[(dx + crop_x) / scale]);
+        // The rows that repeat this source row are copied, not recomputed.
+        for repeat in 1..scale {
+            dst.copy_within(start..start + view_w, start + repeat * width);
         }
-        previous_row = Some((start, sy));
     }
 }
 
@@ -291,6 +333,43 @@ mod tests {
                         _ => assert_eq!(pixel, M, "{w}x{h} margin at {x},{y}"),
                     }
                 }
+            }
+        }
+    }
+
+    /// Every window around the frame: the margins are only cleared where the frame is not drawn,
+    /// so each pixel is checked to hold the frame's or the margin's, never what was there before.
+    #[test]
+    fn every_pixel_is_written_at_every_window_size() {
+        let frame = coordinates(4, 3);
+        for w in 1..=14u32 {
+            for h in 1..=11u32 {
+                let scale = (w / 4).min(h / 3).max(1);
+                // Where the frame starts: positive in a margin, negative when cropped.
+                let origin = |window: u32, side: u32| {
+                    let (window, view) = (i64::from(window), i64::from(side * scale));
+                    if window >= view {
+                        (window - view) / 2
+                    } else {
+                        -((view - window) / 2)
+                    }
+                };
+                let source = |at: u32, origin: i64, side: u32| {
+                    let inside = i64::from(at) - origin;
+                    (0..i64::from(side * scale))
+                        .contains(&inside)
+                        .then(|| u8::try_from(inside / i64::from(scale)).unwrap())
+                };
+                let expected: Vec<u32> = (0..h)
+                    .flat_map(|y| (0..w).map(move |x| (x, y)))
+                    .map(|(x, y)| {
+                        let sx = source(x, origin(w, 4), 4);
+                        let sy = source(y, origin(h, 3), 3);
+                        sx.zip(sy)
+                            .map_or(M, |(sx, sy)| to_surface_pixel(Color::rgb(sx, sy, 1)))
+                    })
+                    .collect();
+                assert_eq!(scaled(&frame, w, h), expected, "{w}x{h}");
             }
         }
     }

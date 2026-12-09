@@ -6,6 +6,7 @@
 //! | flag                          | environment               | default      |
 //! |-------------------------------|---------------------------|--------------|
 //! | `--renderer auto\|wgpu\|software` | `EASYWOLF_RENDERER`    | `auto`       |
+//! | `--gpu-power low\|high`        | `EASYWOLF_GPU_POWER`      | `low`        |
 //! | `--present-mode MODE`         | `EASYWOLF_PRESENT_MODE`   | `auto-vsync` |
 //! | `--frame-latency 1\|2\|3`      | `EASYWOLF_FRAME_LATENCY`  | `2`          |
 //! | `--tick-source timer\|vsync`  | `EASYWOLF_TICK_SOURCE`    | `timer`      |
@@ -251,6 +252,33 @@ impl RendererChoice {
     }
 }
 
+/// Which GPU of a machine with two draws the game, as `--gpu-power` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GpuPower {
+    /// The integrated GPU, which a 2D game needs no more than; the other when there is none.
+    #[default]
+    Low,
+    /// The discrete GPU.
+    High,
+}
+
+impl Choice for GpuPower {
+    const CHOICES: &'static [(&'static str, Self)] = &[("low", Self::Low), ("high", Self::High)];
+}
+
+impl GpuPower {
+    pub fn label(self) -> &'static str {
+        self.name()
+    }
+
+    pub fn to_wgpu(self) -> wgpu::PowerPreference {
+        match self {
+            Self::Low => wgpu::PowerPreference::LowPower,
+            Self::High => wgpu::PowerPreference::HighPerformance,
+        }
+    }
+}
+
 /// An on/off switch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OnOff {
@@ -265,11 +293,13 @@ impl Choice for OnOff {
 /// The longest `--spin-ms`: past a tick interval the wait would never sleep.
 pub const MAX_SPIN_MS: u32 = 16;
 
-/// The presentation and pacing switches. `Default` is today's behaviour.
+/// The presentation and pacing switches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PacingOptions {
     /// Which backend presents the frames.
     pub renderer: RendererChoice,
+    /// Which GPU the wgpu presenter asks for.
+    pub gpu_power: GpuPower,
     pub present_mode: PresentModeChoice,
     /// `desired_maximum_frame_latency`: 1, 2 or 3.
     pub frame_latency: u32,
@@ -288,6 +318,7 @@ impl Default for PacingOptions {
     fn default() -> Self {
         Self {
             renderer: RendererChoice::default(),
+            gpu_power: GpuPower::default(),
             present_mode: PresentModeChoice::default(),
             frame_latency: 2,
             tick_source: TickSource::default(),
@@ -309,7 +340,7 @@ impl PacingOptions {
             .map_or_else(|| "none".to_owned(), |path| path.display().to_string());
         format!(
             "renderer={} present-mode={} frame-latency={} tick-source={} timer={} spin={}ms \
-             scale-filter={} integer-scale={} pacing-log={log}",
+             scale-filter={} integer-scale={} gpu-power={} pacing-log={log}",
             self.renderer.label(),
             self.present_mode.label(),
             self.frame_latency,
@@ -318,6 +349,7 @@ impl PacingOptions {
             self.spin().as_millis(),
             self.scale_filter.label(),
             if self.integer_scale { "on" } else { "off" },
+            self.gpu_power.label(),
         )
     }
 
@@ -474,9 +506,17 @@ const RENDERER: Flag = Flag {
     help: "Which backend presents the game: auto (default), wgpu (the GPU) with the software \
            presenter as the fallback when no adapter starts; wgpu, the GPU only, and a failure \
            to start it is an error; or software, the CPU presenter (softbuffer), which never \
-           touches a GPU driver and so keeps the memory a driver takes (--present-mode, \
-           --frame-latency and --scale-filter then have no effect). softbuffer is accepted as \
-           another spelling of software.",
+           touches a GPU driver and so keeps the memory a driver takes (--gpu-power, \
+           --present-mode, --frame-latency and --scale-filter then have no effect). softbuffer is \
+           accepted as another spelling of software.",
+};
+const GPU_POWER: Flag = Flag {
+    name: "--gpu-power",
+    env: "EASYWOLF_GPU_POWER",
+    value: "low|high",
+    help: "Which GPU the wgpu presenter asks for on a machine with two: low (default), the \
+           integrated one, which takes less power and memory and is enough for a 2D game; or high, \
+           the discrete one. With a single GPU both pick it.",
 };
 const PRESENT_MODE: Flag = Flag {
     name: "--present-mode",
@@ -630,6 +670,7 @@ const FLAGS: &[&Flag] = &[
     &LOAD_STATE,
     &PACING_LOG,
     &RENDERER,
+    &GPU_POWER,
     &PRESENT_MODE,
     &FRAME_LATENCY,
     &TICK_SOURCE,
@@ -900,6 +941,7 @@ fn pacing_options(lookup: &Lookup<'_>) -> Result<PacingOptions, String> {
     let defaults = PacingOptions::default();
     Ok(PacingOptions {
         renderer: choice(lookup.get(&RENDERER))?.unwrap_or(defaults.renderer),
+        gpu_power: choice(lookup.get(&GPU_POWER))?.unwrap_or(defaults.gpu_power),
         present_mode: choice(lookup.get(&PRESENT_MODE))?.unwrap_or(defaults.present_mode),
         frame_latency: number(lookup.get(&FRAME_LATENCY), 1..=3, "1, 2 or 3")?
             .unwrap_or(defaults.frame_latency),
@@ -1020,6 +1062,7 @@ mod tests {
         let options = command.pacing;
         assert_eq!(options, PacingOptions::default());
         assert_eq!(options.renderer, RendererChoice::Auto);
+        assert_eq!(options.gpu_power, GpuPower::Low);
         assert_eq!(options.present_mode, PresentModeChoice::AutoVsync);
         assert_eq!(options.frame_latency, 2);
         assert_eq!(options.tick_source, TickSource::Timer);
@@ -1224,11 +1267,32 @@ mod tests {
     }
 
     #[test]
+    fn the_gpu_power_comes_from_its_flag_or_variable() {
+        assert_eq!(pacing(&["--gpu-power", "high"]).gpu_power, GpuPower::High);
+        assert_eq!(pacing(&["--gpu-power= LOW "]).gpu_power, GpuPower::Low);
+        let from = |args: &[&str], env: &str| {
+            parse_with(args, &[("EASYWOLF_GPU_POWER", env)]).map(|c| c.pacing.gpu_power)
+        };
+        assert_eq!(from(&[], "high"), Ok(GpuPower::High));
+        assert_eq!(from(&["--gpu-power", "low"], "high"), Ok(GpuPower::Low));
+        assert_eq!(from(&[], "  "), Ok(GpuPower::Low));
+        let error = from(&[], "turbo").unwrap_err();
+        assert!(error.starts_with("EASYWOLF_GPU_POWER"), "{error}");
+        let error = parse(&["--gpu-power", "max"]).unwrap_err();
+        assert!(
+            error.contains("--gpu-power") && error.contains("high"),
+            "{error}"
+        );
+        assert!(help_text().contains("--gpu-power low|high"));
+        assert!(help_text().contains("EASYWOLF_GPU_POWER"));
+    }
+
+    #[test]
     fn the_summary_lists_every_switch_in_effect() {
         assert_eq!(
             PacingOptions::default().summary(),
             "renderer=auto present-mode=auto-vsync frame-latency=2 tick-source=timer \
-             timer=default spin=0ms scale-filter=nearest integer-scale=off pacing-log=none"
+             timer=default spin=0ms scale-filter=nearest integer-scale=off gpu-power=low pacing-log=none"
         );
         let options = pacing(&[
             "--renderer",
@@ -1251,7 +1315,7 @@ mod tests {
         assert_eq!(
             options.summary(),
             "renderer=software present-mode=fifo frame-latency=1 tick-source=vsync \
-             timer=precise spin=1ms scale-filter=linear integer-scale=on pacing-log=a.csv"
+             timer=precise spin=1ms scale-filter=linear integer-scale=on gpu-power=low pacing-log=a.csv"
         );
     }
 
@@ -1359,6 +1423,7 @@ mod tests {
             "--pacing-log",
             "--game-passphrase",
             "--keys-file",
+            "--gpu-power",
         ] {
             let error = parse(&[flag]).unwrap_err();
             assert!(error.contains(flag) && error.contains("needs"), "{error}");
@@ -1389,6 +1454,7 @@ mod tests {
                 ("EASYWOLF_INTEGER_SCALE", "on"),
                 ("EASYWOLF_PACING_LOG", "run.csv"),
                 ("EASYWOLF_RENDERER", "software"),
+                ("EASYWOLF_GPU_POWER", "high"),
                 ("EASYWOLF_GAME_PASSPHRASE", "ff"),
                 ("EASYWOLF_KEYS_FILE", "keys.toml"),
             ],
@@ -1398,6 +1464,7 @@ mod tests {
             command.pacing,
             PacingOptions {
                 renderer: RendererChoice::Software,
+                gpu_power: GpuPower::High,
                 present_mode: PresentModeChoice::Mailbox,
                 frame_latency: 1,
                 tick_source: TickSource::Vsync,

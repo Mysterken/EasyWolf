@@ -73,8 +73,9 @@ enum Order {
     Cancel,
 }
 
-/// The desktop's [`SpeechEngine`]: orders go to a worker thread, which opens
-/// the system's voice at once and speaks only the newest of them.
+/// The desktop's [`SpeechEngine`]: orders go to a worker thread, which speaks
+/// only the newest of them. It opens the system's voice at the first text to
+/// say, so a game that never speaks loads no speech libraries or voices.
 ///
 /// Requests are accepted until the worker has found that there is no voice;
 /// it logs that once, and from then on every request is refused.
@@ -100,7 +101,7 @@ impl DesktopSpeech {
         Self::with_voice(system_voice)
     }
 
-    /// The voice `open` makes, on the worker thread.
+    /// The voice `open` makes, on the worker thread, when first needed.
     fn with_voice(
         open: impl FnOnce() -> Result<Box<dyn VoiceBackend>, String> + Send + 'static,
     ) -> Self {
@@ -112,8 +113,11 @@ impl DesktopSpeech {
             .name("speech".to_owned())
             .spawn(move || {
                 let _alive = alive;
+                let Some(first) = first_utterance(&inbox) else {
+                    return;
+                };
                 match open() {
-                    Ok(mut voice) => serve(voice.as_mut(), &inbox),
+                    Ok(mut voice) => serve(voice.as_mut(), first, &inbox),
                     Err(reason) => {
                         flag.store(true, Ordering::Release);
                         log::warn!("no synthetic voice, spoken text stays unspoken: {reason}");
@@ -161,14 +165,31 @@ impl Drop for DesktopSpeech {
     }
 }
 
-/// Carries out the orders until their sender is gone, then falls silent.
-fn serve(voice: &mut dyn VoiceBackend, inbox: &Receiver<Order>) {
-    let mut warned = false;
-    while let Ok(mut order) = inbox.recv() {
-        // One voice at a time: only the newest of the waiting orders counts.
-        while let Ok(newer) = inbox.try_recv() {
-            order = newer;
+/// The next order, or the newest of those already waiting behind it: with one
+/// voice, only that one counts. `None` once their sender is gone.
+fn next_order(inbox: &Receiver<Order>) -> Option<Order> {
+    let order = inbox.recv().ok()?;
+    Some(inbox.try_iter().last().unwrap_or(order))
+}
+
+/// Waits for the first order with something to say. Until then there is no
+/// voice to silence, so the others are dropped.
+fn first_utterance(inbox: &Receiver<Order>) -> Option<Order> {
+    loop {
+        let order = next_order(inbox)?;
+        if matches!(&order, Order::Speak(utterance) if !utterance.text.trim().is_empty()) {
+            return Some(order);
         }
+    }
+}
+
+/// Carries out `first` and the orders after it until their sender is gone, then
+/// falls silent.
+fn serve(voice: &mut dyn VoiceBackend, first: Order, inbox: &Receiver<Order>) {
+    let mut warned = false;
+    // Newer orders may have arrived while the voice was opening.
+    let mut waiting = Some(inbox.try_iter().last().unwrap_or(first));
+    while let Some(order) = waiting.take().or_else(|| next_order(inbox)) {
         match order {
             Order::Speak(utterance) if !utterance.text.trim().is_empty() => {
                 if let Err(reason) = voice.speak(&utterance)

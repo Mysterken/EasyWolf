@@ -464,3 +464,35 @@ fn pictures_attached_to_the_hero_match_the_cpu_zoomed_or_not() {
         assert_matches(&cpu, &gpu, &format!("attached pictures at {percent} %"));
     }
 }
+
+/// An additive cursor over the choices, pulsing and moving: every frame matches, so no layer kept
+/// from an earlier frame is stale.
+fn choices_with_an_additive_cursor(high_res_ui: bool) {
+    let Some((mut cpu, mut gpu)) = hosts(high_res_ui) else {
+        return;
+    };
+    for host in [&mut cpu, &mut gpu] {
+        let pixels = vec![wolf_render::Color::rgba(90, 60, 30, 255); 16 * 16];
+        host.window_skin.cursor = wolf_render::Texture::from_rgba(16, 16, pixels).ok();
+        host.window_skin.cursor_frames = 1;
+        // System variable 22: the choice cursor's blend.
+        host.events.world.variables.system.insert(22, 1);
+        crate::support::start(host, &[command_with_strings(102, &[0x32], &["Yes", "No"])]);
+    }
+    for tick in 0..60 {
+        for host in [&mut cpu, &mut gpu] {
+            host.input.down = tick == 40;
+        }
+        step_both(&mut cpu, &mut gpu);
+        if tick % 3 == 0 || (40..44).contains(&tick) {
+            assert_matches(&cpu, &gpu, &format!("choices at tick {tick}"));
+        }
+    }
+    assert_eq!(gpu.events.shown_choices().map(|p| p.cursor), Some(1));
+}
+
+#[test]
+fn an_additive_choice_cursor_matches_the_cpu() {
+    choices_with_an_additive_cursor(false);
+    choices_with_an_additive_cursor(true);
+}

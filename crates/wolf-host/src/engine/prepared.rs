@@ -7,7 +7,7 @@ use wolf_render::{FontEngine, Texture, WindowSkin};
 
 use super::EngineHost;
 use crate::assets::{LoadedGame, load_shadow_textures, load_window_skin};
-use crate::fonts::{FontLibrary, assign_fonts, game_font_library};
+use crate::fonts::{FontLibrary, HostFonts, assign_fonts_on_demand, game_font_library};
 
 /// What [`EngineHost::new`] reads from the game's files besides [`LoadedGame`]: the window skin,
 /// the game's font library and the font engine loaded from it, and the shadow images.
@@ -17,7 +17,7 @@ pub struct EnginePrep {
     pub(super) window_skin: WindowSkin,
     pub(super) fonts: FontEngine,
     pub(super) game_fonts: FontLibrary,
-    pub(super) system_fonts: Option<FontLibrary>,
+    pub(super) system_fonts: Option<HostFonts>,
     pub(super) shadow_textures: Vec<Option<Texture>>,
     font_names: [String; wolf_render::FONT_SLOTS],
 }
@@ -45,7 +45,7 @@ impl EnginePrep {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            prep.system_fonts = Some(FontLibrary::system());
+            prep.system_fonts = Some(FontLibrary::system_ref);
         }
         prep.assign_fonts();
         prep
@@ -94,16 +94,16 @@ impl EnginePrep {
     /// Makes the host's installed fonts available to the game ([`EngineHost::use_system_fonts`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn use_system_fonts(&mut self) {
-        self.system_fonts = Some(FontLibrary::system());
+        self.system_fonts = Some(FontLibrary::system_ref);
         self.assign_fonts();
     }
 
     fn assign_fonts(&mut self) {
-        assign_fonts(
+        assign_fonts_on_demand(
             &mut self.fonts,
             &self.font_names,
             &self.game_fonts,
-            self.system_fonts.as_ref(),
+            self.system_fonts,
         );
     }
 }

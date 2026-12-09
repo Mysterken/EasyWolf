@@ -28,12 +28,14 @@
 //! frozen frame of a transition, a `<SCREENSHOT>` picture) reads the GPU's last frame back first
 //! ([`EngineHost::sync_cpu_frame`]).
 
+use std::fmt::Write as _;
+
 use wolf_render::gpu::Paint;
 use wolf_render::gpu::scene::SceneQuads;
 use wolf_render::gpu::{
     CaptureSlot, DrawList, Effect, GpuHud, GpuRenderer, KeyCache, TextureKey, rule_mask,
 };
-use wolf_render::{CroppedLayer, PictureBakes, Rect, additive_remainder};
+use wolf_render::{ChoiceLook, CroppedLayer, CursorLook, PictureBakes, Rect};
 
 use super::render::{WindowsPass, extended_inset, recycle};
 use super::*;
@@ -87,6 +89,20 @@ enum FrameKind {
     Scene,
 }
 
+/// What the window layers were drawn from, so they are drawn again only when it changes.
+#[derive(Debug, Default)]
+struct WindowCache {
+    /// The state of [`GpuFrames::windows`] ([`EngineHost::describe_windows`]); empty when no
+    /// window is shown.
+    state: String,
+    /// The buffer the next state is written into.
+    next: String,
+    /// The choices' text, which covers an additive cursor; kept while [`Self::state`] holds.
+    rows: Option<CroppedLayer>,
+    /// The cursor look [`GpuFrames::window_cursor`] was drawn with.
+    cursor: Option<CursorLook>,
+}
+
 /// The GPU side of the host: the renderer and what the frames keep between them.
 #[derive(Debug, Default)]
 pub(super) struct GpuFrames {
@@ -96,6 +112,7 @@ pub(super) struct GpuFrames {
     windows: Option<CroppedLayer>,
     /// What an additive choice cursor adds over [`Self::windows`].
     window_cursor: Option<CroppedLayer>,
+    window_cache: WindowCache,
     overlays: Option<CroppedLayer>,
     scratch: FrameBuffer,
     rules: HashMap<String, RuleMask>,
@@ -109,6 +126,16 @@ pub(super) struct GpuFrames {
     /// no wide scene.
     extended: Option<(i32, i32)>,
     hud: GpuHud,
+    #[cfg(test)]
+    bakes_done: WindowBakes,
+}
+
+/// How often the window layers were drawn.
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct WindowBakes {
+    windows: u32,
+    cursor: u32,
 }
 
 impl EngineHost {
@@ -472,18 +499,19 @@ impl EngineHost {
     }
 
     /// The message and choice windows and the input box, drawn on the CPU into a layer of the
-    /// size shown. An additive choice cursor is drawn apart ([`additive_remainder`]): the layer
-    /// holds the windows without it, and [`GpuFrames::window_cursor`] what it adds over them.
+    /// size shown, and only when what they show has changed. An additive choice cursor is drawn
+    /// apart ([`CroppedLayer::additive_remainder`]): the layer holds the windows without it, and
+    /// [`GpuFrames::window_cursor`] what it adds over them, so a pulsing cursor draws itself alone.
     fn bake_windows(&mut self, shown: (u32, u32)) {
+        // What drawing the windows, or none, does: their base font size for what follows.
+        self.sync_base_font_size();
         let any = self.events.shown_message().is_some()
             || self.events.shown_choices().is_some()
             || self.text_entry.is_some();
-        self.gpu.window_cursor = None;
         if !any {
-            // What drawing no window still does: the windows' base font size for what follows.
-            let base_size = u32::try_from(self.system_var(SYSTEM_BASE_FONT_SIZE)).unwrap_or(0);
-            self.fonts.borrow_mut().set_base_size(base_size);
             self.gpu.windows = None;
+            self.gpu.window_cursor = None;
+            self.gpu.window_cache = WindowCache::default();
             return;
         }
         let look = self.choice_look();
@@ -491,6 +519,23 @@ impl EngineHost {
             && self.window_skin.cursor.is_some()
             && look.cursor_shown
             && look.cursor.additive;
+        let changed = self.update_window_state(shown, look, additive);
+        if changed {
+            self.bake_window_body(shown, additive);
+        }
+        if !additive {
+            self.gpu.window_cursor = None;
+        } else if changed || self.gpu.window_cache.cursor != Some(look.cursor) {
+            self.bake_window_cursor(shown, look.cursor);
+        }
+    }
+
+    /// The windows, without an additive cursor, and the choices' text that covers one.
+    fn bake_window_body(&mut self, shown: (u32, u32), additive: bool) {
+        #[cfg(test)]
+        {
+            self.gpu.bakes_done.windows += 1;
+        }
         let pass = if additive {
             WindowsPass::NoCursor
         } else {
@@ -499,12 +544,105 @@ impl EngineHost {
         let layer = self.windows_layer(shown, pass, Color::TRANSPARENT);
         self.gpu.windows = CroppedLayer::crop(&layer, self.gpu.windows.take());
         self.gpu.scratch = layer;
+        self.gpu.window_cache.rows = None;
+        self.gpu.window_cache.cursor = None;
         if additive {
-            let added = self.windows_layer(shown, WindowsPass::CursorOnly, Color::BLACK);
             let rows = self.windows_layer(shown, WindowsPass::ChoiceRows, Color::TRANSPARENT);
-            let remainder = additive_remainder(&added, &rows);
-            self.gpu.window_cursor = CroppedLayer::crop(&remainder, None);
+            self.gpu.window_cache.rows = CroppedLayer::crop(&rows, None);
+            self.gpu.scratch = rows;
         }
+    }
+
+    /// What the additive cursor of look `cursor` adds over the window body.
+    fn bake_window_cursor(&mut self, shown: (u32, u32), cursor: CursorLook) {
+        #[cfg(test)]
+        {
+            self.gpu.bakes_done.cursor += 1;
+        }
+        let added = self.windows_layer(shown, WindowsPass::CursorOnly, Color::BLACK);
+        self.gpu.window_cursor = CroppedLayer::additive_remainder(
+            &added,
+            self.gpu.window_cache.rows.as_ref(),
+            self.gpu.window_cursor.take(),
+        );
+        self.gpu.scratch = added;
+        self.gpu.window_cache.cursor = Some(cursor);
+    }
+
+    /// Records what the windows show now; whether it differs from what their layer holds.
+    fn update_window_state(&mut self, shown: (u32, u32), look: ChoiceLook, additive: bool) -> bool {
+        let mut state = std::mem::take(&mut self.gpu.window_cache.next);
+        state.clear();
+        // Writing to a `String` cannot fail.
+        let _ = self.describe_windows(&mut state, shown, look, additive);
+        let changed = state != self.gpu.window_cache.state;
+        self.gpu.window_cache.next = std::mem::replace(&mut self.gpu.window_cache.state, state);
+        changed
+    }
+
+    /// Writes every value the window body is drawn from ([`Self::draw_windows_on`]): the sizes,
+    /// fonts and skin, then each window shown. A value that does not reach the screen (a blink or
+    /// animation frame of something not drawn, the look of an additive cursor) is left out.
+    fn describe_windows(
+        &mut self,
+        out: &mut String,
+        shown: (u32, u32),
+        look: ChoiceLook,
+        additive: bool,
+    ) -> std::fmt::Result {
+        let skin = &self.window_skin;
+        let images = [&skin.window, &skin.cursor, &skin.pause]
+            .map(|image| image.as_ref().map(|image| self.gpu.keys.key(image)));
+        let epoch = self.bake_epoch(&self.fonts.borrow());
+        write!(
+            out,
+            "{:?}",
+            (shown, self.ui_scale, epoch, images, skin.window_unnamed)
+        )?;
+        write!(
+            out,
+            "{:?}",
+            (skin.cursor_frames, skin.pause_frames, &skin.text_colors)
+        )?;
+        let blink = (self.tick_count / TICKS_PER_INDICATOR_BLINK).is_multiple_of(2);
+        let choices = self.events.shown_choices();
+        if let Some(message) = self.events.shown_message() {
+            let mark = (choices.is_none()
+                && message.shows_continue_icon()
+                && (skin.pause.is_some() || blink))
+                .then(|| self.continue_look());
+            let origin = self.message_origin();
+            write!(
+                out,
+                "message{:?}",
+                (&message.lines, message.reveal(), origin, mark)
+            )?;
+        }
+        if let Some(prompt) = choices {
+            let cursor =
+                (!additive && look.cursor_shown && skin.cursor.is_some()).then_some(look.cursor);
+            let contents = (
+                &prompt.options,
+                &prompt.colors,
+                &prompt.images,
+                prompt.cursor,
+            );
+            let drawn = (look.opacity, look.cursor_shown, additive, cursor);
+            write!(
+                out,
+                "choices{:?}",
+                (contents, self.choice_placement(), drawn)
+            )?;
+        }
+        if let Some(entry) = &self.text_entry {
+            let at = (
+                self.system_var(SYSTEM_KEYBOARD_INPUT_X),
+                self.system_var(SYSTEM_KEYBOARD_INPUT_Y),
+            );
+            let typed = (entry.text(), entry.cursor(), entry.composition());
+            write!(out, "entry{:?}", (typed, at, blink))?;
+        }
+        Ok(())
     }
 
     /// The windows as `pass` says, over a `shown`-sized frame of `background`.
@@ -758,4 +896,130 @@ fn top_left(frame: &FrameBuffer, size: (u32, u32)) -> FrameBuffer {
     let mut part = FrameBuffer::new(size.0, size.1);
     part.copy_region_from(frame, 0, 0);
     part
+}
+
+#[cfg(test)]
+mod tests {
+    use wolf_core::EventScope;
+    use wolf_parsers::{EventCommand, WolfString};
+    use wolf_render::Texture;
+    use wolf_render::gpu::headless_device;
+
+    use super::*;
+
+    /// A host drawing on any adapter, a software one included; `None` without one.
+    fn host() -> Option<EngineHost> {
+        let (device, queue) = headless_device()?;
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.attach_gpu_renderer(GpuRenderer::new(&device, &queue));
+        Some(host)
+    }
+
+    /// Runs one command and renders until its window has settled.
+    fn open(host: &mut EngineHost, command_type: u32, int_args: &[i32], strings: &[&str]) {
+        let command = EventCommand {
+            command_type,
+            int_args: int_args.to_vec(),
+            branch_depth: 0,
+            str_args: strings.iter().map(|s| WolfString::new(*s)).collect(),
+            route: None,
+        };
+        let scope = EventScope {
+            map_id: host.events.map_id,
+            event_id: 0,
+        };
+        host.events.interpreter.start(scope, &[command]);
+        run(host, 60);
+    }
+
+    fn run(host: &mut EngineHost, ticks: u32) {
+        for _ in 0..ticks {
+            host.step();
+            host.render();
+        }
+    }
+
+    fn open_choices(host: &mut EngineHost) {
+        open(host, 102, &[0x32], &["CONTINUE", "BAD END"]);
+        assert!(host.events.shown_choices().is_some());
+    }
+
+    fn additive_cursor(host: &mut EngineHost) {
+        let pixels = vec![Color::rgba(90, 60, 30, 255); 16 * 16];
+        host.window_skin.cursor = Texture::from_rgba(16, 16, pixels).ok();
+        host.window_skin.cursor_frames = 1;
+        host.events
+            .world
+            .variables
+            .system
+            .insert(SYSTEM_CURSOR_BLEND, 1);
+    }
+
+    fn assert_still_frames_draw_nothing_again(host: &mut EngineHost) {
+        let done = host.gpu.bakes_done;
+        let key = host.gpu.windows.as_ref().map(|layer| layer.key);
+        assert!(key.is_some(), "a window is shown");
+        for _ in 0..5 {
+            host.render();
+        }
+        assert_eq!(host.gpu.bakes_done, done);
+        assert_eq!(host.gpu.windows.as_ref().map(|layer| layer.key), key);
+    }
+
+    #[test]
+    fn a_settled_message_window_is_not_drawn_again() {
+        let Some(mut host) = host() else { return };
+        open(&mut host, 101, &[], &["Hello."]);
+        assert!(host.events.shown_message().is_some());
+        assert_still_frames_draw_nothing_again(&mut host);
+        // Only the blinking continue mark changes over the next ticks.
+        let before = host.gpu.bakes_done.windows;
+        run(
+            &mut host,
+            2 * u32::try_from(TICKS_PER_INDICATOR_BLINK).unwrap_or(0),
+        );
+        assert!(host.gpu.bakes_done.windows - before <= 2);
+        assert!(
+            host.gpu.bakes_done.windows > before,
+            "the mark still blinks"
+        );
+    }
+
+    #[test]
+    fn a_settled_choice_window_is_not_drawn_again_until_the_cursor_moves() {
+        let Some(mut host) = host() else { return };
+        open_choices(&mut host);
+        assert_still_frames_draw_nothing_again(&mut host);
+        let before = host.gpu.bakes_done.windows;
+        host.input.down = true;
+        run(&mut host, 1);
+        assert_eq!(host.events.shown_choices().map(|p| p.cursor), Some(1));
+        assert_eq!(host.gpu.bakes_done.windows, before + 1);
+    }
+
+    #[test]
+    fn a_pulsing_additive_cursor_leaves_the_window_under_it_alone() {
+        let Some(mut host) = host() else { return };
+        additive_cursor(&mut host);
+        open_choices(&mut host);
+        assert!(host.gpu.window_cursor.is_some());
+        assert_still_frames_draw_nothing_again(&mut host);
+        let before = host.gpu.bakes_done;
+        run(&mut host, 8);
+        assert_eq!(host.gpu.bakes_done.windows, before.windows);
+        assert!(host.gpu.bakes_done.cursor > before.cursor, "it pulses");
+    }
+
+    #[test]
+    fn a_closed_window_is_drawn_again_when_it_reopens() {
+        let Some(mut host) = host() else { return };
+        open_choices(&mut host);
+        host.input.action = true;
+        run(&mut host, 1);
+        host.input.action = false;
+        run(&mut host, 60);
+        assert!(host.gpu.windows.is_none());
+        open_choices(&mut host);
+        assert!(host.gpu.windows.is_some());
+    }
 }

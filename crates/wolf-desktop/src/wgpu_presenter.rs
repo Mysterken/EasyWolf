@@ -236,6 +236,8 @@ pub struct PresenterSettings {
     /// False under `--renderer auto`, where such an adapter is slower than the `softbuffer`
     /// rasterizer it would shadow; true under an explicit `--renderer wgpu`.
     pub allow_cpu_adapter: bool,
+    /// Which GPU is asked for where there are two: the integrated one unless `--gpu-power high`.
+    pub power_preference: wgpu::PowerPreference,
 }
 
 impl From<&PacingOptions> for PresenterSettings {
@@ -255,7 +257,24 @@ impl From<&PacingOptions> for PresenterSettings {
             },
             prefer_mailbox: options.tick_source == TickSource::Timer,
             allow_cpu_adapter: options.renderer == RendererChoice::Wgpu,
+            power_preference: options.gpu_power.to_wgpu(),
         }
+    }
+}
+
+/// The backend sets tried in turn until one gives an adapter. Windows asks Direct3D 12 before
+/// Vulkan, which takes less memory there; elsewhere Vulkan and Metal are asked together. OpenGL
+/// comes last: asking for every backend at once makes the system's OpenGL drivers probe, and
+/// print, even where another backend then draws.
+fn backend_order(windows: bool) -> &'static [wgpu::Backends] {
+    if windows {
+        &[
+            wgpu::Backends::DX12,
+            wgpu::Backends::VULKAN,
+            wgpu::Backends::GL,
+        ]
+    } else {
+        &[wgpu::Backends::PRIMARY, wgpu::Backends::GL]
     }
 }
 
@@ -754,25 +773,23 @@ pub struct WgpuPresenter {
 }
 
 impl WgpuPresenter {
-    /// Sets up the GPU for `window`, with a frame texture of `frame_size`:
-    /// Vulkan, Metal or DirectX 12 first, OpenGL only when none of them
-    /// gives an adapter. Asking for every backend at once makes the system's
-    /// OpenGL drivers probe, and print, even where Vulkan then draws.
+    /// Sets up the GPU for `window`, with a frame texture of `frame_size`, on the first
+    /// backend of [`backend_order`] that gives an adapter. The error is the first backend's.
     pub fn new(
         window: Arc<Window>,
         frame_size: (u32, u32),
         settings: PresenterSettings,
     ) -> Result<Self, WgpuInitError> {
-        Self::with_backends(
-            window.clone(),
-            frame_size,
-            settings,
-            wgpu::Backends::PRIMARY,
-        )
-        .or_else(|primary| {
-            Self::with_backends(window, frame_size, settings, wgpu::Backends::GL)
-                .map_err(|_| primary)
-        })
+        let mut first_error = None;
+        for &backends in backend_order(cfg!(target_os = "windows")) {
+            match Self::with_backends(window.clone(), frame_size, settings, backends) {
+                Ok(presenter) => return Ok(presenter),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        Err(first_error.unwrap_or_else(|| init_error("request adapter", "no backend to try")))
     }
 
     fn with_backends(
@@ -791,7 +808,7 @@ impl WgpuPresenter {
             .create_surface(window.clone())
             .map_err(|e| init_error("create surface", e))?;
         let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
+            power_preference: settings.power_preference,
             force_fallback_adapter: false,
             compatible_surface: Some(&surface),
             apply_limit_buckets: false,
@@ -804,7 +821,7 @@ impl WgpuPresenter {
             // Downlevel limits run everywhere; the texture size limit is
             // raised to what the adapter has so 4K surfaces configure.
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
-            memory_hints: wgpu::MemoryHints::default(),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))
         .map_err(|e| init_error("request device", e))?;
@@ -1066,8 +1083,8 @@ impl WgpuPresenter {
 
 #[cfg(test)]
 mod tests {
-    use super::{PresenterSettings, check_adapter, clamp_extent};
-    use crate::options::{PacingOptions, RendererChoice};
+    use super::{PresenterSettings, backend_order, check_adapter, clamp_extent};
+    use crate::options::{GpuPower, PacingOptions, RendererChoice};
 
     fn adapter(device_type: wgpu::DeviceType, name: &str) -> wgpu::AdapterInfo {
         let mut info = wgpu::AdapterInfo::new(device_type, wgpu::Backend::Vulkan);
@@ -1114,6 +1131,42 @@ mod tests {
                 "{renderer:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_integrated_gpu_is_asked_for_unless_high_power_is() {
+        let power = |gpu_power| {
+            let options = PacingOptions {
+                gpu_power,
+                ..PacingOptions::default()
+            };
+            PresenterSettings::from(&options).power_preference
+        };
+        assert_eq!(
+            PresenterSettings::from(&PacingOptions::default()).power_preference,
+            wgpu::PowerPreference::LowPower
+        );
+        assert_eq!(power(GpuPower::Low), wgpu::PowerPreference::LowPower);
+        assert_eq!(
+            power(GpuPower::High),
+            wgpu::PowerPreference::HighPerformance
+        );
+    }
+
+    #[test]
+    fn windows_tries_direct3d_before_vulkan_and_others_keep_their_order() {
+        assert_eq!(
+            backend_order(true),
+            [
+                wgpu::Backends::DX12,
+                wgpu::Backends::VULKAN,
+                wgpu::Backends::GL
+            ]
+        );
+        assert_eq!(
+            backend_order(false),
+            [wgpu::Backends::PRIMARY, wgpu::Backends::GL]
+        );
     }
 
     #[test]

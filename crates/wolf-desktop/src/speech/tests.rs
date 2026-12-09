@@ -59,6 +59,42 @@ fn requests_reach_the_voice_and_closing_silences_it() {
     assert_eq!(closing.last().map(String::as_str), Some("stop"));
 }
 
+/// A voice whose opening is reported on the first channel.
+fn watched() -> (DesktopSpeech, Receiver<()>, Receiver<String>) {
+    let (opened, openings) = mpsc::channel();
+    let (calls, log) = mpsc::channel();
+    let speech = DesktopSpeech::with_voice(move || {
+        let _ = opened.send(());
+        Ok(Box::new(Recording(calls)))
+    });
+    (speech, openings, log)
+}
+
+#[test]
+fn the_voice_is_not_opened_until_there_is_something_to_say() {
+    let (speech, openings, log) = watched();
+    speech.cancel();
+    assert!(speech.speak(&request("  ")));
+    assert!(
+        openings.recv_timeout(Duration::from_millis(200)).is_err(),
+        "opened with nothing to say"
+    );
+    assert!(speech.speak(&request("one")));
+    openings.recv_timeout(PATIENCE).expect("the voice opens");
+    assert_eq!(next(&log), "speak one");
+    assert!(speech.speak(&request("two")));
+    assert_eq!(next(&log), "speak two");
+    assert!(openings.try_recv().is_err(), "opened once");
+}
+
+#[test]
+fn closing_without_a_word_never_opens_the_voice() {
+    let (speech, openings, log) = watched();
+    drop(speech);
+    assert!(openings.try_recv().is_err());
+    assert!(log.try_recv().is_err());
+}
+
 #[test]
 fn only_the_newest_of_the_waiting_requests_is_spoken() {
     let (release, released) = mpsc::channel::<()>();
