@@ -105,7 +105,7 @@ class TestBenchmarkWindows(unittest.TestCase):
             self.assertIn("WindowModeFlag=1", updated)
 
     def test_parse_target_spec(self):
-        self.assertEqual(parse_target_spec("Mad Father=foo/bar"), ("Mad Father", Path("foo/bar")))
+        self.assertEqual(parse_target_spec("Sample v2=foo/bar"), ("Sample v2", Path("foo/bar")))
         self.assertEqual(parse_target_spec("foo/bar"), ("bar", Path("foo/bar")))
 
     def test_parse_args_defaults(self):

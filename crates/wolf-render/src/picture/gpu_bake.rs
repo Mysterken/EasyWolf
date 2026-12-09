@@ -58,13 +58,63 @@ impl CroppedLayer {
     /// holds the same pixels at the same place, so an unchanged layer is not keyed again.
     #[must_use]
     pub fn crop(layer: &FrameBuffer, previous: Option<Self>) -> Option<Self> {
-        let (left, top, width, height) = opaque_bounds(layer)?;
+        let bounds = bounds_where(layer, |pixel| pixel.a != 0)?;
+        let (left, top, width, height) = bounds;
         let mut pixels = Vec::with_capacity(width as usize * height as usize);
         let stride = layer.width as usize;
         for row in top..top + height {
             let start = row as usize * stride + left as usize;
             pixels.extend_from_slice(&layer.pixels[start..start + width as usize]);
         }
+        Self::keyed(bounds, pixels, previous)
+    }
+
+    /// [`additive_remainder`] cropped to the pixels the additive draw touches, with `covered`
+    /// given as its own crop (`None` when nothing covers): the same layer as cropping the whole
+    /// remainder, without a frame-sized buffer in between. `previous` is reused as in
+    /// [`Self::crop`].
+    #[must_use]
+    pub fn additive_remainder(
+        added: &FrameBuffer,
+        covered: Option<&Self>,
+        previous: Option<Self>,
+    ) -> Option<Self> {
+        let bounds = bounds_where(added, |pixel| (pixel.r | pixel.g | pixel.b) != 0)?;
+        let (left, top, width, height) = bounds;
+        let mut pixels = Vec::with_capacity(width as usize * height as usize);
+        let stride = added.width as usize;
+        for row in top..top + height {
+            let start = row as usize * stride + left as usize;
+            let amounts = &added.pixels[start..start + width as usize];
+            pixels.extend((to_i32(left)..).zip(amounts).map(|(x, &add)| {
+                let over = covered.map_or(0, |layer| layer.alpha_at((x, to_i32(row))));
+                remainder_pixel(add, over)
+            }));
+        }
+        Self::keyed(bounds, pixels, previous)
+    }
+
+    /// The alpha the layer has at `(x, y)` of its frame; transparent outside it.
+    fn alpha_at(&self, (x, y): (i32, i32)) -> u8 {
+        let (Ok(x), Ok(y)) = (
+            u32::try_from(x.saturating_sub(self.at.0)),
+            u32::try_from(y.saturating_sub(self.at.1)),
+        ) else {
+            return 0;
+        };
+        if x >= self.texture.width || y >= self.texture.height {
+            return 0;
+        }
+        let index = y as usize * self.texture.width as usize + x as usize;
+        self.texture.pixels.get(index).map_or(0, |pixel| pixel.a)
+    }
+
+    /// The layer of `pixels` filling `bounds`; `previous` when it holds exactly that.
+    fn keyed(
+        (left, top, width, height): (u32, u32, u32, u32),
+        pixels: Vec<Color>,
+        previous: Option<Self>,
+    ) -> Option<Self> {
         let at = (to_i32(left), to_i32(top));
         if let Some(previous) = previous
             && previous.at == at
@@ -124,39 +174,45 @@ impl CroppedLayer {
 pub fn additive_remainder(added: &FrameBuffer, covered: &FrameBuffer) -> FrameBuffer {
     let mut out = FrameBuffer::new(added.width, added.height);
     let pixels = added.pixels.iter().zip(&covered.pixels);
-    for (out, (add, over)) in out.pixels.iter_mut().zip(pixels) {
-        if (add.r | add.g | add.b) == 0 {
-            *out = Color::TRANSPARENT;
-            continue;
-        }
-        let shown = 255 - u32::from(over.a);
-        let part =
-            |amount: u8| u8::try_from((u32::from(amount) * shown + 127) / 255).unwrap_or(u8::MAX);
-        *out = Color::rgba(part(add.r), part(add.g), part(add.b), u8::MAX);
+    for (out, (&add, over)) in out.pixels.iter_mut().zip(pixels) {
+        *out = remainder_pixel(add, over.a);
     }
     out
 }
 
-/// The smallest box `(left, top, width, height)` holding every pixel of `layer` with alpha.
+/// One pixel of [`additive_remainder`]: what of `add` shows through a cover of alpha `over`.
+fn remainder_pixel(add: Color, over: u8) -> Color {
+    if (add.r | add.g | add.b) == 0 {
+        return Color::TRANSPARENT;
+    }
+    let shown = 255 - u32::from(over);
+    let part =
+        |amount: u8| u8::try_from((u32::from(amount) * shown + 127) / 255).unwrap_or(u8::MAX);
+    Color::rgba(part(add.r), part(add.g), part(add.b), u8::MAX)
+}
+
+/// The smallest box `(left, top, width, height)` holding every pixel of `layer` that is `seen`.
 ///
-/// One pass without allocation: the first row from the top with alpha, the first from the bottom,
+/// One pass without allocation: the first row from the top with one, the first from the bottom,
 /// then only the pixels of the rows between them that could widen the box (those left of the
 /// leftmost and right of the rightmost found so far).
-fn opaque_bounds(layer: &FrameBuffer) -> Option<(u32, u32, u32, u32)> {
+fn bounds_where(
+    layer: &FrameBuffer,
+    seen: impl Fn(&Color) -> bool,
+) -> Option<(u32, u32, u32, u32)> {
     let width = layer.width as usize;
     if width == 0 {
         return None;
     }
-    let seen = |pixel: &Color| pixel.a != 0;
     let rows = || layer.pixels.chunks_exact(width);
-    let top = rows().position(|row| row.iter().any(seen))?;
-    let bottom = rows().rposition(|row| row.iter().any(seen))?;
+    let top = rows().position(|row| row.iter().any(&seen))?;
+    let bottom = rows().rposition(|row| row.iter().any(&seen))?;
     let (mut left, mut right) = (width, 0);
     for row in rows().skip(top).take(bottom - top + 1) {
-        if let Some(first) = row[..left].iter().position(seen) {
+        if let Some(first) = row[..left].iter().position(&seen) {
             left = first;
         }
-        if let Some(last) = row[right..].iter().rposition(seen) {
+        if let Some(last) = row[right..].iter().rposition(&seen) {
             right += last;
         }
     }
@@ -472,4 +528,60 @@ fn is_over_bright(picture: &Picture) -> bool {
 
 fn to_i32(value: u32) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: (u32, u32) = (16, 12);
+
+    /// A `(left, top, width, height)` box and the color that fills it.
+    type RectFill = ((u32, u32, u32, u32), Color);
+
+    fn frame(background: Color, boxes: &[RectFill]) -> FrameBuffer {
+        let mut frame = FrameBuffer::new(SIZE.0, SIZE.1);
+        frame.reset(SIZE.0, SIZE.1, background);
+        for &((left, top, width, height), color) in boxes {
+            for y in top..top + height {
+                for x in left..left + width {
+                    frame.pixels[(y * SIZE.0 + x) as usize] = color;
+                }
+            }
+        }
+        frame
+    }
+
+    #[test]
+    fn a_cropped_remainder_equals_cropping_the_full_one() {
+        let cursor = ((3, 2, 8, 5), Color::rgba(90, 61, 33, 255));
+        let rows = [
+            // Over the cursor's left edge, inside it, and past its bottom right.
+            ((1, 3, 4, 2), Color::rgba(255, 255, 255, 255)),
+            ((6, 4, 2, 1), Color::rgba(20, 20, 20, 127)),
+            ((9, 5, 6, 6), Color::rgba(200, 10, 10, 64)),
+        ];
+        let cases = [
+            (
+                frame(Color::BLACK, &[cursor]),
+                frame(Color::TRANSPARENT, &rows),
+            ),
+            (
+                frame(Color::BLACK, &[cursor]),
+                frame(Color::TRANSPARENT, &[]),
+            ),
+            (frame(Color::BLACK, &[]), frame(Color::TRANSPARENT, &rows)),
+        ];
+        for (case, (added, covered)) in cases.iter().enumerate() {
+            let full = CroppedLayer::crop(&additive_remainder(added, covered), None);
+            let rows = CroppedLayer::crop(covered, None);
+            let tight = CroppedLayer::additive_remainder(added, rows.as_ref(), None);
+            assert_eq!(tight.is_some(), full.is_some(), "case {case}");
+            if let (Some(tight), Some(full)) = (tight, full) {
+                assert_eq!(tight.at, full.at, "case {case}");
+                assert_eq!(tight.texture, full.texture, "case {case}");
+                assert_eq!(tight.key, full.key, "case {case}");
+            }
+        }
+    }
 }

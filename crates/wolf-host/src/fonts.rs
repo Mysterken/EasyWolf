@@ -20,6 +20,7 @@
 //! a build without the `default-framing` feature is passed over for the fallback font. Bitmap
 //! fonts (`*.fnt`) are not read.
 
+use std::cell::OnceCell;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 #[cfg(not(target_arch = "wasm32"))]
@@ -232,9 +233,10 @@ fn load_ui_font(candidates: &[&Path]) -> Option<Arc<wolf_render::FontFace>> {
 }
 
 /// The files of a Windows font folder the games and the fallback tables
-/// name. Scanning the whole folder (hundreds of files, ~500 MB) over WSL's
-/// 9P bridge takes ~15 s, so [`FontLibrary::system`] reads only these and
-/// scans a folder in full when none of them is there.
+/// name. Reading the whole folder (hundreds of files, ~500 MB; ~15 s over
+/// WSL's 9P bridge) is slow, so [`FontLibrary::system`] reads only these:
+/// on Windows until a game names a family they lack, and through a mounted
+/// drive unless none of them is there.
 #[cfg(not(target_arch = "wasm32"))]
 const HOST_WINDOWS_FONT_FILES: [&str; 27] = [
     "segoeui.ttf",
@@ -301,7 +303,12 @@ pub struct FontLibrary {
     /// The `nameID 1` family of each face (what GDI matches besides `nameID 16`, which
     /// `fontdb` keeps instead of it when a font has both).
     gdi_families: std::collections::HashMap<fontdb::ID, Vec<String>>,
+    /// Where this library holds only part of the host's fonts: how to get all of them.
+    rest: Option<HostFonts>,
 }
+
+/// How the host's fonts are got, when and if a lookup needs them.
+pub(crate) type HostFonts = fn() -> &'static FontLibrary;
 
 impl FontLibrary {
     /// Creates an empty library.
@@ -350,38 +357,89 @@ impl FontLibrary {
     }
 
     /// The fonts installed on the host: the platform's font folders and
-    /// fontconfig's, on Android the folders of `ANDROID_FONT_DIRS`, and on a Unix host the Windows fonts a mounted C:
-    /// drive holds (`HOST_WINDOWS_FONT_FILES` of `HOST_WINDOWS_FONT_DIRS`).
-    /// The library is indexed once per process and cloned on later calls
+    /// fontconfig's, on Android the folders of `ANDROID_FONT_DIRS`, and on a Unix host the Windows
+    /// fonts a mounted C: drive holds (`HOST_WINDOWS_FONT_FILES` of `HOST_WINDOWS_FONT_DIRS`).
+    ///
+    /// On Windows only the files of `HOST_WINDOWS_FONT_FILES` are read here; [`assign_fonts`]
+    /// reads every installed font when a game names a family that neither it nor they have.
+    /// The library is indexed once per process and cloned on later calls.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn system() -> Self {
-        static SYSTEM: std::sync::OnceLock<FontLibrary> = std::sync::OnceLock::new();
-        SYSTEM
-            .get_or_init(|| {
-                let mut library = Self::new();
-                library.db.load_system_fonts();
-                library.index_gdi_families();
-                #[cfg(target_os = "android")]
-                {
-                    for dir in ANDROID_FONT_DIRS
-                        .map(std::path::Path::new)
-                        .iter()
-                        .filter(|dir| dir.is_dir())
-                    {
-                        library.db.load_fonts_dir(dir);
-                    }
-                    library.index_gdi_families();
-                }
-                for dir in HOST_WINDOWS_FONT_DIRS
+        Self::system_ref().clone()
+    }
+
+    /// [`Self::system`] without the copy.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn system_ref() -> &'static Self {
+        #[cfg(target_os = "windows")]
+        {
+            static QUICK: OnceLock<FontLibrary> = OnceLock::new();
+            QUICK.get_or_init(|| {
+                let windows = std::env::var_os("WINDIR")
+                    .map_or_else(|| "C:\\Windows".into(), std::path::PathBuf::from);
+                Self::quick_index(&windows.join("Fonts"), Self::system_full)
+                    .unwrap_or_else(|| Self::system_full().clone())
+            })
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Self::system_full()
+        }
+    }
+
+    /// Every font installed on the host, indexed once per process.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn system_full() -> &'static Self {
+        static FULL: OnceLock<FontLibrary> = OnceLock::new();
+        FULL.get_or_init(|| {
+            let mut library = Self::new();
+            library.db.load_system_fonts();
+            library.index_gdi_families();
+            #[cfg(target_os = "android")]
+            {
+                for dir in ANDROID_FONT_DIRS
                     .map(std::path::Path::new)
                     .iter()
                     .filter(|dir| dir.is_dir())
                 {
-                    library.add_known_windows_fonts(dir);
+                    library.db.load_fonts_dir(dir);
                 }
-                library
-            })
-            .clone()
+                library.index_gdi_families();
+            }
+            for dir in HOST_WINDOWS_FONT_DIRS
+                .map(std::path::Path::new)
+                .iter()
+                .filter(|dir| dir.is_dir())
+            {
+                library.add_known_windows_fonts(dir);
+            }
+            library
+        })
+    }
+
+    /// The `HOST_WINDOWS_FONT_FILES` of the font folder `dir`, to be completed by `rest`;
+    /// `None` when the folder holds none of them.
+    #[cfg(any(target_os = "windows", all(test, not(target_arch = "wasm32"))))]
+    fn quick_index(dir: &Path, rest: HostFonts) -> Option<Self> {
+        let mut library = Self::new();
+        if !library.load_known_windows_files(dir) {
+            return None;
+        }
+        library.index_gdi_families();
+        library.rest = Some(rest);
+        Some(library)
+    }
+
+    /// This library, or all the host's fonts when this is a part of them and one of the families
+    /// `names` asks for is neither here nor among `game`'s.
+    fn completed_for<N: AsRef<str>>(&self, names: &[N], game: &Self) -> &Self {
+        let lacking = |name: &str| {
+            !name.trim().is_empty() && !game.has_family(name) && !self.has_family(name)
+        };
+        match self.rest {
+            Some(rest) if names.iter().any(|name| lacking(name.as_ref())) => rest(),
+            _ => self,
+        }
     }
 
     /// The device's own UI face, for the player's overlay and catalogue: the first of
@@ -404,6 +462,15 @@ impl FontLibrary {
     /// when it holds none of them.
     #[cfg(not(target_arch = "wasm32"))]
     fn add_known_windows_fonts(&mut self, dir: &std::path::Path) {
+        if !self.load_known_windows_files(dir) {
+            self.db.load_fonts_dir(dir);
+        }
+        self.index_gdi_families();
+    }
+
+    /// Loads the `HOST_WINDOWS_FONT_FILES` that `dir` holds; whether there was any.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_known_windows_files(&mut self, dir: &std::path::Path) -> bool {
         let mut found = false;
         for file in HOST_WINDOWS_FONT_FILES {
             let path = dir.join(file);
@@ -411,10 +478,7 @@ impl FontLibrary {
                 found |= self.db.load_font_file(&path).is_ok();
             }
         }
-        if !found {
-            self.db.load_fonts_dir(dir);
-        }
-        self.index_gdi_families();
+        found
     }
 
     /// Adds the `*.ttf`, `*.otf` and `*.ttc` files found under each of
@@ -456,6 +520,23 @@ impl FontLibrary {
         self.find_near(family, fontdb::Weight::BLACK)
     }
 
+    /// Whether `face` goes by the family whose [`family_key`] is `wanted`.
+    fn is_of_family(&self, face: &fontdb::FaceInfo, wanted: &str) -> bool {
+        face.families
+            .iter()
+            .any(|(name, _)| family_key(name) == wanted)
+            || self
+                .gdi_families
+                .get(&face.id)
+                .is_some_and(|names| names.iter().any(|name| family_key(name) == wanted))
+    }
+
+    /// Whether the library has a face of `family`.
+    fn has_family(&self, family: &str) -> bool {
+        let wanted = family_key(family);
+        !wanted.is_empty() && self.db.faces().any(|face| self.is_of_family(face, &wanted))
+    }
+
     /// The face of `family` closest to `weight`, upright and of normal width
     /// first. Only a family name finds a face, as in GDI: a font's full name
     /// (`JK Gothic M Medium` of the family `JK Gothic M`) or its PostScript
@@ -465,27 +546,20 @@ impl FontLibrary {
         if wanted.is_empty() {
             return None;
         }
-        let face =
-            self.db
-                .faces()
-                .filter(|face| {
-                    face.families
-                        .iter()
-                        .any(|(name, _)| family_key(name) == wanted)
-                        || self.gdi_families.get(&face.id).is_some_and(|names| {
-                            names.iter().any(|name| family_key(name) == wanted)
-                        })
-                })
-                .min_by_key(|face| {
-                    (
-                        face.style != fontdb::Style::Normal,
-                        face.stretch != fontdb::Stretch::Normal,
-                        face.weight.0.abs_diff(weight.0),
-                        // A tie goes to the lighter face: Game.exe's unadorned Segoe UI draws
-                        // Regular (400, 44 px), not Semibold (600, 45 px), at lfWeight 500.
-                        face.weight.0,
-                    )
-                })?;
+        let face = self
+            .db
+            .faces()
+            .filter(|face| self.is_of_family(face, &wanted))
+            .min_by_key(|face| {
+                (
+                    face.style != fontdb::Style::Normal,
+                    face.stretch != fontdb::Stretch::Normal,
+                    face.weight.0.abs_diff(weight.0),
+                    // A tie goes to the lighter face: Game.exe's unadorned Segoe UI draws
+                    // Regular (400, 44 px), not Semibold (600, 45 px), at lfWeight 500.
+                    face.weight.0,
+                )
+            })?;
         let name = face.families.first().map(|(name, _)| name.clone())?;
         let weight = face.weight.0;
         self.db.with_face_data(face.id, |bytes, index| FontFace {
@@ -671,10 +745,41 @@ fn slot_target_weight(slot: usize, name: &str, primary: fontdb::Weight) -> fontd
     }
 }
 
+/// A library a font is looked up in.
+trait FaceSource {
+    fn library(&self) -> &FontLibrary;
+}
+
+impl FaceSource for FontLibrary {
+    fn library(&self) -> &FontLibrary {
+        self
+    }
+}
+
+/// The host's library, got at the first lookup that reaches it: a lookup the game's own fonts
+/// answer never does.
+struct OnDemand<'a> {
+    host: &'a dyn Fn() -> &'a FontLibrary,
+    names: &'a [String],
+    game: &'a FontLibrary,
+    found: OnceCell<&'a FontLibrary>,
+}
+
+impl FaceSource for OnDemand<'_> {
+    fn library(&self) -> &FontLibrary {
+        self.found
+            .get_or_init(|| (self.host)().completed_for(self.names, self.game))
+    }
+}
+
 /// The face `name` gets in `slot`, as `assign_fonts` finds it: the family in
 /// the weight the slot takes, else its Windows alias, else (the primary font)
 /// a stand-in family. `libraries` are searched in order.
-fn find_slot_face(slot: usize, name: &str, libraries: &[&FontLibrary]) -> Option<FontFace> {
+fn find_slot_face<S: FaceSource + ?Sized>(
+    slot: usize,
+    name: &str,
+    libraries: &[&S],
+) -> Option<FontFace> {
     find_slot_face_weighted(slot, name, libraries, DEFAULT_UI_FONT_WEIGHT)
 }
 
@@ -682,10 +787,10 @@ fn find_slot_face(slot: usize, name: &str, libraries: &[&FontLibrary]) -> Option
 /// (system variable 125 times 100, the engine's constant being
 /// [`DEFAULT_UI_FONT_WEIGHT`]); a sub-font takes the weight its name says
 /// ([`slot_target_weight`]).
-fn find_slot_face_weighted(
+fn find_slot_face_weighted<S: FaceSource + ?Sized>(
     slot: usize,
     name: &str,
-    libraries: &[&FontLibrary],
+    libraries: &[&S],
     primary: fontdb::Weight,
 ) -> Option<FontFace> {
     let name = name.trim();
@@ -697,7 +802,7 @@ fn find_slot_face_weighted(
     let find = |family: &str, weight: fontdb::Weight| {
         libraries
             .iter()
-            .find_map(|library| library.find_with_weight(family, weight))
+            .find_map(|source| source.library().find_with_weight(family, weight))
     };
     find(name, weight)
         .or_else(|| {
@@ -816,6 +921,7 @@ pub fn primary_face(
     system: Option<&FontLibrary>,
     weight: fontdb::Weight,
 ) -> Option<FontFace> {
+    let system = system.map(|system| system.completed_for(&[name], game));
     let libraries: Vec<&FontLibrary> = std::iter::once(game).chain(system).collect();
     find_slot_face_weighted(0, name, &libraries, weight)
 }
@@ -831,11 +937,44 @@ pub fn assign_fonts(
     game: &FontLibrary,
     system: Option<&FontLibrary>,
 ) -> Vec<FontAssignment> {
-    let libraries: Vec<&FontLibrary> = std::iter::once(game).chain(system).collect();
+    match system {
+        Some(system) => assign_with(engine, names, game, Some(&move || system)),
+        None => assign_with(engine, names, game, None),
+    }
+}
+
+/// [`assign_fonts`] with the host's fonts got only if a lookup misses the game's own.
+pub(crate) fn assign_fonts_on_demand(
+    engine: &mut FontEngine,
+    names: &[String; FONT_SLOTS],
+    game: &FontLibrary,
+    host: Option<HostFonts>,
+) -> Vec<FontAssignment> {
+    match host {
+        Some(host) => assign_with(engine, names, game, Some(&move || host())),
+        None => assign_with(engine, names, game, None),
+    }
+}
+
+fn assign_with<'a>(
+    engine: &mut FontEngine,
+    names: &'a [String; FONT_SLOTS],
+    game: &'a FontLibrary,
+    host: Option<&'a dyn Fn() -> &'a FontLibrary>,
+) -> Vec<FontAssignment> {
+    let host = host.map(|host| OnDemand {
+        host,
+        names,
+        game,
+        found: OnceCell::new(),
+    });
+    let libraries: Vec<&dyn FaceSource> = std::iter::once(game as &dyn FaceSource)
+        .chain(host.as_ref().map(|host| host as &dyn FaceSource))
+        .collect();
     let find_weighted = |family: &str, weight: fontdb::Weight| {
         libraries
             .iter()
-            .find_map(|library| library.find_with_weight(family, weight))
+            .find_map(|source| source.library().find_with_weight(family, weight))
     };
     let mut assigned = Vec::new();
     for (slot, name) in names.iter().enumerate() {

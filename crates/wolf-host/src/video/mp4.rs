@@ -3,8 +3,12 @@
 //! `rusty_h264-decoder`.
 //!
 //! The file is kept whole and only the sample index is built when it opens. Frames are decoded on
-//! demand: stepping to the next frame decodes one access unit, and any other jump restarts at the
-//! nearest earlier sync sample and decodes forward from there.
+//! demand. Playing forward decodes every sample once: a stream with B-frames stores its frames out
+//! of display order, so pictures decoded ahead of their turn wait in a small reorder cache. A jump
+//! backwards, or past a later sync sample, restarts at the nearest sync sample at or before the
+//! frame and decodes forward from there.
+
+use std::collections::BTreeMap;
 
 use rusty_h264_decoder::Decoder;
 
@@ -13,6 +17,10 @@ use super::headers::Info;
 
 /// Largest width or height accepted, so the size arithmetic cannot overflow.
 const MAX_DIMENSION: u32 = 1 << 15;
+
+/// Most pictures held for later display. H.264 reorders by at most 16 frames, so only a damaged
+/// stream reaches this.
+const REORDER_CAPACITY: usize = 32;
 
 /// Annex-B start code that precedes every NAL unit handed to the decoder.
 const START_CODE: [u8; 4] = [0, 0, 0, 1];
@@ -26,6 +34,15 @@ struct Sample {
     sync: bool,
 }
 
+/// One decoded 4:2:0 picture, kept as planes until it is shown.
+struct Picture {
+    width: usize,
+    height: usize,
+    y: Vec<u8>,
+    u: Vec<u8>,
+    v: Vec<u8>,
+}
+
 /// An H.264 MP4 held in memory.
 pub(super) struct Mp4Video {
     info: Info,
@@ -34,6 +51,10 @@ pub(super) struct Mp4Video {
     samples: Vec<Sample>,
     /// The decoding-order index of each frame in display order.
     display_to_decode: Vec<usize>,
+    /// The display index of each sample in decoding order.
+    decode_to_display: Vec<usize>,
+    /// Decoded pictures not yet past their display time, keyed by decoding-order index.
+    reorder: BTreeMap<usize, Picture>,
     /// Bytes of the length that precedes each NAL unit of a sample (1 to 4).
     length_size: usize,
     /// The SPS and PPS NAL units in Annex-B form, sent ahead of each key frame.
@@ -46,6 +67,16 @@ pub(super) struct Mp4Video {
     position: Option<usize>,
     has_picture: bool,
     rgba: Vec<u8>,
+    #[cfg(test)]
+    pub(super) work: DecodeWork,
+}
+
+/// How much decoding the seeks of a video have cost.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct DecodeWork {
+    pub(super) restarts: usize,
+    pub(super) samples: usize,
 }
 
 // ---- ISO base media boxes -----------------------------------------------------------------
@@ -496,10 +527,17 @@ impl Mp4Video {
             .saturating_mul(1000)
             .checked_div(timescale)
             .unwrap_or(0);
+        let display_to_decode = display_order(&track.composition);
+        let mut decode_to_display = vec![0; display_to_decode.len()];
+        for (display, &decode) in display_to_decode.iter().enumerate() {
+            decode_to_display[decode] = display;
+        }
         Ok(Self {
             info: Info::plain(track.width, track.height, fps_num, fps_den),
             bytes: bytes.to_vec(),
-            display_to_decode: display_order(&track.composition),
+            display_to_decode,
+            decode_to_display,
+            reorder: BTreeMap::new(),
             samples: track.samples,
             length_size: track.config.length_size,
             parameter_sets: track.config.parameter_sets,
@@ -509,6 +547,8 @@ impl Mp4Video {
             position: None,
             has_picture: false,
             rgba: Vec::new(),
+            #[cfg(test)]
+            work: DecodeWork::default(),
         })
     }
 
@@ -556,48 +596,90 @@ impl Mp4Video {
         Some(unit)
     }
 
-    /// Shows display frame `index` (clamped to the last). The next sample in decoding order
-    /// costs one decode; anything else restarts at the nearest sync sample at or before the
-    /// frame and decodes forward. A frame that fails to decode leaves the previous picture.
+    /// Shows display frame `index` (clamped to the last). A picture already decoded ahead of
+    /// its turn costs no decoding; otherwise the decoder runs forward to the frame's sample. A
+    /// frame that fails to decode leaves the previous picture.
     pub(super) fn seek(&mut self, index: usize) {
         let frame = index.min(self.samples.len() - 1);
-        self.position = Some(frame);
-        let target = self.display_to_decode[frame];
-        if self.fed == Some(target) {
+        if self.position.replace(frame) == Some(frame) {
             return;
         }
+        let target = self.display_to_decode[frame];
+        let decode_to_display = &self.decode_to_display;
+        self.reorder.retain(|&i, _| decode_to_display[i] >= frame);
+        if !self.reorder.contains_key(&target) {
+            self.decode_to(target, frame);
+        }
+        if let Some(picture) = self.reorder.get(&target) {
+            let (w, h) = (self.info.width as usize, self.info.height as usize);
+            self.has_picture |= to_rgba(
+                (picture.width, picture.height),
+                [&picture.y, &picture.u, &picture.v],
+                (w, h),
+                &mut self.rgba,
+            );
+        }
+    }
+
+    /// Decodes up to sample `target`, keeping every picture shown at display frame `frame` or
+    /// later. The decoder carries on from the last sample it was fed when no sync sample lies in
+    /// between; otherwise it restarts at the sync sample.
+    fn decode_to(&mut self, target: usize, frame: usize) {
         let key = (0..=target)
             .rev()
             .find(|&i| self.samples[i].sync)
             .unwrap_or(0);
-        let start = match self.fed {
-            Some(fed) if fed < target => (fed + 1).max(key),
-            _ => key,
-        };
-        let continues = self.fed.is_some_and(|fed| fed + 1 == start);
-        if !continues {
+        let resume = self
+            .fed
+            .filter(|&fed| fed < target && key <= fed + 1)
+            .map(|fed| fed + 1);
+        if resume.is_none() {
             self.decoder = Decoder::new();
+            self.reorder.clear();
+            #[cfg(test)]
+            {
+                self.work.restarts += 1;
+            }
         }
-        let mut picture = None;
-        for i in start..=target {
-            let first_after_restart = i == start && !continues;
+        for i in resume.unwrap_or(key)..=target {
+            let first_after_restart = i == key && resume.is_none();
             let Some(unit) = self.access_unit(i, self.samples[i].sync || first_after_restart)
             else {
                 continue;
             };
-            if let Ok(Some(decoded)) = self.decoder.decode(&unit) {
-                picture = Some(decoded);
+            #[cfg(test)]
+            {
+                self.work.samples += 1;
+            }
+            if let Ok(Some(decoded)) = self.decoder.decode(&unit)
+                && self.decode_to_display[i] >= frame
+            {
+                let picture = Picture {
+                    width: decoded.width,
+                    height: decoded.height,
+                    y: decoded.y,
+                    u: decoded.u,
+                    v: decoded.v,
+                };
+                self.keep(i, picture);
             }
         }
         self.fed = Some(target);
-        if let Some(decoded) = picture {
-            let (w, h) = (self.info.width as usize, self.info.height as usize);
-            self.has_picture |= to_rgba(
-                (decoded.width, decoded.height),
-                [&decoded.y, &decoded.u, &decoded.v],
-                (w, h),
-                &mut self.rgba,
-            );
+    }
+
+    /// Adds a picture to the reorder cache, dropping the one due last when it is full.
+    fn keep(&mut self, index: usize, picture: Picture) {
+        self.reorder.insert(index, picture);
+        if self.reorder.len() <= REORDER_CAPACITY {
+            return;
+        }
+        let latest = self
+            .reorder
+            .keys()
+            .copied()
+            .max_by_key(|&i| self.decode_to_display[i]);
+        if let Some(latest) = latest {
+            self.reorder.remove(&latest);
         }
     }
 

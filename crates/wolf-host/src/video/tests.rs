@@ -427,6 +427,7 @@ fn ac_quantizers_are_indexed_in_natural_order() {
 /// controls. Every file here is built in memory, so none of them needs game data.
 #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // tiny synthetic sizes
 pub(crate) mod containers {
+    use super::super::mp4::{DecodeWork, Mp4Video};
     use super::{Video, VideoError, VideoPlayer};
 
     // ---- RIFF / AVI builder -------------------------------------------------------------------
@@ -1155,6 +1156,116 @@ pub(crate) mod containers {
             video.seek(frame);
             assert!((i32::from(red(&mut video)) - grey(luma)).abs() <= 8);
         }
+    }
+
+    /// Two closed groups of seven frames, each with two B-frames between its anchors.
+    const B_LUMAS: [u8; 14] = [
+        30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180, 195, 210, 225,
+    ];
+
+    /// The display index of each access unit of [`b_frame_mp4`], in decoding order.
+    const B_DECODE_ORDER: [usize; 14] = [0, 3, 1, 2, 6, 4, 5, 7, 10, 8, 9, 13, 11, 12];
+
+    /// An MP4 of [`B_LUMAS`] whose decoding order differs from its display order.
+    fn b_frame_mp4() -> Vec<u8> {
+        use rusty_h264_common::types::{Profile, YuvFrame};
+        use rusty_h264_encoder::{Encoder, EncoderConfig};
+        let mut config = EncoderConfig::new(FRAME_SIZE, FRAME_SIZE);
+        config.profile = Profile::Main;
+        config.gop_size = 7;
+        config.bframes = 2;
+        config.bframes_adaptive = false;
+        config.mbtree = false;
+        config.scenecut = 0;
+        let frames: Vec<YuvFrame> = B_LUMAS
+            .iter()
+            .map(|&luma| YuvFrame {
+                width: FRAME_SIZE,
+                height: FRAME_SIZE,
+                y: vec![luma; FRAME_SIZE * FRAME_SIZE],
+                u: vec![128; FRAME_SIZE * FRAME_SIZE / 4],
+                v: vec![128; FRAME_SIZE * FRAME_SIZE / 4],
+            })
+            .collect();
+        let stream = Encoder::new(config)
+            .unwrap()
+            .encode_all(&frames)
+            .unwrap()
+            .concat();
+        let units: Vec<Vec<u8>> = rusty_h264_decoder::split_access_units(&stream)
+            .into_iter()
+            .map(<[u8]>::to_vec)
+            .collect();
+        assert_eq!(units.len(), B_LUMAS.len());
+        let mut track = video_track(&units);
+        // Composition time = display index, one frame late so no offset is negative.
+        track.offsets = Some(
+            B_DECODE_ORDER
+                .iter()
+                .enumerate()
+                .map(|(decode, &display)| (display as i32 - decode as i32 + 1) * 1000)
+                .collect(),
+        );
+        mp4_file(&[track])
+    }
+
+    /// Which of [`B_LUMAS`] the picture now shown is closest to.
+    fn b_frame_shown(video: &mut Mp4Video) -> usize {
+        let red = i32::from(video.rgba().unwrap()[0]);
+        (0..B_LUMAS.len())
+            .min_by_key(|&i| (grey(B_LUMAS[i]) - red).abs())
+            .unwrap()
+    }
+
+    #[test]
+    fn an_mp4_with_b_frames_plays_forward_decoding_each_sample_once() {
+        let mut video = Mp4Video::open(&b_frame_mp4()).unwrap();
+        for frame in 0..B_LUMAS.len() {
+            video.seek(frame);
+            assert_eq!(b_frame_shown(&mut video), frame);
+            // Asking again for the frame on screen costs nothing.
+            let work = video.work;
+            video.seek(frame);
+            assert_eq!(video.work, work, "frame {frame}");
+        }
+        assert_eq!(
+            video.work,
+            DecodeWork {
+                restarts: 1,
+                samples: B_LUMAS.len()
+            },
+            "one decoder start, and every sample decoded once"
+        );
+    }
+
+    #[test]
+    fn an_mp4_with_b_frames_seeks_to_exact_pictures_in_any_order() {
+        let file = b_frame_mp4();
+        let mut video = Mp4Video::open(&file).unwrap();
+        let sequential: Vec<Vec<u8>> = (0..B_LUMAS.len())
+            .map(|frame| {
+                video.seek(frame);
+                video.rgba().unwrap().to_vec()
+            })
+            .collect();
+        // Backwards within and across groups, skips forward, and the anchor after its B-frames.
+        for frame in [1, 3, 2, 3, 12, 8, 10, 0, 5, 13, 4, 6, 9, 9, 7] {
+            video.seek(frame);
+            assert_eq!(
+                video.rgba().unwrap(),
+                &sequential[frame][..],
+                "frame {frame}"
+            );
+            assert_eq!(b_frame_shown(&mut video), frame);
+        }
+        // Skipping frames forward within a group never restarts the decoder.
+        let mut skipping = Mp4Video::open(&file).unwrap();
+        for frame in [0, 2, 4, 6] {
+            skipping.seek(frame);
+            assert_eq!(skipping.rgba().unwrap(), &sequential[frame][..]);
+        }
+        assert_eq!(skipping.work.restarts, 1);
+        assert_eq!(skipping.work.samples, 6, "the last B-frame is never needed");
     }
 
     #[test]

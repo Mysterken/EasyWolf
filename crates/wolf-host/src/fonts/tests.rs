@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use super::*;
 use crate::files::MemoryFiles;
 use pretty_assertions::assert_eq;
@@ -1159,4 +1161,104 @@ fn a_name_id_1_family_is_found_beside_the_typographic_family() {
     assert!(library.find("Example Sans").is_some());
     assert_eq!(library.find("Example Sans Light Regular"), None);
     assert_eq!(library.find("ExampleSans-Light"), None);
+}
+
+/// A game library whose one family draws every character a fallback is added for.
+fn complete_game_library() -> FontLibrary {
+    let mut library = FontLibrary::new();
+    library.add_font_data(font_covering("Complete", &['あ', '✔', '✨', '한']));
+    library
+}
+
+/// A host library no test may read.
+fn untouched_host() -> &'static FontLibrary {
+    panic!("the host's fonts were read")
+}
+
+fn host_with_elsewhere() -> &'static FontLibrary {
+    static HOST: OnceLock<FontLibrary> = OnceLock::new();
+    HOST.get_or_init(|| library(&["Elsewhere"]))
+}
+
+#[test]
+fn the_host_library_is_not_read_while_the_games_fonts_resolve_everything() {
+    let mut engine = FontEngine::new();
+    let assigned = assign_fonts_on_demand(
+        &mut engine,
+        &names(["Complete", "Complete", "", ""]),
+        &complete_game_library(),
+        Some(untouched_host),
+    );
+    assert_eq!(assigned.len(), 2);
+}
+
+#[test]
+fn a_family_the_game_lacks_is_read_from_the_host() {
+    let mut engine = FontEngine::new();
+    assign_fonts_on_demand(
+        &mut engine,
+        &names(["Complete", "Elsewhere", "", ""]),
+        &complete_game_library(),
+        Some(host_with_elsewhere),
+    );
+    assert_eq!(engine.font_name(1), Some("Elsewhere"));
+}
+
+/// The whole of a host whose quick index holds only "Quick".
+fn whole_host() -> &'static FontLibrary {
+    static HOST: OnceLock<FontLibrary> = OnceLock::new();
+    HOST.get_or_init(|| library(&["Quick", "Rare"]))
+}
+
+fn partial(families: &[&str], rest: fn() -> &'static FontLibrary) -> FontLibrary {
+    FontLibrary {
+        rest: Some(rest),
+        ..library(families)
+    }
+}
+
+#[test]
+fn a_partial_host_index_is_completed_only_for_a_family_it_and_the_game_lack() {
+    let quick = partial(&["Quick"], untouched_host);
+    let game = library(&["Bundled"]);
+    let mut engine = FontEngine::new();
+    assign_fonts(
+        &mut engine,
+        &names(["Quick", "Bundled", "", " "]),
+        &game,
+        Some(&quick),
+    );
+    assert_eq!(engine.font_name(0), Some("Quick"));
+    let face = primary_face("Quick", &game, Some(&quick), DEFAULT_UI_FONT_WEIGHT);
+    assert_eq!(face.map(|f| f.family), Some("Quick".to_owned()));
+
+    let quick = partial(&["Quick"], whole_host);
+    let mut engine = FontEngine::new();
+    assign_fonts(
+        &mut engine,
+        &names(["Quick", "Rare", "", ""]),
+        &game,
+        Some(&quick),
+    );
+    assert_eq!(engine.font_name(1), Some("Rare"));
+    let face = primary_face("Rare", &game, Some(&quick), DEFAULT_UI_FONT_WEIGHT);
+    assert_eq!(face.map(|f| f.family), Some("Rare".to_owned()));
+}
+
+#[test]
+fn the_quick_index_reads_the_known_files_of_a_font_folder() {
+    let dir = std::env::temp_dir().join(format!("easywolf-quick-fonts-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(FontLibrary::quick_index(&dir, whole_host).is_none());
+    std::fs::write(dir.join("arial.ttf"), synthetic_font("Arial")).unwrap();
+    std::fs::write(dir.join("unlisted.ttf"), synthetic_font("Unlisted")).unwrap();
+    let quick = FontLibrary::quick_index(&dir, whole_host);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let quick = quick.expect("a known file is there");
+    assert!(quick.has_family("arial"));
+    assert!(
+        !quick.has_family("Unlisted"),
+        "only the known files are read"
+    );
+    assert!(quick.rest.is_some());
 }

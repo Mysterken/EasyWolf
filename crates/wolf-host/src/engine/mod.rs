@@ -67,7 +67,7 @@ use crate::assets::{
     picture_image_size_divided,
 };
 use crate::files::{GameFiles, MemoryGameFolder, data_path};
-use crate::fonts::{FontFace, FontLibrary, assign_fonts, primary_face};
+use crate::fonts::{FontFace, FontLibrary, HostFonts, assign_fonts_on_demand, primary_face};
 use crate::pointer::{PointerInput, Swipe, Tap};
 use crate::probe::{
     Explored, Explorer, ProbeBudget, ProbeFailure, ProbeLog, ProbeReplay, ProbeResult,
@@ -850,7 +850,7 @@ pub struct EngineHost {
     /// The fonts of the game's `Data` folder, and the host's once a front
     /// end asks for them ([`Self::use_system_fonts`]).
     game_fonts: FontLibrary,
-    system_fonts: Option<FontLibrary>,
+    system_fonts: Option<HostFonts>,
     /// The developer panel a front end opens with its keys, clicks or gestures,
     /// drawn at window resolution over every frame while a tab is open
     /// ([`Self::render_diagnostic_overlay`]).
@@ -1720,11 +1720,11 @@ impl EngineHost {
     /// Loads the fonts the game names: the game's own, then the host's
     /// (see [`crate::fonts`]).
     fn assign_fonts(&mut self) {
-        assign_fonts(
+        assign_fonts_on_demand(
             &mut self.fonts.borrow_mut(),
             &self.font_names,
             &self.game_fonts,
-            self.system_fonts.as_ref(),
+            self.system_fonts,
         );
     }
 
@@ -1732,7 +1732,7 @@ impl EngineHost {
     /// family the game folder does not hold are looked up among them.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn use_system_fonts(&mut self) {
-        self.system_fonts = Some(FontLibrary::system());
+        self.system_fonts = Some(FontLibrary::system_ref);
         self.assign_fonts();
     }
 
@@ -1770,7 +1770,7 @@ impl EngineHost {
         primary_face(
             self.font_name(0),
             &self.game_fonts,
-            self.system_fonts.as_ref(),
+            self.system_fonts.map(|host| host()),
             fontdb::Weight(lf_weight),
         )
     }
