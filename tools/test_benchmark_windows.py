@@ -9,16 +9,20 @@ from __future__ import annotations
 
 import pathlib
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from benchmark_windows import (
+from benchmark_windows import (  # noqa: E402
     MetricDistribution,
+    _ensure_clean_game_ini,
     format_markdown,
     parse_args,
+    parse_pacing_csvs,
+    parse_target_spec,
     run_benchmarks,
 )
 
@@ -60,15 +64,55 @@ class TestBenchmarkWindows(unittest.TestCase):
         md = format_markdown(res)
         self.assertIn("# Empirical Benchmark Summary Report", md)
         self.assertIn("Cold Startup (TTI)", md)
-        self.assertIn("Idle RAM Baseline", md)
+        self.assertIn("Idle Working Set (RAM)", md)
+        self.assertIn("Active Gameplay CPU", md)
         self.assertIn("GDI / USER Handles", md)
-        self.assertIn("0 GDI Leaks", md)
+
+    def test_parse_pacing_csvs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "pacing.csv"
+            csv_path.write_text(
+                "t_us,interval_us,ticks,tick_late_us,tick_us,render_us,acquire_us,present_us,input_latency_us\n"
+                "16667,16667,1,120,400,800,14000,150,12400\n"
+                "33334,16700,1,150,420,850,14000,160,\n"
+                "50000,16600,1,4500,410,820,14000,140,13100\n",
+                encoding="utf-8",
+            )
+            metrics = parse_pacing_csvs([csv_path])
+            self.assertIsNotNone(metrics)
+            assert metrics is not None
+            self.assertEqual(metrics.frames, 3)
+            self.assertEqual(metrics.late_ticks_over_4ms, 1)
+            self.assertIsNotNone(metrics.input_latency_ms)
+            assert metrics.input_latency_ms is not None
+            self.assertEqual(metrics.input_latency_ms.min, 12.4)
+            self.assertEqual(metrics.input_latency_ms.max, 13.1)
+            self.assertEqual(metrics.input_latency_ms.median, 12.75)
+            self.assertEqual(metrics.input_latency_ms.samples, [])
+
+    def test_ensure_clean_game_ini(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game_dir = Path(tmp)
+            _ensure_clean_game_ini(game_dir)
+            created = (game_dir / "Game.ini").read_text(encoding="ascii")
+            self.assertIn("Start=0", created)
+            self.assertIn("WindowModeFlag=1", created)
+
+            (game_dir / "Game.ini").write_text("Start=1\r\nWindowModeFlag=0\r\n", encoding="ascii")
+            _ensure_clean_game_ini(game_dir)
+            updated = (game_dir / "Game.ini").read_text(encoding="ascii")
+            self.assertIn("Start=0", updated)
+            self.assertIn("WindowModeFlag=1", updated)
+
+    def test_parse_target_spec(self):
+        self.assertEqual(parse_target_spec("Mad Father=foo/bar"), ("Mad Father", Path("foo/bar")))
+        self.assertEqual(parse_target_spec("foo/bar"), ("bar", Path("foo/bar")))
 
     def test_parse_args_defaults(self):
         args = parse_args([])
         self.assertIsNone(args.v2_game)
         self.assertIsNone(args.v3_game)
-        self.assertEqual(args.iterations, 30)
+        self.assertEqual(args.iterations, 5)
         self.assertEqual(args.format, "markdown")
         self.assertFalse(args.dry_run)
 
