@@ -44,6 +44,13 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
       </select>
     </div>
     <div class="builder-field" data-modes="run">
+      <label for="cli-run-gpu-power"><code>--gpu-power</code>:</label>
+      <select id="cli-run-gpu-power">
+        <option value="low">low</option>
+        <option value="high">high</option>
+      </select>
+    </div>
+    <div class="builder-field" data-modes="run">
       <label for="cli-run-present"><code>--present-mode</code>:</label>
       <select id="cli-run-present">
         <option value="auto-vsync">auto-vsync</option>
@@ -251,7 +258,8 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
 | `--keys-file PATH` | `EASYWOLF_KEYS_FILE` | Path to a `keys.toml` | `none` | Optional additive archive key file for future or custom framing profiles. It adds to the built-in parameters and never replaces them. The file must exist and be valid. |
 | `--load-state PATH` | `EASYWOLF_LOAD_STATE` | Path to a `.ewstate` or `.ewbug.zip` | `none` | Restores a savestate (or a bug bundle's `state.ewstate`) as the game starts. Unlocks the developer keys for the session. See [Diagnostics HUD](diagnostics_hud.md#starting-from-a-state---load-state-and---paused). |
 | `--paused` | `EASYWOLF_PAUSED` (`1`, `true`, `on`, `yes`) | Switch | off | Starts in the developer pause (`[PAUSED]`) on the first frame, or the loaded one; <kbd>F6</kbd> resumes and <kbd>.</kbd> steps one tick. Unlocks the developer keys for the session. |
-| `--renderer MODE` | `EASYWOLF_RENDERER` | `auto`, `wgpu`, `software`<br>`softbuffer` | `auto` | Presentation backend: GPU hardware (`wgpu`), CPU software rasterizer (`software` / `softbuffer`), or auto-detection (`auto`). `auto` uses `wgpu` only on a real GPU: a software adapter (`llvmpipe`, `lavapipe`) is skipped and the CPU rasterizer is used instead, while `wgpu` accepts it. With `wgpu` the frames are drawn by the hardware scene rasterizer and presented from VRAM (a frame it cannot draw exactly, such as a map zoomed out, is drawn by the CPU); with `software` every frame is drawn by the CPU rasterizer. |
+| `--renderer MODE` | `EASYWOLF_RENDERER` | `auto`, `wgpu`, `software`<br>`softbuffer` | `auto` | Presentation backend: GPU hardware (`wgpu`), CPU software rasterizer (`software` / `softbuffer`), or auto-detection (`auto`). `auto` uses `wgpu` only on a real GPU: a software adapter (`llvmpipe`, `lavapipe`) is skipped and the CPU rasterizer is used instead, while `wgpu` accepts it. On Windows, `wgpu` tries DirectX 12 before Vulkan and OpenGL (`MemoryHints::MemoryUsage`). With `wgpu` the frames are drawn by the hardware scene rasterizer and presented from VRAM (a frame it cannot draw exactly, such as a map zoomed out, is drawn by the CPU); with `software` every frame is drawn by the CPU rasterizer. |
+| `--gpu-power MODE` | `EASYWOLF_GPU_POWER` | `low`, `high` | `low` | GPU power preference for `wgpu` on hybrid systems: `low` requests the integrated GPU (lower power and memory footprint, sufficient for 2D scenes) and falls back to the other adapter when only one exists; `high` requests the discrete GPU. Ignored when `--renderer software` is active. |
 | `--pack [GAME]` | *(None)* | Optional path to a game folder or a `.zip`, `.7z` or `.rar` archive | None | Switch to packaging mode instead of playing. With `--targets` and a game, packs headlessly; otherwise opens the Console Shelf directly on the Export sheet. An archive is unpacked to a temporary folder for the run (deleted afterwards), so no manual unpacking is needed. On a release Windows build, `--pack` attaches to the console of the CMD or PowerShell that started it, so its output is visible there. |
 | `--targets LIST` | `EASYWOLF_PACK_TARGETS` | Comma-separated: `windows`, `linux`, `macos`, `android`, `web`, or `all` | Opens Export sheet | With `--pack`: target platforms to package. |
 | `--out DIR` | `EASYWOLF_PACK_OUT` | Directory path | `EasyWolf-Exports/<game>` | With `--pack`: destination folder for exported releases. |
