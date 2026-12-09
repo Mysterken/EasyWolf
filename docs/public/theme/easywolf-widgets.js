@@ -293,6 +293,7 @@
       if (activeMode === 'run') {
         const gamedir = (document.getElementById('cli-run-game')?.value || '').trim();
         const renderer = document.getElementById('cli-run-renderer')?.value || 'auto';
+        const gpuPower = document.getElementById('cli-run-gpu-power')?.value || 'low';
         const present = document.getElementById('cli-run-present')?.value || 'auto-vsync';
         const latency = document.getElementById('cli-run-latency')?.value || '2';
         const tick = document.getElementById('cli-run-tick')?.value || 'timer';
@@ -315,6 +316,10 @@
         if (renderer !== 'auto') {
           cmd += ` --renderer ${renderer}`;
           items.push([`--renderer ${renderer}`, renderer === 'wgpu' ? 'Forces hardware GPU rendering via WGPU.' : 'Forces CPU software rasterization via softbuffer.']);
+        }
+        if (gpuPower !== 'low' && renderer !== 'software') {
+          cmd += ` --gpu-power ${gpuPower}`;
+          items.push([`--gpu-power ${gpuPower}`, 'Requests the discrete GPU instead of the default low-power integrated GPU.']);
         }
         if (present !== 'auto-vsync') {
           cmd += ` --present-mode ${present}`;

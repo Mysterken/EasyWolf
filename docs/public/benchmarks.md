@@ -19,9 +19,9 @@ Reproducible performance measurements comparing the official WOLF RPG Editor run
 
 - **Host OS & CPU:** Microsoft Windows 11 Pro (Build 26300), AMD Ryzen 7 4800H (16 logical threads; 8 threads exposed to WSL2 Linux for headless runs).
 
-- **Host GPUs & Displays:** NVIDIA GeForce RTX 3060 Laptop GPU (driver `32.0.15.8157`, 239 Hz) and AMD Radeon Graphics (driver `30.0.13036.2`, 240 Hz).
+- **Host GPUs & Display:** AMD Radeon Graphics (driver `30.0.13036.2`, active 240 Hz display) and NVIDIA GeForce RTX 3060 Laptop GPU (driver `32.0.15.8157`).
 
-- **Engine Build:** EasyWolf commit `ee08394876c5`, compiled with `rustc 1.100.0 (0ef1bc386 2026-11-09)` (`--release --locked`, target `x86_64-pc-windows-msvc`, `wolf-desktop.exe` SHA-256 prefix `7f1ff2e4e16c4b65`). Default pacing switches (`--tick-source timer`, `--spin-ms 0`).
+- **Engine Build:** EasyWolf commit `99005a06abc7`, compiled with `rustc 1.100.0 (0ef1bc386 2026-11-09)` (`--release --locked`, target `x86_64-pc-windows-msvc`, `wolf-desktop.exe` SHA-256 prefix `6362737402114499`). Default runtime switches (`--tick-source timer`, `--spin-ms 0`, `--gpu-power low`, DirectX 12 first on Windows with `MemoryHints::MemoryUsage`).
 
 - **Windows Execution Protocol:** `tools/benchmark_windows.py` stages binaries and runtime game files to local Windows NTFS storage (avoiding WSL 9P overhead) with `Start=0` (clean-launch sentinel) and `WindowModeFlag=1` (windowed mode) in the staged `Game.ini`, then invokes `tools/benchmark_runner.ps1` for `N = 5` iterations per engine (`Game.exe`, `wolf-desktop.exe`, and `wolf-desktop.exe --renderer software`). Each iteration measures cold launch to first visible window (TTI), waits 2.5 s to settle (plus waiting past `Game.exe` initialization banners), samples 3.0 s idle, and runs 8.0 s of scripted gameplay via Win32 `SendInput` (`Enter`, `Z`, `X`, and arrow-key walks/menu cycling with verified foreground focus on 5/5 runs).
 
@@ -57,16 +57,16 @@ Measurements across `N = 5` bare-metal Windows 11 iterations. CPU% is normalized
 
 | Metric | Official `Game.exe` (Win32) | EasyWolf Hardware (WGPU) | EasyWolf Software (`--renderer software`) | Finding |
 | :--- | :--- | :--- | :--- | :--- |
-| **Cold Startup (Median TTI)** | **160.7 ms** | 391.7 ms | 397.3 ms | `Game.exe` opens 2.4× faster than EasyWolf |
-| **Active Gameplay CPU** | 50.5 ± 3.7% | **39.2 ± 3.4%** | 159.8 ± 10.5% | **-22% CPU in Hardware**; Software compositing saturates >1 core |
-| **Idle CPU (1 core = 100%)** | **64.4 ± 13.7%** | 116.3 ± 2.6% | 249.9 ± 17.2% | Multi-layer animated title screen keeps multi-thread CPU elevated until active play |
-| **Idle Working Set (RAM)** | 454.2 ± 0.8 MiB | 346.4 ± 0.7 MiB | **224.2 ± 0.7 MiB** | **-24% WS in Hardware**, **-51% in Software** |
-| **Active Working Set (RAM)** | 419.7 ± 0.9 MiB | 359.6 ± 1.2 MiB | **230.8 ± 1.7 MiB** | **-14% WS in Hardware**, **-45% in Software** |
-| **Peak Working Set (RAM)** | 470.5 ± 0.7 MiB | 437.8 ± 2.1 MiB | **288.8 ± 3.0 MiB** | **-7% Peak WS in Hardware**, **-39% in Software** |
-| **Active Dedicated VRAM / GPU** | **76.0 MiB** (1.3% GPU) | 202.1 MiB (2.4% GPU) | — *(CPU only)* | WGPU swapchain and GPU textures add ~126 MiB VRAM on RTX 3060 |
-| **Handles (Active GDI / USER)** | 25 GDI / 27 USER | 17 GDI / 27 USER | **16 GDI / 20 USER** | EasyWolf handles stay constant from idle to active play |
-| **Present Jitter (P50 / P99)** | — *(uninstrumented)* | 0.39 / 12.46 ms | **0.64 / 6.83 ms** | Pooled across 5 runs: 4,091 (HW) / 3,838 (SW) frames, 16.66 ms median |
-| **Input-to-Present (P50 / P99)** | — *(uninstrumented)* | **11.04 / 19.59 ms** | 14.64 / 30.93 ms | ~0.66-frame median input response in Hardware mode |
+| **Cold Startup (Median TTI)** | **80.5 ms** | 301.1 ms | 314.3 ms | `Game.exe` opens 3.7–3.9× faster than EasyWolf |
+| **Active Gameplay CPU** | **20.7 ± 7.0%** | 25.6 ± 1.9% | 156.3 ± 10.0% | Hardware tracks within 5 pp with tighter variance; Software saturates >1 core |
+| **Idle CPU (1 core = 100%)** | **44.0 ± 27.1%** | 47.7 ± 6.9% | 196.7 ± 16.1% | Looping H.264 title video decoded on CPU; Hardware matches `Game.exe` within variance |
+| **Idle Working Set (RAM)** | 445.8 ± 17.1 MiB | 433.0 ± 19.1 MiB | **215.1 ± 0.6 MiB** | **-3% WS in Hardware**, **-52% in Software** |
+| **Active Working Set (RAM)** | 411.8 ± 16.6 MiB | 429.0 ± 8.2 MiB | **208.9 ± 1.1 MiB** | **-49% WS in Software**; iGPU shared memory adds ~17 MiB in Hardware |
+| **Peak Working Set (RAM)** | 479.5 ± 15.2 MiB | 502.3 ± 9.7 MiB | **266.7 ± 3.3 MiB** | **-44% Peak WS in Software**; +5% in Hardware on unified iGPU memory |
+| **Active Dedicated VRAM / GPU** | 108.0 MiB (6.9% GPU) | **95.7 MiB** (18.1% GPU) | — *(CPU only)* | **-11% dedicated VRAM** in Hardware via DX12 + `--gpu-power low` |
+| **Handles (Active GDI / USER)** | 23 GDI / 40 USER | **13 GDI / 15 USER** | 16 GDI / 16 USER | **-43% GDI / -63% USER** in Hardware; handles stay constant across phases |
+| **Present Jitter (P50 / P99)** | — *(uninstrumented)* | 0.64 / 10.49 ms | **0.54 / 6.85 ms** | Pooled across 5 runs: 3,812 (HW) / 3,870 (SW) frames, 16.67 / 16.64 ms median |
+| **Input-to-Present (P50 / P99)** | — *(uninstrumented)* | **8.89 / 17.33 ms** | 12.03 / 19.42 ms | Sub-9 ms median input response (~0.53 frame) in Hardware mode |
 
   </div>
 
@@ -74,16 +74,16 @@ Measurements across `N = 5` bare-metal Windows 11 iterations. CPU% is normalized
 
 | Metric | Official `Game.exe` (Win32) | EasyWolf Hardware (WGPU) | EasyWolf Software (`--renderer software`) | Finding |
 | :--- | :--- | :--- | :--- | :--- |
-| **Cold Startup (Median TTI)** | **194.7 ms** | 376.8 ms | 445.3 ms | `Game.exe` opens 1.9–2.3× faster than EasyWolf |
-| **Active Gameplay CPU** | 45.5 ± 7.5% | **25.9 ± 6.5%** | 63.1 ± 8.0% | **-43% CPU in Hardware mode** during active traversal |
-| **Idle CPU (1 core = 100%)** | 42.2 ± 6.1% | **25.7 ± 5.5%** | 25.7 ± 4.0% | **-39% idle CPU** in both EasyWolf renderers (HW 25.65%, SW 25.73%) |
-| **Idle Working Set (RAM)** | 102.8 ± 2.9 MiB | 228.6 ± 2.7 MiB | **100.7 ± 0.1 MiB** | Software matches `Game.exe`; Hardware includes discrete GPU driver state |
-| **Active Working Set (RAM)** | 128.4 ± 2.7 MiB | 303.4 ± 2.6 MiB | **113.4 ± 0.2 MiB** | **-12% Active WS in Software mode** |
-| **Peak Working Set (RAM)** | 160.3 ± 2.6 MiB | 311.2 ± 2.4 MiB | **119.2 ± 0.2 MiB** | **-26% Peak WS in Software mode** |
-| **Active Dedicated VRAM / GPU** | **48.6 MiB** (1.4% GPU) | 178.6 MiB (2.5% GPU) | — *(CPU only)* | Fixed WGPU discrete-GPU baseline (~179 MiB VRAM) |
-| **Handles (Active GDI / USER)** | 22 GDI / 20 USER | 17 GDI / 27 USER | **16 GDI / 20 USER** | EasyWolf handles stay constant from idle to active play |
-| **Present Jitter (P50 / P99)** | — *(uninstrumented)* | 0.36 / 8.51 ms | **0.53 / 6.84 ms** | Pooled across 5 runs: 4,084 (HW) / 3,876 (SW) frames, 16.67 ms median |
-| **Input-to-Present (P50 / P99)** | — *(uninstrumented)* | **9.40 / 18.37 ms** | 13.94 / 24.81 ms | Sub-10 ms median input-to-present in Hardware mode |
+| **Cold Startup (Median TTI)** | **141.5 ms** | 285.1 ms | 284.2 ms | `Game.exe` opens 2.0× faster than EasyWolf |
+| **Active Gameplay CPU** | 22.3 ± 3.7% | **15.4 ± 1.3%** | 56.4 ± 4.9% | **-31% CPU in Hardware mode** during active traversal |
+| **Idle CPU (1 core = 100%)** | 17.4 ± 6.9% | **16.1 ± 1.9%** | 16.7 ± 1.8% | Both EasyWolf renderers sit below `Game.exe` idle CPU |
+| **Idle Working Set (RAM)** | 111.5 ± 2.3 MiB | 173.9 ± 0.6 MiB | **78.4 ± 0.1 MiB** | **-30% Idle WS in Software**; Hardware includes DX12 driver state |
+| **Active Working Set (RAM)** | 142.0 ± 3.4 MiB | 245.1 ± 15.3 MiB | **91.9 ± 0.1 MiB** | **-35% Active WS in Software mode** |
+| **Peak Working Set (RAM)** | 176.3 ± 4.0 MiB | 250.8 ± 15.2 MiB | **97.5 ± 0.1 MiB** | **-45% Peak WS in Software mode** |
+| **Active Dedicated VRAM / GPU** | **57.5 MiB** (4.0% GPU) | 101.8 MiB (8.8% GPU) | — *(CPU only)* | Fixed WGPU DX12 iGPU baseline (~95–102 MiB VRAM) |
+| **Handles (Active GDI / USER)** | 21 GDI / 20 USER | **13 GDI / 15 USER** | 16 GDI / 16 USER | **-38% GDI / -25% USER** in Hardware; handles stay constant across phases |
+| **Present Jitter (P50 / P99)** | — *(uninstrumented)* | 0.43 / 6.82 ms | **0.53 / 6.73 ms** | Pooled across 5 runs: 3,866 (HW) / 3,863 (SW) frames, 16.66 / 16.68 ms median |
+| **Input-to-Present (P50 / P99)** | — *(uninstrumented)* | **9.95 / 17.38 ms** | 13.14 / 21.62 ms | Sub-10 ms median input-to-present in Hardware mode |
 
   </div>
 
@@ -91,16 +91,16 @@ Measurements across `N = 5` bare-metal Windows 11 iterations. CPU% is normalized
 
 | Metric | Official `Game.exe` (Win32) | EasyWolf Hardware (WGPU) | EasyWolf Software (`--renderer software`) | Finding |
 | :--- | :--- | :--- | :--- | :--- |
-| **Cold Startup (Median TTI)** | **142.1 ms** | 361.8 ms | 340.6 ms | `Game.exe` opens 2.4–2.5× faster than EasyWolf |
-| **Active Gameplay CPU** | 46.8 ± 1.4% | **32.8 ± 3.0%** | 41.1 ± 4.1% | **-30% CPU in Hardware**, **-12% in Software** |
-| **Idle CPU (1 core = 100%)** | 35.7 ± 2.9% | **28.4 ± 3.3%** | 49.5 ± 5.1% | **-21% idle CPU in Hardware** (28.36% vs 35.72%) |
-| **Idle Working Set (RAM)** | 117.0 ± 1.2 MiB | 234.2 ± 4.6 MiB | **104.0 ± 0.1 MiB** | **-11% Idle WS in Software mode** |
-| **Active Working Set (RAM)** | 143.8 ± 0.5 MiB | 301.2 ± 4.4 MiB | **109.2 ± 0.2 MiB** | **-24% Active WS in Software mode** |
-| **Peak Working Set (RAM)** | 147.9 ± 1.2 MiB | 308.0 ± 4.3 MiB | **112.1 ± 0.5 MiB** | **-24% Peak WS in Software mode** |
-| **Active Dedicated VRAM / GPU** | **40.1 MiB** (1.3% GPU) | 178.9 MiB (2.2% GPU) | — *(CPU only)* | Fixed WGPU discrete-GPU baseline (~179 MiB VRAM) |
-| **Handles (Active GDI / USER)** | 24 GDI / 29 USER | 17 GDI / 27 USER | **16 GDI / 20 USER** | EasyWolf handles stay constant from idle to active play |
-| **Present Jitter (P50 / P99)** | — *(uninstrumented)* | 0.36 / 6.66 ms | **0.35 / 2.74 ms** | Pooled across 5 runs: 4,150 (HW) / 3,865 (SW) frames, 16.67 ms median |
-| **Input-to-Present (P50 / P99)** | — *(uninstrumented)* | **10.20 / 34.09 ms** | 11.95 / 18.34 ms | Lower median in Hardware; tighter P99 tail in Software |
+| **Cold Startup (Median TTI)** | **61.5 ms** | 208.2 ms | 206.4 ms | `Game.exe` opens 3.4× faster than EasyWolf |
+| **Active Gameplay CPU** | **15.5 ± 5.0%** | 25.2 ± 2.3% | 41.4 ± 7.4% | `Game.exe` uses less CPU on lightweight scenes; Hardware keeps 0.14 ms median ticks |
+| **Idle CPU (1 core = 100%)** | **12.2 ± 6.3%** | 18.2 ± 5.2% | 76.9 ± 12.1% | Scrolling title map keeps CPU higher in Software than Hardware |
+| **Idle Working Set (RAM)** | 111.3 ± 17.1 MiB | 187.5 ± 14.1 MiB | **84.7 ± 3.8 MiB** | **-24% Idle WS in Software mode** |
+| **Active Working Set (RAM)** | 136.5 ± 16.2 MiB | 212.8 ± 14.3 MiB | **87.4 ± 0.3 MiB** | **-36% Active WS in Software mode** |
+| **Peak Working Set (RAM)** | 141.1 ± 17.8 MiB | 219.1 ± 14.2 MiB | **90.4 ± 0.3 MiB** | **-36% Peak WS in Software mode** |
+| **Active Dedicated VRAM / GPU** | **37.6 MiB** (4.2% GPU) | 120.9 MiB (8.1% GPU) | — *(CPU only)* | Fixed WGPU DX12 baseline (~121 MiB VRAM) |
+| **Handles (Active GDI / USER)** | 24 GDI / 40 USER | **13 GDI / 15 USER** | 16 GDI / 16 USER | **-46% GDI / -63% USER** in Hardware; handles stay constant across phases |
+| **Present Jitter (P50 / P99)** | — *(uninstrumented)* | 0.45 / 6.09 ms | **0.46 / 2.48 ms** | Pooled across 5 runs: 3,884 (HW) / 3,872 (SW) frames, 16.65 / 16.66 ms median |
+| **Input-to-Present (P50 / P99)** | — *(uninstrumented)* | **10.16** / 19.55 ms | 11.01 / **18.32 ms** | Both renderers stay under 20 ms at P99 |
 
   </div>
 </div>
@@ -118,11 +118,11 @@ Measured on the same Ryzen 7 4800H host (WSL2 Linux, 8 Rayon threads vs 1 thread
 
 | Title | Boot | Max RSS | `vm` P50 / P99 | `render` P50 / P99 | `frame` P50 / P99 | Picture Sweep (8 vs 1 thread) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Rewot.16 (v3.634)** | 78 ms | 319.0 MiB | 0.140 / 14.704 ms | 5.371 / 28.415 ms | 5.673 / 37.416 ms | 591/591 in 647 ms vs 1,824 ms (**2.82×**) |
-| **Mad Father Freeware (v2.x)** | 135 ms | 100.7 MiB | 0.097 / 0.213 ms | 3.000 / 4.452 ms | 3.105 / 4.618 ms | 340/340 in 118 ms vs 323 ms (**2.74×**) |
-| **Official Sample (v3.691)** | 62 ms | 27.1 MiB | 0.053 / 0.155 ms | 0.213 / 0.834 ms | 0.279 / 0.991 ms | 83/83 in 3 ms vs 8 ms (**2.67×**) |
+| **Rewot.16 (v3.634)** | 52 ms | 380.7 MiB | 0.095 / 9.954 ms | 4.282 / 19.978 ms | 4.915 / 22.409 ms | 591/591 in 428 ms vs 1,379 ms (**3.22×**) |
+| **Mad Father Freeware (v2.x)** | 79 ms | 97.4 MiB | 0.065 / 0.138 ms | 2.488 / 2.818 ms | 2.558 / 2.916 ms | 340/340 in 85 ms vs 255 ms (**3.00×**) |
+| **Official Sample (v3.691)** | 34 ms | 29.9 MiB | 0.017 / 0.048 ms | 0.136 / 0.518 ms | 0.161 / 0.559 ms | 83/83 in 2 ms vs 6 ms (**3.00×**) |
 
-`scene_prep` and `ui` stayed at or below `0.005 ms` P50 (`≤ 0.077 ms` P99) across all three titles and are recorded in [`benchmark_results.json`](data/benchmark_results.json).
+`scene_prep` and `ui` stayed at or below `0.004 ms` P50 (`≤ 0.045 ms` P99) across all three titles and are recorded in [`benchmark_results.json`](data/benchmark_results.json).
 
 | Phase Row | What It Measures |
 | :--- | :--- |

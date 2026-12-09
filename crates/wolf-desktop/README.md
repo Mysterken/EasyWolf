@@ -13,7 +13,7 @@
 
 * **Direct Game & Archive Execution:** Launch directly from an uncompressed game directory or a `.zip`, `.7z`, or `.rar` archive without copying files out first.
 
-* **Dual Presentation Backends:** `--renderer auto` selects hardware `wgpu` (Vulkan, DirectX 12, Metal) and falls back to CPU `softbuffer` when needed, including when the only adapter is a software adapter (`llvmpipe`, `lavapipe`); `--renderer wgpu` still accepts it. On `wgpu`, frames are drawn by the hardware scene rasterizer (`wolf_render::gpu::GpuRenderer`) and copied into the display texture in VRAM; the CPU rasterizer draws frames it cannot draw identically.
+* **Dual Presentation Backends:** `--renderer auto` selects hardware `wgpu` (DirectX 12 first on Windows, Vulkan/Metal elsewhere, OpenGL fallback) and falls back to CPU `softbuffer` when needed, including when the only adapter is a software adapter (`llvmpipe`, `lavapipe`); `--renderer wgpu` still accepts it. On hybrid-GPU machines, `--gpu-power low` (default, `EASYWOLF_GPU_POWER`) requests the integrated GPU with `MemoryHints::MemoryUsage`; pass `--gpu-power high` to select the discrete GPU. On `wgpu`, frames are drawn by the hardware scene rasterizer (`wolf_render::gpu::GpuRenderer`) and copied into the display texture in VRAM; the CPU rasterizer draws frames it cannot draw identically.
 
 * **Console Game Shelf:** Launch `wolf-desktop` with no arguments to open the interactive game library browser with box art cards and settings.
 

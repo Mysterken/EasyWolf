@@ -28,12 +28,12 @@ flowchart TD
 
 ## Measured Save Deserialization Timings
 
-Measured across `N = 30` warm-cache invocations of `target/release/examples/show_save` on the reference Ryzen 7 4800H host (WSL2 Linux, commit `ee08394876c5`, `rustc 1.100.0`). Values reflect full end-to-end CLI wall-clock time—including WSL2 OS process spawn, file read, `NativeSaveCipher` decryption/decompression, and `NativeSave::parse` stream decoding—rather than isolated in-memory parsing (raw samples are stored in [`benchmark_results.json`](../data/benchmark_results.json)):
+Measured across `N = 30` warm-cache invocations of `target/release/examples/show_save` on the reference Ryzen 7 4800H host (WSL2 Linux, commit `99005a06abc7`, `rustc 1.100.0`). Values reflect full end-to-end CLI wall-clock time—including WSL2 OS process spawn, file read, `NativeSaveCipher` decryption/decompression, and `NativeSave::parse` stream decoding—rather than isolated in-memory parsing (raw samples are stored in [`benchmark_results.json`](../data/benchmark_results.json)):
 
 | Title & Save File | Format Era | File Size | Median | Mean ± σ | P95 | P99 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Mad Father Freeware** (`SaveData01.sav`) | WOLF v2.x (LCG) | 58,840 B | **4.09 ms** | 4.37 ± 0.65 ms | 5.55 ms | 5.81 ms |
-| **Official Sample** (`SaveData01.sav`) | WOLF v3.691 (MT19937 + LZ4) | 13,123 B | **8.86 ms** | 10.27 ± 2.76 ms | 14.30 ms | 21.59 ms |
+| **Mad Father Freeware** (`SaveData01.sav`) | WOLF v2.x (LCG) | 58,840 B | **3.88 ms** | 3.90 ± 0.39 ms | 4.60 ms | 4.65 ms |
+| **Official Sample** (`SaveData01.sav`) | WOLF v3.691 (MT19937 + LZ4) | 13,123 B | **7.69 ms** | 7.97 ± 0.61 ms | 9.20 ms | 9.60 ms |
 
 The v3.691 sample save is smaller on disk because it is LZ4-compressed, while decoding runs MT19937 unmasking, LZ4 decompression, and a larger expanded v3 database stream.
 
