@@ -348,8 +348,9 @@ pub fn run(
         host.hud_key(wolf_render::HudKey::Engine);
     }
     let audio = desktop_audio(data_dir, audio_files);
-    let audio_probe = audio.probe();
-    let ui_voice = audio.ui_voice();
+    // The device opens on its own thread while the window and the GPU come up: the probe and the
+    // UI voice reach the window through these links once it is open.
+    let audio_links = audio.links();
     host.set_audio(session.wrap_audio(Box::new(audio)));
     host.set_speech_engine(session.wrap_speech(engine::system_speech()));
     println!("  Pacing:      {}", command.pacing.summary());
@@ -369,8 +370,7 @@ pub fn run(
         },
         Preferences { session, store },
     );
-    app.set_audio_probe(audio_probe);
-    app.set_ui_voice(ui_voice);
+    app.set_audio_links(audio_links);
     // `--load-state` and `--paused`, once the host has its saves, fonts and audio.
     app.apply_debug_launch(&command.debug)?;
     match shelf_loop {
@@ -584,13 +584,13 @@ fn configure_play(host: &mut wolf_host::EngineHost) {
     }
 }
 
-/// The desktop's audio: the default output device, the sounds of `audio_files` when they are
-/// not all loose files of `data_dir`, and the SoundFont found.
+/// The desktop's audio: the default output device (opened on a background thread), the sounds
+/// of `audio_files` when they are not all loose files of `data_dir`, and the SoundFont found.
 fn desktop_audio(
     data_dir: Option<PathBuf>,
     audio_files: Option<std::sync::Arc<dyn wolf_host::GameFiles>>,
 ) -> DesktopAudio {
-    let audio = DesktopAudio::new(data_dir);
+    let audio = DesktopAudio::open_in_background(data_dir);
     let audio = match audio_files {
         Some(files) => audio.with_files(files),
         None => audio,
@@ -599,6 +599,8 @@ fn desktop_audio(
         "  Audio:       {}",
         if audio.has_output() {
             "default output device"
+        } else if audio.is_opening() {
+            "default output device (opening in the background)"
         } else {
             "none (silent)"
         }

@@ -1,6 +1,6 @@
 //! The arguments and pipeline of each [`Effect`].
 
-use super::pipelines::EffectPipelines;
+use super::pipelines::EffectKind;
 use super::textures::Resident;
 use crate::gpu::draw_list::Effect;
 use crate::gpu::layout::EffectParams;
@@ -56,17 +56,15 @@ pub(super) fn params(effect: &Effect, rule: Option<&RuleSource>) -> EffectParams
     params
 }
 
-/// The pipeline drawing `effect` (a capture and a paste are copies: they draw nothing and get
-/// the tone's).
-pub(super) const fn pipeline<'p>(
-    pipelines: &'p EffectPipelines,
-    effect: &Effect,
-) -> &'p wgpu::RenderPipeline {
+/// The pipeline drawing `effect`; `None` for a capture and a paste, which are copies that draw
+/// nothing.
+pub(super) const fn kind(effect: &Effect) -> Option<EffectKind> {
     match effect {
-        Effect::Tone(_) | Effect::Capture(_) | Effect::Paste { .. } => &pipelines.tone,
-        Effect::Flash { .. } => &pipelines.flash,
-        Effect::Transition { .. } => &pipelines.transition,
-        Effect::RuleTransition { .. } => &pipelines.rule,
-        Effect::Upscale(_) => &pipelines.upscale,
+        Effect::Tone(_) => Some(EffectKind::Tone),
+        Effect::Flash { .. } => Some(EffectKind::Flash),
+        Effect::Transition { .. } => Some(EffectKind::Transition),
+        Effect::RuleTransition { .. } => Some(EffectKind::Rule),
+        Effect::Upscale(_) => Some(EffectKind::Upscale),
+        Effect::Capture(_) | Effect::Paste { .. } => None,
     }
 }

@@ -308,7 +308,9 @@ pub use pads::Pads;
 
 /// What the pads held at the last poll.
 pub struct PadState {
-    pads: Pads,
+    /// The system's gamepad backend; `None` until [`PadState::open`] (a window opens it once its
+    /// first frame is on screen, as listing the pads can take a while on some systems).
+    pads: Option<Pads>,
     held: InputSnapshot,
 }
 
@@ -328,15 +330,41 @@ impl PadState {
     /// The pads, none held yet.
     pub fn new() -> Self {
         Self {
-            pads: Pads::new(),
+            pads: Some(Pads::new()),
             held: InputSnapshot::default(),
         }
+    }
+
+    /// The pads with the system's gamepad backend not opened yet: they read nothing and rumble
+    /// nothing until [`Self::open`].
+    pub fn unopened() -> Self {
+        Self {
+            pads: None,
+            held: InputSnapshot::default(),
+        }
+    }
+
+    /// Opens the system's gamepad backend, unless it is open already.
+    pub fn open(&mut self) {
+        if self.pads.is_none() {
+            self.pads = Some(Pads::new());
+        }
+    }
+
+    /// Whether the gamepad backend is open ([`Self::open`]).
+    #[cfg(test)]
+    pub fn is_open(&self) -> bool {
+        self.pads.is_some()
     }
 
     /// Reads the pads. `swap` is the Nintendo layout (the setting `pad_confirm_cancel_swap`): B
     /// confirms and A cancels, for the game and the modal alike.
     pub fn poll(&mut self, swap: bool) -> PadPoll {
-        let now = arranged(self.pads.poll(), swap);
+        let read = self
+            .pads
+            .as_mut()
+            .map_or_else(InputSnapshot::default, Pads::poll);
+        let now = arranged(read, swap);
         let poll = PadPoll {
             toggle_settings: now.pad_buttons & START_BIT != 0
                 && self.held.pad_buttons & START_BIT == 0,
@@ -349,8 +377,10 @@ impl PadState {
     /// Gives the frame's haptic `ticks` ([`wolf_host::EngineHost::take_haptics`]) to the pads
     /// that rumble, as one pulse, while the player's haptics setting (`enabled`) is on.
     pub fn haptics(&mut self, ticks: u32, enabled: bool) {
-        if wants_rumble(ticks, enabled) {
-            self.pads.rumble();
+        if wants_rumble(ticks, enabled)
+            && let Some(pads) = &mut self.pads
+        {
+            pads.rumble();
         }
     }
 
@@ -358,8 +388,10 @@ impl PadState {
     /// the one pulse of the strongest ([`pulse_for`]), while the player's haptics setting
     /// (`enabled`) is on. A pad without force feedback, and a machine without pads, feel nothing.
     pub fn ui_cues(&mut self, cues: &[UiCue], enabled: bool) {
-        if let Some(pulse) = pulse_for(cues, enabled) {
-            self.pads.rumble_pulse(pulse);
+        if let Some(pulse) = pulse_for(cues, enabled)
+            && let Some(pads) = &mut self.pads
+        {
+            pads.rumble_pulse(pulse);
         }
     }
 
@@ -463,6 +495,22 @@ mod tests {
             assert!(pulse.strong > 0 || pulse.weak > 0, "{cue:?} is felt");
             assert!(pulse.millis <= 100, "{cue:?} is a pulse, not a shake");
         }
+    }
+
+    #[test]
+    fn unopened_pads_read_and_rumble_nothing_until_opened() {
+        let mut state = PadState::unopened();
+        assert!(!state.is_open());
+        assert_eq!(state.poll(false), PadPoll::default());
+        assert_eq!(state.held(), InputSnapshot::default());
+        state.haptics(3, true);
+        state.ui_cues(&[UiCue::LaunchChime], true);
+        state.open();
+        assert!(state.is_open());
+        // Opening again keeps the backend already open.
+        state.open();
+        assert!(state.is_open());
+        assert!(PadState::new().is_open());
     }
 
     #[test]

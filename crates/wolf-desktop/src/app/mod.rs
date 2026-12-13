@@ -46,6 +46,7 @@ use wolf_host::winit_keys::entry_key;
 mod debug_tools;
 mod input;
 mod redraw;
+mod startup;
 
 type Surface = softbuffer::Surface<Arc<Window>, Arc<Window>>;
 
@@ -363,6 +364,11 @@ pub struct DesktopApp {
     vsync: Option<VsyncSteps>,
     /// What the output stream reports, for the HUD; `None` without a low-latency stream.
     audio_probe: Option<crate::audio::AudioProbe>,
+    /// Where the probe and the UI voice arrive once the audio device, opening on a background
+    /// thread, is there; `None` once taken (or when the caller gave them directly).
+    audio_links: Option<crate::audio::OutputLinks>,
+    /// The start-up work left for the idle moments after the first frame.
+    after_first_frame: startup::AfterFirstFrame,
     /// The frame generation the settings froze the game on, once that frame was drawn: drawing
     /// it again at every redraw of the open modal is what is skipped.
     frozen_at: Option<u64>,
@@ -471,7 +477,8 @@ impl DesktopApp {
         Self {
             host,
             input_map: InputMap::new(),
-            pads: crate::gamepad::PadState::new(),
+            // Opened once the first frame is on screen ([`startup`]).
+            pads: crate::gamepad::PadState::unopened(),
             ui_voice: None,
             pointer: PointerInput::new(),
             cursor: None,
@@ -484,6 +491,8 @@ impl DesktopApp {
             fps,
             vsync: None,
             audio_probe: None,
+            audio_links: None,
+            after_first_frame: startup::AfterFirstFrame::default(),
             frozen_at: None,
             has_stepped: false,
             options,
@@ -862,12 +871,14 @@ impl ApplicationHandler for DesktopApp {
         };
         let presentation = self.host.presentation();
         let frame_size = (presentation.width, presentation.height);
-        match PresenterBackend::new(
-            window,
-            frame_size,
-            self.options.renderer,
-            PresenterSettings::from(&self.options),
-        ) {
+        // The player's look and vsync from the start: the swapchain is configured once, not with
+        // the defaults first and again on the first frame.
+        let settings = PresenterSettings {
+            look: ScaleLook::of(&self.options, self.session.settings()),
+            vsync: Some(self.session.settings().vsync_mode),
+            ..PresenterSettings::from(&self.options)
+        };
+        match PresenterBackend::new(window, frame_size, self.options.renderer, settings) {
             Ok(presenter) => {
                 let (refresh, choice) = self.choose_ticks(&presenter);
                 if let Some(notice) = &choice.notice {
@@ -967,11 +978,13 @@ impl ApplicationHandler for DesktopApp {
         if self.presenter.is_none() {
             return;
         }
+        let mut ran_ticks = false;
         let wake = if self.vsync.is_some() {
             None
         } else {
             let due = self.timestep.next_tick();
             let (ticks, wake) = self.timestep.due(Instant::now(), &SystemWaitClock);
+            ran_ticks = ticks > 0;
             if ticks > 0 {
                 self.run_ticks(ticks, due);
                 if let Some(presenter) = &self.presenter {
@@ -985,6 +998,11 @@ impl ApplicationHandler for DesktopApp {
             return;
         }
         self.expire_title_flash();
+        // An idle moment: no tick ran, so no frame is waiting to be drawn (with frame-locked
+        // ticks, the redraws come from the display and this runs between them).
+        if self.vsync.is_some() || !ran_ticks {
+            self.after_first_frame_step();
+        }
         // A switch still sliding on the open modal asks for frames.
         if self.session.is_animating()
             && let Some(presenter) = &self.presenter
@@ -1044,6 +1062,13 @@ impl DesktopApp {
     /// Reads the output stream's figures for the HUD from `probe` from now on.
     pub fn set_audio_probe(&mut self, probe: Option<crate::audio::AudioProbe>) {
         self.audio_probe = probe;
+    }
+
+    /// Takes the audio probe and the UI voice from `links` once the audio device, opening on a
+    /// background thread, is there ([`crate::audio::DesktopAudio::links`]).
+    pub fn set_audio_links(&mut self, links: crate::audio::OutputLinks) {
+        self.audio_links = Some(links);
+        self.take_audio_links();
     }
 
     /// Runs one tick when none has run yet, so the first frame drawn is the one after the first

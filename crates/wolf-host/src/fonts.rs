@@ -429,6 +429,18 @@ impl FontLibrary {
         })
     }
 
+    /// Builds the host font indexes a later lookup of a family the game lacks would otherwise
+    /// build on the spot: every installed font (`system_full`) where that is what
+    /// [`Self::system`] holds, and on Windows the name tables of the installed font files that
+    /// complete the quick index of the common files. Each index is built once per process; a
+    /// second call returns at once.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn warm_system_indexes() {
+        let _ = Self::system_ref();
+        #[cfg(target_os = "windows")]
+        let _ = HostFontFiles::windows();
+    }
+
     /// The `HOST_WINDOWS_FONT_FILES` of the font folder `dir`, to be completed from `rest`;
     /// `None` when the folder holds none of them.
     #[cfg(any(target_os = "windows", all(test, not(target_arch = "wasm32"))))]
@@ -1371,6 +1383,45 @@ fn assign_with<'a>(
         assigned.push(FontAssignment { slot: None, family });
     }
     assigned
+}
+
+/// Indexes the host's installed fonts on a background thread, so that the first text asking for a
+/// family the game does not ship (a fallback glyph, a sub-font slot) does not wait for the index
+/// in the middle of play. Meant to be called once the first frame is on screen; the indexes are
+/// the ones [`FontLibrary::system`] and the fallback lookups share, built once per process.
+///
+/// Returns whether this call started the thread: `false` when an earlier call already did, or
+/// when the system refused a new thread (the indexes are then built on first use, as without this
+/// call).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn prewarm_system_fonts() -> bool {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    start_once(&STARTED, "font-prewarm", FontLibrary::warm_system_indexes)
+}
+
+/// Runs `work` on a new thread named `name` unless `started` says an earlier call did; whether
+/// this call started it. A thread the system refuses leaves `started` clear for a later try.
+#[cfg(not(target_arch = "wasm32"))]
+fn start_once(
+    started: &std::sync::atomic::AtomicBool,
+    name: &str,
+    work: impl FnOnce() + Send + 'static,
+) -> bool {
+    use std::sync::atomic::Ordering;
+    if started.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    match std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(work)
+    {
+        Ok(_) => true,
+        Err(error) => {
+            log::debug!("{name} thread not started ({error}); fonts are indexed on first use");
+            started.store(false, Ordering::Release);
+            false
+        }
+    }
 }
 
 #[cfg(test)]

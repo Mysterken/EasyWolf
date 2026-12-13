@@ -2,7 +2,7 @@
 //! decoded once to PCM, music kept encoded and looped from its bytes (or from its file's own loop
 //! tags), MIDI synthesized through the SoundFont.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::Arc;
@@ -57,7 +57,7 @@ pub struct SoundLibrary<F> {
     /// Warnings already given (unplayable files by name), so each is given once.
     reported: RefCell<HashSet<String>>,
     /// The rate MIDI music is synthesized at: the output mixer's ([`Self::set_midi_rate`]).
-    midi_rate: u32,
+    midi_rate: Cell<u32>,
 }
 
 impl<F: SoundFiles> SoundLibrary<F> {
@@ -69,15 +69,17 @@ impl<F: SoundFiles> SoundLibrary<F> {
             cache: RefCell::new(HashMap::new()),
             music_bytes: RefCell::new(HashMap::new()),
             reported: RefCell::new(HashSet::new()),
-            midi_rate: super::MIDI_SAMPLE_RATE,
+            midi_rate: Cell::new(super::MIDI_SAMPLE_RATE),
         }
     }
 
     /// Synthesizes MIDI music at `rate` Hz, the rate the output mixes at (the device's native
     /// rate), instead of [`super::MIDI_SAMPLE_RATE`]: then nothing resamples it on its way to the
-    /// speaker. A rate the synthesizer does not take keeps the default.
-    pub fn set_midi_rate(&mut self, rate: u32) {
-        self.midi_rate = rate;
+    /// speaker. A rate the synthesizer does not take keeps the default. Takes effect from the
+    /// next MIDI track on, so a front end whose output opens after the library is made can set it
+    /// then.
+    pub fn set_midi_rate(&self, rate: u32) {
+        self.midi_rate.set(rate);
     }
 
     /// Synthesizes MIDI with the SoundFont `loader` loads; without one MIDI music is skipped.
@@ -181,7 +183,7 @@ impl<F: SoundFiles> SoundLibrary<F> {
             return None;
         }
         let midi = self.parse_midi(relative)?;
-        Some(MidiSource::new(Arc::new(midi), loader.slot(), true).at_rate(self.midi_rate))
+        Some(MidiSource::new(Arc::new(midi), loader.slot(), true).at_rate(self.midi_rate.get()))
     }
 
     /// The MIDI file at `relative`, with CC #111 as its loop start.

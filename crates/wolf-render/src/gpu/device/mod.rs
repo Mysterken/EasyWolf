@@ -132,6 +132,30 @@ impl GpuRenderer {
         }
     }
 
+    /// Builds one more of the renderer's pipelines that no frame has needed yet, and reports
+    /// whether all of them are built now ([`Self::pipelines_warm`]).
+    ///
+    /// A new renderer builds only the pipeline nearly every frame draws with; any other is built
+    /// the first time a frame needs it, which can stall that frame on drivers whose pipelines
+    /// are slow to compile. A caller that calls this once per idle moment after its first frame
+    /// is on screen, until it returns `true`, has every pipeline ready before the game asks for
+    /// it. Calling it again once all are built does nothing.
+    pub fn warm_next_pipeline(&self) -> bool {
+        self.pipelines.warm_next()
+    }
+
+    /// Whether every pipeline is built, so that no frame waits for one.
+    #[must_use]
+    pub fn pipelines_warm(&self) -> bool {
+        self.pipelines.built() == pipelines::PIPELINE_COUNT
+    }
+
+    /// How many of the renderer's pipelines are built, and how many it has in all.
+    #[must_use]
+    pub fn pipelines_built(&self) -> (usize, usize) {
+        (self.pipelines.built(), pipelines::PIPELINE_COUNT)
+    }
+
     /// Textures resident in the color and mask atlases.
     #[must_use]
     pub fn resident(&self) -> (usize, usize) {
@@ -434,7 +458,10 @@ impl GpuRenderer {
         let source = &self.targets[self.current].view;
         let next = 1 - self.current;
         let group = self.effect_group(source, frozen, mask);
-        let pipeline = effects::pipeline(&self.pipelines.effects, effect);
+        let Some(kind) = effects::kind(effect) else {
+            return;
+        };
+        let pipeline = self.pipelines.effect(kind);
         {
             let load = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
             let mut pass = begin_pass(encoder, &self.targets[next].view, load, "gpu effect");

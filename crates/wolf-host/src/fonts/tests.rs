@@ -1472,3 +1472,29 @@ fn a_host_fallback_font_file_is_not_read_before_a_glyph_needs_it() {
     assert!(!read_late.covers('✔'));
     assert_eq!(read_late.pending_fallbacks(), 0);
 }
+
+#[test]
+fn the_font_prewarm_thread_starts_once_and_does_its_work_off_the_caller() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc::channel;
+    let started = AtomicBool::new(false);
+    let (done, finished) = channel();
+    let caller = std::thread::current().id();
+    let first = done.clone();
+    assert!(start_once(&started, "prewarm-test", move || {
+        first.send(std::thread::current().id()).unwrap();
+    }));
+    let worker = finished
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the work runs");
+    assert_ne!(worker, caller, "the work runs on its own thread");
+    // A second call starts nothing: the indexes are built once per process.
+    assert!(!start_once(&started, "prewarm-test", move || {
+        done.send(std::thread::current().id()).unwrap();
+    }));
+    assert!(
+        finished
+            .recv_timeout(std::time::Duration::from_millis(50))
+            .is_err()
+    );
+}
