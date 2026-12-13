@@ -582,6 +582,56 @@ pub fn render_choices_with_images(
     style: WindowStyle<'_>,
     look: ChoiceLook,
 ) {
+    render_choices_part(
+        dest,
+        (options, colors, images),
+        cursor,
+        placement,
+        style,
+        (look, ChoicePart::Whole),
+    );
+}
+
+/// What [`render_choices_part`] draws of the choice window. The parts other than
+/// [`Self::Whole`] leave the cursor out, for a caller that composites it between them: everything
+/// under it, then the cursor, then the text over it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChoicePart {
+    /// The window, the cursor and every row.
+    Whole,
+    /// The window under the cursor.
+    BelowCursor {
+        /// Also the rows before the selected one, which the cursor is drawn over.
+        earlier_rows: bool,
+    },
+    /// The rows from the selected one on, which are drawn over the cursor.
+    AboveCursor {
+        /// Also the rows before the selected one (text drawn after every window, as retro text
+        /// is).
+        earlier_rows: bool,
+    },
+}
+
+impl ChoicePart {
+    /// Whether the text of the row `index` is drawn, with the row `cursor` selected.
+    fn draws_row(self, index: usize, cursor: usize) -> bool {
+        match self {
+            Self::Whole => true,
+            Self::BelowCursor { earlier_rows } => earlier_rows && index < cursor,
+            Self::AboveCursor { earlier_rows } => earlier_rows || index >= cursor,
+        }
+    }
+}
+
+/// The `part` of [`render_choices_with_images`]' window.
+pub fn render_choices_part(
+    dest: &mut FrameBuffer,
+    (options, colors, images): (&[String], &[Vec<ChoiceColor>], &[Vec<ChoiceImage>]),
+    cursor: usize,
+    placement: ChoicePlacement,
+    style: WindowStyle<'_>,
+    (look, part): (ChoiceLook, ChoicePart),
+) {
     let fonts = style.fonts;
     let widths = choice_image_widths(images, style);
     let Some(layout) = ChoiceLayout::scaled_with_images(
@@ -595,7 +645,8 @@ pub fn render_choices_with_images(
     ) else {
         return;
     };
-    if look.opacity > 0 && !style.skin.window_unnamed {
+    let frame_drawn = !matches!(part, ChoicePart::AboveCursor { .. });
+    if frame_drawn && look.opacity > 0 && !style.skin.window_unnamed {
         let (x, y, width, height) = layout.frame;
         draw_window_faded(
             dest,
@@ -611,7 +662,7 @@ pub fn render_choices_with_images(
     // the game has no table).
     let text_color = style.skin.text_color(0);
     for (row, (index, line)) in (0..).zip((layout.first..).zip(&layout.rows)) {
-        if index == cursor && look.cursor_shown {
+        if index == cursor && look.cursor_shown && part == ChoicePart::Whole {
             let row_box = layout.cursor_box(row);
             match &style.skin.cursor {
                 Some(image) => {
@@ -627,7 +678,7 @@ pub fn render_choices_with_images(
             }
         }
         let row_y = layout.text.1 + layout.row_pitch * i32::try_from(row).unwrap_or(0);
-        if text_color.a > 0 {
+        if text_color.a > 0 && part.draws_row(index, cursor) {
             let size = to_i32(layout.text_height);
             let runs = colors.get(index).map_or(&[][..], Vec::as_slice);
             let row_images = images.get(index).map_or(&[][..], Vec::as_slice);
@@ -693,47 +744,60 @@ pub(super) fn fit_width(fonts: &FontEngine, text: &str, width: u32, size: i32) -
         .collect()
 }
 
-/// The cursor alone of [`render_choices_with_images`]' window, drawn as that function draws it
-/// (the skin's cursor image, its frame, opacity and blend) and nothing else; nothing without a
-/// cursor image (the highlight is plain source-over) or when the cursor is hidden. The GPU
-/// frames draw an additive cursor apart from the rest of the window, whose source-over layer
-/// cannot carry it.
-pub fn render_choice_cursor(
-    dest: &mut FrameBuffer,
+/// Where [`render_choices_with_images`] draws the cursor on a `surface` of that size: its box's
+/// top-left corner and size. `None` when the selected row is not shown.
+#[must_use]
+pub fn choice_cursor_box(
+    surface: (u32, u32),
     (options, images): (&[String], &[Vec<ChoiceImage>]),
     cursor: usize,
     placement: ChoicePlacement,
     style: WindowStyle<'_>,
-    look: ChoiceLook,
-) {
-    let Some(image) = style.skin.cursor.as_ref().filter(|_| look.cursor_shown) else {
-        return;
-    };
+) -> Option<((i32, i32), (u32, u32))> {
     let widths = choice_image_widths(images, style);
-    let Some(layout) = ChoiceLayout::scaled_with_images(
+    let layout = ChoiceLayout::scaled_with_images(
         style.fonts,
-        (dest.width, dest.height),
+        surface,
         options,
         &widths,
         cursor,
         placement,
         style.scale,
-    ) else {
-        return;
-    };
-    let Some(row) = cursor
+    )?;
+    let row = cursor
         .checked_sub(layout.first)
-        .filter(|&row| row < layout.rows.len())
-    else {
-        return;
+        .filter(|&row| row < layout.rows.len())?;
+    Some(layout.cursor_box(row))
+}
+
+/// Frame `frame` of the cursor `image` (`frames` frames stacked) as the window of `size` the
+/// cursor is drawn as, on a transparent image of that size: drawing it at the cursor's box, with
+/// the cursor's opacity and blend, gives the pixels [`render_choices_with_images`] gives.
+/// `None` for an empty box.
+#[must_use]
+pub fn choice_cursor_image(
+    image: &Texture,
+    (frames, frame): (u32, u32),
+    size: (u32, u32),
+    scale: u32,
+) -> Option<Texture> {
+    if size.0 == 0 || size.1 == 0 {
+        return None;
+    }
+    let mut canvas = FrameBuffer::new(size.0, size.1);
+    canvas.clear(Color::TRANSPARENT);
+    let unpainted = CursorLook {
+        frame,
+        ..CursorLook::default()
     };
     draw_cursor(
-        dest,
+        &mut canvas,
         image,
-        style.skin.cursor_frames,
-        layout.cursor_box(row),
-        (look.cursor, style.scale),
+        frames,
+        ((0, 0), size),
+        (unpainted, scale),
     );
+    Texture::from_rgba(size.0, size.1, canvas.pixels).ok()
 }
 
 /// Draws frame `look.frame` of the cursor `image` (`frames` frames

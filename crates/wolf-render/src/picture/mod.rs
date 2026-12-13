@@ -60,7 +60,7 @@ use blit::*;
 pub use cache::{BUILD_AFTER_REQUESTS, BilinearCache, DEFAULT_BUDGET, DEFAULT_MAX_ENTRY};
 use filter::filtered_image;
 pub use filter::{FILTERED_BUDGET, FILTERED_MAX_ENTRIES, FilteredTextureCache, apply_filters};
-pub use gpu_bake::{CroppedLayer, PictureBakes, additive_remainder};
+pub use gpu_bake::{CroppedLayer, PictureBakes};
 pub(crate) use paint::blend_non_normal;
 use shape::*;
 pub use shape::{SQUARE, Shape, TriangleDirection, shape};
@@ -477,6 +477,9 @@ pub(crate) enum PicturePart {
     /// The others (the glyphs and rubies of an unturned, unstretched text picture), composited
     /// normally.
     Unblended,
+    /// Every draw at full opacity and brightness, composited normally: a picture whose paint
+    /// the GPU quad applies instead.
+    Unpainted,
 }
 
 impl PicturePart {
@@ -522,6 +525,14 @@ fn draw_picture_filtered(
     let mut placed = Placed::new(picture, &look, opacity, (scroll, origin, scale));
     if caches.part != PicturePart::All {
         placed.paint.blend = BlendMode::Normal;
+    }
+    if caches.part == PicturePart::Unpainted {
+        placed.paint = Paint {
+            opacity: u8::MAX,
+            color: [FULL_PERCENT; 3],
+            tint: [0; 3],
+            blend: BlendMode::Normal,
+        };
     }
     match (caches.part, placed.paint.split_passes()) {
         (PicturePart::Blended, Some((capped, _))) => placed.paint = capped,
@@ -926,7 +937,7 @@ fn draw_surface_text(
 /// The pass of [`draw_text_box`] that draws `part` of an unturned, unstretched text picture.
 fn text_pass(part: PicturePart) -> TextPass {
     match part {
-        PicturePart::All => TextPass::Whole,
+        PicturePart::All | PicturePart::Unpainted => TextPass::Whole,
         PicturePart::Blended | PicturePart::Excess => TextPass::Images,
         PicturePart::Unblended => TextPass::Glyphs,
     }

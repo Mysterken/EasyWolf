@@ -249,9 +249,20 @@ fn draw_both_masked(
     images: &InlineImages,
     mask: Option<&crate::screen_mask::ScreenMask>,
 ) -> (FrameBuffer, FrameBuffer) {
+    let background = patterned(FRAME.0, FRAME.1, 3);
+    draw_both_over(gpu, pictures, bakes, images, (mask, &background))
+}
+
+/// [`draw_both_masked`] over `background`.
+fn draw_both_over(
+    gpu: &mut GpuRenderer,
+    pictures: &Pictures,
+    bakes: &mut PictureBakes,
+    images: &InlineImages,
+    (mask, background): (Option<&crate::screen_mask::ScreenMask>, &Texture),
+) -> (FrameBuffer, FrameBuffer) {
     let fonts = bitmap_fonts();
     let textures = picture_textures();
-    let background = patterned(FRAME.0, FRAME.1, 3);
     let layer = PictureLayer {
         fonts: &fonts,
         pictures,
@@ -283,7 +294,7 @@ fn draw_both_masked(
         bakes.prepare(&layer, slot, FRAME, 0);
     }
     let mut list = DrawList::new(CLEAR);
-    let texref = list.texture_by_content(&background);
+    let texref = list.texture_by_content(background);
     list.blit(texref, whole, (0, 0), Paint::PLAIN);
     let mut keys = |_: &str, texture: &Texture| TextureKey::of_texture(texture);
     for slot in slots {
@@ -379,9 +390,9 @@ fn blended_text_and_window_pictures_match_the_cpu() {
         "the pictures drew"
     );
     assert_close(&on_gpu, &on_cpu, 3);
-    // Each blended picture is drawn twice (what its blend applies to, and the rest), the
-    // normal one once.
-    assert_eq!(bakes.draws(), 5 * 2 + 1);
+    // The two unstretched blended texts are drawn twice (what their blend applies to, and the
+    // rest); the stretched and turned texts, the window and the normal text once.
+    assert_eq!(bakes.draws(), 2 * 2 + 4);
 }
 
 #[test]
@@ -574,4 +585,191 @@ fn masked_pictures_are_clipped_alike_on_the_gpu_and_the_cpu() {
     assert_close(&on_gpu, &on_cpu, 3);
     let (unmasked, _) = draw_both_baked(&mut gpu, &pictures, &mut bakes, &images);
     assert_ne!(unmasked.pixels, on_cpu.pixels, "the mask hides something");
+}
+
+/// The patterned background with every pixel opaque, as a scene frame is.
+fn opaque_background() -> Texture {
+    let pattern = patterned(FRAME.0, FRAME.1, 3);
+    let pixels = pattern
+        .pixels
+        .iter()
+        .map(|&pixel| Color {
+            a: u8::MAX,
+            ..pixel
+        })
+        .collect();
+    Texture::from_rgba(FRAME.0, FRAME.1, pixels).expect("a frame-sized texture")
+}
+
+/// Picture 1 from `source` under `change`.
+fn one(source: PictureSource, change: PictureChange) -> Pictures {
+    let mut pictures = Pictures::default();
+    show(&mut pictures, 1, source, change);
+    pictures
+}
+
+fn window(file: &str, width: i32, height: i32) -> PictureSource {
+    PictureSource::Window {
+        file: file.to_owned(),
+        width,
+        height,
+    }
+}
+
+/// Pictures whose CPU draw writes each pixel once, with the change that shapes them.
+fn single_coverage_sources() -> Vec<(PictureSource, PictureChange)> {
+    let plain = PictureChange::default;
+    let stretched = PictureChange {
+        zoom_width: Some(170),
+        zoom_height: Some(130),
+        ..plain()
+    };
+    let turned = PictureChange {
+        angle: Some(300),
+        ..plain()
+    };
+    vec![
+        (window("skin", 50, 30), plain()),
+        (window("<GRADX-999-111>", 40, 20), plain()),
+        (window("<GRADY-111-999>", 40, 20), plain()),
+        (window("<CIRCLE>", 31, 21), plain()),
+        (window("<TRI-DOWN>", 31, 21), plain()),
+        (window("<LINE>", 41, 17), plain()),
+        (text("Wolf"), stretched),
+        (text("Wolf"), turned),
+    ]
+}
+
+/// The states one unpainted bake serves: moved, faded, colored and blended.
+fn repaints(base: PictureChange) -> Vec<PictureChange> {
+    let placed = |x, y| PictureChange {
+        x: Some(x),
+        y: Some(y),
+        ..base.clone()
+    };
+    let faded = |opacity, color, blend| PictureChange {
+        opacity: Some(opacity),
+        color: Some(color),
+        blend: Some(blend),
+        ..placed(37, 29)
+    };
+    vec![
+        placed(30, 30),
+        placed(41, 27),
+        faded(100, [100, 100, 100], BlendMode::Normal),
+        faded(1, [100, 100, 100], BlendMode::Normal),
+        faded(255, [60, 100, 31], BlendMode::Normal),
+        faded(173, [99, 1, 77], BlendMode::Normal),
+        faded(200, [100, 70, 100], BlendMode::Add),
+        faded(128, [100, 100, 50], BlendMode::Subtract),
+        faded(230, [80, 100, 100], BlendMode::Multiply),
+        faded(0, [100, 100, 100], BlendMode::Normal),
+        faded(255, [100, 100, 100], BlendMode::Normal),
+    ]
+}
+
+#[test]
+fn a_moved_faded_colored_or_blended_bake_draws_the_cpus_pixels() {
+    let Some(mut gpu) = renderer() else { return };
+    let images = InlineImages::new();
+    let map = opaque_background();
+    for (source, base) in single_coverage_sources() {
+        let mut bakes = PictureBakes::new();
+        for (step, change) in repaints(base).into_iter().enumerate() {
+            let pictures = one(source.clone(), change);
+            let (on_gpu, on_cpu) =
+                draw_both_over(&mut gpu, &pictures, &mut bakes, &images, (None, &map));
+            // The blend unit may round a translucent texel one off the CPU's integers.
+            // Opaque texels are the CPU's; the blend unit may round a translucent one a step
+            // off its integers (the skin's texels are translucent).
+            let skin = source.file() == Some("skin");
+            if step < 2 && !skin {
+                assert_eq!(on_gpu.pixels, on_cpu.pixels, "{source:?} step {step}");
+            }
+            assert_close(&on_gpu, &on_cpu, 1);
+            let (fresh, _) = draw_both_over(
+                &mut gpu,
+                &pictures,
+                &mut PictureBakes::new(),
+                &images,
+                (None, &map),
+            );
+            assert_eq!(on_gpu.pixels, fresh.pixels, "{source:?} step {step}");
+            assert_eq!(bakes.draws(), 1, "{source:?} step {step}");
+        }
+    }
+}
+
+#[test]
+fn pictures_whose_strokes_overlap_or_brighten_past_255_hold_their_paint() {
+    let Some(mut gpu) = renderer() else { return };
+    let images = InlineImages::new();
+    let plain = PictureChange::default;
+    // Outlines, wide diagonals, a window under two corners wide and plain text paint some
+    // pixels twice; a brightness above 255 is two passes.
+    let cases = [
+        (window("<SQUARE>FRAME", 30, 20), [100, 100, 100]),
+        (window("<LINE-5>", 41, 27), [100, 100, 100]),
+        (window("skin", 10, 30), [100, 100, 100]),
+        (text("Wolf"), [100, 100, 100]),
+        (window("skin", 50, 30), [200, 150, 100]),
+        (window("<GRADY-111-999>", 40, 20), [180, 100, 100]),
+    ];
+    for (source, color) in cases {
+        let mut bakes = PictureBakes::new();
+        let mut draws = 0;
+        for opacity in [255, 120] {
+            let change = PictureChange {
+                opacity: Some(opacity),
+                color: Some(color),
+                x: Some(30),
+                y: Some(30),
+                ..plain()
+            };
+            let pictures = one(source.clone(), change);
+            let (on_gpu, on_cpu) = draw_both_baked(&mut gpu, &pictures, &mut bakes, &images);
+            assert_close(&on_gpu, &on_cpu, 3);
+            assert!(bakes.draws() > draws, "{source:?} is painted on the CPU");
+            draws = bakes.draws();
+        }
+    }
+}
+
+#[test]
+fn a_bake_shifted_across_the_frames_edges_draws_the_cpus_pixels() {
+    let Some(mut gpu) = renderer() else { return };
+    let images = InlineImages::new();
+    // Inside, partly past each edge and back: what a move brings in is drawn again, what it
+    // only takes out is shifted.
+    let path = [
+        (30, 30),
+        (-9, 30),
+        (-15, 30),
+        (30, -7),
+        (101, 30),
+        (109, 30),
+        (30, 81),
+        (-4, -4),
+        (30, 30),
+        (33, 31),
+    ];
+    let sources = [
+        window("skin", 40, 26),
+        window("<GRADX-999-111>", 40, 20),
+        window("<CIRCLE>", 31, 21),
+        window("<TRI-LEFT>", 31, 21),
+        window("<LINE-7>", 41, 17),
+        text("Wolf"),
+    ];
+    for source in sources {
+        let mut bakes = PictureBakes::new();
+        for (x, y) in path {
+            let pictures = one(source.clone(), at(x, y));
+            let (on_gpu, _) = draw_both_baked(&mut gpu, &pictures, &mut bakes, &images);
+            let (fresh, on_cpu) =
+                draw_both_baked(&mut gpu, &pictures, &mut PictureBakes::new(), &images);
+            assert_eq!(on_gpu.pixels, fresh.pixels, "{source:?} at {x},{y}");
+            assert_close(&on_gpu, &on_cpu, 3);
+        }
+    }
 }

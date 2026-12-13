@@ -49,16 +49,16 @@ use wolf_render::font_engine::DeferredGlyph;
 use wolf_render::screen_mask::{SceneMask, ScreenMask};
 use wolf_render::{
     AttachView, AttachedPictures, AudioLevels, AudioStatus, AudioTelemetry, BilinearCache,
-    Camera2D, ChoiceFade, ChoiceLayout, ChoiceLook, ChoicePlacement, Color, ContinueIconPlacement,
-    ContinueIconState, ContinueLook, CursorLook, CursorPulse, DiagnosticHud, EntryColors,
-    FONT_SLOTS, FilteredTextureCache, Fog, FontEngine, FrameBuffer, HudView, InlineImages,
-    MessageOrigin, OverlayCanvas, Panorama, PerfStats, PhaseTimes, PictureLayer, PictureOrder,
-    PictureSlot, PictureStack, Preedit, RenderEntity, Scene, SceneInsets, SceneTone, Shadow,
-    SheetLayout, SheetOverlays, StreamProgress, TapRing, TextPictureCache, Texture, TileMapView,
-    ToneSplit, WindowSkin, WindowStyle, apply_rule_transition, apply_screen_flash,
-    apply_transition, choice_image_widths, message_window_rect, render_choice_cursor,
-    render_choices_with_images, render_key_input_at, render_message, render_scene_stacked_toned,
-    render_scene_with_toned, shadow_texture,
+    Camera2D, ChoiceFade, ChoiceLayout, ChoiceLook, ChoicePart, ChoicePlacement, Color,
+    ContinueIconPlacement, ContinueIconState, ContinueLook, CursorLook, CursorPulse, DiagnosticHud,
+    EntryColors, FONT_SLOTS, FilteredTextureCache, Fog, FontEngine, FrameBuffer, HudView,
+    InlineImages, MessageOrigin, OverlayCanvas, Panorama, PerfStats, PhaseTimes, PictureLayer,
+    PictureOrder, PictureSlot, PictureStack, Preedit, RenderEntity, Scene, SceneInsets, SceneTone,
+    Shadow, SheetLayout, SheetOverlays, StreamProgress, TapRing, TextPictureCache, Texture,
+    TileMapView, ToneSplit, WindowSkin, WindowStyle, apply_rule_transition, apply_screen_flash,
+    apply_transition, choice_image_widths, message_window_rect, render_choices_part,
+    render_key_input_at, render_message, render_scene_stacked_toned, render_scene_with_toned,
+    shadow_texture,
 };
 
 use crate::assets::{

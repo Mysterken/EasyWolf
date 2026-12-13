@@ -2,6 +2,8 @@
 
 use super::*;
 use wolf_render::Rect;
+#[cfg(feature = "gpu")]
+use wolf_render::choice_cursor_box;
 
 /// Rows of `SysDataBase` type 12 that Game.exe draws a keyboard input with: the text, the input
 /// method's composition background, and the underline and cursor.
@@ -1012,6 +1014,44 @@ impl EngineHost {
         Some((entry, at, colors))
     }
 
+    /// How the windows are drawn: how many times what is drawn is enlarged onto the frame
+    /// shown, and the scale it is drawn at. Retro text is drawn small and enlarged.
+    pub(super) fn window_scaling(&self) -> (u32, u32) {
+        let retro = self.ui_scale > 1 && self.fonts.borrow().font_mode() == FontMode::Retro;
+        if retro {
+            (self.ui_scale, 1)
+        } else {
+            (1, self.ui_scale)
+        }
+    }
+
+    /// Where [`Self::draw_windows_on`] puts the choice cursor of a `shown`-sized frame, on the
+    /// surface it draws on (before any retro enlargement): its box's top-left and size.
+    #[cfg(feature = "gpu")]
+    pub(super) fn choice_cursor_place(
+        &self,
+        shown: (u32, u32),
+    ) -> Option<((i32, i32), (u32, u32))> {
+        let prompt = self.events.shown_choices()?;
+        let (enlargement, scale) = self.window_scaling();
+        let surface = (shown.0 / enlargement.max(1), shown.1 / enlargement.max(1));
+        let placement = self.choice_placement().scaled(scale);
+        let fonts = self.fonts.borrow();
+        let style = WindowStyle {
+            skin: &self.window_skin,
+            images: &self.inline_images,
+            fonts: &fonts,
+            scale,
+        };
+        choice_cursor_box(
+            surface,
+            (&prompt.options, &prompt.images),
+            prompt.cursor,
+            placement,
+            style,
+        )
+    }
+
     /// The message and choice windows and the input box, over the frame
     /// shown.
     pub(super) fn render_windows(&mut self) {
@@ -1031,9 +1071,8 @@ impl EngineHost {
         // logical size and the frame is enlarged afterwards: the
         // windows are drawn on the logical frame and only what they change
         // is enlarged into the presentation.
-        let retro = self.ui_scale > 1 && self.fonts.borrow().font_mode() == FontMode::Retro;
-        let enlargement = self.ui_scale;
-        let scale = if retro { 1 } else { enlargement };
+        let (enlargement, scale) = self.window_scaling();
+        let retro = enlargement > 1;
         // The logical frame and its copy are last frame's, for their allocations.
         let (mut logical, mut before) = std::mem::take(&mut self.retro_frames);
         let presentation = retro.then(|| {
@@ -1052,7 +1091,7 @@ impl EngineHost {
         let base_size = u32::try_from(self.system_var(SYSTEM_BASE_FONT_SIZE)).unwrap_or(0);
         font_engine.borrow_mut().set_base_size(base_size);
         let fonts = font_engine.borrow();
-        let look = pass.choice_look(self.choice_look());
+        let look = self.choice_look();
         let placement = self.choice_placement().scaled(scale);
         let mut continue_look = self.continue_look();
         continue_look.placement = continue_look.placement.scaled(scale);
@@ -1065,7 +1104,7 @@ impl EngineHost {
             scale,
         };
         let key_input = self.key_input_view();
-        let others = matches!(pass, WindowsPass::All | WindowsPass::NoCursor);
+        let others = matches!(pass, WindowsPass::All | WindowsPass::BelowCursor);
         let draw = |target: &mut FrameBuffer| {
             if let Some((entry, at, colors)) = key_input.as_ref().filter(|_| others) {
                 let composition = entry.composition();
@@ -1101,24 +1140,15 @@ impl EngineHost {
                     style,
                 );
             }
-            match choices {
-                Some(prompt) if pass == WindowsPass::CursorOnly => render_choice_cursor(
-                    target,
-                    (&prompt.options, &prompt.images),
-                    prompt.cursor,
-                    placement,
-                    style,
-                    look,
-                ),
-                Some(prompt) => render_choices_with_images(
+            if let Some(prompt) = choices {
+                render_choices_part(
                     target,
                     (&prompt.options, &prompt.colors, &prompt.images),
                     prompt.cursor,
                     placement,
                     style,
-                    look,
-                ),
-                None => {}
+                    (look, pass.choice_part(retro)),
+                );
             }
         };
         let glyphs = if retro {
@@ -1150,27 +1180,23 @@ impl EngineHost {
 pub(super) enum WindowsPass {
     /// Every window, as the CPU frame draws them.
     All,
-    /// Every window, the choice cursor left out.
-    NoCursor,
-    /// The choice cursor alone.
-    CursorOnly,
-    /// The choices' text alone: neither their window, nor the cursor, nor the other windows.
-    ChoiceRows,
+    /// What lies under the choice cursor: every other window, and the choice window.
+    BelowCursor,
+    /// The choices' text over the cursor, alone.
+    AboveCursor,
 }
 
 impl WindowsPass {
-    /// The choice window's look for this pass.
-    fn choice_look(self, look: ChoiceLook) -> ChoiceLook {
+    /// The part of the choice window this pass draws. Retro text is drawn after every window,
+    /// so all of it lies over the cursor.
+    fn choice_part(self, retro: bool) -> ChoicePart {
         match self {
-            Self::All | Self::CursorOnly => look,
-            Self::NoCursor => ChoiceLook {
-                cursor_shown: false,
-                ..look
+            Self::All => ChoicePart::Whole,
+            Self::BelowCursor => ChoicePart::BelowCursor {
+                earlier_rows: !retro,
             },
-            Self::ChoiceRows => ChoiceLook {
-                cursor_shown: false,
-                opacity: 0,
-                ..look
+            Self::AboveCursor => ChoicePart::AboveCursor {
+                earlier_rows: retro,
             },
         }
     }
