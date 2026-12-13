@@ -26,6 +26,8 @@ pub(super) struct AviVideo {
     /// The chunk whose pixels `rgba` holds.
     converted: Option<usize>,
     rgba: Vec<u8>,
+    /// Whether every pixel of `rgba` is fully opaque.
+    opaque: bool,
 }
 
 /// The fields of a `BITMAPINFOHEADER` the decoder uses.
@@ -235,6 +237,7 @@ impl AviVideo {
             position: None,
             converted: None,
             rgba: Vec::new(),
+            opaque: false,
         })
     }
 
@@ -275,11 +278,12 @@ impl AviVideo {
         let Some(data) = self.bytes.get(start..start + needed) else {
             return;
         };
-        self.rgba = convert(
+        self.opaque = convert(
             data,
             (self.info.width as usize, self.info.height as usize),
             self.bytes_per_pixel,
             self.top_down,
+            &mut self.rgba,
         );
         self.converted = Some(source);
     }
@@ -288,9 +292,15 @@ impl AviVideo {
     pub(super) fn rgba(&mut self) -> Option<&[u8]> {
         self.converted.map(|_| &self.rgba[..])
     }
+
+    /// Whether every pixel of [`Self::rgba`] is fully opaque.
+    pub(super) fn is_opaque(&self) -> bool {
+        self.opaque
+    }
 }
 
-/// Converts one frame of padded BGR or BGRA rows to top-down RGBA. A 32-bit frame whose alpha
+/// Converts one frame of padded BGR or BGRA rows to top-down RGBA in `out`; whether every pixel
+/// came out fully opaque. A 32-bit frame whose alpha
 /// bytes are all zero is the usual "unused byte" layout of `BI_RGB` and reads as opaque; one with
 /// any alpha keeps it.
 fn convert(
@@ -298,16 +308,19 @@ fn convert(
     (width, height): (usize, usize),
     bytes_per_pixel: usize,
     top_down: bool,
-) -> Vec<u8> {
+    out: &mut Vec<u8>,
+) -> bool {
     let stride = (width * bytes_per_pixel).next_multiple_of(4);
-    let mut out = Vec::with_capacity(width * height * 4);
-    let mut any_alpha = false;
+    out.clear();
+    out.reserve(width * height * 4);
+    let (mut any_alpha, mut all_opaque) = (false, true);
     for dy in 0..height {
         let row = if top_down { dy } else { height - 1 - dy };
         let line = &data[row * stride..row * stride + width * bytes_per_pixel];
         for pixel in line.chunks_exact(bytes_per_pixel) {
             let alpha = pixel.get(3).copied().unwrap_or(255);
             any_alpha |= alpha != 0;
+            all_opaque &= alpha == 255;
             out.extend_from_slice(&[pixel[2], pixel[1], pixel[0], alpha]);
         }
     }
@@ -315,6 +328,7 @@ fn convert(
         for pixel in out.as_chunks_mut::<4>().0 {
             pixel[3] = 255;
         }
+        all_opaque = true;
     }
-    out
+    all_opaque
 }

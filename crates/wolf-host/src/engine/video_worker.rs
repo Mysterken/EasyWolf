@@ -1,4 +1,4 @@
-//! The background decode-ahead worker of one playing `.ogv` picture: a thread
+//! The background decode-ahead worker of one playing video picture: a thread
 //! opens the video and decodes frames into a short ring the simulation thread
 //! drains, so video decoding never runs inside the 60 Hz step.
 //!
@@ -14,7 +14,7 @@ use std::thread::JoinHandle;
 use wolf_core::VideoAudioClip;
 use wolf_render::Texture;
 
-use super::videos::{audio_clip, texture_from_rgba};
+use super::videos::{FramePool, audio_clip, video_texture};
 use crate::video::{PlaybackClock, Video, seq_to_frame};
 
 /// How many decoded frames the worker keeps ahead of the engine clock.
@@ -41,6 +41,8 @@ struct RingState {
     meta: Option<Result<WorkerMeta, ()>>,
     /// Decoded frames in increasing sequence order.
     frames: VecDeque<DecodedFrame>,
+    /// Buffers of frames no longer needed, for the worker to refill.
+    spare: FramePool,
     /// The sequence number the engine clock asks for.
     wanted_seq: u64,
     /// Counts the seeks: a worker that sees it change drops what it was decoding and goes on
@@ -110,6 +112,7 @@ impl AsyncVideoPlayer {
             Mutex::new(RingState {
                 meta: None,
                 frames: VecDeque::new(),
+                spare: FramePool::default(),
                 wanted_seq: 0,
                 epoch: 0,
                 audio: None,
@@ -149,6 +152,17 @@ impl AsyncVideoPlayer {
         lock(&self.shared).audio.take()
     }
 
+    /// Takes back the texture a newer frame of this video replaced, for its buffer.
+    pub(super) fn recycle(&self, texture: Texture) {
+        let mut state = lock(&self.shared);
+        if state.finished {
+            // Nothing more is decoded until a seek: hold no memory for it.
+            state.spare = FramePool::default();
+        } else {
+            state.spare.recycle(texture);
+        }
+    }
+
     /// Moves the clock on by one engine frame (none on the first tick, nor while paused), and
     /// takes the frame the clock stands at from the worker.
     pub(super) fn poll(&mut self, fresh: bool) -> Poll {
@@ -171,7 +185,9 @@ impl AsyncVideoPlayer {
         if std::mem::take(&mut self.reseek) {
             // Frames decoded for the old position are of no use: decode afresh from the new one.
             state.epoch += 1;
-            state.frames.clear();
+            while let Some(stale) = state.frames.pop_front() {
+                state.spare.recycle(stale.texture);
+            }
             state.finished = false;
             self.shown_seq = None;
             self.shared.1.notify_all();
@@ -183,7 +199,9 @@ impl AsyncVideoPlayer {
                 .front()
                 .is_some_and(|frame| frame.seq <= target)
             {
-                candidate = state.frames.pop_front();
+                if let Some(passed) = std::mem::replace(&mut candidate, state.frames.pop_front()) {
+                    state.spare.recycle(passed.texture);
+                }
             }
             if candidate.is_some() {
                 self.shared.1.notify_one();
@@ -243,11 +261,14 @@ impl AsyncVideoPlayer {
     }
 }
 
-/// The frame `video` is at as a texture.
-fn frame_texture(video: &mut Video) -> Option<Texture> {
+/// The frame `video` is at as a texture, in a buffer of `shared`'s pool when it has one.
+fn frame_texture(video: &mut Video, shared: &Shared) -> Option<Texture> {
     let info = video.info();
     let size = (info.width, info.height);
-    texture_from_rgba(size, video.rgba()?)
+    let opaque = video.is_opaque();
+    let rgba = video.rgba()?;
+    let buffer = lock(shared).spare.take(rgba.len() / 4);
+    video_texture(size, rgba, opaque, buffer)
 }
 
 /// Delivers `texture` as frame `seq` decoded in seek epoch `epoch`; whether the worker goes on.
@@ -258,6 +279,7 @@ fn deliver(shared: &Shared, epoch: u64, seq: u64, texture: Texture, last: bool) 
         return false;
     }
     if state.epoch != epoch {
+        state.spare.recycle(texture);
         return true;
     }
     state.frames.push_back(DecodedFrame { seq, texture });
@@ -311,7 +333,7 @@ fn run(bytes: &Arc<Vec<u8>>, looping: bool, shared: &Shared) {
     let audio = video.audio_pcm().map(audio_clip);
     video.seek(0);
     // A video whose first frame cannot be decoded is no playable video.
-    let Some(first) = frame_texture(&mut video) else {
+    let Some(first) = frame_texture(&mut video, shared) else {
         return;
     };
     let last = !looping && frame_count == 1;
@@ -346,7 +368,7 @@ fn run(bytes: &Arc<Vec<u8>>, looping: bool, shared: &Shared) {
             next_seq += 1;
             continue;
         }
-        let Some(texture) = frame_texture(&mut video) else {
+        let Some(texture) = frame_texture(&mut video, shared) else {
             return;
         };
         if !deliver(shared, epoch, next_seq, texture, last) {

@@ -225,6 +225,11 @@ impl VideoPlayer {
         self.video.rgba()
     }
 
+    /// Whether every pixel of [`Self::rgba`] is fully opaque ([`Video::is_opaque`]).
+    pub fn is_opaque(&self) -> bool {
+        self.video.is_opaque()
+    }
+
     /// Whether the clock runs (a pause or a speed of 0 or less stops it).
     pub fn is_playing(&self) -> bool {
         self.clock.is_playing()

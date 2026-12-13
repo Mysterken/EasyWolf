@@ -413,6 +413,15 @@ impl Video {
         }
     }
 
+    /// Whether every pixel of [`Self::rgba`] is fully opaque. Only a 32-bit `.avi` carries
+    /// alpha of its own.
+    pub fn is_opaque(&self) -> bool {
+        match &self.backend {
+            Backend::Theora(_) | Backend::Mp4(_) => true,
+            Backend::Avi(video) => video.is_opaque(),
+        }
+    }
+
     /// The audio track decoded to interleaved `f32` samples; `None` when the video has none (or
     /// its codec is not decoded), in which case it plays silently.
     pub fn audio_pcm(&self) -> Option<&DecodedVideoAudio> {

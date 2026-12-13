@@ -691,13 +691,15 @@ impl Mp4Video {
 
 /// Converts a 4:2:0 picture of `source` size to opaque RGBA of `target` size, filling `out`. The
 /// picture is cropped or padded with black where the two sizes differ. The matrix is the
-/// video-range BT.601 one the Theora backend uses. Whether the planes held a whole picture.
-fn to_rgba(
+/// video-range BT.601 one the Theora backend uses. Whether the planes held a whole picture; `out`
+/// is left alone when they did not.
+pub(super) fn to_rgba(
     source: (usize, usize),
     [luma, cb, cr]: [&[u8]; 3],
     target: (usize, usize),
     out: &mut Vec<u8>,
 ) -> bool {
+    const BLACK: [u8; 4] = [0, 0, 0, 255];
     let (src_w, src_h) = source;
     let chroma_w = src_w.div_ceil(2);
     let chroma_h = src_h.div_ceil(2);
@@ -707,26 +709,65 @@ fn to_rgba(
     {
         return false;
     }
-    out.clear();
-    out.reserve(target.0 * target.1 * 4);
-    let channel = |v: i32| u8::try_from((v >> 8).clamp(0, 255)).unwrap_or(0);
-    for y in 0..target.1 {
-        for x in 0..target.0 {
-            if x >= src_w || y >= src_h {
-                out.extend_from_slice(&[0, 0, 0, 255]);
-                continue;
-            }
-            let chroma_at = (y / 2) * chroma_w + x / 2;
-            let c = (i32::from(luma[y * src_w + x]) - 16) * 298 + 128;
-            let d = i32::from(cb[chroma_at]) - 128;
-            let e = i32::from(cr[chroma_at]) - 128;
-            out.extend_from_slice(&[
-                channel(c + 409 * e),
-                channel(c - 100 * d - 208 * e),
-                channel(c + 516 * d),
-                255,
-            ]);
+    // Every byte is written below, so what `out` held before does not matter.
+    out.resize(target.0 * target.1 * 4, 0);
+    if out.is_empty() {
+        return true;
+    }
+    let shown = (src_w.min(target.0), src_h.min(target.1));
+    for (y, row) in out.chunks_exact_mut(target.0 * 4).enumerate() {
+        let (picture, padding) = row.split_at_mut(if y < shown.1 { shown.0 * 4 } else { 0 });
+        padding.as_chunks_mut::<4>().0.fill(BLACK);
+        if picture.is_empty() {
+            continue;
+        }
+        let luma = &luma[y * src_w..][..shown.0];
+        let chroma_at = (y / 2) * chroma_w;
+        let cb = &cb[chroma_at..][..shown.0.div_ceil(2)];
+        let cr = &cr[chroma_at..][..shown.0.div_ceil(2)];
+        // Two pixels side by side share one chroma sample; an odd width leaves one at the end.
+        let (pairs, last) = picture.as_chunks_mut::<8>();
+        let (luma_pairs, last_luma) = luma.as_chunks::<2>();
+        for (((out, &[left, right]), &u), &v) in pairs.iter_mut().zip(luma_pairs).zip(cb).zip(cr) {
+            let chroma = Chroma::new(u, v);
+            let [r0, g0, b0, a0] = chroma.pixel(left);
+            let [r1, g1, b1, a1] = chroma.pixel(right);
+            *out = [r0, g0, b0, a0, r1, g1, b1, a1];
+        }
+        if let (Some(&y), Some(&u), Some(&v)) = (last_luma.first(), cb.last(), cr.last()) {
+            last.copy_from_slice(&Chroma::new(u, v).pixel(y));
         }
     }
     true
+}
+
+/// What one chroma sample adds to each channel of the pixels that share it.
+#[derive(Clone, Copy)]
+struct Chroma {
+    red: i32,
+    green: i32,
+    blue: i32,
+}
+
+impl Chroma {
+    fn new(cb: u8, cr: u8) -> Self {
+        let (d, e) = (i32::from(cb) - 128, i32::from(cr) - 128);
+        Self {
+            red: 409 * e,
+            green: -100 * d - 208 * e,
+            blue: 516 * d,
+        }
+    }
+
+    /// The opaque RGBA pixel of luma sample `luma`.
+    fn pixel(self, luma: u8) -> [u8; 4] {
+        let c = (i32::from(luma) - 16) * 298 + 128;
+        let channel = |v: i32| u8::try_from((v >> 8).clamp(0, 255)).unwrap_or(0);
+        [
+            channel(c + self.red),
+            channel(c + self.green),
+            channel(c + self.blue),
+            255,
+        ]
+    }
 }

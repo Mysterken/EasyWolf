@@ -6,7 +6,10 @@ use std::collections::HashMap;
 use crate::texture::Texture;
 
 /// The identity of a texture's pixels. Two textures with the same key must hold the same pixels:
-/// the atlas uploads a key once and then only reuses it.
+/// the atlas uploads a key once and then only reuses it. The one exception is the key of a
+/// [`TextureStream`](crate::TextureStream), whose pixels are told apart by the revision a
+/// [`DrawList`](super::DrawList) records with it: the atlas uploads over the same place when the
+/// revision changes.
 ///
 /// A host that knows its assets builds stable keys ([`Self::stable`]: a file or picture
 /// number and the generation it was loaded or redrawn at). [`Self::of_texture`] and
@@ -18,6 +21,9 @@ pub struct TextureKey(pub u64);
 /// The namespace bit of content keys, so they never equal a [`TextureKey::stable`] key.
 const CONTENT: u64 = 1 << 63;
 
+/// The [`TextureKey::stable`] namespace of texture streams; hosts use others.
+const STREAM_NAMESPACE: u8 = 0x7F;
+
 impl TextureKey {
     /// The key of asset `id` of `namespace` (a host-chosen kind: tilesets, pictures, ...) at
     /// `generation`, which must change whenever the asset's pixels do.
@@ -26,6 +32,11 @@ impl TextureKey {
         let namespace = (namespace as u64 & 0x7F) << 56;
         let id = (id as u64 & 0x00FF_FFFF) << 32;
         Self(namespace | id | generation as u64)
+    }
+
+    /// The key every frame of texture stream `stream` shares.
+    const fn of_stream(stream: u32) -> Self {
+        Self::stable(STREAM_NAMESPACE, stream, 0)
     }
 
     /// The key of `texture`'s size and pixels.
@@ -95,6 +106,10 @@ impl KeyCache {
 
     /// The content key of `texture`.
     pub fn key(&mut self, texture: &Texture) -> TextureKey {
+        // A frame of a stream keeps the stream's key: its pixels are not read.
+        if let Some((stream, _)) = texture.stream_frame() {
+            return TextureKey::of_stream(stream);
+        }
         let address = std::ptr::from_ref(texture) as usize;
         let pixels = texture.pixels.as_ptr() as usize;
         let size = (texture.width, texture.height);
@@ -188,6 +203,33 @@ impl Fnv {
 mod tests {
     use super::*;
     use crate::color::Color;
+
+    #[test]
+    fn frames_of_a_stream_share_a_key_the_revision_tells_apart() {
+        let mut stream = crate::TextureStream::new();
+        let mut other = crate::TextureStream::new();
+        let mut cache = KeyCache::new();
+        let frame = |shade: u8| {
+            let pixels = vec![Color::rgb(shade, 0, 0); 4];
+            Texture::from_rgba(2, 2, pixels).unwrap()
+        };
+        let (mut first, mut second, mut third) = (frame(1), frame(2), frame(1));
+        stream.stamp(&mut first);
+        stream.stamp(&mut second);
+        other.stamp(&mut third);
+        let key = cache.key(&first);
+        assert_eq!(cache.key(&second), key);
+        assert_ne!(cache.key(&third), key);
+        assert!(cache.is_empty(), "no pixels were hashed");
+
+        let revision = |texture: &Texture| {
+            let mut list = super::super::DrawList::new(Color::BLACK);
+            let texref = list.texture(key, texture);
+            list.texture_entry(texref).unwrap().revision
+        };
+        assert!(revision(&second) > revision(&first));
+        assert_eq!(revision(&frame(1)), 0);
+    }
 
     #[test]
     fn content_keys_follow_size_and_pixels() {

@@ -4240,6 +4240,49 @@ fn an_ogv_picture_plays_one_video_frame_every_two_steps() {
 }
 
 #[test]
+fn a_playing_video_decodes_into_the_buffer_of_the_frame_before() {
+    let file = "Picture/Noise_loop.ogv";
+    let mut host = host_with_videos(&[file]);
+    show_picture(&mut host, 1, file);
+    // The first frame, then the second one, which leaves the first one's buffer spare.
+    for _ in 0..3 {
+        host.step();
+    }
+    for _ in 0..8 {
+        let spare = host.videos.spare_buffers();
+        assert_eq!(spare.len(), 1);
+        let shown = host.picture_textures[file].pixels.as_ptr();
+        host.step();
+        host.step();
+        assert_eq!(host.picture_textures[file].pixels.as_ptr(), spare[0]);
+        assert_eq!(host.videos.spare_buffers(), [shown]);
+    }
+    erase_picture(&mut host, 1);
+    host.step();
+    assert!(host.videos.spare_buffers().is_empty());
+}
+
+#[test]
+fn the_frame_pool_is_bounded_and_skips_buffers_too_small() {
+    let frame = |edge: u32| {
+        let pixels = vec![Color::BLACK; (edge * edge) as usize];
+        Texture::from_opaque_rgba(edge, edge, pixels).unwrap()
+    };
+    let mut pool = super::videos::FramePool::default();
+    pool.recycle(frame(1));
+    let large = frame(8);
+    let kept = large.pixels.as_ptr();
+    pool.recycle(large);
+    let taken = pool.take(64);
+    assert_eq!((taken.as_ptr(), taken.len()), (kept, 0));
+    assert_eq!(pool.len(), 1, "the small buffer is still kept");
+    for _ in 0..20 {
+        pool.recycle(frame(2));
+    }
+    assert_eq!(pool.len(), 6, "the oldest ones are dropped");
+}
+
+#[test]
 fn a_video_reports_its_size_and_timing_to_picture_info() {
     let mut host = host_with_videos(&["Picture/Noise.ogv"]);
     show_picture(&mut host, 1, "Picture/Noise.ogv");

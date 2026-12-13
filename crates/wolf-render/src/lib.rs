@@ -142,7 +142,7 @@ pub use sprite::{
 };
 pub use tap_ring::TapRing;
 pub use text_layout::{PlacedGlyph, PlacedImage, PlacedRuby, TextLayout, TextView};
-pub use texture::{Rect, Texture};
+pub use texture::{Rect, Texture, TextureStream};
 pub use tilemap::{
     AUTOTILE_ROWS, BASE_TILESET_COLUMNS, StarFilter, TileMapView, render_autotile, render_layer,
 };

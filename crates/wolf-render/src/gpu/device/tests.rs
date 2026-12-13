@@ -5,8 +5,8 @@
 use super::*;
 use crate::gpu::atlas::AtlasConfig;
 use crate::gpu::draw_list::{Filter, Paint, Shape, rule_mask};
-use crate::gpu::key::TextureKey;
-use crate::texture::{Rect, Texture};
+use crate::gpu::key::{KeyCache, TextureKey};
+use crate::texture::{Rect, Texture, TextureStream};
 use crate::tone::{apply_screen_flash, apply_screen_tone};
 use crate::transition::{apply_rule_transition, apply_transition};
 use wolf_core::picture::BlendMode;
@@ -436,5 +436,45 @@ fn every_blend_mode_matches_the_cpu_whether_warmed_ahead_or_built_on_demand() {
         BlendMode::Multiply,
     ] {
         assert_close(&scene(&mut lazy, blend), &scene(&mut warmed, blend), 0);
+    }
+}
+
+#[test]
+fn a_streams_frames_stay_one_resident_texture_beside_static_ones() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    // A page-sized stream and one above the standalone size.
+    for size in [(64, 32), (1024, 768)] {
+        let mut stream = TextureStream::new();
+        let mut keys = KeyCache::new();
+        let background = patterned(16, 16, 1);
+        let mut held = None;
+        for seed in 2..7 {
+            let mut frame = patterned_binary(size.0, size.1, seed);
+            stream.stamp(&mut frame);
+            let mut list = DrawList::new(Color::BLACK);
+            let video = list.texture(keys.key(&frame), &frame);
+            list.blit(video, Rect::new(0, 0, SIZE.0, 32), (0, 0), Paint::PLAIN);
+            let still = list.texture(keys.key(&background), &background);
+            list.blit(still, Rect::new(0, 0, 16, 16), (0, 40), Paint::PLAIN);
+            let shown = rendered(&mut renderer, &list, SIZE);
+            let mut wanted = FrameBuffer::new(SIZE.0, SIZE.1);
+            wanted.clear(Color::BLACK);
+            frame.blit_rect(&mut wanted, 0, 0, Rect::new(0, 0, SIZE.0, 32));
+            background.blit_rect(&mut wanted, 0, 40, Rect::new(0, 0, 16, 16));
+            assert_close(&shown, &wanted, 0);
+
+            let stats = renderer.stats();
+            let places = (stats.resident, stats.standalone, stats.color_pages);
+            if let Some(before) = held.replace((places, stats.vram_bytes)) {
+                assert_eq!(before, (places, stats.vram_bytes), "{size:?} frame {seed}");
+                assert_eq!(stats.uploads, 1, "only the stream is written again");
+                assert_eq!(
+                    stats.upload_bytes,
+                    u64::from(size.0) * u64::from(size.1) * 4
+                );
+            }
+        }
     }
 }

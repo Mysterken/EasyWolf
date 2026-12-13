@@ -232,7 +232,8 @@ impl GpuRenderer {
                 log::warn!("a rule transition needs a mask texture");
                 continue;
             };
-            if let Some(resident) = self.masks.resolve(gpu, entry.key, bytes, size) {
+            let id = (entry.key, entry.revision);
+            if let Some(resident) = self.masks.resolve(gpu, id, bytes, size) {
                 rules.insert(index, RuleSource { resident, size });
             }
         }
@@ -243,12 +244,13 @@ impl GpuRenderer {
         let entry = list.texture_entry(quad.texture)?;
         let gpu = (&self.device, &self.queue);
         let size = entry.source.size();
+        let id = (entry.key, entry.revision);
         let (resident, mask) = match entry.source {
             Source::Rgba { pixels, .. } => {
                 let bytes: &[u8] = bytemuck::cast_slice(pixels);
-                (self.colors.resolve(gpu, entry.key, bytes, size)?, false)
+                (self.colors.resolve(gpu, id, bytes, size)?, false)
             }
-            Source::Mask { bytes, .. } => (self.masks.resolve(gpu, entry.key, bytes, size)?, true),
+            Source::Mask { bytes, .. } => (self.masks.resolve(gpu, id, bytes, size)?, true),
         };
         let Resident { binding, origin } = resident;
         let page = match binding {

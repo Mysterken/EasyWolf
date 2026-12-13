@@ -967,6 +967,7 @@ fn top_left(frame: &FrameBuffer, size: (u32, u32)) -> FrameBuffer {
 #[cfg(test)]
 mod tests {
     use wolf_core::EventScope;
+    use wolf_core::picture::{PictureAction, PictureChange, PictureCommand};
     use wolf_parsers::{EventCommand, WolfString};
     use wolf_render::Texture;
     use wolf_render::gpu::headless_device;
@@ -979,6 +980,49 @@ mod tests {
         let mut host = EngineHost::new(AssetLoader::load_from(None));
         host.attach_gpu_renderer(GpuRenderer::new(&device, &queue));
         Some(host)
+    }
+
+    #[test]
+    fn a_playing_video_is_written_over_its_one_texture() {
+        let Some((device, queue)) = headless_device() else {
+            return;
+        };
+        let file = "Picture/Noise_loop.ogv";
+        let mut memory = crate::files::MemoryFiles::new();
+        memory.insert(file, crate::video::tests::sample_file());
+        let mut game = AssetLoader::load_from(None);
+        game.files = Some(crate::files::open_memory_files(memory));
+        let mut host = EngineHost::new(game);
+        host.attach_gpu_renderer(GpuRenderer::new(&device, &queue));
+        host.events.world.pictures.apply(PictureCommand {
+            ids: (1, 1),
+            delay: 0,
+            action: PictureAction::Show {
+                source: PictureSource::File(file.to_owned()),
+                change: PictureChange::default(),
+            },
+        });
+        run(&mut host, 1);
+        let stats = |host: &EngineHost| host.gpu.renderer.as_ref().map(GpuRenderer::stats);
+        let first = stats(&host).expect("a renderer is attached");
+        let mut uploads = 0;
+        // Twelve ticks are six frames of the three-frame video: two loops.
+        for tick in 0..12 {
+            run(&mut host, 1);
+            let now = stats(&host).expect("a renderer is attached");
+            assert_eq!(
+                (now.resident, now.standalone, now.vram_bytes),
+                (first.resident, first.standalone, first.vram_bytes),
+                "tick {tick}"
+            );
+            uploads += now.uploads;
+            let shown = host.gpu_frame().and_then(GpuRenderer::read_back).unwrap();
+            let video = &host.picture_textures[file];
+            for (x, y) in (0..16).flat_map(|y| (0..16).map(move |x| (x, y))) {
+                assert_eq!(shown.get_pixel(x, y), Some(video.get_pixel(x, y)), "{tick}");
+            }
+        }
+        assert_eq!(uploads, 6, "one upload for each new frame");
     }
 
     /// Runs one command and renders until its window has settled.
