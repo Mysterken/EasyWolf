@@ -1,5 +1,12 @@
 //! The render pipelines: a quad pipeline per blend mode and a pipeline per full-screen effect, all
 //! drawing into `Rgba8Unorm` targets holding premultiplied alpha.
+//!
+//! Compiling a pipeline is the slow part of a renderer's start on some drivers (Direct3D 12 above
+//! all), so only the normal-blend quad pipeline is built up front. Every other pipeline is built
+//! the first time a frame needs it, or earlier by [`Pipelines::warm_next`], which a caller drives
+//! once the first frame is on screen so that no later frame waits for one.
+
+use std::sync::OnceLock;
 
 use wolf_core::picture::BlendMode;
 
@@ -10,25 +17,112 @@ use crate::gpu::shaders;
 /// arithmetic on `0..=255` is what lands (an sRGB target would re-encode it).
 pub const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-/// The effect pipelines, by effect.
-pub(super) struct EffectPipelines {
-    pub(super) tone: wgpu::RenderPipeline,
-    pub(super) flash: wgpu::RenderPipeline,
-    pub(super) transition: wgpu::RenderPipeline,
-    pub(super) rule: wgpu::RenderPipeline,
-    pub(super) upscale: wgpu::RenderPipeline,
+/// The full-screen effects that draw, each with a pipeline of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EffectKind {
+    Tone,
+    Flash,
+    Transition,
+    Rule,
+    Upscale,
 }
 
-/// Every pipeline and the layouts of their bind groups.
+impl EffectKind {
+    /// Every effect, in the order of [`Pipelines`]'s slots.
+    const ALL: [Self; 5] = [
+        Self::Tone,
+        Self::Flash,
+        Self::Transition,
+        Self::Rule,
+        Self::Upscale,
+    ];
+
+    const fn index(self) -> usize {
+        match self {
+            Self::Tone => 0,
+            Self::Flash => 1,
+            Self::Transition => 2,
+            Self::Rule => 3,
+            Self::Upscale => 4,
+        }
+    }
+
+    /// The fragment entry point of the effect in `effect.wgsl`.
+    const fn fragment(self) -> &'static str {
+        match self {
+            Self::Tone => shaders::FS_TONE,
+            Self::Flash => shaders::FS_FLASH,
+            Self::Transition => shaders::FS_TRANSITION,
+            Self::Rule => shaders::FS_RULE,
+            Self::Upscale => shaders::FS_UPSCALE,
+        }
+    }
+}
+
+/// One of the renderer's pipelines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PipelineKind {
+    /// The quad pipeline of a blend mode.
+    Quad(BlendMode),
+    /// The pipeline of a full-screen effect.
+    Effect(EffectKind),
+}
+
+/// The blend modes, in the order of [`Pipelines`]'s quad slots.
+const BLENDS: [BlendMode; 4] = [
+    BlendMode::Normal,
+    BlendMode::Add,
+    BlendMode::Subtract,
+    BlendMode::Multiply,
+];
+
+const fn blend_index(blend: BlendMode) -> usize {
+    match blend {
+        BlendMode::Normal => 0,
+        BlendMode::Add => 1,
+        BlendMode::Subtract => 2,
+        BlendMode::Multiply => 3,
+    }
+}
+
+/// How many pipelines the renderer has in all.
+pub(super) const PIPELINE_COUNT: usize = BLENDS.len() + EffectKind::ALL.len();
+
+/// The order [`Pipelines::warm_next`] builds the pipelines in: the normal quads (built with the
+/// renderer), then the effects a frame meets soonest (the high-resolution upscale and the screen
+/// fades), then the other blend modes, and the rule transition last.
+pub(super) const WARM_ORDER: [PipelineKind; PIPELINE_COUNT] = [
+    PipelineKind::Quad(BlendMode::Normal),
+    PipelineKind::Effect(EffectKind::Upscale),
+    PipelineKind::Effect(EffectKind::Transition),
+    PipelineKind::Effect(EffectKind::Tone),
+    PipelineKind::Effect(EffectKind::Flash),
+    PipelineKind::Quad(BlendMode::Add),
+    PipelineKind::Quad(BlendMode::Subtract),
+    PipelineKind::Quad(BlendMode::Multiply),
+    PipelineKind::Effect(EffectKind::Rule),
+];
+
+/// The first pipeline of [`WARM_ORDER`] that `built` says is not built yet; `None` when every
+/// one is.
+pub(super) fn next_to_warm(built: impl Fn(PipelineKind) -> bool) -> Option<PipelineKind> {
+    WARM_ORDER.into_iter().find(|&kind| !built(kind))
+}
+
+/// Every pipeline, each built at most once and only when first asked for, and the layouts of their
+/// bind groups (built up front: they are cheap, and every bind group needs one).
 pub(super) struct Pipelines {
     pub(super) globals_layout: wgpu::BindGroupLayout,
     pub(super) textures_layout: wgpu::BindGroupLayout,
     pub(super) effect_layout: wgpu::BindGroupLayout,
-    normal: wgpu::RenderPipeline,
-    add: wgpu::RenderPipeline,
-    subtract: wgpu::RenderPipeline,
-    multiply: wgpu::RenderPipeline,
-    pub(super) effects: EffectPipelines,
+    device: wgpu::Device,
+    quad_layout: wgpu::PipelineLayout,
+    quad_module: wgpu::ShaderModule,
+    effect_pipeline_layout: wgpu::PipelineLayout,
+    /// `effect.wgsl`, parsed with the first effect pipeline built.
+    effect_module: OnceLock<wgpu::ShaderModule>,
+    quads: [OnceLock<wgpu::RenderPipeline>; BLENDS.len()],
+    effects: [OnceLock<wgpu::RenderPipeline>; EffectKind::ALL.len()],
 }
 
 fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
@@ -160,7 +254,18 @@ fn module(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModul
     })
 }
 
+/// The layout of the per-instance vertex buffer the quad pipelines read.
+const QUAD_BUFFERS: [Option<wgpu::VertexBufferLayout<'static>>; 1] =
+    [Some(wgpu::VertexBufferLayout {
+        array_stride: size_of::<QuadInstance>() as u64,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &INSTANCE_ATTRIBUTES,
+    })];
+
 impl Pipelines {
+    /// The layouts and shader modules of `device`, with only the normal-blend quad pipeline built:
+    /// the one nearly every frame draws with. The rest wait for [`Self::quads`],
+    /// [`Self::effect`] or [`Self::warm_next`].
     pub(super) fn new(device: &wgpu::Device) -> Self {
         let globals_layout = layout(device, "gpu globals", &[uniform_entry(0, false, 16)]);
         let textures_layout = layout(
@@ -184,80 +289,96 @@ impl Pipelines {
             bind_group_layouts: &[Some(&globals_layout), Some(&textures_layout)],
             immediate_size: 0,
         });
-        let quad_module = module(device, "quad.wgsl", shaders::QUAD);
-        let buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: size_of::<QuadInstance>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &INSTANCE_ATTRIBUTES,
-        })];
-        let quad = |label: &str, fragment: &str, blend: BlendMode| {
-            let stage = Stage {
-                module: &quad_module,
-                fragment,
-                blend: Some(blend_state(blend)),
-                buffers: &buffers,
-            };
-            pipeline(device, &quad_layout, label, &stage)
-        };
-        let normal = quad("gpu quads normal", shaders::FS_NORMAL, BlendMode::Normal);
-        let add = quad("gpu quads add", shaders::FS_WEIGHTED, BlendMode::Add);
-        let subtract = quad(
-            "gpu quads subtract",
-            shaders::FS_WEIGHTED,
-            BlendMode::Subtract,
-        );
-        let multiply = quad(
-            "gpu quads multiply",
-            shaders::FS_MULTIPLY,
-            BlendMode::Multiply,
-        );
-        let effects = EffectPipelines::new(device, &effect_layout);
-        Self {
+        let effect_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("gpu effects"),
+                bind_group_layouts: &[Some(&effect_layout)],
+                immediate_size: 0,
+            });
+        let pipelines = Self {
+            quad_module: module(device, "quad.wgsl", shaders::QUAD),
+            device: device.clone(),
             globals_layout,
             textures_layout,
             effect_layout,
-            normal,
-            add,
-            subtract,
-            multiply,
-            effects,
-        }
+            quad_layout,
+            effect_pipeline_layout,
+            effect_module: OnceLock::new(),
+            quads: Default::default(),
+            effects: Default::default(),
+        };
+        pipelines.quads(BlendMode::Normal);
+        pipelines
     }
 
-    /// The quad pipeline of `blend`.
-    pub(super) const fn quads(&self, blend: BlendMode) -> &wgpu::RenderPipeline {
-        match blend {
-            BlendMode::Normal => &self.normal,
-            BlendMode::Add => &self.add,
-            BlendMode::Subtract => &self.subtract,
-            BlendMode::Multiply => &self.multiply,
-        }
-    }
-}
-
-impl EffectPipelines {
-    fn new(device: &wgpu::Device, effect_layout: &wgpu::BindGroupLayout) -> Self {
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("gpu effects"),
-            bind_group_layouts: &[Some(effect_layout)],
-            immediate_size: 0,
-        });
-        let effect_module = module(device, "effect.wgsl", shaders::EFFECT);
-        let effect = |fragment: &str| {
+    /// The quad pipeline of `blend`, built now if this is the first time it is asked for.
+    pub(super) fn quads(&self, blend: BlendMode) -> &wgpu::RenderPipeline {
+        self.quads[blend_index(blend)].get_or_init(|| {
+            let (label, fragment) = match blend {
+                BlendMode::Normal => ("gpu quads normal", shaders::FS_NORMAL),
+                BlendMode::Add => ("gpu quads add", shaders::FS_WEIGHTED),
+                BlendMode::Subtract => ("gpu quads subtract", shaders::FS_WEIGHTED),
+                BlendMode::Multiply => ("gpu quads multiply", shaders::FS_MULTIPLY),
+            };
             let stage = Stage {
-                module: &effect_module,
+                module: &self.quad_module,
                 fragment,
+                blend: Some(blend_state(blend)),
+                buffers: &QUAD_BUFFERS,
+            };
+            pipeline(&self.device, &self.quad_layout, label, &stage)
+        })
+    }
+
+    /// The pipeline of the effect `kind`, built now if this is the first time it is asked for.
+    pub(super) fn effect(&self, kind: EffectKind) -> &wgpu::RenderPipeline {
+        self.effects[kind.index()].get_or_init(|| {
+            let module = self
+                .effect_module
+                .get_or_init(|| module(&self.device, "effect.wgsl", shaders::EFFECT));
+            let stage = Stage {
+                module,
+                fragment: kind.fragment(),
                 blend: None,
                 buffers: &[],
             };
-            pipeline(device, &layout, fragment, &stage)
-        };
-        Self {
-            tone: effect(shaders::FS_TONE),
-            flash: effect(shaders::FS_FLASH),
-            transition: effect(shaders::FS_TRANSITION),
-            rule: effect(shaders::FS_RULE),
-            upscale: effect(shaders::FS_UPSCALE),
+            pipeline(
+                &self.device,
+                &self.effect_pipeline_layout,
+                kind.fragment(),
+                &stage,
+            )
+        })
+    }
+
+    /// Whether the pipeline `kind` is built.
+    pub(super) fn is_built(&self, kind: PipelineKind) -> bool {
+        match kind {
+            PipelineKind::Quad(blend) => self.quads[blend_index(blend)].get().is_some(),
+            PipelineKind::Effect(effect) => self.effects[effect.index()].get().is_some(),
         }
+    }
+
+    /// How many of the [`PIPELINE_COUNT`] pipelines are built.
+    pub(super) fn built(&self) -> usize {
+        WARM_ORDER
+            .into_iter()
+            .filter(|&kind| self.is_built(kind))
+            .count()
+    }
+
+    /// Builds the next pipeline of [`WARM_ORDER`] not built yet, one per call so that a caller
+    /// can spread them over idle moments; whether every pipeline is built afterwards.
+    pub(super) fn warm_next(&self) -> bool {
+        match next_to_warm(|kind| self.is_built(kind)) {
+            Some(PipelineKind::Quad(blend)) => {
+                self.quads(blend);
+            }
+            Some(PipelineKind::Effect(effect)) => {
+                self.effect(effect);
+            }
+            None => return true,
+        }
+        next_to_warm(|kind| self.is_built(kind)).is_none()
     }
 }

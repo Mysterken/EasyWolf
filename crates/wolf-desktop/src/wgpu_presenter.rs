@@ -238,6 +238,10 @@ pub struct PresenterSettings {
     pub allow_cpu_adapter: bool,
     /// Which GPU is asked for where there are two: the integrated one unless `--gpu-power high`.
     pub power_preference: wgpu::PowerPreference,
+    /// The player's vsync setting as the window opens, when known: the swapchain is then
+    /// configured for it at once ([`WgpuPresenter::set_vsync`] would otherwise configure it a
+    /// second time on the first frame). `None` configures the `--present-mode` alone.
+    pub vsync: Option<VsyncMode>,
 }
 
 impl From<&PacingOptions> for PresenterSettings {
@@ -258,6 +262,7 @@ impl From<&PacingOptions> for PresenterSettings {
             prefer_mailbox: options.tick_source == TickSource::Timer,
             allow_cpu_adapter: options.renderer == RendererChoice::Wgpu,
             power_preference: options.gpu_power.to_wgpu(),
+            vsync: None,
         }
     }
 }
@@ -343,6 +348,35 @@ fn resolve_present_mode(
         choice.label()
     );
     (wgpu::PresentMode::AutoVsync, Some(notice))
+}
+
+/// The present mode the swapchain is first configured with: the player's vsync setting
+/// ([`present_mode_for`]) when `settings` carry it and `--present-mode` is the default automatic
+/// vsync, as [`WgpuPresenter::set_vsync`] would pick on the first frame; else the `--present-mode`
+/// ([`resolve_present_mode`]), with its notice when the surface does not offer it.
+fn initial_present_mode(
+    settings: &PresenterSettings,
+    supported: &[wgpu::PresentMode],
+) -> (wgpu::PresentMode, Option<String>) {
+    match settings.vsync {
+        Some(vsync) if settings.present_mode == PresentModeChoice::AutoVsync => (
+            present_mode_for(vsync, supported, settings.prefer_mailbox),
+            None,
+        ),
+        _ => resolve_present_mode(settings.present_mode, supported),
+    }
+}
+
+/// Whether a swapchain configured as `config` must be configured again to be `extent` pixels
+/// presenting with `mode`. Configuring is not free (it waits for the GPU and recreates the
+/// swapchain's images), so the same size and mode asked again, by a resize event that changes
+/// nothing or the per-frame vsync setting, leave it be.
+fn needs_configure(
+    config: &wgpu::SurfaceConfiguration,
+    extent: (u32, u32),
+    mode: wgpu::PresentMode,
+) -> bool {
+    (config.width, config.height, config.present_mode) != (extent.0, extent.1, mode)
 }
 
 /// The present mode for the player's vsync setting on a surface that offers `supported`: the mode
@@ -835,8 +869,7 @@ impl WgpuPresenter {
             .copied()
             .ok_or_else(|| init_error("alpha mode", "the surface supports no alpha mode"))?;
         let size = window.inner_size();
-        let (present_mode, notice) =
-            resolve_present_mode(settings.present_mode, &capabilities.present_modes);
+        let (present_mode, notice) = initial_present_mode(&settings, &capabilities.present_modes);
         if let Some(notice) = notice {
             eprintln!("notice: {notice}");
         }
@@ -902,7 +935,8 @@ impl WgpuPresenter {
             return;
         }
         let wanted = present_mode_for(mode, &self.supported_modes, self.prefer_mailbox);
-        if wanted != self.config.present_mode {
+        let extent = (self.config.width, self.config.height);
+        if needs_configure(&self.config, extent, wanted) {
             self.config.present_mode = wanted;
             self.surface.configure(&self.device, &self.config);
         }
@@ -938,7 +972,7 @@ impl WgpuPresenter {
             (size.width, size.height),
             self.device.limits().max_texture_dimension_2d,
         );
-        if (self.config.width, self.config.height) != (width, height) {
+        if needs_configure(&self.config, (width, height), self.config.present_mode) {
             self.config.width = width;
             self.config.height = height;
             // The work still using the old swapchain ends first: WSLg's Wayland compositor
@@ -1212,6 +1246,89 @@ mod tests {
             AutoVsync
         );
         assert_eq!(present_mode_for(VsyncMode::Mailbox, &all, false), Mailbox);
+    }
+
+    /// The settings of a timer-paced window (`prefer_mailbox`) under the default present mode.
+    fn startup_settings(vsync: Option<VsyncMode>) -> PresenterSettings {
+        let options = PacingOptions {
+            tick_source: TickSource::Timer,
+            ..PacingOptions::default()
+        };
+        PresenterSettings {
+            vsync,
+            ..PresenterSettings::from(&options)
+        }
+    }
+
+    #[test]
+    fn the_first_configure_uses_the_players_vsync_so_the_first_frame_keeps_it() {
+        use wgpu::PresentMode::{AutoVsync, Fifo, Immediate, Mailbox};
+        let all = [Fifo, Mailbox, Immediate];
+        for vsync in [
+            VsyncMode::AutoVsync,
+            VsyncMode::Mailbox,
+            VsyncMode::FifoRelaxed,
+            VsyncMode::Immediate,
+        ] {
+            let settings = startup_settings(Some(vsync));
+            let (first, notice) = initial_present_mode(&settings, &all);
+            assert_eq!(notice, None);
+            // What the first frame's `set_vsync` asks for is what the swapchain already has.
+            let per_frame = present_mode_for(vsync, &all, settings.prefer_mailbox);
+            assert_eq!(first, per_frame, "{vsync:?}");
+            let config = surface_config((640, 480), first);
+            assert!(
+                !needs_configure(&config, (640, 480), per_frame),
+                "{vsync:?}"
+            );
+        }
+        assert_eq!(
+            initial_present_mode(&startup_settings(Some(VsyncMode::Immediate)), &all).0,
+            Immediate
+        );
+        // Without the player's setting, the default present mode as before.
+        assert_eq!(
+            initial_present_mode(&startup_settings(None), &all).0,
+            AutoVsync
+        );
+    }
+
+    #[test]
+    fn an_explicit_present_mode_wins_over_the_players_vsync_at_startup() {
+        use wgpu::PresentMode::{Fifo, Immediate};
+        let settings = PresenterSettings {
+            present_mode: PresentModeChoice::Fifo,
+            ..startup_settings(Some(VsyncMode::Immediate))
+        };
+        assert_eq!(initial_present_mode(&settings, &[Fifo, Immediate]).0, Fifo);
+    }
+
+    #[test]
+    fn the_swapchain_is_configured_again_only_when_its_size_or_mode_changes() {
+        use wgpu::PresentMode::{Fifo, Mailbox};
+        let config = surface_config((800, 600), Fifo);
+        // A resize or scale-factor event that lands on the same size, and the per-frame vsync.
+        assert!(!needs_configure(&config, (800, 600), Fifo));
+        assert!(needs_configure(&config, (801, 600), Fifo));
+        assert!(needs_configure(&config, (800, 599), Fifo));
+        assert!(needs_configure(&config, (800, 600), Mailbox));
+    }
+
+    fn surface_config(
+        extent: (u32, u32),
+        present_mode: wgpu::PresentMode,
+    ) -> wgpu::SurfaceConfiguration {
+        wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: wgpu::TextureFormat::Bgra8Unorm,
+            width: extent.0,
+            height: extent.1,
+            present_mode,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            view_formats: vec![],
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        }
     }
     use super::*;
     use pretty_assertions::assert_eq;

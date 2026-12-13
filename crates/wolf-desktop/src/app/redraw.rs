@@ -6,6 +6,7 @@ use super::*;
 impl DesktopApp {
     /// The window asked for a frame.
     pub(super) fn on_redraw(&mut self) {
+        self.take_audio_links();
         self.poll_pads();
         // Frame-locked ticks run first, so the frame shows their result.
         let locked = self.vsync.as_mut().map(|steps| {
@@ -101,6 +102,7 @@ impl DesktopApp {
         self.host.record_ui_overlay(composed.elapsed());
         let timing = presenter.present(&self.host, self.session.layer());
         if timing.shown {
+            self.after_first_frame.presented();
             if let Some(rendered) = rendered {
                 self.pacing.note_render(rendered);
             }

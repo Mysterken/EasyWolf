@@ -174,6 +174,17 @@ impl EngineHost {
             .filter(|_| self.gpu.shows_gpu_frame)
     }
 
+    /// Builds one more of the scene renderer's pipelines that no frame has needed yet
+    /// ([`GpuRenderer::warm_next_pipeline`]); whether none is left to build, which is also the
+    /// answer without a renderer. A front end calls it in idle moments once its first frame is on
+    /// screen, so that the first fade or blend mode of the game does not stall its frame.
+    pub fn warm_gpu_pipeline(&self) -> bool {
+        self.gpu
+            .renderer
+            .as_ref()
+            .is_none_or(GpuRenderer::warm_next_pipeline)
+    }
+
     /// What the GPU drew last: the GPU line of the diagnostic HUD. `None` without a renderer.
     pub fn gpu_hud(&self) -> Option<GpuHud> {
         self.gpu.renderer.as_ref().map(|_| self.gpu.hud)

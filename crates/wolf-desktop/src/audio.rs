@@ -3,7 +3,7 @@
 //! `Data` directory. Fades come from [`wolf_core::AudioMixer`] as sink
 //! volumes.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,6 +24,11 @@ use wolf_host::native_audio::output::StreamLink;
 
 use crate::cpal_out;
 use crate::midi::{SoundFontSource, find_soundfont, soundfont_loader};
+
+mod deferred;
+
+use deferred::{Deferred, Journal, Opening};
+pub use deferred::{OutputHandles, OutputLinks};
 
 /// A handle on what the output stream reports, which the app reads once per frame for the
 /// developer HUD while the host owns the audio engine itself.
@@ -245,11 +250,29 @@ struct Output {
     videos: VideoVoices,
 }
 
+impl Output {
+    fn new(backend: Backend) -> Self {
+        Self {
+            backend,
+            bgm: RefCell::new(None),
+            bgs: RefCell::new(HashMap::new()),
+            sounds: RefCell::new(Vec::new()),
+            videos: VideoVoices::default(),
+        }
+    }
+}
+
 /// Plays audio on the default output device, or nothing when there is none
 /// (headless machines, containers): every call is then a no-op.
 pub struct DesktopAudio {
     library: SoundLibrary<DesktopFiles>,
-    output: Option<Output>,
+    /// The open device; empty while it is still opening, and for good without one.
+    output: OnceCell<Output>,
+    /// The device opening on a background thread and the calls made meanwhile, which play on it
+    /// once it opens ([`Self::open_in_background`]).
+    opening: RefCell<Option<Opening>>,
+    /// Where the window finds the probe and the UI voice once the device is open.
+    links: OutputLinks,
     /// Where MIDI music's SoundFont comes from; `None` skips it (only a [`DesktopAudio::silent`]
     /// player without [`DesktopAudio::with_soundfont`]).
     soundfont: Option<SoundFontSource>,
@@ -353,50 +376,119 @@ impl SoundFiles for DesktopFiles {
 }
 
 impl DesktopAudio {
-    /// Opens the default output device; without one, logs a warning and
-    /// stays silent. MIDI music uses the SoundFont [`find_soundfont`] finds
-    /// (the built-in one when there is no other), loaded when the first MIDI
-    /// track plays.
-    pub fn new(data_dir: Option<PathBuf>) -> Self {
+    /// Opens the default output device on a background thread, so that the window does not wait
+    /// for the system's audio stack; without a device, logs a warning and stays silent. MIDI music
+    /// uses the SoundFont [`find_soundfont`] finds (the built-in one when there is no other),
+    /// looked for while the device opens and loaded when the first MIDI track plays.
+    ///
+    /// Until the device is open, every call is kept and played on it once it is, in order, so
+    /// the title music and the first sounds are heard a moment late rather than lost. The engine
+    /// looks for the device at each call; the host's per-tick [`AudioEngine::take_errors`] is
+    /// one, so it is found within a tick of opening.
+    pub fn open_in_background(data_dir: Option<PathBuf>) -> Self {
+        let (sender, ready) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("audio-open".to_owned())
+            .spawn(move || {
+                // The engine may be gone already (the window closed at once): nothing to tell.
+                let _ = sender.send(Backend::open().map_err(|error| error.to_string()));
+            });
         let soundfont = find_soundfont(data_dir.as_deref());
-        let output = match Backend::open() {
-            Ok(backend) => Some(Output {
-                backend,
-                bgm: RefCell::new(None),
-                bgs: RefCell::new(HashMap::new()),
-                sounds: RefCell::new(Vec::new()),
-                videos: VideoVoices::default(),
-            }),
+        let audio = Self::silent(data_dir).with_soundfont(Some(soundfont));
+        match spawned {
+            Ok(_) => audio.wait_for(ready),
             Err(error) => {
-                eprintln!("warning: no audio output ({error}); running silent");
-                None
+                log::debug!("audio not opened in the background ({error}); opening it now");
+                audio.install(Backend::open().map_err(|error| error.to_string()));
             }
-        };
-        let mut audio = Self {
-            output,
-            ..Self::silent(data_dir).with_soundfont(Some(soundfont))
-        };
-        // MIDI is synthesized at the device's rate, so the mixer does not resample it.
-        if let Some(Backend::LowLatency(stream)) =
-            audio.output.as_ref().map(|output| &output.backend)
-        {
-            audio.library.set_midi_rate(stream.rate);
         }
         audio
+    }
+
+    /// Keeps the calls made from now on until `ready` sends the device.
+    fn wait_for(&self, ready: std::sync::mpsc::Receiver<Result<Backend, String>>) {
+        *self.opening.borrow_mut() = Some(Opening {
+            ready,
+            journal: Journal::default(),
+        });
+    }
+
+    /// Plays on the device `opened`, or stays silent without one, and hands the window its
+    /// handles on it ([`Self::links`]).
+    fn install(&self, opened: Result<Backend, String>) {
+        let backend = match opened {
+            Ok(backend) => backend,
+            Err(error) => {
+                eprintln!("warning: no audio output ({error}); running silent");
+                self.links.fill(OutputHandles {
+                    probe: None,
+                    ui_voice: None,
+                });
+                return;
+            }
+        };
+        // MIDI is synthesized at the device's rate, so the mixer does not resample it.
+        if let Backend::LowLatency(stream) = &backend {
+            self.library.set_midi_rate(stream.rate);
+        }
+        self.output.get_or_init(|| Output::new(backend));
+        self.links.fill(OutputHandles {
+            probe: self.probe(),
+            ui_voice: self.ui_voice(),
+        });
+    }
+
+    /// Takes the device when the opening thread has sent it, then makes on it the calls kept
+    /// meanwhile; does nothing while it is still opening, or once it has opened.
+    fn attach_if_ready(&self) {
+        let (opened, journal) = {
+            let mut slot = self.opening.borrow_mut();
+            let Some(opened) = slot.as_ref().and_then(Opening::poll) else {
+                return;
+            };
+            let Some(opening) = slot.take() else {
+                return;
+            };
+            (opened, opening.journal)
+        };
+        self.install(opened);
+        let (calls, dropped) = journal.into_calls();
+        if dropped > 0 {
+            log::warn!("{dropped} audio calls made while the device opened were not kept");
+        }
+        deferred::replay(self, calls);
+    }
+
+    /// Keeps the call `call` makes while the device is still opening; whether it was kept (the
+    /// caller then does nothing more).
+    fn defer(&self, call: impl FnOnce() -> Deferred) -> bool {
+        self.attach_if_ready();
+        let mut slot = self.opening.borrow_mut();
+        match slot.as_mut() {
+            Some(opening) => {
+                opening.journal.push(call());
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The open device; `None` while it is opening or without one.
+    fn output(&self) -> Option<&Output> {
+        self.output.get()
+    }
+
+    /// Where the window finds the probe ([`Self::probe`]) and the UI voice ([`Self::ui_voice`])
+    /// once the device is open, when that happens after the engine has moved into the host.
+    pub fn links(&self) -> OutputLinks {
+        self.links.clone()
     }
 
     /// A handle on what the output stream reports of its timing and health, for the developer
     /// HUD, that stays valid after the audio engine has moved into the host; `None` when rodio's
     /// default stream plays (it reports nothing) or there is no device.
     pub fn probe(&self) -> Option<AudioProbe> {
-        match &self.output.as_ref()?.backend {
-            Backend::LowLatency(stream) => Some(AudioProbe {
-                link: stream.link.clone(),
-            }),
-            Backend::Default { .. } => None,
-            #[cfg(test)]
-            Backend::Offline(_) => None,
-        }
+        probe_of(&self.output()?.backend)
     }
 
     /// The voice of the settings modal's sounds ([`UiVoice`]) on this engine's output, usable after
@@ -404,7 +496,7 @@ impl DesktopAudio {
     /// sounds play on, so the modal and the game share one stream, and it falls silent when the
     /// engine is dropped.
     pub fn ui_voice(&self) -> Option<UiVoice> {
-        self.output.as_ref().map(|output| output.backend.ui_voice())
+        self.output().map(|output| output.backend.ui_voice())
     }
 
     /// Resolves and decodes files but never opens a device; MIDI is skipped
@@ -416,7 +508,9 @@ impl DesktopAudio {
                 files: None,
                 errors: RefCell::new(Vec::new()),
             }),
-            output: None,
+            output: OnceCell::new(),
+            opening: RefCell::new(None),
+            links: OutputLinks::default(),
             soundfont: None,
         }
     }
@@ -436,8 +530,15 @@ impl DesktopAudio {
         self
     }
 
+    /// Whether the device is open (`false` while it is still opening).
     pub fn has_output(&self) -> bool {
-        self.output.is_some()
+        self.output().is_some()
+    }
+
+    /// Whether the device is still opening on its background thread.
+    pub fn is_opening(&self) -> bool {
+        self.attach_if_ready();
+        self.opening.borrow().is_some()
     }
 
     /// The SoundFont MIDI music uses, if any.
@@ -461,11 +562,17 @@ impl DesktopAudio {
 
 impl AudioEngine for DesktopAudio {
     fn take_errors(&self) -> Vec<String> {
+        // Called on every tick: where a device still opening is picked up.
+        self.attach_if_ready();
         std::mem::take(&mut *self.library.files.errors.borrow_mut())
     }
 
     fn active_sounds(&self) -> usize {
-        self.output.as_ref().map_or(0, |output| {
+        self.attach_if_ready();
+        if let Some(opening) = self.opening.borrow().as_ref() {
+            return opening.journal.sounds();
+        }
+        self.output().map_or(0, |output| {
             output
                 .sounds
                 .borrow()
@@ -476,7 +583,10 @@ impl AudioEngine for DesktopAudio {
     }
 
     fn play_sound(&self, sound: &SoundEffect) {
-        let Some(output) = &self.output else {
+        if self.defer(|| Deferred::Sound(sound.clone())) {
+            return;
+        }
+        let Some(output) = self.output() else {
             return;
         };
         let Some(decoded) = self.decode(&sound.file, "SE") else {
@@ -507,7 +617,10 @@ impl AudioEngine for DesktopAudio {
     }
 
     fn play_bgm(&self, bgm: &BgmTrack) {
-        let Some(output) = &self.output else {
+        if self.defer(|| Deferred::Bgm(bgm.clone())) {
+            return;
+        }
+        let Some(output) = self.output() else {
             return;
         };
         self.stop_bgm();
@@ -515,7 +628,10 @@ impl AudioEngine for DesktopAudio {
     }
 
     fn set_bgm_level(&self, level: f32) {
-        if let Some(output) = &self.output
+        if self.defer(|| Deferred::BgmLevel(level)) {
+            return;
+        }
+        if let Some(output) = self.output()
             && let Some(sink) = output.bgm.borrow().as_ref()
         {
             sink.set_volume(level);
@@ -523,7 +639,10 @@ impl AudioEngine for DesktopAudio {
     }
 
     fn play_bgs(&self, channel: i32, bgs: &BgmTrack) {
-        let Some(output) = &self.output else {
+        if self.defer(|| Deferred::Bgs(channel, bgs.clone())) {
+            return;
+        }
+        let Some(output) = self.output() else {
             return;
         };
         self.stop_bgs(channel);
@@ -533,7 +652,10 @@ impl AudioEngine for DesktopAudio {
     }
 
     fn set_bgs_level(&self, channel: i32, level: f32) {
-        if let Some(output) = &self.output
+        if self.defer(|| Deferred::BgsLevel(channel, level)) {
+            return;
+        }
+        if let Some(output) = self.output()
             && let Some(sink) = output.bgs.borrow().get(&channel)
         {
             sink.set_volume(level);
@@ -541,7 +663,10 @@ impl AudioEngine for DesktopAudio {
     }
 
     fn stop_bgs(&self, channel: i32) {
-        if let Some(output) = &self.output
+        if self.defer(|| Deferred::StopBgs(channel)) {
+            return;
+        }
+        if let Some(output) = self.output()
             && let Some(sink) = output.bgs.borrow_mut().remove(&channel)
         {
             sink.stop();
@@ -549,7 +674,10 @@ impl AudioEngine for DesktopAudio {
     }
 
     fn stop_sounds(&self, channel: Option<i32>) {
-        if let Some(output) = &self.output {
+        if self.defer(|| Deferred::StopSounds(channel)) {
+            return;
+        }
+        if let Some(output) = self.output() {
             output.sounds.borrow_mut().retain(|sound| {
                 let stop = channel.is_none_or(|channel| channel == sound.channel);
                 if stop {
@@ -561,7 +689,10 @@ impl AudioEngine for DesktopAudio {
     }
 
     fn stop_bgm(&self) {
-        if let Some(output) = &self.output
+        if self.defer(|| Deferred::StopBgm) {
+            return;
+        }
+        if let Some(output) = self.output()
             && let Some(sink) = output.bgm.borrow_mut().take()
         {
             sink.stop();
@@ -569,7 +700,10 @@ impl AudioEngine for DesktopAudio {
     }
 
     fn play_video_audio(&self, video: &VideoAudio) {
-        if let Some(output) = &self.output {
+        if self.defer(|| Deferred::Video(video.clone())) {
+            return;
+        }
+        if let Some(output) = self.output() {
             output
                 .videos
                 .play(video, |source| output.backend.play(source));
@@ -577,13 +711,19 @@ impl AudioEngine for DesktopAudio {
     }
 
     fn set_video_audio_state(&self, file: &str, state: VideoAudioState) {
-        if let Some(output) = &self.output {
+        if self.defer(|| Deferred::VideoState(file.to_owned(), state)) {
+            return;
+        }
+        if let Some(output) = self.output() {
             output.videos.set_state(file, state);
         }
     }
 
     fn seek_video_audio(&self, file: &str, ms: u32) {
-        if let Some(output) = &self.output {
+        if self.defer(|| Deferred::VideoSeek(file.to_owned(), ms)) {
+            return;
+        }
+        if let Some(output) = self.output() {
             output
                 .videos
                 .seek(file, ms, |source| output.backend.play(source));
@@ -591,9 +731,24 @@ impl AudioEngine for DesktopAudio {
     }
 
     fn stop_video_audio(&self, file: &str) {
-        if let Some(output) = &self.output {
+        if self.defer(|| Deferred::StopVideo(file.to_owned())) {
+            return;
+        }
+        if let Some(output) = self.output() {
             output.videos.stop(file);
         }
+    }
+}
+
+/// The probe of `backend`'s stream; `None` for rodio's default stream, which reports nothing.
+fn probe_of(backend: &Backend) -> Option<AudioProbe> {
+    match backend {
+        Backend::LowLatency(stream) => Some(AudioProbe {
+            link: stream.link.clone(),
+        }),
+        Backend::Default { .. } => None,
+        #[cfg(test)]
+        Backend::Offline(_) => None,
     }
 }
 
@@ -817,15 +972,123 @@ pub(crate) mod tests {
             memory.insert(file, wav(2, 44_100, &[4096; 400]));
         }
         let (controller, stream) = mixer(2, 44_100);
-        let mut audio = DesktopAudio::silent(None).with_files(wolf_host::open_memory_files(memory));
-        audio.output = Some(Output {
-            backend: Backend::Offline(controller),
-            bgm: RefCell::new(None),
-            bgs: RefCell::new(HashMap::new()),
-            sounds: RefCell::new(Vec::new()),
-            videos: VideoVoices::default(),
-        });
+        let audio = DesktopAudio::silent(None).with_files(wolf_host::open_memory_files(memory));
+        audio.install(Ok(Backend::Offline(controller)));
         (audio, stream)
+    }
+
+    /// A player whose device is still opening, with `SE/blip.wav` and `BGM/theme.wav`, and the
+    /// sender that hands it its device.
+    fn opening_audio() -> (
+        DesktopAudio,
+        std::sync::mpsc::Sender<Result<Backend, String>>,
+    ) {
+        let mut memory = wolf_host::MemoryFiles::new();
+        memory.insert("SE/blip.wav", wav(2, 44_100, &[4096; 400]));
+        memory.insert("BGM/theme.wav", wav(2, 44_100, &[2048; 4000]));
+        let audio = DesktopAudio::silent(None).with_files(wolf_host::open_memory_files(memory));
+        let (sender, ready) = std::sync::mpsc::channel();
+        audio.wait_for(ready);
+        (audio, sender)
+    }
+
+    #[test]
+    fn calls_made_while_the_device_opens_play_on_it_once_it_opens() {
+        let (audio, sender) = opening_audio();
+        let links = audio.links();
+        // The title's first tick: its music, a fade step and a sound, before any device.
+        audio.play_bgm(&track("BGM/theme.wav"));
+        audio.set_bgm_level(0.25);
+        audio.play_sound(&sound("SE/blip.wav"));
+        assert!(audio.is_opening());
+        assert!(!audio.has_output());
+        assert_eq!(audio.active_sounds(), 1, "the sound waits for the device");
+        assert!(links.take().is_none(), "no handle before the device");
+        let (controller, mut stream) = mixer(2, 44_100);
+        sender.send(Ok(Backend::Offline(controller))).unwrap();
+        // The host's next tick picks the device up and plays what was kept.
+        assert!(audio.take_errors().is_empty());
+        assert!(!audio.is_opening());
+        assert!(audio.has_output());
+        assert_eq!(audio.active_sounds(), 1);
+        let output = audio.output().expect("open");
+        assert!(output.bgm.borrow().is_some(), "the title music plays");
+        let handles = links.take().expect("the window gets its handles");
+        assert!(handles.ui_voice.is_some());
+        assert!(links.take().is_none(), "handed over once");
+        let heard: Vec<f32> = stream.by_ref().take(8).collect();
+        assert!(heard.iter().all(|&sample| sample > 0.0), "{heard:?}");
+        // From now on calls play at once.
+        audio.stop_bgm();
+        assert!(output.bgm.borrow().is_none());
+    }
+
+    #[test]
+    fn a_call_stopping_what_was_kept_still_stops_it_once_the_device_opens() {
+        let (audio, sender) = opening_audio();
+        audio.play_bgm(&track("BGM/theme.wav"));
+        audio.play_bgs(2, &track("BGM/theme.wav"));
+        audio.stop_bgm();
+        audio.stop_bgs(2);
+        let (controller, _stream) = mixer(2, 44_100);
+        sender.send(Ok(Backend::Offline(controller))).unwrap();
+        let _ = audio.take_errors();
+        let output = audio.output().expect("open");
+        assert!(output.bgm.borrow().is_none());
+        assert!(output.bgs.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_device_that_does_not_open_leaves_the_kept_calls_silent() {
+        let (audio, sender) = opening_audio();
+        let links = audio.links();
+        audio.play_sound(&sound("SE/blip.wav"));
+        sender.send(Err("no device".to_owned())).unwrap();
+        assert!(audio.take_errors().is_empty());
+        assert!(!audio.is_opening());
+        assert!(!audio.has_output());
+        assert_eq!(audio.active_sounds(), 0);
+        let handles = links.take().expect("the window learns there is none");
+        assert!(handles.probe.is_none() && handles.ui_voice.is_none());
+        // An opening thread gone without an answer is no device either.
+        let (audio, sender) = opening_audio();
+        drop(sender);
+        assert!(!audio.is_opening());
+        assert!(!audio.has_output());
+    }
+
+    #[test]
+    fn the_journal_keeps_calls_in_order_folds_fade_steps_and_is_bounded() {
+        let mut journal = Journal::default();
+        journal.push(Deferred::Bgm(track("BGM/a.ogg")));
+        for level in [0.1, 0.2, 0.3] {
+            journal.push(Deferred::BgmLevel(level));
+        }
+        journal.push(Deferred::BgsLevel(1, 0.5));
+        journal.push(Deferred::BgsLevel(2, 0.5));
+        journal.push(Deferred::BgsLevel(2, 0.7));
+        journal.push(Deferred::Sound(sound("SE/a.ogg")));
+        journal.push(Deferred::BgmLevel(0.4));
+        assert_eq!(journal.sounds(), 1);
+        let (calls, dropped) = journal.into_calls();
+        assert_eq!(dropped, 0);
+        assert_eq!(
+            calls,
+            [
+                Deferred::Bgm(track("BGM/a.ogg")),
+                Deferred::BgmLevel(0.3),
+                Deferred::BgsLevel(1, 0.5),
+                Deferred::BgsLevel(2, 0.7),
+                Deferred::Sound(sound("SE/a.ogg")),
+                Deferred::BgmLevel(0.4),
+            ]
+        );
+        let mut journal = Journal::default();
+        for _ in 0..deferred::MAX_DEFERRED + 3 {
+            journal.push(Deferred::Sound(sound("SE/a.ogg")));
+        }
+        let (calls, dropped) = journal.into_calls();
+        assert_eq!((calls.len(), dropped), (deferred::MAX_DEFERRED, 3));
     }
 
     fn on_channel(file: &str, channel: i32) -> SoundEffect {

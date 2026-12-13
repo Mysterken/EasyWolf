@@ -8,6 +8,7 @@ use crate::gpu::key::TextureKey;
 use crate::texture::{Rect, Texture};
 use crate::tone::{apply_screen_flash, apply_screen_tone};
 use crate::transition::{apply_rule_transition, apply_transition};
+use wolf_core::picture::BlendMode;
 
 pub(crate) fn renderer() -> Option<GpuRenderer> {
     let Some((device, queue)) = headless_device() else {
@@ -243,4 +244,107 @@ fn textures_are_uploaded_once_across_frames() {
         gpu.render(&list, SIZE);
     }
     assert_eq!(gpu.resident(), (1, 0));
+}
+
+#[test]
+fn the_warm_order_lists_every_pipeline_once_with_normal_quads_first() {
+    use pipelines::{PIPELINE_COUNT, PipelineKind, WARM_ORDER, next_to_warm};
+    assert_eq!(WARM_ORDER[0], PipelineKind::Quad(BlendMode::Normal));
+    for (i, kind) in WARM_ORDER.iter().enumerate() {
+        assert!(!WARM_ORDER[i + 1..].contains(kind), "{kind:?} listed twice");
+    }
+    for blend in [
+        BlendMode::Normal,
+        BlendMode::Add,
+        BlendMode::Subtract,
+        BlendMode::Multiply,
+    ] {
+        assert!(WARM_ORDER.contains(&PipelineKind::Quad(blend)), "{blend:?}");
+    }
+    assert_eq!(WARM_ORDER.len(), PIPELINE_COUNT);
+    // Warming goes down the order, skipping what a frame has built already.
+    assert_eq!(next_to_warm(|_| false), Some(WARM_ORDER[0]));
+    let built = [WARM_ORDER[0], WARM_ORDER[2]];
+    assert_eq!(
+        next_to_warm(|kind| built.contains(&kind)),
+        Some(WARM_ORDER[1])
+    );
+    let built = [WARM_ORDER[0], WARM_ORDER[1]];
+    assert_eq!(
+        next_to_warm(|kind| built.contains(&kind)),
+        Some(WARM_ORDER[2])
+    );
+    assert_eq!(next_to_warm(|_| true), None);
+}
+
+#[test]
+fn a_new_renderer_builds_only_the_normal_quads_and_warms_the_rest_one_per_step() {
+    let Some(gpu) = renderer() else { return };
+    let (built, total) = gpu.pipelines_built();
+    assert_eq!(built, 1, "only the normal-blend quads are built up front");
+    assert!(
+        gpu.pipelines
+            .is_built(pipelines::PipelineKind::Quad(BlendMode::Normal))
+    );
+    assert!(!gpu.pipelines_warm());
+    let mut steps = 0;
+    while !gpu.warm_next_pipeline() {
+        steps += 1;
+        assert_eq!(gpu.pipelines_built().0, 1 + steps, "one pipeline per step");
+    }
+    assert_eq!(steps + 2, total, "the last step reports the warmup done");
+    assert!(gpu.pipelines_warm());
+    assert!(gpu.warm_next_pipeline(), "warm stays warm");
+    assert_eq!(gpu.pipelines_built(), (total, total));
+}
+
+#[test]
+fn a_frame_builds_just_the_pipelines_it_draws_with() {
+    let Some(mut gpu) = renderer() else { return };
+    let texture = patterned(16, 16, 9);
+    let mut list = DrawList::new(BACKGROUND);
+    let t = list.texture_by_content(&texture);
+    list.blit(t, Rect::new(0, 0, 16, 16), (1, 1), Paint::PLAIN);
+    list.effect(Effect::Capture(CaptureSlot(2)));
+    list.effect(Effect::Tone([10, 0, -10]));
+    gpu.render(&list, SIZE);
+    // The capture draws nothing and builds nothing; the tone builds its own pipeline.
+    assert_eq!(gpu.pipelines_built().0, 2);
+    assert!(
+        gpu.pipelines
+            .is_built(pipelines::PipelineKind::Effect(pipelines::EffectKind::Tone))
+    );
+    // Rendered again, the frame builds nothing more.
+    gpu.render(&list, SIZE);
+    assert_eq!(gpu.pipelines_built().0, 2);
+}
+
+#[test]
+fn every_blend_mode_matches_the_cpu_whether_warmed_ahead_or_built_on_demand() {
+    let texture = patterned_binary(20, 16, 11);
+    let scene = |gpu: &mut GpuRenderer, blend: BlendMode| {
+        let mut list = DrawList::new(BACKGROUND);
+        let t = list.texture_by_content(&texture);
+        list.blit(
+            t,
+            Rect::new(0, 0, 20, 16),
+            (6, 4),
+            Paint {
+                blend,
+                ..Paint::PLAIN
+            },
+        );
+        rendered(gpu, &list, SIZE)
+    };
+    let Some(mut lazy) = renderer() else { return };
+    let Some(mut warmed) = renderer() else { return };
+    while !warmed.warm_next_pipeline() {}
+    for blend in [
+        BlendMode::Normal,
+        BlendMode::Add,
+        BlendMode::Subtract,
+        BlendMode::Multiply,
+    ] {
+        assert_close(&scene(&mut lazy, blend), &scene(&mut warmed, blend), 0);
+    }
 }
