@@ -20,16 +20,20 @@
 //! a build without the `default-framing` feature is passed over for the fallback font. Bitmap
 //! fonts (`*.fnt`) are not read.
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 #[cfg(not(target_arch = "wasm32"))]
-use std::path::Path;
+use std::collections::HashSet;
+use std::ops::Range;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, OnceLock};
 
 #[cfg(not(target_arch = "wasm32"))]
 use wolf_parsers::protection::is_wolfx_font_name;
 use wolf_parsers::protection::{is_font_file_name, is_wolfx};
-use wolf_render::{FONT_SLOTS, FontEngine};
+use wolf_render::{FONT_SLOTS, FontEngine, FontReader};
 
 use crate::files::GameFiles;
 
@@ -303,12 +307,18 @@ pub struct FontLibrary {
     /// The `nameID 1` family of each face (what GDI matches besides `nameID 16`, which
     /// `fontdb` keeps instead of it when a font has both).
     gdi_families: std::collections::HashMap<fontdb::ID, Vec<String>>,
-    /// Where this library holds only part of the host's fonts: how to get all of them.
-    rest: Option<HostFonts>,
+    /// Where this library holds only part of the host's fonts: the rest of them, known by
+    /// family and read only when a lookup asks for one of their families.
+    #[cfg(not(target_arch = "wasm32"))]
+    rest: Option<HostFiles>,
 }
 
 /// How the host's fonts are got, when and if a lookup needs them.
 pub(crate) type HostFonts = fn() -> &'static FontLibrary;
+
+/// How the families of every font file of the host are got, when a lookup first needs them.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type HostFiles = fn() -> &'static HostFontFiles;
 
 impl FontLibrary {
     /// Creates an empty library.
@@ -360,8 +370,10 @@ impl FontLibrary {
     /// fontconfig's, on Android the folders of `ANDROID_FONT_DIRS`, and on a Unix host the Windows
     /// fonts a mounted C: drive holds (`HOST_WINDOWS_FONT_FILES` of `HOST_WINDOWS_FONT_DIRS`).
     ///
-    /// On Windows only the files of `HOST_WINDOWS_FONT_FILES` are read here; [`assign_fonts`]
-    /// reads every installed font when a game names a family that neither it nor they have.
+    /// On Windows only the files of `HOST_WINDOWS_FONT_FILES` are read here. When a game names
+    /// a family that neither it nor they have, [`assign_fonts`] reads the name tables of the
+    /// other installed fonts (`HostFontFiles`) and adds just the files of the families the
+    /// assignment can ask for, rather than parsing every installed font.
     /// The library is indexed once per process and cloned on later calls.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn system() -> Self {
@@ -377,7 +389,7 @@ impl FontLibrary {
             QUICK.get_or_init(|| {
                 let windows = std::env::var_os("WINDIR")
                     .map_or_else(|| "C:\\Windows".into(), std::path::PathBuf::from);
-                Self::quick_index(&windows.join("Fonts"), Self::system_full)
+                Self::quick_index(&windows.join("Fonts"), HostFontFiles::windows)
                     .unwrap_or_else(|| Self::system_full().clone())
             })
         }
@@ -417,10 +429,10 @@ impl FontLibrary {
         })
     }
 
-    /// The `HOST_WINDOWS_FONT_FILES` of the font folder `dir`, to be completed by `rest`;
+    /// The `HOST_WINDOWS_FONT_FILES` of the font folder `dir`, to be completed from `rest`;
     /// `None` when the folder holds none of them.
     #[cfg(any(target_os = "windows", all(test, not(target_arch = "wasm32"))))]
-    fn quick_index(dir: &Path, rest: HostFonts) -> Option<Self> {
+    fn quick_index(dir: &Path, rest: HostFiles) -> Option<Self> {
         let mut library = Self::new();
         if !library.load_known_windows_files(dir) {
             return None;
@@ -430,16 +442,61 @@ impl FontLibrary {
         Some(library)
     }
 
-    /// This library, or all the host's fonts when this is a part of them and one of the families
-    /// `names` asks for is neither here nor among `game`'s.
-    fn completed_for<N: AsRef<str>>(&self, names: &[N], game: &Self) -> &Self {
-        let lacking = |name: &str| {
-            !name.trim().is_empty() && !game.has_family(name) && !self.has_family(name)
-        };
-        match self.rest {
-            Some(rest) if names.iter().any(|name| lacking(name.as_ref())) => rest(),
-            _ => self,
+    /// This library, completed for `names` when it is a part of the host's fonts and one of the
+    /// families `names` asks for is neither here nor among `game`'s.
+    ///
+    /// The completion holds, besides this library's faces, every host face of every family an
+    /// assignment of `names` can look up ([`lookup_families`]), so each lookup finds the face
+    /// it would find among all the host's fonts. Only the name tables of the other font files
+    /// are read to find them ([`HostFontFiles`]), and only the matching files are added: a
+    /// family installed nowhere costs that one name-table pass, never a parse of every font.
+    fn completed_for<N: AsRef<str>>(&self, names: &[N], game: &Self) -> Cow<'_, Self> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(rest) = self.rest {
+            let lacking = |name: &str| {
+                !name.trim().is_empty() && !game.has_family(name) && !self.has_family(name)
+            };
+            if names.iter().any(|name| lacking(name.as_ref()))
+                && let Some(completed) = self.with_files_of(rest(), &lookup_families(names))
+            {
+                return Cow::Owned(completed);
+            }
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (names, game);
+        Cow::Borrowed(self)
+    }
+
+    /// This library with the files of `host` that hold a face of one of `wanted` (as
+    /// [`family_key`]s) and are not here yet; `None` when there is no such file.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn with_files_of(&self, host: &HostFontFiles, wanted: &HashSet<String>) -> Option<Self> {
+        let held: HashSet<String> = self
+            .db
+            .faces()
+            .filter_map(|face| match &face.source {
+                fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) => {
+                    Some(path_key(path))
+                }
+                fontdb::Source::Binary(_) => None,
+            })
+            .collect();
+        let mut files = host
+            .files_of(wanted)
+            .filter(|path| !held.contains(&path_key(path)))
+            .peekable();
+        files.peek()?;
+        let mut library = Self {
+            rest: None,
+            ..self.clone()
+        };
+        for path in files {
+            if let Err(error) = library.db.load_font_file(path) {
+                log::info!("{}: not read ({error})", path.display());
+            }
+        }
+        library.index_gdi_families();
+        Some(library)
     }
 
     /// The device's own UI face, for the player's overlay and catalogue: the first of
@@ -532,6 +589,7 @@ impl FontLibrary {
     }
 
     /// Whether the library has a face of `family`.
+    #[cfg(not(target_arch = "wasm32"))]
     fn has_family(&self, family: &str) -> bool {
         let wanted = family_key(family);
         !wanted.is_empty() && self.db.faces().any(|face| self.is_of_family(face, &wanted))
@@ -542,12 +600,33 @@ impl FontLibrary {
     /// (`JK Gothic M Medium` of the family `JK Gothic M`) or its PostScript
     /// name finds nothing.
     fn find_near(&self, family: &str, weight: fontdb::Weight) -> Option<FontFace> {
+        let face = self.nearest(family, weight)?;
+        let name = face.families.first().map(|(name, _)| name.clone())?;
+        let weight = face.weight.0;
+        self.db.with_face_data(face.id, |bytes, index| FontFace {
+            bytes: bytes.to_vec(),
+            index,
+            family: name,
+            weight,
+        })
+    }
+
+    /// [`Self::find_with_weight`] as a reader that gets the font's bytes only when it runs,
+    /// with the family name the face goes by: for a fallback font the engine reads at the
+    /// first glyph that needs it ([`FontEngine::defer_symbol_fallback`]).
+    fn find_deferred(&self, family: &str, weight: fontdb::Weight) -> Option<(FontReader, String)> {
+        let face = self.nearest(family, weight)?;
+        let name = face.families.first().map(|(name, _)| name.clone())?;
+        Some((font_reader(&face.source, face.index), name))
+    }
+
+    /// The face [`Self::find_near`] takes, not read.
+    fn nearest(&self, family: &str, weight: fontdb::Weight) -> Option<&fontdb::FaceInfo> {
         let wanted = family_key(family);
         if wanted.is_empty() {
             return None;
         }
-        let face = self
-            .db
+        self.db
             .faces()
             .filter(|face| self.is_of_family(face, &wanted))
             .min_by_key(|face| {
@@ -559,59 +638,321 @@ impl FontLibrary {
                     // Regular (400, 44 px), not Semibold (600, 45 px), at lfWeight 500.
                     face.weight.0,
                 )
-            })?;
-        let name = face.families.first().map(|(name, _)| name.clone())?;
-        let weight = face.weight.0;
-        self.db.with_face_data(face.id, |bytes, index| FontFace {
-            bytes: bytes.to_vec(),
-            index,
-            family: name,
-            weight,
+            })
+    }
+}
+
+/// How many bytes of a font held in memory identify it in a [`FontReader`]'s key: its table
+/// directory, which holds a checksum of every table, is at the start.
+const FONT_KEY_PREFIX: usize = 64 << 10;
+
+/// A reader of face `index` of the font `source`. A font file is read from disk when the reader
+/// runs, so none of its bytes are held before; a font in memory is shared, not copied.
+fn font_reader(source: &fontdb::Source, index: u32) -> FontReader {
+    match source.clone() {
+        fontdb::Source::Binary(data) => {
+            let bytes: &[u8] = (*data).as_ref();
+            let head = bytes.get(..FONT_KEY_PREFIX).unwrap_or(bytes);
+            let key = format!("data:{}:{:016x}#{index}", bytes.len(), stable_hash(head));
+            FontReader::new(key, move |load| load((*data).as_ref(), index))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        fontdb::Source::File(path) => {
+            FontReader::new(format!("file:{}#{index}", path.display()), move |load| {
+                match std::fs::read(&path) {
+                    Ok(bytes) => load(&bytes, index),
+                    Err(error) => log::info!("{}: not read ({error})", path.display()),
+                }
+            })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        fontdb::Source::SharedFile(path, data) => {
+            FontReader::new(format!("file:{}#{index}", path.display()), move |load| {
+                load((*data).as_ref(), index);
+            })
+        }
+    }
+}
+
+/// A hash of `bytes` that is the same in every process (FNV-1a).
+fn stable_hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The font files of the host beyond a partial [`FontLibrary`], each known by the families of
+/// its faces. Only a file's table directory and `name` tables are read to list it, never its
+/// glyphs; [`FontLibrary::completed_for`] adds the files of the families a lookup asks for.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Default)]
+pub(crate) struct HostFontFiles {
+    files: Vec<ProbedFile>,
+}
+
+/// A font file and the families of its faces.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+struct ProbedFile {
+    path: PathBuf,
+    /// The `nameID 1` and `nameID 16` names of every face, as [`family_key`]s.
+    families: Vec<String>,
+    /// Whether a family name could not be read as `fontdb` reads it (a Macintosh name beyond
+    /// ASCII): the file is then added for any lookup.
+    unsure: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl HostFontFiles {
+    /// The font files under `dirs` and their subfolders, with the extensions `fontdb` reads.
+    #[cfg(any(target_os = "windows", test))]
+    pub(crate) fn probe(dirs: &[PathBuf]) -> Self {
+        let mut files = Vec::new();
+        let mut seen = HashSet::new();
+        for dir in dirs {
+            probe_dir(dir, &mut seen, &mut files);
+        }
+        Self { files }
+    }
+
+    /// Every font file of the Windows host: the folders `fontdb` reads for the installed fonts
+    /// (the system's, and the user's own), probed once per process.
+    #[cfg(target_os = "windows")]
+    fn windows() -> &'static Self {
+        static FILES: OnceLock<HostFontFiles> = OnceLock::new();
+        FILES.get_or_init(|| {
+            let root = std::env::var_os("SYSTEMROOT")
+                .map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from);
+            let mut dirs = vec![root.join("Fonts")];
+            if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+                dirs.push(home.join("AppData\\Local\\Microsoft\\Windows\\Fonts"));
+                dirs.push(home.join("AppData\\Roaming\\Microsoft\\Windows\\Fonts"));
+            }
+            Self::probe(&dirs)
         })
     }
+
+    /// The number of font files listed.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    /// The files with a face of one of `wanted` ([`family_key`]s), and those whose families are
+    /// unsure.
+    fn files_of<'a>(&'a self, wanted: &'a HashSet<String>) -> impl Iterator<Item = &'a Path> {
+        self.files
+            .iter()
+            .filter(|file| file.unsure || file.families.iter().any(|key| wanted.contains(key)))
+            .map(|file| file.path.as_path())
+    }
+}
+
+/// Lists the font files of `dir` and its subfolders into `files`; `seen` holds the folders
+/// already walked, so that a link back to one ends the walk.
+#[cfg(all(not(target_arch = "wasm32"), any(target_os = "windows", test)))]
+fn probe_dir(dir: &Path, seen: &mut HashSet<PathBuf>, files: &mut Vec<ProbedFile>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    if let Ok(real) = dir.canonicalize()
+        && !seen.insert(real)
+    {
+        return;
+    }
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let kind = if kind.is_symlink() {
+            match std::fs::metadata(&path) {
+                Ok(meta) => meta.file_type(),
+                Err(_) => continue,
+            }
+        } else {
+            kind
+        };
+        if kind.is_dir() {
+            probe_dir(&path, seen, files);
+        } else if kind.is_file()
+            && let Some(file) = probe_file(&path)
+        {
+            files.push(file);
+        }
+    }
+}
+
+/// The families of the font file at `path`, read from its `name` tables alone; `None` for a
+/// file `fontdb` does not read (by extension, as it does) or whose header cannot be read.
+#[cfg(all(not(target_arch = "wasm32"), any(target_os = "windows", test)))]
+fn probe_file(path: &Path) -> Option<ProbedFile> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    /// A `name` table is at most this long (its offsets are 16-bit); a longer span is corrupt.
+    const MAX_NAME_TABLE: usize = 1 << 20;
+    /// The most faces read from a collection.
+    const MAX_FACES: usize = 1 << 10;
+
+    let extension = path.extension()?.to_str()?;
+    if !matches!(
+        extension,
+        "ttf" | "ttc" | "TTF" | "TTC" | "otf" | "otc" | "OTF" | "OTC"
+    ) {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut read = |at: usize, len: usize| -> Option<Vec<u8>> {
+        file.seek(SeekFrom::Start(u64::try_from(at).ok()?)).ok()?;
+        let mut bytes = vec![0; len];
+        file.read_exact(&mut bytes).ok()?;
+        Some(bytes)
+    };
+    let head = read(0, 12)?;
+    let faces = if head.starts_with(b"ttcf") {
+        u32_at(&head, 8)?.min(MAX_FACES)
+    } else {
+        1
+    };
+    let mut families = Vec::new();
+    let mut unsure = false;
+    for index in 0..faces {
+        let Some(span) = u32::try_from(index)
+            .ok()
+            .and_then(|index| name_table_span(&mut read, index))
+            .filter(|span| span.len() <= MAX_NAME_TABLE)
+        else {
+            continue;
+        };
+        let Some(table) = read(span.start, span.len()) else {
+            continue;
+        };
+        let (names, partly) = name_strings(&table, &[1, 16]);
+        unsure |= partly;
+        for key in names.iter().map(|name| family_key(name)) {
+            if !key.is_empty() && !families.contains(&key) {
+                families.push(key);
+            }
+        }
+    }
+    Some(ProbedFile {
+        path: path.to_path_buf(),
+        families,
+        unsure,
+    })
+}
+
+/// `path` as compared with the files a library holds: without case on Windows, whose file
+/// names are compared so.
+#[cfg(not(target_arch = "wasm32"))]
+fn path_key(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(target_os = "windows") {
+        text.to_lowercase()
+    } else {
+        text.into_owned()
+    }
+}
+
+/// Every family an assignment of `names` can look up, as [`family_key`]s: each name, its family
+/// without a style or an instance number, and every family of the stand-in and fallback tables.
+#[cfg(not(target_arch = "wasm32"))]
+fn lookup_families<N: AsRef<str>>(names: &[N]) -> HashSet<String> {
+    let mut wanted = HashSet::new();
+    for name in names.iter().map(|name| name.as_ref().trim()) {
+        wanted.insert(family_key(name));
+        if let Some((base, _)) = style_suffix(name) {
+            wanted.insert(family_key(base));
+        }
+        if let Some((base, _)) = normalize_variant(name) {
+            wanted.insert(family_key(base));
+        }
+    }
+    let tables: [&[&str]; 7] = [
+        &SANS_ALIASES,
+        &ARABIC_FALLBACKS,
+        &UNKNOWN_FAMILY_PROBES,
+        &PRIMARY_FALLBACKS,
+        &JAPANESE_FALLBACKS,
+        &SYMBOL_FALLBACKS,
+        &HANGUL_FALLBACKS,
+    ];
+    wanted.extend(
+        tables
+            .into_iter()
+            .flatten()
+            .map(|family| family_key(family)),
+    );
+    wanted.remove("");
+    wanted
 }
 
 /// The `nameID 1` (GDI family) strings of face `index` of the font file `data`, from its `name`
 /// table: UTF-16BE of the Unicode and Windows platforms, and the ASCII of the Macintosh one. Never
 /// `nameID 4` (full name) or `nameID 6` (`PostScript` name). A malformed table gives what was read.
 fn name_id_1_families(data: &[u8], index: u32) -> Vec<String> {
-    fn u16_at(data: &[u8], at: usize) -> Option<usize> {
-        let bytes = data.get(at..at.checked_add(2)?)?;
-        Some(usize::from(u16::from_be_bytes([bytes[0], bytes[1]])))
-    }
-    fn u32_at(data: &[u8], at: usize) -> Option<usize> {
-        let bytes = data.get(at..at.checked_add(4)?)?;
-        usize::try_from(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])).ok()
-    }
-    let mut names = Vec::new();
+    let mut read = |at: usize, len: usize| data.get(at..at.checked_add(len)?).map(<[u8]>::to_vec);
+    name_table_span(&mut read, index)
+        .and_then(|span| data.get(span))
+        .map(|table| name_strings(table, &[1]).0)
+        .unwrap_or_default()
+}
+
+/// The big-endian `u16` of `data` at `at`.
+fn u16_at(data: &[u8], at: usize) -> Option<usize> {
+    let bytes = data.get(at..at.checked_add(2)?)?;
+    Some(usize::from(u16::from_be_bytes([bytes[0], bytes[1]])))
+}
+
+/// The big-endian `u32` of `data` at `at`.
+fn u32_at(data: &[u8], at: usize) -> Option<usize> {
+    let bytes = data.get(at..at.checked_add(4)?)?;
+    usize::try_from(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])).ok()
+}
+
+/// Where in its font file the `name` table of face `index` is. `read(at, len)` gives the `len`
+/// bytes of the file at `at`; only the headers are read through it.
+fn name_table_span(
+    read: &mut dyn FnMut(usize, usize) -> Option<Vec<u8>>,
+    index: u32,
+) -> Option<Range<usize>> {
+    let font = if read(0, 4)?.starts_with(b"ttcf") {
+        let at = 12usize.checked_add(usize::try_from(index).ok()?.checked_mul(4)?)?;
+        u32_at(&read(at, 4)?, 0)?
+    } else {
+        0
+    };
+    let tables = u16_at(&read(font.checked_add(4)?, 2)?, 0)?;
+    let records = read(font.checked_add(12)?, tables.checked_mul(16)?)?;
+    let record = records
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .find(|record| record.starts_with(b"name"))?;
+    let (start, length) = (u32_at(record, 8)?, u32_at(record, 12)?);
+    Some(start..start.checked_add(length)?)
+}
+
+/// The strings of the `name` table `table` whose name ID is one of `ids`, each once: UTF-16BE of
+/// the Unicode and Windows platforms, and the ASCII of the Macintosh one. A malformed table gives
+/// what was read. Also whether a Macintosh string held more than ASCII, which is then dropped.
+fn name_strings(table: &[u8], ids: &[u16]) -> (Vec<String>, bool) {
+    let mut names: Vec<String> = Vec::new();
+    let mut beyond_ascii = false;
     let _: Option<()> = (|| {
-        let font = if data.starts_with(b"ttcf") {
-            u32_at(
-                data,
-                12usize.checked_add(usize::try_from(index).ok()?.checked_mul(4)?)?,
-            )?
-        } else {
-            0
-        };
-        let tables = u16_at(data, font.checked_add(4)?)?;
-        let table = (0..tables).find_map(|n| {
-            let record = font.checked_add(12)?.checked_add(n * 16)?;
-            (data.get(record..record.checked_add(4)?)? == b"name")
-                .then(|| (u32_at(data, record + 8), u32_at(data, record + 12)))
-        })?;
-        let (start, length) = (table.0?, table.1?);
-        let name = data.get(start..start.checked_add(length)?)?;
-        let count = u16_at(name, 2)?;
-        let strings = u16_at(name, 4)?;
+        let count = u16_at(table, 2)?;
+        let strings = u16_at(table, 4)?;
         for n in 0..count {
             let record = 6 + n * 12;
-            if u16_at(name, record + 6)? != 1 {
+            let id = u16_at(table, record + 6)?;
+            if !ids.iter().any(|&wanted| usize::from(wanted) == id) {
                 continue;
             }
-            let (platform, encoding) = (u16_at(name, record)?, u16_at(name, record + 2)?);
-            let (len, offset) = (u16_at(name, record + 8)?, u16_at(name, record + 10)?);
-            let raw = name.get(strings + offset..strings + offset + len);
-            let Some(raw) = raw else { continue };
+            let (platform, encoding) = (u16_at(table, record)?, u16_at(table, record + 2)?);
+            let (len, offset) = (u16_at(table, record + 8)?, u16_at(table, record + 10)?);
+            let Some(raw) = table.get(strings + offset..strings + offset + len) else {
+                continue;
+            };
             let text = match (platform, encoding) {
                 (0 | 3, _) => {
                     let units: Vec<u16> = raw
@@ -622,11 +963,13 @@ fn name_id_1_families(data: &[u8], index: u32) -> Vec<String> {
                         .collect();
                     String::from_utf16_lossy(&units)
                 }
-                (1, 0) => raw
-                    .iter()
-                    .map(|&b| char::from(b))
-                    .filter(char::is_ascii)
-                    .collect(),
+                (1, 0) => {
+                    beyond_ascii |= !raw.is_ascii();
+                    raw.iter()
+                        .map(|&b| char::from(b))
+                        .filter(char::is_ascii)
+                        .collect()
+                }
                 _ => continue,
             };
             if !text.is_empty() && !names.contains(&text) {
@@ -635,7 +978,7 @@ fn name_id_1_families(data: &[u8], index: u32) -> Vec<String> {
         }
         Some(())
     })();
-    names
+    (names, beyond_ascii)
 }
 
 /// `name` as compared: full-width ASCII narrowed, white space dropped, lower
@@ -762,7 +1105,7 @@ struct OnDemand<'a> {
     host: &'a dyn Fn() -> &'a FontLibrary,
     names: &'a [String],
     game: &'a FontLibrary,
-    found: OnceCell<&'a FontLibrary>,
+    found: OnceCell<Cow<'a, FontLibrary>>,
 }
 
 impl FaceSource for OnDemand<'_> {
@@ -922,7 +1265,7 @@ pub fn primary_face(
     weight: fontdb::Weight,
 ) -> Option<FontFace> {
     let system = system.map(|system| system.completed_for(&[name], game));
-    let libraries: Vec<&FontLibrary> = std::iter::once(game).chain(system).collect();
+    let libraries: Vec<&FontLibrary> = std::iter::once(game).chain(system.as_deref()).collect();
     find_slot_face_weighted(0, name, &libraries, weight)
 }
 
@@ -930,7 +1273,9 @@ pub fn primary_face(
 /// the game's own fonts before the host's. The primary font falls back to a
 /// stand-in family when its own is nowhere, and a fallback font is added for
 /// the Japanese text the loaded fonts lack. Slots whose family is nowhere
-/// are left as they were. Returns what was loaded.
+/// are left as they were. Returns what was loaded, and the symbol and Hangul fallbacks
+/// registered to be read at the first glyph that needs them (a font that then turns out
+/// unreadable leaves its place empty).
 pub fn assign_fonts(
     engine: &mut FontEngine,
     names: &[String; FONT_SLOTS],
@@ -976,6 +1321,16 @@ fn assign_with<'a>(
             .iter()
             .find_map(|source| source.library().find_with_weight(family, weight))
     };
+    // The first family of `table` any library has, as a reader of its bytes.
+    let find_deferred = |table: &[&str]| {
+        table.iter().find_map(|family| {
+            libraries.iter().find_map(|source| {
+                source
+                    .library()
+                    .find_deferred(family, fontdb::Weight::NORMAL)
+            })
+        })
+    };
     let mut assigned = Vec::new();
     for (slot, name) in names.iter().enumerate() {
         let found = find_slot_face(slot, name, &libraries);
@@ -988,7 +1343,9 @@ fn assign_with<'a>(
             });
         }
     }
-    if !engine.covers('あ')
+    // Coverage is asked of the fonts in memory only: a symbol or Hangul fallback registered by
+    // an earlier assignment and not read yet stays unread (and is registered again below).
+    if !engine.covers_held('あ')
         && let Some(face) = JAPANESE_FALLBACKS
             .iter()
             .find_map(|family| find_weighted(family, fontdb::Weight::NORMAL))
@@ -999,31 +1356,19 @@ fn assign_with<'a>(
             family: face.family,
         });
     }
-    if (!engine.covers('✔') || !engine.covers('✨'))
-        && let Some(face) = SYMBOL_FALLBACKS
-            .iter()
-            .find_map(|family| find_weighted(family, fontdb::Weight::NORMAL))
-        && engine
-            .load_symbol_fallback_bytes(&face.bytes, face.index)
-            .is_ok()
+    // The symbol and Hangul fallbacks are several megabytes most games never draw from: the
+    // engine reads them at the first glyph no font before them has.
+    if !(engine.covers_held('✔') && engine.covers_held('✨'))
+        && let Some((reader, family)) = find_deferred(&SYMBOL_FALLBACKS)
     {
-        assigned.push(FontAssignment {
-            slot: None,
-            family: face.family,
-        });
+        engine.defer_symbol_fallback(reader);
+        assigned.push(FontAssignment { slot: None, family });
     }
-    if !engine.covers('한')
-        && let Some(face) = HANGUL_FALLBACKS
-            .iter()
-            .find_map(|family| find_weighted(family, fontdb::Weight::NORMAL))
-        && engine
-            .load_hangul_fallback_bytes(&face.bytes, face.index)
-            .is_ok()
+    if !engine.covers_held('한')
+        && let Some((reader, family)) = find_deferred(&HANGUL_FALLBACKS)
     {
-        assigned.push(FontAssignment {
-            slot: None,
-            family: face.family,
-        });
+        engine.defer_hangul_fallback(reader);
+        assigned.push(FontAssignment { slot: None, family });
     }
     assigned
 }
