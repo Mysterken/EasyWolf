@@ -3,6 +3,7 @@
 //! lavapipe count as one.
 
 use super::*;
+use crate::gpu::atlas::AtlasConfig;
 use crate::gpu::draw_list::{Filter, Paint, Shape, rule_mask};
 use crate::gpu::key::TextureKey;
 use crate::texture::{Rect, Texture};
@@ -155,6 +156,95 @@ fn mask_quads_paint_their_color_by_coverage() {
         band: None,
     });
     assert_close(&rendered(&mut gpu, &list, SIZE), &cpu, 1);
+}
+
+#[test]
+fn atlas_pages_that_grow_between_frames_draw_the_same_pixels() {
+    let Some(mut full) = renderer() else { return };
+    let small = AtlasConfig {
+        initial_page_size: 32,
+        page_size: 64,
+        standalone_min: (65, 65),
+        ..AtlasConfig::default()
+    };
+    let mut growing = GpuRenderer::with_atlases(&full.device, &full.queue, small, small);
+    let textures = [patterned(32, 32, 1), patterned(32, 32, 2)];
+    let coverage: Vec<Vec<u8>> = (1..3_u8)
+        .map(|seed| {
+            (0..32 * 32)
+                .map(|i| u8::try_from(i % 251).unwrap() ^ seed)
+                .collect()
+        })
+        .collect();
+    // The first frame fills the first pages and caches their bind groups; the second no longer
+    // fits them.
+    for count in [1, 2] {
+        let mut list = DrawList::new(BACKGROUND);
+        for (index, texture) in textures.iter().take(count).enumerate() {
+            let x = 33 * i32::try_from(index).unwrap();
+            let color = list.texture_by_content(texture);
+            list.blit(color, Rect::new(0, 0, 32, 32), (x, 0), Paint::PLAIN);
+            let bytes = &coverage[index];
+            let mask = list.mask(TextureKey::of_mask((32, 32), bytes), (32, 32), bytes);
+            list.push(Quad {
+                texture: mask,
+                cell: Rect::new(0, 0, 32, 32),
+                shape: Shape::Axis {
+                    at: (x, 32),
+                    size: (32, 32),
+                    flip: (false, false),
+                },
+                filter: Filter::Nearest,
+                paint: Paint::PLAIN,
+                mask_color: [250, 200, 20],
+                band: None,
+            });
+        }
+        let expected = rendered(&mut full, &list, SIZE);
+        assert!(rendered(&mut growing, &list, SIZE) == expected, "{count}");
+    }
+    assert_eq!(growing.colors.atlas.page_edge(0), Some(64));
+    assert_eq!(growing.masks.atlas.page_edge(0), Some(64));
+    assert_eq!(
+        (growing.stats().color_pages, growing.stats().mask_pages),
+        (1, 1)
+    );
+}
+
+#[test]
+fn the_output_view_is_named_by_its_targets_and_follows_the_frame() {
+    let Some(mut gpu) = renderer() else { return };
+    assert!(gpu.output_view(TARGET_FORMAT).is_none(), "no frame yet");
+    let list = DrawList::new(BACKGROUND);
+    let named = |gpu: &GpuRenderer| {
+        let view = gpu.output_view(TARGET_FORMAT).expect("a frame");
+        (view.targets, view.target, view.size)
+    };
+    gpu.render(&list, SIZE);
+    let first = named(&gpu);
+    assert_eq!((first.1, first.2), (0, SIZE));
+    gpu.render(&list, SIZE);
+    assert_eq!(named(&gpu), first, "the same targets");
+
+    let mut toned = DrawList::new(BACKGROUND);
+    toned.effect(Effect::Tone([10, 0, 0]));
+    gpu.render(&toned, SIZE);
+    assert_eq!(named(&gpu), (first.0, 1, SIZE), "an effect moves the frame");
+
+    gpu.render(&list, (8, 8));
+    let resized = named(&gpu);
+    assert_ne!(resized.0, first.0);
+    assert_eq!(resized.2, (8, 8));
+    let mut other = GpuRenderer::new(&gpu.device, &gpu.queue);
+    other.render(&list, (8, 8));
+    assert_ne!(named(&other).0, resized.0, "unique across renderers");
+
+    let srgb = wgpu::TextureFormat::Rgba8UnormSrgb;
+    assert_eq!(gpu.output_view(srgb).is_some(), gpu.srgb_views);
+    assert!(
+        gpu.output_view(wgpu::TextureFormat::Bgra8Unorm).is_none(),
+        "no such view"
+    );
 }
 
 /// A few blits of `texture`, drawn onto `cpu` and into `list`.

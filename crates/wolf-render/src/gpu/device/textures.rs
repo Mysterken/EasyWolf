@@ -3,7 +3,8 @@
 //!
 //! Pages are separate 2D textures rather than layers of one array texture: `wgpu`'s OpenGL ES and
 //! WebGL2 backend cannot view a single-layer texture as an array, and a new page then needs no
-//! copy of the old ones. A draw call binds one color page and one mask page.
+//! copy of the old ones. A draw call binds one color page and one mask page. A page the atlas
+//! grows is the one case of a copy: its texels move to the top-left of a larger texture.
 
 use crate::gpu::atlas::{AtlasConfig, Placement, ShelfAtlas};
 use crate::gpu::draw_list::Binding;
@@ -20,8 +21,20 @@ impl Surface {
         device: &wgpu::Device,
         label: &str,
         format: wgpu::TextureFormat,
+        size: (u32, u32),
+        usage: wgpu::TextureUsages,
+    ) -> Self {
+        Self::with_view_formats(device, label, format, size, usage, &[])
+    }
+
+    /// [`Self::new`] for a texture that may also be viewed as `view_formats`.
+    pub(super) fn with_view_formats(
+        device: &wgpu::Device,
+        label: &str,
+        format: wgpu::TextureFormat,
         (width, height): (u32, u32),
         usage: wgpu::TextureUsages,
+        view_formats: &[wgpu::TextureFormat],
     ) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
@@ -35,7 +48,7 @@ impl Surface {
             dimension: wgpu::TextureDimension::D2,
             format,
             usage,
-            view_formats: &[],
+            view_formats,
             texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -61,7 +74,7 @@ pub(super) struct AtlasTextures {
     pub(super) atlas: ShelfAtlas,
     pages: Vec<Surface>,
     standalone: Vec<Option<Surface>>,
-    /// Bumped whenever a standalone texture is replaced, so cached bind groups are rebuilt.
+    /// Bumped whenever a texture is replaced or dropped, so cached bind groups are rebuilt.
     pub(super) generation: u64,
     /// Textures uploaded since the renderer last reset the count (once per frame).
     pub(super) uploads: u32,
@@ -125,7 +138,9 @@ impl AtlasTextures {
         };
         let (binding, origin, target) = match placed.placement {
             Placement::Page { layer, x, y } => {
-                self.ensure_pages(device, layer);
+                if placed.fresh {
+                    self.sync_pages(device, queue);
+                }
                 (Binding::Page(layer), (x, y), self.pages.get(layer as usize))
             }
             Placement::Standalone { slot } => {
@@ -191,28 +206,66 @@ impl AtlasTextures {
         u32::try_from(count).unwrap_or(u32::MAX)
     }
 
+    /// `COPY_SRC` for a page's growth (and the tests' readbacks).
     fn usage() -> wgpu::TextureUsages {
-        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST
+        wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC
     }
 
-    fn ensure_pages(&mut self, device: &wgpu::Device, page: u32) {
-        let edge = self.atlas.config().page_size;
-        while self.pages.len() <= page as usize {
-            let label = format!("{} page {}", self.label, self.pages.len());
-            self.pages.push(Surface::new(
-                device,
-                &label,
-                self.format,
-                (edge, edge),
-                Self::usage(),
-            ));
+    /// Opens the pages the atlas has and VRAM does not, each at the atlas's edge for it, and
+    /// grows the ones the atlas has grown: their texels are copied to the top-left of the larger
+    /// texture.
+    ///
+    /// The copy is submitted here: the uploads already queued for the old texture run before it,
+    /// and the ones queued for the new texture after it.
+    fn sync_pages(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        for page in 0..self.atlas.page_count() {
+            let Some(edge) = self.atlas.page_edge(page) else {
+                break;
+            };
+            let index = page as usize;
+            let held = self.pages.get(index).map(Surface::size);
+            if held == Some((edge, edge)) {
+                continue;
+            }
+            let label = format!("{} page {page}", self.label);
+            let surface = Surface::new(device, &label, self.format, (edge, edge), Self::usage());
+            let Some(old) = self.pages.get_mut(index) else {
+                self.pages.push(surface);
+                continue;
+            };
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("gpu atlas growth"),
+            });
+            let (width, height) = old.size();
+            encoder.copy_texture_to_texture(
+                old.texture.as_image_copy(),
+                surface.texture.as_image_copy(),
+                wgpu::Extent3d {
+                    width: width.min(edge),
+                    height: height.min(edge),
+                    depth_or_array_layers: 1,
+                },
+            );
+            queue.submit([encoder.finish()]);
+            *old = surface;
+            self.generation += 1;
         }
     }
 
+    /// Readies standalone slot `slot` for a `size` upload. A texture already of that size is kept:
+    /// the upload overwrites all of it, and the bind groups naming it stay valid.
     fn replace_standalone(&mut self, device: &wgpu::Device, slot: u32, size: (u32, u32)) {
         let slot = slot as usize;
         if self.standalone.len() <= slot {
             self.standalone.resize_with(slot + 1, || None);
+        }
+        if self.standalone[slot]
+            .as_ref()
+            .is_some_and(|surface| surface.size() == size)
+        {
+            return;
         }
         let label = format!("{} standalone {slot}", self.label);
         self.standalone[slot] = Some(Surface::new(
@@ -259,4 +312,104 @@ fn write(
             depth_or_array_layers: 1,
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::color::Color;
+    use crate::framebuffer::FrameBuffer;
+    use crate::gpu::device::headless::{headless_device, read_texture};
+
+    fn textures(config: AtlasConfig) -> AtlasTextures {
+        AtlasTextures::new("test atlas", wgpu::TextureFormat::Rgba8Unorm, 4, config)
+    }
+
+    fn byte(value: u32) -> u8 {
+        u8::try_from(value % 256).unwrap()
+    }
+
+    /// Opaque pixels that differ by position and by `seed`.
+    fn pattern((width, height): (u32, u32), seed: u8) -> Vec<u8> {
+        (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .flat_map(|(x, y)| [byte(x), byte(y), seed, 255])
+            .collect()
+    }
+
+    /// Asserts the `size` texture at `origin` of `frame` holds [`pattern`] of `seed`.
+    fn assert_holds(frame: &FrameBuffer, origin: (u32, u32), size: (u32, u32), seed: u8) {
+        for y in 0..size.1 {
+            for x in 0..size.0 {
+                assert_eq!(
+                    frame.get_pixel(origin.0 + x, origin.1 + y),
+                    Some(Color::rgba(byte(x), byte(y), seed, 255)),
+                    "({x}, {y}) of texture {seed}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_grown_page_keeps_its_texels_where_they_were() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("skipped: no wgpu adapter");
+            return;
+        };
+        let gpu = (&device, &queue);
+        let mut atlas = textures(AtlasConfig {
+            initial_page_size: 32,
+            page_size: 64,
+            standalone_min: (65, 65),
+            ..AtlasConfig::default()
+        });
+        let size = (32, 32);
+        atlas.atlas.begin_frame();
+        let first = atlas
+            .resolve(gpu, TextureKey(1), &pattern(size, 1), size)
+            .unwrap();
+        assert_eq!(atlas.vram_bytes(), 32 * 32 * 4);
+        let generation = atlas.generation;
+        let second = atlas
+            .resolve(gpu, TextureKey(2), &pattern(size, 2), size)
+            .unwrap();
+        assert_eq!(atlas.vram_bytes(), 64 * 64 * 4);
+        assert!(atlas.generation > generation, "the page's view is new");
+        assert_eq!(first.binding, second.binding);
+        let page = read_texture(&device, &queue, &atlas.pages[0].texture).unwrap();
+        assert_holds(&page, first.origin, size, 1);
+        assert_holds(&page, second.origin, size, 2);
+    }
+
+    #[test]
+    fn a_standalone_slot_keeps_its_texture_for_an_image_of_the_same_size() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("skipped: no wgpu adapter");
+            return;
+        };
+        let gpu = (&device, &queue);
+        let mut atlas = textures(AtlasConfig {
+            standalone_min: (8, 8),
+            max_standalone: 1,
+            ..AtlasConfig::default()
+        });
+        let mut upload = |key: u8, size: (u32, u32)| {
+            atlas.atlas.begin_frame();
+            let resident = atlas
+                .resolve(gpu, TextureKey(key.into()), &pattern(size, key), size)
+                .unwrap();
+            assert_eq!(resident.binding, Binding::Standalone(0));
+            let surface = atlas.standalone[0].as_ref().unwrap();
+            (surface.texture.clone(), atlas.generation)
+        };
+        let (first, first_generation) = upload(1, (16, 8));
+        let (same, same_generation) = upload(2, (16, 8));
+        assert_eq!(first, same, "no new texture");
+        assert_eq!(first_generation, same_generation, "bind groups stay");
+        let pixels = read_texture(&device, &queue, &same).unwrap();
+        assert_holds(&pixels, (0, 0), (16, 8), 2);
+        let (other, other_generation) = upload(3, (8, 16));
+        assert_ne!(same, other);
+        assert!(other_generation > same_generation);
+    }
 }

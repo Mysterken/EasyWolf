@@ -5,17 +5,27 @@
 //! This half is GPU-agnostic: it decides placements and reports what must be uploaded; the `gpu`
 //! feature's device code owns the textures and performs the uploads. The same allocator serves the
 //! `Rgba8Unorm` sprite/tile atlas and the single-channel `R8Unorm` glyph/mask atlas.
+//!
+//! An empty atlas opens its first page at [`AtlasConfig::initial_page_size`], so a light game
+//! holds a quarter of the full page in VRAM. When that page fills, it grows in place to
+//! [`AtlasConfig::page_size`] before anything is evicted or another page is opened: what it held
+//! stays where it was, in its top-left corner, and the device copies it into the larger texture.
 
 use std::collections::HashMap;
 
-use etagere::{AllocId, AtlasAllocator, size2};
+use etagere::{AllocId, AtlasAllocator, point2, size2};
 
 use super::key::TextureKey;
 
 /// Sizes and limits of one atlas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AtlasConfig {
-    /// Edge of a square page, in pixels (an array layer of the page texture).
+    /// Edge of the first page an empty atlas opens, in pixels. It grows in place to
+    /// [`Self::page_size`] once it is full; a value at or above `page_size` opens every page at
+    /// full size.
+    pub initial_page_size: u32,
+    /// Edge of a full-size square page, in pixels (one page texture). Pages after the first open
+    /// at this size, and so does a first page for a texture too large for the initial size.
     pub page_size: u32,
     /// Most pages kept; a full atlas evicts what the current frame does not draw before giving up.
     pub max_pages: u32,
@@ -30,6 +40,7 @@ pub struct AtlasConfig {
 impl Default for AtlasConfig {
     fn default() -> Self {
         Self {
+            initial_page_size: 1024,
             page_size: 2048,
             max_pages: 8,
             standalone_min: (1024, 768),
@@ -89,14 +100,110 @@ impl std::error::Error for AtlasError {}
 #[derive(Debug, Clone, Copy)]
 struct Entry {
     placement: Placement,
-    allocation: Option<AllocId>,
+    allocation: Option<PageSpace>,
     last_used: u64,
+}
+
+/// Which allocator of a [`Page`] holds a texture.
+#[derive(Debug, Clone, Copy)]
+enum PageSpace {
+    /// The page's own allocator.
+    Page(AllocId),
+    /// The allocator the page had before it grew, inside the block kept for it.
+    Kept(AllocId),
+}
+
+/// One page's space. After a growth, the allocator it had before keeps serving its old area (the
+/// top-left square, reserved as one block on the grown allocator) until that area empties.
+struct Page {
+    edge: u32,
+    space: AtlasAllocator,
+    kept: Option<(AtlasAllocator, AllocId)>,
+}
+
+impl Page {
+    fn new(edge: u32) -> Option<Self> {
+        Some(Self {
+            edge,
+            space: AtlasAllocator::new(square(edge)?),
+            kept: None,
+        })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.kept.is_none() && self.space.is_empty()
+    }
+
+    /// Room for a `size` texture: the kept area first, so the grown space stays free longest.
+    fn allocate(&mut self, size: etagere::Size) -> Option<(PageSpace, u32, u32)> {
+        let (space, allocation) = match self.kept.as_mut().and_then(|(kept, _)| kept.allocate(size))
+        {
+            Some(allocation) => (PageSpace::Kept(allocation.id), allocation),
+            None => {
+                let allocation = self.space.allocate(size)?;
+                (PageSpace::Page(allocation.id), allocation)
+            }
+        };
+        let origin = allocation.rectangle.min;
+        Some((
+            space,
+            u32::try_from(origin.x).ok()?,
+            u32::try_from(origin.y).ok()?,
+        ))
+    }
+
+    fn deallocate(&mut self, space: PageSpace) {
+        match space {
+            PageSpace::Page(id) => self.space.deallocate(id),
+            PageSpace::Kept(id) => {
+                let Some((kept, block)) = self.kept.as_mut() else {
+                    return;
+                };
+                kept.deallocate(id);
+                if kept.is_empty() {
+                    let block = *block;
+                    self.kept = None;
+                    self.space.deallocate(block);
+                }
+            }
+        }
+    }
+
+    /// Grows the page to `edge` keeping every texture where it is. A page that grew once already,
+    /// or whose old area cannot be reserved at the top-left of the larger one, stays as it is.
+    fn grow(&mut self, edge: u32) -> bool {
+        if edge <= self.edge || self.kept.is_some() {
+            return false;
+        }
+        let Some(mut space) = square(edge).map(AtlasAllocator::new) else {
+            return false;
+        };
+        if !self.space.is_empty() {
+            let Some(block) = square(self.edge).and_then(|old| space.allocate(old)) else {
+                return false;
+            };
+            if block.rectangle.min != point2(0, 0) {
+                return false;
+            }
+            let before = std::mem::replace(&mut self.space, space);
+            self.kept = Some((before, block.id));
+        } else {
+            self.space = space;
+        }
+        self.edge = edge;
+        true
+    }
+}
+
+fn square(edge: u32) -> Option<etagere::Size> {
+    let edge = i32::try_from(edge).ok()?;
+    Some(size2(edge, edge))
 }
 
 /// The placement bookkeeping of one atlas.
 pub struct ShelfAtlas {
     config: AtlasConfig,
-    pages: Vec<AtlasAllocator>,
+    pages: Vec<Page>,
     entries: HashMap<TextureKey, Entry>,
     standalone: Vec<Option<TextureKey>>,
     frame: u64,
@@ -114,11 +221,14 @@ impl std::fmt::Debug for ShelfAtlas {
 }
 
 impl ShelfAtlas {
-    /// An empty atlas.
+    /// An empty atlas. An `initial_page_size` above `page_size` is lowered to it.
     #[must_use]
     pub fn new(config: AtlasConfig) -> Self {
         Self {
-            config,
+            config: AtlasConfig {
+                initial_page_size: config.initial_page_size.min(config.page_size),
+                ..config
+            },
             pages: Vec::new(),
             entries: HashMap::new(),
             standalone: Vec::new(),
@@ -141,6 +251,13 @@ impl ShelfAtlas {
     #[must_use]
     pub fn page_count(&self) -> u32 {
         u32::try_from(self.pages.len()).unwrap_or(u32::MAX)
+    }
+
+    /// Edge of page `page`, in pixels, if it is open: [`AtlasConfig::initial_page_size`] until it
+    /// grows, [`AtlasConfig::page_size`] after.
+    #[must_use]
+    pub fn page_edge(&self, page: u32) -> Option<u32> {
+        self.pages.get(page as usize).map(|page| page.edge)
     }
 
     /// Standalone slots ever handed out (some may be free again).
@@ -223,7 +340,7 @@ impl ShelfAtlas {
         for &key in &stale {
             self.remove(key);
         }
-        while self.pages.last().is_some_and(AtlasAllocator::is_empty) {
+        while self.pages.last().is_some_and(Page::is_empty) {
             self.pages.pop();
         }
         stale.len()
@@ -243,9 +360,9 @@ impl ShelfAtlas {
 
     fn free(&mut self, entry: Entry) {
         match (entry.placement, entry.allocation) {
-            (Placement::Page { layer, .. }, Some(id)) => {
+            (Placement::Page { layer, .. }, Some(space)) => {
                 if let Some(page) = self.pages.get_mut(layer as usize) {
-                    page.deallocate(id);
+                    page.deallocate(space);
                 }
             }
             (Placement::Standalone { slot }, _) => {
@@ -289,8 +406,17 @@ impl ShelfAtlas {
         Ok(slot)
     }
 
-    fn place_on_page(&mut self, size: (u32, u32)) -> Result<(u32, AllocId, u32, u32), AtlasError> {
+    fn place_on_page(
+        &mut self,
+        size: (u32, u32),
+    ) -> Result<(u32, PageSpace, u32, u32), AtlasError> {
         if let Some(found) = self.allocate_on_pages(size) {
+            return Ok(found);
+        }
+        // A page below full size grows before anything is evicted: the textures stay resident.
+        if self.grow_a_page()
+            && let Some(found) = self.allocate_on_pages(size)
+        {
             return Ok(found);
         }
         // Full: evict what earlier frames drew, oldest first, until the texture fits.
@@ -308,8 +434,8 @@ impl ShelfAtlas {
             }
         }
         if self.page_count() < self.config.max_pages {
-            let edge = i32::try_from(self.config.page_size).map_err(|_| AtlasError::Full)?;
-            self.pages.push(AtlasAllocator::new(size2(edge, edge)));
+            let page = Page::new(self.opening_edge(size)).ok_or(AtlasError::Full)?;
+            self.pages.push(page);
             if let Some(found) = self.allocate_on_pages(size) {
                 return Ok(found);
             }
@@ -317,20 +443,34 @@ impl ShelfAtlas {
         Err(AtlasError::Full)
     }
 
+    /// The edge of the next page opened for a `width` x `height` texture: the initial size for an
+    /// atlas's first page when the texture fits it, the full size otherwise.
+    fn opening_edge(&self, (width, height): (u32, u32)) -> u32 {
+        let initial = self.config.initial_page_size;
+        if self.pages.is_empty() && width <= initial && height <= initial {
+            initial
+        } else {
+            self.config.page_size
+        }
+    }
+
+    /// Grows the first page below full size; returns whether one grew.
+    fn grow_a_page(&mut self) -> bool {
+        let edge = self.config.page_size;
+        self.pages
+            .iter_mut()
+            .filter(|page| page.edge < edge)
+            .any(|page| page.grow(edge))
+    }
+
     fn allocate_on_pages(
         &mut self,
         (width, height): (u32, u32),
-    ) -> Option<(u32, AllocId, u32, u32)> {
+    ) -> Option<(u32, PageSpace, u32, u32)> {
         let size = size2(i32::try_from(width).ok()?, i32::try_from(height).ok()?);
         self.pages.iter_mut().enumerate().find_map(|(layer, page)| {
-            let allocation = page.allocate(size)?;
-            let origin = allocation.rectangle.min;
-            Some((
-                u32::try_from(layer).ok()?,
-                allocation.id,
-                u32::try_from(origin.x).ok()?,
-                u32::try_from(origin.y).ok()?,
-            ))
+            let (space, x, y) = page.allocate(size)?;
+            Some((u32::try_from(layer).ok()?, space, x, y))
         })
     }
 }
@@ -341,6 +481,7 @@ mod tests {
 
     fn small() -> ShelfAtlas {
         ShelfAtlas::new(AtlasConfig {
+            initial_page_size: 64,
             page_size: 64,
             max_pages: 2,
             standalone_min: (48, 48),
@@ -353,6 +494,77 @@ mod tests {
             Placement::Page { layer, x, y } => (layer, x, y),
             Placement::Standalone { .. } => panic!("expected page space"),
         }
+    }
+
+    /// A 32-pixel first page that grows to 64, with no standalone textures in reach.
+    fn growing() -> ShelfAtlas {
+        ShelfAtlas::new(AtlasConfig {
+            initial_page_size: 32,
+            page_size: 64,
+            max_pages: 2,
+            standalone_min: (65, 65),
+            max_standalone: 1,
+        })
+    }
+
+    #[test]
+    fn a_full_first_page_grows_in_place_before_anything_is_evicted() {
+        let mut atlas = growing();
+        atlas.begin_frame();
+        let first = atlas.place(TextureKey(1), (32, 32)).unwrap();
+        assert_eq!(atlas.page_edge(0), Some(32));
+        atlas.begin_frame();
+        let second = atlas.place(TextureKey(2), (32, 32)).unwrap();
+        assert_eq!(atlas.page_edge(0), Some(64), "grown");
+        assert_eq!((atlas.page_count(), atlas.len()), (1, 2), "nothing left");
+        let (layer, x, y) = page_of(second);
+        assert_eq!(layer, 0);
+        assert!(x >= 32 || y >= 32, "({x}, {y}) is clear of the first");
+        let again = atlas.place(TextureKey(1), (32, 32)).unwrap();
+        assert!(!again.fresh);
+        assert_eq!(again.placement, first.placement);
+    }
+
+    #[test]
+    fn a_grown_page_gives_its_old_area_back_once_it_empties() {
+        let mut atlas = growing();
+        atlas.begin_frame();
+        atlas.place(TextureKey(1), (32, 32)).unwrap();
+        atlas.place(TextureKey(2), (32, 32)).unwrap();
+        assert_eq!(atlas.page_edge(0), Some(64));
+        atlas.remove(TextureKey(1));
+        atlas.remove(TextureKey(2));
+        let whole = atlas.place(TextureKey(3), (64, 64)).unwrap();
+        assert_eq!(page_of(whole), (0, 0, 0));
+        assert_eq!(atlas.page_count(), 1);
+    }
+
+    #[test]
+    fn only_the_first_page_opens_small_and_only_for_a_texture_that_fits_it() {
+        let mut atlas = growing();
+        atlas.begin_frame();
+        atlas.place(TextureKey(1), (48, 16)).unwrap();
+        assert_eq!(atlas.page_edge(0), Some(64), "too wide for 32");
+        atlas.place(TextureKey(2), (64, 64)).unwrap();
+        assert_eq!(atlas.page_edge(1), Some(64), "a later page");
+        assert_eq!(atlas.page_edge(2), None);
+
+        // Evicting every page starts over at the initial size.
+        atlas.begin_frame();
+        assert_eq!(atlas.evict_unused(), 2);
+        atlas.place(TextureKey(3), (8, 8)).unwrap();
+        assert_eq!(atlas.page_edge(0), Some(32));
+    }
+
+    #[test]
+    fn the_initial_size_never_exceeds_the_page_size() {
+        let default = AtlasConfig::default();
+        assert_eq!((default.initial_page_size, default.page_size), (1024, 2048));
+        let atlas = ShelfAtlas::new(AtlasConfig {
+            page_size: 512,
+            ..default
+        });
+        assert_eq!(atlas.config().initial_page_size, 512);
     }
 
     #[test]

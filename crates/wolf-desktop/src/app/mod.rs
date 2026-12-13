@@ -163,17 +163,15 @@ enum PresenterBackend {
 }
 
 impl PresenterBackend {
-    /// Opens the backend `--renderer` (or `EASYWOLF_RENDERER`) asks for on `window`, whose frame
-    /// is `frame_size`.
+    /// Opens the backend `--renderer` (or `EASYWOLF_RENDERER`) asks for on `window`.
     fn new(
         window: Arc<Window>,
-        frame_size: (u32, u32),
         renderer: RendererChoice,
         settings: PresenterSettings,
     ) -> Result<Self, String> {
         let chosen = select_renderer(
             renderer,
-            || WgpuPresenter::new(window.clone(), frame_size, settings).map_err(|e| e.to_string()),
+            || WgpuPresenter::new(window.clone(), settings).map_err(|e| e.to_string()),
             || SoftbufferPresenter::new(window.clone()).map_err(|e| e.to_string()),
         )?;
         Ok(match chosen {
@@ -869,8 +867,6 @@ impl ApplicationHandler for DesktopApp {
                 return;
             }
         };
-        let presentation = self.host.presentation();
-        let frame_size = (presentation.width, presentation.height);
         // The player's look and vsync from the start: the swapchain is configured once, not with
         // the defaults first and again on the first frame.
         let settings = PresenterSettings {
@@ -878,7 +874,7 @@ impl ApplicationHandler for DesktopApp {
             vsync: Some(self.session.settings().vsync_mode),
             ..PresenterSettings::from(&self.options)
         };
-        match PresenterBackend::new(window, frame_size, self.options.renderer, settings) {
+        match PresenterBackend::new(window, self.options.renderer, settings) {
             Ok(presenter) => {
                 let (refresh, choice) = self.choose_ticks(&presenter);
                 if let Some(notice) = &choice.notice {
