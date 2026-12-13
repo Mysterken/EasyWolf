@@ -1,6 +1,7 @@
 //! Playback of a video by the engine's frame clock.
 
 use super::{DecodedVideoAudio, Video};
+use wolf_render::YuvFrame;
 
 /// Units of the player's virtual clock in a millisecond: one engine frame at normal speed is
 /// 1000 / 60 ms, so at `speed_pct` percent it is exactly `1000 * speed_pct` units and the clock
@@ -223,6 +224,15 @@ impl VideoPlayer {
     /// the video could be decoded.
     pub fn rgba(&mut self) -> Option<&[u8]> {
         self.video.rgba()
+    }
+
+    /// The picture now shown as planar 4:2:0, held in `buffer` ([`Video::planar`]).
+    ///
+    /// # Errors
+    ///
+    /// Gives `buffer` back when the video has no such picture.
+    pub fn planar(&mut self, buffer: Vec<u8>) -> Result<YuvFrame, Vec<u8>> {
+        self.video.planar(buffer)
     }
 
     /// Whether every pixel of [`Self::rgba`] is fully opaque ([`Video::is_opaque`]).

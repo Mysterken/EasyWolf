@@ -3,18 +3,26 @@
 //! The tests parse and validate every module with `naga` (no GPU needed) and hold the WGSL
 //! structs to the sizes of their Rust twins in [`super::layout`].
 
-/// Textured quads (`quad.wgsl`).
-pub const QUAD: &str = include_str!("shaders/quad.wgsl");
+/// Textured quads of the atlases (`quad.wgsl` with `quad_rgba.wgsl`).
+pub const QUAD: &str = concat!(
+    include_str!("shaders/quad.wgsl"),
+    include_str!("shaders/quad_rgba.wgsl")
+);
+/// Textured quads of a planar 4:2:0 picture (`quad.wgsl` with `quad_yuv.wgsl`).
+pub const QUAD_YUV: &str = concat!(
+    include_str!("shaders/quad.wgsl"),
+    include_str!("shaders/quad_yuv.wgsl")
+);
 /// Full-screen effects (`effect.wgsl`).
 pub const EFFECT: &str = include_str!("shaders/effect.wgsl");
 
-/// The vertex entry point of both modules.
+/// The vertex entry point of every module.
 pub const VERTEX: &str = "vs_main";
-/// [`QUAD`]'s fragment entry point for normal blending.
+/// The quad modules' fragment entry point for normal blending.
 pub const FS_NORMAL: &str = "fs_normal";
-/// [`QUAD`]'s fragment entry point for additive and subtractive blending.
+/// The quad modules' fragment entry point for additive and subtractive blending.
 pub const FS_WEIGHTED: &str = "fs_weighted";
-/// [`QUAD`]'s fragment entry point for multiplicative blending.
+/// The quad modules' fragment entry point for multiplicative blending.
 pub const FS_MULTIPLY: &str = "fs_multiply";
 /// [`EFFECT`]'s screen tone.
 pub const FS_TONE: &str = "fs_tone";
@@ -66,9 +74,8 @@ mod tests {
             .unwrap_or_else(|| panic!("no struct {name}"))
     }
 
-    #[test]
-    fn the_quad_shader_validates_with_its_entry_points() {
-        let (module, _) = validated(QUAD);
+    fn assert_quad_entry_points(source: &str) {
+        let (module, _) = validated(source);
         let entries = entry_points(&module);
         for (name, stage) in [
             (VERTEX, naga::ShaderStage::Vertex),
@@ -81,6 +88,16 @@ mod tests {
                 "{name} missing: {entries:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_quad_shader_validates_with_its_entry_points() {
+        assert_quad_entry_points(QUAD);
+    }
+
+    #[test]
+    fn the_planar_quad_shader_validates_with_its_entry_points() {
+        assert_quad_entry_points(QUAD_YUV);
     }
 
     #[test]
@@ -99,8 +116,13 @@ mod tests {
     #[test]
     fn wgsl_structs_match_their_rust_layouts() {
         let (quad, _) = validated(QUAD);
+        let (planar, _) = validated(QUAD_YUV);
         let (effect, _) = validated(EFFECT);
         assert_eq!(struct_size(&quad, "Globals") as usize, size_of::<Globals>());
+        assert_eq!(
+            struct_size(&planar, "Globals") as usize,
+            size_of::<Globals>()
+        );
         assert_eq!(
             struct_size(&effect, "Params") as usize,
             size_of::<EffectParams>()

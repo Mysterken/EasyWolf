@@ -1,5 +1,6 @@
-//! The render pipelines: a quad pipeline per blend mode and a pipeline per full-screen effect, all
-//! drawing into `Rgba8Unorm` targets holding premultiplied alpha.
+//! The render pipelines: a quad pipeline per blend mode, one more per blend mode for planar
+//! (video) pictures, and a pipeline per full-screen effect, all drawing into `Rgba8Unorm` targets
+//! holding premultiplied alpha.
 //!
 //! Compiling a pipeline is the slow part of a renderer's start on some drivers (Direct3D 12 above
 //! all), so only the normal-blend quad pipeline is built up front. Every other pipeline is built
@@ -64,6 +65,8 @@ impl EffectKind {
 pub(super) enum PipelineKind {
     /// The quad pipeline of a blend mode.
     Quad(BlendMode),
+    /// The quad pipeline of a blend mode that reads a planar picture.
+    Planar(BlendMode),
     /// The pipeline of a full-screen effect.
     Effect(EffectKind),
 }
@@ -86,21 +89,26 @@ const fn blend_index(blend: BlendMode) -> usize {
 }
 
 /// How many pipelines the renderer has in all.
-pub(super) const PIPELINE_COUNT: usize = BLENDS.len() + EffectKind::ALL.len();
+pub(super) const PIPELINE_COUNT: usize = 2 * BLENDS.len() + EffectKind::ALL.len();
 
 /// The order [`Pipelines::warm_next`] builds the pipelines in: the normal quads (built with the
 /// renderer), then the effects a frame meets soonest (the high-resolution upscale and the screen
-/// fades), then the other blend modes, and the rule transition last.
+/// fades) and a video picture's, then the other blend modes, the rule transition, and the other
+/// blend modes of a video.
 pub(super) const WARM_ORDER: [PipelineKind; PIPELINE_COUNT] = [
     PipelineKind::Quad(BlendMode::Normal),
     PipelineKind::Effect(EffectKind::Upscale),
     PipelineKind::Effect(EffectKind::Transition),
     PipelineKind::Effect(EffectKind::Tone),
     PipelineKind::Effect(EffectKind::Flash),
+    PipelineKind::Planar(BlendMode::Normal),
     PipelineKind::Quad(BlendMode::Add),
     PipelineKind::Quad(BlendMode::Subtract),
     PipelineKind::Quad(BlendMode::Multiply),
     PipelineKind::Effect(EffectKind::Rule),
+    PipelineKind::Planar(BlendMode::Add),
+    PipelineKind::Planar(BlendMode::Subtract),
+    PipelineKind::Planar(BlendMode::Multiply),
 ];
 
 /// The first pipeline of [`WARM_ORDER`] that `built` says is not built yet; `None` when every
@@ -114,14 +122,20 @@ pub(super) fn next_to_warm(built: impl Fn(PipelineKind) -> bool) -> Option<Pipel
 pub(super) struct Pipelines {
     pub(super) globals_layout: wgpu::BindGroupLayout,
     pub(super) textures_layout: wgpu::BindGroupLayout,
+    /// The bind group of a planar picture: its three planes.
+    pub(super) planes_layout: wgpu::BindGroupLayout,
     pub(super) effect_layout: wgpu::BindGroupLayout,
     device: wgpu::Device,
     quad_layout: wgpu::PipelineLayout,
     quad_module: wgpu::ShaderModule,
+    planar_layout: wgpu::PipelineLayout,
+    /// The planar quads' module, parsed with the first pipeline of it built.
+    planar_module: OnceLock<wgpu::ShaderModule>,
     effect_pipeline_layout: wgpu::PipelineLayout,
     /// `effect.wgsl`, parsed with the first effect pipeline built.
     effect_module: OnceLock<wgpu::ShaderModule>,
     quads: [OnceLock<wgpu::RenderPipeline>; BLENDS.len()],
+    planar: [OnceLock<wgpu::RenderPipeline>; BLENDS.len()],
     effects: [OnceLock<wgpu::RenderPipeline>; EffectKind::ALL.len()],
 }
 
@@ -273,6 +287,11 @@ impl Pipelines {
             "gpu quad textures",
             &[texture_entry(0), texture_entry(1)],
         );
+        let planes_layout = layout(
+            device,
+            "gpu planar textures",
+            &[texture_entry(0), texture_entry(1), texture_entry(2)],
+        );
         let params_size = size_of::<EffectParams>() as u64;
         let effect_layout = layout(
             device,
@@ -289,6 +308,11 @@ impl Pipelines {
             bind_group_layouts: &[Some(&globals_layout), Some(&textures_layout)],
             immediate_size: 0,
         });
+        let planar_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("gpu planar quads"),
+            bind_group_layouts: &[Some(&globals_layout), Some(&planes_layout)],
+            immediate_size: 0,
+        });
         let effect_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("gpu effects"),
@@ -300,8 +324,12 @@ impl Pipelines {
             device: device.clone(),
             globals_layout,
             textures_layout,
+            planes_layout,
             effect_layout,
             quad_layout,
+            planar_layout,
+            planar_module: OnceLock::new(),
+            planar: Default::default(),
             effect_pipeline_layout,
             effect_module: OnceLock::new(),
             quads: Default::default(),
@@ -314,20 +342,40 @@ impl Pipelines {
     /// The quad pipeline of `blend`, built now if this is the first time it is asked for.
     pub(super) fn quads(&self, blend: BlendMode) -> &wgpu::RenderPipeline {
         self.quads[blend_index(blend)].get_or_init(|| {
-            let (label, fragment) = match blend {
-                BlendMode::Normal => ("gpu quads normal", shaders::FS_NORMAL),
-                BlendMode::Add => ("gpu quads add", shaders::FS_WEIGHTED),
-                BlendMode::Subtract => ("gpu quads subtract", shaders::FS_WEIGHTED),
-                BlendMode::Multiply => ("gpu quads multiply", shaders::FS_MULTIPLY),
-            };
-            let stage = Stage {
-                module: &self.quad_module,
-                fragment,
-                blend: Some(blend_state(blend)),
-                buffers: &QUAD_BUFFERS,
-            };
-            pipeline(&self.device, &self.quad_layout, label, &stage)
+            self.quad_pipeline(&self.quad_module, &self.quad_layout, "gpu quads", blend)
         })
+    }
+
+    /// [`Self::quads`] for a planar picture.
+    pub(super) fn planar(&self, blend: BlendMode) -> &wgpu::RenderPipeline {
+        self.planar[blend_index(blend)].get_or_init(|| {
+            let module = self
+                .planar_module
+                .get_or_init(|| module(&self.device, "quad_yuv.wgsl", shaders::QUAD_YUV));
+            self.quad_pipeline(module, &self.planar_layout, "gpu planar quads", blend)
+        })
+    }
+
+    fn quad_pipeline(
+        &self,
+        module: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+        label: &str,
+        blend: BlendMode,
+    ) -> wgpu::RenderPipeline {
+        let (mode, fragment) = match blend {
+            BlendMode::Normal => ("normal", shaders::FS_NORMAL),
+            BlendMode::Add => ("add", shaders::FS_WEIGHTED),
+            BlendMode::Subtract => ("subtract", shaders::FS_WEIGHTED),
+            BlendMode::Multiply => ("multiply", shaders::FS_MULTIPLY),
+        };
+        let stage = Stage {
+            module,
+            fragment,
+            blend: Some(blend_state(blend)),
+            buffers: &QUAD_BUFFERS,
+        };
+        pipeline(&self.device, layout, &format!("{label} {mode}"), &stage)
     }
 
     /// The pipeline of the effect `kind`, built now if this is the first time it is asked for.
@@ -355,6 +403,7 @@ impl Pipelines {
     pub(super) fn is_built(&self, kind: PipelineKind) -> bool {
         match kind {
             PipelineKind::Quad(blend) => self.quads[blend_index(blend)].get().is_some(),
+            PipelineKind::Planar(blend) => self.planar[blend_index(blend)].get().is_some(),
             PipelineKind::Effect(effect) => self.effects[effect.index()].get().is_some(),
         }
     }
@@ -373,6 +422,9 @@ impl Pipelines {
         match next_to_warm(|kind| self.is_built(kind)) {
             Some(PipelineKind::Quad(blend)) => {
                 self.quads(blend);
+            }
+            Some(PipelineKind::Planar(blend)) => {
+                self.planar(blend);
             }
             Some(PipelineKind::Effect(effect)) => {
                 self.effect(effect);

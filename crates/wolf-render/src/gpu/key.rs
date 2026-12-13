@@ -35,7 +35,7 @@ impl TextureKey {
     }
 
     /// The key every frame of texture stream `stream` shares.
-    const fn of_stream(stream: u32) -> Self {
+    pub(crate) const fn of_stream(stream: u32) -> Self {
         Self::stable(STREAM_NAMESPACE, stream, 0)
     }
 

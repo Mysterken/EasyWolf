@@ -2,14 +2,21 @@
 //! Every test skips (passing, with a note) on a machine with no `wgpu` adapter at all; llvmpipe or
 //! lavapipe count as one.
 
+use std::collections::HashMap;
+
 use super::*;
 use crate::gpu::atlas::AtlasConfig;
 use crate::gpu::draw_list::{Filter, Paint, Shape, rule_mask};
 use crate::gpu::key::{KeyCache, TextureKey};
+use crate::picture::{InlineImages, PictureLayer, PictureOrder, PictureSlot};
+use crate::test_support::bitmap_fonts;
 use crate::texture::{Rect, Texture, TextureStream};
 use crate::tone::{apply_screen_flash, apply_screen_tone};
 use crate::transition::{apply_rule_transition, apply_transition};
-use wolf_core::picture::BlendMode;
+use crate::yuv::{self, YuvFrame};
+use wolf_core::picture::{
+    BlendMode, PictureAction, PictureChange, PictureCommand, PictureSource, Pictures,
+};
 
 pub(crate) fn renderer() -> Option<GpuRenderer> {
     let Some((device, queue)) = headless_device() else {
@@ -476,5 +483,211 @@ fn a_streams_frames_stay_one_resident_texture_beside_static_ones() {
                 );
             }
         }
+    }
+}
+
+/// A planar frame of varied samples over the whole byte range, out-of-range combinations of
+/// luma and chroma (which clamp) included.
+fn planar_frame((width, height): (u32, u32), seed: u32) -> YuvFrame {
+    let len = u32::try_from(yuv::packed_len(width, height)).expect("small");
+    let planes = (0..len)
+        .map(|i| {
+            let v = i
+                .wrapping_add(seed.wrapping_mul(7_919))
+                .wrapping_mul(2_654_435_761);
+            u8::try_from(v >> 24).unwrap_or(0)
+        })
+        .collect();
+    YuvFrame::from_packed(width, height, planes).expect("sized")
+}
+
+/// The texture a planar frame's stream shows the GPU: the frame's size, its pixels never read.
+fn stale_texture((width, height): (u32, u32), stream: &mut TextureStream) -> Texture {
+    let pixels = vec![Color::rgb(255, 0, 255); (width * height) as usize];
+    let mut texture = Texture::from_opaque_rgba(width, height, pixels).expect("sized");
+    stream.stamp(&mut texture);
+    texture
+}
+
+fn show_video(pictures: &mut Pictures, id: i32, change: PictureChange) {
+    pictures.apply(PictureCommand {
+        ids: (id, id),
+        delay: 0,
+        action: PictureAction::Show {
+            source: PictureSource::File("video".to_owned()),
+            change,
+        },
+    });
+}
+
+fn placed((x, y): (i32, i32)) -> PictureChange {
+    PictureChange {
+        x: Some(x),
+        y: Some(y),
+        ..PictureChange::default()
+    }
+}
+
+/// Pictures of one video that do not overlap on a `4 * cell` wide screen: plain, stretched,
+/// mirrored, translucent, over-bright, every blend mode and two quarter turns.
+fn video_pictures((width, height): (u32, u32)) -> Pictures {
+    let cell = |column: i32, row: i32| {
+        let edge = i32::try_from(width.max(height)).expect("small") * 2;
+        (column * edge + 3, row * edge + 3)
+    };
+    let mut pictures = Pictures::default();
+    show_video(&mut pictures, 1, placed(cell(0, 0)));
+    show_video(
+        &mut pictures,
+        2,
+        PictureChange {
+            zoom_width: Some(170),
+            zoom_height: Some(135),
+            ..placed(cell(1, 0))
+        },
+    );
+    show_video(
+        &mut pictures,
+        3,
+        PictureChange {
+            zoom_width: Some(-60),
+            zoom_height: Some(80),
+            opacity: Some(170),
+            ..placed(cell(3, 0))
+        },
+    );
+    show_video(
+        &mut pictures,
+        4,
+        PictureChange {
+            color: Some([180, 40, 100]),
+            zoom_width: Some(150),
+            zoom_height: Some(150),
+            ..placed(cell(0, 1))
+        },
+    );
+    for (id, column, blend) in [
+        (5, 1, BlendMode::Normal),
+        (6, 2, BlendMode::Add),
+        (7, 3, BlendMode::Subtract),
+        (8, 0, BlendMode::Multiply),
+    ] {
+        show_video(
+            &mut pictures,
+            id,
+            PictureChange {
+                color: Some([108, 100, 55]),
+                blend: Some(blend),
+                opacity: Some(140),
+                ..placed(cell(column, if id == 8 { 2 } else { 1 }))
+            },
+        );
+    }
+    for (id, column, angle) in [(9, 2, 900), (10, 3, 1800)] {
+        let (x, y) = cell(column, 2);
+        let half = i32::try_from(width.max(height)).expect("small");
+        show_video(
+            &mut pictures,
+            id,
+            PictureChange {
+                angle: Some(angle),
+                ..placed((x + half, y + half))
+            },
+        );
+    }
+    pictures
+}
+
+/// The video pictures drawn by the GPU from `frame`'s planes and by the CPU from its RGBA
+/// conversion: (gpu, cpu).
+fn draw_video(
+    gpu: &mut GpuRenderer,
+    pictures: &Pictures,
+    (frame, stale): (&YuvFrame, &Texture),
+    (screen, bilinear): ((u32, u32), bool),
+) -> (FrameBuffer, FrameBuffer) {
+    let fonts = bitmap_fonts();
+    let images = InlineImages::new();
+    let converted = HashMap::from([(
+        "video".to_owned(),
+        frame.to_texture(Vec::new()).expect("converts"),
+    )]);
+    let unread = HashMap::from([("video".to_owned(), stale.clone())]);
+    let layer = |textures| PictureLayer {
+        fonts: &fonts,
+        pictures,
+        textures,
+        images: &images,
+        scroll: (0, 0),
+        origin: (0, 0),
+        scale: 1,
+        order: PictureOrder::AfterScene,
+        bilinear,
+        bilinear_cache: None,
+        filtered: None,
+        text_cache: None,
+        mask: None,
+        attached: None,
+    };
+    let mut cpu = cleared(screen, BACKGROUND);
+    layer(&converted).draw(&mut cpu, PictureSlot::AfterScene);
+    let mut list = DrawList::new(BACKGROUND);
+    list.planar(frame).expect("a stamped frame");
+    let stream_key = KeyCache::new().key(stale);
+    let mut keys = |_: &str, _: &Texture| stream_key;
+    let layer = layer(&unread);
+    assert!(
+        layer
+            .gpu_quads(&mut list, PictureSlot::AfterScene, screen, &mut keys)
+            .is_empty()
+    );
+    (rendered(gpu, &list, screen), cpu)
+}
+
+#[test]
+fn planar_pictures_convert_every_texel_like_the_cpu() {
+    let Some(mut gpu) = renderer() else { return };
+    // Even, odd, and one-sample-wide pictures, drawn as they are.
+    for (size, seed) in [((256, 256), 1), ((255, 127), 2), ((1, 1), 3), ((2, 5), 4)] {
+        let mut stream = TextureStream::new();
+        let mut frame = planar_frame(size, seed);
+        stream.stamp_yuv(&mut frame);
+        let mut list = DrawList::new(BACKGROUND);
+        let video = list.planar(&frame).expect("stamped");
+        list.blit(video, Rect::new(0, 0, size.0, size.1), (0, 0), Paint::PLAIN);
+        let shown = rendered(&mut gpu, &list, size);
+        let mut wanted = cleared(size, BACKGROUND);
+        let texture = frame.to_texture(Vec::new()).expect("converts");
+        texture.blit_rect(&mut wanted, 0, 0, Rect::new(0, 0, size.0, size.1));
+        assert_close(&shown, &wanted, 0);
+    }
+}
+
+#[test]
+fn stretched_tinted_and_blended_planar_pictures_match_the_cpu() {
+    let Some(mut gpu) = renderer() else { return };
+    for size in [(48, 32), (33, 27)] {
+        let mut stream = TextureStream::new();
+        let stale = stale_texture(size, &mut stream);
+        let pictures = video_pictures(size);
+        let edge = size.0.max(size.1) * 2;
+        let screen = (edge * 4 + 6, edge * 3 + 6);
+        let mut first = None;
+        for (seed, bilinear) in [(5, false), (6, true), (7, false)] {
+            let mut frame = planar_frame(size, seed);
+            stream.stamp_yuv(&mut frame);
+            let (on_gpu, on_cpu) =
+                draw_video(&mut gpu, &pictures, (&frame, &stale), (screen, bilinear));
+            assert_close(&on_gpu, &on_cpu, 1);
+            // Every frame is written over the planes of the one before.
+            let stats = gpu.stats();
+            assert_eq!((stats.uploads, stats.standalone), (1, 1), "{size:?} {seed}");
+            assert_eq!(stats.upload_bytes, yuv::packed_len(size.0, size.1) as u64);
+            let held = (stats.resident, stats.vram_bytes);
+            assert_eq!(*first.get_or_insert(held), held, "{size:?} {seed}");
+        }
+        assert_eq!(gpu.trim(), 0, "the planes just drawn stay");
+        gpu.render(&DrawList::new(BACKGROUND), screen);
+        assert_eq!(gpu.trim(), 1, "planes nothing draws go");
     }
 }

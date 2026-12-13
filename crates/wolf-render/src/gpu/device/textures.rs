@@ -1,5 +1,5 @@
-//! The VRAM side of an atlas: one 2D texture per page and per standalone image, and the uploads
-//! [`ShelfAtlas`] asks for.
+//! The textures in VRAM: of an atlas, one 2D texture per page and per standalone image, and the
+//! uploads [`ShelfAtlas`] asks for; of a planar picture, one per plane ([`PlaneTextures`]).
 //!
 //! Pages are separate 2D textures rather than layers of one array texture: `wgpu`'s OpenGL ES and
 //! WebGL2 backend cannot view a single-layer texture as an array, and a new page then needs no
@@ -9,6 +9,7 @@
 use crate::gpu::atlas::{AtlasConfig, Placement, ShelfAtlas};
 use crate::gpu::draw_list::Binding;
 use crate::gpu::key::TextureKey;
+use crate::yuv::chroma_size;
 
 /// A texture and its view.
 pub(super) struct Surface {
@@ -170,6 +171,8 @@ impl AtlasTextures {
                 .get(slot as usize)
                 .and_then(Option::as_ref)
                 .map(|s| &s.view),
+            // No atlas holds planes.
+            Binding::Planar(_) => None,
         }
     }
 
@@ -277,6 +280,147 @@ impl AtlasTextures {
             Self::usage(),
         ));
         self.generation += 1;
+    }
+}
+
+/// How many renders a planar picture no quad drew keeps its textures.
+const PLANES_KEPT_FRAMES: u64 = 600;
+
+/// The textures of one planar picture: luma, Cb and Cr.
+struct Planes {
+    key: TextureKey,
+    revision: u64,
+    size: (u32, u32),
+    surfaces: [Surface; 3],
+    /// The last render that drew it.
+    used: u64,
+}
+
+/// The planar 4:2:0 pictures (video frames) in VRAM: each key has three single-channel textures
+/// of its own, which every new revision is written over, so a playing video allocates nothing
+/// after its first frame.
+#[derive(Default)]
+pub(super) struct PlaneTextures {
+    slots: Vec<Option<Planes>>,
+    frame: u64,
+    /// Bumped whenever a texture is made or dropped, so cached bind groups are rebuilt.
+    pub(super) generation: u64,
+    /// Pictures uploaded since the renderer last reset the count (once per frame).
+    pub(super) uploads: u32,
+    /// Bytes those uploads wrote.
+    pub(super) upload_bytes: u64,
+}
+
+impl PlaneTextures {
+    /// Starts a render; the pictures no render drew for a long while give their textures back.
+    pub(super) fn begin_frame(&mut self) {
+        self.frame += 1;
+        let frame = self.frame;
+        self.drop_unused_since(frame.saturating_sub(PLANES_KEPT_FRAMES));
+    }
+
+    /// The slot holding the planes of `key`, uploading `planes` (of a `size` picture) when it is
+    /// new or held at another `revision`. `None`, with a log line, when the picture is larger
+    /// than the device takes or a plane is short.
+    pub(super) fn resolve(
+        &mut self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        (key, revision): (TextureKey, u64),
+        planes: [&[u8]; 3],
+        size: (u32, u32),
+    ) -> Option<u32> {
+        let (width, height) = chroma_size(size.0, size.1);
+        let sizes = [size, (width, height), (width, height)];
+        let limit = device.limits().max_texture_dimension_2d;
+        let short = planes
+            .iter()
+            .zip(sizes)
+            .any(|(plane, (w, h))| (plane.len() as u64) < u64::from(w) * u64::from(h));
+        if size.0 == 0 || size.1 == 0 || size.0.max(size.1) > limit || short {
+            log::warn!("planar picture {key:?} {size:?} not drawn");
+            return None;
+        }
+        let held = self
+            .slots
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|planes| planes.key == key));
+        let slot = held.unwrap_or_else(|| {
+            let free = self.slots.iter().position(Option::is_none);
+            free.unwrap_or_else(|| {
+                self.slots.push(None);
+                self.slots.len() - 1
+            })
+        });
+        let entry = &mut self.slots[slot];
+        let fresh = entry.as_ref().is_none_or(|planes| planes.size != size);
+        if fresh {
+            let surface = |(label, size): (&str, (u32, u32))| {
+                let format = wgpu::TextureFormat::R8Unorm;
+                Surface::new(device, label, format, size, AtlasTextures::usage())
+            };
+            let labels = ["gpu luma", "gpu blue difference", "gpu red difference"];
+            *entry = Some(Planes {
+                key,
+                revision,
+                size,
+                surfaces: std::array::from_fn(|i| surface((labels[i], sizes[i]))),
+                used: self.frame,
+            });
+            self.generation += 1;
+        }
+        let held = entry.as_mut()?;
+        held.used = self.frame;
+        if fresh || held.revision != revision {
+            held.revision = revision;
+            for ((surface, plane), size) in held.surfaces.iter().zip(planes).zip(sizes) {
+                write(queue, surface, (0, 0), size, (plane, 1));
+                self.upload_bytes = self
+                    .upload_bytes
+                    .saturating_add(u64::from(size.0) * u64::from(size.1));
+            }
+            self.uploads = self.uploads.saturating_add(1);
+        }
+        u32::try_from(slot).ok()
+    }
+
+    /// The views of the planes of `slot`, if it holds a picture.
+    pub(super) fn views(&self, slot: u32) -> Option<[&wgpu::TextureView; 3]> {
+        let planes = self.slots.get(slot as usize)?.as_ref()?;
+        Some(planes.surfaces.each_ref().map(|surface| &surface.view))
+    }
+
+    /// Gives back the textures of the pictures the last render did not draw; how many went.
+    pub(super) fn trim(&mut self) -> usize {
+        self.drop_unused_since(self.frame)
+    }
+
+    fn drop_unused_since(&mut self, frame: u64) -> usize {
+        let mut dropped = 0;
+        for slot in &mut self.slots {
+            if slot.as_ref().is_some_and(|planes| planes.used < frame) {
+                *slot = None;
+                dropped += 1;
+            }
+        }
+        if dropped > 0 {
+            self.generation += 1;
+        }
+        dropped
+    }
+
+    /// Pictures held.
+    pub(super) fn len(&self) -> usize {
+        self.slots.iter().flatten().count()
+    }
+
+    /// Bytes of VRAM their textures hold.
+    pub(super) fn vram_bytes(&self) -> u64 {
+        self.slots
+            .iter()
+            .flatten()
+            .flat_map(|planes| &planes.surfaces)
+            .map(|surface| surface.bytes(1))
+            .sum()
     }
 }
 
