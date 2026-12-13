@@ -3,6 +3,7 @@
 mod captures;
 mod effects;
 mod headless;
+mod output;
 mod pipelines;
 mod textures;
 
@@ -19,6 +20,7 @@ use crate::gpu::layout::{EFFECT_PARAMS_STRIDE, EffectParams, Globals, QuadInstan
 use crate::gpu::stats::GpuFrameStats;
 
 pub use headless::{block_on, headless_device};
+pub use output::OutputView;
 pub use pipelines::TARGET_FORMAT;
 
 use effects::RuleSource;
@@ -38,6 +40,12 @@ pub struct GpuRenderer {
     instances: wgpu::Buffer,
     params: wgpu::Buffer,
     targets: Vec<Surface>,
+    /// The sRGB views of [`Self::targets`], where the backend has them ([`Self::output_view`]).
+    srgb_targets: Vec<wgpu::TextureView>,
+    /// Which allocation of the targets this is ([`OutputView::targets`]).
+    targets_id: u64,
+    /// Whether the targets can be viewed as sRGB.
+    srgb_views: bool,
     current: usize,
     captures: HashMap<CaptureSlot, Surface>,
     texture_groups: HashMap<(Option<Binding>, Option<Binding>), wgpu::BindGroup>,
@@ -64,7 +72,8 @@ const TARGET_USAGE: wgpu::TextureUsages = wgpu::TextureUsages::RENDER_ATTACHMENT
     .union(wgpu::TextureUsages::COPY_DST);
 
 impl GpuRenderer {
-    /// A renderer on `device`, with the default atlas sizes (2048-pixel pages).
+    /// A renderer on `device`, with the default atlas sizes (a first page of 1024 pixels that
+    /// grows to 2048).
     #[must_use]
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let mask_config = AtlasConfig {
@@ -75,7 +84,7 @@ impl GpuRenderer {
     }
 
     /// A renderer whose color (RGBA) and mask (single-channel) atlases use `colors` and `masks`.
-    /// The page size is capped to the device's largest texture.
+    /// The page sizes are capped to the device's largest texture.
     #[must_use]
     pub fn with_atlases(
         device: &wgpu::Device,
@@ -123,6 +132,9 @@ impl GpuRenderer {
             globals,
             globals_group,
             targets: Vec::new(),
+            srgb_targets: Vec::new(),
+            targets_id: 0,
+            srgb_views: output::srgb_views_supported(device),
             current: 0,
             captures: HashMap::new(),
             texture_groups: HashMap::new(),
@@ -204,23 +216,6 @@ impl GpuRenderer {
     pub fn read_back(&self) -> Option<FrameBuffer> {
         let target = self.targets.get(self.current)?;
         headless::read_texture(&self.device, &self.queue, &target.texture)
-    }
-
-    fn ensure_targets(&mut self, size: (u32, u32)) {
-        if self
-            .targets
-            .first()
-            .is_some_and(|target| target.size() == size)
-        {
-            return;
-        }
-        self.targets = (0..2)
-            .map(|i| {
-                let label = format!("gpu target {i}");
-                Surface::new(&self.device, &label, TARGET_FORMAT, size, TARGET_USAGE)
-            })
-            .collect();
-        self.current = 0;
     }
 
     fn resolve_rules(&mut self, list: &DrawList<'_>) -> HashMap<usize, RuleSource> {

@@ -139,7 +139,9 @@ fn the_frame_figures_count_draws_uploads_and_vram() {
     );
     assert_eq!((stats.uploads, stats.upload_bytes), (2, 2 * 8 * 8 * 4));
     assert_eq!((stats.color_pages, stats.resident), (1, 2));
-    assert!(stats.vram_bytes >= 2048 * 2048 * 4);
+    // The first page opens at a quarter of the full page.
+    assert!(stats.vram_bytes >= 1024 * 1024 * 4);
+    assert!(stats.vram_bytes < 2048 * 2048 * 4);
     gpu.render(&list, FRAME);
     assert_eq!(
         gpu.stats().uploads,

@@ -441,19 +441,48 @@ struct DisplayUniforms {
     sampling: [u32; 4],
 }
 
-/// The frame texture and the fullscreen pass that scales it into a target.
+/// The pass's own copy of the frame: uploaded from the CPU, or copied from the scene renderer
+/// where its target cannot be sampled as it is.
+struct FrameCopy {
+    texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+    size: (u32, u32),
+}
+
+/// The bind groups over the scene renderer's pair of targets, each made the first time its target
+/// is shown and kept until the renderer allocates other targets.
+#[derive(Default)]
+struct TargetGroups {
+    /// [`OutputView::targets`] of the pair the groups belong to.
+    targets: Option<u64>,
+    groups: [Option<wgpu::BindGroup>; 2],
+}
+
+/// What [`DisplayPass::draw`] samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// The pass's [`FrameCopy`].
+    Copy,
+    /// One of the scene renderer's targets, in place.
+    Target(usize),
+}
+
+/// The fullscreen pass that scales a frame into a target, and what it samples the frame from.
 /// Independent of the window so the tests can render offscreen.
 struct DisplayPass {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     uniforms: wgpu::Buffer,
-    texture: wgpu::Texture,
-    bind_group: wgpu::BindGroup,
-    texture_size: (u32, u32),
+    /// Made by the first frame that needs a copy, and dropped while the scene renderer's targets
+    /// are sampled in place, so that only one of the two holds VRAM.
+    frame: Option<FrameCopy>,
+    target_groups: TargetGroups,
+    shown: Shown,
+    /// The format the frame is sampled as ([`frame_texture_format`]).
     texture_format: wgpu::TextureFormat,
     look: ScaleLook,
-    /// The frame generation and size the texture holds, when the engine numbered it: the same
+    /// The frame generation and size [`Self::frame`] holds, when the engine numbered it: the same
     /// frame offered again (a 120 Hz display of a still scene) is not converted and uploaded again.
     uploaded: Option<(u64, (u32, u32))>,
     /// How many times a frame was written to the texture, for the tests.
@@ -462,12 +491,7 @@ struct DisplayPass {
 }
 
 impl DisplayPass {
-    fn new(
-        device: &wgpu::Device,
-        target: wgpu::TextureFormat,
-        frame_size: (u32, u32),
-        look: ScaleLook,
-    ) -> Self {
+    fn new(device: &wgpu::Device, target: wgpu::TextureFormat, look: ScaleLook) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("display shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("display.wgsl").into()),
@@ -537,17 +561,14 @@ impl DisplayPass {
             mapped_at_creation: false,
         });
         let texture_format = frame_texture_format(target);
-        let texture_size = (frame_size.0.max(1), frame_size.1.max(1));
-        let texture = Self::create_texture(device, texture_size, texture_format);
-        let bind_group = Self::create_bind_group(device, &layout, &uniforms, &texture, &sampler);
         Self {
             pipeline,
             layout,
             sampler,
             uniforms,
-            texture,
-            bind_group,
-            texture_size,
+            frame: None,
+            target_groups: TargetGroups::default(),
+            shown: Shown::Copy,
             texture_format,
             look,
             uploaded: None,
@@ -571,17 +592,22 @@ impl DisplayPass {
     }
 
     /// Scales as `look` says from the next [`Self::prepare`] on. A new filter is a new sampler,
-    /// and the bind group that holds it is made again.
+    /// and the bind groups that hold it are made again.
     fn set_look(&mut self, device: &wgpu::Device, look: ScaleLook) {
         if look.filter != self.look.filter {
             self.sampler = Self::create_sampler(device, look.filter);
-            self.bind_group = Self::create_bind_group(
-                device,
-                &self.layout,
-                &self.uniforms,
-                &self.texture,
-                &self.sampler,
-            );
+            self.target_groups = TargetGroups::default();
+            if let Some(frame) = &mut self.frame {
+                frame.bind_group = Self::create_bind_group(
+                    device,
+                    &self.layout,
+                    &self.uniforms,
+                    &frame
+                        .texture
+                        .create_view(&wgpu::TextureViewDescriptor::default()),
+                    &self.sampler,
+                );
+            }
         }
         self.look = look;
     }
@@ -612,10 +638,9 @@ impl DisplayPass {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         uniforms: &wgpu::Buffer,
-        texture: &wgpu::Texture,
+        view: &wgpu::TextureView,
         sampler: &wgpu::Sampler,
     ) -> wgpu::BindGroup {
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("display bind group"),
             layout,
@@ -626,7 +651,7 @@ impl DisplayPass {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&view),
+                    resource: wgpu::BindingResource::TextureView(view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -666,13 +691,13 @@ impl DisplayPass {
         if texels == 0 || frame.pixels.len() < texels {
             return false;
         }
-        self.fit_texture(device, size);
+        let texture = self.fit_texture(device, size);
         let stamp = generation.map(|generation| (generation, size));
         if stamp.is_none() || stamp != self.uploaded {
             // `Color` is four RGBA bytes, so the frame's pixels are uploaded as they lie.
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
-                    texture: &self.texture,
+                    texture: &texture,
                     mip_level: 0,
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
@@ -699,10 +724,51 @@ impl DisplayPass {
         true
     }
 
-    /// [`Self::prepare_generation`] for a frame the scene renderer drew in VRAM (`frame`, the
-    /// renderer's output): `encoder` copies it into the frame texture, GPU to GPU, with no frame
-    /// on the CPU and no upload. The same `generation` already copied is not copied again.
+    /// [`Self::prepare_generation`] for a frame the scene renderer drew in VRAM: its target is
+    /// sampled where it is, with no frame on the CPU, no upload, no copy and no texture of the
+    /// pass's own. Where `renderer` offers no view in the sampled format (an sRGB window on
+    /// OpenGL ES), the frame is copied instead ([`Self::copy_gpu`]).
     fn prepare_gpu(
+        &mut self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        encoder: &mut wgpu::CommandEncoder,
+        (renderer, generation): (&GpuRenderer, u64),
+        viewport: (u32, u32),
+    ) -> bool {
+        let Some(output) = renderer.output_view(self.texture_format) else {
+            return renderer.output().is_some_and(|frame| {
+                self.copy_gpu((device, queue), encoder, (frame, generation), viewport)
+            });
+        };
+        self.frame = None;
+        self.uploaded = None;
+        if self.target_groups.targets != Some(output.targets) {
+            self.target_groups = TargetGroups {
+                targets: Some(output.targets),
+                groups: [None, None],
+            };
+        }
+        let Some(group) = self.target_groups.groups.get_mut(output.target) else {
+            return false;
+        };
+        group.get_or_insert_with(|| {
+            Self::create_bind_group(
+                device,
+                &self.layout,
+                &self.uniforms,
+                output.view,
+                &self.sampler,
+            )
+        });
+        self.shown = Shown::Target(output.target);
+        self.place(queue, output.size, viewport);
+        true
+    }
+
+    /// [`Self::prepare_gpu`] by way of the frame texture: `encoder` copies `frame` (the
+    /// renderer's output) into it, GPU to GPU. The same `generation` already copied is not copied
+    /// again.
+    fn copy_gpu(
         &mut self,
         (device, queue): (&wgpu::Device, &wgpu::Queue),
         encoder: &mut wgpu::CommandEncoder,
@@ -713,13 +779,13 @@ impl DisplayPass {
         if size.0 == 0 || size.1 == 0 {
             return false;
         }
-        self.fit_texture(device, size);
+        let texture = self.fit_texture(device, size);
         let stamp = Some((generation, size));
         if stamp != self.uploaded {
             // Same texel bytes: the frame texture differs at most by its sRGB view.
             encoder.copy_texture_to_texture(
                 frame.as_image_copy(),
-                self.texture.as_image_copy(),
+                texture.as_image_copy(),
                 wgpu::Extent3d {
                     width: size.0,
                     height: size.1,
@@ -732,21 +798,28 @@ impl DisplayPass {
         true
     }
 
-    /// Makes the frame texture `size` pixels (and its bind group) when it is not.
-    fn fit_texture(&mut self, device: &wgpu::Device, size: (u32, u32)) {
-        if size == self.texture_size {
-            return;
+    /// The frame texture at `size` pixels, made (with its bind group) when there is none or it
+    /// has another size, and shown by the next [`Self::draw`]. What was bound of the scene
+    /// renderer's targets is let go of.
+    fn fit_texture(&mut self, device: &wgpu::Device, size: (u32, u32)) -> wgpu::Texture {
+        self.target_groups = TargetGroups::default();
+        self.shown = Shown::Copy;
+        if self.frame.as_ref().is_some_and(|frame| frame.size != size) {
+            self.frame = None;
         }
-        self.texture = Self::create_texture(device, size, self.texture_format);
-        self.bind_group = Self::create_bind_group(
-            device,
-            &self.layout,
-            &self.uniforms,
-            &self.texture,
-            &self.sampler,
-        );
-        self.texture_size = size;
-        self.uploaded = None;
+        let frame = self.frame.get_or_insert_with(|| {
+            self.uploaded = None;
+            let texture = Self::create_texture(device, size, self.texture_format);
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let bind_group =
+                Self::create_bind_group(device, &self.layout, &self.uniforms, &view, &self.sampler);
+            FrameCopy {
+                texture,
+                bind_group,
+                size,
+            }
+        });
+        frame.texture.clone()
     }
 
     /// Places a `size` frame in a `viewport` sized target, sampled as the look says.
@@ -776,9 +849,19 @@ impl DisplayPass {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.draw(0..3, 0..1);
+        let group = match self.shown {
+            Shown::Copy => self.frame.as_ref().map(|frame| &frame.bind_group),
+            Shown::Target(target) => self
+                .target_groups
+                .groups
+                .get(target)
+                .and_then(Option::as_ref),
+        };
+        if let Some(group) = group {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, group, &[]);
+            pass.draw(0..3, 0..1);
+        }
     }
 }
 
@@ -807,16 +890,12 @@ pub struct WgpuPresenter {
 }
 
 impl WgpuPresenter {
-    /// Sets up the GPU for `window`, with a frame texture of `frame_size`, on the first
-    /// backend of [`backend_order`] that gives an adapter. The error is the first backend's.
-    pub fn new(
-        window: Arc<Window>,
-        frame_size: (u32, u32),
-        settings: PresenterSettings,
-    ) -> Result<Self, WgpuInitError> {
+    /// Sets up the GPU for `window` on the first backend of [`backend_order`] that gives an
+    /// adapter. The error is the first backend's.
+    pub fn new(window: Arc<Window>, settings: PresenterSettings) -> Result<Self, WgpuInitError> {
         let mut first_error = None;
         for &backends in backend_order(cfg!(target_os = "windows")) {
-            match Self::with_backends(window.clone(), frame_size, settings, backends) {
+            match Self::with_backends(window.clone(), settings, backends) {
                 Ok(presenter) => return Ok(presenter),
                 Err(error) => {
                     first_error.get_or_insert(error);
@@ -828,7 +907,6 @@ impl WgpuPresenter {
 
     fn with_backends(
         window: Arc<Window>,
-        frame_size: (u32, u32),
         settings: PresenterSettings,
         backends: wgpu::Backends,
     ) -> Result<Self, WgpuInitError> {
@@ -886,7 +964,7 @@ impl WgpuPresenter {
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
         surface.configure(&device, &config);
-        let display = DisplayPass::new(&device, format, frame_size, settings.look);
+        let display = DisplayPass::new(&device, format, settings.look);
         let overlay = OverlayPass::new(&device, format);
         Ok(Self {
             surface,
@@ -986,7 +1064,7 @@ impl WgpuPresenter {
         false
     }
 
-    /// Uploads `host`'s frame (or copies it in VRAM when the scene renderer drew it) and scales
+    /// Uploads `host`'s frame (or samples it in VRAM when the scene renderer drew it) and scales
     /// it into the window, then blends the overlay `layer` over it. Skipped while minimized. Reports whether a frame was presented and how long the two
     /// calls that can wait for the display took: acquiring the frame to draw
     /// into, and submitting and presenting it.
@@ -1004,12 +1082,12 @@ impl WgpuPresenter {
                 label: Some("display encoder"),
             });
         let viewport = (self.config.width, self.config.height);
-        let prepared = match host.gpu_frame().and_then(GpuRenderer::output) {
-            // The scene renderer drew the frame in VRAM: copied, not uploaded.
-            Some(frame) => self.display.prepare_gpu(
+        let prepared = match host.gpu_frame() {
+            // The scene renderer drew the frame in VRAM: nothing to upload.
+            Some(renderer) => self.display.prepare_gpu(
                 (&self.device, &self.queue),
                 &mut encoder,
-                (frame, host.frame_generation()),
+                (renderer, host.frame_generation()),
                 viewport,
             ),
             None => self.display.prepare_generation(
@@ -1489,7 +1567,7 @@ mod tests {
         format: TextureFormat,
         look: ScaleLook,
     ) -> Vec<u8> {
-        let mut display = DisplayPass::new(device, format, (frame.width, frame.height), look);
+        let mut display = DisplayPass::new(device, format, look);
         render_pass(device, queue, &mut display, frame, format)
     }
 
@@ -1623,42 +1701,157 @@ mod tests {
         pixel(&bytes, 40, 24)
     }
 
-    /// The quad drawn by the scene renderer on `device` and presented through its VRAM copy.
-    fn gpu_quad_layout(format: TextureFormat) -> Option<Vec<u8>> {
-        use wolf_render::gpu::{DrawList, Paint};
+    /// A 2 x 2 frame drawn by `renderer` from `source`, with `tone` applied over it.
+    fn draw_frame(renderer: &mut GpuRenderer, source: &FrameBuffer, tone: Option<[i16; 3]>) {
+        use wolf_render::gpu::{DrawList, Effect, Paint};
         use wolf_render::texture::{Rect, Texture};
-        let (device, queue) = headless_device()?;
-        let quad = quad();
-        let texture = Texture::from_rgba(2, 2, quad.pixels.clone()).unwrap();
-        let mut renderer = GpuRenderer::new(&device, &queue);
+        let size = (source.width, source.height);
+        let texture = Texture::from_rgba(size.0, size.1, source.pixels.clone()).unwrap();
         let mut list = DrawList::new(Color::BLACK);
         let texref = list.texture_by_content(&texture);
-        list.blit(texref, Rect::new(0, 0, 2, 2), (0, 0), Paint::PLAIN);
-        renderer.render(&list, (2, 2));
-        let output = renderer.output()?;
-        let mut display = DisplayPass::new(&device, format, (2, 2), ScaleLook::default());
-        let bytes = render_prepared(&device, &queue, &mut display, format, |display, encoder| {
+        list.blit(
+            texref,
+            Rect::new(0, 0, size.0, size.1),
+            (0, 0),
+            Paint::PLAIN,
+        );
+        if let Some(offsets) = tone {
+            list.effect(Effect::Tone(offsets.map(i32::from)));
+        }
+        renderer.render(&list, size);
+    }
+
+    /// The renderer's frame, presented through `display` into a test target of `format`.
+    fn present_scene(
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        display: &mut DisplayPass,
+        renderer: &GpuRenderer,
+        format: TextureFormat,
+    ) -> Vec<u8> {
+        render_prepared(device, queue, display, format, |display, encoder| {
             let viewport = (TARGET_WIDTH, TARGET_HEIGHT);
-            display.prepare_gpu((&device, &queue), encoder, (output, 1), viewport)
-        });
-        assert_eq!(display.uploaded, Some((1, (2, 2))), "copied, stamped");
-        Some(bytes)
+            display.prepare_gpu((device, queue), encoder, (renderer, 1), viewport)
+        })
     }
 
     #[test]
-    fn a_frame_the_scene_renderer_drew_is_presented_by_a_copy_in_vram() {
+    fn the_scene_renderers_target_is_sampled_in_place_like_an_uploaded_frame() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("no GPU adapter; skipping the direct sampling test");
+            return;
+        };
+        let gpu = (&device, &queue);
+        let mut renderer = GpuRenderer::new(&device, &queue);
+        draw_frame(&mut renderer, &quad(), None);
         for format in [TextureFormat::Rgba8Unorm, TextureFormat::Rgba8UnormSrgb] {
-            let Some(bytes) = gpu_quad_layout(format) else {
-                eprintln!("no GPU adapter; skipping the scene renderer copy test");
-                return;
-            };
-            assert_eq!(pixel(&bytes, 0, 0), [0, 0, 0, 255], "{format:?} letterbox");
-            assert_eq!(pixel(&bytes, 16, 0), [255, 0, 0, 255], "{format:?}");
-            assert_eq!(pixel(&bytes, 32, 0), [0, 255, 0, 255], "{format:?}");
-            assert_eq!(pixel(&bytes, 16, 16), [0, 0, 255, 255], "{format:?}");
-            // The bytes pass through whatever the target's encoding.
-            assert_eq!(pixel(&bytes, 40, 24), [128, 128, 128, 255], "{format:?}");
+            let mut display = DisplayPass::new(&device, format, ScaleLook::default());
+            let bytes = present_scene(gpu, &mut display, &renderer, format);
+            assert_eq!(
+                bytes,
+                render_offscreen(&device, &queue, &quad(), format),
+                "{format:?}"
+            );
+            let sampled = renderer.output_view(frame_texture_format(format)).is_some();
+            assert_eq!(display.frame.is_none(), sampled, "{format:?}");
+            assert_eq!(display.shown == Shown::Target(0), sampled, "{format:?}");
         }
+    }
+
+    #[test]
+    fn a_frame_that_cannot_be_sampled_in_place_is_copied_in_vram() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("no GPU adapter; skipping the scene renderer copy test");
+            return;
+        };
+        let mut renderer = GpuRenderer::new(&device, &queue);
+        draw_frame(&mut renderer, &quad(), None);
+        let output = renderer.output().expect("a frame");
+        for format in [TextureFormat::Rgba8Unorm, TextureFormat::Rgba8UnormSrgb] {
+            let mut display = DisplayPass::new(&device, format, ScaleLook::default());
+            let bytes =
+                render_prepared(&device, &queue, &mut display, format, |display, encoder| {
+                    let viewport = (TARGET_WIDTH, TARGET_HEIGHT);
+                    display.copy_gpu((&device, &queue), encoder, (output, 1), viewport)
+                });
+            assert_eq!(
+                bytes,
+                render_offscreen(&device, &queue, &quad(), format),
+                "{format:?}"
+            );
+            assert_eq!(display.uploaded, Some((1, (2, 2))), "copied, stamped");
+            assert_eq!(display.shown, Shown::Copy);
+        }
+    }
+
+    #[test]
+    fn sampling_in_place_follows_the_renderers_targets() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("no GPU adapter; skipping the target tracking test");
+            return;
+        };
+        let gpu = (&device, &queue);
+        // A linear target: every backend can sample it in place.
+        let format = TextureFormat::Rgba8Unorm;
+        let mut renderer = GpuRenderer::new(&device, &queue);
+        let mut display = DisplayPass::new(&device, format, ScaleLook::default());
+        draw_frame(&mut renderer, &quad(), None);
+        present_scene(gpu, &mut display, &renderer, format);
+        let first = display.target_groups.groups[0].clone();
+        let targets = display.target_groups.targets;
+
+        // Another frame of the same size: the same bind group, the new pixels.
+        let mut flat = FrameBuffer::new(2, 2);
+        flat.pixels.fill(Color::rgb(10, 20, 30));
+        draw_frame(&mut renderer, &flat, None);
+        let bytes = present_scene(gpu, &mut display, &renderer, format);
+        assert_eq!(pixel(&bytes, 16, 0), [10, 20, 30, 255]);
+        assert!(display.target_groups.groups[0] == first);
+
+        // A full-screen effect leaves the frame in the other target.
+        // The tone multiplies by `(offset + 255) / 255`: +255 doubles red.
+        draw_frame(&mut renderer, &flat, Some([255, 0, 0]));
+        let bytes = present_scene(gpu, &mut display, &renderer, format);
+        assert_eq!(display.shown, Shown::Target(1));
+        assert_eq!(pixel(&bytes, 16, 0), [20, 20, 30, 255]);
+
+        // A new size is a new pair of targets: nothing bound to the old one stays.
+        let mut wide = FrameBuffer::new(4, 2);
+        wide.pixels.fill(Color::rgb(40, 50, 60));
+        draw_frame(&mut renderer, &wide, None);
+        let bytes = present_scene(gpu, &mut display, &renderer, format);
+        assert_eq!(bytes, render_offscreen(&device, &queue, &wide, format));
+        assert_ne!(display.target_groups.targets, targets);
+        assert!(display.target_groups.groups[1].is_none());
+    }
+
+    #[test]
+    fn switching_between_the_cpu_and_the_scene_renderer_keeps_one_frame_texture() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("no GPU adapter; skipping the renderer switch test");
+            return;
+        };
+        let gpu = (&device, &queue);
+        let format = TextureFormat::Rgba8Unorm;
+        let mut renderer = GpuRenderer::new(&device, &queue);
+        draw_frame(&mut renderer, &quad(), None);
+        let mut display = DisplayPass::new(&device, format, ScaleLook::default());
+        assert!(display.frame.is_none(), "nothing before the first frame");
+
+        let uploaded = render_pass(&device, &queue, &mut display, &quad(), format);
+        assert!(display.frame.is_some());
+        assert_eq!(
+            present_scene(gpu, &mut display, &renderer, format),
+            uploaded
+        );
+        assert!(display.frame.is_none(), "the upload texture is dropped");
+
+        assert!(display.prepare_generation(&device, &queue, &quad(), Some(1), (64, 32)));
+        assert_eq!(display.shown, Shown::Copy);
+        assert_eq!(
+            display.target_groups.targets, None,
+            "the targets are let go"
+        );
+        assert_eq!(display.upload_count, 2, "uploaded again");
     }
 
     #[test]
@@ -1912,7 +2105,7 @@ mod tests {
             return;
         };
         let format = TextureFormat::Rgba8Unorm;
-        let mut display = DisplayPass::new(&device, format, (2, 2), ScaleLook::default());
+        let mut display = DisplayPass::new(&device, format, ScaleLook::default());
         let sharp = render_pass(&device, &queue, &mut display, &quad(), format);
         assert_eq!(
             pixel(&sharp, 31, 4),
@@ -1957,17 +2150,16 @@ mod tests {
             eprintln!("no GPU adapter; skipping the texture reallocation test");
             return;
         };
-        let mut display = DisplayPass::new(
-            &device,
-            TextureFormat::Rgba8UnormSrgb,
-            (2, 2),
-            ScaleLook::default(),
-        );
-        assert_eq!(display.texture_size, (2, 2));
+        let mut display =
+            DisplayPass::new(&device, TextureFormat::Rgba8UnormSrgb, ScaleLook::default());
+        let held = |display: &DisplayPass| {
+            let frame = display.frame.as_ref().expect("a frame texture");
+            (frame.size, (frame.texture.width(), frame.texture.height()))
+        };
+        assert!(display.prepare(&device, &queue, &FrameBuffer::new(2, 2), (64, 32)));
+        assert_eq!(held(&display), ((2, 2), (2, 2)));
         assert!(display.prepare(&device, &queue, &FrameBuffer::new(4, 3), (64, 32)));
-        assert_eq!(display.texture_size, (4, 3));
-        assert_eq!(display.texture.width(), 4);
-        assert_eq!(display.texture.height(), 3);
+        assert_eq!(held(&display), ((4, 3), (4, 3)));
     }
 
     #[test]
@@ -1976,12 +2168,8 @@ mod tests {
             eprintln!("no GPU adapter; skipping the empty frame test");
             return;
         };
-        let mut display = DisplayPass::new(
-            &device,
-            TextureFormat::Rgba8UnormSrgb,
-            (2, 2),
-            ScaleLook::default(),
-        );
+        let mut display =
+            DisplayPass::new(&device, TextureFormat::Rgba8UnormSrgb, ScaleLook::default());
         assert!(!display.prepare(&device, &queue, &FrameBuffer::new(0, 0), (64, 32)));
         let mut short = FrameBuffer::new(2, 2);
         short.pixels.truncate(3);
@@ -1994,12 +2182,8 @@ mod tests {
             eprintln!("no GPU adapter; skipping the generation test");
             return;
         };
-        let mut display = DisplayPass::new(
-            &device,
-            TextureFormat::Rgba8UnormSrgb,
-            (2, 2),
-            ScaleLook::default(),
-        );
+        let mut display =
+            DisplayPass::new(&device, TextureFormat::Rgba8UnormSrgb, ScaleLook::default());
         let mut frame = FrameBuffer::new(2, 2);
         frame.pixels.fill(Color::rgb(0x11, 0x22, 0x33));
         assert!(display.prepare_generation(&device, &queue, &frame, Some(7), (64, 32)));
