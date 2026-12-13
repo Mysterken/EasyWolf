@@ -26,6 +26,7 @@ use wolf_render::{
 use crate::files::{GameFiles, data_path, join};
 use crate::refusal::{ProtectTargetMemo, Refusal, refusal_of};
 use crate::target::target_for;
+use crate::warm_files::WarmFiles;
 
 /// Tile edge of the synthetic game, in pixels.
 pub const DEFAULT_TILE_SIZE: u32 = 16;
@@ -503,13 +504,23 @@ impl AssetLoader {
             synthetic.push("tileset");
             Self::create_synthetic_tileset()
         });
-        let base_texture = load_base_texture(data, &tileset).unwrap_or_else(|| {
+        // The three groups of sheets are read and decoded side by side on native targets.
+        let (base_texture, (autotile_textures, event_textures)) = side_by_side(
+            || load_base_texture(data, &tileset),
+            || {
+                side_by_side(
+                    || load_autotile_textures(data, &tileset),
+                    || load_event_textures(data, map),
+                )
+            },
+        );
+        let base_texture = base_texture.unwrap_or_else(|| {
             synthetic.push("tileset texture");
             empty_texture()
         });
         MapAssets {
-            autotile_textures: load_autotile_textures(data, &tileset),
-            event_textures: load_event_textures(data, map),
+            autotile_textures,
+            event_textures,
             tileset,
             base_texture,
         }
@@ -738,17 +749,34 @@ pub(crate) fn load_textures<K: Send>(
     data: &dyn GameFiles,
     requests: Vec<(K, Vec<String>)>,
 ) -> Vec<(K, Option<Texture>)> {
-    map_concurrently(requests, |(key, paths)| (key, load_texture(data, &paths)))
+    load_textures_ahead(data, requests, None)
+}
+
+/// [`load_textures`], taking the images `ahead` has decoded from the bytes read here instead of
+/// decoding them again.
+pub(crate) fn load_textures_ahead<K: Send>(
+    data: &dyn GameFiles,
+    requests: Vec<(K, Vec<String>)>,
+    ahead: Option<&WarmFiles>,
+) -> Vec<(K, Option<Texture>)> {
+    map_concurrently(requests, |(key, paths)| {
+        (key, load_texture(data, &paths, ahead))
+    })
 }
 
 /// The first of `paths` that reads and decodes: the first readable one is decoded, and only when
 /// it does not decode are the later ones tried.
-fn load_texture(data: &dyn GameFiles, paths: &[String]) -> Option<Texture> {
+fn load_texture(
+    data: &dyn GameFiles,
+    paths: &[String],
+    ahead: Option<&WarmFiles>,
+) -> Option<Texture> {
     let (tried, bytes) = paths
         .iter()
         .enumerate()
         .find_map(|(index, path)| Some((index, data.read(path)?)))?;
-    decode_image(&bytes).or_else(|| {
+    let decoded = ahead.and_then(|ahead| ahead.take_decoded(&paths[tried], &bytes));
+    decoded.or_else(|| decode_image(&bytes)).or_else(|| {
         paths
             .iter()
             .skip(tried + 1)
@@ -756,11 +784,29 @@ fn load_texture(data: &dyn GameFiles, paths: &[String]) -> Option<Texture> {
     })
 }
 
+/// `a` and `b`, at the same time on native targets and one after the other on `wasm32`.
+#[cfg(not(target_arch = "wasm32"))]
+fn side_by_side<A: Send, B: Send>(
+    a: impl FnOnce() -> A + Send,
+    b: impl FnOnce() -> B + Send,
+) -> (A, B) {
+    rayon::join(a, b)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn side_by_side<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
+    (a(), b())
+}
+
 /// `f` over `items`, in order: on every core on native targets, in sequence
-/// on `wasm32`, which has no threads.
+/// on `wasm32`, which has no threads. A single item stays on the calling thread, without a trip
+/// through the worker threads.
 #[cfg(not(target_arch = "wasm32"))]
 fn map_concurrently<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync + Send) -> Vec<R> {
     use rayon::prelude::*;
+    if items.len() <= 1 {
+        return items.into_iter().map(f).collect();
+    }
     items.into_par_iter().map(f).collect()
 }
 
@@ -1824,6 +1870,106 @@ mod tests {
         assert!(world.is_passable(5, 4, Direction::Down));
         assert!(tileset.is_star_above(MapCollision::tile_slot(synthetic_tiles::STAR)));
         assert!(!tileset.is_passable_up(MapCollision::tile_slot(synthetic_tiles::WATER)));
+    }
+
+    /// A Shift-JIS `TileSetData.dat` with one tileset of the base sheet `base` and the autotiles
+    /// `autotiles` (15 slots, the rest empty).
+    fn tileset_data_bytes(base: &str, autotiles: &[&str]) -> Vec<u8> {
+        let text = |text: &str| {
+            let length = u32::try_from(text.len() + 1).unwrap();
+            let mut bytes = length.to_le_bytes().to_vec();
+            bytes.extend(text.as_bytes());
+            bytes.push(0);
+            bytes
+        };
+        let mut bytes = b"\0W\0\0OL\0FM\0\xd1".to_vec();
+        bytes.extend(1_u32.to_le_bytes());
+        bytes.extend(text("set"));
+        bytes.extend(text(base));
+        for slot in 0..15 {
+            bytes.extend(text(autotiles.get(slot).copied().unwrap_or_default()));
+        }
+        // No tag numbers and no passability flags.
+        for _ in 0..2 {
+            bytes.push(0xff);
+            bytes.extend(0_u32.to_le_bytes());
+        }
+        bytes.push(0xcf);
+        bytes
+    }
+
+    #[test]
+    fn a_map_s_sheets_load_together_as_they_load_one_group_at_a_time() {
+        let autotiles = [
+            "MapChip/water.png",
+            "MapChip/missing.png",
+            "MapChip/lava.png",
+        ];
+        let mut files = MemoryFiles::new();
+        files.insert(
+            "BasicData/TileSetData.dat",
+            tileset_data_bytes("MapChip/base.png", &autotiles),
+        );
+        files.insert("MapChip/base.png", coordinate_png());
+        files.insert("MapChip/water.png", png_bytes(16, 80));
+        files.insert("MapChip/lava.png", tall_sheet_png());
+        files.insert("CharaChip/walker.png", png_bytes(48, 64));
+        let mut map = AssetLoader::create_synthetic_map(4, 4);
+        map.events = vec![wolf_parsers::map::WolfMapEvent {
+            id: 1,
+            name: WolfString::new("walker"),
+            x: 1,
+            y: 1,
+            pages: vec![sheet_page("CharaChip/walker.png")],
+        }];
+
+        let mut synthetic = Vec::new();
+        let assets = AssetLoader::load_map_assets(&files, &map, 16, &mut synthetic);
+
+        assert_eq!(synthetic, Vec::<&str>::new());
+        assert_eq!(
+            Some(&assets.base_texture),
+            load_base_texture(&files, &assets.tileset).as_ref()
+        );
+        let each: Vec<_> = assets
+            .tileset
+            .auto_tile_files
+            .iter()
+            .map(|file| load_texture(&files, &[file.as_str().to_owned()], None))
+            .collect();
+        assert_eq!(assets.autotile_textures, each);
+        assert_eq!(assets.autotile_textures.iter().flatten().count(), 2);
+        assert_eq!(assets.event_textures.len(), 1);
+        assert_eq!(
+            assets.event_textures.get("CharaChip/walker.png"),
+            load_event_texture(&files, "CharaChip/walker.png").as_ref()
+        );
+    }
+
+    /// An event page drawing the character sheet `name`.
+    fn sheet_page(name: &str) -> wolf_parsers::map::WolfEventPage {
+        wolf_parsers::map::WolfEventPage {
+            graphic_tile_id: -1,
+            graphic_name: WolfString::new(name),
+            direction: 2,
+            frame: 1,
+            opacity: 255,
+            render_mode: 0,
+            trigger_type: 0,
+            condition_operators: [0x20; 4],
+            condition_variables: [0; 4],
+            condition_values: [0; 4],
+            movement_settings: [3; 3],
+            move_type: 0,
+            flags: 0,
+            route_flags: 0,
+            route: Vec::new(),
+            commands: Vec::new(),
+            shadow_graphic: 0,
+            contact_width: 0,
+            contact_height: 0,
+            extra_settings: Vec::new(),
+        }
     }
 
     fn png_bytes(width: u32, height: u32) -> Vec<u8> {

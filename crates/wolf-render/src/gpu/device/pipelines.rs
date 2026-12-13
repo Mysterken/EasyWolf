@@ -6,6 +6,9 @@
 //! all), so only the normal-blend quad pipeline is built up front. Every other pipeline is built
 //! the first time a frame needs it, or earlier by [`Pipelines::warm_next`], which a caller drives
 //! once the first frame is on screen so that no later frame waits for one.
+//!
+//! A front end that keeps the driver's compiled pipelines between runs hands the renderer a
+//! [`wgpu::PipelineCache`], which every one of them is then compiled through.
 
 use std::sync::OnceLock;
 
@@ -126,6 +129,8 @@ pub(super) struct Pipelines {
     pub(super) planes_layout: wgpu::BindGroupLayout,
     pub(super) effect_layout: wgpu::BindGroupLayout,
     device: wgpu::Device,
+    /// The driver cache every pipeline is compiled through, when the front end has one.
+    cache: Option<wgpu::PipelineCache>,
     quad_layout: wgpu::PipelineLayout,
     quad_module: wgpu::ShaderModule,
     planar_layout: wgpu::PipelineLayout,
@@ -219,6 +224,7 @@ struct Stage<'a> {
 
 fn pipeline(
     device: &wgpu::Device,
+    cache: Option<&wgpu::PipelineCache>,
     layout: &wgpu::PipelineLayout,
     label: &str,
     stage: &Stage<'_>,
@@ -246,7 +252,7 @@ fn pipeline(
             })],
         }),
         multiview_mask: None,
-        cache: None,
+        cache,
     })
 }
 
@@ -280,7 +286,7 @@ impl Pipelines {
     /// The layouts and shader modules of `device`, with only the normal-blend quad pipeline built:
     /// the one nearly every frame draws with. The rest wait for [`Self::quads`],
     /// [`Self::effect`] or [`Self::warm_next`].
-    pub(super) fn new(device: &wgpu::Device) -> Self {
+    pub(super) fn new(device: &wgpu::Device, cache: Option<wgpu::PipelineCache>) -> Self {
         let globals_layout = layout(device, "gpu globals", &[uniform_entry(0, false, 16)]);
         let textures_layout = layout(
             device,
@@ -322,6 +328,7 @@ impl Pipelines {
         let pipelines = Self {
             quad_module: module(device, "quad.wgsl", shaders::QUAD),
             device: device.clone(),
+            cache,
             globals_layout,
             textures_layout,
             planes_layout,
@@ -375,7 +382,14 @@ impl Pipelines {
             blend: Some(blend_state(blend)),
             buffers: &QUAD_BUFFERS,
         };
-        pipeline(&self.device, layout, &format!("{label} {mode}"), &stage)
+        let cache = self.cache.as_ref();
+        pipeline(
+            &self.device,
+            cache,
+            layout,
+            &format!("{label} {mode}"),
+            &stage,
+        )
     }
 
     /// The pipeline of the effect `kind`, built now if this is the first time it is asked for.
@@ -392,6 +406,7 @@ impl Pipelines {
             };
             pipeline(
                 &self.device,
+                self.cache.as_ref(),
                 &self.effect_pipeline_layout,
                 kind.fragment(),
                 &stage,

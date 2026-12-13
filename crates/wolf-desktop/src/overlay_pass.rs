@@ -41,7 +41,11 @@ pub struct OverlayPass {
 impl OverlayPass {
     /// A pass drawing into targets of `target` format. The layer texture follows it: the frame
     /// bytes are sRGB when the target is, so the overlay's are as well.
-    pub fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        target: wgpu::TextureFormat,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("overlay shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("overlay.wgsl").into()),
@@ -87,7 +91,7 @@ impl OverlayPass {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache,
         });
         let format = if target.has_srgb_suffix() {
             wgpu::TextureFormat::Rgba8UnormSrgb
@@ -405,7 +409,7 @@ mod tests {
                 canvas.fill_rect(40, 20, 4, 4, Color::rgba(255, 255, 255, 128));
             },
         );
-        let mut pass = OverlayPass::new(&device, FORMAT);
+        let mut pass = OverlayPass::new(&device, FORMAT, None);
         let bytes = render(&device, &queue, &mut pass, &layer, blue);
         // Untouched pixels show the frame; an opaque overlay pixel replaces it.
         assert_eq!(pixel(&bytes, 0, 0), [0, 0, 255, 255]);
@@ -461,7 +465,7 @@ mod tests {
             pixels[3] = Color::rgba(255, 255, 255, 255);
         });
         let white = wgpu::Color::WHITE;
-        let mut pass = OverlayPass::new(&device, FORMAT);
+        let mut pass = OverlayPass::new(&device, FORMAT, None);
         let bytes = render(&device, &queue, &mut pass, &layer, white);
         let near =
             |got: [u8; 4], want: [u8; 4]| got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 2);
@@ -483,7 +487,7 @@ mod tests {
             eprintln!("no GPU adapter; skipping the overlay pass test");
             return;
         };
-        let mut pass = OverlayPass::new(&device, FORMAT);
+        let mut pass = OverlayPass::new(&device, FORMAT, None);
         let mut empty = OverlayLayer::new();
         assert!(
             !pass.prepare(&device, &queue, &empty),
@@ -517,7 +521,7 @@ mod tests {
         };
         let mut layer = OverlayLayer::new();
         paint(&mut layer);
-        let mut pass = OverlayPass::new(&device, FORMAT);
+        let mut pass = OverlayPass::new(&device, FORMAT, None);
         let black = wgpu::Color::BLACK;
         render(&device, &queue, &mut pass, &layer, black);
         assert_eq!(pass.uploads, 1);
@@ -553,7 +557,7 @@ mod tests {
         layer.update(WIDTH, HEIGHT, &[region(2, 2, 4, 4)], |canvas| {
             canvas.fill_rect(2, 2, 4, 4, Color::rgb(0, 255, 0));
         });
-        let mut pass = OverlayPass::new(&device, FORMAT);
+        let mut pass = OverlayPass::new(&device, FORMAT, None);
         let black = wgpu::Color::BLACK;
         render(&device, &queue, &mut pass, &layer, black);
         // The overlay goes away: no upload, no pass.

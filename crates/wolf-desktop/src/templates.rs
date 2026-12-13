@@ -110,6 +110,12 @@ impl CacheOs {
 /// The folder the templates are cached in: `<cache>/easywolf/templates`, the cache being the
 /// operating system's. `None` when the system names no such place.
 pub fn cache_root(os: CacheOs, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    Some(user_cache_dir(os, env)?.join("templates"))
+}
+
+/// `<cache>/easywolf`, where everything this program can make again is kept. `None` when the
+/// system names no cache folder.
+pub fn user_cache_dir(os: CacheOs, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let given = |name: &str| env(name).filter(|value| !value.trim().is_empty());
     let base = match os {
         CacheOs::Windows => PathBuf::from(given("LOCALAPPDATA")?),
@@ -119,7 +125,7 @@ pub fn cache_root(os: CacheOs, env: &dyn Fn(&str) -> Option<String>) -> Option<P
             None => PathBuf::from(given("HOME")?).join(".cache"),
         },
     };
-    Some(base.join("easywolf").join("templates"))
+    Some(base.join("easywolf"))
 }
 
 /// Whether `tag` can be a folder name and a part of a URL: letters, digits and `.`, `-`, `_`, `+`.

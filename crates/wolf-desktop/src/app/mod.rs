@@ -217,6 +217,14 @@ impl PresenterBackend {
         }
     }
 
+    /// Keeps the pipelines the GPU compiled for a later run
+    /// ([`WgpuPresenter::save_pipeline_cache`]).
+    fn save_pipeline_cache(&mut self) {
+        if let Self::Wgpu(presenter) = self {
+            presenter.save_pipeline_cache();
+        }
+    }
+
     /// What the presenter is, for the pacing facts.
     fn describe(&self) -> Vec<(&'static str, String)> {
         match self {
@@ -840,6 +848,10 @@ impl ApplicationHandler for DesktopApp {
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         if self.session.has_unsaved() {
             self.store.save(self.session.settings());
+        }
+        // Dropping the presenter waits for the cache file to be written.
+        if let Some(presenter) = &mut self.presenter {
+            presenter.save_pipeline_cache();
         }
         self.presenter = None;
         self.pacing.finish();

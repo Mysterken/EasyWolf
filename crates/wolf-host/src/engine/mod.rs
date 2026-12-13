@@ -63,7 +63,7 @@ use wolf_render::{
 
 use crate::assets::{
     AssetLoader, LoadedGame, MapAssets, crop_texture_divided, event_sheet_paths, inline_image_size,
-    load_event_texture, load_inline_image, load_picture_texture, load_textures,
+    load_inline_image, load_picture_texture, load_textures, load_textures_ahead,
     picture_image_size_divided,
 };
 use crate::files::{GameFiles, MemoryGameFolder, data_path};

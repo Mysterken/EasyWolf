@@ -73,6 +73,7 @@ mod overlay_pass;
 mod pacing_log;
 mod pacing_session;
 mod pack;
+mod pipeline_cache;
 mod pointer_map;
 mod runtime;
 mod settings_keys;
