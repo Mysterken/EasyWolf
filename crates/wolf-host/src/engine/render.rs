@@ -467,6 +467,7 @@ impl EngineHost {
     pub fn render(&mut self) {
         let watch = Stopwatch::start();
         self.sync_screen_mask();
+        self.sync_video_textures_for_cpu();
         self.filtered_pictures
             .prepare(&self.events.world.pictures, &self.picture_textures);
         self.phase_work.scene_prep_us = 0;

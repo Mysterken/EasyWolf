@@ -15,7 +15,8 @@ impl GpuRenderer {
         self.stats
     }
 
-    /// Bytes of VRAM held: atlas pages, standalone textures, the targets and the captures.
+    /// Bytes of VRAM held: atlas pages, standalone textures, the planes of planar pictures, the
+    /// targets and the captures.
     #[must_use]
     pub fn vram_bytes(&self) -> u64 {
         let surfaces = self
@@ -27,11 +28,12 @@ impl GpuRenderer {
         self.atlas_bytes().saturating_add(surfaces)
     }
 
-    /// Bytes of VRAM the two atlases hold.
+    /// Bytes of VRAM the two atlases and the planar pictures hold.
     pub(super) fn atlas_bytes(&self) -> u64 {
         self.colors
             .vram_bytes()
             .saturating_add(self.masks.vram_bytes())
+            .saturating_add(self.planes.vram_bytes())
     }
 
     /// Caps the atlases' VRAM at `bytes` (`None`: no cap beyond the atlas limits). Past it, the
@@ -51,7 +53,7 @@ impl GpuRenderer {
     /// free standalone textures (memory pressure). The next frames upload what they draw again.
     /// Returns how many textures went.
     pub fn trim(&mut self) -> usize {
-        let evicted = self.colors.trim() + self.masks.trim();
+        let evicted = self.colors.trim() + self.masks.trim() + self.planes.trim();
         self.stats.color_pages = self.colors.atlas.page_count();
         self.stats.mask_pages = self.masks.atlas.page_count();
         self.stats.vram_bytes = self.vram_bytes();
@@ -130,23 +132,31 @@ impl GpuRenderer {
         {
             self.colors.trim();
             self.masks.trim();
+            self.planes.trim();
         }
-        let resident = self.colors.atlas.len() + self.masks.atlas.len();
+        let planar = self.planes.len();
+        let resident = self.colors.atlas.len() + self.masks.atlas.len() + planar;
         self.stats = GpuFrameStats {
             draw_calls,
             instances,
             effects,
-            uploads: self.colors.uploads.saturating_add(self.masks.uploads),
+            uploads: self
+                .colors
+                .uploads
+                .saturating_add(self.masks.uploads)
+                .saturating_add(self.planes.uploads),
             upload_bytes: self
                 .colors
                 .upload_bytes
-                .saturating_add(self.masks.upload_bytes),
+                .saturating_add(self.masks.upload_bytes)
+                .saturating_add(self.planes.upload_bytes),
             color_pages: self.colors.atlas.page_count(),
             mask_pages: self.masks.atlas.page_count(),
             standalone: self
                 .colors
                 .standalone_count()
-                .saturating_add(self.masks.standalone_count()),
+                .saturating_add(self.masks.standalone_count())
+                .saturating_add(u32::try_from(planar).unwrap_or(u32::MAX)),
             resident: u32::try_from(resident).unwrap_or(u32::MAX),
             vram_bytes: self.vram_bytes(),
         };
@@ -154,5 +164,7 @@ impl GpuRenderer {
         self.colors.upload_bytes = 0;
         self.masks.uploads = 0;
         self.masks.upload_bytes = 0;
+        self.planes.uploads = 0;
+        self.planes.upload_bytes = 0;
     }
 }

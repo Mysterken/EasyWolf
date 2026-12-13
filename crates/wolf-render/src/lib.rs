@@ -82,6 +82,7 @@ pub mod tone;
 pub mod transition;
 /// Tuning constants emitted by the typography calibrator; all zero means "no correction".
 pub mod typography_constants;
+pub mod yuv;
 pub mod zoom;
 
 #[cfg(test)]
@@ -148,3 +149,4 @@ pub use tilemap::{
 };
 pub use tone::{SceneTone, apply_screen_flash, apply_screen_tone};
 pub use transition::{apply_rule_transition, apply_transition, rule_coverage};
+pub use yuv::YuvFrame;

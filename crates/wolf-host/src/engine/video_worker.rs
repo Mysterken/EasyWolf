@@ -12,9 +12,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
 use wolf_core::VideoAudioClip;
-use wolf_render::Texture;
+use wolf_render::yuv;
 
-use super::videos::{FramePool, audio_clip, video_texture};
+use super::videos::{FramePool, VideoFrame, audio_clip, video_texture};
 use crate::video::{PlaybackClock, Video, seq_to_frame};
 
 /// How many decoded frames the worker keeps ahead of the engine clock.
@@ -32,7 +32,7 @@ pub(super) struct WorkerMeta {
 /// A decoded frame and the presentation sequence number it is for.
 struct DecodedFrame {
     seq: u64,
-    texture: Texture,
+    picture: VideoFrame,
 }
 
 /// What the two threads share.
@@ -45,6 +45,8 @@ struct RingState {
     spare: FramePool,
     /// The sequence number the engine clock asks for.
     wanted_seq: u64,
+    /// Whether the frames decoded from now on are wanted as planes.
+    planar: bool,
     /// Counts the seeks: a worker that sees it change drops what it was decoding and goes on
     /// from `wanted_seq`.
     epoch: u64,
@@ -85,7 +87,7 @@ pub(super) enum Poll {
     /// picture when the shown frame changed.
     Playing {
         timing: (i32, i32),
-        frame: Option<Texture>,
+        frame: Option<VideoFrame>,
     },
 }
 
@@ -107,13 +109,19 @@ pub(super) struct AsyncVideoPlayer {
 impl AsyncVideoPlayer {
     /// Starts a worker decoding `bytes`; gives the bytes back when no thread
     /// can be started.
-    pub(super) fn spawn(file: &str, bytes: Arc<Vec<u8>>, looping: bool) -> Result<Self, io::Error> {
+    pub(super) fn spawn(
+        file: &str,
+        bytes: Arc<Vec<u8>>,
+        looping: bool,
+        planar: bool,
+    ) -> Result<Self, io::Error> {
         let shared: Shared = Arc::new((
             Mutex::new(RingState {
                 meta: None,
                 frames: VecDeque::new(),
                 spare: FramePool::default(),
                 wanted_seq: 0,
+                planar,
                 epoch: 0,
                 audio: None,
                 finished: false,
@@ -152,14 +160,20 @@ impl AsyncVideoPlayer {
         lock(&self.shared).audio.take()
     }
 
-    /// Takes back the texture a newer frame of this video replaced, for its buffer.
-    pub(super) fn recycle(&self, texture: Texture) {
+    /// Wants the frames decoded from now on as planes (`true`) or as textures. Those decoded
+    /// ahead already stay as they are.
+    pub(super) fn set_planar(&self, planar: bool) {
+        lock(&self.shared).planar = planar;
+    }
+
+    /// Takes back a frame a newer one of this video replaced, for its buffer.
+    pub(super) fn recycle(&self, frame: VideoFrame) {
         let mut state = lock(&self.shared);
         if state.finished {
             // Nothing more is decoded until a seek: hold no memory for it.
             state.spare = FramePool::default();
         } else {
-            state.spare.recycle(texture);
+            state.spare.recycle_frame(frame);
         }
     }
 
@@ -186,7 +200,7 @@ impl AsyncVideoPlayer {
             // Frames decoded for the old position are of no use: decode afresh from the new one.
             state.epoch += 1;
             while let Some(stale) = state.frames.pop_front() {
-                state.spare.recycle(stale.texture);
+                state.spare.recycle_frame(stale.picture);
             }
             state.finished = false;
             self.shown_seq = None;
@@ -200,7 +214,7 @@ impl AsyncVideoPlayer {
                 .is_some_and(|frame| frame.seq <= target)
             {
                 if let Some(passed) = std::mem::replace(&mut candidate, state.frames.pop_front()) {
-                    state.spare.recycle(passed.texture);
+                    state.spare.recycle_frame(passed.picture);
                 }
             }
             if candidate.is_some() {
@@ -210,7 +224,7 @@ impl AsyncVideoPlayer {
         drop(state);
         let frame = candidate.map(|frame| {
             self.shown_seq = Some(frame.seq);
-            frame.texture
+            frame.picture
         });
         Poll::Playing {
             timing: (
@@ -261,28 +275,41 @@ impl AsyncVideoPlayer {
     }
 }
 
-/// The frame `video` is at as a texture, in a buffer of `shared`'s pool when it has one.
-fn frame_texture(video: &mut Video, shared: &Shared) -> Option<Texture> {
+/// The frame `video` is at, as planes when `shared` asks for them and the video has them,
+/// otherwise as a texture, in a buffer of `shared`'s pool when it has one.
+fn decoded_frame(video: &mut Video, shared: &Shared) -> Option<VideoFrame> {
     let info = video.info();
     let size = (info.width, info.height);
     let opaque = video.is_opaque();
+    let planar = {
+        let mut state = lock(shared);
+        state
+            .planar
+            .then(|| state.spare.take_planes(yuv::packed_len(size.0, size.1)))
+    };
+    if let Some(buffer) = planar {
+        match video.planar(buffer) {
+            Ok(frame) => return Some(VideoFrame::Planar(frame)),
+            Err(buffer) => lock(shared).spare.recycle_planes(buffer),
+        }
+    }
     let rgba = video.rgba()?;
     let buffer = lock(shared).spare.take(rgba.len() / 4);
-    video_texture(size, rgba, opaque, buffer)
+    video_texture(size, rgba, opaque, buffer).map(VideoFrame::Rgba)
 }
 
-/// Delivers `texture` as frame `seq` decoded in seek epoch `epoch`; whether the worker goes on.
+/// Delivers `picture` as frame `seq` decoded in seek epoch `epoch`; whether the worker goes on.
 /// A frame of an epoch a seek has ended is dropped.
-fn deliver(shared: &Shared, epoch: u64, seq: u64, texture: Texture, last: bool) -> bool {
+fn deliver(shared: &Shared, epoch: u64, seq: u64, picture: VideoFrame, last: bool) -> bool {
     let mut state = lock(shared);
     if state.cancelled {
         return false;
     }
     if state.epoch != epoch {
-        state.spare.recycle(texture);
+        state.spare.recycle_frame(picture);
         return true;
     }
-    state.frames.push_back(DecodedFrame { seq, texture });
+    state.frames.push_back(DecodedFrame { seq, picture });
     if last {
         state.finished = true;
     }
@@ -333,7 +360,7 @@ fn run(bytes: &Arc<Vec<u8>>, looping: bool, shared: &Shared) {
     let audio = video.audio_pcm().map(audio_clip);
     video.seek(0);
     // A video whose first frame cannot be decoded is no playable video.
-    let Some(first) = frame_texture(&mut video, shared) else {
+    let Some(first) = decoded_frame(&mut video, shared) else {
         return;
     };
     let last = !looping && frame_count == 1;
@@ -368,10 +395,10 @@ fn run(bytes: &Arc<Vec<u8>>, looping: bool, shared: &Shared) {
             next_seq += 1;
             continue;
         }
-        let Some(texture) = frame_texture(&mut video, shared) else {
+        let Some(picture) = decoded_frame(&mut video, shared) else {
             return;
         };
-        if !deliver(shared, epoch, next_seq, texture, last) {
+        if !deliver(shared, epoch, next_seq, picture, last) {
             return;
         }
         next_seq += 1;

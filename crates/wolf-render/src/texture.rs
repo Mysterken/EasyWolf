@@ -8,6 +8,7 @@ use crate::framebuffer::FrameBuffer;
 use crate::parallel::{Split, row_strips};
 use crate::scratch;
 use crate::tone::tone_lut;
+use crate::yuv::YuvFrame;
 
 /// A rectangle in texture pixel space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -91,6 +92,14 @@ impl TextureStream {
     pub fn stamp(&mut self, texture: &mut Texture) {
         self.revision += 1;
         texture.frame = FrameTag(Some((self.id, self.revision)));
+    }
+
+    /// Marks the planar picture `frame` as the next frame of the stream: a
+    /// [`DrawList`](crate::gpu::DrawList) that registers it draws it wherever the stream's
+    /// textures are drawn ([`DrawList::planar`](crate::gpu::DrawList::planar)).
+    pub fn stamp_yuv(&mut self, frame: &mut YuvFrame) {
+        self.revision += 1;
+        frame.stream = Some((self.id, self.revision));
     }
 }
 
@@ -182,6 +191,12 @@ impl Texture {
             segment_index: spans.segment_index,
             frame: FrameTag::default(),
         }
+    }
+
+    /// Whether this texture is a frame of `stream` ([`TextureStream::stamp`]).
+    #[must_use]
+    pub fn is_frame_of(&self, stream: &TextureStream) -> bool {
+        self.frame.0.is_some_and(|(id, _)| id == stream.id)
     }
 
     /// The stream and revision [`TextureStream::stamp`] marked this texture with.

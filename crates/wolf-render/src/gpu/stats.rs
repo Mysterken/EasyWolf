@@ -19,11 +19,12 @@ pub struct GpuFrameStats {
     pub color_pages: u32,
     /// Pages of the mask (single-channel) atlas.
     pub mask_pages: u32,
-    /// Large images resident as textures of their own.
+    /// Large images and planar pictures resident as textures of their own.
     pub standalone: u32,
-    /// Textures resident in both atlases.
+    /// Textures resident in both atlases, and planar pictures.
     pub resident: u32,
-    /// Bytes of VRAM the renderer holds: atlas pages, standalone textures, targets and captures.
+    /// Bytes of VRAM the renderer holds: atlas pages, standalone and plane textures, targets and
+    /// captures.
     pub vram_bytes: u64,
 }
 

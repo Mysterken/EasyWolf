@@ -4,6 +4,8 @@
 use super::Decoder;
 use super::frame::{FrameHeader, reference_of};
 use super::layout::PlaneLayout;
+use wolf_render::YuvFrame;
+use wolf_render::yuv::{chroma_size, packed_len};
 
 /// Natural (row-major) position of each zigzag index.
 const INV_ZIGZAG: [usize; 64] = [
@@ -380,6 +382,43 @@ impl Decoder {
                 }
             }
         }
+    }
+
+    /// The visible picture of `prev` as tightly packed top-down 4:2:0 planes in `buffer`.
+    ///
+    /// `buffer` is given back before a key frame, and for a stream whose chroma is not halved
+    /// both ways or whose cropped picture does not start on a chroma sample from the top-left.
+    pub(super) fn planar_420(&self, mut buffer: Vec<u8>) -> Result<YuvFrame, Vec<u8>> {
+        let info = &self.info;
+        let (pic_w, pic_h) = (info.width as usize, info.height as usize);
+        let (pic_x, pic_y) = (info.pic_x as usize, info.pic_y as usize);
+        // Rows are stored bottom-up: the top row of the picture starts a chroma sample only
+        // when the picture's upper edge is an even row.
+        let top = pic_y + pic_h;
+        if !(self.has_reference
+            && info.chroma_halved_x()
+            && info.chroma_halved_y()
+            && pic_x.is_multiple_of(2)
+            && top.is_multiple_of(2))
+        {
+            return Err(buffer);
+        }
+        let (width, height) = (info.width, info.height);
+        buffer.clear();
+        buffer.reserve(packed_len(width, height));
+        let luma_width = self.layout.planes[0].width;
+        for y in (top - pic_h..top).rev() {
+            buffer.extend_from_slice(&self.prev[0][y * luma_width + pic_x..][..pic_w]);
+        }
+        let chroma_width = self.layout.planes[1].width;
+        let (columns, rows) = chroma_size(width, height);
+        for plane in &self.prev[1..] {
+            for y in (top / 2 - rows as usize..top / 2).rev() {
+                buffer
+                    .extend_from_slice(&plane[y * chroma_width + pic_x / 2..][..columns as usize]);
+            }
+        }
+        YuvFrame::from_packed(width, height, buffer).map_err(|_| Vec::new())
     }
 
     /// The visible picture of `prev` as top-down RGBA into `self.rgba`.

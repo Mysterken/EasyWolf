@@ -4,6 +4,12 @@
 //! pause, seek, volume); a video's sound track plays through the audio engine.
 //! A picture naming any other movie, or a video that cannot be decoded, stays
 //! the transparent stand-in [`is_video_file`](super::is_video_file) describes.
+//!
+//! A frame is shown as a texture. While the GPU draws the frames, a 4:2:0
+//! video hands over its planes instead, which the renderer converts to RGB as
+//! it draws them; the picture's texture then keeps only the video's size, and
+//! its pixels are converted when something on the CPU reads them
+//! ([`EngineHost::sync_video_textures`]).
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::video_worker::{AsyncVideoPlayer, Poll};
@@ -12,7 +18,7 @@ use crate::video::{DecodedVideoAudio, Video, VideoPlayer};
 use std::sync::Arc;
 use wolf_core::picture_effect::VideoPlayback;
 use wolf_core::{VideoAudio, VideoAudioClip, VideoAudioState};
-use wolf_render::TextureStream;
+use wolf_render::{TextureStream, YuvFrame, yuv};
 
 /// System variable holding the game's sound effect volume in percent, which scales the volume
 /// of a video's own sound.
@@ -98,36 +104,81 @@ pub(super) fn probe_video(files: &dyn GameFiles, file: &str) -> Option<VideoMeta
 /// one being decoded.
 const SPARE_FRAMES: usize = 6;
 
-/// Pixel buffers of video frames no longer shown, refilled for the next ones, so that steady
-/// playback allocates none.
+/// A decoded video frame as it is handed on to be shown.
+pub(super) enum VideoFrame {
+    /// RGBA pixels.
+    Rgba(Texture),
+    /// 4:2:0 planes, for the GPU renderer to convert.
+    Planar(YuvFrame),
+}
+
+/// Drops the oldest of `buffers` when another one would exceed [`SPARE_FRAMES`].
+fn keep_spare<T>(buffers: &mut Vec<Vec<T>>, buffer: Vec<T>) {
+    if buffers.len() >= SPARE_FRAMES {
+        buffers.remove(0);
+    }
+    buffers.push(buffer);
+}
+
+/// The first of `buffers` holding `len` elements without growing, emptied, or a new one.
+fn take_spare<T>(buffers: &mut Vec<Vec<T>>, len: usize) -> Vec<T> {
+    match buffers.iter().position(|buffer| buffer.capacity() >= len) {
+        Some(at) => {
+            let mut buffer = buffers.remove(at);
+            buffer.clear();
+            buffer
+        }
+        None => Vec::with_capacity(len),
+    }
+}
+
+/// Pixel and plane buffers of video frames no longer shown, refilled for the next ones, so that
+/// steady playback allocates none.
 #[derive(Default)]
-pub(super) struct FramePool(Vec<Vec<Color>>);
+pub(super) struct FramePool {
+    colors: Vec<Vec<Color>>,
+    planes: Vec<Vec<u8>>,
+}
 
 impl FramePool {
     /// Keeps the pixel buffer of `texture`, dropping the oldest one kept when full.
     pub(super) fn recycle(&mut self, texture: Texture) {
-        if self.0.len() >= SPARE_FRAMES {
-            self.0.remove(0);
-        }
-        self.0.push(texture.pixels);
+        keep_spare(&mut self.colors, texture.pixels);
     }
 
-    /// How many buffers are kept.
+    /// Keeps the plane buffer `planes`, dropping the oldest one kept when full.
+    pub(super) fn recycle_planes(&mut self, planes: Vec<u8>) {
+        keep_spare(&mut self.planes, planes);
+    }
+
+    /// Keeps the buffer of `frame`.
+    pub(super) fn recycle_frame(&mut self, frame: VideoFrame) {
+        match frame {
+            VideoFrame::Rgba(texture) => self.recycle(texture),
+            VideoFrame::Planar(planar) => self.recycle_planes(planar.into_planes()),
+        }
+    }
+
+    /// How many pixel buffers are kept.
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
-        self.0.len()
+        self.colors.len()
+    }
+
+    /// How many plane buffers are kept.
+    #[cfg(all(test, feature = "gpu"))]
+    pub(super) fn planes_len(&self) -> usize {
+        self.planes.len()
     }
 
     /// An empty buffer for `len` colors, a recycled one when one is large enough.
     pub(super) fn take(&mut self, len: usize) -> Vec<Color> {
-        match self.0.iter().position(|buffer| buffer.capacity() >= len) {
-            Some(at) => {
-                let mut buffer = self.0.remove(at);
-                buffer.clear();
-                buffer
-            }
-            None => Vec::with_capacity(len),
-        }
+        take_spare(&mut self.colors, len)
+    }
+
+    /// An empty buffer for `len` bytes of planes, a recycled one when one is large enough.
+    pub(super) fn take_planes(&mut self, len: usize) -> Vec<u8> {
+        take_spare(&mut self.planes, len)
     }
 }
 
@@ -148,12 +199,24 @@ pub(super) fn video_texture(
     }
 }
 
-/// The picture the player shows now, as a texture.
-fn frame_texture(player: &mut VideoPlayer, spare: &mut FramePool) -> Option<Texture> {
-    let size = player.size();
+/// The picture the player shows now: its planes when `planar` and the video has them, otherwise
+/// a texture.
+fn player_frame(
+    player: &mut VideoPlayer,
+    spare: &mut FramePool,
+    planar: bool,
+) -> Option<VideoFrame> {
+    let (width, height) = player.size();
+    if planar {
+        let buffer = spare.take_planes(yuv::packed_len(width, height));
+        match player.planar(buffer) {
+            Ok(frame) => return Some(VideoFrame::Planar(frame)),
+            Err(buffer) => spare.recycle_planes(buffer),
+        }
+    }
     let opaque = player.is_opaque();
     let rgba = player.rgba()?;
-    video_texture(size, rgba, opaque, spare.take(rgba.len() / 4))
+    video_texture((width, height), rgba, opaque, spare.take(rgba.len() / 4)).map(VideoFrame::Rgba)
 }
 
 /// Where the frames of a video are decoded.
@@ -164,6 +227,13 @@ pub(super) enum VideoDecodeMode {
     Sync,
     /// On a worker thread per video, ahead of the engine clock.
     Async,
+}
+
+/// The planes a video shows.
+pub(super) struct PlanarPicture {
+    pub(super) frame: YuvFrame,
+    /// Whether the picture's texture still holds something else than `frame`.
+    stale: bool,
 }
 
 /// The videos playing as pictures.
@@ -181,6 +251,8 @@ pub(super) struct Videos {
     /// The texture stream of each file that has played, kept when it stops so that playing it
     /// again takes the same place in VRAM.
     streams: HashMap<String, TextureStream>,
+    /// The planes of the frame each video shows, for those shown by the GPU from planes.
+    pub(super) planes: HashMap<String, PlanarPicture>,
     /// Files that are no playable video: they keep the stand-in.
     unplayable: HashSet<String>,
     /// The videos whose sound track has been looked for (whether or not they have one).
@@ -225,6 +297,7 @@ impl Videos {
         self.players.remove(file);
         #[cfg(not(target_arch = "wasm32"))]
         self.async_players.remove(file);
+        self.planes.remove(file);
         self.positions.borrow_mut().remove(file);
         if self.is_idle() {
             self.spare = FramePool::default();
@@ -258,9 +331,9 @@ impl Videos {
 
     /// Starts the video of `bytes` on a worker thread; gives it back when no thread starts.
     #[cfg(not(target_arch = "wasm32"))]
-    fn start_async(&mut self, file: &str, bytes: Vec<u8>) -> Result<(), Vec<u8>> {
+    fn start_async(&mut self, file: &str, bytes: Vec<u8>, planar: bool) -> Result<(), Vec<u8>> {
         let bytes = Arc::new(bytes);
-        match AsyncVideoPlayer::spawn(file, Arc::clone(&bytes), loops(file)) {
+        match AsyncVideoPlayer::spawn(file, Arc::clone(&bytes), loops(file), planar) {
             Ok(player) => {
                 self.async_players.insert(file.to_owned(), player);
                 Ok(())
@@ -278,13 +351,23 @@ impl Videos {
     /// The addresses of the buffers kept for the engine-decoded players.
     #[cfg(test)]
     pub(super) fn spare_buffers(&self) -> Vec<*const Color> {
-        self.spare.0.iter().map(|buffer| buffer.as_ptr()).collect()
+        self.spare
+            .colors
+            .iter()
+            .map(|buffer| buffer.as_ptr())
+            .collect()
     }
 
     /// Takes the worker-decoded player of `file` out.
     #[cfg(test)]
     pub(super) fn take_async_player(&mut self, file: &str) -> Option<AsyncVideoPlayer> {
         self.async_players.remove(file)
+    }
+
+    /// How many plane buffers are kept for the engine-decoded players.
+    #[cfg(all(test, feature = "gpu"))]
+    pub(super) fn spare_planes(&self) -> usize {
+        self.spare.planes_len()
     }
 
     /// Whether `file` was found no playable video.
@@ -295,17 +378,130 @@ impl Videos {
 }
 
 impl EngineHost {
-    /// Makes `texture` the frame the video `file` shows, as a frame of that video's texture
-    /// stream; the texture it replaces is given back.
-    fn show_video_frame(&mut self, file: &str, mut texture: Texture) -> Option<Texture> {
+    /// Whether videos hand over planes: only the GPU renderer draws those.
+    fn wants_planar_video(&self) -> bool {
+        #[cfg(feature = "gpu")]
+        {
+            self.has_gpu_renderer()
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            false
+        }
+    }
+
+    /// Makes `frame` the one the video `file` shows, as a frame of that video's texture stream;
+    /// the frames it replaces are given back for their buffers.
+    fn show_video_frame(&mut self, file: &str, frame: VideoFrame) -> [Option<VideoFrame>; 2] {
         self.bilinear_cache.get_mut().invalidate(file);
         self.filtered_pictures.invalidate(file);
-        self.videos
-            .streams
-            .entry(file.to_owned())
-            .or_default()
-            .stamp(&mut texture);
-        self.picture_textures.insert(file.to_owned(), texture)
+        let wants_planar = self.wants_planar_video();
+        let stream = self.videos.streams.entry(file.to_owned()).or_default();
+        let (mut texture, unshown) = match frame {
+            VideoFrame::Rgba(texture) => (texture, None),
+            VideoFrame::Planar(mut planar) if wants_planar => {
+                stream.stamp_yuv(&mut planar);
+                let (width, height) = planar.size();
+                // The picture's texture stands for the video's size; its pixels stay unread
+                // until something asks for them.
+                let stands = self.picture_textures.get(file).is_some_and(|texture| {
+                    texture.is_frame_of(stream)
+                        && (texture.width, texture.height) == (width, height)
+                });
+                if !stands {
+                    let black = vec![Color::BLACK; width as usize * height as usize];
+                    if let Ok(mut texture) = Texture::from_opaque_rgba(width, height, black) {
+                        stream.stamp(&mut texture);
+                        self.picture_textures.insert(file.to_owned(), texture);
+                    }
+                }
+                let replaced = self.videos.planes.insert(
+                    file.to_owned(),
+                    PlanarPicture {
+                        frame: planar,
+                        stale: true,
+                    },
+                );
+                return [replaced.map(|old| VideoFrame::Planar(old.frame)), None];
+            }
+            // Decoded ahead for a renderer that is gone.
+            VideoFrame::Planar(planar) => {
+                let (width, height) = planar.size();
+                let buffer = Vec::with_capacity(width as usize * height as usize);
+                match planar.to_texture(buffer) {
+                    Ok(texture) => (texture, Some(VideoFrame::Planar(planar))),
+                    Err(_) => return [Some(VideoFrame::Planar(planar)), None],
+                }
+            }
+        };
+        stream.stamp(&mut texture);
+        let planes = self.videos.planes.remove(file);
+        let replaced = self.picture_textures.insert(file.to_owned(), texture);
+        [
+            replaced.map(VideoFrame::Rgba),
+            unshown.or_else(|| planes.map(|old| VideoFrame::Planar(old.frame))),
+        ]
+    }
+
+    /// Brings the textures of [`Self::picture_textures`] up to the frames their videos show. A
+    /// video the GPU draws from its planes converts them to RGB only here; every other texture
+    /// is current already.
+    pub fn sync_video_textures(&mut self) {
+        let files: Vec<String> = self.videos.planes.keys().cloned().collect();
+        for file in files {
+            self.sync_video_texture(&file);
+        }
+    }
+
+    /// [`Self::sync_video_textures`] for the video `file`.
+    fn sync_video_texture(&mut self, file: &str) {
+        let Some(picture) = self
+            .videos
+            .planes
+            .get_mut(file)
+            .filter(|picture| picture.stale)
+        else {
+            return;
+        };
+        let stream = self.videos.streams.entry(file.to_owned()).or_default();
+        let pixels = self
+            .picture_textures
+            .remove(file)
+            .map(|texture| texture.pixels)
+            .unwrap_or_default();
+        if let Ok(mut texture) = picture.frame.to_texture(pixels) {
+            stream.stamp(&mut texture);
+            self.picture_textures.insert(file.to_owned(), texture);
+            picture.stale = false;
+        }
+    }
+
+    /// Converts the videos a render reads on the CPU: all of them without a GPU renderer, else
+    /// those a filtered picture (command 290) or a window picture's skin is drawn from.
+    pub(super) fn sync_video_textures_for_cpu(&mut self) {
+        if self.videos.planes.is_empty() {
+            return;
+        }
+        if !self.wants_planar_video() {
+            self.sync_video_textures();
+            return;
+        }
+        let read: Vec<String> = self
+            .events
+            .world
+            .pictures
+            .iter()
+            .filter_map(|(_, picture)| match &picture.source {
+                PictureSource::File(file) if !picture.filters.is_empty() => Some(file),
+                PictureSource::Window { file, .. } => Some(file),
+                _ => None,
+            })
+            .filter(|file| self.videos.planes.contains_key(*file))
+            .cloned()
+            .collect();
+        for file in read {
+            self.sync_video_texture(&file);
+        }
     }
 
     /// Decodes the videos shown as pictures on a worker thread each (`true`),
@@ -380,6 +576,7 @@ impl EngineHost {
         requests: &HashMap<String, VideoRequest>,
     ) -> HashSet<String> {
         let mut fresh = HashSet::new();
+        let planar = self.wants_planar_video();
         for file in requests.keys() {
             if self.videos.knows(file) {
                 continue;
@@ -394,7 +591,7 @@ impl EngineHost {
             };
             #[cfg(not(target_arch = "wasm32"))]
             let bytes = if self.videos.mode == VideoDecodeMode::Async {
-                match self.videos.start_async(file, bytes) {
+                match self.videos.start_async(file, bytes, planar) {
                     Ok(()) => {
                         fresh.insert(file.clone());
                         continue;
@@ -409,12 +606,14 @@ impl EngineHost {
                 .ok()
                 .map(|video| VideoPlayer::new(video, loops(file)))
                 .and_then(|mut player| {
-                    let texture = frame_texture(&mut player, &mut self.videos.spare)?;
-                    Some((player, texture))
+                    let frame = player_frame(&mut player, &mut self.videos.spare, planar)?;
+                    Some((player, frame))
                 });
             match first {
-                Some((player, texture)) => {
-                    self.show_video_frame(file, texture);
+                Some((player, frame)) => {
+                    for replaced in self.show_video_frame(file, frame).into_iter().flatten() {
+                        self.videos.spare.recycle_frame(replaced);
+                    }
                     self.videos.players.insert(file.clone(), player);
                     fresh.insert(file.clone());
                 }
@@ -433,6 +632,7 @@ impl EngineHost {
         fresh: &HashSet<String>,
         requests: &HashMap<String, VideoRequest>,
     ) {
+        let planar = self.wants_planar_video();
         let mut frames = Vec::new();
         for (file, player) in &mut self.videos.players {
             let mut changed = false;
@@ -445,17 +645,17 @@ impl EngineHost {
             if !fresh.contains(file) {
                 changed |= player.advance();
             }
-            if changed && let Some(texture) = frame_texture(player, &mut self.videos.spare) {
-                frames.push((file.clone(), texture));
+            if changed && let Some(frame) = player_frame(player, &mut self.videos.spare, planar) {
+                frames.push((file.clone(), frame));
             }
             self.videos
                 .positions
                 .borrow_mut()
                 .insert(file.clone(), player.timing().0);
         }
-        for (file, texture) in frames {
-            if let Some(replaced) = self.show_video_frame(&file, texture) {
-                self.videos.spare.recycle(replaced);
+        for (file, frame) in frames {
+            for replaced in self.show_video_frame(&file, frame).into_iter().flatten() {
+                self.videos.spare.recycle_frame(replaced);
             }
         }
     }
@@ -468,9 +668,11 @@ impl EngineHost {
         fresh: &HashSet<String>,
         requests: &HashMap<String, VideoRequest>,
     ) {
+        let planar = self.wants_planar_video();
         let mut failed = Vec::new();
         let mut frames = Vec::new();
         for (file, player) in &mut self.videos.async_players {
+            player.set_planar(planar);
             if let Some(request) = requests.get(file) {
                 player.set_speed_pct(request.playback.speed_pct);
                 if let Some(ms) = request.seek_ms {
@@ -482,8 +684,8 @@ impl EngineHost {
                 Poll::Opening => {}
                 Poll::Failed => failed.push(file.clone()),
                 Poll::Playing { timing, frame } => {
-                    if let Some(texture) = frame {
-                        frames.push((file.clone(), texture));
+                    if let Some(frame) = frame {
+                        frames.push((file.clone(), frame));
                     }
                     self.videos
                         .positions
@@ -492,11 +694,12 @@ impl EngineHost {
                 }
             }
         }
-        for (file, texture) in frames {
-            if let Some(replaced) = self.show_video_frame(&file, texture)
-                && let Some(player) = self.videos.async_players.get(&file)
-            {
-                player.recycle(replaced);
+        for (file, frame) in frames {
+            let replaced = self.show_video_frame(&file, frame);
+            if let Some(player) = self.videos.async_players.get(&file) {
+                for replaced in replaced.into_iter().flatten() {
+                    player.recycle(replaced);
+                }
             }
         }
         for file in failed {

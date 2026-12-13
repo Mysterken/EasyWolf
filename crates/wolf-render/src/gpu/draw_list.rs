@@ -12,6 +12,7 @@ use super::layout::{QuadInstance, flag};
 use crate::color::Color;
 use crate::framebuffer::FrameBuffer;
 use crate::texture::{Rect, Texture};
+use crate::yuv::YuvFrame;
 
 /// A texture of one [`DrawList`] (an index into [`DrawList::textures`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -34,6 +35,14 @@ pub enum Source<'a> {
         /// `width * height` bytes.
         bytes: &'a [u8],
     },
+    /// An opaque planar 4:2:0 picture (a [`YuvFrame`]'s planes), converted to RGB as it is
+    /// drawn.
+    Yuv420 {
+        /// Width and height of the luma plane.
+        size: (u32, u32),
+        /// The luma, Cb and Cr planes.
+        planes: [&'a [u8]; 3],
+    },
 }
 
 impl Source<'_> {
@@ -41,7 +50,7 @@ impl Source<'_> {
     #[must_use]
     pub const fn size(&self) -> (u32, u32) {
         match *self {
-            Self::Rgba { size, .. } | Self::Mask { size, .. } => size,
+            Self::Rgba { size, .. } | Self::Mask { size, .. } | Self::Yuv420 { size, .. } => size,
         }
     }
 
@@ -378,6 +387,21 @@ impl<'a> DrawList<'a> {
         )
     }
 
+    /// Registers the planar picture `frame` as what its stream shows: any texture of that stream
+    /// registered afterwards is drawn from these planes, its own pixels unread. So it goes in
+    /// before the quads that draw the stream; the texture they are given must be of the frame's
+    /// size. `None` for a frame no [`TextureStream`](crate::TextureStream) stamped.
+    pub fn planar(&mut self, frame: &'a YuvFrame) -> Option<TexRef> {
+        let (stream, revision) = frame.stream?;
+        Some(self.register_revision(
+            (TextureKey::of_stream(stream), revision),
+            Source::Yuv420 {
+                size: frame.size(),
+                planes: frame.planes(),
+            },
+        ))
+    }
+
     /// Registers `texture` keyed by its content ([`TextureKey::of_texture`]).
     pub fn texture_by_content(&mut self, texture: &'a Texture) -> TexRef {
         self.texture(TextureKey::of_texture(texture), texture)
@@ -460,13 +484,15 @@ pub fn rule_mask(rule: &Texture) -> Vec<u8> {
 }
 
 /// A texture a draw call binds: an atlas page or a standalone texture, of the color (RGBA) or the
-/// mask (single-channel) atlas.
+/// mask (single-channel) atlas, or the planes of a planar picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Binding {
     /// Atlas page `n`.
     Page(u32),
     /// Standalone texture `n`.
     Standalone(u32),
+    /// The three planes of planar picture `n` (bound as color), drawn by pipelines of its own.
+    Planar(u32),
 }
 
 /// A quad resolved against the atlases: what it binds and the instance the shader reads.
@@ -502,7 +528,8 @@ pub enum Step {
 }
 
 /// Groups the frame into draw calls: consecutive quads sharing a blend and compatible textures (a
-/// mask quad does not care which color texture is bound, nor a color quad which mask) become one
+/// mask quad does not care which color texture is bound, nor a color quad which mask; a planar
+/// picture's quads only join each other) become one
 /// instanced draw; effects split the frame. `resolve` gives a quad's bindings and instance, or
 /// `None` for a quad the atlas could not place (skipped). Returns the steps and the instances in
 /// draw order.
@@ -531,6 +558,10 @@ pub fn plan(
 /// Whether a draw call binding `bound` can serve a quad wanting `wanted`, and what it binds then.
 fn merged(bound: Option<Binding>, wanted: Option<Binding>) -> Option<Option<Binding>> {
     match (bound, wanted) {
+        // A planar picture is drawn by another pipeline: nothing else joins its call, even a
+        // mask quad that binds no color.
+        (Some(Binding::Planar(a)), Some(Binding::Planar(b))) => (a == b).then_some(bound),
+        (Some(Binding::Planar(_)), _) | (_, Some(Binding::Planar(_))) => None,
         (_, None) => Some(bound),
         (None, Some(_)) => Some(wanted),
         (Some(a), Some(b)) => (a == b).then_some(bound),
@@ -708,6 +739,61 @@ mod tests {
                 draw(page, None, BlendMode::Add, 7..8),
             ]
         );
+    }
+
+    #[test]
+    fn planar_quads_only_join_the_quads_of_the_same_planes() {
+        let commands: Vec<Command> = [0, 0, 1, 2, 0, 3]
+            .into_iter()
+            .map(|texture| Command::Quad(quad(texture, BlendMode::Normal)))
+            .collect();
+        let planar = Some(Binding::Planar(0));
+        let (steps, _) = plan(&commands, |quad| {
+            let blend = BlendMode::Normal;
+            Some(match quad.texture.0 {
+                0 => resolved(planar, None, blend),
+                1 => resolved(None, Some(Binding::Page(0)), blend),
+                2 => resolved(Some(Binding::Page(0)), None, blend),
+                _ => resolved(Some(Binding::Planar(1)), None, blend),
+            })
+        });
+        let bound: Vec<_> = steps
+            .iter()
+            .map(|step| match step {
+                Step::Draw { color, mask, .. } => (*color, *mask),
+                Step::Effect(_) => unreachable!("no effect"),
+            })
+            .collect();
+        let page = Some(Binding::Page(0));
+        assert_eq!(
+            bound,
+            [
+                (planar, None),
+                (page, page),
+                (planar, None),
+                (Some(Binding::Planar(1)), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_planar_frame_stands_for_the_textures_of_its_stream() {
+        let mut stream = crate::TextureStream::new();
+        let mut frame = YuvFrame::from_packed(2, 2, vec![128; 6]).unwrap();
+        let unstamped = YuvFrame::from_packed(2, 2, vec![128; 6]).unwrap();
+        stream.stamp_yuv(&mut frame);
+        let mut stale = Texture::from_rgba(2, 2, vec![Color::BLACK; 4]).unwrap();
+        stream.stamp(&mut stale);
+        let mut list = DrawList::new(Color::BLACK);
+        assert_eq!(list.planar(&unstamped), None);
+        let planes = list.planar(&frame).unwrap();
+        let key = crate::gpu::KeyCache::new().key(&stale);
+        assert_eq!(list.texture(key, &stale), planes);
+        assert!(matches!(
+            list.textures()[0].source,
+            Source::Yuv420 { size: (2, 2), .. }
+        ));
+        assert_eq!(list.textures().len(), 1);
     }
 
     #[test]

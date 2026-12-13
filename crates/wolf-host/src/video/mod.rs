@@ -22,6 +22,8 @@ pub(crate) mod tests;
 use std::fmt;
 use std::io::Cursor;
 
+use wolf_render::YuvFrame;
+
 pub use aac::DecodedVideoAudio;
 pub use headers::Info;
 pub use player::VideoPlayer;
@@ -410,6 +412,22 @@ impl Video {
             Backend::Theora(video) => video.rgba(),
             Backend::Mp4(video) => video.rgba(),
             Backend::Avi(video) => video.rgba(),
+        }
+    }
+
+    /// The decoded picture as planar 4:2:0, held in `buffer`: the pixels of [`Self::rgba`]
+    /// before the conversion to RGB, for a renderer that converts them itself.
+    ///
+    /// # Errors
+    ///
+    /// Gives `buffer` back when there is no such picture: before a frame decoded, for an
+    /// `.avi`, and for the `.ogv` and `.mp4` files whose planes do not line up with the picture
+    /// as 4:2:0. [`Self::rgba`] shows all of those.
+    pub fn planar(&mut self, buffer: Vec<u8>) -> Result<YuvFrame, Vec<u8>> {
+        match &mut self.backend {
+            Backend::Theora(video) => video.decoder.planar_420(buffer),
+            Backend::Mp4(video) => video.planar(buffer),
+            Backend::Avi(_) => Err(buffer),
         }
     }
 

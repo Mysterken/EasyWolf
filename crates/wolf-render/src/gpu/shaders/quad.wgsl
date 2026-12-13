@@ -1,6 +1,8 @@
-// crates/wolf-render/src/gpu/shaders/quad.wgsl
-//
 // Textured quads: tiles, characters, shadows, pictures, glyphs and CPU-drawn layers.
+//
+// This is the part every quad shares. A module is this file followed by one that declares the
+// textures of group 1 and `source_texel`: quad_rgba.wgsl (the atlases) or quad_yuv.wgsl (the
+// planes of a planar picture).
 //
 // Every texel is read with textureLoad and every channel computed in integers on the 0..=255
 // scale, as the CPU rasterizer does, so a quad draws the bytes the CPU draws: nearest and
@@ -15,9 +17,6 @@ struct Globals {
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;
-// The draw call's atlas page (or standalone texture) of each atlas.
-@group(1) @binding(0) var colors: texture_2d<f32>;
-@group(1) @binding(1) var masks: texture_2d<f32>;
 
 const AFFINE: u32 = 1u;
 const CLIP_UV: u32 = 2u;
@@ -111,13 +110,7 @@ fn fetch(input: VertexOut, local: vec2<u32>) -> vec4<u32> {
     if at.x >= input.texture.z || at.y >= input.texture.w {
         return vec4<u32>(0u);
     }
-    let page = vec2<i32>(input.texture.xy + at);
-    if (input.flags.x & MASK) != 0u {
-        let coverage = to_byte(textureLoad(masks, page, 0).r);
-        let rgb = input.flags.z;
-        return vec4<u32>((rgb >> 16u) & 255u, (rgb >> 8u) & 255u, rgb & 255u, coverage);
-    }
-    return to_bytes(textureLoad(colors, page, 0));
+    return source_texel(input, at);
 }
 
 // `a / b` rounded toward negative infinity, for `b > 0`.

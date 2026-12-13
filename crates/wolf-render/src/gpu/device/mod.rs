@@ -25,7 +25,7 @@ pub use pipelines::TARGET_FORMAT;
 
 use effects::RuleSource;
 use pipelines::Pipelines;
-use textures::{AtlasTextures, Resident, Surface};
+use textures::{AtlasTextures, PlaneTextures, Resident, Surface};
 
 /// The GPU scene renderer: atlases in VRAM, pipelines, and a pair of offscreen targets the
 /// effects ping-pong between.
@@ -35,6 +35,7 @@ pub struct GpuRenderer {
     pipelines: Pipelines,
     colors: AtlasTextures,
     masks: AtlasTextures,
+    planes: PlaneTextures,
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
     instances: wgpu::Buffer,
@@ -49,7 +50,7 @@ pub struct GpuRenderer {
     current: usize,
     captures: HashMap<CaptureSlot, Surface>,
     texture_groups: HashMap<(Option<Binding>, Option<Binding>), wgpu::BindGroup>,
-    groups_generation: (u64, u64),
+    groups_generation: (u64, u64, u64),
     blank_color: Surface,
     blank_mask: Surface,
     stats: GpuFrameStats,
@@ -138,7 +139,8 @@ impl GpuRenderer {
             current: 0,
             captures: HashMap::new(),
             texture_groups: HashMap::new(),
-            groups_generation: (0, 0),
+            groups_generation: (0, 0, 0),
+            planes: PlaneTextures::default(),
             stats: GpuFrameStats::default(),
             budget: None,
         }
@@ -181,6 +183,7 @@ impl GpuRenderer {
         self.ensure_targets(size);
         self.colors.atlas.begin_frame();
         self.masks.atlas.begin_frame();
+        self.planes.begin_frame();
         let rules = self.resolve_rules(list);
         let (steps, quads) = plan(list.commands(), |quad| self.resolve_quad(list, quad));
         self.refresh_texture_groups();
@@ -246,6 +249,14 @@ impl GpuRenderer {
         let size = entry.source.size();
         let id = (entry.key, entry.revision);
         let (resident, mask) = match entry.source {
+            Source::Yuv420 { planes, .. } => {
+                let slot = self.planes.resolve(gpu, id, planes, size)?;
+                let resident = Resident {
+                    binding: Binding::Planar(slot),
+                    origin: (0, 0),
+                };
+                (resident, false)
+            }
             Source::Rgba { pixels, .. } => {
                 let bytes: &[u8] = bytemuck::cast_slice(pixels);
                 (self.colors.resolve(gpu, id, bytes, size)?, false)
@@ -255,7 +266,7 @@ impl GpuRenderer {
         let Resident { binding, origin } = resident;
         let page = match binding {
             Binding::Page(page) => page,
-            Binding::Standalone(_) => 0,
+            Binding::Standalone(_) | Binding::Planar(_) => 0,
         };
         Some(ResolvedQuad {
             color: (!mask).then_some(binding),
@@ -266,7 +277,11 @@ impl GpuRenderer {
     }
 
     fn refresh_texture_groups(&mut self) {
-        let generation = (self.colors.generation, self.masks.generation);
+        let generation = (
+            self.colors.generation,
+            self.masks.generation,
+            self.planes.generation,
+        );
         if generation != self.groups_generation {
             self.texture_groups.clear();
             self.groups_generation = generation;
@@ -384,7 +399,10 @@ impl GpuRenderer {
             let Some(group) = self.texture_groups.get(&(*color, *mask)) else {
                 continue;
             };
-            pass.set_pipeline(self.pipelines.quads(*blend));
+            pass.set_pipeline(match color {
+                Some(Binding::Planar(_)) => self.pipelines.planar(*blend),
+                _ => self.pipelines.quads(*blend),
+            });
             pass.set_bind_group(1, group, &[]);
             pass.draw(0..6, instances.clone());
         }
@@ -399,6 +417,13 @@ impl GpuRenderer {
             };
             let key = (*color, *mask);
             if self.texture_groups.contains_key(&key) {
+                continue;
+            }
+            if let Some(Binding::Planar(slot)) = color {
+                if let Some(views) = self.planes.views(*slot) {
+                    let group = self.plane_group(views);
+                    self.texture_groups.insert(key, group);
+                }
                 continue;
             }
             let color_view = color
@@ -423,6 +448,19 @@ impl GpuRenderer {
             });
             self.texture_groups.insert(key, group);
         }
+    }
+
+    /// The bind group of a planar picture's quads.
+    fn plane_group(&self, views: [&wgpu::TextureView; 3]) -> wgpu::BindGroup {
+        let [luma, blue, red] = [0, 1, 2].map(|binding| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(views[binding as usize]),
+        });
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("gpu planar textures"),
+            layout: &self.pipelines.planes_layout,
+            entries: &[luma, blue, red],
+        })
     }
 
     fn run_effect(

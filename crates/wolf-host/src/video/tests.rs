@@ -423,12 +423,72 @@ fn ac_quantizers_are_indexed_in_natural_order() {
     );
 }
 
+/// The RGBA bytes the planes of `video`'s current frame convert to.
+fn converted(video: &mut Video) -> Vec<u8> {
+    let frame = video.planar(Vec::new()).expect("a 4:2:0 frame");
+    let mut colors = Vec::new();
+    frame.write_rgba(&mut colors);
+    bytemuck::cast_slice(&colors).to_vec()
+}
+
+#[test]
+fn theora_planes_convert_to_the_decoders_own_rgba_frame_by_frame() {
+    let mut video = Video::open(&sample_file()).unwrap();
+    assert!(video.planar(Vec::new()).is_err(), "nothing decoded yet");
+    for index in 0..video.frame_count() {
+        video.seek(index);
+        let planes = converted(&mut video);
+        assert_eq!(video.rgba(), Some(&planes[..]), "frame {index}");
+    }
+}
+
+#[test]
+fn theora_planes_are_given_only_for_crops_that_line_up_with_the_chroma() {
+    let mut video = super::TheoraVideo::open(&sample_file()).unwrap();
+    video.seek(1);
+    let decoder = &mut video.decoder;
+    // Every crop of the 16 x 16 frame near its corners, odd sizes included.
+    for (pic_x, pic_y, width, height) in (0..3).flat_map(|x| {
+        (0..3).flat_map(move |y| [(13, 13), (13, 12), (12, 11), (1, 1)].map(|(w, h)| (x, y, w, h)))
+    }) {
+        let info = &mut decoder.info;
+        (info.pic_x, info.pic_y, info.width, info.height) = (pic_x, pic_y, width, height);
+        decoder.rgba_stale = true;
+        let crop = format!("{width}x{height} at ({pic_x}, {pic_y})");
+        let aligned = pic_x % 2 == 0 && (pic_y + height) % 2 == 0;
+        match decoder.planar_420(Vec::new()) {
+            Ok(frame) => {
+                assert!(aligned, "{crop}");
+                let mut colors = Vec::new();
+                frame.write_rgba(&mut colors);
+                assert_eq!(
+                    decoder.rgba(),
+                    Some(bytemuck::cast_slice(&colors)),
+                    "{crop}"
+                );
+            }
+            Err(_) => assert!(!aligned, "{crop}"),
+        }
+    }
+}
+
+#[test]
+fn a_frame_that_is_not_planar_gives_the_buffer_back() {
+    let mut video = Video::open(&containers::sample_avi()).unwrap();
+    video.seek(0);
+    let buffer = Vec::with_capacity(64);
+    let kept = buffer.as_ptr();
+    let given_back = video.planar(buffer).unwrap_err();
+    assert_eq!(given_back.as_ptr(), kept);
+    assert!(video.rgba().is_some());
+}
+
 /// Tests of the container backends (`.avi`, `.mp4`), the AAC track and the player's speed and seek
 /// controls. Every file here is built in memory, so none of them needs game data.
 #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // tiny synthetic sizes
 pub(crate) mod containers {
     use super::super::mp4::{DecodeWork, Mp4Video, to_rgba};
-    use super::{Video, VideoError, VideoPlayer};
+    use super::{Video, VideoError, VideoPlayer, converted};
 
     // ---- RIFF / AVI builder -------------------------------------------------------------------
 
@@ -1411,6 +1471,21 @@ pub(crate) mod containers {
     pub(crate) fn sample_mp4() -> Vec<u8> {
         let units = encode_flat_frames(&LUMAS);
         mp4_file(&[video_track(&units), audio_track(5)])
+    }
+
+    #[test]
+    fn mp4_planes_convert_to_the_decoders_own_rgba_in_any_order() {
+        for file in [sample_mp4(), b_frame_mp4()] {
+            let mut video = Video::open(&file).unwrap();
+            assert!(video.planar(Vec::new()).is_err(), "nothing decoded yet");
+            let last = video.frame_count() - 1;
+            for index in [0, 1, 2, last, 1] {
+                video.seek(index);
+                // The planes first: taking them converts nothing the RGBA could reuse.
+                let planes = converted(&mut video);
+                assert_eq!(video.rgba(), Some(&planes[..]), "frame {index}");
+            }
+        }
     }
 
     #[test]

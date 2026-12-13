@@ -9,6 +9,9 @@
 //! frame and decodes forward from there.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use wolf_render::YuvFrame;
+use wolf_render::yuv::{chroma_size, convert_row, packed_len};
 
 use rusty_h264_decoder::Decoder;
 
@@ -54,7 +57,7 @@ pub(super) struct Mp4Video {
     /// The display index of each sample in decoding order.
     decode_to_display: Vec<usize>,
     /// Decoded pictures not yet past their display time, keyed by decoding-order index.
-    reorder: BTreeMap<usize, Picture>,
+    reorder: BTreeMap<usize, Arc<Picture>>,
     /// Bytes of the length that precedes each NAL unit of a sample (1 to 4).
     length_size: usize,
     /// The SPS and PPS NAL units in Annex-B form, sent ahead of each key frame.
@@ -65,8 +68,12 @@ pub(super) struct Mp4Video {
     fed: Option<usize>,
     /// The display frame the picture was last asked to show.
     position: Option<usize>,
-    has_picture: bool,
+    /// The picture shown: the last one a seek found.
+    shown: Option<Arc<Picture>>,
+    /// [`Self::shown`] as RGBA, converted only when asked for.
     rgba: Vec<u8>,
+    /// Whether `rgba` is of an earlier picture than [`Self::shown`].
+    rgba_stale: bool,
     #[cfg(test)]
     pub(super) work: DecodeWork,
 }
@@ -545,8 +552,9 @@ impl Mp4Video {
             decoder: Decoder::new(),
             fed: None,
             position: None,
-            has_picture: false,
+            shown: None,
             rgba: Vec::new(),
+            rgba_stale: false,
             #[cfg(test)]
             work: DecodeWork::default(),
         })
@@ -610,14 +618,14 @@ impl Mp4Video {
         if !self.reorder.contains_key(&target) {
             self.decode_to(target, frame);
         }
-        if let Some(picture) = self.reorder.get(&target) {
-            let (w, h) = (self.info.width as usize, self.info.height as usize);
-            self.has_picture |= to_rgba(
+        if let Some(picture) = self.reorder.get(&target)
+            && holds_planes(
                 (picture.width, picture.height),
                 [&picture.y, &picture.u, &picture.v],
-                (w, h),
-                &mut self.rgba,
-            );
+            )
+        {
+            self.shown = Some(Arc::clone(picture));
+            self.rgba_stale = true;
         }
     }
 
@@ -669,7 +677,7 @@ impl Mp4Video {
 
     /// Adds a picture to the reorder cache, dropping the one due last when it is full.
     fn keep(&mut self, index: usize, picture: Picture) {
-        self.reorder.insert(index, picture);
+        self.reorder.insert(index, Arc::new(picture));
         if self.reorder.len() <= REORDER_CAPACITY {
             return;
         }
@@ -685,13 +693,57 @@ impl Mp4Video {
 
     /// The picture of the last shown frame as top-down RGBA, `None` before any decoded.
     pub(super) fn rgba(&mut self) -> Option<&[u8]> {
-        self.has_picture.then_some(&self.rgba[..])
+        let picture = self.shown.as_ref()?;
+        if self.rgba_stale {
+            to_rgba(
+                (picture.width, picture.height),
+                [&picture.y, &picture.u, &picture.v],
+                (self.info.width as usize, self.info.height as usize),
+                &mut self.rgba,
+            );
+            self.rgba_stale = false;
+        }
+        Some(&self.rgba)
     }
+
+    /// The picture of the last shown frame as the tightly packed 4:2:0 planes of the video's
+    /// size in `buffer`, cropped as [`Self::rgba`] crops. `buffer` is given back before any
+    /// picture decoded, and for one smaller than the video, which only RGBA pads.
+    pub(super) fn planar(&self, mut buffer: Vec<u8>) -> Result<YuvFrame, Vec<u8>> {
+        let (width, height) = (self.info.width, self.info.height);
+        let Some(picture) = self
+            .shown
+            .as_ref()
+            .filter(|picture| picture.width >= width as usize && picture.height >= height as usize)
+        else {
+            return Err(buffer);
+        };
+        buffer.clear();
+        buffer.reserve(packed_len(width, height));
+        let chroma = chroma_size(width, height);
+        let source_chroma_width = picture.width.div_ceil(2);
+        for (plane, stride, (columns, rows)) in [
+            (&picture.y, picture.width, (width, height)),
+            (&picture.u, source_chroma_width, chroma),
+            (&picture.v, source_chroma_width, chroma),
+        ] {
+            for row in plane.chunks(stride).take(rows as usize) {
+                buffer.extend_from_slice(&row[..columns as usize]);
+            }
+        }
+        YuvFrame::from_packed(width, height, buffer).map_err(|_| Vec::new())
+    }
+}
+
+/// Whether the planes hold a whole 4:2:0 picture of `size`.
+fn holds_planes((width, height): (usize, usize), [luma, cb, cr]: [&[u8]; 3]) -> bool {
+    let chroma = width.div_ceil(2) * height.div_ceil(2);
+    luma.len() >= width * height && cb.len() >= chroma && cr.len() >= chroma
 }
 
 /// Converts a 4:2:0 picture of `source` size to opaque RGBA of `target` size, filling `out`. The
 /// picture is cropped or padded with black where the two sizes differ. The matrix is the
-/// video-range BT.601 one the Theora backend uses. Whether the planes held a whole picture; `out`
+/// video-range BT.601 one of [`convert_row`]. Whether the planes held a whole picture; `out`
 /// is left alone when they did not.
 pub(super) fn to_rgba(
     source: (usize, usize),
@@ -702,11 +754,7 @@ pub(super) fn to_rgba(
     const BLACK: [u8; 4] = [0, 0, 0, 255];
     let (src_w, src_h) = source;
     let chroma_w = src_w.div_ceil(2);
-    let chroma_h = src_h.div_ceil(2);
-    if luma.len() < src_w * src_h
-        || cb.len() < chroma_w * chroma_h
-        || cr.len() < chroma_w * chroma_h
-    {
+    if !holds_planes(source, [luma, cb, cr]) {
         return false;
     }
     // Every byte is written below, so what `out` held before does not matter.
@@ -718,56 +766,44 @@ pub(super) fn to_rgba(
     for (y, row) in out.chunks_exact_mut(target.0 * 4).enumerate() {
         let (picture, padding) = row.split_at_mut(if y < shown.1 { shown.0 * 4 } else { 0 });
         padding.as_chunks_mut::<4>().0.fill(BLACK);
-        if picture.is_empty() {
-            continue;
-        }
-        let luma = &luma[y * src_w..][..shown.0];
-        let chroma_at = (y / 2) * chroma_w;
-        let cb = &cb[chroma_at..][..shown.0.div_ceil(2)];
-        let cr = &cr[chroma_at..][..shown.0.div_ceil(2)];
-        // Two pixels side by side share one chroma sample; an odd width leaves one at the end.
-        let (pairs, last) = picture.as_chunks_mut::<8>();
-        let (luma_pairs, last_luma) = luma.as_chunks::<2>();
-        for (((out, &[left, right]), &u), &v) in pairs.iter_mut().zip(luma_pairs).zip(cb).zip(cr) {
-            let chroma = Chroma::new(u, v);
-            let [r0, g0, b0, a0] = chroma.pixel(left);
-            let [r1, g1, b1, a1] = chroma.pixel(right);
-            *out = [r0, g0, b0, a0, r1, g1, b1, a1];
-        }
-        if let (Some(&y), Some(&u), Some(&v)) = (last_luma.first(), cb.last(), cr.last()) {
-            last.copy_from_slice(&Chroma::new(u, v).pixel(y));
+        if !picture.is_empty() {
+            let chroma_at = (y / 2) * chroma_w;
+            convert_row(
+                &luma[y * src_w..],
+                &cb[chroma_at..],
+                &cr[chroma_at..],
+                picture,
+            );
         }
     }
     true
 }
 
-/// What one chroma sample adds to each channel of the pixels that share it.
-#[derive(Clone, Copy)]
-struct Chroma {
-    red: i32,
-    green: i32,
-    blue: i32,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl Chroma {
-    fn new(cb: u8, cr: u8) -> Self {
-        let (d, e) = (i32::from(cb) - 128, i32::from(cr) - 128);
-        Self {
-            red: 409 * e,
-            green: -100 * d - 208 * e,
-            blue: 516 * d,
+    #[test]
+    fn planes_are_cropped_as_the_rgba_is_and_never_padded() {
+        let file = crate::video::tests::containers::sample_mp4();
+        let mut video = Mp4Video::open(&file).unwrap();
+        video.seek(2);
+        let decoded = (video.info.width, video.info.height);
+        for size in [(31, 29), (30, 32), (1, 1)] {
+            (video.info.width, video.info.height) = size;
+            video.rgba_stale = true;
+            let frame = video.planar(Vec::new()).unwrap();
+            assert_eq!(frame.size(), size);
+            let mut colors = Vec::new();
+            frame.write_rgba(&mut colors);
+            assert_eq!(
+                video.rgba(),
+                Some(bytemuck::cast_slice(&colors)),
+                "{size:?}"
+            );
         }
-    }
-
-    /// The opaque RGBA pixel of luma sample `luma`.
-    fn pixel(self, luma: u8) -> [u8; 4] {
-        let c = (i32::from(luma) - 16) * 298 + 128;
-        let channel = |v: i32| u8::try_from((v >> 8).clamp(0, 255)).unwrap_or(0);
-        [
-            channel(c + self.red),
-            channel(c + self.green),
-            channel(c + self.blue),
-            255,
-        ]
+        // Black padding has no chroma of its own to carry it: only the RGBA has it.
+        (video.info.width, video.info.height) = (decoded.0 + 1, decoded.1);
+        assert!(video.planar(Vec::new()).is_err());
     }
 }

@@ -189,6 +189,9 @@ impl EngineHost {
     /// frames are drawn on the CPU again from the next [`Self::render`] on.
     pub fn detach_gpu_renderer(&mut self) -> Option<GpuRenderer> {
         self.sync_cpu_frame();
+        // The CPU draws the videos from their textures.
+        self.sync_video_textures();
+        self.videos.planes.clear();
         let renderer = self.gpu.renderer.take();
         self.gpu = GpuFrames::default();
         renderer
@@ -825,6 +828,14 @@ impl EngineHost {
         renderer.render(&list, (wide_size.0 * scale, wide_size.1 * scale));
     }
 
+    /// Has `list` draw the videos that hand over planes from them: their pictures' textures
+    /// only say how large they are.
+    fn register_video_planes<'a>(&'a self, list: &mut DrawList<'a>) {
+        for picture in self.videos.planes.values() {
+            list.planar(&picture.frame);
+        }
+    }
+
     /// The map scene seen by `camera` with its pictures (placed from `origin`), the screen tone,
     /// and the overlays over the map, on a `frame`-sized scene.
     fn push_scene<'a>(
@@ -834,6 +845,7 @@ impl EngineHost {
         (fonts, camera, scene): (&'a FontEngine, &Camera2D, &Scene<'a>),
         (frame, origin): ((u32, u32), (i32, i32)),
     ) {
+        self.register_video_planes(list);
         let layer = self.picture_layer(fonts, 1).with_origin(origin);
         let bakes = &self.gpu.bakes;
         let mut texture_keys = |texture: &Texture| keys.key(texture);
@@ -891,6 +903,7 @@ impl EngineHost {
             list.effect(Effect::Capture(SCENE_SLOT));
             list.effect(Effect::Upscale(scale));
         }
+        self.register_video_planes(list);
         let layer = self.picture_layer(fonts, scale);
         let bakes = &self.gpu.bakes;
         let mut picture_keys = |_: &str, texture: &Texture| keys.key(texture);
@@ -968,6 +981,7 @@ fn top_left(frame: &FrameBuffer, size: (u32, u32)) -> FrameBuffer {
 mod tests {
     use wolf_core::EventScope;
     use wolf_core::picture::{PictureAction, PictureChange, PictureCommand};
+    use wolf_core::picture_effect::{PictureEffect, PictureFilter};
     use wolf_parsers::{EventCommand, WolfString};
     use wolf_render::Texture;
     use wolf_render::gpu::headless_device;
@@ -982,47 +996,177 @@ mod tests {
         Some(host)
     }
 
-    #[test]
-    fn a_playing_video_is_written_over_its_one_texture() {
-        let Some((device, queue)) = headless_device() else {
-            return;
-        };
-        let file = "Picture/Noise_loop.ogv";
+    /// A host with the video `file` among its files, drawing on the CPU.
+    fn video_host((file, bytes): (&str, Vec<u8>)) -> EngineHost {
         let mut memory = crate::files::MemoryFiles::new();
-        memory.insert(file, crate::video::tests::sample_file());
+        memory.insert(file, bytes);
         let mut game = AssetLoader::load_from(None);
         game.files = Some(crate::files::open_memory_files(memory));
-        let mut host = EngineHost::new(game);
-        host.attach_gpu_renderer(GpuRenderer::new(&device, &queue));
+        EngineHost::new(game)
+    }
+
+    fn show_file(host: &mut EngineHost, id: i32, file: &str, x: i32) {
         host.events.world.pictures.apply(PictureCommand {
-            ids: (1, 1),
+            ids: (id, id),
             delay: 0,
             action: PictureAction::Show {
                 source: PictureSource::File(file.to_owned()),
-                change: PictureChange::default(),
+                change: PictureChange {
+                    x: Some(x),
+                    ..PictureChange::default()
+                },
             },
         });
-        run(&mut host, 1);
-        let stats = |host: &EngineHost| host.gpu.renderer.as_ref().map(GpuRenderer::stats);
-        let first = stats(&host).expect("a renderer is attached");
-        let mut uploads = 0;
-        // Twelve ticks are six frames of the three-frame video: two loops.
-        for tick in 0..12 {
-            run(&mut host, 1);
-            let now = stats(&host).expect("a renderer is attached");
+    }
+
+    /// The videos of the two kinds that hand over planes, three and eight frames at 30 fps.
+    fn planar_videos() -> [(&'static str, Vec<u8>); 2] {
+        [
+            ("Picture/Noise_loop.ogv", crate::video::tests::sample_file()),
+            (
+                "Picture/Clip_loop.mp4",
+                crate::video::tests::containers::sample_mp4(),
+            ),
+        ]
+    }
+
+    fn gpu_pixels(host: &EngineHost) -> FrameBuffer {
+        host.gpu_frame()
+            .and_then(GpuRenderer::read_back)
+            .expect("a GPU frame")
+    }
+
+    /// Whether `file`'s frame has not been converted to RGB: its texture is the black stand-in.
+    fn is_unconverted(host: &EngineHost, file: &str) -> bool {
+        let pixels = &host.picture_textures[file].pixels;
+        host.videos.planes.contains_key(file) && pixels.iter().all(|&pixel| pixel == Color::BLACK)
+    }
+
+    #[test]
+    fn a_playing_video_is_drawn_from_its_planes_over_one_set_of_textures() {
+        let Some((device, queue)) = headless_device() else {
+            return;
+        };
+        for (file, bytes) in planar_videos() {
+            // The CPU host converts every frame as the decoder does: the oracle.
+            let mut cpu = video_host((file, bytes.clone()));
+            let mut gpu = video_host((file, bytes));
+            gpu.attach_gpu_renderer(GpuRenderer::new(&device, &queue));
+            for host in [&mut cpu, &mut gpu] {
+                show_file(host, 1, file, 0);
+                run(host, 1);
+            }
+            let stats = |host: &EngineHost| host.gpu.renderer.as_ref().map(GpuRenderer::stats);
+            let first = stats(&gpu).expect("a renderer is attached");
+            let mut uploads = 0;
+            // Twelve ticks are six new frames, looping the three-frame video twice.
+            for tick in 0..12 {
+                run(&mut cpu, 1);
+                run(&mut gpu, 1);
+                let now = stats(&gpu).expect("a renderer is attached");
+                assert_eq!(
+                    (now.resident, now.standalone, now.vram_bytes),
+                    (first.resident, first.standalone, first.vram_bytes),
+                    "{file} tick {tick}"
+                );
+                uploads += now.uploads;
+                assert_eq!(gpu_pixels(&gpu), cpu.framebuffer, "{file} tick {tick}");
+                assert!(is_unconverted(&gpu, file), "{file} tick {tick}");
+                assert!(gpu.videos.spare_planes() <= 1, "{file} tick {tick}");
+            }
+            assert_eq!(uploads, 6, "{file}: one upload for each new frame");
+            assert_eq!(gpu.videos.spare_planes(), 1, "{file}");
+
+            gpu.sync_cpu_frame();
+            assert_eq!(gpu.framebuffer, cpu.framebuffer, "{file}");
+            gpu.sync_video_textures();
             assert_eq!(
-                (now.resident, now.standalone, now.vram_bytes),
-                (first.resident, first.standalone, first.vram_bytes),
-                "tick {tick}"
+                gpu.picture_textures[file], cpu.picture_textures[file],
+                "{file}"
             );
-            uploads += now.uploads;
-            let shown = host.gpu_frame().and_then(GpuRenderer::read_back).unwrap();
-            let video = &host.picture_textures[file];
-            for (x, y) in (0..16).flat_map(|y| (0..16).map(move |x| (x, y))) {
-                assert_eq!(shown.get_pixel(x, y), Some(video.get_pixel(x, y)), "{tick}");
+        }
+    }
+
+    #[test]
+    fn filtered_video_pictures_and_a_detached_renderer_read_converted_frames() {
+        let Some((device, queue)) = headless_device() else {
+            return;
+        };
+        let file = "Picture/Clip_loop.mp4";
+        let bytes = crate::video::tests::containers::sample_mp4();
+        let mut cpu = video_host((file, bytes.clone()));
+        let mut gpu = video_host((file, bytes));
+        gpu.attach_gpu_renderer(GpuRenderer::new(&device, &queue));
+        for host in [&mut cpu, &mut gpu] {
+            show_file(host, 1, file, 0);
+            show_file(host, 2, file, 40);
+            host.events.world.pictures.apply(PictureCommand {
+                ids: (2, 2),
+                delay: 0,
+                action: PictureAction::Effect(PictureEffect::Filter(PictureFilter::Invert)),
+            });
+            run(host, 1);
+        }
+        for tick in 0..5 {
+            run(&mut cpu, 1);
+            run(&mut gpu, 1);
+            assert_eq!(gpu_pixels(&gpu), cpu.framebuffer, "tick {tick}");
+            // The filter reads the frame, so it is converted; the planes are still drawn.
+            assert_eq!(gpu.picture_textures[file], cpu.picture_textures[file]);
+            assert!(gpu.videos.planes.contains_key(file));
+        }
+
+        let renderer = gpu.detach_gpu_renderer().expect("attached");
+        assert!(gpu.videos.planes.is_empty());
+        for tick in 0..5 {
+            run(&mut cpu, 1);
+            run(&mut gpu, 1);
+            assert_eq!(gpu.framebuffer, cpu.framebuffer, "detached, tick {tick}");
+        }
+
+        gpu.attach_gpu_renderer(renderer);
+        for tick in 0..5 {
+            run(&mut cpu, 1);
+            run(&mut gpu, 1);
+            assert_eq!(gpu_pixels(&gpu), cpu.framebuffer, "attached, tick {tick}");
+        }
+        assert!(gpu.videos.planes.contains_key(file));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_video_worker_hands_the_gpu_planes() {
+        let Some((device, queue)) = headless_device() else {
+            return;
+        };
+        let file = "Picture/Clip_loop.mp4";
+        let bytes = crate::video::tests::containers::sample_mp4();
+        let mut cpu = video_host((file, bytes.clone()));
+        let mut gpu = video_host((file, bytes));
+        gpu.attach_gpu_renderer(GpuRenderer::new(&device, &queue));
+        gpu.set_async_video(true);
+        for host in [&mut cpu, &mut gpu] {
+            show_file(host, 1, file, 0);
+            run(host, 1);
+        }
+        for seq in 0..6 {
+            // Each step takes the frame of the clock, so wait until the worker has decoded it.
+            let started = std::time::Instant::now();
+            while !gpu
+                .videos
+                .async_player(file)
+                .is_some_and(|player| player.has_frame_from(seq))
+            {
+                assert!(started.elapsed().as_secs() < 30, "frame {seq} never came");
+                std::thread::yield_now();
+            }
+            for _ in 0..2 {
+                run(&mut cpu, 1);
+                run(&mut gpu, 1);
             }
         }
-        assert_eq!(uploads, 6, "one upload for each new frame");
+        assert!(is_unconverted(&gpu, file));
+        assert_eq!(gpu_pixels(&gpu), cpu.framebuffer);
     }
 
     /// Runs one command and renders until its window has settled.
