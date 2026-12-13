@@ -35,7 +35,7 @@ use wolf_render::gpu::scene::SceneQuads;
 use wolf_render::gpu::{
     CaptureSlot, DrawList, Effect, GpuHud, GpuRenderer, KeyCache, TextureKey, rule_mask,
 };
-use wolf_render::{ChoiceLook, CroppedLayer, CursorLook, PictureBakes, Rect};
+use wolf_render::{ChoiceLook, CroppedLayer, CursorLook, PictureBakes, Rect, choice_cursor_image};
 
 use super::render::{WindowsPass, extended_inset, recycle};
 use super::*;
@@ -97,10 +97,42 @@ struct WindowCache {
     state: String,
     /// The buffer the next state is written into.
     next: String,
-    /// The choices' text, which covers an additive cursor; kept while [`Self::state`] holds.
-    rows: Option<CroppedLayer>,
-    /// The cursor look [`GpuFrames::window_cursor`] was drawn with.
-    cursor: Option<CursorLook>,
+    /// Where an additive choice cursor lies on the surface the windows are drawn on; `None`
+    /// without one. It moves only when [`Self::state`] changes.
+    cursor_box: Option<((i32, i32), (u32, u32))>,
+}
+
+/// An additive choice cursor, drawn by the GPU between the windows and the choices' text: its
+/// image at full opacity, made once per frame of the cursor and size, and how to draw it now.
+#[derive(Debug)]
+struct CursorSprite {
+    /// What [`Self::image`] was made from: the skin's cursor image, its frame, the box's size
+    /// and the corners' scale.
+    made_of: (TextureKey, u32, (u32, u32), u32),
+    image: Texture,
+    key: TextureKey,
+    /// Where its top-left lands on the frame shown.
+    at: (i32, i32),
+    /// How many times the frame shown enlarges it (retro text draws the windows small).
+    factor: u32,
+    /// The cursor's pulse this frame.
+    opacity: u8,
+}
+
+impl CursorSprite {
+    fn draw<'a>(&'a self, list: &mut DrawList<'a>) {
+        let texref = list.texture(self.key, &self.image);
+        let whole = Rect::new(0, 0, self.image.width, self.image.height);
+        let size = (
+            self.image.width.saturating_mul(self.factor),
+            self.image.height.saturating_mul(self.factor),
+        );
+        let paint = Paint {
+            blend: wolf_core::picture::BlendMode::Add,
+            ..Paint::with_opacity(self.opacity)
+        };
+        list.stretch(texref, whole, self.at, size, paint);
+    }
 }
 
 /// The GPU side of the host: the renderer and what the frames keep between them.
@@ -110,8 +142,10 @@ pub(super) struct GpuFrames {
     keys: KeyCache,
     bakes: PictureBakes,
     windows: Option<CroppedLayer>,
-    /// What an additive choice cursor adds over [`Self::windows`].
-    window_cursor: Option<CroppedLayer>,
+    /// An additive choice cursor, drawn over [`Self::windows`].
+    window_cursor: Option<CursorSprite>,
+    /// The choices' text an additive cursor lies under.
+    window_rows: Option<CroppedLayer>,
     window_cache: WindowCache,
     overlays: Option<CroppedLayer>,
     scratch: FrameBuffer,
@@ -135,6 +169,7 @@ pub(super) struct GpuFrames {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct WindowBakes {
     windows: u32,
+    /// Cursor images made.
     cursor: u32,
 }
 
@@ -510,9 +545,10 @@ impl EngineHost {
     }
 
     /// The message and choice windows and the input box, drawn on the CPU into a layer of the
-    /// size shown, and only when what they show has changed. An additive choice cursor is drawn
-    /// apart ([`CroppedLayer::additive_remainder`]): the layer holds the windows without it, and
-    /// [`GpuFrames::window_cursor`] what it adds over them, so a pulsing cursor draws itself alone.
+    /// size shown, and only when what they show has changed. An additive choice cursor is not
+    /// drawn into it: [`GpuFrames::windows`] holds what lies under the cursor,
+    /// [`GpuFrames::window_rows`] the choices' text over it, and the GPU adds the cursor's own
+    /// image between them, so a pulsing cursor draws nothing on the CPU.
     fn bake_windows(&mut self, shown: (u32, u32)) {
         // What drawing the windows, or none, does: their base font size for what follows.
         self.sync_base_font_size();
@@ -522,6 +558,7 @@ impl EngineHost {
         if !any {
             self.gpu.windows = None;
             self.gpu.window_cursor = None;
+            self.gpu.window_rows = None;
             self.gpu.window_cache = WindowCache::default();
             return;
         }
@@ -530,54 +567,78 @@ impl EngineHost {
             && self.window_skin.cursor.is_some()
             && look.cursor_shown
             && look.cursor.additive;
-        let changed = self.update_window_state(shown, look, additive);
-        if changed {
+        if self.update_window_state(shown, look, additive) {
             self.bake_window_body(shown, additive);
+            self.gpu.window_cache.cursor_box =
+                additive.then(|| self.choice_cursor_place(shown)).flatten();
         }
-        if !additive {
-            self.gpu.window_cursor = None;
-        } else if changed || self.gpu.window_cache.cursor != Some(look.cursor) {
-            self.bake_window_cursor(shown, look.cursor);
-        }
+        self.update_window_cursor(look.cursor);
     }
 
-    /// The windows, without an additive cursor, and the choices' text that covers one.
+    /// The windows, or with an additive cursor what lies under it and the text over it.
     fn bake_window_body(&mut self, shown: (u32, u32), additive: bool) {
         #[cfg(test)]
         {
             self.gpu.bakes_done.windows += 1;
         }
         let pass = if additive {
-            WindowsPass::NoCursor
+            WindowsPass::BelowCursor
         } else {
             WindowsPass::All
         };
-        let layer = self.windows_layer(shown, pass, Color::TRANSPARENT);
+        let layer = self.windows_layer(shown, pass);
         self.gpu.windows = CroppedLayer::crop(&layer, self.gpu.windows.take());
         self.gpu.scratch = layer;
-        self.gpu.window_cache.rows = None;
-        self.gpu.window_cache.cursor = None;
+        let rows = self.gpu.window_rows.take();
         if additive {
-            let rows = self.windows_layer(shown, WindowsPass::ChoiceRows, Color::TRANSPARENT);
-            self.gpu.window_cache.rows = CroppedLayer::crop(&rows, None);
-            self.gpu.scratch = rows;
+            let layer = self.windows_layer(shown, WindowsPass::AboveCursor);
+            self.gpu.window_rows = CroppedLayer::crop(&layer, rows);
+            self.gpu.scratch = layer;
         }
     }
 
-    /// What the additive cursor of look `cursor` adds over the window body.
-    fn bake_window_cursor(&mut self, shown: (u32, u32), cursor: CursorLook) {
-        #[cfg(test)]
-        {
-            self.gpu.bakes_done.cursor += 1;
-        }
-        let added = self.windows_layer(shown, WindowsPass::CursorOnly, Color::BLACK);
-        self.gpu.window_cursor = CroppedLayer::additive_remainder(
-            &added,
-            self.gpu.window_cache.rows.as_ref(),
-            self.gpu.window_cursor.take(),
+    /// The additive cursor as `look` has it now, its image made again only for another frame,
+    /// size or skin.
+    fn update_window_cursor(&mut self, look: CursorLook) {
+        let previous = self.gpu.window_cursor.take();
+        let (factor, scale) = self.window_scaling();
+        let (Some(image), Some((at, size))) = (
+            self.window_skin.cursor.as_ref(),
+            self.gpu.window_cache.cursor_box,
+        ) else {
+            return;
+        };
+        let frames = self.window_skin.cursor_frames.max(1);
+        let frame = look.frame.min(frames - 1);
+        let made_of = (self.gpu.keys.key(image), frame, size, scale);
+        let factor_i32 = i32::try_from(factor).unwrap_or(1);
+        let at = (
+            at.0.saturating_mul(factor_i32),
+            at.1.saturating_mul(factor_i32),
         );
-        self.gpu.scratch = added;
-        self.gpu.window_cache.cursor = Some(cursor);
+        let sprite = previous
+            .filter(|sprite| sprite.made_of == made_of)
+            .or_else(|| {
+                let image = choice_cursor_image(image, (frames, frame), size, scale)?;
+                #[cfg(test)]
+                {
+                    self.gpu.bakes_done.cursor += 1;
+                }
+                Some(CursorSprite {
+                    made_of,
+                    key: TextureKey::of_texture(&image),
+                    image,
+                    at,
+                    factor,
+                    opacity: look.opacity,
+                })
+            });
+        self.gpu.window_cursor = sprite.map(|sprite| CursorSprite {
+            at,
+            factor,
+            opacity: look.opacity,
+            ..sprite
+        });
     }
 
     /// Records what the windows show now; whether it differs from what their layer holds.
@@ -656,15 +717,10 @@ impl EngineHost {
         Ok(())
     }
 
-    /// The windows as `pass` says, over a `shown`-sized frame of `background`.
-    fn windows_layer(
-        &mut self,
-        shown: (u32, u32),
-        pass: WindowsPass,
-        background: Color,
-    ) -> FrameBuffer {
+    /// The windows as `pass` says, over a transparent `shown`-sized frame.
+    fn windows_layer(&mut self, shown: (u32, u32), pass: WindowsPass) -> FrameBuffer {
         let mut layer = std::mem::take(&mut self.gpu.scratch);
-        layer.reset(shown.0, shown.1, background);
+        layer.reset(shown.0, shown.1, Color::TRANSPARENT);
         self.draw_windows_on(layer, pass)
     }
 
@@ -852,11 +908,10 @@ impl EngineHost {
             windows.draw(list);
         }
         if let Some(cursor) = &self.gpu.window_cursor {
-            let add = Paint {
-                blend: wolf_core::picture::BlendMode::Add,
-                ..Paint::PLAIN
-            };
-            cursor.draw_with(list, add);
+            cursor.draw(list);
+        }
+        if let Some(rows) = &self.gpu.window_rows {
+            rows.draw(list);
         }
         layer.gpu_quads_baked(
             list,
@@ -1013,12 +1068,100 @@ mod tests {
         let Some(mut host) = host() else { return };
         additive_cursor(&mut host);
         open_choices(&mut host);
-        assert!(host.gpu.window_cursor.is_some());
         assert_still_frames_draw_nothing_again(&mut host);
-        let before = host.gpu.bakes_done;
-        run(&mut host, 8);
-        assert_eq!(host.gpu.bakes_done.windows, before.windows);
-        assert!(host.gpu.bakes_done.cursor > before.cursor, "it pulses");
+        let done = host.gpu.bakes_done;
+        let layers = |host: &EngineHost| {
+            [&host.gpu.windows, &host.gpu.window_rows]
+                .map(|layer| layer.as_ref().map(|layer| layer.key))
+        };
+        let kept = layers(&host);
+        assert!(kept.iter().all(Option::is_some), "a window and its text");
+        let cursor = |host: &EngineHost| {
+            let sprite = host.gpu.window_cursor.as_ref().expect("an additive cursor");
+            let size = (sprite.image.width, sprite.image.height);
+            (sprite.key, size, sprite.opacity)
+        };
+        let (key, size, first) = cursor(&host);
+        let mut pulsed = false;
+        for tick in 0..8 {
+            run(&mut host, 1);
+            let (now_key, now_size, opacity) = cursor(&host);
+            assert_eq!((now_key, now_size), (key, size), "tick {tick}");
+            pulsed |= opacity != first;
+            let stats = host.gpu.renderer.as_ref().map(GpuRenderer::stats);
+            assert_eq!(stats.map(|stats| stats.uploads), Some(0), "tick {tick}");
+        }
+        assert!(pulsed, "it pulses");
+        // Nothing was drawn on the CPU: no window layer and no cursor image.
+        assert_eq!(host.gpu.bakes_done, done);
+        assert_eq!(layers(&host), kept);
+        let shown = host.shown_frame();
+        assert!(
+            size.0 < shown.width && size.1 < shown.height,
+            "the cursor's image is its box, not the frame: {size:?}"
+        );
+    }
+
+    /// Every pulse and move of an additive cursor over an opaque map and window is the CPU's frame,
+    /// pixel for pixel.
+    #[test]
+    fn a_pulsing_additive_cursor_draws_the_cpus_pixels() {
+        for high_res_ui in [false, true] {
+            let Some(mut gpu) = host() else { return };
+            let mut cpu = EngineHost::new(AssetLoader::load_from(None));
+            for host in [&mut cpu, &mut gpu] {
+                if high_res_ui {
+                    host.use_high_res_ui();
+                }
+                additive_cursor(host);
+                // An animated cursor over an opaque window: no translucent texel is blended.
+                let pixels = (0u32..16 * 32)
+                    .map(|i| {
+                        let shade = u8::try_from(i % 200).unwrap_or(0);
+                        Color::rgba(shade, 60, 200 - shade, if i % 7 == 0 { 0 } else { 255 })
+                    })
+                    .collect();
+                host.window_skin.cursor = Texture::from_rgba(16, 32, pixels).ok();
+                host.window_skin.cursor_frames = 2;
+                let window = vec![Color::rgba(20, 30, 40, 255); 24 * 24];
+                host.window_skin.window = Texture::from_rgba(24, 24, window).ok();
+                open_choices(host);
+            }
+            for tick in 0..40 {
+                for host in [&mut cpu, &mut gpu] {
+                    host.input.down = tick == 20;
+                    run(host, 1);
+                }
+                let on_gpu = gpu
+                    .gpu_frame()
+                    .and_then(|renderer| renderer.read_back())
+                    .expect("the GPU drew the frame");
+                let on_cpu = cpu.shown_frame();
+                assert_eq!((on_gpu.width, on_gpu.height), (on_cpu.width, on_cpu.height));
+                // Antialiased glyph edges are translucent, which the blend unit may round a
+                // step off the CPU: they are held to 1, and every other pixel to 0.
+                let rows = gpu.gpu.window_rows.as_ref().expect("the choices' text");
+                for (index, (g, c)) in (0i32..).zip(on_gpu.pixels.iter().zip(&on_cpu.pixels)) {
+                    let width = i32::try_from(on_cpu.width).unwrap_or(1);
+                    let at = (index % width - rows.at.0, index / width - rows.at.1);
+                    let translucent = u32::try_from(at.0)
+                        .ok()
+                        .zip(u32::try_from(at.1).ok())
+                        .filter(|&(x, y)| x < rows.texture.width && y < rows.texture.height)
+                        .map(|(x, y)| rows.texture.get_pixel(x, y).a)
+                        .is_some_and(|alpha| alpha != 0 && alpha != u8::MAX);
+                    let worst =
+                        g.r.abs_diff(c.r)
+                            .max(g.g.abs_diff(c.g))
+                            .max(g.b.abs_diff(c.b));
+                    assert!(
+                        worst <= u8::from(translucent),
+                        "tick {tick}, high {high_res_ui}: pixel {index} is {g:?}, not {c:?}"
+                    );
+                }
+            }
+            assert_eq!(gpu.events.shown_choices().map(|p| p.cursor), Some(1));
+        }
     }
 
     #[test]

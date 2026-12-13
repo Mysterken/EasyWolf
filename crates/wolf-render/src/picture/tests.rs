@@ -4431,15 +4431,15 @@ mod gpu_bakes {
     }
 
     #[test]
-    fn a_zoomed_scroll_linked_bake_is_drawn_again_when_the_scroll_changes() {
+    fn a_zoomed_scroll_linked_bake_is_shifted_as_the_cpu_places_it() {
         let pictures = text_at(55, 40, true, Some(200));
         let mut bakes = PictureBakes::new();
         baked_places(&mut bakes, &pictures, (0, 0), (0, 0));
-        // The origin still translates a zoomed picture; the scroll does not.
         baked_places(&mut bakes, &pictures, (0, 0), (3, 3));
-        assert_eq!(bakes.draws(), 1);
+        // The zoom spreads the position from a centre, but the size does not depend on the
+        // scroll: the pixels only move.
         let scrolled = baked_places(&mut bakes, &pictures, (6, 0), (3, 3));
-        assert_eq!(bakes.draws(), 2, "a zoom spreads from a centre");
+        assert_eq!(bakes.draws(), 1);
         assert_eq!(scrolled, fresh_places(&pictures, (6, 0), (3, 3)));
     }
 
@@ -4491,8 +4491,10 @@ mod gpu_bakes {
             }
         };
         prepare(&text_at(20, 20, false, None), 1);
+        // A move only translates the pixels.
+        prepare(&text_at(21, 20, false, None), 1);
         // The new state is the one kept: preparing it again is a hit.
-        prepare(&text_at(21, 20, false, None), 2);
+        prepare(&text_at(21, 20, false, Some(200)), 2);
         prepare(&text_at(20, 20, false, None), 3);
     }
 

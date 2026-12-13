@@ -18,19 +18,33 @@
 //! picture's blend, as the CPU blends that image once, adds the second, as the CPU's second
 //! pass does, then draws the third over them.
 //!
-//! A bake is a translation of the picture's pixels, so it outlives a change of where the picture
-//! lands: a screen-anchored picture does not follow the map's scroll, and an unzoomed map-anchored
-//! one only moves by it. Such a bake is drawn again shifted by the change, as long as the CPU's
-//! draw did not clip it at the frame's edge (a clipped bake lacks the pixels that scrolling
-//! would bring in, so it is drawn again). Filled `<SQUARE>` windows are not baked: they are one
-//! GPU quad of a white texel ([`PictureLayer::gpu_quads_baked`]).
+//! A bake is kept by what its pixels depend on, not by where they land or how they are
+//! painted, wherever the GPU quad can do either exactly:
+//!
+//! - **Placement.** Moving, scrolling, shaking and the origin of a wider scene only translate the
+//!   pixels, so the bake is drawn shifted, as long as the CPU's draw did not clip it at the
+//!   frame's edge (a clipped bake lacks the pixels a move would bring in). Circles, triangles and
+//!   lines halve or truncate coordinates, which is not a translation across the frame's edge.
+//! - **Paint.** A picture whose draw touches every pixel at most once (an image window of at
+//!   least two corners each way, a filled circle or triangle, a gradient, a turned, stretched or
+//!   logical-layer text) is baked unpainted, and its opacity, color, tint (all at most 255) and
+//!   blend are the quad's. A plain text paints each glyph, border and shadow as it draws it, so
+//!   where they overlap a faded layer is not the faded strokes: its bake holds the paint.
+//!
+//! Filled `<SQUARE>` windows are not baked: they are one GPU quad of a white texel
+//! ([`PictureLayer::gpu_quads_baked`]).
 
 use std::collections::HashMap;
 
-use wolf_core::picture::{BlendMode, Picture, PictureSource};
+use wolf_core::message::Reveal;
+use wolf_core::picture::{Anchor, BlendMode, FULL_PERCENT, Picture, PictureLook, PictureSource};
+use wolf_core::system_info::FontMode;
 
 use super::gpu_quads::is_filled_square;
-use super::{Paint as CpuPaint, PictureLayer, PicturePart, PictureSlot};
+use super::shape::{Shape as WindowShape, shape as shape_of};
+use super::{
+    FULL_TURN, Paint as CpuPaint, PictureLayer, PicturePart, PictureSlot, Placed, window_box,
+};
 use crate::color::Color;
 use crate::framebuffer::FrameBuffer;
 use crate::gpu::{DrawList, Paint, TextureKey};
@@ -69,46 +83,6 @@ impl CroppedLayer {
         Self::keyed(bounds, pixels, previous)
     }
 
-    /// [`additive_remainder`] cropped to the pixels the additive draw touches, with `covered`
-    /// given as its own crop (`None` when nothing covers): the same layer as cropping the whole
-    /// remainder, without a frame-sized buffer in between. `previous` is reused as in
-    /// [`Self::crop`].
-    #[must_use]
-    pub fn additive_remainder(
-        added: &FrameBuffer,
-        covered: Option<&Self>,
-        previous: Option<Self>,
-    ) -> Option<Self> {
-        let bounds = bounds_where(added, |pixel| (pixel.r | pixel.g | pixel.b) != 0)?;
-        let (left, top, width, height) = bounds;
-        let mut pixels = Vec::with_capacity(width as usize * height as usize);
-        let stride = added.width as usize;
-        for row in top..top + height {
-            let start = row as usize * stride + left as usize;
-            let amounts = &added.pixels[start..start + width as usize];
-            pixels.extend((to_i32(left)..).zip(amounts).map(|(x, &add)| {
-                let over = covered.map_or(0, |layer| layer.alpha_at((x, to_i32(row))));
-                remainder_pixel(add, over)
-            }));
-        }
-        Self::keyed(bounds, pixels, previous)
-    }
-
-    /// The alpha the layer has at `(x, y)` of its frame; transparent outside it.
-    fn alpha_at(&self, (x, y): (i32, i32)) -> u8 {
-        let (Ok(x), Ok(y)) = (
-            u32::try_from(x.saturating_sub(self.at.0)),
-            u32::try_from(y.saturating_sub(self.at.1)),
-        ) else {
-            return 0;
-        };
-        if x >= self.texture.width || y >= self.texture.height {
-            return 0;
-        }
-        let index = y as usize * self.texture.width as usize + x as usize;
-        self.texture.pixels.get(index).map_or(0, |pixel| pixel.a)
-    }
-
     /// The layer of `pixels` filling `bounds`; `previous` when it holds exactly that.
     fn keyed(
         (left, top, width, height): (u32, u32, u32, u32),
@@ -133,8 +107,7 @@ impl CroppedLayer {
         self.draw_with(list, Paint::PLAIN);
     }
 
-    /// [`Self::draw`] with `paint` (an [`additive_remainder`] is drawn with
-    /// [`BlendMode::Add`]).
+    /// [`Self::draw`] with `paint`.
     pub fn draw_with<'a>(&'a self, list: &mut DrawList<'a>, paint: Paint) {
         self.draw_shifted(list, paint, (0, 0));
     }
@@ -149,53 +122,38 @@ impl CroppedLayer {
         );
         list.blit(texref, whole, at, paint);
     }
-
-    /// Whether the layer reaches the edge of a `frame`-sized surface it was cropped from, so the
-    /// draw may have been clipped there.
-    fn reaches_edge(&self, frame: (u32, u32)) -> bool {
-        let right = i64::from(self.at.0) + i64::from(self.texture.width);
-        let bottom = i64::from(self.at.1) + i64::from(self.texture.height);
-        self.at.0 <= 0
-            || self.at.1 <= 0
-            || right >= i64::from(frame.0)
-            || bottom >= i64::from(frame.1)
-    }
 }
 
-/// What an additive draw still adds to the frame once the layer drawn over it afterwards is
-/// accounted for, as a layer the GPU adds ([`BlendMode::Add`], at full opacity a texel adds its
-/// color): `added` is the additive draw alone over opaque black (what it adds to each pixel),
-/// `covered` what is drawn over it afterwards on a transparent layer.
-///
-/// Source-over then additive then source-over is `R over ((F over T) + D)`, which is
-/// `((R over F) over T) + D · (255 - R.a) / 255`: the layer of every source-over draw, then this
-/// remainder added. A pixel the additive draw adds nothing to is transparent.
-#[must_use]
-pub fn additive_remainder(added: &FrameBuffer, covered: &FrameBuffer) -> FrameBuffer {
-    let mut out = FrameBuffer::new(added.width, added.height);
-    let pixels = added.pixels.iter().zip(&covered.pixels);
-    for (out, (&add, over)) in out.pixels.iter_mut().zip(pixels) {
-        *out = remainder_pixel(add, over.a);
-    }
-    out
+/// How many pixels the bounds scan tests at once, without a branch between them.
+const SCAN_RUN: usize = 8;
+
+/// The index of the first pixel of `row` that is `seen`.
+fn first_seen(row: &[Color], seen: impl Fn(&Color) -> bool) -> Option<usize> {
+    let (runs, rest) = row.as_chunks::<SCAN_RUN>();
+    let any = |run: &[Color; SCAN_RUN]| run.iter().fold(false, |any, pixel| any | seen(pixel));
+    let start = runs.iter().position(any).unwrap_or(runs.len());
+    let from = start * SCAN_RUN;
+    let tail = runs.get(start).map_or(rest, |run| &run[..]);
+    tail.iter().position(seen).map(|at| from + at)
 }
 
-/// One pixel of [`additive_remainder`]: what of `add` shows through a cover of alpha `over`.
-fn remainder_pixel(add: Color, over: u8) -> Color {
-    if (add.r | add.g | add.b) == 0 {
-        return Color::TRANSPARENT;
-    }
-    let shown = 255 - u32::from(over);
-    let part =
-        |amount: u8| u8::try_from((u32::from(amount) * shown + 127) / 255).unwrap_or(u8::MAX);
-    Color::rgba(part(add.r), part(add.g), part(add.b), u8::MAX)
+/// The index of the last pixel of `row` that is `seen`.
+fn last_seen(row: &[Color], seen: impl Fn(&Color) -> bool) -> Option<usize> {
+    let (rest, runs) = row.as_rchunks::<SCAN_RUN>();
+    let any = |run: &[Color; SCAN_RUN]| run.iter().fold(false, |any, pixel| any | seen(pixel));
+    let Some(found) = runs.iter().rposition(any) else {
+        return rest.iter().rposition(seen);
+    };
+    let from = rest.len() + found * SCAN_RUN;
+    runs[found].iter().rposition(seen).map(|at| from + at)
 }
 
 /// The smallest box `(left, top, width, height)` holding every pixel of `layer` that is `seen`.
 ///
 /// One pass without allocation: the first row from the top with one, the first from the bottom,
 /// then only the pixels of the rows between them that could widen the box (those left of the
-/// leftmost and right of the rightmost found so far).
+/// leftmost and right of the rightmost found so far). Empty stretches are passed over
+/// [`SCAN_RUN`] pixels at a time.
 fn bounds_where(
     layer: &FrameBuffer,
     seen: impl Fn(&Color) -> bool,
@@ -205,14 +163,15 @@ fn bounds_where(
         return None;
     }
     let rows = || layer.pixels.chunks_exact(width);
-    let top = rows().position(|row| row.iter().any(&seen))?;
-    let bottom = rows().rposition(|row| row.iter().any(&seen))?;
+    let marked = |row: &[Color]| first_seen(row, &seen).is_some();
+    let top = rows().position(marked)?;
+    let bottom = rows().rposition(marked)?;
     let (mut left, mut right) = (width, 0);
     for row in rows().skip(top).take(bottom - top + 1) {
-        if let Some(first) = row[..left].iter().position(&seen) {
+        if let Some(first) = first_seen(&row[..left], &seen) {
             left = first;
         }
-        if let Some(last) = row[right..].iter().rposition(&seen) {
+        if let Some(last) = last_seen(&row[right..], &seen) {
             right += last;
         }
     }
@@ -232,80 +191,155 @@ struct BakeId {
     scale: u32,
 }
 
-/// What a bake was drawn with besides its picture.
+/// What a bake was drawn on, and with what besides its picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BakeSetting {
-    scroll: (i32, i32),
-    origin: (i32, i32),
     frame: (u32, u32),
     epoch: u64,
 }
 
-/// What a bake was drawn from, so an unchanged picture is not drawn again.
+/// What a bake's pixels depend on besides [`BakeSetting`] and where they land: everything the
+/// CPU draw reads from a text or window picture. A field the draw comes to read belongs here.
 #[derive(Debug, Clone, PartialEq)]
 struct BakeSource {
-    picture: Picture,
-    setting: BakeSetting,
+    source: PictureSource,
+    anchor: Anchor,
+    /// What a text picture's typewriter shows.
+    reveal: Option<Reveal>,
+    zoom: (i32, i32),
+    angle: i32,
+    /// The paint the layers hold; `None` for an unpainted bake, whose paint is its quad's.
+    paint: Option<CpuPaint>,
 }
 
 impl BakeSource {
-    /// Whether a bake drawn from `self` (clipped at the frame's edge or not) still serves
-    /// `picture` drawn with `now`: the same picture, frame and epoch, placed by the same scroll and origin or, when
-    /// the pixels only move by the change, drawn again shifted ([`Self::shift_to`]).
-    ///
-    /// A screen-anchored picture does not follow the scroll; a map-anchored one moves by it
-    /// unless the picture is zoomed (its zoom spreads the placement from a centre, which is not
-    /// a translation); the origin always moves the picture. A clipped draw lacks the pixels
-    /// the move would bring into the frame.
-    ///
-    /// The picture is compared in place: only a draw that bakes again copies it.
-    fn matches(&self, picture: &Picture, now: BakeSetting, clipped: bool) -> bool {
-        let then = self.setting;
-        if then.frame != now.frame || then.epoch != now.epoch || self.picture != *picture {
-            return false;
+    fn new(picture: &Picture, look: &PictureLook, paint: Option<CpuPaint>) -> Self {
+        Self {
+            source: picture.source.clone(),
+            anchor: picture.anchor,
+            reveal: picture.text_reveal(),
+            zoom: (look.zoom_width, look.zoom_height),
+            angle: look.angle,
+            paint,
         }
-        let scrolled = self.picture.link_to_scroll && then.scroll != now.scroll;
-        let moved = scrolled || then.origin != now.origin;
-        let translates = !(scrolled && self.picture.effects.zoom().is_some());
-        !moved || (translates && !clipped)
     }
 
-    /// Where the pixels of a bake drawn from `self` lie, relative to where it drew them, with
-    /// the picture placed by `scroll` and `origin` on a surface `scale` times the frame.
-    fn shift_to(&self, scroll: (i32, i32), origin: (i32, i32), scale: u32) -> (i32, i32) {
-        let factor = to_i32(scale);
-        let axis = |(then_scroll, now_scroll): (i32, i32),
-                    (then_origin, now_origin): (i32, i32)| {
-            let scrolled = if self.picture.link_to_scroll {
-                then_scroll.saturating_sub(now_scroll)
-            } else {
-                0
-            };
-            scrolled
-                .saturating_add(now_origin.saturating_sub(then_origin))
-                .saturating_mul(factor)
-        };
-        (
-            axis(
-                (self.setting.scroll.0, scroll.0),
-                (self.setting.origin.0, origin.0),
-            ),
-            axis(
-                (self.setting.scroll.1, scroll.1),
-                (self.setting.origin.1, origin.1),
-            ),
-        )
+    /// [`Self::new`] of `picture` would equal `self`, told without copying the source.
+    fn matches(&self, picture: &Picture, look: &PictureLook, paint: Option<CpuPaint>) -> bool {
+        self.paint == paint
+            && self.zoom == (look.zoom_width, look.zoom_height)
+            && self.angle == look.angle
+            && self.anchor == picture.anchor
+            && self.reveal == picture.text_reveal()
+            && self.source == picture.source
+    }
+}
+
+/// How far a bake's pixels may be moved instead of being drawn again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Moves {
+    /// Anywhere.
+    Freely,
+    /// Only to where they stay clear of the frame's edges: the shape halves or truncates its
+    /// coordinates, which rounds differently on the negative side.
+    WithinFrame,
+    /// Nowhere: a wide line's corners are truncated from fractions.
+    Never,
+}
+
+/// The sides of the frame a draw reached, so that it may have been clipped there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Clipped {
+    left: bool,
+    top: bool,
+    right: bool,
+    bottom: bool,
+}
+
+impl Clipped {
+    /// Every side: a draw that left nothing, so that where the picture lies is unknown.
+    const ALL: Self = Self {
+        left: true,
+        top: true,
+        right: true,
+        bottom: true,
+    };
+
+    fn of<'a>(layers: impl Iterator<Item = &'a CroppedLayer>, frame: (u32, u32)) -> Self {
+        layers
+            .map(|layer| {
+                let right = i64::from(layer.at.0) + i64::from(layer.texture.width);
+                let bottom = i64::from(layer.at.1) + i64::from(layer.texture.height);
+                Self {
+                    left: layer.at.0 <= 0,
+                    top: layer.at.1 <= 0,
+                    right: right >= i64::from(frame.0),
+                    bottom: bottom >= i64::from(frame.1),
+                }
+            })
+            .reduce(|a, b| Self {
+                left: a.left || b.left,
+                top: a.top || b.top,
+                right: a.right || b.right,
+                bottom: a.bottom || b.bottom,
+            })
+            .unwrap_or(Self::ALL)
+    }
+
+    /// Whether pixels moved by `(dx, dy)` still hold all the frame shows: the move takes them
+    /// no further inward from a side they were clipped at.
+    fn serves(self, (dx, dy): (i32, i32)) -> bool {
+        !(self.left && dx > 0
+            || self.right && dx < 0
+            || self.top && dy > 0
+            || self.bottom && dy < 0)
     }
 }
 
 #[derive(Debug)]
 struct Bake {
     source: BakeSource,
+    setting: BakeSetting,
+    /// Where the picture's anchor point was on the surface when it was drawn.
+    at: (i32, i32),
     layers: Layers,
-    /// Whether the draw may have been clipped by the frame (it reaches the frame's edge, or drew
-    /// nothing, so that where the picture lies is unknown).
-    clipped: bool,
+    moves: Moves,
+    clipped: Clipped,
     used: u64,
+}
+
+impl Bake {
+    /// Where the bake's pixels lie, relative to where it drew them, for a picture placed at `at`.
+    fn shift_to(&self, at: (i32, i32)) -> (i32, i32) {
+        (
+            at.0.saturating_sub(self.at.0),
+            at.1.saturating_sub(self.at.1),
+        )
+    }
+
+    /// Whether the bake's pixels, shifted, are what the CPU draws for a picture placed at `at`.
+    fn serves_at(&self, at: (i32, i32)) -> bool {
+        let shift = self.shift_to(at);
+        if shift == (0, 0) {
+            return true;
+        }
+        match self.moves {
+            Moves::Freely => self.clipped.serves(shift),
+            Moves::WithinFrame => {
+                let frame = self.setting.frame;
+                let inside = |layer: &CroppedLayer| {
+                    let left = i64::from(layer.at.0) + i64::from(shift.0);
+                    let top = i64::from(layer.at.1) + i64::from(shift.1);
+                    left > 0
+                        && top > 0
+                        && left + i64::from(layer.texture.width) < i64::from(frame.0)
+                        && top + i64::from(layer.texture.height) < i64::from(frame.1)
+                };
+                self.clipped.serves(shift) && self.layers.iter().all(inside)
+            }
+            Moves::Never => false,
+        }
+    }
 }
 
 /// The layers of one bake, in the order the GPU draws them.
@@ -355,7 +389,6 @@ impl PictureBakes {
         frame: (u32, u32),
         epoch: u64,
     ) {
-        let scale = layer.scale.max(1);
         layer.for_each_in_order(slot, |id, picture| {
             if matches!(picture.source, PictureSource::File(_)) {
                 return;
@@ -364,37 +397,57 @@ impl PictureBakes {
             if is_filled_square(picture) {
                 return;
             }
-            let bake_id = BakeId { id, scale };
-            let setting = BakeSetting {
-                scroll: layer.scroll,
-                origin: layer.origin,
-                frame,
-                epoch,
-            };
-            let frame_number = self.frame;
-            if let Some(bake) = self.entries.get_mut(&bake_id)
-                && bake.source.matches(picture, setting, bake.clipped)
-            {
-                bake.used = frame_number;
-                return;
-            }
-            let previous = self.entries.remove(&bake_id);
-            let layers = self.bake(layer, (id, picture), frame, previous);
-            let clipped = layers.iter().next().is_none()
-                || layers.iter().any(|layer| layer.reaches_edge(frame));
-            self.entries.insert(
-                bake_id,
-                Bake {
-                    source: BakeSource {
-                        picture: picture.clone(),
-                        setting,
-                    },
-                    layers,
-                    clipped,
-                    used: frame_number,
-                },
-            );
+            self.prepare_one(layer, (id, picture), BakeSetting { frame, epoch });
         });
+    }
+
+    /// Draws picture `id` on the CPU unless its bake still serves it.
+    fn prepare_one(
+        &mut self,
+        layer: &PictureLayer<'_>,
+        (id, picture): (i32, &Picture),
+        setting: BakeSetting,
+    ) {
+        let scale = layer.scale.max(1);
+        let bake_id = BakeId { id, scale };
+        let frame_number = self.frame;
+        let look = picture.effect_look();
+        let opacity = u8::try_from(look.opacity.clamp(0, 255)).unwrap_or(u8::MAX);
+        // Nothing shows: an earlier bake is kept for when the picture fades back in.
+        if opacity == 0 {
+            if let Some(bake) = self.entries.get_mut(&bake_id) {
+                bake.used = frame_number;
+            }
+            return;
+        }
+        let placement = (layer.scroll, layer.origin, scale);
+        let placed = Placed::new(picture, &look, opacity, placement);
+        let unpainted = !is_over_bright(placed.paint) && draws_each_pixel_once(layer, &placed);
+        let paint = (!unpainted).then_some(placed.paint);
+        let at = placed.at;
+        if let Some(bake) = self.entries.get_mut(&bake_id)
+            && bake.setting == setting
+            && bake.source.matches(picture, &look, paint)
+            && bake.serves_at(at)
+        {
+            bake.used = frame_number;
+            return;
+        }
+        let previous = self.entries.remove(&bake_id);
+        let layers = self.bake(layer, (id, picture), (setting.frame, paint), previous);
+        let clipped = Clipped::of(layers.iter(), setting.frame);
+        self.entries.insert(
+            bake_id,
+            Bake {
+                source: BakeSource::new(picture, &look, paint),
+                setting,
+                at,
+                layers,
+                moves: moves_of(&picture.source, scale),
+                clipped,
+                used: frame_number,
+            },
+        );
     }
 
     /// Draws picture `id` on the CPU into its [`Layers`], reusing those of `previous` that drew
@@ -403,7 +456,7 @@ impl PictureBakes {
         &mut self,
         layer: &PictureLayer<'_>,
         (id, picture): (i32, &Picture),
-        frame: (u32, u32),
+        (frame, paint): ((u32, u32), Option<CpuPaint>),
         previous: Option<Bake>,
     ) -> Layers {
         let previous = previous.map(|bake| bake.layers).unwrap_or_default();
@@ -413,8 +466,14 @@ impl PictureBakes {
             self.drawn += 1;
             CroppedLayer::crop(&self.scratch, previous)
         };
-        let over_bright = is_over_bright(picture);
-        if picture.blend == BlendMode::Normal && !over_bright {
+        let Some(paint) = paint else {
+            return Layers {
+                drawn: draw(PicturePart::Unpainted, previous.drawn),
+                ..Layers::default()
+            };
+        };
+        let over_bright = is_over_bright(paint);
+        if paint.blend == BlendMode::Normal && !over_bright {
             return Layers {
                 drawn: draw(PicturePart::All, previous.drawn),
                 ..Layers::default()
@@ -424,7 +483,7 @@ impl PictureBakes {
             PicturePart::Blended,
             previous.blended.map(|(layer, _)| layer),
         )
-        .map(|layer| (layer, picture.blend));
+        .map(|layer| (layer, paint.blend));
         let excess = over_bright
             .then(|| draw(PicturePart::Excess, previous.excess))
             .flatten();
@@ -496,7 +555,13 @@ impl<'a> PictureLayer<'a> {
             let Some(bake) = bakes.get(id, scale) else {
                 return;
             };
-            let shift = bake.source.shift_to(self.scroll, self.origin, scale);
+            let look = picture.effect_look();
+            let opacity = u8::try_from(look.opacity.clamp(0, 255)).unwrap_or(u8::MAX);
+            if opacity == 0 {
+                return;
+            }
+            let placement = (self.scroll, self.origin, scale);
+            let shift = bake.shift_to(Placed::new(picture, &look, opacity, placement).at);
             let with_blend = |blend| Paint {
                 blend,
                 ..Paint::PLAIN
@@ -508,22 +573,75 @@ impl<'a> PictureLayer<'a> {
                 excess.draw_shifted(list, with_blend(BlendMode::Add), shift);
             }
             if let Some(drawn) = &bake.layers.drawn {
-                drawn.draw_shifted(list, Paint::PLAIN, shift);
+                // An unpainted bake takes the picture's paint as it is now.
+                let paint = if bake.source.paint.is_some() {
+                    Paint::PLAIN
+                } else {
+                    Paint::picture(look.color, picture.effects.tint(), opacity, picture.blend)
+                };
+                drawn.draw_shifted(list, paint, shift);
             }
         });
         run.finish(list);
     }
 }
 
-/// Whether any channel of `picture` is drawn brighter than 255.
-fn is_over_bright(picture: &Picture) -> bool {
-    let paint = CpuPaint {
-        opacity: u8::MAX,
-        color: picture.effect_look().color,
-        tint: picture.effects.tint(),
-        blend: picture.blend,
-    };
+/// Whether any channel of `paint` is brighter than 255.
+fn is_over_bright(paint: CpuPaint) -> bool {
     paint.split_passes().is_some()
+}
+
+/// Whether the CPU draw of `placed` writes every pixel at most once, so that painting it as it is
+/// drawn and painting the finished layer give the same pixels.
+fn draws_each_pixel_once(layer: &PictureLayer<'_>, placed: &Placed<'_>) -> bool {
+    let scale = placed.scale;
+    match &placed.picture.source {
+        // File pictures are quads, never baked.
+        PictureSource::File(_) => false,
+        PictureSource::Window {
+            file,
+            width,
+            height,
+        } => match shape_of(file) {
+            Some(WindowShape::Circle { .. } | WindowShape::Triangle { filled: true, .. })
+            | Some(WindowShape::GradientX(..) | WindowShape::GradientY(..)) => true,
+            Some(WindowShape::Line { .. }) => {
+                moves_of(&placed.picture.source, scale) != Moves::Never
+            }
+            // Outlines cross at their corners.
+            Some(WindowShape::Square { .. } | WindowShape::Triangle { filled: false, .. }) => false,
+            // Nine pieces side by side, unless the box is under two corners across and the
+            // pieces lie over each other.
+            None => layer.textures.get(file).is_some_and(|texture| {
+                let (_, size) = window_box(placed, (*width, *height));
+                let two_corners = |side: u32| (side / 3).saturating_mul(scale).saturating_mul(2);
+                size.0 >= two_corners(texture.width) && size.1 >= two_corners(texture.height)
+            }),
+        },
+        // A text is one image when it is laid out on the logical layer, turned or stretched;
+        // otherwise every stroke is painted on its own.
+        PictureSource::Text(_) => {
+            (scale > 1 && layer.fonts.font_mode() == FontMode::Retro)
+                || placed.look.angle % FULL_TURN != 0
+                || (placed.look.zoom_width, placed.look.zoom_height) != (FULL_PERCENT, FULL_PERCENT)
+        }
+    }
+}
+
+/// How far the pixels of a picture from `source` drawn at `scale` may be moved.
+fn moves_of(source: &PictureSource, scale: u32) -> Moves {
+    let PictureSource::Window { file, .. } = source else {
+        return Moves::Freely;
+    };
+    match shape_of(file) {
+        Some(WindowShape::Line { width }) if width.saturating_mul(to_i32(scale)) > 1 => {
+            Moves::Never
+        }
+        Some(
+            WindowShape::Line { .. } | WindowShape::Circle { .. } | WindowShape::Triangle { .. },
+        ) => Moves::WithinFrame,
+        _ => Moves::Freely,
+    }
 }
 
 fn to_i32(value: u32) -> i32 {
@@ -534,54 +652,47 @@ fn to_i32(value: u32) -> i32 {
 mod tests {
     use super::*;
 
-    const SIZE: (u32, u32) = (16, 12);
+    /// The box [`bounds_where`] is to find, from every pixel.
+    fn every_pixel(frame: &FrameBuffer) -> Option<(u32, u32, u32, u32)> {
+        let marked = (0..frame.height)
+            .flat_map(|y| (0..frame.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| frame.pixels[(y * frame.width + x) as usize].a != 0);
+        let (left, top, right, bottom) = marked
+            .map(|(x, y)| (x, y, x, y))
+            .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))?;
+        Some((left, top, right - left + 1, bottom - top + 1))
+    }
 
-    /// A `(left, top, width, height)` box and the color that fills it.
-    type RectFill = ((u32, u32, u32, u32), Color);
-
-    fn frame(background: Color, boxes: &[RectFill]) -> FrameBuffer {
-        let mut frame = FrameBuffer::new(SIZE.0, SIZE.1);
-        frame.reset(SIZE.0, SIZE.1, background);
-        for &((left, top, width, height), color) in boxes {
-            for y in top..top + height {
-                for x in left..left + width {
-                    frame.pixels[(y * SIZE.0 + x) as usize] = color;
-                }
-            }
+    fn assert_bounds(width: u32, height: u32, marked: &[(u32, u32)]) {
+        let mut frame = FrameBuffer::new(width, height);
+        frame.reset(width, height, Color::TRANSPARENT);
+        for &(x, y) in marked {
+            frame.pixels[(y * width + x) as usize] = Color::rgba(0, 0, 0, 1);
         }
-        frame
+        assert_eq!(
+            bounds_where(&frame, |pixel| pixel.a != 0),
+            every_pixel(&frame),
+            "{width}x{height} {marked:?}"
+        );
     }
 
     #[test]
-    fn a_cropped_remainder_equals_cropping_the_full_one() {
-        let cursor = ((3, 2, 8, 5), Color::rgba(90, 61, 33, 255));
-        let rows = [
-            // Over the cursor's left edge, inside it, and past its bottom right.
-            ((1, 3, 4, 2), Color::rgba(255, 255, 255, 255)),
-            ((6, 4, 2, 1), Color::rgba(20, 20, 20, 127)),
-            ((9, 5, 6, 6), Color::rgba(200, 10, 10, 64)),
-        ];
-        let cases = [
-            (
-                frame(Color::BLACK, &[cursor]),
-                frame(Color::TRANSPARENT, &rows),
-            ),
-            (
-                frame(Color::BLACK, &[cursor]),
-                frame(Color::TRANSPARENT, &[]),
-            ),
-            (frame(Color::BLACK, &[]), frame(Color::TRANSPARENT, &rows)),
-        ];
-        for (case, (added, covered)) in cases.iter().enumerate() {
-            let full = CroppedLayer::crop(&additive_remainder(added, covered), None);
-            let rows = CroppedLayer::crop(covered, None);
-            let tight = CroppedLayer::additive_remainder(added, rows.as_ref(), None);
-            assert_eq!(tight.is_some(), full.is_some(), "case {case}");
-            if let (Some(tight), Some(full)) = (tight, full) {
-                assert_eq!(tight.at, full.at, "case {case}");
-                assert_eq!(tight.texture, full.texture, "case {case}");
-                assert_eq!(tight.key, full.key, "case {case}");
+    fn bounds_match_a_pixel_by_pixel_scan_at_every_alignment() {
+        // Widths around one, two and four runs, so pixels fall in runs and in both remainders.
+        let widest = u32::try_from(4 * SCAN_RUN + 1).expect("a few scan runs fit in a u32");
+        for width in 1..=widest {
+            assert_bounds(width, 3, &[]);
+            for x in 0..width {
+                assert_bounds(width, 3, &[(x, 1)]);
+                assert_bounds(width, 3, &[(x, 0), (width - 1 - x, 2)]);
+                assert_bounds(width, 3, &[(x, 1), (width / 2, 0), (width - 1, 2)]);
             }
+            let every: Vec<_> = (0..width)
+                .flat_map(|x| (0..3).map(move |y| (x, y)))
+                .collect();
+            assert_bounds(width, 3, &every);
         }
+        assert_bounds(0, 0, &[]);
+        assert_bounds(9, 0, &[]);
     }
 }
