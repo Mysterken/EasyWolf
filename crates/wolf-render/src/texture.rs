@@ -1,5 +1,7 @@
 //! RGBA texture assets and clipped rectangle blitting.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use crate::color::Color;
 use crate::error::RenderError;
 use crate::framebuffer::FrameBuffer;
@@ -59,7 +61,63 @@ pub struct Texture {
     segments: Vec<Segment>,
     /// `segment_index[y]..segment_index[y + 1]` is the slice of [`Self::segments`] of row `y`.
     segment_index: Vec<u32>,
+    /// Which frame of a [`TextureStream`] this is, if any.
+    frame: FrameTag,
 }
+
+/// The identity of a picture redrawn in place frame after frame, such as a playing video.
+///
+/// Every frame is [`Self::stamp`]ed, so the GPU renderer keeps one place in VRAM for the stream
+/// and uploads over it, instead of placing each frame as a new texture. Identities are never
+/// handed out twice.
+#[derive(Debug)]
+pub struct TextureStream {
+    id: u32,
+    revision: u64,
+}
+
+impl TextureStream {
+    /// A new stream.
+    #[must_use]
+    pub fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            revision: 0,
+        }
+    }
+
+    /// Marks `texture` as the next frame of the stream.
+    pub fn stamp(&mut self, texture: &mut Texture) {
+        self.revision += 1;
+        texture.frame = FrameTag(Some((self.id, self.revision)));
+    }
+}
+
+impl Default for TextureStream {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The stream and revision of a stamped texture. It says nothing about the pixels, so it takes no
+/// part in comparisons, and a copy of the texture (which may then be edited) does not carry it.
+#[derive(Debug, Default)]
+struct FrameTag(Option<(u32, u64)>);
+
+impl Clone for FrameTag {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for FrameTag {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for FrameTag {}
 
 /// RGBA bytes (four per pixel) as colors: the same allocation when it casts ([`Color`] is four
 /// bytes of alignment 1), else one copy.
@@ -90,14 +148,31 @@ const MAX_ROW_SEGMENTS: usize = 32;
 impl Texture {
     /// Wraps `pixels`, which must hold exactly `width * height` colors.
     pub fn from_rgba(width: u32, height: u32, pixels: Vec<Color>) -> Result<Self, RenderError> {
-        let expected = (width as usize)
-            .checked_mul(height as usize)
-            .ok_or(RenderError::InvalidDimensions { width, height })?;
-        if pixels.len() != expected {
-            return Err(RenderError::InvalidDimensions { width, height });
-        }
+        check_dimensions(width, height, pixels.len())?;
         let spans = Spans::of(width, &pixels);
-        Ok(Self {
+        Ok(Self::assemble((width, height), pixels, spans))
+    }
+
+    /// [`Self::from_rgba`] for pixels the caller knows are all fully opaque (a decoded video
+    /// frame): the spans follow from the size alone, so no pixel is read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RenderError::InvalidDimensions`] when `pixels` does not hold `width * height`
+    /// colors.
+    pub fn from_opaque_rgba(
+        width: u32,
+        height: u32,
+        pixels: Vec<Color>,
+    ) -> Result<Self, RenderError> {
+        check_dimensions(width, height, pixels.len())?;
+        debug_assert!(pixels.iter().all(|pixel| pixel.a == u8::MAX));
+        let spans = Spans::opaque(width, height);
+        Ok(Self::assemble((width, height), pixels, spans))
+    }
+
+    fn assemble((width, height): (u32, u32), pixels: Vec<Color>, spans: Spans) -> Self {
+        Self {
             width,
             height,
             pixels,
@@ -105,7 +180,13 @@ impl Texture {
             row_bounds: spans.row_bounds,
             segments: spans.segments,
             segment_index: spans.segment_index,
-        })
+            frame: FrameTag::default(),
+        }
+    }
+
+    /// The stream and revision [`TextureStream::stamp`] marked this texture with.
+    pub(crate) fn stream_frame(&self) -> Option<(u32, u64)> {
+        self.frame.0
     }
 
     /// The tight rectangle of the pixels with `a > 0` (`None` when every
@@ -122,6 +203,8 @@ impl Texture {
         self.row_bounds = spans.row_bounds;
         self.segments = spans.segments;
         self.segment_index = spans.segment_index;
+        // Edited pixels are no longer the stream's frame.
+        self.frame = FrameTag::default();
     }
 
     /// The segments of row `y` (see [`Self::segments`]); `None` for a row the index does not
@@ -892,6 +975,27 @@ struct Spans {
 }
 
 impl Spans {
+    /// What [`Self::of`] finds in a `width` x `height` image whose every pixel is opaque: each
+    /// row is one segment.
+    fn opaque(width: u32, height: u32) -> Self {
+        if width == 0 {
+            return Self::default();
+        }
+        let rows = height as usize;
+        let row = Segment {
+            start: 0,
+            end: width,
+            // A row shorter than a run is recorded as a mixed one.
+            opaque: width as usize >= MIN_RUN,
+        };
+        Self {
+            content_bounds: (height > 0).then(|| Rect::new(0, 0, width, height)),
+            row_bounds: vec![(0, width); rows],
+            segments: vec![row; rows],
+            segment_index: (0..=height).collect(),
+        }
+    }
+
     /// The tight rectangle of the pixels with `a > 0` of a `width`-wide row-major image (`None`
     /// when there is none), each row's `[start, end)` span of them (`(0, 0)` for an empty row)
     /// and each row's [`Segment`]s.
@@ -996,6 +1100,15 @@ fn row_segments(row: &[Color], first: usize, out: &mut Vec<Segment>) {
         }
     }
     push(mixed, seen, false);
+}
+
+/// Errs unless `len` colors fill a `width` x `height` image.
+fn check_dimensions(width: u32, height: u32, len: usize) -> Result<(), RenderError> {
+    if (width as usize).checked_mul(height as usize) == Some(len) {
+        Ok(())
+    } else {
+        Err(RenderError::InvalidDimensions { width, height })
+    }
 }
 
 /// The overlap `[start, end)` of the span `pos..pos + len` (clipped to
@@ -1130,6 +1243,74 @@ mod tests {
             .filter_map(|(x, y)| fb.get_pixel(x, y).map(|c| (x, y, c)))
             .filter(|&(_, _, c)| c != Color::BLACK)
             .collect()
+    }
+
+    /// Opaque pixels that differ by position.
+    fn opaque_pixels(width: u32, height: u32) -> Vec<Color> {
+        (0..width * height)
+            .map(|i| {
+                let [r, g, b, _] = i.wrapping_mul(2_654_435_761).to_le_bytes();
+                Color::rgb(r, g, b)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_opaque_texture_equals_the_scanned_one() {
+        let sizes = [
+            (0, 0),
+            (0, 3),
+            (3, 0),
+            (1, 1),
+            (7, 5),
+            (15, 2),
+            (16, 2),
+            (17, 3),
+            (41, 9),
+        ];
+        for (width, height) in sizes {
+            let pixels = opaque_pixels(width, height);
+            let scanned = Texture::from_rgba(width, height, pixels.clone()).unwrap();
+            let opaque = Texture::from_opaque_rgba(width, height, pixels).unwrap();
+            let size = (width, height);
+            assert_eq!(opaque.pixels, scanned.pixels, "{size:?}");
+            assert_eq!(opaque.content_bounds, scanned.content_bounds, "{size:?}");
+            assert_eq!(opaque.row_bounds, scanned.row_bounds, "{size:?}");
+            assert_eq!(opaque.segments, scanned.segments, "{size:?}");
+            assert_eq!(opaque.segment_index, scanned.segment_index, "{size:?}");
+            let src = Rect::new(0, 0, width, height);
+            for (x, y, opacity) in [(0, 0, 255), (-3, 2, 255), (5, -1, 128)] {
+                let mut wanted = FrameBuffer::new(24, 12);
+                let mut got = wanted.clone();
+                scanned.blit_rect_with_opacity(&mut wanted, x, y, src, opacity);
+                opaque.blit_rect_with_opacity(&mut got, x, y, src, opacity);
+                assert_eq!(got.pixels, wanted.pixels, "{size:?} at ({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn an_opaque_texture_checks_its_dimensions() {
+        let pixels = opaque_pixels(3, 2);
+        assert!(Texture::from_opaque_rgba(2, 2, pixels).is_err());
+    }
+
+    #[test]
+    fn a_stream_stamp_is_not_content_and_does_not_outlive_an_edit() {
+        let mut stream = TextureStream::new();
+        let mut texture = gradient();
+        let plain = texture.clone();
+        stream.stamp(&mut texture);
+        let first = texture.stream_frame().unwrap();
+        stream.stamp(&mut texture);
+        let second = texture.stream_frame().unwrap();
+        assert_eq!(first.0, second.0);
+        assert!(second.1 > first.1);
+        assert_ne!(TextureStream::new().id, first.0);
+        assert_eq!(texture, plain);
+        assert_eq!(texture.clone().stream_frame(), None);
+        texture.refresh_content_bounds();
+        assert_eq!(texture.stream_frame(), None);
     }
 
     #[test]

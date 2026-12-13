@@ -109,12 +109,13 @@ impl AtlasTextures {
         }
     }
 
-    /// Where `key` is, uploading `bytes` (`size` pixels, row by row) when the atlas asks for it.
+    /// Where `key` is, uploading `bytes` (`size` pixels, row by row) when the atlas asks for it:
+    /// a key not resident, or resident at another `revision`, which is overwritten in place.
     /// `None`, with a log line, when the texture gets no place or its bytes are short.
     pub(super) fn resolve(
         &mut self,
         (device, queue): (&wgpu::Device, &wgpu::Queue),
-        key: TextureKey,
+        (key, revision): (TextureKey, u64),
         bytes: &[u8],
         size: (u32, u32),
     ) -> Option<Resident> {
@@ -126,7 +127,7 @@ impl AtlasTextures {
             );
             return None;
         }
-        let placed = match self.atlas.place(key, size) {
+        let placed = match self.atlas.place_revision(key, size, revision) {
             Ok(placed) => placed,
             Err(error) => {
                 log::warn!(
@@ -366,12 +367,12 @@ mod tests {
         let size = (32, 32);
         atlas.atlas.begin_frame();
         let first = atlas
-            .resolve(gpu, TextureKey(1), &pattern(size, 1), size)
+            .resolve(gpu, (TextureKey(1), 0), &pattern(size, 1), size)
             .unwrap();
         assert_eq!(atlas.vram_bytes(), 32 * 32 * 4);
         let generation = atlas.generation;
         let second = atlas
-            .resolve(gpu, TextureKey(2), &pattern(size, 2), size)
+            .resolve(gpu, (TextureKey(2), 0), &pattern(size, 2), size)
             .unwrap();
         assert_eq!(atlas.vram_bytes(), 64 * 64 * 4);
         assert!(atlas.generation > generation, "the page's view is new");
@@ -396,7 +397,7 @@ mod tests {
         let mut upload = |key: u8, size: (u32, u32)| {
             atlas.atlas.begin_frame();
             let resident = atlas
-                .resolve(gpu, TextureKey(key.into()), &pattern(size, key), size)
+                .resolve(gpu, (TextureKey(key.into()), 0), &pattern(size, key), size)
                 .unwrap();
             assert_eq!(resident.binding, Binding::Standalone(0));
             let surface = atlas.standalone[0].as_ref().unwrap();
@@ -411,5 +412,60 @@ mod tests {
         let (other, other_generation) = upload(3, (8, 16));
         assert_ne!(same, other);
         assert!(other_generation > same_generation);
+    }
+
+    #[test]
+    fn a_new_revision_overwrites_its_key_in_place() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("skipped: no wgpu adapter");
+            return;
+        };
+        let gpu = (&device, &queue);
+        let mut atlas = textures(AtlasConfig {
+            initial_page_size: 64,
+            page_size: 64,
+            standalone_min: (48, 48),
+            ..AtlasConfig::default()
+        });
+        // One stream on a page and one with a texture of its own.
+        let (paged, alone) = ((32, 16), (48, 48));
+        let mut frame = |revision: u64, seed: u8| {
+            atlas.atlas.begin_frame();
+            atlas.uploads = 0;
+            let a = atlas
+                .resolve(gpu, (TextureKey(1), revision), &pattern(paged, seed), paged)
+                .unwrap();
+            let b = atlas
+                .resolve(gpu, (TextureKey(2), revision), &pattern(alone, seed), alone)
+                .unwrap();
+            let Binding::Standalone(slot) = b.binding else {
+                panic!("the large image has its own texture");
+            };
+            let surface = atlas.standalone[slot as usize].as_ref().unwrap();
+            let page = read_texture(&device, &queue, &atlas.pages[0].texture).unwrap();
+            assert_holds(&page, a.origin, paged, seed);
+            let own = read_texture(&device, &queue, &surface.texture).unwrap();
+            assert_holds(&own, (0, 0), alone, seed);
+            let held = (
+                (a.binding, a.origin, slot),
+                surface.texture.clone(),
+                atlas.generation,
+                (
+                    atlas.standalone_count(),
+                    atlas.atlas.len(),
+                    atlas.vram_bytes(),
+                ),
+            );
+            (held, atlas.uploads)
+        };
+        let (first, uploads) = frame(1, 1);
+        assert_eq!(uploads, 2);
+        for revision in 2..6 {
+            let (next, uploads) = frame(revision, u8::try_from(revision).unwrap());
+            assert_eq!(uploads, 2, "each new frame is written");
+            assert_eq!(next, first, "same places, textures and bind groups");
+        }
+        let (still, uploads) = frame(5, 5);
+        assert_eq!((still, uploads), (first, 0), "an unchanged frame is not");
     }
 }

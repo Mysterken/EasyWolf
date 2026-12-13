@@ -59,6 +59,9 @@ pub struct TextureEntry<'a> {
     pub key: TextureKey,
     /// Its pixels.
     pub source: Source<'a>,
+    /// Which pixels of the key these are: `0` except for a frame of a
+    /// [`TextureStream`](crate::TextureStream), where the atlas uploads again when it changes.
+    pub revision: u64,
 }
 
 /// How a quad's texels reach the target, as the CPU rasterizer's `PreparedPaint`.
@@ -341,11 +344,23 @@ impl<'a> DrawList<'a> {
 
     /// Registers `source` under `key` (once per key) and returns its reference.
     pub fn register(&mut self, key: TextureKey, source: Source<'a>) -> TexRef {
+        self.register_revision((key, 0), source)
+    }
+
+    fn register_revision(
+        &mut self,
+        (key, revision): (TextureKey, u64),
+        source: Source<'a>,
+    ) -> TexRef {
         if let Some(&texref) = self.by_key.get(&key) {
             return texref;
         }
         let texref = TexRef(u32::try_from(self.textures.len()).unwrap_or(u32::MAX));
-        self.textures.push(TextureEntry { key, source });
+        self.textures.push(TextureEntry {
+            key,
+            source,
+            revision,
+        });
         self.by_key.insert(key, texref);
         texref
     }
@@ -353,8 +368,9 @@ impl<'a> DrawList<'a> {
     /// Registers `texture` under `key`.
     pub fn texture(&mut self, key: TextureKey, texture: &'a Texture) -> TexRef {
         let size = (texture.width, texture.height);
-        self.register(
-            key,
+        let revision = texture.stream_frame().map_or(0, |(_, revision)| revision);
+        self.register_revision(
+            (key, revision),
             Source::Rgba {
                 size,
                 pixels: &texture.pixels,

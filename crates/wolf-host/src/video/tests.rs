@@ -427,7 +427,7 @@ fn ac_quantizers_are_indexed_in_natural_order() {
 /// controls. Every file here is built in memory, so none of them needs game data.
 #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // tiny synthetic sizes
 pub(crate) mod containers {
-    use super::super::mp4::{DecodeWork, Mp4Video};
+    use super::super::mp4::{DecodeWork, Mp4Video, to_rgba};
     use super::{Video, VideoError, VideoPlayer};
 
     // ---- RIFF / AVI builder -------------------------------------------------------------------
@@ -617,6 +617,7 @@ pub(crate) mod containers {
         let mut video = Video::open(&Avi::new(3, 2, 32, 2, 200).build()).unwrap();
         video.seek(1);
         assert_eq!(video.rgba().unwrap(), &dib_expected(3, 2, 1, 200)[..]);
+        assert!(!video.is_opaque());
     }
 
     #[test]
@@ -624,6 +625,7 @@ pub(crate) mod containers {
         let mut video = Video::open(&Avi::new(3, 2, 32, 2, 0).build()).unwrap();
         video.seek(1);
         assert_eq!(video.rgba().unwrap(), &dib_expected(3, 2, 1, 255)[..]);
+        assert!(video.is_opaque());
     }
 
     #[test]
@@ -1032,6 +1034,77 @@ pub(crate) mod containers {
             video.audio_pcm().is_none(),
             "a video-only file has no audio"
         );
+    }
+
+    /// The video-range BT.601 conversion written one pixel at a time: what [`to_rgba`] must give.
+    fn converted_pixel_by_pixel(
+        (src_w, src_h): (usize, usize),
+        [luma, cb, cr]: [&[u8]; 3],
+        (width, height): (usize, usize),
+    ) -> Vec<u8> {
+        let channel = |v: i32| u8::try_from((v >> 8).clamp(0, 255)).unwrap();
+        let mut out = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                if x >= src_w || y >= src_h {
+                    out.extend([0, 0, 0, 255]);
+                    continue;
+                }
+                let chroma_at = (y / 2) * src_w.div_ceil(2) + x / 2;
+                let c = (i32::from(luma[y * src_w + x]) - 16) * 298 + 128;
+                let d = i32::from(cb[chroma_at]) - 128;
+                let e = i32::from(cr[chroma_at]) - 128;
+                out.extend([
+                    channel(c + 409 * e),
+                    channel(c - 100 * d - 208 * e),
+                    channel(c + 516 * d),
+                    255,
+                ]);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn yuv_conversion_is_exact_at_every_size_in_a_reused_buffer() {
+        let mut seed = 0x2545_F491_u32;
+        let mut plane = |len: usize| -> Vec<u8> {
+            (0..len)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    seed.to_le_bytes()[1]
+                })
+                .collect()
+        };
+        let edges = [1_usize, 2, 3, 4, 7, 8];
+        let mut out = vec![0xAB; 7];
+        for (src_w, src_h) in edges.iter().flat_map(|&w| edges.map(|h| (w, h))) {
+            let chroma = src_w.div_ceil(2) * src_h.div_ceil(2);
+            let (y, u, v) = (plane(src_w * src_h), plane(chroma), plane(chroma));
+            // As large as the picture, cropped, padded and empty.
+            let targets = [
+                (src_w, src_h),
+                (src_w.saturating_sub(1), src_h),
+                (src_w / 2 + 1, src_h / 2 + 1),
+                (src_w + 3, src_h + 2),
+                (0, src_h),
+            ];
+            for target in targets {
+                assert!(to_rgba((src_w, src_h), [&y, &u, &v], target, &mut out));
+                let wanted = converted_pixel_by_pixel((src_w, src_h), [&y, &u, &v], target);
+                assert_eq!(out, wanted, "{src_w}x{src_h} into {target:?}");
+            }
+        }
+        let before = out.clone();
+        assert!(!to_rgba(
+            (4, 4),
+            [&[0; 15], &[0; 4], &[0; 4]],
+            (4, 4),
+            &mut out
+        ));
+        assert_eq!(out, before, "short planes leave the last picture");
     }
 
     #[test]

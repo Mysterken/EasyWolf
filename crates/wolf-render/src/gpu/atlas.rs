@@ -102,6 +102,8 @@ struct Entry {
     placement: Placement,
     allocation: Option<PageSpace>,
     last_used: u64,
+    size: (u32, u32),
+    revision: u64,
 }
 
 /// Which allocator of a [`Page`] holds a texture.
@@ -284,21 +286,36 @@ impl ShelfAtlas {
     /// # Errors
     /// [`AtlasError::Empty`] for a texture without pixels, [`AtlasError::Full`] when the current
     /// frame's own textures leave no room.
-    pub fn place(
+    pub fn place(&mut self, key: TextureKey, size: (u32, u32)) -> Result<Placed, AtlasError> {
+        self.place_revision(key, size, 0)
+    }
+
+    /// [`Self::place`] for a key whose pixels change: a resident `key` of another `revision` stays
+    /// where it is and asks to be uploaded again. One that changed its size is placed anew.
+    ///
+    /// # Errors
+    /// As [`Self::place`].
+    pub fn place_revision(
         &mut self,
         key: TextureKey,
         (width, height): (u32, u32),
+        revision: u64,
     ) -> Result<Placed, AtlasError> {
         if width == 0 || height == 0 {
             return Err(AtlasError::Empty);
         }
-        if let Some(entry) = self.entries.get_mut(&key) {
+        if let Some(entry) = self.entries.get_mut(&key)
+            && entry.size == (width, height)
+        {
             entry.last_used = self.frame;
+            let fresh = entry.revision != revision;
+            entry.revision = revision;
             return Ok(Placed {
                 placement: entry.placement,
-                fresh: false,
+                fresh,
             });
         }
+        self.remove(key);
         let (placement, allocation) = if self.is_standalone((width, height)) {
             (self.place_standalone(key)?, None)
         } else {
@@ -311,6 +328,8 @@ impl ShelfAtlas {
                 placement,
                 allocation,
                 last_used: self.frame,
+                size: (width, height),
+                revision,
             },
         );
         Ok(Placed {
@@ -579,6 +598,26 @@ mod tests {
         atlas.begin_frame();
         assert!(!atlas.place(TextureKey(1), (16, 16)).unwrap().fresh);
         assert_eq!(atlas.len(), 1);
+    }
+
+    #[test]
+    fn a_new_revision_asks_for_an_upload_in_the_same_place() {
+        let mut atlas = small();
+        // One on a page, one with a texture of its own.
+        for (key, size) in [(TextureKey(1), (16, 16)), (TextureKey(2), (48, 48))] {
+            atlas.begin_frame();
+            let first = atlas.place_revision(key, size, 1).unwrap();
+            atlas.begin_frame();
+            let next = atlas.place_revision(key, size, 2).unwrap();
+            assert!(next.fresh);
+            assert_eq!(next.placement, first.placement);
+            assert!(!atlas.place_revision(key, size, 2).unwrap().fresh);
+        }
+        assert_eq!((atlas.len(), atlas.standalone_slots()), (2, 1));
+        atlas.begin_frame();
+        let resized = atlas.place_revision(TextureKey(1), (8, 8), 3).unwrap();
+        assert!(resized.fresh);
+        assert_eq!(atlas.len(), 2, "the old size gave its place back");
     }
 
     #[test]

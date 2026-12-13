@@ -12,6 +12,7 @@ use crate::video::{DecodedVideoAudio, Video, VideoPlayer};
 use std::sync::Arc;
 use wolf_core::picture_effect::VideoPlayback;
 use wolf_core::{VideoAudio, VideoAudioClip, VideoAudioState};
+use wolf_render::TextureStream;
 
 /// System variable holding the game's sound effect volume in percent, which scales the volume
 /// of a video's own sound.
@@ -93,16 +94,66 @@ pub(super) fn probe_video(files: &dyn GameFiles, file: &str) -> Option<VideoMeta
     })
 }
 
-/// A texture of the top-down RGBA bytes `rgba` of a `size` picture.
-pub(super) fn texture_from_rgba(size: (u32, u32), rgba: &[u8]) -> Option<Texture> {
-    let pixels = bytemuck::cast_slice::<u8, Color>(rgba).to_vec();
-    Texture::from_rgba(size.0, size.1, pixels).ok()
+/// The most pixel buffers a [`FramePool`] holds: a worker's frames ahead, the one shown and the
+/// one being decoded.
+const SPARE_FRAMES: usize = 6;
+
+/// Pixel buffers of video frames no longer shown, refilled for the next ones, so that steady
+/// playback allocates none.
+#[derive(Default)]
+pub(super) struct FramePool(Vec<Vec<Color>>);
+
+impl FramePool {
+    /// Keeps the pixel buffer of `texture`, dropping the oldest one kept when full.
+    pub(super) fn recycle(&mut self, texture: Texture) {
+        if self.0.len() >= SPARE_FRAMES {
+            self.0.remove(0);
+        }
+        self.0.push(texture.pixels);
+    }
+
+    /// How many buffers are kept.
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// An empty buffer for `len` colors, a recycled one when one is large enough.
+    pub(super) fn take(&mut self, len: usize) -> Vec<Color> {
+        match self.0.iter().position(|buffer| buffer.capacity() >= len) {
+            Some(at) => {
+                let mut buffer = self.0.remove(at);
+                buffer.clear();
+                buffer
+            }
+            None => Vec::with_capacity(len),
+        }
+    }
+}
+
+/// A texture of the top-down RGBA bytes `rgba` of a `size` video frame, held in `buffer`. An
+/// `opaque` frame is not searched for transparent pixels.
+pub(super) fn video_texture(
+    (width, height): (u32, u32),
+    rgba: &[u8],
+    opaque: bool,
+    mut buffer: Vec<Color>,
+) -> Option<Texture> {
+    buffer.clear();
+    buffer.extend_from_slice(bytemuck::cast_slice::<u8, Color>(rgba));
+    if opaque {
+        Texture::from_opaque_rgba(width, height, buffer).ok()
+    } else {
+        Texture::from_rgba(width, height, buffer).ok()
+    }
 }
 
 /// The picture the player shows now, as a texture.
-fn frame_texture(player: &mut VideoPlayer) -> Option<Texture> {
+fn frame_texture(player: &mut VideoPlayer, spare: &mut FramePool) -> Option<Texture> {
     let size = player.size();
-    texture_from_rgba(size, player.rgba()?)
+    let opaque = player.is_opaque();
+    let rgba = player.rgba()?;
+    video_texture(size, rgba, opaque, spare.take(rgba.len() / 4))
 }
 
 /// Where the frames of a video are decoded.
@@ -125,6 +176,11 @@ pub(super) struct Videos {
     /// A player per file shown now, decoded by a worker thread.
     #[cfg(not(target_arch = "wasm32"))]
     async_players: HashMap<String, AsyncVideoPlayer>,
+    /// Buffers of frames the engine-decoded players no longer show.
+    spare: FramePool,
+    /// The texture stream of each file that has played, kept when it stops so that playing it
+    /// again takes the same place in VRAM.
+    streams: HashMap<String, TextureStream>,
     /// Files that are no playable video: they keep the stand-in.
     unplayable: HashSet<String>,
     /// The videos whose sound track has been looked for (whether or not they have one).
@@ -170,6 +226,9 @@ impl Videos {
         #[cfg(not(target_arch = "wasm32"))]
         self.async_players.remove(file);
         self.positions.borrow_mut().remove(file);
+        if self.is_idle() {
+            self.spare = FramePool::default();
+        }
         self.audio_probed.remove(file);
         if self.audio.remove(file).is_some() {
             audio.stop_video_audio(file);
@@ -216,6 +275,12 @@ impl Videos {
         self.async_players.get_mut(file)
     }
 
+    /// The addresses of the buffers kept for the engine-decoded players.
+    #[cfg(test)]
+    pub(super) fn spare_buffers(&self) -> Vec<*const Color> {
+        self.spare.0.iter().map(|buffer| buffer.as_ptr()).collect()
+    }
+
     /// Takes the worker-decoded player of `file` out.
     #[cfg(test)]
     pub(super) fn take_async_player(&mut self, file: &str) -> Option<AsyncVideoPlayer> {
@@ -230,6 +295,19 @@ impl Videos {
 }
 
 impl EngineHost {
+    /// Makes `texture` the frame the video `file` shows, as a frame of that video's texture
+    /// stream; the texture it replaces is given back.
+    fn show_video_frame(&mut self, file: &str, mut texture: Texture) -> Option<Texture> {
+        self.bilinear_cache.get_mut().invalidate(file);
+        self.filtered_pictures.invalidate(file);
+        self.videos
+            .streams
+            .entry(file.to_owned())
+            .or_default()
+            .stamp(&mut texture);
+        self.picture_textures.insert(file.to_owned(), texture)
+    }
+
     /// Decodes the videos shown as pictures on a worker thread each (`true`),
     /// or in the engine step (`false`, the default, which tests and replays
     /// rely on). Browsers always decode in the step. It applies to videos
@@ -331,14 +409,12 @@ impl EngineHost {
                 .ok()
                 .map(|video| VideoPlayer::new(video, loops(file)))
                 .and_then(|mut player| {
-                    let texture = frame_texture(&mut player)?;
+                    let texture = frame_texture(&mut player, &mut self.videos.spare)?;
                     Some((player, texture))
                 });
             match first {
                 Some((player, texture)) => {
-                    self.bilinear_cache.get_mut().invalidate(file);
-                    self.filtered_pictures.invalidate(file);
-                    self.picture_textures.insert(file.clone(), texture);
+                    self.show_video_frame(file, texture);
                     self.videos.players.insert(file.clone(), player);
                     fresh.insert(file.clone());
                 }
@@ -357,6 +433,7 @@ impl EngineHost {
         fresh: &HashSet<String>,
         requests: &HashMap<String, VideoRequest>,
     ) {
+        let mut frames = Vec::new();
         for (file, player) in &mut self.videos.players {
             let mut changed = false;
             if let Some(request) = requests.get(file) {
@@ -368,15 +445,18 @@ impl EngineHost {
             if !fresh.contains(file) {
                 changed |= player.advance();
             }
-            if changed && let Some(texture) = frame_texture(player) {
-                self.bilinear_cache.get_mut().invalidate(file);
-                self.filtered_pictures.invalidate(file);
-                self.picture_textures.insert(file.clone(), texture);
+            if changed && let Some(texture) = frame_texture(player, &mut self.videos.spare) {
+                frames.push((file.clone(), texture));
             }
             self.videos
                 .positions
                 .borrow_mut()
                 .insert(file.clone(), player.timing().0);
+        }
+        for (file, texture) in frames {
+            if let Some(replaced) = self.show_video_frame(&file, texture) {
+                self.videos.spare.recycle(replaced);
+            }
         }
     }
 
@@ -389,6 +469,7 @@ impl EngineHost {
         requests: &HashMap<String, VideoRequest>,
     ) {
         let mut failed = Vec::new();
+        let mut frames = Vec::new();
         for (file, player) in &mut self.videos.async_players {
             if let Some(request) = requests.get(file) {
                 player.set_speed_pct(request.playback.speed_pct);
@@ -402,15 +483,20 @@ impl EngineHost {
                 Poll::Failed => failed.push(file.clone()),
                 Poll::Playing { timing, frame } => {
                     if let Some(texture) = frame {
-                        self.bilinear_cache.get_mut().invalidate(file);
-                        self.filtered_pictures.invalidate(file);
-                        self.picture_textures.insert(file.clone(), texture);
+                        frames.push((file.clone(), texture));
                     }
                     self.videos
                         .positions
                         .borrow_mut()
                         .insert(file.clone(), timing.0);
                 }
+            }
+        }
+        for (file, texture) in frames {
+            if let Some(replaced) = self.show_video_frame(&file, texture)
+                && let Some(player) = self.videos.async_players.get(&file)
+            {
+                player.recycle(replaced);
             }
         }
         for file in failed {
