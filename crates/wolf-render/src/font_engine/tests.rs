@@ -1221,3 +1221,207 @@ fn the_generation_changes_only_when_a_setting_does() {
         .unwrap();
     changed(&fonts, "font");
 }
+
+/// A reader of `bytes` that counts in `reads` how many times it runs.
+fn counted_reader(
+    key: &str,
+    bytes: Vec<u8>,
+    reads: &Arc<std::sync::atomic::AtomicUsize>,
+) -> FontReader {
+    let reads = Arc::clone(reads);
+    FontReader::new(key, move |load| {
+        reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        load(&bytes, 0);
+    })
+}
+
+/// A counter of reader runs.
+fn reads() -> Arc<std::sync::atomic::AtomicUsize> {
+    Arc::new(std::sync::atomic::AtomicUsize::new(0))
+}
+
+/// How many times `reads` counted a reader run.
+fn count(reads: &Arc<std::sync::atomic::AtomicUsize>) -> usize {
+    reads.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// A font named `name` drawing each of `chars` one em wide.
+fn font_of(name: &str, chars: &[char]) -> Vec<u8> {
+    let glyphs: Vec<TestGlyph> = chars
+        .iter()
+        .map(|&c| TestGlyph {
+            c,
+            advance: 1000,
+            bottom: 0,
+        })
+        .collect();
+    synthetic_font_with(name, &glyphs, 800)
+}
+
+#[test]
+fn a_deferred_fallback_is_not_read_until_a_glyph_misses_every_other_font() {
+    let symbol_reads = reads();
+    let hangul_reads = reads();
+    let mut fonts = engine();
+    fonts.defer_symbol_fallback(counted_reader(
+        "symbols",
+        font_of("Symbols", &['✔']),
+        &symbol_reads,
+    ));
+    fonts.defer_hangul_fallback(counted_reader(
+        "hangul",
+        font_of("Hangul", &['한']),
+        &hangul_reads,
+    ));
+    assert_eq!(fonts.pending_fallbacks(), 2);
+    assert!(fonts.held_face(SYMBOL_FALLBACK).is_none());
+    assert!(fonts.held_face(HANGUL_FALLBACK).is_none());
+    assert!(!fonts.covers_held('✔'), "an unread fallback covers nothing");
+    #[cfg(feature = "mem-stats")]
+    {
+        let memory = fonts.memory();
+        assert_eq!(memory.fonts, 1, "only the primary font is held");
+        assert_eq!(
+            memory.face_bytes,
+            fonts.held_face(0).map_or(0, |face| face.held_bytes())
+        );
+    }
+    // Text the primary font draws never reaches the fallbacks.
+    let _ = drawn(&fonts, 0, 'm');
+    assert!(fonts.covers('a'));
+    assert_eq!(fonts.uncovered_chars("lima"), Vec::<char>::new());
+    assert_eq!((count(&symbol_reads), count(&hangul_reads)), (0, 0));
+
+    // The symbol font is searched before the Hangul one, and only it is read for its glyph.
+    assert!(fonts.covers('✔'));
+    assert_eq!((count(&symbol_reads), count(&hangul_reads)), (1, 0));
+    assert_eq!(fonts.pending_fallbacks(), 1);
+    let _ = drawn(&fonts, 0, '✔');
+    assert!(fonts.covers('✔'));
+    assert_eq!(count(&symbol_reads), 1, "a reader runs once");
+
+    assert!(fonts.covers('한'));
+    assert_eq!((count(&symbol_reads), count(&hangul_reads)), (1, 1));
+    assert_eq!(fonts.pending_fallbacks(), 0);
+    assert!(fonts.covers_held('한'));
+    #[cfg(feature = "mem-stats")]
+    assert_eq!(fonts.memory().fonts, 3);
+}
+
+#[test]
+fn a_deferred_fallback_draws_and_measures_as_a_loaded_one() {
+    let symbols = font_of("Symbols", &['✔', '✨']);
+    let hangul = font_of("Hangul", &['한', '글']);
+    let mut loaded = engine();
+    loaded.load_symbol_fallback_bytes(&symbols, 0).unwrap();
+    loaded.load_hangul_fallback_bytes(&hangul, 0).unwrap();
+    let mut deferred = engine();
+    deferred.defer_symbol_fallback(FontReader::from_vec(symbols, 0));
+    deferred.defer_hangul_fallback(FontReader::from_vec(hangul, 0));
+    for c in ['✔', '✨', '한', '글', 'm', 'z'] {
+        assert_eq!(
+            deferred.advance(0, c, 16),
+            loaded.advance(0, c, 16),
+            "{c:?}"
+        );
+        assert_eq!(deferred.covers(c), loaded.covers(c), "{c:?}");
+        for slot in [0, 2] {
+            assert_eq!(drawn(&deferred, slot, c), drawn(&loaded, slot, c), "{c:?}");
+        }
+    }
+    assert_eq!(
+        deferred.uncovered_chars("✔한z"),
+        loaded.uncovered_chars("✔한z")
+    );
+    assert_eq!(deferred.min_size(), loaded.min_size());
+    #[cfg(feature = "mem-stats")]
+    {
+        let (deferred, loaded) = (deferred.memory(), loaded.memory());
+        assert_eq!(deferred.fonts, loaded.fonts);
+        assert_eq!(deferred.face_bytes, loaded.face_bytes);
+    }
+}
+
+#[test]
+fn a_deferred_fallback_that_cannot_be_read_leaves_its_place_empty() {
+    let none = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut fonts = FontEngine::new();
+    let counter = Arc::clone(&none);
+    fonts.defer_symbol_fallback(FontReader::new("missing", move |_| {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }));
+    assert_eq!(fonts.min_size(), *FONT_SIZES.start());
+    assert!(!fonts.covers('✔'));
+    assert!(!fonts.covers('✔'));
+    assert_eq!(count(&none), 1, "a failed read is not retried");
+    assert_eq!(fonts.pending_fallbacks(), 0);
+    assert_eq!(fonts.min_size(), BITMAP_SIZE, "no font is left");
+    assert_eq!(drawn(&fonts, 0, '✔'), drawn(&FontEngine::new(), 0, '✔'));
+
+    let corrupt = reads();
+    fonts.defer_hangul_fallback(counted_reader("corrupt", b"junk".to_vec(), &corrupt));
+    assert!(!fonts.covers('한'));
+    assert!(!fonts.covers('한'));
+    assert_eq!(count(&corrupt), 1);
+    assert_eq!(fonts.pending_fallbacks(), 0);
+    assert!(fonts.held_face(HANGUL_FALLBACK).is_none());
+    assert_eq!(fonts.uncovered_chars("한"), vec!['한']);
+}
+
+#[test]
+fn a_reader_of_the_registered_key_keeps_what_the_first_one_read() {
+    let first = reads();
+    let again = reads();
+    let mut fonts = FontEngine::new();
+    fonts.defer_symbol_fallback(counted_reader(
+        "seguisym",
+        font_of("Symbols", &['✔']),
+        &first,
+    ));
+    assert!(fonts.covers('✔'));
+    fonts.defer_symbol_fallback(counted_reader(
+        "seguisym",
+        font_of("Other", &['✨']),
+        &again,
+    ));
+    assert!(fonts.covers('✔') && !fonts.covers('✨'));
+    assert_eq!((count(&first), count(&again)), (1, 0));
+    assert_eq!(fonts.pending_fallbacks(), 0);
+
+    // Another key replaces the font, read again at its first use.
+    let other = reads();
+    fonts.defer_symbol_fallback(counted_reader("other", font_of("Other", &['✨']), &other));
+    assert_eq!(fonts.pending_fallbacks(), 1);
+    assert!(fonts.covers('✨') && !fonts.covers('✔'));
+    assert_eq!(count(&other), 1);
+}
+
+#[test]
+fn loading_a_fallback_over_a_deferred_one_drops_its_reader_unread() {
+    let deferred = reads();
+    let mut fonts = FontEngine::new();
+    fonts.defer_symbol_fallback(counted_reader(
+        "symbols",
+        font_of("Deferred", &['✔']),
+        &deferred,
+    ));
+    fonts
+        .load_symbol_fallback_bytes(&font_of("Loaded", &['✨']), 0)
+        .unwrap();
+    assert_eq!(fonts.pending_fallbacks(), 0);
+    assert!(fonts.covers('✨') && !fonts.covers('✔'));
+    assert_eq!(count(&deferred), 0);
+}
+
+#[test]
+fn a_deferred_fallback_of_a_slots_face_shares_its_parsed_font() {
+    let bytes = font_of("Both", &['m', '✔']);
+    let mut fonts = FontEngine::new();
+    fonts.load_font_bytes(1, &bytes).unwrap();
+    fonts.defer_symbol_fallback(FontReader::from_vec(bytes, 0));
+    assert!(fonts.font_at(SYMBOL_FALLBACK).is_some());
+    let slot = fonts.held_face(1).unwrap();
+    assert!(Arc::ptr_eq(slot, fonts.held_face(SYMBOL_FALLBACK).unwrap()));
+    #[cfg(feature = "mem-stats")]
+    assert_eq!(fonts.memory().fonts, 1, "one face held for both places");
+}

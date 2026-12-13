@@ -1,3 +1,6 @@
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use super::*;
@@ -1204,13 +1207,42 @@ fn a_family_the_game_lacks_is_read_from_the_host() {
     assert_eq!(engine.font_name(1), Some("Elsewhere"));
 }
 
-/// The whole of a host whose quick index holds only "Quick".
-fn whole_host() -> &'static FontLibrary {
-    static HOST: OnceLock<FontLibrary> = OnceLock::new();
-    HOST.get_or_init(|| library(&["Quick", "Rare"]))
+/// A folder of font files kept for the whole test run: a completion reads them when a
+/// lookup reaches them, after the probe.
+fn font_folder(name: &str, fonts: &[(&str, Vec<u8>)]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("easywolf-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, bytes) in fonts {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    dir
 }
 
-fn partial(families: &[&str], rest: fn() -> &'static FontLibrary) -> FontLibrary {
+/// Host font files no test may probe.
+fn untouched_files() -> &'static HostFontFiles {
+    panic!("the host's font files were probed")
+}
+
+/// The host's font files beyond a quick index holding only "Quick": "Rare", "Other", and a
+/// light face of a family the fallback tables name.
+fn rare_files() -> &'static HostFontFiles {
+    static FILES: OnceLock<HostFontFiles> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let dir = font_folder(
+            "rare-fonts",
+            &[
+                ("rare.ttf", synthetic_font("Rare")),
+                ("other.otf", synthetic_font("Other")),
+                ("segoeuil.ttf", weighted_font("Segoe UI", 300)),
+            ],
+        );
+        HostFontFiles::probe(&[dir])
+    })
+}
+
+fn partial(families: &[&str], rest: HostFiles) -> FontLibrary {
     FontLibrary {
         rest: Some(rest),
         ..library(families)
@@ -1219,7 +1251,7 @@ fn partial(families: &[&str], rest: fn() -> &'static FontLibrary) -> FontLibrary
 
 #[test]
 fn a_partial_host_index_is_completed_only_for_a_family_it_and_the_game_lack() {
-    let quick = partial(&["Quick"], untouched_host);
+    let quick = partial(&["Quick"], untouched_files);
     let game = library(&["Bundled"]);
     let mut engine = FontEngine::new();
     assign_fonts(
@@ -1232,7 +1264,7 @@ fn a_partial_host_index_is_completed_only_for_a_family_it_and_the_game_lack() {
     let face = primary_face("Quick", &game, Some(&quick), DEFAULT_UI_FONT_WEIGHT);
     assert_eq!(face.map(|f| f.family), Some("Quick".to_owned()));
 
-    let quick = partial(&["Quick"], whole_host);
+    let quick = partial(&["Quick"], rare_files);
     let mut engine = FontEngine::new();
     assign_fonts(
         &mut engine,
@@ -1246,13 +1278,110 @@ fn a_partial_host_index_is_completed_only_for_a_family_it_and_the_game_lack() {
 }
 
 #[test]
+fn a_completion_adds_only_the_files_of_the_families_a_lookup_can_ask_for() {
+    let quick = partial(&["Quick"], rare_files);
+    let completed = quick.completed_for(&["Quick", "Rare"], &FontLibrary::new());
+    let Cow::Owned(completed) = completed else {
+        panic!("a family the quick index lacks is installed");
+    };
+    // "Rare" for the slot, and the light Segoe UI face a stand-in lookup can reach; never
+    // "Other", which no lookup names.
+    assert_eq!(completed.len(), quick.len() + 2);
+    assert!(completed.has_family("Rare"));
+    assert!(completed.has_family("Segoe UI"));
+    assert!(!completed.has_family("Other"));
+    assert!(completed.rest.is_none());
+}
+
+/// Host font files beyond a quick index whose families no lookup names: unlike
+/// [`rare_files`], no face of a stand-in or fallback family is left outside the index.
+fn unrelated_files() -> &'static HostFontFiles {
+    static FILES: OnceLock<HostFontFiles> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let dir = font_folder(
+            "unrelated-fonts",
+            &[
+                ("rare.ttf", synthetic_font("Rare")),
+                ("other.otf", synthetic_font("Other")),
+            ],
+        );
+        HostFontFiles::probe(&[dir])
+    })
+}
+
+/// A quick index holding MS Gothic (the unknown-family stand-in), completed from
+/// [`unrelated_files`].
+fn quick_host_with_ms_gothic() -> &'static FontLibrary {
+    static HOST: OnceLock<FontLibrary> = OnceLock::new();
+    HOST.get_or_init(|| partial(&["Quick", "MS Gothic"], unrelated_files))
+}
+
+#[test]
+fn a_family_installed_nowhere_takes_its_stand_in_without_reading_another_host_font() {
+    let quick = quick_host_with_ms_gothic();
+    assert!(
+        matches!(
+            quick.completed_for(&["Missing Font", ""], &FontLibrary::new()),
+            Cow::Borrowed(_)
+        ),
+        "no host file holds a family the assignment asks for"
+    );
+    let mut engine = FontEngine::new();
+    let assigned = assign_fonts_on_demand(
+        &mut engine,
+        &names(["Quick", "Missing Font", "", ""]),
+        &FontLibrary::new(),
+        Some(quick_host_with_ms_gothic),
+    );
+    assert_eq!(engine.font_name(0), Some("Quick"));
+    assert_eq!(engine.font_name(1), Some("MS Gothic"));
+    assert_eq!(assigned.len(), 2);
+}
+
+#[test]
+fn the_probe_lists_font_files_by_the_families_of_their_name_tables() {
+    let named = with_names(
+        &synthetic_font("Example Sans"),
+        &[
+            (1, "Example Sans Light"),
+            (4, "Example Sans Light Regular"),
+            (16, "Example Sans"),
+        ],
+    );
+    let dir = font_folder(
+        "probed-fonts",
+        &[
+            ("light.ttf", named),
+            ("nested/deep.TTF", synthetic_font("Deep")),
+            ("notes.txt", b"not a font".to_vec()),
+            ("broken.ttf", b"no".to_vec()),
+        ],
+    );
+    let files = HostFontFiles::probe(std::slice::from_ref(&dir));
+    std::fs::remove_dir_all(&dir).unwrap();
+    // A file too short for a font header is not listed; the text file is not opened.
+    assert_eq!(files.len(), 2);
+    let of = |family: &str| -> Vec<String> {
+        let wanted = HashSet::from([family_key(family)]);
+        files
+            .files_of(&wanted)
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    };
+    assert_eq!(of("Example Sans Light"), ["light.ttf"]);
+    assert_eq!(of("Example Sans"), ["light.ttf"]);
+    assert_eq!(of("Example Sans Light Regular"), Vec::<String>::new());
+    assert_eq!(of("Deep"), ["deep.TTF"]);
+}
+
+#[test]
 fn the_quick_index_reads_the_known_files_of_a_font_folder() {
     let dir = std::env::temp_dir().join(format!("easywolf-quick-fonts-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    assert!(FontLibrary::quick_index(&dir, whole_host).is_none());
+    assert!(FontLibrary::quick_index(&dir, untouched_files).is_none());
     std::fs::write(dir.join("arial.ttf"), synthetic_font("Arial")).unwrap();
     std::fs::write(dir.join("unlisted.ttf"), synthetic_font("Unlisted")).unwrap();
-    let quick = FontLibrary::quick_index(&dir, whole_host);
+    let quick = FontLibrary::quick_index(&dir, untouched_files);
     std::fs::remove_dir_all(&dir).unwrap();
     let quick = quick.expect("a known file is there");
     assert!(quick.has_family("arial"));
@@ -1261,4 +1390,85 @@ fn the_quick_index_reads_the_known_files_of_a_font_folder() {
         "only the known files are read"
     );
     assert!(quick.rest.is_some());
+}
+
+/// A host with a primary font, a symbol font and a Hangul font.
+fn host_with_symbol_and_hangul() -> FontLibrary {
+    let mut system = library(&["Segoe UI"]);
+    system.add_font_data(checkmark_font("Segoe UI Symbol"));
+    system.add_font_data(font_covering("Malgun Gothic", &['한']));
+    system
+}
+
+#[test]
+fn symbol_and_hangul_fallbacks_are_read_at_the_first_glyph_that_needs_them() {
+    let system = host_with_symbol_and_hangul();
+    let mut engine = FontEngine::new();
+    let assigned = assign_fonts(
+        &mut engine,
+        &names(["Segoe UI", "", "", ""]),
+        &FontLibrary::new(),
+        Some(&system),
+    );
+    assert_eq!(
+        symbol_assignments(&assigned),
+        ["Segoe UI Symbol", "Malgun Gothic"]
+    );
+    assert_eq!(
+        engine.pending_fallbacks(),
+        2,
+        "nothing is read at assignment"
+    );
+    assert!(!engine.covers_held('✔'));
+    assert!(engine.covers('✔'));
+    assert_eq!(
+        engine.pending_fallbacks(),
+        1,
+        "the checkmark read the symbol font only"
+    );
+    assert!(engine.covers('한'));
+    assert_eq!(engine.pending_fallbacks(), 0);
+}
+
+#[test]
+fn a_second_assignment_leaves_an_unread_fallback_unread() {
+    let system = host_with_symbol_and_hangul();
+    let mut engine = FontEngine::new();
+    for _ in 0..2 {
+        assign_fonts(
+            &mut engine,
+            &names(["Segoe UI", "", "", ""]),
+            &FontLibrary::new(),
+            Some(&system),
+        );
+        assert_eq!(engine.pending_fallbacks(), 2);
+    }
+    assert!(engine.covers('✨'));
+}
+
+#[test]
+fn a_host_fallback_font_file_is_not_read_before_a_glyph_needs_it() {
+    let dir = font_folder(
+        "deferred-symbol",
+        &[("seguisym.ttf", checkmark_font("Segoe UI Symbol"))],
+    );
+    let mut system = library(&["Segoe UI"]);
+    system.add_font_dirs(&[&dir]);
+    let assign = || {
+        let mut engine = FontEngine::new();
+        let assigned = assign_fonts(
+            &mut engine,
+            &names(["Segoe UI", "", "", ""]),
+            &FontLibrary::new(),
+            Some(&system),
+        );
+        assert_eq!(symbol_assignments(&assigned), ["Segoe UI Symbol"]);
+        engine
+    };
+    let (read_early, read_late) = (assign(), assign());
+    assert!(read_early.covers('✔'));
+    // The file is gone before the other engine's first checkmark: it held none of its bytes.
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(!read_late.covers('✔'));
+    assert_eq!(read_late.pending_fallbacks(), 0);
 }

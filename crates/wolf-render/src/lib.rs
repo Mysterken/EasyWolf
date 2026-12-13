@@ -117,7 +117,7 @@ pub use font::GLYPH_SIZE;
 #[cfg(feature = "mem-stats")]
 pub use font_engine::FontMemory;
 pub use font_engine::{
-    DEFAULT_BASE_FONT_SIZE, DEFAULT_THRESHOLD, FONT_SLOTS, FontEngine, PictureText,
+    DEFAULT_BASE_FONT_SIZE, DEFAULT_THRESHOLD, FONT_SLOTS, FontEngine, FontReader, PictureText,
 };
 pub use font_face::{FaceError, FontFace, GlyphBitmap, Hinting};
 pub use framebuffer::FrameBuffer;

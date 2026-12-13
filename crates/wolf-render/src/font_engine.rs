@@ -31,6 +31,11 @@ use crate::framebuffer::FrameBuffer;
 use crate::text_layout::GlyphStyle;
 use crate::typography_constants::STEM_DILATION_LOOKUP;
 
+mod deferred;
+
+pub use deferred::FontReader;
+use deferred::{Deferred, Shared};
+
 /// Fonts `Game.dat` names: the primary font and three sub-fonts.
 pub const FONT_SLOTS: usize = 4;
 /// The base font size `Game.dat` starts with (settings byte 0).
@@ -360,6 +365,10 @@ pub struct FontEngine {
     /// What each loaded slot's font was parsed from, so that a face that serves several slots is
     /// parsed once and a slot assigned the same face again keeps what it has.
     sources: [Option<FontSource>; TOTAL_SLOTS],
+    /// The fonts of the places registered to be read at their first use (the symbol and Hangul
+    /// fallbacks, [`Self::defer_symbol_fallback`]); a place holds either one of these or a font
+    /// in [`Self::fonts`].
+    lazy: [Deferred; TOTAL_SLOTS],
     base_size: i32,
     /// System variable 21 "Text Shadow?".
     shadow: i32,
@@ -509,6 +518,7 @@ impl FontEngine {
         Self {
             fonts: [None, None, None, None, None, None, None],
             sources: [None; TOTAL_SLOTS],
+            lazy: std::array::from_fn(|_| Deferred::default()),
             base_size: to_i32(DEFAULT_BASE_FONT_SIZE),
             shadow: 0,
             thickness: DEFAULT_FONT_THICKNESS,
@@ -630,6 +640,40 @@ impl FontEngine {
     ) -> Result<(), RenderError> {
         self.load_into(HANGUL_FALLBACK, bytes, index)
     }
+
+    /// Registers the symbol fallback font ([`Self::load_symbol_fallback_bytes`]) to be read by
+    /// `reader` the first time a glyph is found in none of the fonts searched before it: until
+    /// then none of its bytes are held. Once read, it draws as the loaded font would have. A
+    /// reader of the key already registered keeps what that one has read; a font that cannot be
+    /// read or parsed leaves the place empty.
+    pub fn defer_symbol_fallback(&mut self, reader: FontReader) {
+        self.defer_into(SYMBOL_FALLBACK, reader);
+    }
+
+    /// Registers the Hangul fallback font ([`Self::load_hangul_fallback_bytes`]) to be read at
+    /// its first use, as [`Self::defer_symbol_fallback`] does the symbol fallback.
+    pub fn defer_hangul_fallback(&mut self, reader: FontReader) {
+        self.defer_into(HANGUL_FALLBACK, reader);
+    }
+
+    /// How many fallback fonts are registered to be read at their first use and not read yet.
+    pub fn pending_fallbacks(&self) -> usize {
+        self.lazy.iter().filter(|place| place.is_pending()).count()
+    }
+
+    fn defer_into(&mut self, place: usize, reader: FontReader) {
+        if self.fonts[place].is_none() && self.lazy[place].key() == Some(reader.key()) {
+            return;
+        }
+        self.fonts[place] = None;
+        self.strikes[place] = None;
+        self.sources[place] = None;
+        self.lazy[place] = Deferred::new(reader);
+        self.cache.borrow_mut().clear();
+        self.strike_cache.borrow_mut().clear();
+        self.touch();
+    }
+
     fn load_into(&mut self, place: usize, bytes: &[u8], index: u32) -> Result<(), RenderError> {
         let source = FontSource::of(bytes, index);
         if self.sources[place] == Some(source) {
@@ -637,10 +681,7 @@ impl FontEngine {
             // and the glyphs drawn from them stay as they are.
             return Ok(());
         }
-        let shared = (0..TOTAL_SLOTS)
-            .find(|&other| other != place && self.sources[other] == Some(source))
-            .and_then(|other| Some((self.fonts[other].clone()?, self.strikes[other].clone())));
-        let (face, strikes) = match shared {
+        let (face, strikes) = match self.shared(place, source) {
             Some(shared) => shared,
             None => (
                 Arc::new(FontFace::from_bytes(bytes, index).map_err(|e| RenderError::Font(e.0))?),
@@ -650,10 +691,60 @@ impl FontEngine {
         self.fonts[place] = Some(face);
         self.strikes[place] = strikes;
         self.sources[place] = Some(source);
+        self.lazy[place] = Deferred::default();
         self.cache.borrow_mut().clear();
         self.strike_cache.borrow_mut().clear();
         self.touch();
         Ok(())
+    }
+
+    /// The face of another place than `place` parsed from `source`, with its strikes; a deferred
+    /// place counts once it is read, and is not read here.
+    fn shared(&self, place: usize, source: FontSource) -> Option<Shared> {
+        (0..TOTAL_SLOTS)
+            .find(|&other| other != place && self.source_at(other) == Some(source))
+            .and_then(|other| {
+                Some((
+                    self.held_face(other)?.clone(),
+                    self.strikes_at(other).cloned(),
+                ))
+            })
+    }
+
+    /// What the face of `place` was parsed from, if it is in memory.
+    fn source_at(&self, place: usize) -> Option<FontSource> {
+        self.sources
+            .get(place)
+            .copied()
+            .flatten()
+            .or_else(|| Some(self.lazy.get(place)?.peek()?.source))
+    }
+
+    /// The face of `place` if it is in memory; a deferred font not read yet is not read.
+    fn held_face(&self, place: usize) -> Option<&Arc<FontFace>> {
+        match self.fonts.get(place)? {
+            Some(face) => Some(face),
+            None => Some(&self.lazy.get(place)?.peek()?.face),
+        }
+    }
+
+    /// The face of `place`, a deferred font read and parsed now if it was not yet.
+    fn font_at(&self, place: usize) -> Option<&FontFace> {
+        match self.fonts.get(place)? {
+            Some(face) => Some(&**face),
+            None => {
+                let parsed = self.lazy.get(place)?;
+                Some(&parsed.get(|source| self.shared(place, source))?.face)
+            }
+        }
+    }
+
+    /// The bitmap strikes of the face of `place`, if it is in memory and has any.
+    fn strikes_at(&self, place: usize) -> Option<&Arc<BitmapStrikes>> {
+        match self.fonts.get(place)? {
+            Some(_) => self.strikes.get(place)?.as_ref(),
+            None => self.lazy.get(place)?.peek()?.strikes.as_ref(),
+        }
     }
 
     /// Drops the rasterised glyphs and the bitmap-strike glyphs kept, for a front end asked to give
@@ -676,36 +767,16 @@ impl FontEngine {
     pub fn memory(&self) -> FontMemory {
         let cache = self.cache.borrow();
         let strikes = self.strike_cache.borrow();
-        let mut seen_faces: Vec<*const FontFace> = Vec::new();
-        for face in self.fonts.iter().flatten() {
-            if !seen_faces.contains(&Arc::as_ptr(face)) {
-                seen_faces.push(Arc::as_ptr(face));
+        // A face that serves several places is held once.
+        let mut faces: Vec<&Arc<FontFace>> = Vec::new();
+        for face in (0..TOTAL_SLOTS).filter_map(|place| self.held_face(place)) {
+            if !faces.iter().any(|seen| Arc::ptr_eq(seen, face)) {
+                faces.push(face);
             }
         }
         FontMemory {
-            face_bytes: seen_faces
-                .iter()
-                .filter_map(|&at| {
-                    self.fonts
-                        .iter()
-                        .flatten()
-                        .find(|face| Arc::as_ptr(face) == at)
-                })
-                .map(|face| face.held_bytes())
-                .sum(),
-            fonts: {
-                let mut seen: Vec<*const FontFace> = Vec::new();
-                self.fonts
-                    .iter()
-                    .flatten()
-                    .filter(|font| {
-                        let at = Arc::as_ptr(font);
-                        let fresh = !seen.contains(&at);
-                        seen.push(at);
-                        fresh
-                    })
-                    .count()
-            },
+            face_bytes: faces.iter().map(|face| face.held_bytes()).sum(),
+            fonts: faces.len(),
             glyphs: cache.len(),
             glyph_bytes: cache.values().map(|r| r.coverage.capacity()).sum(),
             strike_glyphs: strikes.values().flatten().count(),
@@ -717,9 +788,8 @@ impl FontEngine {
             strike_table_bytes: {
                 // A face that serves several slots is held once.
                 let mut seen: Vec<*const BitmapStrikes> = Vec::new();
-                self.strikes
-                    .iter()
-                    .flatten()
+                (0..TOTAL_SLOTS)
+                    .filter_map(|place| self.strikes_at(place))
                     .filter(|strikes| {
                         let at = Arc::as_ptr(strikes);
                         let fresh = !seen.contains(&at);
@@ -921,7 +991,7 @@ impl FontEngine {
             return found.clone();
         }
         let built = (|| {
-            let strikes = self.strikes.get(used)?.as_ref()?;
+            let strikes = self.strikes_at(used)?;
             let ppem = u8::try_from(size).ok()?;
             let PictureText::Strike { advance_from, .. } = self.picture_text.get() else {
                 return None;
@@ -953,9 +1023,18 @@ impl FontEngine {
         slot < FONT_SLOTS && self.fonts[slot].is_some()
     }
 
-    /// Whether a loaded font, the fallback included, has a glyph for `c`.
+    /// Whether a loaded font, the fallback included, has a glyph for `c`. A deferred fallback
+    /// font is read if no font before it has the glyph.
     pub fn covers(&self, c: char) -> bool {
         self.face(0, c).is_some()
+    }
+
+    /// [`Self::covers`] without reading a deferred fallback font: one not read yet counts as
+    /// lacking `c`. For deciding which fallback fonts to register.
+    pub fn covers_held(&self, c: char) -> bool {
+        (0..TOTAL_SLOTS)
+            .filter_map(|place| self.held_face(place))
+            .any(|face| face.has_glyph(c))
     }
 
     /// The distinct printable characters of `text` no loaded font has a
@@ -1001,7 +1080,7 @@ impl FontEngine {
     pub fn fallback_face(&self, c: char) -> Option<&FontFace> {
         [FALLBACK, SYMBOL_FALLBACK, HANGUL_FALLBACK]
             .into_iter()
-            .filter_map(|s| self.fonts.get(s)?.as_deref())
+            .filter_map(|s| self.font_at(s))
             .find(|face| face.has_glyph(c))
     }
 
@@ -1093,7 +1172,7 @@ impl FontEngine {
     /// The smallest font size text is laid out at: the vector fonts go down
     /// to Game.exe's 4, the bitmap font only as small as one glyph.
     pub fn min_size(&self) -> i32 {
-        if self.fonts.iter().any(Option::is_some) {
+        if self.fonts.iter().any(Option::is_some) || self.lazy.iter().any(Deferred::is_registered) {
             *FONT_SIZES.start()
         } else {
             BITMAP_SIZE
@@ -1115,11 +1194,12 @@ impl FontEngine {
     }
 
     /// The font that draws `c` for `slot`: that slot's if it has the glyph,
-    /// else the first loaded font that does, the fallbacks last.
+    /// else the first loaded font that does, the fallbacks last. A deferred fallback is read
+    /// only when the search reaches it.
     fn face(&self, slot: usize, c: char) -> Option<(usize, &FontFace)> {
         std::iter::once(slot)
             .chain(0..TOTAL_SLOTS)
-            .filter_map(|s| Some((s, self.fonts.get(s)?.as_deref()?)))
+            .filter_map(|s| Some((s, self.font_at(s)?)))
             .find(|(_, face)| face.has_glyph(c))
     }
 
@@ -1164,7 +1244,7 @@ impl FontEngine {
     /// does; a linked face is also scaled ([`GDI_LINK_SCALE`]).
     fn em_px(&self, used: usize, size: i32) -> f32 {
         let n = px(self.supersample());
-        let em = match self.fonts.get(used).and_then(Option::as_deref) {
+        let em = match self.held_face(used) {
             Some(face) => face.gdi_em(px(size) * n) / n,
             None => px(size),
         };
