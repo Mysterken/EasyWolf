@@ -254,6 +254,35 @@ fn the_output_view_is_named_by_its_targets_and_follows_the_frame() {
     );
 }
 
+/// A renderer given no cache is [`GpuRenderer::new`], for the pipeline built with it and for
+/// those a frame or the warm-up builds later. A real cache needs `unsafe`, which this crate
+/// forbids: the front end that makes one checks the frames drawn through it.
+#[test]
+fn a_renderer_without_a_pipeline_cache_draws_as_a_new_one() {
+    let Some(mut plain) = renderer() else {
+        return;
+    };
+    let mut uncached = GpuRenderer::new_with_cache(&plain.device, &plain.queue, None);
+    let pixels = (0..32 * 32_u32)
+        .map(|i| Color::rgb((i % 251) as u8, (i % 13) as u8 * 19, 90))
+        .collect();
+    let texture = Texture::from_rgba(32, 32, pixels).unwrap();
+    let mut list = DrawList::new(BACKGROUND);
+    let t = list.texture(TextureKey::of_texture(&texture), &texture);
+    let src = Rect::new(0, 0, 32, 32);
+    list.blit(t, src, (3, 5), Paint::PLAIN);
+    list.effect(Effect::Tone([20, -10, 5]));
+
+    for gpu in [&mut plain, &mut uncached] {
+        while !gpu.warm_next_pipeline() {}
+        gpu.render(&list, SIZE);
+    }
+    assert_eq!(
+        uncached.read_back().unwrap().pixels,
+        plain.read_back().unwrap().pixels
+    );
+}
+
 /// A few blits of `texture`, drawn onto `cpu` and into `list`.
 fn blits<'a>(texture: &'a Texture, cpu: &mut FrameBuffer, list: &mut DrawList<'a>) {
     let t = list.texture(TextureKey::of_texture(texture), texture);

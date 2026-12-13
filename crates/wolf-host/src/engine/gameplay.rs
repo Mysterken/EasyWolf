@@ -756,20 +756,22 @@ impl EngineHost {
 
     /// Starts reading ahead, on worker threads, the pictures and sounds the pages of the map on
     /// screen name ([`Self::current_scene_dependencies`]). An archive entry is decrypted and
-    /// unpacked there, so the command that shows or plays it finds its bytes ready. Nothing the
-    /// game does depends on it: a file not read ahead yet is read when it is asked for, with the
-    /// same bytes.
+    /// unpacked there, so the command that shows or plays it finds its bytes ready, and the
+    /// pictures not loaded yet are decoded in the background, within a small memory limit. Nothing
+    /// the game does depends on it: a file not read ahead yet is read when it is asked for, with
+    /// the same bytes, and an image not decoded yet is decoded then, to the same pixels.
     pub fn prefetch_scene(&self) {
         let Some(warm) = &self.warm_files else {
             return;
         };
         let deps = self.current_scene_dependencies();
-        warm.warm(
-            deps.pictures
-                .iter()
-                .chain(&deps.audio_files)
-                .map(String::as_str),
-        );
+        // A `<CUT/..>` or `<DIV/..>` tag is no part of the file name.
+        let pictures = deps
+            .pictures
+            .iter()
+            .filter(|name| !self.picture_textures.contains_key(name.as_str()))
+            .map(|name| ImageCrop::split(name).1);
+        warm.warm_with_images(deps.audio_files.iter().map(String::as_str), pictures);
     }
 
     /// Moves the player to tile `(x, y)` on map `map_id`, loading the map

@@ -175,8 +175,16 @@ impl EngineHost {
             }
         }
         let mut missing = Vec::new();
-        for name in wanted {
-            if let Some(texture) = load_event_texture(files, &name) {
+        // Several sheets new at once are decoded together.
+        let requests = wanted
+            .into_iter()
+            .map(|name| {
+                let paths = event_sheet_paths(&name);
+                (name, paths)
+            })
+            .collect();
+        for (name, texture) in load_textures(files, requests) {
+            if let Some(texture) = texture {
                 self.event_textures.insert(name, texture);
             } else if event_sheet_paths(&name)
                 .iter()
@@ -273,7 +281,8 @@ impl EngineHost {
             })
             .collect();
         let mut missing = Vec::new();
-        for (file, texture) in load_textures(files, requests) {
+        // A file new to the screen may have been decoded ahead ([`Self::prefetch_scene`]).
+        for (file, texture) in load_textures_ahead(files, requests, self.warm_files.as_deref()) {
             let (crop, path) = ImageCrop::split(&file);
             let cells = divisions.get(&file).copied().unwrap_or((1, 1));
             match texture.and_then(|texture| crop_texture_divided(texture, crop, cells)) {
@@ -358,6 +367,10 @@ impl EngineHost {
     pub fn set_texture_budget(&mut self, bytes: Option<usize>) {
         self.picture_budget.set_limit(bytes);
         self.set_gpu_budget(bytes);
+        if let Some(warm) = &self.warm_files {
+            // Images decoded ahead stay a small part of the budget.
+            warm.set_decoded_limit(bytes.map(|bytes| bytes / 4));
+        }
     }
 
     /// The budget of decoded pictures ([`Self::set_texture_budget`]).
@@ -387,6 +400,9 @@ impl EngineHost {
             .picture_budget
             .trim(&mut self.picture_textures, &shown, level);
         self.drop_stale_stretches();
+        if let Some(warm) = &self.warm_files {
+            warm.drop_decoded();
+        }
         if level != MemoryPressureLevel::Moderate {
             self.bilinear_cache.get_mut().clear();
             self.filtered_pictures.clear();
@@ -482,5 +498,172 @@ impl EngineHost {
     /// The icons and text images that failed to load.
     pub fn missing_images(&self) -> &HashSet<InlineImage> {
         &self.missing_images
+    }
+}
+
+/// Sheets and pictures decoded several at a time, or ahead of their first use, are the ones a
+/// decode of each file on its own gives.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod batched_assets {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use pretty_assertions::assert_eq;
+    use wolf_core::picture::{PictureAction, PictureCommand};
+    use wolf_parsers::WolfString;
+    use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
+
+    use super::*;
+    use crate::MemoryFiles;
+    use crate::assets::{load_event_texture, load_picture_texture_divided};
+
+    /// A PNG whose pixels depend on their place and on `seed`.
+    fn png(width: u32, height: u32, seed: u8) -> Vec<u8> {
+        let image = image::RgbaImage::from_fn(width, height, |x, y| {
+            let low = |value: u32| value.to_le_bytes()[0];
+            image::Rgba([low(x), low(y), seed, 255])
+        });
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    }
+
+    fn game_files() -> MemoryFiles {
+        let mut files = MemoryFiles::new();
+        for (path, seed) in [
+            ("Picture/a.png", 1),
+            ("Picture/b.png", 2),
+            ("Picture/c.png", 3),
+        ] {
+            files.insert(path, png(40 + u32::from(seed), 24, seed));
+        }
+        for (path, seed) in [("CharaChip/one.png", 4), ("CharaChip/two.png", 5)] {
+            files.insert(path, png(48, 64, seed));
+        }
+        files
+    }
+
+    const PICTURES: [&str; 4] = [
+        "Picture/a.png",
+        "<CUT/X2-20/Y1-9>Picture/b.png",
+        "Picture/c.png",
+        "Picture/missing.png",
+    ];
+
+    fn host_showing_pictures() -> EngineHost {
+        let files = Arc::new(game_files());
+        let mut host = EngineHost::new(AssetLoader::load_from(Some(files)));
+        for (id, file) in (1..).zip(PICTURES) {
+            host.events.world.pictures.apply(PictureCommand {
+                ids: (id, id),
+                delay: 0,
+                action: PictureAction::Show {
+                    source: PictureSource::File(file.to_owned()),
+                    change: Default::default(),
+                },
+            });
+        }
+        host
+    }
+
+    /// Every picture of [`PICTURES`] loaded on its own.
+    fn one_by_one() -> HashMap<String, Texture> {
+        let files = game_files();
+        PICTURES
+            .into_iter()
+            .filter_map(|file| {
+                let texture = load_picture_texture_divided(&files, file, (1, 1))?;
+                Some((file.to_owned(), texture))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pictures_new_together_load_as_each_does_alone() {
+        let mut host = host_showing_pictures();
+        host.load_picture_textures();
+        assert_eq!(host.picture_textures, one_by_one());
+        assert_eq!(
+            host.missing_pictures,
+            HashSet::from(["Picture/missing.png".to_owned()])
+        );
+    }
+
+    #[test]
+    fn pictures_decoded_ahead_load_as_each_does_alone() {
+        let mut host = host_showing_pictures();
+        let warm = host.warm_files.clone().unwrap();
+        warm.warm_with_images([], ["Picture/a.png", "Picture/b.png", "Picture/c.png"]);
+        // Pixels and file bytes of the three.
+        let files = game_files();
+        let expected: usize = ["Picture/a.png", "Picture/b.png", "Picture/c.png"]
+            .into_iter()
+            .map(|path| {
+                let bytes = files.read(path).unwrap();
+                let (width, height) = Texture::image_dimensions(&bytes).unwrap();
+                bytes.len() + (width * height * 4) as usize
+            })
+            .sum();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while warm.decoded_bytes() != expected {
+            assert!(Instant::now() < deadline, "the pictures never were decoded");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        host.load_picture_textures();
+        assert_eq!(warm.decoded_bytes(), 0, "each was taken");
+        assert_eq!(host.picture_textures, one_by_one());
+    }
+
+    #[test]
+    fn event_sheets_new_together_load_as_each_does_alone() {
+        let page = |name: &str| WolfEventPage {
+            graphic_tile_id: -1,
+            graphic_name: WolfString::new(name),
+            direction: 2,
+            frame: 1,
+            opacity: 255,
+            render_mode: 0,
+            trigger_type: 0,
+            condition_operators: [0x20; 4],
+            condition_variables: [0; 4],
+            condition_values: [0; 4],
+            movement_settings: [3; 3],
+            move_type: 0,
+            flags: 0,
+            route_flags: 0,
+            route: Vec::new(),
+            commands: Vec::new(),
+            shadow_graphic: 0,
+            contact_width: 0,
+            contact_height: 0,
+            extra_settings: Vec::new(),
+        };
+        let mut host = host_showing_pictures();
+        let names = [
+            "CharaChip/one.png",
+            "CharaChip/two.png",
+            "CharaChip/none.png",
+        ];
+        host.map.events = vec![WolfMapEvent {
+            id: 1,
+            name: WolfString::new("sheets"),
+            x: 1,
+            y: 1,
+            pages: names.iter().map(|name| page(name)).collect(),
+        }];
+        host.load_event_sheets();
+
+        let files = game_files();
+        for name in names {
+            assert_eq!(
+                host.event_textures.get(name),
+                load_event_texture(&files, name).as_ref(),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            host.missing_sprites,
+            HashSet::from(["CharaChip/none.png".to_owned()])
+        );
     }
 }

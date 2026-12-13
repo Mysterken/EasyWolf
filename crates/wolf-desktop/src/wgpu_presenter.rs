@@ -22,6 +22,7 @@ use wolf_render::gpu::GpuRenderer;
 use crate::options::{PacingOptions, PresentModeChoice, RendererChoice, TickSource};
 use crate::overlay_pass::OverlayPass;
 use crate::pacing_session::PresentTiming;
+use crate::pipeline_cache::PipelineCacheFile;
 
 /// Why the GPU pipeline could not be set up.
 #[derive(Debug)]
@@ -491,7 +492,12 @@ struct DisplayPass {
 }
 
 impl DisplayPass {
-    fn new(device: &wgpu::Device, target: wgpu::TextureFormat, look: ScaleLook) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        target: wgpu::TextureFormat,
+        look: ScaleLook,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("display shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("display.wgsl").into()),
@@ -551,7 +557,7 @@ impl DisplayPass {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache,
         });
         let sampler = Self::create_sampler(device, look.filter);
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
@@ -887,6 +893,8 @@ pub struct WgpuPresenter {
     requested: PresentModeChoice,
     supported_modes: Vec<wgpu::PresentMode>,
     adapter_info: wgpu::AdapterInfo,
+    /// The compiled pipelines kept between runs, where the adapter can keep them.
+    pipeline_cache: Option<PipelineCacheFile>,
 }
 
 impl WgpuPresenter {
@@ -929,7 +937,8 @@ impl WgpuPresenter {
         check_adapter(&adapter.get_info(), settings.allow_cpu_adapter)?;
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("wolf-desktop"),
-            required_features: wgpu::Features::empty(),
+            // Where the adapter has it, the compiled pipelines are kept between runs.
+            required_features: adapter.features() & wgpu::Features::PIPELINE_CACHE,
             // Downlevel limits run everywhere; the texture size limit is
             // raised to what the adapter has so 4K surfaces configure.
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
@@ -964,8 +973,11 @@ impl WgpuPresenter {
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
         surface.configure(&device, &config);
-        let display = DisplayPass::new(&device, format, settings.look);
-        let overlay = OverlayPass::new(&device, format);
+        let adapter_info = adapter.get_info();
+        let pipeline_cache = PipelineCacheFile::open_default(&device, &adapter_info);
+        let cache = pipeline_cache.as_ref().map(PipelineCacheFile::cache);
+        let display = DisplayPass::new(&device, format, settings.look, cache);
+        let overlay = OverlayPass::new(&device, format, cache);
         Ok(Self {
             surface,
             window,
@@ -980,7 +992,8 @@ impl WgpuPresenter {
             prefer_mailbox: settings.prefer_mailbox,
             requested: settings.present_mode,
             supported_modes: capabilities.present_modes,
-            adapter_info: adapter.get_info(),
+            adapter_info,
+            pipeline_cache,
         })
     }
 
@@ -992,7 +1005,16 @@ impl WgpuPresenter {
     /// drawing its frames with it ([`EngineHost::attach_gpu_renderer`]) is presented by a copy in
     /// VRAM, without a frame rasterized and uploaded by the CPU.
     pub fn scene_renderer(&self) -> GpuRenderer {
-        GpuRenderer::new(&self.device, &self.queue)
+        let cache = self.pipeline_cache.as_ref().map(PipelineCacheFile::cache);
+        GpuRenderer::new_with_cache(&self.device, &self.queue, cache.cloned())
+    }
+
+    /// Writes the pipelines compiled so far to the cache file, on a thread of its own, when they
+    /// differ from what it holds. Nothing where the adapter keeps no pipeline cache.
+    pub fn save_pipeline_cache(&mut self) {
+        if let Some(cache) = &mut self.pipeline_cache {
+            cache.save();
+        }
     }
 
     /// The present mode the swapchain was configured with.
@@ -1567,7 +1589,7 @@ mod tests {
         format: TextureFormat,
         look: ScaleLook,
     ) -> Vec<u8> {
-        let mut display = DisplayPass::new(device, format, look);
+        let mut display = DisplayPass::new(device, format, look, None);
         render_pass(device, queue, &mut display, frame, format)
     }
 
@@ -1744,7 +1766,7 @@ mod tests {
         let mut renderer = GpuRenderer::new(&device, &queue);
         draw_frame(&mut renderer, &quad(), None);
         for format in [TextureFormat::Rgba8Unorm, TextureFormat::Rgba8UnormSrgb] {
-            let mut display = DisplayPass::new(&device, format, ScaleLook::default());
+            let mut display = DisplayPass::new(&device, format, ScaleLook::default(), None);
             let bytes = present_scene(gpu, &mut display, &renderer, format);
             assert_eq!(
                 bytes,
@@ -1767,7 +1789,7 @@ mod tests {
         draw_frame(&mut renderer, &quad(), None);
         let output = renderer.output().expect("a frame");
         for format in [TextureFormat::Rgba8Unorm, TextureFormat::Rgba8UnormSrgb] {
-            let mut display = DisplayPass::new(&device, format, ScaleLook::default());
+            let mut display = DisplayPass::new(&device, format, ScaleLook::default(), None);
             let bytes =
                 render_prepared(&device, &queue, &mut display, format, |display, encoder| {
                     let viewport = (TARGET_WIDTH, TARGET_HEIGHT);
@@ -1793,7 +1815,7 @@ mod tests {
         // A linear target: every backend can sample it in place.
         let format = TextureFormat::Rgba8Unorm;
         let mut renderer = GpuRenderer::new(&device, &queue);
-        let mut display = DisplayPass::new(&device, format, ScaleLook::default());
+        let mut display = DisplayPass::new(&device, format, ScaleLook::default(), None);
         draw_frame(&mut renderer, &quad(), None);
         present_scene(gpu, &mut display, &renderer, format);
         let first = display.target_groups.groups[0].clone();
@@ -1834,7 +1856,7 @@ mod tests {
         let format = TextureFormat::Rgba8Unorm;
         let mut renderer = GpuRenderer::new(&device, &queue);
         draw_frame(&mut renderer, &quad(), None);
-        let mut display = DisplayPass::new(&device, format, ScaleLook::default());
+        let mut display = DisplayPass::new(&device, format, ScaleLook::default(), None);
         assert!(display.frame.is_none(), "nothing before the first frame");
 
         let uploaded = render_pass(&device, &queue, &mut display, &quad(), format);
@@ -2105,7 +2127,7 @@ mod tests {
             return;
         };
         let format = TextureFormat::Rgba8Unorm;
-        let mut display = DisplayPass::new(&device, format, ScaleLook::default());
+        let mut display = DisplayPass::new(&device, format, ScaleLook::default(), None);
         let sharp = render_pass(&device, &queue, &mut display, &quad(), format);
         assert_eq!(
             pixel(&sharp, 31, 4),
@@ -2150,8 +2172,12 @@ mod tests {
             eprintln!("no GPU adapter; skipping the texture reallocation test");
             return;
         };
-        let mut display =
-            DisplayPass::new(&device, TextureFormat::Rgba8UnormSrgb, ScaleLook::default());
+        let mut display = DisplayPass::new(
+            &device,
+            TextureFormat::Rgba8UnormSrgb,
+            ScaleLook::default(),
+            None,
+        );
         let held = |display: &DisplayPass| {
             let frame = display.frame.as_ref().expect("a frame texture");
             (frame.size, (frame.texture.width(), frame.texture.height()))
@@ -2168,8 +2194,12 @@ mod tests {
             eprintln!("no GPU adapter; skipping the empty frame test");
             return;
         };
-        let mut display =
-            DisplayPass::new(&device, TextureFormat::Rgba8UnormSrgb, ScaleLook::default());
+        let mut display = DisplayPass::new(
+            &device,
+            TextureFormat::Rgba8UnormSrgb,
+            ScaleLook::default(),
+            None,
+        );
         assert!(!display.prepare(&device, &queue, &FrameBuffer::new(0, 0), (64, 32)));
         let mut short = FrameBuffer::new(2, 2);
         short.pixels.truncate(3);
@@ -2182,8 +2212,12 @@ mod tests {
             eprintln!("no GPU adapter; skipping the generation test");
             return;
         };
-        let mut display =
-            DisplayPass::new(&device, TextureFormat::Rgba8UnormSrgb, ScaleLook::default());
+        let mut display = DisplayPass::new(
+            &device,
+            TextureFormat::Rgba8UnormSrgb,
+            ScaleLook::default(),
+            None,
+        );
         let mut frame = FrameBuffer::new(2, 2);
         frame.pixels.fill(Color::rgb(0x11, 0x22, 0x33));
         assert!(display.prepare_generation(&device, &queue, &frame, Some(7), (64, 32)));

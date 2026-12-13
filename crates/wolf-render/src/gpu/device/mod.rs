@@ -77,11 +77,24 @@ impl GpuRenderer {
     /// grows to 2048).
     #[must_use]
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        Self::new_with_cache(device, queue, None)
+    }
+
+    /// [`Self::new`], compiling every pipeline through `cache`: the one built now and those built
+    /// later ([`Self::warm_next_pipeline`] or the first frame that needs one). The front end owns
+    /// the cache's data ([`wgpu::PipelineCache::get_data`]), so that a later run can start from
+    /// what this one compiled. What is drawn does not depend on the cache.
+    #[must_use]
+    pub fn new_with_cache(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        cache: Option<wgpu::PipelineCache>,
+    ) -> Self {
         let mask_config = AtlasConfig {
             max_pages: 4,
             ..AtlasConfig::default()
         };
-        Self::with_atlases(device, queue, AtlasConfig::default(), mask_config)
+        Self::build(device, queue, (AtlasConfig::default(), mask_config), cache)
     }
 
     /// A renderer whose color (RGBA) and mask (single-channel) atlases use `colors` and `masks`.
@@ -93,12 +106,21 @@ impl GpuRenderer {
         colors: AtlasConfig,
         masks: AtlasConfig,
     ) -> Self {
+        Self::build(device, queue, (colors, masks), None)
+    }
+
+    fn build(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        (colors, masks): (AtlasConfig, AtlasConfig),
+        cache: Option<wgpu::PipelineCache>,
+    ) -> Self {
         let limit = device.limits().max_texture_dimension_2d;
         let cap = |config: AtlasConfig| AtlasConfig {
             page_size: config.page_size.min(limit),
             ..config
         };
-        let pipelines = Pipelines::new(device);
+        let pipelines = Pipelines::new(device, cache);
         let globals = buffer(device, "gpu globals", wgpu::BufferUsages::UNIFORM, 16);
         let globals_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("gpu globals"),

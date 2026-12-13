@@ -1,7 +1,8 @@
 //! The start-up work kept off the way to the first frame: the window shows the game as soon as it
 //! can, and what only later frames need is done in the idle moments after the first one is on
 //! screen. The gamepads are opened, the host's fonts are indexed on a thread of their own, and
-//! the scene renderer's remaining pipelines are built one per idle moment.
+//! the scene renderer's remaining pipelines are built one per idle moment, after which the
+//! presenter writes them to its cache file.
 
 use super::DesktopApp;
 
@@ -78,6 +79,13 @@ impl DesktopApp {
             }
             IdleStep::WarmPipeline => self.host.warm_gpu_pipeline(),
         };
+        // Every pipeline is built: a later run can start from them.
+        if step == IdleStep::WarmPipeline
+            && finished
+            && let Some(presenter) = &mut self.presenter
+        {
+            presenter.save_pipeline_cache();
+        }
         self.after_first_frame.ran(step, finished);
     }
 
