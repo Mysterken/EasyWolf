@@ -42,9 +42,9 @@ _INPUT_KEY_MAP: Dict[str, Tuple[int, int, bool]] = {
     "dik:0xCB": (0x25, 0x4B, True),
     "right": (0x27, 0x4D, True),
     "dik:0xCD": (0x27, 0x4D, True),
-    "action": (0x5A, 0x2C, False),
+    "action": (0x0D, 0x1C, False),
     "z": (0x5A, 0x2C, False),
-    "dik:0x2C": (0x5A, 0x2C, False),
+    "dik:0x2C": (0x0D, 0x1C, False),
     "cancel": (0x58, 0x2D, False),
     "x": (0x58, 0x2D, False),
     "dik:0x2D": (0x58, 0x2D, False),
@@ -80,12 +80,17 @@ def _prelude_steps(prelude_tokens: str) -> List[Dict[str, Any]]:
 
 
 def build_active_script_payload(spec: str) -> Dict[str, Any]:
-    raw_path, _, prelude_tokens = spec.partition("|")
+    parts = spec.split("|", 2)
+    raw_path = parts[0]
+    prelude_tokens = parts[1] if len(parts) > 1 else ""
+    native_prelude_tokens = parts[2] if len(parts) > 2 else ""
     path = Path(raw_path.strip())
     if path.suffix.lower() == ".json":
         payload = json.loads(path.read_text(encoding="utf-8"))
         if prelude_tokens.strip():
             payload["prelude"] = _prelude_steps(prelude_tokens) + list(payload.get("prelude") or [])
+        if native_prelude_tokens.strip():
+            payload["native_prelude"] = _prelude_steps(native_prelude_tokens) + list(payload.get("native_prelude") or [])
         return payload
 
     if not zipfile.is_zipfile(path):
@@ -124,11 +129,22 @@ def build_active_script_payload(spec: str) -> Dict[str, Any]:
             last_ms = max(last_ms, ms)
 
     manifest_ms = int(round((replay_ticks * 1000.0) / 60.0))
-    return {
+    payload: Dict[str, Any] = {
         "prelude": _prelude_steps(prelude_tokens),
         "span_ms": max(last_ms + 350, manifest_ms, 2000),
         "events": events,
     }
+    if native_prelude_tokens.strip():
+        payload["native_prelude"] = _prelude_steps(native_prelude_tokens)
+    return payload
+
+
+def select_active_script_for_engine(payload: Dict[str, Any], is_wolf_desktop: bool) -> Dict[str, Any]:
+    """Returns an active-script payload with the appropriate prelude selected for the target engine."""
+    selected = dict(payload)
+    if not is_wolf_desktop and "native_prelude" in payload:
+        selected["prelude"] = payload["native_prelude"]
+    return selected
 
 
 @dataclass
@@ -245,6 +261,8 @@ def get_windows_temp_posix() -> Optional[Path]:
             ["powershell.exe", "-NoProfile", "-Command", "[IO.Path]::GetTempPath()"],
             stdin=subprocess.DEVNULL,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
         ).strip()
         if win_tmp:
@@ -358,6 +376,8 @@ def query_host_metadata(wolf_desktop_bin: Optional[Path] = None) -> Dict[str, An
                 ["powershell.exe", "-NoProfile", "-Command", ps],
                 stdin=subprocess.DEVNULL,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=15,
             ).strip()
             meta["windows_host"] = json.loads(out)
@@ -434,6 +454,8 @@ def measure_live_powershell(
     active_seconds: float = 8.0,
     skip_active: bool = False,
     active_script_json: Optional[Path] = None,
+    verify_screenshot_dir: Optional[Path] = None,
+    verify_tag: str = "",
 ) -> Dict[str, Any]:
     """Executes live Windows benchmark iterations via PowerShell using tools/benchmark_runner.ps1."""
     repo_root = Path(__file__).resolve().parent.parent
@@ -480,6 +502,11 @@ def measure_live_powershell(
         cmd.extend(["-PacingLogPrefix", pacing_prefix_win])
     if active_script_json and active_script_json.exists():
         cmd.extend(["-ActiveScriptJson", to_win_path(active_script_json)])
+    if verify_screenshot_dir is not None:
+        verify_screenshot_dir.mkdir(parents=True, exist_ok=True)
+        cmd.extend(["-VerifyScreenshotDir", to_win_path(verify_screenshot_dir)])
+        if verify_tag:
+            cmd.extend(["-VerifyTag", verify_tag])
 
     per_iter_timeout = int(idle_seconds + (0 if skip_active else active_seconds) + 25)
     try:
@@ -771,6 +798,7 @@ def run_benchmarks(
     headless_ticks: int = 600,
     no_stage: bool = False,
     active_scripts: Optional[Dict[str, str]] = None,
+    verify_screenshots: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Executes the empirical benchmark suite comparing Game.exe and wolf-desktop."""
     repo_root = Path(__file__).resolve().parent.parent
@@ -815,13 +843,24 @@ def run_benchmarks(
                 live_game_path = live_targets[idx][1]
                 if game_path is None or not game_path.exists() or live_game_path is None:
                     continue
-                script_file: Optional[Path] = None
+                native_script_file: Optional[Path] = None
+                desktop_script_file: Optional[Path] = None
                 script_spec = (active_scripts or {}).get(label)
                 if script_spec:
                     payload = build_active_script_payload(script_spec)
                     script_dir = stage_root or win_tmp or Path(tempfile.gettempdir())
-                    script_file = script_dir / f"active_script_{idx}.json"
-                    script_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+                    native_script_file = script_dir / f"active_script_{idx}_native.json"
+                    native_script_file.write_text(
+                        json.dumps(select_active_script_for_engine(payload, is_wolf_desktop=False), indent=2),
+                        encoding="utf-8",
+                    )
+                    desktop_script_file = script_dir / f"active_script_{idx}_desktop.json"
+                    desktop_script_file.write_text(
+                        json.dumps(select_active_script_for_engine(payload, is_wolf_desktop=True), indent=2),
+                        encoding="utf-8",
+                    )
+
+                label_slug = re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_") or f"game_{idx}"
 
                 exe = game_exe or (live_game_path / "Game.exe")
                 if exe.exists():
@@ -834,7 +873,9 @@ def run_benchmarks(
                         idle_seconds=idle_seconds,
                         active_seconds=active_seconds,
                         skip_active=skip_active,
-                        active_script_json=script_file,
+                        active_script_json=native_script_file,
+                        verify_screenshot_dir=verify_screenshots,
+                        verify_tag=f"{label_slug}__game",
                     )
                     results.append(_build_engine_result("Official Game.exe (Win32)", label, raw_game))
 
@@ -847,7 +888,9 @@ def run_benchmarks(
                     idle_seconds=idle_seconds,
                     active_seconds=active_seconds,
                     skip_active=skip_active,
-                    active_script_json=script_file,
+                    active_script_json=desktop_script_file,
+                    verify_screenshot_dir=verify_screenshots,
+                    verify_tag=f"{label_slug}__hw",
                 )
 
                 sys.stderr.write(f"[Windows Live] EasyWolf Software on {label} ({iterations} iters)...\n")
@@ -860,7 +903,9 @@ def run_benchmarks(
                     idle_seconds=idle_seconds,
                     active_seconds=active_seconds,
                     skip_active=skip_active,
-                    active_script_json=script_file,
+                    active_script_json=desktop_script_file,
+                    verify_screenshot_dir=verify_screenshots,
+                    verify_tag=f"{label_slug}__sw",
                 )
 
                 # Real EasyWolf save parse measurement if a SaveData*.sav exists
@@ -870,14 +915,17 @@ def run_benchmarks(
                 elif idx == 1 and v3_save:
                     save_candidate = v3_save
                 else:
-                    save02 = game_path / "Save/SaveData02.sav"
-                    save01 = game_path / "Save/SaveData01.sav"
-                    if script_spec and "down,z,down" in script_spec.lower() and save02.exists():
-                        save_candidate = save02
-                    elif save01.exists():
-                        save_candidate = save01
-                    elif save02.exists():
-                        save_candidate = save02
+                    save_candidates = sorted(
+                        (
+                            p
+                            for p in (game_path / "Save").glob("SaveData[0-9][0-9].sav")
+                            if p.name != "SaveData99.sav"
+                        ),
+                        key=lambda p: p.stat().st_mtime,
+                        reverse=True,
+                    )
+                    if save_candidates:
+                        save_candidate = save_candidates[0]
 
                 save_samples: List[float] = []
                 if save_candidate and save_candidate.exists():
@@ -1070,7 +1118,13 @@ def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:
         "--active-script",
         action="append",
         default=[],
-        help="Optional per-target gameplay script 'Display Label=path.(json|ewbug.zip)[|prelude_tokens]' (repeatable)",
+        help="Optional per-target gameplay script 'Display Label=path.(json|ewbug.zip)[|prelude_tokens[|native_prelude_tokens]]' (repeatable)",
+    )
+    parser.add_argument(
+        "--verify-screenshots",
+        type=Path,
+        default=None,
+        help="Optional directory to save iteration-0 active_start/active_end PrintWindow screenshots per engine",
     )
     parser.add_argument("--output", type=Path, default=None, help="Path to save output JSON benchmark results")
     parser.add_argument("--format", choices=["json", "markdown"], default="markdown", help="Output display format")
@@ -1099,6 +1153,7 @@ def main() -> None:
         headless_ticks=args.headless_ticks,
         no_stage=args.no_stage,
         active_scripts=active_scripts,
+        verify_screenshots=args.verify_screenshots,
     )
 
     if args.output:
