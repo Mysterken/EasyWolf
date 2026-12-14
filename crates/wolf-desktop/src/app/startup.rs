@@ -50,6 +50,11 @@ impl AfterFirstFrame {
         }
     }
 
+    /// Whether the first frame is on screen and nothing is left to do after it.
+    pub(super) const fn is_done(&self) -> bool {
+        self.presented && self.next_step().is_none()
+    }
+
     /// Notes that `step` ran; `finished` says whether it has nothing more to do (the last
     /// pipeline was built). The pads and the fonts take one step each.
     pub(super) const fn ran(&mut self, step: IdleStep, finished: bool) {
@@ -119,7 +124,9 @@ mod tests {
             assert_eq!(work.next_step(), Some(IdleStep::WarmPipeline));
             work.ran(IdleStep::WarmPipeline, false);
         }
+        assert!(!work.is_done(), "a pipeline is left");
         work.ran(IdleStep::WarmPipeline, true);
+        assert!(work.is_done());
         assert_eq!(work.next_step(), None, "all done");
         work.presented();
         assert_eq!(work.next_step(), None, "later frames start nothing again");

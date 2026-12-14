@@ -1,11 +1,14 @@
 //! A redraw: the frame-locked ticks, the game's frame (held while the settings freeze
-//! it), the overlay, the present and the pacing figures.
+//! it), the overlay, the present (left out while it would change nothing) and the pacing
+//! figures.
 
+use super::present_gate::PresentState;
 use super::*;
 
 impl DesktopApp {
     /// The window asked for a frame.
     pub(super) fn on_redraw(&mut self) {
+        self.present_gate.begin_redraw();
         self.take_audio_links();
         self.poll_pads();
         // Frame-locked ticks run first, so the frame shows their result.
@@ -86,8 +89,10 @@ impl DesktopApp {
         let Some(presenter) = &mut self.presenter else {
             return;
         };
-        presenter.set_look(ScaleLook::of(&self.options, self.session.settings()));
-        presenter.set_vsync(self.session.settings().vsync_mode);
+        let look = ScaleLook::of(&self.options, self.session.settings());
+        let vsync = self.session.settings().vsync_mode;
+        presenter.set_look(look);
+        presenter.set_vsync(vsync);
         let size = presenter.window().inner_size();
         let detailed = self.session.settings().hud_mode == HudMode::Detailed;
         self.host.set_audio_telemetry(
@@ -100,7 +105,22 @@ impl DesktopApp {
         self.session
             .compose_with_host(size.width, size.height, &stats, Some(&self.host));
         self.host.record_ui_overlay(composed.elapsed());
-        let timing = presenter.present(&self.host, self.session.layer());
+        let layer = self.session.layer();
+        let state = PresentState {
+            scene: self.host.frame_generation(),
+            gpu: self.host.gpu_frame().is_some(),
+            window: (size.width, size.height),
+            look,
+            vsync,
+            overlay: (layer.revision(), layer.size()),
+        };
+        // While start-up work is left, every frame is presented.
+        if self.after_first_frame.is_done() && self.present_gate.skips(&state, locked) {
+            self.pacing.frame_skipped(Instant::now());
+            return;
+        }
+        let timing = presenter.present(&self.host, layer);
+        self.present_gate.record(state, timing);
         if timing.shown {
             self.after_first_frame.presented();
             if let Some(rendered) = rendered {

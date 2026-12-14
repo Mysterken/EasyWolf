@@ -531,7 +531,9 @@ impl EngineHost {
     /// own and not another's: a front end
     /// that uploaded the frame of this generation (at the size it still has) shows the same pixels
     /// again without uploading them again. Changes too when the frame shown changes without a
-    /// render (the UI scale, "Extend Map").
+    /// render (the UI scale, "Extend Map", the scene renderer attached or detached). A CPU frame
+    /// advances it at every render; a GPU frame only when the renderer drew one, so it stays
+    /// while the scene stands still.
     pub fn frame_generation(&self) -> u64 {
         self.frame_generation
     }

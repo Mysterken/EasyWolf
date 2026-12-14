@@ -720,3 +720,133 @@ fn stretched_tinted_and_blended_planar_pictures_match_the_cpu() {
         assert_eq!(gpu.trim(), 1, "planes nothing draws go");
     }
 }
+
+/// A background of `color` with one patterned blit.
+fn still(texture: &Texture, color: Color) -> DrawList<'_> {
+    let mut list = DrawList::new(color);
+    let drawn = list.texture_by_content(texture);
+    list.blit(drawn, Rect::new(0, 0, 16, 16), (3, 5), Paint::PLAIN);
+    list
+}
+
+#[test]
+fn an_unchanged_frame_is_not_drawn_again_and_keeps_its_pixels() {
+    let Some(mut gpu) = renderer() else { return };
+    let texture = patterned(16, 16, 3);
+    assert!(
+        gpu.render_if_changed(&still(&texture, BACKGROUND), SIZE),
+        "the first frame"
+    );
+    let (drawn, revision) = (gpu.read_back().expect("a frame"), gpu.output_revision());
+    assert_eq!(gpu.stats().uploads, 1);
+    for _ in 0..3 {
+        assert!(!gpu.render_if_changed(&still(&texture, BACKGROUND), SIZE));
+    }
+    assert_eq!(gpu.output_revision(), revision);
+    assert_eq!((gpu.stats().uploads, gpu.stats().upload_bytes), (0, 0));
+    assert_eq!(gpu.stats().instances, 1, "the figures of the frame held");
+    assert_eq!(gpu.read_back().expect("a frame"), drawn);
+
+    // Another list, size or texture is drawn, and only once.
+    let other = patterned(16, 16, 4);
+    for (texture, color, size) in [
+        (&texture, Color::BLACK, SIZE),
+        (&texture, Color::BLACK, (SIZE.0, SIZE.1 + 1)),
+        (&other, Color::BLACK, (SIZE.0, SIZE.1 + 1)),
+    ] {
+        let before = gpu.output_revision();
+        assert!(gpu.render_if_changed(&still(texture, color), size));
+        assert_ne!(gpu.output_revision(), before);
+        assert!(!gpu.render_if_changed(&still(texture, color), size));
+    }
+}
+
+type RendererChange = fn(&mut GpuRenderer, &FrameBuffer);
+
+#[test]
+fn whatever_may_have_changed_the_output_has_the_next_frame_drawn() {
+    let Some(mut gpu) = renderer() else { return };
+    let texture = patterned(16, 16, 3);
+    let held = cleared(SIZE, Color::WHITE);
+    let changes: [(&str, RendererChange); 5] = [
+        ("trim", |gpu, _| {
+            gpu.trim();
+        }),
+        ("a capture loaded", |gpu, frame| {
+            gpu.load_capture(CaptureSlot(0), frame);
+        }),
+        ("a capture dropped", |gpu, _| {
+            gpu.drop_capture(CaptureSlot(0))
+        }),
+        ("the caller's word", |gpu, _| gpu.invalidate_frame()),
+        ("a plain render", |gpu, _| {
+            gpu.render(&DrawList::new(Color::BLACK), SIZE);
+        }),
+    ];
+    assert!(gpu.render_if_changed(&still(&texture, BACKGROUND), SIZE));
+    let first = gpu.read_back().expect("a frame");
+    for (what, change) in changes {
+        let before = gpu.output_revision();
+        change(&mut gpu, &held);
+        assert_ne!(gpu.output_revision(), before, "{what}");
+        assert!(
+            gpu.render_if_changed(&still(&texture, BACKGROUND), SIZE),
+            "{what}"
+        );
+        assert_eq!(gpu.read_back().expect("a frame"), first, "{what}");
+        assert!(
+            !gpu.render_if_changed(&still(&texture, BACKGROUND), SIZE),
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn a_frame_that_writes_a_capture_is_drawn_every_time() {
+    let Some(mut gpu) = renderer() else { return };
+    let texture = patterned(16, 16, 3);
+    let list = || {
+        let mut list = still(&texture, BACKGROUND);
+        list.effect(Effect::Capture(CaptureSlot(0)));
+        list
+    };
+    for _ in 0..3 {
+        assert!(gpu.render_if_changed(&list(), SIZE));
+    }
+    // And the frame after it is drawn too: it may show what the capture now holds.
+    let mut pasted = DrawList::new(Color::BLACK);
+    pasted.effect(Effect::Paste {
+        slot: CaptureSlot(0),
+        at: (0, 0),
+    });
+    assert!(gpu.render_if_changed(&pasted, SIZE));
+    assert!(!gpu.render_if_changed(&pasted, SIZE));
+    assert!(gpu.render_if_changed(&list(), SIZE));
+    assert!(gpu.render_if_changed(&pasted, SIZE));
+}
+
+#[test]
+fn a_frame_with_a_quad_left_out_is_tried_again() {
+    let Some(mut gpu) = renderer() else { return };
+    let texture = patterned(16, 16, 3);
+    let list = || {
+        let mut list = still(&texture, BACKGROUND);
+        list.push(Quad {
+            texture: crate::gpu::draw_list::TexRef(99),
+            cell: Rect::new(0, 0, 1, 1),
+            shape: Shape::Axis {
+                at: (0, 0),
+                size: (1, 1),
+                flip: (false, false),
+            },
+            filter: Filter::Nearest,
+            paint: Paint::PLAIN,
+            mask_color: [0; 3],
+            band: None,
+        });
+        list
+    };
+    for _ in 0..2 {
+        assert!(gpu.render_if_changed(&list(), SIZE));
+    }
+}

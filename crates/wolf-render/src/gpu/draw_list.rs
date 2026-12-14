@@ -468,6 +468,187 @@ impl<'a> DrawList<'a> {
     pub fn effect(&mut self, effect: Effect) {
         self.commands.push(Command::Effect(effect));
     }
+
+    /// Whether drawing the frame stores into a capture slot ([`Effect::Capture`]): such a frame
+    /// does more than fill the target, so it is drawn even when the target already shows it.
+    #[must_use]
+    pub fn writes_capture(&self) -> bool {
+        self.commands
+            .iter()
+            .any(|command| matches!(command, Command::Effect(Effect::Capture(_))))
+    }
+
+    /// A 128-bit hash of everything that decides the pixels of this frame on a `size` target:
+    /// the size, the clear color, each command in order, and for each texture a command reads its
+    /// [`TextureKey`], format, size and revision (which stand for its pixels, as they do for the
+    /// atlas).
+    ///
+    /// Frames with the same hash are the same frame, barring a 128-bit collision. What a capture
+    /// slot holds is not part of it (a command names the slot by number): whoever compares
+    /// hashes must forget the old one when a slot changes.
+    #[must_use]
+    pub fn fingerprint(&self, size: (u32, u32)) -> u128 {
+        let mut print = Fingerprint::new();
+        print.word(pair(size.0, size.1));
+        print.word(u64::from(self.clear.to_u32_rgba()));
+        print.word(self.commands.len() as u64);
+        for command in &self.commands {
+            match *command {
+                Command::Quad(quad) => {
+                    print.word(1);
+                    self.print_quad(&mut print, quad);
+                }
+                Command::Effect(effect) => {
+                    print.word(2);
+                    self.print_effect(&mut print, effect);
+                }
+            }
+        }
+        print.0
+    }
+
+    fn print_texture(&self, print: &mut Fingerprint, texref: TexRef) {
+        let Some(&TextureEntry {
+            key,
+            source,
+            revision,
+        }) = self.texture_entry(texref)
+        else {
+            print.word(u64::MAX);
+            return;
+        };
+        let (format, (width, height)) = match source {
+            Source::Rgba { size, .. } => (1, size),
+            Source::Mask { size, .. } => (2, size),
+            Source::Yuv420 { size, .. } => (3, size),
+        };
+        print.word(format);
+        print.word(key.0);
+        print.word(revision);
+        print.word(pair(width, height));
+    }
+
+    // Every type here is taken apart field by field, so that a new field cannot be left out.
+    fn print_quad(&self, print: &mut Fingerprint, quad: Quad) {
+        let Quad {
+            texture,
+            cell:
+                Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                },
+            shape,
+            filter,
+            paint:
+                Paint {
+                    bright: [red, green, blue],
+                    opacity,
+                    blend,
+                },
+            mask_color: [mask_red, mask_green, mask_blue],
+            band,
+        } = quad;
+        self.print_texture(print, texture);
+        print.word(pair(x, y));
+        print.word(pair(width, height));
+        match shape {
+            Shape::Axis { at, size, flip } => {
+                print.word(u64::from(flip.0) | u64::from(flip.1) << 1);
+                print.word(signed_pair(at));
+                print.word(pair(size.0, size.1));
+            }
+            Shape::Affine { corners, clip } => {
+                print.word(4 | u64::from(clip));
+                for (x, y) in corners {
+                    print.word(pair(x.to_bits(), y.to_bits()));
+                }
+            }
+        }
+        print.word(pair(filter as u32, blend as u32));
+        print.word(pair(red, green));
+        print.word(pair(blue, u32::from(opacity)));
+        print.word(u64::from(u32::from_le_bytes([
+            mask_red, mask_green, mask_blue, 0,
+        ])));
+        print.word(band.map_or(0, |RowBand { from_row, opacity }| {
+            1 << 63 | u64::from(from_row) << 8 | u64::from(opacity)
+        }));
+    }
+
+    fn print_effect(&self, print: &mut Fingerprint, effect: Effect) {
+        match effect {
+            Effect::Tone([red, green, blue]) => {
+                print.word(1);
+                print.word(signed_pair((red, green)));
+                print.word(signed_pair((blue, 0)));
+            }
+            Effect::Flash {
+                color: [red, green, blue],
+                alpha,
+            } => {
+                print.word(2);
+                print.word(u64::from(u32::from_le_bytes([red, green, blue, alpha])));
+            }
+            Effect::Capture(CaptureSlot(slot)) => {
+                print.word(3);
+                print.word(u64::from(slot));
+            }
+            Effect::Transition {
+                frozen: CaptureSlot(slot),
+                alpha,
+            } => {
+                print.word(4);
+                print.word(pair(u32::from(slot), u32::from(alpha)));
+            }
+            Effect::RuleTransition {
+                frozen: CaptureSlot(slot),
+                rule,
+                alpha,
+            } => {
+                print.word(5);
+                print.word(pair(u32::from(slot), u32::from(alpha)));
+                self.print_texture(print, rule);
+            }
+            Effect::Upscale(factor) => {
+                print.word(6);
+                print.word(u64::from(factor));
+            }
+            Effect::Paste {
+                slot: CaptureSlot(slot),
+                at,
+            } => {
+                print.word(7);
+                print.word(u64::from(slot));
+                print.word(signed_pair(at));
+            }
+        }
+    }
+}
+
+/// The running hash of [`DrawList::fingerprint`]: one 128-bit multiply and fold per word. A step
+/// is a bijection of the state for a given word and of the word for a given state, so two streams
+/// of equal length that differ in one word never hash alike.
+struct Fingerprint(u128);
+
+impl Fingerprint {
+    const fn new() -> Self {
+        Self(0x6C62_272E_07BB_0142_62B8_2175_6295_C58D)
+    }
+
+    const fn word(&mut self, word: u64) {
+        let mixed = (self.0 ^ word as u128).wrapping_mul(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835);
+        self.0 = mixed ^ (mixed >> 67);
+    }
+}
+
+const fn pair(low: u32, high: u32) -> u64 {
+    low as u64 | (high as u64) << 32
+}
+
+const fn signed_pair((low, high): (i32, i32)) -> u64 {
+    pair(low.cast_unsigned(), high.cast_unsigned())
 }
 
 /// The per-pixel values of a transition rule image, as `apply_rule_transition` reads them: the
@@ -846,6 +1027,211 @@ mod tests {
         assert_eq!(i.flags[0], flag::AFFINE | flag::CLIP_UV);
         assert_eq!(i.corners_top, [0.0, 1.0, 2.0, 3.0]);
         assert_eq!(i.corners_bottom, [4.0, 5.0, 6.0, 7.0]);
+    }
+
+    type QuadChange = fn(&mut Quad);
+
+    /// A frame of one quad, one effect and a rule wipe over the given textures.
+    fn printed<'a>(texture: &'a Texture, rule: &'a [u8]) -> DrawList<'a> {
+        let mut list = DrawList::new(Color::BLACK);
+        let drawn = list.texture(TextureKey(7), texture);
+        let rule = list.mask(TextureKey(8), (2, 2), rule);
+        list.push(Quad {
+            texture: drawn,
+            ..quad(0, BlendMode::Normal)
+        });
+        list.effect(Effect::Tone([1, 2, 3]));
+        list.effect(Effect::RuleTransition {
+            frozen: CaptureSlot(0),
+            rule,
+            alpha: 9,
+        });
+        list
+    }
+
+    #[test]
+    fn the_fingerprint_follows_every_input_of_the_pixels() {
+        let texture = Texture::from_rgba(4, 4, vec![Color::WHITE; 16]).unwrap();
+        let bytes = [0, 1, 2, 3];
+        let base = printed(&texture, &bytes);
+        let size = (320, 240);
+        let print = base.fingerprint(size);
+        assert_eq!(printed(&texture, &bytes).fingerprint(size), print);
+        assert_ne!(base.fingerprint((240, 320)), print, "target size");
+        assert_ne!(base.fingerprint((320, 241)), print, "target size");
+
+        let mut seen = vec![print];
+        let mut differs = |what: &str, change: &dyn Fn(&mut DrawList<'_>)| {
+            let mut list = base.clone();
+            change(&mut list);
+            let changed = list.fingerprint(size);
+            assert!(!seen.contains(&changed), "{what}");
+            seen.push(changed);
+        };
+        let quads: [(&str, QuadChange); 17] = [
+            ("cell origin", |q| q.cell.x = 1),
+            ("cell size", |q| q.cell.height = 3),
+            ("filter", |q| q.filter = Filter::Bilinear),
+            ("toned filter", |q| q.filter = Filter::BilinearToned),
+            ("tint", |q| q.paint.bright[2] = 254),
+            ("opacity", |q| q.paint.opacity = 254),
+            ("blend", |q| q.paint.blend = BlendMode::Add),
+            ("mask color", |q| q.mask_color[1] = 1),
+            ("band", |q| {
+                q.band = Some(RowBand {
+                    from_row: 0,
+                    opacity: 0,
+                });
+            }),
+            ("position", |q| {
+                q.shape = Shape::Axis {
+                    at: (-1, 0),
+                    size: (4, 4),
+                    flip: (false, false),
+                };
+            }),
+            ("stretch", |q| {
+                q.shape = Shape::Axis {
+                    at: (0, 0),
+                    size: (4, 5),
+                    flip: (false, false),
+                };
+            }),
+            ("flip x", |q| {
+                q.shape = Shape::Axis {
+                    at: (0, 0),
+                    size: (4, 4),
+                    flip: (true, false),
+                };
+            }),
+            ("flip y", |q| {
+                q.shape = Shape::Axis {
+                    at: (0, 0),
+                    size: (4, 4),
+                    flip: (false, true),
+                };
+            }),
+            ("affine", |q| {
+                q.shape = Shape::Affine {
+                    corners: [(0.0, 0.0); 4],
+                    clip: false,
+                };
+            }),
+            ("corner", |q| {
+                q.shape = Shape::Affine {
+                    corners: [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.5)],
+                    clip: false,
+                };
+            }),
+            ("clip", |q| {
+                q.shape = Shape::Affine {
+                    corners: [(0.0, 0.0); 4],
+                    clip: true,
+                };
+            }),
+            ("missing texture", |q| q.texture = TexRef(99)),
+        ];
+        for (what, change) in quads {
+            differs(what, &|list| {
+                let Command::Quad(quad) = &mut list.commands[0] else {
+                    panic!("the quad comes first");
+                };
+                change(quad);
+            });
+        }
+        for (what, effect) in [
+            ("tone", Effect::Tone([1, 2, 4])),
+            (
+                "flash",
+                Effect::Flash {
+                    color: [1, 2, 3],
+                    alpha: 0,
+                },
+            ),
+            ("capture", Effect::Capture(CaptureSlot(0))),
+            (
+                "transition",
+                Effect::Transition {
+                    frozen: CaptureSlot(0),
+                    alpha: 9,
+                },
+            ),
+            ("upscale", Effect::Upscale(2)),
+            (
+                "paste",
+                Effect::Paste {
+                    slot: CaptureSlot(0),
+                    at: (0, 0),
+                },
+            ),
+            (
+                "paste position",
+                Effect::Paste {
+                    slot: CaptureSlot(0),
+                    at: (0, -1),
+                },
+            ),
+        ] {
+            differs(what, &|list| list.commands[1] = Command::Effect(effect));
+        }
+        differs("wipe progress", &|list| {
+            let Command::Effect(Effect::RuleTransition { alpha, .. }) = &mut list.commands[2]
+            else {
+                panic!("the wipe comes last");
+            };
+            *alpha = 10;
+        });
+        differs("clear color", &|list| list.clear = Color::WHITE);
+        differs("order", &|list| list.commands.swap(0, 1));
+        differs("a command less", &|list| {
+            list.commands.pop();
+        });
+        differs("a command more", &|list| list.effect(Effect::Tone([0; 3])));
+        for index in 0..2 {
+            differs("key", &|list| list.textures[index].key = TextureKey(100));
+            differs("revision", &|list| list.textures[index].revision = 1);
+        }
+        differs("texture size", &|list| {
+            list.textures[0].source = Source::Rgba {
+                size: (2, 8),
+                pixels: &[],
+            };
+        });
+        differs("texture format", &|list| {
+            list.textures[0].source = Source::Mask {
+                size: (4, 4),
+                bytes: &[],
+            };
+        });
+    }
+
+    #[test]
+    fn each_frame_of_a_stream_has_its_own_fingerprint() {
+        let mut stream = crate::TextureStream::new();
+        let mut texture = Texture::from_rgba(4, 4, vec![Color::BLACK; 16]).unwrap();
+        let prints: Vec<u128> = (0..3)
+            .map(|_| {
+                stream.stamp(&mut texture);
+                let mut list = DrawList::new(Color::BLACK);
+                let drawn = list.texture(TextureKey::of_stream(1), &texture);
+                list.blit(drawn, Rect::new(0, 0, 4, 4), (0, 0), Paint::PLAIN);
+                list.fingerprint((4, 4))
+            })
+            .collect();
+        assert!(prints[0] != prints[1] && prints[1] != prints[2] && prints[0] != prints[2]);
+    }
+
+    #[test]
+    fn only_a_capture_stores_outside_the_target() {
+        let mut list = DrawList::new(Color::BLACK);
+        list.effect(Effect::Upscale(2));
+        list.effect(Effect::Paste {
+            slot: CaptureSlot(0),
+            at: (0, 0),
+        });
+        assert!(!list.writes_capture());
+        list.effect(Effect::Capture(CaptureSlot(1)));
+        assert!(list.writes_capture());
     }
 
     #[test]

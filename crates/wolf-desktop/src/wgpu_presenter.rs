@@ -1126,11 +1126,15 @@ impl WgpuPresenter {
             return none;
         }
         let acquiring = Instant::now();
+        let mut suboptimal = false;
         let output = match self.surface.get_current_texture() {
             // A suboptimal frame still matches the configuration well enough to draw; the next
             // resize event reconfigures it.
-            wgpu::CurrentSurfaceTexture::Success(output)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(output) => output,
+            wgpu::CurrentSurfaceTexture::Success(output) => output,
+            wgpu::CurrentSurfaceTexture::Suboptimal(output) => {
+                suboptimal = true;
+                output
+            }
             // The swapchain no longer matches the window: rebuild it and let
             // the next frame draw.
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -1172,6 +1176,7 @@ impl WgpuPresenter {
             shown: true,
             acquire,
             present: submitting.elapsed(),
+            suboptimal,
         }
     }
 

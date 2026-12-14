@@ -22,6 +22,9 @@ pub struct PresentTiming {
     pub acquire: Duration,
     /// Time submitting the frame and presenting it.
     pub present: Duration,
+    /// The swapchain took the frame but no longer matches the window well: present again,
+    /// changed or not.
+    pub suboptimal: bool,
 }
 
 /// Collects the pacing of one run.
@@ -101,6 +104,16 @@ impl PacingSession {
     /// `render()` took `spent`.
     pub fn note_render(&mut self, spent: Duration) {
         self.stats.note_render(spent);
+    }
+
+    /// A redraw at `now` presented nothing, the screen showing its frame already
+    /// ([`PacingStats::note_skipped`]).
+    pub fn frame_skipped(&mut self, now: Instant) {
+        self.stats.note_skipped();
+        if let Some(log) = &mut self.log {
+            // Rows from before a long still scene do not wait for it to end.
+            log.flush_if_due(now);
+        }
     }
 
     /// A frame was presented and the present returned at `now`. Returns the overlay's
@@ -189,6 +202,7 @@ mod tests {
             shown: true,
             acquire: Duration::from_micros(300),
             present: Duration::from_micros(200),
+            suboptimal: false,
         }
     }
 
@@ -279,5 +293,58 @@ mod tests {
             .expect("figures");
         assert_eq!((hud.late_1ms, hud.late_4ms, hud.double_ticks), (1, 1, 1));
         assert_eq!(hud.present_p95_us, 20_000);
+    }
+
+    #[test]
+    fn a_still_interval_is_counted_and_not_read_as_a_late_present() {
+        let dir = scratch("still");
+        let csv = dir.join("run.csv");
+        let start = Instant::now();
+        let mut session = PacingSession::new(start, Some(&csv));
+        let mut at = 0;
+        let mut present = |session: &mut PacingSession, after: u64| {
+            at += after;
+            session.frame_presented(start + ms(at), timing(), true)
+        };
+        for _ in 0..10 {
+            present(&mut session, 17);
+        }
+        // Two seconds of a still screen, with a key that changed nothing.
+        for n in 0..120 {
+            session.note_input(start + ms(170 + n * 17));
+            session.note_ticks(
+                start + ms(170 + n * 17),
+                ms(17),
+                start + ms(170 + n * 17),
+                1,
+                ms(1),
+            );
+            session.frame_skipped(start + ms(170 + n * 17));
+        }
+        present(&mut session, 2_057);
+        for _ in 0..40 {
+            present(&mut session, 17);
+        }
+        let summary = session.stats.summary();
+        assert_eq!(summary.frames, 51);
+        assert_eq!(summary.ticks, 120, "the ticks ran");
+        assert_eq!(summary.skipped_frames, 120);
+        assert_eq!(
+            summary.interval.count, 49,
+            "neither the first nor the one after"
+        );
+        assert_eq!(
+            (summary.interval.p99, summary.interval.max),
+            (17_000, 17_000)
+        );
+        assert_eq!(summary.irregular_intervals, 0);
+        assert_eq!(summary.input_latency.count, 0);
+        session.finish();
+        let rows = std::fs::read_to_string(&csv).unwrap();
+        // The resumed frame carries no interval and none of the still frames' work.
+        assert_eq!(rows.lines().nth(11), Some("2227000,,0,0,0,0,300,200,"));
+        let text = std::fs::read_to_string(summary_path(&csv)).unwrap();
+        assert!(text.contains("static frames not presented: 120"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -179,6 +179,10 @@ impl EngineHost {
     /// picture budget ([`Self::set_texture_budget`]).
     pub fn attach_gpu_renderer(&mut self, mut renderer: GpuRenderer) {
         renderer.set_budget(self.picture_budget.limit().map(|bytes| bytes as u64));
+        // Whatever it drew last, the frames since were not its own.
+        renderer.invalidate_frame();
+        // The frame shown is another one, rendered or not.
+        self.frame_generation = self.frame_generation.wrapping_add(1);
         self.gpu = GpuFrames {
             renderer: Some(renderer),
             ..GpuFrames::default()
@@ -193,6 +197,7 @@ impl EngineHost {
         self.sync_video_textures();
         self.videos.planes.clear();
         let renderer = self.gpu.renderer.take();
+        self.frame_generation = self.frame_generation.wrapping_add(1);
         self.gpu = GpuFrames::default();
         renderer
     }
@@ -248,6 +253,10 @@ impl EngineHost {
             self.framebuffer = top_left(&shown, nominal);
         }
         self.gpu.cpu_stale = false;
+        // The frame is in the host's hands now, to change as it likes: the next one is drawn.
+        if let Some(renderer) = self.gpu.renderer.as_mut() {
+            renderer.invalidate_frame();
+        }
     }
 
     /// [`Self::framebuffer`] from the capture of the scene before the UI scale's enlargement.
@@ -323,12 +332,19 @@ impl EngineHost {
         let Some(mut renderer) = self.gpu.renderer.take() else {
             return false;
         };
+        let before = renderer.output_revision();
         self.draw_gpu_frame(&mut renderer);
+        // A frame identical to the one the target holds is not drawn again, and the front end
+        // is told so by a frame generation that stays.
+        let drawn = renderer.output_revision() != before;
         let stats = renderer.stats();
         self.gpu.renderer = Some(renderer);
         let hud = &mut self.gpu.hud;
         hud.stats = stats;
-        hud.gpu_frames += 1;
+        if drawn {
+            hud.gpu_frames += 1;
+            self.frame_generation = self.frame_generation.wrapping_add(1);
+        }
         self.gpu.shows_gpu_frame = true;
         self.gpu.cpu_stale = true;
         true
@@ -390,12 +406,11 @@ impl EngineHost {
                 FrameKind::Hidden => self.push_transition(&mut list),
                 FrameKind::Veil | FrameKind::Scene => {}
             }
-            renderer.render(&list, shown);
+            renderer.render_if_changed(&list, shown);
             if loading.is_some() {
                 self.boot_loading_texture = loading;
             }
         }
-        self.frame_generation = self.frame_generation.wrapping_add(1);
     }
 
     /// Loads the frozen frame into its capture slot when it changed, and turns the transition's
@@ -772,7 +787,7 @@ impl EngineHost {
         let mut list = DrawList::new(self.clear_color);
         self.push_scene(&mut list, keys, (fonts, shaken, scene), (nominal, (0, 0)));
         self.push_screen(&mut list, keys, fonts, (shown, scale));
-        renderer.render(&list, shown);
+        renderer.render_if_changed(&list, shown);
     }
 
     /// An "Extend Map" frame in three lists: the wide scene ([`WIDE_SLOT`]); the game's frame cut
@@ -801,7 +816,7 @@ impl EngineHost {
         let mut list = DrawList::new(self.clear_color);
         self.push_scene(&mut list, keys, (fonts, wide, &scene), (wide_size, *inset));
         list.effect(Effect::Capture(WIDE_SLOT));
-        renderer.render(&list, wide_size);
+        renderer.render_if_changed(&list, wide_size);
         let mut list = DrawList::new(self.clear_color);
         let cut = (inset.0.saturating_neg(), inset.1.saturating_neg());
         list.effect(Effect::Paste {
@@ -810,7 +825,7 @@ impl EngineHost {
         });
         self.push_screen(&mut list, keys, fonts, (shown, scale));
         list.effect(Effect::Capture(INNER_SLOT));
-        renderer.render(&list, shown);
+        renderer.render_if_changed(&list, shown);
         let mut list = DrawList::new(self.clear_color);
         list.effect(Effect::Paste {
             slot: WIDE_SLOT,
@@ -825,7 +840,7 @@ impl EngineHost {
             slot: INNER_SLOT,
             at: (inset.0 * factor, inset.1 * factor),
         });
-        renderer.render(&list, (wide_size.0 * scale, wide_size.1 * scale));
+        renderer.render_if_changed(&list, (wide_size.0 * scale, wide_size.1 * scale));
     }
 
     /// Has `list` draw the videos that hand over planes from them: their pictures' textures
@@ -1218,6 +1233,41 @@ mod tests {
         }
         assert_eq!(host.gpu.bakes_done, done);
         assert_eq!(host.gpu.windows.as_ref().map(|layer| layer.key), key);
+    }
+
+    /// What a front end goes by to leave the screen alone: the frame generation, with the count
+    /// of frames the GPU drew.
+    fn shown_as(host: &EngineHost) -> (u64, u64) {
+        (host.frame_generation(), host.gpu.hud.gpu_frames)
+    }
+
+    #[test]
+    fn a_still_scene_keeps_its_frame_generation_until_something_changes() {
+        let Some(mut host) = host() else { return };
+        host.render();
+        let still = shown_as(&host);
+        for _ in 0..5 {
+            host.render();
+        }
+        assert_eq!(shown_as(&host), still);
+
+        open(&mut host, 101, &[], &["Hello."]);
+        host.render();
+        let message = shown_as(&host);
+        assert!(message.0 > still.0 && message.1 > still.1, "a window");
+
+        // Read back to the CPU, the frame is drawn anew.
+        host.sync_cpu_frame();
+        host.render();
+        assert!(shown_as(&host).0 > message.0);
+
+        // The renderer taken away and given back shows frames of its own again.
+        let before = host.frame_generation();
+        let renderer = host.detach_gpu_renderer().expect("a renderer");
+        let detached = host.frame_generation();
+        assert!(detached > before);
+        host.attach_gpu_renderer(renderer);
+        assert!(host.frame_generation() > detached);
     }
 
     #[test]

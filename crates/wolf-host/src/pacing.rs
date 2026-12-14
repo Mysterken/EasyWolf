@@ -228,6 +228,8 @@ pub struct Summary {
     pub zero_tick_frames: u64,
     /// Frame intervals far from the median interval.
     pub irregular_intervals: u64,
+    /// Redraws that presented nothing, the screen showing their frame already.
+    pub skipped_frames: u64,
 }
 
 /// What a front end knows about the display and the schedule, printed above
@@ -314,6 +316,7 @@ impl Summary {
             ms3(self.median_interval_us),
             self.irregular_intervals
         );
+        let _ = writeln!(text, "static frames not presented: {}", self.skipped_frames);
         text
     }
 }
@@ -357,6 +360,9 @@ pub struct PacingStats {
     next: usize,
     frames: u64,
     last_present: Option<Duration>,
+    /// Redraws presented nothing since [`Self::last_present`].
+    idle_gap: bool,
+    skipped: u64,
     /// The newest input event not yet consumed by a tick.
     unconsumed_input: Option<Duration>,
     pending: Pending,
@@ -379,6 +385,8 @@ impl PacingStats {
             next: 0,
             frames: 0,
             last_present: None,
+            idle_gap: false,
+            skipped: 0,
             unconsumed_input: None,
             pending: Pending::default(),
             ticks: 0,
@@ -428,14 +436,26 @@ impl PacingStats {
             .saturating_add(u64::from(micros(spent)));
     }
 
+    /// A redraw presented nothing, the screen showing its frame already. The work noted for it
+    /// is dropped with it (an input that changed nothing on screen has no latency to measure),
+    /// and the next presented frame has no interval: the time the screen stood still is not a
+    /// present that came late.
+    pub fn note_skipped(&mut self) {
+        self.skipped = self.skipped.saturating_add(1);
+        self.pending = Pending::default();
+        self.idle_gap = true;
+    }
+
     /// Closes the frame whose present returned at `times.at` and returns its record.
     pub fn end_frame(&mut self, times: PresentTimes) -> FrameRecord {
         let pending = std::mem::take(&mut self.pending);
         let clamp = |us: u64| u32::try_from(us).map_or(NONE - 1, |us| us.min(NONE - 1));
+        let idle_gap = std::mem::take(&mut self.idle_gap);
         let record = FrameRecord {
             at_us: u64::try_from(times.at.as_micros()).unwrap_or(u64::MAX),
             interval_us: self
                 .last_present
+                .filter(|_| !idle_gap)
                 .map_or(NONE, |last| micros(times.at.saturating_sub(last))),
             ticks: pending.ticks,
             tick_late_us: pending.late_us,
@@ -519,6 +539,7 @@ impl PacingStats {
             double_tick_wakes: self.double_tick_wakes,
             zero_tick_frames: self.zero_tick_frames,
             irregular_intervals: irregular,
+            skipped_frames: self.skipped,
         }
     }
 
