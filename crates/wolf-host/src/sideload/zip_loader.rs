@@ -517,6 +517,166 @@ pub fn load_archive_reading(
     }
 }
 
+/// The game in the archive `source`, whichever of `.zip`, `.7z` and `.rar` it is (told as
+/// [`load_archive`] tells them), for an archive too large to hold: it is read by ranges, and each
+/// file the game needs is unpacked in turn, handed to `store_entry` and held by the source that
+/// returns, so that no more than one file is unpacked here at a time.
+///
+/// # Errors
+///
+/// As [`load_archive`], and a `source` that cannot be read. An entry of a ZIP archive must also
+/// match the CRC-32 its directory records.
+pub fn load_archive_source_reading(
+    source: Arc<dyn ByteSource>,
+    names: ArchiveNames<'_>,
+    store_entry: impl FnMut(Vec<u8>) -> Arc<dyn ByteSource>,
+) -> Result<Sideloaded, SideloadError> {
+    let head = source_head(&*source)
+        .map_err(|error| SideloadError::new(format!("cannot read the archive: {error}")))?;
+    let len = source.len();
+    let reader = Arc::new(RangeReader::new(source));
+    let game = archive_over(ArchiveKind::from_magic(&head), reader, len)?;
+    let listing = game.list().map_err(SideloadError::new)?;
+    ingest_storing(
+        listed_items(&listing),
+        |index| read_listed(&*game, index, &listing[index]),
+        names,
+        store_entry,
+    )
+}
+
+/// The content of the file of the ZIP archive `source` that `pick` chooses among the entry
+/// names, reading only the directory and that entry. `None` when `source` is no ZIP archive,
+/// nothing is picked, or the entry cannot be read.
+pub fn read_zip_file_from(
+    source: Arc<dyn ByteSource>,
+    pick: impl FnOnce(&[&str]) -> Option<usize>,
+) -> Option<Vec<u8>> {
+    let len = source.len();
+    let zip = ZipSource::new(Arc::new(RangeReader::new(source)), len).ok()?;
+    let listing = zip.list().ok()?;
+    let names: Vec<&str> = listing.iter().map(|entry| entry.path.as_str()).collect();
+    let index = pick(&names)?;
+    read_listed(&zip, index, listing.get(index)?).ok()
+}
+
+/// The reader of the archive format `kind` over `reader`; what is none of them is read as a ZIP.
+fn archive_over(
+    kind: Option<ArchiveKind>,
+    reader: Arc<RangeReader>,
+    len: u64,
+) -> Result<Box<dyn GameSource>, SideloadError> {
+    Ok(match kind {
+        #[cfg(feature = "archive-7z")]
+        Some(ArchiveKind::SevenZ) => {
+            Box::new(SevenZSource::new(reader, len).map_err(SideloadError::new)?)
+        }
+        #[cfg(not(feature = "archive-7z"))]
+        Some(ArchiveKind::SevenZ) => {
+            return Err(SideloadError::new("this build does not read .7z archives"));
+        }
+        #[cfg(feature = "archive-rar")]
+        Some(ArchiveKind::Rar) => {
+            Box::new(RarSource::new(reader, len).map_err(SideloadError::new)?)
+        }
+        #[cfg(not(feature = "archive-rar"))]
+        Some(ArchiveKind::Rar) => {
+            return Err(SideloadError::new("this build does not read .rar archives"));
+        }
+        Some(ArchiveKind::Zip) | None => {
+            Box::new(ZipSource::new(reader, len).map_err(SideloadError::new)?)
+        }
+    })
+}
+
+/// How much of a [`RangeReader`]'s source is read at once for the small reads of a decoder.
+const READ_AHEAD: usize = 64 * 1024;
+
+/// A [`ByteSource`] as the archive readers take one ([`ReadAt`]). A small read is served from one
+/// block read ahead: each read of a source that keeps its bytes elsewhere is a copy from there.
+struct RangeReader {
+    source: Arc<dyn ByteSource>,
+    /// The offset and the bytes of the block read ahead.
+    block: Mutex<(u64, Vec<u8>)>,
+}
+
+impl RangeReader {
+    fn new(source: Arc<dyn ByteSource>) -> Self {
+        Self {
+            source,
+            block: Mutex::default(),
+        }
+    }
+
+    /// Fills `buf`, shorter than [`READ_AHEAD`] and inside the source, from the block, which is
+    /// read again from `offset` when it does not hold the range.
+    fn read_ahead(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+        let mut block = self.block.lock().unwrap_or_else(PoisonError::into_inner);
+        let (start, bytes) = &mut *block;
+        let held = offset
+            .checked_sub(*start)
+            .and_then(|at| usize::try_from(at).ok())
+            .filter(|&at| at + buf.len() <= bytes.len());
+        let at = if let Some(at) = held {
+            at
+        } else {
+            let left = self.source.len() - offset;
+            bytes.resize(
+                usize::try_from(left).map_or(READ_AHEAD, |left| left.min(READ_AHEAD)),
+                0,
+            );
+            *start = offset;
+            if let Err(error) = self.source.read_at(offset, bytes) {
+                bytes.clear();
+                return Err(error);
+            }
+            0
+        };
+        buf.copy_from_slice(&bytes[at..at + buf.len()]);
+        Ok(())
+    }
+}
+
+impl ReadAt for RangeReader {
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        let left = self.source.len().saturating_sub(offset);
+        let want = usize::try_from(left).map_or(buf.len(), |left| left.min(buf.len()));
+        if want >= READ_AHEAD {
+            self.source.read_at(offset, &mut buf[..want])?;
+        } else if want > 0 {
+            self.read_ahead(&mut buf[..want], offset)?;
+        }
+        Ok(want)
+    }
+}
+
+/// The files of `listing` as [`ingest_with`] takes them: each path with its index.
+fn listed_items(listing: &[SourceEntry]) -> impl Iterator<Item = (String, usize)> {
+    listing
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| (entry.path.clone(), index))
+}
+
+/// The content of file `index` of `source`, listed as `entry`. A file that does not fit in
+/// memory is an error.
+fn read_listed(
+    source: &dyn GameSource,
+    index: usize,
+    entry: &SourceEntry,
+) -> Result<Vec<u8>, SideloadError> {
+    let failed = |why: &dyn fmt::Display| SideloadError::new(format!("{}: {why}", entry.path));
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(usize::try_from(entry.size).unwrap_or(usize::MAX))
+        .map_err(|_| failed(&"does not fit in memory"))?;
+    source
+        .open(index)
+        .and_then(|mut file| file.read_to_end(&mut bytes))
+        .map_err(|error| failed(&error))?;
+    Ok(bytes)
+}
+
 /// The game in `source`, every file of it read into memory.
 #[cfg(any(feature = "archive-7z", feature = "archive-rar"))]
 pub(super) fn load_source(
@@ -525,21 +685,8 @@ pub(super) fn load_source(
 ) -> Result<Sideloaded, SideloadError> {
     let listing = source.list().map_err(SideloadError::new)?;
     ingest_reading(
-        listing
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| (entry.path.clone(), index)),
-        |index| {
-            let failed = |why: &dyn std::fmt::Display| {
-                SideloadError::new(format!("{}: {why}", listing[index].path))
-            };
-            let mut bytes = Vec::with_capacity(usize::try_from(listing[index].size).unwrap_or(0));
-            source
-                .open(index)
-                .and_then(|mut entry| entry.read_to_end(&mut bytes))
-                .map_err(|error| failed(&error))?;
-            Ok(bytes)
-        },
+        listed_items(&listing),
+        |index| read_listed(source, index, &listing[index]),
         names,
     )
 }

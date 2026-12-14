@@ -5,10 +5,11 @@
 //!
 //! Everything here is plain data in and out, so it runs under `cargo test` like the rest.
 
+use std::sync::Arc;
+
 use wolf_host::pack_config::{PACK_CONFIG_FILE, PackConfig, SettingsPolicy, TargetPlatform};
-use wolf_host::sideload::{
-    DataRoot, RootKind, find_data_root, normalize_path, read_zip_directory, read_zip_entry,
-};
+use wolf_host::sideload::{DataRoot, RootKind, find_data_root, normalize_path, read_zip_file_from};
+use wolf_parsers::ByteSource;
 use wolf_render::HudKey;
 
 /// The browser's policy of the manifest `bytes` (`None`: there is none). Bytes that are not
@@ -51,12 +52,11 @@ pub fn manifest_index<S: AsRef<str>>(names: &[S]) -> Option<usize> {
     })
 }
 
-/// The manifest inside the `.zip` `bytes`; `None` when it has none, or is no `.zip` (a `.7z` or
-/// `.rar` dropped game is played unpackaged).
-pub fn zip_manifest(bytes: &[u8]) -> Option<Vec<u8>> {
-    let entries = read_zip_directory(bytes).ok()?;
-    let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
-    read_zip_entry(bytes, entries.get(manifest_index(&names)?)?).ok()
+/// The manifest inside the `.zip` `source`, reading only the archive's directory and that entry;
+/// `None` when it has none, or is no `.zip` (a `.7z` or `.rar` dropped game is played
+/// unpackaged).
+pub fn zip_manifest(source: Arc<dyn ByteSource>) -> Option<Vec<u8>> {
+    read_zip_file_from(source, |names| manifest_index(names))
 }
 
 /// The files of a dropped folder worth reading, `needed` ([`crate::sideload::needed_entries`]),
@@ -134,15 +134,16 @@ mod tests {
             (b"Data/BasicData/Game.dat", b"game", false),
             (b"easywolf.toml", b"preset = \"kiosk\"\n", true),
         ]);
-        let bytes = zip_manifest(&archive).expect("a manifest");
+        let manifest_of = |archive: Vec<u8>| zip_manifest(Arc::new(archive));
+        let bytes = manifest_of(archive).expect("a manifest");
         assert_eq!(bytes, b"preset = \"kiosk\"\n");
         let policy = policy_of(Some(&bytes));
         assert_eq!(policy.platform(), TargetPlatform::Web);
         assert_eq!(policy.preset(), PackPreset::Kiosk);
         assert!(!policy.settings_menu_enabled());
         let bare = zip(&[(b"Data/BasicData/Game.dat", b"game", false)]);
-        assert_eq!(zip_manifest(&bare), None);
-        assert_eq!(zip_manifest(b"not a zip"), None);
+        assert_eq!(manifest_of(bare), None);
+        assert_eq!(manifest_of(b"not a zip".to_vec()), None);
     }
 
     #[test]

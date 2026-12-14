@@ -64,6 +64,7 @@ pub mod clock;
 pub mod diagnostics;
 pub mod folder;
 pub mod input;
+pub mod js_bytes;
 pub mod listeners;
 pub mod logger;
 pub mod overlay;
@@ -78,7 +79,7 @@ pub mod streaming;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use wasm_bindgen::prelude::*;
@@ -94,6 +95,7 @@ use wolf_host::{
     MemoryFiles,
 };
 use wolf_host_ui::SettingsSession;
+use wolf_parsers::ByteSource;
 
 use crate::audio::WebAudio;
 use crate::clock::TickClock;
@@ -102,6 +104,7 @@ use crate::input::{
     KeyMap, NoClipChord, button_bit, composition_end_edit, either, entry_key, gamepad_settings_nav,
     gamepad_snapshot, hud_key, input_event_edit, is_fast_forward_key, mapped_point_extended,
 };
+use crate::js_bytes::JsBytesSource;
 use crate::listeners::Listeners;
 use crate::overlay::OverlayCanvas;
 use crate::platform::{TAP_VIBRATION_MS, WakeLock, vibrate};
@@ -126,6 +129,20 @@ mod runner;
 use self::runner::*;
 mod frame_loop;
 use self::frame_loop::*;
+
+/// Runs as the page loads the module, so that a panic while a dropped game is read is reported
+/// too, not only one of the running game.
+#[wasm_bindgen(start)]
+pub fn on_module_load() {
+    install_panic_hook_once();
+}
+
+/// Installs the panic hook ([`diagnostics::install_panic_hook`]) once: a second one would report
+/// every panic twice.
+fn install_panic_hook_once() {
+    static HOOK: Once = Once::new();
+    HOOK.call_once(diagnostics::install_panic_hook);
+}
 
 #[cfg(test)]
 mod tests {

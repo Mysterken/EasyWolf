@@ -1319,3 +1319,85 @@ fn every_backend_resolves_and_lists_ignoring_case_alike() {
     assert_eq!(list("DATA"), ["DATA/CommonEvent.dat", "DATA/Other.dat"]);
     assert_eq!(list("Missing"), Vec::<String>::new());
 }
+
+/// Bytes read through [`ByteSource`], counting how many were asked for.
+struct Counted {
+    bytes: Vec<u8>,
+    read: std::sync::atomic::AtomicUsize,
+}
+
+impl Counted {
+    fn new(bytes: &[u8]) -> Arc<Self> {
+        Arc::new(Self {
+            bytes: bytes.to_vec(),
+            read: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    fn read_so_far(&self) -> usize {
+        self.read.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl ByteSource for Counted {
+    fn len(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        self.read
+            .fetch_add(buf.len(), std::sync::atomic::Ordering::SeqCst);
+        self.bytes.read_at(offset, buf)
+    }
+}
+
+#[test]
+fn a_file_held_by_a_source_reads_and_compares_as_a_held_one() {
+    let mut sourced = MemoryFiles::new();
+    sourced.insert_source("Pic/A.png", Counted::new(b"abc"));
+    sourced.insert_executable_source("Game.exe", Counted::new(b"exe"));
+    sourced.insert("Pic/B.png", b"held".to_vec());
+
+    assert_eq!(sourced.read("pic/a.png"), Some(b"abc".to_vec()));
+    assert_eq!(sourced.list("Pic"), ["Pic/A.png", "Pic/B.png"]);
+    assert!(sourced.open_source("pic/a.png").is_some());
+    assert!(sourced.open_source("Pic/B.png").is_none());
+    assert_eq!(
+        sourced.open_executable("game.EXE").map(|exe| exe.len()),
+        Some(3)
+    );
+
+    let mut held = MemoryFiles::new();
+    held.insert("Pic/A.png", b"abc".to_vec());
+    held.insert("Pic/B.png", b"held".to_vec());
+    assert_eq!(sourced, held);
+    assert_eq!(sourced.clone(), sourced);
+    held.insert("Pic/A.png", b"abd".to_vec());
+    assert_ne!(sourced, held);
+}
+
+#[test]
+fn an_archive_held_by_a_source_is_mounted_without_being_read_whole() {
+    use crate::archive_fixtures::{V3_PLACEHOLDER_PASSWORD, patterned, v3_archive};
+
+    let large = patterned(1, 300_000);
+    let archive = v3_archive(
+        &V3_PLACEHOLDER_PASSWORD,
+        &[("Step.ogg", b"step"), ("Large.ogg", &large)],
+    );
+    let source = Counted::new(&archive);
+    let mut memory = MemoryFiles::new();
+    memory.insert_source("SE.wolf", source.clone());
+    let keyed = ContainerRegistry::builtin().with_game_passphrase(V3_PLACEHOLDER_PASSWORD.to_vec());
+
+    let files = open_shared_memory_files_with(Arc::new(memory), &keyed);
+    assert_eq!(files.read("SE/Step.ogg"), Some(b"step".to_vec()));
+    assert_eq!(files.refusal(), None);
+    assert!(
+        source.read_so_far() < large.len(),
+        "{} of {} bytes read",
+        source.read_so_far(),
+        archive.len()
+    );
+    assert_eq!(files.read("SE/Large.ogg"), Some(large));
+}
