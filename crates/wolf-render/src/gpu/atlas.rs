@@ -106,13 +106,13 @@ struct Entry {
     revision: u64,
 }
 
-/// Which allocator of a [`Page`] holds a texture.
+/// A texture's space, tagged with which allocator of its [`Page`] made it: an [`AllocId`] means
+/// nothing to any other.
 #[derive(Debug, Clone, Copy)]
-enum PageSpace {
-    /// The page's own allocator.
-    Page(AllocId),
-    /// The allocator the page had before it grew, inside the block kept for it.
-    Kept(AllocId),
+struct PageSpace {
+    id: AllocId,
+    /// Made by the allocator of the grown page.
+    grown: bool,
 }
 
 /// One page's space. After a growth, the allocator it had before keeps serving its old area (the
@@ -120,6 +120,8 @@ enum PageSpace {
 struct Page {
     edge: u32,
     space: AtlasAllocator,
+    /// Whether `space` is the allocator of a growth.
+    grown: bool,
     kept: Option<(AtlasAllocator, AllocId)>,
 }
 
@@ -128,6 +130,7 @@ impl Page {
         Some(Self {
             edge,
             space: AtlasAllocator::new(square(edge)?),
+            grown: false,
             kept: None,
         })
     }
@@ -138,13 +141,14 @@ impl Page {
 
     /// Room for a `size` texture: the kept area first, so the grown space stays free longest.
     fn allocate(&mut self, size: etagere::Size) -> Option<(PageSpace, u32, u32)> {
-        let (space, allocation) = match self.kept.as_mut().and_then(|(kept, _)| kept.allocate(size))
+        let (allocation, grown) = match self.kept.as_mut().and_then(|(kept, _)| kept.allocate(size))
         {
-            Some(allocation) => (PageSpace::Kept(allocation.id), allocation),
-            None => {
-                let allocation = self.space.allocate(size)?;
-                (PageSpace::Page(allocation.id), allocation)
-            }
+            Some(allocation) => (allocation, false),
+            None => (self.space.allocate(size)?, self.grown),
+        };
+        let space = PageSpace {
+            id: allocation.id,
+            grown,
         };
         let origin = allocation.rectangle.min;
         Some((
@@ -155,19 +159,18 @@ impl Page {
     }
 
     fn deallocate(&mut self, space: PageSpace) {
-        match space {
-            PageSpace::Page(id) => self.space.deallocate(id),
-            PageSpace::Kept(id) => {
-                let Some((kept, block)) = self.kept.as_mut() else {
-                    return;
-                };
-                kept.deallocate(id);
-                if kept.is_empty() {
-                    let block = *block;
-                    self.kept = None;
-                    self.space.deallocate(block);
-                }
-            }
+        if space.grown == self.grown {
+            self.space.deallocate(space.id);
+            return;
+        }
+        let Some((kept, block)) = self.kept.as_mut() else {
+            return;
+        };
+        kept.deallocate(space.id);
+        if kept.is_empty() {
+            let block = *block;
+            self.kept = None;
+            self.space.deallocate(block);
         }
     }
 
@@ -193,6 +196,7 @@ impl Page {
             self.space = space;
         }
         self.edge = edge;
+        self.grown = true;
         true
     }
 }
@@ -556,6 +560,32 @@ mod tests {
         let whole = atlas.place(TextureKey(3), (64, 64)).unwrap();
         assert_eq!(page_of(whole), (0, 0, 0));
         assert_eq!(atlas.page_count(), 1);
+    }
+
+    #[test]
+    fn textures_placed_before_a_growth_free_the_space_they_came_from() {
+        let mut atlas = growing();
+        atlas.begin_frame();
+        let first = atlas.place(TextureKey(1), (32, 16)).unwrap();
+        atlas.place(TextureKey(2), (32, 16)).unwrap();
+        assert_eq!(atlas.page_edge(0), Some(32));
+        atlas.place(TextureKey(3), (32, 32)).unwrap();
+        assert_eq!(atlas.page_edge(0), Some(64), "grown");
+
+        atlas.begin_frame();
+        atlas.place(TextureKey(2), (32, 16)).unwrap();
+        atlas.place(TextureKey(3), (32, 32)).unwrap();
+        assert_eq!(atlas.evict_unused(), 1);
+        let reused = atlas.place(TextureKey(4), (32, 16)).unwrap();
+        assert_eq!(reused.placement, first.placement, "freed space is reused");
+
+        atlas.remove(TextureKey(2));
+        atlas.remove(TextureKey(4));
+        assert!(atlas.pages[0].kept.is_none(), "the old area emptied");
+        atlas.remove(TextureKey(3));
+        assert!(atlas.pages[0].is_empty(), "its block was given back");
+        let whole = atlas.place(TextureKey(5), (64, 64)).unwrap();
+        assert_eq!(page_of(whole), (0, 0, 0));
     }
 
     #[test]
