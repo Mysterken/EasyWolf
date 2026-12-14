@@ -7,10 +7,12 @@ Unit tests for tools/benchmark_windows.py.
 
 from __future__ import annotations
 
+import json
 import pathlib
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -19,7 +21,9 @@ sys.path.insert(0, str(HERE))
 from benchmark_windows import (  # noqa: E402
     MetricDistribution,
     _ensure_clean_game_ini,
+    build_active_script_payload,
     format_markdown,
+    parse_active_script_spec,
     parse_args,
     parse_pacing_csvs,
     parse_target_spec,
@@ -107,6 +111,30 @@ class TestBenchmarkWindows(unittest.TestCase):
     def test_parse_target_spec(self):
         self.assertEqual(parse_target_spec("Sample v2=foo/bar"), ("Sample v2", Path("foo/bar")))
         self.assertEqual(parse_target_spec("foo/bar"), ("bar", Path("foo/bar")))
+
+    def test_build_active_script_payload_from_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "trace.ewbug.zip"
+            with zipfile.ZipFile(bundle, "w") as zf:
+                zf.writestr("manifest.json", json.dumps({"replay_ticks": 180}))
+                zf.writestr(
+                    "recent_input.jsonl",
+                    '{"tick": 0, "down": ["down", "dik:0xD0"], "up": []}\n'
+                    '{"tick": 30, "down": [], "up": ["down", "dik:0xD0"]}\n'
+                    '{"tick": 45, "down": ["dik:0x2C"], "up": []}\n'
+                    '{"tick": 48, "down": [], "up": ["dik:0x2C"]}\n',
+                )
+            label, spec = parse_active_script_spec(f"Sample v2={bundle}|down,z,z,wait:1200")
+            self.assertEqual(label, "Sample v2")
+            payload = build_active_script_payload(spec)
+            self.assertEqual(len(payload["prelude"]), 4)
+            self.assertEqual(payload["prelude"][0]["vk"], 0x28)
+            self.assertEqual(payload["prelude"][3]["wait_ms"], 1200)
+            self.assertEqual(payload["span_ms"], 3000)
+            self.assertEqual(len(payload["events"]), 4)
+            self.assertEqual(payload["events"][0]["down"], [{"vk": 0x28, "scan": 0x50, "ext": True}])
+            self.assertEqual(payload["events"][2]["ms"], 750)
+            self.assertEqual(payload["events"][2]["down"], [{"vk": 0x5A, "scan": 0x2C, "ext": False}])
 
     def test_parse_args_defaults(self):
         args = parse_args([])

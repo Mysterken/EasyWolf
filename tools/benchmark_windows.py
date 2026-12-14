@@ -27,9 +27,108 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+
+_INPUT_KEY_MAP: Dict[str, Tuple[int, int, bool]] = {
+    "up": (0x26, 0x48, True),
+    "dik:0xC8": (0x26, 0x48, True),
+    "down": (0x28, 0x50, True),
+    "dik:0xD0": (0x28, 0x50, True),
+    "left": (0x25, 0x4B, True),
+    "dik:0xCB": (0x25, 0x4B, True),
+    "right": (0x27, 0x4D, True),
+    "dik:0xCD": (0x27, 0x4D, True),
+    "action": (0x5A, 0x2C, False),
+    "z": (0x5A, 0x2C, False),
+    "dik:0x2C": (0x5A, 0x2C, False),
+    "cancel": (0x58, 0x2D, False),
+    "x": (0x58, 0x2D, False),
+    "dik:0x2D": (0x58, 0x2D, False),
+    "enter": (0x0D, 0x1C, False),
+    "dik:0x1C": (0x0D, 0x1C, False),
+    "escape": (0x1B, 0x01, False),
+    "dik:0x01": (0x1B, 0x01, False),
+}
+
+
+def parse_active_script_spec(spec: str) -> Tuple[str, str]:
+    if "=" not in spec:
+        raise ValueError(f"Expected 'LABEL=SPEC' for --active-script, got {spec!r}")
+    label, rhs = spec.split("=", 1)
+    return (label.strip(), rhs.strip())
+
+
+def _prelude_steps(prelude_tokens: str) -> List[Dict[str, Any]]:
+    steps: List[Dict[str, Any]] = []
+    for raw_tok in prelude_tokens.split(","):
+        tok = raw_tok.strip().lower()
+        if not tok:
+            continue
+        if tok.startswith("wait:"):
+            steps.append({"wait_ms": int(tok.split(":", 1)[1])})
+            continue
+        mapped = _INPUT_KEY_MAP.get(tok)
+        if mapped is None:
+            raise ValueError(f"Unknown prelude input token: {raw_tok!r}")
+        vk, scan, ext = mapped
+        steps.append({"vk": vk, "scan": scan, "ext": ext, "hold_ms": 80, "wait_ms": 350})
+    return steps
+
+
+def build_active_script_payload(spec: str) -> Dict[str, Any]:
+    raw_path, _, prelude_tokens = spec.partition("|")
+    path = Path(raw_path.strip())
+    if path.suffix.lower() == ".json":
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if prelude_tokens.strip():
+            payload["prelude"] = _prelude_steps(prelude_tokens) + list(payload.get("prelude") or [])
+        return payload
+
+    if not zipfile.is_zipfile(path):
+        raise ValueError(f"Active script source must be .json or .ewbug.zip: {path}")
+
+    with zipfile.ZipFile(path, "r") as zf:
+        raw_lines = zf.read("recent_input.jsonl").decode("utf-8", errors="replace").splitlines()
+        replay_ticks = 0
+        if "manifest.json" in zf.namelist():
+            manifest = json.loads(zf.read("manifest.json").decode("utf-8", errors="replace"))
+            replay_ticks = int(manifest.get("replay_ticks") or 0)
+
+    events: List[Dict[str, Any]] = []
+    last_ms = 0
+    for line in raw_lines:
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        ms = int(round((int(row.get("tick", 0)) * 1000.0) / 60.0))
+        down_list: List[Dict[str, Any]] = []
+        up_list: List[Dict[str, Any]] = []
+        seen_down = set()
+        seen_up = set()
+        for key in row.get("down") or []:
+            mapped = _INPUT_KEY_MAP.get(str(key).lower()) or _INPUT_KEY_MAP.get(str(key))
+            if mapped and mapped not in seen_down:
+                seen_down.add(mapped)
+                down_list.append({"vk": mapped[0], "scan": mapped[1], "ext": mapped[2]})
+        for key in row.get("up") or []:
+            mapped = _INPUT_KEY_MAP.get(str(key).lower()) or _INPUT_KEY_MAP.get(str(key))
+            if mapped and mapped not in seen_up:
+                seen_up.add(mapped)
+                up_list.append({"vk": mapped[0], "scan": mapped[1], "ext": mapped[2]})
+        if down_list or up_list:
+            events.append({"ms": ms, "down": down_list, "up": up_list})
+            last_ms = max(last_ms, ms)
+
+    manifest_ms = int(round((replay_ticks * 1000.0) / 60.0))
+    return {
+        "prelude": _prelude_steps(prelude_tokens),
+        "span_ms": max(last_ms + 350, manifest_ms, 2000),
+        "events": events,
+    }
 
 
 @dataclass
@@ -334,6 +433,7 @@ def measure_live_powershell(
     idle_seconds: float = 3.0,
     active_seconds: float = 8.0,
     skip_active: bool = False,
+    active_script_json: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Executes live Windows benchmark iterations via PowerShell using tools/benchmark_runner.ps1."""
     repo_root = Path(__file__).resolve().parent.parent
@@ -378,6 +478,8 @@ def measure_live_powershell(
         cmd.append("-SkipActive")
     if pacing_prefix_win:
         cmd.extend(["-PacingLogPrefix", pacing_prefix_win])
+    if active_script_json and active_script_json.exists():
+        cmd.extend(["-ActiveScriptJson", to_win_path(active_script_json)])
 
     per_iter_timeout = int(idle_seconds + (0 if skip_active else active_seconds) + 25)
     try:
@@ -668,6 +770,7 @@ def run_benchmarks(
     run_headless: bool = False,
     headless_ticks: int = 600,
     no_stage: bool = False,
+    active_scripts: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """Executes the empirical benchmark suite comparing Game.exe and wolf-desktop."""
     repo_root = Path(__file__).resolve().parent.parent
@@ -707,10 +810,19 @@ def run_benchmarks(
             sys.stderr.write("[Staging] Copying binaries and game assets to local Windows NTFS temp...\n")
             stage_root, live_ew_bin, live_targets = stage_for_native_ntfs(wolf_desktop_bin, resolved_targets)
         try:
+            win_tmp = get_windows_temp_posix()
             for idx, (label, game_path) in enumerate(resolved_targets):
                 live_game_path = live_targets[idx][1]
                 if game_path is None or not game_path.exists() or live_game_path is None:
                     continue
+                script_file: Optional[Path] = None
+                script_spec = (active_scripts or {}).get(label)
+                if script_spec:
+                    payload = build_active_script_payload(script_spec)
+                    script_dir = stage_root or win_tmp or Path(tempfile.gettempdir())
+                    script_file = script_dir / f"active_script_{idx}.json"
+                    script_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
                 exe = game_exe or (live_game_path / "Game.exe")
                 if exe.exists():
                     sys.stderr.write(f"[Windows Live] Official Game.exe on {label} ({iterations} iters)...\n")
@@ -722,6 +834,7 @@ def run_benchmarks(
                         idle_seconds=idle_seconds,
                         active_seconds=active_seconds,
                         skip_active=skip_active,
+                        active_script_json=script_file,
                     )
                     results.append(_build_engine_result("Official Game.exe (Win32)", label, raw_game))
 
@@ -734,6 +847,7 @@ def run_benchmarks(
                     idle_seconds=idle_seconds,
                     active_seconds=active_seconds,
                     skip_active=skip_active,
+                    active_script_json=script_file,
                 )
 
                 sys.stderr.write(f"[Windows Live] EasyWolf Software on {label} ({iterations} iters)...\n")
@@ -746,18 +860,24 @@ def run_benchmarks(
                     idle_seconds=idle_seconds,
                     active_seconds=active_seconds,
                     skip_active=skip_active,
+                    active_script_json=script_file,
                 )
 
-                # Real EasyWolf save parse measurement if a SaveData01.sav exists
+                # Real EasyWolf save parse measurement if a SaveData*.sav exists
                 save_candidate: Optional[Path] = None
                 if idx == 0 and v2_save:
                     save_candidate = v2_save
                 elif idx == 1 and v3_save:
                     save_candidate = v3_save
                 else:
-                    default_sav = game_path / "Save/SaveData01.sav"
-                    if default_sav.exists():
-                        save_candidate = default_sav
+                    save02 = game_path / "Save/SaveData02.sav"
+                    save01 = game_path / "Save/SaveData01.sav"
+                    if script_spec and "down,z,down" in script_spec.lower() and save02.exists():
+                        save_candidate = save02
+                    elif save01.exists():
+                        save_candidate = save01
+                    elif save02.exists():
+                        save_candidate = save02
 
                 save_samples: List[float] = []
                 if save_candidate and save_candidate.exists():
@@ -946,6 +1066,12 @@ def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--headless", action="store_true", help="Also run headless target/release/bench on each target")
     parser.add_argument("--headless-ticks", type=int, default=600, help="Ticks for headless bench (default: 600)")
     parser.add_argument("--no-stage", action="store_true", help="Do not stage files to native Windows NTFS temp")
+    parser.add_argument(
+        "--active-script",
+        action="append",
+        default=[],
+        help="Optional per-target gameplay script 'Display Label=path.(json|ewbug.zip)[|prelude_tokens]' (repeatable)",
+    )
     parser.add_argument("--output", type=Path, default=None, help="Path to save output JSON benchmark results")
     parser.add_argument("--format", choices=["json", "markdown"], default="markdown", help="Output display format")
     parser.add_argument("--dry-run", action="store_true", help="Execute synthetic / mock run without spawning processes")
@@ -955,6 +1081,7 @@ def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     targets = [parse_target_spec(spec) for spec in args.target] if args.target else None
+    active_scripts = dict(parse_active_script_spec(spec) for spec in args.active_script) if args.active_script else None
     data = run_benchmarks(
         v2_game=args.v2_game,
         v3_game=args.v3_game,
@@ -971,6 +1098,7 @@ def main() -> None:
         run_headless=args.headless,
         headless_ticks=args.headless_ticks,
         no_stage=args.no_stage,
+        active_scripts=active_scripts,
     )
 
     if args.output:
