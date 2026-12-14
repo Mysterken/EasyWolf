@@ -49,17 +49,34 @@ pub enum DbValueIndex {
 }
 
 impl DbValueIndex {
-    /// Decodes a `.dat` index info: `FIELD_STRING_BASE + slot` is a string slot,
-    /// `FIELD_INT_BASE + slot` an int slot; anything lower is unassigned.
+    /// Decodes a `.dat` index info: `1000..=1999` is int slot `info - 1000`
+    /// ([`FIELD_INT_BASE`]), `2000..=2999` is string slot `info - 2000`
+    /// ([`FIELD_STRING_BASE`]); any other value is unassigned.
     pub fn from_index_info(info: u32) -> Self {
-        if let Some(slot) = info.checked_sub(FIELD_STRING_BASE) {
-            Self::String(u32_to_usize(slot))
-        } else if let Some(slot) = info.checked_sub(FIELD_INT_BASE) {
-            Self::Int(u32_to_usize(slot))
-        } else {
-            Self::Unassigned
+        let slot = u32_to_usize(info % FIELD_INT_BASE);
+        match info / FIELD_INT_BASE {
+            1 => Self::Int(slot),
+            2 => Self::String(slot),
+            _ => Self::Unassigned,
         }
     }
+}
+
+/// The number of int values and of string values that each row of a type with
+/// these index infos stores, in that order. An unassigned field
+/// ([`DbValueIndex::Unassigned`]) adds to neither.
+pub fn row_value_counts(index_infos: &[u32]) -> (usize, usize) {
+    let slots = index_infos
+        .iter()
+        .map(|&info| DbValueIndex::from_index_info(info));
+    let ints = slots
+        .clone()
+        .filter(|slot| matches!(slot, DbValueIndex::Int(_)))
+        .count();
+    let strings = slots
+        .filter(|slot| matches!(slot, DbValueIndex::String(_)))
+        .count();
+    (ints, strings)
 }
 
 /// A borrowed database field value.
@@ -232,7 +249,8 @@ pub struct DbTypeDat {
     /// Number of fields, which is the length of `index_infos`.
     pub fields_size: u32,
     /// Per field: `FIELD_INT_BASE + slot` for an int value, `FIELD_STRING_BASE + slot`
-    /// for a string value, where `slot` indexes the row's value list.
+    /// for a string value, where `slot` indexes the row's value list; any other value
+    /// gives the field no slot (see [`DbValueIndex::from_index_info`]).
     pub index_infos: Vec<u32>,
     /// The data rows, in row order.
     pub rows: Vec<DbRawDataRow>,
@@ -262,14 +280,7 @@ impl DbTypeDat {
         }
 
         let index_infos = read_u32s(p, fields_size)?;
-        let int_count = index_infos
-            .iter()
-            .filter(|&&info| info < FIELD_STRING_BASE)
-            .count();
-        let string_count = index_infos
-            .iter()
-            .filter(|&&info| info >= FIELD_STRING_BASE)
-            .count();
+        let (int_count, string_count) = row_value_counts(&index_infos);
 
         let data_count = read_count(p, DAT_FILE, "data row count", MAX_ROWS)?;
         let mut rows = Vec::new();
@@ -799,6 +810,55 @@ mod tests {
         assert_eq!(DbValueIndex::from_index_info(1000), DbValueIndex::Int(0));
         assert_eq!(DbValueIndex::from_index_info(999), DbValueIndex::Unassigned);
         assert_eq!(DbValueIndex::from_index_info(0), DbValueIndex::Unassigned);
+        assert_eq!(
+            DbValueIndex::from_index_info(2999),
+            DbValueIndex::String(999)
+        );
+        assert_eq!(
+            DbValueIndex::from_index_info(3000),
+            DbValueIndex::Unassigned
+        );
+        assert_eq!(
+            DbValueIndex::from_index_info(u32::MAX),
+            DbValueIndex::Unassigned
+        );
+    }
+
+    #[test]
+    fn unassigned_fields_take_no_row_bytes() {
+        let type_record = |infos: &[u32], rows: u32, values: &[u8]| {
+            let mut b = DATABASE_TYPE_SEPARATOR.to_vec();
+            b.extend(u32le(0)); // name source
+            b.extend(u32le(u32::try_from(infos.len()).unwrap()));
+            b.extend(infos.iter().flat_map(|&info| u32le(info)));
+            b.extend(u32le(rows));
+            b.extend(values);
+            b
+        };
+        let mut mixed_rows = Vec::new();
+        for (number, text) in [(7, "a"), (8, "b")] {
+            mixed_rows.extend(u32le(number));
+            mixed_rows.extend(wolf_str(text));
+        }
+        let mut payload = u32le(3);
+        payload.extend(type_record(&[0], 1, &[]));
+        payload.extend(type_record(&[0, 1000, 2000, 3000], 2, &mixed_rows));
+        payload.extend(type_record(&[1000], 1, &u32le(9)));
+        payload.push(0xC1);
+        let mut bytes = dat_header(0xC1);
+        bytes.extend(payload);
+
+        let types = WolfDatabaseDat::from_bytes(&bytes).unwrap().types;
+        assert_eq!(types[0].fields_size, 1);
+        assert_eq!(types[0].rows.len(), 1);
+        assert!(types[0].rows[0].int_values.is_empty());
+        assert!(types[0].rows[0].string_values.is_empty());
+        assert_eq!(types[1].index_infos, [0, 1000, 2000, 3000]);
+        for (row, (number, text)) in types[1].rows.iter().zip([(7, "a"), (8, "b")]) {
+            assert_eq!(row.int_values, [number]);
+            assert_eq!(row.string_values, [WolfString::new(text)]);
+        }
+        assert_eq!(types[2].rows[0].int_values, [9]);
     }
 
     #[test]

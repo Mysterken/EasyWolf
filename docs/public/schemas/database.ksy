@@ -25,10 +25,12 @@ doc: |
   of rows. A field is either an integer or a string. The type record does not
   say which; it gives each field an *index info*:
 
-  - `index_info >= 2000`: a string field, in string slot `index_info - 2000`;
   - `1000 <= index_info < 2000`: an integer field, in integer slot
     `index_info - 1000`;
-  - anything lower: the field has no slot in this file.
+  - `2000 <= index_info < 3000`: a string field, in string slot
+    `index_info - 2000`;
+  - any other value (below 1000, or 3000 and above): the field has no slot, and
+    a row stores nothing for it.
 
   Every row then stores all its integers (one `s4` per integer slot), followed
   by all its strings. A Game.exe save file stores the changeable database with
@@ -139,19 +141,20 @@ types:
       - id: row_count
         type: u4
       - id: rows
-        type: row(tally.int_slots, field_count - tally.int_slots, is_utf8)
+        type: row(tally.int_slots, tally.string_slots, is_utf8)
         repeat: expr
         repeat-expr: row_count
     instances:
       tally:
         pos: 0
         type: slot_tally(index_infos, 0)
-        doc: "Counts the integer fields. Zero-width: it reads no bytes."
+        doc: "Counts the integer and string fields. Zero-width: it reads no bytes."
   slot_tally:
     doc: |
       Counts, without reading any bytes, how many entries of `infos`
-      (from `at` on) are integer fields, that is, below 2000. Kaitai has
-      no array filter, so the count recurses along the list.
+      (from `at` on) are integer fields (1000 to 1999) and string fields
+      (2000 to 2999). Kaitai has no array filter, so the count recurses
+      along the list.
     params:
       - id: infos
         type: u4[]
@@ -163,7 +166,9 @@ types:
         if: at + 1 < infos.size
     instances:
       int_slots:
-        value: '(infos.size > at and infos[at] < 2000 ? 1 : 0) + (at + 1 < infos.size ? next.int_slots.as<s4> : 0)'
+        value: '(infos.size > at and infos[at] >= 1000 and infos[at] < 2000 ? 1 : 0) + (at + 1 < infos.size ? next.int_slots.as<s4> : 0)'
+      string_slots:
+        value: '(infos.size > at and infos[at] >= 2000 and infos[at] < 3000 ? 1 : 0) + (at + 1 < infos.size ? next.string_slots.as<s4> : 0)'
   row:
     params:
       - id: int_count
