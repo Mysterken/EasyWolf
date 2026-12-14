@@ -130,10 +130,13 @@ High-level management of user data and title catalogs:
 - **SaveStore (`saves.rs`):** Manages `Save*.sav` files with atomic directory rollback backups (`backup_dir` with atomic `fs::rename`), ZIP export/import packaging, integrity marker verification (`easywolf-saves.txt`), and undo rollback.
 - **PatchStore (`patches.rs`):** Reads `patches.txt` to apply layered directory and asset overlays (e.g., fan translations, high-res portraits, alternative music) without modifying original game files.
 
-## Simulation Schedulers (FixedTimestep & VsyncSteps)
+## Simulation Schedulers (`FixedTimestep`, `VsyncSteps` & Presentation Motion)
 
-- **`FixedTimestep`:** Wall-clock monotonic scheduler for free-running simulation with a hard clamp at `MAX_CATCH_UP_TICKS = 5` (83.33 ms) to prevent spiral-of-death stalls.
-- **`VsyncSteps`:** Locked scheduler pacing simulation ticks to display refresh multiples $k$ (120 Hz → $k=2$, 240 Hz → $k=4$), counting presentation frames rather than timers to eliminate phase drift.
+- **`FixedTimestep` & `TickSource::Auto`:** `wolf_host::timestep::FixedTimestep` provides monotonic wall-clock tick scheduling clamped to `MAX_CATCH_UP_TICKS = 5` (83.33 ms) plus `alpha(now)` sub-tick queries; `wolf_desktop::tick_source` adds `TickSource::Auto` and `VsyncWatchdog` to choose between VSync-locked stepping and precision timer waking (`TimerMode::Precise`).
+
+- **`VsyncSteps`:** `wolf_host::vsync_steps::VsyncSteps` paces simulation ticks to integer display refresh multiples $k$ (120 Hz → $k=2$, 240 Hz → $k=4$), counting presentation frames rather than timers to eliminate phase drift and exposing per-vblank `alpha()`.
+
+- **Presentation Snapshot & `SmoothCamera` (`engine/presentation.rs`):** Captures immutable tick-boundary `TickSnapshot` state (camera, hero/follower/event poses, panorama/fog offsets, and `PicturePose` transforms) so `EngineHost::render_frame_at(alpha: f32, render_dt: Duration, output_size: Option<(u32, u32)>)` interpolates visual motion (`frame_interpolation`, `subpixel_scrolling`) and optional closed-form damped camera tracking (`SmoothCamera`, `omega = 20.0` Subtle / `12.5` Smooth) above 60 Hz while `EngineHost::has_visual_motion()` lets frontends skip idle redraws.
 
 ## Surface Scaling and Aspect-Ratio Preservation
 

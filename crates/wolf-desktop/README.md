@@ -96,7 +96,7 @@ On the **Console Shelf**, a game's action sheet has **Export / Package...**, and
 | Module | Purpose |
 | :--- | :--- |
 | [`main.rs`](src/main.rs), [`launch.rs`](src/launch.rs), [`options.rs`](src/options.rs) | CLI argument parsing, environment inspection, bootstrap |
-| [`app`](src/app/mod.rs) ([`input`](src/app/input.rs), [`redraw`](src/app/redraw.rs)), [`engine.rs`](src/engine.rs) | Main event loop, window lifecycle, input handlers, frame pacing |
+| [`app`](src/app/mod.rs) ([`input`](src/app/input.rs), [`redraw`](src/app/redraw.rs)), [`engine.rs`](src/engine.rs), [`tick_source.rs`](src/tick_source.rs) | Main event loop, window lifecycle, input handlers, `TickSource::Auto` / VSync watchdog pacing, sub-tick interpolation |
 | [`wgpu_presenter.rs`](src/wgpu_presenter.rs), [`overlay_pass.rs`](src/overlay_pass.rs) | Hardware texture uploading, shader presentation, overlay pass |
 | [`shelf.rs`](src/shelf.rs) | Interactive console game library shelf, settings UI and the Export sheet |
 | [`pack.rs`](src/pack.rs), [`templates.rs`](src/templates.rs) | `--pack`: platform targets, compression profiles, distribution manifest (`easywolf.toml`) validation/injection, the packaging run and its worker thread; the release template cache (per `--arch`), HTTPS download and SHA-256 check |

@@ -141,18 +141,22 @@ An optional local `keys.toml` adds to built-in archive parameters (`--keys-file`
 
 ### Stutter or jitter on high-refresh displays (120 Hz, 144 Hz, 240 Hz)
 
-**Cause:** Display refresh rate is not an even multiple of the 60 UPS simulation clock, causing uneven frame pacing.
+**Cause:** Display refresh rate is not an even multiple of the fixed 60 updates-per-second (UPS) game simulation clock, a driver or compositor ignores blocking VSync, or the game window updates only at 60 Hz steps without sub-tick interpolation. By default `wolf-desktop` launches with `--tick-source auto` and `--frame-latency 1`: on integer-multiple displays where VSync blocks (such as 60, 120, or 240 Hz) it locks simulation ticks to presented vblank frames, and otherwise falls back to a 1 ms precision timer (with adaptive spin-wait) or low-latency tear-free Mailbox presentation when offered.
 
 **Fix:**
 
-- Switch presentation mode to `mailbox`:
+- Check **Settings → Display**: keep **High-Refresh Interpolation** (`frame_interpolation`) and **Subpixel Smooth Scrolling** (`subpixel_scrolling`) enabled for smooth 120–240 Hz motion, or set **Smooth Camera Follow** (`camera_smoothing`) to `Subtle` or `Smooth` for eased camera tracking.
+
+- Force Mailbox presentation (queues only the newest tear-free frame without blocking on VSync) if a driver misreports VSync timing:
   ```bash
-  wolf-desktop --present-mode mailbox --frame-latency 2 path/to/game
+  wolf-desktop --present-mode mailbox --frame-latency 1 path/to/game
   ```
 
-- Or lock simulation ticks to display VSync:
+- Force VSync-locked stepping (with a console notice if fallback triggers) or force the precision timer directly:
   ```bash
   wolf-desktop --tick-source vsync path/to/game
+  # or
+  wolf-desktop --tick-source timer --timer precise path/to/game
   ```
 
 - Press `F11` to test borderless fullscreen mode.

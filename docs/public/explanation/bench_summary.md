@@ -10,7 +10,7 @@ All Windows measurements were executed natively on bare-metal hardware without W
 
 - **Host Machine:** AMD Ryzen 7 4800H (16 logical threads), AMD Radeon Graphics (driver `30.0.13036.2`, active 240 Hz display) + NVIDIA GeForce RTX 3060 Laptop GPU (driver `32.0.15.8157`), Windows 11 Pro (Build 26300).
 
-- **Build Under Test:** EasyWolf commit `a1f0f9584a1a`, `rustc 1.100.0 (0ef1bc386 2026-11-09)`, `--release --locked` (`x86_64-pc-windows-msvc`, `wolf-desktop.exe` SHA-256 prefix `d3e693ed70b1cfb2`). EasyWolf runs with its default timer-driven 60 Hz pacing (`--tick-source timer`, `--spin-ms 0`) and low-power DirectX 12 GPU selection (`--gpu-power low`, `MemoryHints::MemoryUsage`).
+- **Build Under Test:** EasyWolf commit `a1f0f9584a1a`, `rustc 1.100.0 (0ef1bc386 2026-11-09)`, `--release --locked` (`x86_64-pc-windows-msvc`, `wolf-desktop.exe` SHA-256 prefix `d3e693ed70b1cfb2`). Measured under that commit's default timer-driven 60 Hz pacing (`--tick-source timer`, `--spin-ms 0`) and low-power DirectX 12 GPU selection (`--gpu-power low`, `MemoryHints::MemoryUsage`); current builds default to `--tick-source auto` and `--frame-latency 1`.
 
 - **Tested Runtimes:**
   - **Official `Game.exe`:** Shipped 32-bit Win32 PE executable running under standard WoW64 (DirectX 9 / DxLib multimedia library + Win32 GDI).
@@ -114,7 +114,7 @@ Values below show **Mean ± σ** across `N = 5` iterations unless labeled as **M
 
 - **Static-Frame Skipping & Planar Video:** Planar YUV420 GPU video conversion avoids CPU YUV-to-RGBA expansion during Rewot.16's looping title movie (`33.5%` Hardware idle CPU vs `63.5%` on `Game.exe`), while static-frame change detection skips redundant GPU redraws and swapchain presents between dialogue waits (`1,389` HW presents vs `4,801` SW presents on Rewot.16, and `3,091` HW presents vs `4,800` SW presents on Mad Father).
 
-- **Frame Pacing & Tail Latency:** EasyWolf holds a `16.65–16.67 ms` median frame interval across all three titles, with Hardware render medians at `1.05–1.18 ms` (`2.30–3.53 ms` P99), simulation ticks at `0.12–0.20 ms` median, present jitter P50 at `0.34–0.46 ms`, and median input-to-present latency at `9.47–10.79 ms` (`17.57–30.93 ms` P99). In default timer-driven mode, `FixedTimestep` caps catch-up ticks to 5 (`83.33 ms`) to prevent simulation runaway after stalls; `--tick-source vsync` is also available to lock ticks to integer sub-multiples of vblank on 120–240 Hz displays.
+- **Frame Pacing & Tail Latency:** EasyWolf holds a `16.65–16.67 ms` median frame interval across all three titles, with Hardware render medians at `1.05–1.18 ms` (`2.30–3.53 ms` P99), simulation ticks at `0.12–0.20 ms` median, present jitter P50 at `0.34–0.46 ms`, and median input-to-present latency at `9.47–10.79 ms` (`17.57–30.93 ms` P99). Under the benchmarked timer-driven mode, `FixedTimestep` caps catch-up ticks to 5 (`83.33 ms`) to prevent simulation runaway after stalls; `--tick-source auto` (now default) and `--tick-source vsync` can also lock ticks to integer sub-multiples of vblank on 120–240 Hz displays.
 
 ## Architectural Stack Comparison
 

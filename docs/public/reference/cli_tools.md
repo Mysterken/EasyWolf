@@ -64,14 +64,15 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
     <div class="builder-field" data-modes="run">
       <label for="cli-run-latency"><code>--frame-latency</code>:</label>
       <select id="cli-run-latency">
-        <option value="2">2</option>
         <option value="1">1</option>
+        <option value="2">2</option>
         <option value="3">3</option>
       </select>
     </div>
     <div class="builder-field" data-modes="run">
       <label for="cli-run-tick"><code>--tick-source</code>:</label>
       <select id="cli-run-tick">
+        <option value="auto">auto</option>
         <option value="timer">timer</option>
         <option value="vsync">vsync</option>
       </select>
@@ -189,8 +190,8 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
     <div class="builder-field" data-modes="source" data-field="src-platform">
       <label for="cli-src-platform"><code>--platform</code>:</label>
       <select id="cli-src-platform">
-        <option value="linux">linux</option>
         <option value="windows">windows</option>
+        <option value="linux">linux</option>
         <option value="macos">macos</option>
       </select>
     </div>
@@ -247,13 +248,13 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
 | :--- | :--- | :--- | :--- | :--- |
 | `[GAME]` | `EASYWOLF_DATA_DIR` | Directory or archive path | Probed local `Data/` | Game source folder or archive. |
 | `--present-mode MODE` | `EASYWOLF_PRESENT_MODE` | `auto-vsync`, `fifo`, `fifo-relaxed`<br>`mailbox`, `immediate`, `auto-no-vsync` | `auto-vsync` | Presentation mode on the display surface. |
-| `--frame-latency N` | `EASYWOLF_FRAME_LATENCY` | `1`, `2`, `3` | `2` | Swapchain frame queue depth (desired maximum frame latency). |
-| `--tick-source SOURCE` | `EASYWOLF_TICK_SOURCE` | `timer`, `vsync` | `timer` | Fixed 60 Hz monotonic clock (`timer`) vs refresh-locked presentation (`vsync`). |
-| `--timer MODE` | `EASYWOLF_TIMER` | `default`, `precise` | `default` | Standard OS timer vs 1 ms precision timer with spin wait. |
-| `--spin-ms N` | `EASYWOLF_SPIN_MS` | `0..16` | `0` (`1` with `--timer precise`) | Lead time in milliseconds before tick deadline to busy-spin. When it is above 0, the margin widens to twice the lateness the timer was seen to wake with (a moving average over about 8 wake-ups), up to 4 ms. |
+| `--frame-latency N` | `EASYWOLF_FRAME_LATENCY` | `1`, `2`, `3` | `1` | Swapchain frame queue depth (desired maximum frame latency). |
+| `--tick-source SOURCE` | `EASYWOLF_TICK_SOURCE` | `auto`, `timer`, `vsync` | `auto` | `auto` locks simulation ticks to presented frames when VSync blocks at an integer multiple of the game's frame rate and falls back to the timer (or low-latency Mailbox presentation when offered); `timer` uses a free-running monotonic clock; `vsync` locks to every $k$-th presented vblank frame with a notice on fallback. |
+| `--timer MODE` | `EASYWOLF_TIMER` | `default`, `precise` | `default` | Standard OS timer vs 1 ms precision timer with spin wait. When neither `--timer` nor `--spin-ms` is given, `--tick-source auto` enables `precise` automatically when running on the timer. |
+| `--spin-ms N` | `EASYWOLF_SPIN_MS` | `0..16` | `0` (`1` with `--timer precise` or `--tick-source auto` on the timer) | Lead time in milliseconds before tick deadline to busy-spin. When it is above 0, the margin widens to twice the lateness the timer was seen to wake with (a moving average over about 8 wake-ups), up to 4 ms. |
 | `--scale-filter FILTER` | `EASYWOLF_SCALE_FILTER` | `nearest`, `linear` | `nearest` | Frame sampling algorithm when upscaling into the window. |
 | `--integer-scale SWITCH`| `EASYWOLF_INTEGER_SCALE` | `on`, `off` | `off` | Lock display scaling to integer multiples (1x, 2x, 3x) with letterboxing. |
-| `--pacing-log FILE` | `EASYWOLF_PACING_LOG` | Path to CSV | `none` | Log per-frame presentation latency and delta timing metrics (unchanged static frames skipped by the desktop present gate produce no CSV row and are counted in the summary). |
+| `--pacing-log FILE` | `EASYWOLF_PACING_LOG` | Path to CSV | `none` | Log per-frame presentation latency and delta timing metrics (unchanged static frames skipped by the desktop present gate produce no CSV row and are counted in the companion `<FILE>.summary.txt` report written on exit). |
 | `--game-passphrase HEX` | `EASYWOLF_GAME_PASSPHRASE` | Hexadecimal passphrase | `none` | Optional creator-provided passphrase for custom-keyed game packages. |
 | `--keys-file PATH` | `EASYWOLF_KEYS_FILE` | Path to a `keys.toml` | `none` | Optional additive archive key file for future or custom framing profiles. It adds to the built-in parameters and never replaces them. The file must exist and be valid. |
 | `--load-state PATH` | `EASYWOLF_LOAD_STATE` | Path to a `.ewstate` or `.ewbug.zip` | `none` | Restores a savestate (or a bug bundle's `state.ewstate`) as the game starts. Unlocks the developer keys for the session. See [Diagnostics HUD](diagnostics_hud.md#starting-from-a-state---load-state-and---paused). |
@@ -281,6 +282,7 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
 `--keys-file` and `EASYWOLF_KEYS_FILE` point at an optional, additive `keys.toml` (syntax and a placeholder example: [Optional Local keys.toml](../guides/packaging_assets.md#2-optional-local-keystoml-additive-extension)). `wolf-desktop` also reads, whether or not either is set, a `keys.toml` it finds next to the executable, in the game's folder (or the folder an archive sits in), or in the OS config directory (`$XDG_CONFIG_HOME/easywolf/keys.toml` or `~/.config/easywolf/keys.toml` on Linux, `%APPDATA%\EasyWolf\keys.toml` on Windows, `~/Library/Application Support/EasyWolf/keys.toml` on macOS). The explicit file must exist and be valid, or startup stops with an error; a missing auto-discovered file is silently ignored and an invalid one is skipped with a warning. All the files found are added together. On Android the file is `keys.toml` beside `game-passphrase.txt`; in the web player, drop it on the drop zone or paste and import it in the "Archive keys (optional)" panel (kept in the browser's `localStorage`, never uploaded).
 
 ### Game.exe Compatibility Flags
+
 | Parameter | Description |
 | :--- | :--- |
 | `Test_Of_Main` | Boots directly into test play mode (sets system variable 112 to 1). |

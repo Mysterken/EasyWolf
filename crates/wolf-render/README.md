@@ -24,14 +24,14 @@ The renderer outputs into a platform-agnostic [`FrameBuffer`](src/framebuffer.rs
 | [`font_engine`](src/font_engine.rs) | High-precision TrueType / OpenType rasterization | `FontEngine`, `PictureText`, `FONT_SLOTS` |
 | [`dialog`](src/dialog/mod.rs), [`text_layout`](src/text_layout.rs) | Message windows, skin frames, choices, cursor pulse | `render_dialog`, `WindowSkin`, `wrap_text` |
 | [`diagnostic_hud`](src/diagnostic_hud/mod.rs) | Real-time performance & telemetry overlay (`F1`/`F3`) | `DiagnosticHud`, `PerfStats`, `MemoryStats` |
-| [`camera`](src/camera.rs) | 2D camera viewport, fractional panning, shake | `Camera2D` |
+| [`camera`](src/camera.rs) | 2D camera viewport, fractional panning, unified integer rounding (`rounded_origin`), shake | `Camera2D` |
 | [`transition`](src/transition.rs), [`tone`](src/tone.rs) | Screen wipes, fades, flashes, and mask transitions | `apply_transition`, `apply_screen_tone` |
 | [`gpu`](src/gpu/mod.rs) | Hardware scene rasterizer: `etagere` atlases, quad batching, WGSL shaders, frame figures; `wgpu` 31 renderer with the `gpu` feature | `DrawList`, `SceneQuads`, `TextureKey`, `KeyCache`, `GpuFrameStats`, `GpuRenderer` (`gpu` feature) |
 | [`picture::gpu_bake`](src/picture/gpu_bake.rs) | Text and window pictures and other CPU-drawn layers for the GPU frames, composited by source-over | `PictureBakes`, `CroppedLayer`, `additive_remainder` |
 
 ## Core Design Invariants
 
-1. **Pixel-Perfect Rendering Parity:** Math for sprite positioning, camera viewports, and picture anchoring matches original fixed-point rasterization.
+1. **Pixel-Perfect Rendering Parity:** Classic integer math for sprite positioning, camera viewports, and picture anchoring matches original fixed-point rasterization; hardware subpixel scrolling activates explicit float quad positioning (`FLOAT_AXIS`) and per-quad sharp bilinear sampling (`SHARP_BILINEAR`) only when enabled.
 2. **Deterministic Typography:** Font rendering accounts for glyph advances, shadow offsets, and CJK line wrapping cleanly.
 3. **Bounded Memory Cache:** The font engine enforces cache budgets, avoiding unbounded heap growth.
 4. **Zero GPU Dependencies by Default:** The software rasterizer runs anywhere, including headless CI servers and WebAssembly targets; `wgpu` is only built with the `gpu` feature, and its tests skip on a machine with no adapter (a software one such as lavapipe counts).
