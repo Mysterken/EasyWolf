@@ -28,15 +28,15 @@ flowchart TD
 
 ## Measured Save Deserialization Timings
 
-Measured across `N = 30` warm-cache invocations of `target/release/examples/show_save` on the reference Ryzen 7 4800H host (WSL2 Linux, commit `303ec564ac50`, `rustc 1.100.0`). Values reflect full end-to-end CLI wall-clock time—including WSL2 OS process spawn, file read, `NativeSaveCipher` decryption/decompression, and `NativeSave::parse` stream decoding—rather than isolated in-memory parsing (raw samples are stored in [`benchmark_results.json`](../data/benchmark_results.json)):
+Measured across `N = 30` warm-cache invocations of `target/release/examples/show_save` on the reference Ryzen 7 4800H host (WSL2 Linux, commit `a1f0f9584a1a`, `rustc 1.100.0`). Values reflect full end-to-end CLI wall-clock time—including WSL2 OS process spawn, file read, `NativeSaveCipher` decryption/decompression, and `NativeSave::parse` stream decoding—rather than isolated in-memory parsing (raw samples are stored in [`benchmark_results.json`](../data/benchmark_results.json)):
 
 | Title & Save File | Format Era | File Size | Median | Mean ± σ | P95 | P99 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Rewot.16** (`SaveData02.sav`) | WOLF v3.634 (3-pass UTF-8) | 240,224 B | **10.80 ms** | 10.96 ± 0.69 ms | 12.31 ms | 13.11 ms |
-| **Mad Father Freeware** (`SaveData01.sav`) | WOLF v2.x (LCG) | 58,622 B | **4.78 ms** | 4.83 ± 0.79 ms | 6.73 ms | 6.98 ms |
-| **Official Sample** (`SaveData01.sav`) | WOLF v3.691 (MT19937 + LZ4) | 15,204 B | **8.80 ms** | 9.30 ± 1.23 ms | 12.26 ms | 13.32 ms |
+| **Rewot.16** (`SaveData02.sav`) | WOLF v3.634 (3-pass UTF-8) | 240,224 B | **11.09 ms** | 11.77 ± 1.74 ms | 15.79 ms | 16.87 ms |
+| **Mad Father Freeware** (`SaveData01.sav`) | WOLF v2.x (LCG) | 58,622 B | **4.40 ms** | 4.45 ± 0.85 ms | 5.18 ms | 8.07 ms |
+| **Official Sample** (`SaveData01.sav`) | WOLF v3.691 (MT19937 + LZ4) | 15,204 B | **8.68 ms** | 9.01 ± 1.71 ms | 9.55 ms | 17.76 ms |
 
-The v3.691 sample save is smaller on disk because it is LZ4-compressed, while decoding runs MT19937 unmasking, LZ4 decompression, and an expanded v3 database stream. Rewot.16's three-pass `SaveData02.sav` stores its large UTF-8 changeable database uncompressed (`240,224` B) and decodes in under `11 ms` end-to-end.
+The v3.691 sample save is smaller on disk because it is LZ4-compressed, while decoding runs MT19937 unmasking, LZ4 decompression, and an expanded v3 database stream. Rewot.16's three-pass `SaveData02.sav` stores its large UTF-8 changeable database uncompressed (`240,224` B) and decodes in roughly `11 ms` end-to-end.
 
 > [!NOTE]
 > **Measurement Scope:** Official `Game.exe` does not expose an external CLI hook for isolated save-parse timing, so `Game.exe` save deserialization is omitted rather than estimated.
