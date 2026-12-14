@@ -459,6 +459,8 @@ fn the_engine_tab_shows_the_pacing_line_when_the_host_measures_it() {
     assert!(!without.iter().any(|l| l.contains("Pacing")), "{without:?}");
     shown.perf.pacing = Some(PacingHud {
         present_p95_us: 16_900,
+        present_p99_us: 33_300,
+        hitches: 2,
         late_1ms: 120,
         late_4ms: 9,
         double_ticks: 3,
@@ -466,7 +468,7 @@ fn the_engine_tab_shows_the_pacing_line_when_the_host_measures_it() {
     let lines = texts(&engine_lines(&shown));
     assert_eq!(
         lines[1].trim_end(),
-        "Pacing: present p95: 16.9ms late>1ms: 120 late>4ms: 9 double: 3"
+        "Pacing: present p95: 16.9ms p99: 33.3ms hitches: 2 late>1ms: 120 late>4ms: 9 double: 3"
     );
     assert_eq!(lines.len(), without.len() + 1);
     assert_eq!(lines[0], without[0], "the FPS line stays first");

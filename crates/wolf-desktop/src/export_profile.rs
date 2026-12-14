@@ -33,7 +33,14 @@ const ON_SCREEN_CONTROLS: &[&str] = &[
     "tap_to_interact",
 ];
 /// "Display Scaling & Filter".
-const DISPLAY: &[&str] = &["scale_mode", "filter_mode", "vsync_mode"];
+const DISPLAY: &[&str] = &[
+    "scale_mode",
+    "filter_mode",
+    "vsync_mode",
+    "frame_interpolation",
+    "subpixel_scrolling",
+    "camera_smoothing",
+];
 /// "Keybindings".
 const KEYBINDINGS: &[&str] = &[
     "key_confirm",

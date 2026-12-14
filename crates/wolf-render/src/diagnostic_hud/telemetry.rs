@@ -149,6 +149,11 @@ impl MemoryStats {
 pub struct PacingHud {
     /// The 95th percentile of the time between presents, in microseconds.
     pub present_p95_us: u64,
+    /// The 99th percentile of the same, in microseconds.
+    pub present_p99_us: u64,
+    /// Presents that came over one and a half times the median interval after the one before,
+    /// among the recent frames.
+    pub hitches: u64,
     /// Ticks that ran more than 1 ms after their scheduled time, since the start.
     pub late_1ms: u64,
     /// Ticks that ran more than 4 ms after their scheduled time, since the start.
@@ -158,12 +163,17 @@ pub struct PacingHud {
 }
 
 impl PacingHud {
-    /// `Pacing: present p95: 16.9ms late>1ms: 120 late>4ms: 9 double: 3`.
+    /// `Pacing: present p95: 16.9ms p99: 33.3ms hitches: 2 late>1ms: 120 late>4ms: 9
+    /// double: 3`.
     pub(super) fn line(self) -> Line {
         #[allow(clippy::cast_precision_loss)]
         let p95_ms = self.present_p95_us as f64 / 1000.0;
+        #[allow(clippy::cast_precision_loss)]
+        let p99_ms = self.present_p99_us as f64 / 1000.0;
         pairs(&[
             ("Pacing: present p95:", format!("{p95_ms:.1}ms")),
+            ("p99:", format!("{p99_ms:.1}ms")),
+            ("hitches:", self.hitches.to_string()),
             ("late>1ms:", self.late_1ms.to_string()),
             ("late>4ms:", self.late_4ms.to_string()),
             ("double:", self.double_ticks.to_string()),

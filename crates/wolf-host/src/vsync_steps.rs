@@ -92,6 +92,15 @@ impl VsyncSteps {
         self.frames_per_tick
     }
 
+    /// How far the frames presented since the latest tick have got towards the
+    /// next one, from 0.0 to 1.0.
+    pub fn alpha(&self) -> f32 {
+        // Frame counts this small are exact in an `f32`.
+        #[allow(clippy::cast_precision_loss)]
+        let progress = self.frames_since_tick as f32 / self.frames_per_tick.max(1) as f32;
+        progress.clamp(0.0, 1.0)
+    }
+
     /// When the next tick is nominally due: one interval after the last one.
     /// `None` before the first frame has anchored the schedule. Lateness is
     /// measured against it.
@@ -237,6 +246,41 @@ mod tests {
         let (ticked, most) = run(&mut steps, &frames(start, 59_940, 60));
         assert_eq!(most, 1);
         assert_eq!(ticked, (1..=60).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn alpha_counts_the_frames_between_two_ticks() {
+        let third = 1.0 / 3.0;
+        for (refresh, k, cycle) in [
+            (60_000u64, 1u32, vec![0.0f32]),
+            (120_000, 2, vec![0.0, 0.5]),
+            (180_000, 3, vec![0.0, third, 2.0 * third]),
+            (240_000, 4, vec![0.0, 0.25, 0.5, 0.75]),
+        ] {
+            let mut steps = VsyncSteps::new(k, 60);
+            assert_eq!(steps.alpha(), 0.0, "before the first frame");
+            let seen: Vec<f32> = frames(Instant::now(), refresh, u64::from(k) * 3)
+                .into_iter()
+                .map(|at| {
+                    steps.frame(at);
+                    steps.alpha()
+                })
+                .collect();
+            let mut expected = cycle.repeat(3);
+            expected.push(0.0);
+            assert_eq!(seen, expected, "{k} frames per tick");
+        }
+    }
+
+    #[test]
+    fn alpha_holds_at_one_while_a_tick_is_held_back() {
+        let start = Instant::now();
+        let mut steps = VsyncSteps::new(2, 60);
+        // Frames arriving far faster than the display: the tick waits.
+        for n in 0..6 {
+            assert_eq!(steps.frame(start + Duration::from_micros(n * 100)), 0);
+        }
+        assert_eq!(steps.alpha(), 1.0);
     }
 
     #[test]

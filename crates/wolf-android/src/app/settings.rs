@@ -51,6 +51,11 @@ impl MobileApp {
         }
         self.session
             .sync_host(&mut self.host, self.hardware_keys.no_clip());
+        // How frames are drawn between ticks.
+        let settings = self.session.settings();
+        self.host.frame_interpolation = settings.frame_interpolation;
+        self.host.subpixel_scrolling = settings.subpixel_scrolling;
+        self.host.camera_smoothing = settings.camera_smoothing;
         self.sync_keep_screen_on();
         self.sync_quick_bar();
         // The developer panel's Copy and Report chips: the share sheet, where "Copy" is one of

@@ -263,8 +263,7 @@ impl EngineHost {
             self.load_fog(load);
         }
         // The camera's pixels; the fog's camera term is in 1/8 pixel.
-        #[allow(clippy::cast_possible_truncation)]
-        let camera = (self.camera.x as i32, self.camera.y as i32);
+        let camera = self.camera.rounded_origin();
         self.fog.step(&self.events.world.variables, camera);
     }
 
@@ -315,6 +314,64 @@ impl EngineHost {
         (
             FogBlend::from_variable(self.system_var(SYSTEM_FOG_BLEND)),
             fog_alpha(self.system_var(SYSTEM_FOG_OPACITY), FOG_SCREEN_DARKENING),
+        )
+    }
+
+    /// Loads the fonts the game names: the game's own, then the host's
+    /// (see [`crate::fonts`]).
+    pub(super) fn assign_fonts(&mut self) {
+        assign_fonts_on_demand(
+            &mut self.fonts.borrow_mut(),
+            &self.font_names,
+            &self.game_fonts,
+            self.system_fonts,
+        );
+    }
+
+    /// Makes the host's installed fonts available to the game: slots whose
+    /// family the game folder does not hold are looked up among them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn use_system_fonts(&mut self) {
+        self.system_fonts = Some(FontLibrary::system_ref);
+        self.assign_fonts();
+    }
+
+    /// Adds font files found outside the `Data` folder (the game folder's
+    /// own) to the game's fonts and loads the families the game names from
+    /// them.
+    pub fn add_game_fonts(&mut self, fonts: impl IntoIterator<Item = Vec<u8>>) {
+        for bytes in fonts {
+            self.game_fonts.add_font_data(bytes);
+        }
+        self.assign_fonts();
+    }
+
+    /// Loads the TrueType or OpenType font in `bytes` into font `slot`
+    /// (`0..=3`: the primary font and the sub-fonts `\font[1..=3]`),
+    /// replacing what the lookup of the game's families put there. A font
+    /// that does not parse is ignored with a warning.
+    pub fn set_font(&mut self, slot: usize, bytes: &[u8]) {
+        let loaded = self.fonts.borrow_mut().load_font_bytes(slot, bytes);
+        if let Err(error) = loaded {
+            (self.warn)(&format!("font slot {slot} not loaded: {error}"));
+        }
+    }
+
+    /// The font family `Game.dat` names for `slot` (`0..=3`); empty when it
+    /// names none.
+    pub fn font_name(&self, slot: usize) -> &str {
+        self.font_names.get(slot).map_or("", String::as_str)
+    }
+
+    /// The face the primary font gets at `lf_weight` (GDI's `lfWeight`, system
+    /// variable 125 times 100; the engine loads it at
+    /// `DEFAULT_UI_FONT_WEIGHT`), from the game's fonts and then the host's.
+    pub fn primary_face_at(&self, lf_weight: u16) -> Option<FontFace> {
+        primary_face(
+            self.font_name(0),
+            &self.game_fonts,
+            self.system_fonts.map(|host| host()),
+            fontdb::Weight(lf_weight),
         )
     }
 
@@ -465,7 +522,27 @@ impl EngineHost {
     /// [`Self::presentation`], and the pictures from 100,000; last, the
     /// frozen frame of a running transition, over all of it.
     pub fn render(&mut self) {
+        self.render_frame_at(1.0, Duration::ZERO, None);
+    }
+
+    /// [`Self::render`] for a display that draws between two ticks. `alpha` is how far the frame
+    /// is from the tick before the last one (0.0) to the last one (1.0): with
+    /// [`Self::frame_interpolation`] on, the camera, the characters, the panorama, the fog and
+    /// the moving pictures are drawn that far along, and a jump (a transfer, a teleport) is
+    /// drawn at once. `render_dt`, the time since the previous frame, moves
+    /// [`Self::camera_smoothing`] on. `output_size` is the size in display pixels the frame is
+    /// shown at ([`Self::output_size`]): with [`Self::subpixel_scrolling`] on, a GPU renderer
+    /// draws a scene frame at that size.
+    ///
+    /// Only what is drawn changes, never the game's state.
+    pub fn render_frame_at(
+        &mut self,
+        alpha: f32,
+        render_dt: Duration,
+        output_size: Option<(u32, u32)>,
+    ) {
         let watch = Stopwatch::start();
+        self.prepare_presentation(alpha, render_dt, output_size);
         self.sync_screen_mask();
         self.sync_video_textures_for_cpu();
         self.filtered_pictures
@@ -475,6 +552,7 @@ impl EngineHost {
         if !self.render_on_gpu() {
             self.render_frame();
         }
+        self.finish_presentation();
         self.publish_phases(watch.elapsed_us());
     }
 
@@ -624,8 +702,7 @@ impl EngineHost {
         let font_engine = Rc::clone(&self.fonts);
         let fonts = font_engine.borrow();
         let scale = self.ui_scale;
-        #[allow(clippy::cast_possible_truncation)]
-        let scroll = (self.camera.x as i32, self.camera.y as i32);
+        let scroll = self.view_camera().rounded_origin();
         let shown = if scale > 1 {
             &mut self.presentation
         } else {
@@ -633,7 +710,7 @@ impl EngineHost {
         };
         PictureLayer {
             fonts: &fonts,
-            pictures: &self.events.world.pictures,
+            pictures: self.motion.pictures(&self.events.world.pictures),
             textures: &self.picture_textures,
             images: &self.inline_images,
             scroll,
@@ -702,7 +779,7 @@ impl EngineHost {
     fn draw_world(&mut self) -> (Camera2D, Option<Camera2D>) {
         let prep = Stopwatch::start();
         let (shaken, extended_camera) = self.scene_cameras();
-        self.place_attached_pictures(&shaken);
+        self.place_presented_attached_pictures(&shaken);
         self.set_font_variables();
         let nominal = (self.framebuffer.width, self.framebuffer.height);
         // Moved out while the scene borrows `self`, and back once it is drawn.
@@ -715,7 +792,7 @@ impl EngineHost {
         self.sync_base_font_size();
         let font_engine = Rc::clone(&self.fonts);
         let fonts = font_engine.borrow();
-        self.collect_world_entities(&mut entities, &mut owners);
+        self.collect_presented_entities(&mut entities, &mut owners);
         let scene = self.world_scene(&entities);
         let inside = self.picture_layer(&fonts, 1);
         let zoom = &self.events.world.map_zoom;
@@ -774,7 +851,7 @@ impl EngineHost {
                 .zip(self.panorama_spec.as_ref())
                 .map(|(texture, spec)| Panorama {
                     texture,
-                    accum: self.panorama_accum,
+                    accum: self.view_panorama_accum(),
                     scroll_flag: spec.scroll_flag,
                 }),
             mask: self.scene_mask(),
@@ -785,7 +862,7 @@ impl EngineHost {
                 .map(|texture| Fog {
                     texture,
                     origin: (0, 0),
-                    shift: self.fog.shift(),
+                    shift: self.view_fog_shift(),
                     blend: fog_blend,
                     alpha: fog_alpha_value,
                 }),
@@ -802,7 +879,7 @@ impl EngineHost {
     ) -> PictureLayer<'a> {
         PictureLayer {
             fonts,
-            pictures: &self.events.world.pictures,
+            pictures: self.motion.pictures(&self.events.world.pictures),
             textures: &self.picture_textures,
             images: &self.inline_images,
             scroll: self.picture_scroll(),
@@ -826,7 +903,7 @@ impl EngineHost {
         let nominal = (self.framebuffer.width, self.framebuffer.height);
         let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX);
         let shaken = self
-            .camera
+            .view_camera()
             .shifted(self.events.world.screen_shake.offset(tile_size));
         let extended = extended_view(
             self.extend_aspect.filter(|_| zoom.is_neutral()),
@@ -838,9 +915,7 @@ impl EngineHost {
 
     /// The map scroll the pictures linked to it follow: the camera, in whole pixels.
     fn picture_scroll(&self) -> (i32, i32) {
-        #[allow(clippy::cast_possible_truncation)]
-        let scroll = (self.camera.x as i32, self.camera.y as i32);
-        scroll
+        self.view_camera().rounded_origin()
     }
 
     /// The text shadow and the font thickness the fonts read from their system variables.
@@ -905,7 +980,7 @@ impl EngineHost {
         let scale = self.ui_scale;
         let layer = PictureLayer {
             fonts: &fonts,
-            pictures: &self.events.world.pictures,
+            pictures: self.motion.pictures(&self.events.world.pictures),
             textures: &self.picture_textures,
             images: &self.inline_images,
             scroll,
@@ -949,8 +1024,7 @@ impl EngineHost {
                 .solid_event_tiles(&self.map.events)
                 .into_iter()
                 .collect();
-            #[allow(clippy::cast_possible_truncation)]
-            let (left, top) = (camera.x.floor() as i32, camera.y.floor() as i32);
+            let (left, top) = camera.rounded_origin();
             let (width, height) = (
                 i32::try_from(frame.width).unwrap_or(i32::MAX),
                 i32::try_from(frame.height).unwrap_or(i32::MAX),
@@ -1415,6 +1489,9 @@ impl EngineHost {
     /// Makes the CPU frame buffers hold the last frame when a GPU renderer drew it; without the
     /// `gpu` feature every frame is drawn there already.
     pub fn sync_cpu_frame(&mut self) {}
+
+    /// Nothing to stage without a GPU renderer.
+    pub(super) fn prewarm_gpu_sheets(&mut self) {}
 
     /// Nothing to give back without a GPU renderer.
     pub(super) fn trim_gpu(&mut self, _level: MemoryPressureLevel) {}

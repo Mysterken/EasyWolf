@@ -26,6 +26,8 @@ const BILINEAR: u32 = 16u;
 const MASK: u32 = 32u;
 const PRE_TONE: u32 = 64u;
 const BANDED: u32 = 128u;
+const FLOAT_AXIS: u32 = 256u;
+const SHARP_BILINEAR: u32 = 512u;
 
 struct VertexIn {
     @builtin(vertex_index) vertex: u32,
@@ -47,6 +49,8 @@ struct VertexOut {
     @location(3) @interpolate(flat) texture: vec4<u32>,
     @location(4) @interpolate(flat) paint: vec4<u32>,
     @location(5) @interpolate(flat) flags: vec4<u32>,
+    // The box (x, y, width, height) of a FLOAT_AXIS quad.
+    @location(6) @interpolate(flat) float_dest: vec4<f32>,
 }
 
 // Corner of each of the six vertices: top-left 0, top-right 1, bottom-left 2, bottom-right 3;
@@ -64,6 +68,12 @@ fn corner_position(input: VertexIn, corner: u32) -> vec2<f32> {
             case 2u: { return input.corners_bottom.xy; }
             default: { return input.corners_bottom.zw; }
         }
+    }
+    if (input.flags.x & FLOAT_AXIS) != 0u {
+        let box = input.corners_top;
+        let fx = select(box.x, box.x + box.z, corner == 1u || corner == 3u);
+        let fy = select(box.y, box.y + box.w, corner >= 2u);
+        return vec2<f32>(fx, fy);
     }
     let right = f32(input.dest.x + input.dest.z);
     let bottom = f32(input.dest.y + input.dest.w);
@@ -93,6 +103,7 @@ fn vs_main(input: VertexIn) -> VertexOut {
     out.texture = input.texture;
     out.paint = input.paint;
     out.flags = input.flags;
+    out.float_dest = input.corners_top;
     return out;
 }
 
@@ -192,6 +203,41 @@ fn axis_texel(input: VertexOut) -> vec4<u32> {
     );
 }
 
+// A FLOAT_AXIS quad: the pixel center's continuous cell coordinate picks the texels.
+fn float_axis_texel(input: VertexOut) -> vec4<u32> {
+    let rect = input.float_dest;
+    let cell_i = vec2<i32>(input.cell.zw);
+    let cell_f = vec2<f32>(input.cell.zw);
+    var c = (input.position.xy - rect.xy) / rect.zw * cell_f;
+    if (input.flags.x & FLIP_X) != 0u {
+        c.x = cell_f.x - c.x;
+    }
+    if (input.flags.x & FLIP_Y) != 0u {
+        c.y = cell_f.y - c.y;
+    }
+    if (input.flags.x & (SHARP_BILINEAR | BILINEAR)) == 0u {
+        return tap(input, clamp(vec2<i32>(floor(c)), vec2<i32>(0), cell_i - 1));
+    }
+    let q = c - vec2<f32>(0.5, 0.5);
+    let base = floor(q);
+    var g = q - base;
+    if (input.flags.x & SHARP_BILINEAR) != 0u {
+        // Each texel is a flat block; the blend spans one target pixel around its edge.
+        let scale = max(vec2<f32>(1.0), rect.zw / cell_f);
+        g = clamp((g - vec2<f32>(0.5, 0.5)) * scale + vec2<f32>(0.5, 0.5), vec2<f32>(0.0), vec2<f32>(1.0));
+    }
+    let w = vec2<u32>(round(g * 256.0));
+    let i0 = clamp(vec2<i32>(base), vec2<i32>(0), cell_i - 1);
+    let i1 = clamp(vec2<i32>(base) + 1, vec2<i32>(0), cell_i - 1);
+    return mix_bilinear(
+        tap(input, vec2<i32>(i0.x, i0.y)),
+        tap(input, vec2<i32>(i1.x, i0.y)),
+        tap(input, vec2<i32>(i0.x, i1.y)),
+        tap(input, vec2<i32>(i1.x, i1.y)),
+        w,
+    );
+}
+
 // The texel at cell-local `local` of an axis quad: painted as it is read under PRE_TONE, at the
 // band's opacity in the band's rows.
 fn tap(input: VertexOut, local: vec2<i32>) -> vec4<u32> {
@@ -247,6 +293,8 @@ fn prepared(input: VertexOut) -> vec4<u32> {
     var texel: vec4<u32>;
     if (input.flags.x & AFFINE) != 0u {
         texel = affine_texel(input);
+    } else if (input.flags.x & FLOAT_AXIS) != 0u {
+        texel = float_axis_texel(input);
     } else {
         texel = axis_texel(input);
     }

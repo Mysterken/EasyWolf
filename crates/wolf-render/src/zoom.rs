@@ -82,6 +82,15 @@ impl ZoomedDraw {
         i32::try_from(i64::from(size) * self.percent / ACTUAL_SIZE).unwrap_or(i32::MAX)
     }
 
+    /// The camera-relative point `(x, y)` zoomed without truncating: where [`Self::tile_rect`]
+    /// and [`Self::sprite_rect`] put corners when a frame is drawn at the display's resolution.
+    #[allow(clippy::cast_precision_loss)]
+    pub(crate) fn project_f32(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        let factor = self.percent as f32 / ACTUAL_SIZE as f32;
+        let axis = |p: f32, c: i32| c as f32 + (p - c as f32) * factor;
+        (axis(x, self.center.0), axis(y, self.center.1))
+    }
+
     /// The span, along one axis of `screen` pixels centered on `center`, of the unzoomed
     /// camera-relative map the zoomed screen shows: `[c + (0 - c) * 100 / zoom,
     /// c + (screen - c) * 100 / zoom]`, widened to whole pixels.

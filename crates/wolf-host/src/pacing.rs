@@ -545,8 +545,17 @@ impl PacingStats {
 
     /// The figures of the HUD's pacing line.
     pub fn hud(&mut self) -> PacingHud {
+        let interval = self.percentiles_of(|r| r.interval_us);
+        // Still the intervals, which `percentiles_of` left in `scratch`.
+        let hitches = self
+            .scratch
+            .iter()
+            .filter(|&&us| u64::from(us) * 2 > interval.p50 * 3)
+            .count() as u64;
         PacingHud {
-            present_p95_us: self.percentiles_of(|r| r.interval_us).p95,
+            present_p95_us: interval.p95,
+            present_p99_us: interval.p99,
+            hitches,
             late_1ms: self.late_1ms,
             late_4ms: self.late_4ms,
             double_ticks: self.double_tick_wakes,
@@ -856,5 +865,20 @@ mod tests {
         let hud = stats.hud();
         assert_eq!(hud.present_p95_us, 17_000);
         assert_eq!((hud.late_1ms, hud.late_4ms, hud.double_ticks), (1, 1, 0));
+        assert_eq!((hud.present_p99_us, hud.hitches), (17_000, 0));
+    }
+
+    #[test]
+    fn a_hitch_is_an_interval_over_one_and_a_half_medians() {
+        let mut stats = PacingStats::new(64);
+        let mut now = 0;
+        // Twenty steady frames, one exactly at the limit, and two over it.
+        for interval in std::iter::repeat_n(10, 20).chain([15, 16, 40]) {
+            now += interval;
+            frame(&mut stats, ms(now));
+        }
+        let hud = stats.hud();
+        assert_eq!(hud.hitches, 2);
+        assert_eq!(hud.present_p99_us, 40_000);
     }
 }

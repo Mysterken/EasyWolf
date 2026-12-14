@@ -1,7 +1,7 @@
 //! The panorama (遠景画像) pass: a background image tiled over the screen
 //! beneath the tilemap.
 
-use crate::camera::{Camera2D, round_to_i32};
+use crate::camera::{Camera2D, ceil_to_i32, floor_to_i32, round_to_i32};
 use crate::framebuffer::FrameBuffer;
 use crate::texture::{Rect, Texture};
 use crate::zoom::{Rect4, ZoomedDraw};
@@ -94,6 +94,39 @@ pub(crate) fn panorama_tiles(
         (round_to_i32(start_x), round_to_i32(start_y)),
         draw,
     );
+}
+
+/// The box, as its top-left and bottom-right corners, of every copy of the lattice of
+/// [`panorama_tiles`] that reaches into `area` (`(left, top, right, bottom)` of the camera's
+/// view), at the scroll's exact fraction. Neighbors are given the very same edge.
+pub(crate) fn panorama_tiles_f32(
+    texture: &Texture,
+    ((camera_x, camera_y), (accum_x, accum_y), scroll_flag): ((f32, f32), (f32, f32), i32),
+    (left, top, right, bottom): (f32, f32, f32, f32),
+    mut draw: impl FnMut((f32, f32), (f32, f32)),
+) {
+    if texture.width == 0 || texture.height == 0 {
+        return;
+    }
+    let (base_x, base_y) = scroll_base(scroll_flag, camera_x, camera_y);
+    let (tex_w, tex_h) = (texture.width as f32, texture.height as f32);
+    let origin_x = (-(base_x + accum_x)).rem_euclid(tex_w) - tex_w;
+    let origin_y = (-(base_y + accum_y)).rem_euclid(tex_h) - tex_h;
+    let copies = |origin: f32, size: f32, low: f32, high: f32| {
+        floor_to_i32((low - origin) / size)..ceil_to_i32((high - origin) / size)
+    };
+    let edge = |origin: f32, size: f32, copy: i32| origin + copy as f32 * size;
+    for row in copies(origin_y, tex_h, top, bottom) {
+        for column in copies(origin_x, tex_w, left, right) {
+            draw(
+                (edge(origin_x, tex_w, column), edge(origin_y, tex_h, row)),
+                (
+                    edge(origin_x, tex_w, column.saturating_add(1)),
+                    edge(origin_y, tex_h, row.saturating_add(1)),
+                ),
+            );
+        }
+    }
 }
 
 /// [`render_panorama`] under a map zoom out: the image is tiled over the unzoomed view the zoomed

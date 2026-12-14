@@ -1308,6 +1308,39 @@ fn reset_tab_on_the_display_tab_puts_the_ui_size_back_to_medium() {
 }
 
 #[test]
+fn reset_tab_on_the_display_tab_puts_back_the_smoothness_settings() {
+    let defaults = PlayerSettings::default();
+    let edited = PlayerSettings {
+        frame_interpolation: !defaults.frame_interpolation,
+        subpixel_scrolling: !defaults.subpixel_scrolling,
+        camera_smoothing: wolf_host::settings::CameraSmoothing::Smooth,
+        ..PlayerSettings::default()
+    };
+    // A packaged game's "Reset Tab" covers these rows; an unpackaged game's leaves them alone.
+    let open_commercial = |tab: SettingsTab| {
+        let policy = wolf_host::pack_config::PackConfig::from_preset(
+            wolf_host::pack_config::PackPreset::Commercial,
+        )
+        .resolve(wolf_host::pack_config::TargetPlatform::Desktop);
+        let mut overlay = SettingsOverlay::with_policy(policy);
+        overlay.open(tab);
+        overlay
+    };
+    let mut settings = edited.clone();
+    open_on(SettingsTab::Display).reset_current_tab(&mut settings);
+    assert_eq!(settings, edited);
+    open_commercial(SettingsTab::Audio).reset_current_tab(&mut settings);
+    assert_eq!(settings.frame_interpolation, edited.frame_interpolation);
+    assert_eq!(settings.subpixel_scrolling, edited.subpixel_scrolling);
+    assert_eq!(settings.camera_smoothing, edited.camera_smoothing);
+
+    open_commercial(SettingsTab::Display).reset_current_tab(&mut settings);
+    assert_eq!(settings.frame_interpolation, defaults.frame_interpolation);
+    assert_eq!(settings.subpixel_scrolling, defaults.subpixel_scrolling);
+    assert_eq!(settings.camera_smoothing, defaults.camera_smoothing);
+}
+
+#[test]
 fn the_extend_map_row_toggles_on_the_display_tab_and_resets() {
     let (w, h) = (1060, 2376);
     let layout = Layout::new(w, h);

@@ -51,8 +51,26 @@ pub struct FrameUniforms {
     /// ([`pack_frame`]'s softbuffer words), [`CHANNELS_RGB`] for one the scene renderer drew and
     /// the presenter copied in VRAM.
     pub channels: u32,
-    /// Fills the struct to the 16-byte multiple WGSL gives a struct holding a `vec4`.
-    pub padding: [u32; 2],
+    /// The scene's size in the game's own pixels, which the retro filters follow when the
+    /// texture holds a frame drawn at the display's resolution; 0 for the texture's size.
+    pub logical_source: [u32; 2],
+}
+
+/// The size in display pixels a scene of `logical` game pixels is shown at on a `screen`, as
+/// `scale_mode` and `portrait` place it: the size to draw a frame at so it is shown texel for
+/// pixel. Each side is at least 1 and at most `max_edge`, the device's largest texture side.
+pub fn display_size(
+    logical: (u32, u32),
+    screen: (u32, u32),
+    scale_mode: ScaleMode,
+    portrait: PortraitPosition,
+    max_edge: u32,
+) -> (u32, u32) {
+    let v = Viewport::for_mode(
+        scale_mode, portrait, logical.0, logical.1, screen.0, screen.1,
+    );
+    let max_edge = max_edge.max(1);
+    (v.width.clamp(1, max_edge), v.height.clamp(1, max_edge))
 }
 
 /// [`FrameUniforms::channels`] of a frame packed by [`pack_frame`]: blue, green, red.
@@ -87,7 +105,7 @@ impl FrameUniforms {
             target: [target.0, target.1],
             filter: FILTER_NEAREST,
             channels: CHANNELS_BGR,
-            padding: [0; 2],
+            logical_source: [0; 2],
         }
     }
 
@@ -96,6 +114,13 @@ impl FrameUniforms {
     #[must_use]
     pub const fn with_rgb(mut self, rgb: bool) -> Self {
         self.channels = if rgb { CHANNELS_RGB } else { CHANNELS_BGR };
+        self
+    }
+
+    /// The same placement with the retro filters following a scene of `size` game pixels.
+    #[must_use]
+    pub const fn with_logical_source(mut self, size: (u32, u32)) -> Self {
+        self.logical_source = [size.0, size.1];
         self
     }
 
@@ -658,6 +683,63 @@ mod tests {
         assert_eq!(stretch.texel_at(0, 0), Some((0, 0)));
         assert_eq!(stretch.texel_at(2399, 1079), Some((639, 479)));
         assert_eq!(stretch.texel_at(1200, 540), Some((320, 240)));
+    }
+
+    #[test]
+    fn a_frame_drawn_at_the_display_size_is_placed_texel_for_pixel() {
+        let modes = [
+            ScaleMode::AspectFit,
+            ScaleMode::IntegerScale,
+            ScaleMode::Stretch,
+        ];
+        let portraits = [PortraitPosition::Center, PortraitPosition::Top];
+        for screen in SCREENS {
+            for logical in [(320, 240), (640, 480), (854, 480), (800, 608)] {
+                for (scale, portrait) in modes
+                    .into_iter()
+                    .flat_map(|s| portraits.into_iter().map(move |p| (s, p)))
+                {
+                    let game = FrameUniforms::new(logical, screen, scale, portrait);
+                    let size = display_size(logical, screen, scale, portrait, 16_384);
+                    let shown = FrameUniforms::new(size, screen, scale, portrait);
+                    if game.is_empty() {
+                        continue;
+                    }
+                    let what = format!("{logical:?} on {screen:?}, {scale:?} {portrait:?}");
+                    assert_eq!(shown.viewport(), game.viewport(), "{what}");
+                    assert_eq!(size, (game.viewport[2], game.viewport[3]), "{what}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_display_size_stays_within_the_devices_textures() {
+        let (scale, portrait) = (ScaleMode::Stretch, PortraitPosition::Center);
+        assert_eq!(
+            display_size((320, 240), (4000, 3000), scale, portrait, 2048),
+            (2048, 2048)
+        );
+        assert_eq!(
+            display_size((320, 240), (0, 0), scale, portrait, 2048),
+            (1, 1)
+        );
+    }
+
+    #[test]
+    fn the_logical_source_changes_only_its_field() {
+        let screen = (2400, 1080);
+        let plain = FrameUniforms::new(
+            (1440, 1080),
+            screen,
+            ScaleMode::AspectFit,
+            PortraitPosition::Center,
+        );
+        assert_eq!(plain.logical_source, [0, 0]);
+        let logical = plain.with_logical_source((320, 240));
+        assert_eq!(logical.logical_source, [320, 240]);
+        assert_eq!(logical.with_logical_source((0, 0)), plain);
+        assert_eq!(size_of::<FrameUniforms>(), 48);
     }
 
     #[test]

@@ -111,7 +111,7 @@ fn writing_and_reading_back_keeps_the_manifest() {
 }
 
 /// A value of every setting that is not its default.
-const OTHER_VALUES: [(&str, &str); 40] = [
+const OTHER_VALUES: [(&str, &str); 43] = [
     ("pad_layout", "off"),
     ("dpad_style", "joystick"),
     ("pad_opacity", "0.75"),
@@ -137,6 +137,9 @@ const OTHER_VALUES: [(&str, &str); 40] = [
     ("hud_mode", "detailed"),
     ("hud_corner", "bottom_left"),
     ("extend_map", "1"),
+    ("frame_interpolation", "0"),
+    ("subpixel_scrolling", "0"),
+    ("camera_smoothing", "smooth"),
     ("ui_scale", "1.20"),
     ("theme_mode", "light"),
     ("portrait_position", "center"),
@@ -384,6 +387,9 @@ fn each_preset_shows_its_own_settings() {
             "pad_confirm_cancel_swap",
             "scale_mode",
             "filter_mode",
+            "frame_interpolation",
+            "subpixel_scrolling",
+            "camera_smoothing",
             "vsync_mode",
             "master_volume",
             "bgm_volume",
@@ -401,6 +407,9 @@ fn each_preset_shows_its_own_settings() {
         "tap_to_interact",
         "scale_mode",
         "filter_mode",
+        "frame_interpolation",
+        "subpixel_scrolling",
+        "camera_smoothing",
         "master_volume",
         "bgm_volume",
         "se_volume",

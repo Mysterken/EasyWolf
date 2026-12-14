@@ -290,6 +290,7 @@ impl MobileApp {
         self.timestep = FixedTimestep::new(session.fps, Instant::now());
         self.pacing = PacingStats::new(PACING_FRAMES);
         self.has_stepped = false;
+        self.last_render = None;
         self.mode = Mode::Game;
         self.sync_keep_screen_on();
         self.sync_quick_bar();
@@ -345,6 +346,7 @@ impl MobileApp {
         // The library follows its background work (an import, a removal, a restore) at 60 Hz,
         // whatever pace the game it replaces ran at.
         self.timestep = FixedTimestep::new(LIBRARY_HZ, Instant::now());
+        self.last_render = None;
         self.sync_favorites();
         self.sync_patches();
         self.sync_saves();
@@ -358,12 +360,21 @@ impl MobileApp {
     /// Map" draws around it) is drawn on the screen.
     pub(super) fn game_viewport(&self) -> Viewport {
         let frame = self.host.shown_frame();
+        // The presenter places the picture by the size of the texture it holds, which is not the
+        // frame's when the GPU drew the scene at the display's size.
+        let (width, height) = self
+            .host
+            .gpu_frame()
+            .and_then(wolf_render::gpu::GpuRenderer::output)
+            .map_or((frame.width, frame.height), |drawn| {
+                (drawn.width(), drawn.height())
+            });
         let settings = self.session.settings();
         Viewport::for_mode(
             settings.scale_mode,
             settings.portrait_position,
-            frame.width,
-            frame.height,
+            width,
+            height,
             self.screen.0,
             self.screen.1,
         )
@@ -484,6 +495,7 @@ impl MobileApp {
         self.audio.resume();
         self.timestep.reset(Instant::now());
         // The gap while the app was away is not a frame interval.
+        self.last_render = None;
         self.pacing = PacingStats::new(PACING_FRAMES);
         Ok(())
     }

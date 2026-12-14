@@ -7,9 +7,9 @@
 use std::collections::BTreeMap;
 
 use crate::settings::{
-    DpadStyle, FilterMode, HudCorner, HudMode, KEY_CODE, PadLayout, PlayerSettings,
-    PortraitPosition, ScaleMode, SettingText, TapDashMode, ThemeMode, UiSize, VsyncMode,
-    is_plain_file_name, parse_flag,
+    CameraSmoothing, DpadStyle, FilterMode, HudCorner, HudMode, KEY_CODE, PadLayout,
+    PlayerSettings, PortraitPosition, ScaleMode, SettingText, TapDashMode, ThemeMode, UiSize,
+    VsyncMode, is_plain_file_name, parse_flag,
 };
 
 /// What kind of value a setting takes.
@@ -63,6 +63,9 @@ const SETTINGS: &[(&str, Kind)] = &[
     ("hud_mode", Kind::Word(names::<HudMode>)),
     ("hud_corner", Kind::Word(names::<HudCorner>)),
     ("extend_map", Kind::Flag),
+    ("frame_interpolation", Kind::Flag),
+    ("subpixel_scrolling", Kind::Flag),
+    ("camera_smoothing", Kind::Word(names::<CameraSmoothing>)),
     ("ui_scale", Kind::UiScale),
     ("theme_mode", Kind::Word(names::<ThemeMode>)),
     ("portrait_position", Kind::Word(names::<PortraitPosition>)),

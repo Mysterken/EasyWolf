@@ -352,10 +352,15 @@ impl EngineHost {
         if !(self.tap_to_walk && pressed) || keyed || self.mouse_hold > 0 {
             return;
         }
-        // Pixels of the logical screen to a tile of the map; a camera is a
-        // few thousand pixels at most, so the whole-pixel cast is exact.
-        #[allow(clippy::cast_possible_truncation)]
-        let camera = (self.camera.x as i32, self.camera.y as i32);
+        // Pixels of the logical screen to a tile of the map, over the camera
+        // origin the map was drawn with: the player taps what camera smoothing shows.
+        let (eased_x, eased_y) = self.motion.smoothing_offset();
+        let camera = Camera2D {
+            x: self.camera.x + eased_x,
+            y: self.camera.y + eased_y,
+            ..self.camera.clone()
+        }
+        .rounded_origin();
         let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX).max(1);
         let (mouse_x, mouse_y) = self.unzoomed_screen_point(input.mouse.x, input.mouse.y);
         let world_x = mouse_x.saturating_add(camera.0);
@@ -754,12 +759,14 @@ impl EngineHost {
         wolf_core::extract_scene_dependencies(&self.map)
     }
 
-    /// Starts reading ahead, on worker threads, the pictures and sounds the pages of the map on
-    /// screen name ([`Self::current_scene_dependencies`]). An archive entry is decrypted and
+    /// Starts reading ahead, on worker threads, the pictures, character sheets and sounds the
+    /// pages of the map on screen name ([`Self::current_scene_dependencies`]), the extra sheets
+    /// its characters wear, and the panorama and fog images. An archive entry is decrypted and
     /// unpacked there, so the command that shows or plays it finds its bytes ready, and the
-    /// pictures not loaded yet are decoded in the background, within a small memory limit. Nothing
-    /// the game does depends on it: a file not read ahead yet is read when it is asked for, with
-    /// the same bytes, and an image not decoded yet is decoded then, to the same pixels.
+    /// pictures and sheets not loaded yet are decoded in the background, within a small memory
+    /// limit. Nothing the game does depends on it: a file not read ahead yet is read when it is
+    /// asked for, with the same bytes, and an image not decoded yet is decoded then, to the same
+    /// pixels.
     pub fn prefetch_scene(&self) {
         let Some(warm) = &self.warm_files else {
             return;
@@ -771,7 +778,30 @@ impl EngineHost {
             .iter()
             .filter(|name| !self.picture_textures.contains_key(name.as_str()))
             .map(|name| ImageCrop::split(name).1);
-        warm.warm_with_images(deps.audio_files.iter().map(String::as_str), pictures);
+        // Every file a sheet may be in: the first one the game has is the one loaded.
+        let sheets: Vec<String> = deps
+            .character_sheets
+            .iter()
+            .map(String::as_str)
+            .chain(self.overlay_sheet_names())
+            .filter(|name| {
+                !name.is_empty()
+                    && !self.event_textures.contains_key(*name)
+                    && !self.missing_sprites.contains(*name)
+            })
+            .flat_map(event_sheet_paths)
+            .collect();
+        // Their loaders decode for themselves, so only the bytes are read ahead.
+        let fog = self.fog.loaded_image(&self.events.world.databases);
+        let backdrops = self
+            .panorama_spec
+            .iter()
+            .map(|spec| spec.file.as_str())
+            .chain(fog.as_deref());
+        warm.warm_with_images(
+            deps.audio_files.iter().map(String::as_str).chain(backdrops),
+            pictures.chain(sheets.iter().map(String::as_str)),
+        );
     }
 
     /// Moves the player to tile `(x, y)` on map `map_id`, loading the map
@@ -895,6 +925,7 @@ impl EngineHost {
             event_textures,
         } = AssetLoader::load_map_assets(files, &map, self.tile_size, &mut Vec::new());
         self.map = map;
+        self.motion.transferred();
         self.tileset = tileset;
         self.rebase_tile_passability();
         self.base_texture = base_texture;
@@ -928,6 +959,7 @@ impl EngineHost {
         let size = (self.map.width, self.map.height);
         let at = placed(self.events.map_id, at, size, placement)?;
         self.player.warp_to(at);
+        self.motion.transferred();
         self.events.update_map(&self.map.events);
         self.recenter_camera();
         Ok(())
@@ -1009,43 +1041,49 @@ impl EngineHost {
         self.follow_hero();
         // The scroll of command 281 moves it, or a lock pins it.
         let placed = self.events.world.screen_scroll.has_placed();
+        if placed.0 || placed.1 {
+            self.motion.camera_was_placed();
+        }
         let scrolled = self
             .events
             .world
             .screen_scroll
             .camera((self.camera.x, self.camera.y));
-        let (x, y) = scrolled;
         // The scroll never takes the view past the map's edges on an axis that does not wrap.
+        let (x, y) = self.clamp_camera(scrolled);
+        // A position the camera variables wrote was clamped when written.
+        self.camera.x = if placed.0 { scrolled.0 } else { x };
+        self.camera.y = if placed.1 { scrolled.1 } else { y };
+    }
+
+    /// `camera` (the nominal view's top-left) kept where the view the screen shows stays on the
+    /// map, on each axis that does not wrap.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "map and screen sizes are a few thousand pixels, exact in i32 and f32"
+    )]
+    pub(super) fn clamp_camera(&self, camera: (f32, f32)) -> (f32, f32) {
         let nominal = (self.framebuffer.width, self.framebuffer.height);
         let extended = self
             .extend_aspect
             .filter(|_| self.events.world.map_zoom.is_neutral())
             .map(|aspect| Camera2D::extended_size(aspect, nominal.0, nominal.1))
             .unwrap_or(nominal);
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_possible_wrap,
-            clippy::cast_precision_loss,
-            clippy::as_conversions,
-            reason = "map and screen sizes are a few thousand pixels, exact in i32 and f32"
-        )]
-        let (x, y) = {
-            let tile = self.tile_size as i32;
-            let margin = (
-                (extended.0 as f32 - nominal.0 as f32) / 2.0,
-                (extended.1 as f32 - nominal.1 as f32) / 2.0,
-            );
-            wolf_core::screen::clamp_scrolled_camera(
-                (x, y),
-                (extended.0 as i32, extended.1 as i32),
-                (self.map.width as i32 * tile, self.map.height as i32 * tile),
-                self.events.map_loop,
-                margin,
-            )
-        };
-        // A position the camera variables wrote was clamped when written.
-        self.camera.x = if placed.0 { scrolled.0 } else { x };
-        self.camera.y = if placed.1 { scrolled.1 } else { y };
+        let tile = self.tile_size as i32;
+        let margin = (
+            (extended.0 as f32 - nominal.0 as f32) / 2.0,
+            (extended.1 as f32 - nominal.1 as f32) / 2.0,
+        );
+        wolf_core::screen::clamp_scrolled_camera(
+            camera,
+            (extended.0 as i32, extended.1 as i32),
+            (self.map.width as i32 * tile, self.map.height as i32 * tile),
+            self.events.map_loop,
+            margin,
+        )
     }
 }
 

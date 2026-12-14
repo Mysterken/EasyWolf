@@ -86,6 +86,7 @@ use editor_run::EditorRun;
 use jobs::*;
 pub use lifecycle::memory_pressure_for_trim_level;
 use lifecycle::*;
+use render::*;
 use touch::*;
 
 /// What a batch of ticks changed that the window must follow.
@@ -147,10 +148,13 @@ pub struct MobileApp {
     hardware_keys: HardwareKeys,
     /// What the frozen game frame was last drawn for (the screen and the extended map), so that
     /// a frame shown behind the settings is drawn again only when one of them changes.
-    frozen_frame_for: Option<((u32, u32), bool)>,
+    frozen_frame_for: Option<FrameFor>,
     /// At least one tick of the running game has been simulated: until then the host shows its
     /// state before `Update()`, which Game.exe never presents. Cleared whenever a game begins.
     has_stepped: bool,
+    /// When the running game's last frame was drawn: what camera smoothing moves on by, and
+    /// what paces the frames between ticks. `None` while it stands still.
+    last_render: Option<Instant>,
     fps: u32,
     timestep: FixedTimestep,
     presenter: Option<Presenter>,
@@ -354,6 +358,7 @@ impl MobileApp {
             hardware_keys: HardwareKeys::default(),
             frozen_frame_for: None,
             has_stepped: false,
+            last_render: None,
             fps,
             timestep: FixedTimestep::new(fps, epoch),
             presenter: None,
@@ -668,6 +673,20 @@ impl ApplicationHandler for MobileApp {
                 presenter.window.request_redraw();
             }
         }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(self.timestep.next_tick()));
+        let mut wake = self.timestep.next_tick();
+        if self.draws_between_ticks()
+            && let Some(presenter) = &self.presenter
+        {
+            let next = next_motion_frame(
+                presenter.waits_for_vblank(),
+                self.last_render,
+                Instant::now(),
+            );
+            if next.redraw {
+                presenter.window.request_redraw();
+            }
+            wake = next.wake.map_or(wake, |at| wake.min(at));
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
     }
 }

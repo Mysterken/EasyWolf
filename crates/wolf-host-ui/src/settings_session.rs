@@ -1170,6 +1170,9 @@ impl SettingsSession {
             host.swipe_step_mm = self.settings.swipe_step_mm;
             host.show_collision = self.settings.developer_options && self.settings.show_collision;
             host.show_event_ids = self.settings.developer_options && self.settings.show_event_ids;
+            host.frame_interpolation = self.settings.frame_interpolation;
+            host.subpixel_scrolling = self.settings.subpixel_scrolling;
+            host.camera_smoothing = self.settings.camera_smoothing;
             host.set_audio_levels(
                 Some(AudioLevels {
                     master: self.settings.master_volume,

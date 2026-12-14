@@ -21,6 +21,10 @@ export component DisplayTab inherits Page {
     // The interface size: Small 0, Medium 1, Large 2 (85%, 100% and 120%).
     in-out property <int> ui-size: 1;
     in-out property <int> vsync-mode;
+    in-out property <bool> frame-interpolation: true;
+    in-out property <bool> subpixel-scrolling: true;
+    // Camera follow: Off 0, Subtle 1, Smooth 2.
+    in-out property <int> camera-smoothing: 0;
 
     // Where the UI Size row is, to see that a pad's ring follows it.
     in-out property <length> ui-size-y;
@@ -30,7 +34,7 @@ export component DisplayTab inherits Page {
 
     in-out property <length> display-note-y;
 
-    if Shown.extend-map || Shown.scale-mode || Shown.texture-filter || Shown.portrait-position: Section {
+    if Shown.extend-map || Shown.scale-mode || Shown.texture-filter || Shown.portrait-position || Shown.subpixel-scrolling || Shown.camera-smoothing: Section {
         title: "RENDERING";
         if Shown.extend-map: FocusFrame {
             focused: root.focused-row == 0;
@@ -91,6 +95,27 @@ export component DisplayTab inherits Page {
             options: ["Top (Handheld)", "Center"];
             current-index <=> root.portrait-position;
         }
+        if Shown.subpixel-scrolling && (Shown.extend-map || Shown.scale-mode || Shown.texture-filter || Shown.portrait-position): Divider { }
+        if Shown.subpixel-scrolling: Row {
+            label: "Subpixel Smooth Scrolling";
+            hint: "Renders world motion at native display resolution to eliminate low-res pixel stepping";
+            MonoSwitch {
+                checked <=> root.subpixel-scrolling;
+            }
+        }
+        if Shown.camera-smoothing && (Shown.extend-map || Shown.scale-mode || Shown.texture-filter || Shown.portrait-position || Shown.subpixel-scrolling): Divider { }
+        if Shown.camera-smoothing: ChoiceRow {
+            avail: root.row-width;
+            label: "Smooth Camera Follow";
+            badge: ["Classic", "Subtle", "Smooth"][root.camera-smoothing];
+            caption: [
+                "The original 1:1 follow: the camera moves exactly as the game moves it.",
+                "A short critically damped follow that softens starts and stops.",
+                "A longer critically damped follow that glides behind the hero.",
+            ][root.camera-smoothing];
+            options: ["Off", "Subtle", "Smooth"];
+            current-index <=> root.camera-smoothing;
+        }
     }
     if Shown.theme-mode || Shown.ui-size: Section {
         title: "INTERFACE";
@@ -122,7 +147,7 @@ export component DisplayTab inherits Page {
             }
         }
     }
-    if Shown.vsync-mode: Section {
+    if Shown.vsync-mode || Shown.frame-interpolation: Section {
         title: "PACING";
         if Shown.vsync-mode: ChoiceRow {
             avail: root.row-width;
@@ -131,6 +156,14 @@ export component DisplayTab inherits Page {
             badge: ["Auto", "Mailbox", "VRR", "Off"][root.vsync-mode];
             options: ["Auto", "Mailbox", "VRR", "Off"];
             current-index <=> root.vsync-mode;
+        }
+        if Shown.vsync-mode && Shown.frame-interpolation: Divider { }
+        if Shown.frame-interpolation: Row {
+            label: "High-Refresh Interpolation";
+            hint: "Smooths movement to your display's full refresh rate (60-240 Hz) without altering game logic";
+            MonoSwitch {
+                checked <=> root.frame-interpolation;
+            }
         }
     }
     if Shown.hud-mode || Shown.hud-corner: Section {

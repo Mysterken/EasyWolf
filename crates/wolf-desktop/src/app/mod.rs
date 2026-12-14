@@ -29,13 +29,15 @@ use crate::input_map::{
     InputMap, NoClipChord, SystemKey, hud_key, is_debug_pause_key, is_fast_forward_key,
     is_frame_step_key, system_key,
 };
-use crate::options::{PacingOptions, RendererChoice};
+use crate::options::{PacingOptions, RendererChoice, TimerMode};
 use crate::pacing_session::{PacingSession, PresentTiming};
 use crate::pointer_map::{Geometry, button_bit, view_rect};
 use crate::settings_keys::{is_toggle_key, nav_key, repeats};
 use crate::tick_source::{
-    TickChoice, TimerTicks, choose_tick_source, describe_monitor, describe_tick_source,
+    TickChoice, TimerTicks, VsyncWatchdog, choose_tick_source, describe_monitor,
+    describe_tick_source, prefers_mailbox,
 };
+use crate::timer::TimerResolution;
 use crate::wgpu_presenter::{self, PresenterSettings, ScaleLook, WgpuPresenter};
 use crate::window_scale::keep_size_across_scale_change;
 use wolf_host::pack_config::DesktopWindowConfig;
@@ -48,6 +50,28 @@ mod input;
 mod present_gate;
 mod redraw;
 mod startup;
+
+/// How long `--tick-source auto` spins before a tick's deadline on a sharpened timer.
+const AUTO_SPIN: Duration = Duration::from_millis(1);
+
+/// The refresh rate of the monitor `window` is on, in millihertz, where it reports one.
+fn refresh_rate(window: &Window) -> Option<u32> {
+    window
+        .current_monitor()
+        .and_then(|monitor| monitor.refresh_rate_millihertz())
+        .filter(|&mhz| mhz > 0)
+}
+
+/// Whether frames come at the display's pace: a present mode that waits for it, on a window
+/// that is showing (nothing paces the redraws of a minimized one).
+fn frames_are_paced(presenter: &PresenterBackend) -> bool {
+    let window = presenter.window();
+    let minimized = || {
+        let size = window.inner_size();
+        size.width == 0 || size.height == 0 || window.is_minimized() == Some(true)
+    };
+    presenter.waits_for_display() && !minimized()
+}
 
 type Surface = softbuffer::Surface<Arc<Window>, Arc<Window>>;
 
@@ -238,6 +262,15 @@ impl PresenterBackend {
         }
     }
 
+    /// The size in window pixels a frame laid out as `logical_scene` is shown at, which the
+    /// scene renderer can draw at; `None` on the CPU path.
+    fn target_display_size(&self, logical_scene: (u32, u32)) -> Option<(u32, u32)> {
+        match self {
+            Self::Wgpu(presenter) => Some(presenter.target_display_size(logical_scene)),
+            Self::Softbuffer(_) => None,
+        }
+    }
+
     /// Whether presenting waits for the display, so that frames come at its pace.
     fn waits_for_display(&self) -> bool {
         match self {
@@ -367,9 +400,26 @@ pub struct DesktopApp {
     timestep: TimerTicks,
     /// The game's frame rate.
     fps: u32,
-    /// The frame-locked schedule, when `--tick-source vsync` applies: ticks run on
-    /// presented frames and `timestep` is idle. `None`: the timer schedules ticks.
+    /// The frame-locked schedule, when `--tick-source auto` or `vsync` locked to the
+    /// display: ticks run on presented frames and `timestep` is idle. `None`: the timer
+    /// schedules ticks.
     vsync: Option<VsyncSteps>,
+    /// Whether frames came at the display's pace when the tick source was last settled.
+    frames_paced: bool,
+    /// The window moved or changed size since, so it may be on a display of another rate.
+    window_moved: bool,
+    /// The timer resolution `--tick-source auto` raised while its ticks are on the timer.
+    auto_timer: Option<TimerResolution>,
+    /// Watches the frame-locked ticks `--tick-source auto` chose.
+    vsync_watchdog: VsyncWatchdog,
+    /// The watchdog found that presenting does not wait, whatever the present mode says.
+    display_unpaced: bool,
+    /// The time between two refreshes of the window's monitor.
+    display_interval: Duration,
+    /// When the next frame between ticks is due, where the present does not pace them.
+    next_display_frame: Option<Instant>,
+    /// When the game's frame was last drawn; `None` before the first and while it stands still.
+    last_render: Option<Instant>,
     /// What the output stream reports, for the HUD; `None` without a low-latency stream.
     audio_probe: Option<crate::audio::AudioProbe>,
     /// Where the probe and the UI voice arrive once the audio device, opening on a background
@@ -499,6 +549,14 @@ impl DesktopApp {
             timestep: TimerTicks::new(fps, Instant::now(), options.spin()),
             fps,
             vsync: None,
+            frames_paced: false,
+            window_moved: false,
+            auto_timer: None,
+            vsync_watchdog: VsyncWatchdog::default(),
+            display_unpaced: false,
+            display_interval: redraw::display_interval(None),
+            next_display_frame: None,
+            last_render: None,
             audio_probe: None,
             audio_links: None,
             after_first_frame: startup::AfterFirstFrame::default(),
@@ -670,18 +728,77 @@ impl DesktopApp {
     /// it reports one, with the schedule that follows. The simulation always runs at the game's
     /// own frame rate (`self.fps`); the display only decides how those ticks are paced.
     fn choose_ticks(&self, presenter: &PresenterBackend) -> (Option<u32>, TickChoice) {
-        let reported = presenter
-            .window()
-            .current_monitor()
-            .and_then(|monitor| monitor.refresh_rate_millihertz());
-        let refresh = reported.filter(|&mhz| mhz > 0);
+        let refresh = refresh_rate(presenter.window());
         let choice = choose_tick_source(
             self.options.tick_source,
-            presenter.waits_for_display(),
+            frames_are_paced(presenter) && !self.display_unpaced,
             refresh,
             self.fps,
         );
         (refresh, choice)
+    }
+
+    /// Runs the ticks as `vsync` says from now on. When `auto` leaves them to the timer, the
+    /// timer is sharpened; when they count frames, it is left alone.
+    fn pace_ticks(&mut self, vsync: Option<VsyncSteps>) {
+        self.vsync = vsync;
+        self.vsync_watchdog.reset();
+        if self.options.auto_sharpens_timer() {
+            let on_timer = self.vsync.is_none();
+            self.auto_timer = on_timer.then(|| TimerResolution::raise(TimerMode::Precise));
+            self.timestep
+                .set_spin(if on_timer { AUTO_SPIN } else { Duration::ZERO });
+            self.timer_note = self.auto_timer.as_ref().map_or_else(
+                || "not raised (ticks follow presented frames)".to_owned(),
+                |timer| timer.describe(TimerMode::Precise),
+            );
+        }
+        self.timestep.reset(Instant::now());
+    }
+
+    /// Settles the tick source again when what it rests on changes: presenting starts or
+    /// stops waiting for the display (the vsync setting, a minimized window), or the window
+    /// reaches a display of another rate. A stale frame lock would freeze the game or run it
+    /// at the wrong speed.
+    fn follow_presenter_pacing(&mut self) {
+        let Some(presenter) = &self.presenter else {
+            return;
+        };
+        let paced = frames_are_paced(presenter);
+        if paced == self.frames_paced && !self.window_moved {
+            return;
+        }
+        let interval = redraw::display_interval(refresh_rate(presenter.window()));
+        // Another present mode or another display may wait where the last one did not.
+        if paced != self.frames_paced || interval != self.display_interval {
+            self.display_unpaced = false;
+        }
+        self.display_interval = interval;
+        self.frames_paced = paced;
+        self.window_moved = false;
+        self.vsync_watchdog.reset();
+        let (refresh, choice) = self.choose_ticks(presenter);
+        let per_tick = |steps: &Option<VsyncSteps>| steps.map(|steps| steps.frames_per_tick());
+        if per_tick(&choice.vsync) == per_tick(&self.vsync) {
+            return;
+        }
+        if let Some(notice) = &choice.notice {
+            eprintln!("notice: {notice}");
+        }
+        // Frame-locked ticks only run from redraws, so the first one has to be asked for.
+        if choice.vsync.is_some() {
+            presenter.window().request_redraw();
+        }
+        self.pace_ticks(choice.vsync);
+        self.update_pacing_facts(refresh, &choice);
+    }
+
+    /// Records in the pacing figures what now schedules the ticks.
+    fn update_pacing_facts(&mut self, refresh_millihertz: Option<u32>, choice: &TickChoice) {
+        if let Some(presenter) = &self.presenter {
+            let facts = self.display_facts(presenter, refresh_millihertz, choice);
+            self.pacing.set_facts(facts);
+        }
     }
 
     /// A window position on the game's screen, through the way the active
@@ -709,15 +826,19 @@ impl DesktopApp {
     /// Gives the host the shape of the window when "Extend Map" is on, so it draws the map out
     /// to the window's edges; none otherwise or before the window has a size.
     fn sync_extend_aspect(&mut self) {
-        let aspect = self
-            .session
+        let aspect = self.extend_aspect();
+        self.host.set_extend_aspect(aspect);
+    }
+
+    /// The window's shape, when "Extend Map" is on and the window has a size.
+    fn extend_aspect(&self) -> Option<f32> {
+        self.session
             .settings()
             .extend_map
             .then(|| self.window_size())
             .flatten()
             .filter(|&(w, h)| w > 0 && h > 0)
-            .map(|(w, h)| w as f32 / h as f32);
-        self.host.set_extend_aspect(aspect);
+            .map(|(w, h)| w as f32 / h as f32)
     }
 
     /// Tells the pointer how big a millimetre is in window pixels and where the game is drawn,
@@ -888,6 +1009,12 @@ impl ApplicationHandler for DesktopApp {
         let settings = PresenterSettings {
             look: ScaleLook::of(&self.options, self.session.settings()),
             vsync: Some(self.session.settings().vsync_mode),
+            prefer_mailbox: prefers_mailbox(
+                self.options.tick_source,
+                Some(self.session.settings().vsync_mode),
+                refresh_rate(&window),
+                self.fps,
+            ),
             ..PresenterSettings::from(&self.options)
         };
         match PresenterBackend::new(window, self.options.renderer, settings) {
@@ -896,12 +1023,10 @@ impl ApplicationHandler for DesktopApp {
                 if let Some(notice) = &choice.notice {
                     eprintln!("notice: {notice}");
                 }
-                let facts_choice = choice.clone();
-                self.vsync = choice.vsync;
-                let mut facts = self.display_facts(&presenter, refresh, &facts_choice);
-                if let Some(path) = self.pacing.log_path() {
-                    facts.push("pacing log", path.display().to_string());
-                }
+                self.frames_paced = frames_are_paced(&presenter);
+                self.display_interval = redraw::display_interval(refresh);
+                self.pace_ticks(choice.vsync);
+                let facts = self.display_facts(&presenter, refresh, &choice);
                 println!("  Display:");
                 for (label, value) in &facts.entries {
                     println!("    {label}: {value}");
@@ -933,6 +1058,14 @@ impl ApplicationHandler for DesktopApp {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if matches!(
+            event,
+            WindowEvent::Moved(_)
+                | WindowEvent::Resized(_)
+                | WindowEvent::ScaleFactorChanged { .. }
+        ) {
+            self.window_moved = true;
+        }
         match event {
             WindowEvent::CloseRequested => self.on_close_requested(event_loop),
             WindowEvent::ThemeChanged(theme) => {
@@ -1001,6 +1134,7 @@ impl ApplicationHandler for DesktopApp {
         if self.presenter.is_none() {
             return;
         }
+        self.follow_presenter_pacing();
         let mut ran_ticks = false;
         let wake = if self.vsync.is_some() {
             None
@@ -1017,6 +1151,7 @@ impl ApplicationHandler for DesktopApp {
             }
             Some(wake)
         };
+        let wake = self.pace_display_frames(wake, ran_ticks);
         if self.host.should_exit {
             event_loop.exit();
             return;
@@ -1067,13 +1202,16 @@ impl DesktopApp {
             "timer wait",
             format!(
                 "sleep, then spin the last {} ms",
-                self.options.spin().as_millis()
+                self.timestep.spin().as_millis()
             ),
         );
         facts.push(
             "tick source",
             describe_tick_source(self.options.tick_source, choice),
         );
+        if let Some(path) = self.pacing.log_path() {
+            facts.push("pacing log", path.display().to_string());
+        }
         facts
     }
 
@@ -1369,6 +1507,24 @@ mod tests {
 
     pub(super) fn rig(tag: &str) -> Rig {
         rig_with(tag, PlayerSettings::default())
+    }
+
+    #[test]
+    fn auto_sharpens_the_timer_only_while_the_ticks_are_on_it() {
+        let mut rig = rig("auto-timer");
+        let app = &mut rig.app;
+        app.pace_ticks(None);
+        assert!(app.auto_timer.is_some());
+        assert_eq!(app.timestep.spin(), AUTO_SPIN);
+        app.pace_ticks(Some(VsyncSteps::new(1, 60)));
+        assert!(app.vsync.is_some() && app.auto_timer.is_none());
+        assert_eq!(app.timestep.spin(), Duration::ZERO);
+        assert_eq!(app.timer_note, "not raised (ticks follow presented frames)");
+
+        app.options.timer = Some(TimerMode::Default);
+        app.pace_ticks(None);
+        assert!(app.auto_timer.is_none(), "--timer was given");
+        assert_eq!(app.timestep.spin(), Duration::ZERO);
     }
 
     #[test]

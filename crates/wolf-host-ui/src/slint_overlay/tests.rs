@@ -1,5 +1,6 @@
 use super::card::CARD_BLEED;
 use super::*;
+use crate::settings_overlay::KEY_CHOICES;
 use pretty_assertions::assert_eq;
 use slint::Model;
 
@@ -148,6 +149,57 @@ fn the_probing_margin_and_swipe_controls_follow_the_settings_and_edit_them() {
     overlay.show(&settings, SettingsTab::Touch, None);
     assert!(overlay.ui.get_probe_taps() && !overlay.ui.get_margin_taps());
     assert_eq!(overlay.ui.get_swipe_step_mm(), 5.0);
+}
+
+#[test]
+fn the_smoothness_controls_follow_the_settings_and_edit_them() {
+    let mut settings = PlayerSettings::default();
+    let mut overlay = overlay(&settings);
+    assert!(
+        overlay.ui.get_frame_interpolation() && overlay.ui.get_subpixel_scrolling(),
+        "on by default"
+    );
+    assert_eq!(overlay.ui.get_camera_smoothing(), 0, "off by default");
+
+    for (at, smoothing) in [
+        (2, CameraSmoothing::Smooth),
+        (1, CameraSmoothing::Subtle),
+        (0, CameraSmoothing::Off),
+    ] {
+        overlay.ui.set_camera_smoothing(at);
+        overlay.store(&mut settings, true);
+        assert_eq!(settings.camera_smoothing, smoothing);
+    }
+    overlay.ui.set_frame_interpolation(false);
+    overlay.ui.set_subpixel_scrolling(false);
+    overlay.store(&mut settings, true);
+    assert!(!settings.frame_interpolation && !settings.subpixel_scrolling);
+
+    // A settings change made elsewhere reaches the controls.
+    settings.frame_interpolation = true;
+    settings.camera_smoothing = CameraSmoothing::Smooth;
+    overlay.show(&settings, SettingsTab::Display, None);
+    assert!(overlay.ui.get_frame_interpolation() && !overlay.ui.get_subpixel_scrolling());
+    assert_eq!(overlay.ui.get_camera_smoothing(), 2);
+}
+
+#[test]
+fn the_smoothness_switches_latch_and_the_camera_follow_ticks() {
+    let mut settings = PlayerSettings::default();
+    let mut overlay = overlay(&settings);
+    overlay.take_ui_cues();
+
+    overlay.ui.set_frame_interpolation(false);
+    overlay.store(&mut settings, true);
+    assert_eq!(overlay.take_ui_cues(), [UiCue::ToggleLatch]);
+
+    overlay.ui.set_subpixel_scrolling(false);
+    overlay.store(&mut settings, true);
+    assert_eq!(overlay.take_ui_cues(), [UiCue::ToggleLatch]);
+
+    overlay.ui.set_camera_smoothing(1);
+    overlay.store(&mut settings, true);
+    assert_eq!(overlay.take_ui_cues(), [UiCue::FocusTick]);
 }
 
 /// Every tab at a phone's and an unfolded foldable's size, composited over the launcher's

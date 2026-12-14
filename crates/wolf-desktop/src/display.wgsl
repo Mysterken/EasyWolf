@@ -1,5 +1,6 @@
 // Scales the game frame into the window: a fullscreen triangle whose fragments
-// inside `display_rect` sample the frame, and whose margins are black.
+// inside `display_rect` sample the frame, and whose margins are black. The frame is the game's
+// own size, or already the size it is shown at when the scene renderer drew it for the display.
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -11,6 +12,9 @@ struct DisplayUniforms {
     // x: how the frame is read: 0 nearest, 1 linear, 2 sharp bilinear, 3 CRT scanlines, 4 LCD
     // grid. The sampler is linear for 1, 2 and 3 and nearest for the others.
     sampling: vec4<u32>,
+    // xy: the size of the game frame in the game's own pixels, which the scanlines and the LCD
+    // grid follow; zero to take the sampled frame's size. zw: unused.
+    logical_size: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> uniforms: DisplayUniforms;
@@ -59,11 +63,18 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // explicit level (the frame has no mips) instead of using derivatives.
     let uv = local / extent;
     let source = vec2<f32>(textureDimensions(fb_texture));
-    let scale = texel_scale(extent, source);
+    let logical = uniforms.logical_size.xy;
+    let logical_source = select(source, logical, logical.x > 0.0 && logical.y > 0.0);
+    // How large one of the game's own pixels is shown, which the retro effects go by.
+    let scale = texel_scale(extent, logical_source);
     let mode = uniforms.sampling.x;
+    // A frame already the size it is shown at is read texel for texel: smoothing it again would
+    // only blur what the renderer drew sharp.
+    let drawn_at_display = all(abs(extent - source) <= vec2<f32>(0.5));
     var color = vec3<f32>(0.0);
-    if (mode == 2u || mode == 3u) {
-        color = textureSampleLevel(fb_texture, fb_sampler, sharp_uv(uv, source, scale), 0.0).rgb;
+    if ((mode == 2u || mode == 3u) && !drawn_at_display) {
+        let smoothed = sharp_uv(uv, source, texel_scale(extent, source));
+        color = textureSampleLevel(fb_texture, fb_sampler, smoothed, 0.0).rgb;
     } else {
         color = textureSampleLevel(fb_texture, fb_sampler, uv, 0.0).rgb;
     }
@@ -73,7 +84,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     if (mode == 3u) {
         // An arcade monitor: a scanline through the middle of each source row, the red, green
         // and blue columns of the shadow mask, and a vignette.
-        let rows = uv.y * source.y - 0.5;
+        let rows = uv.y * logical_source.y - 0.5;
         let scan = 0.78 + 0.22 * cos(6.2831853 * rows);
         var mask = vec3<f32>(0.96, 0.96, 0.96);
         let idx = u32(floor(local.x)) % 3u;
@@ -90,7 +101,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     } else if (mode == 4u) {
         // A handheld's LCD: a dark gap along the top and left of each texel, and a warm
         // response once a texel is wide enough for the grid to show.
-        let cell = fract(uv * source);
+        let cell = fract(uv * logical_source);
         if (cell.x < 0.15 || cell.y < 0.15) {
             color = color * mix(1.0, 0.82, strength);
         }

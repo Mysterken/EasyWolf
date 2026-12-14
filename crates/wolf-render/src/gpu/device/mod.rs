@@ -8,9 +8,11 @@ mod pipelines;
 mod textures;
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::color::Color;
 use crate::framebuffer::FrameBuffer;
+use crate::gpu::TextureKey;
 use crate::gpu::atlas::AtlasConfig;
 use crate::gpu::draw_list::{
     Binding, CaptureSlot, Command, DrawList, Effect, Quad, ResolvedQuad, Source, Step, instance,
@@ -18,6 +20,7 @@ use crate::gpu::draw_list::{
 };
 use crate::gpu::layout::{EFFECT_PARAMS_STRIDE, EffectParams, Globals, QuadInstance};
 use crate::gpu::stats::GpuFrameStats;
+use crate::texture::Texture;
 
 pub use headless::{block_on, headless_device};
 pub use output::OutputView;
@@ -203,6 +206,33 @@ impl GpuRenderer {
     #[must_use]
     pub fn resident(&self) -> (usize, usize) {
         (self.colors.atlas.len(), self.masks.atlas.len())
+    }
+
+    /// The widest and tallest frame [`Self::render`] can draw on this device.
+    #[must_use]
+    pub fn max_texture_size(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
+    }
+
+    /// Puts `textures` (straight-alpha, under the keys the frames will name them by) into the
+    /// color atlas ahead of the frame that first draws them, so that frame does not upload them
+    /// all at once. Stops once `budget` is spent; what is left is uploaded when drawn.
+    pub fn prewarm_textures(&mut self, textures: &[(TextureKey, &Texture)], budget: Duration) {
+        let clock = Budget::start(budget);
+        for &(key, texture) in textures {
+            if clock.spent() {
+                break;
+            }
+            let size = (texture.width, texture.height);
+            if size.0 == 0 || size.1 == 0 {
+                continue;
+            }
+            let gpu = (&self.device, &self.queue);
+            let bytes: &[u8] = bytemuck::cast_slice(&texture.pixels);
+            clock.uploaded(bytes.len());
+            // A texture with no place is reported, and tried again by the frame that draws it.
+            let _ = self.colors.resolve(gpu, (key, 0), bytes, size);
+        }
     }
 
     /// Draws `list` into a `size` target and submits the work. The frame stays in VRAM
@@ -707,6 +737,57 @@ fn paste_region(source: (u32, u32), target: (u32, u32), at: (i32, i32)) -> Optio
         to: (to_x, to_y),
         size: (width, height),
     })
+}
+
+/// How much of [`GpuRenderer::prewarm_textures`]'s time is left.
+#[cfg(not(target_arch = "wasm32"))]
+struct Budget {
+    started: std::time::Instant,
+    limit: Duration,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Budget {
+    fn start(limit: Duration) -> Self {
+        Self {
+            started: std::time::Instant::now(),
+            limit,
+        }
+    }
+
+    fn spent(&self) -> bool {
+        self.started.elapsed() >= self.limit
+    }
+
+    /// The clock already counts an upload.
+    #[expect(clippy::unused_self, reason = "the other target counts bytes")]
+    fn uploaded(&self, _bytes: usize) {}
+}
+
+/// The browser has no [`std::time::Instant`]: the budget is counted in bytes uploaded, about a
+/// mebibyte a millisecond.
+#[cfg(target_arch = "wasm32")]
+struct Budget {
+    bytes: std::cell::Cell<u128>,
+    limit: u128,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Budget {
+    fn start(limit: Duration) -> Self {
+        Self {
+            bytes: std::cell::Cell::new(0),
+            limit: limit.as_millis() << 20,
+        }
+    }
+
+    fn spent(&self) -> bool {
+        self.bytes.get() >= self.limit
+    }
+
+    fn uploaded(&self, bytes: usize) {
+        self.bytes.set(self.bytes.get() + bytes as u128);
+    }
 }
 
 fn begin_pass<'e>(

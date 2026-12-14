@@ -205,8 +205,9 @@ pub use refusal::{
     renamed_data_beside_gamepro_reading,
 };
 pub use settings::{
-    DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition,
-    ScaleMode, Settings, SettingsNav, SoundFontChoice, TapDashMode, ThemeMode, UiSize, VsyncMode,
+    CameraSmoothing, DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings,
+    PortraitPosition, ScaleMode, Settings, SettingsNav, SoundFontChoice, TapDashMode, ThemeMode,
+    UiSize, VsyncMode,
 };
 pub use speech::{NullSpeech, SpeechEngine};
 pub use text_entry::{Composition, EntryKey, TextEntry};

@@ -1,14 +1,16 @@
 //! What the policy lets the modal show: the rows, cards and tabs of the component's `Shown`
-//! global, the tab bar, and where a ring lands on a flat sheet.
+//! global, the tab bar, where a ring lands on a flat sheet, and the lists the key rows and
+//! the `SoundFont` chips offer.
 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use wolf_host::pack_config::SettingsPolicy;
+use wolf_host::settings::PlayerSettings;
 
 use super::{SlintOverlay, index};
 use crate::accent;
 use crate::settings_overlay::pages::{self, Pages};
-use crate::settings_overlay::{Setting, SettingsTab};
-use crate::slint_ui::{Pal, Shown, TabEntry};
+use crate::settings_overlay::{KEY_CHOICES, Setting, SettingsTab, key_name};
+use crate::slint_ui::{Pal, SettingsModal, Shown, TabEntry};
 
 /// The rows of the modal that have a switch of their own in the component's `Shown` global.
 const SHOWN_ROWS: [Setting; 39] = [
@@ -99,6 +101,38 @@ fn show_row(shown: &Shown<'_>, setting: Setting, on: bool) {
     }
 }
 
+/// The keys the Confirm, Cancel and Sub steppers offer, as `100 + DIK_*` codes: [`KEY_CHOICES`],
+/// then each key `settings` binds that the list lacks (a game rebound it), so the binding shows
+/// and an edit of another setting leaves it alone.
+pub(super) fn key_codes(settings: &PlayerSettings) -> Vec<u32> {
+    let mut codes = KEY_CHOICES.to_vec();
+    for code in [settings.key_confirm, settings.key_cancel, settings.key_sub] {
+        if !codes.contains(&code) {
+            codes.push(code);
+        }
+    }
+    codes
+}
+
+/// Hands the component the names of the keys of `codes`, in order. A code naming no key reads as
+/// its number.
+pub(super) fn set_key_model(ui: &SettingsModal, codes: &[u32]) {
+    let model: Vec<SharedString> = codes
+        .iter()
+        .map(|&code| match key_name(code) {
+            "" => SharedString::from(format!("Key {code}")),
+            name => SharedString::from(name),
+        })
+        .collect();
+    ui.set_key_names(ModelRc::new(VecModel::from(model)));
+}
+
+/// Hands the component the names of the `SoundFont` chips.
+pub(super) fn set_soundfont_model(ui: &SettingsModal, names: &[String]) {
+    let model: Vec<SharedString> = names.iter().map(SharedString::from).collect();
+    ui.set_soundfont_names(ModelRc::new(VecModel::from(model)));
+}
+
 impl SlintOverlay {
     /// What the modal may show and edit.
     pub fn policy(&self) -> &SettingsPolicy {
@@ -150,6 +184,9 @@ impl SlintOverlay {
         shown.set_portrait_position(visible("portrait_position"));
         shown.set_theme_mode(visible("theme_mode"));
         shown.set_vsync_mode(visible("vsync_mode"));
+        shown.set_frame_interpolation(visible("frame_interpolation"));
+        shown.set_subpixel_scrolling(visible("subpixel_scrolling"));
+        shown.set_camera_smoothing(visible("camera_smoothing"));
         let has = |tab: SettingsTab| self.pages.tabs().contains(&tab);
         shown.set_controls_page(has(SettingsTab::Controls));
         shown.set_touch_page(has(SettingsTab::Touch));

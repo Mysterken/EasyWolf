@@ -22,6 +22,7 @@ use wolf_host::{
 use wolf_render::gpu::GpuRenderer;
 
 use crate::gpu::{GpuPresenter, Outcome, set_display_frame_rate};
+use crate::gpu_layout::display_size;
 use crate::hud::draw_hud;
 use crate::input::TouchTracker;
 use crate::launcher_scene::LauncherScene;
@@ -148,6 +149,8 @@ pub(crate) struct Presenter {
     /// The backend changed since the host was last given its scene renderer
     /// ([`Self::sync_scene_renderer`]): a frame the host drew with the old one is not shown.
     scene_stale: bool,
+    /// The last game frame given to [`Self::present`] reached the GPU's swapchain.
+    presented: bool,
 }
 
 impl Presenter {
@@ -165,6 +168,7 @@ impl Presenter {
             vsync_mode: VsyncMode::default(),
             frame_rate: None,
             scene_stale: true,
+            presented: false,
         };
         presenter.resize(presenter.window.inner_size());
         Ok(presenter)
@@ -203,6 +207,28 @@ impl Presenter {
             self.frame_rate = Some(rate);
             set_display_frame_rate(&self.window, rate);
         }
+    }
+
+    /// The size in display pixels a scene of `logical_scene` game pixels is shown at, for a
+    /// renderer that draws it at that size; `None` without the GPU, which alone can.
+    pub(crate) fn target_display_size(&self, logical_scene: (u32, u32)) -> Option<(u32, u32)> {
+        let Backend::Gpu(gpu) = &self.backend else {
+            return None;
+        };
+        Some(display_size(
+            logical_scene,
+            (self.size.width, self.size.height),
+            self.scale_mode,
+            self.portrait_position,
+            gpu.max_texture_edge(),
+        ))
+    }
+
+    /// Whether the last frame was shown and presenting it waited for the display, which then
+    /// paces a front end that asks for the next one at once. False on the CPU path, with a
+    /// present mode that does not wait, and after a frame that was not shown.
+    pub(crate) fn waits_for_vblank(&self) -> bool {
+        self.presented && matches!(&self.backend, Backend::Gpu(gpu) if gpu.waits_for_vblank())
     }
 
     /// The GPU path, or the CPU path when the GPU cannot start. Logs the choice.
@@ -332,6 +358,7 @@ impl Presenter {
         tracker: &TouchTracker,
         layer: &OverlayLayer,
     ) {
+        self.presented = false;
         let scene = host.gpu_frame().and_then(GpuRenderer::output);
         if scene.is_some() && self.scene_stale {
             // Drawn on the device the backend had before it changed: the next frame is drawn
@@ -340,10 +367,16 @@ impl Presenter {
         }
         let outcome = match &mut self.backend {
             Backend::Gpu(gpu) => match scene {
-                Some(frame) => gpu.present_scene((frame, host.frame_generation()), tracker, layer),
+                Some(frame) => gpu.present_scene(
+                    (frame, host.frame_generation()),
+                    host.scene_size(),
+                    tracker,
+                    layer,
+                ),
                 None => gpu.present_game(
                     host.shown_frame(),
                     Some(host.frame_generation()),
+                    host.scene_size(),
                     tracker,
                     layer,
                 ),
@@ -376,6 +409,7 @@ impl Presenter {
             }
             Backend::Empty => return,
         };
+        self.presented = matches!(outcome, Outcome::Presented);
         self.after_gpu(outcome);
     }
 

@@ -1,11 +1,12 @@
-//! Choosing what decides when a tick runs: the free-running timer (today's), or
-//! the presented frames (`--tick-source vsync`) when the display allows it.
+//! Choosing what decides when a tick runs: the free-running timer, or the
+//! presented frames when the display allows it (`--tick-source auto`, the
+//! default, and `vsync`).
 
 use std::time::{Duration, Instant};
 
-use wolf_host::FixedTimestep;
 use wolf_host::precise_wait::{AdaptiveMargin, WaitClock, WaitStep, spin_until, wait_step};
 use wolf_host::vsync_steps::{VsyncPlan, VsyncSteps, plan};
+use wolf_host::{FixedTimestep, VsyncMode};
 
 use crate::options::TickSource;
 
@@ -15,7 +16,8 @@ pub struct TickChoice {
     /// The frame-locked schedule, when ticks run on presented frames; `None`
     /// for the timer.
     pub vsync: Option<VsyncSteps>,
-    /// Why `vsync` was asked for and not used, to print.
+    /// Why `vsync` was asked for and not used, to print; `auto` falls back
+    /// without one.
     pub notice: Option<String>,
 }
 
@@ -23,6 +25,13 @@ impl TickChoice {
     fn timer() -> Self {
         Self {
             vsync: None,
+            notice: None,
+        }
+    }
+
+    fn locked(frames_per_tick: u32, fps: u32) -> Self {
+        Self {
+            vsync: Some(VsyncSteps::new(frames_per_tick, fps)),
             notice: None,
         }
     }
@@ -48,26 +57,103 @@ pub fn choose_tick_source(
     refresh_millihertz: Option<u32>,
     fps: u32,
 ) -> TickChoice {
-    if requested == TickSource::Timer {
-        return TickChoice::timer();
-    }
-    if !presenter_waits {
-        return TickChoice::fallback(
+    match requested {
+        TickSource::Timer => TickChoice::timer(),
+        TickSource::Auto => match plan(refresh_millihertz, fps) {
+            VsyncPlan::Locked { frames_per_tick } if presenter_waits => {
+                TickChoice::locked(frames_per_tick, fps)
+            }
+            _ => TickChoice::timer(),
+        },
+        TickSource::Vsync if !presenter_waits => TickChoice::fallback(
             "presenting does not wait for the display (a present mode that does not block, \
              or the CPU presenter)"
                 .to_owned(),
-        );
+        ),
+        TickSource::Vsync => match plan(refresh_millihertz, fps) {
+            VsyncPlan::Locked { frames_per_tick } => TickChoice::locked(frames_per_tick, fps),
+            VsyncPlan::Fallback { notice } => TickChoice {
+                vsync: None,
+                // The plan's notice already carries the option and the outcome.
+                notice: Some(notice),
+            },
+        },
     }
-    match plan(refresh_millihertz, fps) {
-        VsyncPlan::Locked { frames_per_tick } => TickChoice {
-            vsync: Some(VsyncSteps::new(frames_per_tick, fps)),
-            notice: None,
-        },
-        VsyncPlan::Fallback { notice } => TickChoice {
-            vsync: None,
-            // The plan's notice already carries the option and the outcome.
-            notice: Some(notice),
-        },
+}
+
+/// Whether ordinary vsync should present as `Mailbox` where the surface offers it,
+/// settled before the presenter exists. `Mailbox` suits ticks on the timer;
+/// ticks counting presented frames need the present to wait. `auto` waits only when
+/// the player's vsync setting `vsync` asks for it (`None`: not known, the default
+/// automatic vsync) and the monitor can be locked to.
+pub fn prefers_mailbox(
+    requested: TickSource,
+    vsync: Option<VsyncMode>,
+    refresh_millihertz: Option<u32>,
+    fps: u32,
+) -> bool {
+    match requested {
+        TickSource::Timer => true,
+        TickSource::Vsync => false,
+        TickSource::Auto => {
+            let waits = matches!(
+                vsync,
+                None | Some(VsyncMode::AutoVsync | VsyncMode::FifoRelaxed)
+            );
+            let locks = matches!(plan(refresh_millihertz, fps), VsyncPlan::Locked { .. });
+            !(waits && locks)
+        }
+    }
+}
+
+/// The least ticks, and the least time, one measurement of [`VsyncWatchdog`] covers.
+const WATCH_TICKS: u32 = 30;
+const WATCH_TIME: Duration = Duration::from_millis(400);
+/// How many times the game's frame rate the frame-locked ticks may run at.
+const WATCH_OVERRUN: f64 = 1.25;
+/// How many measurements in a row must be over it.
+const WATCH_STRIKES: u8 = 2;
+
+/// Notices frame-locked ticks running too fast: a graphics driver that has vsync forced
+/// off presents without waiting while the present mode still says it waits, so counting
+/// frames no longer keeps time.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VsyncWatchdog {
+    /// When the measurement under way started.
+    since: Option<Instant>,
+    /// The ticks run since then.
+    ticks: u32,
+    /// The measurements in a row that were over the limit.
+    strikes: u8,
+}
+
+impl VsyncWatchdog {
+    /// Forgets what was measured: the tick source was settled again, or the game stood still.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Takes the `ticks` a frame shown at `now` ran, for a game of `fps` frames per second.
+    /// True once the ticks have run too fast for long enough to give the frame lock up.
+    pub fn observe(&mut self, now: Instant, ticks: u32, fps: u32) -> bool {
+        let Some(since) = self.since else {
+            self.since = Some(now);
+            return false;
+        };
+        self.ticks = self.ticks.saturating_add(ticks);
+        let elapsed = now.saturating_duration_since(since);
+        if self.ticks < WATCH_TICKS || elapsed < WATCH_TIME {
+            return false;
+        }
+        let rate = f64::from(self.ticks) / elapsed.as_secs_f64();
+        self.strikes = if rate > f64::from(fps) * WATCH_OVERRUN {
+            self.strikes.saturating_add(1)
+        } else {
+            0
+        };
+        self.since = Some(now);
+        self.ticks = 0;
+        self.strikes >= WATCH_STRIKES
     }
 }
 
@@ -119,6 +205,16 @@ impl TimerTicks {
         }
     }
 
+    /// The least time before a deadline at which the wake-ups stop sleeping.
+    pub fn spin(&self) -> Duration {
+        self.spin
+    }
+
+    /// Stops sleeping `spin` short of the deadlines from now on.
+    pub fn set_spin(&mut self, spin: Duration) {
+        self.spin = spin;
+    }
+
     /// Restarts the schedule from `now`.
     pub fn reset(&mut self, now: Instant) {
         self.timestep.reset(now);
@@ -132,6 +228,11 @@ impl TimerTicks {
     /// The time `ticks` ticks take.
     pub fn elapsed(&self, ticks: u32) -> Duration {
         self.timestep.elapsed(ticks)
+    }
+
+    /// How far `now` is from the latest tick towards the next one ([`FixedTimestep::alpha`]).
+    pub fn alpha(&self, now: Instant) -> f32 {
+        self.timestep.alpha(now)
     }
 
     /// How many ticks are due at `now`, and when to wake next. Within the spin margin
@@ -170,6 +271,70 @@ mod tests {
         assert!(unknown.vsync.is_none(), "{:?}", unknown.notice);
         let locked = choose_tick_source(TickSource::Vsync, true, Some(120_000), 60);
         assert_eq!(locked.vsync.map(|steps| steps.frames_per_tick()), Some(2));
+    }
+
+    /// Feeds `watchdog` one tick every `every` for `ticks` ticks from `from`, and returns
+    /// whether it gave up and when it stopped.
+    fn watch(
+        watchdog: &mut VsyncWatchdog,
+        from: Instant,
+        every: Duration,
+        ticks: u32,
+    ) -> (bool, Instant) {
+        let mut now = from;
+        for _ in 0..ticks {
+            now += every;
+            if watchdog.observe(now, 1, 60) {
+                return (true, now);
+            }
+        }
+        (false, now)
+    }
+
+    const PACED: Duration = Duration::from_micros(16_667);
+    const UNPACED: Duration = Duration::from_micros(8_333);
+
+    #[test]
+    fn the_watchdog_leaves_ticks_at_the_games_rate_alone() {
+        let mut watchdog = VsyncWatchdog::default();
+        assert!(!watch(&mut watchdog, Instant::now(), PACED, 600).0);
+        // A display a fifth fast is within the margin.
+        let fifth_fast = Duration::from_micros(13_900);
+        assert!(
+            !watch(
+                &mut VsyncWatchdog::default(),
+                Instant::now(),
+                fifth_fast,
+                600
+            )
+            .0
+        );
+    }
+
+    #[test]
+    fn the_watchdog_gives_up_after_two_fast_measurements() {
+        let start = Instant::now();
+        let mut watchdog = VsyncWatchdog::default();
+        // At 120 ticks a second a measurement takes 400 ms, which is 48 ticks.
+        assert!(
+            !watch(&mut watchdog, start, UNPACED, 60).0,
+            "one is not enough"
+        );
+        let (gave_up, when) = watch(&mut VsyncWatchdog::default(), start, UNPACED, 600);
+        assert!(gave_up);
+        assert!(when - start < Duration::from_secs(1), "{:?}", when - start);
+    }
+
+    #[test]
+    fn a_measurement_at_the_games_rate_or_a_reset_clears_the_strike() {
+        let mut watchdog = VsyncWatchdog::default();
+        let (_, now) = watch(&mut watchdog, Instant::now(), UNPACED, 60);
+        assert_eq!(watchdog.strikes, 1);
+        let (_, now) = watch(&mut watchdog, now, PACED, 90);
+        assert_eq!(watchdog.strikes, 0);
+        let (_, now) = watch(&mut watchdog, now, UNPACED, 60);
+        watchdog.reset();
+        assert!(!watch(&mut watchdog, now, UNPACED, 60).0);
     }
 
     /// A clock that moves only when it relaxes.
@@ -312,13 +477,69 @@ mod tests {
     }
 
     #[test]
-    fn the_timer_is_the_default_and_needs_no_notice() {
+    fn the_timer_stays_on_the_timer_without_a_notice() {
         let choice = choose_tick_source(TickSource::Timer, true, Some(240_000), 60);
         assert_eq!(choice, TickChoice::timer());
         // Whatever the display is.
         assert_eq!(
             choose_tick_source(TickSource::Timer, false, None, 60),
             TickChoice::timer()
+        );
+    }
+
+    #[test]
+    fn auto_locks_where_it_can_and_otherwise_takes_the_timer_without_a_notice() {
+        let locked = choose_tick_source(TickSource::Auto, true, Some(120_000), 60);
+        assert_eq!(locked.notice, None);
+        assert_eq!(locked.vsync.map(|steps| steps.frames_per_tick()), Some(2));
+        for (waits, refresh) in [
+            (true, Some(144_000)),
+            (true, Some(165_000)),
+            (true, None),
+            (false, Some(120_000)),
+        ] {
+            let choice = choose_tick_source(TickSource::Auto, waits, refresh, 60);
+            assert_eq!(choice, TickChoice::timer(), "{waits} {refresh:?}");
+        }
+        assert_eq!(
+            describe_tick_source(TickSource::Auto, &TickChoice::timer()),
+            "requested auto, running the timer"
+        );
+        let locked = choose_tick_source(TickSource::Auto, true, Some(240_000), 60);
+        assert_eq!(
+            describe_tick_source(TickSource::Auto, &locked),
+            "requested auto, running presented frames, one tick per 4 frames"
+        );
+    }
+
+    #[test]
+    fn mailbox_is_left_out_only_where_ticks_will_count_frames() {
+        let auto = |vsync, refresh| prefers_mailbox(TickSource::Auto, vsync, refresh, 60);
+        for vsync in [
+            None,
+            Some(VsyncMode::AutoVsync),
+            Some(VsyncMode::FifoRelaxed),
+        ] {
+            assert!(!auto(vsync, Some(60_000)), "{vsync:?}");
+            assert!(auto(vsync, Some(144_000)), "{vsync:?}");
+            assert!(auto(vsync, None), "{vsync:?}");
+        }
+        assert!(auto(Some(VsyncMode::Mailbox), Some(60_000)));
+        assert!(auto(Some(VsyncMode::Immediate), Some(60_000)));
+        assert!(prefers_mailbox(TickSource::Timer, None, Some(60_000), 60));
+        assert!(!prefers_mailbox(TickSource::Vsync, None, Some(144_000), 60));
+    }
+
+    #[test]
+    fn the_spin_can_be_changed_after_the_start() {
+        let start = Instant::now();
+        let mut ticks = TimerTicks::new(60, start, Duration::ZERO);
+        let spin = Duration::from_millis(1);
+        ticks.set_spin(spin);
+        assert_eq!(ticks.spin(), spin);
+        assert_eq!(
+            ticks.due(start, &fake(start)),
+            (0, start + interval() - spin)
         );
     }
 

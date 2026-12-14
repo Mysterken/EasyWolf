@@ -9,20 +9,60 @@ use std::ops::Range;
 use wolf_core::fog::FogBlend;
 use wolf_core::picture::BlendMode;
 
-use super::draw_list::{DrawList, Effect, Filter, Paint, Quad, RowBand, Shape, TexRef};
+use super::draw_list::{
+    DrawList, Effect, Filter, Paint, Quad, QuadPlacement, RowBand, Shape, TexRef,
+};
 use super::key::TextureKey;
 use crate::camera::Camera2D;
 use crate::entity::{EntityBlit, RenderEntity, entity_blits, sort_by_depth, visible_entities};
-use crate::fog::{Fog, fog_quads};
-use crate::panorama::{Panorama, panorama_tiles, panorama_tiles_zoomed};
+use crate::fog::{Fog, fog_quads, fog_quads_f32};
+use crate::panorama::{Panorama, panorama_tiles, panorama_tiles_f32, panorama_tiles_zoomed};
 use crate::picture::{PictureBakes, PictureLayer, PictureSlot};
 use crate::scene::{CharacterStep, Scene, ToneSplit, characters_and_triangles, scene_mask};
 use crate::screen_mask::{GpuMaskRun, ScreenMask};
 use crate::texture::{Rect, Texture};
-use crate::tilemap::{LayerPass, StarFilter, TileMapView, walk_layer};
+use crate::tilemap::{LayerPass, StarFilter, TileBlit, TileMapView, walk_layer};
 use crate::zoom::{Rect4, ZoomedDraw};
 
 mod zoomed;
+
+/// How a scene is drawn at the display's resolution instead of the game's ([`SceneQuads::subpixel`]):
+/// everything keeps its place in game pixels, the camera's fraction included, and is scaled onto a
+/// larger target.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SceneTransform {
+    /// Target pixels per game pixel, on each axis.
+    pub scale: (f32, f32),
+    /// How the map and its characters are sampled.
+    pub filter: Filter,
+}
+
+impl SceneTransform {
+    /// The placement of what is laid out in game pixels (pictures, window layers) on the same
+    /// target, `shift` game pixels further along.
+    #[must_use]
+    pub fn placement(&self, shift: (f32, f32)) -> QuadPlacement {
+        QuadPlacement {
+            scale: self.scale,
+            shift,
+            smooth: matches!(
+                self.filter,
+                Filter::SharpBilinear | Filter::SharpBilinearToned
+            ),
+        }
+    }
+}
+
+/// The fractions of a game pixel a scene drawn at the display's resolution is off the integer
+/// positions it is given.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SubpixelDrift {
+    /// What the pictures linked to the map scroll move by: the whole-pixel scroll they are laid
+    /// out with, less the camera's.
+    pub scroll: (f32, f32),
+    /// How far past [`Fog::shift`] the fog has scrolled, `0..1` on each axis.
+    pub fog: (f32, f32),
+}
 
 /// Appends scene pieces to a [`DrawList`]. Textures are keyed by `keys` once per translator
 /// (a texture is looked up by address after its first use), so a tileset drawn as hundreds of
@@ -38,6 +78,9 @@ pub struct SceneQuads<'l, 'a> {
     /// The map drawn so far took [`crate::SceneTone::map_only`] already: each map quad drawn now
     /// takes it in its paint.
     map_toned: bool,
+    /// Drawing at the display's resolution ([`Self::subpixel`]).
+    subpixel: Option<SceneTransform>,
+    drift: SubpixelDrift,
 }
 
 impl std::fmt::Debug for SceneQuads<'_, '_> {
@@ -62,7 +105,26 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
             zoom: None,
             split: None,
             map_toned: false,
+            subpixel: None,
+            drift: SubpixelDrift::default(),
         }
+    }
+
+    /// This translator placing everything in fractional target pixels as `transform` says, so a
+    /// camera between two game pixels scrolls in steps of a target pixel. `None` draws on the
+    /// game's own integer pixels.
+    #[must_use]
+    pub fn subpixel(mut self, transform: Option<SceneTransform>) -> Self {
+        self.subpixel = transform;
+        self
+    }
+
+    /// The fractions the pictures and the fog are off their integer positions; read only with
+    /// [`Self::subpixel`].
+    #[must_use]
+    pub fn drift(mut self, drift: SubpixelDrift) -> Self {
+        self.drift = drift;
+        self
     }
 
     /// This translator toning [`Self::stacked`] and [`Self::legacy`] as `split` says, as
@@ -246,6 +308,7 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         only_rows: Option<Range<i32>>,
     ) {
         let zoom = self.zoom;
+        let subpixel = self.subpixel;
         let culling = zoom.map(|zoom| zoom.culling_camera(camera));
         let pass = LayerPass {
             layer_index: layer,
@@ -253,13 +316,82 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
             only_rows,
             culling: culling.as_ref(),
         };
-        walk_layer(camera, view, &pass, |tile| match &zoom {
-            Some(zoom) => {
+        walk_layer(camera, view, &pass, |tile| match (subpixel, &zoom) {
+            (Some(transform), _) => self.float_tile(camera, &tile, transform),
+            (None, Some(zoom)) => {
                 let rect = zoom.tile_rect(tile.at, (tile.src.width, tile.src.height));
                 let image = (tile.texture, tile.src);
                 self.stretch_to(image, rect, Paint::PLAIN, zoom.bilinear());
             }
-            None => self.blit(tile.texture, tile.src, tile.at, Paint::PLAIN),
+            (None, None) => self.blit(tile.texture, tile.src, tile.at, Paint::PLAIN),
+        });
+    }
+
+    /// One tile, or quarter of an autotile, at its exact place on the target.
+    fn float_tile(&mut self, camera: &Camera2D, tile: &TileBlit<'a>, transform: SceneTransform) {
+        let (x, y) = tile.world;
+        let far = (x + tile.src.width as f32, y + tile.src.height as f32);
+        let corners = (
+            camera.world_to_screen_f32(x, y),
+            camera.world_to_screen_f32(far.0, far.1),
+        );
+        let image = (tile.texture, tile.src);
+        self.float_box(
+            image,
+            self.zoomed_box(corners),
+            (transform, None),
+            Paint::PLAIN,
+        );
+    }
+
+    /// A box of the map in camera-relative game pixels, as the frame shows it: under a map zoom,
+    /// at its zoomed place.
+    fn zoomed_box(&self, (min, max): ((f32, f32), (f32, f32))) -> ((f32, f32), (f32, f32)) {
+        match self.zoom {
+            Some(zoom) => (zoom.project_f32(min), zoom.project_f32(max)),
+            None => (min, max),
+        }
+    }
+
+    /// How a piece of the map is sampled: as the map zoom's setting asks, or as `transform`
+    /// does. A `toned` piece mixes taps already painted.
+    fn map_filter(&self, transform: SceneTransform, toned: bool) -> Filter {
+        let filter = if self.zoom.is_some_and(|zoom| zoom.bilinear()) {
+            Filter::Bilinear
+        } else {
+            transform.filter
+        };
+        match filter {
+            Filter::Bilinear if toned => Filter::BilinearToned,
+            Filter::SharpBilinear if toned => Filter::SharpBilinearToned,
+            other => other,
+        }
+    }
+
+    /// The `src` region of `texture` over the box from `min` to `max` (game pixels, already
+    /// zoomed), its rows from `band` on at the band's opacity.
+    fn float_box(
+        &mut self,
+        (texture, src): (&'a Texture, Rect),
+        (min, max): ((f32, f32), (f32, f32)),
+        (transform, band): (SceneTransform, Option<RowBand>),
+        paint: Paint,
+    ) {
+        let toned = band.is_some() || self.zoom.is_some();
+        let filter = self.map_filter(transform, toned);
+        let shape = transform
+            .placement((0.0, 0.0))
+            .float_axis(min, max, (false, false));
+        let texture = self.texref(texture);
+        let paint = self.map_paint(paint);
+        self.list.push(Quad {
+            texture,
+            cell: src,
+            shape,
+            filter,
+            paint,
+            mask_color: [0; 3],
+            band,
         });
     }
 
@@ -273,6 +405,10 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
     ) {
         // Fully transparent with no shadow: nothing to draw (an anchor-only character).
         if entity.opacity == 0 && entity.shadow.is_none() {
+            return;
+        }
+        if let Some(transform) = self.subpixel {
+            self.entity_subpixel(camera, entity, (tileset, tile_size), transform);
             return;
         }
         if let Some(zoom) = self.zoom {
@@ -332,6 +468,24 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         let texture = panorama.texture;
         let full = Rect::new(0, 0, texture.width, texture.height);
         let scroll = ((camera.x, camera.y), panorama.accum, panorama.scroll_flag);
+        if let Some(transform) = self.subpixel {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "frame coordinates are small and exact in f32"
+            )]
+            let area = self.zoom.map_or_else(
+                || (0.0, 0.0, frame.0 as f32, frame.1 as f32),
+                |zoom| {
+                    let (left, top, right, bottom) = zoom.unzoomed_view();
+                    (left as f32, top as f32, right as f32, bottom as f32)
+                },
+            );
+            panorama_tiles_f32(texture, scroll, area, |min, max| {
+                let corners = self.zoomed_box((min, max));
+                self.float_box((texture, full), corners, (transform, None), Paint::PLAIN);
+            });
+            return;
+        }
         if let Some(zoom) = self.zoom {
             panorama_tiles_zoomed(texture, scroll, &zoom, |rect| {
                 self.stretch_to((texture, full), rect, Paint::PLAIN, zoom.bilinear());
@@ -362,8 +516,47 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         if fog.blend == FogBlend::Multiply {
             self.map_toned = false;
         }
-        fog_quads(frame, fog, |src, at| self.blit(texture, src, at, paint));
+        match self.subpixel {
+            Some(transform) => {
+                let drift = self.drift.fog;
+                fog_quads_f32(frame, fog, drift, |src, min, max| {
+                    self.fog_box((texture, src), (min, max), transform, paint);
+                });
+            }
+            None => fog_quads(frame, fog, |src, at| self.blit(texture, src, at, paint)),
+        }
         self.map_toned = toned;
+    }
+
+    /// A piece of the fog, which no map zoom moves.
+    fn fog_box(
+        &mut self,
+        (texture, src): (&'a Texture, Rect),
+        (min, max): ((f32, f32), (f32, f32)),
+        transform: SceneTransform,
+        paint: Paint,
+    ) {
+        let shape = transform
+            .placement((0.0, 0.0))
+            .float_axis(min, max, (false, false));
+        let texture = self.texref(texture);
+        let paint = self.map_paint(paint);
+        self.list.push(Quad {
+            texture,
+            cell: src,
+            shape,
+            filter: transform.filter,
+            paint,
+            mask_color: [0; 3],
+            band: None,
+        });
+    }
+
+    /// The placement of the pictures inside the scene, when it is drawn at the display's
+    /// resolution.
+    fn picture_placement(&self) -> Option<QuadPlacement> {
+        self.subpixel
+            .map(|transform| transform.placement(self.drift.scroll))
     }
 
     /// The pictures of `slot` ([`PictureLayer::draw`]); returns the IDs of the pictures left to
@@ -374,8 +567,11 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         slot: PictureSlot,
         frame: (u32, u32),
     ) -> Vec<i32> {
+        let placement = self.picture_placement();
         let keys = &mut *self.keys;
-        layer.gpu_quads(self.list, slot, frame, &mut |_, texture| keys(texture))
+        self.list.placed(placement, |list| {
+            layer.gpu_quads(list, slot, frame, &mut |_, texture| keys(texture))
+        })
     }
 
     /// The pictures of `slot` with the text and window pictures drawn from `bakes`
@@ -387,14 +583,11 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
         frame: (u32, u32),
         bakes: &'a PictureBakes,
     ) {
+        let placement = self.picture_placement();
         let keys = &mut *self.keys;
-        layer.gpu_quads_baked(
-            self.list,
-            slot,
-            frame,
-            &mut |_, texture| keys(texture),
-            bakes,
-        );
+        self.list.placed(placement, |list| {
+            layer.gpu_quads_baked(list, slot, frame, &mut |_, texture| keys(texture), bakes);
+        });
     }
 
     /// [`crate::scene::render_scene`] after its clear (the list's clear color): the panorama, the
@@ -488,8 +681,11 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
             }
             CharacterStep::Pictures(placed) => {
                 if let Some(layer) = &scene.character_pictures {
+                    let placement = self.picture_placement();
                     let keys = &mut *self.keys;
-                    layer.gpu_placed(self.list, placed, frame, &mut |_, texture| keys(texture));
+                    self.list.placed(placement, |list| {
+                        layer.gpu_placed(list, placed, frame, &mut |_, texture| keys(texture));
+                    });
                 }
             }
         });

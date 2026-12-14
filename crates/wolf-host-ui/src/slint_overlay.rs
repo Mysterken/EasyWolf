@@ -17,13 +17,14 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgb
 use slint::platform::{
     PointerEventButton, WindowAdapter, WindowEvent, update_timers_and_animations,
 };
-use slint::{ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, SharedString, VecModel};
+use slint::{ComponentHandle, LogicalPosition, PhysicalSize};
 use wolf_render::Color;
 use wolf_render::overlay::HudBounds;
 
 mod card;
 mod gamepad;
 mod policy;
+use policy::{key_codes, set_key_model, set_soundfont_model};
 mod slider;
 
 #[cfg(test)]
@@ -36,13 +37,14 @@ use card::{DRAWER_MAX_WIDTH, DRAWER_SHARE, DrawerSlide};
 pub use gamepad::{GamepadPickerView, GamepadRemapRow};
 
 use crate::settings_overlay::pages::Pages;
-use crate::settings_overlay::{KEY_CHOICES, Setting, SettingsTab, key_name, locked_keys};
+use crate::settings_overlay::{Setting, SettingsTab, locked_keys};
 use crate::slint_platform;
 use crate::slint_ui::{Glide, Pal, SettingsModal, Spot};
 use wolf_host::pack_config::{SettingsPolicy, TargetPlatform};
 use wolf_host::settings::{
-    DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition,
-    ScaleMode, SoundFontChoice, TapDashMode, ThemeMode, UiSize, VsyncMode, is_plain_file_name,
+    CameraSmoothing, DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings,
+    PortraitPosition, ScaleMode, SoundFontChoice, TapDashMode, ThemeMode, UiSize, VsyncMode,
+    is_plain_file_name,
 };
 use wolf_host::ui_feedback::{CueQueue, UiCue};
 
@@ -296,6 +298,9 @@ struct Values {
     theme_mode: i32,
     portrait_position: i32,
     vsync_mode: i32,
+    frame_interpolation: bool,
+    subpixel_scrolling: bool,
+    camera_smoothing: i32,
     master_volume: f32,
     bgm_volume: f32,
     se_volume: f32,
@@ -396,6 +401,11 @@ const VSYNC_MODES: [VsyncMode; 4] = [
     VsyncMode::FifoRelaxed,
     VsyncMode::Immediate,
 ];
+const CAMERA_SMOOTHINGS: [CameraSmoothing; 3] = [
+    CameraSmoothing::Off,
+    CameraSmoothing::Subtle,
+    CameraSmoothing::Smooth,
+];
 
 /// A slider's value as the component holds it: its units over this (fractions are shown for the
 /// percentages, whole numbers for the milliseconds and the multiplier).
@@ -422,38 +432,6 @@ fn soundfont_names(settings: &PlayerSettings, soundfonts: &[String]) -> Vec<Stri
         names.push(chosen.clone());
     }
     names
-}
-
-/// The keys the Confirm, Cancel and Sub steppers offer, as `100 + DIK_*` codes: [`KEY_CHOICES`],
-/// then each key `settings` binds that the list lacks (a game rebound it), so the binding shows
-/// and an edit of another setting leaves it alone.
-fn key_codes(settings: &PlayerSettings) -> Vec<u32> {
-    let mut codes = KEY_CHOICES.to_vec();
-    for code in [settings.key_confirm, settings.key_cancel, settings.key_sub] {
-        if !codes.contains(&code) {
-            codes.push(code);
-        }
-    }
-    codes
-}
-
-/// Hands the component the names of the keys of `codes`, in order. A code naming no key reads as
-/// its number.
-fn set_key_model(ui: &SettingsModal, codes: &[u32]) {
-    let model: Vec<SharedString> = codes
-        .iter()
-        .map(|&code| match key_name(code) {
-            "" => SharedString::from(format!("Key {code}")),
-            name => SharedString::from(name),
-        })
-        .collect();
-    ui.set_key_names(ModelRc::new(VecModel::from(model)));
-}
-
-/// Hands the component the names of the `SoundFont` chips.
-fn set_soundfont_model(ui: &SettingsModal, names: &[String]) {
-    let model: Vec<SharedString> = names.iter().map(SharedString::from).collect();
-    ui.set_soundfont_names(ModelRc::new(VecModel::from(model)));
 }
 
 impl Values {
@@ -498,6 +476,9 @@ impl Values {
             theme_mode: place(&settings.theme_mode, &THEME_MODES),
             portrait_position: place(&settings.portrait_position, &PORTRAIT_POSITIONS),
             vsync_mode: place(&settings.vsync_mode, &VSYNC_MODES),
+            frame_interpolation: settings.frame_interpolation,
+            subpixel_scrolling: settings.subpixel_scrolling,
+            camera_smoothing: place(&settings.camera_smoothing, &CAMERA_SMOOTHINGS),
             master_volume: slider(Setting::MasterVolume),
             bgm_volume: slider(Setting::BgmVolume),
             se_volume: slider(Setting::SeVolume),
@@ -547,6 +528,9 @@ impl Values {
             theme_mode: ui.get_theme_mode(),
             portrait_position: ui.get_portrait_position(),
             vsync_mode: ui.get_vsync_mode(),
+            frame_interpolation: ui.get_frame_interpolation(),
+            subpixel_scrolling: ui.get_subpixel_scrolling(),
+            camera_smoothing: ui.get_camera_smoothing(),
             master_volume: ui.get_master_volume(),
             bgm_volume: ui.get_bgm_volume(),
             se_volume: ui.get_se_volume(),
@@ -608,6 +592,9 @@ impl Values {
         put!(theme_mode, set_theme_mode);
         put!(portrait_position, set_portrait_position);
         put!(vsync_mode, set_vsync_mode);
+        put!(frame_interpolation, set_frame_interpolation);
+        put!(subpixel_scrolling, set_subpixel_scrolling);
+        put!(camera_smoothing, set_camera_smoothing);
         put!(master_volume, set_master_volume);
         put!(bgm_volume, set_bgm_volume);
         put!(se_volume, set_se_volume);
@@ -641,6 +628,11 @@ impl Values {
         settings: &mut PlayerSettings,
     ) {
         macro_rules! flag {
+            ($field:ident => $target:expr) => {
+                if self.$field != loaded.$field {
+                    $target = self.$field;
+                }
+            };
             ($field:ident, $setting:expr) => {
                 if self.$field != loaded.$field
                     && let Some(flag) = $setting.flag(settings)
@@ -698,6 +690,13 @@ impl Values {
             settings.portrait_position
         );
         choice!(vsync_mode, VSYNC_MODES, settings.vsync_mode);
+        flag!(frame_interpolation => settings.frame_interpolation);
+        flag!(subpixel_scrolling => settings.subpixel_scrolling);
+        choice!(
+            camera_smoothing,
+            CAMERA_SMOOTHINGS,
+            settings.camera_smoothing
+        );
         slider!(master_volume, Setting::MasterVolume);
         slider!(bgm_volume, Setting::BgmVolume);
         slider!(se_volume, Setting::SeVolume);

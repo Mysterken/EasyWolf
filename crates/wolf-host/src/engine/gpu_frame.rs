@@ -19,6 +19,11 @@
 //! associative; a text or window picture blended other than normally is baked as what its blend
 //! applies to, drawn with the blend, and the rest.
 //!
+//! With "Subpixel Scrolling" on and a display size given to [`EngineHost::render_frame_at`], a
+//! scene frame is drawn on a target of that size instead ([`DisplayFrame`]): the map and its
+//! characters at their exact positions, everything laid out in game pixels scaled onto it, and no
+//! enlargement pass. The CPU buffers keep their sizes; a read back is sampled down to them.
+//!
 //! "Extend Map" takes three lists: the wide scene (its pictures inside, toned, the overlays),
 //! captured; the game's frame cut from its middle with the screen pictures, the windows and the
 //! transition over it, captured; and the frame shown, the wide scene (enlarged by the UI scale)
@@ -33,7 +38,8 @@ use std::fmt::Write as _;
 use wolf_render::gpu::Paint;
 use wolf_render::gpu::scene::SceneQuads;
 use wolf_render::gpu::{
-    CaptureSlot, DrawList, Effect, GpuHud, GpuRenderer, KeyCache, TextureKey, rule_mask,
+    CaptureSlot, DrawList, Effect, Filter, GpuHud, GpuRenderer, KeyCache, QuadPlacement,
+    SceneTransform, SubpixelDrift, TextureKey, rule_mask,
 };
 use wolf_render::{ChoiceLook, CroppedLayer, CursorLook, PictureBakes, Rect, choice_cursor_image};
 
@@ -67,6 +73,87 @@ const LEGACY_SCENE_SLOTS: [PictureSlot; 2] = [PictureSlot::BehindGround, Picture
 type FrameSizes = ((u32, u32), (u32, u32), u32);
 /// "Extend Map"'s wide camera, and where the game's frame starts in its scene.
 type WideScene = (Camera2D, (i32, i32));
+
+/// How long [`EngineHost::prewarm_gpu_sheets`] may spend uploading: a fraction of a frame.
+const PREWARM_BUDGET: Duration = Duration::from_millis(2);
+
+/// A scene frame drawn at the display's resolution.
+#[derive(Debug, Clone, Copy)]
+struct DisplayFrame {
+    /// The size of the frame shown on the display (under "Extend Map", the wide scene's).
+    target: (u32, u32),
+    /// Where the scene's game pixels land on it.
+    transform: SceneTransform,
+    drift: SubpixelDrift,
+}
+
+impl DisplayFrame {
+    /// A position in scene pixels on the target, to the nearest whole one.
+    fn point(&self, (x, y): (i32, i32)) -> (i32, i32) {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_precision_loss,
+            reason = "frame coordinates are small"
+        )]
+        let scaled = |v: i32, by: f32| (v as f32 * by).round() as i32;
+        (
+            scaled(x, self.transform.scale.0),
+            scaled(y, self.transform.scale.1),
+        )
+    }
+
+    /// A size in scene pixels on the target.
+    fn size(&self, (width, height): (u32, u32)) -> (u32, u32) {
+        let dim = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
+        let (width, height) = self.point((dim(width), dim(height)));
+        (width.max(1).unsigned_abs(), height.max(1).unsigned_abs())
+    }
+
+    /// Where what is laid out on a `surface` of the frame shown (the game's frame `ui_scale`
+    /// times) lands on `region` pixels of the target.
+    fn screen(&self, region: (u32, u32), surface: (u32, u32), ui_scale: u32) -> QuadPlacement {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "frame sizes are small and exact in f32"
+        )]
+        let (scale, factor) = (
+            (
+                region.0 as f32 / surface.0.max(1) as f32,
+                region.1 as f32 / surface.1.max(1) as f32,
+            ),
+            ui_scale as f32,
+        );
+        QuadPlacement {
+            scale,
+            shift: (self.drift.scroll.0 * factor, self.drift.scroll.1 * factor),
+            smooth: true,
+        }
+    }
+}
+
+/// `frame` sampled to `size`, each pixel the one under its center.
+fn resample(frame: &FrameBuffer, size: (u32, u32)) -> FrameBuffer {
+    let mut out = FrameBuffer::new(size.0, size.1);
+    if frame.width == 0 || frame.height == 0 {
+        return out;
+    }
+    let source = |at: u32, count: u32, length: u32| {
+        let at = (2 * u64::from(at) + 1) * u64::from(length) / (2 * u64::from(count.max(1)));
+        usize::try_from(at).unwrap_or(0)
+    };
+    let columns: Vec<usize> = (0..size.0)
+        .map(|x| source(x, size.0, frame.width))
+        .collect();
+    for (y, row) in (0..size.1).zip(out.pixels.chunks_mut(size.0.max(1) as usize)) {
+        let start = source(y, size.1, frame.height) * frame.width as usize;
+        for (pixel, &x) in row.iter_mut().zip(&columns) {
+            if let Some(&under) = frame.pixels.get(start + x) {
+                *pixel = under;
+            }
+        }
+    }
+    out
+}
 
 /// A transition rule image as a mask texture.
 #[derive(Debug)]
@@ -159,6 +246,11 @@ pub(super) struct GpuFrames {
     /// Where the last frame's game frame starts in "Extend Map"'s wide scene; `None` when it had
     /// no wide scene.
     extended: Option<(i32, i32)>,
+    /// The last frame was drawn at the display's resolution ([`DisplayFrame`]).
+    at_display: bool,
+    /// What [`EngineHost::prewarm_gpu_sheets`] last staged: the number of character sheets and
+    /// where the tileset's pixels are.
+    prewarmed: Option<(usize, usize)>,
     hud: GpuHud,
     #[cfg(test)]
     bakes_done: WindowBakes,
@@ -208,7 +300,8 @@ impl EngineHost {
     }
 
     /// The renderer holding the last frame when the GPU drew it (its `output()` is the frame to
-    /// present, the size of [`Self::shown_frame`]); `None` when the CPU drew it, in
+    /// present: the size of [`Self::shown_frame`], or of the display size given to
+    /// [`Self::render_frame_at`] for a scene drawn at it); `None` when the CPU drew it, in
     /// [`Self::shown_frame`].
     pub fn gpu_frame(&self) -> Option<&GpuRenderer> {
         self.gpu
@@ -241,16 +334,17 @@ impl EngineHost {
             return;
         }
         let nominal = (self.framebuffer.width, self.framebuffer.height);
-        let shown = self.gpu.renderer.as_ref().and_then(GpuRenderer::read_back);
+        let mut shown = self.gpu.renderer.as_ref().and_then(GpuRenderer::read_back);
         if self.gpu.extended.is_some() {
             self.sync_extended_frame(shown, nominal);
         } else if self.ui_scale > 1 {
-            if let Some(shown) = shown {
-                self.presentation = shown;
+            let size = (nominal.0 * self.ui_scale, nominal.1 * self.ui_scale);
+            if let Some(shown) = shown.take() {
+                self.presentation = self.cpu_sized(shown, size);
             }
             self.sync_scene_capture(nominal);
         } else if let Some(shown) = shown {
-            self.framebuffer = top_left(&shown, nominal);
+            self.framebuffer = top_left(&self.cpu_sized(shown, nominal), nominal);
         }
         self.gpu.cpu_stale = false;
         // The frame is in the host's hands now, to change as it likes: the next one is drawn.
@@ -267,7 +361,17 @@ impl EngineHost {
             .as_ref()
             .and_then(|r| r.read_capture(SCENE_SLOT));
         if let Some(scene) = scene {
-            self.framebuffer = top_left(&scene, nominal);
+            self.framebuffer = top_left(&self.cpu_sized(scene, nominal), nominal);
+        }
+    }
+
+    /// A frame read back from the renderer at the `size` the CPU buffer holding it has: one drawn
+    /// at the display's resolution is sampled down to it.
+    fn cpu_sized(&self, frame: FrameBuffer, size: (u32, u32)) -> FrameBuffer {
+        if self.gpu.at_display && (frame.width, frame.height) != size {
+            resample(&frame, size)
+        } else {
+            frame
         }
     }
 
@@ -277,10 +381,23 @@ impl EngineHost {
         let Some(renderer) = self.gpu.renderer.as_ref() else {
             return;
         };
-        let (inner, wide) = (
+        let (mut inner, mut wide) = (
             renderer.read_capture(INNER_SLOT),
             renderer.read_capture(WIDE_SLOT),
         );
+        let mut shown = shown;
+        let scale = self.ui_scale.max(1);
+        if let Some(size) = self
+            .extended_scene
+            .as_ref()
+            .map(|scene| (scene.width, scene.height))
+        {
+            let output = (size.0 * scale, size.1 * scale);
+            shown = shown.map(|shown| self.cpu_sized(shown, output));
+            wide = wide.map(|wide| self.cpu_sized(wide, size));
+        }
+        let frame = (nominal.0 * scale, nominal.1 * scale);
+        inner = inner.map(|inner| self.cpu_sized(inner, frame));
         if self.ui_scale > 1 {
             if let Some(shown) = shown {
                 self.extended_output = shown;
@@ -374,6 +491,7 @@ impl EngineHost {
             self.presentation.reset(shown.0, shown.1, self.clear_color);
         }
         self.gpu.extended = None;
+        self.gpu.at_display = false;
         let wide = self.extended_scene.take();
         self.prepare_transition(renderer);
         let kind = self.frame_kind();
@@ -455,6 +573,11 @@ impl EngineHost {
         });
         self.size_extended_buffers(extended.as_ref().map(|(wide, _)| wide), scale);
         self.gpu.extended = extended.as_ref().map(|&(_, inset)| inset);
+        let scene_size = extended.as_ref().map_or(nominal, |(wide, _)| {
+            (wide.viewport_width, wide.viewport_height)
+        });
+        let display = self.display_frame(renderer.max_texture_size(), scene_size);
+        self.gpu.at_display = display.is_some();
         // The scene is drawn at the wide scene's size, its pictures placed from the inset.
         let (camera, scene_frame, origin) = match &extended {
             Some((wide, inset)) => (wide, (wide.viewport_width, wide.viewport_height), *inset),
@@ -477,10 +600,65 @@ impl EngineHost {
             .phase_work
             .scene_prep_us
             .saturating_add(prep_us.saturating_sub(self.phase_work.ui_us));
-        self.draw_scene_list(renderer, (&shaken, extended.as_ref()), sizes);
+        self.draw_scene_list(renderer, (&shaken, extended.as_ref()), (sizes, display));
         // Every picture of the frame is drawn: the text pictures it did not draw are let go.
         self.text_cache.get_mut().end_frame();
         self.gpu.bakes.end_frame();
+    }
+
+    /// How this frame is drawn at the display's resolution, the scene being `scene` game pixels;
+    /// `None` to draw it at the game's: "Subpixel Scrolling" is off or no display size was given.
+    fn display_frame(&self, max_edge: u32, scene: (u32, u32)) -> Option<DisplayFrame> {
+        let (width, height) = self.output_size().filter(|_| self.subpixel_scrolling)?;
+        let target = (width.clamp(1, max_edge), height.clamp(1, max_edge));
+        let view = self.view_camera();
+        let origin = view.rounded_origin();
+        let (fog, shift) = (self.view_fog_offset(), self.view_fog_shift());
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "frame sizes and scroll positions are small"
+        )]
+        let (scale, drift) = (
+            (
+                target.0 as f32 / scene.0.max(1) as f32,
+                target.1 as f32 / scene.1.max(1) as f32,
+            ),
+            SubpixelDrift {
+                scroll: (origin.0 as f32 - view.x, origin.1 as f32 - view.y),
+                fog: (fog.0 - shift.0 as f32, fog.1 - shift.1 as f32),
+            },
+        );
+        Some(DisplayFrame {
+            target,
+            transform: SceneTransform {
+                scale,
+                filter: Filter::SharpBilinear,
+            },
+            drift,
+        })
+    }
+
+    /// Stages the tile and character sheets into the renderer's atlas when they have changed, so
+    /// the frame that first scrolls them into view does not upload them all.
+    pub(super) fn prewarm_gpu_sheets(&mut self) {
+        let sheets = (
+            self.event_textures.len(),
+            self.base_texture.pixels.as_ptr() as usize,
+        );
+        let Some(renderer) = self.gpu.renderer.as_mut() else {
+            return;
+        };
+        if self.gpu.prewarmed == Some(sheets) {
+            return;
+        }
+        self.gpu.prewarmed = Some(sheets);
+        let keys = &mut self.gpu.keys;
+        let textures: Vec<(TextureKey, &Texture)> = std::iter::once(&self.base_texture)
+            .chain(self.autotile_textures.iter().flatten())
+            .chain(self.event_textures.values())
+            .map(|texture| (keys.key(texture), texture))
+            .collect();
+        renderer.prewarm_textures(&textures, PREWARM_BUDGET);
     }
 
     /// Gives the CPU buffers of "Extend Map" the sizes of the frame shown (the front ends lay the
@@ -747,9 +925,9 @@ impl EngineHost {
         &mut self,
         renderer: &mut GpuRenderer,
         (shaken, extended): (&Camera2D, Option<&WideScene>),
-        sizes: FrameSizes,
+        (sizes, display): (FrameSizes, Option<DisplayFrame>),
     ) {
-        self.place_attached_pictures(shaken);
+        self.place_presented_attached_pictures(shaken);
         let mut keys = std::mem::take(&mut self.gpu.keys);
         let scratch = std::mem::take(&mut self.entity_scratch);
         let mut owners = std::mem::take(&mut self.owner_scratch);
@@ -757,14 +935,17 @@ impl EngineHost {
         let fonts = font_engine.borrow();
         let this = &*self;
         let mut entities = recycle(scratch);
-        this.collect_world_entities(&mut entities, &mut owners);
+        this.collect_presented_entities(&mut entities, &mut owners);
         let scene = this.world_scene(&entities);
         let parts = (&*fonts, &scene);
         match extended {
             Some(extended) => {
-                this.render_extended(renderer, &mut keys, parts, (shaken, extended), sizes);
+                let cameras = (shaken, extended);
+                this.render_extended(renderer, &mut keys, parts, cameras, (sizes, display));
             }
-            None => this.render_scene_frame(renderer, &mut keys, parts, shaken, sizes),
+            None => {
+                this.render_scene_frame(renderer, &mut keys, parts, shaken, (sizes, display));
+            }
         }
         let entities = recycle(entities);
         drop(fonts);
@@ -782,12 +963,15 @@ impl EngineHost {
         keys: &mut KeyCache,
         (fonts, scene): (&'a FontEngine, &Scene<'a>),
         shaken: &Camera2D,
-        (nominal, shown, scale): FrameSizes,
+        ((nominal, shown, scale), display): (FrameSizes, Option<DisplayFrame>),
     ) {
         let mut list = DrawList::new(self.clear_color);
-        self.push_scene(&mut list, keys, (fonts, shaken, scene), (nominal, (0, 0)));
-        self.push_screen(&mut list, keys, fonts, (shown, scale));
-        renderer.render_if_changed(&list, shown);
+        let view = (nominal, (0, 0));
+        self.push_scene(&mut list, keys, (fonts, shaken, scene), view, display);
+        let target = display.map_or(shown, |display| display.target);
+        let screen = display.map(|display| display.screen(target, shown, scale));
+        self.push_screen(&mut list, keys, fonts, (shown, scale), screen);
+        renderer.render_if_changed(&list, target);
     }
 
     /// An "Extend Map" frame in three lists: the wide scene ([`WIDE_SLOT`]); the game's frame cut
@@ -800,7 +984,7 @@ impl EngineHost {
         keys: &mut KeyCache,
         (fonts, scene): (&'a FontEngine, &Scene<'a>),
         (shaken, (wide, inset)): (&Camera2D, &WideScene),
-        (_, shown, scale): FrameSizes,
+        ((nominal, shown, scale), display): (FrameSizes, Option<DisplayFrame>),
     ) {
         let wide_size = (wide.viewport_width, wide.viewport_height);
         // The panorama and the fog, which a frame anchors to its own corner, are moved so the
@@ -814,33 +998,46 @@ impl EngineHost {
             ..*scene
         };
         let mut list = DrawList::new(self.clear_color);
-        self.push_scene(&mut list, keys, (fonts, wide, &scene), (wide_size, *inset));
+        let view = (wide_size, *inset);
+        self.push_scene(&mut list, keys, (fonts, wide, &scene), view, display);
         list.effect(Effect::Capture(WIDE_SLOT));
-        renderer.render_if_changed(&list, wide_size);
+        let scene_target = display.map_or(wide_size, |display| display.target);
+        renderer.render_if_changed(&list, scene_target);
+        // The game's frame on its own target, and where it starts in the scene's.
+        let inner = display.map_or(shown, |display| display.size(nominal));
+        let at = display.map_or(*inset, |display| display.point(*inset));
         let mut list = DrawList::new(self.clear_color);
-        let cut = (inset.0.saturating_neg(), inset.1.saturating_neg());
         list.effect(Effect::Paste {
             slot: WIDE_SLOT,
-            at: cut,
+            at: (at.0.saturating_neg(), at.1.saturating_neg()),
         });
-        self.push_screen(&mut list, keys, fonts, (shown, scale));
+        let screen = display.map(|display| display.screen(inner, shown, scale));
+        self.push_screen(&mut list, keys, fonts, (shown, scale), screen);
         list.effect(Effect::Capture(INNER_SLOT));
-        renderer.render_if_changed(&list, shown);
+        renderer.render_if_changed(&list, inner);
         let mut list = DrawList::new(self.clear_color);
         list.effect(Effect::Paste {
             slot: WIDE_SLOT,
             at: (0, 0),
         });
-        if scale > 1 {
-            list.effect(Effect::Upscale(scale));
-        }
-        // The margin is a whole number of scene pixels, so the game's frame meets it exactly.
-        let factor = i32::try_from(scale).unwrap_or(1);
+        let (output, at) = match display {
+            Some(display) => (display.target, at),
+            None => {
+                if scale > 1 {
+                    list.effect(Effect::Upscale(scale));
+                }
+                // The margin is a whole number of scene pixels, so the game's frame meets it
+                // exactly.
+                let factor = i32::try_from(scale).unwrap_or(1);
+                let output = (wide_size.0 * scale, wide_size.1 * scale);
+                (output, (at.0 * factor, at.1 * factor))
+            }
+        };
         list.effect(Effect::Paste {
             slot: INNER_SLOT,
-            at: (inset.0 * factor, inset.1 * factor),
+            at,
         });
-        renderer.render_if_changed(&list, (wide_size.0 * scale, wide_size.1 * scale));
+        renderer.render_if_changed(&list, output);
     }
 
     /// Has `list` draw the videos that hand over planes from them: their pictures' textures
@@ -859,6 +1056,7 @@ impl EngineHost {
         keys: &mut KeyCache,
         (fonts, camera, scene): (&'a FontEngine, &Camera2D, &Scene<'a>),
         (frame, origin): ((u32, u32), (i32, i32)),
+        display: Option<DisplayFrame>,
     ) {
         self.register_video_planes(list);
         let layer = self.picture_layer(fonts, 1).with_origin(origin);
@@ -887,7 +1085,9 @@ impl EngineHost {
         };
         let mut quads = SceneQuads::new(list, &mut texture_keys)
             .map_zoom(zoom, map_zoom_bilinear, frame)
-            .toned(&split);
+            .toned(&split)
+            .subpixel(display.map(|display| display.transform))
+            .drift(display.map_or_else(SubpixelDrift::default, |display| display.drift));
         if self.picture_order == PictureOrder::AfterScene {
             quads.stacked(camera, scene, frame, &mut |quads, slot| {
                 quads.baked_pictures(&layer, slot, frame, bakes);
@@ -901,53 +1101,61 @@ impl EngineHost {
             list.effect(Effect::Tone(left));
         }
         if let Some(overlays) = &self.gpu.overlays {
-            overlays.draw(list);
+            // Drawn over whole-pixel positions of the camera, so moved by its fraction.
+            let placement =
+                display.map(|display| display.transform.placement(display.drift.scroll));
+            list.placed(placement, |list| overlays.draw(list));
         }
     }
 
     /// The UI scale's enlargement, the screen pictures, the flash, the windows, the pictures
-    /// from 100,000 and the transition.
+    /// from 100,000 and the transition. On a frame at the display's resolution `screen` places
+    /// what is laid out on the `shown` surface and takes the enlargement's place.
     fn push_screen<'a>(
         &'a self,
         list: &mut DrawList<'a>,
         keys: &mut KeyCache,
         fonts: &'a FontEngine,
         (shown, scale): ((u32, u32), u32),
+        screen: Option<QuadPlacement>,
     ) {
         if scale > 1 {
             list.effect(Effect::Capture(SCENE_SLOT));
-            list.effect(Effect::Upscale(scale));
+            if screen.is_none() {
+                list.effect(Effect::Upscale(scale));
+            }
         }
         self.register_video_planes(list);
         let layer = self.picture_layer(fonts, scale);
         let bakes = &self.gpu.bakes;
         let mut picture_keys = |_: &str, texture: &Texture| keys.key(texture);
-        layer.gpu_quads_baked(
-            list,
-            PictureSlot::AfterScene,
-            shown,
-            &mut picture_keys,
-            bakes,
-        );
+        list.placed(screen, |list| {
+            let slot = PictureSlot::AfterScene;
+            layer.gpu_quads_baked(list, slot, shown, &mut picture_keys, bakes);
+        });
         if let Some((color, alpha)) = self.events.world.screen_tone.flash_overlay() {
             list.effect(Effect::Flash { color, alpha });
         }
-        if let Some(windows) = &self.gpu.windows {
-            windows.draw(list);
-        }
-        if let Some(cursor) = &self.gpu.window_cursor {
-            cursor.draw(list);
-        }
-        if let Some(rows) = &self.gpu.window_rows {
-            rows.draw(list);
-        }
-        layer.gpu_quads_baked(
-            list,
-            PictureSlot::AfterWindows,
-            shown,
-            &mut picture_keys,
-            bakes,
-        );
+        // The windows stay where they are on the screen.
+        let still = screen.map(|screen| QuadPlacement {
+            shift: (0.0, 0.0),
+            ..screen
+        });
+        list.placed(still, |list| {
+            if let Some(windows) = &self.gpu.windows {
+                windows.draw(list);
+            }
+            if let Some(cursor) = &self.gpu.window_cursor {
+                cursor.draw(list);
+            }
+            if let Some(rows) = &self.gpu.window_rows {
+                rows.draw(list);
+            }
+        });
+        list.placed(screen, |list| {
+            let slot = PictureSlot::AfterWindows;
+            layer.gpu_quads_baked(list, slot, shown, &mut picture_keys, bakes);
+        });
         self.push_transition(list);
     }
 
@@ -1413,5 +1621,47 @@ mod tests {
         assert!(host.gpu.windows.is_none());
         open_choices(&mut host);
         assert!(host.gpu.windows.is_some());
+    }
+
+    /// The frame shown and the game's own, read back.
+    fn cpu_frames(host: &mut EngineHost) -> (FrameBuffer, FrameBuffer) {
+        host.sync_cpu_frame();
+        (host.shown_frame().clone(), host.framebuffer.clone())
+    }
+
+    #[test]
+    fn a_display_sized_frame_reads_back_as_the_frame_at_the_games_size() {
+        let Some(mut host) = host() else { return };
+        open_choices(&mut host);
+        let step = |value: u32| u8::try_from(value * 10).unwrap_or(u8::MAX);
+        let pixels = (0..24 * 24)
+            .map(|at| Color::rgb(step(at % 24), step(at / 24), 90))
+            .collect();
+        let picture = Texture::from_rgba(24, 24, pixels).unwrap();
+        host.picture_textures.insert("a.png".to_owned(), picture);
+        show_file(&mut host, 1, "a.png", 10);
+        for (ui_scale, aspect) in [(1, None), (2, None), (1, Some(2.0)), (2, Some(2.0))] {
+            host.set_ui_scale(ui_scale);
+            host.set_extend_aspect(aspect);
+            host.render();
+            let shown = gpu_pixels(&host);
+            let classic = cpu_frames(&mut host);
+            let target = (shown.width * 3, shown.height * 3);
+
+            host.render_frame_at(1.0, Duration::ZERO, Some(target));
+            let display = gpu_pixels(&host);
+            assert_eq!(
+                (display.width, display.height),
+                target,
+                "{ui_scale} {aspect:?}"
+            );
+            assert_eq!(cpu_frames(&mut host), classic, "{ui_scale} {aspect:?}");
+
+            // Without the setting the display's size changes nothing.
+            host.subpixel_scrolling = false;
+            host.render_frame_at(1.0, Duration::ZERO, Some(target));
+            assert_eq!(gpu_pixels(&host), shown);
+            host.subpixel_scrolling = true;
+        }
     }
 }

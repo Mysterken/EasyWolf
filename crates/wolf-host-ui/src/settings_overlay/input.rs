@@ -243,6 +243,15 @@ impl SettingsOverlay {
             if visible("vsync_mode") {
                 settings.vsync_mode = defaults.vsync_mode;
             }
+            if visible("frame_interpolation") {
+                settings.frame_interpolation = defaults.frame_interpolation;
+            }
+            if visible("subpixel_scrolling") {
+                settings.subpixel_scrolling = defaults.subpixel_scrolling;
+            }
+            if visible("camera_smoothing") {
+                settings.camera_smoothing = defaults.camera_smoothing;
+            }
         }
         if (flat || tab == SettingsTab::System) && visible("auto_check_updates") {
             Setting::AutoCheckUpdates.reset(settings, defaults);

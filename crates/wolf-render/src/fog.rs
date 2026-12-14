@@ -84,6 +84,60 @@ pub(crate) fn fog_quads(view: (u32, u32), fog: &Fog<'_>, mut draw: impl FnMut(Re
     }
 }
 
+/// One run of an axis of [`fog_quads_f32`]: the first image pixel, the pixels read, and where
+/// they start and end on the frame.
+type Run = (u32, u32, f32, f32);
+
+/// [`wrap_runs`] with the image scrolled `drift` (`0..1`) of a pixel further. Runs read whole
+/// image pixels, so with a drift the outer two may reach less than a pixel past the box.
+fn drifted_runs((shift, drift): (i32, f32), origin: i32, size: u32, limit: u32) -> Vec<Run> {
+    let size = i64::from(size);
+    let origin = i64::from(origin);
+    let (low, high) = (origin.max(0), (origin + size).min(i64::from(limit)));
+    if high <= low || size <= 0 {
+        return Vec::new();
+    }
+    // Frame position of image pixel 0, before the drift.
+    let zero = origin + i64::from(shift).rem_euclid(size);
+    let mut at = low - zero - i64::from(drift > 0.0);
+    let end = high - zero;
+    let mut runs = Vec::with_capacity(3);
+    #[allow(clippy::cast_precision_loss)]
+    let place = |pixel: i64| (zero + pixel) as f32 + drift;
+    while at < end {
+        let source = at.rem_euclid(size);
+        let length = (size - source).min(end - at);
+        let (Ok(source), Ok(count)) = (u32::try_from(source), u32::try_from(length)) else {
+            break;
+        };
+        runs.push((source, count, place(at), place(at + length)));
+        at += length;
+    }
+    runs
+}
+
+/// [`fog_quads`] for a scroll with a fraction of a pixel (`drift`, each in `0..1`, added to
+/// `fog.shift`): `draw` gets the image region and the top-left and bottom-right corners of the
+/// box it covers, in frame pixels.
+pub(crate) fn fog_quads_f32(
+    view: (u32, u32),
+    fog: &Fog<'_>,
+    drift: (f32, f32),
+    mut draw: impl FnMut(Rect, (f32, f32), (f32, f32)),
+) {
+    let texture = fog.texture;
+    if texture.width == 0 || texture.height == 0 || fog.alpha == 0 {
+        return;
+    }
+    let columns = drifted_runs((fog.shift.0, drift.0), fog.origin.0, texture.width, view.0);
+    let rows = drifted_runs((fog.shift.1, drift.1), fog.origin.1, texture.height, view.1);
+    for &(sy, h, top, bottom) in &rows {
+        for &(sx, w, left, right) in &columns {
+            draw(Rect::new(sx, sy, w, h), (left, top), (right, bottom));
+        }
+    }
+}
+
 /// The `src` region of `texture` blended onto `dest` with its top-left at `at`; the region is
 /// already clipped to `dest`.
 fn blend_region(

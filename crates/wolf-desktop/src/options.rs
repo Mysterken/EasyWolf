@@ -8,8 +8,8 @@
 //! | `--renderer auto\|wgpu\|software` | `EASYWOLF_RENDERER`    | `auto`       |
 //! | `--gpu-power low\|high`        | `EASYWOLF_GPU_POWER`      | `low`        |
 //! | `--present-mode MODE`         | `EASYWOLF_PRESENT_MODE`   | `auto-vsync` |
-//! | `--frame-latency 1\|2\|3`      | `EASYWOLF_FRAME_LATENCY`  | `2`          |
-//! | `--tick-source timer\|vsync`  | `EASYWOLF_TICK_SOURCE`    | `timer`      |
+//! | `--frame-latency 1\|2\|3`      | `EASYWOLF_FRAME_LATENCY`  | `1`          |
+//! | `--tick-source auto\|timer\|vsync` | `EASYWOLF_TICK_SOURCE` | `auto`     |
 //! | `--timer default\|precise`    | `EASYWOLF_TIMER`          | `default`    |
 //! | `--spin-ms N`                 | `EASYWOLF_SPIN_MS`        | `0` (`1` with `--timer precise`) |
 //! | `--scale-filter nearest\|linear` | `EASYWOLF_SCALE_FILTER` | `nearest`   |
@@ -160,16 +160,22 @@ impl PresentModeChoice {
 /// What decides when a tick runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TickSource {
-    /// A free-running 60 Hz clock (today's).
+    /// Presented frames when the display's rate allows it, else the timer,
+    /// sharpened, without a notice.
     #[default]
+    Auto,
+    /// A free-running 60 Hz clock.
     Timer,
     /// Presented frames, when the display's rate allows it.
     Vsync,
 }
 
 impl Choice for TickSource {
-    const CHOICES: &'static [(&'static str, Self)] =
-        &[("timer", Self::Timer), ("vsync", Self::Vsync)];
+    const CHOICES: &'static [(&'static str, Self)] = &[
+        ("auto", Self::Auto),
+        ("timer", Self::Timer),
+        ("vsync", Self::Vsync),
+    ];
 }
 
 impl TickSource {
@@ -304,7 +310,8 @@ pub struct PacingOptions {
     /// `desired_maximum_frame_latency`: 1, 2 or 3.
     pub frame_latency: u32,
     pub tick_source: TickSource,
-    pub timer: TimerMode,
+    /// `--timer`, if given (see [`Self::timer_mode`]).
+    pub timer: Option<TimerMode>,
     /// `--spin-ms`, if given (see [`Self::spin`]).
     pub spin_ms: Option<u32>,
     pub scale_filter: ScaleFilter,
@@ -320,9 +327,9 @@ impl Default for PacingOptions {
             renderer: RendererChoice::default(),
             gpu_power: GpuPower::default(),
             present_mode: PresentModeChoice::default(),
-            frame_latency: 2,
+            frame_latency: 1,
             tick_source: TickSource::default(),
-            timer: TimerMode::default(),
+            timer: None,
             spin_ms: None,
             scale_filter: ScaleFilter::default(),
             integer_scale: false,
@@ -334,31 +341,48 @@ impl Default for PacingOptions {
 impl PacingOptions {
     /// The switches in effect, for the boot log.
     pub fn summary(&self) -> String {
+        let (timer, spin) = if self.auto_sharpens_timer() {
+            ("auto", "auto".to_owned())
+        } else {
+            let spin = format!("{}ms", self.spin().as_millis());
+            (self.timer_mode().label(), spin)
+        };
         let log = self
             .pacing_log
             .as_deref()
             .map_or_else(|| "none".to_owned(), |path| path.display().to_string());
         format!(
-            "renderer={} present-mode={} frame-latency={} tick-source={} timer={} spin={}ms \
+            "renderer={} present-mode={} frame-latency={} tick-source={} timer={timer} spin={spin} \
              scale-filter={} integer-scale={} gpu-power={} pacing-log={log}",
             self.renderer.label(),
             self.present_mode.label(),
             self.frame_latency,
             self.tick_source.label(),
-            self.timer.label(),
-            self.spin().as_millis(),
             self.scale_filter.label(),
             if self.integer_scale { "on" } else { "off" },
             self.gpu_power.label(),
         )
     }
 
+    /// The timer asked for: `--timer`, else the operating system's as it is.
+    pub fn timer_mode(&self) -> TimerMode {
+        self.timer.unwrap_or_default()
+    }
+
+    /// Whether `--tick-source auto`, when it leaves the ticks on the timer, may
+    /// raise the timer resolution and spin: neither `--timer` nor `--spin-ms`
+    /// was given.
+    pub fn auto_sharpens_timer(&self) -> bool {
+        self.tick_source == TickSource::Auto && self.timer.is_none() && self.spin_ms.is_none()
+    }
+
     /// How long before a tick's deadline the timer tick source stops sleeping
-    /// and spins: `--spin-ms`, else 1 ms with `--timer precise`, else none.
+    /// and spins: `--spin-ms`, else 1 ms with `--timer precise`, else none
+    /// ([`Self::auto_sharpens_timer`] aside).
     pub fn spin(&self) -> Duration {
         let ms = self
             .spin_ms
-            .unwrap_or(u32::from(self.timer == TimerMode::Precise));
+            .unwrap_or(u32::from(self.timer_mode() == TimerMode::Precise));
         Duration::from_millis(u64::from(ms))
     }
 }
@@ -530,15 +554,16 @@ const FRAME_LATENCY: Flag = Flag {
     env: "EASYWOLF_FRAME_LATENCY",
     value: "1|2|3",
     help: "How many frames the GPU may queue ahead (the swapchain's desired maximum frame latency). \
-           Default 2.",
+           Default 1.",
 };
 const TICK_SOURCE: Flag = Flag {
     name: "--tick-source",
     env: "EASYWOLF_TICK_SOURCE",
-    value: "timer|vsync",
-    help: "What decides when a tick runs: timer (default), a free-running clock; or vsync, one tick \
-           every k-th presented frame when the monitor refreshes at a whole multiple k of the game's \
-           frame rate (240 Hz for 60 fps), else a notice and timer.",
+    value: "auto|timer|vsync",
+    help: "What decides when a tick runs: auto (default), presented frames when the monitor \
+           refreshes at a whole multiple k of the game's frame rate (240 Hz for 60 fps) and \
+           presenting waits for it, else the timer; timer, a free-running clock; or vsync, one tick \
+           every k-th presented frame, with a notice when it has to fall back to the timer.",
 };
 const TIMER: Flag = Flag {
     name: "--timer",
@@ -546,14 +571,15 @@ const TIMER: Flag = Flag {
     value: "default|precise",
     help: "default (default), the operating system's timer as it is; precise raises the timer \
            resolution to 1 ms for the life of the process (Windows) and, in the timer tick source, \
-           sleeps to 1 ms before a tick and spins the rest (see --spin-ms).",
+           sleeps to 1 ms before a tick and spins the rest (see --spin-ms). With neither --timer nor \
+           --spin-ms, --tick-source auto does the same when it runs on the timer.",
 };
 const SPIN_MS: Flag = Flag {
     name: "--spin-ms",
     env: "EASYWOLF_SPIN_MS",
     value: "N",
     help: "In the timer tick source, how many ms before a tick's deadline to stop sleeping and spin, \
-           0 to 16. Default 0 (1 with --timer precise).",
+           0 to 16. Default 0 (1 with --timer precise, or with --tick-source auto on the timer).",
 };
 const SCALE_FILTER: Flag = Flag {
     name: "--scale-filter",
@@ -946,7 +972,7 @@ fn pacing_options(lookup: &Lookup<'_>) -> Result<PacingOptions, String> {
         frame_latency: number(lookup.get(&FRAME_LATENCY), 1..=3, "1, 2 or 3")?
             .unwrap_or(defaults.frame_latency),
         tick_source: choice(lookup.get(&TICK_SOURCE))?.unwrap_or(defaults.tick_source),
-        timer: choice(lookup.get(&TIMER))?.unwrap_or(defaults.timer),
+        timer: choice(lookup.get(&TIMER))?,
         spin_ms: number(
             lookup.get(&SPIN_MS),
             0..=MAX_SPIN_MS,
@@ -1053,7 +1079,7 @@ mod tests {
     }
 
     #[test]
-    fn the_defaults_are_todays_behaviour() {
+    fn the_defaults_pace_to_the_display() {
         let command = parse(&[]).unwrap();
         assert_eq!(command.game, None);
         assert_eq!(command.game_passphrase, None);
@@ -1064,13 +1090,30 @@ mod tests {
         assert_eq!(options.renderer, RendererChoice::Auto);
         assert_eq!(options.gpu_power, GpuPower::Low);
         assert_eq!(options.present_mode, PresentModeChoice::AutoVsync);
-        assert_eq!(options.frame_latency, 2);
-        assert_eq!(options.tick_source, TickSource::Timer);
-        assert_eq!(options.timer, TimerMode::Default);
+        assert_eq!(options.frame_latency, 1);
+        assert_eq!(options.tick_source, TickSource::Auto);
+        assert_eq!(options.timer, None);
+        assert_eq!(options.timer_mode(), TimerMode::Default);
         assert_eq!(options.spin(), Duration::ZERO);
+        assert!(options.auto_sharpens_timer());
         assert_eq!(options.scale_filter, ScaleFilter::Nearest);
         assert!(!options.integer_scale);
         assert_eq!(options.pacing_log, None);
+    }
+
+    #[test]
+    fn auto_sharpens_the_timer_unless_it_was_set_by_hand() {
+        assert!(pacing(&["--tick-source", "auto"]).auto_sharpens_timer());
+        for args in [
+            ["--timer", "default"],
+            ["--timer", "precise"],
+            ["--spin-ms", "0"],
+            ["--spin-ms", "2"],
+            ["--tick-source", "timer"],
+            ["--tick-source", "vsync"],
+        ] {
+            assert!(!pacing(&args).auto_sharpens_timer(), "{args:?}");
+        }
     }
 
     #[test]
@@ -1254,13 +1297,13 @@ mod tests {
             "logs/run.csv",
         ]);
         assert_eq!(options.tick_source, TickSource::Vsync);
-        assert_eq!(options.timer, TimerMode::Precise);
+        assert_eq!(options.timer, Some(TimerMode::Precise));
         assert_eq!(options.scale_filter, ScaleFilter::Linear);
         assert!(options.integer_scale);
         assert_eq!(options.pacing_log, Some(PathBuf::from("logs/run.csv")));
         assert!(!pacing(&["--integer-scale", "off"]).integer_scale);
         assert_eq!(options.tick_source.label(), "vsync");
-        assert_eq!(options.timer.label(), "precise");
+        assert_eq!(options.timer_mode().label(), "precise");
         assert_eq!(options.scale_filter.label(), "linear");
         assert_eq!(options.scale_filter.to_wgpu(), wgpu::FilterMode::Linear);
         assert_eq!(ScaleFilter::Nearest.to_wgpu(), wgpu::FilterMode::Nearest);
@@ -1291,8 +1334,8 @@ mod tests {
     fn the_summary_lists_every_switch_in_effect() {
         assert_eq!(
             PacingOptions::default().summary(),
-            "renderer=auto present-mode=auto-vsync frame-latency=2 tick-source=timer \
-             timer=default spin=0ms scale-filter=nearest integer-scale=off gpu-power=low pacing-log=none"
+            "renderer=auto present-mode=auto-vsync frame-latency=1 tick-source=auto \
+             timer=auto spin=auto scale-filter=nearest integer-scale=off gpu-power=low pacing-log=none"
         );
         let options = pacing(&[
             "--renderer",
@@ -1468,7 +1511,7 @@ mod tests {
                 present_mode: PresentModeChoice::Mailbox,
                 frame_latency: 1,
                 tick_source: TickSource::Vsync,
-                timer: TimerMode::Precise,
+                timer: Some(TimerMode::Precise),
                 spin_ms: Some(2),
                 scale_filter: ScaleFilter::Linear,
                 integer_scale: true,

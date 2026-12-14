@@ -47,13 +47,7 @@ impl<'a> SceneQuads<'_, 'a> {
             EntityGraphic::Sheet { .. } => {
                 sheet_layers(camera, entity, tile_size, |texture, frame, at| {
                     let mut bands = Vec::with_capacity(2);
-                    sheet_frame_blits(frame, (0, 0), entity, tile_size, |src, (_, y), opacity| {
-                        let top = u32::try_from(y).unwrap_or(0);
-                        bands.push(Band {
-                            rows: top..top.saturating_add(src.height),
-                            opacity,
-                        });
-                    });
+                    frame_bands(frame, entity, tile_size, &mut bands);
                     let rect = zoom.sprite_rect(at, (frame.width, frame.height));
                     self.banded_image(
                         (texture, frame),
@@ -85,21 +79,97 @@ impl<'a> SceneQuads<'_, 'a> {
         bilinear: bool,
     ) {
         let filter = image_filter(bilinear);
-        let (first, band) = match bands {
-            [only] => (only, None),
-            [upper, lower, ..] => {
-                let band = RowBand {
-                    from_row: lower.rows.start,
-                    opacity: lower.opacity,
-                };
-                (upper, Some(band))
-            }
-            [] => return,
+        let Some((mut paint, band)) = banded_paint(bands, tint) else {
+            return;
         };
-        let mut paint = Paint::toned(first.opacity, tint);
         paint.blend = blend;
         self.stretch_filtered((texture, frame), rect, paint, (filter, band));
     }
+
+    /// [`Self::entity`] at the display's resolution, zoomed or not: the shadow and the graphic,
+    /// each one box at its exact place. The offsets within a character (anchor, shadow shrink)
+    /// stay whole game pixels; only where it stands keeps its fraction.
+    pub(super) fn entity_subpixel(
+        &mut self,
+        camera: &Camera2D,
+        entity: &RenderEntity<'a>,
+        (tileset, tile_size): (&'a Texture, u32),
+        transform: SceneTransform,
+    ) {
+        // A camera standing on the point draws the offsets from it in whole pixels.
+        let standing = |x: f32, y: f32| Camera2D {
+            x,
+            y,
+            ..camera.clone()
+        };
+        let ground = standing(entity.world_x, entity.world_y);
+        if let Some((sheet, cell, (x1, y1, x2, y2))) = shadow_placement(&ground, entity, tile_size)
+        {
+            let (x, y) = camera.world_to_screen_f32(entity.world_x, entity.world_y);
+            let corners = (
+                (x + x1 as f32, y + y1 as f32),
+                (x + x2 as f32, y + y2 as f32),
+            );
+            let corners = self.zoomed_box(corners);
+            let paint = Paint::with_opacity(shadow_opacity(entity));
+            self.float_box((sheet, cell), corners, (transform, None), paint);
+        }
+        let lifted = entity.world_y - entity.lift;
+        let (x, y) = camera.world_to_screen_f32(entity.world_x, lifted);
+        match entity.graphic {
+            EntityGraphic::Sheet { .. } => {
+                let raised = standing(entity.world_x, lifted);
+                sheet_layers(&raised, entity, tile_size, |texture, frame, at| {
+                    let mut bands = Vec::with_capacity(2);
+                    frame_bands(frame, entity, tile_size, &mut bands);
+                    let Some((mut paint, band)) = banded_paint(&bands, entity.tint) else {
+                        return;
+                    };
+                    paint.blend = entity.blend;
+                    let (left, top) = (x + at.0 as f32, y + at.1 as f32);
+                    let far = (left + frame.width as f32, top + frame.height as f32);
+                    let corners = self.zoomed_box(((left, top), far));
+                    self.float_box((texture, frame), corners, (transform, band), paint);
+                });
+            }
+            EntityGraphic::Tile(tile_id) => {
+                let src = tile_source_rect(tile_id, tile_size);
+                let mut paint = Paint::toned(entity.opacity, entity.tint);
+                paint.blend = entity.blend;
+                let far = (x + tile_size as f32, y + tile_size as f32);
+                let corners = self.zoomed_box(((x, y), far));
+                self.float_box((tileset, src), corners, (transform, None), paint);
+            }
+        }
+    }
+}
+
+/// The bands `frame` is drawn in ([`sheet_frame_blits`]), appended to `bands`.
+fn frame_bands(frame: Rect, entity: &RenderEntity<'_>, tile_size: u32, bands: &mut Vec<Band>) {
+    sheet_frame_blits(frame, (0, 0), entity, tile_size, |src, (_, y), opacity| {
+        let top = u32::try_from(y).unwrap_or(0);
+        bands.push(Band {
+            rows: top..top.saturating_add(src.height),
+            opacity,
+        });
+    });
+}
+
+/// One quad's paint and row band for the `bands` of a frame toned by `tint`: the bottom band as
+/// the [`RowBand`]. `None` without a band.
+fn banded_paint(bands: &[Band], tint: [i32; 3]) -> Option<(Paint, Option<RowBand>)> {
+    let (first, band) = match bands {
+        [only] => (only, None),
+        [upper, lower, ..] => {
+            let band = RowBand {
+                from_row: lower.rows.start,
+                opacity: lower.opacity,
+            };
+            (upper, Some(band))
+        }
+        [] => return None,
+    };
+    Some((Paint::toned(first.opacity, tint), band))
 }
 
 /// How a character's image is stretched: the CPU paints it at its own size first, so a bilinear

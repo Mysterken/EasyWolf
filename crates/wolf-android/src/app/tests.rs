@@ -4,7 +4,7 @@ use pretty_assertions::assert_eq;
 use std::cell::Cell;
 use std::rc::Rc;
 use wolf_core::{InputSnapshot, TextInputRequest};
-use wolf_host::{AssetLoader, PortraitPosition, ScaleMode, TextEntry};
+use wolf_host::{AssetLoader, CameraSmoothing, PortraitPosition, ScaleMode, TextEntry};
 use wolf_host_ui::LauncherSpot;
 
 const W: u32 = 2400;
@@ -7120,4 +7120,71 @@ mod custom_controls {
         open_settings(&mut rig.app);
         assert!(rig.app.session.gamepad_bindings().is_empty());
     }
+}
+
+#[test]
+fn a_vblank_paced_presenter_is_asked_for_the_next_frame_at_once() {
+    let now = Instant::now();
+    assert_eq!(
+        next_motion_frame(true, Some(now), now),
+        NextFrame {
+            redraw: true,
+            wake: None
+        }
+    );
+}
+
+#[test]
+fn an_unpaced_presenter_draws_at_most_every_display_interval() {
+    let last = Instant::now();
+    let due = last + UNPACED_FRAME_INTERVAL;
+    // Too soon after the last frame: wait for it to be due.
+    assert_eq!(
+        next_motion_frame(false, Some(last), last + Duration::from_millis(3)),
+        NextFrame {
+            redraw: false,
+            wake: Some(due)
+        }
+    );
+    // Due, and on the first frame: draw, and wake for the following one.
+    for (last_render, now) in [(Some(last), due), (None, last)] {
+        assert_eq!(
+            next_motion_frame(false, last_render, now),
+            NextFrame {
+                redraw: true,
+                wake: Some(now + UNPACED_FRAME_INTERVAL)
+            }
+        );
+    }
+}
+
+#[test]
+fn the_players_motion_settings_reach_the_host() {
+    let mut app = app();
+    for (interpolate, subpixel, smoothing) in [
+        (false, false, CameraSmoothing::Smooth),
+        (true, true, CameraSmoothing::Off),
+    ] {
+        let mut settings = app.session.settings().clone();
+        settings.frame_interpolation = interpolate;
+        settings.subpixel_scrolling = subpixel;
+        settings.camera_smoothing = smoothing;
+        app.session.replace_settings(settings);
+        app.apply_settings();
+        assert_eq!(app.host.frame_interpolation, interpolate);
+        assert_eq!(app.host.subpixel_scrolling, subpixel);
+        assert_eq!(app.host.camera_smoothing, smoothing);
+    }
+}
+
+#[test]
+fn a_still_game_asks_for_no_frame_between_ticks_and_keeps_no_frame_time() {
+    let mut app = rendered();
+    assert!(!app.draws_between_ticks(), "nothing moves");
+    assert!(app.draw_game_frame());
+    assert!(app.last_render.is_some());
+    app.open_game_drawer();
+    assert!(app.draw_game_frame());
+    assert_eq!(app.last_render, None, "the pause is not a frame interval");
+    assert!(!app.draws_between_ticks());
 }

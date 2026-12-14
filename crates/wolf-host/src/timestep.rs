@@ -11,6 +11,9 @@ pub const MAX_CATCH_UP_TICKS: u32 = 5;
 pub struct FixedTimestep {
     fps: u32,
     interval: Duration,
+    /// When the latest tick counted by [`Self::advance`] was due, or when the
+    /// schedule started.
+    last_tick: Instant,
     next_tick: Instant,
 }
 
@@ -21,6 +24,7 @@ impl FixedTimestep {
         Self {
             fps: fps.max(1),
             interval,
+            last_tick: now,
             next_tick: now + interval,
         }
     }
@@ -33,9 +37,24 @@ impl FixedTimestep {
         Duration::from_nanos(nanos)
     }
 
-    #[cfg(test)]
+    /// The time between two ticks.
     pub fn interval(&self) -> Duration {
         self.interval
+    }
+
+    /// The scheduled instant of the latest tick, which may be a little before
+    /// the wake-up that ran it. Before the first tick, and after a dropped
+    /// backlog, the instant the schedule restarted from.
+    pub fn last_tick(&self) -> Instant {
+        self.last_tick
+    }
+
+    /// How far `now` is from the latest tick towards the next one, from 0.0 to
+    /// 1.0: where a frame drawn at `now` sits between two simulated states.
+    pub fn alpha(&self, now: Instant) -> f32 {
+        now.saturating_duration_since(self.last_tick)
+            .div_duration_f32(self.interval)
+            .clamp(0.0, 1.0)
     }
 
     /// When the next tick is due; the event loop sleeps until then.
@@ -45,6 +64,7 @@ impl FixedTimestep {
 
     /// Restarts the schedule from `now`, e.g. after the window was created.
     pub fn reset(&mut self, now: Instant) {
+        self.last_tick = now;
         self.next_tick = now + self.interval;
     }
 
@@ -55,10 +75,12 @@ impl FixedTimestep {
         let mut ticks = 0;
         while self.next_tick <= now {
             if ticks == MAX_CATCH_UP_TICKS {
+                self.last_tick = now;
                 self.next_tick = now + self.interval;
                 break;
             }
             ticks += 1;
+            self.last_tick = self.next_tick;
             self.next_tick += self.interval;
         }
         ticks
@@ -150,5 +172,48 @@ mod tests {
         ts.reset(later);
         assert_eq!(ts.advance(later), 0);
         assert_eq!(ts.next_tick(), later + ts.interval());
+    }
+
+    #[test]
+    fn last_tick_is_the_scheduled_instant_of_the_latest_tick() {
+        let start = Instant::now();
+        let mut ts = FixedTimestep::new(60, start);
+        let step = ts.interval();
+        assert_eq!(ts.last_tick(), start, "the schedule's start");
+        ts.advance(start + step / 2);
+        assert_eq!(ts.last_tick(), start, "no tick was due");
+        ts.advance(start + step + Duration::from_millis(3));
+        assert_eq!(ts.last_tick(), start + step, "not the late wake-up");
+        ts.advance(start + step * 4);
+        assert_eq!(ts.last_tick(), start + step * 4, "the last of a catch-up");
+        let later = start + Duration::from_secs(10);
+        ts.advance(later);
+        assert_eq!(ts.last_tick(), later, "a dropped backlog resynchronises");
+        let again = later + Duration::from_secs(1);
+        ts.reset(again);
+        assert_eq!(ts.last_tick(), again);
+    }
+
+    #[test]
+    fn alpha_runs_from_one_tick_to_the_next() {
+        let start = Instant::now();
+        let mut ts = FixedTimestep::new(50, start);
+        let at = |ms| start + Duration::from_millis(ms);
+        assert_eq!(ts.alpha(at(0)), 0.0);
+        assert_eq!(ts.alpha(at(5)), 0.25);
+        assert_eq!(ts.alpha(at(15)), 0.75);
+        assert_eq!(ts.alpha(at(20)), 1.0);
+        assert_eq!(
+            ts.alpha(at(45)),
+            1.0,
+            "an overdue tick does not extrapolate"
+        );
+        ts.advance(at(25));
+        assert_eq!(
+            ts.alpha(at(25)),
+            0.25,
+            "measured from the tick's own instant"
+        );
+        assert_eq!(ts.alpha(at(0)), 0.0, "an earlier instant saturates");
     }
 }
