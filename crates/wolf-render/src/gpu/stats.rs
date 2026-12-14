@@ -2,7 +2,8 @@
 //! rasterizer draws. GPU-agnostic, so a host built without the `gpu` feature can
 //! carry them too.
 
-/// What the last `GpuRenderer::render` did.
+/// What the last `GpuRenderer::render` did. A `render_if_changed` that drew nothing keeps the
+/// figures of the frame held, with no uploads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GpuFrameStats {
     /// Instanced draw calls (each draws a run of quads sharing a blend and its textures).
@@ -33,7 +34,7 @@ pub struct GpuFrameStats {
 pub struct GpuHud {
     /// The last GPU frame's figures.
     pub stats: GpuFrameStats,
-    /// Frames the GPU drew since the renderer was attached: every frame, as no scene needs the
-    /// CPU rasterizer any more.
+    /// Frames the GPU drew since the renderer was attached. No scene needs the CPU rasterizer
+    /// any more; a frame identical to the one before is not drawn again and not counted.
     pub gpu_frames: u64,
 }

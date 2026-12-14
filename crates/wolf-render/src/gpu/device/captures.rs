@@ -53,6 +53,7 @@ impl GpuRenderer {
     /// free standalone textures (memory pressure). The next frames upload what they draw again.
     /// Returns how many textures went.
     pub fn trim(&mut self) -> usize {
+        self.invalidate_frame();
         let evicted = self.colors.trim() + self.masks.trim() + self.planes.trim();
         self.stats.color_pages = self.colors.atlas.page_count();
         self.stats.mask_pages = self.masks.atlas.page_count();
@@ -62,6 +63,7 @@ impl GpuRenderer {
 
     /// Puts `frame` into capture `slot` (a frozen frame the CPU holds), replacing what it held.
     pub fn load_capture(&mut self, slot: CaptureSlot, frame: &FrameBuffer) {
+        self.invalidate_frame();
         let size = (frame.width.max(1), frame.height.max(1));
         let texels = (frame.width as usize).saturating_mul(frame.height as usize);
         if texels == 0 || frame.pixels.len() < texels {
@@ -107,6 +109,7 @@ impl GpuRenderer {
 
     /// Frees capture `slot`.
     pub fn drop_capture(&mut self, slot: CaptureSlot) {
+        self.invalidate_frame();
         self.captures.remove(&slot);
     }
 

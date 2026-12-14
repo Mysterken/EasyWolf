@@ -45,6 +45,7 @@ use wolf_host::winit_keys::entry_key;
 
 mod debug_tools;
 mod input;
+mod present_gate;
 mod redraw;
 mod startup;
 
@@ -122,6 +123,7 @@ impl SoftbufferPresenter {
             return PresentTiming::default();
         }
         PresentTiming {
+            suboptimal: false,
             shown: true,
             acquire,
             present: presenting.elapsed(),
@@ -375,6 +377,7 @@ pub struct DesktopApp {
     audio_links: Option<crate::audio::OutputLinks>,
     /// The start-up work left for the idle moments after the first frame.
     after_first_frame: startup::AfterFirstFrame,
+    present_gate: present_gate::PresentGate,
     /// The frame generation the settings froze the game on, once that frame was drawn: drawing
     /// it again at every redraw of the open modal is what is skipped.
     frozen_at: Option<u64>,
@@ -499,6 +502,7 @@ impl DesktopApp {
             audio_probe: None,
             audio_links: None,
             after_first_frame: startup::AfterFirstFrame::default(),
+            present_gate: present_gate::PresentGate::default(),
             frozen_at: None,
             has_stepped: false,
             options,
@@ -955,8 +959,18 @@ impl ApplicationHandler for DesktopApp {
             WindowEvent::CursorLeft { .. } => self.on_cursor_left(),
             WindowEvent::MouseWheel { delta, .. } => self.on_mouse_wheel(delta),
             WindowEvent::Touch(touch) => self.on_touch(&touch),
-            WindowEvent::Focused(focused) => self.on_focused(focused),
+            WindowEvent::Focused(focused) => {
+                if focused {
+                    self.present_gate.force_present();
+                }
+                self.on_focused(focused);
+            }
+            WindowEvent::Occluded(false) => {
+                self.present_gate.force_present();
+                self.request_redraw();
+            }
             WindowEvent::Resized(size) => {
+                self.present_gate.force_present();
                 if let Some(presenter) = &mut self.presenter {
                     presenter.resize(size);
                     presenter.window().request_redraw();
@@ -966,6 +980,7 @@ impl ApplicationHandler for DesktopApp {
                 mut inner_size_writer,
                 ..
             } => {
+                self.present_gate.force_present();
                 if let Some(presenter) = &self.presenter {
                     keep_size_across_scale_change(
                         event_loop,
@@ -996,6 +1011,7 @@ impl ApplicationHandler for DesktopApp {
             if ticks > 0 {
                 self.run_ticks(ticks, due);
                 if let Some(presenter) = &self.presenter {
+                    self.present_gate.tick_redraw_requested();
                     presenter.window().request_redraw();
                 }
             }

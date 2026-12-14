@@ -55,6 +55,11 @@ pub struct GpuRenderer {
     blank_mask: Surface,
     stats: GpuFrameStats,
     budget: Option<u64>,
+    /// The [`DrawList::fingerprint`] of the frame the target holds, when
+    /// [`Self::render_if_changed`] may leave it there.
+    held: Option<u128>,
+    /// [`Self::output_revision`].
+    output_revision: u64,
 }
 
 impl std::fmt::Debug for GpuRenderer {
@@ -165,6 +170,8 @@ impl GpuRenderer {
             planes: PlaneTextures::default(),
             stats: GpuFrameStats::default(),
             budget: None,
+            held: None,
+            output_revision: 0,
         }
     }
 
@@ -199,15 +206,67 @@ impl GpuRenderer {
     }
 
     /// Draws `list` into a `size` target and submits the work. The frame stays in VRAM
-    /// ([`Self::output`]) until the next call.
+    /// ([`Self::output`]) until the next frame drawn.
     pub fn render(&mut self, list: &DrawList<'_>, size: (u32, u32)) {
+        self.invalidate_frame();
+        self.draw_list(list, (size.0.max(1), size.1.max(1)));
+    }
+
+    /// [`Self::render`] for a caller that draws frame after frame: when the target already holds
+    /// exactly this frame ([`DrawList::fingerprint`]), nothing is drawn or submitted. Returns
+    /// whether it drew.
+    ///
+    /// It always draws the first frame, a frame that writes a capture slot
+    /// ([`DrawList::writes_capture`]), the frame after a quad or wipe could not be drawn, and the
+    /// frame after anything [`Self::invalidate_frame`] stands for.
+    pub fn render_if_changed(&mut self, list: &DrawList<'_>, size: (u32, u32)) -> bool {
         let size = (size.0.max(1), size.1.max(1));
+        let print = (!list.writes_capture()).then(|| list.fingerprint(size));
+        if print.is_some() && print == self.held {
+            self.stats.uploads = 0;
+            self.stats.upload_bytes = 0;
+            return false;
+        }
+        self.invalidate_frame();
+        if self.draw_list(list, size) {
+            self.held = print;
+        }
+        true
+    }
+
+    /// Forgets which frame the target holds, so that the next [`Self::render_if_changed`] draws.
+    /// The renderer calls it when it changes what a frame is drawn from (captures, atlases,
+    /// targets); a caller does when it cannot vouch that what was on screen still is.
+    pub fn invalidate_frame(&mut self) {
+        self.held = None;
+        self.output_revision = self.output_revision.wrapping_add(1);
+    }
+
+    /// Changes whenever [`Self::output`] may show something else than before: with every frame
+    /// drawn and every [`Self::invalidate_frame`].
+    #[must_use]
+    pub const fn output_revision(&self) -> u64 {
+        self.output_revision
+    }
+
+    /// Draws `list` into a `size` target; whether all of it was drawn (no quad or wipe was left
+    /// out for want of a texture).
+    fn draw_list(&mut self, list: &DrawList<'_>, size: (u32, u32)) -> bool {
         self.ensure_targets(size);
         self.colors.atlas.begin_frame();
         self.masks.atlas.begin_frame();
         self.planes.begin_frame();
         let rules = self.resolve_rules(list);
-        let (steps, quads) = plan(list.commands(), |quad| self.resolve_quad(list, quad));
+        let wipes = list
+            .commands()
+            .iter()
+            .filter(|command| matches!(command, Command::Effect(Effect::RuleTransition { .. })));
+        let mut complete = rules.len() == wipes.count();
+        let (steps, quads) = plan(list.commands(), |quad| {
+            let resolved = self.resolve_quad(list, quad);
+            complete &= resolved.is_some();
+            resolved
+        });
         self.refresh_texture_groups();
         self.prepare_groups(&steps);
         self.upload_frame(size, &quads, list, &rules);
@@ -225,6 +284,7 @@ impl GpuRenderer {
             .count();
         let effects = steps.len() - draws;
         self.finish_stats((count(draws), count(quads.len()), count(effects)));
+        complete
     }
 
     /// The last rendered frame (premultiplied alpha, [`TARGET_FORMAT`]).

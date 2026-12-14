@@ -82,6 +82,7 @@ impl GpuRenderer {
         {
             return;
         }
+        self.invalidate_frame();
         let view_formats: &[wgpu::TextureFormat] =
             if self.srgb_views { &[SRGB_FORMAT] } else { &[] };
         self.targets = (0..2)
