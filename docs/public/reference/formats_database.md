@@ -70,14 +70,16 @@ A missing type or row has no name. A borrow from a type with the same name sourc
 ## Field Indexing & Row Value Storage
 
 ### Slot Routing (`index_infos`)
-- `< 1000`: `DbValueIndex::Unassigned` (no storage slot in `.dat`).
-- `1000 + n` (`FIELD_INT_BASE`): Maps to row integer slot $n$.
-- `2000 + n` (`FIELD_STRING_BASE`): Maps to row string slot $n$.
+- `1000..=1999` (`FIELD_INT_BASE + n`): Maps to row integer slot $n$.
+- `2000..=2999` (`FIELD_STRING_BASE + n`): Maps to row string slot $n$.
+- Any other value (below `1000`, or `3000` and above): `DbValueIndex::Unassigned`. The field has no storage slot.
 
 ### Row Value Counts
 The values in each row are split into integers then strings:
-- `int_count`: Number of `index_infos` entries strictly below `FIELD_STRING_BASE` (`2000`).
-- `string_count`: Remaining entries (`fields_size - int_count`).
+- `int_count`: Number of `index_infos` entries in `1000..=1999`.
+- `string_count`: Number of `index_infos` entries in `2000..=2999`.
+
+An unassigned field counts toward neither, so a row stores no bytes for it, both in a `.dat` and in the changeable database of a save file.
 
 Each row sequentially reads:
 1. `int_values: [i32; int_count]`

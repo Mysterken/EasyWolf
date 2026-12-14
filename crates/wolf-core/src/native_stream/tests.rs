@@ -393,6 +393,46 @@ fn a_cdb_record_reads_the_same_in_the_stream_and_in_the_database_parser() {
     assert_eq!(w.out, record);
 }
 
+#[test]
+fn a_cdb_record_stores_no_value_for_an_unassigned_field() {
+    let type_record = |infos: &[u32], rows: u32, values: &[u8]| {
+        let mut bytes = DATABASE_TYPE_SEPARATOR.to_vec();
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&u32::try_from(infos.len()).unwrap().to_le_bytes());
+        for info in infos {
+            bytes.extend_from_slice(&info.to_le_bytes());
+        }
+        bytes.extend_from_slice(&rows.to_le_bytes());
+        bytes.extend_from_slice(values);
+        bytes
+    };
+    let mut mixed_rows = Vec::new();
+    for number in [7i32, 8] {
+        mixed_rows.extend_from_slice(&number.to_le_bytes());
+        mixed_rows.extend_from_slice(&3u32.to_le_bytes());
+        mixed_rows.extend_from_slice(b"ab\0");
+    }
+    let records = [
+        type_record(&[0], 1, &[]),
+        type_record(&[0, 1000, 2000, 3000], 2, &mixed_rows),
+        type_record(&[1000], 1, &9i32.to_le_bytes()),
+    ];
+    let bytes = records.concat();
+    let mut reader = StateReader::new(&bytes, StateLayout::Version224);
+    let mut cursor = Cursor::new(&bytes);
+    let mut w = StreamWriter::new(false);
+    for record in &records {
+        let ty = reader.cdb_type().expect("record");
+        let from_parser =
+            DbTypeDat::read(&mut cursor, WolfEncoding::Utf8).expect("database parser");
+        assert_eq!(ty.decode(WolfEncoding::Utf8), from_parser);
+        let before = w.out.len();
+        ty.write(&mut w);
+        assert_eq!(&w.out[before..], record);
+    }
+    assert!(reader.rest.is_empty(), "{} bytes left", reader.rest.len());
+}
+
 /// `groups` as the header maps store a value: `u16 outer`, then per group
 /// `u16 inner` and `inner` words.
 fn push_groups(bytes: &mut Vec<u8>, groups: &[&[i32]]) {

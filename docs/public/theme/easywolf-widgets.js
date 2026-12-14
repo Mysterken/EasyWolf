@@ -1118,15 +1118,15 @@
       ['per type', 'separator', '[u8; 4]', '0xFFFFFFFE (-2 in 32-bit signed integer).'],
       ['+0x04', 'unknown1', 'u32', 'Header flag (0x0001D4C0 triggers unknown string read).'],
       ['+0x08', 'fields_size', 'u32', 'Total field count (bounded at 4096 by wolf-parsers).'],
-      ['+0x0C', 'index_infos', 'u32[fields_size]', 'Slot index array: <1000 unassigned, 1000+n int slot n, 2000+n string slot n.'],
+      ['+0x0C', 'index_infos', 'u32[fields_size]', 'Slot index array: 1000..1999 int slot n = v-1000, 2000..2999 string slot n = v-2000, else unassigned.'],
       ['after infos', 'data_count', 'u32', 'Total row count (bounded at 65536).'],
-      ['per row', 'int_values', 'i32[int_count]', 'int_count = count of indices < 2000. Sequential integers.'],
-      ['', 'string_values', 'WolfString[string_count]', 'string_count = count of indices >= 2000. Sequential strings.'],
+      ['per row', 'int_values', 'i32[int_count]', 'int_count = count of indices in 1000..1999. Sequential integers.'],
+      ['', 'string_values', 'WolfString[string_count]', 'string_count = count of indices in 2000..2999. Sequential strings.'],
       ['payload end', 'footer', 'u8', 'Footer terminator byte (must equal the version byte 0xC3/0xC4).']
     ];
 
     const slotRows = [
-      ['< 1000', 'Unassigned / Padding', 'None', 'Field is skipped or unused in this database type.'],
+      ['< 1000 or >= 3000', 'Unassigned / Padding', 'None', 'Field has no slot: a row stores nothing for it.'],
       ['1000 + n', 'Integer Field Slot', 'int_values[n]', 'Mapped to the n-th integer value in each row record.'],
       ['2000 + n', 'String Field Slot', 'string_values[n]', 'Mapped to the n-th string value in each row record.']
     ];
@@ -1275,8 +1275,8 @@
         if (isNaN(val)) {
           slotResult.textContent = 'Enter an integer index';
           slotResult.className = 'hud-val-warn';
-        } else if (val < 1000) {
-          slotResult.textContent = 'Value < 1000: Unassigned / Ignored';
+        } else if (val < 1000 || val >= 3000) {
+          slotResult.textContent = 'Outside 1000..2999: Unassigned / Ignored';
           slotResult.className = 'hud-val-warn';
         } else if (val < 2000) {
           const slot = val - 1000;
@@ -2473,7 +2473,7 @@
       'database': {
         file: 'database.ksy',
         target: 'Data/BasicData/*.dat (DataBase, CDataBase, SysDatabase)',
-        purpose: 'Parses row instances, index_infos slot routing (<1000 unassigned, 1000+n int, 2000+n str), and LZ4 payload envelopes.',
+        purpose: 'Parses row instances, index_infos slot routing (1000+n int, 2000+n str, else unassigned), and LZ4 payload envelopes.',
         params: 'endian: le, LZ4 decompression routine',
         testCmd: 'python3 tools/test_ksy_schemas.py'
       },

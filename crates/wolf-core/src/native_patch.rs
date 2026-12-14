@@ -12,7 +12,7 @@
 //! else the engine changed is written. A field the engine does not restore
 //! on a load (the tile changes, the music) is written as the engine has it.
 
-use wolf_parsers::database::DATABASE_STRING_INDICATOR;
+use wolf_parsers::database::{DATABASE_STRING_INDICATOR, row_value_counts};
 use wolf_parsers::text::{WolfEncoding, WolfString};
 use wolf_parsers::{DbRawDataRow, DbTypeDat};
 
@@ -772,16 +772,7 @@ fn common_strings(base: &[Vec<RawText>], commons: &CommonSelves, text: Text) -> 
 /// One type of the changeable database from the engine's record; the base's
 /// type of the same index supplies the bytes the engine cannot read back.
 fn cdb_type(record: &DbTypeDat, base: Option<&CdbType>, text: Text) -> CdbType {
-    let ints = record
-        .index_infos
-        .iter()
-        .filter(|&&info| info < wolf_parsers::database::FIELD_STRING_BASE)
-        .count();
-    #[allow(
-        clippy::arithmetic_side_effects,
-        reason = "`ints` counts a subset of `index_infos`, so it is at most its length"
-    )]
-    let strings = record.index_infos.len() - ints;
+    let (ints, strings) = row_value_counts(&record.index_infos);
     let rows = record
         .rows
         .iter()

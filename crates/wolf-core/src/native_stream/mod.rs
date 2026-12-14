@@ -15,8 +15,8 @@
 //! and loses nothing.
 
 use wolf_parsers::database::{
-    DATABASE_STRING_INDICATOR, DATABASE_TYPE_SEPARATOR, DbRawDataRow, DbTypeDat, FIELD_STRING_BASE,
-    MAX_FIELDS, MAX_ROWS,
+    DATABASE_STRING_INDICATOR, DATABASE_TYPE_SEPARATOR, DbRawDataRow, DbTypeDat, MAX_FIELDS,
+    MAX_ROWS, row_value_counts,
 };
 use wolf_parsers::text::{WolfEncoding, WolfString, encode_shift_jis};
 
@@ -705,7 +705,8 @@ pub struct CdbType {
     /// The string that follows the field count when [`Self::unknown1`] is
     /// [`DATABASE_STRING_INDICATOR`]; not seen in a save.
     pub unknown2: Option<RawText>,
-    /// `< 2000`: integer slot `info - 1000`; `>= 2000`: string slot `info - 2000`.
+    /// `1000..=1999`: integer slot `info - 1000`; `2000..=2999`: string slot `info - 2000`; any
+    /// other value: no slot, so a row holds nothing for the field.
     pub index_infos: Vec<u32>,
     /// The type's rows.
     pub rows: Vec<CdbRow>,

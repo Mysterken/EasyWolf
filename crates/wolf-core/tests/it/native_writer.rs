@@ -14,7 +14,7 @@ use wolf_core::save::{
 };
 use wolf_core::screen::MapZoom;
 use wolf_core::{FollowerPlace, HalfPoint, MemorySaves};
-use wolf_parsers::{WolfEncoding, WolfString};
+use wolf_parsers::{DbRawDataRow, DbTypeDat, WolfEncoding, WolfString};
 
 const SLOT: &str = "Save/SaveData01.sav";
 
@@ -1336,5 +1336,60 @@ fn a_text_picture_keeps_its_codes_through_a_native_save() {
             sources.contains(&(2, PictureSource::Text(expand("\\i[9]", |_, _| None)))),
             "{name}: {sources:?}"
         );
+    }
+}
+
+/// A field whose index info names no value slot adds no bytes to a row of the changeable
+/// database, so the types after it stay in place.
+#[test]
+fn an_unassigned_cdb_field_writes_no_value_bytes_and_loads_back() {
+    let record = |index_infos: &[u32], rows: &[(&[i32], &[&str])]| DbTypeDat {
+        name_source: 0,
+        fields_size: u32::try_from(index_infos.len()).unwrap(),
+        index_infos: index_infos.to_vec(),
+        rows: rows
+            .iter()
+            .map(|&(ints, strings)| DbRawDataRow {
+                int_values: ints.to_vec(),
+                string_values: strings.iter().map(|&s| WolfString::new(s)).collect(),
+            })
+            .collect(),
+    };
+    let records = vec![
+        record(&[0], &[(&[], &[])]),
+        record(&[0, 1000, 2000, 3000], &[(&[7], &["a"]), (&[8], &["b"])]),
+        record(&[1000], &[(&[9], &[])]),
+    ];
+    // The whole first type (name source, field count, info, row count, no values), then the
+    // separator of the next one.
+    let first_type: Vec<u8> = [-2_i32, 0, 1, 0, 1, -2]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    for (layout, magic, encoding) in BUILDS {
+        let bytes = first_save(layout, magic, encoding, |data| {
+            data.cdb = Some(records.clone());
+        });
+        let stream = stream_of(&bytes, encoding);
+        let decoded: Vec<_> = stream.cdb.iter().map(|ty| ty.decode(encoding)).collect();
+        assert_eq!(decoded, records, "{layout:?}");
+        assert!(
+            stream
+                .write()
+                .windows(first_type.len())
+                .any(|window| window == first_type),
+            "{layout:?}"
+        );
+
+        let slot = Slot {
+            name: format!("{layout:?}"),
+            bytes,
+            layout,
+            encoding,
+            magic,
+        };
+        let (_, written, data) = save_again(&slot);
+        assert_eq!(data.cdb.as_ref(), Some(&records), "{layout:?}");
+        assert_eq!(written.cdb, stream.cdb, "{layout:?}");
     }
 }

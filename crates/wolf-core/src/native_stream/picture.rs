@@ -619,15 +619,7 @@ impl<'a> StateReader<'a> {
             .into_iter()
             .map(i32::cast_unsigned)
             .collect();
-        let int_count = index_infos
-            .iter()
-            .filter(|&&info| info < FIELD_STRING_BASE)
-            .count();
-        #[allow(
-            clippy::arithmetic_side_effects,
-            reason = "`int_count` counts a subset of `index_infos`, so it is at most its length"
-        )]
-        let string_count = index_infos.len() - int_count;
+        let (int_count, string_count) = row_value_counts(&index_infos);
         let row_count = self.count()?;
         if row_count > MAX_ROWS {
             return Err(StateError::Malformed);
