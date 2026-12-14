@@ -34,7 +34,7 @@
 | [`canvas.rs`](src/canvas.rs), [`presenter.rs`](src/presenter.rs) | WebGL2 frame presentation with HTML5 Canvas 2D fallback |
 | [`audio.rs`](src/audio.rs), [`speech.rs`](src/speech.rs) | Web Audio API sound synthesis and Web Speech API synthesis |
 | [`input.rs`](src/input.rs), [`listeners.rs`](src/listeners.rs) | DOM keyboard, mouse, touch, IME, and Gamepad API event listeners |
-| [`folder.rs`](src/folder.rs), [`sideload.rs`](src/sideload.rs), [`pack.rs`](src/pack.rs) | Drag-and-drop file ingestion, `localStorage` save store, and bundled `easywolf.toml` support |
+| [`folder.rs`](src/folder.rs), [`js_bytes.rs`](src/js_bytes.rs), [`sideload.rs`](src/sideload.rs), [`pack.rs`](src/pack.rs) | Drag-and-drop file ingestion, JS-heap `ByteSource` backing, `localStorage` save store, and bundled `easywolf.toml` support |
 | [`streaming/`](src/streaming/) | HTTP Range request reader for streaming remote game archives |
 
 ## Building & Local Development

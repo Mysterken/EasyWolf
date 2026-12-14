@@ -2,6 +2,8 @@
 //! entries into the library.
 
 use super::*;
+use crate::containers::read_whole;
+use std::cell::RefCell;
 
 /// Where the files of a game picked from a device go when they are copied
 /// to a folder of their own, and where its icon comes from.
@@ -272,6 +274,83 @@ pub fn ingest_reading<T>(
         files.insert(relative, bytes);
         Ok(kept)
     })?;
+    Ok(assemble(files, rest, |bytes| Arc::new(bytes)))
+}
+
+/// [`ingest_reading`] for contents that are not to be copied here: `into_source` makes each one a
+/// [`ByteSource`], and a file of the `Data` folder is held by its source. Only the head of such a
+/// file is read, unless the file also stands for the game (its `icon.png`); the fonts, icons and
+/// executables are read whole.
+///
+/// # Errors
+///
+/// As [`ingest`], and a source that cannot be read.
+pub fn ingest_sources_reading<T>(
+    items: impl IntoIterator<Item = (String, T)>,
+    into_source: impl FnMut(T) -> Result<Arc<dyn ByteSource>, SideloadError>,
+    names: ArchiveNames<'_>,
+) -> Result<Sideloaded, SideloadError> {
+    // Both readers of `ingest_with` turn an item into a source.
+    let into_source = RefCell::new(into_source);
+    let source_of = |item: T| (into_source.borrow_mut())(item);
+    let read_all = |name: &str, source: &dyn ByteSource| {
+        read_whole(source).map_err(|error| SideloadError::new(format!("{name}: {error}")))
+    };
+    let mut files = MemoryFiles::new();
+    let rest = ingest_with(
+        items,
+        |item| read_all("a file of the game", &*source_of(item)?),
+        names,
+        |relative, item, want, _| {
+            let source = source_of(item)?;
+            let head = source_head(&*source)
+                .map_err(|error| SideloadError::new(format!("{relative}: {error}")))?;
+            refuse_protected_payload(relative, &head)?;
+            let kept = want.then(|| read_all(relative, &*source)).transpose()?;
+            files.insert_source(relative, source);
+            Ok(kept)
+        },
+    )?;
+    Ok(assemble(files, rest, |bytes| Arc::new(bytes)))
+}
+
+/// [`ingest_reading`] with each file of the `Data` folder and each executable handed to
+/// `store_entry` as soon as it is read, and held by the source it returns.
+pub(super) fn ingest_storing<T>(
+    items: impl IntoIterator<Item = (String, T)>,
+    read: impl FnMut(T) -> Result<Vec<u8>, SideloadError>,
+    names: ArchiveNames<'_>,
+    mut store_entry: impl FnMut(Vec<u8>) -> Arc<dyn ByteSource>,
+) -> Result<Sideloaded, SideloadError> {
+    let mut files = MemoryFiles::new();
+    let rest = ingest_with(items, read, names, |relative, item, want, read| {
+        let bytes = read(item)?;
+        refuse_protected_payload(relative, &bytes)?;
+        let kept = want.then(|| bytes.clone());
+        files.insert_source(relative, store_entry(bytes));
+        Ok(kept)
+    })?;
+    Ok(assemble(files, rest, store_entry))
+}
+
+/// How many leading bytes of a source are read to tell what it is.
+const HEAD_LEN: usize = 8;
+
+/// The first [`HEAD_LEN`] bytes of `source`, or all of a shorter one.
+pub(super) fn source_head(source: &dyn ByteSource) -> io::Result<Vec<u8>> {
+    let have = usize::try_from(source.len()).map_or(HEAD_LEN, |len| len.min(HEAD_LEN));
+    let mut head = vec![0; have];
+    source.read_at(0, &mut head)?;
+    Ok(head)
+}
+
+/// The game of the `Data` folder's `files` and of what [`ingest_with`] read besides them, each
+/// executable held by what `hold` makes of its bytes.
+fn assemble(
+    mut files: MemoryFiles,
+    rest: IngestedRest,
+    mut hold: impl FnMut(Vec<u8>) -> Arc<dyn ByteSource>,
+) -> Sideloaded {
     // A record the game's files hold already stands.
     if let Some(version) = rest.exe_version
         && files.read(EXE_VERSION_RECORD).is_none()
@@ -280,14 +359,14 @@ pub fn ingest_reading<T>(
     }
     for executable in rest.executables {
         if let Some(bytes) = executable.bytes {
-            files.insert_executable(executable.name, bytes);
+            files.insert_executable_source(executable.name, hold(bytes));
         }
     }
-    Ok(Sideloaded {
+    Sideloaded {
         files,
         fonts: rest.fonts,
         icon: rest.icon,
-    })
+    }
 }
 
 /// What [`ingest_with`] reads besides the files of the `Data` folder.

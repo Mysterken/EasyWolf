@@ -1823,3 +1823,166 @@ fn a_zip_on_disk_and_its_folder_have_the_same_fingerprint() {
     assert!(from_folder.is_some());
     assert_eq!(from_folder, from_zip);
 }
+
+/// Bytes read through [`ByteSource`], with the end of the furthest byte asked for.
+struct Watched {
+    bytes: Vec<u8>,
+    furthest: std::sync::atomic::AtomicUsize,
+}
+
+impl Watched {
+    fn new(bytes: Vec<u8>) -> Arc<Self> {
+        Arc::new(Self {
+            bytes,
+            furthest: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    fn furthest(&self) -> usize {
+        self.furthest.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl ByteSource for Watched {
+    fn len(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        let end = usize::try_from(offset).unwrap() + buf.len();
+        self.furthest
+            .fetch_max(end, std::sync::atomic::Ordering::SeqCst);
+        ByteSource::read_at(&self.bytes, offset, buf)
+    }
+}
+
+/// [`ingest_sources_reading`] of `items`.
+fn ingest_watched(items: &[(&str, Arc<Watched>)]) -> Result<Sideloaded, SideloadError> {
+    ingest_sources_reading(
+        items
+            .iter()
+            .map(|(path, source)| ((*path).to_owned(), source.clone())),
+        |source| Ok(source as Arc<dyn ByteSource>),
+        ArchiveNames::BUILTIN,
+    )
+}
+
+#[test]
+fn a_protected_source_is_refused_from_its_head() {
+    let mut wrapped = b"WOLFX".to_vec();
+    wrapped.resize(4096, 7);
+    let wrapped = Watched::new(wrapped);
+    let error = ingest_watched(&[
+        (
+            "Game/Data/BasicData/Game.dat",
+            Watched::new(blank_game_dat()),
+        ),
+        ("Game/Data/Picture/a.png", wrapped.clone()),
+    ])
+    .unwrap_err();
+    assert_eq!(error.to_string(), Refusal::Protected.to_string());
+    assert!(wrapped.furthest() <= 8, "{}", wrapped.furthest());
+}
+
+#[test]
+fn a_data_archive_stays_in_its_source_beside_the_executables() {
+    use crate::archive_fixtures::{V3_PLACEHOLDER_PASSWORD, patterned, v3_archive};
+    use wolf_parsers::pe_icon::fixture::synthetic_pe;
+    use wolf_parsers::pe_version::fixture::synthetic_version_pe;
+
+    let dat = blank_game_dat();
+    let large = patterned(2, 300_000);
+    let archive = Watched::new(v3_archive(
+        &V3_PLACEHOLDER_PASSWORD,
+        &[("BasicData/Game.dat", &dat), ("BGM/Song.ogg", &large)],
+    ));
+    let loaded = ingest_watched(&[
+        ("Game/Data.wolf", archive.clone()),
+        ("Game/Game.exe", Watched::new(synthetic_version_pe(3, 599))),
+        (
+            "Game/GamePro.exe",
+            Watched::new(synthetic_pe(b"icon image", 4, 4)),
+        ),
+    ])
+    .unwrap();
+
+    assert!(archive.furthest() <= 8, "{}", archive.furthest());
+    assert!(loaded.files.open_source("Data.wolf").is_some());
+    assert!(loaded.files.open_executable("Game.exe").is_some());
+    assert!(loaded.files.open_executable("GamePro.exe").is_some());
+    assert!(loaded.files.read(EXE_VERSION_RECORD).is_some());
+    assert!(loaded.icon.is_some());
+
+    let keyed =
+        crate::ContainerRegistry::builtin().with_game_passphrase(V3_PLACEHOLDER_PASSWORD.to_vec());
+    let files = crate::files::open_memory_files_with(loaded.files, &keyed);
+    assert_eq!(files.read("BasicData/Game.dat"), Some(dat));
+    assert_eq!(files.read("BGM/Song.ogg"), Some(large));
+}
+
+/// The game in `archive` read by ranges, and the length of each file handed to the store.
+fn load_by_ranges(archive: Vec<u8>) -> Result<(Sideloaded, Vec<usize>), SideloadError> {
+    let mut stored = Vec::new();
+    let loaded = load_archive_source_reading(Arc::new(archive), ArchiveNames::BUILTIN, |bytes| {
+        stored.push(bytes.len());
+        Arc::new(bytes)
+    })?;
+    Ok((loaded, stored))
+}
+
+#[test]
+fn an_archive_read_by_ranges_holds_each_file_in_the_stores_source() {
+    use crate::archive_fixtures::{patterned, rar5, sevenz};
+
+    let dat = blank_game_dat();
+    let large = patterned(3, 200_000);
+    let entries: [(&str, &[u8]); 3] = [
+        ("Game/Data/BasicData/Game.dat", &dat),
+        ("Game/Data/BGM/Song.ogg", &large),
+        ("Game/Data/BasicData/DataBase.dat", b"12345"),
+    ];
+    let zipped = zip(&[
+        (entries[0].0.as_bytes(), entries[0].1, true),
+        (entries[1].0.as_bytes(), entries[1].1, false),
+        (entries[2].0.as_bytes(), entries[2].1, true),
+    ]);
+    for (kind, archive) in [
+        ("zip", zipped),
+        ("7z", sevenz(&entries, false)),
+        ("solid 7z", sevenz(&entries, true)),
+        ("rar", rar5(&entries, false)),
+        ("solid rar", rar5(&entries, true)),
+    ] {
+        let expected = load_archive(&archive).unwrap();
+        let (loaded, mut stored) = load_by_ranges(archive).unwrap();
+        assert_eq!(loaded.files, expected.files, "{kind}");
+        assert!(loaded.files.open_source("BGM/Song.ogg").is_some(), "{kind}");
+        stored.sort_unstable();
+        assert_eq!(stored, [5, dat.len(), large.len()], "{kind}");
+    }
+}
+
+#[test]
+fn an_archive_read_by_ranges_refuses_what_is_damaged() {
+    let error = load_by_ranges(b"not an archive at all".to_vec()).unwrap_err();
+    assert_eq!(error.to_string(), "this is not a ZIP archive");
+
+    let dat = blank_game_dat();
+    let entry = super::test_support::ZipFile::new(b"Data/BasicData/Game.dat", &dat, false);
+    let error = load_by_ranges(super::test_support::zip_files(&[entry.with_crc(1)])).unwrap_err();
+    assert!(error.to_string().contains("BasicData/Game.dat"), "{error}");
+}
+
+#[test]
+fn one_zip_entry_is_read_by_name_from_a_source() {
+    let archive = zip(&[(b"a.txt", b"first", false), (b"b.txt", b"second", true)]);
+    let source: Arc<dyn ByteSource> = Arc::new(archive);
+    let named =
+        |wanted: &'static str| move |names: &[&str]| names.iter().position(|&name| name == wanted);
+    assert_eq!(
+        read_zip_file_from(source.clone(), named("b.txt")),
+        Some(b"second".to_vec())
+    );
+    assert_eq!(read_zip_file_from(source.clone(), named("c.txt")), None);
+    assert_eq!(read_zip_file_from(source, |_| Some(9)), None);
+}

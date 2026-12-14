@@ -1583,52 +1583,121 @@
 
     const SOUNDFONT_NAME = /\.sf2$/i;
 
-    /** `bytes` inflated, for a ZIP entry deflated without a header. */
-    async function inflateRaw(bytes) {
-      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-      return new Uint8Array(await new Response(stream).arrayBuffer());
+    /** The bytes of `blob` from `start` to `end`. */
+    async function sliceBytes(blob, start, end) {
+      return new Uint8Array(await blob.slice(start, end).arrayBuffer());
     }
 
-    /** The first `.sf2` anywhere in the ZIP archive `bytes`, read; null
-        when there is none, or it cannot be read (encrypted, ZIP64, or packed
-        by a method other than store and deflate). Only the archive's
-        directory is read to look. */
-    async function zipSoundFont(bytes) {
-      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    /** An entry name of a ZIP archive: UTF-8 when `flags` say so or it is
+        valid UTF-8, else Shift-JIS, which Japanese Windows archivers write. */
+    function zipEntryName(raw, flags) {
+      if ((flags & 0x800) !== 0) return new TextDecoder().decode(raw);
+      try {
+        return new TextDecoder("utf-8", { fatal: true }).decode(raw);
+      } catch {
+        return new TextDecoder("shift-jis").decode(raw);
+      }
+    }
+
+    /** The files of the ZIP archive `blob`, from its end record and central
+        directory: nothing else of it is read. */
+    async function zipDirectory(blob) {
+      const damaged = () => new Error("the ZIP archive is damaged or incomplete");
       // The end record sits at the tail, after a comment of up to 64 KiB.
-      const lowest = Math.max(0, bytes.length - 22 - 0xffff);
-      let end = bytes.length - 22;
-      while (end >= lowest && view.getUint32(end, true) !== 0x06054b50) end--;
-      if (end < lowest) return null;
-      const count = view.getUint16(end + 10, true);
-      let at = view.getUint32(end + 16, true);
-      for (let n = 0; n < count && at + 46 <= bytes.length; n++) {
-        if (view.getUint32(at, true) !== 0x02014b50) return null;
+      const tail = await sliceBytes(blob, blob.size - Math.min(blob.size, 65558), blob.size);
+      const tailView = new DataView(tail.buffer);
+      let end = tail.length - 22;
+      while (end >= 0 && tailView.getUint32(end, true) !== 0x06054b50) end--;
+      if (end < 0) throw new Error("this is not a ZIP archive");
+      const count = tailView.getUint16(end + 10, true);
+      const length = tailView.getUint32(end + 12, true);
+      const offset = tailView.getUint32(end + 16, true);
+      if (count === 0xffff || offset === 0xffffffff) {
+        throw new Error("ZIP64 archives are not supported");
+      }
+      if (offset + length > blob.size) throw damaged();
+      const directory = await sliceBytes(blob, offset, offset + length);
+      const view = new DataView(directory.buffer);
+      const entries = [];
+      let at = 0;
+      for (let n = 0; n < count; n++) {
+        if (at + 46 > directory.length || view.getUint32(at, true) !== 0x02014b50) throw damaged();
         const [nameLength, extraLength, commentLength] =
-          [28, 30, 32].map((offset) => view.getUint16(at + offset, true));
-        // Names are tested as bytes: `.sf2` is ASCII, and no trail byte of
-        // a Shift-JIS character can be one of its four.
-        const name = String.fromCharCode(...bytes.subarray(at + 46, at + 46 + nameLength));
-        const entry = {
-          flags: view.getUint16(at + 8, true),
-          method: view.getUint16(at + 10, true),
-          size: view.getUint32(at + 20, true),
-          local: view.getUint32(at + 42, true),
-        };
-        at += 46 + nameLength + extraLength + commentLength;
-        if (!SOUNDFONT_NAME.test(name) || (entry.flags & 1) !== 0) continue;
-        if (entry.local + 30 > bytes.length || view.getUint32(entry.local, true) !== 0x04034b50) {
-          continue;
+          [28, 30, 32].map((field) => view.getUint16(at + field, true));
+        if (at + 46 + nameLength > directory.length) throw damaged();
+        const flags = view.getUint16(at + 8, true);
+        const name = zipEntryName(directory.subarray(at + 46, at + 46 + nameLength), flags);
+        if (!/[\\/]$/.test(name)) {
+          entries.push({
+            name,
+            flags,
+            method: view.getUint16(at + 10, true),
+            packed: view.getUint32(at + 20, true),
+            size: view.getUint32(at + 24, true),
+            local: view.getUint32(at + 42, true),
+          });
         }
-        const start = entry.local + 30 + view.getUint16(entry.local + 26, true)
-          + view.getUint16(entry.local + 28, true);
-        const packed = bytes.subarray(start, start + entry.size);
+        at += 46 + nameLength + extraLength + commentLength;
+      }
+      return entries;
+    }
+
+    /** `packed`, the data of a ZIP entry deflated without a header, inflated
+        into an array of the `size` it declares. */
+    async function inflateRaw(packed, size) {
+      const content = new Uint8Array(size);
+      const reader = packed.stream()
+        .pipeThrough(new DecompressionStream("deflate-raw"))
+        .getReader();
+      let length = 0;
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (length + value.length > size) {
+          await reader.cancel();
+          throw new Error("size differs from the directory's");
+        }
+        content.set(value, length);
+        length += value.length;
+      }
+      if (length !== size) throw new Error("size differs from the directory's");
+      return content;
+    }
+
+    /** The content of `entry` of the ZIP archive `blob`, read; only the
+        entry's own bytes are read. */
+    async function zipContent(blob, entry) {
+      const fail = (why) => new Error(`${entry.name}: ${why}`);
+      if ((entry.flags & 1) !== 0) throw fail("encrypted entries are not supported");
+      if (entry.method !== 0 && entry.method !== 8) throw fail("unsupported compression method");
+      const header = await sliceBytes(blob, entry.local, entry.local + 30);
+      const view = new DataView(header.buffer);
+      if (header.length < 30 || view.getUint32(0, true) !== 0x04034b50) {
+        throw fail("bad local header");
+      }
+      const start = entry.local + 30 + view.getUint16(26, true) + view.getUint16(28, true);
+      if (start + entry.packed > blob.size) throw fail("cut short");
+      if (entry.method === 0) {
+        if (entry.packed !== entry.size) throw fail("size differs from the directory's");
+        return sliceBytes(blob, start, start + entry.packed);
+      }
+      try {
+        return await inflateRaw(blob.slice(start, start + entry.packed), entry.size);
+      } catch (error) {
+        throw fail(`does not inflate (${error.message ?? error})`);
+      }
+    }
+
+    /** The first `.sf2` among `entries` of the ZIP archive `blob`, read; null
+        when there is none, or it cannot be read (encrypted, or packed by a
+        method other than store and deflate). */
+    async function zipSoundFont(blob, entries) {
+      for (const entry of entries.filter(({ name }) => SOUNDFONT_NAME.test(name))) {
         try {
-          const inflated = entry.method === 0 ? packed
-            : entry.method === 8 ? await inflateRaw(packed) : null;
-          if (inflated && isSoundFont(inflated)) return inflated;
+          const bytes = await zipContent(blob, entry);
+          if (isSoundFont(bytes)) return bytes;
         } catch (error) {
-          console.info(`EasyWolf: cannot read ${name} (${error.message ?? error})`);
+          console.info(`EasyWolf: cannot read ${error.message ?? error}`);
         }
       }
       return null;
@@ -1642,36 +1711,88 @@
       return isSoundFont(bytes) ? bytes : null;
     }
 
+    /** Runs `task` on each of `items`, at most `count` at a time. After a
+        failure no further item is started, and it is thrown once those
+        running are done. */
+    async function inParallel(items, count, task) {
+      let next = 0;
+      let failure = null;
+      const worker = async () => {
+        while (!failure && next < items.length) {
+          try {
+            await task(items[next++]);
+          } catch (error) {
+            failure ??= { error };
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: count }, worker));
+      if (failure) throw failure.error;
+    }
+
+    /** The indices into `paths` of the files of a dropped game to read; only
+        what the game uses is, as a folder or archive may hold much besides. */
+    function wantedFiles(paths) {
+      const refused = WebGame.drop_refusal(paths);
+      if (refused) throw new Refusal(refused);
+      const wanted = Array.from(WebGame.needed_entries(paths));
+      if (wanted.length === 0) throw new Error(NO_GAME);
+      return wanted;
+    }
+
+    /** Entries of a ZIP archive inflated at once, and the size above which
+        one is inflated on its own. */
+    const PARALLEL_ENTRIES = 4;
+    const LARGE_ENTRY = 16 * 1024 * 1024;
+
+    /** [`fill`] from the ZIP archive `blob`, which is never read whole: the
+        files the game uses are read from it one by one. */
+    async function fillFromZip(game, blob) {
+      const directory = await zipDirectory(blob);
+      const entries = wantedFiles(directory.map(({ name }) => name))
+        .map((index) => directory[index]);
+      const payloads = new Array(entries.length);
+      let done = 0;
+      const readEntry = async (at) => {
+        payloads[at] = await zipContent(blob, entries[at]);
+        notify(`Reading archive… ${++done} / ${entries.length} files`);
+      };
+      const all = Array.from(entries.keys());
+      const small = all.filter((at) => entries[at].size <= LARGE_ENTRY);
+      const large = all.filter((at) => entries[at].size > LARGE_ENTRY);
+      await inParallel(small, PARALLEL_ENTRIES, readEntry);
+      await inParallel(large, 1, readEntry);
+      notify("Opening archive…");
+      await paint();
+      const count = game.load_entries(entries.map(({ name }) => name), payloads);
+      return { count, soundFont: await zipSoundFont(blob, directory) };
+    }
+
     /** Fills `game` from `source`: the number of files its Data folder
         holds, and the SoundFont the game brought (anywhere in its archive or
         folder), if any. */
     async function fill(game, source) {
       if (source.zip) {
         notify(`Reading ${source.zip.name}…`);
+        const head = String.fromCharCode(...await sliceBytes(source.zip, 0, 4));
+        if (head === "PK\x03\x04" || head === "PK\x05\x06") {
+          return fillFromZip(game, source.zip);
+        }
+        // A `.7z` or `.rar` is handed over whole; it stays outside the module's memory.
         const bytes = new Uint8Array(await source.zip.arrayBuffer());
         notify("Opening archive…");
         await paint();
-        const count = game.load_zip(bytes);
-        return { count, soundFont: await zipSoundFont(bytes) };
+        return { count: game.load_zip(bytes), soundFont: null };
       }
-      // Only what the game uses is read: a folder may hold much besides.
-      const refused = WebGame.drop_refusal(source.files.map(({ path }) => path));
-      if (refused) throw new Refusal(refused);
-      const wanted = WebGame.needed_entries(source.files.map(({ path }) => path));
-      if (wanted.length === 0) throw new Error(NO_GAME);
-      const files = Array.from(wanted, (index) => source.files[index]);
+      const files = wantedFiles(source.files.map(({ path }) => path))
+        .map((index) => source.files[index]);
       const paths = files.map(({ path }) => path);
       const payloads = new Array(files.length);
-      let next = 0;
       let done = 0;
-      const worker = async () => {
-        while (next < files.length) {
-          const at = next++;
-          payloads[at] = new Uint8Array(await (await fileOf(files[at])).arrayBuffer());
-          notify(`Reading folder… ${++done} / ${files.length} files`);
-        }
-      };
-      await Promise.all(Array.from({ length: PARALLEL_FETCHES }, worker));
+      await inParallel(Array.from(files.keys()), PARALLEL_FETCHES, async (at) => {
+        payloads[at] = new Uint8Array(await (await fileOf(files[at])).arrayBuffer());
+        notify(`Reading folder… ${++done} / ${files.length} files`);
+      });
       notify("Opening folder…");
       await paint();
       const count = game.load_entries(paths, payloads);

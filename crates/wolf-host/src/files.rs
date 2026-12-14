@@ -1,7 +1,7 @@
 //! The game's `Data` folder as the engine reads it: a virtual file system,
 //! so hosts without a disk (the browser) serve the same files from memory.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -14,6 +14,8 @@ use wolf_parsers::pe_version::EXE_VERSION_RECORD;
 
 mod case_index;
 pub(crate) use case_index::{CaseIndex, list_keys, list_table};
+mod memory;
+pub use memory::MemoryFiles;
 
 use crate::container_keys::{ContainerContext, ContainerOrigin};
 #[cfg(not(target_arch = "wasm32"))]
@@ -23,7 +25,9 @@ use crate::containers::{ContainerError, ContainerRegistry};
 use crate::containers::{WolfArchiveFiles, prefix_of_container};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::file_source::FileSource;
-use crate::refusal::{Refusal, has_wolfx_by_listing, is_wrapped_non_font};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::refusal::is_wrapped_non_font;
+use crate::refusal::{Refusal, has_wolfx_by_listing};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::sideload::{GAME_EXECUTABLES, game_exe_version};
 
@@ -486,95 +490,6 @@ pub fn resolve_ignoring_case(root: &Path, relative: &str) -> Option<PathBuf> {
 /// this list instead (`CaseIndex`).
 pub const ASSET_INDEX_FILE: &str = "easywolf-asset-index.txt";
 
-/// A `Data` folder held in memory, as the browser fetches it. A path is found ignoring case when
-/// the exact spelling is missing, as on the game's own disk (`CaseIndex`).
-#[derive(Default, Clone)]
-pub struct MemoryFiles {
-    files: BTreeMap<String, Vec<u8>>,
-    /// The first of `files` by sorted path for each lower-cased path.
-    lower: CaseIndex,
-    /// The game's executables by lower-cased name ([`Self::insert_executable`]).
-    executables: BTreeMap<String, Arc<Vec<u8>>>,
-}
-
-/// Equal when both hold the same files.
-impl PartialEq for MemoryFiles {
-    fn eq(&self, other: &Self) -> bool {
-        self.files == other.files
-    }
-}
-
-impl Eq for MemoryFiles {}
-
-impl MemoryFiles {
-    /// Creates an empty set of files.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Adds or replaces the file at `path` (`\` or `/` separated; a leading
-    /// `./` or `/` is dropped).
-    pub fn insert(&mut self, path: &str, bytes: Vec<u8>) {
-        let path = data_path(path);
-        self.lower.insert(&path);
-        self.files.insert(path, bytes);
-    }
-
-    /// Adds or replaces the game's executable called `name` (`Game.exe`), which is kept beside
-    /// the files rather than among them ([`GameFiles::open_executable`]).
-    pub fn insert_executable(&mut self, name: &str, bytes: Vec<u8>) {
-        self.executables
-            .insert(name.to_ascii_lowercase(), Arc::new(bytes));
-    }
-
-    /// Returns the number of files held.
-    pub fn len(&self) -> usize {
-        self.files.len()
-    }
-
-    /// Returns whether no file is held.
-    pub fn is_empty(&self) -> bool {
-        self.files.is_empty()
-    }
-}
-
-/// The file names only: the bytes run to megabytes.
-impl fmt::Debug for MemoryFiles {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_set().entries(self.files.keys()).finish()
-    }
-}
-
-impl GameFiles for MemoryFiles {
-    fn read(&self, path: &str) -> Option<Vec<u8>> {
-        let key = self.lower.canonical(&self.files, path)?;
-        self.files.get(key).cloned()
-    }
-
-    #[cfg(feature = "mem-stats")]
-    fn held_bytes(&self) -> usize {
-        self.files.values().map(Vec::capacity).sum()
-    }
-
-    /// Files directly inside `dir`, and the first level of its folders; `dir` in any case.
-    fn list(&self, dir: &str) -> Vec<String> {
-        list_table(&self.files, dir)
-    }
-
-    fn has_protected_name(&self) -> Option<bool> {
-        Some(
-            self.files
-                .keys()
-                .any(|path| path.split('/').any(is_wrapped_non_font)),
-        )
-    }
-
-    fn open_executable(&self, name: &str) -> Option<Arc<dyn ByteSource>> {
-        let bytes = self.executables.get(&name.to_ascii_lowercase())?;
-        Some(Arc::clone(bytes) as Arc<dyn ByteSource>)
-    }
-}
-
 /// The base data folder of a game that names no other.
 pub const BASIC_DATA: &str = "BasicData";
 
@@ -926,8 +841,7 @@ pub fn open_shared_memory_files_with(
     registry: &ContainerRegistry,
 ) -> Arc<dyn GameFiles> {
     let archives: Vec<String> = memory
-        .files
-        .keys()
+        .paths()
         .filter(|path| registry.is_container_name(path))
         .cloned()
         .collect();

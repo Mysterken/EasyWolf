@@ -2,6 +2,7 @@
 //! archive keys, and the start that hands over to a `WebRunner`.
 
 use super::*;
+use wolf_host::containers::read_whole;
 
 /// Makes `registry` try the platform's archive parameters plus those of the `keys.toml` text
 /// `cfg`, replacing what an earlier call gave (an empty `cfg` leaves the platform's alone).
@@ -311,15 +312,18 @@ impl WebGame {
     ///
     /// The archive cannot be read: it is not a ZIP, is damaged, encrypted or
     /// ZIP64.
-    pub fn load_zip(&mut self, zip_bytes: &[u8]) -> Result<u32, JsValue> {
-        self.take_zip(zip_bytes)
+    ///
+    /// The archive stays on the JavaScript heap ([`JsBytesSource`]): it is read by ranges, and
+    /// each file of the game is unpacked in turn and put back there.
+    pub fn load_zip(&mut self, zip_bytes: js_sys::Uint8Array) -> Result<u32, JsValue> {
+        self.take_archive(Arc::new(JsBytesSource::from_js(zip_bytes)))
             .map_err(|error| JsValue::from_str(&error.to_string()))
     }
 
     /// Takes the game from the files of a dropped folder: `paths[i]` (`/` or
     /// `\` separated, from the folder dropped or above it) names the file
-    /// `payloads[i]` holds. The payloads are `Uint8Array`s, as wasm-bindgen
-    /// takes no nested `Vec<Vec<u8>>`. The `Data` folder is found as in
+    /// `payloads[i]` holds. The payloads are `Uint8Array`s, which stay on the
+    /// JavaScript heap ([`JsBytesSource`]). The `Data` folder is found as in
     /// [`Self::load_zip`], and the files replace those added before.
     /// Returns the number of files of the `Data` folder.
     ///
@@ -331,8 +335,11 @@ impl WebGame {
         paths: Vec<String>,
         payloads: Vec<js_sys::Uint8Array>,
     ) -> Result<u32, JsValue> {
-        let payloads = payloads.iter().map(js_sys::Uint8Array::to_vec).collect();
-        self.take_entries(paths, payloads)
+        let sources = payloads
+            .into_iter()
+            .map(|payload| Arc::new(JsBytesSource::from_js(payload)) as Arc<dyn ByteSource>)
+            .collect();
+        self.take_sources(paths, sources)
             .map_err(|error| JsValue::from_str(&error.to_string()))
     }
 
@@ -466,7 +473,7 @@ impl WebGame {
     /// returns takes the touch gamepad's buttons and the SoundFont.
     pub fn start(mut self, canvas_id: &str) -> Result<WebRunner, JsValue> {
         logger::init_from_page();
-        diagnostics::install_panic_hook();
+        install_panic_hook_once();
         let window = web_sys::window().ok_or("no window")?;
         let document = window.document().ok_or("no document")?;
         let canvas: HtmlCanvasElement = document
@@ -608,34 +615,62 @@ impl WebGame {
         (!files.is_empty()).then(|| wolf_host::open_memory_files_with(files, &self.registry))
     }
 
-    pub(super) fn take_zip(&mut self, zip_bytes: &[u8]) -> Result<u32, SideloadError> {
-        let loaded = sideload::load_archive_reading(zip_bytes, ArchiveNames::of(&self.registry))?;
+    /// Takes the game of the `.zip`, `.7z` or `.rar` archive `source`.
+    fn take_archive(&mut self, source: Arc<dyn ByteSource>) -> Result<u32, SideloadError> {
+        let loaded = sideload::load_archive_source_reading(
+            source.clone(),
+            ArchiveNames::of(&self.registry),
+            |bytes| Arc::new(JsBytesSource::from_vec(bytes)),
+        )?;
         let count = self.take_dropped(loaded);
-        self.pack_config = pack::zip_manifest(zip_bytes);
+        self.pack_config = pack::zip_manifest(source);
         Ok(count)
     }
 
-    pub(super) fn take_entries(
+    /// Takes the game of the files `sources`, named by `paths`.
+    fn take_sources(
         &mut self,
         paths: Vec<String>,
-        payloads: Vec<Vec<u8>>,
+        sources: Vec<Arc<dyn ByteSource>>,
     ) -> Result<u32, SideloadError> {
-        if paths.len() != payloads.len() {
+        if paths.len() != sources.len() {
             return Err(SideloadError::new(format!(
                 "{} paths for {} files",
                 paths.len(),
-                payloads.len()
+                sources.len()
             )));
         }
-        let pack_config = pack::manifest_index(&paths).and_then(|at| payloads.get(at).cloned());
-        let loaded = sideload::ingest_reading(
-            paths.into_iter().zip(payloads),
+        let pack_config = pack::manifest_index(&paths)
+            .and_then(|at| sources.get(at))
+            .and_then(|source| read_whole(&**source).ok());
+        let loaded = sideload::ingest_sources_reading(
+            paths.into_iter().zip(sources),
             Ok,
             ArchiveNames::of(&self.registry),
         )?;
         let count = self.take_dropped(loaded);
         self.pack_config = pack_config;
         Ok(count)
+    }
+
+    /// [`Self::load_zip`] of `zip_bytes`, for the tests, which have no JavaScript array.
+    #[cfg(test)]
+    pub(super) fn take_zip(&mut self, zip_bytes: &[u8]) -> Result<u32, SideloadError> {
+        self.take_archive(Arc::new(JsBytesSource::from_vec(zip_bytes.to_vec())))
+    }
+
+    /// [`Self::load_entries`] of `payloads`, for the tests.
+    #[cfg(test)]
+    pub(super) fn take_entries(
+        &mut self,
+        paths: Vec<String>,
+        payloads: Vec<Vec<u8>>,
+    ) -> Result<u32, SideloadError> {
+        let sources = payloads
+            .into_iter()
+            .map(|bytes| Arc::new(JsBytesSource::from_vec(bytes)) as Arc<dyn ByteSource>)
+            .collect();
+        self.take_sources(paths, sources)
     }
 
     /// Makes `loaded` the game; returns its file count.

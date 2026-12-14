@@ -552,7 +552,11 @@ fn read_head(src: &dyn ByteSource) -> Result<Vec<u8>, ContainerError> {
 }
 
 /// Every byte of `src`.
-fn read_whole(src: &dyn ByteSource) -> std::io::Result<Vec<u8>> {
+///
+/// # Errors
+///
+/// `src` cannot be read, or does not fit in memory.
+pub fn read_whole(src: &dyn ByteSource) -> std::io::Result<Vec<u8>> {
     let len = usize::try_from(src.len())
         .map_err(|_| std::io::Error::other("the container does not fit in memory"))?;
     let mut bytes = Vec::new();
