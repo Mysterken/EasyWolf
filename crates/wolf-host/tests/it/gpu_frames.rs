@@ -197,13 +197,28 @@ fn scene_with_pictures_and_a_message(high_res_ui: bool) {
     assert!(gpu.events.shown_message().is_some(), "the message shows");
     assert_matches(&cpu, &gpu, "the message window over the scene");
     let hud = gpu.gpu_hud().expect("a renderer");
-    assert!(hud.stats.instances > 0 && hud.gpu_frames >= 31);
+    // The GPU drew the message after the first frame; identical frames are not counted.
+    assert!(hud.stats.instances > 0 && hud.gpu_frames > 1);
+    // Rendering the same frame again draws nothing. With the UI scale the frame captures the
+    // scene before enlarging it, and a frame that writes a capture is always drawn.
+    let generation = gpu.frame_generation();
+    gpu.render();
+    let again = gpu.gpu_hud().expect("a renderer");
+    let redrawn = u64::from(high_res_ui);
+    assert_eq!(again.gpu_frames, hud.gpu_frames + redrawn);
+    assert_eq!(gpu.frame_generation(), generation + redrawn);
+    assert_eq!(again.stats.instances, hud.stats.instances);
     // Zoomed in (with the UI scale, the zoom measures the scene, not the enlarged target).
     for host in [&mut cpu, &mut gpu] {
         host.events.world.map_zoom.change(100, 90, 170, 0);
     }
     step_both(&mut cpu, &mut gpu);
     assert_matches(&cpu, &gpu, "the scene zoomed in under the message");
+    let zoomed = gpu.gpu_hud().expect("a renderer");
+    assert!(
+        zoomed.gpu_frames > again.gpu_frames,
+        "a changed frame is drawn"
+    );
 }
 
 #[test]
