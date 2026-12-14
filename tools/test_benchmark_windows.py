@@ -28,6 +28,7 @@ from benchmark_windows import (  # noqa: E402
     parse_pacing_csvs,
     parse_target_spec,
     run_benchmarks,
+    select_active_script_for_engine,
 )
 
 
@@ -134,12 +135,36 @@ class TestBenchmarkWindows(unittest.TestCase):
             self.assertEqual(len(payload["events"]), 4)
             self.assertEqual(payload["events"][0]["down"], [{"vk": 0x28, "scan": 0x50, "ext": True}])
             self.assertEqual(payload["events"][2]["ms"], 750)
-            self.assertEqual(payload["events"][2]["down"], [{"vk": 0x5A, "scan": 0x2C, "ext": False}])
+            self.assertEqual(payload["events"][2]["down"], [{"vk": 0x0D, "scan": 0x1C, "ext": False}])
+
+    def test_build_active_script_payload_native_prelude_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "trace.ewbug.zip"
+            with zipfile.ZipFile(bundle, "w") as zf:
+                zf.writestr("manifest.json", json.dumps({"replay_ticks": 120}))
+                zf.writestr(
+                    "recent_input.jsonl",
+                    '{"tick": 0, "down": ["dik:0x2C"], "up": []}\n'
+                    '{"tick": 6, "down": [], "up": ["dik:0x2C"]}\n',
+                )
+            label, spec = parse_active_script_spec(
+                f"Rewot={bundle}|z,wait:800,z,wait:1500|z,wait:800,z,wait:1200,z,wait:600,z,wait:1500"
+            )
+            self.assertEqual(label, "Rewot")
+            payload = build_active_script_payload(spec)
+            desktop_payload = select_active_script_for_engine(payload, is_wolf_desktop=True)
+            native_payload = select_active_script_for_engine(payload, is_wolf_desktop=False)
+            self.assertEqual(len(desktop_payload["prelude"]), 4)
+            self.assertEqual(desktop_payload["prelude"][1]["wait_ms"], 800)
+            self.assertEqual(len(native_payload["prelude"]), 8)
+            self.assertEqual(native_payload["prelude"][5]["wait_ms"], 600)
+            self.assertEqual(native_payload["prelude"][7]["wait_ms"], 1500)
 
     def test_parse_args_defaults(self):
         args = parse_args([])
         self.assertIsNone(args.v2_game)
         self.assertIsNone(args.v3_game)
+        self.assertIsNone(args.verify_screenshots)
         self.assertEqual(args.iterations, 5)
         self.assertEqual(args.format, "markdown")
         self.assertFalse(args.dry_run)

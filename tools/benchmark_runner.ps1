@@ -12,11 +12,14 @@ param(
     [double]$ActiveSeconds = 8.0,
     [switch]$SkipActive,
     [string]$PacingLogPrefix = "",
-    [string]$ActiveScriptJson = ""
+    [string]$ActiveScriptJson = "",
+    [string]$VerifyScreenshotDir = "",
+    [string]$VerifyTag = ""
 )
 
 $ErrorActionPreference = "Stop"
 
+Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition @"
 using System;
 using System.Text;
@@ -36,6 +39,7 @@ public static class WinBenchApi {
     [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
     [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
     [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
 
     public delegate bool EnumProc(IntPtr h, IntPtr l);
 
@@ -197,6 +201,28 @@ function Send-KeyPulse {
     [WinBenchApi]::SendKey($Vk, $Scan, $true, $Extended)
 }
 
+function Save-WindowScreenshot {
+    param([IntPtr]$Hwnd, [string]$OutPath)
+    if ($Hwnd -eq [IntPtr]::Zero -or $OutPath -eq "") { return }
+    $rect = New-Object WinBenchApi+RECT
+    if (-not [WinBenchApi]::GetWindowRect($Hwnd, [ref]$rect)) { return }
+    $w = [math]::Max(1, $rect.Right - $rect.Left)
+    $h = [math]::Max(1, $rect.Bottom - $rect.Top)
+    $bmp = New-Object System.Drawing.Bitmap($w, $h)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $hdc = $g.GetHdc()
+    try {
+        [WinBenchApi]::PrintWindow($Hwnd, $hdc, 2) | Out-Null
+    } finally {
+        $g.ReleaseHdc($hdc)
+        $g.Dispose()
+    }
+    $dir = Split-Path -Parent $OutPath
+    if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $bmp.Save($OutPath, [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Dispose()
+}
+
 # Virtual-key + hardware scan code pairs:
 # Enter=(0x0D,0x1C), Z=(0x5A,0x2C), X=(0x58,0x2D),
 # Up=(0x26,0x48), Left=(0x25,0x4B), Right=(0x27,0x4D), Down=(0x28,0x50)
@@ -314,15 +340,23 @@ for ($i = 0; $i -lt $Iterations; $i++) {
                 if ($activeScript.prelude) {
                     foreach ($pStep in $activeScript.prelude) {
                         if ($proc.HasExited) { break }
+                        if ($hwnd -ne [IntPtr]::Zero) {
+                            [WinBenchApi]::FocusWindow($hwnd) | Out-Null
+                        }
                         if ($pStep.vk) {
                             $hold = if ($pStep.hold_ms) { [int]$pStep.hold_ms } else { 80 }
                             $ext = [bool]$pStep.ext
                             Send-KeyPulse -Vk ([uint16]$pStep.vk) -Scan ([uint16]$pStep.scan) -HoldMs $hold -Extended $ext
                         }
-                        $wait = if ($pStep.wait_ms) { [int]$pStep.wait_ms } else { 350 }
+                        $wait = if ($null -ne $pStep.wait_ms) { [int]$pStep.wait_ms } else { 350 }
                         if ($wait -gt 0) { Start-Sleep -Milliseconds $wait }
                     }
                 }
+            }
+
+            if ($VerifyScreenshotDir -ne "" -and $i -eq 0 -and $hwnd -ne [IntPtr]::Zero -and -not $proc.HasExited) {
+                $tag = if ($VerifyTag -ne "") { $VerifyTag } else { "bench" }
+                Save-WindowScreenshot -Hwnd $hwnd -OutPath (Join-Path $VerifyScreenshotDir "${tag}_active_start.png")
             }
 
             $proc.Refresh()
@@ -405,6 +439,10 @@ for ($i = 0; $i -lt $Iterations; $i++) {
             }
 
             $at0.Stop()
+            if ($VerifyScreenshotDir -ne "" -and $i -eq 0 -and $hwnd -ne [IntPtr]::Zero -and -not $proc.HasExited) {
+                $tag = if ($VerifyTag -ne "") { $VerifyTag } else { "bench" }
+                Save-WindowScreenshot -Hwnd $hwnd -OutPath (Join-Path $VerifyScreenshotDir "${tag}_active_end.png")
+            }
             if (-not $proc.HasExited) {
                 $proc.Refresh()
                 $acpu1 = $proc.TotalProcessorTime.TotalMilliseconds
