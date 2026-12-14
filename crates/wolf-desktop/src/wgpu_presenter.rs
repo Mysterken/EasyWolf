@@ -231,7 +231,8 @@ pub struct PresenterSettings {
     /// Whether ordinary vsync may become `Mailbox` on a surface that offers it. True when a
     /// timer paces the ticks: a presentation that blocks on `Fifo` then beats against the timer's
     /// sleep and the frame times judder. False when ticks count presented frames, which needs the
-    /// presentation to wait for the display.
+    /// presentation to wait for the display. `--tick-source auto` settles which before the
+    /// presenter is made ([`crate::tick_source::prefers_mailbox`]).
     pub prefer_mailbox: bool,
     /// Whether a software adapter (`llvmpipe`, `lavapipe`: `wgpu::DeviceType::Cpu`) may be used.
     /// False under `--renderer auto`, where such an adapter is slower than the `softbuffer`
@@ -404,6 +405,19 @@ fn present_mode_for(
     }
 }
 
+/// The rounded size of the image [`placement_for`] draws `frame` at in a `window`, within
+/// `1..=max` on each side.
+fn display_size(window: (u32, u32), frame: (u32, u32), look: ScaleLook, max: u32) -> (u32, u32) {
+    let [_, _, width, height] = placement_for(window, frame, look);
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a placed image has a finite size that is not negative"
+    )]
+    let size = (width.round() as u32, height.round() as u32);
+    clamp_extent(size, max)
+}
+
 /// `extent` limited to `max` on each side, and at least one pixel: a surface cannot be larger than
 /// the device's texture limit, nor empty.
 fn clamp_extent(extent: (u32, u32), max: u32) -> (u32, u32) {
@@ -440,6 +454,8 @@ struct DisplayUniforms {
     display_rect: [f32; 4],
     /// `x` is the filter's code ([`ScaleLook::shader_code`]); the rest pads to 16 bytes.
     sampling: [u32; 4],
+    /// `xy` is the frame's size in the game's own pixels; the rest pads to 16 bytes.
+    logical_size: [f32; 4],
 }
 
 /// The pass's own copy of the frame: uploaded from the CPU, or copied from the scene renderer
@@ -457,6 +473,16 @@ struct TargetGroups {
     /// [`OutputView::targets`] of the pair the groups belong to.
     targets: Option<u64>,
     groups: [Option<wgpu::BindGroup>; 2],
+}
+
+/// The sizes of the frame being shown, apart from that of the texture it is sampled from: the
+/// scene renderer may draw it at the display's resolution.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct FrameLayout {
+    /// The size the frame is placed in the window by, the same one the pointer is mapped by.
+    shown: Option<(u32, u32)>,
+    /// The size in the game's own pixels.
+    logical: Option<(u32, u32)>,
 }
 
 /// What [`DisplayPass::draw`] samples.
@@ -483,6 +509,8 @@ struct DisplayPass {
     /// The format the frame is sampled as ([`frame_texture_format`]).
     texture_format: wgpu::TextureFormat,
     look: ScaleLook,
+    /// Set before each frame is prepared; the default places it by the sampled texture's size.
+    layout_of_frame: FrameLayout,
     /// The frame generation and size [`Self::frame`] holds, when the engine numbered it: the same
     /// frame offered again (a 120 Hz display of a still scene) is not converted and uploaded again.
     uploaded: Option<(u64, (u32, u32))>,
@@ -577,6 +605,7 @@ impl DisplayPass {
             shown: Shown::Copy,
             texture_format,
             look,
+            layout_of_frame: FrameLayout::default(),
             uploaded: None,
             #[cfg(test)]
             upload_count: 0,
@@ -828,11 +857,16 @@ impl DisplayPass {
         frame.texture.clone()
     }
 
-    /// Places a `size` frame in a `viewport` sized target, sampled as the look says.
+    /// Places a frame in a `viewport` sized target, sampled as the look says. `size` is that of
+    /// the sampled frame, which is placed by [`FrameLayout::shown`] when the engine gave one.
     fn place(&self, queue: &wgpu::Queue, size: (u32, u32), viewport: (u32, u32)) {
+        let shown = self.layout_of_frame.shown.unwrap_or(size);
+        let logical = self.layout_of_frame.logical.unwrap_or((0, 0));
+        #[allow(clippy::cast_precision_loss, reason = "frame sizes are small")]
         let uniforms = DisplayUniforms {
-            display_rect: placement_for(viewport, size, self.look),
+            display_rect: placement_for(viewport, shown, self.look),
             sampling: [self.look.shader_code(), 0, 0, 0],
+            logical_size: [logical.0 as f32, logical.1 as f32, 0.0, 0.0],
         };
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
     }
@@ -1086,6 +1120,18 @@ impl WgpuPresenter {
         false
     }
 
+    /// The size in window pixels a frame laid out as `logical_scene` is shown at, under the
+    /// current look and the window's latest size: what the scene renderer draws at to need no
+    /// scaling here. Each side is at least one pixel and at most the largest texture.
+    pub fn target_display_size(&self, logical_scene: (u32, u32)) -> (u32, u32) {
+        let max = self.device.limits().max_texture_dimension_2d;
+        let window = self.pending_resize.map_or_else(
+            || (self.config.width, self.config.height),
+            |size| clamp_extent((size.width, size.height), max),
+        );
+        display_size(window, logical_scene, self.look, max)
+    }
+
     /// Uploads `host`'s frame (or samples it in VRAM when the scene renderer drew it) and scales
     /// it into the window, then blends the overlay `layer` over it. Skipped while minimized. Reports whether a frame was presented and how long the two
     /// calls that can wait for the display took: acquiring the frame to draw
@@ -1104,6 +1150,11 @@ impl WgpuPresenter {
                 label: Some("display encoder"),
             });
         let viewport = (self.config.width, self.config.height);
+        let shown = host.shown_frame();
+        self.display.layout_of_frame = FrameLayout {
+            shown: Some((shown.width, shown.height)).filter(|&(w, h)| w > 0 && h > 0),
+            logical: Some(host.scene_size()),
+        };
         let prepared = match host.gpu_frame() {
             // The scene renderer drew the frame in VRAM: nothing to upload.
             Some(renderer) => self.display.prepare_gpu(
@@ -1895,6 +1946,68 @@ mod tests {
             check_quad_layout(TextureFormat::Rgba8Unorm),
             [128, 128, 128, 255]
         );
+    }
+
+    #[test]
+    fn the_display_size_is_the_placed_image_rounded_within_the_texture_limit() {
+        let fit = ScaleLook::default();
+        // 320 x 240 in a 1000 x 700 window: 933.3 x 700.
+        assert_eq!(display_size((1000, 700), (320, 240), fit, 8192), (933, 700));
+        let whole = ScaleLook {
+            integer: true,
+            ..ScaleLook::default()
+        };
+        assert_eq!(
+            display_size((1000, 700), (320, 240), whole, 8192),
+            (640, 480)
+        );
+        let stretched = ScaleLook {
+            stretch: true,
+            ..ScaleLook::default()
+        };
+        assert_eq!(
+            display_size((1000, 700), (320, 240), stretched, 8192),
+            (1000, 700)
+        );
+        assert_eq!(display_size((1000, 700), (320, 240), fit, 512), (512, 512));
+        assert_eq!(display_size((0, 0), (320, 240), fit, 8192), (1, 1));
+    }
+
+    #[test]
+    fn the_display_uniforms_keep_the_shader_alignment() {
+        // Three `vec4`s, as `display.wgsl` declares them.
+        assert_eq!(size_of::<DisplayUniforms>(), 48);
+    }
+
+    #[test]
+    fn the_lcd_grid_follows_the_games_pixels_on_a_frame_drawn_at_display_size() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("no adapter: skipped");
+            return;
+        };
+        let mut frame = FrameBuffer::new(TARGET_WIDTH, TARGET_HEIGHT);
+        frame.pixels.fill(Color::rgb(200, 200, 200));
+        let format = TextureFormat::Rgba8Unorm;
+        let look = ScaleLook {
+            effect: PlayerFilter::LcdGrid,
+            ..ScaleLook::default()
+        };
+        let draw = |layout: FrameLayout| {
+            let mut display = DisplayPass::new(&device, format, look, None);
+            display.layout_of_frame = layout;
+            render_pass(&device, &queue, &mut display, &frame, format)
+        };
+        let red = |shown: &[u8], x: usize| shown[(TARGET_WIDTH as usize + x) * 4];
+        // The sampled frame is as large as the target, so by itself it shows no grid.
+        let plain = draw(FrameLayout::default());
+        assert_eq!(red(&plain, 4), red(&plain, 5));
+        // A 16 x 8 game shown four times as large has a gap down the left of every game pixel.
+        let grid = draw(FrameLayout {
+            shown: Some((16, 8)),
+            logical: Some((16, 8)),
+        });
+        assert!(red(&grid, 4) < red(&grid, 5), "the gap is darker");
+        assert_eq!(red(&grid, 5), red(&grid, 6));
     }
 
     #[test]

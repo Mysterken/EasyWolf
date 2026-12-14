@@ -37,6 +37,12 @@ pub mod flag {
     /// at the opacity in its low byte instead of the paint's (a character's feet on a square
     /// tile).
     pub const BANDED: u32 = 1 << 7;
+    /// Axis quads: the box is `(x, y, width, height)` in [`super::QuadInstance::corners_top`],
+    /// in fractional target pixels, instead of the integer [`super::QuadInstance::dest`].
+    pub const FLOAT_AXIS: u32 = 1 << 8;
+    /// With [`FLOAT_AXIS`]: each texel stays a crisp block, blended only across the one target
+    /// pixel its edge crosses, and never past the cell.
+    pub const SHARP_BILINEAR: u32 = 1 << 9;
 }
 
 /// One quad as the vertex shader reads it (an instance of six vertices, two triangles: top-left /
@@ -46,6 +52,7 @@ pub mod flag {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct QuadInstance {
     /// Affine quads: the top-left and top-right corners `(x, y, x, y)` in target pixels.
+    /// [`flag::FLOAT_AXIS`] quads: the box `(x, y, width, height)`.
     pub corners_top: [f32; 4],
     /// Affine quads: the bottom-left and bottom-right corners.
     pub corners_bottom: [f32; 4],

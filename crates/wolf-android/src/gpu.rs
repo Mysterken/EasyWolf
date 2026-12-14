@@ -954,6 +954,12 @@ fn present_mode_for(mode: VsyncMode, supported: &[wgpu::PresentMode]) -> wgpu::P
     }
 }
 
+/// Whether presenting in `mode` waits for the display's vblank.
+fn waits_for_vblank(mode: wgpu::PresentMode) -> bool {
+    use wgpu::PresentMode::{AutoVsync, Fifo, FifoRelaxed};
+    matches!(mode, AutoVsync | Fifo | FifoRelaxed)
+}
+
 impl GpuPresenter {
     /// Sets up the GPU for `window`: Vulkan first, OpenGL ES when Vulkan gives
     /// no adapter. Nothing is drawn until [`Self::resize`] gives it a size.
@@ -1119,6 +1125,17 @@ impl GpuPresenter {
         true
     }
 
+    /// The largest side a texture of this device can have.
+    pub fn max_texture_edge(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
+    }
+
+    /// Whether presenting waits for the display's vblank, so a front end may ask for the next
+    /// frame as soon as one is shown.
+    pub fn waits_for_vblank(&self) -> bool {
+        waits_for_vblank(self.config.present_mode)
+    }
+
     /// Uploads `frame`, scales it into the screen and blends `tracker`'s gamepad and then the
     /// overlay `layer` over it.
     ///
@@ -1130,6 +1147,7 @@ impl GpuPresenter {
         &mut self,
         frame: &FrameBuffer,
         generation: Option<u64>,
+        logical: (u32, u32),
         tracker: &TouchTracker,
         layer: &OverlayLayer,
     ) -> Outcome {
@@ -1165,7 +1183,7 @@ impl GpuPresenter {
             .update(&self.device, &self.queue, HudState::of(tracker), screen);
         self.layer
             .update(&self.device, &self.queue, Some(layer), screen);
-        self.draw(Shown::Game, size)
+        self.draw(Shown::Game, size, logical)
     }
 
     /// The hardware scene rasterizer on this presenter's own device: a host
@@ -1180,6 +1198,7 @@ impl GpuPresenter {
     pub fn present_scene(
         &mut self,
         (frame, generation): (&wgpu::Texture, u64),
+        logical: (u32, u32),
         tracker: &TouchTracker,
         layer: &OverlayLayer,
     ) -> Outcome {
@@ -1225,7 +1244,7 @@ impl GpuPresenter {
             .update(&self.device, &self.queue, HudState::of(tracker), screen);
         self.layer
             .update(&self.device, &self.queue, Some(layer), screen);
-        self.draw(Shown::Game, size)
+        self.draw(Shown::Game, size, logical)
     }
 
     /// Draws the library screen at the screen's size and shows it as it is, with the settings
@@ -1256,11 +1275,11 @@ impl GpuPresenter {
         );
         self.hud.update(&self.device, &self.queue, None, size);
         self.layer.update(&self.device, &self.queue, layer, size);
-        self.draw(Shown::Launcher, size)
+        self.draw(Shown::Launcher, size, size)
     }
 
     /// Clears the surface, draws the picture and then the gamepad, presents.
-    fn draw(&mut self, shown: Shown, source: (u32, u32)) -> Outcome {
+    fn draw(&mut self, shown: Shown, source: (u32, u32), logical: (u32, u32)) -> Outcome {
         let target = (self.config.width, self.config.height);
         // The library screen is drawn at the screen's size and shown as it is.
         let (scale, portrait, filter) = match shown {
@@ -1274,7 +1293,8 @@ impl GpuPresenter {
         let rgb = shown == Shown::Game && self.game_rgb;
         let uniforms = FrameUniforms::new(source, target, scale, portrait)
             .with_filter(filter)
-            .with_rgb(rgb);
+            .with_rgb(rgb)
+            .with_logical_source(logical);
         self.queue
             .write_buffer(&self.pass.uniforms, 0, bytemuck::bytes_of(&uniforms));
         let output = match self.surface.get_current_texture() {
@@ -1394,6 +1414,12 @@ mod tests {
         assert_eq!(present_mode_for(VsyncMode::Mailbox, &[Fifo]), AutoVsync);
         assert_eq!(present_mode_for(VsyncMode::FifoRelaxed, &[Fifo]), Fifo);
         assert_eq!(present_mode_for(VsyncMode::Immediate, &[Fifo]), AutoNoVsync);
+        for mode in [AutoVsync, Fifo, FifoRelaxed] {
+            assert!(waits_for_vblank(mode), "{mode:?}");
+        }
+        for mode in [AutoNoVsync, Immediate, Mailbox] {
+            assert!(!waits_for_vblank(mode), "{mode:?}");
+        }
     }
     use super::*;
     use pretty_assertions::assert_eq;

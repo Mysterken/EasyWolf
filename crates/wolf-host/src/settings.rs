@@ -253,6 +253,21 @@ pub enum ThemeMode {
 
 text_enum!(ThemeMode { Dark => "dark", Light => "light", System => "system" });
 
+/// How much the drawn camera eases behind the game's camera. It changes only what is shown,
+/// never where the game has its camera.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CameraSmoothing {
+    /// The camera is drawn where the game has it.
+    #[default]
+    Off,
+    /// A short ease.
+    Subtle,
+    /// A longer, softer ease.
+    Smooth,
+}
+
+text_enum!(CameraSmoothing { Off => "off", Subtle => "subtle", Smooth => "smooth" });
+
 impl ThemeMode {
     /// Whether the light palette is shown, given whether the system asks for it (`None` when the
     /// window cannot say: dark).
@@ -481,6 +496,13 @@ pub struct PlayerSettings {
     /// On a screen wider or taller than the game's, the map shows past the game's own frame
     /// instead of black bars. Default off.
     pub extend_map: bool,
+    /// Frames between two game ticks show motion part of the way from one to the next, on a
+    /// display faster than the game. Default on.
+    pub frame_interpolation: bool,
+    /// The map scrolls in steps of a display pixel instead of a game pixel. Default on.
+    pub subpixel_scrolling: bool,
+    /// How much the drawn camera eases behind the game's. Default off.
+    pub camera_smoothing: CameraSmoothing,
     /// The overlay interface size on top of the screen-derived scale: the factor of a [`UiSize`]
     /// (0.85, 1.0 or 1.20), default 1.0. A file's other factors snap to the nearest size when
     /// read, and any value is snapped where it is used.
@@ -573,6 +595,9 @@ impl Default for PlayerSettings {
             hud_mode: HudMode::default(),
             hud_corner: HudCorner::default(),
             extend_map: false,
+            frame_interpolation: true,
+            subpixel_scrolling: true,
+            camera_smoothing: CameraSmoothing::default(),
             ui_scale: UiSize::Medium.scale(),
             theme_mode: ThemeMode::default(),
             portrait_position: PortraitPosition::default(),
@@ -747,6 +772,16 @@ impl PlayerSettings {
                 settings.hud_corner = HudCorner::from_text(value).unwrap_or(defaults.hud_corner);
             }
             "extend_map" => settings.extend_map = parse_flag(value, defaults.extend_map),
+            "frame_interpolation" => {
+                settings.frame_interpolation = parse_flag(value, defaults.frame_interpolation);
+            }
+            "subpixel_scrolling" => {
+                settings.subpixel_scrolling = parse_flag(value, defaults.subpixel_scrolling);
+            }
+            "camera_smoothing" => {
+                settings.camera_smoothing =
+                    CameraSmoothing::from_text(value).unwrap_or(defaults.camera_smoothing);
+            }
             "ui_scale" => {
                 settings.ui_scale = UiSize::from_text(value).map_or(base.ui_scale, UiSize::scale);
             }
@@ -846,6 +881,9 @@ impl PlayerSettings {
              hud_mode={}\n\
              hud_corner={}\n\
              extend_map={}\n\
+             frame_interpolation={}\n\
+             subpixel_scrolling={}\n\
+             camera_smoothing={}\n\
              ui_scale={:.2}\n\
              theme_mode={}\n\
              portrait_position={}\n\
@@ -885,6 +923,9 @@ impl PlayerSettings {
             self.hud_mode.as_text(),
             self.hud_corner.as_text(),
             u8::from(self.extend_map),
+            u8::from(self.frame_interpolation),
+            u8::from(self.subpixel_scrolling),
+            self.camera_smoothing.as_text(),
             // A factor, which every build reads: the older ones as the factor they slid.
             UiSize::from_scale(self.ui_scale).scale(),
             self.theme_mode.as_text(),

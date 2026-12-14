@@ -2876,14 +2876,30 @@ fn tapped_tile(host: &mut EngineHost, x: i32, y: i32) -> Option<(i32, i32)> {
 }
 
 #[test]
+fn a_tap_over_a_fractional_camera_uses_the_origin_the_map_is_drawn_at() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    run(&mut host, 30);
+    // The map is drawn from pixel 11; one pixel short of it, the press would fall a tile back.
+    host.camera.x = 10.75;
+    host.camera.y = 0.0;
+    let size = i32::try_from(host.tile_size).unwrap();
+    host.input.mouse.x = size * 10 - 11;
+    host.input.mouse.y = 250;
+    host.input.mouse.left = true;
+    let input = host.input;
+    host.update_tap_to_walk(&input);
+    let ring = host.tap_ring.take().expect("the press starts a walk");
+    assert_eq!(ring.center().0.div_euclid(size), 10);
+}
+
+#[test]
 fn a_tap_walk_inverts_the_map_zoom_before_adding_the_camera() {
     // Map zoom (command 281) scales the map about a center on the screen, so a point of the screen
     // lies on the map at `center + (point - center) * 100 / percent`. At 200 % about (200, 150) the
     // press at (300, 250) is on the map pixel (250, 200) of the screen's own frame.
     let mut host = EngineHost::new(AssetLoader::load_from(None));
     run(&mut host, 30);
-    #[allow(clippy::cast_possible_truncation)]
-    let camera = (host.camera.x as i32, host.camera.y as i32);
+    let camera = host.camera.rounded_origin();
     let size = i32::try_from(host.tile_size).unwrap();
     let tile_at = |x: i32, y: i32| {
         (
@@ -2901,8 +2917,7 @@ fn a_tap_walk_inverts_the_map_zoom_before_adding_the_camera() {
     ]);
     assert_eq!(host.events.world.map_zoom.percent(), 200);
     run(&mut host, 1);
-    #[allow(clippy::cast_possible_truncation)]
-    let camera = (host.camera.x as i32, host.camera.y as i32);
+    let camera = host.camera.rounded_origin();
     let tile_at = |x: i32, y: i32| {
         (
             (x + camera.0).div_euclid(size),
@@ -4037,6 +4052,8 @@ fn the_overlay_shows_the_pacing_a_front_end_measured() {
     let without = paint_diagnostic(&host, 800, 600);
     host.set_pacing(Some(wolf_render::PacingHud {
         present_p95_us: 16_900,
+        present_p99_us: 33_300,
+        hitches: 2,
         late_1ms: 4,
         late_4ms: 1,
         double_ticks: 2,
@@ -6924,4 +6941,346 @@ fn command_130_caps_only_past_the_right_or_bottom_edge() {
         gameplay::runtime_position(HalfPoint { x: 0, y: 0 }, 0, 0),
         None
     );
+}
+
+/// A synthetic host on a room three screens wide, so that its camera scrolls.
+fn wide_host() -> EngineHost {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.map = AssetLoader::create_synthetic_map(60, 15);
+    host.step();
+    host
+}
+
+/// [`wide_host`] a few ticks into walking right, the camera scrolling with the hero.
+fn walking_host() -> EngineHost {
+    let mut host = wide_host();
+    host.input.right = true;
+    for _ in 0..3 {
+        host.step();
+    }
+    host
+}
+
+/// Where the frame being drawn has the hero.
+fn drawn_hero(host: &EngineHost) -> (f32, f32) {
+    let (mut entities, mut owners) = (Vec::new(), Vec::new());
+    host.collect_presented_entities(&mut entities, &mut owners);
+    let at = owners
+        .iter()
+        .position(|owner| *owner == RouteTarget::Hero)
+        .expect("the hero is drawn");
+    (entities[at].world_x, entities[at].world_y)
+}
+
+/// Runs what a tick does to the motion state around `change`.
+fn tick_that(host: &mut EngineHost, change: impl FnOnce(&mut EngineHost)) {
+    host.begin_motion_tick();
+    host.tick_count += 1;
+    change(host);
+    host.update_camera();
+    host.end_motion_tick();
+}
+
+#[test]
+fn a_frame_between_two_ticks_shows_the_camera_and_hero_part_of_the_way() {
+    let mut host = walking_host();
+    let before = (host.camera.x, drawn_hero(&host).0);
+    host.step();
+    let after = (host.camera.x, drawn_hero(&host).0);
+    assert!(after.0 > before.0 && after.1 > before.1, "both move");
+    for (alpha, share) in [
+        (0.0, 0.0),
+        (0.25, 0.25),
+        (0.5, 0.5),
+        (1.0, 1.0),
+        (7.0, 1.0),
+        (f32::NAN, 1.0),
+    ] {
+        host.prepare_presentation(alpha, Duration::ZERO, None);
+        let between = |from: f32, to: f32| from + (to - from) * share;
+        assert!((host.view_camera().x - between(before.0, after.0)).abs() < 1e-3);
+        assert!((drawn_hero(&host).0 - between(before.1, after.1)).abs() < 1e-3);
+        host.finish_presentation();
+    }
+    assert_eq!(host.camera.x, after.0);
+}
+
+#[test]
+fn drawing_between_ticks_changes_the_frame_and_not_the_game() {
+    let mut host = walking_host();
+    host.step();
+    host.render();
+    let full = host.framebuffer.clone();
+    let camera = host.camera.clone();
+    let state = host.capture_state_raw();
+
+    host.render_frame_at(0.0, Duration::from_millis(8), Some((1280, 720)));
+    assert_ne!(host.framebuffer, full);
+    assert_eq!(host.output_size(), Some((1280, 720)));
+    assert_eq!(host.camera, camera);
+    assert_eq!(host.capture_state_raw(), state);
+
+    host.render();
+    assert_eq!(host.framebuffer, full);
+}
+
+#[test]
+fn without_interpolation_every_frame_is_the_last_tick() {
+    let mut host = walking_host();
+    host.frame_interpolation = false;
+    host.step();
+    host.prepare_presentation(0.0, Duration::ZERO, None);
+    assert_eq!(*host.view_camera(), host.camera);
+    host.finish_presentation();
+    assert!(!host.has_visual_motion());
+}
+
+#[test]
+fn there_is_visual_motion_only_while_something_moves() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.step();
+    host.step();
+    assert!(!host.has_visual_motion());
+    host.input.right = true;
+    host.step();
+    host.step();
+    assert!(host.has_visual_motion());
+    host.input.right = false;
+    for _ in 0..=wolf_core::DEFAULT_WALK_TICKS {
+        host.step();
+    }
+    assert!(!host.has_visual_motion());
+}
+
+#[test]
+fn a_warp_is_drawn_at_once() {
+    let mut host = walking_host();
+    tick_that(&mut host, |host| {
+        host.player.warp_to(HalfPoint::of_tile(2, 2));
+    });
+    let hero = drawn_hero(&host);
+    host.prepare_presentation(0.0, Duration::ZERO, None);
+    assert_eq!(*host.view_camera(), host.camera);
+    assert_eq!(drawn_hero(&host), hero);
+    host.finish_presentation();
+    assert!(!host.has_visual_motion());
+}
+
+#[test]
+fn a_transfer_between_ticks_is_drawn_at_once() {
+    let mut host = walking_host();
+    host.transfer(host.events.map_id, 11, 7).unwrap();
+    host.prepare_presentation(0.0, Duration::ZERO, None);
+    assert_eq!(*host.view_camera(), host.camera);
+    host.finish_presentation();
+    assert!(!host.has_visual_motion());
+}
+
+#[test]
+fn a_loaded_state_is_drawn_at_once() {
+    let mut host = walking_host();
+    let state = host.capture_state_bytes();
+    host.step();
+    host.step();
+    host.restore_state_bytes(&state).unwrap();
+    let hero = drawn_hero(&host);
+    host.prepare_presentation(0.0, Duration::ZERO, None);
+    assert_eq!(*host.view_camera(), host.camera);
+    assert_eq!(drawn_hero(&host), hero);
+    host.finish_presentation();
+}
+
+#[test]
+fn a_looping_seam_is_crossed_without_whipping_back() {
+    let mut host = wide_host();
+    host.events.map_loop = (true, false);
+    host.player.warp_to(HalfPoint::of_tile(59, 7));
+    host.update_camera();
+    let before = host.camera.x;
+    // A step off the last column of a looping room lands on the first.
+    tick_that(&mut host, |host| {
+        host.player.warp_to(HalfPoint::of_tile(0, 7));
+    });
+    assert!(before - host.camera.x > 900.0, "the camera wrapped");
+    host.prepare_presentation(0.5, Duration::ZERO, None);
+    // Half a tile short of the landing, not half the room back.
+    assert_eq!(host.view_camera().x, host.camera.x - 8.0);
+    assert_eq!(drawn_hero(&host).0 - host.view_camera().x, 152.0);
+    host.finish_presentation();
+}
+
+#[test]
+fn camera_smoothing_eases_the_drawn_camera_and_leaves_the_games() {
+    let frame = Duration::from_secs(1) / 60;
+    let run = |smoothing| {
+        let mut host = wide_host();
+        host.camera_smoothing = smoothing;
+        host.input.right = true;
+        for _ in 0..30 {
+            host.step();
+            host.render_frame_at(1.0, frame, None);
+        }
+        host
+    };
+    let plain = run(CameraSmoothing::Off);
+    let mut host = run(CameraSmoothing::Smooth);
+    assert_eq!(host.camera, plain.camera);
+    assert_ne!(host.framebuffer, plain.framebuffer, "the camera trails");
+    host.prepare_presentation(1.0, Duration::ZERO, None);
+    let trail = host.camera.x - host.view_camera().x;
+    assert!(trail > 4.0, "{trail}");
+    host.finish_presentation();
+
+    host.input.right = false;
+    for _ in 0..=wolf_core::DEFAULT_WALK_TICKS {
+        host.step();
+    }
+    // Standing still, the drawn camera still has to arrive.
+    assert!(host.has_visual_motion());
+    for _ in 0..240 {
+        host.render_frame_at(1.0, frame, None);
+    }
+    assert!(!host.has_visual_motion());
+    host.prepare_presentation(1.0, frame, None);
+    assert_eq!(*host.view_camera(), host.camera);
+    host.finish_presentation();
+}
+
+#[test]
+fn the_eased_camera_never_looks_past_the_maps_edge() {
+    let mut host = wide_host();
+    host.camera_smoothing = CameraSmoothing::Smooth;
+    host.input.left = true;
+    for _ in 0..90 {
+        host.step();
+        host.prepare_presentation(1.0, Duration::from_millis(16), None);
+        assert!(host.view_camera().x >= 0.0, "{}", host.view_camera().x);
+        host.finish_presentation();
+    }
+    assert_eq!(host.camera.x, 0.0);
+}
+
+#[test]
+fn a_tap_goes_to_the_tile_under_it_on_the_eased_camera() {
+    let mut host = wide_host();
+    host.camera_smoothing = CameraSmoothing::Smooth;
+    host.input.right = true;
+    for _ in 0..30 {
+        host.step();
+        host.render_frame_at(1.0, Duration::from_millis(16), None);
+    }
+    host.input.right = false;
+    host.prepare_presentation(1.0, Duration::ZERO, None);
+    let (shown, _) = host.view_camera().rounded_origin();
+    host.finish_presentation();
+    let (sim, _) = host.camera.rounded_origin();
+    assert!(sim > shown, "the drawn camera trails");
+
+    // The first pixel of a tile on the game's camera is still the tile before on screen.
+    let column = (sim + 256) / 16;
+    let x = column * 16 - sim;
+    host.input.mouse.x = x;
+    host.input.mouse.y = 120;
+    host.input.mouse.left = true;
+    host.step();
+    let (tile, _) = host.last_tap_walk.expect("the tap starts a walk");
+    assert_eq!(tile.0, (x + shown) / 16);
+    assert_ne!(tile.0, column);
+}
+
+#[test]
+fn a_moving_picture_is_drawn_part_of_the_way() {
+    use wolf_core::picture::{PictureAction, PictureChange, PictureCommand, PictureSource};
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    let command = |action| PictureCommand {
+        ids: (1, 1),
+        delay: 0,
+        action,
+    };
+    host.events
+        .world
+        .pictures
+        .apply(command(PictureAction::Show {
+            source: PictureSource::Window {
+                file: "<SQUARE>".to_owned(),
+                width: 30,
+                height: 30,
+            },
+            change: PictureChange {
+                x: Some(10),
+                y: Some(20),
+                opacity: Some(0),
+                ..PictureChange::default()
+            },
+        }));
+    host.events
+        .world
+        .pictures
+        .apply(command(PictureAction::Move(PictureChange {
+            x: Some(110),
+            opacity: Some(200),
+            zoom_width: Some(150),
+            duration: 10,
+            ..PictureChange::default()
+        })));
+    host.step();
+    let look = |host: &EngineHost| host.events.world.pictures.get(1).unwrap().look;
+    let before = look(&host);
+    host.step();
+    let after = look(&host);
+    assert!(after.x > before.x);
+
+    host.prepare_presentation(0.5, Duration::ZERO, None);
+    let drawn = host
+        .motion
+        .pictures(&host.events.world.pictures)
+        .get(1)
+        .unwrap()
+        .look;
+    assert_eq!(drawn.x, (before.x + after.x) / 2);
+    assert_eq!(drawn.y, after.y);
+    assert_eq!(drawn.opacity, (before.opacity + after.opacity) / 2);
+    assert_eq!(drawn.zoom_width, (before.zoom_width + after.zoom_width) / 2);
+    host.finish_presentation();
+    assert_eq!(look(&host), after);
+    assert!(host.has_visual_motion());
+}
+
+#[test]
+fn the_panorama_and_fog_scroll_part_of_the_way() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.step();
+    let from = host.panorama_accum;
+    tick_that(&mut host, |host| host.panorama_accum.0 += 4.0);
+    host.prepare_presentation(0.5, Duration::ZERO, None);
+    assert_eq!(host.view_panorama_accum(), (from.0 + 2.0, from.1));
+    host.finish_presentation();
+    assert_eq!(host.view_panorama_accum(), host.panorama_accum);
+    assert!(host.has_visual_motion());
+}
+
+#[test]
+fn entering_a_scene_reads_its_character_sheets_ahead() {
+    let mut files = MemoryFiles::new();
+    files.insert("CharaChip/Npc.png", RED_PNG.to_vec());
+    let mut game = AssetLoader::load_from(None);
+    game.files = Some(Arc::new(files));
+    let mut host = EngineHost::new(game);
+    host.map.events = host_with_a_parallel_event().map.events;
+    let page = &mut host.map.events[0].pages[0];
+    page.graphic_tile_id = -1;
+    page.graphic_name = wolf_parsers::WolfString::new("CharaChip/Npc.png");
+    host.prefetch_scene();
+    let warm = host
+        .warm_files
+        .clone()
+        .expect("a host with files reads ahead");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while warm.decoded_bytes() == 0 {
+        assert!(std::time::Instant::now() < deadline, "not decoded ahead");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    host.load_event_sheets();
+    assert!(host.event_textures.contains_key("CharaChip/Npc.png"));
+    assert_eq!(warm.decoded_bytes(), 0, "the decoded sheet was taken");
 }

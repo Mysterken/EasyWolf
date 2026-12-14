@@ -173,6 +173,18 @@ impl Camera2D {
         self.y = extended_y + margin_y;
     }
 
+    /// The viewport's top-left corner in whole pixels, rounded as
+    /// [`Self::world_to_screen`] rounds: the scroll to use for everything that
+    /// works in integer pixels.
+    pub fn rounded_origin(&self) -> (i32, i32) {
+        (round_to_i32(self.x), round_to_i32(self.y))
+    }
+
+    /// A world position in screen coordinates, keeping the sub-pixel fraction.
+    pub fn world_to_screen_f32(&self, world_x: f32, world_y: f32) -> (f32, f32) {
+        (world_x - self.x, world_y - self.y)
+    }
+
     /// Rounds a world position to integer screen coordinates.
     pub fn world_to_screen(&self, world_x: f32, world_y: f32) -> (i32, i32) {
         (
@@ -324,6 +336,26 @@ mod tests {
         camera.y = 0.0;
         assert_eq!(camera.world_to_screen(20.0, 3.5), (10, 4));
         assert_eq!(camera.world_to_screen(20.5, 3.4), (10, 3));
+    }
+
+    #[test]
+    fn the_rounded_origin_takes_the_nearest_whole_pixel() {
+        let mut camera = Camera2D::new(320, 240);
+        camera.x = 10.75;
+        camera.y = 7.25;
+        assert_eq!(camera.rounded_origin(), (11, 7));
+        assert_eq!(camera.world_to_screen(0.0, 0.0), (-11, -7));
+        camera.x = -10.75;
+        camera.y = -7.25;
+        assert_eq!(camera.rounded_origin(), (-11, -7));
+    }
+
+    #[test]
+    fn world_to_screen_f32_keeps_the_fraction() {
+        let mut camera = Camera2D::new(320, 240);
+        camera.x = 10.25;
+        camera.y = 0.5;
+        assert_eq!(camera.world_to_screen_f32(20.5, 0.0), (10.25, -0.5));
     }
 
     #[test]

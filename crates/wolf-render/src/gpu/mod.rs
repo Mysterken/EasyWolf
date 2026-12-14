@@ -35,8 +35,9 @@ pub use atlas::{AtlasConfig, AtlasError, Placement, ShelfAtlas};
 #[cfg(feature = "gpu")]
 pub use device::{GpuRenderer, OutputView, TARGET_FORMAT, block_on, headless_device};
 pub use draw_list::{
-    CaptureSlot, Command, DrawList, Effect, Filter, Paint, Quad, RowBand, Shape, Source, TexRef,
-    rule_mask,
+    CaptureSlot, Command, DrawList, Effect, Filter, Paint, Quad, QuadPlacement, RowBand, Shape,
+    Source, TexRef, rule_mask,
 };
 pub use key::{KeyCache, TextureKey};
+pub use scene::{SceneTransform, SubpixelDrift};
 pub use stats::{GpuFrameStats, GpuHud};

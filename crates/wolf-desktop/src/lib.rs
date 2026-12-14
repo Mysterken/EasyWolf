@@ -356,9 +356,14 @@ pub fn run(
     host.set_speech_engine(session.wrap_speech(engine::system_speech()));
     println!("  Pacing:      {}", command.pacing.summary());
     // Held until the window closes: the resolution goes back when it drops.
-    let timer = timer::TimerResolution::raise(command.pacing.timer);
-    println!("  Timer:       {}", timer.describe(command.pacing.timer));
-    let timer_note = timer.describe(command.pacing.timer);
+    let timer = timer::TimerResolution::raise(command.pacing.timer_mode());
+    let timer_note = if command.pacing.auto_sharpens_timer() {
+        // The window raises it, once it knows the ticks are on the timer.
+        "settled with the tick source".to_owned()
+    } else {
+        timer.describe(command.pacing.timer_mode())
+    };
+    println!("  Timer:       {timer_note}");
     let mut app = DesktopApp::new(
         host,
         title,

@@ -9,10 +9,11 @@ use wolf_core::picture::{Picture, PictureSource};
 use super::blit::rotated_corners;
 use super::shape::{Shape as WindowShape, shape as shape_of};
 use super::{
-    FileShape, PictureLayer, PictureSlot, Placed, file_picture_shape, misses_frame, window_box,
+    FileShape, PictureBakes, PictureLayer, PictureSlot, Placed, file_picture_shape, misses_frame,
+    window_box,
 };
 use crate::color::Color;
-use crate::gpu::{DrawList, Filter, Paint, Quad, Shape, TextureKey};
+use crate::gpu::{DrawList, Filter, Paint, Quad, QuadPlacement, Shape, TextureKey};
 use crate::screen_mask::GpuMaskRun;
 use crate::texture::{Rect, Texture};
 
@@ -33,6 +34,37 @@ pub(super) fn is_filled_square(picture: &Picture) -> bool {
 }
 
 impl<'a> PictureLayer<'a> {
+    /// [`Self::gpu_quads`] for a frame drawn at the display's resolution: the pictures are laid
+    /// out in game pixels as ever and put on the target by `placement`, whose shift only the
+    /// pictures that scroll with the map take. A picture set to nearest pixel, or drawn at its
+    /// own size where it needs no shift, keeps the nearest texel.
+    pub fn gpu_quads_scaled(
+        &self,
+        list: &mut DrawList<'a>,
+        slot: PictureSlot,
+        frame: (u32, u32),
+        keys: &mut dyn FnMut(&str, &Texture) -> TextureKey,
+        placement: QuadPlacement,
+    ) -> Vec<i32> {
+        list.placed(Some(placement), |list| {
+            self.gpu_quads(list, slot, frame, keys)
+        })
+    }
+
+    /// [`Self::gpu_quads_baked`] placed as [`Self::gpu_quads_scaled`] places.
+    pub fn gpu_quads_baked_scaled(
+        &self,
+        list: &mut DrawList<'a>,
+        slot: PictureSlot,
+        frame: (u32, u32),
+        keys: &mut dyn FnMut(&str, &Texture) -> TextureKey,
+        (bakes, placement): (&'a PictureBakes, QuadPlacement),
+    ) {
+        list.placed(Some(placement), |list| {
+            self.gpu_quads_baked(list, slot, frame, keys, bakes);
+        });
+    }
+
     /// Appends the pictures of `slot` to `list` as quads, in drawing order, for a `frame`-sized
     /// target. `keys` names each file picture's texture for the atlas (by file name and load
     /// generation, or [`TextureKey::of_texture`]); a filtered picture's image comes with its own
@@ -77,11 +109,28 @@ impl<'a> PictureLayer<'a> {
         let mut run = GpuMaskRun::new(self.mask);
         for (_, picture) in placed {
             run.before(list, picture.mask_enabled);
-            if !self.file_quad(list, picture, frame, keys) {
+            // Placed at a character from the camera, so it moves with the map.
+            place_picture(list, picture, true);
+            if !self.file_quad_placed(list, picture, frame, keys) {
                 self.square_quad(list, picture, frame);
             }
         }
         run.finish(list);
+    }
+
+    /// [`Self::gpu_placed`] placed as [`Self::gpu_quads_scaled`] places, every picture moving
+    /// with the map.
+    pub fn gpu_placed_scaled(
+        &self,
+        list: &mut DrawList<'a>,
+        placed: &'a [(i32, Picture)],
+        frame: (u32, u32),
+        keys: &mut dyn FnMut(&str, &Texture) -> TextureKey,
+        placement: QuadPlacement,
+    ) {
+        list.placed(Some(placement), |list| {
+            self.gpu_placed(list, placed, frame, keys);
+        });
     }
 
     /// Appends `picture`'s quad when it is a window of a filled `<SQUARE>` (`false` for any other
@@ -133,6 +182,19 @@ impl<'a> PictureLayer<'a> {
 
     /// Appends `picture`'s quad when it is a file picture; `false` for a text or window picture.
     pub(super) fn file_quad(
+        &self,
+        list: &mut DrawList<'a>,
+        picture: &'a Picture,
+        frame: (u32, u32),
+        keys: &mut dyn FnMut(&str, &Texture) -> TextureKey,
+    ) -> bool {
+        // Every walk over the layer's pictures comes here first, window pictures included.
+        place_picture(list, picture, picture.link_to_scroll);
+        self.file_quad_placed(list, picture, frame, keys)
+    }
+
+    /// [`Self::file_quad`] once the list knows where `picture` goes.
+    fn file_quad_placed(
         &self,
         list: &mut DrawList<'a>,
         picture: &'a Picture,
@@ -227,6 +289,14 @@ impl<'a> PictureLayer<'a> {
         );
         true
     }
+}
+
+/// Tells a list drawing at the display's resolution how to place `picture` ([`DrawList::placed`];
+/// otherwise nothing).
+fn place_picture(list: &mut DrawList<'_>, picture: &Picture, moves: bool) {
+    let look = picture.effect_look();
+    let exact = look.zoom_width.unsigned_abs() == 100 && look.zoom_height.unsigned_abs() == 100;
+    list.place_picture(moves, picture.nearest_scaling, exact);
 }
 
 /// Appends `quad`; when its paint is brighter than 255 in any channel, as two quads: the capped

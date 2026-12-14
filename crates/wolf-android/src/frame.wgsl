@@ -17,9 +17,9 @@ struct FrameUniforms {
     // 0: the texture holds blue, green, red (the CPU frame's packing); 1: red, green, blue (a
     // frame the scene renderer drew, copied in VRAM).
     channels: u32,
-    // Pad the struct to the 16-byte multiple a struct holding a vec4 has.
-    pad1: u32,
-    pad2: u32,
+    // The scene's size in the game's own pixels, which the retro filters follow: a frame drawn
+    // at the display's resolution holds more texels than that. 0 for the texture's size.
+    logical_source: vec2<u32>,
 };
 
 @group(0) @binding(0) var<uniform> u: FrameUniforms;
@@ -67,10 +67,10 @@ fn nearest_texel(local: vec2<u32>) -> vec3<f32> {
     return texel_rgb(c);
 }
 
-// How many screen pixels a texel covers (at least one): the width of the band over which a
-// sharp pixel is smoothed.
-fn texel_scale() -> f32 {
-    let ratio = vec2<f32>(u.viewport.zw) / vec2<f32>(u.source);
+// How many screen pixels a texel of a `size` picture covers (at least one): the width of the
+// band over which a sharp pixel is smoothed, and how strong a retro filter may be.
+fn texel_scale(size: vec2<u32>) -> f32 {
+    let ratio = vec2<f32>(u.viewport.zw) / vec2<f32>(size);
     return max(1.0, min(ratio.x, ratio.y));
 }
 
@@ -82,7 +82,7 @@ fn sharp_uv(uv: vec2<f32>) -> vec2<f32> {
     let q = uv * src - vec2<f32>(0.5, 0.5);
     let base = floor(q);
     let f = q - base;
-    let s = texel_scale();
+    let s = texel_scale(u.source);
     let g = clamp((f - vec2<f32>(0.5, 0.5)) * s + vec2<f32>(0.5, 0.5), vec2<f32>(0.0), vec2<f32>(1.0));
     return (base + vec2<f32>(0.5, 0.5) + g) / src;
 }
@@ -95,6 +95,12 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     // The center of the viewport pixel, as a fraction of the picture. The levels below are
     // explicit because a branch on a uniform is not enough for implicit derivatives everywhere.
     let uv = (vec2<f32>(local) + vec2<f32>(0.5, 0.5)) / vec2<f32>(u.viewport.zw);
+    let logical = select(u.source, u.logical_source, u.logical_source.x > 0u && u.logical_source.y > 0u);
+    // A frame drawn at the viewport's size is already scaled (and already sharp-bilinear): it
+    // is shown texel for pixel, not filtered a second time.
+    if (u.sampling <= 2u && all(u.source == u.viewport.zw)) {
+        return vec4<f32>(nearest_texel(local), 1.0);
+    }
     if (u.sampling == 1u) {
         let s = textureSampleLevel(pixels, smp, uv, 0.0);
         return vec4<f32>(texel_rgb(s), 1.0);
@@ -108,10 +114,10 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         // each source row, the red, green and blue columns of the shadow mask, and a vignette.
         let s = textureSampleLevel(pixels, smp, sharp_uv(uv), 0.0);
         var color = texel_rgb(s);
-        let rows = uv.y * f32(u.source.y) - 0.5;
+        let rows = uv.y * f32(logical.y) - 0.5;
         let scan = 0.78 + 0.22 * cos(6.2831853 * rows);
         // The effect fades in with the size of a texel, where a scanline is wider than a pixel.
-        let strength = clamp(texel_scale() - 1.0, 0.0, 1.0);
+        let strength = clamp(texel_scale(logical) - 1.0, 0.0, 1.0);
         var mask = vec3<f32>(0.96, 0.96, 0.96);
         mask[local.x % 3u] = 1.0;
         let centered = uv * 2.0 - vec2<f32>(1.0, 1.0);
@@ -124,8 +130,8 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         // A handheld's LCD: crisp texels with a dark gap along the top and left of each, and a
         // warm response once a texel is wide enough for the grid to show.
         var color = nearest_texel(local);
-        let cell = fract(uv * vec2<f32>(u.source));
-        let scale = texel_scale();
+        let cell = fract(uv * vec2<f32>(logical));
+        let scale = texel_scale(logical);
         let strength = clamp(scale - 1.0, 0.0, 1.0);
         if (cell.x < 0.15 || cell.y < 0.15) {
             color = color * mix(1.0, 0.82, strength);

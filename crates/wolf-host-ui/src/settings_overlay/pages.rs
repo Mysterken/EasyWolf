@@ -12,7 +12,14 @@ use super::{Kind, Setting, SettingsTab};
 const FLAT_SETTINGS_MAX: usize = 6;
 
 /// The settings of the Display tab that only the Slint modal has a row for.
-pub(crate) const DISPLAY_EXTRA_KEYS: [&str; 3] = ["portrait_position", "theme_mode", "vsync_mode"];
+pub(crate) const DISPLAY_EXTRA_KEYS: [&str; 6] = [
+    "portrait_position",
+    "theme_mode",
+    "vsync_mode",
+    "frame_interpolation",
+    "subpixel_scrolling",
+    "camera_smoothing",
+];
 
 /// Whether `policy` shows the row of `setting`.
 pub(crate) fn shows(policy: &SettingsPolicy, setting: Setting) -> bool {

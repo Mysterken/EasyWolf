@@ -5,7 +5,7 @@ use wolf_render::Color;
 use wolf_render::overlay::HudCorner;
 
 use crate::settings_overlay::SettingsTab;
-use wolf_host::settings::{HudMode, TapDashMode};
+use wolf_host::settings::{CameraSmoothing, HudMode, TapDashMode};
 
 fn session() -> SettingsSession {
     SettingsSession::new(PlayerSettings::default())
@@ -2069,4 +2069,30 @@ fn the_sliders_scale_a_spoken_command_once() {
     interpreter.resume(&wolf_core::ControlInput::NONE, &mut host.events.world);
     // 100, under SE 50 %, under master 80 %.
     assert_eq!(*spoken.borrow(), [Some(40)]);
+}
+
+#[test]
+fn the_smoothness_settings_reach_the_host_at_the_start_and_after_an_edit() {
+    let mut session = SettingsSession::new(PlayerSettings {
+        frame_interpolation: false,
+        subpixel_scrolling: false,
+        camera_smoothing: CameraSmoothing::Smooth,
+        ..PlayerSettings::default()
+    });
+    let mut host = host();
+    session.sync_host(&mut host, false);
+    assert!(!host.frame_interpolation);
+    assert!(!host.subpixel_scrolling);
+    assert_eq!(host.camera_smoothing, CameraSmoothing::Smooth);
+
+    session.replace_settings(PlayerSettings {
+        frame_interpolation: true,
+        subpixel_scrolling: true,
+        camera_smoothing: CameraSmoothing::Subtle,
+        ..PlayerSettings::default()
+    });
+    session.sync_host(&mut host, false);
+    assert!(host.frame_interpolation);
+    assert!(host.subpixel_scrolling);
+    assert_eq!(host.camera_smoothing, CameraSmoothing::Subtle);
 }

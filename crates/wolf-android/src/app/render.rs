@@ -2,6 +2,49 @@
 //! settings of the library screen.
 
 use super::*;
+
+/// The time between two frames drawn between ticks when presenting does not pace them: 120 a
+/// second.
+pub(super) const UNPACED_FRAME_INTERVAL: Duration = Duration::from_micros(8_333);
+
+/// What a drawn frame depends on while the game stands still: the screen, the extended map and
+/// the display size the scene is drawn at.
+pub(super) type FrameFor = ((u32, u32), bool, Option<(u32, u32)>);
+
+/// When the next frame between two ticks is due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct NextFrame {
+    /// Ask the window for a frame now.
+    pub(super) redraw: bool,
+    /// Wake then for the following one, if that is before the next tick.
+    pub(super) wake: Option<Instant>,
+}
+
+/// The next frame of a game in motion. A presenter that waits for the display is asked at once,
+/// and the wait paces it; else frames are [`UNPACED_FRAME_INTERVAL`] apart.
+pub(super) fn next_motion_frame(
+    waits_for_vblank: bool,
+    last_render: Option<Instant>,
+    now: Instant,
+) -> NextFrame {
+    if waits_for_vblank {
+        return NextFrame {
+            redraw: true,
+            wake: None,
+        };
+    }
+    let due = last_render.map_or(now, |last| last + UNPACED_FRAME_INTERVAL);
+    let redraw = now >= due;
+    NextFrame {
+        redraw,
+        wake: Some(if redraw {
+            now + UNPACED_FRAME_INTERVAL
+        } else {
+            due
+        }),
+    }
+}
+
 impl MobileApp {
     /// The system's theme as the window reports it (`None` when it cannot): for the player whose
     /// theme mode is "System".
@@ -58,18 +101,27 @@ impl MobileApp {
     /// settings, the developer HUD and the Quick Actions pill, or the touch editor's chrome.
     pub(super) fn redraw_game(&mut self) {
         self.sync_extend_aspect();
+        // Before the frame is drawn: its display size follows where the presenter places it.
+        if let Some(presenter) = &mut self.presenter {
+            let settings = self.session.settings();
+            presenter.set_display(
+                settings.scale_mode,
+                settings.portrait_position,
+                settings.filter_mode,
+            );
+        }
         self.draw_game_frame();
         let Some(presenter) = &mut self.presenter else {
             return;
         };
         let settings = self.session.settings();
-        presenter.set_display(
-            settings.scale_mode,
-            settings.portrait_position,
-            settings.filter_mode,
-        );
         presenter.set_vsync(settings.vsync_mode);
-        presenter.set_frame_rate(LOCKED_GAME_FRAME_RATE_HZ);
+        // Frames between ticks take whatever rate the display runs at.
+        presenter.set_frame_rate(if self.host.frame_interpolation {
+            NO_FRAME_RATE_PREFERENCE_HZ
+        } else {
+            LOCKED_GAME_FRAME_RATE_HZ
+        });
         let (width, height) = self.screen;
         let detailed = settings.hud_mode == HudMode::Detailed;
         let ui_scale = settings.ui_scale;
@@ -98,10 +150,56 @@ impl MobileApp {
         });
     }
 
+    /// Whether frames are to be drawn between the ticks: a game is running and something on
+    /// screen is still on its way.
+    pub(super) fn draws_between_ticks(&self) -> bool {
+        matches!(self.mode, Mode::Game)
+            && !self.game_stands_still()
+            && self.host.frame_interpolation
+            && self.host.has_visual_motion()
+    }
+
+    /// The display size to draw the game's frame at, so it is shown texel for pixel: with
+    /// "Subpixel Scrolling" on and the GPU drawing the frames.
+    fn display_output_size(&self) -> Option<(u32, u32)> {
+        if !self.host.subpixel_scrolling || self.host.gpu_frame().is_none() {
+            return None;
+        }
+        self.presenter
+            .as_ref()?
+            .target_display_size(self.host.scene_size())
+    }
+
+    /// Renders the frame shown at `now` and returns the display size it was drawn for. A game
+    /// standing still is drawn as its last tick left it; a running one as far between its last
+    /// two ticks as `now` is.
+    fn render_at(&mut self, frozen: bool, now: Instant) -> Option<(u32, u32)> {
+        let output = self.display_output_size();
+        if !frozen {
+            let since = self
+                .last_render
+                .replace(now)
+                .map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
+            let alpha = self.timestep.alpha(now);
+            self.host.render_frame_at(alpha, since, output);
+            return output;
+        }
+        // The time it stands still is not a frame interval.
+        self.last_render = None;
+        self.host.render_frame_at(1.0, Duration::ZERO, output);
+        // The frame just drawn may be the first to tell the display size, or to change the
+        // scene's: no other one follows while the game stands still.
+        let settled = self.display_output_size();
+        if settled != output {
+            self.host.render_frame_at(1.0, Duration::ZERO, settled);
+        }
+        settled
+    }
+
     /// Draws the game's frame for a redraw. The settings stand the game still, so the frame shown
     /// is the one it froze on, and drawing it again at every frame of a drag on the drawer is
     /// what a phone cannot afford. It is drawn again only for what shapes it: the screen it fills
-    /// and the extended map. Returns whether it drew.
+    /// and the extended map, and the size it is shown at. Returns whether it drew.
     pub(super) fn draw_game_frame(&mut self) -> bool {
         let frozen = self.game_stands_still();
         // Game.exe runs a tick before its first draw: a frame shown before one would flash the
@@ -111,7 +209,8 @@ impl MobileApp {
             self.host.step();
             self.has_stepped = true;
         }
-        let frame_for = (self.screen, self.session.settings().extend_map);
+        let extend_map = self.session.settings().extend_map;
+        let mut frame_for = (self.screen, extend_map, self.display_output_size());
         let draw = !frozen || self.frozen_frame_for != Some(frame_for);
         if draw {
             // The frames are drawn with the scene renderer of the presenter's GPU, if it has one.
@@ -119,7 +218,7 @@ impl MobileApp {
                 presenter.sync_scene_renderer(&mut self.host);
             }
             let began = Instant::now();
-            self.host.render();
+            frame_for.2 = self.render_at(frozen, began);
             let spent = began.elapsed();
             self.host.record_draw(spent);
             self.pacing.note_render(spent);

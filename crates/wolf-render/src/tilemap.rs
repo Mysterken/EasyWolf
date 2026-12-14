@@ -300,6 +300,8 @@ pub(crate) struct TileBlit<'a> {
     pub(crate) texture: &'a Texture,
     pub(crate) src: Rect,
     pub(crate) at: (i32, i32),
+    /// The same corner in world pixels, for a draw that keeps the camera's sub-pixel fraction.
+    pub(crate) world: (f32, f32),
 }
 
 /// Which tiles of a layer a pass draws: the layer, its star filter, the map rows (all the visible
@@ -378,15 +380,17 @@ pub(crate) fn walk_layer<'a>(
             let world_x = col as f32 * tile_size as f32;
             let world_y = row as f32 * tile_size as f32;
             let screen = camera.world_to_screen(world_x, world_y);
+            let corner = (screen, (world_x, world_y));
             if raw >= AUTOTILE_ID_BASE {
                 let ground = need_ground_under_autotile.then_some(ground_source);
-                autotile_cell_blits(view, (raw, slot), screen, ground, &mut emit);
+                autotile_cell_blits(view, (raw, slot), corner, ground, &mut emit);
             } else {
                 let src = tile_source_rect(raw, tile_size);
                 emit(TileBlit {
                     texture: view.texture,
                     src,
                     at: screen,
+                    world: (world_x, world_y),
                 });
             }
         }
@@ -439,13 +443,14 @@ fn pass_accepts(
     }
 }
 
-/// The tiles of the autotile `raw` (chip `slot`) at the camera-relative `screen`: on the ground
+/// The tiles of the autotile `raw` (chip `slot`) at the camera-relative `screen` (`world` in the
+/// map's own pixels): on the ground
 /// (`ground`, the base tile's source), base tile 0 where it shows through its transparent pixels,
 /// then its four quarters ([`render_autotile`]'s).
 fn autotile_cell_blits<'a>(
     view: &TileMapView<'a>,
     (raw, slot): (u32, usize),
-    screen: (i32, i32),
+    (screen, world): ((i32, i32), (f32, f32)),
     ground: Option<Rect>,
     emit: &mut impl FnMut(TileBlit<'a>),
 ) {
@@ -465,6 +470,7 @@ fn autotile_cell_blits<'a>(
             texture: view.texture,
             src: ground_source,
             at: screen,
+            world,
         });
     }
     let offset = i32::try_from(tile_size / 2).unwrap_or(i32::MAX);
@@ -478,6 +484,7 @@ fn autotile_cell_blits<'a>(
             texture,
             src,
             at: (screen.0.saturating_add(dx), screen.1.saturating_add(dy)),
+            world: (world.0 + qx as f32, world.1 + qy as f32),
         });
     }
 }

@@ -74,7 +74,7 @@ use crate::probe::{
     probe_tap_path, waits_for_basic_keys,
 };
 use crate::refusal::{ProtectionGuard, Refusal};
-use crate::settings::TapDashMode;
+use crate::settings::{CameraSmoothing, TapDashMode};
 use crate::speech::{SpeechEngine, SpeechSlot};
 use crate::target::target_for;
 use crate::text_entry::{EntryKey, TextEntry};
@@ -93,6 +93,7 @@ mod input_ring;
 #[cfg(feature = "mem-stats")]
 mod mem_report;
 mod prepared;
+mod presentation;
 mod render;
 mod save_manager;
 mod savestate;
@@ -883,6 +884,20 @@ pub struct EngineHost {
     /// engine feature: Game.exe has no such input). On by default, and
     /// idle while a game reads the mouse itself (`MOUSE_OWNERSHIP_TICKS`).
     pub tap_to_walk: bool,
+    /// Whether a frame drawn between two ticks ([`Self::render_frame_at`]) shows motion part of
+    /// the way from one to the next (the "Frame Interpolation" setting). On by default.
+    pub frame_interpolation: bool,
+    /// Whether the map scrolls in steps of a display pixel instead of a game pixel (the
+    /// "Subpixel Scrolling" setting). On by default. It takes effect on the frames a GPU
+    /// renderer draws for a display size given to [`Self::render_frame_at`]; the others are
+    /// drawn at the game's resolution.
+    pub subpixel_scrolling: bool,
+    /// How much the drawn camera eases behind the game's (the "Camera Smoothing" setting). It
+    /// changes only what is shown. Off by default; it moves on only in
+    /// [`Self::render_frame_at`], by the time that is given.
+    pub camera_smoothing: CameraSmoothing,
+    /// The last two ticks and the drawn camera, for frames between ticks.
+    motion: presentation::MotionState,
     /// Ticks left in which a game that read the mouse still owns the clicks; reset to
     /// [`MOUSE_OWNERSHIP_TICKS`] by each tick that reads it.
     mouse_hold: u32,
@@ -1254,6 +1269,10 @@ impl EngineHost {
             frame_generation: next_generation_base(),
             audio_telemetry: None,
             tap_to_walk: true,
+            frame_interpolation: true,
+            subpixel_scrolling: true,
+            camera_smoothing: CameraSmoothing::Off,
+            motion: presentation::MotionState::default(),
             mouse_hold: 0,
             tap_interact: true,
             tap_interaction: None,
@@ -1495,8 +1514,10 @@ impl EngineHost {
         // A transfer waits for its map: nothing runs, the screen stays as the
         // transition left it.
         if self.pending_transfer.is_some() {
+            self.motion.hold();
             return;
         }
+        self.begin_motion_tick();
         let replaying = self.probe_replay.is_some() && self.replay_ticks_per_step > 1;
         if let Some((ring, _)) = &self.trace_ring {
             ring.borrow_mut().set_tick(self.tick_count);
@@ -1536,6 +1557,7 @@ impl EngineHost {
         self.load_leader_sprite();
         self.load_follower_sprites();
         self.load_event_sheets();
+        self.prewarm_gpu_sheets();
         for command in self.events.take_unsupported() {
             let message = format!("skipped {}", self.describe(&command));
             self.record_fault(FaultCategory::SkippedOpcode, message);
@@ -1557,6 +1579,7 @@ impl EngineHost {
         self.choice_fade.step(choosing, show_window);
         self.continue_icon.step(self.window_skin.pause_frames);
         self.update_camera();
+        self.end_motion_tick();
     }
 
     /// The clocks of a tick: the text and date variables, the tick count, the play time, the
@@ -1715,64 +1738,6 @@ impl EngineHost {
         if let Some(bgm) = self.mixer.bgm() {
             self.audio.play_bgm(bgm);
         }
-    }
-
-    /// Loads the fonts the game names: the game's own, then the host's
-    /// (see [`crate::fonts`]).
-    fn assign_fonts(&mut self) {
-        assign_fonts_on_demand(
-            &mut self.fonts.borrow_mut(),
-            &self.font_names,
-            &self.game_fonts,
-            self.system_fonts,
-        );
-    }
-
-    /// Makes the host's installed fonts available to the game: slots whose
-    /// family the game folder does not hold are looked up among them.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn use_system_fonts(&mut self) {
-        self.system_fonts = Some(FontLibrary::system_ref);
-        self.assign_fonts();
-    }
-
-    /// Adds font files found outside the `Data` folder (the game folder's
-    /// own) to the game's fonts and loads the families the game names from
-    /// them.
-    pub fn add_game_fonts(&mut self, fonts: impl IntoIterator<Item = Vec<u8>>) {
-        for bytes in fonts {
-            self.game_fonts.add_font_data(bytes);
-        }
-        self.assign_fonts();
-    }
-
-    /// Loads the TrueType or OpenType font in `bytes` into font `slot`
-    /// (`0..=3`: the primary font and the sub-fonts `\font[1..=3]`),
-    /// replacing what the lookup of the game's families put there. A font
-    /// that does not parse is ignored with a warning.
-    pub fn set_font(&mut self, slot: usize, bytes: &[u8]) {
-        let loaded = self.fonts.borrow_mut().load_font_bytes(slot, bytes);
-        if let Err(error) = loaded {
-            (self.warn)(&format!("font slot {slot} not loaded: {error}"));
-        }
-    }
-
-    /// The font family `Game.dat` names for `slot` (`0..=3`); empty when it
-    /// names none.
-    pub fn font_name(&self, slot: usize) -> &str {
-        self.font_names.get(slot).map_or("", String::as_str)
-    }
-
-    /// The face the primary font gets at `lf_weight` (GDI's `lfWeight`, system
-    /// variable 125 times 100; the engine loads it at
-    /// `DEFAULT_UI_FONT_WEIGHT`), from the game's fonts and then the host's.
-    pub fn primary_face_at(&self, lf_weight: u16) -> Option<FontFace> {
-        primary_face(
-            self.font_name(0),
-            &self.game_fonts,
-            self.system_fonts.map(|host| host()),
-            fontdb::Weight(lf_weight),
-        )
     }
 
     /// Gives the play time (system variables 28 to 31) the host's monotonic clock and starts

@@ -59,6 +59,9 @@ pub enum FilterMode {
     Nearest,
     /// Bilinear smoothing.
     Linear,
+    /// Crisp pixels, smoothed only across the seam between two of them. The
+    /// 2D canvas cannot draw this and smooths the whole frame.
+    SharpBilinear,
 }
 
 impl FilterMode {
@@ -66,7 +69,7 @@ impl FilterMode {
     pub fn image_rendering(self) -> &'static str {
         match self {
             Self::Nearest => "pixelated",
-            Self::Linear => "auto",
+            Self::Linear | Self::SharpBilinear => "auto",
         }
     }
 
@@ -74,7 +77,7 @@ impl FilterMode {
     fn gl_filter(self) -> u32 {
         match self {
             Self::Nearest => Gl::NEAREST,
-            Self::Linear => Gl::LINEAR,
+            Self::Linear | Self::SharpBilinear => Gl::LINEAR,
         }
     }
 }
@@ -120,12 +123,11 @@ impl From<wolf_host::ScaleMode> for ScaleMode {
 impl From<wolf_host::FilterMode> for FilterMode {
     fn from(mode: wolf_host::FilterMode) -> Self {
         match mode {
-            // The page's CSS only samples (`image-rendering`); it cannot draw scanlines or a pixel
-            // grid, so those two look like the plain filter nearest to them.
+            // The presenter draws neither scanlines nor a pixel grid, so those two look like the
+            // plain filter nearest to them.
             wolf_host::FilterMode::Nearest | wolf_host::FilterMode::LcdGrid => Self::Nearest,
-            wolf_host::FilterMode::Linear
-            | wolf_host::FilterMode::SharpBilinear
-            | wolf_host::FilterMode::CrtScanlines => Self::Linear,
+            wolf_host::FilterMode::Linear | wolf_host::FilterMode::CrtScanlines => Self::Linear,
+            wolf_host::FilterMode::SharpBilinear => Self::SharpBilinear,
         }
     }
 }
@@ -222,10 +224,24 @@ void main() {
 const FRAGMENT_SHADER: &str = "#version 300 es
 precision highp float;
 uniform sampler2D u_frame;
+uniform vec4 u_rect; // where the frame goes, as the vertex shader has it
+uniform int u_sharp; // 0: the sampler's filter as it is; 1: sharp bilinear
 in vec2 v_uv;
 out vec4 color;
+// The texel's center, moved toward its neighbor only across the seam between them, over one
+// screen pixel's width.
+vec2 sharp_uv(vec2 uv) {
+    vec2 source = vec2(textureSize(u_frame, 0));
+    vec2 ratio = u_rect.zw / source;
+    float scale = max(1.0, min(ratio.x, ratio.y));
+    vec2 q = uv * source - 0.5;
+    vec2 base = floor(q);
+    vec2 f = q - base;
+    vec2 g = clamp((f - 0.5) * scale + 0.5, 0.0, 1.0);
+    return (base + 0.5 + g) / source;
+}
 void main() {
-    color = texture(u_frame, v_uv);
+    color = texture(u_frame, u_sharp == 1 ? sharp_uv(v_uv) : v_uv);
 }
 ";
 
@@ -307,6 +323,7 @@ struct Resources {
     rect: WebGlUniformLocation,
     buffer: WebGlUniformLocation,
     sampler: WebGlUniformLocation,
+    sharp: WebGlUniformLocation,
 }
 
 impl Resources {
@@ -316,10 +333,11 @@ impl Resources {
             gl.get_uniform_location(&program, name)
                 .ok_or_else(|| failure(&format!("no uniform {name}")))
         };
-        let (rect, buffer, sampler) = (
+        let (rect, buffer, sampler, sharp) = (
             location("u_rect")?,
             location("u_buffer")?,
             location("u_frame")?,
+            location("u_sharp")?,
         );
         let corners = gl.create_buffer().ok_or_else(|| failure("no buffer"))?;
         gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&corners));
@@ -339,6 +357,7 @@ impl Resources {
             rect,
             buffer,
             sampler,
+            sharp,
         })
     }
 
@@ -597,6 +616,10 @@ impl WebGl2Presenter {
         gl.use_program(Some(&resources.program));
         gl.active_texture(Gl::TEXTURE0);
         gl.uniform1i(Some(&resources.sampler), 0);
+        gl.uniform1i(
+            Some(&resources.sharp),
+            i32::from(resources.filter == FilterMode::SharpBilinear),
+        );
         gl.uniform4f(
             Some(&resources.rect),
             layout.left as f32,
@@ -876,6 +899,10 @@ mod tests {
         assert_eq!(ScaleMode::from(Scale::Stretch), ScaleMode::Stretch);
         assert_eq!(FilterMode::from(Filter::Nearest), FilterMode::Nearest);
         assert_eq!(FilterMode::from(Filter::Linear), FilterMode::Linear);
+        assert_eq!(
+            FilterMode::from(Filter::SharpBilinear),
+            FilterMode::SharpBilinear
+        );
     }
 
     #[test]
@@ -891,6 +918,7 @@ mod tests {
         assert_eq!(FilterMode::default(), FilterMode::Nearest);
         assert_eq!(FilterMode::Nearest.gl_filter(), Gl::NEAREST);
         assert_eq!(FilterMode::Linear.gl_filter(), Gl::LINEAR);
+        assert_eq!(FilterMode::SharpBilinear.gl_filter(), Gl::LINEAR);
         assert_eq!(FilterMode::Nearest.image_rendering(), "pixelated");
         assert_eq!(FilterMode::Linear.image_rendering(), "auto");
     }

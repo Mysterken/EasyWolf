@@ -62,17 +62,21 @@ fn fs_flash(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     return store(vec4<u32>(rgb, color.a));
 }
 
-// Plain transition: the frozen frame at `a.x` over the target, where both have pixels.
+// The pixel of a `frozen_size` frame that lies under pixel `at` of a `size` target: `at` itself
+// when they are as large, the frozen frame stretched over the target otherwise.
+fn frozen_pixel(at: vec2<i32>, size: vec2<i32>, frozen_size: vec2<i32>) -> vec2<i32> {
+    return min(at * frozen_size / max(size, vec2<i32>(1)), frozen_size - 1);
+}
+
+// Plain transition: the frozen frame at `a.x` over the target.
 @fragment
 fn fs_transition(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let at = pixel(position);
     let color = load(source, at);
-    let size = vec2<i32>(textureDimensions(frozen));
-    if any(at >= size) {
-        return store(color);
-    }
+    let size = vec2<i32>(textureDimensions(source));
+    let frozen_at = frozen_pixel(at, size, vec2<i32>(textureDimensions(frozen)));
     let alpha = u32(params.a.x);
-    let rgb = div_255(load(frozen, at).rgb * alpha + color.rgb * (255u - alpha));
+    let rgb = div_255(load(frozen, frozen_at).rgb * alpha + color.rgb * (255u - alpha));
     return store(vec4<u32>(rgb, color.a));
 }
 
@@ -93,18 +97,16 @@ fn rule_coverage(border: i32, value: i32) -> u32 {
 fn fs_rule(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let at = pixel(position);
     let color = load(source, at);
-    let shared_size = min(vec2<i32>(textureDimensions(source)), vec2<i32>(textureDimensions(frozen)));
-    if any(at >= shared_size) {
-        return store(color);
-    }
+    let size = vec2<i32>(textureDimensions(source));
     let rule_size = params.b.zw;
-    let rule_at = min(at * rule_size / shared_size, rule_size - 1);
+    let rule_at = min(at * rule_size / max(size, vec2<i32>(1)), rule_size - 1);
     let value = i32(to_byte(textureLoad(masks, params.b.xy + rule_at, 0).r));
     let coverage = rule_coverage(255 - params.a.x, value);
     if coverage == 0u {
         return store(color);
     }
-    let rgb = div_255(load(frozen, at).rgb * coverage + color.rgb * (255u - coverage));
+    let frozen_at = frozen_pixel(at, size, vec2<i32>(textureDimensions(frozen)));
+    let rgb = div_255(load(frozen, frozen_at).rgb * coverage + color.rgb * (255u - coverage));
     return store(vec4<u32>(rgb, color.a));
 }
 

@@ -196,6 +196,89 @@ pub enum Shape {
         /// Whether pixels mapping outside the cell are dropped.
         clip: bool,
     },
+    /// [`Self::Axis`] in fractional target pixels, for frames drawn at the display's resolution:
+    /// a pixel is drawn when its center lies in the box, and takes the texel under that center.
+    FloatAxis {
+        /// Top-left corner in target pixels.
+        at: (f32, f32),
+        /// Width and height in target pixels.
+        size: (f32, f32),
+        /// Mirrors on the width and height axes.
+        flip: (bool, bool),
+    },
+}
+
+/// Where quads given in game pixels land on a target at the display's resolution
+/// ([`DrawList::placed`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QuadPlacement {
+    /// Target pixels per game pixel, on each axis.
+    pub scale: (f32, f32),
+    /// Added to every position before it is scaled, in game pixels.
+    pub shift: (f32, f32),
+    /// Whether quads that read the nearest texel read [`Filter::SharpBilinear`] instead, so that
+    /// a fractional scale draws every texel as wide as its neighbors.
+    pub smooth: bool,
+}
+
+/// `value` on the grid of 1/256 of a pixel. Both the difference of two such positions and its sum
+/// with the first are then exact, so boxes that share an edge share it to the last bit and leave
+/// no gap.
+fn snap(value: f32) -> f32 {
+    (value * 256.0).round() / 256.0
+}
+
+impl QuadPlacement {
+    /// The box from `min` to `max`, both in game pixels, as a [`Shape::FloatAxis`].
+    #[must_use]
+    pub fn float_axis(&self, min: (f32, f32), max: (f32, f32), flip: (bool, bool)) -> Shape {
+        let (left, top) = self.point(min);
+        let (right, bottom) = self.point(max);
+        Shape::FloatAxis {
+            at: (left, top),
+            size: (right - left, bottom - top),
+            flip,
+        }
+    }
+
+    fn point(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        (
+            snap((x + self.shift.0) * self.scale.0),
+            snap((y + self.shift.1) * self.scale.1),
+        )
+    }
+
+    /// `quad`, given in game pixels, where it lands on the target.
+    fn place(&self, quad: Quad) -> Quad {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "frame coordinates are small and exact in f32"
+        )]
+        let shape = match quad.shape {
+            Shape::Axis { at, size, flip } => {
+                let min = (at.0 as f32, at.1 as f32);
+                let max = (min.0 + size.0 as f32, min.1 + size.1 as f32);
+                self.float_axis(min, max, flip)
+            }
+            Shape::Affine { corners, clip } => Shape::Affine {
+                corners: corners.map(|corner| self.point(corner)),
+                clip,
+            },
+            Shape::FloatAxis { at, size, flip } => {
+                self.float_axis(at, (at.0 + size.0, at.1 + size.1), flip)
+            }
+        };
+        let filter = match quad.filter {
+            Filter::Nearest if self.smooth && quad.band.is_some() => Filter::SharpBilinearToned,
+            Filter::Nearest if self.smooth => Filter::SharpBilinear,
+            other => other,
+        };
+        Quad {
+            shape,
+            filter,
+            ..quad
+        }
+    }
 }
 
 /// How a stretched axis quad is sampled.
@@ -210,6 +293,12 @@ pub enum Filter {
     /// before the mix, as the CPU stretches an image it drew with the paint (a character under a
     /// map zoom-out). Above 255 brightness clamps, so the order matters.
     BilinearToned,
+    /// Each texel a flat block whose edges blend across one target pixel, never past the cell:
+    /// even texel widths under a fractional scale without the blur of [`Self::Bilinear`]. Only
+    /// [`Shape::FloatAxis`] quads are sampled this way.
+    SharpBilinear,
+    /// [`Self::SharpBilinear`] of the cell already painted, as [`Self::BilinearToned`].
+    SharpBilinearToned,
 }
 
 /// One textured quad.
@@ -313,6 +402,11 @@ pub struct DrawList<'a> {
     textures: Vec<TextureEntry<'a>>,
     by_key: HashMap<TextureKey, TexRef>,
     commands: Vec<Command>,
+    /// The placement [`Self::placed`] was given.
+    placement: Option<QuadPlacement>,
+    /// Applied to each quad as it is appended: [`Self::placement`], or what
+    /// [`Self::place_picture`] made of it for the picture being drawn.
+    current: Option<QuadPlacement>,
 }
 
 impl<'a> DrawList<'a> {
@@ -324,7 +418,37 @@ impl<'a> DrawList<'a> {
             textures: Vec::new(),
             by_key: HashMap::new(),
             commands: Vec::new(),
+            placement: None,
+            current: None,
         }
+    }
+
+    /// Runs `draw` with every quad it appends taken to be in game pixels and put on the target
+    /// by `placement` (`None` leaves them as they are). Effects cover the whole target either way.
+    pub fn placed<R>(
+        &mut self,
+        placement: Option<QuadPlacement>,
+        draw: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let outer = (self.placement, self.current);
+        (self.placement, self.current) = (placement, placement);
+        let result = draw(self);
+        (self.placement, self.current) = outer;
+        result
+    }
+
+    /// Inside [`Self::placed`], narrows the placement to the picture drawn next: only one that
+    /// `moves` with the map takes the shift, and one drawn pixel `exact` keeps the nearest texel
+    /// unless it is shifted. Outside [`Self::placed`] it does nothing.
+    pub(crate) fn place_picture(&mut self, moves: bool, nearest: bool, exact: bool) {
+        self.current = self.placement.map(|placement| {
+            let shift = if moves { placement.shift } else { (0.0, 0.0) };
+            QuadPlacement {
+                shift,
+                smooth: placement.smooth && !nearest && !(exact && shift == (0.0, 0.0)),
+                ..placement
+            }
+        });
     }
 
     /// The clear color.
@@ -425,9 +549,11 @@ impl<'a> DrawList<'a> {
 
     /// Appends `quad`, unless it cannot draw anything.
     pub fn push(&mut self, quad: Quad) {
+        let quad = self.current.map_or(quad, |placement| placement.place(quad));
         let empty_shape = match quad.shape {
             Shape::Axis { size, .. } => size.0 == 0 || size.1 == 0,
             Shape::Affine { .. } => false,
+            Shape::FloatAxis { size, .. } => size.0 <= 0.0 || size.1 <= 0.0,
         };
         if quad.paint.opacity == 0 || quad.cell.width == 0 || quad.cell.height == 0 || empty_shape {
             return;
@@ -563,6 +689,13 @@ impl<'a> DrawList<'a> {
                 print.word(4 | u64::from(clip));
                 for (x, y) in corners {
                     print.word(pair(x.to_bits(), y.to_bits()));
+                }
+            }
+            Shape::FloatAxis { at, size, flip } => {
+                print.word(8 | u64::from(flip.0) | u64::from(flip.1) << 1);
+                // Adding 0.0 turns -0.0, which draws the same, into 0.0.
+                for (x, y) in [at, size] {
+                    print.word(pair((x + 0.0).to_bits(), (y + 0.0).to_bits()));
                 }
             }
         }
@@ -787,11 +920,10 @@ pub fn instance(
         Shape::Axis { at, size, flip } => {
             bits |= if flip.0 { flag::FLIP_X } else { 0 };
             bits |= if flip.1 { flag::FLIP_Y } else { 0 };
-            if quad.filter != Filter::Nearest && size != (quad.cell.width, quad.cell.height) {
+            if matches!(quad.filter, Filter::Bilinear | Filter::BilinearToned)
+                && size != (quad.cell.width, quad.cell.height)
+            {
                 bits |= flag::BILINEAR;
-            }
-            if quad.filter == Filter::BilinearToned || quad.band.is_some() {
-                bits |= flag::PRE_TONE;
             }
             let dim = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
             ([0.0; 4], [0.0; 4], [at.0, at.1, dim(size.0), dim(size.1)])
@@ -801,7 +933,27 @@ pub fn instance(
             let [tl, tr, bl, br] = corners;
             ([tl.0, tl.1, tr.0, tr.1], [bl.0, bl.1, br.0, br.1], [0; 4])
         }
+        Shape::FloatAxis { at, size, flip } => {
+            bits |= flag::FLOAT_AXIS;
+            bits |= if flip.0 { flag::FLIP_X } else { 0 };
+            bits |= if flip.1 { flag::FLIP_Y } else { 0 };
+            // Even a box as large as its cell is filtered: it may lie between pixels, where the
+            // nearest texel would step a whole texel at a time.
+            bits |= match quad.filter {
+                Filter::Nearest => 0,
+                Filter::Bilinear | Filter::BilinearToned => flag::BILINEAR,
+                Filter::SharpBilinear | Filter::SharpBilinearToned => flag::SHARP_BILINEAR,
+            };
+            ([at.0, at.1, size.0, size.1], [0.0; 4], [0; 4])
+        }
     };
+    let toned = matches!(
+        quad.filter,
+        Filter::BilinearToned | Filter::SharpBilinearToned
+    );
+    if !matches!(quad.shape, Shape::Affine { .. }) && (toned || quad.band.is_some()) {
+        bits |= flag::PRE_TONE;
+    }
     if mask {
         bits |= flag::MASK;
     }
@@ -1238,5 +1390,96 @@ mod tests {
     fn rule_masks_average_the_channels() {
         let rule = Texture::from_rgba(2, 1, vec![Color::rgb(30, 60, 90), Color::WHITE]).unwrap();
         assert_eq!(rule_mask(&rule), vec![60, 255]);
+    }
+
+    fn float_quad(at: (f32, f32), size: (f32, f32), filter: Filter) -> Quad {
+        Quad {
+            shape: Shape::FloatAxis {
+                at,
+                size,
+                flip: (true, false),
+            },
+            filter,
+            ..quad(0, BlendMode::Normal)
+        }
+    }
+
+    #[test]
+    fn a_float_box_is_packed_with_its_sampling_even_at_its_own_size() {
+        let at_home = ((0, 0), (8, 8));
+        for (filter, bits) in [
+            (Filter::Nearest, 0),
+            (Filter::Bilinear, flag::BILINEAR),
+            (Filter::SharpBilinear, flag::SHARP_BILINEAR),
+            (
+                Filter::SharpBilinearToned,
+                flag::SHARP_BILINEAR | flag::PRE_TONE,
+            ),
+        ] {
+            let quad = float_quad((0.25, 0.5), (4.0, 4.0), filter);
+            let packed = instance(&quad, at_home, 0, false);
+            assert_eq!(packed.flags[0], flag::FLOAT_AXIS | flag::FLIP_X | bits);
+            assert_eq!(packed.corners_top, [0.25, 0.5, 4.0, 4.0]);
+        }
+    }
+
+    #[test]
+    fn empty_float_boxes_are_skipped_and_the_sign_of_zero_is_not_a_change() {
+        let printed = |at, size| {
+            let pixels = Texture::from_rgba(4, 4, vec![Color::WHITE; 16]).unwrap();
+            let mut list = DrawList::new(Color::BLACK);
+            list.texture_by_content(&pixels);
+            list.push(float_quad(at, size, Filter::Nearest));
+            (list.commands().len(), list.fingerprint((8, 8)))
+        };
+        assert_eq!(printed((0.0, 0.0), (0.0, 4.0)).0, 0);
+        assert_eq!(printed((0.0, 0.0), (4.0, -1.0)).0, 0);
+        assert_eq!(
+            printed((0.0, 0.0), (4.0, 4.0)),
+            printed((-0.0, -0.0), (4.0, 4.0))
+        );
+        assert_ne!(
+            printed((0.0, 0.0), (4.0, 4.0)),
+            printed((0.25, 0.0), (4.0, 4.0))
+        );
+    }
+
+    #[test]
+    fn placed_quads_land_scaled_with_shared_edges() {
+        let placement = QuadPlacement {
+            scale: (2.5, 3.0),
+            shift: (-0.3, 0.0),
+            smooth: true,
+        };
+        let mut list = DrawList::new(Color::BLACK);
+        list.placed(Some(placement), |list| {
+            for x in [0, 4] {
+                list.blit(TexRef(0), Rect::new(0, 0, 4, 4), (x, 1), Paint::PLAIN);
+            }
+        });
+        list.blit(TexRef(0), Rect::new(0, 0, 4, 4), (0, 0), Paint::PLAIN);
+        let boxes: Vec<(Shape, Filter)> = list
+            .commands()
+            .iter()
+            .filter_map(|command| match command {
+                Command::Quad(quad) => Some((quad.shape, quad.filter)),
+                Command::Effect(_) => None,
+            })
+            .collect();
+        let [
+            (
+                Shape::FloatAxis {
+                    at: first, size, ..
+                },
+                Filter::SharpBilinear,
+            ),
+            (Shape::FloatAxis { at: second, .. }, Filter::SharpBilinear),
+            (Shape::Axis { .. }, Filter::Nearest),
+        ] = boxes[..]
+        else {
+            panic!("unexpected {boxes:?}");
+        };
+        assert_eq!(first.0 + size.0, second.0);
+        assert_eq!((first.1, size.1), (3.0, 12.0));
     }
 }

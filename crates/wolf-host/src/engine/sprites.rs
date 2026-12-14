@@ -151,16 +151,8 @@ impl EngineHost {
             .actors
             .iter()
             .filter_map(|actor| actor.sprite.as_deref());
-        // The extra sheets (command 290 type 51) of the hero, the followers and the events load
-        // like any character sheet.
-        let overlays = self
-            .events
-            .actors
-            .iter()
-            .chain((0..FOLLOWER_COUNT).filter_map(|slot| self.events.follower_actor(slot)))
-            .chain(std::iter::once(&self.events.hero))
-            .flat_map(|actor| actor.overlay_layers().values())
-            .map(String::as_str);
+        // The extra sheets load like any character sheet.
+        let overlays = self.overlay_sheet_names();
         for name in pages
             .chain(actors)
             .chain(self.events.hero.sprite.as_deref())
@@ -183,7 +175,7 @@ impl EngineHost {
                 (name, paths)
             })
             .collect();
-        for (name, texture) in load_textures(files, requests) {
+        for (name, texture) in load_textures_ahead(files, requests, self.warm_files.as_deref()) {
             if let Some(texture) = texture {
                 self.event_textures.insert(name, texture);
             } else if event_sheet_paths(&name)
@@ -204,6 +196,17 @@ impl EngineHost {
             );
             self.missing_sprites.insert(name);
         }
+    }
+
+    /// The extra sheets (command 290 type 51) the hero, the followers and the events wear.
+    pub(super) fn overlay_sheet_names(&self) -> impl Iterator<Item = &str> {
+        self.events
+            .actors
+            .iter()
+            .chain((0..FOLLOWER_COUNT).filter_map(|slot| self.events.follower_actor(slot)))
+            .chain(std::iter::once(&self.events.hero))
+            .flat_map(|actor| actor.overlay_layers().values())
+            .map(String::as_str)
     }
 
     /// The files of the pictures in the scene now, whose images the frame needs.

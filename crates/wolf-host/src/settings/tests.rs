@@ -70,6 +70,9 @@ fn default_text() -> String {
          hud_mode=off\n\
          hud_corner=top_right\n\
          extend_map=0\n\
+         frame_interpolation=1\n\
+         subpixel_scrolling=1\n\
+         camera_smoothing=off\n\
          ui_scale=1.00\n\
          theme_mode=system\n\
          portrait_position=top\n\
@@ -115,6 +118,9 @@ fn everything_changed() -> PlayerSettings {
         hud_mode: HudMode::Detailed,
         hud_corner: HudCorner::BottomLeft,
         extend_map: true,
+        frame_interpolation: false,
+        subpixel_scrolling: false,
+        camera_smoothing: CameraSmoothing::Smooth,
         ui_scale: UiSize::Large.scale(),
         theme_mode: ThemeMode::Light,
         portrait_position: PortraitPosition::Center,
@@ -551,6 +557,26 @@ fn the_default_text_parses_back_to_the_defaults() {
 }
 
 #[test]
+fn motion_settings_default_to_interpolated_and_unsmoothed() {
+    let d = PlayerSettings::default();
+    assert!(d.frame_interpolation);
+    assert!(d.subpixel_scrolling);
+    assert_eq!(d.camera_smoothing, CameraSmoothing::Off);
+    assert_eq!(d.filter_mode, FilterMode::Nearest);
+    let off = PlayerSettings::parse("frame_interpolation=0\nsubpixel_scrolling=false\n");
+    assert!(!off.frame_interpolation && !off.subpixel_scrolling);
+    let garbage = PlayerSettings::parse(
+        "frame_interpolation=maybe\nsubpixel_scrolling=\ncamera_smoothing=floaty\n",
+    );
+    assert!(garbage.frame_interpolation && garbage.subpixel_scrolling);
+    assert_eq!(garbage.camera_smoothing, CameraSmoothing::Off);
+    assert_eq!(
+        PlayerSettings::parse("camera_smoothing= Subtle \n").camera_smoothing,
+        CameraSmoothing::Subtle
+    );
+}
+
+#[test]
 fn every_setting_survives_a_round_trip_through_the_text() {
     let changed = everything_changed();
     assert_eq!(PlayerSettings::parse(&changed.to_text()), changed);
@@ -588,6 +614,18 @@ fn every_enum_value_survives_a_round_trip_and_is_written_lowercase_with_undersco
         };
         assert!(s.to_text().contains(&format!("filter_mode={text}\n")));
         assert_eq!(PlayerSettings::parse(&s.to_text()).filter_mode, mode);
+    }
+    for (mode, text) in [
+        (CameraSmoothing::Off, "off"),
+        (CameraSmoothing::Subtle, "subtle"),
+        (CameraSmoothing::Smooth, "smooth"),
+    ] {
+        let s = PlayerSettings {
+            camera_smoothing: mode,
+            ..Default::default()
+        };
+        assert!(s.to_text().contains(&format!("camera_smoothing={text}\n")));
+        assert_eq!(PlayerSettings::parse(&s.to_text()).camera_smoothing, mode);
     }
     for (mode, text) in [
         (HudMode::Off, "off"),

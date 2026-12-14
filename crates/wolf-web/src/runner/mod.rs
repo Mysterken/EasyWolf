@@ -137,8 +137,8 @@ impl Runner {
     }
 
     /// Runs the ticks due at `now` (a `requestAnimationFrame` timestamp)
-    /// and presents the frame if any ran; MIDI music is rendered ahead
-    /// every frame.
+    /// and presents the frame if any ran, or if something on screen is still
+    /// moving between two ticks; MIDI music is rendered ahead every frame.
     pub(super) fn frame(&mut self, now: f64) {
         self.transfer_guard.tick();
         self.guard_transfer();
@@ -155,8 +155,16 @@ impl Runner {
         self.modal_gamepad();
         // The modal stands the game still, and so does a page the pack pauses out of focus; the
         // time that passes is not caught up afterwards (the clock has counted those ticks).
-        if ticks == 0 || self.session.freezes_game() || self.page.paused() {
+        let stands_still = self.session.freezes_game() || self.page.paused();
+        if stands_still {
+            self.clock.pause_frames();
+        }
+        if ticks == 0 || stands_still {
             self.audio.pump();
+            // A display faster than the game shows the motion between its ticks.
+            if !stands_still && self.host.has_visual_motion() {
+                self.draw_game_frame(now);
+            }
             // A switch still sliding on the open modal asks for frames as well.
             if std::mem::take(&mut self.overlay_dirty) || self.session.is_animating() {
                 self.refresh_overlay();
@@ -199,14 +207,22 @@ impl Runner {
             self.session.settings().extend_map,
             (canvas.client_width(), canvas.client_height()),
         ));
+        self.draw_game_frame(now);
+        self.overlay_dirty = false;
+        self.refresh_overlay();
+    }
+
+    /// Draws the frame shown at `now`, as far between the last two ticks as
+    /// `now` is, and presents it.
+    fn draw_game_frame(&mut self, now: f64) {
+        let since = self.clock.frame_interval(now);
+        let alpha = self.clock.alpha(now);
         let began = now_ms();
-        self.host.render();
+        self.host.render_frame_at(alpha, since, None);
         self.host.record_draw(Duration::from_secs_f64(
             (now_ms() - began).max(0.0) / 1000.0,
         ));
         self.present_frame();
-        self.overlay_dirty = false;
-        self.refresh_overlay();
     }
 
     /// Shows the host's frame; a frame already uploaded is not uploaded again.
@@ -238,6 +254,11 @@ impl Runner {
     pub(super) fn apply_settings(&mut self) {
         self.session
             .sync_host(&mut self.host, self.no_clip_chord.held());
+        // How frames are drawn between ticks.
+        let settings = self.session.settings();
+        self.host.frame_interpolation = settings.frame_interpolation;
+        self.host.subpixel_scrolling = settings.subpixel_scrolling;
+        self.host.camera_smoothing = settings.camera_smoothing;
         self.sync_quick_bar();
         // The developer panel's Copy, Report and Bundle chips; the browser saves no bundle, so
         // Bundle copies the report.

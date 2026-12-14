@@ -4,6 +4,7 @@
 //! CPU rasterizer and by the GPU from [`SceneQuads`]. Skips without a `wgpu` adapter.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use wolf_core::collision::{AUTOTILE_ID_BASE, BASE_TILE_SLOT_OFFSET};
 use wolf_core::fog::FogBlend;
@@ -18,13 +19,15 @@ use crate::camera::Camera2D;
 use crate::entity::{EntityGraphic, RenderEntity, Shadow};
 use crate::fog::Fog;
 use crate::gpu::key::TextureKey;
-use crate::gpu::scene::SceneQuads;
+use crate::gpu::scene::{SceneQuads, SceneTransform, SubpixelDrift};
+use crate::gpu::{Filter, Paint, rule_mask};
 use crate::panorama::Panorama;
 use crate::picture::{InlineImages, PictureLayer, PictureOrder, PictureSlot};
 use crate::scene::{PictureStack, Scene, render_scene, render_scene_stacked};
 use crate::sprite::{SheetFacing, SheetLayout};
 use crate::test_support::{bitmap_fonts, test_map, test_tileset};
-use crate::texture::Texture;
+use crate::texture::{Rect, Texture};
+use crate::transition::{apply_rule_transition, apply_transition};
 
 const TILE: u32 = 16;
 pub(super) const FRAME: (u32, u32) = (160, 128);
@@ -663,4 +666,246 @@ fn zoomed_entities_carry_their_blend_mode_to_the_quads() {
         entity.blend = BlendMode::Multiply;
     }
     assert!(zoomed_multiply_quads(&assets, &entities) > 0);
+}
+
+/// A `width` x `height` opaque image no pixel of which is [`CLEAR`] and no two neighbors alike.
+fn solid(width: u32, height: u32) -> Texture {
+    let pixels = (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let step = |at: u32| u8::try_from(at % 16).unwrap_or(0) * 12;
+            Color::rgb(60 + step(x), 60 + step(y), 200)
+        })
+        .collect();
+    Texture::from_rgba(width, height, pixels).unwrap()
+}
+
+/// Opaque tiles and autotiles over a map wider than the frame, and a hero.
+fn opaque_assets() -> Assets {
+    let ground: Vec<u32> = (0..12 * 8)
+        .map(|i| [0, 1, 3, 2 * AUTOTILE_ID_BASE + 1234][i % 4])
+        .collect();
+    Assets {
+        tiles: solid(8 * TILE, 2 * TILE),
+        autotiles: (0..3).map(|_| Some(solid(3 * TILE, 5 * TILE))).collect(),
+        map: test_map(12, 8, &[&ground]),
+        ..assets()
+    }
+}
+
+/// `scene` seen by a camera at `x`, drawn on a `target` the frame is scaled onto.
+fn at_display(
+    gpu: &mut GpuRenderer,
+    scene: &Scene<'_>,
+    (x, target): (f32, (u32, u32)),
+    zoom: Option<((i32, i32), i32)>,
+) -> FrameBuffer {
+    let mut camera = Camera2D::new(FRAME.0, FRAME.1);
+    camera.x = x;
+    let transform = SceneTransform {
+        scale: (
+            target.0 as f32 / FRAME.0 as f32,
+            target.1 as f32 / FRAME.1 as f32,
+        ),
+        filter: Filter::SharpBilinear,
+    };
+    let mut list = DrawList::new(CLEAR);
+    let mut keys = TextureKey::of_texture;
+    SceneQuads::new(&mut list, &mut keys)
+        .map_zoom(zoom, false, FRAME)
+        .subpixel(Some(transform))
+        .scene(&camera, scene, FRAME);
+    gpu.render(&list, target);
+    gpu.read_back().unwrap()
+}
+
+#[test]
+fn a_quarter_pixel_of_camera_scrolls_a_four_times_frame_one_pixel() {
+    let Some(mut gpu) = renderer() else { return };
+    let assets = opaque_assets();
+    let hero = [entity(&assets.sheet, (4.0, 3.0))];
+    let mut scene = scene(&assets, &hero);
+    scene.panorama = None;
+    scene.fog = None;
+    let target = (FRAME.0 * 4, FRAME.1 * 4);
+    let frames: Vec<FrameBuffer> = [10.0, 10.25, 10.5, 10.75]
+        .into_iter()
+        .map(|x| at_display(&mut gpu, &scene, (x, target), None))
+        .collect();
+    let width = target.0 as usize;
+    for (step, frame) in frames.iter().enumerate() {
+        assert!(
+            frame.pixels.iter().all(|&pixel| pixel != CLEAR),
+            "seam at {step}"
+        );
+        for (row, first) in frame
+            .pixels
+            .chunks(width)
+            .zip(frames[0].pixels.chunks(width))
+        {
+            assert_eq!(row[..width - step], first[step..], "step {step}");
+        }
+        if step > 0 {
+            assert_ne!(frame.pixels, frames[step - 1].pixels);
+        }
+    }
+    // The hero is part of what scrolled.
+    let empty = Scene {
+        entities: &[],
+        ..scene
+    };
+    let without = at_display(&mut gpu, &empty, (10.25, target), None);
+    assert_ne!(without.pixels, frames[1].pixels);
+}
+
+#[test]
+fn a_fractional_scale_or_map_zoom_leaves_no_gap_between_tiles() {
+    let Some(mut gpu) = renderer() else { return };
+    let assets = opaque_assets();
+    let mut scene = scene(&assets, &[]);
+    scene.panorama = None;
+    scene.fog = None;
+    for x in [10.0, 10.3, 11.71] {
+        for zoom in [None, Some(((80, 64), 137))] {
+            for target in [(523, 419), (FRAME.0 * 3, FRAME.1 * 3)] {
+                let frame = at_display(&mut gpu, &scene, (x, target), zoom);
+                let gaps = frame.pixels.iter().filter(|&&pixel| pixel == CLEAR).count();
+                assert_eq!(gaps, 0, "camera {x}, zoom {zoom:?}, target {target:?}");
+            }
+        }
+    }
+}
+
+/// A panorama and a fog scrolled by a quarter of a game pixel move one pixel of a 4x frame.
+#[test]
+fn a_panorama_and_a_fog_scroll_in_target_pixels() {
+    let Some(mut gpu) = renderer() else { return };
+    let image = solid(48, 40);
+    let target = (FRAME.0 * 4, FRAME.1 * 4);
+    let transform = SceneTransform {
+        scale: (4.0, 4.0),
+        filter: Filter::SharpBilinear,
+    };
+    let mut frames = |drift: f32| {
+        let mut camera = Camera2D::new(FRAME.0, FRAME.1);
+        let panorama = Panorama {
+            texture: &image,
+            accum: (drift, 0.0),
+            scroll_flag: 1,
+        };
+        camera.x = 3.0;
+        let fog = Fog {
+            texture: &image,
+            origin: (0, 0),
+            shift: (5, 0),
+            blend: FogBlend::Normal,
+            alpha: 255,
+        };
+        let mut draw = |fogged: bool| {
+            let mut list = DrawList::new(CLEAR);
+            let mut keys = TextureKey::of_texture;
+            let mut quads = SceneQuads::new(&mut list, &mut keys)
+                .subpixel(Some(transform))
+                .drift(SubpixelDrift {
+                    fog: (drift, 0.0),
+                    ..SubpixelDrift::default()
+                });
+            if fogged {
+                quads.fog(&fog, FRAME);
+            } else {
+                quads.panorama(&camera, &panorama, FRAME);
+            }
+            gpu.render(&list, target);
+            gpu.read_back().unwrap()
+        };
+        [draw(false), draw(true)]
+    };
+    let [panorama, fog] = frames(0.0);
+    let [panorama_on, fog_on] = frames(0.25);
+    let width = target.0 as usize;
+    // The fog image covers its own box only; compare inside it.
+    let fog_box = image.width as usize * 4;
+    for y in 0..image.height as usize * 4 {
+        let row = |frame: &FrameBuffer| frame.pixels[y * width..(y + 1) * width].to_vec();
+        // More scroll moves the panorama left and the fog right.
+        assert_eq!(row(&panorama_on)[..width - 1], row(&panorama)[1..]);
+        assert_eq!(row(&fog_on)[1..fog_box], row(&fog)[..fog_box - 1]);
+    }
+}
+
+/// `frozen` enlarged `scale` times, nearest pixel.
+fn enlarged(frozen: &FrameBuffer, scale: u32) -> FrameBuffer {
+    let mut out = FrameBuffer::new(frozen.width * scale, frozen.height * scale);
+    frozen.upscale_into(scale, &mut out);
+    out
+}
+
+#[test]
+fn transitions_stretch_a_smaller_frozen_frame_over_the_target() {
+    let Some(mut gpu) = renderer() else { return };
+    let opaque = |mut frame: FrameBuffer| {
+        for pixel in &mut frame.pixels {
+            pixel.a = u8::MAX;
+        }
+        frame
+    };
+    let small = |seed| {
+        let image = patterned(40, 32, seed);
+        let mut frame = FrameBuffer::new(40, 32);
+        frame.pixels.clone_from(&image.pixels);
+        opaque(frame)
+    };
+    let (frozen, current) = (small(21), small(22));
+    let rule = solid(50, 30);
+    let rule_bytes = rule_mask(&rule);
+    let target = (160, 128);
+    gpu.load_capture(CaptureSlot(0), &frozen);
+    let current_big = enlarged(&current, 4);
+    let image = Texture::from_rgba(160, 128, current_big.pixels.clone()).unwrap();
+    let base = |list: &mut DrawList<'_>, texref| {
+        list.blit(texref, Rect::new(0, 0, 160, 128), (0, 0), Paint::PLAIN);
+    };
+    for alpha in [0, 90, 200, 255] {
+        let mut list = DrawList::new(CLEAR);
+        let texref = list.texture_by_content(&image);
+        base(&mut list, texref);
+        let mut ruled = list.clone();
+        list.effect(Effect::Transition {
+            frozen: CaptureSlot(0),
+            alpha,
+        });
+        let mut plain = current_big.clone();
+        apply_transition(&mut plain, &enlarged(&frozen, 4), alpha);
+        gpu.render(&list, target);
+        assert_close(&gpu.read_back().unwrap(), &plain, 0);
+
+        let mut expected = current_big.clone();
+        apply_rule_transition(&mut expected, &enlarged(&frozen, 4), &rule, alpha);
+        let key = TextureKey::of_mask((50, 30), &rule_bytes);
+        let rule_ref = ruled.mask(key, (50, 30), &rule_bytes);
+        ruled.effect(Effect::RuleTransition {
+            frozen: CaptureSlot(0),
+            rule: rule_ref,
+            alpha,
+        });
+        gpu.render(&ruled, target);
+        assert_close(&gpu.read_back().unwrap(), &expected, 0);
+    }
+}
+
+#[test]
+fn prewarmed_sheets_are_resident_and_not_uploaded_again() {
+    let Some(mut gpu) = renderer() else { return };
+    let sheet = solid(64, 64);
+    let key = TextureKey::of_texture(&sheet);
+    gpu.prewarm_textures(&[(key, &sheet)], Duration::ZERO);
+    assert_eq!(gpu.resident().0, 0, "no time, no upload");
+    gpu.prewarm_textures(&[(key, &sheet)], Duration::from_secs(5));
+    assert_eq!(gpu.resident().0, 1);
+    let mut list = DrawList::new(CLEAR);
+    let texref = list.texture(key, &sheet);
+    list.blit(texref, Rect::new(0, 0, 64, 64), (0, 0), Paint::PLAIN);
+    gpu.render(&list, FRAME);
+    // The frame's count holds the prewarm's upload and no second one.
+    assert_eq!(gpu.stats().uploads, 1);
 }

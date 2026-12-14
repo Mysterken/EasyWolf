@@ -239,9 +239,17 @@ fn a_setting_of_no_group_stays_listed_when_the_groups_change() {
     assert_eq!(
         config_of(&base, &profile).base.ui.visible_settings,
         Some(
-            ["ui_scale", "scale_mode", "filter_mode", "vsync_mode"]
-                .map(str::to_owned)
-                .to_vec()
+            [
+                "ui_scale",
+                "scale_mode",
+                "filter_mode",
+                "vsync_mode",
+                "frame_interpolation",
+                "subpixel_scrolling",
+                "camera_smoothing",
+            ]
+            .map(str::to_owned)
+            .to_vec()
         )
     );
 }

@@ -83,6 +83,9 @@ export component SettingsModal inherits Window {
     in-out property <int> theme-mode: 0; // 0 Dark, 1 Light, 2 System
     in-out property <int> portrait-position: 0; // 0 Top (Handheld), 1 Center
     in-out property <int> vsync-mode: 0; // 0 Auto, 1 Mailbox, 2 VRR (adaptive), 3 Off
+    in-out property <bool> frame-interpolation: true;
+    in-out property <bool> subpixel-scrolling: true;
+    in-out property <int> camera-smoothing: 0; // 0 Off, 1 Subtle, 2 Smooth
 
     // Audio
     in-out property <float> master-volume: 1.0;
@@ -531,6 +534,9 @@ export component SettingsModal inherits Window {
                     theme-mode <=> root.theme-mode;
                     ui-size <=> root.ui-size;
                     vsync-mode <=> root.vsync-mode;
+                    frame-interpolation <=> root.frame-interpolation;
+                    subpixel-scrolling <=> root.subpixel-scrolling;
+                    camera-smoothing <=> root.camera-smoothing;
                 }
 
                 audio-tab := AudioTab {

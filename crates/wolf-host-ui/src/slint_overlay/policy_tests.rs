@@ -54,6 +54,9 @@ fn an_unpackaged_game_shows_every_row_and_all_five_tabs() {
         shown.get_app_chrome(),
         shown.get_hint_banner(),
         shown.get_vsync_mode(),
+        shown.get_frame_interpolation(),
+        shown.get_subpixel_scrolling(),
+        shown.get_camera_smoothing(),
         shown.get_quick_bar(),
     ] {
         assert!(on);
@@ -184,6 +187,36 @@ fn a_hidden_slider_is_not_grabbed_where_it_used_to_be() {
     overlay.set_policy(policy(manifest, TargetPlatform::Android));
     overlay.refresh();
     assert_ne!(overlay.slider_at(at.0, at.1), Some(SliderKind::PadOpacity));
+}
+
+#[test]
+fn the_smoothness_rows_follow_the_policy() {
+    let shown_rows = |overlay: &SlintOverlay| {
+        let shown = overlay.ui.global::<Shown>();
+        [
+            shown.get_frame_interpolation(),
+            shown.get_subpixel_scrolling(),
+            shown.get_camera_smoothing(),
+        ]
+    };
+    let full = preset(PackPreset::Full, TargetPlatform::Desktop);
+    let mut overlay = overlay_with(full, SettingsTab::Display);
+    assert_eq!(shown_rows(&overlay), [true; 3]);
+
+    for (at, key) in [
+        "frame_interpolation",
+        "subpixel_scrolling",
+        "camera_smoothing",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let manifest = format!("preset = \"full\"\n[ui]\nhidden_settings = [\"{key}\"]\n");
+        overlay.set_policy(policy(&manifest, TargetPlatform::Desktop));
+        let mut expected = [true; 3];
+        expected[at] = false;
+        assert_eq!(shown_rows(&overlay), expected, "{key}");
+    }
 }
 
 #[test]
