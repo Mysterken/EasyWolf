@@ -11,7 +11,8 @@ param(
     [double]$IdleSeconds = 3.0,
     [double]$ActiveSeconds = 8.0,
     [switch]$SkipActive,
-    [string]$PacingLogPrefix = ""
+    [string]$PacingLogPrefix = "",
+    [string]$ActiveScriptJson = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -307,6 +308,23 @@ for ($i = 0; $i -lt $Iterations; $i++) {
                 Start-Sleep -Milliseconds 150
             }
 
+            $activeScript = $null
+            if ($ActiveScriptJson -ne "" -and (Test-Path $ActiveScriptJson)) {
+                $activeScript = Get-Content $ActiveScriptJson -Raw | ConvertFrom-Json
+                if ($activeScript.prelude) {
+                    foreach ($pStep in $activeScript.prelude) {
+                        if ($proc.HasExited) { break }
+                        if ($pStep.vk) {
+                            $hold = if ($pStep.hold_ms) { [int]$pStep.hold_ms } else { 80 }
+                            $ext = [bool]$pStep.ext
+                            Send-KeyPulse -Vk ([uint16]$pStep.vk) -Scan ([uint16]$pStep.scan) -HoldMs $hold -Extended $ext
+                        }
+                        $wait = if ($pStep.wait_ms) { [int]$pStep.wait_ms } else { 350 }
+                        if ($wait -gt 0) { Start-Sleep -Milliseconds $wait }
+                    }
+                }
+            }
+
             $proc.Refresh()
             $acpu0 = $proc.TotalProcessorTime.TotalMilliseconds
             $at0 = [System.Diagnostics.Stopwatch]::StartNew()
@@ -316,32 +334,74 @@ for ($i = 0; $i -lt $Iterations; $i++) {
             $gpuSamples = @()
             $wsSamples = @()
 
-            # Scripted real gameplay inputs:
-            # 1) Enter/Z pulses to start New Game and advance opening text
-            # 2) Directional walks (Right, Down, Left, Up) + Z interact
-            # 3) Menu open/close (X) + cursor move + confirm
-            $step = 0
-            while ($at0.ElapsedMilliseconds -lt $activeDeadlineMs -and -not $proc.HasExited) {
-                switch ($step % 12) {
-                    0 { Send-KeyPulse -Vk 0x0D -Scan 0x1C -HoldMs 80 }                    # Enter
-                    1 { Send-KeyPulse -Vk 0x5A -Scan 0x2C -HoldMs 80 }                    # Z
-                    2 { Send-KeyPulse -Vk 0x5A -Scan 0x2C -HoldMs 80 }                    # Z
-                    3 { Send-KeyPulse -Vk 0x27 -Scan 0x4D -HoldMs 450 -Extended $true }   # Right
-                    4 { Send-KeyPulse -Vk 0x28 -Scan 0x50 -HoldMs 450 -Extended $true }   # Down
-                    5 { Send-KeyPulse -Vk 0x5A -Scan 0x2C -HoldMs 80 }                    # Z
-                    6 { Send-KeyPulse -Vk 0x25 -Scan 0x4B -HoldMs 450 -Extended $true }   # Left
-                    7 { Send-KeyPulse -Vk 0x26 -Scan 0x48 -HoldMs 450 -Extended $true }   # Up
-                    8 { Send-KeyPulse -Vk 0x58 -Scan 0x2D -HoldMs 80 }                    # X
-                    9 { Send-KeyPulse -Vk 0x28 -Scan 0x50 -HoldMs 120 -Extended $true }   # Down
-                    10 { Send-KeyPulse -Vk 0x58 -Scan 0x2D -HoldMs 80 }                   # X
-                    11 { Send-KeyPulse -Vk 0x5A -Scan 0x2C -HoldMs 80 }                   # Z
+            if ($activeScript -and $activeScript.events -and $activeScript.events.Count -gt 0) {
+                $evList = @($activeScript.events)
+                $spanMs = if ($activeScript.span_ms -and [int]$activeScript.span_ms -gt 0) { [int]$activeScript.span_ms } else { 5000 }
+                $heldKeys = @{}
+                $cycle = 0
+                $evIdx = 0
+                $lastSampleMs = 0
+                while ($at0.ElapsedMilliseconds -lt $activeDeadlineMs -and -not $proc.HasExited) {
+                    $ev = $evList[$evIdx]
+                    $targetMs = ($cycle * $spanMs) + [int]$ev.ms
+                    if ($at0.ElapsedMilliseconds -ge $targetMs) {
+                        foreach ($k in $ev.down) {
+                            [WinBenchApi]::SendKey([uint16]$k.vk, [uint16]$k.scan, $false, [bool]$k.ext)
+                            $heldKeys["$($k.vk):$($k.scan):$([bool]$k.ext)"] = $k
+                        }
+                        foreach ($k in $ev.up) {
+                            [WinBenchApi]::SendKey([uint16]$k.vk, [uint16]$k.scan, $true, [bool]$k.ext)
+                            $heldKeys.Remove("$($k.vk):$($k.scan):$([bool]$k.ext)")
+                        }
+                        $evIdx++
+                        if ($evIdx -ge $evList.Count) {
+                            foreach ($hk in @($heldKeys.Values)) {
+                                [WinBenchApi]::SendKey([uint16]$hk.vk, [uint16]$hk.scan, $true, [bool]$hk.ext)
+                            }
+                            $heldKeys.Clear()
+                            $evIdx = 0
+                            $cycle++
+                        }
+                    } else {
+                        Start-Sleep -Milliseconds 10
+                    }
+                    if (($at0.ElapsedMilliseconds - $lastSampleMs) -ge 250 -and -not $proc.HasExited) {
+                        $proc.Refresh()
+                        $wsSamples += ($proc.WorkingSet64 / 1MB)
+                        $lastSampleMs = $at0.ElapsedMilliseconds
+                    }
                 }
-                Start-Sleep -Milliseconds 120
-                if (-not $proc.HasExited) {
-                    $proc.Refresh()
-                    $wsSamples += ($proc.WorkingSet64 / 1MB)
+                foreach ($hk in @($heldKeys.Values)) {
+                    [WinBenchApi]::SendKey([uint16]$hk.vk, [uint16]$hk.scan, $true, [bool]$hk.ext)
                 }
-                $step++
+            } else {
+                # Scripted real gameplay inputs:
+                # 1) Enter/Z pulses to start New Game and advance opening text
+                # 2) Directional walks (Right, Down, Left, Up) + Z interact
+                # 3) Menu open/close (X) + cursor move + confirm
+                $step = 0
+                while ($at0.ElapsedMilliseconds -lt $activeDeadlineMs -and -not $proc.HasExited) {
+                    switch ($step % 12) {
+                        0 { Send-KeyPulse -Vk 0x0D -Scan 0x1C -HoldMs 80 }                    # Enter
+                        1 { Send-KeyPulse -Vk 0x5A -Scan 0x2C -HoldMs 80 }                    # Z
+                        2 { Send-KeyPulse -Vk 0x5A -Scan 0x2C -HoldMs 80 }                    # Z
+                        3 { Send-KeyPulse -Vk 0x27 -Scan 0x4D -HoldMs 450 -Extended $true }   # Right
+                        4 { Send-KeyPulse -Vk 0x28 -Scan 0x50 -HoldMs 450 -Extended $true }   # Down
+                        5 { Send-KeyPulse -Vk 0x5A -Scan 0x2C -HoldMs 80 }                    # Z
+                        6 { Send-KeyPulse -Vk 0x25 -Scan 0x4B -HoldMs 450 -Extended $true }   # Left
+                        7 { Send-KeyPulse -Vk 0x26 -Scan 0x48 -HoldMs 450 -Extended $true }   # Up
+                        8 { Send-KeyPulse -Vk 0x58 -Scan 0x2D -HoldMs 80 }                    # X
+                        9 { Send-KeyPulse -Vk 0x28 -Scan 0x50 -HoldMs 120 -Extended $true }   # Down
+                        10 { Send-KeyPulse -Vk 0x58 -Scan 0x2D -HoldMs 80 }                   # X
+                        11 { Send-KeyPulse -Vk 0x5A -Scan 0x2C -HoldMs 80 }                   # Z
+                    }
+                    Start-Sleep -Milliseconds 120
+                    if (-not $proc.HasExited) {
+                        $proc.Refresh()
+                        $wsSamples += ($proc.WorkingSet64 / 1MB)
+                    }
+                    $step++
+                }
             }
 
             $at0.Stop()
