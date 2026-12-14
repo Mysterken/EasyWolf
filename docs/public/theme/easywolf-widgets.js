@@ -295,8 +295,8 @@
         const renderer = document.getElementById('cli-run-renderer')?.value || 'auto';
         const gpuPower = document.getElementById('cli-run-gpu-power')?.value || 'low';
         const present = document.getElementById('cli-run-present')?.value || 'auto-vsync';
-        const latency = document.getElementById('cli-run-latency')?.value || '2';
-        const tick = document.getElementById('cli-run-tick')?.value || 'timer';
+        const latency = document.getElementById('cli-run-latency')?.value || '1';
+        const tick = document.getElementById('cli-run-tick')?.value || 'auto';
         const timer = document.getElementById('cli-run-timer')?.value || 'default';
         const filter = document.getElementById('cli-run-filter')?.value || 'nearest';
         const loadState = (document.getElementById('cli-run-state')?.value || '').trim();
@@ -325,13 +325,18 @@
           cmd += ` --present-mode ${present}`;
           items.push([`--present-mode ${present}`, 'Overrides the display swapchain presentation mode.']);
         }
-        if (latency !== '2') {
+        if (latency !== '1') {
           cmd += ` --frame-latency ${latency}`;
-          items.push([`--frame-latency ${latency}`, 'Sets swapchain frame queue depth (1 minimizes input latency).']);
+          items.push([`--frame-latency ${latency}`, 'Overrides the default 1-frame swapchain queue depth.']);
         }
-        if (tick !== 'timer') {
+        if (tick !== 'auto') {
           cmd += ` --tick-source ${tick}`;
-          items.push([`--tick-source ${tick}`, 'Drives simulation ticks from display vblank instead of the fixed 60 Hz timer.']);
+          items.push([
+            `--tick-source ${tick}`,
+            tick === 'vsync'
+              ? 'Requires ticks every k-th presented vblank frame (with a fallback notice if VSync cannot lock).'
+              : 'Forces the free-running monotonic clock even when display VSync can lock.',
+          ]);
         }
         if (timer !== 'default') {
           cmd += ` --timer ${timer}`;
@@ -377,7 +382,7 @@
         const data = (document.getElementById('cli-src-data')?.value || '').trim() || 'path/to/game/Data';
         const out = (document.getElementById('cli-src-out')?.value || '').trim();
         const compress = document.getElementById('cli-src-compress')?.value || 'none';
-        const platform = document.getElementById('cli-src-platform')?.value || 'linux';
+        const platform = document.getElementById('cli-src-platform')?.value || 'windows';
         const port = (document.getElementById('cli-src-port')?.value || '').trim() || '8080';
         const storage = !!document.getElementById('cli-src-storage')?.checked;
         const dev = !!document.getElementById('cli-src-dev')?.checked;

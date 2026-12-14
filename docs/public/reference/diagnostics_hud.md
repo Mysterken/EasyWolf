@@ -6,7 +6,7 @@ Technical reference for the real-time telemetry overlay, memory tracking, variab
 
 ## HUD Activation & Hotkeys
 
-The Diagnostics HUD is compiled into all build profiles (both debug and release) across desktop, web, and mobile targets. It introduces zero overhead when hidden. In unpackaged builds, HUD inspection tabs (`F1`, `F3`, `F7`, `F8`, `F9`) work by default (packaged games can lock them off via `easywolf.toml`), while state-mutating developer controls (`F6`, `.`, `Shift+F6`, `Shift+F7`, `F10`) require enabling **Developer Options** in **Settings -> System** (or launching with `--load-state` / `--paused`).
+The Diagnostics HUD is compiled into all build profiles (both debug and release) across desktop, web, and mobile targets. It introduces zero overhead when hidden. In unpackaged builds, HUD inspection tabs (`F1`, `F3`, `F7`, `F8`, `F9`) work by default (packaged games can lock them off via `easywolf.toml`), while state-mutating developer controls (`F6`, `.`, `Shift+F6`, `Shift+F7`, `F10`) require enabling **Developer Options** in **Settings → System** (or launching with `--load-state` / `--paused`).
 
 ### Desktop & Web Keyboard Shortcuts
 
@@ -70,7 +70,7 @@ An in-browser simulation of the Slint-based in-game Developer Diagnostics HUD (`
 <div class="slint-tile">
 <div class="slint-tile-title">Performance</div>
 <div class="slint-row-view"><span class="slint-tone-label hud-tooltip" data-tooltip="Target 60 Hz display refresh presentation rate. In-game screenshot capture: 43.2 FPS.">FPS:</span> <span class="slint-tone-val" data-role="hud-engine-fps">43.2</span>&nbsp;&nbsp;<span class="slint-tone-label hud-tooltip" data-tooltip="Time spent executing VM bytecode, collision physics, and actor movement updates (&lt;2000us nominal).">tick:</span> <span class="slint-tone-val" data-role="hud-tick-time">73us</span>&nbsp;&nbsp;<span class="slint-tone-label hud-tooltip" data-tooltip="Time spent submitting draw calls and rasterizing framebuffers (&lt;1500us nominal).">draw:</span> <span class="slint-tone-val" data-role="hud-draw-time">5617us</span>&nbsp;&nbsp;<span class="slint-tone-label hud-tooltip" data-tooltip="Cumulative 60 Hz simulation updates executed since boot.">Ticks:</span> <span class="slint-tone-val" data-role="hud-ticks">14317</span></div>
-<div class="slint-row-view"><span class="slint-tone-label hud-tooltip" data-tooltip="95th-percentile swapchain presentation latency with late and catch-up burst counters.">Pacing:</span> present p95: <span class="slint-tone-val">103.0ms</span>&nbsp;&nbsp;late&gt;1ms: <span class="slint-tone-val">1174</span>&nbsp;&nbsp;late&gt;4ms: <span class="slint-tone-val">1161</span>&nbsp;&nbsp;double: <span class="slint-tone-val">230</span></div>
+<div class="slint-row-view"><span class="slint-tone-label hud-tooltip" data-tooltip="95th and 99th percentile swapchain present interval, hitch count, and late/catch-up counters.">Pacing:</span> present p95: <span class="slint-tone-val">103.0ms</span>&nbsp;&nbsp;p99: <span class="slint-tone-val">112.4ms</span>&nbsp;&nbsp;hitches: <span class="slint-tone-val">14</span>&nbsp;&nbsp;late&gt;1ms: <span class="slint-tone-val">1174</span>&nbsp;&nbsp;late&gt;4ms: <span class="slint-tone-val">1161</span>&nbsp;&nbsp;double: <span class="slint-tone-val">230</span></div>
 <div class="slint-row-view"><span class="slint-tone-label hud-tooltip" data-tooltip="Resident Set Size (RSS) physical RAM mapped vs peak lifetime High-Water Mark (HWM).">Mem:</span> RSS <span class="slint-tone-val">402M</span>&nbsp;&nbsp;HWM <span class="slint-tone-val">454M</span> | <span class="slint-tone-label hud-tooltip" data-tooltip="Decoded texture cache vs platform budget (512 MB desktop, 128 MB web, MemTotal/16 clamped to 96-384 MB on Android). Evicted: count of textures evicted when budget exceeded.">Textures:</span> <span class="slint-tone-val">10.8M/512.0M</span> (&nbsp;&nbsp;0 evicted) | <span class="slint-tone-label hud-tooltip" data-tooltip="Rasterized font glyphs cached in texture atlas.">Glyphs:</span> <span class="slint-tone-val">41</span></div>
 <div class="slint-row-view"><span class="slint-tone-label hud-tooltip" data-tooltip="CPAL low-latency hardware audio output delay and buffer health counters.">Audio Latency:</span> <span class="slint-tone-val">13.6 ms</span> (buf <span class="slint-tone-val">4.0 ms</span>, 48000 Hz, xruns <span class="slint-tone-val">124</span>, reopens <span class="slint-tone-val">0</span>)</div>
 </div>
@@ -170,7 +170,8 @@ The **Engine** tab is the primary performance, pacing, and host health monitor. 
 | **Rasterize Duration** | `draw: Xus` (panel) / `draw: X.Xms` (pill) | `< 1,500 µs` (`< 1.5 ms`) | Rolling 500ms average time submitting scene-graph primitives and rasterizing tilemaps/sprites to framebuffer. |
 | **Simulation Ticks** | `Ticks: X` | Monotonic counter | Cumulative 60 Hz simulation updates executed since engine boot. |
 | **Frame Phases** | `Phases: VM / Prep / Render / UI` | Sum `< 16,600 µs` | The last frame split by phase, in microseconds: the ticks since the previous frame (VM), scene preparation (cameras, characters, scene assembly), world and picture rendering, and the windows plus the overlays the front end composes (UI). Shown where the engine has a clock (not in the browser). `just bench` prints their percentiles. |
-| **Swapchain Jitter** | `present p95` | `< 16.7 ms` | 95th-percentile swapchain latency with counters for `late > 1ms`, `late > 4ms`, and `double` catch-ups. |
+| **Swapchain Jitter & Pacing** | `Pacing: present p95` / `p99` / `hitches` / `late>1ms` / `late>4ms` / `double` | `present` `< 16.7 ms` (at 60 Hz; `1000 / Hz` on high-refresh), `hitches: 0` | `present p95` and `p99` (from `PacingHud::present_p99_us`) report rolling swapchain present intervals; `hitches` counts intervals exceeding 1.5× the window median; `late>1ms` and `late>4ms` count ticks arriving >1 ms or >4 ms late; `double` counts wake-ups executing ≥ 2 ticks. |
+| **Hardware GPU Renderer** | `GPU: C calls Q quads F fx \| up ... \| VRAM ...` | Active under `wgpu` | Shown below the CPU/Audio lines when hardware rendering is active: draw calls, batched quads, effect passes, texture uploads, atlas page counts, VRAM usage, and frame count. |
 | **Process Memory** | `Mem: RSS / HWM` | Variable (MB) | Resident Set Size (real mapped RAM) vs High-Water Mark peak lifetime usage. |
 | **Texture Cache** | `Textures: M/Budget` | `≤ 512.0 MB` (desktop), `≤ 128.0 MB` (web), `96-384 MB` (`MemTotal/16`, Android) | Decoded RGBA texture memory; LRU evictions trigger when exceeding the platform budget. |
 | **Glyph Atlas** | `Glyphs: X` | Dynamic | Total rasterized vector and bitmap font glyphs cached in texture memory. |
@@ -192,7 +193,7 @@ The **Engine** tab is the primary performance, pacing, and host health monitor. 
 
 The **Pictures** tab inspects all active picture display slots sorted in ascending back-to-front compositing depth (`PICTURE_COLUMNS`):
 
-| Column | Type | Field Room | Invariant & Compositing Semantics |
+| Column | Type | Column Width | Invariant & Compositing Semantics |
 | :--- | :--- | :--- | :--- |
 | **ID** | `i32` | 4 chars | Allocated picture slot (-9999 to 9999). Negative IDs represent transient engine UI. |
 | **Z** | `i32` | 6 chars | Layer compositing depth. Higher Z-values always rasterize on top of lower Z-values. |
@@ -258,7 +259,7 @@ The EasyWolf diagnostics system consists of multiple decoupled layers:
 The open panel's live figures are refreshed about 8 to 10 times a second, not on every frame, since each change redraws and uploads the whole window. What you do to the panel (a press, another tab or page, a scroll or pan, a quick tool, the speed stepper) and a change of window or interface size show on the next frame.
 
 ### 1. Corner Performance Badge (`wolf_render::overlay::HudMode`)
-Configured in **Settings -> System -> HUD Mode**, this lightweight corner badge displays:
+Configured in **Settings → System → HUD Mode**, this lightweight corner badge displays:
 - Modes: `Off`, `Minimal` (FPS only), `Standard` (FPS and frame time ms), `Detailed` (adds tick/draw breakdown, audio latency, and RAM).
 - Position: Configurable to any window corner (`TopLeft`, `TopRight`, `BottomLeft`, `BottomRight`).
 

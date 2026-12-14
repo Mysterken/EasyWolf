@@ -76,16 +76,30 @@ At runtime, settings resolve in four layers:
 `Engine Defaults` → `Pack [defaults]` → `Player settings.ini` → `Pack [locked]`
 
 - **`[defaults]`**: Sets the initial value for new players (and what **Reset to Defaults** restores). Players can still change these in Settings.
+
 - **`[locked]`**: Forces a value at runtime, ignores `settings.ini`, and **automatically hides** that setting from the Settings UI.
 
 ### Supported Setting Keys
+
 | Category | Keys |
 | :--- | :--- |
 | **Controls** | `pad_layout` (`classic`, `off`), `dpad_style` (`cross_4way`, `octagon_8way`, `joystick`, `dynamic_joystick`), `pad_opacity` (`0.10..=1.00`), `pad_scale` (`0.60..=1.50`), `left_handed`, `haptics`, `pad_confirm_cancel_swap`, `key_confirm`, `key_cancel`, `key_sub` |
 | **Touch** | `tap_assist`, `tap_to_walk`, `tap_to_interact`, `long_press_ms` (`200..=2000`), `two_finger_cancel`, `tap_dash_mode` (`off`, `double_tap`, `auto_far`), `quick_bar`, `probe_taps`, `swipe_step_mm` (`4.0..=16.0`), `margin_taps` |
-| **Display & HUD** | `scale_mode` (`aspect_fit`, `integer_scale`, `stretch`), `filter_mode` (`nearest`, `sharp_bilinear`, `linear`, `crt`, `lcd`), `hud_mode` (`off`, `minimal`, `standard`, `detailed`), `hud_corner` (`top_left`, `top_right`, `bottom_left`, `bottom_right`), `extend_map`, `ui_scale` (`small`, `medium`, `large`), `theme_mode` (`dark`, `light`, `system`), `portrait_position` (`top`, `center`), `vsync_mode` (`auto`, `mailbox`, `adaptive`, `off`) |
+| **Display & HUD** | `scale_mode` (`aspect_fit`, `integer_scale`, `stretch`), `filter_mode` (`nearest`, `sharp_bilinear`, `linear`, `crt`, `lcd`), `frame_interpolation` (`true`/`false`), `subpixel_scrolling` (`true`/`false`), `camera_smoothing` (`off`, `subtle`, `smooth`), `hud_mode` (`off`, `minimal`, `standard`, `detailed`), `hud_corner` (`top_left`, `top_right`, `bottom_left`, `bottom_right`), `extend_map`, `ui_scale` (`small`, `medium`, `large`), `theme_mode` (`dark`, `light`, `system`), `portrait_position` (`top`, `center`), `vsync_mode` (`auto`, `mailbox`, `adaptive`, `off`) |
 | **Audio** | `master_volume` (`0..=100`), `bgm_volume` (`0..=100`), `se_volume` (`0..=100`), `ui_sounds`, `soundfont` (`builtin`, `file:<name>.sf2`) |
 | **Developer & System** | `developer_options`, `no_clip`, `fast_forward_speed` (`2..=10`), `show_collision`, `show_event_ids`, `auto_check_updates` |
+
+Notes on Display motion and pacing keys (defaults in parentheses):
+
+- **`frame_interpolation` (`true`):** Renders intermediate visual poses between 60 Hz ticks so high-refresh screens (90–240 Hz) look smooth without altering simulation logic.
+
+- **`subpixel_scrolling` (`true`):** Draws GPU scenes at display resolution with fractional scroll offsets and crisp texel interiors (`sharp_bilinear`-style edge antialiasing) instead of snapping to base game-pixel steps.
+
+- **`camera_smoothing` (`off`):** Optional critically damped spring for camera following: `off` follows 1:1 with the game camera, `subtle` adds a quick ease (`omega = 20`), and `smooth` adds a softer ease (`omega = 12.5`).
+
+- **`filter_mode` (`nearest`):** Global post-scale filter (`sharp_bilinear` keeps texel interiors sharp while smoothing pixel seams).
+
+- **`vsync_mode` (`auto`):** Per-game Settings UI preference (`auto`, `mailbox`, `adaptive`, `off`); CLI `--present-mode` (`auto-vsync`, `fifo`, `fifo-relaxed`, `mailbox`, `immediate`, `auto-no-vsync`) takes precedence at launch when explicitly passed.
 
 ## Desktop Startup Window Options
 

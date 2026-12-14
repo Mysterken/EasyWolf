@@ -53,13 +53,25 @@ On Web/WASM targets, `TickClock` manages frame pacing within the browser's `requ
 When display refresh timing is accessible, the host evaluates `VsyncPlan`:
 
 1. **Integer Multiples (`VsyncPlan::Exact { k }`):**
-   On displays whose refresh rate is an exact integer multiple $k$ of the game's frame rate (e.g., 120 Hz with $k = 2$, 240 Hz with $k = 4$, or 60 Hz with $k = 1$), `VsyncSteps` locks simulation ticks to presented frames within a 1% tolerance:
+   On displays whose refresh rate is an exact integer multiple $k$ of the game's frame rate (e.g., 120 Hz with $k = 2$, 240 Hz with $k = 4$, or 60 Hz with $k = 1$), `VsyncSteps` (`wolf_host::vsync_steps`) locks simulation ticks to presented frames within a 1% tolerance:
    - **Frame-Paced Progression:** Exactly one simulation tick runs every $k$-th presented vblank frame.
+
    - **Zero Phase Drift:** Because frames are counted rather than timed, presentation and simulation never drift against each other the way two independent free-running clocks do.
-   - **Backstop Guard:** If a frame arrives `>= 1.5` tick intervals after the previous tick (indicating compositor frame drops), the owed ticks are executed up to `MAX_CATCH_UP_TICKS`. Conversely, frames that arrive sooner than half an interval after the last tick are discarded as non-vblank presents and do not tick.
+
+   - **Backstop Guard & Watchdog:** If a frame arrives `>= 1.5` tick intervals after the previous tick (indicating compositor frame drops), the owed ticks are executed up to `MAX_CATCH_UP_TICKS`. Under `--tick-source auto` (the desktop default), `wolf_desktop::tick_source::VsyncWatchdog` monitors real present cadence and demotes to the precision timer (`wolf_desktop::options::TimerMode::Precise` with 1 ms spin-wait, or `Mailbox` when offered) if VSync does not block.
 
 2. **Non-Integer or Slower Displays (`VsyncPlan::Fallback`):**
-   For non-integer refresh rates (e.g. 144 Hz, 75 Hz, 165 Hz), unclocked windowing surfaces, or displays slower than the target framerate ($k < 1.0$), the engine automatically routes timing to `FixedTimestep` to prevent frame pacing stutter.
+   For non-integer refresh rates (e.g. 144 Hz, 75 Hz, 165 Hz), unclocked windowing surfaces, or displays slower than the target framerate ($k < 1.0$), the engine automatically routes timing to `FixedTimestep` with high-precision timer waking to prevent frame pacing stutter.
+
+## Sub-Tick Presentation Interpolation & Smooth Camera
+
+While the simulation remains strictly locked at 60 UPS, `EngineHost::render_frame_at(alpha: f32, render_dt: Duration, output_size: Option<(u32, u32)>)` decouples visual presentation so high-refresh displays (90–240 Hz) receive fresh intermediate poses:
+
+- **Sub-Tick Alpha (`alpha` in `0.0..=1.0`):** `FixedTimestep::alpha`, `VsyncSteps::alpha`, and `wolf_web::clock::TickClock::alpha` measure fractional progress between the previous and current simulation tick (`TickSnapshot` in `wolf_host::engine::presentation`).
+
+- **Visual Pose Interpolation (`frame_interpolation`):** Interpolates the immutable tick-boundary `TickSnapshot` fields (`epoch`, `tick`, `camera`, `hero`/`followers`/`events` poses, `panorama_accum`, `fog_offset`, and picture transforms in `PicturePose`) without modifying `wolf-core` simulation state.
+
+- **Optional Smooth Camera (`camera_smoothing`):** Applies a closed-form critically damped second-order spring (`SmoothCamera`: `Off`, `Subtle` at `SUBTLE_OMEGA = 20.0` rad/s, or `Smooth` at `SMOOTH_OMEGA = 12.5` rad/s) to camera following, snapping immediately on map transfers, warp jumps, save loads, and title resets. Frontends poll `EngineHost::has_visual_motion()` to keep redrawing at display refresh while interpolation or the camera spring is still moving, then return to idle sleep once the frame is stationary.
 
 ## Handling Spiral-of-Death Frame Drops
 
@@ -70,9 +82,9 @@ If the game execution or device workload exceeds real time:
 
 ---
 
-## Next Steps &amp; Related Documentation
+## Next Steps & Related Documentation
 
-- **Event Evaluation:** Learn how instructions are sequenced within each tick in [Event Execution Model &amp; Subroutines](semantics_events.md).
+- **Event Evaluation:** Learn how instructions are sequenced within each tick in [Event Execution Model & Subroutines](semantics_events.md).
 - **Core Architecture:** Inspect the runner state machine in [wolf-core Architecture](internals_core.md).
 - **Subsystem Map:** Return to the high-level [Engine Execution Semantics](../engine_semantics.md) overview.
-- **Runtime Telemetry:** Monitor frame times and tick pacing with the [Diagnostics HUD &amp; Telemetry](../reference/diagnostics_hud.md).
+- **Runtime Telemetry:** Monitor frame times and tick pacing with the [Diagnostics HUD & Telemetry](../reference/diagnostics_hud.md).
