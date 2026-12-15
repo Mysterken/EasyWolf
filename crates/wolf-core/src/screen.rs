@@ -531,6 +531,35 @@ pub struct ScreenScroll {
     /// Camera positions the camera variables wrote ([`CameraWrite`]), per
     /// axis, not yet taken by a locked camera.
     placed: [Option<i32>; 2],
+    /// The followed camera the last [`Self::camera`] call saw, in 1/`FIXED_ONE`
+    /// pixels (transient, not saved). `None` until a call sees one.
+    last_followed: Option<(i64, i64)>,
+    /// The sub-pixel part of the shift, per axis in 1/`FIXED_ONE` pixels, with
+    /// the sign of the offset (transient, not saved).
+    frac: (i32, i32),
+}
+
+/// Fixed-point scale of the sub-pixel shift tracking.
+const FIXED_ONE: i64 = 1024;
+
+/// Moves one axis of the shift `(offset, frac)` back toward zero by `delta`
+/// (in 1/`FIXED_ONE` pixels) when the hero moved the way the shift points,
+/// stopping at zero. Returns the new `(offset, frac)`.
+fn absorb_axis(offset: i32, frac: i32, delta: i64) -> (i32, i32) {
+    let total = i64::from(offset)
+        .saturating_mul(FIXED_ONE)
+        .saturating_add(i64::from(frac));
+    if total == 0 || delta == 0 || (total > 0) != (delta > 0) {
+        return (offset, frac);
+    }
+    let left = if total > 0 {
+        total.saturating_sub(delta).max(0)
+    } else {
+        total.saturating_sub(delta).min(0)
+    };
+    let whole = i32::try_from(left / FIXED_ONE).unwrap_or(0);
+    let rest = i32::try_from(left % FIXED_ONE).unwrap_or(0);
+    (whole, rest)
 }
 
 impl ScreenScroll {
@@ -569,12 +598,46 @@ impl ScreenScroll {
     /// Op 1: back to the hero (no shift), unlocked.
     pub fn return_to_hero(&mut self, speed: i32) {
         self.locked = false;
+        self.reset_tracking();
         self.move_to((0, 0), speed);
     }
 
     /// Op 2: the camera stops following the hero.
     pub fn lock(&mut self) {
         self.locked = true;
+        self.reset_tracking();
+    }
+
+    /// Forgets the followed position and the sub-pixel shift.
+    fn reset_tracking(&mut self) {
+        self.last_followed = None;
+        self.frac = (0, 0);
+    }
+
+    /// While the camera follows the hero, lets a hero move toward the side the
+    /// shift points absorb that shift, so the camera stays still until the
+    /// hero reaches the screen center. Called with the same `followed` more
+    /// than once in a frame it absorbs only once.
+    fn absorb_hero_motion(&mut self, followed: (f32, f32)) {
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::as_conversions,
+            clippy::cast_precision_loss,
+            reason = "a pixel position goes to fixed point; float-to-int saturates"
+        )]
+        let now = (
+            (f64::from(followed.0) * FIXED_ONE as f64).round() as i64,
+            (f64::from(followed.1) * FIXED_ONE as f64).round() as i64,
+        );
+        let last = self.last_followed.replace(now);
+        if self.motion.is_some() {
+            return;
+        }
+        let Some(last) = last else { return };
+        let dx = now.0.saturating_sub(last.0);
+        let dy = now.1.saturating_sub(last.1);
+        (self.offset.0, self.frac.0) = absorb_axis(self.offset.0, self.frac.0, dx);
+        (self.offset.1, self.frac.1) = absorb_axis(self.offset.1, self.frac.1, dy);
     }
 
     /// Op 3: the camera follows the hero again.
@@ -618,6 +681,7 @@ impl ScreenScroll {
         let to = self.bounded(to);
         let from = self.bounded(self.offset);
         self.offset = from;
+        self.frac = (0, 0);
         let distance = i64::from(to.0.wrapping_sub(from.0).unsigned_abs())
             .max(i64::from(to.1.wrapping_sub(from.1).unsigned_abs()));
         if speed >= SCROLL_INSTANT || distance == 0 {
@@ -676,6 +740,7 @@ impl ScreenScroll {
     /// hero-following code overwrites it from the next frame
     /// ([`Self::begin_frame`]).
     pub fn place_camera(&mut self, write: CameraWrite) {
+        self.reset_tracking();
         match write {
             CameraWrite::X(x) => self.placed[0] = Some(x),
             CameraWrite::Y(y) => self.placed[1] = Some(y),
@@ -700,6 +765,7 @@ impl ScreenScroll {
         self.offset = (0, 0);
         self.motion = None;
         self.placed = [None; 2];
+        self.reset_tracking();
     }
 
     /// Starts a frame: a camera position written while the hero was being
@@ -782,9 +848,17 @@ impl ScreenScroll {
                 (anchor.0 as f32, anchor.1 as f32)
             } else {
                 self.anchor = None;
+                self.absorb_hero_motion(followed);
                 followed
             };
-            (base, (self.offset.0 as f32, self.offset.1 as f32))
+            let frac = |f: i32| f as f32 / FIXED_ONE as f32;
+            (
+                base,
+                (
+                    self.offset.0 as f32 + frac(self.frac.0),
+                    self.offset.1 as f32 + frac(self.frac.1),
+                ),
+            )
         };
         let mut camera = (base.0 + dx, base.1 + dy);
         if !self.locked {
@@ -1075,12 +1149,62 @@ crate::savestate::codec::persist_struct!(ScreenScroll {
     anchor,
     motion,
     placed
-});
+} skip { last_followed, frac });
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    fn shifted_up() -> ScreenScroll {
+        let mut scroll = ScreenScroll::default();
+        scroll.scroll_by(0, -14, 8);
+        scroll.tick();
+        scroll
+    }
+
+    #[test]
+    fn hero_moving_toward_the_shift_leaves_the_camera_still() {
+        let mut scroll = shifted_up();
+        assert_eq!(scroll.camera((100.0, 200.0)), (100.0, 186.0));
+        // Up 3: the shift shrinks to -11, the camera stays at 186.
+        assert_eq!(scroll.camera((100.0, 197.0)), (100.0, 186.0));
+        assert_eq!(scroll.camera((100.0, 197.0)), (100.0, 186.0));
+        // Past the center the rest is clamped at 0 and the camera follows.
+        assert_eq!(scroll.camera((100.0, 180.0)), (100.0, 180.0));
+        assert_eq!(scroll.offset(), (0, 0));
+    }
+
+    #[test]
+    fn hero_moving_away_scrolls_the_camera_normally() {
+        let mut scroll = shifted_up();
+        scroll.camera((100.0, 200.0));
+        assert_eq!(scroll.camera((100.0, 210.0)), (100.0, 196.0));
+        assert_eq!(scroll.offset(), (0, -14));
+    }
+
+    #[test]
+    fn fractional_hero_steps_keep_the_camera_stationary() {
+        let mut scroll = shifted_up();
+        scroll.camera((100.0, 200.0));
+        for step in 1_u8..=4 {
+            let y = 200.0 - 2.5 * f32::from(step);
+            assert_eq!(scroll.camera((100.0, y)), (100.0, 186.0));
+        }
+    }
+
+    #[test]
+    fn resets_drop_the_tracked_hero_position() {
+        let mut scroll = shifted_up();
+        scroll.camera((100.0, 200.0));
+        scroll.recenter((100.0, 50.0));
+        assert_eq!(scroll.camera((100.0, 50.0)), (100.0, 50.0));
+        scroll.scroll_by(0, -14, 8);
+        scroll.tick();
+        scroll.lock();
+        assert_eq!(scroll.camera((100.0, 60.0)), (100.0, 46.0));
+        assert_eq!(scroll.camera((100.0, 40.0)), (100.0, 46.0));
+    }
 
     /// A map that wraps on neither axis.
     const NO_LOOP: (bool, bool) = (false, false);
