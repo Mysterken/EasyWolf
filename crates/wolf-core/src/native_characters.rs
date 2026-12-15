@@ -57,6 +57,19 @@ pub struct PageRecord {
     pub route: Vec<RouteCommand>,
     /// The page's commands, for a command 210 that calls the map event.
     pub commands: Arc<CommandList>,
+    /// The page's start conditions, for a command 210 that calls the page in force.
+    pub conditions: PageConditions,
+}
+
+/// The four start conditions of a page, as stored.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PageConditions {
+    /// Operator bytes: low nibble non-zero when in use, high nibble the comparison.
+    pub operators: [u8; 4],
+    /// The variable each condition tests.
+    pub variables: [i32; 4],
+    /// The value each condition compares with.
+    pub values: [i32; 4],
 }
 
 impl From<&WolfEventPage> for PageRecord {
@@ -74,6 +87,11 @@ impl From<&WolfEventPage> for PageRecord {
             shadow_graphic: page.shadow_graphic,
             route: page.route.clone(),
             commands: Arc::new(CommandList::from(page.commands.clone())),
+            conditions: PageConditions {
+                operators: page.condition_operators,
+                variables: page.condition_variables,
+                values: page.condition_values,
+            },
         }
     }
 }
@@ -529,6 +547,7 @@ mod tests {
                 args: vec![-2, 9],
             }],
             commands: Arc::default(),
+            conditions: Default::default(),
         }
     }
 

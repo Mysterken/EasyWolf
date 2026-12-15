@@ -752,6 +752,7 @@ fn map_event_graphics_are_a_sheet_a_tile_or_not_found() {
         shadow_graphic: 0,
         route: Vec::new(),
         commands: std::sync::Arc::default(),
+        conditions: Default::default(),
     };
     let mut fixture = Fixture::default();
     fixture.map.events = vec![info(1), info(2), info(3)];

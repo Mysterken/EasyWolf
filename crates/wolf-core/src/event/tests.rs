@@ -910,6 +910,42 @@ fn a_refused_hero_route_step_bumps_only_when_the_host_asks() {
 }
 
 #[test]
+fn a_hero_route_waiting_survives_a_map_transfer_and_finishes() {
+    // A non-waiting hero route keeps running across a transfer: the actors are placed again
+    // for the new map, the hero's route is not touched. The route here waits 5 frames, then
+    // sets the hero's opacity (the sprite change needs a database, the opacity does not).
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let events: [WolfMapEvent; 0] = [];
+    let mut runner = EventRunner::new();
+    let mut player = Player::new(4, 4);
+    let route = wolf_parsers::MovementRoute {
+        unknown: [3, 3, 3, 0, 3],
+        flags: ROUTE_SKIP,
+        commands: vec![
+            wolf_parsers::RouteCommand {
+                id: crate::actor::route::WAIT,
+                args: vec![5],
+            },
+            wolf_parsers::RouteCommand {
+                id: crate::actor::route::SET_OPACITY,
+                args: vec![100],
+            },
+        ],
+    };
+    runner.hero.force_route(route);
+    let idle = held(None, false);
+    runner.tick(&mut player, &idle, &events, &world);
+    assert_ne!(runner.hero.opacity, 100, "still waiting");
+    runner.reset_actors(&events);
+    assert!(runner.hero.has_forced_route(), "the transfer keeps it");
+    for _ in 0..10 {
+        runner.tick(&mut player, &idle, &events, &world);
+    }
+    assert_eq!(runner.hero.opacity, 100, "the route ran on after the wait");
+}
+
+#[test]
 fn a_hero_route_step_that_took_bumps_nothing() {
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);
@@ -4908,6 +4944,7 @@ fn loading_a_save_ends_the_event_and_moves_the_hero() {
             followers: Vec::new(),
             hero_height: None,
             masked_characters: None,
+            panorama: None,
         })
     );
     assert_eq!((v(&runner, 5), v(&runner, 1)), (1, 0));
@@ -6520,20 +6557,31 @@ fn a_settings_route_after_a_transfer_replaces_the_leftover_event_route() {
         "no extra steps"
     );
 
-    // Another map: loading its actors drops the route, so not one old step is taken there.
+    // Another map: loading its actors leaves the hero's route running, so the next event's
+    // settings-only route replaces it exactly as on the same map.
     let (mut runner, mut player) = transfer();
     runner.reset_actors(&after);
-    assert!(!runner.hero.has_forced_route());
+    assert!(
+        runner.hero.has_forced_route(),
+        "the transfer keeps the route"
+    );
     assert_eq!(
         runner.tick(&mut player, &idle, &after, &world),
         shown("arrived")
     );
-    assert!(!player.is_moving);
     for _ in 0..100 {
         runner.tick(&mut player, &idle, &after, &world);
     }
+    assert!(!runner.hero.has_forced_route());
     assert_eq!(runner.hero.move_speed, 2);
-    assert_eq!(player.position(), destination, "no leftover steps");
+    assert_eq!(
+        player.position(),
+        HalfPoint {
+            x: destination.x + 2,
+            ..destination
+        },
+        "no extra steps"
+    );
 }
 
 #[test]

@@ -3069,6 +3069,43 @@ fn a_ver_2_text_show_over_a_moving_picture_keeps_its_motion() {
     assert_eq!(interrupted_move_then_show(true), (40, 80));
 }
 
+/// Like [`interrupted_move_then_show`], over a window picture (a `<LINE>` window) that the
+/// second Show names again unchanged.
+fn interrupted_move_then_window_show(preserves_motion: bool) -> (i32, i32) {
+    let window = || PictureSource::Window {
+        file: "<LINE>".into(),
+        width: 64,
+        height: 16,
+    };
+    let down = |y| PictureChange {
+        y: Some(y),
+        relative: true,
+        duration: 5,
+        ..PictureChange::default()
+    };
+    let y = |pictures: &Pictures| pictures.info(1, picture_field::Y, None, (0, 0)).unwrap();
+    let mut pictures = Pictures::new();
+    pictures.set_show_preserves_motion(preserves_motion);
+    pictures.apply(show_source(window(), PictureChange::default()));
+    pictures.apply(moved(1, down(100)));
+    pictures.tick();
+    pictures.apply(moved(1, down(100)));
+    let moving = y(&pictures);
+    pictures.tick();
+    pictures.apply(show_source(window(), down(0)));
+    (moving, y(&pictures))
+}
+
+#[test]
+fn a_ver_1_window_show_over_the_same_window_starts_afresh() {
+    assert_eq!(interrupted_move_then_window_show(false), (40, 0));
+}
+
+#[test]
+fn a_ver_2_window_show_over_the_same_window_keeps_its_motion() {
+    assert_eq!(interrupted_move_then_window_show(true), (40, 80));
+}
+
 /// Picture 1, shown from `first` with a Z order and attached to the hero, three frames into
 /// a move to x 100 over ten, then shown from `second` 0 pixels further: its x, Z order and
 /// whether it is still attached.

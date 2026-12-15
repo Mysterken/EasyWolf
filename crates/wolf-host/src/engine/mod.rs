@@ -1676,15 +1676,8 @@ impl EngineHost {
                 followers,
                 hero_height,
                 masked_characters,
+                panorama,
             } => {
-                // The save's panorama, read before the transfer writes the loaded map's.
-                let panorama = self
-                    .events
-                    .world
-                    .variables
-                    .system
-                    .get(&SYSTEM_PANORAMA_NUMBER)
-                    .copied();
                 self.transfer_waiting(
                     map_id,
                     hero_half_tile.unwrap_or_else(|| HalfPoint::of_tile(x, y)),

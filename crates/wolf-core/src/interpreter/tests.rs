@@ -187,6 +187,7 @@ fn map_event_calls_take_the_page_from_the_second_argument() {
             121,
             &[2_000_000, value, 0, 0],
         )])),
+        conditions: Default::default(),
     };
     let map = MapInfo {
         pages: MapEventPages(Arc::new(vec![EventRecord {
@@ -208,6 +209,67 @@ fn map_event_calls_take_the_page_from_the_second_argument() {
     assert_eq!(run(&[-1, 0]), 10, "this event, page 0");
     assert_eq!(run(&[7]), 10, "page 0 when left out");
     assert_eq!(run(&[7, 0, 1]), 10, "int_args[2] is not the page");
+}
+
+/// A negative page index of command 210 calls the page the event shows now: page 1 while
+/// its condition (V[5] == 1) holds, page 0 otherwise, and nothing when no page is in force.
+#[test]
+fn map_event_calls_with_a_negative_page_take_the_active_page() {
+    use crate::native_characters::{EventRecord, MapEventPages, PageConditions, PageRecord};
+    let page = |value: i32, conditions: PageConditions| PageRecord {
+        tile_id: -1,
+        opacity: 255,
+        render_mode: 0,
+        direction: 2,
+        frame: 1,
+        settings: [0; 3],
+        move_type: 0,
+        flags: 0,
+        route_flags: 0,
+        shadow_graphic: 0,
+        route: Vec::new(),
+        commands: Arc::new(CommandList::from(vec![command(
+            121,
+            &[2_000_000, value, 0, 0],
+        )])),
+        conditions,
+    };
+    let when_v5_is_1 = PageConditions {
+        operators: [0x21, 0, 0, 0],
+        variables: [2_000_005, 0, 0, 0],
+        values: [1, 0, 0, 0],
+    };
+    let run = |pages: Vec<PageRecord>, v5: i32| {
+        let mut world = EventWorld {
+            map_info: MapInfo {
+                pages: MapEventPages(Arc::new(vec![EventRecord {
+                    id: 7,
+                    name: String::new(),
+                    pages,
+                }])),
+                ..info_map()
+            },
+            ..EventWorld::default()
+        };
+        world.variables.set_int(
+            EventScope {
+                map_id: 0,
+                event_id: 0,
+            },
+            2_000_005,
+            v5,
+        );
+        let world = run_to_end(&[command(210, &[7, -1])], world);
+        v(&world, 0)
+    };
+    let both = || vec![page(10, PageConditions::default()), page(20, when_v5_is_1)];
+    assert_eq!(run(both(), 1), 20, "page 1 while its condition holds");
+    assert_eq!(run(both(), 0), 10, "page 0 once it does not");
+    assert_eq!(
+        run(vec![page(20, when_v5_is_1)], 0),
+        0,
+        "no page in force: a no-op"
+    );
 }
 
 #[test]

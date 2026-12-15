@@ -342,6 +342,7 @@ fn saves_written_read_back_and_loaded() {
             hero_half_tile: Some(wolf_core::HalfPoint { x: 6, y: 8 }),
             followers: Vec::new(),
             masked_characters: None,
+            panorama: None,
         })
     );
     assert!(!interpreter.is_running());
@@ -457,6 +458,46 @@ fn parallel_common_events_can_load() {
         Some(InterpreterSignal::GameLoaded { .. })
     ));
     assert!(interpreter.take_unsupported().is_empty());
+}
+
+#[test]
+fn a_load_signals_the_panorama_the_save_itself_holds() {
+    // The running game's variable 66 reads -1 (no panorama) when the load runs. A save that
+    // records the variable hands its own value on; one that holds none hands on nothing, so the
+    // running game's -1 is not mistaken for the save's.
+    let load = |saved: SaveData| {
+        let memory = wolf_core::save::MemorySaves::new();
+        wolf_core::save::SaveFiles::write(&memory, "Save/SaveData01.sav", &saved.to_bytes());
+        let mut world = EventWorld {
+            saves: Saves::new(Rc::new(memory)),
+            ..EventWorld::default()
+        };
+        world
+            .variables
+            .system
+            .insert(wolf_core::SYSTEM_PANORAMA_NUMBER, -1);
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &[command(220, &[1, 1])]);
+        let Some(InterpreterSignal::GameLoaded { panorama, .. }) =
+            interpreter.resume(&NONE, &mut world)
+        else {
+            panic!("the save did not load");
+        };
+        panorama
+    };
+    let mut recording = SaveData::default();
+    recording
+        .variables
+        .system
+        .insert(wolf_core::SYSTEM_PANORAMA_NUMBER, 3);
+    assert_eq!(load(recording), Some(3));
+    let mut clearing = SaveData::default();
+    clearing
+        .variables
+        .system
+        .insert(wolf_core::SYSTEM_PANORAMA_NUMBER, -1);
+    assert_eq!(load(clearing), Some(-1));
+    assert_eq!(load(SaveData::default()), None);
 }
 
 #[test]

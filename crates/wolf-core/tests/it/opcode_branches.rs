@@ -863,6 +863,7 @@ fn callable_map(commands: &[Vec<EventCommand>; 2]) -> MapInfo {
         shadow_graphic: 0,
         route: Vec::new(),
         commands: std::sync::Arc::new(commands.clone().into()),
+        conditions: Default::default(),
     };
     let record = |id, commands: &Vec<EventCommand>| EventRecord {
         id,

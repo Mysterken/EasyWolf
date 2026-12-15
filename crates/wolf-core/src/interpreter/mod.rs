@@ -904,6 +904,10 @@ pub enum InterpreterSignal {
         /// The characters the screen mask clips, by ID, as a Game.exe save flags them;
         /// the host gives them back once the map is loaded. `None` leaves the flags alone.
         masked_characters: Option<std::collections::BTreeSet<i32>>,
+        /// The panorama number (system variable 66) the save itself holds, read before the
+        /// running game's variables fill in what the save lacks. `None` for a save that holds
+        /// none: the loaded map's own panorama then stands.
+        panorama: Option<i32>,
     },
     /// Command 130 on the hero. The host moves the hero, then calls
     /// [`EventInterpreter::resume`] again to continue the event. A map

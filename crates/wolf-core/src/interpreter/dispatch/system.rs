@@ -3,6 +3,7 @@
 //! the message and choice windows.
 
 use super::*;
+use crate::SYSTEM_PANORAMA_NUMBER;
 use crate::screen_mask::{CharacterMaskRequest, MaskState, SavedMask};
 
 /// A system or save command's step.
@@ -185,6 +186,9 @@ fn load_game(cx: &Cmd<'_>, world: &mut EventWorld, file: i32) -> Step {
         }
     }
     let saved_mask = data.mask.take();
+    // The save's own panorama number, read before `restore_save` fills a variable the save
+    // lacks from the running game: a save that holds none says nothing about the panorama.
+    let panorama = data.variables.system.get(&SYSTEM_PANORAMA_NUMBER).copied();
     let signal = InterpreterSignal::GameLoaded {
         map_id: data.map_id,
         x: data.position.0,
@@ -198,6 +202,7 @@ fn load_game(cx: &Cmd<'_>, world: &mut EventWorld, file: i32) -> Step {
         hero_half_tile: data.hero_half_tile,
         followers: data.followers.clone(),
         masked_characters: saved_mask.as_ref().map(|saved| saved.characters.clone()),
+        panorama,
     };
     let music = load_music(&data, scope.dbs);
     let number = data.bgm_number;
