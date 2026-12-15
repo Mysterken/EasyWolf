@@ -119,10 +119,27 @@ const PAGE_SELF_VARIABLE_OFFSET: i32 = 100_000;
 /// [`Comparison`]: every Sample Game page uses `2`, `==`). Unknown
 /// comparisons fail.
 pub fn page_conditions_hold(page: &WolfEventPage, vars: &VariableStore, scope: EventScope) -> bool {
-    page.condition_operators
+    conditions_hold(
+        page.condition_operators,
+        page.condition_variables,
+        page.condition_values,
+        vars,
+        scope,
+    )
+}
+
+/// [`page_conditions_hold`] over the three condition arrays of a page.
+fn conditions_hold(
+    operators: [u8; 4],
+    variables: [i32; 4],
+    values: [i32; 4],
+    vars: &VariableStore,
+    scope: EventScope,
+) -> bool {
+    operators
         .into_iter()
-        .zip(page.condition_variables)
-        .zip(page.condition_values)
+        .zip(variables)
+        .zip(values)
         .all(|((operator, variable), value)| {
             if operator & CONDITION_ENABLED_MASK == 0 {
                 return true;
@@ -137,6 +154,23 @@ pub fn page_conditions_hold(page: &WolfEventPage, vars: &VariableStore, scope: E
             };
             comparison.holds(vars.get_int(scope, variable), value)
         })
+}
+
+/// Index of the page of the recorded `event` that shows on map `map_id`: the highest whose
+/// start conditions all hold, or `None` (the event is hidden and inert).
+pub fn active_record_page_index(
+    event: &crate::native_characters::EventRecord,
+    vars: &VariableStore,
+    map_id: u32,
+) -> Option<usize> {
+    let scope = EventScope {
+        map_id,
+        event_id: event.id,
+    };
+    event.pages.iter().rposition(|page| {
+        let c = &page.conditions;
+        conditions_hold(c.operators, c.variables, c.values, vars, scope)
+    })
 }
 
 /// Index of the page `event` shows on map `map_id`: the highest whose start

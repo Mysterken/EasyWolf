@@ -6439,16 +6439,11 @@ fn a_transfer_writes_the_panorama_number_into_system_variable_66() {
 }
 
 #[test]
-fn a_loaded_game_without_a_panorama_clears_it_on_a_map_that_keeps_it() {
+fn a_loaded_game_that_records_no_panorama_clears_it_on_a_map_that_keeps_it() {
     let mut host = host_with_panorama_maps();
     host.transfer_to(1, HalfPoint::of_tile(0, 0)).unwrap();
     assert_eq!(panorama_file(&host), Some("Fog/a.png"));
-    // The save's variables are in place when the interpreter signals the load.
-    host.events
-        .world
-        .variables
-        .system
-        .insert(SYSTEM_PANORAMA_NUMBER, PANORAMA_NONE);
+    // The save itself records variable 66 as -1 (the signal carries what the save held).
     host.handle_signal(InterpreterSignal::GameLoaded {
         map_id: 2,
         x: 0,
@@ -6462,6 +6457,7 @@ fn a_loaded_game_without_a_panorama_clears_it_on_a_map_that_keeps_it() {
         hero_half_tile: None,
         followers: Vec::new(),
         masked_characters: None,
+        panorama: Some(PANORAMA_NONE),
     });
     assert_eq!(host.events.map_id, 2);
     assert_eq!(panorama_file(&host), None);
@@ -6497,11 +6493,6 @@ fn a_loaded_game_gives_its_characters_the_saved_mask_flags() {
 fn a_loaded_game_shows_the_panorama_row_its_variable_names() {
     let mut host = host_with_panorama_maps();
     host.transfer_to(1, HalfPoint::of_tile(0, 0)).unwrap();
-    host.events
-        .world
-        .variables
-        .system
-        .insert(SYSTEM_PANORAMA_NUMBER, 1);
     host.handle_signal(InterpreterSignal::GameLoaded {
         map_id: 1,
         x: 0,
@@ -6515,6 +6506,7 @@ fn a_loaded_game_shows_the_panorama_row_its_variable_names() {
         hero_half_tile: None,
         followers: Vec::new(),
         masked_characters: None,
+        panorama: Some(1),
     });
     // Map 1's settings pick row 0; the save's row 1 wins.
     assert_eq!(panorama_file(&host), Some("Fog/b.png"));
@@ -6523,14 +6515,14 @@ fn a_loaded_game_shows_the_panorama_row_its_variable_names() {
 
 #[test]
 fn a_loaded_save_without_variable_66_keeps_the_panorama_its_map_picks() {
-    // An engine save made before variable 66 was kept holds no value for it: the loaded map's
-    // own panorama stands, not the -1 an unset variable reads.
+    // A save made before variable 66 was kept holds no value for it: the loaded map's own
+    // panorama stands, not the -1 the running game's variable (merged into the save's) reads.
     let mut host = host_with_panorama_maps();
     host.events
         .world
         .variables
         .system
-        .remove(&SYSTEM_PANORAMA_NUMBER);
+        .insert(SYSTEM_PANORAMA_NUMBER, PANORAMA_NONE);
     host.handle_signal(InterpreterSignal::GameLoaded {
         map_id: 1,
         x: 0,
@@ -6544,9 +6536,42 @@ fn a_loaded_save_without_variable_66_keeps_the_panorama_its_map_picks() {
         hero_half_tile: None,
         followers: Vec::new(),
         masked_characters: None,
+        panorama: None,
     });
     assert_eq!(panorama_file(&host), Some("Fog/a.png"));
     assert_eq!(panorama_variable(&host), 0);
+}
+
+#[test]
+fn a_loaded_save_without_variable_66_leaves_the_panorama_on_a_map_that_keeps_it() {
+    let mut host = host_with_panorama_maps();
+    host.transfer_to(1, HalfPoint::of_tile(0, 0)).unwrap();
+    assert_eq!(panorama_file(&host), Some("Fog/a.png"));
+    // The running game's variable reads -1, but the save held none: nothing clears the panorama.
+    host.events
+        .world
+        .variables
+        .system
+        .insert(SYSTEM_PANORAMA_NUMBER, PANORAMA_NONE);
+    host.handle_signal(InterpreterSignal::GameLoaded {
+        map_id: 2,
+        x: 0,
+        y: 0,
+        direction: 2,
+        events: Vec::new(),
+        tiles: None,
+        hero_opacity: None,
+        hero_move_speed: None,
+        hero_height: None,
+        hero_half_tile: None,
+        followers: Vec::new(),
+        masked_characters: None,
+        panorama: None,
+    });
+    assert_eq!(host.events.map_id, 2);
+    assert_eq!(panorama_file(&host), Some("Fog/a.png"));
+    assert!(host.panorama_texture.is_some());
+    assert_eq!(panorama_variable(&host), PANORAMA_NONE);
 }
 
 #[test]
@@ -7283,4 +7308,96 @@ fn entering_a_scene_reads_its_character_sheets_ahead() {
     host.load_event_sheets();
     assert!(host.event_textures.contains_key("CharaChip/Npc.png"));
     assert_eq!(warm.decoded_bytes(), 0, "the decoded sheet was taken");
+}
+
+#[test]
+fn a_route_that_sets_pass_through_and_above_characters_draws_the_hero_and_follower_in_front() {
+    use wolf_parsers::map::page_options;
+    use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
+    use wolf_parsers::{EventCommand, MovementRoute, RouteCommand, WolfString};
+    use wolf_render::{Color, Texture};
+    // Tall sheets (32 x 64 frames) so a character one row up overlaps the one below it.
+    let flat = |color: Color| Texture::from_rgba(96, 256, vec![color; 96 * 256]).unwrap();
+    let (blue, red, green) = (
+        Color::rgba(0, 0, 255, 255),
+        Color::rgba(255, 0, 0, 255),
+        Color::rgba(0, 255, 0, 255),
+    );
+    let route = |target: i32| EventCommand {
+        command_type: 201,
+        int_args: vec![target],
+        branch_depth: 0,
+        str_args: Vec::new(),
+        // 38 sets "Pass Through", 40 sets "Above Characters".
+        route: Some(MovementRoute {
+            unknown: [3, 3, 3, 0, 3],
+            flags: 0,
+            commands: [38, 40]
+                .map(|id| RouteCommand {
+                    id,
+                    args: Vec::new(),
+                })
+                .to_vec(),
+        }),
+    };
+    let mut host = host_with_a_parallel_event();
+    host.map.width = 50;
+    host.map.height = 50;
+    let page = WolfEventPage {
+        graphic_name: WolfString::new("CharaChip/Npc.png"),
+        graphic_tile_id: -1,
+        commands: vec![route(-2), route(-3)],
+        ..host.map.events[0].pages[0].clone()
+    };
+    host.events.world.party.insert(2, "CharaChip/Friend.png");
+    host.player_texture = Some(flat(blue));
+    host.follower_sprites[0] = "CharaChip/Friend.png".to_owned();
+    host.follower_textures[0] = Some(flat(red));
+    host.follower_layouts[0] = host.leader_layout;
+    host.event_textures
+        .insert("CharaChip/Npc.png".to_owned(), flat(green));
+    // The hero and its follower stand side by side a row above the event.
+    let (x, y) = (host.player.tile_x, host.player.tile_y);
+    let idle = WolfEventPage {
+        commands: Vec::new(),
+        ..page.clone()
+    };
+    host.map.events = vec![
+        WolfMapEvent {
+            id: 9,
+            name: WolfString::new("npc"),
+            x,
+            y: y + 1,
+            pages: vec![page],
+        },
+        WolfMapEvent {
+            id: 10,
+            name: WolfString::new("npc2"),
+            x: x - 1,
+            y: y + 1,
+            pages: vec![idle],
+        },
+    ];
+    host.events.reset_actors(&host.map.events);
+    host.player.followers[0].warp(x - 1, y, host.player.facing);
+    host.render();
+    let before = host.framebuffer.pixels.clone();
+    assert!(before.contains(&green), "the event is drawn");
+    let count = |pixels: &[Color], color: Color| pixels.iter().filter(|&&c| c == color).count();
+    let (blue_before, red_before) = (count(&before, blue), count(&before, red));
+
+    host.step();
+    assert!(host.events.hero.has_option(page_options::PASS_THROUGH));
+    assert!(host.events.hero.has_option(page_options::ABOVE_CHARACTERS));
+    host.render();
+    let pixels = &host.framebuffer.pixels;
+    assert!(
+        count(pixels, blue) > blue_before,
+        "the hero is drawn in front of the lower event"
+    );
+    assert!(
+        count(pixels, red) > red_before,
+        "the follower is drawn in front of the lower event"
+    );
+    assert!(pixels.contains(&green), "the event stays visible");
 }

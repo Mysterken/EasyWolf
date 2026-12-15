@@ -233,7 +233,7 @@ impl Pictures {
         frame_step: u32,
     ) {
         self.request_screenshot_for(&source);
-        let restarts = self.restarts_transition(id, &source);
+        let restarts = self.restarts_transition(id);
         // The link conversion of the setter, against
         // the linked state of the picture shown under this ID, if any.
         self.erased_slots.remove(&id);
@@ -355,15 +355,11 @@ impl Pictures {
     }
 
     /// Picture Behavior Ver 1 ([`Self::set_show_preserves_motion`] off): whether a Show of
-    /// `source` restarts the transition of picture `id`
-    /// ([`Picture::restart_transition_at`]). It does when the picture is not fading out and
-    /// either `source` is a text or the picture's own source differs.
-    fn restarts_transition(&self, id: i32, source: &PictureSource) -> bool {
-        self.show_resets_motion
-            && self.shown.get(&id).is_some_and(|picture| {
-                !picture.erasing
-                    && (matches!(source, PictureSource::Text(_)) || picture.source != *source)
-            })
+    /// any source restarts the transition of picture `id`
+    /// ([`Picture::restart_transition_at`]). It does when the picture is not fading out,
+    /// whether or not the source is the one already shown.
+    fn restarts_transition(&self, id: i32) -> bool {
+        self.show_resets_motion && self.shown.get(&id).is_some_and(|picture| !picture.erasing)
     }
 }
 

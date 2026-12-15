@@ -204,6 +204,9 @@ fn push_party<'a>(
                     .with_pass_through(
                         actor.is_some_and(|actor| actor.has_option(page_options::PASS_THROUGH)),
                     )
+                    .with_above_characters(
+                        actor.is_some_and(|actor| actor.has_option(page_options::ABOVE_CHARACTERS)),
+                    )
                     .with_lift_and_shadow(0, shadow_of(party.events.follower_shadow(slot), 0)),
             );
             owners.push(RouteTarget::Follower(slot));
@@ -223,6 +226,7 @@ fn push_party<'a>(
                 .with_overlays(overlays_of(hero, party.event_textures))
                 .with_masked(hero.mask_enabled)
                 .with_pass_through(hero.has_option(page_options::PASS_THROUGH))
+                .with_above_characters(hero.has_option(page_options::ABOVE_CHARACTERS))
                 .with_lift_and_shadow(
                     hero.lift(tile_size),
                     shadow_of(party.events.hero_shadow(), hero.height),

@@ -480,6 +480,9 @@ impl EngineHost {
                 masked_characters,
                 panorama,
             } => {
+                // A loaded game replaces the hero: no route of the game that ended in the load
+                // goes on (a map transfer, by contrast, leaves the hero's route running).
+                self.events.hero.cancel_forced_route();
                 // The panorama is the save's (system variable 66), not the one the loaded map's
                 // settings pick: -1 clears it on a map that keeps the current panorama.
                 if let Some(panorama) = panorama {

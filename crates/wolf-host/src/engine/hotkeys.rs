@@ -83,6 +83,8 @@ impl EngineHost {
 
     /// What a return to the title does once the hero is on the start map.
     pub(super) fn finish_return_to_title(&mut self) {
+        // The hero's route of the game left behind does not go on at the title.
+        self.events.hero.cancel_forced_route();
         self.events.map_id = self.start.map_id.unwrap_or(UNKNOWN_MAP_ID);
         self.events.refresh_map_loop();
         self.player.facing = Direction::Down;

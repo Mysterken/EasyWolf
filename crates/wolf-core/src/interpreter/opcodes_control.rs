@@ -1,6 +1,7 @@
 //! Control-flow commands: conditions, loops, labels, cases, common event and map event calls.
 
 use super::*;
+use crate::event::active_record_page_index;
 
 /// The target of command 211 or 210, already resolved as a reference,
 /// in the running interpreter whose top frame runs
@@ -188,10 +189,18 @@ pub(super) fn map_event_call(
         _ => Some(u32::try_from(target).ok()?),
     };
     let page = args.get(1).map_or(0, |&raw| caller.get_int(raw));
-    let commands = id
-        .and_then(|id| map.pages.event(id).map(|record| (id, record)))
-        .zip(usize::try_from(page).ok())
-        .and_then(|((id, record), index)| record.pages.get(index).map(|page| (id, index, page)))
+    let Some((id, record)) = id.and_then(|id| map.pages.event(id).map(|record| (id, record)))
+    else {
+        return Some(None);
+    };
+    // A negative page index calls the page the event shows now; with none in force, nothing.
+    let index = if page < 0 {
+        active_record_page_index(record, caller.vars, map.map_id)
+    } else {
+        usize::try_from(page).ok()
+    };
+    let commands = index
+        .and_then(|index| record.pages.get(index).map(|page| (id, index, page)))
         .map(|(id, index, page)| (id, index, Arc::clone(&page.commands)))
         .filter(|(_, _, commands)| !commands.is_empty());
     Some(commands)

@@ -1259,3 +1259,14 @@ fn an_event_page_render_mode_picks_the_entity_blend() {
         assert_eq!(entity.blend, expected, "render mode {mode}");
     }
 }
+
+#[test]
+fn the_above_characters_builder_puts_a_pass_through_entity_in_sub_bucket_2() {
+    let sheet = solid_sheet(Color::RED);
+    let entity = RenderEntity::player(&Player::new(2, 5), &sheet, TILE)
+        .with_pass_through(true)
+        .with_above_characters(true);
+    assert!(entity.above_characters);
+    assert_eq!(entity.sub_bucket(), 2);
+    assert_eq!(entity.with_above_characters(false).sub_bucket(), 0);
+}

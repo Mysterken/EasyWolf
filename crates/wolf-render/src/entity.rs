@@ -246,6 +246,16 @@ impl<'a> RenderEntity<'a> {
         }
     }
 
+    /// This entity with the "Above Characters" option as given
+    /// ([`Self::above_characters`]).
+    #[must_use]
+    pub fn with_above_characters(self, above_characters: bool) -> Self {
+        Self {
+            above_characters,
+            ..self
+        }
+    }
+
     /// The global depth sub-bucket: `2` with "Above Characters" (which wins
     /// over "Pass Through"), `0` with only "Pass Through", else `1`. Game.exe
     /// draws every row of one sub-bucket before any row of the next.
