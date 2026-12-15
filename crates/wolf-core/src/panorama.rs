@@ -16,7 +16,7 @@ pub struct MapPanoramaSpec {
     pub speed_x: i32,
     /// Vertical auto-scroll per tick, in 1/8 pixels.
     pub speed_y: i32,
-    /// 0 fixed, 1 scrolls with the map, `n > 1` at `2 / n` of the map's speed.
+    /// 0 fixed, 1 scrolls with the map, `n > 1` at `1 / n` of the map's speed.
     pub scroll_flag: i32,
 }
 

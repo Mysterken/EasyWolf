@@ -2032,6 +2032,28 @@ fn idle_animation_threshold_follows_the_frequency() {
 }
 
 #[test]
+fn idle_animation_threshold_follows_the_pattern_count() {
+    // Ticks of 0.75 to pass each frequency's threshold, 3-pattern then 5-pattern sheets.
+    let tables = [
+        (3, [1, 9, 14, 22, 33, 81, 113]),
+        (5, [1, 5, 7, 11, 17, 54, 85]),
+    ];
+    for (count, expected) in tables {
+        for (frequency, ticks) in (0..=6_u8).zip(expected) {
+            let (event, mut actor) = walker(1, 1, vec![cmd(47, &[1000])], 0);
+            actor.body.pattern_count = count;
+            actor.animation_frequency = frequency;
+            let mut taken = 0;
+            while actor.body.cycle_index == 0 {
+                run(&mut actor, &event, (8, 8), 1);
+                taken += 1;
+            }
+            assert_eq!(taken, ticks, "{count} patterns, frequency {frequency}");
+        }
+    }
+}
+
+#[test]
 fn idle_animation_off_resets_and_restarts_from_neutral() {
     let (event, mut actor) = walker(1, 1, vec![cmd(47, &[1000])], 0);
     actor.animation_frequency = 2;

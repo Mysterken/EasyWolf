@@ -2,7 +2,7 @@
 
 use crate::animation::{
     DEFAULT_PATTERN_COUNT, DEFAULT_STEP_ACCUMULATION, WALK_CYCLE_SEQUENCE, WIDE_PATTERN_COUNT,
-    animation_threshold, idle_pattern, neutral_column, next_cycle_index,
+    animation_threshold_for, idle_pattern, neutral_column, next_cycle_index,
 };
 use crate::collision::{CollisionWorld, Mover};
 use crate::contact::{HalfPoint, STEP_UNITS, UNITS_PER_TILE};
@@ -892,7 +892,8 @@ impl Player {
             return;
         }
         self.accumulator += f64::from(frame_step.max(1)) * DEFAULT_STEP_ACCUMULATION;
-        if self.accumulator > animation_threshold(self.animation_frequency) {
+        if self.accumulator > animation_threshold_for(self.pattern_count, self.animation_frequency)
+        {
             self.accumulator = 0.0;
             self.cycle_index = next_cycle_index(self.pattern_count, self.cycle_index);
         }

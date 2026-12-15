@@ -37,7 +37,7 @@ use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 use wolf_parsers::{MovementRoute, RouteCommand};
 
 use crate::animation::{
-    DEFAULT_STEP_ACCUMULATION, IDLE_ACCUMULATION, WALK_ACCUMULATION, animation_threshold,
+    DEFAULT_STEP_ACCUMULATION, IDLE_ACCUMULATION, WALK_ACCUMULATION, animation_threshold_for,
     idle_pattern, neutral_column, next_cycle_index,
 };
 use crate::character_effect::CharacterEffects;

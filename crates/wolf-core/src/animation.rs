@@ -19,6 +19,10 @@ pub const DEFAULT_STEP_ACCUMULATION: f64 = 1.0;
 /// by animation frequency `0..=6` (a table in Game.exe).
 pub const ANIM_THRESHOLDS: [f64; 7] = [0.0, 6.0, 10.0, 16.0, 24.0, 60.0, 84.0];
 
+/// The accumulator thresholds of a 5-pattern sheet, by animation frequency
+/// `0..=6`: its cycle is longer, so each step comes sooner.
+pub const WIDE_ANIM_THRESHOLDS: [f64; 7] = [0.0, 3.0, 5.0, 8.0, 12.0, 40.0, 63.0];
+
 /// The sheet columns of a moving character's cycle from base pattern 1:
 /// neutral, right foot, neutral, left foot.
 pub const WALK_CYCLE_SEQUENCE: [usize; 4] = [1, 2, 1, 0];
@@ -77,6 +81,23 @@ const fn cycle_length(pattern_count: u8) -> u8 {
 )]
 pub fn animation_threshold(frequency: u8) -> f64 {
     ANIM_THRESHOLDS[usize::from(frequency).min(ANIM_THRESHOLDS.len() - 1)]
+}
+
+/// The accumulator value above which animation frequency `frequency`
+/// (clamped to `0..=6`) takes the next pattern of a sheet with
+/// `pattern_count` patterns per facing (5-pattern sheets use a faster table).
+#[allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "the index is clamped to `len - 1` of a constant, non-empty array"
+)]
+pub fn animation_threshold_for(pattern_count: u8, frequency: u8) -> f64 {
+    let table = if pattern_count == WIDE_PATTERN_COUNT {
+        &WIDE_ANIM_THRESHOLDS
+    } else {
+        &ANIM_THRESHOLDS
+    };
+    table[usize::from(frequency).min(table.len() - 1)]
 }
 
 /// The cycle step after `cycle_index` on a sheet with `pattern_count`
@@ -155,6 +176,20 @@ mod tests {
         let table: Vec<f64> = (0..=6).map(animation_threshold).collect();
         assert_eq!(table, [0.0, 6.0, 10.0, 16.0, 24.0, 60.0, 84.0]);
         assert_eq!(animation_threshold(200), 84.0, "clamped to the slowest");
+    }
+
+    #[test]
+    fn five_pattern_sheets_use_the_faster_threshold_table() {
+        let three: Vec<f64> = (0..=6).map(|f| animation_threshold_for(3, f)).collect();
+        let five: Vec<f64> = (0..=6).map(|f| animation_threshold_for(5, f)).collect();
+        assert_eq!(three, [0.0, 6.0, 10.0, 16.0, 24.0, 60.0, 84.0]);
+        assert_eq!(five, [0.0, 3.0, 5.0, 8.0, 12.0, 40.0, 63.0]);
+        assert_eq!(animation_threshold_for(5, 200), 63.0, "clamped");
+        assert_eq!(
+            animation_threshold_for(4, 2),
+            10.0,
+            "other counts are standard"
+        );
     }
 
     #[test]

@@ -1396,3 +1396,25 @@ fn eight_direction_sheets_keep_the_diagonal_facing() {
     ticks(&mut player, hold(Direction::DownRight), 1, &open_grid());
     assert_eq!(player.facing, Direction::DownRight);
 }
+
+#[test]
+fn walk_animation_steps_every_threshold_by_pattern_count() {
+    // (pattern count, frequency 0..=6) -> frame steps one pattern lasts: threshold + 1.
+    let thresholds = [
+        (3, [1, 7, 11, 17, 25, 61, 85]),
+        (5, [1, 4, 6, 9, 13, 41, 64]),
+    ];
+    for (count, expected) in thresholds {
+        for (frequency, steps) in (0..=6_u8).zip(expected) {
+            let mut player = Player::new(0, 0);
+            player.set_pattern_count(count);
+            player.animation_frequency = frequency;
+            let mut taken = 0;
+            while player.cycle_index == 0 {
+                player.advance_animation(1);
+                taken += 1;
+            }
+            assert_eq!(taken, steps, "{count} patterns, frequency {frequency}");
+        }
+    }
+}

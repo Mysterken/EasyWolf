@@ -60,6 +60,8 @@ pub const FOG_SCREEN_DARKENING: i32 = 0;
 const SPEED_DIVISOR: i32 = 1;
 /// Fixed point of the accumulators: 8 units to a pixel.
 const UNITS_PER_PIXEL: i32 = 8;
+/// Fixed point of the camera position: 4 units (quarter pixels) to a pixel.
+const CAMERA_UNITS_PER_PIXEL: i32 = 4;
 
 /// How the fog's pixels meet the ones beneath (`DxLib` blend modes 1 to 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,7 +271,8 @@ impl FogLayer {
     }
 
     /// One tick: scroll by variables 62 and 63 and the camera link.
-    /// `camera` is the camera's top-left corner in pixels.
+    /// `camera` is the camera's top-left corner in pixels (the link scales it
+    /// as quarter pixels, so link 1 scrolls the fog 1:1 with the map).
     pub fn step(&mut self, variables: &VariableStore, camera: (i32, i32)) {
         if self.loaded == FOG_NONE || !self.has_image {
             return;
@@ -279,8 +282,8 @@ impl FogLayer {
             variables.system_var(SYSTEM_FOG_SPEED_Y),
         );
         let camera_units = (
-            camera.0.saturating_mul(UNITS_PER_PIXEL),
-            camera.1.saturating_mul(UNITS_PER_PIXEL),
+            camera.0.saturating_mul(CAMERA_UNITS_PER_PIXEL),
+            camera.1.saturating_mul(CAMERA_UNITS_PER_PIXEL),
         );
         let width = scaled(self.size.0);
         let height = scaled(self.size.1);
@@ -312,10 +315,32 @@ impl FogLayer {
             }
             sum.wrapping_add(span).wrapping_rem(span)
         };
-        self.out = (
-            wrap(self.acc.0.wrapping_add(link(camera_units.0)), width),
-            wrap(self.acc.1.wrapping_add(link(camera_units.1)), height),
+        let out_x = wrap(self.acc.0.wrapping_add(link(camera_units.0)), width);
+        let out_y = wrap(self.acc.1.wrapping_add(link(camera_units.1)), height);
+        self.out = (out_x, out_y);
+        self.acc = (
+            Self::fold_accumulator(self.acc.0, link(camera_units.0), width),
+            Self::fold_accumulator(self.acc.1, link(camera_units.1), height),
         );
+    }
+
+    /// Folds an accumulator back by whole image spans once its sum with the
+    /// camera term and one span passes `span`, so it stays bounded over a
+    /// long session. The output (the sum modulo `span`) does not change.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "a zero `span` returns early, and `wrapping_rem` wraps `i32::MIN % -1`"
+    )]
+    fn fold_accumulator(acc: i32, camera_term: i32, span: i32) -> i32 {
+        if span == 0 {
+            return acc;
+        }
+        let total = acc.wrapping_add(camera_term).wrapping_add(span);
+        if total > span {
+            acc.wrapping_add(total.wrapping_rem(span).wrapping_sub(total))
+        } else {
+            acc
+        }
     }
 
     /// Whether there is an image to draw.
@@ -613,11 +638,25 @@ mod tests {
         // W = 64, H = 48: W*8 = 512, H*8 = 384.
         let (mut layer, variables) = running((64, 48), (20, -30), 0);
         layer.step(&variables, (0, 0));
-        assert_eq!(layer.accumulators(), (532, 354));
         // out = (acc + W*8) mod W*8, C remainder.
         assert_eq!(layer.output(), (20, 354));
+        // The accumulator folds back by whole spans: 532 + 512 - 1024.
+        assert_eq!(layer.accumulators(), (-492, -30));
         layer.step(&variables, (0, 0));
-        assert_eq!(layer.accumulators(), (532 + 532, 354 + 354));
+        assert_eq!(layer.output(), (40, 324));
+    }
+
+    #[test]
+    fn the_accumulator_stays_bounded_over_a_long_session() {
+        let (mut layer, variables) = running((64, 48), (20, -30), 2);
+        for tick in 1..=50_000 {
+            layer.step(&variables, (tick % 300, tick % 200));
+            let (x, y) = layer.accumulators();
+            assert!(
+                x.abs() <= 2 * 512 + 2000 && y.abs() <= 2 * 384 + 2000,
+                "tick {tick}"
+            );
+        }
     }
 
     #[test]
@@ -665,7 +704,9 @@ mod tests {
         layer.step(&variables, (0, 0));
         variables.system.insert(SYSTEM_FOG_SPEED_X, -20);
         layer.step(&variables, (0, 0));
-        assert_eq!(layer.accumulators().0, (512 + 20) + (512 - 20));
+        // Tick 1 folds 532 back to -492; tick 2 adds 512 - 20.
+        assert_eq!(layer.accumulators().0, 0);
+        assert_eq!(layer.output().0, 0);
     }
 
     #[test]
@@ -676,28 +717,41 @@ mod tests {
     }
 
     #[test]
-    fn the_camera_term_is_minus_two_cameras_over_the_link() {
-        // Camera 10 px = 80 units. Link 2: 80 * -2 / 2 = -80.
-        // out.x = (512 + -80 + 512) % 512 = 432.
+    fn the_camera_term_is_minus_two_quarter_pixel_cameras_over_the_link() {
+        // Camera 10 px = 40 quarter pixels. Link 2: 40 * -2 / 2 = -40
+        // (1/8 pixel units), so the fog moves 5 px for a 10 px camera.
+        // out.x = (512 + -40) % 512 = 472.
         let (mut layer, variables) = running((64, 48), (0, 0), 2);
         layer.step(&variables, (10, 0));
-        assert_eq!(layer.output().0, 432);
-        // Link 4: 80 * -2 / 4 = -40; out = 472.
+        assert_eq!(layer.output().0, 472);
+        // Link 4: 40 * -2 / 4 = -20; out = 492.
         let (mut layer, variables) = running((64, 48), (0, 0), 4);
         layer.step(&variables, (10, 0));
-        assert_eq!(layer.output().0, 472);
+        assert_eq!(layer.output().0, 492);
+    }
+
+    #[test]
+    fn a_link_of_one_moves_the_fog_with_the_map() {
+        // Camera 10 px, link 1: -80 units = exactly -10 px (1:1 with the map).
+        let (mut layer, variables) = running((64, 48), (0, 0), 1);
+        layer.step(&variables, (10, 0));
+        assert_eq!(layer.shift().0, 64 - 10);
+        // Link 2 moves half as far: -5 px.
+        let (mut layer, variables) = running((64, 48), (0, 0), 2);
+        layer.step(&variables, (10, 0));
+        assert_eq!(layer.shift().0, 64 - 5);
     }
 
     #[test]
     fn the_camera_term_divides_like_c() {
-        // Camera 1 px = 8 units, link 3: 8 * -2 / 3 = -16 / 3 = -5 (towards 0).
+        // Camera 1 px = 4 units, link 3: 4 * -2 / 3 = -8 / 3 = -2 (towards 0).
         let (mut layer, variables) = running((64, 48), (0, 0), 3);
         layer.step(&variables, (1, 0));
-        assert_eq!(layer.output().0, 512 - 5);
-        // A negative link flips the sign: 8 * -2 / -3 = 5.
+        assert_eq!(layer.output().0, 512 - 2);
+        // A negative link flips the sign: 4 * -2 / -3 = 2.
         let (mut layer, variables) = running((64, 48), (0, 0), -3);
         layer.step(&variables, (1, 0));
-        assert_eq!(layer.output().0, 5);
+        assert_eq!(layer.output().0, 2);
     }
 
     #[test]

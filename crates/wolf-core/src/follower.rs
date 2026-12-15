@@ -10,7 +10,7 @@
 
 use crate::animation::{
     DEFAULT_PATTERN_COUNT, DEFAULT_STEP_ACCUMULATION, WALK_CYCLE_SEQUENCE, WIDE_PATTERN_COUNT,
-    animation_threshold, idle_pattern, neutral_column, next_cycle_index,
+    animation_threshold_for, idle_pattern, neutral_column, next_cycle_index,
 };
 use crate::contact::{HalfPoint, UNITS_PER_TILE};
 use crate::direction::Direction;
@@ -226,7 +226,8 @@ impl Follower {
     /// [`crate::Player`] does for the hero.
     fn advance_animation(&mut self, frame_step: u32) {
         self.accumulator += f64::from(frame_step.max(1)) * DEFAULT_STEP_ACCUMULATION;
-        if self.accumulator > animation_threshold(self.animation_frequency) {
+        if self.accumulator > animation_threshold_for(self.pattern_count, self.animation_frequency)
+        {
             self.accumulator = 0.0;
             self.cycle_index = next_cycle_index(self.pattern_count, self.cycle_index);
         }
@@ -421,5 +422,26 @@ mod tests {
         follower.advance_animation(1);
         assert_eq!(follower.cycle_index, 0);
         assert_eq!(follower.accumulator, 0.0);
+    }
+
+    #[test]
+    fn walk_animation_steps_every_threshold_by_pattern_count() {
+        let thresholds = [
+            (3, [1, 7, 11, 17, 25, 61, 85]),
+            (5, [1, 4, 6, 9, 13, 41, 64]),
+        ];
+        for (count, expected) in thresholds {
+            for (frequency, steps) in (0..=6_u8).zip(expected) {
+                let mut follower = Follower::new(1);
+                follower.pattern_count = count;
+                follower.animation_frequency = frequency;
+                let mut taken = 0;
+                while follower.cycle_index == 0 {
+                    follower.advance_animation(1);
+                    taken += 1;
+                }
+                assert_eq!(taken, steps, "{count} patterns, frequency {frequency}");
+            }
+        }
     }
 }
