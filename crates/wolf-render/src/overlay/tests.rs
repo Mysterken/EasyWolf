@@ -15,6 +15,8 @@ fn stats() -> HudStats {
         draw_time_us: 350,
         heap_bytes: Some(50_541_363),
         audio_latency_ms: None,
+        low_1_pct_fps: None,
+        target_fps: 60.0,
     }
 }
 
@@ -293,12 +295,25 @@ fn draw_text_clips_at_every_edge() {
 
 #[test]
 fn fps_color_thresholds() {
-    assert_eq!(fps_color(60.0), FPS_GOOD);
-    assert_eq!(fps_color(58.0), FPS_GOOD);
-    assert_eq!(fps_color(57.9), FPS_OK);
-    assert_eq!(fps_color(45.0), FPS_OK);
-    assert_eq!(fps_color(44.9), FPS_BAD);
-    assert_eq!(fps_color(0.0), FPS_BAD);
+    // Unset (0) means a 60 fps game: green from 57.6, yellow from 30.
+    assert_eq!(fps_color(60.0, 0.0), FPS_GOOD);
+    assert_eq!(fps_color(58.0, 60.0), FPS_GOOD);
+    assert_eq!(fps_color(57.5, 60.0), FPS_OK);
+    assert_eq!(fps_color(30.0, 60.0), FPS_OK);
+    assert_eq!(fps_color(29.9, 60.0), FPS_BAD);
+    assert_eq!(fps_color(0.0, 60.0), FPS_BAD);
+    assert_eq!(fps_color(f32::NAN, 60.0), FPS_BAD);
+    // A 30 fps game at 30 is healthy; the same rate in a 60 fps game is not.
+    assert_eq!(fps_color(30.0, 30.0), FPS_GOOD);
+    assert_eq!(fps_color(28.8, 30.0), FPS_GOOD);
+    assert_eq!(fps_color(28.7, 30.0), FPS_OK);
+    assert_eq!(fps_color(15.0, 30.0), FPS_OK);
+    assert_eq!(fps_color(14.9, 30.0), FPS_BAD);
+    assert_eq!(fps_color(30.0, 60.0), FPS_OK);
+    assert_eq!(fps_color(60.0, f32::NAN), FPS_GOOD);
+    assert_eq!(fps_color(60.0, -5.0), FPS_GOOD);
+    assert_eq!(effective_target_fps(0.0), 60.0);
+    assert_eq!(effective_target_fps(30.0), 30.0);
     assert_eq!(FPS_GOOD, Color::rgb(0x4A, 0xDE, 0x80));
     assert_eq!(FPS_OK, Color::rgb(0xFA, 0xCC, 0x15));
     assert_eq!(FPS_BAD, Color::rgb(0xF8, 0x71, 0x71));
@@ -350,6 +365,45 @@ fn audio_telemetry_renders_in_the_detailed_hud() {
         ..stats()
     };
     assert_eq!(hud_lines(HudMode::Detailed, &broken)[2], "Audio: 0.0ms");
+}
+
+#[test]
+fn the_one_percent_low_shows_in_the_detailed_hud_only_when_measured() {
+    let measured = HudStats {
+        low_1_pct_fps: Some(58.82),
+        ..stats()
+    };
+    assert_eq!(
+        hud_lines(HudMode::Detailed, &measured),
+        [
+            "FPS: 59.9 (16.6ms)",
+            "Tick:   0.1ms | Draw:   0.4ms",
+            "1% low: 58.8",
+            "RAM: 48.2 MiB"
+        ]
+    );
+    assert_eq!(
+        hud_lines(HudMode::Detailed, &stats()).len(),
+        3,
+        "None: no line"
+    );
+    for mode in [HudMode::Minimal, HudMode::Standard] {
+        assert_eq!(hud_lines(mode, &measured), hud_lines(mode, &stats()));
+    }
+}
+
+#[test]
+fn the_one_percent_low_is_the_rate_of_the_p99_present_interval() {
+    assert_eq!(HudStats::low_1_pct_from_p99_us(0), None, "no samples yet");
+    assert_eq!(
+        HudStats::low_1_pct_from_p99_us(16_667).map(|v| v.round()),
+        Some(60.0)
+    );
+    assert_eq!(
+        HudStats::low_1_pct_from_p99_us(33_333).map(|v| v.round()),
+        Some(30.0)
+    );
+    assert!(HudStats::low_1_pct_from_p99_us(u64::MAX).is_some());
 }
 
 #[test]
@@ -511,6 +565,8 @@ fn the_badge_keeps_its_width_and_place_as_the_numbers_change() {
         draw_time_us: 7,
         heap_bytes: Some(1 << 20),
         audio_latency_ms: Some(4.5),
+        low_1_pct_fps: Some(4.0),
+        target_fps: 60.0,
     };
     let wide = HudStats {
         fps: 144.4,
@@ -519,6 +575,8 @@ fn the_badge_keeps_its_width_and_place_as_the_numbers_change() {
         draw_time_us: 12_345,
         heap_bytes: Some(1 << 30),
         audio_latency_ms: Some(123.4),
+        low_1_pct_fps: Some(144.4),
+        target_fps: 144.0,
     };
     for (w, h) in [(640, 480), (1920, 1080), (2400, 1080)] {
         for mode in MODES {

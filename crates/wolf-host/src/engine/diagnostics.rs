@@ -173,6 +173,9 @@ impl EngineHost {
     /// resident memory where the platform reports it (reading it costs a system call).
     pub fn overlay_stats(&self, with_heap: bool) -> wolf_render::overlay::HudStats {
         let fps = self.perf.fps;
+        // Tick rates are far below f32's exact integer range.
+        #[allow(clippy::cast_precision_loss)]
+        let target_fps = self.target_fps as f32;
         wolf_render::overlay::HudStats {
             fps,
             frame_time_ms: if fps > 0.0 { 1000.0 / fps } else { 0.0 },
@@ -185,6 +188,10 @@ impl EngineHost {
                 None
             },
             audio_latency_ms: self.audio_telemetry.map(|telemetry| telemetry.latency_ms),
+            low_1_pct_fps: self.perf.pacing.and_then(|pacing| {
+                wolf_render::overlay::HudStats::low_1_pct_from_p99_us(pacing.present_p99_us)
+            }),
+            target_fps,
         }
     }
 

@@ -19,7 +19,9 @@ use slint::{
     SharedPixelBuffer, SharedString, VecModel,
 };
 use wolf_render::overlay::OverlayCanvas;
-use wolf_render::overlay::{HudBounds, HudCorner, HudMode, HudStats, micros_as_ms};
+use wolf_render::overlay::{
+    HudBounds, HudCorner, HudMode, HudStats, effective_target_fps, micros_as_ms,
+};
 use wolf_render::{Color, FontEngine, HudPanel, HudRow, HudSnapshot, HudTab, HudTone};
 
 use crate::slint_launcher::{cell_scale_for, is_embedded_text, text_art};
@@ -95,7 +97,8 @@ const PILL_MARGIN: f32 = 12.0;
 /// The logical size of the pill of each mode.
 const PILL_MINIMAL: (f32, f32) = (96.0, 30.0);
 const PILL_STANDARD: (f32, f32) = (178.0, 30.0);
-const PILL_DETAILED: (f32, f32) = (450.0, 52.0);
+/// Wide enough for the tick, draw, 1% low, audio and memory columns at once.
+const PILL_DETAILED: (f32, f32) = (480.0, 52.0);
 /// The card of the panel is this wide at most, in logical pixels, and is "narrow" under
 /// [`NARROW_CARD`] (the tools then take two rows).
 const CARD_MAX_WIDTH: f32 = 760.0;
@@ -370,6 +373,7 @@ impl SlintHud {
             self.ui.set_detailed(detail.is_some());
             self.ui.set_tick(SharedString::from(shown.tick.as_str()));
             self.ui.set_draw(SharedString::from(shown.draw.as_str()));
+            self.ui.set_low(SharedString::from(shown.low.as_str()));
             self.ui.set_audio(SharedString::from(shown.audio.as_str()));
             self.ui.set_ram(SharedString::from(shown.ram.as_str()));
             self.detail = detail;
@@ -377,6 +381,11 @@ impl SlintHud {
         }
         if (self.ui.get_fps() - fps).abs() > f32::EPSILON {
             self.ui.set_fps(fps);
+            self.fresh = true;
+        }
+        let target_fps = effective_target_fps(stats.target_fps);
+        if (self.ui.get_target_fps() - target_fps).abs() > f32::EPSILON {
+            self.ui.set_target_fps(target_fps);
             self.fresh = true;
         }
         if self.ui.get_panel_open() {
@@ -620,12 +629,18 @@ impl SlintHud {
 struct PillColumns {
     tick: String,
     draw: String,
+    /// The 1% low frame rate, empty until the front end has measured presents.
+    low: String,
     audio: String,
     ram: String,
 }
 
 impl PillColumns {
     fn of(stats: &HudStats) -> Self {
+        let low = stats.low_1_pct_fps.map_or_else(String::new, |low| {
+            let low = if low.is_finite() { low.max(0.0) } else { 0.0 };
+            format!("{low:.1}")
+        });
         let audio = stats.audio_latency_ms.map_or_else(String::new, |ms| {
             let ms = if ms.is_finite() { ms.max(0.0) } else { 0.0 };
             format!("{ms:.1}ms")
@@ -636,6 +651,7 @@ impl PillColumns {
         Self {
             tick: micros_as_ms(stats.tick_time_us),
             draw: micros_as_ms(stats.draw_time_us),
+            low,
             audio,
             ram,
         }
@@ -934,6 +950,8 @@ mod tests {
             draw_time_us: 340,
             heap_bytes: Some(48 << 20),
             audio_latency_ms: None,
+            low_1_pct_fps: None,
+            target_fps: 60.0,
         }
     }
 
@@ -992,7 +1010,7 @@ mod tests {
         for (mode, width, height) in [
             (HudMode::Minimal, 96.0, 30.0),
             (HudMode::Standard, 178.0, 30.0),
-            (HudMode::Detailed, 450.0, 52.0),
+            (HudMode::Detailed, 480.0, 52.0),
         ] {
             assert!(hud.show_pill(window, 1.0, mode, HudCorner::TopLeft, &stats()));
             let scale = scale_for(window.0, window.1, 1.0);
@@ -1071,6 +1089,7 @@ mod tests {
             PillColumns {
                 tick: "1.2ms".to_owned(),
                 draw: "16.7ms".to_owned(),
+                low: String::new(),
                 audio: String::new(),
                 ram: String::new(),
             }
@@ -1206,6 +1225,153 @@ mod tests {
         assert!(low[0] > low[2] && low[1] > low[2], "amber: {low:?}");
         let bad = headline_pixels(12.0);
         assert!(bad[0] > bad[1] && bad[0] > bad[2], "red: {bad:?}");
+    }
+
+    #[test]
+    fn the_detailed_pill_shows_the_one_percent_low_only_when_measured() {
+        assert_eq!(PillColumns::of(&stats()).low, "", "None: no figure");
+        let low = |value: f32| {
+            PillColumns::of(&HudStats {
+                low_1_pct_fps: Some(value),
+                ..stats()
+            })
+            .low
+        };
+        assert_eq!(low(58.82), "58.8");
+        assert_eq!(low(144.0), "144.0");
+        assert_eq!(low(f32::NAN), "0.0");
+        assert_eq!(low(-3.0), "0.0");
+
+        let mut hud = SlintHud::new();
+        let show = |hud: &mut SlintHud, stats: &HudStats| {
+            assert!(hud.show_pill(
+                (1280, 720),
+                1.0,
+                HudMode::Detailed,
+                HudCorner::TopLeft,
+                stats
+            ));
+            hud.refresh();
+        };
+        show(&mut hud, &stats());
+        assert_eq!(hud.ui.get_low().as_str(), "", "no column before samples");
+        let lit = |hud: &SlintHud| {
+            hud.buffer
+                .iter()
+                .filter(|p| p.alpha == 255 && p.red > 90)
+                .count()
+        };
+        let without = lit(&hud);
+        let measured = HudStats {
+            low_1_pct_fps: Some(59.2),
+            ..stats()
+        };
+        show(&mut hud, &measured);
+        assert_eq!(hud.ui.get_low().as_str(), "59.2");
+        assert!(lit(&hud) > without, "the column is drawn");
+        show(&mut hud, &stats());
+        assert_eq!(
+            hud.ui.get_low().as_str(),
+            "",
+            "and goes with the measurement"
+        );
+        // The shorter modes keep their one line.
+        assert!(hud.show_pill(
+            (1280, 720),
+            1.0,
+            HudMode::Standard,
+            HudCorner::TopLeft,
+            &measured
+        ));
+        assert_eq!(hud.detail, None);
+    }
+
+    #[test]
+    fn the_detailed_pill_holds_all_its_columns_without_clipping() {
+        let mut hud = SlintHud::new();
+        let widest = HudStats {
+            fps: 144.0,
+            frame_time_ms: 6.9,
+            tick_time_us: 123_456,
+            draw_time_us: 123_456,
+            heap_bytes: Some(1999 << 20),
+            audio_latency_ms: Some(123.4),
+            low_1_pct_fps: Some(144.0),
+            target_fps: 144.0,
+        };
+        assert!(hud.show_pill(
+            (1280, 720),
+            1.0,
+            HudMode::Detailed,
+            HudCorner::TopLeft,
+            &widest
+        ));
+        hud.refresh();
+        let width = hud.size.0 as usize;
+        let scale = scale_for(1280, 720, 1.0);
+        // The text of the last column ends inside the capsule's right padding (10 logical pixels).
+        let rightmost = hud
+            .buffer
+            .chunks(width)
+            .flat_map(|line| {
+                line.iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.alpha == 255 && p.red > 90)
+                    .map(|(x, _)| x)
+            })
+            .max()
+            .expect("the pill has text");
+        assert!(
+            rightmost + pixels(8.0 * scale) as usize <= width,
+            "text reaches {rightmost} of {width}"
+        );
+    }
+
+    #[test]
+    fn the_pill_tints_its_frame_rate_against_the_games_target() {
+        let mut hud = SlintHud::new();
+        let mut hue_of = |fps: f32, target_fps: f32| {
+            let stats = HudStats {
+                fps,
+                target_fps,
+                ..stats()
+            };
+            assert!(hud.show_pill(
+                (1280, 720),
+                1.0,
+                HudMode::Minimal,
+                HudCorner::TopRight,
+                &stats
+            ));
+            hud.refresh();
+            let mut hues = [0u64; 3];
+            for pixel in &hud.buffer {
+                if pixel.alpha == 255 && pixel.red.max(pixel.green).max(pixel.blue) > 120 {
+                    hues[0] += u64::from(pixel.red);
+                    hues[1] += u64::from(pixel.green);
+                    hues[2] += u64::from(pixel.blue);
+                }
+            }
+            hues
+        };
+        let is_green = |h: [u64; 3]| h[1] > h[0] && h[1] > h[2];
+        // Amber has a strong green and almost no blue; red has the two alike.
+        let is_amber = |h: [u64; 3]| h[0] > h[1] && h[1] > h[2] * 2;
+        let is_red = |h: [u64; 3]| h[0] > h[1] && h[0] > h[2];
+        // A 30 fps game running at 30 is healthy.
+        let steady = hue_of(30.0, 30.0);
+        assert!(is_green(steady), "30 of 30 is green: {steady:?}");
+        // The same rate in a 60 fps game is struggling, and an unset target means 60.
+        let halved = hue_of(30.0, 60.0);
+        assert!(is_amber(halved), "30 of 60 is amber: {halved:?}");
+        assert_eq!(hue_of(30.0, 0.0), halved, "0 means 60");
+        // Below half of the target is bad; just under 96% of it is amber.
+        let bad = hue_of(14.0, 30.0);
+        assert!(is_red(bad), "14 of 30 is red: {bad:?}");
+        let near = hue_of(28.0, 30.0);
+        assert!(is_amber(near), "28 of 30 is amber: {near:?}");
+        let fast = hue_of(144.0, 144.0);
+        assert!(is_green(fast), "144 of 144 is green: {fast:?}");
     }
 
     #[test]
