@@ -306,8 +306,9 @@ impl<'a> StateReader<'a> {
             return Err(StateError::Malformed);
         }
         let mut cdb = Vec::new();
-        for _ in 0..self.count()? {
-            cdb.push(self.cdb_type()?);
+        let types = self.count()?;
+        for index in 0..types {
+            cdb.push(self.cdb_type(index + 1 == types)?);
         }
         if self.u8()? != 0 {
             return Err(StateError::Malformed);

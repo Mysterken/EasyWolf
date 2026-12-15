@@ -382,7 +382,7 @@ fn a_cdb_record_reads_the_same_in_the_stream_and_in_the_database_parser() {
         record.extend_from_slice(b"ab\0");
     }
     let mut reader = StateReader::new(&record, StateLayout::Version224);
-    let ty = reader.cdb_type().expect("record");
+    let ty = reader.cdb_type(true).expect("record");
     assert!(reader.rest.is_empty());
     let mut cursor = Cursor::new(&record);
     let from_parser = DbTypeDat::read(&mut cursor, WolfEncoding::Utf8).expect("database parser");
@@ -421,8 +421,9 @@ fn a_cdb_record_stores_no_value_for_an_unassigned_field() {
     let mut reader = StateReader::new(&bytes, StateLayout::Version224);
     let mut cursor = Cursor::new(&bytes);
     let mut w = StreamWriter::new(false);
-    for record in &records {
-        let ty = reader.cdb_type().expect("record");
+    for (index, record) in records.iter().enumerate() {
+        let is_last = index + 1 == records.len();
+        let ty = reader.cdb_type(is_last).expect("record");
         let from_parser =
             DbTypeDat::read(&mut cursor, WolfEncoding::Utf8).expect("database parser");
         assert_eq!(ty.decode(WolfEncoding::Utf8), from_parser);
@@ -431,6 +432,58 @@ fn a_cdb_record_stores_no_value_for_an_unassigned_field() {
         assert_eq!(&w.out[before..], record);
     }
     assert!(reader.rest.is_empty(), "{} bytes left", reader.rest.len());
+}
+
+/// A type record of one row with the given field infos and row bytes.
+fn one_row_type(infos: &[u32], row: &[u8]) -> Vec<u8> {
+    let mut bytes = DATABASE_TYPE_SEPARATOR.to_vec();
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&u32::try_from(infos.len()).unwrap().to_le_bytes());
+    for info in infos {
+        bytes.extend_from_slice(&info.to_le_bytes());
+    }
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    bytes.extend_from_slice(row);
+    bytes
+}
+
+#[test]
+fn a_cdb_stream_with_padding_for_unassigned_fields_is_read_and_cleaned() {
+    let padding = 0u32.to_le_bytes();
+    let number = 9u32.to_le_bytes();
+    let types = [
+        one_row_type(&[0], &padding),
+        one_row_type(&[0, 1000], &[padding, number].concat()),
+        one_row_type(&[0], &padding),
+    ];
+    let clean = [
+        one_row_type(&[0], &[]),
+        one_row_type(&[0, 1000], &number),
+        one_row_type(&[0], &[]),
+    ];
+    let bytes = [types.concat(), vec![0, CONTAINER_TRAILER]].concat();
+    let mut reader = StateReader::new(&bytes, StateLayout::Version224);
+    for (index, expected) in clean.iter().enumerate() {
+        let ty = reader.cdb_type(index + 1 == clean.len()).expect("record");
+        let ints = &ty.decode(WolfEncoding::Utf8).rows[0].int_values;
+        assert_eq!(ints.len(), usize::from(index == 1));
+        let mut w = StreamWriter::new(false);
+        ty.write(&mut w);
+        assert_eq!(&w.out, expected);
+    }
+    assert_eq!(reader.rest, [0, CONTAINER_TRAILER]);
+}
+
+#[test]
+fn a_cdb_stream_that_neither_layout_ends_cleanly_is_malformed() {
+    let bytes = [
+        one_row_type(&[0], &[1, 2, 3, 4, 5, 6, 7, 8]),
+        one_row_type(&[0], &[]),
+    ]
+    .concat();
+    let mut reader = StateReader::new(&bytes, StateLayout::Version224);
+    reader.cdb_type(false).expect("the rows as laid out today");
+    assert_eq!(reader.cdb_type(true).unwrap_err(), StateError::Malformed);
 }
 
 /// `groups` as the header maps store a value: `u16 outer`, then per group
@@ -490,7 +543,7 @@ fn a_cdb_record_with_too_many_rows_is_malformed() {
     record.extend_from_slice(&0u32.to_le_bytes());
     record.extend_from_slice(&u32::MAX.to_le_bytes());
     let mut reader = StateReader::new(&record, StateLayout::Version224);
-    assert_eq!(reader.cdb_type().unwrap_err(), StateError::Malformed);
+    assert_eq!(reader.cdb_type(true).unwrap_err(), StateError::Malformed);
 }
 
 const BUILT_LAYOUTS: [StateLayout; 3] = [
