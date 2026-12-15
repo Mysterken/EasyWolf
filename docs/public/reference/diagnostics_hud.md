@@ -44,7 +44,7 @@ An in-browser simulation of the Slint-based in-game Developer Diagnostics HUD (`
 <div class="slint-hud-backdrop" id="diagnostics-hud-simulator">
 <div class="slint-perf-pill" data-role="hud-perf-pill" style="display: none; cursor: pointer; margin-bottom: 10px;">
 <span class="slint-perf-headline" data-role="pill-fps">43.2 FPS</span>
-<span class="slint-perf-detail" data-role="pill-detail">tick: 73us | draw: 5617us | audio: 13.6ms | RSS 402M (Click to open Diagnostics HUD)</span>
+<span class="slint-perf-detail" data-role="pill-detail">tick: 0.1ms | draw: 5.6ms | 1% low: 30.0 | audio: 13.6ms | RAM 402MB (Click to open Diagnostics HUD)</span>
 </div>
 <div class="slint-hud-card" data-role="hud-card-body">
 <div class="slint-header-row">
@@ -165,7 +165,8 @@ The **Engine** tab is the primary performance, pacing, and host health monitor. 
 
 | Telemetry Metric | In-Game Token | Nominal Range | Description & Host Invariants |
 | :--- | :--- | :--- | :--- |
-| **Presentation Rate** | `FPS: X` | `58.0 - 60.0 Hz` | Display surface refresh rate. Colored green (>= 58), amber (>= 30), red (< 30). |
+| **Presentation Rate** | `FPS: X` | `96% - 100%` of target (`58 - 60` at 60 Hz) | Display surface refresh rate. Colored green (`>= 96%` of target FPS), amber (`>= 50%`), red (`< 50%`). |
+| **1% Low FPS** | `1% low: X.X` (pill) / `1% low: X` (sw HUD) | Close to target FPS | Derived from `present_p99_us` (`1,000,000 / present_p99_us`), shown in the detailed performance pill once pacing samples arrive. |
 | **VM Tick Duration** | `tick: Xus` (panel) / `tick: X.Xms` (pill) | `< 2,000 µs` (`< 2.0 ms`) | Rolling 500ms average time spent executing bytecode opcodes, physics collisions, and actor moves. |
 | **Rasterize Duration** | `draw: Xus` (panel) / `draw: X.Xms` (pill) | `< 1,500 µs` (`< 1.5 ms`) | Rolling 500ms average time submitting scene-graph primitives and rasterizing tilemaps/sprites to framebuffer. |
 | **Simulation Ticks** | `Ticks: X` | Monotonic counter | Cumulative 60 Hz simulation updates executed since engine boot. |

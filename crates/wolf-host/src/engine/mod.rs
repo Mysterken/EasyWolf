@@ -871,6 +871,9 @@ pub struct EngineHost {
     stream: Option<StreamProgress>,
     /// The current [`PERF_WINDOW`]: when it began, and the ticks and draws counted since.
     perf_window: PerfWindow,
+    /// The frame rate the game is configured to run at (`Game.dat`), which the overlay tints the
+    /// measured rate against.
+    target_fps: u32,
     /// Counts the frames [`Self::render`] has produced, and the changes of the shown frame: a front
     /// end that has uploaded the frame of generation `n` need not upload it again. It starts
     /// from a number of its own for each host ([`next_generation_base`]), so that a front end
@@ -1266,6 +1269,7 @@ impl EngineHost {
             phase_work: PhaseTimes::default(),
             stream: None,
             perf_window: PerfWindow::default(),
+            target_fps: loaded.fps,
             frame_generation: next_generation_base(),
             audio_telemetry: None,
             tap_to_walk: true,

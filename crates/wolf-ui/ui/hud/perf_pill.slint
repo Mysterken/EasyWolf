@@ -28,8 +28,11 @@ export global HudColors {
     out property <color> text-warn: #F87171;
     out property <color> text-heading: #E2E8F0;
 
-    pure public function fps-color(fps: float) -> color {
-        return fps >= 58 ? HudColors.fps-good : fps >= 30 ? HudColors.fps-low : HudColors.fps-bad;
+    // The frame rate against the rate the game is configured to run at (`target-fps`, 0 when
+    // unset, which means 60): healthy from 96% of it, struggling from half of it, bad below.
+    pure public function fps-color(fps: float, target-fps: float) -> color {
+        let effective-target = target-fps > 0 ? target-fps : 60;
+        return fps >= effective-target * 0.96 ? HudColors.fps-good : fps >= effective-target * 0.5 ? HudColors.fps-low : HudColors.fps-bad;
     }
 
     pure public function tone-color(tone: int) -> color {
@@ -71,12 +74,15 @@ component PerfDivider inherits Text {
 export component PerfPill inherits Rectangle {
     // The frame rate the headline is tinted by.
     in property <float> fps;
+    // The frame rate the game is configured to run at; the headline is tinted against it.
+    in property <float> target-fps;
     in property <string> headline;
     // The detailed mode shows the second line.
     in property <bool> detailed;
-    // The figures of the second line; an empty audio or memory figure hides its column.
+    // The figures of the second line; an empty 1% low, audio or memory figure hides its column.
     in property <string> tick;
     in property <string> draw;
+    in property <string> low;
     in property <string> audio;
     in property <string> ram;
     background: HudColors.pill-fill;
@@ -92,7 +98,7 @@ export component PerfPill inherits Rectangle {
         alignment: center;
         Text {
             text: root.headline;
-            color: HudColors.fps-color(root.fps);
+            color: HudColors.fps-color(root.fps, root.target-fps);
             font-size: 13px;
             font-weight: 700;
             overflow: elide;
@@ -108,6 +114,12 @@ export component PerfPill inherits Rectangle {
             PerfColumn {
                 label: "draw";
                 value: root.draw;
+            }
+            if root.low != "": PerfDivider { }
+            if root.low != "": PerfColumn {
+                label: "1% low";
+                value: root.low;
+                value-width: 40px;
             }
             if root.audio != "": PerfDivider { }
             if root.audio != "": PerfColumn {

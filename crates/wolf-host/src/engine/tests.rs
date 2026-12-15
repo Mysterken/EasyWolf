@@ -4070,6 +4070,25 @@ fn the_overlay_shows_the_pacing_a_front_end_measured() {
     assert!(host.perf.pacing.is_none(), "and goes with the measurement");
 }
 
+#[test]
+fn the_overlay_stats_carry_the_game_rate_and_the_one_percent_low() {
+    let mut loaded = AssetLoader::load_from(None);
+    loaded.fps = 30;
+    let mut host = EngineHost::new(loaded);
+    let stats = host.overlay_stats(false);
+    assert_eq!(stats.target_fps, 30.0, "the configured rate of the game");
+    assert_eq!(stats.low_1_pct_fps, None, "no pacing samples yet");
+    host.set_pacing(Some(wolf_render::PacingHud::default()));
+    assert_eq!(host.overlay_stats(false).low_1_pct_fps, None, "p99 of 0");
+    host.set_pacing(Some(wolf_render::PacingHud {
+        present_p99_us: 40_000,
+        ..wolf_render::PacingHud::default()
+    }));
+    assert_eq!(host.overlay_stats(false).low_1_pct_fps, Some(25.0));
+    host.set_pacing(None);
+    assert_eq!(host.overlay_stats(false).low_1_pct_fps, None);
+}
+
 fn sheet_png(width: u32, height: u32) -> Vec<u8> {
     let mut bytes = Vec::new();
     image::RgbaImage::new(width, height)

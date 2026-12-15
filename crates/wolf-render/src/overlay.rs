@@ -57,6 +57,22 @@ pub struct HudStats {
     pub heap_bytes: Option<usize>,
     /// Audio output latency in milliseconds, where the platform's stream reports it.
     pub audio_latency_ms: Option<f32>,
+    /// The frame rate that 99% of the recent presents reached or beat ("1% low"), where the front
+    /// end measures presents; `None` before it has samples.
+    pub low_1_pct_fps: Option<f32>,
+    /// The frame rate the game is configured to run at; the HUD tints `fps` against it. 0 (unset)
+    /// means 60.
+    pub target_fps: f32,
+}
+
+impl HudStats {
+    /// The 1% low frame rate of presents whose 99th-percentile interval was `present_p99_us`
+    /// microseconds; `None` for 0 (no samples yet).
+    pub fn low_1_pct_from_p99_us(present_p99_us: u64) -> Option<f32> {
+        // Intervals are far below f32's exact integer range.
+        #[allow(clippy::cast_precision_loss)]
+        (present_p99_us > 0).then(|| 1_000_000.0 / present_p99_us as f32)
+    }
 }
 
 /// The UI scale for a window: whole multiples of the 480-pixel short side, at least 1. One
@@ -871,11 +887,29 @@ pub fn text_width(text: &str, scale: u32) -> u32 {
     chars.saturating_mul(GLYPH_SIZE.saturating_mul(scale.max(1)))
 }
 
-/// The text color for a frame rate: green from 58, yellow from 45, red below.
-pub fn fps_color(fps: f32) -> Color {
-    if fps >= 58.0 {
+/// The frame rate the HUD judges against when the host gave none.
+pub const DEFAULT_TARGET_FPS: f32 = 60.0;
+/// The share of the target frame rate from which the HUD paints it green.
+pub const FPS_GOOD_SHARE: f32 = 0.96;
+/// The share of the target frame rate from which the HUD paints it yellow, not red.
+pub const FPS_OK_SHARE: f32 = 0.5;
+
+/// `target_fps` as the HUD judges by it: [`DEFAULT_TARGET_FPS`] when it is not a positive number.
+pub fn effective_target_fps(target_fps: f32) -> f32 {
+    if target_fps.is_finite() && target_fps > 0.0 {
+        target_fps
+    } else {
+        DEFAULT_TARGET_FPS
+    }
+}
+
+/// The text color for a frame rate against the game's `target_fps`: green from 96% of it,
+/// yellow from half of it, red below. A target of 0 (unset) means 60.
+pub fn fps_color(fps: f32, target_fps: f32) -> Color {
+    let target = effective_target_fps(target_fps);
+    if fps >= target * FPS_GOOD_SHARE {
         FPS_GOOD
-    } else if fps >= 45.0 {
+    } else if fps >= target * FPS_OK_SHARE {
         FPS_OK
     } else {
         FPS_BAD
@@ -913,6 +947,9 @@ fn hud_lines(mode: HudMode, stats: &HudStats) -> Vec<String> {
                     micros_as_ms(stats.draw_time_us)
                 ),
             ];
+            if let Some(low) = stats.low_1_pct_fps {
+                lines.push(format!("1% low: {:.1}", finite_or_zero(low)));
+            }
             if let Some(ms) = stats.audio_latency_ms {
                 lines.push(format!("Audio: {:.1}ms", finite_or_zero(ms)));
             }
@@ -1056,7 +1093,7 @@ pub fn render_hud(
         );
     }
 
-    let headline = fps_color(finite_or_zero(stats.fps));
+    let headline = fps_color(finite_or_zero(stats.fps), stats.target_fps);
     let text_x = bounds.x.saturating_add_unsigned(HUD_PADDING.0 * scale);
     let mut text_y = bounds.y.saturating_add_unsigned(HUD_PADDING.1 * scale);
     for (index, line) in lines.iter().enumerate() {
