@@ -15,8 +15,8 @@
 //! and loses nothing.
 
 use wolf_parsers::database::{
-    DATABASE_STRING_INDICATOR, DATABASE_TYPE_SEPARATOR, DbRawDataRow, DbTypeDat, MAX_FIELDS,
-    MAX_ROWS, row_value_counts,
+    DATABASE_STRING_INDICATOR, DATABASE_TYPE_SEPARATOR, DbRawDataRow, DbTypeDat, DbValueIndex,
+    MAX_FIELDS, MAX_ROWS, row_value_counts,
 };
 use wolf_parsers::text::{WolfEncoding, WolfString, encode_shift_jis};
 

@@ -600,7 +600,10 @@ impl<'a> StateReader<'a> {
 
     /// A type of the changeable database, in the layout of a `CDataBase.dat`
     /// type. Counts are bounded as the database parser bounds them.
-    pub(super) fn cdb_type(&mut self) -> Result<CdbType, StateError> {
+    ///
+    /// `is_last` says that no other type follows, which decides what the bytes
+    /// after this one must be.
+    pub(super) fn cdb_type(&mut self, is_last: bool) -> Result<CdbType, StateError> {
         if self.take(4)? != DATABASE_TYPE_SEPARATOR {
             return Err(StateError::Malformed);
         }
@@ -619,11 +622,72 @@ impl<'a> StateReader<'a> {
             .into_iter()
             .map(i32::cast_unsigned)
             .collect();
-        let (int_count, string_count) = row_value_counts(&index_infos);
         let row_count = self.count()?;
         if row_count > MAX_ROWS {
             return Err(StateError::Malformed);
         }
+        let rows = self.cdb_rows_or_legacy(&index_infos, row_count, is_last)?;
+        Ok(CdbType {
+            unknown1,
+            unknown2,
+            index_infos,
+            rows,
+        })
+    }
+
+    /// The rows of a type. A save written by an earlier release of this engine
+    /// also stores zero words for unassigned fields, so when the rows as laid
+    /// out today do not end where the type must, that layout is tried too.
+    fn cdb_rows_or_legacy(
+        &mut self,
+        index_infos: &[u32],
+        row_count: usize,
+        is_last: bool,
+    ) -> Result<Vec<CdbRow>, StateError> {
+        let start = self.rest;
+        let (int_count, string_count) = row_value_counts(index_infos);
+        let rows = self.cdb_rows(row_count, int_count, string_count);
+        let legacy_ints: Vec<u32> = index_infos
+            .iter()
+            .copied()
+            .filter(|&info| info < LEGACY_STRING_BASE)
+            .collect();
+        let legacy_strings: Vec<u32> = index_infos
+            .iter()
+            .copied()
+            .filter(|&info| info >= LEGACY_STRING_BASE)
+            .collect();
+        let same_layout = legacy_ints.len() == int_count && legacy_strings.len() == string_count;
+        if same_layout || (rows.is_ok() && self.at_cdb_type_end(is_last)) {
+            return rows;
+        }
+        let canonical_rest = self.rest;
+        self.rest = start;
+        match self.cdb_rows(row_count, legacy_ints.len(), legacy_strings.len()) {
+            Ok(mut legacy) if self.at_cdb_type_end(is_last) => {
+                for row in &mut legacy {
+                    keep_assigned(&mut row.ints, &legacy_ints, |slot| {
+                        matches!(slot, DbValueIndex::Int(_))
+                    });
+                    keep_assigned(&mut row.strings, &legacy_strings, |slot| {
+                        matches!(slot, DbValueIndex::String(_))
+                    });
+                }
+                Ok(legacy)
+            }
+            _ => {
+                self.rest = canonical_rest;
+                rows
+            }
+        }
+    }
+
+    fn cdb_rows(
+        &mut self,
+        row_count: usize,
+        int_count: usize,
+        string_count: usize,
+    ) -> Result<Vec<CdbRow>, StateError> {
         let mut rows = Vec::new();
         for _ in 0..row_count {
             let ints = self.words_vec(int_count)?;
@@ -633,11 +697,31 @@ impl<'a> StateReader<'a> {
             }
             rows.push(CdbRow { ints, strings });
         }
-        Ok(CdbType {
-            unknown1,
-            unknown2,
-            index_infos,
-            rows,
-        })
+        Ok(rows)
     }
+
+    /// Whether the unread bytes are what may follow a type: the next type's
+    /// separator, or after the last one the closing zero and the trailer.
+    fn at_cdb_type_end(&self, is_last: bool) -> bool {
+        if is_last {
+            matches!(self.rest, [] | [0] | [0, CONTAINER_TRAILER])
+        } else {
+            self.rest.starts_with(&DATABASE_TYPE_SEPARATOR)
+        }
+    }
+}
+
+/// The first info past the int fields as earlier releases counted them: they
+/// stored an int for every lower info and a string for every other one.
+const LEGACY_STRING_BASE: u32 = 2000;
+
+/// Drops the values whose field, listed in `infos` in the same order, is not
+/// one `assigned` accepts.
+fn keep_assigned<T>(values: &mut Vec<T>, infos: &[u32], assigned: fn(DbValueIndex) -> bool) {
+    let mut infos = infos.iter();
+    values.retain(|_| {
+        infos
+            .next()
+            .is_some_and(|&info| assigned(DbValueIndex::from_index_info(info)))
+    });
 }
