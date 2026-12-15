@@ -110,7 +110,7 @@ pub fn prefers_mailbox(
 const WATCH_TICKS: u32 = 30;
 const WATCH_TIME: Duration = Duration::from_millis(400);
 /// How many times the game's frame rate the frame-locked ticks may run at.
-const WATCH_OVERRUN: f64 = 1.25;
+const WATCH_OVERRUN: f64 = 1.05;
 /// How many measurements in a row must be over it.
 const WATCH_STRIKES: u8 = 2;
 
@@ -298,10 +298,21 @@ mod tests {
     fn the_watchdog_leaves_ticks_at_the_games_rate_alone() {
         let mut watchdog = VsyncWatchdog::default();
         assert!(!watch(&mut watchdog, Instant::now(), PACED, 600).0);
-        // A display a fifth fast is within the margin.
-        let fifth_fast = Duration::from_micros(13_900);
+        // A display about 2.5% fast is within the margin.
+        let slightly_fast = Duration::from_micros(16_260);
         assert!(
             !watch(
+                &mut VsyncWatchdog::default(),
+                Instant::now(),
+                slightly_fast,
+                600
+            )
+            .0
+        );
+        // A 72 Hz display (about 20% fast) trips the watchdog.
+        let fifth_fast = Duration::from_micros(13_900);
+        assert!(
+            watch(
                 &mut VsyncWatchdog::default(),
                 Instant::now(),
                 fifth_fast,
@@ -328,7 +339,8 @@ mod tests {
     #[test]
     fn a_measurement_at_the_games_rate_or_a_reset_clears_the_strike() {
         let mut watchdog = VsyncWatchdog::default();
-        let (_, now) = watch(&mut watchdog, Instant::now(), UNPACED, 60);
+        // 50 ticks at 120 a second close exactly one 400 ms measurement.
+        let (_, now) = watch(&mut watchdog, Instant::now(), UNPACED, 50);
         assert_eq!(watchdog.strikes, 1);
         let (_, now) = watch(&mut watchdog, now, PACED, 90);
         assert_eq!(watchdog.strikes, 0);
