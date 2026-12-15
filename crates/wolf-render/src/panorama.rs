@@ -44,14 +44,14 @@ fn scroll_base(scroll_flag: i32, camera_x: f32, camera_y: f32) -> (f32, f32) {
         0 => (0.0, 0.0),
         divisor if divisor > 1 => {
             let divisor = divisor as f32;
-            ((camera_x * 2.0) / divisor, (camera_y * 2.0) / divisor)
+            (camera_x / divisor, camera_y / divisor)
         }
         _ => (camera_x, camera_y),
     }
 }
 
 /// Tiles `texture` over `dest`, scrolled by `camera` (in pixels, coupled by
-/// `scroll_flag`: 0 fixed, 1 one to one, `n > 1` at `2 / n` of the camera)
+/// `scroll_flag`: 0 fixed, 1 one to one, `n > 1` at `1 / n` of the camera)
 /// plus the auto-scroll accumulator.
 pub fn render_panorama(
     dest: &mut FrameBuffer,
@@ -259,9 +259,12 @@ mod tests {
     }
 
     #[test]
-    fn a_larger_scroll_flag_divides_the_camera_by_half_its_value() {
-        // base = camera * 2 / 4 = 2.
+    fn a_larger_scroll_flag_divides_the_camera_by_its_value() {
+        // base = camera / 4 = 1.
         let dest = draw((4.0, 0.0), (0.0, 0.0), 4);
+        assert_eq!(dest.get_pixel(0, 0), expected(1, 0));
+        // Flag 2 scrolls at half the camera: base = 4 / 2 = 2.
+        let dest = draw((4.0, 0.0), (0.0, 0.0), 2);
         assert_eq!(dest.get_pixel(0, 0), expected(2, 0));
     }
 

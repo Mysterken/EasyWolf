@@ -440,7 +440,9 @@ impl EventActor {
             WALK_ACCUMULATION
         };
         self.body.accumulator += rate * f64::from(step);
-        if self.body.accumulator > animation_threshold(self.animation_frequency) {
+        if self.body.accumulator
+            > animation_threshold_for(self.body.pattern_count, self.animation_frequency)
+        {
             self.body.cycle_index =
                 next_cycle_index(self.body.pattern_count, self.body.cycle_index);
             self.body.accumulator = 0.0;
@@ -458,7 +460,9 @@ impl EventActor {
             return;
         }
         self.body.accumulator += IDLE_ACCUMULATION * f64::from(step);
-        if self.body.accumulator > animation_threshold(self.animation_frequency) {
+        if self.body.accumulator
+            > animation_threshold_for(self.body.pattern_count, self.animation_frequency)
+        {
             self.body.cycle_index =
                 next_cycle_index(self.body.pattern_count, self.body.cycle_index);
             self.body.accumulator = 0.0;
