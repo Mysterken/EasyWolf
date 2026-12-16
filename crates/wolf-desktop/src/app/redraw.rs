@@ -294,9 +294,11 @@ impl DesktopApp {
             if let Some(rendered) = rendered {
                 self.pacing.note_render(rendered);
             }
-            let figures =
-                self.pacing
-                    .frame_presented(Instant::now(), timing, self.host.hud.is_open());
+            // The detailed pill shows the 1% low with the overlay closed.
+            let hud_needs_pacing = self.host.hud.is_open() || detailed;
+            let figures = self
+                .pacing
+                .frame_presented(Instant::now(), timing, hud_needs_pacing);
             if let Some(figures) = figures {
                 self.host.set_pacing(Some(figures));
             }

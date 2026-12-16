@@ -34,7 +34,7 @@ pub struct PacingSession {
     stats: PacingStats,
     log: Option<PacingLog>,
     facts: DisplayFacts,
-    /// The frame count at the last overlay refresh; `None` while the overlay was closed.
+    /// The frame count at the last HUD refresh; `None` while no HUD showed the figures.
     hud_frame: Option<u64>,
     finished: bool,
 }
@@ -116,13 +116,14 @@ impl PacingSession {
         }
     }
 
-    /// A frame was presented and the present returned at `now`. Returns the overlay's
-    /// figures when they should be refreshed (only while the overlay is open).
+    /// A frame was presented and the present returned at `now`. Returns the HUD's
+    /// figures when they should be refreshed, and only while `hud_needs_pacing`: the
+    /// overlay is open or the detailed performance pill is showing.
     pub fn frame_presented(
         &mut self,
         now: Instant,
         timing: PresentTiming,
-        overlay_open: bool,
+        hud_needs_pacing: bool,
     ) -> Option<PacingHud> {
         let record = self.stats.end_frame(PresentTimes {
             at: self.since_start(now),
@@ -133,7 +134,7 @@ impl PacingSession {
             log.push(&record);
             log.flush_if_due(now);
         }
-        if !overlay_open {
+        if !hud_needs_pacing {
             self.hud_frame = None;
             return None;
         }
@@ -278,6 +279,25 @@ mod tests {
         // Closing and opening again refreshes at once.
         assert_eq!(frame(&mut session, false), None);
         assert!(frame(&mut session, true).is_some());
+    }
+
+    #[test]
+    fn the_detailed_pill_gets_the_low_figures_without_the_overlay() {
+        let start = Instant::now();
+        let mut session = PacingSession::new(start, None);
+        assert_eq!(
+            session.frame_presented(start + ms(17), timing(), false),
+            None
+        );
+        // Detailed pill on, overlay never opened: the 1% low has its source figure.
+        let hud = session
+            .frame_presented(start + ms(34), timing(), true)
+            .expect("figures");
+        assert_eq!(hud.present_p99_us, 17_000);
+        assert_eq!(
+            session.frame_presented(start + ms(51), timing(), false),
+            None
+        );
     }
 
     #[test]
