@@ -2470,6 +2470,97 @@ fn jumps_to_a_position() {
     assert_eq!((at(&actor), actor.jump), ((1, 1), 12));
 }
 
+/// Where `walker`'s first route command after `setup` leaves it, with an
+/// optional solid character (the hero when `is_hero`) standing on tile (4, 2).
+fn jump_past_occupant(
+    start: (i32, i32),
+    setup: &[u8],
+    jump: RouteCommand,
+    occupant: Option<bool>,
+) -> (i32, i32) {
+    let mut route: Vec<RouteCommand> = setup.iter().map(|&id| cmd(id, &[])).collect();
+    route.push(jump);
+    let (event, mut actor) = walker(start.0, start.1, route, 0);
+    let (m, t) = floor();
+    let tiles = MapCollision::new(&m, &t);
+    let occupants: Vec<Occupant> = occupant
+        .map(|is_hero| Occupant {
+            at: HalfPoint::of_tile(4, 2),
+            full_hitbox: false,
+            has_graphic: true,
+            is_hero,
+        })
+        .into_iter()
+        .collect();
+    let world = UnitOccupants {
+        world: &tiles,
+        occupants: &occupants,
+        mover_is_hero: false,
+        mover_has_graphic: true,
+    };
+    let context = RouteContext {
+        map: &tiles,
+        world: &world,
+        leader: (8, 8),
+        hero: HalfPoint::of_tile(8, 8),
+        settings: CharacterSettings::default(),
+        map_loop: (false, false),
+        compat: CompatProfile::latest(),
+        entities: &[],
+        frame_step: 1,
+        tile_size: 32,
+        followers: &[],
+    };
+    for _ in 0..=setup.len() {
+        actor.tick(&event.pages[0], &context, &mut DetachedHost, true);
+    }
+    at(&actor)
+}
+
+#[test]
+fn pass_through_jumps_land_on_walls_and_characters() {
+    // 49: full-tile steps; 38: pass-through on. The wall is at (4, 4).
+    let wall = || cmd(21, &[0, 2]);
+    assert_eq!(jump_past_occupant((4, 2), &[49], wall(), None), (4, 2));
+    assert_eq!(jump_past_occupant((4, 2), &[49, 38], wall(), None), (4, 4));
+    let onto_occupant = || cmd(21, &[2, 0]);
+    for is_hero in [false, true] {
+        let occupant = Some(is_hero);
+        assert_eq!(
+            jump_past_occupant((2, 2), &[49], onto_occupant(), occupant),
+            (2, 2)
+        );
+        assert_eq!(
+            jump_past_occupant((2, 2), &[49, 38], onto_occupant(), occupant),
+            (4, 2)
+        );
+    }
+}
+
+#[test]
+fn pass_through_jumps_to_a_position_land_on_walls_and_characters() {
+    assert_eq!(
+        jump_past_occupant((4, 6), &[38], cmd(62, &[4, 4]), None),
+        (4, 4)
+    );
+    assert_eq!(
+        jump_past_occupant((2, 2), &[38], cmd(62, &[4, 2]), Some(false)),
+        (4, 2)
+    );
+}
+
+#[test]
+fn pass_through_jumps_still_refuse_to_land_off_the_map() {
+    assert_eq!(
+        jump_past_occupant((1, 1), &[49, 38], cmd(21, &[-2, 0]), None),
+        (1, 1)
+    );
+    assert_eq!(
+        jump_past_occupant((1, 1), &[38], cmd(62, &[9, 1]), None),
+        (1, 1)
+    );
+}
+
 #[test]
 fn step_units_lengthen_jumps() {
     // 49 makes a step two units: "Jump 1 right" covers
