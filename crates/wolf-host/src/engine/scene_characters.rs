@@ -125,22 +125,24 @@ fn collect_characters<'a>(
     owners.clear();
     // `event_entities_into`, keeping each entity's event.
     for (index, event) in sprites.map.events.iter().enumerate() {
-        let page = events
-            .shown_page_index_at(index, event)
-            .and_then(|page| event.pages.get(page));
+        let actor = events.actor_at(index, event);
+        // The page the actor was last synced to, not the one the variables ask for now:
+        // facing, pattern, options and opacity belong to it until the next tick.
+        let page = match actor {
+            Some(actor) => actor.page.filter(|_| !actor.is_erased()),
+            None => events.shown_page_index_at(index, event),
+        }
+        .and_then(|page| event.pages.get(page));
         let entity = RenderEntity::from_event(
             event,
             page,
-            events.actors.get(index),
+            actor,
             sprites.event_textures,
             sprites.shadow_textures,
             sprites.tile_size,
         );
         if let Some(entity) = entity {
-            let overlays = events
-                .actors
-                .get(index)
-                .and_then(|actor| overlays_of(actor, sprites.event_textures));
+            let overlays = actor.and_then(|actor| overlays_of(actor, sprites.event_textures));
             entities.push(
                 entity
                     .with_diagonal_sprites(diagonal_sprites)
