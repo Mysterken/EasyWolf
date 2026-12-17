@@ -331,8 +331,14 @@ impl EventRunner {
                 this.tick_actor(index, page, player, events, map, &world, autonomous, start);
             });
         } else {
-            let behind = [leader, (player.target_x, player.target_y)];
-            self.with_solid_tiles(events, Some(index), &behind, |this, occupied| {
+            let hero_tiles = [leader, (player.target_x, player.target_y)];
+            // A pass-through hero blocks no event, as in half-tile movement.
+            let behind = if self.hero.has_option(page_options::PASS_THROUGH) {
+                &hero_tiles[..0]
+            } else {
+                &hero_tiles[..]
+            };
+            self.with_solid_tiles(events, Some(index), behind, |this, occupied| {
                 let world = WithOccupants {
                     world: map,
                     occupied,
