@@ -78,6 +78,7 @@ pub mod actor;
 pub mod animation;
 pub mod audio;
 pub mod audio_loop;
+mod camera_axes;
 pub mod character_effect;
 mod character_path;
 pub mod character_shadow;

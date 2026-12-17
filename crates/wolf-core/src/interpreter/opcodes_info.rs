@@ -2,6 +2,8 @@
 //! and the mouse state readers.
 
 use super::*;
+use crate::camera_axes::{CameraAxes, NO_AXES, SCREEN_X_AXES, SCREEN_Y_AXES};
+use crate::map_info::character_field;
 
 /// What command 124 reads from besides variables.
 pub(super) struct InfoSources<'a> {
@@ -108,8 +110,29 @@ pub(super) fn apply_info_operation(
     if header & info_flags::CLAMP != 0 {
         result = result.clamp(-VARIABLE_CLAMP_LIMIT, VARIABLE_CLAMP_LIMIT);
     }
+    let axes = assigned_axes(
+        (header >> 8) & 0x0F,
+        scope.camera_axes(target),
+        info_axes(header, rest),
+    );
     scope.set_int(target, result);
+    scope.set_camera_axes(target, axes);
     true
+}
+
+/// The camera axes of what [`info_value`] reads: a character's or a tile's screen position
+/// moves with the camera.
+fn info_axes(header: i32, args: &[i32]) -> CameraAxes {
+    match ((header >> 12) & 0x0F, args) {
+        (1, &[_, character_field::SCREEN_X, ..]) => SCREEN_X_AXES,
+        (1, &[_, character_field::SCREEN_Y, ..]) => SCREEN_Y_AXES,
+        (2, _) => match SubMode::from_code((header & info_flags::SUB_MODE_MASK) >> 16) {
+            Some(SubMode::TileToScreenX) => SCREEN_X_AXES,
+            Some(SubMode::TileToScreenY) => SCREEN_Y_AXES,
+            _ => NO_AXES,
+        },
+        _ => NO_AXES,
+    }
 }
 
 /// Whether the map-position sub-mode in `header` is one of the picture-at-a-pixel reads.

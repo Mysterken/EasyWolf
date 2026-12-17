@@ -73,6 +73,8 @@ While the simulation remains strictly locked at 60 UPS, `EngineHost::render_fram
 
 - **Optional Smooth Camera (`camera_smoothing`):** Applies a closed-form critically damped second-order spring (`SmoothCamera`: `Off`, `Subtle` at `SUBTLE_OMEGA = 20.0` rad/s, or `Smooth` at `SMOOTH_OMEGA = 12.5` rad/s) to camera following, snapping immediately on map transfers, warp jumps, save loads, and title resets. Frontends poll `EngineHost::has_visual_motion()` to keep redrawing at display refresh while interpolation or the camera spring is still moving, then return to idle sleep once the frame is stationary.
 
+- **Pictures placed on characters:** Some games read a character's screen position and show a screen picture there, such as a head that turns or a lantern glow. `wolf-core` follows such positions through variable `=`, `+=` and `-=`, and while the smoothed camera trails the game's camera, the host draws those pictures shifted by the same distance. Pictures at fixed screen positions, such as HUD elements, stay where they are. A position passed through a common event argument or return value, or stored in a database, is not followed.
+
 ## Handling Spiral-of-Death Frame Drops
 
 If the game execution or device workload exceeds real time:

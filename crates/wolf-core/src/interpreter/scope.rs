@@ -1,6 +1,7 @@
 //! Operand resolution: the `Scope` an interpreted command reads and writes variables through.
 
 use super::*;
+use crate::camera_axes::{AxesSlot, CameraAxes, NO_AXES};
 
 /// The field of a character variable (`9100000..`) holding its graphic file name.
 const CHARACTER_GRAPHIC_FIELD: usize = 9;
@@ -148,7 +149,23 @@ impl Scope<'_> {
         })
     }
 
+    fn axes_slot(&self, raw: i32) -> Option<AxesSlot> {
+        AxesSlot::of(raw, self.event, self.current_common_event)
+    }
+
+    /// How the number `raw` refers to moves with the camera ([`crate::camera_axes`]).
+    pub(super) fn camera_axes(&self, raw: i32) -> CameraAxes {
+        self.vars.camera_tags.get(self.axes_slot(raw))
+    }
+
+    /// Tags the variable `raw` refers to, after [`Self::set_int`] has written it.
+    pub(super) fn set_camera_axes(&mut self, raw: i32, axes: CameraAxes) {
+        let slot = self.axes_slot(raw);
+        self.vars.camera_tags.set(slot, axes);
+    }
+
     fn store_int(&mut self, raw: i32, value: i32) -> bool {
+        self.set_camera_axes(raw, NO_AXES);
         let reference = VarRef::decode(raw);
         if log::log_enabled!(target: "wolf_var", log::Level::Debug) {
             log::debug!(target: "wolf_var", "{reference:?} = {} -> {value}", self.get_int(raw));

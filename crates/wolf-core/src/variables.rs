@@ -26,6 +26,7 @@
 //! reads them as 0, as it does database cells. Other
 //! ranges (spare variables, event info) are not supported: they read as 0 and cannot be written.
 
+use crate::camera_axes::{AxesSlot, CameraTags, NO_AXES};
 use rustc_hash::FxHashMap;
 use std::cell::Cell;
 
@@ -608,6 +609,8 @@ pub struct VariableStore {
     pub screen: Option<(i32, i32)>,
     /// Writes to variables 104 / 105, oldest first, taken by the runner.
     camera_writes: Vec<CameraWrite>,
+    /// Which variables hold screen positions that move with the camera; not saved.
+    pub(crate) camera_tags: CameraTags,
     /// The game's one generator: the random references (`8_000_000 + x`)
     /// roll it, system variable 110 reads and re-seeds it, and the events
     /// and routes of the [`crate::EventWorld`] hold handles on it
@@ -713,6 +716,8 @@ impl VariableStore {
     /// and the read-only system variables ([`is_read_only_system`]), whose
     /// values the host sets ([`crate::SystemInfo::apply`]).
     pub fn set_int(&mut self, scope: EventScope, raw: i32, value: i32) -> bool {
+        self.camera_tags
+            .set(AxesSlot::of(raw, scope, None), NO_AXES);
         match VarRef::decode(raw) {
             VarRef::SelfVar(n) => {
                 let vars = self
@@ -1387,7 +1392,8 @@ crate::savestate::codec::persist_in_place!(VariableStore {
     camera_space,
     screen,
     camera_writes,
-    mouse_wheel
+    mouse_wheel,
+    camera_tags
 } keep { random, shadows, drawn_shadows, window_position_defaults, pre_v220_system_variables });
 
 #[cfg(test)]

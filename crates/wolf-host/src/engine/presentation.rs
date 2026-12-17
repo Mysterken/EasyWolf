@@ -355,6 +355,29 @@ fn pictures_between(
     shown
 }
 
+/// Moves the screen pictures placed from a position on the map by as far as the drawn camera
+/// is from the game's (`offset`), so they stay on what they were placed on. `shown` is the copy
+/// of `live` the frame shows, made here if a picture has to move and there is none yet.
+fn follow_drawn_camera(live: &Pictures, shown: &mut Option<Pictures>, offset: (f32, f32)) {
+    if offset == (0.0, 0.0) {
+        return;
+    }
+    for (id, picture) in live.iter() {
+        let (x, y) = picture.screen_camera_axes;
+        // A picture that scrolls with the map is drawn through the camera already.
+        if picture.link_to_scroll || (x, y) == (0, 0) {
+            continue;
+        }
+        let dx = round(-offset.0 * f32::from(x));
+        let dy = round(-offset.1 * f32::from(y));
+        if (dx, dy) != (0, 0) {
+            shown
+                .get_or_insert_with(|| live.clone())
+                .shift_look(id, dx, dy);
+        }
+    }
+}
+
 /// The fog's scroll in pixels: its output counts eighths.
 #[allow(clippy::cast_precision_loss)]
 fn fog_pixels(fog: &FogLayer) -> (f32, f32) {
@@ -664,6 +687,11 @@ impl EngineHost {
                 back,
             );
         }
+        follow_drawn_camera(
+            &self.events.world.pictures,
+            &mut pictures,
+            self.motion.smoothing_offset,
+        );
 
         let differs = camera != (self.camera.x, self.camera.y)
             || hero != still

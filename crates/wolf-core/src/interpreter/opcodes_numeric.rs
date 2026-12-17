@@ -2,6 +2,7 @@
 //! operand flags and the shared number helpers (saturation, truncation, angles).
 
 use super::*;
+use crate::camera_axes::{CameraAxes, NO_AXES, difference, sum};
 
 /// The angle of the point `(x, y)` in tenths of a degree, `0..3600`, 0 for
 /// the origin: `(3600 - t) % 3600` for `t = atan2(y, x) / -π * 1800`.
@@ -293,6 +294,28 @@ pub(super) fn flagged_operand(
     (value >= FIRST_REFERENCE).then(|| operand(scope, value))
 }
 
+/// The camera axes of the number [`flagged_operand`] gives.
+fn operand_axes(scope: &Scope<'_>, raw: i32, literal: bool, indirect: bool) -> CameraAxes {
+    match (indirect, literal) {
+        (false, true) => NO_AXES,
+        (false, false) => scope.camera_axes(raw),
+        (true, _) => {
+            let reference = if literal { raw } else { operand(scope, raw) };
+            scope.camera_axes(reference)
+        }
+    }
+}
+
+/// The camera axes of what [`assign_variable`] gives: only `=`, `+=` and `-=` keep a position.
+pub(super) const fn assigned_axes(op: i32, current: CameraAxes, value: CameraAxes) -> CameraAxes {
+    match op {
+        0 => value,
+        1 => sum(current, value),
+        2 => difference(current, value),
+        _ => NO_AXES,
+    }
+}
+
 /// Destination sentinel of command 121 for a CDB cell addressed by index.
 const DYNAMIC_CELL_DEST: i32 = 1_100_000_000;
 
@@ -316,6 +339,18 @@ struct VariableOps {
 }
 
 impl VariableOps {
+    /// The camera axes of the result, from those of `a`, `b` and the destination.
+    const fn camera_axes(&self, a: CameraAxes, b: CameraAxes, current: CameraAxes) -> CameraAxes {
+        let combined = match (self.combine_known, self.combine_op) {
+            // `a` stands in for an operator past the table.
+            (false, _) => a,
+            (true, 0) => sum(a, b),
+            (true, 1) => difference(a, b),
+            (true, _) => NO_AXES,
+        };
+        assigned_axes(self.assign_op, current, combined)
+    }
+
     /// The `b` the angle ([`ASSIGN_ANGLE`]) reads: `/` and `%` have
     /// already turned a zero divisor into 1 in place, in integers and real
     /// numbers alike; any other combine leaves it alone.
@@ -472,6 +507,8 @@ pub(super) fn apply_variable_operation(
                 return false;
             }
         }
+        let a_axes = operand_axes(scope, a, has(A_LITERAL), has(A_INDIRECT));
+        let b_axes = operand_axes(scope, b, has(B_LITERAL), has(B_INDIRECT));
         let (Some(a), Some(b)) = (
             flagged_operand(scope, a, has(A_LITERAL), has(A_INDIRECT)),
             flagged_operand(scope, b, has(B_LITERAL), has(B_INDIRECT)),
@@ -499,7 +536,9 @@ pub(super) fn apply_variable_operation(
         if has(CLAMP) {
             result = result.clamp(-VARIABLE_CLAMP_LIMIT, VARIABLE_CLAMP_LIMIT);
         }
+        let axes = ops.camera_axes(a_axes, b_axes, scope.camera_axes(target));
         scope.set_int(target, result);
+        scope.set_camera_axes(target, axes);
     }
     true
 }
