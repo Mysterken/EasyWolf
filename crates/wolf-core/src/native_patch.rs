@@ -1183,8 +1183,8 @@ mod tests {
         assert_eq!(picture.show_order(), None);
     }
 
-    /// A running auto pattern is words 9 to 14 of the effect run, and a save and a load carry
-    /// it on from where it was.
+    /// A running auto pattern is words 9 to 14 of the effect run (bytes 215 to 238 after the
+    /// text in the `0x7D` layout), and a save and a load carry it on from where it was.
     #[test]
     fn a_running_auto_pattern_survives_a_save_and_a_load() {
         use crate::picture::Pictures;
@@ -1198,51 +1198,75 @@ mod tests {
             mode: 1,
             current: 42,
         };
-        let mut before = Pictures::new();
-        before.replace([RestoredPicture {
-            auto_pattern: Some(running),
-            id: 7,
-            source: PictureSource::File("Picture/Cloud.png".to_owned()),
-            pattern: 0,
-            look: PictureLook::default(),
-            z_order: 0,
-            show_order: 0,
-            traits: PictureTraits::default(),
-        }]);
-        let layout = StateLayout::Version300Utf8;
-        let data = SaveData {
-            pictures: Some(before.restorable()),
-            ..SaveData::default()
-        };
-        let mut stream = NativeStream::fresh(layout, WolfEncoding::Utf8, None).unwrap();
-        stream.patch_pictures(&data, Text(WolfEncoding::Utf8));
-        let reread = NativeStream::parse(&stream.write(), layout).unwrap();
-        let words: Vec<i32> = reread.pictures[0].raw_effects_50.bytes[36..60]
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|word| i32::from_le_bytes(*word))
-            .collect();
-        assert_eq!(words, [1, 120, 1, 2, 1, 42]);
+        for (layout, encoding, at) in [
+            (StateLayout::Version200, WolfEncoding::ShiftJis, 215),
+            (StateLayout::Version300Utf8, WolfEncoding::Utf8, 36),
+        ] {
+            let mut before = Pictures::new();
+            before.replace([RestoredPicture {
+                auto_pattern: Some(running),
+                id: 7,
+                source: PictureSource::File("Picture/Cloud.png".to_owned()),
+                pattern: 0,
+                look: PictureLook::default(),
+                z_order: 0,
+                show_order: 0,
+                traits: PictureTraits::default(),
+            }]);
+            let data = SaveData {
+                pictures: Some(before.restorable()),
+                ..SaveData::default()
+            };
+            let mut stream = NativeStream::fresh(layout, encoding, None).unwrap();
+            stream.patch_pictures(&data, Text(encoding));
+            let reread = NativeStream::parse(&stream.write(), layout).unwrap();
+            let stored = &reread.pictures[0];
+            let run = if layout == StateLayout::Version200 {
+                &stored.raw_7d_rest
+            } else {
+                &stored.raw_effects_50
+            };
+            let words: Vec<i32> = run.bytes[at..at + 24]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|word| i32::from_le_bytes(*word))
+                .collect();
+            assert_eq!(words, [1, 120, 1, 2, 1, 42]);
 
-        let native = NativePicture::from_stream(&reread.pictures[0], WolfEncoding::Utf8);
-        assert_eq!(native.auto_pattern, Some(running));
-        let mut after = Pictures::new();
-        after.replace([native.restored()]);
-        assert_eq!(
-            after.get(7).unwrap().effects.auto_pattern_state(),
-            Some(running)
-        );
-        // The switch goes on from its countdown: a frame, and the pattern steps.
-        after.tick();
-        let stepped = after.get(7).unwrap().effects.auto_pattern_state().unwrap();
-        assert_eq!((stepped.current, stepped.countdown), (43, 2));
+            let native = NativePicture::from_stream(&reread.pictures[0], encoding);
+            assert_eq!(native.auto_pattern, Some(running));
+            let mut after = Pictures::new();
+            after.replace([native.restored()]);
+            assert_eq!(
+                after.get(7).unwrap().effects.auto_pattern_state(),
+                Some(running)
+            );
+            // The switch goes on from its countdown: a frame, and the pattern steps.
+            after.tick();
+            let stepped = after.get(7).unwrap().effects.auto_pattern_state().unwrap();
+            assert_eq!((stepped.current, stepped.countdown), (43, 2));
 
-        // A picture with no switch writes zeros and reads back none.
-        let mut idle = reread.pictures[0].clone();
-        idle.set_auto_pattern(None);
-        assert_eq!(idle.auto_pattern(), None);
-        assert_eq!(idle.raw_effects_50.bytes[36..60], [0; 24]);
+            // A picture with no switch reads back none: the v3 words are zeroed, the `0x7D`
+            // record only has its interval zeroed.
+            let mut idle = reread.pictures[0].clone();
+            idle.set_auto_pattern(None);
+            assert_eq!(idle.auto_pattern(), None);
+            let run = if layout == StateLayout::Version200 {
+                &idle.raw_7d_rest
+            } else {
+                &idle.raw_effects_50
+            };
+            let expected = if layout == StateLayout::Version200 {
+                [1, 120, 1, 0, 1, 42]
+            } else {
+                [0; 6]
+            };
+            assert_eq!(
+                run.bytes[at..at + 24],
+                expected.map(i32::to_le_bytes).concat()
+            );
+        }
     }
 
     #[test]

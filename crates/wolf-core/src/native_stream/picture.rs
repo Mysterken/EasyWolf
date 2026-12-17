@@ -42,6 +42,9 @@ pub(super) const SHOW_ORDER_WORD: usize = 17;
 const AUTO_PATTERN_WORD: usize = 9;
 /// The words of the automatic pattern switch: first, last, countdown, interval, mode, current.
 const AUTO_PATTERN_WORDS: usize = 6;
+/// Where those words start in the `0x7D` record after the text: words 9 to 14 of its last
+/// 24, which begin at byte 179.
+const V200_AUTO_PATTERN_AT: usize = 215;
 
 /// The bytes of a picture's run in every v3 build: six words (…), then 18 (…).
 const EFFECTS_240_LEN: usize = 4 * 24;
@@ -207,15 +210,35 @@ impl Picture {
         }
     }
 
-    /// The automatic pattern switch the picture carries: six words of the effect run, (first, last, countdown, interval, mode, current). `None` when its interval
-    /// is not above 0 (no switch, or a one-shot that finished) or when the run is short.
+    /// The bytes of [`Self::auto_pattern`]: from `raw_effects_50[36]`, or from
+    /// `raw_7d_rest[215]` in the `0x7D` layout (which keeps no `raw_effects_50`).
+    fn auto_pattern_words(&self) -> Option<&[u8]> {
+        let (run, at) = if self.raw_effects_50.bytes.is_empty() {
+            (&self.raw_7d_rest, V200_AUTO_PATTERN_AT)
+        } else {
+            (&self.raw_effects_50, AUTO_PATTERN_WORD * 4)
+        };
+        run.bytes.get(at..at.saturating_add(AUTO_PATTERN_WORDS * 4))
+    }
+
+    /// Mutable [`Self::auto_pattern_words`].
+    fn auto_pattern_words_mut(&mut self) -> Option<&mut [u8]> {
+        let (run, at) = if self.raw_effects_50.bytes.is_empty() {
+            (&mut self.raw_7d_rest, V200_AUTO_PATTERN_AT)
+        } else {
+            (&mut self.raw_effects_50, AUTO_PATTERN_WORD * 4)
+        };
+        run.bytes
+            .get_mut(at..at.saturating_add(AUTO_PATTERN_WORDS * 4))
+    }
+
+    /// The automatic pattern switch the picture carries: six words (first, last, countdown,
+    /// interval, mode, current) of the effect run, or of the run after the text in the `0x7D`
+    /// layout. `None` when its interval is not above 0 (no switch, or a one-shot that
+    /// finished) or when the run is short.
     #[must_use]
     pub fn auto_pattern(&self) -> Option<AutoPatternState> {
-        let at = AUTO_PATTERN_WORD * 4;
-        let bytes = self
-            .raw_effects_50
-            .bytes
-            .get(at..at + AUTO_PATTERN_WORDS * 4)?;
+        let bytes = self.auto_pattern_words()?;
         let mut words = bytes
             .as_chunks::<4>()
             .0
@@ -232,29 +255,35 @@ impl Picture {
         (state.interval > 0).then_some(state)
     }
 
-    /// Sets [`Self::auto_pattern`]; `None` clears its six words. Nothing changes when the
-    /// effect run is short.
+    /// Sets [`Self::auto_pattern`]. `None` clears its six words, except in the `0x7D` layout,
+    /// where only the interval is zeroed: an idle record there holds `-1` in the mode and
+    /// current words, which stay. Nothing changes when the run that holds them is short.
     pub fn set_auto_pattern(&mut self, state: Option<AutoPatternState>) {
-        let at = AUTO_PATTERN_WORD * 4;
-        let Some(bytes) = self
-            .raw_effects_50
-            .bytes
-            .get_mut(at..at + AUTO_PATTERN_WORDS * 4)
-        else {
+        let v200 = self.raw_effects_50.bytes.is_empty();
+        let Some(bytes) = self.auto_pattern_words_mut() else {
             return;
         };
-        let words = state.map_or([0; AUTO_PATTERN_WORDS], |state| {
-            [
-                state.first,
-                state.last,
-                state.countdown,
-                state.interval,
-                state.mode,
-                state.current,
-            ]
-        });
-        for (slot, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
-            *slot = word.to_le_bytes();
+        let slots = bytes.as_chunks_mut::<4>().0;
+        match state {
+            Some(state) => {
+                let words = [
+                    state.first,
+                    state.last,
+                    state.countdown,
+                    state.interval,
+                    state.mode,
+                    state.current,
+                ];
+                for (slot, word) in slots.iter_mut().zip(words) {
+                    *slot = word.to_le_bytes();
+                }
+            }
+            None if v200 => {
+                if let Some(interval) = slots.get_mut(3) {
+                    *interval = [0; 4];
+                }
+            }
+            None => slots.fill([0; 4]),
         }
     }
 
