@@ -1432,6 +1432,32 @@ fn npcs_do_not_walk_into_the_player() {
 }
 
 #[test]
+fn a_pass_through_hero_does_not_block_events_in_either_step_unit() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let idle = held(None, false);
+    // One tile down into the hero's: one whole step, or two half steps.
+    for (step_unit, route) in [(StepUnit::Whole, &[0][..]), (StepUnit::Half, &[0, 0][..])] {
+        for (pass_through, expected) in [(false, (2, 2)), (true, (2, 3))] {
+            let events = [routed(test_event(0, 2, 2, 0, Vec::new()), route, 0)];
+            let mut runner = EventRunner::new();
+            runner.step_unit = step_unit;
+            runner.reset_actors(&events);
+            if pass_through {
+                runner.hero.options |= page_options::PASS_THROUGH;
+            }
+            let mut player = Player::new(2, 3);
+            hold_for(&mut runner, &mut player, idle, &events, &world, 30);
+            assert_eq!(
+                runner.event_position(0, &events[0]),
+                expected,
+                "{step_unit:?}, pass-through {pass_through}"
+            );
+        }
+    }
+}
+
+#[test]
 fn npcs_stand_still_while_a_main_event_runs_unless_230_lets_them_move() {
     // A walker at (1, 6) steps right forever; the player talks to the
     // event at (3, 3) from below.
