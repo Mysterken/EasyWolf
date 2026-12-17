@@ -334,6 +334,7 @@ impl EventActor {
     /// `landing`. A real jump turns toward its longer axis (vertical on
     /// ties) unless the direction is fixed, then lands only on a tile that
     /// takes it ([`CollisionWorld::can_land`]); otherwise it stays, turned.
+    /// With pass-through on, any tile on the map takes it.
     /// A jump in place checks nothing. Landing moves at once and forgets
     /// the facing saved on start; the jump lasts
     /// `2 * ((isqrt(ux^2 + uy^2) - move speed + 15) / 2)` frames, with
@@ -362,7 +363,16 @@ impl EventActor {
                 units: self.body.step_units.unwrap_or(contact::STEP_UNITS),
                 full_hitbox: self.body.full_hitbox,
             };
-            if !context.world.can_land_at(target, mover) {
+            // A pass-through character is held by the map's edge only.
+            let lands = if self.has_option(page_options::PASS_THROUGH) {
+                let world = PassThrough {
+                    world: context.world,
+                };
+                world.can_land_at(target, mover)
+            } else {
+                context.world.can_land_at(target, mover)
+            };
+            if !lands {
                 return false;
             }
         }
