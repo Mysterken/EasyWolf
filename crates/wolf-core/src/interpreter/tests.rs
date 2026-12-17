@@ -1700,3 +1700,147 @@ fn a_picture_moves_to_minus_one_million_instead_of_staying() {
     let look = world.pictures.get(1).expect("shown").look;
     assert_eq!((look.x, look.y), (far, far));
 }
+
+/// Command 124 writing the hero's screen X (`field` 6) or Y (7) into `dest`.
+fn read_hero_screen(dest: i32, field: i32) -> EventCommand {
+    command(124, &[dest, 0x1000, -2, field])
+}
+
+/// Command 150 showing picture `id` at `(x, y)`.
+fn show_at(id: i32, x: i32, y: i32) -> EventCommand {
+    picture(&[0, id, 0, 1, 1, 1, 255, x, y, 100, 0], "Picture/A.png")
+}
+
+/// Command 150 moving picture `id` to `(x, y)`, or by it with `relative`.
+fn move_to(id: i32, x: i32, y: i32, relative: bool) -> EventCommand {
+    const SAME: i32 = -1_000_000;
+    let header = 1 | if relative { 0x0001_0000 } else { 0 };
+    picture(
+        &[header, id, 0, SAME, SAME, SAME, SAME, x, y, SAME, SAME],
+        "",
+    )
+}
+
+fn axes(world: &EventWorld, id: i32) -> (i8, i8) {
+    world.pictures.get(id).expect("shown").screen_camera_axes
+}
+
+#[test]
+fn a_screen_coordinate_keeps_its_camera_axis_through_sums_and_differences() {
+    const V: i32 = 2_000_000;
+    let tile_to_screen = |dest, mode: i32| command(124, &[dest, 0x2000 | (mode << 16), 3, 4]);
+    let world = run_to_end(
+        &[
+            read_hero_screen(V, 6),
+            read_hero_screen(V + 1, 7),
+            tile_to_screen(V + 2, 0x16),
+            tile_to_screen(V + 3, 0x17),
+            show_at(1, V, V + 1),
+            show_at(2, V + 2, V + 3),
+            // V4 = V0 - 34, V5 = V1 + 15.
+            command(121, &[V + 4, V, 34, 0x1000]),
+            command(121, &[V + 5, V + 1, 15, 0]),
+            show_at(3, V + 4, V + 5),
+            // V6 = V0 - V2: the camera cancels. V7 = 10, V7 += V1.
+            command(121, &[V + 6, V, V + 2, 0x1000]),
+            command(121, &[V + 7, 10, 0, 0]),
+            command(121, &[V + 7, V + 1, 0, 0x100]),
+            show_at(4, V + 6, V + 7),
+            // V8 = V0 * 2. V9 = V1, V9 -= V3.
+            command(121, &[V + 8, V, 2, 0x2000]),
+            command(121, &[V + 9, V + 1, 0, 0]),
+            command(121, &[V + 9, V + 3, 0, 0x200]),
+            show_at(5, V + 8, V + 9),
+            // V11 holds V4's reference; V10 reads through it.
+            command(121, &[V + 11, V + 4, 0, 0x04]),
+            command(121, &[V + 10, V + 11, 0, 0x20]),
+            show_at(6, V + 10, 7),
+        ],
+        EventWorld::default(),
+    );
+    assert_eq!(
+        [1, 2, 3, 4, 5, 6].map(|id| axes(&world, id)),
+        [(1, 1), (1, 1), (1, 1), (0, 1), (0, 0), (1, 0)]
+    );
+}
+
+#[test]
+fn a_variable_written_over_no_longer_follows_the_camera() {
+    const V: i32 = 2_000_000;
+    let world = run_to_end(
+        &[
+            read_hero_screen(V, 6),
+            read_hero_screen(V + 1, 6),
+            read_hero_screen(V + 2, 6),
+            // A literal, a tile read and a command that is not arithmetic.
+            command(121, &[V, 5, 0, 0]),
+            command(124, &[V + 1, 0x1000, -2, 0]),
+            command(260, &[0, V + 2]),
+            show_at(1, V, 0),
+            show_at(2, V + 1, 0),
+            show_at(3, V + 2, 0),
+        ],
+        EventWorld::default(),
+    );
+    assert_eq!([1, 2, 3].map(|id| axes(&world, id)), [(0, 0); 3]);
+}
+
+#[test]
+fn a_call_argument_replaces_the_camera_axis_of_a_common_self_variable() {
+    const C0: i32 = 1_600_000;
+    const C1: i32 = 1_600_001;
+    const C10: i32 = 1_600_010;
+    // Shows picture C1 at C0 as given, then reads the screen X into C0 and shows
+    // picture 10 + C1 there.
+    let body = vec![
+        show_at(C1, C0, 0),
+        read_hero_screen(C0, 6),
+        command(121, &[C10, C1, 10, 0]),
+        show_at(C10, C0, 0),
+    ];
+    let world = EventWorld {
+        common_events: CommonEvents::new(&[crate::test_support::test_common_event(
+            1, "A", 2, 0, None, body,
+        )]),
+        ..EventWorld::default()
+    };
+    let world = run_to_end(
+        &[
+            command(210, &[500_001, 2, 5, 1]),
+            command(210, &[500_001, 2, 5, 2]),
+        ],
+        world,
+    );
+    assert_eq!(
+        [1, 2, 11, 12].map(|id| axes(&world, id)),
+        [(0, 0), (0, 0), (1, 0), (1, 0)]
+    );
+}
+
+#[test]
+fn a_move_replaces_or_adds_to_a_pictures_camera_axes() {
+    const V: i32 = 2_000_000;
+    let world = run_to_end(
+        &[
+            read_hero_screen(V, 6),
+            read_hero_screen(V + 1, 7),
+            show_at(1, V, V + 1),
+            show_at(2, 10, 20),
+            show_at(3, V, V + 1),
+            show_at(4, V, V + 1),
+            // By a literal offset: still placed from the screen position.
+            move_to(1, 10, -5, true),
+            // By a screen coordinate: now placed from it.
+            move_to(2, V, 0, true),
+            // To a literal x.
+            move_to(3, 3, V + 1, false),
+            // A show over a shown picture places it anew.
+            show_at(4, 1, 2),
+        ],
+        EventWorld::default(),
+    );
+    assert_eq!(
+        [1, 2, 3, 4].map(|id| axes(&world, id)),
+        [(1, 1), (1, 0), (0, 1), (0, 0)]
+    );
+}

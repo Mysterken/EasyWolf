@@ -1,6 +1,7 @@
 //! Picture commands (150) and picture, character and shake effects (290).
 
 use super::*;
+use crate::camera_axes::CameraAxes;
 use crate::character_effect::CLEAR_OVERLAYS;
 
 /// Most extra variables one 121 range covers.
@@ -470,6 +471,11 @@ impl PictureArgs<'_, '_> {
         self.arg(i).filter(|&value| value != SAME)
     }
 
+    /// How argument `i` moves with the camera ([`crate::camera_axes`]).
+    fn camera_axes(&self, i: usize) -> Option<CameraAxes> {
+        self.args.get(i).map(|&raw| self.scope.camera_axes(raw))
+    }
+
     /// Argument `i` as a frame count, 0 when kept or negative.
     fn ticks(&self, i: usize) -> u32 {
         self.keep(i).map_or(0, |t| u32::try_from(t).unwrap_or(0))
@@ -529,6 +535,10 @@ fn picture_change(
         free_transform,
         link_to_scroll: header & PICTURE_LINK_TO_SCROLL != 0,
         preserve_link: op == 1 && compat.picture_move_preserves_link,
+        screen_camera_axes: (
+            a.camera_axes(7).map(|(x, _)| x),
+            a.camera_axes(8).map(|(_, y)| y),
+        ),
         duration: a.ticks(2),
     })
 }

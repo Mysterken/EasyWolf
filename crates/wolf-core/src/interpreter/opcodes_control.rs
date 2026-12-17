@@ -1,6 +1,7 @@
 //! Control-flow commands: conditions, loops, labels, cases, common event and map event calls.
 
 use super::*;
+use crate::camera_axes::{AxesSlot, NO_AXES};
 use crate::event::active_record_page_index;
 
 /// The target of command 211 or 210, already resolved as a reference,
@@ -122,11 +123,16 @@ impl Call {
     /// Writes the arguments the call gives into the callee's common self
     /// variables (its other variables keep their values, as in `Game.exe`,
     /// which writes only the given arguments) and returns its frame.
-    pub(super) fn enter(self, selves: &mut CommonSelves) -> Frame {
+    pub(super) fn enter(self, selves: &mut CommonSelves, vars: &mut VariableStore) -> Frame {
         if let Some(id) = self.frame.common_event {
             let cself = selves.get_mut(id);
             for (slot, &value) in self.numbers.iter().enumerate() {
                 cself.set_int(slot, value);
+                let written = AxesSlot::CommonSelf {
+                    common_event: id,
+                    slot,
+                };
+                vars.camera_tags.set(Some(written), NO_AXES);
             }
             for (j, text) in self.strings.iter().enumerate() {
                 cself.set_string(COMMON_SELF_STRINGS.start.saturating_add(j), text);

@@ -51,6 +51,16 @@ impl Pictures {
         }
     }
 
+    /// Moves where picture `id` is drawn by `(dx, dy)` pixels, leaving its motion as it is:
+    /// for a front end's copy of the pictures for one frame. An ID with no picture shown is
+    /// left alone.
+    pub fn shift_look(&mut self, id: i32, dx: i32, dy: i32) {
+        if let Some(picture) = self.shown.get_mut(&id) {
+            picture.look.x = picture.look.x.saturating_add(dx);
+            picture.look.y = picture.look.y.saturating_add(dy);
+        }
+    }
+
     /// Queues `command` for its delay. A delayed Show already holds the effects later
     /// commands give its pictures (or those of a picture erased this tick).
     fn queue_delayed(&mut self, command: PictureCommand) {
@@ -312,6 +322,7 @@ impl Pictures {
                     link_to_scroll: false,
                     nearest_scaling: false,
                     look: PictureLook { opacity: 0, ..full },
+                    screen_camera_axes: (0, 0),
                     effects,
                     filters: Vec::new(),
                     z_order,
@@ -323,6 +334,9 @@ impl Pictures {
                     ticked_since_show: false,
                     shown_at: revived.map_or(self.next_shown, |(_, _, at)| at),
                 };
+                if change.free_transform.is_none() {
+                    picture.take_camera_axes(change);
+                }
                 if revived.is_none() {
                     self.next_shown = self.next_shown.saturating_add(1);
                 }
@@ -476,6 +490,10 @@ fn move_picture_from_current(
         (base.x, base.y) = (picture.look.x, picture.look.y);
     }
     let mut to = change.apply_to(&base, corners.is_none());
+    // Corners leave the position alone, and with it what it follows.
+    if corners.is_none() {
+        picture.take_camera_axes(change);
+    }
     if let (Some(corners), Some(start)) = (corners, start) {
         to.free_transform = Some(if change.relative {
             map_corners(start, corners, |start, shift| {

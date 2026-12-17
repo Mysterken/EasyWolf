@@ -74,6 +74,11 @@ pub struct Picture {
     pub nearest_scaling: bool,
     /// How it looks this tick.
     pub look: PictureLook,
+    /// How many times the camera's origin went into the position, per axis `(x, y)`: `(1, 1)`
+    /// for a picture placed from a position read off the map, `(0, 0)` for a plain screen
+    /// position. A front end that draws the map through another camera than the game's moves a
+    /// screen picture by that much. Presentation only: not saved.
+    pub screen_camera_axes: (i8, i8),
     /// Command 290 effects: offset and tint drawn over the look.
     pub effects: PictureEffects,
     /// The image filters of a file picture (command 290 types 21..=24 and 26), in the
@@ -134,6 +139,19 @@ impl Picture {
     pub fn motion_remaining(&self) -> Option<u32> {
         self.motion
             .map(|motion| motion.duration.saturating_sub(motion.elapsed))
+    }
+
+    /// Takes [`Self::screen_camera_axes`] of the coordinates `change` gives: a relative one
+    /// adds to the picture's, the others replace them.
+    fn take_camera_axes(&mut self, change: &PictureChange) {
+        let take = |current: i8, new: Option<i8>| match new {
+            Some(new) if change.relative => current.saturating_add(new),
+            Some(new) => new,
+            None => current,
+        };
+        let (x, y) = self.screen_camera_axes;
+        let (new_x, new_y) = change.screen_camera_axes;
+        self.screen_camera_axes = (take(x, new_x), take(y, new_y));
     }
 
     /// Adds `filter` to a file picture's stack; any other picture takes none. A full
@@ -378,6 +396,9 @@ pub struct PictureChange {
     /// [`link_to_scroll`](Self::link_to_scroll). The move function of
     /// 3.3x games ignores the link bit this way.
     pub preserve_link: bool,
+    /// [`Picture::screen_camera_axes`] of the new `x` and `y`; `None` with no new
+    /// coordinate. A relative change adds them to the picture's.
+    pub screen_camera_axes: (Option<i8>, Option<i8>),
     /// Ticks the change takes.
     pub duration: u32,
 }
@@ -656,6 +677,7 @@ impl Pictures {
                     link_to_scroll: restored.traits.link_to_scroll,
                     nearest_scaling: false,
                     look: restored.look,
+                    screen_camera_axes: (0, 0),
                     effects,
                     filters: Vec::new(),
                     z_order: restored.z_order,
@@ -1116,6 +1138,8 @@ crate::savestate::codec::persist_struct!(PictureChange {
     link_to_scroll,
     preserve_link,
     duration
+} skip {
+    screen_camera_axes
 });
 crate::savestate::codec::persist_enum!(PictureAction {
     0 => Show { source, change },
@@ -1151,7 +1175,8 @@ crate::savestate::codec::persist_struct!(Picture {
     shown_at
 } skip {
     filters,
-    mask_enabled
+    mask_enabled,
+    screen_camera_axes
 });
 crate::savestate::codec::persist_struct!(Pictures {
     shown,
