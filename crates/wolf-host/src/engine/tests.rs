@@ -7191,6 +7191,66 @@ fn camera_smoothing_eases_the_drawn_camera_and_leaves_the_games() {
 }
 
 #[test]
+fn a_picture_placed_on_a_character_stays_on_it_on_the_eased_camera() {
+    let frame = Duration::from_secs(1) / 60;
+    let mut host = wide_host();
+    host.camera_smoothing = CameraSmoothing::Smooth;
+    host.input.right = true;
+    for _ in 0..30 {
+        host.step();
+        host.render_frame_at(1.0, frame, None);
+    }
+    // The game's camera comes to rest; the drawn one still trails.
+    host.input.right = false;
+    for _ in 0..=wolf_core::DEFAULT_WALK_TICKS {
+        host.step();
+    }
+    let scope = wolf_core::EventScope {
+        map_id: host.events.map_id,
+        event_id: wolf_core::NO_MAP_EVENT,
+    };
+    let show = |id, x, y| {
+        let args = vec![0, id, 0, 1, 1, 1, 255, x, y, 100, 0];
+        boot_command(150, args, Some("Picture/A.png"))
+    };
+    let (x, y) = (2_000_000, 2_000_001);
+    host.events.interpreter.start(
+        scope,
+        &[
+            // The hero's screen position, less an offset as a head overlay has.
+            boot_command(124, vec![x, 0x1000, -2, 6], None),
+            boot_command(124, vec![y, 0x1000, -2, 7], None),
+            boot_command(121, vec![x, x, 34, 0x1000], None),
+            show(1, x, y),
+            show(2, 0, 0),
+        ],
+    );
+    host.step();
+    let at = |host: &EngineHost, id| {
+        let pictures = host.motion.pictures(&host.events.world.pictures);
+        let look = pictures.get(id).expect("shown").look;
+        (look.x, look.y)
+    };
+    let (sim_x, sim_y) = at(&host, 1);
+
+    host.prepare_presentation(1.0, Duration::ZERO, None);
+    let (seen_x, seen_y) = host.view_camera().rounded_origin();
+    let (own_x, own_y) = host.camera.rounded_origin();
+    assert!(own_x - seen_x > 4, "the drawn camera trails");
+    assert_eq!(
+        at(&host, 1),
+        (sim_x + own_x - seen_x, sim_y + own_y - seen_y)
+    );
+    assert_eq!(at(&host, 2), (0, 0), "a screen-fixed picture stays");
+    host.finish_presentation();
+    assert_eq!(
+        at(&host, 1),
+        (sim_x, sim_y),
+        "the game's picture is as it was"
+    );
+}
+
+#[test]
 fn the_eased_camera_never_looks_past_the_maps_edge() {
     let mut host = wide_host();
     host.camera_smoothing = CameraSmoothing::Smooth;
@@ -7419,4 +7479,56 @@ fn a_route_that_sets_pass_through_and_above_characters_draws_the_hero_and_follow
         "the follower is drawn in front of the lower event"
     );
     assert!(pixels.contains(&green), "the event stays visible");
+}
+
+#[test]
+fn a_page_activated_mid_tick_is_never_drawn_with_the_actors_stale_facing() {
+    use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
+    use wolf_render::{Color, Texture};
+    let mut host = host_with_a_parallel_event();
+    // One colour per direction row, so the drawn pixels say which way the sheet faces.
+    let (down, up) = (Color::rgba(255, 0, 0, 255), Color::rgba(0, 255, 0, 255));
+    let mut sheet = vec![down; 96 * 128];
+    sheet[96 * 96..].fill(up);
+    host.event_textures.insert(
+        "CharaChip/Statue.png".to_owned(),
+        Texture::from_rgba(96, 128, sheet).unwrap(),
+    );
+    // The statue's only page waits on a variable the parallel event sets; it faces up.
+    let statue = WolfEventPage {
+        graphic_name: wolf_parsers::WolfString::new("CharaChip/Statue.png"),
+        direction: 8,
+        trigger_type: 0,
+        condition_operators: [0x21, 0x20, 0x20, 0x20],
+        condition_variables: [2_000_000, 0, 0, 0],
+        condition_values: [1, 0, 0, 0],
+        commands: Vec::new(),
+        ..host.map.events[0].pages[0].clone()
+    };
+    let (x, y) = (host.player.tile_x + 2, host.player.tile_y);
+    host.map.events.push(WolfMapEvent {
+        id: 8,
+        name: wolf_parsers::WolfString::new("statue"),
+        x,
+        y,
+        pages: vec![statue],
+    });
+    host.events.reset_actors(&host.map.events);
+    let drawn = |host: &mut EngineHost| {
+        host.render();
+        let pixels = &host.framebuffer.pixels;
+        (pixels.contains(&down), pixels.contains(&up))
+    };
+    assert_eq!(drawn(&mut host), (false, false), "no page holds yet");
+
+    host.step();
+    assert_eq!(
+        host.events.shown_page_index_at(1, &host.map.events[1]),
+        Some(0),
+        "the variable changed during the tick"
+    );
+    assert!(!drawn(&mut host).0, "the new page never faces the old way");
+
+    host.step();
+    assert_eq!(drawn(&mut host), (false, true));
 }

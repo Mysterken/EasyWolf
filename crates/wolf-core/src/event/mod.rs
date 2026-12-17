@@ -603,10 +603,11 @@ impl EventRunner {
             .find(|actor| actor.event_id == Some(event.id))
     }
 
-    /// [`Self::actor_of`] for the map's event `index`: the actor at the same
+    /// The actor of the map's event `index` (`event`): the actor at the same
     /// index (they are placed one per event, in order) when it is the
     /// event's, else the search by ID.
-    fn actor_at(&self, index: usize, event: &WolfMapEvent) -> Option<&EventActor> {
+    #[must_use]
+    pub fn actor_at(&self, index: usize, event: &WolfMapEvent) -> Option<&EventActor> {
         self.actors
             .get(index)
             .filter(|actor| actor.event_id == Some(event.id))
