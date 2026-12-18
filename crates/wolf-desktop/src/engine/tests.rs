@@ -430,6 +430,8 @@ fn talking_to_an_npc_shows_its_messages() {
 
     press_action(&mut host);
     assert_eq!(host.events.message(), Some("Bye"));
+    // The window waits one frame (message wait boots at 1) before it takes a key.
+    host.step();
     press_action(&mut host);
     assert_eq!(host.events.message(), None);
     assert!(!host.events.is_busy());
