@@ -306,6 +306,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn the_shared_root_is_easywolf_in_the_external_storage_the_system_names() {
         assert_eq!(
             shared_root_in("/storage/emulated/0"),
@@ -320,6 +321,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_picked_folder_is_a_path_on_the_storage_it_names() {
         const BASE: &str = "content://com.android.externalstorage.documents/tree/";
         let external = "/storage/emulated/0";

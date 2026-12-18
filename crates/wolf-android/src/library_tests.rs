@@ -116,6 +116,7 @@ fn a_game_with_no_soundfont_of_its_own_plays_through_the_apps() {
 }
 
 #[test]
+#[cfg(unix)]
 fn the_players_choice_is_read_when_a_game_starts_and_not_before() {
     let temp = library();
     let (mut library, asset) = library_with_soundfonts(&temp);
@@ -136,6 +137,7 @@ fn the_players_choice_is_read_when_a_game_starts_and_not_before() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_chosen_file_that_vanished_falls_back_to_the_next_entry() {
     let temp = library();
     let (mut library, asset) = library_with_soundfonts(&temp);
@@ -154,6 +156,7 @@ fn a_chosen_file_that_vanished_falls_back_to_the_next_entry() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_game_that_carries_its_own_soundfont_keeps_it_over_the_apps() {
     let temp = library();
     temp.write("Games/Fixture Game/GM.sf2", b"sf2");

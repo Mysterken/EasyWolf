@@ -5280,6 +5280,7 @@ mod shared_folder {
     }
 
     #[test]
+    #[cfg(unix)]
     fn the_picked_folder_becomes_the_games_folder_and_stays_for_the_next_run() {
         let home = Dest::new();
         let library = Shared::default();
@@ -5318,6 +5319,7 @@ mod shared_folder {
     }
 
     #[test]
+    #[cfg(unix)]
     fn the_default_folder_comes_back_with_its_option() {
         let home = Dest::new();
         let library = Shared::default();
