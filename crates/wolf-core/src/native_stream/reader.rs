@@ -308,7 +308,7 @@ impl<'a> StateReader<'a> {
         let mut cdb = Vec::new();
         let types = self.count()?;
         for index in 0..types {
-            cdb.push(self.cdb_type(index + 1 == types)?);
+            cdb.push(self.cdb_type(index.checked_add(1) == Some(types))?);
         }
         if self.u8()? != 0 {
             return Err(StateError::Malformed);
