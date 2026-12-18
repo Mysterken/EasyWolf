@@ -19,6 +19,13 @@ use wolf_core::SpeechRequest;
 use wolf_host::SpeechEngine;
 
 #[cfg(any(test, not(windows)))]
+#[cfg_attr(
+    windows,
+    allow(
+        dead_code,
+        reason = "only the pure helpers are tested on Windows; the command voice runs elsewhere"
+    )
+)]
 mod command;
 #[cfg(windows)]
 mod windows;

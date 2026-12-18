@@ -1208,6 +1208,7 @@ fn a_path_found_ignoring_case_is_remembered_while_it_is_there() {
 
 /// The file table every backend of the parity test serves, relative to the data root: a folder
 /// spelled two ways, a name in Japanese, and one name in two spellings.
+#[cfg(target_os = "linux")]
 const PARITY_FILES: [&str; 6] = [
     "BasicData/Game.dat",
     "MapChip/EXb_04太古の森_at水01.png",
@@ -1265,6 +1266,7 @@ fn parity_backends() -> (BackendList, Vec<Scratch>) {
     (backends, vec![folder, zip_folder])
 }
 
+#[cfg(target_os = "linux")]
 use crate::streaming::{StreamingIndex, StreamingVfs};
 
 /// A game's paths come from a case-insensitive Windows disk, so every way of serving a game
