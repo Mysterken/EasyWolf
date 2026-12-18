@@ -27,10 +27,26 @@ rustflags = ["-C", "linker=clang"]
 """
 
 
+def symlinks_work():
+    """Whether this account may create symbolic links (Windows asks for Developer Mode or an
+    elevated shell)."""
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            os.symlink(folder, os.path.join(folder, "link"), target_is_directory=True)
+        except (OSError, NotImplementedError):
+            return False
+    return True
+
+
+needs_symlinks = unittest.skipUnless(symlinks_work(), "symbolic links cannot be created here")
+
+
 class PlugTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = pathlib.Path(self.tmp.name)
+        # The long, resolved spelling: a Windows temp folder may come as an 8.3 short name
+        # (`USER~1`), which is not how Cargo spells the file URL of a path inside it.
+        self.root = pathlib.Path(os.path.realpath(self.tmp.name))
         (self.root / "crates" / "wolf-plugin").mkdir(parents=True)
         self.config = self.root / ".cargo" / "config.toml"
 
@@ -155,6 +171,7 @@ class PlugTest(unittest.TestCase):
         self.addCleanup(lambda: __import__("shutil").rmtree(other.parent))
         return other / "config.toml"
 
+    @needs_symlinks
     def test_plug_refuses_a_cargo_folder_shared_through_a_link(self):
         self.add_plugin("demo")
         shared = self.share_cargo_folder()
@@ -163,6 +180,7 @@ class PlugTest(unittest.TestCase):
         self.assertIn("shared", str(caught.exception))
         self.assertEqual(shared.read_bytes(), MACHINE.encode())
 
+    @needs_symlinks
     def test_unplug_refuses_a_cargo_folder_shared_through_a_link(self):
         shared = self.share_cargo_folder()
         shared.write_text(MACHINE + plug.render_block("demo", URL))
@@ -171,6 +189,7 @@ class PlugTest(unittest.TestCase):
             plug.unplug(self.root)
         self.assertEqual(shared.read_bytes(), before)
 
+    @needs_symlinks
     def test_status_reports_a_shared_cargo_folder(self):
         self.share_cargo_folder()
         self.assertIn("shared", plug.status(self.root, url=URL))
@@ -206,14 +225,18 @@ class PlugTest(unittest.TestCase):
         )
 
 
+@needs_symlinks
 class SharedWithWorktreesTest(unittest.TestCase):
     """A checkout whose `.cargo` other worktrees link to: a block there reaches their builds,
     where `plugins/<name>` does not exist, and Cargo refuses every command."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = pathlib.Path(self.tmp.name) / "main"
-        self.other = pathlib.Path(self.tmp.name) / "other"
+        # The long spelling, as in `PlugTest`: git prints the long name of a worktree, so a
+        # short 8.3 temp name would not appear in the message the tests look for.
+        base = pathlib.Path(os.path.realpath(self.tmp.name))
+        self.root = base / "main"
+        self.other = base / "other"
         git = ["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@t"]
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         subprocess.run(git + ["-C", str(self.root), "commit", "-q", "--allow-empty", "-m", "x"], check=True)
