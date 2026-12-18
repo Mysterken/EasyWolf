@@ -778,8 +778,8 @@ fn the_choice_center_is_170_in_the_legacy_branch() {
     assert_eq!(info.window_defaults()[4..6], [(5, 160), (6, 68)]);
     // The tile branch's keyboard input text: trunc(16 × 4.7), 16 × 12.5.
     assert_eq!(info.window_defaults()[12..14], [(40, 75), (41, 200)]);
-    // The height part is divided by the draw multiplier, not variable
-    // 119: 85 logical for a game of up to 320 x 240 (drawn at 2x), 170
+    // The height part is divided by the draw multiplier, not by what
+    // variable 119 reads (2 here too, natively confirmed): 85 logical for a game of up to 320 x 240 (drawn at 2x), 170
     // for a larger one at multiplier 1.
     assert_eq!(info.draw_multiplier(), 2);
     assert_eq!(info.resolution_multiplier, 1);
@@ -799,8 +799,8 @@ fn the_choice_center_is_170_in_the_legacy_branch() {
 
 #[test]
 fn v300_utf8_draws_at_2x_so_its_legacy_margin_is_7_and_its_choice_center_85() {
-    // Tile 16, the legacy branch, a 320 x 240 world drawn at 2x while
-    // variable 119 stays 1.
+    // Tile 16, the legacy branch, a 320 x 240 world drawn at 2x; the layout
+    // divisor `resolution_multiplier` stays 1 (variable 119 reads 2).
     let v300_utf8 = SystemInfo {
         screen_width: 320,
         screen_height: 240,
@@ -854,7 +854,7 @@ fn a_short_settings_vector_takes_the_tile_branch() {
         assert_eq!(info.window_defaults()[9..11], [(26, 7), (27, 7)], "{len}");
         assert_eq!(info.choice_center(), (160, 85), "{len} bytes");
     }
-    // A larger screen is not enlarged: its divisor is variable 119 (1), as
+    // A larger screen is not enlarged: its divisor is the multiplier (1), as
     // the v2 game's 640 x 480 always was.
     let v2 = SystemInfo {
         screen_width: 640,
@@ -1264,7 +1264,8 @@ fn events_cannot_overwrite_them() {
     }
     assert_eq!(vars.get_int(SCOPE, 9_000_117), 240);
     assert_eq!(vars.get_int(SCOPE, 9_000_118), 16);
-    assert_eq!(vars.get_int(SCOPE, 9_000_119), 1);
+    // 320 x 240: natively confirmed (v3.396, v3.599, v3.691, v3.739) at 2.
+    assert_eq!(vars.get_int(SCOPE, 9_000_119), 2);
     assert!(vars.set_int(SCOPE, 9_000_120, 1), "120 is writable");
     assert!(vars.set_int(SCOPE, 9_000_013, 1), "13 is writable");
 }
@@ -1381,4 +1382,55 @@ fn screen_branch_message_window_x_is_screen_width_over_40() {
         assert!(vars.set_int(SCOPE, 9_000_001, -1));
         assert_eq!(vars.system_var(1), expected_x);
     }
+}
+
+/// Variable 119 reads 2 at the natural 320 x 240 screen and the multiplier above it, as the
+/// official runtimes do; layout keeps dividing by the draw multiplier. Natively confirmed on
+/// v3.396, v3.599, v3.691 and v3.739 at 320 x 240; other eras unverified.
+#[test]
+fn variable_119_reads_2_at_320x240_and_the_multiplier_on_larger_screens_pinned_v3396_v3599_v3691_v3739()
+ {
+    let read = |info: &SystemInfo| {
+        let mut vars = VariableStore::new();
+        info.apply(&mut vars);
+        vars.get_int(SCOPE, 9_000_119)
+    };
+    for (version, width, height, multiplier, expected) in [
+        (339, 320, 240, 1, 2),
+        (359, 320, 240, 1, 2),
+        (369, 320, 240, 1, 2),
+        (373, 320, 240, 1, 2),
+        (373, 320, 200, 1, 2),
+        (369, 640, 480, 1, 1),
+        (369, 800, 600, 1, 1),
+        (369, 640, 480, 2, 2),
+    ] {
+        let info = SystemInfo {
+            adjusted_version: version,
+            screen_width: width,
+            screen_height: height,
+            resolution_multiplier: multiplier,
+            ..SystemInfo::default()
+        };
+        assert_eq!(
+            read(&info),
+            expected,
+            "v{version} {width}x{height} m{multiplier}"
+        );
+    }
+}
+
+/// What variable 119 reads does not move the choice hit layout: it still follows the layout
+/// multiplier, 1 in a small game.
+#[test]
+fn variable_119_does_not_change_the_choice_hit_multiplier() {
+    let info = SystemInfo {
+        screen_width: 320,
+        screen_height: 240,
+        ..SystemInfo::default()
+    };
+    let mut vars = VariableStore::new();
+    info.apply(&mut vars);
+    assert_eq!(vars.get_int(SCOPE, 9_000_119), 2);
+    assert_eq!(crate::ChoiceHitSettings::of(&vars).multiplier, 1);
 }
