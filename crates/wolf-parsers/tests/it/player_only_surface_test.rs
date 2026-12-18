@@ -316,18 +316,37 @@ fn executable_addresses(line: &str) -> Vec<String> {
     found
 }
 
-/// The files git tracks under `dirs`, or `None` outside a git checkout.
-/// Files kept beside the checkout but outside the repository are not part
-/// of the published tree.
+/// The files git tracks under `dirs`, or `None` when the tree is not a git
+/// checkout at all (a source archive has no `.git`). Files kept beside the
+/// checkout but outside the repository are not part of the published tree.
+///
+/// Inside a checkout, a `git` that cannot be run or that fails is an error
+/// of the environment, not a reason to scan the disk: a directory walk also
+/// sees untracked files, so the scans would report files nobody publishes.
+/// (A `PATH` with an unbalanced double quote makes the entries after it
+/// unreadable, which hides `git` on some Windows machines.)
 fn tracked_files(root: &Path, dirs: &[&str]) -> Option<Vec<PathBuf>> {
+    if !root.join(".git").exists() {
+        return None;
+    }
     let output = std::process::Command::new("git")
         .arg("-C")
         .arg(root)
         .args(["ls-files", "-z", "--"])
         .args(dirs)
         .output()
-        .ok()
-        .filter(|output| output.status.success())?;
+        .unwrap_or_else(|error| {
+            panic!(
+                "cannot run `git` to list the tracked files ({error}); check that git is on \
+                 PATH and that no PATH entry holds a stray double quote"
+            )
+        });
+    assert!(
+        output.status.success(),
+        "`git ls-files` failed in {}: {}",
+        root.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
     let listed = String::from_utf8(output.stdout).ok()?;
     Some(
         listed
