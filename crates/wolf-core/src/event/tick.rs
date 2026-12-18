@@ -173,7 +173,6 @@ impl EventRunner {
         self.apply_step_units(player);
         let grid = self.map_grid(collision);
         self.refresh_map_info(player, events, collision, Arc::clone(&grid));
-        self.world.pictures.set_camera(self.world.variables.camera);
         self.world.pictures.set_next_picture_nearest(
             self.world.variables.system_var(SYSTEM_NEXT_PICTURE_NEAREST) != 0,
         );

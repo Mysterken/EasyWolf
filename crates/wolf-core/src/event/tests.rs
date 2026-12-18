@@ -6811,3 +6811,47 @@ fn a_savestate_keeps_the_movement_history_and_an_older_one_restores_none() {
         assert_eq!(motion, if kept { saved } else { (none, none, none) });
     }
 }
+
+/// A picture linked to the scroll reads against the camera the scroll gives at once (an instant
+/// scroll, an instant return) and on every frame of a timed scroll, not the previous frame's.
+/// Wine-derived (v3.691), confirm on Windows.
+#[test]
+fn a_linked_picture_reads_the_live_camera_after_a_scroll() {
+    let (mut runner, big, tileset) = big_map_runner();
+    let world = MapCollision::new(&big, &tileset);
+    let mut show = command(150, &[0x0200_0020, 7, 0, 0, 0, 1, 255, 40, 30, 100, 0]);
+    show.str_args = vec![WolfString::new("x")];
+    // V[2n] = camera X, V[2n + 1] = the picture's X read in the same frame.
+    let read = |n: i32| {
+        [
+            command(121, &[2_000_000 + 2 * n, 9_000_104, 0, 0x0008]),
+            command(124, &[2_000_001 + 2 * n, 0x4000, 7, 0]),
+        ]
+    };
+    // V[6] = the camera X the picture was shown against.
+    let mut commands = vec![show, command(121, &[2_000_006, 9_000_104, 0, 0x0008])];
+    commands.push(command(281, &[0x180, 2, 1]));
+    commands.extend(read(0));
+    commands.push(command(281, &[0x181]));
+    commands.extend(read(1));
+    commands.extend([command(281, &[0x20, 2, 1]), command(180, &[4])]);
+    commands.extend(read(2));
+    commands.push(command(123, &[0]));
+    let events = [test_event(11, 2, 2, TRIGGER_AUTORUN, commands)];
+    runner.reset_actors(&events);
+    let mut player = Player::new(20, 15);
+    for _ in 0..12 {
+        runner.tick(&mut player, &held(None, false), &events, &world);
+    }
+    let scope = trigger_scope(runner.map_id);
+    let v = |n: i32| runner.world.variables.get_int(scope, 2_000_000 + n);
+    for n in 0..3 {
+        assert_eq!(
+            v(2 * n + 1),
+            40 + v(6) - v(2 * n),
+            "picture X against camera X {} (read {n})",
+            v(2 * n)
+        );
+    }
+    assert_ne!(v(0), v(2), "the instant scroll and the return differ");
+}
