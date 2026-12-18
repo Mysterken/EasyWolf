@@ -559,6 +559,12 @@ pub const SYSTEM_MESSAGE_SPEED: u32 = 9;
 pub const SYSTEM_MESSAGE_WAIT: u32 = 10;
 /// System variable 9's value before any event sets it.
 pub const DEFAULT_MESSAGE_SPEED: i32 = 120;
+/// System variable 10's value at boot in a 3.x game: the message window waits one frame after
+/// it opens before it types. Verified at boot on four 3.x builds (3.396, 3.599, 3.691, 3.739).
+pub const DEFAULT_MESSAGE_WAIT: i32 = 1;
+/// The lowest adjusted version whose boot gives system variable 10 [`DEFAULT_MESSAGE_WAIT`];
+/// data of an editor before 3.00 keeps 0 there (2.x builds were not checked).
+pub const MESSAGE_WAIT_DEFAULT_VERSION: i32 = 300;
 /// 11 "Picture Text Display Speed (X chars/s)": the typewriter speed a text
 /// picture captures when it is shown ([`crate::picture::Pictures::set_text_typewriter`]).
 pub const SYSTEM_PICTURE_TEXT_SPEED: u32 = 11;
@@ -1130,7 +1136,7 @@ impl SystemInfo {
         reason = "`m` and the tile branch divisor are at least 1, and the products are of two \
                   `i32` values widened to `i64`"
     )]
-    pub fn window_defaults(&self) -> [(u32, i32); 14] {
+    pub fn window_defaults(&self) -> [(u32, i32); 15] {
         let m = i64::from(self.resolution_multiplier.max(1));
         let (width, height) = (
             i64::from(self.screen_width) * m,
@@ -1212,6 +1218,14 @@ impl SystemInfo {
             (SYSTEM_FONT_THICKNESS, 5),
             (SYSTEM_KEYBOARD_INPUT_X, word(key_input.0)),
             (SYSTEM_KEYBOARD_INPUT_Y, word(key_input.1)),
+            (
+                SYSTEM_MESSAGE_WAIT,
+                if self.adjusted_version >= MESSAGE_WAIT_DEFAULT_VERSION {
+                    DEFAULT_MESSAGE_WAIT
+                } else {
+                    0
+                },
+            ),
         ]
     }
 

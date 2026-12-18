@@ -112,6 +112,8 @@ fn action_key_starts_the_faced_event_and_locks_movement() {
         runner.tick(&mut player, &held(None, false), &events, &world),
         shown("Bye")
     );
+    // The window waits one frame (Sys[10] boots at 1) before it takes a key.
+    runner.tick(&mut player, &held(None, false), &events, &world);
     // Closing the last message: the press is still down when the event
     // ends on the next tick, but it is not a new press.
     runner.tick(&mut player, &held(None, true), &events, &world);
@@ -526,6 +528,9 @@ fn marked_events_start_in_map_order_one_after_another() {
         shown("front")
     );
     let release = held(None, false);
+    // One more released frame than at Sys[10] = 0: the window waits one frame
+    // before it takes a key.
+    runner.tick(&mut player, &release, &events, &world);
     runner.tick(&mut player, &release, &events, &world);
     runner.tick(&mut player, &held(None, true), &events, &world);
     // Event 0 ends, and event 1 (own tile, marked too) starts in the
@@ -3164,6 +3169,8 @@ fn confirm_while_disabled_for_key_input(old_game: bool) -> (bool, bool) {
     runner.tick(&mut player, &confirm, &events, &world);
     runner.tick(&mut player, &none, &events, &world);
     assert!(runner.message().is_some(), "the message opened");
+    // Sys[10] boots at 1: the window waits one more frame before it takes a key.
+    runner.tick(&mut player, &none, &events, &world);
     // 0x201: the confirm key off for movement and key input.
     assert!(runner.world.key_permissions.apply(0x201));
     runner.tick(&mut player, &confirm, &events, &world);
