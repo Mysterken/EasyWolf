@@ -4213,7 +4213,7 @@ fn big_map_runner() -> (EventRunner, WolfMap, WolfTileSet) {
 }
 
 /// The scroll of command 281 never takes the camera past the map's edges on an axis that does
-/// not wrap, and leaves a small map and a wrapping axis alone.
+/// not wrap (a map no bigger than the screen pins it at 0), and leaves a wrapping axis alone.
 #[test]
 fn the_screen_scroll_is_clamped_to_the_map() {
     use crate::screen::SCROLL_INSTANT;
@@ -4239,8 +4239,9 @@ fn the_screen_scroll_is_clamped_to_the_map() {
     assert_eq!(camera_after((false, false), (500, 0), (24, 17)).0, 64);
     // A wrapping axis is not clamped.
     assert_eq!(camera_after((false, true), (0, -80), (20, 17)).1, -64);
-    // A map no bigger than the screen keeps the scroll as it was.
-    assert_eq!(camera_after((false, false), (0, -80), (20, 15)).1, -80);
+    // A map no bigger than the screen pins the camera at 0 (Wine-derived, v3.691, confirm on
+    // Windows).
+    assert_eq!(camera_after((false, false), (0, -80), (20, 15)).1, 0);
 }
 
 /// Command 281 moves the camera that command 124 measures screen positions from at once: an
