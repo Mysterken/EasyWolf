@@ -868,8 +868,7 @@ impl SystemInfo {
 
     /// The scale the legacy window branch divides by at draw time: the one the
     /// engine draws the game's world at, 2 for a game of up to 320 x 240,
-    /// else [`Self::resolution_multiplier`]. Not variable 119, which stays 1
-    /// in a small game; what sets the draw scale is not confirmed.
+    /// else [`Self::resolution_multiplier`]. What sets the draw scale is not confirmed.
     pub fn draw_multiplier(&self) -> i64 {
         if self.screen_width <= ENLARGED_SCREEN_WIDTH
             && self.screen_height <= ENLARGED_SCREEN_HEIGHT
@@ -1043,6 +1042,20 @@ impl SystemInfo {
         u8::try_from(ticks.unwrap_or(1).max(1)).unwrap_or(u8::MAX)
     }
 
+    /// What system variable 119 reads: 2 for a game of up to 320 x 240 and
+    /// [`Self::resolution_multiplier`] for a larger one. Layout keeps dividing by
+    /// [`Self::draw_multiplier`] and `resolution_multiplier`, not by this. Confirmed natively on
+    /// v3.396, v3.599, v3.691 and v3.739 at 320 x 240; other eras unverified.
+    fn sys_119(&self) -> i32 {
+        if self.screen_width <= ENLARGED_SCREEN_WIDTH
+            && self.screen_height <= ENLARGED_SCREEN_HEIGHT
+        {
+            2
+        } else {
+            self.resolution_multiplier
+        }
+    }
+
     /// What system variable 116 or 117 reads for the screen side `side`: the side, or 0 for
     /// data older than Ver 2.22 ([`CompatProfile::screen_size_sysvars_enabled`]).
     const fn screen_sysvar(&self, side: i32) -> i32 {
@@ -1066,7 +1079,7 @@ impl SystemInfo {
             (SYSTEM_SCREEN_WIDTH, self.screen_sysvar(self.screen_width)),
             (SYSTEM_SCREEN_HEIGHT, self.screen_sysvar(self.screen_height)),
             (SYSTEM_TILE_SIZE, self.tile_size),
-            (119, self.resolution_multiplier),
+            (SYSTEM_RESOLUTION_MULTIPLIER, self.sys_119()),
             (
                 SYSTEM_MOVE_DIRECTIONS,
                 i32::from(self.character_settings.directions),
@@ -1079,6 +1092,7 @@ impl SystemInfo {
             vars.system.insert(n, value);
         }
         vars.screen = Some((self.screen_width, self.screen_height));
+        vars.layout_resolution_multiplier = self.resolution_multiplier;
         let mode = match (self.screen_width, self.screen_height) {
             (320, 240) => 0,
             (640, 480) => 1,

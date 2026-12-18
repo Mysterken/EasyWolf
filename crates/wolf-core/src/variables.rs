@@ -626,6 +626,10 @@ pub struct VariableStore {
     /// ([`crate::compat::CompatProfile::pre_v220_system_variables`]); set by
     /// [`crate::SystemInfo::apply`].
     pub(crate) pre_v220_system_variables: bool,
+    /// The scale layout divides by ([`crate::SystemInfo::resolution_multiplier`]), which is
+    /// not what system variable 119 reads in a game of up to 320 x 240 (2); set by
+    /// [`crate::SystemInfo::apply`], 0 before it.
+    pub(crate) layout_resolution_multiplier: i32,
 }
 
 impl VariableStore {
@@ -1397,7 +1401,7 @@ crate::savestate::codec::persist_in_place!(VariableStore {
     camera_writes,
     mouse_wheel,
     camera_tags
-} keep { random, shadows, drawn_shadows, window_position_defaults, pre_v220_system_variables });
+} keep { random, shadows, drawn_shadows, window_position_defaults, pre_v220_system_variables, layout_resolution_multiplier });
 
 #[cfg(test)]
 mod tests {
