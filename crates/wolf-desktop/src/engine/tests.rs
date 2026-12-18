@@ -765,7 +765,7 @@ fn sample_game_continue_icon_and_window_defaults() {
         .iter()
         .map(|&n| vars.system_var(n))
         .collect();
-    assert_eq!(defaults, [32, 152, 160, 48, 160, 68, 1, 8, 8]);
+    assert_eq!(defaults, [8, 152, 160, 48, 160, 68, 1, 8, 8]);
     let at = wolf_render::continue_icon_position(
         (320, 240),
         (17, 15),

@@ -1324,7 +1324,7 @@ fn a_load_keeps_what_a_written_minus_one_resolves_to() {
         assert!(vars.set_int(scope, raw, -1));
         vars.get_int(scope, raw)
     });
-    assert_eq!(written, [64, 304, 320, 96]);
+    assert_eq!(written, [16, 304, 320, 96]);
 }
 
 /// Game.exe's "Cut First Character" takes a whole marker of the compiled message text

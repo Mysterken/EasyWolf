@@ -1107,7 +1107,7 @@ impl SystemInfo {
     ///
     /// | Variable | Screen branch | Tile branch ([`Self::windows_use_tile_branch`]) |
     /// |---|---|---|
-    /// | 1 / 2 message window | `(width / 2 / 5, trunc(height × 9.5 / 15))` | `(tile / 2, trunc(tile × 9.5))` |
+    /// | 1 / 2 message window | `(width / 40, trunc(height × 9.5 / 15))` | `(tile / 2, trunc(tile × 9.5))` |
     /// | 3 / 4 choice window | [`Self::choice_center`] | [`Self::choice_center`] |
     /// | 5 continue icon X | `width / 2` | `10 × tile` |
     /// | 6 continue icon Y | `trunc(height × 4.3 / 15)` | `trunc(tile × 4.3)` |
@@ -1249,7 +1249,7 @@ impl SystemInfo {
     }
 
     /// The coordinates a write of -1 to system variables 1..=4 resolves to, in that
-    /// order: the message window's `(width / 2 / 5, height × 9.5 / 15)` when
+    /// order: the message window's `(width / 40, height × 9.5 / 15)` when
     /// screen-relative, else `(tile / 2, tile × 9.5)`, then [`Self::choice_center`].
     #[allow(
         clippy::arithmetic_side_effects,
@@ -1271,7 +1271,7 @@ impl SystemInfo {
                       tile size, is far below the 2^53 an f64 holds exactly"
         )]
         let (x, y) = if screen_branch {
-            (width / 2 / 5 / m, (height as f64 * 9.5 / 15.0) as i64 / m)
+            (width / 40 / m, (height as f64 * 9.5 / 15.0) as i64 / m)
         } else {
             (tile / 2, (tile as f64 * 9.5) as i64)
         };

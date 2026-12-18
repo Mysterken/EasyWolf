@@ -532,7 +532,7 @@ pub(crate) struct WindowPositionDefaults([i32; 4]);
 impl Default for WindowPositionDefaults {
     /// Those of a screen-relative game on [`DEFAULT_SCREEN`].
     fn default() -> Self {
-        Self([32, 152, 160, 48])
+        Self([8, 152, 160, 48])
     }
 }
 
@@ -1431,10 +1431,10 @@ mod tests {
         };
         let mut vars = VariableStore::new();
         info.apply_window_defaults(&mut vars);
-        assert_eq!(window_positions(&vars), [64, 304, 320, 96], "at boot");
+        assert_eq!(window_positions(&vars), [16, 304, 320, 96], "at boot");
         assert_eq!(
             write_minus_one_to_window_positions(&mut vars),
-            [64, 304, 320, 96]
+            [16, 304, 320, 96]
         );
     }
 
@@ -1473,7 +1473,7 @@ mod tests {
     fn a_new_store_resolves_window_positions_for_the_default_screen() {
         assert_eq!(
             write_minus_one_to_window_positions(&mut VariableStore::new()),
-            [32, 152, 160, 48]
+            [8, 152, 160, 48]
         );
     }
 
