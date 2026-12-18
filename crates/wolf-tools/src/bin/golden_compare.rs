@@ -172,8 +172,11 @@ const TARGETS: [(&str, &str); 4] = [
     ("v300_utf8", "v300_utf8"),
 ];
 /// Reference games named on request and left out of the default run: they have no goldens yet
-/// (v3.735 is kept beside v3.733 to diff the two builds).
-const OPT_IN_TARGETS: [(&str, &str); 1] = [("v3735", "wolf_game_v3735_ja")];
+/// (v3.735 is kept beside v3.733 to diff the two builds; `sample_ja` is the official v3.736 Japanese sample).
+const OPT_IN_TARGETS: [(&str, &str); 2] = [
+    ("v3735", "wolf_game_v3735_ja"),
+    ("sample_ja", "sample_ja_raw"),
+];
 /// Scripts that start from a loaded save: the alias, the reference-games folder and the capture driver's target.
 /// `--target` accepts them; the default run (no `--target`) does not include them.
 const SCRIPT_TARGETS: [(&str, &str, &str); 10] = [
