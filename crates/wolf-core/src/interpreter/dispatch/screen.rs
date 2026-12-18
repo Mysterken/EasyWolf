@@ -44,6 +44,7 @@ pub(super) fn step_pictures_and_effects(
             {
                 world.map_info.camera = camera;
                 world.variables.camera = camera;
+                world.pictures.set_camera(camera);
             }
             Step::Ran(applied.is_some())
         }

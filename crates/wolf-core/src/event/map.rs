@@ -466,6 +466,7 @@ impl EventRunner {
         )]
         let camera = (x as i32, y as i32);
         self.world.variables.camera = camera;
+        self.world.pictures.set_camera(camera);
         self.world.variables.camera_space = CameraSpace {
             map: map_size,
             screen,
