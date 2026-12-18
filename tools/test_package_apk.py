@@ -553,7 +553,7 @@ class NonAsciiAssetsTest(unittest.TestCase):
 
     def test_the_source_files_are_those_the_filter_lets_through(self):
         self.assertEqual(
-            [p.as_posix() for p in pkg.walk_assets(self.data)],
+            sorted(p.as_posix() for p in pkg.walk_assets(self.data)),
             sorted(["BasicData/Game.dat", "MapData/[Map 1] a+b.mps", self.JAPANESE,
                     self.NESTED.as_posix(), "Misc/\u8aac\u660e.dat"]),
         )
@@ -970,13 +970,14 @@ class JavaDexTest(unittest.TestCase):
     def test_javac_targets_java_8_without_debug_info_against_the_android_jar(self):
         command = pkg.javac_command("/jdk/javac", self.JAR, pathlib.Path("/out"), [pathlib.Path("A.java")])
         self.assertEqual(command, ["/jdk/javac", "--release", "8", "-g:none", "-Xlint:-options",
-                                   "-cp", str(self.JAR), "-d", "/out", "A.java"])
+                                   "-cp", str(self.JAR), "-d", str(pathlib.Path("/out")), "A.java"])
 
     def test_d8_makes_a_release_dex_with_the_android_jar_as_library(self):
         command = pkg.d8_command("/sdk/d8", self.JAR, pathlib.Path("/out"),
                                  [pathlib.Path("/out/a/B.class"), pathlib.Path("/out/a/C.class")])
-        self.assertEqual(command, ["/sdk/d8", "--release", "--lib", str(self.JAR), "--output", "/out",
-                                   "/out/a/B.class", "/out/a/C.class"])
+        self.assertEqual(command, ["/sdk/d8", "--release", "--lib", str(self.JAR), "--output",
+                                   str(pathlib.Path("/out")), str(pathlib.Path("/out/a/B.class")),
+                                   str(pathlib.Path("/out/a/C.class"))])
 
     def test_a_class_with_a_dollar_in_its_name_is_refused(self):
         pkg.check_class_names(["a/B.class", "a/C.class"])
@@ -1077,7 +1078,7 @@ class PrebuiltTest(unittest.TestCase):
 
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
-        self.root = pathlib.Path(self.dir.name)
+        self.root = pathlib.Path(self.dir.name).resolve()
         self.addCleanup(self.dir.cleanup)
         data = self.root / "My Game" / "Data"
         data.mkdir(parents=True)

@@ -201,6 +201,10 @@ def remove_role(fixtures: Path, role: str) -> None:
     if target.parent != fixtures.resolve() or not target.exists():
         return
     open_role(fixtures, role)
+    # Windows refuses to delete a read-only file, where POSIX only looks at the folder.
+    for folder, _dirs, names in os.walk(target):
+        for name in names:
+            make_writable(Path(folder) / name)
     shutil.rmtree(target)
 
 

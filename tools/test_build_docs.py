@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for tools/build_docs.py."""
 
+import os
 import pathlib
 import sys
 import unittest
@@ -26,8 +27,8 @@ class TestBuildDocs(unittest.TestCase):
         env = get_build_env()
         self.assertIn("PATH", env)
         path = env["PATH"]
-        self.assertIn(".cargo/bin", path)
-        self.assertIn(".local/bin", path)
+        self.assertIn(os.path.join(".cargo", "bin"), path)
+        self.assertIn(os.path.join(".local", "bin"), path)
 
     def test_parse_args_defaults(self):
         with patch("sys.argv", ["build_docs.py"]):

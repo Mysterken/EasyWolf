@@ -6,6 +6,7 @@ Tests for tools/docker_pack.py, the packager image's entry point: what each targ
 refuses, and where the output goes. Nothing is built; the commands are only planned.
 """
 
+import pathlib
 import sys
 import tempfile
 import unittest
@@ -66,7 +67,7 @@ class PlanTest(unittest.TestCase):
             plan = dp.plan("web", game, out)
             (command,) = plan.commands
             self.assertEqual(command[0], "sh")
-            self.assertTrue(command[1].endswith("crates/wolf-web/build.sh"))
+            self.assertTrue(pathlib.PurePath(command[1]).as_posix().endswith("crates/wolf-web/build.sh"))
             self.assertEqual(command[2], str(game / "Data"))
             self.assertEqual(plan.copy_to, out / "web")
             self.assertEqual(plan.copy_from.name, "dist")
@@ -76,7 +77,7 @@ class PlanTest(unittest.TestCase):
         with GameFolder() as game:
             plan = dp.plan("linux", game, game / "dist")
             (command,) = plan.commands
-            self.assertTrue(command[1].endswith("tools/package_desktop.py"))
+            self.assertTrue(pathlib.PurePath(command[1]).as_posix().endswith("tools/package_desktop.py"))
             self.assertEqual(command[command.index("--platform") + 1], "linux")
             self.assertEqual(command[command.index("--out-dir") + 1], str(game / "dist" / "linux"))
             self.assertEqual(command[command.index("--game") + 1], str(game))
@@ -85,11 +86,11 @@ class PlanTest(unittest.TestCase):
         with GameFolder() as game:
             plan = dp.plan("android", game, game / "dist")
             (command,) = plan.commands
-            self.assertTrue(command[1].endswith("tools/package_apk.py"))
+            self.assertTrue(pathlib.PurePath(command[1]).as_posix().endswith("tools/package_apk.py"))
             self.assertEqual(command[command.index("--data") + 1], str(game / "Data"))
             self.assertNotIn("--soundfont", command)
             with_font = dp.plan("android", game, game / "dist", Path("/fonts/a.sf2"))
-            self.assertIn("/fonts/a.sf2", with_font.commands[0])
+            self.assertIn(str(Path("/fonts/a.sf2")), with_font.commands[0])
 
     def test_windows_and_macos_are_refused_with_the_reason(self):
         with GameFolder() as game:

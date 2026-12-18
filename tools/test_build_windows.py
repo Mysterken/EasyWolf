@@ -264,11 +264,11 @@ class CargoCommandTest(unittest.TestCase):
         self.assertEqual(
             env["RUSTFLAGS"], "-Ctarget-feature=+crt-static -Clinker-flavor=lld-link"
         )
-        self.assertEqual(env["CARGO_TARGET_DIR"], "/t/windows")
-        self.assertEqual(env["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"], "/r/rust-lld")
+        self.assertEqual(env["CARGO_TARGET_DIR"], str(pathlib.Path("/t/windows")))
+        self.assertEqual(env["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"], str(pathlib.Path("/r/rust-lld")))
         for name in ("CC", "CXX"):
-            self.assertEqual(env[f"{name}_x86_64_pc_windows_msvc"], "/s/clang-cl")
-        self.assertEqual(env["AR_x86_64_pc_windows_msvc"], "/s/lib.exe")
+            self.assertEqual(env[f"{name}_x86_64_pc_windows_msvc"], str(pathlib.Path("/s/clang-cl")))
+        self.assertEqual(env["AR_x86_64_pc_windows_msvc"], str(pathlib.Path("/s/lib.exe")))
         self.assertEqual((env["LIB"], env["INCLUDE"]), ("L", "I"))
 
     def test_check_mode_runs_clippy_for_the_target(self):

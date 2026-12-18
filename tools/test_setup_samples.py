@@ -231,7 +231,8 @@ class SetupSamplesTest(unittest.TestCase):
             game_dat = fixtures / role / "Data" / "BasicData" / "Game.dat"
             self.assertEqual(game_dat.read_bytes(), marker)
             self.assertFalse(os.access(game_dat, os.W_OK))
-            self.assertFalse(os.access(fixtures / role, os.W_OK))
+            if os.name != "nt":  # os.access ignores the read-only flag of a folder on Windows
+                self.assertFalse(os.access(fixtures / role, os.W_OK))
             self.assertFalse((fixtures / role / "Editor.exe").exists())
         manifest = (fixtures / "MANIFEST.sha256").read_text()
         self.assertIn("sample_ja/Data/BasicData/Game.dat", manifest)
