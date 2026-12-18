@@ -608,6 +608,8 @@ fn window_defaults_follow_the_screen_in_the_sample_game() {
             // Keyboard input text: trunc(320 × 4.7 / 20), trunc(240 × 12.5 / 15).
             (40, 75),
             (41, 200),
+            // The message wait (Sys[10]) of a 3.x game: 1 frame.
+            (10, 1),
         ]
     );
     assert_eq!(info.choice_center(), (160, 48));
@@ -775,7 +777,7 @@ fn the_choice_center_is_170_in_the_legacy_branch() {
     assert_eq!(info.choice_center(), (160, 85));
     assert_eq!(info.window_defaults()[4..6], [(5, 160), (6, 68)]);
     // The tile branch's keyboard input text: trunc(16 × 4.7), 16 × 12.5.
-    assert_eq!(info.window_defaults()[12..], [(40, 75), (41, 200)]);
+    assert_eq!(info.window_defaults()[12..14], [(40, 75), (41, 200)]);
     // The height part is divided by the draw multiplier, not variable
     // 119: 85 logical for a game of up to 320 x 240 (drawn at 2x), 170
     // for a larger one at multiplier 1.
@@ -958,6 +960,7 @@ fn window_defaults_follow_the_tile_size_otherwise() {
             // The keyboard input text: trunc(32 × 4.7) = trunc(150.4), 32 × 12.5.
             (40, 150),
             (41, 400),
+            (10, 1),
         ]
     );
     assert_eq!(info.choice_center(), (320, 170));
@@ -967,6 +970,33 @@ fn window_defaults_follow_the_tile_size_otherwise() {
         ..info
     };
     assert_eq!(old.window_defaults()[9..11], [(26, -999), (27, -999)]);
+}
+
+#[test]
+fn the_message_wait_boots_at_one_in_a_3x_game_and_zero_before_3_00() {
+    // Sys[10] boots to 1 on real Windows in 3.396, 3.599, 3.691 and 3.739
+    // (Windows-confirmed 2026-12-18); 2.x data keeps 0 (not evidenced).
+    let wait = |adjusted_version: i32| {
+        let info = SystemInfo {
+            adjusted_version,
+            ..SystemInfo::default()
+        };
+        let mut vars = VariableStore::new();
+        info.apply_window_defaults(&mut vars);
+        vars.system_var(SYSTEM_MESSAGE_WAIT)
+    };
+    assert_eq!(wait(LATEST_ADJUSTED_VERSION), 1);
+    assert_eq!(wait(369), 1);
+    assert_eq!(wait(MESSAGE_WAIT_DEFAULT_VERSION), 1);
+    assert_eq!(wait(MESSAGE_WAIT_DEFAULT_VERSION - 1), 0);
+    assert_eq!(wait(PRE_V230_ADJUSTED_VERSION), 0);
+    // Writes are stored verbatim: 0, -1, 1.
+    let mut vars = VariableStore::new();
+    SystemInfo::default().apply_window_defaults(&mut vars);
+    for value in [0, -1, 1] {
+        assert!(vars.set_int(SCOPE, 9_000_010, value));
+        assert_eq!(vars.get_int(SCOPE, 9_000_010), value);
+    }
 }
 
 #[test]

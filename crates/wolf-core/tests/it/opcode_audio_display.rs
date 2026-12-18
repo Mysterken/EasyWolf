@@ -37,6 +37,9 @@ fn message_sounds_play_as_the_window_reaches_them() {
     let (mut interpreter, mut vars) = run(&[message("Hi\\se[SE/Bell.ogg]!")]);
     assert_eq!(interpreter.resume(&NONE, &mut vars), shown("Hi!"));
     assert!(interpreter.take_sounds().is_empty(), "nothing drawn yet");
+    // Sys[10] boots at 1: the window's first frame only waits.
+    assert!(!interpreter.answer_prompt(&NONE, &vars));
+    assert!(interpreter.take_sounds().is_empty(), "still waiting");
     assert!(!interpreter.answer_prompt(&NONE, &vars));
     let sounds = interpreter.take_sounds();
     assert_eq!(
@@ -126,7 +129,9 @@ fn instant_display_in_the_prefix_shows_each_message_at_once() {
     let (mut interpreter, mut vars) = run(&[message("Hello there"), message("Next")]);
     assert!(vars.variables.set_string(PREFIX, "\\>"));
     assert_eq!(interpreter.resume(&NONE, &mut vars), shown("Hello there"));
-    // The window's first frame shows it all, and the message waits for a key.
+    // The window waits one frame (Sys[10] boots at 1), its next frame shows it all,
+    // and the message waits for a key.
+    assert!(!interpreter.answer_prompt(&NONE, &vars));
     assert!(!interpreter.answer_prompt(&NONE, &vars));
     let window = interpreter.shown_message().expect("the window is open");
     assert!(window.is_complete());
@@ -149,7 +154,9 @@ fn instant_display_and_a_caret_close_consecutive_messages_without_a_key() {
                 .contains(text),
             "system string 25 holds the wrapped text"
         );
-        // The first frame shows it all; the next closes it, with no input.
+        // One wait frame (Sys[10] boots at 1: a plain `\^` closes in 4 frames, 3 at 0), then
+        // the first frame shows it all; the next closes it, with no input.
+        assert!(!interpreter.answer_prompt(&NONE, &vars));
         assert!(!interpreter.answer_prompt(&NONE, &vars));
         assert!(interpreter.shown_message().is_some_and(|m| m.is_complete()));
         assert!(interpreter.answer_prompt(&NONE, &vars));
