@@ -102,6 +102,7 @@ class FreezeTest(unittest.TestCase):
         for folder in (self.fixtures / "sample_role", self.fixtures / "sample_role/Data"):
             self.assertEqual(folder.stat().st_mode & 0o222, 0, folder)
 
+    @unittest.skipIf(os.name == "nt", "a read-only folder does not stop file creation or deletion on Windows")
     def test_a_frozen_file_cannot_be_deleted_or_added_to_without_opening_the_folder(self):
         self.freeze()
         if os.geteuid() == 0:
@@ -172,6 +173,7 @@ class FreezeTest(unittest.TestCase):
         edited.write_bytes(b"ALPHA")
         os.chmod(edited.parent, 0o755)
         os.chmod(self.fixtures / "sample_role", 0o755)
+        os.chmod(self.fixtures / "sample_role/Game.exe", 0o644)  # Windows will not delete a read-only file
         (self.fixtures / "sample_role/Game.exe").unlink()
         (edited.parent / "stray.dat").write_bytes(b"x")
         code, out, _ = self.freeze("--verify")

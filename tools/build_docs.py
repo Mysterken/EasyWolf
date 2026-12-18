@@ -79,7 +79,7 @@ def get_build_env():
     cargo_bin = Path.home() / ".cargo" / "bin"
     local_bin = Path.home() / ".local" / "bin"
     existing_path = env.get("PATH", "")
-    env["PATH"] = f"{cargo_bin}:{local_bin}:{existing_path}"
+    env["PATH"] = os.pathsep.join([str(cargo_bin), str(local_bin), existing_path])
     return env
 
 

@@ -82,7 +82,7 @@ class IcoTest(unittest.TestCase):
 class SaveIcoTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
-        self.root = pathlib.Path(self.dir.name)
+        self.root = pathlib.Path(self.dir.name).resolve()
         self.out = self.root / "game.ico"
 
     def tearDown(self):
@@ -134,7 +134,7 @@ def package_desktop_generic():
 class IconResourceTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
-        self.root = pathlib.Path(self.dir.name)
+        self.root = pathlib.Path(self.dir.name).resolve()
         self.ico = self.root / "game.ico"
         self.ico.write_bytes(pe_icon.extract_ico(icon_exe()))
 
@@ -220,7 +220,7 @@ class IconResourceTest(unittest.TestCase):
 class GameFolder(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
-        self.root = pathlib.Path(self.dir.name)
+        self.root = pathlib.Path(self.dir.name).resolve()
         self.game = self.root / "src" / "My Game"
         (self.game / "Data" / "BasicData").mkdir(parents=True)
         (self.game / "Data" / "BasicData" / "Game.dat").write_bytes(b"dat")
@@ -457,7 +457,8 @@ class LinuxReleaseTest(GameFolder):
         release = self.assemble()
         self.assertEqual(self.names(release), ["Data", "Game", "Game.ini", "icon.png", "my-game.desktop"])
         self.assertEqual((release / "Game").read_bytes(), b"MZ engine")
-        self.assertTrue((release / "Game").stat().st_mode & 0o111 == 0o111)
+        if sys.platform != "win32":  # Windows has no execute permission bits
+            self.assertTrue((release / "Game").stat().st_mode & 0o111 == 0o111)
         self.assertEqual((release / "Game.ini").read_bytes(), b"[DEFAULT]\r\nStart=1\r\n")
         self.assertEqual((release / "Data" / "BasicData" / "Game.dat").read_bytes(), b"dat")
         self.assertFalse((release / "Data" / "Thumbs.db").exists())
@@ -526,7 +527,8 @@ class MacosBundleTest(GameFolder):
         self.assertEqual(self.names(contents), ["Info.plist", "MacOS", "Resources"])
         self.assertEqual(self.names(contents / "MacOS"), ["Game"])
         self.assertEqual((contents / "MacOS" / "Game").read_bytes(), b"MZ engine")
-        self.assertTrue((contents / "MacOS" / "Game").stat().st_mode & 0o111 == 0o111)
+        if sys.platform != "win32":  # Windows has no execute permission bits
+            self.assertTrue((contents / "MacOS" / "Game").stat().st_mode & 0o111 == 0o111)
         resources = contents / "Resources"
         self.assertEqual(self.names(resources), ["Data", "Game.ini", "Readme.txt", "icon.png"])
         self.assertEqual((resources / "Data" / "BasicData" / "Game.dat").read_bytes(), b"dat")
@@ -555,6 +557,7 @@ class MacosBundleTest(GameFolder):
         )
         self.assertTrue(plist.read_text(encoding="utf-8").startswith('<?xml version="1.0" encoding="UTF-8"?>\n'))
 
+    @unittest.skipIf(sys.platform == "win32", "< and > are not allowed in Windows file names")
     def test_markup_in_a_title_is_escaped_in_the_plist(self):
         import plistlib
 
@@ -603,7 +606,7 @@ class SlugTest(unittest.TestCase):
 class PngIconTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
-        self.root = pathlib.Path(self.dir.name)
+        self.root = pathlib.Path(self.dir.name).resolve()
 
     def tearDown(self):
         self.dir.cleanup()
