@@ -132,14 +132,16 @@ def render_block(name, url):
 
 def read_config(root):
     path = config_path(root)
-    return path.read_text() if path.exists() else ""
+    # Bytes, not text mode: a config keeps the line endings it has (text mode would turn every
+    # `\n` into `\r\n` on Windows and unplugging would not give the file back as it was).
+    return path.read_bytes().decode() if path.exists() else ""
 
 
 def write_config(root, text):
     path = config_path(root)
     if text:
         path.parent.mkdir(exist_ok=True)
-        path.write_text(text)
+        path.write_bytes(text.encode())
     elif path.exists():
         path.unlink()
 
