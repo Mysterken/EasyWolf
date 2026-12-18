@@ -622,9 +622,9 @@ fn the_screen_scroll_never_takes_the_camera_past_the_map() {
     // A 320x272 map under a 320x240 view: Y stays in [0, 32].
     assert_eq!(camera_y((false, false), -80, (20, 17)), 0.0);
     assert_eq!(camera_y((false, false), 100, (20, 17)), 32.0);
-    // A wrapping axis, and a map no bigger than the view, are left alone.
+    // A wrapping axis is left alone; a map no bigger than the view pins the camera at 0.
     assert!(camera_y((false, true), -400, (20, 17)) < 0.0);
-    assert!(camera_y((false, false), -80, (20, 15)) < 0.0);
+    assert_eq!(camera_y((false, false), -80, (20, 15)), 0.0);
 }
 
 #[test]
@@ -645,6 +645,9 @@ fn a_narrow_map_on_a_wide_screen_sits_at_the_left_edge() {
 fn the_camera_follows_the_screen_scroll() {
     use wolf_core::screen::SCROLL_INSTANT;
     let mut host = EngineHost::new(AssetLoader::load_from(None));
+    // A map bigger than the view: on one that fits it the scroll is pinned at 0.
+    host.map.width = 60;
+    host.map.height = 45;
     host.step();
     let still = (host.camera.x, host.camera.y);
     host.events
