@@ -49,6 +49,7 @@ use wolf_core::{MemorySaves, SaveFiles};
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 use wolf_parsers::EventCommand;
 
+use wolf_tools::game_data;
 use wolf_tools::scenario_input::{InputEvent, MouseEvent, build_inputs, parse_jsonl};
 
 /// The slot the start save is loaded from.
@@ -418,8 +419,8 @@ fn resolve_data(options: &Options, scenario: &Scenario) -> Result<PathBuf, Strin
     }
     if let Some(game) = &scenario.game_dir {
         let game = relative(game);
-        let data = game.join("Data");
-        // A packaged game has no `Data` folder: its folder holds `Data.wolf`.
+        // A packaged game's folder holds `Data.wolf`, with or without a `Data` folder.
+        let data = game_data::data_dir(&game);
         return Ok(if data.is_dir() { data } else { game });
     }
     Err("no game: pass --data DIR or set `game_dir` / `data_dir` in scenario.toml".to_owned())
@@ -505,6 +506,7 @@ fn run(options: &Options) -> Result<(PathBuf, u64), String> {
     // A packaged game's `*.wolf` archives are mounted in memory by the virtual file system.
     let files = open_dir_files(&data_dir);
     let loaded = AssetLoader::load_from(Some(files));
+    game_data::require_game(&loaded, &data_dir)?;
     let mut host = EngineHost::new(loaded);
     host.use_game_step_unit();
 

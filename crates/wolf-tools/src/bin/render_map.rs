@@ -28,6 +28,7 @@
 //! worker thread opens its own view of the game files, and the progress lines come in
 //! completion order.
 
+use wolf_tools::game_data;
 use wolf_tools::png_out;
 
 use std::collections::BTreeMap;
@@ -196,7 +197,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
         (Some(_), _) => None,
         (None, Some(alias)) => Some(alias),
         (None, None) => Some(
-            if target_dir("v200")?.join("Data").is_dir() {
+            if game_data::data_dir(&target_dir("v200")?).is_dir() {
                 "v200"
             } else {
                 "sample"
@@ -206,7 +207,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
     };
     let data_dir = match (data_dir, &target) {
         (Some(dir), _) => dir,
-        (None, Some(alias)) => target_dir(alias)?.join("Data"),
+        (None, Some(alias)) => game_data::data_dir(&target_dir(alias)?),
         (None, None) => unreachable!("a target is chosen whenever there is no data dir"),
     };
     Ok(Options {
@@ -983,6 +984,7 @@ fn run(options: &Options) -> Result<(), String> {
     }
     let files = open_dir_files(&options.data_dir);
     let game = AssetLoader::load_from(Some(files.clone()));
+    game_data::require_complete(&game, &options.data_dir)?;
     let Some(map_arg) = options.map.as_deref().filter(|_| !options.all) else {
         return run_all(options, &*files);
     };

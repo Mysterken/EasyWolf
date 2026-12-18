@@ -32,6 +32,7 @@ use wolf_host::{
     AssetLoader, CursorKind, EngineHost, Explored, Explorer, ProbeBudget, ProbeResult, Swipe,
     open_dir_files, probe_tap_path,
 };
+use wolf_tools::game_data;
 
 const MAP_A: u32 = 1;
 /// Half the height of one line of text, in game pixels.
@@ -44,7 +45,12 @@ fn sample() -> Option<EngineHost> {
         eprintln!("skipped: {} not found", data.display());
         return None;
     }
-    let mut host = EngineHost::new(AssetLoader::load_from(Some(open_dir_files(&data))));
+    let loaded = AssetLoader::load_from(Some(open_dir_files(&data)));
+    if let Err(why) = game_data::require_complete(&loaded, &data) {
+        eprintln!("{why}");
+        std::process::exit(2);
+    }
+    let mut host = EngineHost::new(loaded);
     host.touch_navigation = true;
     Some(host)
 }

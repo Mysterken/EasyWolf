@@ -66,6 +66,7 @@ use wolf_host::{AssetLoader, EngineHost, GameFiles, open_dir_files};
 use wolf_parsers::EventCommand;
 use wolf_render::FrameBuffer;
 
+use wolf_tools::game_data;
 use wolf_tools::verify_support;
 use wolf_tools::verify_support::write_json;
 
@@ -304,7 +305,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         (Some(_), _) => None,
         (None, Some(alias)) => Some(alias),
         (None, None) => Some(
-            if target_dir("v200")?.join("Data").is_dir() {
+            if game_data::data_dir(&target_dir("v200")?).is_dir() {
                 "v200"
             } else {
                 "sample"
@@ -314,18 +315,11 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     };
     let data_dir = match (data_dir, &target) {
         (Some(dir), _) => dir,
-        (None, Some(alias)) => target_dir(alias)?.join("Data"),
+        (None, Some(alias)) => game_data::data_dir(&target_dir(alias)?),
         (None, None) => unreachable!("a target is chosen whenever there is no data dir"),
     };
-    // The game's folder is the parent of its `Data` folder.
-    let save_renders = save_renders.map(|dir| {
-        dir.unwrap_or_else(|| {
-            data_dir
-                .parent()
-                .unwrap_or(Path::new("."))
-                .join("renders/explorer")
-        })
-    });
+    let save_renders = save_renders
+        .map(|dir| dir.unwrap_or_else(|| game_data::game_dir(&data_dir).join("renders/explorer")));
     Ok(Options {
         target,
         data_dir,
@@ -357,7 +351,13 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let started = Instant::now();
-    let mut bot = Bot::new(options);
+    let mut bot = match Bot::new(options) {
+        Ok(bot) => bot,
+        Err(why) => {
+            eprintln!("{why}");
+            return ExitCode::from(2);
+        }
+    };
     let stop = bot.explore();
     bot.probe_native_save();
     let elapsed = started.elapsed();
@@ -584,9 +584,10 @@ struct Bot {
 }
 
 impl Bot {
-    fn new(options: Options) -> Self {
+    fn new(options: Options) -> Result<Self, String> {
         let files = open_dir_files(&options.data_dir);
         let loaded = AssetLoader::load_from(Some(Arc::clone(&files)));
+        game_data::require_complete(&loaded, &options.data_dir)?;
         let title = loaded.title.clone();
         let mut host = EngineHost::new(loaded);
         host.use_system_fonts();
@@ -634,7 +635,7 @@ impl Bot {
             native_save_skip: Some("not tried".to_owned()),
         };
         bot.visit(map);
-        bot
+        Ok(bot)
     }
 
     // -----------------------------------------------------------------------

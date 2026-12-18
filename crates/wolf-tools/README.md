@@ -51,6 +51,12 @@ Run any tool via `cargo run -p wolf-tools --bin <name> -- ...` (or its `just` re
 | :--- | :--- |
 | `game_title` | Prints a game's title from `Game.dat` for `crates/wolf-web/build.sh` and `tools/package_apk.py`. |
 
+## Game Folders and Stand-ins
+
+A game named by a `--target` alias is loaded from its `Data` folder, or from the game folder itself when the game is packed there (`Data.wolf` or `BasicData.wolf`) and `Data/` holds no game data.
+
+The engine replaces what it cannot load with synthetic stand-ins. A tool that plays or renders a game stops with an error naming them instead of reporting on a game it never loaded. `bench` and `run_scenario` accept stand-in graphics, so that fixtures made of data files alone still run, but not stand-in game settings or a stand-in map.
+
 ---
 
 ## Testing

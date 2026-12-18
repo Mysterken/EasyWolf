@@ -99,6 +99,7 @@ use wolf_core::InputSnapshot;
 use wolf_host::mem_stats::{CountingAlloc, ProcessMemory, mib};
 use wolf_host::{AssetLoader, ContainerRegistry, EngineHost, FontLibrary, GameFiles, assign_fonts};
 use wolf_render::FontEngine;
+use wolf_tools::game_data;
 
 /// Counts the live and peak heap bytes of the process.
 #[global_allocator]
@@ -368,6 +369,8 @@ fn run(options: &Options) -> Result<(), String> {
     };
     let loaded = AssetLoader::load_from(Some(Arc::clone(&files)));
     run.mark("AssetLoader::load_from");
+    let (Source::Dir(path) | Source::Zip(path) | Source::Font(path)) = &options.source;
+    game_data::require_complete(&loaded, path)?;
     let title = loaded.title.clone();
     let mut host = EngineHost::new(loaded);
     run.mark("EngineHost::new");

@@ -13,6 +13,8 @@ use wolf_host::GameFiles;
 use wolf_host::files::{data_path, join};
 use wolf_parsers::{MapTree, WolfDatabase};
 
+use crate::game_data;
+
 const TARGETS_DIR: &str = ".targets";
 /// Target aliases and the reference-games folder each names.
 const TARGETS: [(&str, &str); 10] = [
@@ -127,12 +129,12 @@ pub fn resolve_target(args: &Args, usage: &str) -> Result<Target, String> {
         TARGETS
             .iter()
             .find(|(name, _)| *name == alias)
-            .map(|(_, folder)| Path::new(TARGETS_DIR).join(folder).join("Data"))
+            .map(|(_, folder)| game_data::data_dir(&Path::new(TARGETS_DIR).join(folder)))
             .ok_or_else(|| format!("unknown target '{alias}'\n{usage}"))
     };
     let target = if let Some(dir) = args.value("--data-dir") {
         let data_dir = PathBuf::from(dir);
-        let label = data_dir.parent().and_then(Path::file_name).map_or_else(
+        let label = game_data::game_dir(&data_dir).file_name().map_or_else(
             || dir.to_owned(),
             |name| name.to_string_lossy().into_owned(),
         );
