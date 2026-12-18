@@ -656,12 +656,12 @@ impl ScreenScroll {
     }
 
     /// `offset` kept so the camera stays in `[0, map - view]` on every axis that does not wrap
-    /// and whose map is bigger than the view.
+    /// (pinned at 0 when the map is no bigger than the view; a map of unknown size, 0, is not bounded).
     fn bounded(&self, offset: (i32, i32)) -> (i32, i32) {
         let space = &self.space;
         let base = self.base();
         let axis = |value: i32, base: i32, view: i32, map: i32, wraps: bool| {
-            if wraps || map <= view {
+            if wraps || map <= 0 {
                 return value;
             }
             let low = i64::from(base).saturating_neg();
@@ -1052,10 +1052,10 @@ pub fn follow_camera_zoomed(
     )
 }
 
-/// Keeps a camera moved by command 281 on the map: each axis that does not wrap (`loops`) and
-/// whose `map` is bigger than the `view` is clamped to `[margin, map - view + margin]`, where
-/// `margin` is how far the nominal view sits inside a widened one (0 without "Extend Map"). A
-/// map no bigger than the view, or a wrapping axis, is left as it is.
+/// Keeps a camera moved by command 281 on the map: each axis that does not wrap (`loops`) is
+/// clamped to `[margin, map - view + margin]`, where `margin` is how far the nominal view sits
+/// inside a widened one (0 without "Extend Map"); a map no bigger than the view pins it at
+/// `margin`. A wrapping axis, or a map of unknown size (0), is left as it is.
 pub fn clamp_scrolled_camera(
     camera: (f32, f32),
     view: (i32, i32),
@@ -1069,7 +1069,7 @@ pub fn clamp_scrolled_camera(
         reason = "pixel sizes round to `f32` on purpose, as the camera math is single precision"
     )]
     let axis = |value: f32, view: i32, map: i32, wraps: bool, margin: f32| {
-        if wraps || map <= view {
+        if wraps || map <= 0 {
             return value;
         }
         let low = margin;
@@ -1155,6 +1155,32 @@ crate::savestate::codec::persist_struct!(ScreenScroll {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn scroll_stays_at_zero_when_a_non_wrapping_map_fits_the_view() {
+        // Wine-derived (v3.691), confirm on Windows.
+        for map in [(320, 240), (160, 160)] {
+            let mut scroll = ScreenScroll::default();
+            scroll.set_space(ScrollSpace {
+                view: (320, 240),
+                map,
+                loops: (false, false),
+                followed: (0, 0),
+            });
+            scroll.scroll_by(32, 16, 0);
+            for _ in 0..8 {
+                scroll.tick();
+            }
+            assert_eq!(scroll.offset(), (0, 0), "timed scroll leaked on {map:?}");
+            scroll.scroll_by(32, 16, SCROLL_INSTANT);
+            assert_eq!(scroll.offset(), (0, 0), "instant scroll leaked on {map:?}");
+            assert_eq!(
+                clamp_scrolled_camera((12.0, 8.0), (320, 240), map, (false, false), (0.0, 0.0)),
+                (0.0, 0.0),
+                "{map:?}"
+            );
+        }
+    }
 
     fn shifted_up() -> ScreenScroll {
         let mut scroll = ScreenScroll::default();
@@ -1270,7 +1296,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wrapping_axis_or_a_map_within_the_view_is_not_bounded() {
+    fn a_wrapping_axis_is_not_bounded_and_a_map_within_the_view_pins_the_camera() {
         let mut scroll = ScreenScroll::default();
         scroll.set_space(ScrollSpace {
             loops: (true, false),
@@ -1278,7 +1304,9 @@ mod tests {
             ..wide_map_space()
         });
         scroll.scroll_by(-9000, -9000, SCROLL_INSTANT);
-        assert_eq!(scroll.offset(), (-9000, -9000));
+        // X wraps; Y's map (900) is within the view (960), so the camera stays at 0: the offset
+        // cancels the followed corner (240).
+        assert_eq!(scroll.offset(), (-9000, -240));
     }
 
     #[test]
