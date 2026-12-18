@@ -591,9 +591,9 @@ fn window_defaults_follow_the_screen_in_the_sample_game() {
     assert_eq!(
         info.window_defaults(),
         [
-            // The boot's write of -1: 320 / 2 / 5, trunc(240 × 9.5 / 15), and
+            // The boot's write of -1: 320 / 40, trunc(240 × 9.5 / 15), and
             // the choice center.
-            (1, 32),
+            (1, 8),
             (2, 152),
             (3, 160),
             (4, 48),
@@ -721,7 +721,7 @@ fn settings_byte_35_stored_as_1_takes_the_screen_branch() {
         }
     );
     assert_eq!(info.choice_center(), (160, 48));
-    assert_eq!(info.window_position_defaults(), [32, 152, 160, 48]);
+    assert_eq!(info.window_position_defaults(), [8, 152, 160, 48]);
 }
 
 #[test]
@@ -750,7 +750,7 @@ fn settings_byte_35_stored_as_0_takes_the_tile_branch() {
 fn the_boot_resolves_the_window_positions_before_any_event_writes_them() {
     let mut game = sample_game();
     game.settings_bytes = sample_game_settings();
-    for (byte_35, expected) in [(0, [8, 152, 160, 85]), (1, [32, 152, 160, 48])] {
+    for (byte_35, expected) in [(0, [8, 152, 160, 85]), (1, [8, 152, 160, 48])] {
         game.settings_bytes[35] = byte_35;
         let mut vars = VariableStore::new();
         SystemInfo::from_game_dat(&game).apply_window_defaults(&mut vars);
@@ -1325,4 +1325,29 @@ fn a_pre_v220_executable_reads_its_missing_system_variables_as_minus_one() {
         read(old, SYSTEM_TILE_SIZE_MODE),
         read(None, SYSTEM_TILE_SIZE_MODE)
     );
+}
+
+#[test]
+fn screen_branch_message_window_x_is_screen_width_over_40() {
+    // Wine-derived (v3.691/v3.736), confirm on Windows.
+    for (width, height, expected_x) in [(320, 240, 8), (640, 480, 16), (800, 600, 20)] {
+        let mut game = sample_game();
+        game.settings_bytes = sample_game_settings();
+        game.settings_bytes[35] = 1;
+        game.words[16] = width;
+        game.words[17] = height;
+        let info = SystemInfo::from_game_dat(&game);
+        assert!(!info.windows_use_tile_branch());
+        assert_eq!(
+            info.window_position_defaults()[0],
+            expected_x,
+            "{width}x{height}"
+        );
+        let mut vars = VariableStore::new();
+        info.apply_window_defaults(&mut vars);
+        assert_eq!(vars.system_var(1), expected_x);
+        assert!(vars.set_int(SCOPE, 9_000_001, 123));
+        assert!(vars.set_int(SCOPE, 9_000_001, -1));
+        assert_eq!(vars.system_var(1), expected_x);
+    }
 }
