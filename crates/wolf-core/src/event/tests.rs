@@ -4246,8 +4246,8 @@ fn the_screen_scroll_is_clamped_to_the_map() {
     assert_eq!(camera_after((false, false), (500, 0), (24, 17)).0, 64);
     // A wrapping axis is not clamped.
     assert_eq!(camera_after((false, true), (0, -80), (20, 17)).1, -64);
-    // A map no bigger than the screen pins the camera at 0 (Wine-derived, v3.691, confirm on
-    // Windows).
+    // A map no bigger than the screen pins the camera at 0 (Windows-confirmed 2026-12-18,
+    // confirmed on v3.691 only, other eras unverified).
     assert_eq!(camera_after((false, false), (0, -80), (20, 15)).1, 0);
 }
 
@@ -6821,7 +6821,7 @@ fn a_savestate_keeps_the_movement_history_and_an_older_one_restores_none() {
 
 /// A picture linked to the scroll reads against the camera the scroll gives at once (an instant
 /// scroll, an instant return) and on every frame of a timed scroll, not the previous frame's.
-/// Wine-derived (v3.691), confirm on Windows.
+/// Windows-confirmed 2026-12-18; confirmed on v3.691 only, other eras unverified.
 #[test]
 fn a_linked_picture_reads_the_live_camera_after_a_scroll() {
     let (mut runner, big, tileset) = big_map_runner();
@@ -6861,4 +6861,56 @@ fn a_linked_picture_reads_the_live_camera_after_a_scroll() {
         );
     }
     assert_ne!(v(0), v(2), "the instant scroll and the return differ");
+}
+
+/// Command 281's camera and a linked picture on a map that fits the view (20x15), is smaller
+/// than it (10x10) and is wider than it (40x30), at 320x240 with 16-pixel tiles: the values a
+/// real Windows run of the 3.691 runtime gives (confirmed 2026-12-18), for an instant scroll of
+/// (+2, +1) tiles, a picture declared at (40, 30) linked to the scroll, and an instant return.
+/// Confirmed on v3.691 only, other eras unverified.
+#[test]
+fn windows_confirmed_scroll_camera_and_linked_picture_on_v3691() {
+    // (map size, camera before, camera after the scroll, the picture after it, camera after
+    // the return)
+    type Row = ((u32, u32), (i32, i32), (i32, i32), (i32, i32), (i32, i32));
+    let rows: [Row; 3] = [
+        ((20, 15), (0, 0), (0, 0), (40, 30), (0, 0)),
+        ((10, 10), (0, 0), (0, 0), (40, 30), (0, 0)),
+        ((40, 30), (168, 128), (200, 144), (8, 14), (168, 128)),
+    ];
+    for ((w, h), before, scrolled, picture, returned) in rows {
+        let tiles = vec![0; usize::try_from(w * h).unwrap()];
+        let (big, tileset) = (map(w, h, &[&tiles]), tileset(&[]));
+        let world = MapCollision::new(&big, &tileset);
+        let mut runner = runner_with(&[]);
+        runner.tile_size = 16;
+        runner.world.variables.system.insert(116, 320);
+        runner.world.variables.system.insert(117, 240);
+        let mut show = command(150, &[0x0200_0020, 7, 0, 0, 0, 1, 255, 40, 30, 100, 0]);
+        show.str_args = vec![WolfString::new("x")];
+        let camera = |n: i32| {
+            [
+                command(121, &[2_000_000 + n, 9_000_104, 0, 0x0008]),
+                command(121, &[2_000_001 + n, 9_000_105, 0, 0x0008]),
+            ]
+        };
+        let mut commands = vec![show];
+        commands.extend(camera(0));
+        commands.push(command(281, &[0x180, 2, 1]));
+        commands.extend(camera(2));
+        commands.push(command(124, &[2_000_004, 0x4000, 7, 0]));
+        commands.push(command(124, &[2_000_005, 0x4000, 7, 1]));
+        commands.push(command(281, &[0x181]));
+        commands.extend(camera(6));
+        let events = [test_event(11, 2, 2, TRIGGER_AUTORUN, commands)];
+        runner.reset_actors(&events);
+        let mut player = Player::new(i32::try_from(w / 2).unwrap(), i32::try_from(h / 2).unwrap());
+        for _ in 0..12 {
+            runner.tick(&mut player, &held(None, false), &events, &world);
+        }
+        let scope = trigger_scope(runner.map_id);
+        let v = |n: i32| runner.world.variables.get_int(scope, 2_000_000 + n);
+        let got = ((v(0), v(1)), (v(2), v(3)), (v(4), v(5)), (v(6), v(7)));
+        assert_eq!(got, (before, scrolled, picture, returned), "map {w}x{h}");
+    }
 }

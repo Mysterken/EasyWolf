@@ -1158,7 +1158,7 @@ mod tests {
 
     #[test]
     fn scroll_stays_at_zero_when_a_non_wrapping_map_fits_the_view() {
-        // Wine-derived (v3.691), confirm on Windows.
+        // Windows-confirmed 2026-12-18; confirmed on v3.691 only, other eras unverified.
         for map in [(320, 240), (160, 160)] {
             let mut scroll = ScreenScroll::default();
             scroll.set_space(ScrollSpace {

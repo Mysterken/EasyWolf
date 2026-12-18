@@ -43,3 +43,20 @@ include = ["Data/**", "Game.exe", "Game.ini"]
 name = "sample_en"
 source = "sample_en_raw"
 include = ["Data/**", "Game.exe", "Game.ini"]
+
+# Era references: only the `Game.dat` of three editor builds, for the boot values of the system
+# variables each build gives.
+[[role]]
+name = "era_3396_ja"
+source = "woditor_versions/v3.396_ja"
+include = ["Data/BasicData/Game.dat"]
+
+[[role]]
+name = "era_3599_ja"
+source = "woditor_versions/v3.599_ja"
+include = ["Data/BasicData/Game.dat"]
+
+[[role]]
+name = "era_3739_ja"
+source = "woditor_versions/v3.739_ja"
+include = ["Data/BasicData/Game.dat"]

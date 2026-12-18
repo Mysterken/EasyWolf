@@ -1359,7 +1359,8 @@ fn a_pre_v220_executable_reads_its_missing_system_variables_as_minus_one() {
 
 #[test]
 fn screen_branch_message_window_x_is_screen_width_over_40() {
-    // Wine-derived (v3.691/v3.736), confirm on Windows.
+    // Windows-confirmed 2026-12-18 on 3.599, 3.691 and 3.739; 3.396 keeps tile / 2 (see
+    // `tests/it/windows_boot_defaults.rs`).
     for (width, height, expected_x) in [(320, 240, 8), (640, 480, 16), (800, 600, 20)] {
         let mut game = sample_game();
         game.settings_bytes = sample_game_settings();
