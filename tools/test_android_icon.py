@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Tests of the launcher icon tools (tools/icon_image.py, tools/make_android_icon.py): PNG
 # round trips, crisp scaling (no new colours, the largest whole factor, centred), the layers
-# made from a game's icon, the rasteriser, and the generic icon reproduced byte for byte from
+# made from a game's icon, the rasteriser, and the generic icon reproduced pixel for pixel from
 # the committed crates/wolf-android/res/.
 #
 #   python3 -m unittest tools/test_android_icon.py        (or `just test-tools`)
@@ -30,6 +30,18 @@ def art(width, height, hole=True):
             at = (y * width + x) * 4
             image.rgba[at:at + 4] = bytes(color)
     return image
+
+
+def same_file(test, name, found, expected):
+    """A committed file equals the script's output. PNG bytes depend on the zlib build that
+    compressed them (zlib-ng and classic zlib give different streams for the same pixels), so
+    PNGs are compared by decoded size and pixels and everything else byte for byte."""
+    if name.endswith(".png"):
+        a, b = icon_image.decode_png(found), icon_image.decode_png(expected)
+        test.assertEqual((a.width, a.height), (b.width, b.height), f"{name} size differs")
+        test.assertEqual(bytes(a.rgba), bytes(b.rgba), f"{name} pixels differ from the script's output")
+    else:
+        test.assertEqual(found, expected, f"{name} differs from the script's output")
 
 
 def bounding_box(image):
@@ -241,7 +253,7 @@ class SvgIconTest(unittest.TestCase):
             if name.endswith(".svg"):
                 # git may check text files out with the platform's line ending.
                 found = found.replace(b"\r\n", b"\n")
-            self.assertEqual(found, content, f"{name} differs from the script's output")
+            same_file(self, name, found, content)
         art_png = icon_image.decode_png(expected["icon-192.png"])
         self.assertTrue(art_png.is_opaque())
         self.assertEqual(art_png.pixel(0, 0), make.BACKGROUND)
@@ -287,7 +299,7 @@ class GenericIconTest(unittest.TestCase):
             if name.endswith(".xml"):
                 # git may check text files out with the platform's line ending.
                 found = found.replace(b"\r\n", b"\n")
-            self.assertEqual(found, content, f"{name} differs from the script's output")
+            same_file(self, name, found, content)
 
     def test_the_adaptive_icon_names_its_layers(self):
         xml = make.static_files()["mipmap-anydpi-v26/ic_launcher.xml"].decode()
