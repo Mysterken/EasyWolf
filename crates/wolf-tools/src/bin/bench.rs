@@ -27,6 +27,7 @@ use rayon::prelude::*;
 use wolf_core::InputSnapshot;
 use wolf_host::assets::load_picture_texture;
 use wolf_host::{AssetLoader, EngineHost, GameFiles, open_dir_files};
+use wolf_tools::game_data;
 
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq)]
@@ -166,6 +167,7 @@ fn run(options: &Options) -> Result<(), String> {
     let began = Instant::now();
     let files: Arc<dyn GameFiles> = open_dir_files(&options.data_dir);
     let loaded = AssetLoader::load_from(Some(Arc::clone(&files)));
+    game_data::require_game(&loaded, &options.data_dir)?;
     let title = loaded.title.clone();
     let mut host = EngineHost::new(loaded);
     host.set_clock(Rc::new(wolf_host::InstantClock::new()));

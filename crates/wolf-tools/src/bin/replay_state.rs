@@ -34,6 +34,7 @@ use wolf_host::{
 };
 
 // Only `save_png` of the PNG helpers is used here.
+use wolf_tools::game_data;
 use wolf_tools::png_out;
 use wolf_tools::scenario_input::{InputEvent, MouseEvent, build_inputs, parse_jsonl};
 
@@ -282,7 +283,7 @@ fn restore_and_replay(
 /// The game of `game_dir`: its `Data` folder, else the folder itself (a packaged game, or the
 /// `Data` folder given).
 fn load_host(game_dir: &Path) -> Result<EngineHost, String> {
-    let data = game_dir.join("Data");
+    let data = game_data::data_dir(game_dir);
     let data = if data.is_dir() {
         data
     } else {
@@ -291,7 +292,9 @@ fn load_host(game_dir: &Path) -> Result<EngineHost, String> {
     if !data.is_dir() {
         return Err(format!("game folder {} not found", data.display()));
     }
-    let mut host = EngineHost::new(AssetLoader::load_from(Some(open_dir_files(&data))));
+    let loaded = AssetLoader::load_from(Some(open_dir_files(&data)));
+    game_data::require_complete(&loaded, &data)?;
+    let mut host = EngineHost::new(loaded);
     host.use_game_step_unit();
     host.set_save_files(Rc::new(MemorySaves::new()));
     Ok(host)

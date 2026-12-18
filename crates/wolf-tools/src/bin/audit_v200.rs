@@ -25,6 +25,7 @@ use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 use wolf_render::FrameBuffer;
 use wolf_render::sprite::sheet_columns;
 
+use wolf_tools::game_data;
 use wolf_tools::golden_support::{Verdict, frame_image, native_runs, save_image, score};
 
 const DEFAULT_DATA_DIR: &str = ".targets/v200/Data";
@@ -192,6 +193,11 @@ fn main() -> ExitCode {
     };
     if !options.data_dir.is_dir() {
         eprintln!("data folder {} not found", options.data_dir.display());
+        return ExitCode::from(2);
+    }
+    let game = AssetLoader::load_from(Some(open_dir_files(&options.data_dir)));
+    if let Err(why) = game_data::require_complete(&game, &options.data_dir) {
+        eprintln!("{why}");
         return ExitCode::from(2);
     }
     let started = std::time::Instant::now();

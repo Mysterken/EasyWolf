@@ -46,6 +46,7 @@ use wolf_host::engine::{FaultCategory, TransferError};
 use wolf_host::{AssetLoader, EngineHost, GameFiles, open_dir_files};
 use wolf_parsers::{WolfMap, WolfTileSetData};
 
+use wolf_tools::game_data;
 use wolf_tools::verify_support::{
     Args, FileIndex, anomaly_map, format_anomalies, install_panic_capture, list_maps,
     map_chip_paths, merge_anomaly_maps, resolve_target, take_panic, write_json,
@@ -784,6 +785,10 @@ fn main() -> ExitCode {
 
     let started = Instant::now();
     let game = Game::open(&target.data_dir);
+    if let Err(why) = game_data::require_complete(&game.loaded, &target.data_dir) {
+        eprintln!("{why}");
+        return ExitCode::from(2);
+    }
     let databases = load_databases(game.files.as_ref());
     let maps: Vec<_> = list_maps(&game.files, &game.index, databases.system.as_deref())
         .into_iter()

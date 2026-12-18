@@ -83,6 +83,7 @@ use wolf_host::{
 use wolf_parsers::EventCommand;
 use wolf_parsers::save_cipher::{NativeSaveCipher, SaveHeaderRecord};
 use wolf_parsers::text::encode_shift_jis;
+use wolf_tools::game_data;
 
 const TARGETS_DIR: &str = ".targets";
 /// Reference games: the alias and the reference-games folder (those of `golden_compare`).
@@ -317,16 +318,10 @@ fn resolve(options: &Options, targets: &Path) -> Result<Paths, String> {
                 targets.display()
             )
         })?;
-    let data = options.data.clone().unwrap_or_else(|| {
-        let loose = game.join("Data");
-        // A packaged game has no `Data` folder: its `Data.wolf` sits in the game's folder, which
-        // is then mounted whole (loose files first, the containers behind them).
-        if !loose.is_dir() && game.join(DATA_CONTAINER).is_file() {
-            game.clone()
-        } else {
-            loose
-        }
-    });
+    let data = options
+        .data
+        .clone()
+        .unwrap_or_else(|| game_data::data_dir(&game));
     if !data.is_dir() {
         return Err(format!("{}: not a folder (see --data)", data.display()));
     }
@@ -1127,6 +1122,7 @@ fn run(options: &Options) -> Result<Tally, String> {
     let paths = resolve(options, Path::new(TARGETS_DIR))?;
     let files = open_dir_files_with(&paths.data, &ContainerRegistry::builtin());
     let loaded = AssetLoader::load_from(Some(Arc::clone(&files)));
+    game_data::require_complete(&loaded, &paths.data)?;
     let ids = match options.map {
         Some(id) => vec![id],
         None => map_ids(&loaded)?
@@ -1601,8 +1597,8 @@ mod tests {
             (&*game, &*game)
         );
 
-        // A `Data` folder wins over a container.
-        std::fs::create_dir_all(game.join("Data")).unwrap();
+        // A `Data` folder that holds the data wins over a container.
+        std::fs::create_dir_all(game.join("Data/BasicData")).unwrap();
         assert_eq!(
             resolve(&options(&game), &root).unwrap().data,
             game.join("Data")

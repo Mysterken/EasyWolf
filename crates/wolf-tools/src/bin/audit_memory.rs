@@ -30,6 +30,7 @@ use wolf_host::mem_budget::{
 };
 use wolf_host::mem_stats::{CountingAlloc, ProcessMemory};
 use wolf_host::{AssetLoader, ContainerRegistry, EngineHost};
+use wolf_tools::game_data;
 
 #[global_allocator]
 static ALLOCATOR: CountingAlloc = CountingAlloc::new();
@@ -62,10 +63,11 @@ fn input_at(tick: u32, on_map: bool) -> InputSnapshot {
 }
 
 /// Plays a session of the game whose `Data` folder is `data_dir`.
-fn play(data_dir: &Path) -> Measurement {
+fn play(data_dir: &Path) -> Result<Measurement, String> {
     let registry = ContainerRegistry::builtin();
     let files = wolf_host::open_dir_files_with(data_dir, &registry);
     let loaded = AssetLoader::load_from(Some(Arc::clone(&files)));
+    game_data::require_complete(&loaded, data_dir)?;
     let mut host = EngineHost::new(loaded);
     host.set_clock(Rc::new(wolf_host::InstantClock::new()));
     host.use_system_fonts();
@@ -81,11 +83,11 @@ fn play(data_dir: &Path) -> Measurement {
             map_entered_at = Some(tick);
         }
     }
-    Measurement {
+    Ok(Measurement {
         peak_heap: ALLOCATOR.peak() as u64,
         hwm: ProcessMemory::current().map(|memory| memory.hwm),
         map_entered_at,
-    }
+    })
 }
 
 /// Measures one game in a child process: this program run again with `--session DATA_DIR`.
@@ -136,7 +138,7 @@ fn audit(options: &Options) -> bool {
         if !options.only.is_empty() && !options.only.iter().any(|name| name == target.name) {
             continue;
         }
-        let data = options.targets.join(target.name).join("Data");
+        let data = game_data::data_dir(&options.targets.join(target.name));
         let outcome = if data.is_dir() {
             eprintln!("audit_memory: playing {} ...", target.name);
             match measure(&data) {
@@ -189,7 +191,13 @@ fn main() -> ExitCode {
     if let [flag, data_dir] = args.as_slice()
         && flag == "--session"
     {
-        println!("{}", format_result(&play(Path::new(data_dir))));
+        match play(Path::new(data_dir)) {
+            Ok(measurement) => println!("{}", format_result(&measurement)),
+            Err(why) => {
+                eprintln!("{why}");
+                return ExitCode::from(2);
+            }
+        }
         return ExitCode::SUCCESS;
     }
     match parse(&args) {

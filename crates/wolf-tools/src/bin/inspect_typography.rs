@@ -25,6 +25,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 // Only `save_png` of the PNG helpers is used here.
+use wolf_tools::game_data;
 use wolf_tools::png_out;
 
 use wolf_core::picture::PictureSource;
@@ -646,6 +647,11 @@ impl Env {
 fn audit_game(data_dir: &Path) -> bool {
     if !data_dir.is_dir() {
         eprintln!("data folder {} not found", data_dir.display());
+        return false;
+    }
+    let files: Arc<dyn GameFiles> = Arc::new(DirFiles(data_dir.to_path_buf()));
+    if let Err(why) = game_data::require_complete(&AssetLoader::load_from(Some(files)), data_dir) {
+        eprintln!("{why}");
         return false;
     }
     let env = Env {

@@ -4,6 +4,7 @@
 //! Each tool uses only part of these helpers; they are public so that no single binary leaves
 //! the rest unused.
 
+pub mod game_data;
 pub mod golden_support;
 pub mod png_out;
 pub mod scenario_input;

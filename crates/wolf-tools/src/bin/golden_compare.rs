@@ -125,6 +125,7 @@ use wolf_core::{InputSnapshot, MemorySaves, RecordingAudio, SaveData, SaveFiles,
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 use wolf_parsers::WolfEncoding;
 
+use wolf_tools::game_data;
 use wolf_tools::golden_support;
 use wolf_tools::golden_support::{
     BurstInfo, DistinctFrames, Judge, MOTION_MS, SceneClass, Score, SettledKind, Verdict,
@@ -2468,17 +2469,19 @@ fn characters_at(host: &EngineHost) -> Vec<Character> {
     found
 }
 
-fn boot(data_dir: &Path) -> EngineHost {
+fn boot(data_dir: &Path) -> Result<EngineHost, String> {
     let audio = RecordingAudio::new();
     let files = open_dir_files(data_dir);
-    let mut host = EngineHost::new(AssetLoader::load_from(Some(Arc::clone(&files))));
+    let loaded = AssetLoader::load_from(Some(Arc::clone(&files)));
+    game_data::require_complete(&loaded, data_dir)?;
+    let mut host = EngineHost::new(loaded);
     host.set_audio(Box::new(audio));
     host.use_system_fonts();
     host.use_high_res_ui();
     // Game.exe walks in the unit of Game.dat's settings byte 8; the
     // whole-tile default would put a half-tile start on the wrong rows.
     host.use_game_step_unit();
-    host
+    Ok(host)
 }
 
 /// The mean of R, G and B over every 8th pixel in each direction: the capture
@@ -2952,7 +2955,10 @@ fn shadow_pass(
     let Some(last) = collector.last_held_tick() else {
         return;
     };
-    let mut host = boot(data_dir);
+    // The replay that fed `collector` has refused a game that does not load.
+    let Ok(mut host) = boot(data_dir) else {
+        return;
+    };
     if let Some(mode) = options.picture_text {
         host.fonts.borrow().set_picture_text(mode);
     }
@@ -3026,7 +3032,7 @@ fn replay(
     seed: Option<&SeedSave>,
     options: &Options,
 ) -> Step<Replay> {
-    let mut host = boot(data_dir);
+    let mut host = boot(data_dir)?;
     if let Some(mode) = options.picture_text {
         host.fonts.borrow().set_picture_text(mode);
     }
@@ -3382,7 +3388,7 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
         .or_else(|| target_folder(alias))
         .ok_or_else(|| format!("unknown target {alias:?}"))?;
     let root = targets.join(folder);
-    let data_dir = root.join("Data");
+    let data_dir = game_data::data_dir(&root);
     if !data_dir.is_dir() {
         return Ok(TargetRun::Skipped(format!(
             "{} not found",

@@ -33,6 +33,7 @@ use wolf_core::variables::EventScope;
 use wolf_core::{DbCell, DbKind, InputSnapshot, MemorySaves, SaveFiles, SaveWrite};
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 use wolf_parsers::EventCommand;
+use wolf_tools::game_data;
 
 /// The most ticks the load may take to reach the saved map.
 const LOAD_LIMIT: u32 = 1200;
@@ -169,7 +170,7 @@ fn data_folder_of(src: &Path) -> Option<PathBuf> {
         .iter()
         .position(|part| part.as_os_str() == ".targets")?;
     let game: PathBuf = parts.get(..=at + 1)?.iter().collect();
-    Some(game.join("Data"))
+    Some(game_data::data_dir(&game))
 }
 
 /// The slot of a `SaveDataNN.sav` file name.
@@ -207,7 +208,9 @@ fn run(options: &Options) -> Result<(), String> {
         return Err(format!("{}: not a folder", data_dir.display()));
     }
 
-    let mut host = EngineHost::new(AssetLoader::load_from(Some(open_dir_files(&data_dir))));
+    let loaded = AssetLoader::load_from(Some(open_dir_files(&data_dir)));
+    game_data::require_complete(&loaded, &data_dir)?;
+    let mut host = EngineHost::new(loaded);
     host.use_system_fonts();
     host.use_high_res_ui();
     host.use_game_step_unit();
