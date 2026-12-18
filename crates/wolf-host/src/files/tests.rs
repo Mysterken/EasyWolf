@@ -1372,7 +1372,7 @@ fn a_file_held_by_a_source_reads_and_compares_as_a_held_one() {
     held.insert("Pic/B.png", b"held".to_vec());
     assert_eq!(sourced, held);
     assert_eq!(sourced.clone(), sourced);
-    held.insert("Pic/A.png", b"abd".to_vec());
+    held.insert("Pic/A.png", b"ab!".to_vec());
     assert_ne!(sourced, held);
 }
 
