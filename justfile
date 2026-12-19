@@ -433,6 +433,14 @@ fuzz-ce GAME=game:
 render-map GAME=game MAP="3" *EXTRA:
     {{winslot}}cargo run -p wolf-tools --bin render_map -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }} {{MAP}} {{EXTRA}}
 
+# Replays a game folder headlessly with a capture script and scores it against a folder of native bursts.
+# ARGS: golden_compare options, for example --game-dir DIR --script FILE --native-dir DIR --goldens DIR
+# --render-dir DIR --json FILE. The game folder is only read.
+[group('parity')]
+[doc('Replay one game folder and score it against native bursts (golden_compare options)')]
+golden-game *ARGS:
+    {{winslot}}cargo run -q -p wolf-tools --bin golden_compare -- {{ARGS}}
+
 # Runs static lint, map sweep and fast bot exploration across every game in a local games
 # directory (`DIR`), several games at a time, and prints one table. Exits 1 when a game
 # panics, skips an opcode or meets an engine fault. EXTRA: --filter NAME, --json FILE,
