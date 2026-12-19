@@ -11,7 +11,7 @@ use std::sync::Arc;
 use wolf_core::AnomalyCounters;
 use wolf_host::GameFiles;
 use wolf_host::files::{data_path, join};
-use wolf_parsers::{MapTree, WolfDatabase};
+use wolf_parsers::{MapTree, WolfDatabase, WolfTileSetData};
 
 use crate::game_data;
 
@@ -222,6 +222,23 @@ impl FileIndex {
 /// folder, then inside `MapChip/` (`assets.rs` resolves it the same way).
 pub fn map_chip_paths(name: &str) -> Vec<String> {
     vec![data_path(name), join("MapChip", name)]
+}
+
+/// Why tileset `id` cannot be drawn: its entry names a base image the game does not hold.
+/// `None` when the image is there, when the entry names none (a game of autotiles and event
+/// pictures; the engine's blank sheet is then what the game asks for) and when the tileset is
+/// not in the data, which is another fault.
+pub fn missing_base_image(
+    index: &FileIndex,
+    tilesets: &WolfTileSetData,
+    id: usize,
+) -> Option<String> {
+    let name = tilesets.tilesets.get(id)?.base_tileset_file.as_str();
+    if name.is_empty() || index.contains_any(&map_chip_paths(name)) {
+        None
+    } else {
+        Some(format!("tileset {id} image {name:?} not found"))
+    }
 }
 
 /// A map file of a game.
