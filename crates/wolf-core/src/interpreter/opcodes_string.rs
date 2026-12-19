@@ -4,6 +4,7 @@
 use super::*;
 use crate::ecma_regex;
 use crate::text_codes;
+use std::cmp::Ordering;
 
 /// Counts `cost` more commands for this interpreter and for the frame
 /// (`sys 108`, Game.exe's global counter, which every interpreter feeds).
@@ -301,6 +302,25 @@ enum StringValue {
     Skip,
 }
 
+/// The order of two names in a folder listing: by their UTF-16 units, each upper-cased
+/// where the upper case is one unit too. Names equal that way keep a fixed order by
+/// their spelling, for disks that tell them apart.
+fn folder_name_order(a: &str, b: &str) -> Ordering {
+    fn units(name: &str) -> impl Iterator<Item = u16> + '_ {
+        name.chars().flat_map(|c| {
+            let mut upper = c.to_uppercase();
+            let c = match (upper.next(), upper.next()) {
+                (Some(one), None) if c.len_utf16() == 1 && one.len_utf16() == 1 => one,
+                _ => c,
+            };
+            let mut buffer = [0; 2];
+            let length = c.encode_utf16(&mut buffer).len();
+            buffer.into_iter().take(length)
+        })
+    }
+    units(a).cmp(units(b)).then_with(|| a.cmp(b))
+}
+
 /// The value command 122's `operation` gives from `source` (and the string variable it
 /// came from) and the destination's `current` text.
 fn string_value(
@@ -336,7 +356,14 @@ fn string_value(
             let names = (!folder.is_empty())
                 .then(|| sources.host.list_folder(folder))
                 .flatten();
-            names.map_or_else(|| STRING_FOLDER_ERROR.to_owned(), |names| names.join("\n"))
+            names.map_or_else(
+                || STRING_FOLDER_ERROR.to_owned(),
+                |mut names| {
+                    // The order is the file system's, so no host has to provide it.
+                    names.sort_by(|a, b| folder_name_order(a, b));
+                    names.join("\n")
+                },
+            )
         }
         STRING_LOAD_DECRYPT => sources.host.read_file(&source).map_or_else(
             || STRING_NO_FILE.to_owned(),

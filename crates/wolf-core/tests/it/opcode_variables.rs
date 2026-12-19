@@ -639,6 +639,35 @@ fn folder_listings_join_the_names_and_flag_missing_folders() {
     assert_eq!(world.variables.string(0), "<<ERROR>>");
 }
 
+#[test]
+fn folder_listings_use_the_upper_cased_name_order() {
+    let command = EventCommand {
+        str_args: vec![WolfString::new("Data/")],
+        ..command(122, &[3_000_000, 0x700, 0])
+    };
+    let mut host = MemoryFolders::default();
+    // Bytewise order, as a host may answer it.
+    let names = [
+        "A1",
+        "A_1",
+        "Ab",
+        "BGM.wolf",
+        "BasicData.wolf",
+        "SE.wolf",
+        "SystemFile.wolf",
+        "dotH.wolf",
+    ];
+    host.folders
+        .insert("Data".to_owned(), names.map(str::to_owned).to_vec());
+    let (mut interpreter, mut world) = run(&[command]);
+    world.strings = StringServices::new(Rc::new(host));
+    interpreter.resume(&NONE, &mut world);
+    assert_eq!(
+        world.variables.string(0),
+        "A1\nAb\nA_1\nBasicData.wolf\nBGM.wolf\ndotH.wolf\nSE.wolf\nSystemFile.wolf"
+    );
+}
+
 /// A command 122 of `flags` over "Save/note.txt".
 fn string_cost_op(flags: i32) -> EventCommand {
     string_op(3_000_000, flags, &["Save/note.txt"])
