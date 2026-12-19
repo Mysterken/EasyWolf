@@ -1,11 +1,12 @@
-//! Corpus-wide verification: finds every playable game under a folder and runs
-//! the three autonomous tools on each, several games at a time, then prints one
-//! table and, on request, writes it as JSON and as a Markdown dashboard.
+//! Corpus-wide verification: finds every playable game under a folder, at any depth, and runs
+//! the headless tools on each, several games at a time, then prints one table and, on request,
+//! writes it as JSON and as a Markdown dashboard.
 //!
 //! ```text
 //! cargo run -p wolf-tools --profile audit --bin audit_corpus -- [--dir DIR] [--filter SUBSTR]
-//!     [--explore-ticks N] [--sweep-ticks N] [--jobs N] [--timeout SECS] [--json FILE]
-//!     [--markdown FILE] [--strict-static] [--no-build]
+//!     [--explore-ticks N] [--explore-maps N] [--sweep-ticks N] [--jobs N] [--timeout SECS]
+//!     [--json FILE] [--markdown FILE] [--strict-static] [--strict-assets] [--freeze-saves DIR]
+//!     [--no-build]
 //! ```
 //!
 //! Per game the stages are
@@ -16,19 +17,30 @@
 //!   `--sweep-ticks` ticks (default 30): panics, missing assets, skipped
 //!   opcodes, runaway loops;
 //! - C. `explore_game --fast-sim --branch-snapshots 8`: the bot plays up to
-//!   `--explore-ticks` ticks (default 2000) over at most 5 maps: messages
-//!   read, choices answered, faults.
+//!   `--explore-ticks` ticks (default 2000) over at most `--explore-maps` maps (default 5):
+//!   messages read, choices answered, faults.
 //!
-//! Without `--dir` the games are those of the editor-release folders and
-//! the other reference games; with it, those of `DIR/*` (or `DIR` itself, when it is a game).
-//! A game is a folder holding `Data/` with game data in it, `Data.wolf` or
-//! `BasicData.wolf`. A Pro game (`GamePro.exe`, or `.wolfx` files other than wrapped
-//! fonts) with readable data is audited like any other; it is only labelled "Pro" in the report.
+//! After the games, every native `.sav` file under the folders searched is loaded with
+//! `check_saves`; the report counts them per save version (container and header magic), and
+//! `--freeze-saves DIR` copies one save of each version there.
+//!
+//! Without `--dir` the games are those of the editor-release folders and the other reference
+//! games; with it, those under `DIR`. A folder is a game when it holds `Data/` with game data in
+//! it, `Data.wolf` or `BasicData.wolf`; the search goes down through the other folders and stops
+//! at a game. A game whose `Data/` holds only per-file protected `.data` containers, or whose
+//! static stage fails with a message about a key or protection, is reported `locked`: it needs
+//! an unlock path, and the run does not count it as a failure. A Pro game (`GamePro.exe`, or
+//! `.wolfx` files other than wrapped fonts) with readable data is audited like any other; it is
+//! only labelled "Pro" in the report.
+//!
+//! The sweep and the exploration run with `--lenient`: a map whose tileset image the game lacks
+//! is skipped and counted (`maps_skipped`) instead of refusing the game. `--strict-assets`
+//! restores the refusal; such a game is then reported `incomplete`.
 //!
 //! The tools are the binaries beside this one; they are built first (in the profile
-//! this is built in) unless `--no-build`. The exit code is 1 when a game panics,
-//! skips an opcode, meets an engine fault or fails a sweep; `--strict-static`
-//! also fails it on static errors.
+//! this is built in) unless `--no-build`. At most `--jobs` games run at once (default 3). The
+//! exit code is 1 when a game fails (a panic, a skipped opcode, an engine fault, a failed boot
+//! or sweep); `--strict-static` also fails it on static errors.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -43,8 +55,9 @@ use serde_json::Value;
 use wolf_tools::verify_support::{Args, write_json};
 
 const USAGE: &str = "usage: audit_corpus [--dir DIR] [--filter SUBSTR] [--explore-ticks N] \
-                     [--sweep-ticks N] [--jobs N] [--timeout SECS] [--json FILE] \
-                     [--markdown FILE] [--strict-static] [--no-build]";
+                     [--explore-maps N] [--sweep-ticks N] [--jobs N] [--timeout SECS] \
+                     [--json FILE] [--markdown FILE] [--strict-static] [--strict-assets] \
+                     [--freeze-saves DIR] [--no-build]";
 
 /// Where the games are looked for without `--dir`.
 const DEFAULT_DIRS: [&str; 2] = [".targets/woditor_games", ".targets"];
@@ -52,10 +65,23 @@ const DEFAULT_EXPLORE_TICKS: u64 = 2000;
 const DEFAULT_SWEEP_TICKS: u32 = 30;
 /// Seconds a tool may run on one game before it is killed.
 const DEFAULT_TIMEOUT_SECS: u64 = 600;
-const EXPLORE_MAPS: usize = 5;
+const DEFAULT_EXPLORE_MAPS: usize = 5;
 const EXPLORE_SNAPSHOTS: usize = 8;
+/// Games run at once unless `--jobs` says otherwise: each one holds a loaded game and a renderer.
+const DEFAULT_JOBS: usize = 3;
+/// Folders a search goes down below its starting folder.
+const MAX_DEPTH: usize = 8;
+/// Save files handed to one `check_saves` run.
+const SAVE_BATCH: usize = 40;
+/// What `sweep_maps` and `explore_game` say of a game with a stand-in graphic (strict assets).
+const STAND_IN: &str = "synthetic stand-ins for";
 /// The tools this runs, binaries of this crate.
-const TOOLS: [&str; 3] = ["audit_game_static", "sweep_maps", "explore_game"];
+const TOOLS: [&str; 4] = [
+    "audit_game_static",
+    "sweep_maps",
+    "explore_game",
+    "check_saves",
+];
 
 // ---------------------------------------------------------------------------
 // Discovery
@@ -70,9 +96,9 @@ enum Format {
     Archive,
     /// `Data/` holding `BasicData.wolf` and the other archives of a split game.
     SplitArchive,
-    /// A Pro game (`GamePro.exe`, `.wolfx` files other than wrapped fonts): its data is laid out as one
-    /// of the above and is audited the same way; the label is for the report.
-    Pro,
+    /// `Data/` holding only per-file protected `.data` containers: it needs the unlock path and
+    /// is not run.
+    Locked,
 }
 
 impl Format {
@@ -81,19 +107,35 @@ impl Format {
             Self::DataFolder => "Data folder",
             Self::Archive => "Archive",
             Self::SplitArchive => "Split archives",
-            Self::Pro => "Pro",
+            Self::Locked => "Protected data",
+        }
+    }
+
+    /// The name of the layout in the results files.
+    fn layout(self) -> &'static str {
+        match self {
+            Self::DataFolder => "data-folder",
+            Self::Archive => "archive",
+            Self::SplitArchive => "split-archive",
+            Self::Locked => "locked-data",
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Game {
+    /// The folder's path below the folder searched, `/`-separated: tells two games of the same
+    /// name apart.
+    id: String,
     /// The game's folder name.
     name: String,
     folder: PathBuf,
     /// What the tools are given as `--data-dir`.
     data_dir: PathBuf,
     format: Format,
+    /// A Pro game: its data is laid out as `format` says and is audited the same way; the flag is
+    /// for the report.
+    pro: bool,
 }
 
 fn has_entry(dir: &Path, wanted: impl Fn(&str) -> bool) -> bool {
@@ -102,6 +144,15 @@ fn has_entry(dir: &Path, wanted: impl Fn(&str) -> bool) -> bool {
         .flatten()
         .flatten()
         .any(|entry| wanted(&entry.file_name().to_string_lossy().to_lowercase()))
+}
+
+/// The entry of `dir` named `lower` in any letter case.
+fn entry_named(dir: &Path, lower: &str) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .find(|entry| entry.file_name().to_string_lossy().to_lowercase() == lower)
+        .map(|entry| entry.path())
 }
 
 /// Whether the (lower-case) file name `entry` is a per-file protected `.wolfx` file that does not
@@ -113,8 +164,8 @@ fn is_wrapped_non_font(entry: &str) -> bool {
 /// `folder` as a game, if it is one.
 fn classify(folder: &Path) -> Option<Game> {
     let name = folder.file_name()?.to_string_lossy().into_owned();
-    let data = folder.join("Data");
-    let loose = data.join("BasicData").is_dir() || data.join("basicdata").is_dir();
+    let data = entry_named(folder, "data").unwrap_or_else(|| folder.join("Data"));
+    let loose = entry_named(&data, "basicdata").is_some_and(|path| path.is_dir());
     let archive = has_entry(folder, |entry| {
         entry == "data.wolf" || entry == "basicdata.wolf"
     }) || has_entry(&data, |entry| entry == "basicdata.wolf");
@@ -124,45 +175,72 @@ fn classify(folder: &Path) -> Option<Game> {
         // written out, while any other wrapped file stays refused.
         entry == "gamepro.exe" || is_wrapped_non_font(entry)
     });
-    let (data_dir, layout) = if loose {
+    let (data_dir, format) = if loose {
         (data, Format::DataFolder)
     } else if has_entry(&data, |entry| entry == "basicdata.wolf") {
         (data, Format::SplitArchive)
     } else if archive {
         (folder.to_path_buf(), Format::Archive)
+    } else if has_entry(&data, |entry| {
+        entry == "basicdata.data" || entry == "game.data"
+    }) {
+        (data, Format::Locked)
     } else {
         return None;
     };
-    let format = if pro { Format::Pro } else { layout };
     Some(Game {
+        id: name.clone(),
         name,
         folder: folder.to_path_buf(),
         data_dir,
         format,
+        pro,
     })
 }
 
-/// The games under `dirs`: each folder is one if it holds a game, and its
-/// children are looked at too. Sorted by name, a folder met twice once.
+/// The games at or below `folder`: it is one when it holds a game, else its sub-folders are
+/// looked at in name order. The search stops at a game and at `MAX_DEPTH`.
+fn walk(folder: &Path, root: &Path, depth: usize, games: &mut Vec<Game>) {
+    if let Some(mut game) = classify(folder) {
+        let relative = folder
+            .strip_prefix(root)
+            .unwrap_or(folder)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if !relative.is_empty() {
+            game.id = relative;
+        }
+        games.push(game);
+        return;
+    }
+    if depth >= MAX_DEPTH {
+        return;
+    }
+    let Ok(children) = std::fs::read_dir(folder) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = children
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    children.sort();
+    for child in children {
+        walk(&child, root, depth + 1, games);
+    }
+}
+
+/// The games under `dirs`, at any depth: a folder is one if it holds a game, else its children are
+/// searched. Sorted by id, a folder met twice once.
 fn discover(dirs: &[PathBuf], filter: Option<&str>) -> Vec<Game> {
     let mut seen = BTreeSet::new();
     let mut games = Vec::new();
     for dir in dirs {
-        let mut folders = vec![dir.clone()];
-        if let Ok(children) = std::fs::read_dir(dir) {
-            let mut children: Vec<PathBuf> = children
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.is_dir())
-                .collect();
-            children.sort();
-            folders.extend(children);
-        }
-        for folder in folders {
-            let key = std::fs::canonicalize(&folder).unwrap_or_else(|_| folder.clone());
-            if let Some(game) = classify(&folder)
-                && seen.insert(key)
-            {
+        let mut found = Vec::new();
+        walk(dir, dir, 0, &mut found);
+        for game in found {
+            let key = std::fs::canonicalize(&game.folder).unwrap_or_else(|_| game.folder.clone());
+            if seen.insert(key) {
                 games.push(game);
             }
         }
@@ -178,7 +256,17 @@ fn discover(dirs: &[PathBuf], filter: Option<&str>) -> Vec<Game> {
                     .contains(&filter)
         });
     }
-    games.sort_by_key(|game| game.name.to_lowercase());
+    games.sort_by_key(|game| game.id.to_lowercase());
+    // The same id under two searched folders stays two games; their files must not clash.
+    let mut used = BTreeSet::new();
+    for game in &mut games {
+        let base = game.id.clone();
+        let mut n = 1;
+        while !used.insert(game.id.to_lowercase()) {
+            n += 1;
+            game.id = format!("{base}~{n}");
+        }
+    }
     games
 }
 
@@ -200,6 +288,8 @@ struct StaticSummary {
 struct SweepSummary {
     maps_swept: usize,
     maps_failed: usize,
+    /// Maps left out for want of a tileset image (lenient assets).
+    maps_skipped: usize,
     panics: usize,
     operation_guards: usize,
     skipped_opcodes: usize,
@@ -212,8 +302,16 @@ struct SweepSummary {
 #[derive(Debug, Clone, Default, serde::Serialize)]
 struct ExploreSummary {
     maps_visited: usize,
+    /// Maps entered without their tileset image (lenient assets).
+    maps_skipped: usize,
     messages_read: usize,
     choices_answered: usize,
+    /// Engine ticks played.
+    ticks: u64,
+    /// Why the explorer stopped.
+    stop: String,
+    /// Why the game did not boot or play on, when the explorer says.
+    failure: Option<String>,
     fps: f64,
     skipped_opcodes: usize,
     /// Behavior anomalies by kind (informational: they fail nothing).
@@ -234,13 +332,22 @@ struct ExploreSummary {
 struct StageError {
     stage: &'static str,
     message: String,
+    /// The tool panicked (exit code 101).
+    panicked: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 enum Status {
     Pass,
     Fail,
     Skip,
+    /// The data needs a key or an unlock path; the game is not run and fails nothing.
+    Locked,
+    /// Strict assets: a tileset image is missing, the game is refused; fails nothing.
+    Incomplete,
+    /// The game's folder vanished during the run.
+    Missing,
 }
 
 impl Status {
@@ -249,17 +356,58 @@ impl Status {
             Self::Pass => "PASS",
             Self::Fail => "FAIL",
             Self::Skip => "SKIP",
+            Self::Locked => "LOCKED",
+            Self::Incomplete => "INCOMPLETE",
+            Self::Missing => "MISSING",
         }
     }
 }
 
+/// The flat columns of a game's line in the results files, kept as they were when the corpus
+/// check wrote them (new columns go at the end of the CSV).
+#[derive(Debug, Clone, Default, serde::Serialize)]
+struct Row {
+    /// `ok`, `fail`, `locked`, `missing` or empty.
+    parse: String,
+    parse_error: String,
+    /// `ok`, `fail` or `skipped`.
+    boot: String,
+    boot_error: String,
+    ticks: u64,
+    stop: String,
+    maps_swept: usize,
+    maps_failed: usize,
+    maps_skipped: usize,
+    panics: usize,
+    skipped_opcodes: usize,
+    faults: usize,
+    seconds: f64,
+    note: String,
+    // The columns below were added later; they stay at the end.
+    title: String,
+    format: String,
+    static_errors: usize,
+    unknown_opcodes: usize,
+    missing_assets: usize,
+    database_out_of_bounds: usize,
+    /// `Kind=n, Kind=n`, or empty.
+    anomalies: String,
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 struct GameReport {
+    /// The folder's path below the folder searched.
+    id: String,
     name: String,
     folder: String,
     format: Format,
+    layout: &'static str,
+    pro: bool,
     title: String,
+    #[serde(rename = "state")]
     status: Status,
+    #[serde(flatten)]
+    row: Row,
     /// Why the game fails or is skipped.
     reasons: Vec<String>,
     /// What is worth a look but fails nothing (a native save that fell back to the snapshot).
@@ -272,6 +420,31 @@ struct GameReport {
 }
 
 impl GameReport {
+    fn new(game: &Game, title: String) -> Self {
+        Self {
+            id: game.id.clone(),
+            name: game.name.clone(),
+            folder: game.folder.display().to_string(),
+            format: game.format,
+            layout: game.format.layout(),
+            pro: game.pro,
+            title,
+            status: Status::Pass,
+            row: Row::default(),
+            reasons: Vec::new(),
+            warnings: Vec::new(),
+            static_audit: None,
+            sweep: None,
+            explore: None,
+            stage_errors: Vec::new(),
+            duration_ms: 0,
+        }
+    }
+
+    fn format_label(&self) -> &'static str {
+        if self.pro { "Pro" } else { self.format.label() }
+    }
+
     /// Panics, skipped opcodes and engine faults over every stage.
     fn faults(&self) -> usize {
         let sweep = self
@@ -299,6 +472,74 @@ impl GameReport {
             }
         }
         all
+    }
+
+    /// Fills the flat columns from the stages' summaries.
+    fn fill_row(&mut self) {
+        let stage_error = |stage: &str| {
+            self.stage_errors
+                .iter()
+                .find(|error| error.stage == stage)
+                .map(|error| error.message.clone())
+        };
+        let static_error = stage_error("audit_game_static");
+        let explore_error = stage_error("explore_game");
+        let first_reason = self.reasons.first().cloned().unwrap_or_default();
+        let (parse, parse_error) = match self.status {
+            Status::Missing => ("missing", first_reason),
+            Status::Locked => ("locked", static_error.unwrap_or(first_reason)),
+            _ => match (&self.static_audit, static_error) {
+                (Some(_), _) => ("ok", String::new()),
+                (None, Some(message)) => ("fail", message),
+                (None, None) => ("", String::new()),
+            },
+        };
+        let explore = self.explore.as_ref();
+        let (boot, boot_error) = match (self.status, explore, explore_error) {
+            (Status::Locked | Status::Missing, ..) => ("skipped", String::new()),
+            (_, Some(e), error) if !e.crashed => match &e.failure {
+                Some(why) => ("fail", why.clone()),
+                None => ("ok", error.unwrap_or_default()),
+            },
+            (_, _, error) => (
+                "fail",
+                error.unwrap_or_else(|| "the explorer crashed".to_owned()),
+            ),
+        };
+        let boot_error = boot_error.chars().take(300).collect();
+        let panics = self.stage_errors.iter().filter(|e| e.panicked).count()
+            + self.sweep.as_ref().map_or(0, |s| s.panics);
+        let maps_skipped = match (&self.sweep, explore) {
+            (Some(sweep), _) => sweep.maps_skipped,
+            (None, Some(explore)) => explore.maps_skipped,
+            (None, None) => 0,
+        };
+        let note = std::mem::take(&mut self.row.note);
+        let static_audit = self.static_audit.as_ref();
+        self.row = Row {
+            parse: parse.to_owned(),
+            parse_error: parse_error.chars().take(300).collect(),
+            boot: boot.to_owned(),
+            boot_error,
+            ticks: explore.map_or(0, |e| e.ticks),
+            stop: explore.map_or_else(String::new, |e| e.stop.clone()),
+            maps_swept: self.sweep.as_ref().map_or(0, |s| s.maps_swept),
+            maps_failed: self.sweep.as_ref().map_or(0, |s| s.maps_failed),
+            maps_skipped,
+            panics,
+            skipped_opcodes: self.sweep.as_ref().map_or(0, |s| s.skipped_opcodes)
+                + explore.map_or(0, |e| e.skipped_opcodes),
+            faults: explore.map_or(0, |e| e.unique_faults),
+            seconds: (self.duration_ms as f64 / 1000.0 * 100.0).round() / 100.0,
+            note,
+            title: self.title.clone(),
+            format: self.format_label().to_owned(),
+            static_errors: static_audit.map_or(0, |a| a.errors),
+            unknown_opcodes: static_audit.map_or(0, |a| a.unknown_opcodes),
+            missing_assets: static_audit.map_or(0, |a| a.missing_assets),
+            database_out_of_bounds: static_audit.map_or(0, |a| a.database_out_of_bounds),
+            anomalies: format_anomalies(&self.anomalies()),
+        };
     }
 }
 
@@ -379,6 +620,7 @@ fn summarize_sweep(report: &Value) -> SweepSummary {
     let mut summary = SweepSummary {
         maps_swept: count(report, "maps_swept"),
         maps_failed: count(report, "maps_failed"),
+        maps_skipped: count(report, "maps_skipped"),
         anomalies: anomalies_of(report),
         ..SweepSummary::default()
     };
@@ -406,6 +648,18 @@ fn summarize_sweep(report: &Value) -> SweepSummary {
 fn summarize_explore(report: &Value) -> ExploreSummary {
     ExploreSummary {
         maps_visited: count(report, "maps_visited"),
+        maps_skipped: count(report, "maps_skipped"),
+        ticks: number(report, "ticks"),
+        stop: report
+            .get("stop")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        failure: report
+            .get("failure")
+            .and_then(Value::as_str)
+            .filter(|why| !why.is_empty())
+            .map(str::to_owned),
         messages_read: count(report, "messages_read"),
         choices_answered: count(report, "choices_answered"),
         fps: report.get("fps").and_then(Value::as_f64).unwrap_or(0.0),
@@ -423,6 +677,17 @@ fn summarize_explore(report: &Value) -> ExploreSummary {
             .and_then(Value::as_str)
             .map(str::to_owned),
     }
+}
+
+/// Whether a stage's error says the data needs a key or an unlock path rather than being broken.
+fn looks_locked(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    ["encrypt", "protect", "wolfx", "locked", "decrypt", "unlock"]
+        .iter()
+        .any(|word| lower.contains(word))
+        || lower
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word == "key")
 }
 
 /// Decides a game's status and says why it fails.
@@ -457,6 +722,9 @@ fn judge(report: &mut GameReport, strict_static: bool) {
         }
     }
     if let Some(explore) = &report.explore {
+        if let Some(why) = &explore.failure {
+            reasons.push(format!("boot failed: {why}"));
+        }
         if explore.crashed {
             reasons.push("the explorer crashed".to_owned());
         }
@@ -473,7 +741,14 @@ fn judge(report: &mut GameReport, strict_static: bool) {
             ));
         }
     }
-    report.status = if reasons.is_empty() {
+    // Strict assets: a game refused only for a missing tileset image is incomplete, not failing.
+    let only_stand_in = !reasons.is_empty()
+        && report.stage_errors.iter().all(|error| !error.panicked)
+        && reasons.iter().all(|reason| reason.contains(STAND_IN));
+    report.status = if only_stand_in {
+        report.row.note = "stand-in graphic: tileset image missing".to_owned();
+        Status::Incomplete
+    } else if reasons.is_empty() {
         Status::Pass
     } else {
         Status::Fail
@@ -493,6 +768,9 @@ fn judge(report: &mut GameReport, strict_static: bool) {
 
 struct Settings {
     explore_ticks: u64,
+    explore_maps: usize,
+    /// Run the sweep and the exploration with `--lenient`.
+    lenient: bool,
     sweep_ticks: u32,
     timeout: Duration,
     strict_static: bool,
@@ -564,8 +842,9 @@ fn run_stage(
     tool: &'static str,
     extra: &[String],
 ) -> Result<Value, (StageError, Option<i32>)> {
-    let report = settings.work.join(format!("{}.{tool}.json", game.name));
-    let stderr = settings.work.join(format!("{}.{tool}.err", game.name));
+    let stem = file_stem(&game.id);
+    let report = settings.work.join(format!("{stem}.{tool}.json"));
+    let stderr = settings.work.join(format!("{stem}.{tool}.err"));
     let _ = std::fs::remove_file(&report);
     let mut args = vec![
         "--data-dir".to_owned(),
@@ -579,6 +858,7 @@ fn run_stage(
             StageError {
                 stage: tool,
                 message,
+                panicked: code == Some(101),
             },
             code,
         ))
@@ -608,6 +888,19 @@ fn run_stage(
     }
 }
 
+/// A file name made of `id`.
+fn file_stem(id: &str) -> String {
+    id.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
 fn game_title(game: &Game) -> String {
     let files = wolf_host::open_dir_files(&game.data_dir);
     wolf_host::game_title(files.as_ref())
@@ -623,47 +916,67 @@ fn store_report(results: &Mutex<Vec<Option<GameReport>>>, at: Option<usize>, rep
     }
 }
 
-/// All three stages on `game`.
+/// The stages on `game`.
 fn audit_game(settings: &Settings, game: &Game) -> GameReport {
     let started = Instant::now();
-    let mut report = GameReport {
-        name: game.name.clone(),
-        folder: game.folder.display().to_string(),
-        format: game.format,
-        title: game_title(game),
-        status: Status::Pass,
-        reasons: Vec::new(),
-        warnings: Vec::new(),
-        static_audit: None,
-        sweep: None,
-        explore: None,
-        stage_errors: Vec::new(),
-        duration_ms: 0,
-    };
+    let mut report = GameReport::new(game, game_title(game));
+    run_stages(settings, game, &mut report);
+    report.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    report.fill_row();
+    report
+}
+
+fn run_stages(settings: &Settings, game: &Game, report: &mut GameReport) {
+    if !game.folder.is_dir() {
+        // Renamed or removed while the run was going.
+        report.status = Status::Missing;
+        report.reasons = vec!["game folder is gone".to_owned()];
+        return;
+    }
+    if game.format == Format::Locked {
+        report.status = Status::Locked;
+        report.reasons = vec!["protected .data files".to_owned()];
+        return;
+    }
     match run_stage(settings, game, "audit_game_static", &[]) {
         Ok(value) => report.static_audit = Some(summarize_static(&value)),
-        Err((error, _)) => report.stage_errors.push(error),
+        Err((error, _)) => {
+            if looks_locked(&error.message) {
+                report.reasons = vec![error.message.clone()];
+                report.stage_errors.push(error);
+                report.status = Status::Locked;
+                return;
+            }
+            report.stage_errors.push(error);
+        }
     }
-    let sweep_args = [
+    let lenient: Vec<String> = if settings.lenient {
+        vec!["--lenient".to_owned()]
+    } else {
+        Vec::new()
+    };
+    let mut sweep_args = vec![
         "--ticks".to_owned(),
         settings.sweep_ticks.to_string(),
         "--continue-on-error".to_owned(),
         "--jobs".to_owned(),
         settings.sweep_jobs.to_string(),
     ];
+    sweep_args.extend_from_slice(&lenient);
     match run_stage(settings, game, "sweep_maps", &sweep_args) {
         Ok(value) => report.sweep = Some(summarize_sweep(&value)),
         Err((error, _)) => report.stage_errors.push(error),
     }
-    let explore_args = [
+    let mut explore_args = vec![
         "--fast-sim".to_owned(),
         "--branch-snapshots".to_owned(),
         EXPLORE_SNAPSHOTS.to_string(),
         "--max-ticks".to_owned(),
         settings.explore_ticks.to_string(),
         "--max-maps".to_owned(),
-        EXPLORE_MAPS.to_string(),
+        settings.explore_maps.to_string(),
     ];
+    explore_args.extend_from_slice(&lenient);
     match run_stage(settings, game, "explore_game", &explore_args) {
         Ok(value) => report.explore = Some(summarize_explore(&value)),
         // A panic exits 101: the explorer crashed, not a stage that failed to run.
@@ -676,9 +989,171 @@ fn audit_game(settings: &Settings, game: &Game) -> GameReport {
         }
         Err((error, _)) => report.stage_errors.push(error),
     }
-    judge(&mut report, settings.strict_static);
-    report.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    judge(report, settings.strict_static);
+}
+
+// ---------------------------------------------------------------------------
+// Saves
+// ---------------------------------------------------------------------------
+
+/// One save of a version, kept as its example.
+#[derive(Debug, Clone, serde::Serialize)]
+struct SaveExample {
+    /// Below the folder searched, `/`-separated.
+    path: String,
+    size: u64,
+    #[serde(skip)]
+    absolute: PathBuf,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+struct SaveVersion {
+    count: usize,
+    loaded: usize,
+    /// The first save of the version that loaded.
+    example: Option<SaveExample>,
+    /// Up to three saves of the version that did not.
+    failures: Vec<Value>,
+}
+
+/// The native saves found, by `<container>/<version magic>`.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+struct SaveReport {
+    files: usize,
+    versions: BTreeMap<String, SaveVersion>,
+}
+
+/// Every `.sav` file at or below `dir`, in name order.
+fn find_saves(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.flatten().collect();
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in entries {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            find_saves(&path, out);
+        } else if kind.is_file()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("sav"))
+        {
+            out.push(path);
+        }
+    }
+}
+
+/// `path` below the first of `roots` that holds it, `/`-separated.
+fn below_roots(path: &Path, roots: &[PathBuf]) -> String {
+    let relative = roots
+        .iter()
+        .find_map(|root| path.strip_prefix(root).ok())
+        .unwrap_or(path);
+    relative.to_string_lossy().replace('\\', "/")
+}
+
+/// Groups the lines `check_saves` printed by save version.
+fn summarize_saves(lines: &[Value], roots: &[PathBuf]) -> SaveReport {
+    let mut report = SaveReport {
+        files: lines.len(),
+        ..SaveReport::default()
+    };
+    for line in lines {
+        let text = |key: &str, default: &str| {
+            line.get(key).map_or_else(
+                || default.to_owned(),
+                |v| match v.as_str() {
+                    Some(text) => text.to_owned(),
+                    None => v.to_string(),
+                },
+            )
+        };
+        let key = format!(
+            "{}/{}",
+            text("container", "unreadable"),
+            text("version_magic", "-")
+        );
+        let entry = report.versions.entry(key).or_default();
+        entry.count += 1;
+        let file = PathBuf::from(text("file", ""));
+        if line.get("ok").and_then(Value::as_bool) == Some(true) {
+            entry.loaded += 1;
+            if entry.example.is_none() {
+                entry.example = Some(SaveExample {
+                    path: below_roots(&file, roots),
+                    size: number(line, "size"),
+                    absolute: file,
+                });
+            }
+        } else if entry.failures.len() < 3 {
+            entry.failures.push(serde_json::json!({
+                "file": below_roots(&file, roots),
+                "error": text("error", "round trip differs"),
+            }));
+        }
+    }
     report
+}
+
+/// Loads every `.sav` file under `roots` with `check_saves`.
+fn check_saves(settings: &Settings, roots: &[PathBuf]) -> SaveReport {
+    let mut files = Vec::new();
+    for root in roots {
+        find_saves(root, &mut files);
+    }
+    let mut lines = Vec::new();
+    for batch in files.chunks(SAVE_BATCH) {
+        let output = Command::new(tool_path(settings, "check_saves"))
+            .args(batch)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        if let Ok(output) = output {
+            lines.extend(
+                String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok()),
+            );
+        }
+    }
+    summarize_saves(&lines, roots)
+}
+
+/// Copies one loadable save of each version into `dir`, named after the version.
+fn freeze_saves(report: &SaveReport, dir: &Path) -> Result<usize, String> {
+    std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let mut copied = 0;
+    for (key, version) in &report.versions {
+        if let Some(example) = &version.example {
+            let name = format!("{}.sav", key.replace('/', "_"));
+            std::fs::copy(&example.absolute, dir.join(name))
+                .map_err(|error| format!("{}: {error}", example.absolute.display()))?;
+            copied += 1;
+        }
+    }
+    Ok(copied)
+}
+
+/// The one-line summary of the saves.
+fn render_saves(report: &SaveReport) -> String {
+    let versions: Vec<String> = report
+        .versions
+        .iter()
+        .map(|(key, v)| format!("{key} x{} ({} load)", v.count, v.loaded))
+        .collect();
+    format!(
+        "saves: {} file(s), {}",
+        report.files,
+        if versions.is_empty() {
+            "none".to_owned()
+        } else {
+            versions.join(", ")
+        }
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -728,7 +1203,7 @@ fn explore_cell(report: &GameReport) -> String {
 }
 
 fn format_cell(report: &GameReport) -> &'static str {
-    report.format.label()
+    report.format_label()
 }
 
 /// The consolidated table, one row a game.
@@ -786,17 +1261,32 @@ fn escape_cell(text: &str) -> String {
     text.replace('|', "\\|")
 }
 
-/// The GitHub-Flavored Markdown dashboard.
-fn render_markdown(reports: &[GameReport]) -> String {
-    let mut out = String::from("# Corpus verification\n\n");
-    let passed = reports.iter().filter(|r| r.status == Status::Pass).count();
-    let failed = reports.iter().filter(|r| r.status == Status::Fail).count();
-    let skipped = reports.iter().filter(|r| r.status == Status::Skip).count();
-    let _ = writeln!(
-        out,
-        "{} game(s): {passed} passed, {failed} failed, {skipped} skipped.\n",
-        reports.len()
+/// `N game(s): a passed, b failed, ...`; the states nobody is in are left out.
+fn render_counts(reports: &[GameReport]) -> String {
+    let of = |status| reports.iter().filter(|r| r.status == status).count();
+    let mut line = format!(
+        "{} game(s): {} passed, {} failed",
+        reports.len(),
+        of(Status::Pass),
+        of(Status::Fail)
     );
+    for (status, word) in [
+        (Status::Locked, "locked"),
+        (Status::Incomplete, "incomplete"),
+        (Status::Missing, "missing"),
+        (Status::Skip, "skipped"),
+    ] {
+        if of(status) > 0 {
+            let _ = write!(line, ", {} {word}", of(status));
+        }
+    }
+    line
+}
+
+/// The GitHub-Flavored Markdown dashboard.
+fn render_markdown(reports: &[GameReport], saves: &SaveReport) -> String {
+    let mut out = String::from("# Corpus verification\n\n");
+    let _ = writeln!(out, "{}.\n", render_counts(reports));
     out.push_str(
         "| Game | Format | Static | Sweep (Maps) | Explore (Maps/Msgs/FPS) | Faults | Status |\n",
     );
@@ -830,6 +1320,15 @@ fn render_markdown(reports: &[GameReport]) -> String {
             );
         }
     }
+    let _ = write!(
+        out,
+        "
+## Saves
+
+{}
+",
+        render_saves(saves)
+    );
     let notable: Vec<&GameReport> = reports
         .iter()
         .filter(|report| !report.reasons.is_empty() || !report.warnings.is_empty())
@@ -897,6 +1396,57 @@ fn build_tools() -> Result<(), String> {
     }
 }
 
+/// One worker: audits the games nobody has taken yet until none is left.
+fn audit_worker(
+    settings: &Settings,
+    games: &[Game],
+    next: &AtomicUsize,
+    finished: &AtomicUsize,
+    results: &Mutex<Vec<Option<GameReport>>>,
+) {
+    loop {
+        let at = next.fetch_add(1, Ordering::Relaxed);
+        let Some(game) = games.get(at) else {
+            break;
+        };
+        let report = audit_game(settings, game);
+        let done = finished.fetch_add(1, Ordering::Relaxed) + 1;
+        println!(
+            "[{done}/{}] {:<28} {} ({:.1}s){}",
+            games.len(),
+            report.title.chars().take(28).collect::<String>(),
+            report.status.label(),
+            report.duration_ms as f64 / 1000.0,
+            report
+                .reasons
+                .first()
+                .map_or_else(String::new, |why| format!(" - {why}"))
+        );
+        store_report(results, Some(at), report);
+    }
+}
+
+/// What `--json` writes.
+#[derive(serde::Serialize)]
+struct CorpusReport<'a> {
+    explore_ticks: u64,
+    sweep_ticks: u32,
+    jobs: usize,
+    lenient: bool,
+    total_seconds: f64,
+    games: &'a [GameReport],
+    saves: &'a SaveReport,
+}
+
+/// The options of a run, parsed.
+struct Options {
+    explore_ticks: u64,
+    explore_maps: usize,
+    sweep_ticks: u32,
+    timeout: u64,
+    jobs: usize,
+}
+
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let parsed = Args::parse(
@@ -905,32 +1455,39 @@ fn main() -> ExitCode {
             "--dir",
             "--filter",
             "--explore-ticks",
+            "--explore-maps",
             "--sweep-ticks",
             "--jobs",
             "--timeout",
             "--json",
             "--markdown",
+            "--freeze-saves",
         ],
-        &["--strict-static", "--no-build"],
+        &["--strict-static", "--strict-assets", "--no-build"],
         USAGE,
     )
     .and_then(|args| {
-        let explore_ticks = args.number("--explore-ticks", DEFAULT_EXPLORE_TICKS)?;
-        let sweep_ticks = args.number("--sweep-ticks", DEFAULT_SWEEP_TICKS)?;
-        let timeout = args.number("--timeout", DEFAULT_TIMEOUT_SECS)?;
-        let jobs = args.number(
-            "--jobs",
-            std::thread::available_parallelism().map_or(4, usize::from),
-        )?;
-        Ok((args, explore_ticks, sweep_ticks, timeout, jobs.max(1)))
+        let options = Options {
+            explore_ticks: args.number("--explore-ticks", DEFAULT_EXPLORE_TICKS)?,
+            explore_maps: args.number("--explore-maps", DEFAULT_EXPLORE_MAPS)?,
+            sweep_ticks: args.number("--sweep-ticks", DEFAULT_SWEEP_TICKS)?,
+            timeout: args.number("--timeout", DEFAULT_TIMEOUT_SECS)?,
+            jobs: args.number(
+                "--jobs",
+                std::thread::available_parallelism()
+                    .map_or(DEFAULT_JOBS, |n| usize::from(n).min(DEFAULT_JOBS)),
+            )?,
+        };
+        Ok((args, options))
     });
-    let (args, explore_ticks, sweep_ticks, timeout, jobs) = match parsed {
+    let (args, options) = match parsed {
         Ok(parsed) => parsed,
         Err(why) => {
             eprintln!("{why}");
             return ExitCode::from(2);
         }
     };
+    let jobs = options.jobs.max(1);
     let dirs: Vec<PathBuf> = match args.value("--dir") {
         Some(dir) => vec![PathBuf::from(dir)],
         None => DEFAULT_DIRS.iter().map(PathBuf::from).collect(),
@@ -966,9 +1523,11 @@ fn main() -> ExitCode {
     }
     let workers = jobs.min(games.len());
     let settings = Settings {
-        explore_ticks,
-        sweep_ticks,
-        timeout: Duration::from_secs(timeout),
+        explore_ticks: options.explore_ticks,
+        explore_maps: options.explore_maps,
+        lenient: !args.has("--strict-assets"),
+        sweep_ticks: options.sweep_ticks,
+        timeout: Duration::from_secs(options.timeout),
         strict_static: args.has("--strict-static"),
         tools,
         work: work.clone(),
@@ -985,8 +1544,15 @@ fn main() -> ExitCode {
     }
 
     println!(
-        "== audit_corpus: {} game(s), {workers} at a time, {explore_ticks} explore ticks, {sweep_ticks} sweep ticks ==",
-        games.len()
+        "== audit_corpus: {} game(s), {workers} at a time, {} explore ticks, {} sweep ticks{} ==",
+        games.len(),
+        options.explore_ticks,
+        options.sweep_ticks,
+        if settings.lenient {
+            ""
+        } else {
+            ", strict assets"
+        }
     );
     let started = Instant::now();
     let next = AtomicUsize::new(0);
@@ -994,25 +1560,7 @@ fn main() -> ExitCode {
     let results: Mutex<Vec<Option<GameReport>>> = Mutex::new(games.iter().map(|_| None).collect());
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| {
-                while let Some(game) = games.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let report = audit_game(&settings, game);
-                    let done = finished.fetch_add(1, Ordering::Relaxed) + 1;
-                    println!(
-                        "[{done}/{}] {:<28} {} ({:.1}s){}",
-                        games.len(),
-                        report.title.chars().take(28).collect::<String>(),
-                        report.status.label(),
-                        report.duration_ms as f64 / 1000.0,
-                        report
-                            .reasons
-                            .first()
-                            .map_or_else(String::new, |why| format!(" - {why}"))
-                    );
-                    let at = games.iter().position(|g| g.folder == game.folder);
-                    store_report(&results, at, report);
-                }
-            });
+            scope.spawn(|| audit_worker(&settings, &games, &next, &finished, &results));
         }
     });
     let reports: Vec<GameReport> = results
@@ -1023,18 +1571,34 @@ fn main() -> ExitCode {
         .collect();
     let _ = std::fs::remove_dir_all(&work);
 
+    // The saves of the games asked for (a filter), else every one under the folders searched.
+    let save_roots: Vec<PathBuf> = if args.value("--filter").is_some() {
+        games.iter().map(|game| game.folder.clone()).collect()
+    } else {
+        dirs.clone()
+    };
+    let saves = check_saves(&settings, &save_roots);
+    if let Some(dir) = args.value("--freeze-saves") {
+        match freeze_saves(&saves, Path::new(dir)) {
+            Ok(copied) => println!("\nfroze {copied} save(s) into {dir}"),
+            Err(why) => {
+                eprintln!("--freeze-saves: {why}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+
     println!("\n{}", render_table(&reports));
     let anomalies = render_anomalies(&reports);
     if !anomalies.is_empty() {
         println!("\nbehavior anomalies (informational):\n{anomalies}");
     }
     let failed = reports.iter().filter(|r| r.status == Status::Fail).count();
-    let skipped = reports.iter().filter(|r| r.status == Status::Skip).count();
+    let total_seconds = started.elapsed().as_secs_f64();
     println!(
-        "\n{} game(s): {} passed, {failed} failed, {skipped} skipped, in {:.0}s",
-        reports.len(),
-        reports.len() - failed - skipped,
-        started.elapsed().as_secs_f64()
+        "\n{}, in {total_seconds:.0}s\n{}",
+        render_counts(&reports),
+        render_saves(&saves)
     );
     for report in reports.iter().filter(|r| r.status == Status::Fail) {
         println!("  FAIL {}:", report.title);
@@ -1049,13 +1613,24 @@ fn main() -> ExitCode {
         }
     }
     if let Some(file) = args.value("--json")
-        && let Err(why) = write_json(Path::new(file), &reports)
+        && let Err(why) = write_json(
+            Path::new(file),
+            &CorpusReport {
+                explore_ticks: options.explore_ticks,
+                sweep_ticks: options.sweep_ticks,
+                jobs: workers,
+                lenient: settings.lenient,
+                total_seconds: (total_seconds * 10.0).round() / 10.0,
+                games: &reports,
+                saves: &saves,
+            },
+        )
     {
         eprintln!("--json: {why}");
         return ExitCode::from(2);
     }
     if let Some(file) = args.value("--markdown")
-        && let Err(why) = std::fs::write(file, render_markdown(&reports))
+        && let Err(why) = std::fs::write(file, render_markdown(&reports, &saves))
     {
         eprintln!("--markdown: {file}: {why}");
         return ExitCode::from(2);
@@ -1069,27 +1644,37 @@ mod tests {
     use serde_json::json;
 
     fn report(name: &str) -> GameReport {
-        GameReport {
+        let game = Game {
+            id: name.to_owned(),
             name: name.to_owned(),
-            folder: format!("games/{name}"),
+            folder: PathBuf::from(format!("games/{name}")),
+            data_dir: PathBuf::from(format!("games/{name}/Data")),
             format: Format::DataFolder,
-            title: name.to_owned(),
-            status: Status::Pass,
-            reasons: Vec::new(),
-            warnings: Vec::new(),
-            static_audit: Some(StaticSummary::default()),
-            sweep: Some(SweepSummary {
-                maps_swept: 4,
-                ..SweepSummary::default()
-            }),
-            explore: Some(ExploreSummary {
-                maps_visited: 5,
-                messages_read: 22,
-                fps: 480.4,
-                ..ExploreSummary::default()
-            }),
-            stage_errors: Vec::new(),
-            duration_ms: 1500,
+            pro: false,
+        };
+        let mut report = GameReport::new(&game, name.to_owned());
+        report.static_audit = Some(StaticSummary::default());
+        report.sweep = Some(SweepSummary {
+            maps_swept: 4,
+            ..SweepSummary::default()
+        });
+        report.explore = Some(ExploreSummary {
+            maps_visited: 5,
+            messages_read: 22,
+            ticks: 600,
+            stop: "OutOfTicks".to_owned(),
+            fps: 480.4,
+            ..ExploreSummary::default()
+        });
+        report.duration_ms = 1500;
+        report
+    }
+
+    fn stage_error(stage: &'static str, message: &str, panicked: bool) -> StageError {
+        StageError {
+            stage,
+            message: message.to_owned(),
+            panicked,
         }
     }
 
@@ -1121,20 +1706,26 @@ mod tests {
         // A Pro game with loose data is audited from its Data folder.
         make("ProLoose/Data/BasicData");
         touch("ProLoose/GamePro.exe");
+        // Per-file protected containers: a game, but one that is not run.
+        make("Sealed/Data");
+        touch("Sealed/Data/BasicData.data");
         make("NotAGame/renders");
 
         let games = discover(std::slice::from_ref(&root), None);
-        let found: Vec<(&str, Format)> =
-            games.iter().map(|g| (g.name.as_str(), g.format)).collect();
+        let found: Vec<(&str, Format, bool)> = games
+            .iter()
+            .map(|g| (g.name.as_str(), g.format, g.pro))
+            .collect();
         assert_eq!(
             found,
             [
-                ("Both", Format::Archive),
-                ("Loose", Format::DataFolder),
-                ("Packed", Format::Archive),
-                ("ProGame", Format::Pro),
-                ("ProLoose", Format::Pro),
-                ("Split", Format::SplitArchive),
+                ("Both", Format::Archive, false),
+                ("Loose", Format::DataFolder, false),
+                ("Packed", Format::Archive, false),
+                ("ProGame", Format::Archive, true),
+                ("ProLoose", Format::DataFolder, true),
+                ("Sealed", Format::Locked, false),
+                ("Split", Format::SplitArchive, false),
             ]
         );
         let data_dir = |name: &str| {
@@ -1146,6 +1737,7 @@ mod tests {
         assert_eq!(data_dir("Split"), Path::new("Split/Data"));
         assert_eq!(data_dir("ProGame"), Path::new("ProGame"));
         assert_eq!(data_dir("ProLoose"), Path::new("ProLoose/Data"));
+        assert_eq!(data_dir("Sealed"), Path::new("Sealed/Data"));
         // The filter matches the folder name in any case.
         let only = discover(std::slice::from_ref(&root), Some("pack"));
         assert_eq!(only.len(), 1);
@@ -1154,6 +1746,61 @@ mod tests {
         let twice = discover(&[root.join("Loose"), root.join("Loose")], None);
         assert_eq!(twice.len(), 1);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn games_are_found_at_any_depth_and_the_search_stops_at_a_game() {
+        let root = scratch("nested");
+        let make = |path: &str| std::fs::create_dir_all(root.join(path)).unwrap();
+        let touch = |path: &str| std::fs::write(root.join(path), b"x").unwrap();
+        make("a/b/c/Game One/Data/BasicData");
+        make("a/b/Game Two");
+        touch("a/b/Game Two/Data.wolf");
+        make("shelf/Game Two");
+        touch("shelf/Game Two/Data.wolf");
+        // A game inside a game's own folder is not looked for.
+        make("Outer/Data/BasicData");
+        make("Outer/extras/Inner/Data/BasicData");
+        make("deep/1/2/3/4/5/6/7/8/9/Too Deep");
+        touch("deep/1/2/3/4/5/6/7/8/9/Too Deep/Data.wolf");
+        // The upper-case spelling of the folders is a game on every file system.
+        make("Caps/DATA/BASICDATA");
+
+        let games = discover(std::slice::from_ref(&root), None);
+        let ids: Vec<&str> = games.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "a/b/c/Game One",
+                "a/b/Game Two",
+                "Caps",
+                "Outer",
+                "shelf/Game Two"
+            ]
+        );
+        // Two games of one name are told apart by their ids; their report files cannot clash.
+        let stems: BTreeSet<String> = games.iter().map(|g| file_stem(&g.id)).collect();
+        assert_eq!(stems.len(), games.len());
+        assert_eq!(file_stem("a/b/Game Two"), "a_b_Game_Two");
+        // A game folder given as the root is its own id.
+        let alone = discover(&[root.join("Outer")], None);
+        assert_eq!(alone.len(), 1);
+        assert_eq!(alone[0].id, "Outer");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn one_id_under_two_folders_stays_two_games() {
+        let first = scratch("twice_a");
+        let second = scratch("twice_b");
+        for root in [&first, &second] {
+            std::fs::create_dir_all(root.join("G/Data/BasicData")).unwrap();
+        }
+        let games = discover(&[first.clone(), second.clone()], None);
+        let ids: Vec<&str> = games.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, ["G", "G~2"]);
+        std::fs::remove_dir_all(&first).unwrap();
+        std::fs::remove_dir_all(&second).unwrap();
     }
 
     #[test]
@@ -1236,10 +1883,9 @@ mod tests {
         assert_eq!(faulty.status, Status::Fail);
 
         let mut broken = report("Broken");
-        broken.stage_errors.push(StageError {
-            stage: "sweep_maps",
-            message: "timed out".to_owned(),
-        });
+        broken
+            .stage_errors
+            .push(stage_error("sweep_maps", "timed out", false));
         judge(&mut broken, false);
         assert_eq!(broken.status, Status::Fail);
         assert_eq!(broken.reasons, ["sweep_maps: timed out"]);
@@ -1266,7 +1912,7 @@ mod tests {
         failing.sweep.as_mut().unwrap().maps_failed = 1;
         failing.sweep.as_mut().unwrap().panics = 1;
         judge(&mut failing, false);
-        let mut skipped = report("Pro");
+        let mut skipped = report("Seen");
         skipped.status = Status::Skip;
         skipped.static_audit = None;
         skipped.sweep = None;
@@ -1283,8 +1929,9 @@ mod tests {
         assert!(lines[3].contains("3/4 FAIL") && lines[3].ends_with("FAIL"));
         assert!(lines[4].ends_with("SKIP"));
 
-        let markdown = render_markdown(&reports);
+        let markdown = render_markdown(&reports, &SaveReport::default());
         assert!(markdown.contains("3 game(s): 1 passed, 1 failed, 1 skipped."));
+        assert!(markdown.contains("## Saves"));
         assert!(markdown.contains("| Fine | Data folder | 0 err | 4/4 PASS |"));
         assert!(markdown.contains("Bad \\| Game"), "pipes are escaped");
         assert!(markdown.contains("## Details"));
@@ -1298,7 +1945,7 @@ mod tests {
             Args::parse(
                 &raw,
                 &["--dir", "--filter", "--explore-ticks", "--jobs"],
-                &["--no-build"],
+                &["--no-build", "--strict-assets"],
                 USAGE,
             )
         };
@@ -1306,6 +1953,219 @@ mod tests {
         assert_eq!(args.value("--dir"), Some("x"));
         assert_eq!(args.number("--explore-ticks", 0_u64), Ok(9));
         assert!(args.has("--no-build"));
+        assert!(!args.has("--strict-assets"));
+        assert!(parse(&["--strict-assets"]).unwrap().has("--strict-assets"));
         assert!(parse(&["--nope"]).is_err());
+    }
+
+    #[test]
+    fn a_key_or_protection_message_is_locked_not_broken() {
+        assert!(looks_locked("exit 2: data is encrypted, key missing"));
+        assert!(looks_locked("the Game.dat is protected"));
+        assert!(looks_locked("no key"));
+        assert!(!looks_locked("unexpected end of file"));
+        assert!(!looks_locked("monkey business"));
+    }
+
+    #[test]
+    fn a_game_with_sealed_data_is_locked_and_not_run() {
+        let settings = Settings {
+            explore_ticks: 1,
+            explore_maps: 1,
+            lenient: true,
+            sweep_ticks: 1,
+            timeout: Duration::from_secs(1),
+            strict_static: false,
+            tools: PathBuf::from("nowhere"),
+            work: PathBuf::from("nowhere"),
+            sweep_jobs: 1,
+        };
+        let root = scratch("sealed");
+        std::fs::create_dir_all(root.join("Sealed/Data")).unwrap();
+        std::fs::write(root.join("Sealed/Data/BasicData.data"), b"x").unwrap();
+        let game = classify(&root.join("Sealed")).unwrap();
+        let mut report = GameReport::new(&game, "Sealed".to_owned());
+        run_stages(&settings, &game, &mut report);
+        report.fill_row();
+        assert_eq!(report.status, Status::Locked);
+        assert_eq!(
+            (report.row.parse.as_str(), report.row.boot.as_str()),
+            ("locked", "skipped")
+        );
+        assert_eq!(report.row.parse_error, "protected .data files");
+        assert!(report.static_audit.is_none() && report.sweep.is_none());
+        // A folder that vanished is `missing`.
+        std::fs::remove_dir_all(&root).unwrap();
+        let mut gone = GameReport::new(&game, "Sealed".to_owned());
+        run_stages(&settings, &game, &mut gone);
+        assert_eq!(gone.status, Status::Missing);
+    }
+
+    #[test]
+    fn a_boot_failure_fails_the_game_and_fills_the_columns() {
+        let mut booted = report("Booted");
+        booted.explore.as_mut().unwrap().failure = Some("tick 3: SkippedOpcode".to_owned());
+        judge(&mut booted, false);
+        booted.fill_row();
+        assert_eq!(booted.status, Status::Fail);
+        assert_eq!(booted.row.boot, "fail");
+        assert_eq!(booted.row.boot_error, "tick 3: SkippedOpcode");
+        assert_eq!((booted.row.parse.as_str(), booted.row.ticks), ("ok", 600));
+    }
+
+    #[test]
+    fn the_flat_columns_come_from_the_stages() {
+        let mut busy = report("Busy");
+        busy.sweep = Some(SweepSummary {
+            maps_swept: 6,
+            maps_failed: 2,
+            maps_skipped: 3,
+            panics: 1,
+            skipped_opcodes: 4,
+            ..SweepSummary::default()
+        });
+        busy.explore.as_mut().unwrap().skipped_opcodes = 1;
+        busy.explore.as_mut().unwrap().unique_faults = 2;
+        busy.stage_errors
+            .push(stage_error("audit_game_static", "exit 101: boom", true));
+        busy.static_audit = None;
+        judge(&mut busy, false);
+        busy.fill_row();
+        let row = &busy.row;
+        assert_eq!(
+            (row.parse.as_str(), row.parse_error.as_str()),
+            ("fail", "exit 101: boom")
+        );
+        assert_eq!(
+            (row.maps_swept, row.maps_failed, row.maps_skipped),
+            (6, 2, 3)
+        );
+        assert_eq!((row.panics, row.skipped_opcodes, row.faults), (2, 5, 2));
+        assert_eq!((row.stop.as_str(), row.seconds), ("OutOfTicks", 1.5));
+        // The results file keeps the names the corpus check always wrote.
+        let value = serde_json::to_value(&busy).unwrap();
+        for key in [
+            "id",
+            "layout",
+            "state",
+            "parse",
+            "parse_error",
+            "boot",
+            "boot_error",
+            "ticks",
+            "stop",
+            "maps_swept",
+            "maps_failed",
+            "maps_skipped",
+            "panics",
+            "skipped_opcodes",
+            "faults",
+            "seconds",
+            "note",
+        ] {
+            assert!(value.get(key).is_some(), "{key}");
+        }
+        assert_eq!(value["state"], "fail");
+        assert_eq!(value["layout"], "data-folder");
+    }
+
+    #[test]
+    fn strict_assets_make_a_stand_in_game_incomplete_not_failing() {
+        let mut refused = report("Refused");
+        let why = format!("exit 2: the game uses {STAND_IN} a tileset image");
+        refused
+            .stage_errors
+            .push(stage_error("sweep_maps", &why, false));
+        refused
+            .stage_errors
+            .push(stage_error("explore_game", &why, false));
+        refused.explore = None;
+        refused.sweep = None;
+        judge(&mut refused, false);
+        refused.fill_row();
+        assert_eq!(refused.status, Status::Incomplete);
+        assert_eq!(refused.row.note, "stand-in graphic: tileset image missing");
+        // A panic on top of it is a failure.
+        let mut crashed = report("Crashed");
+        crashed
+            .stage_errors
+            .push(stage_error("sweep_maps", &why, false));
+        crashed
+            .stage_errors
+            .push(stage_error("explore_game", "exit 101: x", true));
+        judge(&mut crashed, false);
+        assert_eq!(crashed.status, Status::Fail);
+    }
+
+    #[test]
+    fn saves_are_grouped_by_version_with_one_example_and_a_few_failures() {
+        let root = PathBuf::from("corpus");
+        let line = |file: &str, ok: bool, container: &str, magic: u64| {
+            if ok {
+                json!({"file": format!("corpus/{file}"), "ok": true, "size": 10,
+                       "container": container, "version_magic": magic})
+            } else {
+                json!({"file": format!("corpus/{file}"), "ok": false, "container": container,
+                       "version_magic": magic, "error": "bad"})
+            }
+        };
+        let lines = [
+            line("g/a.sav", true, "V3", 7),
+            line("g/b.sav", true, "V3", 7),
+            line("h/c.sav", false, "V3", 7),
+            line("h/d.sav", false, "V3", 7),
+            line("h/e.sav", false, "V3", 7),
+            line("h/f.sav", false, "V3", 7),
+            line("x.sav", true, "V2", 1),
+            json!({"file": "corpus/broken.sav", "ok": false, "error": "short"}),
+        ];
+        let report = summarize_saves(&lines, std::slice::from_ref(&root));
+        assert_eq!(report.files, 8);
+        let v3 = &report.versions["V3/7"];
+        assert_eq!((v3.count, v3.loaded, v3.failures.len()), (6, 2, 3));
+        assert_eq!(v3.example.as_ref().unwrap().path, "g/a.sav");
+        assert_eq!(report.versions["V2/1"].example.as_ref().unwrap().size, 10);
+        let unreadable = &report.versions["unreadable/-"];
+        assert_eq!((unreadable.count, unreadable.loaded), (1, 0));
+        assert!(render_saves(&report).starts_with("saves: 8 file(s), V2/1 x1 (1 load)"));
+        assert_eq!(
+            render_saves(&SaveReport::default()),
+            "saves: 0 file(s), none"
+        );
+    }
+
+    #[test]
+    fn saves_are_found_in_nested_folders_and_frozen_once_per_version() {
+        let root = scratch("saves");
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::write(root.join("a/b/Save01.SAV"), b"one").unwrap();
+        std::fs::write(root.join("a/note.txt"), b"x").unwrap();
+        std::fs::write(root.join("top.sav"), b"two").unwrap();
+        let mut found = Vec::new();
+        find_saves(&root, &mut found);
+        assert_eq!(found.len(), 2);
+
+        let lines = [
+            json!({"file": root.join("top.sav").to_string_lossy(), "ok": true, "size": 3,
+                   "container": "V2", "version_magic": 5}),
+            json!({"file": root.join("a/b/Save01.SAV").to_string_lossy(), "ok": true, "size": 3,
+                   "container": "V2", "version_magic": 5}),
+        ];
+        let report = summarize_saves(&lines, std::slice::from_ref(&root));
+        let frozen = root.join("frozen");
+        assert_eq!(freeze_saves(&report, &frozen).unwrap(), 1);
+        assert_eq!(std::fs::read(frozen.join("V2_5.sav")).unwrap(), b"two");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_counts_name_only_the_states_that_occur() {
+        let mut locked = report("Sealed");
+        locked.status = Status::Locked;
+        let reports = [report("Fine"), locked];
+        assert_eq!(
+            render_counts(&reports),
+            "2 game(s): 1 passed, 0 failed, 1 locked"
+        );
     }
 }
