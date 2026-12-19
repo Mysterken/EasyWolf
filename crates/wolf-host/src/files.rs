@@ -434,7 +434,7 @@ impl wolf_core::StringHost for MemoryGameFolder {
     }
 
     /// The entry names inside `folder`, sorted: the written files' and, for
-    /// a folder of `Data`, the game files' as [`as_stored`] names them.
+    /// a folder of `Data`, the game files' as `as_stored` names them.
     /// `None` when there are none.
     fn list_folder(&self, folder: &str) -> Option<Vec<String>> {
         let folder = safe_relative_path(folder)?;
