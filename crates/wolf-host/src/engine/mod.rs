@@ -1766,4 +1766,10 @@ impl EngineHost {
             .system
             .insert(SYSTEM_WINDOW_ACTIVE, i32::from(active));
     }
+
+    /// The language of the machine's system, which names the pad buttons of system strings
+    /// 4..=6. Japanese until a front end sets it.
+    pub fn set_system_language(&mut self, language: wolf_core::SystemLanguage) {
+        self.events.world.variables.system_language = language;
+    }
 }

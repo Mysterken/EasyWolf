@@ -2505,6 +2505,8 @@ fn boot(data_dir: &Path) -> Result<EngineHost, String> {
     host.set_audio(Box::new(audio));
     host.use_system_fonts();
     host.use_high_res_ui();
+    // Game.exe names the pad buttons in this machine's system language.
+    host.set_system_language(wolf_host::system_language::system_default_language());
     // Game.exe walks in the unit of Game.dat's settings byte 8; the
     // whole-tile default would put a half-tile start on the wrong rows.
     host.use_game_step_unit();

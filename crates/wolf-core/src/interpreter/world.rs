@@ -21,6 +21,8 @@ impl EventWorld {
     /// measuring of images and text, and the settings it took from the
     /// system information. The databases stay too: the host reloads them.
     pub fn reset_game(&mut self) {
+        // A fact of the machine, which a new game keeps.
+        let system_language = self.variables.system_language;
         *self = Self {
             common_events: std::mem::take(&mut self.common_events),
             databases: std::mem::take(&mut self.databases),
@@ -35,6 +37,7 @@ impl EventWorld {
             frame_step: self.frame_step,
             ..Self::default()
         };
+        self.variables.system_language = system_language;
     }
 }
 

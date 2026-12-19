@@ -365,6 +365,10 @@ impl EngineHost {
             ("input_complete", facts.input_complete.to_string()),
             ("replay_ticks", json_option(replay_ticks)),
             ("host_switches", switches),
+            (
+                "system_language",
+                json_string(self.events.world.variables.system_language.name()),
+            ),
         ];
         let body: Vec<String> = fields
             .iter()
