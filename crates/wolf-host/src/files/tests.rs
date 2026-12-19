@@ -1403,3 +1403,20 @@ fn an_archive_held_by_a_source_is_mounted_without_being_read_whole() {
     );
     assert_eq!(files.read("SE/Large.ogg"), Some(large));
 }
+
+#[test]
+fn a_memory_folder_lists_an_archive_as_its_file_and_not_as_its_folder() {
+    // The layers of a mounted game: the files as stored, then each archive as a folder.
+    let mut files = FallbackFiles::new();
+    files.push(Arc::new(memory(&["BGM.wolf", "SE.WOLF", "Loose/a.png"])));
+    files.push(Arc::new(memory(&["BGM/song.ogg", "se/step.ogg"])));
+    let folder = MemoryGameFolder::new(Some(Arc::new(files)));
+    assert_eq!(
+        wolf_core::StringHost::list_folder(&folder, "Data"),
+        Some(vec![
+            "BGM.wolf".to_owned(),
+            "Loose".to_owned(),
+            "SE.WOLF".to_owned()
+        ])
+    );
+}
