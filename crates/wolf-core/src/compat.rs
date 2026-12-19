@@ -67,6 +67,27 @@ pub const NEGATIVE_PICTURE_SCREEN_TONE_VERSION: i32 = 306;
 /// The adjusted version (Ver 3.00) from which a tileset has 32 autotile slots instead of 16
 /// ([`CompatProfile::extended_autotile_slots`]).
 pub const EXTENDED_AUTOTILE_SLOTS_VERSION: i32 = 300;
+/// The adjusted version (Ver 3.00) from which data without a known executable places a picture's
+/// box with whole-pixel offsets instead of fractional edges ([`CompatProfile::picture_box`]).
+pub const INTEGER_PICTURE_BOX_VERSION: i32 = 300;
+
+/// The first v3 executable build (3.207) that places a picture's box with whole-pixel offsets.
+pub const INTEGER_OFFSETS_FIRST_BUILD: u16 = 207;
+
+/// The first v3 executable build (3.689) after those that places it with fractional edges again.
+pub const FLOAT_TRUNCATE_FIRST_BUILD: u16 = 689;
+
+/// How the box of a stretched file picture anchored at its center or a corner is placed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PictureBox {
+    /// Each edge is worked out in fractions of a pixel and rounded down.
+    FloatFloor,
+    /// Each edge is worked out in fractions of a pixel and truncated toward zero.
+    FloatTruncate,
+    /// The zoomed size is truncated first and the box placed by whole halves of it.
+    #[default]
+    IntegerOffsets,
+}
 /// First `adjusted_version` whose text reads `\wE[n]` as a border width: v2.24 and v2.2961
 /// show it as text, v3.05 reads it (measured natively).
 pub const BORDER_WIDTH_CODE_VERSION: i32 = 300;
@@ -201,6 +222,10 @@ pub struct CompatProfile {
     /// Command 124's "Moving?" field of the hero, a follower or an erased event stays 1 for a
     /// few ticks after the last movement ([`MOVING_GRACE_VERSION`]).
     pub moving_grace_window: bool,
+    /// How a stretched file picture's box is placed: from the data version
+    /// ([`INTEGER_PICTURE_BOX_VERSION`]) unless the executable's version decides
+    /// ([`Self::with_executable`]).
+    pub picture_box: PictureBox,
     /// The game's executable is a build before v2.20 (file version `1.0`: v2.02a, v2.10,
     /// [`ExeVersion::PRE_V220_GAME`]), whose system variable getter answers fewer variables: the
     /// ones [`pre_v220_system_variable_reads_minus_one`] names read -1. The data of these
@@ -253,6 +278,11 @@ impl CompatProfile {
             extended_autotile_slots: adjusted_version >= EXTENDED_AUTOTILE_SLOTS_VERSION,
             border_width_code: adjusted_version >= BORDER_WIDTH_CODE_VERSION,
             moving_grace_window: adjusted_version >= MOVING_GRACE_VERSION,
+            picture_box: if adjusted_version < INTEGER_PICTURE_BOX_VERSION {
+                PictureBox::FloatFloor
+            } else {
+                PictureBox::IntegerOffsets
+            },
             picture_info_max_field: picture_info_max_field(adjusted_version),
             pre_v220_system_variables: false,
         }
@@ -264,6 +294,17 @@ impl CompatProfile {
     pub const fn with_executable(mut self, version: Option<ExeVersion>) -> Self {
         if let Some(version) = version {
             self.pre_v220_system_variables = version.is_pre_v220_game();
+            if version.is_pre_v220_game() {
+                self.picture_box = PictureBox::FloatFloor;
+            } else if version.major == 3 {
+                self.picture_box = if version.minor >= INTEGER_OFFSETS_FIRST_BUILD
+                    && version.minor < FLOAT_TRUNCATE_FIRST_BUILD
+                {
+                    PictureBox::IntegerOffsets
+                } else {
+                    PictureBox::FloatTruncate
+                };
+            }
         }
         self
     }

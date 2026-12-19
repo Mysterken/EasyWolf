@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::time::Duration;
+use wolf_core::compat::PictureBox;
 
 use wolf_core::collision::{AUTOTILE_ID_BASE, BASE_TILE_SLOT_OFFSET};
 use wolf_core::fog::FogBlend;
@@ -403,6 +404,7 @@ fn draw_both(
         mask: None,
         attached: None,
         pattern_last_cell: true,
+        picture_box: PictureBox::default(),
     };
     let mut cpu = FrameBuffer::new(FRAME.0, FRAME.1);
     cpu.clear(CLEAR);
@@ -522,6 +524,7 @@ fn a_stacked_scene_with_pictures_between_its_passes_matches_the_cpu() {
         mask: None,
         attached: None,
         pattern_last_cell: true,
+        picture_box: PictureBox::default(),
     };
     let mut cpu = FrameBuffer::new(FRAME.0, FRAME.1);
     let mut draw = |frame: &mut FrameBuffer, slot: PictureSlot| layer.draw(frame, slot);
@@ -615,6 +618,7 @@ fn attached_pictures_are_drawn_with_their_characters_like_the_cpu() {
             mask: None,
             attached: Some(&placed),
             pattern_last_cell: true,
+            picture_box: PictureBox::default(),
         };
         let mut scene = scene(&assets, &entities);
         scene.character_pictures = Some(layer);

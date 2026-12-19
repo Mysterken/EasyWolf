@@ -724,6 +724,7 @@ impl EngineHost {
             mask: cached_mask(&self.screen_mask, self.events.world.mask.active),
             attached: Some(&self.attached_pictures),
             pattern_last_cell: self.events.compat.picture_pattern_last_cell,
+            picture_box: self.events.compat.picture_box,
         }
         .draw(shown, PictureSlot::AfterWindows);
     }
@@ -894,6 +895,7 @@ impl EngineHost {
             mask: cached_mask(&self.screen_mask, self.events.world.mask.active),
             attached: Some(&self.attached_pictures),
             pattern_last_cell: self.events.compat.picture_pattern_last_cell,
+            picture_box: self.events.compat.picture_box,
         }
     }
 
@@ -996,6 +998,7 @@ impl EngineHost {
             mask: cached_mask(&self.screen_mask, self.events.world.mask.active),
             attached: Some(&self.attached_pictures),
             pattern_last_cell: self.events.compat.picture_pattern_last_cell,
+            picture_box: self.events.compat.picture_box,
         };
         let shown = if scale > 1 {
             &mut self.presentation

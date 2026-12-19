@@ -4,6 +4,7 @@ use super::*;
 use crate::test_support::bitmap_fonts as bitmap;
 use pretty_assertions::assert_eq;
 use wolf_core::compat::CompatProfile;
+use wolf_core::compat::PictureBox;
 use wolf_core::picture::{Anchor, PictureAction, PictureChange, PictureCommand, PictureSource};
 use wolf_core::picture_effect::PictureEffect;
 use wolf_core::text_codes::expand;
@@ -379,6 +380,7 @@ fn the_screen_tone_tints_negative_pictures_and_spares_positive_ones() {
         mask: None,
         attached: None,
         pattern_last_cell: true,
+        picture_box: PictureBox::default(),
     };
     let mut fb = FrameBuffer::new(8, 4);
     // The host's frame: the scene with the map-object pictures in it,
@@ -1150,6 +1152,7 @@ fn picture_quads(pictures: &Pictures, images: &HashMap<String, Texture>) -> Vec<
         mask: None,
         attached: None,
         pattern_last_cell: true,
+        picture_box: PictureBox::default(),
     };
     let mut list = crate::gpu::DrawList::new(Color::BLACK);
     let mut keys = |_: &str, texture: &Texture| crate::gpu::TextureKey::of_texture(texture);
@@ -3442,6 +3445,7 @@ fn stretched_layer(bilinear: bool, nearest: bool) -> (Vec<u8>, Vec<crate::gpu::F
         mask: None,
         attached: None,
         pattern_last_cell: true,
+        picture_box: PictureBox::default(),
     };
     let mut fb = FrameBuffer::new(4, 2);
     let mut list = crate::gpu::DrawList::new(Color::BLACK);
@@ -3716,6 +3720,7 @@ fn a_bilinear_layer_leaves_the_frame_the_resampled_reference_would() {
         mask: None,
         attached: None,
         pattern_last_cell: true,
+        picture_box: PictureBox::default(),
     };
     let mut drawn = backdrop(40, 24);
     for slot in PictureSlot::VER2_STACK {
@@ -3905,6 +3910,7 @@ fn a_cached_stretch_draws_the_frame_the_direct_bilinear_draw_does() {
         mask: None,
         attached: None,
         pattern_last_cell: true,
+        picture_box: PictureBox::default(),
     };
     let frame = |layer: PictureLayer| {
         let mut drawn = backdrop(40, 24);
@@ -4063,6 +4069,7 @@ fn text_frame(
         mask: None,
         attached: None,
         pattern_last_cell: true,
+        picture_box: PictureBox::default(),
     };
     let mut drawn = backdrop(96 * scale, 48 * scale);
     for slot in PictureSlot::VER2_STACK {
@@ -4250,6 +4257,7 @@ mod gpu_bakes {
                 mask: None,
                 attached: None,
                 pattern_last_cell: true,
+                picture_box: PictureBox::default(),
             }
         }
     }
@@ -4994,6 +5002,7 @@ fn a_masked_picture_is_clipped_where_the_mask_hides_and_others_are_not() {
         mask,
         attached: None,
         pattern_last_cell: true,
+        picture_box: PictureBox::default(),
     };
     let red = Color::rgb(255, 0, 0);
     let draw = |mask| {
@@ -5084,6 +5093,7 @@ fn a_negative_pattern_draws_the_last_cell_only_from_version_300() {
             mask: None,
             attached: None,
             pattern_last_cell: compat.picture_pattern_last_cell,
+            picture_box: compat.picture_box,
         };
         for slot in PictureSlot::VER2_STACK {
             layer.draw(&mut fb, slot);
@@ -5097,4 +5107,113 @@ fn a_negative_pattern_draws_the_last_cell_only_from_version_300() {
     assert_eq!(latest.get_pixel(0, 0), Some(Color::rgb(0, 0, 128)));
     assert_eq!(latest.get_pixel(1, 1), Some(Color::rgb(0, 0, 128)));
     assert_eq!(latest.get_pixel(2, 0), Some(Color::BLACK));
+}
+
+/// The `(columns, rows)` a solid picture of `size` covers on a 32 x 32 frame.
+fn covered_box(
+    size: (u32, u32),
+    anchor: Anchor,
+    position: (i32, i32),
+    zoom: i32,
+    picture_box: PictureBox,
+) -> (std::ops::Range<u32>, std::ops::Range<u32>) {
+    let images = textures(&[(
+        "white.png",
+        solid(size.0, size.1, Color::rgb(255, 255, 255)),
+    )]);
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        zoom_width: Some(zoom),
+        zoom_height: Some(zoom),
+        anchor: Some(anchor),
+        ..at(position.0, position.1)
+    };
+    show(&mut pictures, 1, file("white.png"), change);
+    let mut fb = FrameBuffer::new(32, 32);
+    let layer = PictureLayer {
+        fonts: &bitmap(),
+        pictures: &pictures,
+        textures: &images,
+        images: &HashMap::new(),
+        scroll: (0, 0),
+        origin: (0, 0),
+        scale: 1,
+        order: PictureOrder::default(),
+        bilinear: false,
+        pattern_last_cell: true,
+        bilinear_cache: None,
+        filtered: None,
+        text_cache: None,
+        mask: None,
+        attached: None,
+        picture_box,
+    };
+    for slot in PictureSlot::VER2_STACK {
+        layer.draw(&mut fb, slot);
+    }
+    let lit: Vec<(u32, u32)> = (0..32)
+        .flat_map(|y| (0..32).map(move |x| (x, y)))
+        .filter(|&(x, y)| fb.get_pixel(x, y).is_some_and(|c| c.r == 255))
+        .collect();
+    let range = |of: fn(&(u32, u32)) -> u32| {
+        let low = lit.iter().map(of).min().unwrap_or(0);
+        let high = lit.iter().map(of).max().map_or(0, |max| max + 1);
+        low..high
+    };
+    (range(|p| p.0), range(|p| p.1))
+}
+
+#[test]
+fn a_centred_odd_sized_picture_rounds_its_edges_not_its_half_size() {
+    let covered = covered_box(
+        (5, 3),
+        Anchor::Center,
+        (10, 10),
+        100,
+        PictureBox::FloatTruncate,
+    );
+    assert_eq!(covered, (7..12, 8..11));
+}
+
+#[test]
+fn a_fractionally_zoomed_bottom_right_picture_rounds_its_edges() {
+    let covered = covered_box(
+        (10, 10),
+        Anchor::BottomRight,
+        (20, 20),
+        75,
+        PictureBox::FloatTruncate,
+    );
+    assert_eq!(covered, (12..20, 12..20));
+}
+
+#[test]
+fn even_sized_pictures_stay_where_they_are() {
+    let covered = covered_box(
+        (10, 6),
+        Anchor::Center,
+        (10, 10),
+        100,
+        PictureBox::FloatTruncate,
+    );
+    assert_eq!(covered, (5..15, 7..13));
+}
+
+#[test]
+fn box_edges_round_down_or_toward_zero() {
+    let centred = |round_down| box_edges((0, 3, 100), 0.5, 1, round_down);
+    assert_eq!(centred(true), Some((-2, 1)));
+    assert_eq!(centred(false), Some((-1, 1)));
+    // A mirrored box gives the same edges in order, and one under a pixel draws nothing.
+    assert_eq!(box_edges((10, 3, -100), 0.5, 1, false), Some((8, 11)));
+    assert_eq!(box_edges((10, 3, 30), 0.5, 1, false), None);
+}
+
+#[test]
+fn integer_offsets_halve_the_truncated_size() {
+    let offsets = PictureBox::IntegerOffsets;
+    let centred = covered_box((5, 3), Anchor::Center, (10, 10), 100, offsets);
+    assert_eq!(centred, (8..13, 9..12));
+    let zoomed = covered_box((10, 10), Anchor::BottomRight, (20, 20), 75, offsets);
+    assert_eq!(zoomed, (13..20, 13..20));
 }

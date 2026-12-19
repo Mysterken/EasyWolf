@@ -27,6 +27,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use wolf_core::compat::PictureBox;
 use wolf_core::picture::{
     Anchor, BlendMode, Corners, FULL_PERCENT, Picture, PictureLook, PictureSource, Pictures,
 };
@@ -242,6 +243,7 @@ pub fn render_pictures_scaled(
         mask: None,
         attached: None,
         pattern_last_cell: true,
+        picture_box: PictureBox::default(),
     };
     for slot in PictureSlot::VER2_STACK {
         layer.draw(dest, slot);
@@ -298,6 +300,9 @@ pub struct PictureLayer<'a> {
     /// ([`wolf_core::compat::CompatProfile::picture_pattern_last_cell`]); otherwise a negative
     /// one draws nothing. Pattern 0 draws nothing either way.
     pub pattern_last_cell: bool,
+    /// How the box edges of stretched file pictures are computed (the game's build,
+    /// [`wolf_core::compat::CompatProfile::picture_box`]).
+    pub picture_box: PictureBox,
 }
 
 impl std::fmt::Debug for PictureLayer<'_> {
@@ -426,6 +431,7 @@ impl<'a> PictureLayer<'a> {
                 text: self.text_cache.map(|cache| (cache, id)),
                 part,
                 pattern_last_cell: self.pattern_last_cell,
+                picture_box: self.picture_box,
             },
         );
     }
@@ -515,6 +521,8 @@ struct Caches<'a> {
     part: PicturePart,
     /// [`PictureLayer::pattern_last_cell`].
     pattern_last_cell: bool,
+    /// [`PictureLayer::picture_box`].
+    picture_box: PictureBox,
 }
 
 /// [`draw_picture_scaled`] with `bilinear` choosing the filter of stretched file pictures:
@@ -675,7 +683,11 @@ fn draw_file_picture(
 ) {
     let paint = placed.paint;
     let frame = (dest.width, dest.height);
-    let rules = (caches.bilinear, caches.pattern_last_cell);
+    let rules = (
+        caches.bilinear,
+        caches.pattern_last_cell,
+        caches.picture_box,
+    );
     match file_picture_shape(placed, texture, frame, rules) {
         None => {}
         Some(FileShape::Quad { cell, corners }) => draw_quad(dest, texture, cell, corners, paint),
@@ -731,12 +743,13 @@ enum FileShape {
 
 /// The [`FileShape`] of a placed file picture of `texture`, `None` when it misses the `frame`
 /// (a stretched box off the surface or empty). `bilinear` is [`PictureLayer::bilinear`]: only a
-/// stretch that changes the cell's size is filtered.
+/// stretch that changes the cell's size is filtered. `picture_box` is
+/// [`PictureLayer::picture_box`].
 fn file_picture_shape(
     placed: &Placed<'_>,
     texture: &Texture,
     frame: (u32, u32),
-    (bilinear, pattern_last_cell): (bool, bool),
+    (bilinear, pattern_last_cell, picture_box): (bool, bool, PictureBox),
 ) -> Option<FileShape> {
     let (picture, look, scale) = (placed.picture, placed.look, placed.scale);
     let cell = pattern_cell(
@@ -749,10 +762,6 @@ fn file_picture_shape(
         let corners = corners.map(|c| placed.grow(placed.to_frame(c)));
         return Some(FileShape::Quad { cell, corners });
     }
-    let (w, h) = (
-        placed.zoom(cell.width, look.zoom_width),
-        placed.zoom(cell.height, look.zoom_height),
-    );
     if look.angle % FULL_TURN != 0 {
         let zoom = (look.zoom_width, look.zoom_height);
         let percent = |percent: i32| f64::from(percent.unsigned_abs()) * 0.01 * f64::from(scale);
@@ -772,10 +781,34 @@ fn file_picture_shape(
     // A negative zoom mirrors the picture about its anchor point: the box stands on the
     // other side of the point, as Game.exe's signed size does.
     let flip = (look.zoom_width < 0, look.zoom_height < 0);
-    let (dx, dy) = picture
-        .anchor
-        .mirrored_top_left_offset(to_i32(w), to_i32(h), flip);
-    let at = (placed.at.0 + dx, placed.at.1 + dy);
+    let (at, (w, h)) = if let Some((fx, fy)) =
+        anchor_fractions(picture.anchor).filter(|_| picture_box != PictureBox::IntegerOffsets)
+    {
+        let span = |position: i32, origin: i32, size: u32, percent: i32, fraction: f64| {
+            let position = position.saturating_sub(origin);
+            let (low, high) = box_edges(
+                (position, size, percent),
+                fraction,
+                placed.scale,
+                picture_box == PictureBox::FloatFloor,
+            )?;
+            let at = low.saturating_add(origin.saturating_mul(to_i32(placed.scale)));
+            Some((at, high.abs_diff(low)))
+        };
+        let (frame_at, origin) = (placed.frame_at, placed.origin);
+        let (x, w) = span(frame_at.0, origin.0, cell.width, look.zoom_width, fx)?;
+        let (y, h) = span(frame_at.1, origin.1, cell.height, look.zoom_height, fy)?;
+        ((x, y), (w, h))
+    } else {
+        let (w, h) = (
+            placed.zoom(cell.width, look.zoom_width),
+            placed.zoom(cell.height, look.zoom_height),
+        );
+        let (dx, dy) = picture
+            .anchor
+            .mirrored_top_left_offset(to_i32(w), to_i32(h), flip);
+        ((placed.at.0 + dx, placed.at.1 + dy), (w, h))
+    };
     if misses_frame(frame, at, (w, h)) {
         return None;
     }
@@ -786,6 +819,44 @@ fn file_picture_shape(
         flip,
         bilinear: bilinear && (w, h) != (cell.width, cell.height),
     })
+}
+
+/// Where `anchor`'s point lies in a file picture's box, as fractions of its width and height;
+/// `None` for the edge-middle anchors, which are placed by whole halves of the zoomed size.
+fn anchor_fractions(anchor: Anchor) -> Option<(f64, f64)> {
+    match anchor {
+        Anchor::TopLeft => Some((0.0, 0.0)),
+        Anchor::Center => Some((0.5, 0.5)),
+        Anchor::BottomLeft => Some((0.0, 1.0)),
+        Anchor::TopRight => Some((1.0, 0.0)),
+        Anchor::BottomRight => Some((1.0, 1.0)),
+        Anchor::TopCenter | Anchor::BottomCenter => None,
+    }
+}
+
+/// The low and high edges, on a surface `scale` times the frame, of one axis of a box of `size`
+/// pixels zoomed by `percent` with the point `fraction` of the way along it at `position`. Each
+/// edge is worked out in fractions of a pixel and then rounded on its own, down with
+/// `round_down` and toward zero without. `None` when the box is under a pixel.
+fn box_edges(
+    (position, size, percent): (i32, u32, i32),
+    fraction: f64,
+    scale: u32,
+    round_down: bool,
+) -> Option<(i32, i32)> {
+    let length = f64::from(size) * f64::from(percent) / 100.0;
+    if length.abs() < 1.0 {
+        return None;
+    }
+    let start = f64::from(position) - fraction * length;
+    #[allow(clippy::cast_possible_truncation)]
+    let edge = |value: f64| {
+        let value = value * f64::from(scale);
+        // The cast truncates toward zero, and saturates.
+        (if round_down { value.floor() } else { value }) as i32
+    };
+    let (first, second) = (edge(start), edge(start + length));
+    (first != second).then(|| (first.min(second), first.max(second)))
 }
 
 /// Draws a window picture of `width` × `height` from `file`: a built-in shape, or a window

@@ -273,3 +273,29 @@ fn the_picture_hover_leaves_the_far_edges_out_from_version_364() {
     assert!(!CompatProfile::v330().picture_hover_excludes_far_edges);
     assert!(CompatProfile::v369().picture_hover_excludes_far_edges);
 }
+
+#[test]
+fn without_an_executable_the_data_version_places_the_picture_box() {
+    let at = |version| CompatProfile::from_adjusted_version(version, 0);
+    assert_eq!(at(299).picture_box, PictureBox::FloatFloor);
+    assert_eq!(at(300).picture_box, PictureBox::IntegerOffsets);
+    assert_eq!(
+        at(300).with_executable(None).picture_box,
+        PictureBox::IntegerOffsets
+    );
+}
+
+#[test]
+fn the_executable_build_places_the_picture_box() {
+    let placed = |major, minor| {
+        let version = ExeVersion { major, minor };
+        CompatProfile::latest()
+            .with_executable(Some(version))
+            .picture_box
+    };
+    assert_eq!(placed(3, 206), PictureBox::FloatTruncate);
+    assert_eq!(placed(3, 207), PictureBox::IntegerOffsets);
+    assert_eq!(placed(3, 688), PictureBox::IntegerOffsets);
+    assert_eq!(placed(3, 689), PictureBox::FloatTruncate);
+    assert_eq!(placed(1, 0), PictureBox::FloatFloor);
+}
