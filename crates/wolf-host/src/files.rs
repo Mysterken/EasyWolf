@@ -434,7 +434,8 @@ impl wolf_core::StringHost for MemoryGameFolder {
     }
 
     /// The entry names inside `folder`, sorted: the written files' and, for
-    /// a folder of `Data`, the game files'. `None` when there are none.
+    /// a folder of `Data`, the game files' as [`as_stored`] names them.
+    /// `None` when there are none.
     fn list_folder(&self, folder: &str) -> Option<Vec<String>> {
         let folder = safe_relative_path(folder)?;
         let mut names = self.written_names(&folder);
@@ -444,15 +445,28 @@ impl wolf_core::StringHost for MemoryGameFolder {
                 None if folder.eq_ignore_ascii_case("Data") => data.list(""),
                 _ => Vec::new(),
             };
-            names.extend(
-                listed
-                    .iter()
-                    .filter_map(|path| path.trim_end_matches('/').rsplit('/').next())
-                    .map(str::to_owned),
-            );
+            names.extend(as_stored(&listed));
         }
         (!names.is_empty()).then(|| names.into_iter().collect())
     }
+}
+
+/// The entry names of the `listed` paths as a disk would show them: a mounted
+/// archive adds a folder of its name beside its file, and that folder is left
+/// out. A real folder of that name beside the archive is left out with it.
+fn as_stored(listed: &[String]) -> impl Iterator<Item = String> + '_ {
+    let names = || {
+        listed
+            .iter()
+            .filter_map(|path| path.trim_end_matches('/').rsplit('/').next())
+    };
+    let mounted: HashSet<String> = names()
+        .filter(|name| is_archive_name(name))
+        .map(|name| name[..name.len() - ARCHIVE_EXTENSION.len()].to_lowercase())
+        .collect();
+    names()
+        .filter(move |name| !mounted.contains(&name.to_lowercase()))
+        .map(str::to_owned)
 }
 
 /// The file at `relative` (`/`-separated) inside `root`, found by comparing
