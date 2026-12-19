@@ -298,7 +298,9 @@ Integration tests for `wolf-core`, `wolf-host`, and `wolf-parsers` are grouped i
 
 Heavy Cargo recipes run through `tools/cargo-slot.sh`, which caps concurrent Cargo builds on the machine (`EASYWOLF_SLOTS` and `EASYWOLF_JOBS`, configurable in `.config/local.env` or `~/.config/easywolf/build.env`). Set `EASYWOLF_SLOTS=99` to disable slot waiting on a dedicated machine.
 
-On native Windows, where `flock` does not exist, the same script hands the command to `tools/machine_lock.py`. It keeps one machine-wide lock under `%LOCALAPPDATA%\EasyWolf\locks` and, before it starts the command, waits until at least 3 GiB of RAM is free (`EASYWOLF_MIN_FREE_GIB`, `0` turns the check off; `EASYWOLF_RAM_WAIT_S` bounds the wait). While it waits it names the process that holds the lock. A holder that exits or crashes frees the lock at once. `just slot= <recipe>` bypasses it. Python tools use `machine_lock("game")` the same way to run one game executable at a time.
+On native Windows, where `flock` does not exist, the same script hands the command to `tools/machine_lock.py`. It keeps one machine-wide lock under `%LOCALAPPDATA%\EasyWolf\locks` and, before it starts the command, waits until at least 3 GiB of RAM is free (`EASYWOLF_MIN_FREE_GIB`, `0` turns the check off; `EASYWOLF_RAM_WAIT_S` bounds the wait). While it waits it names the process that holds the lock. A holder that exits or crashes frees the lock at once.
+
+The lock covers compiling, not running. For a recipe that runs a tool (`cargo run --bin`: audits, sweeps, `golden-game`, `test-eras`, the corpus check), the script builds under the lock, frees it, waits for free RAM and runs a copy of the binary kept in `target/<profile>/.run/`. Other worktrees build in their own `target/`, so they cannot replace a running tool. These keep the lock until they exit: `cargo test` and `cargo nextest` (building and running are one command), and `bench`, whose timings a parallel build would skew. The `game` lock is separate and unchanged. `just slot= <recipe>` bypasses it. Python tools use `machine_lock("game")` the same way to run one game executable at a time.
 
 ### Game-Agnostic Tests vs. Official Sample Tests
 

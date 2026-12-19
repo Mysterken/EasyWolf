@@ -31,7 +31,8 @@ import? 'local.just'
 # thread count) in the git-ignored .config/local.env, which the script reads.
 slot := "tools/cargo-slot.sh "
 # The recipes below build or run cargo without a slot on Linux and macOS. On native Windows they wait
-# for the same machine-wide lock; `slot=` on the command line turns both off.
+# for the same machine-wide lock; `slot=` on the command line turns both off. There, a `cargo run`
+# recipe holds the lock only while it compiles (bench, tests and nextest keep it until they exit).
 winslot := if os_family() == "windows" { slot } else { "" }
 
 [private]

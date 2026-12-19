@@ -70,7 +70,8 @@ if [ "${EASYWOLF_SCCACHE:-1}" != 0 ] && [ -z "${RUSTC_WRAPPER:-}" ] && command -
 fi
 
 # Native Windows (Git Bash) has no flock(1): tools/machine_lock.py holds one machine-wide lock and
-# waits for free RAM instead (EASYWOLF_MIN_FREE_GIB, default 3). Other systems keep the slots below.
+# waits for free RAM instead (EASYWOLF_MIN_FREE_GIB, default 3). For a `cargo run --bin` it holds the
+# lock only to compile (not for bench). Other systems keep the slots below.
 case "$(uname -s 2>/dev/null)" in
     MINGW* | MSYS* | CYGWIN*)
         export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$jobs}"
