@@ -51,8 +51,12 @@
 //! has no analog stick: a centered stick, so every read gives 0 ([`KeyDevice::Stick`]); a mode
 //! outside `1..=14` is not decoded.
 //!
+//! The POV hat device (5) reads its mode from bits 0..4 (`0..=15`, numbered like the basic
+//! direction modes). The engine has no pad hat: a centered hat, so every read gives 0
+//! ([`KeyDevice::Pov`]), and a wait on it never answers, like a wait on the stick.
+//!
 //! Not supported (the command is skipped and its variable reads 0): the
-//! touch device (5 and up) and a single basic key. The Sample
+//! touch device (6 and up) and a single basic key. The Sample
 //! Game uses neither.
 
 use crate::direction::Direction;
@@ -188,6 +192,12 @@ pub enum KeyDevice {
     Stick {
         /// The read mode, the low nibble of the flags: `1..=4` the left stick (X, Y, angle,
         /// magnitude), `5..=8` the right stick, `9..=14` the triggers and further axes.
+        mode: u8,
+    },
+    /// The gamepad POV hat (device 5), read as `mode` (the low nibble, `0..=15`) says. The engine
+    /// models a centered hat, so every read gives 0.
+    Pov {
+        /// The read mode, the low nibble of the flags.
         mode: u8,
     },
 }
@@ -417,10 +427,16 @@ impl KeyInput {
                     .ok()
                     .filter(|mode| (1..=14).contains(mode))?,
             },
+            5 => KeyDevice::Pov {
+                mode: u8::try_from(flags & 0x0F).ok()?,
+            },
             _ => return None,
         };
-        // The mouse and the stick read the low nibble as their mode, not as directions.
-        let mouse = matches!(device, KeyDevice::Mouse { .. } | KeyDevice::Stick { .. });
+        // The mouse, the stick and the hat read the low nibble as their mode, not as directions.
+        let mouse = matches!(
+            device,
+            KeyDevice::Mouse { .. } | KeyDevice::Stick { .. } | KeyDevice::Pov { .. }
+        );
         Some(Self {
             dest,
             directions: if mouse {
@@ -497,7 +513,7 @@ impl KeyInput {
             KeyDevice::Keyboard { key } => keyboard_code(input, key, self.read, wait),
             KeyDevice::Pad { key } => pad_code(input, key, self.read, wait),
             KeyDevice::Mouse { mode } => mouse_code(input, mode, self.read, wait.is_some()),
-            KeyDevice::Stick { .. } => 0,
+            KeyDevice::Stick { .. } | KeyDevice::Pov { .. } => 0,
         }
     }
 
@@ -533,7 +549,7 @@ impl KeyInput {
                         .fold(0, i32::max),
                 }
             }
-            KeyDevice::Mouse { .. } | KeyDevice::Stick { .. } => 0,
+            KeyDevice::Mouse { .. } | KeyDevice::Stick { .. } | KeyDevice::Pov { .. } => 0,
             KeyDevice::Pad { key } => {
                 let count = |code: i32| {
                     usize::try_from(code.saturating_sub(PAD_CODE_FIRST).saturating_add(1))

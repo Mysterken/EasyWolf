@@ -941,8 +941,10 @@ fn key_input_issues(args: &[i32], issues: &mut Issues) {
             "stick read mode {} is outside 1..=14",
             flags & 0x0F
         ));
-    } else if device > 4 {
-        issues.skipped(format!("key input device {device} (touch) is not decoded"));
+    } else if device > 5 {
+        issues.skipped(format!(
+            "key input device {device} (touch or later) is not decoded"
+        ));
     } else {
         issues.skipped(format!(
             "key input direction mode {} is past the eight",
@@ -2463,8 +2465,10 @@ mod tests {
 
     #[test]
     fn key_inputs_must_decode() {
-        // Basic keys, the keyboard, the mouse wheel, the analog stick's modes 1 and 14.
-        for flags in [0x11, 0x100, 0x1_0103, 0x303, 0x401, 0x40E] {
+        // Basic keys, the keyboard, the mouse wheel, the analog stick's modes 1 and 14, the POV hat.
+        for flags in [
+            0x11, 0x100, 0x1_0103, 0x303, 0x401, 0x40E, 0x500, 0x50F, 0x581,
+        ] {
             assert!(run(&[], &[command(123, &[2_000_001, flags])]).is_empty());
         }
         // Stick modes 0 and 15, the touch device, a read past frames held, a
@@ -2473,7 +2477,7 @@ mod tests {
         for (args, bit) in [
             (vec![2_000_001, 0x400], "stick mode 0"),
             (vec![2_000_001, 0x40F], "stick mode 15"),
-            (vec![2_000_001, 0x500], "device"),
+            (vec![2_000_001, 0x600], "device"),
             (vec![2_000_001, 0x5_0000], "read"),
             (vec![2_000_001, 0x304], "mouse"),
             (vec![2_000_001, 0x20_0000], "bits"),

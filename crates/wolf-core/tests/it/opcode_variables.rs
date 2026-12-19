@@ -1319,6 +1319,27 @@ fn key_waits_block_until_a_masked_key_is_pressed() {
 }
 
 #[test]
+fn pov_hat_poll_stores_zero_and_is_not_skipped() {
+    let (mut interpreter, mut world) = run(&[command(123, &[2_000_001, 0x501]), message("after")]);
+    world.variables.set_int(SCOPE, 2_000_001, 777);
+    assert_eq!(interpreter.resume(&NONE, &mut world), shown("after"));
+    assert_eq!(world.variables.get_int(SCOPE, 2_000_001), 0);
+    assert!(!interpreter.is_waiting_for_key());
+}
+
+#[test]
+fn pov_hat_wait_never_answers_while_centered() {
+    let (mut interpreter, mut world) = run(&[command(123, &[2_000_001, 0x581]), message("after")]);
+    for _ in 0..5 {
+        assert_eq!(interpreter.resume(&NONE, &mut world), None);
+        assert!(interpreter.is_waiting_for_key());
+    }
+    let pressed = ControlInput::press(keys(|k| k.up = true));
+    assert_eq!(interpreter.resume(&pressed, &mut world), None);
+    assert!(interpreter.is_waiting_for_key());
+}
+
+#[test]
 fn a_press_is_spent_once() {
     // The confirm that closes a message does not also answer the key
     // wait right after it.
