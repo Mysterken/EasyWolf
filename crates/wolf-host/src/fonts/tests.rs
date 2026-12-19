@@ -8,7 +8,8 @@ use crate::files::MemoryFiles;
 use pretty_assertions::assert_eq;
 use wolf_parsers::wolfx::test_support::{Wrap, font_with, wrap};
 use wolf_render::test_font::{
-    TEST_GLYPHS, TestGlyph, synthetic_font, synthetic_font_with, synthetic_font_with_tables,
+    TEST_GLYPHS, TestGlyph, synthetic_font, synthetic_font_named, synthetic_font_with,
+    synthetic_font_with_tables,
 };
 
 fn library(families: &[&str]) -> FontLibrary {
@@ -410,17 +411,93 @@ fn a_named_sub_font_aliases_too() {
     assert_eq!(engine.font_name(1), Some("Liberation Sans"));
 }
 
+/// A library holding the face of family `Own Gothic`, full name `Own Gothic Medium` and
+/// `PostScript` name `OwnGothic-Medium`.
+fn own_gothic() -> FontLibrary {
+    let mut library = FontLibrary::new();
+    library.add_font_data(synthetic_font_named(
+        "Own Gothic",
+        "Own Gothic Medium",
+        "OwnGothic-Medium",
+    ));
+    library
+}
+
 #[test]
-fn only_a_family_name_finds_a_face() {
-    // GDI matches `lfFaceName` against families: a face's full name ("JK Gothic M Medium" of
-    // the family "JK Gothic M") or PostScript name ("JKGothicM-Medium", "Arial-Black") is not one.
-    // The synthetic font has the one name for every name ID.
-    let library = library(&["JK Gothic M", "Arial-Black", "Segoe UI"]);
-    assert_eq!(library.find("JK Gothic M").unwrap().family, "JK Gothic M");
-    assert_eq!(library.find("JK Gothic M Medium"), None);
-    assert_eq!(library.find("Arial Black"), None);
-    assert_eq!(library.find("Arial-Black").unwrap().family, "Arial-Black");
-    assert_eq!(library.find("Segoe UI").unwrap().family, "Segoe UI");
+fn a_games_own_font_is_also_found_by_full_name_or_file_name() {
+    let system = library(&["MS Gothic"]);
+    let mut engine = FontEngine::new();
+    for name in [
+        "Own Gothic",
+        "Own Gothic Medium",
+        "Own Gothic Medium.ttf",
+        "Own Gothic.OTF",
+        "own gothic medium.TTC",
+    ] {
+        assign_fonts(&mut engine, &names([name; 4]), &own_gothic(), Some(&system));
+        for slot in 0..FONT_SLOTS {
+            // The engine reports a loaded face by its full name.
+            assert_eq!(
+                engine.font_name(slot),
+                Some("Own Gothic Medium"),
+                "{name} in {slot}"
+            );
+        }
+    }
+    // A PostScript name is no name, and only one extension is dropped.
+    for name in [
+        "OwnGothic-Medium",
+        "Own Gothic Medium.ttf.ttf",
+        "Own Gothic Medium.woff",
+    ] {
+        assign_fonts(
+            &mut engine,
+            &names([name, "", "", ""]),
+            &own_gothic(),
+            Some(&system),
+        );
+        assert_eq!(engine.font_name(0), Some("MS Gothic"), "{name}");
+    }
+    // The preview of the primary face finds it too.
+    let face = primary_face(
+        "Own Gothic Medium",
+        &own_gothic(),
+        Some(&system),
+        fontdb::Weight::NORMAL,
+    );
+    assert_eq!(face.map(|face| face.family).as_deref(), Some("Own Gothic"));
+}
+
+#[test]
+fn an_installed_font_is_found_by_its_family_name_alone() {
+    let mut system = own_gothic();
+    system.add_font_data(synthetic_font("MS Gothic"));
+    let mut engine = FontEngine::new();
+    for name in ["Own Gothic Medium", "Own Gothic.ttf"] {
+        assign_fonts(
+            &mut engine,
+            &names([name, "", "", ""]),
+            &FontLibrary::new(),
+            Some(&system),
+        );
+        assert_eq!(engine.font_name(0), Some("MS Gothic"), "{name}");
+    }
+}
+
+#[test]
+fn a_family_match_anywhere_wins_over_a_full_name() {
+    // The installed family of that name, not the game's face of that full name.
+    let system = library(&["Own Gothic Medium", "MS Gothic"]);
+    let face = primary_face(
+        "Own Gothic Medium",
+        &own_gothic(),
+        Some(&system),
+        fontdb::Weight::NORMAL,
+    );
+    assert_eq!(
+        face.map(|face| face.family).as_deref(),
+        Some("Own Gothic Medium")
+    );
 }
 
 #[test]
@@ -430,7 +507,7 @@ fn a_slot_naming_no_family_takes_ms_gothic() {
     let mut engine = FontEngine::new();
     assign_fonts(
         &mut engine,
-        &names(["JK Gothic M Medium", "Nowhere", "JK Gothic M", ""]),
+        &names(["JKGothicM-Medium", "Nowhere", "JK Gothic M", ""]),
         &game,
         Some(&system),
     );
@@ -447,7 +524,7 @@ fn without_ms_gothic_an_unknown_family_takes_the_stand_in_chain() {
     let mut engine = FontEngine::new();
     assign_fonts(
         &mut engine,
-        &names(["JK Gothic M Medium", "", "", ""]),
+        &names(["Own Gothic Medium", "", "", ""]),
         &FontLibrary::new(),
         Some(&system),
     );
@@ -519,14 +596,14 @@ fn sub_font_target_weights_follow_the_family_name() {
 fn sub_font_arial_black_resolves_heavy_weight_when_aliasing_or_falling_back() {
     // Aliased to a sans family: its heaviest face, not the Regular one.
     let sans = weighted_library(&[("Liberation Sans", &[400, 700])]);
-    let face = find_slot_face(1, "Arial Black", &[&sans]).unwrap();
+    let face = find_slot_face(1, "Arial Black", &FontLibrary::new(), &[&sans]).unwrap();
     assert_eq!(
         (face.family.as_str(), face.weight),
         ("Liberation Sans", 700)
     );
     // Falling back to a primary stand-in: its Black face when it has one.
     let cjk = weighted_library(&[("Noto Sans CJK JP", &[400, 700, 900])]);
-    let face = find_slot_face(1, "Arial Black", &[&cjk]).unwrap();
+    let face = find_slot_face(1, "Arial Black", &FontLibrary::new(), &[&cjk]).unwrap();
     assert_eq!(
         (face.family.as_str(), face.weight),
         ("Noto Sans CJK JP", 900)
@@ -540,21 +617,25 @@ fn sub_font_arial_black_resolves_heavy_weight_when_aliasing_or_falling_back() {
     );
     assert_eq!(engine.loaded_slots(), [0, 1]);
     // The primary font stays at its own weight.
-    let primary = find_slot_face(0, "Segoe UI", &[&cjk]).unwrap();
+    let primary = find_slot_face(0, "Segoe UI", &FontLibrary::new(), &[&cjk]).unwrap();
     assert_eq!(primary.weight, 400);
 }
 
 #[test]
 fn style_suffixes_in_a_family_name_select_that_weight_of_the_base_family() {
     let segoe = weighted_library(&[("Segoe UI", &[400, 600, 700])]);
-    let weight = |slot, name| find_slot_face(slot, name, &[&segoe]).unwrap().weight;
+    let weight = |slot, name| {
+        find_slot_face(slot, name, &FontLibrary::new(), &[&segoe])
+            .unwrap()
+            .weight
+    };
     assert_eq!(weight(1, "Segoe UI Bold"), 700);
     assert_eq!(weight(1, "Segoe UI Semibold"), 600);
     assert_eq!(weight(0, "Segoe UI Bold"), 700);
     assert_eq!(weight(1, "Segoe UI"), 400);
     // A missing base family still aliases at the suffix's weight.
     let liberation = weighted_library(&[("Liberation Sans", &[400, 700])]);
-    let face = find_slot_face(1, "Segoe UI Bold", &[&liberation]).unwrap();
+    let face = find_slot_face(1, "Segoe UI Bold", &FontLibrary::new(), &[&liberation]).unwrap();
     assert_eq!(
         (face.family.as_str(), face.weight),
         ("Liberation Sans", 700)
@@ -629,19 +710,31 @@ fn the_noto_arabic_family_wins_over_the_windows_faces() {
     let mut system = FontLibrary::new();
     system.add_font_data(font_covering("Arial", &ARABIC_FORMS));
     system.add_font_data(font_covering("Noto Sans Arabic", &ARABIC_FORMS));
-    let regular = find_slot_face(3, "Noto Naskh Arabic Regular 2", &[&system]).unwrap();
+    let regular = find_slot_face(
+        3,
+        "Noto Naskh Arabic Regular 2",
+        &FontLibrary::new(),
+        &[&system],
+    )
+    .unwrap();
     assert_eq!(regular.family, "Noto Sans Arabic");
     let mut system = FontLibrary::new();
     system.add_font_data(font_covering("Arial", &ARABIC_FORMS));
     system.add_font_data(font_covering("Segoe UI", &ARABIC_FORMS));
-    let face = find_slot_face(3, "Noto Naskh Arabic Regular 2", &[&system]).unwrap();
+    let face = find_slot_face(
+        3,
+        "Noto Naskh Arabic Regular 2",
+        &FontLibrary::new(),
+        &[&system],
+    )
+    .unwrap();
     assert_eq!(face.family, "Arial");
 }
 
 #[test]
 fn a_numbered_font_name_finds_its_base_family_in_the_named_weight() {
     let naskh = weighted_library(&[("Noto Naskh Arabic", &[400, 700])]);
-    let weight = |name| find_slot_face(3, name, &[&naskh]).unwrap();
+    let weight = |name| find_slot_face(3, name, &FontLibrary::new(), &[&naskh]).unwrap();
     let regular = weight("Noto Naskh Arabic Regular 2");
     assert_eq!(
         (regular.family.as_str(), regular.weight),
@@ -659,9 +752,12 @@ fn the_arabic_chain_serves_arabic_names_only() {
     // Tahoma is on the Arabic chain and on no other.
     let mut system = FontLibrary::new();
     system.add_font_data(font_covering("Tahoma", &ARABIC_FORMS));
-    let face = find_slot_face(3, "Droid Arabic Kufi", &[&system]).unwrap();
+    let face = find_slot_face(3, "Droid Arabic Kufi", &FontLibrary::new(), &[&system]).unwrap();
     assert_eq!(face.family, "Tahoma");
-    assert_eq!(find_slot_face(3, "onryou", &[&system]), None);
+    assert_eq!(
+        find_slot_face(3, "onryou", &FontLibrary::new(), &[&system]),
+        None
+    );
 }
 
 #[test]
@@ -671,7 +767,7 @@ fn vertical_at_prefix_in_font_family_is_stripped_to_match_base_family() {
     assert_eq!(library.find("＠ＭＳ 明朝").unwrap().family, "MS Mincho");
     assert_eq!(library.find("@MS Mincho").unwrap().family, "MS Mincho");
     assert_eq!(library.find("@"), None);
-    let found = find_slot_face(2, "@ＭＳ 明朝", &[&library]).unwrap();
+    let found = find_slot_face(2, "@ＭＳ 明朝", &FontLibrary::new(), &[&library]).unwrap();
     assert_eq!(found.family, "MS Mincho");
 }
 
@@ -687,9 +783,15 @@ fn empty_sub_font_slots_remain_unassigned() {
     );
     assert_eq!(engine.loaded_slots(), [0]);
     for slot in 1..FONT_SLOTS {
-        assert_eq!(find_slot_face(slot, "", &[&system]), None);
+        assert_eq!(
+            find_slot_face(slot, "", &FontLibrary::new(), &[&system]),
+            None
+        );
     }
-    assert_eq!(find_slot_face(3, " ", &[&system]), None);
+    assert_eq!(
+        find_slot_face(3, " ", &FontLibrary::new(), &[&system]),
+        None
+    );
 }
 
 #[test]
@@ -706,10 +808,13 @@ fn named_sub_font_missing_from_host_falls_back_to_primary_fallbacks() {
     assert_eq!(engine.font_name(2), Some("Noto Sans CJK JP"));
     // A bold sub-font takes the stand-in's bold face.
     let cjk = weighted_library(&[("Noto Sans CJK JP", &[400, 700])]);
-    let face = find_slot_face(2, "onryou Bold", &[&cjk]).unwrap();
+    let face = find_slot_face(2, "onryou Bold", &FontLibrary::new(), &[&cjk]).unwrap();
     assert_eq!(face.weight, 700);
     // Nothing to stand in: the slot stays empty.
-    assert_eq!(find_slot_face(2, "onryou", &[&FontLibrary::new()]), None);
+    assert_eq!(
+        find_slot_face(2, "onryou", &FontLibrary::new(), &[&FontLibrary::new()]),
+        None
+    );
 }
 
 #[test]
@@ -976,7 +1081,7 @@ fn the_primary_weight_is_what_gdi_matches_for_lf_weight_500() {
 #[test]
 fn an_unadorned_family_prefers_regular_over_semibold_on_a_tie() {
     let segoe = weighted_library(&[("Segoe UI", &[400, 600, 700])]);
-    let face = find_slot_face(0, "Segoe UI", &[&segoe]).unwrap();
+    let face = find_slot_face(0, "Segoe UI", &FontLibrary::new(), &[&segoe]).unwrap();
     assert_eq!(face.weight, 400);
     let face = segoe
         .find_with_weight("Segoe UI", DEFAULT_UI_FONT_WEIGHT)
@@ -987,10 +1092,10 @@ fn an_unadorned_family_prefers_regular_over_semibold_on_a_tie() {
 #[test]
 fn an_unknown_family_probes_yu_gothic_ui_before_ms_gothic() {
     let both = library(&["MS Gothic", "Yu Gothic UI"]);
-    let face = find_slot_face(1, "No Such Family", &[&both]).unwrap();
+    let face = find_slot_face(1, "No Such Family", &FontLibrary::new(), &[&both]).unwrap();
     assert_eq!(face.family, "Yu Gothic UI");
     let only_ms = library(&["MS Gothic"]);
-    let face = find_slot_face(1, "No Such Family", &[&only_ms]).unwrap();
+    let face = find_slot_face(1, "No Such Family", &FontLibrary::new(), &[&only_ms]).unwrap();
     assert_eq!(face.family, "MS Gothic");
 }
 

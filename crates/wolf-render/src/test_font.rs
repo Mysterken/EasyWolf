@@ -67,6 +67,18 @@ pub fn synthetic_font(name: &str) -> Vec<u8> {
     synthetic_font_with(name, &TEST_GLYPHS, 800)
 }
 
+/// [`synthetic_font`] whose full name and `PostScript` name differ from its family name.
+pub fn synthetic_font_named(family: &str, full: &str, postscript: &str) -> Vec<u8> {
+    assemble_font(
+        [family, full, postscript],
+        &TEST_GLYPHS,
+        800,
+        [0, 1, 0, 0],
+        truetype_outlines(&TEST_GLYPHS),
+        Vec::new(),
+    )
+}
+
 /// [`synthetic_font`] with only `glyphs` and the given `ascent` (units of
 /// 1000 to the em; the descent is the rest of the em), for tests of fonts
 /// that differ in coverage and baseline.
@@ -83,7 +95,7 @@ pub fn synthetic_font_with_tables(
     extra: Vec<([u8; 4], Vec<u8>)>,
 ) -> Vec<u8> {
     assemble_font(
-        name,
+        [name; 3],
         glyphs,
         ascent,
         [0, 1, 0, 0],
@@ -142,7 +154,7 @@ pub fn synthetic_cff2_font(name: &str, glyphs: &[TestGlyph], charstrings: &[Vec<
     cff2.extend([0; 4]); // region list: axis count, region count
     cff2.extend([0; 6]); // data: item count, word delta count, region index count
     assemble_font(
-        name,
+        [name; 3],
         glyphs,
         800,
         *b"OTTO",
@@ -194,7 +206,7 @@ fn truetype_outlines(glyphs: &[TestGlyph]) -> Vec<([u8; 4], Vec<u8>)> {
 /// The font of `glyphs` as an sfnt of `version`: `outlines`, `extra`, and
 /// the metric, `cmap` and `name` tables.
 fn assemble_font(
-    name: &str,
+    names: [&str; 3],
     glyphs: &[TestGlyph],
     ascent: i16,
     version: [u8; 4],
@@ -216,7 +228,7 @@ fn assemble_font(
         (*b"hhea", hhea_table(ascent, glyph_count)),
         (*b"hmtx", hmtx),
         (*b"maxp", maxp),
-        (*b"name", name_table(name)),
+        (*b"name", name_table(names)),
     ];
     tables.extend(outlines);
     tables.extend(extra);
@@ -284,26 +296,26 @@ fn cmap_table(glyphs: &[TestGlyph]) -> Vec<u8> {
 
 /// The `name` table: the family (ID 1), full name (4) and PostScript name (6), all the
 /// one UTF-16BE string.
-fn name_table(name: &str) -> Vec<u8> {
+fn name_table(names: [&str; 3]) -> Vec<u8> {
     let be16 = |v: u16| v.to_be_bytes().to_vec();
-    let utf16: Vec<u8> = name.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let strings = names.map(|name| {
+        name.encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect::<Vec<u8>>()
+    });
     let mut name_table = Vec::new();
     name_table.extend(be16(0));
     name_table.extend(be16(3));
     name_table.extend(be16(6 + 3 * 12));
-    for (id, offset) in [(1u16, 0u16), (4, 0), (6, 0)] {
-        for v in [
-            3u16,
-            1,
-            0x409,
-            id,
-            u16::try_from(utf16.len()).unwrap(),
-            offset,
-        ] {
+    let mut offset = 0u16;
+    for (id, string) in [1u16, 4, 6].into_iter().zip(&strings) {
+        let length = u16::try_from(string.len()).unwrap();
+        for v in [3u16, 1, 0x409, id, length, offset] {
             name_table.extend(be16(v));
         }
+        offset += length;
     }
-    name_table.extend(utf16);
+    name_table.extend(strings.concat());
     name_table
 }
 
