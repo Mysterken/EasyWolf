@@ -153,12 +153,12 @@ mod tests {
     }
 
     #[test]
-    fn a_fixture_of_data_files_is_a_game_with_stand_in_graphics() {
+    fn a_fixture_of_data_files_is_a_complete_game_without_base_tileset_names() {
         let data = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../wolf-parsers/tests/fixtures/blank_project/Data");
         let loaded = AssetLoader::load_from(Some(open_dir_files(&data)));
         require_game(&loaded, &data).unwrap();
-        assert!(require_complete(&loaded, &data).is_err());
+        require_complete(&loaded, &data).unwrap();
     }
 
     #[test]
