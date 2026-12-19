@@ -626,13 +626,13 @@ const MIN_SCALED_ADVANCE: i32 = 3;
 
 /// The width of a placed glyph: its font's advance plus its border width on
 /// each side, in screen pixels at any scale (a bordered cell grows by the edge size both left and right, and
-/// the face sits in the middle of it, see [`place_glyph`]), and the scale
-/// again for a bordered ASCII space.
+/// the face sits in the middle of it, see [`place_glyph`]), and 2 more for a bordered ASCII space
+/// (the scale before Ver 3.00, [`FontEngine::set_bordered_space_two_px`]).
 fn glyph_width(fonts: &FontEngine, pen: &Pen, glyph: PlacedGlyph) -> i32 {
     let advance = fonts.advance(glyph.font, glyph.c, glyph.size);
     let border = i32::from(glyph.style.border_width);
     let space_extra = if border > 0 && glyph.c == ' ' {
-        pen.scale
+        fonts.bordered_space_extra(pen.scale)
     } else {
         0
     };
@@ -828,9 +828,9 @@ mod tests {
     fn line_spacing_and_centering_place_the_enemy_box() {
         // CE 179 lines 197 / 203: name and HP line, centered, no spacing.
         let text = laid_out("\\-[1]<C>\\E\\space[0]\\f[6]Black Dragon\nHP \\font[1]2000");
-        // 11 letters at 9 and a space at 10: 109 wide; "HP 2000" is
-        // 64, centered: 22 in, and the face one pixel into its cell.
-        assert_eq!((text.width, text.height), (109, 16));
+        // 11 letters at 9 and a space at 11: 110 wide; "HP 2000" is
+        // 65, centered: 22 in, and the face one pixel into its cell.
+        assert_eq!((text.width, text.height), (110, 16));
         let first_of_line_2 = text.glyphs[12];
         assert_eq!(
             (first_of_line_2.c, first_of_line_2.x, first_of_line_2.y),
@@ -1099,24 +1099,24 @@ mod tests {
     }
 
     #[test]
-    fn a_bordered_glyph_is_as_wide_as_its_border_twice_and_a_space_the_scale_more() {
+    fn a_bordered_glyph_is_as_wide_as_its_border_twice_and_a_space_two_pixels_more() {
         // A bordered cell grows by the edge size on both sides, and a bordered
-        // ASCII space adds the scale again; the face sits one border in. Under
-        // `\E\-[1]` the letter spacing takes the scale off each advance. `\E`'s border is
-        // 1 screen pixel at either scale.
-        let fonts = vector_fonts();
-        let xs = |raw: &str, scale| {
-            layout_with_images_scaled(&fonts, &expand(raw, |_, _| None), |_| None, scale)
+        // ASCII space adds 2 screen pixels at any scale; the face sits one border
+        // in. Under `\E\-[1]` the letter spacing takes the scale off each advance.
+        // `\E`'s border is 1 screen pixel at either scale.
+        let mut fonts = vector_fonts();
+        let xs = |fonts: &FontEngine, raw: &str, scale| {
+            layout_with_images_scaled(fonts, &expand(raw, |_, _| None), |_| None, scale)
                 .glyphs
                 .iter()
                 .map(|g| g.x)
                 .collect::<Vec<_>>()
         };
         for scale in [1u32, 2] {
-            let (plain, border) = (xs("l l", scale), 1);
+            let (plain, border) = (xs(&fonts, "l l", scale), 1);
             // `\-[1]` is scaled: it takes the scale off each advance.
             let spacing = i32::try_from(scale).unwrap();
-            let bordered = xs("\\E\\-[1]l l", scale);
+            let bordered = xs(&fonts, "\\E\\-[1]l l", scale);
             assert_eq!(bordered[0], border, "the face sits a border into its cell");
             assert_eq!(
                 bordered[1] - bordered[0],
@@ -1125,9 +1125,24 @@ mod tests {
             );
             assert_eq!(
                 bordered[2] - bordered[1],
-                plain[2] - plain[1] + 2 * border + spacing - spacing,
-                "bordered space: advance + 2 borders + scale - spacing"
+                plain[2] - plain[1] + 2 * border + 2 - spacing,
+                "bordered space: advance + 2 borders + 2 - spacing"
             );
+            let wide = xs(&fonts, "\\wE[3]l l", scale);
+            assert_eq!(
+                wide[2] - wide[1],
+                plain[2] - plain[1] + 2 * 3 + 2,
+                "the space extra is 2 for any border"
+            );
+            // Before 3.00 the extra is the scale.
+            fonts.set_bordered_space_two_px(false);
+            let old = xs(&fonts, "\\E\\-[1]l l", scale);
+            assert_eq!(
+                old[2] - old[1],
+                plain[2] - plain[1] + 2 * border + spacing - spacing,
+                "v2: advance + 2 borders + scale - spacing"
+            );
+            fonts.set_bordered_space_two_px(true);
         }
     }
 
