@@ -298,6 +298,8 @@ Integration tests for `wolf-core`, `wolf-host`, and `wolf-parsers` are grouped i
 
 Heavy Cargo recipes run through `tools/cargo-slot.sh`, which caps concurrent Cargo builds on the machine (`EASYWOLF_SLOTS` and `EASYWOLF_JOBS`, configurable in `.config/local.env` or `~/.config/easywolf/build.env`). Set `EASYWOLF_SLOTS=99` to disable slot waiting on a dedicated machine.
 
+On native Windows, where `flock` does not exist, the same script hands the command to `tools/machine_lock.py`. It keeps one machine-wide lock under `%LOCALAPPDATA%\EasyWolf\locks` and, before it starts the command, waits until at least 3 GiB of RAM is free (`EASYWOLF_MIN_FREE_GIB`, `0` turns the check off; `EASYWOLF_RAM_WAIT_S` bounds the wait). While it waits it names the process that holds the lock. A holder that exits or crashes frees the lock at once. `just slot= <recipe>` bypasses it. Python tools use `machine_lock("game")` the same way to run one game executable at a time.
+
 ### Game-Agnostic Tests vs. Official Sample Tests
 
 - **Tier 1 (`just check` / `just test-tier1`):** Requires no external games or downloads. Tests build synthetic fixtures in memory or read small synthetic data in `crates/wolf-parsers/tests/fixtures/`. Running `EASYWOLF_FIXTURES=/nonexistent just test-fast` verifies zero external game files are touched.

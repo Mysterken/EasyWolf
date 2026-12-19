@@ -30,6 +30,9 @@ import? 'local.just'
 # EASYWOLF_SLOTS=99 to turn the wait off. A machine keeps its own limits (and the nextest profile and
 # thread count) in the git-ignored .config/local.env, which the script reads.
 slot := "tools/cargo-slot.sh "
+# The recipes below build or run cargo without a slot on Linux and macOS. On native Windows they wait
+# for the same machine-wide lock; `slot=` on the command line turns both off.
+winslot := if os_family() == "windows" { slot } else { "" }
 
 [private]
 default:
@@ -266,7 +269,7 @@ desktop-dev GAME=game *EXTRA:
 [group('desktop')]
 [doc('Build the workspace (debug)')]
 build:
-    cargo build --workspace
+    {{winslot}}cargo build --workspace
 
 # --- web ----------------------------------------------------------------------------------------
 
@@ -395,40 +398,40 @@ package-desktop-macos GAME=game OUT="dist/desktop" COMPRESS="none":
 [group('audit')]
 [doc("Lint a game's event code and assets statically")]
 audit-static GAME=game:
-    cargo run -p wolf-tools --bin audit_game_static -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }}
+    {{winslot}}cargo run -p wolf-tools --bin audit_game_static -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }}
 
 # GAME as for `audit-static`. Loads each map and runs it a few ticks: no panics, missing assets or
 # runaway event loops.
 [group('audit')]
 [doc('Run every map of a game headlessly')]
 sweep-maps GAME=game:
-    cargo run -p wolf-tools --bin sweep_maps -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }}
+    {{winslot}}cargo run -p wolf-tools --bin sweep_maps -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }}
 
 # GAME as for `audit-static`. MAPS: most maps to visit. TICKS: most ticks. EXTRA: more flags, for
 # example --exits-first.
 [group('audit')]
 [doc('Explore a game headlessly with the bot')]
 explore GAME=game MAPS="5" TICKS="3000" *EXTRA:
-    cargo run -p wolf-tools --bin explore_game -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }} --max-maps {{MAPS}} --max-ticks {{TICKS}} {{EXTRA}}
+    {{winslot}}cargo run -p wolf-tools --bin explore_game -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }} --max-maps {{MAPS}} --max-ticks {{TICKS}} {{EXTRA}}
 
 # GAME as for `audit-static`. Random walks, random answers and mashed keys. TICKS: most ticks.
 # EXTRA: more flags, for example --seed 7 --log-errors.
 [group('audit')]
 [doc('Fuzz a game headlessly with the bot')]
 fuzz GAME=game TICKS="5000" *EXTRA:
-    cargo run -p wolf-tools --bin explore_game -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }} --fuzz --max-ticks {{TICKS}} {{EXTRA}}
+    {{winslot}}cargo run -p wolf-tools --bin explore_game -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }} --fuzz --max-ticks {{TICKS}} {{EXTRA}}
 
 # GAME as for `audit-static`. No panics and bounded call depth.
 [group('audit')]
 [doc('Fuzz every common event with boundary arguments')]
 fuzz-ce GAME=game:
-    cargo run -p wolf-tools --bin fuzz_common_events -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }}
+    {{winslot}}cargo run -p wolf-tools --bin fuzz_common_events -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }}
 
 # GAME as for `audit-static`. MAP: an id or a name. For comparison with the editor's own view.
 [group('audit')]
 [doc('Render one map to a stitched PNG')]
 render-map GAME=game MAP="3" *EXTRA:
-    cargo run -p wolf-tools --bin render_map -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }} {{MAP}} {{EXTRA}}
+    {{winslot}}cargo run -p wolf-tools --bin render_map -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }} {{MAP}} {{EXTRA}}
 
 # Runs static lint, map sweep and fast bot exploration across every game in a local games
 # directory (`DIR`), several games at a time, and prints one table. Exits 1 when a game
@@ -437,14 +440,14 @@ render-map GAME=game MAP="3" *EXTRA:
 [group('audit')]
 [doc('Stress-test the entire game corpus in parallel')]
 audit-corpus DIR=".targets/woditor_games" *EXTRA:
-    cargo run -p wolf-tools --profile audit --bin audit_corpus -- --dir {{quote(DIR)}} {{EXTRA}}
+    {{winslot}}cargo run -p wolf-tools --profile audit --bin audit_corpus -- --dir {{quote(DIR)}} {{EXTRA}}
 
 # Boots reference editor builds and Sample Games when present locally, 120 ticks each, and
 # checks they load, keep era invariants and skip no opcode; absent folders are skipped.
 [group('audit')]
 [doc('Multi-era boot matrix over local reference builds')]
 test-eras:
-    cargo run -p wolf-tools --bin check_eras
+    {{winslot}}cargo run -p wolf-tools --bin check_eras
 
 # Plays a game without a window (GAME, default EASYWOLF_DATA_DIR, else the blank project), a render
 # after every tick, and prints the P50/P95/P99/P99.9 latencies of each frame phase the engine
@@ -462,7 +465,7 @@ bench GAME=game TICKS="600" *EXTRA:
 [group('audit')]
 [doc("Verify engine memory usage against hard ceiling budgets")]
 audit-mem:
-    cargo run -p wolf-tools --profile audit --features mem-stats --bin audit_memory
+    {{winslot}}cargo run -p wolf-tools --profile audit --features mem-stats --bin audit_memory
 
 # Needs nightly and cargo-fuzz only for a real run (cargo install cargo-fuzz --locked, then
 # `cargo +nightly fuzz run fuzz_map`, from the repository root). The smoke test needs neither: it

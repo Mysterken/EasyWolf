@@ -16,7 +16,7 @@
 #                 of 5:57, 93 % of the compilations hit. The workspace crates and the Slint UI mostly
 #                 miss. Do not export CARGO_TARGET_DIR with a different value per run: sccache hashes
 #                 it, and every compilation would miss (pass --target-dir instead).
-# Slots are flock(1) locks: the kernel frees one when its command exits, even after a crash or kill.
+# Slots are flock(1) locks (on native Windows: tools/machine_lock.py, a single lock plus a free-RAM check): the kernel frees one when its command exits, even after a crash or kill.
 #
 # Local limits. The values above are defaults; this machine's own limits go in a file of KEY=VALUE
 # lines (blank lines and # comments allowed), so no shell has to export them:
@@ -69,6 +69,16 @@ if [ "${EASYWOLF_SCCACHE:-1}" != 0 ] && [ -z "${RUSTC_WRAPPER:-}" ] && command -
     export RUSTC_WRAPPER=sccache SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-30G}"
 fi
 
+# Native Windows (Git Bash) has no flock(1): tools/machine_lock.py holds one machine-wide lock and
+# waits for free RAM instead (EASYWOLF_MIN_FREE_GIB, default 3). Other systems keep the slots below.
+case "$(uname -s 2>/dev/null)" in
+    MINGW* | MSYS* | CYGWIN*)
+        export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$jobs}"
+        py=python3
+        command -v python3 >/dev/null 2>&1 || py=python
+        exec "$py" "$(dirname "$0")/machine_lock.py" run --name cargo -- "$@"
+        ;;
+esac
 waited=0
 while true; do
     for ((i = 0; i < slots; i++)); do
