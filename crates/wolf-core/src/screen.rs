@@ -10,11 +10,11 @@
 //! current value to the new one over the command's frames + 1.
 //!
 //! Game.exe draws the map with `DxLib`'s draw brightness set to
-//! `255 + offset` (at most 255), then, for positive offsets, a second
-//! additive pass: a channel `v` becomes
-//! `v × (255 + offset) / 255`. Pictures take only the darkening part, and
-//! only pictures with negative IDs (Game.dat adjusted version 306 and
-//! later).
+//! `255 + offset` (at most 255), so a darkening channel `v` becomes
+//! `v × (255 + offset) / 255`. A positive offset is added to every pixel
+//! drawn so far, `min(v + offset, 255)`, once over the whole map scene.
+//! Pictures with positive IDs take no tone; pictures with negative IDs take
+//! the brightening, and the darkening from Game.dat adjusted version 306.
 //!
 //! With header bit 24, "(Flash)" in the editor, command 151 flashes the
 //! screen instead ([`ScreenTone::flash`]): it keeps the color

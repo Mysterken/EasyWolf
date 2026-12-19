@@ -1886,8 +1886,8 @@ mod tests {
         assert!(display.target_groups.groups[0] == first);
 
         // A full-screen effect leaves the frame in the other target.
-        // The tone multiplies by `(offset + 255) / 255`: +255 doubles red.
-        draw_frame(&mut renderer, &flat, Some([255, 0, 0]));
+        // A positive tone is added: +10 takes red from 10 to 20.
+        draw_frame(&mut renderer, &flat, Some([10, 0, 0]));
         let bytes = present_scene(gpu, &mut display, &renderer, format);
         assert_eq!(display.shown, Shown::Target(1));
         assert_eq!(pixel(&bytes, 16, 0), [20, 20, 30, 255]);

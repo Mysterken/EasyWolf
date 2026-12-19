@@ -1318,7 +1318,7 @@ struct SceneFrame<'a> {
 }
 
 /// Draws `scene` with the pictures inside it (`inside`) and tones it: the map takes the whole
-/// tone, the pictures inside it only [`SceneTone::pictures`]. With "Extend Map"
+/// tone, the pictures inside it [`SceneTone::pictures`]. With "Extend Map"
 /// the wide scene is drawn once, pictures inside it included, and toned once; its middle is
 /// the game's frame. Without it the frame itself is drawn.
 fn draw_scene_frame(

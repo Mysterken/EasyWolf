@@ -44,12 +44,14 @@ fn pixel(position: vec4<f32>) -> vec2<i32> {
     return vec2<i32>(floor(position.xy));
 }
 
-// Screen tone: `min(value * factor / 255, 255)`, `a.xyz` the factors `max(offset + 255, 0)`.
+// Screen tone: `min(value * factor / 255 + add, 255)`, `a.xyz` the factors
+// `max(min(offset, 0) + 255, 0)`, `b.xyz` the adds `clamp(offset, 0, 255)`.
 @fragment
 fn fs_tone(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let color = load(source, pixel(position));
     let factor = vec3<u32>(max(params.a.xyz, vec3<i32>(0)));
-    let rgb = min(color.rgb * factor / vec3<u32>(255u), vec3<u32>(255u));
+    let add = vec3<u32>(max(params.b.xyz, vec3<i32>(0)));
+    let rgb = min(color.rgb * factor / vec3<u32>(255u) + add, vec3<u32>(255u));
     return store(vec4<u32>(rgb, color.a));
 }
 

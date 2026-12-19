@@ -1,10 +1,11 @@
 //! The screen color tone (command 151, `wolf_core::screen`) applied to the
-//! map layer: each channel `v` becomes `v × (255 + offset) / 255`, clamped
-//! to 255. Game.exe draws the map with `DxLib`'s draw brightness at
-//! `255 + offset` (at most 255) and, for positive offsets, a second
-//! additive pass; its pictures (positive IDs) and windows are drawn
-//! without the tone, so the host applies this after the scene and before
-//! them.
+//! map screen. Per channel, a negative offset scales each value `v` to
+//! `v × (255 + offset) / 255`, and a positive one is added to it, clamped to
+//! 255, to everything drawn so far, the bare area around the map included.
+//! Game.exe draws the map with `DxLib`'s draw brightness at `255 + offset`
+//! (at most 255) and adds the positive offsets once over the finished scene;
+//! its pictures (positive IDs) and windows are drawn without the tone, so
+//! the host applies this after the scene and before them.
 //!
 //! The flash (command 151 with bit 24) is a box over the whole screen in
 //! the flash's color, alpha-blended (`DxLib` blend mode 1) at
@@ -20,28 +21,28 @@ use crate::parallel::{Split, row_strips};
 /// panorama, the tiles, the characters and the fog) and the pictures drawn inside the scene
 /// (negative IDs).
 ///
-/// Game.exe tones the map in full (darkening and brightening); a picture inside the scene takes
-/// only the darkening part (`min(255 + offset, 255)` per channel), and only from Ver 3.06
-/// (`CompatProfile::negative_picture_screen_tone`); below it the picture takes no tone. Per
-/// channel the pictures therefore take either the map's offset or none: [`Self::shared`] holds the
-/// channels both take, [`Self::map_only`] those only the map takes (each channel is in one of the
-/// two, or in neither when its offset is 0).
+/// A positive offset is added once over the whole scene, so the map and the pictures inside it
+/// always share it. Of the darkening part (`min(255 + offset, 255)` per channel) a picture inside
+/// the scene takes its share only from Ver 3.06
+/// (`CompatProfile::negative_picture_screen_tone`); below it the picture is not darkened. Per
+/// channel [`Self::shared`] holds the offsets both take, [`Self::map_only`] the darkening only the
+/// map takes (each channel is in one of the two, or in neither when its offset is 0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SceneTone {
     /// The offsets the map and the pictures inside the scene both take (`0` elsewhere).
     pub shared: [i32; 3],
-    /// The offsets only the map takes (`0` elsewhere).
+    /// The darkening offsets only the map takes (`0` elsewhere).
     pub map_only: [i32; 3],
 }
 
 impl SceneTone {
     /// The tone `offsets` (command 151's, red, green, blue) of a scene whose inside pictures take
-    /// its darkening channels when `pictures_darken` (Ver 3.06 and later), and no channel
-    /// otherwise.
+    /// its darkening channels when `pictures_darken` (Ver 3.06 and later). Brightening channels
+    /// are always shared.
     #[must_use]
     pub fn new(offsets: [i32; 3], pictures_darken: bool) -> Self {
         let shared = offsets.map(|offset| {
-            if pictures_darken && offset < 0 {
+            if pictures_darken || offset > 0 {
                 offset
             } else {
                 0
@@ -80,8 +81,8 @@ impl SceneTone {
     }
 }
 
-/// `texture` with its red, green and blue toned by `offsets` ([`apply_screen_tone`]'s per-channel
-/// scale): the image a draw at `DxLib`'s draw brightness `255 + offset` puts down. Alpha and the
+/// `texture` with its red, green and blue toned by `offsets` ([`tone_lut`]'s per-channel
+/// scale, which [`apply_screen_tone`] uses for darkening offsets): the image a draw at `DxLib`'s draw brightness `255 + offset` puts down. Alpha and the
 /// content bounds are kept.
 pub(crate) fn toned_texture(
     texture: &crate::texture::Texture,
@@ -111,7 +112,7 @@ fn tone_in(split: Split, dest: &mut FrameBuffer, offsets: [i32; 3]) {
     if offsets == [0; 3] {
         return;
     }
-    let [r_lut, g_lut, b_lut] = tone_lut(offsets);
+    let [r_lut, g_lut, b_lut] = screen_lut(offsets);
     row_strips(split, &mut dest.pixels, 1, |_, pixels| {
         for pixel in pixels {
             pixel.r = r_lut[usize::from(pixel.r)];
@@ -119,6 +120,19 @@ fn tone_in(split: Split, dest: &mut FrameBuffer, offsets: [i32; 3]) {
             pixel.b = b_lut[usize::from(pixel.b)];
         }
     });
+}
+
+/// The screen tone's table: [`tone_lut`] for a darkening channel, `min(v + offset, 255)` for a
+/// brightening one.
+fn screen_lut(offsets: [i32; 3]) -> [[u8; 256]; 3] {
+    let mut lut = tone_lut(offsets.map(|offset| offset.min(0)));
+    for (table, offset) in lut.iter_mut().zip(offsets) {
+        let add = u8::try_from(offset.clamp(0, 255)).unwrap_or(u8::MAX);
+        for out in table.iter_mut() {
+            *out = out.saturating_add(add);
+        }
+    }
+    lut
 }
 
 /// The output byte of each input byte `0..=255` for the red, green and blue channels under tone
@@ -196,7 +210,23 @@ mod tests {
         let mut fb = FrameBuffer::new(1, 1);
         fb.set_pixel(0, 0, Color::rgb(200, 100, 50));
         apply_screen_tone(&mut fb, [127, -300, 255]);
-        assert_eq!(fb.get_pixel(0, 0), Some(Color::rgb(255, 0, 100)));
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::rgb(255, 0, 255)));
+    }
+
+    #[test]
+    fn a_positive_offset_is_added_to_every_value() {
+        let mut fb = FrameBuffer::new(3, 1);
+        for (x, v) in [(0, 0), (1, 141), (2, 250)] {
+            fb.set_pixel(x, 0, Color::rgba(v, v, v, 77));
+        }
+        apply_screen_tone(&mut fb, [25; 3]);
+        for (x, v) in [(0, 25), (1, 166), (2, 255)] {
+            assert_eq!(fb.get_pixel(x, 0), Some(Color::rgba(v, v, v, 77)));
+        }
+        let mut fb = FrameBuffer::new(1, 1);
+        fb.set_pixel(0, 0, Color::rgb(200, 100, 10));
+        apply_screen_tone(&mut fb, [-178, 0, 255]);
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::rgb(60, 100, 255)));
     }
 
     #[test]

@@ -155,7 +155,8 @@ impl Paint {
     }
 
     /// This paint under the screen tone `offsets` as well (`0` unchanged): each channel's
-    /// brightness scaled by `(offset + 255) / 255`, as `apply_screen_tone` scales a pixel.
+    /// brightness scaled by `(offset + 255) / 255`, as `apply_screen_tone` darkens a pixel. The map
+    /// passes only ever take darkening offsets here.
     #[must_use]
     pub fn toned_by(self, offsets: [i32; 3]) -> Self {
         let mut bright = self.bright;
