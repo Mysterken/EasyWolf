@@ -26,8 +26,8 @@ mod state;
 pub use location::test_support;
 pub use location::{AppFolders, GAMES_DIR, LibraryLocation, SharedFolderState};
 pub use paths::{
-    LibraryPaths, NOMEDIA_NAME, NoMedia, ensure_nomedia_file, font_files_in,
-    hide_from_media_scanner,
+    LibraryPaths, NOMEDIA_NAME, NoMedia, ensure_nomedia_file, font_files_in, game_folder,
+    hide_from_media_scanner, load_game_fonts,
 };
 pub use start::{PreparedStart, StartJob};
 pub use state::LibraryState;

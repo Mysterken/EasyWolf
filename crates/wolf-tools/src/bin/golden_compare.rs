@@ -131,6 +131,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use wolf_core::{InputSnapshot, MemorySaves, RecordingAudio, SaveData, SaveFiles, VariableStore};
+use wolf_host::library::load_game_fonts;
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 use wolf_parsers::WolfEncoding;
 
@@ -2503,7 +2504,7 @@ fn boot(data_dir: &Path) -> Result<EngineHost, String> {
     game_data::require_complete(&loaded, data_dir)?;
     let mut host = EngineHost::new(loaded);
     host.set_audio(Box::new(audio));
-    host.use_system_fonts();
+    load_game_fonts(&mut host, Some(data_dir));
     host.use_high_res_ui();
     // Game.exe names the pad buttons in this machine's system language.
     host.set_system_language(wolf_host::system_language::system_default_language());

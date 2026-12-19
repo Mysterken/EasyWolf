@@ -559,7 +559,7 @@ fn attach_saves_and_fonts(
             host.add_game_fonts(archive.fonts.iter().cloned());
             host.use_system_fonts();
         }
-        None => engine::load_fonts(host, data_dir),
+        None => wolf_host::library::load_game_fonts(host, data_dir),
     }
     println!("  Fonts:       {}", fonts_summary(host));
 }

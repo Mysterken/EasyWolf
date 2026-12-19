@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use wolf_parsers::protection::is_font_file_name;
 
+use crate::EngineHost;
+
 /// The folders a library keeps its data in. The names below the roots are the engine's, the same
 /// on every platform, so a library moved between front ends keeps working.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +53,43 @@ impl LibraryPaths {
     pub fn in_root(root: &Path) -> Self {
         Self::under(root, root)
     }
+}
+
+/// The game folder of the data source `data_dir`, where the saves, the text files and the
+/// game's fonts live: the folder around a loose `Data` folder or around a `.wolf` archive given
+/// as the data source, and `data_dir` itself when it is the game folder that holds the
+/// archive (`Data.wolf` beside `Game.exe`, no loose `BasicData` or `MapData`). A folder named
+/// `Data` (any case) is always the data folder, even when it holds only the split archives
+/// (`Data/BasicData.wolf`, `Data/MapData.wolf`, ...): its parent is the game folder.
+pub fn game_folder(data_dir: &Path) -> Option<&Path> {
+    let named_data = data_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("data"));
+    let is_the_game_folder = !named_data
+        && !data_dir.is_file()
+        && !data_dir.join("BasicData").is_dir()
+        && !data_dir.join("MapData").is_dir()
+        && ["Data.wolf", "BasicData.wolf", "basicdata.wolf"]
+            .iter()
+            .any(|archive| data_dir.join(archive).is_file());
+    if is_the_game_folder {
+        Some(data_dir)
+    } else {
+        data_dir.parent()
+    }
+}
+
+/// Gives `host` the fonts around the game of the data source `data_dir`, as Game.exe registers
+/// them: the font files in the game folder ([`game_folder`]; the `Data` folder's own are already
+/// loaded; keyless wrapped `*.ttf.wolfx`, `*.otf.wolfx` and `*.ttc.wolfx` files are found with
+/// [`font_files_in`] and unwrapped in memory by the host), then the installed ones for the
+/// families the game names.
+pub fn load_game_fonts(host: &mut EngineHost, data_dir: Option<&Path>) {
+    if let Some(game_dir) = data_dir.and_then(game_folder) {
+        host.add_game_fonts(font_files_in(game_dir));
+    }
+    host.use_system_fonts();
 }
 
 /// The font files directly inside `dir`, with their bytes, in path order: the fonts a game

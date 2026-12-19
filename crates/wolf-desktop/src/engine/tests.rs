@@ -1,5 +1,6 @@
 use super::*;
 use crate::asset_loader::load_from as load_with;
+use wolf_host::library::{font_files_in, load_game_fonts};
 use wolf_host::{ContainerRegistry, LoadedGame};
 
 fn load_from(data_dir: Option<&std::path::Path>) -> LoadedGame {
@@ -2342,7 +2343,7 @@ fn sample_game_static_dialogues_do_not_wrap_past_author_newlines() {
         return;
     };
     let mut host = frozen_game_host(load_from(Some(&dir)));
-    load_fonts(&mut host, Some(&dir));
+    load_game_fonts(&mut host, Some(&dir));
     host.use_high_res_ui();
     let segoe = host.fonts.borrow().font_name(0) == Some("Segoe UI");
     let messages = static_dialogues(&dir);

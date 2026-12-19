@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use wolf_core::picture::PictureSource;
 use wolf_core::{Direction, EventScope, InputSnapshot, RecordingAudio};
+use wolf_host::library::load_game_fonts;
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 use wolf_render::FrameBuffer;
 use wolf_render::sprite::sheet_columns;
@@ -251,7 +252,7 @@ impl Audit {
         let files = open_dir_files(&options.data_dir);
         let mut host = EngineHost::new(AssetLoader::load_from(Some(Arc::clone(&files))));
         host.set_audio(Box::new(audio.clone()));
-        host.use_system_fonts();
+        load_game_fonts(&mut host, Some(&options.data_dir));
         host.use_high_res_ui();
         Self {
             options,
@@ -348,7 +349,7 @@ impl Audit {
             .to_rgba8();
         let files = open_dir_files(&self.options.data_dir);
         let mut host = EngineHost::new(AssetLoader::load_from(Some(files)));
-        host.use_system_fonts();
+        load_game_fonts(&mut host, Some(&self.options.data_dir));
         host.use_high_res_ui();
         for _ in 0..TITLE_DUST_TICKS {
             host.step();
