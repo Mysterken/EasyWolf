@@ -80,10 +80,14 @@ just audit-corpus path/to/games
 just audit-corpus path/to/games --filter "Sample Game"
 ```
 
-For each game in the corpus, `audit-corpus` executes three headless stages:
+The runner finds games at any depth below the folder (a folder holding `Data/` with game data, `Data.wolf` or `BasicData.wolf` is a game, and the search stops there) and runs up to three games at once (`--jobs N`). For each game it executes three headless stages:
 1. **Static Audit:** Detects unknown or unhandled opcodes, missing asset files, and out-of-range database records.
 2. **Map Sweep:** Loads and ticks every map in the game headlessly (30 ticks each), catching panics, missing tiles, skipped opcodes, and infinite script loops.
 3. **Bot Exploration:** Launches an autonomous bot player that navigates map geometry, triggers action buttons, answers dialogue choices, and checks for engine faults.
+
+A map whose tileset image the game does not ship is skipped and counted (`maps_skipped` in the report) instead of failing the game; pass `--strict-assets` to refuse such a game, which is then reported `incomplete`. A game whose data needs a key or an unlock plugin is reported `locked` and is not counted as a failure. After the games, every native `.sav` file under the folder is loaded and the report counts them per save version; `--freeze-saves DIR` copies one save of each version into `DIR`.
+
+`--json FILE` writes the full report (per game: the status, the static counts, the sweep and exploration counts, the behavior anomalies) and `--markdown FILE` a dashboard.
 
 Exit status `0` indicates complete compliance across all titles. Status `1` flags regressions or unhandled events.
 

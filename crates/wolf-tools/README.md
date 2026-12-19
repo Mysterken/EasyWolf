@@ -17,7 +17,7 @@ Run any tool via `cargo run -p wolf-tools --bin <name> -- ...` (or its `just` re
 | `sweep_maps` | `just sweep-maps` | Spawns the hero on every map of a game headlessly to test autorun/parallel events and tile layers. |
 | `explore_game` | `just explore` / `just fuzz` | Autonomous bot explorer and key-mashing fuzzer. |
 | `fuzz_common_events` | `just fuzz-ce` | Calls every common event directly with boundary arguments. |
-| `audit_corpus` | `just audit-corpus` | Parallel corpus orchestrator running static lint, map sweep, and exploration across a directory of game folders. |
+| `audit_corpus` | `just audit-corpus` | Parallel corpus orchestrator: finds the games under a directory at any depth, runs static lint, map sweep and exploration on each, and loads the native saves it finds. |
 | `check_eras` | `just test-eras` | Multi-era boot matrix across reference builds and frozen samples. |
 
 ### 2. Visual Golden, Differential & Bug Replay
