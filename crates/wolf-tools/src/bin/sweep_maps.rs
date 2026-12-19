@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! cargo run -p wolf-tools --bin sweep_maps -- [--target sample|v200|v3|v3735|v300_utf8|v224|...]
-//!     [--data-dir DIR] [--max-maps N] [--ticks N] [--continue-on-error] [--json FILE]
+//!     [--data-dir DIR] [--max-maps N] [--ticks N] [--continue-on-error] [--json FILE] [--lenient]
 //!     [--jobs N] [--all-pages]
 //! ```
 //!
@@ -49,12 +49,12 @@ use wolf_parsers::{WolfMap, WolfTileSetData};
 use wolf_tools::game_data;
 use wolf_tools::verify_support::{
     Args, FileIndex, anomaly_map, format_anomalies, install_panic_capture, list_maps,
-    map_chip_paths, merge_anomaly_maps, resolve_target, take_panic, write_json,
+    map_chip_paths, merge_anomaly_maps, missing_base_image, resolve_target, take_panic, write_json,
 };
 
 const USAGE: &str = "usage: sweep_maps [--target sample|v200|v3|v3735|v300_utf8|v224|...] \
                      [--data-dir DIR] [--max-maps N] [--ticks N] [--continue-on-error] [--json FILE] \
-                     [--jobs N] [--all-pages]";
+                     [--jobs N] [--all-pages] [--lenient]";
 
 /// Ticks a map runs unless `--ticks` says otherwise: one second of game time.
 const DEFAULT_TICKS: u32 = 60;
@@ -109,6 +109,8 @@ struct MapResult {
     override_operations: u64,
     /// Behavior anomalies the events counted, by kind (default state and page overrides).
     anomalies: BTreeMap<String, u64>,
+    /// Why the map was not run (`--lenient`: its tileset image is missing); it fails nothing.
+    skipped: Option<String>,
 }
 
 #[derive(Debug, Default, serde::Serialize)]
@@ -117,6 +119,8 @@ struct SweepReport {
     ticks_per_map: u32,
     maps_swept: usize,
     maps_failed: usize,
+    /// Maps `--lenient` left out for want of a tileset image; they are not in `maps_swept`.
+    maps_skipped: usize,
     jobs: usize,
     all_pages: bool,
     total_operations: u64,
@@ -132,6 +136,8 @@ struct Options {
     continue_on_error: bool,
     jobs: usize,
     all_pages: bool,
+    /// Skip the maps whose tileset image is missing instead of refusing the game.
+    lenient: bool,
 }
 
 /// What the sweep reads of the game, once per thread.
@@ -378,7 +384,8 @@ fn fault_issue(category: FaultCategory, message: &str) -> Issue {
 /// Sweeps map `map_id`; a panic anywhere in it is a result, not a crash. With
 /// `all_pages` the map is also run in the variable states that switch its
 /// gated event pages on.
-fn sweep_map(game: &Game, map_id: u32, file: &str, ticks: u32, all_pages: bool) -> MapResult {
+fn sweep_map(game: &Game, map_id: u32, file: &str, options: &Options) -> MapResult {
+    let (ticks, all_pages) = (options.ticks, options.all_pages);
     let started = Instant::now();
     let mut result = MapResult {
         map_id,
@@ -386,6 +393,12 @@ fn sweep_map(game: &Game, map_id: u32, file: &str, ticks: u32, all_pages: bool) 
         final_map: map_id,
         ..MapResult::default()
     };
+    if options.lenient
+        && let Some(why) = missing_image_of_map(game, map_id)
+    {
+        result.skipped = Some(why);
+        return result;
+    }
     let swept = catch_unwind(AssertUnwindSafe(|| {
         run_map(game, map_id, ticks, &[], &mut result)
     }));
@@ -399,6 +412,13 @@ fn sweep_map(game: &Game, map_id: u32, file: &str, ticks: u32, all_pages: bool) 
     }
     result.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     result
+}
+
+/// Why map `map_id` has no tileset image to draw with, when it has none.
+fn missing_image_of_map(game: &Game, map_id: u32) -> Option<String> {
+    let map = AssetLoader::load_map_by_id(game.files.as_ref(), map_id)?;
+    let tilesets = game.tilesets.as_ref()?;
+    missing_base_image(&game.index, tilesets, map.tileset_id as usize)
 }
 
 /// Runs the map in the states [`synthesize_overrides`] finds for its gated
@@ -644,6 +664,10 @@ fn check_map_assets(game: &Game, host: &EngineHost, result: &mut MapResult) {
 }
 
 fn print_result(result: &MapResult) {
+    if let Some(why) = &result.skipped {
+        println!("map {:>4} skip {why}  {}", result.map_id, result.file);
+        return;
+    }
     let status = if result.issues.is_empty() {
         "ok"
     } else {
@@ -679,6 +703,7 @@ fn parse_options(args: &Args) -> Result<Options, String> {
             )?
             .max(1),
         all_pages: args.has("--all-pages"),
+        lenient: args.has("--lenient"),
     })
 }
 
@@ -715,7 +740,7 @@ fn sweep_all(
             let Some((map_id, file)) = maps.get(index) else {
                 break;
             };
-            let result = sweep_map(game, *map_id, file, options.ticks, options.all_pages);
+            let result = sweep_map(game, *map_id, file, options);
             let Ok(mut shared) = collected.lock() else {
                 break;
             };
@@ -767,7 +792,7 @@ fn main() -> ExitCode {
             "--ticks",
             "--jobs",
         ],
-        &["--continue-on-error", "--all-pages"],
+        &["--continue-on-error", "--all-pages", "--lenient"],
         USAGE,
     )
     .and_then(|args| {
@@ -785,7 +810,12 @@ fn main() -> ExitCode {
 
     let started = Instant::now();
     let game = Game::open(&target.data_dir);
-    if let Err(why) = game_data::require_complete(&game.loaded, &target.data_dir) {
+    let complete = if options.lenient {
+        game_data::require_complete_lenient(&game.loaded, &target.data_dir)
+    } else {
+        game_data::require_complete(&game.loaded, &target.data_dir)
+    };
+    if let Err(why) = complete {
         eprintln!("{why}");
         return ExitCode::from(2);
     }
@@ -815,6 +845,11 @@ fn main() -> ExitCode {
     let results = sweep_all(&game, &target.data_dir, &maps, &options, jobs);
     drop(game);
     for result in results {
+        if result.skipped.is_some() {
+            report.maps_skipped += 1;
+            report.results.push(result);
+            continue;
+        }
         report.maps_swept += 1;
         report.total_operations += result.operations + result.override_operations;
         report.maps_failed += usize::from(!result.issues.is_empty());
@@ -829,6 +864,12 @@ fn main() -> ExitCode {
         "{} maps swept, {} failed, {} commands run, {} ms",
         report.maps_swept, report.maps_failed, report.total_operations, report.duration_ms
     );
+    if report.maps_skipped > 0 {
+        println!(
+            "maps skipped: {} (missing tileset image)",
+            report.maps_skipped
+        );
+    }
     if !report.anomalies.is_empty() {
         println!(
             "behavior anomalies: {}",
@@ -1093,13 +1134,46 @@ mod tests {
     }
 
     #[test]
+    fn a_tileset_image_the_game_lacks_is_named_and_one_it_holds_is_not() {
+        let named = |file: &str| {
+            let mut set = tileset();
+            set.base_tileset_file = WolfString::new(file);
+            WolfTileSetData {
+                is_utf8: true,
+                version: 0,
+                tilesets: vec![set],
+            }
+        };
+        let index = FileIndex::from_paths(["mapchip/Chip.PNG".to_owned()]);
+        assert_eq!(
+            missing_base_image(&index, &named("chip.png"), 0),
+            None,
+            "case"
+        );
+        assert!(
+            missing_base_image(&index, &named("gone.png"), 0)
+                .is_some_and(|why| why.contains("gone.png"))
+        );
+        assert_eq!(
+            missing_base_image(&index, &named(""), 0),
+            None,
+            "an entry that names no image asks for none"
+        );
+        assert_eq!(
+            missing_base_image(&index, &named("gone.png"), 9),
+            None,
+            "no such tileset"
+        );
+    }
+
+    #[test]
     fn options_read_their_numbers() {
         let parse = |args: &[&str]| {
             let raw: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
             Args::parse(
                 &raw,
                 &["--max-maps", "--ticks", "--jobs"],
-                &["--continue-on-error", "--all-pages"],
+                &["--continue-on-error", "--all-pages", "--lenient"],
                 USAGE,
             )
             .and_then(|args| parse_options(&args))
@@ -1121,6 +1195,8 @@ mod tests {
         let parallel = parse(&["--jobs", "3", "--all-pages"]).unwrap();
         assert_eq!((parallel.jobs, parallel.all_pages), (3, true));
         assert!(!defaults.all_pages && defaults.jobs >= 1);
+        assert!(!defaults.lenient, "strict unless asked");
+        assert!(parse(&["--lenient"]).unwrap().lenient);
         assert_eq!(parse(&["--jobs", "0"]).unwrap().jobs, 1, "at least one");
         assert!(parse(&["--jobs", "many"]).is_err());
         assert!(parse(&["--ticks", "many"]).is_err());

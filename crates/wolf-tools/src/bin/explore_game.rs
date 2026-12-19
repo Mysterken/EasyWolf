@@ -6,7 +6,7 @@
 //! cargo run -p wolf-tools --bin explore_game -- [--target sample|v200|v3|v3733|v3735|v300_utf8|v2|v224|v224z]
 //!     [--data-dir DIR] [--max-ticks N] [--max-maps N] [--prologue skip|view]
 //!     [--save-renders [DIR]] [--exits-first] [--log-errors [FILE]] [--fuzz] [--seed N]
-//!     [--fast-sim] [--branch-snapshots [MAX]] [--json FILE]
+//!     [--fast-sim] [--branch-snapshots [MAX]] [--json FILE] [--lenient]
 //! ```
 //!
 //! Each map is searched breadth-first over the tiles the hero can stand on
@@ -35,6 +35,9 @@
 //! taken) and before a portal that leaves events untried behind it; when
 //! nothing reachable is left, the bot returns to the newest checkpoint and
 //! tries the other branch. `--json FILE` writes the run's report as JSON.
+//!
+//! `--lenient` runs a game whose tileset image is missing instead of refusing it, and counts the
+//! maps entered without their image (`maps_skipped`, "maps skipped: N (missing tileset image)").
 //!
 //! A custom menu that polls the keys (command 123) is answered by a cycle of
 //! confirm, down, right, down-down and cancel presses, so a picture title
@@ -189,12 +192,14 @@ struct Options {
     branch_snapshots: usize,
     /// Where the JSON report goes; `--json`.
     json: Option<PathBuf>,
+    /// Run a game whose tileset image is missing; `--lenient`.
+    lenient: bool,
 }
 
 fn usage() -> String {
     "usage: explore_game [--target sample|v200|v3|v3733|v3735|v300_utf8|v2|v224|v224z] [--data-dir DIR] \
      [--max-ticks N] [--max-maps N] [--prologue skip|view] [--save-renders [DIR]] [--exits-first] \
-     [--log-errors [FILE]] [--fuzz] [--seed N] [--fast-sim] [--branch-snapshots [MAX]] [--json FILE]"
+     [--log-errors [FILE]] [--fuzz] [--seed N] [--fast-sim] [--branch-snapshots [MAX]] [--json FILE] [--lenient]"
         .to_owned()
 }
 
@@ -222,6 +227,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut fast_sim = false;
     let mut branch_snapshots = 0;
     let mut json = None;
+    let mut lenient = false;
     let mut args = args.iter().peekable();
     while let Some(flag) = args.next() {
         if flag == "--save-renders" {
@@ -244,6 +250,10 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         }
         if flag == "--fuzz" {
             fuzz = true;
+            continue;
+        }
+        if flag == "--lenient" {
+            lenient = true;
             continue;
         }
         if flag == "--fast-sim" {
@@ -334,6 +344,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         fast_sim,
         branch_snapshots,
         json,
+        lenient,
     })
 }
 
@@ -465,6 +476,8 @@ struct ExploreReport {
     branch_snapshots: usize,
     backtracks: usize,
     maps_visited: usize,
+    /// Maps entered whose tileset image is missing (`--lenient`); drawn with a blank sheet.
+    maps_skipped: usize,
     maps: Vec<MapReport>,
     transitions: usize,
     messages_read: usize,
@@ -581,13 +594,31 @@ struct Bot {
     /// See [`ExploreReport::native_save_ok`].
     native_save_ok: bool,
     native_save_skip: Option<String>,
+    /// With `--lenient`: what the tileset images are looked up in.
+    images: Option<(
+        verify_support::FileIndex,
+        Option<wolf_parsers::WolfTileSetData>,
+    )>,
+    /// The maps entered without their tileset image, by id.
+    skipped_maps: Vec<u32>,
 }
 
 impl Bot {
     fn new(options: Options) -> Result<Self, String> {
         let files = open_dir_files(&options.data_dir);
         let loaded = AssetLoader::load_from(Some(Arc::clone(&files)));
-        game_data::require_complete(&loaded, &options.data_dir)?;
+        if options.lenient {
+            game_data::require_complete_lenient(&loaded, &options.data_dir)?;
+        } else {
+            game_data::require_complete(&loaded, &options.data_dir)?;
+        }
+        let images = options.lenient.then(|| {
+            let tilesets = ["BasicData/TileSetData.dat", "TileSetData.dat"]
+                .iter()
+                .find_map(|path| files.read(path))
+                .and_then(|bytes| wolf_parsers::WolfTileSetData::from_bytes(&bytes).ok());
+            (verify_support::FileIndex::build(files.as_ref()), tilesets)
+        });
         let title = loaded.title.clone();
         let mut host = EngineHost::new(loaded);
         host.use_system_fonts();
@@ -633,6 +664,8 @@ impl Bot {
             glyph_warnings: Vec::new(),
             native_save_ok: false,
             native_save_skip: Some("not tried".to_owned()),
+            images,
+            skipped_maps: Vec::new(),
         };
         bot.visit(map);
         Ok(bot)
@@ -1467,6 +1500,16 @@ impl Bot {
                 events: 0,
                 rendered: false,
             });
+            if let Some((index, Some(tilesets))) = &self.images
+                && verify_support::missing_base_image(
+                    index,
+                    tilesets,
+                    self.host.map.tileset_id as usize,
+                )
+                .is_some()
+            {
+                self.skipped_maps.push(id);
+            }
         }
     }
 
@@ -1699,6 +1742,7 @@ impl Bot {
             branch_snapshots: self.options.branch_snapshots,
             backtracks: self.backtracks,
             maps_visited: self.visits.len(),
+            maps_skipped: self.skipped_maps.len(),
             maps: self
                 .visits
                 .iter()
@@ -1751,6 +1795,12 @@ impl Bot {
             self.title,
             self.options.data_dir.display()
         );
+        if !self.skipped_maps.is_empty() {
+            println!(
+                "maps skipped: {} (missing tileset image)",
+                self.skipped_maps.len()
+            );
+        }
         println!(
             "[TICKS] {} simulation ticks in {:.1}s ({:.0} FPS)",
             self.ticks,
@@ -1992,6 +2042,12 @@ mod tests {
         assert!(options.fast_sim);
         assert_eq!(options.json, Some(PathBuf::from("out.json")));
         assert!(parse(&["--data-dir", "x", "--json"]).is_err());
+    }
+
+    #[test]
+    fn lenient_is_off_unless_asked() {
+        assert!(!parse(&["--data-dir", "x"]).unwrap().lenient);
+        assert!(parse(&["--data-dir", "x", "--lenient"]).unwrap().lenient);
     }
 
     #[test]

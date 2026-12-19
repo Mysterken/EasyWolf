@@ -56,6 +56,18 @@ pub fn require_complete<F>(game: &LoadedGame<F>, data_dir: &Path) -> Result<(), 
     refuse(&game.synthetic, data_dir)
 }
 
+/// Like [`require_complete`], but a start map whose tileset image is missing (the only stand-in
+/// being `tileset texture`) passes: the tool skips and counts such maps itself.
+pub fn require_complete_lenient<F>(game: &LoadedGame<F>, data_dir: &Path) -> Result<(), String> {
+    let rest: Vec<&str> = game
+        .synthetic
+        .iter()
+        .copied()
+        .filter(|part| *part != "tileset texture")
+        .collect();
+    refuse(&rest, data_dir)
+}
+
 /// An error when no game was loaded from `data_dir`: its settings or its map are synthetic.
 /// Stand-in graphics pass, for the tools that run fixtures made of data files alone.
 pub fn require_game<F>(game: &LoadedGame<F>, data_dir: &Path) -> Result<(), String> {
@@ -147,5 +159,21 @@ mod tests {
         let loaded = AssetLoader::load_from(Some(open_dir_files(&data)));
         require_game(&loaded, &data).unwrap();
         assert!(require_complete(&loaded, &data).is_err());
+    }
+
+    #[test]
+    fn lenient_passes_a_missing_tileset_image_and_nothing_else() {
+        let scratch = Scratch::new("lenient");
+        let mut loaded = AssetLoader::load_from(Some(open_dir_files(&scratch.0)));
+        loaded.synthetic = vec!["tileset texture"];
+        assert!(
+            require_complete(&loaded, &scratch.0).is_err(),
+            "strict refuses"
+        );
+        require_complete_lenient(&loaded, &scratch.0).unwrap();
+        loaded.synthetic = vec!["tileset texture", "player sprite"];
+        assert!(require_complete_lenient(&loaded, &scratch.0).is_err());
+        loaded.synthetic = vec!["map", "tileset", "tileset texture"];
+        assert!(require_complete_lenient(&loaded, &scratch.0).is_err());
     }
 }
