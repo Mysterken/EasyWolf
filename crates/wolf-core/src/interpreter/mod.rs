@@ -109,6 +109,8 @@ pub use self::running::FrameSource;
 pub use self::world::*;
 mod persist;
 
+/// The first command code the interpreter dispatches; every code below it is a silent no-op.
+pub const OPCODE_FIRST_DISPATCHED: u32 = 101;
 /// Command 101: show a message, then wait for confirm.
 pub const OPCODE_MESSAGE: u32 = 101;
 /// Command 102: show choices and branch on the one picked.

@@ -834,6 +834,28 @@ fn legacy_comments_and_pro_init_are_silent_no_ops() {
 }
 
 #[test]
+fn codes_below_the_first_dispatched_one_are_silent_no_ops() {
+    let commands = [
+        command(13, &[]),
+        command(29, &[]),
+        command(49, &[1, 2, 3]),
+        command(1, &[]),
+        command(50, &[]),
+        command(98, &[]),
+        command(100, &[]),
+        command(121, &[2_000_001, 7, 0, 0]),
+    ];
+    let mut world = EventWorld::default();
+    assert_eq!(skipped_running(&mut world, &commands), []);
+    assert_eq!(v(&world, 1), 7);
+    // The first dispatched code is not swallowed by the same rule.
+    assert_eq!(
+        messages_with(&[message("shown")], EventWorld::default()),
+        ["shown"]
+    );
+}
+
+#[test]
 fn case_402_ends_the_body_that_ran_like_a_case_marker() {
     let commands = [
         command(OPCODE_CASE_402, &[2]),
