@@ -1000,6 +1000,17 @@ impl FontEngine {
         {
             return None;
         }
+        self.strike_glyph(used, face, c, size)
+    }
+
+    /// The strike glyph for `c` of the `size`-pixel strike, if the font has one, cached.
+    fn strike_glyph(
+        &self,
+        used: usize,
+        face: &FontFace,
+        c: char,
+        size: i32,
+    ) -> Option<Arc<StrikeRaster>> {
         let key = (used, c, size, 0);
         if let Some(found) = self.strike_cache.borrow().get(&key) {
             return found.clone();
@@ -1007,8 +1018,10 @@ impl FontEngine {
         let built = (|| {
             let strikes = self.strikes_at(used)?;
             let ppem = u8::try_from(size).ok()?;
-            let PictureText::Strike { advance_from, .. } = self.picture_text.get() else {
-                return None;
+            // Only the logical layer reads this advance; screen text moves by the outline's.
+            let advance_from = match self.picture_text.get() {
+                PictureText::Strike { advance_from, .. } => advance_from,
+                PictureText::Vector { .. } => 0,
             };
             let id = face.glyph_index(c);
             let glyph = strikes.glyph(ppem, id)?;
@@ -1416,7 +1429,24 @@ impl FontEngine {
             paint_raster(dest, raster, (left, top), (grow, color, 1), place);
             return;
         }
-        let raster = self.raster(used, face, c, size, grow);
+        // 1-bit text outside pictures draws the font's strike where it has one, placed on
+        // the baseline of the outlines and advancing as they do.
+        let strike =
+            (!smooth && !self.on_logical_layer.get() && self.font_mode == FontMode::OneBit)
+                .then(|| self.strike_glyph(used, face, c, size))
+                .flatten();
+        let (grown, outline);
+        let raster: &Raster = match &strike {
+            Some(strike) if grow == 0 => &strike.raster,
+            Some(strike) => {
+                grown = strike.raster.dilated(grow);
+                &grown
+            }
+            None => {
+                outline = self.raster(used, face, c, size, grow);
+                &outline
+            }
+        };
         let left = x.saturating_add(raster.xmin);
         // The baseline is the requested font's, so a fallback's glyphs sit on
         // the line of the text around them.
@@ -1436,9 +1466,9 @@ impl FontEngine {
             DEFAULT_THRESHOLD
         };
         if smooth {
-            paint_smooth(dest, &raster, (left, top), color, place);
+            paint_smooth(dest, raster, (left, top), color, place);
         } else {
-            paint_raster(dest, &raster, (left, top), (grow, color, threshold), place);
+            paint_raster(dest, raster, (left, top), (grow, color, threshold), place);
         }
     }
 

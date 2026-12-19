@@ -1020,6 +1020,40 @@ fn picture_text_draws_the_strike_the_size_names() {
 }
 
 #[test]
+fn one_bit_screen_text_draws_the_strike_the_size_names() {
+    let mut fonts = strike_engine();
+    fonts.set_font_mode(FontMode::OneBit);
+    let ink = |fonts: &FontEngine| {
+        let mut fb = FrameBuffer::new(16, 16);
+        fb.clear(Color::TRANSPARENT);
+        let paint = GlyphPaint {
+            smooth: false,
+            ..GlyphPaint::new(Color::WHITE)
+        };
+        fonts.draw_glyph_painted(&mut fb, (2, 1), 0, 'あ', 9, &paint);
+        (0..16)
+            .flat_map(|y| (0..16).map(move |x| (x, y)))
+            .filter(|&(x, y)| fb.get_pixel(x as u32, y as u32).is_some_and(|p| p.a > 0))
+            .collect::<Vec<(i32, i32)>>()
+    };
+    // The 9-pixel strike's five pixels, on the baseline of the screen text (the
+    // face's ascent) and not the strike's own of 8.
+    let shift = ascent(fonts.fonts[0].as_deref().unwrap(), 9) - 8;
+    let strike: Vec<(i32, i32)> = [(3, 3), (5, 3), (4, 4), (3, 5), (5, 5)]
+        .into_iter()
+        .map(|(x, y)| (x, y + shift))
+        .collect();
+    assert_eq!(ink(&fonts), strike);
+    // The pen still moves as the outline says.
+    assert_eq!(fonts.advance(0, 'あ', 9), 9);
+    // Smooth mode keeps the outline.
+    fonts.set_font_mode(FontMode::Smooth);
+    let smooth = ink(&fonts);
+    assert_ne!(smooth, strike);
+    assert!(smooth.len() > strike.len(), "{smooth:?}");
+}
+
+#[test]
 fn picture_text_moves_the_pen_as_the_strike_says() {
     let fonts = strike_engine();
     // Off the logical layer the outline's advance: 1000 units to the em.
