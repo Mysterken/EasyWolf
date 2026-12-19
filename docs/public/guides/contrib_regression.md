@@ -135,7 +135,7 @@ cargo run -p wolf-tools --bin golden_compare -- --data-dir path/to/game --agains
 just golden-game --game-dir path/to/game --script script.toml --native-dir bursts/run1 --render-dir out --json out.json
 ```
 
-When the native frames and the engine frames differ in size but have the same aspect ratio (within 1%), for example a window shrunk to fit the monitor, the larger side is resampled with a triangle filter to the smaller size before scoring, and the JSON row carries `native_scale` and `engine_scale`. Frames of another aspect ratio are not compared.
+When the native frames and the engine frames differ in size but have the same aspect ratio (within 1%), for example a window shrunk to fit the monitor, the larger side is resampled with a triangle filter to the smaller size before scoring, and the JSON row carries `native_scale` and `engine_scale`. Frames of another aspect ratio are not compared. `tools/visual_diff.py` passes a resampled frame up to a 4% diff instead of 2%, because the game's own stretch differs from the filter on hard edges.
 
 `tools/visual_diff.py` holds the font- and noise-tolerant block diff and the per-game result card that such comparisons write, and `python3 tools/candidates.py visual SUMMARY.json` turns the cards' summary into ledger cards: `visual_diff` (or `noise` for a checkpoint whose runs disagree), `boot_native_fail` for a game that never presents a frame and `harness_fail` for one that cannot be compared.
 

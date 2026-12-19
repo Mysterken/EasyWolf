@@ -106,6 +106,16 @@ class SizeAndSingleRun(unittest.TestCase):
         self.assertIn("size mismatch: 02_after_3", text)
 
 
+class ScaledPassLine(unittest.TestCase):
+    def test_resampled_frames_pass_up_to_their_own_line(self):
+        self.assertEqual(vd.scaled_verdict("fail", vd.SCALED_PASS_PERCENT), "pass")
+        self.assertEqual(vd.scaled_verdict("fail", vd.SCALED_PASS_PERCENT + 0.01), "fail")
+
+    def test_only_a_failure_with_a_score_is_reconsidered(self):
+        self.assertEqual(vd.scaled_verdict("inconclusive", 1.0), "inconclusive")
+        self.assertEqual(vd.scaled_verdict("fail", None), "fail")
+
+
 class Failure(unittest.TestCase):
     def test_a_game_that_did_not_boot_is_a_boot_failure_named_by_its_problem(self):
         found = vd.failure(False, {}, ["run 1: no first_frame in 40 s"])
