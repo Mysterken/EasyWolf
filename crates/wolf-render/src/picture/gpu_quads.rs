@@ -229,7 +229,10 @@ impl<'a> PictureLayer<'a> {
             &placed,
             texture,
             frame,
-            self.bilinear && !picture.nearest_scaling,
+            (
+                self.bilinear && !picture.nearest_scaling,
+                self.pattern_last_cell,
+            ),
         ) else {
             return true;
         };

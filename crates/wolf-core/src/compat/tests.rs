@@ -141,6 +141,8 @@ fn every_gate_flips_exactly_at_its_threshold() {
     assert!(at(367).regex_extract_one_enabled);
     assert!(!at(305).negative_picture_screen_tone);
     assert!(at(306).negative_picture_screen_tone);
+    assert!(!at(299).picture_pattern_last_cell);
+    assert!(at(300).picture_pattern_last_cell);
     assert!(!at(299).extended_autotile_slots);
     assert!(at(300).extended_autotile_slots);
 }

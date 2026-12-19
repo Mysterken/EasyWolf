@@ -261,6 +261,7 @@ fn render_with(pictures: &Pictures, zoom: Option<((i32, i32), i32)>) -> FrameBuf
         text_cache: None,
         mask: None,
         attached: Some(&placed),
+        pattern_last_cell: true,
     };
     let scene = Scene {
         tilemap: TileMapView {

@@ -241,6 +241,7 @@ pub fn render_pictures_scaled(
         text_cache: None,
         mask: None,
         attached: None,
+        pattern_last_cell: true,
     };
     for slot in PictureSlot::VER2_STACK {
         layer.draw(dest, slot);
@@ -293,6 +294,10 @@ pub struct PictureLayer<'a> {
     /// character pass are left out of their slot, and those of the picture layer are drawn in
     /// their slot at their character. `None` draws every picture as it is.
     pub attached: Option<&'a AttachedPictures>,
+    /// Whether a file picture's cell pattern below 0 or past the last cell shows the last cell
+    /// ([`wolf_core::compat::CompatProfile::picture_pattern_last_cell`]); otherwise a negative
+    /// one draws nothing. Pattern 0 draws nothing either way.
+    pub pattern_last_cell: bool,
 }
 
 impl std::fmt::Debug for PictureLayer<'_> {
@@ -420,6 +425,7 @@ impl<'a> PictureLayer<'a> {
                 filtered: self.filtered,
                 text: self.text_cache.map(|cache| (cache, id)),
                 part,
+                pattern_last_cell: self.pattern_last_cell,
             },
         );
     }
@@ -454,7 +460,10 @@ pub fn draw_picture_scaled(
         (fonts, images, textures),
         picture,
         (scroll, origin, scale),
-        Caches::default(),
+        Caches {
+            pattern_last_cell: true,
+            ..Caches::default()
+        },
     );
 }
 
@@ -504,6 +513,8 @@ struct Caches<'a> {
     text: Option<(&'a RefCell<TextPictureCache>, i32)>,
     /// The draws made.
     part: PicturePart,
+    /// [`PictureLayer::pattern_last_cell`].
+    pattern_last_cell: bool,
 }
 
 /// [`draw_picture_scaled`] with `bilinear` choosing the filter of stretched file pictures:
@@ -664,7 +675,8 @@ fn draw_file_picture(
 ) {
     let paint = placed.paint;
     let frame = (dest.width, dest.height);
-    match file_picture_shape(placed, texture, frame, caches.bilinear) {
+    let rules = (caches.bilinear, caches.pattern_last_cell);
+    match file_picture_shape(placed, texture, frame, rules) {
         None => {}
         Some(FileShape::Quad { cell, corners }) => draw_quad(dest, texture, cell, corners, paint),
         Some(FileShape::Rotated { cell, turn }) => draw_rotated(dest, texture, cell, turn, paint),
@@ -724,10 +736,15 @@ fn file_picture_shape(
     placed: &Placed<'_>,
     texture: &Texture,
     frame: (u32, u32),
-    bilinear: bool,
+    (bilinear, pattern_last_cell): (bool, bool),
 ) -> Option<FileShape> {
     let (picture, look, scale) = (placed.picture, placed.look, placed.scale);
-    let cell = pattern_cell(texture, picture.divisions, picture.shown_pattern());
+    let cell = pattern_cell(
+        texture,
+        picture.divisions,
+        picture.shown_pattern(),
+        pattern_last_cell,
+    )?;
     if let Some(corners) = look.free_transform {
         let corners = corners.map(|c| placed.grow(placed.to_frame(c)));
         return Some(FileShape::Quad { cell, corners });

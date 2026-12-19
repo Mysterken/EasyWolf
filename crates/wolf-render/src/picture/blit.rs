@@ -17,15 +17,33 @@ pub(super) const FULL_TURN: i32 = 3600;
 pub(super) const RADIANS_PER_TENTH: f64 = 0.001_745_329_251_944_444_6;
 
 /// The `pattern`-th cell (1-based, row by row) of `texture` cut into
-/// `divisions`; the first cell for patterns out of range.
-pub(super) fn pattern_cell(texture: &Texture, divisions: (u32, u32), pattern: i32) -> Rect {
+/// `divisions`, `None` when nothing is drawn: pattern 0, and a negative one
+/// without `last_cell`
+/// ([`wolf_core::compat::CompatProfile::picture_pattern_last_cell`]). With
+/// `last_cell` a negative pattern or one past the last cell picks the last
+/// cell; without it one past the last cell picks the first (not confirmed).
+pub(super) fn pattern_cell(
+    texture: &Texture,
+    divisions: (u32, u32),
+    pattern: i32,
+    last_cell: bool,
+) -> Option<Rect> {
     let (columns, rows) = (divisions.0.max(1), divisions.1.max(1));
     let (w, h) = (texture.width / columns, texture.height / rows);
-    let index = u32::try_from(pattern.saturating_sub(1))
-        .ok()
-        .filter(|&i| i < columns * rows)
-        .unwrap_or(0);
-    Rect::new((index % columns) * w, (index / columns) * h, w, h)
+    let cells = columns.saturating_mul(rows);
+    let index = match u32::try_from(pattern) {
+        Ok(0) => return None,
+        Ok(nth) if nth <= cells => nth - 1,
+        _ if last_cell => cells - 1,
+        Ok(_) => 0,
+        Err(_) => return None,
+    };
+    Some(Rect::new(
+        (index % columns) * w,
+        (index / columns) * h,
+        w,
+        h,
+    ))
 }
 
 /// Draws `src` of `texture` scaled to `size` with its top-left at `(x, y)`.

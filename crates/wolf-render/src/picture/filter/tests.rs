@@ -251,6 +251,7 @@ impl Borrowed {
             text_cache: None,
             mask: None,
             attached: None,
+            pattern_last_cell: true,
         }
     }
 }
