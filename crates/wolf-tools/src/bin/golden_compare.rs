@@ -31,6 +31,10 @@
 //! of different sizes), the state oracle finds a mismatch, `--against` finds a regression, or
 //! with `--strict` any checkpoint fails.
 //!
+//! A burst whose frames differ in size from the engine's but share the aspect ratio
+//! (`golden_support::ASPECT_TOLERANCE`) is scored at the smaller of the two sizes, the larger side
+//! resampled (`golden_support::resample`); the results carry `native_scale` and `engine_scale`.
+//!
 //! A checkpoint whose golden has a burst (`NAME/burst.json`) is scored against one fixed native
 //! frame, the golden `NAME.png` (the burst's last frame), and the engine side absorbs the timing: the
 //! verdict is the best engine tick of `[T_c - S, T_c + S]` (`S` = `--tick-slack`, default 45) around
@@ -1821,6 +1825,10 @@ fn burst_json(o: &Outcome, tick_slack: u32) -> String {
             number(b.motion_worst.and_then(|(_, age)| i64::try_from(age).ok()))
         ));
         fields.push(format!("\"motion_skipped\":{}", b.motion_skipped));
+        if let Some((native, engine)) = b.scale {
+            fields.push(format!("\"native_scale\":{native:.4}"));
+            fields.push(format!("\"engine_scale\":{engine:.4}"));
+        }
     }
     match &o.worst_tile {
         Some(tile) => {
@@ -2641,6 +2649,9 @@ struct BurstReport {
     motion_agreement: Option<f64>,
     motion_worst: Option<(f64, u64)>,
     motion_skipped: usize,
+    /// The factors the native and the engine frames were resampled by to be compared at one size;
+    /// `None` when both already had it.
+    scale: Option<(f64, f64)>,
 }
 
 /// A checkpoint's best pair, with the frames and the diff to write.
@@ -2821,26 +2832,24 @@ impl Collector {
         self.results[index] = Some(self.score_window(window));
     }
 
-    fn score_window(&self, window: Window) -> Step<BurstMatch> {
-        let name = &window.name;
+    fn score_window(&self, mut window: Window) -> Step<BurstMatch> {
+        let name = &window.name.clone();
         if window.searched.is_empty() {
             return Err(format!(
                 "{name}: the replay never reached the burst's window"
             ));
         }
-        let frames = load_burst_frames(&self.native_root, name, &window.info)?;
+        let mut frames = load_burst_frames(&self.native_root, name, &window.info)?;
         let size = frames[0].dimensions();
         // The volatile pixels are measured on the repeat captures against the checkpoint's golden.
         let reference_path = self.goldens.join(format!("{name}.png"));
-        let reference = if reference_path.is_file() {
+        let mut reference = if reference_path.is_file() {
             image::open(&reference_path)
                 .map_err(|error| format!("{}: {error}", reference_path.display()))?
                 .to_rgba8()
         } else {
             frames[frames.len() - 1].clone()
         };
-        let volatile = volatile_mask(&reference, &native_runs(&self.goldens, name));
-        let judge = Judge::new(reference.width(), reference.height(), volatile.clone())?;
         if reference.dimensions() != size {
             return Err(format!(
                 "{name}: the burst's frames are {}x{}, the golden {}x{}",
@@ -2853,7 +2862,7 @@ impl Collector {
         // The native reference is one frame, the golden `NAME.png` (the burst's last frame); the rest
         // of the burst is hashed for the counts and feeds the settledness and the motion.
         let final_path = self.native_root.join(format!("{name}.png"));
-        let native_frame = if final_path.is_file() {
+        let mut native_frame = if final_path.is_file() {
             image::open(&final_path)
                 .map_err(|error| format!("{}: {error}", final_path.display()))?
                 .to_rgba8()
@@ -2869,6 +2878,39 @@ impl Collector {
                 native_frame.height()
             ));
         }
+        let engine_size = window.searched.images[0].dimensions();
+        let common = golden_support::common_size(size, engine_size).ok_or_else(|| {
+            format!(
+                "{name}: the engine frame and the burst differ in size and aspect ratio ({}x{} and {}x{})",
+                engine_size.0, engine_size.1, size.0, size.1
+            )
+        })?;
+        let mut runs = native_runs(&self.goldens, name);
+        let scale = (size != engine_size).then(|| {
+            (
+                f64::from(common.0) / f64::from(size.0),
+                f64::from(common.0) / f64::from(engine_size.0),
+            )
+        });
+        if common != size {
+            for image in frames.iter_mut().chain(runs.iter_mut()) {
+                // A run of another size than the golden was never judged; keep it that way.
+                if image.dimensions() == size {
+                    *image = golden_support::resample(image, common);
+                }
+            }
+            reference = golden_support::resample(&reference, common);
+            native_frame = golden_support::resample(&native_frame, common);
+        }
+        if common != engine_size {
+            for set in [&mut window.searched, &mut window.frames] {
+                for image in &mut set.images {
+                    *image = Arc::new(golden_support::resample(image, common));
+                }
+            }
+        }
+        let volatile = volatile_mask(&reference, &runs);
+        let judge = Judge::new(common.0, common.1, volatile.clone())?;
         let last_index = window.info.frames.len() - 1;
         let mut burst = DistinctFrames::default();
         for (index, frame) in frames.iter().enumerate() {
@@ -2876,11 +2918,6 @@ impl Collector {
         }
         let mut native = DistinctFrames::default();
         native.push(std::sync::Arc::new(native_frame.clone()), last_index as u64);
-        if window.searched.images[0].dimensions() != size {
-            return Err(format!(
-                "{name}: the engine frame and the burst differ in size"
-            ));
-        }
         if std::env::var_os("TRACE_WINDOW_SCORES").is_some() {
             for (index, ticks) in window.searched.labels.iter().enumerate() {
                 if let Ok((score, _)) =
@@ -2949,6 +2986,7 @@ impl Collector {
                 motion_agreement: motion.agreement,
                 motion_worst: motion.worst,
                 motion_skipped: motion.skipped,
+                scale,
             },
             score,
             mask,
@@ -5778,6 +5816,51 @@ mod tests {
         collector.finish();
     }
 
+    /// `replay_marks` with every engine frame at twice the burst's size.
+    fn replay_doubled(collector: &mut Collector, last_tick: u64, mark: u32) {
+        let doubled = std::sync::Arc::new(golden_support::resample(&marked(mark), (64, 64)));
+        for tick in 0..=last_tick {
+            if collector.wants(tick) {
+                collector.record(tick, &doubled);
+            }
+        }
+        collector.finish();
+    }
+
+    #[test]
+    fn a_native_window_of_another_size_but_the_same_aspect_is_scored_resampled() {
+        let scratch = Scratch::new("resampled");
+        write_burst(&scratch.0, "a", &[25, 25, 25], Some(500), 100);
+        let script = script_of(
+            "native_ups = 60.0\n[[step]]\nwait_ms = 1000\n[[step]]\ncheckpoint = \"a\"\n",
+        );
+        let mut collector = Collector::plan(&script, &scratch.0, &scratch.0, 10);
+        replay_doubled(&mut collector, 80, 25);
+        let found = collector.results[0].take().unwrap().unwrap();
+        assert_eq!(found.score.verdict, Verdict::Pass);
+        assert_eq!(found.engine.dimensions(), (32, 32));
+        assert_eq!(found.report.scale, Some((1.0, 0.5)));
+    }
+
+    #[test]
+    fn a_native_window_of_another_aspect_is_not_scored() {
+        let scratch = Scratch::new("aspect");
+        write_burst(&scratch.0, "a", &[25, 25], Some(500), 100);
+        let script = script_of(
+            "native_ups = 60.0\n[[step]]\nwait_ms = 1000\n[[step]]\ncheckpoint = \"a\"\n",
+        );
+        let mut collector = Collector::plan(&script, &scratch.0, &scratch.0, 10);
+        let wide = std::sync::Arc::new(golden_support::resample(&marked(25), (64, 32)));
+        for tick in 0..=80 {
+            if collector.wants(tick) {
+                collector.record(tick, &wide);
+            }
+        }
+        collector.finish();
+        let why = collector.results[0].take().unwrap().err().unwrap();
+        assert!(why.contains("differ in size"), "{why}");
+    }
+
     #[test]
     fn a_checkpoint_is_scored_by_the_best_engine_tick_against_the_last_native_frame() {
         let scratch = Scratch::new("pair");
@@ -6245,6 +6328,7 @@ mod tests {
             motion_agreement: Some(87.5),
             motion_worst: Some((91.25, 480)),
             motion_skipped: 2,
+            scale: None,
         });
         found.worst_tile = Some(WorstTile {
             share: 12.5,

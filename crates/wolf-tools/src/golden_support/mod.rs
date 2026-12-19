@@ -23,6 +23,39 @@ pub const PASS_THRESHOLD_TENTHS: u64 = 980;
 /// A checkpoint is inconclusive when fewer than this share of its frame (1 in 2) is judged.
 pub const MIN_JUDGED_DENOMINATOR: u64 = 2;
 
+/// The most two aspect ratios may differ, relative to the native one, for frames of different
+/// sizes to be compared resampled.
+pub const ASPECT_TOLERANCE: f64 = 0.01;
+
+/// The size a `native` and an `engine` frame are compared at: the smaller of the two, so neither
+/// is enlarged. `None` when their aspect ratios differ by more than [`ASPECT_TOLERANCE`].
+#[must_use]
+pub fn common_size(native: (u32, u32), engine: (u32, u32)) -> Option<(u32, u32)> {
+    if native == engine {
+        return Some(native);
+    }
+    let aspect = |(w, h): (u32, u32)| (w > 0 && h > 0).then(|| f64::from(w) / f64::from(h));
+    let (a, b) = (aspect(native)?, aspect(engine)?);
+    ((a - b).abs() <= a * ASPECT_TOLERANCE).then(|| {
+        let area = |(w, h): (u32, u32)| u64::from(w) * u64::from(h);
+        if area(native) < area(engine) {
+            native
+        } else {
+            engine
+        }
+    })
+}
+
+/// `image` at `size`, filtered with a triangle kernel widened by the scale factor (bilinear when
+/// enlarging, a weighted area average when shrinking). An image of that size is returned as it is.
+#[must_use]
+pub fn resample(image: &image::RgbaImage, size: (u32, u32)) -> image::RgbaImage {
+    if image.dimensions() == size {
+        return image.clone();
+    }
+    image::imageops::resize(image, size.0, size.1, image::imageops::FilterType::Triangle)
+}
+
 /// Mask colours: native runs disagree (blue), forgiven by the font allowance (amber), miss (red).
 pub const VOLATILE_COLOR: [u8; 4] = [40, 90, 255, 255];
 pub const FORGIVEN_COLOR: [u8; 4] = [255, 160, 0, 255];
@@ -1153,6 +1186,37 @@ mod tests {
             image.put_pixel(x, 0, WHITE);
         }
         image
+    }
+
+    #[test]
+    fn frames_of_equal_aspect_are_compared_at_the_smaller_size() {
+        // A window shrunk to the monitor: 1280x720 shown as 1080x607.
+        assert_eq!(common_size((1080, 607), (1280, 720)), Some((1080, 607)));
+        // A native window at 2.5x against an engine frame at 2x.
+        assert_eq!(common_size((800, 600), (640, 480)), Some((640, 480)));
+        assert_eq!(common_size((640, 480), (640, 480)), Some((640, 480)));
+    }
+
+    #[test]
+    fn frames_of_other_aspects_have_no_common_size() {
+        assert_eq!(common_size((640, 480), (1280, 720)), None);
+        assert_eq!(common_size((800, 600), (816, 600)), None);
+        assert_eq!(common_size((0, 0), (640, 480)), None);
+    }
+
+    #[test]
+    fn a_resampled_frame_keeps_its_colours_and_shapes() {
+        let mut image = solid(64, 32, BLACK);
+        for y in 0..32 {
+            for x in 32..64 {
+                image.put_pixel(x, y, WHITE);
+            }
+        }
+        let small = resample(&image, (32, 16));
+        assert_eq!(small.dimensions(), (32, 16));
+        assert_eq!(*small.get_pixel(2, 8), BLACK);
+        assert_eq!(*small.get_pixel(29, 8), WHITE);
+        assert_eq!(resample(&image, (64, 32)), image);
     }
 
     #[test]
