@@ -1189,3 +1189,65 @@ fn a_scan_carries_the_marks_to_the_games() {
     let games = library.scan();
     assert!(games.iter().all(|game| !game.is_new));
 }
+
+#[test]
+fn the_fonts_beside_the_game_load_for_both_layouts() {
+    use crate::assets::GameFonts;
+    use wolf_render::test_font::synthetic_font;
+    let root = TempDir::new();
+    // A loose `Data` folder: the font is beside it.
+    std::fs::create_dir_all(root.0.join("Loose/Data/BasicData")).unwrap();
+    root.write("Loose/Own.ttf", &synthetic_font("Own"));
+    // `Data.wolf` beside `Game.exe`: the data source is the game folder itself.
+    root.write("Archived/Data.wolf", b"");
+    root.write("Archived/Own.ttf", &synthetic_font("Own"));
+    for data_dir in [root.0.join("Loose/Data"), root.0.join("Archived")] {
+        let mut game = AssetLoader::load_from(None);
+        game.fonts = GameFonts {
+            base_size: 20,
+            names: ["Own", "", "", ""].map(str::to_owned),
+        };
+        let mut host = EngineHost::new(game);
+        load_game_fonts(&mut host, Some(&data_dir));
+        let fonts = host.fonts.borrow();
+        assert_eq!(fonts.font_name(0), Some("Own"), "{}", data_dir.display());
+    }
+}
+
+#[test]
+fn the_game_folder_is_the_folder_around_the_data_or_the_one_holding_the_archive() {
+    let root = TempDir::new();
+    // A loose `Data` folder: its parent is the game folder.
+    let loose = root.0.join("Game/Data");
+    std::fs::create_dir_all(loose.join("BasicData")).unwrap();
+    assert_eq!(game_folder(&loose), Some(root.0.join("Game").as_path()));
+    // `Data.wolf` beside `Game.exe`: the data source is the game folder itself.
+    let archived = root.0.join("Archived");
+    std::fs::create_dir_all(&archived).unwrap();
+    std::fs::write(archived.join("Data.wolf"), b"").unwrap();
+    assert_eq!(game_folder(&archived), Some(archived.as_path()));
+    // The split `BasicData.wolf` too.
+    let split = root.0.join("Split");
+    std::fs::create_dir_all(&split).unwrap();
+    std::fs::write(split.join("BasicData.wolf"), b"").unwrap();
+    assert_eq!(game_folder(&split), Some(split.as_path()));
+    // An archive file given as the data source: the folder it is in.
+    assert_eq!(
+        game_folder(&archived.join("Data.wolf")),
+        Some(archived.as_path())
+    );
+    // A `Data` folder that also holds an archive (`SE.wolf`) is still a `Data` folder.
+    std::fs::create_dir_all(loose.join("MapData")).unwrap();
+    std::fs::write(loose.join("Data.wolf"), b"").unwrap();
+    assert_eq!(game_folder(&loose), Some(root.0.join("Game").as_path()));
+    // A `Data` folder holding only the split archives (no loose `BasicData` or `MapData`)
+    // is the data folder too, whatever its case: the game folder is its parent.
+    for name in ["Data", "data", "DATA"] {
+        let game = root.0.join(format!("SplitData-{name}"));
+        let data = game.join(name);
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("BasicData.wolf"), b"").unwrap();
+        std::fs::write(data.join("MapData.wolf"), b"").unwrap();
+        assert_eq!(game_folder(&data), Some(game.as_path()), "{name}");
+    }
+}

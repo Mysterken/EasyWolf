@@ -105,31 +105,6 @@ pub fn load_from(data_dir: Option<&Path>, registry: &ContainerRegistry) -> wolf_
     wolf_host::AssetLoader::load_from(data_dir.map(|dir| open_files(dir, registry)))
 }
 
-/// The game folder of the data source `data_dir`, where the saves, the text files and the
-/// game's fonts live: the folder around a loose `Data` folder or around a `.wolf` archive given
-/// as the data source, and `data_dir` itself when it is the game folder that holds the
-/// archive (`Data.wolf` beside `Game.exe`, no loose `BasicData` or `MapData`). A folder named
-/// `Data` (any case) is always the data folder, even when it holds only the split archives
-/// (`Data/BasicData.wolf`, `Data/MapData.wolf`, ...): its parent is the game folder.
-pub fn game_folder(data_dir: &Path) -> Option<&Path> {
-    let named_data = data_dir
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.eq_ignore_ascii_case("data"));
-    let is_the_game_folder = !named_data
-        && !data_dir.is_file()
-        && !data_dir.join("BasicData").is_dir()
-        && !data_dir.join("MapData").is_dir()
-        && ["Data.wolf", "BasicData.wolf", "basicdata.wolf"]
-            .iter()
-            .any(|archive| data_dir.join(archive).is_file());
-    if is_the_game_folder {
-        Some(data_dir)
-    } else {
-        data_dir.parent()
-    }
-}
-
 /// True if [`open_files`] of `data_dir` mounts a container: `data_dir` is
 /// one, or one of the files in it is named like one.
 pub fn mounts_archives(data_dir: &Path, registry: &ContainerRegistry) -> bool {
@@ -290,51 +265,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("MapChip")).unwrap();
         dir
-    }
-
-    #[test]
-    fn the_game_folder_is_the_folder_around_the_data_or_the_one_holding_the_archive() {
-        let root = scratch_dir("game-folder");
-        // A loose `Data` folder: its parent is the game folder.
-        let loose = root.join("Game/Data");
-        std::fs::create_dir_all(loose.join("BasicData")).unwrap();
-        assert_eq!(
-            super::game_folder(&loose),
-            Some(root.join("Game").as_path())
-        );
-        // `Data.wolf` beside `Game.exe`: the data source is the game folder itself.
-        let archived = root.join("Archived");
-        std::fs::create_dir_all(&archived).unwrap();
-        std::fs::write(archived.join("Data.wolf"), b"").unwrap();
-        assert_eq!(super::game_folder(&archived), Some(archived.as_path()));
-        // The split `BasicData.wolf` too.
-        let split = root.join("Split");
-        std::fs::create_dir_all(&split).unwrap();
-        std::fs::write(split.join("BasicData.wolf"), b"").unwrap();
-        assert_eq!(super::game_folder(&split), Some(split.as_path()));
-        // An archive file given as the data source: the folder it is in.
-        assert_eq!(
-            super::game_folder(&archived.join("Data.wolf")),
-            Some(archived.as_path())
-        );
-        // A `Data` folder that also holds an archive (`SE.wolf`) is still a `Data` folder.
-        std::fs::create_dir_all(loose.join("MapData")).unwrap();
-        std::fs::write(loose.join("Data.wolf"), b"").unwrap();
-        assert_eq!(
-            super::game_folder(&loose),
-            Some(root.join("Game").as_path())
-        );
-        // A `Data` folder holding only the split archives (no loose `BasicData` or `MapData`)
-        // is the data folder too, whatever its case: the game folder is its parent.
-        for name in ["Data", "data", "DATA"] {
-            let game = root.join(format!("SplitData-{name}"));
-            let data = game.join(name);
-            std::fs::create_dir_all(&data).unwrap();
-            std::fs::write(data.join("BasicData.wolf"), b"").unwrap();
-            std::fs::write(data.join("MapData.wolf"), b"").unwrap();
-            assert_eq!(super::game_folder(&data), Some(game.as_path()), "{name}");
-        }
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     fn write_png(path: &Path, width: u32, height: u32) {

@@ -65,6 +65,7 @@ use wolf_core::{
     SeededRandom, TRIGGER_ACTION_KEY, TRIGGER_PLAYER_TOUCH,
 };
 use wolf_host::engine::{EngineFault, FaultCategory};
+use wolf_host::library::load_game_fonts;
 use wolf_host::{AssetLoader, EngineHost, GameFiles, open_dir_files};
 use wolf_parsers::EventCommand;
 use wolf_render::FrameBuffer;
@@ -621,7 +622,7 @@ impl Bot {
         });
         let title = loaded.title.clone();
         let mut host = EngineHost::new(loaded);
-        host.use_system_fonts();
+        load_game_fonts(&mut host, Some(&options.data_dir));
         host.use_high_res_ui();
         host.error_log_path.clone_from(&options.log_errors);
         if options.fuzz {

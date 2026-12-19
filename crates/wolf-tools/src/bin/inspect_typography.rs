@@ -34,6 +34,7 @@ use wolf_core::text_codes::{ExpandedText, expand};
 use wolf_core::{
     Direction, InputSnapshot, RecordingAudio, SaveFiles, SpeechRequest, StringHost, audio::AudioLog,
 };
+use wolf_host::library::load_game_fonts;
 use wolf_host::{AssetLoader, EngineHost, FontAssignment, FontLibrary, GameFiles, assign_fonts};
 use wolf_parsers::{WolfCommonEventData, WolfGameDat, WolfMap};
 use wolf_render::dialog::{DIALOG_PADDING, MESSAGE_TEXT_WIDTH};
@@ -637,7 +638,7 @@ impl Env {
         let mut host = EngineHost::new(AssetLoader::load_from(Some(files)));
         host.set_audio(Box::new(self.audio.clone()));
         host.set_game_folder(Rc::clone(&self.speech));
-        host.use_system_fonts();
+        load_game_fonts(&mut host, Some(&self.data_dir));
 
         host.use_high_res_ui();
         host

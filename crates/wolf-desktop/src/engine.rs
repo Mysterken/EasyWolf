@@ -5,10 +5,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use wolf_core::StepUnit;
-use wolf_host::library::font_files_in;
+use wolf_host::library::game_folder;
 use wolf_host::{DiskGameFolder, EngineHost, LoadedGame, SpeechEngine};
 
-use crate::asset_loader::game_folder;
 use crate::speech::DesktopSpeech;
 
 /// The environment variable that asks for the persistent error ledger: `1`
@@ -72,19 +71,6 @@ pub fn configure_step_unit(host: &mut EngineHost, whole_tiles: bool) -> bool {
         host.events.step_unit = StepUnit::Whole;
     }
     host.events.step_unit == StepUnit::Half
-}
-
-/// Gives `host` the fonts around the game, as Game.exe registers them: the
-/// font files in the game folder ([`game_folder`]; the `Data` folder's
-/// own are already loaded; keyless wrapped `*.ttf.wolfx`, `*.otf.wolfx`
-/// and `*.ttc.wolfx` files are found with [`font_files_in`] and unwrapped in
-/// memory by the host), then the installed ones for the families the
-/// game names.
-pub fn load_fonts(host: &mut EngineHost, data_dir: Option<&Path>) {
-    if let Some(game_dir) = data_dir.and_then(game_folder) {
-        host.add_game_fonts(font_files_in(game_dir));
-    }
-    host.use_system_fonts();
 }
 
 #[cfg(test)]
