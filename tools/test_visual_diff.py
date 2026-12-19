@@ -85,6 +85,50 @@ class Classify(unittest.TestCase):
         self.assertEqual(vd.classify([]), "uncomparable")
 
 
+class SizeAndSingleRun(unittest.TestCase):
+    def test_frames_that_cannot_be_compared_by_size_are_not_a_diff(self):
+        self.assertEqual(vd.classify(["size_mismatch", "size_mismatch"]), "size_mismatch")
+        self.assertEqual(vd.classify(["size_mismatch"]), "size_mismatch")
+        self.assertEqual(vd.classify(["size_mismatch", "fail"]), "uncomparable")
+
+    def test_one_passing_run_is_enough_when_asked_for(self):
+        self.assertEqual(vd.classify(["pass"], single_pass=True), "same")
+        self.assertEqual(vd.classify(["pass"]), "uncomparable")
+        self.assertEqual(vd.classify(["fail"], single_pass=True), "uncomparable")
+
+    def test_the_card_lists_size_mismatches_and_logs_the_scale(self):
+        card = vd.make_card({"id": "g"}, True, 10, {
+            "01_title": {"class": "same", "score": 0.5, "verdicts": ["pass"], "scale": {"native": 1.0, "engine": 0.8438}},
+            "02_after_3": {"class": "size_mismatch", "score": None, "verdicts": ["size_mismatch"]}})
+        self.assertEqual((card["size_mismatch"], card["differs"]), (["02_after_3"], []))
+        text = vd.card_markdown(card)
+        self.assertIn("native 1.0000 engine 0.8438", text)
+        self.assertIn("size mismatch: 02_after_3", text)
+
+
+class Failure(unittest.TestCase):
+    def test_a_game_that_did_not_boot_is_a_boot_failure_named_by_its_problem(self):
+        found = vd.failure(False, {}, ["run 1: no first_frame in 40 s"])
+        self.assertEqual(found["kind"], "boot_native_fail")
+        self.assertEqual(found["signature"], "no first_frame in 40 s")
+
+    def test_checkpoints_that_could_not_be_compared_are_a_harness_failure(self):
+        found = vd.failure(True, {"01_title": {"class": "uncomparable", "errors": ["01_title: cannot open x"]}},
+                           ["golden_compare run 1 wrote no result: boom"])
+        self.assertEqual((found["kind"], found["signature"]), ("harness_fail", "cannot open x"))
+
+    def test_a_harness_failure_without_a_checkpoint_error_names_the_problem(self):
+        found = vd.failure(True, {"01_title": {"class": "uncomparable"}}, ["run 2 attempt 1: auto: powershell failed"])
+        self.assertEqual(found["signature"], "powershell failed")
+
+    def test_a_comparable_game_has_no_failure(self):
+        self.assertIsNone(vd.failure(True, {"a": {"class": "visual_diff"}, "b": {"class": "size_mismatch"}}, []))
+
+    def test_the_summary_carries_the_failure(self):
+        card = vd.make_card({"id": "g"}, False, 0, {}, ["no first frame"])
+        self.assertEqual(vd.summary([card])["games"][0]["failure"]["kind"], "boot_native_fail")
+
+
 class Card(unittest.TestCase):
     def card(self):
         return vd.make_card(

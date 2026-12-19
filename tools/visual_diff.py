@@ -10,9 +10,15 @@ Three small pieces, none of which knows a game:
   is forgiven and a block that is filled in one frame only is not. `ignore` blocks (what repeat runs
   disagree on) are left out of the count.
 * `classify`: what the verdicts of two runs against the native game make of one checkpoint: a stable
-  difference (`visual_diff`), `same`, or `noise` when the runs disagree or either side is flaky.
+  difference (`visual_diff`), `same`, `noise` when the runs disagree or either side is flaky, or
+  `size_mismatch` when the frames' aspect ratios differ, so they cannot be compared at all.
+* `failure`: why a whole game yielded no comparison (it did not boot natively, or the harness failed).
 * `make_card` / `write_card` / `summary`: the per-game result card and the summary that
   `tools/candidates.py visual` turns into ledger cards.
+
+Frames of different sizes with the same aspect ratio are resampled by `golden_compare` to the smaller
+size before they are scored (the factors are logged per checkpoint). The pass line stays golden_compare's
+98 % similarity: resampled frames of a matching game score 99.4 to 100 %, as unscaled ones do.
 
 A frame is the tuple of `tools/crop_golden.decode_png`: (width, height, bytes per pixel, pixel bytes).
 """
@@ -21,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 BLOCK = 4
 CHANNEL_TOLERANCE = 8
@@ -80,8 +87,13 @@ def region_diff(a, b, ignore=None) -> dict:
             "percent": round(100.0 * mismatched / judged, 3) if judged else 0.0, "flags": flags}
 
 
-def classify(verdicts, native_noise=False, engine_noise=False) -> str:
-    """One checkpoint of a game from the golden_compare verdicts of its runs (one per native run)."""
+def classify(verdicts, native_noise=False, engine_noise=False, single_pass=False) -> str:
+    """One checkpoint of a game from the golden_compare verdicts of its runs (one per native run).
+    With `single_pass`, one passing run settles it: a second run is only needed to confirm a difference."""
+    if verdicts and all(v == "size_mismatch" for v in verdicts):
+        return "size_mismatch"
+    if single_pass and list(verdicts) == ["pass"] and not (native_noise or engine_noise):
+        return "same"
     if len(verdicts) < 2 or any(v not in ("pass", "fail", "inconclusive") for v in verdicts):
         return "uncomparable"
     if native_noise or engine_noise:
@@ -95,13 +107,28 @@ def classify(verdicts, native_noise=False, engine_noise=False) -> str:
     return "noise"
 
 
+def failure(booted: bool, checkpoints: dict, hook_problems):
+    """{kind, signature} for a game that gave nothing to compare, else None. `boot_native_fail`: the native game
+    never presented a checkpoint. `harness_fail`: it booted, but a checkpoint could not be compared."""
+    broken = [c for c in checkpoints.values() if c.get("class") == "uncomparable"]
+    if booted and not broken:
+        return None
+    problems = [re.sub(r"^run \d+(?: attempt \d+: [a-z0-9]+)?: ", "", p) for p in hook_problems or []]
+    errors = [re.sub(r"^(?:cannot compare: )?\w+: ", "", e) for c in broken for e in c.get("errors") or []]
+    found = (problems + errors) if not booted else (errors + problems)
+    return {"kind": "harness_fail" if booted else "boot_native_fail",
+            "signature": found[0] if found else "no reason recorded"}
+
+
 def make_card(game: dict, booted: bool, frames: int, checkpoints: dict, hook_problems=None) -> dict:
     """The result card of one game: `checkpoints` maps a name to {score, class, verdicts, ...}."""
     return {
         "game": dict(game), "booted": bool(booted), "frames": int(frames), "checkpoints": dict(checkpoints),
         "differs": sorted(n for n, c in checkpoints.items() if c.get("class") == "visual_diff"),
         "noisy": sorted(n for n, c in checkpoints.items() if c.get("class") == "noise"),
+        "size_mismatch": sorted(n for n, c in checkpoints.items() if c.get("class") == "size_mismatch"),
         "hook_problems": list(hook_problems or []),
+        "failure": failure(booted, checkpoints, hook_problems),
     }
 
 
@@ -113,12 +140,16 @@ def card_markdown(card: dict) -> str:
     for key in ("version", "exe_sha256_12", "api", "counter", "ups", "mode", "size", "distinct_checkpoint_frames", "run_seconds", "seconds"):
         if game.get(key) not in (None, ""):
             lines.append(f"- {key}: {game[key]}")
+    for name, c in sorted(card["checkpoints"].items()):
+        if c.get("scale"):
+            lines.append(f"- {name} resampled: native {c['scale']['native']:.4f} engine {c['scale']['engine']:.4f}")
     lines += ["", "| checkpoint | diff % | class | verdicts |", "|---|---|---|---|"]
     for name, c in sorted(card["checkpoints"].items()):
         score = c.get("score")
         lines.append(f"| {name} | {score:.2f} | {c.get('class')} | {', '.join(c.get('verdicts') or [])} |"
                      if isinstance(score, (int, float)) else f"| {name} | - | {c.get('class')} | {', '.join(c.get('verdicts') or [])} |")
-    lines += ["", f"differs: {', '.join(card['differs']) or 'none'}", f"noisy: {', '.join(card['noisy']) or 'none'}", ""]
+    lines += ["", f"differs: {', '.join(card['differs']) or 'none'}", f"noisy: {', '.join(card['noisy']) or 'none'}",
+              f"size mismatch: {', '.join(card.get('size_mismatch') or []) or 'none'}", ""]
     lines += ["hook problems:"] + [f"- {p}" for p in card["hook_problems"]] if card["hook_problems"] else ["hook problems: none"]
     return "\n".join(lines) + "\n"
 
@@ -138,5 +169,6 @@ def summary(cards, commit="unknown") -> dict:
         game = card["game"]
         games.append({"id": game.get("id"), "version": game.get("version", ""), "exe_sha256_12": game.get("exe_sha256_12", ""),
                       "link_date": game.get("link_date", ""), "seconds": game.get("seconds", 0), "booted": card["booted"],
+                      "failure": card.get("failure"),
                       "checkpoints": {n: {"class": c.get("class"), "score": c.get("score")} for n, c in card["checkpoints"].items()}})
     return {"commit": commit, "games": games}
