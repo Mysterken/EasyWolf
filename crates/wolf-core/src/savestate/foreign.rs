@@ -182,6 +182,7 @@ persist_enum!(KeyDevice {
     2 => Pad { key },
     3 => Mouse { mode },
     4 => Stick { mode },
+    5 => Pov { mode },
 });
 persist_struct!(KeyInput {
     dest,

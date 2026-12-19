@@ -65,6 +65,41 @@ fn the_analog_stick_reads_a_centered_stick() {
 }
 
 #[test]
+fn the_pov_hat_device_decodes_every_mode() {
+    for mode in 0..=15 {
+        let input = decode(&[1_600_015, 0x500 | mode]).unwrap();
+        assert_eq!(
+            input.device,
+            KeyDevice::Pov {
+                mode: u8::try_from(mode).unwrap()
+            }
+        );
+        // The low nibble is the mode, not a set of directions.
+        assert_eq!(input.directions, DirectionKeys::None);
+        assert!(!input.wait);
+    }
+}
+
+#[test]
+fn the_pov_hat_reads_a_centered_hat() {
+    let hat = decode(&[1_600_015, 0x501]).unwrap();
+    let pressed = keys(|keys| keys.up = true);
+    assert_eq!(hat.code(&pressed), 0);
+    assert_eq!(hat.code(&InputSnapshot::default()), 0);
+    assert_eq!(hat.frames_held(&HeldFrames::default()), 0);
+    for flags in [0x2_0501, 0x4_0501] {
+        let read = decode(&[1_600_015, flags]).unwrap();
+        assert_eq!(read.code(&pressed), 0, "{flags:#x}");
+        assert_eq!(read.frames_held(&HeldFrames::default()), 0, "{flags:#x}");
+    }
+}
+
+#[test]
+fn a_pov_hat_wait_decodes_as_a_wait() {
+    assert!(decode(&[1, 0x581]).unwrap().wait);
+}
+
+#[test]
 fn a_wait_is_kept_over_a_poll_of_the_same_tick() {
     let mut reads = BasicKeyReads::default();
     reads.record(false, BasicKeyRead::Polled);
@@ -129,10 +164,12 @@ fn decodes_the_sample_game_forms() {
         decode(&[1, 0x4_0090]).map(|key| (key.wait, key.read)),
         Some((true, KeyRead::FramesHeld))
     );
-    // Not supported: the stick device, a single basic key, the reads
+    // Not supported: the touch device, a single basic key, the reads
     // past 4, unknown bits; bad directions; too few arguments.
     for args in [
         &[1, 0x400][..],
+        &[1, 0x600],
+        &[1, 0x700],
         &[1, 0x1000, 10],
         &[1, 0x5_0010],
         &[1, 0x2000],
