@@ -126,6 +126,7 @@ pub mod speech;
 pub mod streaming;
 #[cfg(any(test, feature = "test-support"))]
 pub mod stub_container;
+pub mod system_language;
 pub mod target;
 pub mod text_entry;
 mod texture_cache;

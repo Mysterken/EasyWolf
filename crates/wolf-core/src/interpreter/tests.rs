@@ -1844,3 +1844,14 @@ fn a_move_replaces_or_adds_to_a_pictures_camera_axes() {
         [(1, 1), (1, 0), (0, 1), (0, 0)]
     );
 }
+
+#[test]
+fn a_game_reset_keeps_the_host_language() {
+    let mut world = EventWorld::default();
+    world.variables.system_language = crate::SystemLanguage::English;
+    world.reset_game();
+    assert_eq!(
+        world.variables.system_language,
+        crate::SystemLanguage::English
+    );
+}

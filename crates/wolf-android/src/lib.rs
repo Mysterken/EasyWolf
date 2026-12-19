@@ -161,7 +161,8 @@ mod entry {
                 key_file,
                 extra_soundfont_dirs: Vec::new(),
             },
-            &AndroidPlatform::new(SoundFontPlan::from_environment(None, None, None)),
+            &AndroidPlatform::new(SoundFontPlan::from_environment(None, None, None))
+                .with_locale(app.config().language().as_deref()),
         )?;
         let mut mobile = MobileApp::new(session.host, session.fps);
         mobile.set_audio_control(session.audio);
@@ -250,7 +251,10 @@ mod entry {
                 }),
                 with_audio: true,
                 registry: registry.clone(),
-                platform: Rc::new(AndroidPlatform::new(soundfonts.clone())),
+                platform: Rc::new(
+                    AndroidPlatform::new(soundfonts.clone())
+                        .with_locale(app.config().language().as_deref()),
+                ),
                 patches: patches_dir(external.as_deref(), internal.as_deref())
                     .map(wolf_host::PatchStore::new),
             }))

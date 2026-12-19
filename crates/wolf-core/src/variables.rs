@@ -490,11 +490,91 @@ fn default_system_string(n: u32) -> &'static str {
     }
 }
 
-/// The names of pad buttons 1..=20 (codes 301..=320), for system strings 4..=6.
-const PAD_NAMES: [&str; 20] = [
-    "PAD1", "PAD2", "PAD3", "PAD4", "PAD5", "PAD6", "PAD7", "PAD8", "PAD9", "PAD10", "PAD11",
-    "PAD12", "PAD13", "PAD14", "PAD15", "PAD16", "PAD17", "PAD18", "PAD19", "PAD20",
+/// The names of pad buttons 1..=20 (codes 301..=320), for system strings 4..=6 on a Japanese
+/// system.
+const PAD_NAMES_JAPANESE: [&str; 20] = [
+    "ボタン1",
+    "ボタン2",
+    "ボタン3",
+    "ボタン4",
+    "ボタン5",
+    "ボタン6",
+    "ボタン7",
+    "ボタン8",
+    "ボタン9",
+    "ボタン10",
+    "ボタン11",
+    "ボタン12",
+    "ボタン13",
+    "ボタン14",
+    "ボタン15",
+    "ボタン16",
+    "ボタン17",
+    "ボタン18",
+    "ボタン19",
+    "ボタン20",
 ];
+
+/// [`PAD_NAMES_JAPANESE`] on a system of any other language.
+const PAD_NAMES_ENGLISH: [&str; 20] = [
+    "Button 1",
+    "Button 2",
+    "Button 3",
+    "Button 4",
+    "Button 5",
+    "Button 6",
+    "Button 7",
+    "Button 8",
+    "Button 9",
+    "Button 10",
+    "Button 11",
+    "Button 12",
+    "Button 13",
+    "Button 14",
+    "Button 15",
+    "Button 16",
+    "Button 17",
+    "Button 18",
+    "Button 19",
+    "Button 20",
+];
+
+/// The language of the host's system, which names the pad buttons of system strings 4..=6. A
+/// fact of the machine, not of the game: saves never carry it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SystemLanguage {
+    /// Japanese, also when the system's language is not known.
+    #[default]
+    Japanese,
+    /// Any other language; the names read in English.
+    English,
+}
+
+impl SystemLanguage {
+    /// The language of a locale name (`ja-JP`, `en_US.UTF-8`) or of [`Self::name`]. An empty
+    /// name and the language-neutral `C` and `POSIX` locales are not known.
+    pub fn from_locale_name(name: &str) -> Self {
+        let language = name.split(['-', '_', '.', '@']).next().unwrap_or_default();
+        let known_japanese =
+            language.eq_ignore_ascii_case("ja") || language.eq_ignore_ascii_case("japanese");
+        let unknown = language.is_empty()
+            || language.eq_ignore_ascii_case("c")
+            || language.eq_ignore_ascii_case("posix");
+        if known_japanese || unknown {
+            Self::Japanese
+        } else {
+            Self::English
+        }
+    }
+
+    /// The name a bug bundle records, which [`Self::from_locale_name`] reads back.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Japanese => "Japanese",
+            Self::English => "English",
+        }
+    }
+}
 
 /// The group of key config slots (52..=54 keyboard, 55..=57 pad) system
 /// variable `n` belongs to: the slots, their valid codes and their defaults.
@@ -562,6 +642,8 @@ pub struct VariableStore {
     /// title bar override (60) and the message prefix and suffix (26, 27)
     /// ([`Self::set_string`]).
     pub system_strings: VarTable<String>,
+    /// The host's language ([`SystemLanguage`]), which the host sets.
+    pub system_language: SystemLanguage,
     /// Self variables, keyed by `(map_id, event_id)`.
     pub self_vars: FxHashMap<(u32, u32), [i32; SELF_VARIABLE_COUNT]>,
     /// The hero as the character variables read it; not saved, the runner
@@ -1166,7 +1248,8 @@ impl VariableStore {
     ///
     /// Without an explicit string, `1..=3` name the keyboard key bound in
     /// system variables 52..=54 and `4..=6` the pad button of 55..=57
-    /// (`PAD1`..`PAD20`), once the host (or an event) set the binding.
+    /// (`ボタン1`..`ボタン20`, `Button 1`..`Button 20` on a system that is not Japanese,
+    /// [`Self::system_language`]), once the host (or an event) set the binding.
     pub fn system_string(&self, n: u32) -> &str {
         if let Some(text) = self.system_strings.get(&n) {
             return text;
@@ -1186,7 +1269,10 @@ impl VariableStore {
             (4..=6, Some(code)) if SYSTEM_KEY_CONFIG_PAD_CODES.contains(&code) => {
                 usize::try_from(code.saturating_sub(*SYSTEM_KEY_CONFIG_PAD_CODES.start()))
                     .ok()
-                    .and_then(|index| PAD_NAMES.get(index))
+                    .and_then(|index| match self.system_language {
+                        SystemLanguage::Japanese => PAD_NAMES_JAPANESE.get(index),
+                        SystemLanguage::English => PAD_NAMES_ENGLISH.get(index),
+                    })
                     .copied()
                     .unwrap_or("")
             }
@@ -1401,7 +1487,7 @@ crate::savestate::codec::persist_in_place!(VariableStore {
     camera_writes,
     mouse_wheel,
     camera_tags
-} keep { random, shadows, drawn_shadows, window_position_defaults, pre_v220_system_variables, layout_resolution_multiplier });
+} keep { random, shadows, drawn_shadows, window_position_defaults, pre_v220_system_variables, layout_resolution_multiplier, system_language });
 
 #[cfg(test)]
 mod tests {
@@ -2464,9 +2550,17 @@ mod tests {
         assert_eq!(vars.system_string(1), "Z");
         assert_eq!(vars.system_string(2), "X");
         assert_eq!(vars.system_string(3), "C");
-        assert_eq!(vars.system_string(4), "PAD1");
-        assert_eq!(vars.system_string(5), "PAD2");
-        assert_eq!(vars.system_string(6), "PAD20");
+        for (language, pads) in [
+            (SystemLanguage::Japanese, ["ボタン1", "ボタン2", "ボタン20"]),
+            (
+                SystemLanguage::English,
+                ["Button 1", "Button 2", "Button 20"],
+            ),
+        ] {
+            vars.system_language = language;
+            assert_eq!([4, 5, 6].map(|n| vars.system_string(n)), pads);
+            assert_eq!([1, 2, 3].map(|n| vars.system_string(n)), ["Z", "X", "C"]);
+        }
         vars.set_int(SCOPE, 9_000_052, 100 + 0x39);
         assert_eq!(vars.system_string(1), "SPACE");
         vars.set_int(SCOPE, 9_000_053, 100 + 0x01);

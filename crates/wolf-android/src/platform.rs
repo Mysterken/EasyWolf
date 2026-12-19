@@ -12,16 +12,33 @@ use crate::midi::SoundFontPlan;
 pub struct AndroidPlatform {
     /// Where the SoundFont of a game's MIDI music is looked for besides the game's own files.
     pub soundfonts: SoundFontPlan,
+    /// The device locale's language; Japanese when it is not known.
+    pub language: wolf_core::SystemLanguage,
 }
 
 impl AndroidPlatform {
     /// A platform that looks for `SoundFont`s as `soundfonts` says.
     pub fn new(soundfonts: SoundFontPlan) -> Self {
-        Self { soundfonts }
+        Self {
+            soundfonts,
+            language: wolf_core::SystemLanguage::default(),
+        }
+    }
+
+    /// This platform on a device of the locale language `language` (`ja`, `en`), if it
+    /// says one.
+    #[must_use]
+    pub fn with_locale(mut self, language: Option<&str>) -> Self {
+        self.language = wolf_core::SystemLanguage::from_locale_name(language.unwrap_or_default());
+        self
     }
 }
 
 impl SessionPlatform for AndroidPlatform {
+    fn system_language(&self) -> wolf_core::SystemLanguage {
+        self.language
+    }
+
     fn audio(&self, request: AudioRequest<'_>) -> GameAudio {
         let plan = SoundFontPlan {
             extra_dirs: request.extra_soundfont_dirs,

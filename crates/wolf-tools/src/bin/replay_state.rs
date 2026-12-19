@@ -220,6 +220,9 @@ fn apply_switches(host: &mut EngineHost, extract: &BundleExtract) {
     let Some(manifest) = parse_manifest(extract) else {
         return;
     };
+    if let Some(name) = manifest.get("system_language").and_then(Value::as_str) {
+        host.set_system_language(wolf_core::SystemLanguage::from_locale_name(name));
+    }
     let Some(switches) = manifest.get("host_switches") else {
         return;
     };

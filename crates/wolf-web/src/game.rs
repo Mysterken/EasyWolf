@@ -174,6 +174,12 @@ fn log_boot(loaded: &wolf_host::LoadedGame) {
     ));
 }
 
+/// The browser's language, which names the pad buttons; Japanese when it gives none.
+fn browser_language() -> wolf_core::SystemLanguage {
+    let locale = web_sys::window().and_then(|window| window.navigator().language());
+    wolf_core::SystemLanguage::from_locale_name(&locale.unwrap_or_default())
+}
+
 /// The game's folder for event files and saves, kept per game under its `title` in the
 /// page's localStorage (in memory until the page closes when there is none).
 fn web_folder(files: Option<Arc<dyn GameFiles>>, title: &str) -> WebFolder {
@@ -505,6 +511,7 @@ impl WebGame {
         let loaded_title = loaded.title.clone();
         let mut host = EngineHost::new(loaded);
         host.set_clock(Rc::new(WebClock));
+        host.set_system_language(browser_language());
         host.set_warning_sink(Box::new(audio::warn));
         host.add_game_fonts(fonts);
         host.set_game_folder(Rc::new(web_folder(files.clone(), &loaded_title)));

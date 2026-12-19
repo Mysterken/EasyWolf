@@ -215,5 +215,5 @@ pub use trace::{
 pub use transition::{ScreenCapture, ScreenTransition, Transition, TransitionOverlay};
 pub use variables::{
     CommonSelf, CommonSelves, EventScope, RESET_BY_F12, RESET_BY_TITLE_COMMAND,
-    SYSTEM_RESET_HISTORY, VarRef, VariableStore,
+    SYSTEM_RESET_HISTORY, SystemLanguage, VarRef, VariableStore,
 };

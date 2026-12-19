@@ -293,7 +293,7 @@ While Developer Mode is on, the host records the input of the last 600 ticks (ab
 
 | File | Contents |
 | :--- | :--- |
-| `manifest.json` | `schema_version` (1), `engine_version`, `timestamp_utc`, `game_title`, `adjusted_version`, `footer_byte`, `screen_size`, `tick`, `pre_state_tick`, `map_id`, `hero_tile`, `input_tick_base`, `input_complete`, `replay_ticks` and `host_switches` (pointer and tap settings, no-clip). |
+| `manifest.json` | `schema_version` (1), `engine_version`, `timestamp_utc`, `game_title`, `adjusted_version`, `footer_byte`, `screen_size`, `tick`, `pre_state_tick`, `map_id`, `hero_tile`, `input_tick_base`, `input_complete`, `replay_ticks`, `host_switches` (pointer and tap settings, no-clip) and `system_language` (the language the pad button names follow). |
 | `state.ewstate` | The savestate of the frame the bundle was taken on. |
 | `pre_state.ewstate` | The older rolling savestate (3 to 6 s earlier; the newer one when only one was taken). Absent without Developer Mode's recording. |
 | `screenshot.png` | The game's logical frame, without the HUD or settings overlay. |

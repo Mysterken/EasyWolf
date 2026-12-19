@@ -694,7 +694,7 @@ fn apply_starts_the_key_config_and_the_scaling_mode() {
     );
     assert_eq!(read(140), 0);
     assert_eq!(vars.system_string(1), "Z");
-    assert_eq!(vars.system_string(4), "PAD1");
+    assert_eq!(vars.system_string(4), "ボタン1");
 }
 
 #[test]

@@ -77,6 +77,10 @@ rayon = "1.12"
 rusty_h264-decoder = { version = "0.17", default-features = false, features = ["std", "asm"] }
 
 
+# The system default locale, which names the pad buttons (`system_language`).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
+
 [dev-dependencies]
 # Writers for the `.7z` and `.rar` fixtures of the archive source tests (solid and non-solid).
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress", "bzip2", "deflate"] }

@@ -6892,6 +6892,7 @@ dependencies = [
  "rustysynth",
  "sevenz-rust2",
  "symphonia 0.6.1",
+ "windows-sys 0.61.2",
  "winit",
  "wolf-core",
  "wolf-parsers",

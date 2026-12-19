@@ -128,6 +128,11 @@ pub trait SessionPlatform {
     fn texture_budget(&self) -> Option<usize> {
         None
     }
+
+    /// The language of the system ([`EngineHost::set_system_language`]).
+    fn system_language(&self) -> wolf_core::SystemLanguage {
+        wolf_core::SystemLanguage::default()
+    }
 }
 
 /// A platform with no sound and no limit on the textures.
@@ -576,6 +581,7 @@ fn equip_host(
 ) {
     host.set_clock(Rc::new(crate::InstantClock::new()));
     host.set_texture_budget(platform.texture_budget());
+    host.set_system_language(platform.system_language());
     host.set_async_video(true);
     if let Some(engine) = audio {
         host.set_audio(engine);

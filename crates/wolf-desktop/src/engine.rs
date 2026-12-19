@@ -36,6 +36,7 @@ pub fn desktop_host(loaded: LoadedGame, data_dir: Option<&Path>) -> EngineHost {
     let mut host = EngineHost::new(loaded);
     host.set_clock(Rc::new(wolf_host::InstantClock::new()));
     host.set_async_video(true);
+    host.set_system_language(wolf_host::system_language::system_default_language());
     host.error_log_path = error_log_path(
         std::env::var(ERROR_LOG_VAR).ok().as_deref(),
         cfg!(debug_assertions),
