@@ -45,7 +45,7 @@ Recognized font directories include:
 If your replacement font shares the family name requested in `Game.dat` (for example, `Meiryo`, `Yu Gothic`, `MS Gothic`, or `Segoe UI`), EasyWolf automatically prioritizes the file from your patch layer over any host system font. You do not need to edit `Game.dat`.
 
 > [!NOTE]
-> **The name must be a family name, as in Windows GDI.** A font's *full name* (for example `JK Gothic M Medium`, the full name of the family `JK Gothic M`) or its PostScript name does not find it. A `Game.dat` that names such a face is drawn by the game in **MS Gothic** (the face Windows picks for a name it does not know), and so is it here when the host has MS Gothic.
+> **Which names find a font.** A family name finds any font. A font shipped with the game is also found by its *full name* (for example `JK Gothic M Medium`, the full name of the family `JK Gothic M`), or by either name followed by `.ttf`, `.otf` or `.ttc`. Installed fonts are found by family name only, and a PostScript name finds nothing. A name that finds no face is drawn in **MS Gothic** (the face Windows picks for a name it does not know) when the host has it.
 
 > [!IMPORTANT]
 > **Supported & Refused Formats:**
