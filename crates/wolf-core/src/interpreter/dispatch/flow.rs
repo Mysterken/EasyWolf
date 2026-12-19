@@ -39,6 +39,8 @@ pub(super) fn step_flow_control(
         | OPCODE_PRO_INIT
         | OPCODE_PRO_SAVE_THUMBNAIL
         | OPCODE_PRO_SKIP_MARKER => true,
+        // A code below the first dispatched one has no case: it is skipped, its arguments unread.
+        code if code < OPCODE_FIRST_DISPATCHED => true,
         _ => jump(cx, event, world),
     };
     Step::Ran(supported)

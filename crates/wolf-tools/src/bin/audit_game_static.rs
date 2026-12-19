@@ -35,16 +35,16 @@ use wolf_core::interpreter::{
     OPCODE_DB_DYNAMIC_ROW, OPCODE_DB_FILE_IO, OPCODE_DB_QUERY, OPCODE_DB_TEMP_EDIT,
     OPCODE_DEBUG_TEXT, OPCODE_EFFECT, OPCODE_ELSE, OPCODE_END_GAME, OPCODE_ERASE_EVENT,
     OPCODE_EVENTS_MOVE_OFF, OPCODE_EVENTS_MOVE_ON, OPCODE_EXECUTE_TRANSITION,
-    OPCODE_FORCE_CLOSE_CHOICE, OPCODE_FORCE_CLOSE_MESSAGE, OPCODE_JUMP_TO_LABEL, OPCODE_KEY_INPUT,
-    OPCODE_KEY_PERMISSIONS, OPCODE_LABEL, OPCODE_LEGACY_COMMENT, OPCODE_LOOP, OPCODE_LOOP_BREAK,
-    OPCODE_LOOP_CONTINUE, OPCODE_LOOP_COUNT, OPCODE_LOOP_END, OPCODE_MESSAGE, OPCODE_MOVE_ROUTE,
-    OPCODE_NETWORK, OPCODE_OVERWRITE_MAP_CHIPS, OPCODE_PARTY, OPCODE_PICTURE,
-    OPCODE_PREPARE_TRANSITION, OPCODE_PRO_INIT, OPCODE_PRO_SAVE_THUMBNAIL, OPCODE_PRO_SKIP_MARKER,
-    OPCODE_READ_SAVE, OPCODE_RESERVE_EVENT, OPCODE_RESUME_NON_PIC, OPCODE_RETURN_TO_TITLE,
-    OPCODE_SAVE_LOAD, OPCODE_SCREEN_SHAKE, OPCODE_SCREEN_TONE, OPCODE_SCROLL_SCREEN, OPCODE_SOUND,
-    OPCODE_STOP_NON_PIC, OPCODE_STRING, OPCODE_STRING_CONDITION, OPCODE_TRANSFER,
-    OPCODE_TRANSITION, OPCODE_VARIABLE, OPCODE_VARIABLE_PLUS, OPCODE_WAIT, OPCODE_WAIT_ROUTES,
-    OPCODE_WRITE_SAVE,
+    OPCODE_FIRST_DISPATCHED, OPCODE_FORCE_CLOSE_CHOICE, OPCODE_FORCE_CLOSE_MESSAGE,
+    OPCODE_JUMP_TO_LABEL, OPCODE_KEY_INPUT, OPCODE_KEY_PERMISSIONS, OPCODE_LABEL,
+    OPCODE_LEGACY_COMMENT, OPCODE_LOOP, OPCODE_LOOP_BREAK, OPCODE_LOOP_CONTINUE, OPCODE_LOOP_COUNT,
+    OPCODE_LOOP_END, OPCODE_MESSAGE, OPCODE_MOVE_ROUTE, OPCODE_NETWORK, OPCODE_OVERWRITE_MAP_CHIPS,
+    OPCODE_PARTY, OPCODE_PICTURE, OPCODE_PREPARE_TRANSITION, OPCODE_PRO_INIT,
+    OPCODE_PRO_SAVE_THUMBNAIL, OPCODE_PRO_SKIP_MARKER, OPCODE_READ_SAVE, OPCODE_RESERVE_EVENT,
+    OPCODE_RESUME_NON_PIC, OPCODE_RETURN_TO_TITLE, OPCODE_SAVE_LOAD, OPCODE_SCREEN_SHAKE,
+    OPCODE_SCREEN_TONE, OPCODE_SCROLL_SCREEN, OPCODE_SOUND, OPCODE_STOP_NON_PIC, OPCODE_STRING,
+    OPCODE_STRING_CONDITION, OPCODE_TRANSFER, OPCODE_TRANSITION, OPCODE_VARIABLE,
+    OPCODE_VARIABLE_PLUS, OPCODE_WAIT, OPCODE_WAIT_ROUTES, OPCODE_WRITE_SAVE,
 };
 use wolf_core::key_input::KeyInput;
 use wolf_core::picture::{Anchor, BlendMode, picture_field};
@@ -96,80 +96,82 @@ const VARIABLE_DB_MAX_ROWS: usize = wolf_core::database::VARIABLE_DB_MAX_ROWS;
 
 /// Whether the interpreter dispatches `opcode`.
 fn is_known_opcode(opcode: u32) -> bool {
-    matches!(
-        opcode,
-        OPCODE_BLANK
-            | OPCODE_LEGACY_COMMENT
-            | OPCODE_CHECKPOINT
-            | OPCODE_MESSAGE
-            | OPCODE_CHOICES
-            | OPCODE_COMMENT
-            | OPCODE_FORCE_CLOSE_CHOICE
-            | OPCODE_FORCE_CLOSE_MESSAGE
-            | OPCODE_DEBUG_TEXT
-            | OPCODE_CLEAR_DEBUG_TEXT
-            | OPCODE_CONDITION
-            | OPCODE_STRING_CONDITION
-            | OPCODE_VARIABLE
-            | OPCODE_STRING
-            | OPCODE_KEY_INPUT
-            | OPCODE_VARIABLE_PLUS
-            | OPCODE_KEY_PERMISSIONS
-            | OPCODE_CLICK_MOVE
-            | OPCODE_CHANGE_TILESET
-            | OPCODE_TRANSFER
-            | OPCODE_SOUND
-            | OPCODE_PICTURE
-            | OPCODE_SCREEN_TONE
-            | OPCODE_AUDIO_LEGACY_DIALOG
-            | OPCODE_TRANSITION
-            | OPCODE_PREPARE_TRANSITION
-            | OPCODE_EXECUTE_TRANSITION
-            | OPCODE_LOOP
-            | OPCODE_LOOP_BREAK
-            | OPCODE_ABORT
-            | OPCODE_ERASE_EVENT
-            | OPCODE_RETURN_TO_TITLE
-            | OPCODE_END_GAME
-            | OPCODE_LOOP_CONTINUE
-            | OPCODE_STOP_NON_PIC
-            | OPCODE_RESUME_NON_PIC
-            | OPCODE_LOOP_COUNT
-            | OPCODE_WAIT
-            | OPCODE_MOVE_ROUTE
-            | OPCODE_WAIT_ROUTES
-            | OPCODE_CALL
-            | OPCODE_RESERVE_EVENT
-            | OPCODE_LABEL
-            | OPCODE_JUMP_TO_LABEL
-            | OPCODE_SAVE_LOAD
-            | OPCODE_READ_SAVE
-            | OPCODE_WRITE_SAVE
-            | OPCODE_EVENTS_MOVE_ON
-            | OPCODE_EVENTS_MOVE_OFF
-            | OPCODE_CHANGE_TILE_PASSABILITY
-            | OPCODE_OVERWRITE_MAP_CHIPS
-            | OPCODE_DATABASE
-            | OPCODE_DB_FILE_IO
-            | OPCODE_DB_DYNAMIC_ROW
-            | OPCODE_DB_QUERY
-            | OPCODE_DB_TEMP_EDIT
-            | OPCODE_NETWORK
-            | OPCODE_PARTY
-            | OPCODE_SCREEN_SHAKE
-            | OPCODE_SCROLL_SCREEN
-            | OPCODE_EFFECT
-            | OPCODE_CALL_BY_NAME
-            | OPCODE_CASE
-            | OPCODE_CASE_402
-            | OPCODE_ELSE
-            | OPCODE_CANCEL
-            | OPCODE_LOOP_END
-            | OPCODE_BRANCH_END
-            | OPCODE_PRO_INIT
-            | OPCODE_PRO_SAVE_THUMBNAIL
-            | OPCODE_PRO_SKIP_MARKER
-    )
+    // Every code below the first dispatched one is a silent no-op, not an unknown command.
+    opcode < OPCODE_FIRST_DISPATCHED
+        || matches!(
+            opcode,
+            OPCODE_BLANK
+                | OPCODE_LEGACY_COMMENT
+                | OPCODE_CHECKPOINT
+                | OPCODE_MESSAGE
+                | OPCODE_CHOICES
+                | OPCODE_COMMENT
+                | OPCODE_FORCE_CLOSE_CHOICE
+                | OPCODE_FORCE_CLOSE_MESSAGE
+                | OPCODE_DEBUG_TEXT
+                | OPCODE_CLEAR_DEBUG_TEXT
+                | OPCODE_CONDITION
+                | OPCODE_STRING_CONDITION
+                | OPCODE_VARIABLE
+                | OPCODE_STRING
+                | OPCODE_KEY_INPUT
+                | OPCODE_VARIABLE_PLUS
+                | OPCODE_KEY_PERMISSIONS
+                | OPCODE_CLICK_MOVE
+                | OPCODE_CHANGE_TILESET
+                | OPCODE_TRANSFER
+                | OPCODE_SOUND
+                | OPCODE_PICTURE
+                | OPCODE_SCREEN_TONE
+                | OPCODE_AUDIO_LEGACY_DIALOG
+                | OPCODE_TRANSITION
+                | OPCODE_PREPARE_TRANSITION
+                | OPCODE_EXECUTE_TRANSITION
+                | OPCODE_LOOP
+                | OPCODE_LOOP_BREAK
+                | OPCODE_ABORT
+                | OPCODE_ERASE_EVENT
+                | OPCODE_RETURN_TO_TITLE
+                | OPCODE_END_GAME
+                | OPCODE_LOOP_CONTINUE
+                | OPCODE_STOP_NON_PIC
+                | OPCODE_RESUME_NON_PIC
+                | OPCODE_LOOP_COUNT
+                | OPCODE_WAIT
+                | OPCODE_MOVE_ROUTE
+                | OPCODE_WAIT_ROUTES
+                | OPCODE_CALL
+                | OPCODE_RESERVE_EVENT
+                | OPCODE_LABEL
+                | OPCODE_JUMP_TO_LABEL
+                | OPCODE_SAVE_LOAD
+                | OPCODE_READ_SAVE
+                | OPCODE_WRITE_SAVE
+                | OPCODE_EVENTS_MOVE_ON
+                | OPCODE_EVENTS_MOVE_OFF
+                | OPCODE_CHANGE_TILE_PASSABILITY
+                | OPCODE_OVERWRITE_MAP_CHIPS
+                | OPCODE_DATABASE
+                | OPCODE_DB_FILE_IO
+                | OPCODE_DB_DYNAMIC_ROW
+                | OPCODE_DB_QUERY
+                | OPCODE_DB_TEMP_EDIT
+                | OPCODE_NETWORK
+                | OPCODE_PARTY
+                | OPCODE_SCREEN_SHAKE
+                | OPCODE_SCROLL_SCREEN
+                | OPCODE_EFFECT
+                | OPCODE_CALL_BY_NAME
+                | OPCODE_CASE
+                | OPCODE_CASE_402
+                | OPCODE_ELSE
+                | OPCODE_CANCEL
+                | OPCODE_LOOP_END
+                | OPCODE_BRANCH_END
+                | OPCODE_PRO_INIT
+                | OPCODE_PRO_SAVE_THUMBNAIL
+                | OPCODE_PRO_SKIP_MARKER
+        )
 }
 
 // ---------------------------------------------------------------------------
@@ -2396,6 +2398,15 @@ mod tests {
             [(Severity::Error, FindingCategory::UnknownOpcode)]
         );
         assert!(run(&[], &[command(OPCODE_WAIT, &[1])]).is_empty());
+    }
+
+    #[test]
+    fn a_stray_code_below_101_is_not_an_unknown_opcode() {
+        let findings = run(
+            &[],
+            &[command(13, &[]), command(29, &[]), command(49, &[1])],
+        );
+        assert!(findings.is_empty(), "{:?}", categories(&findings));
     }
 
     #[test]
