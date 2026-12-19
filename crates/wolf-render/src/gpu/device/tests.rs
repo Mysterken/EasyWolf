@@ -3,6 +3,7 @@
 //! lavapipe count as one.
 
 use std::collections::HashMap;
+use wolf_core::compat::PictureBox;
 
 use super::*;
 use crate::gpu::atlas::AtlasConfig;
@@ -659,6 +660,7 @@ fn draw_video(
         mask: None,
         attached: None,
         pattern_last_cell: true,
+        picture_box: PictureBox::default(),
     };
     let mut cpu = cleared(screen, BACKGROUND);
     layer(&converted).draw(&mut cpu, PictureSlot::AfterScene);

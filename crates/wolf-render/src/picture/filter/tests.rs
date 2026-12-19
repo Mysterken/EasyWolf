@@ -6,6 +6,7 @@ use crate::picture::{BilinearCache, InlineImages, PictureLayer, PictureOrder, Pi
 use crate::test_support::bitmap_fonts;
 use pretty_assertions::assert_eq;
 use std::cell::RefCell;
+use wolf_core::compat::PictureBox;
 use wolf_core::picture::{PictureAction, PictureChange, PictureCommand};
 use wolf_core::picture_effect::PictureEffect;
 
@@ -252,6 +253,7 @@ impl Borrowed {
             mask: None,
             attached: None,
             pattern_last_cell: true,
+            picture_box: PictureBox::default(),
         }
     }
 }

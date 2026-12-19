@@ -5,6 +5,7 @@
 //! without one.
 
 use std::collections::HashMap;
+use wolf_core::compat::PictureBox;
 
 use wolf_core::picture::{
     BlendMode, PictureAction, PictureChange, PictureCommand, PictureSource, Pictures,
@@ -279,6 +280,7 @@ fn draw_both_over(
         mask,
         attached: None,
         pattern_last_cell: true,
+        picture_box: PictureBox::default(),
     };
     let slots = [
         PictureSlot::BehindGround,
@@ -427,6 +429,7 @@ fn a_legacy_scene_with_its_inset_pictures_matches_the_cpu() {
         mask: None,
         attached: None,
         pattern_last_cell: true,
+        picture_box: PictureBox::default(),
     };
     let mut cpu = FrameBuffer::new(frame.0, frame.1);
     let mut behind = |dest: &mut FrameBuffer| layer.draw(dest, PictureSlot::BehindGround);
@@ -493,6 +496,7 @@ fn zoomed_scenes(
             mask: None,
             attached: None,
             pattern_last_cell: true,
+            picture_box: PictureBox::default(),
         };
         let mut cpu = FrameBuffer::new(frame.0, frame.1);
         if order == PictureOrder::AfterScene {

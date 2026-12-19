@@ -232,6 +232,7 @@ impl<'a> PictureLayer<'a> {
             (
                 self.bilinear && !picture.nearest_scaling,
                 self.pattern_last_cell,
+                self.picture_box,
             ),
         ) else {
             return true;

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use wolf_core::compat::PictureBox;
 
 use pretty_assertions::assert_eq;
 use wolf_core::picture::{
@@ -262,6 +263,7 @@ fn render_with(pictures: &Pictures, zoom: Option<((i32, i32), i32)>) -> FrameBuf
         mask: None,
         attached: Some(&placed),
         pattern_last_cell: true,
+        picture_box: PictureBox::default(),
     };
     let scene = Scene {
         tilemap: TileMapView {

@@ -129,7 +129,7 @@ Pictures are stored in an unbounded `BTreeMap<i32, Picture>`, partitioned across
 
 ### Blend Modes and Quad Transforms
 - **4 Blend Modes:** `Normal` (standard alpha), `Add` (additive blending), `Subtract` (subtractive darkening), and `Multiply` (multiplicative blending). Opcode header `0xF` preserves the current mode.
-- **Quad Transforms:** Supports center/top-left anchor rotation, non-uniform scaling (including negative scale mirroring, about the anchor point: the box stands on the other side of it), and free-transform quad mapping with 4-corner coordinate pinning (`Corners = [(i32, i32); 4]`).
+- **Quad Transforms:** Supports center/top-left anchor rotation, non-uniform scaling (including negative scale mirroring, about the anchor point: the box stands on the other side of it), and free-transform quad mapping with 4-corner coordinate pinning (`Corners = [(i32, i32); 4]`). How the box of a stretched file picture anchored at its center or a corner is placed follows the build of the game executable: v3 builds 3.207 to 3.688 halve the truncated size in whole pixels, other v3 builds round each fractional edge toward zero, and pre-2.20 builds round it down. Without a known executable, data before 3.00 rounds down and later data uses whole pixels.
 - **Color Tints:** Additive RGB channel tint offsets (`PictureEffects::tint`) modify pixel colors per-channel without altering alpha.
 
 ## Typography & Font Rasterization Engine
