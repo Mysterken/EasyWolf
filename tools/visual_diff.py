@@ -17,8 +17,9 @@ Three small pieces, none of which knows a game:
   `tools/candidates.py visual` turns into ledger cards.
 
 Frames of different sizes with the same aspect ratio are resampled by `golden_compare` to the smaller
-size before they are scored (the factors are logged per checkpoint). The pass line stays golden_compare's
-98 % similarity: resampled frames of a matching game score 99.4 to 100 %, as unscaled ones do.
+size before they are scored (the factors are logged per checkpoint). Unscaled frames pass at
+golden_compare's 2 % diff; resampled ones at SCALED_PASS_PERCENT, because a game that matches can score
+up to about 3.5 % once its window has been stretched by another filter than ours.
 
 A frame is the tuple of `tools/crop_golden.decode_png`: (width, height, bytes per pixel, pixel bytes).
 """
@@ -32,6 +33,9 @@ import re
 BLOCK = 4
 CHANNEL_TOLERANCE = 8
 LUMA_TOLERANCE = 0.04
+# The diff a checkpoint scored on resampled frames still passes at (unscaled ones keep golden_compare's 2 %):
+# the game's own stretch and our filter differ on every hard edge of detailed art.
+SCALED_PASS_PERCENT = 4.0
 # A checkpoint whose native-versus-native or engine-versus-engine diff is above this share of blocks is flaky.
 NOISE_PERCENT = 2.0
 
@@ -85,6 +89,13 @@ def region_diff(a, b, ignore=None) -> dict:
     mismatched = sum(1 for n, f in enumerate(flags) if f and not (ignore and ignore[n]))
     return {"size_mismatch": False, "blocks": total, "judged": judged, "mismatched": mismatched,
             "percent": round(100.0 * mismatched / judged, 3) if judged else 0.0, "flags": flags}
+
+
+def scaled_verdict(verdict, score) -> str:
+    """golden_compare's verdict of a checkpoint it scored resampled, at the pass line of such frames."""
+    if verdict == "fail" and score is not None and score <= SCALED_PASS_PERCENT:
+        return "pass"
+    return verdict
 
 
 def classify(verdicts, native_noise=False, engine_noise=False, single_pass=False) -> str:
