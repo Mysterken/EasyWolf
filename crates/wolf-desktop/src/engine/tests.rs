@@ -1296,8 +1296,9 @@ fn sample_game_base_system_initializes_itself() {
     assert_eq!(host.events.world.common_selves.int(48, 99), 1);
     // The read-only system variables from Game.exe and Game.dat. Variable 114 is the adjusted
     // version: the sample's "Latest" word resolves to word 18, the 3.68 editor that saved it.
+    // Variable 119 reads 2 on a 320 x 240 screen.
     let read_only: Vec<i32> = (111..=119).map(|n| system(&host, n)).collect();
-    assert_eq!(read_only, [1, 0, 0, 368, 369, 320, 240, 16, 1]);
+    assert_eq!(read_only, [1, 0, 0, 368, 369, 320, 240, 16, 2]);
     // Lines 40-47: Game.exe 3.69 >= 2.20, so the coordinate scale is
     // sys 116 / 32 and sys 117 / 24 (x10): 10 for 320 x 240.
     assert_eq!(
