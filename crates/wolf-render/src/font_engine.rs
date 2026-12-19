@@ -410,6 +410,8 @@ pub struct FontEngine {
     /// screen (2 for a game no larger than 320 x 240, else 1): `\ax`, `\ay`, `\mx` and `\my`
     /// are written in 640 x 480 units, so smooth and 1-bit text divides them by it.
     resolution_multiplier: u32,
+    /// A bordered ASCII space is widened by the presentation scale, as before Ver 3.00.
+    bordered_space_scale: bool,
 }
 
 /// How picture text, drawn on the logical layer one bit per pixel, picks its
@@ -529,6 +531,7 @@ impl FontEngine {
             strikes: [None, None, None, None, None, None, None],
             picture_text: Cell::new(PictureText::default()),
             on_logical_layer: Cell::new(false),
+            bordered_space_scale: false,
             deferred: RefCell::new(None),
             font_mode: FontMode::default(),
             line_spacing: LineSpacing::default(),
@@ -822,6 +825,17 @@ impl FontEngine {
     /// The game's font mode (`Game.dat` settings byte 14).
     pub fn font_mode(&self) -> FontMode {
         self.font_mode
+    }
+
+    /// Whether a bordered ASCII space is 2 screen pixels wider (else the presentation
+    /// scale): a rule of the game's editor version, on by default.
+    pub fn set_bordered_space_two_px(&mut self, on: bool) {
+        self.bordered_space_scale = !on;
+    }
+
+    /// The extra width of a bordered ASCII space at presentation `scale`.
+    pub(crate) fn bordered_space_extra(&self, scale: i32) -> i32 {
+        if self.bordered_space_scale { scale } else { 2 }
     }
 
     /// Sets the game's font mode: text is smoothed by default only in

@@ -216,6 +216,9 @@ pub struct CompatProfile {
     /// does not exist and its characters show as text, backslash included
     /// ([`crate::text_codes::ExpandedText::with_border_width_as_text`]). `\E` borders in every era.
     pub border_width_code: bool,
+    /// A bordered ASCII space is 2 screen pixels wider than its borders make it
+    /// ([`BORDER_WIDTH_CODE_VERSION`]); below it the extra is the presentation scale.
+    pub bordered_space_two_px: bool,
     /// The highest command 124 picture field answered: 20 below 2.26, 22 below 3.00, 24 below
     /// 3.50, then 35. A field past it (and not past 35) reads -1.
     pub picture_info_max_field: i32,
@@ -277,6 +280,7 @@ impl CompatProfile {
             picture_pattern_last_cell: adjusted_version >= PICTURE_PATTERN_LAST_CELL_VERSION,
             extended_autotile_slots: adjusted_version >= EXTENDED_AUTOTILE_SLOTS_VERSION,
             border_width_code: adjusted_version >= BORDER_WIDTH_CODE_VERSION,
+            bordered_space_two_px: adjusted_version >= BORDER_WIDTH_CODE_VERSION,
             moving_grace_window: adjusted_version >= MOVING_GRACE_VERSION,
             picture_box: if adjusted_version < INTEGER_PICTURE_BOX_VERSION {
                 PictureBox::FloatFloor
