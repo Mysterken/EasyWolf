@@ -65,6 +65,64 @@ class RegionDiff(unittest.TestCase):
         self.assertEqual(vd.region_diff(frame(8, 8), frame(8, 8, bpp=4))["mismatched"], 0)
 
 
+def marked(width, height, *boxes):
+    """A diff picture as golden_compare paints it: red where a pixel differs, dark elsewhere."""
+    img = frame(width, height, (5, 5, 5), bpp=4)
+    for box in boxes:
+        paint(img, *box, (255, 0, 0))
+    return img
+
+
+class LocalDensity(unittest.TestCase):
+    def test_ink_that_one_side_lacks_is_dense(self):
+        native, engine = frame(64, 64, (0, 0, 0)), frame(64, 64, (0, 0, 0))
+        paint(native, 20, 20, 30, 30, (255, 255, 255))
+        self.assertEqual(vd.local_density(marked(64, 64, (20, 20, 30, 30)), native, engine), 100)
+
+    def test_ink_one_pixel_along_is_explained(self):
+        native, engine = frame(64, 64, (0, 0, 0)), frame(64, 64, (0, 0, 0))
+        paint(native, 20, 20, 21, 40, (255, 255, 255))
+        paint(engine, 21, 20, 22, 40, (255, 255, 255))
+        self.assertEqual(vd.local_density(marked(64, 64, (20, 20, 22, 40)), native, engine), 0)
+
+    def test_scattered_pixels_stay_thin(self):
+        native, engine = frame(128, 16, (0, 0, 0)), frame(128, 16, (0, 0, 0))
+        boxes = [(x, 8, x + 1, 9) for x in range(0, 128, 4)]
+        for box in boxes:
+            paint(native, *box, (255, 255, 255))
+        self.assertLess(vd.local_density(marked(128, 16, *boxes), native, engine), vd.LOCAL_PIXELS)
+
+    def test_a_patch_across_a_cell_border_is_counted_whole(self):
+        native, engine = frame(64, 64, (0, 0, 0)), frame(64, 64, (0, 0, 0))
+        paint(native, 4, 4, 14, 14, (255, 255, 255))  # crosses the 8 px grid both ways
+        self.assertEqual(vd.local_density(marked(64, 64, (4, 4, 14, 14)), native, engine), 100)
+
+    def test_no_red_is_zero(self):
+        self.assertEqual(vd.local_density(marked(32, 32), frame(32, 32), frame(32, 32)), 0)
+
+
+class LocalClass(unittest.TestCase):
+    def test_a_local_difference_in_every_run_is_not_same(self):
+        self.assertEqual(vd.classify(["local_diff", "local_diff"]), "local_diff")
+
+    def test_runs_that_disagree_about_it_are_noise(self):
+        self.assertEqual(vd.classify(["local_diff", "pass"]), "noise")
+
+    def test_a_failing_run_beside_it_is_a_visual_diff(self):
+        self.assertEqual(vd.classify(["fail", "local_diff"]), "visual_diff")
+
+    def test_a_flaky_side_is_still_noise(self):
+        self.assertEqual(vd.classify(["local_diff", "local_diff"], engine_noise=True), "noise")
+
+    def test_one_local_run_alone_is_reported_not_lost(self):
+        self.assertEqual(vd.classify(["local_diff"], single_pass=True), "local_diff")
+
+    def test_the_card_lists_it_apart_from_what_differs(self):
+        card = vd.make_card({"id": "g"}, True, 2, {"a": {"class": "local_diff"}, "b": {"class": "same"}})
+        self.assertEqual((card["local"], card["differs"]), (["a"], []))
+        self.assertIn("local differences: a", vd.card_markdown(card))
+
+
 class Classify(unittest.TestCase):
     def test_two_failing_runs_make_a_visual_diff(self):
         self.assertEqual(vd.classify(["fail", "fail"]), "visual_diff")
