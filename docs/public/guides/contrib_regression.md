@@ -127,6 +127,16 @@ cargo run -p wolf-tools --bin golden_compare -- --data-dir path/to/game --json b
 cargo run -p wolf-tools --bin golden_compare -- --data-dir path/to/game --against baseline.json
 ```
 
+### Scoring a game folder you only have natively captured bursts for
+
+`--game-dir DIR` replays the game in any folder (it is only read) under the target name `game`, with the capture script of `--script FILE`. Pair it with `--native-dir DIR` for the burst folder to score against, `--goldens DIR` for the folder whose `runs/run*` mark the pixels repeat captures disagree on, and `--render-dir DIR` for where the engine frames and diffs are written. `just golden-game` runs the tool with those options:
+
+```bash
+just golden-game --game-dir path/to/game --script script.toml --native-dir bursts/run1 --render-dir out --json out.json
+```
+
+`tools/visual_diff.py` holds the font- and noise-tolerant block diff and the per-game result card that such comparisons write, and `python3 tools/candidates.py visual SUMMARY.json` turns the cards' summary into ledger cards (`visual_diff`, or `noise` for a checkpoint whose runs disagree).
+
 ### Golden Checkpoint Invariants:
 - **Pixel Match Threshold:** A frame checkpoint passes when **≥ 98.0%** of evaluated pixels match the reference golden captured from `Game.exe`.
 - **Regression Detection:** When running with `--against baseline.json`, any drop in match rate greater than 0.5% fails the build.

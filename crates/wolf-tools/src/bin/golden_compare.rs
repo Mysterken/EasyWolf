@@ -7,6 +7,7 @@
 //!     [--script FILE] [--goldens DIR] [--print-plan] [--tick-sweep NAME:FIRST:LAST]
 //!     [--shift-clusters NAME[,NAME]] [--strict] [--json PATH] [--against PATH]
 //!     [--trace-message FIRST:LAST:EVERY] [--trace-font] [--engine-only] [--save-goldens TARGET]...
+//!     [--game-dir DIR] [--render-dir DIR]
 //! ```
 //!
 //! Every checkpoint is scored by similarity (`golden_support::score`): the share of judged pixels that match the golden, where pixels the
@@ -16,6 +17,10 @@
 //! under half the frame could be judged. A checkpoint's `class` is a label and its `mask`
 //! regions only feed `--masks` diagnostics; neither changes the verdict. The oracle's
 //! run-dependent variables (`V[0..3]` and `V[44]`) are listed as such and are not failures.
+//!
+//! `--game-dir DIR` replays the game in any folder (only read) as the target `game`, with `--script`; `--render-dir DIR`
+//! sends the renders elsewhere than beside the game, so a folder that must stay untouched can be scored against
+//! `--native-dir` bursts.
 //!
 //! Without `--target` all four reference games run. A target whose reference-games
 //! folder, goldens or script is missing is skipped, so the recipe passes on a
@@ -849,6 +854,11 @@ struct Options {
     /// Reads the native side (`NAME.png`, `NAME/burst.json` and its frames) from this folder
     /// instead of the goldens, and writes the renders to `renders/scratch/`.
     native_dir: Option<PathBuf>,
+    /// Replays the game in this folder (`--game-dir`) under the target name `game`, with the script of `--script`; the
+    /// folder is only read.
+    game_dir: Option<PathBuf>,
+    /// Where the renders go (`--render-dir`), instead of beside the game.
+    render_dir: Option<PathBuf>,
     /// Ticks added on each side of a burst's window (`--tick-slack`).
     tick_slack: u32,
     /// Prints the tick plan of each target's script and exits (`--plan-only`), with the checkpoint
@@ -939,6 +949,8 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         strict: false,
         engine_only: false,
         native_dir: None,
+        game_dir: None,
+        render_dir: None,
         tick_slack: DEFAULT_TICK_SLACK,
         plan_only: false,
         emit_plan: false,
@@ -989,6 +1001,8 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 });
             }
             "--native-dir" => options.native_dir = Some(PathBuf::from(value("--native-dir")?)),
+            "--game-dir" => options.game_dir = Some(PathBuf::from(value("--game-dir")?)),
+            "--render-dir" => options.render_dir = Some(PathBuf::from(value("--render-dir")?)),
             "--tick-slack" => {
                 options.tick_slack = value("--tick-slack")?
                     .parse()
@@ -1050,7 +1064,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
-    if options.targets.is_empty() && options.save_goldens.is_empty() {
+    if options.game_dir.is_some() && options.targets.is_empty() {
+        options.targets.push("game".to_owned());
+    } else if options.targets.is_empty() && options.save_goldens.is_empty() {
         options.targets = TARGETS
             .iter()
             .map(|(alias, _)| (*alias).to_owned())
@@ -3378,6 +3394,7 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
     let targets = Path::new(TARGETS_DIR);
     // A catalog checkpoint is looked up when the run starts, after the scripted targets.
     let save = match target_folder(alias) {
+        _ if options.game_dir.is_some() => None,
         Some(_) => None,
         None => Some(find_save_golden(targets, alias)?.ok_or_else(|| {
             format!(
@@ -3385,12 +3402,17 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
             )
         })?),
     };
-    let folder = save
-        .as_ref()
-        .map(|save| save.folder.as_str())
-        .or_else(|| target_folder(alias))
-        .ok_or_else(|| format!("unknown target {alias:?}"))?;
-    let root = targets.join(folder);
+    let root = match &options.game_dir {
+        Some(dir) => dir.clone(),
+        None => {
+            let folder = save
+                .as_ref()
+                .map(|save| save.folder.as_str())
+                .or_else(|| target_folder(alias))
+                .ok_or_else(|| format!("unknown target {alias:?}"))?;
+            targets.join(folder)
+        }
+    };
     let data_dir = game_data::data_dir(&root);
     if !data_dir.is_dir() {
         return Ok(TargetRun::Skipped(format!(
@@ -3430,15 +3452,17 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
         save.as_ref()
             .map_or_else(|| root.join(&goldens_dir), |save| save.dir.clone())
     });
-    let renders_dir = save.as_ref().map_or_else(
-        || {
-            root.join(format!(
-                "renders{}",
-                goldens_dir.strip_prefix("goldens").unwrap_or_default()
-            ))
-        },
-        |save| root.join(SAVE_GOLDEN_RENDERS).join(&save.name),
-    );
+    let renders_dir = options.render_dir.clone().unwrap_or_else(|| {
+        save.as_ref().map_or_else(
+            || {
+                root.join(format!(
+                    "renders{}",
+                    goldens_dir.strip_prefix("goldens").unwrap_or_default()
+                ))
+            },
+            |save| root.join(SAVE_GOLDEN_RENDERS).join(&save.name),
+        )
+    });
     let missing_goldens = match &save {
         Some(save) => !goldens.is_dir() || !has_golden(&goldens, &save.name),
         None => !goldens.is_dir(),
@@ -3506,7 +3530,7 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
         return Ok(TargetRun::Done(Vec::new(), Box::new(replayed)));
     }
     // A scratch native folder renders beside, not over, the goldens' renders.
-    let render_root = if options.native_dir.is_some() {
+    let render_root = if options.native_dir.is_some() && options.render_dir.is_none() {
         root.join("renders/scratch")
     } else {
         renders_dir
@@ -6304,6 +6328,18 @@ mod tests {
             (12, Some(PathBuf::from("x/y")))
         );
         assert!(parse_options(&args(&["--tick-slack", "many"])).is_err());
+    }
+
+    #[test]
+    fn a_game_folder_runs_under_the_target_name_game() {
+        let args = |list: &[&str]| list.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        let set = parse_options(&args(&["--game-dir", "g/x", "--render-dir", "r"])).unwrap();
+        assert_eq!(set.targets, vec!["game".to_owned()]);
+        assert_eq!(
+            (set.game_dir, set.render_dir),
+            (Some(PathBuf::from("g/x")), Some(PathBuf::from("r")))
+        );
+        assert!(parse_options(&args(&["--game-dir"])).is_err());
     }
 
     #[test]
