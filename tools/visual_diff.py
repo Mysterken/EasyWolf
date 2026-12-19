@@ -9,6 +9,9 @@ Three small pieces, none of which knows a game:
   differs by more than LUMA_TOLERANCE of full scale, so a glyph drawn one pixel further along (the same ink)
   is forgiven and a block that is filled in one frame only is not. `ignore` blocks (what repeat runs
   disagree on) are left out of the count.
+* `local_density`: how much of a frame that passes overall still differs in one spot. A changed word or digit
+  is far below golden_compare's whole-frame pass line, so it is measured on its own: the pixels of the diff
+  picture that no neighbour within LOCAL_RADIUS explains, counted in the densest LOCAL_WINDOW square.
 * `classify`: what the verdicts of two runs against the native game make of one checkpoint: a stable
   difference (`visual_diff`), `same`, `noise` when the runs disagree or either side is flaky, or
   `size_mismatch` when the frames' aspect ratios differ, so they cannot be compared at all.
@@ -36,6 +39,12 @@ LUMA_TOLERANCE = 0.04
 # The diff a checkpoint scored on resampled frames still passes at (unscaled ones keep golden_compare's 2 %):
 # the game's own stretch and our filter differ on every hard edge of detailed art.
 SCALED_PASS_PERCENT = 4.0
+# A passing checkpoint with this many unexplained pixels in one LOCAL_WINDOW square is a `local_diff`, not
+# `same`. Anti-aliasing speckle on equal text stays below it, one changed glyph does not.
+LOCAL_PIXELS = 40
+LOCAL_WINDOW = 16
+LOCAL_RADIUS = 1        # ink drawn this far off is explained: resampled art edges and rounding
+LOCAL_TOLERANCE = 40    # per colour channel
 # A checkpoint whose native-versus-native or engine-versus-engine diff is above this share of blocks is flaky.
 NOISE_PERCENT = 2.0
 
@@ -91,6 +100,50 @@ def region_diff(a, b, ignore=None) -> dict:
             "percent": round(100.0 * mismatched / judged, 3) if judged else 0.0, "flags": flags}
 
 
+def _red_pixels(diff):
+    width, height, bpp, px = diff
+    px = bytes(px)
+    red = b"\xff\x00\x00"
+    for y in range(height):
+        row = px[y * width * bpp:(y + 1) * width * bpp]
+        at = row.find(red)
+        while at >= 0:
+            if at % bpp == 0:
+                yield at // bpp, y
+            at = row.find(red, at + 1)
+
+
+def _matched(source, other, x, y) -> bool:
+    """Whether `other` has the colour of `source` at (x, y) within LOCAL_RADIUS pixels of it."""
+    width, height, bpp, px = source
+    o_width, o_height, o_bpp, o_px = other
+    i = (y * width + x) * bpp
+    r, g, b = px[i], px[i + 1], px[i + 2]
+    for oy in range(max(0, y - LOCAL_RADIUS), min(o_height, y + LOCAL_RADIUS + 1)):
+        for ox in range(max(0, x - LOCAL_RADIUS), min(o_width, x + LOCAL_RADIUS + 1)):
+            j = (oy * o_width + ox) * o_bpp
+            if (abs(o_px[j] - r) <= LOCAL_TOLERANCE and abs(o_px[j + 1] - g) <= LOCAL_TOLERANCE
+                    and abs(o_px[j + 2] - b) <= LOCAL_TOLERANCE):
+                return True
+    return False
+
+
+def local_density(diff, native, engine) -> int:
+    """The most unexplained pixels in one LOCAL_WINDOW square. `diff` paints a differing pixel pure red."""
+    half = LOCAL_WINDOW // 2
+    cells: dict = {}
+    for x, y in _red_pixels(diff):
+        if not (_matched(engine, native, x, y) and _matched(native, engine, x, y)):
+            key = (x // half, y // half)
+            cells[key] = cells.get(key, 0) + 1
+    most = 0
+    for cx, cy in cells:
+        for x in (cx - 1, cx):
+            for y in (cy - 1, cy):
+                most = max(most, sum(cells.get((x + dx, y + dy), 0) for dx in (0, 1) for dy in (0, 1)))
+    return most
+
+
 def scaled_verdict(verdict, score) -> str:
     """golden_compare's verdict of a checkpoint it scored resampled, at the pass line of such frames."""
     if verdict == "fail" and score is not None and score <= SCALED_PASS_PERCENT:
@@ -100,19 +153,22 @@ def scaled_verdict(verdict, score) -> str:
 
 def classify(verdicts, native_noise=False, engine_noise=False, single_pass=False) -> str:
     """One checkpoint of a game from the golden_compare verdicts of its runs (one per native run).
-    With `single_pass`, one passing run settles it: a second run is only needed to confirm a difference."""
+    With `single_pass`, one passing run settles it: a second run is only needed to confirm a difference. A lone
+    `local_diff` run keeps its name, so scoring such a run again never loses the difference."""
     if verdicts and all(v == "size_mismatch" for v in verdicts):
         return "size_mismatch"
-    if single_pass and list(verdicts) == ["pass"] and not (native_noise or engine_noise):
-        return "same"
-    if len(verdicts) < 2 or any(v not in ("pass", "fail", "inconclusive") for v in verdicts):
+    if single_pass and list(verdicts) in (["pass"], ["local_diff"]) and not (native_noise or engine_noise):
+        return "same" if verdicts[0] == "pass" else "local_diff"
+    if len(verdicts) < 2 or any(v not in ("pass", "fail", "inconclusive", "local_diff") for v in verdicts):
         return "uncomparable"
     if native_noise or engine_noise:
         return "noise"
-    if all(v == "fail" for v in verdicts):
-        return "visual_diff"
     if all(v == "pass" for v in verdicts):
         return "same"
+    if all(v == "local_diff" for v in verdicts):
+        return "local_diff"
+    if all(v in ("fail", "local_diff") for v in verdicts):
+        return "visual_diff"
     if all(v == "inconclusive" for v in verdicts):
         return "inconclusive"
     return "noise"
@@ -136,6 +192,7 @@ def make_card(game: dict, booted: bool, frames: int, checkpoints: dict, hook_pro
     return {
         "game": dict(game), "booted": bool(booted), "frames": int(frames), "checkpoints": dict(checkpoints),
         "differs": sorted(n for n, c in checkpoints.items() if c.get("class") == "visual_diff"),
+        "local": sorted(n for n, c in checkpoints.items() if c.get("class") == "local_diff"),
         "noisy": sorted(n for n, c in checkpoints.items() if c.get("class") == "noise"),
         "size_mismatch": sorted(n for n, c in checkpoints.items() if c.get("class") == "size_mismatch"),
         "hook_problems": list(hook_problems or []),
@@ -159,7 +216,8 @@ def card_markdown(card: dict) -> str:
         score = c.get("score")
         lines.append(f"| {name} | {score:.2f} | {c.get('class')} | {', '.join(c.get('verdicts') or [])} |"
                      if isinstance(score, (int, float)) else f"| {name} | - | {c.get('class')} | {', '.join(c.get('verdicts') or [])} |")
-    lines += ["", f"differs: {', '.join(card['differs']) or 'none'}", f"noisy: {', '.join(card['noisy']) or 'none'}",
+    lines += ["", f"differs: {', '.join(card['differs']) or 'none'}", f"local differences: {', '.join(card.get('local') or []) or 'none'}",
+              f"noisy: {', '.join(card['noisy']) or 'none'}",
               f"size mismatch: {', '.join(card.get('size_mismatch') or []) or 'none'}", ""]
     lines += ["hook problems:"] + [f"- {p}" for p in card["hook_problems"]] if card["hook_problems"] else ["hook problems: none"]
     return "\n".join(lines) + "\n"
