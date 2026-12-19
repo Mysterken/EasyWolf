@@ -35,6 +35,7 @@ TEST_FILES = [
     "tools/test_plug.py",
     "tools/test_plug_guard.py",
     "tools/test_machine_lock.py",
+    "tools/test_visual_diff.py",
 ]
 
 
