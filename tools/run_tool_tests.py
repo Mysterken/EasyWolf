@@ -34,6 +34,7 @@ TEST_FILES = [
     "tools/test_clippy_strict_report.py",
     "tools/test_plug.py",
     "tools/test_plug_guard.py",
+    "tools/test_machine_lock.py",
 ]
 
 
