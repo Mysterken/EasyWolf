@@ -658,6 +658,7 @@ fn draw_video(
         text_cache: None,
         mask: None,
         attached: None,
+        pattern_last_cell: true,
     };
     let mut cpu = cleared(screen, BACKGROUND);
     layer(&converted).draw(&mut cpu, PictureSlot::AfterScene);

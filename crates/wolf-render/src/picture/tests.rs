@@ -1,7 +1,9 @@
+use super::blit::pattern_cell;
 use super::paint::{blend_non_normal, div_255};
 use super::*;
 use crate::test_support::bitmap_fonts as bitmap;
 use pretty_assertions::assert_eq;
+use wolf_core::compat::CompatProfile;
 use wolf_core::picture::{Anchor, PictureAction, PictureChange, PictureCommand, PictureSource};
 use wolf_core::picture_effect::PictureEffect;
 use wolf_core::text_codes::expand;
@@ -376,6 +378,7 @@ fn the_screen_tone_tints_negative_pictures_and_spares_positive_ones() {
         text_cache: None,
         mask: None,
         attached: None,
+        pattern_last_cell: true,
     };
     let mut fb = FrameBuffer::new(8, 4);
     // The host's frame: the scene with the map-object pictures in it,
@@ -1146,6 +1149,7 @@ fn picture_quads(pictures: &Pictures, images: &HashMap<String, Texture>) -> Vec<
         text_cache: None,
         mask: None,
         attached: None,
+        pattern_last_cell: true,
     };
     let mut list = crate::gpu::DrawList::new(Color::BLACK);
     let mut keys = |_: &str, texture: &Texture| crate::gpu::TextureKey::of_texture(texture);
@@ -3437,6 +3441,7 @@ fn stretched_layer(bilinear: bool, nearest: bool) -> (Vec<u8>, Vec<crate::gpu::F
         text_cache: None,
         mask: None,
         attached: None,
+        pattern_last_cell: true,
     };
     let mut fb = FrameBuffer::new(4, 2);
     let mut list = crate::gpu::DrawList::new(Color::BLACK);
@@ -3710,6 +3715,7 @@ fn a_bilinear_layer_leaves_the_frame_the_resampled_reference_would() {
         text_cache: None,
         mask: None,
         attached: None,
+        pattern_last_cell: true,
     };
     let mut drawn = backdrop(40, 24);
     for slot in PictureSlot::VER2_STACK {
@@ -3898,6 +3904,7 @@ fn a_cached_stretch_draws_the_frame_the_direct_bilinear_draw_does() {
         text_cache: None,
         mask: None,
         attached: None,
+        pattern_last_cell: true,
     };
     let frame = |layer: PictureLayer| {
         let mut drawn = backdrop(40, 24);
@@ -4055,6 +4062,7 @@ fn text_frame(
         text_cache: cache,
         mask: None,
         attached: None,
+        pattern_last_cell: true,
     };
     let mut drawn = backdrop(96 * scale, 48 * scale);
     for slot in PictureSlot::VER2_STACK {
@@ -4241,6 +4249,7 @@ mod gpu_bakes {
                 text_cache: None,
                 mask: None,
                 attached: None,
+                pattern_last_cell: true,
             }
         }
     }
@@ -4984,6 +4993,7 @@ fn a_masked_picture_is_clipped_where_the_mask_hides_and_others_are_not() {
         text_cache: None,
         mask,
         attached: None,
+        pattern_last_cell: true,
     };
     let red = Color::rgb(255, 0, 0);
     let draw = |mask| {
@@ -5017,4 +5027,74 @@ fn a_masked_picture_is_clipped_where_the_mask_hides_and_others_are_not() {
         })
         .collect();
     assert_eq!(steps, ["capture", "quad", "restore", "quad"]);
+}
+
+#[test]
+fn a_pattern_out_of_range_picks_its_cell_by_era() {
+    let sheet = solid(2, 4, Color::WHITE);
+    let cell_of = |pattern, last_cell| pattern_cell(&sheet, (1, 4), pattern, last_cell);
+    let nth = |n: u32| Some(Rect::new(0, n - 1, 2, 1));
+    for last_cell in [false, true] {
+        for n in 1..=4 {
+            assert_eq!(cell_of(i32::try_from(n).unwrap(), last_cell), nth(n));
+        }
+        assert_eq!(cell_of(0, last_cell), None);
+    }
+    assert_eq!(cell_of(-1, false), None);
+    assert_eq!(cell_of(-1, true), nth(4));
+    assert_eq!(cell_of(i32::MIN, true), nth(4));
+    assert_eq!(cell_of(9, true), nth(4));
+    // Below 3.00 a pattern past the last cell is not confirmed: the first cell, as before.
+    assert_eq!(cell_of(9, false), nth(1));
+}
+
+/// Paired legacy and latest eras ([`CompatProfile`]): a 1 x 3 sheet shown faintly with pattern
+/// -1.
+#[test]
+fn a_negative_pattern_draws_the_last_cell_only_from_version_300() {
+    let pixels = [Color::RED, Color::GREEN, Color::BLUE]
+        .into_iter()
+        .flat_map(|color| [color; 4])
+        .collect();
+    let images = textures(&[("sheet.png", Texture::from_rgba(2, 6, pixels).unwrap())]);
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        divisions: Some((1, 3)),
+        pattern: Some(-1),
+        opacity: Some(128),
+        ..at(0, 0)
+    };
+    show(&mut pictures, 1, file("sheet.png"), change);
+    let draw = |compat: CompatProfile| {
+        let mut fb = FrameBuffer::new(4, 4);
+        fb.clear(Color::BLACK);
+        let layer = PictureLayer {
+            fonts: &bitmap(),
+            pictures: &pictures,
+            textures: &images,
+            images: &HashMap::new(),
+            scroll: (0, 0),
+            origin: (0, 0),
+            scale: 1,
+            order: PictureOrder::AfterScene,
+            bilinear: false,
+            bilinear_cache: None,
+            filtered: None,
+            text_cache: None,
+            mask: None,
+            attached: None,
+            pattern_last_cell: compat.picture_pattern_last_cell,
+        };
+        for slot in PictureSlot::VER2_STACK {
+            layer.draw(&mut fb, slot);
+        }
+        fb
+    };
+    let mut blank = FrameBuffer::new(4, 4);
+    blank.clear(Color::BLACK);
+    assert!(draw(CompatProfile::v200()) == blank, "legacy draws nothing");
+    let latest = draw(CompatProfile::latest());
+    assert_eq!(latest.get_pixel(0, 0), Some(Color::rgb(0, 0, 128)));
+    assert_eq!(latest.get_pixel(1, 1), Some(Color::rgb(0, 0, 128)));
+    assert_eq!(latest.get_pixel(2, 0), Some(Color::BLACK));
 }

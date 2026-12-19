@@ -54,6 +54,12 @@ pub const SCREEN_SIZE_SYSVARS_VERSION: i32 = 222;
 /// `0x40600` ([`CompatProfile::regex_extract_one_enabled`]).
 pub const REGEX_EXTRACT_ONE_VERSION: i32 = 367;
 
+/// The adjusted version (Ver 3.00) from which a file picture's cell pattern below 0 or past the
+/// last cell shows the last cell ([`CompatProfile::picture_pattern_last_cell`]). The boundary is
+/// assumed: 2.00 and a 2018 2.x build draw nothing for a negative one, 3.273 and later show the
+/// last cell, and nothing between is confirmed.
+pub const PICTURE_PATTERN_LAST_CELL_VERSION: i32 = 300;
+
 /// The adjusted version (Ver 3.06) from which a negative-ID picture takes the darkening part of
 /// the screen's color tone ([`CompatProfile::negative_picture_screen_tone`]).
 pub const NEGATIVE_PICTURE_SCREEN_TONE_VERSION: i32 = 306;
@@ -178,6 +184,10 @@ pub struct CompatProfile {
     /// ([`NEGATIVE_PICTURE_SCREEN_TONE_VERSION`]); below it the picture is not darkened. The
     /// brightening is added over the whole scene in every era. A positive-ID picture never takes the tone in any era.
     pub negative_picture_screen_tone: bool,
+    /// A file picture's cell pattern below 0 or past the last cell shows the last cell
+    /// ([`PICTURE_PATTERN_LAST_CELL_VERSION`], an assumed boundary). Below it a negative pattern
+    /// draws nothing. Pattern 0 draws nothing in every era.
+    pub picture_pattern_last_cell: bool,
     /// A tileset has 32 autotile slots ([`EXTENDED_AUTOTILE_SLOTS_VERSION`]); below it 16. Command
     /// 124's tile slot readback and command 242's chip numbers shift base tiles past them.
     pub extended_autotile_slots: bool,
@@ -239,6 +249,7 @@ impl CompatProfile {
             picture_at_pixel_reads: adjusted_version >= VER_350_OPERATORS_VERSION,
             regex_extract_one_enabled: adjusted_version >= REGEX_EXTRACT_ONE_VERSION,
             negative_picture_screen_tone: adjusted_version >= NEGATIVE_PICTURE_SCREEN_TONE_VERSION,
+            picture_pattern_last_cell: adjusted_version >= PICTURE_PATTERN_LAST_CELL_VERSION,
             extended_autotile_slots: adjusted_version >= EXTENDED_AUTOTILE_SLOTS_VERSION,
             border_width_code: adjusted_version >= BORDER_WIDTH_CODE_VERSION,
             moving_grace_window: adjusted_version >= MOVING_GRACE_VERSION,
