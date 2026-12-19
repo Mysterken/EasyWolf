@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for tools/machine_lock.py. The helper is forced on so Linux CI runs them too."""
 
+import json
 import os
 import subprocess
 import sys
@@ -167,6 +168,135 @@ class MachineLockTest(unittest.TestCase):
         if free is not None:
             self.assertGreater(free, 0)
             self.assertLess(free, 4096)
+
+FAKE_TOOL = """
+import sys
+sys.path.insert(0, {tools!r})
+import machine_lock as ml
+lock = ml.MachineLock("cargo", wait_s=0)
+lock.acquire()  # fails while the launcher still holds the lock
+lock.release()
+print("ran", *sys.argv[1:])
+"""
+
+
+class CargoRunTest(unittest.TestCase):
+    """A `cargo run` holds the lock while it compiles, not while the built binary runs."""
+
+    setUp = MachineLockTest.setUp
+
+    def assert_locked(self, locked):
+        probe = ml.MachineLock("cargo", wait_s=0)
+        if locked:
+            with self.assertRaises(ml.LockTimeout):
+                probe.acquire()
+        else:
+            probe.acquire()
+            probe.release()
+
+    def fake_build(self, seen):
+        def build(command, cwd):
+            seen.append(command)
+            self.assert_locked(True)
+            out = Path(self.tmp.name) / "target" / "debug"
+            out.mkdir(parents=True, exist_ok=True)
+            names = [command[i + 1] for i, part in enumerate(command) if part == "--bin"]
+            for name in names:
+                (out / name).write_text(name, encoding="utf-8")
+            return {name: str(out / name) for name in names}
+
+        return build
+
+    def test_the_lock_is_held_to_build_and_free_to_run_a_private_copy(self):
+        seen = []
+        command = ["cargo", "run", "-q", "-p", "wolf-tools", "--bin", "tool", "--", "--bin", "x"]
+        with mock.patch.object(ml, "_cargo_build", self.fake_build(seen)):
+            with ml.prepared(command) as argv:
+                self.assert_locked(False)
+                built = Path(self.tmp.name) / "target" / "debug" / "tool"
+                copy = Path(argv[0])
+                self.assertNotEqual(copy, built)
+                built.write_text("rebuilt", encoding="utf-8")  # a later build leaves the running one alone
+                self.assertEqual(copy.read_text(encoding="utf-8"), "tool")
+                self.assertEqual(argv[1:], ["--bin", "x"])
+        self.assertEqual(seen, [["cargo", "build", "-q", "-p", "wolf-tools", "--bin", "tool"]])
+        self.assertFalse(copy.exists())
+
+    def test_the_ram_check_also_runs_before_the_binary_without_the_lock(self):
+        states = []
+
+        def ram(min_gib, wait_s):
+            states.append(ml.read_holder("cargo") is not None)
+
+        with mock.patch.object(ml, "_cargo_build", self.fake_build([])), mock.patch.object(ml, "wait_for_ram", ram):
+            with ml.prepared(["cargo", "run", "--bin", "tool"]):
+                pass
+        self.assertEqual(states, [True, False])
+
+    def test_audit_corpus_gets_its_tools_built_and_beside_it(self):
+        seen = []
+        with mock.patch.object(ml, "_cargo_build", self.fake_build(seen)):
+            with ml.prepared(["cargo", "run", "--profile", "audit", "--bin", "audit_corpus", "--", "--dir", "d"]) as argv:
+                beside = {path.name for path in Path(argv[0]).parent.iterdir()}
+                self.assertEqual(argv[1:], ["--dir", "d", "--no-build"])
+        self.assertEqual(
+            beside, {"audit_corpus", "audit_game_static", "sweep_maps", "explore_game", "check_saves"}
+        )
+
+    def test_what_stays_locked_for_the_whole_run(self):
+        for command in (
+            ["cargo", "run", "--release", "--bin", "bench", "--", "game"],
+            ["cargo", "test", "--workspace"],
+            ["cargo", "nextest", "run"],
+            ["cargo", "run", "-p", "wolf-desktop"],  # which binary is not said
+            ["python3", "tools/test_changed.py"],
+        ):
+            self.assertIsNone(ml.split_cargo_run(command), command)
+
+    def test_disabled_leaves_the_command_alone(self):
+        os.environ["EASYWOLF_MACHINE_LOCK"] = "0"
+        command = ["cargo", "run", "--bin", "tool"]
+        with ml.prepared(command) as argv:
+            self.assertEqual(argv, command)
+
+    def test_the_build_reports_the_executables(self):
+        lines = [
+            {"reason": "compiler-artifact", "target": {"name": "lib"}, "executable": None},
+            {"reason": "compiler-artifact", "target": {"name": "tool"}, "executable": "t/debug/tool"},
+            {"reason": "build-finished", "success": True},
+        ]
+        done = subprocess.CompletedProcess([], 0, "".join(json.dumps(line) + "\n" for line in lines))
+        with mock.patch.object(ml.subprocess, "run", return_value=done) as run:
+            self.assertEqual(ml._cargo_build(["cargo", "build"], None), {"tool": "t/debug/tool"})
+        self.assertIn("--message-format=json-render-diagnostics", run.call_args.args[0])
+
+    def test_run_command_builds_then_runs_without_the_lock(self):
+        root = Path(self.tmp.name)
+        script = root / "tool.py"
+        script.write_text(FAKE_TOOL.format(tools=str(TOOLS)), encoding="utf-8")
+        suffix = ".cmd" if sys.platform == "win32" else ""
+
+        def launcher(path, target):
+            if sys.platform == "win32":
+                path.write_text(f'@"{sys.executable}" "{target}" %*\n', encoding="utf-8")
+            else:
+                path.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{target}" "$@"\n', encoding="utf-8")
+                path.chmod(0o755)
+
+        tool = root / f"tool{suffix}"
+        launcher(tool, script)
+        artifact = {"reason": "compiler-artifact", "target": {"name": "tool"}, "executable": str(tool)}
+        fake = root / "fake_cargo.py"
+        fake.write_text(f"print({json.dumps(json.dumps(artifact))})\n", encoding="utf-8")
+        cargo = root / f"cargo{suffix}"
+        launcher(cargo, fake)
+        done = subprocess.run(
+            [sys.executable, str(TOOLS / "machine_lock.py"), "run", "--", str(cargo), "run", "--bin", "tool", "--", "a"],
+            env={**os.environ, "EASYWOLF_LOCK_WAIT_S": "5"},
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual((done.returncode, done.stdout.split()), (0, ["ran", "a"]), done.stderr)
 
 
 if __name__ == "__main__":

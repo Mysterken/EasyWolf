@@ -7,6 +7,13 @@ that enough RAM is free before the job starts. The kernel drops the lock when th
 after a crash or kill, so a dead holder never blocks anyone; the sidecar `.info` file then only
 names a process that is gone.
 
+`run -- cargo run ... --bin NAME` holds the lock only to compile: it runs `cargo build` under the
+lock, copies the binary to `<profile dir>/.run/<pid>/`, frees the lock, checks the RAM again and
+runs the copy, so a later build in this worktree can replace the original meanwhile. Each worktree
+has its own target directory, so another worktree's build never touches it. Every other command
+(`cargo test`, `cargo nextest`, a script) keeps the lock until it exits, and so does `bench`, whose
+timings a parallel build would skew.
+
     python3 tools/machine_lock.py run [--name cargo] [--min-free-gib 3] -- COMMAND [ARGS...]
     python3 tools/machine_lock.py status [--name cargo]
 
@@ -15,6 +22,11 @@ Python launchers use the context manager:
     from machine_lock import machine_lock
     with machine_lock("game", "golden_capture"):
         ...  # one Game.exe at a time
+
+Python tools that start a `cargo run` use `prepared`, which does the same split:
+
+    with machine_lock.prepared(["cargo", "run", ...], "corpus_check") as argv:
+        subprocess.call(argv)
 
 Locks are named. `cargo` serialises builds and tests; `game` serialises every run of a game
 executable. Both have the same machinery.
@@ -34,17 +46,29 @@ import argparse
 import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Iterator, NamedTuple, Optional
 
 DEFAULT_MIN_FREE_GIB = 3.0
 DEFAULT_RAM_WAIT_S = 600.0
 POLL_S = 2.0
 EXIT_REFUSED = 75  # EX_TEMPFAIL: the machine was too busy, try again later
 HELD_ENV = "EASYWOLF_MACHINE_LOCK_HELD"  # comma-separated names held by an ancestor process
+KEEP_LOCKED_BINS = ("bench",)  # measures time: no build may run beside it
+# Binaries that start other binaries from their own folder: those are built and copied with them, and
+# the flag stops the first from building them itself (outside the lock).
+COMPANION_BINS = {
+    "audit_corpus": (("audit_game_static", "sweep_maps", "explore_game", "check_saves"), "--no-build"),
+}
+# The `cargo run` options that take a value, so it is not mistaken for an argument of the program.
+CARGO_VALUE_FLAGS = frozenset(
+    "-p --package --bin --profile --features -F --target --target-dir --manifest-path -j --jobs"
+    " --config --color -Z".split()
+)
 
 
 def enabled() -> bool:
@@ -187,6 +211,12 @@ class LockTimeout(RuntimeError):
     pass
 
 
+class BuildFailed(RuntimeError):
+    def __init__(self, code: int):
+        super().__init__(f"the build failed (exit {code})")
+        self.code = code
+
+
 class RamTooLow(RuntimeError):
     pass
 
@@ -263,6 +293,12 @@ def wait_for_ram(min_gib: float, wait_s: float) -> None:
         time.sleep(min(POLL_S, max(wait_s / 10, 0.05)))
 
 
+def check_ram(min_free_gib: Optional[float] = None) -> None:
+    """wait_for_ram with the floor and the patience of the environment."""
+    floor = _float_env("EASYWOLF_MIN_FREE_GIB", DEFAULT_MIN_FREE_GIB) if min_free_gib is None else min_free_gib
+    wait_for_ram(floor, _float_env("EASYWOLF_RAM_WAIT_S", DEFAULT_RAM_WAIT_S))
+
+
 @contextlib.contextmanager
 def machine_lock(name: str = "cargo", label: str = "", *, min_free_gib: Optional[float] = None) -> Iterator[None]:
     """Hold the named lock, after the RAM check, for the body. A no-op where the helper is off.
@@ -282,8 +318,7 @@ def machine_lock(name: str = "cargo", label: str = "", *, min_free_gib: Optional
     previous = os.environ.get(HELD_ENV)
     os.environ[HELD_ENV] = ",".join(held + [name])
     try:
-        floor = _float_env("EASYWOLF_MIN_FREE_GIB", DEFAULT_MIN_FREE_GIB) if min_free_gib is None else min_free_gib
-        wait_for_ram(floor, _float_env("EASYWOLF_RAM_WAIT_S", DEFAULT_RAM_WAIT_S))
+        check_ram(min_free_gib)
         yield
     finally:
         if previous is None:
@@ -293,14 +328,124 @@ def machine_lock(name: str = "cargo", label: str = "", *, min_free_gib: Optional
         lock.release()
 
 
+class CargoRun(NamedTuple):
+    build: list  # the `cargo build` command for the same selection
+    name: str  # the binary to run
+    args: list  # its arguments
+
+
+def split_cargo_run(command: list) -> Optional[CargoRun]:
+    """A `cargo run ... --bin NAME` as its build and its run; None for anything else, which keeps the lock."""
+    if not command or Path(command[0]).stem.lower() != "cargo":
+        return None
+    start = 2 if command[1:2] and command[1].startswith("+") else 1
+    if command[start:start + 1] not in (["run"], ["r"]):
+        return None
+    rest = command[start + 1:]
+    end = rest.index("--") if "--" in rest else len(rest)
+    flags, args = rest[:end], rest[end + 1:]
+    name = None
+    index = 0
+    while index < len(flags):
+        flag = flags[index]
+        if not flag.startswith("-"):
+            return None  # an argument of the program without `--`: leave the command to cargo
+        if flag in CARGO_VALUE_FLAGS:
+            if flag == "--bin" and index + 1 < len(flags):
+                name = flags[index + 1]
+            index += 1
+        elif flag.startswith("--bin="):
+            name = flag[len("--bin="):]
+        index += 1
+    if name is None or name in KEEP_LOCKED_BINS:
+        return None
+    build = [*command[:start], "build", *flags]
+    companions, flag = COMPANION_BINS.get(name, ((), None))
+    for companion in companions:
+        build += ["--bin", companion]
+    if flag and flag not in args:
+        args = [*args, flag]
+    return CargoRun(build, name, args)
+
+
+def _cargo_build(command: list, cwd: Optional[Path]) -> dict:
+    """Runs the build (diagnostics stay on stderr) and returns binary name -> built executable."""
+    done = subprocess.run(
+        [*command, "--message-format=json-render-diagnostics"],
+        cwd=cwd, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+    )
+    if done.returncode != 0:
+        raise BuildFailed(done.returncode)
+    built = {}
+    for line in done.stdout.splitlines():
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if message.get("reason") == "compiler-artifact" and message.get("executable"):
+            built[message["target"]["name"]] = message["executable"]
+    return built
+
+
+def _private_copies(built: dict, name: str) -> Path:
+    """Copies the executables into a folder of this process and returns the copy of `name`."""
+    root = Path(built[name]).parent / ".run"
+    if root.is_dir():
+        for old in root.iterdir():  # left by a launcher that was killed
+            if old.name.isdigit() and not pid_alive(int(old.name)):
+                shutil.rmtree(old, ignore_errors=True)
+    folder = root / str(os.getpid())
+    folder.mkdir(parents=True, exist_ok=True)
+    for path in built.values():
+        shutil.copy2(path, folder / Path(path).name)
+    return folder / Path(built[name]).name
+
+
+@contextlib.contextmanager
+def prepared(command: list, label: str = "", *, min_free_gib: Optional[float] = None,
+             cwd: Optional[Path] = None) -> Iterator[list]:
+    """Yields the command line to execute for `command`, holding the `cargo` lock no longer than needed.
+
+    A `cargo run` of a named binary is built under the lock and yielded as that binary, with the lock
+    free. Anything else is yielded unchanged with the lock held. Where the helper is off, nothing changes.
+    """
+    plan = split_cargo_run(command) if enabled() else None
+    if plan is None:
+        with machine_lock("cargo", label, min_free_gib=min_free_gib):
+            yield command
+        return
+    folder = None
+    try:
+        with machine_lock("cargo", label, min_free_gib=min_free_gib):
+            built = _cargo_build(plan.build, cwd)
+            if plan.name not in built:
+                raise BuildFailed(1)
+            # Copied under the lock, so no other build of this worktree can be writing the files.
+            program = _private_copies(built, plan.name)
+            folder = program.parent
+        check_ram(min_free_gib)
+        yield [str(program), *plan.args]
+    finally:
+        if folder is not None:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 def _run(args: argparse.Namespace) -> int:
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         print("machine_lock: no command given", file=sys.stderr)
         return 2
     try:
-        with machine_lock(args.name, " ".join(command)[:160], min_free_gib=args.min_free_gib):
-            return subprocess.call(command)
+        label = " ".join(command)[:160]
+        if args.name == "cargo":
+            held = prepared(command, label, min_free_gib=args.min_free_gib)
+        else:
+            held = machine_lock(args.name, label, min_free_gib=args.min_free_gib)
+        with held as argv:
+            return subprocess.call(argv or command)
+    except BuildFailed as err:
+        print(f"machine_lock: {err}", file=sys.stderr)
+        return err.code
     except (LockTimeout, RamTooLow) as err:
         print(f"machine_lock: refusing to start: {err}", file=sys.stderr)
         return EXIT_REFUSED
