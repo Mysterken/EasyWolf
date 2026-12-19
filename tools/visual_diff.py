@@ -181,5 +181,7 @@ def summary(cards, commit="unknown") -> dict:
         games.append({"id": game.get("id"), "version": game.get("version", ""), "exe_sha256_12": game.get("exe_sha256_12", ""),
                       "link_date": game.get("link_date", ""), "seconds": game.get("seconds", 0), "booted": card["booted"],
                       "failure": card.get("failure"),
-                      "checkpoints": {n: {"class": c.get("class"), "score": c.get("score")} for n, c in card["checkpoints"].items()}})
+                      "checkpoints": {n: {"class": c.get("class"), "score": c.get("score"),
+                                          **{k: c[k] for k in ("cause", "evidence") if c.get(k)}}
+                                      for n, c in card["checkpoints"].items()}})
     return {"commit": commit, "games": games}
