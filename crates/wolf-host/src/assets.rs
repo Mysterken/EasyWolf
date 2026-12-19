@@ -514,8 +514,11 @@ impl AssetLoader {
                 )
             },
         );
+        // A tileset naming no base image (autotile- or picture-only) has nothing missing.
         let base_texture = base_texture.unwrap_or_else(|| {
-            synthetic.push("tileset texture");
+            if !tileset.base_tileset_file.as_str().is_empty() {
+                synthetic.push("tileset texture");
+            }
             empty_texture()
         });
         MapAssets {
@@ -1785,9 +1788,9 @@ mod tests {
         // SysDatabase type 7 row 0 "Starting Position": map 0 at (0, 0).
         assert_eq!(game.player_start, (0, 0));
         assert_eq!(game.tileset.passability_flags.len(), 40);
-        // Its default PC graphic is empty: the hero starts without a
-        // graphic, and no stand-in takes its place.
-        assert_eq!(game.synthetic, vec!["tileset texture"]);
+        // Its default PC graphic and base tileset are empty: the hero starts
+        // without a graphic, and no stand-in takes the place of either.
+        assert_eq!(game.synthetic, Vec::<&str>::new());
         assert!(game.player_texture.is_none());
         let dbs = &game.databases;
         assert!(dbs.user.is_some() && dbs.variable.is_some() && dbs.system.is_some());
@@ -1815,7 +1818,7 @@ mod tests {
         assert_eq!(game.tileset.base_tileset_file.as_str(), "");
         assert_eq!(game.base_texture, Texture::default());
         assert_eq!((game.base_texture.width, game.base_texture.height), (0, 0));
-        assert!(game.synthetic.contains(&"tileset texture"));
+        assert!(!game.synthetic.contains(&"tileset texture"));
     }
 
     #[test]
@@ -1896,6 +1899,31 @@ mod tests {
         }
         bytes.push(0xcf);
         bytes
+    }
+
+    /// The assets of a map using a one-tileset `TileSetData.dat` naming `base`, plus the stand-ins.
+    fn assets_with_base(base: &str) -> (MapAssets, Vec<&'static str>) {
+        let mut files = MemoryFiles::new();
+        files.insert("BasicData/TileSetData.dat", tileset_data_bytes(base, &[]));
+        let map = AssetLoader::create_synthetic_map(4, 4);
+        let mut synthetic = Vec::new();
+        let assets = AssetLoader::load_map_assets(&files, &map, 16, &mut synthetic);
+        (assets, synthetic)
+    }
+
+    #[test]
+    fn a_tileset_naming_no_base_image_is_not_a_missing_texture() {
+        let (assets, synthetic) = assets_with_base("");
+        assert_eq!(synthetic, Vec::<&str>::new());
+        assert_eq!(assets.base_texture, Texture::default());
+    }
+
+    #[test]
+    fn a_tileset_naming_an_absent_base_image_is_a_missing_texture() {
+        let (assets, synthetic) = assets_with_base("MapChip/absent.png");
+        assert_eq!(synthetic, vec!["tileset texture"]);
+        // Drawn the same as the unnamed one.
+        assert_eq!(assets.base_texture, Texture::default());
     }
 
     #[test]
