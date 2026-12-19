@@ -1403,12 +1403,16 @@ mod tests {
             Some(toned(Color::BLUE, SPLIT_OFFSETS)),
             "star over the picture"
         );
-        // ...and the picture keeps its own colors.
-        assert_eq!(fb.get_pixel(6, 1), Some(INSIDE_PICTURE), "picture");
+        // ...and the picture is brightened but not darkened.
+        assert_eq!(
+            fb.get_pixel(6, 1),
+            Some(Color::rgb(168, 128, 128)),
+            "picture"
+        );
     }
 
     #[test]
-    fn from_3_06_an_inside_picture_takes_only_the_darkening() {
+    fn from_3_06_an_inside_picture_takes_the_darkening_too() {
         let fb = split_toned(true, PictureSlot::AboveBaseTiles, None);
         assert_eq!(
             fb.get_pixel(1, 6),
@@ -1420,11 +1424,11 @@ mod tests {
             Some(toned(Color::BLUE, SPLIT_OFFSETS)),
             "star over the picture"
         );
-        // Green and blue darkened (128 * 195 / 255, 128 * 175 / 255); red's brightening ignored.
-        assert_eq!(fb.get_pixel(6, 1), Some(Color::rgb(128, 97, 87)), "picture");
+        // Red brightened (128 + 40), green and blue darkened (128 * 195 / 255, 128 * 175 / 255).
+        assert_eq!(fb.get_pixel(6, 1), Some(Color::rgb(168, 97, 87)), "picture");
         assert_eq!(
             fb.get_pixel(6, 1),
-            Some(toned(INSIDE_PICTURE, [0, -60, -80]))
+            Some(toned(INSIDE_PICTURE, SPLIT_OFFSETS))
         );
     }
 
@@ -1448,8 +1452,135 @@ mod tests {
         }
         // Above the stars the picture lies over the zoomed map and keeps its own tone.
         let fb = split_toned(false, PictureSlot::AboveStars, Some(((0, 0), 200)));
-        assert_eq!(fb.get_pixel(6, 1), Some(INSIDE_PICTURE));
+        assert_eq!(fb.get_pixel(6, 1), Some(toned(INSIDE_PICTURE, [40, 0, 0])));
         assert_eq!(fb.get_pixel(6, 6), Some(toned(Color::BLUE, SPLIT_OFFSETS)));
+    }
+
+    /// A 2 x 2 map at the left of a 3 x 2 tile frame cleared to `CLEAR` (the right tile column is
+    /// bare), with an inside picture over the top tile row in `slot`, its map tiles at
+    /// `tile_alpha` and `fog` over it, toned at `offsets`.
+    fn bordered_toned(
+        offsets: [i32; 3],
+        pictures_darken: bool,
+        slot: PictureSlot,
+        tile_alpha: u8,
+        fog: Option<Fog<'_>>,
+    ) -> FrameBuffer {
+        const CLEAR: Color = Color::rgb(8, 8, 10);
+        let map = test_map(2, 2, &[&[1, 1, 1, 1], &[2, 0, 0, 0]]);
+        let tileset = test_tileset();
+        let mut tiles = solid_tiles_texture(TILE);
+        for pixel in &mut tiles.pixels {
+            pixel.a = pixel.a.min(tile_alpha);
+        }
+        let tiles = Texture::from_rgba(tiles.width, tiles.height, tiles.pixels).unwrap();
+        let scene = Scene {
+            tilemap: TileMapView {
+                map: &map,
+                tileset: &tileset,
+                texture: &tiles,
+                autotile_textures: &[],
+                autotile_frame: 0,
+                tile_size: TILE,
+                map_loop: (false, false),
+            },
+            entities: &[],
+            panorama: None,
+            mask: None,
+            fog,
+            character_pictures: None,
+        };
+        let camera = Camera2D::new(3 * TILE, 2 * TILE);
+        let mut fb = FrameBuffer::new(3 * TILE, 2 * TILE);
+        let tile = i32::try_from(TILE).unwrap();
+        let mut pictures = |dest: &mut FrameBuffer, at: PictureSlot| {
+            if at == slot {
+                for (x, y) in (0..tile).flat_map(|y| (0..tile).map(move |x| (x, y))) {
+                    dest.set_pixel(x, y, INSIDE_PICTURE);
+                }
+            }
+        };
+        let occupied = |at: PictureSlot| at == slot;
+        render_scene_stacked_toned(
+            &mut fb,
+            &camera,
+            &scene,
+            CLEAR,
+            &mut PictureStack {
+                pictures: &mut pictures,
+                zoom: None,
+                bilinear_zoom: false,
+            },
+            &ToneSplit {
+                tone: SceneTone::new(offsets, pictures_darken),
+                occupied: &occupied,
+            },
+        );
+        fb
+    }
+
+    #[test]
+    fn positive_offsets_are_added_once_over_the_whole_scene() {
+        let slot = PictureSlot::AboveStars;
+        let plain = bordered_toned([0; 3], false, slot, 255, None);
+        for pictures_darken in [false, true] {
+            let fb = bordered_toned([25; 3], pictures_darken, slot, 255, None);
+            for (got, was) in fb.pixels.iter().zip(&plain.pixels) {
+                assert_eq!(
+                    *got,
+                    toned(*was, [25; 3]),
+                    "pictures darken: {pictures_darken}"
+                );
+            }
+            // The bare border, the ground and the picture, each exactly 25 up.
+            assert_eq!(fb.get_pixel(2 * TILE, 1), Some(Color::rgb(33, 33, 35)));
+            assert_eq!(fb.get_pixel(1, TILE + 1), Some(Color::rgb(25, 255, 25)));
+            assert_eq!(fb.get_pixel(1, 1), Some(Color::rgb(153, 153, 153)));
+        }
+    }
+
+    #[test]
+    fn mixed_offsets_darken_by_scale_and_brighten_by_one_add() {
+        let slot = PictureSlot::AboveStars;
+        let offsets = [-50, 25, 0];
+        let plain = bordered_toned([0; 3], false, slot, 255, None);
+        for pictures_darken in [false, true] {
+            let fb = bordered_toned(offsets, pictures_darken, slot, 255, None);
+            for at in [(2 * TILE, 1), (1, TILE + 1)] {
+                let was = plain.get_pixel(at.0, at.1).unwrap();
+                assert_eq!(fb.get_pixel(at.0, at.1), Some(toned(was, offsets)));
+            }
+            let picture = if pictures_darken {
+                Color::rgb(102, 153, 128)
+            } else {
+                Color::rgb(128, 153, 128)
+            };
+            assert_eq!(fb.get_pixel(1, 1), Some(picture), "{pictures_darken}");
+        }
+    }
+
+    #[test]
+    fn positive_offsets_are_added_once_over_translucent_layers_and_fog() {
+        let fog_image = Texture::from_rgba(
+            TILE,
+            TILE,
+            vec![Color::rgb(60, 40, 20); (TILE * TILE) as usize],
+        )
+        .unwrap();
+        let fog = Fog {
+            texture: &fog_image,
+            origin: (0, 0),
+            shift: (0, 0),
+            blend: FogBlend::Add,
+            alpha: 255,
+        };
+        // A picture below the map passes splits the scene for every later pass.
+        let slot = PictureSlot::BehindGround;
+        let plain = bordered_toned([0; 3], false, slot, 128, Some(fog));
+        let fb = bordered_toned([25; 3], false, slot, 128, Some(fog));
+        for (got, was) in fb.pixels.iter().zip(&plain.pixels) {
+            assert_eq!(*got, toned(*was, [25; 3]));
+        }
     }
 
     #[test]

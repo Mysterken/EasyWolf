@@ -174,9 +174,9 @@ pub struct CompatProfile {
     /// ([`REGEX_EXTRACT_ONE_VERSION`]); below it the operation changes nothing.
     pub regex_extract_one_enabled: bool,
     /// A negative-ID picture, drawn inside the map scene, takes the darkening part of the
-    /// screen's color tone (`min(255 + offset, 255)` per channel, never the brightening)
-    /// ([`NEGATIVE_PICTURE_SCREEN_TONE_VERSION`]); below it the picture is drawn untinted.
-    /// A positive-ID picture never takes the tone in any era.
+    /// screen's color tone (`min(255 + offset, 255)` per channel)
+    /// ([`NEGATIVE_PICTURE_SCREEN_TONE_VERSION`]); below it the picture is not darkened. The
+    /// brightening is added over the whole scene in every era. A positive-ID picture never takes the tone in any era.
     pub negative_picture_screen_tone: bool,
     /// A tileset has 32 autotile slots ([`EXTENDED_AUTOTILE_SLOTS_VERSION`]); below it 16. Command
     /// 124's tile slot readback and command 242's chip numbers shift base tiles past them.

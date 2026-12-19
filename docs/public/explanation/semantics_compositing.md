@@ -49,9 +49,9 @@ Command 150 (Picture Operation) specifies compositing blend modes via header bit
 
 Color tone adjustments modify RGB color channels individually without altering alpha transparency:
 
-$$C_{\text{final}} = \frac{C_{\text{src}} \times (255 + \text{offset})}{255}$$
+$$C_{\text{final}} = \begin{cases} \left\lfloor\dfrac{C_{\text{src}} \times (255 + \text{offset})}{255}\right\rfloor & \text{offset} < 0 \\ \min(C_{\text{src}} + \text{offset},\ 255) & \text{offset} \ge 0 \end{cases}$$
 
-clamped to $[0, 255]$. Positive offsets tint towards bright primary colors; negative offsets darken towards black. In accordance with the layer stack, layers 6 and 7 (`AfterScene` and `AfterWindows`) are immune to screen tone tinting.
+Negative offsets darken towards black. Positive offsets are added once over the finished map scene, including the bare area around the map and the pictures drawn inside the scene (negative IDs), so black turns grey. In accordance with the layer stack, layers 6 and 7 (`AfterScene` and `AfterWindows`) are immune to screen tone tinting.
 
 ### Screen Flashes
 

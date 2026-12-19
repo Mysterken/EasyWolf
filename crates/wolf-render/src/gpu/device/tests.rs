@@ -308,6 +308,7 @@ fn tone_and_flash_match_the_cpu_exactly() {
     for (tone, flash) in [
         ([-178, 0, 255], ([255, 255, 255], 242)),
         ([60, -300, 0], ([10, 20, 30], 77)),
+        ([25, 25, 255], ([10, 20, 30], 1)),
     ] {
         let mut list = DrawList::new(BACKGROUND);
         let mut cpu = base_scene(&texture, &mut list);

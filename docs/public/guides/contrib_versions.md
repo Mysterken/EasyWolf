@@ -62,7 +62,7 @@ Instead of checking raw `adjusted_version` integers inside event, picture, pathf
 | `erase_halts_move_route` | `adjusted_version >= 369` | Command `173` (*Erase Event*) stops any active forced move route on that event. |
 | `erase_resets_effects` | `adjusted_version >= 330` | `0`-frame picture `Erase` clears queued effects immediately instead of letting a same-frame `Show` inherit them. |
 | `picture_move_preserves_link` | `adjusted_version >= 330` | Picture `Move` (`150`) preserves `link_to_scroll` and ignores bit `25`. |
-| `negative_picture_screen_tone` | `adjusted_version >= 306` | Negative-ID pictures (`id < 0`) take the darkening part of `ScreenTone` (`min(255 + offset, 255)`); below `306`, they are untinted by `ScreenTone`. |
+| `negative_picture_screen_tone` | `adjusted_version >= 306` | Negative-ID pictures (`id < 0`) take the darkening part of `ScreenTone` (`min(255 + offset, 255)`); below `306`, they are not darkened. Positive offsets are added to them in every version. |
 | `missing_name_reads_minus_one` | `adjusted_version >= 340` | Command `250` `-3` by-name reads write `-1` to numeric destinations when the target name is missing. |
 | `erased_picture_reads_minus_one` | `adjusted_version >= 340` | Command `124` Picture reads of a 0-frame-erased slot return `-1` (`IN_USE` always returns `0`); below `340`, retained erased slot fields remain readable. |
 | `picture_show_preserves_motion` | `adjusted_version >= 350` | Command `150` `Show` over a non-erasing picture preserves interrupted motion/position for all sources; below `350` (Picture Behavior Ver 1), text pictures or different sources keep the picture and its target, but the transition starts at the given position with opacity `0` and otherwise looks like the target. |
