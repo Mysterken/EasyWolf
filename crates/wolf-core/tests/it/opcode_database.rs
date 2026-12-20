@@ -1360,3 +1360,56 @@ fn command_250_formats_a_number_source_into_a_string_cell() {
     let world = run_to_end(&commands, start);
     assert_eq!(item(&world, 0), Some(Str("42-7".to_owned())));
 }
+
+/// [`db_world`] with a system database too.
+fn world_with_every_database() -> EventWorld {
+    let database = || Some(test_database());
+    EventWorld {
+        databases: wolf_core::database::Databases::new(database(), database(), database()),
+        ..EventWorld::default()
+    }
+}
+
+/// Runs command 250 reading row `row`, field `field` of type 0 of database `kind` into
+/// `V[0]` with operator `op` (0 `=`, 1 `+=`), from `V[0] = 7`, and returns `V[0]`.
+fn read_past_the_end(kind: i32, row: i32, field: i32, op: i32) -> i32 {
+    let flags = db_flags(kind, true, false) | (op << 4);
+    let read = command(250, &[0, row, field, flags, 2_000_000]);
+    let mut world = world_with_every_database();
+    world.variables.set_int(SCOPE, 2_000_000, 7);
+    assert_eq!(skipped_running(&mut world, &[read]), []);
+    v(&world, 0)
+}
+
+/// The rows of type 0 of database `kind`.
+fn rows_of_type_0(kind: wolf_core::database::DbKind) -> i32 {
+    let rows = world_with_every_database()
+        .databases
+        .row_count(kind, 0)
+        .unwrap();
+    i32::try_from(rows).unwrap()
+}
+
+#[test]
+fn a_missing_user_database_row_reads_zero() {
+    use wolf_core::database::DbKind;
+    for (kind, database) in [(2, DbKind::User), (1, DbKind::System)] {
+        let rows = rows_of_type_0(database);
+        assert_eq!(read_past_the_end(kind, rows, 0, 0), 0, "row, kind {kind}");
+        assert_eq!(read_past_the_end(kind, 0, 99, 0), 0, "field, kind {kind}");
+    }
+}
+
+#[test]
+fn a_missing_row_added_reads_as_zero() {
+    use wolf_core::database::DbKind;
+    let rows = rows_of_type_0(DbKind::User);
+    assert_eq!(read_past_the_end(2, rows, 0, 1), 7);
+}
+
+#[test]
+fn a_missing_variable_database_row_is_unchanged() {
+    use wolf_core::database::DbKind;
+    let rows = rows_of_type_0(DbKind::Variable);
+    assert_eq!(read_past_the_end(0, rows, 0, 0), 0);
+}
