@@ -3,6 +3,7 @@
 //! them as plain data, so a front end can make them on a worker thread while the screen stays
 //! responsive and finish the engine ([`EngineHost::from_prepared`]) on the thread that owns it.
 
+use wolf_core::CompatProfile;
 use wolf_render::{FontEngine, Texture, WindowSkin};
 
 use super::EngineHost;
@@ -20,6 +21,8 @@ pub struct EnginePrep {
     pub(super) system_fonts: Option<HostFonts>,
     pub(super) shadow_textures: Vec<Option<Texture>>,
     font_names: [String; wolf_render::FONT_SLOTS],
+    /// The data's profile, which decides what a font name found nowhere takes.
+    compat: CompatProfile,
 }
 
 impl EnginePrep {
@@ -69,6 +72,7 @@ impl EnginePrep {
             system_fonts: None,
             shadow_textures: Vec::new(),
             font_names: loaded.fonts.names.clone(),
+            compat: loaded.system_info.compat,
         };
         let files = loaded.files.as_deref();
         if let Some(files) = files {
@@ -105,6 +109,7 @@ impl EnginePrep {
             &self.font_names,
             &self.game_fonts,
             self.system_fonts,
+            &self.compat,
         );
     }
 }

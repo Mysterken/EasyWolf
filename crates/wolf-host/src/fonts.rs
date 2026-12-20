@@ -7,9 +7,9 @@
 //! them before the installed fonts. Here a [`FontLibrary`] holds the
 //! game's fonts, and on platforms with a disk another the host's;
 //! [`assign_fonts`] gives each slot of a [`FontEngine`] the family it names.
-//! A name is a family name; the game's own fonts are also found by their full
-//! name or with a font file extension. A slot whose name finds nothing takes
-//! MS Gothic, which Windows' font mapper picks, else a stand-in family; text no
+//! A name is a family name or a face's full name; the game's own fonts are also found by a name
+//! with a font file extension. A slot whose name finds nothing takes a stand-in: MS Gothic, which
+//! Windows' font mapper picks, before Ver 3.00, and Yu Gothic UI from it; text no
 //! font covers is drawn by the engine's bitmap font.
 //!
 //! Wrapped fonts (`*.ttf.wolfx`, `*.otf.wolfx`, `*.ttc.wolfx`) are found like plain ones and
@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, OnceLock};
 
+use wolf_core::CompatProfile;
 #[cfg(not(target_arch = "wasm32"))]
 use wolf_parsers::protection::is_wolfx_font_name;
 use wolf_parsers::protection::{is_font_file_name, is_wolfx};
@@ -50,7 +51,8 @@ pub const DEFAULT_UI_FONT_WEIGHT: fontdb::Weight = fontdb::Weight(500);
 /// Latin character at size 16): what a slot naming an unknown family draws in.
 const UNKNOWN_FAMILY_FACE: &str = "MS Gothic";
 
-/// Probe order for an unknown family: `Yu Gothic UI`, then [`UNKNOWN_FAMILY_FACE`].
+/// Probe order for an unknown family from Ver 3.00: `Yu Gothic UI`, then [`UNKNOWN_FAMILY_FACE`].
+/// Below it the order is reversed.
 const UNKNOWN_FAMILY_PROBES: [&str; 2] = ["Yu Gothic UI", UNKNOWN_FAMILY_FACE];
 
 /// Families tried for the primary font when the game's is nowhere, the
@@ -641,11 +643,7 @@ impl FontLibrary {
             return None;
         }
         let face = self.nearest_where(weight, |face| {
-            (stem != name && self.is_of_family(face, &wanted))
-                || self
-                    .full_names
-                    .get(&face.id)
-                    .is_some_and(|names| names.iter().any(|name| family_key(name) == wanted))
+            (stem != name && self.is_of_family(face, &wanted)) || self.has_full_name(face, &wanted)
         })?;
         self.read(face)
     }
@@ -666,6 +664,23 @@ impl FontLibrary {
             return None;
         }
         self.nearest_where(weight, |face| self.is_of_family(face, &wanted))
+    }
+
+    /// The face whose full name (`nameID 4`) is `name`, that exact face: GDI finds an installed
+    /// font by it as well as by its family.
+    fn find_by_full_name(&self, name: &str, weight: fontdb::Weight) -> Option<FontFace> {
+        let wanted = family_key(name);
+        if wanted.is_empty() {
+            return None;
+        }
+        self.read(self.nearest_where(weight, |face| self.has_full_name(face, &wanted))?)
+    }
+
+    /// Whether `face` has the full name whose [`family_key`] is `wanted`.
+    fn has_full_name(&self, face: &fontdb::FaceInfo, wanted: &str) -> bool {
+        self.full_names
+            .get(&face.id)
+            .is_some_and(|names| names.iter().any(|name| family_key(name) == wanted))
     }
 
     /// The face closest to `weight` of those `matches` takes, upright and of normal width first.
@@ -743,7 +758,8 @@ pub(crate) struct HostFontFiles {
 #[derive(Debug)]
 struct ProbedFile {
     path: PathBuf,
-    /// The `nameID 1` and `nameID 16` names of every face, as [`family_key`]s.
+    /// The `nameID 1`, `nameID 4` and `nameID 16` names of every face, as [`family_key`]s: what a
+    /// lookup can find the file by.
     families: Vec<String>,
     /// Whether a family name could not be read as `fontdb` reads it (a Macintosh name beyond
     /// ASCII): the file is then added for any lookup.
@@ -875,7 +891,7 @@ fn probe_file(path: &Path) -> Option<ProbedFile> {
         let Some(table) = read(span.start, span.len()) else {
             continue;
         };
-        let (names, partly) = name_strings(&table, &[1, 16]);
+        let (names, partly) = name_strings(&table, &[1, 4, 16]);
         unsure |= partly;
         for key in names.iter().map(|name| family_key(name)) {
             if !key.is_empty() && !families.contains(&key) {
@@ -1177,15 +1193,16 @@ impl FaceSource for OnDemand<'_> {
 
 /// The face `name` gets in `slot`, as `assign_fonts` finds it: the family in
 /// the weight the slot takes, else one of the `game`'s own faces by its full or file name, else
-/// its Windows alias, else (the primary font) a stand-in family. `libraries` are searched in
-/// order.
+/// any library's face of that full name, else its Windows alias, else a stand-in family (the
+/// one `compat` orders first). `libraries` are searched in order.
 fn find_slot_face<S: FaceSource + ?Sized>(
     slot: usize,
     name: &str,
     game: &FontLibrary,
     libraries: &[&S],
+    compat: &CompatProfile,
 ) -> Option<FontFace> {
-    find_slot_face_weighted(slot, name, game, libraries, DEFAULT_UI_FONT_WEIGHT)
+    find_slot_face_weighted(slot, name, game, libraries, DEFAULT_UI_FONT_WEIGHT, compat)
 }
 
 /// [`find_slot_face`] with `primary` as the weight the primary font takes
@@ -1198,6 +1215,7 @@ fn find_slot_face_weighted<S: FaceSource + ?Sized>(
     game: &FontLibrary,
     libraries: &[&S],
     primary: fontdb::Weight,
+    compat: &CompatProfile,
 ) -> Option<FontFace> {
     let name = name.trim();
     // An unnamed sub-font is none; an unnamed primary font is a stand-in.
@@ -1212,6 +1230,11 @@ fn find_slot_face_weighted<S: FaceSource + ?Sized>(
     };
     find(name, weight)
         .or_else(|| game.find_by_file_or_full_name(name, weight))
+        .or_else(|| {
+            libraries
+                .iter()
+                .find_map(|source| source.library().find_by_full_name(name, weight))
+        })
         .or_else(|| {
             // "Segoe UI Bold" is Segoe UI's Bold face, and Arial Black is
             // Arial in its heaviest weight.
@@ -1246,11 +1269,10 @@ fn find_slot_face_weighted<S: FaceSource + ?Sized>(
                 .flatten()
         })
         .or_else(|| {
-            // A family name GDI does not know is mapped to the system's default Japanese
-            // face, MS Gothic. Only a named slot: what an
+            // A family name GDI does not know is mapped to a stand-in. Only a named slot: what an
             // unnamed primary font draws in is not confirmed.
             (!name.is_empty())
-                .then(|| unknown_family_stand_in(weight, &find))
+                .then(|| unknown_family_stand_in(weight, compat, &find))
                 .flatten()
         })
         .or_else(|| {
@@ -1260,15 +1282,19 @@ fn find_slot_face_weighted<S: FaceSource + ?Sized>(
         })
 }
 
-/// The stand-in for a family name the host does not know: the Japanese-locale UI probe
-/// (`Yu Gothic UI`, as `v3.346_ja` does) before the font mapper's `MS Gothic`.
+/// The stand-in for a family name the host does not know. Below Ver 3.00 the runtime asks for a
+/// fixed-pitch font, so GDI's mapper gives `MS Gothic` on a Japanese host; from Ver 3.00 the
+/// Japanese-locale UI probe (`Yu Gothic UI`) comes first.
 fn unknown_family_stand_in(
     weight: fontdb::Weight,
+    compat: &CompatProfile,
     find: &impl Fn(&str, fontdb::Weight) -> Option<FontFace>,
 ) -> Option<FontFace> {
-    UNKNOWN_FAMILY_PROBES
-        .iter()
-        .find_map(|family| find(family, weight))
+    let mut probes = UNKNOWN_FAMILY_PROBES;
+    if !compat.unknown_font_takes_ui_face {
+        probes.reverse();
+    }
+    probes.iter().find_map(|family| find(family, weight))
 }
 
 /// The family of a name that ends in an instance number ("Noto Naskh Arabic Regular 2"), a style
@@ -1326,10 +1352,11 @@ pub fn primary_face(
     game: &FontLibrary,
     system: Option<&FontLibrary>,
     weight: fontdb::Weight,
+    compat: &CompatProfile,
 ) -> Option<FontFace> {
     let system = system.map(|system| system.completed_for(&[name], game));
     let libraries: Vec<&FontLibrary> = std::iter::once(game).chain(system.as_deref()).collect();
-    find_slot_face_weighted(0, name, game, &libraries, weight)
+    find_slot_face_weighted(0, name, game, &libraries, weight, compat)
 }
 
 /// Loads into `engine` the fonts `names` ask for, as Game.exe finds them:
@@ -1338,16 +1365,18 @@ pub fn primary_face(
 /// the Japanese text the loaded fonts lack. Slots whose family is nowhere
 /// are left as they were. Returns what was loaded, and the symbol and Hangul fallbacks
 /// registered to be read at the first glyph that needs them (a font that then turns out
-/// unreadable leaves its place empty).
+/// unreadable leaves its place empty). `compat` is the game data's profile: it decides what a
+/// name found nowhere takes.
 pub fn assign_fonts(
     engine: &mut FontEngine,
     names: &[String; FONT_SLOTS],
     game: &FontLibrary,
     system: Option<&FontLibrary>,
+    compat: &CompatProfile,
 ) -> Vec<FontAssignment> {
     match system {
-        Some(system) => assign_with(engine, names, game, Some(&move || system)),
-        None => assign_with(engine, names, game, None),
+        Some(system) => assign_with(engine, names, game, Some(&move || system), compat),
+        None => assign_with(engine, names, game, None, compat),
     }
 }
 
@@ -1357,10 +1386,11 @@ pub(crate) fn assign_fonts_on_demand(
     names: &[String; FONT_SLOTS],
     game: &FontLibrary,
     host: Option<HostFonts>,
+    compat: &CompatProfile,
 ) -> Vec<FontAssignment> {
     match host {
-        Some(host) => assign_with(engine, names, game, Some(&move || host())),
-        None => assign_with(engine, names, game, None),
+        Some(host) => assign_with(engine, names, game, Some(&move || host()), compat),
+        None => assign_with(engine, names, game, None, compat),
     }
 }
 
@@ -1369,6 +1399,7 @@ fn assign_with<'a>(
     names: &'a [String; FONT_SLOTS],
     game: &'a FontLibrary,
     host: Option<&'a dyn Fn() -> &'a FontLibrary>,
+    compat: &CompatProfile,
 ) -> Vec<FontAssignment> {
     let host = host.map(|host| OnDemand {
         host,
@@ -1396,7 +1427,7 @@ fn assign_with<'a>(
     };
     let mut assigned = Vec::new();
     for (slot, name) in names.iter().enumerate() {
-        let found = find_slot_face(slot, name, game, &libraries);
+        let found = find_slot_face(slot, name, game, &libraries, compat);
         if let Some(face) = found
             && engine.load_font_face(slot, &face.bytes, face.index).is_ok()
         {

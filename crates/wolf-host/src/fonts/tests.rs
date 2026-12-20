@@ -8,9 +8,49 @@ use crate::files::MemoryFiles;
 use pretty_assertions::assert_eq;
 use wolf_parsers::wolfx::test_support::{Wrap, font_with, wrap};
 use wolf_render::test_font::{
-    TEST_GLYPHS, TestGlyph, synthetic_font, synthetic_font_named, synthetic_font_with,
-    synthetic_font_with_tables,
+    TEST_GLYPHS, TestGlyph, synthetic_font, synthetic_font_named, synthetic_font_named_with_tables,
+    synthetic_font_with, synthetic_font_with_tables,
 };
+
+/// [`super::assign_fonts`] for the latest data.
+fn assign_fonts(
+    engine: &mut FontEngine,
+    names: &[String; FONT_SLOTS],
+    game: &FontLibrary,
+    system: Option<&FontLibrary>,
+) -> Vec<FontAssignment> {
+    super::assign_fonts(engine, names, game, system, &CompatProfile::latest())
+}
+
+/// [`super::assign_fonts_on_demand`] for the latest data.
+fn assign_fonts_on_demand(
+    engine: &mut FontEngine,
+    names: &[String; FONT_SLOTS],
+    game: &FontLibrary,
+    host: Option<HostFonts>,
+) -> Vec<FontAssignment> {
+    super::assign_fonts_on_demand(engine, names, game, host, &CompatProfile::latest())
+}
+
+/// [`super::primary_face`] for the latest data.
+fn primary_face(
+    name: &str,
+    game: &FontLibrary,
+    system: Option<&FontLibrary>,
+    weight: fontdb::Weight,
+) -> Option<FontFace> {
+    super::primary_face(name, game, system, weight, &CompatProfile::latest())
+}
+
+/// [`super::find_slot_face`] for the latest data.
+fn find_slot_face(
+    slot: usize,
+    name: &str,
+    game: &FontLibrary,
+    libraries: &[&FontLibrary],
+) -> Option<FontFace> {
+    super::find_slot_face(slot, name, game, libraries, &CompatProfile::latest())
+}
 
 fn library(families: &[&str]) -> FontLibrary {
     let mut library = FontLibrary::new();
@@ -469,11 +509,11 @@ fn a_games_own_font_is_also_found_by_full_name_or_file_name() {
 }
 
 #[test]
-fn an_installed_font_is_found_by_its_family_name_alone() {
+fn an_installed_font_is_not_found_by_a_file_name() {
     let mut system = own_gothic();
     system.add_font_data(synthetic_font("MS Gothic"));
     let mut engine = FontEngine::new();
-    for name in ["Own Gothic Medium", "Own Gothic.ttf"] {
+    for name in ["Own Gothic.ttf", "Own Gothic Medium.ttf"] {
         assign_fonts(
             &mut engine,
             &names([name, "", "", ""]),
@@ -1475,7 +1515,7 @@ fn the_probe_lists_font_files_by_the_families_of_their_name_tables() {
     };
     assert_eq!(of("Example Sans Light"), ["light.ttf"]);
     assert_eq!(of("Example Sans"), ["light.ttf"]);
-    assert_eq!(of("Example Sans Light Regular"), Vec::<String>::new());
+    assert_eq!(of("Example Sans Light Regular"), ["light.ttf"]);
     assert_eq!(of("Deep"), ["deep.TTF"]);
 }
 
@@ -1602,4 +1642,73 @@ fn the_font_prewarm_thread_starts_once_and_does_its_work_off_the_caller() {
             .recv_timeout(std::time::Duration::from_millis(50))
             .is_err()
     );
+}
+
+/// The family an unknown named sub-font takes in a game of `compat`.
+fn unknown_font_family(compat: &CompatProfile) -> String {
+    let both = library(&["Yu Gothic UI", "MS Gothic"]);
+    super::find_slot_face(1, "NoSuchFont", &FontLibrary::new(), &[&both], compat)
+        .unwrap()
+        .family
+}
+
+#[test]
+fn unknown_named_font_takes_ms_gothic_before_ver_3() {
+    assert_eq!(unknown_font_family(&CompatProfile::v224()), "MS Gothic");
+}
+
+#[test]
+fn unknown_named_font_keeps_the_ui_probe_from_ver_3() {
+    assert_eq!(unknown_font_family(&CompatProfile::v300()), "Yu Gothic UI");
+}
+
+/// `Probe Serif` and its bold italic face, whose full name says so.
+fn probe_serif() -> [Vec<u8>; 2] {
+    let face = |full: &str, weight: u16, italic: u8| {
+        let mut os2 = vec![0u8; 78];
+        os2[4..6].copy_from_slice(&weight.to_be_bytes());
+        os2[63] = italic;
+        synthetic_font_named_with_tables("Probe Serif", full, "ProbeSerif", vec![(*b"OS/2", os2)])
+    };
+    [
+        face("Probe Serif", 400, 0),
+        face("Probe Serif Bold Italic", 700, 1),
+    ]
+}
+
+#[test]
+fn installed_font_is_found_by_its_full_name() {
+    let mut host = FontLibrary::new();
+    for bytes in probe_serif() {
+        host.add_font_data(bytes);
+    }
+    let face = find_slot_face(1, "Probe Serif Bold Italic", &FontLibrary::new(), &[&host]).unwrap();
+    assert_eq!((face.family.as_str(), face.weight), ("Probe Serif", 700));
+}
+
+/// Host font files holding the faces of [`probe_serif`] under names that do not say them.
+fn probe_serif_files() -> &'static HostFontFiles {
+    static FILES: OnceLock<HostFontFiles> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let [regular, bold_italic] = probe_serif();
+        let dir = font_folder(
+            "full-name-fonts",
+            &[("p.ttf", regular), ("pz.ttf", bold_italic)],
+        );
+        HostFontFiles::probe(&[dir])
+    })
+}
+
+#[test]
+fn the_quick_index_is_completed_by_full_name() {
+    let quick = partial(&["Quick"], probe_serif_files);
+    let completed = quick.completed_for(&["Probe Serif Bold Italic"], &FontLibrary::new());
+    let face = find_slot_face(
+        1,
+        "Probe Serif Bold Italic",
+        &FontLibrary::new(),
+        &[&completed],
+    )
+    .unwrap();
+    assert_eq!((face.family.as_str(), face.weight), ("Probe Serif", 700));
 }
