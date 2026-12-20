@@ -1565,3 +1565,68 @@ fn font_thickness_six_draws_a_heavier_glyph() {
     assert!(covered(thick_ink(400, 6)) > covered(thick_ink(400, 5)));
     assert_eq!(thick_ink(700, 6), thick_ink(700, 5));
 }
+
+/// A font whose face holds a `CFF ` table (the outlines stay `glyf`, which is what is drawn),
+/// of `weight`, with `m` 780 units wide, at thickness `thickness`.
+fn cff_fonts(weight: u16, thickness: i32) -> FontEngine {
+    let mut os2 = vec![0u8; 78];
+    os2[4..6].copy_from_slice(&weight.to_be_bytes());
+    let m = TestGlyph {
+        c: 'm',
+        advance: 780,
+        bottom: 0,
+    };
+    let bytes = synthetic_font_with_tables(
+        "Cff",
+        &[m],
+        800,
+        vec![(*b"OS/2", os2), (*b"CFF ", vec![1, 0, 4, 1])],
+    );
+    let mut fonts = FontEngine::new();
+    fonts.load_font_bytes(0, &bytes).unwrap();
+    fonts.set_font_mode(FontMode::Smooth);
+    fonts.set_thickness_variable(thickness);
+    fonts
+}
+
+/// The columns and rows holding ink when `m` is drawn at size 22 by [`cff_fonts`].
+fn cff_ink_box(weight: u16, thickness: i32) -> (usize, usize) {
+    let fonts = cff_fonts(weight, thickness);
+    let mut frame = FrameBuffer::new(48, 48);
+    frame.clear(Color::TRANSPARENT);
+    fonts.draw_glyph(&mut frame, (8, 8), 0, 'm', 22, Color::WHITE);
+    let inked: Vec<(u32, u32)> = (0..48)
+        .flat_map(|y| (0..48).map(move |x| (x, y)))
+        .filter(|&(x, y)| frame.get_pixel(x, y).is_some_and(|p| p.a > 0))
+        .collect();
+    let mut columns: Vec<u32> = inked.iter().map(|p| p.0).collect();
+    let mut rows: Vec<u32> = inked.iter().map(|p| p.1).collect();
+    columns.sort_unstable();
+    columns.dedup();
+    rows.sort_unstable();
+    rows.dedup();
+    (columns.len(), rows.len())
+}
+
+#[test]
+fn a_cff_face_adds_a_37th_of_the_em_to_each_supersampled_advance() {
+    // `m` at size 22 is 137 supersampled pixels on an em of 176: round(176 / 37) = 5 more
+    // reaches 18 pixels, where the TrueType rule's 1 stays at 17.
+    let advance = |weight, thickness, size| cff_fonts(weight, thickness).advance(0, 'm', size);
+    assert_eq!(advance(400, 6, 22), 18);
+    // 187 on an em of 240, and 6 more.
+    assert_eq!(advance(400, 6, 30), 24);
+    assert_eq!(advance(400, 5, 22), 17);
+    assert_eq!(advance(700, 6, 22), 17, "a bold face is not emboldened");
+}
+
+#[test]
+fn a_cff_face_is_emboldened_sideways_only() {
+    let (plain_columns, plain_rows) = cff_ink_box(700, 6);
+    let (bold_columns, bold_rows) = cff_ink_box(400, 6);
+    assert!(
+        bold_columns > plain_columns,
+        "{bold_columns} > {plain_columns}"
+    );
+    assert_eq!(bold_rows, plain_rows);
+}
