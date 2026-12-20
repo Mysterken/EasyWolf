@@ -223,7 +223,13 @@ fn font_probe(host: &EngineHost) {
     let indexed = ALLOCATOR.live().saturating_sub(before);
     let mut engine = FontEngine::new();
     let before = ALLOCATOR.live();
-    let assigned = assign_fonts(&mut engine, &names, &FontLibrary::new(), Some(&system));
+    let assigned = assign_fonts(
+        &mut engine,
+        &names,
+        &FontLibrary::new(),
+        Some(&system),
+        &wolf_core::CompatProfile::latest(),
+    );
     let loaded = ALLOCATOR.live().saturating_sub(before);
     println!("-- fonts: names {names:?}");
     println!(

@@ -325,6 +325,7 @@ impl EngineHost {
             &self.font_names,
             &self.game_fonts,
             self.system_fonts,
+            &self.events.compat,
         );
     }
 
@@ -372,6 +373,7 @@ impl EngineHost {
             &self.game_fonts,
             self.system_fonts.map(|host| host()),
             fontdb::Weight(lf_weight),
+            &self.events.compat,
         )
     }
 

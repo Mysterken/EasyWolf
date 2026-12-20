@@ -109,6 +109,7 @@ fn sample_font_engine(base_size: u32) -> (FontEngine, Vec<FontAssignment>) {
         &names,
         &FontLibrary::new(),
         Some(&FontLibrary::system()),
+        &wolf_core::CompatProfile::latest(),
     );
     engine.set_base_size(base_size);
     (engine, assigned)

@@ -69,13 +69,23 @@ pub fn synthetic_font(name: &str) -> Vec<u8> {
 
 /// [`synthetic_font`] whose full name and `PostScript` name differ from its family name.
 pub fn synthetic_font_named(family: &str, full: &str, postscript: &str) -> Vec<u8> {
+    synthetic_font_named_with_tables(family, full, postscript, Vec::new())
+}
+
+/// [`synthetic_font_named`] holding `extra` tables as well (such as `OS/2`).
+pub fn synthetic_font_named_with_tables(
+    family: &str,
+    full: &str,
+    postscript: &str,
+    extra: Vec<([u8; 4], Vec<u8>)>,
+) -> Vec<u8> {
     assemble_font(
         [family, full, postscript],
         &TEST_GLYPHS,
         800,
         [0, 1, 0, 0],
         truetype_outlines(&TEST_GLYPHS),
-        Vec::new(),
+        extra,
     )
 }
 

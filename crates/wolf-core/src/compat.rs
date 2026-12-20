@@ -92,6 +92,11 @@ pub enum PictureBox {
 /// show it as text, v3.05 reads it (measured natively).
 pub const BORDER_WIDTH_CODE_VERSION: i32 = 300;
 
+/// First `adjusted_version` whose stand-in for a font name the host does not know is the UI face
+/// rather than the fixed-pitch Japanese one. Below it the runtime asks GDI for a fixed-pitch
+/// font; from here on the stand-in is not settled and the earlier choice is kept.
+pub const UI_FONT_STAND_IN_VERSION: i32 = 300;
+
 /// First `adjusted_version` whose command 124 "Moving?" field also counts the grace window after
 /// a character's last movement ([`CompatProfile::moving_grace_window`]).
 pub const MOVING_GRACE_VERSION: i32 = 331;
@@ -219,6 +224,9 @@ pub struct CompatProfile {
     /// A bordered ASCII space is 2 screen pixels wider than its borders make it
     /// ([`BORDER_WIDTH_CODE_VERSION`]); below it the extra is the presentation scale.
     pub bordered_space_two_px: bool,
+    /// A named font found nowhere takes the UI face before the fixed-pitch Japanese one
+    /// ([`UI_FONT_STAND_IN_VERSION`]); below it the fixed-pitch face comes first.
+    pub unknown_font_takes_ui_face: bool,
     /// The highest command 124 picture field answered: 20 below 2.26, 22 below 3.00, 24 below
     /// 3.50, then 35. A field past it (and not past 35) reads -1.
     pub picture_info_max_field: i32,
@@ -281,6 +289,7 @@ impl CompatProfile {
             extended_autotile_slots: adjusted_version >= EXTENDED_AUTOTILE_SLOTS_VERSION,
             border_width_code: adjusted_version >= BORDER_WIDTH_CODE_VERSION,
             bordered_space_two_px: adjusted_version >= BORDER_WIDTH_CODE_VERSION,
+            unknown_font_takes_ui_face: adjusted_version >= UI_FONT_STAND_IN_VERSION,
             moving_grace_window: adjusted_version >= MOVING_GRACE_VERSION,
             picture_box: if adjusted_version < INTEGER_PICTURE_BOX_VERSION {
                 PictureBox::FloatFloor
