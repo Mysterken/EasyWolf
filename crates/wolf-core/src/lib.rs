@@ -152,6 +152,7 @@ pub use character_shadow::{CharacterShadows, NO_SHADOW, effective_follower_shado
 pub use choice_hit::{ChoiceHitForm, ChoiceHitLayout, ChoiceHitRow, ChoiceHitSettings};
 pub use collision::{
     CollisionWorld, MapCollision, Mover, NoClip, Occupant, UnitOccupants, is_empty_tile,
+    is_undrawn_tile,
 };
 pub use common_event::{CommonEventDef, CommonEvents, StartCondition, Trigger};
 pub use compat::CompatProfile;

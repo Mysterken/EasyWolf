@@ -1041,7 +1041,7 @@ mod tests {
     use std::collections::{BTreeMap, HashMap};
 
     use super::*;
-    use wolf_core::collision::BASE_TILE_SLOT_OFFSET;
+    use wolf_core::collision::{BASE_TILE_SLOT_OFFSET, NO_TILE};
     use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
     use wolf_parsers::tileset::passability::STAR_ABOVE;
     use wolf_parsers::{WolfString, WolfTileSet};
@@ -1120,9 +1120,9 @@ mod tests {
     /// on layer 2 (empty when `empty_top`), and one event drawn as base tile 3 at (1, 2).
     fn map(empty_top: bool) -> WolfMap {
         let ground = vec![1; 24];
-        let middle: Vec<u32> = (0..24).map(|i| [0, 2, 3, 0][i % 4]).collect();
+        let middle: Vec<u32> = (0..24).map(|i| [NO_TILE, 2, 3, NO_TILE][i % 4]).collect();
         let top: Vec<u32> = (0..24)
-            .map(|i| if empty_top || i % 5 != 0 { 0 } else { 4 })
+            .map(|i| if empty_top || i % 5 != 0 { NO_TILE } else { 4 })
             .collect();
         WolfMap {
             is_utf8: true,

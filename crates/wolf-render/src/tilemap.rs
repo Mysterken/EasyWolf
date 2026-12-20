@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use wolf_core::collision::{AUTOTILE_ID_BASE, DEFAULT_AUTOTILE_ID, NO_TILE};
-use wolf_core::{MapCollision, is_empty_tile};
+use wolf_core::{MapCollision, is_undrawn_tile};
 use wolf_parsers::{WolfMap, WolfTileSet};
 
 use crate::camera::{Camera2D, ceil_to_i32, floor_to_i32};
@@ -236,7 +236,7 @@ fn wrap_index(n: i32, len: u32, wraps: bool) -> usize {
 
 /// Draws the tiles of `layer_index` that pass `filter` and intersect the viewport.
 ///
-/// Empty cells ([`is_empty_tile`]) are skipped, and so is
+/// Cells that draw nothing ([`is_undrawn_tile`]) are skipped, and so is
 /// [`DEFAULT_AUTOTILE_ID`] on every layer including the ground; an omitted
 /// grid draws nothing on any layer. Autotiles are sliced by [`render_autotile`],
 /// and skipped when their image is missing. In the non-star pass of the
@@ -369,7 +369,7 @@ pub(crate) fn walk_layer<'a>(
             let map_col = wrap_index(col, map.width, loops.0);
             let cell = map_row * map.width as usize + map_col;
             let raw = raw_tile(map, layer_index, layer_start + cell);
-            if raw == DEFAULT_AUTOTILE_ID || is_empty_tile(raw, layer_index) {
+            if raw == DEFAULT_AUTOTILE_ID || is_undrawn_tile(raw, layer_index) {
                 continue;
             }
             let slot = MapCollision::tile_slot(raw);
@@ -525,7 +525,7 @@ fn tile_below(
     let stride = map.width as usize * map.height as usize;
     (0..layer).any(|below| {
         let raw = raw_tile(map, below, below * stride + cell);
-        !is_empty_tile(raw, below) && matches(MapCollision::tile_slot(raw))
+        !is_undrawn_tile(raw, below) && matches(MapCollision::tile_slot(raw))
     })
 }
 

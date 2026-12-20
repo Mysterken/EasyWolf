@@ -223,6 +223,14 @@ fn empty_tile_rule() {
 }
 
 #[test]
+fn upper_layer_tile_zero_passability_is_unchanged() {
+    // Chip 0 blocks, but above the ground it is skipped for the floor below.
+    let t = tileset(&[(0, ALL_BLOCKED)]);
+    let m = map(2, 1, &[&[FLOOR, FLOOR], &[NO_TILE, 0], &[NO_TILE, 0]]);
+    assert!(MapCollision::new(&m, &t).is_passable(0, 0, Direction::Right));
+}
+
+#[test]
 fn unpainted_autotile_cells_fall_through() {
     // Chip 0 (DEFAULT_AUTOTILE_ID, slot 0) blocks on the ground layer when its flag is set.
     let mut t = test_tileset();
