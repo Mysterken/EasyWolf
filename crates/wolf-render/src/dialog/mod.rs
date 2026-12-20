@@ -103,9 +103,10 @@ pub const MIN_LINES: u32 = 3;
 /// The width message text wraps at, before the presentation scale: the
 /// inner 300-pixel message picture less 8 of clearance on the right
 pub const MESSAGE_TEXT_WIDTH: u32 = 292;
-/// Where the text starts in the message picture, from its left and top,
-/// before the presentation scale.
-pub const MESSAGE_TEXT_INSET: (u32, u32) = (0, 2);
+/// Where the text starts from the position given by system variables 1 and 2,
+/// before the presentation scale. Both variables already give the exact text
+/// origin, so there is no extra inset.
+pub const MESSAGE_TEXT_INSET: (u32, u32) = (0, 0);
 /// The text's distance from the screen's bottom while system variable 2 is
 /// -1, before the presentation scale: the 68-pixel picture less the inset.
 pub const MESSAGE_TEXT_FROM_BOTTOM: u32 = 62;

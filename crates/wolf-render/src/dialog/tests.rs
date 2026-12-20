@@ -1643,8 +1643,8 @@ fn a_scaled_window_scales_margins_padding_and_the_font() {
 #[test]
 fn message_text_starts_at_system_variables_1_and_2() {
     // CE 63 of the Sample Game: Sys 1 = 20, Sys 2 = 172 at 2x already
-    // include the picture's margins, so the text starts at (40, 348), 584
-    // wide, its first glyph row at 349.
+    // are the exact text origin, so the text starts at (40, 344), 584
+    // wide.
     let fonts = vector_fonts();
     let anchored = |raw: &str, x, y| {
         let origin = MessageOrigin { x, y };
@@ -1652,12 +1652,27 @@ fn message_text_starts_at_system_variables_1_and_2() {
     };
     let set = anchored("a", 20, 172);
     let (text_x, text_y) = (set.x + 12, set.y + 12 + 1);
-    assert_eq!((text_x, text_y, set.width - 24), (40, 348, 584));
+    assert_eq!((text_x, text_y, set.width - 24), (40, 344, 584));
     // -1 centers the text and puts it 124 pixels above the bottom.
     let unset = anchored("a", -1, -1);
     assert_eq!((unset.x + 12, unset.y + 13), (28, 356));
     // The number of lines does not move the text.
     assert_eq!(anchored("a\nb\nc", 20, 172).y, set.y);
+}
+
+#[test]
+fn positioned_message_origin_has_zero_inset_at_scale_1_and_scale_2() {
+    let fonts = vector_fonts();
+    let origin_of = |screen, scale, x, y| {
+        let origin = MessageOrigin { x, y };
+        let layout =
+            DialogLayout::anchored(&fonts, screen, &text("a"), |_| None, (scale, origin)).unwrap();
+        (layout.x + 6 * scale, layout.y + 6 * scale + 1)
+    };
+    assert_eq!(origin_of((640, 480), 1, 200, 335), (200, 335));
+    assert_eq!(origin_of((960, 720), 1, 45, 48), (45, 48));
+    assert_eq!(origin_of((640, 480), 2, 20, 172), (40, 344));
+    assert_eq!(origin_of((640, 480), 2, -1, -1).1, 480 - 62 * 2);
 }
 
 #[test]
