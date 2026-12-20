@@ -112,7 +112,9 @@ fn overlays_of<'a>(
     SheetOverlays::new(actor.overlay_layers(), textures)
 }
 
-/// The scene's characters: the events with a page shown (or a live sheet), then the party. Every character
+/// The scene's characters: the events with a page shown (or a live sheet) without "Above
+/// Characters", the party, then the events with it, the order the stable depth sort keeps on a
+/// shared feet row. Every character
 /// takes the pattern count, and one on a square (□) tile wades: its feet draw half
 /// see-through.
 fn collect_characters<'a>(
@@ -123,6 +125,7 @@ fn collect_characters<'a>(
     let diagonal_sprites = events.character_settings.diagonal_sprites;
     let pattern_count = u32::from(events.character_settings.pattern_count);
     owners.clear();
+    let mut over_party = Vec::new();
     // `event_entities_into`, keeping each entity's event.
     for (index, event) in sprites.map.events.iter().enumerate() {
         let actor = events.actor_at(index, event);
@@ -143,12 +146,16 @@ fn collect_characters<'a>(
         );
         if let Some(entity) = entity {
             let overlays = actor.and_then(|actor| overlays_of(actor, sprites.event_textures));
-            entities.push(
-                entity
-                    .with_diagonal_sprites(diagonal_sprites)
-                    .with_overlays(overlays),
-            );
-            owners.push(RouteTarget::Event(event.id));
+            let entity = entity
+                .with_diagonal_sprites(diagonal_sprites)
+                .with_overlays(overlays);
+            let owner = RouteTarget::Event(event.id);
+            if entity.above_characters {
+                over_party.push((entity, owner));
+            } else {
+                entities.push(entity);
+                owners.push(owner);
+            }
         }
     }
     push_party(
@@ -156,6 +163,10 @@ fn collect_characters<'a>(
         sprites,
         (diagonal_sprites, pattern_count),
     );
+    for (entity, owner) in over_party {
+        entities.push(entity);
+        owners.push(owner);
+    }
     let ground = MapCollision::new(sprites.map, sprites.tileset);
     for entity in entities.iter_mut() {
         entity.pattern_count = pattern_count;
@@ -214,7 +225,7 @@ fn push_party<'a>(
             owners.push(RouteTarget::Follower(slot));
         }
     }
-    // Last of the characters, so on a feet row it shares the hero is in front.
+    // Last of the party, so on a feet row it shares the hero is in front of its followers.
     if let Some(texture) = party.player_texture.filter(|_| hero.opacity > 0) {
         let tile_size = i32::try_from(party.tile_size).unwrap_or(i32::MAX);
         entities.push(

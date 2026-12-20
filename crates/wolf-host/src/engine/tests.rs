@@ -7535,3 +7535,78 @@ fn a_page_activated_mid_tick_is_never_drawn_with_the_actors_stale_facing() {
     host.step();
     assert_eq!(drawn(&mut host), (false, true));
 }
+
+/// A host with a blue hero, a red follower a tile to its left, and a green
+/// event on each of their tiles with the page option bits `flags`.
+fn host_with_events_on_the_party(flags: u8) -> EngineHost {
+    use wolf_parsers::WolfString;
+    use wolf_parsers::map::WolfMapEvent;
+    use wolf_render::{Color, Texture};
+    let flat = |color: Color| Texture::from_rgba(96, 128, vec![color; 96 * 128]).unwrap();
+    let mut host = host_with_a_parallel_event();
+    let page = wolf_parsers::map::WolfEventPage {
+        graphic_name: WolfString::new("CharaChip/Npc.png"),
+        flags,
+        commands: Vec::new(),
+        ..host.map.events[0].pages[0].clone()
+    };
+    host.events.world.party.insert(2, "CharaChip/Friend.png");
+    host.player_texture = Some(flat(Color::rgba(0, 0, 255, 255)));
+    host.follower_sprites[0] = "CharaChip/Friend.png".to_owned();
+    host.follower_textures[0] = Some(flat(Color::rgba(255, 0, 0, 255)));
+    host.follower_layouts[0] = host.leader_layout;
+    host.event_textures.insert(
+        "CharaChip/Npc.png".to_owned(),
+        flat(Color::rgba(0, 255, 0, 255)),
+    );
+    let (x, y) = (host.player.tile_x, host.player.tile_y);
+    host.map.events = [(9, x), (10, x - 1)]
+        .map(|(id, x)| WolfMapEvent {
+            id,
+            name: WolfString::new("npc"),
+            x,
+            y,
+            pages: vec![page.clone()],
+        })
+        .to_vec();
+    host.events.reset_actors(&host.map.events);
+    host.player.followers[0].warp(x - 1, y, host.player.facing);
+    host
+}
+
+#[test]
+fn above_characters_events_are_drawn_over_a_hero_that_also_has_the_option() {
+    use wolf_parsers::map::page_options::ABOVE_CHARACTERS;
+    use wolf_render::Color;
+    let mut host = host_with_events_on_the_party(ABOVE_CHARACTERS);
+    host.events.hero.options |= ABOVE_CHARACTERS;
+    host.events
+        .follower_actor_mut(0)
+        .expect("follower actor")
+        .options |= ABOVE_CHARACTERS;
+    host.render();
+    let pixels = &host.framebuffer.pixels;
+    assert!(pixels.contains(&Color::rgba(0, 255, 0, 255)));
+    assert!(
+        !pixels.contains(&Color::rgba(0, 0, 255, 255)),
+        "hero under the event"
+    );
+    assert!(
+        !pixels.contains(&Color::rgba(255, 0, 0, 255)),
+        "follower under the event"
+    );
+}
+
+#[test]
+fn an_event_without_the_option_stays_under_the_party_on_its_tile() {
+    use wolf_render::Color;
+    let mut host = host_with_events_on_the_party(0);
+    host.render();
+    let pixels = &host.framebuffer.pixels;
+    assert!(pixels.contains(&Color::rgba(0, 0, 255, 255)), "hero");
+    assert!(pixels.contains(&Color::rgba(255, 0, 0, 255)), "follower");
+    assert!(
+        !pixels.contains(&Color::rgba(0, 255, 0, 255)),
+        "events hidden"
+    );
+}
