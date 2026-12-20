@@ -1321,10 +1321,12 @@ fn a_name_id_1_family_is_found_beside_the_typographic_family() {
     assert_eq!(library.find("ExampleSans-Light"), None);
 }
 
-/// A game library whose one family draws every character a fallback is added for.
+/// A game library whose `Complete` family draws every character a fallback is added for.
 fn complete_game_library() -> FontLibrary {
     let mut library = FontLibrary::new();
     library.add_font_data(font_covering("Complete", &['あ', '✔', '✨', '한']));
+    // The runtime's default font, which the key input box is drawn in.
+    library.add_font_data(synthetic_font("MS UI Gothic"));
     library
 }
 
@@ -1754,4 +1756,37 @@ fn an_unnamed_primary_font_takes_ms_ui_gothic_over_the_japanese_fallbacks() {
         let face = find_slot_face(0, "", &FontLibrary::new(), &[&library(held)]).unwrap();
         assert_eq!(face.family, taken);
     }
+}
+
+#[test]
+fn the_default_font_is_the_runtimes_pick_whatever_slot_zero_names() {
+    let glyph = |advance| {
+        [TestGlyph {
+            c: 'a',
+            advance,
+            bottom: 0,
+        }]
+    };
+    let mut game = FontLibrary::new();
+    game.add_font_data(synthetic_font_with("Wide", &glyph(1000), 800));
+    game.add_font_data(synthetic_font_with("MS UI Gothic", &glyph(500), 800));
+    let names = [
+        "Wide".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+    ];
+    let mut engine = FontEngine::new();
+    assign_fonts(&mut engine, &names, &game, None);
+    let (slot_zero, default) = (
+        engine.advance(0, 'a', 16),
+        engine.advance(engine.default_ui_slot(), 'a', 16),
+    );
+    assert_eq!((slot_zero, default), (16, 8));
+    // Without the face, the key input box keeps the primary font.
+    let mut engine = FontEngine::new();
+    let mut game = FontLibrary::new();
+    game.add_font_data(synthetic_font_with("Wide", &glyph(1000), 800));
+    assign_fonts(&mut engine, &names, &game, None);
+    assert_eq!(engine.default_ui_slot(), 0);
 }

@@ -2107,6 +2107,60 @@ fn the_text_entry_cursor_follows_proportional_widths() {
 }
 
 #[test]
+fn the_key_input_line_is_measured_in_the_default_font_not_slot_zero() {
+    use crate::test_font::{TestGlyph, synthetic_font_with};
+    const CURSOR: Color = Color::rgb(10, 200, 30);
+    let face = |name: &str, advance| {
+        let glyphs = ['a', 'b'].map(|c| TestGlyph {
+            c,
+            advance,
+            bottom: 0,
+        });
+        synthetic_font_with(name, &glyphs, 800)
+    };
+    let colors = EntryColors {
+        text: DIALOG_TEXT,
+        ime_bg: None,
+        underline: DIALOG_TEXT,
+        cursor: CURSOR,
+    };
+    // The x of the caret's left edge after "ab" in a 160 x 64 frame.
+    let caret_x = |fonts: &FontEngine| {
+        let draw = |show| {
+            let mut fb = FrameBuffer::new(160, 64);
+            render_key_input_at(
+                &mut fb,
+                fonts,
+                (4, 8),
+                "ab",
+                2,
+                Preedit::default(),
+                show,
+                colors,
+                1,
+            );
+            fb
+        };
+        let (with, without) = (draw(true), draw(false));
+        (0..160)
+            .find(|&x| (0..64).any(|y| with.get_pixel(x, y) != without.get_pixel(x, y)))
+            .unwrap()
+    };
+    let mut fonts = FontEngine::new().with_base_size(16);
+    fonts.load_font_bytes(0, &face("Mono", 1000)).unwrap();
+    let mono = caret_x(&fonts);
+    assert_eq!(fonts.default_ui_slot(), 0, "no default font: slot 0");
+    fonts
+        .load_default_ui_font_face(&face("Prop", 500), 0)
+        .unwrap();
+    assert_ne!(fonts.default_ui_slot(), 0);
+    let proportional = caret_x(&fonts);
+    let size = i32::try_from(base_text_size_px(&fonts, 1)).unwrap();
+    assert_eq!(mono, 4 + 2 * size as u32);
+    assert_eq!(proportional, 4 + 2 * (size as u32) / 2);
+}
+
+#[test]
 fn the_key_input_caret_is_a_two_pixel_rectangle_in_the_cursor_color_one_cell_tall() {
     const CURSOR: Color = Color::rgb(10, 200, 30);
     let fonts = bitmap();

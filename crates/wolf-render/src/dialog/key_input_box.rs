@@ -65,6 +65,7 @@ pub fn render_text_entry(
         origin: (x + padding, line_y),
         avail,
         size,
+        slot: 0,
         colors: EntryColors {
             text: DIALOG_TEXT,
             ime_bg: None,
@@ -99,6 +100,8 @@ pub(super) struct EntryLine {
     pub(super) avail: u32,
     /// The glyph size, in pixels.
     pub(super) size: i32,
+    /// The font slot the line is measured and drawn in.
+    pub(super) slot: usize,
     pub(super) colors: EntryColors,
 }
 
@@ -131,6 +134,7 @@ pub fn render_key_input_at(
         origin,
         avail,
         size: to_i32(base_text_size_px(fonts, scale.unsigned_abs())),
+        slot: fonts.default_ui_slot(),
         colors,
     };
     draw_entry_line(dest, fonts, &line, (text, cursor), preedit, show_cursor);
@@ -151,6 +155,7 @@ pub(super) fn draw_entry_line(
         origin: (left, line_y),
         avail,
         size,
+        slot,
         colors,
     } = *line;
     // The composition sits at the cursor, among the typed characters.
@@ -176,14 +181,14 @@ pub(super) fn draw_entry_line(
     let width_of = |chars: &[char]| {
         chars
             .iter()
-            .map(|&c| advance_px(fonts, 0, c, size))
+            .map(|&c| advance_px(fonts, slot, c, size))
             .fold(0u32, u32::saturating_add)
     };
     let first = (0..=bar)
         .find(|&first| width_of(&chars[first..bar]) < avail)
         .unwrap_or(bar);
     let rest: String = chars[first..].iter().collect();
-    let shown = fit_width(fonts, &rest, avail, size);
+    let shown = fit_width_in(fonts, slot, &rest, avail, size);
     if let (Some(bg), true) = (colors.ime_bg, !composing.is_empty()) {
         let start = left + to_i32(width_of(&chars[first..composed.start.max(first)]));
         let end = (left + to_i32(width_of(&chars[first..composed.end.max(first)])))
@@ -194,7 +199,7 @@ pub(super) fn draw_entry_line(
             }
         }
     }
-    fonts.draw_text(dest, (left, line_y), &shown, size, colors.text);
+    fonts.draw_text_in_slot(dest, (left, line_y), slot, &shown, size, colors.text);
     let right = left + to_i32(avail);
     let underline = |dest: &mut FrameBuffer, span: &std::ops::Range<usize>, rows: i32| {
         let (from, to) = (span.start.max(first), span.end.max(first));

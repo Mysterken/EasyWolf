@@ -1453,6 +1453,15 @@ fn assign_with<'a>(
             });
         }
     }
+    // DxLib's default font, which the key input box draws in, is the runtime's own pick whatever
+    // the game names for its primary font.
+    if let Some(face) = UNNAMED_PRIMARY_FACES
+        .iter()
+        .find_map(|family| find_weighted(family, fontdb::Weight::NORMAL))
+    {
+        // A missing default font leaves the box on the primary one.
+        let _ = engine.load_default_ui_font_face(&face.bytes, face.index);
+    }
     // Coverage is asked of the fonts in memory only: a symbol or Hangul fallback registered by
     // an earlier assignment and not read yet stays unread (and is registered again below).
     if !engine.covers_held('あ')
