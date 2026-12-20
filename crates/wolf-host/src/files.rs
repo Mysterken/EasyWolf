@@ -29,7 +29,7 @@ use crate::file_source::FileSource;
 use crate::refusal::is_wrapped_non_font;
 use crate::refusal::{Refusal, has_wolfx_by_listing};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::sideload::{GAME_EXECUTABLES, game_exe_version};
+use crate::sideload::{GAME_EXECUTABLES, game_exe_version, is_excluded_executable_name};
 
 /// Read-only access to a WOLF `Data` folder. Paths are relative to it and
 /// `/`-separated (`MapData/SampleMapA.mps`); callers normalize the `\` of
@@ -1438,6 +1438,7 @@ impl GameFiles for ExeVersionFiles {
                     GAME_EXECUTABLES
                         .iter()
                         .filter_map(|name| resolve_ignoring_case(folder, name))
+                        .chain(renamed_executables(folder))
                 })
                 .find_map(|exe| game_exe_version(&std::fs::read(exe).ok()?))
                 .map(|version| version.to_record().into_bytes())
@@ -1455,6 +1456,32 @@ impl GameFiles for ExeVersionFiles {
     fn open_executable(&self, name: &str) -> Option<Arc<dyn ByteSource>> {
         FolderExecutables::new(self.folders.clone()).open_executable(name)
     }
+}
+
+/// The root-level `.exe` files of `folder` that may be a game's own executable under another
+/// name than `Game.exe`, in name order: helpers such as `Config.exe` are left out.
+#[cfg(not(target_arch = "wasm32"))]
+fn renamed_executables(folder: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .filter(|path| {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            name.to_ascii_lowercase().ends_with(".exe")
+                && !GAME_EXECUTABLES
+                    .iter()
+                    .any(|game| name.eq_ignore_ascii_case(game))
+                && !is_excluded_executable_name(name)
+        })
+        .collect();
+    found.sort();
+    found
 }
 
 /// The context of the container file `name` in a folder on disk, whose game has `executables`.

@@ -533,6 +533,32 @@ impl FoundIcons {
                     return version;
                 }
             }
+            // A game that ships its executable under another name: the first other
+            // executable, in path order, that is not a helper and names a build.
+            let mut renamed: Vec<usize> = self
+                .executables
+                .iter()
+                .filter(|&&(at, index)| {
+                    let name = file_name(&entries[index].path);
+                    at == dir
+                        && !GAME_EXECUTABLES
+                            .iter()
+                            .any(|game| name.eq_ignore_ascii_case(game))
+                        && !is_excluded_executable_name(name)
+                })
+                .map(|&(_, index)| index)
+                .collect();
+            renamed.sort_by(|&a, &b| entries[a].path.cmp(&entries[b].path));
+            for index in renamed {
+                let Some(bytes) = entries[index].item.take().and_then(|item| read(item).ok())
+                else {
+                    continue;
+                };
+                self.read_icons.insert(index, extract_pe_icon(&bytes));
+                if let Some(version) = game_exe_version(&bytes) {
+                    return Some(version);
+                }
+            }
         }
         None
     }
