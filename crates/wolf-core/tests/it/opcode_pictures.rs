@@ -870,7 +870,7 @@ fn command_290_target_3_is_supported() {
             change: PictureChange::default(),
         },
     });
-    // A shift and a tint, then the UTF-8 3.x game CE 349's reset of every picture.
+    // A shift and a tint, then type 0, which leaves them.
     let commands = [
         command(290, &[32, 0, 4, 4, 30, 20, 0]),
         command(290, &[16, 0, 4, 4, 200, -100, -100]),
@@ -880,8 +880,35 @@ fn command_290_target_3_is_supported() {
     interpreter.start(SCOPE, &commands);
     while interpreter.resume(&NONE, &mut world) != Some(InterpreterSignal::Completed) {}
     let effects = &world.pictures.get(4).unwrap().effects;
-    assert_eq!((effects.offset(), effects.tint()), ((0, 0), [0; 3]));
+    assert_eq!(
+        (effects.offset(), effects.tint()),
+        ((30, 20), [509, -254, -254])
+    );
     assert_eq!(interpreter.take_unsupported(), []);
+}
+
+#[test]
+fn a_screen_mask_reset_keeps_picture_effects() {
+    let commands = [
+        picture(&[0x20, 1, 0, 0, 0, 1, 255, 40, 30], "x"),
+        // Relative opacity -255 on picture 1, then target 3 type 0.
+        command(290, &[224, 0, 1, 1, -255, 0, 0]),
+        command(290, &[3, 0, 0, 0, 0, 0, 0]),
+    ];
+    let world = world_after(&commands);
+    let effects = &world.pictures.get(1).unwrap().effects;
+    assert_eq!(effects.opacity_delta(), -255);
+}
+
+#[test]
+fn a_screen_mask_reset_clears_picture_masks() {
+    let commands = [
+        picture(&[0x20, 1, 0, 0, 0, 1, 255, 40, 30], "x"),
+        command(290, &[0x13, 0, 1, 1]),
+        command(290, &[3, 0, 0, 0, 0, 0, 0]),
+    ];
+    let world = world_after(&commands);
+    assert!(!world.pictures.get(1).unwrap().mask_enabled);
 }
 
 #[test]

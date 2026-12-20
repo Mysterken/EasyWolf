@@ -143,7 +143,6 @@ fn effect(cx: &Cmd<'_>, world: &mut EventWorld) -> bool {
     if let Some(screen) = screen_effect_command(command, &scope) {
         match screen {
             ScreenEffect::Reset => {
-                pictures.reset_effects();
                 pictures.reset_masks();
                 mask.reset();
             }
