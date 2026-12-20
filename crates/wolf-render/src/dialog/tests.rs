@@ -688,7 +688,39 @@ fn legacy_choice_windows_are_sized_and_placed_from_the_tile_size() {
     };
     let layout = ChoiceLayout::new(&bitmap(), (640, 480), &rows, 0, centered).unwrap();
     assert_eq!(layout.window, (247, 170, 146, 63));
-    // At tile 32 the frame is the window.
+    // At tile 32 the frame is 3 wider and 2 taller than the window.
+    assert_eq!(layout.frame, (247, 170, 149, 65));
+}
+
+/// The legacy frame of the window (100, 200, 196, 80) at `tile` and `scale`.
+fn legacy_frame_of(tile: i32, scale: u32) -> (i32, i32, u32, u32) {
+    legacy_frame_rect((100, 200, 196, 80), tile, scale)
+}
+
+#[test]
+fn legacy_frame_at_tile_32() {
+    assert_eq!(legacy_frame_of(32, 1), (100, 200, 199, 82));
+    assert_eq!(legacy_frame_of(32, 2), (100, 200, 202, 84));
+}
+
+#[test]
+fn legacy_frame_at_tile_40() {
+    assert_eq!(legacy_frame_of(40, 1), (100, 200, 209, 82));
+}
+
+#[test]
+fn legacy_frame_at_tile_16() {
+    assert_eq!(legacy_frame_of(16, 1), (99, 200, 189, 70));
+}
+
+#[test]
+fn a_latest_choice_window_is_framed_as_it_is() {
+    let rows = options(&["One", "Two"]);
+    let placement = ChoicePlacement {
+        legacy_tile: None,
+        ..LEGACY_PLACEMENT
+    };
+    let layout = ChoiceLayout::new(&bitmap(), (640, 480), &rows, 0, placement).unwrap();
     assert_eq!(layout.frame, layout.window);
 }
 

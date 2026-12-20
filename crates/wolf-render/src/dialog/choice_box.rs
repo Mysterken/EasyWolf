@@ -30,27 +30,29 @@ pub(super) fn legacy_class(tile: i32) -> i32 {
 }
 
 /// The rectangle a legacy choice window's frame is drawn in, for the layout
-/// `window` of tile size `tile` on a screen `scale` times the logical one.
-/// Confirmed in a v2.01 executable at tile 16: the frame spans `X - 1` to `X +
-/// W - 8` and `Y` to `Y + H - 10`, where `X`, `Y`, `W` and `H` are the
-/// layout's. The code has terms for tiles 32 and 40 as well (`W + 3`, `H +
-/// 2` and `W + 13`), which no capture of those has confirmed: their frame
-/// stays the window.
+/// `window` (`X`, `Y`, `W`, `H`) of tile size `tile` on a screen `scale` times
+/// the logical one. At tile 32 the frame is `W + 3` by `H + 2` and at tile 40
+/// `W + 13` by `H + 2`, both from `(X, Y)`. Any other tile size spans `X - 1`
+/// to `X + W - 8` and `Y` to `Y + H - 10`.
 pub(super) fn legacy_frame_rect(
     window: (i32, i32, u32, u32),
     tile: i32,
     scale: u32,
 ) -> (i32, i32, u32, u32) {
-    if legacy_class(tile) != 0 {
-        return window;
-    }
     let (x, y, width, height) = window;
     let at = |n: i32| n.saturating_mul(to_i32(scale.max(1)));
+    let (left, wider, taller) = match legacy_class(tile) {
+        1 => (0, 3, 2),
+        2 => (0, 13, 2),
+        _ => (-1, -7, -10),
+    };
+    let size =
+        |length: u32, add: i32| u32::try_from(to_i32(length).saturating_add(at(add))).unwrap_or(0);
     (
-        x.saturating_sub(at(1)),
+        x.saturating_add(at(left)),
         y,
-        u32::try_from(to_i32(width).saturating_sub(at(7))).unwrap_or(0),
-        u32::try_from(to_i32(height).saturating_sub(at(10))).unwrap_or(0),
+        size(width, wider),
+        size(height, taller),
     )
 }
 
@@ -139,8 +141,8 @@ pub struct ChoiceLayout {
     /// The window: left, top, width, height.
     pub window: (i32, i32, u32, u32),
     /// The rectangle the window's frame is drawn in: the window's own, but
-    /// for a tile 16 window below 2.30, whose frame is 1 pixel further left
-    /// and 7 narrower, 10 shorter (`legacy_frame_rect`).
+    /// below 2.30, where it depends on the tile size and may reach past the
+    /// window (`legacy_frame_rect`).
     pub frame: (i32, i32, u32, u32),
     /// Top-left of the text.
     pub text: (i32, i32),
