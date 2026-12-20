@@ -299,3 +299,25 @@ fn the_executable_build_places_the_picture_box() {
     assert_eq!(placed(3, 689), PictureBox::FloatTruncate);
     assert_eq!(placed(1, 0), PictureBox::FloatFloor);
 }
+
+#[test]
+fn inline_speed_overshoot_is_gated_by_data_version_and_executable() {
+    let by_data = |version| {
+        CompatProfile::from_adjusted_version(version, V230_GAME_DAT_FOOTER).inline_speed_overshoot
+    };
+    assert_eq!(by_data(326), InlineSpeedOvershoot::None);
+    assert_eq!(by_data(327), InlineSpeedOvershoot::DeltaClamp);
+    assert_eq!(by_data(359), InlineSpeedOvershoot::DeltaClamp);
+    assert_eq!(by_data(360), InlineSpeedOvershoot::SavedPosMap);
+    let by_build = |major, minor| {
+        CompatProfile::latest()
+            .with_executable(Some(wolf_parsers::ExeVersion { major, minor }))
+            .inline_speed_overshoot
+    };
+    assert_eq!(by_build(1, 0), InlineSpeedOvershoot::None);
+    assert_eq!(by_build(2, 22), InlineSpeedOvershoot::None);
+    assert_eq!(by_build(3, 270), InlineSpeedOvershoot::None);
+    assert_eq!(by_build(3, 273), InlineSpeedOvershoot::DeltaClamp);
+    assert_eq!(by_build(3, 396), InlineSpeedOvershoot::DeltaClamp);
+    assert_eq!(by_build(3, 600), InlineSpeedOvershoot::SavedPosMap);
+}

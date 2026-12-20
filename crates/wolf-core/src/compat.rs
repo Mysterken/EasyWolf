@@ -71,11 +71,44 @@ pub const EXTENDED_AUTOTILE_SLOTS_VERSION: i32 = 300;
 /// box with whole-pixel offsets instead of fractional edges ([`CompatProfile::picture_box`]).
 pub const INTEGER_PICTURE_BOX_VERSION: i32 = 300;
 
+/// The adjusted version from which data without a known executable drops part of a
+/// `\sp[n]`'s overshoot ([`CompatProfile::inline_speed_overshoot`]).
+pub const SPEED_DELTA_CLAMP_VERSION: i32 = 327;
+
+/// The adjusted version from which data without a known executable drops all of it.
+pub const SPEED_SAVED_POSITION_VERSION: i32 = 360;
+
+/// The first v3 executable build (3.273) that drops part of a `\sp[n]`'s overshoot.
+pub const SPEED_DELTA_CLAMP_FIRST_BUILD: u16 = 273;
+
+/// The first v3 executable build (3.600) that drops all of it.
+pub const SPEED_SAVED_POSITION_FIRST_BUILD: u16 = 600;
+
 /// The first v3 executable build (3.207) that places a picture's box with whole-pixel offsets.
 pub const INTEGER_OFFSETS_FIRST_BUILD: u16 = 207;
 
 /// The first v3 executable build (3.689) after those that places it with fractional edges again.
 pub const FLOAT_TRUNCATE_FIRST_BUILD: u16 = 689;
+
+crate::savestate::codec::persist_enum!(InlineSpeedOvershoot {
+    0 => None {},
+    1 => DeltaClamp {},
+    2 => SavedPosMap {},
+});
+
+/// What the typewriter does, at a `\\sp[n]`, with what its position had run past the code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InlineSpeedOvershoot {
+    /// Before 3.273: it stays.
+    None,
+    /// 3.273 to 3.396: the draw that changes the speed drops at most one frame's worth of the
+    /// speed difference.
+    DeltaClamp,
+    /// 3.600 on: everything past the position first seen at the code is dropped for good,
+    /// each code replacing what the one before it dropped.
+    #[default]
+    SavedPosMap,
+}
 
 /// How the box of a stretched file picture anchored at its center or a corner is placed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -237,6 +270,8 @@ pub struct CompatProfile {
     /// ([`INTEGER_PICTURE_BOX_VERSION`]) unless the executable's version decides
     /// ([`Self::with_executable`]).
     pub picture_box: PictureBox,
+    /// What a `\sp[n]` does with the typewriter's overshoot.
+    pub inline_speed_overshoot: InlineSpeedOvershoot,
     /// The game's executable is a build before v2.20 (file version `1.0`: v2.02a, v2.10,
     /// [`ExeVersion::PRE_V220_GAME`]), whose system variable getter answers fewer variables: the
     /// ones [`pre_v220_system_variable_reads_minus_one`] names read -1. The data of these
@@ -297,6 +332,13 @@ impl CompatProfile {
                 PictureBox::IntegerOffsets
             },
             picture_info_max_field: picture_info_max_field(adjusted_version),
+            inline_speed_overshoot: if adjusted_version < SPEED_DELTA_CLAMP_VERSION {
+                InlineSpeedOvershoot::None
+            } else if adjusted_version < SPEED_SAVED_POSITION_VERSION {
+                InlineSpeedOvershoot::DeltaClamp
+            } else {
+                InlineSpeedOvershoot::SavedPosMap
+            },
             pre_v220_system_variables: false,
         }
     }
@@ -307,6 +349,17 @@ impl CompatProfile {
     pub const fn with_executable(mut self, version: Option<ExeVersion>) -> Self {
         if let Some(version) = version {
             self.pre_v220_system_variables = version.is_pre_v220_game();
+            if version.is_pre_v220_game() || version.major < 3 {
+                self.inline_speed_overshoot = InlineSpeedOvershoot::None;
+            } else if version.major == 3 {
+                self.inline_speed_overshoot = if version.minor < SPEED_DELTA_CLAMP_FIRST_BUILD {
+                    InlineSpeedOvershoot::None
+                } else if version.minor < SPEED_SAVED_POSITION_FIRST_BUILD {
+                    InlineSpeedOvershoot::DeltaClamp
+                } else {
+                    InlineSpeedOvershoot::SavedPosMap
+                };
+            }
             if version.is_pre_v220_game() {
                 self.picture_box = PictureBox::FloatFloor;
             } else if version.major == 3 {

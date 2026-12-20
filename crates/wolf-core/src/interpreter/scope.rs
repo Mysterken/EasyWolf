@@ -340,6 +340,8 @@ impl Scope<'_> {
         let lines = shown_in_era(expand(&body, |name, arg| self.value(name, arg)), compat);
         let mut message = ShownMessage::from_expanded(lines, typewriter);
         message.lines.ruby_size = self.ruby_size();
+        message.set_inline_default_speed(self.vars.system_var(SYSTEM_PICTURE_TEXT_SPEED));
+        message.set_inline_overshoot(compat.inline_speed_overshoot);
         message
     }
 
