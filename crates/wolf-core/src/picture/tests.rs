@@ -2695,7 +2695,6 @@ fn a_retained_erased_slot_is_frozen_and_a_show_takes_it_over() {
     ));
     pictures.apply(effect_cmd(300, PictureEffect::ZOrder(9)));
     pictures.apply(erase((300, 300), 0));
-    pictures.reset_effects();
     assert_eq!(pictures.info(300, X, None, (0, 0)), Some(30));
     assert!(pictures.get(300).is_none());
     // A Show brings the picture back and the slot is its own again.

@@ -277,10 +277,11 @@ pub(super) fn transition_command(
 }
 /// Header bits 0..4 of command 290: the screen and all pictures.
 pub(super) const EFFECT_TARGET_SCREEN_ALL: i32 = 3;
-/// What command 290 target 3 does: the effect reset and the screen mask.
+/// What command 290 target 3 does: the screen mask.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ScreenEffect {
-    /// Type 0: every picture's effects and mask flag cleared, the mask buffer all shown again.
+    /// Type 0: every picture's mask flag cleared and the mask buffer all shown again; picture
+    /// effects are left alone.
     Reset,
     /// Types 1 / 2: the mask flag of the pictures `lo..=hi`.
     PictureMask { lo: i32, hi: i32, on: bool },

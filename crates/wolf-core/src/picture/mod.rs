@@ -931,16 +931,6 @@ impl Pictures {
         &mut self.attachments
     }
 
-    /// Clears the command 290 effects of every shown picture (target 3,
-    /// type 0).
-    pub fn reset_effects(&mut self) {
-        for picture in self.shown.values_mut() {
-            picture.effects = PictureEffects::default();
-        }
-        self.erased_in_tick.clear();
-        self.erased_masks.clear();
-    }
-
     /// Sets the mask flag of the pictures of `lo..=hi` (`lo <= hi`) to `on` (command 290 target
     /// 3 types 1 / 2): those shown, those a delayed Show waits for, and those erased this tick
     /// when their effects are kept, as an effect reaches them.
