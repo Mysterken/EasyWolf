@@ -36,7 +36,6 @@ use wolf_core::text_codes::{ExpandedText, InlineImage};
 
 use crate::attached::AttachedPictures;
 use crate::color::Color;
-use crate::dialog::WindowSkin;
 use crate::font_engine::{FontEngine, GlyphPaint};
 use crate::framebuffer::FrameBuffer;
 use crate::scratch;
