@@ -908,7 +908,7 @@ impl EngineHost {
                 self.system_var(SYSTEM_KEYBOARD_INPUT_Y),
             );
             let typed = (entry.text(), entry.cursor(), entry.composition());
-            write!(out, "entry{:?}", (typed, at, blink))?;
+            write!(out, "entry{:?}", (typed, at))?;
         }
         Ok(())
     }

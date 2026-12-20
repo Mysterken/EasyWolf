@@ -1091,6 +1091,8 @@ impl EngineHost {
             text: skin.text_color(KEY_INPUT_TEXT_ROW),
             ime_bg: skin.text_colors.get(KEY_INPUT_IME_ROW).copied(),
             underline: skin.text_color(KEY_INPUT_UNDERLINE_ROW),
+            // `SetKeyInputStringColor`'s cursor color is the text color.
+            cursor: skin.text_color(KEY_INPUT_TEXT_ROW),
         };
         let at = (
             self.system_var(SYSTEM_KEYBOARD_INPUT_X),
@@ -1193,7 +1195,6 @@ impl EngineHost {
         let draw = |target: &mut FrameBuffer| {
             if let Some((entry, at, colors)) = key_input.as_ref().filter(|_| others) {
                 let composition = entry.composition();
-                let blink = (self.tick_count / TICKS_PER_INDICATOR_BLINK).is_multiple_of(2);
                 render_key_input_at(
                     target,
                     &fonts,
@@ -1204,7 +1205,8 @@ impl EngineHost {
                         text: &composition.text,
                         selected: composition.selected,
                     },
-                    blink,
+                    // DxLib's caret does not blink unless the game asks it to.
+                    true,
                     *colors,
                     scale,
                 );
