@@ -6,9 +6,12 @@
 //! ([`display_text_with`]) and removes formatting codes. The window draws
 //! the expanded lines ([`display_lines_with`]), icons included.
 
+use std::collections::BTreeMap;
+
 use wolf_parsers::{WolfEncoding, encoded_len};
 
 use crate::audio::{SoundEffect, message_sound};
+use crate::compat::InlineSpeedOvershoot;
 use crate::system_info::DEFAULT_MESSAGE_SPEED;
 use crate::text_codes::{
     DialogControl, ExpandedText, FormatCode, InlineImage, LayoutCode, TextSpan, expand,
@@ -168,6 +171,9 @@ enum Piece {
         /// `\>` (`Some(true)`) or `\<` (`Some(false)`): the draw shows
         /// the pieces after it at once, or goes back to the typewriter.
         instant: Option<bool>,
+        /// `\sp[n]`: the typewriter runs at `n` characters a second from
+        /// here.
+        speed: Option<i32>,
     },
     /// A ruby's `,ruby]`, after its base: plain text in the compiled
     /// string, drawn at once over the base.
@@ -235,6 +241,7 @@ fn pieces(lines: &ExpandedText, encoding: WolfEncoding) -> (Vec<Piece>, Vec<Opti
         sound: None,
         control,
         instant: None,
+        speed: None,
     };
     let mut pieces = Vec::new();
     let mut sounds = Vec::new();
@@ -273,12 +280,17 @@ fn pieces(lines: &ExpandedText, encoding: WolfEncoding) -> (Vec<Piece>, Vec<Opti
                         FormatCode::Instant(on) => Some(*on),
                         _ => None,
                     };
+                    let speed = match code {
+                        FormatCode::Speed(speed) => Some(*speed),
+                        _ => None,
+                    };
                     pieces.push(Piece::Marker {
                         bytes,
                         image: false,
                         sound,
                         control: None,
                         instant,
+                        speed,
                     });
                 }
                 TextSpan::Image(InlineImage::Icon(_)) => {
@@ -297,6 +309,18 @@ fn pieces(lines: &ExpandedText, encoding: WolfEncoding) -> (Vec<Piece>, Vec<Opti
     (pieces, sounds)
 }
 
+/// The byte offset of the first `\sp` in the compiled text.
+fn first_speed_code(pieces: &[Piece]) -> Option<u64> {
+    let mut at = 0_u64;
+    for piece in pieces {
+        if matches!(piece, Piece::Marker { speed: Some(_), .. }) {
+            return Some(at);
+        }
+        at = at.saturating_add(u64::from(piece.bytes()));
+    }
+    None
+}
+
 /// A message as the window shows it (Game.exe's message window).
 ///
 /// Each frame the update moves the typewriter's position on by `speed ×
@@ -313,6 +337,11 @@ fn pieces(lines: &ExpandedText, encoding: WolfEncoding) -> (Vec<Piece>, Vec<Opti
 /// The window keeps the markers it played (by
 /// position), and the measuring pass (the draw with its flag off)
 /// only preloads the file.
+///
+/// A `\sp[n]` sets the typewriter to `n` characters a second (0 or 65535:
+/// system variable 11, the text picture speed) once the draw reaches it.
+/// The first frame types no further than the first such code; what the
+/// position had run past a code is handled by era ([`InlineSpeedOvershoot`]).
 ///
 /// The text is all shown when the position and the bytes the last draw
 /// added back reach the compiled text's size, so a
@@ -340,6 +369,16 @@ pub struct ShownMessage {
     position: f64,
     /// The bytes the last draw added back.
     compensated: u64,
+    /// The typewriter's speed in characters a second.
+    speed: f64,
+    /// What a `\sp[0]` goes back to: system variable 11.
+    default_speed: i32,
+    overshoot_mode: InlineSpeedOvershoot,
+    /// The overshoot each `\sp` took off the position when the draw first
+    /// reached it (0 or less), by piece ([`InlineSpeedOvershoot::SavedPosMap`]).
+    overshoots: BTreeMap<usize, i64>,
+    /// What the codes the last draw passed took off the position.
+    overshoot: i64,
     /// What the last draw showed.
     reveal: Reveal,
     /// `\.`'s frames left and the piece of the last one run.
@@ -384,6 +423,18 @@ impl ShownMessage {
     pub fn from_expanded(lines: ExpandedText, typewriter: Typewriter) -> Self {
         let (pieces, sounds) = pieces(&lines, typewriter.encoding);
         let size = pieces.iter().map(|piece| u64::from(piece.bytes())).sum();
+        let frame_step = typewriter.frame_step.max(1);
+        let mut speed = f64::from(typewriter.speed);
+        if let Some(at) = first_speed_code(&pieces) {
+            // No further than the code on the first frame.
+            #[allow(
+                clippy::cast_precision_loss,
+                clippy::as_conversions,
+                reason = "a text's byte offset is far below the 2^53 an f64 holds exactly"
+            )]
+            let limit = at.saturating_add(1) as f64 * 30.0 / f64::from(frame_step);
+            speed = speed.min(limit).max(1.0);
+        }
         let mut message = Self {
             text: lines.plain(),
             lines,
@@ -391,13 +442,27 @@ impl ShownMessage {
             played: vec![false; sounds.len()],
             sounds,
             size,
-            step: f64::from(typewriter.speed) * f64::from(typewriter.frame_step.max(1)) / 30.0,
-            frame_step: typewriter.frame_step.max(1),
+            step: speed * f64::from(frame_step) / 30.0,
+            frame_step,
+            speed,
+            default_speed: typewriter.speed,
             delay: typewriter.open_delay,
             ..Self::default()
         };
         message.draw();
         message
+    }
+
+    /// Sets the speed a `\sp[0]` or `\sp[65535]` goes back to (system
+    /// variable 11) where it is not the speed the text started at, as in the
+    /// message window.
+    pub(crate) fn set_inline_default_speed(&mut self, speed: i32) {
+        self.default_speed = speed;
+    }
+
+    /// Sets the era's handling of a `\sp`'s overshoot.
+    pub(crate) fn set_inline_overshoot(&mut self, mode: InlineSpeedOvershoot) {
+        self.overshoot_mode = mode;
     }
 
     /// One frame of the window: its update, `pressed` the
@@ -447,7 +512,7 @@ impl ShownMessage {
         for _ in 0..=self.pieces.len() {
             let before = self.position;
             self.position = MAX_POSITION;
-            let reached = self.draw();
+            let reached = self.draw_pass(false);
             // The typewriter itself only got as far as the draw showed.
             #[allow(
                 clippy::cast_precision_loss,
@@ -455,7 +520,13 @@ impl ShownMessage {
                 reason = "`reached` is a count of typewriter units, far below the 2^53 an f64 holds exactly"
             )]
             let reached = reached as f64;
-            self.position = before.max(reached);
+            #[allow(
+                clippy::cast_precision_loss,
+                clippy::as_conversions,
+                reason = "an overshoot is a count of typewriter units, far below the 2^53 an f64 holds exactly"
+            )]
+            let overshoot = self.overshoot as f64;
+            self.position = before.max(reached - overshoot);
             if self.wait <= 0 {
                 break;
             }
@@ -467,6 +538,12 @@ impl ShownMessage {
     /// running the controls it reaches. Returns the position the last piece
     /// it showed needed.
     fn draw(&mut self) -> u64 {
+        self.draw_pass(true)
+    }
+
+    /// [`Self::draw`]; `typed` is false when the position was jumped forward
+    /// ([`Self::finish_reveal`]), which is no overshoot.
+    fn draw_pass(&mut self, typed: bool) -> u64 {
         #[allow(
             clippy::cast_possible_truncation,
             clippy::as_conversions,
@@ -476,6 +553,7 @@ impl ShownMessage {
         let mut units = 0;
         let mut reached = 0;
         let mut compensated = 0_u64;
+        let mut overshoot = 0_i64;
         let mut reveal = Reveal::default();
         // `\>` shows what follows at once, `\<` goes back to the typewriter;
         // each draw starts without it.
@@ -512,7 +590,7 @@ impl ShownMessage {
                     clippy::as_conversions,
                     reason = "`after` is a count of typewriter units, far below the 2^53 an f64 holds exactly"
                 )]
-                let caught_up = after as f64;
+                let caught_up = after_i.saturating_sub(overshoot) as f64;
                 self.position = self.position.max(caught_up).min(MAX_POSITION);
             }
             compensated = compensated.saturating_add(u64::from(piece.compensated()));
@@ -526,8 +604,19 @@ impl ShownMessage {
                     sound,
                     control,
                     instant: switch,
+                    speed,
                     ..
                 } => {
+                    if let Some(speed) = speed {
+                        let total = self.reach_speed(
+                            index,
+                            speed,
+                            typed.then_some(needed_i),
+                            (overshoot, compensated),
+                        );
+                        position = position.saturating_add(total.saturating_sub(overshoot));
+                        overshoot = total;
+                    }
                     if let Some(on) = switch {
                         instant = on;
                     }
@@ -537,8 +626,55 @@ impl ShownMessage {
             }
         }
         self.compensated = compensated;
+        self.overshoot = overshoot;
         self.reveal = reveal;
         reached
+    }
+
+    /// The draw reaches the `\sp[speed]` at piece `index`, which needed the
+    /// position `needed` (`None` when the position was not typed there), after
+    /// the draw so far took `overshoot` off the position and added
+    /// `compensated` bytes back. Returns what is taken off from here on.
+    fn reach_speed(
+        &mut self,
+        index: usize,
+        speed: i32,
+        needed: Option<i64>,
+        (overshoot, compensated): (i64, u64),
+    ) -> i64 {
+        let previous = self.speed.trunc();
+        let speed = match speed {
+            0 | 0xFFFF => self.default_speed,
+            speed => speed,
+        };
+        self.speed = f64::from(speed.max(1));
+        let frame_step = f64::from(self.frame_step.max(1));
+        self.step = self.speed * frame_step / 30.0;
+        let position = self.position;
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            clippy::cast_possible_wrap,
+            clippy::as_conversions,
+            reason = "all are counts of typewriter units or bytes, and a float to integer cast saturates"
+        )]
+        match self.overshoot_mode {
+            InlineSpeedOvershoot::None => overshoot,
+            InlineSpeedOvershoot::DeltaClamp => needed.map_or(overshoot, |needed| {
+                let past = position + overshoot as f64 - needed as f64;
+                let delta = (previous - self.speed) * frame_step / 30.0;
+                // Truncated with the bytes added back, as one count.
+                let total = compensated as f64 + overshoot as f64 - past.min(delta);
+                (total.trunc() as i64).saturating_sub(compensated as i64)
+            }),
+            InlineSpeedOvershoot::SavedPosMap => {
+                *self.overshoots.entry(index).or_insert_with(|| {
+                    needed.map_or(0, |needed| {
+                        ((needed as f64 - position).trunc() as i64).min(0)
+                    })
+                })
+            }
+        }
     }
 
     /// The draw reaches the marker at piece `index`: its sound plays once, and its control
@@ -578,7 +714,10 @@ impl ShownMessage {
         let position = self.position.trunc() as i64;
         let size = i64::try_from(self.size).unwrap_or(i64::MAX);
         let compensated = i64::try_from(self.compensated).unwrap_or(i64::MAX);
-        position.saturating_add(compensated) >= size
+        position
+            .saturating_add(compensated)
+            .saturating_add(self.overshoot)
+            >= size
     }
 
     /// A `\!` holds the text until the confirm or cancel key is pressed.
@@ -658,7 +797,7 @@ pub fn face_id(raw: &str) -> Option<i32> {
 
 crate::savestate::codec::persist_enum!(Piece {
     0 => Char { bytes, glyph },
-    1 => Marker { bytes, image, sound, control, instant },
+    1 => Marker { bytes, image, sound, control, instant, speed },
     2 => RubyText { bytes },
 });
 crate::savestate::codec::persist_struct!(ShownMessage {
@@ -673,6 +812,11 @@ crate::savestate::codec::persist_struct!(ShownMessage {
     frame_step,
     position,
     compensated,
+    speed,
+    default_speed,
+    overshoot_mode,
+    overshoots,
+    overshoot,
     reveal,
     wait,
     waited_at,
@@ -686,6 +830,7 @@ crate::savestate::codec::persist_struct!(ShownMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compat::CompatProfile;
     use pretty_assertions::assert_eq;
 
     #[test]
@@ -955,6 +1100,107 @@ mod tests {
         frame_step: 1,
         open_delay: 0,
     };
+
+    /// A typewriter at `speed` characters a second, Shift-JIS, 60 frames a second.
+    fn at_speed(speed: i32) -> Typewriter {
+        Typewriter {
+            speed,
+            ..Typewriter::default()
+        }
+    }
+
+    #[test]
+    fn inline_speed_clamps_instant_opening_speed_and_types_at_target_rate() {
+        let raw = format!("\\sp[30]{}", "a".repeat(120));
+        let mut message = shown(&raw, at_speed(999_999));
+        message.update(false);
+        assert_eq!(message.reveal().chars, 1);
+        assert!(!message.is_complete());
+        for _ in 1..45 {
+            message.update(false);
+        }
+        assert_eq!(message.reveal().chars, 45);
+        assert!(!message.is_complete());
+        for _ in 45..120 {
+            message.update(false);
+        }
+        assert_eq!(message.reveal().chars, 120);
+        assert!(message.is_complete());
+    }
+
+    #[test]
+    fn inline_speed_zero_and_65535_restore_base_picture_text_speed() {
+        for raw in ["\\sp[30]ab\\sp[0]cdef", "\\sp[30]ab\\sp[65535]cdef"] {
+            let (chars, _) = chars_per_frame(&mut shown(raw, at_speed(999_999)), 4);
+            assert_eq!(chars, [0, 1, 2, 3, 6], "{raw}");
+        }
+        // A message window types at system variable 9, but the codes go back to system
+        // variable 11, the text picture speed.
+        let mut message = shown("\\sp[30]ab\\sp[0]cdefghij", at_speed(600));
+        message.set_inline_default_speed(60);
+        let (chars, _) = chars_per_frame(&mut message, 5);
+        assert_eq!(chars, [0, 1, 2, 3, 5, 7]);
+    }
+
+    #[test]
+    fn mid_string_inline_speed_compensates_overshoot() {
+        // 600 a second is 20 units a frame: the second frame runs past the code.
+        let raw = format!("{}\\sp[30]{}", "a".repeat(30), "b".repeat(30));
+        let (chars, _) = chars_per_frame(&mut shown(&raw, at_speed(600)), 5);
+        assert_eq!(chars, [0, 20, 31, 32, 33, 34]);
+    }
+
+    /// The characters shown frame by frame of `raw` at 600 a second (20 units a frame), in
+    /// the era of `compat`.
+    fn typed_in_era(raw: &str, compat: CompatProfile, frames: usize) -> Vec<usize> {
+        let mut message = shown(raw, at_speed(600));
+        message.set_inline_overshoot(compat.inline_speed_overshoot);
+        chars_per_frame(&mut message, frames).0
+    }
+
+    #[test]
+    fn legacy_inline_speed_does_not_compensate_overshoot() {
+        let raw = format!("{}\\sp[30]{}", "a".repeat(30), "b".repeat(30));
+        let chars = typed_in_era(&raw, CompatProfile::v224(), 4);
+        assert_eq!(chars, [0, 20, 40, 41, 42]);
+    }
+
+    #[test]
+    fn delta_clamp_inline_speed_caps_overshoot_at_speed_delta() {
+        // 3.30: the drop is at most (600 - 450) / 30 = 5, on the frame the speed changes.
+        let raw = format!("{}\\sp[450]{}", "a".repeat(30), "b".repeat(60));
+        let chars = typed_in_era(&raw, CompatProfile::v330(), 3);
+        assert_eq!(chars, [0, 20, 35, 55]);
+    }
+
+    #[test]
+    fn latest_multiple_inline_speeds_replace_not_sum_overshoot() {
+        let raw = format!(
+            "{}\\sp[30]{}\\sp[30]{}",
+            "a".repeat(30),
+            "b".repeat(30),
+            "c".repeat(30)
+        );
+        let chars = typed_in_era(&raw, CompatProfile::latest(), 61);
+        let expected: Vec<usize> = [0, 20].into_iter().chain(31..=90).collect();
+        assert_eq!(chars, expected);
+    }
+
+    #[test]
+    fn finishing_the_reveal_passes_inline_speed_codes() {
+        let raw = format!("{}\\sp[30]{}", "a".repeat(30), "b".repeat(30));
+        for frames in [0, 2] {
+            let mut message = shown(&raw, at_speed(600));
+            for _ in 0..frames {
+                message.update(false);
+            }
+            message.finish_reveal();
+            assert_eq!(message.reveal().chars, 60, "after {frames} frames");
+            assert!(message.is_complete());
+            assert!(!message.update(false));
+            assert_eq!(message.reveal().chars, 60);
+        }
+    }
 
     #[test]
     fn instant_display_shows_what_follows_in_one_frame() {

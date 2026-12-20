@@ -2325,6 +2325,22 @@ fn a_text_picture_types_at_the_speed_it_was_shown_with() {
 }
 
 #[test]
+fn picture_text_with_inline_speed_keeps_typewriter_at_default_instant_speed() {
+    let mut pictures = Pictures::default();
+    pictures.set_text_typewriter(typing_at(1_000_000));
+    pictures.apply(show_text(1, "\\sp[30]Hello"));
+    assert_eq!(typed_chars(&pictures, 1), Some(0));
+    for typed in 1..5 {
+        pictures.tick();
+        assert_eq!(typed_chars(&pictures, 1), Some(typed));
+        assert_eq!(info(&pictures, 1, picture_field::STRING_DONE), Some(0));
+    }
+    pictures.tick();
+    assert_eq!(typed_chars(&pictures, 1), Some(5));
+    assert_eq!(info(&pictures, 1, picture_field::STRING_DONE), Some(1));
+}
+
+#[test]
 fn an_instant_text_picture_reads_not_done_on_the_frame_of_its_show() {
     let mut pictures = Pictures::default();
     // The boot speed (system variable 11 at 1,000,000): no typewriter at all.

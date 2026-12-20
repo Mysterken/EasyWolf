@@ -13,10 +13,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
 
+use crate::compat::InlineSpeedOvershoot;
 use crate::message::{Reveal, ShownMessage, Typewriter};
 use crate::picture_effect::{AutoPatternState, PictureEffect, PictureEffects, PictureFilter};
 use crate::system_info::DEFAULT_PICTURE_TEXT_SPEED;
-use crate::text_codes::ExpandedText;
+use crate::text_codes::{ExpandedText, FormatCode, TextSpan};
 
 mod types;
 pub use self::types::*;
@@ -546,6 +547,8 @@ pub struct Pictures {
     /// The highest command 124 field the data's era answers when lower than the latest's
     /// ([`Self::set_info_max_field`]); `None` is the latest.
     info_max_field: Option<i32>,
+    /// [`Self::set_inline_speed_overshoot`].
+    inline_speed_overshoot: InlineSpeedOvershoot,
     /// The typewriter a text picture takes when it is shown
     /// ([`Self::set_text_typewriter`]); `None` is the boot speed, everything at once.
     text_typewriter: Option<Typewriter>,
@@ -609,6 +612,15 @@ impl Default for PictureTraits {
     }
 }
 
+/// Whether the text changes the typewriter's speed itself (`\sp[n]`).
+fn has_speed_code(lines: &ExpandedText) -> bool {
+    lines
+        .lines
+        .iter()
+        .flat_map(|line| &line.spans)
+        .any(|span| matches!(span, TextSpan::Format(FormatCode::Speed(_))))
+}
+
 impl Pictures {
     /// Creates an empty picture table.
     pub fn new() -> Self {
@@ -619,7 +631,8 @@ impl Pictures {
     /// ([`crate::system_info::SYSTEM_PICTURE_TEXT_SPEED`]) as `speed`, the game's text
     /// `encoding` and the `frame_step`. A text picture keeps the one it was shown with
     /// (a delayed show takes it when the delay ends). `speed` at or above
-    /// [`DEFAULT_PICTURE_TEXT_SPEED`] shows the whole text at once.
+    /// [`DEFAULT_PICTURE_TEXT_SPEED`] shows the whole text at once, unless the text has a
+    /// `\sp` of its own.
     pub fn set_text_typewriter(&mut self, typewriter: Typewriter) {
         self.text_typewriter = Some(Typewriter {
             open_delay: 0,
@@ -639,13 +652,12 @@ impl Pictures {
         let PictureSource::Text(lines) = source else {
             return None;
         };
-        let typewriter = self
-            .text_typewriter
-            .filter(|typewriter| typewriter.speed < DEFAULT_PICTURE_TEXT_SPEED)?;
-        Some(TextTyping(Box::new(ShownMessage::from_expanded(
-            lines.clone(),
-            typewriter,
-        ))))
+        let typewriter = self.text_typewriter.filter(|typewriter| {
+            typewriter.speed < DEFAULT_PICTURE_TEXT_SPEED || has_speed_code(lines)
+        })?;
+        let mut message = ShownMessage::from_expanded(lines.clone(), typewriter);
+        message.set_inline_overshoot(self.inline_speed_overshoot);
+        Some(TextTyping(Box::new(message)))
     }
 
     /// Makes `pictures` the whole table, as a load does: Game.exe's picture
@@ -784,6 +796,12 @@ impl Pictures {
     /// target's look.
     pub fn set_show_preserves_motion(&mut self, preserve: bool) {
         self.show_resets_motion = !preserve;
+    }
+
+    /// Sets what a `\\sp[n]` does with the typewriter's overshoot in the text pictures shown
+    /// from now on ([`crate::compat::CompatProfile::inline_speed_overshoot`]).
+    pub fn set_inline_speed_overshoot(&mut self, mode: InlineSpeedOvershoot) {
+        self.inline_speed_overshoot = mode;
     }
 
     /// Sets the highest command 124 field [`Self::info`] answers
@@ -1182,6 +1200,7 @@ crate::savestate::codec::persist_struct!(Pictures {
     pending_effects,
     hover_includes_far_edges,
     info_max_field,
+    inline_speed_overshoot,
     text_typewriter,
     next_picture_nearest,
     attachments
