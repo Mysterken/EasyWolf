@@ -211,8 +211,10 @@ pub(super) fn restore_save(
     screen_tone: &mut ScreenTone,
     map_zoom: &mut MapZoom,
 ) {
-    if let Some(cdb) = &data.cdb {
-        databases.restore_variable(cdb).ok();
+    if let Some(cdb) = &data.cdb
+        && let Err(mismatch) = databases.restore_variable(cdb)
+    {
+        log::warn!("save slot {slot}: the changeable database was not restored: {mismatch:?}");
     }
     // A save without a picture table (a tail that does not decode) still
     // drops the pictures shown before the load, the title's and the menu's.

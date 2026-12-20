@@ -272,19 +272,33 @@ impl DiskGameFolder {
                 .all(|part| matches!(part, std::path::Component::Normal(_)));
         inside.then(|| self.root.join(relative))
     }
+
+    /// Where `file` is, or would be written: each part that exists under another
+    /// case keeps the spelling on disk ([`resolve_ignoring_case`]).
+    fn resolved_path(&self, file: &str) -> Option<PathBuf> {
+        let exact = self.path(file)?;
+        if exact.exists() {
+            return Some(exact);
+        }
+        let mut found = self.root.clone();
+        for name in file.split(['/', '\\']).filter(|part| !part.is_empty()) {
+            found = resolve_ignoring_case(&found, name).unwrap_or_else(|| found.join(name));
+        }
+        Some(found)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl wolf_core::SaveFiles for DiskGameFolder {
     fn read(&self, file: &str) -> Option<Vec<u8>> {
-        std::fs::read(self.path(file)?).ok()
+        std::fs::read(self.resolved_path(file)?).ok()
     }
 
     fn write(&self, file: &str, bytes: &[u8]) -> bool {
         if is_forbidden_write_path(file) {
             return false;
         }
-        let Some(path) = self.path(file) else {
+        let Some(path) = self.resolved_path(file) else {
             return false;
         };
         path.parent()
@@ -370,12 +384,28 @@ impl MemoryGameFolder {
     }
 }
 
+impl MemoryGameFolder {
+    /// The spelling the file at `path` was written with, else `path` itself.
+    fn stored_name(&self, path: String) -> String {
+        let written = self.written.read().unwrap_or_else(PoisonError::into_inner);
+        if written.contains_key(&path) {
+            return path;
+        }
+        written
+            .keys()
+            .find(|name| name.eq_ignore_ascii_case(&path))
+            .cloned()
+            .unwrap_or(path)
+    }
+}
+
 impl wolf_core::SaveFiles for MemoryGameFolder {
     fn read(&self, file: &str) -> Option<Vec<u8>> {
+        let path = self.stored_name(safe_relative_path(file)?);
         self.written
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&safe_relative_path(file)?)
+            .get(&path)
             .cloned()
     }
 
@@ -386,6 +416,7 @@ impl wolf_core::SaveFiles for MemoryGameFolder {
         let Some(path) = safe_relative_path(file).filter(|path| !path.is_empty()) else {
             return false;
         };
+        let path = self.stored_name(path);
         self.written
             .write()
             .unwrap_or_else(PoisonError::into_inner)
@@ -402,7 +433,7 @@ impl wolf_core::SaveFiles for MemoryGameFolder {
             .keys()
             .filter(|path| {
                 path.rsplit_once('/')
-                    .is_some_and(|(parent, _)| parent == dir)
+                    .is_some_and(|(parent, _)| parent.eq_ignore_ascii_case(&dir))
             })
             .map(|path| wolf_core::save::SaveFileInfo {
                 name: path.clone(),

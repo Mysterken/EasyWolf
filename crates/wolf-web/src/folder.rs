@@ -143,8 +143,32 @@ impl WebFolder {
         }
     }
 
+    /// The spelling the file at folder path `path` is kept under, in memory or
+    /// in the store, matched ignoring ASCII case; else `path` itself.
+    fn kept_name(&self, path: String) -> String {
+        let written = self.written.borrow();
+        if written.contains_key(&path) {
+            return path;
+        }
+        if let Some(name) = written.keys().find(|name| name.eq_ignore_ascii_case(&path)) {
+            return name.clone();
+        }
+        let Some(store) = &self.store else {
+            return path;
+        };
+        if store.get(&self.storage_key(&path)).is_some() {
+            return path;
+        }
+        store
+            .keys()
+            .iter()
+            .filter_map(|key| key.strip_prefix(&self.prefix))
+            .find(|name| name.eq_ignore_ascii_case(&path))
+            .map_or(path, str::to_owned)
+    }
+
     fn read_path(&self, file: &str) -> Option<Vec<u8>> {
-        let path = folder_path(file)?;
+        let path = self.kept_name(folder_path(file)?);
         if let Some(bytes) = self.written.borrow().get(&path) {
             return Some(bytes.clone());
         }
@@ -175,6 +199,7 @@ impl WebFolder {
         let Some(path) = folder_path(file) else {
             return false;
         };
+        let path = self.kept_name(path);
         if let Some(store) = &self.store {
             store.set(&self.storage_key(&path), &encode_hex(bytes));
         }
@@ -418,6 +443,24 @@ mod tests {
         assert_eq!(
             store.get("easywolf:save:Data/Text/Log.txt").as_deref(),
             Some("6869")
+        );
+    }
+
+    #[test]
+    fn a_save_name_is_found_ignoring_case() {
+        let store = MemoryStore::default();
+        let first = WebFolder::new(None, "").with_store(Box::new(store.clone()));
+        assert!(SaveFiles::write(&first, "Save/System.sav", b"one"));
+        // A new page reads it from the store, then writes over it.
+        let second = WebFolder::new(None, "").with_store(Box::new(store.clone()));
+        let read = |folder: &WebFolder| SaveFiles::read(folder, "save/system.sav");
+        assert_eq!(read(&second).as_deref(), Some(&b"one"[..]));
+        assert!(SaveFiles::write(&second, "save/SYSTEM.sav", b"two"));
+        assert_eq!(read(&second).as_deref(), Some(&b"two"[..]));
+        assert_eq!(store.keys(), ["easywolf:save:Save/System.sav"]);
+        assert_eq!(
+            second.list_folder("Save"),
+            Some(vec!["System.sav".to_owned()])
         );
     }
 

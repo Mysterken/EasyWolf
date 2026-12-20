@@ -368,6 +368,15 @@ impl DynamicEdit {
     }
 }
 
+/// Whether `saved` field infos cover every field of `ty` that holds a value: all of them, or a
+/// first part of them when the rest have no value slot.
+fn holds_fields(ty: &DbType, saved: usize) -> bool {
+    ty.fields.get(saved..).is_some_and(|rest| {
+        rest.iter()
+            .all(|field| field.value_index == DbValueIndex::Unassigned)
+    })
+}
+
 /// Numbers by value, strings by text, a number before a string.
 fn compare_cells(a: &DbCell, b: &DbCell) -> std::cmp::Ordering {
     match (a, b) {
@@ -425,7 +434,9 @@ impl Databases {
     /// (a type can hold more or fewer rows than `CDataBase.dat`), and a
     /// row keeps its name when the engine has a row there. Nothing changes
     /// unless the save has the engine's types, each with its fields and
-    /// their value slots, and the engine has a variable database.
+    /// their value slots, and the engine has a variable database. A saved
+    /// type may stop short of the engine's fields when the ones it leaves out
+    /// hold no value slot (the project declares them, the `.dat` does not).
     pub fn restore_variable(&mut self, saved: &[DbTypeDat]) -> Result<(), CdbMismatch> {
         let database = self.variable.as_mut().ok_or(CdbMismatch::NoDatabase)?;
         if database.types.len() != saved.len() {
@@ -435,7 +446,7 @@ impl Databases {
             });
         }
         for (type_index, (engine, record)) in database.types.iter().zip(saved).enumerate() {
-            if engine.fields.len() != record.index_infos.len() {
+            if !holds_fields(engine, record.index_infos.len()) {
                 return Err(CdbMismatch::FieldCount {
                     type_index,
                     engine: engine.fields.len(),
@@ -476,7 +487,7 @@ impl Databases {
                 .types
                 .iter()
                 .map(|ty| {
-                    let index_infos = if ty.index_infos.len() == ty.fields.len() {
+                    let index_infos = if holds_fields(ty, ty.index_infos.len()) {
                         ty.index_infos.clone()
                     } else {
                         ty.fields
@@ -2098,6 +2109,62 @@ mod tests {
         assert_eq!(exported[0].rows.len(), 3);
         assert_eq!(exported[0].rows[2].int_values, [6]);
         assert_eq!(Databases::default().variable_records(), None);
+    }
+
+    /// Type A has one field the project declares and the `.dat` does not (no value slot, no
+    /// index info); type B one number.
+    fn with_extra_project_field(a: DbValueIndex) -> Databases {
+        use crate::test_support::{db_type, field, row};
+        let types = vec![
+            db_type("A", vec![field("Extra", 0, a)], vec![row(vec![], &[])]),
+            db_type(
+                "B",
+                vec![field("Number", 0, DbValueIndex::Int(0))],
+                vec![row(vec![1], &[])],
+            ),
+        ];
+        let database = WolfDatabase {
+            is_utf8: true,
+            types,
+        };
+        Databases::new(None, Some(database), None)
+    }
+
+    fn saved_without_the_extra_field() -> Vec<DbTypeDat> {
+        vec![
+            dat_type(&[], &[(&[], &[])]),
+            dat_type(&[1000], &[(&[200], &[])]),
+        ]
+    }
+
+    #[test]
+    fn a_saved_type_without_the_projects_extra_field_restores() {
+        let mut dbs = with_extra_project_field(DbValueIndex::Unassigned);
+        assert_eq!(
+            dbs.restore_variable(&saved_without_the_extra_field()),
+            Ok(())
+        );
+        let types = &dbs.variable.as_ref().unwrap().types;
+        assert_eq!(types[1].get_int(0, 0), Some(200));
+        let exported = dbs.variable_records().unwrap();
+        assert!(exported[0].index_infos.is_empty());
+        assert_eq!(exported[0].fields_size, 0);
+        assert_eq!(exported[1].index_infos, [1000]);
+    }
+
+    #[test]
+    fn a_saved_type_missing_an_assigned_field_is_refused() {
+        let mut dbs = with_extra_project_field(DbValueIndex::Int(0));
+        let unchanged = dbs.clone();
+        assert_eq!(
+            dbs.restore_variable(&saved_without_the_extra_field()),
+            Err(CdbMismatch::FieldCount {
+                type_index: 0,
+                engine: 1,
+                save: 0
+            })
+        );
+        assert_eq!(dbs, unchanged);
     }
 
     #[test]

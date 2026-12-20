@@ -7,7 +7,9 @@ use super::*;
 pub(super) type WrittenFile = (Vec<u8>, u64);
 
 /// [`SaveFiles`] in memory, shared between clones: for tests and hosts
-/// without storage.
+/// without storage. Names are matched ignoring ASCII case, as on the Windows
+/// disk the games were written for; a file keeps the spelling it was first
+/// written with.
 #[derive(Debug, Clone, Default)]
 pub struct MemorySaves {
     /// Each file with the count of writes when it was last written.
@@ -25,8 +27,20 @@ impl MemorySaves {
     pub fn file(&self, file: &str) -> Option<Vec<u8>> {
         self.files
             .borrow()
-            .get(file)
+            .get(&self.stored_name(file))
             .map(|(bytes, _)| bytes.clone())
+    }
+
+    /// The spelling `file` is stored under, else `file` itself.
+    fn stored_name(&self, file: &str) -> String {
+        let files = self.files.borrow();
+        if files.contains_key(file) {
+            return file.to_owned();
+        }
+        files
+            .keys()
+            .find(|name| name.eq_ignore_ascii_case(file))
+            .map_or_else(|| file.to_owned(), Clone::clone)
     }
 }
 
@@ -38,9 +52,10 @@ impl SaveFiles for MemorySaves {
     fn write(&self, file: &str, bytes: &[u8]) -> bool {
         let stamp = self.writes.get().saturating_add(1);
         self.writes.set(stamp);
+        let name = self.stored_name(file);
         self.files
             .borrow_mut()
-            .insert(file.to_owned(), (bytes.to_vec(), stamp));
+            .insert(name, (bytes.to_vec(), stamp));
         true
     }
 
@@ -54,8 +69,10 @@ impl SaveFiles for MemorySaves {
             .borrow()
             .iter()
             .filter(|(name, _)| {
-                name.strip_prefix(&prefix)
-                    .is_some_and(|rest| !rest.contains('/'))
+                name.split_at_checked(prefix.len())
+                    .is_some_and(|(start, rest)| {
+                        start.eq_ignore_ascii_case(&prefix) && !rest.contains('/')
+                    })
             })
             .map(|(name, &(_, stamp))| SaveFileInfo {
                 name: name.clone(),

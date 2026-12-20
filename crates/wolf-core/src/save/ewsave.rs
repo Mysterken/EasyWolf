@@ -231,8 +231,7 @@ impl SaveData {
 
     /// Takes the changeable database and the pictures from a decoded tail.
     pub(super) fn apply_tail(&mut self, tail: &NativeTail) {
-        // A tail without database records (the `0x7D` layout's) leaves the
-        // engine's own values.
+        // A tail without database records leaves the engine's own values.
         self.cdb = (!tail.cdb.is_empty()).then(|| tail.cdb.clone());
         self.pictures = Some(tail.pictures.iter().map(NativePicture::restored).collect());
     }
