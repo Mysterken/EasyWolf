@@ -156,12 +156,19 @@ impl NativeSave {
         Some(self.string_at(at.saturating_add(4), len))
     }
 
-    /// Overwrites the four bytes of number variable `var`, or the system variable the state stream's
+    /// Overwrites the four bytes of number variable `var`, a CDB number cell, or the system variable the state stream's
     /// system block holds (`S[n]` of the audio, window and key repeat words and the like); false, changing
     /// nothing, when the save does not hold it.
     pub fn set_int(&mut self, var: i32, value: i32) -> bool {
-        if let VarRef::System(n) = VarRef::decode(var) {
-            return self.set_system_int(n, value);
+        match VarRef::decode(var) {
+            VarRef::System(n) => return self.set_system_int(n, value),
+            VarRef::Cdb(cell) => {
+                return self.set_cdb_cell(cell, |index, row| match index {
+                    DbValueIndex::Int(slot) => row.ints.get_mut(slot).map(|held| *held = value),
+                    _ => None,
+                });
+            }
+            _ => {}
         }
         let Some(at) = self.int_offset(var) else {
             return false;
@@ -192,13 +199,42 @@ impl NativeSave {
         true
     }
 
-    /// Replaces string variable `var`; false, changing nothing, when the
+    /// Changes the row of CDB cell `cell` with `write`, which gets the slot the cell's field
+    /// has, and puts the stream back; false, changing nothing, when the save does not hold the
+    /// cell or `write` answers `None`.
+    fn set_cdb_cell(
+        &mut self,
+        cell: DbRef,
+        write: impl FnOnce(DbValueIndex, &mut CdbRow) -> Option<()>,
+    ) -> bool {
+        let Ok(mut stream) = self.native_stream() else {
+            return false;
+        };
+        let written = stream
+            .cdb
+            .get_mut(to_usize(cell.type_index))
+            .and_then(|ty| {
+                let info = *ty.index_infos.get(to_usize(cell.field_index))?;
+                let row = ty.rows.get_mut(to_usize(cell.data_index))?;
+                write(DbValueIndex::from_index_info(info), row)
+            });
+        if written.is_none() {
+            return false;
+        }
+        self.memo = ReadMemo::default();
+        self.state = stream.write();
+        true
+    }
+
+    /// Replaces string variable or CDB string cell `var`; false, changing nothing, when the
     /// save does not hold it or `value` is not a string of the save's encoding of at most
     /// 32000 bytes. The records are not length-framed (§5.2), so a string of
     /// another length moves the records after it.
     pub fn set_string(&mut self, var: i32, value: &str) -> bool {
-        let VarRef::String(n) = VarRef::decode(var) else {
-            return false;
+        let n = match VarRef::decode(var) {
+            VarRef::String(n) => n,
+            VarRef::Cdb(cell) => return self.set_cdb_string(cell, value),
+            _ => return false,
         };
         let Ok(layout) = self.variable_layout() else {
             return false;
@@ -206,14 +242,9 @@ impl NativeSave {
         let Some(&(at, len)) = layout.strings.get(to_usize(n)) else {
             return false;
         };
-        let mut bytes = match self.encoding {
-            WolfEncoding::ShiftJis => encode_shift_jis(value),
-            WolfEncoding::Utf8 => value.as_bytes().to_vec(),
-        };
-        if self.decode_text(&bytes) != value || bytes.len() >= MAX_STRING_BYTES {
+        let Some(RawText(bytes)) = self.stored_text(value) else {
             return false;
-        }
-        bytes.push(0);
+        };
         let Ok(byte_len) = u32::try_from(bytes.len()) else {
             return false;
         };
@@ -230,6 +261,24 @@ impl NativeSave {
         self.state.splice(at..end, record);
         self.memo = ReadMemo::default();
         true
+    }
+
+    fn set_cdb_string(&mut self, cell: DbRef, value: &str) -> bool {
+        let Some(text) = self.stored_text(value) else {
+            return false;
+        };
+        self.set_cdb_cell(cell, |index, row| match index {
+            DbValueIndex::String(slot) => row.strings.get_mut(slot).map(|held| *held = text),
+            _ => None,
+        })
+    }
+
+    /// `value` as the save stores it; `None` when it is not a string of the save's encoding of
+    /// at most 32000 bytes.
+    fn stored_text(&self, value: &str) -> Option<RawText> {
+        let text = RawText::from_text(value, self.encoding);
+        let bytes = text.0.strip_suffix(&[0])?;
+        (self.decode_text(bytes) == value && bytes.len() < MAX_STRING_BYTES).then_some(text)
     }
 
     /// The offset in [`Self::state`] of the number variable `var`.

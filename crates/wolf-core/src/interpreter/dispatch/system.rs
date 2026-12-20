@@ -25,6 +25,7 @@ pub(super) fn step_system_and_save(
             Step::Ran(read)
         }
         OPCODE_WRITE_SAVE => {
+            save_missing_file(cx, world);
             split_world!(world, cx => scope, saves);
             // Game.exe returns 1: the event goes on.
             let written = write_save_command(command, &scope, saves);
@@ -73,7 +74,9 @@ pub(super) fn step_system_and_save(
 fn save_or_load(cx: &mut Cmd<'_>, world: &mut EventWorld) -> Step {
     match cx.command.int_args[..] {
         [SAVE_MODE_SAVE, file, ..] => {
-            save_game(cx, world, file);
+            split_world!(world, cx => scope);
+            let (slot, path) = save_target(&scope, file);
+            save_game(cx, world, slot, &path);
             // Game.exe returns 1 on every path.
             Step::Ran(true)
         }
@@ -87,14 +90,25 @@ fn save_or_load(cx: &mut Cmd<'_>, world: &mut EventWorld) -> Step {
     }
 }
 
-/// Saves the game into the slot `file` names.
-fn save_game(cx: &Cmd<'_>, world: &mut EventWorld, file: i32) {
+/// Command 222 on a file that does not exist: Game.exe writes the whole running game into it,
+/// the changeable database included, then changes the one variable.
+fn save_missing_file(cx: &Cmd<'_>, world: &mut EventWorld) {
+    split_world!(world, cx => scope, saves);
+    let Some((_, slot, path, var)) = write_save_args(cx.command, &scope) else {
+        return;
+    };
+    if saves.creates_on_write(slot, &path, var) {
+        save_game(cx, world, slot, &path);
+    }
+}
+
+/// Saves the game into `slot` and `path` ([`save_target`]).
+fn save_game(cx: &Cmd<'_>, world: &mut EventWorld, slot: i32, path: &str) {
     split_world!(
         world, cx => scope,
         saves, loaded_save, map_info, pictures, playing_bgm, playing_bgs, screen_tone, map_zoom,
         mask, character_masks, metrics,
     );
-    let (slot, path) = save_target(&scope, file);
     // The frame's own common self variables are in
     // `common_selves` too.
     let data = SaveData {
@@ -139,7 +153,7 @@ fn save_game(cx: &Cmd<'_>, world: &mut EventWorld, file: i32) {
             metrics,
         )),
     };
-    saves.save(slot, &path, &data);
+    saves.save(slot, path, &data);
 }
 
 /// The screen mask as a save keeps it: the history and the flagged pictures and characters,
