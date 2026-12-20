@@ -572,7 +572,7 @@ fn without_ms_gothic_an_unknown_family_takes_the_stand_in_chain() {
 }
 
 #[test]
-fn an_unnamed_primary_font_keeps_the_stand_in_chain() {
+fn an_unnamed_primary_font_takes_ms_gothic_ahead_of_meiryo() {
     let system = library(&["Meiryo", "MS Gothic"]);
     let mut engine = FontEngine::new();
     assign_fonts(
@@ -581,7 +581,7 @@ fn an_unnamed_primary_font_keeps_the_stand_in_chain() {
         &FontLibrary::new(),
         Some(&system),
     );
-    assert_eq!(engine.font_name(0), Some("Meiryo"));
+    assert_eq!(engine.font_name(0), Some("MS Gothic"));
 }
 
 #[test]
@@ -897,22 +897,32 @@ fn the_fallback_font_is_added_only_when_no_loaded_font_covers_kana() {
     assert_eq!(engine.fallback_name(), None);
 }
 
+/// A game library whose one font, `Latin`, has no kana.
+fn latin_game() -> FontLibrary {
+    let mut library = FontLibrary::new();
+    let glyphs = [TestGlyph {
+        c: 'm',
+        advance: 600,
+        bottom: 0,
+    }];
+    library.add_font_data(synthetic_font_with("Latin", &glyphs, 800));
+    library
+}
+
 #[test]
 fn every_japanese_family_is_a_fallback_for_kana() {
-    // Nothing is named and the primary's stand-ins (Meiryo, Yu Gothic...)
-    // are absent, so no font covers kana; the fallback is the family the
-    // host has.
+    // The game's own primary font has no kana, so the fallback is the family the host has.
     for family in ["BIZ-UDGothic", "MS PGothic", "MS UI Gothic", "Meiryo UI"] {
         let mut engine = FontEngine::new();
         let system = library(&[family]);
         let assigned = assign_fonts(
             &mut engine,
-            &names(["", "", "", ""]),
-            &FontLibrary::new(),
+            &names(["Latin", "", "", ""]),
+            &latin_game(),
             Some(&system),
         );
         assert_eq!(
-            assigned,
+            assigned[1..],
             [FontAssignment {
                 slot: None,
                 family: family.to_owned()
@@ -957,12 +967,12 @@ fn proportional_ui_japanese_fonts_are_preferred_as_fallbacks() {
         let system = library(installed);
         let assigned = assign_fonts(
             &mut FontEngine::new(),
-            &names(["", "", "", ""]),
-            &FontLibrary::new(),
+            &names(["Latin", "", "", ""]),
+            &latin_game(),
             Some(&system),
         );
         assert_eq!(
-            assigned,
+            assigned[1..],
             [FontAssignment {
                 slot: None,
                 family: expected.to_owned()
@@ -1721,4 +1731,27 @@ fn font_thickness_six_keeps_the_regular_face_of_a_family_with_bold() {
     engine.set_thickness_variable(6);
     let face = primary_face("Family", &game, None, DEFAULT_UI_FONT_WEIGHT).unwrap();
     assert_eq!(face.weight, 400);
+}
+
+#[test]
+fn an_unnamed_primary_font_takes_ms_ui_gothic_over_the_japanese_fallbacks() {
+    let host = library(&[
+        "Meiryo",
+        "Yu Gothic",
+        "MS Gothic",
+        "Meiryo UI",
+        "MS UI Gothic",
+    ]);
+    let face = find_slot_face(0, "", &FontLibrary::new(), &[&host]).unwrap();
+    assert_eq!(face.family, "MS UI Gothic");
+    let face = primary_face("", &FontLibrary::new(), Some(&host), DEFAULT_UI_FONT_WEIGHT).unwrap();
+    assert_eq!(face.family, "MS UI Gothic");
+    for (held, taken) in [
+        (&["Yu Gothic", "MS Gothic", "Meiryo UI"][..], "Meiryo UI"),
+        (&["Yu Gothic", "MS Gothic"][..], "MS Gothic"),
+        (&["Yu Gothic"][..], "Yu Gothic"),
+    ] {
+        let face = find_slot_face(0, "", &FontLibrary::new(), &[&library(held)]).unwrap();
+        assert_eq!(face.family, taken);
+    }
 }
