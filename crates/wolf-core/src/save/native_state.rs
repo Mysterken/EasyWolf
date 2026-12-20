@@ -35,9 +35,9 @@ pub(crate) const V200_MAGIC: u16 = 0x7D;
 pub(super) const V200_EARLY_MAGIC: u16 = 0x7B;
 
 /// The v2.20 version magic, read under [`StateLayout::Version200`].
-pub(super) const V220_MAGIC: u16 = 0x7F;
+pub(crate) const V220_MAGIC: u16 = 0x7F;
 
-pub(super) const V200_LATE_MAGIC: u16 = 0x80;
+pub(crate) const V200_LATE_MAGIC: u16 = 0x80;
 
 impl StateLayout {
     /// The layout a header record with `magic` is read with; `None` for any
@@ -345,9 +345,7 @@ impl NativeSave {
     pub(super) fn state_reader(&self) -> Result<(StateLayout, StateReader<'_>), StateError> {
         let magic = self.header.version_magic;
         let layout = StateLayout::from_magic(magic).ok_or(StateError::UnsupportedVersion(magic))?;
-        let reader = StateReader::new(&self.state, layout)
-            .with_v200_late(self.is_v200_late())
-            .with_version_magic(magic);
+        let reader = StateReader::for_build(&self.state, layout, magic, self.is_v200_late());
         Ok((layout, reader))
     }
 }

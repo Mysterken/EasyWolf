@@ -21,11 +21,14 @@ use wolf_parsers::database::{
 use wolf_parsers::text::{WolfEncoding, WolfString, encode_shift_jis};
 
 use crate::native_fresh_templates::{V200_SYSTEM, V224_SYSTEM, V300_SYSTEM, V300_UTF8_SYSTEM};
-use crate::save::{BgmLevels, SYSTEM_PLAY_TIME, StateError, StateLayout};
+use crate::save::{
+    BgmLevels, SYSTEM_PLAY_TIME, StateError, StateLayout, V200_LATE_MAGIC, V220_MAGIC,
+};
 use crate::screen::MapZoom;
 use crate::system_info::{
     SYSTEM_FOLLOWER_SPACING, SYSTEM_HERO_SHADOW, SYSTEM_KEY_REPEAT_FIRST, SYSTEM_KEY_REPEAT_NEXT,
 };
+use crate::variables::DEFAULT_SCREEN;
 
 mod reader;
 pub(crate) use self::reader::*;
@@ -115,6 +118,8 @@ const GATED_MAP_LAYERS: u32 = 3;
 /// token. Seen in every one of 266 v2.24z torture saves; the field is not confirmed in
 /// `Game.exe`.
 const V200_LATE_SYSTEM_TAIL: [u8; 8] = [5, 0, 0, 0, 0, 0, 0, 0];
+/// The size of the word a v2.20 system record holds after the `0x7D` one.
+const V220_SYSTEM_WORD: usize = 4;
 
 /// The auto-tile chip names of a `0x7D` map record (15 from
 /// version `0x73` on, 7 before).
@@ -811,7 +816,7 @@ impl NativeStream {
     /// [`Self::parse`] of a stream whose header record holds `magic`: the fields of the layout
     /// the build of that magic does not write are not read (v3.05 to v3.651, `0x8A..=0x9C`).
     pub fn parse_magic(state: &[u8], layout: StateLayout, magic: u16) -> Result<Self, StateError> {
-        let mut reader = StateReader::new(state, layout).with_version_magic(magic);
+        let mut reader = StateReader::for_build(state, layout, magic, false);
         let head = reader.head()?;
         reader.finish(head)
     }
@@ -823,7 +828,15 @@ impl NativeStream {
     /// not confirmed, so the run keeps its first bytes. A magic of another layout, the `0x7D`
     /// layout, or a stream that does not read back under `magic` only changes the stamp.
     #[must_use]
-    pub fn with_version_magic(mut self, magic: u16) -> Self {
+    pub fn with_version_magic(self, magic: u16) -> Self {
+        self.with_version_magic_on(magic, DEFAULT_SCREEN.0)
+    }
+
+    /// [`Self::with_version_magic`] for a game whose screen is `screen_width` wide, which
+    /// picks the word a v2.20 system record gains: a `0x7F` record ends in one more word than a
+    /// `0x7D` one, and a word it already holds is kept.
+    #[must_use]
+    pub fn with_version_magic_on(mut self, magic: u16, screen_width: i32) -> Self {
         let gates = |magic| Gates {
             layout: self.layout,
             magic,
@@ -833,6 +846,7 @@ impl NativeStream {
             gates(magic).string_keys(),
         );
         self.version_magic = magic;
+        self.fit_v200_record(screen_width);
         if self.layout == StateLayout::Version200
             || StateLayout::from_magic(magic) != Some(self.layout)
         {
@@ -847,6 +861,39 @@ impl NativeStream {
             }
         }
         Self::parse_magic(&self.write(), self.layout, magic).unwrap_or(self)
+    }
+
+    /// Gives the `0x7D`-layout system record the length its version magic writes: under `0x7F`
+    /// it ends in one more word, which starts as 5 on a screen narrower than 640 and as 10
+    /// otherwise, and a word it already holds is kept. A `0x80` record is left as it is.
+    pub(crate) fn fit_v200_record(&mut self, screen_width: i32) {
+        let magic = self.version_magic;
+        if self.layout != StateLayout::Version200 || magic == V200_LATE_MAGIC {
+            return;
+        }
+        for part in &mut self.system.parts {
+            let SystemPart::Raw(raw) = part else {
+                continue;
+            };
+            let mut reader = StateReader::new(&raw.bytes, StateLayout::Version200);
+            if reader.v200_system_scan().is_err() {
+                continue;
+            }
+            let extra = reader.rest.len();
+            let wanted = if magic == V220_MAGIC {
+                V220_SYSTEM_WORD
+            } else {
+                0
+            };
+            if extra == wanted {
+                continue;
+            }
+            raw.bytes.truncate(raw.bytes.len().saturating_sub(extra));
+            if wanted > 0 {
+                let word: i32 = if screen_width < 640 { 5 } else { 10 };
+                raw.bytes.extend(word.to_le_bytes());
+            }
+        }
     }
 
     /// The map events, the hero and the followers.
@@ -866,7 +913,8 @@ impl NativeStream {
         layout: StateLayout,
         v200_late: bool,
     ) -> Result<Self, StateError> {
-        let mut reader = StateReader::new(state, layout).with_v200_late(v200_late);
+        let magic = layout.version_magic();
+        let mut reader = StateReader::for_build(state, layout, magic, v200_late);
         let head = reader.head()?;
         reader.finish(head)
     }

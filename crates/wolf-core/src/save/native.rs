@@ -88,6 +88,13 @@ impl NativeSave {
     /// ([`NativeContainer::for_magic`]).
     #[must_use]
     pub fn with_version_magic(self, magic: u16) -> Self {
+        self.with_version_magic_on(magic, DEFAULT_SCREEN.0)
+    }
+
+    /// [`Self::with_version_magic`] for a game whose screen is `screen_width` wide
+    /// ([`NativeStream::with_version_magic_on`]).
+    #[must_use]
+    pub fn with_version_magic_on(self, magic: u16, screen_width: i32) -> Self {
         let restream = (magic != self.header.version_magic)
             .then(|| self.native_stream().ok())
             .flatten()
@@ -96,7 +103,7 @@ impl NativeSave {
         let mut header = self.header;
         header.version_magic = magic;
         let state = match restream {
-            Some(stream) => stream.with_version_magic(magic).write(),
+            Some(stream) => stream.with_version_magic_on(magic, screen_width).write(),
             None => self.state,
         };
         Self::new(header, state, keys)

@@ -1304,3 +1304,51 @@ fn the_container_bytes_come_from_the_given_entropy() {
     let native = NativeSave::parse(&written(0x22)).unwrap();
     assert_eq!(native.get_int(2_000_000), Some(9));
 }
+
+/// The last word of the save's `0x7D`-layout system record.
+fn last_system_word(native: &NativeSave) -> [u8; 4] {
+    use crate::native_stream::SystemPart;
+    let stream = native.native_stream().unwrap();
+    let SystemPart::Raw(raw) = &stream.system.parts[0] else {
+        panic!("a v2 system block is one raw run");
+    };
+    *raw.bytes.last_chunk().unwrap()
+}
+
+#[test]
+fn a_v220_save_the_engine_writes_carries_the_extra_word() {
+    let memory = MemorySaves::new();
+    let saves = Saves::new(Rc::new(memory.clone()))
+        .with_native_magic(Some(0x7F))
+        .with_screen_width(640);
+    let data = SaveData {
+        camera: Some((0, 0)),
+        tiles: MapTiles::from_rows((2, 2, 3), &[0; 12]),
+        tileset: Some(MapTileset {
+            chip: "MapChip/Base.png".to_owned(),
+            autotile_chips: vec![String::new(); 15],
+            passability: vec![0],
+        }),
+        ..saved()
+    };
+    let file = "Save/SaveData01.sav";
+    let written = || NativeSave::parse(&memory.file(file).unwrap()).unwrap();
+    assert_eq!(
+        saves.write_save(1, DEFAULT_SAVE_PATH, &data),
+        SaveWrite::NativeRebuilt
+    );
+    assert_eq!(written().header.version_magic, 0x7F);
+    assert_eq!(last_system_word(&written()), [10, 0, 0, 0]);
+    // A save an earlier engine build wrote has no word: writing over it adds it.
+    let without = written().native_stream().unwrap().with_version_magic(0x7D);
+    let mut old = written();
+    old.state = without.write();
+    memory.write(file, &old.to_bytes());
+    let before = written().state().len();
+    assert!(matches!(
+        saves.write_save(1, DEFAULT_SAVE_PATH, &data),
+        SaveWrite::Native | SaveWrite::NativeRebuilt
+    ));
+    assert_eq!(last_system_word(&written()), [10, 0, 0, 0]);
+    assert_eq!(written().state().len(), before + 4);
+}

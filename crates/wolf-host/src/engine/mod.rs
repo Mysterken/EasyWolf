@@ -1358,7 +1358,8 @@ impl EngineHost {
         self.events.world.saves = std::mem::take(&mut self.events.world.saves)
             .with_encoding(boot.system_info.text_encoding)
             .with_native_magic(boot.system_info.native_save_magic)
-            .with_executable_magic(boot.system_info.executable_save_magic);
+            .with_executable_magic(boot.system_info.executable_save_magic)
+            .with_screen_width(boot.system_info.screen_width);
         // Until a host installs its own folder, event files and saves live in
         // memory, and `Data/...` reads (the version files packed in the
         // archives) come from the game's files.

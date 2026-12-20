@@ -829,6 +829,76 @@ fn the_late_tail_is_not_taken_by_the_other_v2_magics() {
     );
 }
 
+/// A `0x7D` stream with `word` spliced in before the variable block's token.
+fn v200_stream_with(word: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let (plain, at) = v200_stream_and_token_at();
+    let mut longer = plain.clone();
+    longer.splice(at..at, word.iter().copied());
+    (plain, longer)
+}
+
+#[test]
+fn a_v220_system_record_ends_in_one_more_word() {
+    for word in [[10, 0, 0, 0], [5, 0, 0, 0]] {
+        let (_, longer) = v200_stream_with(&word);
+        let stream = NativeStream::parse_magic(&longer, StateLayout::Version200, 0x7F).unwrap();
+        assert_eq!(stream.write(), longer);
+        assert_eq!(stream.variables.token, FRESH_TOKEN);
+        assert!(NativeStream::parse_magic(&longer, StateLayout::Version200, 0x7D).is_err());
+    }
+}
+
+#[test]
+fn an_engine_v220_stream_without_the_word_still_reads() {
+    let (plain, _) = v200_stream_and_token_at();
+    let stream = NativeStream::parse_magic(&plain, StateLayout::Version200, 0x7F).unwrap();
+    assert_eq!(stream.write(), plain);
+}
+
+#[test]
+fn stamping_a_fresh_stream_v220_adds_the_word() {
+    let fresh =
+        || NativeStream::fresh(StateLayout::Version200, WolfEncoding::ShiftJis, None).unwrap();
+    for (width, word) in [(640, 10), (800, 10), (320, 5)] {
+        let (plain, longer) = v200_stream_with(&[word, 0, 0, 0]);
+        let stamped = fresh().with_version_magic_on(0x7F, width);
+        assert_eq!(stamped.write(), longer, "{width}");
+        assert_eq!(stamped.with_version_magic(0x7D).write(), plain, "{width}");
+    }
+    // With no screen given, the engine's default one (320 wide) is taken.
+    assert_eq!(
+        fresh().with_version_magic(0x7F).write(),
+        v200_stream_with(&[5, 0, 0, 0]).1
+    );
+}
+
+#[test]
+fn a_v224_tail_is_read_whatever_its_first_word() {
+    let (plain, late) = v200_stream_with(&[10, 0, 0, 0, 0, 0, 0, 0]);
+    let stream = NativeStream::parse_build(&late, StateLayout::Version200, true).unwrap();
+    assert_eq!(stream.write(), late);
+    assert_eq!(stream.variables.token, FRESH_TOKEN);
+    let engine = NativeStream::parse_build(&plain, StateLayout::Version200, true).unwrap();
+    assert_eq!(engine.variables.token, FRESH_TOKEN);
+}
+
+#[test]
+fn the_play_time_of_a_v220_save_reads() {
+    use crate::save::NativeSave;
+    use wolf_parsers::save_cipher::SaveHeaderRecord;
+    let (_, mut state) = v200_stream_with(&[10, 0, 0, 0]);
+    let mut reader = StateReader::new(&state, StateLayout::Version200);
+    reader.v200_map().unwrap();
+    let at = state.len() - reader.rest.len() + V200_PLAY_SECONDS_AT;
+    state[at..at + 4].copy_from_slice(&803_i32.to_le_bytes());
+    let header = SaveHeaderRecord {
+        title_raw: RawText::from_text("T", WolfEncoding::ShiftJis).0,
+        version_magic: 0x7F,
+    };
+    let native = NativeSave::new(header, state, [0; 3]);
+    assert_eq!(native.get_int(9_000_029), Some(803));
+}
+
 /// A stored color word Game.exe wrote stays when the engine's percent is the one it stands
 /// for (`25` and `-254` read as 110 and 0, which the writer would store as `26` and `-255`);
 /// a changed percent is stored anew.

@@ -112,6 +112,8 @@ The 16-bit version integer governs the internal record layout (`StateLayout`) of
 | `0x9C`, `0x9E` | v3.651 to v3.707 | `Version224` |
 | `0x9F`, `0xA0` | v3.714 to v3.736 | `Version300`; picture text is stored with 32-bit lengths from `0xA0` |
 
+Within `Version200`, the system record has one of three lengths. A `0x7F` (v2.20) save ends it with one more `i32` than a `0x7D` one: 5 in a game whose screen is narrower than 640 pixels and 10 otherwise when the engine starts it, and the value the save already holds when the engine rewrites it. A `0x80` save ends it with eight more bytes. The engine also reads `0x7F` and `0x80` saves without the extra bytes, as earlier engine builds wrote them.
+
 The builds were seen in the editor releases and games whose executables were read; a release between two of them is taken to write the lower one's magic. The layout names are historic and do not name a version. The text encoding is the game's own (Shift-JIS or UTF-8).
 
 ### Which version magic a save gets

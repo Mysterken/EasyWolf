@@ -23,6 +23,9 @@ pub(crate) struct StateReader<'a> {
     /// Whether the stream is a `0x80` one (v2.20 to v2.24z), whose `0x7D`-layout
     /// system record can end in [`V200_LATE_SYSTEM_TAIL`].
     pub(super) v200_late: bool,
+    /// Whether the `0x7D`-layout system record takes the bytes its version magic adds
+    /// ([`Self::for_build`]).
+    pub(super) v200_extra: bool,
     /// The version magic of the save's header record, which gates the fields of the layouts
     /// after `0x7D` ([`Gates`]).
     pub(super) version_magic: u16,
@@ -34,6 +37,7 @@ impl<'a> StateReader<'a> {
             rest: state,
             layout,
             v200_late: false,
+            v200_extra: true,
             version_magic: layout.version_magic(),
         }
     }
@@ -43,6 +47,24 @@ impl<'a> StateReader<'a> {
     pub(crate) fn with_version_magic(mut self, magic: u16) -> Self {
         self.version_magic = magic;
         self
+    }
+
+    /// The reader for a whole stream of the build whose header record holds `magic`.
+    ///
+    /// Under `0x7F` and `0x80` the `0x7D`-layout system record is longer than a `0x7D` one,
+    /// but saves earlier engine builds wrote under those magics are not: when the stream does
+    /// not read with the extra bytes and does without them, they are not taken.
+    pub(crate) fn for_build(state: &'a [u8], layout: StateLayout, magic: u16, late: bool) -> Self {
+        let make = |extra| {
+            let mut reader = Self::new(state, layout)
+                .with_version_magic(magic)
+                .with_v200_late(late);
+            reader.v200_extra = extra;
+            reader
+        };
+        let reads = |mut reader: Self| reader.head().and_then(|head| reader.finish(head)).is_ok();
+        let longer = layout == StateLayout::Version200 && (late || magic == V220_MAGIC);
+        make(!longer || reads(make(true)) || !reads(make(false)))
     }
 
     /// The fields the stream's build writes.
