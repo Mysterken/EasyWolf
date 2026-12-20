@@ -376,6 +376,7 @@ fn run_vector(
             Some(
                 InterpreterSignal::ExitGame
                 | InterpreterSignal::ReturnToTitle
+                | InterpreterSignal::RestartGame { .. }
                 | InterpreterSignal::GameLoaded { .. },
             ) => {
                 run.end = End::Halted;

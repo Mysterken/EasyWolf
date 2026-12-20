@@ -118,7 +118,7 @@ impl EngineHost {
     /// [`EngineHost::new`] with the skin, the fonts and the shadows already read ([`EnginePrep`]),
     /// so that nothing slow is left to do. `loaded` must be the game `prep` was made for.
     pub fn from_prepared(loaded: LoadedGame, prep: EnginePrep) -> Self {
-        Self::build(loaded, prep)
+        Self::build(loaded, prep, Box::new(wolf_core::NullAudio))
     }
 }
 

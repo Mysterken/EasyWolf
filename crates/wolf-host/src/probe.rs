@@ -296,6 +296,7 @@ fn leaves_the_screen(signal: &InterpreterSignal) -> bool {
         InterpreterSignal::MapTransfer { .. }
             | InterpreterSignal::GameLoaded { .. }
             | InterpreterSignal::ReturnToTitle
+            | InterpreterSignal::RestartGame { .. }
             | InterpreterSignal::ExitGame
     )
 }

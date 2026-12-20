@@ -291,6 +291,8 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
 | `-basic2 <DIR>` | Secondary fallback base data directory. |
 | `-f <DIR>` | Overrides default `Data` directory. |
 
+A game can also restart itself with `-basic` and `-basic2` (the Pro Editor's restart command, Ver 3.340+). The restart is a full boot from the first of the two folders that exists, else `BasicData`; a folder may be a directory or a `.wolf` archive of that name. Saves stay. Maps always come from `MapData`.
+
 ## `tools/package_desktop.py`
 
 Packages a WOLF RPG game into a standalone distribution directory for desktop platforms (`windows`, `linux`, `macos`). The tool automatically extracts the PE application icon (`tools/pe_icon.py`), inspects game title metadata from `Game.dat`, configures default settings, and produces a ready-to-distribute folder.

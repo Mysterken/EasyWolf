@@ -176,7 +176,8 @@ impl ParallelCommonEvents {
             ) {
                 Some(
                     signal @ (InterpreterSignal::MapTransfer { .. }
-                    | InterpreterSignal::ReturnToTitle),
+                    | InterpreterSignal::ReturnToTitle
+                    | InterpreterSignal::RestartGame { .. }),
                 ) => {
                     transfer.get_or_insert(signal);
                 }
@@ -420,7 +421,9 @@ impl ParallelMapEvents {
         };
         match resume_run(run, input, world, starter) {
             signal @ Some(
-                InterpreterSignal::MapTransfer { .. } | InterpreterSignal::ReturnToTitle,
+                InterpreterSignal::MapTransfer { .. }
+                | InterpreterSignal::ReturnToTitle
+                | InterpreterSignal::RestartGame { .. },
             ) => signal,
             _ => None,
         }

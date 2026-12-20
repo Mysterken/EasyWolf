@@ -103,6 +103,11 @@ pub const RESET_BY_TITLE_COMMAND: i32 = 2;
 /// music sets them.
 const FULL_PERCENT: i32 = 100;
 
+/// System string 73: the current basic data folder's name.
+const SYSTEM_STRING_BASIC_FOLDER: u32 = 73;
+/// System string 76: the operating system's language name.
+const SYSTEM_STRING_OS_LANGUAGE: u32 = 76;
+
 const LITERAL_LIMIT: i32 = 1_000_000;
 /// Self variables of any map event: `1_000_000 + 10 * event + slot`.
 /// The relative range below translates into it.
@@ -644,6 +649,8 @@ pub struct VariableStore {
     pub system_strings: VarTable<String>,
     /// The host's language ([`SystemLanguage`]), which the host sets.
     pub system_language: SystemLanguage,
+    /// The name of the folder the basic data came from (system string 73), which the host sets.
+    pub basic_folder: String,
     /// Self variables, keyed by `(map_id, event_id)`.
     pub self_vars: FxHashMap<(u32, u32), [i32; SELF_VARIABLE_COUNT]>,
     /// The hero as the character variables read it; not saved, the runner
@@ -1254,6 +1261,11 @@ impl VariableStore {
         if let Some(text) = self.system_strings.get(&n) {
             return text;
         }
+        match n {
+            SYSTEM_STRING_BASIC_FOLDER => return &self.basic_folder,
+            SYSTEM_STRING_OS_LANGUAGE => return self.system_language.name(),
+            _ => {}
+        }
         let bound = match n {
             1..=6 => n
                 .checked_add(51)
@@ -1487,7 +1499,7 @@ crate::savestate::codec::persist_in_place!(VariableStore {
     camera_writes,
     mouse_wheel,
     camera_tags
-} keep { random, shadows, drawn_shadows, window_position_defaults, pre_v220_system_variables, layout_resolution_multiplier, system_language });
+} keep { random, shadows, drawn_shadows, window_position_defaults, pre_v220_system_variables, layout_resolution_multiplier, system_language, basic_folder });
 
 #[cfg(test)]
 mod tests {

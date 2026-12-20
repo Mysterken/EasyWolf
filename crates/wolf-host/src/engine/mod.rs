@@ -95,6 +95,7 @@ mod mem_report;
 mod prepared;
 mod presentation;
 mod render;
+mod restart;
 mod save_manager;
 mod savestate;
 mod scene_characters;
@@ -805,6 +806,10 @@ pub struct EngineHost {
     /// The hardware scene rasterizer's renderer and what its frames keep.
     #[cfg(feature = "gpu")]
     gpu: gpu_frame::GpuFrames,
+    /// The game's files as the front end opened them, which a restart reads again.
+    boot_files: Option<Arc<dyn GameFiles>>,
+    /// The launch arguments of a restart the last tick asked for.
+    pending_restart: Option<String>,
     /// Rule images of command 160 by file, `None` for files that failed to
     /// load (tried once; the transition is then a crossfade).
     transition_images: HashMap<String, Option<Texture>>,
@@ -1114,7 +1119,7 @@ impl EngineHost {
     /// Places the player at `loaded.player_start` and aims the camera at it.
     pub fn new(loaded: LoadedGame) -> Self {
         let prep = EnginePrep::new(&loaded);
-        Self::build(loaded, prep)
+        Self::build(loaded, prep, Box::new(NullAudio))
     }
 
     /// [`Self::new`] and [`Self::from_prepared`]: the engine of `loaded` with the skin, fonts and
@@ -1123,11 +1128,12 @@ impl EngineHost {
         clippy::too_many_lines,
         reason = "a flat struct literal, one line per field of the engine's state; the setup after it is in finish_boot"
     )]
-    fn build(loaded: LoadedGame, prep: EnginePrep) -> Self {
+    fn build(loaded: LoadedGame, prep: EnginePrep, audio: Box<dyn AudioEngine>) -> Self {
         let player = Player::new(loaded.player_start.0, loaded.player_start.1);
         let boot_player_texture = loaded.player_texture.clone();
         // Everything the game reads at run time goes through the guard, and below it through
         // the read-ahead cache (the guard checks warm bytes as it checks any).
+        let boot_files = loaded.files.clone();
         let warm_files = loaded
             .files
             .map(|files| Arc::new(crate::WarmFiles::new(files)));
@@ -1188,7 +1194,7 @@ impl EngineHost {
             pending_transfer: None,
             pending_follow_up: None,
             pending_placement: Placement::Checked,
-            audio: Box::new(NullAudio),
+            audio,
             mixer: AudioMixer::new(),
             speech: SpeechSlot::default(),
             picture_textures: HashMap::new(),
@@ -1245,6 +1251,8 @@ impl EngineHost {
             frozen_epoch: 0,
             #[cfg(feature = "gpu")]
             gpu: gpu_frame::GpuFrames::default(),
+            boot_files,
+            pending_restart: None,
             transition_images: HashMap::new(),
             fonts: Rc::new(RefCell::new(prep.fonts)),
             ui_scale: 1,
@@ -1328,6 +1336,11 @@ impl EngineHost {
     fn finish_boot(&mut self, boot: Boot) {
         self.events.map_id = boot.map_id.unwrap_or(UNKNOWN_MAP_ID);
         boot.system_info.apply(&mut self.events.world.variables);
+        let folder = self
+            .boot_files
+            .as_ref()
+            .map_or(crate::BASIC_DATA, |f| f.basic_folder());
+        self.events.world.variables.basic_folder = folder.to_owned();
         boot.system_info
             .apply_window_defaults(&mut self.events.world.variables);
         self.sync_metrics_base_font_size();
@@ -1427,6 +1440,7 @@ impl EngineHost {
         while ticks < self.replay_ticks_per_step
             && self.probe_replay.is_some()
             && self.pending_transfer.is_none()
+            && self.pending_restart.is_none()
             && !self.should_exit
         {
             // The frame's click is the first tick's alone: a game reading the pointer sees no
@@ -1441,6 +1455,9 @@ impl EngineHost {
             ticks += 1;
         }
         self.input.mouse = mouse;
+        if let Some(arguments) = self.pending_restart.take() {
+            self.restart_with_arguments(&arguments);
+        }
     }
 
     /// Stops the game when it read protected data that is not a font ([`ProtectionGuard`]): the
@@ -1703,6 +1720,10 @@ impl EngineHost {
             InterpreterSignal::ReturnToTitle => {
                 self.return_to_title();
                 self.record_reset(RESET_BY_TITLE_COMMAND);
+            }
+            // Command 1000 [6]: the game starts again, after this tick.
+            InterpreterSignal::RestartGame { arguments } => {
+                self.pending_restart = Some(arguments);
             }
             // Command 175: Game.exe sets its termination flag.
             InterpreterSignal::ExitGame => self.should_exit = true,

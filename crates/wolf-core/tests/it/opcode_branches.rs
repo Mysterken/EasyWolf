@@ -505,7 +505,7 @@ fn recursion_stops_at_the_call_depth_limit() {
 
 #[test]
 fn pro_thumbnail_and_skip_marker_opcodes_are_silent_no_ops() {
-    for opcode in [OPCODE_PRO_SAVE_THUMBNAIL, OPCODE_PRO_SKIP_MARKER] {
+    for opcode in [OPCODE_PRO_SYSTEM, OPCODE_PRO_SKIP_MARKER] {
         let commands = [command(opcode, &[]), command(121, &[2_000_001, 7, 0, 0])];
         let (mut interpreter, mut world) = run(&commands);
         assert_eq!(
@@ -516,10 +516,7 @@ fn pro_thumbnail_and_skip_marker_opcodes_are_silent_no_ops() {
         assert_eq!(v(&world, 1), 7, "opcode {opcode}");
         assert!(interpreter.take_unsupported().is_empty(), "opcode {opcode}");
     }
-    assert_eq!(
-        (OPCODE_PRO_SAVE_THUMBNAIL, OPCODE_PRO_SKIP_MARKER),
-        (1000, 1002)
-    );
+    assert_eq!((OPCODE_PRO_SYSTEM, OPCODE_PRO_SKIP_MARKER), (1000, 1002));
 }
 
 #[test]

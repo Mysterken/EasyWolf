@@ -269,6 +269,7 @@ fn takes_the_host(signal: Option<&InterpreterSignal>) -> bool {
                 | InterpreterSignal::GameLoaded { .. }
                 | InterpreterSignal::ExitGame
                 | InterpreterSignal::ReturnToTitle
+                | InterpreterSignal::RestartGame { .. }
         )
     )
 }

@@ -357,8 +357,11 @@ pub const OPCODE_NETWORK: u32 = 260;
 pub const OPCODE_CASE_402: u32 = 402;
 /// Command 1001: the Pro Editor's runtime initialisation.
 pub const OPCODE_PRO_INIT: u32 = 1001;
-/// Command 1000: the Pro Editor's save thumbnail snapshot (a no-op here).
-pub const OPCODE_PRO_SAVE_THUMBNAIL: u32 = 1000;
+/// Command 1000: the Pro Editor's system operations. Only
+/// [`PRO_SYSTEM_RESTART`] does something here.
+pub const OPCODE_PRO_SYSTEM: u32 = 1000;
+/// Command 1000's sub-operation "restart the game with launch arguments".
+pub const PRO_SYSTEM_RESTART: i32 = 6;
 /// Command 1002: the Pro Editor's event skip marker. Inside a common event of the Main Event
 /// interpreter it ends the interpreter's whole call stack; anywhere else it is a no-op.
 pub const OPCODE_PRO_SKIP_MARKER: u32 = 1002;
@@ -940,6 +943,12 @@ pub enum InterpreterSignal {
     /// state (Game.exe clears its running flag, and the main loop then
     /// restarts).
     ReturnToTitle,
+    /// The game restarts as a new process given these launch arguments: a full boot, saves and
+    /// settings kept.
+    RestartGame {
+        /// The arguments, value codes expanded.
+        arguments: String,
+    },
     /// The event ran to its end.
     Completed,
 }
