@@ -140,6 +140,17 @@ pub(super) fn read_ignoring_case(dir: &Path, relative: &str) -> Option<Vec<u8>> 
 /// The executables whose version resource names the game's build, best first.
 pub(crate) const GAME_EXECUTABLES: [&str; 2] = ["Game.exe", "GamePro.exe"];
 
+/// Whether an executable beside a game is a helper (the configuration tool, an editor, an
+/// uninstaller) whose version resource must not be taken for the game's own, ignoring case.
+pub(crate) fn is_excluded_executable_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "config.exe"
+        || lower.starts_with("editor")
+        || lower.starts_with("uberwolf")
+        || lower.starts_with("wolftl")
+        || lower.starts_with("unins")
+}
+
 /// The version of the executable `bytes`, if it names a v3 build, which is what decides the
 /// number a game's saves carry, or a build before v2.20 (`1.0`), whose system variables read
 /// differently ([`wolf_core::compat::CompatProfile::with_executable`]). The executable beside a

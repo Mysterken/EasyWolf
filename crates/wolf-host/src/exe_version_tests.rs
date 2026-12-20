@@ -80,6 +80,40 @@ fn the_engine_writes_saves_with_the_magic_the_game_was_loaded_with() {
     assert_eq!(host.events.world.saves.executable_magic(), Some(0x8F));
 }
 
+fn recorded_version(data_dir: &Path) -> Option<Vec<u8>> {
+    open_dir_files(data_dir).read(EXE_VERSION_RECORD)
+}
+
+#[test]
+fn renamed_game_exe_version_is_detected_when_game_exe_absent() {
+    let temp = TempDir::new();
+    temp.write("Game/Data/BasicData/Other.dat", b"x");
+    temp.write("Game/Config.exe", &synthetic_version_pe(3, 170));
+    temp.write("Game/ゲームスタート.exe", &synthetic_version_pe(3, 175));
+    let data = temp.0.join("Game/Data");
+    assert_eq!(recorded_version(&data), Some(b"3.175\n".to_vec()));
+}
+
+#[test]
+fn game_exe_takes_precedence_over_renamed_exe() {
+    let temp = TempDir::new();
+    temp.write("Game/Data/BasicData/Other.dat", b"x");
+    temp.write("Game/ゲームスタート.exe", &synthetic_version_pe(3, 175));
+    temp.write("Game/Game.exe", &synthetic_version_pe(3, 691));
+    let data = temp.0.join("Game/Data");
+    assert_eq!(recorded_version(&data), Some(b"3.691\n".to_vec()));
+}
+
+#[test]
+fn config_and_editor_exes_are_ignored() {
+    let temp = TempDir::new();
+    temp.write("Game/Data/BasicData/Other.dat", b"x");
+    temp.write("Game/Config.exe", &synthetic_version_pe(3, 170));
+    temp.write("Game/Editor 2.24Z.exe", &synthetic_version_pe(2, 24));
+    let data = temp.0.join("Game/Data");
+    assert_eq!(recorded_version(&data), None);
+}
+
 #[test]
 fn a_game_folder_gives_the_version_of_its_game_exe_else_its_gamepro_exe() {
     let temp = TempDir::new();
