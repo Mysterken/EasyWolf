@@ -703,6 +703,9 @@ fn apply(fonts: &FontEngine, code: LayoutCode, pen: &mut Pen, extent: &mut LineE
         LayoutCode::PenY(y) => {
             pen.record(extent);
             pen.y = pen_units(fonts, y, pen.scale);
+            if fonts.ay_resets_line_height() {
+                pen.line_height = 0;
+            }
         }
         LayoutCode::MoveY(dy) => {
             pen.record(extent);
@@ -796,6 +799,37 @@ mod tests {
         assert_eq!(
             positions(&laid_out("\\r[ab,x]")),
             positions(&laid_out("ab"))
+        );
+    }
+
+    /// `\ay[n]` forgets the line's height so far (editor 2.20 on); `\ax`, `\mx` and `\my` keep it.
+    #[test]
+    fn ay_resets_the_line_height_so_far_but_the_other_pen_moves_do_not() {
+        let y_of_x = |fonts: &FontEngine, raw: &str| {
+            let text = layout_with_images(fonts, &expand(raw, |_, _| None), |_| None);
+            text.glyphs
+                .iter()
+                .find(|g| g.c == 'X')
+                .map(|g| g.y)
+                .unwrap()
+        };
+        let mut fonts = vector_fonts();
+        let spacing = y_of_x(&fonts, "\\f[14]a\nX") - 14;
+        assert_eq!(
+            y_of_x(&fonts, "\\f[19]a\\ay[60]\\f[14]\nX"),
+            60 + 14 + spacing
+        );
+        for (keep, shift) in [("\\ax[10]", 0), ("\\mx[10]", 0), ("\\my[10]", 10)] {
+            let raw = format!("\\f[19]a{keep}\\f[14]\nX");
+            let y = y_of_x(&fonts, &raw);
+            let tall = y_of_x(&fonts, "\\f[19]a\\f[14]\nX");
+            assert_eq!(y, tall + shift, "{keep} keeps the line height");
+            assert_eq!(tall, 19 + spacing);
+        }
+        fonts.set_ay_resets_line_height(false);
+        assert_eq!(
+            y_of_x(&fonts, "\\f[19]a\\ay[60]\\f[14]\nX"),
+            60 + 19 + spacing
         );
     }
 

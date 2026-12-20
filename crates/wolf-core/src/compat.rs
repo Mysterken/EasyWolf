@@ -125,6 +125,9 @@ pub enum PictureBox {
 /// show it as text, v3.05 reads it (measured natively).
 pub const BORDER_WIDTH_CODE_VERSION: i32 = 300;
 
+/// `\ay[n]` also resets the line's height so far from this version (2.20) on.
+pub const AY_RESETS_LINE_HEIGHT_VERSION: i32 = 220;
+
 /// First `adjusted_version` whose stand-in for a font name the host does not know is the UI face
 /// rather than the fixed-pitch Japanese one. Below it the runtime asks GDI for a fixed-pitch
 /// font; from here on the stand-in is not settled and the earlier choice is kept.
@@ -257,6 +260,9 @@ pub struct CompatProfile {
     /// A bordered ASCII space is 2 screen pixels wider than its borders make it
     /// ([`BORDER_WIDTH_CODE_VERSION`]); below it the extra is the presentation scale.
     pub bordered_space_two_px: bool,
+    /// `\ay[n]` resets the line's height so far ([`AY_RESETS_LINE_HEIGHT_VERSION`]); `\ax`, `\mx`
+    /// and `\my` never do.
+    pub ay_resets_line_height: bool,
     /// A named font found nowhere takes the UI face before the fixed-pitch Japanese one
     /// ([`UI_FONT_STAND_IN_VERSION`]); below it the fixed-pitch face comes first.
     pub unknown_font_takes_ui_face: bool,
@@ -324,6 +330,7 @@ impl CompatProfile {
             extended_autotile_slots: adjusted_version >= EXTENDED_AUTOTILE_SLOTS_VERSION,
             border_width_code: adjusted_version >= BORDER_WIDTH_CODE_VERSION,
             bordered_space_two_px: adjusted_version >= BORDER_WIDTH_CODE_VERSION,
+            ay_resets_line_height: adjusted_version >= AY_RESETS_LINE_HEIGHT_VERSION,
             unknown_font_takes_ui_face: adjusted_version >= UI_FONT_STAND_IN_VERSION,
             moving_grace_window: adjusted_version >= MOVING_GRACE_VERSION,
             picture_box: if adjusted_version < INTEGER_PICTURE_BOX_VERSION {

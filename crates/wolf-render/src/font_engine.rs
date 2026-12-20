@@ -285,6 +285,8 @@ pub struct FontEngine {
     resolution_multiplier: u32,
     /// A bordered ASCII space is widened by the presentation scale, as before Ver 3.00.
     bordered_space_scale: bool,
+    /// `\ay[n]` resets the line's height so far (a rule of the game's editor version).
+    ay_resets_line_height: bool,
 }
 
 /// How picture text, drawn on the logical layer one bit per pixel, picks its
@@ -405,6 +407,7 @@ impl FontEngine {
             picture_text: Cell::new(PictureText::default()),
             on_logical_layer: Cell::new(false),
             bordered_space_scale: false,
+            ay_resets_line_height: true,
             deferred: RefCell::new(None),
             font_mode: FontMode::default(),
             line_spacing: LineSpacing::default(),
@@ -704,6 +707,16 @@ impl FontEngine {
     /// scale): a rule of the game's editor version, on by default.
     pub fn set_bordered_space_two_px(&mut self, on: bool) {
         self.bordered_space_scale = !on;
+    }
+
+    /// Whether `\ay[n]` resets the line's height so far: on by default.
+    pub fn set_ay_resets_line_height(&mut self, on: bool) {
+        self.ay_resets_line_height = on;
+    }
+
+    /// Whether `\ay[n]` resets the line's height so far.
+    pub(crate) fn ay_resets_line_height(&self) -> bool {
+        self.ay_resets_line_height
     }
 
     /// The extra width of a bordered ASCII space at presentation `scale`.
