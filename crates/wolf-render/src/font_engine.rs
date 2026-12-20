@@ -26,15 +26,17 @@ use crate::bitmap_strike::BitmapStrikes;
 use crate::color::Color;
 use crate::error::RenderError;
 use crate::font::{draw_char_scaled, glyph_scale};
-use crate::font_face::{FontFace, GlyphBitmap, Hinting};
+use crate::font_face::{FontFace, Hinting};
 use crate::framebuffer::FrameBuffer;
 use crate::text_layout::GlyphStyle;
 use crate::typography_constants::STEM_DILATION_LOOKUP;
 
 mod deferred;
+mod raster;
 
 pub use deferred::FontReader;
 use deferred::{Deferred, Shared};
+use raster::Raster;
 
 /// Fonts `Game.dat` names: the primary font and three sub-fonts.
 pub const FONT_SLOTS: usize = 4;
@@ -79,142 +81,6 @@ const DEFAULT_FONT_THICKNESS: i32 = 5;
 
 /// The widest border `\wE` draws.
 pub const MAX_BORDER_WIDTH: u8 = 9;
-
-/// A glyph rasterized: its offset from the pen, size and 8-bit coverage,
-/// `width` x `height`, top row first.
-struct Raster {
-    xmin: i32,
-    ymin: i32,
-    width: usize,
-    height: usize,
-    coverage: Vec<u8>,
-}
-
-impl Raster {
-    fn new(glyph: GlyphBitmap) -> Self {
-        Self {
-            xmin: glyph.xmin,
-            ymin: glyph.ymin,
-            width: glyph.width,
-            height: glyph.height,
-            coverage: glyph.coverage,
-        }
-    }
-
-    /// The glyph grown by `radius` pixels all around: each pixel takes the
-    /// strongest coverage within `radius` of it (a disc), which is the
-    /// outline `\E` draws under the face.
-    fn dilated(&self, radius: u8) -> Self {
-        let radius = radius.min(MAX_BORDER_WIDTH);
-        let r = i32::from(radius);
-        let grow = usize::from(radius);
-        let (width, height) = (self.width + 2 * grow, self.height + 2 * grow);
-        let mut coverage = vec![0u8; width * height];
-        // The disc's rows, top to bottom: row `dy` (of `0..=2 * grow`, the disc's middle at
-        // `grow`) spans `half` cells either side of the middle column.
-        let halves = &DISC_HALF_WIDTHS[grow];
-        for (index, &ink) in self.coverage.iter().enumerate() {
-            if ink == 0 {
-                continue;
-            }
-            let (col, row) = (index % self.width, index / self.width);
-            for dy in 0..=2 * grow {
-                let half = usize::from(halves[dy.abs_diff(grow)]);
-                // The disc is within `radius`, so its cells are inside the grown bitmap.
-                let start = (row + dy) * width + col + grow - half;
-                for slot in &mut coverage[start..=start + 2 * half] {
-                    *slot = (*slot).max(ink);
-                }
-            }
-        }
-        Self {
-            xmin: self.xmin - r,
-            ymin: self.ymin - r,
-            width,
-            height,
-            coverage,
-        }
-    }
-
-    /// The glyph with its stems thickened by `delta` pixels per side (clamped to
-    /// 0..=1), the sub-pixel growth of GDI's synthetic weight: each pixel gains
-    /// `delta` of the coverage it lacks in proportion to its strongest 4-neighbour,
-    /// so a stem's half-maximum width grows by `2 * delta` and solid interiors and
-    /// empty space stay as they are. The bitmap grows by a pixel on every side for
-    /// the ink that spills over its edge.
-    fn thickened(&self, delta: f32) -> Self {
-        let weight = dilation_weight(delta);
-        let (width, height) = (self.width + 2, self.height + 2);
-        let at = |col: usize, row: usize| -> u32 {
-            // Pixels of the source bitmap sit one cell in; outside it is empty.
-            match (col.checked_sub(1), row.checked_sub(1)) {
-                (Some(c), Some(r)) if c < self.width && r < self.height => {
-                    u32::from(self.coverage[r * self.width + c])
-                }
-                _ => 0,
-            }
-        };
-        let mut coverage = vec![0u8; width * height];
-        for row in 0..height {
-            for col in 0..width {
-                let own = at(col, row);
-                let near = [
-                    at(col + 1, row),
-                    at(col, row + 1),
-                    if col > 0 { at(col - 1, row) } else { 0 },
-                    if row > 0 { at(col, row - 1) } else { 0 },
-                ]
-                .into_iter()
-                .max()
-                .unwrap_or(0);
-                // `weight` is in 1/256ths, coverage and `near` in 1/255ths.
-                let gain = (weight * (255 - own) * near + 128 * 255) / (256 * 255);
-                coverage[row * width + col] =
-                    u8::try_from((own + gain).min(255)).unwrap_or(u8::MAX);
-            }
-        }
-        Self {
-            xmin: self.xmin - 1,
-            ymin: self.ymin - 1,
-            width,
-            height,
-            coverage,
-        }
-    }
-}
-
-/// The half-widths of the discs [`Raster::dilated`] grows a glyph by, for every radius up to
-/// [`MAX_BORDER_WIDTH`]: `DISC_HALF_WIDTHS[r][|dy|]` is how far row `dy` of the disc of radius `r`
-/// reaches either side of its middle, the largest `dx` with `dx² + dy² <= r²`.
-const DISC_HALF_WIDTHS: [[u8; DISC_SIZE]; DISC_SIZE] = disc_half_widths();
-
-/// Radii `0..=MAX_BORDER_WIDTH`.
-const DISC_SIZE: usize = MAX_BORDER_WIDTH as usize + 1;
-
-const fn disc_half_widths() -> [[u8; DISC_SIZE]; DISC_SIZE] {
-    let mut table = [[0u8; DISC_SIZE]; DISC_SIZE];
-    let mut r = 0;
-    while r < DISC_SIZE {
-        let mut dy = 0;
-        while dy <= r {
-            let mut half: u8 = 0;
-            while (half as usize + 1) * (half as usize + 1) + dy * dy <= r * r {
-                half += 1;
-            }
-            table[r][dy] = half;
-            dy += 1;
-        }
-        r += 1;
-    }
-    table
-}
-
-/// `delta` pixels (clamped to 0..=1) in 256ths.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn dilation_weight(delta: f32) -> u32 {
-    // In 0.0..=256.0 after the clamp, so the cast cannot truncate or wrap.
-    (delta.clamp(0.0, 1.0) * 256.0).round() as u32
-}
 
 /// `thickness` (clamped to 1..=10) looked up in `table`.
 fn dilation_in(table: &[f32; 10], thickness: i32) -> f32 {
@@ -1267,8 +1133,13 @@ impl FontEngine {
                 let n = self.supersample();
                 // The linked face is scaled before its advance is measured.
                 let em = self.em_px(used, size) * px(n);
-                // GDI's synthetic bold moves the pen one pixel further at the size measured.
-                let bold = i32::from(self.synthetic_bold(used, face));
+                // GDI's synthetic bold moves the pen further at the size measured: one pixel
+                // for TrueType outlines, a 37th of the em for CFF ones.
+                let bold = match self.synthetic_bold(used, face) {
+                    false => 0,
+                    true if face.is_cff() => round_px(em / 37.0),
+                    true => 1,
+                };
                 (round_px(face.advance_width(c, em)) + bold + n / 4) / n
             }
             None => bitmap_advance(size),
@@ -1538,12 +1409,20 @@ impl FontEngine {
                 let glyph = face.rasterize_with(c, self.em_px(used, size), self.hinting);
                 let mut plain = Raster::new(glyph);
                 let mut dilation = self.thickness_dilation();
-                if self.synthetic_bold(used, face) {
+                let bold = self.synthetic_bold(used, face);
+                if bold && !face.is_cff() {
                     // About one supersampled pixel thicker, half of it on each side.
                     dilation += 0.5 / px(self.supersample());
                 }
                 if dilation > 0.0 && plain.width > 0 && plain.height > 0 {
                     plain = plain.thickened(dilation);
+                }
+                if bold && face.is_cff() && plain.width > 0 && plain.height > 0 {
+                    // GDI widens CFF ink by `(em + 10) / 37 + 1` supersampled pixels.
+                    let n = self.supersample();
+                    let em = round_px(self.em_px(used, size) * px(n));
+                    let extra = em.saturating_add(10) / 37 + 1;
+                    plain = plain.widened(px(extra) / (2.0 * px(n)));
                 }
                 if grow == 0 {
                     plain

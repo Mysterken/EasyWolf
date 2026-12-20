@@ -32,7 +32,7 @@ use skrifa::outline::{DrawSettings, HintingInstance, HintingOptions, OutlinePen}
 use skrifa::raw::tables::cmap::Cmap;
 use skrifa::raw::tables::name::Name;
 use skrifa::raw::tables::os2::{Os2, SelectionFlags};
-use skrifa::raw::{FontRef, TableProvider};
+use skrifa::raw::{FontRef, TableProvider, types::Tag};
 use skrifa::{GlyphId, MetadataProvider};
 use zeno::{Command, Mask, Vector};
 
@@ -96,6 +96,8 @@ pub struct FontFace {
     win_descent: Option<u16>,
     /// `OS/2` `usWeightClass`, 400 without an `OS/2` table.
     weight: u16,
+    /// Whether the file holds `CFF ` or `CFF2` outlines.
+    is_cff: bool,
     /// The line gap GDI adds to the cell, `None` when it adds none.
     line_gap: Option<LineGap>,
     /// The character map of every `cmap` subtable, by character.
@@ -155,7 +157,11 @@ impl FontFace {
             })
         });
         let weight = os2.as_ref().map_or(400, Os2::us_weight_class);
+        let is_cff = [*b"CFF ", *b"CFF2"]
+            .iter()
+            .any(|tag| font.table_data(Tag::new(tag)).is_some());
         Ok(Self {
+            is_cff,
             index,
             name,
             ascender,
@@ -185,6 +191,11 @@ impl FontFace {
     /// The weight the face gives itself (`OS/2` `usWeightClass`, 400 without the table).
     pub(crate) fn weight(&self) -> u16 {
         self.weight
+    }
+
+    /// Whether the face has OpenType `CFF` outlines, which GDI emboldens sideways only.
+    pub(crate) fn is_cff(&self) -> bool {
+        self.is_cff
     }
 
     /// The ascent (positive) and descent (negative) of the face's horizontal lines scaled to `px`
