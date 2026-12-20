@@ -62,8 +62,20 @@ impl Pictures {
     }
 
     /// Queues `command` for its delay. A delayed Show already holds the effects later
-    /// commands give its pictures (or those of a picture erased this tick).
+    /// commands give its pictures (or those of a picture erased this tick). A delayed Move
+    /// or Erase is queued only for the IDs of its range that have a slot now.
     fn queue_delayed(&mut self, command: PictureCommand) {
+        if matches!(
+            command.action,
+            PictureAction::Move(_) | PictureAction::Erase { .. }
+        ) {
+            for ids in self.occupied_runs(id_range(command.ids)) {
+                let mut queued = command.clone();
+                queued.ids = ids;
+                self.pending.push((command.delay, queued));
+            }
+            return;
+        }
         if matches!(command.action, PictureAction::Show { .. }) {
             let (lo, hi) = id_range(command.ids);
             for id in show_range(lo, hi) {
@@ -79,6 +91,25 @@ impl Pictures {
             }
         }
         self.pending.push((command.delay, command));
+    }
+
+    /// The IDs of `lo..=hi` that have a slot (a picture shown, one a delayed Show waits
+    /// for, or one erased and still held), as contiguous runs. It walks the slots, not the
+    /// range, which can be large.
+    fn occupied_runs(&self, (lo, hi): (i32, i32)) -> Vec<(i32, i32)> {
+        let ids: std::collections::BTreeSet<i32> = (self.shown.range(lo..=hi).map(|(&id, _)| id))
+            .chain(self.pending_effects.range(lo..=hi).map(|(&id, _)| id))
+            .chain(self.erased_in_tick.range(lo..=hi).map(|(&id, _)| id))
+            .chain(self.erased_slots.range(lo..=hi).map(|(&id, _)| id))
+            .collect();
+        let mut runs: Vec<(i32, i32)> = Vec::new();
+        for id in ids {
+            match runs.last_mut() {
+                Some((_, last)) if last.checked_add(1) == Some(id) => *last = id,
+                _ => runs.push((id, id)),
+            }
+        }
+        runs
     }
 
     /// Moves the shown pictures of `lo..=hi`.
