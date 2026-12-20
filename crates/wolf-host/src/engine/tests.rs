@@ -1983,6 +1983,18 @@ fn the_line_break_follows_system_variable_158() {
     assert_eq!(break_px(&host), 10, "trunc(4 * 5 / 2)");
 }
 
+#[test]
+fn the_letter_spacing_follows_system_variable_157() {
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    host.events
+        .world
+        .variables
+        .system
+        .insert(SYSTEM_LETTER_SPACING, -6);
+    host.step();
+    assert_eq!(host.fonts.borrow().default_letter_spacing_px(2), -6);
+}
+
 /// A host with the mouse allowed on windows, two choices open.
 fn mouse_choices() -> EngineHost {
     choices_open(&["Full recovery", "Do nothing"])

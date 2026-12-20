@@ -35,7 +35,10 @@ impl EngineHost {
 
     pub(super) fn sync_text_variables(&mut self) {
         let spacing = self.system_var(SYSTEM_LINE_SPACING);
-        self.fonts.borrow_mut().set_message_spacing(spacing);
+        let letters = self.system_var(SYSTEM_LETTER_SPACING);
+        let mut fonts = self.fonts.borrow_mut();
+        fonts.set_message_spacing(spacing);
+        fonts.set_default_letter_spacing(letters);
     }
 
     /// Starts the text at system variable 8, the base font size the game may

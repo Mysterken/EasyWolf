@@ -411,7 +411,7 @@ pub fn layout_with_images_scaled(
                     out.image_span += 1;
                     if let Some(size) = image_size(image) {
                         out.image_spans.push(out.image_span - 1);
-                        place_image(&mut pen, extent, &mut out, (index, image), size);
+                        place_image(fonts, &mut pen, extent, &mut out, (index, image), size);
                     }
                 }
             }
@@ -523,6 +523,7 @@ fn place_ruby(
 /// Places an icon or image of file size `size` at the pen, scaled by the icon size, on the
 /// line's bottom; the pen advances by its width less the letter spacing.
 fn place_image(
+    fonts: &FontEngine,
     pen: &mut Pen,
     extent: &mut LineExtent,
     out: &mut Placements,
@@ -548,7 +549,7 @@ fn place_image(
     pen.x = pen
         .x
         .saturating_add(width)
-        .saturating_sub(pen.letter_spacing);
+        .saturating_sub(total_letter_spacing(fonts, pen));
     pen.record(extent);
 }
 
@@ -654,7 +655,17 @@ fn glyph_advance(fonts: &FontEngine, pen: &Pen, glyph: PlacedGlyph) -> i32 {
     } else {
         half
     };
-    width.saturating_sub(pen.letter_spacing).max(floor).max(0)
+    width
+        .saturating_sub(total_letter_spacing(fonts, pen))
+        .max(floor)
+        .max(0)
+}
+
+/// What a character's advance loses: the game's default letter spacing and the `\-[n]` one.
+fn total_letter_spacing(fonts: &FontEngine, pen: &Pen) -> i32 {
+    fonts
+        .default_letter_spacing_px(pen.scale)
+        .saturating_add(pen.letter_spacing)
 }
 
 /// The font slot `\font[n]` selects: `n` within `0..=3`.
@@ -1130,6 +1141,23 @@ mod tests {
         assert_eq!(tight[1], (advance + 1) / 2);
         // A spacing within the floor is exact.
         assert_eq!(wide("\\-[1]ll")[1], advance - 1);
+    }
+
+    /// `Game.dat` byte 10 (system variable 157) takes off every advance on top of `\-[n]`:
+    /// a game with -6 widens each glyph by 3 px at the 640 x 480 scale of 1.
+    #[test]
+    fn the_default_letter_spacing_adds_to_the_letter_spacing_code() {
+        let mut fonts = vector_fonts();
+        let pitch = |fonts: &FontEngine, raw: &str| {
+            let text = layout(fonts, &expand(raw, |_, _| None));
+            text.glyphs[1].x - text.glyphs[0].x
+        };
+        let plain = pitch(&fonts, "WW");
+        fonts.set_default_letter_spacing(-6);
+        assert_eq!(pitch(&fonts, "WW"), plain + 3);
+        assert_eq!(pitch(&fonts, "\\-[1]WW"), plain + 3 - 1);
+        fonts.set_default_letter_spacing(0);
+        assert_eq!(pitch(&fonts, "WW"), plain);
     }
 
     #[test]

@@ -276,6 +276,9 @@ pub struct FontEngine {
     /// break under [`LineSpacing::GameDat`]; kept by
     /// [`Self::set_message_spacing`].
     message_spacing: i32,
+    /// System variable 157 "Letter Spacing", taken off every character's advance in
+    /// units of half the draw multiplier ([`Self::set_default_letter_spacing`]).
+    letter_spacing_units: i32,
     strike_cache: RefCell<HashMap<GlyphKey, Option<Arc<StrikeRaster>>>>,
     /// Whether outlines are hinted before they are filled ([`Self::set_hinting`]).
     hinting: Hinting,
@@ -412,6 +415,7 @@ impl FontEngine {
             font_mode: FontMode::default(),
             line_spacing: LineSpacing::default(),
             message_spacing: DEFAULT_LINE_SPACING_UNITS,
+            letter_spacing_units: 0,
             strike_cache: RefCell::new(HashMap::new()),
             hinting: Hinting::None,
             resolution_multiplier: 1,
@@ -741,6 +745,18 @@ impl FontEngine {
             self.line_spacing = rule;
             self.touch();
         }
+    }
+
+    /// Sets the default letter spacing from system variable 157 "Letter Spacing"; a `\-[n]`
+    /// code takes off more.
+    pub fn set_default_letter_spacing(&mut self, units: i32) {
+        self.letter_spacing_units = units;
+    }
+
+    /// The default letter spacing in pixels at presentation `scale`: `units * scale / 2`,
+    /// truncated toward zero.
+    pub fn default_letter_spacing_px(&self, scale: i32) -> i32 {
+        self.letter_spacing_units.saturating_mul(scale) / 2
     }
 
     /// Sets the spacing of message text from system variable 158 "Line

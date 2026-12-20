@@ -193,6 +193,7 @@ fn reads_the_sample_games_values() {
             hero_speed_table: [1, 2, 4, 8, 16, 32, 64],
             event_speed_table: [1, 2, 4, 8, 16, 32, 64],
             // The ten settings bytes stop short of bytes 11 and 12.
+            letter_spacing: 0,
             message_spacing: 6,
             choice_separation: 6,
             hero_full_hitbox: true,
@@ -1433,4 +1434,19 @@ fn variable_119_does_not_change_the_choice_hit_multiplier() {
     info.apply(&mut vars);
     assert_eq!(vars.get_int(SCOPE, 9_000_119), 2);
     assert_eq!(crate::ChoiceHitSettings::of(&vars).multiplier, 1);
+}
+
+#[test]
+fn sys_157_is_the_signed_letter_spacing_byte() {
+    let mut game = sample_game();
+    game.settings_bytes = spacing_settings(0x29, 16);
+    game.settings_bytes[10] = 0xfa;
+    let info = SystemInfo::from_game_dat(&game);
+    assert_eq!(info.letter_spacing, -6);
+    let mut vars = VariableStore::new();
+    info.apply(&mut vars);
+    assert_eq!(vars.system.get(&157), Some(&-6));
+    // A vector too short for the byte leaves it at 0.
+    game.settings_bytes = vec![16, 8, 8, 1, 60, 1, 1, 3, 0, 1];
+    assert_eq!(SystemInfo::from_game_dat(&game).letter_spacing, 0);
 }
