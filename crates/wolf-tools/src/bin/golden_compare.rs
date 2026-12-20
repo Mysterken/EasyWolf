@@ -4224,7 +4224,8 @@ fn print_text_picture(host: &EngineHost, text: &wolf_core::text_codes::ExpandedT
 
 /// `--trace-font`: what decides the weight of the text at a checkpoint. System
 /// variable 125 "Font Thickness" (`Thick`) reaches GDI as `lfWeight = Thick * 100`; the engine loads the primary font at
-/// the constant `DEFAULT_UI_FONT_WEIGHT` (500) whatever the variable says, so this prints
+/// the constant `DEFAULT_UI_FONT_WEIGHT` (500) whatever the variable says (from 600 it emboldens
+/// a face no heavier than Regular instead), so this prints
 /// the face each weight picks, then the codes of the shown message, choices and text pictures.
 fn print_font_state(host: &EngineHost, name: &str) {
     let thick = host

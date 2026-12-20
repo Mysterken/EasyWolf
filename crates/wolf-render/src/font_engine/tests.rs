@@ -94,7 +94,7 @@ fn a_thickness_with_dilation_draws_more_ink_and_a_change_drops_the_kept_glyphs()
     );
     // Back to a thickness the table gives no dilation for: the plain glyph again.
     fonts.stem_dilation = [0.0; 10];
-    fonts.set_thickness_variable(6);
+    fonts.set_thickness_variable(4);
     assert_eq!(drawn(&fonts, 0, 'm'), plain);
 }
 
@@ -1515,4 +1515,53 @@ fn a_deferred_fallback_of_a_slots_face_shares_its_parsed_font() {
     assert!(Arc::ptr_eq(slot, fonts.held_face(SYMBOL_FALLBACK).unwrap()));
     #[cfg(feature = "mem-stats")]
     assert_eq!(fonts.memory().fonts, 1, "one face held for both places");
+}
+
+/// The synthetic font of `weight` in slot 0, at thickness `thickness`.
+fn thick_fonts(weight: u16, thickness: i32) -> FontEngine {
+    let mut os2 = vec![0u8; 78];
+    os2[4..6].copy_from_slice(&weight.to_be_bytes());
+    let bytes = synthetic_font_with_tables("Thick", &TEST_GLYPHS, 800, vec![(*b"OS/2", os2)]);
+    let mut fonts = FontEngine::new();
+    fonts.load_font_bytes(0, &bytes).unwrap();
+    fonts.set_font_mode(FontMode::Smooth);
+    fonts.set_thickness_variable(thickness);
+    fonts
+}
+
+/// `m` drawn at size 12 by [`thick_fonts`]: every pixel's alpha.
+fn thick_ink(weight: u16, thickness: i32) -> Vec<u8> {
+    let fonts = thick_fonts(weight, thickness);
+    let mut frame = FrameBuffer::new(16, 16);
+    frame.clear(Color::TRANSPARENT);
+    fonts.draw_glyph(&mut frame, (2, 1), 0, 'm', 12, Color::WHITE);
+    (0..16)
+        .flat_map(|y| (0..16).map(move |x| (x, y)))
+        .map(|(x, y)| frame.get_pixel(x, y).map_or(0, |p| p.a))
+        .collect()
+}
+
+#[test]
+fn font_thickness_six_widens_each_advance_at_the_supersampled_size() {
+    // `m` is 800 units wide: 77 supersampled pixels at size 12, 78 emboldened.
+    let advance = |weight, thickness| thick_fonts(weight, thickness).advance(0, 'm', 12);
+    assert_eq!(advance(400, 5), 9);
+    assert_eq!(advance(400, 6), 10);
+    assert_eq!(advance(700, 6), 9, "a bold face is not emboldened");
+}
+
+#[test]
+fn font_thickness_five_and_below_leaves_glyphs_unchanged() {
+    assert_eq!(
+        thick_fonts(400, 1).advance(0, 'm', 12),
+        thick_fonts(400, 5).advance(0, 'm', 12)
+    );
+    assert_eq!(thick_ink(400, 1), thick_ink(400, 5));
+}
+
+#[test]
+fn font_thickness_six_draws_a_heavier_glyph() {
+    let covered = |ink: Vec<u8>| ink.iter().map(|&a| u32::from(a)).sum::<u32>();
+    assert!(covered(thick_ink(400, 6)) > covered(thick_ink(400, 5)));
+    assert_eq!(thick_ink(700, 6), thick_ink(700, 5));
 }
