@@ -1352,3 +1352,14 @@ fn a_v220_save_the_engine_writes_carries_the_extra_word() {
     assert_eq!(last_system_word(&written()), [10, 0, 0, 0]);
     assert_eq!(written().state().len(), before + 4);
 }
+
+#[test]
+fn memory_saves_ignore_the_case_of_a_name() {
+    let memory = MemorySaves::new();
+    assert!(memory.write("Save/System.sav", b"one"));
+    assert_eq!(memory.read("save/system.sav").as_deref(), Some(&b"one"[..]));
+    assert!(memory.write("save/SYSTEM.sav", b"two"));
+    assert_eq!(memory.file("Save/System.sav").as_deref(), Some(&b"two"[..]));
+    let names: Vec<String> = memory.list("save").into_iter().map(|f| f.name).collect();
+    assert_eq!(names, ["Save/System.sav"]);
+}

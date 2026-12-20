@@ -1420,3 +1420,23 @@ fn a_memory_folder_lists_an_archive_as_its_file_and_not_as_its_folder() {
         ])
     );
 }
+
+#[test]
+fn game_folders_ignore_the_case_of_a_save_name() {
+    use wolf_core::SaveFiles;
+    let root = std::env::temp_dir().join(format!("easywolf-case-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let folders: [Box<dyn SaveFiles>; 2] = [
+        Box::new(MemoryGameFolder::new(None)),
+        Box::new(DiskGameFolder::new(root.clone())),
+    ];
+    for folder in folders {
+        assert!(folder.write("Save/System.sav", b"one"));
+        assert_eq!(folder.read("save/system.sav").as_deref(), Some(&b"one"[..]));
+        assert!(folder.write("save/SYSTEM.sav", b"two"));
+        assert_eq!(folder.read("Save/System.sav").as_deref(), Some(&b"two"[..]));
+        let names: Vec<String> = folder.list("Save").into_iter().map(|f| f.name).collect();
+        assert_eq!(names, ["Save/System.sav"]);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

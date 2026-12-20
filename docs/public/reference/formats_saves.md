@@ -128,6 +128,12 @@ v2 games are not affected: their magic follows `Game.dat`. The record is still k
 
 A copy or a package of a game does not carry the game's executable, so the version travels as a one-line text file, `easywolf-exe-version.txt` (for example `3.346`), in the `Data` folder, or beside the `.wolf` archives of a game with no `Data` folder. Importing a game writes it, the desktop, Android and web packagers add it, and a ZIP file or dropped folder serves it from memory. A record that is there already is kept, and it wins over any executable beside it: the `Game.exe` of a packaged desktop release is the engine's own. A web game streamed from a URL gets the version only from a record in its ZIP, not from a `Game.exe` there.
 
+### Save names and the changeable database
+
+Save files are read and written ignoring the case of their ASCII letters, as on the Windows disk the games were written for: an event that asks for `save/system.sav` gets `Save/System.sav`, and writing to it keeps that spelling.
+
+A save records each changeable database type with the fields `CDataBase.dat` gives it. A type that `CDataBase.project` declares with more fields than that is restored all the same, provided the extra fields hold no value. A save whose database does not fit is logged, and the engine keeps its own values.
+
 ## State Stream Record Structure
 
 In the decoded payload (`NativeStream`), game state is serialized across eight sequential functional sections:
