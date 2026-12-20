@@ -17,6 +17,7 @@
 //! | 118 | Tile Size | `Game.dat` settings byte 0, as `i8` |
 //! | 119 | Screen Resolution Multiplier | global, 1 or 2 |
 //! | 156 | Character Movement Unit (0: 0.5 / 1: 1) | `Game.dat` settings byte 8, as `i8` |
+//! | 157 | Letter Spacing (px) | `Game.dat` settings byte 10, as `i8` |
 //! | 159 | Choice Separation (px) | `Game.dat` settings byte 12, as `i8` |
 //!
 //! It also gives the window system variables their starting values
@@ -193,6 +194,9 @@ const SETTING_PICTURE_DRAW_MODE: usize = 18;
 /// between the choice window's rows. The Sample Game's
 /// is 5.
 const SETTING_CHOICE_SEPARATION: usize = 12;
+/// `Game.dat` settings byte holding "Letter Spacing" (sys 157): a signed amount every
+/// character's advance is reduced by, in units of half the draw multiplier.
+const SETTING_LETTER_SPACING: usize = 10;
 /// `Game.dat` settings byte holding "Line Spacing" (sys 158): the pixels
 /// (in units of half the draw multiplier) a line break adds under message
 /// text.
@@ -285,6 +289,8 @@ pub fn title_bar(template: &str, title: &str, title_plus: &str, software: bool) 
 /// System variable 73 "Allow Mouse on Message/Choice? (1:ON)" (0 at boot,
 /// writable): with 1 the message and choice windows read the mouse.
 pub const SYSTEM_ALLOW_MOUSE_ON_WINDOWS: u32 = 73;
+/// System variable 157 "Letter Spacing".
+pub const SYSTEM_LETTER_SPACING: u32 = 157;
 /// System variable 158 "Line Spacing".
 pub const SYSTEM_LINE_SPACING: u32 = 158;
 /// System variable 119 "Screen Resolution Multiplier" (1 or 2).
@@ -659,6 +665,9 @@ pub struct SystemInfo {
     pub hero_speed_table: [u16; 7],
     /// The same for map events (`Game.dat` words `2 + 2 * speed`).
     pub event_speed_table: [u16; 7],
+    /// 157: the default letter spacing of text, in units of half the draw multiplier
+    /// (`Game.dat` settings byte 10).
+    pub letter_spacing: i32,
     /// 158: the line spacing of message text, in units of half the draw
     /// multiplier (`Game.dat` settings byte 11).
     pub message_spacing: i32,
@@ -767,6 +776,7 @@ impl Default for SystemInfo {
             movement_unit: 0,
             hero_speed_table: DEFAULT_SPEED_TABLE,
             event_speed_table: DEFAULT_SPEED_TABLE,
+            letter_spacing: 0,
             message_spacing: DEFAULT_LINE_SPACING_UNITS,
             choice_separation: DEFAULT_CHOICE_SEPARATION,
             hero_full_hitbox: false,
@@ -958,6 +968,8 @@ impl SystemInfo {
                 .map_or(defaults.movement_unit, |b| i32::from(b.cast_signed())),
             hero_speed_table: speed_table(&game.words, WORD_HERO_SPEED),
             event_speed_table: speed_table(&game.words, WORD_EVENT_SPEED),
+            letter_spacing: setting(SETTING_LETTER_SPACING)
+                .map_or(defaults.letter_spacing, |b| i32::from(b.cast_signed())),
             message_spacing: setting(SETTING_LINE_SPACING)
                 .map_or(defaults.message_spacing, |b| i32::from(b.cast_signed())),
             choice_separation: setting(SETTING_CHOICE_SEPARATION)
@@ -1085,6 +1097,7 @@ impl SystemInfo {
                 i32::from(self.character_settings.directions),
             ),
             (SYSTEM_MOVEMENT_UNIT, self.movement_unit),
+            (SYSTEM_LETTER_SPACING, self.letter_spacing),
             (SYSTEM_LINE_SPACING, self.message_spacing),
             (SYSTEM_CHOICE_SEPARATION, self.choice_separation),
         ];
