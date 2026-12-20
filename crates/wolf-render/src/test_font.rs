@@ -87,7 +87,7 @@ pub fn synthetic_font_with(name: &str, glyphs: &[TestGlyph], ascent: i16) -> Vec
 }
 
 /// [`synthetic_font_with`] holding `extra` tables as well (such as `EBLC` and
-/// `EBDT`).
+/// `EBDT`). An `extra` table takes the place of the default table of its tag.
 pub fn synthetic_font_with_tables(
     name: &str,
     glyphs: &[TestGlyph],
@@ -231,6 +231,7 @@ fn assemble_font(
         (*b"name", name_table(names)),
     ];
     tables.extend(outlines);
+    tables.retain(|(tag, _)| extra.iter().all(|(replaced, _)| replaced != tag));
     tables.extend(extra);
     tables.sort_by_key(|(tag, _)| *tag);
     sfnt(version, &tables)

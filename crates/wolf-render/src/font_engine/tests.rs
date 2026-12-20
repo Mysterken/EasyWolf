@@ -1141,6 +1141,63 @@ fn a_face_with_a_short_win_cell_is_measured_at_the_size_gdi_gives_it() {
     assert_eq!(fonts_with_win_cell(702, 234).cell_height(0, 'm', 11), 11);
 }
 
+/// A face with a Windows cell of 900 + 300 and an `hhea` of 900 / -300 with `line_gap`, on an em
+/// of 1000, its `m` as wide as the em.
+fn line_gap_bytes(line_gap: i16) -> Vec<u8> {
+    let mut os2 = vec![0u8; 78];
+    os2[74..76].copy_from_slice(&900u16.to_be_bytes());
+    os2[76..78].copy_from_slice(&300u16.to_be_bytes());
+    let glyphs = [TestGlyph {
+        c: 'm',
+        advance: 1000,
+        bottom: 0,
+    }];
+    let mut hhea = vec![0, 1, 0, 0];
+    for v in [900i16, -300, line_gap, 1000, 0, 0, 1000, 1, 0, 0] {
+        hhea.extend(v.to_be_bytes());
+    }
+    hhea.extend([0; 10]); // reserved, metric data format
+    hhea.extend(2u16.to_be_bytes()); // metrics for `.notdef` and `m`
+    let tables = vec![(*b"OS/2", os2), (*b"hhea", hhea)];
+    synthetic_font_with_tables("Gap", &glyphs, 900, tables)
+}
+
+/// The advance and the baseline of `m` at size 16 in slot 0 of [`line_gap_bytes`].
+fn line_gap_metrics(line_gap: i16) -> (i32, i32) {
+    let mut fonts = FontEngine::new();
+    fonts.load_font_bytes(0, &line_gap_bytes(line_gap)).unwrap();
+    fonts.set_font_mode(FontMode::Smooth);
+    let face = fonts.fonts[0].as_ref().unwrap();
+    (fonts.advance(0, 'm', 16), fonts.baseline(0, face, 16))
+}
+
+#[test]
+fn line_gap_enlarges_the_em() {
+    assert_eq!(line_gap_metrics(100), (18, 14));
+}
+
+#[test]
+fn no_line_gap_keeps_the_em() {
+    assert_eq!(line_gap_metrics(0), (16, 13));
+}
+
+#[test]
+fn line_gap_leaves_a_linked_face_at_its_size() {
+    // `m` is only in the linked face: the same advance with and without its line gap.
+    let linked = |line_gap| {
+        let mut fonts = FontEngine::new();
+        fonts
+            .load_font_bytes(0, &synthetic_font_with("Primary", &TEST_GLYPHS[..1], 800))
+            .unwrap();
+        fonts
+            .load_fallback_bytes(&line_gap_bytes(line_gap), 0)
+            .unwrap();
+        fonts.set_font_mode(FontMode::Smooth);
+        fonts.advance(0, 'm', 16)
+    };
+    assert_eq!(linked(100), linked(0));
+}
+
 /// [`Raster::dilated`] as the disc of offsets it grows by is defined: every cell the maximum
 /// coverage of the cells within `radius` of it.
 fn dilated_by_disc(raster: &Raster, radius: u8) -> Vec<u8> {
