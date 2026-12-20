@@ -550,7 +550,20 @@ pub(super) fn read_database_cell(
             }
         }
         Some(DbCell::Str(cell)) => read_string_cell(scope, address, dest, op, &cell),
-        None => *miss = true,
+        None => {
+            *miss = true;
+            // Command 250 reads a missing user or system cell as 0 into a number.
+            if command.command_type == OPCODE_DATABASE
+                && matches!(kind, DbKind::User | DbKind::System)
+                && [address.type_index, address.data_index, address.field_index]
+                    .iter()
+                    .all(|&index| index >= 0)
+                && scope.get_string(dest).is_none()
+                && let Some(result) = assign(op, scope.get_int(dest), 0)
+            {
+                scope.set_int(dest, result);
+            }
+        }
     }
     true
 }
