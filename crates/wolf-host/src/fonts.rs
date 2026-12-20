@@ -55,6 +55,9 @@ const UNKNOWN_FAMILY_FACE: &str = "MS Gothic";
 /// Below it the order is reversed.
 const UNKNOWN_FAMILY_PROBES: [&str; 2] = ["Yu Gothic UI", UNKNOWN_FAMILY_FACE];
 
+/// What a primary font the game does not name takes, ahead of [`PRIMARY_FALLBACKS`].
+const UNNAMED_PRIMARY_FACES: [&str; 3] = ["MS UI Gothic", "Meiryo UI", "MS Gothic"];
+
 /// Families tried for the primary font when the game's is nowhere, the
 /// ones that also draw Japanese first (provisional: what Game.exe shows
 /// without its font is not confirmed).
@@ -932,10 +935,11 @@ fn lookup_families<N: AsRef<str>>(names: &[N]) -> HashSet<String> {
             wanted.insert(family_key(base));
         }
     }
-    let tables: [&[&str]; 7] = [
+    let tables: [&[&str]; 8] = [
         &SANS_ALIASES,
         &ARABIC_FALLBACKS,
         &UNKNOWN_FAMILY_PROBES,
+        &UNNAMED_PRIMARY_FACES,
         &PRIMARY_FALLBACKS,
         &JAPANESE_FALLBACKS,
         &SYMBOL_FALLBACKS,
@@ -1273,6 +1277,18 @@ fn find_slot_face_weighted<S: FaceSource + ?Sized>(
             // unnamed primary font draws in is not confirmed.
             (!name.is_empty())
                 .then(|| unknown_family_stand_in(weight, compat, &find))
+                .flatten()
+        })
+        .or_else(|| {
+            // A primary font the game does not name: the runtime asks for MS UI Gothic, then
+            // Meiryo UI. A Japanese-language interface asks for MS Gothic instead, which the
+            // engine does not tell apart.
+            name.is_empty()
+                .then(|| {
+                    UNNAMED_PRIMARY_FACES
+                        .iter()
+                        .find_map(|family| find(family, weight))
+                })
                 .flatten()
         })
         .or_else(|| {
