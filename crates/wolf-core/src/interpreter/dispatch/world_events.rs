@@ -164,7 +164,7 @@ fn move_route(cx: &mut Cmd<'_>, event: &mut RunningEvent, world: &mut EventWorld
 /// runs again next frame).
 fn erase_event(cx: &mut Cmd<'_>, event: &mut RunningEvent, world: &mut EventWorld) -> Step {
     split_world!(world, cx => scope, erase_requests);
-    let erase = erase_command(cx.command, &scope);
+    let erase = erase_command(cx.command, &scope, cx.event_scope);
     let Some(frame) = event.frames.last_mut() else {
         return Step::Next;
     };

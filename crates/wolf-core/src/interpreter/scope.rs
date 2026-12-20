@@ -54,7 +54,7 @@ pub(super) fn shown_in_era(text: ExpandedText, compat: CompatProfile) -> Expande
 }
 
 /// The address of the database cell `cell` names.
-pub(super) fn cell_address(cell: DbRef) -> DbAddress<'static> {
+pub(crate) fn cell_address(cell: DbRef) -> DbAddress<'static> {
     let index = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
     DbAddress {
         type_name: None,

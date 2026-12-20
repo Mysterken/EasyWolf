@@ -416,6 +416,7 @@ use opcodes_numeric::*;
 use opcodes_picture::*;
 use opcodes_string::*;
 use opcodes_world::*;
+pub(crate) use scope::cell_address;
 use scope::*;
 
 /// Condition header bit adding an else case.

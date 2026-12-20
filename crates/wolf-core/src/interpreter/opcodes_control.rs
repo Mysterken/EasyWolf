@@ -72,6 +72,7 @@ pub(super) fn return_from_frame(
     dbs: &mut Databases,
     party: &mut Party,
     trace: &TraceHandle,
+    map_info: &MapInfo,
 ) {
     let Some(finished) = event.frames.pop() else {
         return;
@@ -98,7 +99,7 @@ pub(super) fn return_from_frame(
         vars,
         common_selves: selves,
         current_common_event: caller.common_event,
-        event: event.scope,
+        event: map_info.current_scope(event.scope),
         dbs,
         party,
         trace: Some(trace),

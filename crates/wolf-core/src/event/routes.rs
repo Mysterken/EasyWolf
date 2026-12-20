@@ -2,6 +2,7 @@
 //! runner sees.
 
 use super::*;
+use crate::interpreter::cell_address;
 
 impl EventRunner {
     /// Starts the routes command 201 queued ([`Self::start_move_routes`]) and refreshes the list
@@ -123,7 +124,14 @@ impl RouteHost for RouteWorld<'_> {
         self.random.roll()
     }
 
+    /// A database cell reads its number (0 when missing or a string).
     fn value(&self, raw: i32) -> i32 {
+        if let Some((kind, cell)) = VarRef::decode(raw).database() {
+            return match self.databases.get(kind, &cell_address(cell)) {
+                Some(DbCell::Int(value)) => value,
+                _ => 0,
+            };
+        }
         self.variables.get_int(self.scope, raw)
     }
 

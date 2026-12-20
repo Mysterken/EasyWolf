@@ -1855,3 +1855,41 @@ fn a_game_reset_keeps_the_host_language() {
         crate::SystemLanguage::English
     );
 }
+
+/// Runs, for an event started on map 1 with the hero now on map `shown`, a
+/// direct self variable write of event 0, an indirect one (slot 1) and one of
+/// the running event's own (slot 2); returns the world.
+fn write_self_variables_on_map(shown: u32) -> EventWorld {
+    let mut world = EventWorld::default();
+    world.map_info.map_id = shown;
+    world.map_info.tile_size = 40;
+    let commands = [
+        command(121, &[1_000_000, 7, 0, 0]),
+        command(121, &[2_000_000, 1_000_001, 0, 0x04]),
+        command(121, &[2_000_000, 8, 0, 0x10]),
+        command(121, &[1_100_002, 9, 0, 0]),
+    ];
+    run_to_end(&commands, world)
+}
+
+fn self_variable(world: &EventWorld, map_id: u32, event_id: u32, slot: i32) -> i32 {
+    let scope = EventScope { map_id, event_id };
+    world.variables.get_int(scope, 1_100_000 + slot)
+}
+
+#[test]
+fn self_variable_write_after_transfer_uses_the_current_map() {
+    let world = write_self_variables_on_map(2);
+    assert_eq!(self_variable(&world, 2, 0, 0), 7, "direct");
+    assert_eq!(self_variable(&world, 2, 0, 1), 8, "indirect");
+    assert_eq!(self_variable(&world, 2, SCOPE.event_id, 2), 9, "this event");
+    assert_eq!(self_variable(&world, 1, 0, 0), 0, "not the start map");
+}
+
+#[test]
+fn a_same_map_transfer_keeps_the_self_variables() {
+    let world = write_self_variables_on_map(SCOPE.map_id);
+    assert_eq!(self_variable(&world, 1, 0, 0), 7);
+    assert_eq!(self_variable(&world, 1, 0, 1), 8);
+    assert_eq!(self_variable(&world, 1, SCOPE.event_id, 2), 9);
+}

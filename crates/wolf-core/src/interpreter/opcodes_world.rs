@@ -32,14 +32,17 @@ pub(super) enum EraseTarget {
 /// (the interpreter's own event); any other target is resolved as a
 /// reference and names a map event of the current map. `frames` is
 /// resolved too, a negative count reading as 0.
-pub(super) fn erase_command(command: &EventCommand, scope: &Scope<'_>) -> Option<EraseTarget> {
+pub(super) fn erase_command(
+    command: &EventCommand,
+    scope: &Scope<'_>,
+    running: EventScope,
+) -> Option<EraseTarget> {
     let &raw = command.int_args.first()?;
     let frames = command
         .int_args
         .get(1)
         .map_or(0, |&frames| scope.get_int(frames).max(0));
     if raw <= -1 {
-        let running = scope.event;
         return Some(if running.event_id == NO_MAP_EVENT {
             EraseTarget::NoEvent
         } else {
