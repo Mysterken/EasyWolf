@@ -737,10 +737,21 @@ pub(super) fn split_align(option: &str) -> (Align, String) {
 
 /// The longest start of `text` at `size` that is at most `width` pixels wide.
 pub(super) fn fit_width(fonts: &FontEngine, text: &str, width: u32, size: i32) -> String {
+    fit_width_in(fonts, 0, text, width, size)
+}
+
+/// [`fit_width`] measured in the font of `slot`.
+pub(super) fn fit_width_in(
+    fonts: &FontEngine,
+    slot: usize,
+    text: &str,
+    width: u32,
+    size: i32,
+) -> String {
     let mut used = 0u32;
     text.chars()
         .take_while(|&c| {
-            used = used.saturating_add(advance_px(fonts, 0, c, size));
+            used = used.saturating_add(advance_px(fonts, slot, c, size));
             used <= width
         })
         .collect()

@@ -60,6 +60,11 @@ const SYMBOL_FALLBACK: usize = FONT_SLOTS + 1;
 const HANGUL_FALLBACK: usize = FONT_SLOTS + 2;
 /// The slots, the fallback, the symbol fallback and the Hangul fallback.
 const TOTAL_SLOTS: usize = FONT_SLOTS + 3;
+/// The `DxLib` default font's place, after the fallbacks and outside the search every glyph
+/// takes: only text drawn in it ([`FontEngine::default_ui_slot`]) uses it.
+const DEFAULT_UI: usize = TOTAL_SLOTS;
+/// Every place a font is held in.
+const PLACES: usize = TOTAL_SLOTS + 1;
 
 /// The "Font Thickness" from which the primary font is bold: the variable is `lfWeight` in
 /// hundreds, and GDI emboldens a face no heavier than [`REGULAR_WEIGHT`] from 600.
@@ -234,14 +239,14 @@ impl FontSource {
 /// The four fonts of a game and the text drawn with them.
 pub struct FontEngine {
     /// The slots, then the fallback font and the symbol fallback font.
-    fonts: [Option<Arc<FontFace>>; TOTAL_SLOTS],
+    fonts: [Option<Arc<FontFace>>; PLACES],
     /// What each loaded slot's font was parsed from, so that a face that serves several slots is
     /// parsed once and a slot assigned the same face again keeps what it has.
-    sources: [Option<FontSource>; TOTAL_SLOTS],
+    sources: [Option<FontSource>; PLACES],
     /// The fonts of the places registered to be read at their first use (the symbol and Hangul
     /// fallbacks, [`Self::defer_symbol_fallback`]); a place holds either one of these or a font
     /// in [`Self::fonts`].
-    lazy: [Deferred; TOTAL_SLOTS],
+    lazy: [Deferred; PLACES],
     base_size: i32,
     /// System variable 21 "Text Shadow?".
     shadow: i32,
@@ -258,7 +263,7 @@ pub struct FontEngine {
     /// ([`Self::generation`]).
     generation: Cell<u64>,
     /// The embedded bitmap strikes of each font, where it has any.
-    strikes: [Option<Arc<BitmapStrikes>>; TOTAL_SLOTS],
+    strikes: [Option<Arc<BitmapStrikes>>; PLACES],
     /// How text on the logical layer (picture text) is rasterised.
     picture_text: Cell<PictureText>,
     /// Whether text is being laid out and drawn on the logical layer.
@@ -396,8 +401,8 @@ impl FontEngine {
     /// [`DEFAULT_BASE_FONT_SIZE`].
     pub fn new() -> Self {
         Self {
-            fonts: [None, None, None, None, None, None, None],
-            sources: [None; TOTAL_SLOTS],
+            fonts: std::array::from_fn(|_| None),
+            sources: [None; PLACES],
             lazy: std::array::from_fn(|_| Deferred::default()),
             base_size: to_i32(DEFAULT_BASE_FONT_SIZE),
             shadow: 0,
@@ -406,7 +411,7 @@ impl FontEngine {
             palette: Vec::new(),
             cache: RefCell::new(GlyphCache::default()),
             generation: Cell::new(0),
-            strikes: [None, None, None, None, None, None, None],
+            strikes: std::array::from_fn(|_| None),
             picture_text: Cell::new(PictureText::default()),
             on_logical_layer: Cell::new(false),
             bordered_space_scale: false,
@@ -501,6 +506,25 @@ impl FontEngine {
     /// `\font[n]` selects it.
     pub fn load_fallback_bytes(&mut self, bytes: &[u8], index: u32) -> Result<(), RenderError> {
         self.load_into(FALLBACK, bytes, index)
+    }
+
+    /// Loads face `index` of `bytes` as `DxLib`'s default font, the one the key input box draws in
+    /// ([`Self::default_ui_slot`]). No `\font[n]` selects it, and no glyph is searched in it.
+    pub fn load_default_ui_font_face(
+        &mut self,
+        bytes: &[u8],
+        index: u32,
+    ) -> Result<(), RenderError> {
+        self.load_into(DEFAULT_UI, bytes, index)
+    }
+
+    /// The slot text drawn in `DxLib`'s default font takes: its own once loaded, else slot 0.
+    pub fn default_ui_slot(&self) -> usize {
+        if self.fonts[DEFAULT_UI].is_some() {
+            DEFAULT_UI
+        } else {
+            0
+        }
     }
 
     /// Loads face `index` of `bytes` as the symbol fallback font, searched
@@ -1183,7 +1207,7 @@ impl FontEngine {
     fn em_px(&self, used: usize, size: i32) -> f32 {
         let n = px(self.supersample());
         let em = match self.held_face(used) {
-            Some(face) if used < FONT_SLOTS => {
+            Some(face) if Self::is_slot_font(used) => {
                 face.slot_em(size.saturating_mul(self.supersample())) / n
             }
             Some(face) => face.gdi_em(px(size) * n) / n,
@@ -1194,7 +1218,7 @@ impl FontEngine {
 
     /// The baseline's distance below the top of a cell of `size` in `face`, the font `used`.
     fn baseline(&self, used: usize, face: &FontFace, size: i32) -> i32 {
-        if used < FONT_SLOTS
+        if Self::is_slot_font(used)
             && let Some(ascent) = face.slot_ascent(size, self.supersample())
         {
             return ascent;
@@ -1206,6 +1230,12 @@ impl FontEngine {
     /// "Font Thickness" variable.
     fn synthetic_bold(&self, used: usize, face: &FontFace) -> bool {
         used == 0 && self.thickness >= SYNTHETIC_BOLD_THICKNESS && face.weight() <= REGULAR_WEIGHT
+    }
+
+    /// Whether the font at `place` is created as `DxLib` creates a slot's: the game's four and the
+    /// default font.
+    fn is_slot_font(place: usize) -> bool {
+        place < FONT_SLOTS || place == DEFAULT_UI
     }
 
     /// The factor GDI font linking scales the face `used` by: [`GDI_LINK_SCALE`]
@@ -1466,15 +1496,28 @@ impl FontEngine {
     pub fn draw_text(
         &self,
         dest: &mut FrameBuffer,
+        at: (i32, i32),
+        text: &str,
+        size: i32,
+        color: Color,
+    ) {
+        self.draw_text_in_slot(dest, at, 0, text, size, color);
+    }
+
+    /// [`Self::draw_text`] in the font of `slot`.
+    pub fn draw_text_in_slot(
+        &self,
+        dest: &mut FrameBuffer,
         (x, y): (i32, i32),
+        slot: usize,
         text: &str,
         size: i32,
         color: Color,
     ) {
         let mut pen = x;
         for c in text.chars() {
-            self.draw_glyph(dest, (pen, y), 0, c, size, color);
-            pen = pen.saturating_add(self.advance(0, c, size));
+            self.draw_glyph(dest, (pen, y), slot, c, size, color);
+            pen = pen.saturating_add(self.advance(slot, c, size));
         }
     }
 }
