@@ -14,6 +14,12 @@ impl Saves {
         self.write_save(slot, path, data) != SaveWrite::Failed
     }
 
+    /// Whether command 222 writing `var` to `slot` and `path` creates the file: there is none,
+    /// and `var` is one it writes (not a self variable).
+    pub fn creates_on_write(&self, slot: i32, path: &str, var: i32) -> bool {
+        !is_map_self(var) && !is_common_self(var) && self.read(slot, path).is_none()
+    }
+
     /// [`Self::save`], saying what was written. The state is written over a
     /// Game.exe save of the same build, map and map events: the one `data`
     /// was loaded from, else the newest of the save folder. Without one the

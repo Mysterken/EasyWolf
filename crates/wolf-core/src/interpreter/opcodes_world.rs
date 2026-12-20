@@ -101,15 +101,13 @@ pub(super) fn save_target(scope: &Scope<'_>, file: i32) -> (i32, String) {
         None => (scope.get_int(file), DEFAULT_SAVE_PATH.to_owned()),
     }
 }
-/// Command 222: `[value, file, var, flags]`,
-/// as 221 with the value written instead of read: a string `value` writes
-/// its text into string variable `var`, any other its number
-/// ([`Saves::set_int`]: only into a save that exists, never a self
-/// variable). Not modelled, as for 221: Game.exe's refusal of files
-/// outside the game folder.
-pub(super) fn write_save_command(command: &EventCommand, scope: &Scope<'_>, saves: &Saves) -> bool {
+/// The value argument, save file and variable of command 222.
+pub(super) fn write_save_args(
+    command: &EventCommand,
+    scope: &Scope<'_>,
+) -> Option<(i32, i32, String, i32)> {
     let [value, file, var, ..] = command.int_args[..] else {
-        return false;
+        return None;
     };
     let indirect = command
         .int_args
@@ -117,6 +115,18 @@ pub(super) fn write_save_command(command: &EventCommand, scope: &Scope<'_>, save
         .is_some_and(|flags| flags & READ_SAVE_INDIRECT != 0);
     let var = if indirect { scope.get_int(var) } else { var };
     let (slot, path) = save_target(scope, file);
+    Some((value, slot, path, var))
+}
+/// Command 222: `[value, file, var, flags]`,
+/// as 221 with the value written instead of read: a string `value` writes
+/// its text into string variable `var`, any other its number
+/// ([`Saves::set_int`]: never a self variable; a file that does not exist
+/// holds the running game by now). Not modelled, as for 221: Game.exe's refusal of files
+/// outside the game folder.
+pub(super) fn write_save_command(command: &EventCommand, scope: &Scope<'_>, saves: &Saves) -> bool {
+    let Some((value, slot, path, var)) = write_save_args(command, scope) else {
+        return false;
+    };
     match scope.get_string(value) {
         Some(text) => saves.set_string(slot, &path, var, &text),
         None => saves.set_int(slot, &path, var, scope.get_int(value)),

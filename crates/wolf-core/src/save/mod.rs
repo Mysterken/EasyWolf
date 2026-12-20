@@ -38,7 +38,7 @@ use wolf_parsers::pe_version::ExeVersion;
 use wolf_parsers::save_cipher::{
     NativeSaveCipher, RECORD_DELIMITER, SaveCipherError, SaveHeaderRecord, V3Mode,
 };
-use wolf_parsers::text::{WolfEncoding, WolfString, decode_shift_jis, encode_shift_jis};
+use wolf_parsers::text::{WolfEncoding, WolfString, decode_shift_jis};
 use wolf_parsers::{DbRawDataRow, DbTypeDat, DbValueIndex, WolfMap};
 
 use crate::audio::bgm_pitch_percent;
@@ -48,8 +48,8 @@ use crate::map_info::FollowerPlace;
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::native_patch::{PatchRefusal, PatchReport};
 use crate::native_stream::{
-    BgsChannelState, Character, MOVE_SPEED_AT, NativeStream, Picture, ROUTE_INDEX_AT, RawText,
-    StateReader, SystemPart,
+    BgsChannelState, CdbRow, Character, MOVE_SPEED_AT, NativeStream, Picture, ROUTE_INDEX_AT,
+    RawText, StateReader, SystemPart,
 };
 use crate::party::{PARTY_SLOTS, Party};
 use crate::picture::{

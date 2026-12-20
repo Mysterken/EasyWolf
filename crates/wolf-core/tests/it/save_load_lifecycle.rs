@@ -1160,3 +1160,183 @@ fn a_native_save_writes_the_games_mask_over_its_bases() {
         SavedMask::default()
     );
 }
+
+/// The raw id of a changeable database cell (`1100000000 + type * 1000000 + row * 100 + field`).
+fn cdb_ref(ty: i32, row: i32, field: i32) -> i32 {
+    1_100_000_000 + ty * 1_000_000 + row * 100 + field
+}
+
+/// Type 0 holds `[string, int, int]`, type 1 `[int, string]`, each with two rows.
+fn cdb_types() -> Vec<wolf_parsers::DbTypeDat> {
+    let ty = |index_infos: Vec<u32>, ints: usize, text: &str| wolf_parsers::DbTypeDat {
+        name_source: 0,
+        fields_size: u32::try_from(index_infos.len()).unwrap(),
+        index_infos,
+        rows: (0..2)
+            .map(|_| wolf_parsers::DbRawDataRow {
+                int_values: vec![0; ints],
+                string_values: vec![WolfString::new(text)],
+            })
+            .collect(),
+    };
+    vec![
+        ty(vec![2000, 1000, 1001], 2, "1.00"),
+        ty(vec![1000, 2000], 1, "tail"),
+    ]
+}
+
+/// The engine's native save of [`cdb_types`].
+fn native_cdb_save() -> wolf_core::save::NativeSave {
+    let bytes = engine_native_save(&SaveData {
+        cdb: Some(cdb_types()),
+        ..first_frame()
+    });
+    wolf_core::save::NativeSave::parse(&bytes)
+        .unwrap()
+        .with_encoding(WolfEncoding::Utf8)
+}
+
+/// `save` written out and read again.
+fn reread(save: &wolf_core::save::NativeSave) -> wolf_core::save::NativeSave {
+    wolf_core::save::NativeSave::parse(&save.to_bytes())
+        .unwrap()
+        .with_encoding(WolfEncoding::Utf8)
+}
+
+#[test]
+fn a_cdb_int_cell_of_a_native_save_writes_and_reads_back() {
+    let mut save = native_cdb_save();
+    assert!(save.set_int(cdb_ref(0, 1, 2), 42));
+    let save = reread(&save);
+    assert_eq!(save.get_int(cdb_ref(0, 1, 2)), Some(42));
+    assert_eq!(save.get_int(cdb_ref(0, 1, 1)), Some(0));
+    assert_eq!(save.get_int(cdb_ref(0, 0, 2)), Some(0));
+    assert_eq!(save.get_string(cdb_ref(0, 1, 0)).as_deref(), Some("1.00"));
+}
+
+#[test]
+fn a_cdb_string_cell_of_a_native_save_writes_and_reads_back() {
+    let mut save = native_cdb_save();
+    assert!(save.set_string(cdb_ref(0, 0, 0), "a much longer version"));
+    let save = reread(&save);
+    assert_eq!(
+        save.get_string(cdb_ref(0, 0, 0)).as_deref(),
+        Some("a much longer version")
+    );
+    assert_eq!(save.get_string(cdb_ref(0, 1, 0)).as_deref(), Some("1.00"));
+    assert_eq!(save.get_string(cdb_ref(1, 1, 1)).as_deref(), Some("tail"));
+}
+
+#[test]
+fn a_cdb_write_of_the_wrong_kind_or_out_of_range_changes_nothing() {
+    let mut save = native_cdb_save();
+    let before = save.to_bytes();
+    for var in [
+        cdb_ref(2, 0, 0),
+        cdb_ref(0, 2, 1),
+        cdb_ref(0, 0, 3),
+        cdb_ref(0, 0, 0),
+    ] {
+        assert!(!save.set_int(var, 1), "{var}");
+    }
+    for var in [cdb_ref(2, 0, 0), cdb_ref(0, 2, 0), cdb_ref(0, 0, 1)] {
+        assert!(!save.set_string(var, "x"), "{var}");
+    }
+    assert_eq!(save.to_bytes(), before);
+}
+
+/// The live changeable database holding [`cdb_types`].
+fn live_cdb() -> wolf_parsers::WolfDatabase {
+    let field = |value_index| wolf_parsers::database::DbFieldSchema {
+        name: WolfString::new(""),
+        field_type: 0,
+        unknown1: WolfString::new(""),
+        string_args: Vec::new(),
+        int_args: Vec::new(),
+        default_value: 0,
+        value_index,
+    };
+    let types = cdb_types()
+        .into_iter()
+        .map(|ty| wolf_parsers::database::DbType {
+            name: WolfString::new(""),
+            description: WolfString::new(""),
+            fields: ty
+                .index_infos
+                .iter()
+                .map(|&info| field(wolf_parsers::DbValueIndex::from_index_info(info)))
+                .collect(),
+            data: ty
+                .rows
+                .into_iter()
+                .map(|row| wolf_parsers::database::DbDataEntry {
+                    name: WolfString::new(""),
+                    int_values: row.int_values,
+                    string_values: row.string_values,
+                })
+                .collect(),
+            name_source: ty.name_source,
+            index_infos: ty.index_infos,
+        })
+        .collect();
+    wolf_parsers::WolfDatabase {
+        is_utf8: true,
+        types,
+    }
+}
+
+#[test]
+fn command_222_on_a_missing_slot_saves_the_live_game_first() {
+    // A title map keeps its settings in a save it never made with 220: 222
+    // writes a database cell into a missing slot, and 221 reads it back.
+    let data = first_frame();
+    let memory = MemorySaves::new();
+    let mut world = EventWorld {
+        saves: Saves::new(Rc::new(memory.clone()))
+            .with_encoding(WolfEncoding::Utf8)
+            .with_native_magic(Some(0xA0)),
+        databases: Databases::new(
+            Some(wolf_core::test_support::test_system_database()),
+            Some(live_cdb()),
+            None,
+        ),
+        ..EventWorld::default()
+    };
+    world.map_info.map_id = 1;
+    world.map_info.grid = std::sync::Arc::new(wolf_core::MapGrid {
+        size: (2, 2),
+        layers: 3,
+        tiles: (0..12).collect(),
+        tileset: data.tileset,
+        ..wolf_core::MapGrid::default()
+    });
+    world.variables.set_int(SCOPE, 2_000_000, 7);
+    world.variables.set_int(SCOPE, 2_000_001, 9);
+    let world = run_to_end(
+        &[
+            command(222, &[2_000_000, 1000, cdb_ref(0, 0, 1), 0]),
+            command(221, &[2_000_010, 1000, cdb_ref(0, 0, 1), 0]),
+            command(221, &[3_000_001, 1000, cdb_ref(0, 0, 0), 0]),
+            // A second write goes into the file as it stands.
+            command(222, &[2_000_001, 1000, cdb_ref(0, 0, 2), 0]),
+            command(221, &[2_000_011, 1000, cdb_ref(0, 0, 1), 0]),
+            command(221, &[2_000_012, 1000, cdb_ref(0, 0, 2), 0]),
+            // Self variables are refused before any file is made.
+            command(222, &[2_000_000, 1001, 1_100_000, 0]),
+        ],
+        world,
+    );
+    assert_eq!(v(&world, 10), 7);
+    assert_eq!(world.variables.string(1), "1.00");
+    assert_eq!((v(&world, 11), v(&world, 12)), (7, 9));
+    assert!(memory.file("Save/SaveData1001.sav").is_none());
+    let bytes = memory.file("Save/SaveData1000.sav").unwrap();
+    assert!(wolf_core::save::NativeSave::parse(&bytes).is_ok());
+    let saved = SaveData::from_bytes(&bytes, WolfEncoding::Utf8).unwrap();
+    assert_eq!(saved.map_id, 1);
+    assert_eq!(
+        world.variables.system.get(&24),
+        None,
+        "the running game keeps its own"
+    );
+}
