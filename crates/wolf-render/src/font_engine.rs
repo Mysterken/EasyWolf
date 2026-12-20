@@ -1267,15 +1267,29 @@ impl FontEngine {
 
     /// The pixels per em face `used` is measured and drawn at for a font
     /// `size`: the size, but for a face GDI sizes by a cell shorter than its
-    /// em ([`FontFace::gdi_em`]), asked for at `N` times the size as `DxLib`
+    /// em ([`FontFace::gdi_em`]) or a slot's face with a line gap
+    /// ([`FontFace::slot_em`]), asked for at `N` times the size as `DxLib`
     /// does; a linked face is also scaled ([`GDI_LINK_SCALE`]).
     fn em_px(&self, used: usize, size: i32) -> f32 {
         let n = px(self.supersample());
         let em = match self.held_face(used) {
+            Some(face) if used < FONT_SLOTS => {
+                face.slot_em(size.saturating_mul(self.supersample())) / n
+            }
             Some(face) => face.gdi_em(px(size) * n) / n,
             None => px(size),
         };
         em * Self::link_scale(used)
+    }
+
+    /// The baseline's distance below the top of a cell of `size` in `face`, the font `used`.
+    fn baseline(&self, used: usize, face: &FontFace, size: i32) -> i32 {
+        if used < FONT_SLOTS
+            && let Some(ascent) = face.slot_ascent(size, self.supersample())
+        {
+            return ascent;
+        }
+        ascent(face, size)
     }
 
     /// The factor GDI font linking scales the face `used` by: [`GDI_LINK_SCALE`]
@@ -1450,14 +1464,12 @@ impl FontEngine {
         let left = x.saturating_add(raster.xmin);
         // The baseline is the requested font's, so a fallback's glyphs sit on
         // the line of the text around them.
-        let baseline_face = self
-            .fonts
-            .get(slot)
-            .and_then(Option::as_deref)
-            .or_else(|| self.fonts[0].as_deref())
-            .unwrap_or(face);
+        let (baseline_used, baseline_face) = [slot, 0]
+            .into_iter()
+            .find_map(|s| Some((s, self.fonts.get(s)?.as_deref()?)))
+            .unwrap_or((used, face));
         let top = y
-            .saturating_add(ascent(baseline_face, size))
+            .saturating_add(self.baseline(baseline_used, baseline_face, size))
             .saturating_sub(raster.ymin)
             .saturating_sub(to_i32_usize(raster.height));
         let threshold = if self.on_logical_layer.get() {

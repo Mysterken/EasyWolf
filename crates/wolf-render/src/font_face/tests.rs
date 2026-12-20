@@ -113,3 +113,16 @@ fn a_font_that_is_not_one_is_refused() {
     assert!(FontFace::from_bytes(b"not a font", 0).is_err());
     assert!(FontFace::from_bytes(&synthetic_font("Test Sans"), 3).is_err());
 }
+
+#[test]
+fn a_line_gap_asks_for_a_taller_font() {
+    // A cell of 1101 + 328 on an em of 1024 with a gap of 92, at size 22 supersampled by 8.
+    let gap = LineGap {
+        excess: 92,
+        extent: 1429,
+        units_per_em: 1024,
+        win_ascent: 1101,
+    };
+    assert_eq!(gap.cell(176), Cell { em: 193, added: 93 });
+    assert_eq!(gap.baseline(22, 8), 21);
+}

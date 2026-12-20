@@ -94,6 +94,8 @@ pub struct FontFace {
     win_ascent: Option<u16>,
     /// `OS/2` `usWinDescent`, `None` without an `OS/2` table.
     win_descent: Option<u16>,
+    /// The line gap GDI adds to the cell, `None` when it adds none.
+    line_gap: Option<LineGap>,
     /// The character map of every `cmap` subtable, by character.
     glyphs: Vec<(char, NonZeroU16)>,
     /// The hinting state of the last sizes drawn hinted, by pixels per em.
@@ -138,6 +140,18 @@ impl FontFace {
         let win_ascent = os2.as_ref().map(Os2::us_win_ascent);
         let win_descent = os2.as_ref().map(Os2::us_win_descent);
         let name = font.name().ok().and_then(|name| full_name(&name));
+        let line_gap = win_extent.and_then(|extent| {
+            let hhea = font.hhea().ok()?;
+            let excess = i64::from(hhea.line_gap().to_i16())
+                - (i64::from(extent)
+                    - (i64::from(hhea.ascender().to_i16()) - i64::from(hhea.descender().to_i16())));
+            (excess > 0).then(|| LineGap {
+                excess,
+                extent: i64::from(extent),
+                units_per_em: i64::from(units_per_em.max(1)),
+                win_ascent: i64::from(win_ascent.unwrap_or_default()),
+            })
+        });
         Ok(Self {
             index,
             name,
@@ -147,6 +161,7 @@ impl FontFace {
             win_extent,
             win_ascent,
             win_descent,
+            line_gap,
             glyphs,
             hinters: Mutex::new(Vec::new()),
             bytes,
@@ -218,6 +233,26 @@ impl FontFace {
                 (height * self.units_per_em / extent as f32).round()
             }
             _ => height,
+        }
+    }
+
+    /// [`Self::gdi_em`] of a font the game asks for by name: a face with a
+    /// line gap is asked for again, taller ([`LineGap`]).
+    pub(crate) fn slot_em(&self, height: i32) -> f32 {
+        // A supersampled text size is far below the 2^24 an `f32` holds exactly.
+        #[allow(clippy::as_conversions, clippy::cast_precision_loss)]
+        match self.line_gap {
+            Some(gap) => gap.cell(i64::from(height)).em as f32,
+            None => self.gdi_em(height as f32),
+        }
+    }
+
+    /// [`Self::gdi_ascent`] of a font the game asks for by name, measured at
+    /// `supersample` times `size`.
+    pub(crate) fn slot_ascent(&self, size: i32, supersample: i32) -> Option<i32> {
+        match self.line_gap {
+            Some(gap) => Some(gap.baseline(i64::from(size.max(1)), i64::from(supersample.max(1)))),
+            None => self.gdi_ascent(size),
         }
     }
 
@@ -332,6 +367,59 @@ impl FontFace {
         }
         hinters.push((key, instance));
         hinters.last().map(|(_, instance)| draw(instance))
+    }
+}
+
+/// A face whose `hhea` line gap exceeds what its Windows cell already holds, in font units.
+/// GDI reports that excess as external leading, and the game, finding leading, asks for the
+/// font again with a height that restores the em, so the face is drawn larger than the size asked.
+#[derive(Debug, Clone, Copy)]
+struct LineGap {
+    /// The line gap the Windows cell does not already hold.
+    excess: i64,
+    /// `usWinAscent + usWinDescent`, above 0.
+    extent: i64,
+    units_per_em: i64,
+    win_ascent: i64,
+}
+
+/// The font GDI makes for a face with a [`LineGap`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Cell {
+    /// Pixels per em.
+    em: i64,
+    /// The rows the second request added to the height.
+    added: i64,
+}
+
+/// `value / divisor` rounded to the nearest, halves up, as GDI rounds. Both are positive.
+fn rounded(value: i64, divisor: i64) -> i64 {
+    (value + divisor / 2) / divisor
+}
+
+impl LineGap {
+    /// The font made for a cell `height` pixels tall.
+    fn cell(self, height: i64) -> Cell {
+        let first_em = rounded(height * self.units_per_em, self.extent);
+        let leading = (height - first_em) + rounded(self.excess * height, self.extent);
+        let taller = if leading > 0 && leading < height {
+            height * height / (height - leading)
+        } else {
+            height
+        };
+        Cell {
+            em: rounded(taller * self.units_per_em, self.extent),
+            added: taller - height,
+        }
+    }
+
+    /// The baseline's distance below the cell's top at `size`, the font made at `supersample`
+    /// times the size: the scaled `usWinAscent` less half of the added height.
+    fn baseline(self, size: i64, supersample: i64) -> i32 {
+        let cell = self.cell(size.saturating_mul(supersample));
+        let ascent = rounded(cell.em * self.win_ascent, supersample * self.units_per_em);
+        let baseline = ascent - ((cell.added / supersample) >> 1);
+        i32::try_from(baseline).unwrap_or(i32::MAX)
     }
 }
 
