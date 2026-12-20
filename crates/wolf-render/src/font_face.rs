@@ -94,6 +94,8 @@ pub struct FontFace {
     win_ascent: Option<u16>,
     /// `OS/2` `usWinDescent`, `None` without an `OS/2` table.
     win_descent: Option<u16>,
+    /// `OS/2` `usWeightClass`, 400 without an `OS/2` table.
+    weight: u16,
     /// The line gap GDI adds to the cell, `None` when it adds none.
     line_gap: Option<LineGap>,
     /// The character map of every `cmap` subtable, by character.
@@ -152,6 +154,7 @@ impl FontFace {
                 win_ascent: i64::from(win_ascent.unwrap_or_default()),
             })
         });
+        let weight = os2.as_ref().map_or(400, Os2::us_weight_class);
         Ok(Self {
             index,
             name,
@@ -161,6 +164,7 @@ impl FontFace {
             win_extent,
             win_ascent,
             win_descent,
+            weight,
             line_gap,
             glyphs,
             hinters: Mutex::new(Vec::new()),
@@ -176,6 +180,11 @@ impl FontFace {
     /// The name the face gives itself (name ID 4, its first Unicode record).
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
+    }
+
+    /// The weight the face gives itself (`OS/2` `usWeightClass`, 400 without the table).
+    pub(crate) fn weight(&self) -> u16 {
+        self.weight
     }
 
     /// The ascent (positive) and descent (negative) of the face's horizontal lines scaled to `px`

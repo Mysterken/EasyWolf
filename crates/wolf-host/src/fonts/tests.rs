@@ -1712,3 +1712,13 @@ fn the_quick_index_is_completed_by_full_name() {
     .unwrap();
     assert_eq!((face.family.as_str(), face.weight), ("Probe Serif", 700));
 }
+
+#[test]
+fn font_thickness_six_keeps_the_regular_face_of_a_family_with_bold() {
+    let game = weighted_library(&[("Family", &[400, 700])]);
+    let mut engine = FontEngine::new();
+    assign_fonts(&mut engine, &names(["Family", "", "", ""]), &game, None);
+    engine.set_thickness_variable(6);
+    let face = primary_face("Family", &game, None, DEFAULT_UI_FONT_WEIGHT).unwrap();
+    assert_eq!(face.weight, 400);
+}

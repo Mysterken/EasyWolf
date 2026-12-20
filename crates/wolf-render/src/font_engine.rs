@@ -59,6 +59,13 @@ const HANGUL_FALLBACK: usize = FONT_SLOTS + 2;
 /// The slots, the fallback, the symbol fallback and the Hangul fallback.
 const TOTAL_SLOTS: usize = FONT_SLOTS + 3;
 
+/// The "Font Thickness" from which the primary font is bold: the variable is `lfWeight` in
+/// hundreds, and GDI emboldens a face no heavier than [`REGULAR_WEIGHT`] from 600.
+const SYNTHETIC_BOLD_THICKNESS: i32 = 6;
+
+/// The heaviest `usWeightClass` GDI emboldens.
+const REGULAR_WEIGHT: u16 = 400;
+
 /// How much larger Windows draws a font linked to the primary one than the
 /// size asked for. GDI font linking scales a linked face (Meiryo UI under
 /// Segoe UI) so its cell height matches the primary font's; measured with
@@ -1137,7 +1144,8 @@ impl FontEngine {
     }
 
     /// Sets system variable 125 "Font Thickness": the rasterized glyphs are thickened by
-    /// [`Self::thickness_dilation`] of it, so the glyphs kept for the old value are dropped.
+    /// [`Self::thickness_dilation`] of it and, from 6, the primary font is emboldened, so the
+    /// glyphs kept for the old value are dropped.
     pub fn set_thickness_variable(&mut self, value: i32) {
         let value = value.clamp(1, 10);
         if self.thickness != value {
@@ -1259,7 +1267,9 @@ impl FontEngine {
                 let n = self.supersample();
                 // The linked face is scaled before its advance is measured.
                 let em = self.em_px(used, size) * px(n);
-                (round_px(face.advance_width(c, em)) + n / 4) / n
+                // GDI's synthetic bold moves the pen one pixel further at the size measured.
+                let bold = i32::from(self.synthetic_bold(used, face));
+                (round_px(face.advance_width(c, em)) + bold + n / 4) / n
             }
             None => bitmap_advance(size),
         }
@@ -1290,6 +1300,12 @@ impl FontEngine {
             return ascent;
         }
         ascent(face, size)
+    }
+
+    /// Whether `face`, the font `used`, is emboldened: the primary font alone, by the
+    /// "Font Thickness" variable.
+    fn synthetic_bold(&self, used: usize, face: &FontFace) -> bool {
+        used == 0 && self.thickness >= SYNTHETIC_BOLD_THICKNESS && face.weight() <= REGULAR_WEIGHT
     }
 
     /// The factor GDI font linking scales the face `used` by: [`GDI_LINK_SCALE`]
@@ -1521,7 +1537,11 @@ impl FontEngine {
                 // A linked face is drawn as large as it is measured ([`GDI_LINK_SCALE`]).
                 let glyph = face.rasterize_with(c, self.em_px(used, size), self.hinting);
                 let mut plain = Raster::new(glyph);
-                let dilation = self.thickness_dilation();
+                let mut dilation = self.thickness_dilation();
+                if self.synthetic_bold(used, face) {
+                    // About one supersampled pixel thicker, half of it on each side.
+                    dilation += 0.5 / px(self.supersample());
+                }
                 if dilation > 0.0 && plain.width > 0 && plain.height > 0 {
                     plain = plain.thickened(dilation);
                 }
