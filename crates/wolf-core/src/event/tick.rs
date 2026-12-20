@@ -54,7 +54,11 @@ impl EventRunner {
     ///    then its flash and shake;
     /// 3. the main event (`Self::run_main_event`); an open
     ///    message or choice window holds it without seeing the presses;
-    /// 4. the parallel common events (list; each
+    /// 4. the parallel common events active since the last
+    ///    [`ParallelCommonEvents::refresh`](crate::ParallelCommonEvents::refresh),
+    ///    which runs before step 1 and whenever the main event is idle and
+    ///    about to start the next one, never between steps 3 and 4 otherwise
+    ///    (list; each
     ///    sees the tick's presses);
     /// 5. routes events gave (command 201) start, then the hero's input half
     ///    (`Self::steer_hero`), then the choice and
@@ -90,6 +94,7 @@ impl EventRunner {
         self.world.screen_shake.tick();
         self.world.map_zoom.tick();
         self.world.screen_scroll.tick();
+        self.parallel.refresh(&self.world, self.map_id);
         let map_parallel = self.update_map_events(player, events, collision, &keys.read_control);
         let steering = self.hero_direction(&keys.control);
         self.move_hero(player, steering, events, collision);

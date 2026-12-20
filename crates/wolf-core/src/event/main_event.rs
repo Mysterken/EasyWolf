@@ -73,6 +73,7 @@ impl EventRunner {
         self.apply_event_transfers(player, events);
         self.apply_character_effects(events);
         self.apply_start_requests(events);
+        self.parallel.refresh(&self.world, self.map_id);
         if let Some(id) = self.world.reserved_common_event.take() {
             let hero_triggers = [
                 TRIGGER_ACTION_KEY,

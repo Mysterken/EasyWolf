@@ -11,7 +11,7 @@
 //! panicking.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::{BuildHasher, Hash};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -588,6 +588,19 @@ impl<K: Persist + Ord, V: Persist> Persist for BTreeMap<K, V> {
 
     fn load(r: &mut Reader<'_>) -> Result<Self, StateError> {
         load_all::<(K, V), _>(r)
+    }
+}
+
+impl<T: Persist + Ord> Persist for BTreeSet<T> {
+    fn save(&self, w: &mut Writer) {
+        w.count(self.len());
+        for value in self {
+            value.save(w);
+        }
+    }
+
+    fn load(r: &mut Reader<'_>) -> Result<Self, StateError> {
+        load_all::<T, _>(r)
     }
 }
 

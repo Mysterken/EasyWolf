@@ -4,15 +4,17 @@
 //! "Parallel Process" trigger run the same way, see [`ParallelMapEvents`].
 //!
 //! Each parallel common event has its own interpreter, kept for the whole
-//! game: it runs the event from its first command while its trigger allows
-//! ([`CommonEventDef::may_start`]), and on reaching the end (or `172` in
-//! its root frame) starts again on the next tick if the trigger still
-//! allows. Waits, key waits, loops and calls work as in the main event; the
+//! game. Which events hold a live slot is decided apart from running them:
+//! [`ParallelCommonEvents::refresh`] activates an event while its trigger
+//! allows ([`CommonEventDef::may_start`]) and destroys its run once it does
+//! not. [`ParallelCommonEvents::tick`] runs the active events, whatever their
+//! condition says by then; on reaching the end (or `172` in its root frame)
+//! a run starts again on the next tick. Waits, key waits, loops and calls work as in the main event; the
 //! common self variables are the event's own, so they carry over from one
 //! pass to the next (Sample Game CE 48 "Base System Auto-Init" sets `C[99]`
 //! once done, and on later passes finds it set and waits for good).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::audio::SoundEffect;
@@ -75,6 +77,8 @@ pub struct ParallelCommonEvents {
     /// One interpreter per parallel common event met so far, by ID. Kept
     /// while the event is idle, so each skipped command is reported once.
     runs: BTreeMap<u32, EventInterpreter>,
+    /// The events holding a live slot, as of the last [`Self::refresh`].
+    active: BTreeSet<u32>,
     /// The triggered events of the tick in progress, kept between ticks (empty then) so that
     /// listing them takes no allocation.
     listed: Vec<Arc<CommonEventDef>>,
@@ -93,13 +97,35 @@ impl ParallelCommonEvents {
         for run in self.runs.values_mut() {
             run.purge();
         }
+        self.active.clear();
         self.listed.clear();
     }
 
-    /// Advances every parallel common event by one tick, in ID order: an
-    /// idle one starts if its trigger allows, a running one whose
-    /// [`Trigger::Parallel`] condition no longer holds is purged, then a
-    /// running one resumes with `input` until it waits, shows a message or
+    /// Creates and destroys the live slots: a [`Trigger::ParallelAlways`]
+    /// event gets one, a [`Trigger::Parallel`] one gets one while its
+    /// condition holds, and loses it, its run stopped where it stands, once
+    /// the condition fails.
+    pub fn refresh(&mut self, world: &EventWorld, map_id: u32) {
+        let scope = trigger_scope(map_id);
+        for event in world.common_events.triggered() {
+            let holds = match event.trigger {
+                Trigger::ParallelAlways => true,
+                Trigger::Parallel => event.may_start(&world.variables, &world.common_selves, scope),
+                Trigger::Autorun | Trigger::CallOnly => continue,
+            };
+            if holds {
+                self.active.insert(event.id);
+            } else if self.active.remove(&event.id)
+                && let Some(run) = self.runs.get_mut(&event.id)
+            {
+                run.purge();
+            }
+        }
+    }
+
+    /// Advances every active parallel common event ([`Self::refresh`]) by one
+    /// tick, in ID order: an idle one starts from its first command, then it
+    /// resumes with `input` until it waits, shows a message or
     /// ends.
     ///
     /// Returns the first [`InterpreterSignal::MapTransfer`] requested; the
@@ -131,9 +157,7 @@ impl ParallelCommonEvents {
             world
                 .common_events
                 .triggered()
-                .filter(|event| {
-                    matches!(event.trigger, Trigger::Parallel | Trigger::ParallelAlways)
-                })
+                .filter(|event| self.active.contains(&event.id))
                 .cloned(),
         );
         let mut transfer = None;
@@ -142,17 +166,6 @@ impl ParallelCommonEvents {
                 .runs
                 .entry(event.id)
                 .or_insert_with(EventInterpreter::parallel_common);
-            // A `Parallel` event whose condition fails is not run, and one
-            // in flight stops where it stands (it starts over when the
-            // condition holds again). `ParallelAlways` has no condition.
-            if event.trigger == Trigger::Parallel
-                && !event.may_start(&world.variables, &world.common_selves, scope)
-            {
-                if run.is_running() {
-                    run.purge();
-                }
-                continue;
-            }
             if !run.is_running() {
                 run.start_common(scope, event);
             }
@@ -515,7 +528,7 @@ impl ParallelMapEvents {
 }
 
 // The listed common events are a scratch list the tick refills.
-crate::savestate::codec::persist_struct!(ParallelCommonEvents { runs } skip { listed });
+crate::savestate::codec::persist_struct!(ParallelCommonEvents { runs, active } skip { listed });
 // The shared command lists are a cache: a run that starts again makes its own.
 crate::savestate::codec::persist_struct!(ParallelMapEvents { runs } skip { commands });
 
@@ -551,6 +564,7 @@ mod tests {
 
     fn run_ticks(parallel: &mut ParallelCommonEvents, world: &mut EventWorld, ticks: u32) {
         for _ in 0..ticks {
+            parallel.refresh(world, MAP);
             parallel.tick(&ControlInput::NONE, world, MAP);
         }
     }
@@ -580,6 +594,7 @@ mod tests {
         );
         let mut world = world_with(&[init]);
         let mut parallel = ParallelCommonEvents::new();
+        parallel.refresh(&world, MAP);
         parallel.tick(&ControlInput::NONE, &mut world, MAP);
         assert_eq!(v(&world, 0), 1, "initialized on the first tick");
         run_ticks(&mut parallel, &mut world, 600);
@@ -608,6 +623,7 @@ mod tests {
         // Pass 1 on tick 1, the wait holds ticks 1-2, the event ends on tick 3; pass 2 on tick 4.
         let counts: Vec<i32> = (0..9)
             .map(|_| {
+                parallel.refresh(&world, MAP);
                 parallel.tick(&ControlInput::NONE, &mut world, MAP);
                 v(&world, 0)
             })
@@ -722,6 +738,7 @@ mod tests {
         let scope = trigger_scope(MAP);
         world.variables.set_int(scope, 2_000_003, 1);
         let mut parallel = ParallelCommonEvents::new();
+        parallel.refresh(&world, MAP);
         parallel.tick(&ControlInput::NONE, &mut world, MAP);
         assert_eq!(v(&world, 0), 1);
         assert!(parallel.is_running(215), "waiting a frame");
@@ -731,6 +748,7 @@ mod tests {
         assert_eq!((v(&world, 0), v(&world, 1)), (1, 0), "no command ran");
         // It starts over, from its first command, when the condition holds.
         world.variables.set_int(scope, 2_000_003, 1);
+        parallel.refresh(&world, MAP);
         parallel.tick(&ControlInput::NONE, &mut world, MAP);
         assert_eq!(v(&world, 0), 2);
     }
@@ -772,6 +790,7 @@ mod tests {
         );
         world.saves = crate::save::Saves::new(std::rc::Rc::new(memory));
         let mut parallel = ParallelCommonEvents::new();
+        parallel.refresh(&world, MAP);
         let signal = parallel.tick(&ControlInput::NONE, &mut world, MAP);
         assert!(matches!(signal, Some(InterpreterSignal::GameLoaded { .. })));
         assert_eq!(v(&world, 0), 0, "the load ended its event");
