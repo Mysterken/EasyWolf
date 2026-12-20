@@ -1069,3 +1069,56 @@ fn the_border_width_code_is_text_in_v2_data() {
     );
     assert_eq!(messages_with(&[message(raw)], world_at(373)), ["abc"]);
 }
+
+/// Runs `commands`, ticks the pictures `ticks` times and returns the world.
+fn world_ticked(commands: &[EventCommand], ticks: usize) -> EventWorld {
+    let mut world = world_after(commands);
+    for _ in 0..ticks {
+        world.pictures.tick();
+    }
+    world
+}
+
+fn show_at_x(id: i32, x: i32) -> EventCommand {
+    picture(&[0, id, 0, 1, 1, 0, 255, x, 0, 100, 0], "A.png")
+}
+
+/// `Erase` of pictures 10..=20 after 10 ticks: `[header, id, ticks, delay, _, last ID]`.
+fn delayed_range_erase() -> EventCommand {
+    command(150, &[0x100_0002, 10, 0, 10, 0, 20])
+}
+
+#[test]
+fn a_delayed_erase_skips_pictures_shown_after_it() {
+    let world = world_ticked(&[delayed_range_erase(), show_at_x(15, 0)], 30);
+    assert!(world.pictures.get(15).is_some());
+}
+
+#[test]
+fn a_delayed_erase_takes_the_pictures_shown_before_it() {
+    let commands = [show_at_x(11, 0), delayed_range_erase(), show_at_x(15, 0)];
+    let world = world_ticked(&commands, 30);
+    assert!(world.pictures.get(11).is_none());
+    assert!(world.pictures.get(15).is_some());
+}
+
+#[test]
+fn a_delayed_erase_reaches_a_waiting_show() {
+    // The show's delay (argument 13) is 5 ticks.
+    let show = picture(&[0, 12, 0, 1, 1, 0, 255, 0, 0, 100, 0, 0, 0, 5], "A.png");
+    let world = world_ticked(&[show, delayed_range_erase()], 30);
+    assert!(world.pictures.get(12).is_none());
+}
+
+#[test]
+fn a_delayed_move_skips_pictures_shown_after_it() {
+    // Move 10..=20 to x 50 after 10 ticks.
+    let delayed = command(
+        150,
+        &[0x100_0001, 10, 0, 1, 1, 0, 255, 50, 0, 100, 0, 0, 0, 10, 20],
+    );
+    let commands = [show_at_x(11, 0), delayed, show_at_x(15, 7)];
+    let world = world_ticked(&commands, 30);
+    assert_eq!(world.pictures.get(11).map(|p| p.look.x), Some(50));
+    assert_eq!(world.pictures.get(15).map(|p| p.look.x), Some(7));
+}
