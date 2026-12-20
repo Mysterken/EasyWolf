@@ -1893,3 +1893,45 @@ fn a_same_map_transfer_keeps_the_self_variables() {
     assert_eq!(self_variable(&world, 1, 0, 1), 8);
     assert_eq!(self_variable(&world, 1, SCOPE.event_id, 2), 9);
 }
+
+/// Command 1000 with sub-op `op` and the string `arguments`.
+fn pro_command(op: i32, arguments: &str) -> EventCommand {
+    let mut command = command(1000, &[op]);
+    command.str_args = vec![wolf_parsers::WolfString::new(arguments)];
+    command
+}
+
+#[test]
+fn command_1000_sub_op_6_asks_for_a_restart_with_its_arguments() {
+    let mut world = EventWorld::default();
+    world.variables.set_int(SCOPE, 2_000_000, 7);
+    let mut interpreter = EventInterpreter::new();
+    interpreter.start(SCOPE, &[pro_command(6, r#"-basic "R\v[0]" -basic2 "B""#)]);
+    assert_eq!(
+        interpreter.resume(&NONE, &mut world),
+        Some(InterpreterSignal::RestartGame {
+            arguments: r#"-basic "R7" -basic2 "B""#.to_owned()
+        })
+    );
+}
+
+#[test]
+fn other_command_1000_sub_ops_do_nothing() {
+    let commands = [
+        pro_command(0, "-basic x"),
+        command(121, &[2_000_000, 1, 0, 0]),
+    ];
+    let world = run_to_end(&commands, EventWorld::default());
+    assert_eq!(v(&world, 0), 1);
+}
+
+#[test]
+fn system_strings_73_and_76_name_the_basic_folder_and_the_language() {
+    let mut world = EventWorld::default();
+    world.variables.basic_folder = "R18".to_owned();
+    world.variables.system_language = crate::SystemLanguage::English;
+    assert_eq!(world.variables.system_string(73), "R18");
+    assert_eq!(world.variables.system_string(76), "English");
+    world.reset_game();
+    assert_eq!(world.variables.system_string(73), "R18");
+}

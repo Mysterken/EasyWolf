@@ -23,6 +23,7 @@ impl EventWorld {
     pub fn reset_game(&mut self) {
         // A fact of the machine, which a new game keeps.
         let system_language = self.variables.system_language;
+        let basic_folder = std::mem::take(&mut self.variables.basic_folder);
         *self = Self {
             common_events: std::mem::take(&mut self.common_events),
             databases: std::mem::take(&mut self.databases),
@@ -38,6 +39,7 @@ impl EventWorld {
             ..Self::default()
         };
         self.variables.system_language = system_language;
+        self.variables.basic_folder = basic_folder;
     }
 }
 

@@ -43,6 +43,17 @@ pub trait GameFiles: fmt::Debug + Send + Sync {
     /// The bytes of the file at `path`; `None` when there is none.
     fn read(&self, path: &str) -> Option<Vec<u8>>;
 
+    /// The name of the folder read as `BasicData` ([`use_basic_folder`]).
+    fn basic_folder(&self) -> &str {
+        BASIC_DATA
+    }
+
+    /// The files as they were before [`use_basic_folder`] swapped their base data folder;
+    /// `None` when it did not.
+    fn without_basic_folder(&self) -> Option<Arc<dyn GameFiles>> {
+        None
+    }
+
     /// The paths (each starting with `dir/`) of the entries directly inside
     /// `dir`, sorted; empty when `dir` does not exist. The empty `dir` is the
     /// folder itself, its entries named without a prefix.
@@ -585,6 +596,14 @@ impl BasicFolderFiles {
 impl GameFiles for BasicFolderFiles {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
         self.inner.read(&self.remap(path))
+    }
+
+    fn basic_folder(&self) -> &str {
+        &self.folder
+    }
+
+    fn without_basic_folder(&self) -> Option<Arc<dyn GameFiles>> {
+        Some(Arc::clone(&self.inner))
     }
 
     fn list(&self, dir: &str) -> Vec<String> {

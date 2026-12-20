@@ -2224,4 +2224,74 @@ mod tests {
         assert_eq!(map_center(&synthetic), (10, 7));
         assert_eq!(map_center(&AssetLoader::create_synthetic_map(1, 1)), (1, 1));
     }
+
+    /// A game on the fixture's map whose `BasicData` and `R18` folders name different base
+    /// tile images, started with command 1000 `[6]` running `arguments`.
+    fn restarted_with(arguments: &str) -> crate::EngineHost {
+        let fixture = fixture_in_memory();
+        let map = fixture.read("MapData/SampleMap.mps").expect("fixture map");
+        let mut files = MemoryFiles::new();
+        files.insert("MapData/SampleMap.mps", map);
+        for (folder, base) in [("BasicData", "normal.png"), ("R18", "alt.png")] {
+            files.insert(
+                &format!("{folder}/TileSetData.dat"),
+                tileset_data_bytes(base, &[]),
+            );
+        }
+        let mut host = crate::EngineHost::new(AssetLoader::load_from(Some(Arc::new(files))));
+        host.events.world.variables.globals.insert(0, 5);
+        let mut restart = wolf_parsers::EventCommand {
+            command_type: 1000,
+            int_args: vec![6],
+            branch_depth: 0,
+            str_args: vec![WolfString::new(arguments)],
+            route: None,
+        };
+        let mut page = sheet_page("");
+        page.trigger_type = wolf_core::event::TRIGGER_PARALLEL;
+        page.commands = vec![restart.clone()];
+        restart.str_args.clear();
+        host.map.events = vec![wolf_parsers::map::WolfMapEvent {
+            id: 1,
+            name: WolfString::new("restart"),
+            x: 0,
+            y: 0,
+            pages: vec![page],
+        }];
+        host.events.reset_actors(&host.map.events);
+        host.step();
+        host
+    }
+
+    fn base_tile_file(host: &crate::EngineHost) -> &str {
+        host.tileset.base_tileset_file.as_str()
+    }
+
+    #[test]
+    fn restart_with_arguments_loads_the_alternate_basic_folder() {
+        let host = restarted_with(r#"-basic "R18" -basic2 "Other""#);
+        assert_eq!(base_tile_file(&host), "alt.png");
+        assert_eq!(host.events.world.variables.system_string(73), "R18");
+        assert_eq!(
+            host.events.world.variables.globals.get(&0),
+            None,
+            "a full boot"
+        );
+    }
+
+    #[test]
+    fn basic_argument_falls_back() {
+        for (arguments, folder, base) in [
+            (r#"-basic "Missing" -basic2 "R18""#, "R18", "alt.png"),
+            (
+                r#"-basic "Missing" -basic2 "Gone""#,
+                "BasicData",
+                "normal.png",
+            ),
+        ] {
+            let host = restarted_with(arguments);
+            assert_eq!(base_tile_file(&host), base, "{arguments}");
+            assert_eq!(host.events.world.variables.system_string(73), folder);
+        }
+    }
 }

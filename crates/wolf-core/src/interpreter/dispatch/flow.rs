@@ -27,6 +27,12 @@ pub(super) fn step_flow_control(
             return Step::Ran(true);
         }
         OPCODE_CALL | OPCODE_CALL_BY_NAME => call(cx, event, world),
+        OPCODE_PRO_SYSTEM if command.int_args.first() == Some(&PRO_SYSTEM_RESTART) => {
+            split_world!(world, cx => scope);
+            let raw = command.str_args.first().map_or("", |s| s.as_str());
+            let arguments = expand_values(raw, |name, arg| scope.value(name, arg));
+            return Step::Ended(InterpreterSignal::RestartGame { arguments });
+        }
         OPCODE_BLANK
         | OPCODE_COMMENT
         | OPCODE_LEGACY_COMMENT
@@ -37,7 +43,7 @@ pub(super) fn step_flow_control(
         | OPCODE_CHECKPOINT
         | OPCODE_AUDIO_LEGACY_DIALOG
         | OPCODE_PRO_INIT
-        | OPCODE_PRO_SAVE_THUMBNAIL
+        | OPCODE_PRO_SYSTEM
         | OPCODE_PRO_SKIP_MARKER => true,
         // A code below the first dispatched one has no case: it is skipped, its arguments unread.
         code if code < OPCODE_FIRST_DISPATCHED => true,
