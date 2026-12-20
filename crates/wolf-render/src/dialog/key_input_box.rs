@@ -69,10 +69,14 @@ pub fn render_text_entry(
             text: DIALOG_TEXT,
             ime_bg: None,
             underline: DIALOG_TEXT,
+            cursor: DIALOG_TEXT,
         },
     };
     draw_entry_line(dest, fonts, &line, (text, cursor), preedit, show_cursor);
 }
+
+/// The caret's width in pixels.
+const CARET_WIDTH: i32 = 2;
 
 /// The colors a typed line is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,8 +85,10 @@ pub struct EntryColors {
     pub text: Color,
     /// A fill behind the composition, when the game defines one.
     pub ime_bg: Option<Color>,
-    /// The composition's underline and the bar cursor.
+    /// The composition's underline.
     pub underline: Color,
+    /// The caret.
+    pub cursor: Color,
 }
 
 /// Where and how wide a typed line goes, and in what.
@@ -99,7 +105,7 @@ pub(super) struct EntryLine {
 /// The typed text of a keyboard input as Game.exe draws it for command 122 source 3
 /// (`DrawKeyInputString`): no window, the text starting at (`x`, `y`) in logical pixels
 /// (times `scale`), in the game's base font size, running to the right edge of `dest`.
-/// `text` has the bar `cursor` before its `cursor`-th character when `show_cursor`; `preedit` is
+/// `text` has the caret before its `cursor`-th character when `show_cursor`; `preedit` is
 /// the input method's composition, underlined at the cursor.
 #[allow(clippy::too_many_arguments)]
 pub fn render_key_input_at(
@@ -130,8 +136,9 @@ pub fn render_key_input_at(
     draw_entry_line(dest, fonts, &line, (text, cursor), preedit, show_cursor);
 }
 
-/// Draws one typed line with its composition, underline and cursor bar, scrolled to keep the
-/// bar in view.
+/// Draws one typed line with its composition, underline and caret, scrolled to keep the
+/// caret in view. The caret is 2 pixels wide and one glyph cell tall, as `DrawKeyInputString`
+/// draws it.
 pub(super) fn draw_entry_line(
     dest: &mut FrameBuffer,
     fonts: &FontEngine,
@@ -208,8 +215,10 @@ pub(super) fn draw_entry_line(
     }
     if show_cursor {
         let cursor_x = left + to_i32(width_of(&chars[first..bar.max(first)]));
-        for row in -1..size + 1 {
-            dest.blend_pixel(cursor_x, line_y + row, colors.underline);
+        for row in 0..size {
+            for column in 0..CARET_WIDTH {
+                dest.blend_pixel(cursor_x + column, line_y + row, colors.cursor);
+            }
         }
     }
 }

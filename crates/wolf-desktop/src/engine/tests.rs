@@ -2555,3 +2555,29 @@ fn the_mouse_reaches_the_game_while_the_keyboard_input_is_open() {
     assert_eq!(vars.system_var(wolf_core::system_info::SYSTEM_MOUSE_Y), 77);
     assert_eq!((host.player.tile_x, host.player.tile_y), (px, py));
 }
+
+#[test]
+fn the_key_input_caret_does_not_blink() {
+    let mut host = synthetic_host();
+    host.text_entry = Some(TextEntry::new(&wolf_core::TextInputRequest {
+        max_chars: 30,
+        cancellable: false,
+        initial: None,
+    }));
+    for (variable, at) in [
+        (wolf_core::system_info::SYSTEM_KEYBOARD_INPUT_X, 40),
+        (wolf_core::system_info::SYSTEM_KEYBOARD_INPUT_Y, 40),
+    ] {
+        host.events.world.variables.system.insert(variable, at);
+    }
+    // Tick 30 falls in the second half of the indicator blink period.
+    host.tick_count = 30;
+    host.render();
+    let with_entry = host.framebuffer.clone();
+    host.text_entry = None;
+    host.render();
+    assert!(
+        with_entry.pixels != host.framebuffer.pixels,
+        "the caret shows"
+    );
+}

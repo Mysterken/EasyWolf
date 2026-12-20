@@ -2090,3 +2090,48 @@ fn the_text_entry_cursor_follows_proportional_widths() {
     assert_eq!(fb.get_pixel(x, line_y), Some(DIALOG_TEXT));
     assert_eq!(fb.get_pixel(x, line_y + 15), Some(DIALOG_TEXT));
 }
+
+#[test]
+fn the_key_input_caret_is_a_two_pixel_rectangle_in_the_cursor_color_one_cell_tall() {
+    const CURSOR: Color = Color::rgb(10, 200, 30);
+    let fonts = bitmap();
+    let colors = EntryColors {
+        text: DIALOG_TEXT,
+        ime_bg: None,
+        underline: Color::rgb(200, 10, 30),
+        cursor: CURSOR,
+    };
+    let draw = |show_cursor| {
+        let mut fb = FrameBuffer::new(160, 64);
+        let at = (4, 8);
+        render_key_input_at(
+            &mut fb,
+            &fonts,
+            at,
+            "ab",
+            2,
+            Preedit::default(),
+            show_cursor,
+            colors,
+            1,
+        );
+        fb
+    };
+    let (with, without) = (draw(true), draw(false));
+    let changed: Vec<(u32, u32)> = (0..64)
+        .flat_map(|y| (0..160).map(move |x| (x, y)))
+        .filter(|&(x, y)| with.get_pixel(x, y) != without.get_pixel(x, y))
+        .collect();
+    let size = i32::try_from(base_text_size_px(&fonts, 1)).unwrap();
+    let left = 4 + fonts.advance(0, 'a', size) + fonts.advance(0, 'b', size);
+    let expected: Vec<(u32, u32)> = (8..8 + size)
+        .flat_map(|y| [(left, y), (left + 1, y)])
+        .map(|(x, y)| (u32::try_from(x).unwrap(), u32::try_from(y).unwrap()))
+        .collect();
+    assert_eq!(changed, expected);
+    assert!(
+        changed
+            .iter()
+            .all(|&(x, y)| with.get_pixel(x, y) == Some(CURSOR))
+    );
+}
