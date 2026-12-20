@@ -6914,3 +6914,45 @@ fn windows_confirmed_scroll_camera_and_linked_picture_on_v3691() {
         assert_eq!(got, (before, scrolled, picture, returned), "map {w}x{h}");
     }
 }
+
+#[test]
+fn route_set_sprite_reads_a_database_reference() {
+    // The variable database cell type 0, data 0, field 0 holds row 1 of
+    // "Character Sprites".
+    const CELL: i32 = 1_100_000_000;
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let commands = vec![
+        move_route(-1, ROUTE_SKIP, &[(44, &[CELL])]),
+        message("done"),
+    ];
+    let events = [visible(test_event(0, 4, 5, TRIGGER_ACTION_KEY, commands))];
+    let mut runner = EventRunner::new();
+    runner.world.databases.system = Some(crate::test_support::test_system_database().into());
+    let cells = crate::test_support::db_type(
+        "cells",
+        vec![crate::test_support::field(
+            "sheet",
+            0,
+            wolf_parsers::database::DbValueIndex::Int(0),
+        )],
+        vec![crate::test_support::row(vec![1], &[])],
+    );
+    runner.world.databases.variable = Some(
+        wolf_parsers::database::WolfDatabase {
+            is_utf8: true,
+            types: vec![cells],
+        }
+        .into(),
+    );
+    runner.reset_actors(&events);
+    let mut player = Player::new(4, 4);
+    assert_eq!(
+        talk(&mut runner, &mut player, &events, &world),
+        shown("done")
+    );
+    assert_eq!(
+        runner.actors[0].sprite.as_deref(),
+        Some("CharaChip/Mask.png")
+    );
+}

@@ -16,6 +16,7 @@ use crate::map_edit::{ChipOverwrite, TileGrid, autotile_slots};
 use crate::motion_history::MotionHistory;
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::save::MapTileset;
+use crate::variables::EventScope;
 
 /// Command 124 character fields, in the editor's order ("X Position
 /// (Standard); Y Position (Standard); X Position (Precise); Y Position
@@ -334,6 +335,21 @@ pub enum CharacterLookup<'a> {
     Missing,
     /// A follower the core holds no character for ([`MapInfo::follower_characters`] is empty).
     Follower,
+}
+
+impl MapInfo {
+    /// The scope a command of `running` resolves variables in: its event, on the map shown
+    /// now. A map event's self variables belong to the current map, also in an event that
+    /// transferred the hero after it started. Before the first map is published, `running`.
+    pub(crate) fn current_scope(&self, running: EventScope) -> EventScope {
+        if self.tile_size == 0 {
+            return running;
+        }
+        EventScope {
+            map_id: self.map_id,
+            ..running
+        }
+    }
 }
 
 impl MapInfo {

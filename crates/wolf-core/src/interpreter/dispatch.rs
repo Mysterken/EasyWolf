@@ -19,6 +19,7 @@ mod world_events;
 /// `$cx` names) and `&mut` bindings of the other fields named.
 macro_rules! split_world {
     ($world:expr, $cx:expr => $scope:ident $(, $field:ident)* $(,)?) => {
+        let self_scope = $world.map_info.current_scope($cx.event_scope);
         let EventWorld {
             variables,
             common_selves,
@@ -33,7 +34,7 @@ macro_rules! split_world {
             vars: variables,
             common_selves,
             current_common_event: $cx.common_event,
-            event: $cx.event_scope,
+            event: self_scope,
             dbs: databases,
             party,
             trace: Some(&*trace),
@@ -249,9 +250,18 @@ fn return_from_top_frame(event: &mut RunningEvent, world: &mut EventWorld) {
         databases,
         party,
         trace,
+        map_info,
         ..
     } = world;
-    return_from_frame(event, variables, common_selves, databases, party, trace);
+    return_from_frame(
+        event,
+        variables,
+        common_selves,
+        databases,
+        party,
+        trace,
+        map_info,
+    );
 }
 
 /// `list` through `cache`, which takes another reference only when it holds a different list.
