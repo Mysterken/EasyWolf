@@ -1454,9 +1454,9 @@ mod card_tests {
     #[test]
     fn the_card_text_starts_where_the_message_origin_says() {
         let frame = render_card(Card::A, &mut bitmap_engine()).unwrap();
-        // The origin's y 20 plus the message picture's inset of 2.
+        // The origin's y 20, with no inset.
         let first = *inked_rows(&frame).first().unwrap();
-        assert!((22..=30).contains(&first), "first ink row {first}");
+        assert!((20..=28).contains(&first), "first ink row {first}");
     }
 
     #[test]
