@@ -221,7 +221,7 @@ fn rubies_draw_over_their_base_in_their_text_color() {
     };
     assert_eq!(skin.text_color(2), DIALOG_TEXT);
     assert_eq!(skin.text_color(13), red);
-    assert_eq!(skin.text_color(-1), DIALOG_TEXT, "no such row");
+    assert_eq!(skin.text_color(-1), Color::BLACK, "no such row");
     let images = no_images();
     let style = WindowStyle {
         skin: &skin,
@@ -261,6 +261,20 @@ fn rubies_draw_over_their_base_in_their_text_color() {
     render_dialog(&mut fb, &text("\\cR[2]\\r[a,b]"), None, style);
     assert!(ruby_pixels(&fb, GREEN) > 0);
     assert_eq!(ruby_pixels(&fb, red), 0);
+}
+
+#[test]
+fn a_text_color_row_outside_the_table_is_black() {
+    let red = Color::rgb(255, 0, 0);
+    let skin = WindowSkin {
+        text_colors: [vec![red], vec![DIALOG_TEXT; 14]].concat(),
+        ..NO_SKIN
+    };
+    assert_eq!(skin.text_color(15), Color::BLACK);
+    assert_eq!(skin.text_color(-1), Color::BLACK);
+    assert_eq!(skin.text_color(0), red);
+    // With no table there is nothing to be outside of.
+    assert_eq!(NO_SKIN.text_color(15), DIALOG_TEXT);
 }
 
 #[test]

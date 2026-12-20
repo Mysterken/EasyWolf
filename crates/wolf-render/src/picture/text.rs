@@ -98,7 +98,12 @@ pub(super) fn draw_text_box(
         a: paint.opacity,
         ..paint.tinted(fonts.palette_color(0).unwrap_or(PICTURE_TEXT))
     };
-    let skin = WindowSkin::default();
+    // A `\c[n]` row the palette lacks is black; with no palette it is the default text color.
+    let missing_row = if fonts.palette_color(0).is_some() {
+        Color::BLACK
+    } else {
+        PICTURE_TEXT
+    };
     // A shadow's own pass draws it as a face in its color.
     let shadow_of = |shadow: Color, face: Color| Color {
         a: u8::try_from((u32::from(shadow.a) * u32::from(face.a) + 127) / 255).unwrap_or(u8::MAX),
@@ -114,11 +119,7 @@ pub(super) fn draw_text_box(
             let row = glyph.style.font_color;
             Color {
                 a: paint.opacity,
-                ..paint.tinted(
-                    fonts
-                        .palette_color(row)
-                        .unwrap_or_else(|| skin.text_color(row)),
-                )
+                ..paint.tinted(fonts.palette_color(row).unwrap_or(missing_row))
             }
         };
         let painted = fonts.paint_for(&glyph.style, face);

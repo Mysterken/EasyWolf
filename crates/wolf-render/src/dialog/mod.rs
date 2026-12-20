@@ -160,18 +160,23 @@ pub struct WindowSkin {
     /// Data 0's "Vertical Divisions", at least 1.
     pub pause_frames: u32,
     /// Type 12 "Text Colors", by row (the rubies' row 13, `\cR[n]` row
-    /// `n`); a row not here draws in [`DIALOG_TEXT`].
+    /// `n`); a row outside the table draws black ([`Self::text_color`]).
     pub text_colors: Vec<Color>,
 }
 
 impl WindowSkin {
-    /// The color of row `row` of type 12 "Text Colors".
+    /// The color of row `row` of type 12 "Text Colors": black for a row outside
+    /// the table, and [`DIALOG_TEXT`] when the game has no table.
     pub fn text_color(&self, row: i32) -> Color {
         usize::try_from(row)
             .ok()
             .and_then(|row| self.text_colors.get(row))
             .copied()
-            .unwrap_or(DIALOG_TEXT)
+            .unwrap_or(if self.text_colors.is_empty() {
+                DIALOG_TEXT
+            } else {
+                Color::BLACK
+            })
     }
 }
 

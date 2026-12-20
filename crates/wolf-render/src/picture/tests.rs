@@ -2259,6 +2259,36 @@ fn drawn_size(fb: &FrameBuffer) -> (i64, i64) {
 }
 
 #[test]
+fn a_text_picture_color_outside_the_table_draws_black() {
+    let draw = |palette: Vec<Color>| {
+        let mut fonts = bitmap();
+        fonts.set_palette(palette);
+        let mut pictures = Pictures::new();
+        let text = expand("\\c[15]X", |_, _| None);
+        show(&mut pictures, 1, PictureSource::Text(text), at(10, 10));
+        // A grey frame, so that black glyphs show.
+        let mut fb = FrameBuffer::new(60, 60);
+        fb.pixels.fill(Color::rgb(128, 128, 128));
+        render_pictures(
+            &mut fb,
+            &fonts,
+            &pictures,
+            &HashMap::new(),
+            &HashMap::new(),
+            (0, 0),
+        );
+        fb
+    };
+    let count = |fb: &FrameBuffer, color: Color| fb.pixels.iter().filter(|&&p| p == color).count();
+    let outside = draw(vec![Color::WHITE; 15]);
+    assert!(count(&outside, Color::BLACK) > 0);
+    assert_eq!(count(&outside, Color::WHITE), 0);
+    let no_table = draw(Vec::new());
+    assert!(count(&no_table, Color::WHITE) > 0);
+    assert_eq!(count(&no_table, Color::BLACK), 0);
+}
+
+#[test]
 fn zoomed_text_keeps_the_border_outside_its_layout_box() {
     let (w, h) = drawn_size(&bordered_text(100, 0));
     // The unzoomed border leaves the 8 x 8 box at (20, 20) by 4 pixels at
