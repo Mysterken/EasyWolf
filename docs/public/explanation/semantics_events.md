@@ -27,6 +27,7 @@ flowchart TD
 3. **Main Event Thread:**
    - The active foreground thread (`run_main_event`) runs until yielding. If a message box or choice prompt is open, execution pauses without consuming key presses.
 4. **Parallel Common Events:**
+   - Which common events are active is decided separately from running them: at the start of the tick, and again whenever the main event is idle and about to start the next one. A conditional event whose condition holds becomes active; one whose condition fails loses its run where it stands. An event a running main event switches on therefore starts on the next tick, and one it switches off still runs this tick unless the main event ends.
    - All active parallel common events execute strictly in **ascending Common Event ID order** (`crates/wolf-core/src/common_event.rs`). Each parallel event observes control input with repeat settings and tap-walk virtual directions.
 5. **Routes & Input Steering:**
    - Queued move routes assigned via Command 201 begin execution.

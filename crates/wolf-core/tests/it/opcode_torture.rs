@@ -323,6 +323,7 @@ fn the_runner_sums_the_anomalies_of_its_three_interpreters_and_drains_them() {
     // The main interpreter: one read of a map event that is not there.
     runner.interpreter.start(SCOPE, &[missing(2_000_003)]);
     runner.interpreter.resume(&NONE, &mut world);
+    runner.parallel.refresh(&world, SCOPE.map_id);
     runner.parallel.tick(&NONE, &mut world, SCOPE.map_id);
     runner
         .parallel_events

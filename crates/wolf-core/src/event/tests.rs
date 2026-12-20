@@ -6956,3 +6956,109 @@ fn route_set_sprite_reads_a_database_reference() {
         Some("CharaChip/Mask.png")
     );
 }
+
+/// Parallel common event 1 (while `V[10] == 0`) with `commands`, and autorun common event 2
+/// (while `V[30] == 1`) that clears `V[30]` first and so runs `main` once.
+fn parallel_and_one_shot_main(commands: Vec<EventCommand>, main: &[EventCommand]) -> EventRunner {
+    let parallel = triggered_common_event(1, 0x22, 2_000_010, 0, commands);
+    let mut once = vec![command(121, &[2_000_030, 0, 0, 0])];
+    once.extend_from_slice(main);
+    let once = triggered_common_event(2, 0x21, 2_000_030, 1, once);
+    let mut runner = runner_with(&[parallel, once]);
+    runner
+        .world
+        .variables
+        .set_int(trigger_scope(1), 2_000_030, 1);
+    runner
+}
+
+fn set_v(n: i32, value: i32) -> EventCommand {
+    command(121, &[2_000_000 + n, value, 0, 0])
+}
+
+fn add_one(n: i32) -> EventCommand {
+    command(121, &[2_000_000 + n, 1, 0, 0x100])
+}
+
+fn tick_idle(runner: &mut EventRunner) {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    runner.tick(&mut Player::new(4, 4), &held(None, false), &[], &world);
+}
+
+#[test]
+fn parallel_ce_not_started_same_tick_when_main_calls_and_waits() {
+    let wait = command(180, &[1]);
+    let mut runner = parallel_and_one_shot_main(
+        vec![
+            wait.clone(),
+            add_one(20),
+            wait,
+            set_v(10, 1),
+            command(172, &[]),
+        ],
+        &[set_v(10, 0), command(210, &[500_001, 0])],
+    );
+    runner
+        .world
+        .variables
+        .set_int(trigger_scope(1), 2_000_010, 1);
+
+    tick_idle(&mut runner);
+    assert_eq!(v(&runner, 20), 0);
+    assert!(!runner.parallel.is_running(1), "not until the next tick");
+    tick_idle(&mut runner);
+    assert_eq!(v(&runner, 20), 1);
+    tick_idle(&mut runner);
+    assert_eq!(v(&runner, 20), 1, "the waiting copy is gone before it runs");
+    assert!(!runner.parallel.is_running(1));
+}
+
+#[test]
+fn parallel_ce_turned_off_by_waiting_main_event_still_runs_that_frame() {
+    let wait = command(180, &[1]);
+    let mut runner =
+        parallel_and_one_shot_main(vec![add_one(20)], &[wait.clone(), set_v(10, 1), wait]);
+
+    tick_idle(&mut runner);
+    assert_eq!(v(&runner, 20), 1);
+    tick_idle(&mut runner);
+    assert_eq!(v(&runner, 10), 1);
+    assert_eq!(v(&runner, 20), 2, "its slot lasts until the next refresh");
+    tick_idle(&mut runner);
+    assert_eq!(v(&runner, 20), 2);
+}
+
+#[test]
+fn parallel_ce_enabling_and_calling_without_wait_runs_parallel_after_return() {
+    let mut runner = parallel_and_one_shot_main(
+        vec![add_one(20)],
+        &[set_v(10, 0), command(210, &[500_001, 0])],
+    );
+    runner
+        .world
+        .variables
+        .set_int(trigger_scope(1), 2_000_010, 1);
+
+    tick_idle(&mut runner);
+    assert_eq!(v(&runner, 20), 2, "called once, then run in parallel");
+}
+
+#[test]
+fn parallel_ce_turning_self_off_and_waiting_is_purged_next_tick() {
+    let pass = triggered_common_event(
+        1,
+        0x22,
+        2_000_010,
+        0,
+        vec![add_one(20), set_v(10, 1), command(180, &[5]), add_one(21)],
+    );
+    let mut runner = runner_with(&[pass]);
+
+    tick_idle(&mut runner);
+    assert_eq!(v(&runner, 20), 1);
+    for _ in 0..10 {
+        tick_idle(&mut runner);
+    }
+    assert_eq!((v(&runner, 20), v(&runner, 21)), (1, 0));
+}

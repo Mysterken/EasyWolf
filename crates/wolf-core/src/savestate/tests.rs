@@ -159,6 +159,7 @@ fn busy_runner() -> (EventRunner, Player) {
     runner.interpreter.start_common(scope, &outer);
     let input = ControlInput::default();
     runner.interpreter.resume(&input, &mut runner.world);
+    runner.parallel.refresh(&runner.world, MAP);
     runner.parallel.tick(&input, &mut runner.world, MAP);
     let page = ParallelPage {
         event_id: 7,
@@ -320,6 +321,7 @@ fn a_restored_runner_goes_on_as_the_original() {
     for _ in 0..40 {
         for run in [&mut runner, &mut restored] {
             run.interpreter.resume(&input, &mut run.world);
+            run.parallel.refresh(&run.world, MAP);
             run.parallel.tick(&input, &mut run.world, MAP);
         }
     }
