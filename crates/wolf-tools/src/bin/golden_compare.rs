@@ -22,6 +22,9 @@
 //! sends the renders elsewhere than beside the game, so a folder that must stay untouched can be scored against
 //! `--native-dir` bursts.
 //!
+//! A keyboard input opens the input box and waits, as in the window. Script keys do not
+//! type into it, as the keys the capture driver sends leave the native box's text alone.
+//!
 //! Without `--target` all four reference games run. A target whose reference-games
 //! folder, goldens or script is missing is skipped, so the recipe passes on a
 //! checkout without the games. A script `<name>.toml` is looked up in
@@ -2511,6 +2514,9 @@ fn boot(data_dir: &Path) -> Result<EngineHost, String> {
     // Game.exe walks in the unit of Game.dat's settings byte 8; the
     // whole-tile default would put a half-tile start on the wrong rows.
     host.use_game_step_unit();
+    // Game.exe shows its input box and waits on it; without this the host
+    // answers a keyboard input at once and never draws the box.
+    host.interactive_text_input = true;
     Ok(host)
 }
 
@@ -4488,6 +4494,14 @@ fn print_route(route: &wolf_parsers::command::MovementRoute, mut speed: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_booted_game_waits_on_its_input_box() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../wolf-parsers/tests/fixtures/blank_project/Data");
+        let host = boot(&data).unwrap();
+        assert!(host.interactive_text_input);
+    }
 
     #[test]
     fn waits_convert_at_the_scripts_native_ups_without_drift() {
