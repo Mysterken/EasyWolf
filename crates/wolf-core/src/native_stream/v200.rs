@@ -91,13 +91,17 @@ impl<'a> StateReader<'a> {
     /// vector of strings and one of words, then fields and `u16`-length
     /// strings.
     ///
-    /// Under the version magic `0x80` the record ends in the eight bytes of
-    /// [`V200_LATE_SYSTEM_TAIL`] before the variable block's token. They are
-    /// taken only when present, so a `0x80` stream the engine wrote (the
-    /// 338-byte template, whose token follows at once) reads too.
+    /// Under the version magic `0x7F` the record holds one more `i32`. Under `0x80` it ends
+    /// in eight more bytes, a word and a zero word ([`V200_LATE_SYSTEM_TAIL`]). See
+    /// [`Self::for_build`] for the saves that hold neither.
     pub(super) fn v200_system_walk(&mut self) -> Result<(), StateError> {
         self.v200_system_scan().map(drop)?;
-        if self.v200_late && self.rest.starts_with(&V200_LATE_SYSTEM_TAIL) {
+        if !self.v200_extra {
+            return Ok(());
+        }
+        if self.version_magic == V220_MAGIC {
+            self.skip(V220_SYSTEM_WORD)?;
+        } else if self.v200_late && self.rest.get(4..8) == V200_LATE_SYSTEM_TAIL.get(4..) {
             self.skip(V200_LATE_SYSTEM_TAIL.len())?;
         }
         Ok(())

@@ -59,6 +59,7 @@ use crate::save_pictures;
 use crate::screen::{MapZoom, ScreenTone};
 use crate::text_codes::expand;
 use crate::var_table::VarTable;
+use crate::variables::DEFAULT_SCREEN;
 use crate::variables::{
     COMMON_SELF_COUNT, COMMON_SELF_STRINGS, CommonSelves, DbRef, EventScope, SELF_VARIABLE_COUNT,
     VarRef, VariableStore,
@@ -142,6 +143,9 @@ pub struct Saves {
     /// The game's declared bank capacities, for the variable store of a save
     /// written with no base to copy it from ([`NativeSave::fresh_base`]).
     bank_capacities: Option<[usize; 10]>,
+    /// The game's logical screen width, for the word a v2.20 save written with no base
+    /// starts with ([`NativeStream::with_version_magic_on`]).
+    screen_width: i32,
     /// The source of the container's keys, salt and swap bytes.
     entropy: Option<SaveEntropy>,
     /// How many bytes the default source gave.
@@ -281,6 +285,7 @@ impl Saves {
             executable_magic: None,
             title: String::new(),
             bank_capacities: None,
+            screen_width: DEFAULT_SCREEN.0,
             entropy: None,
             drawn: Rc::default(),
             last: Rc::default(),
@@ -300,6 +305,13 @@ impl Saves {
     /// (`None`: the build's defaults).
     pub fn with_bank_capacities(mut self, banks: Option<[usize; 10]>) -> Self {
         self.bank_capacities = banks;
+        self
+    }
+
+    /// The same saves, of a game whose screen is `width` wide.
+    #[must_use]
+    pub fn with_screen_width(mut self, width: i32) -> Self {
+        self.screen_width = width;
         self
     }
 

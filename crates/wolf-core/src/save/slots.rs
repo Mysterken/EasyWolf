@@ -107,6 +107,7 @@ impl Saves {
                     PatchRefusal::EventIds => NativeSkip::Events,
                     PatchRefusal::TileSize => NativeSkip::TileSize,
                 })?;
+            stream.fit_v200_record(self.screen_width);
             Ok::<_, NativeSkip>((stream, report))
         };
         // A base of another build, or of a map the engine's state does not fit, is
@@ -210,7 +211,7 @@ impl Saves {
         // The header keeps the build's own magic (0x7B, 0x80, 0x9F ...), not
         // the one its layout is written under.
         NativeSave::fresh_base(layout, &self.title, self.encoding, banks)
-            .map(|base| base.with_version_magic(magic))
+            .map(|base| base.with_version_magic_on(magic, self.screen_width))
             .map(Rc::new)
             .map_err(|_| NativeSkip::NoBase)
     }
@@ -231,7 +232,7 @@ impl Saves {
         let banks = self.bank_capacities.as_ref().map(|banks| banks.as_slice());
         let base = NativeSave::fresh_base(layout, &self.title, self.encoding, banks)
             .ok()?
-            .with_version_magic(magic);
+            .with_version_magic_on(magic, self.screen_width);
         let keys = [self.random(), self.random(), self.random()];
         let container = self.reseeded(base.container);
         Some(
