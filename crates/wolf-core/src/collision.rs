@@ -37,8 +37,9 @@ pub const DEFAULT_AUTOTILE_ID: u32 = AUTOTILE_ID_BASE + 4444;
 /// drawn, they paint autotile 1's image over roofs and walls below.
 pub const TRANSPARENT_AUTOTILE: u32 = 1;
 
-/// True if `raw` on `layer` (0 = ground) is an unpainted cell, which is
-/// neither drawn nor consulted for passability.
+/// True if `raw` on `layer` (0 = ground) is an unpainted cell, which is not
+/// consulted for passability or map information. Drawing differs for one
+/// value: see [`is_undrawn_tile`].
 ///
 /// Empty are -1 and [`BLANK_AUTOTILE_ID`] on every layer, and base tile 0 and
 /// every pattern of [`TRANSPARENT_AUTOTILE`] above the ground layer. On the
@@ -50,6 +51,14 @@ pub fn is_empty_tile(raw: u32, layer: usize) -> bool {
         0 => true,
         _ => raw / AUTOTILE_ID_BASE == TRANSPARENT_AUTOTILE,
     }
+}
+
+/// True if a cell holding `raw` on `layer` draws nothing.
+///
+/// This is [`is_empty_tile`] except for base tile 0, which is the tile set's
+/// first chip and is drawn on every layer.
+pub fn is_undrawn_tile(raw: u32, layer: usize) -> bool {
+    raw != 0 && is_empty_tile(raw, layer)
 }
 
 /// A character taking a step in Game.exe's half-tile units.

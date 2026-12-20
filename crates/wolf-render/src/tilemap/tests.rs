@@ -149,8 +149,8 @@ fn the_three_passes_draw_each_cell_in_layer_order() {
         &[
             &[3, 3, 1, 3, 2],
             &[1, 2, 3, 2, 3],
-            &[0, 0, 1, 1, 0],
-            &[0, 0, 0, 3, 0],
+            &[NO_TILE, NO_TILE, 1, 1, NO_TILE],
+            &[NO_TILE, NO_TILE, NO_TILE, 3, NO_TILE],
         ],
     );
     let mut tileset = test_tileset();
@@ -534,8 +534,9 @@ fn unpainted_autotile_cells_are_transparent_above_the_ground() {
 
 #[test]
 fn skips_empty_cells_and_autotiles_without_an_image() {
-    // Upper layer: 0 and -1 are empty; autotile 2 has no image.
-    let map = test_map(3, 1, &[&[1, 1, 1], &[0, NO_TILE, 3 * AUTOTILE_ID_BASE]]);
+    // Upper layer: -1 and 100000 are empty; autotile 2 has no image.
+    let upper = [BLANK_AUTOTILE_ID, NO_TILE, 3 * AUTOTILE_ID_BASE];
+    let map = test_map(3, 1, &[&[1, 1, 1], &upper]);
     let tileset = test_tileset();
     let texture = solid_tiles_texture(4);
     let view = TileMapView {
@@ -904,4 +905,47 @@ fn a_looping_map_draws_the_other_sides_tiles_past_its_edges() {
     assert_eq!(plain.get_pixel(0, 0), empty);
     assert_eq!(plain.get_pixel(4, 4), Some(Color::GREEN));
     assert_eq!(plain.get_pixel(12, 12), empty);
+}
+
+#[test]
+fn upper_layer_base_tile_zero_is_drawn() {
+    // Chip 0 is red; layer 0 holds chip 1 (green) under every cell. The
+    // last two cells hold the values that draw nothing.
+    let upper = [0, BLANK_AUTOTILE_ID, DEFAULT_AUTOTILE_ID];
+    let none = [NO_TILE; 3];
+    let tileset = test_tileset();
+    let mut texture = solid_tiles_texture(4);
+    for y in 0..4 {
+        for x in 0..4 {
+            texture.pixels[(y * texture.width + x) as usize] = Color::RED;
+        }
+    }
+    for layer in [1, 2] {
+        let layers: [&[u32]; 3] = if layer == 1 {
+            [&[1, 1, 1], &upper, &none]
+        } else {
+            [&[1, 1, 1], &none, &upper]
+        };
+        let map = test_map(3, 1, &layers);
+        let view = TileMapView {
+            map: &map,
+            tileset: &tileset,
+            texture: &texture,
+            autotile_textures: &[],
+            autotile_frame: 0,
+            tile_size: 4,
+            map_loop: (false, false),
+        };
+        let mut fb = FrameBuffer::new(12, 4);
+        render_layer(
+            &mut fb,
+            &Camera2D::new(12, 4),
+            &view,
+            layer,
+            StarFilter::NonStarOnly,
+        );
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::RED), "layer {layer}");
+        assert_eq!(fb.get_pixel(4, 0), Some(Color::BLACK), "100000");
+        assert_eq!(fb.get_pixel(8, 0), Some(Color::BLACK), "104444");
+    }
 }

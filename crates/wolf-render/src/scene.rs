@@ -727,6 +727,7 @@ mod tests {
     use std::collections::HashMap;
     use wolf_core::Player;
     use wolf_core::collision::BASE_TILE_SLOT_OFFSET;
+    use wolf_core::collision::NO_TILE;
     use wolf_parsers::tileset::passability::TRIANGLE_ABOVE;
 
     const TILE: u32 = 4;
@@ -742,7 +743,7 @@ mod tests {
     fn composites_ground_player_and_overhead_star() {
         // 2 x 2 ground of tile 1 (green). Layer 2 holds star tile 4 (blue, top
         // half only) at (1, 1), where the player stands.
-        let map = test_map(2, 2, &[&[1, 1, 1, 1], &[0, 0, 0, 4]]);
+        let map = test_map(2, 2, &[&[1, 1, 1, 1], &[NO_TILE, NO_TILE, NO_TILE, 4]]);
         let tileset = test_tileset();
         let tiles = solid_tiles_texture(TILE);
         let player = Player::new(1, 1);
@@ -836,7 +837,7 @@ mod tests {
     /// The ground/player/star scene of `composites_ground_player_and_overhead_star`
     /// with a screen-sized fog adding `(10, 0, 0)` everywhere.
     fn fogged(draw: impl FnOnce(&mut FrameBuffer, &Camera2D, &Scene<'_>)) -> FrameBuffer {
-        let map = test_map(2, 2, &[&[1, 1, 1, 1], &[0, 0, 0, 4]]);
+        let map = test_map(2, 2, &[&[1, 1, 1, 1], &[NO_TILE, NO_TILE, NO_TILE, 4]]);
         let tileset = test_tileset();
         let tiles = solid_tiles_texture(TILE);
         let player = Player::new(1, 1);
@@ -1034,7 +1035,11 @@ mod tests {
         // (2, 1). An NPC with 4 x 8 frames stands at (0, 1), so its head
         // covers tile (0, 0), where the player stands. A red tile event
         // stands under the star tile; an event without a graphic at (1, 1).
-        let map = test_map(3, 2, &[&[1; 6], &[0, 0, 0, 0, 0, 2]]);
+        let map = test_map(
+            3,
+            2,
+            &[&[1; 6], &[NO_TILE, NO_TILE, NO_TILE, NO_TILE, NO_TILE, 2]],
+        );
         let tileset = test_tileset();
         let tiles = solid_tiles_texture(TILE);
         let npc_color = Color::rgb(10, 20, 30);
@@ -1166,7 +1171,12 @@ mod tests {
         // Tile pass 0 draws all the priority 0 tiles of every layer before
         // a legacy picture: the red tile on layer 1 is covered.
         let gray = Color::rgb(9, 9, 9);
-        let fb = inset_scene(&[&[1; 4], &[3, 0, 0, 0]], None, nothing, paint(gray));
+        let fb = inset_scene(
+            &[&[1; 4], &[3, NO_TILE, NO_TILE, NO_TILE]],
+            None,
+            nothing,
+            paint(gray),
+        );
         assert_eq!(fb.get_pixel(0, 0), Some(gray));
         assert_eq!(fb.get_pixel(TILE, 0), Some(gray));
     }
@@ -1178,7 +1188,12 @@ mod tests {
         // after the characters, the red tile over its star tile; the plain
         // ground of the bottom row stays under the picture.
         let gray = Color::rgb(9, 9, 9);
-        let fb = inset_scene(&[&[2, 2, 1, 1], &[3, 0, 0, 0]], None, nothing, paint(gray));
+        let fb = inset_scene(
+            &[&[2, 2, 1, 1], &[3, NO_TILE, NO_TILE, NO_TILE]],
+            None,
+            nothing,
+            paint(gray),
+        );
         assert_eq!(fb.get_pixel(0, 0), Some(Color::RED), "above the star");
         assert_eq!(fb.get_pixel(TILE, 0), Some(Color::BLUE), "star tile");
         assert_eq!(fb.get_pixel(0, TILE), Some(gray), "plain ground");
@@ -1247,7 +1262,7 @@ mod tests {
     fn the_picture_layers_sit_between_the_map_passes() {
         // 2 x 2 map: ground of tile 1 (green); layer 1 holds a star tile
         // (blue) at (0, 0). Probing (0, 0).
-        let map = test_map(2, 2, &[&[1, 1, 1, 1], &[2, 0, 0, 0]]);
+        let map = test_map(2, 2, &[&[1, 1, 1, 1], &[2, NO_TILE, NO_TILE, NO_TILE]]);
         let tileset = test_tileset();
         let tiles = solid_tiles_texture(TILE);
         let scene = Scene {
@@ -1339,7 +1354,7 @@ mod tests {
         slot: PictureSlot,
         zoom: Option<((i32, i32), i32)>,
     ) -> FrameBuffer {
-        let map = test_map(2, 2, &[&[1, 1, 1, 1], &[2, 0, 0, 0]]);
+        let map = test_map(2, 2, &[&[1, 1, 1, 1], &[2, NO_TILE, NO_TILE, NO_TILE]]);
         let tileset = test_tileset();
         let tiles = solid_tiles_texture(TILE);
         let scene = Scene {
@@ -1467,7 +1482,7 @@ mod tests {
         fog: Option<Fog<'_>>,
     ) -> FrameBuffer {
         const CLEAR: Color = Color::rgb(8, 8, 10);
-        let map = test_map(2, 2, &[&[1, 1, 1, 1], &[2, 0, 0, 0]]);
+        let map = test_map(2, 2, &[&[1, 1, 1, 1], &[2, NO_TILE, NO_TILE, NO_TILE]]);
         let tileset = test_tileset();
         let mut tiles = solid_tiles_texture(TILE);
         for pixel in &mut tiles.pixels {
@@ -1623,7 +1638,7 @@ mod tests {
     /// [`triangle_frame`] with the player's "Above Characters" option as `above`.
     fn triangle_frame_with(row: i32, above: bool) -> FrameBuffer {
         use wolf_parsers::tileset::passability::TRIANGLE_ABOVE;
-        let map = test_map(1, 3, &[&[1, 1, 1], &[0, 3, 0]]);
+        let map = test_map(1, 3, &[&[1, 1, 1], &[NO_TILE, 3, NO_TILE]]);
         let mut tileset = test_tileset();
         tileset.passability_flags[wolf_core::collision::BASE_TILE_SLOT_OFFSET + 3] = TRIANGLE_ABOVE;
         let tiles = solid_tiles_texture(TILE);
@@ -1737,7 +1752,7 @@ mod tests {
         // Pass-through characters form the first depth bucket and are drawn before every
         // ordinary one. One standing low on the map must not draw the triangle rows above its
         // feet on its way: the ordinary character on the ▲ row is still hidden by that row.
-        let map = test_map(1, 3, &[&[1, 1, 1], &[0, 3, 0]]);
+        let map = test_map(1, 3, &[&[1, 1, 1], &[NO_TILE, 3, NO_TILE]]);
         let mut tileset = test_tileset();
         tileset.passability_flags[wolf_core::collision::BASE_TILE_SLOT_OFFSET + 3] = TRIANGLE_ABOVE;
         let tiles = solid_tiles_texture(TILE);
@@ -1768,7 +1783,7 @@ mod tests {
     /// [`triangle_frame`] drawn in the legacy order ([`render_scene_with`]).
     fn legacy_triangle_frame(row: i32) -> FrameBuffer {
         use wolf_parsers::tileset::passability::TRIANGLE_ABOVE;
-        let map = test_map(1, 3, &[&[1, 1, 1], &[0, 3, 0]]);
+        let map = test_map(1, 3, &[&[1, 1, 1], &[NO_TILE, 3, NO_TILE]]);
         let mut tileset = test_tileset();
         tileset.passability_flags[wolf_core::collision::BASE_TILE_SLOT_OFFSET + 3] = TRIANGLE_ABOVE;
         let tiles = solid_tiles_texture(TILE);
@@ -1827,7 +1842,7 @@ mod tests {
     fn a_star_tile_stays_over_a_character_in_front_of_it() {
         // The star (blue) is on the character's own row; ▲ would let a
         // character below pass in front, ★ never does.
-        let map = test_map(1, 3, &[&[1, 1, 1], &[0, 2, 0]]);
+        let map = test_map(1, 3, &[&[1, 1, 1], &[NO_TILE, 2, NO_TILE]]);
         let tileset = test_tileset();
         let tiles = solid_tiles_texture(TILE);
         let player = Player::new(0, 2);
@@ -2154,7 +2169,7 @@ mod tests {
     /// `row`, on a `TILE` x `3 * TILE` screen zoomed to 50 % around the origin.
     fn zoomed_triangle_frame(row: i32, order: Order) -> FrameBuffer {
         use wolf_parsers::tileset::passability::TRIANGLE_ABOVE;
-        let map = test_map(1, 3, &[&[1, 1, 1], &[0, 3, 0]]);
+        let map = test_map(1, 3, &[&[1, 1, 1], &[NO_TILE, 3, NO_TILE]]);
         let mut tileset = test_tileset();
         tileset.passability_flags[wolf_core::collision::BASE_TILE_SLOT_OFFSET + 3] = TRIANGLE_ABOVE;
         let tiles = solid_tiles_texture(TILE);

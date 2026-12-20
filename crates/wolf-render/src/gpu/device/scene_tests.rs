@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 use wolf_core::compat::PictureBox;
 
-use wolf_core::collision::{AUTOTILE_ID_BASE, BASE_TILE_SLOT_OFFSET};
+use wolf_core::collision::{AUTOTILE_ID_BASE, BASE_TILE_SLOT_OFFSET, NO_TILE};
 use wolf_core::fog::FogBlend;
 use wolf_core::picture::{
     BlendMode, PictureAction, PictureChange, PictureCommand, PictureSource, Pictures,
@@ -90,11 +90,11 @@ pub(super) fn assets() -> Assets {
             1 => 2,
             2 => 3 * AUTOTILE_ID_BASE + 4321,
             3 => 6,
-            _ => 0,
+            _ => NO_TILE,
         })
         .collect();
     let top: Vec<u32> = (0..10 * 8)
-        .map(|i| if i % 5 == 0 { 4 } else { 0 })
+        .map(|i| if i % 5 == 0 { 4 } else { NO_TILE })
         .collect();
     Assets {
         tiles: patterned(8 * TILE, 2 * TILE, 11),
