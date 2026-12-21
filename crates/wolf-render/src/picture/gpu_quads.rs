@@ -4,7 +4,7 @@
 
 use std::sync::LazyLock;
 
-use wolf_core::picture::{Picture, PictureSource};
+use wolf_core::picture::{BlendMode, Picture, PictureSource};
 
 use super::blit::rotated_corners;
 use super::shape::{Shape as WindowShape, shape as shape_of};
@@ -176,6 +176,7 @@ impl<'a> PictureLayer<'a> {
                 mask_color: [0; 3],
                 band: None,
             },
+            self.pma_textures,
         );
         true
     }
@@ -290,6 +291,7 @@ impl<'a> PictureLayer<'a> {
                 mask_color: [0; 3],
                 band: None,
             },
+            self.pma_textures,
         );
         true
     }
@@ -305,17 +307,34 @@ fn place_picture(list: &mut DrawList<'_>, picture: &Picture, moves: bool) {
 
 /// Appends `quad`; when its paint is brighter than 255 in any channel, as two quads: the capped
 /// brightness with the paint's blend, then the excess added, as the CPU draws it.
-fn push_two_pass(list: &mut DrawList<'_>, quad: Quad) {
+///
+/// `pma` is whether the texture is held premultiplied by its alpha
+/// ([`PictureLayer::pma_textures`]): its color is then weighted by the alpha again in a
+/// `Multiply` first pass and in the second pass.
+fn push_two_pass(list: &mut DrawList<'_>, quad: Quad, pma: bool) {
+    let multiply = quad.paint.blend == BlendMode::Multiply;
     let Some(extra) = quad.paint.excess_pass() else {
-        list.push(quad);
+        list.push(Quad {
+            paint: Paint {
+                premul: pma && multiply,
+                ..quad.paint
+            },
+            ..quad
+        });
         return;
     };
     list.push(Quad {
-        paint: quad.paint.first_pass(),
+        paint: Paint {
+            premul: pma && multiply,
+            ..quad.paint.first_pass()
+        },
         ..quad
     });
     list.push(Quad {
-        paint: extra,
+        paint: Paint {
+            premul: pma,
+            ..extra
+        },
         ..quad
     });
 }

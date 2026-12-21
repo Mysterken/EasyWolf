@@ -243,6 +243,7 @@ pub fn render_pictures_scaled(
         attached: None,
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
+        pma_textures: false,
     };
     for slot in PictureSlot::VER2_STACK {
         layer.draw(dest, slot);
@@ -302,6 +303,10 @@ pub struct PictureLayer<'a> {
     /// How the box edges of stretched file pictures are computed (the game's build,
     /// [`wolf_core::compat::CompatProfile::picture_box`]).
     pub picture_box: PictureBox,
+    /// Whether file and window pictures are held premultiplied by their alpha, which a
+    /// `Multiply` picture and the over-bright part of every picture then apply a second time
+    /// ([`wolf_core::compat::CompatProfile::pma_picture_textures`]).
+    pub pma_textures: bool,
 }
 
 impl std::fmt::Debug for PictureLayer<'_> {
@@ -431,6 +436,7 @@ impl<'a> PictureLayer<'a> {
                 part,
                 pattern_last_cell: self.pattern_last_cell,
                 picture_box: self.picture_box,
+                pma_textures: self.pma_textures,
             },
         );
     }
@@ -510,6 +516,8 @@ struct Caches<'a> {
     pattern_last_cell: bool,
     /// [`PictureLayer::picture_box`].
     picture_box: PictureBox,
+    /// [`PictureLayer::pma_textures`].
+    pma_textures: bool,
 }
 
 /// [`draw_picture_scaled`] with `bilinear` choosing the filter of stretched file pictures:
@@ -538,13 +546,28 @@ fn draw_picture_filtered(
             color: [FULL_PERCENT; 3],
             tint: [0; 3],
             blend: BlendMode::Normal,
+            pma: Pma::Off,
         };
     }
+    if caches.pma_textures && !matches!(picture.source, PictureSource::Text(_)) {
+        placed.paint.pma = Pma::On;
+    }
+    let multiplied = placed.paint.pma == Pma::On && picture.blend == BlendMode::Multiply;
     match (caches.part, placed.paint.split_passes()) {
         (PicturePart::Blended, Some((capped, _))) => placed.paint = capped,
         (PicturePart::Excess, Some((_, excess))) => placed.paint = excess,
         (PicturePart::Excess, None) => return,
         _ => {}
+    }
+    // A layer drawn apart takes the premultiplication of the pass it stands for.
+    if placed.paint.pma == Pma::On
+        && match caches.part {
+            PicturePart::Excess => true,
+            PicturePart::Blended => multiplied,
+            _ => false,
+        }
+    {
+        placed.paint.pma = Pma::FirstPass;
     }
     match &picture.source {
         PictureSource::File(file) => {
@@ -597,6 +620,7 @@ impl<'p> Placed<'p> {
                 color: look.color,
                 tint: picture.effects.tint(),
                 blend: picture.blend,
+                pma: Pma::Off,
             },
             scroll,
             origin,
