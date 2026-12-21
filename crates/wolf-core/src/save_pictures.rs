@@ -209,6 +209,7 @@ pub(crate) fn decode(bytes: &[u8], save: &[u8]) -> Option<Vec<RestoredPicture>> 
         };
         pictures.push(RestoredPicture {
             auto_pattern: None,
+            shift: Default::default(),
             id,
             source,
             pattern,
@@ -230,6 +231,7 @@ mod tests {
         vec![
             RestoredPicture {
                 auto_pattern: None,
+                shift: Default::default(),
                 id: 50_000,
                 source: PictureSource::Window {
                     file: "<SQUARE>".to_owned(),
@@ -249,6 +251,7 @@ mod tests {
             },
             RestoredPicture {
                 auto_pattern: None,
+                shift: Default::default(),
                 id: -10,
                 source: PictureSource::File("CharaChip/Mouse.png".to_owned()),
                 pattern: 2,
@@ -267,6 +270,7 @@ mod tests {
             },
             RestoredPicture {
                 auto_pattern: None,
+                shift: Default::default(),
                 id: 50_001,
                 // Its codes come back with it: the size, the color, the icon, the alignment.
                 source: PictureSource::Text(expand(

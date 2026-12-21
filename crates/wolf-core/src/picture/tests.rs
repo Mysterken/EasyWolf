@@ -1527,6 +1527,7 @@ fn replace_makes_the_restored_pictures_the_whole_table() {
     });
     pictures.replace([RestoredPicture {
         auto_pattern: None,
+        shift: Default::default(),
         id: 5000,
         source: file("Picture/COM_Black.png"),
         pattern: 2,
@@ -1583,6 +1584,7 @@ fn the_show_order_is_the_rank_of_creation_and_the_list_is_by_id() {
 fn a_loaded_picture_keeps_the_order_its_save_gives() {
     let restored = |id, show_order| RestoredPicture {
         auto_pattern: None,
+        shift: Default::default(),
         id,
         source: file("Picture/A.png"),
         pattern: 1,

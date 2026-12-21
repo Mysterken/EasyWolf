@@ -1164,6 +1164,7 @@ fn a_load_without_saved_pictures_clears_the_shown_ones() {
     let mut pictures = Pictures::new();
     pictures.replace([crate::picture::RestoredPicture {
         auto_pattern: None,
+        shift: Default::default(),
         id: 3,
         source: PictureSource::File("Picture/title.png".into()),
         pattern: 0,

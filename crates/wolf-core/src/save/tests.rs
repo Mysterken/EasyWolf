@@ -238,6 +238,7 @@ fn a_0x7d_gameplay_save_holds_its_pictures_in_the_stream_without_a_sidecar() {
     };
     let shown = |id, source| RestoredPicture {
         auto_pattern: None,
+        shift: Default::default(),
         id,
         source,
         pattern: 2,

@@ -742,6 +742,24 @@ impl AutoPatternState {
     }
 }
 
+/// A picture's "Shift" as a save holds it: the offset eases from `from` to `to`, with
+/// `remaining` of its `duration` frames left, both axes on one clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ShiftState {
+    /// The horizontal offset the ease started from, in pixels.
+    pub x_from: i32,
+    /// The horizontal offset it ends on.
+    pub x_to: i32,
+    /// The vertical offset the ease started from.
+    pub y_from: i32,
+    /// The vertical offset it ends on.
+    pub y_to: i32,
+    /// Frames still to go, 0 once settled.
+    pub remaining: u32,
+    /// Frames the whole ease takes.
+    pub duration: u32,
+}
+
 /// The effects on one picture. They live and die with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PictureEffects {
@@ -826,6 +844,34 @@ impl PictureEffects {
     /// (`None`, or an interval of 0 or less) leaves no switch.
     pub fn set_auto_pattern(&mut self, state: Option<AutoPatternState>) {
         self.auto_pattern = state.filter(|auto| auto.interval > 0);
+    }
+
+    /// The picture's shift, settled or still easing.
+    #[must_use]
+    pub fn shift_state(&self) -> ShiftState {
+        let (x, y) = self.shift;
+        ShiftState {
+            x_from: x.from,
+            x_to: x.to,
+            y_from: y.from,
+            y_to: y.to,
+            remaining: x.remaining,
+            duration: x.duration,
+        }
+    }
+
+    /// Puts a shift back as a load finds it.
+    pub fn set_shift(&mut self, state: ShiftState) {
+        let ease = |from, to| Ease {
+            from,
+            to,
+            remaining: state.remaining.min(state.duration),
+            duration: state.duration,
+        };
+        self.shift = (
+            ease(state.x_from, state.x_to),
+            ease(state.y_from, state.y_to),
+        );
     }
 
     /// How the picture's video plays now (natural speed and full volume until

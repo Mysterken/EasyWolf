@@ -508,6 +508,7 @@ fn pictures_of_a_save_that_cannot_hold_them_are_kept_beside_it() {
     // event does right after saving) carries on.
     let cover = RestoredPicture {
         auto_pattern: None,
+        shift: Default::default(),
         id: 50_000,
         source: PictureSource::Window {
             file: "<SQUARE>".to_owned(),
@@ -791,6 +792,7 @@ fn a_loaded_native_save_puts_its_picture_back() {
     };
     let black = RestoredPicture {
         auto_pattern: None,
+        shift: Default::default(),
         id: 5000,
         source: PictureSource::File("Picture/COM_Black.png".to_owned()),
         pattern: 1,
@@ -1064,6 +1066,7 @@ fn a_loaded_native_save_puts_its_screen_mask_back() {
     use wolf_core::screen_mask::MaskOp;
     let shown = RestoredPicture {
         auto_pattern: None,
+        shift: Default::default(),
         id: 5,
         source: PictureSource::File("Picture/Cover.png".to_owned()),
         pattern: 0,
@@ -1120,6 +1123,7 @@ fn a_native_save_writes_the_games_mask_over_its_bases() {
     let bytes = with_screen_mask(&engine_native_save(&SaveData {
         pictures: Some(vec![RestoredPicture {
             auto_pattern: None,
+            shift: Default::default(),
             id: 5,
             source: PictureSource::File("Picture/Cover.png".to_owned()),
             pattern: 0,

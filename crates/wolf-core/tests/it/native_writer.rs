@@ -1268,6 +1268,7 @@ fn a_text_picture_keeps_its_codes_through_a_native_save() {
     let shown = expand(markup, |_, _| None);
     let picture = |id: i32, source: PictureSource| RestoredPicture {
         auto_pattern: None,
+        shift: Default::default(),
         id,
         source,
         pattern: 0,

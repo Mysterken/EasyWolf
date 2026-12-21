@@ -957,6 +957,7 @@ fn write_picture(
     }
     out.z_order = picture.z_order;
     out.set_auto_pattern(picture.auto_pattern);
+    out.set_shift(picture.shift);
     // The UTF-8 3.x game's picture on file is a game-made one, whose word holds 10;
     // its base's stays.
     if layout != StateLayout::Version300Utf8 {
@@ -1146,6 +1147,7 @@ mod tests {
     fn a_fresh_utf8_base_keeps_the_pictures_shown() {
         let shown = |id| RestoredPicture {
             auto_pattern: None,
+            shift: Default::default(),
             id,
             source: PictureSource::File(format!("Picture/P{id}.png")),
             pattern: 0,
@@ -1169,6 +1171,112 @@ mod tests {
             reread.pictures[0].text.text(WolfEncoding::Utf8),
             "Picture/P2.png"
         );
+    }
+
+    /// The shift is six words `[x to, y to, x from, y from, remaining, duration]` after the
+    /// colors: bytes 88 to 111 after the text in the `0x7D` layout, 40 to 63 of the later run.
+    #[test]
+    fn the_shift_words_are_stored_in_swapped_order() {
+        use crate::picture_effect::ShiftState;
+        let shift = ShiftState {
+            x_from: 22,
+            x_to: 11,
+            y_from: 33,
+            y_to: 50,
+            remaining: 4,
+            duration: 10,
+        };
+        let stored = [11, 50, 22, 33, 4, 10].map(i32::to_le_bytes).concat();
+        for (layout, encoding, at) in [
+            (StateLayout::Version200, WolfEncoding::ShiftJis, 88),
+            (StateLayout::Version300Utf8, WolfEncoding::Utf8, 40),
+        ] {
+            let data = SaveData {
+                pictures: Some(vec![RestoredPicture {
+                    shift,
+                    auto_pattern: None,
+                    id: 7,
+                    source: PictureSource::File("Picture/Dial.png".to_owned()),
+                    pattern: 0,
+                    look: PictureLook::default(),
+                    z_order: 0,
+                    show_order: 0,
+                    traits: PictureTraits::default(),
+                }]),
+                ..SaveData::default()
+            };
+            let mut stream = NativeStream::fresh(layout, encoding, None).unwrap();
+            stream.patch_pictures(&data, Text(encoding));
+            let reread = NativeStream::parse(&stream.write(), layout).unwrap();
+            let picture = &reread.pictures[0];
+            let run = if layout == StateLayout::Version200 {
+                &picture.raw_7d_rest
+            } else {
+                &picture.raw_240_effects
+            };
+            assert_eq!(run.bytes[at..at + 24], stored);
+            assert_eq!(picture.shift(), shift);
+        }
+    }
+
+    /// A saved shift moves a loaded picture, and one still easing goes on easing.
+    #[test]
+    fn a_saved_shift_moves_the_loaded_picture() {
+        use crate::picture::Pictures;
+        use crate::picture_effect::ShiftState;
+        use crate::save::NativePicture;
+        let settled = ShiftState {
+            x_from: 0,
+            x_to: 0,
+            y_from: 50,
+            y_to: 50,
+            remaining: 0,
+            duration: 10,
+        };
+        let easing = ShiftState {
+            x_from: 0,
+            x_to: 100,
+            y_from: 0,
+            y_to: 0,
+            remaining: 5,
+            duration: 10,
+        };
+        for (shift, offset, after_a_frame) in
+            [(settled, (0, 50), (0, 50)), (easing, (50, 0), (60, 0))]
+        {
+            let mut before = Pictures::new();
+            before.replace([RestoredPicture {
+                shift,
+                auto_pattern: None,
+                id: 1056,
+                source: PictureSource::File("Picture/hp_Gauge.png".to_owned()),
+                pattern: 0,
+                look: PictureLook {
+                    x: 765,
+                    y: -55,
+                    ..PictureLook::default()
+                },
+                z_order: 0,
+                show_order: 0,
+                traits: PictureTraits::default(),
+            }]);
+            let data = SaveData {
+                pictures: Some(before.restorable()),
+                ..SaveData::default()
+            };
+            let layout = StateLayout::Version200;
+            let mut stream = NativeStream::fresh(layout, WolfEncoding::ShiftJis, None).unwrap();
+            stream.patch_pictures(&data, Text(WolfEncoding::ShiftJis));
+            let reread = NativeStream::parse(&stream.write(), layout).unwrap();
+            let native = NativePicture::from_stream(&reread.pictures[0], WolfEncoding::ShiftJis);
+            let mut after = Pictures::new();
+            after.replace([native.restored()]);
+            let picture = after.get(1056).unwrap();
+            assert_eq!((picture.look.x, picture.look.y), (765, -55));
+            assert_eq!(picture.effects.offset(), offset);
+            after.tick();
+            assert_eq!(after.get(1056).unwrap().effects.offset(), after_a_frame);
+        }
     }
 
     /// Word 17 is, the caller line slot that holds the rank here.
@@ -1205,6 +1313,7 @@ mod tests {
             let mut before = Pictures::new();
             before.replace([RestoredPicture {
                 auto_pattern: Some(running),
+                shift: Default::default(),
                 id: 7,
                 source: PictureSource::File("Picture/Cloud.png".to_owned()),
                 pattern: 0,
@@ -1572,6 +1681,7 @@ mod tests {
         };
         let shown = |id, source| RestoredPicture {
             auto_pattern: None,
+            shift: Default::default(),
             id,
             source,
             pattern: 3,
@@ -1620,6 +1730,7 @@ mod tests {
         let plain = SaveData {
             pictures: Some(vec![RestoredPicture {
                 auto_pattern: None,
+                shift: Default::default(),
                 id: 1,
                 source: PictureSource::File("Picture/C.png".to_owned()),
                 pattern: 1,
@@ -1700,6 +1811,7 @@ mod tests {
                 .zip(1..)
                 .map(|(&(blend, anchor), id)| RestoredPicture {
                     auto_pattern: None,
+                    shift: Default::default(),
                     id,
                     source: PictureSource::File("Picture/B.png".to_owned()),
                     pattern: 0,
@@ -1814,6 +1926,7 @@ mod tests {
         ] {
             let shown = |id, source, divisions| RestoredPicture {
                 auto_pattern: None,
+                shift: Default::default(),
                 id,
                 source,
                 pattern: 2,
@@ -1880,6 +1993,7 @@ mod tests {
                 .into_iter()
                 .map(|(id, link_to_scroll)| RestoredPicture {
                     auto_pattern: None,
+                    shift: Default::default(),
                     id,
                     source: PictureSource::File("Picture/L.png".to_owned()),
                     pattern: 0,
