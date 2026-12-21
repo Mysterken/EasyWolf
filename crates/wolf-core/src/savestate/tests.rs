@@ -457,6 +457,32 @@ fn the_random_state_is_restored_verbatim() {
 }
 
 #[test]
+fn loading_a_state_keeps_the_rng_tape_and_its_place() {
+    use crate::random::RandomSource as _;
+    let runner = EventRunner::new();
+    runner.world.set_random(SeededRandom::at_state(0x7000_0001));
+    let state = runner.world.random().state();
+    let bytes = state_of(&runner, &Player::new(0, 0));
+    let mut restored = EventRunner::new();
+    restored
+        .world
+        .set_random_tape(crate::random::TapeRandom::new(vec![11, 22], 99));
+    assert_eq!(restored.world.random().next_u32(), 11);
+    StateFile::parse(&bytes)
+        .unwrap()
+        .restore_core(&mut restored, &mut Player::new(0, 0), &[], &mut resolver)
+        .unwrap();
+    assert_eq!(restored.world.random().tape_stats(), Some((1, 2, 0)));
+    assert_eq!(restored.world.random().state(), state);
+    assert_eq!(restored.world.random().next_u32(), 22);
+    // Past the tape, the fallback generator runs from the saved state.
+    assert_eq!(
+        restored.world.random().next_u32(),
+        SeededRandom::at_state(state).next_u32()
+    );
+}
+
+#[test]
 fn a_state_holding_the_hero_shadow_in_system_variable_36_alone_shows_it() {
     use crate::system_info::SYSTEM_HERO_SHADOW;
     // (the shadow section, system variable 36) -> the shadow restored. A shadow the

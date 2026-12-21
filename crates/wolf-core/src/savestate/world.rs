@@ -11,7 +11,6 @@ use super::codec::{Persist, PersistInPlace, Reader, Writer, persist_in_place};
 use crate::database::{Databases, LoadedDatabase};
 use crate::interpreter::EventWorld;
 use crate::map_info::MapInfo;
-use crate::random::SeededRandom;
 
 // The pages and the grid are the map's, rebuilt from its data, and the masked characters from
 // the characters (whose flags the masks section holds); the era gates are the host's.
@@ -110,7 +109,7 @@ pub(crate) fn load_variables(world: &mut EventWorld, r: &mut Reader<'_>) -> Resu
     let state = r.u32()?;
     world.variables.load_state(r)?;
     load_selves(world, r)?;
-    world.set_random(SeededRandom::at_state(state));
+    world.random().set_seed(state);
     Ok(())
 }
 
