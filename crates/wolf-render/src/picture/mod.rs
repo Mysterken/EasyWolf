@@ -963,9 +963,37 @@ fn draw_text_picture(
             (fonts, images, entry),
             (picture, look),
             placed.at,
-            (placed.paint, caches.part),
+            (placed.paint, caches.part, scale),
         );
     }
+}
+
+/// The top-left corner of a `(w, h)` text box with `anchor`'s point at `(at_x, at_y)` of a
+/// surface `scale` times the game's. On a 1x surface the anchor's share of each side comes off
+/// the position before the result is truncated toward zero, so an odd side does not round its
+/// half first. A scaled surface takes that share in whole surface pixels instead, `w` and `h`
+/// not being the game's sizes there.
+fn anchored_top_left(
+    anchor: Anchor,
+    (at_x, at_y): (i32, i32),
+    (w, h): (u32, u32),
+    scale: u32,
+) -> (i32, i32) {
+    if scale > 1 {
+        let (dx, dy) = anchor.top_left_offset(to_i32(w), to_i32(h));
+        return (at_x.saturating_add(dx), at_y.saturating_add(dy));
+    }
+    let (fx, fy) = match anchor {
+        Anchor::TopCenter => (0.5, 0.0),
+        Anchor::BottomCenter => (0.5, 1.0),
+        other => other.fractions().unwrap_or_default(),
+    };
+    // The cast truncates toward zero, and saturates.
+    #[allow(clippy::cast_possible_truncation)]
+    let axis = |position: i32, size: u32, fraction: f64| {
+        (f64::from(position) - fraction * f64::from(size)) as i32
+    };
+    (axis(at_x, w, fx), axis(at_y, h, fy))
 }
 
 /// Draws a text picture laid out at the surface's size, its anchor point at `(at_x, at_y)` of
@@ -975,7 +1003,7 @@ fn draw_surface_text(
     (fonts, images, entry): (&FontEngine, &InlineImages, &mut TextEntry),
     (picture, look): (&Picture, &PictureLook),
     (at_x, at_y): (i32, i32),
-    (paint, drawn): (Paint, PicturePart),
+    (paint, drawn, scale): (Paint, PicturePart, u32),
 ) {
     // Only what the picture's typewriter has typed shows; the box is the whole text's.
     let reveal = picture.text_reveal();
@@ -1010,9 +1038,7 @@ fn draw_surface_text(
         };
         let size = (part(w, zoomed.0), part(h, zoomed.1));
         if size.0 > 0 && size.1 > 0 && w > 0 && h > 0 {
-            let (dx, dy) = picture
-                .anchor
-                .top_left_offset(to_i32(size.0), to_i32(size.1));
+            let (left, top) = anchored_top_left(picture.anchor, (at_x, at_y), size, scale);
             // What the glyphs, borders and shadows draw outside the
             // layout box is stretched with it, so the box itself
             // stays where the anchor puts it.
@@ -1022,8 +1048,8 @@ fn draw_surface_text(
                 dest,
                 texture,
                 Rect::new(0, 0, texture.width, texture.height),
-                at_x + dx - to_i32(pad_x),
-                at_y + dy - to_i32(pad_y),
+                left.saturating_sub(to_i32(pad_x)),
+                top.saturating_sub(to_i32(pad_y)),
                 (
                     size.0.saturating_add(pad_x.saturating_mul(2)),
                     size.1.saturating_add(pad_y.saturating_mul(2)),
@@ -1033,13 +1059,12 @@ fn draw_surface_text(
         }
         return;
     }
-    let (dx, dy) = picture.anchor.top_left_offset(to_i32(w), to_i32(h));
     draw_text_box(
         dest,
         entry.view(reveal),
         fonts,
         images,
-        (at_x + dx, at_y + dy),
+        anchored_top_left(picture.anchor, (at_x, at_y), (w, h), scale),
         (paint, TextPass::Whole),
     );
 }
