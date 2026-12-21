@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use wolf_core::system_info::V230_GAME_DAT_FOOTER;
 
 use super::*;
 use crate::files::MemoryFiles;
@@ -1670,8 +1671,15 @@ fn unknown_named_font_takes_ms_gothic_before_ver_3() {
 }
 
 #[test]
-fn unknown_named_font_keeps_the_ui_probe_from_ver_3() {
-    assert_eq!(unknown_font_family(&CompatProfile::v300()), "Yu Gothic UI");
+fn unknown_named_font_takes_ms_gothic_in_data_of_3_27() {
+    let compat = CompatProfile::from_adjusted_version(327, V230_GAME_DAT_FOOTER);
+    assert_eq!(unknown_font_family(&compat), "MS Gothic");
+}
+
+#[test]
+fn unknown_named_font_takes_the_ui_probe_from_ver_3_34() {
+    let compat = CompatProfile::from_adjusted_version(334, V230_GAME_DAT_FOOTER);
+    assert_eq!(unknown_font_family(&compat), "Yu Gothic UI");
 }
 
 /// `Probe Serif` and its bold italic face, whose full name says so.

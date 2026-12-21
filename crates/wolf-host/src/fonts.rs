@@ -51,7 +51,7 @@ pub const DEFAULT_UI_FONT_WEIGHT: fontdb::Weight = fontdb::Weight(500);
 /// Latin character at size 16): what a slot naming an unknown family draws in.
 const UNKNOWN_FAMILY_FACE: &str = "MS Gothic";
 
-/// Probe order for an unknown family from Ver 3.00: `Yu Gothic UI`, then [`UNKNOWN_FAMILY_FACE`].
+/// Probe order for an unknown family from Ver 3.34: `Yu Gothic UI`, then [`UNKNOWN_FAMILY_FACE`].
 /// Below it the order is reversed.
 const UNKNOWN_FAMILY_PROBES: [&str; 2] = ["Yu Gothic UI", UNKNOWN_FAMILY_FACE];
 
@@ -1298,8 +1298,8 @@ fn find_slot_face_weighted<S: FaceSource + ?Sized>(
         })
 }
 
-/// The stand-in for a family name the host does not know. Below Ver 3.00 the runtime asks for a
-/// fixed-pitch font, so GDI's mapper gives `MS Gothic` on a Japanese host; from Ver 3.00 the
+/// The stand-in for a family name the host does not know. Below Ver 3.34 the runtime asks for a
+/// fixed-pitch font, so GDI's mapper gives `MS Gothic` on a Japanese host; from Ver 3.34 the
 /// Japanese-locale UI probe (`Yu Gothic UI`) comes first.
 fn unknown_family_stand_in(
     weight: fontdb::Weight,
