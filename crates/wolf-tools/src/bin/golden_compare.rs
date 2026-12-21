@@ -83,6 +83,11 @@
 //! default, and a `tap` holds its key `hold_ms` (default `tap_hold_ms`, 100)
 //! and releases it.
 //!
+//! `key_down`, `key_up` and `tap` take `up`, `down`, `left`, `right`, `z`, `x`, `c`, `enter`, `space`, `esc`,
+//! `shift`, `ctrl`, `alt`, `tab`, `backspace`, `a`, `s`, `d`, `q`, `w`, `e` and `f`. The pointer is driven by
+//! `mouse_move = [x, y]` (pixels of the game's screen) and by `mouse_down` / `mouse_up` with `"left"`,
+//! `"right"` or `"middle"`; it is outside the game until a script's first mouse step.
+//!
 //! A script may start from a saved game: `seed_save = "load_seed"` names a folder (relative to the target's)
 //! whose `Save/` holds the `*.sav` files Game.exe starts with (`SaveData*.sav`, `System.sav` and any other); the
 //! replay writes the same files into its in-memory saves before the first tick, and its `oracle` steps compare the engine's live variables with
@@ -267,6 +272,10 @@ enum Op {
     KeyDown(String),
     KeyUp(String),
     Tap(String, u32),
+    /// The pointer moves to this pixel of the game's screen.
+    MouseMove(i32, i32),
+    /// A pointer button goes down (`true`) or up.
+    MouseButton(MouseButton, bool),
     Checkpoint(CheckpointSpec),
     /// Compare the engine's V / S with the `.sav` Game.exe wrote (replay-only).
     Oracle(String),
@@ -393,8 +402,35 @@ fn parse_capture_method(text: &str) -> Step<Option<CaptureMethod>> {
     Ok(None)
 }
 
+/// A pointer button a script holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+impl MouseButton {
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            "middle" => Some(Self::Middle),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Middle => "middle",
+        }
+    }
+}
+
 /// One `key = value` pair of the script's TOML subset: strings, integers,
-/// decimals (kept in thousandths) and the booleans the capture driver reads (`expect_change`).
+/// pairs of integers, decimals (kept in thousandths) and the booleans the capture driver reads (`expect_change`).
 fn parse_value(raw: &str) -> Result<Value, String> {
     let raw = raw.trim();
     if let Some(inner) = raw.strip_prefix('"') {
@@ -402,6 +438,18 @@ fn parse_value(raw: &str) -> Result<Value, String> {
         return Ok(Value::Str(inner[..end].to_owned()));
     }
     let number = raw.split('#').next().unwrap_or("").trim();
+    if let Some(list) = number.strip_prefix('[') {
+        let pair = list
+            .strip_suffix(']')
+            .and_then(|inner| inner.split_once(','))
+            .and_then(|(x, y)| {
+                let number = |text: &str| i32::try_from(text.trim().parse::<u32>().ok()?).ok();
+                Some((number(x)?, number(y)?))
+            });
+        return pair
+            .map(|(x, y)| Value::Pair(x, y))
+            .ok_or_else(|| format!("unsupported value {raw:?}"));
+    }
     match number {
         "true" => return Ok(Value::Bool(true)),
         "false" => return Ok(Value::Bool(false)),
@@ -425,6 +473,8 @@ fn parse_value(raw: &str) -> Result<Value, String> {
 enum Value {
     Str(String),
     Int(u32),
+    /// Two integers, `[x, y]`.
+    Pair(i32, i32),
     /// A decimal number in thousandths.
     Milli(u32),
     /// Read by the capture driver only; the replay keeps it parsed and unused.
@@ -432,7 +482,8 @@ enum Value {
 }
 
 /// Parses the capture scripts: top-level keys, then `[[step]]` tables with one
-/// operation each (`wait_ms`, `key_down`, `key_up`, `tap`, `checkpoint`).
+/// operation each (`wait_ms`, `key_down`, `key_up`, `tap`, `mouse_move`, `mouse_down`,
+/// `mouse_up`, `oracle`, `checkpoint`).
 fn parse_script(text: &str) -> Step<Script> {
     let mut tap_hold_ms = DEFAULT_TAP_HOLD_MS;
     let mut ups_milli = u32::try_from(TICK_HZ * 1000).unwrap_or(u32::MAX);
@@ -534,6 +585,21 @@ fn parse_script(text: &str) -> Step<Script> {
                 _ => tap_hold_ms,
             };
             Op::Tap(key, hold)
+        } else if let Some(value) = get("mouse_move") {
+            let Value::Pair(x, y) = value else {
+                return Err(format!("step {}: mouse_move needs [x, y]", index + 1));
+            };
+            Op::MouseMove(*x, *y)
+        } else if let Some((value, held)) = get("mouse_down")
+            .map(|value| (value, true))
+            .or_else(|| get("mouse_up").map(|value| (value, false)))
+        {
+            let button = match value {
+                Value::Str(name) => MouseButton::parse(name),
+                _ => None,
+            }
+            .ok_or_else(|| format!("step {}: unknown mouse button", index + 1))?;
+            Op::MouseButton(button, held)
         } else if let Some(file) = text_of("oracle") {
             Op::Oracle(file)
         } else if let Some(name) = text_of("checkpoint") {
@@ -646,6 +712,17 @@ fn set_key(input: &mut InputSnapshot, key: &str, held: bool) -> Step {
         "space" => "Space",
         "esc" => "Escape",
         "shift" => "ShiftLeft",
+        "ctrl" => "ControlLeft",
+        "alt" => "AltLeft",
+        "tab" => "Tab",
+        "backspace" => "Backspace",
+        "a" => "KeyA",
+        "s" => "KeyS",
+        "d" => "KeyD",
+        "q" => "KeyQ",
+        "w" => "KeyW",
+        "e" => "KeyE",
+        "f" => "KeyF",
         other => return Err(format!("unknown key {other:?}")),
     };
     if let Some(dik) = wolf_core::dik_code(dom) {
@@ -657,8 +734,10 @@ fn set_key(input: &mut InputSnapshot, key: &str, held: bool) -> Step {
         "left" => &mut input.left,
         "right" => &mut input.right,
         "z" | "enter" | "space" => &mut input.action,
-        "x" | "esc" => &mut input.cancel,
-        _ => &mut input.sub,
+        "x" | "esc" | "backspace" => &mut input.cancel,
+        "c" | "shift" => &mut input.sub,
+        // The rest are keyboard keys alone.
+        _ => return Ok(()),
     };
     *field = held;
     Ok(())
@@ -709,8 +788,28 @@ impl Keys {
         set_key(&mut self.input, key, false)
     }
 
-    /// After a tick: the late releases come due.
+    /// A `mouse_move`: the movement adds up until the next tick has seen it.
+    fn move_to(&mut self, x: i32, y: i32) {
+        let mouse = &mut self.input.mouse;
+        mouse.dx = mouse.dx.saturating_add(x.saturating_sub(mouse.x));
+        mouse.dy = mouse.dy.saturating_add(y.saturating_sub(mouse.y));
+        (mouse.x, mouse.y, mouse.inside) = (x, y, true);
+    }
+
+    /// A `mouse_down` (`held`) or `mouse_up`.
+    fn button(&mut self, button: MouseButton, held: bool) {
+        let mouse = &mut self.input.mouse;
+        mouse.inside = true;
+        *match button {
+            MouseButton::Left => &mut mouse.left,
+            MouseButton::Right => &mut mouse.right,
+            MouseButton::Middle => &mut mouse.middle,
+        } = held;
+    }
+
+    /// After a tick: the movement it saw is spent and the late releases come due.
     fn tick(&mut self) {
+        (self.input.mouse.dx, self.input.mouse.dy) = (0, 0);
         let mut due = Vec::new();
         self.releasing.retain_mut(|(key, left)| {
             *left -= 1;
@@ -749,6 +848,11 @@ fn plan_rows(script: &Script) -> Vec<(u32, String)> {
             Op::Oracle(file) => rows.push((tick, format!("oracle {file}"))),
             Op::KeyDown(key) => rows.push((tick, format!("key_down {key}"))),
             Op::KeyUp(key) => rows.push((tick, format!("key_up {key}"))),
+            Op::MouseMove(x, y) => rows.push((tick, format!("mouse_move {x} {y}"))),
+            Op::MouseButton(button, held) => {
+                let way = if *held { "down" } else { "up" };
+                rows.push((tick, format!("mouse_{way} {}", button.name())));
+            }
         }
     }
     rows.push((tick, "end".to_owned()));
@@ -803,7 +907,11 @@ fn input_holds(
                     gives.insert(next, slack);
                 }
             }
-            Op::Oracle(_) | Op::KeyDown(_) | Op::KeyUp(_) => {}
+            Op::Oracle(_)
+            | Op::KeyDown(_)
+            | Op::KeyUp(_)
+            | Op::MouseMove(..)
+            | Op::MouseButton(..) => {}
         }
     }
     (holds, gives)
@@ -822,7 +930,11 @@ fn checkpoint_ticks(script: &Script) -> Vec<u64> {
                 ticks.push(tick);
                 tick += u64::from(clock.wait(script.checkpoint_ms()));
             }
-            Op::Oracle(_) | Op::KeyDown(_) | Op::KeyUp(_) => {}
+            Op::Oracle(_)
+            | Op::KeyDown(_)
+            | Op::KeyUp(_)
+            | Op::MouseMove(..)
+            | Op::MouseButton(..) => {}
         }
     }
     ticks
@@ -3073,6 +3185,8 @@ fn shadow_pass(
             Op::KeyUp(key) => {
                 let _ = keys.up(key);
             }
+            Op::MouseMove(x, y) => keys.move_to(*x, *y),
+            Op::MouseButton(button, held) => keys.button(*button, *held),
             Op::Tap(key, hold) => {
                 let _ = keys.down(key);
                 run(&mut host, &mut keys, clock.wait(*hold), &mut ticks);
@@ -3238,6 +3352,8 @@ fn replay(
             }
             Op::KeyDown(key) => keys.down(key)?,
             Op::KeyUp(key) => keys.up(key)?,
+            Op::MouseMove(x, y) => keys.move_to(*x, *y),
+            Op::MouseButton(button, held) => keys.button(*button, *held),
             Op::Tap(key, hold) => {
                 keys.down(key)?;
                 run(&mut host, &mut keys, clock.wait(*hold), &mut ticks);
@@ -4498,6 +4614,7 @@ fn print_route(route: &wolf_parsers::command::MovementRoute, mut speed: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wolf_core::MouseState;
 
     #[test]
     fn a_booted_game_waits_on_its_input_box() {
@@ -4551,6 +4668,103 @@ mod tests {
             keys.tick();
         }
         assert!(keys.input.down);
+    }
+
+    #[test]
+    fn every_extra_key_holds_its_direct_input_code_and_releases_it() {
+        for (key, dik) in [
+            ("ctrl", 0x1D),
+            ("alt", 0x38),
+            ("tab", 0x0F),
+            ("backspace", 0x0E),
+            ("a", 0x1E),
+            ("s", 0x1F),
+            ("d", 0x20),
+            ("q", 0x10),
+            ("w", 0x11),
+            ("e", 0x12),
+            ("f", 0x21),
+        ] {
+            let mut input = InputSnapshot::default();
+            set_key(&mut input, key, true).unwrap();
+            assert!(input.keys.is_held(dik), "{key}");
+            // Only Backspace is also a semantic key, as in the desktop's input map.
+            let expected = InputSnapshot {
+                cancel: key == "backspace",
+                keys: input.keys,
+                ..InputSnapshot::default()
+            };
+            assert_eq!(input, expected, "{key}");
+            set_key(&mut input, key, false).unwrap();
+            assert_eq!(input, InputSnapshot::default(), "{key}");
+        }
+    }
+
+    #[test]
+    fn mouse_steps_parse_and_show_in_the_plan() {
+        let script = parse_script(
+            "[[step]]\nmouse_move = [12, 34]\n[[step]]\nmouse_down = \"left\"\n\
+             [[step]]\nwait_ms = 100\n[[step]]\nmouse_up = \"middle\" # released\n",
+        )
+        .unwrap();
+        let rows: Vec<String> = plan_rows(&script).into_iter().map(|row| row.1).collect();
+        assert_eq!(
+            rows,
+            [
+                "mouse_move 12 34",
+                "mouse_down left",
+                "wait 100 ms",
+                "mouse_up middle",
+                "end"
+            ]
+        );
+        for bad in [
+            "mouse_move = [1]",
+            "mouse_move = [1, 2, 3]",
+            "mouse_move = [-1, 2]",
+            "mouse_move = 3",
+            "mouse_down = \"thumb\"",
+            "mouse_up = 1",
+        ] {
+            assert!(
+                parse_script(&format!("[[step]]\n{bad}\n")).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn mouse_steps_move_the_pointer_and_hold_its_buttons() {
+        let mut keys = Keys::new(0);
+        assert_eq!(keys.input.mouse, MouseState::NONE);
+        keys.move_to(10, 20);
+        keys.move_to(15, 18);
+        keys.button(MouseButton::Left, true);
+        let expected = MouseState {
+            x: 15,
+            y: 18,
+            dx: 15,
+            dy: 18,
+            left: true,
+            inside: true,
+            ..MouseState::NONE
+        };
+        assert_eq!(keys.input.mouse, expected);
+        // A movement counts for one tick; the position and the button stay.
+        keys.tick();
+        assert_eq!(
+            keys.input.mouse,
+            MouseState {
+                dx: 0,
+                dy: 0,
+                ..expected
+            }
+        );
+        keys.button(MouseButton::Right, true);
+        keys.button(MouseButton::Middle, true);
+        keys.button(MouseButton::Left, false);
+        let mouse = keys.input.mouse;
+        assert_eq!((mouse.left, mouse.right, mouse.middle), (false, true, true));
     }
 
     #[test]
