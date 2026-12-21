@@ -23,6 +23,7 @@ persist_in_place!(MapInfo {
     follower_characters,
     events,
     graphics,
+    tile_graphics,
     looks,
     tile_size,
     camera,

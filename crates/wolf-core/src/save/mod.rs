@@ -695,6 +695,9 @@ pub struct SaveData {
     /// the running game when saving, and written to a Game.exe save; `None` for an engine save,
     /// which leaves the hero as she is.
     pub hero_height: Option<i32>,
+    /// The pictures attached to characters (command 290 type 52). Read from a Game.exe save
+    /// from version `0x93`; an engine save holds none.
+    pub attachments: crate::picture::PictureAttachments,
     /// The hero's exact half-tile position, read from a Game.exe save or taken from the map
     /// when saving; `None` for an engine save, which keeps [`Self::position`]'s tile only. A
     /// hero that walks half tiles stands on an odd one as often as an even one.
@@ -737,6 +740,9 @@ pub struct SavedEvent {
     /// The height off the ground (in the `0x7D` layout). [`LiveEvent::height`]
     /// wins over it when [`Self::live`] is set.
     pub height: i32,
+    /// The map chip the event is drawn with, negative for none: its
+    /// [`Self::graphic`] is then not a character sheet. `None` for an engine save.
+    pub tile: Option<i32>,
 }
 
 /// The container a [`NativeSave`] was read from and is written back to.

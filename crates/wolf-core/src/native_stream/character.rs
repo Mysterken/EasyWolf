@@ -2,6 +2,15 @@
 //! map record, and their read and write.
 
 use super::*;
+use crate::picture::AttachLayer;
+
+/// The attachment slot each of the four integer maps holds, in stream order.
+const ATTACH_SLOTS: [AttachLayer; 4] = [
+    AttachLayer::UnderCharacters,
+    AttachLayer::BehindCharacter,
+    AttachLayer::InFrontOfCharacter,
+    AttachLayer::PictureLayer,
+];
 
 /// Where the mask flag is in the run.
 const MASK_FLAG_AT: usize = 4;
@@ -22,6 +31,57 @@ impl Character {
         if let Some(byte) = self.raw_144_50.bytes.get_mut(MASK_FLAG_AT) {
             *byte = u8::from(on);
         }
+    }
+
+    /// The pictures attached to the character: the four integer maps of a build from `0x93`,
+    /// one per slot, of picture ID to the "no map zoom" flag. An earlier record holds none.
+    #[must_use]
+    pub fn attachments(&self) -> Vec<(AttachLayer, i32, bool)> {
+        let mut words = self
+            .maps_1a4
+            .bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| i32::from_le_bytes(*word));
+        // The number of maps comes first.
+        words.next();
+        let mut attached = Vec::new();
+        for layer in ATTACH_SLOTS {
+            for _ in 0..words.next().unwrap_or(0).max(0) {
+                let (Some(picture), Some(flag)) = (words.next(), words.next()) else {
+                    return attached;
+                };
+                attached.push((layer, picture, flag != 0));
+            }
+        }
+        attached
+    }
+
+    /// Writes [`Self::attachments`], where the record has the maps. A record that already
+    /// holds the same ones keeps its bytes.
+    pub fn set_attachments(&mut self, attached: &[(AttachLayer, i32, bool)]) {
+        if self.maps_1a4.bytes.is_empty() {
+            return;
+        }
+        let ordered = |mut list: Vec<(AttachLayer, i32, bool)>| {
+            list.sort_unstable_by_key(|&(layer, picture, _)| (layer, picture));
+            list
+        };
+        let wanted = ordered(attached.to_vec());
+        if ordered(self.attachments()) == wanted {
+            return;
+        }
+        let mut bytes = CHARACTER_INT_MAPS.to_le_bytes().to_vec();
+        for slot in ATTACH_SLOTS {
+            let held: Vec<_> = wanted.iter().filter(|(layer, ..)| *layer == slot).collect();
+            bytes.extend(u32::try_from(held.len()).unwrap_or(u32::MAX).to_le_bytes());
+            for &&(_, picture, no_map_zoom) in &held {
+                bytes.extend(picture.to_le_bytes());
+                bytes.extend(i32::from(no_map_zoom).to_le_bytes());
+            }
+        }
+        self.maps_1a4.bytes = bytes;
     }
 
     /// The hero or a follower of a game that has never been saved

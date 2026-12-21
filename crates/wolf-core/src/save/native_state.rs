@@ -2,6 +2,7 @@
 //! pictures and tail decoded from it.
 
 use super::*;
+use crate::picture::AttachLayer;
 use crate::picture_effect::{AutoPatternState, ShiftState};
 use crate::screen_mask::MaskRecord;
 
@@ -120,6 +121,11 @@ pub struct NativeCharacter {
     pub move_speed: u8,
     /// Clipped by the screen mask (never in the `0x7D` layout).
     pub masked: bool,
+    /// The map chip it is drawn with; -1 for none.
+    pub tile: i32,
+    /// The attached pictures: slot, picture ID and "no map zoom"
+    /// ([`crate::native_stream::Character::attachments`]).
+    pub attachments: Vec<(AttachLayer, i32, bool)>,
 }
 
 /// The map record of the state stream.
@@ -241,6 +247,12 @@ impl NativeSave {
                 }
             },
             masked: c.mask_flag(),
+            tile: c
+                .raw_44
+                .bytes
+                .first_chunk()
+                .map_or(-1, |b| i32::from_le_bytes(*b)),
+            attachments: c.attachments(),
         };
         let levels = head.system.bgm_levels();
         Ok(NativeState {

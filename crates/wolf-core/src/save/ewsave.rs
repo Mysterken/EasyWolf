@@ -1,6 +1,8 @@
 //! The engine's own snapshot format (`SaveData`): its magic, writer and reader.
 
 use super::*;
+use crate::actor::RouteTarget;
+use crate::picture::PictureAttachments;
 use crate::screen_mask::SavedMask;
 
 /// The first bytes of an engine save that holds a background sound, then its format version.
@@ -225,8 +227,20 @@ impl SaveData {
                 route_index: Some(usize::try_from(event.route_index).unwrap_or(0)),
                 move_speed: Some(event.move_speed),
                 height: event.height,
+                tile: Some(event.tile),
             })
             .collect();
+        let mut attachments = PictureAttachments::default();
+        attachments.restore(RouteTarget::Hero, &state.hero.attachments);
+        for (slot, follower) in state.followers.iter().enumerate() {
+            attachments.restore(RouteTarget::Follower(slot), &follower.attachments);
+        }
+        for event in &state.map.events {
+            if let Ok(id) = u32::try_from(event.id) {
+                attachments.restore(RouteTarget::Event(id), &event.attachments);
+            }
+        }
+        self.attachments = attachments;
     }
 
     /// Takes the changeable database and the pictures from a decoded tail.
@@ -316,6 +330,7 @@ impl SaveData {
             hero_opacity: None,
             hero_move_speed: None,
             hero_height: None,
+            attachments: PictureAttachments::default(),
             hero_half_tile,
             followers,
         })

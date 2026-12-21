@@ -2,6 +2,36 @@
 
 use super::*;
 
+/// What follows a hero transfer that command 220 or 174 made, once the hero is
+/// on the other map (or the transfer was skipped).
+#[derive(Debug)]
+pub(super) enum FollowUp {
+    /// Command 220 loaded a save: its tiles and actors replace the map's, and
+    /// the hero faces `direction` (a numpad digit) with the opacity and the move speed the save
+    /// held (`None`: an engine save, which leaves them).
+    LoadedGame {
+        events: Vec<wolf_core::SavedEvent>,
+        tiles: Option<wolf_core::MapTiles>,
+        direction: u8,
+        hero_opacity: Option<u8>,
+        hero_move_speed: Option<u8>,
+        /// The hero's height off the ground as the save holds it; `None` leaves hers.
+        hero_height: Option<i32>,
+        /// The pictures the save attaches to characters.
+        attachments: wolf_core::PictureAttachments,
+        followers: Vec<wolf_core::FollowerPlace>,
+        /// The characters the screen mask clips, as the save flags them; `None` leaves the
+        /// flags as they are.
+        masked_characters: Option<std::collections::BTreeSet<i32>>,
+        /// The loaded system variable 66: the panorama the save shows, over the one the loaded
+        /// map's settings pick. `None` for a save that holds no value for it (an engine save
+        /// made before the variable was kept), which leaves the map's pick.
+        panorama: Option<i32>,
+    },
+    /// Command 174: the start map is on screen as a new game's.
+    ReturnToTitle,
+}
+
 impl EngineHost {
     /// The interaction a tap walk is going to make, until the hero has pressed Confirm, or the
     /// walk was ended.
@@ -476,6 +506,7 @@ impl EngineHost {
                 hero_opacity,
                 hero_move_speed,
                 hero_height,
+                attachments,
                 followers,
                 masked_characters,
                 panorama,
@@ -488,9 +519,6 @@ impl EngineHost {
                 if let Some(panorama) = panorama {
                     self.restore_panorama(panorama);
                 }
-                // A Game.exe save holds no attached pictures: those of the game that ended in
-                // the load (the hero's too) are gone.
-                self.events.world.pictures.attachments_mut().clear();
                 if moved {
                     if let Some(tiles) = tiles {
                         tiles.apply_to(&mut self.map);
@@ -505,6 +533,14 @@ impl EngineHost {
                         self.events
                             .restore_character_masks(masked, &self.map.events);
                     }
+                }
+                // Those of the game that ended in the load (the hero's too) are gone; the
+                // save's come back. Set after the map's actors are placed, which takes the
+                // pictures off the map's events.
+                let attached = self.events.world.pictures.attachments_mut();
+                *attached = attachments;
+                if !moved {
+                    attached.drop_map_events();
                 }
                 if let Some(facing) = Direction::from_numpad(direction) {
                     self.player.facing = facing;

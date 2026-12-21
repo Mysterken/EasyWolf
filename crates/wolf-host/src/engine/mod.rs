@@ -87,6 +87,7 @@ mod bug_bundle;
 mod diagnostics;
 mod font_slots;
 mod gameplay;
+use gameplay::FollowUp;
 use gameplay::Placement;
 #[cfg(feature = "gpu")]
 mod gpu_frame;
@@ -359,34 +360,6 @@ pub struct PendingTransfer {
     pub target_map_id: u32,
     /// Where the hero lands, in half tiles.
     pub at: HalfPoint,
-}
-
-/// What follows a hero transfer that command 220 or 174 made, once the hero is
-/// on the other map (or the transfer was skipped).
-#[derive(Debug)]
-enum FollowUp {
-    /// Command 220 loaded a save: its tiles and actors replace the map's, and
-    /// the hero faces `direction` (a numpad digit) with the opacity and the move speed the save
-    /// held (`None`: an engine save, which leaves them).
-    LoadedGame {
-        events: Vec<wolf_core::SavedEvent>,
-        tiles: Option<wolf_core::MapTiles>,
-        direction: u8,
-        hero_opacity: Option<u8>,
-        hero_move_speed: Option<u8>,
-        /// The hero's height off the ground as the save holds it; `None` leaves hers.
-        hero_height: Option<i32>,
-        followers: Vec<wolf_core::FollowerPlace>,
-        /// The characters the screen mask clips, as the save flags them; `None` leaves the
-        /// flags as they are.
-        masked_characters: Option<std::collections::BTreeSet<i32>>,
-        /// The loaded system variable 66: the panorama the save shows, over the one the loaded
-        /// map's settings pick. `None` for a save that holds no value for it (an engine save
-        /// made before the variable was kept), which leaves the map's pick.
-        panorama: Option<i32>,
-    },
-    /// Command 174: the start map is on screen as a new game's.
-    ReturnToTitle,
 }
 
 /// Picture sizes for command 124: images read from the game's `Data`
@@ -1707,6 +1680,7 @@ impl EngineHost {
                 hero_half_tile,
                 followers,
                 hero_height,
+                attachments,
                 masked_characters,
                 panorama,
             } => {
@@ -1720,6 +1694,7 @@ impl EngineHost {
                         hero_opacity,
                         hero_move_speed,
                         hero_height,
+                        attachments,
                         followers,
                         masked_characters,
                         panorama,
