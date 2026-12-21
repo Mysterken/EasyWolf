@@ -73,9 +73,15 @@ impl Picture {
         self.raw_310_311_300.bytes.get(1).copied().unwrap_or(0) != 0
     }
 
-    /// Clears an erased record's hidden and erased bytes, so that it holds a shown picture.
+    /// Whether the picture has begun erasing (in `0x7D`,
+    /// the first byte of [`Self::raw_310_311_300`]).
+    pub fn is_erasing(&self) -> bool {
+        self.raw_310_311_300.bytes.first().copied().unwrap_or(0) != 0
+    }
+
+    /// Clears an erasing or erased record's flag bytes, so that it holds a shown picture.
     pub(crate) fn clear_erased(&mut self) {
-        if self.is_erased()
+        if (self.is_erased() || self.is_erasing())
             && let Some(flags) = self.raw_310_311_300.bytes.first_chunk_mut::<2>()
         {
             *flags = [0, 0];

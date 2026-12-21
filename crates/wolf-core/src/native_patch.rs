@@ -2061,4 +2061,26 @@ mod tests {
         assert!(!picture.is_erased());
         assert_eq!(picture.raw_310_311_300.bytes, [0, 0, 3, 0]);
     }
+
+    #[test]
+    fn a_picture_is_erasing_by_the_first_byte_of_the_run_alone() {
+        let mut picture = owner_template(StateLayout::Version224).unwrap();
+        for (bytes, erasing) in [
+            (vec![1, 0, 3, 0], true),
+            (vec![0, 0, 3, 0], false),
+            (vec![0, 1, 3, 0], false),
+            (Vec::new(), false),
+        ] {
+            picture.raw_310_311_300.bytes = bytes.clone();
+            assert_eq!(picture.is_erasing(), erasing, "{bytes:?}");
+        }
+    }
+
+    #[test]
+    fn a_picture_written_over_an_erasing_record_is_not_erasing() {
+        let mut picture = owner_template(StateLayout::Version224).unwrap();
+        picture.raw_310_311_300.bytes = vec![1, 0, 3, 7];
+        picture.clear_erased();
+        assert_eq!(picture.raw_310_311_300.bytes, [0, 0, 3, 7]);
+    }
 }

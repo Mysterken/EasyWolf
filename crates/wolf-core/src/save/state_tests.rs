@@ -2519,3 +2519,23 @@ fn an_erased_picture_record_is_not_restored() {
     assert_eq!(tail.pictures.len(), 3);
     assert!(tail.pictures.iter().all(|p| p.id != 5000 && !p.erased));
 }
+
+#[test]
+fn a_tail_drops_erasing_pictures_and_writes_them_back_unchanged() {
+    for layout in LAYOUTS {
+        let native = native_with_tail(layout, &tail_bytes(layout, &pictures_under_test(), 0));
+        let mut stream = native.native_stream().expect("stream");
+        stream.pictures[0].raw_310_311_300.bytes = vec![1, 0, 3, 0];
+        let flagged = NativeSave::new(native.header.clone(), stream.write(), [1, 2, 3]);
+        let ids: Vec<_> = flagged
+            .native_tail()
+            .expect("tail")
+            .pictures
+            .iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(ids, [7, 8, 9], "{layout:?}");
+        let again = flagged.native_stream().expect("stream");
+        assert_eq!(again.write(), flagged.state(), "{layout:?}");
+    }
+}
