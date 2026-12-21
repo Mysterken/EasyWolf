@@ -1,6 +1,8 @@
 //! Pixel diffing against native `Game.exe` goldens, shared by `audit_v200`
 //! and `golden_compare`: the similarity score of a checkpoint, the plain diff and the image helpers.
 
+pub mod gpu_parity;
+
 use std::path::Path;
 
 use wolf_render::FrameBuffer;

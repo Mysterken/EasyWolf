@@ -6,7 +6,7 @@
 //! cargo run -p wolf-tools --bin golden_compare -- [--target sample|v200|v3|v300_utf8]...
 //!     [--script FILE] [--goldens DIR] [--print-plan] [--tick-sweep NAME:FIRST:LAST]
 //!     [--shift-clusters NAME[,NAME]] [--strict] [--json PATH] [--against PATH]
-//!     [--trace-message FIRST:LAST:EVERY] [--trace-font] [--engine-only] [--save-goldens TARGET]...
+//!     [--trace-message FIRST:LAST:EVERY] [--trace-font] [--engine-only] [--compare-gpu] [--save-goldens TARGET]...
 //!     [--game-dir DIR] [--render-dir DIR] [--rng-tape FILE] [--state-json FILE]
 //!     [--audio-json FILE]
 //! ```
@@ -115,6 +115,11 @@
 //! renders folder and prints the oracle: `just golden-load-eng`. The `*_load_xfer` scripts do the same from seeds the engine wrote
 //! after a map transfer (`seed_save = "seeds_xfer"`, `just golden-load-xfer`).
 //!
+//! `--compare-gpu` also draws each checkpoint's state on a headless `wgpu` device (a GPU, else a software adapter) and
+//! prints `[sw_vs_gpu]` with the share of pixels that differ from the CPU frame, over every RGBA byte with no tolerance;
+//! where they differ, both frames and a mask go to `<renders>/sw_vs_gpu/`. It changes no score and no verdict. The
+//! renderer is attached at the checkpoint only, so what it would keep from earlier frames is not exercised.
+//!
 //! A save-state catalog replaces a script: every folder
 //! `<game>/save_goldens/<checkpoint>/` holds the `SaveData01.sav` and `System.sav` saved by the native runtime
 //! and the native burst of the load (`<checkpoint>.png`, `<checkpoint>/burst.json`, the layout of a `goldens/` folder).
@@ -164,6 +169,7 @@ use wolf_parsers::WolfEncoding;
 
 use wolf_tools::game_data;
 use wolf_tools::golden_support;
+use wolf_tools::golden_support::gpu_parity::{GpuParity, Parity, exact_mask};
 use wolf_tools::golden_support::{
     BurstInfo, DistinctFrames, Judge, MOTION_MS, SceneClass, Score, SettledKind, Verdict,
     WorstTile, best_pair, class_indices, diff_images, frame_hash, frame_image, load_burst_frames,
@@ -171,6 +177,8 @@ use wolf_tools::golden_support::{
 };
 use wolf_tools::png_out;
 
+/// The share of differing pixels above which `--compare-gpu` marks a checkpoint.
+const PARITY_REPORT_PERCENT: f64 = 0.1;
 const TARGETS_DIR: &str = ".targets";
 /// The capture scripts shipped in this repository (`sample*.toml`, `typography_calibration.toml`).
 const SCRIPTS_DIR: &str = "tools/golden_capture/scripts";
@@ -990,6 +998,8 @@ struct Options {
     strict: bool,
     /// Replays without goldens (`--engine-only`): the frames and the oracle, no scores.
     engine_only: bool,
+    /// Draw each checkpoint on a headless GPU too and report the pixels that differ.
+    compare_gpu: bool,
     /// Reads the native side (`NAME.png`, `NAME/burst.json` and its frames) from this folder
     /// instead of the goldens, and writes the renders to `renders/scratch/`.
     native_dir: Option<PathBuf>,
@@ -1495,6 +1505,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         masks: false,
         strict: false,
         engine_only: false,
+        compare_gpu: false,
         native_dir: None,
         game_dir: None,
         render_dir: None,
@@ -1538,6 +1549,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--masks" => options.masks = true,
             "--strict" => options.strict = true,
             "--engine-only" => options.engine_only = true,
+            "--compare-gpu" => options.compare_gpu = true,
             "--plan-only" => options.plan_only = true,
             "--emit-plan" => options.emit_plan = true,
             "--captured-with" => {
@@ -2971,6 +2983,8 @@ struct Replay {
     bursts: Vec<Option<Step<BurstMatch>>>,
     /// The characters on screen at each checkpoint, in step with `checkpoints`.
     characters: Vec<Vec<Character>>,
+    /// Both rasterizers' frames at each checkpoint, by name; empty without `--compare-gpu`.
+    parity: Vec<(String, Parity)>,
     ticks: u64,
     /// `(consumed, total, fallbacks)` of the rng tape, at the end of the main replay.
     tape: Option<(usize, usize, usize)>,
@@ -3702,6 +3716,11 @@ fn replay(
     let mut checkpoints = Vec::new();
     let mut characters = Vec::new();
     let mut states = Vec::new();
+    let mut gpu = options.compare_gpu.then(GpuParity::new).transpose()?;
+    if let Some(gpu) = &gpu {
+        println!("[sw_vs_gpu] adapter: {}", gpu.adapter());
+    }
+    let mut parity = Vec::new();
     let list_pictures = options.pictures;
     let trace_map = options.trace_map;
     let trace_every = options.trace_every;
@@ -3907,6 +3926,7 @@ fn replay(
                         checkpoints,
                         bursts: Vec::new(),
                         characters,
+                        parity,
                         ticks,
                         tape: host.events.world.random().tape_stats(),
                         states,
@@ -3970,6 +3990,12 @@ fn replay(
                     states.push(capture_state(&host, &spec.name, ticks));
                 }
                 checkpoints.push((spec.clone(), frame_image(host.presentation()), at));
+                if let Some(gpu) = gpu.as_mut() {
+                    let both = gpu
+                        .compare(&mut host)
+                        .map_err(|why| format!("{name}: {why}"))?;
+                    parity.push((name.clone(), both));
+                }
                 run(
                     &mut host,
                     &mut keys,
@@ -3998,6 +4024,7 @@ fn replay(
         checkpoints,
         bursts: collector.results,
         characters,
+        parity,
         ticks,
         tape: host.events.world.random().tape_stats(),
         states,
@@ -4035,6 +4062,26 @@ fn layout_probe(actual: &image::RgbaImage, golden: &image::RgbaImage) -> Option<
 enum TargetRun {
     Skipped(String),
     Done(Vec<Outcome>, Box<Replay>),
+}
+
+/// Prints what differs between the two rasterizers at each checkpoint, and writes the frames of
+/// those that differ into `dir`: the CPU's, the GPU's and the changed pixels.
+fn report_parity(alias: &str, dir: &Path, parity: &[(String, Parity)]) -> Step {
+    for (name, both) in parity {
+        let flag = if both.diff.percent() > PARITY_REPORT_PERCENT {
+            "  ABOVE 0.1%"
+        } else {
+            ""
+        };
+        println!("[sw_vs_gpu] {alias} {name}: {}{flag}", both.diff);
+        if both.diff.differing > 0 {
+            let changed = exact_mask(&both.cpu, &both.gpu);
+            for (suffix, image) in [("sw", &both.cpu), ("gpu", &both.gpu), ("diff", &changed)] {
+                save_image(&dir.join(format!("{name}_{suffix}.png")), image)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
@@ -4170,6 +4217,8 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
         seed.as_ref(),
         options,
     )?;
+    let gpu_dir = renders_dir.join("sw_vs_gpu");
+    report_parity(alias, &gpu_dir, &replayed.parity)?;
     if options.engine_only {
         let render_root = std::env::var_os("GOLDEN_RENDERS_DIR")
             .map_or_else(|| renders_dir.clone(), PathBuf::from);
@@ -5149,6 +5198,17 @@ fn print_route(route: &wolf_parsers::command::MovementRoute, mut speed: i32) {
 mod tests {
     use super::*;
     use wolf_core::MouseState;
+
+    #[test]
+    fn compare_gpu_is_off_unless_asked_for() {
+        let args = |list: &[&str]| list.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        assert!(!parse_options(&args(&[])).unwrap().compare_gpu);
+        assert!(
+            parse_options(&args(&["--compare-gpu"]))
+                .unwrap()
+                .compare_gpu
+        );
+    }
 
     #[test]
     fn a_booted_game_waits_on_its_input_box() {
