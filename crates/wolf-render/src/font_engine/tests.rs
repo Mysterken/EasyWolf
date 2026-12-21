@@ -1630,3 +1630,55 @@ fn a_cff_face_is_emboldened_sideways_only() {
     );
     assert_eq!(bold_rows, plain_rows);
 }
+
+/// `m` rasterized at `size` by [`thick_fonts`] in `mode`: its left and bottom offsets, and the
+/// ink across its middle row and up its middle column, in pixels of coverage.
+fn stem_box(weight: u16, mode: FontMode, size: i32) -> (i32, i32, f32, f32) {
+    let mut fonts = thick_fonts(weight, 6);
+    fonts.set_font_mode(mode);
+    let face = fonts.font_at(0).unwrap();
+    let raster = fonts.raster(0, face, 'm', size, 0);
+    let ink =
+        |cells: &mut dyn Iterator<Item = &u8>| cells.map(|&c| f32::from(c)).sum::<f32>() / 255.0;
+    let (width, height) = (raster.width, raster.height);
+    let middle_row = raster.coverage.chunks(width).nth(height / 2).unwrap();
+    let middle_column = raster.coverage.iter().skip(width / 2).step_by(width);
+    (
+        raster.xmin,
+        raster.ymin,
+        ink(&mut middle_row.iter()),
+        ink(&mut { middle_column }),
+    )
+}
+
+#[test]
+fn an_emboldened_truetype_glyph_grows_rightward_and_up_from_a_smaller_em() {
+    // Size 48 is 384 supersampled pixels: the outline is drawn 7 smaller and smeared 8 right
+    // and 7 up, so the 600-unit box gains about half a pixel of width and a quarter of height.
+    let (left, bottom, width, height) = stem_box(700, FontMode::Smooth, 48);
+    let (bold_left, bold_bottom, bold_width, bold_height) = stem_box(400, FontMode::Smooth, 48);
+    assert_eq!((bold_left, bold_bottom), (left, bottom));
+    assert!(
+        (0.3..0.7).contains(&(bold_width - width)),
+        "{bold_width} vs {width}"
+    );
+    assert!(
+        (0.1..0.4).contains(&(bold_height - height)),
+        "{bold_height} vs {height}"
+    );
+}
+
+#[test]
+fn a_small_one_bit_truetype_glyph_is_emboldened_one_pixel_to_the_right() {
+    let (left, bottom, width, height) = stem_box(700, FontMode::OneBit, 20);
+    let (bold_left, bold_bottom, bold_width, bold_height) = stem_box(400, FontMode::OneBit, 20);
+    assert_eq!((bold_left, bold_bottom), (left, bottom));
+    assert!(
+        (0.99..1.01).contains(&(bold_width - width)),
+        "{bold_width} vs {width}"
+    );
+    assert!(
+        (bold_height - height).abs() < 0.01,
+        "{bold_height} vs {height}"
+    );
+}
