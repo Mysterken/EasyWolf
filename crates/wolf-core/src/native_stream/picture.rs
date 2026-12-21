@@ -2,7 +2,7 @@
 //! color word conversions.
 
 use super::*;
-use crate::picture_effect::AutoPatternState;
+use crate::picture_effect::{AutoPatternState, ShiftState};
 
 impl CdbType {
     /// The type as the database parser decodes it, its strings read in
@@ -287,6 +287,57 @@ impl Picture {
         }
     }
 
+    /// The "Shift" offset: six words `[x to, y to, x from, y from, remaining, duration]`,
+    /// `raw_240_effects[40..64]`, or `raw_7d_rest[88..112]` in the `0x7D` layout. An absent or
+    /// short run reads as no shift.
+    #[must_use]
+    pub fn shift(&self) -> ShiftState {
+        let (run, at) = if self.raw_240_effects.bytes.is_empty() {
+            (&self.raw_7d_rest, V200_SHIFT_AT)
+        } else {
+            (&self.raw_240_effects, SHIFT_AT)
+        };
+        let Some(bytes) = run.bytes.get(at..at.saturating_add(SHIFT_BYTES)) else {
+            return ShiftState::default();
+        };
+        let mut words = [0; SHIFT_BYTES / 4];
+        for (word, stored) in words.iter_mut().zip(bytes.as_chunks::<4>().0) {
+            *word = i32::from_le_bytes(*stored);
+        }
+        let [x_to, y_to, x_from, y_from, remaining, duration] = words;
+        ShiftState {
+            x_from,
+            x_to,
+            y_from,
+            y_to,
+            remaining: u32::try_from(remaining).unwrap_or(0),
+            duration: u32::try_from(duration).unwrap_or(0),
+        }
+    }
+
+    /// Sets [`Self::shift`]; nothing changes when the run is short.
+    pub fn set_shift(&mut self, state: ShiftState) {
+        let (run, at) = if self.raw_240_effects.bytes.is_empty() {
+            (&mut self.raw_7d_rest, V200_SHIFT_AT)
+        } else {
+            (&mut self.raw_240_effects, SHIFT_AT)
+        };
+        let Some(bytes) = run.bytes.get_mut(at..at.saturating_add(SHIFT_BYTES)) else {
+            return;
+        };
+        let words = [
+            state.x_to,
+            state.y_to,
+            state.x_from,
+            state.y_from,
+            i32::try_from(state.remaining).unwrap_or(i32::MAX),
+            i32::try_from(state.duration).unwrap_or(i32::MAX),
+        ];
+        for (slot, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+            *slot = word.to_le_bytes();
+        }
+    }
+
     /// The six color words `[r, g, b]` start then target: `raw_240_effects[0..24]`, or
     /// `raw_7d_rest[48..72]` in the `0x7D` layout (which keeps no `raw_240_effects`).
     pub(super) fn color_words(&self) -> Option<&[u8]> {
@@ -495,6 +546,12 @@ pub(super) const COLOR_BYTES: usize = 24;
 
 /// Where the color words start in the `0x7D` record after the text.
 pub(super) const V200_COLOR_AT: usize = 48;
+
+/// The bytes of the six shift words, and where they start in `raw_240_effects` and in the
+/// `0x7D` record after the text.
+const SHIFT_BYTES: usize = 24;
+const SHIFT_AT: usize = 40;
+const V200_SHIFT_AT: usize = 88;
 
 /// The percent `stored` stands for: `trunc(stored / 2.55 + 0.5 + 100)`.
 pub(super) fn stored_to_percent(stored: i32) -> i32 {

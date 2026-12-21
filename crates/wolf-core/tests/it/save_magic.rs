@@ -183,6 +183,7 @@ fn command_222_restamps_only_a_file_newer_than_the_executable() {
 fn picture_text_has_a_32_bit_length_only_from_0xa0() {
     let picture = RestoredPicture {
         auto_pattern: None,
+        shift: Default::default(),
         id: 1,
         source: PictureSource::Text(expand("HP 99", |_, _| None)),
         pattern: 0,

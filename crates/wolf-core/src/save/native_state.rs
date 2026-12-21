@@ -2,7 +2,7 @@
 //! pictures and tail decoded from it.
 
 use super::*;
-use crate::picture_effect::AutoPatternState;
+use crate::picture_effect::{AutoPatternState, ShiftState};
 use crate::screen_mask::MaskRecord;
 
 /// The layout of a Game.exe state stream. The stream is not self-describing:
@@ -430,6 +430,8 @@ pub struct NativePicture {
     pub masked: bool,
     /// The automatic pattern switch the picture was saved running (on).
     pub auto_pattern: Option<AutoPatternState>,
+    /// The "Shift" offset the picture was saved with, settled or still easing.
+    pub shift: ShiftState,
 }
 
 impl NativePicture {
@@ -488,6 +490,7 @@ impl NativePicture {
             color: picture.rgb_color(),
             masked: picture.mask_flag(),
             auto_pattern: picture.auto_pattern(),
+            shift: picture.shift(),
         }
     }
 
@@ -546,6 +549,7 @@ impl NativePicture {
                 divisions,
             },
             auto_pattern: self.auto_pattern,
+            shift: self.shift,
         }
     }
 }

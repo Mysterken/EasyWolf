@@ -395,6 +395,7 @@ fn full_picture(id: i32, source: PictureSource, shown: i32) -> RestoredPicture {
             mode: 1,
             current: 2,
         }),
+        shift: Default::default(),
     }
 }
 
