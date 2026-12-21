@@ -3287,6 +3287,9 @@ struct Collector {
     results: Vec<Option<Step<BurstMatch>>>,
     goldens: PathBuf,
     native_root: PathBuf,
+    /// The game scales its frame bilinearly (the picture draw mode setting); otherwise it picks the
+    /// nearest source pixel, and a frame of another size is resampled the same way to be compared.
+    bilinear: bool,
 }
 
 impl Collector {
@@ -3315,6 +3318,7 @@ impl Collector {
             results: (0..ticks.len()).map(|_| None).collect(),
             goldens: goldens.to_owned(),
             native_root: native_root.to_owned(),
+            bilinear: false,
         };
         for (index, (spec, &t_c)) in specs.zip(&ticks).enumerate() {
             match read_burst_info(native_root, &spec.name) {
@@ -3353,6 +3357,7 @@ impl Collector {
             results: Vec::new(),
             goldens: PathBuf::new(),
             native_root: PathBuf::new(),
+            bilinear: false,
         }
     }
 
@@ -3488,16 +3493,16 @@ impl Collector {
             for image in frames.iter_mut().chain(runs.iter_mut()) {
                 // A run of another size than the golden was never judged; keep it that way.
                 if image.dimensions() == size {
-                    *image = golden_support::resample(image, common);
+                    *image = golden_support::resample(image, common, self.bilinear);
                 }
             }
-            reference = golden_support::resample(&reference, common);
-            native_frame = golden_support::resample(&native_frame, common);
+            reference = golden_support::resample(&reference, common, self.bilinear);
+            native_frame = golden_support::resample(&native_frame, common, self.bilinear);
         }
         if common != engine_size {
             for set in [&mut window.searched, &mut window.frames] {
                 for image in &mut set.images {
-                    *image = Arc::new(golden_support::resample(image, common));
+                    *image = Arc::new(golden_support::resample(image, common, self.bilinear));
                 }
             }
         }
@@ -3696,6 +3701,17 @@ fn start_host(
     Ok((host, sync))
 }
 
+/// Whether the game at `data_dir` draws its pictures (and so scales its frame) bilinearly: the
+/// picture draw mode of its Game.dat settings. A game without a readable one is point sampled.
+fn picture_draw_is_bilinear(data_dir: &Path) -> bool {
+    let files = open_dir_files(data_dir);
+    ["BasicData/Game.dat", "Game.dat"]
+        .iter()
+        .find_map(|path| files.read(path))
+        .and_then(|bytes| wolf_parsers::WolfGameDat::from_bytes(&bytes).ok())
+        .is_some_and(|game| wolf_core::SystemInfo::from_game_dat(&game).picture_bilinear)
+}
+
 fn replay(
     data_dir: &Path,
     goldens: &Path,
@@ -3754,13 +3770,15 @@ fn replay(
     let collector = std::cell::RefCell::new(if sweeping {
         Collector::none()
     } else {
-        Collector::plan_held(
+        let mut collector = Collector::plan_held(
             script,
             goldens,
             native_root,
             options.tick_slack,
             &held_names,
-        )
+        );
+        collector.bilinear = picture_draw_is_bilinear(data_dir);
+        collector
     });
     // The frame of a tick some burst window covers, drawn after the tick's step.
     let collect = |host: &mut EngineHost, tick: u64| {
@@ -6687,7 +6705,7 @@ mod tests {
 
     /// `replay_marks` with every engine frame at twice the burst's size.
     fn replay_doubled(collector: &mut Collector, last_tick: u64, mark: u32) {
-        let doubled = std::sync::Arc::new(golden_support::resample(&marked(mark), (64, 64)));
+        let doubled = std::sync::Arc::new(golden_support::resample(&marked(mark), (64, 64), false));
         for tick in 0..=last_tick {
             if collector.wants(tick) {
                 collector.record(tick, &doubled);
@@ -6719,7 +6737,7 @@ mod tests {
             "native_ups = 60.0\n[[step]]\nwait_ms = 1000\n[[step]]\ncheckpoint = \"a\"\n",
         );
         let mut collector = Collector::plan(&script, &scratch.0, &scratch.0, 10);
-        let wide = std::sync::Arc::new(golden_support::resample(&marked(25), (64, 32)));
+        let wide = std::sync::Arc::new(golden_support::resample(&marked(25), (64, 32), false));
         for tick in 0..=80 {
             if collector.wants(tick) {
                 collector.record(tick, &wide);

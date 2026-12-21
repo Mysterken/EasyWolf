@@ -48,14 +48,33 @@ pub fn common_size(native: (u32, u32), engine: (u32, u32)) -> Option<(u32, u32)>
     })
 }
 
-/// `image` at `size`, filtered with a triangle kernel widened by the scale factor (bilinear when
-/// enlarging, a weighted area average when shrinking). An image of that size is returned as it is.
+/// `image` at `size`, as the game's presentation filter scales a frame: bilinear games (the
+/// picture draw mode setting, byte 18 of Game.dat) with a triangle kernel widened by the scale
+/// factor (a weighted area average when shrinking), the others by the source pixel under each
+/// destination pixel's centre. An image of that size is returned as it is.
 #[must_use]
-pub fn resample(image: &image::RgbaImage, size: (u32, u32)) -> image::RgbaImage {
+pub fn resample(image: &image::RgbaImage, size: (u32, u32), bilinear: bool) -> image::RgbaImage {
     if image.dimensions() == size {
         return image.clone();
     }
-    image::imageops::resize(image, size.0, size.1, image::imageops::FilterType::Triangle)
+    if bilinear {
+        return image::imageops::resize(
+            image,
+            size.0,
+            size.1,
+            image::imageops::FilterType::Triangle,
+        );
+    }
+    let (width, height) = image.dimensions();
+    let source = |at: u32, from: u32, to: u32| {
+        u32::try_from(
+            (u64::from(2 * at + 1) * u64::from(from) / u64::from(2 * to)).min(u64::from(from - 1)),
+        )
+        .unwrap_or(0)
+    };
+    image::RgbaImage::from_fn(size.0, size.1, |x, y| {
+        *image.get_pixel(source(x, width, size.0), source(y, height, size.1))
+    })
 }
 
 /// Mask colours: native runs disagree (blue), forgiven by the font allowance (amber), miss (red).
@@ -1214,11 +1233,51 @@ mod tests {
                 image.put_pixel(x, y, WHITE);
             }
         }
-        let small = resample(&image, (32, 16));
-        assert_eq!(small.dimensions(), (32, 16));
-        assert_eq!(*small.get_pixel(2, 8), BLACK);
-        assert_eq!(*small.get_pixel(29, 8), WHITE);
-        assert_eq!(resample(&image, (64, 32)), image);
+        for bilinear in [false, true] {
+            let small = resample(&image, (32, 16), bilinear);
+            assert_eq!(small.dimensions(), (32, 16));
+            assert_eq!(*small.get_pixel(2, 8), BLACK);
+            assert_eq!(*small.get_pixel(29, 8), WHITE);
+            assert_eq!(resample(&image, (64, 32), bilinear), image);
+        }
+    }
+
+    #[test]
+    fn a_point_sampled_frame_takes_the_source_pixel_under_each_pixel_centre() {
+        // 1280x720 shown as 1080x607: destination pixel (x, y) reads source
+        // (floor((x + 0.5) * sw / dw), floor((y + 0.5) * sh / dh)).
+        let (sw, sh, dw, dh) = (1280u32, 720u32, 1080u32, 607u32);
+        let mut image = image::RgbaImage::new(sw, sh);
+        for (x, y, pixel) in image.enumerate_pixels_mut() {
+            *pixel = image::Rgba([
+                u8::try_from(x % 251).unwrap(),
+                u8::try_from(x / 251).unwrap(),
+                u8::try_from(y % 251).unwrap(),
+                255,
+            ]);
+        }
+        let small = resample(&image, (dw, dh), false);
+        for y in 0..dh {
+            for x in 0..dw {
+                let sx = u64::from(2 * x + 1) * u64::from(sw) / u64::from(2 * dw);
+                let sy = u64::from(2 * y + 1) * u64::from(sh) / u64::from(2 * dh);
+                let expected =
+                    image.get_pixel(u32::try_from(sx).unwrap(), u32::try_from(sy).unwrap());
+                assert_eq!(small.get_pixel(x, y), expected, "pixel ({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bilinear_frame_averages_where_a_point_sampled_one_picks() {
+        let mut image = solid(4, 1, BLACK);
+        image.put_pixel(1, 0, WHITE);
+        image.put_pixel(3, 0, WHITE);
+        let picked = resample(&image, (2, 1), false);
+        let averaged = resample(&image, (2, 1), true);
+        assert_eq!(*picked.get_pixel(0, 0), WHITE);
+        assert_ne!(*averaged.get_pixel(0, 0), WHITE);
+        assert_ne!(*averaged.get_pixel(0, 0), BLACK);
     }
 
     #[test]
