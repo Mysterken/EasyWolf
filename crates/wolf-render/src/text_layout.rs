@@ -607,7 +607,7 @@ fn finish_layout(extents: &[LineExtent], out: Placements) -> TextLayout {
 
 /// Places character `c` at the pen, on the bottom of its line (raised to
 /// the font); the pen does not move. A bordered glyph's face is inset by the
-/// border width, so it sits in the middle of its cell (see [`glyph_width`]).
+/// border width across and down, so it sits in the middle of its cell (see [`glyph_width`]).
 fn place_glyph(fonts: &FontEngine, pen: &mut Pen, c: char) -> PlacedGlyph {
     pen.line_height = pen.line_height.max(pen.font);
     PlacedGlyph {
@@ -615,7 +615,8 @@ fn place_glyph(fonts: &FontEngine, pen: &mut Pen, c: char) -> PlacedGlyph {
         x: pen.x.saturating_add(i32::from(pen.style.border_width)),
         y: pen
             .y
-            .saturating_add(pen.line_height - fonts.cell_height(pen.slot, c, pen.font)),
+            .saturating_add(pen.line_height - fonts.cell_height(pen.slot, c, pen.font))
+            .saturating_add(i32::from(pen.style.border_width)),
         size: pen.font,
         font: pen.slot,
         style: pen.style,
@@ -845,6 +846,13 @@ mod tests {
     }
 
     #[test]
+    fn a_bordered_glyph_is_inset_by_its_border_across_and_down() {
+        let plain = vector_laid_out("a").glyphs[0];
+        let bordered = vector_laid_out("\\E\\wE[2]a").glyphs[0];
+        assert_eq!((bordered.x, bordered.y), (plain.x + 2, plain.y + 2));
+    }
+
+    #[test]
     fn plain_lines_stack_at_the_dialog_line_height() {
         let text = laid_out("ab\nc");
         assert_eq!(positions(&text), [('a', 0, 0), ('b', 8, 0), ('c', 0, 10)]);
@@ -859,10 +867,10 @@ mod tests {
         let text = laid_out("\\f[6]\\EHP\\ax[42]\n<R>\\-[1]\\f[8]\\ay[0]\\my[-2]20\\my[2]");
         // A bordered glyph advances 8 + 2 (the border on each side) less the
         // letter spacing 1 on the value's line: the value is 18 wide, ending
-        // at 42, and each face sits one pixel into its cell.
+        // at 42, and each face sits one pixel into its cell, across and down.
         assert_eq!(
             positions(&text),
-            [('H', 1, 0), ('P', 11, 0), ('2', 25, -2), ('0', 34, -2)]
+            [('H', 1, 1), ('P', 11, 1), ('2', 25, -1), ('0', 34, -1)]
         );
         // Line 1 is 8 tall; line 2 was last recorded at y -2 (before
         // "\\my[2]").
@@ -874,12 +882,12 @@ mod tests {
         // CE 179 lines 197 / 203: name and HP line, centered, no spacing.
         let text = laid_out("\\-[1]<C>\\E\\space[0]\\f[6]Black Dragon\nHP \\font[1]2000");
         // 11 letters at 9 and a space at 11: 110 wide; "HP 2000" is
-        // 65, centered: 22 in, and the face one pixel into its cell.
+        // 65, centered: 22 in, and the face one pixel into its cell, across and down.
         assert_eq!((text.width, text.height), (110, 16));
         let first_of_line_2 = text.glyphs[12];
         assert_eq!(
             (first_of_line_2.c, first_of_line_2.x, first_of_line_2.y),
-            ('H', 23, 8)
+            ('H', 23, 9)
         );
     }
 
