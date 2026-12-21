@@ -155,7 +155,7 @@ impl<'a> PictureLayer<'a> {
         }
         let placement = (self.scroll, self.origin, self.scale.max(1));
         let placed = Placed::new(picture, &look, opacity, placement);
-        let (at, size) = window_box(&placed, (*width, *height));
+        let (at, size) = window_box(&placed, (*width, *height), self.picture_box);
         if misses_frame(frame, at, size) {
             return true;
         }

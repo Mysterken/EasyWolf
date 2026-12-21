@@ -572,7 +572,8 @@ fn draw_picture_filtered(
             height,
         } => {
             if caches.part.blended() {
-                draw_window_picture(dest, &placed, file, (*width, *height), textures);
+                let size = (*width, *height);
+                draw_window_picture(dest, &placed, file, size, (textures, caches.picture_box));
             }
         }
         PictureSource::Text(text) => {
@@ -794,20 +795,12 @@ fn file_picture_shape(
         .fractions()
         .filter(|_| picture_box != PictureBox::IntegerOffsets)
     {
-        let span = |position: i32, origin: i32, size: u32, percent: i32, fraction: f64| {
-            let position = position.saturating_sub(origin);
-            let (low, high) = box_edges(
-                (position, size, percent),
-                fraction,
-                placed.scale,
-                picture_box == PictureBox::FloatFloor,
-            )?;
-            let at = low.saturating_add(origin.saturating_mul(to_i32(placed.scale)));
-            Some((at, high.abs_diff(low)))
-        };
+        let round_down = picture_box == PictureBox::FloatFloor;
         let (frame_at, origin) = (placed.frame_at, placed.origin);
-        let (x, w) = span(frame_at.0, origin.0, cell.width, look.zoom_width, fx)?;
-        let (y, h) = span(frame_at.1, origin.1, cell.height, look.zoom_height, fy)?;
+        let width = (cell.width, look.zoom_width);
+        let (x, w) = edge_span((frame_at.0, origin.0, scale), width, fx, round_down)?;
+        let height = (cell.height, look.zoom_height);
+        let (y, h) = edge_span((frame_at.1, origin.1, scale), height, fy, round_down)?;
         ((x, y), (w, h))
     } else {
         let (w, h) = (
@@ -829,6 +822,22 @@ fn file_picture_shape(
         flip,
         bilinear: bilinear && (w, h) != (cell.width, cell.height),
     })
+}
+
+/// One axis of a box worked out edge by edge ([`box_edges`]), of `size` pixels zoomed by
+/// `percent`: where it starts on a surface `scale` times the frame whose origin on that axis is
+/// `origin`, and how long it is. `position` counts from the frame's top-left, `origin` included.
+/// `None` when it is under a pixel.
+fn edge_span(
+    (position, origin, scale): (i32, i32, u32),
+    (size, percent): (u32, i32),
+    fraction: f64,
+    round_down: bool,
+) -> Option<(i32, u32)> {
+    let position = position.saturating_sub(origin);
+    let (low, high) = box_edges((position, size, percent), fraction, scale, round_down)?;
+    let at = low.saturating_add(origin.saturating_mul(to_i32(scale)));
+    Some((at, high.abs_diff(low)))
 }
 
 /// The low and high edges, on a surface `scale` times the frame, of one axis of a box of `size`
@@ -862,11 +871,11 @@ fn draw_window_picture(
     dest: &mut FrameBuffer,
     placed: &Placed<'_>,
     file: &str,
-    (width, height): (i32, i32),
-    textures: &HashMap<String, Texture>,
+    size: (i32, i32),
+    (textures, picture_box): (&HashMap<String, Texture>, PictureBox),
 ) {
     let (paint, scale) = (placed.paint, placed.scale);
-    let ((left, top), size) = window_box(placed, (width, height));
+    let ((left, top), size) = window_box(placed, size, picture_box);
     if let Some(shape) = shape(file) {
         draw_shape(dest, shape, (left, top), size, (paint, scale));
     } else if let Some(texture) = textures.get(file)
@@ -877,12 +886,36 @@ fn draw_window_picture(
 }
 
 /// Where a window picture of `width` × `height` lies on the surface: the top-left of its box and
-/// its size, zoomed by the picture's look and anchored at its placement.
-fn window_box(placed: &Placed<'_>, (width, height): (i32, i32)) -> ((i32, i32), (u32, u32)) {
+/// its size, zoomed by the picture's look and anchored at its placement. `picture_box` is
+/// [`PictureLayer::picture_box`]: each side stands where a file picture's would. A side under a
+/// pixel is empty on its own, since a `<LINE>` shape of no height or width is still drawn.
+fn window_box(
+    placed: &Placed<'_>,
+    (width, height): (i32, i32),
+    picture_box: PictureBox,
+) -> ((i32, i32), (u32, u32)) {
     let look = placed.look;
+    let width = u32::try_from(width).unwrap_or(0);
+    let height = u32::try_from(height).unwrap_or(0);
+    let fractions = placed
+        .picture
+        .anchor
+        .fractions()
+        .filter(|_| picture_box != PictureBox::IntegerOffsets);
+    if let Some((fx, fy)) = fractions {
+        let round_down = picture_box == PictureBox::FloatFloor;
+        let (frame_at, origin, scale) = (placed.frame_at, placed.origin, placed.scale);
+        let across = (width, look.zoom_width);
+        let (x, w) = edge_span((frame_at.0, origin.0, scale), across, fx, round_down)
+            .unwrap_or((placed.at.0, 0));
+        let down = (height, look.zoom_height);
+        let (y, h) = edge_span((frame_at.1, origin.1, scale), down, fy, round_down)
+            .unwrap_or((placed.at.1, 0));
+        return ((x, y), (w, h));
+    }
     let size = (
-        placed.zoom(u32::try_from(width).unwrap_or(0), look.zoom_width),
-        placed.zoom(u32::try_from(height).unwrap_or(0), look.zoom_height),
+        placed.zoom(width, look.zoom_width),
+        placed.zoom(height, look.zoom_height),
     );
     let (dx, dy) = placed
         .picture
