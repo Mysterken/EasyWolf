@@ -5211,6 +5211,7 @@ fn a_loaded_game_whose_map_is_still_downloading_waits_for_it() {
             hero_opacity: None,
             hero_move_speed: None,
             hero_height: None,
+            attachments: wolf_core::PictureAttachments::default(),
             followers: Vec::new(),
             masked_characters: None,
         },
@@ -5248,6 +5249,7 @@ fn a_loaded_game_given_up_on_still_faces_where_it_was_saved() {
             hero_opacity: None,
             hero_move_speed: None,
             hero_height: None,
+            attachments: wolf_core::PictureAttachments::default(),
             followers: Vec::new(),
             masked_characters: None,
         },
@@ -5274,6 +5276,7 @@ fn a_loaded_game_gives_the_hero_the_opacity_it_was_saved_with() {
             hero_opacity: Some(u8::MAX),
             hero_move_speed: None,
             hero_height: None,
+            attachments: wolf_core::PictureAttachments::default(),
             followers: Vec::new(),
             masked_characters: None,
         },
@@ -5294,6 +5297,7 @@ fn a_loaded_game_gives_the_hero_the_opacity_it_was_saved_with() {
                 hero_opacity: saved,
                 hero_move_speed: None,
                 hero_height: None,
+                attachments: wolf_core::PictureAttachments::default(),
                 followers: Vec::new(),
                 masked_characters: None,
             },
@@ -5336,6 +5340,7 @@ fn a_loaded_game_clears_the_effects_a_title_map_left_on_the_hero() {
             hero_opacity: Some(u8::MAX),
             hero_move_speed: None,
             hero_height: None,
+            attachments: wolf_core::PictureAttachments::default(),
             followers: Vec::new(),
             masked_characters: None,
         },
@@ -5371,6 +5376,7 @@ fn a_load_of_the_map_already_shown_gives_its_events_back_their_pages() {
             hero_opacity: None,
             hero_move_speed: None,
             hero_height: None,
+            attachments: wolf_core::PictureAttachments::default(),
             followers: Vec::new(),
             masked_characters: None,
         },
@@ -5390,10 +5396,12 @@ fn a_loaded_game_gives_the_hero_and_the_map_events_their_saved_heights() {
         hero_opacity: None,
         hero_move_speed: None,
         hero_height,
+        attachments: wolf_core::PictureAttachments::default(),
         followers: Vec::new(),
         masked_characters: None,
     };
     let saved_event = |height| wolf_core::SavedEvent {
+        tile: None,
         id: 7,
         position: (2, 2),
         graphic: String::new(),
@@ -5440,6 +5448,7 @@ fn a_loaded_game_waiting_for_its_map_gives_the_hero_her_opacity_when_it_arrives(
             hero_opacity: Some(u8::MAX),
             hero_move_speed: None,
             hero_height: None,
+            attachments: wolf_core::PictureAttachments::default(),
             followers: Vec::new(),
             masked_characters: None,
         },
@@ -5469,6 +5478,7 @@ fn a_loaded_game_whose_map_the_archive_lacks_is_skipped_at_once() {
             hero_opacity: None,
             hero_move_speed: None,
             hero_height: None,
+            attachments: wolf_core::PictureAttachments::default(),
             followers: Vec::new(),
             masked_characters: None,
         },
@@ -6488,6 +6498,7 @@ fn a_loaded_game_that_records_no_panorama_clears_it_on_a_map_that_keeps_it() {
         hero_opacity: None,
         hero_move_speed: None,
         hero_height: None,
+        attachments: wolf_core::PictureAttachments::default(),
         hero_half_tile: None,
         followers: Vec::new(),
         masked_characters: None,
@@ -6511,6 +6522,7 @@ fn a_loaded_game_gives_its_characters_the_saved_mask_flags() {
         hero_opacity: None,
         hero_move_speed: None,
         hero_height: None,
+        attachments: wolf_core::PictureAttachments::default(),
         followers: Vec::new(),
         masked_characters,
     };
@@ -6537,6 +6549,7 @@ fn a_loaded_game_shows_the_panorama_row_its_variable_names() {
         hero_opacity: None,
         hero_move_speed: None,
         hero_height: None,
+        attachments: wolf_core::PictureAttachments::default(),
         hero_half_tile: None,
         followers: Vec::new(),
         masked_characters: None,
@@ -6567,6 +6580,7 @@ fn a_loaded_save_without_variable_66_keeps_the_panorama_its_map_picks() {
         hero_opacity: None,
         hero_move_speed: None,
         hero_height: None,
+        attachments: wolf_core::PictureAttachments::default(),
         hero_half_tile: None,
         followers: Vec::new(),
         masked_characters: None,
@@ -6597,6 +6611,7 @@ fn a_loaded_save_without_variable_66_leaves_the_panorama_on_a_map_that_keeps_it(
         hero_opacity: None,
         hero_move_speed: None,
         hero_height: None,
+        attachments: wolf_core::PictureAttachments::default(),
         hero_half_tile: None,
         followers: Vec::new(),
         masked_characters: None,
@@ -7665,4 +7680,41 @@ fn font_system_strings_replace_the_slot_fonts_until_emptied() {
     host.restore_state_bytes(&state).unwrap();
     assert_eq!(face(&host, 1).as_deref(), Some("Other Face"));
     assert_eq!(face(&host, 2).as_deref(), Some("Other Face"));
+}
+
+#[test]
+fn a_loaded_game_replaces_the_attached_pictures_with_the_saves() {
+    use wolf_core::actor::RouteTarget;
+    use wolf_core::{AttachLayer, AttachOp, PictureAttach, PictureAttachments};
+    let (mut host, vfs, blank) = streamed_host();
+    vfs.insert("MapData/Map007.mps", blank);
+    let attach = |picture| PictureAttach {
+        picture,
+        op: AttachOp::Attach(AttachLayer::PictureLayer),
+        no_map_zoom: false,
+    };
+    host.events
+        .world
+        .pictures
+        .attachments_mut()
+        .apply(RouteTarget::Hero, attach(1));
+    let mut attachments = PictureAttachments::default();
+    attachments.apply(RouteTarget::Hero, attach(4975));
+    host.transfer_waiting(
+        7,
+        HalfPoint::of_tile(3, 4),
+        FollowUp::LoadedGame {
+            panorama: None,
+            events: Vec::new(),
+            tiles: None,
+            direction: 2,
+            hero_opacity: None,
+            hero_move_speed: None,
+            hero_height: None,
+            attachments: attachments.clone(),
+            followers: Vec::new(),
+            masked_characters: None,
+        },
+    );
+    assert_eq!(*host.events.world.pictures.attachments(), attachments);
 }

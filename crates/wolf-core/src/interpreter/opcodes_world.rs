@@ -284,6 +284,7 @@ pub(super) fn saved_events(map: &MapInfo) -> Vec<SavedEvent> {
                 route_index: None,
                 move_speed: None,
                 height: map.looks.get(i).map_or(0, |look| look.height),
+                tile: map.tile_graphics.get(i).copied(),
             })
         })
         .collect()

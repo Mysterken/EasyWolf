@@ -1,6 +1,8 @@
 //! Unit tests of the `save` module (the `state_tests` part).
 
 use super::*;
+use crate::actor::RouteTarget;
+use crate::{AttachLayer, AttachOp, PictureAttach};
 use pretty_assertions::assert_eq;
 
 /// A little-endian byte writer for synthetic state streams.
@@ -1379,6 +1381,8 @@ fn native_character(
         opacity: u8::MAX,
         move_speed: 3,
         masked: false,
+        tile: -1,
+        attachments: Vec::new(),
     }
 }
 
@@ -1455,6 +1459,7 @@ fn a_decoded_state_keeps_every_map_event_by_id_in_half_tiles() {
                 route_index: Some(0),
                 move_speed: Some(3),
                 height: 0,
+                tile: Some(-1),
             },
             SavedEvent {
                 id: 0,
@@ -1466,6 +1471,7 @@ fn a_decoded_state_keeps_every_map_event_by_id_in_half_tiles() {
                 route_index: Some(0),
                 move_speed: Some(3),
                 height: 0,
+                tile: Some(-1),
             },
         ]
     );
@@ -1595,6 +1601,7 @@ fn check_height_round_trip(layout: StateLayout) {
         route_index: None,
         move_speed: None,
         height,
+        tile: None,
     };
     // A fresh stream's map ID is the sentinel -1: give the base the game's map, so the first
     // patch writes over its characters instead of rebuilding them.
@@ -2537,5 +2544,76 @@ fn a_tail_drops_erasing_pictures_and_writes_them_back_unchanged() {
         assert_eq!(ids, [7, 8, 9], "{layout:?}");
         let again = flagged.native_stream().expect("stream");
         assert_eq!(again.write(), flagged.state(), "{layout:?}");
+    }
+}
+
+#[test]
+fn a_character_reads_and_writes_the_pictures_attached_to_it() {
+    use crate::native_stream::NativeStream;
+    let (bytes, mut stream) = hero_written_under(0x9E);
+    assert!(stream.hero_block.hero.attachments().is_empty());
+    let attached: Vec<_> = (4975..=4978)
+        .map(|id| (AttachLayer::PictureLayer, id, false))
+        .chain([(AttachLayer::UnderCharacters, 7, true)])
+        .collect();
+    stream.hero_block.hero.set_attachments(&attached);
+    let written = stream.write();
+    assert_eq!(written.len(), bytes.len() + 8 * attached.len());
+    let reread = NativeStream::parse_magic(&written, StateLayout::Version224, 0x9E).unwrap();
+    let mut wanted = attached.clone();
+    wanted.sort_by_key(|&(layer, id, _)| (layer, id));
+    assert_eq!(reread.hero_block.hero.attachments(), wanted);
+    assert_eq!(reread.write(), written);
+    // A set the record already holds leaves its bytes as they are.
+    let mut same = reread.clone();
+    same.hero_block.hero.maps_1a4.bytes[8 + 4..8 + 8].copy_from_slice(&2_i32.to_le_bytes());
+    let kept = same.hero_block.hero.maps_1a4.bytes.clone();
+    same.hero_block.hero.set_attachments(&wanted);
+    assert_eq!(same.hero_block.hero.maps_1a4.bytes, kept);
+}
+
+#[test]
+fn a_character_before_0x93_holds_no_attached_pictures() {
+    use crate::native_stream::NativeStream;
+    let fresh = NativeStream::fresh(StateLayout::Version224, WolfEncoding::ShiftJis, None).unwrap();
+    let mut stream = fresh.with_version_magic(0x92);
+    let bytes = stream.write();
+    stream
+        .hero_block
+        .hero
+        .set_attachments(&[(AttachLayer::PictureLayer, 1, false)]);
+    assert!(stream.hero_block.hero.attachments().is_empty());
+    assert_eq!(stream.write(), bytes);
+}
+
+#[test]
+fn a_save_keeps_attached_pictures_and_event_tiles_through_a_write_and_a_load() {
+    for layout in LAYOUTS {
+        let native = native_with_tail(layout, &tail_bytes(layout, &[], 0));
+        let mut stream = native.native_stream().expect("stream");
+        let mut data = SaveData::default();
+        data.apply_state(&native.native_state().expect("state"));
+        data.events[0].tile = Some(400);
+        let event = u32::try_from(data.events[0].id).unwrap();
+        for (owner, picture) in [
+            (RouteTarget::Hero, 10),
+            (RouteTarget::Follower(1), 11),
+            (RouteTarget::Event(event), 12),
+        ] {
+            data.attachments.apply(
+                owner,
+                PictureAttach {
+                    picture,
+                    op: AttachOp::Attach(AttachLayer::BehindCharacter),
+                    no_map_zoom: true,
+                },
+            );
+        }
+        stream.patch(&data, WolfEncoding::Utf8).expect("patch");
+        let written = NativeSave::new(native.header.clone(), stream.write(), [1, 2, 3]);
+        let mut loaded = SaveData::default();
+        loaded.apply_state(&written.native_state().expect("state"));
+        assert_eq!(loaded.attachments, data.attachments, "{layout:?}");
+        assert_eq!(loaded.events[0].tile, Some(400), "{layout:?}");
     }
 }

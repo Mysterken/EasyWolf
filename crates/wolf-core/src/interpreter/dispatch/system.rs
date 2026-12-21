@@ -145,6 +145,7 @@ fn save_game(cx: &Cmd<'_>, world: &mut EventWorld, slot: i32, path: &str) {
         hero_height: Some(scope.vars.hero.height),
         hero_half_tile: Some(map_info.hero.position),
         followers: map_info.followers.clone(),
+        attachments: pictures.attachments().clone(),
         mask: Some(saved_mask(
             mask,
             character_masks,
@@ -213,6 +214,7 @@ fn load_game(cx: &Cmd<'_>, world: &mut EventWorld, file: i32) -> Step {
         hero_opacity: data.hero_opacity,
         hero_move_speed: data.hero_move_speed,
         hero_height: data.hero_height,
+        attachments: data.attachments.clone(),
         hero_half_tile: data.hero_half_tile,
         followers: data.followers.clone(),
         masked_characters: saved_mask.as_ref().map(|saved| saved.characters.clone()),

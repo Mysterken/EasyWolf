@@ -303,7 +303,11 @@ impl CharacterBuild<'_> {
             raw_getters: raw(names::GETTERS, getters),
             raw_44: raw(
                 names::TILE,
-                page.map_or(-1, |p| p.tile_id).to_le_bytes().to_vec(),
+                saved
+                    .tile
+                    .unwrap_or_else(|| page.map_or(-1, |p| p.tile_id))
+                    .to_le_bytes()
+                    .to_vec(),
             ),
             graphic: text(&saved.graphic),
             raw_48_4a: raw(names::OPACITY, opacity_bytes),
@@ -562,6 +566,7 @@ mod tests {
             route_index: None,
             move_speed: None,
             height: 0,
+            tile: None,
         }
     }
 

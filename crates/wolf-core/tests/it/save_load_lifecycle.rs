@@ -339,6 +339,7 @@ fn saves_written_read_back_and_loaded() {
             hero_opacity: None,
             hero_move_speed: None,
             hero_height: None,
+            attachments: Default::default(),
             hero_half_tile: Some(wolf_core::HalfPoint { x: 6, y: 8 }),
             followers: Vec::new(),
             masked_characters: None,

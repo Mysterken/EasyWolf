@@ -12,6 +12,7 @@
 //! else the engine changed is written. A field the engine does not restore
 //! on a load (the tile changes, the music) is written as the engine has it.
 
+use crate::actor::RouteTarget;
 use wolf_parsers::database::{DATABASE_STRING_INDICATOR, row_value_counts};
 use wolf_parsers::text::{WolfEncoding, WolfString};
 use wolf_parsers::{DbRawDataRow, DbTypeDat};
@@ -166,6 +167,7 @@ impl NativeStream {
             report.rebuilt_map = true;
         }
         self.patch_hero(data, text, !same_map);
+        self.patch_attachments(data);
         report.unwritten = self.patch_variables(&data.variables, &data.common_selves, text);
         self.patch_system(data, text);
         self.patch_cdb(data, text);
@@ -302,6 +304,20 @@ impl NativeStream {
         }
         for (event, saved) in self.map.events.iter_mut().zip(&data.events) {
             patch_event(&mut event.character, saved, text);
+        }
+    }
+
+    /// The pictures attached to the hero, the followers and the map events.
+    fn patch_attachments(&mut self, data: &SaveData) {
+        let of = |owner| data.attachments.of(owner);
+        self.hero_block.hero.set_attachments(&of(RouteTarget::Hero));
+        for (slot, follower) in self.hero_block.followers.iter_mut().enumerate() {
+            follower.set_attachments(&of(RouteTarget::Follower(slot)));
+        }
+        for event in &mut self.map.events {
+            if let Ok(id) = u32::try_from(event.character.id) {
+                event.character.set_attachments(&of(RouteTarget::Event(id)));
+            }
         }
     }
 
@@ -568,11 +584,16 @@ fn patch_height(character: &mut Character, height: i32) {
     }
 }
 
-/// Rows 1 to 3, 9 and 12 of a map event: position, graphic, facing. The id
+/// Rows 1 to 3, 9 and 12 of a map event: position, graphic (sheet and map chip), facing. The id
 /// is the base's, checked equal.
 fn patch_event(character: &mut Character, saved: &SavedEvent, text: Text) {
     character.half_tile = saved.position;
     text.keep(&mut character.graphic, &saved.graphic);
+    if let Some(tile) = saved.tile
+        && let Some(word) = character.raw_44.bytes.first_chunk_mut::<4>()
+    {
+        *word = tile.to_le_bytes();
+    }
     character.direction = keep_direction(saved.direction, character.direction);
     patch_height(
         character,

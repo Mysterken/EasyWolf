@@ -4977,6 +4977,7 @@ fn loading_a_save_ends_the_event_and_moves_the_hero() {
             hero_half_tile: None,
             followers: Vec::new(),
             hero_height: None,
+            attachments: Default::default(),
             masked_characters: None,
             panorama: None,
         })
@@ -5053,6 +5054,7 @@ fn saved_events_go_back_where_a_save_had_them_by_id() {
         route_index: None,
         move_speed: None,
         height: 0,
+        tile: None,
     };
     runner.restore_events(
         &[
@@ -5073,6 +5075,54 @@ fn saved_events_go_back_where_a_save_had_them_by_id() {
 }
 
 #[test]
+fn a_saved_tile_event_keeps_its_tile_over_the_sheet_name_the_save_holds() {
+    let mut chip = test_event(3, 1, 1, TRIGGER_AUTORUN, Vec::new());
+    chip.pages[0].graphic_tile_id = 366;
+    chip.pages[0].graphic_name = wolf_parsers::WolfString::new("MapChip/Base.png");
+    let sheet = test_event(7, 2, 2, TRIGGER_AUTORUN, Vec::new());
+    let events = [chip, sheet];
+    let mut runner = runner_with(&[]);
+    runner.reset_actors(&events);
+    let saved = |id, graphic: &str, tile| crate::save::SavedEvent {
+        id,
+        position: (4, 4),
+        graphic: graphic.to_owned(),
+        direction: 2,
+        erased: false,
+        live: None,
+        route_index: None,
+        move_speed: None,
+        height: 0,
+        tile,
+    };
+    runner.restore_events(
+        &[
+            saved(3, "MapChip/Base.png", Some(366)),
+            saved(7, "CharaChip/Other.png", Some(-1)),
+        ],
+        &events,
+    );
+    assert_eq!(runner.actors[0].sprite, None);
+    assert_eq!(
+        runner.actors[1].sprite.as_deref(),
+        Some("CharaChip/Other.png")
+    );
+}
+
+#[test]
+fn the_map_snapshot_names_the_chip_of_each_tile_event() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut chip = test_event(3, 1, 1, TRIGGER_AUTORUN, Vec::new());
+    chip.pages[0].graphic_tile_id = 366;
+    let events = [chip, test_event(7, 2, 2, TRIGGER_AUTORUN, Vec::new())];
+    let mut runner = runner_with(&[]);
+    runner.reset_actors(&events);
+    runner.tick(&mut Player::new(4, 4), &held(None, false), &events, &world);
+    assert_eq!(runner.world.map_info.tile_graphics, [366, -1]);
+}
+
+#[test]
 fn a_saved_event_resumes_its_route_where_the_save_had_it() {
     let events = [
         test_event(3, 1, 1, TRIGGER_AUTORUN, Vec::new()),
@@ -5090,6 +5140,7 @@ fn a_saved_event_resumes_its_route_where_the_save_had_it() {
         route_index,
         move_speed: None,
         height: 0,
+        tile: None,
     };
     runner.restore_events(&[saved(3, Some(4)), saved(7, None)], &events);
     assert_eq!(runner.actors[0].route_index(), 4);
@@ -5115,6 +5166,7 @@ fn a_saved_event_keeps_the_page_graphic_and_a_facing_it_cannot_hold() {
             route_index: None,
             move_speed: None,
             height: 0,
+            tile: None,
         }],
         &events,
     );
@@ -5151,6 +5203,7 @@ fn an_event_saved_erased_stays_erased_shows_no_page_and_never_starts() {
         route_index: None,
         move_speed: None,
         height: 0,
+        tile: None,
     };
     runner.restore_events(&[saved(3, true), saved(7, true)], &events);
     assert!(runner.actors[0].is_erased() && runner.actors[1].is_erased());
@@ -5193,6 +5246,7 @@ fn an_event_saved_not_erased_runs_as_before() {
             route_index: None,
             move_speed: None,
             height: 0,
+            tile: None,
         }],
         &events,
     );
@@ -5675,6 +5729,7 @@ fn a_half_tile_event_is_restored_to_its_saved_position() {
             route_index: None,
             move_speed: None,
             height: 0,
+            tile: None,
         }],
         &events,
     );

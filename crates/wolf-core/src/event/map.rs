@@ -166,7 +166,10 @@ impl EventRunner {
                             page.graphic_name.as_str()
                         }
                     });
-            let sprite = (!saved.graphic.is_empty() && saved.graphic != page_graphic)
+            // An event drawn with a map chip saves the chip's sheet name beside it, which is
+            // no character sheet.
+            let chip = saved.tile.is_some_and(|tile| tile >= 0);
+            let sprite = (!chip && !saved.graphic.is_empty() && saved.graphic != page_graphic)
                 .then(|| saved.graphic.clone());
             actor.restore(
                 HalfPoint {
@@ -322,6 +325,15 @@ impl EventRunner {
             graphic.clear();
             graphic.push_str(name);
         }
+        info.tile_graphics.clear();
+        info.tile_graphics
+            .extend(self.actors.iter().zip(events).map(|(actor, event)| {
+                actor
+                    .page
+                    .filter(|_| actor.sprite.is_none())
+                    .and_then(|i| event.pages.get(i))
+                    .map_or(-1, |page| page.graphic_tile_id.max(-1))
+            }));
         info.events.clear();
         info.events
             .extend(self.actors.iter().zip(events).map(|(actor, event)| {

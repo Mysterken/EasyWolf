@@ -296,6 +296,9 @@ pub struct MapInfo {
     /// command changed it to), `""` for none; one per entry of
     /// [`Self::events`].
     pub graphics: Vec<String>,
+    /// The map chip each map event is drawn with, -1 for a sheet or nothing; parallel to
+    /// [`Self::graphics`].
+    pub tile_graphics: Vec<i32>,
     /// What the engine tracks of each map event beyond its character: the
     /// page shown, options, speeds, opacity, height; one per entry of
     /// [`Self::events`].

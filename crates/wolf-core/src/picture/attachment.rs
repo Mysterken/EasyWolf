@@ -7,7 +7,7 @@
 //! character. Layer `-99` takes one picture off a character and `-100` all of them; any other
 //! layer value changes nothing. Erasing the picture (command 150) takes it off its character,
 //! a map transfer takes the pictures off the map's events (the party keeps theirs), and a load
-//! of a Game.exe save clears them all.
+//! of a Game.exe save replaces them all with the ones it holds (none before version `0x93`).
 //!
 //! A picture in [`AttachLayer::UnderCharacters`], [`AttachLayer::BehindCharacter`] or
 //! [`AttachLayer::InFrontOfCharacter`] is drawn in the character pass instead of its own picture
@@ -150,6 +150,28 @@ impl PictureAttachments {
             AttachOp::DetachAll => self.by_picture.retain(|_, found| found.owner != owner),
             AttachOp::NoOp => {}
         }
+    }
+
+    /// Attaches to `owner` the pictures a save holds for it.
+    pub(crate) fn restore(&mut self, owner: RouteTarget, held: &[(AttachLayer, i32, bool)]) {
+        for &(layer, picture, no_map_zoom) in held {
+            self.apply(
+                owner,
+                PictureAttach {
+                    picture,
+                    op: AttachOp::Attach(layer),
+                    no_map_zoom,
+                },
+            );
+        }
+    }
+
+    /// The pictures attached to `owner`, as a save holds them.
+    pub(crate) fn of(&self, owner: RouteTarget) -> Vec<(AttachLayer, i32, bool)> {
+        self.iter()
+            .filter(|(_, found)| found.owner == owner)
+            .map(|(picture, found)| (found.layer, picture, found.no_map_zoom))
+            .collect()
     }
 
     /// Where picture `id` is attached, if it is.
