@@ -360,20 +360,40 @@ impl GpuRenderer {
         let gpu = (&self.device, &self.queue);
         let size = entry.source.size();
         let id = (entry.key, entry.revision);
-        let (resident, mask) = match entry.source {
+        let limit = self.max_texture_size();
+        let (resident, mask, quad, size) = match entry.source {
             Source::Yuv420 { planes, .. } => {
                 let slot = self.planes.resolve(gpu, id, planes, size)?;
                 let resident = Resident {
                     binding: Binding::Planar(slot),
                     origin: (0, 0),
                 };
-                (resident, false)
+                (resident, false, *quad, size)
             }
             Source::Rgba { pixels, .. } => {
                 let bytes: &[u8] = bytemuck::cast_slice(pixels);
-                (self.colors.resolve(gpu, id, bytes, size)?, false)
+                let Cut {
+                    bytes,
+                    id,
+                    size,
+                    quad,
+                } = cropped_to_cell(bytes, (id, size, 4), quad, limit)?;
+                (
+                    self.colors.resolve(gpu, id, &bytes, size)?,
+                    false,
+                    quad,
+                    size,
+                )
             }
-            Source::Mask { bytes, .. } => (self.masks.resolve(gpu, id, bytes, size)?, true),
+            Source::Mask { bytes, .. } => {
+                let Cut {
+                    bytes,
+                    id,
+                    size,
+                    quad,
+                } = cropped_to_cell(bytes, (id, size, 1), quad, limit)?;
+                (self.masks.resolve(gpu, id, &bytes, size)?, true, quad, size)
+            }
         };
         let Resident { binding, origin } = resident;
         let page = match binding {
@@ -383,7 +403,7 @@ impl GpuRenderer {
         Some(ResolvedQuad {
             color: (!mask).then_some(binding),
             mask: mask.then_some(binding),
-            instance: instance(quad, (origin, size), page, mask),
+            instance: instance(&quad, (origin, size), page, mask),
             blend: quad.paint.blend,
         })
     }
@@ -840,6 +860,61 @@ fn grow(device: &wgpu::Device, buffer: &mut wgpu::Buffer, needed: u64) {
         usage: buffer.usage(),
         mapped_at_creation: false,
     });
+}
+
+/// The bytes, key, size and quad to resolve for `quad`, which reads a `size` texture of
+/// `bytes_per_pixel` bytes under `key`. A texture the device can hold is left as it is. One
+/// larger than `limit` on an axis (a tall strip of sheets) is cut down to the cell the quad
+/// draws, under a key of that cell, and the quad reads it from its top-left: the shader reads
+/// nothing outside the cell, and texels past the texture are transparent either way.
+/// `None` when nothing of the texture lies in the cell.
+/// What [`cropped_to_cell`] resolves.
+struct Cut<'a> {
+    bytes: std::borrow::Cow<'a, [u8]>,
+    id: (TextureKey, u64),
+    size: (u32, u32),
+    quad: Quad,
+}
+
+fn cropped_to_cell<'a>(
+    bytes: &'a [u8],
+    ((key, revision), size, bytes_per_pixel): ((TextureKey, u64), (u32, u32), usize),
+    quad: &Quad,
+    limit: u32,
+) -> Option<Cut<'a>> {
+    if size.0.max(size.1) <= limit {
+        return Some(Cut {
+            bytes: bytes.into(),
+            id: (key, revision),
+            size,
+            quad: *quad,
+        });
+    }
+    let cell = quad.cell;
+    let width = cell.width.min(size.0.checked_sub(cell.x)?);
+    let height = cell.height.min(size.1.checked_sub(cell.y)?);
+    if width == 0 || height == 0 || width.max(height) > limit {
+        return None;
+    }
+    let stride = size.0 as usize * bytes_per_pixel;
+    let row = width as usize * bytes_per_pixel;
+    let left = cell.x as usize * bytes_per_pixel;
+    let mut cut = Vec::with_capacity(row * height as usize);
+    for y in cell.y..cell.y + height {
+        let start = y as usize * stride + left;
+        cut.extend_from_slice(bytes.get(start..start + row)?);
+    }
+    let cropped = Quad {
+        cell: crate::texture::Rect::new(0, 0, cell.width, cell.height),
+        ..*quad
+    };
+    let key = TextureKey::of_crop(key, (cell.x, cell.y, width, height));
+    Some(Cut {
+        bytes: cut.into(),
+        id: (key, revision),
+        size: (width, height),
+        quad: cropped,
+    })
 }
 
 #[cfg(test)]
