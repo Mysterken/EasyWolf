@@ -5326,12 +5326,24 @@ fn even_sized_pictures_stay_where_they_are() {
 
 #[test]
 fn box_edges_round_down_or_toward_zero() {
-    let centred = |round_down| box_edges((0, 3, 100), 0.5, 1, round_down);
-    assert_eq!(centred(true), Some((-2, 1)));
-    assert_eq!(centred(false), Some((-1, 1)));
+    let centred = |picture_box| box_edges((0, 3, 100), 0.5, 1, picture_box);
+    assert_eq!(centred(PictureBox::FloatFloor), Some((-2, 1)));
+    assert_eq!(centred(PictureBox::FloatTruncate), Some((-1, 1)));
     // A mirrored box gives the same edges in order, and one under a pixel draws nothing.
-    assert_eq!(box_edges((10, 3, -100), 0.5, 1, false), Some((8, 11)));
-    assert_eq!(box_edges((10, 3, 30), 0.5, 1, false), None);
+    let truncated = |position| box_edges(position, 0.5, 1, PictureBox::FloatTruncate);
+    assert_eq!(truncated((10, 3, -100)), Some((8, 11)));
+    assert_eq!(truncated((10, 3, 30)), None);
+}
+
+#[test]
+fn box_edges_scale_before_or_after_truncating() {
+    let edges =
+        |percent, scale, picture_box| box_edges((198, 541, percent), 0.5, scale, picture_box);
+    assert_eq!(edges(50, 2, PictureBox::FrameTruncate), Some((124, 664)));
+    assert_eq!(edges(50, 2, PictureBox::FloatTruncate), Some((125, 666)));
+    assert_eq!(edges(50, 2, PictureBox::FloatFloor), Some((125, 666)));
+    assert_eq!(edges(50, 1, PictureBox::FrameTruncate), Some((62, 332)));
+    assert_eq!(edges(-50, 2, PictureBox::FrameTruncate), Some((124, 666)));
 }
 
 #[test]

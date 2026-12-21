@@ -779,12 +779,11 @@ fn file_picture_shape(
         .fractions()
         .filter(|_| picture_box != PictureBox::IntegerOffsets)
     {
-        let round_down = picture_box == PictureBox::FloatFloor;
         let (frame_at, origin) = (placed.frame_at, placed.origin);
         let width = (cell.width, look.zoom_width);
-        let (x, w) = edge_span((frame_at.0, origin.0, scale), width, fx, round_down)?;
+        let (x, w) = edge_span((frame_at.0, origin.0, scale), width, fx, picture_box)?;
         let height = (cell.height, look.zoom_height);
-        let (y, h) = edge_span((frame_at.1, origin.1, scale), height, fy, round_down)?;
+        let (y, h) = edge_span((frame_at.1, origin.1, scale), height, fy, picture_box)?;
         ((x, y), (w, h))
     } else {
         let (w, h) = (
@@ -816,36 +815,46 @@ fn edge_span(
     (position, origin, scale): (i32, i32, u32),
     (size, percent): (u32, i32),
     fraction: f64,
-    round_down: bool,
+    picture_box: PictureBox,
 ) -> Option<(i32, u32)> {
     let position = position.saturating_sub(origin);
-    let (low, high) = box_edges((position, size, percent), fraction, scale, round_down)?;
+    let (low, high) = box_edges((position, size, percent), fraction, scale, picture_box)?;
     let at = low.saturating_add(origin.saturating_mul(to_i32(scale)));
     Some((at, high.abs_diff(low)))
 }
 
 /// The low and high edges, on a surface `scale` times the frame, of one axis of a box of `size`
-/// pixels zoomed by `percent` with the point `fraction` of the way along it at `position`. Each
-/// edge is worked out in fractions of a pixel and then rounded on its own, down with
-/// `round_down` and toward zero without. `None` when the box is under a pixel.
+/// pixels zoomed by `percent` with the point `fraction` of the way along it at `position`,
+/// rounded as `picture_box` says. `None` when the box is under a pixel.
 fn box_edges(
     (position, size, percent): (i32, u32, i32),
     fraction: f64,
     scale: u32,
-    round_down: bool,
+    picture_box: PictureBox,
 ) -> Option<(i32, i32)> {
     let length = f64::from(size) * f64::from(percent) / 100.0;
     if length.abs() < 1.0 {
         return None;
     }
     let start = f64::from(position) - fraction * length;
+    // The casts truncate toward zero, and saturate.
     #[allow(clippy::cast_possible_truncation)]
-    let edge = |value: f64| {
-        let value = value * f64::from(scale);
-        // The cast truncates toward zero, and saturates.
-        (if round_down { value.floor() } else { value }) as i32
+    let (first, second) = if picture_box == PictureBox::FrameTruncate {
+        let near = start as i32;
+        let far = (f64::from(near) + length) as i32;
+        let scale = to_i32(scale);
+        (near.saturating_mul(scale), far.saturating_mul(scale))
+    } else {
+        let edge = |value: f64| {
+            let value = value * f64::from(scale);
+            if picture_box == PictureBox::FloatFloor {
+                value.floor() as i32
+            } else {
+                value as i32
+            }
+        };
+        (edge(start), edge(start + length))
     };
-    let (first, second) = (edge(start), edge(start + length));
     (first != second).then(|| (first.min(second), first.max(second)))
 }
 
@@ -887,13 +896,12 @@ fn window_box(
         .fractions()
         .filter(|_| picture_box != PictureBox::IntegerOffsets);
     if let Some((fx, fy)) = fractions {
-        let round_down = picture_box == PictureBox::FloatFloor;
         let (frame_at, origin, scale) = (placed.frame_at, placed.origin, placed.scale);
         let across = (width, look.zoom_width);
-        let (x, w) = edge_span((frame_at.0, origin.0, scale), across, fx, round_down)
+        let (x, w) = edge_span((frame_at.0, origin.0, scale), across, fx, picture_box)
             .unwrap_or((placed.at.0, 0));
         let down = (height, look.zoom_height);
-        let (y, h) = edge_span((frame_at.1, origin.1, scale), down, fy, round_down)
+        let (y, h) = edge_span((frame_at.1, origin.1, scale), down, fy, picture_box)
             .unwrap_or((placed.at.1, 0));
         return ((x, y), (w, h));
     }

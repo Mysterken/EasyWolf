@@ -293,10 +293,12 @@ fn the_executable_build_places_the_picture_box() {
             .with_executable(Some(version))
             .picture_box
     };
-    assert_eq!(placed(3, 206), PictureBox::FloatTruncate);
+    assert_eq!(placed(3, 175), PictureBox::FrameTruncate);
+    assert_eq!(placed(3, 206), PictureBox::FrameTruncate);
     assert_eq!(placed(3, 207), PictureBox::IntegerOffsets);
     assert_eq!(placed(3, 688), PictureBox::IntegerOffsets);
     assert_eq!(placed(3, 689), PictureBox::FloatTruncate);
+    assert_eq!(placed(3, 693), PictureBox::FloatTruncate);
     assert_eq!(placed(1, 0), PictureBox::FloatFloor);
 }
 
