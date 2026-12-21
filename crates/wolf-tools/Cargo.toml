@@ -14,8 +14,9 @@ mem-stats = ["wolf-host/mem-stats", "wolf-render/mem-stats"]
 [dependencies]
 wolf-core = { path = "../wolf-core" }
 wolf-parsers = { path = "../wolf-parsers" }
-wolf-render = { path = "../wolf-render" }
-wolf-host = { path = "../wolf-host" }
+# `golden_compare --compare-gpu` draws on a headless `wgpu` device beside the CPU rasterizer.
+wolf-render = { path = "../wolf-render", features = ["gpu"] }
+wolf-host = { path = "../wolf-host", features = ["gpu"] }
 # Frames, diffs and map exports are written as PNG; `png` writes the indexed class masks, which
 # `image` cannot.
 image = { version = "0.25.10", default-features = false, features = ["png"] }

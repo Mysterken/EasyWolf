@@ -294,6 +294,25 @@ impl EngineHost {
         renderer
     }
 
+    /// Draws the current state once with `renderer` and reads that frame back (the size of
+    /// [`Self::shown_frame`]), for tools that compare the two rasterizers. The renderer is handed
+    /// back. The CPU frame buffers are not written and the host keeps drawing as it did.
+    pub fn gpu_snapshot(&mut self, renderer: GpuRenderer) -> (GpuRenderer, Option<FrameBuffer>) {
+        let before = std::mem::take(&mut self.gpu);
+        self.attach_gpu_renderer(renderer);
+        self.render();
+        let frame = self.gpu_frame().and_then(GpuRenderer::read_back);
+        // Taken out directly: `detach_gpu_renderer` would copy the frame into the CPU buffers.
+        let renderer = self.gpu.renderer.take();
+        self.gpu = before;
+        if self.gpu.renderer.is_none() {
+            self.sync_video_textures();
+            self.videos.planes.clear();
+        }
+        self.frame_generation = self.frame_generation.wrapping_add(1);
+        (renderer.expect("attached above"), frame)
+    }
+
     /// Whether a GPU renderer is attached.
     pub fn has_gpu_renderer(&self) -> bool {
         self.gpu.renderer.is_some()
@@ -1447,6 +1466,32 @@ mod tests {
     /// of frames the GPU drew.
     fn shown_as(host: &EngineHost) -> (u64, u64) {
         (host.frame_generation(), host.gpu.hud.gpu_frames)
+    }
+
+    #[test]
+    fn a_gpu_snapshot_draws_the_state_and_leaves_the_cpu_frames_alone() {
+        let Some((device, queue)) = headless_device() else {
+            return;
+        };
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.render();
+        let drawn = host.framebuffer.clone();
+        // A mark no render would leave: the snapshot must not write the CPU frame.
+        host.framebuffer.clear(Color::rgb(1, 2, 3));
+        let (renderer, frame) = host.gpu_snapshot(GpuRenderer::new(&device, &queue));
+        assert_eq!(frame, Some(drawn));
+        assert!(
+            host.framebuffer
+                .pixels
+                .iter()
+                .all(|&p| p == Color::rgb(1, 2, 3))
+        );
+        assert!(!host.has_gpu_renderer());
+        // A renderer already attached stays attached.
+        host.attach_gpu_renderer(renderer);
+        let (_, again) = host.gpu_snapshot(GpuRenderer::new(&device, &queue));
+        assert!(again.is_some());
+        assert!(host.has_gpu_renderer());
     }
 
     #[test]
