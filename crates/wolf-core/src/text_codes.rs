@@ -844,6 +844,10 @@ const DIGIT_COUNT: usize = 3;
 const MAX_MARKER_NUMBER: u32 = 0x3_ffff;
 /// A signed argument is stored biased by this (the pen codes' own range).
 const SIGNED_BIAS: i32 = 5000;
+/// The bias of a `\space` argument in a marker the WOLF RPG runtime compiled.
+const NATIVE_LINE_SPACING_BIAS: i32 = 1000;
+/// The highest `\font` number the runtime's one-digit marker selects.
+const MAX_NATIVE_FONT: i32 = 3;
 /// The largest value of a `0..=9999` argument.
 const SMALL_LIMIT: i32 = 9999;
 /// A marker's length byte stays a single-byte character.
@@ -1268,7 +1272,8 @@ enum Marker {
 /// An `\img` or `\imgS` marker with no payload is followed by its path and `]`
 /// in the text (a string Game.exe compiled), which it takes. A letter spacing
 /// marker holds three digits, or the one biased byte of a string the WOLF RPG
-/// runtime compiled.
+/// runtime compiled. The other numbers are read by the runtime's forms as well as
+/// [`encode_markers`]'s ([`marker_argument`]).
 // lint-complexity: allow(reason = "flat table: one arm per compiled text-code marker tag")
 fn decode_marker(text: &str) -> Option<(Marker, usize)> {
     let bytes = text.as_bytes();
@@ -1280,18 +1285,10 @@ fn decode_marker(text: &str) -> Option<(Marker, usize)> {
     let tag = *bytes.get(2)?;
     let payload = text.get(3..total)?;
     let number = || -> Option<i32> {
-        let digits: Vec<u8> = payload.bytes().take(DIGIT_COUNT).collect();
-        let mut value = 0u32;
-        for &digit in &digits {
-            value = value
-                .saturating_mul(64)
-                .saturating_add(u32::from(digit.checked_sub(DIGIT_BIAS)?));
-        }
-        (digits.len() == DIGIT_COUNT)
-            .then(|| i32::try_from(value).ok())
-            .flatten()
+        let digits = payload.as_bytes().get(..DIGIT_COUNT)?;
+        marker_digits(digits)
     };
-    let signed = || number().map(|n| n.saturating_sub(SIGNED_BIAS));
+    let signed = || marker_argument(tag, payload);
     let layout =
         |code: fn(i32) -> LayoutCode| signed().map(|n| Marker::Span(TextSpan::Code(code(n))));
     let format =
@@ -1346,6 +1343,45 @@ fn decode_marker(text: &str) -> Option<(Marker, usize)> {
         _ => None,
     };
     Some((marker.unwrap_or(Marker::Ignored), total))
+}
+
+/// The value of a marker's base-64 digits, the first the most significant; `None` when a
+/// byte is below the digit bias.
+fn marker_digits(digits: &[u8]) -> Option<i32> {
+    let mut value = 0u32;
+    for &digit in digits {
+        value = value
+            .saturating_mul(64)
+            .saturating_add(u32::from(digit.checked_sub(DIGIT_BIAS)?));
+    }
+    i32::try_from(value).ok()
+}
+
+/// The argument of the marker `tag` holding `payload`, which its digit count and a
+/// trailing `0x01` tell apart. Three digits and no trailer is what [`encode_markers`]
+/// writes, biased by [`SIGNED_BIAS`]. The other forms are the WOLF RPG runtime's: as few
+/// digits as the code needs, each code with its own bias.
+fn marker_argument(tag: u8, payload: &str) -> Option<i32> {
+    use marker_tag as t;
+    let (digits, trailer) = match payload.strip_suffix(MARKER_START) {
+        Some(digits) => (digits, true),
+        None => (payload, false),
+    };
+    let value = marker_digits(digits.as_bytes())?;
+    let less = |bias: i32| Some(value.saturating_sub(bias));
+    match (digits.len(), trailer, tag) {
+        (DIGIT_COUNT, false, _) => less(SIGNED_BIAS),
+        (DIGIT_COUNT, true, t::ICON_SIZE) => Some(value),
+        (DIGIT_COUNT, true, t::BORDER_COLOR | t::SHADOW_COLOR) => less(1),
+        (1, true, t::FONT_SIZE) => Some(value),
+        (1, true, t::FONT) => Some(value.min(MAX_NATIVE_FONT)),
+        (2, true, t::FONT_SIZE | t::LINE_SIZE | t::BORDER_WIDTH) => Some(value),
+        (2, true, t::MOVE_X | t::MOVE_Y | t::PEN_X | t::PEN_Y | t::LINE_START | t::FONT_UP) => {
+            less(SIGNED_BIAS)
+        }
+        (2, false, t::LINE_SPACING) => less(NATIVE_LINE_SPACING_BIAS),
+        _ => None,
+    }
 }
 
 /// The image marker whose payload is `payload`, `total` bytes long; with no
@@ -1483,6 +1519,82 @@ mod tests {
         let compiled = encode_markers("\\c[2]Red\\c[0] \\i[5]<C>mid\\!<R>end", |_, _| None);
         assert!(compiled.contains(MARKER_START));
         assert_eq!(strip_markers(&compiled), "Red midend");
+    }
+
+    /// The WOLF RPG runtime writes each number in as few digits as its code needs, with its own
+    /// bias, unlike the three digits [`encode_markers`] writes.
+    #[test]
+    fn markers_the_runtime_compiled_decode_by_their_length() {
+        let spans = |text: &str| expand(text, |_, _| None).lines[0].spans.clone();
+        let layout = |code| TextSpan::Code(code);
+        let format = |code| TextSpan::Format(code);
+        for (marker, span) in [
+            (
+                "\u{1}\u{5}\u{3}\u{e}\u{26}\u{1}",
+                layout(LayoutCode::FontSize(24)),
+            ),
+            (
+                "\u{1}\u{4}\u{3}\u{18}\u{1}",
+                layout(LayoutCode::FontSize(10)),
+            ),
+            (
+                "\u{1}\u{5}\u{4}\u{e}\u{22}\u{1}",
+                layout(LayoutCode::LineSize(20)),
+            ),
+            ("\u{1}\u{4}\u{11}\u{f}\u{1}", format(FormatCode::Font(1))),
+            ("\u{1}\u{4}\u{11}\u{17}\u{1}", format(FormatCode::Font(3))),
+            (
+                "\u{1}\u{4}\u{12}\u{1d}\u{43}",
+                layout(LayoutCode::LineSpacing(13)),
+            ),
+            (
+                "\u{1}\u{5}\u{16}\u{e}\u{f}\u{29}",
+                TextSpan::Image(InlineImage::Icon(91)),
+            ),
+            (
+                "\u{1}\u{5}\u{23}\u{e}\u{10}\u{1}",
+                format(FormatCode::BorderWidth(2)),
+            ),
+            (
+                "\u{1}\u{6}\u{21}\u{e}\u{e}\u{10}\u{1}",
+                format(FormatCode::BorderColor(1)),
+            ),
+            (
+                "\u{1}\u{6}\u{24}\u{e}\u{e}\u{10}\u{1}",
+                format(FormatCode::ShadowColor(1)),
+            ),
+            (
+                "\u{1}\u{6}\u{25}\u{e}\u{e}\u{2e}\u{1}",
+                layout(LayoutCode::IconSize(32)),
+            ),
+            (
+                "\u{1}\u{5}\u{1d}\u{5d}\u{26}\u{1}",
+                layout(LayoutCode::PenX(80)),
+            ),
+            (
+                "\u{1}\u{5}\u{1e}\u{5c}\u{1b}\u{1}",
+                layout(LayoutCode::PenY(5)),
+            ),
+            (
+                "\u{1}\u{5}\u{18}\u{5b}\u{42}\u{1}",
+                layout(LayoutCode::MoveX(-20)),
+            ),
+            (
+                "\u{1}\u{5}\u{19}\u{5c}\u{1b}\u{1}",
+                layout(LayoutCode::MoveY(5)),
+            ),
+            (
+                "\u{1}\u{5}\u{26}\u{5c}\u{1b}\u{1}",
+                format(FormatCode::LineStartX(5)),
+            ),
+            (
+                "\u{1}\u{5}\u{27}\u{5c}\u{1b}\u{1}",
+                format(FormatCode::FontSizeUp(5)),
+            ),
+        ] {
+            assert_eq!(spans(marker), [span], "{marker:?}");
+            assert_eq!(strip_markers(&format!("a{marker}b")), "ab", "{marker:?}");
+        }
     }
 
     #[test]
