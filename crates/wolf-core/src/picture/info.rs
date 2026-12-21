@@ -480,15 +480,31 @@ impl Picture {
             let top = f64::from(y) - fy * lengths.1;
             (left, top, left + lengths.0, top + lengths.1)
         } else {
-            // The offsets come from the whole-pixel size; the far edges keep the fraction.
-            let (dx, dy) = self.anchor.mirrored_top_left_offset(
-                trunc_to_i32(lengths.0.abs()),
-                trunc_to_i32(lengths.1.abs()),
-                (zoom_width < 0.0, zoom_height < 0.0),
-            );
-            let left = f64::from(x.saturating_add(dx));
-            let top = f64::from(y.saturating_add(dy));
-            (left, top, left + lengths.0.abs(), top + lengths.1.abs())
+            // The offsets come from the whole-pixel signed size, the far edges keep the whole
+            // signed fraction: a mirrored picture's far edge lies before its near one.
+            let half = |cells: u32, zoom: f64| {
+                trunc_to_i32(f64::from(cells) * 0.5 * zoom / f64::from(FULL_PERCENT))
+            };
+            let full = |cells: u32, zoom: f64| {
+                trunc_to_i32(f64::from(cells) * zoom / f64::from(FULL_PERCENT))
+            };
+            let (half_x, full_x) = match self.anchor {
+                Anchor::Center | Anchor::TopCenter | Anchor::BottomCenter => {
+                    (half(cell.0, zoom_width), 0)
+                }
+                Anchor::TopRight | Anchor::BottomRight => (0, full(cell.0, zoom_width)),
+                _ => (0, 0),
+            };
+            let (half_y, full_y) = match self.anchor {
+                Anchor::Center => (half(cell.1, zoom_height), 0),
+                Anchor::BottomLeft | Anchor::BottomRight | Anchor::BottomCenter => {
+                    (0, full(cell.1, zoom_height))
+                }
+                _ => (0, 0),
+            };
+            let left = f64::from(x.saturating_sub(half_x).saturating_sub(full_x));
+            let top = f64::from(y.saturating_sub(half_y).saturating_sub(full_y));
+            (left, top, left + lengths.0, top + lengths.1)
         };
         let offset = self.effects.offset();
         let edge = |value: f64, centre: fn((i32, i32)) -> i32| {
