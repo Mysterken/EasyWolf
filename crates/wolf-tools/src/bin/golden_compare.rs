@@ -7,7 +7,7 @@
 //!     [--script FILE] [--goldens DIR] [--print-plan] [--tick-sweep NAME:FIRST:LAST]
 //!     [--shift-clusters NAME[,NAME]] [--strict] [--json PATH] [--against PATH]
 //!     [--trace-message FIRST:LAST:EVERY] [--trace-font] [--engine-only] [--save-goldens TARGET]...
-//!     [--game-dir DIR] [--render-dir DIR] [--rng-tape FILE]
+//!     [--game-dir DIR] [--render-dir DIR] [--rng-tape FILE] [--state-json FILE]
 //! ```
 //!
 //! Every checkpoint is scored by similarity (`golden_support::score`): the share of judged pixels that match the golden, where pixels the
@@ -85,6 +85,10 @@
 //! fallbacks, printed with the rolls consumed and written to `--json` as `rng_tape`. A tape belongs to one native run,
 //! so it takes exactly one target.
 //!
+//! `--state-json FILE` writes the engine's state at every checkpoint's plan tick (schema 1, `source` = `easywolf`):
+//! the map, the hero's position, up to 256 pictures, the parallel common events, a hash and the non-zero entries of
+//! `V[0]` to `V[99]`, and the variable database's row counts. It takes exactly one target.
+//!
 //! Tick mapping, shared with the capture driver: the game runs at 60 Hz by
 //! default, and a `tap` holds its key `hold_ms` (default `tap_hold_ms`, 100)
 //! and releases it.
@@ -138,7 +142,7 @@
 //! `promote` writes) says `captured_with = "hook"`. A copy without that line, or
 //! with `"printwindow"`, keeps `grab_ms`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -1025,6 +1029,8 @@ struct Options {
     rng_tape: Option<PathBuf>,
     /// The content of [`Self::rng_tape`], read once before the first replay.
     tape: Option<RngTape>,
+    /// Where the checkpoints' state goes (`--state-json`).
+    state_json: Option<PathBuf>,
 }
 
 /// The parts of a `rng_tape.json` a replay reads; its other fields are diagnostics.
@@ -1053,6 +1059,145 @@ impl RngTape {
         let seed = self.initial_seed.unwrap_or(SeededRandom::DEFAULT_SEED);
         TapeRandom::new(self.rolls.clone(), seed)
     }
+}
+
+/// The most pictures a checkpoint snapshot lists, lowest IDs first.
+const MAX_STATE_PICTURES: usize = 256;
+
+/// One checkpoint of `--state-json`, in the schema the native capture writes. `counter` and
+/// `present` are the native run's clocks, which the engine has none of.
+#[derive(Debug, Clone, serde::Serialize)]
+struct StateCheckpoint {
+    name: String,
+    counter: Option<i64>,
+    present: Option<u64>,
+    tick: Option<u64>,
+    map_id: Option<u32>,
+    player: Option<PlayerState>,
+    pictures: Option<Vec<PictureState>>,
+    parallel_ces: Option<Vec<u32>>,
+    vars_v0_99_fnv1a: Option<String>,
+    vars_v0_99_nonzero: Option<BTreeMap<u32, i32>>,
+    cdb_row_counts: Option<Vec<usize>>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct PlayerState {
+    tile_x: i32,
+    tile_y: i32,
+    half_x: i32,
+    half_y: i32,
+    px_x: i32,
+    px_y: i32,
+    facing: u8,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct PictureState {
+    id: i32,
+    x: i32,
+    y: i32,
+    w: Option<i32>,
+    h: Option<i32>,
+    opacity: i32,
+    visible: bool,
+}
+
+/// FNV-1a (32-bit) over the values as little-endian `i32`s.
+fn fnv1a_i32(values: &[i32]) -> String {
+    let hash = values
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .fold(0x811c_9dc5_u32, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        });
+    format!("0x{hash:08x}")
+}
+
+fn capture_state(host: &EngineHost, name: &str, tick: u64) -> StateCheckpoint {
+    let world = &host.events.world;
+    let half = i32::try_from(host.tile_size / 2).unwrap_or(0);
+    let at = host.player.position();
+    #[allow(
+        clippy::as_conversions,
+        reason = "`Direction` is `repr(u8)` and its discriminants are the numpad digits"
+    )]
+    let facing = host.player.facing as u8;
+    let globals: Vec<i32> = (0..100_u32)
+        .map(|index| world.variables.globals.get(&index).copied().unwrap_or(0))
+        .collect();
+    StateCheckpoint {
+        name: name.to_owned(),
+        counter: None,
+        present: None,
+        tick: Some(tick),
+        map_id: Some(host.events.map_id),
+        player: Some(PlayerState {
+            tile_x: host.player.tile_x,
+            tile_y: host.player.tile_y,
+            half_x: at.x,
+            half_y: at.y,
+            px_x: at.x.saturating_mul(half),
+            px_y: at.y.saturating_mul(half),
+            facing,
+        }),
+        pictures: Some(
+            world
+                .pictures
+                .iter()
+                .take(MAX_STATE_PICTURES)
+                .map(|(id, picture)| PictureState {
+                    id,
+                    x: picture.look.x,
+                    y: picture.look.y,
+                    w: None,
+                    h: None,
+                    opacity: picture.look.opacity,
+                    visible: true,
+                })
+                .collect(),
+        ),
+        parallel_ces: Some(host.events.parallel.running_ids()),
+        vars_v0_99_fnv1a: Some(fnv1a_i32(&globals)),
+        vars_v0_99_nonzero: Some(
+            (0..)
+                .zip(&globals)
+                .filter(|&(_, &value)| value != 0)
+                .map(|(index, &value)| (index, value))
+                .collect(),
+        ),
+        cdb_row_counts: world.databases.variable.as_ref().map(|database| {
+            database
+                .types
+                .iter()
+                .map(|table| table.data.len())
+                .collect()
+        }),
+    }
+}
+
+/// The `--state-json` file. The `null`s and the empty hash stand for what only a native
+/// executable has.
+fn state_json(checkpoints: &[StateCheckpoint]) -> String {
+    #[derive(serde::Serialize)]
+    struct File<'a> {
+        schema_version: u32,
+        source: &'a str,
+        exe_sha256_12: &'a str,
+        pic_id_off: Option<&'a str>,
+        pic_stride: Option<&'a str>,
+        checkpoints: &'a [StateCheckpoint],
+    }
+    let file = File {
+        schema_version: 1,
+        source: "easywolf",
+        exe_sha256_12: "",
+        pic_id_off: None,
+        pic_stride: None,
+        checkpoints,
+    };
+    // Only strings, numbers and maps keyed by numbers: serialisation cannot fail.
+    serde_json::to_string_pretty(&file).unwrap_or_default() + "\n"
 }
 
 fn load_rng_tape(path: &Path) -> Step<RngTape> {
@@ -1155,6 +1300,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         picture_text: None,
         rng_tape: None,
         tape: None,
+        state_json: None,
     };
     let mut args = args.iter();
     while let Some(flag) = args.next() {
@@ -1196,6 +1342,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                     .map_err(|_| "--tick-slack needs a tick count".to_owned())?;
             }
             "--rng-tape" => options.rng_tape = Some(PathBuf::from(value("--rng-tape")?)),
+            "--state-json" => {
+                options.state_json = Some(PathBuf::from(value("--state-json")?));
+            }
             "--json" => options.json = Some(PathBuf::from(value("--json")?)),
             "--against" => options.against = Some(PathBuf::from(value("--against")?)),
             "--run-clusters" => {
@@ -2604,6 +2753,8 @@ struct Replay {
     ticks: u64,
     /// `(consumed, total, fallbacks)` of the rng tape, at the end of the main replay.
     tape: Option<(usize, usize, usize)>,
+    /// The `--state-json` snapshots, one per checkpoint reached.
+    states: Vec<StateCheckpoint>,
 }
 
 /// A character on screen: its sprite's box in frame pixels and a description.
@@ -3317,6 +3468,7 @@ fn replay(
     let mut keys = Keys::new(script.release_latency_ticks);
     let mut checkpoints = Vec::new();
     let mut characters = Vec::new();
+    let mut states = Vec::new();
     let list_pictures = options.pictures;
     let trace_map = options.trace_map;
     let trace_every = options.trace_every;
@@ -3521,6 +3673,7 @@ fn replay(
                         characters,
                         ticks,
                         tape: host.events.world.random().tape_stats(),
+                        states,
                     });
                 }
                 diagnostic_hides_and_probe(&mut host, name);
@@ -3576,6 +3729,9 @@ fn replay(
                     }
                 }
                 characters.push(characters_at(&host));
+                if options.state_json.is_some() {
+                    states.push(capture_state(&host, &spec.name, ticks));
+                }
                 checkpoints.push((spec.clone(), frame_image(host.presentation()), at));
                 run(
                     &mut host,
@@ -3607,6 +3763,7 @@ fn replay(
         characters,
         ticks,
         tape: host.events.world.random().tape_stats(),
+        states,
     })
 }
 
@@ -4588,11 +4745,17 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
+    let per_run = [
+        ("--rng-tape", &options.rng_tape),
+        ("--state-json", &options.state_json),
+    ];
+    if let Some((flag, _)) = per_run.iter().find(|(_, path)| path.is_some())
+        && options.targets.len() != 1
+    {
+        eprintln!("{flag} takes exactly one target: its file belongs to one run");
+        return ExitCode::from(2);
+    }
     if let Some(path) = &options.rng_tape {
-        if options.targets.len() != 1 {
-            eprintln!("--rng-tape takes exactly one target: a tape records one native run");
-            return ExitCode::from(2);
-        }
         options.tape = match load_rng_tape(path) {
             Ok(tape) => Some(tape),
             Err(why) => {
@@ -4640,6 +4803,9 @@ fn main() -> ExitCode {
                         fallbacks,
                     });
                 }
+                if let Some(path) = &options.state_json {
+                    errors += write_file(path, state_json(&replayed.states));
+                }
                 outcomes.extend(done);
                 let mut previous = Vec::new();
                 for oracle in &replayed.oracles {
@@ -4668,13 +4834,7 @@ fn main() -> ExitCode {
     let uncomparable = outcomes.iter().filter(|o| o.result.is_err()).count();
     if let Some(path) = &options.json {
         let json = results_json(&outcomes, options.tick_slack, tape_report.as_ref());
-        match std::fs::write(path, json) {
-            Ok(()) => println!("results written to {}", path.display()),
-            Err(error) => {
-                eprintln!("{}: {error}", path.display());
-                errors += 1;
-            }
-        }
+        errors += write_file(path, json);
     }
     let mut regressed = 0;
     if let Some(path) = &options.against {
@@ -4704,6 +4864,20 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// Writes a results file; the number of errors this made.
+fn write_file(path: &Path, text: String) -> u32 {
+    match std::fs::write(path, text) {
+        Ok(()) => {
+            println!("results written to {}", path.display());
+            0
+        }
+        Err(error) => {
+            eprintln!("{}: {error}", path.display());
+            1
+        }
     }
 }
 
@@ -7070,5 +7244,135 @@ mod tests {
             "{text}"
         );
         assert_eq!(baseline(&text).len(), 0);
+    }
+
+    // ---- state snapshot ----
+
+    fn blank_host() -> EngineHost {
+        let options = options_with_tape(None);
+        start_host(&blank_project(), seeded_saves(None), &options)
+            .unwrap()
+            .0
+    }
+
+    fn picture_at(id: i32, x: i32, opacity: i32) -> wolf_core::picture::RestoredPicture {
+        wolf_core::picture::RestoredPicture {
+            id,
+            source: wolf_core::picture::PictureSource::File("Picture/a.png".to_owned()),
+            pattern: 1,
+            look: wolf_core::picture::PictureLook {
+                x,
+                y: 7,
+                opacity,
+                ..Default::default()
+            },
+            z_order: 0,
+            show_order: 0,
+            traits: wolf_core::PictureTraits::default(),
+            auto_pattern: None,
+            shift: Default::default(),
+        }
+    }
+
+    #[test]
+    fn the_variable_hash_is_fnv1a_over_little_endian_i32s() {
+        assert_eq!(fnv1a_i32(&[0; 100]), "0xec3e6705");
+        assert_eq!(fnv1a_i32(&[1, -1, 42]), "0xaf05d56a");
+    }
+
+    #[test]
+    fn a_checkpoint_snapshot_holds_the_engine_state_in_schema_v1() {
+        let mut host = blank_host();
+        host.events
+            .world
+            .pictures
+            .replace([picture_at(12, 40, 128), picture_at(3, -5, 255)]);
+        let globals = &mut host.events.world.variables.globals;
+        globals.insert(0, 5);
+        globals.insert(12, -42);
+        globals.insert(13, 0);
+        globals.insert(100, 9);
+        host.player.warp_to(wolf_core::HalfPoint { x: 31, y: 42 });
+        host.player.facing = wolf_core::Direction::Left;
+        let json = state_json(&[capture_state(&host, "d01", 77)]);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["schema_version"], 1);
+        assert_eq!(value["source"], "easywolf");
+        assert_eq!(value["exe_sha256_12"], "");
+        assert!(value["pic_id_off"].is_null() && value["pic_stride"].is_null());
+        let point = &value["checkpoints"][0];
+        assert_eq!(point["name"], "d01");
+        assert_eq!(point["tick"], 77);
+        assert!(point["counter"].is_null() && point["present"].is_null());
+        assert_eq!(point["map_id"], host.events.map_id);
+        let half = i32::try_from(host.tile_size / 2).unwrap();
+        assert_eq!(
+            point["player"],
+            serde_json::json!({
+                "tile_x": 15, "tile_y": 21, "half_x": 31, "half_y": 42,
+                "px_x": 31 * half, "px_y": 42 * half, "facing": 4
+            })
+        );
+        assert_eq!(
+            point["pictures"],
+            serde_json::json!([
+                {"id": 3, "x": -5, "y": 7, "w": null, "h": null, "opacity": 255, "visible": true},
+                {"id": 12, "x": 40, "y": 7, "w": null, "h": null, "opacity": 128, "visible": true}
+            ])
+        );
+        assert_eq!(point["parallel_ces"], serde_json::json!([]));
+        assert_eq!(
+            point["vars_v0_99_nonzero"],
+            serde_json::json!({"0": 5, "12": -42})
+        );
+        let mut expected = [0; 100];
+        (expected[0], expected[12]) = (5, -42);
+        assert_eq!(point["vars_v0_99_fnv1a"], fnv1a_i32(&expected));
+        let database = host.events.world.databases.variable.as_ref().unwrap();
+        let rows: Vec<usize> = database.types.iter().map(|t| t.data.len()).collect();
+        assert!(!rows.is_empty());
+        assert_eq!(point["cdb_row_counts"], serde_json::json!(rows));
+    }
+
+    #[test]
+    fn a_snapshot_keeps_at_most_256_pictures() {
+        let mut host = blank_host();
+        host.events
+            .world
+            .pictures
+            .replace((0..300).map(|id| picture_at(id, 0, 255)));
+        let state = capture_state(&host, "d01", 0);
+        let ids: Vec<i32> = state.pictures.unwrap().iter().map(|p| p.id).collect();
+        assert_eq!(ids, (0..256).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_replay_snapshots_every_checkpoint_at_its_plan_tick_only_when_asked() {
+        let script = script_of(
+            "[[step]]\nwait_ms = 500\n[[step]]\ncheckpoint = \"a\"\n[[step]]\nwait_ms = 500\n[[step]]\ncheckpoint = \"b\"\n",
+        );
+        let dir = Scratch::new("state_replay");
+        let run = |extra: &[&str]| {
+            let mut list = vec!["--target", "game"];
+            list.extend_from_slice(extra);
+            let options = parse_options(&args(&list)).unwrap();
+            replay(&blank_project(), &dir.0, &dir.0, &script, None, &options).unwrap()
+        };
+        let asked = run(&["--state-json", "state.json"]);
+        let seen: Vec<(&str, Option<u64>)> = asked
+            .states
+            .iter()
+            .map(|state| (state.name.as_str(), state.tick))
+            .collect();
+        assert_eq!(seen, [("a", Some(30)), ("b", Some(60))]);
+        assert!(run(&[]).states.is_empty());
+    }
+
+    #[test]
+    fn the_state_option_is_parsed() {
+        let set = parse_options(&args(&["--state-json", "s.json"])).unwrap();
+        assert_eq!(set.state_json, Some(PathBuf::from("s.json")));
+        assert!(parse_options(&args(&[])).unwrap().state_json.is_none());
+        assert!(parse_options(&args(&["--state-json"])).is_err());
     }
 }
