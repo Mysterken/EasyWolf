@@ -7367,13 +7367,13 @@ mod tests {
     fn tape_file(dir: &Scratch, version: u32, rolls: &[u32]) -> PathBuf {
         let rows: Vec<String> = rolls
             .iter()
-            .map(|v| format!("{{\"c\":1,\"p\":2,\"v\":{v},\"r\":\"0x5ec0fb\"}}"))
+            .map(|v| format!("{{\"c\":1,\"p\":2,\"v\":{v},\"r\":\"0x1\"}}"))
             .collect();
         let path = dir.0.join("rng_tape.json");
         std::fs::write(
             &path,
             format!(
-                "{{\"schema_version\":{version},\"rng_fn_va\":\"0x92ff70\",\"initial_seed\":1,\"dropped\":0,\
+                "{{\"schema_version\":{version},\"rng_fn_va\":\"0x2\",\"initial_seed\":1,\"dropped\":0,\
                  \"rolls\":[{}],\"seeds\":[{{\"c\":0,\"p\":0,\"op\":\"init\",\"v\":1}}]}}",
                 rows.join(",")
             ),
