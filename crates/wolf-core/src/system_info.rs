@@ -159,6 +159,17 @@ const WORD_ADJUSTED_VERSION: usize = 15;
 /// (Game.exe 3.691 starts it at its own [`GAME_EXE_VERSION`] and a file shorter than 19 words
 /// leaves it there).
 const WORD_SAVED_EDITOR_VERSION: usize = 18;
+/// A pinned version of at least this (3.40) gives way to a saving editor above it.
+const SAVED_VERSION_OVERRIDE_FLOOR: i32 = 340;
+/// The version a pinned (not "Latest") word resolves to: Game.exe takes the saving editor's
+/// over one of 3.40 or more.
+const fn pinned_version(pinned: i32, saved_by: i32) -> i32 {
+    if pinned >= SAVED_VERSION_OVERRIDE_FLOOR && saved_by > SAVED_VERSION_OVERRIDE_FLOOR {
+        saved_by
+    } else {
+        pinned
+    }
+}
 /// `Game.dat` words holding the screen width and height (sys 116, 117).
 const WORD_SCREEN_WIDTH: usize = 16;
 const WORD_SCREEN_HEIGHT: usize = 17;
@@ -936,7 +947,7 @@ impl SystemInfo {
         // a UTF-8 "Latest" word alone, so data with a footer below 0xC4 gets the pre-3.30 value.
         let raw_adjusted_version = word(WORD_ADJUSTED_VERSION, defaults.adjusted_version);
         let adjusted_version = if raw_adjusted_version < LATEST_ADJUSTED_VERSION {
-            raw_adjusted_version
+            pinned_version(raw_adjusted_version, word(WORD_SAVED_EDITOR_VERSION, 0))
         } else if game.is_utf8 && game.footer_byte < V230_GAME_DAT_FOOTER {
             // Footer 0xC3 spans editors 3.00 to 3.303; the 3.30x ones know the 330 gates and
             // still leave the word alone, so a saving editor of 3.30 or later stands as it is.
