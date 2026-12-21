@@ -166,6 +166,18 @@ just golden-game --game-dir path/to/game --script script.toml --native-dir burst
 - **`null` fields:** what only a native run has, such as its frame counters, and picture sizes.
 - **One target:** the file describes one run, so the flag is refused with more than one target.
 
+### Writing the audio calls of a replay
+
+`--audio-json FILE` writes every sound, BGM and BGS play and stop of the replay in call order, to compare with the calls of a native run:
+
+```bash
+just golden-game --game-dir path/to/game --script script.toml --native-dir bursts/run1 --audio-json audio.json
+```
+
+- **Each event:** its kind, the file, the script tick (0 before the script starts), volume and pitch in percent, pan from -255 to 255, and the channel.
+- **Left out:** the steps of level fades.
+- **One target:** the flag is refused with more than one target.
+
 ### Golden Checkpoint Invariants:
 - **Pixel Match Threshold:** A frame checkpoint passes when **≥ 98.0%** of evaluated pixels match the reference golden captured from `Game.exe`.
 - **Regression Detection:** When running with `--against baseline.json`, any drop in match rate greater than 0.5% fails the build.

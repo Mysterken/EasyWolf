@@ -8,6 +8,7 @@
 //!     [--shift-clusters NAME[,NAME]] [--strict] [--json PATH] [--against PATH]
 //!     [--trace-message FIRST:LAST:EVERY] [--trace-font] [--engine-only] [--save-goldens TARGET]...
 //!     [--game-dir DIR] [--render-dir DIR] [--rng-tape FILE] [--state-json FILE]
+//!     [--audio-json FILE]
 //! ```
 //!
 //! Every checkpoint is scored by similarity (`golden_support::score`): the share of judged pixels that match the golden, where pixels the
@@ -89,6 +90,10 @@
 //! the map, the hero's position, up to 256 pictures, the parallel common events, a hash and the non-zero entries of
 //! `V[0]` to `V[99]`, and the variable database's row counts. It takes exactly one target.
 //!
+//! `--audio-json FILE` writes every sound, BGM and BGS play and stop of the main replay in call order (schema 1,
+//! `source` = `easywolf`), stamped with the script tick (0 before the script starts). Volume, pitch and pan are turned
+//! back into percentages and `-255..=255`, to within rounding; level fades are left out. It takes exactly one target.
+//!
 //! Tick mapping, shared with the capture driver: the game runs at 60 Hz by
 //! default, and a `tap` holds its key `hold_ms` (default `tap_hold_ms`, 100)
 //! and releases it.
@@ -142,6 +147,7 @@
 //! `promote` writes) says `captured_with = "hook"`. A copy without that line, or
 //! with `"printwindow"`, keeps `grab_ms`.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -149,8 +155,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use wolf_core::{
-    InputSnapshot, MemorySaves, RecordingAudio, SaveData, SaveFiles, SeededRandom, TapeRandom,
-    VariableStore,
+    AudioEngine, BgmTrack, InputSnapshot, MemorySaves, RecordingAudio, SaveData, SaveFiles,
+    SeededRandom, SoundEffect, TapeRandom, VariableStore, VideoAudio, VideoAudioState,
 };
 use wolf_host::library::load_game_fonts;
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
@@ -1031,6 +1037,8 @@ struct Options {
     tape: Option<RngTape>,
     /// Where the checkpoints' state goes (`--state-json`).
     state_json: Option<PathBuf>,
+    /// Where the audio calls go (`--audio-json`).
+    audio_json: Option<PathBuf>,
 }
 
 /// The parts of a `rng_tape.json` a replay reads; its other fields are diagnostics.
@@ -1200,6 +1208,215 @@ fn state_json(checkpoints: &[StateCheckpoint]) -> String {
     serde_json::to_string_pretty(&file).unwrap_or_default() + "\n"
 }
 
+/// The most audio events `--audio-json` keeps, as the native capture.
+const MAX_AUDIO_EVENTS: usize = 50_000;
+
+/// One audio call, in the schema the native capture writes. `c` and `p` are the native run's
+/// clocks and `num` its sound handle, which the engine has none of (`-1` on a stop, as there).
+#[derive(Debug, Clone, serde::Serialize)]
+struct AudioEvent {
+    c: Option<i64>,
+    p: Option<u64>,
+    tick: u64,
+    kind: &'static str,
+    num: Option<i32>,
+    name: Option<String>,
+    volume: Option<i32>,
+    pitch: Option<i32>,
+    pan: Option<i32>,
+    fade_or_delay: Option<u32>,
+    start: Option<i32>,
+    channel: i32,
+}
+
+#[derive(Debug, Default)]
+struct Timeline {
+    events: Vec<AudioEvent>,
+    dropped: u64,
+}
+
+/// The host's audio output for `--audio-json`: a [`RecordingAudio`] that also lists the plays
+/// and stops in order. Clones share the list and the tick.
+#[derive(Debug, Clone, Default)]
+struct TimelineAudio {
+    inner: RecordingAudio,
+    timeline: Rc<RefCell<Timeline>>,
+    /// The script tick the calls are stamped with.
+    tick: Rc<Cell<u64>>,
+}
+
+/// A factor as the whole number it came from, `scale` being that number at 1.0.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::as_conversions,
+    reason = "the factors are clamped to a few units, so the product is small; a NaN becomes 0"
+)]
+fn rounded(factor: f32, scale: f32) -> i32 {
+    (factor * scale).round() as i32
+}
+
+impl TimelineAudio {
+    fn push(&self, event: AudioEvent) {
+        let mut timeline = self.timeline.borrow_mut();
+        if timeline.events.len() < MAX_AUDIO_EVENTS {
+            timeline.events.push(event);
+        } else {
+            timeline.dropped = timeline.dropped.saturating_add(1);
+        }
+    }
+
+    /// A play of `name`; `volume` is a gain on `DxLib`'s square-root curve.
+    fn played(
+        &self,
+        kind: &'static str,
+        name: &str,
+        (volume, pitch, pan): (f32, f32, f32),
+        fade_or_delay: Option<u32>,
+        start: Option<i32>,
+        channel: i32,
+    ) {
+        self.push(AudioEvent {
+            c: None,
+            p: None,
+            tick: self.tick.get(),
+            kind,
+            num: None,
+            name: Some(name.to_owned()),
+            volume: Some(rounded(volume * volume, 100.0)),
+            pitch: Some(rounded(pitch, 100.0)),
+            pan: Some(rounded(pan, 255.0)),
+            fade_or_delay,
+            start,
+            channel,
+        });
+    }
+
+    fn stopped(&self, kind: &'static str, channel: i32) {
+        self.push(AudioEvent {
+            c: None,
+            p: None,
+            tick: self.tick.get(),
+            kind,
+            num: Some(-1),
+            name: None,
+            volume: None,
+            pitch: None,
+            pan: None,
+            fade_or_delay: None,
+            start: None,
+            channel,
+        });
+    }
+
+    /// The `--audio-json` file. The zero addresses and the era `none` stand for what only a
+    /// native executable has.
+    fn to_json(&self) -> String {
+        #[derive(serde::Serialize)]
+        struct File<'a> {
+            schema_version: u32,
+            source: &'a str,
+            exe_sha256_12: &'a str,
+            sound_play_va: &'a str,
+            sound_register_va: &'a str,
+            sound_obj_va: &'a str,
+            audio_era: &'a str,
+            dropped: u64,
+            events: &'a [AudioEvent],
+        }
+        let timeline = self.timeline.borrow();
+        let file = File {
+            schema_version: 1,
+            source: "easywolf",
+            exe_sha256_12: "",
+            sound_play_va: "0x0",
+            sound_register_va: "0x0",
+            sound_obj_va: "0x0",
+            audio_era: "none",
+            dropped: timeline.dropped,
+            events: &timeline.events,
+        };
+        // Only strings and numbers: serialisation cannot fail.
+        serde_json::to_string_pretty(&file).unwrap_or_default() + "\n"
+    }
+}
+
+impl AudioEngine for TimelineAudio {
+    fn play_sound(&self, sound: &SoundEffect) {
+        self.played(
+            "se_play",
+            &sound.file,
+            (sound.volume, sound.pitch, sound.pan),
+            Some(sound.delay),
+            None,
+            sound.channel,
+        );
+        self.inner.play_sound(sound);
+    }
+
+    fn play_bgm(&self, bgm: &BgmTrack) {
+        self.played(
+            "bgm_play",
+            &bgm.file,
+            (bgm.volume, bgm.pitch, bgm.pan),
+            None,
+            Some(bgm.start),
+            0,
+        );
+        self.inner.play_bgm(bgm);
+    }
+
+    fn stop_bgm(&self) {
+        self.stopped("bgm_stop", 0);
+        self.inner.stop_bgm();
+    }
+
+    fn set_bgm_level(&self, level: f32) {
+        self.inner.set_bgm_level(level);
+    }
+
+    fn play_bgs(&self, channel: i32, bgs: &BgmTrack) {
+        self.played(
+            "bgs_play",
+            &bgs.file,
+            (bgs.volume, bgs.pitch, bgs.pan),
+            None,
+            Some(bgs.start),
+            channel,
+        );
+        self.inner.play_bgs(channel, bgs);
+    }
+
+    fn set_bgs_level(&self, channel: i32, level: f32) {
+        self.inner.set_bgs_level(channel, level);
+    }
+
+    fn stop_bgs(&self, channel: i32) {
+        self.stopped("bgs_stop", channel);
+        self.inner.stop_bgs(channel);
+    }
+
+    fn stop_sounds(&self, channel: Option<i32>) {
+        self.stopped("se_stop", channel.unwrap_or(-1));
+        self.inner.stop_sounds(channel);
+    }
+
+    fn play_video_audio(&self, video: &VideoAudio) {
+        self.inner.play_video_audio(video);
+    }
+
+    fn set_video_audio_state(&self, file: &str, state: VideoAudioState) {
+        self.inner.set_video_audio_state(file, state);
+    }
+
+    fn seek_video_audio(&self, file: &str, ms: u32) {
+        self.inner.seek_video_audio(file, ms);
+    }
+
+    fn stop_video_audio(&self, file: &str) {
+        self.inner.stop_video_audio(file);
+    }
+}
+
 fn load_rng_tape(path: &Path) -> Step<RngTape> {
     let fail = |why: &dyn std::fmt::Display| format!("{}: {why}", path.display());
     let text = std::fs::read_to_string(path).map_err(|error| fail(&error))?;
@@ -1301,6 +1518,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         rng_tape: None,
         tape: None,
         state_json: None,
+        audio_json: None,
     };
     let mut args = args.iter();
     while let Some(flag) = args.next() {
@@ -1344,6 +1562,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--rng-tape" => options.rng_tape = Some(PathBuf::from(value("--rng-tape")?)),
             "--state-json" => {
                 options.state_json = Some(PathBuf::from(value("--state-json")?));
+            }
+            "--audio-json" => {
+                options.audio_json = Some(PathBuf::from(value("--audio-json")?));
             }
             "--json" => options.json = Some(PathBuf::from(value("--json")?)),
             "--against" => options.against = Some(PathBuf::from(value("--against")?)),
@@ -2755,6 +2976,8 @@ struct Replay {
     tape: Option<(usize, usize, usize)>,
     /// The `--state-json` snapshots, one per checkpoint reached.
     states: Vec<StateCheckpoint>,
+    /// The main replay's audio calls, when `--audio-json` asked for them.
+    audio: Option<TimelineAudio>,
 }
 
 /// A character on screen: its sprite's box in frame pixels and a description.
@@ -3368,7 +3591,7 @@ fn shadow_pass(
         return;
     };
     // The replay that fed `collector` has refused a game that does not load.
-    let Ok((mut host, _)) = start_host(data_dir, seeded_saves(seed), options) else {
+    let Ok((mut host, _)) = start_host(data_dir, seeded_saves(seed), options, None) else {
         return;
     };
     let mut keys = Keys::new(script.release_latency_ticks);
@@ -3432,9 +3655,18 @@ fn shadow_pass(
 
 /// The host a replay starts its script with: booted, with the saves and the rng tape in place,
 /// and run past the first picture by `--pre-ticks`. The main and the shadow replay both start
-/// here, so they draw the same numbers. Also returns the ticks to the first picture.
-fn start_host(data_dir: &Path, saves: MemorySaves, options: &Options) -> Step<(EngineHost, u32)> {
+/// here, so they draw the same numbers. Only the main replay passes `audio`. Also returns the ticks to the first picture.
+fn start_host(
+    data_dir: &Path,
+    saves: MemorySaves,
+    options: &Options,
+    audio: Option<&TimelineAudio>,
+) -> Step<(EngineHost, u32)> {
     let mut host = boot(data_dir)?;
+    // Before the first tick, so that the title's sounds are on the list.
+    if let Some(audio) = audio {
+        host.set_audio(Box::new(audio.clone()));
+    }
     if let Some(mode) = options.picture_text {
         host.fonts.borrow().set_picture_text(mode);
     }
@@ -3462,7 +3694,8 @@ fn replay(
     // against what the engine wrote, and no file reaches the disk. A script
     // that starts from a saved game finds its files there before the first tick.
     let saves = seeded_saves(seed);
-    let (mut host, sync) = start_host(data_dir, saves.clone(), options)?;
+    let audio = options.audio_json.is_some().then(TimelineAudio::default);
+    let (mut host, sync) = start_host(data_dir, saves.clone(), options, audio.as_ref())?;
     let mut oracles = Vec::new();
     let mut oracle_steps = 0;
     let mut keys = Keys::new(script.release_latency_ticks);
@@ -3525,6 +3758,9 @@ fn replay(
         for _ in 0..count {
             host.input = keys.input;
             let before = host.player.position();
+            if let Some(audio) = &audio {
+                audio.tick.set(ticks.saturating_add(1));
+            }
             host.step();
             keys.tick();
             *ticks += 1;
@@ -3674,6 +3910,7 @@ fn replay(
                         ticks,
                         tape: host.events.world.random().tape_stats(),
                         states,
+                        audio: audio.clone(),
                     });
                 }
                 diagnostic_hides_and_probe(&mut host, name);
@@ -3764,6 +4001,7 @@ fn replay(
         ticks,
         tape: host.events.world.random().tape_stats(),
         states,
+        audio,
     })
 }
 
@@ -4748,6 +4986,7 @@ fn main() -> ExitCode {
     let per_run = [
         ("--rng-tape", &options.rng_tape),
         ("--state-json", &options.state_json),
+        ("--audio-json", &options.audio_json),
     ];
     if let Some((flag, _)) = per_run.iter().find(|(_, path)| path.is_some())
         && options.targets.len() != 1
@@ -4805,6 +5044,11 @@ fn main() -> ExitCode {
                 }
                 if let Some(path) = &options.state_json {
                     errors += write_file(path, state_json(&replayed.states));
+                }
+                if let Some((path, audio)) =
+                    options.audio_json.as_ref().zip(replayed.audio.as_ref())
+                {
+                    errors += write_file(path, audio.to_json());
                 }
                 outcomes.extend(done);
                 let mut previous = Vec::new();
@@ -7131,7 +7375,8 @@ mod tests {
     /// the tape's `(consumed, total, fallbacks)`.
     fn walk(tape: Option<&Path>) -> (Vec<String>, Option<(usize, usize, usize)>) {
         let options = options_with_tape(tape);
-        let (mut host, _) = start_host(&blank_project(), seeded_saves(None), &options).unwrap();
+        let (mut host, _) =
+            start_host(&blank_project(), seeded_saves(None), &options, None).unwrap();
         add_random_walker(&mut host);
         let trail = (0..300)
             .map(|_| {
@@ -7181,6 +7426,7 @@ mod tests {
             &blank_project(),
             seeded_saves(None),
             &options_with_tape(Some(&path)),
+            None,
         )
         .unwrap();
         let random = host.events.world.random();
@@ -7250,7 +7496,7 @@ mod tests {
 
     fn blank_host() -> EngineHost {
         let options = options_with_tape(None);
-        start_host(&blank_project(), seeded_saves(None), &options)
+        start_host(&blank_project(), seeded_saves(None), &options, None)
             .unwrap()
             .0
     }
@@ -7374,5 +7620,153 @@ mod tests {
         assert_eq!(set.state_json, Some(PathBuf::from("s.json")));
         assert!(parse_options(&args(&[])).unwrap().state_json.is_none());
         assert!(parse_options(&args(&["--state-json"])).is_err());
+    }
+
+    // ---- audio events ----
+
+    #[test]
+    fn the_timeline_keeps_every_audio_call_in_order_with_its_tick_and_percentages() {
+        use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
+        let audio = TimelineAudio::default();
+        let mut bgm = BgmTrack::from_percents("BGM/a.ogg".to_owned(), 25, 150);
+        bgm.pan = -1.0;
+        bgm.start = 3;
+        let mut se = SoundEffect::from_percents("SE/b.ogg".to_owned(), 80, 90, 0.0);
+        (se.delay, se.channel) = (6, 2);
+        audio.play_bgm(&bgm);
+        audio.tick.set(4);
+        audio.play_sound(&se);
+        audio.play_bgs(
+            1,
+            &BgmTrack::from_percents("SE/rain.ogg".to_owned(), 100, 100),
+        );
+        audio.set_bgm_level(0.5);
+        audio.tick.set(9);
+        audio.stop_bgm();
+        audio.stop_bgs(1);
+        audio.stop_sounds(None);
+        audio.stop_sounds(Some(5));
+        let value: serde_json::Value = serde_json::from_str(&audio.to_json()).unwrap();
+        assert_eq!(value["schema_version"], 1);
+        assert_eq!(value["source"], "easywolf");
+        assert_eq!(value["audio_era"], "none");
+        for va in ["sound_play_va", "sound_register_va", "sound_obj_va"] {
+            assert_eq!(value[va], "0x0", "{va}");
+        }
+        assert_eq!(value["dropped"], 0);
+        let event = |tick: u64,
+                     kind: &str,
+                     name: Option<&str>,
+                     levels: Option<(i32, i32, i32)>,
+                     fade_or_delay: Option<u32>,
+                     start: Option<i32>,
+                     channel: i32| {
+            serde_json::json!({
+                "c": null, "p": null, "tick": tick, "kind": kind,
+                "num": name.is_none().then_some(-1), "name": name,
+                "volume": levels.map(|l| l.0), "pitch": levels.map(|l| l.1),
+                "pan": levels.map(|l| l.2), "fade_or_delay": fade_or_delay,
+                "start": start, "channel": channel
+            })
+        };
+        assert_eq!(
+            value["events"],
+            serde_json::json!([
+                event(
+                    0,
+                    "bgm_play",
+                    Some("BGM/a.ogg"),
+                    Some((25, 150, -255)),
+                    None,
+                    Some(3),
+                    0
+                ),
+                event(
+                    4,
+                    "se_play",
+                    Some("SE/b.ogg"),
+                    Some((80, 90, 0)),
+                    Some(6),
+                    None,
+                    2
+                ),
+                event(
+                    4,
+                    "bgs_play",
+                    Some("SE/rain.ogg"),
+                    Some((100, 100, 0)),
+                    None,
+                    Some(0),
+                    1
+                ),
+                event(9, "bgm_stop", None, None, None, None, 0),
+                event(9, "bgs_stop", None, None, None, None, 1),
+                event(9, "se_stop", None, None, None, None, -1),
+                event(9, "se_stop", None, None, None, None, 5),
+            ])
+        );
+        // The calls still reach the recording the host's checks read.
+        assert_eq!(audio.inner.log().bgm_levels, [0.5]);
+        assert_eq!(audio.inner.log().sounds.len(), 1);
+    }
+
+    #[test]
+    fn the_timeline_counts_what_it_drops_past_its_cap() {
+        use wolf_core::AudioEngine;
+        let audio = TimelineAudio::default();
+        for _ in 0..MAX_AUDIO_EVENTS + 2 {
+            audio.stop_bgm();
+        }
+        let timeline = audio.timeline.borrow();
+        assert_eq!(
+            (timeline.events.len(), timeline.dropped),
+            (MAX_AUDIO_EVENTS, 2)
+        );
+    }
+
+    #[test]
+    fn a_replay_host_records_its_sounds_on_the_timeline() {
+        let audio = TimelineAudio::default();
+        let options = options_with_tape(None);
+        let (mut host, _) =
+            start_host(&blank_project(), seeded_saves(None), &options, Some(&audio)).unwrap();
+        host.events
+            .world
+            .audio_requests
+            .push(wolf_core::audio::AudioRequest::StopSounds {
+                channel: 2,
+                delay: 0,
+            });
+        audio.tick.set(1);
+        host.step();
+        let timeline = audio.timeline.borrow();
+        let seen: Vec<(u64, &str, i32)> = timeline
+            .events
+            .iter()
+            .map(|event| (event.tick, event.kind, event.channel))
+            .collect();
+        assert_eq!(seen, [(1, "se_stop", 2)]);
+    }
+
+    #[test]
+    fn a_replay_keeps_the_audio_only_when_asked() {
+        let script = script_of("[[step]]\nwait_ms = 500\n[[step]]\ncheckpoint = \"a\"\n");
+        let dir = Scratch::new("audio_replay");
+        let run = |extra: &[&str]| {
+            let mut list = vec!["--target", "game"];
+            list.extend_from_slice(extra);
+            let options = parse_options(&args(&list)).unwrap();
+            replay(&blank_project(), &dir.0, &dir.0, &script, None, &options).unwrap()
+        };
+        assert!(run(&["--audio-json", "audio.json"]).audio.is_some());
+        assert!(run(&[]).audio.is_none());
+    }
+
+    #[test]
+    fn the_audio_option_is_parsed() {
+        let set = parse_options(&args(&["--audio-json", "a.json"])).unwrap();
+        assert_eq!(set.audio_json, Some(PathBuf::from("a.json")));
+        assert!(parse_options(&args(&[])).unwrap().audio_json.is_none());
+        assert!(parse_options(&args(&["--audio-json"])).is_err());
     }
 }
