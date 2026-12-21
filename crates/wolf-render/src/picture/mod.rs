@@ -474,33 +474,21 @@ pub fn draw_picture_scaled(
 
 /// Which draws of a picture are made: all of them, or, for a text or window picture baked for the
 /// GPU in separate layers ([`PictureBakes`], a blend other than normal or a brightness above
-/// 255), only those the blend applies to, their brightness above 255, or only the others, each
+/// 255), the draws at a brightness of at most 255 or those at only the brightness above it, each
 /// composited normally.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum PicturePart {
     /// Every draw, with the picture's blend.
     #[default]
     All,
-    /// The draws the picture's blend applies to (all of a window picture, or of a turned,
-    /// stretched or logical-layer text picture; the icons and images of another text picture),
-    /// composited normally, at a brightness of at most 255.
+    /// Every draw, composited normally, at a brightness of at most 255.
     Blended,
     /// The draws of [`Self::Blended`] at only their brightness above 255, composited normally;
     /// none when no channel is brighter than 255.
     Excess,
-    /// The others (the glyphs and rubies of an unturned, unstretched text picture), composited
-    /// normally.
-    Unblended,
     /// Every draw at full opacity and brightness, composited normally: a picture whose paint
     /// the GPU quad applies instead.
     Unpainted,
-}
-
-impl PicturePart {
-    /// Whether the draws the picture's blend applies to are made.
-    fn blended(self) -> bool {
-        self != Self::Unblended
-    }
 }
 
 /// What a picture is drawn with besides itself: the filter of stretched file pictures and the
@@ -560,9 +548,7 @@ fn draw_picture_filtered(
     }
     match &picture.source {
         PictureSource::File(file) => {
-            if let Some(texture) = textures.get(file)
-                && caches.part.blended()
-            {
+            if let Some(texture) = textures.get(file) {
                 draw_file_image(dest, &placed, (file, texture), caches);
             }
         }
@@ -571,10 +557,8 @@ fn draw_picture_filtered(
             width,
             height,
         } => {
-            if caches.part.blended() {
-                let size = (*width, *height);
-                draw_window_picture(dest, &placed, file, size, (textures, caches.picture_box));
-            }
+            let size = (*width, *height);
+            draw_window_picture(dest, &placed, file, size, (textures, caches.picture_box));
         }
         PictureSource::Text(text) => {
             draw_text_picture(dest, &placed, text, (fonts, images), caches)
@@ -958,9 +942,6 @@ fn draw_text_picture(
     };
     let (picture, look) = (placed.picture, placed.look);
     if let TextMode::Logical(scale) = mode {
-        if !caches.part.blended() {
-            return;
-        }
         draw_logical_text(
             dest,
             (fonts, images, entry),
@@ -1006,18 +987,21 @@ fn draw_surface_text(
         // texture's middle pixel is the box's, so the pivot holds.
         let (texture, _) = entry.padded_texture(reveal, fonts, images);
         let whole = Rect::new(0, 0, texture.width, texture.height);
-        if drawn.blended() {
-            draw_rotated(dest, texture, whole, turn, paint);
-        }
+        draw_rotated(dest, texture, whole, turn, paint);
         return;
     }
-    if zoomed != (FULL_PERCENT, FULL_PERCENT) {
+    // The picture's blend and an over-bright pass take the text as one image, strokes
+    // composited first, as a turned or stretched text is; so do the layers baked for the GPU.
+    let as_image = paint.blend != BlendMode::Normal
+        || paint.split_passes().is_some()
+        || matches!(drawn, PicturePart::Blended | PicturePart::Excess);
+    if as_image || zoomed != (FULL_PERCENT, FULL_PERCENT) {
         let part = |size: u32, percent: i32| {
             let scaled = i64::from(size) * i64::from(percent.max(0)) / 100;
             u32::try_from(scaled).unwrap_or(0)
         };
         let size = (part(w, zoomed.0), part(h, zoomed.1));
-        if size.0 > 0 && size.1 > 0 && w > 0 && h > 0 && drawn.blended() {
+        if size.0 > 0 && size.1 > 0 && w > 0 && h > 0 {
             let (dx, dy) = picture
                 .anchor
                 .top_left_offset(to_i32(size.0), to_i32(size.1));
@@ -1048,17 +1032,8 @@ fn draw_surface_text(
         fonts,
         images,
         (at_x + dx, at_y + dy),
-        (paint, text_pass(drawn)),
+        (paint, TextPass::Whole),
     );
-}
-
-/// The pass of [`draw_text_box`] that draws `part` of an unturned, unstretched text picture.
-fn text_pass(part: PicturePart) -> TextPass {
-    match part {
-        PicturePart::All | PicturePart::Unpainted => TextPass::Whole,
-        PicturePart::Blended | PicturePart::Excess => TextPass::Images,
-        PicturePart::Unblended => TextPass::Glyphs,
-    }
 }
 
 /// Whether a `size` box with its top-left at `at` shares no pixel with

@@ -11,12 +11,10 @@
 //! which is associative: drawing a picture's strokes over a transparent layer and that layer
 //! over the frame gives what drawing the strokes over the frame does. An additive, subtractive
 //! or multiplying text or window picture, or one brighter than 255 in any channel, is baked in
-//! separate layers, each composited normally: the draws its blend applies to (the whole picture,
-//! but for an unturned, unstretched text picture only its icons and images) at a brightness of at
-//! most 255, the same draws at only the brightness above 255, and the others (that picture's
-//! glyphs and rubies, drawn normally whatever the blend). The GPU draws the first with the
-//! picture's blend, as the CPU blends that image once, adds the second, as the CPU's second
-//! pass does, then draws the third over them.
+//! separate layers, each composited normally: the whole picture at a brightness of at most 255,
+//! and the same draws at only the brightness above 255. The GPU draws the first with the
+//! picture's blend, as the CPU blends the picture as one image, and adds the second, as the CPU's
+//! second pass does.
 //!
 //! A bake is kept by what its pixels depend on, not by where they land or how they are
 //! painted, wherever the GPU quad can do either exactly:
@@ -350,7 +348,7 @@ struct Layers {
     blended: Option<(CroppedLayer, BlendMode)>,
     /// The brightness of [`Self::blended`] above 255, added.
     excess: Option<CroppedLayer>,
-    /// The rest (all of a picture without [`Self::blended`]), composited normally.
+    /// All of a picture without [`Self::blended`], composited normally.
     drawn: Option<CroppedLayer>,
 }
 
@@ -490,7 +488,7 @@ impl PictureBakes {
         Layers {
             blended,
             excess,
-            drawn: draw(PicturePart::Unblended, previous.drawn),
+            ..Layers::default()
         }
     }
 

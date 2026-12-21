@@ -2433,6 +2433,66 @@ fn text_pictures_take_their_colors_from_the_games_palette() {
     assert_eq!(draw(&fonts), Some(Color::RED), "row 16 of the palette");
 }
 
+/// The colors a text picture of `raw`, tinted `color` and blended `blend`, leaves on a
+/// parchment frame.
+fn colors_on_parchment(raw: &str, color: [i32; 3], blend: BlendMode) -> Vec<Color> {
+    let mut pictures = Pictures::new();
+    let change = PictureChange {
+        color: Some(color),
+        blend: Some(blend),
+        ..at(4, 12)
+    };
+    let text = expand(raw, |_, _| None);
+    show(&mut pictures, 1, PictureSource::Text(text), change);
+    let mut fb = FrameBuffer::new(32, 32);
+    fb.clear(PARCHMENT);
+    render_pictures(
+        &mut fb,
+        &bitmap(),
+        &pictures,
+        &HashMap::new(),
+        &HashMap::new(),
+        (0, 0),
+    );
+    let mut colors = fb.pixels;
+    colors.sort_by_key(|c| (c.r, c.g, c.b));
+    colors.dedup();
+    colors
+}
+
+const PARCHMENT: Color = Color {
+    r: 216,
+    g: 195,
+    b: 156,
+    a: 255,
+};
+
+#[test]
+fn a_multiplying_text_picture_multiplies_its_glyphs_rubies_and_shadow() {
+    // White at [20, 80, 96] percent is the cyan (51, 204, 244).
+    let cyan_on_parchment = Color {
+        r: 43,
+        g: 156,
+        b: 149,
+        a: 255,
+    };
+    let multiply = |raw, color| colors_on_parchment(raw, color, BlendMode::Multiply);
+    for raw in ["I", "\\r[I,I]"] {
+        assert_eq!(
+            multiply(raw, [20, 80, 96]),
+            [cyan_on_parchment, PARCHMENT],
+            "{raw}"
+        );
+        // White leaves the parchment as it was.
+        assert_eq!(multiply(raw, [100; 3]), [PARCHMENT], "{raw}");
+    }
+    assert_eq!(
+        multiply("\\sh+I", [100; 3]),
+        [Color::BLACK, PARCHMENT],
+        "a black shadow stays black"
+    );
+}
+
 #[test]
 fn text_pictures_without_a_color_code_take_row_0_of_the_palette() {
     // A game's menu items may carry no `\c`; native draws them in its first "Text Colors"
@@ -4370,6 +4430,11 @@ mod gpu_bakes {
     /// The baked GPU quads of `pictures` composited over black as the GPU blends them, and each
     /// quad's blend.
     fn composite_bakes(pictures: &Pictures) -> (FrameBuffer, Vec<BlendMode>) {
+        composite_bakes_over(pictures, Color::BLACK)
+    }
+
+    /// [`composite_bakes`] over `ground`.
+    fn composite_bakes_over(pictures: &Pictures, ground: Color) -> (FrameBuffer, Vec<BlendMode>) {
         let scene = Scene::new();
         let layer = scene.layer(pictures, (0, 0), (0, 0));
         let slot = PictureOrder::default().slot_of(1);
@@ -4379,7 +4444,7 @@ mod gpu_bakes {
         let mut keys = |_: &str, texture: &Texture| TextureKey::of_texture(texture);
         layer.gpu_quads_baked(&mut list, slot, FRAME, &mut keys, &bakes);
         let mut frame = FrameBuffer::new(FRAME.0, FRAME.1);
-        frame.clear(Color::BLACK);
+        frame.clear(ground);
         let mut blends = Vec::new();
         for command in list.commands() {
             let Command::Quad(quad) = command else {
@@ -4411,9 +4476,14 @@ mod gpu_bakes {
 
     /// What the CPU draws of `pictures` over black.
     fn cpu_over_black(pictures: &Pictures) -> FrameBuffer {
+        cpu_over(pictures, Color::BLACK)
+    }
+
+    /// What the CPU draws of `pictures` over `ground`.
+    fn cpu_over(pictures: &Pictures, ground: Color) -> FrameBuffer {
         let scene = Scene::new();
         let mut frame = FrameBuffer::new(FRAME.0, FRAME.1);
-        frame.clear(Color::BLACK);
+        frame.clear(ground);
         render_pictures(
             &mut frame,
             &scene.fonts,
@@ -4447,6 +4517,31 @@ mod gpu_bakes {
         let (baked, blends) = composite_bakes(&pictures);
         assert_eq!(blends, [BlendMode::Normal, BlendMode::Add]);
         assert_eq!(baked.pixels, cpu_over_black(&pictures).pixels);
+    }
+
+    #[test]
+    fn a_blended_text_bake_matches_the_cpu() {
+        for (color, blend, opacity) in [
+            ([20, 80, 96], BlendMode::Multiply, 255),
+            ([20, 80, 96], BlendMode::Add, 255),
+            ([20, 80, 96], BlendMode::Subtract, 160),
+            ([150, 100, 60], BlendMode::Multiply, 255),
+            ([150, 100, 60], BlendMode::Normal, 128),
+        ] {
+            let mut pictures = Pictures::new();
+            let text = expand("\\sh+\\r[I,I]II", |_, _| None);
+            let change = PictureChange {
+                color: Some(color),
+                blend: Some(blend),
+                opacity: Some(opacity),
+                ..at(20, 20)
+            };
+            show(&mut pictures, 1, PictureSource::Text(text), change);
+            let (baked, _) = composite_bakes_over(&pictures, PARCHMENT);
+            let cpu = cpu_over(&pictures, PARCHMENT);
+            assert_eq!(baked.pixels, cpu.pixels, "{color:?} {blend:?} {opacity}");
+            assert!(cpu.pixels.iter().any(|&p| p != PARCHMENT), "{blend:?}");
+        }
     }
 
     #[test]
