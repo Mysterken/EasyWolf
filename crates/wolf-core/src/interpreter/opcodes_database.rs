@@ -637,6 +637,7 @@ pub(super) fn store_name_read(scope: &mut Scope<'_>, dest: i32, op: i32, read: N
             let Some(current) = current else {
                 return false;
             };
+            let name = expand_values(&name, |name, arg| scope.value(name, arg));
             match op {
                 0 => scope.set_string(dest, &name),
                 1 => scope.set_string(dest, &(current + &name)),
@@ -716,6 +717,7 @@ fn read_dynamic_cell(scope: &mut Scope<'_>, dest: i32, op: i32, current: Option<
             }
         }
         Some(DbCell::Str(cell)) => {
+            let cell = expand_values(&cell, |name, arg| scope.value(name, arg));
             let text = match op {
                 1 => scope.get_string(dest).unwrap_or_default() + &cell,
                 _ => cell,
