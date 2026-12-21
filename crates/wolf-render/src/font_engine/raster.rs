@@ -59,6 +59,56 @@ impl Raster {
         }
     }
 
+    /// The glyph with its ink smeared `right` pixels rightward and `up` pixels upward, then
+    /// averaged over squares of `n` pixels: GDI's synthetic bold of a `TrueType` glyph rasterized
+    /// `n` times larger than it is drawn. The squares are aligned on the pen and the baseline, so
+    /// the left and bottom edges stay where they were.
+    pub(super) fn smeared_down(&self, right: usize, up: usize, n: i32) -> Self {
+        let (wide, tall) = (self.width + right, self.height + up);
+        let mut across = vec![0u8; wide * self.height];
+        for (index, &ink) in self.coverage.iter().enumerate() {
+            let start = index / self.width * wide + index % self.width;
+            for slot in &mut across[start..=start + right] {
+                *slot = (*slot).max(ink);
+            }
+        }
+        let mut smeared = vec![0u8; wide * tall];
+        for (index, &ink) in across.iter().enumerate() {
+            let (col, row) = (index % wide, index / wide);
+            for dy in 0..=up {
+                let slot = &mut smeared[(row + dy) * wide + col];
+                *slot = (*slot).max(ink);
+            }
+        }
+        // Cells are `n` supersampled pixels square, counted from the pen rightward and from the
+        // baseline upward.
+        let size = |span: usize| i32::try_from(span).unwrap_or(i32::MAX);
+        let (xmin, ymin) = (self.xmin.div_euclid(n), self.ymin.div_euclid(n));
+        let lead = usize::try_from(self.xmin.rem_euclid(n)).unwrap_or(0);
+        let top = self.ymin.saturating_add(size(tall));
+        let top_cell = top.saturating_add(n - 1).div_euclid(n);
+        let headroom = usize::try_from(top_cell.saturating_mul(n) - top).unwrap_or(0);
+        let cell = usize::try_from(n).unwrap_or(1).max(1);
+        let width = (lead + wide).div_ceil(cell);
+        let height = usize::try_from(top_cell - ymin).unwrap_or(0);
+        let mut sums = vec![0u32; width * height];
+        for (index, &ink) in smeared.iter().enumerate() {
+            let (col, row) = (index % wide, index / wide);
+            sums[(row + headroom) / cell * width + (col + lead) / cell] += u32::from(ink);
+        }
+        let area = u32::try_from(cell * cell).unwrap_or(1);
+        Self {
+            xmin,
+            ymin,
+            width,
+            height,
+            coverage: sums
+                .into_iter()
+                .map(|sum| u8::try_from((sum + area / 2) / area).unwrap_or(u8::MAX))
+                .collect(),
+        }
+    }
+
     /// The glyph with its stems thickened by `delta` pixels per side (clamped to
     /// 0..=1), the sub-pixel growth of GDI's synthetic weight: each pixel gains
     /// `delta` of the coverage it lacks in proportion to its strongest 4-neighbour,

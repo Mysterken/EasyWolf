@@ -1479,21 +1479,21 @@ impl FontEngine {
             .borrow_mut()
             .get_or_insert_with((used, c, size, grow), || {
                 // A linked face is drawn as large as it is measured ([`GDI_LINK_SCALE`]).
-                let glyph = face.rasterize_with(c, self.em_px(used, size), self.hinting);
-                let mut plain = Raster::new(glyph);
-                let mut dilation = self.thickness_dilation();
+                let em = self.em_px(used, size);
                 let bold = self.synthetic_bold(used, face);
-                if bold && !face.is_cff() {
-                    // About one supersampled pixel thicker, half of it on each side.
-                    dilation += 0.5 / px(self.supersample());
-                }
+                let mut plain = if bold && !face.is_cff() {
+                    self.emboldened_truetype(face, c, em)
+                } else {
+                    Raster::new(face.rasterize_with(c, em, self.hinting))
+                };
+                let dilation = self.thickness_dilation();
                 if dilation > 0.0 && plain.width > 0 && plain.height > 0 {
                     plain = plain.thickened(dilation);
                 }
                 if bold && face.is_cff() && plain.width > 0 && plain.height > 0 {
                     // GDI widens CFF ink by `(em + 10) / 37 + 1` supersampled pixels.
                     let n = self.supersample();
-                    let em = round_px(self.em_px(used, size) * px(n));
+                    let em = round_px(em * px(n));
                     let extra = em.saturating_add(10) / 37 + 1;
                     plain = plain.widened(px(extra) / (2.0 * px(n)));
                 }
@@ -1503,6 +1503,22 @@ impl FontEngine {
                     plain.dilated(grow)
                 }
             })
+    }
+
+    /// `c` of a `TrueType` face at `em` pixels per em, emboldened as GDI does it at the
+    /// supersampled em `E`: the outline is drawn at `E - E / 51` and its ink grows `E / 51`
+    /// supersampled pixels upward and one more than that rightward.
+    fn emboldened_truetype(&self, face: &FontFace, c: char, em: f32) -> Raster {
+        let n = self.supersample();
+        let full = round_px(em * px(n));
+        let grow = full / 51;
+        let glyph = face.rasterize_with(c, px(full.saturating_sub(grow)), self.hinting);
+        let plain = Raster::new(glyph);
+        if plain.width == 0 || plain.height == 0 {
+            return plain;
+        }
+        let up = usize::try_from(grow).unwrap_or(0);
+        plain.smeared_down(up + 1, up, n)
     }
 
     /// Draws `text` on one line in the primary font at `size`, its top-left
