@@ -2,6 +2,8 @@
 
 use super::*;
 use wolf_render::Rect;
+
+use crate::fonts::assign_default_ui_font;
 #[cfg(feature = "gpu")]
 use wolf_render::choice_cursor_box;
 
@@ -330,6 +332,16 @@ impl EngineHost {
             self.system_fonts,
             &self.events.compat,
         );
+        let [.., ui] = &self.font_overrides;
+        if !ui.is_empty() {
+            assign_default_ui_font(
+                &mut self.fonts.borrow_mut(),
+                ui,
+                &self.game_fonts,
+                self.system_fonts,
+                &self.events.compat,
+            );
+        }
     }
 
     /// Makes the host's installed fonts available to the game: slots whose

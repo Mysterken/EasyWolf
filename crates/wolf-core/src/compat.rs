@@ -89,6 +89,8 @@ pub const INTEGER_OFFSETS_FIRST_BUILD: u16 = 207;
 
 /// The first v3 executable build (3.689) after those that places it with fractional edges again.
 pub const FLOAT_TRUNCATE_FIRST_BUILD: u16 = 689;
+/// First 3.x build whose events replace fonts through system strings.
+pub const FONT_SLOT_STRINGS_FIRST_BUILD: u16 = 693;
 
 crate::savestate::codec::persist_enum!(InlineSpeedOvershoot {
     0 => None {},
@@ -284,6 +286,10 @@ pub struct CompatProfile {
     /// builds reads as 2.29 and cannot tell them apart; only the executable can, so the gate
     /// is off when it is unknown ([`Self::with_executable`]).
     pub pre_v220_system_variables: bool,
+    /// Events replace the game's fonts through system strings 62..=65 and 67
+    /// (`9900062..`), from build [`FONT_SLOT_STRINGS_FIRST_BUILD`] on; earlier builds
+    /// ignore the write.
+    pub font_slot_strings: bool,
 }
 
 /// Whether system variable `n` reads -1 in a `Game.exe` before v2.20: its getter's `switch` ends
@@ -347,6 +353,7 @@ impl CompatProfile {
                 InlineSpeedOvershoot::SavedPosMap
             },
             pre_v220_system_variables: false,
+            font_slot_strings: false,
         }
     }
 
@@ -356,6 +363,8 @@ impl CompatProfile {
     pub const fn with_executable(mut self, version: Option<ExeVersion>) -> Self {
         if let Some(version) = version {
             self.pre_v220_system_variables = version.is_pre_v220_game();
+            self.font_slot_strings = version.major > 3
+                || (version.major == 3 && version.minor >= FONT_SLOT_STRINGS_FIRST_BUILD);
             if version.is_pre_v220_game() || version.major < 3 {
                 self.inline_speed_overshoot = InlineSpeedOvershoot::None;
             } else if version.major == 3 {

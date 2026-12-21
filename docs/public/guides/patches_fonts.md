@@ -102,6 +102,18 @@ The project header (`Game.dat`) specifies **four font family slots**:
 | **Slot 2** | **Sub-Font 2** | Derived from family name | If empty or missing, falls back to **Slot 0 (Primary Font)** |
 | **Slot 3** | **Sub-Font 3** | Derived from family name | If empty or missing, falls back to **Slot 0 (Primary Font)** |
 
+### Changing Fonts While the Game Runs
+
+Games built for Ver 3.693 and later can replace these fonts from events by writing a family name to a system string. Earlier builds ignore the write.
+
+| System string | Font replaced |
+| :--- | :--- |
+| `9900062` | Primary font (slot 0) |
+| `9900063` to `9900065` | Sub-fonts 1 to 3 |
+| `9900067` | Default UI font, which the key input box uses |
+
+Writing an empty string restores the font from `Game.dat`. Saved states keep the replacement.
+
 ### Family Normalization & Japanese Aliases
 Japanese font names stored in `Game.dat` often use full-width characters or vertical writing prefixes. EasyWolf normalizes these automatically:
 - Trims leading `@` or full-width `＠` (used by Windows GDI for vertical text layout).

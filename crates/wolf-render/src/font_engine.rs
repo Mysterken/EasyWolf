@@ -501,6 +501,20 @@ impl FontEngine {
         self.load_into(slot, bytes, index)
     }
 
+    /// Empties font slot `slot`: its text falls back as for a slot the game names no font for.
+    pub fn unload_font(&mut self, slot: usize) {
+        if slot >= FONT_SLOTS {
+            return;
+        }
+        self.fonts[slot] = None;
+        self.strikes[slot] = None;
+        self.sources[slot] = None;
+        self.lazy[slot] = Deferred::default();
+        self.cache.borrow_mut().clear();
+        self.strike_cache.borrow_mut().clear();
+        self.touch();
+    }
+
     /// Loads face `index` of `bytes` as the fallback font: it draws what no
     /// slot's font has, such as kana when the game's fonts are Latin. No
     /// `\font[n]` selects it.
