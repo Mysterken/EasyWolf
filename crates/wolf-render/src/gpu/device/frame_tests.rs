@@ -317,8 +317,8 @@ fn baked_text_and_window_pictures_match_the_cpu_in_order() {
     assert_close(&on_gpu, &on_cpu, 3);
     let draws = bakes.draws();
     assert_eq!(
-        draws, 7,
-        "three plain text pictures, three layers of the over-bright one, and the window"
+        draws, 6,
+        "three plain text pictures, two layers of the over-bright one, and the window"
     );
     // Unchanged pictures are not drawn again.
     let (again, _) = draw_both_baked(&mut gpu, &pictures, &mut bakes, &images);
@@ -330,9 +330,8 @@ fn baked_text_and_window_pictures_match_the_cpu_in_order() {
     assert!(bakes.is_empty(), "idle bakes are let go");
 }
 
-/// Text and window pictures added, subtracted and multiplied: plain text (the CPU composites its
-/// glyphs normally and blends its icon), stretched and turned text and a window (the CPU blends
-/// each as one image).
+/// Text and window pictures added, subtracted and multiplied: plain, stretched and turned text and
+/// a window (the CPU blends each as one image).
 fn blended_pictures() -> Pictures {
     let mut pictures = Pictures::default();
     let blended = |blend, x, y| PictureChange {
@@ -393,9 +392,8 @@ fn blended_text_and_window_pictures_match_the_cpu() {
         "the pictures drew"
     );
     assert_close(&on_gpu, &on_cpu, 3);
-    // The two unstretched blended texts are drawn twice (what their blend applies to, and the
-    // rest); the stretched and turned texts, the window and the normal text once.
-    assert_eq!(bakes.draws(), 2 * 2 + 4);
+    // Each picture is one layer.
+    assert_eq!(bakes.draws(), 6);
 }
 
 #[test]

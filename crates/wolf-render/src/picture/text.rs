@@ -53,10 +53,6 @@ pub(super) enum TextPass {
     /// The logical layer's shadows alone, in their colors, where the faces
     /// lie: [`logical_blocks`] moves them.
     LogicalShadows,
-    /// What [`Self::Whole`] draws with the picture's blend alone: the icons and images.
-    Images,
-    /// What [`Self::Whole`] draws by normal compositing alone: the glyphs and rubies.
-    Glyphs,
 }
 
 /// Draws the glyphs, rubies, icons and images of `laid_out` with the text's
@@ -72,7 +68,7 @@ pub(super) fn draw_text_box(
     (x, y): (i32, i32),
     (paint, pass): (Paint, TextPass),
 ) {
-    if !matches!(pass, TextPass::LogicalShadows | TextPass::Glyphs) {
+    if pass != TextPass::LogicalShadows {
         for icon in laid_out.images {
             if let Some(texture) = images.get(&icon.image) {
                 let whole = Rect::new(0, 0, texture.width, texture.height);
@@ -88,9 +84,6 @@ pub(super) fn draw_text_box(
                 );
             }
         }
-    }
-    if pass == TextPass::Images {
-        return;
     }
     // Text without a `\c[n]` takes row 0 of the game's own "Text Colors" (the colour its
     // messages use), white when the game has no table.
@@ -124,7 +117,7 @@ pub(super) fn draw_text_box(
         };
         let painted = fonts.paint_for(&glyph.style, face);
         let painted = match pass {
-            TextPass::Whole | TextPass::Glyphs | TextPass::Images => GlyphPaint {
+            TextPass::Whole => GlyphPaint {
                 smooth: glyph.style.smooth,
                 ..painted
             },
@@ -152,7 +145,7 @@ pub(super) fn draw_text_box(
             let at = (x.saturating_add(gx), y.saturating_add(gy));
             let shadow = fonts.text_shadow().then_some(Color::BLACK);
             let painted = match pass {
-                TextPass::Whole | TextPass::Glyphs | TextPass::Images => GlyphPaint {
+                TextPass::Whole => GlyphPaint {
                     shadow,
                     ..GlyphPaint::new(color)
                 },
