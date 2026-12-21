@@ -100,6 +100,8 @@ pub struct FontFace {
     is_cff: bool,
     /// The line gap GDI adds to the cell, `None` when it adds none.
     line_gap: Option<LineGap>,
+    /// Whether the face has a `VDMX` table, which GDI takes its cell metrics from.
+    has_vdmx: bool,
     /// The character map of every `cmap` subtable, by character.
     glyphs: Vec<(char, NonZeroU16)>,
     /// The hinting state of the last sizes drawn hinted, by pixels per em.
@@ -172,6 +174,7 @@ impl FontFace {
             win_descent,
             weight,
             line_gap,
+            has_vdmx: font.table_data(Tag::new(b"VDMX")).is_some(),
             glyphs,
             hinters: Mutex::new(Vec::new()),
             bytes,
@@ -267,13 +270,62 @@ impl FontFace {
         }
     }
 
-    /// [`Self::gdi_ascent`] of a font the game asks for by name, measured at
-    /// `supersample` times `size`.
-    pub(crate) fn slot_ascent(&self, size: i32, supersample: i32) -> Option<i32> {
+    /// The baseline of a font the game asks for by name, below the top of a cell of `size`,
+    /// in pixels `supersample` times smaller than the logical ones: `DxLib` draws glyphs on
+    /// that grid and averages it, so the baseline may fall between two logical pixels. A face
+    /// with internal leading or a line gap is measured as [`Self::retried_baseline`] does;
+    /// any other, and one with a `VDMX` table, on a whole pixel.
+    pub(crate) fn slot_baseline(&self, size: i32, supersample: i32) -> Option<i32> {
+        let (size, supersample) = (size.max(1), supersample.max(1));
+        if !self.has_vdmx
+            && let Some(baseline) = self.retried_baseline(size, supersample)
+        {
+            return Some(baseline);
+        }
         match self.line_gap {
-            Some(gap) => Some(gap.baseline(i64::from(size.max(1)), i64::from(supersample.max(1)))),
+            Some(gap) => Some(gap.baseline(i64::from(size), i64::from(supersample))),
             None => self.gdi_ascent(size),
         }
+        .map(|baseline| baseline.saturating_mul(supersample))
+    }
+
+    /// `DxLib`'s two font requests, with GDI's cell metrics (`usWinAscent` and
+    /// `usWinDescent` scaled so that their sum is the height asked, each rounded): a first
+    /// font of `H = size x supersample` rows; when it has internal or external leading, a
+    /// second one `trunc(H / (1 - leading / height))` rows tall in `f32`. The baseline is the
+    /// second ascent less half of the added logical rows. `None` without leading.
+    fn retried_baseline(&self, size: i32, supersample: i32) -> Option<i32> {
+        let win_asc = i64::from(self.win_ascent?);
+        let win_desc = i64::from(self.win_descent?);
+        let extent = i64::from(self.win_extent?);
+        // An `OS/2` table's units per em is a whole number of at most 65535.
+        #[allow(clippy::as_conversions, clippy::cast_possible_truncation)]
+        let units_per_em = self.units_per_em as i64;
+        let height = i64::from(size).saturating_mul(i64::from(supersample));
+        let excess = self.line_gap.map_or(0, |gap| gap.excess);
+        let leading =
+            height - rounded(height * units_per_em, extent) + rounded(excess * height, extent);
+        let cell = |rows: i64| {
+            (
+                rounded(rows * win_asc, extent),
+                rounded(rows * win_desc, extent),
+            )
+        };
+        let (ascent, descent) = cell(height);
+        let first = ascent + descent;
+        if leading <= 0 || leading >= first {
+            return None;
+        }
+        // Heights are far below the 2^24 an `f32` holds exactly.
+        #[allow(
+            clippy::as_conversions,
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation
+        )]
+        let taller = (height as f32 / (1.0 - leading as f32 / first as f32)) as i64;
+        let (ascent, descent) = cell(taller);
+        let added = (ascent + descent - first) / i64::from(supersample);
+        i32::try_from(ascent - (added >> 1) * i64::from(supersample)).ok()
     }
 
     /// The glyph index of `c` in the face, 0 if it has none.
@@ -318,6 +370,17 @@ impl FontFace {
     /// [`Self::rasterize`] with the outline hinted as `hinting` asks. A face without hints, or
     /// whose hints fail to run, is drawn unhinted.
     pub fn rasterize_with(&self, c: char, px: f32, hinting: Hinting) -> GlyphBitmap {
+        self.rasterize_dropped(c, px, hinting, 0.0)
+    }
+
+    /// [`Self::rasterize_with`], the outline moved `drop` pixels down the pixel grid.
+    pub(crate) fn rasterize_dropped(
+        &self,
+        c: char,
+        px: f32,
+        hinting: Hinting,
+        drop: f32,
+    ) -> GlyphBitmap {
         let advance_width = self.advance_width(c, px);
         let mut bitmap = GlyphBitmap {
             advance_width,
@@ -351,6 +414,12 @@ impl FontFace {
         }
         if pen.path.is_empty() {
             return bitmap;
+        }
+        // The pen's path holds moves and lines alone, its curves already cut.
+        for command in &mut pen.path {
+            if let Command::MoveTo(point) | Command::LineTo(point) = command {
+                point.y += drop;
+            }
         }
         let (coverage, placement) = Mask::new(&pen.path[..]).render();
         bitmap.xmin = placement.left;

@@ -93,9 +93,10 @@ fn dilation_in(table: &[f32; 10], thickness: i32) -> f32 {
     table[index]
 }
 
-/// Which font drew a glyph, which character, how large, and the radius it
-/// is grown by (0: the glyph itself).
-type GlyphKey = (usize, char, i32, u8);
+/// Which font drew a glyph, which character, how large, the radius it
+/// is grown by (0: the glyph itself), and how far it is drawn below the pixel grid, in
+/// supersampled pixels.
+type GlyphKey = (usize, char, i32, u8, u8);
 
 /// The rasterized glyphs kept, in two generations of at most half of [`CACHE_LIMIT`] each: new
 /// glyphs go into the current one, and when it is full it becomes the previous one (whose
@@ -951,7 +952,7 @@ impl FontEngine {
         c: char,
         size: i32,
     ) -> Option<Arc<StrikeRaster>> {
-        let key = (used, c, size, 0);
+        let key = (used, c, size, 0, 0);
         if let Some(found) = self.strike_cache.borrow().get(&key) {
             return found.clone();
         }
@@ -1230,14 +1231,17 @@ impl FontEngine {
         em * Self::link_scale(used)
     }
 
-    /// The baseline's distance below the top of a cell of `size` in `face`, the font `used`.
-    fn baseline(&self, used: usize, face: &FontFace, size: i32) -> i32 {
+    /// The baseline's distance below the top of a cell of `size` in `face`, the font `used`:
+    /// whole pixels, and the supersampled pixels past them.
+    fn baseline(&self, used: usize, face: &FontFace, size: i32) -> (i32, u8) {
+        let n = self.supersample();
         if Self::is_slot_font(used)
-            && let Some(ascent) = face.slot_ascent(size, self.supersample())
+            && let Some(baseline) = face.slot_baseline(size, n)
         {
-            return ascent;
+            let past = u8::try_from(baseline.rem_euclid(n)).unwrap_or(0);
+            return (baseline.div_euclid(n), past);
         }
-        ascent(face, size)
+        (ascent(face, size), 0)
     }
 
     /// Whether `face`, the font `used`, is emboldened: the primary font alone, by the
@@ -1414,6 +1418,13 @@ impl FontEngine {
             (!smooth && !self.on_logical_layer.get() && self.font_mode == FontMode::OneBit)
                 .then(|| self.strike_glyph(used, face, c, size))
                 .flatten();
+        // The baseline is the requested font's, so a fallback's glyphs sit on
+        // the line of the text around them.
+        let (baseline_used, baseline_face) = [slot, 0]
+            .into_iter()
+            .find_map(|s| Some((s, self.fonts.get(s)?.as_deref()?)))
+            .unwrap_or((used, face));
+        let (baseline, drop) = self.baseline(baseline_used, baseline_face, size);
         let (grown, outline);
         let raster: &Raster = match &strike {
             Some(strike) if grow == 0 => &strike.raster,
@@ -1422,19 +1433,13 @@ impl FontEngine {
                 &grown
             }
             None => {
-                outline = self.raster(used, face, c, size, grow);
+                outline = self.raster(used, face, c, size, (grow, drop));
                 &outline
             }
         };
         let left = x.saturating_add(raster.xmin);
-        // The baseline is the requested font's, so a fallback's glyphs sit on
-        // the line of the text around them.
-        let (baseline_used, baseline_face) = [slot, 0]
-            .into_iter()
-            .find_map(|s| Some((s, self.fonts.get(s)?.as_deref()?)))
-            .unwrap_or((used, face));
         let top = y
-            .saturating_add(self.baseline(baseline_used, baseline_face, size))
+            .saturating_add(baseline)
             .saturating_sub(raster.ymin)
             .saturating_sub(to_i32_usize(raster.height));
         let threshold = if self.on_logical_layer.get() {
@@ -1477,19 +1482,27 @@ impl FontEngine {
         }
     }
 
-    /// `c` rasterized at `size` by font `used` and grown by `grow` pixels,
-    /// kept for the next frame.
-    fn raster(&self, used: usize, face: &FontFace, c: char, size: i32, grow: u8) -> Arc<Raster> {
+    /// `c` rasterized at `size` by font `used`, grown by `grow` pixels and drawn `drop`
+    /// supersampled pixels below the pixel grid, kept for the next frame.
+    fn raster(
+        &self,
+        used: usize,
+        face: &FontFace,
+        c: char,
+        size: i32,
+        (grow, drop): (u8, u8),
+    ) -> Arc<Raster> {
         self.cache
             .borrow_mut()
-            .get_or_insert_with((used, c, size, grow), || {
+            .get_or_insert_with((used, c, size, grow, drop), || {
                 // A linked face is drawn as large as it is measured ([`GDI_LINK_SCALE`]).
                 let em = self.em_px(used, size);
                 let bold = self.synthetic_bold(used, face);
                 let mut plain = if bold && !face.is_cff() {
-                    self.emboldened_truetype(face, c, em)
+                    self.emboldened_truetype(face, c, em, drop)
                 } else {
-                    Raster::new(face.rasterize_with(c, em, self.hinting))
+                    let drop = f32::from(drop) / px(self.supersample());
+                    Raster::new(face.rasterize_dropped(c, em, self.hinting, drop))
                 };
                 let dilation = self.thickness_dilation();
                 if dilation > 0.0 && plain.width > 0 && plain.height > 0 {
@@ -1513,12 +1526,13 @@ impl FontEngine {
     /// `c` of a `TrueType` face at `em` pixels per em, emboldened as GDI does it at the
     /// supersampled em `E`: the outline is drawn at `E - E / 51` and its ink grows `E / 51`
     /// supersampled pixels upward and one more than that rightward.
-    fn emboldened_truetype(&self, face: &FontFace, c: char, em: f32) -> Raster {
+    fn emboldened_truetype(&self, face: &FontFace, c: char, em: f32, drop: u8) -> Raster {
         let n = self.supersample();
         let full = round_px(em * px(n));
         let grow = full / 51;
         let glyph = face.rasterize_with(c, px(full.saturating_sub(grow)), self.hinting);
-        let plain = Raster::new(glyph);
+        let mut plain = Raster::new(glyph);
+        plain.ymin = plain.ymin.saturating_sub(i32::from(drop));
         if plain.width == 0 || plain.height == 0 {
             return plain;
         }
