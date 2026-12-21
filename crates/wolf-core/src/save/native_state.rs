@@ -288,7 +288,7 @@ impl NativeSave {
             pictures: stream
                 .pictures
                 .iter()
-                .filter(|picture| !picture.is_erased())
+                .filter(|picture| !(picture.is_erased() || picture.is_erasing()))
                 .map(|picture| NativePicture::from_stream(picture, encoding))
                 .collect(),
             mask: stream
