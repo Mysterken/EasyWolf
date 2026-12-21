@@ -2,6 +2,7 @@
 //! queries (255) and made-up type edits (257).
 
 use super::*;
+use crate::database::VARIABLE_DB_MAX_ROWS;
 
 /// The database a command 251 / 252 changes: bits 8..12 of its flags, the
 /// variable database (the one that changes at run time) when they name none
@@ -33,19 +34,18 @@ pub(super) fn indexed_address(
         field_index: field,
     }
 }
-/// Most rows command 252 inserts or deletes at once.
-pub(super) const MAX_DYNAMIC_ROWS: i32 = 100;
 /// Command 252: `[type, row, column, flags, count]` (confirmed in Game.exe). The
 /// action is `(flags >> 12) & 0x0F`: `0` inserts `count` default rows at
-/// `row` (a row past the last appends), `1` deletes up to `count` rows from
-/// `row`, `2` copies row `count` (the fifth argument is the *source row* here,
-/// not held to `1..=100`; the third argument is ignored) over row `row` (a
-/// destination past the last row grows the type), `3` sorts `count` rows from
-/// `row` by the field `column` (see `Databases::sort_rows`). For actions 0 and
-/// 1 `count` is held to `1..=100`. The type is given by name (bit 16, `str_args[1]`) or
-/// index; the database is the one in bits 8..12 (the variable database
-/// otherwise; a 3.3 game's CE 8 `[1, 1600015, 0, 69632, 1]` deletes the row
-/// `C[15]` of type `InputTarget`, whose flags are `0x11000`).
+/// `row` (a row past the last appends), stopping at [`VARIABLE_DB_MAX_ROWS`]
+/// rows, `1` deletes up to `count` rows from `row`, `2` copies row `count` (the
+/// fifth argument is the *source row* here, a negative one row 0; the third
+/// argument is ignored) over row `row` (a destination past the last row grows
+/// the type), `3` sorts `count` rows from `row` by the field `column` (see
+/// `Databases::sort_rows`). A `count` of 0 or less inserts, deletes and sorts
+/// nothing. The type is given by name (bit 16, `str_args[1]`) or index; the
+/// database is the one in bits 8..12 (the variable database otherwise; a 3.3
+/// game's CE 8 `[1, 1600015, 0, 69632, 1]` deletes the row `C[15]` of type
+/// `InputTarget`, whose flags are `0x11000`).
 /// Other actions are skipped (false).
 pub(super) fn apply_dynamic_rows(command: &EventCommand, scope: &mut Scope<'_>) -> bool {
     let [type_index, row, column, flags, count, ..] = command.int_args.as_slice() else {
@@ -63,34 +63,35 @@ pub(super) fn apply_dynamic_rows(command: &EventCommand, scope: &mut Scope<'_>) 
     };
     // The fifth argument is a row count (0, 1, 3) or the source row (2).
     let wanted = scope.get_int(*count);
-    let count = usize::try_from(wanted.clamp(1, MAX_DYNAMIC_ROWS)).unwrap_or(1);
+    let count = usize::try_from(wanted).unwrap_or(0);
     // A negative row names none: an insert appends, a delete does nothing.
     let row = usize::try_from(scope.get_int(*row)).unwrap_or(usize::MAX);
     match (*flags >> 12) & 0x0F {
-        0 => scope.dbs.insert_rows(kind, type_index, row, count),
-        1 => scope.dbs.remove_rows(kind, type_index, row, count),
+        0 => {
+            let rows = scope.dbs.row_count(kind, type_index).unwrap_or(0);
+            let count = count.min(VARIABLE_DB_MAX_ROWS.saturating_sub(rows));
+            count == 0 || scope.dbs.insert_rows(kind, type_index, row, count)
+        }
+        1 => count == 0 || scope.dbs.remove_rows(kind, type_index, row, count),
         2 => {
-            let source = usize::try_from(wanted).ok();
-            let target = (row != usize::MAX).then_some(row);
             // A source or target row that is missing copies nothing and
             // is not an error.
-            if let Some((source, target)) = source.zip(target) {
-                scope.dbs.copy_row(kind, type_index, source, target);
+            if row != usize::MAX {
+                scope.dbs.copy_row(kind, type_index, count, row);
             }
             true
         }
-        // Sort `count` rows from `row` by field `column` (not held to
-        // `MAX_DYNAMIC_ROWS`; the rows there are bound it). Bits 20..24 of
-        // the flags give the order: 1 descending, else ascending.
+        // Sort `count` rows from `row` by field `column` (the rows there are
+        // bound it). Bits 20..24 of the flags give the order: 1 descending,
+        // else ascending.
         3 => {
             let column = usize::try_from(scope.get_int(*column)).unwrap_or(usize::MAX);
             let descending = (*flags >> 20) & 0x0F == 1;
-            let rows = usize::try_from(wanted).unwrap_or(0);
             // A negative start names no row, so there is nothing to sort.
             row == usize::MAX
                 || scope
                     .dbs
-                    .sort_rows(kind, type_index, row, rows, column, descending)
+                    .sort_rows(kind, type_index, row, count, column, descending)
         }
         _ => false,
     }

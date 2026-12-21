@@ -603,17 +603,42 @@ fn dynamic_rows_are_inserted_with_defaults_and_deleted() {
     let delete = dynamic_row(&[7, 0, 0, rows_flags(1), 2]);
     assert_eq!(skipped_running(&mut world, &[delete]), []);
     assert_eq!(rows_of(&world, "Owned Items"), [0, 3]);
-    // A count past the end deletes what exists; a count of 0 acts once.
+    // A count past the end deletes what exists.
     let delete_all = dynamic_row(&[7, 1, 0, rows_flags(1), 100]);
     assert_eq!(skipped_running(&mut world, &[delete_all]), []);
     assert_eq!(rows_of(&world, "Owned Items"), [0]);
-    let once = dynamic_row(&[7, 5, 0, rows_flags(0), 0]);
-    assert_eq!(skipped_running(&mut world, &[once]), []);
-    assert_eq!(
-        rows_of(&world, "Owned Items"),
-        [0, 0],
-        "appended past the end"
-    );
+}
+
+#[test]
+fn inserting_or_deleting_no_rows_or_fewer_changes_nothing() {
+    let mut world = db_world();
+    for action in [0, 1] {
+        for count in [0, -3] {
+            let none = dynamic_row(&[7, 0, 0, rows_flags(action), count]);
+            assert_eq!(skipped_running(&mut world, &[none]), []);
+            assert_eq!(rows_of(&world, "Owned Items"), [0, 3]);
+        }
+    }
+}
+
+#[test]
+fn an_insert_or_delete_count_above_a_hundred_is_taken_whole() {
+    let mut world = db_world();
+    let insert = dynamic_row(&[7, 2, 0, rows_flags(0), 150]);
+    assert_eq!(skipped_running(&mut world, &[insert]), []);
+    assert_eq!(rows_of(&world, "Owned Items").len(), 152);
+    let delete = dynamic_row(&[7, 1, 0, rows_flags(1), 150]);
+    assert_eq!(skipped_running(&mut world, &[delete]), []);
+    assert_eq!(rows_of(&world, "Owned Items"), [0, 0]);
+}
+
+#[test]
+fn an_insert_stops_at_the_row_limit() {
+    use wolf_core::database::VARIABLE_DB_MAX_ROWS;
+    let mut world = db_world();
+    let insert = dynamic_row(&[7, 0, 0, rows_flags(0), 20_000]);
+    assert_eq!(skipped_running(&mut world, &[insert]), []);
+    assert_eq!(rows_of(&world, "Owned Items").len(), VARIABLE_DB_MAX_ROWS);
 }
 
 #[test]
@@ -649,17 +674,16 @@ fn dynamic_rows_copy_a_row_and_expand_the_type() {
 }
 
 #[test]
-fn copying_a_missing_source_row_is_not_a_skipped_command() {
-    // A negative source (the fifth argument) names no row: nothing is
-    // copied, and the command is not reported as skipped.
+fn a_negative_copy_source_is_row_zero_and_a_negative_target_copies_nothing() {
     let mut world = db_world();
-    let copy = dynamic_row(&[7, 0, 1, rows_flags(2), -1]);
-    assert_eq!(skipped_running(&mut world, &[copy]), []);
-    assert_eq!(rows_of(&world, "Owned Items"), [0, 3]);
-    // A negative target names none either.
+    // A negative target names no row, and is not a skipped command.
     let copy = dynamic_row(&[7, -1, 1, rows_flags(2), 1]);
     assert_eq!(skipped_running(&mut world, &[copy]), []);
     assert_eq!(rows_of(&world, "Owned Items"), [0, 3]);
+    // A negative source (the fifth argument) is row 0.
+    let copy = dynamic_row(&[7, 1, 0, rows_flags(2), -1]);
+    assert_eq!(skipped_running(&mut world, &[copy]), []);
+    assert_eq!(rows_of(&world, "Owned Items"), [0, 0]);
 }
 
 #[test]
@@ -679,8 +703,7 @@ fn copy_row_reads_the_source_from_the_fifth_argument_and_ignores_the_third() {
 
 #[test]
 fn copy_row_source_is_not_held_to_the_row_count_limit() {
-    // Row 150 (grown by a copy of row 1) is a source past the 100 an insert
-    // or delete count is held to.
+    // Row 150 (grown by a copy of row 1) is a valid source.
     let mut world = db_world();
     let grow = dynamic_row(&[7, 150, 0, rows_flags(2), 1]);
     assert_eq!(skipped_running(&mut world, &[grow]), []);
