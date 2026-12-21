@@ -117,7 +117,11 @@ pub enum InlineSpeedOvershoot {
 pub enum PictureBox {
     /// Each edge is worked out in fractions of a pixel and rounded down.
     FloatFloor,
-    /// Each edge is worked out in fractions of a pixel and truncated toward zero.
+    /// The near edge is truncated in frame pixels, the far edge truncated from that plus the
+    /// length, and both are then multiplied by the resolution multiplier.
+    FrameTruncate,
+    /// Each edge is worked out in fractions of a pixel, multiplied by the resolution multiplier
+    /// and then truncated toward zero.
     FloatTruncate,
     /// The zoomed size is truncated first and the box placed by whole halves of it.
     #[default]
@@ -387,9 +391,9 @@ impl CompatProfile {
             if version.is_pre_v220_game() {
                 self.picture_box = PictureBox::FloatFloor;
             } else if version.major == 3 {
-                self.picture_box = if version.minor >= INTEGER_OFFSETS_FIRST_BUILD
-                    && version.minor < FLOAT_TRUNCATE_FIRST_BUILD
-                {
+                self.picture_box = if version.minor < INTEGER_OFFSETS_FIRST_BUILD {
+                    PictureBox::FrameTruncate
+                } else if version.minor < FLOAT_TRUNCATE_FIRST_BUILD {
                     PictureBox::IntegerOffsets
                 } else {
                     PictureBox::FloatTruncate
