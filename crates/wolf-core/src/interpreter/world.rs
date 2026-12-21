@@ -16,6 +16,11 @@ impl EventWorld {
         self.variables.random().replace(random);
     }
 
+    /// The game's generator replays `tape` from here on.
+    pub fn set_random_tape(&self, tape: TapeRandom) {
+        self.variables.random().replace_tape(tape);
+    }
+
     /// Back to boot values (command 174), keeping what the host
     /// installed: the common events, the saves, the string services, the
     /// measuring of images and text, and the settings it took from the

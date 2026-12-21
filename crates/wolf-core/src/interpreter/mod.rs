@@ -65,7 +65,7 @@ use crate::picture::{
     PictureCommand, PictureMetrics, PictureSource, Pictures, SAME,
 };
 use crate::picture_effect::{PatternMode, PictureEffect, PictureFilter};
-use crate::random::{RandomSource, SeededRandom, SharedRandom};
+use crate::random::{RandomSource, SeededRandom, SharedRandom, TapeRandom};
 use crate::save::{
     BgmLevels, DEFAULT_SAVE_PATH, MapTiles, NativeBase, SYSTEM_CURRENT_SAVE,
     SYSTEM_SAVE_READ_CHECK, SaveData, SavedBgs, SavedEvent, Saves,

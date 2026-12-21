@@ -7,7 +7,7 @@
 //!     [--script FILE] [--goldens DIR] [--print-plan] [--tick-sweep NAME:FIRST:LAST]
 //!     [--shift-clusters NAME[,NAME]] [--strict] [--json PATH] [--against PATH]
 //!     [--trace-message FIRST:LAST:EVERY] [--trace-font] [--engine-only] [--save-goldens TARGET]...
-//!     [--game-dir DIR] [--render-dir DIR]
+//!     [--game-dir DIR] [--render-dir DIR] [--rng-tape FILE]
 //! ```
 //!
 //! Every checkpoint is scored by similarity (`golden_support::score`): the share of judged pixels that match the golden, where pixels the
@@ -79,6 +79,12 @@
 //! `--json PATH` writes the results; `--against PATH` reads such a file and fails when a
 //! checkpoint's similarity dropped by more than 0.5 point from it.
 //!
+//! `--rng-tape FILE` replays the random rolls a native run recorded (`rng_tape.json`, schema 1: `initial_seed` and
+//! `rolls[].v`) instead of the engine's own generator, from the first tick of boot, in the main and the shadow replay
+//! alike. Past the last roll a generator seeded with `initial_seed` goes on, and the draws it makes are counted as
+//! fallbacks, printed with the rolls consumed and written to `--json` as `rng_tape`. A tape belongs to one native run,
+//! so it takes exactly one target.
+//!
 //! Tick mapping, shared with the capture driver: the game runs at 60 Hz by
 //! default, and a `tap` holds its key `hold_ms` (default `tap_hold_ms`, 100)
 //! and releases it.
@@ -138,7 +144,10 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use wolf_core::{InputSnapshot, MemorySaves, RecordingAudio, SaveData, SaveFiles, VariableStore};
+use wolf_core::{
+    InputSnapshot, MemorySaves, RecordingAudio, SaveData, SaveFiles, SeededRandom, TapeRandom,
+    VariableStore,
+};
 use wolf_host::library::load_game_fonts;
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 use wolf_parsers::WolfEncoding;
@@ -1012,6 +1021,62 @@ struct Options {
     /// How picture text is rasterised on the logical layer (`vector[:THRESHOLD]` or
     /// `strike[:EXTRA_PITCH[:ADVANCE_FROM_PPEM[:THRESHOLD]]]`); the engine's default when absent.
     picture_text: Option<wolf_render::PictureText>,
+    /// The recorded rolls to replay (`--rng-tape`).
+    rng_tape: Option<PathBuf>,
+    /// The content of [`Self::rng_tape`], read once before the first replay.
+    tape: Option<RngTape>,
+}
+
+/// The parts of a `rng_tape.json` a replay reads; its other fields are diagnostics.
+#[derive(serde::Deserialize)]
+struct RngTapeFile {
+    schema_version: u32,
+    initial_seed: Option<u32>,
+    rolls: Vec<RngRoll>,
+}
+
+#[derive(serde::Deserialize)]
+struct RngRoll {
+    v: u32,
+}
+
+/// A loaded tape.
+#[derive(Debug)]
+struct RngTape {
+    rolls: Vec<u32>,
+    /// `None` when the recorded run never rolled.
+    initial_seed: Option<u32>,
+}
+
+impl RngTape {
+    fn random(&self) -> TapeRandom {
+        let seed = self.initial_seed.unwrap_or(SeededRandom::DEFAULT_SEED);
+        TapeRandom::new(self.rolls.clone(), seed)
+    }
+}
+
+fn load_rng_tape(path: &Path) -> Step<RngTape> {
+    let fail = |why: &dyn std::fmt::Display| format!("{}: {why}", path.display());
+    let text = std::fs::read_to_string(path).map_err(|error| fail(&error))?;
+    let file: RngTapeFile = serde_json::from_str(&text).map_err(|error| fail(&error))?;
+    if file.schema_version != 1 {
+        return Err(fail(&format_args!(
+            "rng tape schema_version {} is not 1",
+            file.schema_version
+        )));
+    }
+    Ok(RngTape {
+        rolls: file.rolls.iter().map(|roll| roll.v).collect(),
+        initial_seed: file.initial_seed,
+    })
+}
+
+/// How much of a tape the main replay drew.
+struct TapeReport {
+    path: PathBuf,
+    consumed: usize,
+    total: usize,
+    fallbacks: usize,
 }
 
 fn parse_picture_text(text: &str) -> Step<wolf_render::PictureText> {
@@ -1088,6 +1153,8 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         trace_font: false,
         trace_message: None,
         picture_text: None,
+        rng_tape: None,
+        tape: None,
     };
     let mut args = args.iter();
     while let Some(flag) = args.next() {
@@ -1128,6 +1195,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                     .parse()
                     .map_err(|_| "--tick-slack needs a tick count".to_owned())?;
             }
+            "--rng-tape" => options.rng_tape = Some(PathBuf::from(value("--rng-tape")?)),
             "--json" => options.json = Some(PathBuf::from(value("--json")?)),
             "--against" => options.against = Some(PathBuf::from(value("--against")?)),
             "--run-clusters" => {
@@ -1865,7 +1933,7 @@ fn json_escape(text: &str) -> String {
 }
 
 /// The results as JSON, one checkpoint per line (what [`baseline`] reads back).
-fn results_json(outcomes: &[Outcome], tick_slack: u32) -> String {
+fn results_json(outcomes: &[Outcome], tick_slack: u32, tape: Option<&TapeReport>) -> String {
     let rows: Vec<String> = outcomes
         .iter()
         .map(|o| {
@@ -1890,8 +1958,17 @@ fn results_json(outcomes: &[Outcome], tick_slack: u32) -> String {
             }
         })
         .collect();
+    let tape = tape.map_or_else(String::new, |tape| {
+        format!(
+            "\"rng_tape\":{{\"tape_rolls\":{},\"consumed\":{},\"fallbacks\":{},\"path\":\"{}\"}},",
+            tape.total,
+            tape.consumed,
+            tape.fallbacks,
+            json_escape(&tape.path.display().to_string())
+        )
+    });
     format!(
-        "{{\"metric\":1,\"checkpoints\":[\n{}\n]}}\n",
+        "{{\"metric\":1,{tape}\"checkpoints\":[\n{}\n]}}\n",
         rows.join(",\n")
     )
 }
@@ -2525,6 +2602,8 @@ struct Replay {
     /// The characters on screen at each checkpoint, in step with `checkpoints`.
     characters: Vec<Vec<Character>>,
     ticks: u64,
+    /// `(consumed, total, fallbacks)` of the rng tape, at the end of the main replay.
+    tape: Option<(usize, usize, usize)>,
 }
 
 /// A character on screen: its sprite's box in frame pixels and a description.
@@ -3138,17 +3217,9 @@ fn shadow_pass(
         return;
     };
     // The replay that fed `collector` has refused a game that does not load.
-    let Ok(mut host) = boot(data_dir) else {
+    let Ok((mut host, _)) = start_host(data_dir, seeded_saves(seed), options) else {
         return;
     };
-    if let Some(mode) = options.picture_text {
-        host.fonts.borrow().set_picture_text(mode);
-    }
-    host.set_save_files(Rc::new(seeded_saves(seed)));
-    sync_first_frame(&mut host);
-    for _ in 0..options.pre_ticks {
-        host.step();
-    }
     let mut keys = Keys::new(script.release_latency_ticks);
     let mut clock = WaitClock::new(script.ups_milli);
     let mut ticks = 0u64;
@@ -3208,6 +3279,26 @@ fn shadow_pass(
     }
 }
 
+/// The host a replay starts its script with: booted, with the saves and the rng tape in place,
+/// and run past the first picture by `--pre-ticks`. The main and the shadow replay both start
+/// here, so they draw the same numbers. Also returns the ticks to the first picture.
+fn start_host(data_dir: &Path, saves: MemorySaves, options: &Options) -> Step<(EngineHost, u32)> {
+    let mut host = boot(data_dir)?;
+    if let Some(mode) = options.picture_text {
+        host.fonts.borrow().set_picture_text(mode);
+    }
+    host.set_save_files(Rc::new(saves));
+    // Before the first tick: boot and title draws are on the tape too.
+    if let Some(tape) = &options.tape {
+        host.events.world.set_random_tape(tape.random());
+    }
+    let sync = sync_first_frame(&mut host);
+    for _ in 0..options.pre_ticks {
+        host.step();
+    }
+    Ok((host, sync))
+}
+
 fn replay(
     data_dir: &Path,
     goldens: &Path,
@@ -3216,24 +3307,16 @@ fn replay(
     seed: Option<&SeedSave>,
     options: &Options,
 ) -> Step<Replay> {
-    let mut host = boot(data_dir)?;
-    if let Some(mode) = options.picture_text {
-        host.fonts.borrow().set_picture_text(mode);
-    }
+    // The game's own saves (command 220) stay in memory: the oracle compares
+    // against what the engine wrote, and no file reaches the disk. A script
+    // that starts from a saved game finds its files there before the first tick.
+    let saves = seeded_saves(seed);
+    let (mut host, sync) = start_host(data_dir, saves.clone(), options)?;
     let mut oracles = Vec::new();
     let mut oracle_steps = 0;
     let mut keys = Keys::new(script.release_latency_ticks);
     let mut checkpoints = Vec::new();
     let mut characters = Vec::new();
-    // The game's own saves (command 220) stay in memory: the oracle compares
-    // against what the engine wrote, and no file reaches the disk. A script
-    // that starts from a saved game finds its files there before the first tick.
-    let saves = seeded_saves(seed);
-    host.set_save_files(Rc::new(saves.clone()));
-    let sync = sync_first_frame(&mut host);
-    for _ in 0..options.pre_ticks {
-        host.step();
-    }
     let list_pictures = options.pictures;
     let trace_map = options.trace_map;
     let trace_every = options.trace_every;
@@ -3437,6 +3520,7 @@ fn replay(
                         bursts: Vec::new(),
                         characters,
                         ticks,
+                        tape: host.events.world.random().tape_stats(),
                     });
                 }
                 diagnostic_hides_and_probe(&mut host, name);
@@ -3522,6 +3606,7 @@ fn replay(
         bursts: collector.results,
         characters,
         ticks,
+        tape: host.events.world.random().tape_stats(),
     })
 }
 
@@ -4503,6 +4588,19 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
+    if let Some(path) = &options.rng_tape {
+        if options.targets.len() != 1 {
+            eprintln!("--rng-tape takes exactly one target: a tape records one native run");
+            return ExitCode::from(2);
+        }
+        options.tape = match load_rng_tape(path) {
+            Ok(tape) => Some(tape),
+            Err(why) => {
+                eprintln!("{why}");
+                return ExitCode::from(2);
+            }
+        };
+    }
     if options.plan_only {
         return print_plans(&options);
     }
@@ -4512,6 +4610,7 @@ fn main() -> ExitCode {
     let mut outcomes = Vec::new();
     let mut errors = 0;
     let mut oracle_failures = 0;
+    let mut tape_report = None;
     for alias in &options.targets {
         match run_target(alias, &options) {
             Ok(TargetRun::Skipped(why)) => {
@@ -4525,6 +4624,22 @@ fn main() -> ExitCode {
                     replayed.sync,
                     done.len()
                 );
+                if let (Some(path), Some(tape), Some((consumed, total, fallbacks))) =
+                    (&options.rng_tape, &options.tape, replayed.tape)
+                {
+                    let seed = tape
+                        .initial_seed
+                        .map_or_else(|| "none".to_owned(), |seed| seed.to_string());
+                    println!(
+                        "[{alias}] rng_tape: consumed {consumed}/{total} roll(s), {fallbacks} fallback(s), initial_seed={seed}"
+                    );
+                    tape_report = Some(TapeReport {
+                        path: path.clone(),
+                        consumed,
+                        total,
+                        fallbacks,
+                    });
+                }
                 outcomes.extend(done);
                 let mut previous = Vec::new();
                 for oracle in &replayed.oracles {
@@ -4552,7 +4667,8 @@ fn main() -> ExitCode {
     let failed = count(Verdict::Fail);
     let uncomparable = outcomes.iter().filter(|o| o.result.is_err()).count();
     if let Some(path) = &options.json {
-        match std::fs::write(path, results_json(&outcomes, options.tick_slack)) {
+        let json = results_json(&outcomes, options.tick_slack, tape_report.as_ref());
+        match std::fs::write(path, json) {
             Ok(()) => println!("results written to {}", path.display()),
             Err(error) => {
                 eprintln!("{}: {error}", path.display());
@@ -5846,7 +5962,7 @@ mod tests {
             })
             .collect();
         outcome.class_mask = Some(PathBuf::from("renders/diff/05_main_menu_gold_mask.png"));
-        let text = results_json(&[outcome], 45);
+        let text = results_json(&[outcome], 45, None);
         assert_eq!(
             text.lines()
                 .filter(|line| line.contains("\"name\""))
@@ -6612,7 +6728,11 @@ mod tests {
         });
         found.mask = Some(PathBuf::from("renders/diff/01_title_gold_diff.png"));
         found.engine_at = "tick  396, map 2 (16, 14) Down, step 8 ticks; busy false".to_owned();
-        let text = results_json(&[found, scored("sample", "02", 97.0)], DEFAULT_TICK_SLACK);
+        let text = results_json(
+            &[found, scored("sample", "02", 97.0)],
+            DEFAULT_TICK_SLACK,
+            None,
+        );
         let first = text.lines().nth(1).unwrap();
         assert!(first.starts_with("{\"target\":\"sample\",\"name\":\"01_title\",\"similarity\":98.50,\"exact_similarity\":98.50,\"judged_percent\":100.0,\"verdict\":\"pass\""), "{first}");
         for field in [
@@ -6666,7 +6786,7 @@ mod tests {
         let mut broken = scored("SampleMapA_menu", "SampleMapA_menu", 0.0);
         broken.result = Err("no golden frame".to_owned());
         broken.save_folder = Some("wolf_game".to_owned());
-        let text = results_json(&[found, broken], DEFAULT_TICK_SLACK);
+        let text = results_json(&[found, broken], DEFAULT_TICK_SLACK, None);
         for row in text.lines().skip(1).take(2) {
             assert!(
                 row.contains("\"save_folder\":\"wolf_game\""),
@@ -6711,7 +6831,7 @@ mod tests {
             result: Err("size mismatch: engine 4x4, native 5x5".to_owned()),
             ..scored("sample", "gone", 0.0)
         });
-        let text = results_json(&outcomes, DEFAULT_TICK_SLACK);
+        let text = results_json(&outcomes, DEFAULT_TICK_SLACK, None);
         assert!(text.contains("\"similarity\":99.58"), "{text}");
         assert_eq!(
             baseline(&text),
@@ -6761,5 +6881,194 @@ mod tests {
             real,
             ["V[440] native 1, engine 2", "V[12] native 1, engine 2"]
         );
+    }
+
+    // ---- rng tape ----
+
+    /// A recorded tape as the capture hook writes it, with fields the replay does not read.
+    fn tape_file(dir: &Scratch, version: u32, rolls: &[u32]) -> PathBuf {
+        let rows: Vec<String> = rolls
+            .iter()
+            .map(|v| format!("{{\"c\":1,\"p\":2,\"v\":{v},\"r\":\"0x5ec0fb\"}}"))
+            .collect();
+        let path = dir.0.join("rng_tape.json");
+        std::fs::write(
+            &path,
+            format!(
+                "{{\"schema_version\":{version},\"rng_fn_va\":\"0x92ff70\",\"initial_seed\":1,\"dropped\":0,\
+                 \"rolls\":[{}],\"seeds\":[{{\"c\":0,\"p\":0,\"op\":\"init\",\"v\":1}}]}}",
+                rows.join(",")
+            ),
+        )
+        .unwrap();
+        path
+    }
+
+    fn blank_project() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../wolf-parsers/tests/fixtures/blank_project/Data")
+    }
+
+    fn options_with_tape(tape: Option<&Path>) -> Options {
+        let mut options = parse_options(&args(&["--target", "game"])).unwrap();
+        options.tape = tape.map(|path| load_rng_tape(path).unwrap());
+        options
+    }
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|a| (*a).to_owned()).collect()
+    }
+
+    /// Adds an event that walks at random, with no wait between steps.
+    fn add_random_walker(host: &mut EngineHost) {
+        let event = wolf_parsers::map::WolfMapEvent {
+            id: 90,
+            name: wolf_parsers::WolfString::new("walker"),
+            x: 8,
+            y: 8,
+            pages: vec![wolf_parsers::map::WolfEventPage {
+                graphic_tile_id: -1,
+                graphic_name: wolf_parsers::WolfString::new("CharaChip/Npc.png"),
+                direction: 2,
+                frame: 0,
+                opacity: 255,
+                render_mode: 0,
+                trigger_type: 0,
+                condition_operators: [0x20; 4],
+                condition_variables: [0; 4],
+                condition_values: [0; 4],
+                movement_settings: [3, 3, 0],
+                move_type: wolf_core::actor::MOVE_TYPE_RANDOM,
+                flags: 0,
+                route_flags: 0,
+                route: Vec::new(),
+                commands: Vec::new(),
+                shadow_graphic: 0,
+                contact_width: 0,
+                contact_height: 0,
+                extra_settings: Vec::new(),
+            }],
+        };
+        host.map.events.push(event);
+        host.events.reset_actors(&host.map.events);
+    }
+
+    /// The walker's position and the frame at every tick of a replay host started with `tape`, and
+    /// the tape's `(consumed, total, fallbacks)`.
+    fn walk(tape: Option<&Path>) -> (Vec<String>, Option<(usize, usize, usize)>) {
+        let options = options_with_tape(tape);
+        let (mut host, _) = start_host(&blank_project(), seeded_saves(None), &options).unwrap();
+        add_random_walker(&mut host);
+        let trail = (0..300)
+            .map(|_| {
+                host.step();
+                host.render();
+                let walker = host.events.actors.last().unwrap();
+                format!(
+                    "{:?} {}",
+                    walker.position(),
+                    frame_hash(&frame_image(host.presentation()))
+                )
+            })
+            .collect();
+        (trail, host.events.world.random().tape_stats())
+    }
+
+    #[test]
+    fn the_rng_tape_option_is_parsed() {
+        let set = parse_options(&args(&["--rng-tape", "runs/run1/rng_tape.json"])).unwrap();
+        assert_eq!(set.rng_tape, Some(PathBuf::from("runs/run1/rng_tape.json")));
+        assert!(parse_options(&args(&[])).unwrap().rng_tape.is_none());
+        assert!(parse_options(&args(&["--rng-tape"])).is_err());
+    }
+
+    #[test]
+    fn a_tape_file_is_loaded_and_another_schema_refused() {
+        let dir = Scratch::new("tape_load");
+        let tape = load_rng_tape(&tape_file(&dir, 1, &[16_807, 42])).unwrap();
+        assert_eq!((tape.rolls, tape.initial_seed), (vec![16_807, 42], Some(1)));
+        let error = load_rng_tape(&tape_file(&dir, 2, &[1])).unwrap_err();
+        assert!(error.contains("schema_version 2"), "{error}");
+        assert!(load_rng_tape(&dir.0.join("absent.json")).is_err());
+        std::fs::write(
+            dir.0.join("never.json"),
+            r#"{"schema_version":1,"initial_seed":null,"rolls":[]}"#,
+        )
+        .unwrap();
+        let never = load_rng_tape(&dir.0.join("never.json")).unwrap();
+        assert_eq!((never.rolls.len(), never.initial_seed), (0, None));
+    }
+
+    #[test]
+    fn a_replay_host_draws_the_recorded_values_then_falls_back() {
+        let dir = Scratch::new("tape_values");
+        let path = tape_file(&dir, 1, &[1_234_567, 7, 1_999_999_999]);
+        let (host, _) = start_host(
+            &blank_project(),
+            seeded_saves(None),
+            &options_with_tape(Some(&path)),
+        )
+        .unwrap();
+        let random = host.events.world.random();
+        let drawn = [random.roll(), random.roll(), random.roll()];
+        assert_eq!(drawn, [1_234_567, 7, 1_999_999_999]);
+        // The file's initial seed is 1: the fallback generator's first roll.
+        assert_eq!(random.roll(), 16_807);
+        assert_eq!(random.tape_stats(), Some((3, 3, 1)));
+    }
+
+    #[test]
+    fn two_replays_of_one_tape_walk_and_draw_alike() {
+        let dir = Scratch::new("tape_walk");
+        let mut source = wolf_core::SeededRandom::new(1234);
+        let rolls: Vec<u32> = (0..2_000)
+            .map(|_| wolf_core::RandomSource::next_u32(&mut source))
+            .collect();
+        let path = tape_file(&dir, 1, &rolls);
+        let (trail, stats) = walk(Some(&path));
+        let (consumed, total, fallbacks) = stats.unwrap();
+        assert!(consumed > 0, "the walker drew from the tape");
+        assert_eq!((total, fallbacks), (2_000, 0));
+        assert_eq!(walk(Some(&path)), (trail, stats));
+    }
+
+    #[test]
+    fn a_tape_that_runs_out_keeps_the_replay_going_the_same_way() {
+        let dir = Scratch::new("tape_short");
+        let path = tape_file(&dir, 1, &[5]);
+        let (trail, stats) = walk(Some(&path));
+        let (consumed, total, fallbacks) = stats.unwrap();
+        assert_eq!((consumed, total), (1, 1));
+        assert!(fallbacks > 0);
+        assert_eq!(walk(Some(&path)), (trail, stats));
+    }
+
+    #[test]
+    fn without_a_tape_the_replay_rolls_as_before() {
+        let (trail, stats) = walk(None);
+        assert_eq!(stats, None);
+        assert_eq!(walk(None).0, trail);
+        assert_eq!(
+            results_json(&[], 45, None),
+            "{\"metric\":1,\"checkpoints\":[\n\n]}\n"
+        );
+    }
+
+    #[test]
+    fn the_results_name_the_tape_and_how_much_of_it_was_drawn() {
+        let report = TapeReport {
+            path: PathBuf::from(r"a\rng_tape.json"),
+            consumed: 3,
+            total: 5,
+            fallbacks: 1,
+        };
+        let text = results_json(&[], 45, Some(&report));
+        assert!(
+            text.starts_with(
+                "{\"metric\":1,\"rng_tape\":{\"tape_rolls\":5,\"consumed\":3,\"fallbacks\":1,\"path\":\"a\\\\rng_tape.json\"},\"checkpoints\":["
+            ),
+            "{text}"
+        );
+        assert_eq!(baseline(&text).len(), 0);
     }
 }

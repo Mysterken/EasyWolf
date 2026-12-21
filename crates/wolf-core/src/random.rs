@@ -3,7 +3,8 @@
 //!
 //! The source sits behind [`RandomSource`]; the engine keeps a
 //! [`SeededRandom`], so a game started from the same seed rolls the same
-//! numbers (tests seed it, hosts seed it from the clock).
+//! numbers (tests seed it, hosts seed it from the clock). A [`TapeRandom`]
+//! instead replays the rolls another run made.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -108,6 +109,88 @@ impl RandomSource for SeededRandom {
     }
 }
 
+/// A generator that returns recorded rolls in order, whatever the seed, so a
+/// replay draws what the recorded run drew. Past the last roll it goes on with a
+/// [`SeededRandom`] and counts those draws as fallbacks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TapeRandom {
+    rolls: Vec<u32>,
+    cursor: usize,
+    fallback: SeededRandom,
+    fallbacks: usize,
+    last_state: u32,
+}
+
+impl TapeRandom {
+    /// A tape of `rolls`, with the fallback generator at `fallback_seed`.
+    pub fn new(rolls: Vec<u32>, fallback_seed: u32) -> Self {
+        let fallback = SeededRandom::at_state(fallback_seed);
+        Self {
+            rolls,
+            cursor: 0,
+            last_state: fallback.state(),
+            fallback,
+            fallbacks: 0,
+        }
+    }
+
+    /// How many recorded rolls have been drawn.
+    pub const fn consumed(&self) -> usize {
+        self.cursor
+    }
+
+    /// How many rolls the tape holds.
+    pub fn total(&self) -> usize {
+        self.rolls.len()
+    }
+
+    /// How many rolls the fallback generator has made.
+    pub const fn fallbacks(&self) -> usize {
+        self.fallbacks
+    }
+
+    /// The last roll or seed set, the fallback seed before either.
+    pub const fn state(&self) -> u32 {
+        self.last_state
+    }
+
+    /// Re-seeds the fallback generator; the tape and its place stay, since the
+    /// recorded rolls already include the draws made after a re-seed.
+    pub fn set_seed(&mut self, seed: u32) {
+        self.fallback.set_seed(seed);
+        self.last_state = self.fallback.state();
+    }
+}
+
+impl RandomSource for TapeRandom {
+    fn next_u32(&mut self) -> u32 {
+        self.last_state = match self.rolls.get(self.cursor) {
+            Some(&roll) => {
+                self.cursor = self.cursor.saturating_add(1);
+                roll
+            }
+            None => {
+                self.fallbacks = self.fallbacks.saturating_add(1);
+                self.fallback.next_u32()
+            }
+        };
+        self.last_state
+    }
+}
+
+/// What a [`SharedRandom`] draws from.
+#[derive(Debug, Clone)]
+enum RandomInner {
+    Seeded(SeededRandom),
+    Tape(TapeRandom),
+}
+
+impl Default for RandomInner {
+    fn default() -> Self {
+        Self::Seeded(SeededRandom::default())
+    }
+}
+
 /// The one generator of a running game: the event commands, the route
 /// commands and the `8_000_000 + x` references all draw from it, and system
 /// variable 110 reads and re-seeds it (Game.exe keeps a single global
@@ -119,12 +202,21 @@ impl RandomSource for SeededRandom {
 /// generator is not part of what a game's state compares by: every two
 /// handles compare equal.
 #[derive(Debug, Default)]
-pub struct SharedRandom(Rc<RefCell<SeededRandom>>);
+pub struct SharedRandom(Rc<RefCell<RandomInner>>);
 
 impl SharedRandom {
     /// A handle on a generator that starts as `random`.
     pub fn new(random: SeededRandom) -> Self {
-        Self(Rc::new(RefCell::new(random)))
+        Self::of(RandomInner::Seeded(random))
+    }
+
+    /// A handle on a generator that replays `tape`.
+    pub fn from_tape(tape: TapeRandom) -> Self {
+        Self::of(RandomInner::Tape(tape))
+    }
+
+    fn of(inner: RandomInner) -> Self {
+        Self(Rc::new(RefCell::new(inner)))
     }
 
     /// Another handle on this same generator: a roll through either steps
@@ -140,29 +232,51 @@ impl SharedRandom {
 
     /// The generator becomes `random`, for every handle.
     pub fn replace(&self, random: SeededRandom) {
-        *self.0.borrow_mut() = random;
+        *self.0.borrow_mut() = RandomInner::Seeded(random);
+    }
+
+    /// The generator replays `tape`, for every handle.
+    pub fn replace_tape(&self, tape: TapeRandom) {
+        *self.0.borrow_mut() = RandomInner::Tape(tape);
+    }
+
+    /// `(consumed, total, fallbacks)` of the tape, `None` without one.
+    pub fn tape_stats(&self) -> Option<(usize, usize, usize)> {
+        match &*self.0.borrow() {
+            RandomInner::Seeded(_) => None,
+            RandomInner::Tape(tape) => Some((tape.consumed(), tape.total(), tape.fallbacks())),
+        }
     }
 
     /// Mode 2 of the generator: the state becomes `seed`, for every handle.
     pub fn set_seed(&self, seed: u32) {
-        self.0.borrow_mut().set_seed(seed);
+        match &mut *self.0.borrow_mut() {
+            RandomInner::Seeded(random) => random.set_seed(seed),
+            RandomInner::Tape(tape) => tape.set_seed(seed),
+        }
     }
 
     /// The generator's current state (mode 1), as system variable 110 reads
     /// it.
     pub fn state(&self) -> u32 {
-        self.0.borrow().state()
+        match &*self.0.borrow() {
+            RandomInner::Seeded(random) => random.state(),
+            RandomInner::Tape(tape) => tape.state(),
+        }
     }
 
     /// A roll (mode 0) through a shared reference.
     pub fn roll(&self) -> u32 {
-        self.0.borrow_mut().next_u32()
+        match &mut *self.0.borrow_mut() {
+            RandomInner::Seeded(random) => random.next_u32(),
+            RandomInner::Tape(tape) => tape.next_u32(),
+        }
     }
 }
 
 impl Clone for SharedRandom {
     fn clone(&self) -> Self {
-        Self::new(self.0.borrow().clone())
+        Self::of(self.0.borrow().clone())
     }
 }
 
@@ -312,5 +426,71 @@ mod tests {
         let _ = copy.next_u32();
         assert_ne!(copy.state(), first.state());
         assert_eq!(first.state(), 99);
+    }
+
+    #[test]
+    fn a_tape_replays_its_rolls_whatever_the_seed() {
+        for seed in [1, 99] {
+            let mut tape = TapeRandom::new(vec![42, 7, 1_999_999_999], seed);
+            let got: Vec<u32> = (0..3).map(|_| tape.next_u32()).collect();
+            assert_eq!(got, [42, 7, 1_999_999_999]);
+            assert_eq!(tape.state(), 1_999_999_999);
+            assert_eq!((tape.consumed(), tape.total(), tape.fallbacks()), (3, 3, 0));
+        }
+        // A range takes the taped raw value as it takes a rolled one.
+        let mut tape = TapeRandom::new(vec![16_807], 5);
+        assert_eq!(
+            tape.range_inclusive(0, 9),
+            SeededRandom::new(1).range_inclusive(0, 9)
+        );
+    }
+
+    #[test]
+    fn a_spent_tape_goes_on_with_the_fallback_generator() {
+        let mut tape = TapeRandom::new(vec![5], 1);
+        assert_eq!(tape.next_u32(), 5);
+        assert_eq!(tape.next_u32(), 16_807);
+        assert_eq!(tape.next_u32(), 282_475_249);
+        assert_eq!(tape.state(), 282_475_249);
+        assert_eq!((tape.consumed(), tape.total(), tape.fallbacks()), (1, 1, 2));
+        // An empty tape is the fallback generator from the start.
+        assert_eq!(TapeRandom::new(Vec::new(), 1).next_u32(), 16_807);
+    }
+
+    #[test]
+    fn a_reseed_keeps_the_tape_and_its_place() {
+        let mut tape = TapeRandom::new(vec![10, 20], 99);
+        tape.next_u32();
+        tape.set_seed(1);
+        assert_eq!((tape.state(), tape.consumed()), (1, 1));
+        assert_eq!(tape.next_u32(), 20);
+        assert_eq!(tape.next_u32(), 16_807);
+    }
+
+    #[test]
+    fn handles_share_one_tape_and_a_clone_forks_it() {
+        let mut first = SharedRandom::from_tape(TapeRandom::new(vec![1, 2, 3], 1));
+        let mut second = first.share();
+        assert_eq!(first.next_u32(), 1);
+        assert_eq!(second.next_u32(), 2);
+        assert_eq!(first.state(), 2);
+        let copy = first.clone();
+        assert_eq!(copy.roll(), 3);
+        assert_eq!(copy.tape_stats(), Some((3, 3, 0)));
+        assert_eq!(first.tape_stats(), Some((2, 3, 0)));
+        first.set_seed(9);
+        assert_eq!(second.state(), 9);
+        assert_eq!(second.next_u32(), 3);
+    }
+
+    #[test]
+    fn a_tape_is_installed_and_removed_for_every_handle() {
+        let first = SharedRandom::new(SeededRandom::new(1));
+        let second = first.share();
+        assert_eq!(second.tape_stats(), None);
+        first.replace_tape(TapeRandom::new(vec![8], 1));
+        assert_eq!(second.roll(), 8);
+        second.replace(SeededRandom::new(1));
+        assert_eq!((first.tape_stats(), first.roll()), (None, 16_807));
     }
 }
