@@ -5247,3 +5247,57 @@ fn integer_offsets_halve_the_truncated_size() {
     let zoomed = covered_box((10, 10), Anchor::BottomRight, (20, 20), 75, offsets);
     assert_eq!(zoomed, (13..20, 13..20));
 }
+
+#[test]
+fn window_boxes_stand_on_their_picture_box_edges() {
+    let placed_box = |position: (i32, i32), origin, picture_box| {
+        let mut pictures = Pictures::new();
+        let change = PictureChange {
+            anchor: Some(Anchor::Center),
+            ..at(position.0, position.1)
+        };
+        show(&mut pictures, 1, file("skin.png"), change);
+        let picture = pictures.get(1).expect("shown");
+        let look = picture.effect_look();
+        let placed = Placed::new(picture, &look, 255, ((0, 0), origin, 1));
+        window_box(&placed, (900, 135), picture_box)
+    };
+    let cases = [
+        (PictureBox::FloatFloor, 100, 32),
+        (PictureBox::FloatTruncate, 100, 32),
+        (PictureBox::IntegerOffsets, 100, 33),
+        (PictureBox::FloatFloor, 600, 532),
+        (PictureBox::IntegerOffsets, 600, 533),
+    ];
+    for (picture_box, y, top) in cases {
+        let drawn = placed_box((480, y), (0, 0), picture_box);
+        assert_eq!(drawn, ((30, top), (900, 135)), "{picture_box:?} at {y}");
+        // The frame's origin moves the box without changing how its edges round.
+        let moved = placed_box((480, y), (7, 5), picture_box);
+        assert_eq!(moved, ((37, top + 5), (900, 135)), "{picture_box:?} at {y}");
+    }
+}
+
+#[test]
+fn a_window_box_with_no_height_or_width_keeps_its_other_side() {
+    let placed_box = |size, origin, picture_box| {
+        let mut pictures = Pictures::new();
+        let change = PictureChange {
+            anchor: Some(Anchor::TopLeft),
+            ..at(320, 93)
+        };
+        show(&mut pictures, 1, file("<LINE>"), change);
+        let picture = pictures.get(1).expect("shown");
+        let look = picture.effect_look();
+        let placed = Placed::new(picture, &look, 255, ((0, 0), origin, 1));
+        window_box(&placed, size, picture_box)
+    };
+    for picture_box in [PictureBox::FloatFloor, PictureBox::FloatTruncate] {
+        for (size, drawn) in [((512, 0), (512, 0)), ((0, 200), (0, 200))] {
+            let unmoved = placed_box(size, (0, 0), picture_box);
+            assert_eq!(unmoved, ((320, 93), drawn), "{picture_box:?}");
+            let moved = placed_box(size, (7, 5), picture_box);
+            assert_eq!(moved, ((327, 98), drawn), "{picture_box:?}");
+        }
+    }
+}

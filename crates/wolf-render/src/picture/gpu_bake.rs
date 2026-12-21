@@ -613,7 +613,7 @@ fn draws_each_pixel_once(layer: &PictureLayer<'_>, placed: &Placed<'_>) -> bool 
             // Nine pieces side by side, unless the box is under two corners across and the
             // pieces lie over each other.
             None => layer.textures.get(file).is_some_and(|texture| {
-                let (_, size) = window_box(placed, (*width, *height));
+                let (_, size) = window_box(placed, (*width, *height), layer.picture_box);
                 let two_corners = |side: u32| (side / 3).saturating_mul(scale).saturating_mul(2);
                 size.0 >= two_corners(texture.width) && size.1 >= two_corners(texture.height)
             }),
