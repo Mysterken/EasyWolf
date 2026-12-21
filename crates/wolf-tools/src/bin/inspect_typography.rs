@@ -1492,8 +1492,11 @@ mod card_tests {
             (CARD_SCALE, CARD_ORIGIN),
         )
         .unwrap();
+        // A bordered glyph sits its border below its line's top.
+        let line_top =
+            |g: &wolf_render::text_layout::PlacedGlyph| g.y - i32::from(g.style.border_width);
         let rows: Vec<i32> = {
-            let mut rows: Vec<i32> = layout.text.glyphs.iter().map(|g| g.y).collect();
+            let mut rows: Vec<i32> = layout.text.glyphs.iter().map(line_top).collect();
             rows.dedup();
             rows
         };
@@ -1501,7 +1504,7 @@ mod card_tests {
             .text
             .glyphs
             .iter()
-            .filter(|g| g.y == rows[1])
+            .filter(|g| line_top(g) == rows[1])
             .collect();
         // Line 1 ends inside `\wE[5]`; line 2 is `\N` (outline off) from its first glyph, so
         // none of it has a border, and the shadow is on from `\sh+` only: system variable 21 is
@@ -1514,7 +1517,7 @@ mod card_tests {
             .text
             .glyphs
             .iter()
-            .filter(|g| g.y == rows[0])
+            .filter(|g| line_top(g) == rows[0])
             .collect();
         assert_eq!(first.last().unwrap().style.border_width, 5);
         assert!(second.iter().all(|g| g.style.border_width == 0));

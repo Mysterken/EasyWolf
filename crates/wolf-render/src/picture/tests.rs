@@ -2291,15 +2291,15 @@ fn a_text_picture_color_outside_the_table_draws_black() {
 #[test]
 fn zoomed_text_keeps_the_border_outside_its_layout_box() {
     let (w, h) = drawn_size(&bordered_text(100, 0));
-    // The unzoomed border leaves the 8 x 8 box at (20, 20) by 4 pixels at
-    // the top: the glyph and its border are taller than the box.
-    assert!(drawn_box(&bordered_text(100, 0)).1 <= 16);
+    // The face sits the border's 4 pixels into the 8 x 8 box at (20, 20): the
+    // unzoomed border starts at the box's top and leaves it below.
+    assert!(drawn_box(&bordered_text(100, 0)).3 >= 34);
     // Doubled, the box is 16 x 16 at the same top-left and the border 8
-    // pixels wide: it still leaves the box above its top edge, twice as far,
-    // and the lit area is twice the size, none of it cut at the box.
+    // pixels wide: it still leaves the box below its bottom edge, twice as
+    // far, and the lit area is twice the size, none of it cut at the box.
     let doubled = bordered_text(200, 0);
-    let (_, top, _, _) = drawn_box(&doubled);
-    assert!(top <= 12, "clipped at the box's top: {top}");
+    let (_, _, _, bottom) = drawn_box(&doubled);
+    assert!(bottom >= 48, "clipped at the box's bottom: {bottom}");
     let (zw, zh) = drawn_size(&doubled);
     assert!(
         (zw - 2 * w).abs() <= 2 && (zh - 2 * h).abs() <= 2,
