@@ -1,6 +1,7 @@
 //! Unit tests of the `picture` module.
 
 use super::*;
+use crate::compat::PictureBox;
 use crate::text_codes::{Align, TextLine};
 use pretty_assertions::assert_eq;
 
@@ -1902,6 +1903,90 @@ fn hover_follows_a_zoom_effect_about_its_screen_centre() {
     assert_eq!(hovering(&pictures, (199, 100)), Some(0));
 }
 
+/// A 960 x 720 picture at (680, 345) by its center, zoomed to 85 % and spread by `percent`
+/// about (412, 344) once it has been shifted by `shift`.
+fn zoomed_room(percent: i32, shift: i32) -> Pictures {
+    let mut pictures = box_picture(
+        680,
+        345,
+        PictureChange {
+            zoom_width: Some(85),
+            zoom_height: Some(85),
+            anchor: Some(Anchor::Center),
+            ..PictureChange::default()
+        },
+    );
+    effect_on_1(
+        &mut pictures,
+        PictureEffect::Zoom {
+            x: 412,
+            y: 344,
+            percent,
+            duration: 0,
+        },
+    );
+    effect_on_1(
+        &mut pictures,
+        PictureEffect::Shift {
+            x: shift,
+            y: 0,
+            duration: 0,
+        },
+    );
+    pictures
+}
+
+#[test]
+fn a_zoom_effect_spreads_the_four_edges_of_the_unzoomed_box() {
+    let pictures = zoomed_room(400, 0);
+    let picture = pictures.get(1).unwrap();
+    // The box at 85 % is x 272..1088, y 39..651; each edge then spreads to 4 times its distance
+    // from (412, 344). Multiplying the zoom percents instead gives the same box here.
+    let edges = picture.zoomed_box((960, 720), PictureBox::IntegerOffsets, (0, 0), 1);
+    assert_eq!(edges, Some([-148, -876, 3116, 1572]));
+    let shifted = zoomed_room(400, 10);
+    let edges =
+        shifted
+            .get(1)
+            .unwrap()
+            .zoomed_box((960, 720), PictureBox::IntegerOffsets, (0, 0), 1);
+    assert_eq!(
+        edges,
+        Some([-138, -876, 3126, 1572]),
+        "the shift is not spread"
+    );
+}
+
+#[test]
+fn a_zoom_effect_keeps_the_fraction_of_a_percent() {
+    // 85 % spread by 350 % is 297.5 %, not the 297 % of multiplied whole percents.
+    let pictures = zoomed_room(350, 0);
+    let picture = pictures.get(1).unwrap();
+    let edges = picture.zoomed_box((960, 720), PictureBox::IntegerOffsets, (0, 0), 1);
+    assert_eq!(edges, Some([-78, -723, 2778, 1418]));
+}
+
+#[test]
+fn a_zoom_effect_spreads_in_whole_pixels_before_version_three() {
+    let pictures = zoomed_room(90, 0);
+    let picture = pictures.get(1).unwrap();
+    // Single precision cuts the spread edge; whole pixels cut the amount added to it.
+    let edges = picture.zoomed_box((960, 720), PictureBox::IntegerOffsets, (0, 0), 1);
+    assert_eq!(edges, Some([286, 69, 1020, 620]));
+    let edges = picture.zoomed_box((960, 720), PictureBox::FloatFloor, (0, 0), 1);
+    assert_eq!(edges, Some([286, 69, 1021, 621]));
+}
+
+#[test]
+fn an_unzoomed_whole_percent_picture_keeps_its_plain_box() {
+    let pictures = box_picture(100, 50, PictureChange::default());
+    let picture = pictures.get(1).unwrap();
+    assert_eq!(
+        picture.zoomed_box((100, 50), PictureBox::IntegerOffsets, (0, 0), 1),
+        None
+    );
+}
+
 #[test]
 fn a_zoom_spreads_the_position_before_the_shift_is_added() {
     let mut pictures = box_picture(100, 50, PictureChange::default());
@@ -2579,6 +2664,7 @@ fn picture_info_with_takes_the_view_camera_off_a_linked_picture_once() {
     let picture = pictures.get(1);
     let view = HoverView {
         camera: (6, 2),
+        picture_box: PictureBox::default(),
         inclusive_far_edges: false,
     };
     let with = |field, view| picture_info_with(1, picture, field, None, (0, 0), view);

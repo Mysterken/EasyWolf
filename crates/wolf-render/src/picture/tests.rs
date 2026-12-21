@@ -504,10 +504,10 @@ fn auto_scale_adds_to_the_zoom_and_scales_each_axis_alone() {
 }
 
 #[test]
-fn auto_scale_rounds_the_zoom_to_the_nearest_percent() {
-    // Frame 1: 1.2 points, 101 %; frame 3: 3.6 points, 104 %.
+fn auto_scale_keeps_the_fraction_of_a_percent_until_the_edges_are_cut() {
+    // Frame 1: 101.2 %, so 101.2 px wide; frame 3: 103.6 %, so 103.6 px.
     assert_eq!(pulsed_extent(100, (12, 12), 21 + 2).0, 101);
-    assert_eq!(pulsed_extent(100, (12, 12), 3).0, 104);
+    assert_eq!(pulsed_extent(100, (12, 12), 3).0, 103);
 }
 
 /// A 100 x 50 white picture at the origin of a black 300 x 200 frame, after

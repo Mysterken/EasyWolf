@@ -121,6 +121,21 @@ impl Anchor {
             },
         )
     }
+
+    /// Where this anchor's point lies in a file picture's box, as fractions of its width and
+    /// height; `None` for the edge-middle anchors, which are placed by whole halves of the zoomed
+    /// size.
+    #[must_use]
+    pub fn fractions(self) -> Option<(f64, f64)> {
+        match self {
+            Anchor::TopLeft => Some((0.0, 0.0)),
+            Anchor::Center => Some((0.5, 0.5)),
+            Anchor::BottomLeft => Some((0.0, 1.0)),
+            Anchor::TopRight => Some((1.0, 0.0)),
+            Anchor::BottomRight => Some((1.0, 1.0)),
+            Anchor::TopCenter | Anchor::BottomCenter => None,
+        }
+    }
 }
 
 /// How a picture is composited (header bits 8..12; `0xF` keeps the current

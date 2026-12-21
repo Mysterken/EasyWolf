@@ -187,6 +187,7 @@ impl EventRunner {
         self.world
             .pictures
             .set_hover_includes_far_edges(!self.compat.picture_hover_excludes_far_edges);
+        self.world.pictures.set_picture_box(self.compat.picture_box);
         self.world
             .pictures
             .set_show_preserves_motion(self.compat.picture_show_preserves_motion);

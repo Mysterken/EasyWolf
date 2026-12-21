@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
 
-use crate::compat::InlineSpeedOvershoot;
+use crate::compat::{InlineSpeedOvershoot, PictureBox};
 use crate::message::{Reveal, ShownMessage, Typewriter};
 use crate::picture_effect::{AutoPatternState, PictureEffect, PictureEffects, PictureFilter};
 use crate::system_info::DEFAULT_PICTURE_TEXT_SPEED;
@@ -542,6 +542,8 @@ pub struct Pictures {
     /// Whether command 124's mouse hover counts the right and bottom edges
     /// ([`Self::set_hover_includes_far_edges`]).
     hover_includes_far_edges: bool,
+    /// How the box of a zoomed file picture is rounded ([`Self::set_picture_box`]).
+    picture_box: PictureBox,
     /// The inverse of [`Self::set_show_preserves_motion`], so that the default preserves.
     show_resets_motion: bool,
     /// The highest command 124 field the data's era answers when lower than the latest's
@@ -788,6 +790,12 @@ impl Pictures {
         self.hover_includes_far_edges = includes;
     }
 
+    /// Sets how the mouse tests round a zoomed file picture's box
+    /// ([`crate::compat::CompatProfile::picture_box`]), matching the draw.
+    pub fn set_picture_box(&mut self, picture_box: PictureBox) {
+        self.picture_box = picture_box;
+    }
+
     /// Sets whether a Show over a shown picture always goes on from where its motion is (the
     /// default). Off (`adjusted_version` below 350, see
     /// [`crate::compat::CompatProfile::picture_show_preserves_motion`]), a Show of a text picture
@@ -856,6 +864,7 @@ impl Pictures {
         let view = HoverView {
             camera: self.camera,
             inclusive_far_edges: self.hover_includes_far_edges,
+            picture_box: self.picture_box,
         };
         // An emptied slot still answers the fields that read the picture itself; it is never in
         // use (0, as ever) nor under the mouse (0, where an empty slot reads -1), and has no
@@ -886,6 +895,7 @@ impl Pictures {
         let view = HoverView {
             camera: self.camera,
             inclusive_far_edges: self.hover_includes_far_edges,
+            picture_box: self.picture_box,
         };
         let mut best_z = i32::MIN.saturating_add(1);
         let mut winner = NO_PICTURE_AT;
@@ -1207,7 +1217,8 @@ crate::savestate::codec::persist_struct!(Pictures {
 } skip {
     pending_masks,
     erased_masks,
-    show_resets_motion
+    show_resets_motion,
+    picture_box
 });
 
 #[cfg(test)]

@@ -329,6 +329,8 @@ pub struct HoverView {
     /// The right and bottom edges of the box count as on the picture (`Game.dat` version below
     /// 364); otherwise they are out.
     pub inclusive_far_edges: bool,
+    /// How the box of a zoomed file picture is rounded ([`Picture::zoomed_box`]).
+    pub picture_box: PictureBox,
 }
 
 /// One axis of a position `p` under a zoom of `percent` about `centre`:
@@ -338,6 +340,47 @@ pub(super) fn spread(p: i32, centre: i32, percent: i32) -> i32 {
     let gap = f64::from(p) - f64::from(centre);
     let add = gap * f64::from(percent.saturating_sub(FULL_PERCENT)) / f64::from(FULL_PERCENT);
     p.saturating_add(trunc_to_i32(add.round()))
+}
+
+/// One edge `value` of a zoomed picture's box on the surface: spread about the zoom effect's
+/// `(centre, percent)`, moved by the effect `offset` and grown by `scale`, rounded as
+/// `picture_box` games do ([`Picture::zoomed_box`]).
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::as_conversions,
+    reason = "the draw works these edges in single precision and cuts them to whole pixels"
+)]
+fn grown_edge(
+    value: f64,
+    zoom: Option<(i32, i32)>,
+    offset: i32,
+    picture_box: PictureBox,
+    scale: u32,
+) -> i32 {
+    if picture_box == PictureBox::FloatFloor {
+        let Some((centre, percent)) = zoom else {
+            return ((value + f64::from(offset)) * f64::from(scale)).floor() as i32;
+        };
+        let edge = i64::from(value.floor() as i32);
+        let gap = edge.saturating_sub(centre.into());
+        let add = gap
+            .saturating_mul(i64::from(percent.saturating_sub(FULL_PERCENT)))
+            .checked_div(i64::from(FULL_PERCENT))
+            .unwrap_or(0);
+        let grown = edge
+            .saturating_add(add)
+            .saturating_add(offset.into())
+            .saturating_mul(scale.into());
+        return grown.clamp(i32::MIN.into(), i32::MAX.into()) as i32;
+    }
+    let mut edge = value as f32;
+    if let Some((centre, percent)) = zoom {
+        let added = percent.saturating_sub(FULL_PERCENT) as f32;
+        edge += (edge - centre as f32) * added / FULL_PERCENT as f32;
+    }
+    let moved = (f64::from(edge) + f64::from(offset)) as f32;
+    (moved * scale as f32) as i32
 }
 
 impl Picture {
@@ -393,6 +436,87 @@ impl Picture {
         (px.saturating_add(shift_x), py.saturating_add(shift_y))
     }
 
+    /// The box of an upright file picture whose cell is `cell`, when a zoom effect or a zoom
+    /// that is not a whole percent decides where its edges fall; `None` otherwise, where the
+    /// whole percents of [`Self::effect_look`] place it.
+    ///
+    /// The box is built at the picture's own zoom (the auto scale and the relative zoom folded
+    /// in without rounding), its four edges are then spread about the zoom effect's centre,
+    /// moved by the effect offset and grown by `scale`. `picture_box` chooses the rounding:
+    /// [`PictureBox::FloatFloor`] games round the edges down and spread them in whole pixels,
+    /// later ones spread them in single precision and cut the result toward zero.
+    ///
+    /// Returns `[left, top, right, bottom]` on a surface `scale` times the game's screen. The
+    /// edges are not sorted.
+    #[must_use]
+    pub fn zoomed_box(
+        &self,
+        cell: (u32, u32),
+        picture_box: PictureBox,
+        scroll: (i32, i32),
+        scale: u32,
+    ) -> Option<[i32; 4]> {
+        let (zoom_width, zoom_height) = self.unspread_zoom();
+        let zoom = self
+            .effects
+            .zoom()
+            .filter(|zoom| zoom.percent != FULL_PERCENT);
+        if zoom.is_none() && zoom_width.fract() == 0.0 && zoom_height.fract() == 0.0 {
+            return None;
+        }
+        let scroll = if self.link_to_scroll { scroll } else { (0, 0) };
+        let x = self.look.x.saturating_sub(scroll.0);
+        let y = self.look.y.saturating_sub(scroll.1);
+        let lengths = (
+            f64::from(cell.0) * zoom_width / f64::from(FULL_PERCENT),
+            f64::from(cell.1) * zoom_height / f64::from(FULL_PERCENT),
+        );
+        let fractions = self
+            .anchor
+            .fractions()
+            .filter(|_| picture_box != PictureBox::IntegerOffsets);
+        let (left, top, right, bottom) = if let Some((fx, fy)) = fractions {
+            let left = f64::from(x) - fx * lengths.0;
+            let top = f64::from(y) - fy * lengths.1;
+            (left, top, left + lengths.0, top + lengths.1)
+        } else {
+            // The offsets come from the whole-pixel size; the far edges keep the fraction.
+            let (dx, dy) = self.anchor.mirrored_top_left_offset(
+                trunc_to_i32(lengths.0.abs()),
+                trunc_to_i32(lengths.1.abs()),
+                (zoom_width < 0.0, zoom_height < 0.0),
+            );
+            let left = f64::from(x.saturating_add(dx));
+            let top = f64::from(y.saturating_add(dy));
+            (left, top, left + lengths.0.abs(), top + lengths.1.abs())
+        };
+        let offset = self.effects.offset();
+        let edge = |value: f64, centre: fn((i32, i32)) -> i32| {
+            let zoom = zoom.map(|zoom| (centre(zoom.centre), zoom.percent));
+            grown_edge(value, zoom, centre(offset), picture_box, scale)
+        };
+        Some([
+            edge(left, |point| point.0),
+            edge(top, |point| point.1),
+            edge(right, |point| point.0),
+            edge(bottom, |point| point.1),
+        ])
+    }
+
+    /// The zoom percentages before the zoom effect: the auto scale added and the relative zoom
+    /// multiplied in, kept in full precision.
+    fn unspread_zoom(&self) -> (f64, f64) {
+        let (dx, dy) = self.effects.zoom_delta();
+        let (rel_x, rel_y) = self.effects.rel_zoom();
+        let zoom = |percent: i32, delta: f64, rel: i32| {
+            (f64::from(percent) + delta) * f64::from(rel) / f64::from(FULL_PERCENT)
+        };
+        (
+            zoom(self.look.zoom_width, dx, rel_x),
+            zoom(self.look.zoom_height, dy, rel_y),
+        )
+    }
+
     /// Whether the screen point `mouse` is on the picture, in the screen coordinates it is
     /// drawn at (Game.exe's `IsMouseOver` runs the draw without painting): the effective look
     /// ([`Self::effect_look`]) placed by [`Self::to_screen`] with `view.camera`. Rotation is
@@ -414,7 +538,7 @@ impl Picture {
                 || in_triangle(mouse, [top_left, bottom_right, bottom_left]);
         }
         let Some((first_x, first_y, second_x, second_y)) =
-            self.anchored_box(&look, metrics, view.camera)
+            self.anchored_box(&look, metrics, (view.camera, view.picture_box))
         else {
             return false;
         };
@@ -438,9 +562,16 @@ impl Picture {
         &self,
         look: &PictureLook,
         metrics: Option<&dyn PictureMetrics>,
-        camera: (i32, i32),
+        (camera, picture_box): ((i32, i32), PictureBox),
     ) -> Option<(i64, i64, i64, i64)> {
         let (width, height) = self.base_size(metrics?)?;
+        if matches!(self.source, PictureSource::File(_)) {
+            let cell = (width.unsigned_abs(), height.unsigned_abs());
+            if let Some([left, top, right, bottom]) = self.zoomed_box(cell, picture_box, camera, 1)
+            {
+                return Some((left.into(), top.into(), right.into(), bottom.into()));
+            }
+        }
         #[allow(
             clippy::arithmetic_side_effects,
             reason = "two `i32`s widened to `i64` multiply below 2^62, and `FULL_PERCENT` is a non-zero constant"
@@ -475,7 +606,7 @@ impl Picture {
         &self,
         screen: (i32, i32),
         metrics: Option<&dyn PictureMetrics>,
-        camera: (i32, i32),
+        (camera, picture_box): ((i32, i32), PictureBox),
     ) -> bool {
         let look = self.effect_look();
         if look.opacity <= 0 {
@@ -492,7 +623,8 @@ impl Picture {
                 ys.into_iter().max().unwrap_or(0),
             )
         } else {
-            let Some((x0, y0, x1, y1)) = self.anchored_box(&look, metrics, camera) else {
+            let Some((x0, y0, x1, y1)) = self.anchored_box(&look, metrics, (camera, picture_box))
+            else {
                 return false;
             };
             (x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1))

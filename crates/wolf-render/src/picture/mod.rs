@@ -780,8 +780,19 @@ fn file_picture_shape(
     // A negative zoom mirrors the picture about its anchor point: the box stands on the
     // other side of the point, as Game.exe's signed size does.
     let flip = (look.zoom_width < 0, look.zoom_height < 0);
-    let (at, (w, h)) = if let Some((fx, fy)) =
-        anchor_fractions(picture.anchor).filter(|_| picture_box != PictureBox::IntegerOffsets)
+    let cell_size = (cell.width, cell.height);
+    let zoomed = picture.zoomed_box(cell_size, picture_box, placed.scroll, scale);
+    let (at, (w, h)) = if let Some([left, top, right, bottom]) = zoomed {
+        let (x, y) = placed.grow(placed.origin);
+        let at = (
+            left.min(right).saturating_add(x),
+            top.min(bottom).saturating_add(y),
+        );
+        (at, (right.abs_diff(left), bottom.abs_diff(top)))
+    } else if let Some((fx, fy)) = picture
+        .anchor
+        .fractions()
+        .filter(|_| picture_box != PictureBox::IntegerOffsets)
     {
         let span = |position: i32, origin: i32, size: u32, percent: i32, fraction: f64| {
             let position = position.saturating_sub(origin);
@@ -818,19 +829,6 @@ fn file_picture_shape(
         flip,
         bilinear: bilinear && (w, h) != (cell.width, cell.height),
     })
-}
-
-/// Where `anchor`'s point lies in a file picture's box, as fractions of its width and height;
-/// `None` for the edge-middle anchors, which are placed by whole halves of the zoomed size.
-fn anchor_fractions(anchor: Anchor) -> Option<(f64, f64)> {
-    match anchor {
-        Anchor::TopLeft => Some((0.0, 0.0)),
-        Anchor::Center => Some((0.5, 0.5)),
-        Anchor::BottomLeft => Some((0.0, 1.0)),
-        Anchor::TopRight => Some((1.0, 0.0)),
-        Anchor::BottomRight => Some((1.0, 1.0)),
-        Anchor::TopCenter | Anchor::BottomCenter => None,
-    }
 }
 
 /// The low and high edges, on a surface `scale` times the frame, of one axis of a box of `size`
