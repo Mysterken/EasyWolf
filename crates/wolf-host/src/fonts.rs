@@ -1396,6 +1396,23 @@ pub fn assign_fonts(
     }
 }
 
+/// Loads the face named `name`, from the game's fonts or else the host's, as the default UI
+/// font; a name neither has leaves the engine's own pick.
+pub(crate) fn assign_default_ui_font(
+    engine: &mut FontEngine,
+    name: &str,
+    game: &FontLibrary,
+    host: Option<HostFonts>,
+    compat: &CompatProfile,
+) {
+    let found = find_slot_face(1, name, game, &[game], compat)
+        .or_else(|| find_slot_face(1, name, game, &[host?()], compat));
+    if let Some(face) = found {
+        // A face that does not load leaves the engine's pick.
+        let _ = engine.load_default_ui_font_face(&face.bytes, face.index);
+    }
+}
+
 /// [`assign_fonts`] with the host's fonts got only if a lookup misses the game's own.
 pub(crate) fn assign_fonts_on_demand(
     engine: &mut FontEngine,

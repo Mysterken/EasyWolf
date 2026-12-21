@@ -85,6 +85,7 @@ use videos::{VideoMeta, Videos, is_playable_video_file, probe_video};
 
 mod bug_bundle;
 mod diagnostics;
+mod font_slots;
 mod gameplay;
 use gameplay::Placement;
 #[cfg(feature = "gpu")]
@@ -851,6 +852,10 @@ pub struct EngineHost {
     pub fonts: Rc<RefCell<FontEngine>>,
     /// The font families `Game.dat` names, by slot.
     font_names: [String; FONT_SLOTS],
+    /// The fonts `Game.dat` names, which an emptied font system string gives back.
+    default_font_names: [String; FONT_SLOTS],
+    /// The font system strings last applied ([`EngineHost::sync_font_slots`]).
+    font_overrides: [String; wolf_core::system_info::FONT_SYSTEM_STRINGS.len()],
     /// Where and on which map a new game begins, and the system variables
     /// it starts with, for command 174.
     start: GameStart,
@@ -1258,7 +1263,9 @@ impl EngineHost {
             fonts: Rc::new(RefCell::new(prep.fonts)),
             ui_scale: 1,
             presentation: FrameBuffer::new(0, 0),
+            default_font_names: loaded.fonts.names.clone(),
             font_names: loaded.fonts.names,
+            font_overrides: Default::default(),
             start: GameStart {
                 map_id: loaded.map_id,
                 at: loaded.player_start,
@@ -1557,6 +1564,7 @@ impl EngineHost {
             .events
             .tick(&mut self.player, &input, &self.map.events, &world);
         self.sync_metrics_base_font_size();
+        self.sync_font_slots();
         self.sync_tile_passability();
         // A load on the first tick is a game restoring its settings (or a suspended game) before
         // its title.
@@ -1567,6 +1575,7 @@ impl EngineHost {
         if let Some(signal) = signal {
             self.handle_signal(signal);
             self.sync_metrics_base_font_size();
+            self.sync_font_slots();
         }
         self.advance_probe_replay(swipe.is_some());
         self.advance_touch_map();

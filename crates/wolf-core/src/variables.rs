@@ -50,8 +50,8 @@ use crate::fog::{
 use crate::system_info::{
     DEFAULT_CHOICE_SE, DEFAULT_FOLLOWER_SPACING, DEFAULT_KEY_CONFIG_KEYBOARD,
     DEFAULT_KEY_CONFIG_PAD, DEFAULT_KEY_REPEAT_FIRST, DEFAULT_KEY_REPEAT_NEXT,
-    DEFAULT_MESSAGE_SPEED, DEFAULT_MESSAGE_WAIT, DEFAULT_PICTURE_TEXT_SPEED, NO_CHOICE_CURSOR,
-    SYSTEM_CHOICE_CANCEL_SE, SYSTEM_CHOICE_CONFIRM_SE, SYSTEM_CHOICE_CURSOR,
+    DEFAULT_MESSAGE_SPEED, DEFAULT_MESSAGE_WAIT, DEFAULT_PICTURE_TEXT_SPEED, FONT_SYSTEM_STRINGS,
+    NO_CHOICE_CURSOR, SYSTEM_CHOICE_CANCEL_SE, SYSTEM_CHOICE_CONFIRM_SE, SYSTEM_CHOICE_CURSOR,
     SYSTEM_CHOICE_CURSOR_SE, SYSTEM_FOLLOWER_SPACING, SYSTEM_FONT_THICKNESS, SYSTEM_HERO_SHADOW,
     SYSTEM_KEY_CONFIG_KEYBOARD, SYSTEM_KEY_CONFIG_KEYBOARD_CODES, SYSTEM_KEY_CONFIG_PAD,
     SYSTEM_KEY_CONFIG_PAD_CODES, SYSTEM_KEY_REPEAT_FIRST, SYSTEM_KEY_REPEAT_NEXT,
@@ -715,6 +715,9 @@ pub struct VariableStore {
     /// ([`crate::compat::CompatProfile::pre_v220_system_variables`]); set by
     /// [`crate::SystemInfo::apply`].
     pub(crate) pre_v220_system_variables: bool,
+    /// Whether events write the font system strings
+    /// ([`crate::compat::CompatProfile::font_slot_strings`]).
+    pub(crate) font_slot_strings: bool,
     /// The scale layout divides by ([`crate::SystemInfo::resolution_multiplier`]), which is
     /// not what system variable 119 reads in a game of up to 320 x 240 (2); set by
     /// [`crate::SystemInfo::apply`], 0 before it.
@@ -1306,13 +1309,19 @@ impl VariableStore {
                 self.strings.insert(n, value.to_owned());
                 true
             }
-            // The system strings events write: the title bar override and
-            // the message prefix and suffix.
+            // The system strings events write: the title bar override,
+            // the message prefix and suffix, and in later builds the fonts.
             VarRef::SystemString(
                 n @ (SYSTEM_STRING_TITLE_BAR
                 | SYSTEM_STRING_MESSAGE_PREFIX
                 | SYSTEM_STRING_MESSAGE_SUFFIX),
             ) => {
+                self.system_strings.insert(n, value.to_owned());
+                true
+            }
+            VarRef::SystemString(n)
+                if self.font_slot_strings && FONT_SYSTEM_STRINGS.contains(&n) =>
+            {
                 self.system_strings.insert(n, value.to_owned());
                 true
             }
@@ -1499,7 +1508,7 @@ crate::savestate::codec::persist_in_place!(VariableStore {
     camera_writes,
     mouse_wheel,
     camera_tags
-} keep { random, shadows, drawn_shadows, window_position_defaults, pre_v220_system_variables, layout_resolution_multiplier, system_language, basic_folder });
+} keep { random, shadows, drawn_shadows, window_position_defaults, pre_v220_system_variables, font_slot_strings, layout_resolution_multiplier, system_language, basic_folder });
 
 #[cfg(test)]
 mod tests {
@@ -2601,6 +2610,19 @@ mod tests {
             "the playing BGM is read-only"
         );
         assert_eq!(vars.system_string(33), "");
+    }
+
+    #[test]
+    fn events_write_the_font_strings_only_where_the_build_has_them() {
+        let mut vars = VariableStore::new();
+        assert!(!vars.set_string(9_900_063, "Bold"), "an earlier build");
+        assert_eq!(vars.system_string(63), "");
+        vars.font_slot_strings = true;
+        for n in [62, 63, 64, 65, 67] {
+            assert!(vars.set_string(9_900_000 + n, "Bold"), "{n}");
+        }
+        assert_eq!(vars.system_string(67), "Bold");
+        assert!(!vars.set_string(9_900_066, "x"), "66 names no font");
     }
 
     #[test]

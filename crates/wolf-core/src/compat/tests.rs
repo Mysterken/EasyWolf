@@ -321,3 +321,15 @@ fn inline_speed_overshoot_is_gated_by_data_version_and_executable() {
     assert_eq!(by_build(3, 396), InlineSpeedOvershoot::DeltaClamp);
     assert_eq!(by_build(3, 600), InlineSpeedOvershoot::SavedPosMap);
 }
+
+#[test]
+fn the_executable_build_opens_the_font_system_strings() {
+    let opened = |major, minor| {
+        CompatProfile::latest()
+            .with_executable(Some(ExeVersion { major, minor }))
+            .font_slot_strings
+    };
+    assert!(!opened(3, 691));
+    assert!(opened(3, 693));
+    assert!(!CompatProfile::latest().font_slot_strings);
+}

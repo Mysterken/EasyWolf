@@ -240,6 +240,23 @@ pub const SYSTEM_TOUCH_TO_MOUSE: u32 = 163;
 /// ([`title_bar`]).
 pub const SYSTEM_STRING_TITLE_BAR: u32 = 60;
 
+/// First of the system strings that replace the game's fonts while it runs, from build 3.693
+/// on: `62` the primary font (slot 0), `63..=65` the sub-fonts of `\font[1]` to `\font[3]`.
+pub const SYSTEM_STRING_FIRST_FONT_SLOT: u32 = 62;
+
+/// The system string that replaces the default UI font, which the key input box draws in.
+pub const SYSTEM_STRING_DEFAULT_UI_FONT: u32 = 67;
+
+/// The system strings that replace fonts, in the order of the places they replace: the font
+/// slots 0 to 3, then the default UI font.
+pub const FONT_SYSTEM_STRINGS: [u32; 5] = [
+    SYSTEM_STRING_FIRST_FONT_SLOT,
+    SYSTEM_STRING_FIRST_FONT_SLOT + 1,
+    SYSTEM_STRING_FIRST_FONT_SLOT + 2,
+    SYSTEM_STRING_FIRST_FONT_SLOT + 3,
+    SYSTEM_STRING_DEFAULT_UI_FONT,
+];
+
 /// System strings 40..49 "`RO` Choice 1..10": the expanded text of the options of the
 /// last choice window opened, formatting codes (`\img[..]`) kept, cleared when the next one opens.
 /// Ring-command games draw their options from them.
@@ -1127,6 +1144,7 @@ impl SystemInfo {
         }
         vars.system.insert(SYSTEM_WINDOW_SCALING, 0);
         vars.pre_v220_system_variables = self.compat.pre_v220_system_variables;
+        vars.font_slot_strings = self.compat.font_slot_strings;
     }
 
     /// The values Game.exe starts the window system variables with: its

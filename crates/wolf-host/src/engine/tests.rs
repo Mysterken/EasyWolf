@@ -7622,3 +7622,47 @@ fn an_event_without_the_option_stays_under_the_party_on_its_tile() {
         "events hidden"
     );
 }
+
+#[test]
+fn font_system_strings_replace_the_slot_fonts_until_emptied() {
+    use crate::assets::GameFonts;
+    use wolf_render::test_font::synthetic_font;
+    let mut files = MemoryFiles::new();
+    files.insert("Main.ttf", synthetic_font("Main Face"));
+    files.insert("Sub.ttf", synthetic_font("Sub Face"));
+    files.insert("Other.ttf", synthetic_font("Other Face"));
+    let mut game = AssetLoader::load_from(None);
+    game.files = Some(Arc::new(files));
+    game.fonts = GameFonts {
+        base_size: 20,
+        names: ["Main Face", "Sub Face", "", ""].map(str::to_owned),
+    };
+    let mut host = EngineHost::new(game);
+    let replace = |host: &mut EngineHost, n: u32, name: &str| {
+        host.events
+            .world
+            .variables
+            .set_system_string(n, name.to_owned());
+        host.sync_font_slots();
+    };
+    let face =
+        |host: &EngineHost, slot: usize| host.fonts.borrow().font_name(slot).map(str::to_owned);
+
+    replace(&mut host, 63, "Other Face");
+    replace(&mut host, 64, "Other Face");
+    assert_eq!(face(&host, 0).as_deref(), Some("Main Face"));
+    assert_eq!(face(&host, 1).as_deref(), Some("Other Face"));
+    assert_eq!(face(&host, 2).as_deref(), Some("Other Face"));
+    let state = host.capture_state_bytes();
+
+    // Emptied: the font `Game.dat` names comes back, or none where it names none.
+    replace(&mut host, 63, "");
+    replace(&mut host, 64, "");
+    assert_eq!(face(&host, 1).as_deref(), Some("Sub Face"));
+    assert_eq!(host.fonts.borrow().loaded_slots(), [0, 1]);
+
+    // A loaded state brings its fonts back.
+    host.restore_state_bytes(&state).unwrap();
+    assert_eq!(face(&host, 1).as_deref(), Some("Other Face"));
+    assert_eq!(face(&host, 2).as_deref(), Some("Other Face"));
+}
