@@ -1186,7 +1186,7 @@ fn line_gap_metrics(line_gap: i16) -> (i32, i32) {
     fonts.load_font_bytes(0, &line_gap_bytes(line_gap)).unwrap();
     fonts.set_font_mode(FontMode::Smooth);
     let face = fonts.fonts[0].as_ref().unwrap();
-    (fonts.advance(0, 'm', 16), fonts.baseline(0, face, 16))
+    (fonts.advance(0, 'm', 16), fonts.baseline(0, face, 16).0)
 }
 
 #[test]
@@ -1276,7 +1276,7 @@ fn a_full_glyph_cache_keeps_the_glyphs_still_drawn() {
         height: 0,
         coverage: Vec::new(),
     };
-    let key = |n: usize| (0, 'a', i32::try_from(n).unwrap(), 0);
+    let key = |n: usize| (0, 'a', i32::try_from(n).unwrap(), 0, 0);
     let kept = cache.get_or_insert_with(key(0), glyph);
     // Twice a generation of other glyphs, glyph 0 drawn between them all along.
     for n in 1..=2 * GlyphCache::GENERATION {
@@ -1655,7 +1655,7 @@ fn stem_box(weight: u16, mode: FontMode, size: i32) -> (i32, i32, f32, f32) {
     let mut fonts = thick_fonts(weight, 6);
     fonts.set_font_mode(mode);
     let face = fonts.font_at(0).unwrap();
-    let raster = fonts.raster(0, face, 'm', size, 0);
+    let raster = fonts.raster(0, face, 'm', size, (0, 0));
     let ink =
         |cells: &mut dyn Iterator<Item = &u8>| cells.map(|&c| f32::from(c)).sum::<f32>() / 255.0;
     let (width, height) = (raster.width, raster.height);
@@ -1699,4 +1699,21 @@ fn a_small_one_bit_truetype_glyph_is_emboldened_one_pixel_to_the_right() {
         (bold_height - height).abs() < 0.01,
         "{bold_height} vs {height}"
     );
+}
+
+#[test]
+fn a_face_with_internal_leading_keeps_the_fraction_of_its_baseline() {
+    // A Windows cell of 1160 + 288 on an em of 1000 (Noto Sans JP's): GDI's ascent of the
+    // second font, less half the rows it added, in eighths of a pixel.
+    let face = face_with_win_metrics(1160, 288);
+    for (size, eighths) in [
+        (13, 104),
+        (17, 133),
+        (26, 200),
+        (27, 203),
+        (31, 240),
+        (35, 269),
+    ] {
+        assert_eq!(face.slot_baseline(size, 8), Some(eighths), "size {size}");
+    }
 }
