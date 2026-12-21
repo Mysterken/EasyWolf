@@ -584,6 +584,7 @@ fn reads_by_name(address: &DbAddress<'_>) -> bool {
 }
 
 /// Command 250's read of the string cell `cell` into `dest`: `=` (`op` 0) or `+=` (1).
+/// The cell's value codes are expanded as the reader sees them.
 fn read_string_cell(
     scope: &mut Scope<'_>,
     address: &DbAddress<'_>,
@@ -591,6 +592,7 @@ fn read_string_cell(
     op: i32,
     cell: &str,
 ) {
+    let cell = &expand_values(cell, |name, arg| scope.value(name, arg));
     match op {
         0 => {
             // A number takes the index of the field whose name a

@@ -1436,3 +1436,69 @@ fn a_missing_variable_database_row_is_unchanged() {
     let rows = rows_of_type_0(DbKind::Variable);
     assert_eq!(read_past_the_end(0, rows, 0, 0), 0);
 }
+
+/// Command 250 reading row 1 of "Items"' name into `dest` through operator `op`
+/// (`0` is `=`, `1` is `+=`).
+fn read_item_name(op: i32, dest: i32) -> EventCommand {
+    let mut read = command(250, &[1, 1, 0, 0x51200 | (op << 4), dest]);
+    read.str_args = ["", "Items", "", "Item Name"].map(WolfString::new).to_vec();
+    read
+}
+
+/// The database world with row 1 of "Items" holding `name` as typed in the editor,
+/// and string variable `S[2]` set to `s2`.
+fn item_named(name: &str, s2: &str) -> EventWorld {
+    let mut world = db_world();
+    let address = wolf_core::database::DbAddress {
+        type_name: Some("Items"),
+        type_index: 0,
+        data_name: None,
+        data_index: 1,
+        field_name: Some("Item Name"),
+        field_index: 0,
+    };
+    world.databases.set(
+        wolf_core::database::DbKind::User,
+        &address,
+        wolf_core::database::DbCell::Str(name.into()),
+    );
+    world.variables.set_string(3_000_002, s2);
+    world
+}
+
+#[test]
+fn a_database_string_read_expands_value_codes() {
+    // A game's menu table holds "\s[2]" for an optional entry's name.
+    for (s2, expected) in [("", ""), ("Quest", "Quest")] {
+        let world = run_to_end(&[read_item_name(0, 3_000_000)], item_named(r"\s[2]", s2));
+        assert_eq!(world.variables.string(0), expected, "S[2] = {s2:?}");
+    }
+    let world = run_to_end(&[read_item_name(0, 3_000_000)], item_named("Config", ""));
+    assert_eq!(world.variables.string(0), "Config");
+}
+
+#[test]
+fn a_database_string_read_appends_the_expanded_text() {
+    let commands = [assign_string(3_000_000, "A"), read_item_name(1, 3_000_000)];
+    let world = run_to_end(&commands, item_named(r"\s[2]", "Quest"));
+    assert_eq!(world.variables.string(0), "AQuest");
+}
+
+#[test]
+fn a_read_name_that_expands_to_nothing_compares_as_empty() {
+    let mut condition = command(112, &[0x11, 3_000_000]);
+    condition.str_args = vec![WolfString::new("")];
+    let commands = [
+        read_item_name(0, 3_000_000),
+        condition,
+        command(401, &[1]),
+        at(1, message("empty")),
+        command(420, &[0]),
+        at(1, message("named")),
+        command(499, &[]),
+    ];
+    assert_eq!(
+        messages_with(&commands, item_named(r"\s[2]", "")),
+        ["empty"]
+    );
+}
