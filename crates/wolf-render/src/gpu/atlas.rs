@@ -43,8 +43,8 @@ impl Default for AtlasConfig {
             initial_page_size: 1024,
             page_size: 2048,
             max_pages: 8,
-            standalone_min: (1024, 768),
-            max_standalone: 32,
+            standalone_min: (640, 480),
+            max_standalone: 128,
         }
     }
 }
@@ -603,6 +603,18 @@ mod tests {
         assert_eq!(atlas.evict_unused(), 2);
         atlas.place(TextureKey(3), (8, 8)).unwrap();
         assert_eq!(atlas.page_edge(0), Some(32));
+    }
+
+    #[test]
+    fn a_frame_of_720p_layers_places_every_one_with_the_default_config() {
+        let mut atlas = ShelfAtlas::new(AtlasConfig::default());
+        atlas.begin_frame();
+        for key in 0..36_u64 {
+            let size = if key % 2 == 0 { (1280, 720) } else { (960, 720) };
+            let placed = atlas.place(TextureKey(key), size);
+            assert!(placed.is_ok(), "layer {key} {size:?}: {placed:?}");
+        }
+        assert_eq!(atlas.page_count(), 0, "full-screen layers take no page space");
     }
 
     #[test]
