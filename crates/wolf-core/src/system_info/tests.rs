@@ -74,6 +74,29 @@ fn sample_game() -> WolfGameDat {
 }
 
 #[test]
+fn a_saving_editor_above_3_40_replaces_a_pinned_version_of_3_40_or_more() {
+    let adjusted = |version: u16, saved_by: u16| {
+        let mut game = sample_game();
+        game.words[WORD_ADJUSTED_VERSION] = version;
+        game.words[WORD_SAVED_EDITOR_VERSION] = saved_by;
+        SystemInfo::from_game_dat(&game).adjusted_version
+    };
+    assert_eq!(adjusted(358, 367), 367);
+    assert_eq!(adjusted(358, 363), 363);
+    assert_eq!(adjusted(340, 341), 341);
+    // A pinned version below 3.40, or a saving editor of 3.40 or less, leaves the word.
+    assert_eq!(adjusted(327, 367), 327);
+    assert_eq!(adjusted(339, 367), 339);
+    assert_eq!(adjusted(358, 340), 358);
+    assert_eq!(adjusted(358, 0), 358);
+    // A file too short to hold the saving editor keeps the pinned word.
+    let mut short = sample_game();
+    short.words[WORD_ADJUSTED_VERSION] = 358;
+    short.words.truncate(WORD_SAVED_EDITOR_VERSION);
+    assert_eq!(SystemInfo::from_game_dat(&short).adjusted_version, 358);
+}
+
+#[test]
 fn sys_115_follows_a_pinned_editor_version() {
     let with_version = |version: u16| {
         let mut game = sample_game();
@@ -1216,10 +1239,10 @@ fn utf8_data_saved_by_editor_3_39_runs_with_the_later_gates_closed() {
 }
 
 #[test]
-fn a_word_below_latest_stands_whatever_the_header() {
+fn a_word_below_3_40_stands_whatever_the_header() {
     for utf8 in [false, true] {
         let mut game = latest_game(utf8, 0xC3, Some(373));
-        for version in [0, 300, 369] {
+        for version in [0, 300, 339] {
             game.words[15] = version;
             assert_eq!(
                 SystemInfo::from_game_dat(&game).adjusted_version,

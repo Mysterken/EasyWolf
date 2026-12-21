@@ -296,6 +296,9 @@ pub struct FontEngine {
     bordered_space_scale: bool,
     /// `\ay[n]` resets the line's height so far (a rule of the game's editor version).
     ay_resets_line_height: bool,
+    /// Whether a line holding nothing takes no line spacing
+    /// ([`Self::set_empty_line_skips_spacing`]).
+    empty_line_skips_spacing: bool,
 }
 
 /// How picture text, drawn on the logical layer one bit per pixel, picks its
@@ -417,6 +420,7 @@ impl FontEngine {
             on_logical_layer: Cell::new(false),
             bordered_space_scale: false,
             ay_resets_line_height: true,
+            empty_line_skips_spacing: true,
             deferred: RefCell::new(None),
             font_mode: FontMode::default(),
             line_spacing: LineSpacing::default(),
@@ -760,6 +764,16 @@ impl FontEngine {
     /// Whether `\ay[n]` resets the line's height so far.
     pub(crate) fn ay_resets_line_height(&self) -> bool {
         self.ay_resets_line_height
+    }
+
+    /// Sets whether a line with no character, image or pen move takes no line spacing, as
+    /// data before Ver 3.66 lays it out.
+    pub fn set_empty_line_skips_spacing(&mut self, on: bool) {
+        self.empty_line_skips_spacing = on;
+    }
+
+    pub(crate) fn empty_line_skips_spacing(&self) -> bool {
+        self.empty_line_skips_spacing
     }
 
     /// The extra width of a bordered ASCII space at presentation `scale`.

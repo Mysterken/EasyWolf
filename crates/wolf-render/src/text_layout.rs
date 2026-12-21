@@ -290,6 +290,9 @@ struct LineExtent {
     /// The pen y and line height at the last record.
     y: i32,
     height: i32,
+    /// Whether anything was recorded: a line break opening the line, a
+    /// character, an image or a pen move.
+    recorded: bool,
 }
 
 /// The pen and the settings that carry from code to code.
@@ -326,6 +329,7 @@ impl Pen {
         extent.width = extent.width.max(self.x);
         extent.y = self.y;
         extent.height = self.line_height;
+        extent.recorded = true;
     }
 }
 
@@ -377,9 +381,13 @@ pub fn layout_with_images_scaled(
     // Pen positions, the line and the alignment of each character and image, before
     // alignment.
     let mut out = Placements::default();
+    let mut recorded = false;
     for (index, (line, extent)) in text.lines.iter().zip(&mut extents).enumerate() {
         if index > 0 {
-            next_line(fonts, &mut pen);
+            next_line(fonts, &mut pen, recorded);
+            // A line break records the line it opens, so only the first
+            // line can be left with nothing recorded.
+            extent.recorded = pen.font > 0;
         }
         for span in &line.spans {
             match span {
@@ -416,6 +424,7 @@ pub fn layout_with_images_scaled(
                 }
             }
         }
+        recorded = extent.recorded;
     }
     finish_layout(&extents, out)
 }
@@ -432,14 +441,16 @@ struct Placements {
 }
 
 /// The pen goes to the start of the next line: down by the line's height (the font's when
-/// nothing set one) and the line spacing.
-fn next_line(fonts: &FontEngine, pen: &mut Pen) {
+/// nothing set one) and the line spacing, which an empty first line (`recorded` false)
+/// does not take in data before Ver 3.66.
+fn next_line(fonts: &FontEngine, pen: &mut Pen, recorded: bool) {
     let height = if pen.line_height == 0 {
         pen.font
     } else {
         pen.line_height
     };
     let spacing = match pen.line_spacing {
+        _ if !recorded && fonts.empty_line_skips_spacing() => 0,
         Some(units) => fonts.line_spacing_override_px(units, pen.scale),
         None => fonts.line_spacing_px(fonts.message_line_spacing(DEFAULT_LINE_SPACING), pen.scale),
     };
@@ -843,6 +854,37 @@ mod tests {
             y_of_x(&fonts, "\\f[19]a\\ay[60]\\f[14]\nX"),
             60 + 19 + spacing
         );
+    }
+
+    #[test]
+    fn an_empty_first_line_takes_no_line_spacing_in_data_before_3_66() {
+        let code = "\\space[25]\\c[5]\\f[20]\n";
+        let mut fonts = vector_fonts();
+        // The empty first line is 20 high; `a`, `b` and `c` are 24, 24 and 24.
+        let lines = format!("{code}\\f[24]a\nb\nc");
+        let y_of = |fonts: &FontEngine, c: char| {
+            let text = layout(fonts, &expand(&lines, |_, _| None));
+            text.glyphs.iter().find(|g| g.c == c).map(|g| g.y)
+        };
+        assert_eq!(y_of(&fonts, 'a'), Some(20));
+        assert_eq!(y_of(&fonts, 'b'), Some(20 + 24 + 25));
+        assert_eq!(layout(&fonts, &expand(&lines, |_, _| None)).height, 142);
+        // A line holding a space takes its spacing.
+        let spaced = expand("\\space[25]\\f[20] \na", |_, _| None);
+        assert_eq!(layout(&fonts, &spaced).glyphs[1].y, 45);
+        fonts.set_empty_line_skips_spacing(false);
+        assert_eq!(y_of(&fonts, 'a'), Some(45));
+        assert_eq!(layout(&fonts, &spaced).glyphs[1].y, 45);
+    }
+
+    /// Only the first line can be empty enough to take no spacing: a line break
+    /// records the line it opens.
+    #[test]
+    fn empty_lines_after_the_first_keep_their_line_spacing() {
+        let fonts = vector_fonts();
+        let text = expand("\\space[6]\\f[20]a\n\na\n\na", |_, _| None);
+        let ys: Vec<i32> = layout(&fonts, &text).glyphs.iter().map(|g| g.y).collect();
+        assert_eq!(ys, [ys[0], ys[0] + 52, ys[0] + 104]);
     }
 
     #[test]

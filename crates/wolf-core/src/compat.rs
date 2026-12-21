@@ -130,6 +130,9 @@ pub const BORDER_WIDTH_CODE_VERSION: i32 = 300;
 /// `\ay[n]` also resets the line's height so far from this version (2.20) on.
 pub const AY_RESETS_LINE_HEIGHT_VERSION: i32 = 220;
 
+/// Below this version (3.66) a line holding nothing takes no line spacing.
+pub const EMPTY_LINE_SPACING_VERSION: i32 = 366;
+
 /// First `adjusted_version` (3.34) whose stand-in for a font name the host does not know is the
 /// UI face rather than the fixed-pitch Japanese one. Below it the runtime hands the name to GDI
 /// with a fixed-pitch request, as a 3.27 game shows; the data of 3.34 is the oldest seen to take
@@ -266,6 +269,9 @@ pub struct CompatProfile {
     /// `\ay[n]` resets the line's height so far ([`AY_RESETS_LINE_HEIGHT_VERSION`]); `\ax`, `\mx`
     /// and `\my` never do.
     pub ay_resets_line_height: bool,
+    /// A line with no character, image or pen move takes no line spacing
+    /// ([`EMPTY_LINE_SPACING_VERSION`]).
+    pub empty_line_skips_spacing: bool,
     /// A named font found nowhere takes the UI face before the fixed-pitch Japanese one
     /// ([`UI_FONT_STAND_IN_VERSION`]); below it the fixed-pitch face comes first.
     pub unknown_font_takes_ui_face: bool,
@@ -338,6 +344,7 @@ impl CompatProfile {
             border_width_code: adjusted_version >= BORDER_WIDTH_CODE_VERSION,
             bordered_space_two_px: adjusted_version >= BORDER_WIDTH_CODE_VERSION,
             ay_resets_line_height: adjusted_version >= AY_RESETS_LINE_HEIGHT_VERSION,
+            empty_line_skips_spacing: adjusted_version < EMPTY_LINE_SPACING_VERSION,
             unknown_font_takes_ui_face: adjusted_version >= UI_FONT_STAND_IN_VERSION,
             moving_grace_window: adjusted_version >= MOVING_GRACE_VERSION,
             picture_box: if adjusted_version < INTEGER_PICTURE_BOX_VERSION {
