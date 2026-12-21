@@ -2827,6 +2827,108 @@ fn centered_picture_text_anchors_on_the_enlarged_box() {
 }
 
 #[test]
+fn centered_surface_text_truncates_after_taking_half_an_odd_height() {
+    // A line 9 pixels tall centred at y 10 starts at 10 - 4.5 = 5.5,
+    // truncated to 5; halving the height first would put it at 10 - 4 = 6.
+    let mut fonts = FontEngine::new().with_base_size(9);
+    fonts
+        .load_font_bytes(0, &crate::test_support::synthetic_font("Test Sans"))
+        .unwrap();
+    let top = |anchor, y, zoom: i32| {
+        let mut pictures = Pictures::new();
+        let text = expand("i", |_, _| None);
+        let change = PictureChange {
+            anchor: Some(anchor),
+            zoom_width: Some(zoom),
+            zoom_height: Some(zoom),
+            ..at(8, y)
+        };
+        show(&mut pictures, 1, PictureSource::Text(text), change);
+        let mut fb = FrameBuffer::new(32, 64);
+        fb.clear(Color::RED);
+        render_pictures(
+            &mut fb,
+            &fonts,
+            &pictures,
+            &HashMap::new(),
+            &HashMap::new(),
+            (0, 0),
+        );
+        (0..64)
+            .find(|&row| (0..32).any(|x| fb.get_pixel(x, row) != Some(Color::RED)))
+            .unwrap()
+    };
+    assert_eq!(
+        top(Anchor::Center, 10, 100),
+        top(Anchor::TopLeft, 0, 100) + 5
+    );
+    // Stretched to 300 %, 27 pixels tall: 30 - 13.5 = 16.5, truncated to 16.
+    assert_eq!(
+        top(Anchor::Center, 30, 300),
+        top(Anchor::TopLeft, 0, 300) + 16
+    );
+}
+
+#[test]
+fn centered_text_on_a_scaled_surface_halves_its_size_first() {
+    // 9 pixels tall is 18 on a 2x surface and 27 stretched to 150 %: centred at
+    // game y 20 (surface 40) it starts at 40 - 13.
+    let mut fonts = FontEngine::new().with_base_size(9);
+    fonts
+        .load_font_bytes(0, &crate::test_support::synthetic_font("Test Sans"))
+        .unwrap();
+    let top = |anchor, y| {
+        let mut pictures = Pictures::new();
+        let change = PictureChange {
+            anchor: Some(anchor),
+            zoom_width: Some(150),
+            zoom_height: Some(150),
+            ..at(8, y)
+        };
+        let text = expand("i", |_, _| None);
+        show(&mut pictures, 1, PictureSource::Text(text), change);
+        let mut fb = FrameBuffer::new(64, 96);
+        fb.clear(Color::RED);
+        render_pictures_scaled(
+            &mut fb,
+            &fonts,
+            &pictures,
+            &HashMap::new(),
+            &HashMap::new(),
+            (0, 0),
+            2,
+        );
+        (0..96)
+            .find(|&row| (0..64).any(|x| fb.get_pixel(x, row) != Some(Color::RED)))
+            .unwrap()
+    };
+    assert_eq!(top(Anchor::Center, 20), top(Anchor::TopLeft, 0) + 27);
+}
+
+#[test]
+fn a_text_box_is_anchored_before_it_is_truncated() {
+    let cases = [
+        (Anchor::Center, (457, 100), (227, 44), (343, 78)),
+        (Anchor::Center, (330, 480), (461, 19), (99, 470)),
+        // Toward zero, not down.
+        (Anchor::Center, (0, 0), (59, 19), (-29, -9)),
+        (Anchor::TopCenter, (100, 50), (59, 19), (70, 50)),
+        (Anchor::BottomCenter, (100, 50), (59, 19), (70, 31)),
+        (Anchor::TopLeft, (100, 50), (59, 19), (100, 50)),
+        (Anchor::TopRight, (100, 50), (59, 19), (41, 50)),
+        (Anchor::BottomLeft, (100, 50), (59, 19), (100, 31)),
+        (Anchor::BottomRight, (100, 50), (59, 19), (41, 31)),
+    ];
+    for (anchor, position, size, top_left) in cases {
+        assert_eq!(
+            anchored_top_left(anchor, position, size, 1),
+            top_left,
+            "{anchor:?} at {position:?}, {size:?}"
+        );
+    }
+}
+
+#[test]
 fn scroll_linked_pictures_follow_the_camera() {
     let images = textures(&[("a.png", solid(2, 2, Color::RED))]);
     let mut pictures = Pictures::new();
