@@ -154,6 +154,18 @@ just golden-game --game-dir path/to/game --script script.toml --native-dir burst
 
 Without the flag the replay uses the engine's own generator.
 
+### Writing the engine state at each checkpoint
+
+A frame diff says that two runs differ, not why. `--state-json FILE` writes what the engine held at each checkpoint's tick, to compare with the same snapshot of a native run:
+
+```bash
+just golden-game --game-dir path/to/game --script script.toml --native-dir bursts/run1 --state-json state.json
+```
+
+- **Each checkpoint:** the map, the hero's tile, position and facing, up to 256 pictures (lowest IDs first), the running parallel common events, `V[0]` to `V[99]` as a hash and a list of the non-zero ones, and the row count of each variable database type.
+- **`null` fields:** what only a native run has, such as its frame counters, and picture sizes.
+- **One target:** the file describes one run, so the flag is refused with more than one target.
+
 ### Golden Checkpoint Invariants:
 - **Pixel Match Threshold:** A frame checkpoint passes when **≥ 98.0%** of evaluated pixels match the reference golden captured from `Game.exe`.
 - **Regression Detection:** When running with `--against baseline.json`, any drop in match rate greater than 0.5% fails the build.
