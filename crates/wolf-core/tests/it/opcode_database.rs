@@ -1502,3 +1502,65 @@ fn a_read_name_that_expands_to_nothing_compares_as_empty() {
         ["empty"]
     );
 }
+
+#[test]
+fn a_row_name_read_expands_value_codes() {
+    // Row 1 of "Items" is named "\s[2]", as a menu table's optional entry can be.
+    let mut database = test_database();
+    database.types[1].data[1].name = WolfString::new(r"\s[2]");
+    // Field -3: the row's name, stored (`op` 0) or appended (`op` 1).
+    let read = |op: i32, dest: i32| {
+        // Type by name (bit 16), row and field by number.
+        let mut read = command(250, &[1, 1, -3, 0x11200 | (op << 4), dest]);
+        read.str_args = ["", "Items", "", ""].map(WolfString::new).to_vec();
+        read
+    };
+    for (s2, expected) in [("", ""), ("Hero", "Hero")] {
+        let mut world = db_world();
+        world.databases = wolf_core::database::Databases::new(Some(database.clone()), None, None);
+        world.variables.set_string(3_000_002, s2);
+        let program = [
+            read(0, 3_000_000),
+            assign_string(3_000_001, "A"),
+            read(1, 3_000_001),
+        ];
+        let world = run_to_end(&program, world);
+        assert_eq!(world.variables.string(0), expected, "S[2] = {s2:?}");
+        assert_eq!(world.variables.string(1), format!("A{expected}"));
+    }
+}
+
+#[test]
+fn a_made_up_cell_read_expands_value_codes() {
+    // The made-up type "Scratch" (kind 3, no database holds it).
+    let read = |op: i32, dest: i32| EventCommand {
+        str_args: ["", "Scratch", "", ""].map(WolfString::new).to_vec(),
+        ..command(250, &[3, 0, 0, db_flags(3, true, true) | (op << 4), dest])
+    };
+    for (cell, s1, expected) in [
+        (r"\s[1]", "", ""),
+        (r"\s[1]", "Item", "Item"),
+        ("Plain", "Item", "Plain"),
+    ] {
+        let mut world = db_world();
+        assert!(world.databases.dynamic.set(
+            "Scratch",
+            0,
+            0,
+            wolf_core::database::DbCell::Str(cell.into()),
+        ));
+        world.variables.set_string(3_000_001, s1);
+        let program = [
+            read(0, 3_000_000),
+            assign_string(3_000_002, "X:"),
+            read(1, 3_000_002),
+        ];
+        let world = run_to_end(&program, world);
+        assert_eq!(
+            world.variables.string(0),
+            expected,
+            "{cell:?} with S[1] = {s1:?}"
+        );
+        assert_eq!(world.variables.string(2), format!("X:{expected}"));
+    }
+}
