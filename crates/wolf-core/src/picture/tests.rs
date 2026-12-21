@@ -1979,6 +1979,49 @@ fn a_zoom_effect_spreads_in_whole_pixels_before_version_three() {
     assert_eq!(edges, Some([286, 69, 1021, 621]));
 }
 
+/// A 50 x 50 picture at (100, 100) mirrored at -85 %, its box spread 200 % about the origin.
+fn mirrored_box(anchor: Anchor, picture_box: PictureBox) -> Option<[i32; 4]> {
+    let mut pictures = box_picture(
+        100,
+        100,
+        PictureChange {
+            zoom_width: Some(-85),
+            zoom_height: Some(-85),
+            anchor: Some(anchor),
+            ..PictureChange::default()
+        },
+    );
+    effect_on_1(
+        &mut pictures,
+        PictureEffect::Zoom {
+            x: 0,
+            y: 0,
+            percent: 200,
+            duration: 0,
+        },
+    );
+    pictures
+        .get(1)
+        .unwrap()
+        .zoomed_box((50, 50), picture_box, (0, 0), 1)
+}
+
+#[test]
+fn a_mirrored_zoom_keeps_the_signed_fraction_on_both_edges_of_every_anchor() {
+    // The signed size is -42.5 and its half -21.25; the near edge moves by the whole-pixel
+    // signed share (-21 and -42 here) and the far edge lies a whole signed size past it. Before
+    // spreading by 200 % about the origin the boxes are x 100 -> 57.5, 121 -> 78.5 and
+    // 142 -> 99.5 (likewise in y).
+    let at = |anchor| mirrored_box(anchor, PictureBox::IntegerOffsets);
+    assert_eq!(at(Anchor::TopLeft), Some([200, 200, 115, 115]));
+    assert_eq!(at(Anchor::Center), Some([242, 242, 157, 157]));
+    assert_eq!(at(Anchor::BottomLeft), Some([200, 284, 115, 199]));
+    assert_eq!(at(Anchor::TopRight), Some([284, 200, 199, 115]));
+    assert_eq!(at(Anchor::BottomRight), Some([284, 284, 199, 199]));
+    assert_eq!(at(Anchor::TopCenter), Some([242, 200, 157, 115]));
+    assert_eq!(at(Anchor::BottomCenter), Some([242, 284, 157, 199]));
+}
+
 #[test]
 fn an_unzoomed_whole_percent_picture_keeps_its_plain_box() {
     let pictures = box_picture(100, 50, PictureChange::default());
