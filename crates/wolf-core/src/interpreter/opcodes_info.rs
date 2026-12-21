@@ -284,11 +284,13 @@ pub(super) fn info_value(
             if field == MOUSE_OVER_FIELD {
                 let screen = scope.vars.known_screen_size();
                 let camera = sources.screen.camera;
-                if sources
-                    .pictures
-                    .get(id)
-                    .is_some_and(|picture| picture.is_offscreen(screen, sources.metrics, camera))
-                {
+                if sources.pictures.get(id).is_some_and(|picture| {
+                    picture.is_offscreen(
+                        screen,
+                        sources.metrics,
+                        (camera, sources.map.compat.picture_box),
+                    )
+                }) {
                     sources.note(BehaviorAnomaly::OffscreenInteractivePicture);
                 }
             }
