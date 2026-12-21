@@ -4,6 +4,22 @@ use super::*;
 use crate::color::OPAQUE_RUN;
 use crate::texture::{BilinearTap, mix_bilinear, with_opacity};
 
+/// Whether a picture's texture is held premultiplied by its alpha (`pma = src.rgb * src.a / 255`),
+/// as the runtime holds a file or window picture from Ver 3.631 on
+/// ([`wolf_core::compat::CompatProfile::pma_picture_textures`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Pma {
+    /// Not premultiplied: the alpha is applied once.
+    Off,
+    /// Premultiplied: a `Multiply` first pass and the second pass (the part of the brightness
+    /// above 255, added) apply the alpha a second time; the other first passes use the
+    /// premultiplied blend factors and apply it once.
+    On,
+    /// A first pass that applies the alpha a second time whatever its blend: the capped layer of a
+    /// premultiplied `Multiply` picture and the excess layer, drawn to be composited later.
+    FirstPass,
+}
+
 /// How a picture's pixels reach the frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Paint {
@@ -14,6 +30,7 @@ pub(super) struct Paint {
     /// Added to the base brightness (effect tint, `0..=255` scale).
     pub(super) tint: [i32; 3],
     pub(super) blend: BlendMode,
+    pub(super) pma: Pma,
 }
 
 impl Paint {
@@ -84,6 +101,10 @@ pub(super) struct PreparedPaint {
     first_plain: bool,
     /// Whether the paint changes no color at all (no brightness change, no second pass).
     untinted: bool,
+    /// Whether the first pass premultiplies the source color by its alpha.
+    premul_first: bool,
+    /// Whether the second pass does.
+    premul_excess: bool,
     pub(super) blend: BlendMode,
 }
 
@@ -109,6 +130,12 @@ impl PreparedPaint {
             has_excess,
             first_plain,
             untinted: first_plain && !has_excess,
+            premul_first: match paint.pma {
+                Pma::Off => false,
+                Pma::On => paint.blend == BlendMode::Multiply,
+                Pma::FirstPass => true,
+            },
+            premul_excess: paint.pma != Pma::Off,
             blend: paint.blend,
         }
     }
@@ -155,6 +182,11 @@ impl PreparedPaint {
     /// The first pass's color: `src` at the capped brightness, its alpha scaled by the opacity.
     #[inline(always)]
     pub(super) fn prepare_color(self, src: Color) -> Color {
+        let src = if self.premul_first {
+            premultiplied(src)
+        } else {
+            src
+        };
         let tinted = self.apply_tint(src);
         if self.opacity == u8::MAX {
             tinted
@@ -167,6 +199,11 @@ impl PreparedPaint {
     /// scaled by the opacity.
     #[inline(always)]
     fn prepare_excess(self, src: Color) -> Color {
+        let src = if self.premul_excess {
+            premultiplied(src)
+        } else {
+            src
+        };
         let lifted = Self::scaled(src, self.excess);
         if self.opacity == u8::MAX {
             lifted
@@ -198,7 +235,7 @@ impl PreparedPaint {
 
     /// Blends an unscaled 1:1 row slice (`src.len() == dst.len()`).
     pub(super) fn blend_unscaled_row(self, src: &[Color], dst: &mut [Color]) {
-        if self.has_excess {
+        if self.has_excess || self.premul_first {
             for (&sp, dp) in src.iter().zip(dst.iter_mut()) {
                 self.blend_pixel(sp, dp);
             }
@@ -591,6 +628,20 @@ fn blend_opaque_saturating_row<const ADD: bool>(src: &[Color], dst: &mut [Color]
     }
     for (&sp, dp) in src_rest.iter().zip(dst_rest.iter_mut()) {
         blend_saturating::<ADD>(sp, dp);
+    }
+}
+
+/// `src` with its color channels multiplied by its alpha (the texture the runtime loads from Ver
+/// 3.631 on), alpha unchanged.
+#[inline(always)]
+fn premultiplied(src: Color) -> Color {
+    let weigh =
+        |value: u8| u8::try_from(div_255(u32::from(value) * u32::from(src.a))).unwrap_or(u8::MAX);
+    Color {
+        r: weigh(src.r),
+        g: weigh(src.g),
+        b: weigh(src.b),
+        a: src.a,
     }
 }
 

@@ -335,3 +335,25 @@ fn the_executable_build_opens_the_font_system_strings() {
     assert!(opened(3, 693));
     assert!(!CompatProfile::latest().font_slot_strings);
 }
+
+#[test]
+fn picture_textures_are_premultiplied_from_ver_3_631() {
+    let by_data = |version| {
+        CompatProfile::from_adjusted_version(version, V230_GAME_DAT_FOOTER).pma_picture_textures
+    };
+    assert!(!by_data(200));
+    assert!(!by_data(362));
+    assert!(by_data(363));
+    assert!(CompatProfile::latest().pma_picture_textures);
+    let by_build = |major, minor| {
+        CompatProfile::latest()
+            .with_executable(Some(ExeVersion { major, minor }))
+            .pma_picture_textures
+    };
+    assert!(!by_build(1, 0));
+    assert!(!by_build(2, 291));
+    assert!(!by_build(3, 396));
+    assert!(!by_build(3, 630));
+    assert!(by_build(3, 631));
+    assert!(by_build(3, 693));
+}

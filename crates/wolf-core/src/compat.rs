@@ -147,6 +147,16 @@ pub const UI_FONT_STAND_IN_VERSION: i32 = 334;
 /// a character's last movement ([`CompatProfile::moving_grace_window`]).
 pub const MOVING_GRACE_VERSION: i32 = 331;
 
+/// First `adjusted_version` (3.63) whose runtime holds a file or window picture's texture
+/// premultiplied by its alpha ([`CompatProfile::pma_picture_textures`]). The build is
+/// [`PMA_PICTURE_FIRST_BUILD`]: Ver 3.631 is the earliest executable seen with it, 3.396 and
+/// every earlier one has none.
+pub const PMA_PICTURE_VERSION: i32 = 363;
+
+/// First Ver 3 build of the executable whose picture textures are premultiplied
+/// ([`CompatProfile::pma_picture_textures`]).
+pub const PMA_PICTURE_FIRST_BUILD: u16 = 631;
+
 /// The highest command 124 picture field of the latest era.
 pub const LATEST_PICTURE_INFO_MAX_FIELD: i32 = 35;
 
@@ -289,6 +299,11 @@ pub struct CompatProfile {
     /// ([`INTEGER_PICTURE_BOX_VERSION`]) unless the executable's version decides
     /// ([`Self::with_executable`]).
     pub picture_box: PictureBox,
+    /// A file or window picture's texture is held premultiplied by its alpha
+    /// ([`PMA_PICTURE_VERSION`], [`PMA_PICTURE_FIRST_BUILD`]): a `Multiply` picture's first pass
+    /// and the part of its brightness above 255, which the second pass adds, apply the alpha a
+    /// second time. A text picture and the other blends are unaffected.
+    pub pma_picture_textures: bool,
     /// What a `\sp[n]` does with the typewriter's overshoot.
     pub inline_speed_overshoot: InlineSpeedOvershoot,
     /// The game's executable is a build before v2.20 (file version `1.0`: v2.02a, v2.10,
@@ -356,6 +371,7 @@ impl CompatProfile {
             } else {
                 PictureBox::IntegerOffsets
             },
+            pma_picture_textures: adjusted_version >= PMA_PICTURE_VERSION,
             picture_info_max_field: picture_info_max_field(adjusted_version),
             inline_speed_overshoot: if adjusted_version < SPEED_DELTA_CLAMP_VERSION {
                 InlineSpeedOvershoot::None
@@ -387,6 +403,12 @@ impl CompatProfile {
                 } else {
                     InlineSpeedOvershoot::SavedPosMap
                 };
+            }
+            if version.major > 3 || (version.major == 3 && version.minor >= PMA_PICTURE_FIRST_BUILD)
+            {
+                self.pma_picture_textures = true;
+            } else if version.major <= 3 {
+                self.pma_picture_textures = false;
             }
             if version.is_pre_v220_game() {
                 self.picture_box = PictureBox::FloatFloor;

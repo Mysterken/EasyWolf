@@ -85,6 +85,9 @@ pub struct Paint {
     pub opacity: u8,
     /// Command 150's blend.
     pub blend: BlendMode,
+    /// Weights each texel's color by its alpha before the brightness
+    /// ([`flag::PMA_TEX`]).
+    pub premul: bool,
 }
 
 impl Paint {
@@ -93,6 +96,7 @@ impl Paint {
         bright: [255; 3],
         opacity: u8::MAX,
         blend: BlendMode::Normal,
+        premul: false,
     };
 
     /// [`Self::PLAIN`] at `opacity`.
@@ -129,6 +133,7 @@ impl Paint {
             ],
             opacity,
             blend,
+            premul: false,
         }
     }
 
@@ -673,6 +678,7 @@ impl<'a> DrawList<'a> {
                     bright: [red, green, blue],
                     opacity,
                     blend,
+                    ..
                 },
             mask_color: [mask_red, mask_green, mask_blue],
             band,
@@ -958,6 +964,7 @@ pub fn instance(
     if mask {
         bits |= flag::MASK;
     }
+    bits |= u32::from(quad.paint.premul) * flag::PMA_TEX;
     let [r, g, b] = quad.mask_color;
     let band = quad.band.map_or(0, |band| {
         bits |= flag::BANDED;

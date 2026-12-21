@@ -5,7 +5,7 @@ use crate::parallel::{Split, row_strips};
 use crate::scratch;
 use crate::texture::{BilinearTap, mix_bilinear};
 
-pub(super) use super::paint::{Paint, PreparedPaint};
+pub(super) use super::paint::{Paint, Pma, PreparedPaint};
 
 /// Angles (tenths of a degree) that are whole turns take Game.exe's
 /// axis-aligned path (the angle is not moving and

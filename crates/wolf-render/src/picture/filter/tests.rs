@@ -254,6 +254,7 @@ impl Borrowed {
             attached: None,
             pattern_last_cell: true,
             picture_box: PictureBox::default(),
+            pma_textures: false,
         }
     }
 }

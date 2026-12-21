@@ -28,6 +28,7 @@ const PRE_TONE: u32 = 64u;
 const BANDED: u32 = 128u;
 const FLOAT_AXIS: u32 = 256u;
 const SHARP_BILINEAR: u32 = 512u;
+const PMA_TEX: u32 = 1024u;
 
 struct VertexIn {
     @builtin(vertex_index) vertex: u32,
@@ -249,15 +250,20 @@ fn tap(input: VertexOut, local: vec2<i32>) -> vec4<u32> {
     if (input.flags.x & BANDED) != 0u && u32(local.y) >= (input.flags.w >> 8u) {
         paint.a = input.flags.w & 255u;
     }
-    return painted(texel, paint);
+    return painted(input, texel, paint);
 }
 
-// The texel brightened and its alpha scaled by `paint` (transparent stays transparent).
-fn painted(texel: vec4<u32>, paint: vec4<u32>) -> vec4<u32> {
+// The texel brightened and its alpha scaled by `paint` (transparent stays transparent). A
+// PMA_TEX texel's color is first weighted by its alpha.
+fn painted(input: VertexOut, texel: vec4<u32>, paint: vec4<u32>) -> vec4<u32> {
     if texel.a == 0u {
         return vec4<u32>(0u);
     }
-    let rgb = min(texel.rgb * paint.rgb / vec3<u32>(255u), vec3<u32>(255u));
+    var color = texel.rgb;
+    if (input.flags.x & PMA_TEX) != 0u {
+        color = div_255(color * vec3<u32>(texel.a));
+    }
+    let rgb = min(color * paint.rgb / vec3<u32>(255u), vec3<u32>(255u));
     return vec4<u32>(rgb, with_opacity(texel.a, paint.a));
 }
 
@@ -301,7 +307,7 @@ fn prepared(input: VertexOut) -> vec4<u32> {
     if (input.flags.x & PRE_TONE) != 0u {
         return texel;
     }
-    return painted(texel, input.paint);
+    return painted(input, texel, input.paint);
 }
 
 // Source-over, premultiplied: blend state (One, OneMinusSrcAlpha) on color and alpha.

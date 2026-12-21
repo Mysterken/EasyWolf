@@ -116,6 +116,7 @@ fn scaled_pictures_match_the_per_pixel_reference() {
         color: [FULL_PERCENT; 3],
         tint: [0; 3],
         blend: BlendMode::Normal,
+        pma: Pma::Off,
     };
     let paints = [
         plain,
@@ -239,6 +240,7 @@ fn opaque_chunked_add_and_subtract_match_per_pixel_reference() {
                 color: [FULL_PERCENT; 3],
                 tint: [0; 3],
                 blend,
+                pma: Pma::Off,
             };
             for at in [(2, 1), (-3, 0), (8, 2)] {
                 let src = Rect::new(0, 0, width, height);
@@ -381,6 +383,7 @@ fn the_screen_tone_tints_negative_pictures_and_spares_positive_ones() {
         attached: None,
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
+        pma_textures: false,
     };
     let mut fb = FrameBuffer::new(8, 4);
     // The host's frame: the scene with the map-object pictures in it,
@@ -960,6 +963,7 @@ fn a_mirrored_picture_matches_the_per_pixel_path() {
         color: [FULL_PERCENT; 3],
         tint: [0; 3],
         blend: BlendMode::Normal,
+        pma: Pma::Off,
     };
     let tinted = Paint {
         tint: [1, 0, 0],
@@ -992,6 +996,7 @@ fn a_mirrored_rotation_turns_the_image_back_to_front() {
         color: [FULL_PERCENT; 3],
         tint: [0; 3],
         blend: BlendMode::Normal,
+        pma: Pma::Off,
     };
     let drawn = |flip: (bool, bool)| {
         let mut fb = FrameBuffer::new(4, 2);
@@ -1062,6 +1067,7 @@ fn a_blink_over_full_color_brightens_toward_white() {
         color: [color; 3],
         tint: [tint; 3],
         blend: BlendMode::Normal,
+        pma: Pma::Off,
     };
     let texture = Color::rgb(100, 60, 0);
     assert_eq!(paint(100, 0).tinted(texture), texture, "at rest");
@@ -1153,6 +1159,7 @@ fn picture_quads(pictures: &Pictures, images: &HashMap<String, Texture>) -> Vec<
         attached: None,
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
+        pma_textures: false,
     };
     let mut list = crate::gpu::DrawList::new(Color::BLACK);
     let mut keys = |_: &str, texture: &Texture| crate::gpu::TextureKey::of_texture(texture);
@@ -3089,6 +3096,7 @@ fn every_paint() -> Vec<Paint> {
                     color,
                     tint,
                     blend,
+                    pma: Pma::Off,
                 });
             }
         }
@@ -3158,6 +3166,7 @@ fn off_frame_and_oversized_squares_and_gradients_draw_correctly() {
         color: [FULL_PERCENT; 3],
         tint: [0; 3],
         blend: BlendMode::Normal,
+        pma: Pma::Off,
     };
     let draw = |shape, at, size| {
         let mut fb = backdrop.clone();
@@ -3419,6 +3428,7 @@ fn the_scanline_clipped_rotation_matches_the_per_pixel_reference() {
         color: [100; 3],
         tint: [0; 3],
         blend: BlendMode::Normal,
+        pma: Pma::Off,
     };
     let mut compared = 0;
     for src in [
@@ -3469,6 +3479,7 @@ fn a_rotation_of_a_cell_clear_of_the_content_draws_nothing() {
         color: [100; 3],
         tint: [0; 3],
         blend: BlendMode::Normal,
+        pma: Pma::Off,
     };
     let mut frame = FrameBuffer::new(16, 16);
     frame.clear(Color::rgb(0, 0, 255));
@@ -3638,6 +3649,7 @@ fn stretched_layer(bilinear: bool, nearest: bool) -> (Vec<u8>, Vec<crate::gpu::F
         attached: None,
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
+        pma_textures: false,
     };
     let mut fb = FrameBuffer::new(4, 2);
     let mut list = crate::gpu::DrawList::new(Color::BLACK);
@@ -3728,6 +3740,7 @@ fn plain_paint() -> Paint {
         color: [FULL_PERCENT; 3],
         tint: [0; 3],
         blend: BlendMode::Normal,
+        pma: Pma::Off,
     }
 }
 
@@ -3844,6 +3857,7 @@ fn a_direct_bilinear_draw_equals_the_reference_for_every_paint() {
             color: [200, 100, 30],
             tint: [0, 30, 60],
             blend: BlendMode::Subtract,
+            pma: Pma::Off,
         },
     ];
     for paint in paints {
@@ -3913,6 +3927,7 @@ fn a_bilinear_layer_leaves_the_frame_the_resampled_reference_would() {
         attached: None,
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
+        pma_textures: false,
     };
     let mut drawn = backdrop(40, 24);
     for slot in PictureSlot::VER2_STACK {
@@ -4103,6 +4118,7 @@ fn a_cached_stretch_draws_the_frame_the_direct_bilinear_draw_does() {
         attached: None,
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
+        pma_textures: false,
     };
     let frame = |layer: PictureLayer| {
         let mut drawn = backdrop(40, 24);
@@ -4262,6 +4278,7 @@ fn text_frame(
         attached: None,
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
+        pma_textures: false,
     };
     let mut drawn = backdrop(96 * scale, 48 * scale);
     for slot in PictureSlot::VER2_STACK {
@@ -4450,6 +4467,7 @@ mod gpu_bakes {
                 attached: None,
                 pattern_last_cell: true,
                 picture_box: PictureBox::default(),
+                pma_textures: false,
             }
         }
     }
@@ -4876,6 +4894,7 @@ fn parity_paints() -> [Paint; 2] {
         color: [100, 80, 120],
         tint: [10, 0, 5],
         blend: BlendMode::Normal,
+        pma: Pma::Off,
     };
     [
         base,
@@ -5054,6 +5073,7 @@ fn stretched_add_and_subtract_rows_match_the_per_pixel_reference() {
                 color,
                 tint: [0; 3],
                 blend,
+                pma: Pma::Off,
             };
             let mut expected = FrameBuffer::new(80, 1);
             expected.pixels.clone_from(&under);
@@ -5081,6 +5101,7 @@ fn a_bilinear_draw_at_the_cells_own_size_is_the_nearest_copy() {
         color: [60, 100, 140],
         tint: [10, 0, 0],
         blend: BlendMode::Add,
+        pma: Pma::Off,
     };
     for src in [
         Rect::new(0, 0, 13, 11),
@@ -5230,6 +5251,7 @@ fn a_masked_picture_is_clipped_where_the_mask_hides_and_others_are_not() {
         attached: None,
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
+        pma_textures: false,
     };
     let red = Color::rgb(255, 0, 0);
     let draw = |mask| {
@@ -5321,6 +5343,7 @@ fn a_negative_pattern_draws_the_last_cell_only_from_version_300() {
             attached: None,
             pattern_last_cell: compat.picture_pattern_last_cell,
             picture_box: compat.picture_box,
+            pma_textures: compat.pma_picture_textures,
         };
         for slot in PictureSlot::VER2_STACK {
             layer.draw(&mut fb, slot);
@@ -5374,6 +5397,7 @@ fn covered_box(
         mask: None,
         attached: None,
         picture_box,
+        pma_textures: false,
     };
     for slot in PictureSlot::VER2_STACK {
         layer.draw(&mut fb, slot);
@@ -5507,6 +5531,191 @@ fn a_window_box_with_no_height_or_width_keeps_its_other_side() {
             assert_eq!(unmoved, ((320, 93), drawn), "{picture_box:?}");
             let moved = placed_box(size, (7, 5), picture_box);
             assert_eq!(moved, ((327, 98), drawn), "{picture_box:?}");
+        }
+    }
+}
+
+/// A translucent source pixel and the frame pixel under it for the premultiplied-texture tests.
+const PMA_SOURCE: Color = Color {
+    r: 200,
+    g: 100,
+    b: 50,
+    a: 128,
+};
+const PMA_UNDER: Color = Color::rgb(180, 90, 240);
+
+/// `paint` drawn over [`PMA_UNDER`] with [`PMA_SOURCE`].
+fn pma_drawn(paint: Paint) -> Color {
+    let mut fb = FrameBuffer::new(1, 1);
+    fb.clear(PMA_UNDER);
+    paint.put(&mut fb, 0, 0, PMA_SOURCE);
+    fb.get_pixel(0, 0).unwrap()
+}
+
+/// The premultiplied texel: color weighted by its alpha, alpha unchanged.
+fn pma_texel() -> Color {
+    let weigh =
+        |value: u8| u8::try_from(div_255(u32::from(value) * u32::from(PMA_SOURCE.a))).unwrap();
+    Color {
+        r: weigh(PMA_SOURCE.r),
+        g: weigh(PMA_SOURCE.g),
+        b: weigh(PMA_SOURCE.b),
+        a: PMA_SOURCE.a,
+    }
+}
+
+#[test]
+fn a_premultiplied_multiply_applies_the_texture_alpha_twice() {
+    for opacity in [255, 128] {
+        // Percentages 100/150/80: brightness 255/382/204, the excess 127 in green.
+        let paint = Paint {
+            opacity,
+            color: [100, 150, 80],
+            tint: [0; 3],
+            blend: BlendMode::Multiply,
+            pma: Pma::On,
+        };
+        let a_eff = u32::from(crate::texture::with_opacity(pma_texel(), opacity).a);
+        let pma = pma_texel();
+        let scaled = |value: u8, bright: u32| u32::from(value) * bright / 255;
+        let tinted = [scaled(pma.r, 255), scaled(pma.g, 255), scaled(pma.b, 204)];
+        let under = [PMA_UNDER.r, PMA_UNDER.g, PMA_UNDER.b].map(u32::from);
+        let first: Vec<u32> = under
+            .iter()
+            .zip(tinted)
+            .map(|(&dst, src)| div_255(dst * (255 - a_eff + div_255(src * a_eff))))
+            .collect();
+        let excess_green = scaled(pma.g, 127);
+        let expected = [
+            first[0],
+            (first[1] + div_255(excess_green * a_eff)).min(255),
+            first[2],
+        ];
+        let drawn = pma_drawn(paint);
+        assert_eq!(
+            [drawn.r, drawn.g, drawn.b].map(u32::from),
+            expected,
+            "opacity {opacity}"
+        );
+        // Without the premultiplication the texture alpha is applied once.
+        let single = pma_drawn(Paint {
+            pma: Pma::Off,
+            ..paint
+        });
+        assert!(
+            [single.r, single.g, single.b].map(u32::from) != expected,
+            "opacity {opacity}"
+        );
+    }
+}
+
+#[test]
+fn a_premultiplied_texture_applies_the_alpha_once_in_the_first_pass_of_other_blends() {
+    for blend in [BlendMode::Normal, BlendMode::Add, BlendMode::Subtract] {
+        let plain = Paint {
+            opacity: 200,
+            color: [100, 100, 100],
+            tint: [0; 3],
+            blend,
+            pma: Pma::Off,
+        };
+        assert_eq!(
+            pma_drawn(Paint {
+                pma: Pma::On,
+                ..plain
+            }),
+            pma_drawn(plain),
+            "{blend:?}: no double alpha without excess"
+        );
+        // Green at 150 %: the first pass is the plain one, then 127 of premultiplied green is
+        // added, whatever the blend.
+        let bright = Paint {
+            color: [100, 150, 100],
+            ..plain
+        };
+        let first = pma_drawn(Paint {
+            pma: Pma::On,
+            color: [100, 100, 100],
+            ..plain
+        });
+        let mut want = first;
+        let lifted = Color {
+            g: u8::try_from(u32::from(pma_texel().g) * 127 / 255).unwrap(),
+            ..Color::rgb(0, 0, 0)
+        };
+        blend_non_normal(
+            crate::texture::with_opacity(
+                Color {
+                    a: PMA_SOURCE.a,
+                    ..lifted
+                },
+                200,
+            ),
+            &mut want,
+            BlendMode::Add,
+        );
+        assert_eq!(
+            pma_drawn(Paint {
+                pma: Pma::On,
+                ..bright
+            }),
+            want,
+            "{blend:?}: the excess is added with the alpha twice"
+        );
+    }
+}
+
+#[test]
+fn premultiplication_leaves_text_and_old_builds_alone() {
+    let mut pictures = Pictures::default();
+    let multiplied = PictureChange {
+        blend: Some(BlendMode::Multiply),
+        color: Some([100, 150, 80]),
+        ..at(0, 0)
+    };
+    show(&mut pictures, 1, file("sheet.png"), multiplied.clone());
+    let hi = PictureSource::Text(expand("Hi", |_, _| None));
+    show(
+        &mut pictures,
+        2,
+        hi,
+        PictureChange {
+            x: Some(8),
+            ..multiplied
+        },
+    );
+    let images = textures(&[("sheet.png", solid(4, 4, PMA_SOURCE))]);
+    let draw = |pma_textures| {
+        let mut fb = FrameBuffer::new(32, 16);
+        fb.clear(PMA_UNDER);
+        let layer = PictureLayer {
+            fonts: &bitmap(),
+            pictures: &pictures,
+            textures: &images,
+            images: &HashMap::new(),
+            scroll: (0, 0),
+            origin: (0, 0),
+            scale: 1,
+            order: PictureOrder::AfterScene,
+            bilinear: false,
+            bilinear_cache: None,
+            filtered: None,
+            text_cache: None,
+            mask: None,
+            attached: None,
+            pattern_last_cell: true,
+            picture_box: PictureBox::default(),
+            pma_textures,
+        };
+        layer.draw(&mut fb, PictureSlot::AfterScene);
+        fb
+    };
+    let (off, on) = (draw(false), draw(true));
+    // The file picture's pixels change, the text picture's (right of x = 8) do not.
+    assert!(off.get_pixel(1, 1) != on.get_pixel(1, 1));
+    for x in 8..32 {
+        for y in 0..16 {
+            assert_eq!(off.get_pixel(x, y), on.get_pixel(x, y), "({x}, {y})");
         }
     }
 }

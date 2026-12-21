@@ -43,6 +43,10 @@ pub mod flag {
     /// With [`FLOAT_AXIS`]: each texel stays a crisp block, blended only across the one target
     /// pixel its edge crosses, and never past the cell.
     pub const SHARP_BILINEAR: u32 = 1 << 9;
+    /// The texel is held premultiplied by its alpha: its color is weighted by the texel's alpha
+    /// again before the brightness (a file or window picture from Ver 3.631 on, in the passes
+    /// that apply the alpha twice).
+    pub const PMA_TEX: u32 = 1 << 10;
 }
 
 /// One quad as the vertex shader reads it (an instance of six vertices, two triangles: top-left /

@@ -279,6 +279,7 @@ pub(super) fn text_texture(
         color: [FULL_PERCENT; 3],
         tint: [0; 3],
         blend: BlendMode::Normal,
+        pma: Pma::Off,
     };
     draw_text_box(&mut canvas, laid_out, fonts, images, (0, 0), (paint, pass));
     Texture::from_rgba(canvas.width, canvas.height, canvas.pixels).unwrap_or_default()
@@ -347,6 +348,7 @@ pub(super) fn padded_text_texture(
                 color: [FULL_PERCENT; 3],
                 tint: [0; 3],
                 blend: BlendMode::Normal,
+                pma: Pma::Off,
             };
             let origin = to_i32(reach);
             draw_text_box(

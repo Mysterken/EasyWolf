@@ -405,6 +405,7 @@ fn draw_both(
         attached: None,
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
+        pma_textures: false,
     };
     let mut cpu = FrameBuffer::new(FRAME.0, FRAME.1);
     cpu.clear(CLEAR);
@@ -525,6 +526,7 @@ fn a_stacked_scene_with_pictures_between_its_passes_matches_the_cpu() {
         attached: None,
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
+        pma_textures: false,
     };
     let mut cpu = FrameBuffer::new(FRAME.0, FRAME.1);
     let mut draw = |frame: &mut FrameBuffer, slot: PictureSlot| layer.draw(frame, slot);
@@ -619,6 +621,7 @@ fn attached_pictures_are_drawn_with_their_characters_like_the_cpu() {
             attached: Some(&placed),
             pattern_last_cell: true,
             picture_box: PictureBox::default(),
+            pma_textures: false,
         };
         let mut scene = scene(&assets, &entities);
         scene.character_pictures = Some(layer);

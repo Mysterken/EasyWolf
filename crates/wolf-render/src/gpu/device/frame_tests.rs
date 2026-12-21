@@ -281,6 +281,7 @@ fn draw_both_over(
         attached: None,
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
+        pma_textures: false,
     };
     let slots = [
         PictureSlot::BehindGround,
@@ -428,6 +429,7 @@ fn a_legacy_scene_with_its_inset_pictures_matches_the_cpu() {
         attached: None,
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
+        pma_textures: false,
     };
     let mut cpu = FrameBuffer::new(frame.0, frame.1);
     let mut behind = |dest: &mut FrameBuffer| layer.draw(dest, PictureSlot::BehindGround);
@@ -495,6 +497,7 @@ fn zoomed_scenes(
             attached: None,
             pattern_last_cell: true,
             picture_box: PictureBox::default(),
+            pma_textures: false,
         };
         let mut cpu = FrameBuffer::new(frame.0, frame.1);
         if order == PictureOrder::AfterScene {
@@ -777,4 +780,123 @@ fn a_bake_shifted_across_the_frames_edges_draws_the_cpus_pixels() {
             assert_close(&on_gpu, &on_cpu, 3);
         }
     }
+}
+
+/// A texture of the given size whose alpha steps across its columns (`0` to `255`) over varied
+/// colors, so a premultiplication shows in every row.
+fn translucent_texture(width: u32, height: u32) -> Texture {
+    let pixels = (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
+        .map(|(x, y)| Color {
+            r: u8::try_from((x * 37 + y * 11) % 256).unwrap_or(0),
+            g: u8::try_from((x * 13 + y * 29 + 90) % 256).unwrap_or(0),
+            b: u8::try_from(255 - (x * 17 + y * 5) % 256).unwrap_or(0),
+            a: u8::try_from(x * 255 / (width - 1)).unwrap_or(255),
+        })
+        .collect();
+    Texture::from_rgba(width, height, pixels).expect("a sized texture")
+}
+
+/// File and window pictures of every blend, at full and partial opacity and over-bright, with
+/// translucent textures.
+fn pma_pictures() -> Pictures {
+    let mut pictures = Pictures::default();
+    let look = |blend, color, opacity, (x, y)| PictureChange {
+        blend: Some(blend),
+        color: Some(color),
+        opacity: Some(opacity),
+        ..at(x, y)
+    };
+    let cases = [
+        (BlendMode::Multiply, [100, 150, 80], 255),
+        (BlendMode::Multiply, [100, 150, 80], 128),
+        (BlendMode::Multiply, [150, 100, 80], 255),
+        (BlendMode::Normal, [150, 100, 120], 255),
+        (BlendMode::Add, [120, 160, 190], 200),
+        (BlendMode::Subtract, [160, 100, 100], 255),
+        (BlendMode::Normal, [100, 100, 100], 255),
+        (BlendMode::Add, [100, 100, 100], 255),
+    ];
+    for (n, (blend, color, opacity)) in (1..).zip(cases) {
+        let row = (n - 1) / 4;
+        let column = (n - 1) % 4;
+        let place = (4 + column * 28, 4 + row * 40);
+        show(
+            &mut pictures,
+            n,
+            file("alpha"),
+            look(blend, color, opacity, place),
+        );
+        let window = PictureSource::Window {
+            file: "alpha".to_owned(),
+            width: 24,
+            height: 18,
+        };
+        show(
+            &mut pictures,
+            n + 10,
+            window,
+            look(blend, color, opacity, (place.0, place.1 + 20)),
+        );
+    }
+    pictures
+}
+
+/// `pictures` drawn by the CPU and the GPU with premultiplied picture textures on or off:
+/// (gpu, cpu).
+fn draw_pma(
+    gpu: &mut GpuRenderer,
+    pictures: &Pictures,
+    pma_textures: bool,
+) -> (FrameBuffer, FrameBuffer) {
+    let fonts = bitmap_fonts();
+    let images = InlineImages::new();
+    let textures = HashMap::from([("alpha".to_owned(), translucent_texture(24, 18))]);
+    let layer = PictureLayer {
+        fonts: &fonts,
+        pictures,
+        textures: &textures,
+        images: &images,
+        scroll: (0, 0),
+        origin: (0, 0),
+        scale: 1,
+        order: PictureOrder::AfterScene,
+        bilinear: false,
+        bilinear_cache: None,
+        filtered: None,
+        text_cache: None,
+        mask: None,
+        attached: None,
+        pattern_last_cell: true,
+        picture_box: PictureBox::default(),
+        pma_textures,
+    };
+    let background = opaque_background();
+    let whole = Rect::new(0, 0, FRAME.0, FRAME.1);
+    let mut cpu = FrameBuffer::new(FRAME.0, FRAME.1);
+    cpu.clear(CLEAR);
+    background.blit_rect(&mut cpu, 0, 0, whole);
+    layer.draw(&mut cpu, PictureSlot::AfterScene);
+    let mut bakes = PictureBakes::new();
+    bakes.prepare(&layer, PictureSlot::AfterScene, FRAME, 0);
+    let mut list = DrawList::new(CLEAR);
+    let texref = list.texture_by_content(&background);
+    list.blit(texref, whole, (0, 0), Paint::PLAIN);
+    let mut keys = |_: &str, texture: &Texture| TextureKey::of_texture(texture);
+    layer.gpu_quads_baked(&mut list, PictureSlot::AfterScene, FRAME, &mut keys, &bakes);
+    (rendered(gpu, &list, FRAME), cpu)
+}
+
+#[test]
+fn premultiplied_picture_textures_draw_alike_on_the_gpu_and_the_cpu() {
+    let Some(mut gpu) = renderer() else { return };
+    let pictures = pma_pictures();
+    let (plain_gpu, plain_cpu) = draw_pma(&mut gpu, &pictures, false);
+    assert_close(&plain_gpu, &plain_cpu, 3);
+    let (on_gpu, on_cpu) = draw_pma(&mut gpu, &pictures, true);
+    assert!(
+        on_cpu.pixels != plain_cpu.pixels,
+        "the premultiplication changes the draw"
+    );
+    assert_close(&on_gpu, &on_cpu, 3);
 }
