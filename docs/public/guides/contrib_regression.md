@@ -139,6 +139,21 @@ When the native frames and the engine frames differ in size but have the same as
 
 `tools/visual_diff.py` holds the font- and noise-tolerant block diff and the per-game result card that such comparisons write, and `python3 tools/candidates.py visual SUMMARY.json` turns the cards' summary into ledger cards: `visual_diff` (or `noise` for a checkpoint whose runs disagree), `boot_native_fail` for a game that never presents a frame and `harness_fail` for one that cannot be compared.
 
+### Replaying a recorded random sequence
+
+Random movement and command 121's random operator make a native run differ from a replay. `--rng-tape FILE` feeds the replay the rolls recorded from that run:
+
+```bash
+just golden-game --game-dir path/to/game --script script.toml --native-dir bursts/run1 --rng-tape bursts/run1/rng_tape.json
+```
+
+- **File:** JSON with `"schema_version": 1`, `initial_seed` (a number or `null`) and `rolls`, whose entries each hold a value `v`. Other fields are ignored.
+- **Past the last roll:** a generator seeded with `initial_seed` takes over, and each of its draws counts as a fallback.
+- **Report:** the run prints the rolls consumed and the fallbacks, and `--json` adds them as `rng_tape`.
+- **One target:** a tape records one run, so the flag is refused with more than one target.
+
+Without the flag the replay uses the engine's own generator.
+
 ### Golden Checkpoint Invariants:
 - **Pixel Match Threshold:** A frame checkpoint passes when **≥ 98.0%** of evaluated pixels match the reference golden captured from `Game.exe`.
 - **Regression Detection:** When running with `--against baseline.json`, any drop in match rate greater than 0.5% fails the build.
