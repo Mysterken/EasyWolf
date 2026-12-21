@@ -1301,8 +1301,7 @@ impl FontEngine {
     }
 
     /// [`Self::draw_glyph`] as `paint` says: the shadow first, then the
-    /// border, then the face (the shadow of the face
-    /// alone, whether it also follows the border is not confirmed).
+    /// border, then the face. A bordered glyph's shadow is as wide as its border.
     pub fn draw_glyph_painted(
         &self,
         dest: &mut FrameBuffer,
@@ -1334,7 +1333,13 @@ impl FontEngine {
                 dest,
                 at,
                 (slot, c, size),
-                (0, paint.smooth, Place::PLAIN),
+                (
+                    paint
+                        .border
+                        .map_or(0, |(width, _)| width.min(MAX_BORDER_WIDTH)),
+                    paint.smooth,
+                    Place::PLAIN,
+                ),
                 alpha(color),
             );
         }
