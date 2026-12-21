@@ -610,11 +610,19 @@ mod tests {
         let mut atlas = ShelfAtlas::new(AtlasConfig::default());
         atlas.begin_frame();
         for key in 0..36_u64 {
-            let size = if key % 2 == 0 { (1280, 720) } else { (960, 720) };
+            let size = if key % 2 == 0 {
+                (1280, 720)
+            } else {
+                (960, 720)
+            };
             let placed = atlas.place(TextureKey(key), size);
             assert!(placed.is_ok(), "layer {key} {size:?}: {placed:?}");
         }
-        assert_eq!(atlas.page_count(), 0, "full-screen layers take no page space");
+        assert_eq!(
+            atlas.page_count(),
+            0,
+            "full-screen layers take no page space"
+        );
     }
 
     #[test]

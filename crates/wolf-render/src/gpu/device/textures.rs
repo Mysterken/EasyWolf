@@ -128,6 +128,14 @@ impl AtlasTextures {
             );
             return None;
         }
+        let limit = device.limits().max_texture_dimension_2d;
+        if size.0.max(size.1) > limit {
+            log::warn!(
+                "{}: texture {key:?} {size:?} is past the device limit",
+                self.label
+            );
+            return None;
+        }
         let placed = match self.atlas.place_revision(key, size, revision) {
             Ok(placed) => placed,
             Err(error) => {
@@ -524,6 +532,26 @@ mod tests {
         let page = read_texture(&device, &queue, &atlas.pages[0].texture).unwrap();
         assert_holds(&page, first.origin, size, 1);
         assert_holds(&page, second.origin, size, 2);
+    }
+
+    #[test]
+    fn a_texture_past_the_device_limit_gets_no_place_instead_of_a_panic() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("skipped: no wgpu adapter");
+            return;
+        };
+        let gpu = (&device, &queue);
+        let limit = device.limits().max_texture_dimension_2d;
+        let mut atlas = textures(AtlasConfig::default());
+        atlas.atlas.begin_frame();
+        let size = (1, limit + 1);
+        let bytes = pattern(size, 1);
+        assert!(
+            atlas
+                .resolve(gpu, (TextureKey(1), 0), &bytes, size)
+                .is_none()
+        );
+        assert_eq!(atlas.standalone_count(), 0);
     }
 
     #[test]

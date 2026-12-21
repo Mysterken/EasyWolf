@@ -55,6 +55,18 @@ impl TextureKey {
         Self::content(1, size, bytes)
     }
 
+    /// The key of the `(x, y, width, height)` part of the texture `key` names, for a texture too
+    /// large for the device that only that part of is uploaded.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn of_crop(key: Self, (x, y, width, height): (u32, u32, u32, u32)) -> Self {
+        let mut hash = Fnv::new();
+        hash.write_u64(2);
+        hash.write_u64(key.0);
+        hash.write_u64(u64::from(x) << 32 | u64::from(y));
+        hash.write_u64(u64::from(width) << 32 | u64::from(height));
+        Self(hash.0 | CONTENT)
+    }
+
     fn content(kind: u64, (width, height): (u32, u32), bytes: &[u8]) -> Self {
         let mut hash = Fnv::new();
         hash.write_u64(kind);

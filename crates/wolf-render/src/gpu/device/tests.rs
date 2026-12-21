@@ -167,6 +167,25 @@ fn mask_quads_paint_their_color_by_coverage() {
 }
 
 #[test]
+fn a_texture_taller_than_the_device_takes_still_draws_the_cells_asked_for() {
+    let Some(mut gpu) = renderer() else { return };
+    let limit = gpu.max_texture_size();
+    let texture = patterned(3, limit + 2, 5);
+    let mut cpu = cleared(SIZE, BACKGROUND);
+    let mut list = DrawList::new(BACKGROUND);
+    let t = list.texture(TextureKey::of_texture(&texture), &texture);
+    for (src, at) in [
+        (Rect::new(0, 0, 3, 4), (4, 3)),
+        (Rect::new(1, limit - 2, 2, 4), (20, 9)),
+        (Rect::new(0, limit - 2, 3, 4), (40, 20)),
+    ] {
+        texture.blit_rect(&mut cpu, at.0, at.1, src);
+        list.blit(t, src, at, Paint::PLAIN);
+    }
+    assert_close(&rendered(&mut gpu, &list, SIZE), &cpu, 1);
+}
+
+#[test]
 fn atlas_pages_that_grow_between_frames_draw_the_same_pixels() {
     let Some(mut full) = renderer() else { return };
     let small = AtlasConfig {
