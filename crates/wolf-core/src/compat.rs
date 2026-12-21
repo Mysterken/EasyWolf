@@ -130,10 +130,11 @@ pub const BORDER_WIDTH_CODE_VERSION: i32 = 300;
 /// `\ay[n]` also resets the line's height so far from this version (2.20) on.
 pub const AY_RESETS_LINE_HEIGHT_VERSION: i32 = 220;
 
-/// First `adjusted_version` whose stand-in for a font name the host does not know is the UI face
-/// rather than the fixed-pitch Japanese one. Below it the runtime asks GDI for a fixed-pitch
-/// font; from here on the stand-in is not settled and the earlier choice is kept.
-pub const UI_FONT_STAND_IN_VERSION: i32 = 300;
+/// First `adjusted_version` (3.34) whose stand-in for a font name the host does not know is the
+/// UI face rather than the fixed-pitch Japanese one. Below it the runtime hands the name to GDI
+/// with a fixed-pitch request, as a 3.27 game shows; the data of 3.34 is the oldest seen to take
+/// the UI face.
+pub const UI_FONT_STAND_IN_VERSION: i32 = 334;
 
 /// First `adjusted_version` whose command 124 "Moving?" field also counts the grace window after
 /// a character's last movement ([`CompatProfile::moving_grace_window`]).
