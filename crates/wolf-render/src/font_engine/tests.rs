@@ -897,6 +897,24 @@ fn a_border_is_not_drawn_with_width_zero_and_sits_over_the_shadow() {
 }
 
 #[test]
+fn a_bordered_glyphs_shadow_is_as_wide_as_its_border() {
+    let fonts = engine();
+    let mut face = canvas();
+    fonts.draw_glyph(&mut face, (10, 10), 0, 'm', 32, Color::WHITE);
+    let (_, y0, x1, _) = ink(&face).unwrap();
+    let paint = GlyphPaint {
+        border: Some((1, Color::BLUE)),
+        shadow: Some(Color::RED),
+        ..GlyphPaint::new(Color::WHITE)
+    };
+    let mut fb = canvas();
+    fonts.draw_glyph_painted(&mut fb, (10, 10), 0, 'm', 32, &paint);
+    // One past the border: the shadow of the bordered glyph.
+    let beyond = fb.get_pixel(x1 + 2, y0 + 8).unwrap();
+    assert!(beyond.a > 0 && beyond.r > 0 && beyond.b == 0, "{beyond:?}");
+}
+
+#[test]
 fn without_smoothing_coverage_is_all_or_nothing() {
     let fonts = engine();
     let smooth = GlyphPaint::new(Color::WHITE);
