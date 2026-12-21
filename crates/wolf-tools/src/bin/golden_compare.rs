@@ -84,8 +84,8 @@
 //! and releases it.
 //!
 //! A script may start from a saved game: `seed_save = "load_seed"` names a folder (relative to the target's)
-//! whose `Save/` holds the `SaveData*.sav` and `System.sav` Game.exe starts with; the replay writes the same files
-//! into its in-memory saves before the first tick, and its `oracle` steps compare the engine's live variables with
+//! whose `Save/` holds the `*.sav` files Game.exe starts with (`SaveData*.sav`, `System.sav` and any other); the
+//! replay writes the same files into its in-memory saves before the first tick, and its `oracle` steps compare the engine's live variables with
 //! them. `goldens_dir = "goldens_load"` keeps the script's goldens (and, as `renders_load/`, its renders) apart
 //! from `goldens/`. Such a script is a `--target` of its own (`sample_load`, `v3_load`, `v300_utf8_load`, `v300_utf8_load_z`) that the default run
 //! leaves out, so `just golden-all` scores the same checkpoints as before; `just golden-load` runs them. The `*_load_eng`
@@ -1614,7 +1614,7 @@ fn save_golden_plan_json(save: &SaveGolden, scripts: &[PathBuf]) -> Step<String>
 struct SeedSave {
     /// `<target>/<seed_save>/Save`, where the oracle reads the same files from.
     dir: PathBuf,
-    /// Every `SaveData*.sav` and `System.sav` of it, by file name.
+    /// Every `*.sav` of it, by file name.
     files: Vec<(String, Vec<u8>)>,
 }
 
@@ -1630,24 +1630,28 @@ impl SeedSave {
         let mut files = Vec::new();
         for entry in entries.filter_map(Result::ok) {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let wanted =
-                name == "System.sav" || (name.starts_with("SaveData") && name.ends_with(".sav"));
-            if wanted && entry.path().is_file() {
+            if name.ends_with(".sav") && entry.path().is_file() {
                 let bytes = std::fs::read(entry.path())
                     .map_err(|error| format!("seed_save: {name}: {error}"))?;
                 files.push((name, bytes));
             }
         }
         files.sort();
-        if !files.iter().any(|(name, _)| name != "System.sav")
-            || !files.iter().any(|(name, _)| name == "System.sav")
+        let seed = Self { dir, files };
+        // A game may keep its system data under another name or none; `System.sav` alone holds no save.
+        if seed.files.is_empty()
+            || (seed.bytes("System.sav").is_some()
+                && !seed
+                    .files
+                    .iter()
+                    .any(|(name, _)| name.starts_with("SaveData")))
         {
             return Err(format!(
-                "seed_save: {} needs SaveData*.sav and System.sav",
-                dir.display()
+                "seed_save: {} needs a *.sav file, and a SaveData*.sav beside System.sav",
+                seed.dir.display()
             ));
         }
-        Ok(Some(Self { dir, files }))
+        Ok(Some(seed))
     }
 
     /// The seed of a catalog checkpoint: its `SaveData01.sav` (Data 1, the slot the load path chooses) and `System.sav`.
@@ -5507,7 +5511,7 @@ mod tests {
     }
 
     #[test]
-    fn a_seed_without_a_save_or_the_system_data_is_refused_and_no_key_is_no_seed() {
+    fn a_seed_of_system_sav_alone_is_refused_and_no_key_is_no_seed() {
         let plain = script_of("[[step]]\nwait_ms = 1\n");
         assert!(SeedSave::load(Path::new("."), &plain).unwrap().is_none());
         let scratch = Scratch::new("seed_refused");
@@ -5520,12 +5524,51 @@ mod tests {
             SeedSave::load(&scratch.0, &seeded_script()).is_err(),
             "no save"
         );
-        seed_folder(&scratch, &[("SaveData01.sav", b"one")]);
-        std::fs::remove_file(scratch.0.join("seed/Save/System.sav")).unwrap();
-        assert!(
-            SeedSave::load(&scratch.0, &seeded_script()).is_err(),
-            "no system data"
+    }
+
+    /// The names `SeedSave::load` reads out of a seed folder holding `files`, checked against the in-memory saves.
+    fn loaded_seed_names(tag: &str, files: &[(&str, &[u8])]) -> Vec<String> {
+        let scratch = Scratch::new(tag);
+        seed_folder(&scratch, files);
+        let seed = SeedSave::load(&scratch.0, &seeded_script())
+            .unwrap()
+            .unwrap();
+        let saves = seeded_saves(Some(&seed));
+        for (name, bytes) in &seed.files {
+            assert_eq!(saves.file(&format!("Save/{name}")).as_ref(), Some(bytes));
+        }
+        seed.files.into_iter().map(|(name, _)| name).collect()
+    }
+
+    #[test]
+    fn a_seed_of_numbered_saves_alone_is_read() {
+        let names = loaded_seed_names("seed_numbered", &[("SaveData01.sav", b"one")]);
+        assert_eq!(names, ["SaveData01.sav"]);
+    }
+
+    #[test]
+    fn every_sav_file_of_a_seed_without_system_sav_is_read() {
+        let names = loaded_seed_names(
+            "seed_other_system",
+            &[
+                ("SystemData.sav", b"sys"),
+                ("SaveData01.sav", b"one"),
+                ("GalleryData.sav", b"cg"),
+                ("Other.txt", b"no"),
+            ],
         );
+        assert_eq!(
+            names,
+            ["GalleryData.sav", "SaveData01.sav", "SystemData.sav"]
+        );
+    }
+
+    #[test]
+    fn a_seed_folder_without_any_sav_file_is_refused() {
+        let scratch = Scratch::new("seed_empty");
+        std::fs::create_dir_all(scratch.0.join("seed/Save")).unwrap();
+        let error = SeedSave::load(&scratch.0, &seeded_script()).unwrap_err();
+        assert!(error.contains("*.sav"), "{error}");
     }
 
     #[test]
