@@ -1473,3 +1473,19 @@ fn sys_157_is_the_signed_letter_spacing_byte() {
     game.settings_bytes = vec![16, 8, 8, 1, 60, 1, 1, 3, 0, 1];
     assert_eq!(SystemInfo::from_game_dat(&game).letter_spacing, 0);
 }
+
+#[test]
+fn settings_byte_17_picks_the_font_language_modulo_100() {
+    let mut game = sample_game();
+    game.settings_bytes = vec![0; 40];
+    let language = |game: &WolfGameDat| SystemInfo::from_game_dat(game).compat.font_language;
+    assert_eq!(language(&game), 0);
+    game.settings_bytes[17] = 5;
+    assert_eq!(language(&game), 5);
+    // A negative remainder names no table.
+    game.settings_bytes[17] = 0xff;
+    assert_eq!(language(&game), u8::MAX);
+    // Settings that stop short of byte 17 keep the runtime's own default.
+    game.settings_bytes = vec![0; 17];
+    assert_eq!(language(&game), 1);
+}

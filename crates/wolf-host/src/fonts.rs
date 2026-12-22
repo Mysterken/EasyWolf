@@ -948,6 +948,7 @@ fn lookup_families<N: AsRef<str>>(names: &[N]) -> HashSet<String> {
     wanted.extend(
         tables
             .into_iter()
+            .chain(DEFAULT_UI_TABLES)
             .flatten()
             .map(|family| family_key(family)),
     );
@@ -1222,9 +1223,19 @@ fn find_slot_face_weighted<S: FaceSource + ?Sized>(
     compat: &CompatProfile,
 ) -> Option<FontFace> {
     let name = name.trim();
-    // An unnamed sub-font is none; an unnamed primary font is a stand-in.
+    // An unnamed sub-font is none, or the data language's UI font where the runtime fills it
+    // in; an unnamed primary font is a stand-in.
     if name.is_empty() && slot != 0 {
-        return None;
+        let families = compat
+            .empty_sub_font_default
+            .then(|| default_ui_families(compat.font_language))?;
+        return families.iter().find_map(|family| {
+            libraries.iter().find_map(|source| {
+                source
+                    .library()
+                    .find_with_weight(family, slot_target_weight(slot, family, primary))
+            })
+        });
     }
     let weight = slot_target_weight(slot, name, primary);
     let find = |family: &str, weight: fontdb::Weight| {
@@ -1296,6 +1307,45 @@ fn find_slot_face_weighted<S: FaceSource + ?Sized>(
                 .iter()
                 .find_map(|family| find(family, weight))
         })
+}
+
+/// The UI fonts the runtime tries, in order, for each data language: Japanese, Korean,
+/// Traditional Chinese, Simplified Chinese, and Western with Tahoma or with Segoe UI first.
+const DEFAULT_UI_TABLES: [&[&str]; 6] = [
+    &["Yu Gothic UI", "Meiryo", "MS Gothic"],
+    &["Malgun Gothic", "Batang", "Gulim"],
+    &["Microsoft JhengHei", "PMingLiu"],
+    &[
+        "Microsoft YaHei",
+        "SimHei",
+        "KaiTi",
+        "SimSun",
+        "SimSun-ExtB",
+    ],
+    &[
+        "Tahoma",
+        "Segoe UI",
+        "Times New Roman",
+        "MS Serif",
+        "System",
+        "Arial",
+    ],
+    &["Segoe UI", "Times New Roman", "MS Serif", "System", "Arial"],
+];
+
+/// The families the runtime tries, in order, as the UI font of data language `language`
+/// (`Game.dat` settings byte 17 modulo 100), which it gives every sub-font the game leaves
+/// unnamed. A language it has no table for fills nothing.
+fn default_ui_families(language: u8) -> &'static [&'static str] {
+    match language {
+        0 | 1 => DEFAULT_UI_TABLES[0],
+        2 => DEFAULT_UI_TABLES[1],
+        3 => DEFAULT_UI_TABLES[2],
+        4 => DEFAULT_UI_TABLES[3],
+        5 => DEFAULT_UI_TABLES[4],
+        6 | 7 => DEFAULT_UI_TABLES[5],
+        _ => &[],
+    }
 }
 
 /// The stand-in for a family name the host does not know. Below Ver 3.34 the runtime asks for a

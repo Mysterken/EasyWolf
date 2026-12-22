@@ -143,6 +143,15 @@ pub const EMPTY_LINE_SPACING_VERSION: i32 = 366;
 /// the UI face.
 pub const UI_FONT_STAND_IN_VERSION: i32 = 334;
 
+/// First build (3.206) of the 3.x runtime confirmed to give every sub-font the game leaves empty
+/// the UI font of the data's language ([`CompatProfile::empty_sub_font_default`]). The 2.x builds
+/// were not confirmed.
+pub const EMPTY_SUB_FONT_DEFAULT_FIRST_BUILD: u16 = 206;
+
+/// The language a game's data names when its settings do not (the runtime's own default,
+/// Japanese).
+pub const DEFAULT_FONT_LANGUAGE: u8 = 1;
+
 /// First `adjusted_version` whose command 124 "Moving?" field also counts the grace window after
 /// a character's last movement ([`CompatProfile::moving_grace_window`]).
 pub const MOVING_GRACE_VERSION: i32 = 331;
@@ -316,6 +325,15 @@ pub struct CompatProfile {
     /// (`9900062..`), from build [`FONT_SLOT_STRINGS_FIRST_BUILD`] on; earlier builds
     /// ignore the write.
     pub font_slot_strings: bool,
+    /// A sub-font the game leaves unnamed takes the UI font of the data's language
+    /// ([`EMPTY_SUB_FONT_DEFAULT_FIRST_BUILD`], [`Self::font_language`]; the executable decides, so off
+    /// when it is unknown: [`Self::with_executable`]) instead of the primary
+    /// font.
+    pub empty_sub_font_default: bool,
+    /// The language setting that picks the UI font table (`Game.dat` settings byte 17 modulo
+    /// 100: 0 and 1 Japanese, 2 Korean, 3 Traditional Chinese, 4 Simplified Chinese, 5 to 7
+    /// Western).
+    pub font_language: u8,
 }
 
 /// Whether system variable `n` reads -1 in a `Game.exe` before v2.20: its getter's `switch` ends
@@ -382,7 +400,16 @@ impl CompatProfile {
             },
             pre_v220_system_variables: false,
             font_slot_strings: false,
+            empty_sub_font_default: false,
+            font_language: DEFAULT_FONT_LANGUAGE,
         }
+    }
+
+    /// The profile with the language the data's settings name ([`Self::font_language`]).
+    #[must_use]
+    pub const fn with_font_language(mut self, language: u8) -> Self {
+        self.font_language = language;
+        self
     }
 
     /// The profile with the gates the game's executable decides: `version` is its file version,
@@ -391,6 +418,8 @@ impl CompatProfile {
     pub const fn with_executable(mut self, version: Option<ExeVersion>) -> Self {
         if let Some(version) = version {
             self.pre_v220_system_variables = version.is_pre_v220_game();
+            self.empty_sub_font_default = version.major > 3
+                || (version.major == 3 && version.minor >= EMPTY_SUB_FONT_DEFAULT_FIRST_BUILD);
             self.font_slot_strings = version.major > 3
                 || (version.major == 3 && version.minor >= FONT_SLOT_STRINGS_FIRST_BUILD);
             if version.is_pre_v220_game() || version.major < 3 {
