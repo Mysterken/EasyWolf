@@ -36,12 +36,10 @@ pub(super) fn step_system_and_save(
         }
         OPCODE_SAVE_LOAD => save_or_load(cx, world),
         OPCODE_FORCE_CLOSE_MESSAGE => {
-            // Game.exe closes the one message window, whoever
-            // opened it: this event's is dropped here, the main
-            // event's by the runner.
-            event.message = None;
+            // Only a request to close the one message window, whoever opened
+            // it; the runner passes it on and the window answers in its own
+            // update.
             world.close_message_request = true;
-            world.variables.system.insert(SYSTEM_MESSAGE_SHOWING, 0);
             Step::Ran(true)
         }
         OPCODE_FORCE_CLOSE_CHOICE => {

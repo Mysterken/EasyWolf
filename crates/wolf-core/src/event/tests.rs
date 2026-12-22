@@ -4511,6 +4511,44 @@ fn a_parallel_event_force_closes_the_main_events_message() {
 }
 
 #[test]
+fn a_close_request_lets_the_message_finish_opening() {
+    // Command 105 runs every tick from the one the message opens in: the window
+    // still counts its open delay (system variable 10) before it closes.
+    for (delay, ticks) in [(0, 1), (5, 6)] {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let autorun = triggered_common_event(
+            5,
+            0x21,
+            2_000_001,
+            1,
+            vec![message("Hi"), command(121, &[2_000_001, 0, 0, 0])],
+        );
+        let closer = triggered_common_event(
+            6,
+            0x23,
+            2_000_002,
+            0,
+            vec![command(105, &[0]), command(180, &[1])],
+        );
+        let mut runner = runner_with(&[autorun, closer]);
+        runner.world.variables.system.insert(10, delay);
+        runner
+            .world
+            .variables
+            .set_int(trigger_scope(1), 2_000_001, 1);
+        let mut player = Player::new(4, 4);
+        let shown_ticks = (0..20)
+            .filter(|_| {
+                runner.tick(&mut player, &held(None, false), &[], &world);
+                runner.message().is_some()
+            })
+            .count();
+        assert_eq!(shown_ticks, ticks, "open delay {delay}");
+    }
+}
+
+#[test]
 fn parallel_transfers_reach_the_host() {
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);

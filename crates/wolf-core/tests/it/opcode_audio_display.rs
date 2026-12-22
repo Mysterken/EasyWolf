@@ -1801,10 +1801,12 @@ fn force_close_message_ends_the_open_message() {
         Some(InterpreterSignal::Completed)
     );
     assert!(std::mem::take(&mut world.close_message_request));
-    assert_eq!(world.variables.system_var(12), 0);
+    // The command only asks; the showing flag is the window's to clear.
+    assert_eq!(world.variables.system_var(12), 1);
     assert!(interpreter.force_close_message());
+    // The window closes in its own update, and the event goes on without a confirm.
+    assert!((0..60).any(|_| interpreter.answer_prompt(&NONE, &world)));
     assert_eq!(interpreter.message(), None);
-    // The event goes on without a confirm.
     assert_eq!(
         interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::Completed)

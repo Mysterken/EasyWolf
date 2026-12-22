@@ -174,6 +174,9 @@ impl EventRunner {
                 slide_marks(actors).save(w);
             });
         }
+        if self.interpreter.close_requested() {
+            w.section(tags::MESSAGE_CLOSE, |_| {});
+        }
     }
 
     /// Reads the core's sections of `file` into the runner and `player`; `events` are the
@@ -226,6 +229,11 @@ impl EventRunner {
         }
         // Reset first: a state without the section has no overlays.
         self.restore_overlays(file.section(tags::OVERLAYS))?;
+        // After the interpreters, whose message loads with no request.
+        if let Some(body) = file.section(tags::MESSAGE_CLOSE) {
+            read_section(body, None, |_| Ok(()))?;
+            self.interpreter.force_close_message();
+        }
         self.pages = MapEventPages::of_events(events);
         self.world.map_event_names = events
             .iter()
