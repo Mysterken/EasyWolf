@@ -422,6 +422,31 @@ fn a_build_before_v2_20_keeps_the_scale_for_a_bordered_space_whatever_its_data_r
 }
 
 #[test]
+fn a_bordered_space_adds_nothing_in_a_pre_v2_20_exe_and_two_px_in_any_other_v2_exe() {
+    let data = CompatProfile::from_adjusted_version(229, V230_GAME_DAT_FOOTER);
+    assert!(!data.bordered_space_zero);
+    assert!(
+        data.with_executable(Some(ExeVersion::PRE_V220_GAME))
+            .bordered_space_zero
+    );
+    assert!(!data.with_executable(None).bordered_space_zero);
+    let v2 = |minor| ExeVersion { major: 2, minor };
+    for minor in [20, 23, 71] {
+        let compat = data.with_executable(Some(v2(minor)));
+        assert!(
+            !compat.bordered_space_zero && compat.bordered_space_two_px,
+            "2.{minor}"
+        );
+    }
+    // An old-data game under a v2.2x exe keeps the literal 2 (the exe decides, not the data).
+    let old_data = CompatProfile::from_adjusted_version(100, V230_GAME_DAT_FOOTER);
+    assert!(!old_data.bordered_space_two_px);
+    assert!(old_data.with_executable(Some(v2(23))).bordered_space_two_px);
+    let v3 = old_data.with_executable(Some(ExeVersion { major: 3, minor: 0 }));
+    assert!(!v3.bordered_space_zero && !v3.bordered_space_two_px);
+}
+
+#[test]
 fn a_build_before_v2_20_rounds_a_space_advance_half_up() {
     let data = CompatProfile::from_adjusted_version(229, V230_GAME_DAT_FOOTER);
     assert!(!data.space_advance_half_round);
