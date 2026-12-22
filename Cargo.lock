@@ -6952,6 +6952,7 @@ name = "wolf-render"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "encoding_rs",
  "etagere",
  "image",
  "log",

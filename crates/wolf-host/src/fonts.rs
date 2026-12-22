@@ -1219,6 +1219,37 @@ fn completion_names<N: AsRef<str>>(names: &[N], compat: &CompatProfile) -> Vec<S
     wanted
 }
 
+/// Whether a font asked for as `name` draws the [`ANSI_FACE_FALLBACK`]: `compat` has a non-ASCII
+/// name read as no face, and `named` (the face the name finds) is not a legacy Japanese face.
+fn draws_ansi_fallback(
+    name: &str,
+    compat: &CompatProfile,
+    named: impl FnOnce() -> Option<FontFace>,
+) -> bool {
+    compat.ansi_face_falls_to_fixed_pitch()
+        && !name.is_ascii()
+        && !named().is_some_and(|face| is_legacy_japanese_face(&face.family))
+}
+
+/// Whether the font in `slot`, asked for as `name`, draws the [`ANSI_FACE_FALLBACK`] and reads
+/// its text's Shift-JIS bytes as Windows-1252 ([`CompatProfile::ansi_text_reads_as_code_page`]).
+/// A legacy Japanese face is created in the Shift-JIS character set and keeps reading Shift-JIS.
+fn slot_reads_code_page<S: FaceSource + ?Sized>(
+    slot: usize,
+    name: &str,
+    libraries: &[&S],
+    compat: &CompatProfile,
+) -> bool {
+    let name = name.trim();
+    let weight = slot_target_weight(slot, name, DEFAULT_UI_FONT_WEIGHT);
+    compat.ansi_text_reads_as_code_page()
+        && draws_ansi_fallback(name, compat, || {
+            libraries
+                .iter()
+                .find_map(|source| source.library().find_with_weight(name, weight))
+        })
+}
+
 /// The face `name` gets in `slot`, as `assign_fonts` finds it: the family in
 /// the weight the slot takes, else one of the `game`'s own faces by its full or file name, else
 /// any library's face of that full name, else its Windows alias, else a stand-in family (the
@@ -1270,11 +1301,9 @@ fn find_slot_face_weighted<S: FaceSource + ?Sized>(
     // host's code page reads as no face: the mapper draws the fixed-pitch face instead. The
     // legacy Japanese faces are the exception: their font files carry the name as that code page
     // reads it, so GDI still finds them.
-    let ansi_fallback = (compat.ansi_face_falls_to_fixed_pitch()
-        && !name.is_ascii()
-        && !find(name, weight).is_some_and(|face| is_legacy_japanese_face(&face.family)))
-    .then(|| find(ANSI_FACE_FALLBACK, weight))
-    .flatten();
+    let ansi_fallback = draws_ansi_fallback(name, compat, || find(name, weight))
+        .then(|| find(ANSI_FACE_FALLBACK, weight))
+        .flatten();
     ansi_fallback
         .or_else(|| find(name, weight))
         .or_else(|| game.find_by_file_or_full_name(name, weight))
@@ -1553,6 +1582,11 @@ fn assign_with<'a>(
         if let Some(face) = found
             && engine.load_font_face(slot, &face.bytes, face.index).is_ok()
         {
+            engine.set_slot_reads_code_page(
+                slot,
+                face.family.eq_ignore_ascii_case(ANSI_FACE_FALLBACK)
+                    && slot_reads_code_page(slot, name, &libraries, compat),
+            );
             assigned.push(FontAssignment {
                 slot: Some(slot),
                 family: face.family,

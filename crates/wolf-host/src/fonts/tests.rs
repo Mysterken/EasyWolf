@@ -1923,6 +1923,41 @@ fn a_shift_jis_face_name_draws_courier_new_on_an_english_host_only() {
 }
 
 #[test]
+fn a_slot_drawn_in_the_ansi_fallback_reads_its_text_as_the_code_page() {
+    let host = library(&["Courier New", "MS Gothic", "Meiryo", "JK Gothic M Medium"]);
+    let slots = |compat: &CompatProfile| {
+        let mut engine = FontEngine::new();
+        let asked = names([
+            "メイリオ",
+            "ＭＳ ゴシック",
+            "JK Gothic M Medium",
+            "MS Gothic",
+        ]);
+        super::assign_fonts(
+            &mut engine,
+            &asked,
+            &FontLibrary::new(),
+            Some(&host),
+            compat,
+        );
+        [0, 1, 2, 3].map(|slot| engine.slot_reads_code_page(slot))
+    };
+    // The English host reads the Shift-JIS bytes of the name as no face: the fallback face
+    // draws the text in the code page. The legacy faces keep their Shift-JIS charset.
+    assert_eq!(
+        slots(&pre_v220_on(wolf_core::HostLocale::English)),
+        [true, false, false, false]
+    );
+    // The Japanese host, and a build from v2.20, read Shift-JIS.
+    assert_eq!(
+        slots(&pre_v220_on(wolf_core::HostLocale::Japanese)),
+        [false; 4]
+    );
+    let later = CompatProfile::latest().with_host_locale(wolf_core::HostLocale::English);
+    assert_eq!(slots(&later), [false; 4]);
+}
+
+#[test]
 fn the_host_library_is_completed_with_courier_new_only_where_a_name_will_draw_it() {
     let english = pre_v220_on(wolf_core::HostLocale::English);
     let japanese = pre_v220_on(wolf_core::HostLocale::Japanese);

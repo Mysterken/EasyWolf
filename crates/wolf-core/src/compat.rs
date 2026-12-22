@@ -498,6 +498,14 @@ impl CompatProfile {
         self.pre_v220_ansi_fonts && matches!(self.host_locale, HostLocale::English)
     }
 
+    /// Text drawn through the [`ANSI_FACE_FALLBACK`] reads each byte of its Shift-JIS encoding as
+    /// a character of the host's code page: a pre-v2.20 build on a [`HostLocale::English`] host
+    /// (code page 1252) draws a full-width character as two Latin characters. A Japanese host
+    /// reads the same bytes as Shift-JIS, so nothing changes there.
+    pub const fn ansi_text_reads_as_code_page(&self) -> bool {
+        self.pre_v220_ansi_fonts && matches!(self.host_locale, HostLocale::English)
+    }
+
     /// The profile with the language the data's settings name ([`Self::font_language`]).
     #[must_use]
     pub const fn with_font_language(mut self, language: u8) -> Self {

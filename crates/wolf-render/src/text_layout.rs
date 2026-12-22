@@ -70,6 +70,36 @@ pub const DEFAULT_ICON_SIZE: i32 = 100;
 /// 13, "`Sys` Ruby Text".
 pub const DEFAULT_RUBY_COLOR: i32 = 13;
 
+/// The character that draws the face's own missing-glyph box (glyph 0): what Windows draws for a
+/// byte its code page leaves undefined.
+pub const MISSING_GLYPH: char = '\u{FFFF}';
+
+/// The characters `c` is drawn as where the text is read in Windows-1252: each byte of its
+/// Shift-JIS encoding is a character of its own, and a byte that code page leaves undefined
+/// (`0x81`, `0x8D`, `0x8F`, `0x90`, `0x9D`) is [`MISSING_GLYPH`]. An ASCII character, and one
+/// Shift-JIS cannot encode, is itself.
+fn code_page_cells(c: char, cells: &mut Vec<char>) {
+    cells.clear();
+    if c.is_ascii() {
+        cells.push(c);
+        return;
+    }
+    let mut utf8 = [0; 4];
+    let (bytes, _, unmappable) = encoding_rs::SHIFT_JIS.encode(c.encode_utf8(&mut utf8));
+    if unmappable {
+        cells.push(c);
+        return;
+    }
+    cells.extend(bytes.iter().map(|&byte| match byte {
+        0x81 | 0x8D | 0x8F | 0x90 | 0x9D => MISSING_GLYPH,
+        _ => {
+            let single = [byte];
+            let (text, _) = encoding_rs::WINDOWS_1252.decode_without_bom_handling(&single);
+            text.chars().next().unwrap_or(MISSING_GLYPH)
+        }
+    }));
+}
+
 /// How a character is painted, set by the codes before it: `\E`
 /// `\N` `\wE` `\cE` (border), `\sh+` `\sh-` `\cS` (shadow), `\A+` `\A-`
 /// (smoothing), and `\c` the face color.
@@ -401,9 +431,7 @@ fn layout_at_scale(
         for span in &line.spans {
             match span {
                 TextSpan::Text(text) => {
-                    for c in text.chars() {
-                        place_char(fonts, &mut pen, extent, &mut out, (index, c));
-                    }
+                    place_text(fonts, &mut pen, extent, &mut out, (index, text));
                 }
                 TextSpan::Ruby { base, ruby } => {
                     place_ruby(
@@ -480,6 +508,29 @@ fn place_char(
     out.glyphs.push((index, pen.align, glyph));
     pen.x = pen.x.saturating_add(glyph_advance(fonts, pen, glyph));
     pen.record(extent);
+}
+
+/// Places the characters of `text`, line `index`, at the pen: each one, or the characters it is
+/// drawn as where the slot reads its text in Windows-1252 ([`code_page_cells`]).
+fn place_text(
+    fonts: &FontEngine,
+    pen: &mut Pen,
+    extent: &mut LineExtent,
+    out: &mut Placements,
+    (index, text): (usize, &str),
+) {
+    let mut cells = Vec::new();
+    for c in text.chars() {
+        if fonts.slot_reads_code_page(pen.slot) {
+            code_page_cells(c, &mut cells);
+        } else {
+            cells.clear();
+            cells.push(c);
+        }
+        for &cell in &cells {
+            place_char(fonts, pen, extent, out, (index, cell));
+        }
+    }
 }
 
 /// Places a ruby: its base's characters, then the ruby text centered over them, half the
@@ -941,6 +992,69 @@ mod tests {
         let text = expand("\\space[6]\\f[20]a\n\na\n\na", |_, _| None);
         let ys: Vec<i32> = layout(&fonts, &text).glyphs.iter().map(|g| g.y).collect();
         assert_eq!(ys, [ys[0], ys[0] + 52, ys[0] + 104]);
+    }
+
+    /// A font of 12 px glyphs (at size 20) for the characters of the code page tests, and the
+    /// engine with it in slot 0, the slot read as Windows-1252 when `reads` says so.
+    fn code_page_fonts(reads: bool) -> FontEngine {
+        use crate::test_font::{TestGlyph, synthetic_font_with};
+        let glyphs: Vec<TestGlyph> = "\u{201A}PF@Iron\u{B1}\u{FF11}\u{FF1A}1:"
+            .chars()
+            .map(|c| TestGlyph {
+                c,
+                advance: 600,
+                bottom: 0,
+            })
+            .collect();
+        let mut fonts = FontEngine::new();
+        fonts
+            .load_font_bytes(0, &synthetic_font_with("Fixed", &glyphs, 800))
+            .unwrap();
+        fonts.set_slot_reads_code_page(0, reads);
+        fonts
+    }
+
+    fn drawn(fonts: &FontEngine, raw: &str) -> (Vec<char>, i32) {
+        let text = layout(fonts, &expand(&format!("\\f[20]{raw}"), |_, _| None));
+        (text.glyphs.iter().map(|g| g.c).collect(), text.width as i32)
+    }
+
+    #[test]
+    fn a_code_page_slot_draws_each_shift_jis_byte_as_a_windows_1252_character() {
+        let on = code_page_fonts(true);
+        let (glyphs, width) = drawn(&on, "\u{FF11}\u{FF1A}Iron");
+        assert_eq!(
+            glyphs,
+            ['\u{201A}', 'P', MISSING_GLYPH, 'F', 'I', 'r', 'o', 'n'],
+            "0x82 0x50 0x81 0x46"
+        );
+        // Every byte takes the face's own advance; the test font's missing glyph has none.
+        assert_eq!(width, 7 * 12);
+        let (glyphs, width) = drawn(&on, "\u{FF71}");
+        assert_eq!(glyphs, ['\u{B1}'], "a half-width katakana byte is Latin-1");
+        assert_eq!(width, 12);
+        let (glyphs, _) = drawn(&on, "\u{3000}");
+        assert_eq!(glyphs, [MISSING_GLYPH, '@'], "0x81 0x40");
+        // Only the bytes Windows-1252 leaves undefined are the missing glyph.
+        let (glyphs, _) = drawn(&on, "\u{FF5E}");
+        assert_eq!(glyphs, [MISSING_GLYPH, '`'], "0x81 0x60");
+    }
+
+    #[test]
+    fn a_slot_that_reads_shift_jis_and_ascii_text_are_not_changed() {
+        let (off, on) = (code_page_fonts(false), code_page_fonts(true));
+        assert_eq!(
+            drawn(&off, "\u{FF11}\u{FF1A}Iron"),
+            (vec!['\u{FF11}', '\u{FF1A}', 'I', 'r', 'o', 'n'], 6 * 12)
+        );
+        assert_eq!(drawn(&on, "1:Iron"), drawn(&off, "1:Iron"));
+        assert_eq!(drawn(&on, "Iron").0, ['I', 'r', 'o', 'n']);
+    }
+
+    #[test]
+    fn a_character_shift_jis_cannot_encode_is_drawn_as_itself() {
+        let on = code_page_fonts(true);
+        assert_eq!(drawn(&on, "\u{1F600}").0, ['\u{1F600}']);
     }
 
     #[test]

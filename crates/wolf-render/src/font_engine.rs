@@ -254,6 +254,9 @@ pub struct FontEngine {
     /// Whether a line holding nothing takes no line spacing
     /// ([`Self::set_empty_line_skips_spacing`]).
     empty_line_skips_spacing: bool,
+    /// The slots whose text reads its Shift-JIS bytes as Windows-1252 characters
+    /// ([`Self::set_slot_reads_code_page`]).
+    code_page_slots: [bool; FONT_SLOTS],
 }
 
 /// How picture text, drawn on the logical layer one bit per pixel, picks its
@@ -379,6 +382,7 @@ impl FontEngine {
             space_advance_half_round: false,
             ay_resets_line_height: true,
             empty_line_skips_spacing: true,
+            code_page_slots: [false; FONT_SLOTS],
             deferred: RefCell::new(None),
             font_mode: FontMode::default(),
             line_spacing: LineSpacing::default(),
@@ -473,6 +477,7 @@ impl FontEngine {
         self.strikes[slot] = None;
         self.sources[slot] = None;
         self.lazy[slot] = Deferred::default();
+        self.code_page_slots[slot] = false;
         self.cache.borrow_mut().clear();
         self.strike_cache.borrow_mut().clear();
         self.touch();
@@ -742,6 +747,24 @@ impl FontEngine {
         self.empty_line_skips_spacing = on;
     }
 
+    /// Whether the text of `slot` is drawn as its Shift-JIS bytes read in Windows-1252: a
+    /// full-width character is two Latin characters, as a pre-v2.20 build on an English host
+    /// draws text through the ANSI fallback face. Off for every slot unless set.
+    pub fn set_slot_reads_code_page(&mut self, slot: usize, on: bool) {
+        if let Some(flag) = self.code_page_slots.get_mut(slot)
+            && std::mem::replace(flag, on) != on
+        {
+            self.touch();
+        }
+    }
+
+    /// Whether the text of `slot` reads its Shift-JIS bytes as Windows-1252
+    /// ([`Self::set_slot_reads_code_page`]).
+    pub fn slot_reads_code_page(&self, slot: usize) -> bool {
+        self.code_page_slots.get(slot).copied().unwrap_or(false)
+    }
+
+    /// Whether a line with no character, image or pen move takes no line spacing.
     pub(crate) fn empty_line_skips_spacing(&self) -> bool {
         self.empty_line_skips_spacing
     }
@@ -1165,10 +1188,12 @@ impl FontEngine {
     /// else the first loaded font that does, the fallbacks last. A deferred fallback is read
     /// only when the search reaches it.
     fn face(&self, slot: usize, c: char) -> Option<(usize, &FontFace)> {
+        // The missing glyph is the first face's own box (glyph 0), no fallback's.
+        let missing = c == crate::text_layout::MISSING_GLYPH;
         std::iter::once(slot)
             .chain(0..TOTAL_SLOTS)
             .filter_map(|s| Some((s, self.font_at(s)?)))
-            .find(|(_, face)| face.has_glyph(c))
+            .find(|(_, face)| missing || face.has_glyph(c))
     }
 
     /// The supersample factor `N` of the default font type: 8 for the 8x8 antialiased types `0x22` / `0x23` of smooth
