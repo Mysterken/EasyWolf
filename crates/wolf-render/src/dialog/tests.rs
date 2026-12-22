@@ -1917,6 +1917,22 @@ fn aligned_options_lose_their_tag_and_sit_within_the_text_block() {
 }
 
 #[test]
+fn an_alignment_tag_holds_for_the_options_after_it_until_another_one() {
+    // The options are one text: `<C>` on the first row centers the untagged rows after it,
+    // and `<L>` ends it.
+    let fonts = vector_fonts();
+    let names = options(&["<C>mmmm", "bb", "<L>cc", "d"]);
+    let layout = ChoiceLayout::new(&fonts, (320, 240), &names, 0, SAMPLE_PLACEMENT).unwrap();
+    assert_eq!(layout.rows, ["mmmm", "bb", "cc", "d"]);
+    let left = layout.text.0;
+    let spare = |text: &str| to_i32(layout.text_width) - fonts.text_width(0, text, 16);
+    assert_eq!(layout.row_x(0), left + spare("mmmm") / 2);
+    assert_eq!(layout.row_x(1), left + spare("bb") / 2);
+    assert_eq!(layout.row_x(2), left);
+    assert_eq!(layout.row_x(3), left);
+}
+
+#[test]
 fn a_centered_option_is_drawn_centered() {
     let fonts = vector_fonts();
     let images = no_images();

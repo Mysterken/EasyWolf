@@ -549,6 +549,7 @@ pub(super) fn choice_prompt(
         let with_codes = expand_values(raw.as_str(), |name, arg| scope.value(name, arg));
         let expanded = scope.text_lines(raw.as_str(), compat);
         let text = expanded.plain();
+        let left_tag = with_codes.contains("<L>");
         let visible = !with_codes
             .replace("<C>", "")
             .replace("<R>", "")
@@ -566,6 +567,8 @@ pub(super) fn choice_prompt(
             options.push(match expanded.lines.first().map(|line| line.align) {
                 Some(Align::Center) => format!("<C>{text}"),
                 Some(Align::Right) => format!("<R>{text}"),
+                // The alignment holds for the rows after it, so a `<L>` that ends it is kept.
+                _ if left_tag => format!("<L>{text}"),
                 _ => text,
             });
             colors.push(choice_colors(&expanded));

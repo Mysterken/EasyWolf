@@ -958,8 +958,8 @@ fn a_click_releases_a_bang_hold_above_the_choices() {
 #[test]
 fn choices_keep_their_alignment_tags() {
     // The Title menu's "<C>Start" rows: the window places a row
-    // by its tag, so the choice keeps it; left is the default and stays
-    // untagged. A tag over blank text is still blank.
+    // by its tag, so the choice keeps it, a `<L>` too since it ends a `<C>` run. A tag over
+    // blank text is still blank.
     let prompt = [
         choices(0x04, &["<C>Start", "<R>Quit", "<L>Load", "<C>"]),
         command(401, &[2]),
@@ -973,7 +973,7 @@ fn choices_keep_their_alignment_tags() {
         Some(vec![
             "<C>Start".to_owned(),
             "<R>Quit".to_owned(),
-            "Load".to_owned()
+            "<L>Load".to_owned()
         ])
     );
 }
@@ -1065,6 +1065,23 @@ fn choices_keep_their_color_codes_beside_the_plain_text() {
         assert_eq!(shown.colors[1], [ChoiceColor { from: 0, row: 2 }]);
         assert_eq!(shown.colors[2], [ChoiceColor { from: 0, row: flag }]);
     }
+}
+
+#[test]
+fn choices_keep_an_explicit_left_tag_that_ends_a_centered_run() {
+    // The rows are one text in the data's window, so a `<C>` holds for the rows after it
+    // until a `<L>`; only that tag is kept on its option.
+    let prompt = [
+        choices(0x03, &["<C>Start", "<L>Load", "Quit"]),
+        command(401, &[2]),
+        command(401, &[3]),
+        command(401, &[4]),
+        command(499, &[]),
+    ];
+    let (mut interpreter, mut vars) = run(&prompt);
+    interpreter.resume(&NONE, &mut vars);
+    let shown = interpreter.choices().unwrap();
+    assert_eq!(shown.options, ["<C>Start", "<L>Load", "Quit"]);
 }
 
 #[test]

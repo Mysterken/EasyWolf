@@ -243,7 +243,17 @@ impl ChoiceLayout {
         if max_width < base_cell || max_rows == 0 || options.is_empty() {
             return None;
         }
-        let options: Vec<(Align, String)> = options.iter().map(|o| split_align(o)).collect();
+        // An alignment tag holds for the rows after it until another one: the rows are one
+        // text.
+        let mut sticky = Align::Left;
+        let options: Vec<(Align, String)> = options
+            .iter()
+            .map(|o| {
+                let (align, text) = split_align(o, sticky);
+                sticky = align;
+                (align, text)
+            })
+            .collect();
         let longest = options
             .iter()
             .enumerate()
@@ -788,14 +798,14 @@ fn fit_styled(
 }
 
 /// `option` without its `<L>`, `<C>` and `<R>` tags, and the alignment the
-/// last of them asks for (left without any).
-pub(super) fn split_align(option: &str) -> (Align, String) {
+/// last of them asks for (`sticky`, the alignment the rows before it left, without any).
+pub(super) fn split_align(option: &str, sticky: Align) -> (Align, String) {
     const TAGS: [(&str, Align); 3] = [
         ("<L>", Align::Left),
         ("<C>", Align::Center),
         ("<R>", Align::Right),
     ];
-    let mut align = Align::Left;
+    let mut align = sticky;
     let mut text = String::with_capacity(option.len());
     let mut rest = option;
     while let Some(c) = rest.chars().next() {
