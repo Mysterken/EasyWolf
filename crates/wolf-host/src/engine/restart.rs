@@ -69,6 +69,10 @@ impl EngineHost {
         self.events.world.strings = std::mem::take(&mut old.events.world.strings);
         self.events.world.saves =
             std::mem::take(&mut old.events.world.saves).with_bank_capacities(capacities);
+        self.events
+            .world
+            .variables
+            .keep_random_tape(&old.events.world.random());
         self.speech = std::mem::take(&mut old.speech);
         if let Some(clock) = old.clock.take() {
             self.set_clock(clock);

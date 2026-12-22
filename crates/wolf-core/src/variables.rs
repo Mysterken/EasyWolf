@@ -765,6 +765,15 @@ impl VariableStore {
         &self.random
     }
 
+    /// For a store about to stand in for another (a load, a reset, a restart): when
+    /// `running` replays a tape, this store draws from that same generator, so the tape
+    /// and its place carry on. Without a tape this store keeps its own.
+    pub fn keep_random_tape(&mut self, running: &SharedRandom) {
+        if running.tape_stats().is_some() {
+            self.random = running.share();
+        }
+    }
+
     /// A value in `0..=max` for a `8_000_000 + max` reference.
     fn roll_dynamic(&self, max: u32) -> i32 {
         let max = i32::try_from(max).unwrap_or(i32::MAX);
