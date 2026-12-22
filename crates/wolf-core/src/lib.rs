@@ -190,7 +190,9 @@ pub use picture::{
 };
 pub use play_time::{MonotonicClock, PlayTime};
 pub use player::{DEFAULT_SPRINT_TICKS, DEFAULT_WALK_TICKS, Player};
-pub use random::{RandomSource, SeededRandom, SharedRandom, TapeRandom};
+pub use random::{
+    RandomSource, SeededRandom, SharedRandom, TapeAlignment, TapeRandom, TapeRestore,
+};
 pub use save::{
     MapTiles, MapTileset, MemorySaves, NATIVE_MAGICS, NativeBase, NativePicture, NativeSave,
     NativeSkip, NativeTail, SaveData, SaveEntropy, SaveFileInfo, SaveFiles, SaveWrite, SavedBgs,

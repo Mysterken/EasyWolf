@@ -92,6 +92,15 @@
 //! alike. Past the last roll a generator seeded with `initial_seed` goes on, and the draws it makes are counted as
 //! fallbacks, printed with the rolls consumed and written to `--json` as `rng_tape`. A tape belongs to one native run,
 //! so it takes exactly one target.
+//! The tape's order can start late: the recorder attaches to a game that already runs. When the run folder's
+//! `hook_ready.json` (`hook_latency_ms`) and `hook_presents.json` (`ms`) show that the first recorded roll (`p`, its
+//! present) came after the recorder's attach time, the replay's rolls of that first stretch take nothing from the tape.
+//! A load that restores a saved state moves the tape to the entry that follows the state, when the tape holds it.
+//! Both are printed; without that evidence the tape is taken in order.
+//!
+//! A key the script presses goes to the open input box, as in the desktop player: Enter answers it, Esc cancels it,
+//! Backspace, Left and Right edit it; the game does not see that press. Nothing is typed: a script holds the game's keys,
+//! not the characters a keyboard would send with them.
 //!
 //! `--state-json FILE` writes the engine's state at every checkpoint's plan tick (schema 1, `source` = `easywolf`):
 //! the map, the hero's position, up to 256 pictures, the parallel common events, a hash and the non-zero entries of
@@ -168,10 +177,11 @@ use std::sync::Arc;
 
 use wolf_core::{
     AudioEngine, BgmTrack, InputSnapshot, MemorySaves, RecordingAudio, SaveData, SaveFiles,
-    SeededRandom, SoundEffect, TapeRandom, VariableStore, VideoAudio, VideoAudioState,
+    SeededRandom, SoundEffect, TapeAlignment, TapeRandom, TapeRestore, VariableStore, VideoAudio,
+    VideoAudioState,
 };
 use wolf_host::library::load_game_fonts;
-use wolf_host::{AssetLoader, EngineHost, open_dir_files};
+use wolf_host::{AssetLoader, EngineHost, EntryKey, open_dir_files};
 use wolf_parsers::WolfEncoding;
 
 use wolf_tools::game_data;
@@ -822,6 +832,17 @@ impl Keys {
         set_key(&mut self.input, key, false)
     }
 
+    /// Lets go of every key and button, as the desktop player does when an input box opens.
+    fn release_all(&mut self) {
+        let mouse = &mut self.input.mouse;
+        (mouse.left, mouse.right, mouse.middle) = (false, false, false);
+        self.input = InputSnapshot {
+            mouse: self.input.mouse,
+            ..InputSnapshot::default()
+        };
+        self.releasing.clear();
+    }
+
     /// A `mouse_move`: the movement adds up until the next tick has seen it.
     fn move_to(&mut self, x: i32, y: i32) {
         let mouse = &mut self.input.mouse;
@@ -855,6 +876,43 @@ impl Keys {
         for key in due {
             let _ = set_key(&mut self.input, &key, false);
         }
+    }
+}
+
+/// The edit a press of `key` makes in the input box. Letters and Space make none: a script holds
+/// the game's keys, not the characters a keyboard would send, and the captured runs typed none.
+fn box_edit(key: &str) -> Option<EntryKey> {
+    match key {
+        "enter" => Some(EntryKey::Submit),
+        "esc" => Some(EntryKey::Cancel),
+        "backspace" => Some(EntryKey::Backspace),
+        "left" => Some(EntryKey::Left),
+        "right" => Some(EntryKey::Right),
+        _ => None,
+    }
+}
+
+/// A key the script presses: the open input box takes it, else the game holds it.
+fn press(host: &mut EngineHost, keys: &mut Keys, key: &str) -> Step {
+    if host.text_entry.is_none() {
+        return keys.down(key);
+    }
+    // An unknown name fails here as it does for the game.
+    set_key(&mut InputSnapshot::default(), key, true)?;
+    if let Some(edit) = box_edit(key) {
+        host.text_entry_key(edit);
+    }
+    Ok(())
+}
+
+/// One tick of the engine with the script's held input.
+fn step_with_keys(host: &mut EngineHost, keys: &mut Keys) {
+    let was_typing = host.text_entry.is_some();
+    host.input = keys.input;
+    host.step();
+    keys.tick();
+    if !was_typing && host.text_entry.is_some() {
+        keys.release_all();
     }
 }
 
@@ -1074,6 +1132,8 @@ struct RngTapeFile {
 #[derive(serde::Deserialize)]
 struct RngRoll {
     v: u32,
+    /// The recorder's present the roll was made at, counted from its first one.
+    p: Option<usize>,
 }
 
 /// A loaded tape.
@@ -1082,9 +1142,21 @@ struct RngTape {
     rolls: Vec<u32>,
     /// `None` when the recorded run never rolled.
     initial_seed: Option<u32>,
+    /// The recorder's attach time, when the first roll it saw came later than that: the
+    /// rolls a replay makes in that first stretch were not recorded.
+    held_ms: Option<u32>,
+    /// Why the tape starts where it does, for the replay's report.
+    start: String,
 }
 
 impl RngTape {
+    /// The script ticks, at `ups_milli`, whose rolls take nothing from the tape.
+    fn held_ticks(&self, ups_milli: u32) -> u64 {
+        self.held_ms.map_or(0, |ms| {
+            (u64::from(ms) * u64::from(ups_milli)).div_ceil(1_000_000)
+        })
+    }
+
     fn random(&self) -> TapeRandom {
         let seed = self.initial_seed.unwrap_or(SeededRandom::DEFAULT_SEED);
         TapeRandom::new(self.rolls.clone(), seed)
@@ -1449,10 +1521,96 @@ fn load_rng_tape(path: &Path) -> Step<RngTape> {
             file.schema_version
         )));
     }
+    let (held_ms, start) = tape_start(
+        path.parent().unwrap_or_else(|| Path::new("")),
+        file.rolls.first().and_then(|roll| roll.p),
+    );
     Ok(RngTape {
         rolls: file.rolls.iter().map(|roll| roll.v).collect(),
         initial_seed: file.initial_seed,
+        held_ms,
+        start,
     })
+}
+
+#[derive(serde::Deserialize)]
+struct HookReady {
+    hook_latency_ms: u32,
+}
+
+#[derive(serde::Deserialize)]
+struct HookPresents {
+    ms: Vec<u64>,
+}
+
+/// What the run folder `dir` says about where a tape whose first roll was made at
+/// `first_present` starts ([`RngTape::held_ms`], [`RngTape::start`]).
+fn tape_start(dir: &Path, first_present: Option<usize>) -> (Option<u32>, String) {
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
+    let in_order = |why: &str| (None, format!("taken in order from the start: {why}"));
+    let Some(ready) =
+        read("hook_ready.json").and_then(|text| serde_json::from_str::<HookReady>(&text).ok())
+    else {
+        return in_order("no attach time (hook_ready.json) beside the tape");
+    };
+    let presents = read("hook_presents.json")
+        .and_then(|text| serde_json::from_str::<HookPresents>(&text).ok());
+    if first_present.is_none() {
+        return in_order("it holds no roll with a present");
+    }
+    let first_ms = first_present.zip(presents).and_then(|(present, presents)| {
+        Some(
+            presents
+                .ms
+                .get(present)?
+                .saturating_sub(*presents.ms.first()?),
+        )
+    });
+    let Some(first_ms) = first_ms else {
+        return in_order("the time of its first roll is not recorded");
+    };
+    let attach = ready.hook_latency_ms;
+    if first_ms <= u64::from(attach) {
+        return in_order(&format!(
+            "its first roll, {first_ms} ms after the recorder attached, is within the {attach} ms it took to attach"
+        ));
+    }
+    (
+        Some(attach),
+        format!(
+            "rolls made in the first {attach} ms take nothing from it: the recorder took {attach} ms to attach and saw its first roll {first_ms} ms later"
+        ),
+    )
+}
+
+/// The report of where a tape started and what moved its place.
+fn alignment_lines(start: &str, alignment: Option<&TapeAlignment>) -> Vec<String> {
+    let mut lines = vec![start.to_owned()];
+    let Some(alignment) = alignment else {
+        return lines;
+    };
+    if alignment.held_rolls > 0 {
+        lines.push(format!(
+            "{} roll(s) took nothing: made before the recorder attached",
+            alignment.held_rolls
+        ));
+    }
+    for &TapeRestore { from, to } in &alignment.restores {
+        lines.push(match to {
+            Some(to) if to > from => format!(
+                "a load went on at entry {to}: {} entry(ies) after entry {from} left out",
+                to.saturating_sub(from)
+            ),
+            Some(to) if to < from => {
+                format!("a load went back from entry {from} to entry {to}")
+            }
+            Some(to) => format!("a load went on at entry {to}, its place"),
+            None => format!(
+                "a load's state does not lead into the tape: its order stays at entry {from}"
+            ),
+        });
+    }
+    lines
 }
 
 /// How much of a tape the main replay drew.
@@ -3009,6 +3167,8 @@ struct Replay {
     ticks: u64,
     /// `(consumed, total, fallbacks)` of the rng tape, at the end of the main replay.
     tape: Option<(usize, usize, usize)>,
+    /// Where the rng tape's order and the main replay's rolls came apart.
+    alignment: Option<TapeAlignment>,
     /// The `--state-json` snapshots, one per checkpoint reached.
     states: Vec<StateCheckpoint>,
     /// The main replay's audio calls, when `--audio-json` asked for them.
@@ -3639,11 +3799,16 @@ fn shadow_pass(
     let mut keys = Keys::new(script.release_latency_ticks);
     let mut clock = WaitClock::new(script.ups_milli);
     let mut ticks = 0u64;
+    let held = options
+        .tape
+        .as_ref()
+        .map_or(0, |tape| tape.held_ticks(script.ups_milli));
     let mut run = |host: &mut EngineHost, keys: &mut Keys, count: u32, ticks: &mut u64| {
         for _ in 0..count {
-            host.input = keys.input;
-            host.step();
-            keys.tick();
+            if *ticks >= held {
+                host.events.world.random().set_tape_held(false);
+            }
+            step_with_keys(host, keys);
             *ticks += 1;
             if collector.wants_after(*ticks) {
                 host.render();
@@ -3667,7 +3832,7 @@ fn shadow_pass(
                 );
             }
             Op::KeyDown(key) => {
-                let _ = keys.down(key);
+                let _ = press(&mut host, &mut keys, key);
             }
             Op::KeyUp(key) => {
                 let _ = keys.up(key);
@@ -3675,7 +3840,7 @@ fn shadow_pass(
             Op::MouseMove(x, y) => keys.move_to(*x, *y),
             Op::MouseButton(button, held) => keys.button(*button, *held),
             Op::Tap(key, hold) => {
-                let _ = keys.down(key);
+                let _ = press(&mut host, &mut keys, key);
                 run(&mut host, &mut keys, clock.wait(*hold), &mut ticks);
                 let _ = keys.tap_up(key);
             }
@@ -3716,6 +3881,10 @@ fn start_host(
     // Before the first tick: boot and title draws are on the tape too.
     if let Some(tape) = &options.tape {
         host.events.world.set_random_tape(tape.random());
+        host.events
+            .world
+            .random()
+            .set_tape_held(tape.held_ms.is_some());
     }
     let sync = sync_first_frame(&mut host);
     for _ in 0..options.pre_ticks {
@@ -3814,15 +3983,20 @@ fn replay(
     collect(&mut host, 0);
     // The map the replay is on and the script tick it was entered at.
     let map_watch = std::cell::Cell::new((host.events.map_id, 0u64));
+    let held = options
+        .tape
+        .as_ref()
+        .map_or(0, |tape| tape.held_ticks(script.ups_milli));
     let run = |host: &mut EngineHost, keys: &mut Keys, count: u32, ticks: &mut u64| {
         for _ in 0..count {
-            host.input = keys.input;
             let before = host.player.position();
             if let Some(audio) = &audio {
                 audio.tick.set(ticks.saturating_add(1));
             }
-            host.step();
-            keys.tick();
+            if *ticks >= held {
+                host.events.world.random().set_tape_held(false);
+            }
+            step_with_keys(host, keys);
             *ticks += 1;
             watch_picture(host, *ticks);
             collect(host, *ticks);
@@ -3881,12 +4055,12 @@ fn replay(
                 }
                 run(&mut host, &mut keys, count, &mut ticks);
             }
-            Op::KeyDown(key) => keys.down(key)?,
+            Op::KeyDown(key) => press(&mut host, &mut keys, key)?,
             Op::KeyUp(key) => keys.up(key)?,
             Op::MouseMove(x, y) => keys.move_to(*x, *y),
             Op::MouseButton(button, held) => keys.button(*button, *held),
             Op::Tap(key, hold) => {
-                keys.down(key)?;
+                press(&mut host, &mut keys, key)?;
                 run(&mut host, &mut keys, clock.wait(*hold), &mut ticks);
                 keys.tap_up(key)?;
             }
@@ -3970,6 +4144,7 @@ fn replay(
                         parity,
                         ticks,
                         tape: host.events.world.random().tape_stats(),
+                        alignment: host.events.world.random().tape_alignment(),
                         states,
                         audio: audio.clone(),
                     });
@@ -4068,6 +4243,7 @@ fn replay(
         parity,
         ticks,
         tape: host.events.world.random().tape_stats(),
+        alignment: host.events.world.random().tape_alignment(),
         states,
         audio,
     })
@@ -5135,6 +5311,11 @@ fn main() -> ExitCode {
                     println!(
                         "[{alias}] rng_tape: consumed {consumed}/{total} roll(s), {fallbacks} fallback(s), initial_seed={seed}"
                     );
+                    // A tape with no roll has no place to report.
+                    let alignment = replayed.alignment.as_ref().filter(|_| total > 0);
+                    for line in alignment_lines(&tape.start, alignment) {
+                        println!("[{alias}] rng_tape: {line}");
+                    }
                     tape_report = Some(TapeReport {
                         path: path.clone(),
                         consumed,
@@ -7446,6 +7627,105 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|a| (*a).to_owned()).collect()
+    }
+
+    /// The run folder files that date a tape: `latency` ms to attach, presents 100 ms apart.
+    fn hook_files(dir: &Scratch, latency: u32) {
+        std::fs::write(
+            dir.0.join("hook_ready.json"),
+            format!("{{\"hook_latency_ms\":{latency}}}"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.0.join("hook_presents.json"),
+            "{\"ms\":[1000,1100,1200]}",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_tape_whose_first_roll_came_after_the_attach_time_holds_the_earlier_rolls() {
+        // `tape_file` puts its rolls at present 2, 200 ms after the recorder's first.
+        let dir = Scratch::new("tape_start");
+        let path = tape_file(&dir, 1, &[42]);
+        let held = |path: &Path| load_rng_tape(path).unwrap().held_ticks(60_000);
+        assert_eq!(held(&path), 0, "no attach time, no evidence");
+        hook_files(&dir, 150);
+        assert_eq!(held(&path), 9);
+        assert!(load_rng_tape(&path).unwrap().start.contains("150 ms"));
+        hook_files(&dir, 200);
+        assert_eq!(held(&path), 0, "the first roll was made as it attached");
+        assert!(load_rng_tape(&path).unwrap().start.contains("in order"));
+
+        hook_files(&dir, 150);
+        let options = options_with_tape(Some(&path));
+        let (host, _) = start_host(&blank_project(), seeded_saves(None), &options, None).unwrap();
+        let random = host.events.world.random();
+        random.roll();
+        assert_eq!(random.tape_stats(), Some((0, 1, 0)));
+        assert_eq!(random.tape_alignment().unwrap().held_rolls, 1);
+    }
+
+    #[test]
+    fn the_report_says_what_moved_the_tape() {
+        let alignment = TapeAlignment {
+            held_rolls: 1,
+            restores: [(0, Some(3)), (4, Some(1)), (2, Some(2)), (5, None)]
+                .map(|(from, to)| TapeRestore { from, to })
+                .to_vec(),
+        };
+        let lines = alignment_lines("start", Some(&alignment));
+        assert_eq!(lines.len(), 6);
+        assert!(lines[1].starts_with("1 roll(s) took nothing"));
+        assert!(lines[2].contains("3 entry(ies) after entry 0 left out"));
+        assert!(lines[3].contains("back from entry 4 to entry 1"));
+        assert!(lines[5].contains("stays at entry 5"));
+        assert_eq!(alignment_lines("start", None), ["start"]);
+    }
+
+    /// A blank host waiting on its input box, with `initial` in it.
+    fn typing_host(initial: &str) -> EngineHost {
+        let mut host = boot(&blank_project(), golden_support::GOLDEN_HOST_LOCALE).unwrap();
+        host.text_entry = Some(wolf_host::TextEntry::new(&wolf_core::TextInputRequest {
+            max_chars: 20,
+            initial: Some(initial.to_owned()),
+            cancellable: true,
+        }));
+        host
+    }
+
+    #[test]
+    fn a_scripted_key_edits_the_open_input_box_and_not_the_game() {
+        let mut host = typing_host("Ed");
+        let mut keys = Keys::new(0);
+        for key in ["left", "backspace", "z", "space", "up"] {
+            press(&mut host, &mut keys, key).unwrap();
+        }
+        // "d" stays: the cursor went left of it, and no letter or space was typed.
+        assert_eq!(host.text_entry.as_ref().unwrap().text(), "d");
+        assert_eq!(keys.input, InputSnapshot::default());
+        assert!(press(&mut host, &mut keys, "nokey").is_err());
+        press(&mut host, &mut keys, "enter").unwrap();
+        assert!(host.text_entry.is_none());
+        assert_eq!(keys.input, InputSnapshot::default());
+        // The box closed: the next press is the game's.
+        press(&mut host, &mut keys, "z").unwrap();
+        assert!(keys.input.action);
+
+        let mut host = typing_host("Ed");
+        press(&mut host, &mut keys, "esc").unwrap();
+        assert!(host.text_entry.is_none());
+    }
+
+    #[test]
+    fn an_opening_box_lets_keys_go() {
+        let mut keys = Keys::new(1);
+        keys.down("z").unwrap();
+        keys.button(MouseButton::Left, true);
+        keys.up("down").unwrap();
+        keys.release_all();
+        assert!(!keys.input.action && !keys.input.mouse.left && keys.input.mouse.inside);
+        assert!(keys.releasing.is_empty());
     }
 
     /// Adds an event that walks at random, with no wait between steps.

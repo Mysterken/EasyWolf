@@ -266,7 +266,7 @@ pub(super) fn restore_save(
     // Game.exe puts back the state the save holds; with none, or 0, the running
     // generator goes on.
     if let Some(state) = data.random_state.filter(|&state| state != 0) {
-        loaded.random().set_seed(state);
+        loaded.random().restore_state(state);
     }
     *vars = loaded;
     *common_selves = data.common_selves;

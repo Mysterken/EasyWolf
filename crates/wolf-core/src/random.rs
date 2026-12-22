@@ -119,6 +119,28 @@ pub struct TapeRandom {
     fallback: SeededRandom,
     fallbacks: usize,
     last_state: u32,
+    held: bool,
+    held_rolls: usize,
+    restores: Vec<TapeRestore>,
+}
+
+/// What a load that restored a saved state did to a tape's place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TapeRestore {
+    /// The next tape entry before the load.
+    pub from: usize,
+    /// The entry the tape went on at, `None` when it does not hold the one that follows the
+    /// restored state (the place then stayed `from`).
+    pub to: Option<usize>,
+}
+
+/// Where a tape's order and the replay's rolls came apart.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TapeAlignment {
+    /// Rolls made while the tape was held: they took no entry.
+    pub held_rolls: usize,
+    /// The loads that restored a saved state, in order.
+    pub restores: Vec<TapeRestore>,
 }
 
 impl TapeRandom {
@@ -131,6 +153,38 @@ impl TapeRandom {
             last_state: fallback.state(),
             fallback,
             fallbacks: 0,
+            held: false,
+            held_rolls: 0,
+            restores: Vec::new(),
+        }
+    }
+
+    /// While held, a roll comes from the fallback generator and takes no entry: the
+    /// recorded run made it before its recorder was there.
+    pub fn set_held(&mut self, held: bool) {
+        self.held = held;
+    }
+
+    /// A load restored the saved `state`. Each entry is the generator's output after the one
+    /// before it, so the tape goes on at the output after `state`: the first such entry from
+    /// the present place on, else an earlier one. Without one the place stays.
+    pub fn restore_state(&mut self, state: u32) {
+        self.set_seed(state);
+        let next = SeededRandom::at_state(state).next_u32();
+        let after = self.rolls.iter().skip(self.cursor);
+        let to = after
+            .clone()
+            .position(|&roll| roll == next)
+            .map(|at| self.cursor.saturating_add(at))
+            .or_else(|| self.rolls.iter().position(|&roll| roll == next));
+        self.restores.push(TapeRestore {
+            from: self.cursor,
+            to,
+        });
+        if let Some(to) = to {
+            self.cursor = to;
+            // The entry is the one this state leads to, whenever the recorder attached.
+            self.held = false;
         }
     }
 
@@ -164,6 +218,11 @@ impl TapeRandom {
 
 impl RandomSource for TapeRandom {
     fn next_u32(&mut self) -> u32 {
+        if self.held {
+            self.held_rolls = self.held_rolls.saturating_add(1);
+            self.last_state = self.fallback.next_u32();
+            return self.last_state;
+        }
         self.last_state = match self.rolls.get(self.cursor) {
             Some(&roll) => {
                 self.cursor = self.cursor.saturating_add(1);
@@ -245,6 +304,33 @@ impl SharedRandom {
         match &*self.0.borrow() {
             RandomInner::Seeded(_) => None,
             RandomInner::Tape(tape) => Some((tape.consumed(), tape.total(), tape.fallbacks())),
+        }
+    }
+
+    /// [`TapeRandom::set_held`], for every handle; nothing without a tape.
+    pub fn set_tape_held(&self, held: bool) {
+        if let RandomInner::Tape(tape) = &mut *self.0.borrow_mut() {
+            tape.set_held(held);
+        }
+    }
+
+    /// Where the tape's order and the rolls came apart, `None` without a tape.
+    pub fn tape_alignment(&self) -> Option<TapeAlignment> {
+        match &*self.0.borrow() {
+            RandomInner::Seeded(_) => None,
+            RandomInner::Tape(tape) => Some(TapeAlignment {
+                held_rolls: tape.held_rolls,
+                restores: tape.restores.clone(),
+            }),
+        }
+    }
+
+    /// A load restores the saved `state`, for every handle: [`Self::set_seed`], and a tape
+    /// also moves ([`TapeRandom::restore_state`]).
+    pub fn restore_state(&self, state: u32) {
+        match &mut *self.0.borrow_mut() {
+            RandomInner::Seeded(random) => random.set_seed(state),
+            RandomInner::Tape(tape) => tape.restore_state(state),
         }
     }
 
@@ -370,6 +456,55 @@ mod tests {
                 .iter()
                 .all(|&v| v <= 2_000_000_000)
         );
+    }
+
+    /// The generator's outputs after `state`.
+    fn after(state: u32, count: usize) -> Vec<u32> {
+        rolls(SeededRandom::at_state(state), count)
+    }
+
+    #[test]
+    fn a_held_roll_takes_no_tape_entry() {
+        let mut tape = TapeRandom::new(vec![10, 20], 1);
+        tape.set_held(true);
+        assert_eq!(tape.next_u32(), 16_807);
+        tape.set_held(false);
+        assert_eq!(tape.next_u32(), 10);
+        assert_eq!((tape.consumed(), tape.fallbacks()), (1, 0));
+        assert_eq!(tape.held_rolls, 1);
+    }
+
+    #[test]
+    fn a_restored_state_moves_the_tape_to_the_entry_after_it() {
+        // Three outputs after state 5, then three after state 9.
+        let mut rolls = after(5, 3);
+        rolls.extend(after(9, 3));
+        let mut tape = TapeRandom::new(rolls.clone(), 1);
+        tape.set_held(true);
+        // Forwards, past entries the replay never drew.
+        tape.restore_state(9);
+        assert_eq!(tape.state(), 9);
+        assert_eq!(tape.next_u32(), rolls[3], "no longer held");
+        // Backwards, when it is not ahead.
+        tape.restore_state(rolls[0]);
+        assert_eq!(tape.next_u32(), rolls[1]);
+        // A state the tape does not lead on from: the order stays.
+        tape.restore_state(123);
+        assert_eq!(tape.next_u32(), rolls[2]);
+        assert_eq!(
+            tape.restores,
+            [(0, Some(3)), (4, Some(1)), (2, None)].map(|(from, to)| TapeRestore { from, to })
+        );
+    }
+
+    #[test]
+    fn the_entry_from_the_present_place_on_wins_over_an_earlier_one() {
+        let mut rolls = after(5, 2);
+        rolls.extend(after(5, 2));
+        let mut tape = TapeRandom::new(rolls, 1);
+        tape.next_u32();
+        tape.restore_state(5);
+        assert_eq!(tape.consumed(), 2);
     }
 
     #[test]
