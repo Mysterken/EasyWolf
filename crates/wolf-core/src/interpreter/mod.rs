@@ -79,10 +79,10 @@ use crate::string_command::{
 use crate::system_info::{
     SYSTEM_ALLOW_MOUSE_ON_WINDOWS, SYSTEM_BASE_FONT_SIZE, SYSTEM_CHOICE_CANCEL_SE,
     SYSTEM_CHOICE_CONFIRM_SE, SYSTEM_CHOICE_CURSOR_SE, SYSTEM_FACE_GRAPHIC_INDEX,
-    SYSTEM_INITIAL_CHOICE, SYSTEM_MESSAGE_SHOWING, SYSTEM_MESSAGE_SPEED, SYSTEM_MESSAGE_WAIT,
-    SYSTEM_MOUSE_X, SYSTEM_MOUSE_Y, SYSTEM_NEXT_PICTURE_NEAREST, SYSTEM_PICTURE_TEXT_SPEED,
-    SYSTEM_RUBY_FONT_SIZE, SYSTEM_SE_MASTER_VOLUME, SYSTEM_STRING_CHOICE_COUNT,
-    SYSTEM_STRING_FIRST_CHOICE, SYSTEM_TILE_SIZE, is_read_only_system,
+    SYSTEM_INITIAL_CHOICE, SYSTEM_MESSAGE_SPEED, SYSTEM_MESSAGE_WAIT, SYSTEM_MOUSE_X,
+    SYSTEM_MOUSE_Y, SYSTEM_NEXT_PICTURE_NEAREST, SYSTEM_PICTURE_TEXT_SPEED, SYSTEM_RUBY_FONT_SIZE,
+    SYSTEM_SE_MASTER_VOLUME, SYSTEM_STRING_CHOICE_COUNT, SYSTEM_STRING_FIRST_CHOICE,
+    SYSTEM_TILE_SIZE, is_read_only_system,
 };
 use crate::text_codes::{
     Align, ExpandedText, FormatCode, InlineImage, LayoutCode, TextSpan, encode_markers, expand,
@@ -1210,13 +1210,28 @@ impl EventInterpreter {
         &self.anomalies
     }
 
-    /// Closes the message on screen without an answer (command 105, run by
-    /// any event), so the event goes on at its next [`Self::resume`]. A
-    /// choice prompt below it stays open. True if a message was closed.
+    /// Asks the message on screen to close without an answer (command 105,
+    /// run by any event): its window closes it at its next update past the
+    /// open delay ([`ShownMessage::update`]), never with a choice open. True if
+    /// a message is shown.
     pub fn force_close_message(&mut self) -> bool {
-        self.running
+        match self
+            .running
             .as_mut()
-            .is_some_and(|event| event.message.take().is_some())
+            .and_then(|event| event.message.as_mut())
+        {
+            Some(message) => {
+                message.request_close();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The main event's message, while command 105's request waits for it.
+    pub(crate) fn close_requested(&self) -> bool {
+        self.shown_message()
+            .is_some_and(ShownMessage::close_requested)
     }
 
     /// True while a message or choice prompt waits for an answer.

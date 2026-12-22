@@ -394,6 +394,9 @@ pub struct ShownMessage {
     icon: bool,
     /// Frames left of the open delay ([`Typewriter::open_delay`]).
     delay: u32,
+    /// Command 105 asked the window to close. Kept in its own savestate
+    /// section ([`crate::savestate::tags::MESSAGE_CLOSE`]).
+    close_requested: bool,
 }
 
 impl ShownMessage {
@@ -465,6 +468,16 @@ impl ShownMessage {
         self.overshoot_mode = mode;
     }
 
+    /// Command 105: the window closes at its next update past the open delay.
+    pub(crate) fn request_close(&mut self) {
+        self.close_requested = true;
+    }
+
+    /// True while a request of command 105 waits for the window's update.
+    pub(crate) fn close_requested(&self) -> bool {
+        self.close_requested
+    }
+
     /// One frame of the window: its update, `pressed` the
     /// confirm or cancel key, then its draw. True when the window closes.
     pub fn update(&mut self, pressed: bool) -> bool {
@@ -472,6 +485,10 @@ impl ShownMessage {
         if self.delay > 0 {
             self.delay = self.delay.saturating_sub(1);
             return false;
+        }
+        // Command 105's request closes the window as a key press would.
+        if self.close_requested {
+            return true;
         }
         if !self.confirm && self.wait <= 0 {
             self.position = (self.position + self.step).min(MAX_POSITION);
@@ -729,6 +746,8 @@ impl ShownMessage {
     /// typewriter goes on and a `\!` takes the press, but the message never
     /// closes by itself; the choice's answer closes it.
     pub fn update_above_choices(&mut self, pressed: bool) {
+        // Command 105 does nothing while a choice is open.
+        self.close_requested = false;
         self.update(pressed && self.confirm);
     }
 
@@ -825,7 +844,7 @@ crate::savestate::codec::persist_struct!(ShownMessage {
     dismiss,
     icon,
     delay
-});
+} skip { close_requested });
 
 #[cfg(test)]
 mod tests {
@@ -914,6 +933,31 @@ mod tests {
             chars.push(message.reveal().chars);
         }
         (chars, None)
+    }
+
+    #[test]
+    fn a_close_request_waits_for_the_open_delay() {
+        let delayed = Typewriter {
+            open_delay: 3,
+            ..SAMPLE
+        };
+        let mut message = shown("Hello", delayed);
+        message.request_close();
+        assert_eq!(
+            [false; 4].map(|_| message.update(false)),
+            [false, false, false, true]
+        );
+    }
+
+    #[test]
+    fn a_choice_window_drops_a_close_request() {
+        let mut message = shown("Hello", SAMPLE);
+        message.request_close();
+        message.update_above_choices(false);
+        assert!(!message.close_requested());
+        for _ in 0..30 {
+            assert!(!message.update(false), "no press, no request: it stays");
+        }
     }
 
     #[test]

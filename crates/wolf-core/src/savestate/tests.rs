@@ -8,7 +8,7 @@ use wolf_parsers::map::WolfMapEvent;
 
 use super::*;
 use crate::common_event::CommonEvents;
-use crate::interpreter::ControlInput;
+use crate::interpreter::{ControlInput, EventInterpreter};
 use crate::parallel::ParallelPage;
 use crate::picture::{PictureAction, PictureChange, PictureCommand, PictureSource};
 use crate::picture_effect::{PictureEffect, PictureFilter};
@@ -194,6 +194,51 @@ fn state_of(runner: &EventRunner, player: &Player) -> Vec<u8> {
     builder.core(runner, player);
     builder.section(tags::HOST_FIRST, |w| w.u32(7));
     builder.finish()
+}
+
+#[test]
+fn a_waiting_close_request_round_trips_and_an_older_state_has_none() {
+    let (mut runner, player) = busy_runner();
+    // The main event runs the map page that shows a message.
+    let start = |runner: &mut EventRunner| {
+        let scope = EventScope {
+            map_id: MAP,
+            event_id: 7,
+        };
+        let commands = Arc::new(events()[0].pages[0].commands.as_slice().into());
+        runner.interpreter = EventInterpreter::new();
+        runner.interpreter.start_map_page(scope, commands, 0);
+        runner
+            .interpreter
+            .resume(&ControlInput::default(), &mut runner.world);
+    };
+    start(&mut runner);
+    assert!(runner.interpreter.force_close_message(), "a message shows");
+    let bytes = state_of(&runner, &player);
+    let file = StateFile::parse(&bytes).unwrap();
+    assert!(file.section(tags::MESSAGE_CLOSE).is_some());
+    let restore = |bytes: &[u8]| {
+        let mut restored = EventRunner::new();
+        restored.world.common_events = common_events();
+        StateFile::parse(bytes)
+            .unwrap()
+            .restore_core(
+                &mut restored,
+                &mut Player::new(0, 0),
+                &events(),
+                &mut resolver,
+            )
+            .unwrap();
+        restored
+    };
+    assert!(restore(&bytes).interpreter.close_requested());
+
+    let (mut runner, player) = busy_runner();
+    start(&mut runner);
+    let without = state_of(&runner, &player);
+    let file = StateFile::parse(&without).unwrap();
+    assert!(file.section(tags::MESSAGE_CLOSE).is_none());
+    assert!(!restore(&without).interpreter.close_requested());
 }
 
 #[test]
