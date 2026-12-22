@@ -743,6 +743,7 @@ impl EngineHost {
             pattern_last_cell: self.events.compat.picture_pattern_last_cell,
             picture_box: self.events.compat.picture_box,
             pma_textures: self.events.compat.pma_picture_textures,
+            centre_sampling: self.events.compat.nearest_pixel_centre,
         }
         .draw(shown, PictureSlot::AfterWindows);
     }
@@ -915,6 +916,7 @@ impl EngineHost {
             pattern_last_cell: self.events.compat.picture_pattern_last_cell,
             picture_box: self.events.compat.picture_box,
             pma_textures: self.events.compat.pma_picture_textures,
+            centre_sampling: self.events.compat.nearest_pixel_centre,
         }
     }
 
@@ -1019,6 +1021,7 @@ impl EngineHost {
             pattern_last_cell: self.events.compat.picture_pattern_last_cell,
             picture_box: self.events.compat.picture_box,
             pma_textures: self.events.compat.pma_picture_textures,
+            centre_sampling: self.events.compat.nearest_pixel_centre,
         };
         let shown = if scale > 1 {
             &mut self.presentation

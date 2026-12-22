@@ -64,6 +64,7 @@ pub(crate) fn draw_window_image(
         tint: [0; 3],
         blend,
         pma: Pma::Off,
+        centre: false,
     };
     draw_window_cell(dest, texture, cell, (at, size), (paint, scale));
 }

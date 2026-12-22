@@ -244,6 +244,7 @@ pub fn render_pictures_scaled(
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
         pma_textures: false,
+        centre_sampling: false,
     };
     for slot in PictureSlot::VER2_STACK {
         layer.draw(dest, slot);
@@ -307,6 +308,9 @@ pub struct PictureLayer<'a> {
     /// `Multiply` picture and the over-bright part of every picture then apply a second time
     /// ([`wolf_core::compat::CompatProfile::pma_picture_textures`]).
     pub pma_textures: bool,
+    /// Whether a nearest-pixel stretch reads the texel under each destination pixel's centre
+    /// ([`wolf_core::compat::CompatProfile::nearest_pixel_centre`]) instead of at its corner.
+    pub centre_sampling: bool,
 }
 
 impl std::fmt::Debug for PictureLayer<'_> {
@@ -437,6 +441,7 @@ impl<'a> PictureLayer<'a> {
                 pattern_last_cell: self.pattern_last_cell,
                 picture_box: self.picture_box,
                 pma_textures: self.pma_textures,
+                centre_sampling: self.centre_sampling,
             },
         );
     }
@@ -518,6 +523,8 @@ struct Caches<'a> {
     picture_box: PictureBox,
     /// [`PictureLayer::pma_textures`].
     pma_textures: bool,
+    /// [`PictureLayer::centre_sampling`].
+    centre_sampling: bool,
 }
 
 /// [`draw_picture_scaled`] with `bilinear` choosing the filter of stretched file pictures:
@@ -547,11 +554,13 @@ fn draw_picture_filtered(
             tint: [0; 3],
             blend: BlendMode::Normal,
             pma: Pma::Off,
+            centre: false,
         };
     }
     if caches.pma_textures && !matches!(picture.source, PictureSource::Text(_)) {
         placed.paint.pma = Pma::On;
     }
+    placed.paint.centre = caches.centre_sampling;
     let multiplied = placed.paint.pma == Pma::On && picture.blend == BlendMode::Multiply;
     match (caches.part, placed.paint.split_passes()) {
         (PicturePart::Blended, Some((capped, _))) => placed.paint = capped,
@@ -621,6 +630,7 @@ impl<'p> Placed<'p> {
                 tint: picture.effects.tint(),
                 blend: picture.blend,
                 pma: Pma::Off,
+                centre: false,
             },
             scroll,
             origin,

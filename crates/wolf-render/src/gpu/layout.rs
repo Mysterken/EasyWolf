@@ -47,6 +47,9 @@ pub mod flag {
     /// again before the brightness (a file or window picture from Ver 3.631 on, in the passes
     /// that apply the alpha twice).
     pub const PMA_TEX: u32 = 1 << 10;
+    /// Nearest axis quads: column `i` of a box `w` wide over `cell` texels reads texel
+    /// `(2i + 1) * cell / (2w)`, the one under the pixel's center, instead of `i * cell / w`.
+    pub const CENTRE: u32 = 1 << 11;
 }
 
 /// One quad as the vertex shader reads it (an instance of six vertices, two triangles: top-left /
