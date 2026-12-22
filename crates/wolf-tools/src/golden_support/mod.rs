@@ -1313,7 +1313,7 @@ mod tests {
     fn a_golden_takes_the_host_its_stamp_names() {
         let ja = stamp_dir("ja", Some(r#"{"acp":932,"hostname":"laptop"}"#));
         let en = stamp_dir("en", Some("\u{feff}{\"acp\":1252}"));
-        let host = resolve_golden_host(None, &[ja.clone()]);
+        let host = resolve_golden_host(None, std::slice::from_ref(&ja));
         assert_eq!(host.locale, wolf_core::HostLocale::Japanese);
         assert_eq!(
             host.source,
