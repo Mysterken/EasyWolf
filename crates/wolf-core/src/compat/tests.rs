@@ -374,3 +374,30 @@ fn the_executable_build_decides_whether_an_empty_sub_font_takes_the_ui_font() {
     // An unknown executable changes nothing.
     assert!(!CompatProfile::latest().empty_sub_font_default);
 }
+
+#[test]
+fn v2_20_to_v2_27_bordered_space_is_two_px_while_we_code_stays_v300() {
+    for version in [220, 223, 227] {
+        let compat = CompatProfile::from_adjusted_version(version, V230_GAME_DAT_FOOTER);
+        assert!(compat.bordered_space_two_px, "{version}");
+        assert!(!compat.border_width_code, "{version}");
+    }
+    let compat = CompatProfile::from_adjusted_version(219, V230_GAME_DAT_FOOTER);
+    assert!(!compat.bordered_space_two_px);
+    let compat = CompatProfile::from_adjusted_version(300, V230_GAME_DAT_FOOTER);
+    assert!(compat.bordered_space_two_px && compat.border_width_code);
+}
+
+#[test]
+fn a_build_before_v2_20_keeps_the_scale_for_a_bordered_space_whatever_its_data_reads_as() {
+    // The data of these builds reads as 2.29, which alone would turn the literal 2 on.
+    let data = CompatProfile::from_adjusted_version(229, V230_GAME_DAT_FOOTER);
+    assert!(data.bordered_space_two_px);
+    let old = data.with_executable(Some(ExeVersion::PRE_V220_GAME));
+    assert!(!old.bordered_space_two_px);
+    let v223 = data.with_executable(Some(ExeVersion {
+        major: 2,
+        minor: 23,
+    }));
+    assert!(v223.bordered_space_two_px);
+}

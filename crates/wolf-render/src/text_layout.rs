@@ -1246,7 +1246,7 @@ mod tests {
                 plain[2] - plain[1] + 2 * 3 + 2,
                 "the space extra is 2 for any border"
             );
-            // Before 3.00 the extra is the scale.
+            // Before 2.20 the extra is the scale.
             fonts.set_bordered_space_two_px(false);
             let old = xs(&fonts, "\\E\\-[1]l l", scale);
             assert_eq!(
