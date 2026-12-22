@@ -1897,6 +1897,22 @@ fn a_load_keeps_the_rng_tape_and_its_place() {
 }
 
 #[test]
+fn a_load_of_a_saved_state_moves_a_tape_to_the_entry_after_it() {
+    use crate::random::RandomSource as _;
+    let next = crate::SeededRandom::at_state(77).next_u32();
+    let mut vars = VariableStore::new();
+    vars.random()
+        .replace_tape(crate::TapeRandom::new(vec![11, 22, next], 5));
+    let data = SaveData {
+        random_state: Some(77),
+        ..SaveData::default()
+    };
+    load_save_data(data, &mut vars);
+    assert_eq!(vars.random().tape_stats(), Some((2, 3, 0)));
+    assert_eq!(vars.random().share().next_u32(), next);
+}
+
+#[test]
 fn a_load_without_a_tape_takes_the_saves_state_or_carries_on() {
     for (random_state, expected) in [(None, 5), (Some(0), 5), (Some(77), 77)] {
         let mut vars = VariableStore::new();

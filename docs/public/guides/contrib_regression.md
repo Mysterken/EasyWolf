@@ -127,6 +127,8 @@ cargo run -p wolf-tools --bin golden_compare -- --data-dir path/to/game --json b
 cargo run -p wolf-tools --bin golden_compare -- --data-dir path/to/game --against baseline.json
 ```
 
+While the game's keyboard input box is open, a key the script presses goes to the box, as in the desktop player. Enter answers it, Esc cancels it, and Backspace, Left and Right edit it. The game does not see that press. No key types a character: a script holds the game's keys, not the text a keyboard would send with them.
+
 ### Scoring a game folder you only have natively captured bursts for
 
 `--game-dir DIR` replays the game in any folder (it is only read) under the target name `game`, with the capture script of `--script FILE`. Pair it with `--native-dir DIR` for the burst folder to score against, `--goldens DIR` for the folder whose `runs/run*` mark the pixels repeat captures disagree on, and `--render-dir DIR` for where the engine frames and diffs are written. `just golden-game` runs the tool with those options:
@@ -147,7 +149,10 @@ Random movement and command 121's random operator make a native run differ from 
 just golden-game --game-dir path/to/game --script script.toml --native-dir bursts/run1 --rng-tape bursts/run1/rng_tape.json
 ```
 
-- **File:** JSON with `"schema_version": 1`, `initial_seed` (a number or `null`) and `rolls`, whose entries each hold a value `v`. Other fields are ignored.
+- **File:** JSON with `"schema_version": 1`, `initial_seed` (a number or `null`) and `rolls`, whose entries each hold a value `v` and, optionally, `p`, the recorder's present the roll was made at. Other fields are ignored.
+- **Rolls made before the recorder attached:** a recorder attaches to a game that already runs. When `hook_ready.json` (`hook_latency_ms`) and `hook_presents.json` (`ms`) beside the tape show that the first recorded roll came later than the attach time, the replay's rolls of that first stretch take nothing from the tape.
+- **Loading a save:** when a load restores the generator's saved state, the tape goes on at the entry that follows that state, if the tape holds it.
+- **No evidence:** without those files, or when a state does not lead into the tape, the tape is taken in order. The run prints which case applied.
 - **Past the last roll:** a generator seeded with `initial_seed` takes over, and each of its draws counts as a fallback.
 - **Report:** the run prints the rolls consumed and the fallbacks, and `--json` adds them as `rng_tape`.
 - **One target:** a tape records one run, so the flag is refused with more than one target.
