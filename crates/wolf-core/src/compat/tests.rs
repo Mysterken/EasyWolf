@@ -504,6 +504,35 @@ fn a_shift_jis_face_falls_to_fixed_pitch_only_for_a_pre_v220_game_on_an_english_
 }
 
 #[test]
+fn ansi_text_reads_as_a_code_page_only_for_a_pre_v220_game_on_an_english_host() {
+    let old = ExeVersion::PRE_V220_GAME;
+    let v220 = ExeVersion {
+        major: 2,
+        minor: 20,
+    };
+    let v3 = ExeVersion {
+        major: 3,
+        minor: 500,
+    };
+    let profile = |version: Option<ExeVersion>, locale| {
+        CompatProfile::latest()
+            .with_executable(version)
+            .with_host_locale(locale)
+    };
+    assert!(!CompatProfile::latest().ansi_text_reads_as_code_page());
+    for version in [Some(old), Some(v220), Some(v3), None] {
+        assert!(!profile(version, HostLocale::Japanese).ansi_text_reads_as_code_page());
+    }
+    assert!(profile(Some(old), HostLocale::English).ansi_text_reads_as_code_page());
+    for version in [Some(v220), Some(v3), None] {
+        assert!(
+            !profile(version, HostLocale::English).ansi_text_reads_as_code_page(),
+            "{version:?}"
+        );
+    }
+}
+
+#[test]
 fn a_missing_named_face_falls_to_fixed_pitch_only_for_a_v3_game_on_an_english_host() {
     let profile = |version: Option<ExeVersion>, locale| {
         CompatProfile::latest()
