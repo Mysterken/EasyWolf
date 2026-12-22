@@ -342,7 +342,50 @@ pub struct CompatProfile {
     /// 100: 0 and 1 Japanese, 2 Korean, 3 Traditional Chinese, 4 Simplified Chinese, 5 to 7
     /// Western).
     pub font_language: u8,
+    /// The game's executable is a build before v2.20, whose font builder calls the ANSI
+    /// `CreateFontA` with the face name's Shift-JIS bytes ([`Self::with_executable`]; off when
+    /// the executable is unknown).
+    pub pre_v220_ansi_fonts: bool,
+    /// The host the engine stands for ([`Self::with_host_locale`]).
+    pub host_locale: HostLocale,
 }
+
+/// The Windows the original runtime runs on, as far as it shows in what it draws: the system code
+/// page decides how a pre-v2.20 `Game.exe`'s ANSI font calls read a Shift-JIS face name
+/// ([`CompatProfile::ansi_face_falls_to_fixed_pitch`]).
+///
+/// [`Self::Japanese`] is the default and today's behaviour: the face name is read as Shift-JIS and
+/// `MS Gothic` is found. [`Self::English`] is a Western code page (the host the reference frames
+/// were captured on): the same bytes name no face and GDI draws `Courier New`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HostLocale {
+    /// A Japanese Windows (code page 932).
+    #[default]
+    Japanese,
+    /// An English Windows (code page 1252).
+    English,
+}
+
+impl HostLocale {
+    /// The spelling the settings use: `ja` or `en`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Japanese => "ja",
+            Self::English => "en",
+        }
+    }
+
+    /// The locale `text` spells (`ja` or `en`, in any letter case, spaces trimmed).
+    pub fn from_name(text: &str) -> Option<Self> {
+        let text = text.trim();
+        [Self::Japanese, Self::English]
+            .into_iter()
+            .find(|locale| locale.name().eq_ignore_ascii_case(text))
+    }
+}
+
+/// The face an ANSI font call falls to when the host's code page cannot read the face name.
+pub const ANSI_FACE_FALLBACK: &str = "Courier New";
 
 /// Whether system variable `n` reads -1 in a `Game.exe` before v2.20: its getter's `switch` ends
 /// at 112 (v2.10) and lists no case for 51, 69, 70, 75, 76 and 83, which fall to its default.
@@ -411,7 +454,23 @@ impl CompatProfile {
             font_slot_strings: false,
             empty_sub_font_default: false,
             font_language: DEFAULT_FONT_LANGUAGE,
+            pre_v220_ansi_fonts: false,
+            host_locale: HostLocale::Japanese,
         }
+    }
+
+    /// The profile for a host of `locale` ([`Self::host_locale`]).
+    #[must_use]
+    pub const fn with_host_locale(mut self, locale: HostLocale) -> Self {
+        self.host_locale = locale;
+        self
+    }
+
+    /// A named font whose face name has a non-ASCII character draws [`ANSI_FACE_FALLBACK`]: the
+    /// game is a pre-v2.20 build and the host is [`HostLocale::English`], whose code page reads
+    /// the Shift-JIS bytes of the name as no face. The text itself keeps decoding as Shift-JIS.
+    pub const fn ansi_face_falls_to_fixed_pitch(&self) -> bool {
+        self.pre_v220_ansi_fonts && matches!(self.host_locale, HostLocale::English)
     }
 
     /// The profile with the language the data's settings name ([`Self::font_language`]).
@@ -427,6 +486,7 @@ impl CompatProfile {
     pub const fn with_executable(mut self, version: Option<ExeVersion>) -> Self {
         if let Some(version) = version {
             self.pre_v220_system_variables = version.is_pre_v220_game();
+            self.pre_v220_ansi_fonts = version.is_pre_v220_game();
             if version.is_pre_v220_game() {
                 self.bordered_space_two_px = false;
             }

@@ -416,3 +416,45 @@ fn a_build_before_v2_20_rounds_a_space_advance_half_up() {
     }
     assert!(!data.with_executable(None).space_advance_half_round);
 }
+
+#[test]
+fn host_locale_names_round_trip_and_default_to_japanese() {
+    assert_eq!(HostLocale::default(), HostLocale::Japanese);
+    for locale in [HostLocale::Japanese, HostLocale::English] {
+        assert_eq!(HostLocale::from_name(locale.name()), Some(locale));
+    }
+    assert_eq!(HostLocale::from_name(" EN "), Some(HostLocale::English));
+    assert_eq!(HostLocale::from_name("ja"), Some(HostLocale::Japanese));
+    assert_eq!(HostLocale::from_name("fr"), None);
+    assert_eq!(HostLocale::from_name(""), None);
+}
+
+#[test]
+fn a_shift_jis_face_falls_to_fixed_pitch_only_for_a_pre_v220_game_on_an_english_host() {
+    let old = ExeVersion::PRE_V220_GAME;
+    let v220 = ExeVersion {
+        major: 2,
+        minor: 20,
+    };
+    let v3 = ExeVersion {
+        major: 3,
+        minor: 500,
+    };
+    let profile = |version: Option<ExeVersion>, locale| {
+        CompatProfile::latest()
+            .with_executable(version)
+            .with_host_locale(locale)
+    };
+    // Japanese is the default: the Shift-JIS name is read, whatever the build.
+    assert!(!CompatProfile::latest().ansi_face_falls_to_fixed_pitch());
+    for version in [Some(old), Some(v220), Some(v3), None] {
+        assert!(!profile(version, HostLocale::Japanese).ansi_face_falls_to_fixed_pitch());
+    }
+    assert!(profile(Some(old), HostLocale::English).ansi_face_falls_to_fixed_pitch());
+    for version in [Some(v220), Some(v3), None] {
+        assert!(
+            !profile(version, HostLocale::English).ansi_face_falls_to_fixed_pitch(),
+            "{version:?}"
+        );
+    }
+}

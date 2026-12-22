@@ -331,6 +331,7 @@ pub fn run(
     let fps = loaded.fps;
     let resolution = (loaded.resolution_width, loaded.resolution_height);
     let mut host = engine::desktop_host(loaded, data_dir.as_deref());
+    host.set_host_locale(command.pacing.host_locale);
     if command.boot.test_play {
         println!("  Test play:   Test_Of_Main");
     }
