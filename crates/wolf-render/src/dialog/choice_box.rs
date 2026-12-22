@@ -193,22 +193,24 @@ impl ChoiceLayout {
         placement: ChoicePlacement,
         scale: u32,
     ) -> Option<Self> {
-        Self::scaled_with_images(fonts, screen, options, &[], cursor, placement, scale)
+        Self::scaled_with_images(fonts, screen, options, (&[], &[]), cursor, placement, scale)
     }
 
-    /// [`Self::scaled`] for options that hold icons and images: `image_widths[i]` is the width in
-    /// pixels the images of option `i` take on its row, beside its text (an option past the end
-    /// has none).
+    /// [`Self::scaled`] for options that hold icons, images and font codes: `image_widths[i]` is
+    /// the width in pixels the images of option `i` take on its row, beside its text, and
+    /// `styles[i]` the `\font[n]` and `\f[n]` codes of its text (an option past the end of either
+    /// has none). The rows are as tall as the largest size a code asks for.
     pub fn scaled_with_images(
         fonts: &FontEngine,
         (screen_width, screen_height): (u32, u32),
         options: &[String],
-        image_widths: &[u32],
+        (image_widths, styles): (&[u32], &[Vec<ChoiceStyle>]),
         cursor: usize,
         placement: ChoicePlacement,
         scale: u32,
     ) -> Option<Self> {
         let image_width = |option: usize| image_widths.get(option).copied().unwrap_or(0);
+        let styles_of = |option: usize| styles.get(option).map_or(&[][..], Vec::as_slice);
         let (margin_x, margin_y) = placement.margin;
         let legacy_frame = LEGACY_FRAME.saturating_mul(scale.max(1));
         let (frame_x, frame_y) = match placement.legacy_tile {
@@ -221,7 +223,14 @@ impl ChoiceLayout {
         let max_width = screen_width.checked_sub(frame_x)?;
         // Rows of the base size, Sys 159 apart: n rows are n pitches less
         // the gap after the last one.
-        let cell = base_text_size_px(fonts, scale);
+        let base_cell = base_text_size_px(fonts, scale);
+        let scale_px = to_i32(scale.max(1));
+        let cell = styles
+            .iter()
+            .flatten()
+            .filter_map(|run| run.size)
+            .map(|size| u32::try_from(size.saturating_mul(scale_px)).unwrap_or(0))
+            .fold(base_cell, u32::max);
         let spacing = fonts
             .choice_spacing_px(
                 placement.separation.max(0),
@@ -231,7 +240,7 @@ impl ChoiceLayout {
             .unsigned_abs();
         let pitch = cell.saturating_add(spacing);
         let max_rows = (screen_height.checked_sub(frame_y)? + spacing) / pitch.max(1);
-        if max_width < cell || max_rows == 0 || options.is_empty() {
+        if max_width < base_cell || max_rows == 0 || options.is_empty() {
             return None;
         }
         let options: Vec<(Align, String)> = options.iter().map(|o| split_align(o)).collect();
@@ -239,7 +248,8 @@ impl ChoiceLayout {
             .iter()
             .enumerate()
             .map(|(i, (_, o))| {
-                u32::try_from(fonts.text_width(0, o, to_i32(cell)))
+                let used = styled_width(fonts, o, styles_of(i), (to_i32(base_cell), scale_px));
+                u32::try_from(used)
                     .unwrap_or(0)
                     .saturating_add(image_width(i))
             })
@@ -254,14 +264,24 @@ impl ChoiceLayout {
             .iter()
             .skip(first)
             .take(shown as usize)
-            .map(|(align, o)| (*align, fit_width(fonts, o, width, to_i32(cell))))
+            .enumerate()
+            .map(|(row, (align, o))| {
+                let runs = styles_of(first.saturating_add(row));
+                let fit = if runs.is_empty() {
+                    fit_width(fonts, o, width, to_i32(base_cell))
+                } else {
+                    fit_styled(fonts, o, runs, width, (to_i32(base_cell), scale_px))
+                };
+                (*align, fit)
+            })
             .unzip();
         let row_places = aligns
             .into_iter()
             .zip(&rows)
             .enumerate()
             .map(|(row_index, (align, row))| {
-                let used = fonts.text_width(0, row, to_i32(cell));
+                let runs = styles_of(first.saturating_add(row_index));
+                let used = styled_width(fonts, row, runs, (to_i32(base_cell), scale_px));
                 let used = u32::try_from(used)
                     .unwrap_or(0)
                     .saturating_add(image_width(first.saturating_add(row_index)));
@@ -586,7 +606,7 @@ pub fn render_choices_with_images(
 ) {
     render_choices_part(
         dest,
-        (options, colors, images),
+        (options, colors, images, &[]),
         cursor,
         placement,
         style,
@@ -625,10 +645,11 @@ impl ChoicePart {
     }
 }
 
-/// The `part` of [`render_choices_with_images`]' window.
+/// The `part` of [`render_choices_with_images`]' window, with the `\font[n]` and `\f[n]` codes of
+/// the options (`styles[i]` are those of `options[i]`, [`wolf_core::ChoiceStyle`]).
 pub fn render_choices_part(
     dest: &mut FrameBuffer,
-    (options, colors, images): (&[String], &[Vec<ChoiceColor>], &[Vec<ChoiceImage>]),
+    (options, colors, images, styles): ChoiceRows<'_>,
     cursor: usize,
     placement: ChoicePlacement,
     style: WindowStyle<'_>,
@@ -640,7 +661,7 @@ pub fn render_choices_part(
         fonts,
         (dest.width, dest.height),
         options,
-        &widths,
+        (&widths, styles),
         cursor,
         placement,
         style.scale,
@@ -682,6 +703,8 @@ pub fn render_choices_part(
         let row_y = layout.text.1 + layout.row_pitch * i32::try_from(row).unwrap_or(0);
         if text_color.a > 0 && part.draws_row(index, cursor) {
             let size = to_i32(layout.text_height);
+            let base_size = base_text_size_px(fonts, style.scale);
+            let font_runs = styles.get(index).map_or(&[][..], Vec::as_slice);
             let runs = colors.get(index).map_or(&[][..], Vec::as_slice);
             let row_images = images.get(index).map_or(&[][..], Vec::as_slice);
             let mut pen = layout.row_x(row);
@@ -700,13 +723,68 @@ pub fn render_choices_part(
                     .iter()
                     .rfind(|run| run.from <= at)
                     .map_or(text_color, |run| style.skin.text_color(run.row));
-                fonts.draw_glyph(dest, (pen, row_y), 0, c, size, color);
-                pen = pen.saturating_add(fonts.advance(0, c, size));
+                let (slot, glyph_size) = style_at(
+                    font_runs,
+                    at,
+                    (to_i32(base_size), to_i32(style.scale.max(1))),
+                );
+                fonts.draw_glyph(dest, (pen, row_y), slot, c, glyph_size, color);
+                pen = pen.saturating_add(fonts.advance(slot, c, glyph_size));
             }
             // Those after the last character.
             draw_images_before(dest, &mut pen, usize::MAX);
         }
     }
+}
+
+/// The font slot and pixel size the character `at` of a choice row is drawn in: the last
+/// `\font[n]` and the last `\f[n]` at or before it (`\f` sizes scale with the screen), else the
+/// primary font at the base size.
+pub(super) fn style_at(
+    styles: &[ChoiceStyle],
+    at: usize,
+    (base_size, scale): (i32, i32),
+) -> (usize, i32) {
+    let last = |wanted: fn(&ChoiceStyle) -> Option<i32>| {
+        styles
+            .iter()
+            .rfind(|run| run.from <= at && wanted(run).is_some())
+            .and_then(wanted)
+    };
+    let slot = last(|run| run.font)
+        .and_then(|slot| usize::try_from(slot).ok())
+        .unwrap_or(0);
+    let size = last(|run| run.size).map_or(base_size, |size| size.saturating_mul(scale));
+    (slot, size)
+}
+
+/// The width of `text` in the fonts and sizes `styles` ask for ([`style_at`]).
+fn styled_width(fonts: &FontEngine, text: &str, styles: &[ChoiceStyle], sizes: (i32, i32)) -> i32 {
+    text.chars().enumerate().fold(0i32, |sum, (at, c)| {
+        let (slot, size) = style_at(styles, at, sizes);
+        sum.saturating_add(fonts.advance(slot, c, size))
+    })
+}
+
+/// The longest start of `text` whose [`styled_width`] is at most `width` pixels.
+fn fit_styled(
+    fonts: &FontEngine,
+    text: &str,
+    styles: &[ChoiceStyle],
+    width: u32,
+    sizes: (i32, i32),
+) -> String {
+    let mut used = 0i32;
+    let mut fit = String::new();
+    for (at, c) in text.chars().enumerate() {
+        let (slot, size) = style_at(styles, at, sizes);
+        used = used.saturating_add(fonts.advance(slot, c, size));
+        if u32::try_from(used).unwrap_or(u32::MAX) > width {
+            break;
+        }
+        fit.push(c);
+    }
+    fit
 }
 
 /// `option` without its `<L>`, `<C>` and `<R>` tags, and the alignment the
@@ -762,7 +840,7 @@ pub(super) fn fit_width_in(
 #[must_use]
 pub fn choice_cursor_box(
     surface: (u32, u32),
-    (options, images): (&[String], &[Vec<ChoiceImage>]),
+    (options, images, styles): (&[String], &[Vec<ChoiceImage>], &[Vec<ChoiceStyle>]),
     cursor: usize,
     placement: ChoicePlacement,
     style: WindowStyle<'_>,
@@ -772,7 +850,7 @@ pub fn choice_cursor_box(
         style.fonts,
         surface,
         options,
-        &widths,
+        (&widths, styles),
         cursor,
         placement,
         style.scale,

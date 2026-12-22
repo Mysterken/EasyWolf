@@ -32,7 +32,7 @@ use wolf_core::picture::BlendMode;
 use wolf_core::text_codes::{
     Align, DialogControl, ExpandedText, FormatCode, InlineImage, LayoutCode, TextLine, TextSpan,
 };
-use wolf_core::{ChoiceColor, ChoiceImage};
+use wolf_core::{ChoiceColor, ChoiceImage, ChoiceRows, ChoiceStyle};
 
 use crate::color::Color;
 use crate::font::GLYPH_SIZE;

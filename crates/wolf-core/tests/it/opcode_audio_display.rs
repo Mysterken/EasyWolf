@@ -4,8 +4,8 @@ use crate::common::*;
 use pretty_assertions::assert_eq;
 use std::cell::RefCell;
 use std::rc::Rc;
-use wolf_core::InlineImage;
 use wolf_core::system_info::SYSTEM_STRING_FIRST_CHOICE;
+use wolf_core::{ChoiceStyle, InlineImage};
 use wolf_core::{SpeechRequest, StringHost, StringServices};
 use wolf_parsers::WolfString;
 
@@ -1065,6 +1065,43 @@ fn choices_keep_their_color_codes_beside_the_plain_text() {
         assert_eq!(shown.colors[1], [ChoiceColor { from: 0, row: 2 }]);
         assert_eq!(shown.colors[2], [ChoiceColor { from: 0, row: flag }]);
     }
+}
+
+#[test]
+fn choice_prompt_preserves_font_slot_and_size_runs() {
+    // The title of a game that draws "Start" in sub-font 2 at size 40: the codes at one place
+    // are one run, and a later one starts a run of its own.
+    let prompt = [
+        choices(0x02, &["<C>\\f[40]\\font[2]Start", "a\\f[30]b\\font[1]c"]),
+        command(499, &[]),
+    ];
+    let (mut interpreter, mut vars) = run(&prompt);
+    interpreter.resume(&NONE, &mut vars);
+    let shown = interpreter.choices().unwrap();
+    assert_eq!(shown.options, ["<C>Start", "abc"]);
+    assert_eq!(
+        shown.styles[0],
+        [ChoiceStyle {
+            from: 0,
+            font: Some(2),
+            size: Some(40)
+        }]
+    );
+    assert_eq!(
+        shown.styles[1],
+        [
+            ChoiceStyle {
+                from: 1,
+                font: None,
+                size: Some(30)
+            },
+            ChoiceStyle {
+                from: 2,
+                font: Some(1),
+                size: None
+            }
+        ]
+    );
 }
 
 #[test]

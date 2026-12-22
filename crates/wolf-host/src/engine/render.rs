@@ -148,7 +148,7 @@ impl EngineHost {
             &fonts,
             screen,
             &prompt.options,
-            &widths,
+            (&widths, &prompt.styles),
             prompt.cursor,
             self.choice_placement().scaled(scale),
             scale,
@@ -1150,7 +1150,7 @@ impl EngineHost {
         };
         choice_cursor_box(
             surface,
-            (&prompt.options, &prompt.images),
+            (&prompt.options, &prompt.images, &prompt.styles),
             prompt.cursor,
             placement,
             style,
@@ -1248,7 +1248,7 @@ impl EngineHost {
             if let Some(prompt) = choices {
                 render_choices_part(
                     target,
-                    (&prompt.options, &prompt.colors, &prompt.images),
+                    prompt.drawn(),
                     prompt.cursor,
                     placement,
                     style,

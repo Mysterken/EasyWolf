@@ -529,6 +529,7 @@ pub(super) fn choice_prompt(
     scope.vars.system.insert(SYSTEM_INITIAL_CHOICE, 0);
     let (mut options, mut colors, mut images, mut cases) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut styles = Vec::new();
     // Per choice as written, shown or hidden.
     let mut shown = Vec::new();
     // System strings 40..49 are cleared, then take each option's expanded text, codes kept,
@@ -569,6 +570,7 @@ pub(super) fn choice_prompt(
             });
             colors.push(choice_colors(&expanded));
             images.push(choice_images(&expanded));
+            styles.push(choice_styles(&expanded));
             cases.push(case);
         }
     }
@@ -587,6 +589,7 @@ pub(super) fn choice_prompt(
         options,
         colors,
         images,
+        styles,
         cursor,
         cancel: ChoiceCancel::from_code((header >> 4) & 0x0F),
         cases,
