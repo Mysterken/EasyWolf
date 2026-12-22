@@ -114,6 +114,9 @@ impl Saves {
                     PatchRefusal::TileSize => NativeSkip::TileSize,
                 })?;
             stream.fit_v200_record(self.screen_width);
+            if let Some(state) = data.random_state {
+                stream.variables.random_state = state.cast_signed();
+            }
             Ok::<_, NativeSkip>((stream, report))
         };
         // A base of another build, or of a map the engine's state does not fit, is

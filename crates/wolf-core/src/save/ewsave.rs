@@ -10,6 +10,10 @@ use crate::screen_mask::SavedMask;
 /// is still written as version 2, which older builds read.
 pub(super) const MAGIC: &[u8; 8] = b"EWSAVE\0\x03";
 
+/// Version 4 adds the random generator's state after the background sounds, which it always
+/// holds, even when there are none. A save with no state is written as version 2 or 3.
+pub(super) const MAGIC_V4: &[u8; 8] = b"EWSAVE\0\x04";
+
 /// Version 2 of the engine's save, which holds the hero's half tile and the followers' places
 /// but no background sound: a load reads it with none playing.
 pub(super) const MAGIC_V2: &[u8; 8] = b"EWSAVE\0\x02";
@@ -19,7 +23,7 @@ pub(super) const MAGIC_V1: &[u8; 8] = b"EWSAVE\0\x01";
 
 /// Whether `bytes` open an engine snapshot of any version.
 pub(super) fn is_snapshot(bytes: &[u8]) -> bool {
-    [MAGIC, MAGIC_V2, MAGIC_V1]
+    [MAGIC_V4, MAGIC, MAGIC_V2, MAGIC_V1]
         .iter()
         .any(|magic| bytes.starts_with(magic.as_slice()))
 }
@@ -46,7 +50,11 @@ impl SaveData {
 
     /// The snapshot [`Self::to_bytes`] encrypts.
     pub(super) fn snapshot(&self) -> Vec<u8> {
-        let magic = if self.bgs.is_empty() { MAGIC_V2 } else { MAGIC };
+        let magic = match self.random_state {
+            Some(_) => MAGIC_V4,
+            None if self.bgs.is_empty() => MAGIC_V2,
+            None => MAGIC,
+        };
         let mut out = Writer(magic.to_vec());
         let vars = &self.variables;
         out.ints(&vars.globals);
@@ -96,7 +104,7 @@ impl SaveData {
             out.i32(follower.position.y);
             out.0.push(follower.direction);
         }
-        if self.bgs.is_empty() {
+        if self.bgs.is_empty() && self.random_state.is_none() {
             return out.0;
         }
         out.count(self.bgs.len());
@@ -107,6 +115,9 @@ impl SaveData {
             out.i32(bgs.pitch);
             out.i32(bgs.pan);
             out.i32(bgs.number.unwrap_or(-1));
+        }
+        if let Some(state) = self.random_state {
+            out.u32(state);
         }
         out.0
     }
@@ -134,6 +145,7 @@ impl SaveData {
         let native = NativeSave::parse(bytes).ok()?.with_encoding(encoding);
         let (variables, common_selves) = native.parse_variables().ok()?;
         let mut data = Self {
+            random_state: native.random_state(),
             variables,
             common_selves,
             ..Self::default()
@@ -252,8 +264,8 @@ impl SaveData {
 
     pub(super) fn from_snapshot(bytes: &[u8]) -> Option<Self> {
         // Version 1 stops after the music, version 2 after the followers, version 3 holds the
-        // background sounds too.
-        let version = [MAGIC_V1, MAGIC_V2, MAGIC]
+        // background sounds too, version 4 the generator's state after them.
+        let version = [MAGIC_V1, MAGIC_V2, MAGIC, MAGIC_V4]
             .iter()
             .zip(1_u8..)
             .find_map(|(magic, version)| bytes.starts_with(magic.as_slice()).then_some(version))?;
@@ -303,7 +315,13 @@ impl SaveData {
         } else {
             BTreeMap::new()
         };
+        let random_state = if version >= 4 {
+            Some(input.u32()?)
+        } else {
+            None
+        };
         input.0.is_empty().then_some(Self {
+            random_state,
             variables,
             common_selves,
             party: Party::from_sprites(sprites),

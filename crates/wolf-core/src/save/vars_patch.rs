@@ -8,9 +8,9 @@ use super::*;
 /// other saves are searched for it.
 pub(super) const VARIABLE_RECORD_OFFSET: usize = 4094;
 
-/// The bytes before the variable store's first sub-block: a runtime salt that
-/// Game.exe writes from `GetTickCount()` and ignores when reading (§6.1).
-pub(super) const VARIABLE_SALT_LEN: usize = 4;
+/// The bytes before the variable store's first sub-block: the random generator's
+/// state, which Game.exe writes on a save and puts back on a load (§6.1).
+pub(super) const RANDOM_STATE_LEN: usize = 4;
 
 /// Number variable `2_000_000 + n` lives in bank `n / BANK_SIZE`, at index
 /// `n % BANK_SIZE`: the stride of Game.exe's variable ids, and so the most
@@ -313,7 +313,14 @@ impl NativeSave {
         decode_text(bytes, self.encoding)
     }
 
-    /// The offset of the variable store's first sub-block, after the salt
+    /// The random generator's state the save holds; `None` when the variable store
+    /// cannot be located.
+    pub(super) fn random_state(&self) -> Option<u32> {
+        let at = self.variable_record().ok()?.checked_sub(RANDOM_STATE_LEN)?;
+        self.int_at(at).map(i32::cast_unsigned)
+    }
+
+    /// The offset of the variable store's first sub-block, after the generator's state
     /// (§6.1), found on first use.
     pub(super) fn variable_record(&self) -> Result<usize, SaveError> {
         *self
@@ -325,7 +332,7 @@ impl NativeSave {
     /// `System.sav` (Record 1 holds map -1) has it at a fixed offset, else it
     /// is searched for like any other save's. A
     /// gameplay save of a decoded layout has it right after the system block
-    /// and the block's token, where the state stream's walk arrives. Any other
+    /// and the generator's state, where the state stream's walk arrives. Any other
     /// save, whose Records 1 and 2 vary in length, is searched for the first
     /// offset where a whole store reads. A store cut short is
     /// [`SaveError::Truncated`].
@@ -335,7 +342,7 @@ impl NativeSave {
                 .is_some_and(|layout| layout.is_populated())
         };
         if self.int_at(0) == Some(-1) {
-            let fixed = VARIABLE_RECORD_OFFSET + VARIABLE_SALT_LEN;
+            let fixed = VARIABLE_RECORD_OFFSET + RANDOM_STATE_LEN;
             if populated(&fixed) {
                 return Ok(fixed);
             }
@@ -371,7 +378,7 @@ impl NativeSave {
     }
 
     /// Where the state stream's walk puts the variable store's first
-    /// sub-block (the system block, then the token that is the salt of §6.1),
+    /// sub-block (the system block, then the generator state of §6.1),
     /// if the layout is decoded, the walk reaches it, a store reads there and the walk
     /// goes on through the store and the party (the hero, then the followers in
     /// order). A walk that went astray in a layout the build does not quite follow
@@ -385,7 +392,7 @@ impl NativeSave {
             .state
             .len()
             .checked_sub(remaining)?
-            .checked_add(VARIABLE_SALT_LEN)?;
+            .checked_add(RANDOM_STATE_LEN)?;
         self.walk_variables(start)?;
         let (_, mut whole) = self.state_reader().ok()?;
         whole.head().ok().map(|_| start)

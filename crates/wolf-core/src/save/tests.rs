@@ -129,7 +129,7 @@ fn native_saves_open_as_containers_and_rewrite_identically() {
         file[NATIVE_HEADER_LEN..]
     );
     assert_eq!(native.to_bytes()[2], file[2], "v2 checksum");
-    // The store starts after 10 bytes of earlier records and its 4-byte salt, and the records
+    // The store starts after 10 bytes of earlier records and its 4-byte generator state, and the records
     // after it (here a 6-byte tail) are not part of it.
     assert_eq!(native.variable_record(), Ok(14));
     let layout = native.variable_layout().unwrap();
@@ -420,7 +420,7 @@ fn the_variable_record_is_located_once_when_the_save_is_built() {
 }
 
 /// A `System.sav`-shaped state (map -1 first) whose variable store starts
-/// at `store_at` behind a 4-byte salt, as a v3 file lays it out.
+/// at `store_at` behind a 4-byte generator state, as a v3 file lays it out.
 fn system_state_with_store_at(store_at: usize, banks: &[&[i32]]) -> NativeSave {
     let built = native_with_banks(banks);
     let store = &built.state()[14..];
@@ -577,7 +577,7 @@ fn a_store_without_map_self_variables_restores_none() {
 #[test]
 fn a_map_self_variable_table_cut_short_is_refused() {
     let whole = native_with_map_selves(&[&[], &[&[1, 2, 3]], &[&[4]]]);
-    // Every cut inside the table (the salt's end to the first bank count)
+    // Every cut inside the table (the generator state's end to the first bank count)
     // leaves no store, or one cut short; never a partial restore.
     let table_start = 10 + 4;
     let table_end = table_start + 4 + 4 + (4 + 1 + 12) + (4 + 1 + 4);
@@ -679,7 +679,7 @@ fn a_variable_head_needs_ten_or_a_hundred_banks() {
 #[test]
 fn a_first_bank_past_the_stride_is_no_variable_head() {
     let mut native = native_with_banks(&[&[1][..]; 10]);
-    // The first bank's length sits after the salt, map count and bank count.
+    // The first bank's length sits after the generator state, map count and bank count.
     let at = 10 + 4 + 4 + 4;
     native.state[at..at + 4].copy_from_slice(&(BANK_SIZE + 1).to_le_bytes());
     let rebuilt = NativeSave::new(native.header.clone(), native.state.clone(), native.keys);
@@ -704,7 +704,7 @@ fn a_scanned_store_needs_more_than_one_common_event() {
 /// `0xFE`), so that only the scan can find the store; and where the store's sub-blocks start.
 fn scanned_after(before: &NativeSave, store: &NativeSave) -> (NativeSave, usize) {
     let mut state = before.state().to_vec();
-    let at = state.len() + 10 + VARIABLE_SALT_LEN;
+    let at = state.len() + 10 + RANDOM_STATE_LEN;
     state.extend_from_slice(store.state());
     let header = SaveHeaderRecord {
         title_raw: b"T\0".to_vec(),
@@ -1363,4 +1363,58 @@ fn memory_saves_ignore_the_case_of_a_name() {
     assert_eq!(memory.file("Save/System.sav").as_deref(), Some(&b"two"[..]));
     let names: Vec<String> = memory.list("save").into_iter().map(|f| f.name).collect();
     assert_eq!(names, ["Save/System.sav"]);
+}
+
+#[test]
+fn a_version_4_snapshot_holds_the_random_state() {
+    let mut data = saved();
+    data.random_state = Some(0x0123_4567);
+    for with_sound in [false, true] {
+        if with_sound {
+            data.bgs.insert(
+                1,
+                SavedBgs {
+                    file: "BGS/rain.ogg".to_owned(),
+                    volume: 100,
+                    pitch: 100,
+                    pan: 0,
+                    number: None,
+                },
+            );
+        }
+        let bytes = data.snapshot();
+        assert!(bytes.starts_with(MAGIC_V4));
+        assert_eq!(
+            SaveData::from_bytes(&data.to_bytes(), WolfEncoding::ShiftJis),
+            Some(data.clone())
+        );
+        assert_eq!(SaveData::from_snapshot(&bytes[..bytes.len() - 1]), None);
+    }
+}
+
+#[test]
+fn snapshots_of_versions_1_to_3_load_with_no_random_state() {
+    let data = saved();
+    let v2 = data.snapshot();
+    // Version 1 lacks version 2's last five bytes: a flag and a count.
+    let mut v1 = v2[..v2.len() - 5].to_vec();
+    v1[..MAGIC_V1.len()].copy_from_slice(MAGIC_V1);
+    // Version 3 adds a count of background sounds, here none.
+    let mut v3 = v2.clone();
+    v3[..MAGIC.len()].copy_from_slice(MAGIC);
+    v3.extend_from_slice(&0_u32.to_le_bytes());
+    // A v2.0x game and a v3 one.
+    for magic in [0x7D, 0x9B] {
+        for snapshot in [&v1, &v2, &v3] {
+            let memory = MemorySaves::new();
+            memory.write(
+                "Save/SaveData01.sav",
+                &NativeSaveCipher::encrypt_v2(snapshot, ENGINE_KEYS),
+            );
+            let saves = Saves::new(Rc::new(memory)).with_native_magic(Some(magic));
+            let loaded = saves.load(1, DEFAULT_SAVE_PATH);
+            assert_eq!(loaded, Some(data.clone()), "{magic:#x} {}", snapshot[7]);
+            assert_eq!(loaded.and_then(|save| save.random_state), None);
+        }
+    }
 }

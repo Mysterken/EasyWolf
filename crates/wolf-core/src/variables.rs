@@ -765,13 +765,10 @@ impl VariableStore {
         &self.random
     }
 
-    /// For a store about to stand in for another (a load, a reset, a restart): when
-    /// `running` replays a tape, this store draws from that same generator, so the tape
-    /// and its place carry on. Without a tape this store keeps its own.
-    pub fn keep_random_tape(&mut self, running: &SharedRandom) {
-        if running.tape_stats().is_some() {
-            self.random = running.share();
-        }
+    /// For a store about to stand in for another (a load, a reset, a restart): this store
+    /// draws from the `running` generator, so its state, or its tape and place, carry on.
+    pub fn keep_random(&mut self, running: &SharedRandom) {
+        self.random = running.share();
     }
 
     /// A value in `0..=max` for a `8_000_000 + max` reference.

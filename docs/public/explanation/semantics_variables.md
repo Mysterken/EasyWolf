@@ -61,7 +61,7 @@ Key implementation invariants in `SeededRandom`:
 - **Multiplier:** $16{,}807$.
 - **Rejection Ceiling:** If the stepped state exceeds $2{,}000{,}000{,}000$ (`REJECTED_ABOVE`), it is discarded and stepped again until a value $\le 2{,}000{,}000{,}000$ is produced.
 - **Default Seed:** `0x5745_4F4C` (ASCII `"WEOL"`). If a seed of `0` is passed, the engine defaults to `DEFAULT_SEED`.
-- **System Variable 110:** Reading system variable 110 inspects the current PRNG state; writing system variable 110 reseeds the generator. Save files record this state to guarantee deterministic gameplay upon reloading.
+- **System Variable 110:** Reading system variable 110 inspects the current PRNG state; writing system variable 110 reseeds the generator. Save files record this state and a load puts it back, so reloading one save repeats its rolls. A save with no state (or 0), a return to the title and a restart leave the running generator going.
 
 ---
 

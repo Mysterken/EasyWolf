@@ -627,7 +627,7 @@ impl VariableBlock {
     /// The store; the `0x7D` layout ends it with the common strings, where
     /// the later ones add the keyed table.
     pub(super) fn write(&self, w: &mut StreamWriter, layout: StateLayout) {
-        w.i32(self.token);
+        w.i32(self.random_state);
         w.count(self.map_selves.len());
         for events in &self.map_selves {
             w.count(events.len());
@@ -851,7 +851,7 @@ impl<'a> StateReader<'a> {
 
     /// The variable block.
     pub(super) fn variable_block(&mut self) -> Result<VariableBlock, StateError> {
-        let token = self.i32()?;
+        let random_state = self.i32()?;
         let mut map_selves = Vec::new();
         for _ in 0..self.count()? {
             let mut events = Vec::new();
@@ -886,7 +886,7 @@ impl<'a> StateReader<'a> {
         // `0x95`, which have no keyed table.
         if self.layout == StateLayout::Version200 || !self.gates().keyed() {
             return Ok(VariableBlock {
-                token,
+                random_state,
                 map_selves,
                 banks,
                 strings,
@@ -909,7 +909,7 @@ impl<'a> StateReader<'a> {
             })
             .collect();
         Ok(VariableBlock {
-            token,
+            random_state,
             map_selves,
             banks,
             strings,

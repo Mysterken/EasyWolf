@@ -956,9 +956,9 @@ types:
       - id: is_utf8
         type: bool
     seq:
-      - id: token
+      - id: random_state
         type: s4
-        doc: A number the engine draws when it starts. Not decoded.
+        doc: The random generator's state when the game was saved. A load puts it back.
       - id: map_self_count
         type: u4
       - id: map_selves
