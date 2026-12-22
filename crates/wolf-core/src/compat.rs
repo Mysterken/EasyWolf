@@ -294,6 +294,9 @@ pub struct CompatProfile {
     /// A bordered ASCII space is 2 screen pixels wider than its borders make it
     /// ([`BORDERED_SPACE_TWO_PX_VERSION`]); below it the extra is the presentation scale.
     pub bordered_space_two_px: bool,
+    /// A space's advance is rounded half up at the supersampled size (`+ N / 2`, not `+ N / 4`)
+    /// in a game built before editor 2.20.
+    pub space_advance_half_round: bool,
     /// `\ay[n]` resets the line's height so far ([`AY_RESETS_LINE_HEIGHT_VERSION`]); `\ax`, `\mx`
     /// and `\my` never do.
     pub ay_resets_line_height: bool,
@@ -385,6 +388,7 @@ impl CompatProfile {
             extended_autotile_slots: adjusted_version >= EXTENDED_AUTOTILE_SLOTS_VERSION,
             border_width_code: adjusted_version >= BORDER_WIDTH_CODE_VERSION,
             bordered_space_two_px: adjusted_version >= BORDERED_SPACE_TWO_PX_VERSION,
+            space_advance_half_round: false,
             ay_resets_line_height: adjusted_version >= AY_RESETS_LINE_HEIGHT_VERSION,
             empty_line_skips_spacing: adjusted_version < EMPTY_LINE_SPACING_VERSION,
             unknown_font_takes_ui_face: adjusted_version >= UI_FONT_STAND_IN_VERSION,
@@ -426,6 +430,7 @@ impl CompatProfile {
             if version.is_pre_v220_game() {
                 self.bordered_space_two_px = false;
             }
+            self.space_advance_half_round = version.is_pre_v220_game();
             self.empty_sub_font_default = version.major > 3
                 || (version.major == 3 && version.minor >= EMPTY_SUB_FONT_DEFAULT_FIRST_BUILD);
             self.font_slot_strings = version.major > 3
