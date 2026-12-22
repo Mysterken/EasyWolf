@@ -7,15 +7,101 @@ use std::path::Path;
 
 use wolf_render::FrameBuffer;
 
-/// The Windows host the native goldens were captured on: an English one (code page 1252). Every
-/// tool that scores the engine against goldens runs on it ([`use_golden_host`]); the engine's own
-/// default is Japanese, which is what a player's machine is assumed to be.
+/// The Windows host the native goldens were captured on when they say nothing else: an English one
+/// (code page 1252, the desktop). Every tool that scores the engine against goldens runs on it
+/// ([`use_golden_host`]) unless the golden carries a host stamp ([`resolve_golden_host`]); the
+/// engine's own default is Japanese, which is what a player's machine is assumed to be.
 pub const GOLDEN_HOST_LOCALE: wolf_core::HostLocale = wolf_core::HostLocale::English;
+
+/// The file a capture writes beside a native run: the code page and locale of the host that
+/// recorded it (`host_stamp.json`).
+pub const HOST_STAMP_FILE: &str = "host_stamp.json";
 
 /// Makes `host` the machine the goldens came from ([`GOLDEN_HOST_LOCALE`]). Call it before the
 /// fonts are loaded.
 pub fn use_golden_host(host: &mut wolf_host::EngineHost) {
     host.set_host_locale(GOLDEN_HOST_LOCALE);
+}
+
+/// Where a golden's host locale came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostSource {
+    /// The golden has no readable host stamp: [`GOLDEN_HOST_LOCALE`].
+    Default,
+    /// The stamp's ANSI code page, read from this file.
+    Stamp { acp: u32, path: std::path::PathBuf },
+    /// Asked for on the command line (`--host-locale`).
+    Override,
+}
+
+/// The host locale a golden is replayed under, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoldenHost {
+    /// The locale the engine runs as.
+    pub locale: wolf_core::HostLocale,
+    /// Where it came from.
+    pub source: HostSource,
+}
+
+impl GoldenHost {
+    /// One line for the tool's output.
+    pub fn describe(&self) -> String {
+        let name = self.locale.name();
+        match &self.source {
+            HostSource::Default => format!("host locale {name} (no host stamp: default)"),
+            HostSource::Stamp { acp, path } => {
+                format!("host locale {name} (ACP {acp} from {})", path.display())
+            }
+            HostSource::Override => format!("host locale {name} (--host-locale)"),
+        }
+    }
+}
+
+/// The locale of a host whose ANSI code page is `acp`: 932 is Japanese, 1252 English, any other
+/// one has no emulation.
+pub fn locale_for_acp(acp: u32) -> Option<wolf_core::HostLocale> {
+    match acp {
+        932 => Some(wolf_core::HostLocale::Japanese),
+        1252 => Some(wolf_core::HostLocale::English),
+        _ => None,
+    }
+}
+
+/// The ANSI code page of the first host stamp found in `dirs`, with its file. A stamp that does not
+/// parse, or has no code page, is passed over.
+pub fn read_host_stamp(dirs: &[std::path::PathBuf]) -> Option<(u32, std::path::PathBuf)> {
+    dirs.iter().find_map(|dir| {
+        let path = dir.join(HOST_STAMP_FILE);
+        let text = std::fs::read_to_string(&path).ok()?;
+        let value: serde_json::Value =
+            serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+        let acp = u32::try_from(value.get("acp")?.as_u64()?).ok()?;
+        Some((acp, path))
+    })
+}
+
+/// The host locale of a golden: `requested` when given, else the one its host stamp in `dirs`
+/// names, else [`GOLDEN_HOST_LOCALE`] (a golden captured before stamps, or on an unknown code page).
+pub fn resolve_golden_host(
+    requested: Option<wolf_core::HostLocale>,
+    dirs: &[std::path::PathBuf],
+) -> GoldenHost {
+    if let Some(locale) = requested {
+        return GoldenHost {
+            locale,
+            source: HostSource::Override,
+        };
+    }
+    match read_host_stamp(dirs).and_then(|(acp, path)| Some((locale_for_acp(acp)?, acp, path))) {
+        Some((locale, acp, path)) => GoldenHost {
+            locale,
+            source: HostSource::Stamp { acp, path },
+        },
+        None => GoldenHost {
+            locale: GOLDEN_HOST_LOCALE,
+            source: HostSource::Default,
+        },
+    }
 }
 
 /// The per-channel difference below which two pixels count as equal:
@@ -1212,6 +1298,78 @@ mod tests {
         assert_eq!(host.host_locale(), wolf_core::HostLocale::Japanese);
         use_golden_host(&mut host);
         assert_eq!(host.host_locale(), wolf_core::HostLocale::English);
+    }
+
+    fn stamp_dir(name: &str, stamp: Option<&str>) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("ew_host_stamp_{name}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        if let Some(text) = stamp {
+            std::fs::write(dir.join(HOST_STAMP_FILE), text).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn a_golden_takes_the_host_its_stamp_names() {
+        let ja = stamp_dir("ja", Some(r#"{"acp":932,"hostname":"laptop"}"#));
+        let en = stamp_dir("en", Some("\u{feff}{\"acp\":1252}"));
+        let host = resolve_golden_host(None, &[ja.clone()]);
+        assert_eq!(host.locale, wolf_core::HostLocale::Japanese);
+        assert_eq!(
+            host.source,
+            HostSource::Stamp {
+                acp: 932,
+                path: ja.join(HOST_STAMP_FILE)
+            }
+        );
+        assert!(host.describe().contains("ACP 932"), "{}", host.describe());
+        assert_eq!(
+            resolve_golden_host(None, &[en]).locale,
+            wolf_core::HostLocale::English
+        );
+    }
+
+    #[test]
+    fn a_golden_without_a_usable_stamp_keeps_the_english_default() {
+        let none = stamp_dir("none", None);
+        let junk = stamp_dir("junk", Some("not json"));
+        let no_acp = stamp_dir("no_acp", Some(r#"{"acp":null}"#));
+        let other = stamp_dir("other", Some(r#"{"acp":936}"#));
+        for dirs in [
+            vec![],
+            vec![none.clone()],
+            vec![junk],
+            vec![no_acp],
+            vec![other],
+        ] {
+            let host = resolve_golden_host(None, &dirs);
+            assert_eq!(
+                (host.locale, host.source),
+                (GOLDEN_HOST_LOCALE, HostSource::Default)
+            );
+        }
+        assert!(
+            resolve_golden_host(None, &[none])
+                .describe()
+                .contains("default")
+        );
+    }
+
+    #[test]
+    fn the_first_stamp_found_wins_and_an_override_beats_it() {
+        let empty = stamp_dir("first_empty", None);
+        let ja = stamp_dir("first_ja", Some(r#"{"acp":932}"#));
+        let en = stamp_dir("first_en", Some(r#"{"acp":1252}"#));
+        assert_eq!(
+            resolve_golden_host(None, &[empty, ja.clone(), en.clone()]).locale,
+            wolf_core::HostLocale::Japanese
+        );
+        let forced = resolve_golden_host(Some(wolf_core::HostLocale::English), &[ja]);
+        assert_eq!(
+            (forced.locale, forced.source),
+            (wolf_core::HostLocale::English, HostSource::Override)
+        );
+        assert_eq!(locale_for_acp(936), None);
     }
 
     const BLACK: image::Rgba<u8> = image::Rgba([0, 0, 0, 255]);

@@ -19,9 +19,12 @@
 //! regions only feed `--masks` diagnostics; neither changes the verdict. The oracle's
 //! run-dependent variables (`V[0..3]` and `V[44]`) are listed as such and are not failures.
 //!
-//! The engine runs as the machine the goldens came from, an English Windows host (`golden_support::GOLDEN_HOST_LOCALE`):
-//! a game built before v2.20 that names its font in Japanese draws Courier New there, as the native frames show. The
-//! player-facing default is a Japanese host (`--host-locale` of the desktop player).
+//! The engine runs as the machine the goldens came from: the host named by the `host_stamp.json` a capture wrote beside
+//! its native run (ANSI code page 932 is a Japanese host, 1252 an English one), else an English Windows host
+//! (`golden_support::GOLDEN_HOST_LOCALE`): a game built before v2.20 that names its font in Japanese draws Courier New
+//! there, as the native frames show. `--host-locale en|ja` overrides the stamp for a run; each target prints a `[host]`
+//! line with the host it ran as and why. The player-facing default is a Japanese host (`--host-locale` of the desktop
+//! player).
 //!
 //! `--game-dir DIR` replays the game in any folder (only read) as the target `game`, with `--script`; `--render-dir DIR`
 //! sends the renders elsewhere than beside the game, so a folder that must stay untouched can be scored against
@@ -1007,6 +1010,11 @@ struct Options {
     /// Reads the native side (`NAME.png`, `NAME/burst.json` and its frames) from this folder
     /// instead of the goldens, and writes the renders to `renders/scratch/`.
     native_dir: Option<PathBuf>,
+    /// `--host-locale en|ja`: the host the engine runs as whatever the goldens' host stamp says.
+    host_locale: Option<wolf_core::HostLocale>,
+    /// The host the target being replayed runs as, resolved per target from its goldens
+    /// ([`golden_support::resolve_golden_host`]); English until one is.
+    host: std::cell::Cell<wolf_core::HostLocale>,
     /// Replays the game in this folder (`--game-dir`) under the target name `game`, with the script of `--script`; the
     /// folder is only read.
     game_dir: Option<PathBuf>,
@@ -1511,6 +1519,8 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         engine_only: false,
         compare_gpu: false,
         native_dir: None,
+        host_locale: None,
+        host: std::cell::Cell::new(golden_support::GOLDEN_HOST_LOCALE),
         game_dir: None,
         render_dir: None,
         tick_slack: DEFAULT_TICK_SLACK,
@@ -1568,6 +1578,13 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 });
             }
             "--native-dir" => options.native_dir = Some(PathBuf::from(value("--native-dir")?)),
+            "--host-locale" => {
+                let name = value("--host-locale")?;
+                options.host_locale = Some(
+                    wolf_core::HostLocale::from_name(&name)
+                        .ok_or_else(|| format!("--host-locale: {name:?} is not en or ja"))?,
+                );
+            }
             "--game-dir" => options.game_dir = Some(PathBuf::from(value("--game-dir")?)),
             "--render-dir" => options.render_dir = Some(PathBuf::from(value("--render-dir")?)),
             "--tick-slack" => {
@@ -3087,15 +3104,15 @@ fn characters_at(host: &EngineHost) -> Vec<Character> {
     found
 }
 
-fn boot(data_dir: &Path) -> Result<EngineHost, String> {
+fn boot(data_dir: &Path, locale: wolf_core::HostLocale) -> Result<EngineHost, String> {
     let audio = RecordingAudio::new();
     let files = open_dir_files(data_dir);
     let loaded = AssetLoader::load_from(Some(Arc::clone(&files)));
     game_data::require_complete(&loaded, data_dir)?;
     let mut host = EngineHost::new(loaded);
     host.set_audio(Box::new(audio));
-    // The goldens were captured on an English Windows host.
-    golden_support::use_golden_host(&mut host);
+    // The host the goldens were captured on: English unless their host stamp says otherwise.
+    host.set_host_locale(locale);
     load_game_fonts(&mut host, Some(data_dir));
     host.use_high_res_ui();
     // Game.exe names the pad buttons in this machine's system language.
@@ -3687,7 +3704,7 @@ fn start_host(
     options: &Options,
     audio: Option<&TimelineAudio>,
 ) -> Step<(EngineHost, u32)> {
-    let mut host = boot(data_dir)?;
+    let mut host = boot(data_dir, options.host.get())?;
     // Before the first tick, so that the title's sounds are on the list.
     if let Some(audio) = audio {
         host.set_audio(Box::new(audio.clone()));
@@ -4204,6 +4221,16 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
         .native_dir
         .clone()
         .unwrap_or_else(|| goldens.clone());
+    let host = golden_support::resolve_golden_host(
+        options.host_locale,
+        &[
+            native_root.clone(),
+            goldens.clone(),
+            goldens.join("runs").join("run1"),
+        ],
+    );
+    println!("[host] {alias}: {}", host.describe());
+    options.host.set(host.locale);
     let goldens_script = goldens.join("script.toml");
     let goldens_text = if options.engine_only {
         // No native side to read it from: the capture driver's default.
@@ -5238,7 +5265,7 @@ mod tests {
     fn a_booted_game_waits_on_its_input_box() {
         let data = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../wolf-parsers/tests/fixtures/blank_project/Data");
-        let host = boot(&data).unwrap();
+        let host = boot(&data, golden_support::GOLDEN_HOST_LOCALE).unwrap();
         assert!(host.interactive_text_input);
     }
 
@@ -7475,6 +7502,31 @@ mod tests {
             })
             .collect();
         (trail, host.events.world.random().tape_stats())
+    }
+
+    #[test]
+    fn the_host_locale_option_overrides_the_stamp_and_rejects_other_names() {
+        let plain = parse_options(&args(&[])).unwrap();
+        assert_eq!(plain.host_locale, None);
+        assert_eq!(plain.host.get(), wolf_core::HostLocale::English);
+        let set = parse_options(&args(&["--host-locale", "ja"])).unwrap();
+        assert_eq!(set.host_locale, Some(wolf_core::HostLocale::Japanese));
+        assert!(parse_options(&args(&["--host-locale", "fr"])).is_err());
+        assert!(parse_options(&args(&["--host-locale"])).is_err());
+    }
+
+    #[test]
+    fn a_replay_boots_the_host_its_golden_resolved_to() {
+        for locale in [
+            wolf_core::HostLocale::English,
+            wolf_core::HostLocale::Japanese,
+        ] {
+            let options = parse_options(&args(&["--target", "game"])).unwrap();
+            options.host.set(locale);
+            let (host, _) =
+                start_host(&blank_project(), seeded_saves(None), &options, None).unwrap();
+            assert_eq!(host.host_locale(), locale);
+        }
     }
 
     #[test]
