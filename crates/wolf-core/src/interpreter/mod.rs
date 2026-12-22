@@ -85,7 +85,7 @@ use crate::system_info::{
     SYSTEM_STRING_FIRST_CHOICE, SYSTEM_TILE_SIZE, is_read_only_system,
 };
 use crate::text_codes::{
-    Align, ExpandedText, FormatCode, InlineImage, TextSpan, encode_markers, expand,
+    Align, ExpandedText, FormatCode, InlineImage, LayoutCode, TextSpan, encode_markers, expand,
     expand_regex_values, expand_values,
 };
 use crate::tile_passability::TilePassability;
@@ -798,6 +798,56 @@ fn choice_colors(text: &ExpandedText) -> Vec<ChoiceColor> {
     colors
 }
 
+/// The font slot and size a choice's text takes from a `\font[n]` or `\f[n]` code: from the
+/// character `from` of the visible text (counted as [`ChoiceColor::from`] is) to the next code of
+/// the same kind. The codes at one place are one run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChoiceStyle {
+    /// Index of the first character of the visible text the run covers.
+    pub from: usize,
+    /// Sub-font `n` of `\font[n]`, when the run sets one.
+    pub font: Option<i32>,
+    /// Font size `n` of `\f[n]`, when the run sets one.
+    pub size: Option<i32>,
+}
+
+/// The `\font[n]` and `\f[n]` codes of `text`, in order, with where each takes effect among the
+/// characters of [`ExpandedText::plain`].
+fn choice_styles(text: &ExpandedText) -> Vec<ChoiceStyle> {
+    let mut styles: Vec<ChoiceStyle> = Vec::new();
+    let mut at: usize = 0;
+    let mut set = |at: usize, font: Option<i32>, size: Option<i32>| match styles
+        .last_mut()
+        .filter(|run| run.from == at)
+    {
+        Some(run) => {
+            run.font = font.or(run.font);
+            run.size = size.or(run.size);
+        }
+        None => styles.push(ChoiceStyle {
+            from: at,
+            font,
+            size,
+        }),
+    };
+    for (index, line) in text.lines.iter().enumerate() {
+        if index > 0 {
+            at = at.saturating_add(1);
+        }
+        for span in &line.spans {
+            match span {
+                TextSpan::Text(text) | TextSpan::Ruby { base: text, .. } => {
+                    at = at.saturating_add(text.chars().count());
+                }
+                &TextSpan::Format(FormatCode::Font(slot)) => set(at, Some(slot), None),
+                &TextSpan::Code(LayoutCode::FontSize(size)) => set(at, None, Some(size)),
+                _ => {}
+            }
+        }
+    }
+    styles
+}
+
 /// An inline icon or image (`\i[n]`, `\img[path]`) in a choice's text: drawn before the
 /// character `at` of the visible text (counted as [`ChoiceColor::from`] is), or after the last
 /// character when `at` is the text's length.
@@ -849,6 +899,9 @@ pub struct ChoicePrompt {
     /// The icons and images of each of [`Self::options`] ([`ChoiceImage`]); none for a row of
     /// plain text.
     pub images: Vec<Vec<ChoiceImage>>,
+    /// The `\font[n]` and `\f[n]` codes of each of [`Self::options`] ([`ChoiceStyle`]); none for a
+    /// row in the primary font at the base size. A saved prompt does not keep them.
+    pub styles: Vec<Vec<ChoiceStyle>>,
     /// Index into [`Self::options`].
     pub cursor: usize,
     /// What a cancel does for this prompt.
@@ -857,6 +910,23 @@ pub struct ChoicePrompt {
     cases: Vec<i32>,
     /// Index of the `102` command in the top frame.
     at: usize,
+}
+
+/// The rows of a [`ChoicePrompt`] as a window draws them: the options, then their colors, images
+/// and font codes.
+pub type ChoiceRows<'a> = (
+    &'a [String],
+    &'a [Vec<ChoiceColor>],
+    &'a [Vec<ChoiceImage>],
+    &'a [Vec<ChoiceStyle>],
+);
+
+impl ChoicePrompt {
+    /// The options with the codes a window draws them with.
+    #[must_use]
+    pub fn drawn(&self) -> ChoiceRows<'_> {
+        (&self.options, &self.colors, &self.images, &self.styles)
+    }
 }
 
 /// What the interpreter needs from its host.

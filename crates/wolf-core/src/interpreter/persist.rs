@@ -20,6 +20,8 @@ persist_struct!(ChoicePrompt {
     cancel,
     cases,
     at
+} skip {
+    styles
 });
 persist_struct!(RunningEvent {
     scope,

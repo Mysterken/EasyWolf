@@ -1103,7 +1103,7 @@ fn a_choice_row_with_an_image_makes_room_for_it_and_draws_it_after_its_text() {
         &bitmap(),
         (320, 240),
         &rows,
-        &widths,
+        (&widths, &[]),
         0,
         SAMPLE_PLACEMENT,
         1,
@@ -2203,4 +2203,52 @@ fn the_key_input_caret_is_a_two_pixel_rectangle_in_the_cursor_color_one_cell_tal
             .iter()
             .all(|&(x, y)| with.get_pixel(x, y) == Some(CURSOR))
     );
+}
+
+#[test]
+fn choice_box_measures_and_draws_per_option_font_and_size() {
+    let rows = options(&["Start", "Load"]);
+    let plain = ChoiceLayout::new(&bitmap(), (320, 240), &rows, 0, SAMPLE_PLACEMENT).unwrap();
+    let style = |size| {
+        vec![
+            vec![ChoiceStyle {
+                from: 0,
+                font: Some(2),
+                size,
+            }],
+            vec![],
+        ]
+    };
+    // A larger size on the first row widens the block and makes every row that tall.
+    let styles = style(Some(16));
+    let big = ChoiceLayout::scaled_with_images(
+        &bitmap(),
+        (320, 240),
+        &rows,
+        (&[], &styles),
+        0,
+        SAMPLE_PLACEMENT,
+        1,
+    )
+    .unwrap();
+    assert_eq!(plain.text_width, 5 * 8);
+    assert_eq!(big.text_width, 5 * 16);
+    assert_eq!(big.text_height, 16);
+    assert!(big.window.2 > plain.window.2 && big.window.3 > plain.window.3);
+    // Only a font slot: the base size is kept.
+    let slot_only = style(None);
+    let same = ChoiceLayout::scaled_with_images(
+        &bitmap(),
+        (320, 240),
+        &rows,
+        (&[], &slot_only),
+        0,
+        SAMPLE_PLACEMENT,
+        1,
+    )
+    .unwrap();
+    assert_eq!(same.window, plain.window);
+    // No styles at all leaves the layout as it was.
+    assert_eq!(style_at(&[], 3, (8, 1)), (0, 8));
+    assert_eq!(style_at(&styles[0], 3, (8, 2)), (2, 32));
 }
