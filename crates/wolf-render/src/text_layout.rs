@@ -362,6 +362,15 @@ pub fn layout_with_images_scaled(
     scale: u32,
 ) -> TextLayout {
     let scale = i32::try_from(scale.max(1)).unwrap_or(i32::MAX);
+    fonts.with_layout_scale(scale, || layout_at_scale(fonts, text, image_size, scale))
+}
+
+fn layout_at_scale(
+    fonts: &FontEngine,
+    text: &ExpandedText,
+    image_size: impl Fn(&InlineImage) -> Option<(u32, u32)>,
+    scale: i32,
+) -> TextLayout {
     let mut pen = Pen {
         scale,
         x: 0,
@@ -797,6 +806,37 @@ mod tests {
     /// `(char, x, y)` of each glyph.
     fn positions(layout: &TextLayout) -> Vec<(char, i32, i32)> {
         layout.glyphs.iter().map(|g| (g.c, g.x, g.y)).collect()
+    }
+
+    /// The pre-2.20 half-up space rounding is native only at presentation scale 1.
+    #[test]
+    fn the_half_up_space_rounding_applies_only_at_presentation_scale_one() {
+        use crate::test_font::{TestGlyph, synthetic_font_with};
+        let glyph = |c| TestGlyph {
+            c,
+            advance: 271,
+            bottom: 0,
+        };
+        let width = |half_round: bool, base: u32, scale: u32| {
+            let mut fonts = FontEngine::new();
+            fonts
+                .load_font_bytes(
+                    0,
+                    &synthetic_font_with("Half", &[glyph(' '), glyph('A')], 800),
+                )
+                .unwrap();
+            fonts.set_base_size(base);
+            fonts.set_space_advance_half_round(half_round);
+            layout_with_images_scaled(&fonts, &expand("A A", |_, _| None), |_| None, scale).width
+        };
+        // 24 px: the space's 8x cell is 52 + 2 or + 4 over 8, 6 against 7.
+        assert_eq!(width(true, 12, 1), width(false, 12, 1));
+        assert_eq!(width(true, 24, 1), width(false, 24, 1) + 1);
+        assert_eq!(
+            width(true, 12, 2),
+            width(false, 12, 2),
+            "scale 2 keeps n / 4"
+        );
     }
 
     #[test]

@@ -31,9 +31,11 @@ use crate::framebuffer::FrameBuffer;
 use crate::text_layout::GlyphStyle;
 use crate::typography_constants::STEM_DILATION_LOOKUP;
 
+mod cache;
 mod deferred;
 mod raster;
 
+use cache::GlyphCache;
 pub use deferred::FontReader;
 use deferred::{Deferred, Shared};
 use raster::Raster;
@@ -97,63 +99,6 @@ fn dilation_in(table: &[f32; 10], thickness: i32) -> f32 {
 /// is grown by (0: the glyph itself), and how far it is drawn below the pixel grid, in
 /// supersampled pixels.
 type GlyphKey = (usize, char, i32, u8, u8);
-
-/// The rasterized glyphs kept, in two generations of at most half of [`CACHE_LIMIT`] each: new
-/// glyphs go into the current one, and when it is full it becomes the previous one (whose
-/// glyphs are dropped). A glyph found in the previous generation moves to the current one, so
-/// the glyphs a screen keeps drawing stay while the ones it stopped drawing age out, without the
-/// whole cache being dropped (and every glyph of the screen rasterized again) at once.
-#[derive(Default)]
-struct GlyphCache {
-    current: HashMap<GlyphKey, Arc<Raster>>,
-    previous: HashMap<GlyphKey, Arc<Raster>>,
-}
-
-impl GlyphCache {
-    /// Glyphs in one generation.
-    const GENERATION: usize = CACHE_LIMIT / 2;
-
-    /// The glyph of `key`, rasterized by `raster` when it is not kept.
-    fn get_or_insert_with(
-        &mut self,
-        key: GlyphKey,
-        raster: impl FnOnce() -> Raster,
-    ) -> Arc<Raster> {
-        if let Some(found) = self.current.get(&key) {
-            return Arc::clone(found);
-        }
-        let glyph = self
-            .previous
-            .remove(&key)
-            .unwrap_or_else(|| Arc::new(raster()));
-        if self.current.len() >= Self::GENERATION {
-            // The previous generation's map is emptied and reused as the current one.
-            std::mem::swap(&mut self.current, &mut self.previous);
-            self.current.clear();
-        }
-        self.current.insert(key, Arc::clone(&glyph));
-        glyph
-    }
-
-    fn clear(&mut self) {
-        self.current.clear();
-        self.previous.clear();
-    }
-
-    fn len(&self) -> usize {
-        self.current.len() + self.previous.len()
-    }
-
-    #[cfg(test)]
-    fn is_empty(&self) -> bool {
-        self.current.is_empty() && self.previous.is_empty()
-    }
-
-    #[cfg_attr(not(feature = "mem-stats"), allow(dead_code))]
-    fn values(&self) -> impl Iterator<Item = &Arc<Raster>> {
-        self.current.values().chain(self.previous.values())
-    }
-}
 
 /// How a glyph is painted: its face, the border under it
 /// (`\E`, `\wE`, `\cE`), the drop shadow under that (`\sh+`, `\cS`), and
@@ -269,6 +214,11 @@ pub struct FontEngine {
     picture_text: Cell<PictureText>,
     /// Whether text is being laid out and drawn on the logical layer.
     on_logical_layer: Cell<bool>,
+    /// Whether the layout being measured is at presentation scale 1, the only
+    /// scale where [`Self::set_space_advance_half_round`] applies: above it the
+    /// game measures at the unscaled size, which this engine's scaled
+    /// measurement already differs from.
+    half_round_layer: Cell<bool>,
     /// The glyphs drawn while [`Self::defer_glyphs`] runs, kept for
     /// [`Self::draw_enlarged`] instead of being painted.
     deferred: RefCell<Option<Vec<DeferredGlyph>>>,
@@ -294,6 +244,9 @@ pub struct FontEngine {
     resolution_multiplier: u32,
     /// A bordered ASCII space is widened by the presentation scale, as before Ver 3.00.
     bordered_space_scale: bool,
+    /// A space's advance rounds half up at the supersampled size, as in a game built before
+    /// editor 2.20 ([`Self::set_space_advance_half_round`]).
+    space_advance_half_round: bool,
     /// `\ay[n]` resets the line's height so far (a rule of the game's editor version).
     ay_resets_line_height: bool,
     /// Whether a line holding nothing takes no line spacing
@@ -418,7 +371,9 @@ impl FontEngine {
             strikes: std::array::from_fn(|_| None),
             picture_text: Cell::new(PictureText::default()),
             on_logical_layer: Cell::new(false),
+            half_round_layer: Cell::new(true),
             bordered_space_scale: false,
+            space_advance_half_round: false,
             ay_resets_line_height: true,
             empty_line_skips_spacing: true,
             deferred: RefCell::new(None),
@@ -756,6 +711,12 @@ impl FontEngine {
         self.bordered_space_scale = !on;
     }
 
+    /// Whether the advance of a space (ASCII or ideographic) rounds half up at the supersampled
+    /// size, `+ N / 2` rather than `+ N / 4`: off by default, on in a game built before editor 2.20.
+    pub fn set_space_advance_half_round(&mut self, on: bool) {
+        self.space_advance_half_round = on;
+    }
+
     /// Whether `\ay[n]` resets the line's height so far: on by default.
     pub fn set_ay_resets_line_height(&mut self, on: bool) {
         self.ay_resets_line_height = on;
@@ -868,6 +829,15 @@ impl FontEngine {
         let before = self.on_logical_layer.replace(true);
         let result = draw();
         self.on_logical_layer.set(before);
+        result
+    }
+
+    /// Runs `layout`, which measures text at presentation `scale`: the pre-2.20
+    /// space rounding only applies at scale 1.
+    pub fn with_layout_scale<R>(&self, scale: i32, layout: impl FnOnce() -> R) -> R {
+        let before = self.half_round_layer.replace(scale <= 1);
+        let result = layout();
+        self.half_round_layer.set(before);
         result
     }
 
@@ -1222,7 +1192,15 @@ impl FontEngine {
                     true if face.is_cff() => round_px(em / 37.0),
                     true => 1,
                 };
-                (round_px(face.advance_width(c, em)) + bold + n / 4) / n
+                let rounding = if self.space_advance_half_round
+                    && self.half_round_layer.get()
+                    && matches!(c, ' ' | '\u{3000}')
+                {
+                    n / 2
+                } else {
+                    n / 4
+                };
+                (round_px(face.advance_width(c, em)) + bold + rounding) / n
             }
             None => bitmap_advance(size),
         }

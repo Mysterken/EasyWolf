@@ -60,6 +60,7 @@ impl EnginePrep {
         let mut fonts = FontEngine::new().with_base_size(loaded.fonts.base_size);
         fonts.set_font_mode(loaded.system_info.font_mode);
         fonts.set_bordered_space_two_px(loaded.system_info.compat.bordered_space_two_px);
+        fonts.set_space_advance_half_round(loaded.system_info.compat.space_advance_half_round);
         fonts.set_ay_resets_line_height(loaded.system_info.compat.ay_resets_line_height);
         fonts.set_empty_line_skips_spacing(loaded.system_info.compat.empty_line_skips_spacing);
         fonts.set_line_spacing(loaded.system_info.line_spacing);

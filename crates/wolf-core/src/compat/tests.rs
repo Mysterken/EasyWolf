@@ -401,3 +401,18 @@ fn a_build_before_v2_20_keeps_the_scale_for_a_bordered_space_whatever_its_data_r
     }));
     assert!(v223.bordered_space_two_px);
 }
+
+#[test]
+fn a_build_before_v2_20_rounds_a_space_advance_half_up() {
+    let data = CompatProfile::from_adjusted_version(229, V230_GAME_DAT_FOOTER);
+    assert!(!data.space_advance_half_round);
+    assert!(
+        data.with_executable(Some(ExeVersion::PRE_V220_GAME))
+            .space_advance_half_round
+    );
+    for (major, minor) in [(2, 23), (3, 691)] {
+        let build = data.with_executable(Some(ExeVersion { major, minor }));
+        assert!(!build.space_advance_half_round, "{major}.{minor}");
+    }
+    assert!(!data.with_executable(None).space_advance_half_round);
+}

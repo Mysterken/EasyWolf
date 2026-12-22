@@ -641,6 +641,53 @@ fn the_advance_is_dxlibs_eight_times_supersampled_integer() {
 }
 
 #[test]
+fn a_space_rounds_half_up_at_the_supersampled_size_when_the_game_asks() {
+    // 271 units of 1000 at 24 px is 6.504: the 8x cell is 52, half a pixel over 6.
+    let glyph = |c| TestGlyph {
+        c,
+        advance: 271,
+        bottom: 0,
+    };
+    let mut fonts = FontEngine::new();
+    fonts
+        .load_font_bytes(
+            0,
+            &synthetic_font_with("Half", &[glyph(' '), glyph('\u{3000}'), glyph('e')], 800),
+        )
+        .unwrap();
+    assert_eq!(fonts.supersample(), 8);
+    for c in [' ', '\u{3000}', 'e'] {
+        assert_eq!(fonts.advance(0, c, 24), 6, "{c:?}: (52 + 2) / 8");
+    }
+    fonts.set_space_advance_half_round(true);
+    assert_eq!(fonts.advance(0, ' ', 24), 7, "(52 + 4) / 8");
+    assert_eq!(fonts.advance(0, '\u{3000}', 24), 7);
+    assert_eq!(fonts.advance(0, 'e', 24), 6, "a glyph keeps the quarter");
+}
+
+#[test]
+fn a_space_keeps_the_quarter_when_laid_out_above_presentation_scale_one() {
+    let glyph = |c| TestGlyph {
+        c,
+        advance: 271,
+        bottom: 0,
+    };
+    let mut fonts = FontEngine::new();
+    fonts
+        .load_font_bytes(0, &synthetic_font_with("Half", &[glyph(' ')], 800))
+        .unwrap();
+    fonts.set_space_advance_half_round(true);
+    assert_eq!(fonts.advance(0, ' ', 24), 7);
+    assert_eq!(fonts.with_layout_scale(1, || fonts.advance(0, ' ', 24)), 7);
+    assert_eq!(
+        fonts.with_layout_scale(2, || fonts.advance(0, ' ', 24)),
+        6,
+        "native measures at the logical size, so scale 2 keeps n / 4"
+    );
+    assert_eq!(fonts.advance(0, ' ', 24), 7, "the scale is restored");
+}
+
+#[test]
 fn slots_report_the_family_they_hold() {
     let mut fonts = engine();
     fonts.load_font_bytes(2, &synthetic_font("Other")).unwrap();
