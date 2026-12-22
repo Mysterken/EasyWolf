@@ -506,11 +506,11 @@ pub struct EventActor {
     /// Flash and shake (command 290 on a character), stepped by
     /// the [`crate::EventRunner`] after the character moves.
     pub effects: CharacterEffects,
-    /// A blocked diagonal move command (route commands 4..=7) slides along
-    /// one axis, as the approach's diagonal does ([`Self::step_diagonal`]):
-    /// Game.exe's flag (`v2.00`), which only the hero's
-    /// constructor sets. A property of the slot, not saved in a state: the
-    /// [`crate::EventRunner`] gives it back to the hero on load.
+    /// A blocked diagonal step (a move command or a random move) slides along
+    /// one axis, as the approach's diagonal does ([`Self::step_diagonal`]).
+    /// The hero always has it; an event gets it with its first
+    /// eight-direction step toward a goal and keeps it. Not part of the
+    /// actor's saved fields: the [`crate::EventRunner`] restores it on load.
     pub(crate) diagonal_slide: bool,
     /// Clipped by the screen mask while it is active (command 290 target 3 types 7 / 8,
     /// Game.exe's character data). Saved in the savestate's masks section.

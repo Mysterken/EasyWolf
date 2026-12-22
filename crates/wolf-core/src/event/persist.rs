@@ -26,6 +26,25 @@ fn overlay_sets(actors: &[EventActor]) -> Vec<BTreeMap<i32, String>> {
         .collect()
 }
 
+/// Which of `actors` slide past a blocked diagonal, in order.
+fn slide_marks(actors: &[EventActor]) -> Vec<bool> {
+    actors.iter().map(|actor| actor.diagonal_slide).collect()
+}
+
+fn load_slides(
+    followers: &mut [EventActor],
+    actors: &mut [EventActor],
+    r: &mut Reader<'_>,
+) -> Result<(), StateError> {
+    for slot in [followers, actors] {
+        let marks: Vec<bool> = r.load()?;
+        for (actor, mark) in slot.iter_mut().zip(marks) {
+            actor.diagonal_slide = mark;
+        }
+    }
+    Ok(())
+}
+
 fn save_motion(player: &Player, actors: &[EventActor], w: &mut Writer) {
     player.motion.save(w);
     for follower in &player.followers {
@@ -145,6 +164,16 @@ impl EventRunner {
             overlay_sets(follower_actors).save(w);
             overlay_sets(actors).save(w);
         });
+        if follower_actors
+            .iter()
+            .chain(actors)
+            .any(|a| a.diagonal_slide)
+        {
+            w.section(tags::DIAGONAL_SLIDES, |w| {
+                slide_marks(follower_actors).save(w);
+                slide_marks(actors).save(w);
+            });
+        }
     }
 
     /// Reads the core's sections of `file` into the runner and `player`; `events` are the
@@ -189,6 +218,11 @@ impl EventRunner {
         // After the characters, which load with no history.
         if let Some(body) = file.section(tags::MOTION_HISTORY) {
             read_section(body, None, |r| load_motion(player, &mut self.actors, r))?;
+        }
+        if let Some(body) = file.section(tags::DIAGONAL_SLIDES) {
+            read_section(body, None, |r| {
+                load_slides(&mut self.follower_actors, &mut self.actors, r)
+            })?;
         }
         // Reset first: a state without the section has no overlays.
         self.restore_overlays(file.section(tags::OVERLAYS))?;
@@ -238,7 +272,7 @@ impl EventRunner {
         *player = r.load()?;
         self.actors = r.load()?;
         self.hero = r.load()?;
-        // The slot's diagonal slide is not saved: only the hero has it.
+        // The hero always slides; the others have their own optional section.
         self.hero.diagonal_slide = true;
         self.follower_actors = r.load()?;
         self.marks = r.load()?;

@@ -557,3 +557,35 @@ fn a_wrong_array_length_and_trailing_bytes_are_corrupt() {
         "Reader { remaining: 6, resolver: false }"
     );
 }
+
+#[test]
+fn a_diagonal_slide_round_trips_and_an_older_state_has_none() {
+    let (mut runner, player) = busy_runner();
+    let without = state_of(&runner, &player);
+    let file = StateFile::parse(&without).unwrap();
+    assert!(file.section(tags::DIAGONAL_SLIDES).is_none());
+    runner.actors[0].diagonal_slide = true;
+    runner.follower_actor_mut(1).unwrap().diagonal_slide = true;
+    let bytes = state_of(&runner, &player);
+    let restore = |bytes: &[u8]| {
+        let mut restored = EventRunner::new();
+        restored.world.common_events = common_events();
+        StateFile::parse(bytes)
+            .unwrap()
+            .restore_core(
+                &mut restored,
+                &mut Player::new(0, 0),
+                &events(),
+                &mut resolver,
+            )
+            .unwrap();
+        let actors: Vec<bool> = restored.actors.iter().map(|a| a.diagonal_slide).collect();
+        let followers = [0, 1].map(|k| restored.follower_actor(k).unwrap().diagonal_slide);
+        (actors, followers, restored.hero.diagonal_slide)
+    };
+    let (actors, followers, hero) = restore(&bytes);
+    assert!(actors[0] && !actors[1..].contains(&true) && hero);
+    assert_eq!(followers, [false, true]);
+    let (actors, followers, hero) = restore(&without);
+    assert!(!actors.contains(&true) && !followers.contains(&true) && hero);
+}

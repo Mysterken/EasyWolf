@@ -58,14 +58,22 @@ impl EventActor {
 
     /// Random Move: a step the setting's random direction
     /// picks ([`random_direction`]), not turning when it cannot be made.
-    /// True when a step started.
+    /// A diagonal one by a character with [`Self::diagonal_slide`] slides
+    /// along an open axis when the diagonal is blocked. True when a step
+    /// started.
     pub(super) fn random_step<C: CollisionWorld>(
         &mut self,
         context: &RouteContext<'_, C>,
         host: &mut impl RouteHost,
     ) -> bool {
-        random_direction(host.random(), context.settings.directions)
-            .is_some_and(|direction| self.try_step(direction, false, context))
+        random_direction(host.random(), context.settings.directions).is_some_and(|direction| {
+            match direction.components() {
+                Some((side, vertical)) if self.diagonal_slide => {
+                    self.step_diagonal(direction, (side, vertical), false, context)
+                }
+                _ => self.try_step(direction, false, context),
+            }
+        })
     }
 
     /// A step toward the hero (route command 17 and "Toward Leader"),
@@ -76,7 +84,9 @@ impl EventActor {
     /// blocked (`Self::step_diagonal`). With four: along the longer axis (a tie
     /// is broken by `random & 1`: 0 favours the horizontal), and if that
     /// step cannot be made, along the other axis when it is off. Each step
-    /// turns first, even when it cannot be made. True when a step started.
+    /// turns first, even when it cannot be made. With eight directions the
+    /// character gets [`Self::diagonal_slide`] and keeps it. True when a step
+    /// started.
     pub(super) fn step_toward_hero<C: CollisionWorld>(
         &mut self,
         context: &RouteContext<'_, C>,
@@ -101,6 +111,7 @@ impl EventActor {
         };
         match context.settings.directions {
             8 => {
+                self.diagonal_slide = true;
                 let direction = match (dx != 0, dy != 0) {
                     (false, _) => vertical,
                     (true, false) => horizontal,
@@ -112,9 +123,7 @@ impl EventActor {
                     },
                 };
                 match direction.components() {
-                    Some((side, vertical)) => {
-                        self.step_diagonal(direction, side, vertical, context)
-                    }
+                    Some(parts) => self.step_diagonal(direction, parts, true, context),
                     None => self.try_step(direction, true, context),
                 }
             }
