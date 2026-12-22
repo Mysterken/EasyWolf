@@ -1792,6 +1792,37 @@ fn placements_scale_their_positions_but_keep_the_automatic_markers() {
 }
 
 #[test]
+fn each_choice_row_is_as_tall_as_its_own_largest_size() {
+    // The options are one text with a height per row: only the row with `\f[24]` is taller.
+    let fonts = vector_fonts();
+    let names = options(&["a", "b", "c"]);
+    let big = [ChoiceStyle {
+        from: 0,
+        font: None,
+        size: Some(24),
+    }];
+    let styles = [Vec::new(), big.to_vec(), Vec::new()];
+    let layout = ChoiceLayout::scaled_with_images(
+        &fonts,
+        (320, 240),
+        &names,
+        (&[], &styles),
+        0,
+        SAMPLE_PLACEMENT,
+        1,
+    )
+    .unwrap();
+    let gap = layout.row_pitch - to_i32(layout.text_height);
+    assert_eq!(
+        layout.row_boxes,
+        [(0, 16), (16 + gap, 24), (16 + gap + 24 + gap, 16)]
+    );
+    assert_eq!(layout.text_height, 24, "the tallest row");
+    let ((_, y), (_, h)) = layout.cursor_box(2);
+    assert_eq!((y, h), (layout.text.1 - 3 + 16 + gap + 24 + gap, 16 + 6));
+}
+
+#[test]
 fn scaled_choices_use_the_scaled_font_pitch_and_center() {
     let fonts = vector_fonts();
     let names = options(&["mm", "iiii"]);

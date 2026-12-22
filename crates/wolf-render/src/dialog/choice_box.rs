@@ -163,6 +163,9 @@ pub struct ChoiceLayout {
     /// Distance between rows, and the height of the text on them.
     pub(super) row_pitch: i32,
     pub(super) text_height: u32,
+    /// Each shown row's top below the text's, and its height: the largest size on that row
+    /// (the base size at least), the rows a spacing apart.
+    pub(super) row_boxes: Vec<(i32, u32)>,
 }
 
 impl ChoiceLayout {
@@ -225,11 +228,8 @@ impl ChoiceLayout {
         // the gap after the last one.
         let base_cell = base_text_size_px(fonts, scale);
         let scale_px = to_i32(scale.max(1));
-        let cell = styles
-            .iter()
-            .flatten()
-            .filter_map(|run| run.size)
-            .map(|size| u32::try_from(size.saturating_mul(scale_px)).unwrap_or(0))
+        let cell = (styles.iter())
+            .map(|runs| row_height(runs, base_cell, scale_px))
             .fold(base_cell, u32::max);
         let spacing = fonts
             .choice_spacing_px(
@@ -243,17 +243,7 @@ impl ChoiceLayout {
         if max_width < base_cell || max_rows == 0 || options.is_empty() {
             return None;
         }
-        // An alignment tag holds for the rows after it until another one: the rows are one
-        // text.
-        let mut sticky = Align::Left;
-        let options: Vec<(Align, String)> = options
-            .iter()
-            .map(|o| {
-                let (align, text) = split_align(o, sticky);
-                sticky = align;
-                (align, text)
-            })
-            .collect();
+        let options = split_rows(options);
         let longest = options
             .iter()
             .enumerate()
@@ -298,9 +288,11 @@ impl ChoiceLayout {
                 (align, used)
             })
             .collect();
-        let height = (shown * pitch).saturating_sub(spacing);
-        let (w, h) = (to_i32(width), to_i32(height));
-        let (window, text) = choice_window_place(&placement, (w, h), legacy_frame, scale);
+        let heights = (0..shown as usize)
+            .map(|row| row_height(styles_of(first.saturating_add(row)), base_cell, scale_px));
+        let (row_boxes, height) = stack_rows(heights, spacing);
+        let size = (to_i32(width), to_i32(height));
+        let (window, text) = choice_window_place(&placement, size, legacy_frame, scale);
         let frame = match placement.legacy_tile {
             Some(tile) => legacy_frame_rect(window, tile, scale),
             None => window,
@@ -319,6 +311,17 @@ impl ChoiceLayout {
                 .map(|tile| (tile, to_i32(scale.max(1)))),
             row_pitch: to_i32(pitch),
             text_height: cell,
+            row_boxes,
+        })
+    }
+
+    /// Shown row `row`'s top below the text's top, and its height.
+    pub(super) fn row_box(&self, row: usize) -> (i32, u32) {
+        self.row_boxes.get(row).copied().unwrap_or_else(|| {
+            let top = self
+                .row_pitch
+                .saturating_mul(i32::try_from(row).unwrap_or(i32::MAX));
+            (top, self.text_height)
         })
     }
 
@@ -346,9 +349,7 @@ impl ChoiceLayout {
         }
         let margin = self.margin_x.min(CURSOR_MAX_MARGIN);
         let overhang = CURSOR_OVERHANG;
-        let row_top = self
-            .row_pitch
-            .saturating_mul(i32::try_from(row).unwrap_or(i32::MAX));
+        let (row_top, row_height) = self.row_box(row);
         let width = to_i32(self.text_width).saturating_add(margin.saturating_mul(2));
         (
             (
@@ -357,7 +358,7 @@ impl ChoiceLayout {
             ),
             (
                 u32::try_from(width).unwrap_or(0),
-                self.text_height + 2 * overhang.unsigned_abs(),
+                row_height + 2 * overhang.unsigned_abs(),
             ),
         )
     }
@@ -383,13 +384,13 @@ impl ChoiceLayout {
             None => (ChoiceHitForm::Modern, self.text.0, to_i32(self.text_width)),
         };
         let rows = (0..self.rows.len())
-            .map(|row| ChoiceHitRow {
-                option: self.first + row,
-                offset: self
-                    .row_pitch
-                    .saturating_mul(i32::try_from(row).unwrap_or(i32::MAX))
-                    / scale,
-                height: to_i32(self.text_height) / scale,
+            .map(|row| {
+                let (top, height) = self.row_box(row);
+                ChoiceHitRow {
+                    option: self.first + row,
+                    offset: top / scale,
+                    height: to_i32(height) / scale,
+                }
             })
             .collect();
         ChoiceHitLayout {
@@ -423,9 +424,7 @@ impl ChoiceLayout {
         let at = |n: i32| n.saturating_mul(scale);
         let inset = legacy_tenths(tile, 4);
         let class = legacy_class(tile);
-        let row_top = self
-            .row_pitch
-            .saturating_mul(i32::try_from(row).unwrap_or(i32::MAX));
+        let (row_top, row_height) = self.row_box(row);
         let left_trim = if class == 0 { 3 } else { 8 };
         let right_reach = match class {
             0 => -9,
@@ -441,7 +440,7 @@ impl ChoiceLayout {
             .saturating_add(at(inset + i32::from(class == 0)));
         let bottom = y
             .saturating_add(row_top)
-            .saturating_add(to_i32(self.text_height))
+            .saturating_add(to_i32(row_height))
             .saturating_add(at(inset + 3));
         (
             (left, top),
@@ -710,9 +709,10 @@ pub fn render_choices_part(
                 None => draw_highlight(dest, row_box),
             }
         }
-        let row_y = layout.text.1 + layout.row_pitch * i32::try_from(row).unwrap_or(0);
+        let (row_top, row_height) = layout.row_box(row);
+        let row_y = layout.text.1 + row_top;
         if text_color.a > 0 && part.draws_row(index, cursor) {
-            let size = to_i32(layout.text_height);
+            let size = to_i32(row_height);
             let base_size = base_text_size_px(fonts, style.scale);
             let font_runs = styles.get(index).map_or(&[][..], Vec::as_slice);
             let runs = colors.get(index).map_or(&[][..], Vec::as_slice);
@@ -795,6 +795,42 @@ fn fit_styled(
         fit.push(c);
     }
     fit
+}
+
+/// `options` without their tags, each with its alignment. A tag holds for the rows after it
+/// until another one: the rows are one text.
+fn split_rows(options: &[String]) -> Vec<(Align, String)> {
+    let mut sticky = Align::Left;
+    options
+        .iter()
+        .map(|option| {
+            let (align, text) = split_align(option, sticky);
+            sticky = align;
+            (align, text)
+        })
+        .collect()
+}
+
+/// A row's height: the largest size its codes ask for, the base size at least.
+fn row_height(runs: &[ChoiceStyle], base_cell: u32, scale_px: i32) -> u32 {
+    runs.iter()
+        .filter_map(|run| run.size)
+        .map(|size| u32::try_from(size.saturating_mul(scale_px)).unwrap_or(0))
+        .fold(base_cell, u32::max)
+}
+
+/// The top and height of each row of the heights given, `spacing` apart, and the height of them
+/// all.
+fn stack_rows(heights: impl Iterator<Item = u32>, spacing: u32) -> (Vec<(i32, u32)>, u32) {
+    let mut next_top = 0_u32;
+    let boxes = heights
+        .map(|height| {
+            let top = next_top;
+            next_top = top.saturating_add(height).saturating_add(spacing);
+            (to_i32(top), height)
+        })
+        .collect();
+    (boxes, next_top.saturating_sub(spacing))
 }
 
 /// `option` without its `<L>`, `<C>` and `<R>` tags, and the alignment the
