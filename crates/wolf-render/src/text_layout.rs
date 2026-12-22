@@ -728,6 +728,11 @@ fn apply(fonts: &FontEngine, code: LayoutCode, pen: &mut Pen, extent: &mut LineE
             pen.y = pen_units(fonts, y, pen.scale);
             if fonts.ay_resets_line_height() {
                 pen.line_height = 0;
+                // Game.exe records the zero height over the line, so in data before
+                // Ver 3.66 the line break after it takes no line spacing.
+                if fonts.empty_line_skips_spacing() {
+                    extent.recorded = false;
+                }
             }
         }
         LayoutCode::MoveY(dy) => {
@@ -838,10 +843,21 @@ mod tests {
         };
         let mut fonts = vector_fonts();
         let spacing = y_of_x(&fonts, "\\f[14]a\nX") - 14;
+        // Before Ver 3.66 the zeroed line height also skips the line spacing (`spacing`
+        // holds the glyph's offset in its cell as well).
+        let offset = y_of_x(&fonts, "\\f[14]X");
+        assert_eq!(
+            y_of_x(&fonts, "\\f[19]a\\ay[60]\\f[14]\nX"),
+            60 + 14 + offset
+        );
+        assert_eq!(y_of_x(&fonts, "a\n\\ay[60]\\f[14]\nX"), 60 + 14 + offset);
+        fonts.set_empty_line_skips_spacing(false);
         assert_eq!(
             y_of_x(&fonts, "\\f[19]a\\ay[60]\\f[14]\nX"),
             60 + 14 + spacing
         );
+        assert_eq!(y_of_x(&fonts, "a\n\\ay[60]\\f[14]\nX"), 60 + 14 + spacing);
+        fonts.set_empty_line_skips_spacing(true);
         for (keep, shift) in [("\\ax[10]", 0), ("\\mx[10]", 0), ("\\my[10]", 10)] {
             let raw = format!("\\f[19]a{keep}\\f[14]\nX");
             let y = y_of_x(&fonts, &raw);
