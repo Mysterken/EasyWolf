@@ -176,7 +176,7 @@ impl<'a> PictureLayer<'a> {
                 mask_color: [0; 3],
                 band: None,
             },
-            self.pma_textures,
+            (self.pma_textures, self.centre_sampling),
         );
         true
     }
@@ -291,7 +291,7 @@ impl<'a> PictureLayer<'a> {
                 mask_color: [0; 3],
                 band: None,
             },
-            self.pma_textures,
+            (self.pma_textures, self.centre_sampling),
         );
         true
     }
@@ -310,13 +310,14 @@ fn place_picture(list: &mut DrawList<'_>, picture: &Picture, moves: bool) {
 ///
 /// `pma` is whether the texture is held premultiplied by its alpha
 /// ([`PictureLayer::pma_textures`]): its color is then weighted by the alpha again in a
-/// `Multiply` first pass and in the second pass.
-fn push_two_pass(list: &mut DrawList<'_>, quad: Quad, pma: bool) {
+/// `Multiply` first pass and in the second pass. `centre` is [`PictureLayer::centre_sampling`].
+fn push_two_pass(list: &mut DrawList<'_>, quad: Quad, (pma, centre): (bool, bool)) {
     let multiply = quad.paint.blend == BlendMode::Multiply;
     let Some(extra) = quad.paint.excess_pass() else {
         list.push(Quad {
             paint: Paint {
                 premul: pma && multiply,
+                centre,
                 ..quad.paint
             },
             ..quad
@@ -326,6 +327,7 @@ fn push_two_pass(list: &mut DrawList<'_>, quad: Quad, pma: bool) {
     list.push(Quad {
         paint: Paint {
             premul: pma && multiply,
+            centre,
             ..quad.paint.first_pass()
         },
         ..quad
@@ -333,6 +335,7 @@ fn push_two_pass(list: &mut DrawList<'_>, quad: Quad, pma: bool) {
     list.push(Quad {
         paint: Paint {
             premul: pma,
+            centre,
             ..extra
         },
         ..quad

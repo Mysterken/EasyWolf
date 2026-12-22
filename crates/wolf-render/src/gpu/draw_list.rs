@@ -88,6 +88,9 @@ pub struct Paint {
     /// Weights each texel's color by its alpha before the brightness
     /// ([`flag::PMA_TEX`]).
     pub premul: bool,
+    /// A nearest axis quad reads the texel under each destination pixel's centre
+    /// ([`flag::CENTRE`]) instead of at its corner.
+    pub centre: bool,
 }
 
 impl Paint {
@@ -97,6 +100,7 @@ impl Paint {
         opacity: u8::MAX,
         blend: BlendMode::Normal,
         premul: false,
+        centre: false,
     };
 
     /// [`Self::PLAIN`] at `opacity`.
@@ -134,6 +138,7 @@ impl Paint {
             opacity,
             blend,
             premul: false,
+            centre: false,
         }
     }
 
@@ -927,6 +932,7 @@ pub fn instance(
         Shape::Axis { at, size, flip } => {
             bits |= if flip.0 { flag::FLIP_X } else { 0 };
             bits |= if flip.1 { flag::FLIP_Y } else { 0 };
+            bits |= u32::from(quad.paint.centre) * flag::CENTRE;
             if matches!(quad.filter, Filter::Bilinear | Filter::BilinearToned)
                 && size != (quad.cell.width, quad.cell.height)
             {

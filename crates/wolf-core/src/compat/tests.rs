@@ -359,6 +359,25 @@ fn picture_textures_are_premultiplied_from_ver_3_631() {
 }
 
 #[test]
+fn nearest_stretches_read_the_pixel_centre_from_ver_3() {
+    let by_data = |version| {
+        CompatProfile::from_adjusted_version(version, V230_GAME_DAT_FOOTER).nearest_pixel_centre
+    };
+    assert!(!by_data(229));
+    assert!(by_data(300));
+    assert!(CompatProfile::latest().nearest_pixel_centre);
+    let by_build = |major, minor| {
+        CompatProfile::latest()
+            .with_executable(Some(ExeVersion { major, minor }))
+            .nearest_pixel_centre
+    };
+    assert!(!by_build(1, 0));
+    assert!(!by_build(2, 271));
+    assert!(by_build(3, 385));
+    assert!(by_build(3, 693));
+}
+
+#[test]
 fn the_executable_build_decides_whether_an_empty_sub_font_takes_the_ui_font() {
     let fills = |major, minor| {
         CompatProfile::latest()

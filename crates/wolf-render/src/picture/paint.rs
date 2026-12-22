@@ -31,6 +31,9 @@ pub(super) struct Paint {
     pub(super) tint: [i32; 3],
     pub(super) blend: BlendMode,
     pub(super) pma: Pma,
+    /// Nearest-pixel stretches read the texel under each destination pixel's centre (a Ver 3
+    /// runtime); false reads the texel at its corner.
+    pub(super) centre: bool,
 }
 
 impl Paint {
@@ -106,6 +109,8 @@ pub(super) struct PreparedPaint {
     /// Whether the second pass does.
     premul_excess: bool,
     pub(super) blend: BlendMode,
+    /// [`Paint::centre`].
+    pub(super) centre: bool,
 }
 
 impl PreparedPaint {
@@ -137,6 +142,7 @@ impl PreparedPaint {
             },
             premul_excess: paint.pma != Pma::Off,
             blend: paint.blend,
+            centre: paint.centre,
         }
     }
 

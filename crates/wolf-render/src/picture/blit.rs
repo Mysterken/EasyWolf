@@ -106,7 +106,8 @@ pub(super) fn draw_scaled_flipped(
             } else {
                 col
             };
-            src.x + u32::try_from(col_index * u64::from(src.width) / u64::from(w)).unwrap_or(0)
+            src.x
+                + u32::try_from(centre_index(col_index, src.width, w, prepared.centre)).unwrap_or(0)
         })
         .collect();
     for dy in y0..y1 {
@@ -116,8 +117,8 @@ pub(super) fn draw_scaled_flipped(
         } else {
             row
         };
-        let sy =
-            src.y + u32::try_from(row_index * u64::from(src.height) / u64::from(h)).unwrap_or(0);
+        let sy = src.y
+            + u32::try_from(centre_index(row_index, src.height, h, prepared.centre)).unwrap_or(0);
         let dy = usize::try_from(dy).unwrap_or(0);
         let dst_row = &mut dest.pixels[dy * dest_width + x0..dy * dest_width + x1];
         for (dp, &sx) in dst_row.iter_mut().zip(&columns) {
@@ -429,7 +430,10 @@ pub(super) fn draw_scaled_clipped(
     // ever rise (or only ever fall under `flip_x`), so the ones a row's visible span covers form
     // one run that two binary searches find.
     scratch::with_vec(&scratch::COLUMNS, |columns| {
-        columns.extend(SourceColumns::new(first_col, (w, src.width, src.x), flip_x).take(x1 - x0));
+        columns.extend(
+            SourceColumns::new(first_col, (w, src.width, src.x), (flip_x, prepared.centre))
+                .take(x1 - x0),
+        );
         blend_scaled_rows(
             dest,
             texture,
@@ -462,7 +466,7 @@ fn blend_scaled_rows(
             row
         };
         let sy = src.y as usize
-            + usize::try_from(row * u64::from(src.height) / u64::from(h)).unwrap_or(0);
+            + usize::try_from(centre_index(row, src.height, h, prepared.centre)).unwrap_or(0);
         // A source row without visible pixels draws nothing, and only the destination columns
         // whose source column lies in the row's visible span are blended: transparent pixels
         // leave `dest` alone in every blend mode.
@@ -495,10 +499,25 @@ fn blend_scaled_rows(
     });
 }
 
+/// The source index nearest pixel sampling reads for destination index `at` of a box `size`
+/// pixels over `src_size` source pixels: the texel under the destination pixel's centre,
+/// `floor((at + 0.5) * src_size / size)`, in integers, or with `centre` false the texel at its
+/// corner, `floor(at * src_size / size)`.
+pub(super) fn centre_index(at: u64, src_size: u32, size: u32, centre: bool) -> u64 {
+    let src_size = u64::from(src_size);
+    let size = u64::from(size);
+    if centre {
+        (2 * at + 1) * src_size / (2 * size)
+    } else {
+        at * src_size / size
+    }
+}
+
 /// The source columns a scaled row of a destination of width `w` reads, nearest pixel:
 /// destination column `c` (mirrored to `w - 1 - c` when `flip`) reads source column
-/// `src_x + c * src_w / w`. Each step is one add and a compare, the quotient and remainder of
-/// `c * src_w / w` carried along, so no division runs and no table of columns is allocated.
+/// `src_x + (2c + 1) * src_w / (2w)`, the texel under the pixel's centre (`src_x + c * src_w / w`,
+/// the texel at its corner, when not `centre`). Each step is one add and a compare, the quotient
+/// and remainder carried along, so no division runs and no table of columns is allocated.
 #[derive(Debug, Clone)]
 pub(super) struct SourceColumns {
     base: i64,
@@ -513,17 +532,23 @@ pub(super) struct SourceColumns {
 impl SourceColumns {
     /// The walk from destination column `first` (of the box, `0..w`) onward, the box `w` wide
     /// over `src_w` source pixels starting at `src_x`.
-    pub(super) fn new(first: usize, (w, src_w, src_x): (u32, u32, u32), flip: bool) -> Self {
+    pub(super) fn new(
+        first: usize,
+        (w, src_w, src_x): (u32, u32, u32),
+        (flip, centre): (bool, bool),
+    ) -> Self {
         let (w, src_w) = (i64::from(w.max(1)), i64::from(src_w));
+        // Doubling the box and the offset turns the centre into whole numbers.
+        let k = if centre { 2 } else { 1 };
         let first = i64::try_from(first).unwrap_or(0);
         let col = if flip { (w - 1 - first).max(0) } else { first };
         Self {
             base: i64::from(src_x),
-            quot: col * src_w / w,
-            rem: col * src_w % w,
+            quot: (k * col + k - 1) * src_w / (k * w),
+            rem: (k * col + k - 1) * src_w % (k * w),
             step_quot: src_w / w,
-            step_rem: src_w % w,
-            span: w,
+            step_rem: k * src_w % (k * w),
+            span: k * w,
             down: flip,
         }
     }

@@ -167,6 +167,11 @@ pub const MOVING_GRACE_VERSION: i32 = 331;
 /// every earlier one has none.
 pub const PMA_PICTURE_VERSION: i32 = 363;
 
+/// First `adjusted_version` (Ver 3) of a runtime whose nearest-pixel stretches read the texel under
+/// each destination pixel's centre ([`CompatProfile::nearest_pixel_centre`]); the Ver 2 runtimes read
+/// the texel at the pixel's corner.
+pub const NEAREST_PIXEL_CENTRE_VERSION: i32 = 300;
+
 /// First Ver 3 build of the executable whose picture textures are premultiplied
 /// ([`CompatProfile::pma_picture_textures`]).
 pub const PMA_PICTURE_FIRST_BUILD: u16 = 631;
@@ -321,6 +326,10 @@ pub struct CompatProfile {
     /// and the part of its brightness above 255, which the second pass adds, apply the alpha a
     /// second time. A text picture and the other blends are unaffected.
     pub pma_picture_textures: bool,
+    /// A nearest-pixel stretched picture reads, for each destination pixel, the texel under the
+    /// pixel's centre ([`NEAREST_PIXEL_CENTRE_VERSION`]; a Ver 3 executable decides when known,
+    /// [`Self::with_executable`]); Ver 2 runtimes read the texel at the pixel's corner.
+    pub nearest_pixel_centre: bool,
     /// What a `\sp[n]` does with the typewriter's overshoot.
     pub inline_speed_overshoot: InlineSpeedOvershoot,
     /// The game's executable is a build before v2.20 (file version `1.0`: v2.02a, v2.10,
@@ -445,6 +454,7 @@ impl CompatProfile {
                 PictureBox::IntegerOffsets
             },
             pma_picture_textures: adjusted_version >= PMA_PICTURE_VERSION,
+            nearest_pixel_centre: adjusted_version >= NEAREST_PIXEL_CENTRE_VERSION,
             picture_info_max_field: picture_info_max_field(adjusted_version),
             inline_speed_overshoot: if adjusted_version < SPEED_DELTA_CLAMP_VERSION {
                 InlineSpeedOvershoot::None
@@ -518,6 +528,7 @@ impl CompatProfile {
                     InlineSpeedOvershoot::SavedPosMap
                 };
             }
+            self.nearest_pixel_centre = version.major >= 3;
             if version.major > 3 || (version.major == 3 && version.minor >= PMA_PICTURE_FIRST_BUILD)
             {
                 self.pma_picture_textures = true;

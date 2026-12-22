@@ -28,6 +28,7 @@ const PRE_TONE: u32 = 64u;
 const BANDED: u32 = 128u;
 const FLOAT_AXIS: u32 = 256u;
 const SHARP_BILINEAR: u32 = 512u;
+const CENTRE: u32 = 2048u;
 const PMA_TEX: u32 = 1024u;
 
 struct VertexIn {
@@ -190,7 +191,11 @@ fn axis_texel(input: VertexOut) -> vec4<u32> {
     let size = input.dest.zw;
     let cell = vec2<i32>(input.cell.zw);
     if (input.flags.x & BILINEAR) == 0u {
-        // Column `i` reads `i * cell / size`, the CPU stretch's exact quotient.
+        // Column `i` reads `i * cell / size`, the CPU stretch's exact quotient, or the texel
+        // under its center, `(2i + 1) * cell / (2 size)`.
+        if (input.flags.x & CENTRE) != 0u {
+            return tap(input, (2 * index + 1) * cell / (2 * size));
+        }
         return tap(input, index * cell / size);
     }
     let tx = bilinear_tap(index.x, size.x, cell.x);

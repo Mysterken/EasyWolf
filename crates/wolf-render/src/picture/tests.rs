@@ -79,9 +79,12 @@ fn draw_scaled_per_pixel(
 ) {
     for row in 0..h {
         let dy = y + i32::try_from(row).unwrap();
-        let sy = src.y + row * src.height / h;
+        let sy = src.y
+            + u32::try_from(blit::centre_index(row.into(), src.height, h, paint.centre)).unwrap();
         for col in 0..w {
-            let sx = src.x + col * src.width / w;
+            let sx = src.x
+                + u32::try_from(blit::centre_index(col.into(), src.width, w, paint.centre))
+                    .unwrap();
             paint.put(
                 dest,
                 x + i32::try_from(col).unwrap(),
@@ -117,6 +120,7 @@ fn scaled_pictures_match_the_per_pixel_reference() {
         tint: [0; 3],
         blend: BlendMode::Normal,
         pma: Pma::Off,
+        centre: false,
     };
     let paints = [
         plain,
@@ -241,6 +245,7 @@ fn opaque_chunked_add_and_subtract_match_per_pixel_reference() {
                 tint: [0; 3],
                 blend,
                 pma: Pma::Off,
+                centre: false,
             };
             for at in [(2, 1), (-3, 0), (8, 2)] {
                 let src = Rect::new(0, 0, width, height);
@@ -384,6 +389,7 @@ fn the_screen_tone_tints_negative_pictures_and_spares_positive_ones() {
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
         pma_textures: false,
+        centre_sampling: false,
     };
     let mut fb = FrameBuffer::new(8, 4);
     // The host's frame: the scene with the map-object pictures in it,
@@ -964,6 +970,7 @@ fn a_mirrored_picture_matches_the_per_pixel_path() {
         tint: [0; 3],
         blend: BlendMode::Normal,
         pma: Pma::Off,
+        centre: false,
     };
     let tinted = Paint {
         tint: [1, 0, 0],
@@ -997,6 +1004,7 @@ fn a_mirrored_rotation_turns_the_image_back_to_front() {
         tint: [0; 3],
         blend: BlendMode::Normal,
         pma: Pma::Off,
+        centre: false,
     };
     let drawn = |flip: (bool, bool)| {
         let mut fb = FrameBuffer::new(4, 2);
@@ -1068,6 +1076,7 @@ fn a_blink_over_full_color_brightens_toward_white() {
         tint: [tint; 3],
         blend: BlendMode::Normal,
         pma: Pma::Off,
+        centre: false,
     };
     let texture = Color::rgb(100, 60, 0);
     assert_eq!(paint(100, 0).tinted(texture), texture, "at rest");
@@ -1160,6 +1169,7 @@ fn picture_quads(pictures: &Pictures, images: &HashMap<String, Texture>) -> Vec<
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
         pma_textures: false,
+        centre_sampling: false,
     };
     let mut list = crate::gpu::DrawList::new(Color::BLACK);
     let mut keys = |_: &str, texture: &Texture| crate::gpu::TextureKey::of_texture(texture);
@@ -3097,6 +3107,8 @@ fn every_paint() -> Vec<Paint> {
                     tint,
                     blend,
                     pma: Pma::Off,
+                    // Every other paint samples the texel under the pixel centre.
+                    centre: paints.len() % 2 == 1,
                 });
             }
         }
@@ -3167,6 +3179,7 @@ fn off_frame_and_oversized_squares_and_gradients_draw_correctly() {
         tint: [0; 3],
         blend: BlendMode::Normal,
         pma: Pma::Off,
+        centre: false,
     };
     let draw = |shape, at, size| {
         let mut fb = backdrop.clone();
@@ -3429,6 +3442,7 @@ fn the_scanline_clipped_rotation_matches_the_per_pixel_reference() {
         tint: [0; 3],
         blend: BlendMode::Normal,
         pma: Pma::Off,
+        centre: false,
     };
     let mut compared = 0;
     for src in [
@@ -3480,6 +3494,7 @@ fn a_rotation_of_a_cell_clear_of_the_content_draws_nothing() {
         tint: [0; 3],
         blend: BlendMode::Normal,
         pma: Pma::Off,
+        centre: false,
     };
     let mut frame = FrameBuffer::new(16, 16);
     frame.clear(Color::rgb(0, 0, 255));
@@ -3496,24 +3511,26 @@ fn a_rotation_of_a_cell_clear_of_the_content_draws_nothing() {
 fn source_columns_walk_matches_the_division_for_every_box() {
     for w in 1..=40_u32 {
         for src_w in 1..=40_u32 {
-            for flip in [false, true] {
+            for (flip, centre) in [(false, false), (true, false), (false, true), (true, true)] {
                 for first in [0_usize, 1, 5, 17] {
                     if first >= w as usize {
                         continue;
                     }
                     let len = (w as usize - first).min(64);
-                    let walked: Vec<usize> = blit::SourceColumns::new(first, (w, src_w, 7), flip)
-                        .take(len)
-                        .collect();
+                    let walked: Vec<usize> =
+                        blit::SourceColumns::new(first, (w, src_w, 7), (flip, centre))
+                            .take(len)
+                            .collect();
                     let expected: Vec<usize> = (first..first + len)
                         .map(|col| {
                             let col = if flip { w as usize - 1 - col } else { col };
-                            7 + col * src_w as usize / w as usize
+                            7 + usize::try_from(blit::centre_index(col as u64, src_w, w, centre))
+                                .unwrap()
                         })
                         .collect();
                     assert_eq!(
                         walked, expected,
-                        "w {w} src {src_w} flip {flip} from {first}"
+                        "w {w} src {src_w} flip {flip} centre {centre} from {first}"
                     );
                 }
             }
@@ -3590,14 +3607,20 @@ fn scaled_draws_of_a_ragged_texture_equal_the_per_pixel_mapping() {
                                         row
                                     };
                                     let sx = src.x
-                                        + u32::try_from(
-                                            col * i64::from(src.width) / i64::from(size.0),
-                                        )
+                                        + u32::try_from(blit::centre_index(
+                                            col.unsigned_abs(),
+                                            src.width,
+                                            size.0,
+                                            prepared.centre,
+                                        ))
                                         .unwrap();
                                     let sy = src.y
-                                        + u32::try_from(
-                                            row * i64::from(src.height) / i64::from(size.1),
-                                        )
+                                        + u32::try_from(blit::centre_index(
+                                            row.unsigned_abs(),
+                                            src.height,
+                                            size.1,
+                                            prepared.centre,
+                                        ))
                                         .unwrap();
                                     let dp =
                                         &mut slow.pixels[usize::try_from(dy * 40 + dx).unwrap()];
@@ -3650,6 +3673,7 @@ fn stretched_layer(bilinear: bool, nearest: bool) -> (Vec<u8>, Vec<crate::gpu::F
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
         pma_textures: false,
+        centre_sampling: false,
     };
     let mut fb = FrameBuffer::new(4, 2);
     let mut list = crate::gpu::DrawList::new(Color::BLACK);
@@ -3741,6 +3765,7 @@ fn plain_paint() -> Paint {
         tint: [0; 3],
         blend: BlendMode::Normal,
         pma: Pma::Off,
+        centre: false,
     }
 }
 
@@ -3858,6 +3883,7 @@ fn a_direct_bilinear_draw_equals_the_reference_for_every_paint() {
             tint: [0, 30, 60],
             blend: BlendMode::Subtract,
             pma: Pma::Off,
+            centre: false,
         },
     ];
     for paint in paints {
@@ -3928,6 +3954,7 @@ fn a_bilinear_layer_leaves_the_frame_the_resampled_reference_would() {
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
         pma_textures: false,
+        centre_sampling: false,
     };
     let mut drawn = backdrop(40, 24);
     for slot in PictureSlot::VER2_STACK {
@@ -4119,6 +4146,7 @@ fn a_cached_stretch_draws_the_frame_the_direct_bilinear_draw_does() {
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
         pma_textures: false,
+        centre_sampling: false,
     };
     let frame = |layer: PictureLayer| {
         let mut drawn = backdrop(40, 24);
@@ -4279,6 +4307,7 @@ fn text_frame(
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
         pma_textures: false,
+        centre_sampling: false,
     };
     let mut drawn = backdrop(96 * scale, 48 * scale);
     for slot in PictureSlot::VER2_STACK {
@@ -4468,6 +4497,7 @@ mod gpu_bakes {
                 pattern_last_cell: true,
                 picture_box: PictureBox::default(),
                 pma_textures: false,
+                centre_sampling: false,
             }
         }
     }
@@ -4895,6 +4925,7 @@ fn parity_paints() -> [Paint; 2] {
         tint: [10, 0, 5],
         blend: BlendMode::Normal,
         pma: Pma::Off,
+        centre: false,
     };
     [
         base,
@@ -5074,6 +5105,7 @@ fn stretched_add_and_subtract_rows_match_the_per_pixel_reference() {
                 tint: [0; 3],
                 blend,
                 pma: Pma::Off,
+                centre: false,
             };
             let mut expected = FrameBuffer::new(80, 1);
             expected.pixels.clone_from(&under);
@@ -5102,6 +5134,7 @@ fn a_bilinear_draw_at_the_cells_own_size_is_the_nearest_copy() {
         tint: [10, 0, 0],
         blend: BlendMode::Add,
         pma: Pma::Off,
+        centre: false,
     };
     for src in [
         Rect::new(0, 0, 13, 11),
@@ -5252,6 +5285,7 @@ fn a_masked_picture_is_clipped_where_the_mask_hides_and_others_are_not() {
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
         pma_textures: false,
+        centre_sampling: false,
     };
     let red = Color::rgb(255, 0, 0);
     let draw = |mask| {
@@ -5344,6 +5378,7 @@ fn a_negative_pattern_draws_the_last_cell_only_from_version_300() {
             pattern_last_cell: compat.picture_pattern_last_cell,
             picture_box: compat.picture_box,
             pma_textures: compat.pma_picture_textures,
+            centre_sampling: false,
         };
         for slot in PictureSlot::VER2_STACK {
             layer.draw(&mut fb, slot);
@@ -5398,6 +5433,7 @@ fn covered_box(
         attached: None,
         picture_box,
         pma_textures: false,
+        centre_sampling: false,
     };
     for slot in PictureSlot::VER2_STACK {
         layer.draw(&mut fb, slot);
@@ -5574,6 +5610,7 @@ fn a_premultiplied_multiply_applies_the_texture_alpha_twice() {
             tint: [0; 3],
             blend: BlendMode::Multiply,
             pma: Pma::On,
+            centre: false,
         };
         let a_eff = u32::from(crate::texture::with_opacity(pma_texel(), opacity).a);
         let pma = pma_texel();
@@ -5600,6 +5637,7 @@ fn a_premultiplied_multiply_applies_the_texture_alpha_twice() {
         // Without the premultiplication the texture alpha is applied once.
         let single = pma_drawn(Paint {
             pma: Pma::Off,
+            centre: false,
             ..paint
         });
         assert!(
@@ -5618,10 +5656,12 @@ fn a_premultiplied_texture_applies_the_alpha_once_in_the_first_pass_of_other_ble
             tint: [0; 3],
             blend,
             pma: Pma::Off,
+            centre: false,
         };
         assert_eq!(
             pma_drawn(Paint {
                 pma: Pma::On,
+                centre: false,
                 ..plain
             }),
             pma_drawn(plain),
@@ -5635,6 +5675,7 @@ fn a_premultiplied_texture_applies_the_alpha_once_in_the_first_pass_of_other_ble
         };
         let first = pma_drawn(Paint {
             pma: Pma::On,
+            centre: false,
             color: [100, 100, 100],
             ..plain
         });
@@ -5657,6 +5698,7 @@ fn a_premultiplied_texture_applies_the_alpha_once_in_the_first_pass_of_other_ble
         assert_eq!(
             pma_drawn(Paint {
                 pma: Pma::On,
+                centre: false,
                 ..bright
             }),
             want,
@@ -5706,6 +5748,7 @@ fn premultiplication_leaves_text_and_old_builds_alone() {
             pattern_last_cell: true,
             picture_box: PictureBox::default(),
             pma_textures,
+            centre_sampling: false,
         };
         layer.draw(&mut fb, PictureSlot::AfterScene);
         fb
@@ -5718,4 +5761,70 @@ fn premultiplication_leaves_text_and_old_builds_alone() {
             assert_eq!(off.get_pixel(x, y), on.get_pixel(x, y), "({x}, {y})");
         }
     }
+}
+
+/// The first red channels of `row` 0 of a `w x 1` draw of the 1-row strip `values` (red channel
+/// per source pixel), through the public scaled blit.
+fn strip_draw(values: &[u8], w: u32, flip: bool) -> Vec<u8> {
+    strip_draw_sampled(values, w, flip, true)
+}
+
+fn strip_draw_sampled(values: &[u8], w: u32, flip: bool, centre: bool) -> Vec<u8> {
+    let pixels = values.iter().map(|&r| Color::rgba(r, 0, 0, 255)).collect();
+    let src_w = u32::try_from(values.len()).unwrap();
+    let texture = Texture::from_rgba(src_w, 1, pixels).unwrap();
+    let mut frame = FrameBuffer::new(w, 1);
+    blit::draw_scaled_flipped(
+        &mut frame,
+        &texture,
+        Rect::new(0, 0, src_w, 1),
+        (0, 0),
+        (w, 1),
+        Paint {
+            opacity: 255,
+            color: [FULL_PERCENT; 3],
+            tint: [0; 3],
+            blend: BlendMode::Normal,
+            pma: Pma::Off,
+            centre,
+        },
+        (flip, false),
+    );
+    frame.pixels.iter().map(|c| c.r).collect()
+}
+
+#[test]
+fn nearest_zoom_reads_the_texel_under_the_pixel_centre() {
+    let (a, b, c, d) = (10, 20, 30, 40);
+    // Zoom 50: the odd texels, not the even ones.
+    assert_eq!(strip_draw(&[a, b, c, d], 2, false), [b, d]);
+    // Mirrored zoom 50.
+    assert_eq!(strip_draw(&[a, b, c, d], 2, true), [d, b]);
+    // Zoom 150.
+    assert_eq!(strip_draw(&[a, b], 3, false), [a, b, b]);
+    // Zoom 200 and 1:1 are unchanged.
+    assert_eq!(strip_draw(&[a, b], 4, false), [a, a, b, b]);
+    assert_eq!(strip_draw(&[a, b, c], 3, false), [a, b, c]);
+}
+
+#[test]
+fn nearest_zoom_never_overruns_the_last_texel() {
+    for (src_w, w) in [(100_u32, 99_u32), (100, 101), (99, 33), (33, 99)] {
+        let values: Vec<u8> = (0..src_w).map(|i| u8::try_from(i).unwrap()).collect();
+        let row = strip_draw(&values, w, false);
+        let last = u64::from(src_w - 1);
+        assert_eq!(
+            u64::from(row[w as usize - 1]),
+            (u64::from(2 * w - 1) * u64::from(src_w)) / u64::from(2 * w)
+        );
+        assert!(u64::from(*row.iter().max().unwrap()) <= last);
+    }
+}
+
+#[test]
+fn a_corner_sampled_zoom_reads_the_texel_at_the_pixel_corner() {
+    let (a, b, c, d) = (10, 20, 30, 40);
+    assert_eq!(strip_draw_sampled(&[a, b, c, d], 2, false, false), [a, c]);
+    assert_eq!(strip_draw_sampled(&[a, b, c, d], 2, true, false), [c, a]);
+    assert_eq!(strip_draw_sampled(&[a, b], 3, false, false), [a, a, b]);
 }

@@ -282,6 +282,7 @@ fn draw_both_over(
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
         pma_textures: false,
+        centre_sampling: false,
     };
     let slots = [
         PictureSlot::BehindGround,
@@ -430,6 +431,7 @@ fn a_legacy_scene_with_its_inset_pictures_matches_the_cpu() {
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
         pma_textures: false,
+        centre_sampling: false,
     };
     let mut cpu = FrameBuffer::new(frame.0, frame.1);
     let mut behind = |dest: &mut FrameBuffer| layer.draw(dest, PictureSlot::BehindGround);
@@ -498,6 +500,7 @@ fn zoomed_scenes(
             pattern_last_cell: true,
             picture_box: PictureBox::default(),
             pma_textures: false,
+            centre_sampling: false,
         };
         let mut cpu = FrameBuffer::new(frame.0, frame.1);
         if order == PictureOrder::AfterScene {
@@ -849,6 +852,16 @@ fn draw_pma(
     pictures: &Pictures,
     pma_textures: bool,
 ) -> (FrameBuffer, FrameBuffer) {
+    draw_sampled(gpu, pictures, (pma_textures, false))
+}
+
+/// `pictures` drawn by the CPU and the GPU with premultiplied picture textures and centre
+/// sampling on or off: (gpu, cpu).
+fn draw_sampled(
+    gpu: &mut GpuRenderer,
+    pictures: &Pictures,
+    (pma_textures, centre_sampling): (bool, bool),
+) -> (FrameBuffer, FrameBuffer) {
     let fonts = bitmap_fonts();
     let images = InlineImages::new();
     let textures = HashMap::from([("alpha".to_owned(), translucent_texture(24, 18))]);
@@ -870,6 +883,7 @@ fn draw_pma(
         pattern_last_cell: true,
         picture_box: PictureBox::default(),
         pma_textures,
+        centre_sampling,
     };
     let background = opaque_background();
     let whole = Rect::new(0, 0, FRAME.0, FRAME.1);
@@ -899,4 +913,31 @@ fn premultiplied_picture_textures_draw_alike_on_the_gpu_and_the_cpu() {
         "the premultiplication changes the draw"
     );
     assert_close(&on_gpu, &on_cpu, 3);
+}
+
+#[test]
+fn zoomed_pictures_sample_the_pixel_centre_alike_on_the_gpu_and_the_cpu() {
+    let Some(mut gpu) = renderer() else { return };
+    let mut pictures = Pictures::default();
+    let zooms = [(50, (4, 4)), (150, (40, 4)), (70, (4, 40)), (130, (40, 40))];
+    for (n, (zoom, place)) in (1..).zip(zooms) {
+        show(
+            &mut pictures,
+            n,
+            file("alpha"),
+            PictureChange {
+                zoom_width: Some(zoom),
+                zoom_height: Some(zoom),
+                ..at(place.0, place.1)
+            },
+        );
+    }
+    let (corner_gpu, corner_cpu) = draw_sampled(&mut gpu, &pictures, (false, false));
+    assert_close(&corner_gpu, &corner_cpu, 3);
+    let (centre_gpu, centre_cpu) = draw_sampled(&mut gpu, &pictures, (false, true));
+    assert!(
+        centre_cpu.pixels != corner_cpu.pixels,
+        "the sampling convention changes the draw"
+    );
+    assert_close(&centre_gpu, &centre_cpu, 3);
 }
