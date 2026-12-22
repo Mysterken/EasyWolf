@@ -595,11 +595,53 @@ impl ScreenScroll {
         self.move_to((x.wrapping_add(dx), y.wrapping_add(dy)), speed);
     }
 
-    /// Op 1: back to the hero (no shift), unlocked.
+    /// Op 1: back to the hero (no shift), unlocked. The scroll starts from the view on screen,
+    /// so a locked camera covers only what lies between it and the followed one.
     pub fn return_to_hero(&mut self, speed: i32) {
+        if self.locked {
+            self.offset = self.locked_view_from_followed();
+        }
         self.locked = false;
         self.reset_tracking();
         self.move_to((0, 0), speed);
+    }
+
+    /// The shift that keeps the locked view where it is once it is measured from the followed
+    /// camera, the shorter way round on a looping axis.
+    fn locked_view_from_followed(&self) -> (i32, i32) {
+        let (space, base, shift) = (&self.space, self.base(), self.bounded(self.offset));
+        let axis = |base: i32, shift: i32, followed: i32, map: i32, wraps: bool| {
+            let distance = i64::from(base)
+                .saturating_add(i64::from(shift))
+                .saturating_sub(i64::from(followed));
+            let map = i64::from(map);
+            let distance = if wraps && map > 0 {
+                let half = map / 2;
+                distance
+                    .saturating_add(half)
+                    .rem_euclid(map)
+                    .saturating_sub(half)
+            } else {
+                distance
+            };
+            i32::try_from(distance).unwrap_or(shift)
+        };
+        (
+            axis(
+                base.0,
+                shift.0,
+                space.followed.0,
+                space.map.0,
+                space.loops.0,
+            ),
+            axis(
+                base.1,
+                shift.1,
+                space.followed.1,
+                space.map.1,
+                space.loops.1,
+            ),
+        )
     }
 
     /// Op 2: the camera stops following the hero.
@@ -1293,6 +1335,73 @@ mod tests {
         assert_eq!(scroll.offset(), (-1000, 0));
         scroll.scroll_by(9000, 0, SCROLL_INSTANT);
         assert_eq!(scroll.offset(), (3600 - 1280 - 1000, 0));
+    }
+
+    /// A 3200x3240 map in a 1280x960 view, the hero camera at `(500, y)`.
+    fn tall_map_space(y: i32) -> ScrollSpace {
+        ScrollSpace {
+            map: (3200, 3240),
+            view: (1280, 960),
+            loops: (false, false),
+            followed: (500, y),
+        }
+    }
+
+    /// Locks the camera at y 1980, shifts it `shift` pixels, puts the hero camera at
+    /// `followed` and returns at 2 pixels a frame: the view's y each frame until it stops.
+    fn locked_return(shift: i32, followed: i32) -> Vec<f32> {
+        let mut scroll = ScreenScroll::default();
+        scroll.set_space(tall_map_space(1980));
+        scroll.lock();
+        scroll.camera((500.0, 1980.0));
+        scroll.scroll_by(0, shift, SCROLL_INSTANT);
+        scroll.set_space(tall_map_space(followed));
+        let view = |scroll: &mut ScreenScroll| scroll.camera((500.0, followed as f32)).1;
+        let mut views = vec![view(&mut scroll)];
+        scroll.return_to_hero(2);
+        views.push(view(&mut scroll));
+        while scroll.is_moving() {
+            scroll.tick();
+            views.push(view(&mut scroll));
+        }
+        views
+    }
+
+    #[test]
+    fn a_return_after_a_lock_covers_what_lies_between_the_view_and_the_hero() {
+        // The hero walked toward the shifted view (1380), or away from it.
+        for (followed, frames) in [(1700, 160), (2100, 360)] {
+            let views = locked_return(-600, followed);
+            assert_eq!(views[0], 1380.0, "the locked view");
+            assert_eq!(views[1], 1380.0, "unlocking moves nothing");
+            assert_eq!(views.len(), frames + 2, "hero camera at {followed}");
+            assert_eq!(views.last(), Some(&(followed as f32)));
+        }
+    }
+
+    #[test]
+    fn a_return_from_a_lock_at_the_map_edge_starts_at_the_edge() {
+        // A shift past the top of the map stops at 0, and the return starts there.
+        let views = locked_return(-5000, 1700);
+        assert_eq!((views[1], views.len()), (0.0, 850 + 2));
+    }
+
+    #[test]
+    fn a_return_after_a_lock_takes_the_short_way_on_a_looping_axis() {
+        let looping = |x: i32| ScrollSpace {
+            map: (3200, 3240),
+            view: (1280, 960),
+            loops: (true, false),
+            followed: (x, 0),
+        };
+        let mut scroll = ScreenScroll::default();
+        scroll.set_space(looping(3100));
+        scroll.lock();
+        scroll.camera((3100.0, 0.0));
+        scroll.set_space(looping(60));
+        scroll.return_to_hero(2);
+        // The hero camera is 160 px ahead across the map's edge.
+        assert_eq!(scroll.offset(), (-160, 0));
     }
 
     #[test]
