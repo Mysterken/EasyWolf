@@ -1311,6 +1311,21 @@ mod tests {
                 "v2: advance + 2 borders + scale - spacing"
             );
             fonts.set_bordered_space_two_px(true);
+            // A build before 2.20 adds nothing at all.
+            fonts.set_bordered_space_zero(true);
+            let zero = xs(&fonts, "\\E\\-[1]l l", scale);
+            assert_eq!(
+                zero[2] - zero[1],
+                plain[2] - plain[1] + 2 * border - spacing,
+                "pre-2.20 exe: advance + 2 borders - spacing"
+            );
+            let unbordered = xs(&fonts, "l l", scale);
+            assert_eq!(
+                unbordered[2] - unbordered[1],
+                plain[2] - plain[1],
+                "unbordered space"
+            );
+            fonts.set_bordered_space_zero(false);
         }
     }
 

@@ -299,6 +299,9 @@ pub struct CompatProfile {
     /// A bordered ASCII space is 2 screen pixels wider than its borders make it
     /// ([`BORDERED_SPACE_TWO_PX_VERSION`]); below it the extra is the presentation scale.
     pub bordered_space_two_px: bool,
+    /// A bordered ASCII space adds no width past its borders (a build before editor 2.20): it
+    /// takes precedence over [`Self::bordered_space_two_px`].
+    pub bordered_space_zero: bool,
     /// A space's advance is rounded half up at the supersampled size (`+ N / 2`, not `+ N / 4`)
     /// in a game built before editor 2.20.
     pub space_advance_half_round: bool,
@@ -443,6 +446,7 @@ impl CompatProfile {
             extended_autotile_slots: adjusted_version >= EXTENDED_AUTOTILE_SLOTS_VERSION,
             border_width_code: adjusted_version >= BORDER_WIDTH_CODE_VERSION,
             bordered_space_two_px: adjusted_version >= BORDERED_SPACE_TWO_PX_VERSION,
+            bordered_space_zero: false,
             space_advance_half_round: false,
             ay_resets_line_height: adjusted_version >= AY_RESETS_LINE_HEIGHT_VERSION,
             empty_line_skips_spacing: adjusted_version < EMPTY_LINE_SPACING_VERSION,
@@ -509,8 +513,11 @@ impl CompatProfile {
             self.pre_v220_system_variables = version.is_pre_v220_game();
             self.pre_v220_ansi_fonts = version.is_pre_v220_game();
             self.v3_executable_fonts = version.major == 3;
+            self.bordered_space_zero = version.is_pre_v220_game();
             if version.is_pre_v220_game() {
                 self.bordered_space_two_px = false;
+            } else if version.major == 2 {
+                self.bordered_space_two_px = true;
             }
             self.space_advance_half_round = version.is_pre_v220_game();
             self.empty_sub_font_default = version.major > 3

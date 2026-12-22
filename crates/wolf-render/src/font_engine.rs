@@ -244,6 +244,8 @@ pub struct FontEngine {
     resolution_multiplier: u32,
     /// A bordered ASCII space is widened by the presentation scale, as before Ver 3.00.
     bordered_space_scale: bool,
+    /// A bordered ASCII space adds no width, as in a game built before editor 2.20.
+    bordered_space_zero: bool,
     /// A space's advance rounds half up at the supersampled size, as in a game built before
     /// editor 2.20 ([`Self::set_space_advance_half_round`]).
     space_advance_half_round: bool,
@@ -373,6 +375,7 @@ impl FontEngine {
             on_logical_layer: Cell::new(false),
             half_round_layer: Cell::new(true),
             bordered_space_scale: false,
+            bordered_space_zero: false,
             space_advance_half_round: false,
             ay_resets_line_height: true,
             empty_line_skips_spacing: true,
@@ -711,6 +714,12 @@ impl FontEngine {
         self.bordered_space_scale = !on;
     }
 
+    /// Whether a bordered ASCII space adds no width past its borders (a game built before
+    /// editor 2.20); it takes precedence over [`Self::set_bordered_space_two_px`].
+    pub fn set_bordered_space_zero(&mut self, on: bool) {
+        self.bordered_space_zero = on;
+    }
+
     /// Whether the advance of a space (ASCII or ideographic) rounds half up at the supersampled
     /// size, `+ N / 2` rather than `+ N / 4`: off by default, on in a game built before editor 2.20.
     pub fn set_space_advance_half_round(&mut self, on: bool) {
@@ -739,7 +748,13 @@ impl FontEngine {
 
     /// The extra width of a bordered ASCII space at presentation `scale`.
     pub(crate) fn bordered_space_extra(&self, scale: i32) -> i32 {
-        if self.bordered_space_scale { scale } else { 2 }
+        if self.bordered_space_zero {
+            0
+        } else if self.bordered_space_scale {
+            scale
+        } else {
+            2
+        }
     }
 
     /// Sets the game's font mode: text is smoothed by default only in
