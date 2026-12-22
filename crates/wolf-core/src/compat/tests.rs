@@ -458,3 +458,25 @@ fn a_shift_jis_face_falls_to_fixed_pitch_only_for_a_pre_v220_game_on_an_english_
         );
     }
 }
+
+#[test]
+fn a_missing_named_face_falls_to_fixed_pitch_only_for_a_v3_game_on_an_english_host() {
+    let profile = |version: Option<ExeVersion>, locale| {
+        CompatProfile::latest()
+            .with_executable(version)
+            .with_host_locale(locale)
+    };
+    let v3 = Some(ExeVersion {
+        major: 3,
+        minor: 270,
+    });
+    let others = [Some(ExeVersion::PRE_V220_GAME), None];
+    assert!(profile(v3, HostLocale::English).missing_named_face_falls_to_fixed_pitch());
+    assert!(!profile(v3, HostLocale::Japanese).missing_named_face_falls_to_fixed_pitch());
+    for version in others {
+        for locale in [HostLocale::English, HostLocale::Japanese] {
+            assert!(!profile(version, locale).missing_named_face_falls_to_fixed_pitch());
+        }
+    }
+    assert!(!CompatProfile::latest().missing_named_face_falls_to_fixed_pitch());
+}
