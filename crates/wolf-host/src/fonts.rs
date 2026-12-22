@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, OnceLock};
 
-use wolf_core::CompatProfile;
+use wolf_core::{ANSI_FACE_FALLBACK, CompatProfile};
 #[cfg(not(target_arch = "wasm32"))]
 use wolf_parsers::protection::is_wolfx_font_name;
 use wolf_parsers::protection::{is_font_file_name, is_wolfx};
@@ -1184,7 +1184,7 @@ impl FaceSource for FontLibrary {
 /// answer never does.
 struct OnDemand<'a> {
     host: &'a dyn Fn() -> &'a FontLibrary,
-    names: &'a [String],
+    names: Vec<String>,
     game: &'a FontLibrary,
     found: OnceCell<Cow<'a, FontLibrary>>,
 }
@@ -1192,8 +1192,29 @@ struct OnDemand<'a> {
 impl FaceSource for OnDemand<'_> {
     fn library(&self) -> &FontLibrary {
         self.found
-            .get_or_init(|| (self.host)().completed_for(self.names, self.game))
+            .get_or_init(|| (self.host)().completed_for(&self.names, self.game))
     }
+}
+
+/// The Japanese faces of the Windows of the Shift-JIS era, whose font files also name them the way
+/// an ANSI code page other than 932 reads their Shift-JIS name.
+const LEGACY_JAPANESE_FACES: [&str; 4] = ["MS Gothic", "MS PGothic", "MS Mincho", "MS PMincho"];
+
+/// Whether `family` is one of [`LEGACY_JAPANESE_FACES`].
+fn is_legacy_japanese_face(family: &str) -> bool {
+    LEGACY_JAPANESE_FACES
+        .iter()
+        .any(|legacy| legacy.eq_ignore_ascii_case(family))
+}
+
+/// The names a host library is completed for: `names`, and the fixed-pitch face an ANSI font call
+/// falls to when `compat` has a non-ASCII name draw it ([`ANSI_FACE_FALLBACK`]).
+fn completion_names<N: AsRef<str>>(names: &[N], compat: &CompatProfile) -> Vec<String> {
+    let mut wanted: Vec<String> = names.iter().map(|name| name.as_ref().to_owned()).collect();
+    if compat.ansi_face_falls_to_fixed_pitch() && wanted.iter().any(|name| !name.is_ascii()) {
+        wanted.push(ANSI_FACE_FALLBACK.to_owned());
+    }
+    wanted
 }
 
 /// The face `name` gets in `slot`, as `assign_fonts` finds it: the family in
@@ -1243,7 +1264,17 @@ fn find_slot_face_weighted<S: FaceSource + ?Sized>(
             .iter()
             .find_map(|source| source.library().find_with_weight(family, weight))
     };
-    find(name, weight)
+    // A pre-v2.20 build on an English host asks GDI for a face by its Shift-JIS bytes, which that
+    // host's code page reads as no face: the mapper draws the fixed-pitch face instead. The
+    // legacy Japanese faces are the exception: their font files carry the name as that code page
+    // reads it, so GDI still finds them.
+    let ansi_fallback = (compat.ansi_face_falls_to_fixed_pitch()
+        && !name.is_ascii()
+        && !find(name, weight).is_some_and(|face| is_legacy_japanese_face(&face.family)))
+    .then(|| find(ANSI_FACE_FALLBACK, weight))
+    .flatten();
+    ansi_fallback
+        .or_else(|| find(name, weight))
         .or_else(|| game.find_by_file_or_full_name(name, weight))
         .or_else(|| {
             libraries
@@ -1420,7 +1451,8 @@ pub fn primary_face(
     weight: fontdb::Weight,
     compat: &CompatProfile,
 ) -> Option<FontFace> {
-    let system = system.map(|system| system.completed_for(&[name], game));
+    let system =
+        system.map(|system| system.completed_for(&completion_names(&[name], compat), game));
     let libraries: Vec<&FontLibrary> = std::iter::once(game).chain(system.as_deref()).collect();
     find_slot_face_weighted(0, name, game, &libraries, weight, compat)
 }
@@ -1486,7 +1518,7 @@ fn assign_with<'a>(
 ) -> Vec<FontAssignment> {
     let host = host.map(|host| OnDemand {
         host,
-        names,
+        names: completion_names(names, compat),
         game,
         found: OnceCell::new(),
     });

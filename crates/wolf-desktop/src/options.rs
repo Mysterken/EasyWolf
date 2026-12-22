@@ -14,6 +14,7 @@
 //! | `--spin-ms N`                 | `EASYWOLF_SPIN_MS`        | `0` (`1` with `--timer precise`) |
 //! | `--scale-filter nearest\|linear` | `EASYWOLF_SCALE_FILTER` | `nearest`   |
 //! | `--integer-scale on\|off`     | `EASYWOLF_INTEGER_SCALE`  | `off`        |
+//! | `--host-locale ja\|en`        | `EASYWOLF_HOST_LOCALE`    | `ja`         |
 //! | `--pacing-log FILE`           | `EASYWOLF_PACING_LOG`     | none         |
 //! | `--game-passphrase HEX`           | `EASYWOLF_GAME_PASSPHRASE`    | none         |
 //! | `--keys-file PATH`            | `EASYWOLF_KEYS_FILE`      | none         |
@@ -69,6 +70,13 @@ impl Choice for Compress {
         ("lossless", Self::Lossless),
         ("balanced", Self::Balanced),
         ("lossy", Self::Lossy),
+    ];
+}
+
+impl Choice for wolf_core::HostLocale {
+    const CHOICES: &'static [(&'static str, Self)] = &[
+        (Self::Japanese.name(), Self::Japanese),
+        (Self::English.name(), Self::English),
     ];
 }
 
@@ -319,6 +327,8 @@ pub struct PacingOptions {
     pub integer_scale: bool,
     /// Where the per-frame CSV goes.
     pub pacing_log: Option<PathBuf>,
+    /// `--host-locale`: the Windows host the engine stands for ([`wolf_core::HostLocale`]).
+    pub host_locale: wolf_core::HostLocale,
 }
 
 impl Default for PacingOptions {
@@ -334,6 +344,7 @@ impl Default for PacingOptions {
             scale_filter: ScaleFilter::default(),
             integer_scale: false,
             pacing_log: None,
+            host_locale: wolf_core::HostLocale::default(),
         }
     }
 }
@@ -353,7 +364,7 @@ impl PacingOptions {
             .map_or_else(|| "none".to_owned(), |path| path.display().to_string());
         format!(
             "renderer={} present-mode={} frame-latency={} tick-source={} timer={timer} spin={spin} \
-             scale-filter={} integer-scale={} gpu-power={} pacing-log={log}",
+             scale-filter={} integer-scale={} gpu-power={} host-locale={} pacing-log={log}",
             self.renderer.label(),
             self.present_mode.label(),
             self.frame_latency,
@@ -361,6 +372,7 @@ impl PacingOptions {
             self.scale_filter.label(),
             if self.integer_scale { "on" } else { "off" },
             self.gpu_power.label(),
+            self.host_locale.name(),
         )
     }
 
@@ -595,6 +607,15 @@ const INTEGER_SCALE: Flag = Flag {
            the window as far as its aspect ratio allows.",
 };
 
+const HOST_LOCALE: Flag = Flag {
+    name: "--host-locale",
+    env: "EASYWOLF_HOST_LOCALE",
+    value: "ja|en",
+    help: "The Windows the engine stands for. ja (default) is a Japanese Windows, where a game \
+           built before v2.20 that names its font in Japanese gets that font (MS Gothic, Meiryo). \
+           en is an English Windows, which cannot read the name and draws Courier New instead.",
+};
+
 const TARGETS: Flag = Flag {
     name: "--targets",
     env: "EASYWOLF_PACK_TARGETS",
@@ -704,6 +725,7 @@ const FLAGS: &[&Flag] = &[
     &SPIN_MS,
     &SCALE_FILTER,
     &INTEGER_SCALE,
+    &HOST_LOCALE,
     &TARGETS,
     &OUT,
     &COMPRESS,
@@ -982,6 +1004,7 @@ fn pacing_options(lookup: &Lookup<'_>) -> Result<PacingOptions, String> {
         integer_scale: choice::<OnOff>(lookup.get(&INTEGER_SCALE))?
             .map_or(defaults.integer_scale, |switch| switch == OnOff::On),
         pacing_log: lookup.get(&PACING_LOG).map(|(_, path)| PathBuf::from(path)),
+        host_locale: choice(lookup.get(&HOST_LOCALE))?.unwrap_or(defaults.host_locale),
     })
 }
 
@@ -1098,6 +1121,7 @@ mod tests {
         assert!(options.auto_sharpens_timer());
         assert_eq!(options.scale_filter, ScaleFilter::Nearest);
         assert!(!options.integer_scale);
+        assert_eq!(options.host_locale, wolf_core::HostLocale::Japanese);
         assert_eq!(options.pacing_log, None);
     }
 
@@ -1284,6 +1308,24 @@ mod tests {
     }
 
     #[test]
+    fn the_host_locale_switch_parses_ja_and_en_and_defaults_to_ja() {
+        assert_eq!(pacing(&[]).host_locale, wolf_core::HostLocale::Japanese);
+        assert_eq!(
+            pacing(&["--host-locale", "en"]).host_locale,
+            wolf_core::HostLocale::English
+        );
+        assert_eq!(
+            pacing(&["--host-locale=JA"]).host_locale,
+            wolf_core::HostLocale::Japanese
+        );
+        let error = parse(&["--host-locale", "fr"]).unwrap_err();
+        assert!(
+            error.contains("--host-locale") && error.contains("ja, en"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn the_tick_source_timer_and_scale_switches_parse() {
         let options = pacing(&[
             "--tick-source",
@@ -1335,7 +1377,7 @@ mod tests {
         assert_eq!(
             PacingOptions::default().summary(),
             "renderer=auto present-mode=auto-vsync frame-latency=1 tick-source=auto \
-             timer=auto spin=auto scale-filter=nearest integer-scale=off gpu-power=low pacing-log=none"
+             timer=auto spin=auto scale-filter=nearest integer-scale=off gpu-power=low host-locale=ja pacing-log=none"
         );
         let options = pacing(&[
             "--renderer",
@@ -1352,13 +1394,15 @@ mod tests {
             "linear",
             "--integer-scale",
             "on",
+            "--host-locale",
+            "en",
             "--pacing-log",
             "a.csv",
         ]);
         assert_eq!(
             options.summary(),
             "renderer=software present-mode=fifo frame-latency=1 tick-source=vsync \
-             timer=precise spin=1ms scale-filter=linear integer-scale=on gpu-power=low pacing-log=a.csv"
+             timer=precise spin=1ms scale-filter=linear integer-scale=on gpu-power=low host-locale=en pacing-log=a.csv"
         );
     }
 
@@ -1495,6 +1539,7 @@ mod tests {
                 ("EASYWOLF_SPIN_MS", "2"),
                 ("EASYWOLF_SCALE_FILTER", "linear"),
                 ("EASYWOLF_INTEGER_SCALE", "on"),
+                ("EASYWOLF_HOST_LOCALE", "en"),
                 ("EASYWOLF_PACING_LOG", "run.csv"),
                 ("EASYWOLF_RENDERER", "software"),
                 ("EASYWOLF_GPU_POWER", "high"),
@@ -1516,6 +1561,7 @@ mod tests {
                 scale_filter: ScaleFilter::Linear,
                 integer_scale: true,
                 pacing_log: Some(PathBuf::from("run.csv")),
+                host_locale: wolf_core::HostLocale::English,
             }
         );
         assert_eq!(command.game_passphrase.as_deref(), Some("ff"));

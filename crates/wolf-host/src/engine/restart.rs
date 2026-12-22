@@ -95,6 +95,7 @@ impl EngineHost {
         self.frame_interpolation = old.frame_interpolation;
         self.subpixel_scrolling = old.subpixel_scrolling;
         self.camera_smoothing = old.camera_smoothing;
+        self.events.compat.host_locale = old.events.compat.host_locale;
         self.tap_interact = old.tap_interact;
         self.tap_dash_mode = old.tap_dash_mode;
         self.tap_assist = old.tap_assist;

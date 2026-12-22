@@ -1879,3 +1879,60 @@ fn an_empty_sub_font_slot_stays_unassigned_before_the_runtime_fills_it() {
     assert!(!compat.empty_sub_font_default);
     assert_eq!(empty_slot_family(&compat, &["Segoe UI", "Meiryo"]), None);
 }
+
+/// The profile of a game executable of `version` on a host of `locale`.
+fn pre_v220_on(locale: wolf_core::HostLocale) -> CompatProfile {
+    CompatProfile::latest()
+        .with_executable(Some(wolf_parsers::ExeVersion::PRE_V220_GAME))
+        .with_host_locale(locale)
+}
+
+#[test]
+fn a_shift_jis_face_name_draws_courier_new_on_an_english_host_only() {
+    let host = library(&["Courier New", "MS Gothic", "Meiryo", "JK Gothic M Medium"]);
+    let face = |name: &str, compat: &CompatProfile| {
+        super::find_slot_face(0, name, &FontLibrary::new(), &[&host], compat)
+            .unwrap()
+            .family
+    };
+    let english = pre_v220_on(wolf_core::HostLocale::English);
+    let japanese = pre_v220_on(wolf_core::HostLocale::Japanese);
+    // English host: a name the code page cannot read draws the fixed-pitch face.
+    assert_eq!(face("メイリオ", &english), "Courier New");
+    // The legacy Japanese faces are still found: their files carry the mojibake spelling.
+    assert_eq!(face("ＭＳ ゴシック", &english), "MS Gothic");
+    // An ASCII name is looked up as it is.
+    assert_eq!(face("MS Gothic", &english), "MS Gothic");
+    assert_eq!(face("JK Gothic M Medium", &english), "JK Gothic M Medium");
+    // Japanese host: the name is read, today's behaviour.
+    assert_eq!(face("ＭＳ ゴシック", &japanese), "MS Gothic");
+    assert_eq!(face("メイリオ", &japanese), "Meiryo");
+    // From v2.20 the build asks with a wide-character name: no mapping, on either host.
+    let later = CompatProfile::latest().with_host_locale(wolf_core::HostLocale::English);
+    assert_eq!(face("ＭＳ ゴシック", &later), "MS Gothic");
+    // A host without Courier New keeps the lookup it has.
+    let without = library(&["MS Gothic"]);
+    let found = super::find_slot_face(
+        0,
+        "ＭＳ ゴシック",
+        &FontLibrary::new(),
+        &[&without],
+        &english,
+    );
+    assert_eq!(found.unwrap().family, "MS Gothic");
+}
+
+#[test]
+fn the_host_library_is_completed_with_courier_new_only_where_a_name_will_draw_it() {
+    let english = pre_v220_on(wolf_core::HostLocale::English);
+    let japanese = pre_v220_on(wolf_core::HostLocale::Japanese);
+    assert_eq!(
+        completion_names(&["ＭＳ ゴシック", ""], &english),
+        ["ＭＳ ゴシック", "", "Courier New"]
+    );
+    assert_eq!(
+        completion_names(&["ＭＳ ゴシック"], &japanese),
+        ["ＭＳ ゴシック"]
+    );
+    assert_eq!(completion_names(&["MS Gothic"], &english), ["MS Gothic"]);
+}

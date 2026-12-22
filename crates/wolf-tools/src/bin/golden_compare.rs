@@ -19,6 +19,10 @@
 //! regions only feed `--masks` diagnostics; neither changes the verdict. The oracle's
 //! run-dependent variables (`V[0..3]` and `V[44]`) are listed as such and are not failures.
 //!
+//! The engine runs as the machine the goldens came from, an English Windows host (`golden_support::GOLDEN_HOST_LOCALE`):
+//! a game built before v2.20 that names its font in Japanese draws Courier New there, as the native frames show. The
+//! player-facing default is a Japanese host (`--host-locale` of the desktop player).
+//!
 //! `--game-dir DIR` replays the game in any folder (only read) as the target `game`, with `--script`; `--render-dir DIR`
 //! sends the renders elsewhere than beside the game, so a folder that must stay untouched can be scored against
 //! `--native-dir` bursts.
@@ -3090,6 +3094,8 @@ fn boot(data_dir: &Path) -> Result<EngineHost, String> {
     game_data::require_complete(&loaded, data_dir)?;
     let mut host = EngineHost::new(loaded);
     host.set_audio(Box::new(audio));
+    // The goldens were captured on an English Windows host.
+    golden_support::use_golden_host(&mut host);
     load_game_fonts(&mut host, Some(data_dir));
     host.use_high_res_ui();
     // Game.exe names the pad buttons in this machine's system language.

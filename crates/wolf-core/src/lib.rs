@@ -155,7 +155,7 @@ pub use collision::{
     is_undrawn_tile,
 };
 pub use common_event::{CommonEventDef, CommonEvents, StartCondition, Trigger};
-pub use compat::CompatProfile;
+pub use compat::{ANSI_FACE_FALLBACK, CompatProfile, HostLocale};
 pub use contact::{HalfPoint, StepUnit};
 pub use database::{CdbMismatch, Databases, DbCell, DbKind, LoadedDatabase, NameRead, map_loop};
 pub use direction::Direction;

@@ -7,6 +7,17 @@ use std::path::Path;
 
 use wolf_render::FrameBuffer;
 
+/// The Windows host the native goldens were captured on: an English one (code page 1252). Every
+/// tool that scores the engine against goldens runs on it ([`use_golden_host`]); the engine's own
+/// default is Japanese, which is what a player's machine is assumed to be.
+pub const GOLDEN_HOST_LOCALE: wolf_core::HostLocale = wolf_core::HostLocale::English;
+
+/// Makes `host` the machine the goldens came from ([`GOLDEN_HOST_LOCALE`]). Call it before the
+/// fonts are loaded.
+pub fn use_golden_host(host: &mut wolf_host::EngineHost) {
+    host.set_host_locale(GOLDEN_HOST_LOCALE);
+}
+
 /// The per-channel difference below which two pixels count as equal:
 /// Direct3D 9 rasterization rounds a blend by one or two levels off the
 /// software blend.
@@ -1193,6 +1204,15 @@ pub fn shift_probe(actual: &image::RgbaImage, golden: &image::RgbaImage) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_golden_harness_runs_on_the_english_host_the_goldens_came_from() {
+        assert_eq!(GOLDEN_HOST_LOCALE, wolf_core::HostLocale::English);
+        let mut host = wolf_host::EngineHost::new(wolf_host::AssetLoader::load_from(None));
+        assert_eq!(host.host_locale(), wolf_core::HostLocale::Japanese);
+        use_golden_host(&mut host);
+        assert_eq!(host.host_locale(), wolf_core::HostLocale::English);
+    }
 
     const BLACK: image::Rgba<u8> = image::Rgba([0, 0, 0, 255]);
     const WHITE: image::Rgba<u8> = image::Rgba([255, 255, 255, 255]);

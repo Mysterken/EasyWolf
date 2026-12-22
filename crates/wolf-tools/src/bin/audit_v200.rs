@@ -27,7 +27,9 @@ use wolf_render::FrameBuffer;
 use wolf_render::sprite::sheet_columns;
 
 use wolf_tools::game_data;
-use wolf_tools::golden_support::{Verdict, frame_image, native_runs, save_image, score};
+use wolf_tools::golden_support::{
+    Verdict, frame_image, native_runs, save_image, score, use_golden_host,
+};
 
 const DEFAULT_DATA_DIR: &str = ".targets/v200/Data";
 const DEFAULT_RENDERS: &str = ".targets/v200/renders/actual";
@@ -252,6 +254,7 @@ impl Audit {
         let files = open_dir_files(&options.data_dir);
         let mut host = EngineHost::new(AssetLoader::load_from(Some(Arc::clone(&files))));
         host.set_audio(Box::new(audio.clone()));
+        use_golden_host(&mut host);
         load_game_fonts(&mut host, Some(&options.data_dir));
         host.use_high_res_ui();
         Self {
@@ -349,6 +352,7 @@ impl Audit {
             .to_rgba8();
         let files = open_dir_files(&self.options.data_dir);
         let mut host = EngineHost::new(AssetLoader::load_from(Some(files)));
+        use_golden_host(&mut host);
         load_game_fonts(&mut host, Some(&self.options.data_dir));
         host.use_high_res_ui();
         for _ in 0..TITLE_DUST_TICKS {

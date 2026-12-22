@@ -1779,4 +1779,19 @@ impl EngineHost {
     pub fn set_system_language(&mut self, language: wolf_core::SystemLanguage) {
         self.events.world.variables.system_language = language;
     }
+
+    /// The Windows host the engine stands for ([`wolf_core::HostLocale`]); Japanese until a front
+    /// end sets it.
+    pub fn host_locale(&self) -> wolf_core::HostLocale {
+        self.events.compat.host_locale
+    }
+
+    /// Sets the Windows host the engine stands for ([`Self::host_locale`]). The fonts are looked
+    /// up again, as the locale changes which face a pre-v2.20 game's Shift-JIS face name draws.
+    pub fn set_host_locale(&mut self, locale: wolf_core::HostLocale) {
+        if self.events.compat.host_locale != locale {
+            self.events.compat.host_locale = locale;
+            self.assign_fonts();
+        }
+    }
 }
