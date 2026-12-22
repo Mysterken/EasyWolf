@@ -966,11 +966,12 @@ fn proportional_ui_japanese_fonts_are_preferred_as_fallbacks() {
         (&["Yu Gothic UI"][..], "Yu Gothic UI"),
     ] {
         let system = library(installed);
-        let assigned = assign_fonts(
+        let assigned = super::assign_fonts(
             &mut FontEngine::new(),
             &names(["Latin", "", "", ""]),
             &latin_game(),
             Some(&system),
+            &before_empty_sub_fonts_fill(),
         );
         assert_eq!(
             assigned[1..],
@@ -1344,11 +1345,12 @@ fn host_with_elsewhere() -> &'static FontLibrary {
 #[test]
 fn the_host_library_is_not_read_while_the_games_fonts_resolve_everything() {
     let mut engine = FontEngine::new();
-    let assigned = assign_fonts_on_demand(
+    let assigned = super::assign_fonts_on_demand(
         &mut engine,
         &names(["Complete", "Complete", "", ""]),
         &complete_game_library(),
         Some(untouched_host),
+        &before_empty_sub_fonts_fill(),
     );
     assert_eq!(assigned.len(), 2);
 }
@@ -1485,11 +1487,12 @@ fn a_family_installed_nowhere_takes_its_stand_in_without_reading_another_host_fo
         "no host file holds a family the assignment asks for"
     );
     let mut engine = FontEngine::new();
-    let assigned = assign_fonts_on_demand(
+    let assigned = super::assign_fonts_on_demand(
         &mut engine,
         &names(["Quick", "Missing Font", "", ""]),
         &FontLibrary::new(),
         Some(quick_host_with_ms_gothic),
+        &before_empty_sub_fonts_fill(),
     );
     assert_eq!(engine.font_name(0), Some("Quick"));
     assert_eq!(engine.font_name(1), Some("MS Gothic"));
@@ -1797,4 +1800,82 @@ fn the_default_font_is_the_runtimes_pick_whatever_slot_zero_names() {
     game.add_font_data(synthetic_font_with("Wide", &glyph(1000), 800));
     assign_fonts(&mut engine, &names, &game, None);
     assert_eq!(engine.default_ui_slot(), 0);
+}
+
+/// The profile of a game whose executable is before the runtime gives an unnamed sub-font the UI
+/// font.
+fn before_empty_sub_fonts_fill() -> CompatProfile {
+    CompatProfile::latest()
+}
+
+/// The profile of a game whose 3.273 executable fills an unnamed sub-font in, with the data
+/// language `language`.
+fn filling_compat(language: u8) -> CompatProfile {
+    CompatProfile::latest()
+        .with_executable(Some(wolf_parsers::ExeVersion {
+            major: 3,
+            minor: 273,
+        }))
+        .with_font_language(language)
+}
+
+/// The family an unnamed sub-font takes in `slot 2` of a game of `compat`, with `installed`.
+fn empty_slot_family(compat: &CompatProfile, installed: &[&str]) -> Option<String> {
+    let system = library(installed);
+    super::find_slot_face(2, "", &FontLibrary::new(), &[&system], compat).map(|face| face.family)
+}
+
+#[test]
+fn an_empty_sub_font_slot_takes_the_default_ui_font_not_slot_zero() {
+    let installed = ["Microsoft JhengHei", "Segoe UI", "Tahoma"];
+    let western = filling_compat(6);
+    assert_eq!(
+        empty_slot_family(&western, &installed).as_deref(),
+        Some("Segoe UI")
+    );
+    // The named slot keeps its own face.
+    let system = library(&installed);
+    let named = super::find_slot_face(
+        0,
+        "Microsoft JhengHei",
+        &FontLibrary::new(),
+        &[&system],
+        &western,
+    );
+    assert_eq!(
+        named.map(|face| face.family).as_deref(),
+        Some("Microsoft JhengHei")
+    );
+}
+
+#[test]
+fn the_default_ui_font_follows_the_data_language() {
+    let installed = [
+        "Yu Gothic UI",
+        "Meiryo",
+        "Tahoma",
+        "Segoe UI",
+        "Malgun Gothic",
+    ];
+    let family = |language| empty_slot_family(&filling_compat(language), &installed);
+    assert_eq!(family(0).as_deref(), Some("Yu Gothic UI"));
+    assert_eq!(family(1).as_deref(), Some("Yu Gothic UI"));
+    assert_eq!(family(2).as_deref(), Some("Malgun Gothic"));
+    assert_eq!(family(5).as_deref(), Some("Tahoma"));
+    assert_eq!(family(6).as_deref(), Some("Segoe UI"));
+    assert_eq!(family(7).as_deref(), Some("Segoe UI"));
+    // A table's later families stand in for an earlier one that is not installed.
+    assert_eq!(
+        empty_slot_family(&filling_compat(1), &["Meiryo"]).as_deref(),
+        Some("Meiryo")
+    );
+    // A language without a table fills nothing.
+    assert_eq!(family(42), None);
+}
+
+#[test]
+fn an_empty_sub_font_slot_stays_unassigned_before_the_runtime_fills_it() {
+    let compat = before_empty_sub_fonts_fill();
+    assert!(!compat.empty_sub_font_default);
+    assert_eq!(empty_slot_family(&compat, &["Segoe UI", "Meiryo"]), None);
 }

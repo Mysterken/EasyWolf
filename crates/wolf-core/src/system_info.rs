@@ -26,7 +26,7 @@
 use wolf_parsers::{WolfEncoding, WolfGameDat};
 
 use crate::actor::CharacterSettings;
-use crate::compat::CompatProfile;
+use crate::compat::{CompatProfile, DEFAULT_FONT_LANGUAGE};
 use crate::contact::StepUnit;
 use crate::player::DEFAULT_SPEED_TABLE;
 use crate::save::NATIVE_MAGICS;
@@ -227,6 +227,9 @@ const SETTING_SCREEN_RELATIVE_WINDOWS: usize = 35;
 /// `Game.dat` settings byte 14: the font mode (read by the font
 /// manager's init; the editor's "Font Type" / "Retro Mode").
 const SETTING_FONT_MODE: usize = 14;
+/// The language the runtime's UI font table is picked by (`Game.dat` settings byte 17, read
+/// as a signed byte modulo 100).
+const SETTING_FONT_LANGUAGE: usize = 17;
 /// System variable 156 "Character Movement Unit".
 const SYSTEM_MOVEMENT_UNIT: u32 = 156;
 /// System variable 155, "[RO] Character Movement Direction (4/8)": the
@@ -969,7 +972,12 @@ impl SystemInfo {
         } else {
             defaults.game_exe_version
         };
-        let compat = CompatProfile::from_adjusted_version(adjusted_version, game.footer_byte);
+        let font_language = setting(SETTING_FONT_LANGUAGE).map_or(DEFAULT_FONT_LANGUAGE, |b| {
+            // A negative remainder names no table.
+            u8::try_from(i32::from(b.cast_signed()) % 100).unwrap_or(u8::MAX)
+        });
+        let compat = CompatProfile::from_adjusted_version(adjusted_version, game.footer_byte)
+            .with_font_language(font_language);
         // The executable of data an editor before 3.50 saved has no variable 114 (it reads 0).
         // The saving editor stands for the shipped executable, as in the footer rules above; a
         // file too short to carry word 18 reads as the newest only with a 0xC4 footer.

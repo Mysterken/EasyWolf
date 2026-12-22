@@ -357,3 +357,20 @@ fn picture_textures_are_premultiplied_from_ver_3_631() {
     assert!(by_build(3, 631));
     assert!(by_build(3, 693));
 }
+
+#[test]
+fn the_executable_build_decides_whether_an_empty_sub_font_takes_the_ui_font() {
+    let fills = |major, minor| {
+        CompatProfile::latest()
+            .with_executable(Some(ExeVersion { major, minor }))
+            .empty_sub_font_default
+    };
+    assert!(!fills(2, 271));
+    assert!(!fills(3, 205));
+    assert!(fills(3, 206));
+    assert!(fills(3, 273));
+    assert!(fills(3, 691));
+    assert!(fills(4, 0));
+    // An unknown executable changes nothing.
+    assert!(!CompatProfile::latest().empty_sub_font_default);
+}
