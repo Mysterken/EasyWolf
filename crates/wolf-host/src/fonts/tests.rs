@@ -1936,3 +1936,34 @@ fn the_host_library_is_completed_with_courier_new_only_where_a_name_will_draw_it
     );
     assert_eq!(completion_names(&["MS Gothic"], &english), ["MS Gothic"]);
 }
+
+#[test]
+fn a_missing_named_face_draws_courier_new_in_a_v3_game_on_an_english_host_only() {
+    let host = library(&["Courier New", "MS Gothic", "Yu Gothic UI"]);
+    let face = |name: &str, locale| {
+        let compat = CompatProfile::latest()
+            .with_executable(Some(wolf_parsers::ExeVersion {
+                major: 3,
+                minor: 270,
+            }))
+            .with_host_locale(locale);
+        super::find_slot_face(0, name, &FontLibrary::new(), &[&host], &compat)
+            .unwrap()
+            .family
+    };
+    assert_eq!(
+        face("Meiryo", wolf_core::HostLocale::English),
+        "Courier New"
+    );
+    assert_eq!(
+        face("Meiryo", wolf_core::HostLocale::Japanese),
+        "Yu Gothic UI"
+    );
+    // An installed face is untouched on both.
+    for locale in [
+        wolf_core::HostLocale::English,
+        wolf_core::HostLocale::Japanese,
+    ] {
+        assert_eq!(face("MS Gothic", locale), "MS Gothic");
+    }
+}

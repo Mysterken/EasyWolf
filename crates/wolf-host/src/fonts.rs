@@ -1211,7 +1211,9 @@ fn is_legacy_japanese_face(family: &str) -> bool {
 /// falls to when `compat` has a non-ASCII name draw it ([`ANSI_FACE_FALLBACK`]).
 fn completion_names<N: AsRef<str>>(names: &[N], compat: &CompatProfile) -> Vec<String> {
     let mut wanted: Vec<String> = names.iter().map(|name| name.as_ref().to_owned()).collect();
-    if compat.ansi_face_falls_to_fixed_pitch() && wanted.iter().any(|name| !name.is_ascii()) {
+    let ansi =
+        compat.ansi_face_falls_to_fixed_pitch() && wanted.iter().any(|name| !name.is_ascii());
+    if ansi || (compat.missing_named_face_falls_to_fixed_pitch() && !wanted.is_empty()) {
         wanted.push(ANSI_FACE_FALLBACK.to_owned());
     }
     wanted
@@ -1387,6 +1389,11 @@ fn unknown_family_stand_in(
     compat: &CompatProfile,
     find: &impl Fn(&str, fontdb::Weight) -> Option<FontFace>,
 ) -> Option<FontFace> {
+    if compat.missing_named_face_falls_to_fixed_pitch()
+        && let Some(face) = find(ANSI_FACE_FALLBACK, weight)
+    {
+        return Some(face);
+    }
     let mut probes = UNKNOWN_FAMILY_PROBES;
     if !compat.unknown_font_takes_ui_face {
         probes.reverse();

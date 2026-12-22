@@ -346,6 +346,9 @@ pub struct CompatProfile {
     /// `CreateFontA` with the face name's Shift-JIS bytes ([`Self::with_executable`]; off when
     /// the executable is unknown).
     pub pre_v220_ansi_fonts: bool,
+    /// The game's executable is a v3.x build, whose fonts come from `CreateFontW`
+    /// ([`Self::with_executable`]; off when the executable is unknown).
+    pub v3_executable_fonts: bool,
     /// The host the engine stands for ([`Self::with_host_locale`]).
     pub host_locale: HostLocale,
 }
@@ -455,6 +458,7 @@ impl CompatProfile {
             empty_sub_font_default: false,
             font_language: DEFAULT_FONT_LANGUAGE,
             pre_v220_ansi_fonts: false,
+            v3_executable_fonts: false,
             host_locale: HostLocale::Japanese,
         }
     }
@@ -464,6 +468,13 @@ impl CompatProfile {
     pub const fn with_host_locale(mut self, locale: HostLocale) -> Self {
         self.host_locale = locale;
         self
+    }
+
+    /// A named font no installed face answers draws [`ANSI_FACE_FALLBACK`]: a v3.x game on a
+    /// [`HostLocale::English`] host, whose mapper picks a fixed-pitch face for a request in the
+    /// default character set. A Japanese host asks in Shift-JIS and gets `MS Gothic`.
+    pub const fn missing_named_face_falls_to_fixed_pitch(&self) -> bool {
+        self.v3_executable_fonts && matches!(self.host_locale, HostLocale::English)
     }
 
     /// A named font whose face name has a non-ASCII character draws [`ANSI_FACE_FALLBACK`]: the
@@ -487,6 +498,7 @@ impl CompatProfile {
         if let Some(version) = version {
             self.pre_v220_system_variables = version.is_pre_v220_game();
             self.pre_v220_ansi_fonts = version.is_pre_v220_game();
+            self.v3_executable_fonts = version.major == 3;
             if version.is_pre_v220_game() {
                 self.bordered_space_two_px = false;
             }
