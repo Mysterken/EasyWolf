@@ -131,6 +131,11 @@ pub enum PictureBox {
 /// show it as text, v3.05 reads it (measured natively).
 pub const BORDER_WIDTH_CODE_VERSION: i32 = 300;
 
+/// First `adjusted_version` (2.20) whose bordered ASCII space is two pixels wider: the builds
+/// from v2.20b on add a literal 2, not the presentation scale. The builds before v2.20 (their
+/// data reads as 2.29) keep the scale ([`CompatProfile::with_executable`]).
+pub const BORDERED_SPACE_TWO_PX_VERSION: i32 = 220;
+
 /// `\ay[n]` also resets the line's height so far from this version (2.20) on.
 pub const AY_RESETS_LINE_HEIGHT_VERSION: i32 = 220;
 
@@ -287,7 +292,7 @@ pub struct CompatProfile {
     /// ([`crate::text_codes::ExpandedText::with_border_width_as_text`]). `\E` borders in every era.
     pub border_width_code: bool,
     /// A bordered ASCII space is 2 screen pixels wider than its borders make it
-    /// ([`BORDER_WIDTH_CODE_VERSION`]); below it the extra is the presentation scale.
+    /// ([`BORDERED_SPACE_TWO_PX_VERSION`]); below it the extra is the presentation scale.
     pub bordered_space_two_px: bool,
     /// `\ay[n]` resets the line's height so far ([`AY_RESETS_LINE_HEIGHT_VERSION`]); `\ax`, `\mx`
     /// and `\my` never do.
@@ -379,7 +384,7 @@ impl CompatProfile {
             picture_pattern_last_cell: adjusted_version >= PICTURE_PATTERN_LAST_CELL_VERSION,
             extended_autotile_slots: adjusted_version >= EXTENDED_AUTOTILE_SLOTS_VERSION,
             border_width_code: adjusted_version >= BORDER_WIDTH_CODE_VERSION,
-            bordered_space_two_px: adjusted_version >= BORDER_WIDTH_CODE_VERSION,
+            bordered_space_two_px: adjusted_version >= BORDERED_SPACE_TWO_PX_VERSION,
             ay_resets_line_height: adjusted_version >= AY_RESETS_LINE_HEIGHT_VERSION,
             empty_line_skips_spacing: adjusted_version < EMPTY_LINE_SPACING_VERSION,
             unknown_font_takes_ui_face: adjusted_version >= UI_FONT_STAND_IN_VERSION,
@@ -418,6 +423,9 @@ impl CompatProfile {
     pub const fn with_executable(mut self, version: Option<ExeVersion>) -> Self {
         if let Some(version) = version {
             self.pre_v220_system_variables = version.is_pre_v220_game();
+            if version.is_pre_v220_game() {
+                self.bordered_space_two_px = false;
+            }
             self.empty_sub_font_default = version.major > 3
                 || (version.major == 3 && version.minor >= EMPTY_SUB_FONT_DEFAULT_FIRST_BUILD);
             self.font_slot_strings = version.major > 3
