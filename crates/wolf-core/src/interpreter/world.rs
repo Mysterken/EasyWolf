@@ -46,7 +46,7 @@ impl EventWorld {
         };
         self.variables.system_language = system_language;
         self.variables.basic_folder = basic_folder;
-        self.variables.keep_random_tape(&random);
+        self.variables.keep_random(&random);
     }
 }
 

@@ -2285,7 +2285,7 @@ mod tests {
     }
 
     #[test]
-    fn restart_with_arguments_without_a_tape_starts_the_generator_over() {
+    fn restart_with_arguments_without_a_tape_keeps_the_generator_running() {
         let host = restarted_after("", |host| {
             host.events
                 .world
@@ -2294,7 +2294,7 @@ mod tests {
         assert_eq!(host.events.world.random().tape_stats(), None);
         assert_eq!(
             host.events.world.random().state(),
-            wolf_core::SeededRandom::DEFAULT_SEED
+            wolf_core::SeededRandom::new(5).state()
         );
     }
 

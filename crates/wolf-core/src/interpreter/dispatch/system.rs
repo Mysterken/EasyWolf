@@ -122,6 +122,7 @@ fn save_game(cx: &Cmd<'_>, world: &mut EventWorld, slot: i32, path: &str) {
         tileset: map_info.grid.tileset.clone(),
         event_pages: map_info.pages.clone(),
         cdb: scope.dbs.variable_records(),
+        random_state: Some(scope.vars.random().state()),
         pictures: Some(pictures.restorable()),
         variables: scope.vars.clone(),
         common_selves: scope.common_selves.clone(),

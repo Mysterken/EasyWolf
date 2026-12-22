@@ -2074,7 +2074,7 @@
       },
       vars: {
         title: 'Variable Block (§D · Database & Variable Store)',
-        desc: 'Encodes runtime salt token, Sub-block 1: map event self-variables for inactive maps (map_id -> event_id -> [i32]), Sub-block 2: integer variable banks (10 banks of 100,000 ints in v2; up to 100 banks in v3), Sub-block 3: global string variables (S[0..]), Sub-block 4: common event self-integers (CSelf[0..4]), and Sub-block 5: common event self-strings (CSelf[5..9]).'
+        desc: 'Encodes the random generator state, Sub-block 1: map event self-variables for inactive maps (map_id -> event_id -> [i32]), Sub-block 2: integer variable banks (10 banks of 100,000 ints in v2; up to 100 banks in v3), Sub-block 3: global string variables (S[0..]), Sub-block 4: common event self-integers (CSelf[0..4]), and Sub-block 5: common event self-strings (CSelf[5..9]).'
       },
       party: {
         title: 'Hero & Followers Block (§E · Party Manifest)',

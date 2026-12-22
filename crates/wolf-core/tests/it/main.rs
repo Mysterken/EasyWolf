@@ -27,5 +27,6 @@ mod sample_text_codes;
 mod save_coverage;
 mod save_load_lifecycle;
 mod save_magic;
+mod save_random_state;
 mod v200_autotiles;
 mod windows_boot_defaults;

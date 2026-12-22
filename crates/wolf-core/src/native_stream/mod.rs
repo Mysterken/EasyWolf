@@ -57,7 +57,7 @@ const FRESH_FOLLOWERS: i32 = 5;
 
 /// The number a fresh stream's variable block starts with (the random draw's
 /// result in every save of a game at its first frame).
-const FRESH_TOKEN: i32 = 0x2eea_2b64;
+const FRESH_RANDOM_STATE: i32 = 0x2eea_2b64;
 
 /// The length of the vector of a fresh hero block, all zeros.
 const FRESH_VECTOR_128: u32 = 100;
@@ -114,8 +114,8 @@ const V200_LAYERS: u32 = 3;
 const GATED_MAP_LAYERS: u32 = 3;
 
 /// The eight bytes a `0x80` stream's system record ends with (two little-endian words,
-/// `5` and `0`), right before the variable block's token. A `0x7D` record ends at the
-/// token. Seen in every one of 266 v2.24z torture saves; the field is not confirmed in
+/// `5` and `0`), right before the variable block's generator state. A `0x7D` record ends at
+/// that state. Seen in every one of 266 v2.24z torture saves; the field is not confirmed in
 /// `Game.exe`.
 const V200_LATE_SYSTEM_TAIL: [u8; 8] = [5, 0, 0, 0, 0, 0, 0, 0];
 /// The size of the word a v2.20 system record holds after the `0x7D` one.
@@ -588,8 +588,8 @@ pub struct SystemBlock {
 /// The variable block (§E).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VariableBlock {
-    /// The per-save number (a random draw).
-    pub token: i32,
+    /// The random generator's state, which a load restores.
+    pub random_state: i32,
     /// Self variables of map events: map id, then event id, then the values of
     /// self variables 0, 1, 2, … (`u8` count each).
     pub map_selves: Vec<Vec<Vec<i32>>>,
@@ -790,7 +790,7 @@ impl NativeStream {
             map: fresh_map(layout, encoding, words_1eb0),
             system,
             variables: VariableBlock {
-                token: FRESH_TOKEN,
+                random_state: FRESH_RANDOM_STATE,
                 map_selves: Vec::new(),
                 banks: banks.into_iter().map(|n| vec![0; n]).collect(),
                 strings: Vec::new(),
@@ -1036,7 +1036,7 @@ impl NativeStream {
         field("map record +0x1eb0", a.map.raw_1eb0 == b.map.raw_1eb0);
         field("map record +0x1e98", a.map.raw_1e98 == b.map.raw_1e98);
         let (x, y) = (&a.variables, &b.variables);
-        field("variables: token", x.token == y.token);
+        field("variables: random state", x.random_state == y.random_state);
         field(
             "variables: self variables of maps",
             x.map_selves == y.map_selves,

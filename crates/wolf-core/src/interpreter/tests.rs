@@ -1868,8 +1868,12 @@ fn taped_store() -> VariableStore {
 }
 
 fn load_empty_save(vars: &mut VariableStore) {
+    load_save_data(SaveData::default(), vars);
+}
+
+fn load_save_data(data: SaveData, vars: &mut VariableStore) {
     restore_save(
-        SaveData::default(),
+        data,
         0,
         vars,
         &mut CommonSelves::default(),
@@ -1893,12 +1897,20 @@ fn a_load_keeps_the_rng_tape_and_its_place() {
 }
 
 #[test]
-fn a_load_without_a_tape_starts_the_generator_over() {
-    let mut vars = VariableStore::new();
-    vars.random().set_seed(5);
-    load_empty_save(&mut vars);
-    assert_eq!(vars.random().tape_stats(), None);
-    assert_eq!(vars.random().state(), crate::SeededRandom::DEFAULT_SEED);
+fn a_load_without_a_tape_takes_the_saves_state_or_carries_on() {
+    for (random_state, expected) in [(None, 5), (Some(0), 5), (Some(77), 77)] {
+        let mut vars = VariableStore::new();
+        vars.random().set_seed(5);
+        let held = vars.random().share();
+        let data = SaveData {
+            random_state,
+            ..SaveData::default()
+        };
+        load_save_data(data, &mut vars);
+        assert_eq!(vars.random().tape_stats(), None);
+        assert!(vars.random().is_shared_with(&held), "{random_state:?}");
+        assert_eq!(vars.random().state(), expected, "{random_state:?}");
+    }
 }
 
 #[test]
@@ -1914,12 +1926,12 @@ fn a_game_reset_keeps_the_rng_tape_and_its_place() {
 }
 
 #[test]
-fn a_game_reset_without_a_tape_starts_the_generator_over() {
+fn a_game_reset_without_a_tape_keeps_the_generator_running() {
     let mut world = EventWorld::default();
     world.random().set_seed(5);
     world.reset_game();
     assert_eq!(world.random().tape_stats(), None);
-    assert_eq!(world.random().state(), crate::SeededRandom::DEFAULT_SEED);
+    assert_eq!(world.random().state(), 5);
 }
 
 /// Runs, for an event started on map 1 with the hero now on map `shown`, a

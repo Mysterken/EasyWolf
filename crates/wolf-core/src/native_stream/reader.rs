@@ -282,7 +282,7 @@ impl<'a> StateReader<'a> {
 
 impl<'a> StateReader<'a> {
     /// How many bytes of the stream follow the system block: the variable
-    /// block's token and everything after it. The walk stops there.
+    /// block's generator state and everything after it. The walk stops there.
     pub(crate) fn remaining_at_variable_block(&mut self) -> Result<usize, StateError> {
         if self.layout == StateLayout::Version200 {
             self.v200_map()?;

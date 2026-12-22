@@ -619,6 +619,9 @@ pub struct SavedBgs {
 pub struct SaveData {
     /// The variable banks (normal, string, system and per-event self variables).
     pub variables: VariableStore,
+    /// The random generator's state when the game was saved, which a load puts back;
+    /// `None` for a save that holds none.
+    pub random_state: Option<u32>,
     /// The self variables of every common event.
     pub common_selves: CommonSelves,
     /// The party's sprites.

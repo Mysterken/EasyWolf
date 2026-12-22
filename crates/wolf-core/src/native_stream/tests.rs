@@ -631,7 +631,7 @@ fn a_fresh_stream_holds_the_invariants_of_a_game_at_its_first_frame() {
         let ids: Vec<_> = stream.hero_block.followers.iter().map(|c| c.id).collect();
         assert_eq!(ids, [-3, -4, -5, -6, -7], "{layout:?}");
         assert_eq!(stream.hero_block.raw_128.bytes.len(), 404);
-        assert_eq!(stream.variables.token, 0x2eea_2b64);
+        assert_eq!(stream.variables.random_state, 0x2eea_2b64);
         assert_eq!(stream.variables.banks.len(), 10);
         assert!(stream.variables.banks.iter().flatten().all(|&v| v == 0));
         assert_eq!(
@@ -780,14 +780,14 @@ fn a_fresh_stream_takes_the_bank_capacities_the_game_declares() {
     );
 }
 
-/// A fresh `0x7D`-layout stream and where its variable block's token starts, which is where a
+/// A fresh `0x7D`-layout stream and where its variable block's generator state starts, which is where a
 /// `0x80` stream's system record gets its eight extra bytes.
 fn v200_stream_and_token_at() -> (Vec<u8>, usize) {
     let bytes = NativeStream::fresh(StateLayout::Version200, WolfEncoding::ShiftJis, None)
         .unwrap()
         .write();
-    let token = FRESH_TOKEN.to_le_bytes();
-    let at = bytes.windows(4).position(|word| word == token).unwrap();
+    let fresh = FRESH_RANDOM_STATE.to_le_bytes();
+    let at = bytes.windows(4).position(|word| word == fresh).unwrap();
     (bytes, at)
 }
 
@@ -800,10 +800,10 @@ fn a_0x80_system_record_takes_its_eight_byte_tail() {
     let stream = NativeStream::parse_build(&late, StateLayout::Version200, true).unwrap();
     assert_eq!(stream.write(), late);
     assert_eq!(
-        stream.variables.token, FRESH_TOKEN,
-        "the token follows the tail"
+        stream.variables.random_state, FRESH_RANDOM_STATE,
+        "the generator state follows the tail"
     );
-    // Without the magic the same bytes read the tail as the token and the stream does not hold.
+    // Without the magic the same bytes read the tail as the generator state and the stream does not hold.
     assert!(NativeStream::parse_build(&late, StateLayout::Version200, false).is_err());
     // A `0x80` stream the engine wrote has no tail, and still reads.
     let engine = NativeStream::parse_build(&plain, StateLayout::Version200, true).unwrap();
@@ -829,7 +829,7 @@ fn the_late_tail_is_not_taken_by_the_other_v2_magics() {
     );
 }
 
-/// A `0x7D` stream with `word` spliced in before the variable block's token.
+/// A `0x7D` stream with `word` spliced in before the variable block's generator state.
 fn v200_stream_with(word: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let (plain, at) = v200_stream_and_token_at();
     let mut longer = plain.clone();
@@ -843,7 +843,7 @@ fn a_v220_system_record_ends_in_one_more_word() {
         let (_, longer) = v200_stream_with(&word);
         let stream = NativeStream::parse_magic(&longer, StateLayout::Version200, 0x7F).unwrap();
         assert_eq!(stream.write(), longer);
-        assert_eq!(stream.variables.token, FRESH_TOKEN);
+        assert_eq!(stream.variables.random_state, FRESH_RANDOM_STATE);
         assert!(NativeStream::parse_magic(&longer, StateLayout::Version200, 0x7D).is_err());
     }
 }
@@ -877,9 +877,9 @@ fn a_v224_tail_is_read_whatever_its_first_word() {
     let (plain, late) = v200_stream_with(&[10, 0, 0, 0, 0, 0, 0, 0]);
     let stream = NativeStream::parse_build(&late, StateLayout::Version200, true).unwrap();
     assert_eq!(stream.write(), late);
-    assert_eq!(stream.variables.token, FRESH_TOKEN);
+    assert_eq!(stream.variables.random_state, FRESH_RANDOM_STATE);
     let engine = NativeStream::parse_build(&plain, StateLayout::Version200, true).unwrap();
-    assert_eq!(engine.variables.token, FRESH_TOKEN);
+    assert_eq!(engine.variables.random_state, FRESH_RANDOM_STATE);
 }
 
 #[test]
