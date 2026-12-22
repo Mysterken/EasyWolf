@@ -1857,6 +1857,71 @@ fn a_game_reset_keeps_the_host_language() {
     );
 }
 
+/// A store on a tape of `[11, 22]` with the first roll drawn.
+fn taped_store() -> VariableStore {
+    use crate::random::RandomSource as _;
+    let vars = VariableStore::new();
+    vars.random()
+        .replace_tape(crate::random::TapeRandom::new(vec![11, 22], 99));
+    assert_eq!(vars.random().share().next_u32(), 11);
+    vars
+}
+
+fn load_empty_save(vars: &mut VariableStore) {
+    restore_save(
+        SaveData::default(),
+        0,
+        vars,
+        &mut CommonSelves::default(),
+        &mut Party::default(),
+        &mut Databases::default(),
+        &mut Pictures::default(),
+        &mut ScreenTone::default(),
+        &mut MapZoom::default(),
+    );
+}
+
+#[test]
+fn a_load_keeps_the_rng_tape_and_its_place() {
+    use crate::random::RandomSource as _;
+    let mut vars = taped_store();
+    let held = vars.random().share();
+    load_empty_save(&mut vars);
+    assert_eq!(vars.random().tape_stats(), Some((1, 2, 0)));
+    assert!(vars.random().is_shared_with(&held));
+    assert_eq!(vars.random().share().next_u32(), 22);
+}
+
+#[test]
+fn a_load_without_a_tape_starts_the_generator_over() {
+    let mut vars = VariableStore::new();
+    vars.random().set_seed(5);
+    load_empty_save(&mut vars);
+    assert_eq!(vars.random().tape_stats(), None);
+    assert_eq!(vars.random().state(), crate::SeededRandom::DEFAULT_SEED);
+}
+
+#[test]
+fn a_game_reset_keeps_the_rng_tape_and_its_place() {
+    use crate::random::RandomSource as _;
+    let mut world = EventWorld {
+        variables: taped_store(),
+        ..EventWorld::default()
+    };
+    world.reset_game();
+    assert_eq!(world.random().tape_stats(), Some((1, 2, 0)));
+    assert_eq!(world.random().next_u32(), 22);
+}
+
+#[test]
+fn a_game_reset_without_a_tape_starts_the_generator_over() {
+    let mut world = EventWorld::default();
+    world.random().set_seed(5);
+    world.reset_game();
+    assert_eq!(world.random().tape_stats(), None);
+    assert_eq!(world.random().state(), crate::SeededRandom::DEFAULT_SEED);
+}
+
 /// Runs, for an event started on map 1 with the hero now on map `shown`, a
 /// direct self variable write of event 0, an indirect one (slot 1) and one of
 /// the running event's own (slot 2); returns the world.

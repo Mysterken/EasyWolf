@@ -29,6 +29,7 @@ impl EventWorld {
         // A fact of the machine, which a new game keeps.
         let system_language = self.variables.system_language;
         let basic_folder = std::mem::take(&mut self.variables.basic_folder);
+        let random = self.random();
         *self = Self {
             common_events: std::mem::take(&mut self.common_events),
             databases: std::mem::take(&mut self.databases),
@@ -45,6 +46,7 @@ impl EventWorld {
         };
         self.variables.system_language = system_language;
         self.variables.basic_folder = basic_folder;
+        self.variables.keep_random_tape(&random);
     }
 }
 

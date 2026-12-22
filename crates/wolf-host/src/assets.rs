@@ -2228,6 +2228,14 @@ mod tests {
     /// A game on the fixture's map whose `BasicData` and `R18` folders name different base
     /// tile images, started with command 1000 `[6]` running `arguments`.
     fn restarted_with(arguments: &str) -> crate::EngineHost {
+        restarted_after(arguments, |_| {})
+    }
+
+    /// [`restarted_with`], with `prepare` run on the host before the restart.
+    fn restarted_after(
+        arguments: &str,
+        prepare: impl FnOnce(&mut crate::EngineHost),
+    ) -> crate::EngineHost {
         let fixture = fixture_in_memory();
         let map = fixture.read("MapData/SampleMap.mps").expect("fixture map");
         let mut files = MemoryFiles::new();
@@ -2259,8 +2267,35 @@ mod tests {
             pages: vec![page],
         }];
         host.events.reset_actors(&host.map.events);
+        prepare(&mut host);
         host.step();
         host
+    }
+
+    #[test]
+    fn restart_with_arguments_keeps_the_rng_tape_and_its_place() {
+        use wolf_core::random::RandomSource as _;
+        let host = restarted_after("", |host| {
+            let world = &host.events.world;
+            world.set_random_tape(wolf_core::random::TapeRandom::new(vec![11, 22], 99));
+            assert_eq!(world.random().next_u32(), 11);
+        });
+        assert_eq!(host.events.world.random().tape_stats(), Some((1, 2, 0)));
+        assert_eq!(host.events.world.random().next_u32(), 22);
+    }
+
+    #[test]
+    fn restart_with_arguments_without_a_tape_starts_the_generator_over() {
+        let host = restarted_after("", |host| {
+            host.events
+                .world
+                .set_random(wolf_core::SeededRandom::new(5));
+        });
+        assert_eq!(host.events.world.random().tape_stats(), None);
+        assert_eq!(
+            host.events.world.random().state(),
+            wolf_core::SeededRandom::DEFAULT_SEED
+        );
     }
 
     fn base_tile_file(host: &crate::EngineHost) -> &str {
