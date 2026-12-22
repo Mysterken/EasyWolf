@@ -3006,7 +3006,7 @@ fn eight_direction_toward_hero_pages_slide_on_a_blocked_diagonal() {
             target,
             "walls {walls:?}, last {last:?}"
         );
-        assert!(!actor.diagonal_slide, "not the hero's setting");
+        assert!(actor.diagonal_slide, "the chase gives the slide");
     }
 }
 
@@ -3192,4 +3192,48 @@ fn the_hero_starts_with_walk_animation_on_and_idle_animation_off() {
     assert!(hero.has_option(page_options::WALK_ANIMATION));
     assert!(!hero.has_option(page_options::IDLE_ANIMATION));
     assert_eq!(hero.animation_frequency, 2);
+}
+
+/// An event at (2, 2) on a floor with a wall at (3, 2), after a step toward a hero straight
+/// below it with `chase_directions`, rolls a random diagonal down and to the right:
+/// where it then heads and how it faces.
+fn random_diagonal_past_a_wall(chase_directions: Option<u8>) -> ((i32, i32), Direction) {
+    let (m, t) = walled(&[(3, 2)]);
+    let tiles = MapCollision::new(&m, &t);
+    let mut context = context(&tiles, (2, 8));
+    let (_, mut actor) = walker(2, 2, Vec::new(), 0);
+    if let Some(directions) = chase_directions {
+        context.settings.directions = directions;
+        assert!(actor.step_toward_hero(&context, &mut DetachedHost));
+    }
+    actor.body.warp(2, 2);
+    actor.body.facing = Direction::Left;
+    context.settings.directions = 8;
+    let roll = (0..8)
+        .find(|&roll| random_direction(roll, 8) == Some(Direction::DownRight))
+        .unwrap();
+    actor.random_step(&context, &mut Roll(roll));
+    (
+        (actor.body.target_x, actor.body.target_y),
+        actor.body.facing,
+    )
+}
+
+#[test]
+fn an_event_that_has_chased_in_eight_directions_slides_past_a_blocked_diagonal() {
+    assert_eq!(
+        random_diagonal_past_a_wall(Some(8)),
+        ((2, 3), Direction::Down)
+    );
+}
+
+#[test]
+fn an_event_that_never_chased_in_eight_directions_stays_and_does_not_turn() {
+    for chase in [None, Some(4)] {
+        assert_eq!(
+            random_diagonal_past_a_wall(chase),
+            ((2, 2), Direction::Left),
+            "{chase:?}"
+        );
+    }
 }

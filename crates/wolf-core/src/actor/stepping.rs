@@ -6,9 +6,10 @@ use super::*;
 impl EventActor {
     /// A one-tile move command: turns and steps. Done when the step started,
     /// or when it cannot and "Skip" is on; otherwise it is retried. A
-    /// diagonal one by a character with [`Self::diagonal_slide`] (the hero)
+    /// diagonal one by a character with [`Self::diagonal_slide`] (the hero,
+    /// and an event that has stepped toward a goal in eight directions)
     /// slides along an open axis when the diagonal is blocked
-    /// ([`Self::step_diagonal`], spec 2c); a map event's does not.
+    /// ([`Self::step_diagonal`], spec 2c).
     pub(super) fn step<C: CollisionWorld>(
         &mut self,
         direction: Direction,
@@ -16,8 +17,8 @@ impl EventActor {
         context: &RouteContext<'_, C>,
     ) -> bool {
         let started = match direction.components() {
-            Some((side, vertical)) if self.diagonal_slide => {
-                self.step_diagonal(direction, side, vertical, context)
+            Some(parts) if self.diagonal_slide => {
+                self.step_diagonal(direction, parts, true, context)
             }
             _ => self.try_step(direction, true, context),
         };
@@ -126,12 +127,14 @@ impl EventActor {
     }
 
     /// An eight-direction approach step for the difference `(dx, dy)` (here less goal).
+    /// It gives the character [`Self::diagonal_slide`].
     fn approach_eight<C: CollisionWorld>(
         &mut self,
         dx: i32,
         dy: i32,
         context: &RouteContext<'_, C>,
     ) -> bool {
+        self.diagonal_slide = true;
         let direction = match (dx.signum(), dy.signum()) {
             (-1, 1) => Direction::UpRight,
             (-1, -1) => Direction::DownRight,
@@ -143,7 +146,7 @@ impl EventActor {
             _ => Direction::Up,
         };
         match direction.components() {
-            Some((side, vertical)) => self.step_diagonal(direction, side, vertical, context),
+            Some(parts) => self.step_diagonal(direction, parts, true, context),
             None => self.try_step(direction, true, context),
         }
     }
@@ -184,27 +187,31 @@ impl EventActor {
     }
 
     /// A diagonal step of the approach
-    /// (spec 12.4) toward `direction`, made of `side` and
-    /// `vertical`: taken when the four cardinal steps around it are open;
+    /// (spec 12.4) toward `direction`, made of `(side, vertical)`:
+    /// taken when the four cardinal steps around it are open;
     /// otherwise the character slides along one axis, the vertical one
-    /// unless that was its last step. True when a step started.
+    /// unless that was its last step. Without `turn_first` it turns only
+    /// with a step ([`Self::try_step`]). True when a step started.
     pub(super) fn step_diagonal<C: CollisionWorld>(
         &mut self,
         direction: Direction,
-        side: Direction,
-        vertical: Direction,
+        (side, vertical): (Direction, Direction),
+        turn_first: bool,
         context: &RouteContext<'_, C>,
     ) -> bool {
         // The turn comes first, as a cardinal step's does: with diagonal
         // sprites the diagonal, else the vertical part, or the side when
         // the character faces the opposite one.
-        self.face(if context.settings.diagonal_sprites {
+        let facing = if context.settings.diagonal_sprites {
             direction
         } else if self.body.facing == side.opposite() {
             side
         } else {
             vertical
-        });
+        };
+        if turn_first {
+            self.face(facing);
+        }
         let units = self.body.step_units.unwrap_or(contact::STEP_UNITS);
         let at = self.body.position();
         let toward = |from: HalfPoint, direction: Direction| from.toward_units(direction, units);
@@ -219,6 +226,7 @@ impl EventActor {
                 .begin_step_to(toward(at, direction), self.step_ticks());
             // A turn resets the timer too, but a fixed direction makes none.
             if started {
+                self.face(facing);
                 self.idle_frames = 0;
             }
             self.record_step(direction, started);
@@ -234,7 +242,7 @@ impl EventActor {
             None
         };
         match slide {
-            Some(axis) => self.try_step(axis, true, context),
+            Some(axis) => self.try_step(axis, turn_first, context),
             None => {
                 self.record_step(direction, false);
                 false

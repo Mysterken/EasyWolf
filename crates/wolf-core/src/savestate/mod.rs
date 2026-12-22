@@ -86,6 +86,9 @@ pub mod tags {
     /// The overlay character sheets (command 290 type 51) of the hero, the followers and the
     /// map events. Optional: a state without it has none.
     pub const OVERLAYS: u16 = 11;
+    /// Which followers and map events slide past a blocked diagonal. Optional: a state
+    /// without it has none.
+    pub const DIAGONAL_SLIDES: u16 = 13;
     /// The first tag a host may use for its own sections.
     pub const HOST_FIRST: u16 = 0x100;
 }
