@@ -341,6 +341,10 @@ pub struct CompatProfile {
     /// builds reads as 2.29 and cannot tell them apart; only the executable can, so the gate
     /// is off when it is unknown ([`Self::with_executable`]).
     pub pre_v220_system_variables: bool,
+    /// System variable 30 is an ordinary stored variable the clock never touches (data before
+    /// [`CLOCK_MILLIS_VERSION`]: v2.0x to v2.23 executables read what was last written). From
+    /// there on it is the milliseconds inside the current play second.
+    pub stored_play_millis: bool,
     /// Events replace the game's fonts through system strings 62..=65 and 67
     /// (`9900062..`), from build [`FONT_SLOT_STRINGS_FIRST_BUILD`] on; earlier builds
     /// ignore the write.
@@ -398,6 +402,11 @@ impl HostLocale {
             .find(|locale| locale.name().eq_ignore_ascii_case(text))
     }
 }
+
+/// The first data version whose system variable 30 is a clock reading. Executables up to v2.23
+/// keep a plain stored value there; v3.35 and later read the clock. Nothing is known between, so
+/// the clock reading starts at the first version after the last stored one.
+pub const CLOCK_MILLIS_VERSION: i32 = 224;
 
 /// The face an ANSI font call falls to when the host's code page cannot read the face name.
 pub const ANSI_FACE_FALLBACK: &str = "Courier New";
@@ -468,6 +477,7 @@ impl CompatProfile {
                 InlineSpeedOvershoot::SavedPosMap
             },
             pre_v220_system_variables: false,
+            stored_play_millis: adjusted_version < CLOCK_MILLIS_VERSION,
             font_slot_strings: false,
             empty_sub_font_default: false,
             font_language: DEFAULT_FONT_LANGUAGE,

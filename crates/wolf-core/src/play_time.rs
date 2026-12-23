@@ -5,7 +5,7 @@ use crate::variables::VariableStore;
 
 /// System variable 28 "Elapsed Frames" (`Editor.Lang.SystemValue.txt`).
 pub const SYSTEM_ELAPSED_FRAMES: u32 = 28;
-/// System variable 30 "`RO` Playtime (ms)".
+/// System variable 30 "`RO` Playtime (ms)": the milliseconds inside the current second of play.
 pub const SYSTEM_PLAY_TIME_MS: u32 = 30;
 /// System variable 31 "`RO` Inner FPS (each second)".
 pub const SYSTEM_INNER_FPS: u32 = 31;
@@ -38,8 +38,9 @@ const FPS_WINDOW_MS: u64 = 1000;
 /// variables, and that variable 29 follows a wall-clock timer, not the frame
 /// count. NOT CONFIRMED, simplest behaviour taken: counting on the title screen
 /// and in menus (it counts whenever the engine ticks), a New Game
-/// (`NEW_GAME_RESETS`), and what exactly variable 30 holds (here the whole
-/// count in milliseconds, the low 32 bits of it).
+/// (`NEW_GAME_RESETS`). Variable 30 is the milliseconds inside the current second of play
+/// (0 to 999), refreshed once per tick (the original reads the clock at each read);
+/// games that predate it keep a stored value there ([`crate::compat::CompatProfile::stored_play_millis`]).
 ///
 /// Deliberate deviation: the clock does not count while the app is paused or
 /// in the background ([`Self::set_active`]); `Game.exe` is not known to stop.
@@ -173,10 +174,13 @@ impl PlayTime {
     fn write_clock_variables(&mut self, vars: &mut VariableStore) {
         self.seconds = i32::try_from(self.play_ms / 1000).unwrap_or(i32::MAX);
         vars.system.insert(SYSTEM_PLAY_TIME, self.seconds);
-        // The low 32 bits, as a 32-bit counter would hold them.
-        let [b0, b1, b2, b3, ..] = self.play_ms.to_le_bytes();
-        let millis = i32::from_le_bytes([b0, b1, b2, b3]);
-        vars.system.insert(SYSTEM_PLAY_TIME_MS, millis);
+        // The milliseconds inside the current second of play (0 to 999), counted from the start
+        // whatever an event wrote to variable 29. Games that predate the clock reading keep a
+        // plain stored value there.
+        if !vars.stored_play_millis {
+            let millis = i32::try_from(self.counted_ms % 1000).unwrap_or(0);
+            vars.system.insert(SYSTEM_PLAY_TIME_MS, millis);
+        }
         vars.system.insert(SYSTEM_INNER_FPS, self.fps);
     }
 }
@@ -246,7 +250,33 @@ mod tests {
         assert_eq!(vars.system_var(SYSTEM_PLAY_TIME_MS), 999);
         play.tick(Some(1000), &mut vars);
         assert_eq!(seconds(&vars), 1);
-        assert_eq!(vars.system_var(SYSTEM_PLAY_TIME_MS), 1000);
+        assert_eq!(vars.system_var(SYSTEM_PLAY_TIME_MS), 0);
+        play.tick(Some(2750), &mut vars);
+        assert_eq!(vars.system_var(SYSTEM_PLAY_TIME_MS), 750);
+    }
+
+    #[test]
+    fn the_milliseconds_ignore_an_event_write_to_the_seconds() {
+        let (mut play, mut vars, _) = started();
+        play.tick(Some(2250), &mut vars);
+        let scope = EventScope {
+            map_id: 0,
+            event_id: 0,
+        };
+        let raw = 9_000_000 + i32::try_from(SYSTEM_PLAY_TIME).unwrap();
+        assert!(vars.set_int(scope, raw, 3600));
+        play.tick(Some(2300), &mut vars);
+        assert_eq!(vars.system_var(SYSTEM_PLAY_TIME_MS), 300);
+    }
+
+    #[test]
+    fn an_early_game_keeps_a_stored_value_in_variable_30() {
+        let (mut play, mut vars, _) = started();
+        vars.stored_play_millis = true;
+        vars.system.insert(SYSTEM_PLAY_TIME_MS, 42);
+        play.tick(Some(2250), &mut vars);
+        assert_eq!(vars.system_var(SYSTEM_PLAY_TIME_MS), 42);
+        assert_eq!(seconds(&vars), 2);
     }
 
     #[test]
@@ -324,7 +354,7 @@ mod tests {
         play.set_active(true, Some(now));
         now += 400;
         play.tick(Some(now), &mut vars);
-        assert_eq!(vars.system_var(SYSTEM_PLAY_TIME_MS), 1900);
+        assert_eq!(vars.system_var(SYSTEM_PLAY_TIME_MS), 900);
         now += 100;
         play.tick(Some(now), &mut vars);
         assert_eq!(seconds(&vars), 2);

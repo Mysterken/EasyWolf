@@ -5628,11 +5628,15 @@ fn the_play_time_follows_the_clock_whatever_the_tick_count() {
     clock.0.set(1000);
     host.step();
     assert_eq!((system(&host, FRAMES), system(&host, SECONDS)), (101, 1));
-    assert_eq!(system(&host, MILLIS), 1000);
+    assert_eq!(system(&host, MILLIS), 0);
     // Ten seconds in a single tick: a slow device does not slow the time.
     clock.0.set(11_000);
     host.step();
     assert_eq!((system(&host, FRAMES), system(&host, SECONDS)), (102, 11));
+    // The milliseconds are those inside the second.
+    clock.0.set(11_250);
+    host.step();
+    assert_eq!((system(&host, SECONDS), system(&host, MILLIS)), (11, 250));
 }
 
 #[test]

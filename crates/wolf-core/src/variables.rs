@@ -720,6 +720,9 @@ pub struct VariableStore {
     /// ([`crate::compat::CompatProfile::pre_v220_system_variables`]); set by
     /// [`crate::SystemInfo::apply`].
     pub(crate) pre_v220_system_variables: bool,
+    /// System variable 30 is a plain stored value, not the clock's milliseconds
+    /// ([`crate::compat::CompatProfile::stored_play_millis`]); set by [`crate::SystemInfo::apply`].
+    pub(crate) stored_play_millis: bool,
     /// Whether events write the font system strings
     /// ([`crate::compat::CompatProfile::font_slot_strings`]).
     pub(crate) font_slot_strings: bool,
@@ -1533,7 +1536,7 @@ crate::savestate::codec::persist_in_place!(VariableStore {
     camera_writes,
     mouse_wheel,
     camera_tags
-} keep { random, clock, shadows, drawn_shadows, window_position_defaults, pre_v220_system_variables, font_slot_strings, layout_resolution_multiplier, system_language, basic_folder });
+} keep { random, clock, shadows, drawn_shadows, window_position_defaults, pre_v220_system_variables, stored_play_millis, font_slot_strings, layout_resolution_multiplier, system_language, basic_folder });
 
 #[cfg(test)]
 mod tests {
