@@ -811,12 +811,14 @@ fn split_rows(options: &[String]) -> Vec<(Align, String)> {
         .collect()
 }
 
-/// A row's height: the largest size its codes ask for, the base size at least.
+/// A row's height: the largest size drawn on it. The base size counts only where the row has
+/// characters in it, so a row sized from its first character is as tall as its codes say.
 fn row_height(runs: &[ChoiceStyle], base_cell: u32, scale_px: i32) -> u32 {
+    let sized_from_start = runs.iter().any(|run| run.from == 0 && run.size.is_some());
     runs.iter()
         .filter_map(|run| run.size)
         .map(|size| u32::try_from(size.saturating_mul(scale_px)).unwrap_or(0))
-        .fold(base_cell, u32::max)
+        .fold(if sized_from_start { 0 } else { base_cell }, u32::max)
 }
 
 /// The top and height of each row of the heights given, `spacing` apart, and the height of them
