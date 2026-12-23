@@ -567,6 +567,7 @@ mod tests {
             move_speed: None,
             height: 0,
             tile: None,
+            forced_route: None,
         }
     }
 

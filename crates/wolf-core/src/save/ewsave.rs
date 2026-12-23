@@ -253,6 +253,8 @@ impl SaveData {
                 move_speed: Some(event.move_speed),
                 height: event.height,
                 tile: Some(event.tile),
+                // An event saved as running is set up again on load.
+                forced_route: event.forced_route.clone().filter(|_| event.kind != 1),
             })
             .collect();
         let mut attachments = PictureAttachments::default();

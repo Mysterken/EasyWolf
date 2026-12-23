@@ -186,6 +186,9 @@ impl EventRunner {
                 actor.restore_route_index(index);
             }
             actor.height = saved.live.map_or(saved.height, |live| live.height);
+            if let Some(forced) = &saved.forced_route {
+                actor.restore_forced_route(forced.route.clone(), forced.index);
+            }
             if saved.erased {
                 actor.restore_erased();
             }
@@ -248,13 +251,7 @@ impl EventRunner {
             tile_tag: i32::from(collision.tile_tag(hero_position.x, hero_position.y)),
             solid: false,
         };
-        let route = self.hero.saved_route();
-        if info.hero_route.as_ref().map(|at| (&at.route, at.index)) != route {
-            info.hero_route = route.map(|(route, index)| crate::save::SavedRoute {
-                route: route.clone(),
-                index,
-            });
-        }
+        refresh_route(&mut info.hero_route, self.hero.saved_route());
         info.followers.clear();
         info.followers
             .extend(player.followers.iter().map(|follower| FollowerPlace {
@@ -346,6 +343,10 @@ impl EventRunner {
             .extend(self.actors.iter().zip(events).map(|(actor, event)| {
                 event_character_info(actor, event, collision, tile_size, tile_px)
             }));
+        info.event_routes.resize_with(self.actors.len(), || None);
+        for (kept, actor) in info.event_routes.iter_mut().zip(&self.actors) {
+            refresh_route(kept, actor.saved_route());
+        }
         info.looks.clear();
         info.looks.extend(self.actors.iter().map(|actor| LiveEvent {
             page: actor.page,
@@ -522,5 +523,22 @@ fn scroll_space(
         map,
         loops,
         followed,
+    }
+}
+
+/// Keeps `kept` as the route a save writes for a character on `now`: the route is copied only
+/// when it is another one, its index every time.
+fn refresh_route(
+    kept: &mut Option<crate::save::SavedRoute>,
+    now: Option<(&wolf_parsers::MovementRoute, usize)>,
+) {
+    match (kept.as_mut(), now) {
+        (Some(kept), Some((route, index))) if kept.route == *route => kept.index = index,
+        (_, now) => {
+            *kept = now.map(|(route, index)| crate::save::SavedRoute {
+                route: route.clone(),
+                index,
+            });
+        }
     }
 }

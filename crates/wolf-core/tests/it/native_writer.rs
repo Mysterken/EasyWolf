@@ -795,6 +795,50 @@ fn the_heros_forced_route_is_written_and_read_back() {
     });
 }
 
+/// A map event's forced route is written and read back like the hero's, and a save made after it
+/// ended drops the flag.
+#[test]
+fn a_map_events_forced_route_is_written_and_read_back() {
+    let route = wolf_core::SavedRoute {
+        route: wolf_parsers::MovementRoute {
+            unknown: [3, 3, 3, 0, 3],
+            flags: 1,
+            commands: vec![wolf_parsers::RouteCommand {
+                id: 36,
+                args: Vec::new(),
+            }],
+        },
+        index: 0,
+    };
+    let all_slots = slots();
+    all_slots.iter().for_each(|slot| {
+        let (_memory, saves) = saves_with(slot);
+        let mut data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
+        if data.events.is_empty() {
+            return;
+        }
+        let keeps_routes = slot.layout != StateLayout::Version200;
+        for wanted in [Some(route.clone()), None] {
+            data.events[0].forced_route = wanted.clone();
+            assert_eq!(
+                saves.write_save(2, DEFAULT_SAVE_PATH, &data),
+                SaveWrite::Native,
+                "{}",
+                slot.name
+            );
+            data = saves
+                .load(2, DEFAULT_SAVE_PATH)
+                .expect("the new slot loads");
+            assert_eq!(
+                data.events[0].forced_route,
+                wanted.filter(|_| keeps_routes),
+                "{}",
+                slot.name
+            );
+        }
+    });
+}
+
 /// E2c: a bank's length is a constant of the game. A number beyond a bank,
 /// or in a bank the base lacks, is not written (the bank keeps the base's
 /// length) and the write reports it.

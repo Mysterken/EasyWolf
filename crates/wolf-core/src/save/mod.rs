@@ -758,6 +758,8 @@ pub struct SavedEvent {
     /// The map chip the event is drawn with, negative for none: its
     /// [`Self::graphic`] is then not a character sheet. `None` for an engine save.
     pub tile: Option<i32>,
+    /// The forced route the event is on, `None` for one on none.
+    pub forced_route: Option<SavedRoute>,
 }
 
 /// The container a [`NativeSave`] was read from and is written back to.
