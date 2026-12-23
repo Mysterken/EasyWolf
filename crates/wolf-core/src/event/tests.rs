@@ -62,6 +62,18 @@ fn type_out(
     panic!("the message does not finish typing");
 }
 
+/// Ticks without keys until a choice window that just opened reads them.
+fn idle_choice_opening(
+    runner: &mut EventRunner,
+    player: &mut Player,
+    events: &[WolfMapEvent],
+    world: &MapCollision<'_>,
+) {
+    for _ in 0..4 {
+        runner.tick(player, &held(None, false), events, world);
+    }
+}
+
 fn talk(
     runner: &mut EventRunner,
     player: &mut Player,
@@ -2510,6 +2522,7 @@ fn choices_take_cursor_and_cancel_presses() {
         started,
         Some(InterpreterSignal::ShowChoices { .. })
     ));
+    idle_choice_opening(&mut runner, &mut player, &events, &world);
     // Holding down moves the cursor once, not every tick.
     for _ in 0..5 {
         runner.tick(
@@ -2553,7 +2566,7 @@ fn held_choice_cursors_repeat_by_the_key_repeat_and_the_frame_step() {
         runner.world.variables.system.insert(18, 1);
         let mut player = Player::new(4, 4);
         talk(&mut runner, &mut player, &events, &world);
-        runner.tick(&mut player, &held(None, false), &events, &world);
+        idle_choice_opening(&mut runner, &mut player, &events, &world);
         runner.take_sounds();
         let down = held(Some(Direction::Down), false);
         for _ in 0..ticks {
@@ -2894,6 +2907,34 @@ fn parallel_map_events_run_beside_the_main_event_until_their_page_changes() {
     assert!(!runner.parallel_events.is_running(7));
 }
 
+#[test]
+fn a_choice_window_reads_no_keys_on_the_four_updates_after_it_opens() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let events = [visible(test_event(
+        0,
+        4,
+        5,
+        TRIGGER_ACTION_KEY,
+        vec![choice_command(["A", "B"])],
+    ))];
+    for (idle, answered) in [(3, false), (4, true)] {
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        talk(&mut runner, &mut player, &events, &world);
+        for _ in 0..idle {
+            runner.tick(&mut player, &held(None, false), &events, &world);
+        }
+        runner.tick(&mut player, &held(None, true), &events, &world);
+        assert_eq!(
+            runner.interpreter.choices().is_none(),
+            answered,
+            "confirm on update {}",
+            idle + 1
+        );
+    }
+}
+
 /// A choice command over `options`.
 fn choice_command(options: [&str; 2]) -> EventCommand {
     let mut prompt = command(102, &[0x32]);
@@ -2939,6 +2980,7 @@ fn a_parallel_map_events_choices_are_the_choice_window_and_answer_to_the_keys() 
     assert_eq!(runner.shown_choices().map(|p| p.cursor), Some(1));
     assert!(!runner.set_choice_cursor(2), "no such option");
     // Confirm answers it; the picked case runs and the window closes.
+    idle_choice_opening(&mut runner, &mut player, &events, &world);
     runner.tick(&mut player, &held(None, true), &events, &world);
     runner.tick(&mut player, &held(None, false), &events, &world);
     assert_eq!(v(&runner, 0), 2, "the second case");

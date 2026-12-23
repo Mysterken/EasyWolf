@@ -98,6 +98,9 @@ impl RunningEvent {
         let Some(prompt) = &mut self.choice else {
             return false;
         };
+        if prompt.opening > 0 {
+            return false;
+        }
         let filtered;
         let input = match window.keys {
             Some(keys) => {

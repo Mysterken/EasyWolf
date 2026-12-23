@@ -2027,9 +2027,16 @@ fn choices_open(texts: &[&str]) -> EngineHost {
         .variables
         .system
         .insert(wolf_core::system_info::SYSTEM_ALLOW_MOUSE_ON_WINDOWS, 1);
-    host.step();
+    step_past_choice_opening(&mut host);
     assert!(host.events.interpreter.choices().is_some());
     host
+}
+
+/// The step that opens a choice window and the four after it, which read no input.
+fn step_past_choice_opening(host: &mut EngineHost) {
+    for _ in 0..5 {
+        host.step();
+    }
 }
 
 /// The point in the middle of shown row `row` of the choice window.
@@ -2148,7 +2155,7 @@ fn assisted_choices(header: i32) -> EngineHost {
     };
     host.events.interpreter.start(scope, &[choices, end]);
     host.tap_assist = true;
-    host.step();
+    step_past_choice_opening(&mut host);
     assert!(host.events.interpreter.choices().is_some());
     host
 }
@@ -2233,9 +2240,7 @@ fn drag_choices(header: i32) -> EngineHost {
     };
     host.events.interpreter.start(scope, &[choices, end]);
     host.tap_assist = true;
-    for _ in 0..4 {
-        host.step();
-    }
+    step_past_choice_opening(&mut host);
     assert!(host.events.interpreter.choices().is_some());
     host
 }

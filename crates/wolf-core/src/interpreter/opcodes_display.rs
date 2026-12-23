@@ -114,8 +114,6 @@ pub(super) fn called_name(command: &EventCommand, caller: &Scope<'_>) -> Option<
 ///    plays 19's.
 ///
 /// `sounds` gets the system variables of the sounds played, in order.
-/// The window's opening fade, which holds the keys until it ends,
-/// is not modelled.
 pub(super) fn answer_choice(
     prompt: &mut ChoicePrompt,
     input: &ControlInput,

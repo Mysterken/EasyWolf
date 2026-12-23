@@ -209,6 +209,13 @@ impl ParallelCommonEvents {
         transfer
     }
 
+    /// [`EventInterpreter::advance_choice_window`] for every run.
+    pub(crate) fn advance_choice_windows(&mut self) {
+        for run in self.runs.values_mut() {
+            run.advance_choice_window();
+        }
+    }
+
     /// True while a parallel common event's message waits for an answer (a
     /// choice prompt is answered by its own resume).
     pub fn has_prompt(&self) -> bool {
@@ -449,6 +456,13 @@ impl ParallelMapEvents {
             .filter(|(_, (_, run))| run.is_running())
             .map(|(&id, _)| id)
             .collect()
+    }
+
+    /// [`EventInterpreter::advance_choice_window`] for every run.
+    pub(crate) fn advance_choice_windows(&mut self) {
+        for (_, run) in self.runs.values_mut() {
+            run.advance_choice_window();
+        }
     }
 
     /// True while a map event's parallel page has a message open (a choice
