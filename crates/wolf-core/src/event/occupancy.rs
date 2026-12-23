@@ -270,7 +270,7 @@ impl EventRunner {
                 continue;
             };
             match self.actors.get(index) {
-                Some(actor) if actor.is_solid(page) => tiles.extend(actor.occupied_tiles()),
+                Some(actor) if actor.is_solid(page) => tiles.push(actor.occupied_tile()),
                 Some(_) => {}
                 None if page.has_graphic() && !page.has_option(page_options::PASS_THROUGH) => {
                     tiles.push((event.x, event.y));
