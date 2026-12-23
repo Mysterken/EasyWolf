@@ -26,7 +26,7 @@
 use wolf_parsers::{WolfEncoding, WolfGameDat};
 
 use crate::actor::CharacterSettings;
-use crate::compat::{CompatProfile, DEFAULT_FONT_LANGUAGE};
+use crate::compat::{CompatProfile, DEFAULT_FONT_LANGUAGE, TOUCH_ON_REFUSED_STEP_VERSION};
 use crate::contact::StepUnit;
 use crate::player::DEFAULT_SPEED_TABLE;
 use crate::save::NATIVE_MAGICS;
@@ -170,6 +170,25 @@ const fn pinned_version(pinned: i32, saved_by: i32) -> i32 {
         pinned
     }
 }
+/// The profile of `game`, whose word 15 is `raw_adjusted_version` and resolves to
+/// `adjusted_version`. A "Latest" word an executable before 3.30 leaves alone resolves to
+/// 3.29, past [`TOUCH_ON_REFUSED_STEP_VERSION`] even when the build that runs the data is
+/// older than that gate: the saving editor stands for the executable.
+fn game_compat(
+    game: &WolfGameDat,
+    adjusted_version: i32,
+    raw_adjusted_version: i32,
+) -> CompatProfile {
+    let mut compat = CompatProfile::from_adjusted_version(adjusted_version, game.footer_byte);
+    compat.touch_checks_every_step |= raw_adjusted_version >= LATEST_ADJUSTED_VERSION
+        && game.footer_byte < V230_GAME_DAT_FOOTER
+        && game
+            .words
+            .get(WORD_SAVED_EDITOR_VERSION)
+            .is_some_and(|&saved| (1..TOUCH_ON_REFUSED_STEP_VERSION).contains(&i32::from(saved)));
+    compat
+}
+
 /// `Game.dat` words holding the screen width and height (sys 116, 117).
 const WORD_SCREEN_WIDTH: usize = 16;
 const WORD_SCREEN_HEIGHT: usize = 17;
@@ -976,7 +995,7 @@ impl SystemInfo {
             // A negative remainder names no table.
             u8::try_from(i32::from(b.cast_signed()) % 100).unwrap_or(u8::MAX)
         });
-        let compat = CompatProfile::from_adjusted_version(adjusted_version, game.footer_byte)
+        let compat = game_compat(game, adjusted_version, raw_adjusted_version)
             .with_font_language(font_language);
         // The executable of data an editor before 3.50 saved has no variable 114 (it reads 0).
         // The saving editor stands for the shipped executable, as in the footer rules above; a
