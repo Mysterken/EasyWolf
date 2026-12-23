@@ -118,7 +118,9 @@
 //!
 //! Tick mapping, shared with the capture driver: the game runs at 60 Hz by
 //! default, and a `tap` holds its key `hold_ms` (default `tap_hold_ms`, 100)
-//! and releases it.
+//! and releases it. The script's clock starts `--pre-ticks` updates after the replay's first picture; without the
+//! flag, at the update count the `--native-dir` recording shows for it when its recorder watched the boot, else
+//! 15 updates after the first picture.
 //!
 //! `key_down`, `key_up` and `tap` take `up`, `down`, `left`, `right`, `z`, `x`, `c`, `enter`, `space`, `esc`,
 //! `shift`, `ctrl`, `alt`, `tab`, `backspace`, `a`, `s`, `d`, `q`, `w`, `e` and `f`. The pointer is driven by
@@ -278,7 +280,8 @@ const SYNC_LIMIT: u32 = 600;
 /// had run that much longer. A sweep (`--pre-ticks`) found 10..=20 ticks make the Sample
 /// Game's and the v3 sample's first map match the native frame exactly (0 px), and 0..=6
 /// and 30..=90 not; 15 is the middle. It moves no checkpoint of the v2 game (map-bound
-/// animations start on arrival) and the UTF-8 3.x game's static scenes.
+/// animations start on arrival) and the UTF-8 3.x game's static scenes. A recording that
+/// saw the game boot says where its clock starts instead ([`recorded_start`]).
 const NATIVE_SYNC_LAG_TICKS: u32 = 15;
 
 type Step<T = ()> = Result<T, String>;
@@ -1098,8 +1101,8 @@ struct Options {
     /// Fails when a checkpoint's similarity dropped more than [`MAX_DROP`] from this results file.
     against: Option<PathBuf>,
     /// Ticks run after the first picture before the script's clock starts
-    /// (default `NATIVE_SYNC_LAG_TICKS`; the flag probes other offsets).
-    pre_ticks: u32,
+    /// (the flag probes other offsets; without it, [`lead_ticks`] decides).
+    pre_ticks: Option<u32>,
     /// Prints, at every checkpoint, the ticks since the current map was entered
     /// and this map event's idle accumulator and cycle (diagnosing idle phase).
     idle_event: Option<u32>,
@@ -1602,6 +1605,40 @@ struct HookReady {
 #[derive(serde::Deserialize)]
 struct HookPresents {
     ms: Vec<u64>,
+    /// The game's update count at each present; -1 where the recorder could not read it.
+    #[serde(default)]
+    counter: Vec<i64>,
+}
+
+#[derive(serde::Deserialize)]
+struct FirstFrame {
+    present: usize,
+}
+
+/// The update the script's clock started at, as the run folder `dir` records it: the game's update count at the
+/// first picture (`first_frame.json`). Only a recorder that was watching as that picture was drawn proves it: it
+/// saw presents before it, or saw the game's first update. One that attached to a running game does not.
+fn recorded_start(dir: &Path) -> Option<u32> {
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
+    let first: FirstFrame = serde_json::from_str(&read("first_frame.json")?).ok()?;
+    let presents: HookPresents = serde_json::from_str(&read("hook_presents.json")?).ok()?;
+    let attached_at = *presents.counter.first()?;
+    let counts = *presents.counter.last()? > attached_at;
+    let watched = first.present > 0 || attached_at <= 1;
+    (counts && watched)
+        .then(|| presents.counter.get(first.present))?
+        .and_then(|&count| u32::try_from(count).ok())
+}
+
+/// The updates the replay runs between its first picture, drawn at update `sync`, and the script's clock.
+fn lead_ticks(options: &Options, sync: u32) -> u32 {
+    options.pre_ticks.unwrap_or_else(|| {
+        options
+            .native_dir
+            .as_deref()
+            .and_then(recorded_start)
+            .map_or(NATIVE_SYNC_LAG_TICKS, |start| start.saturating_sub(sync))
+    })
 }
 
 /// What the run folder `dir` says about where a tape whose first roll was made at
@@ -1752,7 +1789,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         trace_every: 60,
         run_clusters: Vec::new(),
         shift_clusters: Vec::new(),
-        pre_ticks: NATIVE_SYNC_LAG_TICKS,
+        pre_ticks: None,
         idle_event: None,
         idle_sweep: None,
         tick_sweep: None,
@@ -1870,9 +1907,11 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 options.picture_text = Some(parse_picture_text(&value("--picture-text")?)?);
             }
             "--pre-ticks" => {
-                options.pre_ticks = value("--pre-ticks")?
-                    .parse()
-                    .map_err(|_| "--pre-ticks needs a number".to_owned())?;
+                options.pre_ticks = Some(
+                    value("--pre-ticks")?
+                        .parse()
+                        .map_err(|_| "--pre-ticks needs a number".to_owned())?,
+                );
             }
             other => return Err(format!("unknown argument {other:?}")),
         }
@@ -3926,7 +3965,7 @@ fn shadow_pass(
 }
 
 /// The host a replay starts its script with: booted, with the saves and the rng tape in place,
-/// and run past the first picture by `--pre-ticks`. The main and the shadow replay both start
+/// and run past the first picture to the script's clock ([`lead_ticks`]). The main and the shadow replay both start
 /// here, so they draw the same numbers. Only the main replay passes `audio`. Also returns the ticks to the first picture.
 fn start_host(
     data_dir: &Path,
@@ -3964,7 +4003,7 @@ fn start_host(
         host.events.world.set_clock_tape(clock.clone());
     }
     let sync = sync_first_frame(&mut host);
-    for _ in 0..options.pre_ticks {
+    for _ in 0..lead_ticks(options, sync) {
         host.step();
     }
     Ok((host, sync))
@@ -4180,7 +4219,7 @@ fn replay(
                                  (script tick {ticks}, + {} sync + {} pre); event {id} accumulator {accumulator}, \
                                  cycle {cycle}, column {}, frequency {}",
                                 sync,
-                                options.pre_ticks,
+                                lead_ticks(options, sync),
                                 actor.sheet_column(),
                                 actor.animation_frequency
                             );
@@ -7752,6 +7791,44 @@ mod tests {
             "{\"ms\":[1000,1100,1200]}",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn the_script_starts_at_the_recorded_count_only_when_the_boot_was_watched() {
+        let dir = Scratch::new("recorded_start");
+        let start = |present: usize, counter: &str| {
+            std::fs::write(
+                dir.0.join("first_frame.json"),
+                format!("{{\"present\":{present},\"ms\":1000}}"),
+            )
+            .unwrap();
+            std::fs::write(
+                dir.0.join("hook_presents.json"),
+                format!("{{\"ms\":[],\"counter\":[{counter}]}}"),
+            )
+            .unwrap();
+            recorded_start(&dir.0)
+        };
+        assert_eq!(start(0, "1,2,3"), Some(1), "watched from the first update");
+        assert_eq!(
+            start(2, "0,0,7,8"),
+            Some(7),
+            "seen before the first picture"
+        );
+        assert_eq!(start(0, "19,20"), None, "attached to a running game");
+        assert_eq!(start(2, "-1,-1,-1"), None, "no update counter");
+        assert_eq!(start(2, "0,0,0"), None, "a counter that never moves");
+
+        let mut options = options_with_tape(None);
+        options.native_dir = Some(dir.0.clone());
+        start(2, "0,0,7,8");
+        assert_eq!(lead_ticks(&options, 4), 3);
+        assert_eq!(lead_ticks(&options, 9), 0, "the engine cannot run back");
+        options.pre_ticks = Some(2);
+        assert_eq!(lead_ticks(&options, 4), 2, "--pre-ticks wins");
+        options.pre_ticks = None;
+        start(0, "19,20");
+        assert_eq!(lead_ticks(&options, 4), NATIVE_SYNC_LAG_TICKS);
     }
 
     #[test]
