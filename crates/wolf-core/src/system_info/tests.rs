@@ -1111,6 +1111,19 @@ fn latest_game(utf8: bool, footer: u8, saved_editor_version: Option<u16>) -> Wol
 }
 
 #[test]
+fn an_editor_before_3_26_keeps_its_touch_check_on_every_step_for_latest_data() {
+    let every = |footer, saved| {
+        SystemInfo::from_game_dat(&latest_game(true, footer, saved))
+            .compat
+            .touch_checks_every_step
+    };
+    assert!(every(0xC3, Some(310)));
+    assert!(!every(0xC3, Some(326)));
+    assert!(!every(0xC3, None));
+    assert!(!every(0xC4, Some(310)));
+}
+
+#[test]
 fn latest_adjusted_version_is_229_when_the_header_is_not_utf8() {
     // Probed on Game.exe 3.691: header byte 9 other than 'U' reads 229 whatever the footer.
     for footer in [0xC2, 0xC3, 0xC4] {

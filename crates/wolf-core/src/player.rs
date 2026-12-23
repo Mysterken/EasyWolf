@@ -555,20 +555,28 @@ impl Player {
         input: &InputSnapshot,
         collision: &C,
     ) -> Option<HalfPoint> {
-        self.walk_toward(input.direction(), collision)
+        self.walk_toward(input.direction(), collision, false)
     }
 
     /// [`Self::walk`] toward `direction`: the event
     /// runner's hero walks by the frame's settled code
     /// ([`crate::input::DirectionCodes::hero`]).
+    ///
+    /// Returns the position the touch check reads, if the step tried asks
+    /// for one: a refused step's target, and with `check_open_steps`
+    /// ([`CompatProfile::touch_checks_every_step`]) every step's.
+    ///
+    /// [`CompatProfile::touch_checks_every_step`]:
+    /// crate::compat::CompatProfile::touch_checks_every_step
     pub fn walk_toward<C: CollisionWorld>(
         &mut self,
         direction: Option<Direction>,
         collision: &C,
+        check_open_steps: bool,
     ) -> Option<HalfPoint> {
         let mut bumped = None;
         if let Some(direction) = direction.filter(|_| !self.is_moving) {
-            if !self.step_open(direction, collision) {
+            if check_open_steps || !self.step_open(direction, collision) {
                 bumped = Some(self.step_target(direction));
             }
             self.try_step(direction, collision);

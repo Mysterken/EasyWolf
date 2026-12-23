@@ -161,6 +161,10 @@ pub const DEFAULT_FONT_LANGUAGE: u8 = 1;
 /// a character's last movement ([`CompatProfile::moving_grace_window`]).
 pub const MOVING_GRACE_VERSION: i32 = 331;
 
+/// First `adjusted_version` whose hero runs the player-touch check on the target of a step only
+/// when the step is refused ([`CompatProfile::touch_checks_every_step`]).
+pub const TOUCH_ON_REFUSED_STEP_VERSION: i32 = 326;
+
 /// First `adjusted_version` (3.63) whose runtime holds a file or window picture's texture
 /// premultiplied by its alpha ([`CompatProfile::pma_picture_textures`]). The build is
 /// [`PMA_PICTURE_FIRST_BUILD`]: Ver 3.631 is the earliest executable seen with it, 3.396 and
@@ -320,6 +324,9 @@ pub struct CompatProfile {
     /// Command 124's "Moving?" field of the hero, a follower or an erased event stays 1 for a
     /// few ticks after the last movement ([`MOVING_GRACE_VERSION`]).
     pub moving_grace_window: bool,
+    /// A held direction runs the touch check on the position the hero's step runs into before
+    /// every step, open or not ([`TOUCH_ON_REFUSED_STEP_VERSION`]).
+    pub touch_checks_every_step: bool,
     /// How a stretched file picture's box is placed: from the data version
     /// ([`INTEGER_PICTURE_BOX_VERSION`]) unless the executable's version decides
     /// ([`Self::with_executable`]).
@@ -461,6 +468,7 @@ impl CompatProfile {
             empty_line_skips_spacing: adjusted_version < EMPTY_LINE_SPACING_VERSION,
             unknown_font_takes_ui_face: adjusted_version >= UI_FONT_STAND_IN_VERSION,
             moving_grace_window: adjusted_version >= MOVING_GRACE_VERSION,
+            touch_checks_every_step: adjusted_version < TOUCH_ON_REFUSED_STEP_VERSION,
             picture_box: if adjusted_version < INTEGER_PICTURE_BOX_VERSION {
                 PictureBox::FloatFloor
             } else {

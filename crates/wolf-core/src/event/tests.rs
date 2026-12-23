@@ -794,6 +794,32 @@ fn touch_npcs_fire_when_bumped() {
     assert_eq!((player.tile_x, player.tile_y), (4, 4));
 }
 
+#[test]
+fn before_3_26_a_step_the_map_allows_still_checks_the_target_for_touch() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut events = [visible(test_event(
+        0,
+        4,
+        2,
+        TRIGGER_PLAYER_TOUCH,
+        vec![message("Hey!")],
+    ))];
+    // The area reaches the tile the step runs into, one tile short of the event.
+    events[0].pages[0].contact_height = 2;
+    let up = held(Some(Direction::Up), false);
+    let walk = |adjusted_version: i32| {
+        let mut runner = EventRunner::new();
+        runner.compat = CompatProfile::from_adjusted_version(adjusted_version, 0xC4);
+        let mut player = Player::new(4, 4);
+        assert_eq!(runner.tick(&mut player, &up, &events, &world), None);
+        assert!(player.is_moving, "the step itself is open");
+        runner.tick(&mut player, &up, &events, &world)
+    };
+    assert_eq!(walk(325), shown("Hey!"));
+    assert_eq!(walk(326), None);
+}
+
 /// The hero's forced route of `ids` (route commands), "Skip" when blocked.
 fn hero_route(ids: &[u8]) -> wolf_parsers::MovementRoute {
     wolf_parsers::MovementRoute {

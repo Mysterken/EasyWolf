@@ -187,6 +187,7 @@ impl EventRunner {
         let movement = self.world.key_permissions.movement;
         let direction = self.hero_direction(control);
         let control = movement.filter_control(control);
+        let every_step = self.compat.touch_checks_every_step;
         let bumped = if self.step_unit == StepUnit::Half || player.step_units.is_some() {
             self.with_unit_occupants(events, None, None, |this, occupants| {
                 let world = UnitOccupants {
@@ -199,7 +200,7 @@ impl EventRunner {
                     world: &world,
                     enabled: this.world.no_clip,
                 };
-                player.walk_toward(direction, &world)
+                player.walk_toward(direction, &world, every_step)
             })
         } else {
             self.with_solid_tiles(events, None, &[], |this, occupied| {
@@ -211,7 +212,7 @@ impl EventRunner {
                     world: &world,
                     enabled: this.world.no_clip,
                 };
-                player.walk_toward(direction, &world)
+                player.walk_toward(direction, &world, every_step)
             })
         };
         if let Some(target) = bumped {
