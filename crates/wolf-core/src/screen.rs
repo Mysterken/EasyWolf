@@ -586,7 +586,7 @@ impl ScreenScroll {
 
     /// Where the scroll ends: its target, or the offset when still.
     fn target(&self) -> (i32, i32) {
-        self.motion.map_or(self.offset, |m| m.to)
+        self.motion.map_or(self.offset, |m| self.bounded(m.to))
     }
 
     /// Op 0: shifts the screen a further `(dx, dy)` pixels at `speed`.
@@ -719,15 +719,16 @@ impl ScreenScroll {
         )
     }
 
+    /// Starts moving the shift to `to`. The view never leaves the map, but a timed scroll still
+    /// lasts the whole requested distance: the edge stops the picture, not the wait.
     fn move_to(&mut self, to: (i32, i32), speed: i32) {
-        let to = self.bounded(to);
         let from = self.bounded(self.offset);
         self.offset = from;
         self.frac = (0, 0);
         let distance = i64::from(to.0.wrapping_sub(from.0).unsigned_abs())
             .max(i64::from(to.1.wrapping_sub(from.1).unsigned_abs()));
         if speed >= SCROLL_INSTANT || distance == 0 {
-            self.offset = to;
+            self.offset = self.bounded(to);
             self.motion = None;
             return;
         }
@@ -1312,12 +1313,58 @@ mod tests {
         let mut scroll = ScreenScroll::default();
         scroll.set_space(wide_map_space());
         scroll.scroll_by(0, -800, 7);
-        // 240 px at 64 px a frame: 4 frames, not the 13 an unclamped 800 px takes.
+        // The picture stops at -240 after 4 frames, but the 800 px requested still take 13.
         assert_eq!(scrolled(4, &mut scroll).last(), Some(&(0, -240)));
+        assert!(scroll.is_moving());
+        assert_eq!(scrolled(9, &mut scroll).last(), Some(&(0, -240)));
         assert!(!scroll.is_moving());
         scroll.return_to_hero(7);
         assert_eq!(scrolled(4, &mut scroll).last(), Some(&(0, 0)));
         assert!(!scroll.is_moving());
+    }
+
+    #[test]
+    fn a_timed_scroll_stopped_by_the_edge_lasts_its_requested_distance() {
+        // A 1240x880 map under a 960x720 view, the camera 160 px from the top.
+        let space = ScrollSpace {
+            view: (960, 720),
+            map: (1240, 880),
+            loops: (false, false),
+            followed: (20, 160),
+        };
+        let mut scroll = ScreenScroll::default();
+        scroll.set_space(space);
+        // Speed 1 is 1 px a frame: 200 px take 200 frames, the picture stops after 160.
+        scroll.scroll_by(0, -200, 1);
+        let seen = scrolled(199, &mut scroll);
+        assert_eq!(seen[158], (0, -159));
+        assert_eq!(seen[159], (0, -160));
+        assert_eq!(seen[198], (0, -160));
+        assert!(scroll.is_moving());
+        scroll.tick();
+        assert!(!scroll.is_moving());
+        assert_eq!(scroll.offset(), (0, -160));
+        // A scroll the edge does not stop is unchanged.
+        let mut free = ScreenScroll::default();
+        free.set_space(ScrollSpace {
+            map: (1200, 1200),
+            followed: (20, 480),
+            ..space
+        });
+        free.scroll_by(0, -320, 1);
+        assert_eq!(scrolled(319, &mut free).last(), Some(&(0, -319)));
+        assert!(free.is_moving());
+        free.tick();
+        assert!(!free.is_moving());
+    }
+
+    #[test]
+    fn a_scroll_chained_to_a_stopped_one_starts_from_the_edge() {
+        let mut scroll = ScreenScroll::default();
+        scroll.set_space(wide_map_space());
+        scroll.scroll_by(0, -800, 7);
+        scroll.scroll_by(0, 100, SCROLL_INSTANT);
+        assert_eq!(scroll.offset(), (0, -140));
     }
 
     #[test]
