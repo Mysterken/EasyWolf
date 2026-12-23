@@ -333,15 +333,7 @@ impl Scope<'_> {
             frame_step,
             open_delay: u32::try_from(self.vars.system_var(SYSTEM_MESSAGE_WAIT)).unwrap_or(0),
         };
-        // Game.exe drops the face line first, then wraps the rest in the
-        // message prefix and suffix (system strings 26 and 27) before it
-        // compiles the text codes.
-        let mut body = message_body(raw);
-        let prefix = self.vars.system_string(SYSTEM_STRING_MESSAGE_PREFIX);
-        let suffix = self.vars.system_string(SYSTEM_STRING_MESSAGE_SUFFIX);
-        if !prefix.is_empty() || !suffix.is_empty() {
-            body = format!("{prefix}{body}{suffix}");
-        }
+        let body = self.wrapped_message(raw);
         let lines = expand_in_era(
             &body,
             |name, arg| self.value(name, arg),
@@ -353,6 +345,24 @@ impl Scope<'_> {
         message.set_inline_default_speed(self.vars.system_var(SYSTEM_PICTURE_TEXT_SPEED));
         message.set_inline_overshoot(compat.inline_speed_overshoot);
         message
+    }
+
+    /// The message `raw` as system string 25 holds it, for a game's own message window to
+    /// copy: every text code still in it, compiled as Command 122 compiles a string
+    /// ([`encode_markers`]).
+    pub(super) fn compiled_message(&self, raw: &str) -> String {
+        encode_markers(&self.wrapped_message(raw), |name, arg| {
+            self.value(name, arg)
+        })
+    }
+
+    /// Game.exe drops the face line first, then wraps the rest in the message prefix and
+    /// suffix (system strings 26 and 27) before it compiles the text codes.
+    fn wrapped_message(&self, raw: &str) -> String {
+        let body = message_body(raw);
+        let prefix = self.vars.system_string(SYSTEM_STRING_MESSAGE_PREFIX);
+        let suffix = self.vars.system_string(SYSTEM_STRING_MESSAGE_SUFFIX);
+        format!("{prefix}{body}{suffix}")
     }
 
     /// `raw` with its text codes expanded, as lines (text pictures), its
