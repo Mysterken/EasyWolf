@@ -113,6 +113,8 @@ pub struct NativeCharacter {
     /// The route instruction pointer: the index of the movement route command to run next.
     /// In the `0x7D` layout it sits, and a negative value reads as 0.
     pub route_index: i16,
+    /// The forced route (command 201) the character was on: the flag, the route and the index. `None` without one, and in the `0x7D` layout.
+    pub forced_route: Option<SavedRoute>,
     /// The opacity (the `0x7D` layout's): the first word of the run, clamped to
     /// `0..=255`; 255 when the run is short.
     pub opacity: u8,
@@ -211,6 +213,7 @@ impl NativeSave {
         let encoding = self.encoding;
         let character = |c: &Character| NativeCharacter {
             id: c.id,
+            forced_route: forced_route(layout, c),
             half_tile: c.half_tile,
             graphic: c.graphic.text(encoding),
             direction: c.direction,
@@ -233,12 +236,7 @@ impl NativeSave {
                     u8::try_from(i16::from_le_bytes(*b).clamp(0, 255)).unwrap_or(u8::MAX)
                 }),
             route_index: {
-                let index = c
-                    .raw_counters
-                    .bytes
-                    .get(ROUTE_INDEX_AT..)
-                    .and_then(|b| b.first_chunk())
-                    .map_or(0, |b| i16::from_le_bytes(*b));
+                let index = counter(c, ROUTE_INDEX_AT);
                 // The `0x7D` layout's index reads as none when negative.
                 if layout == StateLayout::Version200 {
                     index.max(0)
@@ -639,4 +637,25 @@ pub(super) fn decode_text(bytes: &[u8], encoding: WolfEncoding) -> String {
         WolfEncoding::ShiftJis => decode_shift_jis(bytes),
         WolfEncoding::Utf8 => WolfString::decode(bytes, WolfEncoding::Utf8).0,
     }
+}
+
+/// The `i16` at `at` of the character's counter run; 0 when the run is short.
+fn counter(c: &Character, at: usize) -> i16 {
+    c.raw_counters
+        .bytes
+        .get(at..)
+        .and_then(|b| b.first_chunk())
+        .map_or(0, |b| i16::from_le_bytes(*b))
+}
+
+/// [`NativeCharacter::forced_route`]. The `0x7D` layout's flag is not read.
+fn forced_route(layout: StateLayout, c: &Character) -> Option<SavedRoute> {
+    let flagged = c.raw_4e_56_57.bytes.get(FORCED_FLAG_AT) == Some(&1);
+    if layout == StateLayout::Version200 || !flagged {
+        return None;
+    }
+    Some(SavedRoute {
+        route: MovementRoute::from_record(&c.route_7c.bytes).ok()?,
+        index: usize::try_from(counter(c, ROUTE_INDEX_AT)).unwrap_or(0),
+    })
 }

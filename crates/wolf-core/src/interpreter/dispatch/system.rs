@@ -140,6 +140,7 @@ fn save_game(cx: &Cmd<'_>, world: &mut EventWorld, slot: i32, path: &str) {
         bank_capacities: scope.dbs.bank_capacities(),
         hero_opacity: None,
         hero_move_speed: Some(map_info.hero.move_speed),
+        hero_route: map_info.hero_route.clone().map(Box::new),
         // Not `map_info.hero.lift`, which adds a jump's arc to the height.
         hero_height: Some(scope.vars.hero.height),
         hero_half_tile: Some(map_info.hero.position),
@@ -212,6 +213,7 @@ fn load_game(cx: &Cmd<'_>, world: &mut EventWorld, file: i32) -> Step {
         tiles: data.tiles.clone(),
         hero_opacity: data.hero_opacity,
         hero_move_speed: data.hero_move_speed,
+        hero_route: data.hero_route.clone(),
         hero_height: data.hero_height,
         attachments: data.attachments.clone(),
         hero_half_tile: data.hero_half_tile,

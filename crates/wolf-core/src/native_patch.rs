@@ -20,16 +20,16 @@ use wolf_parsers::{DbRawDataRow, DbTypeDat};
 use crate::native_characters::{BuildNotes, CharacterBuild, LiveEvent};
 use crate::native_picture_templates::{SAMPLE_PICTURE, V3_PICTURE, v200_picture};
 use crate::native_stream::{
-    BGM_LEVELS_RUN, BgsChannelState, CdbRow, CdbType, Character, EventTail, MOVE_SPEED_AT,
-    MapEvent, NativeStream, Picture, Raw, RawText, SystemField, SystemPart, V200_FOG_AT,
-    V200_FOG_VARIABLES, V200_HERO_SHADOW_AT, V200_MASTER_VOLUME_VARIABLES, V200_PLAY_SECONDS_AT,
-    V200_SYSTEM_RUN, V200_WINDOW_AT, V200_WINDOW_VARIABLES, v200_follower_spacing_at,
-    v200_master_volumes_at, word_run_mut, write_system_fields,
+    BGM_LEVELS_RUN, BgsChannelState, CdbRow, CdbType, Character, EventTail, FORCED_FLAG_AT,
+    MOVE_SPEED_AT, MapEvent, NativeStream, Picture, ROUTE_INDEX_AT, Raw, RawText, SystemField,
+    SystemPart, V200_FOG_AT, V200_FOG_VARIABLES, V200_HERO_SHADOW_AT, V200_MASTER_VOLUME_VARIABLES,
+    V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN, V200_WINDOW_AT, V200_WINDOW_VARIABLES,
+    v200_follower_spacing_at, v200_master_volumes_at, word_run_mut, write_system_fields,
 };
 use crate::picture::{Anchor, BlendMode, PictureSource, RestoredPicture};
 use crate::save::{
-    MapTiles, PLAY_FRAMES_PER_SECOND, SYSTEM_PLAY_TIME, SaveData, SavedEvent, StateLayout,
-    global_number, numpad, saved_bgs,
+    MapTiles, PLAY_FRAMES_PER_SECOND, SYSTEM_PLAY_TIME, SaveData, SavedEvent, SavedRoute,
+    StateLayout, global_number, numpad, saved_bgs,
 };
 use crate::screen::ScreenTone;
 use crate::system_info::{SYSTEM_FOLLOWER_SPACING, SYSTEM_HERO_SHADOW};
@@ -330,6 +330,8 @@ impl NativeStream {
     /// (`NativeState` followers): a base from a game without followers holds
     /// none, and a save written over it would lose the ones on the map.
     fn patch_hero(&mut self, data: &SaveData, text: Text, elsewhere: bool) {
+        // The `0x7D` layout's route fields are left as the base has them.
+        let routes = self.layout != StateLayout::Version200;
         let hero = &mut self.hero_block.hero;
         let (x, y) = data.position;
         let tile = |half: i32| half.div_euclid(2);
@@ -362,6 +364,9 @@ impl NativeStream {
         }
         if let Some(height) = data.hero_height {
             patch_height(hero, height);
+        }
+        if routes {
+            patch_route(hero, data.hero_route.as_deref());
         }
         text.keep(&mut hero.graphic, data.party.sprite(0));
         for (slot, follower) in self.hero_block.followers.iter_mut().enumerate() {
@@ -578,6 +583,25 @@ fn keep_direction(engine: u8, stored: i16) -> i16 {
 
 /// The height off the ground (in the `0x7D` layout), the first word of the
 /// run that ends with the erased flag. A short run is left as it is.
+/// Writes the forced route the hero is on (the flag, the route and the index), or drops the flag the base holds when she is on none, which would otherwise hold her
+/// again after a load.
+fn patch_route(hero: &mut Character, route: Option<&SavedRoute>) {
+    if let Some(flag) = hero.raw_4e_56_57.bytes.get_mut(FORCED_FLAG_AT) {
+        *flag = u8::from(route.is_some());
+    }
+    let Some(saved) = route else {
+        return;
+    };
+    hero.route_7c.bytes = saved.route.to_record();
+    if let Some(word) = hero
+        .raw_counters
+        .bytes
+        .get_mut(ROUTE_INDEX_AT..ROUTE_INDEX_AT.saturating_add(2))
+    {
+        word.copy_from_slice(&i16::try_from(saved.index).unwrap_or(0).to_le_bytes());
+    }
+}
+
 fn patch_height(character: &mut Character, height: i32) {
     if let Some(word) = character.raw_c0_ba.bytes.first_chunk_mut::<4>() {
         *word = height.to_le_bytes();

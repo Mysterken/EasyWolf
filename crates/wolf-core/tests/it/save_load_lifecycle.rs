@@ -338,6 +338,7 @@ fn saves_written_read_back_and_loaded() {
             tiles: None,
             hero_opacity: None,
             hero_move_speed: None,
+            hero_route: None,
             hero_height: None,
             attachments: Default::default(),
             hero_half_tile: Some(wolf_core::HalfPoint { x: 6, y: 8 }),

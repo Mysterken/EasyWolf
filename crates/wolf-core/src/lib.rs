@@ -197,7 +197,7 @@ pub use random::{
 pub use save::{
     MapTiles, MapTileset, MemorySaves, NATIVE_MAGICS, NativeBase, NativePicture, NativeSave,
     NativeSkip, NativeTail, SaveData, SaveEntropy, SaveFileInfo, SaveFiles, SaveWrite, SavedBgs,
-    SavedEvent, Saves,
+    SavedEvent, SavedRoute, Saves,
 };
 pub use scene_manifest::{
     SceneDependencies, extract_command_dependencies, extract_scene_dependencies,

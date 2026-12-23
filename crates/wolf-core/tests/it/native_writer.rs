@@ -746,6 +746,55 @@ fn the_heros_move_speed_is_written_and_read_back() {
     });
 }
 
+/// The forced route the hero is on is written with its flag and a load reads it back; a save
+/// made after it ended drops the flag, so the loaded hero is not held again. The `0x7D` layout
+/// keeps neither.
+#[test]
+fn the_heros_forced_route_is_written_and_read_back() {
+    let route = wolf_core::SavedRoute {
+        route: wolf_parsers::MovementRoute {
+            unknown: [3, 3, 3, 0, 3],
+            flags: 1,
+            commands: vec![
+                wolf_parsers::RouteCommand {
+                    id: 29,
+                    args: vec![2],
+                },
+                wolf_parsers::RouteCommand {
+                    id: 36,
+                    args: Vec::new(),
+                },
+            ],
+        },
+        index: 1,
+    };
+    let all_slots = slots();
+    all_slots.iter().for_each(|slot| {
+        let (_memory, saves) = saves_with(slot);
+        let mut data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
+        let keeps_routes = slot.layout != StateLayout::Version200;
+        for wanted in [Some(route.clone()), None] {
+            data.hero_route = wanted.clone().map(Box::new);
+            assert_eq!(
+                saves.write_save(2, DEFAULT_SAVE_PATH, &data),
+                SaveWrite::Native,
+                "{}",
+                slot.name
+            );
+            data = saves
+                .load(2, DEFAULT_SAVE_PATH)
+                .expect("the new slot loads");
+            let expected = wanted.filter(|_| keeps_routes);
+            assert_eq!(
+                data.hero_route.as_deref(),
+                expected.as_ref(),
+                "{}",
+                slot.name
+            );
+        }
+    });
+}
+
 /// E2c: a bank's length is a constant of the game. A number beyond a bank,
 /// or in a bank the base lacks, is not written (the bank keeps the base's
 /// length) and the write reports it.

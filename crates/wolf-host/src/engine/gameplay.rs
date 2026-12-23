@@ -15,6 +15,7 @@ pub(super) enum FollowUp {
         direction: u8,
         hero_opacity: Option<u8>,
         hero_move_speed: Option<u8>,
+        hero_route: Option<Box<wolf_core::SavedRoute>>,
         /// The hero's height off the ground as the save holds it; `None` leaves hers.
         hero_height: Option<i32>,
         /// The pictures the save attaches to characters.
@@ -496,6 +497,18 @@ impl EngineHost {
         }
     }
 
+    /// A loaded game replaces the hero: no route of the game that ended in the load goes on (a
+    /// map transfer, by contrast, leaves the hero's route running). The route the save held her
+    /// on does: a menu that keeps her on a repeating route still holds her after the load.
+    fn restore_hero_route(&mut self, saved: Option<Box<wolf_core::SavedRoute>>) {
+        self.events.hero.cancel_forced_route();
+        if let Some(saved) = saved {
+            self.events
+                .hero
+                .restore_forced_route(saved.route, saved.index);
+        }
+    }
+
     /// Does what follows a transfer that `moved` the hero or did not.
     pub(super) fn finish_transfer(&mut self, follow_up: FollowUp, moved: bool) {
         match follow_up {
@@ -505,15 +518,14 @@ impl EngineHost {
                 direction,
                 hero_opacity,
                 hero_move_speed,
+                hero_route,
                 hero_height,
                 attachments,
                 followers,
                 masked_characters,
                 panorama,
             } => {
-                // A loaded game replaces the hero: no route of the game that ended in the load
-                // goes on (a map transfer, by contrast, leaves the hero's route running).
-                self.events.hero.cancel_forced_route();
+                self.restore_hero_route(hero_route);
                 // The panorama is the save's (system variable 66), not the one the loaded map's
                 // settings pick: -1 clears it on a map that keeps the current panorama.
                 if let Some(panorama) = panorama {

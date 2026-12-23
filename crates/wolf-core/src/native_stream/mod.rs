@@ -511,6 +511,9 @@ pub struct MapRecord {
 /// Where the route instruction pointer sits in [`Character::raw_counters`], which starts: after the four words.
 pub const ROUTE_INDEX_AT: usize = 8;
 
+/// Where the forced-route flag sits in [`Character::raw_4e_56_57`], after the word.
+pub const FORCED_FLAG_AT: usize = 2;
+
 /// Where the move speed sits in [`Character::raw_counters`]: the second of its first four
 /// words, after the move type.
 pub const MOVE_SPEED_AT: usize = 2;
