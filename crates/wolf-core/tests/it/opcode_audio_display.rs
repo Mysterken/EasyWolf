@@ -5,6 +5,7 @@ use pretty_assertions::assert_eq;
 use std::cell::RefCell;
 use std::rc::Rc;
 use wolf_core::system_info::SYSTEM_STRING_FIRST_CHOICE;
+use wolf_core::text_codes::encode_markers;
 use wolf_core::{ChoiceStyle, InlineImage};
 use wolf_core::{SpeechRequest, StringHost, StringServices};
 use wolf_parsers::WolfString;
@@ -66,6 +67,20 @@ fn a_message_is_written_to_system_string_25() {
     assert_eq!(
         vars.variables.system_string(SYSTEM_STRING_MESSAGE_TEXT),
         "Second"
+    );
+}
+
+/// A game's own message window copies system string 25 into a text picture, so the text codes
+/// of the message are still in it, compiled as Command 122 compiles a string.
+#[test]
+fn system_string_25_keeps_the_text_codes_of_the_message() {
+    let raw = "@3\n\\f[14]\\E<C>Tips \\v[10]\\!";
+    let (mut interpreter, mut vars) = run(&[message(raw)]);
+    vars.variables.globals.insert(10, 7);
+    let _signal = interpreter.resume(&NONE, &mut vars);
+    assert_eq!(
+        vars.variables.system_string(SYSTEM_STRING_MESSAGE_TEXT),
+        encode_markers("\\f[14]\\E<C>Tips 7\\!", |_, _| None)
     );
 }
 

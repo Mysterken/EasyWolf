@@ -51,11 +51,10 @@ fn show_message(cx: &Cmd<'_>, event: &mut RunningEvent, world: &mut EventWorld) 
     }
     let message = scope.message(raw, (*text_encoding, *frame_step), compat);
     let text = message.text.clone();
-    // System string 25 holds the text shown as Game.exe compiles it (the
-    // message controls as markers), for the game's own message window to copy.
+    let compiled = scope.compiled_message(raw);
     scope
         .vars
-        .set_system_string(SYSTEM_STRING_MESSAGE_TEXT, message.lines.compiled());
+        .set_system_string(SYSTEM_STRING_MESSAGE_TEXT, compiled);
     // a 101 whose next command is a 102 sets
     // that one up at once: the message and the
     // choice window are open together.
