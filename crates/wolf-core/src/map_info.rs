@@ -305,6 +305,8 @@ pub struct MapInfo {
     /// page shown, options, speeds, opacity, height; one per entry of
     /// [`Self::events`].
     pub looks: Vec<LiveEvent>,
+    /// The forced route each map event is on, in the same order as [`Self::events`].
+    pub event_routes: Vec<Option<crate::save::SavedRoute>>,
     /// The pages of the map's events, for a save of the map.
     pub pages: MapEventPages,
     /// Pixels per tile, for the screen position fields.

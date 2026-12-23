@@ -1471,6 +1471,7 @@ fn a_decoded_state_keeps_every_map_event_by_id_in_half_tiles() {
                 move_speed: Some(3),
                 height: 0,
                 tile: Some(-1),
+                forced_route: None,
             },
             SavedEvent {
                 id: 0,
@@ -1483,6 +1484,7 @@ fn a_decoded_state_keeps_every_map_event_by_id_in_half_tiles() {
                 move_speed: Some(3),
                 height: 0,
                 tile: Some(-1),
+                forced_route: None,
             },
         ]
     );
@@ -1613,6 +1615,7 @@ fn check_height_round_trip(layout: StateLayout) {
         move_speed: None,
         height,
         tile: None,
+        forced_route: None,
     };
     // A fresh stream's map ID is the sentinel -1: give the base the game's map, so the first
     // patch writes over its characters instead of rebuilding them.

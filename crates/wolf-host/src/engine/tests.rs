@@ -5414,6 +5414,7 @@ fn a_loaded_game_gives_the_hero_and_the_map_events_their_saved_heights() {
     };
     let saved_event = |height| wolf_core::SavedEvent {
         tile: None,
+        forced_route: None,
         id: 7,
         position: (2, 2),
         graphic: String::new(),

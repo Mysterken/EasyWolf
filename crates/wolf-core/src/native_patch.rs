@@ -302,8 +302,14 @@ impl NativeStream {
                 self.map.tiles_from_map_file = false;
             }
         }
+        // The `0x7D` layout's route fields are left as the base has them, and so is an event
+        // saved as running, whose route a load sets up again.
+        let routes = self.layout != StateLayout::Version200;
         for (event, saved) in self.map.events.iter_mut().zip(&data.events) {
             patch_event(&mut event.character, saved, text);
+            if routes && event.character.kind != 1 {
+                patch_route(&mut event.character, saved.forced_route.as_ref());
+            }
         }
     }
 
@@ -583,17 +589,17 @@ fn keep_direction(engine: u8, stored: i16) -> i16 {
 
 /// The height off the ground (in the `0x7D` layout), the first word of the
 /// run that ends with the erased flag. A short run is left as it is.
-/// Writes the forced route the hero is on (the flag, the route and the index), or drops the flag the base holds when she is on none, which would otherwise hold her
+/// Writes the forced route a character is on (the flag, the route and the index), or drops the flag the base holds when it is on none, which would otherwise hold it
 /// again after a load.
-fn patch_route(hero: &mut Character, route: Option<&SavedRoute>) {
-    if let Some(flag) = hero.raw_4e_56_57.bytes.get_mut(FORCED_FLAG_AT) {
+fn patch_route(character: &mut Character, route: Option<&SavedRoute>) {
+    if let Some(flag) = character.raw_4e_56_57.bytes.get_mut(FORCED_FLAG_AT) {
         *flag = u8::from(route.is_some());
     }
     let Some(saved) = route else {
         return;
     };
-    hero.route_7c.bytes = saved.route.to_record();
-    if let Some(word) = hero
+    character.route_7c.bytes = saved.route.to_record();
+    if let Some(word) = character
         .raw_counters
         .bytes
         .get_mut(ROUTE_INDEX_AT..ROUTE_INDEX_AT.saturating_add(2))

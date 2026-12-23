@@ -71,6 +71,7 @@ fn restored_events_stand_where_the_save_had_them() {
             move_speed: None,
             height: 0,
             tile: None,
+            forced_route: None,
         })
         .collect();
     runner.restore_events(&saved, &map.events);

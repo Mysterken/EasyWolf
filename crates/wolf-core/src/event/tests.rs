@@ -5296,6 +5296,7 @@ fn saved_events_go_back_where_a_save_had_them_by_id() {
         move_speed: None,
         height: 0,
         tile: None,
+        forced_route: None,
     };
     runner.restore_events(
         &[
@@ -5335,6 +5336,7 @@ fn a_saved_tile_event_keeps_its_tile_over_the_sheet_name_the_save_holds() {
         move_speed: None,
         height: 0,
         tile,
+        forced_route: None,
     };
     runner.restore_events(
         &[
@@ -5382,11 +5384,45 @@ fn a_saved_event_resumes_its_route_where_the_save_had_it() {
         move_speed: None,
         height: 0,
         tile: None,
+        forced_route: None,
     };
     runner.restore_events(&[saved(3, Some(4)), saved(7, None)], &events);
     assert_eq!(runner.actors[0].route_index(), 4);
     // A save without the pointer leaves the route at its start.
     assert_eq!(runner.actors[1].route_index(), 0);
+}
+
+#[test]
+fn a_saved_events_forced_route_goes_on_after_the_load() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let events = [visible(test_event(3, 1, 1, TRIGGER_ACTION_KEY, Vec::new()))];
+    let mut runner = runner_with(&[]);
+    runner.reset_actors(&events);
+    let mut route = hero_route(&[0]); // one step down
+    route.flags = 1; // repeating
+    runner.restore_events(
+        &[crate::save::SavedEvent {
+            id: 3,
+            position: (4, 4),
+            graphic: String::new(),
+            direction: 2,
+            erased: false,
+            live: None,
+            route_index: Some(0),
+            move_speed: None,
+            height: 0,
+            tile: None,
+            forced_route: Some(crate::save::SavedRoute { route, index: 0 }),
+        }],
+        &events,
+    );
+    let mut player = Player::new(4, 8);
+    let start = runner.actors[0].position();
+    for _ in 0..30 {
+        runner.tick(&mut player, &held(None, false), &events, &world);
+    }
+    assert!(runner.actors[0].position().y > start.y, "{start:?}");
 }
 
 #[test]
@@ -5408,6 +5444,7 @@ fn a_saved_event_keeps_the_page_graphic_and_a_facing_it_cannot_hold() {
             move_speed: None,
             height: 0,
             tile: None,
+            forced_route: None,
         }],
         &events,
     );
@@ -5445,6 +5482,7 @@ fn an_event_saved_erased_stays_erased_shows_no_page_and_never_starts() {
         move_speed: None,
         height: 0,
         tile: None,
+        forced_route: None,
     };
     runner.restore_events(&[saved(3, true), saved(7, true)], &events);
     assert!(runner.actors[0].is_erased() && runner.actors[1].is_erased());
@@ -5488,6 +5526,7 @@ fn an_event_saved_not_erased_runs_as_before() {
             move_speed: None,
             height: 0,
             tile: None,
+            forced_route: None,
         }],
         &events,
     );
@@ -5971,6 +6010,7 @@ fn a_half_tile_event_is_restored_to_its_saved_position() {
             move_speed: None,
             height: 0,
             tile: None,
+            forced_route: None,
         }],
         &events,
     );
