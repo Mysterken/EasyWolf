@@ -78,6 +78,22 @@ fn load_motion(
     Ok(())
 }
 
+/// The windows of stopped parallel events, when one is open: an answered one leaves nothing.
+fn save_left_windows(
+    w: &mut Writer,
+    common: &Option<EventInterpreter>,
+    map: &Option<EventInterpreter>,
+) {
+    let open = |run: &Option<EventInterpreter>| run.clone().filter(EventInterpreter::has_prompt);
+    let (common, map) = (open(common), open(map));
+    if common.is_some() || map.is_some() {
+        w.section(tags::LEFT_WINDOW, |w| {
+            common.save(w);
+            map.save(w);
+        });
+    }
+}
+
 impl EventRunner {
     /// Writes the core's sections: the runner's state, its world's and `player`'s.
     pub(crate) fn save_state_sections(&self, player: &Player, w: &mut Writer) {
@@ -178,6 +194,7 @@ impl EventRunner {
         if self.interpreter.close_requested() {
             w.section(tags::MESSAGE_CLOSE, |_| {});
         }
+        save_left_windows(w, &parallel.left, &parallel_events.left);
     }
 
     /// Reads the core's sections of `file` into the runner and `player`; `events` are the
@@ -234,6 +251,14 @@ impl EventRunner {
         if let Some(body) = file.section(tags::MESSAGE_CLOSE) {
             read_section(body, None, |_| Ok(()))?;
             self.interpreter.force_close_message();
+        }
+        // After the interpreters, which load with none.
+        if let Some(body) = file.section(tags::LEFT_WINDOW) {
+            read_section(body, Some(resolver), |r| {
+                self.parallel.left = r.load()?;
+                self.parallel_events.left = r.load()?;
+                Ok(())
+            })?;
         }
         self.pages = MapEventPages::of_events(events);
         self.world.map_event_names = events

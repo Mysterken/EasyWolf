@@ -657,7 +657,7 @@ impl EventRunner {
         self.interpreter.purge();
         self.world.abort_main_event = false;
         self.parallel.purge();
-        self.parallel_events.clear();
+        self.parallel_events.purge();
         self.marks.fill(false);
         self.world.reserved_common_event = None;
         self.world.start_requests.clear();

@@ -88,6 +88,9 @@ pub struct ParallelCommonEvents {
     /// The triggered events of the tick in progress, kept between ticks (empty then) so that
     /// listing them takes no allocation.
     listed: Vec<Arc<CommonEventDef>>,
+    /// The window of a run that was stopped while it was open: it stays up until the player
+    /// answers or closes it, and nothing resumes behind it. Saved in its own section.
+    pub(crate) left: Option<EventInterpreter>,
 }
 
 impl ParallelCommonEvents {
@@ -105,12 +108,13 @@ impl ParallelCommonEvents {
         }
         self.active.clear();
         self.listed.clear();
+        self.left = None;
     }
 
     /// Creates and destroys the live slots: a [`Trigger::ParallelAlways`]
     /// event gets one, a [`Trigger::Parallel`] one gets one while its
     /// condition holds, and loses it, its run stopped where it stands, once
-    /// the condition fails.
+    /// the condition fails. The window it had open stays.
     pub fn refresh(&mut self, world: &EventWorld, map_id: u32) {
         let scope = trigger_scope(map_id);
         for event in world.common_events.triggered() {
@@ -124,9 +128,21 @@ impl ParallelCommonEvents {
             } else if self.active.remove(&event.id)
                 && let Some(run) = self.runs.get_mut(&event.id)
             {
-                run.purge();
+                match run.take_window() {
+                    Some(window) => self.left = Some(window),
+                    None => run.purge(),
+                }
             }
         }
+    }
+
+    /// Every run that can hold a window: the stopped one's, then the live ones.
+    fn windows(&self) -> impl Iterator<Item = &EventInterpreter> {
+        self.left.iter().chain(self.runs.values())
+    }
+
+    fn windows_mut(&mut self) -> impl Iterator<Item = &mut EventInterpreter> {
+        self.left.iter_mut().chain(self.runs.values_mut())
     }
 
     /// Advances every active parallel common event ([`Self::refresh`]) by one
@@ -207,6 +223,7 @@ impl ParallelCommonEvents {
                 Some(signal @ InterpreterSignal::GameLoaded { .. }) => {
                     transfer = Some(signal);
                     self.runs.values_mut().for_each(EventInterpreter::purge);
+                    self.left = None;
                     break;
                 }
                 _ => {}
@@ -219,7 +236,7 @@ impl ParallelCommonEvents {
 
     /// [`EventInterpreter::advance_choice_window`] for every run.
     pub(crate) fn advance_choice_windows(&mut self) {
-        for run in self.runs.values_mut() {
+        for run in self.windows_mut() {
             if !run.choice_window_held() {
                 run.advance_choice_window();
             }
@@ -228,14 +245,14 @@ impl ParallelCommonEvents {
 
     /// True while a parallel common event's message or choice prompt waits for an answer.
     pub fn has_prompt(&self) -> bool {
-        self.runs.values().any(EventInterpreter::has_prompt)
+        self.windows().any(EventInterpreter::has_prompt)
     }
 
     /// Answers the open prompts of the parallel common events with `input`
     /// ([`EventInterpreter::answer_prompt`]). True if one was answered.
     pub fn answer_prompt(&mut self, input: &ControlInput, world: &EventWorld) -> bool {
         let mut answered = false;
-        for run in self.runs.values_mut().filter(|run| run.has_prompt()) {
+        for run in self.windows_mut().filter(|run| run.has_prompt()) {
             answered |= run.answer_prompt(input, world);
         }
         answered
@@ -243,7 +260,7 @@ impl ParallelCommonEvents {
 
     /// The message a parallel common event shows, the lowest event ID first.
     pub fn shown_message(&self) -> Option<&ShownMessage> {
-        self.runs.values().find_map(EventInterpreter::shown_message)
+        self.windows().find_map(EventInterpreter::shown_message)
     }
 
     /// True while parallel common event `id` is in a run.
@@ -267,19 +284,18 @@ impl ParallelCommonEvents {
 
     /// The run that has a choice prompt open, the lowest ID first.
     pub fn choosing(&self) -> Option<&EventInterpreter> {
-        self.runs.values().find(|run| run.choices().is_some())
+        self.windows().find(|run| run.choices().is_some())
     }
 
     /// [`Self::choosing`] for a caller that sets the prompt's cursor.
     pub fn choosing_mut(&mut self) -> Option<&mut EventInterpreter> {
-        self.runs.values_mut().find(|run| run.choices().is_some())
+        self.windows_mut().find(|run| run.choices().is_some())
     }
 
     /// The sound effects requested since the last call, by event ID, then
     /// oldest first.
     pub fn take_sounds(&mut self) -> Vec<SoundEffect> {
-        self.runs
-            .values_mut()
+        self.windows_mut()
             .flat_map(EventInterpreter::take_sounds)
             .collect()
     }
@@ -334,6 +350,8 @@ pub struct ParallelMapEvents {
     /// The command list each run starts again with, one copy per event: a page that ends starts
     /// again on the next tick, and shares this list instead of copying the page's.
     commands: BTreeMap<u32, Arc<CommandList>>,
+    /// As [`ParallelCommonEvents`]' `left`.
+    pub(crate) left: Option<EventInterpreter>,
 }
 
 impl ParallelMapEvents {
@@ -352,10 +370,29 @@ impl ParallelMapEvents {
             .collect();
     }
 
-    /// Stops every run (a new map was loaded).
+    /// Stops every run (a new map was loaded). An open window stays.
     pub fn clear(&mut self) {
+        self.keep_where(|_, _| false);
+        self.commands.clear();
+    }
+
+    /// Stops every run and closes its window (a game was loaded).
+    pub fn purge(&mut self) {
         self.runs.clear();
         self.commands.clear();
+        self.left = None;
+    }
+
+    fn windows(&self) -> impl Iterator<Item = &EventInterpreter> {
+        self.left
+            .iter()
+            .chain(self.runs.values().map(|(_, run)| run))
+    }
+
+    fn windows_mut(&mut self) -> impl Iterator<Item = &mut EventInterpreter> {
+        self.left
+            .iter_mut()
+            .chain(self.runs.values_mut().map(|(_, run)| run))
     }
 
     /// Advances the parallel pages shown this tick, in `pages` order (map
@@ -394,7 +431,14 @@ impl ParallelMapEvents {
     /// [`Self::keep`] for a caller that knows which `(event ID, page)` pairs are shown without
     /// listing them as pages.
     pub fn keep_where(&mut self, shown: impl Fn(u32, usize) -> bool) {
-        self.runs.retain(|id, (page, _)| shown(*id, *page));
+        let left = &mut self.left;
+        self.runs.retain(|id, (page, run)| {
+            let keep = shown(*id, *page);
+            if !keep && let Some(window) = run.take_window() {
+                *left = Some(window);
+            }
+            keep
+        });
     }
 
     /// One frame of `page`'s run, started again when idle; its
@@ -471,7 +515,7 @@ impl ParallelMapEvents {
 
     /// [`EventInterpreter::advance_choice_window`] for every run.
     pub(crate) fn advance_choice_windows(&mut self) {
-        for (_, run) in self.runs.values_mut() {
+        for run in self.windows_mut() {
             if !run.choice_window_held() {
                 run.advance_choice_window();
             }
@@ -480,14 +524,14 @@ impl ParallelMapEvents {
 
     /// True while a map event's parallel page has a message or choice prompt open.
     pub fn has_prompt(&self) -> bool {
-        self.runs.values().any(|(_, run)| run.has_prompt())
+        self.windows().any(EventInterpreter::has_prompt)
     }
 
     /// Answers the open prompts of the parallel pages with `input`
     /// ([`EventInterpreter::answer_prompt`]). True if one was answered.
     pub fn answer_prompt(&mut self, input: &ControlInput, world: &EventWorld) -> bool {
         let mut answered = false;
-        for (_, run) in self.runs.values_mut().filter(|(_, run)| run.has_prompt()) {
+        for run in self.windows_mut().filter(|run| run.has_prompt()) {
             answered |= run.answer_prompt(input, world);
         }
         answered
@@ -495,7 +539,7 @@ impl ParallelMapEvents {
 
     /// The message a map event's parallel page shows, the lowest event ID first.
     pub fn shown_message(&self) -> Option<&ShownMessage> {
-        self.runs.values().find_map(|(_, run)| run.shown_message())
+        self.windows().find_map(EventInterpreter::shown_message)
     }
 
     /// True while map event `event_id` runs its parallel page.
@@ -507,26 +551,19 @@ impl ParallelMapEvents {
 
     /// The run that has a choice prompt open, the lowest event ID first.
     pub fn choosing(&self) -> Option<&EventInterpreter> {
-        self.runs
-            .values()
-            .map(|(_, run)| run)
-            .find(|run| run.choices().is_some())
+        self.windows().find(|run| run.choices().is_some())
     }
 
     /// [`Self::choosing`] for a caller that sets the prompt's cursor.
     pub fn choosing_mut(&mut self) -> Option<&mut EventInterpreter> {
-        self.runs
-            .values_mut()
-            .map(|(_, run)| run)
-            .find(|run| run.choices().is_some())
+        self.windows_mut().find(|run| run.choices().is_some())
     }
 
     /// The sound effects requested since the last call, by event ID, then
     /// oldest first.
     pub fn take_sounds(&mut self) -> Vec<SoundEffect> {
-        self.runs
-            .values_mut()
-            .flat_map(|(_, run)| run.take_sounds())
+        self.windows_mut()
+            .flat_map(|run| run.take_sounds())
             .collect()
     }
 
@@ -550,9 +587,9 @@ impl ParallelMapEvents {
 }
 
 // The listed common events are a scratch list the tick refills.
-crate::savestate::codec::persist_struct!(ParallelCommonEvents { runs, active } skip { listed });
+crate::savestate::codec::persist_struct!(ParallelCommonEvents { runs, active } skip { listed, left });
 // The shared command lists are a cache: a run that starts again makes its own.
-crate::savestate::codec::persist_struct!(ParallelMapEvents { runs } skip { commands });
+crate::savestate::codec::persist_struct!(ParallelMapEvents { runs } skip { commands, left });
 
 #[cfg(test)]
 mod tests {

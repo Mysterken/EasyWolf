@@ -92,6 +92,9 @@ pub mod tags {
     /// Which followers and map events slide past a blocked diagonal. Optional: a state
     /// without it has none.
     pub const DIAGONAL_SLIDES: u16 = 13;
+    /// The message or question left open by a parallel event that has stopped: the parallel
+    /// common events', then the parallel map events'. Optional: a state without it has none.
+    pub const LEFT_WINDOW: u16 = 14;
     /// The first tag a host may use for its own sections.
     pub const HOST_FIRST: u16 = 0x100;
 }
