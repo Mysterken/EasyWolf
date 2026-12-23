@@ -553,3 +553,12 @@ fn a_missing_named_face_falls_to_fixed_pitch_only_for_a_v3_game_on_an_english_ho
     }
     assert!(!CompatProfile::latest().missing_named_face_falls_to_fixed_pitch());
 }
+
+#[test]
+fn variable_30_is_a_clock_reading_from_v224_on() {
+    assert!(CompatProfile::v200().stored_play_millis);
+    assert!(CompatProfile::from_adjusted_version(223, V230_GAME_DAT_FOOTER).stored_play_millis);
+    assert!(!CompatProfile::v224().stored_play_millis);
+    assert!(!CompatProfile::v369().stored_play_millis);
+    assert!(!CompatProfile::latest().stored_play_millis);
+}

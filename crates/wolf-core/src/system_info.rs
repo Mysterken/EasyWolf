@@ -1163,6 +1163,7 @@ impl SystemInfo {
         }
         vars.system.insert(SYSTEM_WINDOW_SCALING, 0);
         vars.pre_v220_system_variables = self.compat.pre_v220_system_variables;
+        vars.stored_play_millis = self.compat.stored_play_millis;
         vars.font_slot_strings = self.compat.font_slot_strings;
     }
 
