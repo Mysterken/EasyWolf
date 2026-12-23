@@ -34,6 +34,7 @@ use crate::typography_constants::STEM_DILATION_LOOKUP;
 mod cache;
 mod deferred;
 mod raster;
+mod substitute;
 
 use cache::GlyphCache;
 pub use deferred::FontReader;

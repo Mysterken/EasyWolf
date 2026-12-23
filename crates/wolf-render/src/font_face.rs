@@ -270,6 +270,12 @@ impl FontFace {
         }
     }
 
+    /// The face with no line gap, so none is added to a size asked for.
+    pub(crate) fn without_line_gap(mut self) -> Self {
+        self.line_gap = None;
+        self
+    }
+
     /// The baseline of a font the game asks for by name, below the top of a cell of `size`,
     /// in pixels `supersample` times smaller than the logical ones: `DxLib` draws glyphs on
     /// that grid and averages it, so the baseline may fall between two logical pixels. A face
