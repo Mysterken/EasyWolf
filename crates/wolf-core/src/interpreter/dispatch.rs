@@ -301,7 +301,7 @@ fn answer_waits(
     dismissed: &mut Option<ShownMessage>,
 ) -> bool {
     if event.choice.is_some() {
-        if event.message_holds_choice_window(&world.map_info.compat) {
+        if event.message_holds_choice_window() {
             return false;
         }
         // No typewriter runs in this call (the runner's tick does, in

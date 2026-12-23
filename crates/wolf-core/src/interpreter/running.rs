@@ -77,14 +77,12 @@ impl RunningEvent {
         false
     }
 
-    /// Before version 3 the message above the choices keeps their window closed: until it is all
-    /// shown, and at every `\!`, one that ends it included.
-    pub(super) fn message_holds_choice_window(&self, compat: &CompatProfile) -> bool {
-        compat.choice_waits_for_message
-            && self
-                .message
-                .as_ref()
-                .is_some_and(|message| !message.is_complete() || message.awaits_confirm())
+    /// The message above the choices keeps their window closed: until it is all shown, and at
+    /// every `\!`, one that ends it included.
+    pub(super) fn message_holds_choice_window(&self) -> bool {
+        self.message
+            .as_ref()
+            .is_some_and(|message| !message.is_complete() || message.awaits_confirm())
     }
 
     /// The message above the choices is not all shown yet.

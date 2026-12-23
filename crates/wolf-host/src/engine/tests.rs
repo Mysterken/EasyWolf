@@ -3204,22 +3204,20 @@ fn a_drag_does_nothing_while_a_hold_is_above_the_choices() {
         host.step();
     }
     assert!(host.message_awaits_confirm());
-    assert!(host.events.interpreter.choices().is_some());
+    assert!(
+        host.events.shown_choices().is_none(),
+        "no window at the hold"
+    );
     host.take_haptics();
-    let from = row_center(&host, 0);
-    let mut finger = Finger::at(&mut host, from);
-    let to = row_center(&host, 2);
-    finger.drag_to(&mut host, to, 2);
-    let below = off_the_rows(&host, true, 60);
-    finger.drag_to(&mut host, below, 2);
-    assert_eq!(cursor(&host), Some(0));
-    assert_eq!(host.take_haptics(), 0);
+    let mut finger = Finger::at(&mut host, (100, 100));
+    finger.drag_to(&mut host, (100, 300), 2);
     finger.lift(&mut host);
     assert!(
         host.message_awaits_confirm(),
         "a drag does not release the hold"
     );
     assert_eq!(cursor(&host), Some(0));
+    assert_eq!(host.take_haptics(), 0);
 }
 
 #[test]
