@@ -2299,3 +2299,30 @@ fn choice_box_measures_and_draws_per_option_font_and_size() {
     assert_eq!(style_at(&[], 3, (8, 1)), (0, 8));
     assert_eq!(style_at(&styles[0], 3, (8, 2)), (2, 32));
 }
+
+#[test]
+fn a_choice_row_sized_smaller_from_its_start_is_that_small() {
+    // A size named at the row's first character leaves no base-size text on the row; one named
+    // later does.
+    let fonts = vector_fonts();
+    let names = options(&["ab", "ab"]);
+    let small = |from| {
+        vec![ChoiceStyle {
+            from,
+            font: None,
+            size: Some(12),
+        }]
+    };
+    let layout = ChoiceLayout::scaled_with_images(
+        &fonts,
+        (320, 240),
+        &names,
+        (&[], &[small(0), small(1)]),
+        0,
+        SAMPLE_PLACEMENT,
+        1,
+    )
+    .unwrap();
+    let heights: Vec<u32> = layout.row_boxes.iter().map(|&(_, height)| height).collect();
+    assert_eq!(heights, [12, 16]);
+}
