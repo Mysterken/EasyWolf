@@ -332,6 +332,9 @@ pub struct CompatProfile {
     /// Command 124's "Moving?" field of the hero, a follower or an erased event stays 1 for a
     /// few ticks after the last movement ([`MOVING_GRACE_VERSION`]).
     pub moving_grace_window: bool,
+    /// Command 124 reads the facing a map event has turned to as the main event started
+    /// ([`START_FACING_READ_VERSION`]).
+    pub scripts_read_start_facing: bool,
     /// A held direction runs the touch check on the position the hero's step runs into before
     /// every step, open or not ([`TOUCH_ON_REFUSED_STEP_VERSION`]).
     pub touch_checks_every_step: bool,
@@ -418,6 +421,11 @@ impl HostLocale {
     }
 }
 
+/// The adjusted version (Ver 3.60) from which a script reads the facing a map event took as it
+/// started, or got back as it ended, in the same tick
+/// ([`CompatProfile::scripts_read_start_facing`]). Nothing older is known either way.
+pub const START_FACING_READ_VERSION: i32 = 360;
+
 /// The first data version whose system variable 30 is a clock reading. Executables up to v2.23
 /// keep a plain stored value there; v3.35 and later read the clock. Nothing is known between, so
 /// the clock reading starts at the first version after the last stored one.
@@ -477,6 +485,7 @@ impl CompatProfile {
             empty_line_skips_spacing: adjusted_version < EMPTY_LINE_SPACING_VERSION,
             unknown_font_takes_ui_face: adjusted_version >= UI_FONT_STAND_IN_VERSION,
             moving_grace_window: adjusted_version >= MOVING_GRACE_VERSION,
+            scripts_read_start_facing: adjusted_version >= START_FACING_READ_VERSION,
             touch_checks_every_step: adjusted_version < TOUCH_ON_REFUSED_STEP_VERSION,
             picture_box: if adjusted_version < INTEGER_PICTURE_BOX_VERSION {
                 PictureBox::FloatFloor

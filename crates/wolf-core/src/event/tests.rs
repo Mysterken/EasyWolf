@@ -4902,6 +4902,56 @@ fn reservations_relative_to_the_running_common_event() {
 }
 
 #[test]
+fn scripts_read_the_facing_a_started_or_ended_event_has_now() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    // Event 3 below the hero turns up (8) as it starts and back down (2) as it ends; it reads its
+    // own facing, and event 7, started the moment it ends, reads it again.
+    for (adjusted_version, during, after) in [(360, 8, 2), (359, 2, 8)] {
+        let events = [
+            visible(test_event(
+                3,
+                4,
+                5,
+                TRIGGER_ACTION_KEY,
+                vec![
+                    command(124, &[2_000_000, 0x1000, -1, 5]),
+                    message("Hi"),
+                    command(211, &[7]),
+                ],
+            )),
+            visible(test_event(
+                7,
+                2,
+                3,
+                TRIGGER_ACTION_KEY,
+                vec![command(124, &[2_000_001, 0x1000, 3, 5]), message("Seven")],
+            )),
+        ];
+        let mut runner = runner_with(&[]);
+        runner.compat = CompatProfile::from_adjusted_version(adjusted_version, 0xC4);
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        let scope = trigger_scope(runner.map_id);
+        assert_eq!(talk(&mut runner, &mut player, &events, &world), shown("Hi"));
+        assert_eq!(
+            runner.world.variables.get_int(scope, 2_000_000),
+            during,
+            "version {adjusted_version}"
+        );
+        assert_eq!(
+            confirm(&mut runner, &mut player, &events, &world),
+            shown("Seven")
+        );
+        assert_eq!(
+            runner.world.variables.get_int(scope, 2_000_001),
+            after,
+            "version {adjusted_version}"
+        );
+    }
+}
+
+#[test]
 fn command_211_marks_map_events_to_start() {
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);

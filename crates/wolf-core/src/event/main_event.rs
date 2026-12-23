@@ -108,6 +108,7 @@ impl EventRunner {
                     Self::hero_position(player),
                     self.character_settings.diagonal_sprites,
                 );
+                self.show_facing(index, event.id);
             }
             let scope = EventScope {
                 map_id: self.map_id,
@@ -203,6 +204,19 @@ impl EventRunner {
             && let Some(actor) = self.actors.get_mut(index)
         {
             actor.restore_facing();
+            self.show_facing(index, id);
+        }
+    }
+
+    /// Lets the rest of the tick's scripts read the way map event `event_id`, actor `index`,
+    /// faces now. The map information was taken before the main event turned it.
+    fn show_facing(&mut self, index: usize, event_id: u32) {
+        if self.compat.scripts_read_start_facing
+            && let Some(actor) = self.actors.get(index)
+        {
+            self.world
+                .map_info
+                .show_event_direction(event_id, numpad_digit(actor.body.facing));
         }
     }
 
