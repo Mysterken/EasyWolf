@@ -3076,6 +3076,32 @@ fn a_background_message_above_a_question_is_typed_before_the_window_opens() {
 }
 
 #[test]
+fn a_background_question_holds_the_hero() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let events = [test_event(
+        7,
+        1,
+        1,
+        TRIGGER_PARALLEL,
+        vec![choice_command(["Yes", "No"]), command(499, &[])],
+    )];
+    let mut runner = runner_with(&[]);
+    let mut player = Player::new(4, 4);
+    runner.tick(&mut player, &held(None, false), &events, &world);
+    assert!(runner.shown_choices().is_some());
+    for _ in 0..30 {
+        runner.tick(
+            &mut player,
+            &held(Some(Direction::Down), false),
+            &events,
+            &world,
+        );
+    }
+    assert_eq!((player.tile_x, player.tile_y), (4, 4));
+}
+
+#[test]
 fn the_main_events_choices_win_over_a_parallel_ones() {
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);
@@ -3086,22 +3112,17 @@ fn the_main_events_choices_win_over_a_parallel_ones() {
         TRIGGER_PARALLEL,
         vec![choice_command(["Parallel A", "Parallel B"])],
     );
-    let talker = visible(test_event(
+    let talker = test_event(
         3,
         4,
         5,
-        TRIGGER_ACTION_KEY,
+        TRIGGER_AUTORUN,
         vec![choice_command(["Main A", "Main B"])],
-    ));
+    );
     let events = [asker, talker];
     let mut runner = runner_with(&[]);
     let mut player = Player::new(4, 4);
     runner.tick(&mut player, &held(None, false), &events, &world);
-    assert_eq!(
-        runner.shown_choices().map(|p| p.options[0].as_str()),
-        Some("Parallel A")
-    );
-    talk(&mut runner, &mut player, &events, &world);
     assert_eq!(
         runner.shown_choices().map(|p| p.options[0].as_str()),
         Some("Main A"),

@@ -337,8 +337,11 @@ impl EventRunner {
     ) {
         // The next event started in the main event's step; one
         // still waiting (left over at the frame limit, or marked by a
-        // parallel event) holds the hero too.
-        let busy = self.main_event_pending(events) || self.parallel_message().is_some();
+        // parallel event) holds the hero too, as does a parallel event's open window.
+        let busy = self.main_event_pending(events)
+            || self.parallel_message().is_some()
+            || self.parallel_events.choosing().is_some()
+            || self.parallel.choosing().is_some();
         self.steer_hero(player, busy, &keys.control, events, collision);
         if keys.prompt_open {
             self.interpreter.answer_prompt(&keys.control, &self.world);
