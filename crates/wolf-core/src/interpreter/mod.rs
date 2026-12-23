@@ -656,6 +656,9 @@ pub struct EventWorld {
     /// ([`crate::system_info::CHOICE_KEY_INPUT_VERSION`]); set by the host
     /// from [`crate::SystemInfo::choice_reads_key_input`].
     pub choice_ignores_key_input: bool,
+    /// The message or choice window is some event's already: the game has one of each, so a
+    /// command that would open one waits for it. Kept by [`crate::EventRunner`] during an update.
+    pub window_taken: bool,
     /// The game's data is below version 2.30: command 126's "Key Input" table releases the
     /// disabled confirm, cancel and sub keys at the source, so the message
     /// window and command 123 miss them too

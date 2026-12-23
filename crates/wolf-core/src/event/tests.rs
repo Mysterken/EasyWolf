@@ -3102,14 +3102,14 @@ fn a_background_question_holds_the_hero() {
 }
 
 #[test]
-fn the_main_events_choices_win_over_a_parallel_ones() {
+fn a_second_question_waits_for_the_window_the_first_one_holds() {
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);
-    let asker = test_event(
-        7,
-        1,
-        1,
-        TRIGGER_PARALLEL,
+    let asker = triggered_common_event(
+        5,
+        0x23,
+        2_000_001,
+        0,
         vec![choice_command(["Parallel A", "Parallel B"])],
     );
     let talker = test_event(
@@ -3117,28 +3117,36 @@ fn the_main_events_choices_win_over_a_parallel_ones() {
         4,
         5,
         TRIGGER_AUTORUN,
-        vec![choice_command(["Main A", "Main B"])],
+        vec![
+            message("Main?"),
+            choice_command(["Main A", "Main B"]),
+            command(401, &[2]),
+            at(1, command(121, &[2_000_000, 1, 0, 0x100])),
+            command(401, &[3]),
+            command(499, &[]),
+        ],
     );
-    let events = [asker, talker];
-    let mut runner = runner_with(&[]);
+    let events = [talker];
+    let mut runner = runner_with(&[asker]);
     let mut player = Player::new(4, 4);
     runner.tick(&mut player, &held(None, false), &events, &world);
-    assert_eq!(
-        runner.shown_choices().map(|p| p.options[0].as_str()),
-        Some("Main A"),
-        "the window belongs to the main event while it asks"
+    assert_eq!(runner.message(), Some("Main?"));
+    assert!(runner.interpreter.choices().is_some());
+    assert!(
+        runner.parallel.choosing().is_none(),
+        "one choice window for every event"
     );
-    // The cursor the host sets is the main prompt's, not the parallel run's.
-    assert!(runner.set_choice_cursor(1));
-    assert_eq!(runner.interpreter.choices().map(|p| p.cursor), Some(1));
+    type_out(&mut runner, &mut player, &events, &world);
+    idle_choice_opening(&mut runner, &mut player, &events, &world);
+    runner.tick(&mut player, &held(None, true), &events, &world);
     assert_eq!(
-        runner
-            .parallel_events
-            .choosing()
-            .and_then(|run| run.choices())
-            .map(|p| p.cursor),
-        Some(0)
+        runner.interpreter.choices(),
+        None,
+        "the press answers it alone"
     );
+    // The window is free: the main event goes on and the other question opens.
+    runner.tick(&mut player, &held(None, false), &events, &world);
+    assert_eq!(v(&runner, 0), 1);
 }
 
 #[test]
