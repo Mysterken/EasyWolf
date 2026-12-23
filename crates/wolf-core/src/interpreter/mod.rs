@@ -1428,6 +1428,10 @@ fn sync_hero_info(map_info: &mut MapInfo, vars: &VariableStore) {
     // Character queries read the drawn shadows: a shadow written this tick shows from the
     // next ([`VariableStore::latch_shadows`]), but a load mid-run latches at once.
     map_info.show_shadows(&vars.drawn_shadows);
+    // A map event's shadow has no such delay: the next command reads what was written.
+    for (event_id, shadow) in vars.pending_event_shadows() {
+        map_info.show_event_shadow(event_id, shadow);
+    }
     if vars.has_camera_writes() {
         map_info.camera = vars.camera;
     }
