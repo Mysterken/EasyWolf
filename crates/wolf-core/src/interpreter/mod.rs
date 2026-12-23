@@ -811,6 +811,34 @@ pub struct ChoiceStyle {
     pub size: Option<i32>,
 }
 
+/// `runs` of one choice row, opening in the font and size `held` from the rows before it where
+/// the row's first character sets none of its own; `held` becomes what holds after the row.
+fn carry_choice_style(
+    held: &mut (Option<i32>, Option<i32>),
+    mut runs: Vec<ChoiceStyle>,
+) -> Vec<ChoiceStyle> {
+    let (font, size) = *held;
+    match runs.first_mut().filter(|run| run.from == 0) {
+        Some(run) => {
+            run.font = run.font.or(font);
+            run.size = run.size.or(size);
+        }
+        None if font.is_some() || size.is_some() => runs.insert(
+            0,
+            ChoiceStyle {
+                from: 0,
+                font,
+                size,
+            },
+        ),
+        None => {}
+    }
+    for run in &runs {
+        *held = (run.font.or(held.0), run.size.or(held.1));
+    }
+    runs
+}
+
 /// The `\font[n]` and `\f[n]` codes of `text`, in order, with where each takes effect among the
 /// characters of [`ExpandedText::plain`].
 fn choice_styles(text: &ExpandedText) -> Vec<ChoiceStyle> {

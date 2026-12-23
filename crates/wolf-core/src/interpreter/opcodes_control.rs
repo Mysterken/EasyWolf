@@ -539,6 +539,8 @@ pub(super) fn choice_prompt(
             .vars
             .set_system_string(SYSTEM_STRING_FIRST_CHOICE.saturating_add(n), String::new());
     }
+    // The rows are one text in Game.exe's window: a font or size code holds for the rows after it.
+    let mut held_style = (None, None);
     for (index, (case, raw)) in (FIRST_CHOICE_CASE..)
         .zip(command.str_args.iter().take(count))
         .enumerate()
@@ -573,7 +575,10 @@ pub(super) fn choice_prompt(
             });
             colors.push(choice_colors(&expanded));
             images.push(choice_images(&expanded));
-            styles.push(choice_styles(&expanded));
+            styles.push(carry_choice_style(
+                &mut held_style,
+                choice_styles(&expanded),
+            ));
             cases.push(case);
         }
     }
