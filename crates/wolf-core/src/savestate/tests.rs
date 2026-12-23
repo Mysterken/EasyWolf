@@ -197,6 +197,65 @@ fn state_of(runner: &EventRunner, player: &Player) -> Vec<u8> {
 }
 
 #[test]
+fn a_left_window_round_trips_and_can_still_be_answered() {
+    let events = events();
+    let page = ParallelPage {
+        event_id: 7,
+        page: 0,
+        commands: &events[0].pages[0].commands,
+    };
+    let restore = |bytes: &[u8]| {
+        let mut restored = EventRunner::new();
+        restored.world.common_events = common_events();
+        StateFile::parse(bytes)
+            .unwrap()
+            .restore_core(
+                &mut restored,
+                &mut Player::new(0, 0),
+                &self::events(),
+                &mut resolver,
+            )
+            .unwrap();
+        restored
+    };
+    for from_common in [false, true] {
+        let (mut runner, player) = busy_runner();
+        let input = ControlInput::default();
+        runner
+            .parallel_events
+            .run_page(&page, &input, &mut runner.world, MAP);
+        // A map change stops the run; its message stays.
+        runner.parallel_events.clear();
+        if from_common {
+            runner.parallel.left = runner.parallel_events.left.take();
+        }
+        assert_eq!(runner.message(), Some("Hello"));
+        let bytes = state_of(&runner, &player);
+        let file = StateFile::parse(&bytes).unwrap();
+        assert!(file.section(tags::LEFT_WINDOW).is_some());
+        let mut restored = restore(&bytes);
+        assert_eq!(restored.message(), Some("Hello"));
+
+        let mut confirm = ControlInput::default();
+        confirm.pressed.action = true;
+        // The message types out, then a press closes it.
+        for press in (0..100).map(|frame| frame % 2 == 0) {
+            let keys = if press { &confirm } else { &input };
+            restored
+                .parallel_events
+                .answer_prompt(keys, &restored.world);
+            restored.parallel.answer_prompt(keys, &restored.world);
+        }
+        assert_eq!(restored.message(), None);
+        // Answered, it is saved no more.
+        let bytes = state_of(&restored, &player);
+        let file = StateFile::parse(&bytes).unwrap();
+        assert!(file.section(tags::LEFT_WINDOW).is_none());
+        assert_eq!(restore(&bytes).message(), None);
+    }
+}
+
+#[test]
 fn a_waiting_close_request_round_trips_and_an_older_state_has_none() {
     let (mut runner, player) = busy_runner();
     // The main event runs the map page that shows a message.

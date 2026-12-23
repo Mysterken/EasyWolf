@@ -153,17 +153,24 @@ fn a_parallel_message_is_shown_and_holds_the_hero() {
 #[test]
 fn the_hero_walks_again_once_the_parallel_message_is_closed() {
     let mut host = host();
-    // The message once: a parallel page whose event is gone after it (the page ends its run, and
-    // the map has no event to start it again once it is removed).
     support::place_events(&mut host, vec![barrier_message()]);
     support::run(&mut host, 5);
     assert!(host.events.shown_message().is_some());
+    // The event is gone from the map: its message stays until the player closes it.
     support::place_events(&mut host, Vec::new());
-    support::run(&mut host, 5);
+    support::run(&mut host, 100);
     assert!(
-        host.events.shown_message().is_none(),
-        "an event that stopped takes its message with it"
+        host.events.shown_message().is_some(),
+        "the window stays after its event"
     );
+    host.input = InputSnapshot {
+        action: true,
+        ..InputSnapshot::NONE
+    };
+    host.step();
+    host.input = InputSnapshot::NONE;
+    support::run(&mut host, 5);
+    assert!(host.events.shown_message().is_none(), "confirm closes it");
     let before = hero(&host);
     hold_down(&mut host, 60);
     assert_ne!(hero(&host), before, "the hero walks");

@@ -1151,6 +1151,25 @@ impl EventInterpreter {
         self.carried_input = None;
     }
 
+    /// Stops the run as [`Self::purge`] does, but hands over its open window: a run that only
+    /// holds the message or question, to be answered and never resumed. `None`, with the run
+    /// left alone, when it has no window open.
+    pub(crate) fn take_window(&mut self) -> Option<Self> {
+        if !self.has_prompt() {
+            return None;
+        }
+        let mut running = self.running.take()?;
+        running.frames.clear();
+        let window = Self {
+            running: Some(running),
+            sounds: std::mem::take(&mut self.sounds),
+            parallel: true,
+            ..Self::default()
+        };
+        self.purge();
+        Some(window)
+    }
+
     /// Returns whether a command list is being run.
     pub fn is_running(&self) -> bool {
         self.running.is_some()

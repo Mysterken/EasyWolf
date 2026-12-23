@@ -3172,6 +3172,157 @@ fn a_parallel_common_events_choices_are_shown_too() {
     assert_eq!(runner.shown_choices().map(|p| p.cursor), Some(1));
 }
 
+// ---- a window whose background event stopped ---------------------------
+
+/// Runs only while V[1] == 0, turns V[1] on, then does `rest`.
+fn self_stopping(rest: Vec<EventCommand>) -> Vec<EventCommand> {
+    let mut list = vec![command(121, &[2_000_001, 1, 0, 0])];
+    list.extend(rest);
+    list
+}
+
+/// The window of an event that has stopped holds the hero and takes a confirm; the commands
+/// after it never run.
+fn closes_the_left_window(
+    runner: &mut EventRunner,
+    player: &mut Player,
+    events: &[WolfMapEvent],
+    world: &MapCollision<'_>,
+) {
+    let down = held(Some(Direction::Down), false);
+    for _ in 0..30 {
+        runner.tick(player, &down, events, world);
+    }
+    assert_eq!(runner.message(), Some("Still here?"));
+    assert_eq!((player.tile_x, player.tile_y), (4, 4), "the hero is held");
+    type_out(runner, player, events, world);
+    runner.tick(player, &held(None, true), events, world);
+    runner.tick(player, &held(None, false), events, world);
+    assert_eq!(runner.message(), None, "confirm closes it");
+    for _ in 0..30 {
+        runner.tick(player, &down, events, world);
+    }
+    assert_ne!((player.tile_x, player.tile_y), (4, 4), "the hero is free");
+    assert_eq!(v(runner, 0), 0, "nothing after the window runs");
+}
+
+fn after_the_window() -> EventCommand {
+    command(121, &[2_000_000, 9, 0, 0])
+}
+
+#[test]
+fn a_message_stays_open_when_its_common_events_condition_turns_false() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let list = self_stopping(vec![message("Still here?"), after_the_window()]);
+    let mut runner = runner_with(&[triggered_common_event(5, 0x22, 2_000_001, 0, list)]);
+    let mut player = Player::new(4, 4);
+    runner.tick(&mut player, &held(None, false), &[], &world);
+    closes_the_left_window(&mut runner, &mut player, &[], &world);
+}
+
+/// A parallel page that stops being the event's page once it has set V[1].
+fn page_that_leaves(rest: Vec<EventCommand>) -> WolfMapEvent {
+    let mut event = test_event(7, 1, 1, TRIGGER_PARALLEL, self_stopping(rest));
+    event.pages.push(
+        test_event(7, 1, 1, TRIGGER_ACTION_KEY, vec![])
+            .pages
+            .remove(0),
+    );
+    require(&mut event, 1, 2_000_001, 1);
+    event
+}
+
+#[test]
+fn a_message_stays_open_when_its_map_event_changes_page() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let events = [page_that_leaves(vec![
+        message("Still here?"),
+        after_the_window(),
+    ])];
+    let mut runner = runner_with(&[]);
+    let mut player = Player::new(4, 4);
+    runner.tick(&mut player, &held(None, false), &events, &world);
+    closes_the_left_window(&mut runner, &mut player, &events, &world);
+}
+
+#[test]
+fn a_message_stays_open_over_a_map_change() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let events = [test_event(
+        7,
+        1,
+        1,
+        TRIGGER_PARALLEL,
+        vec![message("Still here?"), after_the_window()],
+    )];
+    let mut runner = runner_with(&[]);
+    let mut player = Player::new(4, 4);
+    runner.tick(&mut player, &held(None, false), &events, &world);
+    runner.map_id = 2;
+    runner.reset_actors(&[]);
+    closes_the_left_window(&mut runner, &mut player, &[], &world);
+}
+
+#[test]
+fn a_left_question_opens_takes_an_answer_and_lets_the_waiting_event_ask() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let leaver = triggered_common_event(
+        5,
+        0x22,
+        2_000_001,
+        0,
+        self_stopping(vec![
+            message("Still here?"),
+            choice_command(["Yes", "No"]),
+            command(401, &[2]),
+            at(1, after_the_window()),
+            command(499, &[]),
+        ]),
+    );
+    let waiter = triggered_common_event(6, 0x22, 2_000_001, 1, vec![message("Next")]);
+    let mut runner = runner_with(&[leaver, waiter]);
+    let mut player = Player::new(4, 4);
+    runner.tick(&mut player, &held(None, false), &[], &world);
+    for _ in 0..200 {
+        if runner.shown_choices().is_some() {
+            break;
+        }
+        runner.tick(&mut player, &held(None, false), &[], &world);
+    }
+    assert_eq!(runner.message(), Some("Still here?"), "the waiter waits");
+    assert!(runner.set_choice_cursor(1));
+    assert!(runner.set_choice_cursor(0));
+    idle_choice_opening(&mut runner, &mut player, &[], &world);
+    runner.tick(&mut player, &held(None, true), &[], &world);
+    runner.tick(&mut player, &held(None, false), &[], &world);
+    assert_eq!(runner.shown_choices(), None);
+    assert_eq!(runner.message(), Some("Next"));
+    assert_eq!(v(&runner, 0), 0, "the answer goes nowhere");
+}
+
+#[test]
+fn a_load_drops_a_left_window() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let events = [page_that_leaves(vec![message("Still here?")])];
+    let list = self_stopping(vec![message("Still here?")]);
+    let common = triggered_common_event(5, 0x22, 2_000_001, 0, list);
+    for (events, common) in [(&events[..], Vec::new()), (&[][..], vec![common])] {
+        let mut runner = runner_with(&common);
+        let mut player = Player::new(4, 4);
+        for _ in 0..3 {
+            runner.tick(&mut player, &held(None, false), events, &world);
+        }
+        assert_eq!(runner.message(), Some("Still here?"));
+        runner.purge_execution_state();
+        assert_eq!(runner.message(), None);
+    }
+}
+
 // ---- autorun and parallel common events --------------------------------
 
 fn runner_with(events: &[wolf_parsers::CommonEvent]) -> EventRunner {
