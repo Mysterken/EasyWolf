@@ -188,7 +188,7 @@ use wolf_core::{
     VideoAudioState,
 };
 use wolf_host::library::load_game_fonts;
-use wolf_host::{AssetLoader, EngineHost, EntryKey, open_dir_files};
+use wolf_host::{AssetLoader, EngineHost, EntryKey, MemoryGameFolder, open_dir_files};
 use wolf_parsers::WolfEncoding;
 
 use wolf_tools::game_data;
@@ -3942,6 +3942,15 @@ fn start_host(
     if let Some(mode) = options.picture_text {
         host.fonts.borrow().set_picture_text(mode);
     }
+    // The folder an event lists has to show the seed's files too, as the game folder of a
+    // player does; commands 220..222 use `saves`, which the replay reads back.
+    let folder = Rc::new(MemoryGameFolder::new(host.files.clone()));
+    for file in saves.list("Save") {
+        if let Some(bytes) = saves.file(&file.name) {
+            folder.write(&file.name, &bytes);
+        }
+    }
+    host.set_game_folder(folder);
     host.set_save_files(Rc::new(saves));
     // Before the first tick: boot and title draws are on the tape too.
     if let Some(tape) = &options.tape {
@@ -6633,6 +6642,23 @@ mod tests {
         assert_eq!(saves.file("Save/System.sav"), Some(b"sys".to_vec()));
         assert_eq!(saves.file("Save/Other.txt"), None);
         assert_eq!(seeded_saves(None).file("Save/System.sav"), None);
+    }
+
+    #[test]
+    fn the_seeded_saves_show_in_a_listing_of_the_save_folder() {
+        let scratch = Scratch::new("seed_listing");
+        seed_folder(
+            &scratch,
+            &[("SaveData01.sav", b"one"), ("System.sav", b"sys")],
+        );
+        let seed = SeedSave::load(&scratch.0, &seeded_script())
+            .unwrap()
+            .unwrap();
+        let options = options_with_tape(None);
+        let saves = seeded_saves(Some(&seed));
+        let (host, _) = start_host(&blank_project(), saves, &options, None).unwrap();
+        let listed = host.events.world.strings.list_folder("Save").unwrap();
+        assert_eq!(listed, ["SaveData01.sav", "System.sav"]);
     }
 
     #[test]
