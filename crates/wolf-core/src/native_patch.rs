@@ -23,8 +23,9 @@ use crate::native_stream::{
     BGM_LEVELS_RUN, BgsChannelState, CdbRow, CdbType, Character, EventTail, FORCED_FLAG_AT,
     MOVE_SPEED_AT, MapEvent, NativeStream, Picture, ROUTE_INDEX_AT, Raw, RawText, SystemField,
     SystemPart, V200_FOG_AT, V200_FOG_VARIABLES, V200_HERO_SHADOW_AT, V200_MASTER_VOLUME_VARIABLES,
-    V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN, V200_WINDOW_AT, V200_WINDOW_VARIABLES,
-    v200_follower_spacing_at, v200_master_volumes_at, word_run_mut, write_system_fields,
+    V200_MESSAGE_FIELDS, V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN, V200_WINDOW_AT,
+    V200_WINDOW_VARIABLES, v200_follower_spacing_at, v200_master_volumes_at, word_run_mut,
+    write_system_fields,
 };
 use crate::picture::{Anchor, BlendMode, PictureSource, RestoredPicture};
 use crate::save::{
@@ -1076,6 +1077,13 @@ fn patch_v200_system_record(raw: &mut Raw, data: &SaveData, seconds: Option<i32>
             .filter_map(|(word, n)| Some((word, data.variables.system.get(&n)?)));
         for (word, value) in live {
             *word = value.to_le_bytes();
+        }
+    }
+    // And the other message and choice window variables, so a load finds them as the game
+    // left them.
+    for (n, at, field) in V200_MESSAGE_FIELDS {
+        if let Some(&value) = data.variables.system.get(&n) {
+            field.write(&mut raw.bytes, at, value);
         }
     }
     // And the hero's shadow, system variable 36, a 16-bit word: a variable the engine never

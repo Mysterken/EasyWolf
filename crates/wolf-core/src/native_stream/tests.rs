@@ -936,3 +936,47 @@ fn a_stored_color_word_of_the_same_percent_is_kept() {
     assert_eq!(picture.rgb_color(), [110, 0, 150]);
     assert_eq!(&picture.raw_240_effects.bytes[..8], &words[..8]);
 }
+
+#[test]
+fn the_0x7d_layout_gives_the_message_and_choice_window_variables() {
+    // (variable, byte in the record, width)
+    let fields = [
+        (0, 26, 4),
+        (5, 141, 2),
+        (6, 143, 2),
+        (7, 58, 4),
+        (8, 94, 4),
+        (9, 149, 4),
+        (10, 157, 4),
+        (11, 153, 4),
+        (14, 161, 1),
+        (17, 46, 4),
+        (18, 50, 4),
+        (19, 54, 4),
+    ];
+    let mut stream =
+        NativeStream::fresh(StateLayout::Version200, WolfEncoding::ShiftJis, None).unwrap();
+    for part in &mut stream.system.parts {
+        if let SystemPart::Raw(raw) = part
+            && raw.name == V200_SYSTEM_RUN
+        {
+            for (value, &(_, at, width)) in (21i32..).zip(&fields) {
+                raw.bytes[at..at + width].copy_from_slice(&value.to_le_bytes()[..width]);
+            }
+        }
+    }
+    let held: std::collections::BTreeMap<u32, i32> =
+        stream.system.system_variables().into_iter().collect();
+    for (value, &(n, _, _)) in (21i32..).zip(&fields) {
+        assert_eq!(held.get(&n), Some(&value), "variable {n}");
+    }
+    // Each is written where it is read.
+    for (value, &(n, _, _)) in (41i32..).zip(&fields) {
+        assert!(stream.system.set_system_variable(n, value), "variable {n}");
+    }
+    let held: std::collections::BTreeMap<u32, i32> =
+        stream.system.system_variables().into_iter().collect();
+    for (value, &(n, _, _)) in (41i32..).zip(&fields) {
+        assert_eq!(held.get(&n), Some(&value), "variable {n}");
+    }
+}
