@@ -731,6 +731,10 @@ fn choice_windows_render_where_game_exe_centers_them() {
     // window's top; margins of 8; "Yes" / "No" are 48 x 38 in 16-pixel
     // text, so the window is (128, 48), 64 x 54.
     let border = wolf_render::dialog::WINDOW_OUTER;
+    // The window opens once the message above it is all shown.
+    while host.events.shown_choices().is_none() {
+        host.step();
+    }
     host.render();
     // The message window draws no frame.
     assert_ne!(host.framebuffer.get_pixel(4, 170), Some(border));

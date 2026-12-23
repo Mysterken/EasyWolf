@@ -143,9 +143,6 @@ pub const AY_RESETS_LINE_HEIGHT_VERSION: i32 = 220;
 /// message's last character. The executables up to v2.24 stop before it.
 pub const RUBY_WHOLE_MESSAGE_VERSION: i32 = 226;
 
-/// The first adjusted version whose choice window shows while the message above it still types.
-pub const CHOICE_WITH_MESSAGE_VERSION: i32 = 300;
-
 /// Below this version (3.66) a line holding nothing takes no line spacing.
 pub const EMPTY_LINE_SPACING_VERSION: i32 = 366;
 
@@ -244,9 +241,6 @@ pub struct CompatProfile {
     /// [`CHOICE_MARGIN_VERSION`] and a footer other than [`V2_GAME_DAT_FOOTER`]; the negation
     /// of the legacy choice window ([`crate::SystemInfo::legacy_choice_window`]).
     pub choice_margins_enabled: bool,
-    /// A choice window opened together with the message above it is not there until that message
-    /// is all shown, `\!` stops included: before version 3.
-    pub choice_waits_for_message: bool,
     /// The choice window lets through only the keys command 126 leaves enabled
     /// ([`CHOICE_KEY_INPUT_VERSION`]); below it every key moves and answers it.
     pub choice_reads_key_input: bool,
@@ -457,7 +451,6 @@ impl CompatProfile {
             find_path_defaults_to_map_loop: adjusted_version >= FIND_PATH_LOOP_VERSION,
             shift_v2_tile_passability_slots: adjusted_version < SLOT_SHIFT_VERSION,
             choice_margins_enabled: !legacy_choice_window,
-            choice_waits_for_message: adjusted_version < CHOICE_WITH_MESSAGE_VERSION,
             choice_reads_key_input: adjusted_version >= CHOICE_KEY_INPUT_VERSION,
             basic_keys_follow_key_input: legacy_choice_window,
             message_showing_is_sampled: legacy_choice_window,
@@ -565,7 +558,6 @@ impl CompatProfile {
             // The minor part is the version's digits as written: v2.24 is 24, v2.264 is 264.
             self.ruby_drops_last_byte =
                 version.is_pre_v220_game() || (version.major == 2 && version.minor < 100);
-            self.choice_waits_for_message = version.is_pre_v220_game() || version.major < 3;
             self.empty_sub_font_default = version.major > 3
                 || (version.major == 3 && version.minor >= EMPTY_SUB_FONT_DEFAULT_FIRST_BUILD);
             self.font_slot_strings = version.major > 3

@@ -20,7 +20,6 @@ use std::sync::Arc;
 use crate::audio::SoundEffect;
 use crate::command_list::CommandList;
 use crate::common_event::{CommonEventDef, Trigger};
-use crate::compat::CompatProfile;
 use crate::interpreter::{
     AnomalyCounters, ControlInput, EventInterpreter, EventWorld, InterpreterSignal,
     MAX_COMMANDS_PER_RESUME, RouteResume, UnsupportedCommand,
@@ -205,9 +204,9 @@ impl ParallelCommonEvents {
     }
 
     /// [`EventInterpreter::advance_choice_window`] for every run.
-    pub(crate) fn advance_choice_windows(&mut self, compat: &CompatProfile) {
+    pub(crate) fn advance_choice_windows(&mut self) {
         for run in self.runs.values_mut() {
-            if !run.choice_window_held(compat) {
+            if !run.choice_window_held() {
                 run.advance_choice_window();
             }
         }
@@ -455,9 +454,9 @@ impl ParallelMapEvents {
     }
 
     /// [`EventInterpreter::advance_choice_window`] for every run.
-    pub(crate) fn advance_choice_windows(&mut self, compat: &CompatProfile) {
+    pub(crate) fn advance_choice_windows(&mut self) {
         for (_, run) in self.runs.values_mut() {
-            if !run.choice_window_held(compat) {
+            if !run.choice_window_held() {
                 run.advance_choice_window();
             }
         }

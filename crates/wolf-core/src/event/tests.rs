@@ -2548,8 +2548,8 @@ fn choices_take_cursor_and_cancel_presses() {
 }
 
 #[test]
-fn a_choice_below_a_message_opens_once_the_message_is_all_shown_before_v3() {
-    // The question stops at a `\!`: up to 2.x there is no choice window until the rest of it
+fn a_choice_below_a_message_opens_once_the_message_is_all_shown() {
+    // The question stops at a `\!`: there is no choice window until the rest of it
     // has shown, and a press that passes a stop cannot answer.
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);
@@ -2583,7 +2583,7 @@ fn a_choice_below_a_message_opens_once_the_message_is_all_shown_before_v3() {
         }
     }
     assert_eq!(runner.shown_choices().map(|p| p.cursor), Some(0));
-    assert_eq!(open(300).0.shown_choices().map(|p| p.cursor), Some(0));
+    assert_eq!(open(300).0.shown_choices(), None, "in every version");
     // The window only starts to open then: a press two updates later is not an answer yet.
     let (mut runner, mut player) = open(224);
     runner.tick(&mut player, &held(None, true), &events, &world);
@@ -2685,7 +2685,7 @@ fn a_message_before_choices_shows_with_them_and_they_wait_for_the_typewriter() {
     }
     // ...and once it is all shown the window answers new presses.
     type_out(&mut runner, &mut player, &events, &world);
-    runner.tick(&mut player, &held(None, false), &events, &world);
+    idle_choice_opening(&mut runner, &mut player, &events, &world);
     runner.tick(&mut player, &down, &events, &world);
     assert_eq!(runner.interpreter.choices().map(|p| p.cursor), Some(1));
     runner.tick(&mut player, &held(None, false), &events, &world);
@@ -2750,9 +2750,10 @@ fn system_variable_20_follows_the_choice_cursor() {
     runner.tick(&mut player, &held(None, false), &events, &world);
     assert_eq!(runner.world.variables.system_var(20), -1, "no window");
     talk(&mut runner, &mut player, &events, &world);
-    assert_eq!(runner.world.variables.system_var(20), 0, "opened");
+    assert_eq!(runner.world.variables.system_var(20), -1, "below the text");
     type_out(&mut runner, &mut player, &events, &world);
-    runner.tick(&mut player, &held(None, false), &events, &world);
+    idle_choice_opening(&mut runner, &mut player, &events, &world);
+    assert_eq!(runner.world.variables.system_var(20), 0, "opened");
     runner.tick(
         &mut player,
         &held(Some(Direction::Down), false),

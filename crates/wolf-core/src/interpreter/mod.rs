@@ -1209,11 +1209,11 @@ impl EventInterpreter {
         self.running.as_ref()?.choice.as_ref()
     }
 
-    /// The prompt whose window is there to see: [`Self::choices`], except while `compat` keeps
-    /// it closed until the message above it is all shown.
-    pub(crate) fn shown_choices(&self, compat: &CompatProfile) -> Option<&ChoicePrompt> {
+    /// The prompt whose window is there to see: [`Self::choices`], except while the message
+    /// above it is not all shown.
+    pub(crate) fn shown_choices(&self) -> Option<&ChoicePrompt> {
         let event = self.running.as_ref()?;
-        if event.message_holds_choice_window(compat) {
+        if event.message_holds_choice_window() {
             return None;
         }
         event.choice.as_ref()
@@ -1293,12 +1293,12 @@ impl EventInterpreter {
         }
     }
 
-    /// Whether `compat` keeps the open choice's window closed below its message, which also
-    /// keeps its opening from starting.
-    pub(crate) fn choice_window_held(&self, compat: &CompatProfile) -> bool {
+    /// Whether the open choice's window is kept closed below its message, which also keeps its
+    /// opening from starting.
+    pub(crate) fn choice_window_held(&self) -> bool {
         self.running
             .as_ref()
-            .is_some_and(|event| event.message_holds_choice_window(compat))
+            .is_some_and(RunningEvent::message_holds_choice_window)
     }
 
     /// True while a message or choice prompt waits for an answer.
@@ -1331,7 +1331,7 @@ impl EventInterpreter {
             // The message above the choices keeps typing; the window waits
             // for it. Up to 2.x it looks before the message takes this press,
             // so the press that finishes the message is not also an answer.
-            let held = event.message_holds_choice_window(&world.map_info.compat);
+            let held = event.message_holds_choice_window();
             if let Some(message) = &mut event.message {
                 message.update_above_choices(pressed);
                 self.sounds.extend(message.take_sounds());

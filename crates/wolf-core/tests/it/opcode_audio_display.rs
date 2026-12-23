@@ -433,6 +433,7 @@ fn choices_open_with_the_message_before_them() {
     // the 101 sets the 102 after it up at once.
     let (mut interpreter, mut vars) = run(&innkeeper());
     let signal = interpreter.resume(&NONE, &mut vars);
+    finish_typing(&mut interpreter, &vars);
     past_opening(&mut interpreter);
     assert_eq!(
         signal,
@@ -506,6 +507,7 @@ fn cancel_follows_the_prompt_rule() {
     // 0x32: cancel = the second choice.
     let (mut interpreter, mut vars) = run(&innkeeper());
     interpreter.resume(&NONE, &mut vars);
+    finish_typing(&mut interpreter, &vars);
     past_opening(&mut interpreter);
     assert_eq!(interpreter.resume(&CANCEL, &mut vars), shown("Bye"));
 
