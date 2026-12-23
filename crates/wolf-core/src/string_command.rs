@@ -19,6 +19,7 @@ use crate::interpreter::parse_leading_int;
 use crate::map_info::MapInfo;
 use crate::picture::{PictureSource, Pictures};
 use crate::speech;
+use crate::text_codes::without_markers;
 use crate::xy_array::XyPath;
 
 mod image_pixel;
@@ -305,7 +306,7 @@ const NOT_FOUND: &str = "<<NotFound>>";
 ///   (Game.exe turns the expander's markers back into codes,
 ///   which our strings never hold);
 /// - `<<GET_STRING_WIDTH_COUNT>>text`: its width ([`text_width`]) after
-///   each `\` becomes `X` and the line breaks go;
+///   each `\` becomes `X` and the line breaks and compiled text codes go;
 /// - `<<GET_MAPEVENT_ID_FROM_NAME>>name`, `<<GET_MAPEVENT_NAME_FROM_ID>>id`:
 ///   the map event of the map shown by name (the last of a name wins,
 ///   `-1` when none) or by ID (`<<NotFound>>`);
@@ -354,7 +355,8 @@ fn run_special(
         return Some("<<Error>> Missing \">>\"".to_owned());
     }
     if let Some(rest) = text.strip_prefix(WIDTH) {
-        let rest: String = rest
+        // A backslash counts, written out or compiled; no other code does.
+        let rest: String = without_markers(&rest.replace("\u{1}\u{2}\u{1}", "X"))
             .chars()
             .filter(|&c| c != '\r' && c != '\n')
             .map(|c| if c == '\\' { 'X' } else { c })
