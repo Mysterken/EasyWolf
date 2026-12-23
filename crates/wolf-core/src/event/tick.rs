@@ -229,8 +229,10 @@ impl EventRunner {
         {
             self.interpreter.advance_choice_window();
         }
-        self.parallel.advance_choice_windows();
-        self.parallel_events.advance_choice_windows();
+        self.parallel
+            .advance_choice_windows(&self.world.map_info.compat);
+        self.parallel_events
+            .advance_choice_windows(&self.world.map_info.compat);
         // What the parallel interpreters read: the same keys, and the tap walk's step as held.
         // The hero, the windows and the main event keep `control`.
         let read_control = self
