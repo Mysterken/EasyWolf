@@ -529,8 +529,9 @@ impl EventRunner {
     /// game's game-over screen, a common event a parallel map event calls) answers to the keys on
     /// its own ([`EventInterpreter::resume`]); only the drawing needs it named.
     pub fn shown_choices(&self) -> Option<&ChoicePrompt> {
+        let compat = &self.world.map_info.compat;
         self.interpreter
-            .choices()
+            .shown_choices(compat)
             .or_else(|| self.parallel_events.choosing()?.choices())
             .or_else(|| self.parallel.choosing()?.choices())
     }

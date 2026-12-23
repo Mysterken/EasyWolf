@@ -2548,6 +2548,55 @@ fn choices_take_cursor_and_cancel_presses() {
 }
 
 #[test]
+fn a_choice_below_a_message_opens_once_the_message_is_all_shown_before_v3() {
+    // The question stops at a `\!`: up to 2.x there is no choice window until the rest of it
+    // has shown, and a press that passes a stop cannot answer.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut prompt = command(102, &[0x32]);
+    prompt.str_args = ["Yes", "No"].map(wolf_parsers::WolfString::new).to_vec();
+    let script = vec![
+        message("Ready?\\!\nReally?\\!"),
+        prompt,
+        command(401, &[2]),
+        command(401, &[3]),
+        command(499, &[]),
+    ];
+    let events = [visible(test_event(0, 4, 5, TRIGGER_ACTION_KEY, script))];
+    let open = |adjusted_version: i32| {
+        let mut runner = EventRunner::new();
+        runner.compat = CompatProfile::from_adjusted_version(adjusted_version, 0xC4);
+        let mut player = Player::new(4, 4);
+        talk(&mut runner, &mut player, &events, &world);
+        for _ in 0..60 {
+            runner.tick(&mut player, &held(None, false), &events, &world);
+        }
+        (runner, player)
+    };
+    let (mut runner, mut player) = open(224);
+    assert_eq!(runner.shown_choices(), None, "held at the stop");
+    // Past the first stop, then past the one that ends the message.
+    for _ in 0..2 {
+        runner.tick(&mut player, &held(None, true), &events, &world);
+        for _ in 0..60 {
+            runner.tick(&mut player, &held(None, false), &events, &world);
+        }
+    }
+    assert_eq!(runner.shown_choices().map(|p| p.cursor), Some(0));
+    assert_eq!(open(300).0.shown_choices().map(|p| p.cursor), Some(0));
+    // The window only starts to open then: a press two updates later is not an answer yet.
+    let (mut runner, mut player) = open(224);
+    runner.tick(&mut player, &held(None, true), &events, &world);
+    for _ in 0..60 {
+        runner.tick(&mut player, &held(None, false), &events, &world);
+    }
+    for confirm in [true, false, true, false] {
+        runner.tick(&mut player, &held(None, confirm), &events, &world);
+    }
+    assert!(runner.shown_choices().is_some());
+}
+
+#[test]
 fn held_choice_cursors_repeat_by_the_key_repeat_and_the_frame_step() {
     // The cursor reads the 4-dir code with key repeat:
     // the press, then system variable 15's wait (16),
@@ -2986,6 +3035,40 @@ fn a_parallel_map_events_choices_are_the_choice_window_and_answer_to_the_keys() 
     assert_eq!(v(&runner, 0), 2, "the second case");
     // The page is parallel, so it asks again from the top: a fresh prompt on its first row.
     assert_eq!(runner.shown_choices().map(|p| p.cursor), Some(0));
+}
+
+#[test]
+fn a_parallel_events_question_can_be_answered_before_v3() {
+    // Its message is not typed, so it must not keep the choice window below it closed.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let asker = test_event(
+        7,
+        1,
+        1,
+        TRIGGER_PARALLEL,
+        vec![
+            message("Take the tutorial?"),
+            choice_command(["Yes", "No"]),
+            command(401, &[2]),
+            at(1, command(121, &[2_000_000, 1, 0, 0x100])),
+            command(401, &[3]),
+            command(499, &[]),
+        ],
+    );
+    let events = [asker];
+    let mut runner = runner_with(&[]);
+    runner.compat = CompatProfile::from_adjusted_version(224, 0xC4);
+    let mut player = Player::new(4, 4);
+    runner.tick(&mut player, &held(None, false), &events, &world);
+    assert!(runner.shown_choices().is_some());
+    // The window reads keys once it has opened.
+    for _ in 0..6 {
+        runner.tick(&mut player, &held(None, false), &events, &world);
+    }
+    runner.tick(&mut player, &held(None, true), &events, &world);
+    runner.tick(&mut player, &held(None, false), &events, &world);
+    assert_eq!(v(&runner, 0), 1);
 }
 
 #[test]
