@@ -831,6 +831,25 @@ pub fn strip_markers(text: &str) -> String {
     out
 }
 
+/// `text` with every compiled marker taken out, the escaped backslash's too; all else
+/// stays as written.
+pub(crate) fn without_markers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find(MARKER_START) {
+        let (before, code) = rest.split_at(index);
+        out.push_str(before);
+        rest = if let Some((_, len)) = decode_marker(code) {
+            code.get(len..).unwrap_or_default()
+        } else {
+            out.push(MARKER_START);
+            code.get(MARKER_START.len_utf8()..).unwrap_or_default()
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
 /// `raw` with its value codes replaced by `value(name, arg)` where that
 /// returns a value; formatting codes, tags and `\\` stay as written.
 ///

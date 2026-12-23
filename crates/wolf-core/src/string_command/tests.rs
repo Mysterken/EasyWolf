@@ -88,6 +88,12 @@ fn byte_and_width_counts() {
     // Full-width 2, half-width katakana 1, `\` 1, line breaks 0.
     let width = "<<GET_STRING_WIDTH_COUNT>>あｱa\\\r\n";
     assert_eq!(run(width, &common, &[]).as_deref(), Some("5"));
+    // Text codes count nothing, so a game can size a window to the text it shows.
+    let coded = crate::text_codes::encode_markers(
+        "<<GET_STRING_WIDTH_COUNT>>\\f[20]\\my[-3]\\c[4]ab\\\\c",
+        |_, _| None,
+    );
+    assert_eq!(run(&coded, &common, &[]).as_deref(), Some("4"));
     assert_eq!(
         run("<<GET_STRING_BYTE_COUNT", &common, &[]).as_deref(),
         Some("<<Error>> Missing \">>\"")
