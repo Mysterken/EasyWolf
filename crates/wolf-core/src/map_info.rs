@@ -381,6 +381,18 @@ impl MapInfo {
         }
     }
 
+    /// Shows `direction` (numpad) as the way map event `event_id` faces, as the character
+    /// queries read it.
+    pub(crate) fn show_event_direction(&mut self, event_id: u32, direction: u8) {
+        if let Some(character) = self
+            .events
+            .iter_mut()
+            .find(|character| character.event.is_some_and(|event| event.id == event_id))
+        {
+            character.direction = direction;
+        }
+    }
+
     /// Puts party follower `follower` at rest on half tile `at` at once, as command 130 does
     /// before the runner places the real follower, so a command 124 on the next command reads
     /// the new place. `false` when the map information has no such follower.
