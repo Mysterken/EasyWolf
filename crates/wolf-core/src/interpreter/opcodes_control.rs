@@ -597,6 +597,7 @@ pub(super) fn choice_prompt(
         cancel: ChoiceCancel::from_code((header >> 4) & 0x0F),
         cases,
         at,
+        opening: CHOICE_OPENING_UPDATES,
     })
 }
 /// Command 112, confirmed in Game.exe: `int_args[0]`

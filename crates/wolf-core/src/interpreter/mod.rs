@@ -910,7 +910,14 @@ pub struct ChoicePrompt {
     cases: Vec<i32>,
     /// Index of the `102` command in the top frame.
     at: usize,
+    /// Updates left, the one that opened it included, before the window reads keys or the
+    /// mouse ([`CHOICE_OPENING_UPDATES`]). A saved prompt does not keep it.
+    opening: u8,
 }
+
+/// The update that opens a choice window and the four after it: the window reads no input on
+/// any of them.
+const CHOICE_OPENING_UPDATES: u8 = 5;
 
 /// The rows of a [`ChoicePrompt`] as a window draws them: the options, then their colors, images
 /// and font codes.
@@ -1234,6 +1241,18 @@ impl EventInterpreter {
     pub(crate) fn close_requested(&self) -> bool {
         self.shown_message()
             .is_some_and(ShownMessage::close_requested)
+    }
+
+    /// One update of the open choice window's opening: the runner calls this as each update
+    /// begins, as must a host that drives an interpreter itself.
+    pub fn advance_choice_window(&mut self) {
+        if let Some(prompt) = self
+            .running
+            .as_mut()
+            .and_then(|event| event.choice.as_mut())
+        {
+            prompt.opening = prompt.opening.saturating_sub(1);
+        }
     }
 
     /// True while a message or choice prompt waits for an answer.
