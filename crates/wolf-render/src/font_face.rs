@@ -259,12 +259,13 @@ impl FontFace {
         }
     }
 
-    /// [`Self::gdi_em`] of a font the game asks for by name: a face with a
-    /// line gap is asked for again, taller ([`LineGap`]).
+    /// [`Self::gdi_em`] of a font the game asks for by name: a face with leading (a line
+    /// gap, or a Windows cell taller than its em) is asked for again, taller ([`LineGap`]).
+    /// The second height is a whole number of rows, so the em may come out under `height`.
     pub(crate) fn slot_em(&self, height: i32) -> f32 {
         // A supersampled text size is far below the 2^24 an `f32` holds exactly.
         #[allow(clippy::as_conversions, clippy::cast_precision_loss)]
-        match self.line_gap {
+        match self.line_gap.or_else(|| self.internal_leading()) {
             Some(gap) => gap.cell(i64::from(height)).em as f32,
             None => self.gdi_em(height as f32),
         }
@@ -274,6 +275,21 @@ impl FontFace {
     pub(crate) fn without_line_gap(mut self) -> Self {
         self.line_gap = None;
         self
+    }
+
+    /// A face without a line gap whose Windows cell is taller than its em, as the
+    /// [`LineGap`] of no excess.
+    fn internal_leading(&self) -> Option<LineGap> {
+        let extent = i64::from(self.win_extent?);
+        // An `OS/2` table's units per em is a whole number of at most 65535.
+        #[allow(clippy::as_conversions, clippy::cast_possible_truncation)]
+        let units_per_em = self.units_per_em as i64;
+        (extent > units_per_em).then(|| LineGap {
+            excess: 0,
+            extent,
+            units_per_em,
+            win_ascent: i64::from(self.win_ascent.unwrap_or_default()),
+        })
     }
 
     /// The baseline of a font the game asks for by name, below the top of a cell of `size`,

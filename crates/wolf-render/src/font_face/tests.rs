@@ -49,6 +49,17 @@ fn gdi_sizes_a_face_by_its_windows_cell_only_when_the_cell_is_shorter_than_the_e
 }
 
 #[test]
+fn a_cell_taller_than_the_em_is_asked_for_again_in_whole_rows() {
+    // A cell of 920 + 291 on an em of 1000 and no line gap, 80 rows: an em of 66, a leading
+    // of 14, so a second font of 96 rows (80 * 80 / 66, truncated) and an em of 79.
+    let tall = face_with_os2(os2(4, 0, (920, -280), (920, 291)));
+    assert_eq!(tall.slot_em(80), 79.0);
+    // No leading, no second font.
+    let flat = face_with_os2(os2(4, 0, (800, -200), (800, 200)));
+    assert_eq!(flat.slot_em(80), 80.0);
+}
+
+#[test]
 fn the_character_map_name_and_advances_come_from_the_tables() {
     let face = FontFace::from_bytes(&synthetic_font("Test Sans"), 0).unwrap();
     assert_eq!(face.name(), Some("Test Sans"));
