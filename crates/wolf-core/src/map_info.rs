@@ -285,6 +285,8 @@ pub struct MapInfo {
     pub size: (i32, i32),
     /// The hero's data.
     pub hero: CharacterInfo,
+    /// The forced route the hero is on, for a save of the map.
+    pub hero_route: Option<crate::save::SavedRoute>,
     /// The party's followers, slots 1..=5, for a save of the map.
     pub followers: Vec<FollowerPlace>,
     /// The party's followers as command 124 reads them (character IDs `-3..=-7`, in slot

@@ -5012,6 +5012,7 @@ fn loading_a_save_ends_the_event_and_moves_the_hero() {
             tiles: None,
             hero_opacity: None,
             hero_move_speed: None,
+            hero_route: None,
             hero_half_tile: None,
             followers: Vec::new(),
             hero_height: None,

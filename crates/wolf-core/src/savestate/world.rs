@@ -33,7 +33,9 @@ persist_in_place!(MapInfo {
     pages,
     grid,
     masked_characters,
-    compat
+    compat,
+    // Told again every tick from the hero's route.
+    hero_route
 });
 
 /// Writes and reads a list of plain fields of the world, in order.

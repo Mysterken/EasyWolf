@@ -969,6 +969,8 @@ pub enum InterpreterSignal {
         /// The move speed the save's hero block holds (`None` for an engine save), which the host
         /// gives the hero back.
         hero_move_speed: Option<u8>,
+        /// The forced route a Game.exe save holds the hero on, which the host puts her back on.
+        hero_route: Option<Box<crate::save::SavedRoute>>,
         /// The hero's exact half tile, which a Game.exe save holds (`None` for an engine
         /// save: the hero then stands on the tile `x`, `y`).
         hero_half_tile: Option<HalfPoint>,

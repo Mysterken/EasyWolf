@@ -714,6 +714,26 @@ impl EventActor {
         self.host_route = false;
     }
 
+    /// Puts the character back on the forced route a save held it on, at its command `index`,
+    /// without running anything: the next tick goes on from there.
+    pub fn restore_forced_route(&mut self, route: MovementRoute, index: usize) {
+        self.forced = Some(ForcedRoute {
+            route,
+            index,
+            common_event: None,
+        });
+        self.host_route = false;
+    }
+
+    /// The forced route a save keeps and the index of its next command. A route the host gave
+    /// (a tap walk) is none of the game's and is left out.
+    pub(crate) fn saved_route(&self) -> Option<(&MovementRoute, usize)> {
+        self.forced
+            .as_ref()
+            .filter(|_| !self.host_route)
+            .map(|forced| (&forced.route, forced.index))
+    }
+
     /// The forced route running, if any, as it was given: a host that gave
     /// the route reads it to tell its own from one an event gave since.
     pub fn forced_route(&self) -> Option<&MovementRoute> {

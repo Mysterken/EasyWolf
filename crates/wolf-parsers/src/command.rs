@@ -143,6 +143,44 @@ fn skip_command_extra(p: &mut Payload<'_>, footer: CommandFooter) -> ParserResul
     Ok(())
 }
 
+impl MovementRoute {
+    /// Reads a route record held on its own, as a save keeps a character's route: the five
+    /// leading bytes, the flags, then the counted commands. Bytes after the last command are
+    /// an error.
+    pub fn from_record(bytes: &[u8]) -> ParserResult<Self> {
+        let mut p = Cursor::new(bytes);
+        let route = read_route(&mut p, "saved route")?;
+        if usize::try_from(p.position()).ok() != Some(bytes.len()) {
+            return Err(ParserError::CorruptedData {
+                file: "saved route",
+                details: "bytes left after the last command".to_owned(),
+            });
+        }
+        Ok(route)
+    }
+
+    /// The record [`Self::from_record`] reads back. A command with more than 255 arguments
+    /// keeps its first 255.
+    pub fn to_record(&self) -> Vec<u8> {
+        let mut out = self.unknown.to_vec();
+        out.push(self.flags);
+        out.extend_from_slice(
+            &u32::try_from(self.commands.len())
+                .unwrap_or(0)
+                .to_le_bytes(),
+        );
+        for command in &self.commands {
+            let args = u8::try_from(command.args.len()).unwrap_or(u8::MAX);
+            out.extend_from_slice(&[command.id, args]);
+            for arg in command.args.iter().take(usize::from(args)) {
+                out.extend_from_slice(&arg.to_le_bytes());
+            }
+            out.extend_from_slice(&ROUTE_COMMAND_TERMINATOR);
+        }
+        out
+    }
+}
+
 fn read_route(p: &mut Payload<'_>, file: &'static str) -> ParserResult<MovementRoute> {
     let mut unknown = [0u8; 5];
     p.read_exact(&mut unknown)?;

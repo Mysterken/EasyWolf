@@ -248,6 +248,13 @@ impl EventRunner {
             tile_tag: i32::from(collision.tile_tag(hero_position.x, hero_position.y)),
             solid: false,
         };
+        let route = self.hero.saved_route();
+        if info.hero_route.as_ref().map(|at| (&at.route, at.index)) != route {
+            info.hero_route = route.map(|(route, index)| crate::save::SavedRoute {
+                route: route.clone(),
+                index,
+            });
+        }
         info.followers.clear();
         info.followers
             .extend(player.followers.iter().map(|follower| FollowerPlace {

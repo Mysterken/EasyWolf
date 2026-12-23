@@ -54,6 +54,8 @@ struct Spec {
     erased: bool,
     /// In the `0x7D` layout: the height off the ground.
     height: i32,
+    /// On a forced route, a repeating one of the single command 36.
+    forced: bool,
 }
 
 const fn spec(id: i32, half: (i32, i32), graphic: &'static str, direction: i16) -> Spec {
@@ -66,6 +68,7 @@ const fn spec(id: i32, half: (i32, i32), graphic: &'static str, direction: i16) 
         route_index: 0,
         erased: false,
         height: 0,
+        forced: false,
     }
 }
 
@@ -97,8 +100,15 @@ fn character(w: &mut W, layout: StateLayout, c: &Spec) {
     w.i16(0);
     w.i16(c.direction);
     w.i16(1);
-    w.zeros(2); // The record's next fields
-    route(w, usize::from(c.rich));
+    w.u8(u8::from(c.forced)); // The record's next fields
+    w.zeros(1); // The record's next fields
+    if c.forced {
+        w.0.extend_from_slice(&[3, 3, 3, 0, 3, 1]);
+        w.i32(1);
+        w.0.extend_from_slice(&[36, 0, 1, 0]);
+    } else {
+        route(w, usize::from(c.rich));
+    }
     route(w, 0);
     w.zeros(8);
     w.i16(c.route_index); // The record's next fields
@@ -1380,6 +1390,7 @@ fn native_character(
         route_index: 0,
         opacity: u8::MAX,
         move_speed: 3,
+        forced_route: None,
         masked: false,
         tile: -1,
         attachments: Vec::new(),
@@ -2616,4 +2627,38 @@ fn a_save_keeps_attached_pictures_and_event_tiles_through_a_write_and_a_load() {
         assert_eq!(loaded.attachments, data.attachments, "{layout:?}");
         assert_eq!(loaded.events[0].tile, Some(400), "{layout:?}");
     }
+}
+
+#[test]
+fn a_saved_forced_route_of_the_hero_is_read() {
+    let hero = Spec {
+        forced: true,
+        ..spec(-2, (30, 46), "CharaChip/Hero.png", 2)
+    };
+    let (events, followers) = (events(), followers());
+    let bytes = build(&Stream {
+        layout: StateLayout::Version300,
+        map_id: 12,
+        camera: (352, 960),
+        size: (2, 3, 2),
+        events: &events,
+        bgm: "",
+        hero: &hero,
+        followers: &followers,
+    });
+    let state = NativeSave::new(
+        SaveHeaderRecord {
+            title_raw: b"T\0".to_vec(),
+            version_magic: 0xA0,
+        },
+        bytes,
+        [1, 2, 3],
+    )
+    .native_state()
+    .unwrap();
+    let saved = state.hero.forced_route.expect("the hero is on a route");
+    assert_eq!((saved.route.flags, saved.index), (1, 0));
+    assert_eq!(saved.route.commands.len(), 1);
+    assert_eq!(saved.route.commands[0].id, 36);
+    assert!(state.followers.iter().all(|f| f.forced_route.is_none()));
 }

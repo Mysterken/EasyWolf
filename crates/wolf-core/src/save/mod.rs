@@ -39,7 +39,7 @@ use wolf_parsers::save_cipher::{
     NativeSaveCipher, RECORD_DELIMITER, SaveCipherError, SaveHeaderRecord, V3Mode,
 };
 use wolf_parsers::text::{WolfEncoding, WolfString, decode_shift_jis};
-use wolf_parsers::{DbRawDataRow, DbTypeDat, DbValueIndex, WolfMap};
+use wolf_parsers::{DbRawDataRow, DbTypeDat, DbValueIndex, MovementRoute, WolfMap};
 
 use crate::audio::bgm_pitch_percent;
 use crate::collision::NO_TILE;
@@ -48,8 +48,8 @@ use crate::map_info::FollowerPlace;
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::native_patch::{PatchRefusal, PatchReport};
 use crate::native_stream::{
-    BgsChannelState, CdbRow, Character, MOVE_SPEED_AT, NativeStream, Picture, ROUTE_INDEX_AT,
-    RawText, StateReader, SystemPart,
+    BgsChannelState, CdbRow, Character, FORCED_FLAG_AT, MOVE_SPEED_AT, NativeStream, Picture,
+    ROUTE_INDEX_AT, RawText, StateReader, SystemPart,
 };
 use crate::party::{PARTY_SLOTS, Party};
 use crate::picture::{
@@ -694,6 +694,9 @@ pub struct SaveData {
     /// back, so a hero slowed by the event that ended in the load (a game-over event sets
     /// speed 1 before its game over) walks at the saved speed again.
     pub hero_move_speed: Option<u8>,
+    /// The forced route the hero is on: read from a Game.exe save, or the running game's when it
+    /// saves. `None` without one, and for an engine save.
+    pub hero_route: Option<Box<SavedRoute>>,
     /// The hero's height off the ground, read from a Game.exe save's hero block or taken from
     /// the running game when saving, and written to a Game.exe save; `None` for an engine save,
     /// which leaves the hero as she is.
@@ -714,6 +717,15 @@ pub struct SaveData {
 /// two compare equal (as [`Saves`] do).
 #[derive(Debug, Clone, Default)]
 pub struct NativeBase(pub Option<Rc<NativeSave>>);
+
+/// A forced route (command 201) a Game.exe save holds a character on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedRoute {
+    /// The route as it was given, its flags included.
+    pub route: MovementRoute,
+    /// The index of the command to run next.
+    pub index: usize,
+}
 
 /// A map event as a Game.exe save left it.
 #[derive(Debug, Clone, PartialEq, Eq)]

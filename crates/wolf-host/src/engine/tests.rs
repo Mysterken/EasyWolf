@@ -5210,6 +5210,7 @@ fn a_loaded_game_whose_map_is_still_downloading_waits_for_it() {
             direction: 4,
             hero_opacity: None,
             hero_move_speed: None,
+            hero_route: None,
             hero_height: None,
             attachments: wolf_core::PictureAttachments::default(),
             followers: Vec::new(),
@@ -5248,6 +5249,7 @@ fn a_loaded_game_given_up_on_still_faces_where_it_was_saved() {
             direction: 6,
             hero_opacity: None,
             hero_move_speed: None,
+            hero_route: None,
             hero_height: None,
             attachments: wolf_core::PictureAttachments::default(),
             followers: Vec::new(),
@@ -5275,6 +5277,7 @@ fn a_loaded_game_gives_the_hero_the_opacity_it_was_saved_with() {
             direction: 2,
             hero_opacity: Some(u8::MAX),
             hero_move_speed: None,
+            hero_route: None,
             hero_height: None,
             attachments: wolf_core::PictureAttachments::default(),
             followers: Vec::new(),
@@ -5296,6 +5299,7 @@ fn a_loaded_game_gives_the_hero_the_opacity_it_was_saved_with() {
                 direction: 2,
                 hero_opacity: saved,
                 hero_move_speed: None,
+                hero_route: None,
                 hero_height: None,
                 attachments: wolf_core::PictureAttachments::default(),
                 followers: Vec::new(),
@@ -5339,6 +5343,7 @@ fn a_loaded_game_clears_the_effects_a_title_map_left_on_the_hero() {
             direction: 2,
             hero_opacity: Some(u8::MAX),
             hero_move_speed: None,
+            hero_route: None,
             hero_height: None,
             attachments: wolf_core::PictureAttachments::default(),
             followers: Vec::new(),
@@ -5375,6 +5380,7 @@ fn a_load_of_the_map_already_shown_gives_its_events_back_their_pages() {
             direction: 2,
             hero_opacity: None,
             hero_move_speed: None,
+            hero_route: None,
             hero_height: None,
             attachments: wolf_core::PictureAttachments::default(),
             followers: Vec::new(),
@@ -5395,6 +5401,7 @@ fn a_loaded_game_gives_the_hero_and_the_map_events_their_saved_heights() {
         direction: 2,
         hero_opacity: None,
         hero_move_speed: None,
+        hero_route: None,
         hero_height,
         attachments: wolf_core::PictureAttachments::default(),
         followers: Vec::new(),
@@ -5447,6 +5454,7 @@ fn a_loaded_game_waiting_for_its_map_gives_the_hero_her_opacity_when_it_arrives(
             direction: 2,
             hero_opacity: Some(u8::MAX),
             hero_move_speed: None,
+            hero_route: None,
             hero_height: None,
             attachments: wolf_core::PictureAttachments::default(),
             followers: Vec::new(),
@@ -5477,6 +5485,7 @@ fn a_loaded_game_whose_map_the_archive_lacks_is_skipped_at_once() {
             direction: 8,
             hero_opacity: None,
             hero_move_speed: None,
+            hero_route: None,
             hero_height: None,
             attachments: wolf_core::PictureAttachments::default(),
             followers: Vec::new(),
@@ -6501,6 +6510,7 @@ fn a_loaded_game_that_records_no_panorama_clears_it_on_a_map_that_keeps_it() {
         tiles: None,
         hero_opacity: None,
         hero_move_speed: None,
+        hero_route: None,
         hero_height: None,
         attachments: wolf_core::PictureAttachments::default(),
         hero_half_tile: None,
@@ -6525,6 +6535,7 @@ fn a_loaded_game_gives_its_characters_the_saved_mask_flags() {
         direction: 2,
         hero_opacity: None,
         hero_move_speed: None,
+        hero_route: None,
         hero_height: None,
         attachments: wolf_core::PictureAttachments::default(),
         followers: Vec::new(),
@@ -6552,6 +6563,7 @@ fn a_loaded_game_shows_the_panorama_row_its_variable_names() {
         tiles: None,
         hero_opacity: None,
         hero_move_speed: None,
+        hero_route: None,
         hero_height: None,
         attachments: wolf_core::PictureAttachments::default(),
         hero_half_tile: None,
@@ -6583,6 +6595,7 @@ fn a_loaded_save_without_variable_66_keeps_the_panorama_its_map_picks() {
         tiles: None,
         hero_opacity: None,
         hero_move_speed: None,
+        hero_route: None,
         hero_height: None,
         attachments: wolf_core::PictureAttachments::default(),
         hero_half_tile: None,
@@ -6614,6 +6627,7 @@ fn a_loaded_save_without_variable_66_leaves_the_panorama_on_a_map_that_keeps_it(
         tiles: None,
         hero_opacity: None,
         hero_move_speed: None,
+        hero_route: None,
         hero_height: None,
         attachments: wolf_core::PictureAttachments::default(),
         hero_half_tile: None,
@@ -7714,6 +7728,7 @@ fn a_loaded_game_replaces_the_attached_pictures_with_the_saves() {
             direction: 2,
             hero_opacity: None,
             hero_move_speed: None,
+            hero_route: None,
             hero_height: None,
             attachments: attachments.clone(),
             followers: Vec::new(),
@@ -7721,4 +7736,55 @@ fn a_loaded_game_replaces_the_attached_pictures_with_the_saves() {
         },
     );
     assert_eq!(*host.events.world.pictures.attachments(), attachments);
+}
+
+#[test]
+fn a_loaded_game_goes_on_with_the_route_the_save_held_the_hero_on() {
+    // A repeating route with one command that never steps: how a game's menu keeps the hero
+    // from walking while it is open, and what a save made from that menu holds.
+    let saved = wolf_core::SavedRoute {
+        route: wolf_parsers::MovementRoute {
+            unknown: [3, 3, 3, 0, 3],
+            flags: 1,
+            commands: vec![wolf_parsers::RouteCommand {
+                id: 36,
+                args: Vec::new(),
+            }],
+        },
+        index: 0,
+    };
+    for hero_route in [Some(saved), None] {
+        let (mut host, vfs, blank) = streamed_host();
+        vfs.insert("MapData/Map007.mps", blank);
+        let held = hero_route.is_some();
+        host.transfer_waiting(
+            7,
+            HalfPoint::of_tile(3, 4),
+            FollowUp::LoadedGame {
+                panorama: None,
+                events: Vec::new(),
+                tiles: None,
+                direction: 4,
+                hero_opacity: None,
+                hero_move_speed: None,
+                hero_route: hero_route.map(Box::new),
+                hero_height: None,
+                attachments: wolf_core::PictureAttachments::default(),
+                followers: Vec::new(),
+                masked_characters: None,
+            },
+        );
+        host.input.right = true;
+        for _ in 0..30 {
+            host.step();
+        }
+        assert_eq!(host.events.hero.has_forced_route(), held);
+        // Held, she neither steps nor turns to the arrow that is down.
+        let facing = if held {
+            Direction::Left
+        } else {
+            Direction::Right
+        };
+        assert_eq!(host.player.facing, facing);
+    }
 }
