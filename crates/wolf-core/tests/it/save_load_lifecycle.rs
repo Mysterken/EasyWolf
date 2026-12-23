@@ -1346,3 +1346,32 @@ fn command_222_on_a_missing_slot_saves_the_live_game_first() {
         "the running game keeps its own"
     );
 }
+
+/// The engine's own format keeps the hero's forced route; a save on no route has none.
+#[test]
+fn an_engine_save_keeps_the_heros_forced_route() {
+    let route = wolf_core::SavedRoute {
+        route: wolf_parsers::MovementRoute {
+            unknown: [3, 3, 3, 0, 3],
+            flags: 1,
+            commands: vec![wolf_parsers::RouteCommand {
+                id: 29,
+                args: vec![-2],
+            }],
+        },
+        index: 1,
+    };
+    let plain = SaveData::default();
+    let mut routed = SaveData {
+        hero_route: Some(Box::new(route)),
+        ..SaveData::default()
+    };
+    for random_state in [None, Some(7)] {
+        routed.random_state = random_state;
+        let loaded = SaveData::from_bytes(&routed.to_bytes(), WolfEncoding::ShiftJis).unwrap();
+        assert_eq!(loaded.hero_route, routed.hero_route);
+        assert_eq!(loaded.random_state, random_state);
+    }
+    let loaded = SaveData::from_bytes(&plain.to_bytes(), WolfEncoding::ShiftJis).unwrap();
+    assert_eq!(loaded.hero_route, None);
+}

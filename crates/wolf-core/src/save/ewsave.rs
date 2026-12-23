@@ -4,6 +4,7 @@ use super::*;
 use crate::actor::RouteTarget;
 use crate::picture::PictureAttachments;
 use crate::screen_mask::SavedMask;
+use wolf_parsers::{MovementRoute, RouteCommand};
 
 /// The first bytes of an engine save that holds a background sound, then its format version.
 /// Version 3 adds the background sounds playing after the followers' places; a save with none
@@ -14,6 +15,10 @@ pub(super) const MAGIC: &[u8; 8] = b"EWSAVE\0\x03";
 /// holds, even when there are none. A save with no state is written as version 2 or 3.
 pub(super) const MAGIC_V4: &[u8; 8] = b"EWSAVE\0\x04";
 
+/// Version 5 adds the hero's forced route, last. It says whether a generator's state comes
+/// before it. A save on no route is written as an earlier version.
+pub(super) const MAGIC_V5: &[u8; 8] = b"EWSAVE\0\x05";
+
 /// Version 2 of the engine's save, which holds the hero's half tile and the followers' places
 /// but no background sound: a load reads it with none playing.
 pub(super) const MAGIC_V2: &[u8; 8] = b"EWSAVE\0\x02";
@@ -23,7 +28,7 @@ pub(super) const MAGIC_V1: &[u8; 8] = b"EWSAVE\0\x01";
 
 /// Whether `bytes` open an engine snapshot of any version.
 pub(super) fn is_snapshot(bytes: &[u8]) -> bool {
-    [MAGIC_V4, MAGIC, MAGIC_V2, MAGIC_V1]
+    [MAGIC_V5, MAGIC_V4, MAGIC, MAGIC_V2, MAGIC_V1]
         .iter()
         .any(|magic| bytes.starts_with(magic.as_slice()))
 }
@@ -51,6 +56,7 @@ impl SaveData {
     /// The snapshot [`Self::to_bytes`] encrypts.
     pub(super) fn snapshot(&self) -> Vec<u8> {
         let magic = match self.random_state {
+            _ if self.hero_route.is_some() => MAGIC_V5,
             Some(_) => MAGIC_V4,
             None if self.bgs.is_empty() => MAGIC_V2,
             None => MAGIC,
@@ -104,7 +110,7 @@ impl SaveData {
             out.i32(follower.position.y);
             out.0.push(follower.direction);
         }
-        if self.bgs.is_empty() && self.random_state.is_none() {
+        if magic == MAGIC_V2 {
             return out.0;
         }
         out.count(self.bgs.len());
@@ -116,8 +122,14 @@ impl SaveData {
             out.i32(bgs.pan);
             out.i32(bgs.number.unwrap_or(-1));
         }
+        if magic == MAGIC_V5 {
+            out.0.push(u8::from(self.random_state.is_some()));
+        }
         if let Some(state) = self.random_state {
             out.u32(state);
+        }
+        if let Some(saved) = &self.hero_route {
+            out.route(saved);
         }
         out.0
     }
@@ -265,8 +277,9 @@ impl SaveData {
 
     pub(super) fn from_snapshot(bytes: &[u8]) -> Option<Self> {
         // Version 1 stops after the music, version 2 after the followers, version 3 holds the
-        // background sounds too, version 4 the generator's state after them.
-        let version = [MAGIC_V1, MAGIC_V2, MAGIC, MAGIC_V4]
+        // background sounds too, version 4 the generator's state after them, version 5 the
+        // hero's forced route.
+        let version = [MAGIC_V1, MAGIC_V2, MAGIC, MAGIC_V4, MAGIC_V5]
             .iter()
             .zip(1_u8..)
             .find_map(|(magic, version)| bytes.starts_with(magic.as_slice()).then_some(version))?;
@@ -316,11 +329,7 @@ impl SaveData {
         } else {
             BTreeMap::new()
         };
-        let random_state = if version >= 4 {
-            Some(input.u32()?)
-        } else {
-            None
-        };
+        let (random_state, hero_route) = input.random_state_and_route(version)?;
         input.0.is_empty().then_some(Self {
             random_state,
             variables,
@@ -348,7 +357,7 @@ impl SaveData {
             bank_capacities: None,
             hero_opacity: None,
             hero_move_speed: None,
-            hero_route: None,
+            hero_route,
             hero_height: None,
             attachments: PictureAttachments::default(),
             hero_half_tile,
@@ -366,6 +375,20 @@ impl Writer {
 
     pub(super) fn i32(&mut self, value: i32) {
         self.0.extend_from_slice(&value.to_le_bytes());
+    }
+
+    /// A forced route: the route's record bytes and flags, the next command's index, then each
+    /// command's id and arguments.
+    fn route(&mut self, saved: &SavedRoute) {
+        self.0.extend_from_slice(&saved.route.unknown);
+        self.0.push(saved.route.flags);
+        self.count(saved.index);
+        self.count(saved.route.commands.len());
+        for command in &saved.route.commands {
+            self.0.push(command.id);
+            self.count(command.args.len());
+            command.args.iter().for_each(|&arg| self.i32(arg));
+        }
     }
 
     pub(super) fn count(&mut self, n: usize) {
@@ -451,6 +474,57 @@ impl Reader<'_> {
         let (head, rest) = self.0.split_at_checked(n)?;
         self.0 = rest;
         Some(head)
+    }
+
+    /// What follows the background sounds: from version 4 the generator's state (a flag says so
+    /// from version 5), then the hero's forced route from version 5.
+    fn random_state_and_route(
+        &mut self,
+        version: u8,
+    ) -> Option<(Option<u32>, Option<Box<SavedRoute>>)> {
+        let has_random_state = match version {
+            4 => true,
+            5 => self.u8()? != 0,
+            _ => false,
+        };
+        let random_state = if has_random_state {
+            Some(self.u32()?)
+        } else {
+            None
+        };
+        let route = if version >= 5 {
+            Some(Box::new(self.route()?))
+        } else {
+            None
+        };
+        Some((random_state, route))
+    }
+
+    /// A forced route as [`Writer::route`] wrote it.
+    fn route(&mut self) -> Option<SavedRoute> {
+        let mut unknown = [0; 5];
+        for byte in &mut unknown {
+            *byte = self.u8()?;
+        }
+        let flags = self.u8()?;
+        let index = usize::try_from(self.u32()?).ok()?;
+        let mut commands = Vec::new();
+        for _ in 0..self.u32()? {
+            let id = self.u8()?;
+            let mut args = Vec::new();
+            for _ in 0..self.u32()? {
+                args.push(self.i32()?);
+            }
+            commands.push(RouteCommand { id, args });
+        }
+        Some(SavedRoute {
+            route: MovementRoute {
+                unknown,
+                flags,
+                commands,
+            },
+            index,
+        })
     }
 
     pub(super) fn u8(&mut self) -> Option<u8> {
