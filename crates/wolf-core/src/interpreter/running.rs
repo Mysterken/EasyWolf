@@ -77,6 +77,23 @@ impl RunningEvent {
         false
     }
 
+    /// Before version 3 the message above the choices keeps their window closed: until it is all
+    /// shown, and at every `\!`, one that ends it included.
+    pub(super) fn message_holds_choice_window(&self, compat: &CompatProfile) -> bool {
+        compat.choice_waits_for_message
+            && self
+                .message
+                .as_ref()
+                .is_some_and(|message| !message.is_complete() || message.awaits_confirm())
+    }
+
+    /// The message above the choices is not all shown yet.
+    pub(super) fn message_above_unfinished(&self) -> bool {
+        self.message
+            .as_ref()
+            .is_some_and(|message| !message.is_complete())
+    }
+
     /// The choice window's frame on the open prompt ([`answer_choice`]):
     /// its sounds join `sounds`, and an answer closes the prompt and the
     /// message above it and jumps to the branch picked. True if answered.
@@ -87,12 +104,7 @@ impl RunningEvent {
         sounds: &mut Vec<SoundEffect>,
     ) -> bool {
         // The window reads no keys until the message above it is all shown.
-        if window.typewriter_gate
-            && self
-                .message
-                .as_ref()
-                .is_some_and(|message| !message.is_complete())
-        {
+        if window.typewriter_gate && self.message_above_unfinished() {
             return false;
         }
         let Some(prompt) = &mut self.choice else {

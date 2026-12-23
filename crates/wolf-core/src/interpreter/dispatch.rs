@@ -301,6 +301,10 @@ fn answer_waits(
     dismissed: &mut Option<ShownMessage>,
 ) -> bool {
     if event.choice.is_some() {
+        // A parallel event's message is not typed, so it holds nothing back.
+        if !parallel && event.message_holds_choice_window(&world.map_info.compat) {
+            return false;
+        }
         // No typewriter runs in this call (the runner's tick does, in
         // `answer_prompt`), so there is nothing to wait for.
         let keys = (!world.choice_ignores_key_input).then_some(&world.key_permissions.key_input);

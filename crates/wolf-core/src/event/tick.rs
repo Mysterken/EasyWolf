@@ -223,7 +223,12 @@ impl EventRunner {
             *input
         };
         let control = self.keys.advance(&keys_in, &repeat);
-        self.interpreter.advance_choice_window();
+        if !self
+            .interpreter
+            .choice_window_held(&self.world.map_info.compat)
+        {
+            self.interpreter.advance_choice_window();
+        }
         self.parallel.advance_choice_windows();
         self.parallel_events.advance_choice_windows();
         // What the parallel interpreters read: the same keys, and the tap walk's step as held.
