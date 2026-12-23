@@ -1152,9 +1152,15 @@ fn choice_prompt_preserves_font_slot_and_size_runs() {
             size: Some(40)
         }]
     );
+    // The second row opens in the first one's font and size.
     assert_eq!(
         shown.styles[1],
         [
+            ChoiceStyle {
+                from: 0,
+                font: Some(2),
+                size: Some(40)
+            },
             ChoiceStyle {
                 from: 1,
                 font: None,
@@ -1167,6 +1173,28 @@ fn choice_prompt_preserves_font_slot_and_size_runs() {
             }
         ]
     );
+}
+
+#[test]
+fn a_choices_font_and_size_hold_for_the_rows_after_it() {
+    // A difficulty menu names its font and size on the first option only.
+    let prompt = [
+        choices(0x03, &["\\f[24]\\font[3]Easy", "Normal", "\\f[12]Hard"]),
+        command(499, &[]),
+    ];
+    let (mut interpreter, mut vars) = run(&prompt);
+    interpreter.resume(&NONE, &mut vars);
+    past_opening(&mut interpreter);
+    let shown = interpreter.choices().unwrap();
+    let style = |size| {
+        [ChoiceStyle {
+            from: 0,
+            font: Some(3),
+            size: Some(size),
+        }]
+    };
+    assert_eq!(shown.styles[1], style(24));
+    assert_eq!(shown.styles[2], style(12));
 }
 
 #[test]
