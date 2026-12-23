@@ -306,8 +306,13 @@ impl Scope<'_> {
     /// expanded ([`Self::value`]), a line's alignment kept, as the game's era
     /// shows them ([`shown_in_era`]).
     pub(super) fn text_lines(&self, raw: &str, compat: CompatProfile) -> ExpandedText {
+        let body = message_body(raw);
         shown_in_era(
-            display_lines_with(raw, |name, arg| self.value(name, arg)),
+            expand_in_era(
+                &body,
+                |name, arg| self.value(name, arg),
+                compat.ruby_drops_last_byte,
+            ),
             compat,
         )
     }
@@ -337,7 +342,12 @@ impl Scope<'_> {
         if !prefix.is_empty() || !suffix.is_empty() {
             body = format!("{prefix}{body}{suffix}");
         }
-        let lines = shown_in_era(expand(&body, |name, arg| self.value(name, arg)), compat);
+        let lines = expand_in_era(
+            &body,
+            |name, arg| self.value(name, arg),
+            compat.ruby_drops_last_byte,
+        );
+        let lines = shown_in_era(lines, compat);
         let mut message = ShownMessage::from_expanded(lines, typewriter);
         message.lines.ruby_size = self.ruby_size();
         message.set_inline_default_speed(self.vars.system_var(SYSTEM_PICTURE_TEXT_SPEED));
@@ -352,6 +362,23 @@ impl Scope<'_> {
             ruby_size: self.ruby_size(),
             ..expand(raw, |name, arg| self.value(name, arg))
         }
+    }
+
+    /// [`Self::expanded`] as a text picture of the game's era shows it
+    /// ([`shown_in_era`]).
+    pub(super) fn picture_text(&self, raw: &str, compat: CompatProfile) -> ExpandedText {
+        let text = expand_in_era(
+            raw,
+            |name, arg| self.value(name, arg),
+            compat.ruby_drops_last_byte,
+        );
+        shown_in_era(
+            ExpandedText {
+                ruby_size: self.ruby_size(),
+                ..text
+            },
+            compat,
+        )
     }
 
     /// System variable 23 "Ruby Font Size", as its setter stores it

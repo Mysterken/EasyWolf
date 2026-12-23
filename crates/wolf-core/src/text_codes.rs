@@ -39,6 +39,7 @@
 //! [`expand`] reads a marker like the code it came from, so a string
 //! compiled when it was stored and one written out in full show alike.
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
@@ -654,9 +655,20 @@ fn write_span(out: &mut String, span: &TextSpan) {
 /// An alignment tag applies from its line on, until the next tag: Game.exe
 /// keeps the alignment across line breaks (the draw sets it once per text).
 pub fn expand(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> ExpandedText {
+    expand_in_era(raw, value, false)
+}
+
+/// [`expand`] as a game's era shows the text: `drops_last_byte` is
+/// [`crate::CompatProfile::ruby_drops_last_byte`].
+pub fn expand_in_era(
+    raw: &str,
+    value: impl Fn(&str, &str) -> Option<String>,
+    drops_last_byte: bool,
+) -> ExpandedText {
     // Line breaks are read after the value codes ran: a database or string
     // variable value carries its own `\r\n`, and a lone `\r` is no glyph.
     let text = normalize_line_breaks(&expand_values(raw, value));
+    let text = close_rubies(&text, drops_last_byte);
     let mut lines = Vec::new();
     let mut align = Align::Left;
     for line in text.split('\n') {
@@ -691,6 +703,64 @@ pub fn expand(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> Expand
         lines,
         ruby_size: 0,
     }
+}
+
+/// Writes every ruby of `text` as a whole `\r[base,ruby]` on one line, or as
+/// the text it shows.
+///
+/// Game.exe ends a ruby's base at the first `,` and its ruby at the first `]`
+/// after that, wherever in the message they are. A part that reaches the end of
+/// the message stops there, and with `drops_last_byte` it stops one character
+/// short when the message's last character is one byte in Shift-JIS. A base
+/// that finds no comma shows as plain text, its `]` included.
+fn close_rubies(text: &str, drops_last_byte: bool) -> Cow<'_, str> {
+    let cut = |part: &str| {
+        let mut part = part.to_owned();
+        let one_byte = |c: char| c.is_ascii() || ('\u{ff61}'..='\u{ff9f}').contains(&c);
+        if drops_last_byte && part.chars().next_back().is_some_and(one_byte) {
+            part.pop();
+        }
+        part
+    };
+    let mut out = String::new();
+    let mut rest = text;
+    let mut from = 0;
+    while let Some(found) = rest.get(from..).and_then(|tail| tail.find('\\')) {
+        let at = from.saturating_add(found);
+        let (before, code) = rest.split_at(at);
+        let Some(body) = code.strip_prefix("\\r[") else {
+            // Past the backslash, and past the one it escapes.
+            let step = if code.starts_with("\\\\") { 2 } else { 1 };
+            from = at.saturating_add(step);
+            continue;
+        };
+        out.push_str(before);
+        from = 0;
+        let Some((base, after)) = body.split_once(',') else {
+            out.push_str(&cut(body));
+            rest = "";
+            break;
+        };
+        // Lines of the base before its last one show as text: a ruby sits on
+        // one line.
+        let (lead, base) = base.split_at(base.rfind('\n').map_or(0, |i| i.saturating_add(1)));
+        let (ruby, tail) = match after.split_once(']') {
+            Some((ruby, tail)) => (ruby.to_owned(), tail),
+            None => (cut(after), ""),
+        };
+        out.push_str(lead);
+        out.push_str("\\r[");
+        out.push_str(base);
+        out.push(',');
+        out.push_str(&ruby.replace('\n', ""));
+        out.push(']');
+        rest = tail;
+    }
+    if out.is_empty() && rest.len() == text.len() {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
 }
 
 /// `text` with `\r\n` read as `\n` and any other `\r` removed.
@@ -1219,12 +1289,31 @@ impl LineSpans {
                     }
                 }
             }
+            _ if after.starts_with("r[") => self.ruby(after),
             _ => self.bracketed(after),
         }
     }
 
+    /// A ruby as [`close_rubies`] writes it (`after` starts `r[`): the base to
+    /// the first `,`, the ruby to the first `]` after it.
+    fn ruby<'t>(&mut self, after: &'t str) -> &'t str {
+        let parts = after
+            .get(2..)
+            .and_then(|body| body.split_once(','))
+            .and_then(|(base, rest)| Some((base, rest.split_once(']')?)));
+        let Some((base, (ruby, tail))) = parts else {
+            self.out.push('\\');
+            return after;
+        };
+        self.span(TextSpan::Ruby {
+            base: base.to_owned(),
+            ruby: ruby.to_owned(),
+        });
+        tail
+    }
+
     /// A bracketed code (`name[arg]`) after a backslash: a layout code, an image or a
-    /// format code of [`BRACKETED_FORMATTING`], or a ruby (`r[base,ruby]`).
+    /// format code of [`BRACKETED_FORMATTING`].
     fn bracketed<'t>(&mut self, after: &'t str) -> &'t str {
         match bracketed(after) {
             Some((name, arg, tail)) if BRACKETED_FORMATTING.contains(&name) => {
@@ -1234,16 +1323,6 @@ impl LineSpans {
                     .or_else(|| FormatCode::parse(name, arg).map(TextSpan::Format));
                 if let Some(span) = span {
                     self.span(span);
-                }
-                tail
-            }
-            Some(("r", arg, tail)) => {
-                match arg.split_once(',') {
-                    Some((base, ruby)) => self.span(TextSpan::Ruby {
-                        base: base.to_owned(),
-                        ruby: ruby.to_owned(),
-                    }),
-                    None => self.out.push_str(arg),
                 }
                 tail
             }
@@ -1790,12 +1869,59 @@ mod tests {
                 TextSpan::Text("!".to_owned()),
             ]
         );
-        // A ruby code without its ruby is its text; `\\.` stays text.
-        let text = expand("\\r[kanji] \\\\.", |_, _| None);
+    }
+
+    /// The plain lines of `raw` as a game shows them.
+    fn ruby_lines(raw: &str, drops_last: bool) -> Vec<String> {
+        let shown = expand_in_era(raw, |_, _| None, drops_last);
+        shown.lines.iter().map(|line| line.text.clone()).collect()
+    }
+
+    #[test]
+    fn a_ruby_without_a_comma_is_the_rest_of_the_message() {
+        // Only a comma ends the base: the `]` is a character like any other.
+        for drops_last in [false, true] {
+            assert_eq!(ruby_lines("\\r[kanji] x!", false), ["kanji] x!"]);
+            assert_eq!(ruby_lines("a \\r[b\nc", drops_last).len(), 2);
+        }
+        // The older engines stop before the message's last character when it
+        // is one byte in Shift-JIS.
+        assert_eq!(ruby_lines("to \\r[Pandemonium.", true), ["to Pandemonium"]);
         assert_eq!(
-            text.lines[0].spans,
-            [TextSpan::Text("kanji \\.".to_owned())]
+            ruby_lines("to \\r[Pandemonium.", false),
+            ["to Pandemonium."]
         );
+        assert_eq!(ruby_lines("\\r[ab\ncd.", true), ["ab", "cd"]);
+        assert_eq!(ruby_lines("\\r[あい", true), ["あい"]);
+        assert_eq!(ruby_lines("\\r[aｱ", true), ["a"]);
+        assert_eq!(ruby_lines("\\r[", true), [""]);
+        // An escaped backslash starts no ruby.
+        assert_eq!(ruby_lines("\\\\r[x.", true), ["\\r[x."]);
+    }
+
+    #[test]
+    fn a_ruby_runs_to_the_first_comma_and_bracket() {
+        let spans = |raw: &str, drops_last| expand_in_era(raw, |_, _| None, drops_last).lines;
+        let ruby = |base: &str, ruby: &str| TextSpan::Ruby {
+            base: base.to_owned(),
+            ruby: ruby.to_owned(),
+        };
+        let text = |text: &str| TextSpan::Text(text.to_owned());
+        assert_eq!(
+            spans("\\r[a]b,c]d]", true)[0].spans,
+            [ruby("a]b", "c"), text("d]")]
+        );
+        assert_eq!(spans("\\r[a,b]", true)[0].spans, [ruby("a", "b")]);
+        // Without its `]` the ruby takes the rest of the message, which shows
+        // nowhere else.
+        let lines = spans("\\r[a,def\ngh", true);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].spans, [ruby("a", "defg")]);
+        assert_eq!(spans("\\r[a,de", false)[0].spans, [ruby("a", "de")]);
+        // A comma on a later line leaves the lines before it as text.
+        let lines = spans("\\r[ab\ncd,e]", true);
+        assert_eq!(lines[0].spans, [text("ab")]);
+        assert_eq!(lines[1].spans, [ruby("cd", "e")]);
     }
 
     #[test]
