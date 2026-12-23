@@ -1134,6 +1134,21 @@ impl MobileApp {
         merge(snapshot, &self.hardware_keys.snapshot())
     }
 
+    /// Tells the game whether letting go of the direction held now stops the walk: it does
+    /// for the on-screen controls, not for a hardware keyboard or controller.
+    pub(super) fn follow_walk_release(&mut self) {
+        let on_screen = merge(
+            self.tracker.snapshot(),
+            &self.map_stick_directions().snapshot(),
+        );
+        let stops = &mut self.host.events.walk_release_stops;
+        *stops = wolf_host::gamepad::walk_release_stops(
+            *stops,
+            &on_screen,
+            &self.hardware_keys.snapshot(),
+        );
+    }
+
     /// The gamepad lets go of every finger when an input box opened since
     /// `was_open` or closed (its touches belong to the box meanwhile: see
     /// [`Self::on_touch`]). Returns the new state if it changed.

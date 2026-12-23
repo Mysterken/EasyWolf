@@ -83,15 +83,18 @@ impl EventRunner {
         &mut self,
         player: &mut Player,
         steering: Option<Direction>,
+        held: bool,
         events: &[WolfMapEvent],
         map: &MapCollision<'_>,
     ) {
         self.sync_hero_animation(player);
         let (was_moving, from) = (player.is_moving, player.position());
         let before = self.movement_marks(player);
-        // A step the hero committed on the tick it arrived, which a released key (or a key no
-        // longer allowed) leaves unsteered, is taken back before it runs a tick.
-        player.begin_tick(self.hero.has_forced_route() || steering.is_some());
+        // A step the hero committed on the tick it arrived is taken back before it runs a
+        // tick when a held direction is no longer allowed, or, with
+        // `walk_release_stops`, when it is let go. Game.exe keeps a released step.
+        let released = !held && !self.walk_release_stops;
+        player.begin_tick(self.hero.has_forced_route() || steering.is_some() || released);
         // The hero's motion advances first; the forced route steps only after
         // the player-touch check of the tile it came to rest on.
         let mut ready = false;

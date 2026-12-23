@@ -177,6 +177,12 @@ impl KeyMap {
         self.merged(keyboard)
     }
 
+    /// [`wolf_host::gamepad::walk_release_stops`] over the touch gamepad and, against it,
+    /// the keyboard and the gamepads.
+    pub fn walk_release_stops(&self, before: bool) -> bool {
+        wolf_host::gamepad::walk_release_stops(before, &self.touch, &either(self.keys, self.pad))
+    }
+
     /// The keys of `keyboard`, the touch gamepad and the gamepads together, with the pointer.
     fn merged(&self, keyboard: InputSnapshot) -> InputSnapshot {
         InputSnapshot {

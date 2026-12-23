@@ -84,6 +84,18 @@ pub fn standard_snapshot(buttons: &[bool], axes: &[f64]) -> InputSnapshot {
     }
 }
 
+/// [`wolf_core::EventRunner::walk_release_stops`] for a front end with on-screen controls:
+/// whether the direction held last came from them (`on_screen`), not from a keyboard or a
+/// gamepad (`other`), which win when both hold one. With nothing held, `before` stands.
+pub fn walk_release_stops(before: bool, on_screen: &InputSnapshot, other: &InputSnapshot) -> bool {
+    let steers = |held: &InputSnapshot| held.up || held.down || held.left || held.right;
+    if steers(other) {
+        false
+    } else {
+        before || steers(on_screen)
+    }
+}
+
 /// The game keys held in `a` or in `b`; the pointer of `b` when it has one, else of `a`.
 pub fn either(a: InputSnapshot, b: InputSnapshot) -> InputSnapshot {
     InputSnapshot {
@@ -123,6 +135,18 @@ pub fn settings_nav(before: &InputSnapshot, now: &InputSnapshot) -> Option<Setti
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_direction_from_the_screen_stops_the_walk_on_release() {
+        let none = super::InputSnapshot::default();
+        let left = super::InputSnapshot { left: true, ..none };
+        let stops = super::walk_release_stops;
+        assert!(stops(false, &left, &none), "on-screen controls");
+        assert!(stops(true, &none, &none), "still so once let go");
+        assert!(!stops(true, &none, &left), "a keyboard or gamepad");
+        assert!(!stops(false, &left, &left), "both: the gamepad");
+        assert!(!stops(false, &none, &none), "nothing yet");
+    }
+
     use super::*;
     use pretty_assertions::assert_eq;
 

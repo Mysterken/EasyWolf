@@ -97,7 +97,12 @@ impl EventRunner {
         self.parallel.refresh(&self.world, self.map_id);
         let map_parallel = self.update_map_events(player, events, collision, &keys.read_control);
         let steering = self.hero_direction(&keys.control);
-        self.move_hero(player, steering, events, collision);
+        let held = keys
+            .control
+            .directions
+            .hero(self.character_settings.directions)
+            .is_some();
+        self.move_hero(player, steering, held, events, collision);
         // Game.exe's hero update copies system variable 36 and the follower shadow values
         // to the drawn shadows once a frame, after the move
         //.

@@ -206,6 +206,7 @@ impl MobileApp {
         // bare initial map ahead of the title.
         if !self.has_stepped && !frozen {
             self.host.input = self.input();
+            self.follow_walk_release();
             self.host.step();
             self.has_stepped = true;
         }
@@ -276,6 +277,7 @@ impl MobileApp {
             // A message or a menu that opened takes the drag from the invisible joystick.
             self.update_map_stick();
             self.host.input = self.input();
+            self.follow_walk_release();
             let began = Instant::now();
             // The developer fast-forward runs several ticks for each one that is due.
             let simulated = ticks.saturating_mul(self.session.tick_multiplier(
