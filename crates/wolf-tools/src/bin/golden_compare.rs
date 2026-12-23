@@ -8,7 +8,7 @@
 //!     [--shift-clusters NAME[,NAME]] [--strict] [--json PATH] [--against PATH]
 //!     [--trace-message FIRST:LAST:EVERY] [--trace-font] [--engine-only] [--compare-gpu] [--save-goldens TARGET]...
 //!     [--game-dir DIR] [--render-dir DIR] [--rng-tape FILE] [--state-json FILE]
-//!     [--audio-json FILE]
+//!     [--audio-json FILE] [--clock-tape FILE]
 //! ```
 //!
 //! Every checkpoint is scored by similarity (`golden_support::score`): the share of judged pixels that match the golden, where pixels the
@@ -98,6 +98,12 @@
 //! A load that restores a saved state moves the tape to the entry that follows the state, when the tape holds it.
 //! Both are printed; without that evidence the tape is taken in order.
 //!
+//! `--clock-tape FILE` gives a read of system variables 28 to 31 the value a native run recorded (`clock_tape.json`,
+//! schema 1: `reads[]` with the update `c` and present `p`, the variable `s`, its value `v` and the rolls `n` made
+//! before the read). Reads are taken in order, and each must match its entry's variable, roll count (with
+//! `--rng-tape`) and grouping into updates. At the first that does not, the run says so and the engine's own clock is
+//! read from there on. A tape with no read is not the same as no tape: any read then parts from it.
+//!
 //! A key the script presses goes to the open input box, as in the desktop player: Enter answers it, Esc cancels it,
 //! Backspace, Left and Right edit it; the game does not see that press. Nothing is typed: a script holds the game's keys,
 //! not the characters a keyboard would send with them.
@@ -175,6 +181,7 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use wolf_core::clock_tape::{ClockReading, ClockTape, ClockTapeStats};
 use wolf_core::{
     AudioEngine, BgmTrack, InputSnapshot, MemorySaves, RecordingAudio, SaveData, SaveFiles,
     SeededRandom, SoundEffect, TapeAlignment, TapeRandom, TapeRestore, VariableStore, VideoAudio,
@@ -1115,6 +1122,10 @@ struct Options {
     rng_tape: Option<PathBuf>,
     /// The content of [`Self::rng_tape`], read once before the first replay.
     tape: Option<RngTape>,
+    /// The recorded clock readings to replay (`--clock-tape`).
+    clock_tape: Option<PathBuf>,
+    /// The content of [`Self::clock_tape`], read once before the first replay.
+    clock: Option<ClockTape>,
     /// Where the checkpoints' state goes (`--state-json`).
     state_json: Option<PathBuf>,
     /// Where the audio calls go (`--audio-json`).
@@ -1533,6 +1544,56 @@ fn load_rng_tape(path: &Path) -> Step<RngTape> {
     })
 }
 
+/// The parts of a `clock_tape.json` a replay reads; its other fields are diagnostics.
+#[derive(serde::Deserialize)]
+struct ClockTapeFile {
+    schema_version: u32,
+    reads: Vec<ClockRead>,
+}
+
+#[derive(serde::Deserialize)]
+struct ClockRead {
+    /// The recorded run's update counter, -1 when its engine has none.
+    c: i64,
+    /// The recorder's present.
+    p: u64,
+    /// The system variable and what it held.
+    s: u32,
+    v: i32,
+    /// The rolls made before the read.
+    n: u64,
+}
+
+fn load_clock_tape(path: &Path) -> Step<ClockTape> {
+    let fail = |why: &dyn std::fmt::Display| format!("{}: {why}", path.display());
+    let text = std::fs::read_to_string(path).map_err(|error| fail(&error))?;
+    let file: ClockTapeFile = serde_json::from_str(&text).map_err(|error| fail(&error))?;
+    if file.schema_version != 1 {
+        return Err(fail(&format_args!(
+            "clock tape schema_version {} is not 1",
+            file.schema_version
+        )));
+    }
+    let reading = |read: &ClockRead| ClockReading {
+        variable: read.s,
+        value: read.v,
+        rolls_before: read.n,
+        update: (read.c, read.p),
+    };
+    Ok(ClockTape::new(file.reads.iter().map(reading).collect()))
+}
+
+/// The report's lines on how far a replay got through its clock tape.
+fn clock_lines(stats: &ClockTapeStats) -> Vec<String> {
+    let mut lines = vec![format!("used {}/{} reading(s)", stats.used, stats.total)];
+    if let Some(why) = &stats.parted {
+        lines.push(format!(
+            "the replay left the recording at {why}; from there its own clock was read"
+        ));
+    }
+    lines
+}
+
 #[derive(serde::Deserialize)]
 struct HookReady {
     hook_latency_ms: u32,
@@ -1700,6 +1761,8 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         picture_text: None,
         rng_tape: None,
         tape: None,
+        clock_tape: None,
+        clock: None,
         state_json: None,
         audio_json: None,
     };
@@ -1751,6 +1814,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                     .map_err(|_| "--tick-slack needs a tick count".to_owned())?;
             }
             "--rng-tape" => options.rng_tape = Some(PathBuf::from(value("--rng-tape")?)),
+            "--clock-tape" => options.clock_tape = Some(PathBuf::from(value("--clock-tape")?)),
             "--state-json" => {
                 options.state_json = Some(PathBuf::from(value("--state-json")?));
             }
@@ -3169,6 +3233,7 @@ struct Replay {
     tape: Option<(usize, usize, usize)>,
     /// Where the rng tape's order and the main replay's rolls came apart.
     alignment: Option<TapeAlignment>,
+    clock: Option<ClockTapeStats>,
     /// The `--state-json` snapshots, one per checkpoint reached.
     states: Vec<StateCheckpoint>,
     /// The main replay's audio calls, when `--audio-json` asked for them.
@@ -3886,6 +3951,9 @@ fn start_host(
             .random()
             .set_tape_held(tape.held_ms.is_some());
     }
+    if let Some(clock) = &options.clock {
+        host.events.world.set_clock_tape(clock.clone());
+    }
     let sync = sync_first_frame(&mut host);
     for _ in 0..options.pre_ticks {
         host.step();
@@ -4144,6 +4212,7 @@ fn replay(
                         parity,
                         ticks,
                         tape: host.events.world.random().tape_stats(),
+                        clock: host.events.world.variables.clock_tape().stats(),
                         alignment: host.events.world.random().tape_alignment(),
                         states,
                         audio: audio.clone(),
@@ -4243,6 +4312,7 @@ fn replay(
         parity,
         ticks,
         tape: host.events.world.random().tape_stats(),
+        clock: host.events.world.variables.clock_tape().stats(),
         alignment: host.events.world.random().tape_alignment(),
         states,
         audio,
@@ -5261,6 +5331,7 @@ fn main() -> ExitCode {
     }
     let per_run = [
         ("--rng-tape", &options.rng_tape),
+        ("--clock-tape", &options.clock_tape),
         ("--state-json", &options.state_json),
         ("--audio-json", &options.audio_json),
     ];
@@ -5273,6 +5344,15 @@ fn main() -> ExitCode {
     if let Some(path) = &options.rng_tape {
         options.tape = match load_rng_tape(path) {
             Ok(tape) => Some(tape),
+            Err(why) => {
+                eprintln!("{why}");
+                return ExitCode::from(2);
+            }
+        };
+    }
+    if let Some(path) = &options.clock_tape {
+        options.clock = match load_clock_tape(path) {
+            Ok(clock) => Some(clock),
             Err(why) => {
                 eprintln!("{why}");
                 return ExitCode::from(2);
@@ -5302,6 +5382,11 @@ fn main() -> ExitCode {
                     replayed.sync,
                     done.len()
                 );
+                if let Some(stats) = &replayed.clock {
+                    for line in clock_lines(stats) {
+                        println!("[{alias}] clock_tape: {line}");
+                    }
+                }
                 if let (Some(path), Some(tape), Some((consumed, total, fallbacks))) =
                     (&options.rng_tape, &options.tape, replayed.tape)
                 {
@@ -7807,6 +7892,60 @@ mod tests {
                 start_host(&blank_project(), seeded_saves(None), &options, None).unwrap();
             assert_eq!(host.host_locale(), locale);
         }
+    }
+
+    #[test]
+    fn a_clock_tape_is_loaded_and_another_schema_refused() {
+        let dir = Scratch::new("clock_load");
+        let path = dir.0.join("clock_tape.json");
+        let write = |version: u32| {
+            let text = format!(
+                "{{\"schema_version\":{version},\"reader\":\"v3\",\"reads\":[\
+                 {{\"c\":-1,\"p\":74,\"s\":29,\"v\":125,\"r\":\"a\",\"n\":0}}]}}"
+            );
+            std::fs::write(&path, text).unwrap();
+        };
+        write(1);
+        let reading = ClockReading {
+            variable: 29,
+            value: 125,
+            rolls_before: 0,
+            update: (-1, 74),
+        };
+        assert_eq!(
+            load_clock_tape(&path).unwrap(),
+            ClockTape::new(vec![reading])
+        );
+        write(2);
+        assert!(
+            load_clock_tape(&path)
+                .unwrap_err()
+                .contains("schema_version 2")
+        );
+        assert!(load_clock_tape(&dir.0.join("absent.json")).is_err());
+    }
+
+    #[test]
+    fn the_report_says_where_the_replay_left_the_clock_tape() {
+        let mut stats = ClockTapeStats {
+            used: 2,
+            total: 5,
+            parted: None,
+        };
+        assert_eq!(clock_lines(&stats), ["used 2/5 reading(s)"]);
+        stats.parted = Some("read 3 (variable 30): why".to_owned());
+        assert!(clock_lines(&stats)[1].contains("read 3 (variable 30): why"));
+    }
+
+    #[test]
+    fn the_clock_tape_option_is_parsed() {
+        let set = parse_options(&args(&["--clock-tape", "runs/run1/clock_tape.json"])).unwrap();
+        assert_eq!(
+            set.clock_tape,
+            Some(PathBuf::from("runs/run1/clock_tape.json"))
+        );
+        assert!(parse_options(&args(&[])).unwrap().clock_tape.is_none());
+        assert!(parse_options(&args(&["--clock-tape"])).is_err());
     }
 
     #[test]
