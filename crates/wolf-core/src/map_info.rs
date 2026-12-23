@@ -367,6 +367,18 @@ impl MapInfo {
         }
     }
 
+    /// Shows `shadow` as map event `event_id`'s shadow number, as the character queries read
+    /// it. An event showing no page keeps reading 0.
+    pub(crate) fn show_event_shadow(&mut self, event_id: u32, shadow: u8) {
+        if let Some(character) = self.events.iter_mut().find(|character| {
+            character
+                .event
+                .is_some_and(|event| event.id == event_id && event.page.is_some())
+        }) {
+            character.shadow = shadow_info_value(shadow);
+        }
+    }
+
     /// Puts party follower `follower` at rest on half tile `at` at once, as command 130 does
     /// before the runner places the real follower, so a command 124 on the next command reads
     /// the new place. `false` when the map information has no such follower.

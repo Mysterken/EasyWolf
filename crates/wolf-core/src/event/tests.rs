@@ -3384,6 +3384,38 @@ fn an_events_own_character_variables_read_its_tile() {
 }
 
 #[test]
+fn command_124_reads_an_events_shadow_as_soon_as_it_is_written() {
+    // A client placement takes the first event whose shadow is the free mark, then writes the
+    // client's shadow on it: the next search of the same tick must pass it over.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut runner = runner_with(&[]);
+    let mut slot = visible(test_event(
+        3,
+        4,
+        5,
+        TRIGGER_ACTION_KEY,
+        vec![
+            command(124, &[2_000_005, 4096, 3, 8]),
+            command(121, &[9_100_035, 7, 0, 0]),
+            command(124, &[2_000_006, 4096, 3, 8]),
+            command(121, &[9_100_035, 255, 0, 0]),
+            command(124, &[2_000_007, 4096, 3, 8]),
+        ],
+    ));
+    slot.pages[0].shadow_graphic = 99;
+    let events = [slot];
+    let mut player = Player::new(4, 4);
+    let (none, confirm) = (held(None, false), held(None, true));
+    runner.tick(&mut player, &confirm, &events, &world);
+    for _ in 0..3 {
+        runner.tick(&mut player, &none, &events, &world);
+    }
+    assert!(!runner.is_busy());
+    assert_eq!((v(&runner, 5), v(&runner, 6), v(&runner, 7)), (99, 7, -1));
+}
+
+#[test]
 fn an_events_character_field_5_reads_its_active_pages_shadow_graphic() {
     // Field 5 is the page's raw shadow byte (255 stays 255), the way a ghost chase scans
     // `9100005 + 10 * e` for shadow 2; a page-less event reads 0.

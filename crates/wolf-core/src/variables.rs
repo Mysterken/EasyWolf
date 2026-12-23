@@ -1106,6 +1106,15 @@ impl VariableStore {
         true
     }
 
+    /// The shadow bytes events wrote to map events and the runner has not applied yet, oldest
+    /// first, as `(event, shadow)`.
+    pub(crate) fn pending_event_shadows(&self) -> impl Iterator<Item = (u32, u8)> + '_ {
+        self.event_writes.iter().filter_map(|w| match w.write {
+            EventFieldWrite::Shadow(shadow) => Some((w.event_id, shadow)),
+            _ => None,
+        })
+    }
+
     /// The event writes made since the last call, oldest first.
     pub fn take_event_writes(&mut self) -> Vec<EventCharWrite> {
         std::mem::take(&mut self.event_writes)
