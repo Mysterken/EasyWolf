@@ -159,6 +159,22 @@ just golden-game --game-dir path/to/game --script script.toml --native-dir burst
 
 Without the flag the replay uses the engine's own generator.
 
+### Replaying recorded clock readings
+
+System variables 28 to 31 (elapsed frames, play time, play time in milliseconds, inner frame rate) follow the clock of the machine a run was recorded on. A game that draws a map from them cannot match without the recorded values. `--clock-tape FILE` hands a replay those values:
+
+```bash
+just golden-game --game-dir path/to/game --script script.toml --native-dir bursts/run1 --rng-tape bursts/run1/rng_tape.json --clock-tape bursts/run1/clock_tape.json
+```
+
+- **File:** JSON with `"schema_version": 1` and `reads`, in order. Each entry holds the variable `s`, its value `v`, the random rolls `n` made before the read, and the update `c` and present `p` the read was made in.
+- **Matching:** the replay's reads take the entries one by one. Each must be of the same variable, come after the same number of rolls (checked with `--rng-tape`), and share an engine tick with the read before it exactly when the two recorded reads share an update.
+- **Parting:** at the first read that does not match, the run prints which one and why, and the engine's own clock is read from there on. It never searches for an entry that would fit.
+- **Report:** the run prints the readings used.
+- **One target:** as with the rolls, the flag is refused with more than one target.
+
+Without the flag nothing changes. A file that lists no read is a recording of a game that never read these variables, so a replay that reads one parts from it.
+
 ### Writing the engine state at each checkpoint
 
 A frame diff says that two runs differ, not why. `--state-json FILE` writes what the engine held at each checkpoint's tick, to compare with the same snapshot of a native run:

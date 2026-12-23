@@ -35,11 +35,13 @@ use std::rc::Rc;
 
 use crate::actor::RouteTarget;
 use crate::character_shadow::{CharacterShadows, low_byte, low_word};
+use crate::clock_tape::SharedClockTape;
 use crate::database::DbKind;
 use crate::direction::Direction;
 use crate::follower::FOLLOWER_COUNT;
 use crate::input::dik_name;
 use crate::parallel::NO_MAP_EVENT;
+use crate::play_time::{SYSTEM_ELAPSED_FRAMES, SYSTEM_INNER_FPS};
 use crate::random::{RandomSource, SharedRandom};
 use crate::screen::{CameraSpace, CameraWrite};
 
@@ -706,6 +708,9 @@ pub struct VariableStore {
     /// and routes of the [`crate::EventWorld`] hold handles on it
     /// ([`VariableStore::random`]).
     random: SharedRandom,
+    /// The recorded readings of variables 28 to 31 a replay takes
+    /// ([`VariableStore::clock_tape`]); none in an ordinary game.
+    clock: SharedClockTape,
     /// The wheel notches not yet read by system variable 76; a read takes
     /// them.
     mouse_wheel: Cell<i32>,
@@ -771,6 +776,16 @@ impl VariableStore {
         self.random = running.share();
     }
 
+    /// The recorded clock readings, if a replay installed any.
+    pub const fn clock_tape(&self) -> &SharedClockTape {
+        &self.clock
+    }
+
+    /// As [`Self::keep_random`], for the clock tape and its place.
+    pub fn keep_clock_tape(&mut self, running: &SharedClockTape) {
+        self.clock = running.share();
+    }
+
     /// A value in `0..=max` for a `8_000_000 + max` reference.
     fn roll_dynamic(&self, max: u32) -> i32 {
         let max = i32::try_from(max).unwrap_or(i32::MAX);
@@ -794,6 +809,10 @@ impl VariableStore {
                 -1
             }
             VarRef::System(SYSTEM_MOUSE_WHEEL) => self.mouse_wheel.take(),
+            VarRef::System(n @ SYSTEM_ELAPSED_FRAMES..=SYSTEM_INNER_FPS) => self
+                .clock
+                .read(n, self.random.tape_position())
+                .unwrap_or_else(|| self.system_var(n)),
             VarRef::System(n) => self.system_var(n),
             VarRef::Random(max) => self.roll_dynamic(max),
             VarRef::Character { character, field } => self.character_field(character, field),
@@ -1514,7 +1533,7 @@ crate::savestate::codec::persist_in_place!(VariableStore {
     camera_writes,
     mouse_wheel,
     camera_tags
-} keep { random, shadows, drawn_shadows, window_position_defaults, pre_v220_system_variables, font_slot_strings, layout_resolution_multiplier, system_language, basic_folder });
+} keep { random, clock, shadows, drawn_shadows, window_position_defaults, pre_v220_system_variables, font_slot_strings, layout_resolution_multiplier, system_language, basic_folder });
 
 #[cfg(test)]
 mod tests {

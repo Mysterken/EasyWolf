@@ -83,6 +83,7 @@ pub mod character_effect;
 mod character_path;
 pub mod character_shadow;
 pub mod choice_hit;
+pub mod clock_tape;
 pub mod collision;
 pub mod command_list;
 pub mod common_event;

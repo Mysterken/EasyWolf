@@ -263,6 +263,7 @@ pub(super) fn restore_save(
     loaded.system.insert(SYSTEM_SAVE_READ_CHECK, 1);
     loaded.system.insert(SYSTEM_CURRENT_SAVE, slot);
     loaded.keep_random(vars.random());
+    loaded.keep_clock_tape(vars.clock_tape());
     // Game.exe puts back the state the save holds; with none, or 0, the running
     // generator goes on.
     if let Some(state) = data.random_state.filter(|&state| state != 0) {

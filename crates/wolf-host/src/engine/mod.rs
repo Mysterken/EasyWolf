@@ -1514,6 +1514,7 @@ impl EngineHost {
     /// press, though the replay goes on over several frames. Another effect plays once. The
     /// cursor sound is not named anywhere: it is the effect the presses repeat.
     fn tick_once(&mut self) {
+        self.events.world.variables.clock_tape().next_tick();
         // A transfer waits for its map: nothing runs, the screen stays as the
         // transition left it.
         if self.pending_transfer.is_some() {

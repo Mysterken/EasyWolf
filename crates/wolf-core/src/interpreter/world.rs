@@ -2,6 +2,7 @@
 //! sound bookkeeping it keeps for saves.
 
 use super::*;
+use crate::clock_tape::ClockTape;
 
 impl EventWorld {
     /// A handle on the game's one generator, the one the variables hold:
@@ -21,6 +22,11 @@ impl EventWorld {
         self.variables.random().replace_tape(tape);
     }
 
+    /// The game's clock readings are `tape` from here on.
+    pub fn set_clock_tape(&self, tape: ClockTape) {
+        self.variables.clock_tape().install(tape);
+    }
+
     /// Back to boot values (command 174), keeping what the host
     /// installed: the common events, the saves, the string services, the
     /// measuring of images and text, and the settings it took from the
@@ -30,6 +36,7 @@ impl EventWorld {
         let system_language = self.variables.system_language;
         let basic_folder = std::mem::take(&mut self.variables.basic_folder);
         let random = self.random();
+        let clock = self.variables.clock_tape().share();
         *self = Self {
             common_events: std::mem::take(&mut self.common_events),
             databases: std::mem::take(&mut self.databases),
@@ -47,6 +54,7 @@ impl EventWorld {
         self.variables.system_language = system_language;
         self.variables.basic_folder = basic_folder;
         self.variables.keep_random(&random);
+        self.variables.keep_clock_tape(&clock);
     }
 }
 

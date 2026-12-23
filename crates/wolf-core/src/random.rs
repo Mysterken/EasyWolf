@@ -307,6 +307,16 @@ impl SharedRandom {
         }
     }
 
+    /// The rolls a replayed run has made as its tape counts them, `None` without a tape.
+    pub(crate) fn tape_position(&self) -> Option<u64> {
+        match &*self.0.borrow() {
+            RandomInner::Seeded(_) => None,
+            RandomInner::Tape(tape) => {
+                u64::try_from(tape.cursor.saturating_add(tape.fallbacks)).ok()
+            }
+        }
+    }
+
     /// [`TapeRandom::set_held`], for every handle; nothing without a tape.
     pub fn set_tape_held(&self, held: bool) {
         if let RandomInner::Tape(tape) = &mut *self.0.borrow_mut() {
