@@ -64,6 +64,18 @@ fn resume_run(
     run.resume(input, world)
 }
 
+/// [`resume_run`], then marks the window taken if the run is left with one open.
+fn resume_run_with_window(
+    run: &mut EventInterpreter,
+    input: &ControlInput,
+    world: &mut EventWorld,
+    starter: Option<RouteStarter<'_>>,
+) -> Option<InterpreterSignal> {
+    let signal = resume_run(run, input, world, starter);
+    world.window_taken |= run.has_prompt();
+    signal
+}
+
 /// The parallel common events ([`Trigger::Parallel`],
 /// [`Trigger::ParallelAlways`]) and their runs.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -134,7 +146,9 @@ impl ParallelCommonEvents {
         world: &mut EventWorld,
         map_id: u32,
     ) -> Option<InterpreterSignal> {
-        self.tick_routes(input, world, map_id, None)
+        let signal = self.tick_routes(input, world, map_id, None);
+        world.window_taken = false;
+        signal
     }
 
     /// [`Self::tick`], with `starter` starting the routes of command 201 as the command runs.
@@ -172,7 +186,7 @@ impl ParallelCommonEvents {
             } else {
                 input
             };
-            match resume_run(
+            match resume_run_with_window(
                 run,
                 run_input,
                 world,
@@ -393,7 +407,9 @@ impl ParallelMapEvents {
         world: &mut EventWorld,
         map_id: u32,
     ) -> Option<InterpreterSignal> {
-        self.run_page_routes(page, input, world, map_id, None)
+        let signal = self.run_page_routes(page, input, world, map_id, None);
+        world.window_taken = false;
+        signal
     }
 
     /// [`Self::run_page`], with `starter` starting the routes of command 201 as the command
@@ -434,7 +450,7 @@ impl ParallelMapEvents {
         } else {
             input
         };
-        match resume_run(run, input, world, starter) {
+        match resume_run_with_window(run, input, world, starter) {
             signal @ Some(
                 InterpreterSignal::MapTransfer { .. }
                 | InterpreterSignal::ReturnToTitle

@@ -283,6 +283,8 @@ const _: fn(&EventWorld) = |world| {
         map_event_names: _,
         text_encoding: _,
         choice_ignores_key_input: _,
+        // Only set while a tick runs.
+        window_taken: _,
         basic_keys_follow_key_input: _,
         message_showing_is_sampled: _,
         choice_hit: _,

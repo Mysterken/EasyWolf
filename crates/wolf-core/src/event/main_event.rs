@@ -120,11 +120,25 @@ impl EventRunner {
         self.start_autorun(control, player, events, map)
     }
 
+    /// [`Self::resume_main_routes`], then marks the window taken if the main event is left with
+    /// one open.
+    pub(super) fn resume_main_event(
+        &mut self,
+        control: &ControlInput,
+        player: &mut Player,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+    ) -> Option<InterpreterSignal> {
+        let signal = self.resume_main_routes(control, player, events, map);
+        self.world.window_taken |= self.interpreter.has_prompt();
+        signal
+    }
+
     /// [`EventInterpreter::resume`] for the main event, with each command 201 starting its
     /// route before the next command runs (Game.exe's setter runs the route's first pass before
     /// it returns): the interpreter ends its call after the command, the routes start
     /// ([`Self::start_routes_now`]) and the call goes on.
-    pub(super) fn resume_main_event(
+    fn resume_main_routes(
         &mut self,
         control: &ControlInput,
         player: &mut Player,

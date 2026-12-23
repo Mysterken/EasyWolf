@@ -256,6 +256,11 @@ const EVENT_WORLD: Audited = Audited {
         ("key_permissions", T, "derived from the game's settings"),
         ("text_encoding", T, "derived from the game's data"),
         (
+            "window_taken",
+            T,
+            "rebuilt from the open windows each update",
+        ),
+        (
             "choice_ignores_key_input",
             T,
             "derived from the game's settings",

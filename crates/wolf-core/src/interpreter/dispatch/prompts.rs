@@ -11,6 +11,13 @@ pub(super) fn step_prompts_and_input(
 ) -> Step {
     let (command, at) = (cx.command, cx.at);
     match command.command_type {
+        OPCODE_MESSAGE | OPCODE_CHOICES if world.window_taken => {
+            // Another event's window is open: the command runs again next update.
+            if let Some(frame) = event.frames.last_mut() {
+                frame.pc = cx.at;
+            }
+            Step::Yield(None)
+        }
         OPCODE_MESSAGE => show_message(cx, event, world),
         OPCODE_CHOICES => {
             split_world!(world, cx => scope, map_info);

@@ -89,6 +89,7 @@ impl EventRunner {
         live_collision!(self, collision);
         let grid = self.sync_world(player, input, events, collision);
         let keys = self.tick_keys(input);
+        self.world.window_taken = keys.prompt_open || keys.map_prompt || keys.common_prompt;
         let scope = trigger_scope(self.map_id);
         self.publish_event_active(scope);
         self.world.screen_shake.tick();
@@ -125,6 +126,7 @@ impl EventRunner {
         self.apply_start_requests(events);
         self.hero_input_phase(&keys, player, events, collision);
         self.end_frame(message_open_at_start);
+        self.world.window_taken = false;
         if takes_the_host(signal.as_ref()) {
             signal
         } else {
