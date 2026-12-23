@@ -139,6 +139,10 @@ pub const BORDERED_SPACE_TWO_PX_VERSION: i32 = 220;
 /// `\ay[n]` also resets the line's height so far from this version (2.20) on.
 pub const AY_RESETS_LINE_HEIGHT_VERSION: i32 = 220;
 
+/// First `adjusted_version` (2.264) whose ruby code reaching the end of its message draws the
+/// message's last character. The executables up to v2.24 stop before it.
+pub const RUBY_WHOLE_MESSAGE_VERSION: i32 = 226;
+
 /// Below this version (3.66) a line holding nothing takes no line spacing.
 pub const EMPTY_LINE_SPACING_VERSION: i32 = 366;
 
@@ -303,6 +307,10 @@ pub struct CompatProfile {
     /// A bordered ASCII space is 2 screen pixels wider than its borders make it
     /// ([`BORDERED_SPACE_TWO_PX_VERSION`]); below it the extra is the presentation scale.
     pub bordered_space_two_px: bool,
+    /// A `\r[` code whose base or ruby runs to the end of the message stops before a last
+    /// character that is one byte in Shift-JIS ([`RUBY_WHOLE_MESSAGE_VERSION`]; every build
+    /// before v2.20 does, [`CompatProfile::with_executable`]).
+    pub ruby_drops_last_byte: bool,
     /// A bordered ASCII space adds no width past its borders (a build before editor 2.20): it
     /// takes precedence over [`Self::bordered_space_two_px`].
     pub bordered_space_zero: bool,
@@ -462,6 +470,7 @@ impl CompatProfile {
             extended_autotile_slots: adjusted_version >= EXTENDED_AUTOTILE_SLOTS_VERSION,
             border_width_code: adjusted_version >= BORDER_WIDTH_CODE_VERSION,
             bordered_space_two_px: adjusted_version >= BORDERED_SPACE_TWO_PX_VERSION,
+            ruby_drops_last_byte: adjusted_version < RUBY_WHOLE_MESSAGE_VERSION,
             bordered_space_zero: false,
             space_advance_half_round: false,
             ay_resets_line_height: adjusted_version >= AY_RESETS_LINE_HEIGHT_VERSION,
@@ -546,6 +555,9 @@ impl CompatProfile {
                 self.bordered_space_two_px = true;
             }
             self.space_advance_half_round = version.is_pre_v220_game();
+            // The minor part is the version's digits as written: v2.24 is 24, v2.264 is 264.
+            self.ruby_drops_last_byte =
+                version.is_pre_v220_game() || (version.major == 2 && version.minor < 100);
             self.empty_sub_font_default = version.major > 3
                 || (version.major == 3 && version.minor >= EMPTY_SUB_FONT_DEFAULT_FIRST_BUILD);
             self.font_slot_strings = version.major > 3

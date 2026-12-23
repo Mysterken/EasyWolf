@@ -562,3 +562,20 @@ fn variable_30_is_a_clock_reading_from_v224_on() {
     assert!(!CompatProfile::v369().stored_play_millis);
     assert!(!CompatProfile::latest().stored_play_millis);
 }
+
+#[test]
+fn a_ruby_at_the_end_of_a_message_loses_its_last_byte_up_to_v2_24() {
+    let v2 = |minor| Some(ExeVersion { major: 2, minor });
+    let data = CompatProfile::from_adjusted_version(229, V230_GAME_DAT_FOOTER);
+    assert!(!data.ruby_drops_last_byte);
+    assert!(
+        data.with_executable(Some(ExeVersion::PRE_V220_GAME))
+            .ruby_drops_last_byte
+    );
+    for (minor, drops) in [(20, true), (24, true), (264, false), (271, false)] {
+        let compat = data.with_executable(v2(minor));
+        assert_eq!(compat.ruby_drops_last_byte, drops, "2.{minor}");
+    }
+    let old_data = CompatProfile::from_adjusted_version(223, V230_GAME_DAT_FOOTER);
+    assert!(old_data.ruby_drops_last_byte);
+}

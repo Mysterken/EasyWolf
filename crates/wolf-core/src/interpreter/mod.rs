@@ -57,7 +57,7 @@ use crate::key_input::{self, BasicKeyRead, BasicKeyReads, KeyInput};
 use crate::key_permissions::{KeyMask, KeyPermissions};
 use crate::map_edit::{ChipOverwrite, literal_chip_slot, slot_tile};
 use crate::map_info::{CharacterLookup, FollowerPlace, MapInfo};
-use crate::message::{ShownMessage, Typewriter, display_lines_with, face_id, message_body};
+use crate::message::{ShownMessage, Typewriter, face_id, message_body};
 use crate::parallel::NO_MAP_EVENT;
 use crate::party::Party;
 use crate::picture::{
@@ -86,7 +86,7 @@ use crate::system_info::{
 };
 use crate::text_codes::{
     Align, ExpandedText, FormatCode, InlineImage, LayoutCode, TextSpan, encode_markers, expand,
-    expand_regex_values, expand_values,
+    expand_in_era, expand_regex_values, expand_values,
 };
 use crate::tile_passability::TilePassability;
 use crate::trace::{CommandTrace, TraceHandle, TraceIndex, TraceSpace, TraceValue, VarWriteTrace};

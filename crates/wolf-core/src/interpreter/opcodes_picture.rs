@@ -580,7 +580,7 @@ fn picture_source(
     Some(match show_type {
         0 => PictureSource::File(picture_file(scope.expanded(raw).plain())),
         1 => PictureSource::File(picture_file(named()?)),
-        2 => PictureSource::Text(shown_in_era(scope.expanded(raw), compat)),
+        2 => PictureSource::Text(scope.picture_text(raw, compat)),
         3 => window(scope.expanded(raw).plain()),
         4 => window(named()?),
         _ => return None,
