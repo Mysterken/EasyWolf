@@ -312,7 +312,6 @@ impl EventRunner {
             }
             return;
         }
-        let leader = (player.tile_x, player.tile_y);
         let actor_half = self
             .actors
             .get(index)
@@ -332,7 +331,9 @@ impl EventRunner {
                 this.tick_actor(index, page, player, events, map, &world, autonomous, start);
             });
         } else {
-            let hero_tiles = [leader, (player.target_x, player.target_y)];
+            // The hero stands where its step goes, as an actor does
+            // ([`EventActor::occupied_tile`]).
+            let hero_tiles = [(player.target_x, player.target_y)];
             // A pass-through hero blocks no event, as in half-tile movement.
             let behind = if self.hero.has_option(page_options::PASS_THROUGH) {
                 &hero_tiles[..0]

@@ -1905,11 +1905,11 @@ fn a_new_page_restarts_from_its_settings() {
 }
 
 #[test]
-fn occupies_its_tile_and_its_target() {
+fn a_stepping_actor_occupies_only_the_tile_it_steps_to() {
     let (event, mut actor) = walker(1, 1, vec![cmd(2, &[])], 0);
-    assert_eq!(actor.occupied_tiles().collect::<Vec<_>>(), [(1, 1)]);
+    assert_eq!(actor.occupied_tile(), (1, 1));
     run(&mut actor, &event, (8, 8), 1);
-    assert_eq!(actor.occupied_tiles().collect::<Vec<_>>(), [(1, 1), (2, 1)]);
+    assert_eq!(actor.occupied_tile(), (2, 1));
 }
 
 #[test]

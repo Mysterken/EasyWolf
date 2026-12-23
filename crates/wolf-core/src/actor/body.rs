@@ -285,11 +285,15 @@ impl EventActor {
         self.shows_graphic(page) && !self.has_option(page_options::PASS_THROUGH)
     }
 
-    /// Tiles the actor occupies: its tile, and its target while stepping.
-    pub fn occupied_tiles(&self) -> impl Iterator<Item = (i32, i32)> {
-        let here = (self.body.tile_x, self.body.tile_y);
-        let target = (self.body.target_x, self.body.target_y);
-        std::iter::once(here).chain((self.body.is_moving && target != here).then_some(target))
+    /// The tile other characters find the actor on: its tile, or the tile it
+    /// is stepping to. A step moves the actor at once and the drawing follows,
+    /// so the tile it leaves is free from the step's start.
+    pub fn occupied_tile(&self) -> (i32, i32) {
+        if self.body.is_moving {
+            (self.body.target_x, self.body.target_y)
+        } else {
+            (self.body.tile_x, self.body.tile_y)
+        }
     }
 
     /// The animation's progress: the accumulator and the step
