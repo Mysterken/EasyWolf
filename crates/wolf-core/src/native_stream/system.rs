@@ -28,6 +28,16 @@ pub(crate) enum SystemField {
 }
 
 impl SystemField {
+    /// The value at `at` of `bytes`, sign-extended; `None` when the run is too short.
+    fn read(self, bytes: &[u8], at: usize) -> Option<i32> {
+        let rest = bytes.get(at..)?;
+        Some(match self {
+            Self::I8 => i32::from(i8::from_le_bytes(*rest.first_chunk()?)),
+            Self::I16 => i32::from(i16::from_le_bytes(*rest.first_chunk()?)),
+            Self::I32 => i32::from_le_bytes(*rest.first_chunk()?),
+        })
+    }
+
     /// Writes `value` at `at` of `bytes` as the getter reads it back (a narrow field keeps the
     /// low bits, as Game.exe's setter does); false when the run is too short.
     #[allow(
@@ -237,6 +247,11 @@ fn v200_system_variables(bytes: &[u8], variables: &mut Vec<(u32, i32)>) {
             variables.push((n, i32::from_le_bytes(*word)));
         }
     }
+    for (n, at, field) in V200_MESSAGE_FIELDS {
+        if let Some(value) = field.read(bytes, at) {
+            variables.push((n, value));
+        }
+    }
     if let Some(words) = word_run(bytes, V200_WINDOW_AT, V200_WINDOW_VARIABLES.len()) {
         push_words(variables, &V200_WINDOW_VARIABLES, words);
     }
@@ -418,14 +433,7 @@ impl SystemBlock {
             .iter()
             .filter_map(|&(n, name, at, field)| {
                 let bytes = run(name)?;
-                let value = match field {
-                    SystemField::I8 => i32::from(i8::from_le_bytes([*bytes.get(at)?])),
-                    SystemField::I16 => {
-                        i32::from(i16::from_le_bytes(*bytes.get(at..)?.first_chunk()?))
-                    }
-                    SystemField::I32 => i32::from_le_bytes(*bytes.get(at..)?.first_chunk()?),
-                };
-                Some((n, value))
+                Some((n, field.read(bytes, at)?))
             })
             .collect();
         if let Some(bytes) = run(V200_SYSTEM_RUN) {
@@ -943,6 +951,9 @@ fn write_v200_system_variable(bytes: &mut [u8], n: u32, value: i32) -> bool {
         });
     if let Some(at) = at {
         return SystemField::I32.write(bytes, at, value);
+    }
+    if let Some(&(_, at, field)) = V200_MESSAGE_FIELDS.iter().find(|&&(k, ..)| k == n) {
+        return field.write(bytes, at, value);
     }
     if n == SYSTEM_HERO_SHADOW {
         return SystemField::I16.write(bytes, V200_HERO_SHADOW_AT, value);

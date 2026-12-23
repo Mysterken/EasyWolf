@@ -541,6 +541,23 @@ pub(crate) const V200_FOG_VARIABLES: [u32; 5] = [61, 62, 63, 64, 65];
 pub(crate) const V200_WINDOW_AT: usize = 30;
 /// The system variables of those four words, in order.
 pub(crate) const V200_WINDOW_VARIABLES: [u32; 4] = [1, 2, 3, 4];
+/// The other message and choice window variables of that record, as (variable, byte, width):
+/// where Game.exe 2.23's save writer puts the field its own setter stores for the variable.
+/// 14 is "Show Choice Window?": a title screen that turns it off needs the load to bring it back.
+pub(crate) const V200_MESSAGE_FIELDS: [(u32, usize, SystemField); 12] = [
+    (0, 26, SystemField::I32),
+    (5, 141, SystemField::I16),
+    (6, 143, SystemField::I16),
+    (7, 58, SystemField::I32),
+    (8, 94, SystemField::I32),
+    (9, 149, SystemField::I32),
+    (10, 157, SystemField::I32),
+    (11, 153, SystemField::I32),
+    (14, 161, SystemField::I8),
+    (17, 46, SystemField::I32),
+    (18, 50, SystemField::I32),
+    (19, 54, SystemField::I32),
+];
 /// Where the hero's shadow sits in that record: an `i16` at byte 131, system
 /// variable 36, right before the key repeat's waits.
 pub(crate) const V200_HERO_SHADOW_AT: usize = V200_KEY_REPEAT_FIRST_AT - 2;
