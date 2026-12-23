@@ -3034,41 +3034,44 @@ fn a_parallel_map_events_choices_are_the_choice_window_and_answer_to_the_keys() 
     runner.tick(&mut player, &held(None, false), &events, &world);
     assert_eq!(v(&runner, 0), 2, "the second case");
     // The page is parallel, so it asks again from the top: a fresh prompt on its first row.
+    runner.tick(&mut player, &held(None, false), &events, &world);
     assert_eq!(runner.shown_choices().map(|p| p.cursor), Some(0));
 }
 
 #[test]
-fn a_parallel_events_question_can_be_answered_before_v3() {
-    // Its message is not typed, so it must not keep the choice window below it closed.
+fn a_background_message_above_a_question_is_typed_before_the_window_opens() {
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);
-    let asker = test_event(
-        7,
-        1,
-        1,
-        TRIGGER_PARALLEL,
-        vec![
-            message("Take the tutorial?"),
-            choice_command(["Yes", "No"]),
-            command(401, &[2]),
-            at(1, command(121, &[2_000_000, 1, 0, 0x100])),
-            command(401, &[3]),
-            command(499, &[]),
-        ],
-    );
-    let events = [asker];
-    let mut runner = runner_with(&[]);
-    runner.compat = CompatProfile::from_adjusted_version(224, 0xC4);
-    let mut player = Player::new(4, 4);
-    runner.tick(&mut player, &held(None, false), &events, &world);
-    assert!(runner.shown_choices().is_some());
-    // The window reads keys once it has opened.
-    for _ in 0..6 {
-        runner.tick(&mut player, &held(None, false), &events, &world);
+    let list = vec![
+        message("Take the tutorial?"),
+        choice_command(["Yes", "No"]),
+        command(401, &[2]),
+        at(1, command(121, &[2_000_000, 1, 0, 0x100])),
+        command(401, &[3]),
+        command(499, &[]),
+    ];
+    let page = [test_event(7, 1, 1, TRIGGER_PARALLEL, list.clone())];
+    let common = triggered_common_event(5, 0x23, 2_000_001, 0, list);
+    for (events, common) in [(&page[..], Vec::new()), (&[][..], vec![common])] {
+        let mut runner = runner_with(&common);
+        runner.compat = CompatProfile::from_adjusted_version(224, 0xC4);
+        let mut player = Player::new(4, 4);
+        runner.tick(&mut player, &held(None, false), events, &world);
+        assert!(!runner.shown_message().expect("shown").is_complete());
+        assert_eq!(runner.shown_choices(), None, "held below the message");
+        for _ in 0..200 {
+            if runner.shown_choices().is_some() {
+                break;
+            }
+            runner.tick(&mut player, &held(None, false), events, &world);
+        }
+        assert!(runner.shown_message().expect("still shown").is_complete());
+        assert!(runner.shown_choices().is_some());
+        idle_choice_opening(&mut runner, &mut player, events, &world);
+        runner.tick(&mut player, &held(None, true), events, &world);
+        runner.tick(&mut player, &held(None, false), events, &world);
+        assert_eq!(v(&runner, 0), 1, "the answer reached the run");
     }
-    runner.tick(&mut player, &held(None, true), &events, &world);
-    runner.tick(&mut player, &held(None, false), &events, &world);
-    assert_eq!(v(&runner, 0), 1);
 }
 
 #[test]

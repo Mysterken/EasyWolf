@@ -20,6 +20,7 @@ use std::sync::Arc;
 use crate::audio::SoundEffect;
 use crate::command_list::CommandList;
 use crate::common_event::{CommonEventDef, Trigger};
+use crate::compat::CompatProfile;
 use crate::interpreter::{
     AnomalyCounters, ControlInput, EventInterpreter, EventWorld, InterpreterSignal,
     MAX_COMMANDS_PER_RESUME, RouteResume, UnsupportedCommand,
@@ -38,12 +39,6 @@ pub fn trigger_scope(map_id: u32) -> EventScope {
         map_id,
         event_id: NO_MAP_EVENT,
     }
-}
-
-/// Whether `run` waits on a message alone. A parallel run's choice prompt
-/// is answered inside its own resume, as before, so it does not count.
-fn has_message_prompt(run: &EventInterpreter) -> bool {
-    run.has_prompt() && run.choices().is_none()
 }
 
 /// What starts the routes a command 201 queued while a run resumes: gets the world the run
@@ -131,9 +126,9 @@ impl ParallelCommonEvents {
     /// Returns the first [`InterpreterSignal::MapTransfer`] requested; the
     /// event goes on after it on the next tick. A [`InterpreterSignal::GameLoaded`] (command
     /// 220 loaded a game) is returned at once and stops the events after it; the caller clears
-    /// the rest of the execution state. Messages of a parallel event
-    /// wait for confirm like the main event's, but are not shown; its choice
-    /// prompts are ([`Self::choosing`], [`crate::EventRunner::shown_choices`]).
+    /// the rest of the execution state. Its messages and choice
+    /// prompts are the game's windows, as the main event's are ([`Self::shown_message`],
+    /// [`Self::choosing`]).
     pub fn tick(
         &mut self,
         input: &ControlInput,
@@ -169,10 +164,10 @@ impl ParallelCommonEvents {
             if !run.is_running() {
                 run.start_common(scope, event);
             }
-            // A run with an open message resumes without presses (its window takes the
+            // A run with an open window resumes without presses (the window takes the
             // answer after the hero's input); a sibling still sees the press edge.
             let spent;
-            let run_input = if has_message_prompt(run) {
+            let run_input = if run.has_prompt() {
                 spent = input.without_presses();
                 &spent
             } else {
@@ -210,23 +205,24 @@ impl ParallelCommonEvents {
     }
 
     /// [`EventInterpreter::advance_choice_window`] for every run.
-    pub(crate) fn advance_choice_windows(&mut self) {
+    pub(crate) fn advance_choice_windows(&mut self, compat: &CompatProfile) {
         for run in self.runs.values_mut() {
-            run.advance_choice_window();
+            if !run.choice_window_held(compat) {
+                run.advance_choice_window();
+            }
         }
     }
 
-    /// True while a parallel common event's message waits for an answer (a
-    /// choice prompt is answered by its own resume).
+    /// True while a parallel common event's message or choice prompt waits for an answer.
     pub fn has_prompt(&self) -> bool {
-        self.runs.values().any(has_message_prompt)
+        self.runs.values().any(EventInterpreter::has_prompt)
     }
 
     /// Answers the open prompts of the parallel common events with `input`
     /// ([`EventInterpreter::answer_prompt`]). True if one was answered.
     pub fn answer_prompt(&mut self, input: &ControlInput, world: &EventWorld) -> bool {
         let mut answered = false;
-        for run in self.runs.values_mut().filter(|run| has_message_prompt(run)) {
+        for run in self.runs.values_mut().filter(|run| run.has_prompt()) {
             answered |= run.answer_prompt(input, world);
         }
         answered
@@ -430,10 +426,10 @@ impl ParallelMapEvents {
             }
             run.start_map_page(scope, Arc::clone(shared), page.page);
         }
-        // A run with an open message resumes without presses (its window takes the answer
+        // A run with an open window resumes without presses (the window takes the answer
         // after the hero's input); a sibling still sees the press edge.
         let spent;
-        let input = if has_message_prompt(run) {
+        let input = if run.has_prompt() {
             spent = input.without_presses();
             &spent
         } else {
@@ -459,27 +455,24 @@ impl ParallelMapEvents {
     }
 
     /// [`EventInterpreter::advance_choice_window`] for every run.
-    pub(crate) fn advance_choice_windows(&mut self) {
+    pub(crate) fn advance_choice_windows(&mut self, compat: &CompatProfile) {
         for (_, run) in self.runs.values_mut() {
-            run.advance_choice_window();
+            if !run.choice_window_held(compat) {
+                run.advance_choice_window();
+            }
         }
     }
 
-    /// True while a map event's parallel page has a message open (a choice
-    /// prompt is answered by its own resume).
+    /// True while a map event's parallel page has a message or choice prompt open.
     pub fn has_prompt(&self) -> bool {
-        self.runs.values().any(|(_, run)| has_message_prompt(run))
+        self.runs.values().any(|(_, run)| run.has_prompt())
     }
 
     /// Answers the open prompts of the parallel pages with `input`
     /// ([`EventInterpreter::answer_prompt`]). True if one was answered.
     pub fn answer_prompt(&mut self, input: &ControlInput, world: &EventWorld) -> bool {
         let mut answered = false;
-        for (_, run) in self
-            .runs
-            .values_mut()
-            .filter(|(_, run)| has_message_prompt(run))
-        {
+        for (_, run) in self.runs.values_mut().filter(|(_, run)| run.has_prompt()) {
             answered |= run.answer_prompt(input, world);
         }
         answered

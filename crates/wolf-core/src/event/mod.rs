@@ -532,8 +532,8 @@ impl EventRunner {
         let compat = &self.world.map_info.compat;
         self.interpreter
             .shown_choices(compat)
-            .or_else(|| self.parallel_events.choosing()?.choices())
-            .or_else(|| self.parallel.choosing()?.choices())
+            .or_else(|| self.parallel_events.choosing()?.shown_choices(compat))
+            .or_else(|| self.parallel.choosing()?.shown_choices(compat))
     }
 
     /// Puts the cursor of the prompt [`Self::shown_choices`] names on option `option`, without a
