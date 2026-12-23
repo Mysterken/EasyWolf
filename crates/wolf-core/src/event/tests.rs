@@ -2256,6 +2256,7 @@ fn a_key_let_go_on_the_tick_after_an_arrival_stops_the_hero_on_that_tile() {
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);
     let mut runner = EventRunner::new();
+    runner.walk_release_stops = true;
     runner.world.variables.system.insert(37, 1);
     let mut player = Player::new(4, 4);
     let right = held(Some(Direction::Right), false);
@@ -2283,6 +2284,24 @@ fn a_key_let_go_on_the_tick_after_an_arrival_stops_the_hero_on_that_tile() {
         runner.tick(&mut player, &held(None, false), &[], &world);
     }
     assert_eq!(player.position(), HalfPoint::of_tile(5, 4));
+}
+
+#[test]
+fn a_keyboard_release_on_the_tick_after_an_arrival_keeps_the_next_step() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut runner = EventRunner::new();
+    let mut player = Player::new(4, 4);
+    let right = held(Some(Direction::Right), false);
+    for _ in 0..=DEFAULT_WALK_TICKS {
+        runner.tick(&mut player, &right, &[], &world);
+    }
+    assert!(player.is_unstarted_chained_step());
+
+    for _ in 0..DEFAULT_WALK_TICKS {
+        runner.tick(&mut player, &held(None, false), &[], &world);
+    }
+    assert_eq!(player.position(), HalfPoint::of_tile(6, 4));
 }
 
 #[test]

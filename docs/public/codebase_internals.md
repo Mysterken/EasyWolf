@@ -134,7 +134,7 @@ Command codes in parentheses below are WOLF's event command numbers and are exam
 
 - **Step pacing:** A step of `n` half-tiles takes `tile_size × 2 × n ÷ advance` ticks, at least 1, where `advance` is the quarter pixels per tick from the hero or event speed table for the move speed (`SystemInfo::step_duration` in `system_info.rs`). `DEFAULT_WALK_TICKS = 8` in `player.rs` is the player's default ticks per tile step.
 - **8-direction wall sliding:** A blocked diagonal step moves along whichever orthogonal direction is open (`Player::try_step` in `player.rs`); `collision.rs` decides whether a step is open.
-- **Chained-step cancellation:** A step chained from the previous arrival tick with no direction held is dropped before it begins (`begin_tick`, `cancel_unstarted_chained_step`).
+- **Chained-step cancellation:** A step chained from the previous arrival tick is dropped before it begins when its direction is no longer allowed, or, with on-screen controls, is no longer held (`begin_tick`, `cancel_unstarted_chained_step`). A keyboard or gamepad release keeps the step.
 
 ## `wolf-render`: 2D Rasterization & Compositing
 

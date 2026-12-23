@@ -180,6 +180,8 @@ impl Runner {
             .snapshot_with_rules(self.session.policy().controls());
         self.session.add_quick_bar_input(&mut input);
         self.host.input = input;
+        let stops = &mut self.host.events.walk_release_stops;
+        *stops = self.keys.walk_release_stops(*stops);
         let began = now_ms();
         // The developer fast-forward runs several ticks for each one that is due.
         let simulated = ticks.saturating_mul(self.session.tick_multiplier(self.fast_forward_held));

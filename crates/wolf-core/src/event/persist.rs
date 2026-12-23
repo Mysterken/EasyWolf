@@ -95,6 +95,7 @@ impl EventRunner {
             hero_full_hitbox: _,
             character_settings: _,
             step_unit: _,
+            walk_release_stops: _,
             frame_command_limit: _,
             tile_size: _,
             event_speed_table: _,

@@ -330,6 +330,11 @@ pub struct EventRunner {
     /// passability test, and the action key reads the faced position and
     /// the six counter positions as Game.exe does with settings byte 8 = 0.
     pub step_unit: StepUnit,
+    /// Whether letting go of a direction stops the hero on the tile it just
+    /// arrived on, taking back the next step before it runs. For on-screen
+    /// controls, whose release lags the arrival; a host sets it each tick.
+    /// Game.exe keeps that step, and so does the default, `false`.
+    pub walk_release_stops: bool,
     /// Commands the main event may run in one tick, chained events
     /// included ([`FRAME_COMMAND_LIMIT`] unless changed).
     pub frame_command_limit: u64,
@@ -453,6 +458,7 @@ impl Default for EventRunner {
             hero_full_hitbox: false,
             character_settings: CharacterSettings::default(),
             step_unit: StepUnit::Whole,
+            walk_release_stops: false,
             frame_command_limit: FRAME_COMMAND_LIMIT,
             tile_size: DEFAULT_TILE_SIZE,
             event_speed_table: DEFAULT_SPEED_TABLE,
