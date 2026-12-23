@@ -2002,3 +2002,23 @@ fn a_missing_named_face_draws_courier_new_in_a_v3_game_on_an_english_host_only()
         assert_eq!(face("MS Gothic", locale), "MS Gothic");
     }
 }
+
+#[test]
+fn a_missing_mincho_takes_the_serif_windows_substitutes_for_it() {
+    let system = library(&["MingLiU-ExtB", "PMingLiU-ExtB", "SimSun", "MS Gothic"]);
+    let face = |name| {
+        find_slot_face(2, name, &FontLibrary::new(), &[&system])
+            .unwrap()
+            .family
+    };
+    assert_eq!(face("ＭＳ 明朝"), "MingLiU-ExtB");
+    assert_eq!(face("ＭＳ Ｐ明朝"), "PMingLiU-ExtB");
+    assert_eq!(face("MS PMincho"), "PMingLiU-ExtB");
+    // Without them SimSun serves; the face itself wins where it is installed.
+    let simsun = library(&["SimSun", "MS Gothic"]);
+    let found = find_slot_face(2, "ＭＳ Ｐ明朝", &FontLibrary::new(), &[&simsun]).unwrap();
+    assert_eq!(found.family, "SimSun");
+    let own = library(&["MS PMincho", "PMingLiU-ExtB"]);
+    let found = find_slot_face(2, "ＭＳ Ｐ明朝", &FontLibrary::new(), &[&own]).unwrap();
+    assert_eq!(found.family, "MS PMincho");
+}

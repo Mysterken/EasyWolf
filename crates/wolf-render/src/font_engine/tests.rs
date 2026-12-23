@@ -1764,3 +1764,14 @@ fn a_face_with_internal_leading_keeps_the_fraction_of_its_baseline() {
         assert_eq!(face.slot_baseline(size, 8), Some(eighths), "size {size}");
     }
 }
+
+#[test]
+fn a_substitute_face_keeps_the_size_asked_for() {
+    let mut fonts = FontEngine::new();
+    let bytes = line_gap_bytes(100);
+    fonts.load_substitute_face(0, &bytes, 0).unwrap();
+    assert_eq!(fonts.advance(0, 'm', 16), 16);
+    // The same file named by its own name is asked for again, taller.
+    fonts.load_font_bytes(1, &bytes).unwrap();
+    assert_eq!(fonts.advance(1, 'm', 16), 18);
+}

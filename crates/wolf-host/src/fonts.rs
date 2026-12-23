@@ -247,7 +247,7 @@ fn load_ui_font(candidates: &[&Path]) -> Option<Arc<wolf_render::FontFace>> {
 /// on Windows until a game names a family they lack, and through a mounted
 /// drive unless none of them is there.
 #[cfg(not(target_arch = "wasm32"))]
-const HOST_WINDOWS_FONT_FILES: [&str; 27] = [
+const HOST_WINDOWS_FONT_FILES: [&str; 29] = [
     "segoeui.ttf",
     "seguisb.ttf",
     "segoeuib.ttf",
@@ -271,6 +271,8 @@ const HOST_WINDOWS_FONT_FILES: [&str; 27] = [
     "meiryob.ttc",
     "msgothic.ttc",
     "msmincho.ttc",
+    "mingliub.ttc",
+    "simsun.ttc",
     "BIZ-UDGothicR.ttc",
     "BIZ-UDGothicB.ttc",
     "malgun.ttf",
@@ -935,7 +937,9 @@ fn lookup_families<N: AsRef<str>>(names: &[N]) -> HashSet<String> {
             wanted.insert(family_key(base));
         }
     }
-    let tables: [&[&str]; 8] = [
+    let tables: [&[&str]; 10] = [
+        MINCHO_STAND_INS,
+        PMINCHO_STAND_INS,
         &SANS_ALIASES,
         &ARABIC_FALLBACKS,
         &UNKNOWN_FAMILY_PROBES,
@@ -1196,6 +1200,33 @@ impl FaceSource for OnDemand<'_> {
     }
 }
 
+/// The serif faces Windows draws a missing MS Mincho in (fixed pitch) and a missing MS `PMincho`
+/// in (proportional), in the order tried.
+const MINCHO_STAND_INS: &[&str] = &["MingLiU-ExtB", "MingLiU", "SimSun"];
+const PMINCHO_STAND_INS: &[&str] = &["PMingLiU-ExtB", "PMingLiU", "SimSun"];
+
+/// The serif stand-ins of `name`, none unless it is a Mincho of Windows.
+fn serif_stand_ins(name: &str) -> &'static [&'static str] {
+    match family_key(name).as_str() {
+        "msmincho" => MINCHO_STAND_INS,
+        "mspmincho" => PMINCHO_STAND_INS,
+        _ => &[],
+    }
+}
+
+/// Loads `face`, found for `name`, into `slot`; false when it does not load.
+fn load_slot(engine: &mut FontEngine, slot: usize, name: &str, face: &FontFace) -> bool {
+    let substitute = serif_stand_ins(name)
+        .iter()
+        .any(|family| family_key(family) == family_key(&face.family));
+    if substitute {
+        engine.load_substitute_face(slot, &face.bytes, face.index)
+    } else {
+        engine.load_font_face(slot, &face.bytes, face.index)
+    }
+    .is_ok()
+}
+
 /// The Japanese faces of the Windows of the Shift-JIS era, whose font files also name them the way
 /// an ANSI code page other than 932 reads their Shift-JIS name.
 const LEGACY_JAPANESE_FACES: [&str; 4] = ["MS Gothic", "MS PGothic", "MS Mincho", "MS PMincho"];
@@ -1344,6 +1375,11 @@ fn find_slot_face_weighted<S: FaceSource + ?Sized>(
                         .find_map(|family| find(family, weight))
                 })
                 .flatten()
+        })
+        .or_else(|| {
+            serif_stand_ins(name)
+                .iter()
+                .find_map(|family| find(family, weight))
         })
         .or_else(|| {
             // A family name GDI does not know is mapped to a stand-in. Only a named slot: what an
@@ -1580,7 +1616,7 @@ fn assign_with<'a>(
     for (slot, name) in names.iter().enumerate() {
         let found = find_slot_face(slot, name, game, &libraries, compat);
         if let Some(face) = found
-            && engine.load_font_face(slot, &face.bytes, face.index).is_ok()
+            && load_slot(engine, slot, name, &face)
         {
             engine.set_slot_reads_code_page(
                 slot,
