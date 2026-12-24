@@ -204,13 +204,13 @@ test-changed *ARGS:
 test-tier1 *ARGS:
     tools/test_tier1.sh "$@"
 
-# Tier 2 of the test pyramid: the two official sample games (WOLF RPG Editor 3.736 Japanese and the
-# 3.691 English translation), downloaded once from their pinned release URLs, checked against their
-# SHA-256 and frozen read-only into .targets/fixtures/{sample_ja,sample_en}. Nothing else downloads
-# them: `cargo test` and `cargo build` never do. EXTRA: --ja-only, --en-only, --ja-zip PATH,
-# --en-zip PATH (a copy fetched by hand), --force, --verify.
+# Tier 2 of the test pyramid: the official sample games (WOLF RPG Editor 3.736 Japanese, the
+# 3.691 English translation and 2.24 Japanese), downloaded once from their pinned release URLs, checked against their
+# SHA-256 and frozen read-only into .targets/fixtures/{sample_ja,sample_en,sample_v224}. Nothing else downloads
+# them: `cargo test` and `cargo build` never do. EXTRA: --ja-only, --en-only, --v224-only,
+# --ja-zip PATH, --en-zip PATH, --v224-zip PATH (a copy fetched by hand), --force, --verify.
 [group('check')]
-[doc('Download and freeze the two official sample games the Tier 2 tests read')]
+[doc('Download and freeze the official sample games the Tier 2 tests read')]
 setup-samples *EXTRA:
     python3 tools/setup_samples.py {{EXTRA}}
 
@@ -240,7 +240,7 @@ test-fast:
 test-tools:
     python3 tools/run_tool_tests.py
 
-# The v3 and v2.24 synthetic fixtures; no game needed.
+# The v3 and v2.24 fixtures tools/build_fixtures.py writes; no game needed.
 [group('check')]
 [doc('Run the parser fixture tests')]
 test-fixtures:

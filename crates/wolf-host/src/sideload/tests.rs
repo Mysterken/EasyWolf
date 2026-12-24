@@ -766,7 +766,7 @@ fn folder_entries_go_through_the_same_discovery() {
     assert!(ingest(Vec::<(String, Vec<u8>)>::new(), Ok).is_err());
 }
 
-/// The blank project's `Game.dat`, titled "New Game" (checked in).
+/// The blank project's `Game.dat`, titled "`EasyWolf` Blank Project" (checked in).
 fn fixture_game_dat() -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../wolf-parsers/tests/fixtures/blank_project/Data/BasicData/Game.dat");
@@ -821,7 +821,7 @@ fn a_folder_is_described_by_its_game_dat() {
     assert_eq!(
         GameDescriptor::from_dir(&path),
         Some(GameDescriptor {
-            title: "New Game".to_owned(),
+            title: "EasyWolf Blank Project".to_owned(),
             slug: "fixture-game".to_owned(),
             icon: Some(b"png".to_vec()),
             source_path: path,
@@ -1147,7 +1147,7 @@ fn a_folder_of_a_title_with_no_latin_letters_keeps_a_slug() {
     temp.write("魔女の家/BasicData/Game.dat", &fixture_game_dat());
     let described = GameDescriptor::from_dir(&temp.0.join("魔女の家")).unwrap();
     // The folder's name has none, the title's do.
-    assert_eq!(described.slug, "new-game");
+    assert_eq!(described.slug, "easywolf-blank-project");
     temp.write("ゲーム/Data.wolf", b"x");
     let described = GameDescriptor::from_dir(&temp.0.join("ゲーム")).unwrap();
     assert_eq!(described.slug, "game");
@@ -1318,7 +1318,7 @@ fn a_zip_is_described_from_its_directory_and_two_entries() {
     assert_eq!(
         GameDescriptor::from_zip(&path),
         Some(GameDescriptor {
-            title: "New Game".to_owned(),
+            title: "EasyWolf Blank Project".to_owned(),
             slug: "sample-game".to_owned(),
             icon: Some(b"png".to_vec()),
             source_path: path.clone(),
@@ -1338,7 +1338,7 @@ fn a_zip_is_described_from_its_directory_and_two_entries() {
     let damaged = temp.write("Other.zip", &bytes);
     assert_eq!(
         GameDescriptor::from_zip(&damaged).map(|game| game.title),
-        Some("New Game".to_owned())
+        Some("EasyWolf Blank Project".to_owned())
     );
 }
 
@@ -1753,8 +1753,8 @@ fn the_same_game_packed_under_another_name_has_the_same_fingerprint() {
     ])
     .unwrap();
     assert_eq!(one, other);
-    assert_eq!(one.raw_title, "New Game");
-    assert_eq!(one.title_slug, "new-game");
+    assert_eq!(one.raw_title, "EasyWolf Blank Project");
+    assert_eq!(one.title_slug, "easywolf-blank-project");
 }
 
 #[test]

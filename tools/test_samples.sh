@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tier 2 of the test pyramid: runs the workspace tests on a machine that has the two official
+# Tier 2 of the test pyramid: runs the workspace tests on a machine that has the official
 # sample games (`just setup-samples`) and fails when any test skipped for want of data.
 #
 # A test that finds no sample returns early and counts as passed, so a normal run cannot tell a
@@ -15,7 +15,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-for role in sample_ja sample_en; do
+for role in sample_ja sample_en sample_v224; do
     [ -d ".targets/fixtures/$role" ] || {
         echo "test_samples: .targets/fixtures/$role is missing: run 'just setup-samples' first" >&2
         exit 1

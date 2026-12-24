@@ -1087,7 +1087,7 @@ fn a_game_with_a_non_latin_name_is_named_for_its_title() {
     let temp = TempDir::new();
     let target =
         import_zip_into(&temp.0, "冒険記.zip", &zipped_game(), DuplicateChoice::Ask).unwrap();
-    assert_eq!(target, temp.0.join("new-game"));
+    assert_eq!(target, temp.0.join("easywolf-blank-project"));
     assert!(!temp.0.join("game").exists());
     // A second one with another name does not take the first one's place.
     let other = import_zip_into(
@@ -1097,7 +1097,7 @@ fn a_game_with_a_non_latin_name_is_named_for_its_title() {
         DuplicateChoice::KeepBoth,
     )
     .unwrap();
-    assert_eq!(other, temp.0.join("new-game-2"));
+    assert_eq!(other, temp.0.join("easywolf-blank-project-2"));
 }
 
 #[test]

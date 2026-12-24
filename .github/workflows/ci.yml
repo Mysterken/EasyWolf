@@ -16,7 +16,7 @@
 #   audit-corpus    the whole reference corpus played in parallel (34/34 games). The games are
 #                   licensed data that is not in this repository, so this job runs only on a
 #                   self-hosted runner that has them under .targets/; see the job.
-#   samples         Tier 2: the tests that read the two official sample games, downloaded by
+#   samples         Tier 2: the tests that read the official sample games, downloaded by
 #                   tools/setup_samples.py. Opt-in (RUN_SAMPLE_TESTS) on a self-hosted runner; the
 #                   pull-request jobs are Tier 1 and need no game data.
 #
@@ -288,7 +288,7 @@ jobs:
   samples:
     name: Sample-game tests
     # Tier 2 of the test pyramid. The pull-request jobs above are Tier 1 (synthetic data, no game,
-    # no download). This job runs the tests that read the two official sample games; it downloads
+    # no download). This job runs the tests that read the official sample games; it downloads
     # them from their pinned release URLs (tools/setup_samples.py checks each against its SHA-256),
     # so it is not part of every pull request: set the repository variable RUN_SAMPLE_TESTS to
     # `true` and register a self-hosted runner labelled `corpus`; until then the job is skipped.
@@ -309,7 +309,7 @@ jobs:
         run: |
           mkdir -p "${EASYWOLF_CORPUS:-$HOME/.targets}"
           ln -sfn "${EASYWOLF_CORPUS:-$HOME/.targets}" .targets
-      - name: Install the official sample games (3.736 JA, 3.691 EN)
+      - name: Install the official sample games (3.736 JA, 3.691 EN, 2.24 JA)
         run: python3 tools/setup_samples.py
       # The tests that need a sample return early, and count as passed, where it is missing:
       # this run fails on a skip that tools/samples_allowed_skips.txt does not allow.

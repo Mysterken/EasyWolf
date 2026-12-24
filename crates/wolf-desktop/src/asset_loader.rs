@@ -181,7 +181,7 @@ mod tests {
         let files = DirFiles::new(&fixture_dir());
         let maps = files.list("MapData");
         assert!(
-            maps.contains(&"MapData/SampleMap.mps".to_owned()),
+            maps.contains(&"MapData/Courtyard.mps".to_owned()),
             "{maps:?}"
         );
         assert!(maps.is_sorted());
@@ -250,7 +250,7 @@ mod tests {
             (game.resolution_width, game.resolution_height, game.fps),
             (320, 240, 60)
         );
-        assert_eq!(game.title, "New Game");
+        assert_eq!(game.title, "EasyWolf Blank Project");
         assert_eq!((game.map.width, game.map.height), (20, 15));
         // SysDatabase type 7 row 0 "Starting Position": map 0 at (0, 0).
         assert_eq!(game.player_start, (0, 0));
@@ -377,7 +377,7 @@ mod tests {
 
     #[test]
     fn loads_maps_by_id_from_the_system_database() {
-        // The blank project's map settings name MapData/SampleMap.mps as map 0.
+        // The blank project's map settings name MapData/Courtyard.mps as map 0.
         let map = AssetLoader::load_map_by_id(&DirFiles::new(&fixture_dir()), 0).expect("map 0");
         assert_eq!((map.width, map.height), (20, 15));
         assert!(AssetLoader::load_map_by_id(&DirFiles::new(&fixture_dir()), 1).is_none());
@@ -388,7 +388,7 @@ mod tests {
     fn falls_back_to_numbered_and_sample_game_map_files() {
         let dir = scratch_dir("maps-by-id");
         std::fs::create_dir_all(dir.join("MapData")).unwrap();
-        let blank = fixture_dir().join("MapData/SampleMap.mps");
+        let blank = fixture_dir().join("MapData/Courtyard.mps");
         std::fs::copy(&blank, dir.join("MapData/Map005.mps")).unwrap();
         std::fs::copy(&blank, dir.join("MapData/SampleMapB.mps")).unwrap();
         assert!(AssetLoader::load_map_by_id(&DirFiles::new(&dir), 5).is_some());

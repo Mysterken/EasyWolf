@@ -1,4 +1,4 @@
-# What tools/freeze_fixtures.py makes of the data the public tests read: the two official sample
+# What tools/freeze_fixtures.py makes of the data the public tests read: the official sample
 # games, frozen into .targets/fixtures/<role>/ (installed by tools/setup_samples.py), and the names
 # tools/lint_boundaries.py keeps tests away from.
 #
@@ -31,7 +31,7 @@ folders = [
     "sample_en_raw",
 ]
 
-# Tier 2: the two official sample games, installed by tools/setup_samples.py from the pinned
+# Tier 2: the official sample games, installed by tools/setup_samples.py from the pinned
 # release archives (`just setup-samples`) into `.targets/<role>_raw/`. Only the data and the
 # executable of the sample game; no editor, no oracle folder.
 [[role]]
@@ -42,6 +42,11 @@ include = ["Data/**", "Game.exe", "Game.ini"]
 [[role]]
 name = "sample_en"
 source = "sample_en_raw"
+include = ["Data/**", "Game.exe", "Game.ini"]
+
+[[role]]
+name = "sample_v224"
+source = "sample_v224_raw"
 include = ["Data/**", "Game.exe", "Game.ini"]
 
 # Era references: only the `Game.dat` of three editor builds, for the boot values of the system

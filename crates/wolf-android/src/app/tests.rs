@@ -3723,10 +3723,13 @@ mod customization {
         tap_spot(&mut custom.app, LauncherSpot::TitleField);
         custom.app.on_ime_commit(" Remix".to_owned());
         tap_spot(&mut custom.app, LauncherSpot::SaveDetails);
-        assert_eq!(custom.game().title, "New Game Remix");
+        assert_eq!(custom.game().title, "EasyWolf Blank Project Remix");
         // And it is still there at the next run.
         let again = Custom::app_over(&custom.root, None);
-        assert_eq!(again.scene().unwrap().games()[0].title, "New Game Remix");
+        assert_eq!(
+            again.scene().unwrap().games()[0].title,
+            "EasyWolf Blank Project Remix"
+        );
     }
 
     #[test]
@@ -3991,7 +3994,10 @@ mod job_notifications {
         let last = all.last().unwrap();
         assert_eq!(last.id, NOTIFICATION_REMOVE);
         assert_eq!(last.title, "Removal complete");
-        assert_eq!(last.status, "Removed New Game. Saves preserved.");
+        assert_eq!(
+            last.status,
+            "Removed EasyWolf Blank Project. Saves preserved."
+        );
         assert!(!last.ongoing);
         assert_eq!(*picker.wake_locks.lock().unwrap(), ["acquire", "release"]);
     }
@@ -4677,7 +4683,7 @@ fn a_removal_shows_a_progress_strip_without_cancel_and_ends_with_a_notice() {
     assert!(scene.is_notice());
     assert_eq!(
         scene.message(),
-        Some("Removed New Game. Its saves are kept.")
+        Some("Removed EasyWolf Blank Project. Its saves are kept.")
     );
     assert!(scene.games().is_empty(), "the library was scanned again");
     assert!(!rig.root.0.join("Games/Fixture Game").exists());

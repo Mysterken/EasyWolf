@@ -29,7 +29,7 @@ fn game_dat_utf8_parses() {
     let game = WolfGameDat::from_bytes(&bytes).expect("parse Game.dat");
     assert!(game.is_utf8);
     assert_eq!(game.footer_byte, 0xC4);
-    assert_eq!(game.title.as_str(), "New Game");
+    assert_eq!(game.title.as_str(), "EasyWolf Blank Project");
     // An unprotected project carries no data-encryption key.
     assert!(
         game.decrypt_key.is_empty(),

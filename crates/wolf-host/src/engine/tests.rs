@@ -1327,7 +1327,7 @@ fn streamed_host() -> (EngineHost, Arc<crate::streaming::StreamingVfs>, Vec<u8>)
     use crate::sideload::{read_zip_directory, test_support::zip};
     let blank = std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../wolf-parsers/tests/fixtures/blank_project/Data/MapData/SampleMap.mps"),
+            .join("../wolf-parsers/tests/fixtures/blank_project/Data/MapData/Courtyard.mps"),
     )
     .unwrap();
     let archive = zip(&[
@@ -1829,7 +1829,7 @@ fn transfers_read_maps_from_the_files() {
     let mut files = MemoryFiles::new();
     let blank = std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../wolf-parsers/tests/fixtures/blank_project/Data/MapData/SampleMap.mps"),
+            .join("../wolf-parsers/tests/fixtures/blank_project/Data/MapData/Courtyard.mps"),
     )
     .unwrap();
     files.insert("MapData/Map007.mps", blank);
@@ -1849,7 +1849,7 @@ fn host_with_blank_map_007() -> EngineHost {
     let mut files = MemoryFiles::new();
     let blank = std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../wolf-parsers/tests/fixtures/blank_project/Data/MapData/SampleMap.mps"),
+            .join("../wolf-parsers/tests/fixtures/blank_project/Data/MapData/Courtyard.mps"),
     )
     .unwrap();
     files.insert("MapData/Map007.mps", blank);
@@ -6421,7 +6421,7 @@ fn host_with_panorama_maps() -> EngineHost {
     };
     let blank = std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../wolf-parsers/tests/fixtures/blank_project/Data/MapData/SampleMap.mps"),
+            .join("../wolf-parsers/tests/fixtures/blank_project/Data/MapData/Courtyard.mps"),
     )
     .unwrap();
     let mut files = MemoryFiles::new();

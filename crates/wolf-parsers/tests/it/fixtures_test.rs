@@ -13,8 +13,9 @@ fn fixture(relative: &str) -> PathBuf {
         .join(relative)
 }
 
-/// The v2.24 synthetic fixture (classic uncompressed Shift-JIS format),
-/// built by `tools/build_fixtures.py`.
+/// The v2.24 synthetic fixture (classic uncompressed Shift-JIS format).
+/// `tools/build_fixtures.py` writes both fixtures; `official_samples_test` reads
+/// editor-written files.
 fn v224_fixture(relative: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/v224_blank_project/Data")
@@ -33,9 +34,9 @@ fn blank_project_map_tree() {
 }
 
 #[test]
-fn blank_project_sample_map() {
-    let bytes = std::fs::read(fixture("Data/MapData/SampleMap.mps")).expect("read SampleMap.mps");
-    let map = WolfMap::from_bytes(&bytes).expect("parse SampleMap.mps");
+fn blank_project_blank_map() {
+    let bytes = std::fs::read(fixture("Data/MapData/Courtyard.mps")).expect("read Courtyard.mps");
+    let map = WolfMap::from_bytes(&bytes).expect("parse Courtyard.mps");
 
     assert_eq!(map.is_utf8, true);
     assert_eq!(map.version, 0x67);
@@ -129,12 +130,12 @@ fn blank_project_game_dat() {
     assert_eq!(game.is_utf8, true);
     assert_eq!(game.fps, 60);
     assert_eq!(game.base_font_size, 16);
-    assert_eq!(game.title.as_str(), "New Game");
-    assert_eq!(game.font.as_str(), "Segoe UI");
+    assert_eq!(game.title.as_str(), "EasyWolf Blank Project");
+    assert_eq!(game.font.as_str(), "MS Gothic");
     assert_eq!(game.resolution_width, 320);
     assert_eq!(game.resolution_height, 240);
     assert_eq!(game.footer_byte, 0xC4);
-    assert_eq!(game.file_size, 29145);
+    assert_eq!(game.file_size, 218);
 }
 
 fn load_database(name: &str) -> WolfDatabase {
@@ -161,9 +162,9 @@ fn blank_project_databases() {
     assert_eq!(system_db.types.len(), 28);
 
     let expected = [
-        (0, "Map Settings", 8, 1),
-        (1, "BGM List", 4, 16),
-        (3, "SE List", 4, 20),
+        (0, "Maps", 8, 1),
+        (1, "Music tracks", 4, 16),
+        (3, "Sound effects", 4, 20),
     ];
     for (index, name, fields, rows) in expected {
         let db_type = &system_db.types[index];
@@ -172,21 +173,15 @@ fn blank_project_databases() {
         assert_eq!(db_type.data.len(), rows, "{name} rows");
     }
 
-    // Map Settings interleaves field kinds: field 0 is string slot 0, fields 1-4 are
+    // The map table interleaves field kinds: field 0 is string slot 0, fields 1-4 are
     // int slots 0-3, fields 5-7 are string slots 1-3.
     let map_settings = &system_db.types[0];
-    let sample_map = Some("MapData/SampleMap.mps");
-    assert_eq!(map_settings.get_string(0, 0), sample_map);
-    assert_eq!(
-        map_settings.get_string_by_name(0, "Map Filename"),
-        sample_map
-    );
-    assert_eq!(map_settings.get_int(0, 1), Some(-1)); // BGM Number: -1 = no BGM
-    assert_eq!(
-        map_settings.get_int_by_name(0, "BGM Number (From List)"),
-        Some(-1)
-    );
-    // Background Number is int slot 3; a raw lookup by field index 4 finds nothing.
+    let blank_map = Some("MapData/Courtyard.mps");
+    assert_eq!(map_settings.get_string(0, 0), blank_map);
+    assert_eq!(map_settings.get_string_by_name(0, "Map file"), blank_map);
+    assert_eq!(map_settings.get_int(0, 1), Some(-1)); // Music number: -1 = none
+    assert_eq!(map_settings.get_int_by_name(0, "Music number"), Some(-1));
+    // Fog number is int slot 3; a raw lookup by field index 4 finds nothing.
     assert_eq!(map_settings.get_int(0, 4), Some(-2));
     assert_eq!(map_settings.data[0].get_raw_int(4), None);
     assert_eq!(map_settings.get_value(0, 5), Some(DbValue::String("")));
@@ -194,7 +189,7 @@ fn blank_project_databases() {
     // Kind mismatches and unknown names return None.
     assert_eq!(map_settings.get_int(0, 0), None);
     assert_eq!(map_settings.get_string(0, 1), None);
-    assert_eq!(map_settings.get_string_by_name(0, "Map File"), None);
+    assert_eq!(map_settings.get_string_by_name(0, "No such field"), None);
 }
 
 #[test]
@@ -282,8 +277,7 @@ fn v224_blank_project_game_dat() {
     assert!(!game.is_utf8);
     assert_eq!(game.footer_byte, 0xC2);
     assert_eq!(game.tile_size, 16);
-    // The 2.24Z "Completely Blank Data" template keeps the Sample Game's title.
-    assert_eq!(game.title.as_str(), "Wolfarl's Sample Game");
+    assert_eq!(game.title.as_str(), "イージーウルフ試験場");
 }
 
 #[test]
@@ -307,16 +301,9 @@ fn v224_blank_project_tileset_data() {
     let tileset_data = WolfTileSetData::from_bytes(&bytes).expect("parse TileSetData.dat");
 
     assert!(!tileset_data.is_utf8);
-    assert!(
-        matches!(tileset_data.version, 0xD1 | 0xCF),
-        "unexpected version {:#04X}",
-        tileset_data.version
-    );
-    assert!(
-        matches!(tileset_data.tilesets.len(), 1 | 3),
-        "unexpected tileset count {}",
-        tileset_data.tilesets.len()
-    );
+    assert_eq!(tileset_data.version, 0xD1);
+    assert_eq!(tileset_data.tilesets.len(), 1);
+    assert_eq!(tileset_data.tilesets[0].name.as_str(), "地下室");
 }
 
 #[test]
@@ -347,19 +334,18 @@ fn v224_blank_project_map_tree() {
     let bytes = std::fs::read(v224_fixture("BasicData/MapTree.dat")).expect("read MapTree.dat");
     let tree = MapTree::from_bytes(&bytes).expect("parse MapTree.dat");
 
-    // The template's tree lists Map000 and Map001; only Map000.mps is checked in.
-    assert_eq!(tree.count, 2);
-    assert_eq!(tree.nodes.len(), 2);
+    assert_eq!(tree.count, 1);
+    assert_eq!(tree.nodes.len(), 1);
     assert_eq!(tree.nodes[0].parent_id, -1);
     assert_eq!(tree.nodes[0].map_id, 0);
 }
 
 #[test]
-fn v224_blank_project_sample_map() {
-    let bytes = std::fs::read(v224_fixture("MapData/Map000.mps")).expect("read Map000.mps");
+fn v224_blank_project_blank_map() {
+    let bytes = std::fs::read(v224_fixture("MapData/Cellar.mps")).expect("read Cellar.mps");
     // `WolfMap::from_bytes` rejects bytes left after the footer, so a successful parse
     // means zero trailing unparsed bytes.
-    let map = WolfMap::from_bytes(&bytes).expect("parse Map000.mps");
+    let map = WolfMap::from_bytes(&bytes).expect("parse Cellar.mps");
 
     assert!(!map.is_utf8);
     assert_eq!(map.footer_byte, 0x66);

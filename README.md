@@ -150,7 +150,7 @@ See [Building from Source](https://mysterken.github.io/EasyWolf/tutorials/buildi
 | :--- | :--- |
 | `just check` | Runs all quality gates: `fmt-check`, `lint`, `lint-lib`, `doc-check`, `lint-boundaries`, `lint-complexity`, `lint-extra`, `test-fast`, `test-tools`, and `wasm-check` |
 | `just test-tier1` | Runs the workspace tests with no external game data (`EASYWOLF_FIXTURES=/nonexistent`), failing on unexpected skips |
-| `just setup-samples && just test-samples` | Downloads pinned official sample games (JA 3.736 / EN 3.691) and runs Tier 2 integration tests with zero skips |
+| `just setup-samples && just test-samples` | Downloads pinned official sample games (JA 3.736 / EN 3.691 / JA 2.24) and runs Tier 2 integration tests with zero skips |
 | `just lint-docs` | Checks public documentation hygiene and relative Markdown links |
 | `just audit-mem` | Checks steady-state memory stability against allocation ceilings |
 | `just fuzz-smoke` | Builds binary parser fuzzers (`fuzz_map`, `fuzz_save`, `fuzz_dx_archive`) and runs smoke checks |
