@@ -3018,6 +3018,109 @@ fn the_reset_history_tells_f12_from_the_title_command() {
 }
 
 #[test]
+fn a_return_to_the_title_stops_every_sound() {
+    use wolf_core::{AudioRequest, BgmChange};
+
+    #[derive(Clone, Default)]
+    struct Stops(Rc<RefCell<Vec<String>>>);
+    impl AudioEngine for Stops {
+        fn play_sound(&self, _sound: &wolf_core::audio::SoundEffect) {}
+        fn play_bgm(&self, _bgm: &wolf_core::audio::BgmTrack) {}
+        fn stop_bgm(&self) {
+            self.0.borrow_mut().push("music".to_owned());
+        }
+        fn stop_bgs(&self, channel: i32) {
+            self.0.borrow_mut().push(format!("background {channel}"));
+        }
+        fn stop_sounds(&self, channel: Option<i32>) {
+            self.0.borrow_mut().push(format!("effects {channel:?}"));
+        }
+    }
+    let mut host = quiet_host();
+    let stops = Stops::default();
+    host.set_audio(Box::new(stops.clone()));
+    host.mixer.request(
+        host.audio.as_ref(),
+        AudioRequest::Bgs {
+            channel: 1,
+            change: BgmChange::Play {
+                file: "BGM/Rain.ogg".to_owned(),
+                volume: 100,
+                pitch: 100,
+                fade: 0,
+                start: 0,
+                loop_start: 0,
+                pan: 0,
+            },
+        },
+    );
+    stops.0.borrow_mut().clear();
+    host.return_to_title();
+    let stops = stops.0.borrow();
+    for stopped in ["background 1", "effects None"] {
+        assert!(stops.iter().any(|s| s == stopped), "{stops:?}");
+    }
+}
+
+#[test]
+fn a_return_to_the_title_puts_the_databases_back() {
+    use wolf_core::database::{DbAddress, DbCell, DbKind};
+    use wolf_parsers::{DbDataEntry, DbFieldSchema, DbType, DbValueIndex, WolfDatabase};
+    let flags = DbType {
+        name: WolfString::new("flags"),
+        description: WolfString::default(),
+        fields: vec![DbFieldSchema {
+            name: WolfString::new("seen"),
+            field_type: 0,
+            unknown1: WolfString::default(),
+            string_args: Vec::new(),
+            int_args: Vec::new(),
+            default_value: 0,
+            value_index: DbValueIndex::Int(0),
+        }],
+        data: vec![DbDataEntry {
+            name: WolfString::default(),
+            int_values: vec![1],
+            string_values: Vec::new(),
+        }],
+        name_source: 0,
+        index_infos: Vec::new(),
+    };
+    let mut loaded = AssetLoader::load_from(None);
+    loaded.databases = wolf_core::Databases::new(
+        Some(WolfDatabase {
+            is_utf8: true,
+            types: vec![flags],
+        }),
+        None,
+        None,
+    );
+    let mut host = EngineHost::new(loaded);
+    let cell = DbAddress {
+        type_name: None,
+        type_index: 0,
+        data_name: None,
+        data_index: 0,
+        field_name: None,
+        field_index: 0,
+    };
+    let boot = Some(DbCell::Int(1));
+    assert_eq!(host.events.world.databases.get(DbKind::User, &cell), boot);
+    // Twice: the second return finds what the first one put back.
+    for _ in 0..2 {
+        let databases = &mut host.events.world.databases;
+        assert!(databases.set(DbKind::User, &cell, DbCell::Int(5)));
+        databases.dynamic.set("made up", 0, 0, DbCell::Int(1));
+        host.soft_reset();
+        assert_eq!(host.events.world.databases.get(DbKind::User, &cell), boot);
+        assert_eq!(
+            host.events.world.databases.dynamic.row_count("made up"),
+            None
+        );
+    }
+}
+
+#[test]
 fn a_new_game_after_the_title_return_starts_without_a_hold() {
     let mut host = mouse_reading_game();
     game_reads_mouse(&mut host, true);

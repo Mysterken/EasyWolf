@@ -45,10 +45,7 @@ impl EngineHost {
         let folders: Vec<&str> = folders.iter().map(String::as_str).collect();
         let loaded = AssetLoader::load_from(Some(use_basic_folder(base, &folders)));
         self.videos.silence(self.audio.as_ref());
-        self.mixer.request(
-            self.audio.as_ref(),
-            AudioRequest::Bgm(BgmChange::Stop { fade: 0 }),
-        );
+        self.mixer.stop_all(self.audio.as_ref());
         let audio = std::mem::replace(&mut self.audio, Box::new(NullAudio));
         let prep = EnginePrep::new(&loaded);
         let fresh = Self::build(loaded, prep, audio);

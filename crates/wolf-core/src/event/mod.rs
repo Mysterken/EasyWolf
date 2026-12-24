@@ -716,7 +716,7 @@ impl EventRunner {
     /// the variables, pictures, party, screen effects and saved settings of
     /// the events return to their boot values. What the host configured (the
     /// common events, the system settings it set, the saves, the tile size)
-    /// stays; so do the databases, which the host reloads.
+    /// stays; the databases are the game's files' again.
     pub fn reset_game(&mut self) {
         self.interpreter = EventInterpreter::new();
         self.parallel = ParallelCommonEvents::new();

@@ -180,6 +180,18 @@ pub struct Databases {
     pub dynamic: DynamicTypes,
 }
 
+impl Databases {
+    /// The user, variable and system databases become `boot`'s again, as a load reads them
+    /// from the game's files before the save goes over them. The XY arrays and the dynamic
+    /// types stay.
+    pub fn reload_files(&mut self, boot: &Databases) {
+        self.user.clone_from(&boot.user);
+        self.variable.clone_from(&boot.variable);
+        self.system.clone_from(&boot.system);
+        self.variable_rows.clone_from(&boot.variable_rows);
+    }
+}
+
 /// Most data rows and fields a [`DynamicTypes`] type grows to.
 const DYNAMIC_MAX_ROWS: usize = 100_000;
 const DYNAMIC_MAX_FIELDS: usize = 4_096;

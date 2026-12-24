@@ -31,10 +31,10 @@ use wolf_core::system_info::{
     SYSTEM_DATE_TIME, SYSTEM_STRING_TITLE_BAR, SYSTEM_TOUCH_TO_MOUSE, title_bar,
 };
 use wolf_core::{
-    AudioEngine, AudioMixer, AudioRequest, BgmChange, CollisionWorld, Direction, EventRunner,
-    ExpandedText, FOG_SCREEN_DARKENING, FogBlend, FogLayer, FogLoad, HalfPoint, ImageCrop,
-    InlineImage, InputSnapshot, InterpreterSignal, MapCollision, MapPanoramaSpec, MouseState,
-    NullAudio, Player, RESET_BY_F12, RESET_BY_TITLE_COMMAND, SYSTEM_FOG_BLEND, SYSTEM_FOG_OPACITY,
+    AudioEngine, AudioMixer, CollisionWorld, Direction, EventRunner, ExpandedText,
+    FOG_SCREEN_DARKENING, FogBlend, FogLayer, FogLoad, HalfPoint, ImageCrop, InlineImage,
+    InputSnapshot, InterpreterSignal, MapCollision, MapPanoramaSpec, MouseState, NullAudio, Player,
+    RESET_BY_F12, RESET_BY_TITLE_COMMAND, SYSTEM_FOG_BLEND, SYSTEM_FOG_OPACITY,
     SYSTEM_RESET_HISTORY, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves, ScreenCapture, StepUnit,
     StringHost, StringServices, SystemInfo, TRIGGER_ACTION_KEY, TextInputAnswer, TextSpan,
     UnsupportedCommand, fog_alpha,
@@ -1358,6 +1358,7 @@ impl EngineHost {
         // memory, and `Data/...` reads (the version files packed in the
         // archives) come from the game's files.
         self.set_game_folder(Rc::new(MemoryGameFolder::new(self.files.clone())));
+        self.events.world.databases_at_boot = Some(Rc::new(boot.databases.clone()));
         self.events.world.databases = boot.databases;
         self.events.world.saves = std::mem::take(&mut self.events.world.saves)
             .with_bank_capacities(self.events.world.databases.bank_capacities());

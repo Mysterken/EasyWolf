@@ -2,6 +2,9 @@
 
 use crate::common::*;
 use pretty_assertions::assert_eq;
+use std::rc::Rc;
+use wolf_core::MemorySaves;
+use wolf_core::save::{SaveData, Saves};
 
 #[test]
 fn load_file_of_a_special_command_runs_it() {
@@ -1374,4 +1377,37 @@ fn an_engine_save_keeps_the_heros_forced_route() {
     }
     let loaded = SaveData::from_bytes(&plain.to_bytes(), WolfEncoding::ShiftJis).unwrap();
     assert_eq!(loaded.hero_route, None);
+}
+
+#[test]
+fn a_load_reads_the_databases_afresh_before_the_save_goes_over_them() {
+    use wolf_core::database::{DbAddress, DbCell, DbKind};
+    let system = wolf_core::test_support::test_system_database();
+    let boot = Databases::new(Some(system.clone()), None, Some(system));
+    // The number of the first track of the list.
+    let cell = DbAddress {
+        type_name: None,
+        type_index: 1,
+        data_name: None,
+        data_index: 0,
+        field_name: None,
+        field_index: 1,
+    };
+    let memory = MemorySaves::new();
+    let data = SaveData::default();
+    memory.write("Save/SaveData01.sav", &data.to_bytes());
+    let mut world = EventWorld {
+        databases: boot.clone(),
+        databases_at_boot: Some(Rc::new(boot.clone())),
+        saves: Saves::new(Rc::new(memory)),
+        ..EventWorld::default()
+    };
+    assert!(world.databases.set(DbKind::User, &cell, DbCell::Int(5)));
+    world.databases.dynamic.set("made up", 0, 0, DbCell::Int(1));
+    let mut interpreter = EventInterpreter::new();
+    interpreter.start(SCOPE, &[command(220, &[1, 1])]);
+    interpreter.resume(&NONE, &mut world);
+    assert_eq!(world.databases.user, boot.user);
+    // Only a return to the title drops the types made as the game ran.
+    assert_eq!(world.databases.dynamic.row_count("made up"), Some(1));
 }

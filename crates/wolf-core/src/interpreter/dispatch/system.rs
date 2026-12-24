@@ -187,7 +187,7 @@ fn load_game(cx: &Cmd<'_>, world: &mut EventWorld, file: i32) -> Step {
         world, cx => scope,
         saves, loaded_save, pictures, playing_bgm, playing_bgs, screen_tone, map_zoom,
         audio_requests, screen_transition, transition, reserved_common_event, start_requests,
-        mask, character_masks, map_info,
+        mask, character_masks, map_info, databases_at_boot,
     );
     let (slot, path) = save_target(&scope, file);
     let Some(mut data) = saves.load(slot, &path) else {
@@ -221,6 +221,10 @@ fn load_game(cx: &Cmd<'_>, world: &mut EventWorld, file: i32) -> Step {
         masked_characters: saved_mask.as_ref().map(|saved| saved.characters.clone()),
         panorama,
     };
+    // Before anything reads them for the loaded game.
+    if let Some(boot) = databases_at_boot {
+        scope.dbs.reload_files(boot);
+    }
     let music = load_music(&data, scope.dbs);
     let number = data.bgm_number;
     let sounds = load_bgs(&data);

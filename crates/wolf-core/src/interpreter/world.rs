@@ -30,8 +30,11 @@ impl EventWorld {
     /// Back to boot values (command 174), keeping what the host
     /// installed: the common events, the saves, the string services, the
     /// measuring of images and text, and the settings it took from the
-    /// system information. The databases stay too: the host reloads them.
+    /// system information. The databases are the game's files' again.
     pub fn reset_game(&mut self) {
+        if let Some(boot) = &self.databases_at_boot {
+            self.databases = Databases::clone(boot);
+        }
         // A fact of the machine, which a new game keeps.
         let system_language = self.variables.system_language;
         let basic_folder = std::mem::take(&mut self.variables.basic_folder);
@@ -40,6 +43,7 @@ impl EventWorld {
         *self = Self {
             common_events: std::mem::take(&mut self.common_events),
             databases: std::mem::take(&mut self.databases),
+            databases_at_boot: self.databases_at_boot.take(),
             saves: std::mem::take(&mut self.saves),
             strings: std::mem::take(&mut self.strings),
             metrics: self.metrics.clone(),

@@ -597,6 +597,13 @@ impl AudioMixer {
         }
     }
 
+    /// Stops everything at once, as a game that starts over does: the music, every
+    /// background sound and sound effect, and the sounds still waiting for their delay.
+    pub fn stop_all(&mut self, engine: &dyn AudioEngine) {
+        Self::default().restore_playback(engine, self);
+        *self = Self::default();
+    }
+
     /// One frame: the sound effects whose delay is over play,
     /// the others count down; each fade takes a step.
     pub fn tick(&mut self, engine: &dyn AudioEngine) {

@@ -4,7 +4,7 @@ use super::*;
 
 impl EngineHost {
     /// Restarts the game as it began (command 174): events, variables,
-    /// party and screen effects are reset, the music stops, and the hero is
+    /// party, screen effects and databases are reset, every sound stops, and the hero is
     /// back where a new game starts, facing down. The system variables are
     /// those `Game.dat` gave.
     pub fn return_to_title(&mut self) {
@@ -47,10 +47,7 @@ impl EngineHost {
         self.follower_layouts = Default::default();
         self.follower_waiting = Default::default();
         self.follower_textures = Default::default();
-        self.mixer.request(
-            self.audio.as_ref(),
-            AudioRequest::Bgm(BgmChange::Stop { fade: 0 }),
-        );
+        self.mixer.stop_all(self.audio.as_ref());
         let (x, y) = self.start.at;
         match self.start.map_id {
             Some(map_id) if self.events.map_id != map_id => {

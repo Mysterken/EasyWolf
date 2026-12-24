@@ -30,6 +30,7 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use wolf_parsers::{EventCommand, WolfEncoding};
@@ -536,6 +537,9 @@ pub struct EventWorld {
     pub variables: VariableStore,
     /// The user, variable and system databases.
     pub databases: Databases,
+    /// The databases as the game's files hold them, which a return to the title and a load
+    /// start from again. `None` leaves [`Self::databases`] as the commands left them.
+    pub databases_at_boot: Option<Rc<Databases>>,
     /// The common events that commands can call.
     pub common_events: CommonEvents,
     /// Every common event's self variables.

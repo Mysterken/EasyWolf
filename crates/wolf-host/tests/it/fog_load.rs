@@ -96,6 +96,8 @@ fn session(saves: Option<Rc<MemorySaves>>) -> (EngineHost, Rc<MemorySaves>) {
     files.insert("Fog/dust.png", dust_png());
     let (mut host, own_saves) = support::native_host_as(files, FOG_LAYOUT);
     host.events.world.databases.system = Some(fog_database().into());
+    // The list is one of the game's files, which a load reads again.
+    host.events.world.databases_at_boot = Some(Rc::new(host.events.world.databases.clone()));
     let saves = saves.unwrap_or(own_saves);
     host.set_save_files(saves.clone());
     (host, saves)

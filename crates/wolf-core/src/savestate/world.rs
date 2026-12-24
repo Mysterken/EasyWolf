@@ -276,6 +276,7 @@ const _: fn(&EventWorld) = |world| {
         // Kept: the game's data, the host's settings and services, and what a restore rebuilds
         // from the map (the event names).
         common_events: _,
+        databases_at_boot: _,
         metrics: _,
         zero_volume_is_full: _,
         saves: _,
