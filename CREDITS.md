@@ -39,6 +39,9 @@ their structure and are not dependencies; EasyWolf's parsers are its own:
 
 ### Bundled assets
 
+- **Misaki Gothic**, the built-in 8 x 8 bitmap font, is by Num Kadoma
+  ([Little Limit](https://littlelimit.net/misaki.htm)): free to use, copy, modify and distribute,
+  without warranty.
 - **microGM**, the SoundFont that plays the MIDI music of games that bring none, is by Bruno
   Lopez and is licensed under the WTFPL 2.0. Its attribution is in
   [`crates/wolf-web/assets/README.md`](crates/wolf-web/assets/README.md).
