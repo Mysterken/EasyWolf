@@ -79,6 +79,7 @@ lint-lib:
 [doc('Run the workspace tests')]
 test:
     {{slot}}cargo test --workspace
+    @python3 tools/samples_notice.py
 
 # RUSTDOCFLAGS makes every rustdoc warning (a broken intra-doc link, an unclosed HTML tag) an error;
 # `cargo doc` itself has no -D flag. The same command runs in the `lint` job of ci.yml.
@@ -233,6 +234,7 @@ test-fast:
         echo "cargo-nextest not found, running cargo test (install: cargo install cargo-nextest --locked)"; \
         {{slot}}cargo test --workspace --lib --tests; \
     fi
+    @python3 tools/samples_notice.py
 
 # The parity atlas data generator, the range server and the game zipper.
 [group('check')]
