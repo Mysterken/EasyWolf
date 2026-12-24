@@ -48,7 +48,7 @@ their structure and are not dependencies; EasyWolf's parsers are its own:
 
 ## The community
 
-- The **Woditor** reverse-engineering wiki contributors, who documented how the editor and its
+- The **Woditor** wiki contributors, who documented how the editor and its
   games behave long before this project existed.
 - The **translation community**, whose tools and notes on the formats are a standing reference.
 - The **beta testers**, who played games on real devices and reported what did not match the
