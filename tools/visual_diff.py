@@ -16,8 +16,8 @@ Three small pieces, none of which knows a game:
   difference (`visual_diff`), `same`, `noise` when the runs disagree or either side is flaky, or
   `size_mismatch` when the frames' aspect ratios differ, so they cannot be compared at all.
 * `failure`: why a whole game yielded no comparison (it did not boot natively, or the harness failed).
-* `make_card` / `write_card` / `summary`: the per-game result card and the summary that
-  `tools/candidates.py visual` turns into ledger cards.
+* `make_card` / `write_card` / `summary`: the per-game result card and the summary of
+  the cards.
 
 Frames of different sizes with the same aspect ratio are resampled by `golden_compare` to the smaller
 size before they are scored (the factors are logged per checkpoint). Unscaled frames pass at
@@ -232,7 +232,7 @@ def write_card(folder: str, card: dict) -> None:
 
 
 def summary(cards, commit="unknown") -> dict:
-    """What `tools/candidates.py visual` reads: one entry per game, its checkpoints' classes and scores."""
+    """One entry per game, its checkpoints' classes and scores."""
     games = []
     for card in cards:
         game = card["game"]
