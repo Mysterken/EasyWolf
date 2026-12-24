@@ -23,6 +23,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
@@ -81,10 +82,13 @@ pub fn verify(path: &Path) {
 pub fn path_in(fixtures: &Path, relative: &str) -> Option<PathBuf> {
     let found = locate(fixtures, relative);
     if found.is_none() {
-        eprintln!(
-            "skipped: fixture {} is not frozen (tools/freeze_fixtures.py makes it)",
+        // Written to the stream itself: the test harness keeps back what `eprintln!` says in a
+        // passing test, and a test that returns early passes. One write, so lines stay whole.
+        let note = format!(
+            "skipped: fixture {} is not frozen (tools/freeze_fixtures.py makes it)\n",
             relative.trim_matches('/')
         );
+        let _ = std::io::stderr().write_all(note.as_bytes());
     }
     found
 }
