@@ -598,7 +598,7 @@ class SlugTest(unittest.TestCase):
         slug = package_desktop.slug_of
         self.assertEqual(slug("Sample Game"), "sample-game")
         self.assertEqual(slug("  Tom & <Jerry>!  "), "tom-jerry")
-        self.assertEqual(slug("Ib 2"), "ib-2")
+        self.assertEqual(slug("Ox 2"), "ox-2")
         self.assertEqual(slug("ゲーム"), "game")
         self.assertEqual(slug(""), "game")
 

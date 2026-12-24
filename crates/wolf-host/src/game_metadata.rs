@@ -249,7 +249,7 @@ mod tests {
 
     fn all_three() -> GameMetadata {
         GameMetadata {
-            title: Some("a Wolf game (Director's Cut)".to_owned()),
+            title: Some("Quiet Orchard Keeper (Director's Cut)".to_owned()),
             version: Some("v1.05".to_owned()),
             icon: Some(PNG.to_vec()),
         }
@@ -257,9 +257,9 @@ mod tests {
 
     #[test]
     fn the_overrides_replace_the_title_version_and_icon_of_the_descriptor() {
-        let mut listed = game("colette");
+        let mut listed = game("orchard");
         all_three().apply(&mut listed);
-        assert_eq!(listed.title, "a Wolf game (Director's Cut)");
+        assert_eq!(listed.title, "Quiet Orchard Keeper (Director's Cut)");
         assert_eq!(listed.game_version.as_deref(), Some("v1.05"));
         assert_eq!(
             listed.engine_version, "WOLF RPG v3.31",
@@ -267,13 +267,13 @@ mod tests {
         );
         assert_eq!(listed.icon, Some(PNG.to_vec()));
         // What the overrides do not name stays as the game says it.
-        assert_eq!(listed.slug, "colette", "the saves must stay where they are");
+        assert_eq!(listed.slug, "orchard", "the saves must stay where they are");
         assert_eq!(listed.source_path, PathBuf::from("/games/original"));
     }
 
     #[test]
     fn a_field_left_unset_keeps_what_the_game_says() {
-        let mut listed = game("colette");
+        let mut listed = game("orchard");
         GameMetadata {
             version: Some("v2".to_owned()),
             ..GameMetadata::default()
@@ -289,13 +289,13 @@ mod tests {
     fn the_overrides_survive_the_disk_and_a_scan_applies_them() {
         let temp = TempDir::new();
         let store = MetadataStore::new(temp.0.join("GameMetadata"));
-        assert!(store.load("colette").is_empty());
-        store.save("colette", all_three()).unwrap();
-        assert_eq!(store.load("colette"), all_three());
+        assert!(store.load("orchard").is_empty());
+        store.save("orchard", all_three()).unwrap();
+        assert_eq!(store.load("orchard"), all_three());
 
-        let mut scanned = vec![game("colette"), game("other")];
+        let mut scanned = vec![game("orchard"), game("other")];
         store.apply_all(&mut scanned);
-        assert_eq!(scanned[0].title, "a Wolf game (Director's Cut)");
+        assert_eq!(scanned[0].title, "Quiet Orchard Keeper (Director's Cut)");
         assert_eq!(scanned[0].icon, Some(PNG.to_vec()));
         assert_eq!(scanned[1], game("other"), "another game is not touched");
     }
@@ -304,22 +304,22 @@ mod tests {
     fn saving_nothing_deletes_the_files_and_a_cleared_field_goes() {
         let temp = TempDir::new();
         let store = MetadataStore::new(&temp.0);
-        store.save("colette", all_three()).unwrap();
+        store.save("orchard", all_three()).unwrap();
         store
             .save(
-                "colette",
+                "orchard",
                 GameMetadata {
                     title: Some("Only title".to_owned()),
                     ..GameMetadata::default()
                 },
             )
             .unwrap();
-        let kept = store.load("colette");
+        let kept = store.load("orchard");
         assert_eq!(kept.title.as_deref(), Some("Only title"));
         assert_eq!((kept.version, kept.icon), (None, None));
-        assert!(!temp.0.join("colette.icon").exists(), "Reset Icon");
+        assert!(!temp.0.join("orchard.icon").exists(), "Reset Icon");
 
-        store.save("colette", GameMetadata::default()).unwrap();
+        store.save("orchard", GameMetadata::default()).unwrap();
         assert_eq!(std::fs::read_dir(&temp.0).unwrap().count(), 0);
         // Clearing what was never set is no error.
         store.save("never", GameMetadata::default()).unwrap();
@@ -331,7 +331,7 @@ mod tests {
         let store = MetadataStore::new(&temp.0);
         store
             .save(
-                "colette",
+                "orchard",
                 GameMetadata {
                     title: Some("   ".to_owned()),
                     version: Some(String::new()),
@@ -339,7 +339,7 @@ mod tests {
                 },
             )
             .unwrap();
-        assert!(store.load("colette").is_empty());
+        assert!(store.load("orchard").is_empty());
         assert_eq!(std::fs::read_dir(&temp.0).unwrap().count(), 0);
     }
 
@@ -399,12 +399,12 @@ mod tests {
     fn a_damaged_file_gives_what_can_be_read() {
         let temp = TempDir::new();
         std::fs::write(
-            temp.0.join("colette.ini"),
+            temp.0.join("orchard.ini"),
             "garbage\nmystery=1\ntitle=Kept\nversion=\n",
         )
         .unwrap();
-        std::fs::write(temp.0.join("colette.icon"), b"not an image").unwrap();
-        let loaded = MetadataStore::new(&temp.0).load("colette");
+        std::fs::write(temp.0.join("orchard.icon"), b"not an image").unwrap();
+        let loaded = MetadataStore::new(&temp.0).load("orchard");
         assert_eq!(loaded.title.as_deref(), Some("Kept"));
         assert_eq!((loaded.version, loaded.icon), (None, None));
     }
@@ -413,8 +413,8 @@ mod tests {
     fn an_installable_card_is_not_customized() {
         let temp = TempDir::new();
         let store = MetadataStore::new(&temp.0);
-        store.save("colette", all_three()).unwrap();
-        let mut card = game("colette");
+        store.save("orchard", all_three()).unwrap();
+        let mut card = game("orchard");
         card.is_installable = true;
         let mut cards = [card.clone()];
         store.apply_all(&mut cards);

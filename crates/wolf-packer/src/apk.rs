@@ -806,7 +806,7 @@ mod tests {
     fn spec() -> ApkSpec {
         ApkSpec {
             package: "com.easywolf.game.my_game_1a2b3c".into(),
-            label: "魔女の家".into(),
+            label: "星降る庭".into(),
             icon_png: Some(encode_png(&generic_icon(128)).unwrap()),
             assets: vec![
                 ApkAsset {
@@ -950,7 +950,7 @@ mod tests {
         );
         assert_eq!(
             attr("application", "label"),
-            Some(Value::Str("魔女の家".into()))
+            Some(Value::Str("星降る庭".into()))
         );
         assert_eq!(attr("activity", "screenOrientation"), Some(Value::Int(6)));
         assert!(!elements.iter().any(|e| {

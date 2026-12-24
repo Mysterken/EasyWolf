@@ -162,9 +162,9 @@ mod tests {
         let mut files = MemoryFiles::new();
         files.insert(
             "BasicData/Game.dat",
-            wolf_parsers::game_dat::game_dat_with_titles("", "ランブルパレード"),
+            wolf_parsers::game_dat::game_dat_with_titles("", "星降る庭の物語"),
         );
-        assert_eq!(game_title_of(&files).as_deref(), Some("ランブルパレード"));
+        assert_eq!(game_title_of(&files).as_deref(), Some("星降る庭の物語"));
         assert_eq!(game_title_of(&MemoryFiles::new()), None);
     }
 

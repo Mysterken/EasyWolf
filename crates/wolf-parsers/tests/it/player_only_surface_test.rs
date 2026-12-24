@@ -446,7 +446,8 @@ fn local_game_titles(root: &Path) -> Vec<String> {
                         | "woditor_encryption"
                 );
             let title = letters_and_digits(&name);
-            let word = matches!(title.as_str(), "siblings" | "pedestal");
+            // Ordinary words in code: a variable name, and `get("mouse_..")`.
+            let word = matches!(title.as_str(), "siblings" | "getmouse");
             if !role && !word && title.len() >= 6 && !titles.contains(&title) {
                 titles.push(title);
             }

@@ -148,9 +148,9 @@ class TestBenchmarkWindows(unittest.TestCase):
                     '{"tick": 6, "down": [], "up": ["dik:0x2C"]}\n',
                 )
             label, spec = parse_active_script_spec(
-                f"Rewot={bundle}|z,wait:800,z,wait:1500|z,wait:800,z,wait:1200,z,wait:600,z,wait:1500"
+                f"Demo={bundle}|z,wait:800,z,wait:1500|z,wait:800,z,wait:1200,z,wait:600,z,wait:1500"
             )
-            self.assertEqual(label, "Rewot")
+            self.assertEqual(label, "Demo")
             payload = build_active_script_payload(spec)
             desktop_payload = select_active_script_for_engine(payload, is_wolf_desktop=True)
             native_payload = select_active_script_for_engine(payload, is_wolf_desktop=False)

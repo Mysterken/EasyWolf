@@ -807,7 +807,7 @@ impl Drop for TempDir {
 fn slugs_are_lower_case_ascii_runs() {
     assert_eq!(slugify("Fixture Game"), "fixture-game");
     assert_eq!(slugify("  Sample_Game (v1.2)! "), "sample-game-v1-2");
-    assert_eq!(slugify("魔女の家"), "");
+    assert_eq!(slugify("星降る庭"), "");
     assert_eq!(slugify("---"), "");
 }
 
@@ -871,14 +871,11 @@ fn an_unextracted_7z_or_rar_is_an_installable_card() {
 #[test]
 fn humanize_slug_title_cases_kebab_and_snake_slugs() {
     for (raw, want) in [
-        (
-            "niplheims-hunter-branded-azel",
-            "Niplheims Hunter Branded Azel",
-        ),
+        ("lantern-keepers-silver-gate", "Lantern Keepers Silver Gate"),
         ("some_snake_case_game", "Some Snake Case Game"),
         (
-            "warrior-maiden-lecia-and-the-lost",
-            "a Wolf game and the Lost",
+            "paper-lantern-maiden-and-the-lost",
+            "Paper Lantern Maiden and the Lost",
         ),
         ("the-last-stand", "The Last Stand"),
     ] {
@@ -889,19 +886,10 @@ fn humanize_slug_title_cases_kebab_and_snake_slugs() {
 #[test]
 fn humanize_slug_formats_version_tokens() {
     for (raw, want) in [
-        (
-            "brave-alchemist-colette-v1-05",
-            "a Wolf game (v1.05)",
-        ),
-        (
-            "brave_alchemist_colette_v1_05",
-            "a Wolf game (v1.05)",
-        ),
-        ("yado-kasegi-v0-85t", "a Wolf game (v0.85t)"),
-        (
-            "rignettas-adventure-ver1-4-002",
-            "Rignettas Adventure (v1.4)",
-        ),
+        ("quiet-orchard-keeper-v1-05", "Quiet Orchard Keeper (v1.05)"),
+        ("quiet_orchard_keeper_v1_05", "Quiet Orchard Keeper (v1.05)"),
+        ("lamp-seller-v0-85t", "Lamp Seller (v0.85t)"),
+        ("pennys-adventure-ver1-4-002", "Pennys Adventure (v1.4)"),
         ("Other v1.2", "Other (v1.2)"),
         ("tiny-quest-v2", "Tiny Quest (v2)"),
         ("tiny-quest-Ver.1.05", "Tiny Quest (v1.05)"),
@@ -938,14 +926,14 @@ fn humanize_slug_keeps_existing_capitals_cjk_and_authored_titles() {
 #[test]
 fn the_game_version_is_deduced_from_the_name_of_the_folder_or_archive() {
     for (stem, want) in [
-        ("Explorer_of_Yggdrasil_1.01_FKGI", Some("v1.01")),
+        ("Keeper_of_the_Orchard_1.01_DEMO", Some("v1.01")),
         ("Sample_Game_v2.0", Some("v2.0")),
-        ("brave-alchemist-colette-v1-05", Some("v1.05")),
+        ("quiet-orchard-keeper-v1-05", Some("v1.05")),
         ("Game Ver.1.4.2", Some("v1.4.2")),
         ("ゲーム (v1.2)", Some("v1.2")),
-        ("yado-kasegi-v0-85t", Some("v0.85t")),
+        ("lamp-seller-v0-85t", Some("v0.85t")),
         ("SampleGame", None),
-        ("Ib", None),
+        ("Ox", None),
         ("very-good-game", None),
         ("vampire-vault-2", None),
         ("Report_2024.11.05", None),
@@ -961,12 +949,12 @@ fn a_card_starts_with_the_version_of_its_name_and_the_player_may_replace_it() {
     let rar = temp.write("Sample_Game_v2.0.rar", b"rar");
     let mut card = GameDescriptor::from_unextracted_archive(&rar).unwrap();
     assert_eq!(card.game_version.as_deref(), Some("v2.0"));
-    let plain = temp.write("Ib.7z", b"7z");
+    let plain = temp.write("Ox.7z", b"7z");
     let plain = GameDescriptor::from_unextracted_archive(&plain).unwrap();
     assert_eq!(plain.game_version, None);
 
     let folder = GameDescriptor::new(
-        Path::new("games/Explorer_of_Yggdrasil_1.01_FKGI"),
+        Path::new("games/Keeper_of_the_Orchard_1.01_DEMO"),
         None,
         None,
         false,
@@ -974,7 +962,7 @@ fn a_card_starts_with_the_version_of_its_name_and_the_player_may_replace_it() {
     );
     assert_eq!(folder.game_version.as_deref(), Some("v1.01"));
     let zip = GameDescriptor::new(
-        Path::new("games/Explorer_v1.01.zip"),
+        Path::new("games/Keeper_v1.01.zip"),
         None,
         None,
         true,
@@ -993,22 +981,22 @@ fn a_card_starts_with_the_version_of_its_name_and_the_player_may_replace_it() {
 #[test]
 fn a_game_without_a_title_is_titled_by_its_humanized_name_but_keeps_the_raw_slug() {
     let temp = TempDir::new();
-    let rar = temp.write("brave-alchemist-colette-v1-05.rar", b"rar");
+    let rar = temp.write("quiet-orchard-keeper-v1-05.rar", b"rar");
     let card = GameDescriptor::from_unextracted_archive(&rar).unwrap();
-    assert_eq!(card.title, "a Wolf game (v1.05)");
-    assert_eq!(card.slug, "brave-alchemist-colette-v1-05");
+    assert_eq!(card.title, "Quiet Orchard Keeper (v1.05)");
+    assert_eq!(card.slug, "quiet-orchard-keeper-v1-05");
 
     let untitled = GameDescriptor::new(
-        Path::new("yado-kasegi-v0-85t"),
+        Path::new("lamp-seller-v0-85t"),
         None,
         None,
         false,
         String::new(),
     );
-    assert_eq!(untitled.title, "a Wolf game (v0.85t)");
-    assert_eq!(untitled.slug, "yado-kasegi-v0-85t");
+    assert_eq!(untitled.title, "Lamp Seller (v0.85t)");
+    assert_eq!(untitled.slug, "lamp-seller-v0-85t");
     let titled = GameDescriptor::new(
-        Path::new("yado-kasegi-v0-85t"),
+        Path::new("lamp-seller-v0-85t"),
         Some("my-title".to_owned()),
         None,
         false,
@@ -1144,8 +1132,8 @@ fn a_folder_without_a_title_is_named_by_its_stem() {
 #[test]
 fn a_folder_of_a_title_with_no_latin_letters_keeps_a_slug() {
     let temp = TempDir::new();
-    temp.write("魔女の家/BasicData/Game.dat", &fixture_game_dat());
-    let described = GameDescriptor::from_dir(&temp.0.join("魔女の家")).unwrap();
+    temp.write("星降る庭/BasicData/Game.dat", &fixture_game_dat());
+    let described = GameDescriptor::from_dir(&temp.0.join("星降る庭")).unwrap();
     // The folder's name has none, the title's do.
     assert_eq!(described.slug, "easywolf-blank-project");
     temp.write("ゲーム/Data.wolf", b"x");
@@ -1606,13 +1594,13 @@ fn fonts_beside_a_basic_data_archive_are_not_stray() {
 #[test]
 fn fonts_in_a_container_root_are_fonts_not_data() {
     let layout = Layout::new(find_data_root([
-        "fukutsu/Game.exe",
-        "fukutsu/Data.wolf",
-        "fukutsu/Bold.ttf",
+        "wrapped/Game.exe",
+        "wrapped/Data.wolf",
+        "wrapped/Bold.ttf",
     ]));
-    assert!(matches!(layout.role("fukutsu/Bold.ttf"), Some(Role::Font)));
+    assert!(matches!(layout.role("wrapped/Bold.ttf"), Some(Role::Font)));
     assert!(matches!(
-        layout.role("fukutsu/Data.wolf"),
+        layout.role("wrapped/Data.wolf"),
         Some(Role::Data("Data.wolf"))
     ));
 }
@@ -1620,21 +1608,21 @@ fn fonts_in_a_container_root_are_fonts_not_data() {
 #[test]
 fn wrapped_fonts_in_a_container_root_are_fonts_and_other_wrapped_files_are_not() {
     let layout = Layout::new(find_data_root([
-        "fukutsu/Game.exe",
-        "fukutsu/Data.wolf",
-        "fukutsu/Bold.ttf.wolfx",
+        "wrapped/Game.exe",
+        "wrapped/Data.wolf",
+        "wrapped/Bold.ttf.wolfx",
     ]));
     for font in [
-        "fukutsu/Bold.ttf.wolfx",
-        "fukutsu/Light.OTF.WOLFX",
-        "fukutsu/Fancy.ttc.wolfx",
+        "wrapped/Bold.ttf.wolfx",
+        "wrapped/Light.OTF.WOLFX",
+        "wrapped/Fancy.ttc.wolfx",
     ] {
         assert!(matches!(layout.role(font), Some(Role::Font)), "{font}");
     }
     for other in [
-        "fukutsu/Pic.png.wolfx",
-        "fukutsu/Fancy.fnt.wolfx",
-        "fukutsu/a.wolfx",
+        "wrapped/Pic.png.wolfx",
+        "wrapped/Fancy.fnt.wolfx",
+        "wrapped/a.wolfx",
     ] {
         assert!(!matches!(layout.role(other), Some(Role::Font)), "{other}");
     }

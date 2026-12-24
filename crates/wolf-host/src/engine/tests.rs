@@ -397,7 +397,7 @@ fn follower_route_44_sheet_is_replaced_by_a_later_party_change_in_host() {
     host.events.world.party.set(2, "CharaChip/Blank.png");
     host.load_follower_sprites();
     assert_eq!(host.follower_sprites[0], "CharaChip/Blank.png");
-    // A later party command replaces it (a Wolf game's Blank -> Akari).
+    // A later party command replaces it (as a game does: Blank -> Akari).
     host.events.world.party.set(2, "CharaChip/Akari.png");
     host.load_follower_sprites();
     assert_eq!(host.follower_sprites[0], "CharaChip/Akari.png");
