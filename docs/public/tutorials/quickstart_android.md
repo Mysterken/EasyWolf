@@ -80,6 +80,10 @@ Open **Settings → Controls** while playing to customize your setup:
 
 - **Control Type:** Pick between **4-Way**, **8-Way**, **Joystick**, or **Dynamic Joystick** (anchors wherever your thumb lands).
 
+<img src="../images/android-editor.png" alt="The touch layout editor over the paused sample game, in landscape" width="600">
+
+*Sample game of WOLF RPG Editor, by SmokingWOLF*
+
 ### Physical Controllers and Android Handhelds
 
 USB-C and Bluetooth controllers (Xbox, PlayStation, Switch Pro, 8BitDo, GameSir, and built-in handheld controls) work automatically, including controllers whose D-pad reports as an analog hat axis.

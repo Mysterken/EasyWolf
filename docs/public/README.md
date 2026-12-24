@@ -18,19 +18,13 @@ EasyWolf plays **WOLF RPG Editor** games natively on Windows, Linux, Steam Deck,
 
 *Sample game of WOLF RPG Editor, by SmokingWOLF*
 
-<!--
-Android pictures, still to be added. Save them as
-  images/android-library.png   (the game library)
-  images/android-game.png      (a game running, with touch controls)
-  images/android-editor.png    (the touch layout editor)
-with the sample game only, then move the block below out of this comment.
-
-| Android library | In game | Touch layout editor |
-| :---: | :---: | :---: |
-| ![The EasyWolf game library on an Android phone](images/android-library.png) | ![The sample game on Android with on-screen touch controls](images/android-game.png) | ![The touch layout editor over the sample game on Android](images/android-editor.png) |
+| Android library | In game on Android |
+| :---: | :---: |
+| ![The EasyWolf game library on an Android phone, showing one sample game](images/android-library.png) | ![The sample game on an Android phone, showing a conversation, with the on-screen controls on both sides](images/android-game.png) |
+| **Touch layout editor** | |
+| ![The touch layout editor over the paused sample game, in landscape](images/android-editor.png) | |
 
 *Sample game of WOLF RPG Editor, by SmokingWOLF*
--->
 
 ## Choose Your Path
 
