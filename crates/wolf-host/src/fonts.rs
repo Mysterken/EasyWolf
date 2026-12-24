@@ -1219,12 +1219,26 @@ fn load_slot(engine: &mut FontEngine, slot: usize, name: &str, face: &FontFace) 
     let substitute = serif_stand_ins(name)
         .iter()
         .any(|family| family_key(family) == family_key(&face.family));
-    if substitute {
+    if needs_half_width_latin(name, &face.family) {
+        engine.load_half_width_face(slot, &face.bytes, face.index, substitute)
+    } else if substitute {
         engine.load_substitute_face(slot, &face.bytes, face.index)
     } else {
         engine.load_font_face(slot, &face.bytes, face.index)
     }
     .is_ok()
+}
+
+/// The Japanese families of Windows whose Latin letters are all half an em wide. Games place
+/// text by that width, down to drawing one letter at a time.
+const HALF_WIDTH_LATIN_FAMILIES: [&str; 4] = ["msgothic", "msmincho", "bizudgothic", "bizudmincho"];
+
+/// Whether `found` stands in for one of the [`HALF_WIDTH_LATIN_FAMILIES`] asked for as `name`,
+/// so has to draw its letters that wide.
+fn needs_half_width_latin(name: &str, found: &str) -> bool {
+    let base = normalize_variant(name).map_or(name, |(base, _)| base);
+    let is_one = |family: &str| HALF_WIDTH_LATIN_FAMILIES.contains(&family_key(family).as_str());
+    is_one(base) && !is_one(found)
 }
 
 /// The Japanese faces of the Windows of the Shift-JIS era, whose font files also name them the way

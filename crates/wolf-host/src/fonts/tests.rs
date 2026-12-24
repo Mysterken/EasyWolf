@@ -10,7 +10,7 @@ use pretty_assertions::assert_eq;
 use wolf_parsers::wolfx::test_support::{Wrap, font_with, wrap};
 use wolf_render::test_font::{
     TEST_GLYPHS, TestGlyph, synthetic_font, synthetic_font_named, synthetic_font_named_with_tables,
-    synthetic_font_with, synthetic_font_with_tables,
+    synthetic_font_with, synthetic_font_with_tables, synthetic_half_width_font,
 };
 
 /// [`super::assign_fonts`] for the latest data.
@@ -598,6 +598,41 @@ fn arial_black_falls_back_to_a_metric_compatible_arial() {
         Some(&system),
     );
     assert_eq!(engine.font_name(1), Some("Liberation Sans"));
+}
+
+#[test]
+fn a_stand_in_for_a_fixed_pitch_japanese_face_draws_half_width_latin() {
+    // The game places each letter half a character apart, as `MS Gothic` is wide; a stand-in
+    // with proportional letters would leave them unevenly spaced and overlapping.
+    let mut system = FontLibrary::new();
+    for family in ["Noto Sans CJK JP", "Noto Serif CJK JP"] {
+        system.add_font_data(synthetic_half_width_font(family));
+    }
+    let mut engine = FontEngine::new();
+    assign_fonts(
+        &mut engine,
+        &names(["ＭＳ ゴシック", "MS Mincho", "Segoe UI", "MS PGothic"]),
+        &FontLibrary::new(),
+        Some(&system),
+    );
+    let widths = [0, 1, 2, 3].map(|slot| engine.advance(slot, 'm', 10));
+    // The proportional faces asked for keep the stand-in's own letters.
+    assert_eq!(widths, [5, 5, 8, 8]);
+    assert_eq!(engine.advance(0, 'W', 10), 9);
+}
+
+#[test]
+fn a_fixed_pitch_japanese_face_that_is_there_keeps_its_letters() {
+    let mut system = FontLibrary::new();
+    system.add_font_data(synthetic_half_width_font("MS Gothic"));
+    let mut engine = FontEngine::new();
+    assign_fonts(
+        &mut engine,
+        &names(["ＭＳ ゴシック", "", "", ""]),
+        &FontLibrary::new(),
+        Some(&system),
+    );
+    assert_eq!(engine.advance(0, 'm', 10), 8);
 }
 
 #[test]

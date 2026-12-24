@@ -114,6 +114,69 @@ pub fn synthetic_font_with_tables(
     )
 }
 
+/// [`synthetic_font`] with a half-width `m`, half an em wide, that its `hwid`
+/// feature puts in the place of the proportional one.
+pub fn synthetic_half_width_font(name: &str) -> Vec<u8> {
+    let mut glyphs = TEST_GLYPHS.to_vec();
+    glyphs.push(TestGlyph {
+        c: '\u{E000}',
+        advance: 500,
+        bottom: 0,
+    });
+    // Glyph ids count from 1, after the missing glyph.
+    let id = |c: char| {
+        glyphs
+            .iter()
+            .position(|glyph| glyph.c == c)
+            .and_then(|at| u16::try_from(at + 1).ok())
+            .unwrap_or(0)
+    };
+    let gsub = hwid_table(id('m'), id('\u{E000}'));
+    synthetic_font_with_tables(name, &glyphs, 800, vec![(*b"GSUB", gsub)])
+}
+
+/// A `GSUB` table whose one feature, `hwid`, substitutes glyph `to` for `from`.
+fn hwid_table(from: u16, to: u16) -> Vec<u8> {
+    let words: [u16; 23] = [
+        // Version 1.0, then the script, feature and lookup lists' offsets.
+        1,
+        0,
+        10,
+        12,
+        26,
+        // No script.
+        0,
+        // One feature, `hwid`, 8 bytes from the list's start.
+        1,
+        u16::from_be_bytes(*b"hw"),
+        u16::from_be_bytes(*b"id"),
+        8,
+        // The feature: no parameters, lookup 0.
+        0,
+        1,
+        0,
+        // One lookup, 4 bytes from the list's start.
+        1,
+        4,
+        // A single substitution with one subtable, 8 bytes in.
+        1,
+        0,
+        1,
+        8,
+        // Format 1: coverage 6 bytes in, the glyph id's difference.
+        1,
+        6,
+        to.wrapping_sub(from),
+        // Coverage format 1 of one glyph.
+        1,
+    ];
+    words
+        .into_iter()
+        .chain([1, from])
+        .flat_map(u16::to_be_bytes)
+        .collect()
+}
+
 /// A minimal OpenType font with CFF2 outlines in place of `glyf`: the
 /// metrics and `cmap` of [`synthetic_font_with`] for `glyphs`, and
 /// `charstrings` as the CFF2 charstrings of glyph 0 (`.notdef`) and then of

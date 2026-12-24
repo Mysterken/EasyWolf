@@ -25,14 +25,16 @@
 //! again.
 
 use std::num::NonZeroU16;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, HintingInstance, HintingOptions, OutlinePen};
 use skrifa::raw::tables::cmap::Cmap;
+use skrifa::raw::tables::gsub::{SingleSubst, SubstitutionSubtables};
 use skrifa::raw::tables::name::Name;
 use skrifa::raw::tables::os2::{Os2, SelectionFlags};
-use skrifa::raw::{FontRef, TableProvider, types::Tag};
+use skrifa::raw::types::{GlyphId16, Tag};
+use skrifa::raw::{FontRef, TableProvider};
 use skrifa::{GlyphId, MetadataProvider};
 use zeno::{Command, Mask, Vector};
 
@@ -81,7 +83,7 @@ pub struct GlyphBitmap {
 
 /// One face of a font file. Cheap to share behind an `Arc`: drawing takes `&self`.
 pub struct FontFace {
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     index: u32,
     name: Option<String>,
     /// The horizontal line metrics in font units, and the font's units per em.
@@ -177,8 +179,30 @@ impl FontFace {
             has_vdmx: font.table_data(Tag::new(b"VDMX")).is_some(),
             glyphs,
             hinters: Mutex::new(Vec::new()),
-            bytes,
+            bytes: Arc::new(bytes),
         })
+    }
+
+    /// This face with its printable ASCII drawn by the half-width forms its `hwid` feature
+    /// names, where it has them; the file's bytes are shared, not copied.
+    pub(crate) fn with_half_width_latin(&self) -> Self {
+        let mut glyphs = self.glyphs.clone();
+        if let Some(font) = self.font() {
+            for (c, glyph) in &mut glyphs {
+                if (' '..='~').contains(c)
+                    && let Some(half) = half_width_form(&font, glyph.get())
+                {
+                    *glyph = half;
+                }
+            }
+        }
+        Self {
+            bytes: Arc::clone(&self.bytes),
+            name: self.name.clone(),
+            glyphs,
+            hinters: Mutex::new(Vec::new()),
+            ..*self
+        }
     }
 
     /// The face read from its bytes: a table directory, nothing parsed beyond it.
@@ -532,6 +556,47 @@ impl LineGap {
         let baseline = ascent - ((cell.added / supersample) >> 1);
         i32::try_from(baseline).unwrap_or(i32::MAX)
     }
+}
+
+/// The glyph the `hwid` feature of `font` puts in the place of `glyph`, by a single
+/// substitution; `None` when it names none.
+fn half_width_form(font: &FontRef<'_>, glyph: u16) -> Option<NonZeroU16> {
+    let gsub = font.gsub().ok()?;
+    let features = gsub.feature_list().ok()?;
+    let lookups = gsub.lookup_list().ok()?;
+    let id = GlyphId16::new(glyph);
+    features
+        .feature_records()
+        .iter()
+        .filter(|record| record.feature_tag() == Tag::new(b"hwid"))
+        .filter_map(|record| record.feature(features.offset_data()).ok())
+        .flat_map(|feature| feature.lookup_list_indices().iter())
+        .filter_map(|index| lookups.lookups().get(usize::from(index.get())).ok())
+        .filter_map(|lookup| match lookup.subtables() {
+            Ok(SubstitutionSubtables::Single(subtables)) => Some(subtables),
+            _ => None,
+        })
+        .find_map(|subtables| {
+            subtables.iter().flatten().find_map(|subtable| {
+                let half = match subtable {
+                    SingleSubst::Format1(table) => {
+                        table.coverage().ok()?.get(id)?;
+                        glyph.wrapping_add_signed(table.delta_glyph_id())
+                    }
+                    SingleSubst::Format2(table) => {
+                        let at = table.coverage().ok()?.get(id)?;
+                        table
+                            .substitute_glyph_ids()
+                            .get(usize::try_from(at).ok()?)?
+                            .get()
+                            .to_u16()
+                    }
+                    // Glyph ids past 16 bits, which no font here has.
+                    _ => return None,
+                };
+                NonZeroU16::new(half)
+            })
+        })
 }
 
 /// The character map of every subtable of the face's `cmap`, sorted by character, a later

@@ -124,6 +124,9 @@ Japanese font names stored in `Game.dat` often use full-width characters or vert
   - `游ゴシック` / `游明朝` → `Yu Gothic` / `Yu Mincho`
   - `ヒラギノ角ゴ` → `Hiragino Sans`
 
+### Half-Width Latin in Stand-In Fonts
+`MS Gothic`, `MS Mincho` and the two BIZ UD families draw every Latin letter half a character wide, and games place text by that width, some of them one letter at a time. Where the host has none of the one a game asks for (Android, Linux, macOS), EasyWolf draws printable ASCII with the stand-in font's own half-width letters (its OpenType `hwid` feature, which the Noto CJK fonts have). A stand-in without them keeps its proportional letters.
+
 ### Secondary Glyph Fallback Chains
 1. **Japanese Fallback Chain (`JAPANESE_FALLBACKS`):**
    `Meiryo UI` → `MS UI Gothic` → `MS PGothic` → `Meiryo` → `MS Gothic` → `Yu Gothic` → `Noto Sans CJK JP` → `IPAexGothic` → `VL Gothic`

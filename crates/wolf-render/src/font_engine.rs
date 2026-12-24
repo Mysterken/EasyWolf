@@ -160,6 +160,8 @@ struct FontSource {
     len: usize,
     hash: u64,
     index: u32,
+    /// Whether the face draws its ASCII in half-width forms.
+    half_width: bool,
 }
 
 impl FontSource {
@@ -179,6 +181,7 @@ impl FontSource {
             len: bytes.len(),
             hash,
             index,
+            half_width: false,
         }
     }
 }
@@ -565,40 +568,7 @@ impl FontEngine {
     }
 
     fn load_into(&mut self, place: usize, bytes: &[u8], index: u32) -> Result<(), RenderError> {
-        let source = FontSource::of(bytes, index);
-        if self.sources[place] == Some(source) {
-            // The slot already holds this face, opened from these bytes: the face, the strikes
-            // and the glyphs drawn from them stay as they are.
-            return Ok(());
-        }
-        let (face, strikes) = match self.shared(place, source) {
-            Some(shared) => shared,
-            None => (
-                Arc::new(FontFace::from_bytes(bytes, index).map_err(|e| RenderError::Font(e.0))?),
-                BitmapStrikes::parse(bytes, index).map(Arc::new),
-            ),
-        };
-        self.fonts[place] = Some(face);
-        self.strikes[place] = strikes;
-        self.sources[place] = Some(source);
-        self.lazy[place] = Deferred::default();
-        self.cache.borrow_mut().clear();
-        self.strike_cache.borrow_mut().clear();
-        self.touch();
-        Ok(())
-    }
-
-    /// The face of another place than `place` parsed from `source`, with its strikes; a deferred
-    /// place counts once it is read, and is not read here.
-    fn shared(&self, place: usize, source: FontSource) -> Option<Shared> {
-        (0..TOTAL_SLOTS)
-            .find(|&other| other != place && self.source_at(other) == Some(source))
-            .and_then(|other| {
-                Some((
-                    self.held_face(other)?.clone(),
-                    self.strikes_at(other).cloned(),
-                ))
-            })
+        self.load_source(place, bytes, FontSource::of(bytes, index))
     }
 
     /// What the face of `place` was parsed from, if it is in memory.
