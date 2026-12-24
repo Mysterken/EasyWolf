@@ -4,16 +4,20 @@ tools/test_setup_samples.py
 
 Tests for tools/setup_samples.py on made-up archives and a made-up `.targets` folder: the layout
 discovery, the pin check, what is extracted, the freeze, idempotence, `--verify` and the offline
-overrides. Nothing here touches the network: the download test reads a `file://` URL.
+overrides. Nothing here touches the network: the download tests read a `file://` URL or ask a
+server on this machine.
 """
 
 import contextlib
 import hashlib
+import http.server
 import io
 import os
+import shutil
 import stat
 import sys
 import tempfile
+import threading
 import unittest
 import zipfile
 from pathlib import Path
@@ -65,7 +69,38 @@ def run(*argv: str, samples: tuple[ss.Sample, ...]) -> tuple[int, str, str]:
     return code, out.getvalue(), err.getvalue()
 
 
-class SetupSamplesTest(unittest.TestCase):
+@contextlib.contextmanager
+def server(answers):
+    """A web server on this machine. It gives one answer per request, the last one again once
+    they run out: (status, body) or (status, body, announced length). Yields the address and the
+    list of the requests made."""
+    asked: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            status, body, *length = answers[min(len(asked), len(answers) - 1)]
+            asked.append(self.path)
+            self.send_response(status)
+            self.send_header("Content-Length", str(length[0] if length else len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Handler) as web:
+        thread = threading.Thread(target=web.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{web.server_address[1]}/sample.zip", asked
+        finally:
+            web.shutdown()
+            thread.join()
+
+
+class MadeUpSamples(unittest.TestCase):
+    """Two made-up sample archives and a `.targets` folder, without tests of its own."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.cleanup)
@@ -104,6 +139,12 @@ class SetupSamplesTest(unittest.TestCase):
                     path.chmod(path.stat().st_mode | stat.S_IWUSR)
         self.tmp.cleanup()
 
+    def cleanup_targets(self):
+        """Removes what was installed, as on a machine that has nothing yet."""
+        if self.targets.exists():
+            ss.make_tree_writable(self.targets)
+            shutil.rmtree(self.targets)
+
     def setup_args(self, *extra: str) -> list[str]:
         return [
             "--config", str(self.config),
@@ -117,6 +158,7 @@ class SetupSamplesTest(unittest.TestCase):
         code, out, err = run(*self.setup_args(), samples=self.samples)
         self.assertEqual(code, 0, err)
 
+class SetupSamplesTest(MadeUpSamples):
     # --- the pins -----------------------------------------------------------------------------
 
     def test_pinned_releases_are_the_official_downloads(self):
@@ -371,7 +413,7 @@ class SetupSamplesTest(unittest.TestCase):
 
     def test_download_failure_names_the_offline_override(self):
         with self.assertRaises(ss.SetupError) as caught:
-            ss.download((self.base / "missing.zip").as_uri(), self.base / "got.zip")
+            ss.download((self.base / "missing.zip").as_uri(), self.base / "got.zip", delays=())
         self.assertIn("--ja-zip", str(caught.exception))
         self.assertFalse((self.base / "got.zip").exists())
         self.assertFalse((self.base / "got.zip.part").exists())
@@ -387,6 +429,50 @@ class SetupSamplesTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("downloading", out)
         self.assertTrue((self.targets / "fixtures" / "sample_ja" / "Game.exe").is_file())
+
+    # --- a failed download, against a server on this machine ----------------------------------
+    def test_a_server_that_refuses_for_a_moment_is_asked_again(self):
+        with server([(503, b""), (200, b"archive")]) as (url, asked):
+            destination = self.base / "got.zip"
+            ss.download(url, destination, delays=(0, 0))
+        self.assertEqual(destination.read_bytes(), b"archive")
+        self.assertEqual(len(asked), 2)
+
+    def test_the_retries_are_few(self):
+        with server([(503, b"")]) as (url, asked), self.assertRaises(ss.DownloadError):
+            ss.download(url, self.base / "got.zip", delays=(0, 0))
+        self.assertEqual(len(asked), 3)
+
+    def test_a_refusal_that_will_not_change_is_not_retried(self):
+        with server([(404, b"")]) as (url, asked), self.assertRaises(ss.DownloadError):
+            ss.download(url, self.base / "got.zip", delays=(0, 0))
+        self.assertEqual(len(asked), 1)
+
+    def test_a_download_cut_short_is_a_download_failure(self):
+        with server([(200, b"half", 100)]) as (url, _), self.assertRaises(ss.DownloadError):
+            ss.download(url, self.base / "got.zip", delays=())
+        self.assertFalse((self.base / "got.zip").exists())
+        self.assertFalse((self.base / "got.zip.part").exists())
+
+    def test_a_failed_download_has_its_own_exit_status(self):
+        with server([(404, b"")]) as (url, _):
+            gone = ss.Sample("sample_ja", "ja", "9.001", url, "0" * 64, "0" * 64)
+            code, _out, err = run(
+                "--config", str(self.config), "--targets", str(self.targets), "--ja-only",
+                samples=(gone,),
+            )
+        self.assertEqual(code, ss.EXIT_DOWNLOAD)
+        self.assertIn("cannot download", err)
+
+    def test_an_archive_that_is_not_the_pin_is_not_a_download_failure(self):
+        with server([(200, b"another release")]) as (url, _):
+            other = ss.Sample("sample_ja", "ja", "9.001", url, "0" * 64, "0" * 64)
+            code, _out, err = run(
+                "--config", str(self.config), "--targets", str(self.targets), "--ja-only",
+                samples=(other,),
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("does not match the pinned", err)
 
 
 if __name__ == "__main__":

@@ -8,8 +8,10 @@ One-shot setup of the Tier 2 test data: the official WOLF RPG Editor sample game
     sample_en   WOLF RPG Editor 3.691, the official English translation (en-US-2.zip)
 
 Nothing of either game is in the repository (LEGAL.md) and `cargo test` / `cargo build` never
-download anything: this script is the only place that does, and only when a developer runs it
-(`just setup-samples`). It
+download anything: this script is the only place that does. It runs when a developer asks for it
+(`just setup-samples`) and in one CI job (.github/workflows/samples.yml), through
+tools/samples_cache.py, which downloads from the same URLs and keeps only encrypted copies of the
+archives for later runs of that job. It
 
   1. takes the release archive from `--ja-zip` / `--en-zip` / `--v224-zip` (a copy fetched by hand) or downloads
      it from the pinned URL,
@@ -26,17 +28,23 @@ download anything: this script is the only place that does, and only when a deve
     python3 tools/setup_samples.py --force         fetch, extract and freeze again
     python3 tools/setup_samples.py --verify        check the frozen samples, change nothing
 
-Exit status: 0 done, 1 a sample is missing, changed or does not match its pin, 2 usage error.
+A download that fails is tried twice more, after 15 and 60 seconds (not when the site answers
+that the file is not there or refuses the request).
+
+Exit status: 0 done, 1 a sample is missing, changed or does not match its pin, 2 usage error,
+3 a download failed.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import shutil
 import stat
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -55,6 +63,10 @@ GAME_DAT = "Data/BasicData/Game.dat"
 KEEP = ("Data/", "Game.exe", "Game.ini")
 USER_AGENT = "easywolf-setup-samples"
 TIMEOUT_SECONDS = 60
+# The waits before the second and third try of a download.
+RETRY_DELAYS = (15.0, 60.0)
+# The exit status of a download that failed, so that a caller can tell it from anything else.
+EXIT_DOWNLOAD = 3
 
 
 @dataclass(frozen=True)
@@ -110,6 +122,10 @@ class SetupError(Exception):
     """A problem to report on stderr as `setup_samples: <message>` (exit status 1)."""
 
 
+class DownloadError(SetupError):
+    """The publisher's site did not give the archive (exit status EXIT_DOWNLOAD)."""
+
+
 def sha256_of(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -118,22 +134,45 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-def download(url: str, destination: Path) -> None:
+def download(url: str, destination: Path, delays: tuple[float, ...] | None = None) -> None:
     """Fetches `url` into `destination` through a temporary file, so a failed download leaves
-    nothing that looks like an archive."""
+    nothing that looks like an archive. A failure that may pass is tried again after each of
+    `delays` seconds (RETRY_DELAYS); raises DownloadError when none of the tries gave the file."""
+    delays = RETRY_DELAYS if delays is None else delays
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     temporary = destination.with_name(destination.name + ".part")
-    try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-            with temporary.open("wb") as out:
-                shutil.copyfileobj(response, out, CHUNK)
-        temporary.replace(destination)
-    except (urllib.error.URLError, OSError, TimeoutError) as error:
-        temporary.unlink(missing_ok=True)
-        raise SetupError(
-            f"cannot download {url}: {error}\n"
-            "  fetch the archive with a browser and pass it with --ja-zip PATH / --en-zip PATH / --v224-zip PATH"
-        ) from error
+    for attempt in range(len(delays) + 1):
+        try:
+            with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+                announced = response.headers.get("Content-Length")
+                with temporary.open("wb") as out:
+                    shutil.copyfileobj(response, out, CHUNK)
+            # A connection closed early ends the copy without an error.
+            received = temporary.stat().st_size
+            if announced is not None and received < int(announced):
+                raise OSError(f"the connection closed after {received} of {announced} bytes")
+            temporary.replace(destination)
+            return
+        except (OSError, http.client.HTTPException) as error:  # URLError is an OSError
+            temporary.unlink(missing_ok=True)
+            # A site that says the file is not there, or not for us, is not asked again.
+            final = (
+                isinstance(error, urllib.error.HTTPError)
+                and 400 <= error.code < 500
+                and error.code not in (408, 429)
+            )
+            if final or attempt == len(delays):
+                raise DownloadError(
+                    f"cannot download {url}: {error}\n"
+                    "  fetch the archive with a browser and pass it with "
+                    "--ja-zip PATH / --en-zip PATH / --v224-zip PATH"
+                ) from error
+            print(
+                f"setup_samples: cannot download {url}: {error}; "
+                f"next try in {delays[attempt]:g} s",
+                file=sys.stderr,
+            )
+            time.sleep(delays[attempt])
 
 
 def check_archive(sample: Sample, archive: Path) -> None:
@@ -321,6 +360,9 @@ def main(argv: list[str] | None = None, samples: tuple[Sample, ...] = SAMPLES) -
         args.targets.mkdir(exist_ok=True)
         for sample in chosen:
             install(sample, args.targets, roles, local[sample.flag], args.force)
+    except DownloadError as error:
+        print(f"setup_samples: {error}", file=sys.stderr)
+        return EXIT_DOWNLOAD
     except (SetupError, OSError, ValueError, KeyError) as error:
         print(f"setup_samples: {error}", file=sys.stderr)
         return 1
