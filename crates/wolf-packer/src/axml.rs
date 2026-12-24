@@ -1186,7 +1186,7 @@ mod tests {
             let bytes = template_manifest(utf8);
             let package = "com.easywolf.game.my_game_1a2b3c";
             let (patched, report) =
-                patch_manifest(&bytes, &ManifestPatch::standalone(package, "魔女の家")).unwrap();
+                patch_manifest(&bytes, &ManifestPatch::standalone(package, "森の小屋")).unwrap();
             assert_eq!(report.old_package, "rust.wolf_android");
             assert_eq!(report.permissions_removed, 1);
             assert_eq!(report.labels_set, 2);
@@ -1215,7 +1215,7 @@ mod tests {
             let application = find(&elements, "application")[0];
             assert_eq!(
                 attr(application, "label"),
-                Some(&Value::Str("魔女の家".into()))
+                Some(&Value::Str("森の小屋".into()))
             );
             assert_eq!(
                 attr(application, "name"),
@@ -1224,7 +1224,7 @@ mod tests {
             let activity = find(&elements, "activity")[0];
             assert_eq!(
                 attr(activity, "label"),
-                Some(&Value::Str("魔女の家".into()))
+                Some(&Value::Str("森の小屋".into()))
             );
             assert_eq!(attr(activity, "screenOrientation"), Some(&Value::Int(6)));
             assert_eq!(
