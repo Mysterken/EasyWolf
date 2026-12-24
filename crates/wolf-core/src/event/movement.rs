@@ -206,17 +206,23 @@ impl EventRunner {
                 player.walk_toward(direction, &world, every_step)
             })
         } else {
-            self.with_solid_tiles(events, None, &[], |this, occupied| {
-                let world = WithOccupants {
-                    world: map,
-                    occupied,
-                };
-                let world = NoClip {
-                    world: &world,
-                    enabled: this.world.no_clip,
-                };
-                player.walk_toward(direction, &world, every_step)
-            })
+            self.with_solid_tiles(
+                events,
+                None,
+                (player.position(), self.hero_full_hitbox),
+                &[],
+                |this, occupied| {
+                    let world = WithOccupants {
+                        world: map,
+                        occupied,
+                    };
+                    let world = NoClip {
+                        world: &world,
+                        enabled: this.world.no_clip,
+                    };
+                    player.walk_toward(direction, &world, every_step)
+                },
+            )
         };
         if let Some(target) = bumped {
             self.mark_bumped(events, map, target);
@@ -343,7 +349,13 @@ impl EventRunner {
             } else {
                 &hero_tiles[..]
             };
-            self.with_solid_tiles(events, Some(index), behind, |this, occupied| {
+            let mover = self
+                .actors
+                .get(index)
+                .map_or((HalfPoint::of_tile(0, 0), false), |actor| {
+                    (actor.position(), actor.has_option(page_options::HITBOX_1X1))
+                });
+            self.with_solid_tiles(events, Some(index), mover, behind, |this, occupied| {
                 let world = WithOccupants {
                     world: map,
                     occupied,
@@ -488,13 +500,19 @@ impl EventRunner {
                 this.step_hero_with(player, events, map, &world, start);
             });
         } else {
-            self.with_solid_tiles(events, None, &[], |this, occupied| {
-                let world = WithOccupants {
-                    world: map,
-                    occupied,
-                };
-                this.step_hero_with(player, events, map, &world, start);
-            });
+            self.with_solid_tiles(
+                events,
+                None,
+                (player.position(), self.hero_full_hitbox),
+                &[],
+                |this, occupied| {
+                    let world = WithOccupants {
+                        world: map,
+                        occupied,
+                    };
+                    this.step_hero_with(player, events, map, &world, start);
+                },
+            );
         }
     }
 
@@ -620,13 +638,19 @@ impl EventRunner {
                 this.step_follower_with(k, player, events, map, &world, start);
             });
         } else {
-            self.with_solid_tiles(events, None, &[], |this, occupied| {
-                let world = WithOccupants {
-                    world: map,
-                    occupied,
-                };
-                this.step_follower_with(k, player, events, map, &world, start);
-            });
+            self.with_solid_tiles(
+                events,
+                None,
+                (HalfPoint::of_tile(0, 0), self.hero_full_hitbox),
+                &[],
+                |this, occupied| {
+                    let world = WithOccupants {
+                        world: map,
+                        occupied,
+                    };
+                    this.step_follower_with(k, player, events, map, &world, start);
+                },
+            );
         }
     }
 

@@ -738,6 +738,36 @@ fn visible_events_are_solid() {
 }
 
 #[test]
+fn a_half_tile_up_event_with_a_full_hitbox_holds_both_tiles_in_whole_steps() {
+    // A sleeper drawn half a tile up: it lies over row 3 and row 4.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut sleeper = visible(test_event(0, 4, 4, 0, Vec::new()));
+    sleeper.pages[0].flags |= page_options::HALF_TILE_UP | page_options::HITBOX_1X1;
+    let events = [sleeper];
+    for (full, from, key, stops) in [
+        (true, (4, 1), Direction::Down, (4, 2)),
+        (true, (4, 6), Direction::Up, (4, 5)),
+        // A hero with the half-height hitbox gets onto the lower row.
+        (false, (4, 6), Direction::Up, (4, 4)),
+        (false, (4, 1), Direction::Down, (4, 2)),
+    ] {
+        let mut runner = EventRunner::new();
+        runner.hero_full_hitbox = full;
+        let mut player = Player::new(from.0, from.1);
+        let end = hold_for(
+            &mut runner,
+            &mut player,
+            held(Some(key), false),
+            &events,
+            &world,
+            80,
+        );
+        assert_eq!(end, stops, "full {full} from {from:?}");
+    }
+}
+
+#[test]
 fn pass_through_invisible_and_hidden_events_are_not_solid() {
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);

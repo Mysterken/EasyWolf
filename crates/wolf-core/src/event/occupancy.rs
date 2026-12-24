@@ -2,6 +2,7 @@
 //! solid tiles the movement and the route runner test against.
 
 use super::*;
+use crate::collision::Mover;
 
 impl EventRunner {
     /// The hero's position in half tiles: its tile, or the tile it is
@@ -189,11 +190,12 @@ impl EventRunner {
         &mut self,
         events: &[WolfMapEvent],
         except: Option<usize>,
+        mover: (HalfPoint, bool),
         extra: &[(i32, i32)],
         step: impl FnOnce(&mut Self, &[(i32, i32)]) -> R,
     ) -> R {
         let mut tiles = std::mem::take(&mut self.scratch.tiles);
-        self.solid_tiles_into(events, except, &mut tiles);
+        self.solid_tiles_into(events, except, mover, &mut tiles);
         tiles.extend_from_slice(extra);
         let result = step(self, &tiles);
         self.scratch.tiles = tiles;
@@ -250,7 +252,8 @@ impl EventRunner {
     /// Events with no graphic are walked over.
     pub fn solid_event_tiles(&self, events: &[WolfMapEvent]) -> Vec<(i32, i32)> {
         let mut tiles = Vec::new();
-        self.solid_tiles_into(events, None, &mut tiles);
+        let hero = (HalfPoint::of_tile(0, 0), self.hero_full_hitbox);
+        self.solid_tiles_into(events, None, hero, &mut tiles);
         tiles
     }
 
@@ -259,9 +262,18 @@ impl EventRunner {
         &self,
         events: &[WolfMapEvent],
         except: Option<usize>,
+        (at, full_hitbox): (HalfPoint, bool),
         tiles: &mut Vec<(i32, i32)>,
     ) {
         tiles.clear();
+        let off = (
+            at.x.rem_euclid(UNITS_PER_TILE),
+            at.y.rem_euclid(UNITS_PER_TILE),
+        );
+        let mover = Mover {
+            units: StepUnit::Whole.units(),
+            full_hitbox,
+        };
         for (index, event) in events.iter().enumerate() {
             let Some(page) = self
                 .active_page_at(index, event)
@@ -270,7 +282,17 @@ impl EventRunner {
                 continue;
             };
             match self.actors.get(index) {
-                Some(actor) if actor.is_solid(page) => tiles.push(actor.occupied_tile()),
+                // As the half-tile test reads it: an event placed half a tile
+                // off lies over other tiles than the one it was put on.
+                Some(actor) if actor.is_solid(page) => {
+                    let held = Occupant {
+                        at: actor.position(),
+                        full_hitbox: actor.has_option(page_options::HITBOX_1X1),
+                        has_graphic: true,
+                        is_hero: false,
+                    };
+                    tiles.extend(held.covered_tiles(off, mover));
+                }
                 Some(_) => {}
                 None if page.has_graphic() && !page.has_option(page_options::PASS_THROUGH) => {
                     tiles.push((event.x, event.y));

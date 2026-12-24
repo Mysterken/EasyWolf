@@ -912,22 +912,51 @@ pub struct UnitOccupants<'a, C> {
     pub mover_has_graphic: bool,
 }
 
+impl Occupant {
+    /// Whether the character lies over `to`, where `mover` would stand.
+    fn covers(&self, to: HalfPoint, mover: Mover) -> bool {
+        let rows = self.at.y == to.y
+            || (self.full_hitbox
+                && (self.at.y == to.y.wrapping_add(1)
+                    || (!self.is_hero
+                        && mover.units == 2
+                        && mover.full_hitbox
+                        && self.at.y == to.y.wrapping_sub(1))));
+        rows && self.at.x.abs_diff(to.x) <= 1
+    }
+
+    /// The tiles a whole-tile step of `mover` cannot end on, for a mover
+    /// standing `off` half tiles from its tiles. A character half a tile off
+    /// a row or a column lies over two of them.
+    pub(crate) fn covered_tiles(
+        self,
+        off: (i32, i32),
+        mover: Mover,
+    ) -> impl Iterator<Item = (i32, i32)> {
+        let (x, y) = self.at.tile();
+        let around = |n: i32| n.saturating_sub(1)..=n.saturating_add(1);
+        around(x)
+            .flat_map(move |x| around(y).map(move |y| (x, y)))
+            .filter(move |&(x, y)| {
+                let at = HalfPoint::of_tile(x, y);
+                let to = HalfPoint {
+                    x: at.x.saturating_add(off.0),
+                    y: at.y.saturating_add(off.1),
+                };
+                self.covers(to, mover)
+            })
+    }
+}
+
 impl<C: CollisionWorld> UnitOccupants<'_, C> {
     fn in_the_way(&self, to: HalfPoint, mover: Mover) -> bool {
         self.occupants.iter().any(|other| {
-            let rows = other.at.y == to.y
-                || (other.full_hitbox
-                    && (other.at.y == to.y.wrapping_add(1)
-                        || (!other.is_hero
-                            && mover.units == 2
-                            && mover.full_hitbox
-                            && other.at.y == to.y.wrapping_sub(1))));
             let blocks = if self.mover_is_hero {
                 other.has_graphic
             } else {
                 !other.is_hero || self.mover_has_graphic
             };
-            rows && other.at.x.abs_diff(to.x) <= 1 && blocks
+            other.covers(to, mover) && blocks
         })
     }
 }
