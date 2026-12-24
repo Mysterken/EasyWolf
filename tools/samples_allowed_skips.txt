@@ -13,3 +13,6 @@ skipped archive .*: archive truncated or table out of range
 skipped archive .*: not a stub container
 # The same log line for a `.pack` file the split-archive boot test mounts with garbage bytes on purpose.
 skipped archive .*: not a pack
+# Three older editor releases that some boot-default tests also read. They are not sample games
+# `just setup-samples` installs, so only a machine that froze them by hand runs those checks.
+skipped: fixture era_(3396|3599|3739)_ja/Data/BasicData/Game\.dat is not frozen

@@ -7,7 +7,9 @@
 # script runs the tests with their output shown, one at a time (threads would interleave the lines),
 # and fails on every "skipped" line that tools/samples_allowed_skips.txt (a regular expression per
 # line, the reason in a comment above it) does not allow. With the samples installed there is no
-# missing-data skip to allow. `just test-samples` and the opt-in `samples` job of ci.yml use it.
+# missing-data skip to allow. `just test-samples` and the CI job of .github/workflows/samples.yml
+# use it. Only counts, test names, places of panics and skip lines are printed, never what a test
+# wrote about a game: that job's log is public.
 #
 #   tools/test_samples.sh [CARGO TEST ARGS...]      extra arguments go to `cargo test`
 #

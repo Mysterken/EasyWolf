@@ -16,9 +16,9 @@
 #   audit-corpus    the whole reference corpus played in parallel (34/34 games). The games are
 #                   licensed data that is not in this repository, so this job runs only on a
 #                   self-hosted runner that has them under .targets/; see the job.
-#   samples         Tier 2: the tests that read the official sample games, downloaded by
-#                   tools/setup_samples.py. Opt-in (RUN_SAMPLE_TESTS) on a self-hosted runner; the
-#                   pull-request jobs are Tier 1 and need no game data.
+#
+# The jobs here are Tier 1 and need no game data. The Tier 2 tests, which read the official sample
+# games, are a workflow of their own that no pull request starts: samples.yml.
 #
 # Releases are built by release.yml (a `v*` tag), the web demo by deploy-pages.yml. The nightly
 # security checks (advisories, secrets in the history, workflow security) are security.yml.
@@ -284,37 +284,6 @@ jobs:
           ln -sfn "${EASYWOLF_CORPUS:-$HOME/.targets}" .targets
       - name: Audit every game (all must pass)
         run: cargo run -p wolf-tools --profile audit --bin audit_corpus -- --dir .targets/woditor_games
-
-  samples:
-    name: Sample-game tests
-    # Tier 2 of the test pyramid. The pull-request jobs above are Tier 1 (synthetic data, no game,
-    # no download). This job runs the tests that read the official sample games; it downloads
-    # them from their pinned release URLs (tools/setup_samples.py checks each against its SHA-256),
-    # so it is not part of every pull request: set the repository variable RUN_SAMPLE_TESTS to
-    # `true` and register a self-hosted runner labelled `corpus`; until then the job is skipped.
-    needs: changes
-    if: vars.RUN_SAMPLE_TESTS == 'true' && (needs.changes.outputs.global == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.desktop == 'true')
-    runs-on: [self-hosted, corpus]
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          cache-on-failure: true
-      # The sample games are kept between runs in the runner's own .targets folder.
-      - name: Link the sample folder of the runner
-        run: |
-          mkdir -p "${EASYWOLF_CORPUS:-$HOME/.targets}"
-          ln -sfn "${EASYWOLF_CORPUS:-$HOME/.targets}" .targets
-      - name: Install the official sample games (3.736 JA, 3.691 EN, 2.24 JA)
-        run: python3 tools/setup_samples.py
-      # The tests that need a sample return early, and count as passed, where it is missing:
-      # this run fails on a skip that tools/samples_allowed_skips.txt does not allow.
-      - name: Tests with the sample games (none may skip)
-        run: tools/test_samples.sh
 
   boundary-lint:
     name: Boundary lint and tool tests

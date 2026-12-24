@@ -15,8 +15,14 @@ that the original Windows player does not support.
   test suite (`just check`, and every pull request) uses strictly synthetic
   test data. The optional sample-game tests read the official WOLF RPG Editor
   sample games, which a contributor downloads from the publishers' own release
-  URLs by running `just setup-samples`; no build or test step downloads them
-  and none of their files is committed to this repository.
+  URLs by running `just setup-samples`. No build downloads them, and the only
+  automated test that does is one CI job of this repository (`Sample-game
+  tests`, never run for a pull request), on a temporary GitHub-hosted machine.
+  It downloads the three archives from those same URLs and, so as not to
+  download them on every run, keeps an encrypted copy of them in the
+  repository's build cache for its own reuse, which nobody without the key can
+  read. It stores them nowhere else and passes them on to no one. None of their
+  files is committed to this repository.
 - **Unaffiliated with SilverSecond.** EasyWolf is not affiliated with, endorsed
   by, or sponsored by SmokingWOLF or SilverSecond. *WOLF RPG Editor* is their
   software and trademark.

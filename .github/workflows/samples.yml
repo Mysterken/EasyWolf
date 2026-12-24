@@ -1,0 +1,135 @@
+# .github/workflows/samples.yml
+#
+# Tier 2 of the test pyramid: the tests that read the official sample games. ci.yml is Tier 1
+# (synthetic data, no game, no download).
+#
+# It is a workflow of its own, not a job of ci.yml: it never runs for a pull request, it is not
+# part of "CI Gate" and so blocks nothing, and a run in progress is not cancelled by a newer push.
+#
+# The games come from the publishers' own release URLs (tools/setup_samples.py checks each
+# archive against its pinned SHA-256). So that not every run asks those sites again,
+# tools/samples_cache.py keeps a copy of the three archives in the Actions cache, encrypted with
+# the repository secret SAMPLES_CACHE_KEY, for later runs of this job. Without the secret every
+# run downloads and nothing is cached.
+#
+# Whoever opens a pull request can read the caches of master. So the only thing this job may cache
+# is that folder of encrypted files, outside the checkout: never .targets/, never an archive as
+# it was downloaded. No Rust build cache either (the tests write frames of the games under
+# target/), no artifact upload, and no step may print what is in the games (LEGAL.md).
+name: samples
+
+on:
+  push:
+    branches: [master]
+    # The engine and what the run itself is made of.
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'crates/wolf-parsers/**'
+      - 'crates/wolf-core/**'
+      - 'crates/wolf-render/**'
+      - 'crates/wolf-host/**'
+      - 'crates/wolf-host-ui/**'
+      - 'crates/wolf-ui/**'
+      - 'crates/wolf-desktop/**'
+      - 'test_support/**'
+      - 'tools/setup_samples.py'
+      - 'tools/samples_cache.py'
+      - 'tools/freeze_fixtures.py'
+      - 'tools/fixtures.toml'
+      - 'tools/test_samples.sh'
+      - 'tools/samples_allowed_skips.txt'
+      - 'tools/cargo-slot.sh'
+      - '.github/workflows/samples.yml'
+  # Sunday and Wednesday: a new Rust or runner image, and GitHub removes a cache entry that
+  # nothing has read for 7 days. Twice a week reads it every 3 or 4 days, so one run that GitHub
+  # drops or delays does not lose it.
+  schedule:
+    - cron: "41 5 * * 0,3"
+  workflow_dispatch:
+
+# One run at a time per branch. A newer run waits for the one in progress, which keeps the
+# downloads from the publishers' sites to one at a time.
+concurrency:
+  group: samples-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
+  # Debug info makes the test binaries several times larger and no run reads it.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  samples:
+    name: Sample-game tests
+    # A fork must not send its own traffic to the publishers' sites.
+    if: github.repository == 'Mysterken/EasyWolf'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # Whether the secret is set, for the `if` of the cache steps; the key itself goes to the
+      # one step that encrypts and decrypts.
+      KEEP_COPY: ${{ secrets.SAMPLES_CACHE_KEY != '' }}
+      CACHE_DIR: ${{ github.workspace }}/../samples-encrypted
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Name the cache entry
+        id: entry
+        run: echo "prefix=$(python3 tools/samples_cache.py key)" >> "$GITHUB_OUTPUT"
+      # An entry is never overwritten, so each save has a name of its own and the newest one with
+      # the prefix is restored: an entry that is damaged, or was made with another key, is
+      # followed by a good one. The exact name below never exists yet.
+      - name: Restore the encrypted archives
+        if: env.KEEP_COPY == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CACHE_DIR }}
+          key: ${{ steps.entry.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ steps.entry.outputs.prefix }}
+      # Before the build, so that a site that is down is reported before anything is compiled.
+      - name: Install the official sample games (3.736 JA, 3.691 EN, 2.24 JA)
+        id: install
+        env:
+          SAMPLES_CACHE_KEY: ${{ secrets.SAMPLES_CACHE_KEY }}
+        run: |
+          status=0
+          python3 tools/samples_cache.py install --cache "$CACHE_DIR" || status=$?
+          case "$status" in
+            0) ;;
+            3) echo "::error title=Download failed::A publisher's site did not give its archive. No test ran; run the workflow again later." ;;
+            *) echo "::error title=Sample setup failed::A sample could not be installed (see the message above). No test ran." ;;
+          esac
+          exit "$status"
+      # Before the tests, so that a failing test does not make the next run download again.
+      - name: Save the encrypted archives
+        if: env.KEEP_COPY == 'true' && steps.install.outputs.save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CACHE_DIR }}
+          key: ${{ steps.entry.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      # The libraries of ci.yml's test job, and Mesa's software Vulkan driver: the machine has no
+      # GPU, and the GPU renderer's tests skip, which fails this job, when there is no adapter.
+      - name: Install system libraries and mold linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config mold clang libvulkan1 mesa-vulkan-drivers
+          echo "RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      # The tests that need a sample return early, and count as passed, where it is missing:
+      # this run fails on a skip that tools/samples_allowed_skips.txt does not allow.
+      - name: Tests with the sample games (none may skip)
+        run: |
+          tools/test_samples.sh || {
+            echo "::error title=Sample tests failed::The games were installed and checked; a test failed or skipped (see above)."
+            exit 1
+          }

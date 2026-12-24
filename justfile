@@ -217,7 +217,7 @@ setup-samples *EXTRA:
 
 # The tests that need a sample game (.targets/fixtures/) return early and count as passed when it is
 # missing. This runs the workspace on a machine that has both samples and fails on every skipped test
-# that tools/samples_allowed_skips.txt does not allow (it is what the `samples` job of ci.yml runs).
+# that tools/samples_allowed_skips.txt does not allow (it is what .github/workflows/samples.yml runs).
 [group('check')]
 [doc('Run the workspace tests with the official sample games and fail on any skipped test')]
 [positional-arguments]
