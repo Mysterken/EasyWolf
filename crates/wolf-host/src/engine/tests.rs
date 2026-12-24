@@ -3785,7 +3785,7 @@ fn a_game_takes_the_picture_order_of_its_target() {
         PictureOrder::AfterScene
     );
     let mut measured = loaded.clone();
-    measured.title = "迷宮郷まよろば".to_owned();
+    measured.title = crate::target::STAND_IN_TITLE.to_owned();
     assert!(!measured.system_info.legacy_windows);
     assert_eq!(
         EngineHost::new(measured).picture_order,

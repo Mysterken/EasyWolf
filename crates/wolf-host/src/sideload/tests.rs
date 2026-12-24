@@ -912,7 +912,7 @@ fn humanize_slug_keeps_existing_capitals_cjk_and_authored_titles() {
         ("Fixture Game", "Fixture Game"),
         ("Wolfarl's Sample Game", "Wolfarl's Sample Game"),
         ("WOLF-rpg-demo", "WOLF Rpg Demo"),
-        ("魔女の旅-v1-02", "魔女の旅 (v1.02)"),
+        ("星の庭-v1-02", "星の庭 (v1.02)"),
         ("ゲーム_体験版", "ゲーム 体験版"),
         ("Game (Final)", "Game (Final)"),
         ("Game (v1.2)", "Game (v1.2)"),
@@ -1022,11 +1022,8 @@ fn only_7z_and_rar_files_become_installable_cards() {
 
 #[test]
 fn a_game_dat_titled_by_its_suffix_field_names_the_folder() {
-    let bytes = wolf_parsers::game_dat::game_dat_with_titles("", " 箱庭ドールメーカー ");
-    assert_eq!(
-        game_dat_title(&bytes).as_deref(),
-        Some("箱庭ドールメーカー")
-    );
+    let bytes = wolf_parsers::game_dat::game_dat_with_titles("", " 箱庭の時計屋 ");
+    assert_eq!(game_dat_title(&bytes).as_deref(), Some("箱庭の時計屋"));
     let bytes = wolf_parsers::game_dat::game_dat_with_titles("", "");
     assert_eq!(game_dat_title(&bytes), None);
 }

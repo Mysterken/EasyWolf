@@ -32,16 +32,16 @@ const SCREEN: Target = Target {
     negative_pictures_in_scene: false,
 };
 
+/// The measured UTF-8 3.x game.
+const V300_TARGET: Target = Target {
+    legacy_windows: true,
+    negative_pictures_in_scene: true,
+};
+
 /// The games measured to run the legacy branch, or to draw their negative
 /// pictures inside the scene, by `Game.dat` title.
-const TARGETS: [(u64, Target); 2] = [
-    (
-        V300_TITLE_KEY,
-        Target {
-            legacy_windows: true,
-            negative_pictures_in_scene: true,
-        },
-    ),
+const TARGETS: &[(u64, Target)] = &[
+    (V300_TITLE_KEY, V300_TARGET),
     (
         V200_TITLE_KEY,
         Target {
@@ -49,7 +49,14 @@ const TARGETS: [(u64, Target); 2] = [
             negative_pictures_in_scene: true,
         },
     ),
+    #[cfg(test)]
+    (title_key(STAND_IN_TITLE), V300_TARGET),
 ];
+
+/// An invented title the tests of the crate give a game so that it is
+/// looked up as the measured UTF-8 3.x game.
+#[cfg(test)]
+pub(crate) const STAND_IN_TITLE: &str = "架空迷宮の試作";
 
 // The measured games are named by the digest of their title, not the title.
 

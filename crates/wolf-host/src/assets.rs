@@ -1709,7 +1709,7 @@ mod tests {
     fn a_listed_target_adds_the_tile_branch_to_what_game_dat_selects() {
         let screen = SystemInfo::default();
         assert!(!with_target_windows(screen, "Era").legacy_windows);
-        assert!(with_target_windows(screen, "迷宮郷まよろば").legacy_windows);
+        assert!(with_target_windows(screen, crate::target::STAND_IN_TITLE).legacy_windows);
     }
 
     #[test]
