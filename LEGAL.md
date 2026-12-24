@@ -23,6 +23,12 @@ that the original Windows player does not support.
   repository's build cache for its own reuse, which nobody without the key can
   read. It stores them nowhere else and passes them on to no one. None of their
   files is committed to this repository.
+- **Screenshots in the documentation.** `docs/public/images/` holds pictures of
+  EasyWolf running the official WOLF RPG Editor sample game (English and
+  Japanese), by SmokingWOLF, whose author allows screenshots of the sample game
+  in reviews and tutorials without asking. The pictures show some of its
+  artwork and text. They are not game files, no release build includes them, and
+  no picture of any other game is in the repository.
 - **Unaffiliated with SilverSecond.** EasyWolf is not affiliated with, endorsed
   by, or sponsored by SmokingWOLF or SilverSecond. *WOLF RPG Editor* is their
   software and trademark.

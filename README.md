@@ -30,7 +30,31 @@ EasyWolf runs WOLF RPG Editor games natively on **Windows (x64, x86, ARM64)**, *
 > **Current state: first release.** Whole playthroughs are mostly untested, so a game can stop or misbehave later on. Keep copies of your saves. The macOS version has not been tested yet, and games that use the editor's Pro protection are not supported. Details are in the [release notes](https://github.com/Mysterken/EasyWolf/releases/latest).
 
 > [!NOTE]
-> EasyWolf is a game engine runtime (like ScummVM or RetroArch). It runs your own legally acquired copy of a game and ships no game data or copyrighted assets.
+> EasyWolf is a game engine runtime (like ScummVM or RetroArch). It runs your own legally acquired copy of a game, and its releases ship no game data or copyrighted assets.
+
+## Screenshots
+
+| Game library | A game running |
+| :---: | :---: |
+| ![The EasyWolf game library on a computer, listing the English and Japanese sample games](docs/public/images/library.png) | ![The sample game running in EasyWolf, showing a conversation with a character](docs/public/images/game.png) |
+| **Settings** | **Web player** |
+| ![The EasyWolf settings window, open on the Display tab](docs/public/images/settings.png) | ![The sample game running in the EasyWolf web player in a browser](docs/public/images/web-player.png) |
+
+*Sample game of WOLF RPG Editor, by SmokingWOLF*
+
+<!--
+Android pictures, still to be added. Save them as
+  docs/public/images/android-library.png   (the game library)
+  docs/public/images/android-game.png      (a game running, with touch controls)
+  docs/public/images/android-editor.png    (the touch layout editor)
+with the sample game only, then move the block below out of this comment.
+
+| Android library | In game | Touch layout editor |
+| :---: | :---: | :---: |
+| ![The EasyWolf game library on an Android phone](docs/public/images/android-library.png) | ![The sample game on Android with on-screen touch controls](docs/public/images/android-game.png) | ![The touch layout editor over the sample game on Android](docs/public/images/android-editor.png) |
+
+*Sample game of WOLF RPG Editor, by SmokingWOLF*
+-->
 
 ## Documentation Portal
 
@@ -166,7 +190,7 @@ See [Building from Source](https://mysterken.github.io/EasyWolf/tutorials/buildi
 - **WOLF RPG Editor** (WOLF RPG エディター) is software created and owned by **SmokingWOLF / SilverSecond**.
 - **EasyWolf is an independent clean-room behavioral implementation** developed for interoperability, portability, and preservation under European Software Directive (2009/24/EC) Art. 5(3)/6.
 - EasyWolf is **not** affiliated with, endorsed by, or sponsored by SmokingWOLF or SilverSecond.
-- EasyWolf **ships no copyrighted game data, artwork, audio, or game binaries**. You must supply your own legally acquired game files.
+- EasyWolf **releases ship no copyrighted game data, artwork, audio, or game binaries**. You must supply your own legally acquired game files. The screenshots in this repository show only the official sample game (see [LEGAL.md](LEGAL.md)).
 - EasyWolf is a player: it reads a game in memory while running and includes no tool to extract a game's contents. Games using the editor's Pro protection are not supported. Developers who do not want their game played with EasyWolf can opt out; see [LEGAL.md](LEGAL.md).
 
 Contributions are welcome under the clean-room rules in [CONTRIBUTING.md](CONTRIBUTING.md).

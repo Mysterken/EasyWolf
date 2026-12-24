@@ -8,6 +8,30 @@ EasyWolf plays **WOLF RPG Editor** games natively on Windows, Linux, Steam Deck,
 > [!NOTE]
 > EasyWolf is an independent clean-room behavioral implementation written in Rust. It ships no game files and is not affiliated with or endorsed by SmokingWOLF or SilverSecond.
 
+## Screenshots
+
+| Game library | A game running |
+| :---: | :---: |
+| ![The EasyWolf game library on a computer, listing the English and Japanese sample games](images/library.png) | ![The sample game running in EasyWolf, showing a conversation with a character](images/game.png) |
+| **Settings** | **Web player** |
+| ![The EasyWolf settings window, open on the Display tab](images/settings.png) | ![The sample game running in the EasyWolf web player in a browser](images/web-player.png) |
+
+*Sample game of WOLF RPG Editor, by SmokingWOLF*
+
+<!--
+Android pictures, still to be added. Save them as
+  images/android-library.png   (the game library)
+  images/android-game.png      (a game running, with touch controls)
+  images/android-editor.png    (the touch layout editor)
+with the sample game only, then move the block below out of this comment.
+
+| Android library | In game | Touch layout editor |
+| :---: | :---: | :---: |
+| ![The EasyWolf game library on an Android phone](images/android-library.png) | ![The sample game on Android with on-screen touch controls](images/android-game.png) | ![The touch layout editor over the sample game on Android](images/android-editor.png) |
+
+*Sample game of WOLF RPG Editor, by SmokingWOLF*
+-->
+
 ## Choose Your Path
 
 | Goal | Start Here |

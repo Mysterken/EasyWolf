@@ -230,6 +230,20 @@ def _resolve_link_exists(target: str, path: Path, root: Path) -> bool:
     return False
 
 
+def _strip_comments(line: str, in_comment: bool) -> tuple[str, bool]:
+    """Return `line` without its HTML comment text, and whether a comment is still open."""
+    visible = []
+    while line:
+        if in_comment:
+            _, end, line = line.partition("-->")
+            in_comment = not end
+        else:
+            before, start, line = line.partition("<!--")
+            visible.append(before)
+            in_comment = bool(start)
+    return "".join(visible), in_comment
+
+
 def lint_file(path: Path, root: Path = ROOT) -> FileReport:
     text = path.read_text(encoding="utf-8", errors="replace")
     raw_lines = text.splitlines()
@@ -241,6 +255,7 @@ def lint_file(path: Path, root: Path = ROOT) -> FileReport:
     )
 
     in_fence = False
+    in_comment = False
     in_mermaid = False
     fence_char = ""
     fence_len = 0
@@ -322,9 +337,10 @@ def lint_file(path: Path, root: Path = ROOT) -> FileReport:
                         )
                     )
 
+            # A link inside an HTML comment is not published, so its target may be missing.
+            prose, in_comment = _strip_comments(INLINE_CODE_PATTERN.sub("", line), in_comment)
             if RULE_BROKEN_LINK not in allow:
-                prose_no_code = INLINE_CODE_PATTERN.sub("", line)
-                for m in LINK_PATTERN.finditer(prose_no_code):
+                for m in LINK_PATTERN.finditer(prose):
                     target = m.group(1).strip("<>")
                     if _is_external_or_generated_link(target, path, root):
                         continue

@@ -66,6 +66,18 @@ class LintPublicDocsTests(unittest.TestCase):
             rep = lpd.lint_file(p, root)
             self.assertEqual(rep.violations, [])
 
+    def test_ignores_links_inside_html_comments_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p = self._write(
+                root,
+                "docs/public/pictures.md",
+                "<!--\n![later](later.png)\n--> [now](now.md) <!-- [no](no.md) -->\n",
+            )
+            rep = lpd.lint_file(p, root)
+            self.assertEqual([v.line for v in rep.violations], [3])
+            self.assertIn("now.md", rep.violations[0].detail)
+
     def test_ignores_links_inside_fenced_code_blocks_and_portal_routes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
