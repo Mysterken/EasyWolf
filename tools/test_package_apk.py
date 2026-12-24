@@ -1087,16 +1087,10 @@ class JavaDexTest(unittest.TestCase):
             self.assertEqual(dex.name, "classes.dex")
             self.assertEqual(dex.read_bytes()[:4], b"dex\n")
             classes = sorted(p.name for p in pathlib.Path(tmp).rglob("*.class"))
-            self.assertEqual(
-                classes,
-                [
-                    "EasyWolfActivity.class",
-                    "PickLauncher.class",
-                    "SettingsLauncher.class",
-                    "ShareLauncher.class",
-                    "UrlLauncher.class",
-                ],
-            )
+            # One class for each source file, named after it: no other class, none missing.
+            expected = sorted(f"{source.stem}.class" for source in pkg.JAVA_DIR.rglob("*.java"))
+            self.assertIn("EasyWolfActivity.class", expected)
+            self.assertEqual(classes, expected)
 
 
 class PrebuiltTest(unittest.TestCase):
