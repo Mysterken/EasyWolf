@@ -113,9 +113,12 @@ has_code = true
 
 [package.metadata.android.application.activity]
 name = "com.easywolf.player.EasyWolfActivity"
-# The blank engine app turns with the sensor, as the phone's auto-rotate allows; `tools/package_apk.py`
-# puts `sensorLandscape` here for an APK packaged with one game, and this line back afterwards.
-orientation = "fullSensor"
+# The blank engine app is in landscape while the phone's auto-rotate is off and turns any way up,
+# portrait included, while it is on: `RotationFollower` (java/) requests that at run time, where
+# the manifest says `userLandscape`. (`fullSensor` turns even with auto-rotate off.)
+# `tools/package_apk.py` puts `sensorLandscape` here for an APK packaged with one game, which the
+# activity leaves alone, and this line back afterwards.
+orientation = "userLandscape"
 config_changes = "orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|uiMode|density"
 # Tapping the launcher icon while a game runs brings the running task back instead of starting a
 # new activity that resets it to the library; `tools/package_apk.py` checks both in the manifest.

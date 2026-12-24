@@ -40,7 +40,7 @@ import java.util.TimeZone;
  * the player chooses, until the process ends. The grant is not made persistable, because an
  * import copies the game once.
  *
- * Top-level classes only (this one, {@link PickLauncher}, {@link SettingsLauncher}, {@link ShareLauncher} and {@link UrlLauncher}): the SDK's d8 crashes on a class with
+ * Top-level classes only (this one, {@link PickLauncher}, {@link SettingsLauncher}, {@link ShareLauncher}, {@link UrlLauncher} and {@link RotationFollower}): the SDK's d8 crashes on a class with
  * an inner or an anonymous class compiled by a recent JDK.
  */
 public class EasyWolfActivity extends NativeActivity implements TextToSpeech.OnInitListener {
@@ -59,6 +59,9 @@ public class EasyWolfActivity extends NativeActivity implements TextToSpeech.OnI
     private static final int MAX_RELEASE_BYTES = 262144;
     /** The most entries {@link #listTree} returns; a longer tree is a whole storage, not a game. */
     private static final int MAX_ENTRIES = 200000;
+
+    /** The screen orientation, from the auto-rotate switch; see {@link RotationFollower}. */
+    private RotationFollower rotation;
 
     /** The text-to-speech service has not answered yet. */
     private static final int SPEECH_STARTING = 0;
@@ -86,8 +89,30 @@ public class EasyWolfActivity extends NativeActivity implements TextToSpeech.OnI
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Before the window exists, so the app's first frame is the right way up.
+        rotation = new RotationFollower(this);
+        rotation.apply();
         super.onCreate(savedInstanceState);
         startSpeech();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        // Followed while the activity shows: in split screen it may show without the focus.
+        rotation.start();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        rotation.apply();
+    }
+
+    @Override
+    protected void onStop() {
+        rotation.stop();
+        super.onStop();
     }
 
     @Override

@@ -27,8 +27,8 @@ The APK takes the game's own identity, all from the game's files:
 `--blank` builds the app with no game: "EasyWolf", the generic icon and the id
 com.easywolf.engine.restricted. It lists the games added through the system's file picker and plays the
 chosen one. It carries the web client's SoundFont (microGM, crates/wolf-web/assets/) as
-assets/soundfont.sf2, the music of the games that bring none. It turns with the sensor in all four rotations (fullSensor), as the phone's
-auto-rotate allows. Its permissions are VIBRATE, INTERNET, POST_NOTIFICATIONS and WAKE_LOCK.
+assets/soundfont.sf2, the music of the games that bring none. It is in landscape while the phone's auto-rotate is off and turns any way up,
+portrait included, while it is on (the manifest says userLandscape; the activity requests the rest). Its permissions are VIBRATE, INTERNET, POST_NOTIFICATIONS and WAKE_LOCK.
 `--blank --storage` (or `--storage` alone) builds the same app as the storage flavour: crate feature
 `all-files`, the extra permission MANAGE_EXTERNAL_STORAGE (All files access), the name "EasyWolf"
 and the id com.easywolf.engine, so that it installs beside the default (restricted) build
@@ -125,13 +125,13 @@ STORAGE_PACKAGE = "com.easywolf.engine"
 STORAGE_APK = "easywolf.apk"
 STORAGE_PERMISSION = "android.permission.MANAGE_EXTERNAL_STORAGE"
 STORAGE_FEATURE = "all-files"
-# The activity's `orientation` in Cargo.toml: the engine app turns with the sensor (the phone's
-# auto-rotate allows), an APK packaged with one game stays in landscape. The committed manifest
-# holds the blank app's, as it does its id.
-BLANK_ORIENTATION = "fullSensor"
+# The activity's `orientation` in Cargo.toml: `userLandscape` is the engine app's, which its activity
+# turns into "follow auto-rotate" (RotationFollower.java); an APK packaged with one game stays in
+# landscape. The committed manifest holds the blank app's, as it does its id.
+BLANK_ORIENTATION = "userLandscape"
 GAME_ORIENTATION = "sensorLandscape"
 # android:screenOrientation as aapt prints it (`ActivityInfo.SCREEN_ORIENTATION_*`).
-ORIENTATION_NAMES = {0x6: "sensorLandscape", 0xA: "fullSensor"}
+ORIENTATION_NAMES = {0x6: "sensorLandscape", 0xA: "fullSensor", 0xB: "userLandscape"}
 # The activity's `launch_mode` and `always_retain_task_state` in Cargo.toml, kept in every APK:
 # tapping the launcher icon while a game runs brings that task back instead of resetting it to the
 # library. android:launchMode as aapt prints it (`ActivityInfo.LAUNCH_*`).

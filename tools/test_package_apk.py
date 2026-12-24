@@ -144,7 +144,7 @@ class PackageIdTest(unittest.TestCase):
 ACTIVITY_SECTION = (
     '[package.metadata.android.application.activity]\r\n'
     'name = "com.easywolf.player.EasyWolfActivity"\r\n'
-    'orientation = "fullSensor"\r\n'
+    'orientation = "userLandscape"\r\n'
     'config_changes = "orientation|screenSize"\n'
 )
 
@@ -157,20 +157,20 @@ class OrientationTest(unittest.TestCase):
         )
         changed = pkg.set_orientation(manifest, "sensorLandscape")
         self.assertEqual(
-            changed, manifest.replace('orientation = "fullSensor"', 'orientation = "sensorLandscape"')
+            changed, manifest.replace('orientation = "userLandscape"', 'orientation = "sensorLandscape"')
         )
-        self.assertEqual(pkg.set_orientation(changed, "fullSensor"), manifest)
+        self.assertEqual(pkg.set_orientation(changed, "userLandscape"), manifest)
         with self.assertRaises(ValueError):
             pkg.set_orientation('[package.metadata.android.application.activity]\nname = "x"\n', "user")
 
     def test_the_committed_manifest_has_the_blank_apps_orientation(self):
         manifest = pkg.CARGO_TOML.read_bytes().decode("utf-8")
         self.assertEqual(pkg.set_orientation(manifest, pkg.BLANK_ORIENTATION), manifest)
-        self.assertEqual(pkg.BLANK_ORIENTATION, "fullSensor")
+        self.assertEqual(pkg.BLANK_ORIENTATION, "userLandscape")
         self.assertEqual(pkg.GAME_ORIENTATION, "sensorLandscape")
 
     def test_the_engine_app_follows_the_sensor_and_a_game_stays_in_landscape(self):
-        self.assertEqual(pkg.blank_identity().orientation, "fullSensor")
+        self.assertEqual(pkg.blank_identity().orientation, "userLandscape")
         with tempfile.TemporaryDirectory() as folder:
             game = pathlib.Path(folder)
             nothing = lambda path: pe_icon.Found(pe_icon.NONE, detail="no executable")  # noqa: E731
@@ -194,11 +194,11 @@ class OrientationTest(unittest.TestCase):
                     pkg.write_identity(build, game)
                     text = (crate / "Cargo.toml").read_text()
                     self.assertIn('orientation = "sensorLandscape"', text)
-                    self.assertNotIn('"fullSensor"', text)
+                    self.assertNotIn('"userLandscape"', text)
                 self.assertEqual((crate / "Cargo.toml").read_bytes(), committed)
 
     def test_the_orientation_is_read_back_from_the_manifest(self):
-        self.assertEqual(pkg.parse_orientation(XMLTREE.format(0xa)), "fullSensor")
+        self.assertEqual(pkg.parse_orientation(XMLTREE.format(0xb)), "userLandscape")
         self.assertEqual(pkg.parse_orientation(XMLTREE.format(0x6)), "sensorLandscape")
         self.assertEqual(pkg.parse_orientation(XMLTREE.format(0x63)), "0x63")
         self.assertIsNone(pkg.parse_orientation(XMLTREE.replace("screenOrientation", "other").format(1)))
@@ -206,15 +206,25 @@ class OrientationTest(unittest.TestCase):
     def test_the_smoke_check_names_an_orientation_that_is_not_the_apps(self):
         engine = pkg.blank_identity()
         game = pkg.Identity("T", "x", "a.b", "generic", "x", orientation=pkg.GAME_ORIENTATION)
-        self.assertEqual(pkg.check_orientation(XMLTREE.format(0xa), engine), [])
+        self.assertEqual(pkg.check_orientation(XMLTREE.format(0xb), engine), [])
         self.assertEqual(pkg.check_orientation(XMLTREE.format(0x6), game), [])
         for text, identity, fragment in [
             (XMLTREE.format(0x6), engine, "sensorLandscape"),
-            (XMLTREE.format(0xa), game, "fullSensor"),
+            (XMLTREE.format(0xb), game, "userLandscape"),
             (XMLTREE.replace("screenOrientation", "other").format(1), game, "no screen orientation"),
         ]:
             problems = pkg.check_orientation(text, identity)
             self.assertTrue(any(fragment in problem for problem in problems), (fragment, problems))
+
+
+class RotationFollowerTest(unittest.TestCase):
+    def test_the_activity_acts_on_the_blank_apps_orientation_only(self):
+        source = (pkg.JAVA_DIR / "com/easywolf/player/RotationFollower.java").read_text(encoding="utf-8")
+        declared = re.search(r"declaredOrientation\(activity\)\s*==\s*ActivityInfo\.SCREEN_ORIENTATION_(\w+)", source)
+        self.assertIsNotNone(declared)
+        words = pkg.BLANK_ORIENTATION.replace("Landscape", "_LANDSCAPE").upper()
+        self.assertEqual(declared.group(1), words)
+        self.assertNotEqual(pkg.BLANK_ORIENTATION, pkg.GAME_ORIENTATION)
 
 
 class TaskBehaviorTest(unittest.TestCase):
@@ -885,7 +895,7 @@ class StorageFlavourTest(unittest.TestCase):
                 self.assertIn('package = "com.easywolf.engine"', text)
                 self.assertEqual(re.findall(r'name = "(android\.permission\.[A-Z_]+)"', text),
                                  [*self.BASE_PERMISSIONS, self.MANAGE])
-                self.assertIn('orientation = "fullSensor"', text)
+                self.assertIn('orientation = "userLandscape"', text)
                 # Same name as the restricted build: strings.xml is left as committed.
                 self.assertEqual((crate / "res" / "values" / "strings.xml").read_bytes(), pkg.STRINGS_XML.read_bytes())
             self.assertEqual({p: p.read_bytes() for p in crate.rglob("*") if p.is_file()}, before)
