@@ -91,6 +91,17 @@ const DEFAULT_ANIMATION_FREQUENCY: u8 = 2;
 /// Hero steps between party members before system variable 37 is read (its boot value).
 const DEFAULT_FOLLOWER_SPACING_STEPS: usize = 2;
 
+/// A jump as the drawing sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Leap {
+    /// Where the jump started, from the landing, in half tiles.
+    pub back: (i32, i32),
+    /// Frames still to fly.
+    pub left: u32,
+    /// Frames of the whole jump.
+    pub total: u32,
+}
+
 /// The player character on the tile grid.
 ///
 /// Movement is tile-locked: a step starts only from rest on a tile, runs for
@@ -126,6 +137,9 @@ pub struct Player {
     /// less than half a tile (the sub-tile offset): what
     /// pixel movement ([`Self::pixel_move`]) leaves; `(0, 0)` otherwise.
     pub pixel: (i32, i32),
+    /// The jump under way, for the drawing only: the position is on the landing from the first
+    /// frame, and the sprite travels there.
+    pub leap: Option<Leap>,
     /// Animates as if walking while at rest (as in the original,
     /// command 290 type 8): the walk cycle goes on instead of returning to
     /// the standing pose.
@@ -206,6 +220,7 @@ impl Player {
             follower_spacing: DEFAULT_FOLLOWER_SPACING_STEPS,
             full_hitbox: false,
             pixel: (0, 0),
+            leap: None,
             walking_pose: false,
             facing: Direction::Down,
             is_moving: false,
@@ -315,9 +330,17 @@ impl Player {
             x += to.x.wrapping_sub(at.x) as f32 * t;
             y += to.y.wrapping_sub(at.y) as f32 * t;
         }
-        (
+        let drawn = (
             x * unit + self.pixel.0 as f32,
             y * unit + self.pixel.1 as f32,
+        );
+        let Some(leap) = self.leap.filter(|leap| leap.total > 0) else {
+            return drawn;
+        };
+        let short = leap.left.min(leap.total) as f32 / leap.total as f32;
+        (
+            drawn.0 + leap.back.0 as f32 * unit * short,
+            drawn.1 + leap.back.1 as f32 * unit * short,
         )
     }
 
@@ -516,6 +539,7 @@ impl Player {
 
     /// Places the player at rest on tile `(x, y)`, keeping its facing.
     pub fn warp(&mut self, x: i32, y: i32) {
+        self.leap = None;
         self.tile_x = x;
         self.tile_y = y;
         self.target_x = x;
@@ -973,7 +997,8 @@ crate::savestate::codec::persist_struct!(Player {
     walk_animation,
     diagonal_sprites
 } skip {
-    motion
+    motion,
+    leap
 });
 
 #[cfg(test)]

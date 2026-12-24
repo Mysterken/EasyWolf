@@ -48,7 +48,7 @@ use crate::contact::{self, HalfPoint, StepUnit, UNITS_PER_TILE};
 use crate::direction::Direction;
 use crate::find_path::{self, Entity};
 use crate::follower::Follower;
-use crate::player::Player;
+use crate::player::{Leap, Player};
 
 mod autonomous;
 mod body;
@@ -966,7 +966,7 @@ impl EventActor {
             return false;
         }
         if self.jump > 0 {
-            self.jump = self.jump.saturating_sub(step);
+            self.count_jump(step);
             if self.jump > 0 {
                 return false;
             }

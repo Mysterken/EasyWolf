@@ -1015,6 +1015,32 @@ fn jumps_lift_the_drawn_character_along_an_arc() {
     assert_eq!(actor.lift(200), 4, "160 / 200 is 0: no arc");
 }
 
+/// The position is on the landing from the first frame; the drawing travels there in even steps.
+#[test]
+fn a_jump_is_drawn_flying_from_where_it_started() {
+    let (event, mut actor) = walker(1, 6, vec![cmd(21, &[0, -4])], 0);
+    let before = actor.render_position(32.0);
+    run(&mut actor, &event, (8, 8), 1);
+    assert_eq!(at(&actor), (1, 2), "landed at once");
+    let landing = (before.0, before.1 - 128.0);
+    let mut drawn = vec![actor.render_position(32.0).1];
+    while actor.body.leap.is_some_and(|leap| leap.left > 0) {
+        run(&mut actor, &event, (8, 8), 1);
+        drawn.push(actor.render_position(32.0).1);
+    }
+    assert!((drawn[0] - before.1).abs() < f32::EPSILON, "{drawn:?}");
+    let frames = drawn.len() - 1;
+    assert!(frames > 2, "{drawn:?}");
+    let step = 128.0 / frames as f32;
+    for (pair, frame) in drawn.windows(2).zip(1..) {
+        assert!(
+            (pair[0] - pair[1] - step).abs() < 0.001,
+            "frame {frame}: {drawn:?}"
+        );
+    }
+    assert_eq!(actor.render_position(32.0), landing);
+}
+
 #[test]
 fn jumps_turn_toward_their_longer_axis_and_land_on_open_tiles() {
     // Full-tile steps (49): 3 right and 1 up lands at once, facing right; the distance

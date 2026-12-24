@@ -169,6 +169,7 @@ const PLAYER: Audited = Audited {
         ("step_units", T, "movement bookkeeping"),
         ("full_hitbox", T, "derived from the game's settings"),
         ("pixel", T, "a step in progress is not stored"),
+        ("leap", T, "a jump in progress is not stored"),
         ("walking_pose", T, "per-tick bookkeeping"),
         ("facing", P, "SaveData.direction"),
         ("is_moving", T, "a step in progress is not stored"),

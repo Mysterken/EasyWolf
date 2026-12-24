@@ -174,6 +174,7 @@ impl EventActor {
         body.target_half = half;
         body.is_moving = false;
         body.step_progress = 0;
+        body.leap = None;
         self.moved = true;
     }
 
@@ -401,6 +402,14 @@ impl EventActor {
         }
     }
 
+    /// Counts a jump down by `step` frames, and the drawing along with it.
+    pub(super) fn count_jump(&mut self, step: u32) {
+        self.jump = self.jump.saturating_sub(step);
+        if let Some(leap) = &mut self.body.leap {
+            leap.left = self.jump;
+        }
+    }
+
     /// The movement part of the character step: a jump counts down, a
     /// step moves on, and the move frequency timer counts up at
     /// rest and on the frame a step arrives and is
@@ -409,7 +418,7 @@ impl EventActor {
         let idle = i32::try_from(step).unwrap_or(i32::MAX);
         let pushing = std::mem::take(&mut self.pushing);
         if self.jump > 0 {
-            self.jump = self.jump.saturating_sub(step);
+            self.count_jump(step);
         } else if self.body.is_moving {
             if self.body.advance_step_by(step) {
                 self.idle_frames = self.idle_frames.saturating_add(idle);

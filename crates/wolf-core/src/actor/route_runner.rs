@@ -376,7 +376,8 @@ impl EventActor {
                 return false;
             }
         }
-        let moved = target != self.body.position();
+        let from = self.body.position();
+        let moved = target != from;
         // Half-tile offsets survive the landing (`warp` would snap to the tile).
         self.body.warp_to(target);
         self.saved_facing = None;
@@ -391,6 +392,11 @@ impl EventActor {
             / 2;
         self.jump = u32::try_from(half.wrapping_mul(2)).unwrap_or(0);
         self.jump_half = u32::try_from(half).unwrap_or(0);
+        self.body.leap = Some(Leap {
+            back: (from.x.wrapping_sub(target.x), from.y.wrapping_sub(target.y)),
+            left: self.jump,
+            total: self.jump,
+        });
         moved || self.jump > 0
     }
 
