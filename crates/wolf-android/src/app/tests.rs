@@ -2595,7 +2595,7 @@ fn installed(app: &MobileApp) -> Vec<(String, bool)> {
 fn install_the_only_card(app: &mut MobileApp) {
     tap_card(app, 0);
     tap_spot(app, LauncherSpot::Play);
-    tick(app);
+    // The tap itself starts the import. A tick would also collect it, if it had ended by then.
     assert!(app.import.is_some(), "the archive is being unpacked");
     tick_until(app, |app| app.import.is_none());
 }
@@ -2690,7 +2690,9 @@ fn a_cancelled_install_asks_nothing_and_keeps_the_card() {
         .store(false, std::sync::atomic::Ordering::Relaxed);
     tick_until(&mut rig.app, |app| app.import.is_none());
     assert!(archive.is_file());
-    assert!(!rig.app.scene().unwrap().has_dialog());
+    let scene = rig.app.scene().unwrap();
+    assert_eq!(scene.message(), Some("Adding the game was cancelled."));
+    assert!(!scene.has_dialog());
     assert_eq!(installed(&rig.app), [("fixture-game".to_owned(), true)]);
 }
 

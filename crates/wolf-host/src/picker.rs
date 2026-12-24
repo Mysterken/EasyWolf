@@ -413,7 +413,8 @@ pub mod fake {
         pub files: Vec<(String, Vec<u8>)>,
         /// The free space the device reports, in bytes; `None` when unknown.
         pub free: Option<u64>,
-        /// While set, opening a file of the game waits: an import that is held up.
+        /// While set, opening a file of the game, or the document itself, waits: an import that
+        /// is held up.
         pub hold: std::sync::Arc<std::sync::atomic::AtomicBool>,
         /// A real file the picked document is, read through the picker's own routing
         /// ([`source_for`]) instead of `files`.
@@ -646,7 +647,14 @@ pub mod fake {
         }
 
         fn open_source<'a>(&'a self, picked: &Picked) -> Result<Box<dyn GameSource + 'a>, String> {
+            let hold = self.hold.clone();
+            let wait = move || {
+                while hold.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            };
             if self.document.is_some() {
+                wait();
                 return source_for(self, picked);
             }
             let files: Vec<(&str, &[u8])> = self
@@ -655,12 +663,7 @@ pub mod fake {
                 .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
                 .collect();
             let mut source = MemorySource::new(&files);
-            let hold = self.hold.clone();
-            source.on_open = Some(Box::new(move |_| {
-                while hold.load(std::sync::atomic::Ordering::Relaxed) {
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
-            }));
+            source.on_open = Some(Box::new(move |_| wait()));
             Ok(Box::new(source))
         }
 
