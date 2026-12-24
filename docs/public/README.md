@@ -12,9 +12,9 @@ EasyWolf plays **WOLF RPG Editor** games natively on Windows, Linux, Steam Deck,
 
 | Game library | A game running |
 | :---: | :---: |
-| ![The EasyWolf game library on a computer, listing the English and Japanese sample games](images/library.png) | ![The sample game running in EasyWolf, showing a conversation with a character](images/game.png) |
+| ![The EasyWolf game library on a computer, listing the English and Japanese sample games](images/library.png) | ![The sample game running in EasyWolf, showing the hero standing on the village map](images/game.png) |
 | **Settings** | **Web player** |
-| ![The EasyWolf settings window, open on the Display tab](images/settings.png) | ![The sample game running in the EasyWolf web player in a browser](images/web-player.png) |
+| ![The EasyWolf settings window, open on the Display tab](images/settings.png) | ![The sample game running in the EasyWolf web player in a browser, showing a conversation with a character](images/web-player.png) |
 
 *Sample game of WOLF RPG Editor, by SmokingWOLF*
 

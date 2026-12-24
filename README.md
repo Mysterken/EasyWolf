@@ -36,9 +36,9 @@ EasyWolf runs WOLF RPG Editor games natively on **Windows (x64, x86, ARM64)**, *
 
 | Game library | A game running |
 | :---: | :---: |
-| ![The EasyWolf game library on a computer, listing the English and Japanese sample games](docs/public/images/library.png) | ![The sample game running in EasyWolf, showing a conversation with a character](docs/public/images/game.png) |
+| ![The EasyWolf game library on a computer, listing the English and Japanese sample games](docs/public/images/library.png) | ![The sample game running in EasyWolf, showing the hero standing on the village map](docs/public/images/game.png) |
 | **Settings** | **Web player** |
-| ![The EasyWolf settings window, open on the Display tab](docs/public/images/settings.png) | ![The sample game running in the EasyWolf web player in a browser](docs/public/images/web-player.png) |
+| ![The EasyWolf settings window, open on the Display tab](docs/public/images/settings.png) | ![The sample game running in the EasyWolf web player in a browser, showing a conversation with a character](docs/public/images/web-player.png) |
 
 *Sample game of WOLF RPG Editor, by SmokingWOLF*
 
