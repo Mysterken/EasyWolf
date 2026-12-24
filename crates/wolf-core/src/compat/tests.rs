@@ -113,8 +113,8 @@ fn every_gate_flips_exactly_at_its_threshold() {
     assert!(at(230).choice_margins_enabled);
     assert!(!at(329).erase_resets_effects);
     assert!(at(330).erase_resets_effects);
-    assert!(!at(329).picture_move_preserves_link);
-    assert!(at(330).picture_move_preserves_link);
+    assert!(!at(324).picture_move_preserves_link);
+    assert!(at(325).picture_move_preserves_link);
     assert!(!at(339).erased_picture_reads_minus_one);
     assert!(at(340).erased_picture_reads_minus_one);
     assert!(!at(362).choice_reads_key_input);

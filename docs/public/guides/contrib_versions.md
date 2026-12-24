@@ -61,7 +61,7 @@ Instead of checking raw `adjusted_version` integers inside event, picture, pathf
 | :--- | :--- | :--- |
 | `erase_halts_move_route` | `adjusted_version >= 369` | Command `173` (*Erase Event*) stops any active forced move route on that event. |
 | `erase_resets_effects` | `adjusted_version >= 330` | `0`-frame picture `Erase` clears queued effects immediately instead of letting a same-frame `Show` inherit them. |
-| `picture_move_preserves_link` | `adjusted_version >= 330` | Picture `Move` (`150`) preserves `link_to_scroll` and ignores bit `25`. |
+| `picture_move_preserves_link` | `adjusted_version >= 325` | Picture `Move` (`150`) preserves `link_to_scroll` and ignores bit `25`. |
 | `negative_picture_screen_tone` | `adjusted_version >= 306` | Negative-ID pictures (`id < 0`) take the darkening part of `ScreenTone` (`min(255 + offset, 255)`); below `306`, they are not darkened. Positive offsets are added to them in every version. |
 | `picture_pattern_last_cell` | `adjusted_version >= 300` (assumed boundary) | A file picture's cell pattern below `0` or past the last cell shows the last cell; below `300` a negative pattern draws nothing. Pattern `0` draws nothing in every version. |
 | `missing_name_reads_minus_one` | `adjusted_version >= 340` | Command `250` `-3` by-name reads write `-1` to numeric destinations when the target name is missing. |

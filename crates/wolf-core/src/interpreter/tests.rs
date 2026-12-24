@@ -1687,6 +1687,40 @@ fn info_reads_the_picture_at_a_pixel_from_version_350() {
     assert_eq!(picture_at_pixel_reads(369), [3, 3]);
 }
 
+/// A dropped item: shown linked to the map scroll, then bobbed by a relative Move whose header
+/// has no link bit. It stays on the map (a version 329 game, scrolled to (64, 32)).
+#[test]
+fn a_relative_move_keeps_a_dropped_item_on_the_map() {
+    let show = [0x0200_1000, 7, 0, 1, 1, 0, 255, 100, 120, 100, 0];
+    let bob = [
+        0x0041_0F01,
+        7,
+        0,
+        0,
+        0,
+        -1_000_000,
+        -1_000_000,
+        0,
+        -2,
+        -1_000_000,
+        -1_000_000,
+    ];
+    for (version, linked) in [(329, true), (300, false)] {
+        let mut world = EventWorld::default();
+        world.map_info.compat = CompatProfile::from_adjusted_version(version, 0xC3);
+        world.pictures.set_camera((64, 32));
+        let commands = [picture(&show, "drop.png"), picture(&bob, "")];
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &commands);
+        interpreter.resume(&ControlInput::press(InputSnapshot::NONE), &mut world);
+        let shown = world.pictures.get(7).expect("shown");
+        assert_eq!(shown.link_to_scroll, linked, "version {version}");
+        if linked {
+            assert_eq!((shown.look.x, shown.look.y), (164, 150));
+        }
+    }
+}
+
 #[test]
 fn a_picture_moves_to_minus_one_million_instead_of_staying() {
     let mut world = EventWorld::default();

@@ -1182,7 +1182,9 @@ fn utf8_latest_data_with_a_footer_below_c4_gets_the_pre_3_30_value() {
                 assert!(!info.legacy_choice_window, "the 230 gates stay open");
                 assert!(info.compat.choice_margins_enabled);
             }
-            assert!(!info.compat.erase_resets_effects && !info.compat.picture_move_preserves_link);
+            assert!(!info.compat.erase_resets_effects);
+            // Not a 3.30 gate: players of this era already keep a moved picture's link.
+            assert!(info.compat.picture_move_preserves_link);
             assert!(!info.compat.shift_v2_tile_passability_slots);
         }
     }

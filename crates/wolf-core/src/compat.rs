@@ -24,8 +24,10 @@ pub const SLOT_SHIFT_VERSION: i32 = 230;
 pub const ERASE_RESETS_EFFECTS_VERSION: i32 = 330;
 
 /// The adjusted version from which a picture move neither reads the link
-/// nor drops it ([`CompatProfile::picture_move_preserves_link`]).
-pub const PRESERVE_MOVE_LINK_VERSION: i32 = 330;
+/// nor drops it ([`CompatProfile::picture_move_preserves_link`]): the oldest
+/// version whose players are known to behave so. Older 3.x versions are
+/// unread and keep the header's link.
+pub const PRESERVE_MOVE_LINK_VERSION: i32 = 325;
 
 /// The adjusted version (`Game.dat` version `0x16c`) from which command 124's picture mouse hover
 /// leaves the right and bottom edges out ([`CompatProfile::picture_hover_excludes_far_edges`]).
