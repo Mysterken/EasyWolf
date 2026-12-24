@@ -135,7 +135,7 @@ impl From<wolf_host::FilterMode> for FilterMode {
 /// The shape (width over height) "Extend Map" draws the map out to for a canvas shown `css`
 /// pixels wide and high; none with the setting off or a canvas with no area.
 pub fn extend_aspect(extend_map: bool, css: (i32, i32)) -> Option<f32> {
-    (extend_map && css.0 > 0 && css.1 > 0).then(|| css.0 as f32 / css.1 as f32)
+    (extend_map && css.0 > 0 && css.1 > 0).then_some(css.0 as f32 / css.1 as f32)
 }
 
 /// Where a `frame` of this many pixels goes in a `buffer` of this many, as

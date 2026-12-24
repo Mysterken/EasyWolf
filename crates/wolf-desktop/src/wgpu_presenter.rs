@@ -1125,10 +1125,11 @@ impl WgpuPresenter {
     /// scaling here. Each side is at least one pixel and at most the largest texture.
     pub fn target_display_size(&self, logical_scene: (u32, u32)) -> (u32, u32) {
         let max = self.device.limits().max_texture_dimension_2d;
-        let window = self.pending_resize.map_or_else(
-            || (self.config.width, self.config.height),
-            |size| clamp_extent((size.width, size.height), max),
-        );
+        let window = self
+            .pending_resize
+            .map_or((self.config.width, self.config.height), |size| {
+                clamp_extent((size.width, size.height), max)
+            });
         display_size(window, logical_scene, self.look, max)
     }
 

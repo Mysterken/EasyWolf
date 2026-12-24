@@ -385,7 +385,7 @@ impl MobileApp {
     pub(super) fn sync_extend_aspect(&mut self) {
         let (width, height) = self.screen;
         let aspect = (self.session.settings().extend_map && width > 0 && height > 0)
-            .then(|| width as f32 / height as f32);
+            .then_some(width as f32 / height as f32);
         self.host.set_extend_aspect(aspect);
     }
 

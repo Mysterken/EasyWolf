@@ -1080,7 +1080,7 @@ pub fn motion(
         }
     }
     Motion {
-        agreement: (compared > 0).then(|| 100.0 * agreeing as f64 / compared as f64),
+        agreement: (compared > 0).then_some(100.0 * agreeing as f64 / compared as f64),
         worst,
         skipped,
     }

@@ -71,7 +71,7 @@ impl HudStats {
     pub fn low_1_pct_from_p99_us(present_p99_us: u64) -> Option<f32> {
         // Intervals are far below f32's exact integer range.
         #[allow(clippy::cast_precision_loss)]
-        (present_p99_us > 0).then(|| 1_000_000.0 / present_p99_us as f32)
+        (present_p99_us > 0).then_some(1_000_000.0 / present_p99_us as f32)
     }
 }
 

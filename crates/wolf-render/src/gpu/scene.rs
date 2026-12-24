@@ -473,13 +473,12 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
                 clippy::cast_precision_loss,
                 reason = "frame coordinates are small and exact in f32"
             )]
-            let area = self.zoom.map_or_else(
-                || (0.0, 0.0, frame.0 as f32, frame.1 as f32),
-                |zoom| {
+            let area = self
+                .zoom
+                .map_or((0.0, 0.0, frame.0 as f32, frame.1 as f32), |zoom| {
                     let (left, top, right, bottom) = zoom.unzoomed_view();
                     (left as f32, top as f32, right as f32, bottom as f32)
-                },
-            );
+                });
             panorama_tiles_f32(texture, scroll, area, |min, max| {
                 let corners = self.zoomed_box((min, max));
                 self.float_box((texture, full), corners, (transform, None), Paint::PLAIN);
