@@ -46,7 +46,7 @@ encoding_rs = "0.8"
 # `.7z` and `.rar` archives (games and patches) are read in pure Rust, no C bindings:
 # sevenz-rust2 without its default AES/PPMd codecs. RAR uses `rars` (reader only, no write,
 # recovery or crypto features, no threads) because `unrar-rs` does not build for wasm32.
-sevenz-rust2 = { version = "0.27", default-features = false, features = ["bzip2", "deflate"], optional = true }
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["bzip2", "deflate"], optional = true }
 rars = { version = "0.13.3", default-features = false, optional = true }
 # Diagnostics for the front ends' log streams; the host never installs a logger.
 log = { version = "0.4", features = ["std"] }
@@ -83,7 +83,7 @@ windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
 
 [dev-dependencies]
 # Writers for the `.7z` and `.rar` fixtures of the archive source tests (solid and non-solid).
-sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress", "bzip2", "deflate"] }
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress", "bzip2", "deflate"] }
 rars = { version = "0.13.3", default-features = false, features = ["write"] }
 # Synthetic `Game.dat` and PE images for the importer and sideload tests.
 wolf-parsers = { path = "../wolf-parsers", features = ["test-support"] }
