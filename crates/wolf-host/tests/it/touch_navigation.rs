@@ -1,4 +1,4 @@
-//! `EASYWolf` host option: touch navigation of script screens. While the main event waits for the
+//! `EasyWolf` host option: touch navigation of script screens. While the main event waits for the
 //! basic keys (a menu, a shop, a battle select), a drag is direction presses and a tap is Confirm;
 //! a two-finger tap is Cancel. The fingers go through the real `PointerInput`, as a front end feeds
 //! them. Runs on the official 3.691 EN sample game, whose start menu is a common event (id 127) keeping its

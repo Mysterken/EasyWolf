@@ -3,7 +3,7 @@
 tools/make_pwa_icons.py
 
 Writes the web client's app icons, crates/wolf-web/icon-192.png, icon-512.png and icon.svg, from
-the one definition of the EASYWolf logo in tools/make_android_icon.py (the wolf head the Android
+the one definition of the EasyWolf logo in tools/make_android_icon.py (the wolf head the Android
 app and the Windows .ico use), with the standard library alone (no Pillow). The head sits inside
 the central 66 % of the square, the safe zone of a maskable icon, so a launcher can crop it to a
 circle or squircle without cutting into it.

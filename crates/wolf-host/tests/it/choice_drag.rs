@@ -1,4 +1,4 @@
-//! `EASYWolf` host option: a drag on a choice window moves the cursor and never confirms. Runs on
+//! `EasyWolf` host option: a drag on a choice window moves the cursor and never confirms. Runs on
 //! the official 3.691 EN sample game, whose title screen is a Show Choices window; skipped without
 //! the samples (`just setup-samples`). The finger is the real `PointerInput`, fed as a front end feeds it: one move, one
 //! `assist_drag`, the frame's time, one tick, no dwell.

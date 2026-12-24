@@ -79,7 +79,7 @@ impl GameMetadata {
 
     /// The overrides in the text of an `.ini` file (the icon is a file of its own).
     fn to_text(&self) -> String {
-        let mut text = String::from("# EASYWolf Game Details (overrides how the game is listed)\n");
+        let mut text = String::from("# EasyWolf Game Details (overrides how the game is listed)\n");
         if let Some(title) = &self.title {
             text.push_str(&format!("{TITLE_KEY}={title}\n"));
         }

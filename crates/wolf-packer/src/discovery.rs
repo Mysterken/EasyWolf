@@ -37,7 +37,7 @@ pub struct ReleaseFile {
 pub enum IconKind {
     /// The game's own icon, from its `Game.exe`.
     Custom,
-    /// The built-in `EASYWolf` icon: the game has no executable, no icon, the runtime's stock
+    /// The built-in `EasyWolf` icon: the game has no executable, no icon, the runtime's stock
     /// icon, or one that cannot be read.
     Generic,
 }
@@ -323,7 +323,7 @@ impl Game {
         Ok(None)
     }
 
-    /// The game's icon: its own from `Game.exe`, else the generic `EASYWolf` one. It never fails;
+    /// The game's icon: its own from `Game.exe`, else the generic `EasyWolf` one. It never fails;
     /// [`GameIcon::detail`] says what happened.
     #[must_use]
     pub fn icon(&self) -> GameIcon {
@@ -350,7 +350,7 @@ fn generic(why: &str) -> GameIcon {
     // would leave empty images, which the packagers report when they try to use them.
     GameIcon {
         kind: IconKind::Generic,
-        detail: format!("generic EASYWolf icon ({why})"),
+        detail: format!("generic EasyWolf icon ({why})"),
         ico: icon::generic_ico().unwrap_or_default(),
         png: icon::generic_icon_png().unwrap_or_default(),
     }

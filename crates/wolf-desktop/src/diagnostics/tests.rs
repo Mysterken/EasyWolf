@@ -58,7 +58,7 @@ fn an_export_writes_the_log_to_the_game_folder_and_says_where() {
     let line = export_logs(Some("Sample Game".into()));
     assert!(line.starts_with("Saved to "), "{line}");
     let text = std::fs::read_to_string(dir.join(LOG_FILE)).expect("the log is in the game folder");
-    assert!(text.starts_with("# EASYWolf log\napp: EASYWolf "), "{text}");
+    assert!(text.starts_with("# EasyWolf log\napp: EasyWolf "), "{text}");
     assert!(text.contains("game: Sample Game"));
     set_game_folder(None);
     std::fs::remove_dir_all(dir).unwrap();

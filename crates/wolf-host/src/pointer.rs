@@ -222,7 +222,7 @@ pub const TAP_SLOP_MM: f32 = 4.0;
 pub const TAP_SLOP: i32 = 20;
 
 /// How far, in millimetres on the device, a finger drags for one swipe press
-/// ([`PointerInput::swipe_step`]). An `EASYWolf` host default, the same on every
+/// ([`PointerInput::swipe_step`]). An `EasyWolf` host default, the same on every
 /// phone and for every game resolution: about the height of a menu row held on
 /// a phone. The player's "Swipe Sensitivity" setting changes it
 /// ([`PointerInput::set_swipe_step_mm`]).

@@ -26,7 +26,7 @@ What it takes from the game:
                 when there is no Data); a record the game has is kept
     icon        the icon of the Game.exe beside Data, written out as an .ico file and linked
                 into the new Game.exe; no Game.exe, a stock or unreadable icon: the generic
-                EASYWolf icon
+                EasyWolf icon
 
 The cross-build is tools/build_windows.py's (rust-lld and the MSVC libraries of the Windows
 drive, llvm-rc for the icon); see there for what it needs.
@@ -38,7 +38,7 @@ so run it on Linux or on a Mac; nothing is cross-compiled):
     dist/desktop/<Game title>/                 linux
         Game                the engine
         Game.ini, Data/     as above (or the .wolf archives)
-        icon.png            the game's own icon, else the generic EASYWolf one
+        icon.png            the game's own icon, else the generic EasyWolf one
         <title-slug>.desktop   the FreeDesktop launcher entry (Exec=./Game)
         Readme.txt ..       the documents
 
@@ -331,7 +331,7 @@ def assemble_macos(game_dir, data_dir, app, exe, title, icon, compress="none"):
 
 def icon_png(exe_path):
     """(PNG bytes, what `exe_path` carries as its icon) for a Linux or macOS release: the game's
-    own icon, at the largest size it holds, else the generic EASYWolf icon. `exe_path` is the
+    own icon, at the largest size it holds, else the generic EasyWolf icon. `exe_path` is the
     game's Game.exe or None."""
     found = pe_icon.load_icon(exe_path)
     if found.kind == pe_icon.CUSTOM:
@@ -510,7 +510,7 @@ def print_icon(found):
     if found.kind == pe_icon.CUSTOM:
         print(f"Icon:        {found.detail}")
     else:
-        print(f"Icon:        generic EASYWolf icon ({found.detail})")
+        print(f"Icon:        generic EasyWolf icon ({found.detail})")
 
 
 def main(argv=None):

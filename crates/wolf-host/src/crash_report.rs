@@ -80,7 +80,7 @@ pub fn build_report(
     home_dirs: &[String],
 ) -> String {
     let mut text = String::new();
-    let _ = writeln!(text, "# EASYWolf crash report");
+    let _ = writeln!(text, "# EasyWolf crash report");
     let _ = writeln!(text, "app: {}", header.app);
     let _ = writeln!(text, "platform: {}", header.platform);
     if let Some(game) = &header.game {

@@ -515,16 +515,16 @@ const TAP_INTERACT_RADIUS: i32 = 3;
 /// How many ticks the host's tap walk stays out of the way after the last tick in which a game
 /// read the mouse (command 123, device 3). A game's mouse read may run only every few frames or
 /// only while a switch is on, so a bare per-tick flag would let the tap walk flicker back in
-/// between the reads. An `EASYWolf` host option, not Game.exe behaviour.
+/// between the reads. An `EasyWolf` host option, not Game.exe behaviour.
 const MOUSE_OWNERSHIP_TICKS: u32 = 60;
 /// How many ticks after a tap walk's tap a second one makes it run
-/// ([`TapDashMode::DoubleTap`]). An `EASYWolf` host default.
+/// ([`TapDashMode::DoubleTap`]). An `EasyWolf` host default.
 const TAP_DASH_DOUBLE_TAP_TICKS: u64 = 30;
 /// How far apart, in tiles by Manhattan distance, the two taps of a double tap may be: the
 /// camera follows the hero, so the same spot of the screen may be the next tile by then.
 const TAP_DASH_DOUBLE_TAP_TILES: u32 = 1;
 /// How far from the hero, in tiles by Manhattan distance, a walk's goal must be for it to run
-/// on its own ([`TapDashMode::AutoFar`]). An `EASYWolf` host default.
+/// on its own ([`TapDashMode::AutoFar`]). An `EasyWolf` host default.
 const TAP_DASH_FAR_TILES: u32 = 4;
 /// How many stand tiles one tap searches a path to; the nearest to the hero go first.
 const TAP_INTERACT_SEARCHES: usize = 12;
@@ -889,7 +889,7 @@ pub struct EngineHost {
     /// [`MOUSE_OWNERSHIP_TICKS`] by each tick that reads it.
     mouse_hold: u32,
     /// Whether a tap that starts a walk ([`Self::tap_to_walk`]) on a map event the action key can
-    /// start walks to it and talks to it; see [`Self::start_tap_to_walk`]. An `EASYWolf` host
+    /// start walks to it and talks to it; see [`Self::start_tap_to_walk`]. An `EasyWolf` host
     /// option, not Game.exe behaviour. On by default. Not persisted yet: the player settings
     /// will make it a saved setting.
     pub tap_interact: bool,
@@ -900,7 +900,7 @@ pub struct EngineHost {
     /// gives it meanwhile takes the slot; this copy tells the two apart.
     tap_route: Option<MovementRoute>,
     /// When a tap walk holds the Sub key, for the game's own dash script to run the hero (the
-    /// host never sets the hero's speed). An `EASYWolf` host option, not Game.exe behaviour.
+    /// host never sets the hero's speed). An `EasyWolf` host option, not Game.exe behaviour.
     pub tap_dash_mode: TapDashMode,
     /// The tap walk under way holds the Sub key.
     tap_dashing: bool,
@@ -915,7 +915,7 @@ pub struct EngineHost {
     /// The main event was running on the previous tick, to find one that
     /// starts ([`Self::update_tap_to_walk`]). Parallel events do not count.
     event_was_running: bool,
-    /// Tap assist, an `EASYWolf` host option and not Game.exe's behaviour: a
+    /// Tap assist, an `EasyWolf` host option and not Game.exe's behaviour: a
     /// tap ([`Self::assist_tap`]) anywhere while a message is shown, or on a
     /// choice row, is a Confirm press, a two-finger tap a Cancel press, for a game whose windows
     /// ignore the mouse (variable 73 at 0). Off here; the touch front ends
@@ -932,7 +932,7 @@ pub struct EngineHost {
     /// ([`PointerInput::set_swipe_step_mm`]).
     pub swipe_step_mm: f32,
     /// A tap in the margins around the game ([`Tap::Margin`]) advances a shown message (the
-    /// "Margin Tap to Advance" setting), an `EASYWolf` host option. On by default.
+    /// "Margin Tap to Advance" setting), an `EasyWolf` host option. On by default.
     pub margin_taps: bool,
     /// Draw the blocked tiles over the map (the developer "Show Collision" setting).
     pub show_collision: bool,
@@ -941,7 +941,7 @@ pub struct EngineHost {
     /// Presses the assist made, which the next tick reads as Confirm and
     /// Cancel: `(confirm, cancel)`.
     assist_pulse: (bool, bool),
-    /// Touch navigation, an `EASYWolf` host option and not Game.exe's
+    /// Touch navigation, an `EasyWolf` host option and not Game.exe's
     /// behaviour: while a script screen waits for the basic keys
     /// ([`Self::script_ui_active`]), a drag ([`Self::assist_swipes`]) is
     /// direction presses and a tap ([`Self::assist_tap`]) is a Confirm press.
@@ -958,7 +958,7 @@ pub struct EngineHost {
     choice_touch_row: Option<Option<usize>>,
     /// Ticks the presses queued have waited for a script screen that reads no key.
     swipe_stall: u32,
-    /// Probe taps, an `EASYWolf` host option and not Game.exe's behaviour: on a
+    /// Probe taps, an `EasyWolf` host option and not Game.exe's behaviour: on a
     /// script screen ([`Self::script_ui_active`]) a tap finds, by trying key
     /// presses on a copy of the game ([`crate::probe`]), where the screen's
     /// cursor can be put:
@@ -1001,7 +1001,7 @@ pub struct EngineHost {
 /// How many ticks a hover leaves a script screen alone after the probe of its map failed
 /// (half a second at 60 a second). A screen that redraws its pictures every few frames without
 /// offering choices changes its picture signature at once, which drops the failed map and would
-/// start a probe again for as long as the mouse rests over the window. An `EASYWolf` host rule.
+/// start a probe again for as long as the mouse rests over the window. An `EasyWolf` host rule.
 const FAILED_PROBE_COOLDOWN_TICKS: u32 = 30;
 /// Probes of a drag's map one tick may run at most, and the time they may take once the host
 /// has a clock: a slow phone then does fewer, so the game does not hitch.
@@ -1395,7 +1395,7 @@ impl EngineHost {
     /// While the presses of a tap-select or a drag path are being made on a script screen
     /// ([`Self::is_probe_replaying`]) the call runs up to [`Self::replay_ticks_per_step`] ticks,
     /// so the cursor jumps to its item within a frame or two instead of walking there at the
-    /// pace of the presses. The front end draws once, after the call. An `EASYWolf` host rule,
+    /// pace of the presses. The front end draws once, after the call. An `EasyWolf` host rule,
     /// not Game.exe behaviour; see `Self::tick_once` and [`REPLAY_TICKS_PER_STEP`].
     pub fn step(&mut self) {
         if self.halt_on_protected_data() {

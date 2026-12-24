@@ -163,7 +163,7 @@ impl EngineHost {
         })?;
         let text = if report {
             let mut full = format!(
-                "EASYWolf {} ({} {})\nTick {}\n\n{text}\n## Recent log\n",
+                "EasyWolf {} ({} {})\nTick {}\n\n{text}\n## Recent log\n",
                 env!("CARGO_PKG_VERSION"),
                 std::env::consts::OS,
                 std::env::consts::ARCH,

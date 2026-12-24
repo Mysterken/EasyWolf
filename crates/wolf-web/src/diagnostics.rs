@@ -26,7 +26,7 @@ fn header(game: Option<String>) -> ExportHeader {
     #[allow(clippy::cast_possible_truncation)]
     let unix = (js_sys::Date::now() / 1000.0) as i64;
     ExportHeader {
-        app: format!("EASYWolf {} (web)", env!("CARGO_PKG_VERSION")),
+        app: format!("EasyWolf {} (web)", env!("CARGO_PKG_VERSION")),
         platform,
         game,
         exported_at: Some(format!(

@@ -2,7 +2,7 @@
 """
 tools/compress_release.py
 
-Release asset compression optimizer for EASYWolf packaging tools.
+Release asset compression optimizer for EasyWolf packaging tools.
 Supports three compression profiles:
   - none: no asset alteration (default)
   - lossless: losslessly re-compresses PNGs (oxipng if available, else standard zlib-9)

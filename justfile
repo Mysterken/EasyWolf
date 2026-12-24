@@ -1,4 +1,4 @@
-# EASYWolf development recipes.
+# EasyWolf development recipes.
 #
 #   just                  list the recipes by group
 #   just help <recipe>    show a recipe's arguments and full description
@@ -37,7 +37,7 @@ winslot := if os_family() == "windows" { slot } else { "" }
 
 [private]
 default:
-    @printf 'EASYWolf recipes. Details: just help <recipe>\n\n'
+    @printf 'EasyWolf recipes. Details: just help <recipe>\n\n'
     @{{self}} --list --unsorted --list-heading ''
 
 # --- checks -------------------------------------------------------------------------------------

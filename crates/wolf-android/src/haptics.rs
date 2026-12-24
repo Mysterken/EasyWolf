@@ -1,7 +1,7 @@
 //! A short buzz under the thumb for each step of a touch selection: a swipe press, a selection a
 //! drag moved to another item, a tap that moved the cursor ([`wolf_host::EngineHost::take_haptics`]),
 //! and for each cue the library and the settings modal raise ([`UiCue`]). An
-//! `EASYWolf` host feature, not Game.exe behaviour.
+//! `EasyWolf` host feature, not Game.exe behaviour.
 //!
 //! A cue is felt as one of the system's predefined effects where the device has them (API 29 and
 //! up: a tick, a click, a heavy click, which the phone's vibration motor is tuned for), else as a

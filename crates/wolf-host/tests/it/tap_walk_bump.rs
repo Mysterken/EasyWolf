@@ -1,4 +1,4 @@
-//! `EASYWolf` host rule: a tap walk that ends because its last step was refused runs the bump
+//! `EasyWolf` host rule: a tap walk that ends because its last step was refused runs the bump
 //! check a held direction key runs for that step, so an event with a player-touch range over
 //! impassable tiles starts. Game.exe has no tap input; this is the host's own walk
 //! (`EngineHost::start_tap_to_walk`). Runs on the official 3.691 EN sample game (map 1): event 4 at tile

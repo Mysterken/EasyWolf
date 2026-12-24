@@ -1,4 +1,4 @@
-//! `EASYWolf` host rule: a tap on a map event the action key can start walks the hero to the
+//! `EasyWolf` host rule: a tap on a map event the action key can start walks the hero to the
 //! nearest tile from which the key would reach it, turns the hero toward it and presses Confirm
 //! once (`EngineHost::tap_interact`). Not Game.exe behaviour. Runs on the official 3.691 EN sample game
 //! (map 1 `SampleMapA`); skipped without the samples (`just setup-samples`).

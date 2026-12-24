@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local HTTP server for the EASYWolf documentation portal."""
+"""Local HTTP server for the EasyWolf documentation portal."""
 
 import argparse
 import http.server
@@ -99,7 +99,7 @@ def serve(port: int = 8080):
         try:
             with ReusableTCPServer(("", p), EasyWolfPortalHandler) as httpd:
                 print("=" * 64)
-                print("EASYWolf Documentation Portal Local Server")
+                print("EasyWolf Documentation Portal Local Server")
                 print("=" * 64)
                 print(f"  Portal Home:    http://localhost:{p}/EasyWolf/")
                 print(f"  Manual:         http://localhost:{p}/EasyWolf/")
@@ -123,7 +123,7 @@ def serve(port: int = 8080):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Serve EASYWolf documentation portal locally")
+    parser = argparse.ArgumentParser(description="Serve EasyWolf documentation portal locally")
     parser.add_argument("--port", type=int, default=8080, help="Port to listen on (default 8080)")
     args = parser.parse_args()
     try:

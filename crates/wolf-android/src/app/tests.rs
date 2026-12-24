@@ -5417,10 +5417,7 @@ mod shared_folder {
         app.offer_shared_folder();
         assert!(app.scene().unwrap().has_dialog());
         let text = app.scene().unwrap().dialog_text_for_test();
-        assert!(
-            text.contains("EASYWolf Storage can keep your games in"),
-            "{text}"
-        );
+        assert!(text.contains("EasyWolf can keep your games in"), "{text}");
         assert_eq!(opened(&picker), 0, "nothing opens before the answer");
 
         tap_spot(&mut app, LauncherSpot::AllowShared);

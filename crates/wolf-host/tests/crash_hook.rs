@@ -19,7 +19,7 @@ fn a_panic_writes_a_sanitized_crash_log_with_the_vm_position() {
     let home = "/home/mallory".to_owned();
     crash_report::install_panic_hook(
         ExportHeader {
-            app: "EASYWolf test".into(),
+            app: "EasyWolf test".into(),
             platform: "test".into(),
             game: None,
             exported_at: None,
@@ -40,7 +40,7 @@ fn a_panic_writes_a_sanitized_crash_log_with_the_vm_position() {
 
     let report = std::fs::read_to_string(&path).expect("the hook wrote crash.log");
     for expected in [
-        "# EASYWolf crash report",
+        "# EasyWolf crash report",
         "game: Hook Game",
         "panic: cannot open ~/Games/Sample/Data",
         "active map id: 12",

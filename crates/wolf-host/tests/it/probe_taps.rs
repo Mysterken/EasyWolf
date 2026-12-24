@@ -1,4 +1,4 @@
-//! `EASYWolf` host option: on a script screen a tap selects the item under the finger and a tap on
+//! `EasyWolf` host option: on a script screen a tap selects the item under the finger and a tap on
 //! the selected item confirms; a drag moves the selection with the finger; a tap the probe cannot
 //! resolve does nothing. The fingers go through the real `PointerInput`, as a front end feeds them,
 //! and the screens are the official 3.691 EN sample game's (the start menu, the item list, the save slots, the

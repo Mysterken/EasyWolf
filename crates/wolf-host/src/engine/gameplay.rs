@@ -67,7 +67,7 @@ impl EngineHost {
     /// 30 ticks, on its tile or one beside it ([`TapDashMode::DoubleTap`]); or when the goal
     /// is 4 tiles or more from the hero ([`TapDashMode::AutoFar`]).
     ///
-    /// An `EASYWolf` host rule, not Game.exe behaviour. The press is made by
+    /// An `EasyWolf` host rule, not Game.exe behaviour. The press is made by
     /// `Self::update_tap_to_walk` when the walk ends.
     pub fn start_tap_to_walk(&mut self, target_tile: (i32, i32)) -> bool {
         if self.events.is_busy()
@@ -144,7 +144,7 @@ impl EngineHost {
     /// that started, a direction key or Cancel, a movement lock), where Sub would reach
     /// whatever took the walk's place.
     ///
-    /// An `EASYWolf` host rule, not Game.exe behaviour.
+    /// An `EasyWolf` host rule, not Game.exe behaviour.
     pub(super) fn tap_walk_holds_sub(&self, input: &InputSnapshot) -> bool {
         self.tap_dashing
             && self.is_tap_walking()
@@ -174,7 +174,7 @@ impl EngineHost {
     /// is written for a player on the keys; a tap walk sends none, so without this its label
     /// would never end.
     ///
-    /// An `EASYWolf` host rule, not Game.exe behaviour. It feeds only that read
+    /// An `EasyWolf` host rule, not Game.exe behaviour. It feeds only that read
     /// ([`EventRunner::set_walk_key`]): not the hero's own input (the walk would drive itself),
     /// not [`Self::update_tap_to_walk`] (it would cancel the walk), not the confirm, cancel and
     /// sub keys (a walk that runs holds Sub in the input itself,
@@ -346,7 +346,7 @@ impl EngineHost {
     /// tiles the hero cannot enter starts. Only this walk does; a route an event gave the hero
     /// does not.
     ///
-    /// An `EASYWolf` host rule, not Game.exe behaviour. "An event starts" is
+    /// An `EasyWolf` host rule, not Game.exe behaviour. "An event starts" is
     /// the main event's busy flag rising ([`EventRunner::is_busy`], the flag
     /// that also refuses a new walk): a parallel map or common event runs on
     /// its own interpreters and never raises it. The walk also ends in
@@ -401,7 +401,7 @@ impl EngineHost {
 
     /// A point of the logical screen as it lies on the map before the map zoom scales it about its
     /// center (map zoom, commands 281 / 124): `center + (point - center) * 100 / percent`. The
-    /// point itself at the neutral 100 %. An `EASYWolf` host rule, as the tap walk itself.
+    /// point itself at the neutral 100 %. An `EasyWolf` host rule, as the tap walk itself.
     pub(crate) fn unzoomed_screen_point(&self, x: i32, y: i32) -> (i32, i32) {
         let zoom = &self.events.world.map_zoom;
         let percent = i64::from(zoom.percent());
@@ -948,7 +948,7 @@ impl EngineHost {
         at: HalfPoint,
         placement: Placement,
     ) -> Result<(), TransferError> {
-        // A tap walk aims at a tile of the map left (an EASYWolf host rule).
+        // A tap walk aims at a tile of the map left (an EasyWolf host rule).
         self.cancel_tap_to_walk();
         self.last_tap_walk = None;
         if map_id == self.events.map_id {

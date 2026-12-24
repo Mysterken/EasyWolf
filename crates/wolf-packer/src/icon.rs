@@ -386,7 +386,7 @@ fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     ((apx - abx * t).powi(2) + (apy - aby * t).powi(2)).sqrt()
 }
 
-/// The generic `EASYWolf` icon at `size` x `size` pixels: a rounded blue tile with a white `W`.
+/// The generic `EasyWolf` icon at `size` x `size` pixels: a rounded blue tile with a white `W`.
 #[must_use]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // pixel values are clamped to 0..=255
 pub fn generic_icon(size: u32) -> RgbaImage {

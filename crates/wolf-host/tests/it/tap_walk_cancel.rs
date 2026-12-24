@@ -1,4 +1,4 @@
-//! `EASYWolf` host rule: a tap walk ends when an event starts or the map changes. The walk is the
+//! `EasyWolf` host rule: a tap walk ends when an event starts or the map changes. The walk is the
 //! host's own (`EngineHost::start_tap_to_walk`), not Game.exe behaviour, and its forced route used
 //! to outlive a transfer, so the hero walked on to the tapped tile's number on the new map. Runs
 //! on the official 3.691 EN sample game (map 1 `SampleMapA`, map 2); skipped without the samples (`just setup-samples`).

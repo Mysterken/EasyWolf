@@ -324,7 +324,7 @@ class IconChoiceTest(unittest.TestCase):
         ]:
             identity = self.identity(pe_icon.Found(kind, detail=detail))
             self.assertIsNone(identity.icon_files, kind)
-            self.assertIn("generic EASYWolf icon", identity.icon_detail)
+            self.assertIn("generic EasyWolf icon", identity.icon_detail)
             self.assertIn(detail, identity.icon_detail)
 
     def test_the_blank_app_is_the_committed_one(self):

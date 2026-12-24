@@ -5,7 +5,7 @@ edition = "2024"
 rust-version.workspace = true
 license.workspace = true
 publish = false
-description = "Headless verification, audit and rendering tools of the EASYWolf engine"
+description = "Headless verification, audit and rendering tools of the EasyWolf engine"
 
 [features]
 # Byte accounting of what the host and renderer keep; needed by `mem_report` and `audit_memory`.

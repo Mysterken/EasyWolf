@@ -243,7 +243,7 @@ fn an_export_has_a_header_the_previous_crash_and_the_log_with_no_personal_path()
     );
     record(Level::Error, "wolf_core::x", "second");
     let header = ExportHeader {
-        app: "EASYWolf 0.1.0".into(),
+        app: "EasyWolf 0.1.0".into(),
         platform: "linux x86_64".into(),
         game: Some("Sample Game".into()),
         exported_at: Some("2026-11-09 10:00 UTC".into()),
@@ -253,7 +253,7 @@ fn an_export_has_a_header_the_previous_crash_and_the_log_with_no_personal_path()
         Some("panic at /home/alice/src/x.rs:1\n"),
         &homes(&["/home/alice"]),
     );
-    assert!(text.starts_with("# EASYWolf log\napp: EASYWolf 0.1.0\nplatform: linux x86_64\n"));
+    assert!(text.starts_with("# EasyWolf log\napp: EasyWolf 0.1.0\nplatform: linux x86_64\n"));
     assert!(text.contains("game: Sample Game\nexported: 2026-11-09 10:00 UTC\n"));
     assert!(text.contains("# Crash of the previous run\npanic at ~/src/x.rs:1\n"));
     assert!(text.contains("# Log (2 lines kept)"));

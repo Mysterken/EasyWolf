@@ -246,7 +246,7 @@ fn replace_user_folder(text: &str, marker: &str, end: char) -> String {
 /// fills it in; nothing here reads the environment.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExportHeader {
-    /// `"EASYWolf 0.1.0"`, say.
+    /// `"EasyWolf 0.1.0"`, say.
     pub app: String,
     /// The platform, such as `linux x86_64` or `android aarch64`.
     pub platform: String,
@@ -264,7 +264,7 @@ pub fn export_text(
     home_dirs: &[String],
 ) -> String {
     let mut text = String::new();
-    let _ = writeln!(text, "# EASYWolf log");
+    let _ = writeln!(text, "# EasyWolf log");
     let _ = writeln!(text, "app: {}", header.app);
     let _ = writeln!(text, "platform: {}", header.platform);
     if let Some(game) = &header.game {

@@ -15,7 +15,7 @@ pub struct PerfStats {
     pub draw_us: u64,
     /// Ticks run since the game started.
     pub ticks: u64,
-    /// The last probe tap's duration in microseconds (an `EASYWolf`
+    /// The last probe tap's duration in microseconds (an `EasyWolf`
     /// experiment); `None` before one, and where the host has no clock.
     pub probe_us: Option<u64>,
     /// How evenly frames are paced, for hosts that measure it.

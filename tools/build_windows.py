@@ -303,7 +303,7 @@ def write_bat(path, name, flags, note):
 
 def readme_text():
     rows = "\n".join(f"  {name}.bat\n      {note}" for name, _flags, note in VARIANTS)
-    return f"""EASYWolf desktop - pacing test package
+    return f"""EasyWolf desktop - pacing test package
 ======================================
 
 No game is included. The batch files play {DEFAULT_GAME} by default; to play another

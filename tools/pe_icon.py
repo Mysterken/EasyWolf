@@ -335,7 +335,7 @@ def save_ico(exe_path, ico_path):
 
     The game's own icon is written when the executable has one. A missing executable, one
     with no icon, with the runtime's stock icon, or whose icon cannot be read gets the
-    generic EASYWolf icon instead: the answer's `kind` says which of the two it was
+    generic EasyWolf icon instead: the answer's `kind` says which of the two it was
     (`CUSTOM`, or anything else for the generic one)."""
     found = load_icon(exe_path)
     data = None

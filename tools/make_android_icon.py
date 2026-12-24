@@ -201,7 +201,7 @@ ICO_SIZES = (16, 32, 48, 64, 128, 256)
 
 
 def generic_ico():
-    """The generic EASYWolf icon as the bytes of a Windows .ico file: the wolf head on its
+    """The generic EasyWolf icon as the bytes of a Windows .ico file: the wolf head on its
     background colour, at `ICO_SIZES`."""
     from pe_icon import build_ico
 

@@ -1,5 +1,5 @@
 //! The desktop packages: a Windows folder (`Game.exe` with the game's icon), a standalone Linux
-//! folder, and a macOS `.app` bundle, all built from the released `EASYWolf` executables.
+//! folder, and a macOS `.app` bundle, all built from the released `EasyWolf` executables.
 //!
 //! ```text
 //! <Title>/                Windows            <Title>/               Linux
@@ -715,13 +715,13 @@ mod tests {
         zip.add("readme.txt", b"hi", EntryOptions::deflated())
             .unwrap();
         zip.add(
-            "EASYWolf.app/Contents/Info.plist",
+            "EasyWolf.app/Contents/Info.plist",
             b"<plist/>",
             EntryOptions::deflated(),
         )
         .unwrap();
         zip.add(
-            "EASYWolf.app/Contents/MacOS/easywolf",
+            "EasyWolf.app/Contents/MacOS/easywolf",
             &[0xca, 0xfe, 0xba, 0xbe, 9],
             EntryOptions::deflated(),
         )

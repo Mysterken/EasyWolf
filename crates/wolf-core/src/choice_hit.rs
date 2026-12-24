@@ -93,7 +93,7 @@ impl ChoiceHitLayout {
 
     /// [`Self::option_at`] with larger targets, for a host that reads a
     /// finger or a pointer itself while the window ignores the mouse. An
-    /// `EASYWolf` host rule, not Game.exe's behaviour: a row spans at least
+    /// `EasyWolf` host rule, not Game.exe's behaviour: a row spans at least
     /// the whole width of the window's box, edges count, and two neighbouring
     /// rows meet halfway between the bottom of one's box and the top of the
     /// next's, so no seam is left between them. The point halfway is the

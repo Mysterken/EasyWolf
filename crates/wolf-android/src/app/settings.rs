@@ -64,7 +64,7 @@ impl MobileApp {
             let shared = self
                 .picker
                 .as_ref()
-                .is_some_and(|picker| picker.share_text("EASYWolf developer panel", &clip.text));
+                .is_some_and(|picker| picker.share_text("EasyWolf developer panel", &clip.text));
             self.session
                 .set_hud_copy_status(clip.copy, if shared { "Shared" } else { "Failed" });
         }

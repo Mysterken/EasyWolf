@@ -18,7 +18,7 @@ The APK takes the game's own identity, all from the game's files:
                 numbers the game's v3 saves, is packaged as assets/Data/easywolf-exe-version.txt
     icon        the icon of the Game.exe beside the Data folder, scaled crisp into the adaptive
                 icon layers; a game that kept the runtime's stock icon, or whose icon cannot
-                be read, gets the generic EASYWolf icon
+                be read, gets the generic EasyWolf icon
     package id  com.easywolf.game.<folder name>_<6 hex digits of the SHA-256 of the name>:
                 stable across rebuilds (an update installs over the old build), different
                 per game (two games installed side by side)
@@ -853,19 +853,19 @@ def game_identity(name, game_dir, data_dir, read_title=read_game_title, load_ico
         detail = found.detail
     else:
         icon_files = None
-        detail = f"generic EASYWolf icon ({found.detail})"
+        detail = f"generic EasyWolf icon ({found.detail})"
     return Identity(label, source, package_id(name, label), found.kind, detail, icon_files, GAME_ORIENTATION)
 
 
 def blank_identity():
-    return Identity(BLANK_LABEL, "default", BLANK_PACKAGE, "generic", "generic EASYWolf icon (blank app)")
+    return Identity(BLANK_LABEL, "default", BLANK_PACKAGE, "generic", "generic EasyWolf icon (blank app)")
 
 
 def storage_identity():
     """The blank app's storage flavour: its own name and id (installs beside the default build), the
     blank app's icon and orientation, All files access and the feature that asks for it."""
     return Identity(
-        STORAGE_LABEL, "--storage", STORAGE_PACKAGE, "generic", "generic EASYWolf icon (blank app)",
+        STORAGE_LABEL, "--storage", STORAGE_PACKAGE, "generic", "generic EasyWolf icon (blank app)",
         permissions=(*PERMISSIONS, STORAGE_PERMISSION), features=(STORAGE_FEATURE,),
     )
 

@@ -44,7 +44,7 @@ fn chosen(name: &str) -> Settings {
 /// The text of the default settings, line by line as the spec lists them.
 fn default_text() -> String {
     String::from(
-        "# EASYWolf Player Settings\n\
+        "# EasyWolf Player Settings\n\
          pad_layout=classic\n\
          dpad_style=cross_4way\n\
          pad_opacity=0.50\n\

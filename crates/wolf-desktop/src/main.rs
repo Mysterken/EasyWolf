@@ -93,10 +93,10 @@ mod error_dialog {
         text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    /// Shows `text` in a modal error box titled "EASYWolf" and waits for it to close.
+    /// Shows `text` in a modal error box titled "EasyWolf" and waits for it to close.
     pub fn show(text: &str) {
         let text = wide(text);
-        let caption = wide("EASYWolf");
+        let caption = wide("EasyWolf");
         // SAFETY: `text` and `caption` are NUL-terminated UTF-16 buffers that
         // outlive the call, and a null owner window is allowed (the box is
         // then not owned). The call reads the buffers and keeps no pointer.

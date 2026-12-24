@@ -354,7 +354,7 @@ fn v1_signature_files(
     entries: &[(String, [u8; 32])],
     key: &SigningKey,
 ) -> [(&'static str, Vec<u8>); 3] {
-    let mut manifest = b"Manifest-Version: 1.0\r\nCreated-By: EASYWolf packer\r\n\r\n".to_vec();
+    let mut manifest = b"Manifest-Version: 1.0\r\nCreated-By: EasyWolf packer\r\n\r\n".to_vec();
     let mut sections = Vec::with_capacity(entries.len());
     for (name, digest) in entries {
         let mut section = Vec::new();
@@ -368,7 +368,7 @@ fn v1_signature_files(
         sections.push((name, section));
     }
     let mut signature_file = format!(
-        "Signature-Version: 1.0\r\nCreated-By: EASYWolf packer\r\nSHA-256-Digest-Manifest: {}\r\nX-Android-APK-Signed: 2\r\n\r\n",
+        "Signature-Version: 1.0\r\nCreated-By: EasyWolf packer\r\nSHA-256-Digest-Manifest: {}\r\nX-Android-APK-Signed: 2\r\n\r\n",
         sha256_base64(&manifest)
     )
     .into_bytes();

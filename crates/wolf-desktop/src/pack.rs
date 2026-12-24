@@ -1,5 +1,5 @@
 //! `--pack`: turns a WOLF RPG game folder into standalone builds (Windows, Linux, macOS, Android,
-//! Web) by repacking the released `EASYWolf` runtimes with [`wolf_packer`]. The command line runs it
+//! Web) by repacking the released `EasyWolf` runtimes with [`wolf_packer`]. The command line runs it
 //! headlessly ([`run_cli`]); the shelf's Export sheet runs it on a worker thread ([`spawn`]).
 //!
 //! The builds' `easywolf.toml` is settled here ([`wolf_host::pack_config`]): the one the Export

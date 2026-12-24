@@ -278,7 +278,7 @@ impl SlintLauncher {
             return;
         }
         self.ui.set_shared_ask_text(SharedString::from(format!(
-            "EASYWolf Storage can keep your games in {games_dir} so you can copy and patch them with a file manager. Allow access?"
+            "EasyWolf can keep your games in {games_dir} so you can copy and patch them with a file manager. Allow access?"
         )));
         self.ui.set_shared_ask_open(true);
     }

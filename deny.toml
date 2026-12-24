@@ -9,7 +9,7 @@
 # - sources: crates.io and this workspace; no git dependencies.
 
 [graph]
-# Every platform EASYWolf ships for, so that a crate used on one of them only is still checked.
+# Every platform EasyWolf ships for, so that a crate used on one of them only is still checked.
 targets = [
     "x86_64-unknown-linux-gnu",
     "x86_64-pc-windows-msvc",
@@ -54,7 +54,7 @@ allow = [
 # - MPL-2.0: the symphonia audio decoders. File-level copyleft: the engine uses them unmodified
 #   and links them as a library, so its own code stays under MIT or Apache-2.0.
 # - LicenseRef-Slint-Royalty-free-2.0: Slint, which is offered under the GPL, a royalty-free
-#   license or a commercial one. EASYWolf uses it under the royalty-free license (the settings,
+#   license or a commercial one. EasyWolf uses it under the royalty-free license (the settings,
 #   launcher and overlays are drawn with it); its attribution requirement is met by CREDITS.md
 #   and the About section.
 exceptions = [

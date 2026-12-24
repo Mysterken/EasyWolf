@@ -665,7 +665,7 @@ impl EventRunner {
 
     /// Makes the parallel interpreters' key reads (command 123, basic keys, device 0: the
     /// "held" reads and the pressed / released edges that follow them) see `direction` as held
-    /// from the next [`Self::tick`] on, `None` for no feed. An `EASYWolf` host rule, not Game.exe
+    /// from the next [`Self::tick`] on, `None` for no feed. An `EasyWolf` host rule, not Game.exe
     /// behaviour: the host feeds the direction of the hero's step while a tap walk runs, so a map
     /// event waiting for "any direction" ends as it does for a player on the keys.
     ///

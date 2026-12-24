@@ -855,7 +855,7 @@ impl PlayerSettings {
             SoundFontChoice::File(name) => format!("{FILE_PREFIX}{name}"),
         };
         let mut text = format!(
-            "# EASYWolf Player Settings\n\
+            "# EasyWolf Player Settings\n\
              pad_layout={}\n\
              dpad_style={}\n\
              pad_opacity={:.2}\n\
@@ -1017,7 +1017,7 @@ impl PlayerSettings {
     pub fn to_override_text(&self, base: &Self) -> String {
         let system = base.to_text();
         let held: HashSet<&str> = system.lines().collect();
-        let mut text = String::from("# EASYWolf Game Settings (overrides the system settings)\n");
+        let mut text = String::from("# EasyWolf Game Settings (overrides the system settings)\n");
         let own = self.to_text();
         for line in own.lines().filter(|line| !line.starts_with('#')) {
             let key = line.split_once('=').map_or("", |(key, _)| key);

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tools/generate_toc.py
 
-Automates Table of Contents generation and positioning across EASYWolf markdown documentation.
+Automates Table of Contents generation and positioning across EasyWolf markdown documentation.
 
 Ensures that every document adheres to the standard top hierarchy:
   1. # Document Title (H1)

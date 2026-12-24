@@ -1,4 +1,4 @@
-//! Finding the cursor of a script screen (an `EASYWolf` host prototype, not Game.exe behaviour).
+//! Finding the cursor of a script screen (an `EasyWolf` host prototype, not Game.exe behaviour).
 //!
 //! A script screen draws its selection with pictures, and a probe ([`crate::probe`]) learns which
 //! picture by pressing each direction on a copy of the game and comparing the screen before and

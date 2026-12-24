@@ -17,7 +17,7 @@ use wolf_host::session_log::{self, ExportHeader};
 pub const SHARE_LIMIT: usize = 256 * 1024;
 
 /// The title of the share sheet.
-pub const SHARE_SUBJECT: &str = "EASYWolf log";
+pub const SHARE_SUBJECT: &str = "EasyWolf log";
 
 /// The app's private files folder, where `crash.log` is kept.
 static FILES_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -39,7 +39,7 @@ fn crash_path() -> Option<PathBuf> {
 
 fn header(game: Option<String>) -> ExportHeader {
     ExportHeader {
-        app: format!("EASYWolf {} (android)", env!("CARGO_PKG_VERSION")),
+        app: format!("EasyWolf {} (android)", env!("CARGO_PKG_VERSION")),
         platform: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         game,
         exported_at: std::time::SystemTime::now()
@@ -123,13 +123,13 @@ mod tests {
         set_files_dir(Some(dir.clone()));
         std::fs::write(
             dir.join(CRASH_LOG_FILE),
-            "# EASYWolf crash report\npanic: boom\n",
+            "# EasyWolf crash report\npanic: boom\n",
         )
         .unwrap();
 
         let first = share_text(Some("Sample".into()));
         assert!(
-            first.contains("# Crash of the previous run\n# EASYWolf crash report"),
+            first.contains("# Crash of the previous run\n# EasyWolf crash report"),
             "{first}"
         );
         assert!(first.contains("game: Sample"));

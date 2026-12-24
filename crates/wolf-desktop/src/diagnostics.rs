@@ -137,7 +137,7 @@ fn header(game: Option<String>) -> ExportHeader {
         .ok()
         .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok());
     ExportHeader {
-        app: format!("EASYWolf {}", env!("CARGO_PKG_VERSION")),
+        app: format!("EasyWolf {}", env!("CARGO_PKG_VERSION")),
         platform: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         game,
         exported_at: unix.map(|unix| {

@@ -2,7 +2,7 @@ use super::*;
 
 fn header() -> ExportHeader {
     ExportHeader {
-        app: "EASYWolf 0.1.0".into(),
+        app: "EasyWolf 0.1.0".into(),
         platform: "linux x86_64".into(),
         game: Some("Sample Game".into()),
         exported_at: None,
@@ -47,7 +47,7 @@ fn the_report_names_the_map_event_opcode_index_and_the_panic() {
     let log = vec!["#1 WARN  wolf_host::assets: slow".to_owned()];
     let text = build_report(&header(), &facts(), Some(12), Some(vm()), &log, &homes());
     assert!(
-        text.starts_with("# EASYWolf crash report\napp: EASYWolf 0.1.0\n"),
+        text.starts_with("# EasyWolf crash report\napp: EasyWolf 0.1.0\n"),
         "{text}"
     );
     for expected in [
@@ -161,10 +161,10 @@ fn a_report_from_the_last_run_is_taken_once_and_kept_aside() {
     let path = dir.join(CRASH_LOG_FILE);
     assert_eq!(adopt_previous_crash(&path), None, "no report, none adopted");
 
-    std::fs::write(&path, "# EASYWolf crash report\npanic: x\n").unwrap();
+    std::fs::write(&path, "# EasyWolf crash report\npanic: x\n").unwrap();
     assert_eq!(
         adopt_previous_crash(&path).as_deref(),
-        Some("# EASYWolf crash report\npanic: x\n")
+        Some("# EasyWolf crash report\npanic: x\n")
     );
     assert!(!path.exists(), "moved aside");
     assert!(dir.join("crash.log.previous").exists());

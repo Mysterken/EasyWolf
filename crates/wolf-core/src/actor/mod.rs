@@ -662,7 +662,7 @@ impl EventActor {
         self.host_route = false;
     }
 
-    /// [`Self::force_route`] for a route the host runs for the player (a tap walk). An `EASYWolf`
+    /// [`Self::force_route`] for a route the host runs for the player (a tap walk). An `EasyWolf`
     /// host rule, not Game.exe's behaviour: a game that gives the hero a route made only of
     /// settings while it runs (the dash common event sets the move speed after every step) has
     /// them applied at once and the walk goes on ([`Self::start_forced_route`]); any other route

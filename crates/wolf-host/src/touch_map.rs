@@ -1,4 +1,4 @@
-//! What the host keeps of a script screen between touches (an `EASYWolf` host option, not
+//! What the host keeps of a script screen between touches (an `EasyWolf` host option, not
 //! Game.exe behaviour): the map of the screen's cursor positions a drag-to-select reads
 //! ([`crate::probe::NodeMap`]), and which way a drag on the screen is being read.
 //!

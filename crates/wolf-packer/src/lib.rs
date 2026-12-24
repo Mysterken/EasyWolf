@@ -1,4 +1,4 @@
-//! Zero-toolchain repacking of a WOLF RPG game onto the released `EASYWolf` runtimes.
+//! Zero-toolchain repacking of a WOLF RPG game onto the released `EasyWolf` runtimes.
 
 // Complexity gates (thresholds in the root clippy.toml). A flat table that
 // cannot be split takes `#[allow(clippy::lint, reason = "...")]` on the function itself.

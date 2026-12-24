@@ -1706,7 +1706,7 @@ fn the_copy_chip_hands_the_open_tab_to_the_front_end_and_the_report_chip_all_of_
     );
     let report =
         press_copy_chip(&mut session, &mut host, HudCopy::Report).expect("the Report chip");
-    assert!(report.text.starts_with("EASYWolf "), "{}", report.text);
+    assert!(report.text.starts_with("EasyWolf "), "{}", report.text);
     for heading in ["## Engine", "## Variables", "## Faults", "## Recent log"] {
         assert!(report.text.contains(heading), "{heading}: {}", report.text);
     }
@@ -1714,7 +1714,7 @@ fn the_copy_chip_hands_the_open_tab_to_the_front_end_and_the_report_chip_all_of_
     // no bundle to save, copies it).
     let bundle =
         press_copy_chip(&mut session, &mut host, HudCopy::Bundle).expect("the Bundle chip");
-    assert!(bundle.text.starts_with("EASYWolf "), "{}", bundle.text);
+    assert!(bundle.text.starts_with("EasyWolf "), "{}", bundle.text);
     // Each press is handed over once.
     assert_eq!(session.take_hud_copy(), None);
 }

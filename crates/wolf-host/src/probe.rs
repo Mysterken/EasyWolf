@@ -1,4 +1,4 @@
-//! Tap on a script screen by probing a copy of the game (an `EASYWolf` host
+//! Tap on a script screen by probing a copy of the game (an `EasyWolf` host
 //! prototype, not Game.exe behaviour).
 //!
 //! No game script reads the mouse, so a menu, a shop or a battle select cannot

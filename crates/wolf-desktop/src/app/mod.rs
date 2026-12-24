@@ -2128,7 +2128,7 @@ mod tests {
         assert!(!copied.is_empty());
         assert_eq!(app.session.take_hud_copy(), None, "served at once");
         let report = press_header_chip(app, true).expect("the Report chip delivered");
-        assert!(report.starts_with("EASYWolf "), "{report}");
+        assert!(report.starts_with("EasyWolf "), "{report}");
         assert_eq!(app.session.take_hud_copy(), None, "served at once");
         assert!(app.host.hud.is_open(), "the chips leave the panel open");
     }

@@ -10,7 +10,7 @@ pub(super) const LONG_PRESS_SECONDS: u32 = 2;
 pub(super) const PANEL_TAP_SLOP: f64 = 0.04;
 
 /// The one finger on the game that may steer the hero as an invisible joystick while the gamepad
-/// is hidden. An `EASYWolf` host rule, not Game.exe behaviour.
+/// is hidden. An `EasyWolf` host rule, not Game.exe behaviour.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct MapStick {
     /// The finger, which also drives the pointer.

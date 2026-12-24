@@ -691,7 +691,7 @@ def lint(paths: list[Path]) -> list[Violation]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="EASYWolf architectural & comment boundary linter.")
+    parser = argparse.ArgumentParser(description="EasyWolf architectural & comment boundary linter.")
     parser.add_argument(
         "paths",
         nargs="*",

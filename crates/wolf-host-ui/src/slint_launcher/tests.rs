@@ -654,12 +654,12 @@ fn the_question_about_the_original_archive_keeps_or_deletes_it() {
 #[test]
 fn the_shared_folder_question_is_asked_once_over_nothing_else() {
     let mut launcher = launcher(1, SIZES[0]);
-    launcher.ask_shared_folder("/storage/emulated/0/EASYWolf");
+    launcher.ask_shared_folder("/storage/emulated/0/EasyWolf");
     launcher.refresh();
     dump("ask_shared", &mut launcher);
     tap(&mut launcher, LauncherSpot::AllowShared);
     assert_eq!(launcher.take_events(), [LauncherUiEvent::AllowSharedFolder]);
-    launcher.ask_shared_folder("/storage/emulated/0/EASYWolf");
+    launcher.ask_shared_folder("/storage/emulated/0/EasyWolf");
     tap(&mut launcher, LauncherSpot::SkipShared);
     assert_eq!(launcher.take_events(), [LauncherUiEvent::SkipSharedFolder]);
     tap(&mut launcher, LauncherSpot::Add);

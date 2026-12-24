@@ -16,7 +16,7 @@ impl EngineHost {
     /// Reads a tap of the touch screen as a press, for a game whose windows
     /// ignore the mouse. True when it pressed something (at the next tick).
     ///
-    /// An `EASYWolf` host option, not Game.exe's behaviour. With
+    /// An `EasyWolf` host option, not Game.exe's behaviour. With
     /// [`Self::tap_assist`] on, and only while variable 73 is 0 (the windows
     /// read the mouse themselves otherwise):
     /// - a tap anywhere on the game while a message is shown is a Confirm
@@ -89,7 +89,7 @@ impl EngineHost {
     }
 
     /// Whether the game reads the mouse itself with no message or choice window open, so the
-    /// right click [`PointerInput`] makes of a two-finger tap is its Cancel. An `EASYWolf` host
+    /// right click [`PointerInput`] makes of a two-finger tap is its Cancel. An `EasyWolf` host
     /// rule, not Game.exe's behaviour.
     fn mouse_takes_the_right_click(&self) -> bool {
         (self.events.world.mouse_polled || self.mouse_hold > 0)
@@ -165,7 +165,7 @@ impl EngineHost {
     /// that would override the clicks of its buttons (the same rule as the tap
     /// walk of `Self::update_tap_to_walk`).
     ///
-    /// An `EASYWolf` host rule, not Game.exe's behaviour.
+    /// An `EasyWolf` host rule, not Game.exe's behaviour.
     pub fn script_ui_active(&self) -> bool {
         self.touch_navigation
             && self.text_entry.is_none()
@@ -174,7 +174,7 @@ impl EngineHost {
             && waits_for_basic_keys(&self.events)
     }
 
-    /// A tap at `at` on a script screen. An `EASYWolf` host rule, not Game.exe's behaviour.
+    /// A tap at `at` on a script screen. An `EasyWolf` host rule, not Game.exe's behaviour.
     ///
     /// With [`Self::probe_taps`] off it is Confirm. With it on:
     /// - inside the cursor's rectangle: Confirm;
@@ -318,7 +318,7 @@ impl EngineHost {
     /// Confirm, a tap that did nothing, or a tap that is a walk. A front end with a vibrator
     /// buzzes shortly for each; the others ignore the count.
     ///
-    /// An `EASYWolf` host output, not Game.exe's behaviour.
+    /// An `EasyWolf` host output, not Game.exe's behaviour.
     pub fn take_haptics(&mut self) -> u32 {
         std::mem::take(&mut self.haptics)
     }
@@ -364,7 +364,7 @@ impl EngineHost {
     /// so a drag on the map does nothing new. Each press is one tick of the direction, which
     /// goes through the same input as the pad buttons, so the game's own key rules apply.
     ///
-    /// An `EASYWolf` host option, not Game.exe's behaviour.
+    /// An `EasyWolf` host option, not Game.exe's behaviour.
     pub fn assist_swipes(&mut self, swipes: &[Swipe]) -> bool {
         if swipes.is_empty() || !self.script_ui_active() {
             return false;
@@ -375,7 +375,7 @@ impl EngineHost {
     }
 
     /// Reads the finger dragging on the game, after every move and every lift; true when it
-    /// pressed or started something. An `EASYWolf` host option, not Game.exe's behaviour.
+    /// pressed or started something. An `EasyWolf` host option, not Game.exe's behaviour.
     ///
     /// On a script screen waiting for the basic keys, with [`Self::probe_taps`] on, the highlight
     /// follows the finger, anywhere on the screen. A map of the screen's cursor positions is
@@ -490,7 +490,7 @@ impl EngineHost {
         }
     }
 
-    /// The mouse hovers over a script screen (an `EASYWolf` host rule): the screen's map is built
+    /// The mouse hovers over a script screen (an `EasyWolf` host rule): the screen's map is built
     /// as for a drag, and over an item the selection snaps to it ([`Self::drive_drag_select`]).
     /// Nothing is stepped by distance, hovering outside the items presses nothing. True when the
     /// pointer is over an item of a map that is ready.

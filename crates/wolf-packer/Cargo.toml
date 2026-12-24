@@ -5,7 +5,7 @@ edition = "2024"
 rust-version.workspace = true
 license.workspace = true
 publish = false
-description = "Zero-toolchain repacking of a WOLF RPG game onto the released EASYWolf runtimes"
+description = "Zero-toolchain repacking of a WOLF RPG game onto the released EasyWolf runtimes"
 
 [dependencies]
 color_quant = "2"

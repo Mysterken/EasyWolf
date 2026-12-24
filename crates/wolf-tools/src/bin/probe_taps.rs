@@ -1,4 +1,4 @@
-//! Measures the tap probe (`wolf_host::probe`, an `EASYWolf` host experiment)
+//! Measures the tap probe (`wolf_host::probe`, an `EasyWolf` host experiment)
 //! on the script screens of the v3.691 Sample Game, headless: for each text
 //! picture of a screen, the probe is asked for the key presses that bring the
 //! cursor onto the middle of that text, and its result, probes, ticks and time
