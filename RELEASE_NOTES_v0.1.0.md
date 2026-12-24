@@ -22,6 +22,9 @@ It contains no games: you need your own copy of the game you want to play.
 | Android 8.0 or newer | `easywolf-android.apk` |
 | Web browser, to host it yourself | `easywolf-web.zip` |
 
+The macOS version has not been tested yet. If you try it, reports of problems,
+or that it works, are welcome.
+
 You can also play in the browser without downloading anything, on the
 [web player page](https://mysterken.github.io/EasyWolf/play/).
 
@@ -77,8 +80,9 @@ games.
 - Games that use the editor's Pro protection are not supported; EasyWolf tells
   you so. A game packed with a passphrase chosen by its creator plays if you
   have the passphrase.
-- The comparisons with the original are run on Windows. The other versions are
-  built from the same code but have been tried much less.
+- The comparisons with the original player are run on Windows only. The other
+  versions are built from the same code; the macOS version has not been tested
+  yet.
 - The Linux builds are made on a recent Linux system and may not run on older
   ones.
 
