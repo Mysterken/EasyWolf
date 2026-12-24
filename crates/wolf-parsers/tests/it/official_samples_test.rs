@@ -21,8 +21,18 @@ fn data_dir(role: &str) -> Option<PathBuf> {
     crate::fixtures::path(&format!("{role}/Data"))
 }
 
+/// A file of the sample's `BasicData` folder, whatever the case of its name: the samples differ
+/// (`SysDatabase`, `SysDataBase`) and Linux tells the two apart. A missing file fails the test.
 fn basic(role: &str, name: &str) -> Option<Vec<u8>> {
-    let path = data_dir(role)?.join("BasicData").join(name);
+    let folder = data_dir(role)?.join("BasicData");
+    let path = std::fs::read_dir(folder)
+        .expect("list BasicData")
+        .map(|entry| entry.expect("list BasicData").path())
+        .find(|path| {
+            path.file_name()
+                .is_some_and(|found| found.eq_ignore_ascii_case(name))
+        })
+        .unwrap_or_else(|| panic!("{role}: no BasicData/{name}"));
     Some(std::fs::read(path).expect("read BasicData file"))
 }
 
