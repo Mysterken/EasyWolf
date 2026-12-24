@@ -6986,6 +6986,7 @@ dependencies = [
 name = "wolf-ui"
 version = "0.1.0"
 dependencies = [
+ "skrifa 0.50.0",
  "slint",
  "slint-build",
 ]

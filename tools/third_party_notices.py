@@ -5,7 +5,7 @@
 
 It lists the crates the released programs link (the desktop, web and Android
 players, every target, without build and test dependencies) with the licence
-files each crate ships, then the font and the SoundFont built into them.
+files each crate ships, then the fonts and the SoundFont built into them.
 """
 
 import json
@@ -33,6 +33,9 @@ https://musical-artifacts.com/artifacts/2529
 Licensed under the WTFPL, version 2:
   0. You just DO WHAT THE FUCK YOU WANT TO.
 """
+
+# The menu face, whose licence text travels with it.
+MENU_FONT = ROOT / "crates" / "wolf-ui" / "fonts"
 
 # For the crates that ship no licence file of their own.
 STANDARD_TEXTS = """\
@@ -134,7 +137,9 @@ def notices():
         "every library is available from https://crates.io at the version listed; EasyWolf\n"
         "uses the MPL-2.0 libraries unmodified. winit is the copy in third_party/winit of\n"
         "the EasyWolf repository.",
-        "== Font and SoundFont ==\n\n" + ASSETS.strip(),
+        "== Fonts and SoundFont ==\n\n" + ASSETS.strip(),
+        "EasyWolf UI, the menu font: Selawik with one glyph added and another name\n\n"
+        + (MENU_FONT / "OFL.txt").read_text(encoding="utf-8").strip(),
         "== Libraries ==\n\n" + "\n".join(listing),
         "== Licence texts ==",
     ]

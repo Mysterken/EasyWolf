@@ -11,6 +11,8 @@ slint = { version = "1.19", default-features = false, features = ["std", "compat
 # The Material 3 style is chosen in `build.rs`, not by a `slint` feature.
 [build-dependencies]
 slint-build = "1.19"
+# Reads the menu font, to check the glyphs a build embeds.
+skrifa = "0.50"
 
 [lints]
 workspace = true

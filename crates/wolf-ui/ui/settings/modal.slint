@@ -14,9 +14,8 @@ import { TouchTab } from "touch_tab.slint";
 import { CloseButton, ModalButton } from "../widgets.slint";
 
 export component SettingsModal inherits Window {
-    // The Material style asks for Roboto, which no build machine is sure to have: the compiler
-    // embeds its fallback sans-serif either way, and an empty family says so without a warning.
-    default-font-family: "";
+    // The menu face of `fonts/`, the same on every build machine.
+    default-font-family: "EasyWolf UI";
     background: transparent;
     no-frame: true;
 
