@@ -36,7 +36,7 @@ const SCREEN: Target = Target {
 /// pictures inside the scene, by `Game.dat` title.
 const TARGETS: [(u64, Target); 2] = [
     (
-        title_key("迷宮郷まよろば"),
+        V300_TITLE_KEY,
         Target {
             legacy_windows: true,
             negative_pictures_in_scene: true,
@@ -51,8 +51,12 @@ const TARGETS: [(u64, Target); 2] = [
     ),
 ];
 
-/// The [`title_key`] of the measured v2.0 game; the sources name no game
-/// title in Latin letters.
+// The measured games are named by the digest of their title, not the title.
+
+/// The [`title_key`] of the measured UTF-8 3.x game.
+const V300_TITLE_KEY: u64 = 0xaad5_ff90_43a3_2548;
+
+/// The [`title_key`] of the measured v2.0 game.
 const V200_TITLE_KEY: u64 = 0x7741_7502_20a3_4c8d;
 
 /// The 64-bit FNV-1a digest of a `Game.dat` title.
@@ -85,7 +89,15 @@ mod tests {
 
     #[test]
     fn v300_utf8_runs_the_legacy_branch() {
-        assert!(target_for("迷宮郷まよろば").legacy_windows);
+        let target = target_of_key(V300_TITLE_KEY);
+        assert!(target.legacy_windows);
+        assert!(target.negative_pictures_in_scene);
+    }
+
+    #[test]
+    fn a_title_is_keyed_by_its_fnv_1a_digest() {
+        assert_eq!(title_key(""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(title_key("a"), 0xaf63_dc4c_8601_ec8c);
     }
 
     #[test]
