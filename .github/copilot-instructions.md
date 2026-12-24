@@ -34,6 +34,10 @@ Follow the strict layered pipeline; never leak platform/OS APIs into lower crate
   ```sh
   EASYWOLF_FIXTURES=/nonexistent just check
   ```
-  This runs `cargo fmt --check`, strict `clippy`, `RUSTDOCFLAGS="-D warnings" cargo doc`, `lint_boundaries.py`, `lint_complexity.py`, `lint_public_docs.py`, `lint-extra` (`ruff`, `typos`, `shellcheck`, `actionlint`, `zizmor`), workspace tests, all 22 Python tool test suites, and `wasm32-unknown-unknown` checks.
+  This runs `cargo fmt --check`, strict `clippy`, `RUSTDOCFLAGS="-D warnings" cargo doc`, `lint_boundaries.py`, `lint_complexity.py`, `lint_public_docs.py`, `lint-extra` (`ruff`, `typos`, `shellcheck`, `actionlint`, `zizmor`), workspace tests, every Python tool test suite, and `wasm32-unknown-unknown` checks.
 - For documentation updates, also verify `python3 tools/build_docs.py --fast` and `just qa-docs`.
 - Write commit messages using Conventional Commits (for example, `fix(core): handle empty choice branch`).
+- Say what the engine does and why. Code, comments, tests, documents and commit messages carry no analysis notes about the original program, no program addresses, no private paths or names, and no AI attribution lines.
+- Name a real game only when strictly necessary; for behaviour that is not about one game, describe it ("a v2.x Wolf game"). Benchmark pages and their data keep their names.
+- The git hooks check commits and pushes. Never skip them; fix what they report.
+- A change in behaviour comes with a test and with its public documentation.
