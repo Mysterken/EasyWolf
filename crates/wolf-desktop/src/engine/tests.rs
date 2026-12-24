@@ -669,6 +669,25 @@ fn type_out(host: &mut EngineHost) {
     panic!("the message does not finish typing");
 }
 
+/// Lets the open prompt's window become ready for input: it is not there
+/// while the message above it types, and it reads no keys while it opens
+/// (the update that shows it and the four after).
+fn open_choice_window(host: &mut EngineHost) {
+    let typing = host
+        .events
+        .shown_message()
+        .is_some_and(|message| !message.is_complete());
+    assert!(
+        !typing || host.events.shown_choices().is_none(),
+        "a window below a typing message"
+    );
+    type_out(host);
+    for _ in 0..5 {
+        host.step();
+    }
+    assert!(host.events.shown_choices().is_some(), "the choice window");
+}
+
 /// Runs the game's first tick if it has not run: CE 48's set-up, whose
 /// hero route (line 163, the move speed) takes that tick's input
 fn settle_boot(host: &mut EngineHost) {
@@ -687,6 +706,9 @@ fn interact(host: &mut EngineHost, x: i32, y: i32, facing: Direction) -> Vec<Str
     let mut transcript = Vec::new();
     for _ in 0..200 {
         type_out(host);
+        if host.events.interpreter.choices().is_some() {
+            open_choice_window(host);
+        }
         press_action(host);
         if let Some(prompt) = host.events.interpreter.choices() {
             transcript.push(format!("[{}]", prompt.options.join(" | ")));
@@ -2049,8 +2071,7 @@ fn pick_effect(host: &mut EngineHost, choice: usize) {
         press_action(host);
     }
     assert!(host.events.interpreter.choices().is_some(), "the choices");
-    // The window reads no keys while its message types.
-    type_out(host);
+    open_choice_window(host);
     for _ in 0..choice {
         host.input = InputSnapshot {
             down: true,
@@ -2179,7 +2200,7 @@ fn hear_the_witch(host: &mut EngineHost, choice: usize) -> Vec<String> {
         ]
     );
     let options = prompt.options.len();
-    type_out(host);
+    open_choice_window(host);
     for _ in 0..options {
         if host.events.interpreter.choices().map(|p| p.cursor) == Some(choice) {
             break;
