@@ -1150,9 +1150,20 @@ pub(crate) fn parse_flag(value: &str, default: bool) -> bool {
     }
 }
 
-/// Writes `bytes` to `path` in one step: a temporary file beside it is written and renamed over
-/// it, so a crash leaves the old file or the new one, never half of either. The folder is made
-/// when it is missing. The settings and the patch lists ([`crate::patches`]) are kept this way.
+/// Ends the name of the file [`write_atomically`] writes before it swaps it in.
+const TEMPORARY_SUFFIX: &str = ".ew-tmp";
+
+/// True for the name of a temporary file of [`write_atomically`], which a crash can leave behind.
+/// Listings of saves and game files pass over it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_temporary_name(name: &str) -> bool {
+    name.starts_with('.') && name.ends_with(TEMPORARY_SUFFIX)
+}
+
+/// Writes `bytes` to `path` in one step: a temporary file beside it is written, synced and renamed
+/// over it, so a crash leaves the old file or the new one, never half of either. The new file keeps
+/// the old one's permissions. The folder is made when it is missing. The settings, the patch lists
+/// ([`crate::patches`]) and the saves are kept this way.
 ///
 /// # Errors
 ///
@@ -1169,12 +1180,20 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
     let mut temporary_name = std::ffi::OsString::from(".");
     temporary_name.push(name);
-    temporary_name.push(".tmp");
+    temporary_name.push(TEMPORARY_SUFFIX);
     let temporary: PathBuf = folder.map_or_else(
         || PathBuf::from(&temporary_name),
         |folder| folder.join(&temporary_name),
     );
-    let written = write_file(&temporary, bytes).and_then(|()| std::fs::rename(&temporary, path));
+    let written = write_file(&temporary, bytes).and_then(|()| {
+        if let Ok(old) = std::fs::metadata(path)
+            && !old.permissions().readonly()
+        {
+            // Shared storage may not allow it; the new file is as good without.
+            let _ = std::fs::set_permissions(&temporary, old.permissions());
+        }
+        std::fs::rename(&temporary, path)
+    });
     if written.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }

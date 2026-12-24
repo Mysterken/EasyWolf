@@ -1440,3 +1440,178 @@ fn game_folders_ignore_the_case_of_a_save_name() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// An empty folder for a test of how saves are written.
+#[cfg(not(target_arch = "wasm32"))]
+fn scratch_folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("easywolf-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_save_is_replaced_whole_and_nothing_is_left_behind() {
+    use wolf_core::{SaveFiles, StringHost};
+    let dir = scratch_folder("swap-save");
+    let folder = DiskGameFolder::new(&dir);
+    assert!(SaveFiles::write(
+        &folder,
+        "Save/SaveData01.sav",
+        &[1; 70_000]
+    ));
+    assert!(SaveFiles::write(&folder, "Save/SaveData01.sav", b"short"));
+    assert!(folder.write_file("Save/note.txt", b"text"));
+    assert_eq!(
+        std::fs::read(dir.join("Save/SaveData01.sav")).unwrap(),
+        b"short"
+    );
+    assert_eq!(names_in(&dir.join("Save")), ["SaveData01.sav", "note.txt"]);
+    // A save written under another case keeps its name, on any disk.
+    assert!(SaveFiles::write(&folder, "Save/SAVEDATA01.SAV", b"upper"));
+    assert_eq!(names_in(&dir.join("Save")), ["SaveData01.sav", "note.txt"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_old_save_survives_a_write_that_runs_out_of_room() {
+    let dir = scratch_folder("full-disk");
+    let save = dir.join("SaveData01.sav");
+    std::fs::write(&save, b"old").unwrap();
+    let full = |_: &Path, _: &[u8]| Err(std::io::Error::from(std::io::ErrorKind::StorageFull));
+
+    assert!(write_save_with(&save, b"much longer", full).is_err());
+    assert_eq!(std::fs::read(&save).unwrap(), b"old");
+    assert!(write_save_with(&dir.join("new.sav"), b"new", full).is_err());
+    assert_eq!(names_in(&dir), ["SaveData01.sav"]);
+    // Bytes that fit where the old ones were are written over them, as before.
+    assert!(write_save_with(&save, b"two", full).is_ok());
+    assert_eq!(std::fs::read(&save).unwrap(), b"two");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_save_is_written_over_where_the_swap_cannot_work() {
+    let dir = scratch_folder("no-swap");
+    let save = dir.join("SaveData01.sav");
+    std::fs::write(&save, b"old").unwrap();
+    let refused =
+        |_: &Path, _: &[u8]| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    write_save_with(&save, b"new and longer", refused).unwrap();
+    assert_eq!(std::fs::read(&save).unwrap(), b"new and longer");
+
+    // The temporary file cannot be made: a folder has its name.
+    std::fs::create_dir(dir.join(".SaveData01.sav.ew-tmp")).unwrap();
+    write_save(&save, b"again").unwrap();
+    assert_eq!(std::fs::read(&save).unwrap(), b"again");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_read_only_save_is_not_replaced() {
+    let dir = scratch_folder("read-only-save");
+    let save = dir.join("SaveData01.sav");
+    std::fs::write(&save, b"old").unwrap();
+    let mut permissions = std::fs::metadata(&save).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&save, permissions.clone()).unwrap();
+    // The superuser may write a read-only file; anyone else may not.
+    let may_write = std::fs::File::options().write(true).open(&save).is_ok();
+    assert_eq!(write_save(&save, b"new").is_ok(), may_write);
+    assert!(std::fs::metadata(&save).unwrap().permissions().readonly());
+    assert_eq!(names_in(&dir), ["SaveData01.sav"]);
+    #[allow(
+        clippy::permissions_set_readonly_false,
+        reason = "to delete the folder"
+    )]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&save, permissions).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A program that holds the save open without sharing its deletion, as most do.
+#[cfg(windows)]
+#[test]
+fn a_save_another_program_holds_open_is_written_over() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARE_READ: u32 = 1;
+    const SHARE_WRITE: u32 = 2;
+    let dir = scratch_folder("held-save");
+    let save = dir.join("SaveData01.sav");
+    std::fs::write(&save, b"old").unwrap();
+    let held = |share| {
+        std::fs::File::options()
+            .read(true)
+            .share_mode(share)
+            .open(&save)
+            .unwrap()
+    };
+    let holder = held(SHARE_READ | SHARE_WRITE);
+    write_save(&save, b"new").unwrap();
+    drop(holder);
+    assert_eq!(std::fs::read(&save).unwrap(), b"new");
+    // One that forbids writing too: the save fails, as it did, and the file stays.
+    let holder = held(SHARE_READ);
+    assert!(write_save(&save, b"lost").is_err());
+    drop(holder);
+    assert_eq!(std::fs::read(&save).unwrap(), b"new");
+    assert_eq!(names_in(&dir), ["SaveData01.sav"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_save_stays_a_link_and_keeps_its_permissions() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = scratch_folder("linked-save");
+    let real = dir.join("real.sav");
+    let link = dir.join("SaveData01.sav");
+    std::fs::write(&real, b"old").unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+    symlink(&real, &link).unwrap();
+    write_save(&link, b"new").unwrap();
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_eq!(std::fs::read(&real).unwrap(), b"new");
+    assert_eq!(
+        std::fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    // A link that leads nowhere yet is written through.
+    std::fs::remove_file(&real).unwrap();
+    write_save(&link, b"made").unwrap();
+    assert_eq!(std::fs::read(&real).unwrap(), b"made");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_temporary_file_a_crash_left_is_in_no_listing() {
+    use wolf_core::{SaveFiles, StringHost};
+    let dir = scratch_folder("left-over");
+    std::fs::create_dir_all(dir.join("Save")).unwrap();
+    std::fs::write(dir.join("Save/SaveData01.sav"), b"a").unwrap();
+    std::fs::write(dir.join("Save/.SaveData02.sav.ew-tmp"), b"half").unwrap();
+    let folder = DiskGameFolder::new(&dir);
+    let listed: Vec<String> = SaveFiles::list(&folder, "Save")
+        .into_iter()
+        .map(|info| info.name)
+        .collect();
+    assert_eq!(listed, ["Save/SaveData01.sav"]);
+    assert_eq!(folder.list_folder("Save").unwrap(), ["SaveData01.sav"]);
+    assert_eq!(SaveFiles::read(&folder, "Save/SaveData02.sav"), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -15,7 +15,13 @@ use wolf_parsers::pe_version::EXE_VERSION_RECORD;
 mod case_index;
 pub(crate) use case_index::{CaseIndex, list_keys, list_table};
 mod memory;
+#[cfg(not(target_arch = "wasm32"))]
+mod save_write;
 pub use memory::MemoryFiles;
+#[cfg(not(target_arch = "wasm32"))]
+use save_write::write_save;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use save_write::write_save_with;
 
 use crate::container_keys::{ContainerContext, ContainerOrigin};
 #[cfg(not(target_arch = "wasm32"))]
@@ -28,6 +34,8 @@ use crate::file_source::FileSource;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::refusal::is_wrapped_non_font;
 use crate::refusal::{Refusal, has_wolfx_by_listing};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::settings::is_temporary_name;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::sideload::{GAME_EXECUTABLES, game_exe_version, is_excluded_executable_name};
 
@@ -145,6 +153,9 @@ pub fn list_save_folder(root: &Path, dir: &str) -> Vec<wolf_core::save::SaveFile
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
+            if is_temporary_name(&name) {
+                return None;
+            }
             let modified = entry
                 .metadata()
                 .and_then(|meta| meta.modified())
@@ -314,7 +325,7 @@ impl wolf_core::SaveFiles for DiskGameFolder {
         };
         path.parent()
             .is_none_or(|dir| std::fs::create_dir_all(dir).is_ok())
-            && std::fs::write(path, bytes).is_ok()
+            && write_save(&path, bytes).is_ok()
     }
 
     fn list(&self, dir: &str) -> Vec<wolf_core::save::SaveFileInfo> {
@@ -351,7 +362,7 @@ impl wolf_core::StringHost for DiskGameFolder {
             .ok()?
             .flatten()
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| name != "." && name != "..")
+            .filter(|name| name != "." && name != ".." && !is_temporary_name(name))
             .collect();
         names.sort();
         Some(names)

@@ -35,7 +35,7 @@ use crate::import::{
     size_text,
 };
 use crate::patches::escapes;
-use crate::settings::is_plain_file_name;
+use crate::settings::{is_plain_file_name, is_temporary_name};
 use crate::sideload::normalize_path;
 use crate::zip_writer::ZipWriter;
 
@@ -307,7 +307,7 @@ fn walk(root: &Path) -> io::Result<Vec<Found>> {
             let kind = entry.file_type()?;
             if kind.is_dir() {
                 folders.push((entry.path(), format!("{relative}/")));
-            } else if kind.is_file() {
+            } else if kind.is_file() && !is_temporary_name(&entry.file_name().to_string_lossy()) {
                 let meta = entry.metadata()?;
                 found.push(Found {
                     relative,

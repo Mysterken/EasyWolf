@@ -908,3 +908,13 @@ fn a_windows_save_folder_imports_byte_for_byte_and_is_not_marked() {
     }
     assert_eq!(snapshot(&temp.0.join("Saves/game")).len(), 3);
 }
+
+#[test]
+fn a_temporary_file_a_crash_left_is_no_save() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    let folder = store.save_dir("game").unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join(".SaveData01.sav.ew-tmp"), b"half").unwrap();
+    assert_eq!(store.summary("game").files, 0);
+}
