@@ -114,6 +114,10 @@ jobs:
           cp crates/wolf-web/{index.html,sw.js,manifest.webmanifest,icon-192.png,icon-512.png} docs/public/book/play/
           cp -r crates/wolf-web/assets docs/public/book/play/
           python3 tools/format_play_portal.py docs/public/book/play/index.html
+          # Names this build for the page's update check, as crates/wolf-web/build.sh does.
+          cd docs/public/book/play
+          version=$(cat pkg/wolf_web_bg.wasm pkg/wolf_web.js index.html | sha256sum | cut -c1-16)
+          printf '{"version":"%s"}\n' "$version" > pkg/version.json
 
       - name: Upload Web Player Portal
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

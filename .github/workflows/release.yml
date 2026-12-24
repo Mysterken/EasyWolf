@@ -330,11 +330,14 @@ jobs:
           [ ! -d crates/wolf-web/assets ] || cp -r crates/wolf-web/assets dist/
           python3 tools/third_party_notices.py dist/THIRD-PARTY-NOTICES.txt
           cp LICENSE-MIT LICENSE-APACHE dist/
+          # Names this build for the page's update check, as crates/wolf-web/build.sh does.
+          version=$(cat dist/pkg/wolf_web_bg.wasm dist/pkg/wolf_web.js dist/index.html | sha256sum | cut -c1-16)
+          printf '{"version":"%s"}\n' "$version" > dist/pkg/version.json
       # Everything the service worker pre-caches must be in the zip.
       - name: Check the PWA shell
         run: |
           for f in index.html sw.js manifest.webmanifest icon-192.png icon-512.png \
-                   pkg/wolf_web.js pkg/wolf_web_bg.wasm; do
+                   pkg/wolf_web.js pkg/wolf_web_bg.wasm pkg/version.json; do
             test -s "dist/$f" || { echo "missing dist/$f" >&2; exit 1; }
           done
       - name: Package
