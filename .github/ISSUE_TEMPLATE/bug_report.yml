@@ -58,7 +58,7 @@ body:
       label: Engine version
       description: Shown under Settings > System > EasyWolf.
       options:
-        - v0.1.0-alpha
+        - v0.1.0
         - Built from master
         - Another version (say which below)
     validations:

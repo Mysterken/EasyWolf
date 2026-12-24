@@ -236,7 +236,7 @@ fn the_public_texts_describe_a_player() {
     let root = workspace_root();
     let texts = [
         "README.md",
-        "RELEASE_NOTES_v0.1.0-alpha.md",
+        "RELEASE_NOTES_v0.1.0.md",
         "CONTRIBUTING.md",
         "justfile",
         "crates/wolf-web/index.html",
