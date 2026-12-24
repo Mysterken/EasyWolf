@@ -2,6 +2,8 @@
 // The one root `build.rs` compiles: it re-exports what the host instantiates, so every window
 // comes out of a single `slint::include_modules!`.
 
+import "../fonts/EasyWolfUI-Regular.ttf";
+
 export { TabEntry } from "settings/nav.slint";
 export { Motion, Pal, Shown, Spot, GamepadRow, SliderTrack, Env, GameItem, GameText, Label, OptionItem, PatchItem } from "palette.slint";
 export { LauncherWindow } from "launcher/window.slint";
