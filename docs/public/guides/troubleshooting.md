@@ -101,7 +101,7 @@ See [Audio Loops, MIDI Silence & Codecs](troubleshooting_audio.md) for more audi
 
 <div class="trouble-entry" data-category="archive">
 
-### "Error: Game.dat not found" on launch
+### "Could not find game data" on launch
 
 **Cause:** The folder you opened is one level too high (wrapping the actual game folder) or does not contain `Data/BasicData/Game.dat` or `Data.wolf`.
 
@@ -109,7 +109,7 @@ See [Audio Loops, MIDI Silence & Codecs](troubleshooting_audio.md) for more audi
 
 - Point EasyWolf directly at the folder containing `Data/` (or `Data.wolf`), or at `Data/` itself.
 
-- If packaging a web ZIP, create it with `python3 tools/zip_game.py path/to/game_folder game.zip` so `Data/` sits at the archive root.
+- If packaging a web ZIP, create it with `python3 tools/zip_game.py path/to/game_folder/Data game.zip` (from a source checkout) so `Data/` sits at the archive root.
 
 </div>
 
@@ -169,7 +169,7 @@ An optional local `keys.toml` adds to built-in archive parameters (`--keys-file`
 
 ## Diagnostic HUD & Bug Bundles
 
-Press these shortcuts in `wolf-desktop` to inspect live engine state or capture a reproducible bug report (shortcuts marked **Developer Mode** require enabling **Developer Options** under **Settings → System**):
+Press these shortcuts in `wolf-desktop` to inspect live engine state or capture a reproducible bug report (shortcuts marked **Developer Mode** require enabling **Developer Mode** under **Settings → System**):
 
 - **`F1`, `F3`, or `F8`:** Open the **Engine** tab (tick rate, frame pacing, memory, and engine faults).
 

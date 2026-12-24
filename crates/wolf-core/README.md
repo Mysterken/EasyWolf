@@ -36,7 +36,7 @@ The crate contains zero OS dependencies, zero windowing, and zero file I/O. All 
 1. **Deterministic 60 UPS Simulation:** Game logic updates run in fixed-timestep ticks (60 updates per second). All calculations are completely decoupled from rendering frame rates.
 2. **Exact Arithmetic & Clamp Parity:** Command 121 arithmetic (`+`, `-`, `*`, `/`, `%`) evaluates in 64-bit intermediate precision and saturates to `±2,000,000,000` (or `±999,999` when the clamp flag is set), while bitwise and shift operations preserve 32-bit wrapping semantics.
 3. **Rigorous Bounds Safety:** Every variable index, database lookup, map coordinate, and opcode parameter is bounds-checked. Invalid inputs safely clamp or log without panicking.
-4. **100% Binary Save Interoperability:** Save serialization produces structures compatible with official `.sav` files in both directions.
+4. **Save Interoperability:** Save serialization follows the official `.sav` layout, so files can be read in both directions.
 
 ## Usage Example
 

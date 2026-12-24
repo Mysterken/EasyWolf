@@ -2,6 +2,8 @@
 
 This guide gets you from a WOLF RPG Editor game folder or `.zip` file to playing in a few minutes, whether in your browser, on desktop, or on Android.
 
+**First release:** whole playthroughs are mostly untested, so keep copies of your saves. The macOS version is untested, and games with Pro protection are not supported.
+
 ## What You Need
 
 EasyWolf runs your own copy of any WOLF RPG Editor game. Your game can be in either form:
@@ -56,7 +58,7 @@ See the [Android Player & Handhelds Quickstart](quickstart_android.md) for all t
 | **Return to Title** | `F12` | `Select` + `Start` (Android) / `F12` (Desktop & Web) |
 
 > [!NOTE]
-> Desktop and Android saves (`SaveData01.sav`, `System.sav`, etc.) use the exact same format as Windows `Game.exe`, so you can copy save files freely between Windows, macOS, Linux, and Android.
+> Desktop and Android saves (`SaveData01.sav`, `System.sav`, etc.) use the same file format as Windows `Game.exe`, so you can move them between devices. Keep a copy of the originals before you do.
 
 ## Next Steps
 

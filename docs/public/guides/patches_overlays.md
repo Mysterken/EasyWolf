@@ -103,8 +103,8 @@ Before distributing your mod, verify it using either of these testing methods:
 
 ### Method 1: Interactive Import on Android
 1. Open the EasyWolf Android launcher.
-2. On your target game's card, tap the **Patches** row.
-3. Tap **+ Add Patch** → **Add Patch File** and select your generated `MyMod_v1.0.zip`.
+2. Open your target game's card menu and tap **Patch Manager**.
+3. Tap **+ Add patch** → **Zip file** and select your generated `MyMod_v1.0.zip`.
 4. Ensure the toggle switch is ON, launch the game, and verify your changes.
 
 ### Method 2: Direct Loose-File Override (Desktop & Rapid Iteration)

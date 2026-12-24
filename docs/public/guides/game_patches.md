@@ -45,17 +45,17 @@ EasyWolf supports patch management both interactively through the Launcher GUI a
   <div class="tab-content active" data-tab="gui">
     <p><strong>Interactive Patch Management in the Launcher:</strong></p>
     <ol>
-      <li><strong>Open the Patches Sheet:</strong> On the launcher game shelf, tap the <strong>Patches</strong> row on a game's card (which displays the count, e.g. <em>"0 Patches"</em>, <em>"2 Patches"</em>).</li>
-      <li><strong>Add a Patch (+ Add Patch):</strong> Tap <strong>Add Patch</strong> and choose between:
+      <li><strong>Open the Patches Sheet:</strong> On the launcher game shelf, open a game's card menu and tap <strong>Patch Manager</strong> (it shows the count, e.g. <em>"2 Patches"</em>).</li>
+      <li><strong>Add a Patch:</strong> Tap <strong>+ Add patch</strong> and choose between:
         <ul>
-          <li><strong>Add Patch File:</strong> Select a <code>.zip</code> archive containing the patch files.</li>
-          <li><strong>Add Patch Folder:</strong> Select an uncompressed folder of patch files.</li>
+          <li><strong>Patch folder:</strong> Select an uncompressed folder of patch files.</li>
+          <li><strong>Zip file:</strong> Select a <code>.zip</code>, <code>.7z</code>, or <code>.rar</code> archive containing the patch files.</li>
         </ul>
         The importer automatically detects files destined for <code>Data/</code> (even if nested inside a <code>Data/</code> wrapper), copies them atomically into the library store, and assigns a clean display name.
       </li>
       <li><strong>Toggle On/Off:</strong> Use the toggle switch beside any patch to enable or disable it instantly. Disabled patches remain stored on disk without loading into the game.</li>
       <li><strong>Reorder Layer Priority:</strong> Use the <strong>▲ Move Up</strong> and <strong>▼ Move Down</strong> buttons to adjust precedence. The patch at the top of the list takes priority when two patches contain the same file.</li>
-      <li><strong>Remove &amp; Reset:</strong> Tap the delete icon to remove a patch cleanly, or tap <strong>Reset</strong> to turn all patches off.</li>
+      <li><strong>Remove &amp; Reset:</strong> Tap the delete icon to remove a patch cleanly, or tap <strong>Reset to original</strong> to turn all patches off.</li>
       <li><strong>Sort Library:</strong> Sort your game library by <strong>Most Patches</strong> to quickly find your heavily customized games.</li>
     </ol>
   </div>

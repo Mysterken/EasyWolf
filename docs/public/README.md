@@ -2,6 +2,9 @@
 
 EasyWolf plays **WOLF RPG Editor** games natively on Windows, Linux, Steam Deck, macOS, Android, and web browsers without Wine or emulation.
 
+> [!IMPORTANT]
+> **Current state: first release.** Whole playthroughs are mostly untested, so a game can stop or misbehave later on. Keep copies of your saves. The macOS version has not been tested yet, and games that use the editor's Pro protection are not supported. Details are in the [release notes](https://github.com/Mysterken/EasyWolf/releases/latest).
+
 > [!NOTE]
 > EasyWolf is an independent clean-room behavioral implementation written in Rust. It ships no game files and is not affiliated with or endorsed by SmokingWOLF or SilverSecond.
 
@@ -21,7 +24,7 @@ EasyWolf plays **WOLF RPG Editor** games natively on Windows, Linux, Steam Deck,
 
 - **Memory-safe Rust engine:** Built from scratch from independent behavioral specifications, containing zero proprietary code.
 
-- **Direct archive loading and compatible saves:** Open games from folders or `.zip`, `.7z`, and `.rar` archives with built-in Japanese font fallback, a bundled MIDI instrument bank (SoundFont), and full `.sav` compatibility with Windows `Game.exe`.
+- **Direct archive loading and `.sav` saves:** Open games from folders or `.zip`, `.7z`, and `.rar` archives with built-in Japanese font fallback and a bundled MIDI instrument bank (SoundFont). EasyWolf reads and writes the original `.sav` save files.
 
 - **Customizable controls:** Plug-and-play controller support, per-game gamepad remapping, and a live in-game touch layout editor on Android.
 

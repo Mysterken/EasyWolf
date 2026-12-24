@@ -2,6 +2,8 @@
 
 You can play WOLF RPG Editor games directly in Chrome, Edge, Firefox, or Safari without installing anything. Your game files and saves stay on your own device and are never uploaded to a server.
 
+**First release:** whole playthroughs are mostly untested, so keep copies of your saves. The macOS version is untested, and games with Pro protection are not supported.
+
 ## Step 1: Open the Web Player
 
 Open the [**Live Web Player**](../play/index.html) in a modern browser.
@@ -73,7 +75,7 @@ On phones and tablets, touch controls appear automatically and hide if you conne
 | :--- | :--- |
 | **No sound on startup** | Click or tap once on the game canvas to unlock browser audio. |
 | **Hosted web game fails to load (404 / 206 error)** | Download the game's `.zip` and drag it directly onto the Web Player. If you host a web build yourself, make sure your web host allows partial file downloads (HTTP `Range` requests; see [Web PWA & Android Packaging](../guides/packaging_mobile_web.md)). |
-| **Sluggish touch or blurry canvas** | Reset browser zoom to `100%` and enable sharp pixel scaling (**Integer Scaling**) in Settings (`F2` → **Display**). |
+| **Sluggish touch or blurry canvas** | Reset browser zoom to `100%` and set **Scale Mode** to **Integer** in Settings (`F2` → **Display**). |
 | **Saves disappeared** | Check that you are not playing in Private/Incognito mode and that browser site data was not cleared. |
 
 For how byte-range streaming and WebAssembly audio work under the hood, see [wolf-web Architecture](../explanation/internals_web.md).

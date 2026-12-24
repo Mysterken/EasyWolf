@@ -69,9 +69,7 @@ Diagnose and resolve silent MIDI playback, browser autoplay muting, crackling au
 
 **Cause:** The audio track's metadata tags (`LOOPSTART`, `LOOPLENGTH`) specify sample indices that do not align with acoustic zero-crossings, creating a sharp DC offset discontinuity between the loop end and loop start.
 
-**Fix:** Rely on EasyWolf's loop crossfader or align loop tags to sample zero-crossings:
-- EasyWolf's host audio engine caches encoded BGM tracks in memory (`Arc<[u8]>`, `BGM_CACHE_LIMIT = 4`) while keeping short SFX decoded in RAM (`Arc<[f32]>`, `SOUND_CACHE_LIMIT = 64`), applying micro-crossfades across sample boundaries to eliminate DC clicks.
-- If authoring custom audio, ensure loop tags in Vorbis comments use sample counts rather than seconds:
+**Fix:** If you made the track, move the loop tags so that the start and end of the loop join cleanly (at zero-crossings), and write them as sample counts rather than seconds:
   ```text
   LOOPSTART=176400
   LOOPLENGTH=3528000

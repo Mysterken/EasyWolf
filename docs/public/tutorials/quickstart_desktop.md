@@ -1,6 +1,8 @@
 # Native Desktop Player Quickstart
 
-Run WOLF RPG Editor games natively on Windows, macOS, Linux, and Steam Deck with hardware GPU rendering, gamepad support, and full save compatibility with Windows `Game.exe`.
+Run WOLF RPG Editor games natively on Windows, macOS, Linux, and Steam Deck with hardware GPU rendering, gamepad support, and the same `.sav` save files as Windows `Game.exe`.
+
+**First release:** whole playthroughs are mostly untested, so keep copies of your saves. The macOS version is untested, and games with Pro protection are not supported.
 
 ## Step 1: Download EasyWolf
 
@@ -16,7 +18,7 @@ Want to compile from source instead? Follow [Building EasyWolf from Source](buil
 
 ## Step 2: Launch Your Game
 
-Open EasyWolf with no game selected to launch the **Console Shelf** library, where you can add games and manage cover art and per-game settings. You can also launch a game directly:
+Open EasyWolf with no game selected to launch the **Console Shelf** library, which lists the games in your `Games/` folder. You can also launch a game directly:
 
 - **Windows:** Unzip the download and drag your game folder or `.zip` archive onto `wolf-desktop.exe`, or run `.\wolf-desktop.exe "C:\Path\To\MyGame\"` in PowerShell. If Windows SmartScreen warns about an unrecognized app, click **More info → Run anyway**.
 
@@ -36,7 +38,7 @@ When launched from the command line or drag-and-drop, EasyWolf opens unencrypted
 
 - **`.zip` archives** read only their file list at startup and unpack loose files on demand (packed `.wolf` game archives inside a `.zip` are loaded into RAM at launch).
 
-- **`.7z` and `.rar` archives** must be decoded into RAM as a whole on launch. In the Console Shelf library (`Games/` folder, located beside the EasyWolf binary if you create a `Games` folder there, or in your user data folder listed in Step 4), `.zip` games launch directly while `.7z` and `.rar` archives are unpacked first.
+- **`.7z` and `.rar` archives** must be decoded into RAM as a whole on launch. In the Console Shelf library (the `Games/` folder described in Step 4), `.zip` games launch directly. The library does not unpack `.7z` and `.rar` archives for you: unpack them into the `Games/` folder yourself, or drop them onto `wolf-desktop` outside the library.
 
 > [!TIP]
 > For fastest startup and lowest memory use, extract `.7z`, `.rar`, or large `.wolf`-packed `.zip` downloads into a normal folder. See [Storage Layout & Loading Speed](../guides/packaging_assets.md#storage-layout--loading-speed).
@@ -53,11 +55,13 @@ The default `--renderer auto` mode also switches to CPU rendering automatically 
 
 ### Using the Game Library Launcher
 
-Launching `wolf-desktop` without a game path opens the **Console Shelf** launcher, which shares the same library tools as Android plus desktop packaging integration:
+Launching `wolf-desktop` without a game path opens the **Console Shelf** launcher:
 
-- **Drag and Drop, Search, Filter, and Sort:** Drop a game folder or `.zip` / `.7z` / `.rar` archive directly onto the window to import or launch it, search by title, switch **ALL** / **FAVORITES**, or sort the shelf (Recent, Play Time, A–Z).
-- **Add Games & Install States:** Use **Add Game** (**Pick Game Folder** or **Pick Archive**). Archives queued for extraction show **TAP TO INSTALL**; newly added ready games display a green indicator dot until played.
-- **Game Card Menu:** Click the menu icon (or right-click a card) for **Play** / **Install Game**, **Extract Game**, **Game Settings**, **Favorite** / **Unfavorite**, **Edit Details**, **Saves Manager** (**Export ZIP**, **Import Saves**, **Undo Last Import**), **Patch Manager** (**+ Add patch**, `#N` priority reorder, **Reset to original**), **Export / Package...** (opens the cross-platform packager pre-filled with that game), and **Remove from Library**.
+- **Find a game:** Search by title, or change the sort order (for example by title or most recently played).
+- **Add a game:** Copy its folder, `.zip`, or `Data.wolf` into the `Games/` folder, or drop it onto the window. The **Add Game** button shows where that folder is.
+- **Game card menu:** Open the menu icon (or right-click a card) for **Play**, **Export / Package...** (builds versions of that game for other platforms), and **Remove from Library**.
+
+The desktop library does not keep favorites yet. The **Saves Manager** and **Patch Manager** are in the [Android app](quickstart_android.md) only.
 
 ## Step 3: Controls, Settings, and Hotkeys
 
@@ -93,7 +97,7 @@ Press `F2`, press `Start` on a controller, or swipe three fingers down on a touc
 
 - **Touch:** Tune tap-to-walk, **Tap-to-Walk Dash** (`Off`, `Double-Tap`, or `Auto Far`), long-press timing, and two-finger cancel (these also work with a mouse).
 
-- **Display:** Choose sharp pixel scaling (**Integer Scaling**), screen fit, crisp (`Nearest`) or smooth (`Linear`) image filtering, retro shaders, and light/dark theme.
+- **Display:** Choose the **Scale Mode** (`Aspect Fit`, `Integer`, or `Stretch`), the **Texture Filter** (`Nearest`, `Sharp`, `Smooth`, `CRT`, or `LCD`), and the **Theme Mode**.
 
 - **Audio:** Adjust Master, BGM, and SE volume independently, toggle UI sounds, and select a custom `.sf2` SoundFont (MIDI instrument bank) for MIDI music.
 

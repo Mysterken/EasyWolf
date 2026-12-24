@@ -2,6 +2,8 @@
 
 Play WOLF RPG Editor games natively on Android phones, tablets, and dedicated gaming handhelds (such as Retroid Pocket, AYN Odin, and Anbernic devices) with touch gestures, a live in-game touch layout editor, and USB/Bluetooth controller support.
 
+**First release:** whole playthroughs are mostly untested, so keep copies of your saves. The macOS version is untested, and games with Pro protection are not supported.
+
 ## Step 1: Install the Android App
 
 1. Download [`easywolf-android.apk`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-android.apk) (for 64-bit Android devices) on your phone, tablet, or handheld.
@@ -26,7 +28,7 @@ You can unpack a `.zip` game in place later from its card menu (**Extract Game**
 
 Every time you open EasyWolf (or return from a game with a two-finger hold), the **Game Library** launcher manages your collection:
 
-- **Search, Filter, and Sort:** Filter titles with the search box, toggle between **ALL** and **FAVORITES**, or change the sort order (Recent, Play Time, A–Z).
+- **Search, Filter, and Sort:** Filter titles with the search box, toggle between **ALL** and **FAVORITES**, or change the sort order (title, recent, favorites first, most saves, or most patches).
 - **Add Games & Card Indicators:** Tap **Add Game** to import via **Pick Game Folder** or **Pick Archive (`.zip` / `.7z` / `.rar`)**. Archives that must be unpacked before first launch display a **TAP TO INSTALL** label; newly added ready games show a green dot until first launch.
 - **Game Card Menu (⋮ or Long-Press):**
   - **Play** / **Install Game** and **Extract Game** (unpacks `.zip` archives in place for faster startup).
@@ -96,7 +98,7 @@ USB-C and Bluetooth controllers (Xbox, PlayStation, Switch Pro, 8BitDo, GameSir,
 
 ## Step 4: Backing Up and Moving Saves
 
-EasyWolf saves are fully compatible with Windows `Game.exe`, EasyWolf Desktop, and the Web Player.
+EasyWolf reads and writes the same `.sav` files as Windows `Game.exe`, on Android, on desktop, and in the Web Player. Keep a copy of important saves before moving them.
 
 - **Exporting and importing saves:** Open any game's card in the EasyWolf library and use **Export ZIP** to save a backup of its `.sav` files, **Import Saves** to bring in `.sav` files from your PC or browser, or **Undo Last Import** to restore the automatic backup made before an import.
 

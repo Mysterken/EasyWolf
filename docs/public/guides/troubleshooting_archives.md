@@ -6,7 +6,7 @@ Diagnose and resolve game root errors, passphrased or Pro-protected packages, Li
 
 ## Game.exe or Data/ Folder Not Found
 
-**Symptoms:** The engine starts with an error: `Error: Unable to locate game root or Game.dat`.
+**Symptoms:** The engine starts with an error: `Could not find game data. Please ensure 'Data' folder or 'Data.wolf' is located in the same directory as Game.exe.`
 
 **Cause:** The provided path does not contain a standard WOLF RPG Editor root structure.
 
@@ -58,10 +58,7 @@ On Android place `keys.toml` beside `game-passphrase.txt`; in the browser, drop 
 
 **Fix:** EasyWolf's VFS includes an **automatic case-insensitive fallback cache**. On Linux, Android, and Web:
 - If an exact path lookup fails, the engine queries its internal lowercase directory index to locate the matching file regardless of case.
-- If assets are inside loose folders and the case-cache misses, re-pack the game into a `.zip` archive using `tools/zip_game.py`, which normalizes paths into standard casing:
-  ```bash
-  python3 tools/zip_game.py path/to/game_folder game.zip
-  ```
+- If a file is still reported missing, compare the name in the message with the files in the game folder; the file may really be absent.
 
 </div>
 
@@ -69,16 +66,13 @@ On Android place `keys.toml` beside `game-passphrase.txt`; in the browser, drop 
 
 ## Corrupt or Truncated Save Files
 
-**Symptoms:** Loading a save slot fails with `Premature EOF` or crashes back to the title screen.
+**Symptoms:** Loading a save slot fails or returns to the title screen.
 
-**Cause:** The game process was abruptly terminated (e.g., power loss, system crash, forced kill) while serializing a `.sav` file.
+**Cause:** The save file may be incomplete, for example after a power loss or a forced close while the game was saving.
 
-**Fix:** Use EasyWolf's atomic write staging and automatic backups:
-1. **Atomic File Safety:**
-   EasyWolf writes saves to temporary staging files (`.sav.tmp`) and renames them atomically only after full serialization and flush. An incomplete write never overwrites your existing save file.
-2. **Automated Rollback Protection (`SaveStore`):**
-   EasyWolf maintains automated `.bak` backups inside the `Save/` directory. If a `.sav` file fails verification:
-   - Check for `Save/Save01.sav.bak` and rename it back to `Save01.sav`.
-   - On Android and Desktop, the launcher tracks save states using integrity markers (`easywolf-saves.txt`), enabling one-click undo from the in-game save manager.
+**Fix:** EasyWolf does not keep an automatic copy of each save, so restore one of your own.
+
+- Copy the game's `Save/` folder somewhere safe now and then.
+- On Android, the game card's **Saves Manager** can **Export ZIP** as a backup and **Import Saves** to restore it. **Undo Last Import** brings back the saves from before your last import.
 
 </div>

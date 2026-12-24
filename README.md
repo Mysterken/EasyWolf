@@ -24,7 +24,10 @@
 
 ---
 
-EasyWolf runs WOLF RPG Editor games natively on **Windows (x64, x86, ARM64)**, **macOS (Apple Silicon and Intel)**, **Linux (Desktop and Steam Deck)**, **Android**, and modern **web browsers** without Wine or emulation, keeping binary save compatibility with official Windows `Game.exe` releases.
+EasyWolf runs WOLF RPG Editor games natively on **Windows (x64, x86, ARM64)**, **macOS (Apple Silicon and Intel)**, **Linux (Desktop and Steam Deck)**, **Android**, and modern **web browsers** without Wine or emulation, and reads and writes the same `.sav` save files as the original Windows player.
+
+> [!IMPORTANT]
+> **Current state: first release.** Whole playthroughs are mostly untested, so a game can stop or misbehave later on. Keep copies of your saves. The macOS version has not been tested yet, and games that use the editor's Pro protection are not supported. Details are in the [release notes](https://github.com/Mysterken/EasyWolf/releases/latest).
 
 > [!NOTE]
 > EasyWolf is a game engine runtime (like ScummVM or RetroArch). It runs your own legally acquired copy of a game and ships no game data or copyrighted assets.
@@ -58,7 +61,7 @@ Download pre-built binaries from [GitHub Releases](https://github.com/Mysterken/
 
 - **Native cross-platform execution:** Runs directly on Windows, Linux, macOS, Android, and WebAssembly with a low memory footprint (under 115 MiB RAM in software mode) and hardware GPU rendering where available.
 
-- **Compatible saves:** Reads and writes standard WOLF RPG `.sav` files so you can copy saves between Windows `Game.exe`, EasyWolf desktop, Android, and the web player.
+- **The original save files:** Reads and writes standard WOLF RPG `.sav` files. Moving saves between Windows `Game.exe` and EasyWolf has not been proven over long play, so keep a copy first.
 
 - **Non-destructive patches:** Place a `Patch/` folder beside your game to apply translations, custom fonts, or asset mods without modifying original archives.
 
