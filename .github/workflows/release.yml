@@ -1,22 +1,29 @@
 # .github/workflows/release.yml
 #
-# Builds the release artifacts of a `v*` tag (v0.1.0-alpha, ...) on every
+# Builds the release artifacts of a `v*` tag (v0.1.0, v0.1.1, ...) on every
 # platform and attaches them to a draft GitHub release:
 #
 #   easywolf-windows-x86_64.zip        wolf-desktop Windows 64-bit portable archive
+#   easywolf-windows-x86.zip           the same, 32-bit
+#   easywolf-windows-arm64.zip         the same, 64-bit ARM
 #   easywolf-windows-x86_64.exe        wolf-desktop (64-bit Intel/AMD)
 #   easywolf-windows-x86.exe           wolf-desktop (32-bit legacy)
 #   easywolf-windows-arm64.exe         wolf-desktop (64-bit ARM)
 #   easywolf-linux-x86_64.AppImage     desktop AppImage (Steam Deck & distros)
 #   easywolf-linux-x86_64.tar.gz       standalone Linux 64-bit tarball
 #   easywolf-linux-x86_64              standalone ELF binary
+#   easywolf-linux-arm64.tar.gz        standalone ARM64 tarball
 #   easywolf-linux-arm64               standalone ARM64 ELF binary
 #   easywolf-macos.dmg                 macOS disk image (Universal)
 #   easywolf-macos-universal.zip       macOS Universal zip archive
 #   easywolf-macos-universal           standalone macOS binary (Universal)
 #   easywolf-android.apk               the game launcher, no game inside
 #   easywolf-web.zip                   the browser client and its PWA shell
+#   THIRD-PARTY-NOTICES.txt            licences of the libraries, font and SoundFont
 #   SHA256SUMS.txt                     checksums of the files above
+#
+# The archives also carry the two licences of EasyWolf and the notices; the
+# bare executables and the APK rely on the notices attached to the release.
 #
 # The release stays a draft: review it, then publish it from GitHub. Its notes
 # are written from the Conventional Commit headers since the previous tag
@@ -28,7 +35,7 @@
 name: release
 
 on:
-  # Temporarily disabled until v0.1.0 implementation waves are ready.
+  # The tag trigger is off until publishing is decided: uncomment to enable it.
   # push:
   #   tags:
   #     - "v[0-9]+.[0-9]+.[0-9]+*"
@@ -100,10 +107,14 @@ jobs:
 
           curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool
+          python3 tools/third_party_notices.py out/THIRD-PARTY-NOTICES.txt
+          mkdir -p AppDir/usr/share/doc/easywolf
+          cp LICENSE-MIT LICENSE-APACHE out/THIRD-PARTY-NOTICES.txt AppDir/usr/share/doc/easywolf/
           ./appimagetool --appimage-extract-and-run -n AppDir "out/easywolf-linux-x86_64.AppImage"
           cp target/release/wolf-desktop "out/easywolf-linux-x86_64"
           chmod +x "out/easywolf-linux-x86_64"
-          tar -czf "out/easywolf-linux-x86_64.tar.gz" -C target/release wolf-desktop
+          tar -czf "out/easywolf-linux-x86_64.tar.gz" -C target/release wolf-desktop \
+            -C "$PWD" LICENSE-MIT LICENSE-APACHE -C out THIRD-PARTY-NOTICES.txt
           ls -l out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -155,7 +166,9 @@ jobs:
           mkdir -p out
           cp target/aarch64-unknown-linux-gnu/release/wolf-desktop "out/easywolf-linux-arm64"
           chmod +x "out/easywolf-linux-arm64"
-          tar -czf "out/easywolf-linux-arm64.tar.gz" -C target/aarch64-unknown-linux-gnu/release wolf-desktop
+          python3 tools/third_party_notices.py THIRD-PARTY-NOTICES.txt
+          tar -czf "out/easywolf-linux-arm64.tar.gz" -C target/aarch64-unknown-linux-gnu/release wolf-desktop \
+            -C "$PWD" LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.txt
           ls -l out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -191,9 +204,13 @@ jobs:
           cp target/x86_64-pc-windows-msvc/release/wolf-desktop.exe "out/easywolf-windows-x86_64.exe"
           cp target/i686-pc-windows-msvc/release/wolf-desktop.exe "out/easywolf-windows-x86.exe"
           cp target/aarch64-pc-windows-msvc/release/wolf-desktop.exe "out/easywolf-windows-arm64.exe"
-          python3 -c "import zipfile; zipfile.ZipFile('out/easywolf-windows-x86_64.zip', 'w', zipfile.ZIP_DEFLATED).write('target/x86_64-pc-windows-msvc/release/wolf-desktop.exe', 'wolf-desktop.exe')"
-          python3 -c "import zipfile; zipfile.ZipFile('out/easywolf-windows-x86.zip', 'w', zipfile.ZIP_DEFLATED).write('target/i686-pc-windows-msvc/release/wolf-desktop.exe', 'wolf-desktop.exe')"
-          python3 -c "import zipfile; zipfile.ZipFile('out/easywolf-windows-arm64.zip', 'w', zipfile.ZIP_DEFLATED).write('target/aarch64-pc-windows-msvc/release/wolf-desktop.exe', 'wolf-desktop.exe')"
+          python3 tools/third_party_notices.py THIRD-PARTY-NOTICES.txt
+          for pair in x86_64:x86_64 x86:i686 arm64:aarch64; do
+            python3 -c "import sys, zipfile, pathlib; z = zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED); [z.write(f, pathlib.Path(f).name) for f in sys.argv[2:]]; z.close()" \
+              "out/easywolf-windows-${pair%:*}.zip" \
+              "target/${pair#*:}-pc-windows-msvc/release/wolf-desktop.exe" \
+              LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.txt
+          done
           ls -l out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -227,10 +244,12 @@ jobs:
             target/x86_64-apple-darwin/release/wolf-desktop \
             target/aarch64-apple-darwin/release/wolf-desktop
           lipo -info stage/EasyWolf/wolf-desktop
+          python3 tools/third_party_notices.py stage/EasyWolf/THIRD-PARTY-NOTICES.txt
+          cp LICENSE-MIT LICENSE-APACHE stage/EasyWolf/
           hdiutil create -volname "EasyWolf" -srcfolder stage/EasyWolf -ov -format UDZO "out/easywolf-macos.dmg"
           cp stage/EasyWolf/wolf-desktop "out/easywolf-macos-universal"
           chmod +x "out/easywolf-macos-universal"
-          python3 -c "import zipfile; zipfile.ZipFile('out/easywolf-macos-universal.zip', 'w', zipfile.ZIP_DEFLATED).write('stage/EasyWolf/wolf-desktop', 'wolf-desktop')"
+          (cd stage/EasyWolf && zip -q9 ../../out/easywolf-macos-universal.zip wolf-desktop LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.txt)
           ls -l out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -305,6 +324,8 @@ jobs:
           echo "wasm: $size_before -> $size_after bytes"
           cp crates/wolf-web/{index.html,sw.js,manifest.webmanifest,icon-192.png,icon-512.png} dist/
           [ ! -d crates/wolf-web/assets ] || cp -r crates/wolf-web/assets dist/
+          python3 tools/third_party_notices.py dist/THIRD-PARTY-NOTICES.txt
+          cp LICENSE-MIT LICENSE-APACHE dist/
       # Everything the service worker pre-caches must be in the zip.
       - name: Check the PWA shell
         run: |
@@ -459,12 +480,12 @@ jobs:
               echo "| Web, installable PWA | [\`easywolf-web.zip\`](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/easywolf-web.zip) |"
             fi
             echo
-            echo "## What's changed"
-            echo
-            changes=$(git-cliff --latest --strip all)
-            if [ -n "$changes" ]; then printf '%s\n' "$changes"; else echo "No notable changes."; fi
-            echo
             if [ -n "$previous" ]; then
+              echo "## What's changed"
+              echo
+              changes=$(git-cliff --latest --strip all)
+              if [ -n "$changes" ]; then printf '%s\n' "$changes"; else echo "No notable changes."; fi
+              echo
               echo "**Full changelog:** https://github.com/${GITHUB_REPOSITORY}/compare/${previous}...${TAG}"
               echo
             fi
