@@ -39,37 +39,58 @@ TEST_FILES = [
     "tools/test_plug_guard.py",
     "tools/test_machine_lock.py",
     "tools/test_visual_diff.py",
+    "tools/test_run_tool_tests.py",
 ]
+
+
+# `python -m unittest PATH`, which also writes one marked line for each test it skipped.
+SKIP_MARK = "SKIPPED\t"
+UNITTEST = f"""
+import sys, unittest
+result = unittest.main(module=None, argv=["unittest", sys.argv[1]], exit=False).result
+for test, reason in result.skipped:
+    print({SKIP_MARK!r} + test.id() + ": " + " ".join(reason.split()), flush=True)
+sys.exit(not result.wasSuccessful())
+"""
 
 
 def run_suite(path: str):
     res = subprocess.run(
-        [sys.executable, "-m", "unittest", path],
+        [sys.executable, "-c", UNITTEST, path],
         capture_output=True,
         text=True,
     )
     return path, res.returncode, res.stdout, res.stderr
 
 
+def report(results) -> int:
+    """Prints a line for each suite, then every skipped test with why; 1 when a suite failed."""
+    failed = False
+    skipped = []
+    for path, code, stdout, stderr in results:
+        skips = [line[len(SKIP_MARK):] for line in stdout.splitlines() if line.startswith(SKIP_MARK)]
+        skipped += skips
+        if code != 0:
+            failed = True
+            print(f"FAILED: {path}\n{stderr}\n{stdout}", file=sys.stderr)
+        else:
+            ran = [line.strip() for line in stderr.splitlines() if line.startswith("Ran ")]
+            summary = " - ".join(ran) if ran else "OK"
+            print(f"  {path:40}: {summary}" + (f" - {len(skips)} skipped" if skips else ""))
+    if skipped:
+        print(f"\n{len(skipped)} tests were SKIPPED, so nothing checked them:")
+        for line in skipped:
+            print(f"  {line}")
+    return 1 if failed else 0
+
+
 def main() -> None:
     t0 = time.time()
-    failed = False
     with concurrent.futures.ProcessPoolExecutor() as executor:
-        for path, code, stdout, stderr in executor.map(run_suite, TEST_FILES):
-            if code != 0:
-                failed = True
-                print(f"FAILED: {path}\n{stderr}\n{stdout}", file=sys.stderr)
-            else:
-                lines = [
-                    line.strip()
-                    for line in stderr.splitlines()
-                    if "Ran " in line or line.strip() == "OK"
-                ]
-                summary = " - ".join(lines) if lines else "OK"
-                print(f"  {path:40}: {summary}")
+        code = report(executor.map(run_suite, TEST_FILES))
+    if code:
+        sys.exit(code)
     dt = time.time() - t0
-    if failed:
-        sys.exit(1)
     print(f"All {len(TEST_FILES)} Python tool test suites passed in {dt:.2f}s.")
 
 

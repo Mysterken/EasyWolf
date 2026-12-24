@@ -972,6 +972,17 @@ class StorageFlavourTest(unittest.TestCase):
         self.assertIn("storage build does not declare", self.smoke(plain, storage=True))
 
 
+def missing_android_tools():
+    """What the real Java build lacks on this machine, each with how to provide it."""
+    env = pkg.setup_android_env()
+    found = (
+        (pkg.find_java_tool(env, "javac"), "no javac (install a JDK or set JAVA_HOME)"),
+        (pkg.find_build_tool(env, "d8"), "no d8 (set ANDROID_HOME to an Android SDK with build-tools)"),
+        (pkg.find_android_jar(env), "no android.jar (set ANDROID_HOME to an Android SDK with a platform)"),
+    )
+    return [why for tool, why in found if tool is None]
+
+
 class JavaDexTest(unittest.TestCase):
     """The Java activity: how it is compiled into classes.dex, and what is checked of the result."""
 
@@ -1077,10 +1088,7 @@ class JavaDexTest(unittest.TestCase):
         self.assertEqual(re.findall(r'name = "(android\.permission\.[A-Z_]+)"', text),
                          pkg.PERMISSIONS)
 
-    @unittest.skipUnless(pkg.find_java_tool(pkg.setup_android_env(), "javac")
-                         and pkg.find_build_tool(pkg.setup_android_env(), "d8")
-                         and pkg.find_android_jar(pkg.setup_android_env()),
-                         "needs a JDK and the Android SDK")
+    @unittest.skipIf(missing_android_tools(), ", ".join(missing_android_tools()))
     def test_the_real_sources_compile_to_a_dex_with_top_level_classes_only(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             dex = pkg.compile_java(pkg.setup_android_env(), pathlib.Path(tmp))
