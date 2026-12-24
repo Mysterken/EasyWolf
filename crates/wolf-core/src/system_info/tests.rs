@@ -120,7 +120,7 @@ fn sys_115_follows_a_pinned_editor_version() {
     assert_eq!(vars.system.get(&114), Some(&330));
 }
 
-/// `Game.dat` words 1..=14 as Siblings and the Sample Game hold them.
+/// `Game.dat` words 1..=14 as the Sample Game and another Wolf game hold them.
 fn game_with_speed_words(words: [u16; 14]) -> WolfGameDat {
     let mut game = sample_game();
     game.words[1..=14].copy_from_slice(&words);
@@ -161,21 +161,25 @@ fn step_duration_follows_the_speed_table_and_tile_size() {
     };
     assert_eq!(sample.step_duration(true, 3, 1), 4, "half tile");
     assert_eq!(sample.step_duration(true, 3, 2), 8, "whole tile");
-    let siblings = SystemInfo {
+    let own_speeds = SystemInfo {
         tile_size: 16,
         hero_speed_table: [1, 2, 3, 4, 12, 16, 32],
         ..SystemInfo::default()
     };
-    assert_eq!(siblings.step_duration(true, 3, 1), 8);
-    assert_eq!(siblings.step_duration(true, 3, 2), 16);
-    assert_eq!(siblings.step_duration(false, 3, 2), 8, "events keep theirs");
-    let faceless = SystemInfo {
+    assert_eq!(own_speeds.step_duration(true, 3, 1), 8);
+    assert_eq!(own_speeds.step_duration(true, 3, 2), 16);
+    assert_eq!(
+        own_speeds.step_duration(false, 3, 2),
+        8,
+        "events keep theirs"
+    );
+    let large_tiles = SystemInfo {
         tile_size: 32,
         hero_speed_table: [1, 2, 4, 16, 32, 64, 128],
         ..SystemInfo::default()
     };
-    assert_eq!(faceless.step_duration(true, 3, 1), 4);
-    assert_eq!(faceless.step_duration(true, 3, 2), 8);
+    assert_eq!(large_tiles.step_duration(true, 3, 1), 4);
+    assert_eq!(large_tiles.step_duration(true, 3, 2), 8);
     assert_eq!(sample.step_duration(true, 200, 2), 1, "past the table");
     assert_eq!(sample.step_duration(true, 0, 0), 32, "units of at least 1");
 }

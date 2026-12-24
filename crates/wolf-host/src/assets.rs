@@ -1714,10 +1714,10 @@ mod tests {
 
     #[test]
     fn a_title_left_to_the_suffix_field_is_the_game_title() {
-        let files = files_with_game_dat("", "箱庭ドールメーカー");
-        assert_eq!(game_title(&files).as_deref(), Some("箱庭ドールメーカー"));
+        let files = files_with_game_dat("", "星降る庭の物語");
+        assert_eq!(game_title(&files).as_deref(), Some("星降る庭の物語"));
         let game = AssetLoader::load_from(Some(Arc::new(files)));
-        assert_eq!(game.title, "箱庭ドールメーカー");
+        assert_eq!(game.title, "星降る庭の物語");
     }
 
     #[test]

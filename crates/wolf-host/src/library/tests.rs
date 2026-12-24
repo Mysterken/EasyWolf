@@ -136,7 +136,7 @@ fn an_archive_is_listed_again_once_its_game_is_gone() {
 #[test]
 fn archives_named_without_latin_letters_do_not_hide_each_other() {
     let temp = TempDir::new();
-    temp.write("Games/魔女の家.7z", b"7z");
+    temp.write("Games/星降る庭.7z", b"7z");
     temp.write("Games/game/Data/BasicData/Game.dat", &game_dat());
     let games = scan_dirs(&[temp.0.join("Games")], &[]);
     assert_eq!(games.iter().filter(|game| game.is_installable).count(), 1);

@@ -140,7 +140,7 @@ fn everything_changed() -> PlayerSettings {
         shared_folder_asked: true,
         auto_check_updates: false,
         last_update_check_epoch: 1_700_000_000,
-        favorites: vec!["a Wolf game".into(), "Dark Forest".into()],
+        favorites: vec!["Orchard".into(), "Dark Forest".into()],
         shared_games_dir: Some("/storage/emulated/0/Games".into()),
         unknown: vec![("futuristic_option".into(), "super_turbo".into())],
     }
@@ -376,12 +376,12 @@ fn a_new_install_follows_the_system_theme() {
 fn favorites_are_written_one_per_line_only_when_there_are_some() {
     assert!(!Settings::default().to_text().contains("favorite"));
     let starred = Settings {
-        favorites: vec!["a Wolf game".to_owned(), "Dark Forest".to_owned()],
+        favorites: vec!["Orchard".to_owned(), "Dark Forest".to_owned()],
         ..Settings::default()
     };
     assert_eq!(
         starred.to_text(),
-        format!("{}favorite=a Wolf game\nfavorite=Dark Forest\n", default_text())
+        format!("{}favorite=Orchard\nfavorite=Dark Forest\n", default_text())
     );
     assert_eq!(Settings::parse(&starred.to_text()), starred);
     // The key is one this version owns, not one kept as unknown.
@@ -397,14 +397,14 @@ fn a_hand_edited_favorites_list_is_cleaned_on_read() {
 #[test]
 fn starring_and_unstarring_toggle_one_slug() {
     let mut settings = Settings::default();
-    assert!(!settings.is_favorite("a Wolf game"));
-    assert!(settings.set_favorite("a Wolf game", true));
-    assert!(!settings.set_favorite("a Wolf game", true), "already starred");
-    assert!(settings.is_favorite("a Wolf game"));
+    assert!(!settings.is_favorite("Orchard"));
+    assert!(settings.set_favorite("Orchard", true));
+    assert!(!settings.set_favorite("Orchard", true), "already starred");
+    assert!(settings.is_favorite("Orchard"));
     assert!(settings.set_favorite("Other", true));
-    assert_eq!(settings.favorites, ["a Wolf game", "Other"]);
-    assert!(settings.set_favorite("a Wolf game", false));
-    assert!(!settings.set_favorite("a Wolf game", false), "already clear");
+    assert_eq!(settings.favorites, ["Orchard", "Other"]);
+    assert!(settings.set_favorite("Orchard", false));
+    assert!(!settings.set_favorite("Orchard", false), "already clear");
     assert_eq!(settings.favorites, ["Other"]);
     assert!(!settings.set_favorite("", true), "an empty slug is no game");
 }
@@ -412,11 +412,11 @@ fn starring_and_unstarring_toggle_one_slug() {
 #[test]
 fn favorites_belong_to_the_app_and_never_to_a_game_override() {
     let base = Settings {
-        favorites: vec!["a Wolf game".to_owned()],
+        favorites: vec!["Orchard".to_owned()],
         ..Settings::default()
     };
     let layered = Settings::parse_override(&base, "favorite=Sneaky\nhaptics=0\n");
-    assert_eq!(layered.favorites, ["a Wolf game"]);
+    assert_eq!(layered.favorites, ["Orchard"]);
     assert!(!layered.haptics);
     assert!(!layered.to_override_text(&base).contains("favorite"));
 }

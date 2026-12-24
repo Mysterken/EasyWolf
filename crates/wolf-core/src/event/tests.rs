@@ -1900,7 +1900,7 @@ fn a_follower_route_with_command_44_sets_follower_sprite() {
         runner.follower_actor(0).and_then(|a| a.sprite.as_deref()),
         None
     );
-    // A later party change replaces it (a Wolf game's Blank -> Akari).
+    // A later party change replaces it (as a game does: Blank -> Akari).
     runner.world.party.set(2, "CharaChip/Akari.png");
     assert_eq!(runner.world.party.sprite(1), "CharaChip/Akari.png");
 }

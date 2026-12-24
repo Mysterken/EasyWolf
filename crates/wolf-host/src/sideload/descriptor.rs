@@ -209,7 +209,7 @@ pub(super) const MINOR_WORDS: [&str; 12] = [
 ];
 
 /// A readable title from a folder or file name such as
-/// `brave-alchemist-colette-v1-05`: words split on `-`, `_`, `.` and spaces,
+/// `quiet-orchard-keeper-v1-05`: words split on `-`, `_`, `.` and spaces,
 /// all-lower-case words capitalized (minor words after the first stay lower
 /// case), and a version run (`v1-05`, `ver1-4-002`, `Ver.1.05`) written as
 /// `(v1.05)`. Words with a capital, CJK text and names that already carry
