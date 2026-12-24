@@ -335,6 +335,11 @@ fn huffman_stream(message: &[u8], weights: &[u16; HUFFMAN_LEAVES]) -> Vec<u8> {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "over the ten-minute limit under Miri (it builds the code tree six times); safe code, \
+              fuzzed by fuzz-parsers"
+)]
 fn a_huffman_stream_decodes_to_its_message() {
     let mut rng = Rng(0x5EED_1234);
     let mut weights = [0u16; HUFFMAN_LEAVES];
