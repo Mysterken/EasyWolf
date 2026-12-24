@@ -50,10 +50,18 @@ impl EngineHost {
         self.mixer.stop_all(self.audio.as_ref());
         let (x, y) = self.start.at;
         match self.start.map_id {
-            Some(map_id) if self.events.map_id != map_id => {
+            Some(map_id) => {
+                // The game starts over, so the title's map is built from its file even when
+                // it is the one shown: nothing its events changed stays. It is placed first,
+                // for a map that cannot be read.
+                if self.events.map_id == map_id {
+                    self.player.warp_to(HalfPoint::of_tile(x, y));
+                    self.events.reset_actors(&self.map.events);
+                    self.events.map_id = UNKNOWN_MAP_ID;
+                }
                 self.transfer_waiting(map_id, HalfPoint::of_tile(x, y), FollowUp::ReturnToTitle);
             }
-            _ => {
+            None => {
                 self.player.warp_to(HalfPoint::of_tile(x, y));
                 self.events.reset_actors(&self.map.events);
                 self.finish_return_to_title();

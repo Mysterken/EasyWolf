@@ -1859,6 +1859,29 @@ fn host_with_blank_map_007() -> EngineHost {
 }
 
 #[test]
+fn a_return_to_the_title_from_the_title_map_reads_that_map_again() {
+    let blank = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../wolf-parsers/tests/fixtures/blank_project/Data/MapData/Courtyard.mps"),
+    )
+    .unwrap();
+    let mut files = MemoryFiles::new();
+    files.insert("MapData/Map007.mps", blank);
+    let in_the_file = AssetLoader::load_map_by_id(&files, 7).unwrap();
+    let mut game = AssetLoader::load_from(None);
+    game.files = Some(Arc::new(files));
+    game.map_id = Some(7);
+    let mut host = EngineHost::new(game);
+    // The map shown is map 7 as events left it, which is not what its file holds.
+    assert_eq!(host.events.map_id, 7);
+    assert_ne!(host.map, in_the_file);
+    host.return_to_title();
+    assert_eq!(host.events.map_id, 7);
+    assert_eq!(host.map, in_the_file);
+    assert!(host.faults().is_empty(), "{:?}", host.faults());
+}
+
+#[test]
 fn cross_map_transfer_drops_queued_chip_overwrites_and_tileset_request() {
     use wolf_core::map_edit::ChipOverwrite;
     let mut host = host_with_blank_map_007();
