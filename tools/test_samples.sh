@@ -38,22 +38,33 @@ status=0
 tools/cargo-slot.sh cargo test --workspace --exclude wolf-android --exclude wolf-web --lib --tests "$@" \
     --no-fail-fast -- --nocapture --test-threads=1 >"$log" 2>&1 || status=$?
 
-# A checkout with core.autocrlf keeps the list in CRLF: drop the carriage returns, or no pattern matches.
-allowed=$(tr -d '\r' <tools/samples_allowed_skips.txt | grep -vE '^[[:space:]]*(#|$)' | paste -sd'|' -)
-skipped=$(grep -E '(^|\.\.\. )skipped[: ]' "$log" | sort | uniq -c | sort -rn || true)
-if [ -n "$allowed" ]; then
-    skipped=$(printf '%s\n' "$skipped" | grep -Ev "$allowed" || true)
-fi
+# The counting is awk's, not `sort | uniq`: a shell started from PowerShell finds Windows' own
+# `sort` first, which fails on these options.
+count_lines() { awk 'NF { n[$0]++ } END { for (line in n) printf "%7d %s\n", n[line], line }'; }
+# grep, with "no line matched" as success; any other failure ends the script.
+matching() { grep "$@" || [ $? -eq 1 ]; }
 
-grep -E '^test result:|^error' "$log" | sort | uniq -c | sort -rn | head -20 || true
+results=$(matching -E '^test result:|^error' "$log")
+printf '%s\n' "$results" | count_lines
 if [ "$status" -ne 0 ]; then
     echo "test_samples: the tests failed (cargo test exit code $status); the failures:" >&2
     grep -E '^test .* FAILED|panicked at' "$log" | head -40 >&2 || true
     exit "$status"
 fi
-if [ -n "$(printf '%s' "$skipped" | tr -d '[:space:]')" ]; then
+# "None skipped" is said only after a check that ran: a log that has test results, read without error.
+case "$results" in
+    *"test result:"*) ;;
+    *) echo "test_samples: the log holds no test result, so nothing was checked" >&2; exit 1 ;;
+esac
+# A checkout with core.autocrlf keeps the list in CRLF: drop the carriage returns, or no pattern matches.
+allowed=$(tr -d '\r' <tools/samples_allowed_skips.txt | awk '!/^[[:space:]]*(#|$)/ { printf "%s%s", sep, $0; sep = "|" }')
+skipped=$(matching -E '(^|\.\.\. )skipped[: ]' "$log")
+if [ -n "$allowed" ] && [ -n "$skipped" ]; then
+    skipped=$(printf '%s\n' "$skipped" | matching -Ev "$allowed")
+fi
+if [ -n "$skipped" ]; then
     echo "test_samples: tests skipped for want of data (count, message):" >&2
-    printf '%s\n' "$skipped" >&2
+    printf '%s\n' "$skipped" | count_lines >&2
     echo "test_samples: a missing sample is installed with 'just setup-samples'; a skip no data avoids is allowed in tools/samples_allowed_skips.txt" >&2
     exit 1
 fi
