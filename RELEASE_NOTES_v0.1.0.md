@@ -56,14 +56,6 @@ Keys: arrows to move, `Z` or `Enter` to confirm, `X` or `Escape` to cancel,
 - Touch controls on phones and tablets, controller support, settings, and a
   `Patch/` folder for translations and mods that leaves the game's files alone.
 
-<!-- Comparison figures: update before publishing. -->
-We compare EasyWolf with the original player on recorded moments from 72 games.
-Of 686 pictures, 307 are identical, 259 differ slightly, 88 are clearly
-different and 32 could not be judged.
-
-This does not mean that every game works. Those are short moments, not whole
-games.
-
 ## Known limits
 
 - **Whole playthroughs are mostly untested.** A game can stop, lock up or
