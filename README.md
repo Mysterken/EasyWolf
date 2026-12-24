@@ -173,3 +173,5 @@ Contributions are welcome under the clean-room rules in [CONTRIBUTING.md](CONTRI
 EasyWolf is dual-licensed under the **MIT License** and the **Apache License (Version 2.0)**.
 
 See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE) for license terms, and [CREDITS.md](CREDITS.md) for the libraries and projects EasyWolf builds on.
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)

@@ -86,9 +86,13 @@ game they run in EasyWolf and that their use complies with applicable local laws
 ## Third-Party Material
 
 - **microGM**, the fallback SoundFont used for MIDI playback when a game
-  provides none (bundled in the web and Android builds), was created by Bruno
-  Lopez and is licensed under the WTFPL 2.0. Attribution is provided in
+  provides none (bundled in the desktop, web and Android builds), was created by
+  Bruno Lopez and is licensed under the WTFPL 2.0. Attribution is provided in
   `crates/wolf-web/assets/README.md`.
+- **Misaki Gothic**, the built-in bitmap font, was created by Num Kadoma (Little
+  Limit) and is free to use and distribute.
+- The licences of the libraries in a release are listed in the
+  `THIRD-PARTY-NOTICES.txt` attached to it.
 
 ## Licence
 
