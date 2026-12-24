@@ -366,6 +366,8 @@ pub const PRO_SYSTEM_RESTART: i32 = 6;
 /// Command 1002: the Pro Editor's event skip marker. Inside a common event of the Main Event
 /// interpreter it ends the interpreter's whole call stack; anywhere else it is a no-op.
 pub const OPCODE_PRO_SKIP_MARKER: u32 = 1002;
+/// Command 10001: a platform extension command found in some commercial games (a no-op here).
+pub const OPCODE_PLATFORM_EXT: u32 = 10001;
 /// An empty line (every command list ends with one).
 pub const OPCODE_BLANK: u32 = 0;
 /// The end of a branch (the closing marker of a condition or choice body).

@@ -39,7 +39,7 @@ use wolf_core::interpreter::{
     OPCODE_JUMP_TO_LABEL, OPCODE_KEY_INPUT, OPCODE_KEY_PERMISSIONS, OPCODE_LABEL,
     OPCODE_LEGACY_COMMENT, OPCODE_LOOP, OPCODE_LOOP_BREAK, OPCODE_LOOP_CONTINUE, OPCODE_LOOP_COUNT,
     OPCODE_LOOP_END, OPCODE_MESSAGE, OPCODE_MOVE_ROUTE, OPCODE_NETWORK, OPCODE_OVERWRITE_MAP_CHIPS,
-    OPCODE_PARTY, OPCODE_PICTURE, OPCODE_PREPARE_TRANSITION, OPCODE_PRO_INIT,
+    OPCODE_PARTY, OPCODE_PICTURE, OPCODE_PLATFORM_EXT, OPCODE_PREPARE_TRANSITION, OPCODE_PRO_INIT,
     OPCODE_PRO_SKIP_MARKER, OPCODE_PRO_SYSTEM, OPCODE_READ_SAVE, OPCODE_RESERVE_EVENT,
     OPCODE_RESUME_NON_PIC, OPCODE_RETURN_TO_TITLE, OPCODE_SAVE_LOAD, OPCODE_SCREEN_SHAKE,
     OPCODE_SCREEN_TONE, OPCODE_SCROLL_SCREEN, OPCODE_SOUND, OPCODE_STOP_NON_PIC, OPCODE_STRING,
@@ -171,6 +171,7 @@ fn is_known_opcode(opcode: u32) -> bool {
                 | OPCODE_PRO_INIT
                 | OPCODE_PRO_SYSTEM
                 | OPCODE_PRO_SKIP_MARKER
+                | OPCODE_PLATFORM_EXT
         )
 }
 
@@ -2410,8 +2411,8 @@ mod tests {
     }
 
     #[test]
-    fn the_pro_thumbnail_and_skip_marker_opcodes_are_known() {
-        for opcode in [1000, 1002] {
+    fn the_pro_and_platform_extension_opcodes_are_known() {
+        for opcode in [1000, 1002, 10001] {
             assert!(is_known_opcode(opcode), "{opcode}");
             assert!(run(&[], &[command(opcode, &[])]).is_empty(), "{opcode}");
         }

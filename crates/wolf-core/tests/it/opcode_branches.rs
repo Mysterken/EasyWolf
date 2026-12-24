@@ -520,6 +520,22 @@ fn pro_thumbnail_and_skip_marker_opcodes_are_silent_no_ops() {
 }
 
 #[test]
+fn the_platform_extension_opcode_is_a_silent_no_op() {
+    let commands = [
+        command(OPCODE_PLATFORM_EXT, &[19]),
+        command(121, &[2_000_001, 7, 0, 0]),
+    ];
+    let (mut interpreter, mut world) = run(&commands);
+    assert_eq!(
+        interpreter.resume(&NONE, &mut world),
+        Some(InterpreterSignal::Completed)
+    );
+    assert_eq!(v(&world, 1), 7);
+    assert!(interpreter.take_unsupported().is_empty());
+    assert_eq!(OPCODE_PLATFORM_EXT, 10001);
+}
+
+#[test]
 fn the_pro_skip_marker_in_a_common_event_ends_the_whole_call_stack() {
     // CE 5 adds 1, runs the marker and would add 10; the map event would add 1 to V1 after the
     // call. `GamePro.exe` unwinds the Main Event's call stack, so neither add runs.
