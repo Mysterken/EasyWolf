@@ -666,9 +666,9 @@ qa-docs:
 # --- maintenance --------------------------------------------------------------------------------
 
 [group('maintenance')]
-[doc('Use the project git hooks (.githooks)')]
+[doc('Use the project git hooks (.githooks) unless a hooks path is already set')]
 setup-hooks:
-    git config core.hooksPath .githooks
+    git config --get core.hooksPath || git config core.hooksPath .githooks
 
 # A plugin is a crate named `wolf-plugin` in the git-ignored plugins/<name>/ that replaces
 # crates/wolf-plugin, the container readers of every player front end, in every build of this
