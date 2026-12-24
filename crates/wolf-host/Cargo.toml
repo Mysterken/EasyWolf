@@ -79,7 +79,7 @@ rusty_h264-decoder = { version = "0.17", default-features = false, features = ["
 
 # The system default locale, which names the pad buttons (`system_language`).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
+windows-sys = { version = "0.101", features = ["Win32_Globalization"] }
 
 [dev-dependencies]
 # Writers for the `.7z` and `.rar` fixtures of the archive source tests (solid and non-solid).
