@@ -75,11 +75,12 @@ jobs:
         with:
           save-if: false
           cache-on-failure: true
-      # rodio links ALSA and gilrs (gamepads) links udev; the windowing libraries are loaded at run time.
+      # rodio links ALSA, gilrs (gamepads) links udev and the UI's font search links fontconfig; the
+      # windowing libraries are loaded at run time.
       - name: Install system libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libfontconfig1-dev pkg-config
       - run: cargo build --release -p wolf-desktop
       - name: Package AppImage and standalone binary
         run: |
@@ -156,7 +157,7 @@ jobs:
           sudo dpkg --add-architecture arm64
           sudo apt-get update
           # --no-install-recommends skips the cross libc headers gcc needs for C build scripts.
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross libasound2-dev:arm64 libudev-dev:arm64 pkg-config
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross libasound2-dev:arm64 libudev-dev:arm64 libfontconfig-dev:arm64 pkg-config
       - name: Build
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
