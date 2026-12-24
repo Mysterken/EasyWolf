@@ -203,7 +203,7 @@ fn host_with_two_maps() -> EngineHost {
     let mut files = MemoryFiles::new();
     let blank = std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../wolf-parsers/tests/fixtures/blank_project/Data/MapData/SampleMap.mps"),
+            .join("../wolf-parsers/tests/fixtures/blank_project/Data/MapData/Courtyard.mps"),
     )
     .unwrap();
     files.insert("MapData/Map007.mps", blank.clone());

@@ -2,7 +2,7 @@
 """
 tools/setup_samples.py
 
-One-shot setup of the Tier 2 test data: the two official WOLF RPG Editor sample games.
+One-shot setup of the Tier 2 test data: the official WOLF RPG Editor sample games.
 
     sample_ja   WOLF RPG Editor 3.736, the official Japanese distribution
     sample_en   WOLF RPG Editor 3.691, the official English translation (en-US-2.zip)
@@ -11,7 +11,7 @@ Nothing of either game is in the repository (LEGAL.md) and `cargo test` / `cargo
 download anything: this script is the only place that does, and only when a developer runs it
 (`just setup-samples`). It
 
-  1. takes the release archive from `--ja-zip` / `--en-zip` (a copy fetched by hand) or downloads
+  1. takes the release archive from `--ja-zip` / `--en-zip` / `--v224-zip` (a copy fetched by hand) or downloads
      it from the pinned URL,
   2. checks the archive against the pinned SHA-256 (an upstream re-release or a version bump
      stops here with a message that says so, instead of failing a test somewhere below),
@@ -20,8 +20,8 @@ download anything: this script is the only place that does, and only when a deve
   4. freezes the copy read-only into `.targets/fixtures/sample_ja/` and `sample_en/`
      (tools/freeze_fixtures.py, roles of tools/fixtures.toml), which is what the tests read.
 
-    python3 tools/setup_samples.py                 install both samples that are not frozen yet
-    python3 tools/setup_samples.py --ja-only       or --en-only
+    python3 tools/setup_samples.py                 install the samples that are not frozen yet
+    python3 tools/setup_samples.py --ja-only       or --en-only, --v224-only
     python3 tools/setup_samples.py --ja-zip PATH   use a local archive instead of the download
     python3 tools/setup_samples.py --force         fetch, extract and freeze again
     python3 tools/setup_samples.py --verify        check the frozen samples, change nothing
@@ -60,11 +60,13 @@ TIMEOUT_SECONDS = 60
 @dataclass(frozen=True)
 class Sample:
     role: str  # the fixture role (tools/fixtures.toml) and the name of the frozen folder
-    flag: str  # `ja` or `en`, the stem of --ja-only / --ja-zip
+    flag: str  # `ja`, `en` or `v224`, the stem of --ja-only / --ja-zip
     version: str
     url: str
     sha256: str  # of the whole archive
     game_dat_sha256: str  # of Data/BasicData/Game.dat inside it: names the sample's version
+    # The sample game's folder, for an archive that holds more data folders than the sample's.
+    root: str | None = None
 
     @property
     def raw(self) -> str:
@@ -90,6 +92,16 @@ SAMPLES = (
         ),
         sha256="8de8969c1fe17107d7abee0251abe38d7d7b8acaf6594ff7dffd5c26544df37b",
         game_dat_sha256="9037d1a0f59c8d13f0f52ca9f1bfd5d1423a4fd61844861a248bada640872bd4",
+    ),
+    # The last 2.x line with files in Shift-JIS: the parser tests read it as written by that editor.
+    Sample(
+        role="sample_v224",
+        flag="v224",
+        version="2.24",
+        url="https://www.silversecond.com/WolfRPGEditor/Data/WolfRPGEditor_224.zip",
+        sha256="d43a3e252ff1e7feb530069634e83989a80ffa13c076726e87ea4083d2d36eef",
+        game_dat_sha256="8dc06e0597e6f37e5eb028e0846548608b2d9945b5123965d1efd3c83b96fa5a",
+        root="WOLF_RPG_Editor2/",
     ),
 )
 
@@ -120,7 +132,7 @@ def download(url: str, destination: Path) -> None:
         temporary.unlink(missing_ok=True)
         raise SetupError(
             f"cannot download {url}: {error}\n"
-            "  fetch the archive with a browser and pass it with --ja-zip PATH / --en-zip PATH"
+            "  fetch the archive with a browser and pass it with --ja-zip PATH / --en-zip PATH / --v224-zip PATH"
         ) from error
 
 
@@ -155,13 +167,13 @@ def game_root(names: list[str]) -> str:
     return roots[0]
 
 
-def extract_sample(archive: Path, destination: Path) -> int:
+def extract_sample(archive: Path, destination: Path, root: str | None = None) -> int:
     """Replaces `destination` with `Data/**`, `Game.exe` and `Game.ini` of the archive's sample
     game. Returns the number of files written. An entry that would leave `destination` is
     refused."""
     with zipfile.ZipFile(archive) as bundle:
         names = bundle.namelist()
-        prefix = game_root(names)
+        prefix = game_root(names) if root is None else root
         wanted = [
             name
             for name in names
@@ -249,7 +261,7 @@ def install(
         check_archive(sample, archive)
         raw = targets / sample.raw
         try:
-            count = extract_sample(archive, raw)
+            count = extract_sample(archive, raw, sample.root)
         except zipfile.BadZipFile as error:
             raise SetupError(f"{sample.role}: {archive} is not a zip archive: {error}") from error
     marker = raw / GAME_DAT
@@ -285,31 +297,30 @@ def main(argv: list[str] | None = None, samples: tuple[Sample, ...] = SAMPLES) -
     only = parser.add_mutually_exclusive_group()
     only.add_argument("--ja-only", action="store_true", help="only the Japanese sample")
     only.add_argument("--en-only", action="store_true", help="only the English sample")
+    only.add_argument("--v224-only", action="store_true", help="only the 2.24 sample")
     parser.add_argument("--ja-zip", type=Path, metavar="PATH", help="a local 3.736 archive")
     parser.add_argument("--en-zip", type=Path, metavar="PATH", help="a local 3.691 archive")
+    parser.add_argument("--v224-zip", type=Path, metavar="PATH", help="a local 2.24 archive")
     parser.add_argument("--verify", action="store_true", help="check the frozen samples only")
     parser.add_argument("--force", action="store_true", help="fetch, extract and freeze again")
     parser.add_argument("--config", type=Path, default=ff.CONFIG)
     parser.add_argument("--targets", type=Path, default=ROOT / ".targets")
     args = parser.parse_args(argv)
 
-    chosen = [
-        s
-        for s in samples
-        if not (args.ja_only and s.flag != "ja") and not (args.en_only and s.flag != "en")
-    ]
-    if args.ja_zip and not any(s.flag == "ja" for s in chosen):
-        parser.error("--ja-zip with --en-only")
-    if args.en_zip and not any(s.flag == "en" for s in chosen):
-        parser.error("--en-zip with --ja-only")
+    only = {"ja": args.ja_only, "en": args.en_only, "v224": args.v224_only}
+    local = {"ja": args.ja_zip, "en": args.en_zip, "v224": args.v224_zip}
+    wanted = [flag for flag, chosen_only in only.items() if chosen_only]
+    chosen = [s for s in samples if not wanted or s.flag in wanted]
+    for flag, archive in local.items():
+        if archive and not any(s.flag == flag for s in chosen):
+            parser.error(f"--{flag}-zip with --{wanted[0]}-only")
     if args.verify:
         return verify(args.targets, chosen)
     try:
         roles, _live = ff.load_config(args.config)
         args.targets.mkdir(exist_ok=True)
-        archives = {"ja": args.ja_zip, "en": args.en_zip}
         for sample in chosen:
-            install(sample, args.targets, roles, archives[sample.flag], args.force)
+            install(sample, args.targets, roles, local[sample.flag], args.force)
     except (SetupError, OSError, ValueError, KeyError) as error:
         print(f"setup_samples: {error}", file=sys.stderr)
         return 1

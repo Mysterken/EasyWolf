@@ -774,7 +774,7 @@ mod tests {
         .unwrap();
 
         let game = load_game(Some(&path), &ContainerRegistry::builtin()).unwrap();
-        assert_eq!(game.loaded.title, "New Game");
+        assert_eq!(game.loaded.title, "EasyWolf Blank Project");
         assert_eq!(game.data_dir, None);
         let archive = game.archive.expect("an archive");
         assert_eq!(archive.fonts, vec![b"font".to_vec()]);
@@ -808,7 +808,7 @@ mod tests {
             std::fs::write(&path, bytes).unwrap();
             let game = load_game(Some(&path), &ContainerRegistry::builtin())
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
-            assert_eq!(game.loaded.title, "New Game", "{name}");
+            assert_eq!(game.loaded.title, "EasyWolf Blank Project", "{name}");
             assert_eq!(game.data_dir, None, "{name}");
             let archive = game.archive.expect("an archive");
             assert_eq!(archive.fonts, vec![b"font".to_vec()], "{name}");
@@ -916,7 +916,7 @@ mod tests {
         with_data.write("Data/BasicData/Game.dat", &fixture_game_dat());
         let game = load_game(Some(&with_data.0), &ContainerRegistry::builtin()).unwrap();
         assert_eq!(game.data_dir, Some(with_data.0.join("Data")));
-        assert_eq!(game.loaded.title, "New Game");
+        assert_eq!(game.loaded.title, "EasyWolf Blank Project");
         assert!(
             game.audio_files().is_none(),
             "a folder of loose files has no container to play sounds from"
@@ -927,7 +927,7 @@ mod tests {
         with_container.write("Data/SE.stub", &container(&[("MapData/a.mps", b"map")]));
         let game = load_game(Some(&with_container.0), &stub_registry()).unwrap();
         assert_eq!(game.data_dir, Some(with_container.0.join("Data")));
-        assert_eq!(game.loaded.title, "New Game");
+        assert_eq!(game.loaded.title, "EasyWolf Blank Project");
         assert!(game.audio_files().is_some());
     }
 
@@ -950,7 +950,7 @@ mod tests {
 
         let game = load_game(Some(&root), &ContainerRegistry::builtin()).unwrap();
         assert_eq!(game.data_dir, Some(root.join("Release/Game/Data")));
-        assert_eq!(game.loaded.title, "New Game");
+        assert_eq!(game.loaded.title, "EasyWolf Blank Project");
         assert!(game.archive.is_none());
         assert!(
             game.audio_files().is_none(),

@@ -25,7 +25,7 @@ fn game_dat_v2_parses() {
     let game = WolfGameDat::from_bytes(&bytes).expect("parse Game.dat");
     assert!(!game.is_utf8);
     assert_eq!(game.footer_byte, 0xC2);
-    assert_eq!(game.title.as_str(), "Wolfarl's Sample Game");
+    assert_eq!(game.title.as_str(), "イージーウルフ試験場");
     assert_eq!(game.tile_size, 16);
 }
 
@@ -52,7 +52,7 @@ fn tileset_data_parses() {
     let tilesets = WolfTileSetData::from_bytes(&bytes).expect("parse TileSetData.dat");
     assert!(!tilesets.is_utf8);
     assert_eq!(tilesets.version, 0xD1);
-    assert_eq!(tilesets.tilesets.len(), 3);
+    assert_eq!(tilesets.tilesets.len(), 1);
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn every_map_parses_without_trailing_bytes() {
     };
     // `WolfMap::from_bytes` rejects any bytes left after the footer, so a
     // successful parse means zero trailing bytes.
-    let path = dir.join("MapData/Map000.mps");
+    let path = dir.join("MapData/Cellar.mps");
     let bytes = std::fs::read(&path).expect("read map");
     WolfMap::from_bytes(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 }

@@ -43,7 +43,7 @@ impl Drop for TempDir {
     }
 }
 
-/// The blank project's `Game.dat`, titled "New Game" (checked in).
+/// The blank project's `Game.dat`, titled "`EasyWolf` Blank Project" (checked in).
 fn game_dat() -> Vec<u8> {
     std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))

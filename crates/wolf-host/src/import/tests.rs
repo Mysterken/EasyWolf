@@ -30,7 +30,7 @@ impl Drop for TempDir {
     }
 }
 
-/// The blank project's `Game.dat`, titled "New Game" (checked in).
+/// The blank project's `Game.dat`, titled "`EasyWolf` Blank Project" (checked in).
 fn game_dat() -> Vec<u8> {
     std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1237,14 +1237,14 @@ fn the_library_finds_the_outer_game_of_a_bundling_folder_and_zip() {
         );
         let described = GameDescriptor::from_dir(&root).unwrap();
         // The title is the outer game's (the bundled `Game.dat` files read as no title).
-        assert_eq!(described.title, "New Game");
+        assert_eq!(described.title, "EasyWolf Blank Project");
     }
 
     // The archive of it.
     let archive = temp.0.join("package.zip");
     std::fs::write(&archive, zip_of(&files)).unwrap();
     let described = GameDescriptor::from_zip(&archive).unwrap();
-    assert_eq!(described.title, "New Game");
+    assert_eq!(described.title, "EasyWolf Blank Project");
 }
 
 #[test]

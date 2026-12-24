@@ -1781,7 +1781,7 @@ mod tests {
             (game.resolution_width, game.resolution_height, game.fps),
             (320, 240, 60)
         );
-        assert_eq!(game.title, "New Game");
+        assert_eq!(game.title, "EasyWolf Blank Project");
         assert!(!game.system_info.legacy_windows, "not a listed target");
         assert_eq!((game.map.width, game.map.height), (20, 15));
         assert_eq!(game.map_id, Some(0));
@@ -1795,7 +1795,7 @@ mod tests {
         let dbs = &game.databases;
         assert!(dbs.user.is_some() && dbs.variable.is_some() && dbs.system.is_some());
         assert!(!game.common_events.is_empty());
-        // The map settings name MapData/SampleMap.mps as map 0.
+        // The map settings name MapData/Courtyard.mps as map 0.
         assert!(AssetLoader::load_map_by_id(&files, 0).is_some());
         assert!(AssetLoader::load_map_by_id(&files, 1).is_none());
     }
@@ -1831,7 +1831,7 @@ mod tests {
     #[test]
     fn falls_back_to_the_first_listed_map() {
         let blank = fixture_in_memory()
-            .read("MapData/SampleMap.mps")
+            .read("MapData/Courtyard.mps")
             .expect("fixture map");
         let mut files = MemoryFiles::new();
         files.insert("MapData/Zeta.mps", b"not a map".to_vec());
@@ -2237,9 +2237,9 @@ mod tests {
         prepare: impl FnOnce(&mut crate::EngineHost),
     ) -> crate::EngineHost {
         let fixture = fixture_in_memory();
-        let map = fixture.read("MapData/SampleMap.mps").expect("fixture map");
+        let map = fixture.read("MapData/Courtyard.mps").expect("fixture map");
         let mut files = MemoryFiles::new();
-        files.insert("MapData/SampleMap.mps", map);
+        files.insert("MapData/Courtyard.mps", map);
         for (folder, base) in [("BasicData", "normal.png"), ("R18", "alt.png")] {
             files.insert(
                 &format!("{folder}/TileSetData.dat"),

@@ -119,7 +119,7 @@ class SetupSamplesTest(unittest.TestCase):
 
     # --- the pins -----------------------------------------------------------------------------
 
-    def test_pinned_releases_are_the_two_official_downloads(self):
+    def test_pinned_releases_are_the_official_downloads(self):
         by_flag = {s.flag: s for s in ss.SAMPLES}
         self.assertEqual(
             by_flag["ja"].url,
@@ -130,7 +130,11 @@ class SetupSamplesTest(unittest.TestCase):
             "https://github.com/WoditorTrans2000/WoditorTranslationGallery/releases/download/"
             "v3.691/en-US-2.zip",
         )
-        self.assertEqual({s.role for s in ss.SAMPLES}, {"sample_ja", "sample_en"})
+        self.assertEqual(
+            by_flag["v224"].url,
+            "https://www.silversecond.com/WolfRPGEditor/Data/WolfRPGEditor_224.zip",
+        )
+        self.assertEqual({s.role for s in ss.SAMPLES}, {"sample_ja", "sample_en", "sample_v224"})
         for sample in ss.SAMPLES:
             self.assertRegex(sample.sha256, r"^[0-9a-f]{64}$")
             self.assertRegex(sample.game_dat_sha256, r"^[0-9a-f]{64}$")

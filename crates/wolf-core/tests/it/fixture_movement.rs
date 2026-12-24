@@ -1,4 +1,4 @@
-//! Player movement on the blank project's SampleMap.mps and TileSetData.dat.
+//! Player movement on the blank project's Courtyard.mps and TileSetData.dat.
 
 use std::path::PathBuf;
 
@@ -40,8 +40,8 @@ fn walk_until_blocked<C: CollisionWorld>(
 }
 
 #[test]
-fn walks_the_sample_map_edge_to_edge() {
-    let map = WolfMap::from_bytes(&fixture("MapData/SampleMap.mps")).expect("parse SampleMap.mps");
+fn walks_the_blank_map_edge_to_edge() {
+    let map = WolfMap::from_bytes(&fixture("MapData/Courtyard.mps")).expect("parse Courtyard.mps");
     let tilesets = WolfTileSetData::from_bytes(&fixture("BasicData/TileSetData.dat"))
         .expect("parse TileSetData.dat");
     let tileset = &tilesets.tilesets[map.tileset_id as usize];

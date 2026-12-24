@@ -9,6 +9,7 @@ mod fixtures;
 mod fixtures_helper_test;
 mod fixtures_test;
 mod native_save_test;
+mod official_samples_test;
 mod player_only_surface_test;
 mod protection_test;
 mod v200_format_test;
