@@ -181,7 +181,7 @@ def setup_android_env():
     # Prepend cargo bin to PATH if needed
     cargo_bin = str(home / ".cargo" / "bin")
     if cargo_bin not in env.get("PATH", ""):
-        env["PATH"] = f"{cargo_bin}:{env.get('PATH', '')}"
+        env["PATH"] = f"{cargo_bin}{os.pathsep}{env.get('PATH', '')}"
 
     # Auto-detect ANDROID_HOME
     if "ANDROID_HOME" not in env:
@@ -415,8 +415,10 @@ def inject_assets(apk_path, data_dir, left_out, compress="none"):
 def find_java_tool(env, name):
     """`name` from the JDK in JAVA_HOME, else one on PATH; None when there is none."""
     home = env.get("JAVA_HOME")
-    if home and (Path(home) / "bin" / name).is_file():
-        return Path(home) / "bin" / name
+    if home:
+        for path in (Path(home) / "bin" / name, Path(home) / "bin" / f"{name}.exe"):
+            if path.is_file():
+                return path
     found = shutil.which(name, path=env.get("PATH"))
     return Path(found) if found else None
 
@@ -507,11 +509,16 @@ def inject_dex(apk_path, dex_path):
 
 
 def find_build_tool(env, name):
-    """`name` from the SDK's newest build-tools, else one on PATH; None when there is none."""
+    """`name` from the SDK's newest build-tools, else one on PATH; None when there is none. The
+    Windows SDK ships `name.exe` or `name.bat`."""
     for key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
         root = env.get(key)
         if root:
-            tools = sorted((Path(root) / "build-tools").glob(f"*/{name}"))
+            tools = sorted(
+                (path for suffix in ("", ".exe", ".bat")
+                 for path in (Path(root) / "build-tools").glob(f"*/{name}{suffix}")),
+                key=lambda path: path.parent.name,
+            )
             if tools:
                 return tools[-1]
     found = shutil.which(name, path=env.get("PATH"))

@@ -1009,6 +1009,22 @@ class JavaDexTest(unittest.TestCase):
             self.assertEqual(pkg.find_android_jar(env, 34), sdk / "platforms/android-35/android.jar")
             self.assertIsNone(pkg.find_android_jar({}, 34))
 
+    def test_the_sdk_tools_are_found_under_their_windows_names_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for version, name in (("33.0.0", "d8.bat"), ("34.0.0", "d8.bat"), ("34.0.0", "aapt.exe")):
+                folder = pathlib.Path(tmp) / "build-tools" / version
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / name).write_bytes(b"")
+            env = {"ANDROID_HOME": tmp, "PATH": ""}
+            tools = pathlib.Path(tmp) / "build-tools" / "34.0.0"
+            self.assertEqual(pkg.find_build_tool(env, "d8"), tools / "d8.bat")
+            self.assertEqual(pkg.find_build_tool(env, "aapt"), tools / "aapt.exe")
+
+    def test_cargo_joins_the_path_with_the_systems_separator(self):
+        with mock.patch.dict(pkg.os.environ, {"PATH": "first"}):
+            path = pkg.setup_android_env()["PATH"]
+        self.assertEqual(path.split(pkg.os.pathsep)[-1], "first")
+
     def test_a_missing_compiler_stops_the_run_with_a_message(self):
         with tempfile.TemporaryDirectory() as tmp:
             for tools in ({"javac": None, "d8": "/sdk/d8"}, {"javac": "/jdk/javac", "d8": None}):
