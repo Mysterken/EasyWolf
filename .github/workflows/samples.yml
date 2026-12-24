@@ -117,7 +117,8 @@ jobs:
         with:
           path: ${{ env.CACHE_DIR }}
           key: ${{ steps.entry.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: Install Rust (rust-toolchain.toml)
+        run: rustup toolchain install
       # The libraries of ci.yml's test job, and Mesa's software Vulkan driver: the machine has no
       # GPU, and the GPU renderer's tests skip, which fails this job, when there is no adapter.
       - name: Install system libraries and mold linker

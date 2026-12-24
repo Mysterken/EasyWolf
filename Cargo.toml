@@ -19,7 +19,7 @@ members = [
 exclude = ["fuzz", "crates/wolf-plugin"]
 
 [workspace.package]
-rust-version = "1.99"
+rust-version = "1.101"
 license = "MIT OR Apache-2.0"
 
 [workspace.lints.rust]

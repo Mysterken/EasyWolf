@@ -48,8 +48,8 @@ RUN apt-get update \
         zip \
     && rm -rf /var/lib/apt/lists/*
 
-# The workspace's rust-version; bump with Cargo.toml.
-ARG RUST_VERSION=1.99.0
+# The version in rust-toolchain.toml (tools/lint_toolchain.py compares them).
+ARG RUST_VERSION=1.101.0
 
 ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \

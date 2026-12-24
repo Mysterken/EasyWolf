@@ -41,6 +41,9 @@ just check      # formatting, strict clippy, unit and tool tests, wasm build
 ```
 
 Everything must pass with no warnings before a pull request is opened.
+The Rust version is named in [`rust-toolchain.toml`](rust-toolchain.toml); to
+raise it, change it there, then run `python3 tools/lint_toolchain.py`, which lists
+every other place that has to follow.
 Commits follow Conventional Commits (`feat(host): …`). Describe what changed
 and why in the body when the change is not self-explanatory; run
 `just setup-commit-template` to enable [`.gitmessage`](.gitmessage).

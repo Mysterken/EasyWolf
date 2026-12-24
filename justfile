@@ -125,6 +125,7 @@ lint-docs *ARGS:
 deny:
     cargo deny check
 
+# Also the places that state the Rust version (tools/lint_toolchain.py).
 # The linters of what clippy does not read: the Python tools (ruff.toml), the spelling of sources
 # and docs (.typos.toml), the shell scripts and hooks (shellcheck), the workflows (actionlint, and
 # zizmor for their security: unpinned actions, broad permissions). They run through uvx, so the only
@@ -133,6 +134,7 @@ deny:
 [group('check')]
 [doc('Lint the Python tools, spelling, shell scripts and workflows (ruff, typos, shellcheck, actionlint, zizmor)')]
 lint-extra:
+    python3 tools/lint_toolchain.py
     uvx ruff@0.17.5 check .
     uvx typos@1.52.2 --format brief
     uvx --from shellcheck-py==0.11.0.1 shellcheck -S warning tools/*.sh .githooks/pre-commit .githooks/pre-push .githooks/commit-msg

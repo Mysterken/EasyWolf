@@ -5,7 +5,7 @@
 
   <p>
     <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License"></a>
-    <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-1.99%2B-orange.svg?logo=rust&logoColor=white" alt="Rust Version"></a>
+    <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-1.101%2B-orange.svg?logo=rust&logoColor=white" alt="Rust Version"></a>
     <a href="https://github.com/Mysterken/EasyWolf/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Mysterken/EasyWolf/ci.yml?branch=master&label=CI%20Quality%20Gates&logo=github-actions&logoColor=white" alt="CI Quality Gates"></a>
     <a href="https://mysterken.github.io/EasyWolf/"><img src="https://img.shields.io/badge/docs-mdBook%20portal-informational.svg?logo=mdbook&logoColor=white" alt="Documentation Portal"></a>
     <a href="https://mysterken.github.io/EasyWolf/coverage/"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fmysterken.github.io%2FEasyWolf%2Fcoverage%2Fbadge.json" alt="Code Coverage"></a>

@@ -7,17 +7,14 @@ Set up a local Rust development environment, compile EasyWolf for desktop, web, 
 
 ## Prerequisites and Toolchain
 
-EasyWolf requires **Rust 1.99+** (edition 2024) and denies `unsafe` code workspace-wide except for narrow, documented platform FFI blocks (see [Unsafe code](../contributing_workflow.md#unsafe-code)).
+EasyWolf builds with **Rust 1.101.0** (edition 2024) and denies `unsafe` code workspace-wide except for narrow, documented platform FFI blocks (see [Unsafe code](../contributing_workflow.md#unsafe-code)).
 
 ### 1. Rust Toolchain
 
-Install Rust via [rustup.rs](https://rustup.rs/), then add formatting, linting, and the WebAssembly target:
+Install Rust via [rustup.rs](https://rustup.rs/), then run this in your checkout. It installs the version [`rust-toolchain.toml`](https://github.com/Mysterken/EasyWolf/blob/master/rust-toolchain.toml) names, with formatting, linting, and the WebAssembly and Android targets:
 
 ```bash
-rustup default stable
-rustup update stable
-rustup component add clippy rustfmt
-rustup target add wasm32-unknown-unknown
+rustup toolchain install
 ```
 
 ### 2. Platform Dependencies
@@ -58,8 +55,7 @@ winget install Python.Python.3.12</code></pre>
   </div>
   <div class="tab-content" data-tab="android">
     <p>Android builds require JDK (<code>javac</code>), Android SDK (<code>platforms;android-34</code>, <code>build-tools;34.0.0</code>), Android NDK r26+ (install via Android Studio or <code>sdkmanager</code>), and <code>cargo-apk</code>:</p>
-    <pre><code class="language-bash">rustup target add aarch64-linux-android
-cargo install cargo-apk --locked
+    <pre><code class="language-bash">cargo install cargo-apk --locked
 export ANDROID_HOME="$HOME/Android/Sdk"
 export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/&lt;your-ndk-version&gt;"
 export ANDROID_NDK_HOME="$ANDROID_NDK_ROOT"</code></pre>

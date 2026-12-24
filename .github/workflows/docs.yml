@@ -48,7 +48,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: docs/public/book/play
-          key: web-player-v1-${{ env.BINARYEN_VERSION }}-${{ hashFiles('.github/workflows/docs.yml', 'crates/wolf-web/**', 'crates/wolf-core/**', 'crates/wolf-parsers/**', 'crates/wolf-render/**', 'crates/wolf-host/**', 'crates/wolf-host-ui/**', 'crates/wolf-ui/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'tools/format_play_portal.py') }}
+          key: web-player-v1-${{ env.BINARYEN_VERSION }}-${{ hashFiles('.github/workflows/docs.yml', 'rust-toolchain.toml', 'crates/wolf-web/**', 'crates/wolf-core/**', 'crates/wolf-parsers/**', 'crates/wolf-render/**', 'crates/wolf-host/**', 'crates/wolf-host-ui/**', 'crates/wolf-ui/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'tools/format_play_portal.py') }}
 
       - name: Report Cache Status
         run: |
@@ -58,10 +58,9 @@ jobs:
             echo "::notice title=Web Player Build::Building Web Player from source (cache miss or code changed)."
           fi
 
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: Install Rust (rust-toolchain.toml)
         if: steps.cache-web.outputs.cache-hit != 'true'
-        with:
-          targets: wasm32-unknown-unknown
+        run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: steps.cache-web.outputs.cache-hit != 'true'
@@ -149,7 +148,8 @@ jobs:
             echo "::notice title=API Docs Build::Building Rustdoc API from source (cache miss or code changed)."
           fi
 
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: Install Rust (rust-toolchain.toml)
+        run: rustup toolchain install
         if: steps.cache-api.outputs.cache-hit != 'true'
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -234,7 +234,8 @@ jobs:
             echo "::notice title=Coverage Build::Generating the Coverage report via llvm-cov."
           fi
 
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: Install Rust (rust-toolchain.toml)
+        run: rustup toolchain install
         if: steps.plan.outputs.generate == 'true'
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
