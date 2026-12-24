@@ -22,7 +22,7 @@ impl SlintLauncher {
 
     /// `text` as the component shows it: itself when Slint's glyphs draw it, else an image of it.
     pub(super) fn label(&self, text: &str, logical_size: f32, color: Color) -> Label {
-        if is_embedded_text(text) {
+        if is_embedded_text(text) || !art_draws(text, self.font.as_deref()) {
             return Label {
                 text: SharedString::from(text),
                 art: Image::default(),

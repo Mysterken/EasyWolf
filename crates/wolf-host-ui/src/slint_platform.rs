@@ -34,6 +34,12 @@ thread_local! {
     static NEW_WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
 }
 
+/// Has a new component draw the text the menu face lacks letters for (a path or a title in
+/// Japanese, say) with the system's fonts. Every component needs it: a global is per component.
+pub(crate) fn use_system_fonts_where_needed(typeface: &wolf_ui::Typeface<'_>) {
+    typeface.on_family_for(|text| wolf_ui::family_for(&text));
+}
+
 /// The time Slint sees.
 fn current_time() -> Duration {
     #[cfg(not(target_arch = "wasm32"))]

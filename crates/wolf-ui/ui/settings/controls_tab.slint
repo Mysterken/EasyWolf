@@ -1,6 +1,7 @@
 //
 // The Controls page of the settings.
 
+import { UserText } from "../user_text.slint";
 import { GamepadRow, Pal, Shown, SliderTrack, Spot } from "../palette.slint";
 import { ChoiceRow, Divider, FocusFrame, InfoBanner, MonoSwitch, Page, Row, Section, SliderTile, SpotButton, Stepper } from "../widgets.slint";
 
@@ -13,7 +14,7 @@ component PickChip inherits Rectangle {
     background: root.active ? Pal.primary : touch.pressed ? Pal.outline-hover : Pal.surface-hi;
     border-width: 1px;
     border-color: Pal.outline;
-    Text {
+    UserText {
         text: root.text;
         color: root.active ? Pal.on-primary : Pal.text;
         font-size: 13px;
@@ -227,14 +228,14 @@ export component ControlsTab inherits Page {
             spacing: 6px;
             HorizontalLayout {
                 spacing: 8px;
-                Text {
+                UserText {
                     text: line.target;
                     color: Pal.text;
                     font-size: 14px;
                     overflow: elide;
                     horizontal-stretch: 1;
                 }
-                Text {
+                UserText {
                     text: line.capturing ? "Press any controller button..." : line.bound ? line.button : "Default";
                     color: line.capturing ? Pal.primary : Pal.muted;
                     font-size: 13px;
@@ -316,7 +317,7 @@ export component ControlsTab inherits Page {
                 background: Pal.surface-well;
                 border-width: 1px;
                 border-color: root.gamepad-picker-query == "" ? Pal.outline : Pal.primary;
-                Text {
+                UserText {
                     x: 10px;
                     width: parent.width - 20px;
                     text: root.gamepad-picker-query == "" ? "Type or press key…" : root.gamepad-picker-query + "|";

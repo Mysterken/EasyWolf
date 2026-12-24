@@ -1,6 +1,7 @@
 //
 // The navigation of the settings: the pill of one tab and the bar of them.
 
+import { UserText } from "../user_text.slint";
 import { AudioTabIcon, SystemTabIcon, DisplayTabIcon, GamepadTabIcon, TouchTabIcon } from "../icons.slint";
 import { Motion, Pal } from "../palette.slint";
 import { GlidePill } from "../widgets.slint";
@@ -46,7 +47,7 @@ export component TabPill inherits Rectangle {
                 fg: root.active ? Pal.on-primary : Pal.muted;
             }
         }
-        Text {
+        UserText {
             text: root.title;
             color: root.active ? Pal.on-primary : Pal.muted;
             font-size: 13px;

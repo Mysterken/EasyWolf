@@ -1,6 +1,7 @@
 //
 // A game of the library: the cover card of the shelf and the row of the compact list.
 
+import { UserText } from "../user_text.slint";
 import { ArchiveBoxIcon, DotsIcon, GamepadGlyph, StarIcon } from "../icons.slint";
 import { GameItem, GameText, Pal, Spot } from "../palette.slint";
 import { Dot, LabelView, NewDot, ZipBadge } from "../widgets.slint";
@@ -122,7 +123,7 @@ export component GameCard inherits Rectangle {
             background: Pal.surface-hi;
             border-width: 1px;
             border-color: Pal.outline;
-            version-text := Text {
+            version-text := UserText {
                 x: 7px;
                 width: parent.width - 14px;
                 height: parent.height;
@@ -258,7 +259,7 @@ export component GameListRow inherits Rectangle {
                 }
                 if root.game.version-label != "": VerticalLayout {
                     alignment: center;
-                    Text {
+                    UserText {
                         text: root.game.version-label;
                         color: Pal.muted;
                         font-size: 12px;
@@ -290,7 +291,7 @@ export component GameListRow inherits Rectangle {
             }
             if root.game.is-installable: HorizontalLayout {
                 spacing: 6px;
-                Text {
+                UserText {
                     text: root.game.engine-label;
                     color: Pal.muted;
                     font-size: 12px;
@@ -315,7 +316,7 @@ export component GameListRow inherits Rectangle {
             }
             if !root.game.is-installable: HorizontalLayout {
                 spacing: 6px;
-                Text {
+                UserText {
                     text: root.saves-part;
                     color: Pal.muted;
                     font-size: 12px;
@@ -328,7 +329,7 @@ export component GameListRow inherits Rectangle {
                         fg: Pal.dim;
                     }
                 }
-                Text {
+                UserText {
                     horizontal-stretch: 1;
                     text: root.patches-part;
                     color: Pal.muted;

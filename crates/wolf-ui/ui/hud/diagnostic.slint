@@ -4,6 +4,7 @@
 // the window that holds the panel or the performance pill. `SlintHud` (src/slint_hud.rs) fills the
 // rows from the engine's `HudSnapshot` and carries the presses back.
 
+import { UserText } from "../user_text.slint";
 import { HudColors, PerfPill } from "perf_pill.slint";
 import { Env } from "../palette.slint";
 
@@ -58,7 +59,7 @@ component RowView inherits Rectangle {
                 x: 0px;
                 y: (parent.height - self.height) / 2;
             }
-            label := Text {
+            label := UserText {
                 visible: !cell.has-art;
                 x: 0px;
                 text: cell.text;
@@ -80,7 +81,7 @@ component Chip inherits Rectangle {
     height: 28px;
     border-radius: 8px;
     background: root.on ? HudColors.chip-on : (touch.pressed ? #FFFFFF2E : HudColors.chip-fill);
-    label := Text {
+    label := UserText {
         text: root.text;
         color: root.on ? HudColors.chip-on-text : HudColors.text-value;
         font-size: 11px;
@@ -101,7 +102,7 @@ component Stepper inherits HorizontalLayout {
     callback step(int);
     spacing: 6px;
     alignment: start;
-    Text {
+    UserText {
         text: root.label;
         color: HudColors.text-label;
         font-size: 11px;
@@ -115,7 +116,7 @@ component Stepper inherits HorizontalLayout {
             root.step(-1);
         }
     }
-    Text {
+    UserText {
         text: root.speed + "x";
         color: root.speed > 1 ? HudColors.chip-on : HudColors.text-value;
         font-size: 12px;
@@ -304,7 +305,7 @@ export component DiagnosticPanel inherits Rectangle {
                         root.previous-page();
                     }
                 }
-                Text {
+                UserText {
                     text: root.page-text;
                     color: HudColors.text-value;
                     font-size: 12px;

@@ -2,6 +2,7 @@
 // The widgets the launcher, the settings and the HUD share: buttons, switches, sliders, fields,
 // rows and cards, and the sheet a launcher dialog is built on.
 
+import { Typeface, UserText } from "user_text.slint";
 import { ArrowRightIcon, CrossIcon, GaugeIcon, GridIcon, InfoCircleIcon, ListIcon, PlayTriangleIcon, ResetArrowIcon, SearchIcon } from "icons.slint";
 import { Env, Label, Motion, Pal, SliderTrack, Spot } from "palette.slint";
 
@@ -19,7 +20,7 @@ export component LabelView inherits Rectangle {
     clip: true;
     min-height: root.font-size * 1.35;
     preferred-height: root.font-size * (root.two-lines ? 2.7 : 1.35);
-    txt := Text {
+    txt := UserText {
         visible: !root.label.has-art;
         width: parent.width;
         height: parent.height;
@@ -51,7 +52,7 @@ export component CountPill inherits Rectangle {
     background: Pal.surface-raised;
     border-width: 1px;
     border-color: Pal.outline;
-    caption := Text {
+    caption := UserText {
         x: 8px;
         height: parent.height;
         text: root.text;
@@ -78,7 +79,7 @@ export component Btn inherits Rectangle {
     border-color: root.danger ? Pal.danger-tint : Pal.outline;
     background: !root.enabled ? Pal.surface : root.primary ? (touch.pressed ? Pal.primary-pressed : Pal.primary) : root.danger ? (touch.pressed ? Pal.danger-tint : Pal.danger-faint) : (touch.pressed ? Pal.outline-hover : Pal.surface-hi);
     animate background { duration: 120ms; }
-    Text {
+    UserText {
         text: root.text;
         color: !root.enabled ? Pal.dim : root.primary ? Pal.on-primary : root.danger ? Pal.danger : Pal.text;
         font-size: root.font-size;
@@ -119,14 +120,14 @@ export component ActionRow inherits Rectangle {
             horizontal-stretch: 1;
             alignment: center;
             spacing: 2px;
-            Text {
+            UserText {
                 text: root.text;
                 color: !root.enabled ? Pal.dim : root.primary ? Pal.on-primary : root.danger ? Pal.danger : Pal.text;
                 font-size: 15px;
                 font-weight: root.primary ? 800 : 600;
                 overflow: elide;
             }
-            if root.hint != "": Text {
+            if root.hint != "": UserText {
                 text: root.hint;
                 color: root.primary ? Pal.dim : root.hint-color;
                 font-size: 11.5px;
@@ -274,7 +275,7 @@ export component IconBtn inherits Rectangle {
             alignment: center;
             @children
         }
-        Text {
+        UserText {
             text: root.text;
             color: root.fg;
             font-size: root.font-size;
@@ -309,7 +310,7 @@ export component CtaRow inherits Rectangle {
                 fg: Pal.on-primary;
             }
         }
-        Text {
+        UserText {
             text: root.text;
             color: Pal.on-primary;
             font-size: 15px;
@@ -320,7 +321,7 @@ export component CtaRow inherits Rectangle {
         Rectangle {
             horizontal-stretch: 1;
         }
-        Text {
+        UserText {
             text: root.note;
             color: Pal.dim;
             font-size: 11px;
@@ -371,14 +372,14 @@ export component SourceActionRow inherits Rectangle {
             horizontal-stretch: 1;
             alignment: center;
             spacing: 2px;
-            Text {
+            UserText {
                 text: root.text;
                 color: Pal.text;
                 font-size: 15px;
                 font-weight: 700;
                 overflow: elide;
             }
-            Text {
+            UserText {
                 text: root.hint;
                 color: Pal.muted;
                 font-size: 12px;
@@ -442,6 +443,7 @@ export component SearchField inherits Rectangle {
         vertical-alignment: center;
     }
     input := TextInput {
+        font-family: Typeface.family-for(self.text);
         x: 40px;
         width: max(parent.width - 40px - root.reserve - 8px, 20px);
         height: parent.height;
@@ -510,7 +512,7 @@ export component FieldBox inherits Rectangle {
     background: Pal.surface;
     border-width: 1px;
     border-color: input.has-focus ? Pal.outline-hover : Pal.outline;
-    if root.text == "": Text {
+    if root.text == "": UserText {
         x: 12px;
         width: parent.width - 24px;
         height: parent.height;
@@ -521,6 +523,7 @@ export component FieldBox inherits Rectangle {
         overflow: elide;
     }
     input := TextInput {
+        font-family: Typeface.family-for(self.text);
         x: 12px;
         width: parent.width - 24px;
         height: parent.height;
@@ -696,7 +699,7 @@ export component Hint inherits HorizontalLayout {
             background: Pal.surface-raised;
             border-width: 1px;
             border-color: Pal.outline;
-            keycap := Text {
+            keycap := UserText {
                 x: 6px;
                 height: parent.height;
                 text: root.key;
@@ -707,7 +710,7 @@ export component Hint inherits HorizontalLayout {
             }
         }
     }
-    Text {
+    UserText {
         text: root.action;
         color: Pal.dim;
         font-size: 11px;
@@ -757,7 +760,7 @@ export component SheetTitle inherits VerticalLayout {
         font-size: 18px;
         weight: 700;
     }
-    if root.subtitle != "": Text {
+    if root.subtitle != "": UserText {
         text: root.subtitle;
         color: Pal.dim;
         font-size: 11.5px;
@@ -922,7 +925,7 @@ export component Stepper inherits Rectangle {
                 }
             }
         }
-        Text {
+        UserText {
             horizontal-stretch: 1;
             text: root.model[root.current-index];
             color: Pal.text;
@@ -986,7 +989,7 @@ export component ModalButton inherits Rectangle {
                 fg: Pal.text;
             }
         }
-        Text {
+        UserText {
             text: root.text;
             color: root.primary ? Pal.on-primary : Pal.text;
             font-size: 13px;
@@ -1072,7 +1075,7 @@ export component Section inherits VerticalLayout {
     // A little inside the card's rounded corner.
     HorizontalLayout {
         padding-left: 4px;
-        Text {
+        UserText {
             text: root.title;
             color: Pal.muted;
             font-size: 11px;
@@ -1097,13 +1100,13 @@ export component Row inherits HorizontalLayout {
     VerticalLayout {
         horizontal-stretch: 1;
         alignment: center;
-        Text {
+        UserText {
             text: root.label;
             color: Pal.text;
             font-size: 14px;
             overflow: elide;
         }
-        if root.hint != "": Text {
+        if root.hint != "": UserText {
             text: root.hint;
             color: Pal.muted;
             font-size: 11px;
@@ -1181,7 +1184,7 @@ export component SegmentedChoice inherits Rectangle {
                     root.place(self.x, self.width);
                 }
             }
-            name := Text {
+            name := UserText {
                 text: option;
                 color: i == root.current-index ? Pal.on-primary : (touch.pressed ? Pal.text : Pal.muted);
                 font-size: 12px;
@@ -1231,7 +1234,7 @@ export component ChoiceRow inherits VerticalLayout {
     spacing: 6px;
     if root.block: HorizontalLayout {
         spacing: 8px;
-        Text {
+        UserText {
             text: root.label;
             color: Pal.text;
             font-size: 14px;
@@ -1246,7 +1249,7 @@ export component ChoiceRow inherits VerticalLayout {
                 fg: Pal.muted;
             }
         }
-        if root.badge != "": Text {
+        if root.badge != "": UserText {
             text: root.badge;
             color: Pal.muted;
             font-size: 11.5px;
@@ -1260,7 +1263,7 @@ export component ChoiceRow inherits VerticalLayout {
         options: root.options;
         current-index <=> root.current-index;
     }
-    if root.block && root.caption != "": Text {
+    if root.block && root.caption != "": UserText {
         text: root.caption;
         color: Pal.muted;
         font-size: 11.5px;
@@ -1268,7 +1271,7 @@ export component ChoiceRow inherits VerticalLayout {
     }
     if !root.block: HorizontalLayout {
         spacing: 12px;
-        Text {
+        UserText {
             text: root.label;
             color: Pal.text;
             font-size: 14px;
@@ -1324,7 +1327,7 @@ export component SliderTile inherits VerticalLayout {
     padding-bottom: 6px;
     HorizontalLayout {
         spacing: 10px;
-        Text {
+        UserText {
             text: root.label;
             color: Pal.text;
             font-size: 14px;
@@ -1342,7 +1345,7 @@ export component SliderTile inherits VerticalLayout {
             border-radius: 6px;
             border-width: 1px;
             border-color: Pal.outline;
-            Text {
+            UserText {
                 text: root.value-text;
                 color: Pal.text;
                 font-size: 12px;
@@ -1352,7 +1355,7 @@ export component SliderTile inherits VerticalLayout {
             }
         }
     }
-    if root.hint != "": Text {
+    if root.hint != "": UserText {
         text: root.hint;
         color: Pal.muted;
         font-size: 11px;
@@ -1360,7 +1363,7 @@ export component SliderTile inherits VerticalLayout {
     }
     HorizontalLayout {
         spacing: 4px;
-        if root.min-label != "": Text {
+        if root.min-label != "": UserText {
             text: root.min-label;
             color: Pal.dim;
             font-size: 11px;
@@ -1377,7 +1380,7 @@ export component SliderTile inherits VerticalLayout {
             preferred-width: 0px;
             min-width: 90px;
         }
-        if root.max-label != "": Text {
+        if root.max-label != "": UserText {
             text: root.max-label;
             color: Pal.dim;
             font-size: 11px;
@@ -1408,7 +1411,7 @@ export component InfoBanner inherits Rectangle {
                 fg: Pal.muted;
             }
         }
-        Text {
+        UserText {
             horizontal-stretch: 1;
             text: root.text;
             color: Pal.muted;

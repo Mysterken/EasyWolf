@@ -2,6 +2,7 @@
 // The in-game settings, a slide-over drawer over a dimmed game (see the pages beside it).
 // `SlintOverlay` (src/slint_overlay.rs) drives it.
 
+import { UserText } from "../user_text.slint";
 import { Palette } from "std-widgets.slint";
 import { SlidersBadgeIcon } from "../icons.slint";
 import { GamepadRow, Motion, Pal, Shown, SliderTrack, Spot } from "../palette.slint";
@@ -308,7 +309,7 @@ export component SettingsModal inherits Window {
             border-radius: 4px;
             background: Pal.primary;
         }
-        Text {
+        UserText {
             x: 36px;
             y: (root.header - self.height) / 2;
             width: back-badge.x - 8px - self.x;
@@ -390,7 +391,7 @@ export component SettingsModal inherits Window {
                         fg: Pal.muted;
                     }
                 }
-                Text {
+                UserText {
                     text: root.context-eyebrow;
                     color: Pal.muted;
                     font-size: 10px;
@@ -399,7 +400,7 @@ export component SettingsModal inherits Window {
                     vertical-alignment: center;
                     overflow: elide;
                 }
-                Text {
+                UserText {
                     horizontal-stretch: 1;
                     text: root.context-subtitle;
                     color: Pal.text;

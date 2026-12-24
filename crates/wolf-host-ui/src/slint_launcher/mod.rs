@@ -512,6 +512,13 @@ pub(crate) fn cell_scale_for(logical: f32, scale: f32, has_face: bool) -> u32 {
     cells.min(16)
 }
 
+/// Whether [`text_art`] has a glyph for every letter of `text`: the face's, else the built-in
+/// font's (ASCII and Japanese). A text with another letter is left to Slint and the system's fonts.
+pub(crate) fn art_draws(text: &str, font: Option<&wolf_render::FontFace>) -> bool {
+    text.chars()
+        .all(|c| font.is_some_and(|face| face.has_glyph(c)) || wolf_render::font::has_glyph(c))
+}
+
 /// The most pixels wide a rasterized text is.
 const MAX_ART_WIDTH: u32 = 4096;
 
@@ -654,6 +661,7 @@ impl SlintLauncher {
         // changed is drawn again.
         slint_platform::next_window_reuses_buffer();
         let ui = LauncherWindow::new().expect("the launcher is instantiated");
+        slint_platform::use_system_fonts_where_needed(&ui.global::<wolf_ui::Typeface<'_>>());
         let window = slint_platform::take_new_window();
         window.dispatch_event(WindowEvent::WindowActiveChanged(true));
         let events = Rc::new(RefCell::new(Vec::new()));

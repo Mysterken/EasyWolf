@@ -1,0 +1,12 @@
+// Text that comes from the player's system or a game: paths, file names, titles, messages.
+// The menu face is baked in with the letters of the menus only, so a text with any other letter is
+// drawn with the system's fonts. The host says which.
+
+export global Typeface {
+    // The family for this text: empty for the menu face.
+    pure callback family-for(string) -> string;
+}
+
+export component UserText inherits Text {
+    font-family: Typeface.family-for(self.text);
+}

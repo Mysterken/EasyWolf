@@ -30,3 +30,20 @@
 )]
 
 slint::include_modules!();
+
+include!(concat!(env!("OUT_DIR"), "/menu_chars.rs"));
+
+/// A family no window bakes in, so that Slint draws a text of it with the system's fonts.
+const SYSTEM_FAMILY: &str = "EasyWolf system text";
+
+/// What the `Typeface` global of a window answers for `text`: the menu face when it has every letter, else
+/// the system's fonts, which each supply the letters they have.
+#[must_use]
+pub fn family_for(text: &str) -> slint::SharedString {
+    let held = |c: char| c.is_control() || MENU_CHARS.binary_search(&c).is_ok();
+    if text.chars().all(held) {
+        slint::SharedString::default()
+    } else {
+        SYSTEM_FAMILY.into()
+    }
+}

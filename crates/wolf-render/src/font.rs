@@ -146,6 +146,13 @@ fn misaki_glyph(c: char) -> Option<&'static [u8; 8]> {
     None
 }
 
+/// Whether the built-in font has a glyph for `c`; [`glyph`] draws [`REPLACEMENT_CHAR`] for one
+/// it lacks.
+#[must_use]
+pub fn has_glyph(c: char) -> bool {
+    matches!(c, ' '..='~') || symbol_glyph(c).is_some() || misaki_glyph(c).is_some()
+}
+
 /// The 8 rows of `c`'s glyph. Printable ASCII (`' '..='~'`) is looked up
 /// in `O(1)`. Japanese CJK characters (Hiragana, Katakana, Kanji, fullwidth symbols)
 /// are resolved from the built-in Misaki 8x8 font via binary search.

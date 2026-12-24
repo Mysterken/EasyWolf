@@ -3,6 +3,7 @@
 // the details, the library options and the questions. Each one is a `Sheet` whose properties
 // `LauncherWindow` binds to its own, so that the host talks to the window alone.
 
+import { UserText } from "../user_text.slint";
 import { ArchiveBoxIcon, ArrowRightIcon, ChevronIcon, FloppyIcon, FolderIcon, GamepadGlyph, GearIcon, PencilIcon, PuzzleIcon, ResetArrowIcon, StarIcon, TrashIcon } from "../icons.slint";
 import { Thumb } from "game_card.slint";
 import { GameItem, Label, OptionItem, Pal, PatchItem, Spot } from "../palette.slint";
@@ -339,14 +340,14 @@ export component ActionSheet inherits Sheet {
                     horizontal-stretch: 1;
                     alignment: center;
                     spacing: 1px;
-                    Text {
+                    UserText {
                         text: root.favorite-row-text;
                         color: Pal.text;
                         font-size: 14px;
                         font-weight: 700;
                         overflow: elide;
                     }
-                    Text {
+                    UserText {
                         text: root.action-item.is-favorite ? "Take this game off your favorites" : "Pin this game to your favorites";
                         color: Pal.muted;
                         font-size: 11.5px;
@@ -477,7 +478,7 @@ export component ActionSheet inherits Sheet {
                             width: saves-badge.preferred-width + 16px;
                             border-radius: 6px;
                             background: Pal.amber-tint;
-                            saves-badge := Text {
+                            saves-badge := UserText {
                                 x: 8px;
                                 height: parent.height;
                                 text: root.action-item.saves-count + (root.action-item.saves-count == 1 ? " Save" : " Saves");
@@ -529,7 +530,7 @@ export component ActionSheet inherits Sheet {
                     HorizontalLayout {
                         height: 32px;
                         spacing: 8px;
-                        Text {
+                        UserText {
                             horizontal-stretch: 1;
                             text: root.saves-summary;
                             color: Pal.muted;
@@ -597,7 +598,7 @@ export component ActionSheet inherits Sheet {
                             background: Pal.surface;
                             border-width: 1px;
                             border-color: Pal.outline;
-                            patches-badge := Text {
+                            patches-badge := UserText {
                                 x: 8px;
                                 height: parent.height;
                                 text: root.action-item.patches-count + " Active";
@@ -679,7 +680,7 @@ export component ActionSheet inherits Sheet {
                                 padding-right: root.patch-pad;
                                 spacing: root.patch-gap;
                                 // Where the patch is in the order: #1 is applied first.
-                                Text {
+                                UserText {
                                     width: 26px;
                                     text: "#" + (patch.order + 1);
                                     color: Pal.muted;
@@ -696,7 +697,7 @@ export component ActionSheet inherits Sheet {
                                         font-size: 14px;
                                         weight: 600;
                                     }
-                                    Text {
+                                    UserText {
                                         text: (patch.enabled ? "Active" : "Disabled") + " - Priority " + (patch.order + 1) + " of " + root.patch-items.length;
                                         color: patch.enabled ? Pal.text : Pal.dim;
                                         font-size: 11.5px;
@@ -782,7 +783,7 @@ export component ActionSheet inherits Sheet {
                     vertical-alignment: center;
                     overflow: elide;
                 }
-                Text {
+                UserText {
                     text: root.action-item.is-installable ? "Delete archive" : root.action-item.source-label == "Archive" ? "Deletes .zip \u{2022} keeps saves" : "Deletes files \u{2022} keeps saves";
                     color: Pal.dim;
                     font-size: 11.5px;
@@ -834,7 +835,7 @@ export component AddGameSheet inherits Sheet {
                 }
             }
         }
-        if root.home != "": Text {
+        if root.home != "": UserText {
             text: root.home;
             color: Pal.muted;
             font-size: 12px;
@@ -928,7 +929,7 @@ export component DetailsSheet inherits Sheet {
                 background: Pal.surface-well;
                 border-width: 1px;
                 border-color: Pal.outline;
-                engine-text := Text {
+                engine-text := UserText {
                     x: 10px;
                     height: parent.height;
                     text: "Engine: " + root.action-item.engine-label;
@@ -952,7 +953,7 @@ export component DetailsSheet inherits Sheet {
                 background: Pal.surface-well;
                 border-width: 1px;
                 border-color: Pal.outline;
-                controls-text := Text {
+                controls-text := UserText {
                     x: 10px;
                     width: parent.width - 20px;
                     height: parent.height;
@@ -1259,7 +1260,7 @@ export component ConfirmRemoveSheet inherits Sheet {
                 vertical-alignment: center;
             }
         }
-        Text {
+        UserText {
             text: root.confirm-item.remove-note;
             color: Pal.muted;
             font-size: 12.5px;
@@ -1434,7 +1435,7 @@ export component SharedFolderSheet inherits Sheet {
             font-weight: 700;
             wrap: word-wrap;
         }
-        Text {
+        UserText {
             text: root.shared-ask-text;
             color: Pal.muted;
             font-size: 12.5px;
@@ -1485,7 +1486,7 @@ export component PostExtractSheet inherits Sheet {
     VerticalLayout {
         padding: 20px;
         spacing: 8px;
-        Text {
+        UserText {
             text: root.post-extract-heading;
             color: Pal.text;
             font-size: 17px;
@@ -1503,7 +1504,7 @@ export component PostExtractSheet inherits Sheet {
             wrap: word-wrap;
             vertical-stretch: 1;
         }
-        Text {
+        UserText {
             text: root.post-extract-archive-path;
             color: Pal.dim;
             font-size: 11px;
@@ -1556,7 +1557,7 @@ export component ConfirmDuplicateSheet inherits Sheet {
     VerticalLayout {
         padding: 20px;
         spacing: 8px;
-        Text {
+        UserText {
             height: 24px;
             text: root.duplicate-exact ? "Already in Your Library" : "Game Already Added";
             color: Pal.text;
@@ -1625,14 +1626,14 @@ component PlatformRow inherits RowBox {
         horizontal-stretch: 1;
         alignment: center;
         spacing: 1px;
-        Text {
+        UserText {
             text: root.title;
             color: Pal.text;
             font-size: 14px;
             font-weight: 700;
             overflow: elide;
         }
-        Text {
+        UserText {
             text: root.note;
             color: Pal.muted;
             font-size: 11.5px;
@@ -1663,7 +1664,7 @@ component ProfileSwitch inherits RowBox {
     clicked => {
         root.on = !root.on;
     }
-    Text {
+    UserText {
         horizontal-stretch: 1;
         text: root.title;
         color: Pal.text;
@@ -1884,7 +1885,7 @@ export component ExportSheet inherits Sheet {
                         }
                     }
                 }
-                Text {
+                UserText {
                     height: 16px;
                     text: root.export-summary;
                     color: Pal.dim;
@@ -1947,7 +1948,7 @@ export component ExportSheet inherits Sheet {
                     visible: root.export-android;
                     height: root.export-android ? 60px : 0px;
                     spacing: 4px;
-                    Text {
+                    UserText {
                         height: 16px;
                         text: root.export-key == "" ? "Android Signing Key: Auto Creator Key" : "Android Signing Key (PEM file)";
                         color: Pal.muted;
@@ -1975,7 +1976,7 @@ export component ExportSheet inherits Sheet {
                             font-weight: 700;
                             overflow: elide;
                         }
-                        Text {
+                        UserText {
                             text: root.preset-names[root.export-preset] + " · the easywolf.toml the builds get";
                             color: Pal.muted;
                             font-size: 11.5px;
@@ -2003,7 +2004,7 @@ export component ExportSheet inherits Sheet {
                             root.export-preset-picked(index);
                         }
                     }
-                    Text {
+                    UserText {
                         text: root.preset-notes[root.export-preset];
                         color: Pal.dim;
                         font-size: 11.5px;
@@ -2165,7 +2166,7 @@ export component ExportSheet inherits Sheet {
                     }
                     HorizontalLayout {
                         spacing: 12px;
-                        Text {
+                        UserText {
                             horizontal-stretch: 1;
                             text: root.export-profile-status;
                             color: root.export-profile-failed ? Pal.danger : Pal.muted;
@@ -2199,7 +2200,7 @@ export component ExportSheet inherits Sheet {
                 border-color: root.export-state == 3 ? Pal.danger-tint : Pal.outline;
                 background: root.export-state == 3 ? Pal.danger-faint : Pal.surface-well;
                 clip: true;
-                Text {
+                UserText {
                     x: 10px;
                     y: 8px;
                     width: parent.width - 20px;
@@ -2288,7 +2289,7 @@ export component DropOfferSheet inherits Sheet {
                 }
             }
         }
-        Text {
+        UserText {
             height: 36px;
             text: root.drop-title;
             color: Pal.muted;

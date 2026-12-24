@@ -842,6 +842,7 @@ impl SlintOverlay {
     ) -> Self {
         slint_platform::install();
         let ui = SettingsModal::new().expect("the settings modal is instantiated");
+        slint_platform::use_system_fonts_where_needed(&ui.global::<wolf_ui::Typeface<'_>>());
         let window = slint_platform::take_new_window();
         let events = Rc::new(RefCell::new(Vec::new()));
         let on = |event: SlintEvent| {

@@ -6,6 +6,7 @@
 // chrome for itself (it drags the controls). `SlintTouchEditor` (src/slint_editor.rs) fills the
 // properties and carries the presses back.
 
+import { UserText } from "../user_text.slint";
 import { Pal } from "../palette.slint";
 import { ModalButton } from "../widgets.slint";
 
@@ -39,13 +40,13 @@ component Stepper2 inherits Rectangle {
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
-            Text {
+            UserText {
                 text: root.title;
                 color: Pal.muted;
                 font-size: 9px;
                 horizontal-alignment: center;
             }
-            Text {
+            UserText {
                 text: root.value;
                 color: Pal.text;
                 font-size: 13px;
@@ -72,7 +73,7 @@ component Chip inherits Rectangle {
     background: root.active ? Pal.primary : touch.pressed ? Pal.outline-hover : Pal.surface-hi;
     border-width: 1px;
     border-color: Pal.outline;
-    Text {
+    UserText {
         text: root.text;
         color: root.active ? Pal.on-primary : Pal.text;
         font-size: 13px;
@@ -265,7 +266,7 @@ export component TouchEditor inherits Window {
                     }
                 }
             }
-            if root.status != "": Text {
+            if root.status != "": UserText {
                 text: root.status;
                 color: Pal.muted;
                 font-size: 11px;
@@ -374,7 +375,7 @@ export component TouchEditor inherits Window {
             border-color: Pal.outline;
             // Keeps a press on the sheet from reaching the backdrop.
             TouchArea { }
-            Text {
+            UserText {
                 x: 12px;
                 y: 8px;
                 text: root.popup-title + (root.popup-pages > 1 ? "  (" + (root.popup-page + 1) + "/" + root.popup-pages + ")" : "");
@@ -391,7 +392,7 @@ export component TouchEditor inherits Window {
                 background: Pal.surface-well;
                 border-width: 1px;
                 border-color: root.popup-query == "" ? Pal.outline : Pal.primary;
-                Text {
+                UserText {
                     x: 10px;
                     width: parent.width - 20px;
                     text: root.popup-query == "" ? "Type or press key…" : root.popup-query + "|";

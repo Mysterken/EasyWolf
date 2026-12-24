@@ -223,6 +223,7 @@ impl SlintTouchEditor {
     pub fn new() -> Self {
         slint_platform::install();
         let ui = TouchEditor::new().expect("the touch editor is instantiated");
+        slint_platform::use_system_fonts_where_needed(&ui.global::<wolf_ui::Typeface<'_>>());
         let window = slint_platform::take_new_window();
         let events = Rc::new(RefCell::new(Vec::new()));
         let items = Rc::new(VecModel::default());

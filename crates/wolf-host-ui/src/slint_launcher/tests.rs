@@ -1917,3 +1917,60 @@ fn the_extract_row_and_the_duplicate_sheet_report_their_answers() {
     assert_eq!(launcher.take_events(), [LauncherUiEvent::DuplicateCancel]);
     assert!(!launcher.has_dialog());
 }
+
+/// Whether this machine can be expected to have a Japanese font. Windows and macOS ship one;
+/// a Linux machine may have none, and fontconfig is asked.
+fn has_a_japanese_font() -> bool {
+    if cfg!(any(windows, target_os = "macos", target_os = "android")) {
+        return true;
+    }
+    std::process::Command::new("fc-list")
+        .arg(":lang=ja")
+        .output()
+        .is_ok_and(|found| !found.stdout.is_empty())
+}
+
+#[test]
+fn a_japanese_folder_path_is_drawn_with_no_blank_letter() {
+    if !has_a_japanese_font() {
+        eprintln!("skipped: this machine has no Japanese font");
+        return;
+    }
+    let (width, height) = (1280, 720);
+    let mut launcher = SlintLauncher::new();
+    launcher.set_games(&[], Vec::new());
+    launcher.resize(width, height);
+    // An empty library shows the folder it looks in.
+    let mut draw = |home: &str| {
+        launcher.set_home(Some(home));
+        launcher.refresh();
+        let mut pixels = vec![0; (width * height) as usize];
+        launcher.render(&mut pixels, width, height);
+        pixels
+    };
+    // An ideographic space is laid out by the same fonts and leaves no ink.
+    let blank = draw("\u{3000}");
+    let mut seen: Vec<(char, Vec<u32>)> = Vec::new();
+    for letter in "ゲーム置場の物語庭星降る".chars() {
+        if seen.iter().any(|&(other, _)| other == letter) {
+            continue;
+        }
+        let frame = draw(&letter.to_string());
+        assert!(frame != blank, "{letter} is blank");
+        // A missing-glyph box would look the same for every letter.
+        for (other, earlier) in &seen {
+            assert!(frame != *earlier, "{letter} is drawn as {other} is");
+        }
+        seen.push((letter, frame));
+    }
+}
+
+#[test]
+fn a_title_the_image_fonts_lack_letters_for_is_left_to_the_system_fonts() {
+    let launcher = SlintLauncher::new();
+    let label = |text: &str| launcher.label(text, 14.0, WHITE);
+    // The built-in font has Japanese, so it is drawn as an image; it has no Hangul.
+    assert!(label("星降る庭").has_art);
+    assert!(!label("별의 정원").has_art);
+    assert_eq!(label("별의 정원").text, "별의 정원");
+}

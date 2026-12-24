@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use skrifa::{FontRef, MetadataProvider};
@@ -16,7 +17,8 @@ fn main() {
     check_embedded_glyphs();
 }
 
-/// Fails the build if the generated code holds a glyph that is not from [`FONT`]. Slint takes a
+/// Fails the build if the generated code holds a glyph that is not from [`FONT`], and writes the
+/// characters it does hold for `menu_face_covers`. Slint takes a
 /// character the face lacks, or another face altogether (`SLINT_DEFAULT_FONT`, a window with no
 /// `default-font-family`), from the fonts of the build machine.
 fn check_embedded_glyphs() {
@@ -31,6 +33,8 @@ fn check_embedded_glyphs() {
         faces.peek().is_some(),
         "no embedded font found in the generated code: update the glyph check in build.rs"
     );
+    // What every embedded size of the face has.
+    let mut held: Option<BTreeSet<char>> = None;
     for face in faces {
         let family = face.split('"').nth(1).unwrap_or_default();
         assert_eq!(
@@ -38,14 +42,25 @@ fn check_embedded_glyphs() {
             "the build embeds a font of this machine: give every window \
              `default-font-family: \"{FAMILY}\"` and unset SLINT_DEFAULT_FONT"
         );
-        for character in character_map(face) {
+        let characters: BTreeSet<char> = character_map(face).into_iter().collect();
+        for &character in &characters {
             assert!(
                 charmap.map(character).is_some(),
                 "{FONT} lacks U+{:04X}, which a system font would supply",
                 u32::from(character)
             );
         }
+        held = Some(match held {
+            Some(held) => &held & &characters,
+            None => characters,
+        });
     }
+    let held: Vec<char> = held.unwrap_or_default().into_iter().collect();
+    std::fs::write(
+        out.join("menu_chars.rs"),
+        format!("const MENU_CHARS: &[char] = &{held:?};\n"),
+    )
+    .expect("writes the menu characters");
 }
 
 /// The characters of the `[char; N]` literal that follows a face's name.

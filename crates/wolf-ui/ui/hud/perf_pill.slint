@@ -5,6 +5,8 @@
 // fixed-width columns, each figure right-aligned in its own, so a figure that changes never moves
 // the others. `SlintHud` (src/slint_hud.rs) sizes the window to the pill and sets the texts.
 
+import { UserText } from "../user_text.slint";
+
 export global HudColors {
     // The acrylic of the pill and its hairline.
     out property <color> pill-fill: #0B1220B3;
@@ -46,13 +48,13 @@ component PerfColumn inherits HorizontalLayout {
     in property <string> value;
     in property <length> value-width: 48px;
     spacing: 3px;
-    Text {
+    UserText {
         text: root.label;
         color: HudColors.text-label;
         font-size: 11px;
         vertical-alignment: center;
     }
-    Text {
+    UserText {
         text: root.value;
         width: root.value-width;
         color: HudColors.text-value;
@@ -96,7 +98,7 @@ export component PerfPill inherits Rectangle {
         padding-bottom: 5px;
         spacing: 2px;
         alignment: center;
-        Text {
+        UserText {
             text: root.headline;
             color: HudColors.fps-color(root.fps, root.target-fps);
             font-size: 13px;

@@ -166,6 +166,7 @@ impl SlintHud {
     pub fn new() -> Self {
         slint_platform::install();
         let ui = DeveloperHud::new().expect("the developer HUD is instantiated");
+        slint_platform::use_system_fonts_where_needed(&ui.global::<wolf_ui::Typeface<'_>>());
         let window = slint_platform::take_new_window();
         let events = Rc::new(RefCell::new(Vec::new()));
         let on = |event: HudEvent| {
@@ -713,6 +714,15 @@ struct Art<'a> {
 }
 
 impl Art<'_> {
+    /// Whether [`Self::image`] has a glyph for every letter of `text`; one with another letter is
+    /// left to Slint and the system's fonts.
+    fn draws(&self, text: &str) -> bool {
+        text.chars().all(|c| {
+            glyph_face(c, self.font, self.engine).0 != GlyphSource::Bitmap
+                || wolf_render::font::has_glyph(c)
+        })
+    }
+
     /// `text` rasterized in white on one line, for the component to tint.
     fn image(&mut self, text: &str) -> Image {
         let (font, engine, scale) = (self.font, self.engine, self.scale);
@@ -878,7 +888,8 @@ fn cell_data(row: &HudRow, art: &mut Art<'_>) -> HudRowData {
             };
             // Slint draws only the glyphs it was built with; the rest is rasterized here in white
             // and tinted by the component.
-            let image = (!is_embedded_text(&cell.text)).then(|| art.image(&cell.text));
+            let image = (!is_embedded_text(&cell.text) && art.draws(&cell.text))
+                .then(|| art.image(&cell.text));
             HudCellData {
                 text: SharedString::from(cell.text.as_str()),
                 tone,
