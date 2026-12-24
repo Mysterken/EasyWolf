@@ -83,6 +83,19 @@ def get_build_env():
     return env
 
 
+def alias_readme_pages(docs_dir: Path, book_dir: Path):
+    """Give each directory's README page its README.html name as well.
+
+    mdBook writes `dir/README.md` as `dir/index.html` but turns a link to it
+    into `dir/README.html`.
+    """
+    for readme in docs_dir.rglob("README.md"):
+        directory = book_dir / readme.parent.relative_to(docs_dir)
+        if book_dir in readme.parents or not (directory / "index.html").exists():
+            continue
+        shutil.copy2(directory / "index.html", directory / "README.html")
+
+
 def build_mdbook(env):
     print("==> [1/4] Building mdBook documentation...")
     _, repo_url, _, base_path = get_site_config(env)
@@ -94,12 +107,6 @@ def build_mdbook(env):
     }
     cmd = ["mdbook", "build", str(DOCS_DIR)]
     subprocess.run(cmd, env=mdbook_env, check=True)
-
-    # Alias schemas/README.html -> schemas/index.html to prevent 404s
-    schemas_index = BOOK_DIR / "schemas" / "index.html"
-    schemas_readme = BOOK_DIR / "schemas" / "README.html"
-    if schemas_index.exists() and not schemas_readme.exists():
-        shutil.copy2(schemas_index, schemas_readme)
 
 
 def assemble_web_player(env, rebuild: bool = True):
@@ -488,6 +495,7 @@ def assemble_llm_docs():
         return
 
     BOOK_DIR.mkdir(parents=True, exist_ok=True)
+    alias_readme_pages(DOCS_DIR, BOOK_DIR)
     sections = parse_summary_sections(summary_path)
     seen_paths: set[str] = set()
     ordered_pages: list[tuple[str, Path]] = []

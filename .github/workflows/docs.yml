@@ -9,6 +9,9 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/docs.yml"
+      - "README.md"
+      - "tools/build_docs.py"
+      - "tools/check_portal_links.py"
   # The coverage dashboard is rebuilt by this weekly run; a push reuses the last one.
   schedule:
     - cron: "23 5 * * 1"
@@ -353,6 +356,9 @@ jobs:
           test -s docs/public/book/llms-formats.txt || { echo "missing llms-formats.txt" >&2; exit 1; }
           test -s docs/public/book/llms-guides.txt || { echo "missing llms-guides.txt" >&2; exit 1; }
           test -s docs/public/book/architecture.md || { echo "missing raw markdown mirror" >&2; exit 1; }
+
+      - name: Check internal links
+        run: python3 tools/check_portal_links.py
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
