@@ -463,7 +463,9 @@ fn draw_dpad(canvas: &mut Canvas, layout: &HudLayout, view: &DpadView) {
 /// Draws the directional control of `style` on the circle `dpad`, as `view` holds it.
 fn draw_dpad_at(canvas: &mut Canvas, dpad: &Circle, style: DpadStyle, view: &DpadView) {
     match style {
-        DpadStyle::Cross4Way => draw_dpad_cross(canvas, dpad, view.directions),
+        DpadStyle::Automatic | DpadStyle::Cross4Way => {
+            draw_dpad_cross(canvas, dpad, view.directions);
+        }
         DpadStyle::Octagon8Way => draw_dpad_octagon(canvas, dpad, view.directions),
         DpadStyle::Joystick | DpadStyle::DynamicJoystick => {
             draw_virtual_joystick(canvas, dpad, view.knob);

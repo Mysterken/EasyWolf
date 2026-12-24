@@ -1626,10 +1626,11 @@ fn a_press_beside_the_card_closes_it_and_one_on_it_does_not() {
 #[test]
 fn the_dpad_style_is_shown_and_carried_back() {
     for (style, index) in [
-        (DpadStyle::Cross4Way, 0),
-        (DpadStyle::Octagon8Way, 1),
-        (DpadStyle::Joystick, 2),
-        (DpadStyle::DynamicJoystick, 3),
+        (DpadStyle::Automatic, 0),
+        (DpadStyle::Cross4Way, 1),
+        (DpadStyle::Octagon8Way, 2),
+        (DpadStyle::Joystick, 3),
+        (DpadStyle::DynamicJoystick, 4),
     ] {
         let mut settings = PlayerSettings {
             dpad_style: style,
@@ -1646,7 +1647,7 @@ fn the_dpad_style_is_shown_and_carried_back() {
     // only that.
     let mut settings = PlayerSettings::default();
     let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Controls);
-    overlay.ui.set_dpad_style(2);
+    overlay.ui.set_dpad_style(3);
     overlay.store(&mut settings, true);
     assert_eq!(
         settings,
@@ -1662,7 +1663,7 @@ fn the_dpad_style_is_shown_and_carried_back() {
     // A reset from outside is shown.
     settings.dpad_style = DpadStyle::DynamicJoystick;
     overlay.show(&settings, SettingsTab::Controls, None);
-    assert_eq!(overlay.ui.get_dpad_style(), 3);
+    assert_eq!(overlay.ui.get_dpad_style(), 4);
 }
 
 /// The names the key steppers offer, in order.

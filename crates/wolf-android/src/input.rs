@@ -289,7 +289,8 @@ pub struct PadOptions {
     /// `Classic` shows the D-pad and the buttons; `Off` shows none, so every finger is on the
     /// game.
     pub layout: PadLayout,
-    /// The directional control: a cross, an octagon, a joystick, or none (drag to walk).
+    /// The directional control: a cross, an octagon, a joystick, or none (drag to walk). Never
+    /// [`DpadStyle::Automatic`], which [`Self::for_game`] settles.
     pub style: DpadStyle,
     /// `0.10..=1.00`; the default `0.50` is the look the gamepad always had.
     pub opacity: f32,
@@ -309,11 +310,16 @@ impl Default for PadOptions {
 }
 
 impl PadOptions {
-    /// The gamepad `settings` ask for.
+    /// The gamepad `settings` ask for while no game runs.
     pub fn from_settings(settings: &PlayerSettings) -> Self {
+        Self::for_game(settings, 4)
+    }
+
+    /// The gamepad `settings` ask for in a game whose hero moves in `hero_directions` directions.
+    pub fn for_game(settings: &PlayerSettings, hero_directions: u8) -> Self {
         Self {
             layout: settings.pad_layout,
-            style: settings.dpad_style,
+            style: settings.dpad_style.for_hero_directions(hero_directions),
             opacity: settings.pad_opacity,
             scale: settings.pad_scale,
             left_handed: settings.left_handed,
@@ -536,7 +542,9 @@ impl HudLayout {
             return DpadDirections::NONE;
         }
         match self.style {
-            DpadStyle::Cross4Way => DpadDirections::of(self.dpad_direction(x, y)),
+            DpadStyle::Automatic | DpadStyle::Cross4Way => {
+                DpadDirections::of(self.dpad_direction(x, y))
+            }
             DpadStyle::Octagon8Way | DpadStyle::Joystick | DpadStyle::DynamicJoystick => {
                 DpadDirections::eight_way(dx, dy, 0.0)
             }
@@ -1149,6 +1157,11 @@ impl TouchTracker {
         self.touches
             .iter()
             .find(|touch| touch.control == TouchControl::Dpad)
+    }
+
+    /// Whether a finger holds the D-pad.
+    pub fn holds_dpad(&self) -> bool {
+        self.dpad_touch().is_some()
     }
 
     /// The arrows held on the D-pad; with several fingers on it, the first to land decides.

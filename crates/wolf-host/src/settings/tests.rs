@@ -46,7 +46,7 @@ fn default_text() -> String {
     String::from(
         "# EasyWolf Player Settings\n\
          pad_layout=classic\n\
-         dpad_style=cross_4way\n\
+         dpad_style=automatic\n\
          pad_opacity=0.50\n\
          pad_scale=1.00\n\
          left_handed=0\n\
@@ -479,6 +479,7 @@ fn missing_empty_and_blank_text_give_the_defaults() {
 #[test]
 fn the_dpad_style_is_written_and_read_in_its_own_words() {
     for (style, text) in [
+        (DpadStyle::Automatic, "automatic"),
         (DpadStyle::Cross4Way, "cross_4way"),
         (DpadStyle::Octagon8Way, "octagon_8way"),
         (DpadStyle::Joystick, "joystick"),
@@ -518,7 +519,7 @@ fn the_dpad_style_reads_its_aliases_whatever_the_case() {
 fn an_unknown_dpad_style_keeps_the_default_or_the_base() {
     assert_eq!(
         PlayerSettings::parse("dpad_style=hexagon\n").dpad_style,
-        DpadStyle::Cross4Way
+        DpadStyle::Automatic
     );
     let base = PlayerSettings {
         dpad_style: DpadStyle::Joystick,
@@ -1234,4 +1235,37 @@ fn a_ui_scale_off_the_presets_is_written_as_its_nearest_preset() {
             "{held}"
         );
     }
+}
+
+#[test]
+fn the_automatic_style_follows_the_directions_of_the_hero() {
+    let auto = DpadStyle::Automatic;
+    assert_eq!(PlayerSettings::default().dpad_style, auto);
+    assert_eq!(auto.for_hero_directions(8), DpadStyle::Octagon8Way);
+    for other in [0, 4, 6] {
+        assert_eq!(auto.for_hero_directions(other), DpadStyle::Cross4Way);
+    }
+    assert_eq!(
+        DpadStyle::Joystick.for_hero_directions(8),
+        DpadStyle::Joystick
+    );
+    // Under a finger the automatic control stays what it was; a chosen style is the chosen one.
+    let held = Some(DpadStyle::Cross4Way);
+    assert_eq!(auto.on_screen(8, held), DpadStyle::Cross4Way);
+    assert_eq!(auto.on_screen(8, None), DpadStyle::Octagon8Way);
+    assert_eq!(DpadStyle::Joystick.on_screen(8, held), DpadStyle::Joystick);
+}
+
+#[test]
+fn a_saved_cross_is_kept_under_the_automatic_default() {
+    for text in ["dpad_style=cross_4way\n", "dpad_style=4way\n"] {
+        assert_eq!(PlayerSettings::parse(text).dpad_style, DpadStyle::Cross4Way);
+    }
+    assert_eq!(PlayerSettings::parse("").dpad_style, DpadStyle::Automatic);
+    let written = PlayerSettings::default().to_text();
+    assert!(written.contains("dpad_style=automatic\n"));
+    assert_eq!(
+        PlayerSettings::parse("dpad_style=auto\n").dpad_style,
+        DpadStyle::Automatic
+    );
 }

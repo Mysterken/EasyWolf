@@ -489,6 +489,7 @@ impl Setting {
                 settings.dpad_style = cycle(
                     settings.dpad_style,
                     &[
+                        DpadStyle::Automatic,
                         DpadStyle::Cross4Way,
                         DpadStyle::Octagon8Way,
                         DpadStyle::Joystick,
@@ -702,6 +703,7 @@ impl Setting {
     pub(super) fn choice_text(self, settings: &PlayerSettings) -> String {
         let text = match self {
             Self::DpadStyle => match settings.dpad_style {
+                DpadStyle::Automatic => "Automatic",
                 DpadStyle::Cross4Way => "4-Way",
                 DpadStyle::Octagon8Way => "8-Way",
                 DpadStyle::Joystick => "Joystick",

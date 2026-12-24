@@ -264,20 +264,21 @@ fn choices_cycle_with_wrap_around() {
     nav(&mut overlay, &mut settings, SettingsNav::Confirm);
     assert_eq!(settings.pad_layout, PadLayout::Off);
 
-    // The control type is the row under it, four choices that wrap both ways.
+    // The control type is the row under it, five choices that wrap both ways.
     for _ in 0..controls_row(Setting::DpadStyle) - controls_row(Setting::PadLayout) {
         nav(&mut overlay, &mut settings, SettingsNav::Down);
     }
-    assert_eq!(settings.dpad_style, DpadStyle::Cross4Way);
+    assert_eq!(settings.dpad_style, DpadStyle::Automatic);
     nav(&mut overlay, &mut settings, SettingsNav::Left);
     assert_eq!(settings.dpad_style, DpadStyle::DynamicJoystick);
     nav(&mut overlay, &mut settings, SettingsNav::Right);
-    assert_eq!(settings.dpad_style, DpadStyle::Cross4Way);
+    assert_eq!(settings.dpad_style, DpadStyle::Automatic);
     for expected in [
+        DpadStyle::Cross4Way,
         DpadStyle::Octagon8Way,
         DpadStyle::Joystick,
         DpadStyle::DynamicJoystick,
-        DpadStyle::Cross4Way,
+        DpadStyle::Automatic,
     ] {
         nav(&mut overlay, &mut settings, SettingsNav::Confirm);
         assert_eq!(settings.dpad_style, expected);

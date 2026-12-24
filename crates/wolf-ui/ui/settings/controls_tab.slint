@@ -131,7 +131,10 @@ export component ControlsTab inherits Page {
                 avail: root.row-width;
                 label: "Control Type";
                 option-width: 70px;
-                options: ["4-Way", "8-Way", "Joystick", "Dynamic Joystick"];
+                // A phone held upright has no room for the whole names.
+                options: root.row-width < 420px
+                    ? ["Auto", "4-Way", "8-Way", "Stick", "Dynamic"]
+                    : ["Automatic", "4-Way", "8-Way", "Joystick", "Dynamic Joystick"];
                 current-index <=> root.dpad-style;
             }
         }

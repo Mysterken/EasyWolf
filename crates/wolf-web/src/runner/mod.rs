@@ -296,9 +296,20 @@ impl Runner {
     /// properties and attributes of the root element, which the style sheet reads.
     pub(super) fn dress_pad(&mut self) {
         let controls = self.session.policy().controls();
-        let look = PadLook::from_settings(self.session.settings())
+        let settings = self.session.settings();
+        let directions = self.host.events.character_settings.directions;
+        let mut look = PadLook::for_game(settings, directions)
             .with_buttons(controls.pad_buttons())
             .with_touch_layout(*controls.touch_layout());
+        // A game that changes its movement never swaps the control under the finger on it (the
+        // page marks a held D-pad `data-pressed`).
+        let held = self
+            .document
+            .query_selector("[data-dpad][data-pressed]")
+            .ok()
+            .flatten()
+            .and_then(|_| self.pad_look.as_ref().map(|shown| shown.style));
+        look.style = settings.dpad_style.on_screen(directions, held);
         if self.pad_look.as_ref() == Some(&look) {
             return;
         }

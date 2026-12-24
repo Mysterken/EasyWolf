@@ -146,8 +146,11 @@ impl SettingText for PadLayout {
 /// The directional control presented on touch screens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DpadStyle {
-    /// Classic 4-directional cross (Up, Down, Left, Right).
+    /// The cross or the octagon, as the running game moves its hero
+    /// ([`Self::for_hero_directions`]).
     #[default]
+    Automatic,
+    /// Classic 4-directional cross (Up, Down, Left, Right).
     Cross4Way,
     /// 8-directional faceted D-pad supporting true diagonal hero movement.
     Octagon8Way,
@@ -158,6 +161,7 @@ pub enum DpadStyle {
 }
 
 text_enum!(DpadStyle {
+    Automatic => "automatic" | "auto",
     Cross4Way => "cross_4way" | "4way" | "cross" | "classic",
     Octagon8Way => "octagon_8way" | "8way" | "octagon",
     Joystick => "joystick" | "stick" | "analog",
@@ -165,8 +169,30 @@ text_enum!(DpadStyle {
 });
 
 impl DpadStyle {
-    /// The style as the settings file writes it (`cross_4way`, `octagon_8way`, `joystick`,
-    /// `dynamic_joystick`), which a front end may also use as a name.
+    /// The control to draw and read for a game whose hero moves in `directions` directions
+    /// (Game.dat's "Character Movement Direction"; 4 with no game): [`Self::Automatic`] is the
+    /// octagon at 8 and the cross otherwise, every other style itself.
+    #[must_use]
+    pub fn for_hero_directions(self, directions: u8) -> Self {
+        match self {
+            Self::Automatic if directions == 8 => Self::Octagon8Way,
+            Self::Automatic => Self::Cross4Way,
+            style => style,
+        }
+    }
+
+    /// [`Self::for_hero_directions`] for a control on screen: `held` is the style under a finger
+    /// that holds it, which [`Self::Automatic`] does not swap until the finger lifts.
+    #[must_use]
+    pub fn on_screen(self, directions: u8, held: Option<Self>) -> Self {
+        match held {
+            Some(held) if self == Self::Automatic => held,
+            _ => self.for_hero_directions(directions),
+        }
+    }
+
+    /// The style as the settings file writes it (`automatic`, `cross_4way`, `octagon_8way`,
+    /// `joystick`, `dynamic_joystick`), which a front end may also use as a name.
     pub fn as_text(self) -> &'static str {
         SettingText::as_text(&self)
     }

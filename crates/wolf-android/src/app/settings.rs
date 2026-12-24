@@ -30,8 +30,23 @@ impl MobileApp {
     /// Puts the player's settings to work: the gamepad's size, side and look, then what the host
     /// owns (volumes, tap switches, no-clip). Cheap enough to run on every tick.
     pub(super) fn apply_settings(&mut self) {
-        let options = PadOptions::from_settings(self.session.settings())
+        // The automatic control follows the game on screen, 4-way in the library.
+        let hero_directions = match self.mode {
+            Mode::Game => self.host.events.character_settings.directions,
+            Mode::Launcher(_) => 4,
+        };
+        let mut options = PadOptions::for_game(self.session.settings(), hero_directions)
             .with_touch_layout(*self.session.policy().controls().touch_layout());
+        // A game that changes its movement never swaps the control under the finger on it.
+        let held = self
+            .tracker
+            .holds_dpad()
+            .then(|| self.tracker.options().style);
+        options.style = self
+            .session
+            .settings()
+            .dpad_style
+            .on_screen(hero_directions, held);
         // The editor shows the pad whatever the player's layout and style, and places it by the
         // player's size and side.
         self.sync_editor_options(options);

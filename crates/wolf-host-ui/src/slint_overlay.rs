@@ -355,8 +355,10 @@ fn gamepad_layout(swap_confirm_cancel: bool) -> i32 {
 }
 
 const PAD_LAYOUTS: [PadLayout; 2] = [PadLayout::Classic, PadLayout::Off];
-/// In the order of the component's `dpad-style` chips: 4-Way, 8-Way, Joystick, Dynamic Joystick.
-const DPAD_STYLES: [DpadStyle; 4] = [
+/// In the order of the component's `dpad-style` chips: Automatic, 4-Way, 8-Way, Joystick, Dynamic
+/// Joystick.
+const DPAD_STYLES: [DpadStyle; 5] = [
+    DpadStyle::Automatic,
     DpadStyle::Cross4Way,
     DpadStyle::Octagon8Way,
     DpadStyle::Joystick,

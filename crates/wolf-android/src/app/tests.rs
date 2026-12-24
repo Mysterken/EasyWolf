@@ -5721,6 +5721,47 @@ mod shared_folder {
     }
 }
 
+/// The automatic control type follows the running game.
+mod automatic_control {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use wolf_core::actor::CharacterSettings;
+    use wolf_host::DpadStyle;
+
+    fn moves_in(app: &mut MobileApp, directions: u8) {
+        app.host.events.set_character_settings(CharacterSettings {
+            directions,
+            ..CharacterSettings::default()
+        });
+        app.apply_settings();
+    }
+
+    #[test]
+    fn the_pad_follows_the_directions_of_the_game() {
+        let mut app = app();
+        app.apply_settings();
+        assert_eq!(app.tracker.options().style, DpadStyle::Cross4Way);
+        moves_in(&mut app, 8);
+        assert_eq!(app.tracker.options().style, DpadStyle::Octagon8Way);
+        moves_in(&mut app, 4);
+        assert_eq!(app.tracker.options().style, DpadStyle::Cross4Way);
+    }
+
+    #[test]
+    fn the_pad_is_not_swapped_under_the_finger_on_it() {
+        let mut app = rendered();
+        app.apply_settings();
+        let dpad = app.tracker.layout().dpad;
+        app.on_touch(1, TouchPhase::Started, dpad.x + dpad.radius * 0.6, dpad.y);
+        assert!(app.tracker.holds_dpad());
+        moves_in(&mut app, 8);
+        assert_eq!(app.tracker.options().style, DpadStyle::Cross4Way);
+        app.on_touch(1, TouchPhase::Ended, dpad.x, dpad.y);
+        app.apply_settings();
+        assert_eq!(app.tracker.options().style, DpadStyle::Octagon8Way);
+    }
+}
+
 /// The player's settings in the running game: the saved file shapes the gamepad, the gear
 /// opens the modal that freezes the game, and an edit is written back.
 mod settings_wiring {

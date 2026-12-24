@@ -211,7 +211,7 @@ Rather than routing through Android's legacy OpenSL ES or Java AudioTrack APIs, 
 
 When running on touchscreens, EasyWolf renders an adaptive virtual gamepad with complete customization:
 
-- **Virtual D-Pad Styles:** Switch between classic 4-way cross D-pad or floating dynamic thumbstick (`dpad_style`).
+- **Virtual D-Pad Styles:** `dpad_style` is Automatic by default: a 4-way cross in games that move the hero in four directions, an 8-way octagon in games that allow diagonals. The player can instead pick the cross, the octagon, a joystick or a floating dynamic joystick, and a saved choice is kept.
 - **Haptic Feedback:** Configurable vibration feedback on button presses and tile drag movement (`haptics = true`).
 - **Assisted Touch Actions:**
   - **Single-finger tap:** Move directly to tile or interact with an event.

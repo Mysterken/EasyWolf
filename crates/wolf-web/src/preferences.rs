@@ -88,15 +88,21 @@ pub struct PadLook {
 }
 
 impl PadLook {
-    /// Reads the look from the player's settings, replacing non-finite numbers with defaults.
+    /// The look of the player's settings while no game runs.
     pub fn from_settings(settings: &PlayerSettings) -> Self {
+        Self::for_game(settings, 4)
+    }
+
+    /// Reads the look from the player's settings, for a game whose hero moves in
+    /// `hero_directions` directions, replacing non-finite numbers with defaults.
+    pub fn for_game(settings: &PlayerSettings, hero_directions: u8) -> Self {
         let finite = |value: f32, fallback: f32| if value.is_finite() { value } else { fallback };
         Self {
             alpha: finite(settings.pad_opacity, DEFAULT_OPACITY).clamp(0.0, 1.0) / DEFAULT_OPACITY,
             scale: finite(settings.pad_scale, 1.0).clamp(0.1, 3.0),
             left_handed: settings.left_handed,
             layout: settings.pad_layout,
-            style: settings.dpad_style,
+            style: settings.dpad_style.for_hero_directions(hero_directions),
             buttons: PadButtonLayout::Auto,
             touch_layout: TouchLayoutConfig::default(),
         }
@@ -320,6 +326,18 @@ mod tests {
         assert_eq!(look.layout_name(), "classic");
         assert_eq!(look.style_name(), "cross_4way");
         assert!(look.shows_dpad());
+    }
+
+    #[test]
+    fn the_automatic_pad_looks_like_the_way_the_game_moves() {
+        let settings = PlayerSettings::default();
+        assert_eq!(PadLook::for_game(&settings, 8).style_name(), "octagon_8way");
+        assert_eq!(PadLook::for_game(&settings, 4).style_name(), "cross_4way");
+        let chosen = PlayerSettings {
+            dpad_style: DpadStyle::Cross4Way,
+            ..PlayerSettings::default()
+        };
+        assert_eq!(PadLook::for_game(&chosen, 8).style_name(), "cross_4way");
     }
 
     #[test]
