@@ -293,6 +293,28 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # One per parallel job: the first failure cancels the rest of the run (stop-run.yml).
+  stop-on-build-web-player:
+    needs: build-web-player
+    if: ${{ !cancelled() && (needs.build-web-player.result == 'failure' || needs.build-web-player.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
+  stop-on-build-api-docs:
+    needs: build-api-docs
+    if: ${{ !cancelled() && (needs.build-api-docs.result == 'failure' || needs.build-api-docs.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
+  stop-on-build-coverage:
+    needs: build-coverage
+    if: ${{ !cancelled() && (needs.build-coverage.result == 'failure' || needs.build-coverage.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
   assemble-pages:
     name: Assemble Documentation & Portals
     needs:

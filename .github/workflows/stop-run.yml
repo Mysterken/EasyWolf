@@ -1,0 +1,41 @@
+# .github/workflows/stop-run.yml
+#
+# Cancels the run that calls it, so the jobs still running do not use more
+# runner minutes once one has failed. A workflow with parallel jobs calls it
+# from one small job per parallel job:
+#
+#   stop-on-lint:
+#     needs: lint
+#     if: ${{ !cancelled() && (needs.lint.result == 'failure' || needs.lint.result == 'cancelled') }}
+#     permissions:
+#       actions: write
+#     uses: ./.github/workflows/stop-run.yml
+#
+# A job apart, not a last step of each job: cancelling takes `actions: write`,
+# which a job's every step could use, so the jobs that run build scripts and
+# third-party actions do not get it. This one checks nothing out. It starts
+# when the failed job has ended, which keeps that job marked failed with its
+# whole log. `cancelled` as a job's result while the run is not cancelled is a
+# job that ran out of its time limit.
+name: stop-run
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  cancel:
+    name: Cancel the run
+    # The token of a fork's pull request is read-only: nothing to try there.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      actions: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        # Never a failure of its own (a read-only token, a run that has just ended): the run has
+        # failed already.
+        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"

@@ -69,3 +69,25 @@ jobs:
           enable-cache: false
       - name: zizmor
         run: uvx zizmor@1.32.0 --no-progress --min-severity medium --config .github/zizmor.yml .github
+
+  # One per parallel job: the first failure cancels the rest of the run (stop-run.yml).
+  stop-on-deny:
+    needs: deny
+    if: ${{ !cancelled() && (needs.deny.result == 'failure' || needs.deny.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
+  stop-on-secrets:
+    needs: secrets
+    if: ${{ !cancelled() && (needs.secrets.result == 'failure' || needs.secrets.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
+  stop-on-workflows:
+    needs: workflows
+    if: ${{ !cancelled() && (needs.workflows.result == 'failure' || needs.workflows.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml

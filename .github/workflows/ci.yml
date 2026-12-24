@@ -354,6 +354,70 @@ jobs:
       - run: cargo install cargo-machete --locked --version 0.9.2
       - run: cargo machete
 
+  # One per parallel job: the first failure cancels the rest of the run (stop-run.yml).
+  stop-on-lint:
+    needs: lint
+    if: ${{ !cancelled() && (needs.lint.result == 'failure' || needs.lint.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
+  stop-on-test-matrix:
+    needs: test-matrix
+    if: ${{ !cancelled() && (needs.test-matrix.result == 'failure' || needs.test-matrix.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
+  stop-on-wasm-check:
+    needs: wasm-check
+    if: ${{ !cancelled() && (needs.wasm-check.result == 'failure' || needs.wasm-check.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
+  stop-on-android-check:
+    needs: android-check
+    if: ${{ !cancelled() && (needs.android-check.result == 'failure' || needs.android-check.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
+  stop-on-audit-corpus:
+    needs: audit-corpus
+    if: ${{ !cancelled() && (needs.audit-corpus.result == 'failure' || needs.audit-corpus.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
+  stop-on-boundary-lint:
+    needs: boundary-lint
+    if: ${{ !cancelled() && (needs.boundary-lint.result == 'failure' || needs.boundary-lint.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
+  stop-on-hygiene:
+    needs: hygiene
+    if: ${{ !cancelled() && (needs.hygiene.result == 'failure' || needs.hygiene.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
+  stop-on-deny:
+    needs: deny
+    if: ${{ !cancelled() && (needs.deny.result == 'failure' || needs.deny.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
+  stop-on-machete:
+    needs: machete
+    if: ${{ !cancelled() && (needs.machete.result == 'failure' || needs.machete.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
   ci-gate:
     name: CI Gate
     needs: [changes, lint, test-matrix, wasm-check, android-check, boundary-lint, hygiene, deny, machete]

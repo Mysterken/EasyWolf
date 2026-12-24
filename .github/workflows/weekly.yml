@@ -41,7 +41,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         target: [fuzz_map, fuzz_save, fuzz_dx_archive]
     # rust-toolchain.toml would win over the default the action sets.
@@ -91,7 +91,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         crate: [wolf-parsers, wolf-core]
     # rust-toolchain.toml would win over the default the action sets.
@@ -153,3 +153,25 @@ jobs:
           path: target/llvm-cov/lcov.info
           if-no-files-found: warn
           retention-days: 14
+
+  # One per parallel job: the first failure cancels the rest of the run (stop-run.yml).
+  stop-on-fuzz:
+    needs: fuzz
+    if: ${{ !cancelled() && (needs.fuzz.result == 'failure' || needs.fuzz.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
+  stop-on-miri:
+    needs: miri
+    if: ${{ !cancelled() && (needs.miri.result == 'failure' || needs.miri.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
+  stop-on-coverage:
+    needs: coverage
+    if: ${{ !cancelled() && (needs.coverage.result == 'failure' || needs.coverage.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml

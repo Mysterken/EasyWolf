@@ -430,6 +430,49 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  # One per parallel job: the first failure cancels the rest of the run (stop-run.yml).
+  stop-on-linux:
+    needs: linux
+    if: ${{ !cancelled() && (needs.linux.result == 'failure' || needs.linux.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
+  stop-on-linux-arm64:
+    needs: linux-arm64
+    if: ${{ !cancelled() && (needs.linux-arm64.result == 'failure' || needs.linux-arm64.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
+  stop-on-windows:
+    needs: windows
+    if: ${{ !cancelled() && (needs.windows.result == 'failure' || needs.windows.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
+  stop-on-macos:
+    needs: macos
+    if: ${{ !cancelled() && (needs.macos.result == 'failure' || needs.macos.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
+  stop-on-web:
+    needs: web
+    if: ${{ !cancelled() && (needs.web.result == 'failure' || needs.web.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
+  stop-on-android:
+    needs: android
+    if: ${{ !cancelled() && (needs.android.result == 'failure' || needs.android.result == 'cancelled') }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/stop-run.yml
+
   release:
     name: Draft release
     if: github.ref_type == 'tag'

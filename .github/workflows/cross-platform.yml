@@ -37,7 +37,7 @@ jobs:
     # A hung job would bill the six hours a job may run; the Windows run takes about 40 minutes.
     timeout-minutes: 60
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         os: [windows-latest, macos-latest]
     steps:
