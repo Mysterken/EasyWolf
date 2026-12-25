@@ -121,10 +121,11 @@ jobs:
         run: rustup toolchain install
       # The libraries of ci.yml's test job, and Mesa's software Vulkan driver: the machine has no
       # GPU, and the GPU renderer's tests skip, which fails this job, when there is no adapter.
+      # A Japanese font, and fc-list to find it: the launcher's test of a Japanese path skips without.
       - name: Install system libraries and mold linker
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config mold clang libvulkan1 mesa-vulkan-drivers
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config mold clang libvulkan1 mesa-vulkan-drivers fontconfig fonts-noto-cjk
           echo "RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       # The tests that need a sample return early, and count as passed, where it is missing:
       # this run fails on a skip that tools/samples_allowed_skips.txt does not allow.
