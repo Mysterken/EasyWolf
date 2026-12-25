@@ -364,10 +364,10 @@ impl EngineHost {
 
     /// Loads the TrueType or OpenType font in `bytes` into font `slot`
     /// (`0..=3`: the primary font and the sub-fonts `\font[1..=3]`),
-    /// replacing what the lookup of the game's families put there. A font
-    /// that does not parse is ignored with a warning.
+    /// replacing what the lookup of the game's families put there, or going
+    /// beneath a stand-in for Segoe UI. One that does not parse is warned of.
     pub fn set_font(&mut self, slot: usize, bytes: &[u8]) {
-        let loaded = self.fonts.borrow_mut().load_font_bytes(slot, bytes);
+        let loaded = self.fonts.borrow_mut().load_given_font(slot, bytes);
         if let Err(error) = loaded {
             (self.warn)(&format!("font slot {slot} not loaded: {error}"));
         }

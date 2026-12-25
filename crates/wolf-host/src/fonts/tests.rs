@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use wolf_core::system_info::V230_GAME_DAT_FOOTER;
 
+use super::stand_in::SEGOE_UI_STAND_IN;
 use super::*;
 use crate::files::MemoryFiles;
 use pretty_assertions::assert_eq;
@@ -13,14 +14,37 @@ use wolf_render::test_font::{
     synthetic_font_with, synthetic_font_with_tables, synthetic_half_width_font,
 };
 
-/// [`super::assign_fonts`] for the latest data.
+/// [`super::assign_fonts`] for the latest data, as on Windows and Android: with no stand-in
+/// for Segoe UI, so that these tests choose alike on every host.
 fn assign_fonts(
     engine: &mut FontEngine,
     names: &[String; FONT_SLOTS],
     game: &FontLibrary,
     system: Option<&FontLibrary>,
 ) -> Vec<FontAssignment> {
-    super::assign_fonts(engine, names, game, system, &CompatProfile::latest())
+    assign_with_stand_in(engine, names, game, system, None)
+}
+
+/// [`super::assign_fonts`] for the latest data, with the font that stands in for Segoe UI given.
+fn assign_with_stand_in(
+    engine: &mut FontEngine,
+    names: &[String; FONT_SLOTS],
+    game: &FontLibrary,
+    system: Option<&FontLibrary>,
+    stand_in: Option<&[u8]>,
+) -> Vec<FontAssignment> {
+    let compat = CompatProfile::latest();
+    match system {
+        Some(system) => super::assign_with(
+            engine,
+            names,
+            game,
+            Some(&move || system),
+            &compat,
+            stand_in,
+        ),
+        None => super::assign_with(engine, names, game, None, &compat, stand_in),
+    }
 }
 
 /// [`super::assign_fonts_on_demand`] for the latest data.
@@ -2056,4 +2080,107 @@ fn a_missing_mincho_takes_the_serif_windows_substitutes_for_it() {
     let own = library(&["MS PMincho", "PMingLiU-ExtB"]);
     let found = find_slot_face(2, "ＭＳ Ｐ明朝", &FontLibrary::new(), &[&own]).unwrap();
     assert_eq!(found.family, "MS PMincho");
+}
+
+/// [`super::assign_fonts`] for the latest data, as on Linux, macOS and the web.
+fn assign_fonts_standing_in(
+    engine: &mut FontEngine,
+    names: &[String; FONT_SLOTS],
+    system: Option<&FontLibrary>,
+) -> Vec<FontAssignment> {
+    let game = FontLibrary::new();
+    assign_with_stand_in(engine, names, &game, system, Some(SEGOE_UI_STAND_IN))
+}
+
+#[test]
+fn an_installed_segoe_ui_wins_over_the_stand_in() {
+    let system = library(&["Segoe UI", "Liberation Sans"]);
+    let mut engine = FontEngine::new();
+
+    let assigned =
+        assign_fonts_standing_in(&mut engine, &names(["Segoe UI", "", "", ""]), Some(&system));
+
+    assert_eq!(engine.font_name(0), Some("Segoe UI"));
+    assert_eq!(assigned[0].family, "Segoe UI");
+    assert!(!engine.holds_stand_in(0));
+}
+
+#[test]
+fn the_stand_in_draws_for_an_absent_segoe_ui_and_leaves_the_rest_to_the_usual_font() {
+    // A Japanese letter and a Greek one, which Selawik lacks, beside Latin, which it has.
+    let mut system = FontLibrary::new();
+    system.add_font_data(font_covering("Liberation Sans", &['あ', 'Ω', 'e']));
+    let mut engine = FontEngine::new();
+
+    let assigned =
+        assign_fonts_standing_in(&mut engine, &names(["Segoe UI", "", "", ""]), Some(&system));
+
+    assert_eq!(assigned[0].family, SEGOE_UI_STAND_IN_FAMILY);
+    assert_eq!(engine.font_name(0), Some(SEGOE_UI_STAND_IN_FAMILY));
+    assert_eq!(
+        engine.drawing_font(0, 'e').map(|(_, name)| name),
+        engine.drawing_font(0, 'z').map(|(_, name)| name),
+        "Latin is the stand-in's, even what the usual font has"
+    );
+    for c in ['あ', 'Ω'] {
+        assert_eq!(
+            engine.drawing_font(0, c).map(|(_, name)| name),
+            Some("Liberation Sans"),
+            "{c}"
+        );
+    }
+}
+
+#[test]
+fn the_stand_in_is_only_for_segoe_ui_in_its_one_style() {
+    let system = weighted_library(&[("Liberation Sans", &[400, 700])]);
+    for name in [
+        "Segoe UI Bold",
+        "Segoe UI Semibold",
+        "Segoe UI Italic",
+        "Segoe UI Symbol",
+        "Arial",
+        "",
+    ] {
+        let mut engine = FontEngine::new();
+        assign_fonts_standing_in(&mut engine, &names([name, "", "", ""]), Some(&system));
+        assert!(!engine.holds_stand_in(0), "{name}");
+    }
+    for name in ["segoe ui", "Segoe UI Regular"] {
+        let mut engine = FontEngine::new();
+        assign_fonts_standing_in(&mut engine, &names([name, "", "", ""]), Some(&system));
+        assert!(engine.holds_stand_in(0), "{name}");
+    }
+}
+
+#[test]
+fn a_font_given_later_goes_beneath_a_bare_stand_in_and_stays_through_a_new_assignment() {
+    let asked = names(["Segoe UI", "", "", ""]);
+    let mut engine = FontEngine::new();
+    assign_fonts_standing_in(&mut engine, &asked, None);
+    assert!(engine.stand_in_is_bare(0));
+
+    engine
+        .load_given_font(0, &font_covering("Noto Sans JP", &['あ']))
+        .unwrap();
+    assign_fonts_standing_in(&mut engine, &asked, None);
+
+    assert!(!engine.stand_in_is_bare(0));
+    assert_eq!(engine.font_name(0), Some(SEGOE_UI_STAND_IN_FAMILY));
+    assert_eq!(
+        engine.drawing_font(0, 'あ').map(|(_, name)| name),
+        Some("Noto Sans JP")
+    );
+
+    engine.unload_font(0);
+    assert!(!engine.has_font(0));
+    assert_eq!(engine.drawing_font(0, 'あ'), None);
+}
+
+#[test]
+fn only_linux_macos_and_the_web_have_a_stand_in() {
+    assert_eq!(
+        segoe_ui_stand_in().is_some(),
+        !cfg!(any(windows, target_os = "android"))
+    );
 }

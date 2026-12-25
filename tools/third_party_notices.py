@@ -138,7 +138,8 @@ def notices():
         "uses the MPL-2.0 libraries unmodified. winit is the copy in third_party/winit of\n"
         "the EasyWolf repository.",
         "== Fonts and SoundFont ==\n\n" + ASSETS.strip(),
-        "EasyWolf UI, the menu font: Selawik with one glyph added and another name\n\n"
+        "EasyWolf UI, the menu font, which also stands in for Segoe UI: Selawik with one\n"
+        "glyph added and another name\n\n"
         + (MENU_FONT / "OFL.txt").read_text(encoding="utf-8").strip(),
         "== Libraries ==\n\n" + "\n".join(listing),
         "== Licence texts ==",

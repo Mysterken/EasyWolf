@@ -70,6 +70,8 @@ If a game displays fallback bitmap glyphs instead of scalable text:
 ### Latin & Western Metric Compatibility
 When a game uses Windows sans-serifs (`Segoe UI`, `Arial`, `Tahoma`, `Verdana`, `Calibri`), EasyWolf selects metric-compatible substitutes (`Liberation Sans`, `Arimo`, `Noto Sans`, `Roboto`) to preserve original Japanese message window line breaks and avoid text overflow.
 
+On Linux, macOS and the web player, a game that asks for `Segoe UI` where none is installed is drawn with Selawik, which has Segoe UI's metrics and ships with EasyWolf as `EasyWolf UI`. Characters it lacks, such as Greek, Cyrillic and Japanese, come from the substitute above. Selawik comes in one regular weight, so bold and italic requests keep the usual substitute.
+
 ## Recipe: Testing & Calibrating Translation Typography
 
 To verify that translated dialogue fits within the message window without overflowing or causing unintended line breaks, you can calibrate text using three methods:

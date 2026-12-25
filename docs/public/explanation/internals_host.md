@@ -115,6 +115,7 @@ EasyWolf enforces a strict zero-C-dependency architecture for text layout:
   - Family-name lookup, as GDI. A font shipped with the game is also found by its full name, or by either name followed by `.ttf`, `.otf` or `.ttc`; a PostScript name finds nothing. A slot whose name finds no face takes `MS Gothic` (the face Windows' mapper picks) before the stand-in chain.
   - Japanese family alias normalization (`FAMILY_ALIASES`: `msゴシック` → `MS Gothic`, `メイリオ` → `Meiryo`, `游ゴシック` → `Yu Gothic`).
   - Metric-compatible Latin stand-ins (`SANS_ALIASES`: `Liberation Sans`, `Arial`, `Arimo`, `Noto Sans`, `Roboto`) for Windows sans-serifs (`Segoe UI`, `Arial`, `Tahoma`, `Verdana`, `Calibri`).
+  - On Linux, macOS and the web, an absent `Segoe UI` is drawn with the bundled Selawik (`EasyWolf UI`), with the face chosen as above beneath it for each character Selawik lacks. Requests above weight 500 and italic names are left to that usual choice.
   - Secondary script fallbacks (`JAPANESE_FALLBACKS`, `ARABIC_FALLBACKS`, `SYMBOL_FALLBACKS`) and an embedded 8×8 bitmap font fail-safe to guarantee zero crashes on missing glyphs.
 
 ## Declarative UI (`wolf-host-ui` & `OverlayLayer`)

@@ -774,9 +774,12 @@ impl WebRunner {
     }
 
     /// Whether font `slot` has a font: the game's files held the family
-    /// `Game.dat` names, or [`Self::set_font`] gave one.
+    /// `Game.dat` names, or [`Self::set_font`] gave one. A stand-in for Segoe UI
+    /// alone does not count: it lacks Japanese and more.
     pub fn has_font(&self, slot: usize) -> bool {
-        self.runner.borrow().host.fonts.borrow().has_font(slot)
+        let runner = self.runner.borrow();
+        let fonts = runner.host.fonts.borrow();
+        fonts.has_font(slot) && !fonts.stand_in_is_bare(slot)
     }
 
     /// Ends the game so the page can start another on the same canvas: the

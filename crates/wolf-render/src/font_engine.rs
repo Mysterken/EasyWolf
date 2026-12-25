@@ -66,8 +66,20 @@ const TOTAL_SLOTS: usize = FONT_SLOTS + 3;
 /// The `DxLib` default font's place, after the fallbacks and outside the search every glyph
 /// takes: only text drawn in it ([`FontEngine::default_ui_slot`]) uses it.
 const DEFAULT_UI: usize = TOTAL_SLOTS;
+/// The places beneath the four slots' and the default font's, where a stand-in face covers the
+/// font that draws what it lacks ([`FontEngine::cover_with_stand_in`]).
+const BENEATH: usize = DEFAULT_UI + 1;
 /// Every place a font is held in.
-const PLACES: usize = TOTAL_SLOTS + 1;
+const PLACES: usize = BENEATH + FONT_SLOTS + 1;
+
+/// The place beneath `place`; `None` for a fallback's place, which holds no stand-in.
+fn beneath(place: usize) -> Option<usize> {
+    match place {
+        0..FONT_SLOTS => Some(BENEATH + place),
+        DEFAULT_UI => Some(BENEATH + FONT_SLOTS),
+        _ => None,
+    }
+}
 
 /// The "Font Thickness" from which the primary font is bold: the variable is `lfWeight` in
 /// hundreds, and GDI emboldens a face no heavier than [`REGULAR_WEIGHT`] from 600.
@@ -162,6 +174,8 @@ struct FontSource {
     index: u32,
     /// Whether the face draws its ASCII in half-width forms.
     half_width: bool,
+    /// Whether the face covers the font beneath it ([`FontEngine::cover_with_stand_in`]).
+    stand_in: bool,
 }
 
 impl FontSource {
@@ -182,6 +196,7 @@ impl FontSource {
             hash,
             index,
             half_width: false,
+            stand_in: false,
         }
     }
 }
@@ -482,6 +497,7 @@ impl FontEngine {
         self.sources[slot] = None;
         self.lazy[slot] = Deferred::default();
         self.code_page_slots[slot] = false;
+        self.clear_beneath(slot);
         self.cache.borrow_mut().clear();
         self.strike_cache.borrow_mut().clear();
         self.touch();
@@ -562,6 +578,7 @@ impl FontEngine {
         self.strikes[place] = None;
         self.sources[place] = None;
         self.lazy[place] = Deferred::new(reader);
+        self.clear_beneath(place);
         self.cache.borrow_mut().clear();
         self.strike_cache.borrow_mut().clear();
         self.touch();
@@ -629,7 +646,7 @@ impl FontEngine {
         let strikes = self.strike_cache.borrow();
         // A face that serves several places is held once.
         let mut faces: Vec<&Arc<FontFace>> = Vec::new();
-        for face in (0..TOTAL_SLOTS).filter_map(|place| self.held_face(place)) {
+        for face in Self::searched(0).filter_map(|place| self.held_face(place)) {
             if !faces.iter().any(|seen| Arc::ptr_eq(seen, face)) {
                 faces.push(face);
             }
@@ -648,7 +665,7 @@ impl FontEngine {
             strike_table_bytes: {
                 // A face that serves several slots is held once.
                 let mut seen: Vec<*const BitmapStrikes> = Vec::new();
-                (0..TOTAL_SLOTS)
+                Self::searched(0)
                     .filter_map(|place| self.strikes_at(place))
                     .filter(|strikes| {
                         let at = Arc::as_ptr(strikes);
@@ -993,7 +1010,7 @@ impl FontEngine {
     /// [`Self::covers`] without reading a deferred fallback font: one not read yet counts as
     /// lacking `c`. For deciding which fallback fonts to register.
     pub fn covers_held(&self, c: char) -> bool {
-        (0..TOTAL_SLOTS)
+        Self::searched(0)
             .filter_map(|place| self.held_face(place))
             .any(|face| face.has_glyph(c))
     }
@@ -1159,10 +1176,14 @@ impl FontEngine {
     /// else the first loaded font that does, the fallbacks last. A deferred fallback is read
     /// only when the search reaches it.
     fn face(&self, slot: usize, c: char) -> Option<(usize, &FontFace)> {
-        // The missing glyph is the first face's own box (glyph 0), no fallback's.
+        // The missing glyph is the first face's own box (glyph 0), no fallback's: the box of the
+        // font beneath, where a stand-in covers it.
         let missing = c == crate::text_layout::MISSING_GLYPH;
-        std::iter::once(slot)
-            .chain(0..TOTAL_SLOTS)
+        let slot = match beneath(slot) {
+            Some(under) if missing && self.fonts[under].is_some() => under,
+            _ => slot,
+        };
+        Self::searched(slot)
             .filter_map(|s| Some((s, self.font_at(s)?)))
             .find(|(_, face)| missing || face.has_glyph(c))
     }
@@ -1250,13 +1271,15 @@ impl FontEngine {
     /// Whether `face`, the font `used`, is emboldened: the primary font alone, by the
     /// "Font Thickness" variable.
     fn synthetic_bold(&self, used: usize, face: &FontFace) -> bool {
-        used == 0 && self.thickness >= SYNTHETIC_BOLD_THICKNESS && face.weight() <= REGULAR_WEIGHT
+        (used == 0 || Some(used) == beneath(0))
+            && self.thickness >= SYNTHETIC_BOLD_THICKNESS
+            && face.weight() <= REGULAR_WEIGHT
     }
 
     /// Whether the font at `place` is created as `DxLib` creates a slot's: the game's four and the
     /// default font.
     fn is_slot_font(place: usize) -> bool {
-        place < FONT_SLOTS || place == DEFAULT_UI
+        !(FONT_SLOTS..DEFAULT_UI).contains(&place)
     }
 
     /// The factor GDI font linking scales the face `used` by: [`GDI_LINK_SCALE`]

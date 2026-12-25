@@ -20,6 +20,8 @@
 //! a build without the `default-framing` feature is passed over for the fallback font. Bitmap
 //! fonts (`*.fnt`) are not read.
 
+mod stand_in;
+
 use std::borrow::Cow;
 use std::cell::OnceCell;
 #[cfg(not(target_arch = "wasm32"))]
@@ -37,6 +39,7 @@ use wolf_parsers::protection::{is_font_file_name, is_wolfx};
 use wolf_render::{FONT_SLOTS, FontEngine, FontReader};
 
 use crate::files::GameFiles;
+use stand_in::{SEGOE_UI_STAND_IN_FAMILY, cover_default_ui, cover_slot, segoe_ui_stand_in};
 
 /// The weight of the primary font: system variable 125 defaults to 5, which
 /// `DxLib` passes to GDI as `lfWeight` 500 (`Thick * 100`).
@@ -1558,9 +1561,10 @@ pub fn assign_fonts(
     system: Option<&FontLibrary>,
     compat: &CompatProfile,
 ) -> Vec<FontAssignment> {
+    let stand_in = segoe_ui_stand_in();
     match system {
-        Some(system) => assign_with(engine, names, game, Some(&move || system), compat),
-        None => assign_with(engine, names, game, None, compat),
+        Some(system) => assign_with(engine, names, game, Some(&move || system), compat, stand_in),
+        None => assign_with(engine, names, game, None, compat, stand_in),
     }
 }
 
@@ -1579,6 +1583,7 @@ pub(crate) fn assign_default_ui_font(
         // A face that does not load leaves the engine's pick.
         let _ = engine.load_default_ui_font_face(&face.bytes, face.index);
     }
+    cover_default_ui(engine, name, game, host, compat);
 }
 
 /// [`assign_fonts`] with the host's fonts got only if a lookup misses the game's own.
@@ -1590,8 +1595,15 @@ pub(crate) fn assign_fonts_on_demand(
     compat: &CompatProfile,
 ) -> Vec<FontAssignment> {
     match host {
-        Some(host) => assign_with(engine, names, game, Some(&move || host()), compat),
-        None => assign_with(engine, names, game, None, compat),
+        Some(host) => assign_with(
+            engine,
+            names,
+            game,
+            Some(&move || host()),
+            compat,
+            segoe_ui_stand_in(),
+        ),
+        None => assign_with(engine, names, game, None, compat, segoe_ui_stand_in()),
     }
 }
 
@@ -1601,6 +1613,7 @@ fn assign_with<'a>(
     game: &'a FontLibrary,
     host: Option<&'a dyn Fn() -> &'a FontLibrary>,
     compat: &CompatProfile,
+    stand_in: Option<&[u8]>,
 ) -> Vec<FontAssignment> {
     let host = host.map(|host| OnDemand {
         host,
@@ -1629,6 +1642,7 @@ fn assign_with<'a>(
     let mut assigned = Vec::new();
     for (slot, name) in names.iter().enumerate() {
         let found = find_slot_face(slot, name, game, &libraries, compat);
+        let mut family = None;
         if let Some(face) = found
             && load_slot(engine, slot, name, &face)
         {
@@ -1637,9 +1651,18 @@ fn assign_with<'a>(
                 face.family.eq_ignore_ascii_case(ANSI_FACE_FALLBACK)
                     && slot_reads_code_page(slot, name, &libraries, compat),
             );
+            family = Some(face.family);
+        }
+        // The face found above stays beneath the stand-in, for what the stand-in lacks.
+        if let Some(bytes) = stand_in
+            && cover_slot(engine, bytes, slot, name, game, &libraries, compat)
+        {
+            family = Some(SEGOE_UI_STAND_IN_FAMILY.to_owned());
+        }
+        if let Some(family) = family {
             assigned.push(FontAssignment {
                 slot: Some(slot),
-                family: face.family,
+                family,
             });
         }
     }
