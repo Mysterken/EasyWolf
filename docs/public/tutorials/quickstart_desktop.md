@@ -10,7 +10,7 @@ Download the package for your computer from [GitHub Releases](https://github.com
 
 | Platform | Download | Notes |
 | :--- | :--- | :--- |
-| **Windows (64-bit)** | [`easywolf-windows-x86_64.zip`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-windows-x86_64.zip) | Unzips to `wolf-desktop.exe` (no installer needed). A standalone `.exe` and 32-bit/ARM64 builds are also on Releases. |
+| **Windows (64-bit)** | [`easywolf-windows-x86_64.exe`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-windows-x86_64.exe) | Runs as it is (no installer needed). A `.zip` with the licences (the program inside is named `wolf-desktop.exe`) and 32-bit/ARM64 builds are also on Releases. |
 | **Linux / Steam Deck** | [`easywolf-linux-x86_64.AppImage`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-linux-x86_64.AppImage) | Works on SteamOS and desktop Linux. A standalone `wolf-desktop` `.tar.gz` archive is also on Releases. |
 | **macOS (Universal)** | [`easywolf-macos.dmg`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-macos.dmg) | Contains the universal `wolf-desktop` binary for both Apple Silicon (M1–M4) and Intel Macs. |
 
@@ -20,7 +20,7 @@ Want to compile from source instead? Follow [Building EasyWolf from Source](buil
 
 Open EasyWolf with no game selected to launch the **Console Shelf** library, which lists the games in your `Games/` folder. You can also launch a game directly:
 
-- **Windows:** Unzip the download and drag your game folder or `.zip` archive onto `wolf-desktop.exe`, or run `.\wolf-desktop.exe "C:\Path\To\MyGame\"` in PowerShell. If Windows SmartScreen warns about an unrecognized app, click **More info → Run anyway**.
+- **Windows:** Drag your game folder or `.zip` archive onto the downloaded `easywolf-windows-x86_64.exe`, or run `.\easywolf-windows-x86_64.exe "C:\Path\To\MyGame\"` in PowerShell. If Windows SmartScreen warns about an unrecognized app, click **More info → Run anyway**.
 
 - **Linux and Steam Deck:** First mark the AppImage as executable (right-click it → **Properties** → enable **Executable**, or run `chmod +x easywolf-linux-x86_64.AppImage`), then launch it or pass a game path: `./easywolf-linux-x86_64.AppImage path/to/MyGame/`. On Steam Deck, switch to Desktop Mode, mark the AppImage executable, right-click it, and choose **Add to Steam** to launch from Gaming Mode with controller support.
 

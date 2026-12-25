@@ -29,7 +29,7 @@ Download the build for your system from [GitHub Releases](https://github.com/Mys
 
 | System | Download | How to Start a Game |
 | :--- | :--- | :--- |
-| **Windows (64-bit)** | [`easywolf-windows-x86_64.zip`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-windows-x86_64.zip) | Unzip, then drag your game folder or `.zip` onto `wolf-desktop.exe` (or open `wolf-desktop.exe` to use the library). If Windows SmartScreen appears, choose **More info → Run anyway**. |
+| **Windows (64-bit)** | [`easywolf-windows-x86_64.exe`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-windows-x86_64.exe) | Drag your game folder or `.zip` onto the downloaded file (or open it to use the library). If Windows SmartScreen appears, choose **More info → Run anyway**. |
 | **Linux / Steam Deck** | [`easywolf-linux-x86_64.AppImage`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-linux-x86_64.AppImage) | Right-click the file → **Properties** → enable **Executable** (or run `chmod +x easywolf-linux-x86_64.AppImage`), then launch it or add it as a Non-Steam Game. |
 | **macOS (Apple Silicon & Intel)** | [`easywolf-macos.dmg`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-macos.dmg) | Open the disk image, copy `wolf-desktop` to a folder, then right-click → **Open** on first launch (macOS Gatekeeper blocks unsigned apps on double-click). |
 

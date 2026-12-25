@@ -5,7 +5,7 @@
 
   <p>
     <a href="https://mysterken.github.io/EasyWolf/play/"><img src="https://img.shields.io/badge/Play_Online-Web_Player-FF5722?style=for-the-badge&logoColor=white&logo=googlechrome" alt="Play Online in Browser"></a>
-    <a href="https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-windows-x86_64.zip"><img src="https://img.shields.io/badge/Windows-x64-0078D6?style=for-the-badge&logoColor=white&logo=windows" alt="Download for Windows"></a>
+    <a href="https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-windows-x86_64.exe"><img src="https://img.shields.io/badge/Windows-x64-0078D6?style=for-the-badge&logoColor=white&logo=windows" alt="Download for Windows"></a>
     <a href="https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-android.apk"><img src="https://img.shields.io/badge/Android-APK-3DDC84?style=for-the-badge&logoColor=white&logo=android" alt="Download Android APK"></a>
     <br>
     <a href="https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-linux-x86_64.AppImage"><img src="https://img.shields.io/badge/Linux_/_Steam_Deck-AppImage-171A21?style=for-the-badge&logoColor=white&logo=steamdeck" alt="Download AppImage for Linux and Steam Deck"></a>
@@ -72,7 +72,7 @@ Download pre-built binaries from [GitHub Releases](https://github.com/Mysterken/
 | :--- | :--- | :--- | :--- |
 | **Android** | [`easywolf-android.apk`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-android.apk) | Android 8.0+ phones, tablets, handhelds | Install APK, tap **Add Game**, select a `.zip` or game folder |
 | **Steam Deck / Linux** | [`easywolf-linux-x86_64.AppImage`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-linux-x86_64.AppImage) | SteamOS and Desktop Linux | Mark executable (Properties → Executable or `chmod +x`) and launch |
-| **Windows** | [`easywolf-windows-x86_64.zip`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-windows-x86_64.zip) | Windows 10 / 11 (x64) | Extract and drop your game folder onto `wolf-desktop.exe` |
+| **Windows** | [`easywolf-windows-x86_64.exe`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-windows-x86_64.exe) | Windows 10 / 11 (x64) | No installation: open it, or drop your game folder onto it |
 | **macOS** | [`easywolf-macos.dmg`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-macos.dmg) | Apple Silicon (M1–M4) and Intel Macs | Open DMG, copy `wolf-desktop`, and run it or drop a game on it |
 | **Web Browser** | [**Live Web Player**](https://mysterken.github.io/EasyWolf/play/) | Chrome, Edge, Safari, Firefox | Drag and drop a game `.zip` or folder onto the page |
 

@@ -13,9 +13,9 @@ It contains no games: you need your own copy of the game you want to play.
 
 | Your system | File |
 | :--- | :--- |
-| Windows 10 or 11, 64-bit | `easywolf-windows-x86_64.zip` |
-| Windows, 32-bit | `easywolf-windows-x86.zip` |
-| Windows on ARM | `easywolf-windows-arm64.zip` |
+| Windows 10 or 11, 64-bit | `easywolf-windows-x86_64.exe` |
+| Windows, 32-bit | `easywolf-windows-x86.exe` |
+| Windows on ARM | `easywolf-windows-arm64.exe` |
 | Linux and Steam Deck | `easywolf-linux-x86_64.AppImage` |
 | Linux, 64-bit ARM | `easywolf-linux-arm64.tar.gz` |
 | macOS (Apple Silicon and Intel) | `easywolf-macos.dmg` |
@@ -30,8 +30,9 @@ You can also play in the browser without downloading anything, on the
 
 ## Install and start
 
-- **Windows:** unzip the file and run `wolf-desktop.exe`. The program is not
-  code-signed, so Windows may warn you the first time.
+- **Windows:** run the downloaded file; there is nothing to install. The program
+  is not code-signed, so Windows may warn you the first time. The `.zip` files
+  hold the same program with its licences.
 - **Linux and Steam Deck:** make the AppImage executable
   (`chmod +x easywolf-linux-x86_64.AppImage`) and run it.
 - **macOS:** open the disk image, copy `wolf-desktop` to a folder and run it.
