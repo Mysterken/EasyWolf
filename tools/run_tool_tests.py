@@ -12,6 +12,7 @@ import time
 
 TEST_FILES = [
     "tools/test_range_server.py",
+    "tools/test_serve_docs.py",
     "tools/test_docs_widgets.py",
     "tools/test_zip_game.py",
     "tools/test_pe_icon.py",
