@@ -29,18 +29,19 @@
 # are written from the Conventional Commit headers since the previous tag
 # (cliff.toml), under RELEASE_NOTES_<tag>.md when the repository has one.
 #
-# Run it by hand (Actions > release > Run workflow) to try the builds without
-# a tag: nothing is published, and run on master it warms the build caches a
-# tag cannot otherwise read.
+# Run it by hand (Actions > release > Run workflow) on a branch to try the
+# builds without a tag: nothing is published. Run on a tag, it does what the
+# push of that tag does.
 name: release
 
 on:
-  # The tag trigger is off until publishing is decided: uncomment to enable it.
-  # push:
-  #   tags:
-  #     - "v[0-9]+.[0-9]+.[0-9]+*"
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
   workflow_dispatch:
 
+# One run per ref: a tag push and a manual run on the same tag share the group, so they never
+# build it at the same time.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
