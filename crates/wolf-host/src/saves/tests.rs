@@ -3,6 +3,8 @@ use crate::import::test_support::MemorySource;
 use crate::sideload::test_support::{ZipFile, zip_files};
 use crate::zip_source::ZipSource;
 use pretty_assertions::assert_eq;
+use std::cell::{Cell, RefCell};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicU32;
 use std::time::{Duration, SystemTime};
 
@@ -917,4 +919,176 @@ fn a_temporary_file_a_crash_left_is_no_save() {
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join(".SaveData01.sav.ew-tmp"), b"half").unwrap();
     assert_eq!(store.summary("game").files, 0);
+}
+
+// ----- a power cut during an import -----
+
+thread_local! {
+    static STEPS: RefCell<Vec<(String, PathBuf)>> = const { RefCell::new(Vec::new()) };
+    static CUT_BEFORE: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
+/// Records an operation of an import, or ends it there as a power cut would: nothing is undone.
+pub(super) fn step(operation: &str, path: &Path) {
+    STEPS.with_borrow_mut(|steps| {
+        assert!(steps.len() != CUT_BEFORE.get(), "the power is cut");
+        steps.push((operation.to_owned(), path.to_path_buf()));
+    });
+}
+
+/// Imports with the power cut before step `cut`; true when the import got that far.
+fn import_cut_before(store: &SaveStore, source: &dyn GameSource, cut: usize) -> bool {
+    STEPS.with_borrow_mut(Vec::clear);
+    CUT_BEFORE.set(cut);
+    let outcome = catch_unwind(AssertUnwindSafe(|| import(store, source)));
+    CUT_BEFORE.set(usize::MAX);
+    match outcome {
+        Ok(done) => {
+            done.unwrap();
+            false
+        }
+        Err(_) => true,
+    }
+}
+
+fn restored_pick() -> MemorySource {
+    MemorySource::new(&[
+        ("Save/SaveData01.sav", b"new one"),
+        ("Save/SaveData03.sav", b"new three"),
+    ])
+}
+
+const OLD_SAVES: &[(&str, &[u8])] = &[
+    ("Save/SaveData01.sav", b"old one"),
+    ("Save/SaveData02.sav", b"old two"),
+];
+const NEW_SAVES: &[(&str, &[u8])] = &[
+    ("Save/SaveData01.sav", b"new one"),
+    ("Save/SaveData02.sav", b"old two"),
+    ("Save/SaveData03.sav", b"new three"),
+];
+
+/// A game with the old saves and the backup of an earlier import.
+fn saves_and_an_earlier_backup() -> TempDir {
+    let temp = TempDir::new();
+    for (name, bytes) in OLD_SAVES {
+        temp.write(&format!("Saves/game/{name}"), bytes);
+    }
+    temp.write("SavesBackup/game/Save/SaveData01.sav", b"older");
+    temp
+}
+
+#[test]
+fn a_power_cut_at_any_step_leaves_the_old_saves_or_the_new_ones() {
+    for cut in 0.. {
+        let temp = saves_and_an_earlier_backup();
+        let store = temp.store();
+        if !import_cut_before(&store, &restored_pick(), cut) {
+            assert!(cut > 10, "the import has steps to cut at: {cut}");
+            break;
+        }
+        let saves = temp.0.join("Saves/game");
+        let backup = temp.0.join("SavesBackup/game");
+        let restored = saves.is_dir() && snapshot(&saves) == files(NEW_SAVES);
+        if saves.is_dir() {
+            assert!(
+                restored || snapshot(&saves) == files(OLD_SAVES),
+                "cut {cut}: {:?}",
+                snapshot(&saves)
+            );
+        } else {
+            assert_eq!(snapshot(&backup), files(OLD_SAVES), "cut {cut}");
+        }
+
+        // Importing again neither loses the old saves nor trips over what the cut left.
+        import(&store, &restored_pick()).unwrap();
+        assert_eq!(snapshot(&saves), files(NEW_SAVES), "cut {cut}");
+        let kept = if restored { NEW_SAVES } else { OLD_SAVES };
+        assert_eq!(snapshot(&backup), files(kept), "cut {cut}");
+        assert_eq!(leftovers(&temp), Vec::<String>::new(), "cut {cut}");
+    }
+}
+
+#[test]
+fn a_power_cut_during_a_first_import_leaves_no_saves_or_the_new_ones() {
+    let new = &[NEW_SAVES[0], NEW_SAVES[2]];
+    for cut in 0.. {
+        let temp = TempDir::new();
+        let store = temp.store();
+        if !import_cut_before(&store, &restored_pick(), cut) {
+            break;
+        }
+        let saves = temp.0.join("Saves/game");
+        if saves.is_dir() {
+            let found = snapshot(&saves);
+            assert!(found.is_empty() || found == files(new), "cut {cut}");
+        }
+        import(&store, &restored_pick()).unwrap();
+        assert_eq!(snapshot(&saves), files(new), "cut {cut}");
+    }
+}
+
+#[test]
+fn a_failed_import_after_a_power_cut_finds_the_saves_put_back() {
+    let temp = saves_and_an_earlier_backup();
+    let store = temp.store();
+    // Cut between the two renames of the swap: no save folder is there.
+    assert!(!import_cut_before(&store, &restored_pick(), usize::MAX));
+    let into_place = STEPS.with_borrow(|steps| {
+        steps
+            .iter()
+            .position(|(operation, path)| {
+                operation == "rename" && *path == temp.0.join("Saves/game")
+            })
+            .unwrap()
+    });
+
+    let temp = saves_and_an_earlier_backup();
+    let store_cut = temp.store();
+    assert!(import_cut_before(&store_cut, &restored_pick(), into_place));
+    assert!(!temp.0.join("Saves/game").exists());
+    let cancel = AtomicBool::new(true);
+    let cancelled = store_cut.import(&restored_pick(), "game", &options(&cancel), &|_| {});
+    assert_eq!(cancelled, Err(SaveError::Cancelled));
+    assert_eq!(snapshot(&temp.0.join("Saves/game")), files(OLD_SAVES));
+}
+
+#[test]
+fn everything_that_is_swapped_is_on_disk_before_the_swap() {
+    let temp = saves_and_an_earlier_backup();
+    assert!(!import_cut_before(
+        &temp.store(),
+        &restored_pick(),
+        usize::MAX
+    ));
+    let steps = STEPS.with_borrow(Clone::clone);
+    let at = |operation: &str, path: PathBuf, from: usize| {
+        steps
+            .iter()
+            .enumerate()
+            .skip(from)
+            .find(|(_, (done, on))| done == operation && *on == path)
+            .map(|(index, _)| index)
+            .unwrap_or_else(|| panic!("no {operation} of {} after step {from}", path.display()))
+    };
+    let (saves_root, backup_root) = (temp.0.join("Saves"), temp.0.join("SavesBackup"));
+    let merged = saves_root.join(".merged-game");
+    let aside = at("rename", backup_root.join(".replaced-game"), 0);
+    let to_backup = at("rename", backup_root.join("game"), aside);
+    let into_place = at("rename", saves_root.join("game"), to_backup);
+
+    for (name, _) in NEW_SAVES {
+        assert!(at("sync", merged.join(name), 0) < aside, "{name}");
+    }
+    for (name, _) in OLD_SAVES {
+        assert!(at("sync", saves_root.join("game").join(name), 0) < aside);
+    }
+    assert!(at("sync", merged.join("Save"), 0) < aside);
+    assert!(at("sync", merged.clone(), 0) < aside);
+    // The backup's name is on disk before the new folder takes the old one's place, and that one
+    // before the older backup goes.
+    assert!(at("sync", backup_root.clone(), to_backup) < into_place);
+    assert!(at("sync", saves_root.clone(), to_backup) < into_place);
+    let removed = at("remove", backup_root.join(".replaced-game"), into_place);
+    assert!(at("sync", saves_root.clone(), into_place) < removed);
 }

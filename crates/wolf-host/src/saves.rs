@@ -330,6 +330,7 @@ fn is_save_file(name: &str) -> bool {
 /// `from` copied to `to` with its modification time, so that the saves keep the dates the game's
 /// own list of them shows.
 fn copy_keeping_time(from: &Path, to: &Path) -> io::Result<()> {
+    step("copy", to);
     fs::copy(from, to)?;
     if let Ok(modified) = fs::metadata(from).and_then(|meta| meta.modified()) {
         fs::File::options()
@@ -383,10 +384,84 @@ fn place(merged: &Path, relative: &str, from: &Path) -> io::Result<()> {
         folder = child_ignoring_case(&folder, part).unwrap_or_else(|| folder.join(part));
     }
     fs::create_dir_all(&folder)?;
+    step("place", &folder.join(name));
     if let Some(existing) = child_ignoring_case(&folder, name) {
         fs::remove_file(existing)?;
     }
     fs::rename(from, folder.join(name))
+}
+
+/// Marks an operation of an import a power cut can come before; the tests cut here.
+#[cfg(not(test))]
+fn step(_operation: &str, _path: &Path) {}
+
+#[cfg(test)]
+use tests::step;
+
+/// `from` renamed to `to`.
+fn move_to(from: &Path, to: &Path) -> io::Result<()> {
+    step("rename", to);
+    fs::rename(from, to)
+}
+
+/// The names in `folder` written to disk: what was made in it or renamed to or from it stays so
+/// after a power cut. Only Unix can ask for this; a file system that refuses is left to itself.
+fn sync_folder(folder: &Path) -> io::Result<()> {
+    step("sync", folder);
+    #[cfg(unix)]
+    if let Err(error) = fs::File::open(folder).and_then(|folder| folder.sync_all()) {
+        if !matches!(
+            error.kind(),
+            io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+        ) {
+            return Err(error);
+        }
+        log::debug!("a folder was not synced: {error}");
+    }
+    Ok(())
+}
+
+/// [`sync_folder`] of the folder `path` is in.
+fn sync_parent(path: &Path) -> io::Result<()> {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => sync_folder(parent),
+        _ => Ok(()),
+    }
+}
+
+/// Every file and folder of `folder`, itself included, written to disk.
+fn sync_tree(folder: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            sync_tree(&entry.path())?;
+        } else if kind.is_file() {
+            step("sync", &entry.path());
+            // Windows only flushes a file opened for writing.
+            fs::File::options()
+                .read(true)
+                .write(cfg!(windows))
+                .open(entry.path())?
+                .sync_all()?;
+        }
+    }
+    sync_folder(folder)
+}
+
+/// Puts back what an import cut short between its renames had moved aside: the saves when no
+/// folder took their place (`merged` is still there), and the backup of the import before.
+fn recover(merged: &Path, replaced: &Path, save_dir: &Path, backup_dir: &Path) -> io::Result<()> {
+    if merged.is_dir() && !save_dir.exists() && backup_dir.is_dir() {
+        move_to(backup_dir, save_dir)?;
+        sync_parent(save_dir)?;
+        sync_parent(backup_dir)?;
+    }
+    if !backup_dir.exists() && replaced.is_dir() {
+        move_to(replaced, backup_dir)?;
+        sync_parent(backup_dir)?;
+    }
+    Ok(())
 }
 
 fn remove_tree(path: &Path) {
@@ -830,6 +905,11 @@ impl SaveStore {
     /// swapped with renames, so that on any error, or a cancel, the save folder, and the backup of
     /// an earlier import, are as they were and no hidden folder is left.
     ///
+    /// Everything that becomes the save folder or the backup is on disk before the swap. After a
+    /// power cut the saves as they were are in the save folder or in the backup, or the restored
+    /// ones are complete in the save folder; the next import first puts back what was moved
+    /// aside.
+    ///
     /// # Errors
     ///
     /// See [`SaveError`].
@@ -852,6 +932,10 @@ impl SaveStore {
         };
 
         fs::create_dir_all(&self.saves_root).map_err(failed)?;
+        let staging = self.saves_root.join(format!(".importing-{slug}"));
+        let merged = self.saves_root.join(format!(".merged-{slug}"));
+        let replaced = self.backup_root.join(format!(".replaced-{slug}"));
+        recover(&merged, &replaced, &save_dir, &backup_dir).map_err(failed)?;
         let present: u64 = walk(&save_dir)
             .map_err(failed)?
             .iter()
@@ -864,9 +948,6 @@ impl SaveStore {
             return Err(SaveError::NoSpace { needed, free });
         }
 
-        let staging = self.saves_root.join(format!(".importing-{slug}"));
-        let merged = self.saves_root.join(format!(".merged-{slug}"));
-        let replaced = self.backup_root.join(format!(".replaced-{slug}"));
         // What a crash left behind.
         for stale in [&staging, &merged, &replaced] {
             remove_tree(stale);
@@ -922,10 +1003,17 @@ impl SaveStore {
             place(merged, &staged.relative, &staged.path)?;
         }
 
+        sync_tree(merged)?;
+        if save_dir.is_dir() {
+            sync_tree(save_dir)?;
+        }
+
         fs::create_dir_all(&self.backup_root)?;
+        sync_parent(&self.backup_root)?;
+        sync_parent(&self.saves_root)?;
         let had_backup = backup_dir.exists();
         if had_backup {
-            fs::rename(backup_dir, replaced)?;
+            move_to(backup_dir, replaced)?;
         }
         let restore_backup = || {
             if had_backup {
@@ -934,7 +1022,7 @@ impl SaveStore {
         };
         let had_saves = save_dir.is_dir();
         let moved = if had_saves {
-            fs::rename(save_dir, backup_dir)
+            move_to(save_dir, backup_dir)
         } else {
             // No saves before: the backup is an empty folder, and undoing leaves none.
             fs::create_dir_all(backup_dir)
@@ -943,16 +1031,30 @@ impl SaveStore {
             restore_backup();
             return Err(error);
         }
-        if let Err(error) = fs::rename(merged, save_dir) {
+        let restore_saves = || {
             if had_saves {
                 let _ = fs::rename(backup_dir, save_dir);
             } else {
                 let _ = fs::remove_dir(backup_dir);
             }
             restore_backup();
+        };
+        // The backup's new name first, so that the saves are never without one on disk.
+        if let Err(error) = sync_folder(&self.backup_root)
+            .and_then(|()| sync_folder(&self.saves_root))
+            .and_then(|()| move_to(merged, save_dir))
+        {
+            restore_saves();
             return Err(error);
         }
-        remove_tree(replaced);
+        // The restore is done: a failure here only keeps the older backup for longer.
+        match sync_folder(&self.saves_root) {
+            Ok(()) => {
+                step("remove", replaced);
+                remove_tree(replaced);
+            }
+            Err(error) => log::warn!("the restored saves were not synced: {error}"),
+        }
         Ok(())
     }
 
